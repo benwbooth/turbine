@@ -523,6 +523,8 @@ impl EditorView {
                 true
             }
             Key::Char('/') if m.ctrl && !m.alt => self.toggle_comment(),
+            Key::Char('a' | 'A') if m.shift && m.alt && !m.ctrl => self.toggle_block_comment(),
+            Key::Char('i' | 'I') if m.shift && m.alt && !m.ctrl => self.cursors_at_line_ends(),
             Key::Char('[' | '{') if m.ctrl && m.shift && !m.alt => self.fold(true) || true,
             Key::Char(']' | '}') if m.ctrl && m.shift && !m.alt => self.fold(false) || true,
             Key::Char('\\' | '|') if m.ctrl && m.shift && !m.alt => self.goto_bracket() || true,
@@ -591,6 +593,8 @@ mod tests {
     #[test]
     fn smart_indent_comment_move_expand() {
         let mut ed = EditorView::new(Document::from_str("fn f() {}\n"));
+        // (Typing every closer by hand: nothing closes itself.)
+        ed.auto_close = false;
         ed.cursor = 8;
         key(&mut ed, Key::Enter, Mods::NONE);
         assert_eq!(text(&ed), "fn f() {\n    \n}\n");

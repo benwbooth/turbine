@@ -25,6 +25,9 @@ impl EditorView {
             self.add_cursor_line(ev.key == Key::Down);
             return true;
         }
+        if m.ctrl && m.shift && !m.alt && matches!(ev.key, Key::Char('l' | 'L')) {
+            return self.select_all_occurrences();
+        }
         if ev.is_ctrl('d') && !m.shift && !m.alt {
             self.add_next_match();
             return true;

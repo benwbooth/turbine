@@ -60,6 +60,8 @@ pub struct DiagMark {
 mod brackets;
 mod guides;
 mod multi;
+mod pairs;
+pub use pairs::DEFAULT_PAIRS;
 mod wrap;
 mod structure;
 pub use structure::Structure;
@@ -156,6 +158,12 @@ pub struct EditorView {
     /// in ':' opens a block (Python, YAML).
     pub line_comment: Option<String>,
     pub colon_indents: bool,
+    /// The language's block comment ("/*", "*/"), if it has one.
+    pub block_comment: Option<(String, String)>,
+    /// Brackets and quotes close themselves (VS Code's auto closing), and
+    /// which pairs (the language's).
+    pub auto_close: bool,
+    pub pairs: Vec<(char, char)>,
     /// Find's matches (char ranges, in order) and the current one.
     pub found: Vec<(usize, usize)>,
     pub found_current: Option<usize>,
@@ -222,6 +230,9 @@ impl EditorView {
             expand_stack: Vec::new(),
             line_comment: None,
             colon_indents: false,
+            block_comment: None,
+            auto_close: true,
+            pairs: DEFAULT_PAIRS.to_vec(),
             inlays: std::collections::BTreeMap::new(),
             inlays_version: u64::MAX,
             semantic: Vec::new(),
@@ -483,7 +494,9 @@ impl EditorView {
         }
         match ev.key {
             Key::Char(c) if !m.ctrl && !m.alt && !m.meta => {
-                self.insert_text(&c.to_string());
+                if !self.typed_pair(c) {
+                    self.insert_text(&c.to_string());
+                }
                 return true;
             }
             _ => {}
@@ -562,6 +575,7 @@ impl EditorView {
                         self.insert_text(&" ".repeat(TAB_WIDTH - col % TAB_WIDTH));
                     }
                 }
+                Key::Backspace if self.delete_pair() => {}
                 Key::Backspace => {
                     if !self.delete_selection() {
                         let from = self.grapheme_step(false);

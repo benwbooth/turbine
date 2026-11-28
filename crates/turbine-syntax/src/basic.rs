@@ -185,7 +185,7 @@ fn words(l: &str) -> Vec<String> {
 /// What a line opens or closes: Some(opener) to push, a close to pop.
 enum Block {
     Open(&'static str),
-    Close(&'static str),
+    Close,
     Both,
     None,
 }
@@ -197,10 +197,10 @@ fn block(l: &str) -> Block {
     let first = if matches!(first, "PRIVATE" | "PUBLIC" | "STATIC") { second } else { first };
     match (first, second) {
         ("END", "SUB" | "FUNCTION" | "TYPE" | "IF" | "SELECT" | "ENUM" | "UNION" | "WITH" | "SCOPE" | "NAMESPACE" | "PROPERTY" | "OPERATOR" | "CONSTRUCTOR" | "DESTRUCTOR" | "CLASS") => {
-            Block::Close("")
+            Block::Close
         }
-        ("#ENDIF" | "$END" | "#ENDMACRO", _) => Block::Close(""),
-        ("NEXT" | "LOOP" | "WEND", _) => Block::Close(""),
+        ("#ENDIF" | "$END" | "#ENDMACRO", _) => Block::Close,
+        ("NEXT" | "LOOP" | "WEND", _) => Block::Close,
         ("ELSE" | "ELSEIF" | "CASE" | "#ELSE" | "#ELSEIF", _) => Block::Both,
         ("SUB" | "FUNCTION" | "PROPERTY" | "OPERATOR" | "CONSTRUCTOR" | "DESTRUCTOR", _) => Block::Open("def"),
         // (TYPE x AS INTEGER is FreeBASIC's alias, one line.)
@@ -248,7 +248,7 @@ pub fn analyze(text: &str) -> (Vec<LineSpans>, Structure) {
                 }
                 stack.push(n);
             }
-            Block::Close(_) => {
+            Block::Close => {
                 if let Some(s) = stack.pop() {
                     if n > s {
                         st.folds.push((s, n));

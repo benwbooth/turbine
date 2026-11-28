@@ -33,6 +33,7 @@ mod session;
 mod tooltip;
 mod settings;
 mod shell;
+mod tabs;
 use find::FindBar;
 use shell::{Focus, Shell};
 use turbine_term::{MouseOutcome, Spawn, TerminalView};
@@ -304,6 +305,13 @@ pub struct Workbench {
     debug_after_build: Option<(String, Launch)>,
     /// Commands run from the palette lately, latest first (they lead it).
     recent_commands: Vec<String>,
+    /// Pinned editor tabs (window ids); the tab a tab menu is about;
+    /// files open at the last look, and those closed since (Reopen Closed
+    /// Editor), with their cursor lines.
+    pinned: HashSet<u32>,
+    tab_target: Option<u32>,
+    open_files: Vec<(u32, PathBuf, usize)>,
+    closed_files: Vec<(PathBuf, usize)>,
     /// Editor groups (VS Code's split editors).
     groups: groups::Groups,
     /// How hard the chat's model thinks ("off" … "high"; None: its own way).
@@ -428,7 +436,9 @@ fn menus() -> Vec<Menu> {
                 it("Find in F~i~les...", "Ctrl+Shift+F", "search.files"),
                 sep(),
                 it("Toggle Line C~o~mment", "Ctrl+/", "edit.comment"),
+                it("Toggle ~B~lock Comment", "Shift+Alt+A", "edit.block_comment"),
                 it("Format ~D~ocument", "Ctrl+Shift+I", "edit.format"),
+                it("Trim Trailing ~W~hitespace", "", "edit.trim"),
                 sep(),
                 it("Trigger ~S~uggest", "Ctrl+Space", "lsp.complete"),
                 it("Parameter ~H~ints", "Ctrl+Shift+Space", "lsp.signature"),
@@ -453,6 +463,9 @@ fn menus() -> Vec<Menu> {
                 it("Add Cursor A~b~ove", "Ctrl+Alt+Up", "selection.cursor_above"),
                 it("Add Cursor Be~l~ow", "Ctrl+Alt+Down", "selection.cursor_below"),
                 it("Add ~N~ext Match", "Ctrl+D", "selection.add_next"),
+                it("Select All ~O~ccurrences", "Ctrl+Shift+L", "selection.all_matches"),
+                it("Add Cursors to L~i~ne Ends", "Shift+Alt+I", "selection.line_ends"),
+                it("Duplica~t~e Selection", "", "selection.duplicate"),
                 it("~C~olumn Selection Mode", "", "selection.column"),
             ],
         ),
@@ -554,6 +567,14 @@ fn menus() -> Vec<Menu> {
                 it("Ne~x~t Problem", "Alt+F8", "go.next_problem"),
                 it("Previous Pr~o~blem", "Alt+F7", "go.prev_problem"),
                 sep(),
+                sub(
+                    "Switch ~E~ditor",
+                    vec![
+                        it("~N~ext Editor", "Ctrl+PgDn", "editor.next"),
+                        it("~P~revious Editor", "Ctrl+PgUp", "editor.prev"),
+                        it("~L~ast Used Editor", "Ctrl+Tab", "editor.recent"),
+                    ],
+                ),
                 sub(
                     "Switch ~G~roup",
                     vec![
@@ -743,6 +764,10 @@ impl Workbench {
             chat_model: None,
             debug_after_build: None,
             recent_commands: Vec::new(),
+            pinned: HashSet::new(),
+            tab_target: None,
+            open_files: Vec::new(),
+            closed_files: Vec::new(),
             groups: groups::Groups::default(),
             chat_thinking: None,
             chat_wait: None,
@@ -1134,6 +1159,7 @@ impl Workbench {
     }
 
     fn renumber(&mut self) {
+        self.note_closed();
         let mut n = 0;
         for w in self.windows.iter_mut() {
             if w.dock.is_some() {
@@ -2537,6 +2563,8 @@ impl Workbench {
                 let lang = w.lang_fixed.clone().or(lang);
                 if lang != w.lang {
                     w.ed.line_comment = lang.as_deref().and_then(turbine_syntax::line_comment).map(str::to_string);
+                    w.ed.block_comment = lang.as_deref().and_then(turbine_syntax::block_comment).map(|(a, b)| (a.to_string(), b.to_string()));
+                    w.ed.pairs = turbine_syntax::auto_pairs(lang.as_deref().unwrap_or("text")).to_vec();
                     w.ed.colon_indents = matches!(lang.as_deref(), Some("python" | "yaml" | "nim" | "tessh"));
                     w.lang = lang;
                     w.ed.highlights.clear();
@@ -2901,16 +2929,22 @@ impl Workbench {
             }
             c if c.starts_with("git.") => self.git_command(c),
             c if self.extras_command(c) => {}
+            c if self.tab_command(c) => {}
             "tools.file_manager" => self.open_file_manager(),
             "run.watch" => self.add_watch_dialog(),
             "edit.comment" | "selection.expand" | "selection.shrink" | "selection.copy_up" | "selection.copy_down" | "selection.move_up" | "selection.move_down" | "go.bracket"
             | "go.next_def" | "go.prev_def" | "view.fold" | "view.unfold" | "view.fold_all" | "view.unfold_all" | "selection.cursor_above" | "selection.cursor_below"
-            | "selection.add_next" | "selection.column" => {
+            | "selection.add_next" | "selection.column" | "edit.block_comment" | "edit.trim" | "selection.all_matches" | "selection.line_ends" | "selection.duplicate" => {
                 let Some(w) = self.windows.last_mut().filter(|w| w.term.is_none()) else { return };
                 let ed = &mut w.ed;
                 let editable = w.special.is_none() || w.special == Some("immediate");
                 let done = match cmd {
                     "edit.comment" if editable => ed.toggle_comment(),
+                    "edit.block_comment" if editable => ed.toggle_block_comment(),
+                    "edit.trim" if editable => ed.trim_trailing_whitespace() || true,
+                    "selection.all_matches" => ed.select_all_occurrences(),
+                    "selection.line_ends" => ed.cursors_at_line_ends(),
+                    "selection.duplicate" if editable => ed.duplicate_selection(),
                     "selection.expand" => ed.expand_selection(),
                     "selection.shrink" => ed.shrink_selection(),
                     "selection.copy_up" if editable => ed.move_lines(false, true),
@@ -4817,7 +4851,16 @@ impl Workbench {
                 }
                 Output::Key(k) => {
                     self.from_agent = true;
+                    // (An agent types the text as it means it: nothing
+                    // closes itself.)
+                    let closing: Vec<bool> = self.windows.iter().map(|w| w.ed.auto_close).collect();
+                    for w in &mut self.windows {
+                        w.ed.auto_close = false;
+                    }
                     self.dispatch(Event::Key(k));
+                    for (w, c) in self.windows.iter_mut().zip(closing) {
+                        w.ed.auto_close = c;
+                    }
                     self.from_agent = false;
                 }
                 Output::Paste(s) => self.dispatch(Event::Paste(s)),
@@ -7954,6 +7997,59 @@ mod tests {
     }
 
     #[test]
+    fn tab_menu_closes_others_pins_and_reopens() {
+        let dir = std::env::temp_dir().join(format!("turbine-tabmenu-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let files: Vec<PathBuf> = (0..4).map(|i| {
+            let p = dir.join(format!("f{i}.txt"));
+            std::fs::write(&p, "x\ny\n").unwrap();
+            p
+        }).collect();
+        let mut wb = Workbench::new(&files);
+        wb.driver.cps = 0.0;
+        wb.dispatch(Event::Resize(120, 30));
+        let mut surf = Surface::new(120, 30);
+        wb.render(&mut surf);
+        let open = |wb: &Workbench| -> Vec<String> {
+            let mut v: Vec<String> = wb.windows.iter().filter_map(|w| w.ed.doc.path.as_ref()).map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+            v.sort();
+            v
+        };
+        let tab = |wb: &Workbench, name: &str| -> (u32, Rect) {
+            let id = wb.windows.iter().find(|w| w.ed.doc.path.as_ref().is_some_and(|p| p.ends_with(name))).unwrap().win.id;
+            (id, wb.shell.editor_tab_rects.iter().find(|t| t.0 == id).unwrap().1)
+        };
+        // Pin f0; right-click f1: Close Others leaves f1 and the pinned f0.
+        let (f0, _) = tab(&wb, "f0.txt");
+        wb.tab_target = Some(f0);
+        wb.run_command("tab.pin");
+        let (_, r1) = tab(&wb, "f1.txt");
+        wb.dispatch(Event::Mouse(MouseEvent { kind: MouseKind::Down(Button::Right), pos: Point::new(r1.x + 1, r1.y), mods: Mods::NONE }));
+        let cmds = wb.ed_menu.as_ref().map(|m| m.2.clone()).expect("the tab's menu");
+        assert!(cmds.contains(&"tab.close_others") && cmds.contains(&"tab.pin"), "{cmds:?}");
+        let i = cmds.iter().position(|c| *c == "tab.close_others").unwrap();
+        let r = wb.ed_menu.as_ref().unwrap().0.item_rect(i).unwrap();
+        wb.dispatch(Event::Mouse(MouseEvent { kind: MouseKind::Down(Button::Left), pos: Point::new(r.x + 1, r.y), mods: Mods::NONE }));
+        wb.dispatch(Event::Mouse(MouseEvent { kind: MouseKind::Up(Button::Left), pos: Point::new(r.x + 1, r.y), mods: Mods::NONE }));
+        assert_eq!(open(&wb), vec!["f0.txt", "f1.txt"]);
+        // (The pinned tab leads, a pin for its ×.)
+        wb.render(&mut surf);
+        assert_eq!(wb.group_windows(wb.groups.active)[0], f0);
+        // Reopen Closed Editor brings back the last closed.
+        keys(&mut wb, &["Ctrl+Shift+T"]);
+        assert_eq!(open(&wb).len(), 3);
+        // Middle-click closes; Ctrl+PgDn goes round the tabs.
+        wb.render(&mut surf);
+        let (_, r1) = tab(&wb, "f1.txt");
+        wb.dispatch(Event::Mouse(MouseEvent { kind: MouseKind::Down(Button::Middle), pos: Point::new(r1.x + 1, r1.y), mods: Mods::NONE }));
+        assert!(!open(&wb).contains(&"f1.txt".to_string()));
+        let before = wb.windows[wb.editor_index().unwrap()].win.id;
+        keys(&mut wb, &["Ctrl+PgDn"]);
+        assert_ne!(wb.windows[wb.editor_index().unwrap()].win.id, before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn too_many_tabs_overflow_into_a_list() {
         let dir = std::env::temp_dir().join(format!("turbine-tabs-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -8144,7 +8240,8 @@ mod tests {
         wait_until(&mut wb, "ghost text", |wb| wb.windows.last().unwrap().ed.ghost.is_some());
         assert_eq!(wb.windows.last().unwrap().ed.ghost.as_deref(), Some("println!(\"hi\");"));
         wb.key(KeyEvent::plain(Key::Tab));
-        assert_eq!(wb.windows.last().unwrap().ed.doc.line(0), "fn greet(name: &str) { let n = 1; println!(\"hi\");");
+        // (The brace closed itself as it was typed.)
+        assert_eq!(wb.windows.last().unwrap().ed.doc.line(0), "fn greet(name: &str) { let n = 1; println!(\"hi\");}");
     }
 
     #[test]

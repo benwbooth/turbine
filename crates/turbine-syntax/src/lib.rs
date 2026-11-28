@@ -40,6 +40,43 @@ pub fn line_comment(lang: &str) -> Option<&'static str> {
     })
 }
 
+/// A language's block comment, if it has one.
+pub fn block_comment(lang: &str) -> Option<(&'static str, &'static str)> {
+    Some(match lang {
+        "rust" | "c" | "cpp" | "java" | "javascript" | "typescript" | "tsx" | "go" | "c-sharp" | "kotlin" | "swift" | "dart" | "zig" | "php" | "qml"
+        | "scala" | "jsonc" | "glsl" | "wgsl" | "proto" | "css" | "scss" | "less" | "sql" | "d" | "groovy" | "objc" | "verilog" | "hcl" | "solidity" => ("/*", "*/"),
+        "html" | "xml" | "markdown" | "svelte" | "vue" => ("<!--", "-->"),
+        "lua" => ("--[[", "]]"),
+        "haskell" | "elm" | "purescript" => ("{-", "-}"),
+        "ocaml" | "fsharp" | "pascal" | "mathematica" => ("(*", "*)"),
+        "nix" => ("/*", "*/"),
+        "python" => ("\"\"\"", "\"\"\""),
+        "julia" => ("#=", "=#"),
+        "nim" => ("#[", "]#"),
+        "basic" => ("/'", "'/"),
+        "lisp" | "scheme" | "racket" | "commonlisp" => ("#|", "|#"),
+        "powershell" => ("<#", "#>"),
+        "ruby" => ("=begin", "=end"),
+        "perl" => ("=pod", "=cut"),
+        "tessh" => return None,
+        _ => return None,
+    })
+}
+
+/// The brackets and quotes that close themselves in a language: Rust's
+/// and OCaml's ' starts lifetimes and type variables; Lisps quote with
+/// it; prose leaves quotes alone.
+pub fn auto_pairs(lang: &str) -> &'static [(char, char)] {
+    const ALL: &[(char, char)] = &[('(', ')'), ('[', ']'), ('{', '}'), ('"', '"'), ('\'', '\''), ('`', '`')];
+    const NO_SINGLE: &[(char, char)] = &[('(', ')'), ('[', ']'), ('{', '}'), ('"', '"'), ('`', '`')];
+    const BRACKETS: &[(char, char)] = &[('(', ')'), ('[', ']'), ('{', '}')];
+    match lang {
+        "rust" | "ocaml" | "fsharp" | "lisp" | "scheme" | "clojure" | "racket" | "commonlisp" | "fennel" | "haskell" | "elm" | "basic" | "vim" => NO_SINGLE,
+        "markdown" | "text" | "" | "latex" | "plain" => BRACKETS,
+        _ => ALL,
+    }
+}
+
 pub fn kind_index(name: &str) -> Option<u8> {
     KINDS.iter().position(|k| *k == name).map(|i| i as u8)
 }

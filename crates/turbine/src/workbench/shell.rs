@@ -646,6 +646,12 @@ impl Workbench {
                 });
             }
         }
+        // (And the commands no menu has, as VS Code's palette has every one.)
+        for (label, keys, cmd) in PALETTE_ONLY {
+            if !out.iter().any(|i| matches!(&i.pick, Pick::Command(c) if c == cmd)) {
+                out.push(palette::Item { label: label.to_string(), detail: keys.to_string(), pick: Pick::Command(cmd.to_string()) });
+            }
+        }
         out
     }
 
@@ -1240,6 +1246,16 @@ impl Workbench {
             Some("search.replace")
         } else if cs && ch('p') {
             Some("view.palette")
+        } else if cs && ch('t') && !vim_editor {
+            Some("editor.reopen")
+        } else if cs && ch('l') && self.shell.focus == Focus::Editors && !self.windows.last().is_some_and(|w| w.is_terminal()) {
+            Some("selection.all_matches")
+        } else if k.mods.ctrl && !k.mods.alt && matches!(k.key, Key::Tab | Key::BackTab) {
+            Some("editor.recent")
+        } else if k.mods.ctrl && !k.mods.alt && !k.mods.shift && matches!(k.key, Key::PageDown) {
+            Some("editor.next")
+        } else if k.mods.ctrl && !k.mods.alt && !k.mods.shift && matches!(k.key, Key::PageUp) {
+            Some("editor.prev")
         } else if k.is_ctrl('p') && !vim_editor {
             Some("go.file")
         } else if cs && ch('o') {
@@ -1675,6 +1691,17 @@ impl Workbench {
             return true;
         }
         if let Some(&(g, _)) = rows.iter().find(|(_, r)| r.contains(m.pos)) {
+            // A right-click: the tab's menu; a middle-click closes it.
+            let hit = self.shell.editor_tab_rects.iter().find(|(_, r, _)| r.contains(m.pos)).map(|t| t.0);
+            if let (Some(id), MouseKind::Down(Button::Right)) = (hit, m.kind) {
+                self.tab_context_open(id, m.pos);
+                return true;
+            }
+            if let (Some(id), MouseKind::Down(Button::Middle)) = (hit, m.kind) {
+                self.tab_target = Some(id);
+                self.run_command("tab.close");
+                return true;
+            }
             if press {
                 let hit = self.shell.editor_tab_rects.iter().find(|(_, r, _)| r.contains(m.pos)).copied();
                 match hit {
@@ -1683,7 +1710,9 @@ impl Workbench {
                         let again = self.shell.tab_click.is_some_and(|(i, t)| i == id && t.elapsed() < Duration::from_millis(500));
                         self.shell.tab_click = Some((id, Instant::now()));
                         self.activate_pane(id);
-                        if x.contains(m.pos) {
+                        if x.contains(m.pos) && self.pinned.contains(&id) {
+                            self.run_command("tab.pin");
+                        } else if x.contains(m.pos) {
                             self.run_command("window.close");
                         } else if again {
                             self.keep_preview();
@@ -1948,7 +1977,9 @@ impl Workbench {
                 // (The preview tab in italics, as VS Code shows it.)
                 let stl = if self.shell.preview_tab == Some(*id) { Style { attrs: turbine_ui::theme::Attrs { italic: true, ..stl.attrs }, ..stl } } else { stl };
                 tc.print(r.x, r.y, &editor_tab_name(w, icons), stl);
-                tc.print(x.x, x.y, "×", stl);
+                // (A pinned tab: a pin where its × would be.)
+                let close = if self.pinned.contains(id) { if icons { "\u{f435}" } else { "¤" } } else { "×" };
+                tc.print(x.x, x.y, close, stl);
                 tc.print(x.x + 1, x.y, " ", stl);
             }
             // (A thin line between neighbouring tabs, in the gap after each.)
@@ -2281,3 +2312,25 @@ pub(super) fn join_borders(surf: &mut turbine_ui::Surface, parts: &[Rect]) {
     }
 }
 
+/// Commands the palette offers that no menu does: (label, keys, command).
+pub(super) const PALETTE_ONLY: &[(&str, &str, &str)] = &[
+    ("View: Timeline", "", "view.timeline"),
+    ("View: Reopen Closed Editor", "Ctrl+Shift+T", "editor.reopen"),
+    ("View: Pin Editor", "", "tab.pin"),
+    ("View: Close Other Editors in Group", "", "tab.close_others"),
+    ("View: Close Editors to the Right in Group", "", "tab.close_right"),
+    ("View: Close Saved Editors in Group", "", "tab.close_saved"),
+    ("View: Close All Editors in Group", "", "tab.close_all"),
+    ("File: Copy Path of Active File", "", "tab.copy_path"),
+    ("File: Copy Relative Path of Active File", "", "tab.copy_relative"),
+    ("File: Reveal Active File in Explorer View", "", "tab.reveal"),
+    ("Editor: Show Hover", "Ctrl+K Ctrl+I", "lsp.hover"),
+    ("File: Change End of Line Sequence", "", "file.line_ending"),
+    ("Terminal: Kill the Active Terminal", "", "terminal.kill"),
+    ("Terminal: Clear", "", "terminal.clear"),
+    ("Terminal: Copy Selection", "", "terminal.copy"),
+    ("View: Focus Active Editor", "", "view.focus_editor"),
+    ("AI: Switch Chat Mode", "", "ai.chat_mode"),
+    ("Help: Back", "", "help.back"),
+    ("View: Split Editor", "Ctrl+\\", "view.split"),
+];

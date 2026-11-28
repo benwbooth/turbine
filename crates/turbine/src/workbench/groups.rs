@@ -238,7 +238,8 @@ impl Workbench {
         if self.group_count() > 1 {
             v.retain(|id| self.groups.of.get(id) == Some(&g));
         }
-        v.sort();
+        // (Pinned tabs first, then the order they were opened.)
+        v.sort_by_key(|id| (!self.pinned.contains(id), *id));
         v
     }
 
