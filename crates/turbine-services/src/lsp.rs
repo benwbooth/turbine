@@ -34,32 +34,35 @@ pub fn server_names(lang: &str) -> Vec<&'static str> {
 }
 
 fn candidates(lang: &str) -> &'static [&'static [&'static str]] {
+    // (Each language's servers, best first. `{data}`: a folder of the
+    // server's own for this project, in Turbine's cache.)
     let candidates: &[&[&str]] = match lang {
         "bash" => &[&["bash-language-server", "start"]],
-        "python" => &[&["basedpyright-langserver", "--stdio"], &["pyright-langserver", "--stdio"], &["pylsp"]],
+        "python" => &[&["basedpyright-langserver", "--stdio"], &["pyright-langserver", "--stdio"], &["pylsp"], &["ruff", "server"]],
         "javascript" | "typescript" | "tsx" => &[&["typescript-language-server", "--stdio"]],
         "rust" => &[&["rust-analyzer"]],
         "go" => &[&["gopls"]],
-        "c" | "cpp" => &[&["clangd"]],
-        "java" => &[&["jdtls"]],
+        // (clang-tidy's checks, the includes it adds, the whole signature in completions.)
+        "c" | "cpp" => &[&["clangd", "--background-index", "--clang-tidy", "--header-insertion=iwyu", "--completion-style=detailed", "--function-arg-placeholders=false"]],
+        "java" => &[&["jdtls", "-data", "{data}"]],
         "ruby" => &[&["ruby-lsp"], &["solargraph", "stdio"]],
         "lua" => &[&["lua-language-server"]],
         "json" => &[&["vscode-json-language-server", "--stdio"], &["vscode-json-languageserver", "--stdio"]],
         "yaml" => &[&["yaml-language-server", "--stdio"]],
         "toml" => &[&["taplo", "lsp", "stdio"]],
-        "html" => &[&["vscode-html-language-server", "--stdio"]],
-        "css" => &[&["vscode-css-language-server", "--stdio"]],
-        "markdown" => &[&["marksman", "server"]],
-        "nix" => &[&["nil"], &["nixd"]],
+        "html" => &[&["vscode-html-language-server", "--stdio"], &["superhtml", "lsp"]],
+        "css" | "scss" | "less" => &[&["vscode-css-language-server", "--stdio"]],
+        "markdown" => &[&["marksman", "server"], &["markdown-oxide"]],
+        "nix" => &[&["nixd"], &["nil"]],
         "zig" => &[&["zls"]],
         "haskell" => &[&["haskell-language-server-wrapper", "--lsp"]],
         "ocaml" => &[&["ocamllsp"]],
-        "elixir" => &[&["elixir-ls"], &["lexical"]],
+        "elixir" => &[&["elixir-ls"], &["lexical"], &["nextls", "--stdio"]],
         "kotlin" => &[&["kotlin-language-server"]],
         "c-sharp" => &[&["csharp-ls"], &["OmniSharp", "-lsp"]],
-        "php" => &[&["intelephense", "--stdio"]],
+        "php" => &[&["intelephense", "--stdio"], &["phpactor", "language-server"]],
         "swift" => &[&["sourcekit-lsp"]],
-        "dart" => &[&["dart", "language-server"]],
+        "dart" => &[&["dart", "language-server", "--protocol=lsp"]],
         "qml" | "qmljs" => &[&["qmlls"]],
         "sql" => &[&["sqls"]],
         "fish" => &[&["fish-lsp", "start"]],
@@ -71,14 +74,14 @@ fn candidates(lang: &str) -> &'static [&'static [&'static str]] {
         "elm" => &[&["elm-language-server"]],
         "typst" => &[&["tinymist"]],
         "latex" | "bibtex" => &[&["texlab"]],
-        "cmake" => &[&["cmake-language-server"]],
+        "cmake" => &[&["neocmakelsp", "--stdio"], &["cmake-language-server"]],
         "dockerfile" => &[&["docker-langserver", "--stdio"]],
         "hcl" => &[&["terraform-ls", "serve"]],
         "graphql" => &[&["graphql-lsp", "server", "-m", "stream"]],
         "scala" => &[&["metals"]],
         "clojure" => &[&["clojure-lsp"]],
-        "erlang" => &[&["erlang_ls"], &["elp", "server"]],
-        "fsharp" => &[&["fsautocomplete"]],
+        "erlang" => &[&["elp", "server"], &["erlang_ls"]],
+        "fsharp" => &[&["fsautocomplete", "--adaptive-lsp-server-enabled"]],
         "d" => &[&["serve-d"]],
         "crystal" => &[&["crystalline"]],
         "nim" => &[&["nimlangserver"]],
@@ -104,7 +107,6 @@ fn candidates(lang: &str) -> &'static [&'static [&'static str]] {
         "nickel" => &[&["nls"]],
         "dhall" => &[&["dhall-lsp-server"]],
         "prisma" => &[&["prisma-language-server", "--stdio"]],
-        "scss" => &[&["vscode-css-language-server", "--stdio"]],
         "powershell" => &[],
         "groovy" => &[&["groovy-language-server"]],
         "ada" => &[&["ada_language_server"]],
@@ -112,6 +114,19 @@ fn candidates(lang: &str) -> &'static [&'static [&'static str]] {
         "pascal" => &[&["pasls"]],
         "racket" => &[&["racket", "-l", "racket-langserver"]],
         "tcl" => &[],
+        "xml" => &[&["lemminx"]],
+        "proto" | "protobuf" => &[&["protols"], &["buf", "lsp", "serve"]],
+        "rego" => &[&["regal", "language-server"]],
+        "meson" => &[&["mesonlsp", "--lsp"]],
+        "hyprlang" => &[&["hyprls"]],
+        "nasm" | "gas" | "asm" => &[&["asm-lsp"]],
+        "beancount" => &[&["beancount-language-server"]],
+        "slint" => &[&["slint-lsp"]],
+        "templ" => &[&["templ", "lsp"]],
+        "starlark" | "bzl" => &[&["starpls"]],
+        "helm" => &[&["helm_ls", "serve"]],
+        "vim" => &[&["vim-language-server", "--stdio"]],
+        "make" | "autoconf" => &[&["autotools-language-server"]],
         _ => &[],
     };
     candidates
@@ -123,7 +138,11 @@ pub fn install_command(lang: &str) -> Option<(&'static str, String)> {
     let (server, nixpkg, other) = install_table(lang)?;
     let has_nix = std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("nix").is_file()));
     if has_nix {
-        Some((server, format!("nix profile install nixpkgs#{nixpkg}")))
+        // (An expression's packages aren't one installable: none to offer.)
+        if nixpkg.starts_with("expr:") {
+            return (!other.is_empty()).then(|| (server, other.to_string()));
+        }
+        Some((server, format!("nix profile install {}", nixpkg.split_whitespace().map(|p| format!("nixpkgs#{p}")).collect::<Vec<_>>().join(" "))))
     } else if !other.is_empty() {
         Some((server, other.to_string()))
     } else {
@@ -131,7 +150,8 @@ pub fn install_command(lang: &str) -> Option<(&'static str, String)> {
     }
 }
 
-/// (server, nixpkgs attribute, the other way to install it).
+/// (server, nixpkgs attribute(s) holding the first candidate's program,
+/// the other way to install it).
 fn install_table(lang: &str) -> Option<(&'static str, &'static str, &'static str)> {
     Some(match lang {
         "bash" => ("bash-language-server", "bash-language-server", "npm install -g bash-language-server"),
@@ -141,13 +161,13 @@ fn install_table(lang: &str) -> Option<(&'static str, &'static str, &'static str
         "go" => ("gopls", "gopls", "go install golang.org/x/tools/gopls@latest"),
         "c" | "cpp" => ("clangd", "clang-tools", "sudo apt install clangd"),
         "java" => ("jdtls", "jdt-language-server", ""),
-        "ruby" => ("ruby-lsp", "rubyPackages.ruby-lsp", "gem install ruby-lsp"),
+        "ruby" => ("ruby-lsp", "ruby-lsp", "gem install ruby-lsp"),
         "lua" => ("lua-language-server", "lua-language-server", ""),
-        "json" | "html" | "css" => ("vscode-langservers-extracted", "vscode-langservers-extracted", "npm install -g vscode-langservers-extracted"),
+        "json" | "html" | "css" | "scss" | "less" => ("vscode-langservers-extracted", "vscode-langservers-extracted", "npm install -g vscode-langservers-extracted"),
         "yaml" => ("yaml-language-server", "yaml-language-server", "npm install -g yaml-language-server"),
         "toml" => ("taplo", "taplo", "cargo install taplo-cli --locked --features lsp"),
         "markdown" => ("marksman", "marksman", ""),
-        "nix" => ("nil", "nil", ""),
+        "nix" => ("nixd", "nixd nixfmt", ""),
         "zig" => ("zls", "zls", ""),
         "haskell" => ("haskell-language-server", "haskell-language-server", "ghcup install hls"),
         "ocaml" => ("ocaml-lsp", "ocamlPackages.ocaml-lsp", "opam install ocaml-lsp-server"),
@@ -155,37 +175,60 @@ fn install_table(lang: &str) -> Option<(&'static str, &'static str, &'static str
         "kotlin" => ("kotlin-language-server", "kotlin-language-server", ""),
         "c-sharp" => ("csharp-ls", "csharp-ls", "dotnet tool install --global csharp-ls"),
         "php" => ("intelephense", "intelephense", "npm install -g intelephense"),
+        "swift" => ("sourcekit-lsp", "sourcekit-lsp", ""),
         "dart" => ("dart", "dart", ""),
         "qml" | "qmljs" => ("qmlls", "kdePackages.qtdeclarative", ""),
         "sql" => ("sqls", "sqls", "go install github.com/sqls-server/sqls@latest"),
         "fish" => ("fish-lsp", "fish-lsp", "npm install -g fish-lsp"),
+        "nu" => ("nushell", "nushell", ""),
         "svelte" => ("svelte-language-server", "svelte-language-server", "npm install -g svelte-language-server"),
         "vue" => ("vue-language-server", "vue-language-server", "npm install -g @vue/language-server"),
+        "astro" => ("astro-language-server", "astro-language-server", "npm install -g @astrojs/language-server"),
+        "gleam" => ("gleam", "gleam", ""),
+        "elm" => ("elm-language-server", "elmPackages.elm-language-server", "npm install -g @elm-tooling/elm-language-server"),
         "typst" => ("tinymist", "tinymist", "cargo install tinymist"),
         "latex" | "bibtex" => ("texlab", "texlab", "cargo install texlab"),
-        "cmake" => ("cmake-language-server", "cmake-language-server", "pip install --user cmake-language-server"),
-        "dockerfile" => ("docker-langserver", "dockerfile-language-server-nodejs", "npm install -g dockerfile-language-server-nodejs"),
+        "cmake" => ("neocmakelsp", "neocmakelsp", "cargo install neocmakelsp"),
+        "dockerfile" => ("docker-langserver", "dockerfile-language-server", "npm install -g dockerfile-language-server-nodejs"),
         "hcl" => ("terraform-ls", "terraform-ls", ""),
         "scala" => ("metals", "metals", "cs install metals"),
         "clojure" => ("clojure-lsp", "clojure-lsp", ""),
-        "erlang" => ("erlang-ls", "erlang-ls", ""),
+        "erlang" => ("elp", "erlang-language-platform", ""),
         "fsharp" => ("fsautocomplete", "fsautocomplete", "dotnet tool install --global fsautocomplete"),
         "d" => ("serve-d", "serve-d", ""),
         "crystal" => ("crystalline", "crystalline", ""),
         "nim" => ("nimlangserver", "nimlangserver", "nimble install nimlangserver"),
         "odin" => ("ols", "ols", ""),
         "perl" => ("perlnavigator", "perlnavigator", "npm install -g perlnavigator-server"),
-        "gleam" => ("gleam", "gleam", ""),
-        "elm" => ("elm-language-server", "elmPackages.elm-language-server", "npm install -g @elm-tooling/elm-language-server"),
+        "r" => ("languageserver", "expr:rWrapper.override { packages = [ rPackages.languageserver ]; }", ""),
         "glsl" => ("glsl_analyzer", "glsl_analyzer", ""),
+        "wgsl" => ("wgsl-analyzer", "wgsl-analyzer", ""),
+        "solidity" => ("solc", "solc", ""),
         "vhdl" => ("vhdl_ls", "vhdl-ls", "cargo install vhdl_ls"),
         "verilog" => ("verible", "verible", ""),
+        "lean" => ("lean", "lean4", ""),
         "jsonnet" => ("jsonnet-language-server", "jsonnet-language-server", ""),
         "nickel" => ("nls", "nls", ""),
         "dhall" => ("dhall-lsp-server", "haskellPackages.dhall-lsp-server", ""),
+        "prisma" => ("prisma-language-server", "prisma-language-server", ""),
+        "groovy" => ("groovy-language-server", "groovy-language-server", ""),
         "fortran" => ("fortls", "fortls", "pip install --user fortls"),
-        "ada" => ("ada_language_server", "ada-language-server", ""),
+        "racket" => ("racket-langserver", "racket", "raco pkg install racket-langserver"),
         "just" => ("just-lsp", "just-lsp", "cargo install just-lsp"),
+        "awk" => ("awk-language-server", "awk-language-server", ""),
+        "xml" => ("lemminx", "lemminx", ""),
+        "proto" | "protobuf" => ("protols", "protols", "cargo install protols"),
+        "rego" => ("regal", "regal", ""),
+        "meson" => ("mesonlsp", "mesonlsp", ""),
+        "hyprlang" => ("hyprls", "hyprls", ""),
+        "nasm" | "gas" | "asm" => ("asm-lsp", "asm-lsp", "cargo install asm-lsp"),
+        "beancount" => ("beancount-language-server", "beancount-language-server", ""),
+        "slint" => ("slint-lsp", "slint-lsp", ""),
+        "templ" => ("templ", "templ", ""),
+        "starlark" | "bzl" => ("starpls", "starpls", ""),
+        "helm" => ("helm_ls", "helm-ls", ""),
+        "vim" => ("vim-language-server", "vim-language-server", ""),
+        "make" | "autoconf" => ("autotools-language-server", "autotools-language-server", ""),
         _ => return None,
     })
 }
@@ -196,6 +239,9 @@ pub fn language_id(lang: &str) -> &str {
         "bash" => "shellscript",
         "tsx" => "typescriptreact",
         "c-sharp" => "csharp",
+        "hcl" => "terraform",
+        "make" => "makefile",
+        "protobuf" => "proto",
         l => l,
     }
 }
@@ -425,20 +471,31 @@ pub struct LspClient {
     legend: Vec<String>,
     /// What the server said it can do.
     pub capabilities: Value,
+    /// Its settings (lsp_settings): sent once it's up, and asked for by section.
+    settings: Value,
 }
 
 impl LspClient {
     pub fn start(argv: &[String], root: &Path, lang: &str) -> std::io::Result<LspClient> {
-        Ok(Self::with_rpc(RpcProcess::spawn(argv, Some(root))?, root, lang))
+        let argv = crate::lsp_settings::fill_data(argv, root);
+        let (init, settings) = crate::lsp_settings::for_server(&crate::lsp_settings::program(&argv), root);
+        Ok(Self::with_rpc_settings(RpcProcess::spawn(&argv, Some(root))?, root, lang, init, settings))
     }
 
     /// Started in the project's environment (direnv's variables).
     pub fn start_env(argv: &[String], root: &Path, lang: &str, env: &HashMap<String, String>) -> std::io::Result<LspClient> {
-        Ok(Self::with_rpc(RpcProcess::spawn_env(argv, Some(root), env)?, root, lang))
+        let argv = crate::lsp_settings::fill_data(argv, root);
+        let (init, settings) = crate::lsp_settings::for_server(&crate::lsp_settings::program(&argv), root);
+        Ok(Self::with_rpc_settings(RpcProcess::spawn_env(&argv, Some(root), env)?, root, lang, init, settings))
     }
 
     /// A client over an already connected server.
     pub fn with_rpc(rpc: RpcProcess, root: &Path, lang: &str) -> LspClient {
+        Self::with_rpc_settings(rpc, root, lang, Value::Null, Value::Null)
+    }
+
+    /// The same, with the server's initializationOptions and settings.
+    pub fn with_rpc_settings(rpc: RpcProcess, root: &Path, lang: &str, init: Value, settings: Value) -> LspClient {
         let mut c = LspClient {
             rpc,
             root: root.to_path_buf(),
@@ -451,6 +508,7 @@ impl LspClient {
             dead: None,
             legend: Vec::new(),
             capabilities: Value::Null,
+            settings,
         };
         let root_uri = path_to_uri(root);
         let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -462,6 +520,7 @@ impl LspClient {
                 "clientInfo": {"name": "Turbine", "version": env!("CARGO_PKG_VERSION")},
                 "rootUri": root_uri,
                 "workspaceFolders": [{"uri": root_uri, "name": name}],
+                "initializationOptions": init,
                 "capabilities": {
                     "general": {"positionEncodings": ["utf-16"]},
                     "textDocument": {
@@ -490,7 +549,7 @@ impl LspClient {
                             "formats": ["relative"]
                         }
                     },
-                    "workspace": {"workspaceFolders": true, "configuration": false, "applyEdit": true, "symbol": {}, "workspaceEdit": {"documentChanges": true}, "inlayHint": {"refreshSupport": true}, "semanticTokens": {"refreshSupport": true}}
+                    "workspace": {"workspaceFolders": true, "configuration": true, "didChangeConfiguration": {"dynamicRegistration": false}, "applyEdit": true, "symbol": {}, "workspaceEdit": {"documentChanges": true}, "inlayHint": {"refreshSupport": true}, "semanticTokens": {"refreshSupport": true}}
                 }
             }),
         );
@@ -667,9 +726,10 @@ impl LspClient {
         // A request from the server: answer the ones that matter, refuse the rest.
         if let (Some(method), Some(id)) = (m.get("method").and_then(Value::as_str), m.get("id")) {
             let result = match method {
+                // (Its settings, by the sections it asks for.)
                 "workspace/configuration" => {
-                    let n = m["params"]["items"].as_array().map(|a| a.len()).unwrap_or(0);
-                    Value::Array(vec![Value::Null; n])
+                    let items = m["params"]["items"].as_array().cloned().unwrap_or_default();
+                    Value::Array(items.iter().map(|it| crate::lsp_settings::section(&self.settings, it["section"].as_str())).collect())
                 }
                 "window/workDoneProgress/create" | "client/registerCapability" | "client/unregisterCapability" => Value::Null,
                 // (The server knows more now, its indexing done: ask again.)
@@ -728,6 +788,10 @@ impl LspClient {
                     .map(|a| a.iter().map(|t| t.as_str().unwrap_or("").to_string()).collect())
                     .unwrap_or_default();
                 self.rpc.send(json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}));
+                // (Its settings, for servers that wait for them rather than ask.)
+                if !self.settings.is_null() {
+                    self.rpc.send(json!({"jsonrpc": "2.0", "method": "workspace/didChangeConfiguration", "params": {"settings": self.settings}}));
+                }
                 for q in std::mem::take(&mut self.queued) {
                     self.rpc.send(q);
                 }

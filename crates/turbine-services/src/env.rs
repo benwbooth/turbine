@@ -112,8 +112,21 @@ pub fn has_nix() -> bool {
 }
 
 /// A command to run a nixpkgs package's program without installing it.
+/// `pkg`: one attribute, several (space apart: "nixd nixfmt"), or
+/// `expr:` and a Nix expression over nixpkgs (a Python with debugpy:
+/// `expr:python3.withPackages (p: [ p.debugpy ])`).
 pub fn nix_shell(pkg: &str, argv: &[String]) -> Vec<String> {
-    let mut v = vec!["nix".to_string(), "--extra-experimental-features".into(), "nix-command flakes".into(), "shell".into(), format!("nixpkgs#{pkg}"), "-c".into()];
+    let mut v = vec!["nix".to_string(), "--extra-experimental-features".into(), "nix-command flakes".into(), "shell".into()];
+    match pkg.strip_prefix("expr:") {
+        // (The registry's nixpkgs, as `nixpkgs#…` uses: no NIX_PATH needed.)
+        Some(e) => {
+            v.push("--impure".into());
+            v.push("--expr".into());
+            v.push(format!("with (builtins.getFlake \"nixpkgs\").legacyPackages.${{builtins.currentSystem}}; {e}"));
+        }
+        None => v.extend(pkg.split_whitespace().map(|p| format!("nixpkgs#{p}"))),
+    }
+    v.push("-c".into());
     v.extend(argv.iter().cloned());
     v
 }

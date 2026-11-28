@@ -1494,8 +1494,13 @@ impl Workbench {
 
     fn update_guides(&mut self) {
         let done: Vec<_> = self.guide_rx.try_iter().collect();
-        for (_key, title, r) in done {
+        for (key, title, r) in done {
             self.guides_fetching = self.guides_fetching.saturating_sub(1);
+            // (A Topic Search's page closed before its search was done: it
+            // stays closed, rather than coming back over what's in front.)
+            if key == "topic" && !self.windows.iter().any(|w| w.special == Some("help") && w.win.title == format!("HELP: {title}")) {
+                continue;
+            }
             match r {
                 Ok(md) => self.show_help(&title, &md),
                 Err(e) => self.show_help(&title, &format!("# {title}\n\nThis guide couldn't be fetched:\n\n    {e}\n")),
@@ -5925,7 +5930,15 @@ mod tests {
         let start = Instant::now();
         while !f(wb) {
             wb.tick(Instant::now());
-            assert!(start.elapsed() < Duration::from_secs(15), "timed out waiting for {what}");
+            assert!(
+                start.elapsed() < Duration::from_secs(15),
+                "timed out waiting for {what}: said {:?}, lsp requests {:?}, search {:?} busy {}, front {:?}",
+                wb.message,
+                wb.lsp_requests.keys().collect::<Vec<_>>(),
+                wb.shell.search.status,
+                wb.shell.search.busy(),
+                wb.windows.last().map(|w| (&w.win.title, &w.lsp_key, w.special))
+            );
             std::thread::sleep(Duration::from_millis(5));
         }
     }
