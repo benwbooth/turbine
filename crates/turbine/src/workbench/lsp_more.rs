@@ -217,7 +217,9 @@ impl Workbench {
                     let has_inlay = self.lsp.get(&key).is_some_and(|c| !c.capabilities["inlayHintProvider"].is_null());
                     if let Some(c) = self.lsp.get_mut(&key) {
                         if want_inlay && has_inlay && !self.lspx.inlays_off {
-                            let rid = c.inlay_hints(&path, from, to);
+                            let end = w.ed.doc.line(to as usize);
+                            let col = end.trim_end_matches(['\n', '\r']).encode_utf16().count() as u32;
+                            let rid = c.inlay_hints(&path, from, to, col);
                             self.lspx.inlay_req.insert(id, (key.clone(), rid, v));
                         }
                         if want_sem && !self.lspx.semantic_off {

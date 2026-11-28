@@ -1,0 +1,450 @@
+//! DOS programs in C and C++: DJGPP (32-bit, DPMI), Open Watcom (16-bit
+//! real mode, or 32-bit with DOS/4GW) and Turbo C++ (16-bit), built with
+//! debug information, checked by their own compilers, run in DOSBox-X, a
+//! language server (clangd) that knows each one's headers and keywords, and
+//! — DJGPP — a debugger: a GDB stub linked into the program talks GDB's
+//! remote protocol over COM1, which DOSBox-X carries over TCP to GDB, which
+//! Turbine drives through its DAP.
+//!
+//! The toolchains come from Nix when they aren't installed: DJGPP from
+//! Turbine's own expression (nixpkgs' doesn't build), Open Watcom from
+//! nixpkgs (unfree: allowed for it alone), DOSBox-X from nixpkgs. Turbo C++
+//! isn't free: Turbine uses your copy (`turbo_dir` in `.turbine/dos.json`).
+//!
+//! A project is a DOS one by `.turbine/dos.json` (`{"toolchain": "djgpp" |
+//! "watcom" | "watcom16" | "turbo", "turbo_dir": "…"}`), else by its sources:
+//! DOS headers (<dos.h>, <conio.h>, <dpmi.h>, <i86.h>, <graphics.h>…).
+
+use std::path::{Path, PathBuf};
+
+use crate::build::sh_quote;
+
+/// Which DOS compiler.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Toolchain {
+    /// DJGPP: GCC, 32-bit protected mode (CWSDPMI).
+    Djgpp,
+    /// Open Watcom, 32-bit with DOS/4GW.
+    Watcom32,
+    /// Open Watcom, 16-bit real mode (large model).
+    Watcom16,
+    /// Borland Turbo C++ 3.0 (16-bit, your copy), compiled in DOSBox-X.
+    Turbo,
+}
+
+impl Toolchain {
+    pub fn name(self) -> &'static str {
+        match self {
+            Toolchain::Djgpp => "DJGPP",
+            Toolchain::Watcom32 => "Open Watcom (DOS/4GW)",
+            Toolchain::Watcom16 => "Open Watcom (16-bit)",
+            Toolchain::Turbo => "Turbo C++",
+        }
+    }
+}
+
+const DJGPP_NIX: &str = include_str!("../nix/djgpp.nix");
+const GDBSTUB_H: &str = include_str!("../nix/dos/gdbstub.h");
+const GDBSTUB_LICENSE: &str = include_str!("../nix/dos/LICENSE.gdbstub");
+
+/// The GDB stub's start, linked into a DJGPP debug build: before main, it
+/// waits for GDB on COM1 (no change to the program's own source).
+const TURBDBG_C: &str = r#"/* Turbine: the GDB stub (gdbstub.h, BSD-2-Clause, Mario Zechner), started
+   before main so a debug build waits for GDB on COM1. */
+#include <stdio.h>
+#define GDB_IMPLEMENTATION
+#include "gdbstub.h"
+__attribute__((constructor)) static void turbine_debug_start(void) { gdb_start(); }
+"#;
+
+/// Turbine's DOS folder in the cache: the DJGPP expression, the stub.
+pub fn cache() -> PathBuf {
+    let base = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".cache"));
+    let d = base.join("turbine").join("dos");
+    let _ = std::fs::create_dir_all(&d);
+    for (name, text) in [("djgpp.nix", DJGPP_NIX), ("gdbstub.h", GDBSTUB_H), ("LICENSE.gdbstub", GDBSTUB_LICENSE), ("turbdbg.c", TURBDBG_C)] {
+        let p = d.join(name);
+        if std::fs::read_to_string(&p).ok().as_deref() != Some(text) {
+            let _ = std::fs::write(&p, text);
+        }
+    }
+    d
+}
+
+/// The project's settings (`.turbine/dos.json`).
+fn settings(root: &Path) -> serde_json::Value {
+    std::fs::read_to_string(root.join(".turbine/dos.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(serde_json::Value::Null)
+}
+
+/// Your Turbo C++ folder (the one with BIN\TCC.EXE), from the settings.
+pub fn turbo_dir(root: &Path) -> Option<PathBuf> {
+    settings(root)["turbo_dir"].as_str().map(PathBuf::from).filter(|d| d.join("BIN").exists() || d.join("bin").exists())
+}
+
+/// Which toolchain a source's text points to, when it's a DOS program.
+pub fn detect(text: &str) -> Option<Toolchain> {
+    let has = |h: &str| text.contains(&format!("#include <{h}>")) || text.contains(&format!("#include<{h}>"));
+    if ["dpmi.h", "go32.h", "pc.h", "sys/nearptr.h", "sys/farptr.h", "sys/movedata.h", "crt0.h"].iter().any(|h| has(h)) || text.contains("__DJGPP__") {
+        return Some(Toolchain::Djgpp);
+    }
+    if ["i86.h", "graph.h"].iter().any(|h| has(h)) || text.contains("__WATCOMC__") || text.contains("_dos_setvect") {
+        let real = text.contains(" far ") || text.contains("__far") || text.contains("MK_FP");
+        return Some(if real { Toolchain::Watcom16 } else { Toolchain::Watcom32 });
+    }
+    if ["graphics.h", "alloc.h"].iter().any(|h| has(h)) || text.contains("__TURBOC__") {
+        return Some(Toolchain::Turbo);
+    }
+    if ["dos.h", "conio.h", "bios.h", "mem.h"].iter().any(|h| has(h)) {
+        return Some(Toolchain::Djgpp);
+    }
+    None
+}
+
+/// A file's DOS toolchain: the project's setting, else its own source's
+/// (None: not a DOS program).
+pub fn toolchain(file: &Path, root: &Path) -> Option<Toolchain> {
+    match settings(root)["toolchain"].as_str() {
+        Some("djgpp") => return Some(Toolchain::Djgpp),
+        Some("watcom" | "watcom32") => return Some(Toolchain::Watcom32),
+        Some("watcom16") => return Some(Toolchain::Watcom16),
+        Some("turbo" | "turboc" | "tc") => return Some(Toolchain::Turbo),
+        Some("none" | "") => return None,
+        _ => {}
+    }
+    std::fs::read_to_string(file).ok().and_then(|t| detect(&t))
+}
+
+/// A project's toolchain (for its language server): the setting, else the
+/// first of its C and C++ files that's a DOS program's.
+pub fn project_toolchain(root: &Path) -> Option<Toolchain> {
+    if settings(root)["toolchain"].is_string() {
+        return toolchain(&root.join("."), root);
+    }
+    sources(root).iter().take(200).find_map(|f| std::fs::read_to_string(f).ok().and_then(|t| detect(&t)))
+}
+
+/// The project's C and C++ files (not too deep, not build output).
+fn sources(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![(root.to_path_buf(), 0)];
+    while let Some((d, depth)) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            let name = e.file_name().to_string_lossy().to_lowercase();
+            if p.is_dir() {
+                if depth < 4 && !name.starts_with('.') && !matches!(name.as_str(), "target" | "build" | "node_modules") {
+                    stack.push((p, depth + 1));
+                }
+            } else if [".c", ".cpp", ".cc", ".cxx", ".h", ".hpp"].iter().any(|x| name.ends_with(x)) {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+const NIX: &str = "nix --extra-experimental-features 'nix-command flakes'";
+
+/// Shell: `$D` set to DJGPP's folder (built from Turbine's expression once).
+fn djgpp_root() -> String {
+    format!("D=$({NIX} build --impure --no-link --print-out-paths --file {}) &&", sh_quote(&cache().join("djgpp.nix").display().to_string()))
+}
+
+/// Shell: Open Watcom's tools on the PATH and `WATCOM` set (nixpkgs', unfree
+/// allowed for it alone, when it isn't installed).
+fn watcom_env() -> String {
+    if crate::rpc::on_path("wcl386") {
+        return String::new();
+    }
+    let expr = "with import (builtins.getFlake \"nixpkgs\") { system = builtins.currentSystem; config.allowUnfree = true; }; open-watcom-v2";
+    format!("W=$({NIX} build --impure --no-link --print-out-paths --expr {}) && export WATCOM=\"$W\" PATH=\"$W/binl64:$W/binl:$W/bin:$PATH\" INCLUDE=\"$W/h\" &&", sh_quote(expr))
+}
+
+/// The program a DOS build makes: the source's name, .EXE, beside it.
+pub fn exe(file: &Path) -> PathBuf {
+    file.with_extension("EXE")
+}
+
+/// Shell: build `file` with debug information (`stub`: DJGPP's GDB stub
+/// linked in, for debugging), the program's runtime pieces beside it.
+pub fn build_command(tc: Toolchain, file: &Path, root: &Path, stub: bool) -> String {
+    let f = sh_quote(&file.display().to_string());
+    let out = sh_quote(&exe(file).display().to_string());
+    let dir = sh_quote(&file.parent().unwrap_or(root).display().to_string());
+    let cpp = file.extension().is_some_and(|e| e != "c" && e != "C");
+    match tc {
+        Toolchain::Djgpp => {
+            let cc = if cpp { "i586-pc-msdosdjgpp-g++" } else { "i586-pc-msdosdjgpp-gcc" };
+            let (extra, inc) = if stub {
+                let c = cache();
+                (format!(" {}", sh_quote(&c.join("turbdbg.c").display().to_string())), format!(" -I{}", sh_quote(&c.display().to_string())))
+            } else {
+                (String::new(), String::new())
+            };
+            format!("{} \"$D/bin/{cc}\" -g -O0 -Wall{inc} -o {out} {f}{extra} && cp -f \"$D/cwsdpmi/CWSDPMI.EXE\" {dir}/", djgpp_root())
+        }
+        Toolchain::Watcom32 => {
+            let cc = if cpp { "wcl386 -xs" } else { "wcl386" };
+            format!("{} cd {dir} && {cc} -q -bt=dos -l=dos4g -d2 -fe={out} {f} && cp -f \"$WATCOM/binw/dos4gw.exe\" {dir}/DOS4GW.EXE", watcom_env())
+        }
+        Toolchain::Watcom16 => {
+            let cc = if cpp { "wcl -xs" } else { "wcl" };
+            format!("{} cd {dir} && {cc} -q -bt=dos -ml -d2 -fe={out} {f}", watcom_env())
+        }
+        Toolchain::Turbo => {
+            // (Inside DOSBox-X, the compiler's messages to a file, shown after.)
+            let Some(tc_dir) = turbo_dir(root) else {
+                return "echo 'Turbo C++ needs your copy: set \"turbo_dir\" (the folder with BIN\\TCC.EXE) in .turbine/dos.json' >&2; false".into();
+            };
+            let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let conf = dosbox_conf(
+                file.parent().unwrap_or(root),
+                &[
+                    format!("mount t \"{}\"", tc_dir.display()),
+                    // (TCC runs TLINK from the PATH.)
+                    "set PATH=T:\\BIN;%PATH%".into(),
+                    format!("T:\\BIN\\TCC.EXE -v -IT:\\INCLUDE -LT:\\LIB {name} > BUILD.LOG"),
+                    "exit".into(),
+                ],
+                None,
+                true,
+            );
+            // (DOS names it in capitals: HELLO.EXE for hello.c.)
+            let upper = sh_quote(&file.with_file_name(exe(file).file_name().unwrap_or_default().to_string_lossy().to_uppercase()).display().to_string());
+            format!(
+                "rm -f {out} {upper}; {} -silent -exit -conf {} >/dev/null 2>&1; cat {dir}/BUILD.LOG; grep -qiE '^(Error|Fatal)' {dir}/BUILD.LOG && exit 1; {{ [ -f {out} ] || mv -f {upper} {out}; }} && test -f {out}",
+                dosbox(),
+                sh_quote(&conf.display().to_string())
+            )
+        }
+    }
+}
+
+/// Shell: check a file for errors with its own compiler, nothing written.
+pub fn check_command(tc: Toolchain, file: &Path) -> Option<String> {
+    let f = sh_quote(&file.display().to_string());
+    match tc {
+        Toolchain::Djgpp => Some(format!("{} \"$D/bin/i586-pc-msdosdjgpp-gcc\" -fsyntax-only -Wall {f}", djgpp_root())),
+        Toolchain::Watcom32 => Some(format!("{} wcc386 -q -bt=dos -zs {f}", watcom_env())),
+        Toolchain::Watcom16 => Some(format!("{} wcc -q -bt=dos -ml -zs {f}", watcom_env())),
+        Toolchain::Turbo => None,
+    }
+}
+
+/// Shell: DOSBox-X (installed, else nixpkgs').
+pub fn dosbox() -> String {
+    if crate::rpc::on_path("dosbox-x") { "dosbox-x".into() } else { format!("{NIX} shell nixpkgs#dosbox-x -c dosbox-x") }
+}
+
+/// A DOSBox-X configuration in the cache: C: the program's folder, the
+/// commands, COM1 on a TCP port (debugging), and whether to exit at the end.
+pub fn dosbox_conf(dir: &Path, commands: &[String], com1_port: Option<u16>, exit: bool) -> PathBuf {
+    let mut c = String::from("[sdl]\nautolock = false\n[dosbox]\nquit warning = false\n[cpu]\ncycles = auto\n");
+    if let Some(p) = com1_port {
+        c.push_str(&format!("[serial]\nserial1 = nullmodem port:{p} transparent:1\n"));
+    }
+    c.push_str(&format!("[autoexec]\nmount c \"{}\"\nc:\n", dir.display()));
+    for cmd in commands {
+        c.push_str(cmd);
+        c.push('\n');
+    }
+    if exit {
+        c.push_str("exit\n");
+    }
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (dir, commands, com1_port).hash(&mut h);
+    let p = cache().join(format!("dosbox-{:016x}.conf", h.finish()));
+    let _ = std::fs::write(&p, c);
+    p
+}
+
+/// A DOSBox-X configuration for Turbo C++'s own tools (its IDE, Turbo
+/// Debugger): your copy at C:\TC — where they look for INCLUDE and LIB
+/// without an installer's TCCONFIG.TC — through a link in the cache; the
+/// program's folder as D:, current; then `command`.
+pub fn turbo_conf(dir: &Path, root: &Path, command: &str) -> Option<PathBuf> {
+    let tc = turbo_dir(root)?;
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    tc.hash(&mut h);
+    let c = cache().join(format!("tcroot-{:016x}", h.finish()));
+    let _ = std::fs::create_dir_all(&c);
+    let link = c.join("TC");
+    if std::fs::read_link(&link).ok().as_deref() != Some(tc.as_path()) {
+        let _ = std::fs::remove_file(&link);
+        #[cfg(unix)]
+        let _ = std::os::unix::fs::symlink(&tc, &link);
+    }
+    let mut t = String::from("[sdl]\nautolock = false\n[dosbox]\nquit warning = false\n[cpu]\ncycles = auto\n");
+    t.push_str(&format!("[autoexec]\nmount c \"{}\"\nmount d \"{}\"\nd:\nset PATH=C:\\TC\\BIN;%PATH%\n{command}\nexit\n", c.display(), dir.display()));
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (dir, command).hash(&mut h);
+    let p = cache().join(format!("dosbox-tc-{:016x}.conf", h.finish()));
+    std::fs::write(&p, t).ok()?;
+    Some(p)
+}
+
+/// Shell: build, then run the program in a DOSBox-X window (it closes when
+/// the program ends).
+pub fn run_command(tc: Toolchain, file: &Path, root: &Path) -> String {
+    let dir = file.parent().unwrap_or(root);
+    let name = exe(file).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let conf = dosbox_conf(dir, &[name], None, true);
+    format!("{} && {} -fastlaunch -conf {}", build_command(tc, file, root, false), dosbox(), sh_quote(&conf.display().to_string()))
+}
+
+/// Debugging a DJGPP program: the build (the stub linked in) that also
+/// starts DOSBox-X running it, COM1 on `port`, in the background; GDB then
+/// attaches through `localhost:port`.
+pub fn debug_build(file: &Path, root: &Path, port: u16) -> String {
+    let dir = file.parent().unwrap_or(root);
+    let name = exe(file).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let conf = dosbox_conf(dir, &[name], Some(port), true);
+    format!(
+        "{} && (setsid {} -fastlaunch -conf {} >/dev/null 2>&1 &) && sleep 4",
+        build_command(Toolchain::Djgpp, file, root, true),
+        dosbox(),
+        sh_quote(&conf.display().to_string())
+    )
+}
+
+/// clangd for a DOS project: a compile database in the cache with the
+/// toolchain's headers and macros (its keywords defined away, so clangd's
+/// parser takes them), filled in by a small script as clangd starts (the
+/// toolchain's Nix path isn't known before). `base`: clangd's command.
+pub fn clangd(root: &Path, base: &[String]) -> Option<Vec<String>> {
+    let tc = project_toolchain(root)?;
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    root.hash(&mut h);
+    let db = cache().join(format!("clangd-{:016x}", h.finish()));
+    let _ = std::fs::create_dir_all(&db);
+    let keywords: &[&str] = &[
+        "-Dfar=", "-Dnear=", "-Dhuge=", "-D_far=", "-D_near=", "-D_huge=", "-D__far=", "-D__near=", "-D__huge=", "-Dinterrupt=", "-D_interrupt=",
+        "-D__interrupt=", "-Dcdecl=", "-D_cdecl=", "-D__cdecl=", "-D_Cdecl=", "-Dpascal=", "-D_pascal=", "-D__pascal=", "-D__watcall=", "-D__loadds=",
+        "-D__saveregs=", "-D__export=", "-D_FAR=", "-D_NEAR=", "-D_FARFUNC=", "-D_CLASSTYPE=", "-D__based(x)=", "-D__segment=unsigned short",
+    ];
+    let (inc, defs, mode): (Vec<String>, Vec<&str>, &str) = match tc {
+        Toolchain::Djgpp => (
+            vec!["@DJGPP@/i586-pc-msdosdjgpp/sys-include".into(), "@DJGPP@/lib/gcc/i586-pc-msdosdjgpp/12.2.0/include".into()],
+            vec!["-D__DJGPP__=2", "-D__DJGPP=2", "-D__MSDOS__", "-D__MSDOS", "-DMSDOS", "-D__GO32__", "-D__GO32", "-DGO32"],
+            "-m32",
+        ),
+        Toolchain::Watcom32 => (vec!["@WATCOM@/h".into()], vec!["-D__WATCOMC__=1300", "-D__DOS__", "-D_DOS", "-D__386__", "-DM_I386", "-D_M_IX86=500"], "-m32"),
+        Toolchain::Watcom16 => (vec!["@WATCOM@/h".into()], vec!["-D__WATCOMC__=1300", "-D__DOS__", "-D_DOS", "-D__I86__", "-DM_I86", "-D_M_I86", "-D__LARGE__", "-D_M_IX86=0"], "-m16"),
+        Toolchain::Turbo => (
+            turbo_dir(root).map(|d| vec![d.join("INCLUDE").display().to_string()]).unwrap_or_default(),
+            vec!["-D__TURBOC__=0x0300", "-D__MSDOS__", "-D__SMALL__", "-D__CDECL__=1"],
+            "-m16",
+        ),
+    };
+    let mut flags: Vec<String> = vec!["clang".into(), "--target=i386-unknown-unknown".into(), mode.into(), "-nostdinc".into(), "-fms-extensions".into(), "-Wno-everything".into(), "-Wall".into()];
+    for i in &inc {
+        flags.push("-isystem".into());
+        flags.push(i.clone());
+    }
+    flags.extend(defs.iter().map(|d| d.to_string()));
+    if tc != Toolchain::Djgpp {
+        flags.extend(keywords.iter().map(|d| d.to_string()));
+    }
+    let entries: Vec<serde_json::Value> = sources(root)
+        .iter()
+        .take(2000)
+        .map(|f| {
+            let mut a = flags.clone();
+            a.push("-c".into());
+            a.push(f.display().to_string());
+            serde_json::json!({"directory": root, "file": f, "arguments": a})
+        })
+        .collect();
+    let _ = std::fs::write(db.join("compile_commands.in.json"), serde_json::to_string_pretty(&entries).unwrap_or_default());
+    // (The toolchain's path filled in, then clangd on the database.)
+    let fill = match tc {
+        Toolchain::Djgpp => format!("{} sed \"s|@DJGPP@|$D|g\"", djgpp_root()),
+        Toolchain::Watcom32 | Toolchain::Watcom16 => format!("{} sed \"s|@WATCOM@|$WATCOM|g\"", watcom_env()),
+        Toolchain::Turbo => "cat".into(),
+    };
+    let dbq = sh_quote(&db.display().to_string());
+    let clangd: Vec<String> = base.iter().map(|a| sh_quote(a)).collect();
+    let script = format!("{fill} {dbq}/compile_commands.in.json > {dbq}/compile_commands.json && exec {} --compile-commands-dir={dbq}", clangd.join(" "));
+    Some(vec!["sh".into(), "-c".into(), script])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_dos_programs_and_their_compilers() {
+        assert_eq!(detect("#include <dpmi.h>\nint main(){}"), Some(Toolchain::Djgpp));
+        assert_eq!(detect("#include <conio.h>\nint main(){}"), Some(Toolchain::Djgpp));
+        assert_eq!(detect("#include <i86.h>\nint main(){}"), Some(Toolchain::Watcom32));
+        assert_eq!(detect("#include <i86.h>\nchar far *v = MK_FP(0xa000, 0);"), Some(Toolchain::Watcom16));
+        assert_eq!(detect("#include <graphics.h>\nint main(){}"), Some(Toolchain::Turbo));
+        assert_eq!(detect("#include <stdio.h>\nint main(){}"), None);
+        let b = build_command(Toolchain::Djgpp, Path::new("/p/game.c"), Path::new("/p"), true);
+        assert!(b.contains("i586-pc-msdosdjgpp-gcc") && b.contains("-g -O0") && b.contains("turbdbg.c") && b.contains("CWSDPMI.EXE"), "{b}");
+        let c = dosbox_conf(Path::new("/p"), &["GAME.EXE".into()], Some(5123), true);
+        let t = std::fs::read_to_string(c).unwrap();
+        assert!(t.contains("serial1 = nullmodem port:5123") && t.contains("mount c \"/p\"") && t.contains("GAME.EXE\nexit"), "{t}");
+    }
+
+    /// A shell command run with DOSBox-X on a private X display (never the
+    /// desktop's), killed hard after.
+    #[cfg(test)]
+    fn on_private_display(cmd: &str, dir: &Path) -> std::process::Output {
+        let mut x = std::process::Command::new("nix")
+            .args(["shell", "nixpkgs#xorg.xvfb", "-c", "Xvfb", ":78", "-screen", "0", "1024x768x24"])
+            .env_remove("WAYLAND_DISPLAY")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(cmd)
+            .current_dir(dir)
+            .env_remove("WAYLAND_DISPLAY")
+            .env("DISPLAY", ":78")
+            .env("SDL_AUDIODRIVER", "dummy")
+            .output()
+            .unwrap();
+        let _ = x.kill();
+        let _ = std::process::Command::new("pkill").args(["-9", "-f", "Xvfb :78"]).status();
+        out
+    }
+
+    /// Turbo C++ (your copy: TURBINE_TURBO_DIR) builds a program in
+    /// DOSBox-X, reports a compile error, and the program runs.
+    #[test]
+    #[ignore]
+    fn live_turbo() {
+        let tc = std::env::var("TURBINE_TURBO_DIR").expect("TURBINE_TURBO_DIR: a Turbo C++ folder");
+        let dir = std::env::temp_dir().join(format!("turbine-turbo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".turbine")).unwrap();
+        std::fs::write(dir.join(".turbine/dos.json"), serde_json::json!({"toolchain": "turbo", "turbo_dir": tc}).to_string()).unwrap();
+        std::fs::write(dir.join("hello.c"), "#include <stdio.h>\nint main(void) {\n    int total = 0, i;\n    for (i = 0; i < 3; i++) total += i;\n    printf(\"total %d\\n\", total);\n    return 0;\n}\n").unwrap();
+        let file = dir.join("hello.c");
+        assert_eq!(toolchain(&file, &dir), Some(Toolchain::Turbo));
+        let b = build_command(Toolchain::Turbo, &file, &dir, false);
+        let out = on_private_display(&b, &dir);
+        let log = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "build `{b}`: {log}");
+        assert!(exe(&file).exists(), "no {}: {log}", exe(&file).display());
+        // (Run, its output to a file.)
+        let conf = dosbox_conf(&dir, &["HELLO.EXE > OUT.TXT".into()], None, true);
+        on_private_display(&format!("{} -silent -exit -conf {}", dosbox(), sh_quote(&conf.display().to_string())), &dir);
+        let said = std::fs::read_to_string(dir.join("OUT.TXT")).unwrap_or_default();
+        assert!(said.contains("total 3"), "ran: {said:?}");
+        // (An error fails the build, its message shown.)
+        std::fs::write(&file, "int main(void) { return x; }\n").unwrap();
+        let out = on_private_display(&b, &dir);
+        let log = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(!out.status.success() && log.contains("Undefined symbol 'x'"), "{log}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

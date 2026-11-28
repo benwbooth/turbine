@@ -158,6 +158,8 @@ fn default_lsp_spawner() -> LspSpawner {
                     turbine_services::env::Env::Loading => Default::default(),
                 };
                 let (argv, _from_nix) = lsp::server_in(lang, &env)?;
+                // (A DOS project's clangd: its toolchain's headers and keywords.)
+                let argv = if matches!(lang, "c" | "cpp") { turbine_services::dos::clangd(root, &argv).unwrap_or(argv) } else { argv };
                 return Some(LspClient::start_env(&argv, root, lang, &env));
             }
         };
@@ -1313,8 +1315,16 @@ impl Workbench {
             _ => dap::Prep { program: program.clone(), cwd: root.clone(), ..Default::default() },
         };
         let launch = Launch { program: prep.program.clone(), args, cwd: prep.cwd.clone(), stop_on_entry, extra: prep.extra.clone(), ..Default::default() };
+        // (A DOS program's debugger is GDB's, through the emulator's port.)
+        let lang = prep.adapter_lang.clone().unwrap_or(lang);
         if let Some(build) = prep.build {
             self.save_all_quietly();
+            // (Watcom's and Turbo C++'s own debuggers: the task opens them.)
+            if let Some(name) = &prep.external {
+                let t = turbine_services::build::Task { label: format!("Debug in {name}"), command: build, cwd: root.clone(), group: String::new(), default: false };
+                self.run_task(&t);
+                return;
+            }
             let t = turbine_services::build::Task { label: "Build for debugging".into(), command: build, cwd: root.clone(), group: String::new(), default: false };
             self.run_task(&t);
             self.debug_after_build = Some((lang, launch));

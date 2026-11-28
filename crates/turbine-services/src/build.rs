@@ -163,6 +163,12 @@ pub fn on_path(cmd: &str) -> bool {
 /// A command that checks one file for errors without running it (the
 /// first whose tool is installed). `root`: its project.
 pub fn check_command(lang: &str, file: &Path, root: &Path) -> Option<String> {
+    // (A DOS program: its own DOS compiler's check.)
+    if matches!(lang, "c" | "cpp") {
+        if let Some(tc) = crate::dos::toolchain(file, root) {
+            return crate::dos::check_command(tc, file);
+        }
+    }
     let f = sh_quote(&file.display().to_string());
     let in_cargo = root.join("Cargo.toml").exists();
     let candidates: Vec<(&str, String)> = match lang {
@@ -219,6 +225,12 @@ pub fn check_command(lang: &str, file: &Path, root: &Path) -> Option<String> {
 /// A command that runs a file (or its project) as a program: the first
 /// whose tool is installed (Tessera's runners, a file at a time).
 pub fn run_command(lang: &str, file: &Path, root: &Path) -> Option<String> {
+    // (A DOS program: built with its DOS compiler, run in DOSBox-X.)
+    if matches!(lang, "c" | "cpp") {
+        if let Some(tc) = crate::dos::toolchain(file, root) {
+            return Some(crate::dos::run_command(tc, file, root));
+        }
+    }
     let f = sh_quote(&file.display().to_string());
     let d = sh_quote(&file.parent().unwrap_or(root).display().to_string());
     let stem = sh_quote(&file.with_extension("").display().to_string());
@@ -347,8 +359,8 @@ pub struct ProblemParser {
     py_at: Option<(PathBuf, usize)>,
 }
 
-fn res() -> &'static [Regex; 7] {
-    static R: OnceLock<[Regex; 7]> = OnceLock::new();
+fn res() -> &'static [Regex; 9] {
+    static R: OnceLock<[Regex; 9]> = OnceLock::new();
     R.get_or_init(|| {
         [
             // file:line:col: severity: message
@@ -365,6 +377,10 @@ fn res() -> &'static [Regex; 7] {
             Regex::new(r"^\s*([^\s:][^:]*?):(\d+):\s*(.+)$").unwrap(),
             // sh -n: file: line N: message
             Regex::new(r"^([^:\s][^:]*): line (\d+): (.+)$").unwrap(),
+            // Borland (Turbo C++): Error FILE.C 12: message
+            Regex::new(r"^(Error|Warning|Fatal) (\S+) (\d+): (.+)$").unwrap(),
+            // Open Watcom: file.c(12): Error! E1011: message
+            Regex::new(r"^(\S[^(]*)\((\d+)\): (Error|Warning|Note)! (\w+: )?(.+)$").unwrap(),
         ]
     })
 }
@@ -377,6 +393,13 @@ impl ProblemParser {
     fn path(&self, p: &str) -> Option<PathBuf> {
         let p = PathBuf::from(p.trim());
         let full = if p.is_absolute() { p } else { self.cwd.join(p) };
+        // (A DOS compiler's name may differ in case: HELLO.C for hello.c.)
+        let full = if full.is_file() {
+            full
+        } else {
+            let (dir, name) = (full.parent()?.to_path_buf(), full.file_name()?.to_string_lossy().to_lowercase());
+            std::fs::read_dir(&dir).ok()?.flatten().map(|e| e.path()).find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().to_lowercase() == name))?
+        };
         // (Only real files: not "note: in expansion of…" and the like.)
         full.is_file().then(|| std::fs::canonicalize(&full).unwrap_or(full))
     }
@@ -403,6 +426,15 @@ impl ProblemParser {
                 self.py_at = None;
                 return Some(Problem { path: p, line, col: 0, severity: 1, message: t.to_string() });
             }
+        }
+        if let Some(c) = r[7].captures(l) {
+            let sev = if &c[1] == "Warning" { 2 } else { 1 };
+            return Some(Problem { path: self.path(&c[2])?, line: num(&c[3]), col: 0, severity: sev, message: c[4].trim().to_string() });
+        }
+        if let Some(c) = r[8].captures(l) {
+            let sev = match &c[3] { "Error" => 1, "Warning" => 2, _ => 3 };
+            let msg = format!("{}{}", c.get(4).map_or("", |m| m.as_str()), &c[5]);
+            return Some(Problem { path: self.path(&c[1])?, line: num(&c[2]), col: 0, severity: sev, message: msg });
         }
         if let Some(c) = r[0].captures(l) {
             let path = self.path(&c[1])?;
@@ -545,6 +577,13 @@ mod tests {
         assert_eq!((e.line, e.message.as_str()), (6, "NameError: name 'foo' is not defined"));
         let e = p.line("c.py:2:1: F821 undefined name 'y'").unwrap();
         assert_eq!((e.severity, e.message.as_str()), (1, "F821 undefined name 'y'"));
+        // (DOS compilers: Turbo C++'s, Open Watcom's, names in other case.)
+        let e = p.line("Error A.C 3: Undefined symbol 'x' in function main").unwrap();
+        assert_eq!((e.path, e.line, e.severity, e.message.as_str()), (canon("a.c"), 2, 1, "Undefined symbol 'x' in function main"));
+        let e = p.line("Warning a.c 5: 'i' is assigned a value that is never used in function main").unwrap();
+        assert_eq!((e.line, e.severity), (4, 2));
+        let e = p.line("a.c(7): Error! E1011: Symbol 'x' has not been declared").unwrap();
+        assert_eq!((e.path, e.line, e.severity, e.message.as_str()), (canon("a.c"), 6, 1, "E1011: Symbol 'x' has not been declared"));
         assert_eq!(p.line("note: some note about nothing"), None);
         assert_eq!(p.line("nowhere.rs:1:1: error: no such file"), None);
         std::fs::remove_dir_all(&dir).unwrap();

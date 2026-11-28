@@ -677,9 +677,11 @@ impl LspClient {
         self.request_kind(Kind::SignatureHelp, "textDocument/signatureHelp", Self::at(path, pos))
     }
 
-    pub fn inlay_hints(&mut self, path: &Path, from_line: u32, to_line: u32) -> i64 {
-        // (To the end of the last line asked for.)
-        let p = json!({"textDocument": {"uri": path_to_uri(path)}, "range": {"start": {"line": from_line, "character": 0}, "end": {"line": to_line, "character": 10000}}});
+    /// Inlay hints from the start of `from_line` to `to_col` (UTF-16, at
+    /// most the line's length: gopls refuses a column past its end) on
+    /// `to_line`.
+    pub fn inlay_hints(&mut self, path: &Path, from_line: u32, to_line: u32, to_col: u32) -> i64 {
+        let p = json!({"textDocument": {"uri": path_to_uri(path)}, "range": {"start": {"line": from_line, "character": 0}, "end": {"line": to_line, "character": to_col}}});
         self.request_kind(Kind::InlayHint, "textDocument/inlayHint", p)
     }
 
@@ -1085,5 +1087,146 @@ mod tests {
     fn hover_markup() {
         assert_eq!(hover_text(&json!({"kind": "markdown", "value": "**x**"})), "**x**");
         assert_eq!(hover_text(&json!([{"language": "rust", "value": "fn f()"}, "doc"])), "```rust\nfn f()\n```\n\ndoc");
+    }
+}
+
+/// Real servers on real files, a language at a time (they download
+/// through nix): `cargo test -p turbine-services lsp::live -- --ignored
+/// --test-threads=1`.
+#[cfg(test)]
+mod live {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// Open `files[0]` (the rest beside it, a project's) in `lang`'s
+    /// server: a hover at `at` (0-based line, column) says `want`; with
+    /// `inlays`, inlay hints come back for the file too.
+    fn check(lang: &str, files: &[(&str, &str)], at: (u32, u32), want: &str, inlays: bool) {
+        let dir = std::env::temp_dir().join(format!("turbine-lsp-{lang}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, text) in files {
+            let p = dir.join(name);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        let file = dir.join(files[0].0);
+        let (argv, nix) = server_in(lang, &HashMap::new()).unwrap_or_else(|| panic!("no server for {lang}"));
+        eprintln!("{lang}: {argv:?} (nix: {nix})");
+        let mut c = LspClient::start(&argv, &dir, lang).unwrap();
+        c.did_open(&file, 1, files[0].1);
+        let start = Instant::now();
+        let mut log: Vec<String> = Vec::new();
+        let mut hover: Option<String> = None;
+        let mut asked: Option<(i64, Instant)> = None;
+        let mut inlay: Option<i64> = None;
+        let mut got_inlays = !inlays;
+        while start.elapsed() < Duration::from_secs(900) && !(hover.is_some() && got_inlays) {
+            // (Ask again every few seconds: a server answers empty while indexing.)
+            if c.is_ready() && hover.is_none() && asked.is_none_or(|(_, t)| t.elapsed() > Duration::from_secs(3)) {
+                asked = Some((c.hover(&file, Pos { line: at.0, character: at.1 }), Instant::now()));
+            }
+            // (The file's own lines: a range past its end is refused.)
+            if c.is_ready() && hover.is_some() && !got_inlays && inlay.is_none() {
+                let lines: Vec<&str> = files[0].1.lines().collect();
+                let last = lines.len().saturating_sub(1);
+                inlay = Some(c.inlay_hints(&file, 0, last as u32, lines.get(last).map_or(0, |l| l.encode_utf16().count()) as u32));
+            }
+            for e in c.poll() {
+                match &e {
+                    LspEvent::Hover { id, text } if asked.is_some_and(|(a, _)| a == *id) && text.contains(want) => hover = Some(text.clone()),
+                    LspEvent::InlayHints { id, hints } if inlay == Some(*id) => {
+                        if hints.is_empty() {
+                            inlay = None;
+                        } else {
+                            got_inlays = true;
+                        }
+                    }
+                    LspEvent::Failed { id, .. } if inlay == Some(*id) => inlay = None,
+                    LspEvent::Exited(w) => panic!("{lang}: server exited: {w}\n{}", log.join("\n")),
+                    _ => {}
+                }
+                if log.len() < 400 {
+                    log.push(format!("{e:?}").chars().take(300).collect());
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(hover.is_some(), "{lang}: no hover with {want:?}\n{}", log.join("\n"));
+        assert!(got_inlays, "{lang}: no inlay hints\n{}", log.join("\n"));
+        c.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[ignore]
+    fn live_rust() {
+        check("rust", &[("src/main.rs", "fn twice(n: i32) -> i32 {\n    n * 2\n}\n\nfn main() {\n    let x = twice(4);\n    println!(\"{x}\");\n}\n"), ("Cargo.toml", "[package]\nname = \"p\"\nversion = \"0.1.0\"\nedition = \"2021\"\n")], (5, 13), "fn twice", true);
+    }
+
+    #[test]
+    #[ignore]
+    fn live_go() {
+        check("go", &[("main.go", "package main\n\nimport \"fmt\"\n\nfunc twice(n int) int { return n * 2 }\n\nfunc main() {\n\tx := twice(4)\n\tfmt.Println(x)\n}\n"), ("go.mod", "module p\n\ngo 1.21\n")], (7, 7), "func twice", true);
+    }
+
+    #[test]
+    #[ignore]
+    fn live_python() {
+        check("python", &[("p.py", "def twice(n: int) -> int:\n    return n * 2\n\nx = twice(4)\nprint(x)\n")], (3, 5), "twice", true);
+    }
+
+    #[test]
+    #[ignore]
+    fn live_typescript() {
+        check("typescript", &[("p.ts", "function twice(n: number) {\n  return n * 2;\n}\nconst x = twice(4);\nconsole.log(x);\n")], (3, 11), "twice", true);
+    }
+
+    #[test]
+    #[ignore]
+    fn live_c() {
+        check("c", &[("p.c", "#include <stdio.h>\nstatic int twice(int n) { return n * 2; }\nint main(void) {\n    int x = twice(4);\n    printf(\"%d\\n\", x);\n    return 0;\n}\n")], (3, 13), "twice", true);
+    }
+
+    #[test]
+    #[ignore]
+    fn live_lua() {
+        check("lua", &[("p.lua", "local function twice(n)\n  return n * 2\nend\nlocal x = twice(4)\nprint(x)\n")], (3, 11), "twice", false);
+    }
+
+    #[test]
+    #[ignore]
+    fn live_nix() {
+        check("nix", &[("p.nix", "let\n  twice = n: n * 2;\nin\ntwice 4\n")], (3, 1), "twice", false);
+    }
+
+    #[test]
+    #[ignore]
+    fn live_yaml() {
+        check("yaml", &[(".github/workflows/ci.yml", "name: ci\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n")], (4, 6), "runs-on", false);
+    }
+
+    #[test]
+    #[ignore]
+    fn live_zig() {
+        check("zig", &[("p.zig", "fn twice(n: u32) u32 {\n    return n * 2;\n}\npub fn main() void {\n    const x = twice(4);\n    _ = x;\n}\n")], (4, 15), "twice", true);
+    }
+
+    #[test]
+    #[ignore]
+    fn live_bash() {
+        check("bash", &[("p.sh", "#!/bin/bash\ntwice() {\n  echo $(($1 * 2))\n}\ntwice 4\n")], (4, 1), "twice", false);
+    }
+
+    #[test]
+    #[ignore]
+    fn live_haskell() {
+        check("haskell", &[("Main.hs", "module Main where\n\ntwice :: Int -> Int\ntwice n = n * 2\n\nmain :: IO ()\nmain = print (twice 4)\n")], (6, 15), "twice", false);
+    }
+
+    #[test]
+    #[ignore]
+    fn live_java() {
+        check("java", &[("Main.java", "public class Main {\n    static int twice(int n) { return n * 2; }\n    public static void main(String[] a) {\n        System.out.println(twice(4));\n    }\n}\n")], (3, 29), "twice", false);
     }
 }

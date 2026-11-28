@@ -53,6 +53,9 @@ fn adapter_candidates(lang: &str) -> &'static [Cand] {
         "php" => &[(&["php-debug-adapter"], false, "launch", "")],
         "perl" => &[(&["perl-debug-adapter"], false, "launch", "")],
         "kotlin" => &[(&["kotlin-debug-adapter"], false, "launch", "")],
+        // (A DJGPP program in DOSBox-X: GDB reads its COFF, attaches to the
+        // stub through COM1's TCP port; the serial line is slow.)
+        "dos-djgpp" => &[(&["gdb", "-i", "dap", "-ex", "set gnutarget coff-go32-exe", "-ex", "set remotetimeout 30", "-ex", "file {program}"], false, "attach", "gdb")],
         _ => &[],
     }
 }
@@ -105,6 +108,11 @@ pub struct Prep {
     pub program: PathBuf,
     pub cwd: PathBuf,
     pub extra: Value,
+    /// The adapter is another language's ("dos-djgpp": GDB for a DOS program).
+    pub adapter_lang: Option<String>,
+    /// The build itself starts the debugger (Watcom's and Turbo C++'s own,
+    /// in DOSBox-X): no adapter to start after it.
+    pub external: Option<String>,
 }
 
 /// How to debug `file` (in the project at `root`) for its language.
@@ -115,7 +123,14 @@ pub fn prepare(lang: &str, file: &Path, root: &Path) -> Prep {
     let stem = file.with_extension("");
     let s = q(&stem);
     let cargo = root.join("Cargo.toml").exists();
-    let mut p = Prep { build: None, program: file.to_path_buf(), cwd: root.to_path_buf(), extra: Value::Null };
+    let mut p = Prep { build: None, program: file.to_path_buf(), cwd: root.to_path_buf(), extra: Value::Null, adapter_lang: None, external: None };
+    // A DOS program: DJGPP's through GDB (a stub in the program, COM1 over
+    // TCP from DOSBox-X); Watcom's and Turbo C++'s own debuggers in DOSBox-X.
+    if matches!(lang, "c" | "cpp") {
+        if let Some(tc) = crate::dos::toolchain(file, root) {
+            return dos_prep(tc, file, root);
+        }
+    }
     // (A compiled language: built with debug information, unoptimized, next to the file.)
     let mut compiled = |cmd: String| {
         p.build = Some(cmd);
@@ -236,6 +251,49 @@ pub fn toolchain(lang: &str) -> &'static str {
         "go" => "go",
         _ => "",
     }
+}
+
+fn dos_prep(tc: crate::dos::Toolchain, file: &Path, root: &Path) -> Prep {
+    use crate::dos::{Toolchain, build_command, dosbox, dosbox_conf, exe, turbo_dir};
+    let dir = file.parent().unwrap_or(root).to_path_buf();
+    let name = exe(file).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut p = Prep { program: exe(file), cwd: dir.clone(), ..Default::default() };
+    match tc {
+        Toolchain::Djgpp => {
+            let port = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map(|a| a.port()).unwrap_or(5123);
+            p.build = Some(crate::dos::debug_build(file, root, port));
+            p.adapter_lang = Some("dos-djgpp".into());
+            p.extra = json!({"target": format!("localhost:{port}")});
+        }
+        Toolchain::Watcom32 | Toolchain::Watcom16 => {
+            // (WD inside DOSBox-X: WATCOM's own folder mounted as W:.)
+            let conf = dosbox_conf(&dir, &["set WATCOM=W:\\".into(), "set PATH=W:\\BINW;%PATH%".into(), format!("W:\\BINW\\WD.EXE {name}")], None, true);
+            let mount = "W=${WATCOM:-$W}; ".to_string();
+            p.build = Some(format!(
+                "{} && {mount}sed -i \"s|^c:$|mount w \\\"$W\\\"\\nc:|\" {} && {} -fastlaunch -conf {}",
+                build_command(tc, file, root, false),
+                crate::build::sh_quote(&conf.display().to_string()),
+                dosbox(),
+                crate::build::sh_quote(&conf.display().to_string())
+            ));
+            p.external = Some("Watcom Debugger (in DOSBox-X)".into());
+        }
+        Toolchain::Turbo => {
+            // (Turbo Debugger when your copy has it; else the IDE's own
+            // debugger — Turbo C++ 3.0's — on the source: F7/F8 to step,
+            // Ctrl+F7 to watch.)
+            let tc_dir = turbo_dir(root);
+            let td = tc_dir.as_ref().is_some_and(|d| d.join("BIN/TD.EXE").exists() || d.join("bin/td.exe").exists());
+            let src = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let run = if td { format!("C:\\TC\\BIN\\TD.EXE {name}") } else { format!("C:\\TC\\BIN\\TC.EXE {src}") };
+            p.build = Some(match crate::dos::turbo_conf(&dir, root, &run) {
+                Some(conf) => format!("{} && {} -fastlaunch -conf {}", build_command(tc, file, root, false), dosbox(), crate::build::sh_quote(&conf.display().to_string())),
+                None => build_command(tc, file, root, false),
+            });
+            p.external = Some(if td { "Turbo Debugger (in DOSBox-X)" } else { "Turbo C++'s debugger (in DOSBox-X)" }.into());
+        }
+    }
+    p
 }
 
 /// A .NET project's built program (bin/Debug/<framework>/<project>.dll).
@@ -599,6 +657,12 @@ impl DapClient {
                         evs.push(DapEvent::Evaluated { id, result: Err(why) });
                         return;
                     }
+                    // (A scope that can't be read — registers a GDB stub
+                    // doesn't send — shows empty; the others still show.)
+                    if let Pending::Variables(_) = kind {
+                        self.response(kind, &json!({"variables": []}), evs);
+                        return;
+                    }
                     evs.push(DapEvent::Failed(format!("{}{msg}{detail}", match &kind {
                         Pending::Launch => "launch: ",
                         Pending::Initialize => "initialize: ",
@@ -641,12 +705,13 @@ impl DapClient {
             }
             "stopped" => {
                 let reason = b["reason"].as_str().unwrap_or("pause").to_string();
-                // (An adapter that starts the program paused — rdbg, attached
-                // to — when Stop on Entry wasn't asked for: on to the
-                // breakpoints.)
+                // (An adapter that starts the program paused — rdbg; any
+                // attach, whose first stop is where it caught the program,
+                // as GDB's on a DOS program's stub — when Stop on Entry
+                // wasn't asked for: on to the breakpoints.)
                 let first = !self.stopped_once;
                 self.stopped_once = true;
-                if first && !self.launch.stop_on_entry && (reason == "entry" || (self.launch.request == "attach" && reason == "pause")) {
+                if first && !self.launch.stop_on_entry && (reason == "entry" || self.launch.request == "attach") {
                     if let Some(t) = b["threadId"].as_i64() {
                         self.thread = Some(t);
                     }
@@ -1071,13 +1136,31 @@ mod live {
         }
         let file = dir.join(files[0].0);
         let prep = prepare(lang, &file, &dir);
+        // (A DOS program's build starts DOSBox-X: on a private X display,
+        // never the desktop's.)
+        let dos = prep.adapter_lang.is_some();
+        let xvfb = dos.then(|| {
+            std::process::Command::new("nix")
+                .args(["shell", "nixpkgs#xorg.xvfb", "-c", "Xvfb", ":79", "-screen", "0", "1024x768x24"])
+                .env_remove("WAYLAND_DISPLAY")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap()
+        });
         if let Some(b) = &prep.build {
-            let out = std::process::Command::new("sh").arg("-c").arg(b).current_dir(&dir).output().unwrap();
+            let mut cmd = std::process::Command::new("sh");
+            cmd.arg("-c").arg(b).current_dir(&dir);
+            if dos {
+                cmd.env_remove("WAYLAND_DISPLAY").env("DISPLAY", ":79").env("SDL_AUDIODRIVER", "dummy");
+            }
+            let out = cmd.output().unwrap();
             assert!(out.status.success(), "build `{b}`: {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         }
         // (A .NET program is known once it's built.)
         let program = if matches!(lang, "c-sharp" | "fsharp") { dotnet_dll(&dir).unwrap_or(prep.program.clone()) } else { prep.program.clone() };
-        let (a, nix) = adapter_in(lang, &HashMap::new()).unwrap_or_else(|| panic!("no adapter for {lang}"));
+        let adapter_lang = prep.adapter_lang.clone().unwrap_or_else(|| lang.to_string());
+        let (a, nix) = adapter_in(&adapter_lang, &HashMap::new()).unwrap_or_else(|| panic!("no adapter for {lang}"));
         eprintln!("{lang}: {:?} (nix: {nix})", a.argv);
         let launch = Launch { program, cwd: prep.cwd.clone(), extra: prep.extra.clone(), ..Default::default() };
         let bps = BTreeMap::from([(file.clone(), BTreeSet::from([line]))]);
@@ -1109,6 +1192,10 @@ mod live {
         let has = vars.iter().any(|(_, vs)| vs.iter().any(|v| named(&v.name)));
         assert!(has, "{lang}: no `{var}` in {vars:#?}");
         c.stop();
+        if let Some(mut x) = xvfb {
+            let _ = std::process::Command::new("pkill").args(["-9", "-f", "dosbox-x -fastlaunch -conf"]).status();
+            let _ = x.kill();
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1202,6 +1289,12 @@ mod live {
     #[ignore]
     fn live_typescript() {
         debug("typescript", &[("prog.ts", "let total: number = 0;\nfor (let i = 0; i < 3; i++) total += i;\nconsole.log(total);\n")], 3, "total");
+    }
+
+    #[test]
+    #[ignore]
+    fn live_dos_djgpp() {
+        debug("c", &[("hello.c", "#include <stdio.h>\n#include <dos.h>\nint main(void) {\n    int total = 0;\n    for (int i = 0; i < 3; i++) total += i;\n    printf(\"total %d\\n\", total);\n    return 0;\n}\n")], 6, "total");
     }
 
     #[test]
