@@ -557,7 +557,8 @@ pub(super) fn draw(w: &mut EdWin, dv: Option<&mut DocView>, c: &mut Canvas, them
     let inner = w.win.inner();
     let s = &theme.scheme;
     let bar = Rect::new(inner.x, inner.y, inner.w, 1);
-    let bs = Style { fg: turbine_ui::theme::vga::CYAN, ..s.editor };
+    // (A bar in the menus' grey, apart from the page under it.)
+    let bs = s.menu;
     c.fill(bar, " ", bs);
     let mode = dv.as_ref().map_or(Mode::Source, |d| d.mode);
     let pw = dv.as_ref().is_none_or(|d| d.preview_wrap);
@@ -565,7 +566,7 @@ pub(super) fn draw(w: &mut EdWin, dv: Option<&mut DocView>, c: &mut Canvas, them
     let all_open = dv.as_ref().and_then(|d| d.tree.as_ref()).is_some_and(|t| t.all_open);
     for (r, _, label, _) in buttons(w, mode, pw, light, all_open) {
         let on = label.starts_with("(•)") || label.starts_with("[X]");
-        let st = if on { Style { fg: s.frame_active.fg, ..bs } } else { bs };
+        let st = if on { Style { attrs: turbine_ui::theme::Attrs { bold: true, ..bs.attrs }, ..bs } } else { Style { fg: s.menu_disabled.fg, ..bs } };
         c.print(r.x, r.y, &label, st);
     }
     let body = Workbench::doc_body(w);

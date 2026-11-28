@@ -109,6 +109,13 @@ impl Workbench {
                 _ => Style { fg: s.shadow.fg, ..base },
             };
             c.print(it.rect.x, it.rect.y, &it.label, st);
+            // (The command center's ends rounded, as the tabs' pills are,
+            // when the style draws Nerd Font glyphs.)
+            if it.action == "center" && theme.style.icons && it.rect.w > 4 {
+                let cap = Style { fg: st.bg, bg: base.bg, ..base };
+                c.print(it.rect.x, it.rect.y, crate::dock::CAP_LEFT, cap);
+                c.print(it.rect.right() - 1, it.rect.y, crate::dock::CAP_RIGHT, cap);
+            }
         }
     }
 

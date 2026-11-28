@@ -708,7 +708,9 @@ impl StructView {
         };
         // The search field.
         let field = Rect::new(r.x, r.y, r.w, 1);
-        let fs = if self.in_search && focused { s.input } else { Style { fg: turbine_ui::theme::vga::CYAN, ..base } };
+        // (A bar in the menus' grey, apart from the tree under it; the
+        // field's colours while typing in it.)
+        let fs = if self.in_search && focused { s.input } else { s.menu };
         c.fill(field, " ", fs);
         let count = if self.query.is_empty() { String::new() } else { format!("  {} found", self.matches) };
         let label = format!(" Search: {}{}", self.query, if self.in_search && focused { "_" } else { "" });
