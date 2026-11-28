@@ -12,33 +12,65 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
-/// The adapter for a language: (argv, the `type` its launch request wants).
-pub fn adapter_for(lang: &str) -> Option<Vec<String>> {
-    let candidates: &[&[&str]] = match lang {
-        "rust" | "c" | "cpp" | "zig" | "swift" => &[&["lldb-dap"], &["lldb-vscode"], &["codelldb", "--port", "0"], &["gdb", "-i", "dap"]],
-        "python" => &[&["python3", "-m", "debugpy.adapter"], &["python", "-m", "debugpy.adapter"]],
-        "go" => &[&["dlv", "dap"]],
-        "bash" => &[&["bash-debug-adapter"]],
-        "tessh" => &[&["tessh", "--dap"]],
-        "c-sharp" | "fsharp" => &[&["netcoredbg", "--interpreter=vscode"]],
-        "dart" => &[&["dart", "debug_adapter"]],
-        "haskell" => &[&["haskell-debug-adapter"]],
-        "ocaml" => &[&["ocamlearlybird", "debug"]],
-        "kotlin" => &[&["kotlin-debug-adapter"]],
-        "elixir" => &[&["elixir-debug-adapter"], &["elixir-ls-debugger"]],
-        "php" => &[&["php-debug-adapter"]],
-        "perl" => &[&["perl-debug-adapter"]],
-        "d" | "odin" | "nim" | "crystal" | "fortran" | "pascal" | "ada" | "v" | "hare" => &[&["lldb-dap"], &["gdb", "-i", "dap"]],
+/// A debug adapter: how to start it and talk to it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Adapter {
+    /// Its command. `{port}`: a free port (a TCP adapter's), `{program}`
+    /// and `{cwd}`: what's being debugged (adapters that start the program
+    /// themselves, as rdbg).
+    pub argv: Vec<String>,
+    /// It listens on `{port}` rather than talking on stdin and stdout.
+    pub tcp: bool,
+    /// "attach" when the adapter starts the program itself (rdbg).
+    pub request: &'static str,
+}
+
+/// (command, over TCP, request, nixpkgs package(s) holding it) per
+/// language, best first.
+type Cand = (&'static [&'static str], bool, &'static str, &'static str);
+
+fn adapter_candidates(lang: &str) -> &'static [Cand] {
+    const LLDB: Cand = (&["lldb-dap"], false, "launch", "lldb");
+    const GDB: Cand = (&["gdb", "-i", "dap"], false, "launch", "gdb");
+    match lang {
+        // (LLDB knows Rust's and Swift's types; GDB the rest as well.)
+        "rust" | "c" | "cpp" | "zig" | "swift" | "objc" | "d" | "odin" | "nim" | "crystal" | "v" | "hare" => &[LLDB, GDB, (&["codelldb", "--port", "{port}"], true, "launch", "vscode-extensions.vadimcn.vscode-lldb")],
+        "fortran" | "pascal" | "ada" | "basic" | "freebasic" | "cobol" => &[GDB, LLDB],
+        "python" => &[(&["python3", "-m", "debugpy.adapter"], false, "launch", "expr:python3.withPackages (p: [ p.debugpy ])"), (&["python", "-m", "debugpy.adapter"], false, "launch", "")],
+        "go" => &[(&["dlv", "dap", "--listen=127.0.0.1:{port}"], true, "launch", "delve go")],
+        // (rdbg runs the program and waits for the debugger to connect.)
+        "ruby" => &[(&["rdbg", "--open", "--host=127.0.0.1", "--port={port}", "{program}"], true, "attach", "rubyPackages.debug ruby")],
+        "tessh" => &[(&["tessh", "--dap"], false, "launch", "")],
+        // (VS Code's own JavaScript debugger: a parent session starts Node,
+        // a child one — startDebugging — debugs it.)
+        "javascript" | "typescript" | "tsx" => &[(&["js-debug", "{port}", "127.0.0.1"], true, "launch", "vscode-js-debug nodejs")],
+        "c-sharp" | "fsharp" => &[(&["netcoredbg", "--interpreter=vscode"], false, "launch", "netcoredbg dotnet-sdk")],
+        "dart" => &[(&["dart", "debug_adapter"], false, "launch", "dart")],
+        "haskell" => &[(&["haskell-debug-adapter"], false, "launch", "haskellPackages.haskell-debug-adapter haskellPackages.ghci-dap ghc")],
+        "ocaml" => &[(&["ocamlearlybird", "debug"], false, "launch", "ocamlPackages.earlybird ocaml")],
+        "elixir" => &[(&["elixir-debug-adapter"], false, "launch", ""), (&["elixir-ls-debugger"], false, "launch", "")],
+        "bash" => &[(&["bash-debug-adapter"], false, "launch", "")],
+        "php" => &[(&["php-debug-adapter"], false, "launch", "")],
+        "perl" => &[(&["perl-debug-adapter"], false, "launch", "")],
+        "kotlin" => &[(&["kotlin-debug-adapter"], false, "launch", "")],
         _ => &[],
-    };
-    let ok = |c: &&[&str]| {
-        if !on_path(c[0]) {
+    }
+}
+
+/// The adapter for a language in a project's environment: the first
+/// installed (direnv's PATH, else the process's), else its nixpkgs package
+/// through `nix shell` (the bool: from nixpkgs, its first start downloads it).
+pub fn adapter_in(lang: &str, env: &HashMap<String, String>) -> Option<(Adapter, bool)> {
+    let cands = adapter_candidates(lang);
+    let installed = |c: &Cand| {
+        let prog = c.0[0];
+        if crate::env::find_program(prog, env).is_none() && !on_path(prog) {
             return false;
         }
-        // debugpy: only when the module is there.
-        if c.len() > 2 && c[1] == "-m" {
-            return std::process::Command::new(c[0])
-                .args(["-c", &format!("import {}", c[2].split('.').next().unwrap_or(""))])
+        // (debugpy: only when the module is there.)
+        if c.0.len() > 2 && c.0[1] == "-m" {
+            return std::process::Command::new(prog)
+                .args(["-c", &format!("import {}", c.0[2].split('.').next().unwrap_or(""))])
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .status()
@@ -46,7 +78,172 @@ pub fn adapter_for(lang: &str) -> Option<Vec<String>> {
         }
         true
     };
-    candidates.iter().find(|c| ok(c)).map(|c| c.iter().map(|s| s.to_string()).collect())
+    let mk = |c: &Cand, argv: Vec<String>| Adapter { argv, tcp: c.1, request: c.2 };
+    if let Some(c) = cands.iter().find(|c| installed(c)) {
+        return Some((mk(c, c.0.iter().map(|s| s.to_string()).collect()), false));
+    }
+    if crate::env::has_nix() {
+        if let Some(c) = cands.iter().find(|c| !c.3.is_empty()) {
+            let argv: Vec<String> = c.0.iter().map(|s| s.to_string()).collect();
+            return Some((mk(c, crate::env::nix_shell(c.3, &argv)), true));
+        }
+    }
+    None
+}
+
+/// The adapter for a language (its command), the first installed.
+pub fn adapter_for(lang: &str) -> Option<Vec<String>> {
+    adapter_in(lang, &HashMap::new()).filter(|(_, nix)| !nix).map(|(a, _)| a.argv)
+}
+
+/// What to do before debugging a file, and how: the build that makes a
+/// program with debug information (None: nothing to build), the program,
+/// and the adapter's launch fields.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Prep {
+    pub build: Option<String>,
+    pub program: PathBuf,
+    pub cwd: PathBuf,
+    pub extra: Value,
+}
+
+/// How to debug `file` (in the project at `root`) for its language.
+pub fn prepare(lang: &str, file: &Path, root: &Path) -> Prep {
+    let q = |p: &Path| crate::build::sh_quote(&p.display().to_string());
+    let f = q(file);
+    let dir = file.parent().unwrap_or(root).to_path_buf();
+    let stem = file.with_extension("");
+    let s = q(&stem);
+    let cargo = root.join("Cargo.toml").exists();
+    let mut p = Prep { build: None, program: file.to_path_buf(), cwd: root.to_path_buf(), extra: Value::Null };
+    // (A compiled language: built with debug information, unoptimized, next to the file.)
+    let mut compiled = |cmd: String| {
+        p.build = Some(cmd);
+        p.program = stem.clone();
+    };
+    match lang {
+        "rust" if cargo => {
+            let name = std::fs::read_to_string(root.join("Cargo.toml"))
+                .ok()
+                .and_then(|t| t.lines().find_map(|l| l.trim().strip_prefix("name").map(|r| r.trim_start_matches([' ', '=']).trim().trim_matches('"').to_string())))
+                .unwrap_or_else(|| "main".into());
+            p.build = Some("cargo build".into());
+            p.program = root.join("target/debug").join(name);
+            p.extra = json!({"sourceLanguages": ["rust"]});
+        }
+        "rust" => {
+            compiled(format!("rustc --edition 2024 -g -C opt-level=0 -o {s} {f}"));
+            p.extra = json!({"sourceLanguages": ["rust"]});
+        }
+        "c" => compiled(format!("cc -g -O0 -Wall -o {s} {f}")),
+        "cpp" => compiled(format!("c++ -g -O0 -Wall -std=c++23 -o {s} {f}")),
+        // (LLVM's backend: the self-hosted one's debug information has no locals yet.)
+        "zig" => compiled(format!("zig build-exe -O Debug -fllvm -femit-bin={s} {f}")),
+        "swift" => compiled(format!("swiftc -g -Onone -o {s} {f}")),
+        "d" => compiled(format!("ldc2 -g -O0 -of={s} {f} || dmd -g -of={s} {f}")),
+        "nim" => compiled(format!("nim c --debugger:native --opt:none -o:{s} {f}")),
+        "crystal" => compiled(format!("crystal build --debug -o {s} {f}")),
+        "odin" => compiled(format!("odin build {f} -file -debug -out:{s}")),
+        "fortran" => compiled(format!("gfortran -g -O0 -o {s} {f}")),
+        "pascal" => compiled(format!("fpc -g -O- -o{s} {f}")),
+        "ada" => compiled(format!("gnatmake -g -O0 -o {s} {f}")),
+        "basic" | "freebasic" => {
+            // (QBasic's dialect when the file has none of its own.)
+            let qb = std::fs::read_to_string(file).is_ok_and(|t| !t.to_ascii_lowercase().contains("#lang"));
+            // (Nix's compiler wrapper adds -Wformat-security, which fbc's
+            // generated C trips over: off for its build.)
+            compiled(format!("NIX_HARDENING_ENABLE= fbc -g {}{f} -x {s}", if qb { "-lang qb " } else { "" }));
+        }
+        "python" => {
+            let mut e = json!({"type": "python", "console": "internalConsole", "justMyCode": true, "redirectOutput": true});
+            // (The project's own Python, when it has a .venv.)
+            let venv = root.join(".venv/bin/python");
+            if venv.exists() {
+                e["python"] = json!(venv);
+            }
+            p.extra = e;
+        }
+        "go" => {
+            // (dlv builds the package the file is in itself.)
+            p.program = dir;
+            // (No repository: go's VCS stamping would fail the build.)
+            p.extra = if root.join(".git").exists() { json!({"mode": "debug"}) } else { json!({"mode": "debug", "buildFlags": "-buildvcs=false"}) };
+        }
+        "c-sharp" | "fsharp" => {
+            p.build = Some("dotnet build -c Debug".into());
+            p.program = dotnet_dll(root).unwrap_or_else(|| root.join("bin/Debug"));
+        }
+        "ocaml" => {
+            p.build = Some(format!("ocamlfind ocamlc -g -package str,unix -linkpkg -o {s}.bc {f} || ocamlc -g -o {s}.bc {f}"));
+            p.program = stem.with_extension("bc");
+        }
+        "haskell" => {
+            p.extra = json!({
+                "type": "ghc", "workspace": root, "startup": file, "startupFunc": "", "startupArgs": "", "mainArgs": "",
+                "ghciPrompt": "H>>= ", "ghciInitialPrompt": "ghci>", "ghciCmd": format!("ghci-dap --interactive -i -i{}", dir.display()),
+                "ghciEnv": {}, "logFile": std::env::temp_dir().join("turbine-hda.log"), "logLevel": "WARNING", "forceInspect": false,
+            });
+        }
+        "elixir" => p.extra = json!({"type": "mix_task", "task": "run", "taskArgs": [file], "projectDir": root}),
+        "dart" => p.extra = json!({"type": "dart"}),
+        // (rdbg's paths are a remote machine's unless it's told they're ours.)
+        "ruby" => p.extra = json!({"type": "rdbg", "localfs": true}),
+        "javascript" => p.extra = json!({"type": "pwa-node", "console": "internalConsole", "outputCapture": "std", "sourceMaps": true}),
+        // (Node runs TypeScript itself, its types stripped.)
+        "typescript" | "tsx" => {
+            p.extra = json!({"type": "pwa-node", "console": "internalConsole", "outputCapture": "std", "sourceMaps": true, "runtimeArgs": ["--experimental-strip-types"]})
+        }
+        _ => {}
+    }
+    // (Its compiler not installed: the build in a `nix shell` that has it.)
+    if let Some(b) = &p.build {
+        let tool = b.split_whitespace().find(|w| !w.contains('=')).unwrap_or("");
+        let pkg = toolchain(lang);
+        if !pkg.is_empty() && !on_path(tool) && crate::env::has_nix() {
+            // (fbc links its runtime's libraries itself, so they need to be
+            // on its path: nix's, as no compiler wrapper adds them.)
+            let b = if matches!(lang, "basic" | "freebasic") {
+                let libs = "$(nix --extra-experimental-features 'nix-command flakes' build --no-link --print-out-paths nixpkgs#ncurses.out nixpkgs#libffi.out nixpkgs#gpm nixpkgs#xorg.libX11.out nixpkgs#xorg.libXext.out nixpkgs#xorg.libXpm.out nixpkgs#xorg.libXrandr.out nixpkgs#xorg.libXrender.out | sed 's|$|/lib|; s|^|-p |' | tr '\n' ' ')";
+                b.replacen(" -x ", &format!(" {libs} -x "), 1)
+            } else {
+                b.clone()
+            };
+            let argv = crate::env::nix_shell(pkg, &["sh".to_string(), "-c".into(), b]);
+            p.build = Some(argv.iter().map(|a| crate::build::sh_quote(a)).collect::<Vec<_>>().join(" "));
+        }
+    }
+    p
+}
+
+/// The nixpkgs package(s) with a language's compiler (for a build when
+/// it isn't installed).
+pub fn toolchain(lang: &str) -> &'static str {
+    match lang {
+        "c" | "cpp" => "gcc",
+        "rust" => "rustc cargo",
+        "zig" => "zig",
+        "swift" => "swift",
+        "d" => "ldc",
+        "nim" => "nim",
+        "crystal" => "crystal",
+        "odin" => "odin",
+        "fortran" => "gfortran",
+        "pascal" => "fpc",
+        "ada" => "gnat",
+        "basic" | "freebasic" => "fbc",
+        "c-sharp" | "fsharp" => "dotnet-sdk",
+        "ocaml" => "ocaml ocamlPackages.findlib",
+        "go" => "go",
+        _ => "",
+    }
+}
+
+/// A .NET project's built program (bin/Debug/<framework>/<project>.dll).
+pub fn dotnet_dll(root: &Path) -> Option<PathBuf> {
+    let proj = std::fs::read_dir(root).ok()?.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "csproj" || e == "fsproj"))?;
+    let name = proj.file_stem()?.to_string_lossy().into_owned();
+    let debug = root.join("bin/Debug");
+    std::fs::read_dir(&debug).ok()?.flatten().map(|e| e.path().join(format!("{name}.dll"))).find(|p| p.exists())
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -127,6 +324,9 @@ pub struct Launch {
     pub name: String,
     /// Extra fields for the adapter's launch request (adapter specific).
     pub extra: Value,
+    /// Send `extra` as the request's arguments exactly (a child session's
+    /// configuration, from the adapter itself).
+    pub exact: bool,
 }
 
 pub struct DapClient {
@@ -149,11 +349,34 @@ pub struct DapClient {
     /// Scopes being gathered for one stop: (name, variables) in order.
     gathering: Vec<(String, Option<Vec<Variable>>)>,
     dead: Option<String>,
+    /// The session this one is a child of (js-debug's: the parent starts
+    /// the program, the child debugs it), kept for its connection.
+    parent: Option<Box<DapClient>>,
+    /// A child session the adapter asked for: (configuration, request).
+    child_wanted: Option<(Value, String)>,
+    /// It has stopped before (the first stop may be the program's start).
+    stopped_once: bool,
 }
 
 impl DapClient {
     pub fn start(argv: &[String], launch: Launch, breakpoints: BTreeMap<PathBuf, BTreeSet<u32>>) -> std::io::Result<DapClient> {
         let rpc = RpcProcess::spawn(argv, Some(&launch.cwd))?;
+        Ok(Self::with_rpc(rpc, launch, breakpoints))
+    }
+
+    /// Start an adapter (stdin/stdout or TCP) for `launch`, in the
+    /// project's environment: `{program}` and `{cwd}` in its command filled
+    /// in, attach when the adapter starts the program itself.
+    pub fn start_adapter(a: &Adapter, mut launch: Launch, breakpoints: BTreeMap<PathBuf, BTreeSet<u32>>, env: &HashMap<String, String>) -> std::io::Result<DapClient> {
+        let argv: Vec<String> = a
+            .argv
+            .iter()
+            .map(|x| x.replace("{program}", &launch.program.display().to_string()).replace("{cwd}", &launch.cwd.display().to_string()))
+            .collect();
+        if a.request == "attach" && (launch.request.is_empty() || launch.request == "launch") {
+            launch.request = "attach".into();
+        }
+        let rpc = if a.tcp { RpcProcess::spawn_tcp(&argv, Some(&launch.cwd), env)? } else { RpcProcess::spawn_env(&argv, Some(&launch.cwd), env)? };
         Ok(Self::with_rpc(rpc, launch, breakpoints))
     }
 
@@ -172,6 +395,9 @@ impl DapClient {
             running: false,
             gathering: Vec::new(),
             dead: None,
+            parent: None,
+            child_wanted: None,
+            stopped_once: false,
         };
         c.request(
             Pending::Initialize,
@@ -179,7 +405,7 @@ impl DapClient {
             json!({
                 "clientID": "turbine", "clientName": "Turbine", "adapterID": "turbine",
                 "linesStartAt1": true, "columnsStartAt1": true, "pathFormat": "path",
-                "supportsVariableType": true, "supportsRunInTerminalRequest": false
+                "supportsVariableType": true, "supportsRunInTerminalRequest": false, "supportsStartDebuggingRequest": true
             }),
         );
         c
@@ -334,6 +560,28 @@ impl DapClient {
                 Incoming::Message(m) => self.message(m, &mut evs),
             }
         }
+        // (The parent's program output still shows; its own end is the child's.)
+        if let Some(p) = &mut self.parent {
+            for e in p.poll() {
+                if matches!(e, DapEvent::Output { .. } | DapEvent::Log(_)) {
+                    evs.push(e);
+                }
+            }
+        }
+        // A child session: it becomes this client (the one stepping and
+        // stopping), the parent kept inside it.
+        if let (Some((conf, request)), Some(port)) = (self.child_wanted.take(), self.rpc.port()) {
+            match RpcProcess::connect_tcp(port, &self.rpc.name) {
+                Ok(rpc) => {
+                    let launch = Launch { request, extra: conf, exact: true, cwd: self.launch.cwd.clone(), name: self.launch.name.clone(), ..Default::default() };
+                    let mut child = DapClient::with_rpc(rpc, launch, self.breakpoints.clone());
+                    child.options = self.options.clone();
+                    std::mem::swap(self, &mut child);
+                    self.parent = Some(Box::new(child));
+                }
+                Err(e) => evs.push(DapEvent::Failed(format!("child session: {e}"))),
+            }
+        }
         evs
     }
 
@@ -361,10 +609,18 @@ impl DapClient {
                 self.response(kind, &m["body"], evs);
             }
             Some("request") => {
-                // Reverse requests (runInTerminal, startDebugging): not supported.
                 let seq = m["seq"].as_i64().unwrap_or(0);
                 let cmd = m["command"].as_str().unwrap_or("");
-                self.rpc.send(json!({"seq": self.seq, "type": "response", "request_seq": seq, "success": false, "command": cmd, "message": "not supported"}));
+                // startDebugging (js-debug's child sessions): a second
+                // connection runs it, once this poll is done. runInTerminal:
+                // not supported (programs run in the adapter's own console).
+                if cmd == "startDebugging" && self.rpc.port().is_some() {
+                    let a = &m["arguments"];
+                    self.child_wanted = Some((a["configuration"].clone(), a["request"].as_str().unwrap_or("launch").to_string()));
+                    self.rpc.send(json!({"seq": self.seq, "type": "response", "request_seq": seq, "success": true, "command": cmd}));
+                } else {
+                    self.rpc.send(json!({"seq": self.seq, "type": "response", "request_seq": seq, "success": false, "command": cmd, "message": "not supported"}));
+                }
                 self.seq += 1;
             }
             _ => {}
@@ -384,8 +640,26 @@ impl DapClient {
                 self.running = true;
             }
             "stopped" => {
-                self.running = false;
                 let reason = b["reason"].as_str().unwrap_or("pause").to_string();
+                // (An adapter that starts the program paused — rdbg, attached
+                // to — when Stop on Entry wasn't asked for: on to the
+                // breakpoints.)
+                let first = !self.stopped_once;
+                self.stopped_once = true;
+                if first && !self.launch.stop_on_entry && (reason == "entry" || (self.launch.request == "attach" && reason == "pause")) {
+                    if let Some(t) = b["threadId"].as_i64() {
+                        self.thread = Some(t);
+                    }
+                    // (Its main file is loaded only now — rdbg's: the
+                    // breakpoints again, so they're placed in it.)
+                    let paths: Vec<PathBuf> = self.breakpoints.keys().cloned().collect();
+                    for p in paths {
+                        self.send_breakpoints(&p);
+                    }
+                    self.request(Pending::Other("continue".into()), "continue", json!({"threadId": self.thread.unwrap_or(1)}));
+                    return;
+                }
+                self.running = false;
                 match b["threadId"].as_i64() {
                     Some(t) => {
                         self.thread = Some(t);
@@ -452,6 +726,10 @@ impl DapClient {
                     for (k, v) in extra {
                         a.insert(k.clone(), v.clone());
                     }
+                }
+                // (A child session's configuration goes as it came.)
+                if self.launch.exact {
+                    args = self.launch.extra.clone();
                 }
                 let command = if request == "attach" { "attach" } else { "launch" };
                 self.request(Pending::Launch, command, args);
@@ -529,13 +807,22 @@ impl DapClient {
     }
 }
 
+/// A variable's name as written in the source: FreeBASIC's debug
+/// information calls TOTAL `TOTAL$0`.
+fn plain_name(n: &str) -> String {
+    match n.rsplit_once('$') {
+        Some((a, d)) if !a.is_empty() && !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()) && a.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_') => a.to_string(),
+        _ => n.to_string(),
+    }
+}
+
 fn variables(b: &Value) -> Vec<Variable> {
     b["variables"]
         .as_array()
         .map(|a| {
             a.iter()
                 .map(|v| Variable {
-                    name: v["name"].as_str().unwrap_or("").to_string(),
+                    name: plain_name(v["name"].as_str().unwrap_or("")),
                     value: v["value"].as_str().unwrap_or("").to_string(),
                     kind: v["type"].as_str().unwrap_or("").to_string(),
                     reference: v["variablesReference"].as_i64().unwrap_or(0),
@@ -562,6 +849,13 @@ pub fn lang_for_type(kind: &str) -> &'static str {
         "debugpy" | "python" => "python",
         "go" | "delve" => "go",
         "bashdb" => "bash",
+        "coreclr" | "netcoredbg" => "c-sharp",
+        "dart" => "dart",
+        "ghc" => "haskell",
+        "ocaml.earlybird" | "ocaml" => "ocaml",
+        "mix_task" => "elixir",
+        "rdbg" | "ruby_lsp" => "ruby",
+        "tessh" => "tessh",
         _ => "",
     }
 }
@@ -695,6 +989,7 @@ pub fn launch_configs(root: &Path, file: Option<&Path>) -> Vec<LaunchConfig> {
                     request: if s("request").is_empty() { "launch".into() } else { s("request") },
                     name: s("name"),
                     extra,
+                    exact: false,
                 },
             }
         })
@@ -753,5 +1048,171 @@ mod tests {
         let evs = wait(&mut c, |e| matches!(e, DapEvent::Terminated));
         assert!(evs.iter().any(|e| matches!(e, DapEvent::Output { text, .. } if text == "three\n")));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+/// Real adapters on real programs, a language at a time (they download
+/// compilers and adapters through nix): `cargo test -p turbine-services
+/// live_ -- --ignored --test-threads=1`.
+#[cfg(test)]
+mod live {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// Debug `files[0]` (more files beside it: a project's) for `lang`, a
+    /// breakpoint on `line`: it stops there, a variable called `var` among
+    /// the top frame's.
+    fn debug(lang: &str, files: &[(&str, &str)], line: u32, var: &str) {
+        let dir = std::env::temp_dir().join(format!("turbine-live-{lang}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, text) in files {
+            std::fs::write(dir.join(name), text).unwrap();
+        }
+        let file = dir.join(files[0].0);
+        let prep = prepare(lang, &file, &dir);
+        if let Some(b) = &prep.build {
+            let out = std::process::Command::new("sh").arg("-c").arg(b).current_dir(&dir).output().unwrap();
+            assert!(out.status.success(), "build `{b}`: {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        }
+        // (A .NET program is known once it's built.)
+        let program = if matches!(lang, "c-sharp" | "fsharp") { dotnet_dll(&dir).unwrap_or(prep.program.clone()) } else { prep.program.clone() };
+        let (a, nix) = adapter_in(lang, &HashMap::new()).unwrap_or_else(|| panic!("no adapter for {lang}"));
+        eprintln!("{lang}: {:?} (nix: {nix})", a.argv);
+        let launch = Launch { program, cwd: prep.cwd.clone(), extra: prep.extra.clone(), ..Default::default() };
+        let bps = BTreeMap::from([(file.clone(), BTreeSet::from([line]))]);
+        let mut c = DapClient::start_adapter(&a, launch, bps, &HashMap::new()).unwrap();
+        let start = Instant::now();
+        let mut log = Vec::new();
+        let (mut stopped, mut vars) = (None, None);
+        while start.elapsed() < Duration::from_secs(900) && vars.is_none() {
+            for e in c.poll() {
+                match &e {
+                    DapEvent::Stopped { frames, .. } => stopped = frames.first().cloned(),
+                    DapEvent::Variables { scopes } if stopped.is_some() => vars = Some(scopes.clone()),
+                    DapEvent::Exited(w) | DapEvent::Failed(w) => panic!("{lang}: {w}\n{log:#?}"),
+                    DapEvent::Terminated => panic!("{lang}: ended without stopping\n{log:#?}"),
+                    _ => {}
+                }
+                log.push(format!("{e:?}"));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let f = stopped.unwrap_or_else(|| panic!("{lang}: never stopped\n{log:#?}"));
+        assert_eq!(f.line, line, "{lang}: stopped at {f:?}");
+        let vars = vars.unwrap();
+        // (Nim numbers its locals: total_1.)
+        let named = |n: &str| {
+            let n = n.trim_start_matches(['$', '@']);
+            n.eq_ignore_ascii_case(var) || n.rsplit_once('_').is_some_and(|(a, d)| a.eq_ignore_ascii_case(var) && d.chars().all(|c| c.is_ascii_digit()))
+        };
+        let has = vars.iter().any(|(_, vs)| vs.iter().any(|v| named(&v.name)));
+        assert!(has, "{lang}: no `{var}` in {vars:#?}");
+        c.stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[ignore]
+    fn live_c() {
+        debug("c", &[("prog.c", "#include <stdio.h>\nint main(void) {\n    int total = 0;\n    for (int i = 0; i < 3; i++) total += i;\n    printf(\"%d\\n\", total);\n    return 0;\n}\n")], 5, "total");
+    }
+
+    #[test]
+    #[ignore]
+    fn live_cpp() {
+        debug("cpp", &[("prog.cpp", "#include <iostream>\nint main() {\n    int total = 0;\n    for (int i = 0; i < 3; i++) total += i;\n    std::cout << total << std::endl;\n    return 0;\n}\n")], 5, "total");
+    }
+
+    #[test]
+    #[ignore]
+    fn live_rust() {
+        debug("rust", &[("prog.rs", "fn main() {\n    let mut total = 0;\n    for i in 0..3 {\n        total += i;\n    }\n    println!(\"{total}\");\n}\n")], 6, "total");
+    }
+
+    #[test]
+    #[ignore]
+    fn live_go() {
+        debug("go", &[("main.go", "package main\n\nimport \"fmt\"\n\nfunc main() {\n\ttotal := 0\n\tfor i := 0; i < 3; i++ {\n\t\ttotal += i\n\t}\n\tfmt.Println(total)\n}\n"), ("go.mod", "module prog\n\ngo 1.21\n")], 10, "total");
+    }
+
+    #[test]
+    #[ignore]
+    fn live_python() {
+        debug("python", &[("prog.py", "total = 0\nfor i in range(3):\n    total += i\nprint(total)\n")], 4, "total");
+    }
+
+    #[test]
+    #[ignore]
+    fn live_zig() {
+        debug("zig", &[("prog.zig", "const std = @import(\"std\");\npub fn main() void {\n    var total: u32 = 0;\n    for (0..3) |i| total += @intCast(i);\n    std.debug.print(\"{d}\\n\", .{total});\n}\n")], 5, "total");
+    }
+
+    #[test]
+    #[ignore]
+    fn live_fortran() {
+        debug("fortran", &[("prog.f90", "program prog\n  integer :: total, i\n  total = 0\n  do i = 0, 2\n    total = total + i\n  end do\n  print *, total\nend program prog\n")], 7, "total");
+    }
+
+    #[test]
+    #[ignore]
+    fn live_basic() {
+        debug("basic", &[("prog.bas", "DIM total AS INTEGER\ntotal = 0\nFOR i = 0 TO 2\n    total = total + i\nNEXT i\nPRINT total\n")], 6, "total");
+    }
+
+    #[test]
+    #[ignore]
+    fn live_pascal() {
+        debug("pascal", &[("prog.pas", "program prog;\nvar total, i: integer;\nbegin\n  total := 0;\n  for i := 0 to 2 do\n    total := total + i;\n  writeln(total);\nend.\n")], 7, "total");
+    }
+
+    #[test]
+    #[ignore]
+    fn live_nim() {
+        debug("nim", &[("prog.nim", "proc main() =\n  var total = 0\n  for i in 0..2:\n    total += i\n  echo total\n\nmain()\n")], 5, "total");
+    }
+
+    #[test]
+    #[ignore]
+    fn live_d() {
+        debug("d", &[("prog.d", "import std.stdio;\nvoid main() {\n    int total = 0;\n    foreach (i; 0 .. 3) total += i;\n    writeln(total);\n}\n")], 5, "total");
+    }
+
+    #[test]
+    #[ignore]
+    fn live_csharp() {
+        debug(
+            "c-sharp",
+            &[
+                ("Program.cs", "int total = 0;\nfor (int i = 0; i < 3; i++) total += i;\nSystem.Console.WriteLine(total);\n"),
+                ("prog.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>\n"),
+            ],
+            3,
+            "total",
+        );
+    }
+
+    #[test]
+    #[ignore]
+    fn live_javascript() {
+        debug("javascript", &[("prog.js", "let total = 0;\nfor (let i = 0; i < 3; i++) total += i;\nconsole.log(total);\n")], 3, "total");
+    }
+
+    #[test]
+    #[ignore]
+    fn live_typescript() {
+        debug("typescript", &[("prog.ts", "let total: number = 0;\nfor (let i = 0; i < 3; i++) total += i;\nconsole.log(total);\n")], 3, "total");
+    }
+
+    #[test]
+    #[ignore]
+    fn live_ruby() {
+        debug("ruby", &[("prog.rb", "total = 0\n3.times { |i| total += i }\nputs total\n")], 3, "total");
+    }
+
+    #[test]
+    #[ignore]
+    fn live_ocaml() {
+        debug("ocaml", &[("prog.ml", "let () =\n  let total = ref 0 in\n  for i = 0 to 2 do total := !total + i done;\n  print_int !total\n")], 4, "total");
     }
 }

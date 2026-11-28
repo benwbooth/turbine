@@ -23,6 +23,8 @@ pub enum Incoming {
 pub struct RpcProcess {
     /// None when talking over in-process pipes (tests, built-in servers).
     child: Option<Child>,
+    /// The TCP port, for an adapter that listens on one.
+    port: Option<u16>,
     out: Sender<Value>,
     inc: Receiver<Incoming>,
     pub name: String,
@@ -92,6 +94,53 @@ impl RpcProcess {
         Ok(p)
     }
 
+    /// An adapter that listens on a TCP port rather than talking on its
+    /// stdin and stdout (dlv dap, js-debug, rdbg): `{port}` in its command
+    /// becomes a free port, and the connection is made off the caller's
+    /// thread (a first `nix shell` start can take minutes), messages queued
+    /// until it's up. Its own output comes in as log lines.
+    pub fn spawn_tcp(argv: &[String], cwd: Option<&Path>, env: &std::collections::HashMap<String, String>) -> std::io::Result<RpcProcess> {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
+        let argv: Vec<String> = argv.iter().map(|a| a.replace("{port}", &port.to_string())).collect();
+        let mut cmd = Command::new(&argv[0]);
+        cmd.envs(env);
+        cmd.args(&argv[1..]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        if let Some(d) = cwd {
+            cmd.current_dir(d);
+        }
+        let mut child = cmd.spawn()?;
+        let name = argv[0].rsplit(['/', '\\']).next().unwrap_or(&argv[0]).to_string();
+        let (out, out_rx) = mpsc::channel::<Value>();
+        let (inc_tx, inc) = mpsc::channel();
+        for (k, stream) in [("o", child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>)), ("e", child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>))] {
+            let Some(stream) = stream else { continue };
+            let tx = inc_tx.clone();
+            std::thread::Builder::new().name(format!("rpc-{k}-{name}")).spawn(move || {
+                for line in BufReader::new(stream).lines().map_while(Result::ok) {
+                    if tx.send(Incoming::Log(line)).is_err() {
+                        return;
+                    }
+                }
+            })?;
+        }
+        connect_thread(port, &name, out_rx, inc_tx)?;
+        Ok(RpcProcess { child: Some(child), out, inc, name, port: Some(port) })
+    }
+
+    /// Another connection to an adapter already listening on `port` (a
+    /// child session, as js-debug's `startDebugging` asks for).
+    pub fn connect_tcp(port: u16, name: &str) -> std::io::Result<RpcProcess> {
+        let (out, out_rx) = mpsc::channel::<Value>();
+        let (inc_tx, inc) = mpsc::channel();
+        connect_thread(port, name, out_rx, inc_tx)?;
+        Ok(RpcProcess { child: None, out, inc, name: name.to_string(), port: Some(port) })
+    }
+
+    /// The TCP port it talks on, when it does.
+    pub fn port(&self) -> Option<u16> {
+        self.port
+    }
+
     /// Talk over any pair of streams (an in-process server in tests).
     pub fn from_streams(
         name: &str,
@@ -148,7 +197,7 @@ impl RpcProcess {
                 }
             })?;
         }
-        Ok(RpcProcess { child: None, out, inc, name })
+        Ok(RpcProcess { child: None, out, inc, name, port: None })
     }
 
     pub fn send(&self, v: Value) {
@@ -193,4 +242,55 @@ mod tests {
 fn trace() -> bool {
     static T: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *T.get_or_init(|| std::env::var_os("TURBINE_LSP_TRACE").is_some_and(|v| !v.is_empty()))
+}
+
+/// Connect to 127.0.0.1:`port` off the caller's thread (retrying while the
+/// adapter starts, up to five minutes), then pump messages both ways.
+fn connect_thread(port: u16, name: &str, out_rx: Receiver<Value>, inc_tx: Sender<Incoming>) -> std::io::Result<()> {
+    let name = name.to_string();
+    let tx = inc_tx;
+    let tname = name.clone();
+        std::thread::Builder::new().name(format!("rpc-c-{name}")).spawn(move || {
+            let start = std::time::Instant::now();
+            let stream = loop {
+                match std::net::TcpStream::connect(("127.0.0.1", port)) {
+                    Ok(s) => break s,
+                    Err(_) if start.elapsed() < std::time::Duration::from_secs(300) => std::thread::sleep(std::time::Duration::from_millis(100)),
+                    Err(e) => {
+                        let _ = tx.send(Incoming::Exited(format!("never listened on port {port}: {e}")));
+                        return;
+                    }
+                }
+            };
+            let _ = stream.set_nodelay(true);
+            let Ok(reader) = stream.try_clone() else { return };
+            let rtx = tx.clone();
+            let _ = std::thread::Builder::new().name(format!("rpc-r-{tname}")).spawn(move || {
+                let mut r = BufReader::new(reader);
+                loop {
+                    match read_message(&mut r) {
+                        Ok(Some(v)) => {
+                            if rtx.send(Incoming::Message(v)).is_err() {
+                                return;
+                            }
+                        }
+                        Ok(None) => {
+                            let _ = rtx.send(Incoming::Exited("closed the connection".into()));
+                            return;
+                        }
+                        Err(e) => {
+                            let _ = rtx.send(Incoming::Exited(e.to_string()));
+                            return;
+                        }
+                    }
+                }
+            });
+            let mut w = stream;
+            for v in out_rx {
+                if write_message(&mut w, &v).is_err() {
+                    break;
+                }
+            }
+        })?;
+    Ok(())
 }

@@ -151,7 +151,7 @@ impl Workbench {
     }
 
     /// Save every changed file that has a name (before building).
-    fn save_all_quietly(&mut self) {
+    pub(super) fn save_all_quietly(&mut self) {
         for w in &mut self.windows {
             if w.term.is_none() && w.special.is_none() && w.ed.doc.dirty && w.ed.doc.path.is_some() {
                 let _ = w.ed.doc.save();
@@ -235,6 +235,14 @@ impl Workbench {
             let tail = if errors + warnings > 0 { format!(": {errors} errors, {warnings} warnings") } else { String::new() };
             self.append_output(&format!("\n{} {how}{tail}\n", j.label));
             self.say(format!("{} {how}{tail}", j.label));
+            // (Debugging waited for this build: its program now, or not at all.)
+            if let Some((lang, launch)) = self.debug_after_build.take() {
+                if code == Some(0) {
+                    self.launch_debugger(lang, launch);
+                } else {
+                    self.say(format!("Not debugging: the build {how}{tail}"));
+                }
+            }
             if errors > 0 {
                 self.show_tab(crate::dock::Tab::Problems);
                 self.shell.focus = shell::Focus::Editors;

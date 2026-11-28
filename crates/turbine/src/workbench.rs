@@ -90,7 +90,12 @@ fn default_dap_spawner() -> DapSpawner {
             }
             Ok(v) if matches!(v.trim(), "none" | "off" | "0") => return None,
             Ok(v) if !v.trim().is_empty() => v.split_whitespace().map(str::to_string).collect(),
-            _ => dap::adapter_for(lang)?,
+            // (The language's adapter: installed, else from nixpkgs; over
+            // stdin/stdout or a port.)
+            _ => {
+                let (a, _) = dap::adapter_in(lang, &HashMap::new())?;
+                return Some(DapClient::start_adapter(&a, launch, bps, &HashMap::new()));
+            }
         };
         Some(DapClient::start(&argv, launch, bps))
     })
@@ -293,6 +298,8 @@ pub struct Workbench {
     chat_streaming: Option<(u64, String)>,
     /// The chat model the person picked (else the hub's loaded one).
     chat_model: Option<String>,
+    /// Debugging waiting for its build: (language, launch).
+    debug_after_build: Option<(String, Launch)>,
     /// Commands run from the palette lately, latest first (they lead it).
     recent_commands: Vec<String>,
     /// Editor groups (VS Code's split editors).
@@ -732,6 +739,7 @@ impl Workbench {
             chat_history: Vec::new(),
             chat_streaming: None,
             chat_model: None,
+            debug_after_build: None,
             recent_commands: Vec::new(),
             groups: groups::Groups::default(),
             chat_thinking: None,
@@ -1296,9 +1304,30 @@ impl Workbench {
             return;
         };
         let args = self.run_config.get(&root).map(|(_, a)| a.clone()).unwrap_or_default();
-        let launch = Launch { program: program.clone(), args, cwd: root.clone(), stop_on_entry, ..Default::default() };
+        // (The language's way: a build with debug information first when
+        // it's compiled, then the program it makes; none when the program
+        // was set by hand, in Run > Arguments.)
+        let file = self.windows.iter().rev().find(|w| w.term.is_none() && w.special.is_none()).and_then(|w| w.ed.doc.path.clone());
+        let prep = match (&file, self.run_config.contains_key(&root)) {
+            (Some(f), false) => dap::prepare(&lang, f, &root),
+            _ => dap::Prep { program: program.clone(), cwd: root.clone(), ..Default::default() },
+        };
+        let launch = Launch { program: prep.program.clone(), args, cwd: prep.cwd.clone(), stop_on_entry, extra: prep.extra.clone(), ..Default::default() };
+        if let Some(build) = prep.build {
+            self.save_all_quietly();
+            let t = turbine_services::build::Task { label: "Build for debugging".into(), command: build, cwd: root.clone(), group: String::new(), default: false };
+            self.run_task(&t);
+            self.debug_after_build = Some((lang, launch));
+            return;
+        }
+        self.launch_debugger(lang, launch);
+    }
+
+    /// Start the language's adapter on a program (built if it had to be).
+    pub(super) fn launch_debugger(&mut self, lang: String, launch: Launch) {
+        let program = launch.program.clone();
         match (self.dap_spawn)(&lang, launch, self.breakpoints.clone()) {
-            None => self.say(format!("No debugger for {lang}: install lldb-dap, gdb, debugpy or dlv")),
+            None => self.say(format!("No debugger for {lang} here (and none in nixpkgs Turbine can fetch)")),
             Some(Err(e)) => self.say(format!("Debugger didn't start: {e}")),
             Some(Ok(mut c)) => {
                 c.options = self.dbx.bp_opts.clone();
