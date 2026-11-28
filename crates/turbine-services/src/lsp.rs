@@ -531,6 +531,9 @@ impl LspClient {
                         // language-tagged blocks the tooltips colour.)
                         "hover": {"contentFormat": ["markdown", "plaintext"]},
                         "definition": {"linkSupport": false},
+                        "declaration": {"linkSupport": false},
+                        "typeDefinition": {"linkSupport": false},
+                        "implementation": {"linkSupport": false},
                         "references": {},
                         "rename": {"prepareSupport": false},
                         "formatting": {},
@@ -633,6 +636,12 @@ impl LspClient {
 
     pub fn definition(&mut self, path: &Path, pos: Pos) -> i64 {
         self.request_kind(Kind::Definition, "textDocument/definition", Self::at(path, pos))
+    }
+
+    /// Declaration, type definition or implementations ("declaration",
+    /// "typeDefinition", "implementation"): places, as Definition's.
+    pub fn locations(&mut self, method: &str, path: &Path, pos: Pos) -> i64 {
+        self.request_kind(Kind::Definition, &format!("textDocument/{method}"), Self::at(path, pos))
     }
 
     /// Requests sent and not answered yet.

@@ -25,6 +25,7 @@ mod groups;
 mod images;
 mod inline_ai;
 mod lsp_more;
+mod navigate;
 mod preview;
 mod top_row;
 mod scm;
@@ -56,6 +57,8 @@ type LspKey = (String, PathBuf);
 enum LspReq {
     Hover,
     Definition,
+    /// Declaration, type definition, implementations: the LSP method.
+    Places(&'static str),
     References,
     Rename,
 }
@@ -280,6 +283,8 @@ pub struct Workbench {
     completion: Option<Completion>,
     /// Breakpoints: file (canonical) → lines, 1-based.
     breakpoints: BTreeMap<PathBuf, BTreeSet<u32>>,
+    /// Breakpoints set aside by Disable All Breakpoints.
+    disabled_breakpoints: BTreeMap<PathBuf, BTreeSet<u32>>,
     debug: Option<Debug>,
     dap_spawn: DapSpawner,
     /// What Run starts, per project: (program, arguments).
@@ -309,6 +314,10 @@ pub struct Workbench {
     /// files open at the last look, and those closed since (Reopen Closed
     /// Editor), with their cursor lines.
     pinned: HashSet<u32>,
+    /// Where the text last changed (Last Edit Location), and the front
+    /// editor's (window, version) at the last look.
+    edit_place: Option<(PathBuf, usize)>,
+    edit_seen: Option<(u32, u64)>,
     tab_target: Option<u32>,
     open_files: Vec<(u32, PathBuf, usize)>,
     closed_files: Vec<(PathBuf, usize)>,
@@ -558,11 +567,18 @@ fn menus() -> Vec<Menu> {
                 it("Go to ~S~ymbol...", "Ctrl+Shift+O", "go.symbol"),
                 it("Go to Symbol in ~W~orkspace...", "Ctrl+T", "go.workspace_symbol"),
                 it("Go to ~D~efinition", "F12", "go.definition"),
+                it("Go to Decl~a~ration", "", "go.declaration"),
+                it("Go to ~T~ype Definition", "", "go.type_definition"),
+                it("Go to I~m~plementations", "Ctrl+F12", "go.implementation"),
                 it("Go to ~R~eferences", "Shift+F12", "go.references"),
                 it("Go to ~L~ine...", "Ctrl+G", "search.goto"),
                 it("Go to Brac~k~et", "Ctrl+Shift+\\", "go.bracket"),
                 it("~N~ext Definition", "Alt+PgDn", "go.next_def"),
                 it("~P~revious Definition", "Alt+PgUp", "go.prev_def"),
+                sep(),
+                it("Next C~h~ange", "Alt+F5", "go.next_change"),
+                it("Previo~u~s Change", "Shift+Alt+F5", "go.prev_change"),
+                it("Last Edit Lo~c~ation", "", "go.last_edit"),
                 sep(),
                 it("Ne~x~t Problem", "Alt+F8", "go.next_problem"),
                 it("Previous Pr~o~blem", "Alt+F7", "go.prev_problem"),
@@ -593,6 +609,7 @@ fn menus() -> Vec<Menu> {
                 it("Start ~D~ebugging", "", "run.debug"),
                 it("Run ~W~ithout Debugging", "Ctrl+F5", "run.without_debug"),
                 it("Program R~e~set", "Ctrl+F2", "run.reset"),
+                it("Restart Debugging", "Ctrl+Shift+F5", "run.restart"),
                 it("~G~o to Cursor", "F4", "run.to_cursor"),
                 it("~T~race Into", "F7", "run.step_into"),
                 it("~S~tep Over", "F8", "run.step_over"),
@@ -602,6 +619,14 @@ fn menus() -> Vec<Menu> {
                 sep(),
                 it("Toggle ~B~reakpoint", "Ctrl+F8", "run.breakpoint"),
                 it("Breakpoint Con~d~ition...", "Ctrl+Shift+F8", "run.bp_condition"),
+                sub(
+                    "All Brea~k~points",
+                    vec![
+                        it("~E~nable All Breakpoints", "", "run.enable_breakpoints"),
+                        it("~D~isable All Breakpoints", "", "run.disable_breakpoints"),
+                        it("~R~emove All Breakpoints", "", "run.remove_breakpoints"),
+                    ],
+                ),
                 it("Add ~W~atch...", "Ctrl+F7", "run.watch"),
                 it("E~v~aluate/Modify...", "Ctrl+F4", "run.evaluate"),
                 it("~I~mmediate Window", "Ctrl+Shift+Y", "run.immediate"),
@@ -749,6 +774,7 @@ impl Workbench {
             lsp_requests: HashMap::new(),
             completion: None,
             breakpoints: BTreeMap::new(),
+            disabled_breakpoints: BTreeMap::new(),
             debug: None,
             dap_spawn: default_dap_spawner(),
             run_config: HashMap::new(),
@@ -765,6 +791,8 @@ impl Workbench {
             debug_after_build: None,
             recent_commands: Vec::new(),
             pinned: HashSet::new(),
+            edit_place: None,
+            edit_seen: None,
             tab_target: None,
             open_files: Vec::new(),
             closed_files: Vec::new(),
@@ -1449,6 +1477,44 @@ impl Workbench {
             "run.stack" => {
                 self.special_window("debug");
                 self.show_debug_info();
+            }
+            "run.restart" => {
+                if let Some(mut d) = self.debug.take() {
+                    d.client.stop();
+                    self.clear_exec_line();
+                }
+                self.start_debugging(false);
+            }
+            "run.remove_breakpoints" | "run.disable_breakpoints" | "run.enable_breakpoints" => {
+                // (Disabled ones are kept aside, sent as none, until enabled.)
+                let before: Vec<PathBuf> = self.breakpoints.keys().chain(self.disabled_breakpoints.keys()).cloned().collect();
+                match cmd {
+                    "run.remove_breakpoints" => {
+                        self.breakpoints.clear();
+                        self.disabled_breakpoints.clear();
+                    }
+                    "run.disable_breakpoints" => {
+                        for (p, set) in std::mem::take(&mut self.breakpoints) {
+                            self.disabled_breakpoints.entry(p).or_default().extend(set);
+                        }
+                    }
+                    _ => {
+                        for (p, set) in std::mem::take(&mut self.disabled_breakpoints) {
+                            self.breakpoints.entry(p).or_default().extend(set);
+                        }
+                    }
+                }
+                if let Some(d) = &mut self.debug {
+                    for p in before {
+                        d.client.set_breakpoints(&p, self.breakpoints.get(&p).cloned().unwrap_or_default());
+                    }
+                }
+                let n: usize = self.disabled_breakpoints.values().map(|s| s.len()).sum();
+                self.say(match cmd {
+                    "run.remove_breakpoints" => "All breakpoints removed".to_string(),
+                    "run.disable_breakpoints" => format!("{n} breakpoints disabled (Run > Enable All Breakpoints)"),
+                    _ => "Breakpoints enabled".to_string(),
+                });
             }
             _ if self.debug.as_ref().is_some_and(|d| d.client.running) => self.say("The program is running (Run > Pause stops it)"),
             _ => {}
@@ -2251,8 +2317,17 @@ impl Workbench {
                 if self.lsp_requests.remove(&(key, id)).is_none() {
                     return;
                 }
+                // (Several — a trait's implementations — listed to pick from.)
+                if locations.len() > 1 {
+                    let word = self.word_at_cursor();
+                    let places = locations.into_iter().map(|l| (l.path, l.start.line as usize)).collect();
+                    self.shell.search.show_places(&format!("Places: {word}"), places);
+                    self.run_command("view.search");
+                    self.shell.search.in_field = false;
+                    return;
+                }
                 let Some(loc) = locations.into_iter().next() else {
-                    self.say("No definition found");
+                    self.say("Nothing found");
                     return;
                 };
                 self.nav_push();
@@ -2345,6 +2420,7 @@ impl Workbench {
         let id = match what {
             LspReq::Hover => c.hover(&path, pos),
             LspReq::Definition => c.definition(&path, pos),
+            LspReq::Places(m) => c.locations(m, &path, pos),
             LspReq::References => c.references(&path, pos),
             // (Rename goes through lsp_rename, with the new name.)
             LspReq::Rename => return,
@@ -2912,11 +2988,16 @@ impl Workbench {
                 });
             }
             "run.run" | "run.debug" | "run.step_into" | "run.step_over" | "run.step_out" | "run.pause" | "run.reset"
-            | "run.to_cursor" | "run.breakpoint" | "run.stack" => self.debug_command(cmd),
+            | "run.to_cursor" | "run.breakpoint" | "run.stack" | "run.restart" | "run.remove_breakpoints" | "run.disable_breakpoints" | "run.enable_breakpoints" => {
+                self.debug_command(cmd)
+            }
             "run.arguments" => self.arguments_dialog(),
             "lsp.hover" => self.lsp_request(LspReq::Hover),
             "help.topic" => self.topic_search(None),
             "go.definition" => self.lsp_request(LspReq::Definition),
+            "go.declaration" => self.lsp_request(LspReq::Places("declaration")),
+            "go.type_definition" => self.lsp_request(LspReq::Places("typeDefinition")),
+            "go.implementation" => self.lsp_request(LspReq::Places("implementation")),
             "build.make" | "build.all" | "build.compile" | "build.stop" | "terminal.task" | "terminal.build" | "run.without_debug" => self.build_command(cmd),
             "view.preview" => self.open_preview(),
             "view.whitespace" => {
@@ -2930,6 +3011,7 @@ impl Workbench {
             c if c.starts_with("git.") => self.git_command(c),
             c if self.extras_command(c) => {}
             c if self.tab_command(c) => {}
+            c if self.go_command(c) => {}
             "tools.file_manager" => self.open_file_manager(),
             "run.watch" => self.add_watch_dialog(),
             "edit.comment" | "selection.expand" | "selection.shrink" | "selection.copy_up" | "selection.copy_down" | "selection.move_up" | "selection.move_down" | "go.bracket"
@@ -3955,6 +4037,14 @@ impl Workbench {
             Some("go.definition")
         } else if k.is(Key::F(12), Mods::SHIFT) {
             Some("go.references")
+        } else if k.is(Key::F(12), Mods::CTRL) {
+            Some("go.implementation")
+        } else if k.is(Key::F(5), Mods { ctrl: true, shift: true, ..Mods::NONE }) {
+            Some("run.restart")
+        } else if k.is(Key::F(5), Mods::ALT) {
+            Some("go.next_change")
+        } else if k.is(Key::F(5), Mods { shift: true, alt: true, ..Mods::NONE }) {
+            Some("go.prev_change")
         } else if k.is(Key::F(2), Mods::SHIFT) {
             Some("edit.rename")
         } else if k.is(Key::F(1), Mods::CTRL) {
@@ -4949,6 +5039,7 @@ impl App for Workbench {
     }
 
     fn tick(&mut self, now: Instant) -> Option<Instant> {
+        self.note_edit();
         // (Agents find controls by where they are: lay dialogs and parts out
         // now, not only when the screen is drawn.)
         self.sync_mirrors();
@@ -8046,6 +8137,45 @@ mod tests {
         let before = wb.windows[wb.editor_index().unwrap()].win.id;
         keys(&mut wb, &["Ctrl+PgDn"]);
         assert_ne!(wb.windows[wb.editor_index().unwrap()].win.id, before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn go_to_changes_last_edit_and_all_breakpoints() {
+        let dir = std::env::temp_dir().join(format!("turbine-gochg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("a.txt");
+        std::fs::write(&f, "one\ntwo\nthree\nfour\nfive\nsix\n").unwrap();
+        let mut wb = Workbench::new(std::slice::from_ref(&f));
+        wb.driver.cps = 0.0;
+        wb.dispatch(Event::Resize(100, 30));
+        let i = wb.editor_index().unwrap();
+        // (Lines 2 and 5 changed since the last commit.)
+        wb.windows[i].ed.git_marks = vec![0, 2, 0, 0, 1, 0, 0];
+        wb.run_command("go.next_change");
+        assert_eq!(wb.windows[i].ed.cursor_line_col().0, 1);
+        wb.run_command("go.next_change");
+        assert_eq!(wb.windows[i].ed.cursor_line_col().0, 4);
+        wb.run_command("go.next_change");
+        assert_eq!(wb.windows[i].ed.cursor_line_col().0, 1, "around to the first");
+        wb.run_command("go.prev_change");
+        assert_eq!(wb.windows[i].ed.cursor_line_col().0, 4);
+        // An edit on line 5, the cursor taken away: Last Edit Location.
+        wb.tick(Instant::now());
+        keys(&mut wb, &["End", "x"]);
+        wb.tick(Instant::now());
+        keys(&mut wb, &["Ctrl+Home"]);
+        wb.run_command("go.last_edit");
+        assert_eq!(wb.windows[wb.editor_index().unwrap()].ed.cursor_line_col().0, 4);
+        // All breakpoints: disabled aside, enabled back, removed.
+        wb.run_command("run.breakpoint");
+        assert_eq!(wb.breakpoints.values().map(|s| s.len()).sum::<usize>(), 1);
+        wb.run_command("run.disable_breakpoints");
+        assert!(wb.breakpoints.is_empty() && !wb.disabled_breakpoints.is_empty());
+        wb.run_command("run.enable_breakpoints");
+        assert_eq!(wb.breakpoints.values().map(|s| s.len()).sum::<usize>(), 1);
+        wb.run_command("run.remove_breakpoints");
+        assert!(wb.breakpoints.is_empty() && wb.disabled_breakpoints.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
