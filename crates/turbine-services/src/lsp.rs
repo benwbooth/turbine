@@ -1102,6 +1102,12 @@ mod live {
     /// server: a hover at `at` (0-based line, column) says `want`; with
     /// `inlays`, inlay hints come back for the file too.
     fn check(lang: &str, files: &[(&str, &str)], at: (u32, u32), want: &str, inlays: bool) {
+        check_in(lang, files, at, want, inlays, |a, _| a)
+    }
+
+    /// As `check`, the server's command changed by `wrap` (a DOS project's
+    /// clangd) once the files are written.
+    fn check_in(lang: &str, files: &[(&str, &str)], at: (u32, u32), want: &str, inlays: bool, wrap: impl Fn(Vec<String>, &Path) -> Vec<String>) {
         let dir = std::env::temp_dir().join(format!("turbine-lsp-{lang}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -1112,6 +1118,7 @@ mod live {
         }
         let file = dir.join(files[0].0);
         let (argv, nix) = server_in(lang, &HashMap::new()).unwrap_or_else(|| panic!("no server for {lang}"));
+        let argv = wrap(argv, &dir);
         eprintln!("{lang}: {argv:?} (nix: {nix})");
         let mut c = LspClient::start(&argv, &dir, lang).unwrap();
         c.did_open(&file, 1, files[0].1);
@@ -1127,6 +1134,11 @@ mod live {
                 asked = Some((c.hover(&file, Pos { line: at.0, character: at.1 }), Instant::now()));
             }
             // (The file's own lines: a range past its end is refused.)
+            // (A server without them — pyright's — isn't asked, as in the editor.)
+            if c.is_ready() && !got_inlays && c.capabilities["inlayHintProvider"].is_null() {
+                eprintln!("{lang}: the server has no inlay hints");
+                got_inlays = true;
+            }
             if c.is_ready() && hover.is_some() && !got_inlays && inlay.is_none() {
                 let lines: Vec<&str> = files[0].1.lines().collect();
                 let last = lines.len().saturating_sub(1);
@@ -1168,6 +1180,25 @@ mod live {
     #[ignore]
     fn live_go() {
         check("go", &[("main.go", "package main\n\nimport \"fmt\"\n\nfunc twice(n int) int { return n * 2 }\n\nfunc main() {\n\tx := twice(4)\n\tfmt.Println(x)\n}\n"), ("go.mod", "module p\n\ngo 1.21\n")], (7, 7), "func twice", true);
+    }
+
+    /// clangd on a DJGPP program: DJGPP's own headers (dpmi.h) known.
+    #[test]
+    #[ignore]
+    fn live_dos_djgpp() {
+        let src = "#include <dpmi.h>\n#include <stdio.h>\nint main(void) {\n    __dpmi_regs r;\n    r.x.ax = 0x13;\n    __dpmi_int(0x10, &r);\n    return 0;\n}\n";
+        check_in("c", &[("game.c", src)], (5, 6), "__dpmi_int", false, |a, root| crate::dos::clangd(root, &a).expect("a DOS project"));
+    }
+
+    /// clangd on a Turbo C++ program (your copy: TURBINE_TURBO_DIR):
+    /// graphics.h known, its far keywords taken.
+    #[test]
+    #[ignore]
+    fn live_dos_turbo() {
+        let tc = std::env::var("TURBINE_TURBO_DIR").expect("TURBINE_TURBO_DIR: a Turbo C++ folder");
+        let src = "#include <graphics.h>\nint main(void) {\n    int gd = DETECT, gm;\n    initgraph(&gd, &gm, \"\");\n    closegraph();\n    return 0;\n}\n";
+        let cfg = serde_json::json!({"toolchain": "turbo", "turbo_dir": tc}).to_string();
+        check_in("c", &[("game.c", src), (".turbine/dos.json", &cfg)], (3, 6), "initgraph", false, |a, root| crate::dos::clangd(root, &a).expect("a DOS project"));
     }
 
     #[test]

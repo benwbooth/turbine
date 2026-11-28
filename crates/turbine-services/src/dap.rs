@@ -267,7 +267,9 @@ fn dos_prep(tc: crate::dos::Toolchain, file: &Path, root: &Path) -> Prep {
         }
         Toolchain::Watcom32 | Toolchain::Watcom16 => {
             // (WD inside DOSBox-X: WATCOM's own folder mounted as W:.)
-            let conf = dosbox_conf(&dir, &["set WATCOM=W:\\".into(), "set PATH=W:\\BINW;%PATH%".into(), format!("W:\\BINW\\WD.EXE {name}")], None, true);
+            // (A DOS/4GW program through WD's RSI trap file.)
+            let trap = if tc == Toolchain::Watcom32 { "/tr=rsi " } else { "" };
+            let conf = dosbox_conf(&dir, &["set WATCOM=W:\\".into(), "set PATH=W:\\BINW;%PATH%".into(), format!("W:\\BINW\\WD.EXE {trap}{name}")], None, true);
             let mount = "W=${WATCOM:-$W}; ".to_string();
             p.build = Some(format!(
                 "{} && {mount}sed -i \"s|^c:$|mount w \\\"$W\\\"\\nc:|\" {} && {} -fastlaunch -conf {}",

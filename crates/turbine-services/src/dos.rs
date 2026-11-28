@@ -417,6 +417,43 @@ mod tests {
         out
     }
 
+    /// Open Watcom builds 32-bit (DOS/4GW) and 16-bit programs that run
+    /// in DOSBox-X; an error fails the build in its own format.
+    #[test]
+    #[ignore]
+    fn live_watcom() {
+        let dir = std::env::temp_dir().join(format!("turbine-watcom-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = "#include <stdio.h>\n#include <i86.h>\nint main(void) {\n    int total = 0, i;\n    for (i = 0; i < 3; i++) total += i;\n    printf(\"total %d\\n\", total);\n    return 0;\n}\n";
+        for (tc, name) in [(Toolchain::Watcom32, "w32.c"), (Toolchain::Watcom16, "w16.c")] {
+            let file = dir.join(name);
+            std::fs::write(&file, src).unwrap();
+            let b = build_command(tc, &file, &dir, false);
+            let out = std::process::Command::new("sh").arg("-c").arg(&b).current_dir(&dir).output().unwrap();
+            let log = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success() && exe(&file).exists(), "{tc:?} `{b}`: {log}");
+            if tc == Toolchain::Watcom32 {
+                assert!(dir.join("DOS4GW.EXE").exists(), "no DOS4GW.EXE beside it");
+            }
+            let prog = exe(&file).file_name().unwrap().to_string_lossy().to_uppercase();
+            let conf = dosbox_conf(&dir, &[format!("{prog} > OUT.TXT")], None, true);
+            let _ = std::fs::remove_file(dir.join("OUT.TXT"));
+            on_private_display(&format!("{} -silent -exit -conf {}", dosbox(), sh_quote(&conf.display().to_string())), &dir);
+            let said = std::fs::read_to_string(dir.join("OUT.TXT")).unwrap_or_default();
+            assert!(said.contains("total 3"), "{tc:?} ran: {said:?}");
+            // (Checking: nothing written, an error found.)
+            std::fs::write(&file, "int main(void) { return x; }\n").unwrap();
+            let c = check_command(tc, &file).unwrap();
+            let out = std::process::Command::new("sh").arg("-c").arg(&c).current_dir(&dir).output().unwrap();
+            let log = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            let mut p = crate::build::ProblemParser::new(&dir);
+            let found: Vec<_> = log.lines().filter_map(|l| p.line(l)).collect();
+            assert!(!out.status.success() && found.iter().any(|f| f.line == 0 && f.severity == 1), "{tc:?} check `{c}`: {log}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Turbo C++ (your copy: TURBINE_TURBO_DIR) builds a program in
     /// DOSBox-X, reports a compile error, and the program runs.
     #[test]

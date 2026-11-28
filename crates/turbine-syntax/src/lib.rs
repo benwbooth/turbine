@@ -6,6 +6,7 @@
 //! worker thread: the editor asks with [`Highlighter::request`] and picks up
 //! results on its ticks, so a big file never stalls typing.
 
+pub mod basic;
 pub mod grammars;
 pub mod plain;
 
@@ -33,6 +34,7 @@ pub fn line_comment(lang: &str) -> Option<&'static str> {
         "lisp" | "scheme" | "clojure" | "commonlisp" | "racket" | "fennel" | "ini" | "asm" | "nasm" => ";",
         "erlang" | "latex" | "matlab" => "%",
         "vim" => "\"",
+        "basic" => "'",
         "ocaml" | "html" | "css" | "markdown" | "json" | "xml" => return None,
         _ => return None,
     })
@@ -734,6 +736,9 @@ fn indent_blocks(text: &str) -> (Vec<(usize, usize)>, Vec<Symbol>) {
 /// Highlight spans per line, and the text's structure. None when there's
 /// no grammar.
 pub fn analyze(lang: &str, text: &str, deadline: Duration) -> Option<(Vec<LineSpans>, Structure)> {
+    if lang == "basic" {
+        return Some(basic::analyze(text));
+    }
     let l = cached(lang)?;
     let end = Instant::now() + deadline;
     let mut p = Parser::new();
@@ -849,6 +854,9 @@ fn symbol_kind(node_kind: &str) -> Option<&'static str> {
 pub fn symbols(lang: &str, text: &str, deadline: Duration) -> Option<Vec<Symbol>> {
     if lang == "tessh" {
         return Some(indent_blocks(text).1);
+    }
+    if lang == "basic" {
+        return Some(basic::symbols(text));
     }
     let l = cached(lang)?;
     let end = Instant::now() + deadline;
