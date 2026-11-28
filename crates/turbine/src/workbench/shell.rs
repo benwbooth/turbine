@@ -1995,12 +1995,29 @@ impl Workbench {
             let row = s.crumbs;
             c.fill(br, " ", row);
             let mut bc = c.sub(br);
+            // Powerline style: each part a segment, the file's in the
+            // separators' colour; a solid arrow where the colour changes, a
+            // thin one between parts of one colour. (Without Nerd Font
+            // glyphs, CP437's ► and ›.)
             let n = self.shell.crumbs.len();
-            for (k, (r, t, _)) in self.shell.crumbs.iter().enumerate() {
-                bc.print(r.x, r.y, t, if k + 1 == n { s.crumbs_last } else { row });
-                if k + 1 < n {
-                    bc.print(r.right() + 1, r.y, "»", s.crumbs_sep);
-                }
+            let file_seg = Style { fg: s.crumbs_last.fg, bg: s.crumbs_sep.fg, ..row };
+            let seg = |c: &Crumb| if matches!(c, Crumb::File) { file_seg } else { row };
+            let (solid, thin) = if theme.style.icons { ("\u{e0b0}", "\u{e0b1}") } else { ("►", "›") };
+            for (k, (r, t, c)) in self.shell.crumbs.iter().enumerate() {
+                let st = seg(c);
+                // (The last part in the current item's colour.)
+                let text_st = if k + 1 == n && !matches!(c, Crumb::File) { Style { fg: s.crumbs_last.fg, ..st } } else { st };
+                bc.print(r.x - 1, r.y, " ", st);
+                bc.print(r.x, r.y, t, text_st);
+                bc.print(r.right(), r.y, " ", st);
+                let next = self.shell.crumbs.get(k + 1).map(|(_, _, c)| seg(c));
+                match next {
+                    Some(ns) if ns.bg == st.bg => bc.print(r.right() + 1, r.y, thin, Style { fg: s.crumbs_sep.fg, ..st }),
+                    Some(ns) => bc.print(r.right() + 1, r.y, solid, Style { fg: st.bg, bg: ns.bg, ..st }),
+                    // (After the last: into the row, when it stood out.)
+                    None if st.bg != row.bg => bc.print(r.right() + 1, r.y, solid, Style { fg: st.bg, bg: row.bg, ..st }),
+                    None => 0,
+                };
             }
             // (Cut off at either end: … there; the wheel scrolls.)
             if self.shell.crumbs.first().is_some_and(|(r, ..)| r.x < br.x + 1) {

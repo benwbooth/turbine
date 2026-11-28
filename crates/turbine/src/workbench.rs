@@ -3998,9 +3998,22 @@ impl Workbench {
         // Vim gets every key but the F-keys and Alt chords (menus).
         let vim_on = self.keymap == Keymap::Vim && self.windows.last().is_some_and(|w| !w.is_terminal());
         if vim_on && !matches!(k.key, Key::F(_)) && !k.mods.alt {
+            // (vi's clipboard is Turbine's, and so the desktop's: a yank
+            // copies, p pastes what was copied anywhere.)
+            let put: std::rc::Rc<std::cell::RefCell<Option<String>>> = Default::default();
+            let have = self.clipboard.clone();
             let w = self.windows.last_mut().unwrap();
             let session = w.vim.get_or_insert_with(Session::new);
-            match vim::key(&mut w.ed, session, &k) {
+            let p2 = put.clone();
+            session.vi.clip_set = Some(Box::new(move |s: &str| *p2.borrow_mut() = Some(s.to_string())));
+            session.vi.clip_get = Some(Box::new(move || Some(have.clone())));
+            let out = vim::key(&mut w.ed, session, &k);
+            session.vi.clip_set = None;
+            session.vi.clip_get = None;
+            if let Some(text) = put.borrow_mut().take() {
+                self.copy(text);
+            }
+            match out {
                 VimOut::Handled => return,
                 VimOut::Actions(a) => return self.vim_actions(a),
                 VimOut::Window(c) => return self.vim_window(c),
@@ -5872,6 +5885,24 @@ mod tests {
         let t = surf.to_text();
         assert!(t.contains("write"), "{t}");
         keys(&mut wb, &["Esc"]);
+    }
+
+    #[test]
+    fn vim_yanks_reach_the_clipboard_and_paste_from_it() {
+        let mut wb = bench();
+        wb.set_keymap(Keymap::Vim);
+        run(&mut wb, json!({"cmd": "type", "text": "ihello world"}));
+        keys(&mut wb, &["Esc"]);
+        run(&mut wb, json!({"cmd": "type", "text": "0yw"}));
+        assert_eq!(wb.clipboard, "hello ");
+        assert_eq!(wb.take_clipboard().as_deref(), Some("hello "), "to the desktop's");
+        // What the desktop copied, p pastes.
+        wb.set_clipboard("XY".into());
+        run(&mut wb, json!({"cmd": "type", "text": "$p"}));
+        assert_eq!(run(&mut wb, json!({"cmd": "text"}))["text"], "hello worldXY");
+        // A line yanked pastes as a line.
+        run(&mut wb, json!({"cmd": "type", "text": "yyp"}));
+        assert_eq!(run(&mut wb, json!({"cmd": "text"}))["text"], "hello worldXY\nhello worldXY");
     }
 
     #[test]

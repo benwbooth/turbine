@@ -212,6 +212,9 @@ pub struct Vi {
     /// "+ and "*: the system clipboard (None: kept here).
     pub clip_set: Option<Box<dyn FnMut(&str)>>,
     pub clip_get: Option<Box<dyn FnMut() -> Option<String>>>,
+    /// The unnamed register is the system clipboard too (Vim's
+    /// `clipboard=unnamedplus`): y, d and p reach the desktop's.
+    pub unnamed_clip: bool,
     clip_local: String,
     clip_last: String, // (what we put there, so a block or lines paste back as one)
     v_anchor: usize,
@@ -1323,6 +1326,7 @@ impl Vi {
             history_edges: true,
             clip_set: None,
             clip_get: None,
+            unnamed_clip: true,
             clip_local: String::new(),
             clip_last: String::new(),
             v_anchor: 0,
@@ -2093,8 +2097,9 @@ impl Vi {
         if reg == '_' {
             return;
         }
-        if Self::is_clip(reg) {
+        if Self::is_clip(reg) || (self.unnamed_clip && (reg == '\0' || reg == '"')) {
             self.clip_put(text);
+            self.reg_kind.insert('+', kind);
         }
         ex.put_register(t, if reg == '"' || Self::is_clip(reg) { '\0' } else { reg }, text);
         self.reg_kind.insert('"', kind);
@@ -2109,6 +2114,18 @@ impl Vi {
     fn get_reg(&mut self, reg: char, t: &Text, ex: &Ex) -> (String, Kind) {
         let name = Self::reg_name(reg);
         let guess = |s: &str| if s.ends_with('\n') { Kind::Line } else { Kind::Char };
+        // (The unnamed register as the clipboard: what the desktop copied
+        // since, else the register.)
+        if name == '"' && self.unnamed_clip && (self.clip_get.is_some() || self.clip_set.is_some()) {
+            let s = self.clip_take();
+            if !s.is_empty() {
+                let k = match self.reg_kind.get(&'+') {
+                    Some(&k) if s == self.clip_last => k,
+                    _ => guess(&s),
+                };
+                return (s, k);
+            }
+        }
         if name == '+' {
             let s = self.clip_take();
             let k = match self.reg_kind.get(&'+') {
