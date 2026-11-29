@@ -1237,13 +1237,14 @@ mod live {
     #[test]
     #[ignore]
     fn live_nix() {
-        check("nix", &[("p.nix", "let\n  twice = n: n * 2;\nin\ntwice 4\n")], (3, 1), "twice", false);
+        // (nixd describes builtins; a let's own names get no hover.)
+        check("nix", &[("p.nix", "let\n  twice = n: n * 2;\nin\nbuiltins.toString (twice 4)\n")], (3, 11), "toString", false);
     }
 
     #[test]
     #[ignore]
     fn live_yaml() {
-        check("yaml", &[(".github/workflows/ci.yml", "name: ci\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n")], (4, 6), "runs-on", false);
+        check("yaml", &[(".github/workflows/ci.yml", "name: ci\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n")], (4, 6), "machine to run the job", false);
     }
 
     #[test]
