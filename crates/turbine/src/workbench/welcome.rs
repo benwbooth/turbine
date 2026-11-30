@@ -10,6 +10,7 @@ impl Workbench {
         let mut md = String::from("# Welcome to Turbine\n\nA retro, AI-first IDE: VS Code's features in a DOS IDE's clothes.\n\n");
         md.push_str("## Start\n\n");
         for (label, cmd) in [
+            ("New Project...", "file.new_project"),
             ("New Text File", "file.new"),
             ("Open File...", "file.open"),
             ("Open Folder...", "file.open_folder"),

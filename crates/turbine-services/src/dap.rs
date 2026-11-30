@@ -62,7 +62,12 @@ fn adapter_candidates(lang: &str) -> &'static [Cand] {
 
 /// A language's debug adapters (their programs), best first.
 pub fn adapter_names(lang: &str) -> Vec<&'static str> {
-    adapter_candidates(lang).iter().map(|c| c.0[0]).collect()
+    let mut v: Vec<&'static str> = adapter_candidates(lang).iter().map(|c| c.0[0]).collect();
+    // (And the one Turbine can install itself.)
+    if let Some(r) = crate::debuggers::recipe(lang) {
+        v.push(r.key);
+    }
+    v
 }
 
 /// The adapter for a language in a project's environment: the first
@@ -89,6 +94,10 @@ pub fn adapter_in(lang: &str, env: &HashMap<String, String>) -> Option<(Adapter,
     let mk = |c: &Cand, argv: Vec<String>| Adapter { argv, tcp: c.1, request: c.2 };
     if let Some(c) = cands.iter().find(|c| installed(c)) {
         return Some((mk(c, c.0.iter().map(|s| s.to_string()).collect()), false));
+    }
+    // (One Turbine installed itself: Run > Install Debugger.)
+    if let Some((argv, tcp, request)) = crate::debuggers::installed(lang) {
+        return Some((Adapter { argv, tcp, request }, false));
     }
     if crate::env::has_nix() {
         if let Some(c) = cands.iter().find(|c| !c.3.is_empty()) {
@@ -214,6 +223,16 @@ pub fn prepare(lang: &str, file: &Path, root: &Path) -> Prep {
         }
         "elixir" => p.extra = json!({"type": "mix_task", "task": "run", "taskArgs": [file], "projectDir": root}),
         "dart" => p.extra = json!({"type": "dart"}),
+        "lua" => p.extra = json!({"type": "lua-local", "program": {"lua": "lua", "file": file}, "cwd": dir, "stopOnEntry": false}),
+        "bash" => {
+            let bd = crate::debuggers::root().join("bash-debug/extension/bashdb_dir");
+            p.extra = json!({
+                "type": "bashdb", "program": file, "cwd": dir, "args": [], "pathBash": "bash", "pathBashdb": bd.join("bashdb"), "pathBashdbLib": bd,
+                "pathCat": "cat", "pathMkfifo": "mkfifo", "pathPkill": "pkill", "terminalKind": "debugConsole",
+            });
+        }
+        "php" => p.extra = json!({"type": "php", "program": file, "cwd": dir, "port": 9003, "runtimeExecutable": "php"}),
+        "powershell" => p.extra = json!({"type": "PowerShell", "script": file, "cwd": dir, "createTemporaryIntegratedConsole": false}),
         // (rdbg's paths are a remote machine's unless it's told they're ours.)
         "ruby" => p.extra = json!({"type": "rdbg", "localfs": true}),
         "javascript" => p.extra = json!({"type": "pwa-node", "console": "internalConsole", "outputCapture": "std", "sourceMaps": true}),

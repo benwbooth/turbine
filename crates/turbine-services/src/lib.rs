@@ -4,6 +4,7 @@
 pub mod ai;
 pub mod build;
 pub mod dap;
+pub mod debuggers;
 pub mod dos;
 pub mod env;
 pub mod fake;

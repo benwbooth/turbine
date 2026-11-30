@@ -14,6 +14,7 @@ mod asks;
 mod build;
 mod chat_pickers;
 mod debug_more;
+mod dbg_install;
 mod docview;
 mod explorer_ops;
 mod extras;
@@ -27,6 +28,7 @@ mod images;
 mod inline_ai;
 mod lsp_more;
 mod navigate;
+mod new_project;
 mod preview;
 mod top_row;
 mod scm;
@@ -332,6 +334,10 @@ pub struct Workbench {
     /// files open at the last look, and those closed since (Reopen Closed
     /// Editor), with their cursor lines.
     pinned: HashSet<u32>,
+    /// A new project being written (its folder, first file, note).
+    project_making: Option<std::sync::mpsc::Receiver<Result<(PathBuf, PathBuf, String), String>>>,
+    /// A debugger being installed: its language, progress and end.
+    dbg_install: Option<(String, std::sync::mpsc::Receiver<String>, std::sync::mpsc::Receiver<Result<(), String>>)>,
     /// Language servers being started off the UI thread, and their results.
     lsp_starting: HashSet<LspKey>,
     lsp_started: (std::sync::mpsc::Sender<(LspKey, Option<std::io::Result<LspClient>>)>, std::sync::mpsc::Receiver<(LspKey, Option<std::io::Result<LspClient>>)>),
@@ -436,6 +442,7 @@ fn menus() -> Vec<Menu> {
             "~F~ile",
             vec![
                 it("~N~ew Text File", "Ctrl+N", "file.new"),
+                it("New Pro~j~ect...", "", "file.new_project"),
                 it("New ~W~indow", "Ctrl+Shift+N", "file.new_window"),
                 sep(),
                 it("~O~pen File...", "F3", "file.open"),
@@ -448,8 +455,10 @@ fn menus() -> Vec<Menu> {
                 it("Save A~l~l", "", "file.save_all"),
                 sep(),
                 it("Re~v~ert File", "", "file.revert"),
-                it("Reopen with ~E~ncoding...", "", "file.reopen_encoding"),
-                it("Save with Enco~d~ing...", "", "file.save_encoding"),
+                sub(
+                    "~E~ncoding",
+                    vec![it("~R~eopen with Encoding...", "", "file.reopen_encoding"), it("~S~ave with Encoding...", "", "file.save_encoding")],
+                ),
                 it("~C~lose Editor", "Alt+F3", "window.close"),
                 sep(),
                 sub(
@@ -676,7 +685,14 @@ fn menus() -> Vec<Menu> {
                 it("Add ~W~atch...", "Ctrl+F7", "run.watch"),
                 it("E~v~aluate/Modify...", "Ctrl+F4", "run.evaluate"),
                 it("~I~mmediate Window", "Ctrl+Shift+Y", "run.immediate"),
-                it("Debug Co~n~figurations...", "", "run.configurations"),
+                sub(
+                    "Debugger Setup",
+                    vec![
+                        it("Debug ~C~onfigurations...", "", "run.configurations"),
+                        it("~I~nstall Debugger...", "", "run.install_debugger"),
+                        it("Setup ~G~uide", "", "run.debugger_guide"),
+                    ],
+                ),
                 it("~C~all Stack", "Ctrl+F3", "run.stack"),
                 sep(),
                 it("C~o~mpile", "Alt+F9", "build.compile"),
@@ -841,6 +857,8 @@ impl Workbench {
             debug_after_build: None,
             recent_commands: Vec::new(),
             pinned: HashSet::new(),
+            project_making: None,
+            dbg_install: None,
             lsp_starting: HashSet::new(),
             lsp_started: std::sync::mpsc::channel(),
             env_checked: HashMap::new(),
@@ -1525,7 +1543,7 @@ impl Workbench {
     pub(super) fn launch_debugger(&mut self, lang: String, launch: Launch) {
         let program = launch.program.clone();
         match (self.dap_spawn)(&lang, launch, self.breakpoints.clone()) {
-            None => self.say(format!("No debugger for {lang} here (and none in nixpkgs Turbine can fetch)")),
+            None => self.offer_debugger(&lang),
             Some(Err(e)) => self.say(format!("Debugger didn't start: {e}")),
             Some(Ok(mut c)) => {
                 c.options = self.dbx.bp_opts.clone();
@@ -3244,6 +3262,23 @@ impl Workbench {
                 self.layout_dock();
                 self.sync_menu_checks();
             }
+            "run.install_debugger" | "run.debugger_guide" => {
+                let Some(lang) = self.windows.last().and_then(|w| w.lang.clone()) else {
+                    self.say("Open a file in the language to debug first");
+                    return;
+                };
+                if cmd == "run.install_debugger" {
+                    self.offer_debugger(&lang);
+                } else {
+                    let label = turbine_syntax::label(&lang);
+                    self.show_help(&format!("Debugging {label}"), &turbine_services::debuggers::guide(&lang));
+                }
+            }
+            "file.new_project" => self.new_project_page(),
+            c if c.starts_with("project.new:") => {
+                let key = c["project.new:".len()..].to_string();
+                self.new_project_dialog(&key);
+            }
             "search.replace_files" => {
                 self.run_command("view.search");
                 self.shell.search.in_field = true;
@@ -3845,6 +3880,9 @@ impl Workbench {
             return;
         }
         let kind = d.kind.clone();
+        if self.debugger_dialog_done(&kind, &b) {
+            return;
+        }
         if self.ex_dialog_done(&kind, &d) || self.scm_dialog_done(&kind, &d) || self.tree_edit_done(&kind, &d) || self.tree_struct_done(&kind, &d) {
             return;
         }
@@ -4027,6 +4065,7 @@ impl Workbench {
         }
         match kind.as_str() {
             "replace_all" => self.search_replace_all(),
+            "new_project" => self.new_project_done(&d),
             "topic" => {
                 let q = d.value("q").unwrap_or_default();
                 if !q.trim().is_empty() {
@@ -5370,6 +5409,8 @@ impl App for Workbench {
     fn tick(&mut self, now: Instant) -> Option<Instant> {
         self.note_edit();
         self.poll_saves();
+        self.dbg_install_tick();
+        self.new_project_tick();
         // (Format on Save with no answer from the server: saved anyway.)
         if let Some((id, t)) = self.save_after_format {
             if now.duration_since(t) > Duration::from_millis(2500) {
@@ -5477,6 +5518,8 @@ impl App for Workbench {
             || self.agent.is_some()
             || self.pending_task.is_some()
             || self.asks.pending > 0
+            || self.dbg_install.is_some()
+            || self.project_making.is_some()
             || !self.lsp_starting.is_empty()
             || self.saves_pending > 0
             || self.last_edit.is_some()
@@ -6353,7 +6396,7 @@ mod tests {
         assert!(wb.dialog.is_none() && wb.overwrite_q.is_none());
         assert_eq!(std::fs::read(dir.join("out.txt")).unwrap(), b"PRINT \"HI\"\r\n");
         assert_eq!(wb.recent_dirs.first(), Some(&std::fs::canonicalize(&dir).unwrap()));
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -6423,7 +6466,7 @@ mod tests {
         keys(&mut wb, &["Esc"]);
         run(&mut wb, json!({"cmd": "type", "text": "uuuuu"}));
         assert_eq!(wb.windows.last().unwrap().ed.doc.rope.to_string(), "# Notes\n");
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -6449,7 +6492,7 @@ mod tests {
         run(&mut wb, json!({"cmd": "type", "text": ":q"}));
         keys(&mut wb, &["Enter"]);
         assert!(wb.should_quit());
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -6516,7 +6559,7 @@ mod tests {
         wb.event(Event::Key(KeyEvent::new(Key::Esc, Mods::NONE)));
         wb.event(Event::Key(KeyEvent::new(Key::Enter, Mods::NONE)));
         pump(&mut wb, "kitty's Esc", &|s| s.contains("^[[27u"));
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -6636,7 +6679,7 @@ mod tests {
         assert_eq!(fg_of("\"hi\""), vga::LIGHT_CYAN);
         assert_eq!(fg_of("// done"), vga::LIGHT_GRAY);
         assert!(wb.status.info.contains("  Rust  1:1"), "{}", wb.status.info);
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn wait_until(wb: &mut Workbench, what: &str, mut f: impl FnMut(&mut Workbench) -> bool) {
@@ -6694,7 +6737,7 @@ mod tests {
         // Two editors: two tabs; clicking the first brings it back.
         run(&mut wb, json!({"cmd": "click", "target": "tab:main.rs"}));
         assert_eq!(title(&wb), "main.rs");
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -6707,7 +6750,7 @@ mod tests {
         assert_eq!(wb.shell.focus, Focus::Chat);
         run(&mut wb, json!({"cmd": "type", "text": "hi"}));
         assert_eq!(wb.shell.chat_input.text, "hi");
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -6741,7 +6784,7 @@ mod tests {
         wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Down(Button::Left), pos: Point::new(ed.right() - 2, ed.bottom() - 4), mods: Mods::NONE }));
         wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Up(Button::Left), pos: Point::new(ed.right() - 2, ed.bottom() - 4), mods: Mods::NONE }));
         assert!(wb.windows.iter().rev().find(|w| w.dock.is_none()).unwrap().ed.scroll_y > 100);
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -6775,7 +6818,7 @@ mod tests {
         wb.status_choice(acts.iter().find(|a| a.ends_with(":high")).unwrap());
         assert_eq!(wb.ai.as_ref().unwrap().thinking.as_deref(), Some("high"));
         assert!(wb.chat_pickers(r)[1].2.contains("High"));
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -6788,7 +6831,7 @@ mod tests {
         wb.run_command("window.maximize_all");
         let ed: Vec<_> = wb.windows.iter().filter(|w| w.dock.is_none()).collect();
         assert!(ed.len() >= 2 && ed.iter().all(|w| w.win.zoomed && w.win.rect == ed[0].win.rect));
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -6814,7 +6857,7 @@ mod tests {
         assert_eq!(wb.shell.focus, Focus::Chat);
         wb.run_command("view.secondary");
         assert!(!wb.shell.dock.right.visible);
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -6840,7 +6883,7 @@ mod tests {
         assert_eq!(tree.find_target("chat.input").and_then(|n| n.value.clone()).as_deref(), Some("hi"));
         keys(&mut wb, &["Esc"]);
         assert_eq!(wb.shell.focus, Focus::Editors);
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -6864,7 +6907,7 @@ mod tests {
         keys(&mut wb, &["Down", "Enter"]);
         assert_eq!(wb.shell.focus, Focus::Editors);
         assert_eq!(wb.windows.last().unwrap().ed.cursor_line_col(), (1, 8));
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -6877,7 +6920,7 @@ mod tests {
         keys(&mut wb, &["Down", "Down", "Enter"]);
         assert_eq!(title(&wb), "main.rs");
         assert_eq!(wb.windows.last().unwrap().ed.cursor_line_col().0, 1);
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -6906,7 +6949,7 @@ mod tests {
         wait_until(&mut wb, "symbols", |wb| wb.shell.palette.as_ref().is_some_and(|p| p.list.rows.iter().any(|r| r.text.ends_with("main"))));
         keys(&mut wb, &["Esc"]);
         assert!(wb.shell.palette.is_none());
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -6986,7 +7029,7 @@ mod tests {
         assert_eq!(wb.shell.dock.left.visible, !left);
         run(&mut wb, json!({"cmd": "click", "target": "layout.view.panel"}));
         assert!(wb.shell.dock.bottom.visible);
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -7027,7 +7070,7 @@ mod tests {
         keys(&mut wb, &["x", "Esc"]);
         assert_eq!(wb.windows.last().unwrap().ed.doc.rope.to_string(), "# Notes\n");
         assert_eq!(wb.doc_mode(id), docview::Mode::Source);
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -7089,7 +7132,7 @@ mod tests {
             wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Up(Button::Left), pos: Point::new(b.x + 3, b.y), mods: Mods::NONE }));
         }
         wait_until(&mut wb, "the diff", |wb| wb.windows.last().is_some_and(|w| w.win.title.contains("main.rs @")));
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -7122,7 +7165,7 @@ mod tests {
         press(&mut wb, MouseKind::Down(Button::Left), at);
         press(&mut wb, MouseKind::Up(Button::Left), at);
         assert!(wb.windows.last().unwrap().ed.scroll_x > 0);
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -7144,7 +7187,7 @@ mod tests {
         wb.outline_goto_pub(i, true);
         let alt = &wb.docviews[&id].alt;
         assert!(alt.doc.line(alt.scroll_y).contains("Three"), "{}", alt.doc.line(alt.scroll_y));
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -7197,7 +7240,7 @@ mod tests {
         wait_until(&mut wb, "k listed", |wb| wb.docviews[&id].tree.as_ref().is_some_and(|t| t.node(&[1]).and_then(|n| n.key.clone()).as_deref() == Some("k")));
         keys(&mut wb, &["Down", "Delete"]);
         assert_eq!(text_of(&wb), "{\n  \"name\": \"new\",\n  \"n\": [1, 2]\n}\n");
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -7216,7 +7259,7 @@ mod tests {
         wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Down(Button::Left), pos: Point::new(r.x + 1, r.y), mods: Mods::NONE }));
         assert!(wb.ed_menu.is_none());
         assert_eq!(wb.windows.last().unwrap().ed.selected_text().as_deref(), Some("# Notes\n"));
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -7294,7 +7337,7 @@ mod tests {
         assert!(p.rect().bottom() <= 35 && acts.len() == 2);
         keys(&mut wb, &["Down", "Enter"]);
         assert_eq!(wb.windows.last().unwrap().ed.doc.line_ending, turbine_text::encoding::LineEnding::CrLf);
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -7307,7 +7350,7 @@ mod tests {
         wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Down(Button::Right), pos: Point::new(inner.x + 5, inner.y + 2), mods: Mods::NONE }));
         let cmds = wb.ed_menu.as_ref().map(|m| m.2.clone()).unwrap_or_default();
         assert!(cmds.contains(&"terminal.paste") && cmds.contains(&"terminal.kill"), "{cmds:?}");
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -7340,7 +7383,7 @@ mod tests {
         let i = wb.shell.explorer.list.rows.iter().position(|r| r.heading && r.text == name).unwrap();
         wb.ex_command("remove_root", i);
         assert!(wb.shell.explorer.extra.is_empty());
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::remove_dir_all(&other).unwrap();
     }
 
@@ -7421,7 +7464,7 @@ mod tests {
         let a = wb.windows.last().unwrap().ed.area();
         let tip = wb.git_mark_tip(Point::new(a.x, a.y)).map(|t| t.1).unwrap_or_default();
         assert!(tip.contains("- fn main() {") && tip.contains("+ fn main() { // changed"), "{tip}");
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -7488,7 +7531,7 @@ mod tests {
         assert!(wb.shell.scm.has_changes() && wb.shell.scm.active().unwrap().branch == "feature");
         assert_eq!(wb.scm_root(), other);
         assert!(wb.scm_buttons(inner).iter().any(|b| b.label.contains("turbine-scmbar2")));
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::remove_dir_all(&other).unwrap();
     }
 
@@ -7510,7 +7553,7 @@ mod tests {
         // (Drawing keeps it: the cursor didn't move.)
         wb.render(&mut surf);
         assert_eq!(wb.windows.last().unwrap().ed.scroll_x, 6);
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -7523,7 +7566,7 @@ mod tests {
         let r = wb.ex.menu.as_ref().and_then(|m| m.popup.item_rect(2)).expect("the menu");
         wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Moved, pos: Point::new(r.x + 2, r.y), mods: Mods::NONE }));
         assert_eq!(wb.ex.menu.as_ref().map(|m| m.popup.sel), Some(2));
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -7569,7 +7612,7 @@ mod tests {
         wb.ex_command("size", i);
         wait_until(&mut wb, "the size", |wb| wb.shell.explorer.sizes.get(&dir.join("src")).is_some_and(|s| s.is_some()));
         assert!(wb.shell.explorer.describe(i).unwrap().contains("in 1 file"));
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -7599,7 +7642,7 @@ mod tests {
         assert_eq!(w.ed.cursor, w.ed.doc.line_byte_to_char(1, 5));
         w.ed.doc.undo();
         assert!(!w.ed.doc.rope.to_string().contains('X'));
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -7624,7 +7667,7 @@ mod tests {
         let mut wb3 = Workbench::new(&[dir.clone()]);
         wb3.set_look_path(look);
         assert_eq!(wb3.shell.explorer.root, dir);
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -7672,7 +7715,7 @@ mod tests {
         assert!(!dir.join("renamed.txt").exists());
         let info = std::fs::read_to_string(trash.join("info/renamed.txt.trashinfo")).unwrap();
         assert!(info.contains("Path=") && info.contains("renamed.txt"), "{info}");
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -7721,7 +7764,7 @@ mod tests {
         keys(&mut wb, &["Ctrl+B"]);
         wb.tick(Instant::now());
         assert_eq!(rect(&wb, "notes.md").x, half(&wb));
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -7773,7 +7816,7 @@ mod tests {
         keys(&mut wb, &["Ctrl+3"]);
         wb.run_command("view.close_group");
         assert_eq!(wb.group_count(), 2);
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -7792,7 +7835,7 @@ mod tests {
         assert_eq!(r["ok"], true, "{r}");
         assert_eq!(wb.shell.focus, Focus::View(crate::dock::Tab::Explorer));
         assert!(wb.shell.explorer.expanded.contains(&dir.join("src")));
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -7919,7 +7962,7 @@ mod tests {
         wait_until(&mut wb, "the greeting", |wb| wb.message.as_ref().is_some_and(|(m, _)| m.contains("Hello from a WebAssembly")));
         // The Extensions view lists it.
         wait_until(&mut wb, "the list", |wb| wb.shell.extensions.list.rows.iter().any(|r| r.text == "hello" && r.icon == "✓"));
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A server whose items replace more than the word (a shell's `--co`):
@@ -8109,7 +8152,7 @@ mod tests {
         run(&mut wb, json!({"cmd": "type", "text": "start"}));
         keys(&mut wb, &["Enter"]);
         wait_until(&mut wb, "the rename", |wb| wb.windows.iter().any(|w| w.ed.doc.line(0).starts_with("fn start")));
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -8187,7 +8230,7 @@ mod tests {
         let w = wb.windows.last().unwrap();
         assert_eq!(w.ed.doc.path.as_ref(), Some(&f));
         assert_eq!(w.ed.cursor_line_col(), (1, 3));
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -8207,7 +8250,7 @@ mod tests {
         keys(&mut wb, &["F12"]);
         assert!(wb.dialog.is_none(), "offered once");
         assert!(wb.message.as_ref().unwrap().0.contains("Install Language Server"));
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -8323,7 +8366,7 @@ mod tests {
         wb.run_command("run.debug");
         assert!(wb.dialog.is_none());
         wait_until(&mut wb, "again", |wb| wb.debug.is_none() && special(wb, "output") == "two\ntwo\n");
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -8355,7 +8398,7 @@ mod tests {
         assert_eq!(wb.windows[0].ed.selected_text().as_deref(), Some("(1 + 2)"));
         keys(&mut wb, &["Esc", "Ctrl+/"]);
         assert_eq!(wb.windows[0].ed.doc.line(1), "    // let x = (1 + 2);");
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -8383,7 +8426,7 @@ mod tests {
         let w = wb.windows.last().unwrap();
         assert!(w.ed.doc.path.as_ref().unwrap().ends_with("a.c"));
         assert_eq!(w.ed.cursor_line_col(), (1, 9));
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -8453,7 +8496,7 @@ mod tests {
         let d = wb.dialog.take().unwrap();
         wb.finish_dialog(d, Some("hex".into()));
         assert!(wb.windows.last().unwrap().ed.doc.line(0).starts_with("00000000  00 01 02 03"));
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -8671,7 +8714,7 @@ mod tests {
         let i = rows(&wb, "notes.md");
         click(&mut wb, i);
         assert_eq!(wb.windows.len(), n0 + 2);
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -8900,7 +8943,7 @@ mod tests {
         // F8 means "next problem" again when not debugging.
         keys(&mut wb, &["F8"]);
         assert!(wb.debug.is_none());
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

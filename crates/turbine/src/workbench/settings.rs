@@ -23,7 +23,7 @@ struct Def {
 }
 
 const DEFS: &[Def] = &[
-    Def { key: "theme", category: "Appearance", label: "Theme", description: "The whole look: how windows, dialogs and controls are drawn and their colours — Turbo Vision, QBasic / MS-DOS Edit, VB-DOS, QuickBASIC, ASCII, or VS Code Dark and Light (thin lines, scroll bars that show as you scroll).", kind: Kind::Choice },
+    Def { key: "theme", category: "Appearance", label: "Theme", description: "The whole look: how windows, dialogs and controls are drawn and their colours — Turbo Vision, QBasic / MS-DOS Edit, VB-DOS, QuickBASIC, ASCII, or VS Code Dark, Light and OLED (true black) — thin lines, scroll bars that show as you scroll.", kind: Kind::Choice },
     Def { key: "editor_tabs", category: "Appearance", label: "Editor tabs", description: "A row of tabs for the open files above the editors.", kind: Kind::Bool },
     Def { key: "breadcrumbs", category: "Appearance", label: "Breadcrumbs", description: "A row under the tabs showing the file's folders and the definitions the cursor is in.", kind: Kind::Bool },
     Def { key: "minimap", category: "Appearance", label: "Minimap", description: "A miniature of the file at the editor's right; click or drag it to scroll.", kind: Kind::Bool },

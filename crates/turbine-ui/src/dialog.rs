@@ -324,6 +324,9 @@ pub struct Dialog {
     buttons: Vec<Item>,
     /// Rows of QBasic's line above the buttons (from the last layout).
     rules: Vec<i32>,
+    /// Tooltips: a control's (by id), and a list's rows' (by its id).
+    pub tips: std::collections::HashMap<String, String>,
+    pub row_tips: std::collections::HashMap<String, Vec<String>>,
 }
 
 /// Where an item's main row is (fields and drop-downs sit under or beside
@@ -355,7 +358,15 @@ impl Dialog {
             body: Item::new(ItemKind::Stretch),
             buttons: Vec::new(),
             rules: Vec::new(),
+            tips: Default::default(),
+            row_tips: Default::default(),
         }
+    }
+
+    /// A control's tooltip.
+    pub fn tip(mut self, id: &str, text: &str) -> Self {
+        self.tips.insert(id.to_string(), text.to_string());
+        self
     }
 
     /// The controls, as rows, columns and groups (see `row`, `col`, `group`).
@@ -1541,6 +1552,11 @@ impl Dialog {
             let r = self.control_rect(i);
             let id = p.control.id().map(|s| format!("dialog.{s}")).unwrap_or_else(|| format!("dialog.label{i}"));
             let mut n = Node::new(id, p.control.role(), p.control.label_text(), r).focused(i == self.focus);
+            let cid = p.control.id().unwrap_or("");
+            if let Some(t) = self.tips.get(cid) {
+                n = n.tip(t.clone());
+            }
+            let row_tips = self.row_tips.get(cid);
             match &p.control {
                 Control::Input { value, .. } => n = n.value(value.clone()),
                 Control::List { items, selected, scroll, header, .. } => {
@@ -1553,7 +1569,11 @@ impl Dialog {
                     for (row, it) in items.iter().enumerate().skip(*scroll).take(rows) {
                         let ir = Rect::new(r.x, y0 + (row - scroll) as i32, r.w, 1);
                         let cid = format!("{}.{row}", n.id);
-                        n = n.child(Node::new(cid, "listitem", it.clone(), ir).focused(row == *selected));
+                        let mut item = Node::new(cid, "listitem", it.clone(), ir).focused(row == *selected);
+                        if let Some(t) = row_tips.and_then(|t| t.get(row)).filter(|t| !t.is_empty()) {
+                            item = item.tip(t.clone());
+                        }
+                        n = n.child(item);
                     }
                 }
                 Control::Check { checked, .. } | Control::Radio { checked, .. } => {

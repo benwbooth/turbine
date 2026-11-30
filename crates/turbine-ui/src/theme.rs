@@ -743,6 +743,36 @@ impl Scheme {
         }
     }
 
+    /// VS Code Dark on true black, for OLED screens: every background
+    /// black (pixels off), borders and selections kept faint.
+    pub fn vscode_oled() -> Scheme {
+        let mut s = Scheme::vscode(true);
+        s.name = "VS Code OLED";
+        let black = Color(0, 0, 0);
+        let c = |h: u32| Color((h >> 16) as u8, (h >> 8) as u8, h as u8);
+        for st in [
+            &mut s.desktop, &mut s.menu, &mut s.menu_hotkey, &mut s.menu_disabled, &mut s.frame, &mut s.frame_active, &mut s.frame_icons, &mut s.editor,
+            &mut s.editor_gutter, &mut s.editor_ghost, &mut s.scrollbar, &mut s.dialog, &mut s.dialog_frame, &mut s.status, &mut s.status_key,
+            &mut s.terminal, &mut s.help, &mut s.help_heading, &mut s.help_link, &mut s.help_mark, &mut s.tab_bar, &mut s.tab_active,
+            &mut s.tab_inactive, &mut s.crumbs, &mut s.crumbs_sep, &mut s.crumbs_last, &mut s.title_active, &mut s.title_inactive,
+            &mut s.dialog_title, &mut s.list, &mut s.label_hotkey, &mut s.label_focused, &mut s.panel, &mut s.panel_frame, &mut s.tooltip,
+        ] {
+            st.bg = black;
+        }
+        // (Lines and the slider dim on black; the input a step up so it shows.)
+        s.frame.fg = c(0x1E1E1E);
+        s.frame_active.fg = c(0x2A2A2A);
+        s.dialog_frame.fg = c(0x2A2A2A);
+        s.scrollbar.fg = c(0x333333);
+        s.input.bg = c(0x141414);
+        s.list_selected_unfocused.bg = c(0x161616);
+        s.panel_selected.bg = c(0x161616);
+        s.help_code.bg = c(0x141414);
+        s.help_key.bg = c(0x1E1E1E);
+        s.shadow = Style::new(black, black);
+        s
+    }
+
     pub fn all() -> Vec<Scheme> {
         vec![
             Scheme::turbo(),
@@ -754,6 +784,7 @@ impl Scheme {
             Scheme::amber(),
             Scheme::vscode(true),
             Scheme::vscode(false),
+            Scheme::vscode_oled(),
         ]
     }
 }
@@ -1158,6 +1189,7 @@ impl Theme {
             ("ASCII", t(ControlStyle::ascii(), Scheme::turbo())),
             ("VS Code Dark", t(ControlStyle::vscode(), Scheme::vscode(true))),
             ("VS Code Light", t(ControlStyle::vscode(), Scheme::vscode(false))),
+            ("VS Code OLED", t(ControlStyle::vscode(), Scheme::vscode_oled())),
         ]
     }
 
