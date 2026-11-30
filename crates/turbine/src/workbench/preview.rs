@@ -386,6 +386,17 @@ impl Workbench {
             }
             _ => {}
         }
+        // (The Welcome page's: a command, a folder to open.)
+        if let Some(cmd) = target.strip_prefix("command:") {
+            let cmd = cmd.to_string();
+            self.run_command(&cmd);
+            return true;
+        }
+        if let Some(dir) = target.strip_prefix("folder:") {
+            let dir = PathBuf::from(dir);
+            self.open_folder(&dir);
+            return true;
+        }
         if let Some(anchor) = target.strip_prefix('#') {
             let line = self.preview.previews.get(&id).and_then(|p| p.rendered.as_ref()).and_then(|r| r.anchors.iter().find(|(s, _)| s == anchor).map(|(_, l)| *l));
             match line {

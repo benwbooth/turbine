@@ -35,6 +35,7 @@ mod tooltip;
 mod settings;
 mod shell;
 mod tabs;
+mod welcome;
 use find::FindBar;
 use shell::{Focus, Shell};
 use turbine_term::{MouseOutcome, Spawn, TerminalView};
@@ -519,9 +520,13 @@ fn menus() -> Vec<Menu> {
                 sub(
                     "Appeara~n~ce",
                     vec![
+                        it("~F~ull Screen", "F11", "view.full_screen"),
+                        it("~Z~en Mode", "", "view.zen"),
+                        sep(),
                         it("Primary Side ~B~ar", "Ctrl+B", "view.sidebar"),
                         it("~P~anel", "Ctrl+J", "view.panel"),
                         it("Secondar~y~ Side Bar", "Ctrl+Alt+B", "view.secondary"),
+                        it("~S~tatus Bar", "", "view.status_bar"),
                         sep(),
                         it("Editor ~T~abs", "", "view.editor_tabs"),
                         it("Brea~d~crumbs", "", "view.breadcrumbs"),
@@ -721,7 +726,10 @@ fn menus() -> Vec<Menu> {
         Menu::new(
             "~H~elp",
             vec![
-                it("~C~ontents", "F1", "help.contents"),
+                it("~W~elcome", "", "help.welcome"),
+                it("Show All ~C~ommands", "Ctrl+Shift+P", "view.palette"),
+                sep(),
+                it("C~o~ntents", "F1", "help.contents"),
                 it("~I~ndex", "Shift+F1", "help.index"),
                 it("~T~opic Search", "Ctrl+F1", "help.topic"),
                 sep(),
@@ -732,6 +740,7 @@ fn menus() -> Vec<Menu> {
                 it("~K~eyboard...", "", "help.keys"),
                 it("~V~im Keys...", "", "help.vim"),
                 sep(),
+                it("~R~eport Issue", "", "help.report_issue"),
                 it("A~b~out...", "", "help.about"),
             ],
         ),
@@ -1213,6 +1222,44 @@ impl Workbench {
     /// Where the editor windows go (between the docked parts).
     fn desktop(&self) -> Rect {
         self.layout().editors
+    }
+
+    /// Rows the status line takes (none when it's hidden).
+    fn status_rows(&self) -> i32 {
+        i32::from(self.shell.status_bar)
+    }
+
+    /// Zen mode: only the editors (no side bars, panel or status line),
+    /// full screen; again (or Esc Esc), all back as it was.
+    fn toggle_zen(&mut self) {
+        let d = &mut self.shell.dock;
+        match self.shell.zen.take() {
+            Some((l, b, r, st, fs)) => {
+                d.left.visible = l;
+                d.bottom.visible = b;
+                d.right.visible = r;
+                self.shell.status_bar = st;
+                if !fs && self.shell.full_screen {
+                    self.shell.full_screen = false;
+                    self.window_op = 7;
+                }
+            }
+            None => {
+                self.shell.zen = Some((d.left.visible, d.bottom.visible, d.right.visible, self.shell.status_bar, self.shell.full_screen));
+                d.left.visible = false;
+                d.bottom.visible = false;
+                d.right.visible = false;
+                self.shell.status_bar = false;
+                if !self.shell.full_screen {
+                    self.shell.full_screen = true;
+                    self.window_op = 6;
+                }
+                self.focus_editor();
+                self.say("Zen Mode: Esc Esc to leave");
+            }
+        }
+        self.layout_dock();
+        self.sync_menu_checks();
     }
 
     fn screen(&self) -> Rect {
@@ -2816,6 +2863,9 @@ impl Workbench {
             ("selection.column", self.windows.last().is_some_and(|w| w.ed.column_mode)),
             ("view.wrap", self.shell.word_wrap),
             ("view.whitespace", self.shell.show_whitespace),
+            ("view.status_bar", self.shell.status_bar),
+            ("view.full_screen", self.shell.full_screen),
+            ("view.zen", self.shell.zen.is_some()),
         ];
         // (Submenus' items too: Appearance's toggles.)
         for m in &mut self.menubar.menus {
@@ -2949,6 +2999,18 @@ impl Workbench {
                 self.say(if self.tab_complete { "AI tab completion on" } else { "AI tab completion off" });
             }
             "help.contents" => self.show_help("Turbine", MANUAL),
+            "help.welcome" => {
+                let md = self.welcome_md();
+                self.show_help("Welcome", &md);
+            }
+            "help.report_issue" => {
+                let url = "https://github.com/benwbooth/turbine/issues/new";
+                let r = std::process::Command::new("xdg-open").arg(url).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+                self.say(match r {
+                    Ok(_) => format!("Opening {url}"),
+                    Err(e) => format!("Can't open {url}: {e}"),
+                });
+            }
             "help.back" => self.page_back(),
             "file.line_ending" => {
                 // LF and CRLF, swapped (written so the next save).
@@ -3054,6 +3116,17 @@ impl Workbench {
             c if self.extras_command(c) => {}
             c if self.tab_command(c) => {}
             c if self.go_command(c) => {}
+            "view.zen" => self.toggle_zen(),
+            "view.full_screen" => {
+                self.shell.full_screen = !self.shell.full_screen;
+                self.window_op = 5;
+                self.sync_menu_checks();
+            }
+            "view.status_bar" => {
+                self.shell.status_bar = !self.shell.status_bar;
+                self.layout_dock();
+                self.sync_menu_checks();
+            }
             "search.replace_files" => {
                 self.run_command("view.search");
                 self.shell.search.in_field = true;
@@ -4136,6 +4209,8 @@ impl Workbench {
             Some("go.references")
         } else if k.is(Key::F(12), Mods::CTRL) {
             Some("go.implementation")
+        } else if k.is(Key::F(11), Mods::NONE) {
+            Some("view.full_screen")
         } else if k.is(Key::F(5), Mods { ctrl: true, shift: true, ..Mods::NONE }) {
             Some("run.restart")
         } else if k.is(Key::F(5), Mods::ALT) {
@@ -4641,7 +4716,7 @@ impl Workbench {
                 }
             }
         }
-        if m.pos.y == self.size.1 - 1 {
+        if m.pos.y == self.size.1 - 1 && self.status_rows() > 0 {
             if let MouseKind::Down(Button::Left) = m.kind {
                 if let Some(c) = self.status.hit(m.pos, self.size.1 - 1) {
                     // (The file's items open a list right above them.)
@@ -5486,7 +5561,10 @@ impl Workbench {
                 .and_then(|w| w.ed.diagnostic_at_cursor())
                 .map(|d| format!("{} {}", if d.severity == 1 { "■ Error:" } else if d.severity == 2 { "■ Warning:" } else { "■" }, d.message))
         };
-        self.status.draw(&mut c, &theme, Rect::new(0, self.size.1 - 1, self.size.0, 1));
+        // (Hidden, it still shows for vim's ':' line.)
+        if self.status_rows() > 0 || cmdline.is_some() {
+            self.status.draw(&mut c, &theme, Rect::new(0, self.size.1 - 1, self.size.0, 1));
+        }
         // Vim's ':' line: the commands it could be, with what each does,
         // in a box over the status line (Tab picks the lit one).
         if let Some(v) = self.windows.last().and_then(|w| w.vim.as_ref()).filter(|_| self.dialog.is_none()) {
@@ -5976,6 +6054,54 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "one\n    f(\n");
         wb.setting_set("auto_save", "Off");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn zen_mode_status_bar_and_full_screen() {
+        let mut wb = bench();
+        wb.dispatch(Event::Resize(100, 30));
+        let editors = |wb: &Workbench| wb.layout().editors;
+        let before = (wb.shell.dock.left.visible, wb.shell.dock.bottom.visible, editors(&wb));
+        // The status bar off: its row goes to the editors.
+        let h = editors(&wb).h;
+        wb.run_command("view.status_bar");
+        assert_eq!(editors(&wb).h, h + 1);
+        let mut surf = Surface::new(100, 30);
+        wb.render(&mut surf);
+        assert!(!surf.to_text().lines().last().unwrap().contains("Ln "), "no status line");
+        wb.run_command("view.status_bar");
+        // Zen: only the editors, full screen; Esc Esc and all is back.
+        wb.run_command("view.zen");
+        assert!(!wb.shell.dock.left.visible && !wb.shell.dock.bottom.visible && !wb.shell.status_bar);
+        assert_eq!(wb.take_window_op(), 6);
+        keys(&mut wb, &["Esc", "Esc"]);
+        assert!(wb.shell.zen.is_none());
+        assert_eq!((wb.shell.dock.left.visible, wb.shell.dock.bottom.visible, editors(&wb)), before);
+        assert_eq!(wb.take_window_op(), 7);
+        keys(&mut wb, &["F11"]);
+        assert_eq!(wb.take_window_op(), 5);
+    }
+
+    #[test]
+    fn the_welcome_page_starts_things() {
+        let mut wb = bench();
+        wb.dispatch(Event::Resize(100, 30));
+        run(&mut wb, json!({"cmd": "menu", "path": "Help/Welcome"}));
+        wait_until(&mut wb, "the page", |wb| !wb.preview_busy());
+        let i = wb.windows.iter().rposition(|w| w.win.title == "HELP: Welcome").expect("the Welcome page");
+        let text = wb.windows[i].ed.doc.rope.to_string();
+        assert!(text.contains("New Text File") && text.contains("Command Palette"), "{text}");
+        // A link runs its command: New Text File opens an editor.
+        let line = text.lines().position(|l| l.contains("New Text File")).unwrap();
+        let col = text.lines().nth(line).unwrap().find("New").unwrap();
+        let w = wb.windows.remove(i);
+        wb.windows.push(w);
+        let ed = &mut wb.windows.last_mut().unwrap().ed;
+        ed.cursor = ed.doc.line_byte_to_char(line, col);
+        let n = wb.windows.len();
+        assert!(wb.follow_link());
+        assert_eq!(wb.windows.len(), n + 1);
+        assert!(wb.windows.last().unwrap().ed.doc.path.is_none() && wb.windows.last().unwrap().special.is_none());
     }
 
     #[test]

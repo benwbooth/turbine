@@ -83,6 +83,15 @@ pub(super) struct Shell {
     pub match_brackets: bool,
     /// The app draws its own title bar (the menu bar row: title, buttons).
     pub own_title_bar: bool,
+    /// The status line shows (View > Appearance > Status Bar).
+    pub status_bar: bool,
+    /// Zen mode's saved layout (the side bar, panel, secondary side bar,
+    /// status bar and whether full screen was on before it), while it's on.
+    pub zen: Option<(bool, bool, bool, bool, bool)>,
+    /// Full screen (the desktop app's window).
+    pub full_screen: bool,
+    /// The last Esc, for Zen mode's Esc Esc.
+    pub last_esc: Option<Instant>,
     /// Each mirror group's document as last synced: (version, dirty, path).
     pub mirrored: HashMap<u32, (u64, bool, Option<PathBuf>)>,
     /// The breadcrumbs from the last layout: their places, labels and where
@@ -139,6 +148,10 @@ impl Shell {
             indent_guides: true,
             match_brackets: true,
             own_title_bar: false,
+            status_bar: true,
+            zen: None,
+            full_screen: false,
+            last_esc: None,
             mirrored: HashMap::new(),
             crumbs: Vec::new(),
             minimap: None,
@@ -197,7 +210,7 @@ impl Workbench {
         let mut dock = self.shell.dock.clone();
         // (A front editor with no file: no breadcrumbs, its name is the tab.)
         dock.crumbs_hidden = self.editor_index().is_some_and(|i| self.windows[i].ed.doc.path.is_none() && self.windows[i].special.is_none());
-        dock.layout(Rect::new(0, 1, self.size.0, (self.size.1 - 2).max(1)))
+        dock.layout(Rect::new(0, 1, self.size.0, (self.size.1 - 1 - self.status_rows()).max(1)))
     }
 
     /// The window being edited: the front window that isn't docked.
@@ -722,7 +735,7 @@ impl Workbench {
     /// Where the palette goes: a box at the top of the editors.
     fn palette_rect(&self) -> Rect {
         let l = self.layout();
-        let area = Rect::new(0, 1, self.size.0, (self.size.1 - 2).max(1));
+        let area = Rect::new(0, 1, self.size.0, (self.size.1 - 1 - self.status_rows()).max(1));
         let w = 72.min(area.w - 4).max(20);
         let rows = self.shell.palette.as_ref().map_or(1, |p| p.list.rows.len() as i32);
         let h = (rows + 3).clamp(5, 18).min(area.h);
@@ -1227,6 +1240,15 @@ impl Workbench {
         if self.shell.palette.is_some() {
             self.palette_key(k);
             return true;
+        }
+        // Zen mode: Esc twice in a row leaves it.
+        if self.shell.zen.is_some() && k.key == Key::Esc && k.mods == Mods::NONE {
+            if self.shell.last_esc.is_some_and(|t| t.elapsed() < Duration::from_millis(600)) {
+                self.shell.last_esc = None;
+                self.run_command("view.zen");
+                return true;
+            }
+            self.shell.last_esc = Some(Instant::now());
         }
         if self.ex_key(k) {
             return true;

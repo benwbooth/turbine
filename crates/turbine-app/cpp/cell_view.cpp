@@ -375,6 +375,10 @@ void CellView::applyWindowOp()
     case 2: if (w->visibility() == QWindow::Maximized) w->showNormal(); else w->showMaximized(); break;
     case 3: w->close(); break;
     case 4: w->startSystemMove(); break;
+    // Full screen: toggled (F11), entered and left (Zen mode).
+    case 5: if (w->visibility() == QWindow::FullScreen) w->showNormal(); else w->showFullScreen(); break;
+    case 6: if (w->visibility() != QWindow::FullScreen) w->showFullScreen(); break;
+    case 7: if (w->visibility() == QWindow::FullScreen) w->showNormal(); break;
     default: break;
     }
 }
