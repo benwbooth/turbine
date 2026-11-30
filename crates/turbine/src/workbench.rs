@@ -221,6 +221,19 @@ struct EdWin {
     mirror: Option<u32>,
 }
 
+/// Before a save: trailing spaces trimmed and a final line break, when
+/// those settings are on.
+fn prepare_save(ed: &mut EditorView, trim: bool, newline: bool) {
+    if trim {
+        ed.trim_trailing_whitespace();
+    }
+    if newline && ed.doc.rope.len_chars() > 0 && ed.doc.rope.char(ed.doc.rope.len_chars() - 1) != '\n' {
+        let end = ed.doc.rope.len_chars();
+        let c = ed.cursor;
+        ed.doc.insert(end, "\n", c);
+    }
+}
+
 impl EdWin {
     fn is_terminal(&self) -> bool {
         self.term.is_some()
@@ -314,6 +327,10 @@ pub struct Workbench {
     /// files open at the last look, and those closed since (Reopen Closed
     /// Editor), with their cursor lines.
     pinned: HashSet<u32>,
+    /// Editing and saving settings; a save waiting for its formatting
+    /// (the window, when it was asked).
+    prefs: settings::Prefs,
+    save_after_format: Option<(u32, Instant)>,
     /// The theme before the Theme dialog's preview (Cancel goes back).
     theme_before: Option<Theme>,
     /// When an overlay scroll bar shown for a scroll goes (to draw again).
@@ -795,6 +812,8 @@ impl Workbench {
             debug_after_build: None,
             recent_commands: Vec::new(),
             pinned: HashSet::new(),
+            prefs: settings::Prefs::default(),
+            save_after_format: None,
             theme_before: None,
             slider_wake: None,
             edit_place: None,
@@ -2663,6 +2682,7 @@ impl Workbench {
                     w.ed.line_comment = lang.as_deref().and_then(turbine_syntax::line_comment).map(str::to_string);
                     w.ed.block_comment = lang.as_deref().and_then(turbine_syntax::block_comment).map(|(a, b)| (a.to_string(), b.to_string()));
                     w.ed.pairs = turbine_syntax::auto_pairs(lang.as_deref().unwrap_or("text")).to_vec();
+                    w.ed.auto_close = self.prefs.auto_close;
                     w.ed.colon_indents = matches!(lang.as_deref(), Some("python" | "yaml" | "nim" | "tessh"));
                     w.lang = lang;
                     w.ed.highlights.clear();
@@ -3299,13 +3319,43 @@ impl Workbench {
             self.file_dialog(true, dir, &name, fmt);
             return;
         }
+        // (Format on Save: the server formats it first; the save follows
+        // its answer, or a moment later without one.)
+        let id = w.win.id;
+        if self.prefs.format_on_save && self.save_after_format.is_none() && w.lsp_key.is_some() && w.special.is_none() {
+            self.save_after_format = Some((id, Instant::now()));
+            self.lsp_format();
+            if self.lspx.format.is_some() {
+                return;
+            }
+            self.save_after_format = None;
+        }
+        self.save_after_format = None;
+        let (trim, newline) = (self.prefs.trim_on_save, self.prefs.final_newline);
         let w = self.windows.last_mut().unwrap();
+        prepare_save(&mut w.ed, trim, newline);
         let r = w.ed.doc.save();
         let msg = match r {
             Ok(()) => format!("Saved {} ({}, {})", w.ed.doc.title(), w.ed.doc.encoding.name(), w.ed.doc.line_ending.name()),
             Err(e) => format!("Save failed: {e}"),
         };
         self.say(msg);
+    }
+
+    /// Save one window's file, quietly (trimmed and ended as the settings
+    /// say), without asking for a name.
+    pub(super) fn save_window(&mut self, id: u32) {
+        if self.save_after_format.is_some_and(|(w, _)| w == id) {
+            self.save_after_format = None;
+        }
+        let (trim, newline) = (self.prefs.trim_on_save, self.prefs.final_newline);
+        if let Some(w) = self.windows.iter_mut().find(|w| w.win.id == id && w.ed.doc.path.is_some() && w.ed.doc.dirty) {
+            prepare_save(&mut w.ed, trim, newline);
+            if let Err(e) = w.ed.doc.save() {
+                let msg = format!("Save failed: {e}");
+                self.say(msg);
+            }
+        }
     }
 
     fn open_dialog(&mut self, dir: PathBuf) {
@@ -5089,6 +5139,20 @@ impl App for Workbench {
 
     fn tick(&mut self, now: Instant) -> Option<Instant> {
         self.note_edit();
+        // (Format on Save with no answer from the server: saved anyway.)
+        if let Some((id, t)) = self.save_after_format {
+            if now.duration_since(t) > Duration::from_millis(2500) {
+                self.lspx.format = None;
+                self.save_window(id);
+            }
+        }
+        // Auto save, after a second without typing.
+        if self.prefs.auto_save == "After Delay" && self.last_input.is_some_and(|t| now.duration_since(t) > Duration::from_secs(1)) {
+            let ids: Vec<u32> = self.windows.iter().filter(|w| w.term.is_none() && w.special.is_none() && w.ed.doc.dirty && w.ed.doc.path.is_some()).map(|w| w.win.id).collect();
+            for id in ids {
+                self.save_window(id);
+            }
+        }
         // (Agents find controls by where they are: lay dialogs and parts out
         // now, not only when the screen is drawn.)
         self.sync_mirrors();
@@ -5879,6 +5943,38 @@ mod tests {
         let at: Vec<(i32, i32)> = (0..45).flat_map(|y| (0..170).map(move |x| (x, y))).filter(|&(x, y)| surf.get(x, y).is_some_and(|c| c.text.chars().next().is_some_and(|ch| ('\u{10FF00}'..='\u{10FF07}').contains(&ch)))).collect();
         let r = wb.windows[wb.editor_index().unwrap()].win.rect;
         assert!(!at.is_empty() && at.iter().all(|p| p.0 == r.right() - 1), "on the editor's right edge: {at:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn saving_trims_ends_and_auto_saves() {
+        let dir = std::env::temp_dir().join(format!("turbine-saveprefs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("a.txt");
+        std::fs::write(&f, "one").unwrap();
+        let mut wb = Workbench::new(std::slice::from_ref(&f));
+        wb.driver.cps = 0.0;
+        wb.setting_set("trim_on_save", "on");
+        wb.setting_set("final_newline", "on");
+        keys(&mut wb, &["End"]);
+        run(&mut wb, json!({"cmd": "type", "text": "  "}));
+        wb.run_command("file.save");
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "one\n");
+        // Auto-close off: brackets typed as they are.
+        wb.setting_set("auto_close", "off");
+        keys(&mut wb, &["Ctrl+End"]);
+        run(&mut wb, json!({"cmd": "type", "text": "f("}));
+        assert_eq!(wb.windows[wb.editor_index().unwrap()].ed.doc.line(1), "f(");
+        // (Tab size is every editor's at once: not changed here, where
+        // other tests run alongside.)
+        keys(&mut wb, &["Home", "Tab"]);
+        assert_eq!(wb.windows[wb.editor_index().unwrap()].ed.doc.line(1), "    f(");
+        // After Delay: saved a second after the typing stops.
+        wb.setting_set("auto_save", "After Delay");
+        wb.last_input = Some(Instant::now() - Duration::from_secs(2));
+        wb.tick(Instant::now());
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "one\n    f(\n");
+        wb.setting_set("auto_save", "Off");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

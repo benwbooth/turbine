@@ -260,11 +260,18 @@ impl Workbench {
                 }
                 self.lspx.format = None;
                 let Some(path) = self.windows.last().and_then(|w| w.ed.doc.path.clone()) else { return true };
+                let saving = self.save_after_format.map(|(id, _)| id);
                 if edits.is_empty() {
-                    self.say("Already formatted");
+                    if saving.is_none() {
+                        self.say("Already formatted");
+                    }
                 } else {
                     let (n, _) = self.apply_workspace_edit(vec![(path, edits.clone())]);
                     self.say(format!("Formatted ({n} changes)"));
+                }
+                // (Format on Save: now the save.)
+                if let Some(id) = saving {
+                    self.save_window(id);
                 }
             }
             LspEvent::CodeActions { id, actions } => {

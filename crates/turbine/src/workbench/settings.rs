@@ -36,6 +36,14 @@ const DEFS: &[Def] = &[
     Def { key: "indent_guides", category: "Editor", label: "Indent guides", description: "Faint lines at each indent level; the one around the cursor brighter.", kind: Kind::Bool },
     Def { key: "rainbow_brackets", category: "Editor", label: "Bracket pair colours", description: "Brackets coloured by how deeply they nest (yellow, magenta, cyan), as VS Code's; one with no opener red.", kind: Kind::Bool },
     Def { key: "match_brackets", category: "Editor", label: "Match brackets", description: "The bracket at the cursor and its partner marked.", kind: Kind::Bool },
+    Def { key: "tab_size", category: "Editor", label: "Tab size", description: "Columns a tab spans, and the spaces Tab inserts in a file indented with spaces (2 to 8; VS Code's tabSize).", kind: Kind::Text },
+    Def { key: "insert_spaces", category: "Editor", label: "Insert spaces", description: "Tab and new indentation insert spaces (else tab characters) in a file whose own indentation can't be told.", kind: Kind::Bool },
+    Def { key: "detect_indent", category: "Editor", label: "Detect indentation", description: "Indent as each file already does (its tabs or its number of spaces), as VS Code does.", kind: Kind::Bool },
+    Def { key: "auto_close", category: "Editor", label: "Auto-close brackets and quotes", description: "Typing ( [ { \" ' or ` adds its partner; typing the closer steps over it; Backspace between an empty pair takes both; an opener around a selection surrounds it.", kind: Kind::Bool },
+    Def { key: "format_on_save", category: "Files", label: "Format on save", description: "The language server formats the file each time it's saved (Shift+Alt+F does it by hand).", kind: Kind::Bool },
+    Def { key: "trim_on_save", category: "Files", label: "Trim trailing whitespace", description: "Spaces and tabs at the ends of lines go when the file is saved.", kind: Kind::Bool },
+    Def { key: "final_newline", category: "Files", label: "Insert final newline", description: "A saved file ends with a line break.", kind: Kind::Bool },
+    Def { key: "auto_save", category: "Files", label: "Auto save", description: "Save changed files by themselves: Off; After Delay (a second after you stop typing); On Editor Change (when you go to another editor). Unsaved text is kept across restarts either way.", kind: Kind::Choice },
     Def { key: "show_whitespace", category: "Editor", label: "Render whitespace", description: "Show spaces (·), tabs (→) and line ends (↵; ←↵ for CR LF files) faintly.", kind: Kind::Bool },
     Def { key: "title_bar", category: "Layout", label: "Turbine's own title bar", description: "The desktop app without the desktop's window frame: the title and the minimize, maximize and close buttons in the menu bar's row; drag the free part of it to move the window.", kind: Kind::Bool },
     Def { key: "inlay_hints", category: "Editor", label: "Inlay hints", description: "Grey types and parameter names the language server adds between the words (they aren't in the file).", kind: Kind::Bool },
@@ -61,6 +69,14 @@ impl Workbench {
         let mm = self.shell.minimap.unwrap_or(self.theme.style.icons);
         match key {
             "theme" => self.theme.name(),
+            "tab_size" => turbine_ui::editor::tab_width().to_string(),
+            "insert_spaces" => b(turbine_ui::editor::indentation().1),
+            "detect_indent" => b(turbine_ui::editor::indentation().2),
+            "auto_close" => b(self.prefs.auto_close),
+            "format_on_save" => b(self.prefs.format_on_save),
+            "trim_on_save" => b(self.prefs.trim_on_save),
+            "final_newline" => b(self.prefs.final_newline),
+            "auto_save" => self.prefs.auto_save.clone(),
             "editor_tabs" => b(self.shell.dock.editor_tabs),
             "breadcrumbs" => b(self.shell.dock.breadcrumbs),
             "minimap" => b(mm),
@@ -93,6 +109,7 @@ impl Workbench {
     fn setting_choices(&self, key: &str) -> Vec<String> {
         match key {
             "theme" => Theme::all().iter().map(|(n, _)| n.to_string()).collect(),
+            "auto_save" => AUTO_SAVE.iter().map(|s| s.to_string()).collect(),
             "keymap" => vec![Keymap::Cua.name().to_string(), Keymap::Vim.name().to_string()],
             "cursor_style" => vec!["Block".into(), "Underline".into(), "Bar".into()],
             "chat_model" => self.ai.as_ref().map(|a| a.models.iter().filter(|m| m.chat).map(|m| m.name.clone()).collect()).unwrap_or_default(),
@@ -110,6 +127,33 @@ impl Workbench {
             }
         };
         match key {
+            "tab_size" | "insert_spaces" | "detect_indent" => {
+                let (mut size, mut spaces, mut detect) = turbine_ui::editor::indentation();
+                match key {
+                    "tab_size" => {
+                        if let Ok(n) = value.trim().parse::<usize>() {
+                            size = n.clamp(1, 16);
+                        }
+                    }
+                    "insert_spaces" => spaces = on,
+                    _ => detect = on,
+                }
+                turbine_ui::editor::set_indentation(size, spaces, detect);
+            }
+            "auto_close" => {
+                self.prefs.auto_close = on;
+                for w in &mut self.windows {
+                    w.ed.auto_close = on;
+                }
+            }
+            "format_on_save" => self.prefs.format_on_save = on,
+            "trim_on_save" => self.prefs.trim_on_save = on,
+            "final_newline" => self.prefs.final_newline = on,
+            "auto_save" => {
+                if AUTO_SAVE.contains(&value) {
+                    self.prefs.auto_save = value.to_string();
+                }
+            }
             "theme" => {
                 if let Some(t) = Theme::named(value) {
                     self.apply_theme(t);
@@ -243,6 +287,14 @@ impl Workbench {
             "chat_agent": self.shell.chat_agent,
             "agent_speed": self.driver.cps,
             "line_numbers": self.shell.line_numbers,
+            "tab_size": turbine_ui::editor::tab_width(),
+            "insert_spaces": turbine_ui::editor::indentation().1,
+            "detect_indent": turbine_ui::editor::indentation().2,
+            "auto_close": self.prefs.auto_close,
+            "format_on_save": self.prefs.format_on_save,
+            "trim_on_save": self.prefs.trim_on_save,
+            "final_newline": self.prefs.final_newline,
+            "auto_save": self.prefs.auto_save,
         })
     }
 
@@ -269,6 +321,17 @@ impl Workbench {
             if let Some(b) = v[key].as_bool() {
                 self.setting_set(key, if b { "on" } else { "off" });
             }
+        }
+        if let Some(n) = v["tab_size"].as_u64() {
+            self.setting_set("tab_size", &n.to_string());
+        }
+        for key in ["insert_spaces", "detect_indent", "auto_close", "format_on_save", "trim_on_save", "final_newline"] {
+            if let Some(b) = v[key].as_bool() {
+                self.setting_set(key, if b { "on" } else { "off" });
+            }
+        }
+        if let Some(a) = v["auto_save"].as_str() {
+            self.setting_set("auto_save", a);
         }
         if let Some(b) = v["show_whitespace"].as_bool() {
             self.setting_set("show_whitespace", if b { "on" } else { "off" });
@@ -419,5 +482,23 @@ impl Workbench {
             }
         }
         self.settings_refresh();
+    }
+}
+
+/// Auto save's choices, as VS Code's files.autoSave.
+pub(super) const AUTO_SAVE: [&str; 3] = ["Off", "After Delay", "On Editor Change"];
+
+/// Editing and saving settings (VS Code's).
+pub(super) struct Prefs {
+    pub auto_close: bool,
+    pub format_on_save: bool,
+    pub trim_on_save: bool,
+    pub final_newline: bool,
+    pub auto_save: String,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Prefs { auto_close: true, format_on_save: false, trim_on_save: false, final_newline: false, auto_save: "Off".into() }
     }
 }

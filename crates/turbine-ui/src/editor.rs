@@ -8,7 +8,32 @@ use crate::theme::{Style, Theme};
 use turbine_text::Document;
 use turbine_text::unicode::{grapheme_boundaries, grapheme_width, visual_line};
 
+/// The default tab size (Settings > Tab size changes it for every editor).
 pub const TAB_WIDTH: usize = 4;
+
+static TAB_SIZE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(TAB_WIDTH);
+static INSERT_SPACES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+static DETECT_INDENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Columns a tab spans (VS Code's editor.tabSize).
+pub fn tab_width() -> usize {
+    TAB_SIZE.load(std::sync::atomic::Ordering::Relaxed).clamp(1, 16)
+}
+
+/// VS Code's tab size, insert spaces and detect indentation, for every
+/// editor.
+pub fn set_indentation(tab_size: usize, insert_spaces: bool, detect: bool) {
+    use std::sync::atomic::Ordering::Relaxed;
+    TAB_SIZE.store(tab_size.clamp(1, 16), Relaxed);
+    INSERT_SPACES.store(insert_spaces, Relaxed);
+    DETECT_INDENT.store(detect, Relaxed);
+}
+
+/// (tab size, insert spaces, detect indentation).
+pub fn indentation() -> (usize, bool, bool) {
+    use std::sync::atomic::Ordering::Relaxed;
+    (tab_width(), INSERT_SPACES.load(Relaxed), DETECT_INDENT.load(Relaxed))
+}
 
 /// One grapheme of a laid-out line, in visual order.
 #[derive(Clone, Debug)]
@@ -36,7 +61,7 @@ fn layout(line: &str, base_rtl: Option<bool>) -> (Vec<Placed>, usize) {
     let mut out = Vec::with_capacity(vis.len());
     for g in vis {
         let s = &line[g.offset..g.offset + g.len];
-        let width = if s == "\t" { TAB_WIDTH - col % TAB_WIDTH } else { grapheme_width(s) };
+        let width = if s == "\t" { tab_width() - col % tab_width() } else { grapheme_width(s) };
         out.push(Placed { offset: g.offset, len: g.len, col, width, char_off: char_at[&g.offset] });
         col += width;
     }
@@ -571,8 +596,14 @@ impl EditorView {
                     if let Some(g) = self.ghost.take() {
                         self.insert_text(&g);
                     } else {
+                        // (The file's own indent: a tab where it uses tabs,
+                        // else spaces to the next tab stop.)
                         let (_, col) = self.cursor_line_col();
-                        self.insert_text(&" ".repeat(TAB_WIDTH - col % TAB_WIDTH));
+                        if self.indent_unit() == "\t" {
+                            self.insert_text("\t");
+                        } else {
+                            self.insert_text(&" ".repeat(tab_width() - col % tab_width()));
+                        }
                     }
                 }
                 Key::Backspace if self.delete_pair() => {}

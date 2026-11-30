@@ -14,7 +14,7 @@ impl EditorView {
     pub(super) fn indent_step(&mut self) -> usize {
         if self.guide_step.0 != self.doc.version || self.guide_step.1 == 0 {
             let u = self.indent_unit();
-            let w = if u == "\t" { TAB_WIDTH } else { u.chars().count().max(1) };
+            let w = if u == "\t" { tab_width() } else { u.chars().count().max(1) };
             self.guide_step = (self.doc.version, w);
         }
         self.guide_step.1
@@ -27,7 +27,7 @@ impl EditorView {
         for c in text.chars() {
             match c {
                 ' ' => col += 1,
-                '\t' => col += TAB_WIDTH - col % TAB_WIDTH,
+                '\t' => col += tab_width() - col % tab_width(),
                 '\n' | '\r' => return None,
                 _ => return Some(col),
             }

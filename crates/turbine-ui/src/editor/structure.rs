@@ -324,6 +324,11 @@ impl EditorView {
 
     /// One level of indentation, as the file has it.
     pub fn indent_unit(&self) -> String {
+        let (size, spaces, detect) = indentation();
+        let default = if spaces { " ".repeat(size) } else { "\t".into() };
+        if !detect {
+            return default;
+        }
         for i in 0..self.doc.len_lines().min(400) {
             let l = self.doc.line(i);
             if l.starts_with('\t') {
@@ -334,7 +339,7 @@ impl EditorView {
                 return " ".repeat(n);
             }
         }
-        " ".repeat(TAB_WIDTH)
+        default
     }
 
     /// Enter: the line's indent, one more after an opener (`{`, `(`, `[`,

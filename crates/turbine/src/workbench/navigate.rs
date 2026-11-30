@@ -11,6 +11,13 @@ impl Workbench {
         let w = &self.windows[i];
         let Some(p) = w.ed.doc.path.clone() else { return };
         let v = (w.win.id, w.ed.doc.version);
+        // (Auto save On Editor Change: the one left behind, saved.)
+        if let Some((prev, _)) = self.edit_seen.filter(|(prev, _)| *prev != v.0) {
+            if self.prefs.auto_save == "On Editor Change" {
+                self.save_window(prev);
+            }
+        }
+        let w = &self.windows[i];
         match self.edit_seen {
             Some((id, ver)) if id == v.0 && ver != v.1 => self.edit_place = Some((p, w.ed.cursor)),
             _ => {}
