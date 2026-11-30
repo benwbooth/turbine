@@ -202,7 +202,10 @@ impl Terminal {
                     }
                     last = Some(st);
                 }
-                queue!(out, Print(&c.text))?;
+                // (An overlay scroll bar's slider: the desktop app draws it
+                // as a pill; here, quadrant blocks.)
+                let text = c.text.chars().next().and_then(turbine_ui::frame::slider_fallback).unwrap_or(&c.text);
+                queue!(out, Print(text))?;
                 let w = if s.get(x + 1, y).is_some_and(|n| n.is_continuation()) { 2 } else { 1 };
                 at = Some((x + w, y));
             }

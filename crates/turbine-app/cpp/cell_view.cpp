@@ -510,9 +510,46 @@ static bool capShape(QPainter* p, char32_t c, const QRectF& r, const QColor& fg)
     return true;
 }
 
+// An overlay scroll bar's slider (Turbine's own U+10FF00…07: vertical top,
+// middle, bottom, alone; then sideways): a thin pill along the cell's far
+// edge, rounded at its ends, as VS Code's and macOS's.
+static bool sliderShape(QPainter* p, char32_t c, const QRectF& r, const QColor& fg)
+{
+    if (c < 0x10FF00 || c > 0x10FF07) return false;
+    const bool across = c >= 0x10FF04;
+    const int piece = int(c - (across ? 0x10FF04 : 0x10FF00));
+    const qreal thick = std::max<qreal>(3, std::round((across ? r.height() : r.width()) * 0.45));
+    const qreal margin = std::max<qreal>(1, std::round(thick / 4));
+    // (The bar along the far side; a cap's round end inside its cell.)
+    QRectF bar = across ? QRectF(r.left(), r.bottom() - margin - thick, r.width(), thick) : QRectF(r.right() - margin - thick, r.top(), thick, r.height());
+    const qreal rad = thick / 2;
+    const qreal inset = std::round((across ? r.width() : r.height()) * 0.15);
+    const bool start = piece == 0 || piece == 3, end = piece == 2 || piece == 3;
+    if (across) {
+        if (start) bar.setLeft(bar.left() + inset);
+        if (end) bar.setRight(bar.right() - inset);
+    } else {
+        if (start) bar.setTop(bar.top() + inset);
+        if (end) bar.setBottom(bar.bottom() - inset);
+    }
+    // (Pieces meet seamlessly: the round part only at the slider's ends.)
+    QRectF shape = bar;
+    if (!start) { if (across) shape.setLeft(shape.left() - rad); else shape.setTop(shape.top() - rad); }
+    if (!end) { if (across) shape.setRight(shape.right() + rad); else shape.setBottom(shape.bottom() + rad); }
+    p->save();
+    p->setRenderHint(QPainter::Antialiasing, true);
+    p->setClipRect(r);
+    p->setPen(Qt::NoPen);
+    p->setBrush(fg);
+    p->drawRoundedRect(shape, rad, rad);
+    p->restore();
+    return true;
+}
+
 bool CellView::drawShape(QPainter* p, char32_t c, const QRectF& r, const QColor& fg, const QColor& bg)
 {
     if (capShape(p, c, r, fg)) return true;
+    if (sliderShape(p, c, r, fg)) return true;
     if (c >= 0x2800 && c <= 0x28FF) {
         brailleDots(p, r, c, fg);
         return true;
@@ -666,12 +703,13 @@ void CellView::paintVga(QPainter* p)
                         ++x1;
                     }
                 }
-                const char32_t ch = run.size() == 1 ? run.at(0).unicode() : 0;
+                const char32_t ch = run.size() == 1 ? run.at(0).unicode()
+                    : (run.size() == 2 && run.at(0).isHighSurrogate()) ? QChar::surrogateToUcs4(run.at(0), run.at(1)) : 0;
                 if (ch >= 0x2800 && ch <= 0x28FF) {
                     // Braille (the minimap): lit dots only, as blocks on the
                     // VGA grid (fonts draw the unlit ones as circles).
                     brailleDots(p, QRectF(x * gw, y * gh, gw, gh), ch, fg);
-                } else if ((ch >= 0x2580 && ch <= 0x259F) || (ch >= 0x2500 && ch <= 0x257F) || (ch >= 0xE0B4 && ch <= 0xE0B7)) {
+                } else if ((ch >= 0x2580 && ch <= 0x259F) || (ch >= 0x2500 && ch <= 0x257F) || (ch >= 0xE0B4 && ch <= 0xE0B7) || (ch >= 0x10FF00 && ch <= 0x10FF07)) {
                     // Blocks and shades (scroll bars' tracks): fills on the
                     // screen's own pixels, so cells meet without gaps.
                     const QRectF dev = p->transform().mapRect(QRectF(x * gw, y * gh, gw, gh));

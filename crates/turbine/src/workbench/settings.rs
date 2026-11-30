@@ -23,8 +23,7 @@ struct Def {
 }
 
 const DEFS: &[Def] = &[
-    Def { key: "style", category: "Appearance", label: "Control style", description: "How windows, dialogs and controls are drawn: Turbo Vision, QBasic / MS-DOS Edit, VB-DOS or plain ASCII. Each brings its own colours.", kind: Kind::Choice },
-    Def { key: "scheme", category: "Appearance", label: "Colour scheme", description: "The colours, independent of the control style.", kind: Kind::Choice },
+    Def { key: "theme", category: "Appearance", label: "Theme", description: "The whole look: how windows, dialogs and controls are drawn and their colours — Turbo Vision, QBasic / MS-DOS Edit, VB-DOS, QuickBASIC, ASCII, or VS Code Dark and Light (thin lines, scroll bars that show as you scroll).", kind: Kind::Choice },
     Def { key: "editor_tabs", category: "Appearance", label: "Editor tabs", description: "A row of tabs for the open files above the editors.", kind: Kind::Bool },
     Def { key: "breadcrumbs", category: "Appearance", label: "Breadcrumbs", description: "A row under the tabs showing the file's folders and the definitions the cursor is in.", kind: Kind::Bool },
     Def { key: "minimap", category: "Appearance", label: "Minimap", description: "A miniature of the file at the editor's right; click or drag it to scroll.", kind: Kind::Bool },
@@ -61,8 +60,7 @@ impl Workbench {
         let b = |v: bool| if v { "on" } else { "off" }.to_string();
         let mm = self.shell.minimap.unwrap_or(self.theme.style.icons);
         match key {
-            "style" => self.theme.style.name.to_string(),
-            "scheme" => self.theme.scheme.name.to_string(),
+            "theme" => self.theme.name(),
             "editor_tabs" => b(self.shell.dock.editor_tabs),
             "breadcrumbs" => b(self.shell.dock.breadcrumbs),
             "minimap" => b(mm),
@@ -94,8 +92,7 @@ impl Workbench {
     /// The choices for a Choice setting.
     fn setting_choices(&self, key: &str) -> Vec<String> {
         match key {
-            "style" => ControlStyle::all().iter().map(|s| s.name.to_string()).collect(),
-            "scheme" => Scheme::all().iter().map(|s| s.name.to_string()).collect(),
+            "theme" => Theme::all().iter().map(|(n, _)| n.to_string()).collect(),
             "keymap" => vec![Keymap::Cua.name().to_string(), Keymap::Vim.name().to_string()],
             "cursor_style" => vec!["Block".into(), "Underline".into(), "Bar".into()],
             "chat_model" => self.ai.as_ref().map(|a| a.models.iter().filter(|m| m.chat).map(|m| m.name.clone()).collect()).unwrap_or_default(),
@@ -113,6 +110,11 @@ impl Workbench {
             }
         };
         match key {
+            "theme" => {
+                if let Some(t) = Theme::named(value) {
+                    self.apply_theme(t);
+                }
+            }
             "style" => {
                 if let Some(st) = ControlStyle::all().into_iter().find(|s| s.name == value) {
                     self.apply_style(st);

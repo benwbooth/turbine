@@ -328,3 +328,83 @@ impl Workbench {
         root.child(n)
     }
 }
+
+// ---- Find in Files: its toggles and Replace All --------------------------------------
+
+impl Workbench {
+    /// A Search view button: a toggle (searching again), or Replace All.
+    pub(super) fn search_button(&mut self, id: &str) {
+        let root = self.shell.explorer.root.clone();
+        let s = &mut self.shell.search;
+        match id {
+            "search.case" => s.case = !s.case,
+            "search.word" => s.word = !s.word,
+            "search.regex" => s.regex = !s.regex,
+            "search.replace_all" => return self.search_replace_ask(),
+            _ => return,
+        }
+        if !s.query.text.trim().is_empty() {
+            s.run(&root);
+        }
+    }
+
+    /// Replace All, asked first: how many, in how many files.
+    pub(super) fn search_replace_ask(&mut self) {
+        let s = &self.shell.search;
+        let re = match s.pattern() {
+            Ok(re) => re,
+            Err(e) => return self.say(e),
+        };
+        let files = s.files();
+        if files.is_empty() {
+            return self.say("Search first: nothing to replace");
+        }
+        let n: usize = files.iter().map(|p| self.search_text(p).map(|t| re.find_iter(&t).filter(|m| !m.is_empty()).count()).unwrap_or(0)).sum();
+        let with = s.replace.text.clone();
+        let d = Dialog::new("replace_all", "Replace All")
+            .body(ui::label(&format!("Replace {n} occurrence{} across {} file{} with \"{with}\"?", if n == 1 { "" } else { "s" }, files.len(), if files.len() == 1 { "" } else { "s" })))
+            .buttons(vec![ui::button("yes", "~R~eplace", true), ui::button("cancel", "Cancel", false)]);
+        self.dialog = Some(d);
+    }
+
+    /// A file's text: its editor's when it's open (unsaved changes too).
+    fn search_text(&self, p: &Path) -> Option<String> {
+        match self.windows.iter().find(|w| w.ed.doc.path.as_deref() == Some(p)) {
+            Some(w) => Some(w.ed.doc.rope.to_string()),
+            None => std::fs::read_to_string(p).ok(),
+        }
+    }
+
+    /// Replace every match in the results' files: an open file in its
+    /// editor (undoable, to save), the rest on disk; then search again.
+    pub(super) fn search_replace_all(&mut self) {
+        let Ok(re) = self.shell.search.pattern() else { return };
+        let (mut total, mut changed) = (0, 0);
+        for p in self.shell.search.files() {
+            let Some(text) = self.search_text(&p) else { continue };
+            let (new, n) = self.shell.search.replaced(&re, &text);
+            if n == 0 || new == text {
+                continue;
+            }
+            match self.windows.iter_mut().find(|w| w.ed.doc.path.as_deref() == Some(p.as_path())) {
+                Some(w) => {
+                    let c = w.ed.cursor;
+                    w.ed.doc.replace_all_minimal(&new, c);
+                    w.ed.cursor = c.min(w.ed.doc.rope.len_chars());
+                    w.ed.anchor = None;
+                }
+                None => {
+                    if let Err(e) = std::fs::write(&p, &new) {
+                        self.say(format!("Can't write {}: {e}", p.display()));
+                        continue;
+                    }
+                }
+            }
+            total += n;
+            changed += 1;
+        }
+        self.say(format!("Replaced {total} in {changed} file{}", if changed == 1 { "" } else { "s" }));
+        let root = self.shell.explorer.root.clone();
+        self.shell.search.run(&root);
+    }
+}

@@ -314,6 +314,10 @@ pub struct Workbench {
     /// files open at the last look, and those closed since (Reopen Closed
     /// Editor), with their cursor lines.
     pinned: HashSet<u32>,
+    /// The theme before the Theme dialog's preview (Cancel goes back).
+    theme_before: Option<Theme>,
+    /// When an overlay scroll bar shown for a scroll goes (to draw again).
+    slider_wake: Option<Instant>,
     /// Where the text last changed (Last Edit Location), and the front
     /// editor's (window, version) at the last look.
     edit_place: Option<(PathBuf, usize)>,
@@ -416,8 +420,7 @@ fn menus() -> Vec<Menu> {
                     vec![
                         it("~S~ettings...", "Ctrl+,", "options.settings"),
                         it("~K~eymap...", "", "options.keymap"),
-                        it("~C~olors...", "", "options.colors"),
-                        it("Control S~t~yle...", "", "options.style"),
+                        it("~T~heme...", "", "options.theme"),
                         sep(),
                         it("~E~ditor...", "", "options.editor"),
                         it("~D~irectories...", "", "options.dirs"),
@@ -443,6 +446,7 @@ fn menus() -> Vec<Menu> {
                 it("R~e~place...", "Ctrl+H", "search.replace"),
                 it("Search A~g~ain", "Enter", "search.again"),
                 it("Find in F~i~les...", "Ctrl+Shift+F", "search.files"),
+                it("Repl~a~ce in Files...", "Ctrl+Shift+H", "search.replace_files"),
                 sep(),
                 it("Toggle Line C~o~mment", "Ctrl+/", "edit.comment"),
                 it("Toggle ~B~lock Comment", "Shift+Alt+A", "edit.block_comment"),
@@ -791,6 +795,8 @@ impl Workbench {
             debug_after_build: None,
             recent_commands: Vec::new(),
             pinned: HashSet::new(),
+            theme_before: None,
+            slider_wake: None,
             edit_place: None,
             edit_seen: None,
             tab_target: None,
@@ -1047,10 +1053,19 @@ impl Workbench {
         self.windows.last().map(|w| w.win.title.clone()).unwrap_or_default()
     }
 
+    /// A whole theme: its controls' look (and what comes with it), then
+    /// its colours.
+    pub fn apply_theme(&mut self, t: Theme) {
+        self.apply_style(t.style);
+        self.theme.scheme = t.scheme;
+    }
+
     /// A control style, and the rest of its look when it has one (QBasic:
     /// its colours, no line numbers, editors filling the screen).
     pub fn apply_style(&mut self, style: ControlStyle) {
-        if let Some(name) = style.scheme {
+        // (A family's other colours kept: VS Code Light under VS Code's style.)
+        let family = |n: &str| n.split(' ').take(2).collect::<Vec<_>>().join(" ");
+        if let Some(name) = style.scheme.filter(|n| family(n) != family(self.theme.scheme.name)) {
             if let Some(sc) = Scheme::all().into_iter().find(|s| s.name == name) {
                 self.theme.scheme = sc;
             }
@@ -1093,11 +1108,17 @@ impl Workbench {
     pub fn set_look_path(&mut self, p: PathBuf) {
         if let Ok(text) = std::fs::read_to_string(&p) {
             if let Ok(v) = serde_json::from_str::<Value>(&text) {
-                if let Some(st) = v["style"].as_str().and_then(|n| ControlStyle::all().into_iter().find(|s| s.name == n)) {
-                    self.apply_style(st);
-                }
-                if let Some(sc) = v["scheme"].as_str().and_then(|n| Scheme::all().into_iter().find(|s| s.name == n)) {
-                    self.theme.scheme = sc;
+                // (A theme by name; else, as kept before themes, a style and
+                // a scheme.)
+                if let Some(t) = v["theme"].as_str().and_then(Theme::named) {
+                    self.apply_theme(t);
+                } else {
+                    if let Some(st) = v["style"].as_str().and_then(|n| ControlStyle::all().into_iter().find(|s| s.name == n)) {
+                        self.apply_style(st);
+                    }
+                    if let Some(sc) = v["scheme"].as_str().and_then(|n| Scheme::all().into_iter().find(|s| s.name == n)) {
+                        self.theme.scheme = sc;
+                    }
                 }
                 self.apply_layout_json(&v["layout"]);
                 self.apply_settings_json(&v["settings"]);
@@ -1117,6 +1138,7 @@ impl Workbench {
     fn save_look(&self) {
         if let Some(p) = self.look_path.clone() {
             let v = json!({
+                "theme": self.theme.name(),
                 "style": self.theme.style.name,
                 "scheme": self.theme.scheme.name,
                 "layout": self.layout_json(),
@@ -3012,6 +3034,12 @@ impl Workbench {
             c if self.extras_command(c) => {}
             c if self.tab_command(c) => {}
             c if self.go_command(c) => {}
+            "search.replace_files" => {
+                self.run_command("view.search");
+                self.shell.search.in_field = true;
+                self.shell.search.field = if self.shell.search.query.text.is_empty() { 0 } else { 1 };
+            }
+            "search.case" | "search.word" | "search.regex" | "search.replace_all" => self.search_button(cmd),
             "tools.file_manager" => self.open_file_manager(),
             "run.watch" => self.add_watch_dialog(),
             "edit.comment" | "selection.expand" | "selection.shrink" | "selection.copy_up" | "selection.copy_down" | "selection.move_up" | "selection.move_down" | "go.bracket"
@@ -3115,19 +3143,14 @@ impl Workbench {
                     w.ed.base_rtl = if w.ed.base_rtl == Some(true) { None } else { Some(true) };
                 }
             }
-            "options.colors" => {
-                let names: Vec<String> = Scheme::all().iter().map(|s| s.name.to_string()).collect();
-                let cur = names.iter().position(|n| n == self.theme.scheme.name).unwrap_or(0);
-                let d = Dialog::new("colors", "Colors")
-                    .body(ui::col(vec![ui::label("Color scheme:"), ui::list("scheme", names, cur).activates()]))
-                    .buttons(vec![ui::button("ok", "O~K~", true), ui::button("cancel", "Cancel", false)]);
-                self.dialog = Some(d);
-            }
-            "options.style" => {
-                let names: Vec<String> = ControlStyle::all().iter().map(|s| s.name.to_string()).collect();
-                let cur = names.iter().position(|n| n == self.theme.style.name).unwrap_or(0);
-                let d = Dialog::new("style", "Control Style")
-                    .body(ui::col(vec![ui::label("Draw controls like:"), ui::list("style", names, cur).activates()]))
+            // (One choice: the controls' look and their colours together.)
+            "options.theme" | "options.colors" | "options.style" => {
+                let names: Vec<String> = Theme::all().iter().map(|(n, _)| n.to_string()).collect();
+                let now = self.theme.name();
+                let cur = names.iter().position(|n| *n == now).unwrap_or(0);
+                self.theme_before = Some(self.theme.clone());
+                let d = Dialog::new("theme", "Theme")
+                    .body(ui::col(vec![ui::label("Look (shown as you move):"), ui::list("theme", names, cur).lines(10).activates()]))
                     .buttons(vec![ui::button("ok", "O~K~", true), ui::button("cancel", "Cancel", false)]);
                 self.dialog = Some(d);
             }
@@ -3477,6 +3500,25 @@ impl Workbench {
             }
             return;
         }
+        // (The Theme list shows each look as you move; Cancel goes back.)
+        if self.dialog.as_ref().is_some_and(|d| d.kind == "theme") {
+            match &r {
+                DialogResult::Changed(_) => {
+                    if let Some((_, t)) = self.dialog.as_ref().and_then(|d| d.selected_index("theme")).and_then(|i| Theme::all().into_iter().nth(i)) {
+                        self.apply_theme(t);
+                    }
+                    return;
+                }
+                DialogResult::Cancel | DialogResult::Button(_) if !matches!(&r, DialogResult::Button(b) if b == "ok") => {
+                    if let Some(t) = self.theme_before.take() {
+                        self.apply_theme(t);
+                    }
+                    self.dialog = None;
+                    return;
+                }
+                _ => {}
+            }
+        }
         match r {
             DialogResult::None | DialogResult::Changed(_) => {}
             DialogResult::Cancel => {
@@ -3706,6 +3748,7 @@ impl Workbench {
             return;
         }
         match kind.as_str() {
+            "replace_all" => self.search_replace_all(),
             "topic" => {
                 let q = d.value("q").unwrap_or_default();
                 if !q.trim().is_empty() {
@@ -3721,13 +3764,12 @@ impl Workbench {
                     }
                 }
             }
-            "colors" => {
-                if let Some(i) = d.selected_index("scheme") {
-                    if let Some(s) = Scheme::all().into_iter().nth(i) {
-                        self.theme.scheme = s;
-                        self.save_look();
-                    }
+            "theme" => {
+                if let Some((_, t)) = d.selected_index("theme").and_then(|i| Theme::all().into_iter().nth(i)) {
+                    self.apply_theme(t);
                 }
+                self.theme_before = None;
+                self.save_look();
             }
             "keymap" => {
                 let k = if d.selected_index("keymap") == Some(1) { Keymap::Vim } else { Keymap::Cua };
@@ -3741,14 +3783,6 @@ impl Workbench {
                         let w = self.windows.remove(n - 1 - i);
                         self.windows.push(w);
                         self.renumber();
-                    }
-                }
-            }
-            "style" => {
-                if let Some(i) = d.selected_index("style") {
-                    if let Some(s) = ControlStyle::all().into_iter().nth(i) {
-                        self.apply_style(s);
-                        self.save_look();
                     }
                 }
             }
@@ -4392,6 +4426,8 @@ impl Workbench {
     }
 
     fn mouse(&mut self, m: MouseEvent) {
+        // (Overlay scroll bars show while the mouse is over their view.)
+        turbine_ui::frame::set_pointer(Some((m.pos.x, m.pos.y)));
         let click = matches!(m.kind, MouseKind::Up(Button::Left)) && self.dialog.is_none();
         self.mouse_inner(m);
         // A click on a rendered page's link follows it.
@@ -5146,11 +5182,14 @@ impl App for Workbench {
         let lsp_tick = (!self.lsp.is_empty()).then(|| now + Duration::from_millis(100));
         let tip_tick = self.tip_tick(now);
         let lively = self.last_input.filter(|t| now.saturating_duration_since(*t) < Duration::from_millis(1500)).map(|_| now + Duration::from_millis(16));
-        [next, msg_tick, poll, term_tick, lsp_tick, tip_tick, lively].into_iter().flatten().min()
+        // (An overlay scroll bar shown for a scroll: drawn again as it goes.)
+        let slider_tick = self.slider_wake.filter(|t| *t > now).map(|t| t + Duration::from_millis(20));
+        [next, msg_tick, poll, term_tick, lsp_tick, tip_tick, lively, slider_tick].into_iter().flatten().min()
     }
 
     fn render(&mut self, surf: &mut Surface) {
-        self.render_client(surf)
+        self.render_client(surf);
+        self.slider_wake = turbine_ui::frame::take_slider_wake();
     }
 
     fn should_quit(&self) -> bool {
@@ -5791,12 +5830,56 @@ mod tests {
     #[test]
     fn agent_picks_a_color_scheme_in_a_dialog() {
         let mut wb = bench();
-        run(&mut wb, json!({"cmd": "menu", "path": "File/Preferences/Colors..."}));
+        run(&mut wb, json!({"cmd": "menu", "path": "File/Preferences/Theme..."}));
         assert!(wb.dialog.is_some());
-        run(&mut wb, json!({"cmd": "click", "target": "listitem:QBasic"}));
+        run(&mut wb, json!({"cmd": "click", "target": "listitem:QBasic / MS-DOS Edit"}));
         let r = run(&mut wb, json!({"cmd": "click", "target": "button:OK"}));
         assert_eq!(r["ok"], true);
         assert_eq!(wb.theme.scheme.name, "QBasic");
+    }
+
+    #[test]
+    fn the_theme_dialog_previews_and_cancel_goes_back() {
+        let mut wb = bench();
+        run(&mut wb, json!({"cmd": "menu", "path": "File/Preferences/Theme..."}));
+        run(&mut wb, json!({"cmd": "click", "target": "listitem:VS Code Light"}));
+        assert_eq!((wb.theme.style.name, wb.theme.scheme.name), ("VS Code", "VS Code Light"), "shown as you move");
+        keys(&mut wb, &["Esc"]);
+        assert_eq!(wb.theme.name(), "Turbo Vision", "Cancel goes back");
+        run(&mut wb, json!({"cmd": "menu", "path": "File/Preferences/Theme..."}));
+        run(&mut wb, json!({"cmd": "click", "target": "listitem:VS Code Dark"}));
+        run(&mut wb, json!({"cmd": "click", "target": "button:OK"}));
+        assert_eq!(wb.theme.name(), "VS Code Dark");
+        assert!(wb.theme.style.overlay_scroll);
+    }
+
+    #[test]
+    fn vs_codes_slider_shows_when_the_editor_scrolls() {
+        let dir = std::env::temp_dir().join(format!("turbine-slider-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("long.txt");
+        std::fs::write(&f, (0..300).map(|i| format!("line {i}\n")).collect::<String>()).unwrap();
+        let mut wb = Workbench::new(std::slice::from_ref(&f));
+        wb.driver.cps = 0.0;
+        wb.dispatch(Event::Resize(100, 30));
+        wb.apply_theme(Theme::named("VS Code Dark").unwrap());
+        let mut surf = Surface::new(100, 30);
+        wb.render(&mut surf);
+        let sliders = |s: &Surface| (0..30).flat_map(|y| (0..100).map(move |x| (x, y))).filter(|&(x, y)| s.get(x, y).is_some_and(|c| c.text.starts_with('\u{10FF00}') || c.text.starts_with('\u{10FF01}') || c.text.starts_with('\u{10FF02}'))).count();
+        assert_eq!(sliders(&surf), 0, "hidden until it scrolls");
+        keys(&mut wb, &["PgDn"]);
+        wb.render(&mut surf);
+        assert!(sliders(&surf) > 0, "{}", surf.to_text());
+        // (At the desktop app's size, with the side bar and panel, too.)
+        wb.dispatch(Event::Resize(170, 45));
+        let mut surf = Surface::new(170, 45);
+        wb.render(&mut surf);
+        keys(&mut wb, &["PgDn"]);
+        wb.render(&mut surf);
+        let at: Vec<(i32, i32)> = (0..45).flat_map(|y| (0..170).map(move |x| (x, y))).filter(|&(x, y)| surf.get(x, y).is_some_and(|c| c.text.chars().next().is_some_and(|ch| ('\u{10FF00}'..='\u{10FF07}').contains(&ch)))).collect();
+        let r = wb.windows[wb.editor_index().unwrap()].win.rect;
+        assert!(!at.is_empty() && at.iter().all(|p| p.0 == r.right() - 1), "on the editor's right edge: {at:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -7343,12 +7426,12 @@ mod tests {
         for _ in 0..7 {
             keys(&mut wb, &["Backspace"]);
         }
-        run(&mut wb, json!({"cmd": "type", "text": "control style"}));
+        run(&mut wb, json!({"cmd": "type", "text": "theme"}));
         keys(&mut wb, &["Tab", "Enter"]);
-        assert!(wb.overwrite_q.as_ref().is_some_and(|q| q.kind == "setting:style"));
+        assert!(wb.overwrite_q.as_ref().is_some_and(|q| q.kind == "setting:theme"));
         run(&mut wb, json!({"cmd": "click", "target": "listitem:VB-DOS"}));
         keys(&mut wb, &["Enter"]);
-        assert_eq!(wb.theme.style.name, "VB-DOS");
+        assert_eq!((wb.theme.style.name, wb.theme.scheme.name), ("VB-DOS", "VB-DOS"));
         assert!(wb.dialog.as_ref().is_some_and(|d| d.kind == "settings"), "Settings stays open");
         // A typed value: the agent's typing speed.
         keys(&mut wb, &["Shift+Tab"]);
@@ -8553,7 +8636,7 @@ mod tests {
         wb.run_command("view.editor_tabs");
         wb.run_command("view.breadcrumbs");
         wb.dispatch(Event::Resize(80, 25));
-        run(&mut wb, json!({"cmd": "menu", "path": "File/Preferences/Control Style..."}));
+        run(&mut wb, json!({"cmd": "menu", "path": "File/Preferences/Theme..."}));
         run(&mut wb, json!({"cmd": "click", "target": "listitem:QBasic / MS-DOS Edit"}));
         run(&mut wb, json!({"cmd": "click", "target": "button:OK"}));
         assert_eq!(wb.theme.scheme.name, "QBasic");

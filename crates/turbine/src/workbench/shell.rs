@@ -1266,6 +1266,8 @@ impl Workbench {
             Some("view.files")
         } else if cs && ch('f') {
             Some("view.search")
+        } else if cs && ch('h') {
+            Some("search.replace_files")
         } else if cs && ch('g') {
             Some("view.scm")
         } else if cs && ch('d') {
@@ -1390,16 +1392,32 @@ impl Workbench {
                 let s = &mut self.shell.search;
                 if s.in_field {
                     match k.key {
+                        // (Enter in Replace: replace them all, asked first.)
+                        Key::Enter if s.field == 1 && k.mods == Mods::NONE => {
+                            self.search_replace_ask();
+                            return;
+                        }
                         Key::Enter => s.run(&root),
-                        Key::Down | Key::Tab if !s.list.rows.is_empty() => s.in_field = false,
+                        // Down to the results; Tab and Shift+Tab (and Up) go
+                        // through the fields.
+                        Key::Down if !s.list.rows.is_empty() => s.in_field = false,
+                        Key::Tab if s.field < 3 => s.field += 1,
+                        Key::Tab if !s.list.rows.is_empty() => s.in_field = false,
+                        Key::BackTab | Key::Up if s.field > 0 => s.field -= 1,
                         _ => {
-                            s.query.key(k);
+                            s.field_mut().key(k);
                         }
                     }
                 } else {
                     match k.key {
-                        Key::Up if s.list.selected == 0 => s.in_field = true,
-                        Key::Tab => s.in_field = true,
+                        Key::Up if s.list.selected == 0 => {
+                            s.in_field = true;
+                            s.field = 3;
+                        }
+                        Key::Tab | Key::BackTab => {
+                            s.in_field = true;
+                            s.field = 0;
+                        }
                         _ => {
                             if let ListOut::Activated(i) = s.list.key(k) {
                                 if let Some(Some((p, line))) = s.hits.get(i).cloned() {
@@ -1819,13 +1837,22 @@ impl Workbench {
     }
 
     fn view_mouse(&mut self, t: Tab, m: &MouseEvent, content: Rect) {
-        // The Search and Source Control fields sit on the first row.
-        if matches!(t, Tab::Search | Tab::Scm) && m.pos.y == content.y {
-            if matches!(m.kind, MouseKind::Down(_)) {
-                match t {
-                    Tab::Search => self.shell.search.in_field = true,
-                    _ => self.shell.scm.in_field = true,
+        // The Search view's fields and toggles, its first rows.
+        if t == Tab::Search && m.pos.y - content.y < SEARCH_LIST_TOP {
+            if matches!(m.kind, MouseKind::Down(Button::Left)) {
+                if let Some(b) = search_buttons(content).into_iter().find(|b| b.0.contains(m.pos)) {
+                    self.search_button(b.1);
+                } else if m.pos.y - content.y < 4 {
+                    self.shell.search.in_field = true;
+                    self.shell.search.field = (m.pos.y - content.y) as u8;
                 }
+            }
+            return;
+        }
+        // The Source Control message, its first row.
+        if t == Tab::Scm && m.pos.y == content.y {
+            if matches!(m.kind, MouseKind::Down(_)) {
+                self.shell.scm.in_field = true;
             }
             return;
         }
@@ -2090,11 +2117,28 @@ impl Workbench {
                 }
                 Some(Tab::Search) => {
                     let f = view_focus(Tab::Search);
+                    let buttons = search_buttons(inner);
                     let sr = &mut self.shell.search;
-                    sr.query.draw(c, Rect::new(inner.x, inner.y, inner.w, 1), theme, f && sr.in_field, "Search (Enter)");
+                    let fw = (inner.w - SEARCH_BUTTONS_W).max(4);
+                    let fields = [(&sr.query, "Search (Enter)"), (&sr.replace, "Replace (Enter: all)"), (&sr.include, "files to include"), (&sr.exclude, "files to exclude")];
+                    for (k, (field, hint)) in fields.into_iter().enumerate() {
+                        field.draw(c, Rect::new(inner.x, inner.y + k as i32, fw, 1), theme, f && sr.in_field && sr.field as usize == k, hint);
+                    }
+                    // (The toggles lit when on, as VS Code's in its field.)
+                    for (r, id, label) in &buttons {
+                        let on = match *id {
+                            "search.case" => sr.case,
+                            "search.word" => sr.word,
+                            "search.regex" => sr.regex,
+                            _ => false,
+                        };
+                        let st = if on { s.menu_selected } else { Style::new(s.panel_frame.fg, s.panel.bg) };
+                        c.sub(inner).print(r.x, r.y, label, st);
+                    }
                     let status = if sr.busy() { "Searching…".to_string() } else { sr.status.clone() };
-                    c.sub(inner).print(inner.x + 1, inner.y + 1, &status, Style::new(s.panel_frame.fg, s.panel.bg));
-                    sr.list.draw(c, Rect::new(inner.x, inner.y + 2, inner.w, (inner.h - 2).max(0)), theme, f && !sr.in_field);
+                    c.sub(inner).print(inner.x + 1, inner.y + 4, &status, Style::new(s.panel_frame.fg, s.panel.bg));
+                    let top = SEARCH_LIST_TOP;
+                    sr.list.draw(c, Rect::new(inner.x, inner.y + top, inner.w, (inner.h - top).max(0)), theme, f && !sr.in_field);
                 }
                 Some(Tab::Scm) => {
                     let f = view_focus(Tab::Scm);
@@ -2186,13 +2230,32 @@ impl Workbench {
                     }
                 }
                 Some(t @ (Tab::Search | Tab::Scm)) => {
-                    let (id, label, text, in_field) = match t {
-                        Tab::Search => ("search.query", "Search", &self.shell.search.query.text, self.shell.search.in_field),
-                        _ => ("scm.message", "Commit message", &self.shell.scm.message.text, self.shell.scm.in_field),
-                    };
                     let focus = self.shell.focus == Focus::View(t);
-                    pn = pn.child(Node::new(id, "input", label, Rect::new(inner.x, inner.y, inner.w, 1)).focused(focus && in_field).value(text.clone()));
+                    if t == Tab::Search {
+                        let sr = &self.shell.search;
+                        let fw = (inner.w - SEARCH_BUTTONS_W).max(4);
+                        let fields = [("search.query", "Search", &sr.query.text), ("search.replace", "Replace", &sr.replace.text), ("search.include", "Files to include", &sr.include.text), ("search.exclude", "Files to exclude", &sr.exclude.text)];
+                        for (k, (id, label, text)) in fields.into_iter().enumerate() {
+                            pn = pn.child(Node::new(id, "input", label, Rect::new(inner.x, inner.y + k as i32, fw, 1)).focused(focus && sr.in_field && sr.field as usize == k).value(text.clone()));
+                        }
+                        for (r, id, _) in search_buttons(inner) {
+                            let (name, on) = match id {
+                                "search.case" => ("Match Case", Some(sr.case)),
+                                "search.word" => ("Match Whole Word", Some(sr.word)),
+                                "search.regex" => ("Use Regular Expression", Some(sr.regex)),
+                                _ => ("Replace All", None),
+                            };
+                            let mut n = Node::new(id, "button", name, r);
+                            if let Some(on) = on {
+                                n = n.value(if on { "on" } else { "off" }.to_string());
+                            }
+                            pn = pn.child(n);
+                        }
+                    } else {
+                        pn = pn.child(Node::new("scm.message", "input", "Commit message", Rect::new(inner.x, inner.y, inner.w, 1)).focused(focus && self.shell.scm.in_field).value(self.shell.scm.message.text.clone()));
+                    }
                     let list = if t == Tab::Search { &self.shell.search.list } else { &self.shell.scm.list };
+                    let in_field = if t == Tab::Search { self.shell.search.in_field } else { self.shell.scm.in_field };
                     pn = pn.child(list.node(&format!("view.{}", t.key()), t.name(), focus && !in_field));
                     if t == Tab::Scm {
                         pn = self.scm_nodes(inner, pn);
@@ -2351,3 +2414,20 @@ pub(super) const PALETTE_ONLY: &[(&str, &str, &str)] = &[
     ("Help: Back", "", "help.back"),
     ("View: Split Editor", "Ctrl+\\", "view.split"),
 ];
+
+/// The Search view: its results start below the four fields and the status.
+pub(super) const SEARCH_LIST_TOP: i32 = 5;
+/// Room right of the fields for the toggles.
+pub(super) const SEARCH_BUTTONS_W: i32 = 10;
+
+/// The Search view's buttons: Aa, ab and .* after the query; Replace All
+/// after Replace. (rect, command, label)
+pub(super) fn search_buttons(inner: Rect) -> Vec<(Rect, &'static str, &'static str)> {
+    let x = inner.right() - SEARCH_BUTTONS_W + 1;
+    vec![
+        (Rect::new(x, inner.y, 3, 1), "search.case", "Aa "),
+        (Rect::new(x + 3, inner.y, 3, 1), "search.word", "ab "),
+        (Rect::new(x + 6, inner.y, 3, 1), "search.regex", ".* "),
+        (Rect::new(x, inner.y + 1, 9, 1), "search.replace_all", "Replace…"),
+    ]
+}

@@ -808,9 +808,20 @@ impl Outline {
 
 // ---- Search ---------------------------------------------------------------------------
 
-/// Find in Files: a query field over the results, grouped by file.
+/// Find in Files, as VS Code's: the query (with Match Case, Whole Word
+/// and Regular Expression toggles), Replace, files to include and to
+/// exclude (globs, commas between), over the results grouped by file.
 pub struct Search {
     pub query: LineInput,
+    pub replace: LineInput,
+    pub include: LineInput,
+    pub exclude: LineInput,
+    pub case: bool,
+    pub word: bool,
+    pub regex: bool,
+    /// Which field typing goes to (0 query, 1 replace, 2 include, 3
+    /// exclude) while `in_field`.
+    pub field: u8,
     pub list: ListView,
     /// The place of each row (None for a file's heading).
     pub hits: Vec<Option<(PathBuf, usize)>>,
@@ -827,9 +838,8 @@ type Hit = (PathBuf, usize, String, Vec<(u32, u32, u8)>, Vec<(u32, u32)>);
 
 /// Results coloured as the editor colours code, and the query marked in
 /// them (case-insensitively). Runs on the search's thread.
-fn colour_hits(found: Vec<(PathBuf, usize, String)>, query: Option<&str>) -> Vec<Hit> {
+fn colour_hits(found: Vec<(PathBuf, usize, String)>, query: Option<&regex::Regex>) -> Vec<Hit> {
     let mut langs: HashMap<PathBuf, Option<String>> = HashMap::new();
-    let q = query.map(str::to_lowercase).filter(|q| !q.is_empty());
     found
         .into_iter()
         .enumerate()
@@ -840,19 +850,7 @@ fn colour_hits(found: Vec<(PathBuf, usize, String)>, query: Option<&str>) -> Vec
                 Some(l) if n < 600 => turbine_syntax::highlight(&l, &text, Duration::from_millis(10)).and_then(|v| v.into_iter().next()).unwrap_or_default(),
                 _ => Vec::new(),
             };
-            let mut marks = Vec::new();
-            if let Some(q) = &q {
-                let lower = text.to_lowercase();
-                // (Lowercasing kept the bytes where they were: mark them.)
-                if lower.len() == text.len() {
-                    let mut from = 0;
-                    while let Some(i) = lower[from..].find(q.as_str()) {
-                        let a = from + i;
-                        marks.push((a as u32, (a + q.len()) as u32));
-                        from = a + q.len().max(1);
-                    }
-                }
-            }
+            let marks: Vec<(u32, u32)> = query.map(|re| re.find_iter(&text).filter(|m| !m.is_empty()).map(|m| (m.start() as u32, m.end() as u32)).collect()).unwrap_or_default();
             // (A match far along the line: the start cut, so it shows in a
             // narrow side bar, as VS Code's results do.)
             const KEEP: usize = 10;
@@ -875,19 +873,100 @@ fn colour_hits(found: Vec<(PathBuf, usize, String)>, query: Option<&str>) -> Vec
 
 impl Default for Search {
     fn default() -> Self {
-        Search { query: LineInput::default(), list: ListView::new(), hits: Vec::new(), in_field: true, status: String::new(), rx: None, started: None }
+        Search {
+            query: LineInput::default(),
+            replace: LineInput::default(),
+            include: LineInput::default(),
+            exclude: LineInput::default(),
+            case: false,
+            word: false,
+            regex: false,
+            field: 0,
+            list: ListView::new(),
+            hits: Vec::new(),
+            in_field: true,
+            status: String::new(),
+            rx: None,
+            started: None,
+        }
     }
 }
 
 const MAX_HITS: usize = 2000;
 
-impl Search {
-    /// Search `root` for the query (case-insensitively), in the background.
-    pub fn run(&mut self, root: &Path) {
-        let q = self.query.text.trim().to_lowercase();
-        if q.is_empty() {
-            return;
+/// A glob list ("*.rs, src/**, target") as patterns over a path relative
+/// to the root: a pattern without a / matches any part of it, as VS Code's.
+pub fn globs(list: &str) -> Vec<regex::Regex> {
+    // (Commas between globs, not inside braces: *.{c,h}.)
+    let mut parts = Vec::new();
+    let (mut depth, mut start) = (0, 0);
+    for (i, c) in list.char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            ',' if depth == 0 => {
+                parts.push(&list[start..i]);
+                start = i + 1;
+            }
+            _ => {}
         }
+    }
+    parts.push(&list[start..]);
+    parts
+        .into_iter()
+        .map(str::trim)
+        .filter(|g| !g.is_empty())
+        .filter_map(|g| {
+            let g = g.trim_start_matches("./").trim_end_matches('/');
+            let mut re = String::new();
+            let mut chars = g.chars().peekable();
+            while let Some(c) = chars.next() {
+                match c {
+                    '*' if chars.peek() == Some(&'*') => {
+                        chars.next();
+                        if chars.peek() == Some(&'/') {
+                            chars.next();
+                            re.push_str("(?:.*/)?");
+                        } else {
+                            re.push_str(".*");
+                        }
+                    }
+                    '*' => re.push_str("[^/]*"),
+                    '?' => re.push_str("[^/]"),
+                    '{' => re.push_str("(?:"),
+                    '}' => re.push(')'),
+                    ',' => re.push('|'),
+                    c => re.push_str(&regex::escape(&c.to_string())),
+                }
+            }
+            regex::Regex::new(&format!("^(?:.*/)?{re}(?:/.*)?$")).ok()
+        })
+        .collect()
+}
+
+impl Search {
+    /// The query as a pattern, by the toggles (a bad regular expression:
+    /// why).
+    pub fn pattern(&self) -> Result<regex::Regex, String> {
+        let q = self.query.text.trim();
+        if q.is_empty() {
+            return Err("Type something to search for".into());
+        }
+        let body = if self.regex { q.to_string() } else { regex::escape(q) };
+        let body = if self.word { format!(r"\b(?:{body})\b") } else { body };
+        regex::RegexBuilder::new(&body).case_insensitive(!self.case).build().map_err(|e| format!("Bad regular expression: {e}"))
+    }
+
+    /// Search `root` for the query, in the background.
+    pub fn run(&mut self, root: &Path) {
+        let re = match self.pattern() {
+            Ok(re) => re,
+            Err(e) => {
+                self.status = e;
+                return;
+            }
+        };
+        let (include, exclude) = (globs(&self.include.text), globs(&self.exclude.text));
         let (tx, rx) = channel();
         self.rx = Some(rx);
         self.started = Some(Instant::now());
@@ -895,6 +974,8 @@ impl Search {
         let root = root.to_path_buf();
         std::thread::spawn(move || {
             let mut hits = Vec::new();
+            let base = root.clone();
+            let rel = move |p: &Path| p.strip_prefix(&base).unwrap_or(p).to_string_lossy().into_owned();
             let mut stack = vec![root];
             while let Some(dir) = stack.pop() {
                 let Ok(rd) = std::fs::read_dir(&dir) else { continue };
@@ -904,10 +985,17 @@ impl Search {
                     let name = e.file_name().to_string_lossy().into_owned();
                     let p = e.path();
                     let Ok(ft) = e.file_type() else { continue };
+                    let r = rel(&p);
+                    if exclude.iter().any(|g| g.is_match(&r)) {
+                        continue;
+                    }
                     if ft.is_dir() {
                         if !bulky(&name) {
                             stack.push(p);
                         }
+                        continue;
+                    }
+                    if !include.is_empty() && !include.iter().any(|g| g.is_match(&r)) {
                         continue;
                     }
                     if e.metadata().map(|m| m.len() > 4 << 20).unwrap_or(true) {
@@ -919,17 +1007,17 @@ impl Search {
                     }
                     let text = String::from_utf8_lossy(&bytes);
                     for (n, line) in text.lines().enumerate() {
-                        if line.to_lowercase().contains(&q) {
+                        if re.is_match(line) {
                             hits.push((p.clone(), n, line.trim().chars().take(200).collect()));
                             if hits.len() >= MAX_HITS {
-                                let _ = tx.send(colour_hits(hits, Some(&q)));
+                                let _ = tx.send(colour_hits(hits, Some(&re)));
                                 return;
                             }
                         }
                     }
                 }
             }
-            let _ = tx.send(colour_hits(hits, Some(&q)));
+            let _ = tx.send(colour_hits(hits, Some(&re)));
         });
     }
 
@@ -980,6 +1068,36 @@ impl Search {
 
     pub fn busy(&self) -> bool {
         self.rx.is_some()
+    }
+
+    /// The field typing goes to.
+    pub fn field_mut(&mut self) -> &mut LineInput {
+        match self.field {
+            1 => &mut self.replace,
+            2 => &mut self.include,
+            3 => &mut self.exclude,
+            _ => &mut self.query,
+        }
+    }
+
+    /// The files the results are in.
+    pub fn files(&self) -> Vec<PathBuf> {
+        let mut v: Vec<PathBuf> = Vec::new();
+        for (p, _) in self.hits.iter().flatten() {
+            if v.last() != Some(p) && !v.contains(p) {
+                v.push(p.clone());
+            }
+        }
+        v
+    }
+
+    /// `text` with every match replaced (with $1 and the like when it's a
+    /// regular expression): the new text and how many.
+    pub fn replaced(&self, re: &regex::Regex, text: &str) -> (String, usize) {
+        let n = re.find_iter(text).filter(|m| !m.is_empty()).count();
+        let with = self.replace.text.as_str();
+        let out = if self.regex { re.replace_all(text, with).into_owned() } else { re.replace_all(text, regex::NoExpand(with)).into_owned() };
+        (out, n)
     }
 
     /// Show places found elsewhere (Go to References) as results: each
@@ -1625,17 +1743,53 @@ mod tests {
 
     #[test]
     fn search_results_are_coloured_and_marked() {
-        let hits = colour_hits(vec![(PathBuf::from("a.rs"), 0, "let needle = Needle::new();".into())], Some("needle"));
+        let needle = regex::Regex::new("(?i)needle").unwrap();
+        let hits = colour_hits(vec![(PathBuf::from("a.rs"), 0, "let needle = Needle::new();".into())], Some(&needle));
         let (_, _, _, syntax, marks) = &hits[0];
         assert_eq!(marks, &vec![(4, 10), (13, 19)]);
         // (`let` is a keyword: coloured as the editor colours it.)
         assert!(syntax.iter().any(|(a, b, _)| *a == 0 && *b == 3), "{syntax:?}");
         // A match far along: the start cut to keep it in view.
-        let hits = colour_hits(vec![(PathBuf::from("a.rs"), 0, "let a_very_long_name_here = 1 + needle;".into())], Some("needle"));
+        let hits = colour_hits(vec![(PathBuf::from("a.rs"), 0, "let a_very_long_name_here = 1 + needle;".into())], Some(&needle));
         let (_, _, text, _, marks) = &hits[0];
         assert_eq!(text, "…ere = 1 + needle;");
         let (a, b) = marks[0];
         assert_eq!(&text[a as usize..b as usize], "needle");
+    }
+
+    #[test]
+    fn search_toggles_globs_and_replace() {
+        let mut s = Search::default();
+        s.query.set("foo");
+        let text = "foo Foo food foo.bar";
+        assert_eq!(s.pattern().unwrap().find_iter(text).count(), 4, "any case");
+        s.case = true;
+        assert_eq!(s.pattern().unwrap().find_iter(text).count(), 3);
+        s.word = true;
+        assert_eq!(s.pattern().unwrap().find_iter(text).count(), 2, "not food");
+        s.query.set("fo+\\.b");
+        s.word = false;
+        assert_eq!(s.pattern().unwrap().find_iter(text).count(), 0, "literal unless regex");
+        s.regex = true;
+        assert_eq!(s.pattern().unwrap().find_iter(text).count(), 1);
+        s.query.set("(");
+        assert!(s.pattern().is_err());
+        // Replace: $1 with a regular expression, as typed without.
+        s.query.set("(\\w+)@");
+        s.replace.set("<$1>");
+        let re = s.pattern().unwrap();
+        assert_eq!(s.replaced(&re, "a@ b@"), ("<a> <b>".to_string(), 2));
+        s.regex = false;
+        s.query.set("a.");
+        s.replace.set("$x");
+        let re = s.pattern().unwrap();
+        assert_eq!(s.replaced(&re, "a.b ab"), ("$xb ab".to_string(), 1));
+        // Globs: a name anywhere, a folder, **, braces, commas.
+        let m = |g: &str, p: &str| globs(g).iter().any(|r| r.is_match(p));
+        assert!(m("*.rs", "src/a/b.rs") && !m("*.rs", "src/b.rsx"));
+        assert!(m("target", "target/debug/x") && m("target", "a/target") && !m("target", "targets"));
+        assert!(m("src/**/*.c", "src/x/y/z.c") && m("src/**/*.c", "src/z.c") && !m("src/**/*.c", "lib/z.c"));
+        assert!(m("*.{c,h}", "a.h") && m("docs, *.md", "x/README.md"));
     }
 
     #[test]

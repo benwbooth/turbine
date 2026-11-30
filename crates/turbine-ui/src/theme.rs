@@ -612,8 +612,149 @@ impl Scheme {
         s
     }
 
+    /// VS Code's Dark Modern and Light Modern, with Dark+ and Light+ code
+    /// colours: the editor, side bars and status bar as VS Code has them,
+    /// its blue for selections, buttons and focus.
+    pub fn vscode(dark: bool) -> Scheme {
+        let c = |h: u32| Color((h >> 16) as u8, (h >> 8) as u8, h as u8);
+        let st = |fg: u32, bg: u32| Style::new(c(fg), c(bg));
+        // (Dark Modern's and Light Modern's colours.)
+        let (ed_bg, ed_fg, side, border, dim, faint, sel, input, slider, accent, accent_fg, hover) = if dark {
+            (0x1F1F1F, 0xCCCCCC, 0x181818, 0x2B2B2B, 0x9D9D9D, 0x6E7681, 0x264F78, 0x313131, 0x424242, 0x0078D4, 0xFFFFFF, 0x2A2D2E)
+        } else {
+            (0xFFFFFF, 0x3B3B3B, 0xF8F8F8, 0xE5E5E5, 0x868686, 0x6E7681, 0xADD6FF, 0xFFFFFF, 0xC1C1C1, 0x005FB8, 0xFFFFFF, 0xE8E8E8)
+        };
+        let syntax = if dark {
+            syntax_table(&[
+                ("keyword", c(0x569CD6)),
+                ("special", c(0xC586C0)),
+                ("string", c(0xCE9178)),
+                ("comment", c(0x6A9955)),
+                ("number", c(0xB5CEA8)),
+                ("constant", c(0x4FC1FF)),
+                ("function", c(0xDCDCAA)),
+                ("operator", c(0xD4D4D4)),
+                ("punctuation", c(0xD4D4D4)),
+                ("property", c(0x9CDCFE)),
+                ("variable", c(0x9CDCFE)),
+                ("attribute", c(0x9CDCFE)),
+                ("type", c(0x4EC9B0)),
+                ("constructor", c(0x4EC9B0)),
+                ("namespace", c(0x4EC9B0)),
+                ("escape", c(0xD7BA7D)),
+                ("tag", c(0x569CD6)),
+                ("label", c(0xC8C8C8)),
+                ("embedded", c(0xD4D4D4)),
+            ])
+        } else {
+            syntax_table(&[
+                ("keyword", c(0x0000FF)),
+                ("special", c(0xAF00DB)),
+                ("string", c(0xA31515)),
+                ("comment", c(0x008000)),
+                ("number", c(0x098658)),
+                ("constant", c(0x0070C1)),
+                ("function", c(0x795E26)),
+                ("operator", c(0x000000)),
+                ("punctuation", c(0x000000)),
+                ("property", c(0x001080)),
+                ("variable", c(0x001080)),
+                ("attribute", c(0xE50000)),
+                ("type", c(0x267F99)),
+                ("constructor", c(0x267F99)),
+                ("namespace", c(0x267F99)),
+                ("escape", c(0xEE0000)),
+                ("tag", c(0x800000)),
+                ("label", c(0x000000)),
+                ("embedded", c(0x000000)),
+            ])
+        };
+        let editor = st(ed_fg, ed_bg);
+        let sidebar = st(ed_fg, side);
+        let accent_st = st(accent_fg, accent);
+        let (err, warn) = if dark { (0xF14C4C, 0xCCA700) } else { (0xE51400, 0xBF8803) };
+        Scheme {
+            name: if dark { "VS Code Dark" } else { "VS Code Light" },
+            desktop: editor,
+            desktop_char: " ",
+            menu: sidebar,
+            menu_hotkey: sidebar,
+            menu_selected: accent_st,
+            menu_selected_hotkey: accent_st,
+            menu_disabled: st(faint, side),
+            frame: st(border, ed_bg),
+            frame_active: st(if dark { 0x3C3C3C } else { 0xCECECE }, ed_bg),
+            frame_icons: st(dim, ed_bg),
+            editor,
+            editor_selection: st(if dark { 0xFFFFFF } else { 0x000000 }, sel),
+            editor_gutter: st(faint, ed_bg),
+            editor_ghost: st(if dark { 0x7F7F7F } else { 0x9E9E9E }, ed_bg),
+            // (The overlay scroll bars' slider over the text.)
+            scrollbar: st(slider, ed_bg),
+            dialog: sidebar,
+            dialog_frame: st(border, side),
+            button: accent_st,
+            button_focused: accent_st,
+            button_hotkey: accent_st,
+            input: st(ed_fg, input),
+            status: st(ed_fg, side),
+            status_key: st(ed_fg, side),
+            shadow: st(0x000000, if dark { 0x0E0E0E } else { 0xC8C8C8 }),
+            agent_pointer: st(0x000000, 0xFFCC00),
+            terminal: st(ed_fg, if dark { 0x181818 } else { 0xFFFFFF }),
+            syntax,
+            bold_keywords: false,
+            diag_error: c(err),
+            diag_warning: c(warn),
+            breakpoint: st(ed_fg, if dark { 0x5A1D1D } else { 0xFFDCDC }),
+            exec_bar: st(ed_fg, if dark { 0x4B4B18 } else { 0xFFFF99 }),
+            diff_add: st(ed_fg, if dark { 0x1E3A1E } else { 0xDDFBE6 }),
+            diff_del: st(ed_fg, if dark { 0x4B1818 } else { 0xFFE5E5 }),
+            diff_add_word: st(ed_fg, if dark { 0x2F5F2F } else { 0xA6F0B9 }),
+            diff_del_word: st(ed_fg, if dark { 0x7A2828 } else { 0xFFB3B3 }),
+            diff_hunk: st(dim, side),
+            help: editor,
+            help_heading: st(if dark { 0xFFFFFF } else { 0x000000 }, ed_bg),
+            help_link: st(if dark { 0x4DAAFC } else { 0x005FB8 }, ed_bg),
+            help_mark: st(if dark { 0x4DAAFC } else { 0x005FB8 }, ed_bg),
+            help_code: st(if dark { 0xCE9178 } else { 0xA31515 }, if dark { 0x2B2B2B } else { 0xF0F0F0 }),
+            help_key: st(ed_fg, if dark { 0x3C3C3C } else { 0xE0E0E0 }),
+            tooltip: st(ed_fg, if dark { 0x202020 } else { 0xF8F8F8 }),
+            tab_bar: st(dim, side),
+            tab_active: st(if dark { 0xFFFFFF } else { 0x3B3B3B }, ed_bg),
+            tab_inactive: st(dim, side),
+            crumbs: st(dim, ed_bg),
+            crumbs_sep: st(if dark { 0x3C3C3C } else { 0xD4D4D4 }, ed_bg),
+            crumbs_last: st(ed_fg, ed_bg),
+            title_active: st(ed_fg, side),
+            title_inactive: st(dim, side),
+            dialog_title: st(ed_fg, side),
+            list: sidebar,
+            list_selected: st(accent_fg, if dark { 0x04395E } else { 0x0060C0 }),
+            list_selected_unfocused: st(ed_fg, hover),
+            label_hotkey: st(ed_fg, side),
+            label_focused: st(if dark { 0xFFFFFF } else { 0x000000 }, side),
+            button_default: accent_st,
+            find_match: st(ed_fg, if dark { 0x623315 } else { 0xF8C9AB }),
+            find_current: st(if dark { 0xFFFFFF } else { 0x000000 }, if dark { 0x9E6A03 } else { 0xA8AC94 }),
+            panel: sidebar,
+            panel_frame: st(dim, side),
+            panel_selected: st(ed_fg, hover),
+        }
+    }
+
     pub fn all() -> Vec<Scheme> {
-        vec![Scheme::turbo(), Scheme::qbasic(), Scheme::vbdos(), Scheme::borland_cyan(), Scheme::quickbasic3(), Scheme::quickbasic4(), Scheme::amber()]
+        vec![
+            Scheme::turbo(),
+            Scheme::qbasic(),
+            Scheme::vbdos(),
+            Scheme::borland_cyan(),
+            Scheme::quickbasic3(),
+            Scheme::quickbasic4(),
+            Scheme::amber(),
+            Scheme::vscode(true),
+            Scheme::vscode(false),
+        ]
     }
 }
 
@@ -745,6 +886,10 @@ pub struct ControlStyle {
     /// Icons on tabs and files (monochrome Nerd Font glyphs, one cell, in
     /// the text's colour) and rounded tab ends.
     pub icons: bool,
+    /// Scroll bars as VS Code's and macOS's: no arrows or track, a thin
+    /// rounded slider over the text, shown while the view has focus or
+    /// has just scrolled.
+    pub overlay_scroll: bool,
 }
 
 impl ControlStyle {
@@ -785,6 +930,7 @@ impl ControlStyle {
             dots: 9,
             icons: true,
             status_rules: false,
+            overlay_scroll: false,
         }
     }
     /// QBasic 1.1 and MS-DOS Edit, as they looked: single frames, the title
@@ -828,6 +974,7 @@ impl ControlStyle {
             dots: 9,
             icons: true,
             status_rules: false,
+            overlay_scroll: false,
         }
     }
     /// Visual Basic for MS-DOS: filled title bars with ▼▲, no frame lines
@@ -899,6 +1046,7 @@ impl ControlStyle {
             dots: 9,
             icons: false,
             status_rules: false,
+            overlay_scroll: false,
         }
     }
     /// QuickBASIC 2.0 and 3.0: double green lines, ≡ at the left of the bar,
@@ -930,8 +1078,60 @@ impl ControlStyle {
         st
     }
 
+    /// VS Code's: thin single lines, no shadows or window numbers, flat
+    /// buttons, overlay scroll bars, icons; VS Code Dark's colours (Light
+    /// kept when it's chosen).
+    pub fn vscode() -> ControlStyle {
+        ControlStyle {
+            name: "VS Code",
+            active_frame: SINGLE,
+            inactive_frame: SINGLE,
+            menu_frame: SINGLE,
+            shadows: false,
+            close_icon: " × ",
+            zoom_icon: " □ ",
+            resize_grip: "",
+            title_reverse: false,
+            window_numbers: false,
+            scroll: ["", "", "", "", "", ""],
+            help_right: false,
+            hide_system_menu: true,
+            hotkeys_when_active: true,
+            dos_status: false,
+            dialog_frame: SINGLE,
+            controls: ControlLook {
+                button: ButtonLook::Brackets(" ", " "),
+                field: FieldLook::Bar,
+                buttons: ButtonPlace::Beside,
+                row_gap: 1,
+                col_gap: 2,
+                button_row_gap: 1,
+                button_col_gap: 2,
+                combo_arrow_beside: false,
+                pad_x: 2,
+                pad_top: 1,
+                pad_bottom: 1,
+            },
+            line_numbers: true,
+            scheme: Some("VS Code Dark"),
+            title_bar: false,
+            dots: 9,
+            icons: true,
+            status_rules: false,
+            overlay_scroll: true,
+        }
+    }
+
     pub fn all() -> Vec<ControlStyle> {
-        vec![ControlStyle::turbo_vision(), ControlStyle::qbasic(), ControlStyle::vbdos(), ControlStyle::quickbasic3(), ControlStyle::quickbasic4(), ControlStyle::ascii()]
+        vec![
+            ControlStyle::turbo_vision(),
+            ControlStyle::qbasic(),
+            ControlStyle::vbdos(),
+            ControlStyle::quickbasic3(),
+            ControlStyle::quickbasic4(),
+            ControlStyle::ascii(),
+            ControlStyle::vscode(),
+        ]
     }
 }
 
@@ -940,6 +1140,41 @@ impl ControlStyle {
 pub struct Theme {
     pub scheme: Scheme,
     pub style: ControlStyle,
+}
+
+impl Theme {
+    /// Every theme, by name: how controls are drawn and their colours,
+    /// chosen together.
+    pub fn all() -> Vec<(&'static str, Theme)> {
+        let t = |style: ControlStyle, scheme: Scheme| Theme { scheme, style };
+        vec![
+            ("Turbo Vision", t(ControlStyle::turbo_vision(), Scheme::turbo())),
+            ("Borland Cyan", t(ControlStyle::turbo_vision(), Scheme::borland_cyan())),
+            ("QBasic / MS-DOS Edit", t(ControlStyle::qbasic(), Scheme::qbasic())),
+            ("QuickBASIC 4", t(ControlStyle::quickbasic4(), Scheme::quickbasic4())),
+            ("QuickBASIC 3", t(ControlStyle::quickbasic3(), Scheme::quickbasic3())),
+            ("VB-DOS", t(ControlStyle::vbdos(), Scheme::vbdos())),
+            ("Amber Monitor", t(ControlStyle::turbo_vision(), Scheme::amber())),
+            ("ASCII", t(ControlStyle::ascii(), Scheme::turbo())),
+            ("VS Code Dark", t(ControlStyle::vscode(), Scheme::vscode(true))),
+            ("VS Code Light", t(ControlStyle::vscode(), Scheme::vscode(false))),
+        ]
+    }
+
+    /// A theme by its name.
+    pub fn named(name: &str) -> Option<Theme> {
+        Theme::all().into_iter().find(|(n, _)| *n == name).map(|(_, t)| t)
+    }
+
+    /// This theme's name (its style's and scheme's, from before themes,
+    /// when they're no theme's pair).
+    pub fn name(&self) -> String {
+        Theme::all()
+            .into_iter()
+            .find(|(_, t)| t.style.name == self.style.name && t.scheme.name == self.scheme.name)
+            .map(|(n, _)| n.to_string())
+            .unwrap_or_else(|| format!("{} ({})", self.style.name, self.scheme.name))
+    }
 }
 
 impl Default for Theme {

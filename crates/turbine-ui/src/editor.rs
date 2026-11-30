@@ -1245,10 +1245,14 @@ impl EditorView {
         // (Across the whole window, the minimap's columns too.)
         let x = self.area.x + self.gutter_width();
         let end = frame.right() - 1 - i32::from(self.vbar_inside);
-        draw_hscroll(c, x, self.area.bottom() - 1, end - x, self.scroll_x, w, longest.max(self.scroll_x + w), theme.scheme.scrollbar, theme.style.scroll);
+        crate::frame::with_bar_view(frame, || draw_hscroll(c, x, self.area.bottom() - 1, end - x, self.scroll_x, w, longest.max(self.scroll_x + w), theme.scheme.scrollbar, theme.style.scroll));
     }
 
     pub fn draw_scrollbars(&self, c: &mut Canvas, frame: Rect, theme: &Theme) {
+        crate::frame::with_bar_view(frame, || self.draw_scrollbars_in(c, frame, theme));
+    }
+
+    fn draw_scrollbars_in(&self, c: &mut Canvas, frame: Rect, theme: &Theme) {
         let ch = theme.style.scroll;
         // (Thumbs as long as the share in view, where the view is.)
         let rows = self.area.h.max(1) as usize;
