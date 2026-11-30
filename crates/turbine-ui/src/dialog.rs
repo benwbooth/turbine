@@ -410,8 +410,9 @@ impl Dialog {
         let mut m = match &self.controls[i].control {
             Control::Label { text, .. } => {
                 let w = h.chars.unwrap_or_else(|| text.split('\n').map(|l| str_width(l) as i32).max().unwrap_or(0));
-                let n = text.split('\n').count() as i32;
-                Measure { min_w: w.min(12), min_h: n, w, h: n, ..Default::default() }
+                // (Rows asked for: a label filled in later, a details pane.)
+                let n = (text.split('\n').count() as i32).max(h.lines.unwrap_or(0));
+                Measure { min_w: w.min(12), min_h: n.min(3), w, h: n, ..Default::default() }
             }
             Control::Input { label, .. } | Control::Combo { label, .. } => {
                 let combo = matches!(self.controls[i].control, Control::Combo { .. });

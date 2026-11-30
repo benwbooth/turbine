@@ -303,7 +303,7 @@ impl FileDialog {
         let title = if save { "Save As" } else { "Open" };
         let places_list = ui::list("places", places.iter().map(|(l, _)| l.clone()).collect(), 0).grow_x(false).lines(12);
         let files_list = ui::list("files", Vec::new(), 0).activates().header("").chars(62).lines(12);
-        let details = ui::label("").id("details").chars(30).grow_x(false);
+        let details = ui::label("").id("details").chars(30).lines(14).grow_x(false);
         let mut rows = vec![
             ui::input("fname", "File ~n~ame:", name).chars(40),
             ui::row(vec![ui::label(&dir.display().to_string()).id("path").chars(40), ui::button("up", "~U~p", false), ui::button("newdir", "New Fol~d~er", false)]),
@@ -390,10 +390,15 @@ impl FileDialog {
 
     /// The selected row's details, read in the background.
     pub fn show_details(&mut self, d: &mut Dialog) {
-        let Some(Some((p, _))) = self.selected(d) else {
-            d.set_label("details", "");
-            self.details_for = None;
-            return;
+        // (On "../": the folder shown.)
+        let p = match self.selected(d) {
+            Some(Some((p, _))) => p,
+            Some(None) => self.dir.clone(),
+            None => {
+                d.set_label("details", "");
+                self.details_for = None;
+                return;
+            }
         };
         if self.details_for.as_ref() == Some(&p) {
             return;

@@ -6381,6 +6381,23 @@ mod tests {
         }
     }
 
+    /// The Open dialog as drawn (cargo test -- --ignored open_dialog_looks --nocapture).
+    #[test]
+    #[ignore]
+    fn open_dialog_looks() {
+        let mut wb = bench();
+        wb.dispatch(Event::Resize(130, 40));
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        wb.open_dialog(dir);
+        wait_until(&mut wb, "the folder", |wb| wb.file_dlg.as_ref().is_some_and(|f| !f.busy() && !f.entries.is_empty()));
+        keys(&mut wb, &["Tab", "Down", "Down"]);
+        wb.tick(Instant::now());
+        wait_until(&mut wb, "details", |wb| wb.file_dlg.as_ref().is_some_and(|f| !f.busy()));
+        let mut surf = Surface::new(130, 40);
+        wb.render(&mut surf);
+        println!("{}", surf.to_text());
+    }
+
     #[test]
     fn file_dialog_opens_and_saves_as() {
         let dir = std::env::temp_dir().join(format!("turbine-fdlg-{}", std::process::id()));
