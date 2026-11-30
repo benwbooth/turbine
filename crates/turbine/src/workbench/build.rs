@@ -182,6 +182,10 @@ impl Workbench {
                 continue;
             }
             let (Some(p), Some(lang)) = (&w.ed.doc.path, &w.lang) else { continue };
+            // (Its language server still being looked for: wait to know.)
+            if w.lsp_key.is_none() && !self.lsp_missing.contains(lang) && !lsp::server_names(lang).is_empty() {
+                continue;
+            }
             let dirty = w.ed.doc.dirty;
             let before = self.build.seen.insert(w.win.id, dirty);
             let no_server = w.lsp_key.is_none() && (self.lsp_missing.contains(lang) || lsp::server_names(lang).is_empty());

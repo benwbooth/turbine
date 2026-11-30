@@ -144,12 +144,14 @@ struct Debug {
 
 /// Starts a language server for (language, project root): None when there
 /// is none for the language.
-pub type LspSpawner = Box<dyn Fn(&str, &Path) -> Option<std::io::Result<LspClient>>>;
+/// It runs off the UI thread (finding a server walks PATH and the
+/// project; starting it spawns a process).
+pub type LspSpawner = std::sync::Arc<dyn Fn(&str, &Path) -> Option<std::io::Result<LspClient>> + Send + Sync>;
 
 /// The default: `TURBINE_LSP_<LANG>` ("fake" = the built-in test server),
 /// else the first installed server for the language.
 fn default_lsp_spawner() -> LspSpawner {
-    Box::new(|lang, root| {
+    std::sync::Arc::new(|lang, root| {
         let var = format!("TURBINE_LSP_{}", lang.to_uppercase().replace('-', "_"));
         let argv: Vec<String> = match std::env::var(&var) {
             Ok(v) if v.trim() == "fake" => {
@@ -330,6 +332,9 @@ pub struct Workbench {
     /// files open at the last look, and those closed since (Reopen Closed
     /// Editor), with their cursor lines.
     pinned: HashSet<u32>,
+    /// Language servers being started off the UI thread, and their results.
+    lsp_starting: HashSet<LspKey>,
+    lsp_started: (std::sync::mpsc::Sender<(LspKey, Option<std::io::Result<LspClient>>)>, std::sync::mpsc::Receiver<(LspKey, Option<std::io::Result<LspClient>>)>),
     /// When each project's direnv environment was last looked at.
     env_checked: HashMap<PathBuf, Instant>,
     /// Saves written off the UI thread: their answers (window, the saved
@@ -836,6 +841,8 @@ impl Workbench {
             debug_after_build: None,
             recent_commands: Vec::new(),
             pinned: HashSet::new(),
+            lsp_starting: HashSet::new(),
+            lsp_started: std::sync::mpsc::channel(),
             env_checked: HashMap::new(),
             saves: std::sync::mpsc::channel(),
             saves_pending: 0,
@@ -2304,6 +2311,25 @@ impl Workbench {
     /// they send.
     fn update_lsp(&mut self) {
         let mut started = Vec::new();
+        // Servers started in the background.
+        while let Ok((key, r)) = self.lsp_started.1.try_recv() {
+            self.lsp_starting.remove(&key);
+            let lang = key.0.clone();
+            match r {
+                None => {
+                    self.lsp_missing.insert(lang);
+                }
+                Some(Err(e)) => {
+                    self.lsp_missing.insert(lang.clone());
+                    started.push(format!("Language server for {lang} didn't start: {e}"));
+                }
+                Some(Ok(c)) => {
+                    let from_nix = if c.name() == "nix" { " from nixpkgs (the first time downloads it)" } else { "" };
+                    started.push(format!("Started {}{from_nix} for {}", c.name(), key.1.display()));
+                    self.lsp.insert(key, c);
+                }
+            }
+        }
         for i in 0..self.windows.len() {
             let w = &self.windows[i];
             if w.term.is_some() {
@@ -2330,20 +2356,15 @@ impl Workbench {
                         started.push(e);
                     }
                 }
-                match (self.lsp_spawn)(&lang, &key.1) {
-                    None => {
-                        self.lsp_missing.insert(lang.clone());
-                    }
-                    Some(Err(e)) => {
-                        self.lsp_missing.insert(lang.clone());
-                        started.push(format!("Language server for {lang} didn't start: {e}"));
-                    }
-                    Some(Ok(c)) => {
-                        let from_nix = if c.name() == "nix" { " from nixpkgs (the first time downloads it)" } else { "" };
-                        started.push(format!("Started {}{from_nix} for {}", c.name(), key.1.display()));
-                        self.lsp.insert(key.clone(), c);
-                    }
+                // (Started off the UI thread; taken when it's up.)
+                if self.lsp_starting.insert(key.clone()) {
+                    let (spawn, tx, k) = (self.lsp_spawn.clone(), self.lsp_started.0.clone(), key.clone());
+                    std::thread::spawn(move || {
+                        let r = spawn(&k.0, &k.1);
+                        let _ = tx.send((k, r));
+                    });
                 }
+                continue;
             }
             let w = &mut self.windows[i];
             let Some(c) = self.lsp.get_mut(&key) else { continue };
@@ -5456,6 +5477,7 @@ impl App for Workbench {
             || self.agent.is_some()
             || self.pending_task.is_some()
             || self.asks.pending > 0
+            || !self.lsp_starting.is_empty()
             || self.saves_pending > 0
             || self.last_edit.is_some()
             || self.build_busy()
@@ -6096,6 +6118,8 @@ mod tests {
 
     fn bench() -> Workbench {
         let mut wb = Workbench::new(&[]);
+        // (No real language servers in tests unless one asks for one.)
+        wb.set_lsp_spawner(std::sync::Arc::new(|_, _| None));
         wb.driver.cps = 0.0;
         wb.dispatch(Event::Resize(100, 30));
         wb
@@ -6640,6 +6664,7 @@ mod tests {
         std::fs::write(dir.join("notes.md"), "# Notes\n").unwrap();
         let dir = std::fs::canonicalize(&dir).unwrap();
         let mut wb = Workbench::new(&[dir.clone()]);
+        wb.set_lsp_spawner(std::sync::Arc::new(|_, _| None));
         wb.driver.cps = 0.0;
         wb.dispatch(Event::Resize(120, 36));
         (dir, wb)
@@ -6821,7 +6846,14 @@ mod tests {
     #[test]
     fn problems_list_diagnostics_and_jump_to_them() {
         let (dir, mut wb) = project("problems");
+        // (A server attached — the test's own — so no checker runs over it.)
+        wb.set_lsp_spawner(std::sync::Arc::new(|lang, root| Some(turbine_services::fake::fake_server().map(|rpc| LspClient::with_rpc(rpc, root, lang)))));
         wb.open_path(&dir.join("src/main.rs"));
+        wait_until(&mut wb, "the server", |wb| wb.windows.last().is_some_and(|w| w.lsp_key.is_some()) && wb.lsp.values().all(|c| c.is_ready()));
+        for _ in 0..5 {
+            wb.tick(Instant::now());
+            std::thread::sleep(Duration::from_millis(20));
+        }
         wb.windows.last_mut().unwrap().ed.diagnostics =
             vec![DiagMark { line: 1, start: 8, end: 14, severity: 1, message: "unused variable".into() }];
         keys(&mut wb, &["Ctrl+Shift+M"]);
@@ -7899,7 +7931,7 @@ mod tests {
         let f = dir.join("main.rs");
         std::fs::write(&f, "ls --co\n").unwrap();
         let mut wb = Workbench::new(&[f.clone()]);
-        wb.set_lsp_spawner(Box::new(|lang, root| Some(turbine_services::fake::fake_server().map(|rpc| LspClient::with_rpc(rpc, root, lang)))));
+        wb.set_lsp_spawner(std::sync::Arc::new(|lang, root| Some(turbine_services::fake::fake_server().map(|rpc| LspClient::with_rpc(rpc, root, lang)))));
         wb.driver.cps = 0.0;
         wb.dispatch(Event::Resize(100, 30));
         wait_until(&mut wb, "the server", |wb| wb.windows[0].lsp_key.is_some() && wb.lsp.values().all(|c| c.is_ready()));
@@ -7924,7 +7956,7 @@ mod tests {
         // (A project's own snippets, VS Code's format, comments and all.)
         std::fs::write(dir.join(".vscode/my.code-snippets"), "{\n  // mine\n  \"Hello\": {\"prefix\": [\"hi\", \"hey\"], \"body\": [\"println!(\\\"hi ${1:name}\\\");\"], \"scope\": \"rust\"}\n}\n").unwrap();
         let mut wb = Workbench::new(&[f.clone()]);
-        wb.set_lsp_spawner(Box::new(|_, _| None));
+        wb.set_lsp_spawner(std::sync::Arc::new(|_, _| None));
         wb.shell.explorer.set_root(dir.clone());
         wb.driver.cps = 0.0;
         wb.dispatch(Event::Resize(100, 30));
@@ -7956,7 +7988,7 @@ mod tests {
         let f = dir.join("m.lua");
         std::fs::write(&f, "").unwrap();
         let mut wb = Workbench::new(std::slice::from_ref(&f));
-        wb.set_lsp_spawner(Box::new(|_, _| None));
+        wb.set_lsp_spawner(std::sync::Arc::new(|_, _| None));
         wb.driver.cps = 0.0;
         wb.dispatch(Event::Resize(100, 30));
         wait_until(&mut wb, "its closing words", |wb| !wb.windows[0].ed.outdent_words.is_empty());
@@ -7999,7 +8031,7 @@ mod tests {
         let f = dir.join("main.rs");
         std::fs::write(&f, "fn main() {\n    BAD;\n    pr\n}\n").unwrap();
         let mut wb = Workbench::new(&[f.clone()]);
-        wb.set_lsp_spawner(Box::new(|lang, root| {
+        wb.set_lsp_spawner(std::sync::Arc::new(|lang, root| {
             Some(turbine_services::fake::fake_server().map(|rpc| LspClient::with_rpc(rpc, root, lang)))
         }));
         wb.driver.cps = 0.0;
@@ -8087,7 +8119,7 @@ mod tests {
         let f = dir.join("main.rs");
         std::fs::write(&f, "fn main() {   \n    let x = Foo;\n    BAD;\n    add(\n}\n").unwrap();
         let mut wb = Workbench::new(&[f.clone()]);
-        wb.set_lsp_spawner(Box::new(|lang, root| {
+        wb.set_lsp_spawner(std::sync::Arc::new(|lang, root| {
             Some(turbine_services::fake::fake_server().map(|rpc| LspClient::with_rpc(rpc, root, lang)))
         }));
         wb.driver.cps = 0.0;
@@ -8165,7 +8197,7 @@ mod tests {
         let f = dir.join("main.go");
         std::fs::write(&f, "package main\n").unwrap();
         let mut wb = Workbench::new(&[f]);
-        wb.set_lsp_spawner(Box::new(|_, _| None));
+        wb.set_lsp_spawner(std::sync::Arc::new(|_, _| None));
         wb.dispatch(Event::Resize(100, 30));
         wait_until(&mut wb, "no server", |wb| wb.lsp_missing.contains("go"));
         keys(&mut wb, &["F12"]);
@@ -8185,7 +8217,7 @@ mod tests {
         let f = dir.join("prog.py");
         std::fs::write(&f, "print(a)\nx = 1\nprint(b)\nprint(c)\nprint(d)\n").unwrap();
         let mut wb = Workbench::new(&[f.clone()]);
-        wb.set_lsp_spawner(Box::new(|_, _| None));
+        wb.set_lsp_spawner(std::sync::Arc::new(|_, _| None));
         wb.set_dap_spawner(Box::new(|_, launch, bps| {
             Some(turbine_services::fake::fake_debug_adapter().map(|rpc| DapClient::with_rpc(rpc, launch, bps)))
         }));
@@ -8271,7 +8303,7 @@ mod tests {
         )
         .unwrap();
         let mut wb = Workbench::new(&[dir.join("one.py")]);
-        wb.set_lsp_spawner(Box::new(|_, _| None));
+        wb.set_lsp_spawner(std::sync::Arc::new(|_, _| None));
         let langs = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let seen = langs.clone();
         wb.set_dap_spawner(Box::new(move |lang, launch, bps| {
@@ -8301,7 +8333,7 @@ mod tests {
         let f = dir.join("m.rs");
         std::fs::write(&f, "fn a() {\n    let x = (1 + 2);\n}\n\nfn b() {\n    x();\n}\n").unwrap();
         let mut wb = Workbench::new(&[f]);
-        wb.set_lsp_spawner(Box::new(|_, _| None));
+        wb.set_lsp_spawner(std::sync::Arc::new(|_, _| None));
         wb.dispatch(Event::Resize(80, 25));
         wait_until(&mut wb, "structure", |wb| wb.windows[0].ed.structure_version == wb.windows[0].ed.doc.version && !wb.windows[0].ed.structure.folds.is_empty());
         assert_eq!(wb.windows[0].ed.line_comment.as_deref(), Some("//"));
@@ -8334,7 +8366,7 @@ mod tests {
         std::fs::write(dir.join("Makefile"), "all:\n\t@echo 'a.c:2:10: error: x undeclared'; echo 'a.c:1:5: warning: odd main'; false\n").unwrap();
         std::fs::write(dir.join("bad.sh"), "if true; then\n  echo hi\n").unwrap();
         let mut wb = Workbench::new(&[dir.join("bad.sh")]);
-        wb.set_lsp_spawner(Box::new(|_, _| None));
+        wb.set_lsp_spawner(std::sync::Arc::new(|_, _| None));
         wb.dispatch(Event::Resize(100, 30));
         // A shell file with no language server is checked when opened.
         wait_until(&mut wb, "bash -n", |wb| !wb.windows[0].ed.diagnostics.is_empty());
@@ -8458,7 +8490,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("r.md"), "# Read me\n\n- one\n").unwrap();
         let mut wb = Workbench::new(&[dir.join("r.md")]);
-        wb.set_lsp_spawner(Box::new(|_, _| None));
+        wb.set_lsp_spawner(std::sync::Arc::new(|_, _| None));
         wb.driver.cps = 0.0;
         wb.dispatch(Event::Resize(120, 30));
         wait_until(&mut wb, "markdown", |wb| wb.windows[0].lang.as_deref() == Some("markdown"));
@@ -8488,7 +8520,7 @@ mod tests {
         sh("git add . && git commit -qm 'First commit'");
         std::fs::write(dir.join("m.py"), "def f():\n    return 2\n\nprint(f())\n").unwrap();
         let mut wb = Workbench::new(&[dir.join("m.py")]);
-        wb.set_lsp_spawner(Box::new(|_, _| None));
+        wb.set_lsp_spawner(std::sync::Arc::new(|_, _| None));
         wb.driver.cps = 0.0;
         wb.dispatch(Event::Resize(120, 30));
         wb.run_command("git.diff_file");
@@ -8535,7 +8567,7 @@ mod tests {
         let f = dir.join("s.tsh");
         std::fs::write(&f, "total = 0\ndef add a b\n    c = $a + $b\n    return $c\nfor i in [1 2 3]\n    total = add $total $i\n    print \"total $total\"\necho done\n").unwrap();
         let mut wb = Workbench::new(&[f.clone()]);
-        wb.set_lsp_spawner(Box::new(|_, _| None));
+        wb.set_lsp_spawner(std::sync::Arc::new(|_, _| None));
         wb.driver.cps = 0.0;
         wb.dispatch(Event::Resize(100, 30));
         let special = |wb: &Workbench, k: &str| wb.windows.iter().find(|w| w.special == Some(k)).map(|w| w.ed.doc.rope.to_string()).unwrap_or_default();
@@ -8836,7 +8868,7 @@ mod tests {
         let f = dir.join("prog.py");
         std::fs::write(&f, "print(a)\nx = 1\nprint(b)\nprint(c)\n").unwrap();
         let mut wb = Workbench::new(&[f]);
-        wb.set_lsp_spawner(Box::new(|_, _| None));
+        wb.set_lsp_spawner(std::sync::Arc::new(|_, _| None));
         wb.set_dap_spawner(Box::new(|_, launch, bps| {
             Some(turbine_services::fake::fake_debug_adapter().map(|rpc| DapClient::with_rpc(rpc, launch, bps)))
         }));

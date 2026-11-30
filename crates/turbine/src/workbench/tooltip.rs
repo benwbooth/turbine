@@ -140,13 +140,23 @@ impl Workbench {
         if self.tip.at.is_some_and(|(p, _)| anchor.contains(p)) && self.tip.shown.is_none() && !text.trim().is_empty() {
             // (The server's Markdown rendered, its code in its colours.)
             // (Inline code in the hovered file's language.)
+            // (Rendered off the UI thread — its code is parsed to colour
+            // it — and shown when it's ready, if still resting there.)
             let lang = self.windows.last().and_then(|w| w.lang.clone());
-            let rich = self.markdown_rich_in(text, 70, lang.as_deref());
-            let plain: String = rich.iter().map(|l| l.iter().map(|(t, _)| t.as_str()).collect::<String>()).collect::<Vec<_>>().join("\n");
-            self.tip.shown = Some((anchor, plain));
-            self.tip.rich = Some(rich);
+            self.asks.ask(super::asks::Ask::Tip { anchor, md: text.to_string(), width: 70, lang });
         }
         true
+    }
+
+    /// A rendered hover: shown, if the mouse still rests where it asked.
+    pub(super) fn tip_rendered(&mut self, anchor: Rect, r: crate::markdown::Rendered) {
+        if !(self.tip.at.is_some_and(|(p, _)| anchor.contains(p)) && self.tip.shown.is_none()) {
+            return;
+        }
+        let rich = self.style_rich(&r);
+        let plain: String = rich.iter().map(|l| l.iter().map(|(t, _)| t.as_str()).collect::<String>()).collect::<Vec<_>>().join("\n");
+        self.tip.shown = Some((anchor, plain));
+        self.tip.rich = Some(rich);
     }
 
     /// Markdown as a tooltip's coloured lines: rendered as the guide is,
@@ -157,6 +167,14 @@ impl Workbench {
 
     /// The same, inline code highlighted as `lang` (a hover's: its file's).
     pub(super) fn markdown_rich_in(&self, md: &str, width: usize, lang: Option<&str>) -> Vec<Vec<(String, Style)>> {
+        self.style_rich(&render_tip(md, width, lang))
+    }
+}
+
+/// A tooltip's Markdown rendered, its code in its language's colours (it
+/// parses: off the UI thread).
+pub(super) fn render_tip(md: &str, width: usize, lang: Option<&str>) -> crate::markdown::Rendered {
+    {
         let mut r = crate::markdown::render(md, width);
         // Inline code (one colour as Markdown gives it) re-coloured by the
         // language's grammar, span by span.
@@ -183,6 +201,13 @@ impl Workbench {
                 }
             }
         }
+        r
+    }
+}
+
+impl Workbench {
+    /// Rendered Markdown as a tooltip's coloured lines.
+    pub(super) fn style_rich(&self, r: &crate::markdown::Rendered) -> Vec<Vec<(String, Style)>> {
         let base = self.theme.scheme.tooltip;
         let syn = &self.theme.scheme.syntax;
         let mut out = Vec::new();
