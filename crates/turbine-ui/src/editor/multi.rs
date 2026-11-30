@@ -20,6 +20,10 @@ impl EditorView {
             return false;
         }
         let m = ev.mods;
+        // A snippet's stops (Tab, Shift+Tab, Esc).
+        if self.snippet_key(ev) {
+            return true;
+        }
         // Adding cursors.
         if m.ctrl && m.alt && !m.shift && matches!(ev.key, Key::Up | Key::Down) {
             self.add_cursor_line(ev.key == Key::Down);

@@ -122,6 +122,9 @@ pub struct MenuBar {
     pub sub_sel: usize,
     /// Mouse button held since opening (release on an item picks it).
     tracking: bool,
+    /// The button that opened a submenu is still down (its release picks
+    /// nothing).
+    sub_pressed: bool,
     /// Screen width, for laying the titles out (0 = unlimited).
     pub width: i32,
     /// The last menu (Help) at the right end of the bar (QBasic, Edit).
@@ -235,8 +238,26 @@ impl MenuBar {
         let d = self.dropdown_rect(i, screen);
         let w = items_width(&item.submenu);
         let h = item.submenu.len() as i32 + 2;
-        let y = (d.y + self.item_sel as i32).min(screen.bottom() - h).max(1);
-        let x = if d.right() - 1 + w <= screen.right() { d.right() - 1 } else { (d.x - w + 1).max(0) };
+        let row = d.y + 1 + self.item_sel as i32;
+        let mut y = (d.y + self.item_sel as i32).min(screen.bottom() - h).max(1);
+        let x = if d.right() - 1 + w <= screen.right() {
+            d.right() - 1
+        } else if d.x - w + 1 >= 0 {
+            d.x - w + 1
+        } else {
+            // (No room beside the menu: over it, at the screen's right.)
+            (screen.right() - w).max(0)
+        };
+        // Never over its own item (it would take that item's clicks): above
+        // or below the item's row when it covers the menu.
+        let covers = x < d.right() - 1 && x + w > d.x + 1;
+        if covers && (y..y + h).contains(&row) {
+            if row + 1 + h <= screen.bottom() {
+                y = row + 1;
+            } else if row - h >= 1 {
+                y = row - h;
+            }
+        }
         Some(Rect::new(x, y, w.min(screen.w), h))
     }
 
@@ -425,6 +446,12 @@ impl MenuBar {
                 if enabled {
                     self.sub_sel = j;
                 }
+                // (The release of the click that opened the submenu isn't a
+                // pick, though the submenu may now be under it: a narrow
+                // screen puts it over its menu.)
+                if matches!(ev.kind, MouseKind::Up(Button::Left)) && std::mem::take(&mut self.sub_pressed) {
+                    return MenuResult::Consumed;
+                }
                 if matches!(ev.kind, MouseKind::Up(Button::Left)) || (matches!(ev.kind, MouseKind::Down(Button::Left)) && !self.tracking) {
                     self.tracking = false;
                     return self.pick_sub();
@@ -447,7 +474,7 @@ impl MenuBar {
                     self.item_sel = j;
                     self.tracking = true;
                     self.sub_open = false;
-                    self.open_sub();
+                    self.sub_pressed = self.open_sub();
                     return MenuResult::Consumed;
                 }
                 if self.is_open() {

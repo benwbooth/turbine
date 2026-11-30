@@ -86,6 +86,7 @@ mod brackets;
 mod guides;
 mod multi;
 mod pairs;
+pub mod snippet;
 pub use pairs::DEFAULT_PAIRS;
 mod wrap;
 mod structure;
@@ -189,6 +190,8 @@ pub struct EditorView {
     /// which pairs (the language's).
     pub auto_close: bool,
     pub pairs: Vec<(char, char)>,
+    /// A snippet being filled in (Tab to its next stop).
+    pub snippet: Option<snippet::SnippetSession>,
     /// Find's matches (char ranges, in order) and the current one.
     pub found: Vec<(usize, usize)>,
     pub found_current: Option<usize>,
@@ -258,6 +261,7 @@ impl EditorView {
             block_comment: None,
             auto_close: true,
             pairs: DEFAULT_PAIRS.to_vec(),
+            snippet: None,
             inlays: std::collections::BTreeMap::new(),
             inlays_version: u64::MAX,
             semantic: Vec::new(),

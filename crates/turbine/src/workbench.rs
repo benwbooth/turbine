@@ -34,6 +34,7 @@ mod session;
 mod tooltip;
 mod settings;
 mod shell;
+mod snippets;
 mod tabs;
 mod welcome;
 use find::FindBar;
@@ -443,6 +444,7 @@ fn menus() -> Vec<Menu> {
                         it("~E~ditor...", "", "options.editor"),
                         it("~D~irectories...", "", "options.dirs"),
                         it("Keyboard S~h~ortcuts", "", "help.keys"),
+                        it("User S~n~ippets", "", "options.snippets"),
                     ],
                 ),
                 sep(),
@@ -2365,6 +2367,14 @@ impl Workbench {
                 }
                 comp.waiting = None;
                 comp.items = items;
+                // (Snippets too: Turbine's and yours, after the server's.)
+                if let Some(lang) = self.windows.iter().find(|w| w.win.id == comp.win_id).and_then(|w| w.lang.clone()) {
+                    for sn in snippets::for_language(&lang, &self.shell.explorer.root) {
+                        if !comp.items.iter().any(|i| i.label == sn.label && i.snippet) {
+                            comp.items.push(sn);
+                        }
+                    }
+                }
                 // (Replacing from where the server says, when that's before
                 // the word: a shell option's dashes, a path's folders.)
                 if let (Some(start), Some(w)) = (comp.items.first().and_then(|i| i.start), self.windows.iter().find(|w| w.win.id == comp.win_id)) {
@@ -2623,10 +2633,13 @@ impl Workbench {
     }
 
     fn start_completion(&mut self) {
-        let Some((key, path, pos)) = self.lsp_here() else {
+        let snippets = self.windows.last().and_then(|w| w.lang.clone()).map(|l| snippets::for_language(&l, &self.shell.explorer.root)).unwrap_or_default();
+        let here = self.lsp_here();
+        // (No language server: the snippets alone, when there are some.)
+        if here.is_none() && snippets.is_empty() {
             self.no_server();
             return;
-        };
+        }
         let w = self.windows.last().unwrap();
         let rope = &w.ed.doc.rope;
         let mut anchor = w.ed.cursor;
@@ -2640,18 +2653,30 @@ impl Workbench {
         }
         let (line, _) = w.ed.doc.char_to_line_byte(w.ed.cursor);
         let win_id = w.win.id;
-        let Some(c) = self.lsp.get_mut(&key) else { return };
-        let id = c.completion(&path, pos);
+        let waiting = match here {
+            Some((key, path, pos)) => match self.lsp.get_mut(&key) {
+                Some(c) => {
+                    let id = c.completion(&path, pos);
+                    Some((key, id))
+                }
+                None => None,
+            },
+            None => None,
+        };
+        let pending = waiting.is_some();
         self.completion = Some(Completion {
             win_id,
             anchor,
             line,
-            waiting: Some((key, id)),
-            items: Vec::new(),
+            waiting,
+            items: if pending { Vec::new() } else { snippets },
             shown: Vec::new(),
             popup: ListPopup::new(Vec::new()),
             wide: false,
         });
+        if !pending {
+            self.refilter_completion();
+        }
     }
 
     /// Match the list to what's typed since it opened; close it when the
@@ -2695,6 +2720,12 @@ impl Workbench {
         let Some(comp) = self.completion.take() else { return };
         let Some(&idx) = comp.shown.get(i) else { return };
         let insert = comp.items[idx].insert.clone();
+        // (A snippet: its stops, Tab from one to the next.)
+        if comp.items[idx].snippet {
+            let Some(cur) = self.windows.last().map(|w| w.ed.cursor) else { return };
+            self.insert_snippet_text(comp.anchor, cur, &insert);
+            return;
+        }
         let Some(w) = self.windows.last_mut() else { return };
         let cur = w.ed.cursor;
         w.ed.doc.break_undo_group();
@@ -2924,6 +2955,7 @@ impl Workbench {
             }
             "file.open" => self.open_dialog(std::env::current_dir().unwrap_or_default()),
             "options.settings" => self.open_settings(),
+            "options.snippets" => self.edit_user_snippets(),
             "file.add_folder" => {
                 let root = self.shell.explorer.root.clone();
                 let start = root.parent().map(Path::to_path_buf).unwrap_or(root.clone());
@@ -7729,6 +7761,40 @@ mod tests {
         assert_eq!(labels, ["--color"]);
         keys(&mut wb, &["Enter"]);
         assert_eq!(wb.windows[0].ed.doc.line(0), "ls --color");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn snippets_complete_and_tab_through_their_stops() {
+        let dir = std::env::temp_dir().join(format!("turbine-snippets-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join(".vscode")).unwrap();
+        let f = dir.join("main.rs");
+        std::fs::write(&f, "    fo\n").unwrap();
+        // (A project's own snippets, VS Code's format, comments and all.)
+        std::fs::write(dir.join(".vscode/my.code-snippets"), "{\n  // mine\n  \"Hello\": {\"prefix\": [\"hi\", \"hey\"], \"body\": [\"println!(\\\"hi ${1:name}\\\");\"], \"scope\": \"rust\"}\n}\n").unwrap();
+        let mut wb = Workbench::new(&[f.clone()]);
+        wb.set_lsp_spawner(Box::new(|_, _| None));
+        wb.shell.explorer.set_root(dir.clone());
+        wb.driver.cps = 0.0;
+        wb.dispatch(Event::Resize(100, 30));
+        wait_until(&mut wb, "its language", |wb| wb.windows[0].lang.as_deref() == Some("rust"));
+        keys(&mut wb, &["End", "Ctrl+Space"]);
+        let labels: Vec<String> = wb.completion.as_ref().expect("snippets with no server").popup.items.iter().map(|i| i.0.clone()).collect();
+        assert_eq!(labels, ["for"]);
+        keys(&mut wb, &["Enter"]);
+        assert_eq!(wb.windows[0].ed.doc.rope.to_string(), "    for item in iter {\n        \n    }\n");
+        assert_eq!(wb.windows[0].ed.selected_text().as_deref(), Some("item"));
+        run(&mut wb, json!({"cmd": "type", "text": "x"}));
+        keys(&mut wb, &["Tab"]);
+        assert_eq!(wb.windows[0].ed.selected_text().as_deref(), Some("iter"));
+        keys(&mut wb, &["Tab"]);
+        assert_eq!(wb.windows[0].ed.cursor_line_col(), (1, 8), "at $0");
+        // The project's snippet, by either prefix.
+        keys(&mut wb, &["Ctrl+End"]);
+        run(&mut wb, json!({"cmd": "type", "text": "hey"}));
+        keys(&mut wb, &["Ctrl+Space", "Enter"]);
+        assert!(wb.windows[0].ed.doc.rope.to_string().ends_with("println!(\"hi name\");"), "{}", wb.windows[0].ed.doc.rope);
+        assert_eq!(wb.windows[0].ed.selected_text().as_deref(), Some("name"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -364,6 +364,8 @@ pub struct CompletionItem {
     pub start: Option<Pos>,
     /// What to match what's typed against (filterText), when not the label.
     pub filter: Option<String>,
+    /// `insert` is snippet syntax ($1, ${2:name}): Tab goes through it.
+    pub snippet: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -526,7 +528,7 @@ impl LspClient {
                     "textDocument": {
                         "synchronization": {"didSave": true, "dynamicRegistration": false},
                         "publishDiagnostics": {"relatedInformation": false},
-                        "completion": {"completionItem": {"snippetSupport": false, "documentationFormat": ["markdown", "plaintext"]}},
+                        "completion": {"completionItem": {"snippetSupport": true, "documentationFormat": ["markdown", "plaintext"]}},
                         // (Markdown first: servers then send code in fenced,
                         // language-tagged blocks the tooltips colour.)
                         "hover": {"contentFormat": ["markdown", "plaintext"]},
@@ -829,6 +831,7 @@ impl LspClient {
                                     kind: it["kind"].as_u64().unwrap_or(0) as u8,
                                     start: it["textEdit"].get("range").or_else(|| it["textEdit"].get("insert")).map(|r| pos(&r["start"])),
                                     filter: it["filterText"].as_str().map(str::to_string),
+                                    snippet: it["insertTextFormat"].as_u64() == Some(2),
                                 };
                                 (sort, item)
                             })
