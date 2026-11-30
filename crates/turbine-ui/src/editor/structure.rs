@@ -342,6 +342,39 @@ impl EditorView {
         default
     }
 
+    /// A closing word (the language's: end, fi, done…) just typed alone on
+    /// its line: the line steps back a level from the block's body.
+    pub(super) fn outdent_typed_word(&mut self) {
+        if self.outdent_words.is_empty() || !self.cursors.is_empty() {
+            return;
+        }
+        let (line, byte) = self.doc.char_to_line_byte(self.cursor);
+        let text = self.doc.line(line);
+        if byte != text.len() {
+            return;
+        }
+        let word = text.trim();
+        if word.is_empty() || !self.outdent_words.iter().any(|w| w == word) || line == 0 {
+            return;
+        }
+        let indent = text.len() - text.trim_start().len();
+        let unit = self.indent_unit();
+        if indent < unit.len() || !text.starts_with(&unit) && !text[..indent].ends_with(&unit) {
+            return;
+        }
+        // (Only at the body's depth or deeper: a closer already lined up
+        // with its opener stays.)
+        let prev = (0..line).rev().map(|l| self.doc.line(l)).find(|l| !l.trim().is_empty());
+        let prev_indent = prev.as_ref().map_or(0, |l| l.len() - l.trim_start().len());
+        if indent < prev_indent {
+            return;
+        }
+        let start = self.doc.rope.line_to_char(line);
+        let n = unit.chars().count();
+        self.doc.remove(start + indent - n, start + indent, self.cursor);
+        self.cursor -= n;
+    }
+
     /// Enter: the line's indent, one more after an opener (`{`, `(`, `[`,
     /// or `:` in Python), and the closer on a line of its own when the
     /// cursor sits between a pair.
@@ -353,7 +386,14 @@ impl EditorView {
         let before = text[..byte.min(text.len())].trim_end();
         let after = text[byte.min(text.len())..].trim_start();
         let unit = self.indent_unit();
-        let opens = before.ends_with(OPEN) || (self.colon_indents && before.ends_with(':') && !before.trim_start().starts_with('#'));
+        let mut opens = before.ends_with(OPEN) || (self.colon_indents && before.ends_with(':') && !before.trim_start().starts_with('#'));
+        // (The language's indent query: then, do, begin, def… — asked at
+        // the line's end, its rest staying with it otherwise.)
+        if !opens && after.is_empty() && !before.trim().is_empty() {
+            if let Some(o) = &self.indent_oracle {
+                opens = (o.0)(&self.doc.rope.to_string(), line) == Some(true);
+            }
+        }
         let pair = opens && before.chars().last().and_then(|o| OPEN.iter().position(|&x| x == o)).is_some_and(|k| after.starts_with(CLOSE[k]));
         // (Python: after return/pass/break, the next line goes back a level.)
         let ends_block = self.colon_indents && matches!(before.trim_start().split_whitespace().next(), Some("return" | "pass" | "break" | "continue" | "raise"));

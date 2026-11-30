@@ -8,6 +8,7 @@
 
 pub mod basic;
 pub mod grammars;
+pub mod helix_langs;
 pub mod plain;
 
 use std::collections::HashMap;
@@ -36,7 +37,8 @@ pub fn line_comment(lang: &str) -> Option<&'static str> {
         "vim" => "\"",
         "basic" => "'",
         "ocaml" | "html" | "css" | "markdown" | "json" | "xml" => return None,
-        _ => return None,
+        // (Every other language: as Helix knows it.)
+        other => return helix_langs::comment(other),
     })
 }
 
@@ -59,7 +61,7 @@ pub fn block_comment(lang: &str) -> Option<(&'static str, &'static str)> {
         "ruby" => ("=begin", "=end"),
         "perl" => ("=pod", "=cut"),
         "tessh" => return None,
-        _ => return None,
+        other => return helix_langs::block_comment(other),
     })
 }
 
@@ -73,7 +75,9 @@ pub fn auto_pairs(lang: &str) -> &'static [(char, char)] {
     match lang {
         "rust" | "ocaml" | "fsharp" | "lisp" | "scheme" | "clojure" | "racket" | "commonlisp" | "fennel" | "haskell" | "elm" | "basic" | "vim" => NO_SINGLE,
         "markdown" | "text" | "" | "latex" | "plain" => BRACKETS,
-        _ => ALL,
+        "c" | "cpp" | "python" | "javascript" | "typescript" | "tsx" | "go" | "java" | "json" => ALL,
+        // (Every other language: Helix's pairs for it, when it says.)
+        other => helix_langs::pairs(other).unwrap_or(ALL),
     }
 }
 
@@ -496,11 +500,19 @@ struct Lang {
 }
 
 fn make(name: &str) -> Option<Lang> {
+    let (language, query) = language_of(name, true)?;
+    let query = salvaged_query(&language, &query).or_else(|| Query::new(&language, "").ok())?;
+    Some(Lang { language, query })
+}
+
+/// A language's grammar and its highlights query's text; `fetch`: from
+/// Helix's archive when it isn't here yet (never on the UI thread).
+fn language_of(name: &str, fetch: bool) -> Option<(Language, String)> {
     // (Plain text has no grammar to look for: plain.rs colours it.)
     if name == "text" {
         return None;
     }
-    let (language, query): (Language, String) = match name {
+    Some(match name {
         "bash" => (tree_sitter_bash::LANGUAGE.into(), tree_sitter_bash::HIGHLIGHT_QUERY.into()),
         "python" => (tree_sitter_python::LANGUAGE.into(), tree_sitter_python::HIGHLIGHTS_QUERY.into()),
         "javascript" => (tree_sitter_javascript::LANGUAGE.into(), tree_sitter_javascript::HIGHLIGHT_QUERY.into()),
@@ -529,12 +541,165 @@ fn make(name: &str) -> Option<Lang> {
         "tessh" => (tree_sitter_tessh::LANGUAGE.into(), tree_sitter_tessh::HIGHLIGHTS_QUERY.into()),
         // Anything else: Helix's grammar for it, if there is one.
         other => {
-            grammars::ensure(other).ok()?;
+            if fetch {
+                grammars::ensure(other).ok()?;
+            } else if !grammars::is_here(other) {
+                return None;
+            }
             (grammars::load(other)?, grammars::highlights(other))
         }
-    };
-    let query = salvaged_query(&language, &query).or_else(|| Query::new(&language, "").ok())?;
-    Some(Lang { language, query })
+    })
+}
+
+// ---- indentation (Helix's indent queries) ---------------------------------------------
+
+/// Turbine's copies of Helix's indent queries for its built-in grammars.
+fn own_indents(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "bash" => include_str!("../queries/bash/indents.scm"),
+        "c" => include_str!("../queries/c/indents.scm"),
+        "cpp" => include_str!("../queries/cpp/indents.scm"),
+        "css" => include_str!("../queries/css/indents.scm"),
+        "ecma" => include_str!("../queries/ecma/indents.scm"),
+        "go" => include_str!("../queries/go/indents.scm"),
+        "java" => include_str!("../queries/java/indents.scm"),
+        "javascript" => include_str!("../queries/javascript/indents.scm"),
+        "json" => include_str!("../queries/json/indents.scm"),
+        "lua" => include_str!("../queries/lua/indents.scm"),
+        "python" => include_str!("../queries/python/indents.scm"),
+        "ruby" => include_str!("../queries/ruby/indents.scm"),
+        "rust" => include_str!("../queries/rust/indents.scm"),
+        "tsx" => include_str!("../queries/tsx/indents.scm"),
+        "_typescript" => include_str!("../queries/_typescript/indents.scm"),
+        "typescript" => include_str!("../queries/typescript/indents.scm"),
+        "yaml" => include_str!("../queries/yaml/indents.scm"),
+        _ => return None,
+    })
+}
+
+/// A language's indent query's text (with what it inherits).
+fn indents_text(name: &str) -> String {
+    grammars::query(name, "indents.scm", &own_indents)
+}
+
+thread_local! {
+    static INDENTS: std::cell::RefCell<HashMap<String, Option<std::rc::Rc<(Language, Query)>>>> = Default::default();
+}
+
+/// A language's grammar and indent query, when it has both here.
+fn indent_query(lang: &str) -> Option<std::rc::Rc<(Language, Query)>> {
+    INDENTS.with(|c| {
+        if let Some(q) = c.borrow().get(lang) {
+            return q.clone();
+        }
+        let q = (|| {
+            let src = indents_text(lang);
+            if src.trim().is_empty() {
+                return None;
+            }
+            let (language, _) = language_of(lang, false)?;
+            let q = salvaged_query(&language, &src)?;
+            Some(std::rc::Rc::new((language, q)))
+        })();
+        c.borrow_mut().insert(lang.to_string(), q.clone());
+        q
+    })
+}
+
+/// Whether the language's indent query has a block opening on `line` that
+/// goes on past it (so a new line after it is indented): an `@indent`
+/// node starting on the line and ending after it. None: the language has
+/// no indent query here, or the parse ran out of time.
+pub fn opens_indent(lang: &str, text: &str, line: usize, deadline: Duration) -> Option<bool> {
+    let end = Instant::now() + deadline;
+    if opens_indent_in(lang, text, line, end)? {
+        return Some(true);
+    }
+    // (A block just begun has no body or closer yet, so the parser sees no
+    // block: again with a pretend body and closer after the line — the
+    // language's own (end, fi, done) or an indented line.)
+    let line_end = text.split('\n').take(line + 1).map(|l| l.len() + 1).sum::<usize>().saturating_sub(1).min(text.len());
+    // (Closing the blocks around it too, which the file hasn't closed yet
+    // either while it's being written: one closer, then two, then three.)
+    let words = outdent_words(lang);
+    // (The pretend body a level deeper than the line: Python goes by it.)
+    let own: String = text.split('\n').nth(line).unwrap_or("").chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+    let mut tails: Vec<String> = Vec::new();
+    for k in 1..=3 {
+        for w in words.iter().take(4) {
+            tails.push(format!("\n{own}    x{}", format!("\n{w}").repeat(k)));
+        }
+    }
+    tails.push(format!("\n{own}    pass"));
+    for tail in tails {
+        if Instant::now() > end {
+            break;
+        }
+        let t = format!("{}{tail}{}", &text[..line_end], &text[line_end..]);
+        if opens_indent_in(lang, &t, line, end) == Some(true) {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
+fn opens_indent_in(lang: &str, text: &str, line: usize, end: Instant) -> Option<bool> {
+    let iq = indent_query(lang)?;
+    let (language, query) = &*iq;
+    let mut p = Parser::new();
+    p.set_language(language).ok()?;
+    let mut over = |_: &tree_sitter::ParseState| if Instant::now() > end { std::ops::ControlFlow::Break(()) } else { std::ops::ControlFlow::Continue(()) };
+    let bytes = text.as_bytes();
+    let mut read = |i: usize, _: tree_sitter::Point| -> &[u8] { if i < bytes.len() { &bytes[i..] } else { b"" } };
+    let tree = p.parse_with_options(&mut read, None, Some(tree_sitter::ParseOptions::new().progress_callback(&mut over)))?;
+    let names = query.capture_names();
+    let mut cursor = QueryCursor::new();
+    // (Only the nodes that touch the line.)
+    let line_start = text.split('\n').take(line).map(|l| l.len() + 1).sum::<usize>();
+    let line_end = line_start + text.split('\n').nth(line).map_or(0, str::len);
+    cursor.set_byte_range(line_start..line_end.max(line_start + 1).min(bytes.len().max(1)));
+    let mut caps = cursor.captures(query, tree.root_node(), bytes);
+    while let Some((m, i)) = caps.next() {
+        let c = m.captures()[*i];
+        let name = names[c.index as usize];
+        if name != "indent" && name != "indent.always" {
+            continue;
+        }
+        let (a, b) = (c.node.start_position(), c.node.end_position());
+        // (Ends past the line: a block it opens. One ending at the very
+        // start of a later line — its end just the newline — doesn't.)
+        if a.row == line && (b.row > line + 1 || (b.row == line + 1 && b.column > 0)) {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
+/// Words that close a block (an indent query's `"end" @outdent` and the
+/// like): typed alone on a line, the line steps back a level.
+pub fn outdent_words(lang: &str) -> Vec<String> {
+    let src = indents_text(lang);
+    let mut out: Vec<String> = Vec::new();
+    // (Strings in the [ … ] or alone just before an @outdent capture.)
+    let mut i = 0;
+    while let Some(at) = src[i..].find("@outdent") {
+        let at = i + at;
+        let before = src[..at].trim_end();
+        let group = if before.ends_with(']') {
+            before.rfind('[').map(|s| &before[s..])
+        } else {
+            before.rfind(char::is_whitespace).map(|s| &before[s..]).or(Some(before))
+        };
+        if let Some(g) = group {
+            for w in g.split('"').skip(1).step_by(2) {
+                if w.chars().all(|c| c.is_alphanumeric() || c == '_') && !w.is_empty() && !out.iter().any(|x| x == w) {
+                    out.push(w.to_string());
+                }
+            }
+        }
+        i = at + 8;
+    }
+    out
 }
 
 /// A highlights query, less the rules this tree-sitter can't read (Helix's
@@ -1062,6 +1227,42 @@ impl Highlighter {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn indent_queries_find_the_lines_that_open_blocks() {
+        use std::time::Duration;
+        let d = Duration::from_millis(200);
+        let cases: &[(&str, &str, usize, bool)] = &[
+            ("lua", "function f()\n", 0, true),
+            ("lua", "if x then\nend\n", 0, true),
+            ("lua", "local y = 1\n", 0, false),
+            ("python", "def f():\n", 0, true),
+            ("python", "x = 1\n", 0, false),
+            ("ruby", "def foo\n", 0, true),
+            ("ruby", "def foo\nend\n", 0, true),
+            ("bash", "if true; then\nfi\n", 0, true),
+            ("rust", "fn main() {\n}\n", 0, true),
+            ("rust", "let x = 1;\n", 0, false),
+            ("go", "func main() {\n}\n", 0, true),
+            ("c", "int main(void) {\n}\n", 0, true),
+            ("yaml", "key:\n  a: 1\n", 0, true),
+            ("ruby", "class A\n  def foo\n", 1, true),
+            ("bash", "f() {\n  for x in a b; do\n", 1, true),
+            ("bash", "while true; do\n", 0, true),
+            ("python", "class A:\n    def f(self):\n", 1, true),
+            ("lua", "function f()\n    while x do\n", 1, true),
+        ];
+        let mut wrong = Vec::new();
+        for (lang, text, line, want) in cases {
+            let got = super::opens_indent(lang, text, *line, d);
+            if got != Some(*want) {
+                wrong.push(format!("{lang} {text:?}: {got:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        assert!(super::outdent_words("lua").contains(&"end".to_string()), "{:?}", super::outdent_words("lua"));
+        assert!(super::outdent_words("ruby").contains(&"end".to_string()));
+    }
+
     #[test]
     fn guesses_untitled_text() {
         use super::guess;

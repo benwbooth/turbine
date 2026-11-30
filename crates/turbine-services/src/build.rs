@@ -169,9 +169,19 @@ pub fn check_command(lang: &str, file: &Path, root: &Path) -> Option<String> {
             return crate::dos::check_command(tc, file);
         }
     }
+    check_candidates(lang, file, root).into_iter().find(|(tool, _)| on_path(tool)).map(|(_, c)| c)
+}
+
+/// The tools that can check a language's files, best first.
+pub fn check_tools(lang: &str) -> Vec<&'static str> {
+    check_candidates(lang, Path::new("/x"), Path::new("/")).into_iter().map(|(t, _)| t).collect()
+}
+
+/// Each tool that can check a file, with its command.
+fn check_candidates(lang: &str, file: &Path, root: &Path) -> Vec<(&'static str, String)> {
     let f = sh_quote(&file.display().to_string());
     let in_cargo = root.join("Cargo.toml").exists();
-    let candidates: Vec<(&str, String)> = match lang {
+    let candidates: Vec<(&'static str, String)> = match lang {
         "rust" if in_cargo => vec![("cargo", "cargo check --message-format=short".into())],
         "rust" => vec![("rustc", format!("rustc --edition 2024 --emit=metadata -o /dev/null {f}"))],
         "c" => vec![("cc", format!("cc -fsyntax-only -Wall {f}")), ("clang", format!("clang -fsyntax-only -Wall {f}")), ("gcc", format!("gcc -fsyntax-only -Wall {f}"))],
@@ -219,7 +229,7 @@ pub fn check_command(lang: &str, file: &Path, root: &Path) -> Option<String> {
         "powershell" => vec![("pwsh", format!("pwsh -NoProfile -Command \"\\$null = [System.Management.Automation.Language.Parser]::ParseFile('{}', [ref]\\$null, [ref]\\$e); \\$e\"", file.display()))],
         _ => vec![],
     };
-    candidates.into_iter().find(|(tool, _)| on_path(tool)).map(|(_, c)| c)
+    candidates
 }
 
 /// A command that runs a file (or its project) as a program: the first

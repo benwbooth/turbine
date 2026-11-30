@@ -35,7 +35,7 @@ fn adapter_candidates(lang: &str) -> &'static [Cand] {
     match lang {
         // (LLDB knows Rust's and Swift's types; GDB the rest as well.)
         "rust" | "c" | "cpp" | "zig" | "swift" | "objc" | "d" | "odin" | "nim" | "crystal" | "v" | "hare" => &[LLDB, GDB, (&["codelldb", "--port", "{port}"], true, "launch", "vscode-extensions.vadimcn.vscode-lldb")],
-        "fortran" | "pascal" | "ada" | "basic" | "freebasic" | "cobol" => &[GDB, LLDB],
+        "fortran" | "pascal" | "ada" | "basic" | "freebasic" | "cobol" | "vala" | "nasm" | "gas" => &[GDB, LLDB],
         "python" => &[(&["python3", "-m", "debugpy.adapter"], false, "launch", "expr:python3.withPackages (p: [ p.debugpy ])"), (&["python", "-m", "debugpy.adapter"], false, "launch", "")],
         "go" => &[(&["dlv", "dap", "--listen=127.0.0.1:{port}"], true, "launch", "delve go")],
         // (rdbg runs the program and waits for the debugger to connect.)
@@ -58,6 +58,11 @@ fn adapter_candidates(lang: &str) -> &'static [Cand] {
         "dos-djgpp" => &[(&["gdb", "-i", "dap", "-ex", "set gnutarget coff-go32-exe", "-ex", "set remotetimeout 30", "-ex", "file {program}"], false, "attach", "gdb")],
         _ => &[],
     }
+}
+
+/// A language's debug adapters (their programs), best first.
+pub fn adapter_names(lang: &str) -> Vec<&'static str> {
+    adapter_candidates(lang).iter().map(|c| c.0[0]).collect()
 }
 
 /// The adapter for a language in a project's environment: the first
@@ -162,6 +167,14 @@ pub fn prepare(lang: &str, file: &Path, root: &Path) -> Prep {
         "fortran" => compiled(format!("gfortran -g -O0 -o {s} {f}")),
         "pascal" => compiled(format!("fpc -g -O- -o{s} {f}")),
         "ada" => compiled(format!("gnatmake -g -O0 -o {s} {f}")),
+        "v" => compiled(format!("v -g -o {s} {f}")),
+        "hare" => compiled(format!("hare build -o {s} {f}")),
+        "vala" => compiled(format!("valac -g -o {s} {f}")),
+        "cobol" => compiled(format!("cobc -x -g -O0 -o {s} {f}")),
+        // (Assembly: assembled with DWARF line information, linked bare;
+        // its entry point is _start.)
+        "nasm" => compiled(format!("nasm -f elf64 -g -F dwarf -o {s}.o {f} && ld -o {s} {s}.o")),
+        "gas" => compiled(format!("as -g -o {s}.o {f} && ld -o {s} {s}.o")),
         "basic" | "freebasic" => {
             // (QBasic's dialect when the file has none of its own.)
             let qb = std::fs::read_to_string(file).is_ok_and(|t| !t.to_ascii_lowercase().contains("#lang"));
@@ -217,7 +230,12 @@ pub fn prepare(lang: &str, file: &Path, root: &Path) -> Prep {
         if !pkg.is_empty() && !on_path(tool) && crate::env::has_nix() {
             // (fbc links its runtime's libraries itself, so they need to be
             // on its path: nix's, as no compiler wrapper adds them.)
-            let b = if matches!(lang, "basic" | "freebasic") {
+            let b = if lang == "vala" {
+                // (nix shell sets no PKG_CONFIG_PATH: GLib's .pc files, and
+                // the ones they need, pointed at by hand.)
+                let pc = "$(nix --extra-experimental-features 'nix-command flakes' build --no-link --print-out-paths nixpkgs#glib.dev nixpkgs#libffi.dev nixpkgs#pcre2.dev nixpkgs#zlib.dev nixpkgs#util-linux.dev | sed 's|$|/lib/pkgconfig|' | tr '\\n' ':')";
+                format!("export PKG_CONFIG_PATH=\"{pc}\"; {b}")
+            } else if matches!(lang, "basic" | "freebasic") {
                 let libs = "$(nix --extra-experimental-features 'nix-command flakes' build --no-link --print-out-paths nixpkgs#ncurses.out nixpkgs#libffi.out nixpkgs#gpm nixpkgs#xorg.libX11.out nixpkgs#xorg.libXext.out nixpkgs#xorg.libXpm.out nixpkgs#xorg.libXrandr.out nixpkgs#xorg.libXrender.out | sed 's|$|/lib|; s|^|-p |' | tr '\n' ' ')";
                 b.replacen(" -x ", &format!(" {libs} -x "), 1)
             } else {
@@ -245,6 +263,12 @@ pub fn toolchain(lang: &str) -> &'static str {
         "fortran" => "gfortran",
         "pascal" => "fpc",
         "ada" => "gnat",
+        "v" => "vlang",
+        "hare" => "hare",
+        "vala" => "vala glib pkg-config gcc",
+        "cobol" => "gnu-cobol",
+        "nasm" => "nasm binutils",
+        "gas" => "binutils",
         "basic" | "freebasic" => "fbc",
         "c-sharp" | "fsharp" => "dotnet-sdk",
         "ocaml" => "ocaml ocamlPackages.findlib",
@@ -1247,6 +1271,12 @@ mod live {
     #[ignore]
     fn live_basic() {
         debug("basic", &[("prog.bas", "DIM total AS INTEGER\ntotal = 0\nFOR i = 0 TO 2\n    total = total + i\nNEXT i\nPRINT total\n")], 6, "total");
+    }
+
+    #[test]
+    #[ignore]
+    fn live_vala() {
+        debug("vala", &[("prog.vala", "void main () {\n    int total = 0;\n    for (int i = 0; i < 3; i++) total += i;\n    print (\"%d\\n\", total);\n}\n")], 4, "total");
     }
 
     #[test]

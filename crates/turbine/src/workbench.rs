@@ -2762,6 +2762,14 @@ impl Workbench {
                     w.ed.pairs = turbine_syntax::auto_pairs(lang.as_deref().unwrap_or("text")).to_vec();
                     w.ed.auto_close = self.prefs.auto_close;
                     w.ed.colon_indents = matches!(lang.as_deref(), Some("python" | "yaml" | "nim" | "tessh"));
+                    // (Smart indent as the language's indent query has it:
+                    // asked on Enter, briefly; none for a grammar not here.)
+                    w.ed.indent_oracle = lang.clone().map(|l| {
+                        turbine_ui::editor::IndentOracle(std::rc::Rc::new(move |text: &str, line: usize| {
+                            turbine_syntax::opens_indent(&l, text, line, Duration::from_millis(30))
+                        }))
+                    });
+                    w.ed.outdent_words = lang.as_deref().map(turbine_syntax::outdent_words).unwrap_or_default();
                     w.lang = lang;
                     w.ed.highlights.clear();
                     w.hl_sent = None;
@@ -6136,6 +6144,40 @@ mod tests {
         assert!(wb.windows.last().unwrap().ed.doc.path.is_none() && wb.windows.last().unwrap().special.is_none());
     }
 
+    /// Every language's support, as a table (cargo test -- --ignored
+    /// language_coverage --nocapture).
+    #[test]
+    #[ignore]
+    fn language_coverage() {
+        let index = std::fs::read_dir(std::env::var("HOME").unwrap() + "/.cache/turbine")
+            .ok()
+            .and_then(|rd| rd.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "index")))
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .unwrap_or_default();
+        let mut langs = turbine_syntax::grammars::known();
+        for (l, _) in turbine_syntax::BUILTIN {
+            if !langs.iter().any(|x| x == l) {
+                langs.push(l.to_string());
+            }
+        }
+        langs.sort();
+        let (mut n, mut lsp, mut dap, mut chk, mut ind) = (0, 0, 0, 0, 0);
+        println!("{:<22} {:<28} {:<16} {:<14} {}", "language", "language server", "debugger", "check", "indent");
+        for l in &langs {
+            let s = turbine_services::lsp::server_names(l);
+            let d = turbine_services::dap::adapter_names(l);
+            let c = turbine_services::build::check_tools(l);
+            let q = index.contains(&format!("/queries/{l}/indents.scm"));
+            n += 1;
+            lsp += usize::from(!s.is_empty());
+            dap += usize::from(!d.is_empty());
+            chk += usize::from(!c.is_empty());
+            ind += usize::from(q);
+            println!("{:<22} {:<28} {:<16} {:<14} {}", l, s.first().copied().unwrap_or("-"), d.first().copied().unwrap_or("-"), c.first().copied().unwrap_or("-"), if q { "queries" } else { "-" });
+        }
+        println!("TOTAL {n}: servers {lsp}, debuggers {dap}, checks {chk}, indent queries {ind}");
+    }
+
     #[test]
     fn missing_target_fails_cleanly() {
         let mut wb = bench();
@@ -7795,6 +7837,43 @@ mod tests {
         keys(&mut wb, &["Ctrl+Space", "Enter"]);
         assert!(wb.windows[0].ed.doc.rope.to_string().ends_with("println!(\"hi name\");"), "{}", wb.windows[0].ed.doc.rope);
         assert_eq!(wb.windows[0].ed.selected_text().as_deref(), Some("name"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn smart_indent_follows_each_languages_indent_query() {
+        let dir = std::env::temp_dir().join(format!("turbine-indent-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("m.lua");
+        std::fs::write(&f, "").unwrap();
+        let mut wb = Workbench::new(std::slice::from_ref(&f));
+        wb.set_lsp_spawner(Box::new(|_, _| None));
+        wb.driver.cps = 0.0;
+        wb.dispatch(Event::Resize(100, 30));
+        wait_until(&mut wb, "its language", |wb| wb.windows[0].lang.as_deref() == Some("lua"));
+        // (Typed as a person types: Enter indents, keys one by one.)
+        for c in "function f()".chars() {
+            wb.key(KeyEvent::plain(Key::Char(c)));
+        }
+        wb.key(KeyEvent::plain(Key::Enter));
+        for c in "if x then".chars() {
+            wb.key(KeyEvent::plain(Key::Char(c)));
+        }
+        wb.key(KeyEvent::plain(Key::Enter));
+        for c in "y()".chars() {
+            wb.key(KeyEvent::plain(Key::Char(c)));
+        }
+        wb.key(KeyEvent::plain(Key::Enter));
+        for c in "end".chars() {
+            wb.key(KeyEvent::plain(Key::Char(c)));
+        }
+        wb.key(KeyEvent::plain(Key::Enter));
+        for c in "end".chars() {
+            wb.key(KeyEvent::plain(Key::Char(c)));
+        }
+        let text = wb.windows[0].ed.doc.rope.to_string();
+        let unit = wb.windows[0].ed.indent_unit();
+        assert_eq!(text, format!("function f()\n{u}if x then\n{u}{u}y()\n{u}end\nend", u = unit), "{text:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

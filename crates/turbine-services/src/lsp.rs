@@ -9,7 +9,40 @@ use std::path::{Path, PathBuf};
 
 /// Which server to run for a language: the first one installed.
 pub fn server_for(lang: &str) -> Option<Vec<String>> {
-    candidates(lang).iter().find(|c| on_path(c[0])).map(|c| c.iter().map(|s| s.to_string()).collect())
+    all_candidates(lang).into_iter().find(|c| on_path(c[0])).map(|c| c.iter().map(|s| s.to_string()).collect())
+}
+
+/// A language's servers: Turbine's own list, else Helix's for it.
+fn all_candidates(lang: &str) -> Vec<Vec<&'static str>> {
+    let own = candidates(lang);
+    if !own.is_empty() {
+        return own.iter().map(|c| c.to_vec()).collect();
+    }
+    turbine_syntax::helix_langs::servers(lang)
+}
+
+/// The nixpkgs attribute holding a program Helix names (most are the
+/// program's own name).
+fn nix_attr_for(program: &str) -> String {
+    match program {
+        "haskell-language-server-wrapper" => "haskell-language-server",
+        "vscode-json-language-server" | "vscode-css-language-server" | "vscode-html-language-server" | "vscode-eslint-language-server" => "vscode-langservers-extracted",
+        "docker-langserver" => "dockerfile-language-server",
+        "ada_language_server" => "ada-language-server",
+        "elixir-ls" | "language_server.sh" => "elixir-ls",
+        "erlang_ls" => "erlang-ls",
+        "nimlangserver" => "nimlangserver",
+        "OmniSharp" | "omnisharp" => "omnisharp-roslyn",
+        "pylsp" => "python3Packages.python-lsp-server",
+        "ruff" => "ruff",
+        "tailwindcss-language-server" => "tailwindcss-language-server",
+        "vscode-langservers-extracted" => "vscode-langservers-extracted",
+        "ocamllsp" => "ocamlPackages.ocaml-lsp",
+        "teal-language-server" => "luaPackages.teal-language-server",
+        "gdscript" => "godot",
+        p => p,
+    }
+    .to_string()
 }
 
 /// Which server to run in a project: the first one on its PATH (direnv's,
@@ -17,20 +50,26 @@ pub fn server_for(lang: &str) -> Option<Vec<String>> {
 /// `nix shell` when there's nix (nothing installed for it). The bool:
 /// it comes from nixpkgs (its first start downloads it).
 pub fn server_in(lang: &str, env: &HashMap<String, String>) -> Option<(Vec<String>, bool)> {
-    if let Some(c) = candidates(lang).iter().find(|c| crate::env::find_program(c[0], env).is_some()) {
+    let cands = all_candidates(lang);
+    if let Some(c) = cands.iter().find(|c| crate::env::find_program(c[0], env).is_some()) {
         return Some((c.iter().map(|s| s.to_string()).collect(), false));
     }
     if crate::env::has_nix() {
-        let (_, pkg, _) = install_table(lang)?;
-        let argv: Vec<String> = candidates(lang).first()?.iter().map(|s| s.to_string()).collect();
-        return Some((crate::env::nix_shell(pkg, &argv), true));
+        let argv: Vec<String> = cands.first()?.iter().map(|s| s.to_string()).collect();
+        // (Turbine's table names the package; else, for Helix's servers,
+        // its program's name in nixpkgs.)
+        let pkg = match install_table(lang) {
+            Some((_, pkg, _)) => pkg.to_string(),
+            None => nix_attr_for(&argv[0]),
+        };
+        return Some((crate::env::nix_shell(&pkg, &argv), true));
     }
     None
 }
 
 /// The language servers Turbine knows for a language (their programs).
 pub fn server_names(lang: &str) -> Vec<&'static str> {
-    candidates(lang).iter().map(|c| c[0]).collect()
+    all_candidates(lang).into_iter().map(|c| c[0]).collect()
 }
 
 fn candidates(lang: &str) -> &'static [&'static [&'static str]] {
@@ -135,7 +174,12 @@ fn candidates(lang: &str) -> &'static [&'static [&'static str]] {
 /// How to install a language's server: (server, shell command). With Nix
 /// on the PATH it's a `nix profile install`, else the server's own way.
 pub fn install_command(lang: &str) -> Option<(&'static str, String)> {
-    let (server, nixpkg, other) = install_table(lang)?;
+    let Some((server, nixpkg, other)) = install_table(lang) else {
+        // (A server only Helix names: its nixpkgs package, when there's Nix.)
+        let first = all_candidates(lang).first().map(|c| c[0])?;
+        let has_nix = std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("nix").is_file()));
+        return has_nix.then(|| (first, format!("nix profile install nixpkgs#{}", nix_attr_for(first))));
+    };
     let has_nix = std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("nix").is_file()));
     if has_nix {
         // (An expression's packages aren't one installable: none to offer.)

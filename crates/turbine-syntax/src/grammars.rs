@@ -301,17 +301,23 @@ pub fn ensure_all() -> Result<usize, String> {
 /// A highlights query with Helix's "; inherits: a,b" lines resolved (the
 /// parents' rules first).
 pub fn highlights(name: &str) -> String {
-    fn read(name: &str, depth: usize, out: &mut String) {
+    query(name, "highlights.scm", &|_| None)
+}
+
+/// A query file of a language's (highlights.scm, indents.scm), with the
+/// ones it inherits before it; `own` gives Turbine's copy of one first.
+pub fn query(name: &str, file: &str, own: &dyn Fn(&str) -> Option<&'static str>) -> String {
+    fn read(name: &str, file: &str, own: &dyn Fn(&str) -> Option<&'static str>, depth: usize, out: &mut String) {
         if depth > 6 {
             return;
         }
-        let Some(text) = runtime_dirs().iter().find_map(|d| std::fs::read_to_string(d.join("queries").join(name).join("highlights.scm")).ok()) else {
+        let Some(text) = own(name).map(str::to_string).or_else(|| runtime_dirs().iter().find_map(|d| std::fs::read_to_string(d.join("queries").join(name).join(file)).ok())) else {
             return;
         };
         for line in text.lines() {
             if let Some(parents) = line.trim().strip_prefix("; inherits:") {
                 for p in parents.split(',') {
-                    read(p.trim(), depth + 1, out);
+                    read(p.trim(), file, own, depth + 1, out);
                 }
             }
         }
@@ -319,8 +325,13 @@ pub fn highlights(name: &str) -> String {
         out.push('\n');
     }
     let mut out = String::new();
-    read(query_name(name), 0, &mut out);
+    read(query_name(name), file, own, 0, &mut out);
     out
+}
+
+/// Whether a language's grammar is here already (nothing to download).
+pub fn is_here(name: &str) -> bool {
+    grammar_file(name).is_some()
 }
 
 /// Load a grammar (kept loaded for the rest of the run).
