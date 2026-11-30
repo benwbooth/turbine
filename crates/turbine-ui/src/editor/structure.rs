@@ -386,13 +386,11 @@ impl EditorView {
         let before = text[..byte.min(text.len())].trim_end();
         let after = text[byte.min(text.len())..].trim_start();
         let unit = self.indent_unit();
-        let mut opens = before.ends_with(OPEN) || (self.colon_indents && before.ends_with(':') && !before.trim_start().starts_with('#'));
-        // (The language's indent query: then, do, begin, def… — asked at
-        // the line's end, its rest staying with it otherwise.)
-        if !opens && after.is_empty() && !before.trim().is_empty() {
-            if let Some(o) = &self.indent_oracle {
-                opens = (o.0)(&self.doc.rope.to_string(), line) == Some(true);
-            }
+        let opens = before.ends_with(OPEN) || (self.colon_indents && before.ends_with(':') && !before.trim_start().starts_with('#'));
+        // (The language's indent query — then, do, begin, def… — is asked
+        // in the background about a line ended here.)
+        if !opens && after.is_empty() && !before.trim().is_empty() && self.indent_queries {
+            self.asked_indent = Some(line);
         }
         let pair = opens && before.chars().last().and_then(|o| OPEN.iter().position(|&x| x == o)).is_some_and(|k| after.starts_with(CLOSE[k]));
         // (Python: after return/pass/break, the next line goes back a level.)

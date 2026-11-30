@@ -8,17 +8,6 @@ use crate::theme::{Style, Theme};
 use turbine_text::Document;
 use turbine_text::unicode::{grapheme_boundaries, grapheme_width, visual_line};
 
-/// Asks a language whether a line opens a block: (text, line) → yes, no,
-/// or don't know (None).
-#[derive(Clone)]
-pub struct IndentOracle(pub std::rc::Rc<dyn Fn(&str, usize) -> Option<bool>>);
-
-impl std::fmt::Debug for IndentOracle {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("IndentOracle")
-    }
-}
-
 /// The default tab size (Settings > Tab size changes it for every editor).
 pub const TAB_WIDTH: usize = 4;
 
@@ -203,10 +192,13 @@ pub struct EditorView {
     pub pairs: Vec<(char, char)>,
     /// A snippet being filled in (Tab to its next stop).
     pub snippet: Option<snippet::SnippetSession>,
-    /// The language's own idea of indentation (its indent query): whether
-    /// a line opens a block (given the text and the line), and the words
-    /// that close one (typed alone on a line, it steps back).
-    pub indent_oracle: Option<IndentOracle>,
+    /// The language has its own idea of indentation (its indent query):
+    /// after Enter at a line the quick rules didn't indent after, its line
+    /// is left here for the language to be asked about (in the background;
+    /// the new line is indented when it answers). And the words that close
+    /// a block (typed alone on a line, it steps back).
+    pub indent_queries: bool,
+    pub asked_indent: Option<usize>,
     pub outdent_words: Vec<String>,
     /// Find's matches (char ranges, in order) and the current one.
     pub found: Vec<(usize, usize)>,
@@ -278,7 +270,8 @@ impl EditorView {
             auto_close: true,
             pairs: DEFAULT_PAIRS.to_vec(),
             snippet: None,
-            indent_oracle: None,
+            indent_queries: false,
+            asked_indent: None,
             outdent_words: Vec::new(),
             inlays: std::collections::BTreeMap::new(),
             inlays_version: u64::MAX,

@@ -10,6 +10,7 @@ use turbine_ui::list::ListView;
 use turbine_ui::theme::vga;
 use turbine_ui::Canvas;
 
+mod asks;
 mod build;
 mod chat_pickers;
 mod debug_more;
@@ -329,6 +330,10 @@ pub struct Workbench {
     /// files open at the last look, and those closed since (Reopen Closed
     /// Editor), with their cursor lines.
     pinned: HashSet<u32>,
+    /// Questions for the background (smart indent, a language's snippets
+    /// and closing words) and the snippets learned, by language.
+    asks: asks::Asker,
+    snippet_cache: HashMap<String, Vec<turbine_services::lsp::CompletionItem>>,
     /// Editing and saving settings; a save waiting for its formatting
     /// (the window, when it was asked).
     prefs: settings::Prefs,
@@ -823,6 +828,8 @@ impl Workbench {
             debug_after_build: None,
             recent_commands: Vec::new(),
             pinned: HashSet::new(),
+            asks: asks::Asker::default(),
+            snippet_cache: HashMap::new(),
             prefs: settings::Prefs::default(),
             save_after_format: None,
             theme_before: None,
@@ -2369,7 +2376,7 @@ impl Workbench {
                 comp.items = items;
                 // (Snippets too: Turbine's and yours, after the server's.)
                 if let Some(lang) = self.windows.iter().find(|w| w.win.id == comp.win_id).and_then(|w| w.lang.clone()) {
-                    for sn in snippets::for_language(&lang, &self.shell.explorer.root) {
+                    for sn in self.snippet_cache.get(&lang).cloned().unwrap_or_default() {
                         if !comp.items.iter().any(|i| i.label == sn.label && i.snippet) {
                             comp.items.push(sn);
                         }
@@ -2633,7 +2640,7 @@ impl Workbench {
     }
 
     fn start_completion(&mut self) {
-        let snippets = self.windows.last().and_then(|w| w.lang.clone()).map(|l| snippets::for_language(&l, &self.shell.explorer.root)).unwrap_or_default();
+        let snippets = self.windows.last().and_then(|w| w.lang.clone()).and_then(|l| self.snippet_cache.get(&l).cloned()).unwrap_or_default();
         let here = self.lsp_here();
         // (No language server: the snippets alone, when there are some.)
         if here.is_none() && snippets.is_empty() {
@@ -2738,6 +2745,7 @@ impl Workbench {
     /// Detect languages, send changed documents to the highlighter, and
     /// take its answers.
     fn update_highlights(&mut self) {
+        let mut learn: Vec<String> = Vec::new();
         for w in &mut self.windows {
             if w.term.is_some() {
                 continue;
@@ -2764,12 +2772,11 @@ impl Workbench {
                     w.ed.colon_indents = matches!(lang.as_deref(), Some("python" | "yaml" | "nim" | "tessh"));
                     // (Smart indent as the language's indent query has it:
                     // asked on Enter, briefly; none for a grammar not here.)
-                    w.ed.indent_oracle = lang.clone().map(|l| {
-                        turbine_ui::editor::IndentOracle(std::rc::Rc::new(move |text: &str, line: usize| {
-                            turbine_syntax::opens_indent(&l, text, line, Duration::from_millis(30))
-                        }))
-                    });
-                    w.ed.outdent_words = lang.as_deref().map(turbine_syntax::outdent_words).unwrap_or_default();
+                    w.ed.indent_queries = lang.is_some();
+                    w.ed.outdent_words = Vec::new();
+                    if let Some(l) = &lang {
+                        learn.push(l.clone());
+                    }
                     w.lang = lang;
                     w.ed.highlights.clear();
                     w.hl_sent = None;
@@ -2804,6 +2811,10 @@ impl Workbench {
                 }
             }
         }
+        for l in learn {
+            self.learn_language(&l);
+        }
+        self.poll_asks();
     }
 
     /// Put text on Turbine's clipboard and the system's.
@@ -3458,6 +3469,11 @@ impl Workbench {
         let w = self.windows.last_mut().unwrap();
         prepare_save(&mut w.ed, trim, newline);
         let r = w.ed.doc.save();
+        // (A snippet file of yours: its snippets learned again.)
+        if w.ed.doc.path.as_ref().is_some_and(|p| p.extension().is_some_and(|e| e == "code-snippets") || p.starts_with(snippets::user_dir())) {
+            self.snippet_cache.clear();
+        }
+        let w = self.windows.last_mut().unwrap();
         let msg = match r {
             Ok(()) => format!("Saved {} ({}, {})", w.ed.doc.title(), w.ed.doc.encoding.name(), w.ed.doc.line_ending.name()),
             Err(e) => format!("Save failed: {e}"),
@@ -5363,6 +5379,7 @@ impl App for Workbench {
             || self.pending_question.is_some()
             || self.agent.is_some()
             || self.pending_task.is_some()
+            || self.asks.pending > 0
             || self.last_edit.is_some()
             || self.build_busy()
             || self.preview_busy();
@@ -7754,7 +7771,8 @@ mod tests {
         let mut wb2 = Workbench::new(&[dir.clone()]);
         wb2.set_look_path(look);
         assert_eq!((wb2.theme.style.name, wb2.shell.minimap, wb2.driver.cps), ("VB-DOS", Some(false), 120.0));
-        std::fs::remove_dir_all(&dir).unwrap();
+        // (look.json may still be being written off the UI thread.)
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -7829,7 +7847,7 @@ mod tests {
         wb.shell.explorer.set_root(dir.clone());
         wb.driver.cps = 0.0;
         wb.dispatch(Event::Resize(100, 30));
-        wait_until(&mut wb, "its language", |wb| wb.windows[0].lang.as_deref() == Some("rust"));
+        wait_until(&mut wb, "its snippets", |wb| wb.snippet_cache.get("rust").is_some_and(|v| v.len() > 3));
         keys(&mut wb, &["End", "Ctrl+Space"]);
         let labels: Vec<String> = wb.completion.as_ref().expect("snippets with no server").popup.items.iter().map(|i| i.0.clone()).collect();
         assert_eq!(labels, ["for"]);
@@ -7860,24 +7878,30 @@ mod tests {
         wb.set_lsp_spawner(Box::new(|_, _| None));
         wb.driver.cps = 0.0;
         wb.dispatch(Event::Resize(100, 30));
-        wait_until(&mut wb, "its language", |wb| wb.windows[0].lang.as_deref() == Some("lua"));
-        // (Typed as a person types: Enter indents, keys one by one.)
+        wait_until(&mut wb, "its closing words", |wb| !wb.windows[0].ed.outdent_words.is_empty());
+        // (Typed as a person types: Enter indents, keys one by one; the
+        // language is asked in the background, and answers between keys.)
+        let enter = |wb: &mut Workbench| {
+            wb.key(KeyEvent::plain(Key::Enter));
+            wb.tick(Instant::now());
+            wait_until(wb, "the language's answer", |wb| wb.asks.pending == 0);
+        };
         for c in "function f()".chars() {
             wb.key(KeyEvent::plain(Key::Char(c)));
         }
-        wb.key(KeyEvent::plain(Key::Enter));
+        enter(&mut wb);
         for c in "if x then".chars() {
             wb.key(KeyEvent::plain(Key::Char(c)));
         }
-        wb.key(KeyEvent::plain(Key::Enter));
+        enter(&mut wb);
         for c in "y()".chars() {
             wb.key(KeyEvent::plain(Key::Char(c)));
         }
-        wb.key(KeyEvent::plain(Key::Enter));
+        enter(&mut wb);
         for c in "end".chars() {
             wb.key(KeyEvent::plain(Key::Char(c)));
         }
-        wb.key(KeyEvent::plain(Key::Enter));
+        enter(&mut wb);
         for c in "end".chars() {
             wb.key(KeyEvent::plain(Key::Char(c)));
         }
