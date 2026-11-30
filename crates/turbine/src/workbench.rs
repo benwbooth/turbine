@@ -2789,6 +2789,16 @@ impl Workbench {
             if let Some(w) = self.windows.iter_mut().find(|w| w.win.id as u64 == r.id) {
                 w.ed.highlights = r.lines.unwrap_or_default();
                 if let Some(st) = r.structure {
+                    // (A language with no language server here and no
+                    // checker at all: the parse's own syntax errors.)
+                    let parse_checks = w.lsp_key.is_none() && w.special.is_none() && w.lang.as_deref().is_some_and(|l| turbine_services::build::check_tools(l).is_empty());
+                    if parse_checks && r.version == w.ed.doc.version {
+                        w.ed.diagnostics = st
+                            .errors
+                            .iter()
+                            .map(|(line, a, b, msg)| DiagMark { line: *line, start: *a, end: *b, severity: 1, message: format!("{msg} (parse)") })
+                            .collect();
+                    }
                     w.ed.structure = turbine_ui::editor::Structure { folds: st.folds, nodes: st.nodes, defs: st.defs };
                     w.ed.structure_version = r.version;
                 }

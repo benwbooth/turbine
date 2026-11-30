@@ -807,6 +807,9 @@ pub struct Structure {
     pub nodes: Vec<(u32, u32)>,
     /// Lines where definitions (functions, types, ...) start.
     pub defs: Vec<usize>,
+    /// Syntax errors the parse found: (line, start byte, end byte in the
+    /// line, message).
+    pub errors: Vec<(usize, usize, usize, String)>,
 }
 
 pub fn highlight(lang: &str, text: &str, deadline: Duration) -> Option<Vec<LineSpans>> {
@@ -822,6 +825,18 @@ fn structure(tree: &tree_sitter::Tree, text: &str, end: Instant) -> Structure {
     let root = tree.root_node().id();
     'walk: loop {
         let node = cursor.node();
+        // (Syntax errors: what's unexpected, or what's missing.)
+        if (node.is_error() || node.is_missing()) && st.errors.len() < 100 {
+            let (a, b) = (node.start_position(), node.end_position());
+            let end = if b.row == a.row { b.column.max(a.column + 1) } else { a.column + 1 };
+            let msg = if node.is_missing() {
+                format!("missing {}", if node.kind().chars().all(|c| c.is_alphanumeric() || c == '_') { node.kind().to_string() } else { format!("`{}`", node.kind()) })
+            } else {
+                let t = text.get(node.start_byte()..node.end_byte()).unwrap_or("").trim();
+                if !t.is_empty() && t.len() <= 24 && !t.contains('\n') { format!("syntax error: unexpected `{t}`") } else { "syntax error".into() }
+            };
+            st.errors.push((a.row, a.column, end, msg));
+        }
         if node.is_named() && node.id() != root {
             if st.nodes.len() < 200_000 {
                 st.nodes.push((node.start_byte() as u32, node.end_byte() as u32));
@@ -1227,6 +1242,17 @@ impl Highlighter {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_parse_finds_syntax_errors() {
+        use std::time::Duration;
+        let (_, st) = super::analyze("json", "{\n  \"a\": 1,\n  \"b\": \n}\n", Duration::from_secs(2)).unwrap();
+        assert!(!st.errors.is_empty(), "{:?}", st.errors);
+        let (_, st) = super::analyze("rust", "fn main() {\n    let x = 1 +;\n}\n", Duration::from_secs(2)).unwrap();
+        assert!(st.errors.iter().any(|e| e.0 == 1), "{:?}", st.errors);
+        let (_, st) = super::analyze("rust", "fn main() {\n    let x = 1;\n}\n", Duration::from_secs(2)).unwrap();
+        assert!(st.errors.is_empty(), "{:?}", st.errors);
+    }
+
     #[test]
     fn indent_queries_find_the_lines_that_open_blocks() {
         use std::time::Duration;
