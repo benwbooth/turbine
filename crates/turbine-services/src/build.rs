@@ -169,7 +169,43 @@ pub fn check_command(lang: &str, file: &Path, root: &Path) -> Option<String> {
             return crate::dos::check_command(tc, file);
         }
     }
-    check_candidates(lang, file, root).into_iter().find(|(tool, _)| on_path(tool)).map(|(_, c)| c)
+    let cands = check_candidates(lang, file, root);
+    if let Some((_, c)) = cands.iter().find(|(tool, _)| on_path(tool)) {
+        return Some(c.clone());
+    }
+    // (None installed: a small checker from nixpkgs, when there's Nix —
+    // never a whole toolchain behind your back.)
+    if crate::env::has_nix() {
+        for (tool, c) in &cands {
+            if let Some(pkg) = light_checker(tool) {
+                let argv = crate::env::nix_shell(pkg, &["sh".to_string(), "-c".into(), c.clone()]);
+                return Some(argv.iter().map(|a| sh_quote(a)).collect::<Vec<_>>().join(" "));
+            }
+        }
+    }
+    None
+}
+
+/// A checker small enough to fetch from nixpkgs unasked, and its package.
+fn light_checker(tool: &str) -> Option<&'static str> {
+    Some(match tool {
+        "shellcheck" => "shellcheck",
+        "ruff" => "ruff",
+        "luac" => "lua",
+        "yamllint" => "yamllint",
+        "jq" => "jq",
+        "taplo" => "taplo",
+        "hadolint" => "hadolint",
+        "tidy" => "html-tidy",
+        "xmllint" => "libxml2",
+        "clj-kondo" => "clj-kondo",
+        "nasm" => "nasm",
+        "protoc" => "protobuf",
+        "markdownlint" => "markdownlint-cli",
+        "fish" => "fish",
+        "zsh" => "zsh",
+        _ => return None,
+    })
 }
 
 /// The tools that can check a language's files, best first.
@@ -226,6 +262,15 @@ fn check_candidates(lang: &str, file: &Path, root: &Path) -> Vec<(&'static str, 
         "nim" => vec![("nim", format!("nim check --hints:off {f}"))],
         "d" => vec![("dmd", format!("dmd -o- {f}"))],
         "fortran" => vec![("gfortran", format!("gfortran -fsyntax-only {f}"))],
+        "pascal" => vec![("fpc", format!("fpc -s -Se -o/tmp/turbine-fpc {f}"))],
+        "ada" => vec![("gcc", format!("gcc -c -gnats -o /dev/null {f}"))],
+        "cobol" => vec![("cobc", format!("cobc -fsyntax-only {f}"))],
+        "v" => vec![("v", format!("v -check {f}"))],
+        "xml" => vec![("xmllint", format!("xmllint --noout {f}"))],
+        "proto" | "protobuf" => vec![("protoc", format!("protoc -I {} --descriptor_set_out=/dev/null {f}", sh_quote(&file.parent().unwrap_or(root).display().to_string())))],
+        "clojure" => vec![("clj-kondo", format!("clj-kondo --lint {f}"))],
+        "nasm" => vec![("nasm", format!("nasm -f elf64 -o /dev/null {f}"))],
+        "gas" => vec![("as", format!("as -o /dev/null {f}"))],
         "powershell" => vec![("pwsh", format!("pwsh -NoProfile -Command \"\\$null = [System.Management.Automation.Language.Parser]::ParseFile('{}', [ref]\\$null, [ref]\\$e); \\$e\"", file.display()))],
         _ => vec![],
     };
@@ -380,7 +425,8 @@ fn res() -> &'static [Regex; 9] {
             // rustc:  --> file:line:col
             Regex::new(r"^\s*--> ([^:]+):(\d+):(\d+)").unwrap(),
             // tsc / msbuild: file(line,col): error TS1234: msg
-            Regex::new(r"^\s*([^\s(][^(]*)\((\d+),(\d+)\):\s*(error|warning|info)\s*\w*:?\s*(.*)$").unwrap(),
+            // (Free Pascal's: file(line,col) Error: message, no colon.)
+            Regex::new(r"^\s*([^\s(][^(]*)\((\d+),(\d+)\):?\s*(?i:(error|warning|info|fatal|note|hint))\s*\w*:?\s*(.*)$").unwrap(),
             // Python: File "x", line N
             Regex::new(r#"^\s*File "([^"]+)", line (\d+)"#).unwrap(),
             // file:line: message (no column)
@@ -594,6 +640,11 @@ mod tests {
         assert_eq!((e.line, e.severity), (4, 2));
         let e = p.line("a.c(7): Error! E1011: Symbol 'x' has not been declared").unwrap();
         assert_eq!((e.path, e.line, e.severity, e.message.as_str()), (canon("a.c"), 6, 1, "E1011: Symbol 'x' has not been declared"));
+        // (Free Pascal's.)
+        let e = p.line("a.c(4,7) Error: Illegal expression").unwrap();
+        assert_eq!((e.path, e.line, e.col, e.severity, e.message.as_str()), (canon("a.c"), 3, 6, 1, "Illegal expression"));
+        let e = p.line("a.c(2,1) Note: Local variable \"x\" not used").unwrap();
+        assert_eq!(e.severity, 3);
         assert_eq!(p.line("note: some note about nothing"), None);
         assert_eq!(p.line("nowhere.rs:1:1: error: no such file"), None);
         std::fs::remove_dir_all(&dir).unwrap();
