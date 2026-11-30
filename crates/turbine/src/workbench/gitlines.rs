@@ -31,8 +31,10 @@ pub(super) struct GitFile {
     head: Option<String>,
     /// Each committed line's blame.
     blame: Vec<Option<Blame>>,
-    /// The buffer's version compared last, and when.
+    /// The buffer's version compared last, and one being compared (off the
+    /// UI thread: a big file's diff takes a while).
     compared: Option<u64>,
+    comparing: Option<u64>,
     /// Each buffer line's committed line (None: new or changed).
     map: Vec<Option<usize>>,
     pub hunks: Vec<Hunk>,
@@ -44,7 +46,11 @@ pub(super) struct GitLines {
     asked: HashMap<PathBuf, Instant>,
     rx: Option<Receiver<(PathBuf, Option<String>, Vec<Option<Blame>>)>>,
     tx: Option<Sender<(PathBuf, Option<String>, Vec<Option<Blame>>)>>,
+    /// Comparisons done: (file, version, marks, map, hunks).
+    cmp: Option<(Sender<Compared>, Receiver<Compared>)>,
 }
+
+type Compared = (PathBuf, u64, Vec<u8>, Vec<Option<usize>>, Vec<Hunk>);
 
 /// `git show HEAD:file` and `git blame --porcelain HEAD -- file`.
 fn read_git(path: &Path) -> (Option<String>, Vec<Option<Blame>>) {
@@ -191,13 +197,29 @@ impl Workbench {
             return;
         };
         let v = w.ed.doc.version;
-        if f.compared != Some(v) {
-            let (marks, map, hunks) = compare(head, &w.ed.doc.rope.to_string());
-            w.ed.git_marks = marks;
-            f.map = map;
-            f.hunks = hunks;
-            f.compared = Some(v);
+        // (Compared in the background, one at a time; the marks follow.)
+        if f.compared != Some(v) && f.comparing.is_none() {
+            f.comparing = Some(v);
+            let (head, text, p) = (head.clone(), w.ed.doc.rope.to_string(), path.clone());
+            let tx = gl.cmp.get_or_insert_with(channel).0.clone();
+            std::thread::spawn(move || {
+                let (marks, map, hunks) = compare(&head, &text);
+                let _ = tx.send((p, v, marks, map, hunks));
+            });
         }
+        let done: Vec<Compared> = gl.cmp.as_ref().map(|c| c.1.try_iter().collect()).unwrap_or_default();
+        for (p, version, marks, map, hunks) in done {
+            if let Some(f) = gl.files.get_mut(&p) {
+                f.comparing = None;
+                f.compared = Some(version);
+                f.map = map;
+                f.hunks = hunks;
+            }
+            if p == path {
+                w.ed.git_marks = marks;
+            }
+        }
+        let Some(f) = gl.files.get_mut(&path) else { return };
         // The cursor line's blame, after the line in grey.
         let line = w.ed.cursor_line_col().0;
         w.ed.blame = Some((line, match f.map.get(line).copied().flatten() {

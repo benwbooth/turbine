@@ -330,6 +330,14 @@ pub struct Workbench {
     /// files open at the last look, and those closed since (Reopen Closed
     /// Editor), with their cursor lines.
     pinned: HashSet<u32>,
+    /// When each project's direnv environment was last looked at.
+    env_checked: HashMap<PathBuf, Instant>,
+    /// Saves written off the UI thread: their answers (window, the saved
+    /// text's mark, its version, whether to tell, how it went), how many
+    /// are out, and the text that failed (auto save leaves it).
+    saves: (std::sync::mpsc::Sender<(u32, (usize, u64), u64, bool, Result<(), String>)>, std::sync::mpsc::Receiver<(u32, (usize, u64), u64, bool, Result<(), String>)>),
+    saves_pending: usize,
+    save_failed: HashMap<u32, u64>,
     /// Questions for the background (smart indent, a language's snippets
     /// and closing words) and the snippets learned, by language.
     asks: asks::Asker,
@@ -828,6 +836,10 @@ impl Workbench {
             debug_after_build: None,
             recent_commands: Vec::new(),
             pinned: HashSet::new(),
+            env_checked: HashMap::new(),
+            saves: std::sync::mpsc::channel(),
+            saves_pending: 0,
+            save_failed: HashMap::new(),
             asks: asks::Asker::default(),
             snippet_cache: HashMap::new(),
             prefs: settings::Prefs::default(),
@@ -1327,8 +1339,26 @@ impl Workbench {
         self.dap_spawn = f;
     }
 
+    /// A path resolved (links followed): asked many times a tick, so kept
+    /// a few seconds rather than asking the disk each time.
     fn canon(p: &Path) -> PathBuf {
-        std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+        thread_local! {
+            static MEMO: std::cell::RefCell<HashMap<PathBuf, (PathBuf, Instant)>> = Default::default();
+        }
+        MEMO.with(|m| {
+            if let Some((r, t)) = m.borrow().get(p) {
+                if t.elapsed() < Duration::from_secs(10) {
+                    return r.clone();
+                }
+            }
+            let r = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+            let mut m = m.borrow_mut();
+            if m.len() > 4096 {
+                m.clear();
+            }
+            m.insert(p.to_path_buf(), (r.clone(), Instant::now()));
+            r
+        })
     }
 
     /// The window that shows a special pane ("output", "debug"), made if needed.
@@ -2284,6 +2314,11 @@ impl Workbench {
             if !self.lsp.contains_key(&key) && !self.lsp_missing.contains(&lang) {
                 // (The project's direnv environment first: still loading,
                 // the server waits for it.)
+                // (Asked at most twice a second while it loads: it stats.)
+                if self.env_checked.get(&key.1).is_some_and(|t| t.elapsed() < Duration::from_millis(500)) {
+                    continue;
+                }
+                self.env_checked.insert(key.1.clone(), Instant::now());
                 if matches!(turbine_services::env::project_env(&key.1), turbine_services::env::Env::Loading) {
                     if self.env_note.insert(key.1.clone()) {
                         started.push(format!("Loading {}'s environment (direnv)…", key.1.display()));
@@ -2346,11 +2381,11 @@ impl Workbench {
         match e {
             LspEvent::Ready | LspEvent::Log(_) => {}
             LspEvent::Diagnostics { path, items } => {
-                let want = std::fs::canonicalize(&path).unwrap_or(path);
+                let want = Workbench::canon(&path);
                 self.lspx.diags.insert(want.clone(), items.iter().map(|d| d.raw.clone()).collect());
                 for w in &mut self.windows {
                     let Some(p) = &w.ed.doc.path else { continue };
-                    if std::fs::canonicalize(p).unwrap_or_else(|_| p.clone()) != want {
+                    if Workbench::canon(&p) != want {
                         continue;
                     }
                     let doc = &w.ed.doc;
@@ -2436,11 +2471,11 @@ impl Workbench {
                     return;
                 };
                 self.nav_push();
-                let same = self.windows.last().and_then(|w| w.ed.doc.path.clone()).map(|p| std::fs::canonicalize(&p).unwrap_or(p))
-                    == Some(std::fs::canonicalize(&loc.path).unwrap_or(loc.path.clone()));
+                let same = self.windows.last().and_then(|w| w.ed.doc.path.clone()).map(|p| Workbench::canon(&p))
+                    == Some(Workbench::canon(&loc.path));
                 if !same {
                     if let Some(i) = self.windows.iter().position(|w| {
-                        w.ed.doc.path.as_ref().is_some_and(|p| std::fs::canonicalize(p).ok() == std::fs::canonicalize(&loc.path).ok())
+                        w.ed.doc.path.as_ref().is_some_and(|p| Workbench::canon(p) == Workbench::canon(&loc.path))
                     }) {
                         let w = self.windows.remove(i);
                         self.windows.push(w);
@@ -3468,21 +3503,16 @@ impl Workbench {
         let (trim, newline) = (self.prefs.trim_on_save, self.prefs.final_newline);
         let w = self.windows.last_mut().unwrap();
         prepare_save(&mut w.ed, trim, newline);
-        let r = w.ed.doc.save();
         // (A snippet file of yours: its snippets learned again.)
         if w.ed.doc.path.as_ref().is_some_and(|p| p.extension().is_some_and(|e| e == "code-snippets") || p.starts_with(snippets::user_dir())) {
             self.snippet_cache.clear();
         }
-        let w = self.windows.last_mut().unwrap();
-        let msg = match r {
-            Ok(()) => format!("Saved {} ({}, {})", w.ed.doc.title(), w.ed.doc.encoding.name(), w.ed.doc.line_ending.name()),
-            Err(e) => format!("Save failed: {e}"),
-        };
-        self.say(msg);
+        let id = w.win.id;
+        self.write_off_thread(id, true);
     }
 
     /// Save one window's file, quietly (trimmed and ended as the settings
-    /// say), without asking for a name.
+    /// say), without asking for a name; written off the UI thread.
     pub(super) fn save_window(&mut self, id: u32) {
         if self.save_after_format.is_some_and(|(w, _)| w == id) {
             self.save_after_format = None;
@@ -3490,9 +3520,47 @@ impl Workbench {
         let (trim, newline) = (self.prefs.trim_on_save, self.prefs.final_newline);
         if let Some(w) = self.windows.iter_mut().find(|w| w.win.id == id && w.ed.doc.path.is_some() && w.ed.doc.dirty) {
             prepare_save(&mut w.ed, trim, newline);
-            if let Err(e) = w.ed.doc.save() {
-                let msg = format!("Save failed: {e}");
-                self.say(msg);
+            self.write_off_thread(id, false);
+        }
+    }
+
+    /// Write a window's document in the background; `say`: tell how it
+    /// went when it's done (an explicit save), else only a failure.
+    fn write_off_thread(&mut self, id: u32, say: bool) {
+        let Some(w) = self.windows.iter().find(|w| w.win.id == id) else { return };
+        let Some((path, bytes, mark)) = w.ed.doc.save_job() else { return };
+        let version = w.ed.doc.version;
+        let tx = self.saves.0.clone();
+        self.saves_pending += 1;
+        std::thread::spawn(move || {
+            let r = std::fs::write(&path, bytes).map_err(|e| e.to_string());
+            let _ = tx.send((id, mark, version, say, r));
+        });
+    }
+
+    /// Writes that finished: their text counts as saved; a failure is told,
+    /// and auto save leaves that text be until it changes.
+    fn poll_saves(&mut self) {
+        while let Ok((id, mark, version, say, r)) = self.saves.1.try_recv() {
+            self.saves_pending = self.saves_pending.saturating_sub(1);
+            let Some(path) = self.windows.iter().find(|w| w.win.id == id).and_then(|w| w.ed.doc.path.clone()) else { continue };
+            match r {
+                Ok(()) => {
+                    // (Every window showing the file: a split shows it twice.)
+                    for w in self.windows.iter_mut().filter(|w| w.ed.doc.path.as_ref() == Some(&path)) {
+                        w.ed.doc.saved_as(mark);
+                    }
+                    let w = self.windows.iter().find(|w| w.win.id == id).unwrap();
+                    if say {
+                        let msg = format!("Saved {} ({}, {})", w.ed.doc.title(), w.ed.doc.encoding.name(), w.ed.doc.line_ending.name());
+                        self.say(msg);
+                    }
+                }
+                Err(e) => {
+                    self.save_failed.insert(id, version);
+                    let msg = format!("Save failed: {e}");
+                    self.say(msg);
+                }
             }
         }
     }
@@ -5280,6 +5348,7 @@ impl App for Workbench {
 
     fn tick(&mut self, now: Instant) -> Option<Instant> {
         self.note_edit();
+        self.poll_saves();
         // (Format on Save with no answer from the server: saved anyway.)
         if let Some((id, t)) = self.save_after_format {
             if now.duration_since(t) > Duration::from_millis(2500) {
@@ -5289,7 +5358,14 @@ impl App for Workbench {
         }
         // Auto save, after a second without typing.
         if self.prefs.auto_save == "After Delay" && self.last_input.is_some_and(|t| now.duration_since(t) > Duration::from_secs(1)) {
-            let ids: Vec<u32> = self.windows.iter().filter(|w| w.term.is_none() && w.special.is_none() && w.ed.doc.dirty && w.ed.doc.path.is_some()).map(|w| w.win.id).collect();
+            let ids: Vec<u32> = self
+                .windows
+                .iter()
+                .filter(|w| w.term.is_none() && w.special.is_none() && w.ed.doc.dirty && w.ed.doc.path.is_some())
+                // (Not again while a write is out, nor the text that failed.)
+                .filter(|w| self.saves_pending == 0 && self.save_failed.get(&w.win.id) != Some(&w.ed.doc.version))
+                .map(|w| w.win.id)
+                .collect();
             for id in ids {
                 self.save_window(id);
             }
@@ -5380,6 +5456,7 @@ impl App for Workbench {
             || self.agent.is_some()
             || self.pending_task.is_some()
             || self.asks.pending > 0
+            || self.saves_pending > 0
             || self.last_edit.is_some()
             || self.build_busy()
             || self.preview_busy();
@@ -6104,6 +6181,7 @@ mod tests {
         keys(&mut wb, &["End"]);
         run(&mut wb, json!({"cmd": "type", "text": "  "}));
         wb.run_command("file.save");
+        wait_until(&mut wb, "the write", |wb| wb.saves_pending == 0);
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "one\n");
         // Auto-close off: brackets typed as they are.
         wb.setting_set("auto_close", "off");
@@ -6118,6 +6196,7 @@ mod tests {
         wb.setting_set("auto_save", "After Delay");
         wb.last_input = Some(Instant::now() - Duration::from_secs(2));
         wb.tick(Instant::now());
+        wait_until(&mut wb, "the write", |wb| wb.saves_pending == 0);
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "one\n    f(\n");
         wb.setting_set("auto_save", "Off");
         let _ = std::fs::remove_dir_all(&dir);
@@ -7591,6 +7670,8 @@ mod tests {
         // Saving from one: neither is marked changed.
         run(&mut wb, json!({"cmd": "type", "text": "x"}));
         keys(&mut wb, &["F2"]);
+        wb.tick(Instant::now());
+        wait_until(&mut wb, "the write", |wb| wb.saves_pending == 0);
         wb.tick(Instant::now());
         assert!(wb.windows.iter().filter(|w| w.ed.doc.title() == "main.rs").all(|w| !w.ed.doc.dirty));
         // Back to one group; then two files side by side (Ctrl+Alt+Right

@@ -136,6 +136,21 @@ impl Document {
         Ok(())
     }
 
+    /// What saving now writes, for writing elsewhere (off the UI thread):
+    /// the file, its bytes, and the mark of this text (see `saved_as`).
+    pub fn save_job(&self) -> Option<(PathBuf, Vec<u8>, (usize, u64))> {
+        let path = self.path.clone()?;
+        let bytes = encoding::encode(&self.rope.to_string(), self.encoding, self.bom, self.line_ending);
+        Some((path, bytes, (self.rope.len_bytes(), text_hash(&self.rope))))
+    }
+
+    /// A save job's text was written: that text counts as saved (what's
+    /// been typed since still shows as changed).
+    pub fn saved_as(&mut self, mark: (usize, u64)) {
+        self.saved = mark;
+        self.update_dirty();
+    }
+
     pub fn save_as(&mut self, path: &Path) -> std::io::Result<()> {
         self.path = Some(path.to_path_buf());
         self.save()

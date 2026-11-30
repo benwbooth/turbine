@@ -300,7 +300,7 @@ impl Workbench {
                 self.show_git_page("File History", super::preview::PageKind::Log, &root, vec!["log".into(), "-500".into(), "--format=%h\u{1f}%s\u{1f}%an\u{1f}%ar".into(), "--".into(), path]);
             }
             "f_reveal" => {
-                let p = std::fs::canonicalize(&full).unwrap_or(full);
+                let p = Workbench::canon(&full);
                 self.show_tab(crate::dock::Tab::Explorer);
                 self.shell.explorer.reveal(&p);
             }

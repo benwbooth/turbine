@@ -470,7 +470,7 @@ impl Workbench {
         match &w.ed.doc.path {
             Some(p) => {
                 let root = &self.shell.explorer.root;
-                let p = std::fs::canonicalize(p).unwrap_or_else(|_| p.clone());
+                let p = Workbench::canon(&p);
                 let rel = p.strip_prefix(root).ok();
                 let mut dir = if rel.is_some() { root.clone() } else { PathBuf::from("/") };
                 if rel.is_some() {
@@ -603,7 +603,7 @@ impl Workbench {
             let key = (w.win.id, w.ed.doc.path.clone());
             if self.shell.revealed.as_ref() != Some(&key) {
                 if let Some(p) = &key.1 {
-                    let p = std::fs::canonicalize(p).unwrap_or_else(|_| p.clone());
+                    let p = Workbench::canon(&p);
                     self.shell.explorer.reveal(&p);
                 }
                 self.shell.revealed = Some(key);
@@ -901,7 +901,7 @@ impl Workbench {
     /// Make a folder the project: the Explorer shows it, the Search and
     /// Source Control views work in it, and it's remembered.
     pub(super) fn open_folder(&mut self, p: &Path) {
-        let p = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let p = Workbench::canon(&p);
         self.shell.explorer.set_root(p.clone());
         self.shell.revealed = None;
         self.shell.scm = Scm::default();

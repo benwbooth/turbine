@@ -293,6 +293,28 @@ pub fn language_id(lang: &str) -> &str {
 /// The project folder a file belongs to: the nearest folder up from it with
 /// a version-control or build marker, else the file's own folder.
 pub fn project_root(file: &Path) -> PathBuf {
+    // (Asked often — each editor, each tick — and it walks up the disk:
+    // kept a few seconds, so a new marker file is still noticed.)
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+    static MEMO: OnceLock<Mutex<HashMap<PathBuf, (PathBuf, Instant)>>> = OnceLock::new();
+    let memo = MEMO.get_or_init(Default::default);
+    if let Some((r, t)) = memo.lock().ok().and_then(|m| m.get(file).cloned()) {
+        if t.elapsed() < Duration::from_secs(10) {
+            return r;
+        }
+    }
+    let r = project_root_uncached(file);
+    if let Ok(mut m) = memo.lock() {
+        if m.len() > 4096 {
+            m.clear();
+        }
+        m.insert(file.to_path_buf(), (r.clone(), Instant::now()));
+    }
+    r
+}
+
+fn project_root_uncached(file: &Path) -> PathBuf {
     const MARKERS: &[&str] = &[
         ".git", "Cargo.toml", "package.json", "go.mod", "pyproject.toml", "setup.py", "flake.nix", "CMakeLists.txt",
         "Makefile", "build.gradle", "pom.xml", "Gemfile", "mix.exs", "deno.json", ".hg",
