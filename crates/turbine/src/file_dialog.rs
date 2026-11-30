@@ -19,6 +19,12 @@
 //! the files (Open); Enter or a double-click goes into a folder or picks a
 //! file; Backspace in an empty name goes up; Places jump to common folders
 //! and recent ones. Save As also chooses the encoding and line endings.
+//!
+//! As Grove's chooser: folders are read off the UI thread (with git's
+//! status: M, A, ? beside a file); the selected file's details — its kind,
+//! size, dates, permissions, git status and first lines — show beside the
+//! list (read in the background too); every row's tooltip says the same;
+//! Up and New Folder buttons.
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -30,7 +36,14 @@ pub struct Entry {
     pub dir: bool,
     pub size: u64,
     pub modified: Option<SystemTime>,
+    /// Unix permission bits.
+    pub mode: u32,
+    /// Git's status letter (M, A, ?, D, R), or ' '.
+    pub git: char,
 }
+
+/// A folder read in the background: (folder, its entries).
+type Listing = (PathBuf, Vec<Entry>);
 
 pub const TYPES: &[(&str, &[&str])] = &[
     ("All files (*)", &[]),
@@ -47,6 +60,139 @@ pub const TYPES: &[(&str, &[&str])] = &[
 
 /// The encodings to choose from: (shown, label, BOM). The Unicode ones
 /// and the two common DOS pages first, then every other.
+/// A folder's entries, sorted folders first (with git's status letters).
+fn list_dir(dir: &Path) -> Vec<Entry> {
+    use std::os::unix::fs::PermissionsExt;
+    let git = git_status(dir);
+    let mut entries: Vec<Entry> = std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| {
+                    let md = e.metadata().ok();
+                    // (A link to a folder counts as a folder.)
+                    let is_dir = e.path().is_dir();
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    Entry {
+                        git: git.get(&name).copied().unwrap_or(' '),
+                        name,
+                        dir: is_dir,
+                        size: md.as_ref().map(|m| m.len()).unwrap_or(0),
+                        mode: md.as_ref().map(|m| m.permissions().mode()).unwrap_or(0),
+                        modified: md.and_then(|m| m.modified().ok()),
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    entries.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    entries
+}
+
+/// Git's status of a folder's entries (a folder with changes in it gets
+/// the first one's letter): name → letter.
+fn git_status(dir: &Path) -> std::collections::HashMap<String, char> {
+    let mut out = std::collections::HashMap::new();
+    let run = |args: &[&str]| std::process::Command::new("git").arg("-C").arg(dir).args(args).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok().filter(|o| o.status.success());
+    let Some(o) = run(&["status", "--porcelain=v1", "-z", "--", "."]) else { return out };
+    let prefix = run(&["rev-parse", "--show-prefix"]).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    for rec in o.stdout.split(|b| *b == 0) {
+        if rec.len() < 4 {
+            continue;
+        }
+        let code = String::from_utf8_lossy(&rec[..2]).to_string();
+        let path = String::from_utf8_lossy(&rec[3..]).to_string();
+        let Some(rest) = path.strip_prefix(&prefix) else { continue };
+        let first = rest.split('/').next().unwrap_or(rest).to_string();
+        let letter = code.chars().find(|c| *c != ' ').unwrap_or(' ');
+        out.entry(first).or_insert(letter);
+    }
+    out
+}
+
+fn git_word(c: char) -> &'static str {
+    match c {
+        'M' => "changed since the last commit",
+        'A' => "added (staged)",
+        '?' => "new (not in git yet)",
+        'D' => "deleted",
+        'R' => "renamed",
+        _ => "",
+    }
+}
+
+/// A row's tooltip: the path, what it is, size, date, permissions, git.
+fn entry_tip(dir: &Path, e: &Entry) -> String {
+    let p = dir.join(&e.name);
+    let mut t = if e.dir { format!("Folder {}", p.display()) } else { format!("{}\n{}", p.display(), kind_of(&e.name)) };
+    if !e.dir {
+        t.push_str(&format!("\nSize: {}", human_size(e.size)));
+    }
+    if let Some(m) = e.modified {
+        t.push_str(&format!("\nModified: {}", crate::views::local_time(m)));
+    }
+    t.push_str(&format!("\nPermissions: {}", crate::views::perms(e.mode)));
+    if e.git != ' ' {
+        t.push_str(&format!("\nGit: {}", git_word(e.git)));
+    }
+    t
+}
+
+/// What a file is: its language's name, else its extension.
+fn kind_of(name: &str) -> String {
+    match turbine_syntax::detect(Some(Path::new(name)), "") {
+        Some(l) => format!("{} file", turbine_syntax::label(&l)),
+        None => match Path::new(name).extension() {
+            Some(x) => format!("{} file", x.to_string_lossy().to_uppercase()),
+            None => "File".into(),
+        },
+    }
+}
+
+/// The details pane's text (read in the background): what it is, its
+/// size, date and permissions, git, and a text file's first lines.
+fn details_of(p: &Path, git: char) -> String {
+    use std::io::Read;
+    use std::os::unix::fs::PermissionsExt;
+    let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let md = std::fs::metadata(p).ok();
+    let mut t = String::new();
+    if p.is_dir() {
+        let n = std::fs::read_dir(p).map(|rd| rd.count()).unwrap_or(0);
+        t.push_str(&format!("{name}/\nFolder, {n} item{}\n", if n == 1 { "" } else { "s" }));
+    } else {
+        t.push_str(&format!("{name}\n{}\n", kind_of(&name)));
+        if let Some(m) = &md {
+            t.push_str(&format!("{}\n", human_size(m.len())));
+        }
+    }
+    if let Some(m) = &md {
+        if let Ok(x) = m.modified() {
+            t.push_str(&format!("Modified {}\n", crate::views::local_time(x)));
+        }
+        t.push_str(&format!("{}\n", crate::views::perms(m.permissions().mode())));
+    }
+    if git != ' ' {
+        t.push_str(&format!("Git: {}\n", git_word(git)));
+    }
+    if p.is_file() {
+        let mut head = vec![0u8; 4096];
+        if let Ok(mut f) = std::fs::File::open(p) {
+            let n = f.read(&mut head).unwrap_or(0);
+            head.truncate(n);
+            if head.contains(&0) {
+                t.push_str("\n(binary)\n");
+            } else {
+                t.push('\n');
+                for l in String::from_utf8_lossy(&head).lines().take(12) {
+                    t.push_str(&l.chars().take(28).collect::<String>());
+                    t.push('\n');
+                }
+            }
+        }
+    }
+    t
+}
+
 pub fn encodings() -> Vec<(String, String, bool)> {
     let mut v: Vec<(String, String, bool)> = [
         ("UTF-8", "utf-8", false),
@@ -84,6 +230,10 @@ pub struct FileDialog {
     pub places: Vec<(String, PathBuf)>,
     /// The files list's width the rows were laid out for.
     width: i32,
+    /// A folder being read, and the selected file's details being read.
+    listing: Option<std::sync::mpsc::Receiver<Listing>>,
+    details: Option<std::sync::mpsc::Receiver<(PathBuf, String)>>,
+    details_for: Option<PathBuf>,
 }
 
 fn human_size(n: u64) -> String {
@@ -153,10 +303,11 @@ impl FileDialog {
         let title = if save { "Save As" } else { "Open" };
         let places_list = ui::list("places", places.iter().map(|(l, _)| l.clone()).collect(), 0).grow_x(false).lines(12);
         let files_list = ui::list("files", Vec::new(), 0).activates().header("").chars(62).lines(12);
+        let details = ui::label("").id("details").chars(30).grow_x(false);
         let mut rows = vec![
             ui::input("fname", "File ~n~ame:", name).chars(40),
-            ui::label(&dir.display().to_string()).id("path").chars(40),
-            ui::row(vec![ui::group("~P~laces", places_list), ui::group("~F~iles", files_list)]).grow_y(true),
+            ui::row(vec![ui::label(&dir.display().to_string()).id("path").chars(40), ui::button("up", "~U~p", false), ui::button("newdir", "New Fol~d~er", false)]),
+            ui::row(vec![ui::group("~P~laces", places_list), ui::group("~F~iles", files_list), ui::group("Details", details)]).grow_y(true),
             ui::row(vec![
                 ui::combo("type", "Files of ~t~ype:", TYPES.iter().map(|(l, _)| l.to_string()).collect(), 0),
                 ui::check("hidden", "~H~idden files", false),
@@ -180,32 +331,96 @@ impl FileDialog {
             .body(ui::col(rows))
             .buttons(vec![ui::button("ok", if save { "~S~ave" } else { "~O~pen" }, true), ui::button("cancel", "Cancel", false)]);
         d.focus_id("fname");
-        let mut f = FileDialog { save, folder: false, add_to_workspace: false, dir, entries: Vec::new(), shown: Vec::new(), places, width: 62 };
+        let mut d = d
+            .tip("up", "The folder this one is in (Backspace in an empty name does it too)")
+            .tip("newdir", "Make a folder here: named as typed in the name field, else \"New Folder\"")
+            .tip("places", "Folders to jump to: home, the project, recent ones")
+            .tip("hidden", "List files whose names start with a dot")
+            .tip("type", "Only files of a kind");
+        let mut f = FileDialog { save, folder: false, add_to_workspace: false, dir, entries: Vec::new(), shown: Vec::new(), places, width: 62, listing: None, details: None, details_for: None };
         f.read_dir();
         f.refresh(&mut d);
         (f, d)
     }
 
+    /// Read the folder (and git's view of it) in the background; `poll`
+    /// takes it.
     fn read_dir(&mut self) {
-        let mut entries: Vec<Entry> = std::fs::read_dir(&self.dir)
-            .map(|rd| {
-                rd.flatten()
-                    .map(|e| {
-                        let md = e.metadata().ok();
-                        // (A link to a folder counts as a folder.)
-                        let dir = e.path().is_dir();
-                        Entry {
-                            name: e.file_name().to_string_lossy().into_owned(),
-                            dir,
-                            size: md.as_ref().map(|m| m.len()).unwrap_or(0),
-                            modified: md.and_then(|m| m.modified().ok()),
-                        }
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        entries.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
-        self.entries = entries;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let dir = self.dir.clone();
+        std::thread::spawn(move || {
+            let entries = list_dir(&dir);
+            let _ = tx.send((dir, entries));
+        });
+        self.entries.clear();
+        self.listing = Some(rx);
+    }
+
+    /// Each tick while the dialog is open: a folder read, a file's details.
+    /// True when the dialog changed.
+    pub fn poll(&mut self, d: &mut Dialog) -> bool {
+        let mut changed = false;
+        if let Some(rx) = &self.listing {
+            if let Ok((dir, entries)) = rx.try_recv() {
+                self.listing = None;
+                if dir == self.dir {
+                    self.entries = entries;
+                    self.refresh(d);
+                    self.show_details(d);
+                    changed = true;
+                }
+            }
+        }
+        if let Some(rx) = &self.details {
+            if let Ok((p, text)) = rx.try_recv() {
+                self.details = None;
+                if self.details_for.as_ref() == Some(&p) {
+                    d.set_label("details", &text);
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    /// Still reading something.
+    pub fn busy(&self) -> bool {
+        self.listing.is_some() || self.details.is_some()
+    }
+
+    /// The selected row's details, read in the background.
+    pub fn show_details(&mut self, d: &mut Dialog) {
+        let Some(Some((p, _))) = self.selected(d) else {
+            d.set_label("details", "");
+            self.details_for = None;
+            return;
+        };
+        if self.details_for.as_ref() == Some(&p) {
+            return;
+        }
+        self.details_for = Some(p.clone());
+        let git = self.entries.iter().find(|e| self.dir.join(&e.name) == p).map_or(' ', |e| e.git);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let text = details_of(&p, git);
+            let _ = tx.send((p, text));
+        });
+        self.details = Some(rx);
+    }
+
+    /// New Folder: named as typed (else "New Folder", "New Folder 2"…).
+    pub fn new_folder(&mut self, d: &mut Dialog) -> Result<String, String> {
+        let typed = d.value("fname").unwrap_or_default().trim().to_string();
+        let name = if !typed.is_empty() && !typed.contains('/') && !self.dir.join(&typed).exists() {
+            typed
+        } else {
+            (1..100).map(|n| if n == 1 { "New Folder".to_string() } else { format!("New Folder {n}") }).find(|n| !self.dir.join(n).exists()).unwrap_or_else(|| "New Folder".into())
+        };
+        std::fs::create_dir(self.dir.join(&name)).map_err(|e| e.to_string())?;
+        d.set_value("fname", "");
+        self.read_dir();
+        self.refresh(d);
+        Ok(name)
     }
 
     /// Rebuild the files list from the folder, filter, hidden files and (to
@@ -256,7 +471,8 @@ impl FileDialog {
                         name.push('…');
                     }
                     let pad = name_w.saturating_sub(turbine_text::unicode::str_width(&name));
-                    let size = if e.dir { "<DIR>".to_string() } else { human_size(e.size) };
+                    // (Git's letter before the size: M changed, A added, ? new.)
+                    let size = if e.dir { "<DIR>".to_string() } else { format!("{}{}", if e.git != ' ' { format!("{} ", e.git) } else { String::new() }, human_size(e.size)) };
                     let pad = " ".repeat(pad);
                     match (show_size, show_date) {
                         (_, true) => format!("{name}{pad} {size:>9}  {}", e.modified.map(date).unwrap_or_default()),
@@ -268,6 +484,16 @@ impl FileDialog {
             .collect();
         // (With a name typed, its first match is selected; else the first file.)
         let sel = if filter.is_empty() { 0 } else { shown.iter().position(|s| s.is_some()).unwrap_or(0) };
+        let rows = if self.listing.is_some() && self.entries.is_empty() { vec!["Reading…".to_string()] } else { rows };
+        // Each row's tooltip: the whole path and what it is.
+        let tips: Vec<String> = shown
+            .iter()
+            .map(|s| match s {
+                None => format!("Up to {}", self.dir.parent().map(|p| p.display().to_string()).unwrap_or_default()),
+                Some(i) => entry_tip(&self.dir, &self.entries[*i]),
+            })
+            .collect();
+        d.row_tips.insert("files".into(), tips);
         d.set_items("files", rows, sel);
         if let Some(turbine_ui::dialog::Placed { control: turbine_ui::dialog::Control::List { header, .. }, .. }) = d.controls.iter_mut().find(|p| p.control.id() == Some("files")) {
             *header = Some(match (show_size, show_date) {
@@ -393,6 +619,7 @@ mod tests {
         std::fs::write(dir.join(".hidden"), "").unwrap();
         let (mut f, mut d) = FileDialog::new(false, dir.clone(), "", None, &[], None, LineEnding::Lf);
         d.layout(turbine_ui::Rect::new(0, 0, 120, 40), &turbine_ui::Theme::default());
+        wait(&mut f, &mut d);
         f.fit(&mut d);
         let names = |d: &Dialog| d.automation_node().find_target("dialog.files").unwrap().children.iter().map(|c| c.name.clone()).collect::<Vec<_>>();
         let n = names(&d);
@@ -417,7 +644,33 @@ mod tests {
         assert!(f.dir.ends_with("sub"));
         f.up(&mut d);
         assert_eq!(f.dir, std::fs::canonicalize(&dir).unwrap());
-        std::fs::remove_dir_all(&dir).unwrap();
+        wait(&mut f, &mut d);
+        // Each row's tooltip says what it is; the selected file's details
+        // show beside the list, its first lines too.
+        let i = f.shown.iter().position(|s| s.is_some_and(|j| f.entries[j].name == "main.rs")).unwrap();
+        let tip = &d.row_tips["files"][i];
+        assert!(tip.contains("main.rs") && tip.contains("Rust file") && tip.contains("Permissions"), "{tip}");
+        d.set_items("files", d.automation_node().find_target("dialog.files").unwrap().children.iter().map(|c| c.name.clone()).collect(), i);
+        f.show_details(&mut d);
+        wait(&mut f, &mut d);
+        let details = d.automation_node().find_target("dialog.details").map(|n| n.name.clone()).unwrap_or_default();
+        assert!(details.contains("Rust file") && details.contains("fn main() {}"), "{details}");
+        // New Folder: as typed.
+        d.set_value("fname", "made");
+        assert_eq!(f.new_folder(&mut d).as_deref(), Ok("made"));
+        wait(&mut f, &mut d);
+        assert!(dir.join("made").is_dir() && f.entries.iter().any(|e| e.name == "made" && e.dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The background reads done.
+    fn wait(f: &mut FileDialog, d: &mut Dialog) {
+        let t = std::time::Instant::now();
+        while f.busy() && t.elapsed() < std::time::Duration::from_secs(10) {
+            f.poll(d);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        f.poll(d);
     }
 
     #[test]

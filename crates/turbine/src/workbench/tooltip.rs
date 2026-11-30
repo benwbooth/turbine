@@ -27,7 +27,18 @@ pub(super) struct TipState {
     pub drawn: std::cell::Cell<Option<Rect>>,
     /// Lines scrolled past in a long tip.
     pub scroll: std::cell::Cell<usize>,
+    /// The mouse left the tip's control at this time: it stays a moment
+    /// (half a second), so the mouse can reach the tip.
+    pub leaving: Option<Instant>,
+    /// A hover's Markdown (for its window), its links per line (byte
+    /// ranges and where they go), and where they were drawn.
+    pub md: Option<String>,
+    pub links: Vec<Vec<(usize, usize, String)>>,
+    pub link_rects: std::cell::RefCell<Vec<(Rect, String)>>,
 }
+
+/// How long a tip stays after the mouse leaves its control.
+const LINGER: Duration = Duration::from_millis(500);
 
 impl Workbench {
     /// Every event: moving rests the mouse anew; keys and clicks hide it.
@@ -35,6 +46,7 @@ impl Workbench {
         // (On the tip itself: it stays, the pointer resting there.)
         if let Event::Mouse(m) = ev {
             if self.tip.shown.is_some() && self.tip.drawn.get().is_some_and(|r| r.contains(m.pos)) {
+                self.tip.leaving = None;
                 return;
             }
         }
@@ -47,8 +59,18 @@ impl Workbench {
                 if self.tip.at.is_some_and(|(p, _)| p == m.pos) {
                     return;
                 }
-                if self.tip.shown.as_ref().is_some_and(|(r, _)| !r.contains(m.pos)) {
-                    self.tip.shown = None;
+                // (Off its control: it stays half a second, so the mouse
+                // can slide onto it; back on, it stays.)
+                if let Some((r, _)) = &self.tip.shown {
+                    if r.contains(m.pos) {
+                        self.tip.leaving = None;
+                        return;
+                    }
+                    if self.tip.leaving.is_none() {
+                        self.tip.leaving = Some(Instant::now());
+                    }
+                    // (Resting somewhere new meanwhile: its own tip comes
+                    // when this one has gone.)
                 }
                 self.tip.at = Some((m.pos, Instant::now()));
                 self.tip.looked = false;
@@ -62,25 +84,94 @@ impl Workbench {
 
     /// The mouse on a shown tip: the wheel scrolls it, a click copies its
     /// text. True when it was on the tip.
+    /// A link clicked follows it; any other click, or the wheel, makes the
+    /// tip a window of its own (its frame, × and scroll bars).
     pub(super) fn tip_mouse(&mut self, m: &MouseEvent) -> bool {
         let Some(r) = self.tip.drawn.get().filter(|r| r.contains(m.pos) && self.tip.shown.is_some()) else { return false };
-        let _ = r;
+        self.tip.leaving = None;
         match m.kind {
-            MouseKind::ScrollDown => self.tip.scroll.set(self.tip.scroll.get() + 1),
-            MouseKind::ScrollUp => self.tip.scroll.set(self.tip.scroll.get().saturating_sub(1)),
             MouseKind::Down(Button::Left) => {
-                let text = self.tip.shown.as_ref().map(|(_, t)| t.clone()).unwrap_or_default();
-                self.copy(text);
-                self.say("Copied the tooltip's text");
+                let link = self.tip.link_rects.borrow().iter().find(|(lr, _)| lr.contains(m.pos)).map(|(_, t)| t.clone());
+                match link {
+                    Some(t) => {
+                        self.tip = TipState::default();
+                        self.open_link_target(&t);
+                    }
+                    None => self.tip_to_window(r),
+                }
+            }
+            MouseKind::ScrollDown | MouseKind::ScrollUp => {
+                let down = matches!(m.kind, MouseKind::ScrollDown);
+                self.tip_to_window(r);
+                if let Some(w) = self.windows.last_mut() {
+                    let max = w.ed.doc.len_lines().saturating_sub(1);
+                    w.ed.scroll_y = if down { (w.ed.scroll_y + 3).min(max) } else { w.ed.scroll_y.saturating_sub(3) };
+                }
             }
             _ => {}
         }
         true
     }
 
+    /// The tip as a window where it was: a hover's page (links that work),
+    /// else its text; the window's own frame, × and scroll bars.
+    fn tip_to_window(&mut self, r: Rect) {
+        let Some((_, text)) = self.tip.shown.clone() else { return };
+        let md = self.tip.md.clone();
+        let title = text.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("```")).unwrap_or("Hover").chars().take(40).collect::<String>();
+        self.tip = TipState::default();
+        match md {
+            Some(md) => self.show_help(&title, &md),
+            None => self.show_plain(&title, &text),
+        }
+        // (Where the tip was, a little bigger: room for its frame.)
+        let d = self.desktop();
+        if let Some(w) = self.windows.last_mut() {
+            let (ww, hh) = ((r.w + 4).clamp(30, d.w), (r.h + 4).clamp(8, d.h));
+            let x = (r.x - 1).clamp(d.x, (d.right() - ww).max(d.x));
+            let y = (r.y - 1).clamp(d.y, (d.bottom() - hh).max(d.y));
+            w.win.zoomed = false;
+            w.win.rect = Rect::new(x, y, ww, hh);
+        }
+    }
+
+    /// Where a hover's link goes: a web page, a file (at a line: file:…#L12).
+    fn open_link_target(&mut self, t: &str) {
+        if let Some(rest) = t.strip_prefix("file://") {
+            let (path, line) = match rest.split_once("#L") {
+                Some((p, l)) => (p.to_string(), l.split(|c: char| !c.is_ascii_digit()).next().and_then(|n| n.parse::<usize>().ok()).map(|n| n.saturating_sub(1))),
+                None => (rest.to_string(), None),
+            };
+            let path = lsp::uri_to_path(&format!("file://{path}")).unwrap_or_else(|| PathBuf::from(path));
+            self.goto_file(&path, line, 0);
+        } else if t.contains("://") || t.starts_with("mailto:") {
+            let r = std::process::Command::new("xdg-open").arg(t).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+            self.say(match r {
+                Ok(_) => format!("Opening {t}"),
+                Err(e) => format!("Can't open {t}: {e}"),
+            });
+        } else if Path::new(t).exists() {
+            self.goto_file(Path::new(t), None, 0);
+        } else {
+            self.say(format!("Can't follow {t}"));
+        }
+    }
+
     /// When the mouse has rested long enough: the tip. Returns when to
     /// look again.
     pub(super) fn tip_tick(&mut self, now: Instant) -> Option<Instant> {
+        // (Left its control: gone after a moment, unless the mouse is on it.)
+        if let Some(t) = self.tip.leaving {
+            if now >= t + LINGER {
+                self.tip.shown = None;
+                self.tip.leaving = None;
+                self.tip.md = None;
+                self.tip.links.clear();
+                self.tip.drawn.set(None);
+            } else {
+                return Some(t + LINGER);
+            }
+        }
         let (p, since) = self.tip.at?;
         if self.tip.shown.is_some() || self.tip.looked {
             return None;
@@ -149,14 +240,22 @@ impl Workbench {
     }
 
     /// A rendered hover: shown, if the mouse still rests where it asked.
-    pub(super) fn tip_rendered(&mut self, anchor: Rect, r: crate::markdown::Rendered) {
+    pub(super) fn tip_rendered(&mut self, anchor: Rect, r: crate::markdown::Rendered, md: String) {
         if !(self.tip.at.is_some_and(|(p, _)| anchor.contains(p)) && self.tip.shown.is_none()) {
             return;
         }
         let rich = self.style_rich(&r);
         let plain: String = rich.iter().map(|l| l.iter().map(|(t, _)| t.as_str()).collect::<String>()).collect::<Vec<_>>().join("\n");
+        let mut links: Vec<Vec<(usize, usize, String)>> = vec![Vec::new(); rich.len()];
+        for (line, a, b, target) in &r.links {
+            if let Some(l) = links.get_mut(*line) {
+                l.push((*a, *b, target.clone()));
+            }
+        }
         self.tip.shown = Some((anchor, plain));
         self.tip.rich = Some(rich);
+        self.tip.links = links;
+        self.tip.md = Some(md);
     }
 
     /// Markdown as a tooltip's coloured lines: rendered as the guide is,
@@ -311,9 +410,13 @@ impl Workbench {
             Some(r) => r,
             None => text.lines().map(|l| colour_line(l, is_dir, base)).collect(),
         };
-        for pieces in source {
+        // (Where each link's characters land: (row, column, target).)
+        let mut link_cells: Vec<(usize, usize, String)> = Vec::new();
+        for (li, pieces) in source.into_iter().enumerate() {
             let mut cur: Vec<(String, Style)> = Vec::new();
             let mut w = 0;
+            let mut byte = 0;
+            let line_links = self.tip.links.get(li);
             for (t, st) in pieces {
                 for ch in t.chars() {
                     let cw = str_width(&ch.to_string());
@@ -321,6 +424,10 @@ impl Workbench {
                         lines.push(std::mem::take(&mut cur));
                         w = 0;
                     }
+                    if let Some((_, _, target)) = line_links.and_then(|ls| ls.iter().find(|(a, b, _)| *a <= byte && byte < *b)) {
+                        link_cells.push((lines.len(), w, target.clone()));
+                    }
+                    byte += ch.len_utf8();
                     match cur.last_mut() {
                         Some((s, x)) if *x == st => s.push(ch),
                         _ => cur.push((ch.to_string(), st)),
@@ -349,6 +456,11 @@ impl Workbench {
         let y = if p.y + 1 + h <= screen.bottom() { p.y + 1 } else { (p.y - h).max(0) };
         let r = Rect::new(x, y, w, h);
         self.tip.drawn.set(Some(r));
+        *self.tip.link_rects.borrow_mut() = link_cells
+            .into_iter()
+            .filter(|(row, _, _)| *row >= skip && *row < skip + rows)
+            .map(|(row, col, t)| (Rect::new(x + 1 + col as i32, y + (row - skip) as i32, 1, 1), t))
+            .collect();
         c.fill(r, " ", base);
         for (i, l) in lines.iter().enumerate() {
             let mut cx = x + 1;

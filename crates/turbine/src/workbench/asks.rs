@@ -19,7 +19,7 @@ pub(super) enum Ask {
 pub(super) enum Answer {
     Indent { win: u32, line: usize, line_text: String, opens: bool },
     Language { lang: String, outdent: Vec<String>, snippets: Vec<CompletionItem> },
-    Tip { anchor: Rect, rendered: crate::markdown::Rendered },
+    Tip { anchor: Rect, rendered: crate::markdown::Rendered, md: String },
 }
 
 pub(super) struct Asker {
@@ -39,7 +39,7 @@ impl Default for Asker {
                         let opens = turbine_syntax::opens_indent(&lang, &text, line, Duration::from_millis(300)) == Some(true);
                         Answer::Indent { win, line, line_text, opens }
                     }
-                    Ask::Tip { anchor, md, width, lang } => Answer::Tip { anchor, rendered: super::tooltip::render_tip(&md, width, lang.as_deref()) },
+                    Ask::Tip { anchor, md, width, lang } => Answer::Tip { anchor, rendered: super::tooltip::render_tip(&md, width, lang.as_deref()), md },
                     Ask::Language { lang, root } => Answer::Language {
                         outdent: turbine_syntax::outdent_words(&lang),
                         snippets: super::snippets::for_language(&lang, &root),
@@ -110,7 +110,7 @@ impl Workbench {
                         ed.cursor = at + n_want;
                     }
                 }
-                Answer::Tip { anchor, rendered } => self.tip_rendered(anchor, rendered),
+                Answer::Tip { anchor, rendered, md } => self.tip_rendered(anchor, rendered, md),
                 Answer::Language { lang, outdent, snippets } => {
                     for w in self.windows.iter_mut().filter(|w| w.lang.as_deref() == Some(lang.as_str())) {
                         w.ed.outdent_words = outdent.clone();

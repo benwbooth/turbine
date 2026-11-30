@@ -3659,14 +3659,19 @@ impl Workbench {
                         f.go(p, d);
                     }
                 }
-                "fname" | "type" | "hidden" => f.refresh(d),
+                "fname" | "type" | "hidden" => {
+                    f.refresh(d);
+                    f.show_details(d);
+                }
                 "fname:backspace" | "files:backspace" => f.up(d),
+                "files" if !f.save => f.show_details(d),
                 "files" if f.save => {
                     // (Picking a file to save over fills in its name.)
                     if let Some(Some((p, false))) = f.selected(d) {
                         let n = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                         d.set_value("fname", &n);
                     }
+                    f.show_details(d);
                 }
                 _ => {}
             },
@@ -3686,6 +3691,11 @@ impl Workbench {
                     return true;
                 }
                 None => {}
+            },
+            DialogResult::Button(b) if b == "up" => f.up(d),
+            DialogResult::Button(b) if b == "newdir" => match f.new_folder(d) {
+                Ok(n) => self.message = Some((format!("Made the folder {n}"), Instant::now())),
+                Err(e) => self.message = Some((format!("Can't make a folder: {e}"), Instant::now())),
             },
             DialogResult::Button(b) if b == "ok" => {
                 // A folder typed or selected is entered, not returned
@@ -3801,7 +3811,7 @@ impl Workbench {
         }
         if self.file_dlg.is_some() && self.dialog.as_ref().is_some_and(|d| d.kind == "filedlg") {
             match r {
-                DialogResult::Cancel | DialogResult::Button(_) if !matches!(&r, DialogResult::Button(b) if b == "ok") => {
+                DialogResult::Cancel | DialogResult::Button(_) if !matches!(&r, DialogResult::Button(b) if matches!(b.as_str(), "ok" | "up" | "newdir")) => {
                     self.dialog = None;
                     self.file_dlg = None;
                 }
@@ -5411,6 +5421,12 @@ impl App for Workbench {
         self.poll_saves();
         self.dbg_install_tick();
         self.new_project_tick();
+        // (The Open dialog's folder and file details, read in the background.)
+        if let (Some(f), Some(d)) = (&mut self.file_dlg, &mut self.dialog) {
+            if d.kind == "filedlg" {
+                f.poll(d);
+            }
+        }
         // (Format on Save with no answer from the server: saved anyway.)
         if let Some((id, t)) = self.save_after_format {
             if now.duration_since(t) > Duration::from_millis(2500) {
@@ -5520,6 +5536,7 @@ impl App for Workbench {
             || self.asks.pending > 0
             || self.dbg_install.is_some()
             || self.project_making.is_some()
+            || self.file_dlg.as_ref().is_some_and(|f| f.busy())
             || !self.lsp_starting.is_empty()
             || self.saves_pending > 0
             || self.last_edit.is_some()
@@ -6375,6 +6392,8 @@ mod tests {
         run(&mut wb, json!({"cmd": "type", "text": "sub"}));
         keys(&mut wb, &["Enter"]);
         assert!(wb.file_dlg.as_ref().unwrap().dir.ends_with("sub"));
+        // (The folder is read in the background: its files come a moment later.)
+        wait_until(&mut wb, "the folder's files", |wb| wb.file_dlg.as_ref().is_some_and(|f| !f.busy() && !f.entries.is_empty()));
         run(&mut wb, json!({"cmd": "type", "text": "hel"}));
         keys(&mut wb, &["Enter"]);
         assert!(wb.dialog.is_none());
@@ -7433,12 +7452,43 @@ mod tests {
         wb.render(&mut surf);
         let r = wb.tip.drawn.get().unwrap();
         assert_eq!(r.h, 20, "half the screen");
-        for _ in 0..40 {
-            wb.event(Event::Mouse(MouseEvent { kind: MouseKind::ScrollDown, pos: Point::new(r.x + 1, r.y + 1), mods: Mods::NONE }));
-        }
+        // Scrolling it makes it a window of its own where it was (its
+        // frame, × and scroll bars), scrolled.
+        let n = wb.windows.len();
+        wb.event(Event::Mouse(MouseEvent { kind: MouseKind::ScrollDown, pos: Point::new(r.x + 1, r.y + 1), mods: Mods::NONE }));
+        assert!(wb.tip.shown.is_none());
+        assert_eq!(wb.windows.len(), n + 1);
+        let w = wb.windows.last().unwrap();
+        assert!(w.ed.doc.rope.to_string().contains("line 29") && w.ed.scroll_y > 0);
+        // (Where the tip was, kept inside the editors' area.)
+        let d = wb.desktop();
+        assert!(w.win.rect.y <= r.y && d.contains(Point::new(w.win.rect.x, w.win.rect.y)), "where the tip was: {:?} {r:?}", w.win.rect);
+    }
+
+    #[test]
+    fn tooltips_linger_and_their_links_work() {
+        let mut wb = bench();
+        wb.dispatch(Event::Resize(100, 40));
+        wb.tip.at = Some((Point::new(10, 5), Instant::now()));
+        wb.tip.shown = Some((Rect::new(10, 5, 1, 1), "See the guide".into()));
+        wb.tip.links = vec![vec![(8, 13, "https://example.invalid/guide".into())]];
+        let mut surf = Surface::new(100, 40);
         wb.render(&mut surf);
-        assert_eq!(wb.tip.drawn.get().unwrap().h, 20, "the box keeps its size");
-        assert!(surf.to_text().contains("line 29") && !surf.to_text().contains("line 9 "), "scrolled to its last line");
+        // Off its control: still there for half a second.
+        wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Moved, pos: Point::new(40, 20), mods: Mods::NONE }));
+        wb.tick(Instant::now() + Duration::from_millis(200));
+        assert!(wb.tip.shown.is_some(), "lingers");
+        wb.tick(Instant::now() + Duration::from_millis(700));
+        assert!(wb.tip.shown.is_none(), "then goes");
+        // Its link drawn where it can be clicked.
+        wb.tip.at = Some((Point::new(10, 5), Instant::now()));
+        wb.tip.shown = Some((Rect::new(10, 5, 1, 1), "See the guide".into()));
+        wb.tip.links = vec![vec![(8, 13, "https://example.invalid/guide".into())]];
+        wb.render(&mut surf);
+        let rects = wb.tip.link_rects.borrow().clone();
+        assert_eq!(rects.len(), 5, "{rects:?}");
+        let tr = wb.tip.drawn.get().unwrap();
+        assert_eq!(rects[0].0.x, tr.x + 1 + 8);
     }
 
     #[test]
@@ -7593,12 +7643,12 @@ mod tests {
         assert!(tip.contains("a_very_long_file_name_that_will_not_fit_in_the_side_bar.txt"), "{tip}");
         wb.render(&mut surf);
         assert!(surf.to_text().contains("rw-r--r--"), "drawn");
-        // The pointer can cross onto it (it stays); a click there copies it.
+        // The pointer can cross onto it (it stays, past the half second it
+        // waits once the mouse leaves its row).
         let tr = wb.tip.drawn.get().expect("drawn");
         wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Moved, pos: Point::new(tr.x + 1, tr.y), mods: Mods::NONE }));
+        wb.tick(Instant::now() + Duration::from_millis(900));
         assert!(wb.tip.shown.is_some(), "still shown with the pointer on it");
-        wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Down(Button::Left), pos: Point::new(tr.x + 1, tr.y), mods: Mods::NONE }));
-        assert!(wb.clipboard.contains("a_very_long_file_name"));
         // A key hides it.
         keys(&mut wb, &["Down"]);
         assert!(wb.tip.shown.is_none());
