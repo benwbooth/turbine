@@ -1237,8 +1237,36 @@ mod live {
     #[test]
     #[ignore]
     fn live_nix() {
-        // (nixd describes builtins; a let's own names get no hover.)
-        check("nix", &[("p.nix", "let\n  twice = n: n * 2;\nin\nbuiltins.toString (twice 4)\n")], (3, 11), "toString", false);
+        // (nixd 2.9 gives no hover text without evaluated options: Go to
+        // Definition finds a let's name instead.)
+        let dir = std::env::temp_dir().join(format!("turbine-lsp-nix-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("p.nix");
+        let text = "let\n  twice = n: n * 2;\nin\nbuiltins.toString (twice 4)\n";
+        std::fs::write(&file, text).unwrap();
+        let (argv, _) = server_in("nix", &HashMap::new()).expect("a Nix server");
+        let mut c = LspClient::start(&argv, &dir, "nix").unwrap();
+        c.did_open(&file, 1, text);
+        let start = Instant::now();
+        let mut asked: Option<(i64, Instant)> = None;
+        let mut found = None;
+        while start.elapsed() < Duration::from_secs(600) && found.is_none() {
+            if c.is_ready() && asked.is_none_or(|(_, t)| t.elapsed() > Duration::from_secs(3)) {
+                asked = Some((c.definition(&file, Pos { line: 3, character: 19 }), Instant::now()));
+            }
+            for e in c.poll() {
+                if let LspEvent::Definition { id, locations } = e {
+                    if asked.is_some_and(|(a, _)| a == id) && !locations.is_empty() {
+                        found = Some(locations[0].start.line);
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(found, Some(1), "nix: Go to Definition of `twice`");
+        c.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
