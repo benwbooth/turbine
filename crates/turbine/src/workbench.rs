@@ -308,6 +308,9 @@ pub struct Workbench {
     /// Peek's box (places, or the call hierarchy), its labels being read,
     /// and a call hierarchy asked for: (server, id, callers).
     peek: Option<peek::Peek>,
+    /// Split terminals: each split's terminal -> the one whose tab they
+    /// share (side by side in the panel, VS Code's terminal groups).
+    term_split: HashMap<u32, u32>,
     peek_labels: Option<Receiver<Vec<(usize, String)>>>,
     calls_req: Option<(LspKey, i64, bool)>,
     dbx: debug_more::DebugExtra,
@@ -889,6 +892,7 @@ impl Workbench {
             lspx: Default::default(),
             lens: Default::default(),
             peek: None,
+            term_split: HashMap::new(),
             peek_labels: None,
             calls_req: None,
             dbx: Default::default(),
@@ -1083,6 +1087,7 @@ impl Workbench {
         items.push(("Select All", "", "terminal.select_all"));
         items.push(("Clear", "Ctrl+L", "terminal.clear"));
         items.push(("New Terminal", "Ctrl+Shift+`", "terminal.new"));
+        items.push(("Split Terminal", "", "terminal.split"));
         items.push(("Kill Terminal", "", "terminal.kill"));
         let mut popup = ListPopup::new(items.iter().map(|(l, k, _)| (l.to_string(), k.to_string())).collect());
         popup.place(p, self.screen());
@@ -7407,6 +7412,68 @@ mod tests {
     }
 
     #[test]
+    fn split_terminals_by_automation_have_one_tab() {
+        let (dir, mut wb) = project("termsplit2");
+        run(&mut wb, json!({"cmd": "command", "name": "terminal.new"}));
+        run(&mut wb, json!({"cmd": "command", "name": "terminal.split"}));
+        wait_until(&mut wb, "two terminals", |wb| wb.windows.iter().filter(|w| w.term.is_some()).count() == 2);
+        let mut surf = Surface::new(120, 36);
+        wb.render(&mut surf);
+        // (One tab for the two: the first's.)
+        let panes: Vec<_> = wb.shell.dock.bottom.tabs.iter().filter(|t| matches!(t, crate::dock::Tab::Pane(_))).collect();
+        assert_eq!(panes.len(), 1, "{:?}", wb.shell.dock.bottom.tabs);
+        assert_eq!(wb.term_split.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn split_terminals_share_a_tab_side_by_side() {
+        let (dir, mut wb) = project("termsplit");
+        let names = |wb: &Workbench| wb.tree().find_target("part.bottom").map(|p| p.children.iter().filter(|c| c.role == "tab").map(|c| c.name.clone()).collect::<Vec<_>>()).unwrap_or_default();
+        wb.run_command("terminal.new");
+        let first = wb.windows.last().unwrap().win.id;
+        let tabs = names(&wb).len();
+        let pane_tabs = |wb: &Workbench| wb.shell.dock.bottom.tabs.iter().filter(|t| matches!(t, crate::dock::Tab::Pane(_))).count();
+        let panes = pane_tabs(&wb);
+        // Split: a second terminal beside it, no tab of its own, the keys.
+        wb.run_command("terminal.split");
+        let second = wb.windows.last().unwrap().win.id;
+        assert_ne!(first, second);
+        assert!(wb.windows.last().unwrap().term.is_some());
+        assert_eq!(names(&wb).len(), tabs, "{:?}", names(&wb));
+        assert_eq!(pane_tabs(&wb), panes, "{:?}", wb.shell.dock.bottom.tabs);
+        let rect = |wb: &Workbench, id: u32| wb.windows.iter().find(|w| w.win.id == id).unwrap().win.rect;
+        let (a, b) = (rect(&wb, first), rect(&wb, second));
+        assert!(a.w > 10 && b.w > 10 && a.y == b.y && a.h == b.h && a.right() - 1 == b.x, "{a:?} {b:?}");
+        let mut surf = Surface::new(120, 36);
+        wb.render(&mut surf);
+        // A third: three across.
+        wb.run_command("terminal.split");
+        let third = wb.windows.last().unwrap().win.id;
+        assert!(rect(&wb, second).right() - 1 == rect(&wb, third).x && rect(&wb, third).right() == a.right() + (b.right() - a.right()));
+        // Focus moves along the group, around.
+        wb.run_command("terminal.focus_next");
+        assert_eq!(wb.windows.last().unwrap().win.id, first);
+        wb.run_command("terminal.focus_prev");
+        assert_eq!(wb.windows.last().unwrap().win.id, third);
+        // A click on one gives it the keys.
+        let mid = rect(&wb, second);
+        wb.dispatch(Event::Mouse(MouseEvent { kind: MouseKind::Down(Button::Left), pos: Point::new(mid.x + 3, mid.y + 2), mods: Mods::NONE }));
+        wb.dispatch(Event::Mouse(MouseEvent { kind: MouseKind::Up(Button::Left), pos: Point::new(mid.x + 3, mid.y + 2), mods: Mods::NONE }));
+        assert_eq!(wb.windows.last().unwrap().win.id, second);
+        // The tab's own closed: the next leads the rest, in its tab.
+        wb.run_command("terminal.focus_prev");
+        assert_eq!(wb.windows.last().unwrap().win.id, first);
+        wb.run_command("terminal.kill");
+        wb.tick(Instant::now());
+        assert!(!wb.windows.iter().any(|w| w.win.id == first));
+        assert_eq!(wb.term_lead(third), second);
+        assert_eq!(wb.shell.dock.bottom.current(), Some(crate::dock::Tab::Pane(second)));
+        assert!(rect(&wb, second).x < rect(&wb, third).x && rect(&wb, second).w > 10);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn the_panel_has_vs_codes_tabs_and_resizes() {
         let (dir, mut wb) = project("paneltabs");
         keys(&mut wb, &["Ctrl+J"]);
@@ -7492,9 +7559,19 @@ mod tests {
     #[test]
     fn outline_and_timeline_sit_under_the_explorer() {
         let (dir, mut wb) = project("sections");
+        // (Retried: the workbench's own git status, in the background, can
+        // hold the index's lock a moment.)
         let git = |args: &[&str]| {
-            let ok = std::process::Command::new("git").arg("-C").arg(&dir).args(args).env("GIT_AUTHOR_NAME", "T").env("GIT_AUTHOR_EMAIL", "t@x").env("GIT_COMMITTER_NAME", "T").env("GIT_COMMITTER_EMAIL", "t@x").output().unwrap().status.success();
-            assert!(ok, "git {args:?}");
+            let mut last = String::new();
+            for _ in 0..20 {
+                let out = std::process::Command::new("git").arg("-C").arg(&dir).args(args).env("GIT_AUTHOR_NAME", "T").env("GIT_AUTHOR_EMAIL", "t@x").env("GIT_COMMITTER_NAME", "T").env("GIT_COMMITTER_EMAIL", "t@x").output().unwrap();
+                if out.status.success() {
+                    return;
+                }
+                last = String::from_utf8_lossy(&out.stderr).into_owned();
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            panic!("git {args:?}: {last}");
         };
         git(&["init", "-q"]);
         git(&["add", "."]);

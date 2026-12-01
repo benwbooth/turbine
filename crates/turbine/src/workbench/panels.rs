@@ -235,3 +235,82 @@ impl Workbench {
         }
     }
 }
+
+// ---- split terminals ------------------------------------------------------------------
+
+impl Workbench {
+    /// The terminal whose tab `id` shares (itself when it has its own).
+    pub(super) fn term_lead(&self, id: u32) -> u32 {
+        self.term_split.get(&id).copied().unwrap_or(id)
+    }
+
+    /// The splits beside a tab's terminal, in the order they were made.
+    pub(super) fn term_members(&self, lead: u32) -> Vec<u32> {
+        let mut v: Vec<u32> = self.term_split.iter().filter(|(_, l)| **l == lead).map(|(m, _)| *m).collect();
+        v.sort();
+        v
+    }
+
+    /// Each split terminal's (tab's terminal, place, how many share it),
+    /// the tab's own terminal included.
+    pub(super) fn term_split_places(&self) -> HashMap<u32, (u32, usize, usize)> {
+        let mut out = HashMap::new();
+        let leads: HashSet<u32> = self.term_split.values().copied().collect();
+        for lead in leads {
+            let ms = self.term_members(lead);
+            let n = ms.len() + 1;
+            out.insert(lead, (lead, 0, n));
+            for (k, m) in ms.into_iter().enumerate() {
+                out.insert(m, (lead, k + 1, n));
+            }
+        }
+        out
+    }
+
+    /// Closed terminals leave their groups; a group whose tab's terminal
+    /// closed is led by its next one (which takes the tab).
+    pub(super) fn tidy_term_splits(&mut self, alive: &HashSet<u32>) {
+        self.term_split.retain(|m, _| alive.contains(m));
+        let gone: BTreeSet<u32> = self.term_split.values().copied().filter(|l| !alive.contains(l)).collect();
+        for lead in gone {
+            let mut ms = self.term_members(lead);
+            let new = ms.remove(0);
+            self.term_split.remove(&new);
+            for m in ms {
+                self.term_split.insert(m, new);
+            }
+            if self.shell.dock.bottom.current() == Some(Tab::Pane(lead)) || self.shell.dock.bottom.current().is_none() {
+                self.shell.dock.add(Side::Bottom, Tab::Pane(new));
+            }
+        }
+    }
+
+    /// Terminal > Split Terminal: another terminal beside the one in the
+    /// panel (sharing its tab); a new one when there's none there.
+    pub(super) fn split_terminal(&mut self) {
+        let lead = match self.shell.dock.bottom.current() {
+            Some(Tab::Pane(id)) if self.windows.iter().any(|w| w.win.id == id && w.term.is_some()) => Some(self.term_lead(id)),
+            _ => self.windows.iter().rev().find(|w| w.term.is_some() && w.dock == Some(Side::Bottom)).map(|w| self.term_lead(w.win.id)),
+        };
+        self.new_terminal(Vec::new());
+        let Some(id) = self.windows.last().map(|w| w.win.id) else { return };
+        if let Some(lead) = lead {
+            self.term_split.insert(id, lead);
+        }
+        self.layout_dock();
+        self.shell.dock.show(Tab::Pane(lead.unwrap_or(id)));
+        self.activate_pane(id);
+        self.layout_dock();
+    }
+
+    /// The keys to the next (or previous) terminal in the group shown.
+    pub(super) fn focus_term_split(&mut self, by: isize) {
+        let Some(Tab::Pane(lead)) = self.shell.dock.bottom.current() else { return };
+        let mut all = vec![lead];
+        all.extend(self.term_members(lead));
+        let now = self.windows.last().map(|w| w.win.id);
+        let at = all.iter().position(|id| Some(*id) == now).unwrap_or(0) as isize;
+        let to = (at + by).rem_euclid(all.len() as isize) as usize;
+        self.activate_pane(all[to]);
+    }
+}

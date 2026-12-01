@@ -283,7 +283,7 @@ impl Workbench {
         let pane_of = |kind: &str| self.windows.iter().filter(in_panel).find(|w| w.special == Some(if kind == "output" { "output" } else { "immediate" })).map(|w| Tab::Pane(w.win.id));
         let output = pane_of("output").unwrap_or(Tab::Output);
         let console = pane_of("immediate").unwrap_or(Tab::DebugConsole);
-        let mut terms: Vec<u32> = self.windows.iter().filter(in_panel).filter(|w| w.term.is_some()).map(|w| w.win.id).collect();
+        let mut terms: Vec<u32> = self.windows.iter().filter(in_panel).filter(|w| w.term.is_some() && !self.term_split.contains_key(&w.win.id)).map(|w| w.win.id).collect();
         terms.sort();
         let p = &mut self.shell.dock.bottom;
         // (Only parts that hold the panel's tabs: one moved elsewhere stays.)
@@ -305,14 +305,20 @@ impl Workbench {
     pub(super) fn layout_dock(&mut self) {
         // Tabs for new docked windows; none for closed ones.
         let ids: HashSet<u32> = self.windows.iter().map(|w| w.win.id).collect();
+        self.tidy_term_splits(&ids);
         for side in [Side::Left, Side::Bottom, Side::Right] {
-            let gone: Vec<Tab> = self.shell.dock.part(side).tabs.iter().copied().filter(|t| matches!(t, Tab::Pane(id) if !ids.contains(id))).collect();
+            // (And a split terminal's: it shares its group's.)
+            let gone: Vec<Tab> = self.shell.dock.part(side).tabs.iter().copied().filter(|t| matches!(t, Tab::Pane(id) if !ids.contains(id) || self.term_split.contains_key(id))).collect();
             for t in gone {
                 self.shell.dock.remove(t);
             }
         }
         for w in &self.windows {
             if let Some(side) = w.dock {
+                // (A split terminal shares its group's tab.)
+                if self.term_split.contains_key(&w.win.id) {
+                    continue;
+                }
                 let t = Tab::Pane(w.win.id);
                 if self.shell.dock.side_of(t).is_none() {
                     self.shell.dock.add(side, t);
@@ -367,17 +373,25 @@ impl Workbench {
         let _ = &ids;
         self.layout_groups(l.editors);
         let grouped = self.group_count() > 1;
+        let splits = self.term_split_places();
         for w in &mut self.windows {
             if w.dock.is_none() && grouped {
                 continue;
             }
             match w.dock {
                 Some(side) => {
-                    let shown = self.shell.dock.part(side).visible && self.shell.dock.part(side).current() == Some(Tab::Pane(w.win.id));
+                    // (A terminal group's: side by side in its tab's place.)
+                    let (lead, k, n) = splits.get(&w.win.id).copied().unwrap_or((w.win.id, 0, 1));
+                    let shown = self.shell.dock.part(side).visible && self.shell.dock.part(side).current() == Some(Tab::Pane(lead));
                     w.win.zoomed = false;
                     w.win.rect = match (shown, l.part(side)) {
                         // (The chat keeps two rows at the bottom for its question.)
                         (true, Some(r)) if w.special == Some("chat") => Rect::new(r.x, r.y, r.w, (r.h - 2).max(3)),
+                        (true, Some(r)) if n > 1 => {
+                            let each = r.w / n as i32;
+                            let x = r.x + each * k as i32;
+                            Rect::new(x, r.y, if k + 1 == n { r.right() - x } else { each + 1 }, r.h)
+                        }
                         (true, Some(r)) => r,
                         _ => Rect::default(),
                     };
@@ -1194,7 +1208,7 @@ impl Workbench {
                 match term {
                     Some(id) if self.windows.last().is_some_and(|w| w.win.id == id) && self.shell.dock.bottom.visible => self.focus_editor(),
                     Some(id) => {
-                        self.shell.dock.show(Tab::Pane(id));
+                        self.shell.dock.show(Tab::Pane(self.term_lead(id)));
                         self.activate_pane(id);
                     }
                     None => {
@@ -2152,12 +2166,13 @@ impl Workbench {
                     let chat_focus = self.shell.focus == Focus::Chat && !modal;
                     let Some(w) = self.windows.iter_mut().find(|w| w.win.id == id) else { continue };
                     let wi = w.win.inner();
+                    let wr = w.win.rect;
                     if let Some(t) = &mut w.term {
                         t.draw(c, wi, theme, front);
                         if let Some((total, offset, len)) = t.terminal().and_then(|t| t.scrollbar()) {
                             if total > len {
                                 let max = total - len;
-                                turbine_ui::frame::draw_vscroll(c, r.right() - 1, r.y + 1, r.h - 2, offset.min(max), len, total, s.scrollbar, theme.style.scroll);
+                                turbine_ui::frame::draw_vscroll(c, wr.right() - 1, r.y + 1, r.h - 2, offset.min(max), len, total, s.scrollbar, theme.style.scroll);
                             }
                         }
                     } else {
@@ -2189,6 +2204,23 @@ impl Workbench {
                         let px = if theme.style.icons { c.print(px, r.bottom() - 2, crate::dock::CAP_RIGHT, Style::new(pill.bg, s.panel.bg)) } else { px };
                         let field = Rect::new(px + 1, r.bottom() - 2, (r.right() - 1 - (px + 1)).max(4), 1);
                         self.shell.chat_input.draw(c, field, theme, chat_focus, hint);
+                    }
+                    // (A terminal group: the others beside it, a line between
+                    // each, the one with the keys' brighter.)
+                    for mid in self.term_members(id) {
+                        let front = self.windows.last().is_some_and(|w| w.win.id == mid) && self.shell.focus == Focus::Editors && !modal;
+                        let Some(w) = self.windows.iter_mut().find(|w| w.win.id == mid) else { continue };
+                        let (wi, wr) = (w.win.inner(), w.win.rect);
+                        let Some(t) = &mut w.term else { continue };
+                        let fs = if front { s.frame_active } else { s.frame };
+                        let v = if front { theme.style.active_frame.v } else { theme.style.inactive_frame.v };
+                        c.vline(wr.x, wr.y + 1, (wr.h - 2).max(0), v, fs);
+                        t.draw(c, wi, theme, front);
+                        if let Some((total, offset, len)) = t.terminal().and_then(|t| t.scrollbar()) {
+                            if total > len {
+                                turbine_ui::frame::draw_vscroll(c, wr.right() - 1, wr.y + 1, wr.h - 2, offset.min(total - len), len, total, s.scrollbar, theme.style.scroll);
+                            }
+                        }
                     }
                 }
                 Some(Tab::Search) => {
@@ -2496,6 +2528,9 @@ pub(super) const PALETTE_ONLY: &[(&str, &str, &str)] = &[
     ("File: Change End of Line Sequence", "", "file.line_ending"),
     ("Terminal: Kill the Active Terminal", "", "terminal.kill"),
     ("Terminal: Clear", "", "terminal.clear"),
+    ("Terminal: Split Terminal", "", "terminal.split"),
+    ("Terminal: Focus Next Terminal in Terminal Group", "", "terminal.focus_next"),
+    ("Terminal: Focus Previous Terminal in Terminal Group", "", "terminal.focus_prev"),
     ("Terminal: Copy Selection", "", "terminal.copy"),
     ("View: Focus Active Editor", "", "view.focus_editor"),
     ("AI: Switch Chat Mode", "", "ai.chat_mode"),

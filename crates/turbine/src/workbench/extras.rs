@@ -186,7 +186,9 @@ impl Workbench {
                     Err(e) => self.say(format!("Can't open a new window: {e}")),
                 }
             }
-            "terminal.split" => self.run_command("terminal.new"),
+            "terminal.split" => self.split_terminal(),
+            "terminal.focus_next" => self.focus_term_split(1),
+            "terminal.focus_prev" => self.focus_term_split(-1),
             "options.editor" => self.open_settings_at("Editor"),
             "options.dirs" => self.open_settings_at("Files"),
             _ => return false,
