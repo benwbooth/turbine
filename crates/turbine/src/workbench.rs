@@ -336,6 +336,11 @@ pub struct Workbench {
     /// files open at the last look, and those closed since (Reopen Closed
     /// Editor), with their cursor lines.
     pinned: HashSet<u32>,
+    /// Big files being read in the background: their windows (with the
+    /// line asked for meanwhile), and what was read.
+    loading: HashMap<u32, Option<usize>>,
+    #[allow(clippy::type_complexity)]
+    loaded: (std::sync::mpsc::Sender<(u32, PathBuf, Result<Document, String>)>, std::sync::mpsc::Receiver<(u32, PathBuf, Result<Document, String>)>),
     /// File checks whose commands are being found: (file, project, the
     /// command), and how many are out.
     #[allow(clippy::type_complexity)]
@@ -798,6 +803,9 @@ fn menus() -> Vec<Menu> {
     ]
 }
 
+/// A file this big (or bigger) is read off the UI thread.
+const BIG_FILE: u64 = 2 << 20;
+
 const DEMO_CODE: &str = "fn main() {\n    let name = \"Turbine\";\n    for i in 1..=3 {\n        println!(\"{i}: hello from {name}!\");\n    }\n}\n";
 
 impl Workbench {
@@ -872,6 +880,8 @@ impl Workbench {
             debug_after_build: None,
             recent_commands: Vec::new(),
             pinned: HashSet::new(),
+            loading: HashMap::new(),
+            loaded: std::sync::mpsc::channel(),
             check_ready: std::sync::mpsc::channel(),
             checks_finding: 0,
             welcome_job: None,
@@ -1353,6 +1363,19 @@ impl Workbench {
         }
     }
 
+    /// An editor for a document, with the settings every editor has.
+    fn fresh_editor(&self, doc: Document) -> EditorView {
+        let mut ed = EditorView::new(doc);
+        ed.line_numbers = self.shell.line_numbers.unwrap_or(self.theme.style.line_numbers);
+        ed.wrap = self.shell.word_wrap;
+        ed.show_whitespace = self.shell.show_whitespace;
+        ed.rainbow_brackets = self.shell.rainbow_brackets;
+        ed.indent_guides = self.shell.indent_guides;
+        ed.match_brackets = self.shell.match_brackets;
+        ed.auto_close = self.prefs.auto_close;
+        ed
+    }
+
     fn new_window(&mut self, doc: Document) {
         let d = self.desktop();
         let n = self.windows.len() as i32;
@@ -1364,13 +1387,7 @@ impl Workbench {
         // Tile and Cascade still lay them out DOS style.)
         win.toggle_zoom(d);
         self.next_id += 1;
-        let mut ed = EditorView::new(doc);
-        ed.line_numbers = self.shell.line_numbers.unwrap_or(self.theme.style.line_numbers);
-        ed.wrap = self.shell.word_wrap;
-        ed.show_whitespace = self.shell.show_whitespace;
-        ed.rainbow_brackets = self.shell.rainbow_brackets;
-        ed.indent_guides = self.shell.indent_guides;
-        ed.match_brackets = self.shell.match_brackets;
+        let ed = self.fresh_editor(doc);
         let mut ew = EdWin { win, ed, vim: None, term: None, term_text: String::new(), lang: None, lang_for: None, lang_fixed: None, hl_sent: None, lsp_key: None, lsp_sent: None, was_dirty: false, special: None, dock: None, mirror: None };
         if self.keymap == Keymap::Vim {
             ew.vim = Some(vim::attach(&mut ew.ed));
@@ -3006,8 +3023,26 @@ impl Workbench {
         self.open_text(p);
     }
 
-    /// Open a file as text, whatever it is.
+    /// Open a file as text, whatever it is. A big one is read off the UI
+    /// thread: its window says it's loading (read-only) until it's in.
     fn open_text(&mut self, p: &Path) {
+        let size = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+        if size >= BIG_FILE {
+            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let ph = Document::from_str(&format!("Loading {} ({} MB)…\n", p.display(), size / (1 << 20)));
+            self.new_window(ph);
+            let w = self.windows.last_mut().unwrap();
+            w.special = Some("loading");
+            w.win.title = format!("{name} (loading)");
+            let id = w.win.id;
+            let (path, tx) = (p.to_path_buf(), self.loaded.0.clone());
+            std::thread::spawn(move || {
+                let r = Document::open(&path).map_err(|e| e.to_string());
+                let _ = tx.send((id, path, r));
+            });
+            self.loading.insert(id, None);
+            return;
+        }
         match Document::open(p) {
             Ok(d) => {
                 let note = if d.lossy { " (some bytes could not be decoded)" } else { "" };
@@ -3021,6 +3056,42 @@ impl Workbench {
                 self.say(msg);
             }
             Err(e) => self.say(format!("Can't open {}: {e}", p.display())),
+        }
+    }
+
+    /// Each tick: big files read in the background, put in their windows
+    /// (at the line asked for meanwhile).
+    fn loading_tick(&mut self) {
+        while let Ok((id, path, r)) = self.loaded.1.try_recv() {
+            let line = self.loading.remove(&id).flatten();
+            let Some(i) = self.windows.iter().position(|w| w.win.id == id) else { continue };
+            match r {
+                Ok(d) => {
+                    let note = if d.lossy { " (some bytes could not be decoded)" } else { "" };
+                    let msg = format!("Opened {} as {}{note}", path.display(), d.encoding.name());
+                    let mut ed = self.fresh_editor(d);
+                    if let Some(l) = line {
+                        let l = l.min(ed.doc.len_lines().saturating_sub(1));
+                        ed.cursor = ed.doc.rope.line_to_char(l);
+                    }
+                    let vim = (self.keymap == Keymap::Vim).then(|| vim::attach(&mut ed));
+                    let w = &mut self.windows[i];
+                    w.ed = ed;
+                    w.vim = vim;
+                    w.special = None;
+                    w.lang = None;
+                    w.lang_for = None;
+                    w.hl_sent = None;
+                    w.win.title = path.display().to_string();
+                    self.note_recent(&path);
+                    self.say(msg);
+                }
+                Err(e) => {
+                    self.windows.remove(i);
+                    self.renumber();
+                    self.say(format!("Can't open {}: {e}", path.display()));
+                }
+            }
         }
     }
 
@@ -5469,6 +5540,8 @@ impl App for Workbench {
         self.replace_tick();
         self.dap_tick();
         self.welcome_tick();
+        self.loading_tick();
+        self.restore_tick();
         // (The Open dialog's folder and file details, read in the background.)
         if let (Some(f), Some(d)) = (&mut self.file_dlg, &mut self.dialog) {
             if d.kind == "filedlg" {
@@ -5587,6 +5660,8 @@ impl App for Workbench {
             || self.replace_job.is_some()
             || self.dap_starting.is_some()
             || self.welcome_job.is_some()
+            || !self.loading.is_empty()
+            || self.session.restoring.is_some()
             || self.checks_finding > 0
             || self.file_dlg.as_ref().is_some_and(|f| f.busy())
             || !self.lsp_starting.is_empty()
@@ -6418,6 +6493,23 @@ mod tests {
             println!("{:<22} {:<28} {:<16} {:<14} {}", l, s.first().copied().unwrap_or("-"), d.first().copied().unwrap_or("-"), c.first().copied().unwrap_or("-"), if q { "queries" } else { "-" });
         }
         println!("TOTAL {n}: servers {lsp}, debuggers {dap}, checks {chk}, indent queries {ind}");
+    }
+
+    #[test]
+    fn a_big_file_loads_in_the_background_at_its_line() {
+        let dir = std::env::temp_dir().join(format!("turbine-big-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("big.txt");
+        std::fs::write(&f, (0..100_000).map(|i| format!("line {i} of a big file\n")).collect::<String>()).unwrap();
+        let mut wb = bench();
+        wb.goto_file(&f, Some(5000), 0);
+        let w = wb.windows.last().unwrap();
+        assert_eq!(w.special, Some("loading"), "a loading window at once");
+        wait_until(&mut wb, "the file", |wb| wb.loading.is_empty());
+        let w = wb.windows.last().unwrap();
+        assert!(w.special.is_none() && w.ed.doc.path.as_deref() == Some(f.as_path()));
+        assert_eq!(w.ed.cursor_line_col().0, 5000, "at the line asked for");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -7739,6 +7831,7 @@ mod tests {
         let (dir, mut wb) = project("session");
         let look = dir.join("cfg/look.json");
         wb.set_look_path(look.clone());
+        wait_until(&mut wb, "the session", |w| w.session.restoring.is_none());
         wb.goto_file(&dir.join("src/main.rs"), Some(1), 4);
         run(&mut wb, json!({"cmd": "type", "text": "X"}));
         wb.run_command("file.new");
@@ -7750,6 +7843,7 @@ mod tests {
         wb.save_session(true);
         let mut wb2 = Workbench::new(&[dir.clone()]);
         wb2.set_look_path(look);
+        wait_until(&mut wb2, "the session", |w| w.session.restoring.is_none());
         let open: Vec<(Option<PathBuf>, String, bool)> = wb2.windows.iter().filter(|w| w.term.is_none()).map(|w| (w.ed.doc.path.clone(), w.ed.doc.rope.to_string(), w.ed.doc.dirty)).collect();
         assert_eq!(open.len(), 3, "{open:?}");
         assert_eq!(open[0].0.as_deref(), Some(dir.join("src/main.rs").as_path()));
@@ -7770,6 +7864,7 @@ mod tests {
         let other = dir.join("src");
         let look = dir.join("look.json");
         wb.set_look_path(look.clone());
+        wait_until(&mut wb, "the session", |w| w.session.restoring.is_none());
         wb.run_command("file.open_folder");
         assert_eq!(wb.dialog.as_ref().map(|d| d.title.as_str()), Some("Open Folder"));
         // Type the folder, Select: the Explorer shows it.
@@ -7781,10 +7876,12 @@ mod tests {
         wait_until(&mut wb, "look.json", |_| std::fs::read_to_string(&look).is_ok_and(|t| t.contains("\"project\"") && t.contains("/src\"")));
         let mut wb2 = Workbench::new(&[]);
         wb2.set_look_path(look.clone());
+        wait_until(&mut wb2, "the session", |w| w.session.restoring.is_none());
         assert_eq!(wb2.shell.explorer.root, other);
         // Started on a folder: that one wins.
         let mut wb3 = Workbench::new(&[dir.clone()]);
         wb3.set_look_path(look);
+        wait_until(&mut wb3, "the session", |w| w.session.restoring.is_none());
         assert_eq!(wb3.shell.explorer.root, dir);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -8009,6 +8106,7 @@ mod tests {
         let (dir, mut wb) = project("settings");
         let look = dir.join("look.json");
         wb.set_look_path(look.clone());
+        wait_until(&mut wb, "the session", |w| w.session.restoring.is_none());
         keys(&mut wb, &["Ctrl+,"]);
         assert_eq!(wb.dialog.as_ref().map(|d| d.kind.as_str()), Some("settings"));
         // Search narrows the list; Enter on an on/off setting flips it.
@@ -8045,6 +8143,7 @@ mod tests {
         wait_until(&mut wb, "look.json", |_| std::fs::read_to_string(&look).is_ok_and(|t| t.contains("\"agent_speed\": 120")));
         let mut wb2 = Workbench::new(&[dir.clone()]);
         wb2.set_look_path(look);
+        wait_until(&mut wb2, "the session", |w| w.session.restoring.is_none());
         assert_eq!((wb2.theme.style.name, wb2.shell.minimap, wb2.driver.cps), ("VB-DOS", Some(false), 120.0));
         // (look.json may still be being written off the UI thread.)
         let _ = std::fs::remove_dir_all(&dir);

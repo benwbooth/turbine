@@ -18,6 +18,9 @@ pub(super) struct SessionState {
     backed_up: HashMap<u32, u64>,
     /// Restored already (the look can be set again in tests).
     pub restored: bool,
+    /// The session being read in the background (nothing is written
+    /// meanwhile: an empty session would go over it).
+    pub restoring: Option<std::sync::mpsc::Receiver<Option<Restored>>>,
     /// Each write's number, and the newest written: a slow write of older
     /// state never lands after a newer one (the last save at exit).
     generation: u64,
@@ -88,7 +91,7 @@ impl Workbench {
     /// it before returning (the app's last moment).
     pub fn save_session(&mut self, wait: bool) {
         let Some(dir) = self.session_dir() else { return };
-        if !self.session.restored {
+        if !self.session.restored || self.session.restoring.is_some() {
             return;
         }
         let v = self.session_json();
@@ -154,59 +157,41 @@ impl Workbench {
         }
         self.session.restored = true;
         let Some(dir) = self.session_dir() else { return };
-        let Ok(text) = std::fs::read_to_string(dir.join("session.json")) else { return };
-        let Ok(v) = serde_json::from_str::<Value>(&text) else { return };
+        // (Read off the UI thread: the session's files can be many and big;
+        // they come in on a tick.)
+        let open_before: HashSet<PathBuf> = self.windows.iter().filter_map(|w| w.ed.doc.path.clone()).collect();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(read_session(&dir, &open_before));
+        });
+        self.session.restoring = Some(rx);
+    }
+
+    /// Each tick: the session, once read, back in its windows.
+    pub(super) fn restore_tick(&mut self) {
+        let Some(rx) = &self.session.restoring else { return };
+        let Ok(r) = rx.try_recv() else { return };
+        self.session.restoring = None;
+        let Some(r) = r else { return };
+        let v = r.v;
         // The workspace's other folders.
-        for f in v["folders"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).map(PathBuf::from) {
-            if f.is_dir() {
-                self.shell.explorer.add_root(f);
-            }
+        for f in r.folders {
+            self.shell.explorer.add_root(f);
         }
         if let Some(a) = v["expanded"].as_array() {
             self.shell.explorer.restore_expanded(a.iter().filter_map(|x| x.as_str().map(PathBuf::from)));
         }
-        if let Some(m) = v["breakpoints"].as_object() {
-            for (p, lines) in m {
-                let set: BTreeSet<u32> = lines.as_array().into_iter().flatten().filter_map(|x| x.as_u64().map(|n| n as u32)).collect();
-                if !set.is_empty() && Path::new(p).exists() {
-                    self.breakpoints.entry(PathBuf::from(p)).or_default().extend(set);
-                }
-            }
+        for (p, set) in r.breakpoints {
+            self.breakpoints.entry(p).or_default().extend(set);
         }
         // (An empty Untitled the start made gives way to the session's files.)
         let blank = self.windows.len() == 1 && self.windows[0].term.is_none() && self.windows[0].ed.doc.path.is_none() && !self.windows[0].ed.doc.dirty && self.windows[0].ed.doc.rope.len_chars() == 0;
-        let open_before: HashSet<PathBuf> = self.windows.iter().filter_map(|w| w.ed.doc.path.clone()).collect();
         let mut opened = 0;
-        for f in v["files"].as_array().into_iter().flatten() {
-            let path = f["path"].as_str().map(PathBuf::from);
-            let unsaved = f["dirty"].as_bool() == Some(true);
-            let backup = f["id"].as_u64().map(|id| dir.join(format!("unsaved-{id}.txt"))).filter(|_| unsaved).and_then(|p| std::fs::read_to_string(p).ok());
-            let doc = match (&path, backup) {
-                (Some(p), _) if open_before.contains(p) => continue,
-                // Unsaved changes to a file: the file, then the changes as
-                // one edit (Undo goes back to what's on disk).
-                (Some(p), Some(text)) => {
-                    let mut d = Document::open(p).unwrap_or_else(|_| {
-                        let mut d = Document::new();
-                        d.path = Some(p.clone());
-                        d
-                    });
-                    // (Modified only if it differs from the file.)
-                    d.replace_all_minimal(&text, 0);
-                    d
-                }
-                (Some(p), None) if p.is_file() => match Document::open(p) {
-                    Ok(d) => d,
-                    Err(_) => continue,
-                },
-                (Some(_), None) => continue,
-                (None, Some(text)) => {
-                    let mut d = Document::new();
-                    d.replace_all_minimal(&text, 0);
-                    d
-                }
-                (None, None) => continue,
-            };
+        for (doc, f) in r.docs {
+            // (Opened meanwhile: not twice.)
+            if doc.path.as_ref().is_some_and(|p| self.windows.iter().any(|w| w.ed.doc.path.as_ref() == Some(p))) {
+                continue;
+            }
             self.new_window(doc);
             let w = self.windows.last_mut().unwrap();
             let len = w.ed.doc.rope.len_chars();
@@ -242,4 +227,63 @@ impl Workbench {
             }
         }
     }
+}
+
+/// A session read from disk (off the UI thread): its JSON, the folders
+/// still there, breakpoints in files still there, and each file's document
+/// (with its unsaved changes) and saved state.
+pub(super) struct Restored {
+    v: Value,
+    folders: Vec<PathBuf>,
+    breakpoints: Vec<(PathBuf, BTreeSet<u32>)>,
+    docs: Vec<(Document, Value)>,
+}
+
+fn read_session(dir: &Path, open_before: &HashSet<PathBuf>) -> Option<Restored> {
+    let text = std::fs::read_to_string(dir.join("session.json")).ok()?;
+    let v: Value = serde_json::from_str(&text).ok()?;
+    let folders = v["folders"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).map(PathBuf::from).filter(|f| f.is_dir()).collect();
+    let mut breakpoints = Vec::new();
+    if let Some(m) = v["breakpoints"].as_object() {
+        for (p, lines) in m {
+            let set: BTreeSet<u32> = lines.as_array().into_iter().flatten().filter_map(|x| x.as_u64().map(|n| n as u32)).collect();
+            if !set.is_empty() && Path::new(p).exists() {
+                breakpoints.push((PathBuf::from(p), set));
+            }
+        }
+    }
+    let mut docs = Vec::new();
+    for f in v["files"].as_array().into_iter().flatten() {
+        let path = f["path"].as_str().map(PathBuf::from);
+        let unsaved = f["dirty"].as_bool() == Some(true);
+        let backup = f["id"].as_u64().map(|id| dir.join(format!("unsaved-{id}.txt"))).filter(|_| unsaved).and_then(|p| std::fs::read_to_string(p).ok());
+        let doc = match (&path, backup) {
+            (Some(p), _) if open_before.contains(p) => continue,
+            // Unsaved changes to a file: the file, then the changes as
+            // one edit (Undo goes back to what's on disk).
+            (Some(p), Some(text)) => {
+                let mut d = Document::open(p).unwrap_or_else(|_| {
+                    let mut d = Document::new();
+                    d.path = Some(p.clone());
+                    d
+                });
+                // (Modified only if it differs from the file.)
+                d.replace_all_minimal(&text, 0);
+                d
+            }
+            (Some(p), None) if p.is_file() => match Document::open(p) {
+                Ok(d) => d,
+                Err(_) => continue,
+            },
+            (Some(_), None) => continue,
+            (None, Some(text)) => {
+                let mut d = Document::new();
+                d.replace_all_minimal(&text, 0);
+                d
+            }
+            (None, None) => continue,
+        };
+        docs.push((doc, f.clone()));
+    }
+    Some(Restored { v, folders, breakpoints, docs })
 }

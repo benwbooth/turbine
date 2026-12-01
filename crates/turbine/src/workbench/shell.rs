@@ -888,6 +888,14 @@ impl Workbench {
             }
             None => self.open_path(p),
         }
+        // (A big file still loading: the line when it's in.)
+        if let Some(w) = self.windows.last().filter(|w| w.special == Some("loading")) {
+            if let Some(slot) = self.loading.get_mut(&w.win.id) {
+                *slot = line;
+            }
+            self.shell.focus = Focus::Editors;
+            return;
+        }
         if let (Some(line), Some(w)) = (line, self.windows.last_mut()) {
             let line = line.min(w.ed.doc.len_lines().saturating_sub(1));
             let start = w.ed.doc.rope.line_to_char(line);
