@@ -73,10 +73,10 @@
               # the mode, and chmods): any build-script run whose out/ holds a
               # file this user can't write goes, fingerprint
               # included, so cargo reruns it.
-              for d in "$workDir"/target/release/build/*; do
+              for d in "$workDir"/target/*/build/*; do
                 [ -d "$d/out" ] || continue
                 if [ -n "$(find "$d/out" -type f ! -writable -print -quit 2>/dev/null)" ]; then
-                  rm -rf "$d" "$workDir/target/release/.fingerprint/$(basename "$d")"
+                  rm -rf "$d" "$(dirname "$(dirname "$d")")/.fingerprint/$(basename "$d")"
                 fi
               done
               # fs::copy also sets the copy's permissions, which only its owner
@@ -85,7 +85,7 @@
               # file is writable. Copy such files over themselves (mode and
               # times kept) so this user owns them; cheaper than rerunning
               # every build script.
-              find "$workDir"/target/release/build -path '*/out/*' -type f ! -user "$(id -u)" -print0 2>/dev/null |
+              find "$workDir"/target/*/build -path '*/out/*' -type f ! -user "$(id -u)" -print0 2>/dev/null |
                 while IFS= read -r -d "" f; do
                   cp -p "$f" "$f.own" 2>/dev/null && mv -f "$f.own" "$f" || rm -f "$f.own"
                 done
@@ -104,10 +104,10 @@
             src = pkgs.lib.cleanSource ./.;
             inherit cargoDeps;
             nativeBuildInputs = [ pkgs.rsync pkgs.zig_0_15 ];
-            buildPhase = persistentCargo "turbine" "--release -p turbine";
+            buildPhase = persistentCargo "turbine" "--profile dev -p turbine";
             installPhase = ''
               runHook preInstall
-              install -Dm755 target/release/turbine $out/bin/turbine
+              install -Dm755 target/debug/turbine $out/bin/turbine
               runHook postInstall
             '';
             doCheck = false;
@@ -129,10 +129,10 @@
               buildInputs = (qtFor pkgs) ++ [ pkgs.libGL qtEnv ];
               # (Qt's setup hook sets QMAKE to qtbase's alone: the merged tree's.)
               preBuild = "export QMAKE=${qtEnv}/bin/qmake";
-              buildPhase = persistentCargo "turbine-app" "--release -p turbine-app";
+              buildPhase = persistentCargo "turbine-app" "--profile dev -p turbine-app";
               installPhase = ''
                 runHook preInstall
-                install -Dm755 target/release/turbine-app $out/bin/turbine-app
+                install -Dm755 target/debug/turbine-app $out/bin/turbine-app
                 mkdir -p $out/share/applications
                 cat > $out/share/applications/turbine.desktop <<DESKTOP
                 [Desktop Entry]
