@@ -157,6 +157,10 @@ impl Workbench {
                     if press {
                         self.shell.focus = shell::Focus::View(t);
                     }
+                    if t == Tab::OpenEditors {
+                        self.open_editors_mouse(m);
+                        return true;
+                    }
                     let list = if t == Tab::Timeline { &mut self.shell.timeline.list } else { &mut self.shell.outline.list };
                     let out = list.mouse(m);
                     match (t, out) {
@@ -191,7 +195,11 @@ impl Workbench {
             let st = if has_keys { s.menu_selected } else { Style { fg: s.frame_active.fg, ..line } };
             c.print(hdr.x + 1, hdr.y, &title, st);
             if let Some(b) = body {
-                let list = if t == Tab::Timeline { &mut self.shell.timeline.list } else { &mut self.shell.outline.list };
+                let list = match t {
+                    Tab::Timeline => &mut self.shell.timeline.list,
+                    Tab::OpenEditors => &mut self.shell.open_editors,
+                    _ => &mut self.shell.outline.list,
+                };
                 list.draw(c, b, theme, has_keys);
             }
         }

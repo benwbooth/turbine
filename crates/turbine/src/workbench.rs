@@ -29,6 +29,7 @@ mod inline_ai;
 mod lens;
 mod lsp_more;
 mod navigate;
+mod panels;
 mod peek;
 mod new_project;
 mod preview;
@@ -7255,6 +7256,77 @@ mod tests {
     }
 
     #[test]
+    fn problems_filter_by_text_and_severity() {
+        let (dir, mut wb) = project("pfilter");
+        wb.set_lsp_spawner(std::sync::Arc::new(|lang, root| Some(turbine_services::fake::fake_server().map(|rpc| LspClient::with_rpc(rpc, root, lang)))));
+        wb.open_path(&dir.join("src/main.rs"));
+        wait_until(&mut wb, "the server", |wb| wb.windows.last().is_some_and(|w| w.lsp_key.is_some()) && wb.lsp.values().all(|c| c.is_ready()));
+        for _ in 0..5 {
+            wb.tick(Instant::now());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        wb.windows.last_mut().unwrap().ed.diagnostics = vec![
+            DiagMark { line: 1, start: 0, end: 1, severity: 1, message: "unused variable x".into() },
+            DiagMark { line: 2, start: 0, end: 1, severity: 2, message: "unused import y".into() },
+            DiagMark { line: 3, start: 0, end: 1, severity: 1, message: "mismatched types".into() },
+        ];
+        keys(&mut wb, &["Ctrl+Shift+M"]);
+        let rows = |wb: &Workbench| wb.shell.problems.rows.iter().map(|r| r.text.clone()).collect::<Vec<_>>();
+        assert_eq!(rows(&wb).len(), 4);
+        // Ctrl+F: the field; "unused" keeps two; "!import" takes one away.
+        keys(&mut wb, &["Ctrl+F"]);
+        run(&mut wb, json!({"cmd": "type", "text": "unused"}));
+        wb.tick(Instant::now());
+        assert_eq!(rows(&wb), ["main.rs", "unused variable x", "unused import y"]);
+        run(&mut wb, json!({"cmd": "type", "text": " !import"}));
+        wb.tick(Instant::now());
+        assert_eq!(rows(&wb), ["main.rs", "unused variable x"]);
+        // (The counts stay every problem's.)
+        assert_eq!(wb.shell.problem_count, (2, 1));
+        // Esc clears it; the errors' toggle off leaves the warning.
+        keys(&mut wb, &["Esc"]);
+        assert!(wb.shell.pfilter.input.text.is_empty());
+        let mut surf = Surface::new(120, 36);
+        wb.render(&mut surf);
+        let t = surf.to_text();
+        let (y, line) = t.lines().enumerate().find(|(_, l)| l.contains("Filter (text")).expect("the filter row");
+        let x = line.chars().collect::<Vec<_>>().windows(3).position(|w| w.iter().collect::<String>() == "■ 2").unwrap() as i32;
+        wb.dispatch(Event::Mouse(MouseEvent { kind: MouseKind::Down(Button::Left), pos: Point::new(x, y as i32), mods: Mods::NONE }));
+        wb.tick(Instant::now());
+        assert_eq!(rows(&wb), ["main.rs", "unused import y"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn open_editors_lists_and_switches_and_closes() {
+        let (dir, mut wb) = project("openeds");
+        wb.open_path(&dir.join("src/main.rs"));
+        wb.open_path(&dir.join("notes.md"));
+        wb.run_command("view.open_editors");
+        wb.tick(Instant::now());
+        let rows = |wb: &Workbench| wb.shell.open_editors.rows.iter().map(|r| format!("{} {}", r.icon, r.text)).collect::<Vec<_>>();
+        assert!(rows(&wb).iter().any(|r| r.ends_with("main.rs")) && rows(&wb).iter().any(|r| r.ends_with("notes.md")), "{:?}", rows(&wb));
+        // The front one chosen; Enter on main.rs brings it to the front.
+        let main = wb.shell.open_editors.rows.iter().position(|r| r.text == "main.rs").unwrap();
+        wb.shell.focus = Focus::View(crate::dock::Tab::OpenEditors);
+        wb.shell.open_editors.select(main);
+        keys(&mut wb, &["Enter"]);
+        assert_eq!(wb.windows.last().unwrap().ed.doc.title(), "main.rs");
+        assert_eq!(wb.shell.focus, Focus::Editors);
+        // An unsaved one is marked; Delete on a saved one closes it.
+        run(&mut wb, json!({"cmd": "type", "text": "// x\n"}));
+        wb.tick(Instant::now());
+        assert!(rows(&wb).contains(&"● main.rs".to_string()), "{:?}", rows(&wb));
+        let toml = wb.shell.open_editors.rows.iter().position(|r| r.text == "notes.md").unwrap();
+        wb.shell.focus = Focus::View(crate::dock::Tab::OpenEditors);
+        wb.shell.open_editors.select(toml);
+        keys(&mut wb, &["Delete"]);
+        wb.tick(Instant::now());
+        assert!(!wb.windows.iter().any(|w| w.ed.doc.title() == "notes.md"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn search_finds_and_opens_a_line() {
         let (dir, mut wb) = project("search");
         keys(&mut wb, &["Ctrl+Shift+F"]);
@@ -7434,12 +7506,13 @@ mod tests {
         wait_until(&mut wb, "the outline", |wb| wb.shell.outline.list.rows.iter().any(|r| r.text.contains("main")));
         let l = wb.layout();
         let (main, secs) = wb.shell.dock.sections_in(Side::Left, l.left.unwrap()).unwrap();
-        assert_eq!(secs.len(), 2);
-        assert!(secs[0].2.is_some() && secs[1].2.is_none(), "Outline open, Timeline folded");
-        assert!(main.h >= 4 && wb.shell.outline.list.area == secs[0].2.unwrap());
+        // (Open Editors first, folded as VS Code has it; then Outline, Timeline.)
+        assert_eq!(secs.len(), 3);
+        assert!(secs[0].2.is_none() && secs[1].2.is_some() && secs[2].2.is_none(), "Open Editors folded, Outline open, Timeline folded");
+        assert!(main.h >= 4 && wb.shell.outline.list.area == secs[1].2.unwrap());
         // A click on an Outline row: the cursor (and view) at it.
         wb.goto_file(&dir.join("src/main.rs"), Some(2), 0);
-        let ob = secs[0].2.unwrap();
+        let ob = secs[1].2.unwrap();
         let row = wb.shell.outline.list.rows.iter().position(|r| r.text.contains("main")).unwrap();
         let at = Point::new(ob.x + 3, ob.y + (row - wb.shell.outline.list.scroll) as i32);
         wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Down(Button::Left), pos: at, mods: Mods::NONE }));
@@ -7447,30 +7520,30 @@ mod tests {
         let ed = &wb.windows.iter().rev().find(|w| w.ed.doc.path.as_deref() == Some(dir.join("src/main.rs").as_path())).unwrap().ed;
         assert_eq!(ed.cursor_line_col().0, wb.shell.outline.lines[row], "the cursor at the item");
         // Timeline: a click on its title opens it; it lists the commit.
-        let th = secs[1].1;
+        let th = secs[2].1;
         wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Down(Button::Left), pos: Point::new(th.x + 3, th.y), mods: Mods::NONE }));
         wait_until(&mut wb, "the timeline", |wb| wb.shell.timeline.list.rows.iter().any(|r| r.text == "First commit"));
         // Dragging the Outline's header resizes it.
         let (_, secs) = wb.shell.dock.sections_in(Side::Left, wb.layout().left.unwrap()).unwrap();
-        let (h, oh) = (secs[0].1, secs[0].2.unwrap().h);
+        let (h, oh) = (secs[1].1, secs[1].2.unwrap().h);
         let at = Point::new(h.right() - 3, h.y);
         wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Down(Button::Left), pos: at, mods: Mods::NONE }));
         wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Drag(Button::Left), pos: Point::new(at.x, at.y - 2), mods: Mods::NONE }));
         wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Up(Button::Left), pos: Point::new(at.x, at.y - 2), mods: Mods::NONE }));
         let (_, secs) = wb.shell.dock.sections_in(Side::Left, wb.layout().left.unwrap()).unwrap();
-        assert_eq!(secs[0].2.unwrap().h, oh + 2);
+        assert_eq!(secs[1].2.unwrap().h, oh + 2);
         // And down, with the Outline's own list under the pointer (it has the keys).
         wb.shell.focus = shell::Focus::View(crate::dock::Tab::Outline);
-        let h = secs[0].1;
+        let h = secs[1].1;
         let at = Point::new(h.right() - 3, h.y);
         wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Down(Button::Left), pos: at, mods: Mods::NONE }));
         wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Drag(Button::Left), pos: Point::new(at.x, at.y + 3), mods: Mods::NONE }));
         wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Up(Button::Left), pos: Point::new(at.x, at.y + 3), mods: Mods::NONE }));
         let (_, secs) = wb.shell.dock.sections_in(Side::Left, wb.layout().left.unwrap()).unwrap();
-        assert_eq!(secs[0].2.unwrap().h, oh - 1);
+        assert_eq!(secs[1].2.unwrap().h, oh - 1);
         // Enter on the commit: its change as a diff page.
         let (_, secs) = wb.shell.dock.sections_in(Side::Left, wb.layout().left.unwrap()).unwrap();
-        let b = secs[1].2.unwrap();
+        let b = secs[2].2.unwrap();
         for _ in 0..2 {
             wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Down(Button::Left), pos: Point::new(b.x + 3, b.y), mods: Mods::NONE }));
             wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Up(Button::Left), pos: Point::new(b.x + 3, b.y), mods: Mods::NONE }));

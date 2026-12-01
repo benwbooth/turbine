@@ -33,6 +33,8 @@ pub enum Tab {
     Problems,
     /// The current file's history (git), a section under the Explorer.
     Timeline,
+    /// Every open editor, a section under the Explorer.
+    OpenEditors,
     /// The panel's own tabs, as VS Code's: each opens its window (which
     /// then takes the tab's place) when it's picked.
     Output,
@@ -52,6 +54,7 @@ impl Tab {
             Tab::Extensions => "Extensions",
             Tab::Problems => "Problems",
             Tab::Timeline => "Timeline",
+            Tab::OpenEditors => "Open Editors",
             Tab::Output => "Output",
             Tab::DebugConsole => "Debug Console",
             Tab::Terminal => "Terminal",
@@ -69,6 +72,7 @@ impl Tab {
             Tab::Extensions => "X",
             Tab::Problems => "P",
             Tab::Timeline => "M",
+            Tab::OpenEditors => "W",
             Tab::Output => "L",
             Tab::DebugConsole => "C",
             Tab::Terminal => "T",
@@ -171,7 +175,7 @@ impl Default for Dock {
             crumbs_hidden: false,
             icons: false,
             maximized: false,
-            sections: vec![(Tab::Outline, true, 10), (Tab::Timeline, false, 8)],
+            sections: vec![(Tab::OpenEditors, false, 6), (Tab::Outline, true, 10), (Tab::Timeline, false, 8)],
             drag: None,
         }
     }

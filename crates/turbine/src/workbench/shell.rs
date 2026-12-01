@@ -37,6 +37,11 @@ pub(super) struct Shell {
     pub search: Search,
     pub scm: Scm,
     pub problems: ListView,
+    /// The Problems view's filter field and toggles.
+    pub pfilter: super::panels::ProblemsFilter,
+    /// Open Editors (a section under the Explorer): its rows' windows.
+    pub open_editors: ListView,
+    pub open_editor_ids: Vec<Option<u32>>,
     /// Where each Problems row goes (None for a file's heading).
     pub problem_at: Vec<Option<(PathBuf, usize, usize)>>,
     pub problem_count: (usize, usize),
@@ -129,6 +134,9 @@ impl Shell {
             search: Search::default(),
             scm: Scm::default(),
             problems: ListView::new(),
+            pfilter: Default::default(),
+            open_editors: ListView::new(),
+            open_editor_ids: Vec::new(),
             problem_at: Vec::new(),
             problem_count: (0, 0),
             debug_view: ListView::new(),
@@ -334,7 +342,13 @@ impl Workbench {
             let (Some(r), Some(t)) = (l.part(side), self.shell.dock.part(side).current()) else { continue };
             let inner = Dock::content(r);
             let below_field = Rect::new(inner.x, inner.y + 2, inner.w, (inner.h - 2).max(0));
-            let area = if matches!(t, Tab::Search | Tab::Scm) { below_field } else { inner };
+            let area = if matches!(t, Tab::Search | Tab::Scm) {
+                below_field
+            } else if t == Tab::Problems {
+                Rect::new(inner.x, inner.y + 1, inner.w, (inner.h - 1).max(0))
+            } else {
+                inner
+            };
             // (The Explorer above its sections.)
             if let Some((main, secs)) = self.shell.dock.sections_in(side, r) {
                 self.shell.explorer.list.area = main;
@@ -571,6 +585,7 @@ impl Workbench {
             Tab::Extensions => "\u{eae6}",
             Tab::Problems => "\u{ea6c}",
             Tab::Timeline => "\u{ea82}",
+            Tab::OpenEditors => "\u{eaf0}",
             Tab::Output => "\u{eb9d}",
             Tab::DebugConsole => "\u{eb8e}",
             Tab::Terminal => "\u{ea85}",
@@ -639,6 +654,7 @@ impl Workbench {
             }
         }
         self.update_problems();
+        self.update_open_editors();
         self.update_debug_view();
         if let Some(p) = &mut self.shell.palette {
             p.poll();
@@ -777,54 +793,50 @@ impl Workbench {
         let mut rows = Vec::new();
         let mut at = Vec::new();
         let (mut errors, mut warnings) = (0, 0);
+        let icon = |sev: u8| match sev {
+            1 => ("■", vga::LIGHT_RED),
+            2 => ("▲", vga::YELLOW),
+            _ => ("i", vga::LIGHT_CYAN),
+        };
+        // (Each file's problems, as the filter keeps them: (severity,
+        // message, line, column).)
+        let mut files: Vec<(String, PathBuf, Vec<(u8, String, usize, usize)>)> = Vec::new();
         for w in &self.windows {
             if w.ed.diagnostics.is_empty() || w.term.is_some() {
                 continue;
             }
             let path = w.ed.doc.path.clone().unwrap_or_default();
-            let mut diags: Vec<_> = w.ed.diagnostics.iter().collect();
-            diags.sort_by_key(|d| (d.severity, d.line));
-            rows.push(Row::new(w.ed.doc.title()).heading().detail(format!("{}", diags.len())));
-            at.push(None);
-            for d in diags {
-                let (icon, fg) = match d.severity {
-                    1 => {
-                        errors += 1;
-                        ("■", vga::LIGHT_RED)
-                    }
-                    2 => {
-                        warnings += 1;
-                        ("▲", vga::YELLOW)
-                    }
-                    _ => ("i", vga::LIGHT_CYAN),
-                };
-                rows.push(Row::new(d.message.lines().next().unwrap_or("").to_string()).indent(1).icon(icon).fg(fg).detail(format!("{}:{}", d.line + 1, d.start + 1)));
-                at.push(Some((path.clone(), d.line, d.start)));
-            }
+            let mut diags: Vec<_> = w.ed.diagnostics.iter().map(|d| (d.severity, d.message.lines().next().unwrap_or("").to_string(), d.line, d.start)).collect();
+            diags.sort_by_key(|d| (d.0, d.2));
+            files.push((w.ed.doc.title(), path, diags));
         }
         // (Files a build reported on that aren't open.)
         for (path, probs) in self.closed_file_problems() {
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            rows.push(Row::new(name).heading().detail(format!("{}", probs.len())));
+            let probs = probs.iter().map(|p| (p.severity, p.message.lines().next().unwrap_or("").to_string(), p.line, p.col)).collect();
+            files.push((name, path, probs));
+        }
+        let filter = &self.shell.pfilter;
+        let mut hidden = 0;
+        for (name, path, probs) in files {
+            errors += probs.iter().filter(|p| p.0 == 1).count();
+            warnings += probs.iter().filter(|p| p.0 == 2).count();
+            let file = path.display().to_string();
+            let kept: Vec<_> = probs.iter().filter(|p| filter.keeps(p.0, &p.1, &file)).collect();
+            hidden += probs.len() - kept.len();
+            if kept.is_empty() {
+                continue;
+            }
+            rows.push(Row::new(name).heading().detail(format!("{}", kept.len())));
             at.push(None);
-            for p in probs {
-                let (icon, fg) = match p.severity {
-                    1 => {
-                        errors += 1;
-                        ("■", vga::LIGHT_RED)
-                    }
-                    2 => {
-                        warnings += 1;
-                        ("▲", vga::YELLOW)
-                    }
-                    _ => ("i", vga::LIGHT_CYAN),
-                };
-                rows.push(Row::new(p.message.lines().next().unwrap_or("").to_string()).indent(1).icon(icon).fg(fg).detail(format!("{}:{}", p.line + 1, p.col + 1)));
-                at.push(Some((path.clone(), p.line, p.col)));
+            for (sev, msg, line, col) in kept {
+                let (ic, fg) = icon(*sev);
+                rows.push(Row::new(msg.clone()).indent(1).icon(ic).fg(fg).detail(format!("{}:{}", line + 1, col + 1)));
+                at.push(Some((path.clone(), *line, *col)));
             }
         }
         if rows.is_empty() {
-            rows.push(Row::new("No problems have been detected."));
+            rows.push(Row::new(if hidden > 0 { format!("No problems match the filter ({hidden} hidden).") } else { "No problems have been detected.".to_string() }));
             at.push(None);
         }
         if self.shell.problem_at != at || self.shell.problems.rows.len() != rows.len() {
@@ -1152,6 +1164,11 @@ impl Workbench {
         match cmd {
             "view.files" => self.show_tab(Tab::Explorer),
             "view.outline" => self.show_section(Tab::Outline),
+            "view.open_editors" => self.show_section(Tab::OpenEditors),
+            "problems.filter" => {
+                self.run_command("view.problems");
+                self.shell.pfilter.in_field = true;
+            }
             "view.timeline" => self.show_section(Tab::Timeline),
             "view.search" | "search.files" => self.show_tab(Tab::Search),
             "view.scm" => self.show_tab(Tab::Scm),
@@ -1256,6 +1273,16 @@ impl Workbench {
         let cs = k.mods.ctrl && k.mods.shift && !k.mods.alt;
         // (Vim keeps Ctrl+B and Ctrl+J in its editors: they're its keys.)
         let vim_editor = self.shell.focus == Focus::Editors && self.keymap == Keymap::Vim && self.windows.last().is_some_and(|w| w.dock.is_none() && !w.is_terminal());
+        // (Ctrl+F in Problems: its filter, as VS Code's.)
+        if self.shell.palette.is_none() && self.shell.focus == Focus::View(Tab::Problems) && k.is_ctrl('f') && !k.mods.shift {
+            self.shell.pfilter.in_field = true;
+            return true;
+        }
+        // (Esc in its filter: cleared first, then back to the list.)
+        if self.shell.palette.is_none() && self.shell.focus == Focus::View(Tab::Problems) && self.shell.pfilter.in_field && k.is(Key::Esc, Mods::NONE) {
+            self.problems_key(k);
+            return true;
+        }
         if self.shell.palette.is_some() {
             self.palette_key(k);
             return true;
@@ -1514,11 +1541,8 @@ impl Workbench {
                     }
                 }
             }
-            Tab::Problems => {
-                if let ListOut::Activated(i) = self.shell.problems.key(k) {
-                    self.problem_goto(i);
-                }
-            }
+            Tab::Problems => self.problems_key(k),
+            Tab::OpenEditors => self.open_editors_key(k),
             Tab::Debug => {
                 // Delete on a watch removes it.
                 let sel = self.shell.debug_view.selected;
@@ -1873,6 +1897,7 @@ impl Workbench {
             Tab::Debug => &mut self.shell.debug_view,
             Tab::Extensions => &mut self.shell.extensions.list,
             Tab::Timeline => &mut self.shell.timeline.list,
+            Tab::OpenEditors => &mut self.shell.open_editors,
             Tab::Pane(_) | Tab::Output | Tab::DebugConsole | Tab::Terminal => return None,
         })
     }
@@ -1888,6 +1913,15 @@ impl Workbench {
                     self.shell.search.field = (m.pos.y - content.y) as u8;
                 }
             }
+            return;
+        }
+        // The Problems filter, its first row.
+        if t == Tab::Problems && m.pos.y == content.y {
+            self.problems_filter_click(m, Rect::new(content.x, content.y, content.w, 1));
+            return;
+        }
+        if t == Tab::OpenEditors {
+            self.open_editors_mouse(m);
             return;
         }
         // The Source Control message, its first row.
@@ -1908,6 +1942,7 @@ impl Workbench {
             match t {
                 Tab::Search => self.shell.search.in_field = false,
                 Tab::Scm => self.shell.scm.in_field = false,
+                Tab::Problems => self.shell.pfilter.in_field = false,
                 _ => {}
             }
         }
@@ -2181,6 +2216,12 @@ impl Workbench {
                     let top = SEARCH_LIST_TOP;
                     sr.list.draw(c, Rect::new(inner.x, inner.y + top, inner.w, (inner.h - top).max(0)), theme, f && !sr.in_field);
                 }
+                Some(Tab::Problems) => {
+                    let f = view_focus(Tab::Problems);
+                    self.draw_problems_filter(c, Rect::new(inner.x, inner.y, inner.w, 1), theme, f);
+                    let in_field = self.shell.pfilter.in_field;
+                    self.shell.problems.draw(c, Rect::new(inner.x, inner.y + 1, inner.w, (inner.h - 1).max(0)), theme, f && !in_field);
+                }
                 Some(Tab::Scm) => {
                     let f = view_focus(Tab::Scm);
                     let sc = &mut self.shell.scm;
@@ -2335,7 +2376,11 @@ impl Workbench {
                 for (st, hdr, body) in secs {
                     pn = pn.child(Node::new(format!("section.{}", st.key()), "button", st.name(), hdr).tip(format!("{}: click to fold or open, drag to resize", st.name())));
                     let Some(b) = body else { continue };
-                    let list = if st == Tab::Timeline { &self.shell.timeline.list } else { &self.shell.outline.list };
+                    let list = match st {
+                        Tab::Timeline => &self.shell.timeline.list,
+                        Tab::OpenEditors => &self.shell.open_editors,
+                        _ => &self.shell.outline.list,
+                    };
                     let mut ln = list.node(&format!("view.{}", st.key()), st.name(), self.shell.focus == Focus::View(st));
                     ln.rect = b;
                     if st == Tab::Outline {
@@ -2436,6 +2481,8 @@ pub(super) fn join_borders(surf: &mut turbine_ui::Surface, parts: &[Rect]) {
 /// Commands the palette offers that no menu does: (label, keys, command).
 pub(super) const PALETTE_ONLY: &[(&str, &str, &str)] = &[
     ("View: Timeline", "", "view.timeline"),
+    ("View: Open Editors", "", "view.open_editors"),
+    ("Problems: Focus Filter", "", "problems.filter"),
     ("View: Reopen Closed Editor", "Ctrl+Shift+T", "editor.reopen"),
     ("View: Pin Editor", "", "tab.pin"),
     ("View: Close Other Editors in Group", "", "tab.close_others"),
