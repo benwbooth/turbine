@@ -115,7 +115,6 @@ impl Workbench {
                 // (Its own session, now that it's known where.)
                 self.session.restored = false;
                 self.restore_session();
-                self.set_title_for_remote();
             }
             Err(e) => {
                 self.remote.failed = Some(e.to_string());
@@ -126,8 +125,6 @@ impl Workbench {
             }
         }
     }
-
-    fn set_title_for_remote(&mut self) {}
 
     /// The status bar's remote item (VS Code's at its far left): where
     /// the window is, and a menu for it.

@@ -1321,7 +1321,13 @@ impl Workbench {
 
     /// The active window's title (for a desktop window's title).
     pub fn title(&self) -> String {
-        self.windows.last().map(|w| w.win.title.clone()).unwrap_or_default()
+        let t = self.windows.last().map(|w| w.win.title.clone()).unwrap_or_default();
+        // (A window on another host says which, as VS Code's does.)
+        match &self.remote.host {
+            Some(h) if t.is_empty() => format!("[SSH: {h}]"),
+            Some(h) => format!("{t} [SSH: {h}]"),
+            None => t,
+        }
     }
 
     /// A whole theme: its controls' look (and what comes with it), then
