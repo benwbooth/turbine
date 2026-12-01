@@ -74,6 +74,11 @@ fn a_window_on_another_host() {
     req(&mut wb, serde_json::json!({"cmd": "type", "text": " and more"}));
     req(&mut wb, serde_json::json!({"cmd": "key", "key": "Ctrl+S"}));
     wait(&mut wb, "the save", 30, |_| std::fs::read_to_string(&f).is_ok_and(|t| t == "a needle here and more\n"));
+    // Searched there (by ripgrep, when the host has it).
+    wb.run_command("view.search");
+    req(&mut wb, serde_json::json!({"cmd": "type", "text": "needle"}));
+    req(&mut wb, serde_json::json!({"cmd": "key", "key": "Enter"}));
+    wait(&mut wb, "the search", 30, |wb| screen(wb).contains("1 results in 1 files"));
     // Tests found and run there.
     if go {
         wb.run_command("view.testing");

@@ -970,6 +970,44 @@ pub fn globs(list: &str) -> Vec<regex::Regex> {
         .collect()
 }
 
+/// A search run by ripgrep on the window's host: what a walk here would
+/// find (hidden files too; build output, dependencies and binaries not),
+/// None when rg couldn't run.
+fn rg_search(root: &Path, body: &str, case: bool, include: &[regex::Regex], exclude: &[regex::Regex]) -> Option<Vec<(PathBuf, usize, String)>> {
+    let mut c = turbine_host::command("rg").args(["--no-heading", "--line-number", "--with-filename", "--null", "--color", "never", "--no-messages", "--hidden", "--no-ignore", "--max-filesize", "4M", "--max-columns", "400"]);
+    for d in [".git", ".hg", ".svn", "target", "node_modules", ".direnv", "result", "__pycache__", ".venv", "dist", "build"] {
+        c = c.arg("-g").arg(format!("!{d}/"));
+    }
+    if !case {
+        c = c.arg("-i");
+    }
+    let mut child = c.arg("-e").arg(body).arg("--").arg(root.display().to_string()).build().stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok()?;
+    let out = child.stdout.take()?;
+    let mut hits = Vec::new();
+    use std::io::BufRead;
+    for line in std::io::BufReader::new(out).split(b'\n').map_while(Result::ok) {
+        // path NUL line:text
+        let Some(z) = line.iter().position(|b| *b == 0) else { continue };
+        let p = PathBuf::from(String::from_utf8_lossy(&line[..z]).into_owned());
+        let rest = String::from_utf8_lossy(&line[z + 1..]).into_owned();
+        let Some((n, text)) = rest.split_once(':') else { continue };
+        let Ok(n) = n.parse::<usize>() else { continue };
+        let r = p.strip_prefix(root).unwrap_or(&p).to_string_lossy().into_owned();
+        if exclude.iter().any(|g| g.is_match(&r)) || (!include.is_empty() && !include.iter().any(|g| g.is_match(&r))) {
+            continue;
+        }
+        hits.push((p, n.saturating_sub(1), text.trim().chars().take(200).collect()));
+        if hits.len() >= MAX_HITS {
+            let _ = child.kill();
+            break;
+        }
+    }
+    let st = child.wait().ok()?;
+    hits.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
+    // (rg: 0 found, 1 none found, 2 trouble.)
+    (st.code() != Some(2) || !hits.is_empty()).then_some(hits)
+}
+
 impl Search {
     /// The query as a pattern, by the toggles (a bad regular expression:
     /// why).
@@ -981,6 +1019,13 @@ impl Search {
         let body = if self.regex { q.to_string() } else { regex::escape(q) };
         let body = if self.word { format!(r"\b(?:{body})\b") } else { body };
         regex::RegexBuilder::new(&body).case_insensitive(!self.case).build().map_err(|e| format!("Bad regular expression: {e}"))
+    }
+
+    /// The query as ripgrep's pattern (its regex syntax is Rust's too).
+    fn pattern_body(&self) -> String {
+        let q = self.query.text.trim();
+        let body = if self.regex { q.to_string() } else { regex::escape(q) };
+        if self.word { format!(r"\b(?:{body})\b") } else { body }
     }
 
     /// Search `root` for the query, in the background.
@@ -998,7 +1043,16 @@ impl Search {
         self.started = Some(Instant::now());
         self.status = "Searching…".into();
         let root = root.to_path_buf();
+        let (case, body) = (self.case, self.pattern_body());
         std::thread::spawn(move || {
+            // (On another host with ripgrep: searched there, not file by file
+            // over SFTP.)
+            if !turbine_host::fs::local() && turbine_host::current().which("rg", None, true).is_some() {
+                if let Some(hits) = rg_search(&root, &body, case, &include, &exclude) {
+                    let _ = tx.send(colour_hits(hits, Some(&re)));
+                    return;
+                }
+            }
             let mut hits = Vec::new();
             let base = root.clone();
             let rel = move |p: &Path| p.strip_prefix(&base).unwrap_or(p).to_string_lossy().into_owned();
@@ -1728,6 +1782,30 @@ mod tests {
             assert!(t.elapsed() < Duration::from_secs(5), "timed out");
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// (Runs rg, when it's installed.)
+    #[test]
+    fn ripgrep_search_finds_what_the_walk_would() {
+        if std::process::Command::new("rg").arg("--version").output().is_err() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("turbine-rg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("target")).unwrap();
+        std::fs::create_dir_all(dir.join(".config")).unwrap();
+        std::fs::write(dir.join("a.txt"), "one\nNeedle here\nnone\n").unwrap();
+        std::fs::write(dir.join("b.md"), "a needle: with a colon\n").unwrap();
+        std::fs::write(dir.join(".config/c.txt"), "needle hidden\n").unwrap();
+        std::fs::write(dir.join("target/d.txt"), "needle in build output\n").unwrap();
+        std::fs::write(dir.join("e.bin"), b"needle\0\x01binary").unwrap();
+        let rel = |h: &[(PathBuf, usize, String)]| h.iter().map(|(p, n, t)| (p.strip_prefix(&dir).unwrap().display().to_string(), *n, t.clone())).collect::<Vec<_>>();
+        let hits = rg_search(&dir, "needle", false, &[], &[]).unwrap();
+        assert_eq!(rel(&hits), [(".config/c.txt".into(), 0, "needle hidden".into()), ("a.txt".into(), 1, "Needle here".into()), ("b.md".into(), 0, "a needle: with a colon".into())]);
+        // Case, and the include/exclude globs.
+        assert_eq!(rel(&rg_search(&dir, "needle", true, &[], &globs("*.md")).unwrap()).len(), 1);
+        assert_eq!(rel(&rg_search(&dir, "needle", false, &globs("*.md"), &[]).unwrap()).len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
