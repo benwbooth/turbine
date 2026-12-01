@@ -1038,6 +1038,55 @@ mod tests {
         assert_eq!(t.find(None), 0);
     }
 
+    /// zsh with Turbine's integration (through its ZDOTDIR), in a home of
+    /// its own with a .zshrc and .zshenv of the user's to be read too.
+    #[test]
+    fn zsh_marks_its_commands() {
+        let on_path = std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join("zsh")).find(|z| z.is_file()));
+        let Some(zsh) = on_path.or_else(|| ["/run/current-system/sw/bin/zsh", "/usr/bin/zsh", "/bin/zsh"].iter().map(std::path::PathBuf::from).find(|b| b.exists())).map(|b| b.display().to_string()) else {
+            eprintln!("no zsh: skipped");
+            return;
+        };
+        let home = std::env::temp_dir().join(format!("turbine-zsh-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&home);
+        std::fs::write(home.join(".zshenv"), "export FROM_ZSHENV=yes\n").unwrap();
+        std::fs::write(home.join(".zshrc"), "PROMPT='%% '\nexport FROM_ZSHRC=yes\n").unwrap();
+        // (The user's ZDOTDIR is their home here, not the real one.)
+        let (argv, env) = {
+            let old = std::env::var_os("ZDOTDIR");
+            unsafe { std::env::set_var("ZDOTDIR", &home) };
+            let r = shell_integration(vec![zsh, "-l".into()]);
+            match old {
+                Some(o) => unsafe { std::env::set_var("ZDOTDIR", o) },
+                None => unsafe { std::env::remove_var("ZDOTDIR") },
+            }
+            r
+        };
+        assert!(env.iter().any(|(k, _)| k == "ZDOTDIR"), "{env:?}");
+        let mut env = env;
+        env.push(("HOME".into(), home.display().to_string()));
+        let mut t = Terminal::spawn(&Spawn { argv, env, cwd: Some(home.clone()) }, 60, 20).unwrap();
+        let wait = |t: &mut Terminal, f: &dyn Fn(&Terminal) -> bool| {
+            let start = Instant::now();
+            while !f(t) {
+                t.pump();
+                std::thread::sleep(Duration::from_millis(10));
+                assert!(start.elapsed() < Duration::from_secs(10), "marks: {:?}\n{}", t.marks(), t.all_text().join("\n"));
+            }
+        };
+        wait(&mut t, &|t| t.marks().len() == 1);
+        t.write(b"true\r");
+        wait(&mut t, &|t| t.marks().len() == 2);
+        t.write(b"false\r");
+        wait(&mut t, &|t| t.marks().len() == 3);
+        t.write(b"echo $FROM_ZSHENV $FROM_ZSHRC\r");
+        wait(&mut t, &|t| t.marks().len() == 4);
+        assert_eq!(t.marks().iter().map(|m| m.exit).collect::<Vec<_>>(), [Some(0), Some(1), Some(0), None]);
+        // (The user's own files were read.)
+        assert!(t.all_text().iter().any(|l| l.trim() == "yes yes"), "{}", t.all_text().join("\n"));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     /// bash with Turbine's integration, in a home of its own.
     #[test]
     fn bash_marks_its_commands() {
