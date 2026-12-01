@@ -14,7 +14,27 @@ struct Edit {
     cursor_before: usize,
 }
 
-#[derive(Clone, Debug)]
+/// An edit as a language server's incremental sync wants it: the range it
+/// replaced, as (line, UTF-16 column) in the text just before it, and its
+/// text; the document's version after it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SyncChange {
+    pub version: u64,
+    pub start: (u32, u32),
+    pub end: (u32, u32),
+    pub text: String,
+}
+
+/// Edits kept for incremental sync, at most (older ones: the whole text).
+const SYNC_LOG: usize = 512;
+
+static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn new_uid() -> u64 {
+    NEXT_UID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+#[derive(Debug)]
 pub struct Document {
     pub rope: Rope,
     pub path: Option<PathBuf>,
@@ -32,6 +52,38 @@ pub struct Document {
     /// The text as last opened or saved: (its length in bytes, a hash),
     /// so an edit back to it (or an empty Untitled) isn't "modified".
     saved: (usize, u64),
+    /// This document (a copy is another): a language server's sync knows
+    /// the edits it's sent are this one's.
+    pub uid: u64,
+    /// The latest edits, for incremental sync; the version they reach;
+    /// before which version they can't say what changed.
+    sync_log: std::collections::VecDeque<SyncChange>,
+    logged: u64,
+    sync_floor: u64,
+}
+
+impl Clone for Document {
+    fn clone(&self) -> Self {
+        Document {
+            rope: self.rope.clone(),
+            path: self.path.clone(),
+            encoding: self.encoding,
+            bom: self.bom,
+            line_ending: self.line_ending,
+            lossy: self.lossy,
+            dirty: self.dirty,
+            version: self.version,
+            undo: self.undo.clone(),
+            redo: self.redo.clone(),
+            open_group: self.open_group,
+            saved: self.saved,
+            // (A copy edited apart from it isn't it: its own history.)
+            uid: new_uid(),
+            sync_log: Default::default(),
+            logged: self.version,
+            sync_floor: self.version,
+        }
+    }
 }
 
 /// A text's hash, the same however the rope splits it.
@@ -65,7 +117,53 @@ impl Document {
             redo: Vec::new(),
             open_group: false,
             saved: (0, text_hash(&Rope::new())),
+            uid: new_uid(),
+            sync_log: Default::default(),
+            logged: 0,
+            sync_floor: 0,
         }
+    }
+
+    /// A char offset as a language server's position: (line, UTF-16 column).
+    pub fn lsp_pos(&self, ch: usize) -> (u32, u32) {
+        let ch = ch.min(self.rope.len_chars());
+        let line = self.rope.char_to_line(ch);
+        let col: usize = self.rope.line(line).chars().take(ch - self.rope.line_to_char(line)).map(char::len_utf16).sum();
+        (line as u32, col as u32)
+    }
+
+    /// Note an edit (about to be made, in the text as it is) for sync.
+    fn log_sync(&mut self, at: usize, removed_chars: usize, inserted: &str, version_after: u64) {
+        // (Line breaks a server doesn't count as ropey does: the whole text.)
+        let odd = |t: &str| t.contains(['\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}']);
+        let removed_odd = removed_chars > 0 && odd(&self.rope.slice(at..(at + removed_chars).min(self.rope.len_chars())).to_string());
+        if odd(inserted) || removed_odd {
+            self.sync_log.clear();
+            self.sync_floor = version_after;
+            return;
+        }
+        let start = self.lsp_pos(at);
+        let end = self.lsp_pos(at + removed_chars);
+        self.sync_log.push_back(SyncChange { version: version_after, start, end, text: inserted.to_string() });
+        if self.sync_log.len() > SYNC_LOG {
+            self.sync_log.pop_front();
+        }
+    }
+
+    /// The edits since `version`, in order, for a server's incremental
+    /// sync; None when they're not all known (the whole text, then).
+    pub fn changes_since(&self, version: u64) -> Option<Vec<SyncChange>> {
+        if self.logged != self.version || version < self.sync_floor || version > self.version {
+            return None;
+        }
+        if version == self.version {
+            return Some(Vec::new());
+        }
+        // (The log has to reach back to the first edit after `version`.)
+        if self.sync_log.front().is_none_or(|c| c.version > version + 1) {
+            return None;
+        }
+        Some(self.sync_log.iter().filter(|c| c.version > version).cloned().collect())
     }
 
     pub fn from_str(text: &str) -> Self {
@@ -255,10 +353,12 @@ impl Document {
 
     fn apply(&mut self, e: Edit) {
         let n = e.removed.chars().count();
+        self.log_sync(e.at, n, &e.inserted, self.version + 1);
         self.rope.remove(e.at..e.at + n);
         self.rope.insert(e.at, &e.inserted);
         self.update_dirty();
         self.version += 1;
+        self.logged = self.version;
         self.redo.clear();
         let typing = e.removed.is_empty() && e.inserted.chars().count() == 1 && !e.inserted.contains('\n');
         if self.open_group && typing {
@@ -283,6 +383,7 @@ impl Document {
         let mut cursor = 0;
         for e in group.iter().rev() {
             let n = e.inserted.chars().count();
+            self.log_sync(e.at, n, &e.removed, self.version + 1);
             self.rope.remove(e.at..e.at + n);
             self.rope.insert(e.at, &e.removed);
             cursor = e.cursor_before;
@@ -290,6 +391,7 @@ impl Document {
         self.redo.push(group);
         self.update_dirty();
         self.version += 1;
+        self.logged = self.version;
         Some(cursor)
     }
 
@@ -299,6 +401,7 @@ impl Document {
         let mut cursor = 0;
         for e in &group {
             let n = e.removed.chars().count();
+            self.log_sync(e.at, n, &e.inserted, self.version + 1);
             self.rope.remove(e.at..e.at + n);
             self.rope.insert(e.at, &e.inserted);
             cursor = e.at + e.inserted.chars().count();
@@ -306,6 +409,7 @@ impl Document {
         self.undo.push(group);
         self.update_dirty();
         self.version += 1;
+        self.logged = self.version;
         Some(cursor)
     }
 }
@@ -313,6 +417,62 @@ impl Document {
 #[cfg(test)]
 mod dirty_tests {
     use super::*;
+
+    /// The edits a server would get, applied to the text it had, make the
+    /// text Turbine has: typing, replacing across lines, wide characters,
+    /// undo and redo.
+    #[test]
+    fn sync_changes_rebuild_the_text() {
+        fn apply(text: &str, cs: &[SyncChange]) -> String {
+            let mut lines: String = text.to_string();
+            for c in cs {
+                let off = |(l, col): (u32, u32), t: &str| {
+                    let mut b = 0;
+                    for (i, line) in t.split_inclusive('\n').enumerate() {
+                        if i == l as usize {
+                            let mut u = 0;
+                            for (bi, ch) in line.char_indices() {
+                                if u >= col {
+                                    return b + bi;
+                                }
+                                u += ch.len_utf16() as u32;
+                            }
+                            return b + line.len();
+                        }
+                        b += line.len();
+                    }
+                    t.len()
+                };
+                let (a, z) = (off(c.start, &lines), off(c.end, &lines));
+                lines.replace_range(a..z, &c.text);
+            }
+            lines
+        }
+        let mut d = Document::from_str("fn main() {\n    let x = 1;\n}\n");
+        let base = d.rope.to_string();
+        let v0 = d.version;
+        d.insert(3, "😀", 0);
+        d.insert(5, "b", 0);
+        d.replace(10, 20, "X\nY", 0);
+        d.remove(0, 2, 0);
+        assert_eq!(apply(&base, &d.changes_since(v0).unwrap()), d.rope.to_string());
+        let mid = (d.version, d.rope.to_string());
+        d.undo();
+        d.undo();
+        d.redo();
+        assert_eq!(apply(&mid.1, &d.changes_since(mid.0).unwrap()), d.rope.to_string());
+        assert_eq!(apply(&base, &d.changes_since(v0).unwrap()), d.rope.to_string());
+        // (Nothing new: nothing; a copy has no history to give.)
+        assert_eq!(d.changes_since(d.version), Some(vec![]));
+        assert!(d.clone().changes_since(v0).is_none());
+        // A line separator the server wouldn't count: the whole text.
+        let v = d.version;
+        d.insert(0, "\u{2028}", 0);
+        assert!(d.changes_since(v).is_none());
+        let v = d.version;
+        d.insert(0, "a", 0);
+        assert_eq!(d.changes_since(v).map(|c| c.len()), Some(1));
+    }
 
     #[test]
     fn back_to_the_saved_text_is_not_modified() {

@@ -21,7 +21,7 @@ What Turbine does today (2026-12-01), and what it doesn't yet. The manual
 | Vim mode (turbine-vi, from tessh): operators, text objects, registers, marks, dot, ex (:s :g :norm :sort ranges), macros, Ctrl-W windows, :sp/:vs into editor groups | done |
 | Keymaps: CUA (DOS), VS Code's (Cursor's) and Vim; Keyboard Shortcuts editor (any key, chords of any length, VS Code's keybindings.json) | done |
 | tree-sitter highlighting on a worker thread: built-in grammars + Helix's ~250 on demand | done |
-| LSP: ~25 languages' servers found (or run through `nix shell`), diagnostics, completion, hover, signature help, go to definition/declaration/type/implementations, references, rename, code actions and quick fixes, formatting, inlay hints, semantic tokens, document/workspace symbols, Code Lens, Peek, Call Hierarchy | done |
+| LSP: ~25 languages' servers found (or run through `nix shell`), diagnostics, completion, hover, signature help, go to definition/declaration/type/implementations, references, rename, code actions and quick fixes, formatting, inlay hints, semantic tokens, document/workspace symbols, Code Lens, Peek, Call Hierarchy; incremental sync (only the edits sent, where the server takes them) | done |
 | DAP: lldb-dap/codelldb/gdb, debugpy, dlv and more (or `nix shell`); breakpoints with conditions, hit counts and log messages; watches; Evaluate/Modify; Immediate window; nested variables; launch.json (launch and attach); build before run | done (debugpy and dlv tested live) |
 | Testing view (Test Explorer): Rust, pytest, Go, Jest, Vitest; run all / file / one / failed / last, debug one; failures as lenses where they failed; Ctrl+; chords | done (all five runners tested live) |
 | Source control: status, stage/unstage, commit, branches, diffs, gutter change marks, blame, Timeline, merge conflicts with Accept lenses and a merge editor | done |
@@ -45,7 +45,6 @@ What Turbine does today (2026-12-01), and what it doesn't yet. The manual
 | Remote: Windows hosts (needs PowerShell commands), Dev Containers | planned |
 | Emacs keymap | planned |
 | Emmet | planned |
-| LSP incremental sync (whole text is sent) | planned |
 | Archive and PDF viewers inside Turbine (they open in their apps) | planned |
 | Vim: vimrc, `"+` through the system clipboard | planned |
 | App: row textures instead of a full repaint, smooth scrolling | planned |

@@ -81,6 +81,16 @@ enum LspReq {
     Rename,
 }
 
+/// An editor's text to its language server: its edits since the version
+/// last sent where the server takes them, else the whole text.
+pub(super) fn sync_doc(c: &mut LspClient, path: &Path, doc: &Document) {
+    let edits = |since: i64| {
+        let v = u64::try_from(since).ok()?;
+        Some(doc.changes_since(v)?.into_iter().map(|c| lsp::TextChange { start: c.start, end: c.end, text: c.text }).collect())
+    };
+    c.sync(path, doc.version as i64, doc.uid, edits, || doc.rope.to_string());
+}
+
 /// What a file on another host turned out to be.
 enum RemoteOpen {
     Text(Document),
@@ -2672,8 +2682,9 @@ impl Workbench {
             let v = w.ed.doc.version;
             if !c.is_open(&path) {
                 c.did_open(&path, v as i64, &w.ed.doc.rope.to_string());
+                c.opened_as(&path, w.ed.doc.uid);
             } else if w.lsp_sent != Some(v) {
-                c.did_change(&path, v as i64, &w.ed.doc.rope.to_string());
+                sync_doc(c, &path, &w.ed.doc);
             }
             if w.was_dirty && !w.ed.doc.dirty {
                 c.did_save(&path);
@@ -2867,7 +2878,7 @@ impl Workbench {
         let v = w.ed.doc.version;
         if w.lsp_sent != Some(v) {
             if let Some(c) = self.lsp.get_mut(&key).filter(|c| c.is_open(&path)) {
-                c.did_change(&path, v as i64, &w.ed.doc.rope.to_string());
+                sync_doc(c, &path, &w.ed.doc);
                 w.lsp_sent = Some(v);
             }
         }
@@ -7869,6 +7880,37 @@ mod tests {
         wait_until(&mut wb, "staged", |wb| wb.message.as_ref().is_some_and(|m| m.0.contains("staged")));
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "fn a() {}\nlet x = 2;\nend\nA\n");
         assert!(git(&["diff", "--cached", "--name-only"]).contains("m.rs"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Incremental sync: a server that takes edits gets just them (typing,
+    /// Enter, deleting, pasting lines, undo, redo, a wide character), and
+    /// what it has is the editor's text every time.
+    #[test]
+    fn language_servers_get_just_the_edits() {
+        let (dir, mut wb) = project("incsync");
+        let f = dir.join("src/main.rs");
+        std::fs::write(&f, "#echo\nfn main() {\n}\n").unwrap();
+        wb.set_lsp_spawner(std::sync::Arc::new(|lang, root| Some(turbine_services::fake::fake_server().map(|rpc| LspClient::with_rpc(rpc, root, lang)))));
+        wb.open_path(&f);
+        // ("fake: OPEN:<text>": the server's name, how the text came, the text.)
+        let echoed = |wb: &Workbench| wb.windows.last().unwrap().ed.diagnostics.iter().find_map(|d| d.message.strip_prefix("fake: ")?.split_once(':').map(|(h, t)| (h.to_string(), t.to_string())));
+        wait_until(&mut wb, "the server", |wb| echoed(wb).is_some_and(|(h, _)| h == "OPEN"));
+        let mut step = |wb: &mut Workbench, ks: &[&str]| {
+            keys(wb, ks);
+            let want = wb.windows.last().unwrap().ed.doc.rope.to_string();
+            wait_until(wb, "the server's text", |wb| echoed(wb).is_some_and(|(_, t)| t == want));
+            assert_eq!(echoed(wb).unwrap().0, "TEXT", "sent whole, not as edits");
+        };
+        keys(&mut wb, &["Down", "End", "Left"]);
+        run(&mut wb, json!({"cmd": "type", "text": "let s = \"😀\";"}));
+        step(&mut wb, &["Enter"]);
+        step(&mut wb, &["Backspace", "Backspace"]);
+        wb.clipboard = "one\ntwo\n".into();
+        step(&mut wb, &["Ctrl+V"]);
+        step(&mut wb, &["Ctrl+Z"]);
+        step(&mut wb, &["Ctrl+Z", "Ctrl+Y"]);
+        step(&mut wb, &["Ctrl+Shift+K"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

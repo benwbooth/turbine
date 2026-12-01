@@ -46,7 +46,7 @@ pub fn fake_server() -> std::io::Result<RpcProcess> {
                 "initialize" => reply(
                     &mut w,
                     json!({"capabilities": {
-                        "textDocumentSync": 1, "completionProvider": {}, "hoverProvider": true, "definitionProvider": true,
+                        "textDocumentSync": 2, "completionProvider": {}, "hoverProvider": true, "definitionProvider": true,
                         "documentFormattingProvider": true, "codeActionProvider": {"resolveProvider": true},
                         "signatureHelpProvider": {"triggerCharacters": ["(", ","]}, "inlayHintProvider": true,
                         "semanticTokensProvider": {"legend": {"tokenTypes": ["type", "function"], "tokenModifiers": []}, "full": true},
@@ -55,10 +55,25 @@ pub fn fake_server() -> std::io::Result<RpcProcess> {
                     }}),
                 ),
                 "textDocument/didOpen" | "textDocument/didChange" => {
+                    // (Whole texts, or edits applied in order, as a server does.)
+                    let mut how = "TEXT";
                     let text = if method == "textDocument/didOpen" {
+                        how = "OPEN";
                         p["textDocument"]["text"].as_str().unwrap_or("").to_string()
                     } else {
-                        p["contentChanges"][0]["text"].as_str().unwrap_or("").to_string()
+                        let mut t = docs.get(&uri).cloned().unwrap_or_default();
+                        for c in p["contentChanges"].as_array().into_iter().flatten() {
+                            let new = c["text"].as_str().unwrap_or("");
+                            if c["range"].is_null() {
+                                how = "FULL";
+                                t = new.to_string();
+                                continue;
+                            }
+                            let at = |pos: &Value| offset_of(&t, pos["line"].as_u64().unwrap_or(0) as usize, pos["character"].as_u64().unwrap_or(0) as u32);
+                            let (a, z) = (at(&c["range"]["start"]), at(&c["range"]["end"]));
+                            t.replace_range(a.min(z)..z.max(a), new);
+                        }
+                        t
                     };
                     let diags: Vec<Value> = text
                         .lines()
@@ -69,6 +84,13 @@ pub fn fake_server() -> std::io::Result<RpcProcess> {
                             Some(json!({"range": {"start": {"line": i, "character": c}, "end": {"line": i, "character": c + 3}}, "severity": 1, "message": "BAD is not allowed", "source": "fake"}))
                         })
                         .collect();
+                    // (A test's document starting "#echo": its text as the
+                    // server has it, in a diagnostic: "TEXT:" from edits,
+                    // "FULL:" a whole text, "OPEN:" as opened.)
+                    let mut diags = diags;
+                    if text.starts_with("#echo") {
+                        diags.push(json!({"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}, "severity": 3, "message": format!("{how}:{text}"), "source": "fake"}));
+                    }
                     docs.insert(uri.clone(), text);
                     let _ = write_message(&mut w, &json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {"uri": uri, "diagnostics": diags}}));
                 }
@@ -497,4 +519,17 @@ pub fn fake_debug_adapter() -> std::io::Result<RpcProcess> {
 fn fake_item(uri: &str, name: &str, line: usize) -> Value {
     let r = json!({"start": {"line": line, "character": 3}, "end": {"line": line, "character": 3 + name.len()}});
     json!({"name": name, "kind": 12, "detail": "fn", "uri": uri, "range": r, "selectionRange": r})
+}
+
+/// A position (line, UTF-16 column) as a byte offset in `text`.
+fn offset_of(text: &str, line: usize, col: u32) -> usize {
+    let mut b = 0;
+    for (i, l) in text.split_inclusive('\n').enumerate() {
+        if i == line {
+            let body = l.strip_suffix('\n').unwrap_or(l);
+            return b + crate::lsp::byte_of_utf16(body, col);
+        }
+        b += l.len();
+    }
+    text.len()
 }

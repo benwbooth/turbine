@@ -350,6 +350,15 @@ fn project_root_uncached(file: &Path) -> PathBuf {
     found.unwrap_or_else(|| start.to_path_buf())
 }
 
+/// An edit for incremental sync: the range it replaced, (line, UTF-16
+/// column), in the text before it; its text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextChange {
+    pub start: (u32, u32),
+    pub end: (u32, u32),
+    pub text: String,
+}
+
 pub fn path_to_uri(p: &Path) -> String {
     let abs = if turbine_host::fs::local() { std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()) } else { p.to_path_buf() };
     let s = abs.to_string_lossy().replace('\\', "/");
@@ -591,6 +600,8 @@ pub struct LspClient {
     /// Notifications waiting for `initialized`.
     queued: Vec<Value>,
     open: HashMap<String, i64>,
+    /// Which document each open file's text came from (its uid).
+    sent_uid: HashMap<String, u64>,
     dead: Option<String>,
     /// The semantic token types the server uses (from its capabilities).
     legend: Vec<String>,
@@ -629,6 +640,7 @@ impl LspClient {
             pending: HashMap::new(),
             ready: false,
             queued: Vec::new(),
+            sent_uid: HashMap::new(),
             open: HashMap::new(),
             dead: None,
             legend: Vec::new(),
@@ -727,6 +739,41 @@ impl LspClient {
         self.open.insert(uri.clone(), version);
         let lang = language_id(&self.lang).to_string();
         self.notify("textDocument/didOpen", json!({"textDocument": {"uri": uri, "languageId": lang, "version": version, "text": text}}));
+    }
+
+    /// How the server takes changes: 2 the edits (incremental), else the
+    /// whole text.
+    fn sync_kind(&self) -> u64 {
+        let s = &self.capabilities["textDocumentSync"];
+        s.as_u64().or_else(|| s["change"].as_u64()).unwrap_or(1)
+    }
+
+    /// A document's changes to the server: just its edits since the last
+    /// version sent when the server takes them and `edits` knows them all
+    /// (the same document, `uid`, as sent before), else its whole text.
+    pub fn sync(&mut self, path: &Path, version: i64, uid: u64, edits: impl FnOnce(i64) -> Option<Vec<TextChange>>, full: impl FnOnce() -> String) {
+        let uri = path_to_uri(path);
+        let last = self.open.get(&uri).copied();
+        let same = self.sent_uid.get(&uri) == Some(&uid);
+        if last == Some(version) && same {
+            return;
+        }
+        let changes = match last.filter(|_| same && self.sync_kind() == 2).and_then(edits) {
+            Some(cs) if cs.is_empty() => return,
+            Some(cs) => cs
+                .into_iter()
+                .map(|c| json!({"range": {"start": {"line": c.start.0, "character": c.start.1}, "end": {"line": c.end.0, "character": c.end.1}}, "text": c.text}))
+                .collect(),
+            None => vec![json!({"text": full()})],
+        };
+        self.open.insert(uri.clone(), version);
+        self.sent_uid.insert(uri.clone(), uid);
+        self.notify("textDocument/didChange", json!({"textDocument": {"uri": uri, "version": version}, "contentChanges": changes}));
+    }
+
+    /// Which document (its uid) was opened at a path, for `sync`.
+    pub fn opened_as(&mut self, path: &Path, uid: u64) {
+        self.sent_uid.insert(path_to_uri(path), uid);
     }
 
     pub fn did_change(&mut self, path: &Path, version: i64, text: &str) {

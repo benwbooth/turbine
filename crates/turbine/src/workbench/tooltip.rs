@@ -207,13 +207,11 @@ impl Workbench {
             return;
         }
         let v = w.ed.doc.version;
-        let full = (w.lsp_sent != Some(v)).then(|| w.ed.doc.rope.to_string());
+        let stale = w.lsp_sent != Some(v);
         let Some(c) = self.lsp.get_mut(&key).filter(|c| c.is_open(&path)) else { return };
-        if let Some(t) = full {
-            c.did_change(&path, v as i64, &t);
-            if let Some(w) = self.windows.last_mut() {
-                w.lsp_sent = Some(v);
-            }
+        if stale {
+            super::sync_doc(c, &path, &w.ed.doc);
+            w.lsp_sent = Some(v);
         }
         let id = c.hover(&path, Pos { line: line as u32, character: lsp::utf16_col(&text, byte) });
         self.tip.hover = Some((key, id, Rect::new(p.x, p.y, 1, 1)));
