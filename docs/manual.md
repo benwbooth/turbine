@@ -23,6 +23,7 @@ Contents (F1); Help > Index (Shift+F1) lists its topics, and the
 - [Tools](#tools)
 - [Terminals](#terminals)
 - [Source control](#source-control)
+- [Remote over SSH](#remote-over-ssh)
 - [AI](#ai)
 - [Settings and looks](#settings-and-looks)
 - [Extensions](#extensions)
@@ -252,6 +253,31 @@ File > New Window starts another Turbine.
 Terminal > New Terminal (Ctrl+Shift+`) opens your shell in the panel.
 Ctrl+Shift+C and Ctrl+Shift+V copy and paste; every other key goes to
 the program. Drag the scroll bar, or use the wheel, to read back.
+
+## Remote over SSH
+
+- File > Connect to Host opens a new window on another machine, as VS
+  Code's Remote - SSH does: give a host (an alias from `~/.ssh/config`,
+  `user@box`, or `-p 2222 box`) and a folder (empty for home). From a
+  shell: `turbine-app ssh://box/home/me/project`.
+- The editor runs here; the project is the host's. Its files (the
+  Explorer, opening and saving, search, quick open), terminals, language
+  servers, the debugger, the Testing view, git, build tasks and notebooks
+  all work there. Your settings, themes and keys stay on this machine.
+- Nothing is installed on the host: files go by SFTP, which every SSH
+  server has, and programs run through one shared SSH connection, so a
+  password or key is asked for once. Programs are found on the host's
+  login PATH (and its direnv environment).
+- The status bar's first item says where the window is (SSH: box); click
+  it to connect to another host or open a local window. The window's
+  title says it too. Until the host is connected, and if it can't be,
+  the window touches none of this machine's files.
+- Saving writes beside the file and then puts it in place, so a dropped
+  connection never leaves half a file. Delete moves to the host's trash.
+- Pictures and PDFs on the host are copied here to be shown or opened.
+- The host needs a Unix shell (Linux, macOS, BSD); Windows hosts aren't
+  supported yet. Debuggers Turbine installs itself are for this machine:
+  on a host, the host's own are used.
 
 ## Source control
 
