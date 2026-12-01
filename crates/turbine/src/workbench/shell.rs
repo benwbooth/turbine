@@ -399,6 +399,8 @@ impl Workbench {
                 None => w.win.fit(l.editors),
             }
         }
+        // (Merging: the file's window under the merge editor's panes.)
+        self.merge_layout(l.editors);
     }
 
     /// Each group's tab row: in its window's top edge (the one row across
@@ -2514,6 +2516,12 @@ pub(super) fn join_borders(surf: &mut turbine_ui::Surface, parts: &[Rect]) {
 pub(super) const PALETTE_ONLY: &[(&str, &str, &str)] = &[
     ("View: Timeline", "", "view.timeline"),
     ("Preferences: Open Keyboard Shortcuts", "", "options.keyboard_shortcuts"),
+    ("Merge: Open in Merge Editor", "", "merge.open"),
+    ("Merge: Go to Next Conflict", "", "merge.next"),
+    ("Merge: Go to Previous Conflict", "", "merge.prev"),
+    ("Merge: Accept All Current", "", "merge.accept_all_current"),
+    ("Merge: Accept All Incoming", "", "merge.accept_all_incoming"),
+    ("Merge: Complete Merge", "", "merge.complete"),
     ("Help: Keyboard Shortcuts Reference", "", "help.keys"),
     ("Notifications: Show Notifications", "", "notifications.show"),
     ("Notifications: Clear All Notifications", "", "notifications.clear"),

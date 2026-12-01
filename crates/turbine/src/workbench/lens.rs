@@ -38,7 +38,10 @@ impl Workbench {
         // (A lens clicked in an editor.)
         for i in 0..self.windows.len() {
             if let Some((line, k)) = self.windows[i].ed.lens_click.take() {
-                self.run_lens(i, line, k);
+                let n = self.conflict_lens(i, line, k);
+                if k >= n {
+                    self.run_lens(i, line, k - n);
+                }
             }
         }
         if let Some(Ok(r)) = self.lens.build.as_ref().map(|rx| rx.try_recv()) {
@@ -142,8 +145,9 @@ impl Workbench {
         self.lens.by_win.get(&win).map(|(_, ls)| ls.iter().filter(|l| l.title.as_deref().is_some_and(|t| !t.trim().is_empty())).collect()).unwrap_or_default()
     }
 
-    fn show_lenses(&mut self, win: u32) {
-        let mut map: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+    pub(super) fn show_lenses(&mut self, win: u32) {
+        // (A merge conflict's first, then the server's.)
+        let mut map: BTreeMap<usize, Vec<String>> = self.conflict_titles(win);
         for l in self.shown_lenses(win) {
             map.entry(l.line as usize).or_default().push(lens_title(l.title.as_deref().unwrap_or("")));
         }
@@ -164,6 +168,11 @@ impl Workbench {
         for w in &mut self.windows {
             w.ed.lenses.clear();
             w.ed.lenses_version = u64::MAX;
+        }
+        // (A merge conflict's stay.)
+        let ids: Vec<u32> = self.windows.iter().map(|w| w.win.id).collect();
+        for id in ids {
+            self.show_lenses(id);
         }
     }
 

@@ -28,6 +28,7 @@ mod images;
 mod inline_ai;
 mod lens;
 mod lsp_more;
+mod merge;
 mod navigate;
 mod notify_keys;
 mod panels;
@@ -336,6 +337,8 @@ pub struct Workbench {
     /// no chord (no chords then).
     chord_wait: Option<(Vec<KeyEvent>, Instant)>,
     chord_off: bool,
+    /// Merge conflicts in the editors, and the merge editor.
+    merge: merge::Merges,
     peek_labels: Option<Receiver<Vec<(usize, String)>>>,
     calls_req: Option<(LspKey, i64, bool)>,
     dbx: debug_more::DebugExtra,
@@ -924,6 +927,7 @@ impl Workbench {
             keys_ed: None,
             chord_wait: None,
             chord_off: false,
+            merge: Default::default(),
             peek_labels: None,
             calls_req: None,
             dbx: Default::default(),
@@ -3227,7 +3231,7 @@ impl Workbench {
             self.sync_menu_checks();
             return;
         }
-        if self.ext_command(cmd) || self.notes_command(cmd) {
+        if self.ext_command(cmd) || self.notes_command(cmd) || self.merge_command(cmd) {
             return;
         }
         let desk = self.desktop();
@@ -5006,7 +5010,7 @@ impl Workbench {
     fn mouse_inner(&mut self, m: MouseEvent) {
         let screen = self.screen();
         let desk = self.desktop();
-        if self.keys_editor_mouse(&m) || self.notes_mouse(&m) {
+        if self.keys_editor_mouse(&m) || self.notes_mouse(&m) || (self.dialog.is_none() && self.merge_mouse(&m)) {
             return;
         }
         if self.dialog.is_none() && self.lspx.menu.is_some() && self.lsp_menu_mouse(&m) {
@@ -5782,6 +5786,7 @@ impl App for Workbench {
         self.lens_tick();
         self.peek_tick();
         self.chord_tick();
+        self.merge_tick();
         self.build_tick();
         self.preview_tick(now);
         self.git_tick();
@@ -5862,6 +5867,7 @@ impl App for Workbench {
             || self.lens.busy()
             || self.peek_busy()
             || self.chord_wait.is_some()
+            || self.merge.busy()
             || self.preview_busy();
         let term_tick = (any_term || self.hl_pending > 0 || lsp_waiting).then(|| now + Duration::from_millis(16));
         // Servers send diagnostics unasked: look a few times a second.
@@ -6178,6 +6184,7 @@ impl Workbench {
         // (The rest of the top row: ← → and the command center, the layout
         // toggles lit when their part shows, the window's buttons.)
         self.draw_top_items(&mut c, &theme);
+        self.draw_merge(&mut c, &theme);
         self.draw_peek(&mut c, &theme);
         if let Some(comp) = &mut self.completion {
             let at = self.windows.last().filter(|w| w.win.id == comp.win_id).and_then(|w| w.ed.cursor_screen_pos());
@@ -7497,6 +7504,70 @@ mod tests {
         assert_eq!(wb.notes.list.last().unwrap().text, "Quiet one");
         wb.run_command("notifications.clear");
         assert!(wb.notes.list.is_empty());
+    }
+
+    #[test]
+    fn merge_conflicts_resolve_inline_and_in_the_merge_editor() {
+        let dir = std::env::temp_dir().join(format!("turbine-merge-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| {
+            let mut last = String::new();
+            for _ in 0..20 {
+                let out = std::process::Command::new("git").arg("-C").arg(&dir).args(args).env("GIT_AUTHOR_NAME", "T").env("GIT_AUTHOR_EMAIL", "t@x").env("GIT_COMMITTER_NAME", "T").env("GIT_COMMITTER_EMAIL", "t@x").output().unwrap();
+                if out.status.success() {
+                    return String::from_utf8_lossy(&out.stdout).into_owned();
+                }
+                last = String::from_utf8_lossy(&out.stderr).into_owned();
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            panic!("git {args:?}: {last}");
+        };
+        git(&["init", "-q"]);
+        let f = dir.join("m.rs");
+        std::fs::write(&f, "fn a() {}\n<<<<<<< HEAD\nlet x = 1;\n=======\nlet x = 2;\n>>>>>>> feature\nend\n<<<<<<< HEAD\nA\n=======\nB\n>>>>>>> feature\n").unwrap();
+        let mut wb = Workbench::new(&[f.clone()]);
+        wb.set_lsp_spawner(std::sync::Arc::new(|_, _| None));
+        wb.dispatch(Event::Resize(120, 40));
+        // Found (in the background): coloured, the lenses over each.
+        wait_until(&mut wb, "the conflicts", |wb| wb.windows.last().unwrap().ed.lenses.len() == 2);
+        let ed = &wb.windows.last().unwrap().ed;
+        assert_eq!(ed.lenses[&1], ["Accept Current", "Accept Incoming", "Accept Both", "Merge Editor"]);
+        assert_eq!((ed.line_bg[2], ed.line_bg[4], ed.line_bg[6]), (1, 3, 0));
+        // Accept Incoming on the first: its text, the markers gone, one undo.
+        wb.windows.last_mut().unwrap().ed.lens_click = Some((1, 1));
+        wb.tick(Instant::now());
+        assert_eq!(wb.windows.last().unwrap().ed.doc.rope.to_string(), "fn a() {}\nlet x = 2;\nend\n<<<<<<< HEAD\nA\n=======\nB\n>>>>>>> feature\n");
+        assert_eq!(wb.windows.last().unwrap().ed.lenses.keys().copied().collect::<Vec<_>>(), [3]);
+        // The merge editor on the other: both sides, the result below.
+        wb.run_command("merge.open");
+        assert!(wb.merge.view.is_some());
+        let text = |wb: &Workbench| wb.windows.iter().find(|w| w.ed.doc.path.as_ref() == Some(&f)).unwrap().ed.doc.rope.to_string();
+        wb.merge_take_pub(0, (true, true));
+        assert_eq!(text(&wb), "fn a() {}\nlet x = 2;\nend\nA\nB\n");
+        wb.merge_take_pub(0, (false, true));
+        assert_eq!(text(&wb), "fn a() {}\nlet x = 2;\nend\nB\n");
+        wb.merge_take_pub(0, (false, false));
+        assert!(text(&wb).contains("<<<<<<< HEAD\nA\n=======\nB\n>>>>>>> feature\n"), "{}", text(&wb));
+        let mut surf = Surface::new(120, 40);
+        wb.render(&mut surf);
+        let t = surf.to_text();
+        assert!(t.contains("Incoming: feature") && t.contains("Current: HEAD") && t.contains("[ ] Accept Current") && t.contains("1 left"), "{t}");
+        // A click on Accept Current's box.
+        let (y, line) = t.lines().enumerate().find(|(_, l)| l.contains("[ ] Accept Current")).unwrap();
+        let x = line.chars().collect::<Vec<_>>().windows(3).position(|w| w.iter().collect::<String>() == "[ ]" ).unwrap();
+        let x = line.chars().collect::<Vec<_>>().windows(14).position(|w| w.iter().collect::<String>() == "Accept Current").map(|p| p - 3).unwrap_or(x) as i32;
+        wb.dispatch(Event::Mouse(MouseEvent { kind: MouseKind::Down(Button::Left), pos: Point::new(x, y as i32), mods: Mods::NONE }));
+        assert_eq!(text(&wb), "fn a() {}\nlet x = 2;\nend\nA\n");
+        wb.render(&mut surf);
+        assert!(surf.to_text().contains("[X] Accept Current"));
+        // Complete: saved and staged.
+        wb.run_command("merge.complete");
+        assert!(wb.merge.view.is_none());
+        wait_until(&mut wb, "staged", |wb| wb.message.as_ref().is_some_and(|m| m.0.contains("staged")));
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "fn a() {}\nlet x = 2;\nend\nA\n");
+        assert!(git(&["diff", "--cached", "--name-only"]).contains("m.rs"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
