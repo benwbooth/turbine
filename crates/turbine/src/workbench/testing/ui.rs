@@ -24,7 +24,8 @@ impl Workbench {
             t.root = Some(root.clone());
             t.stale = Some(Instant::now() - Duration::from_secs(5));
         }
-        if t.finding.is_none() && t.stale.is_some_and(|s| s.elapsed() > Duration::from_millis(800)) {
+        // (A host still being connected to: once it is.)
+        if t.finding.is_none() && t.stale.is_some_and(|s| s.elapsed() > Duration::from_millis(800)) && turbine_host::current().is_connected() {
             t.stale = None;
             let (tx, rx) = channel();
             std::thread::spawn(move || {

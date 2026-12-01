@@ -48,6 +48,10 @@ pub fn envrc_for(root: &Path) -> Option<PathBuf> {
 pub fn project_env(root: &Path) -> Env {
     // (On another host: all of it in the background, the UI never waiting.)
     if !turbine_host::fs::local() {
+        // (Not connected yet: nothing learned, nothing kept.)
+        if !turbine_host::current().is_connected() {
+            return Env::Loading;
+        }
         let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
         match c.get(root) {
             Some((State::Ready(v, _), _)) => return Env::Ready(v.clone().unwrap_or_default()),
