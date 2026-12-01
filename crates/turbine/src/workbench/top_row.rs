@@ -108,7 +108,9 @@ impl Workbench {
                 a if a.starts_with("win:") => s.frame_icons,
                 "go.back" | "go.forward" => base,
                 _ if it.on => Style { fg: s.menu_hotkey.fg, ..base },
-                _ => Style { fg: s.shadow.fg, ..base },
+                // (Off: dim, as a greyed menu item — not the shadow's
+                // colour, which is black on OLED.)
+                _ => Style { fg: s.menu_disabled.fg, ..base },
             };
             c.print(it.rect.x, it.rect.y, &it.label, st);
             // (The command center's ends rounded, as the tabs' pills are,
