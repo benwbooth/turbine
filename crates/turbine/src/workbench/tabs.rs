@@ -123,7 +123,7 @@ impl Workbench {
                 // (The last one closed that isn't open again.)
                 while let Some((p, line)) = self.closed_files.pop() {
                     let open = self.windows.iter().any(|w| w.ed.doc.path.as_ref() == Some(&p));
-                    if !open && p.exists() {
+                    if !open && (!turbine_host::fs::local() || p.exists()) {
                         self.goto_file(&p, Some(line), 0);
                         return true;
                     }

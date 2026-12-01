@@ -108,10 +108,12 @@ pub(super) fn for_language(lang: &str, root: &Path) -> Vec<CompletionItem> {
     }
     let dir = user_dir();
     let mut files: Vec<(PathBuf, bool)> = vec![(dir.join(format!("{lang}.json")), false), (dir.join(format!("{}.json", vscode_lang(lang))), false)];
-    for d in [dir.clone(), root.join(".vscode")] {
-        if let Ok(rd) = std::fs::read_dir(&d) {
-            files.extend(rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "code-snippets")).map(|p| (p, true)));
-        }
+    // (Yours here; the project's on its host.)
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        files.extend(rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "code-snippets")).map(|p| (p, true)));
+    }
+    if let Ok(rd) = turbine_host::fs::read_dir(root.join(".vscode")) {
+        files.extend(rd.into_iter().map(|e| e.path).filter(|p| p.extension().is_some_and(|e| e == "code-snippets")).map(|p| (p, true)));
     }
     files.dedup();
     for (f, scoped) in files {

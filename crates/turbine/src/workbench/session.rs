@@ -247,12 +247,12 @@ pub(super) struct Restored {
 fn read_session(dir: &Path, open_before: &HashSet<PathBuf>) -> Option<Restored> {
     let text = std::fs::read_to_string(dir.join("session.json")).ok()?;
     let v: Value = serde_json::from_str(&text).ok()?;
-    let folders = v["folders"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).map(PathBuf::from).filter(|f| f.is_dir()).collect();
+    let folders = v["folders"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).map(PathBuf::from).filter(|f| turbine_host::fs::is_dir(f)).collect();
     let mut breakpoints = Vec::new();
     if let Some(m) = v["breakpoints"].as_object() {
         for (p, lines) in m {
             let set: BTreeSet<u32> = lines.as_array().into_iter().flatten().filter_map(|x| x.as_u64().map(|n| n as u32)).collect();
-            if !set.is_empty() && Path::new(p).exists() {
+            if !set.is_empty() && turbine_host::fs::exists(p) {
                 breakpoints.push((PathBuf::from(p), set));
             }
         }
@@ -276,7 +276,7 @@ fn read_session(dir: &Path, open_before: &HashSet<PathBuf>) -> Option<Restored> 
                 d.replace_all_minimal(&text, 0);
                 d
             }
-            (Some(p), None) if p.is_file() => match Document::open(p) {
+            (Some(p), None) if turbine_host::fs::is_file(p) => match Document::open(p) {
                 Ok(d) => d,
                 Err(_) => continue,
             },

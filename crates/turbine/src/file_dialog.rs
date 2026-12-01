@@ -62,25 +62,12 @@ pub const TYPES: &[(&str, &[&str])] = &[
 /// and the two common DOS pages first, then every other.
 /// A folder's entries, sorted folders first (with git's status letters).
 fn list_dir(dir: &Path) -> Vec<Entry> {
-    use std::os::unix::fs::PermissionsExt;
     let git = git_status(dir);
-    let mut entries: Vec<Entry> = std::fs::read_dir(dir)
+    // (On the window's host; a link to a folder counts as a folder.)
+    let mut entries: Vec<Entry> = turbine_host::fs::read_dir(dir)
         .map(|rd| {
-            rd.flatten()
-                .map(|e| {
-                    let md = e.metadata().ok();
-                    // (A link to a folder counts as a folder.)
-                    let is_dir = e.path().is_dir();
-                    let name = e.file_name().to_string_lossy().into_owned();
-                    Entry {
-                        git: git.get(&name).copied().unwrap_or(' '),
-                        name,
-                        dir: is_dir,
-                        size: md.as_ref().map(|m| m.len()).unwrap_or(0),
-                        mode: md.as_ref().map(|m| m.permissions().mode()).unwrap_or(0),
-                        modified: md.and_then(|m| m.modified().ok()),
-                    }
-                })
+            rd.into_iter()
+                .map(|e| Entry { git: git.get(&e.name).copied().unwrap_or(' '), dir: e.meta.is_dir, size: e.meta.len, mode: e.meta.mode.unwrap_or(0), modified: e.meta.modified, name: e.name })
                 .collect()
         })
         .unwrap_or_default();
@@ -92,7 +79,7 @@ fn list_dir(dir: &Path) -> Vec<Entry> {
 /// the first one's letter): name → letter.
 fn git_status(dir: &Path) -> std::collections::HashMap<String, char> {
     let mut out = std::collections::HashMap::new();
-    let run = |args: &[&str]| std::process::Command::new("git").arg("-C").arg(dir).args(args).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok().filter(|o| o.status.success());
+    let run = |args: &[&str]| turbine_host::command("git").arg("-C").arg(dir.to_string_lossy()).args(args.iter().copied()).output().ok().filter(|o| o.status.success());
     let Some(o) = run(&["status", "--porcelain=v1", "-z", "--", "."]) else { return out };
     let prefix = run(&["rev-parse", "--show-prefix"]).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
     for rec in o.stdout.split(|b| *b == 0) {
@@ -151,34 +138,29 @@ fn kind_of(name: &str) -> String {
 /// The details pane's text (read in the background): what it is, its
 /// size, date and permissions, git, and a text file's first lines.
 fn details_of(p: &Path, git: char) -> String {
-    use std::io::Read;
-    use std::os::unix::fs::PermissionsExt;
     let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let md = std::fs::metadata(p).ok();
+    let md = turbine_host::fs::metadata(p).ok();
     let mut t = String::new();
-    if p.is_dir() {
-        let n = std::fs::read_dir(p).map(|rd| rd.count()).unwrap_or(0);
+    if md.as_ref().is_some_and(|m| m.is_dir) {
+        let n = turbine_host::fs::read_dir(p).map(|rd| rd.len()).unwrap_or(0);
         t.push_str(&format!("{name}/\nFolder, {n} item{}\n", if n == 1 { "" } else { "s" }));
     } else {
         t.push_str(&format!("{name}\n{}\n", kind_of(&name)));
         if let Some(m) = &md {
-            t.push_str(&format!("{}\n", human_size(m.len())));
+            t.push_str(&format!("{}\n", human_size(m.len)));
         }
     }
     if let Some(m) = &md {
-        if let Ok(x) = m.modified() {
+        if let Some(x) = m.modified {
             t.push_str(&format!("Modified {}\n", crate::views::local_time(x)));
         }
-        t.push_str(&format!("{}\n", crate::views::perms(m.permissions().mode())));
+        t.push_str(&format!("{}\n", crate::views::perms(m.mode.unwrap_or(0))));
     }
     if git != ' ' {
         t.push_str(&format!("Git: {}\n", git_word(git)));
     }
-    if p.is_file() {
-        let mut head = vec![0u8; 4096];
-        if let Ok(mut f) = std::fs::File::open(p) {
-            let n = f.read(&mut head).unwrap_or(0);
-            head.truncate(n);
+    if md.as_ref().is_some_and(|m| m.is_file) {
+        if let Ok(head) = turbine_host::fs::read_head(p, 4096) {
             if head.contains(&0) {
                 t.push_str("\n(binary)\n");
             } else {
@@ -264,8 +246,9 @@ fn date(t: SystemTime) -> String {
     format!("{y:04}-{m:02}-{d:02} {:02}:{:02}", rem / 3600, rem % 3600 / 60)
 }
 
+/// Home on the window's host.
 fn home() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(PathBuf::from)
+    Some(turbine_host::current().home())
 }
 
 impl FileDialog {
@@ -281,19 +264,21 @@ impl FileDialog {
         line_ending: LineEnding,
     ) -> (FileDialog, Dialog) {
         let mut places: Vec<(String, PathBuf)> = Vec::new();
+        // (On another host: not looked at first, here on the UI thread.)
+        let local = turbine_host::fs::local();
         if let Some(h) = home() {
             places.push(("Home".into(), h.clone()));
             for (label, sub) in [("Documents", "Documents"), ("Downloads", "Downloads"), ("Desktop", "Desktop"), ("Projects", "src")] {
-                if h.join(sub).is_dir() {
+                if local && h.join(sub).is_dir() {
                     places.push((label.into(), h.join(sub)));
                 }
             }
         }
-        if let Some(p) = project.filter(|p| p.is_dir()) {
+        if let Some(p) = project.filter(|p| !local || p.is_dir()) {
             places.push(("This project".into(), p));
         }
         places.push(("/ (Root)".into(), PathBuf::from("/")));
-        for r in recent.iter().take(6) {
+        for r in recent.iter().take(6).filter(|_| local) {
             if r.is_dir() && !places.iter().any(|(_, p)| p == r) {
                 let name = r.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| r.display().to_string());
                 places.push((format!("↻ {name}"), r.clone()));
@@ -416,12 +401,13 @@ impl FileDialog {
     /// New Folder: named as typed (else "New Folder", "New Folder 2"…).
     pub fn new_folder(&mut self, d: &mut Dialog) -> Result<String, String> {
         let typed = d.value("fname").unwrap_or_default().trim().to_string();
-        let name = if !typed.is_empty() && !typed.contains('/') && !self.dir.join(&typed).exists() {
+        let taken = |n: &str| self.entries.iter().any(|e| e.name == n);
+        let name = if !typed.is_empty() && !typed.contains('/') && !taken(&typed) {
             typed
         } else {
-            (1..100).map(|n| if n == 1 { "New Folder".to_string() } else { format!("New Folder {n}") }).find(|n| !self.dir.join(n).exists()).unwrap_or_else(|| "New Folder".into())
+            (1..100).map(|n| if n == 1 { "New Folder".to_string() } else { format!("New Folder {n}") }).find(|n| !taken(n)).unwrap_or_else(|| "New Folder".into())
         };
-        std::fs::create_dir(self.dir.join(&name)).map_err(|e| e.to_string())?;
+        turbine_host::fs::create_dir(self.dir.join(&name)).map_err(|e| e.to_string())?;
         d.set_value("fname", "");
         self.read_dir();
         self.refresh(d);
@@ -531,7 +517,7 @@ impl FileDialog {
     }
 
     pub fn go(&mut self, dir: PathBuf, d: &mut Dialog) {
-        self.dir = std::fs::canonicalize(&dir).unwrap_or(dir);
+        self.dir = if turbine_host::fs::local() { std::fs::canonicalize(&dir).unwrap_or(dir) } else { dir };
         self.read_dir();
         if !self.save {
             d.set_value("fname", "");
@@ -593,7 +579,7 @@ impl FileDialog {
             self.dir.join(typed)
         };
         // (To open with a name typed that only filters: the match selected.)
-        if !self.save && !p.exists() {
+        if !self.save && !(if turbine_host::fs::local() { p.exists() } else { self.entries.iter().any(|e| self.dir.join(&e.name) == p) }) {
             if let Some(Some((sel, _))) = self.selected(d) {
                 return Some(sel);
             }

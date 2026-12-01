@@ -369,7 +369,7 @@ impl Workbench {
                 .iter()
                 .map(|p| match open.iter().find(|(q, _)| q == p) {
                     Some((_, t)) => count(t),
-                    None => std::fs::read_to_string(p).map(|t| count(&t)).unwrap_or(0),
+                    None => turbine_host::fs::read_to_string(p).map(|t| count(&t)).unwrap_or(0),
                 })
                 .sum();
             let _ = tx.send(ReplaceStep::Counted(n, files.len()));
@@ -408,13 +408,13 @@ impl Workbench {
         std::thread::spawn(move || {
             let (mut t, mut c, mut errors) = (total, changed, Vec::new());
             for p in closed {
-                let Ok(text) = std::fs::read_to_string(&p) else { continue };
+                let Ok(text) = turbine_host::fs::read_to_string(&p) else { continue };
                 let n = re.find_iter(&text).filter(|m| !m.is_empty()).count();
                 if n == 0 {
                     continue;
                 }
                 let new = if regex { re.replace_all(&text, with.as_str()).into_owned() } else { re.replace_all(&text, regex::NoExpand(with.as_str())).into_owned() };
-                match std::fs::write(&p, new) {
+                match turbine_host::fs::write(&p, new) {
                     Ok(()) => {
                         t += n;
                         c += 1;

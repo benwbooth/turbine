@@ -122,16 +122,15 @@ impl Palette {
             let mut out = Vec::new();
             let mut stack = vec![root];
             while let Some(d) = stack.pop() {
-                let Ok(rd) = std::fs::read_dir(&d) else { continue };
-                for e in rd.flatten() {
-                    let name = e.file_name().to_string_lossy().into_owned();
-                    let Ok(ft) = e.file_type() else { continue };
-                    if ft.is_dir() {
-                        if !matches!(name.as_str(), ".git" | "target" | "node_modules" | ".direnv" | "result" | "__pycache__" | ".venv") {
-                            stack.push(e.path());
+                // (The window's host's files.)
+                let Ok(rd) = turbine_host::fs::read_dir(&d) else { continue };
+                for e in rd {
+                    if e.meta.is_dir {
+                        if !e.meta.is_symlink && !matches!(e.name.as_str(), ".git" | "target" | "node_modules" | ".direnv" | "result" | "__pycache__" | ".venv") {
+                            stack.push(e.path);
                         }
                     } else if out.len() < 50_000 {
-                        out.push(e.path());
+                        out.push(e.path);
                     }
                 }
             }

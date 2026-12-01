@@ -82,10 +82,10 @@ impl Workbench {
         tl.rx = Some(rx);
         std::thread::spawn(move || {
             let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
-            let top = std::process::Command::new("git").arg("-C").arg(&dir).args(["rev-parse", "--show-toplevel"]).output().ok().filter(|o| o.status.success()).map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()));
+            let top = turbine_host::command("git").arg("-C").arg(dir.to_string_lossy()).args(["rev-parse", "--show-toplevel"]).output().ok().filter(|o| o.status.success()).map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()));
             let mut out = Vec::new();
             if let Some(top) = &top {
-                if let Ok(o) = std::process::Command::new("git").arg("-C").arg(top).args(["log", "--follow", "-n", "200", "--format=%h%x1f%ar%x1f%an%x1f%s", "--"]).arg(&path).output() {
+                if let Ok(o) = turbine_host::command("git").arg("-C").arg(top.to_string_lossy()).args(["log", "--follow", "-n", "200", "--format=%h%x1f%ar%x1f%an%x1f%s", "--"]).arg(path.to_string_lossy()).output() {
                     for l in String::from_utf8_lossy(&o.stdout).lines() {
                         let f: Vec<&str> = l.split('\x1f').collect();
                         if f.len() == 4 {

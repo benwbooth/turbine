@@ -5,12 +5,13 @@
 #
 #   in:  {"op": "run", "cell": 3, "code": "..."} | {"op": "interrupt"}
 #        | {"op": "restart"} | {"op": "shutdown"}
-#   out: {"type": "ready", "mode": "jupyter" | "plain"} | {"type": "fatal", "text"}
+#   out: {"type": "ready", "mode": "jupyter" | "plain", "pid"} | {"type": "fatal", "text"}
 #        | {"cell", "type": "count", "count"} | {"cell", "type": "stream", "name", "text"}
 #        | {"cell", "type": "execute_result" | "display_data", "data"}
 #        | {"cell", "type": "error", "ename", "evalue", "traceback"}
 #        | {"cell", "type": "clear"} | {"cell", "type": "done"} | {"type": "restarted"}
 import json
+import os
 import sys
 import threading
 
@@ -35,7 +36,7 @@ def jupyter():
     kc = km.client()
     kc.start_channels()
     kc.wait_for_ready(timeout=60)
-    out({"type": "ready", "mode": "jupyter"})
+    out({"type": "ready", "mode": "jupyter", "pid": os.getpid()})
     pending = {}
 
     def iopub():
@@ -91,7 +92,7 @@ def plain():
         matplotlib.use("Agg")
     except Exception:
         pass
-    out({"type": "ready", "mode": "plain"})
+    out({"type": "ready", "mode": "plain", "pid": os.getpid()})
     ns = {"__name__": "__main__"}
     n = 0
 

@@ -157,7 +157,8 @@ fn fill(t: &str, name: &str, ident: &str, class: &str) -> String {
 pub(super) fn create(keys: &[String], name: &str, parent: &Path, git: bool) -> Result<(PathBuf, PathBuf, String), String> {
     let (ident, class) = idents(name);
     let dir = parent.join(name);
-    if dir.exists() && std::fs::read_dir(&dir).map_err(|e| e.to_string())?.next().is_some() {
+    // (On the window's host.)
+    if turbine_host::fs::exists(&dir) && !turbine_host::fs::read_dir(&dir).map_err(|e| e.to_string())?.is_empty() {
         return Err(format!("{} isn't empty", dir.display()));
     }
     let picked: Vec<&Template> = keys.iter().filter_map(|k| TEMPLATES.iter().find(|t| t.0 == k)).collect();
@@ -177,13 +178,11 @@ pub(super) fn create(keys: &[String], name: &str, parent: &Path, git: bool) -> R
                 ignore.push_str(&fill(text, name, &ident, &class));
             }
             if let Some(d) = p.parent() {
-                std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+                turbine_host::fs::create_dir_all(d).map_err(|e| e.to_string())?;
             }
-            std::fs::write(&p, fill(text, name, &ident, &class)).map_err(|e| format!("{}: {e}", p.display()))?;
-            #[cfg(unix)]
+            turbine_host::fs::write(&p, fill(text, name, &ident, &class)).map_err(|e| format!("{}: {e}", p.display()))?;
             if rel.ends_with(".sh") {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755));
+                let _ = turbine_host::command("chmod").arg("+x").arg(p.display().to_string()).output();
             }
         }
         if first.is_none() {
@@ -192,13 +191,13 @@ pub(super) fn create(keys: &[String], name: &str, parent: &Path, git: bool) -> R
         made.push(t.1);
     }
     let langs = made.join(", ");
-    std::fs::write(dir.join("README.md"), format!("# {name}\n\nA {langs} project, started in Turbine.\n")).map_err(|e| e.to_string())?;
+    turbine_host::fs::write(dir.join("README.md"), format!("# {name}\n\nA {langs} project, started in Turbine.\n")).map_err(|e| e.to_string())?;
     if several && !ignore.is_empty() {
-        let _ = std::fs::write(dir.join(".gitignore"), ignore);
+        let _ = turbine_host::fs::write(dir.join(".gitignore"), ignore);
     }
     let mut note = format!("Made {} ({langs})", dir.display());
     if git && turbine_services::build::on_path("git") {
-        let ok = std::process::Command::new("git").args(["init", "-q"]).current_dir(&dir).stdin(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
+        let ok = turbine_host::command("git").args(["init", "-q"]).current_dir(&dir).output().is_ok_and(|o| o.status.success());
         if ok {
             note.push_str(", a git repository");
         }
@@ -223,7 +222,9 @@ impl Workbench {
 
     /// Name, place and languages (the chosen one ticked).
     pub(super) fn new_project_dialog(&mut self, key: &str) {
-        let parent = std::env::var_os("HOME").map(PathBuf::from).map(|h| if h.join("src").is_dir() { h.join("src") } else { h }).unwrap_or_else(|| PathBuf::from("."));
+        // (Home's src, on the window's host; there not looked at first.)
+        let h = turbine_host::current().home();
+        let parent = if turbine_host::fs::local() && !h.join("src").is_dir() { h } else if turbine_host::fs::local() { h.join("src") } else { h };
         let label = TEMPLATES.iter().find(|t| t.0 == key).map_or(key, |t| t.1);
         // (Every language a tick, three columns: more than one for a project
         // of several, each in its own folder.)

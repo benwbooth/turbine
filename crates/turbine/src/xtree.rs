@@ -163,38 +163,19 @@ pub struct XTree {
     last_click: Option<(Point, std::time::Instant)>,
 }
 
+/// A folder's entries, on the window's host.
 fn read_dir(p: &Path) -> Result<Vec<Entry>, String> {
-    let rd = std::fs::read_dir(p).map_err(|e| e.to_string())?;
+    let rd = turbine_host::fs::read_dir(p).map_err(|e| e.to_string())?;
     let mut v: Vec<Entry> = rd
-        .flatten()
-        .map(|e| {
-            let md = e.metadata().ok();
-            Entry {
-                name: e.file_name().to_string_lossy().into_owned(),
-                dir: e.file_type().is_ok_and(|t| t.is_dir()),
-                size: md.as_ref().map_or(0, |m| m.len()),
-                mode: md.as_ref().map_or(0, |m| {
-                    use std::os::unix::fs::PermissionsExt;
-                    m.permissions().mode()
-                }),
-                modified: md.and_then(|m| m.modified().ok()),
-            }
-        })
+        .into_iter()
+        .map(|e| Entry { dir: e.meta.is_dir && !e.meta.is_symlink, size: e.meta.len, mode: e.meta.mode.unwrap_or(0), modified: e.meta.modified, name: e.name })
         .collect();
     v.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
     Ok(v)
 }
 
 fn copy_any(from: &Path, to: &Path) -> std::io::Result<()> {
-    if from.is_dir() {
-        std::fs::create_dir_all(to)?;
-        for e in std::fs::read_dir(from)?.flatten() {
-            copy_any(&e.path(), &to.join(e.file_name()))?;
-        }
-        Ok(())
-    } else {
-        std::fs::copy(from, to).map(|_| ())
-    }
+    turbine_host::fs::copy(from, to)
 }
 
 fn worker(jobs: Receiver<Job>, done: Sender<Done>) {
@@ -204,12 +185,12 @@ fn worker(jobs: Receiver<Job>, done: Sender<Done>) {
                 let r = read_dir(&p);
                 Done::Listed(p, r)
             }
-            Job::Copy(files, dest) | Job::Move(files, dest) if !dest.is_dir() && files.len() > 1 => Done::Finished(format!("{} isn't a directory", dest.display()), vec![]),
+            Job::Copy(files, dest) | Job::Move(files, dest) if !turbine_host::fs::is_dir(&dest) && files.len() > 1 => Done::Finished(format!("{} isn't a directory", dest.display()), vec![]),
             Job::Copy(files, dest) => {
                 let mut n = 0;
                 let mut err = None;
                 for f in &files {
-                    let to = if dest.is_dir() { dest.join(f.file_name().unwrap_or_default()) } else { dest.clone() };
+                    let to = if turbine_host::fs::is_dir(&dest) { dest.join(f.file_name().unwrap_or_default()) } else { dest.clone() };
                     match copy_any(f, &to) {
                         Ok(()) => n += 1,
                         Err(e) => err = Some(format!("{}: {e}", f.display())),
@@ -223,8 +204,8 @@ fn worker(jobs: Receiver<Job>, done: Sender<Done>) {
                 let mut err = None;
                 let mut changed = vec![dest.clone(), dest.parent().map(Path::to_path_buf).unwrap_or_default()];
                 for f in &files {
-                    let to = if dest.is_dir() { dest.join(f.file_name().unwrap_or_default()) } else { dest.clone() };
-                    let r = std::fs::rename(f, &to).or_else(|_| copy_any(f, &to).and_then(|_| if f.is_dir() { std::fs::remove_dir_all(f) } else { std::fs::remove_file(f) }));
+                    let to = if turbine_host::fs::is_dir(&dest) { dest.join(f.file_name().unwrap_or_default()) } else { dest.clone() };
+                    let r = turbine_host::fs::rename(f, &to).or_else(|_| copy_any(f, &to).and_then(|_| if turbine_host::fs::is_dir(f) { turbine_host::fs::remove_dir_all(f) } else { turbine_host::fs::remove_file(f) }));
                     match r {
                         Ok(()) => n += 1,
                         Err(e) => err = Some(format!("{}: {e}", f.display())),
@@ -234,14 +215,15 @@ fn worker(jobs: Receiver<Job>, done: Sender<Done>) {
                 Done::Finished(err.unwrap_or_else(|| format!("{n} moved")), changed)
             }
             Job::Chmod(files, spec) => {
-                use std::os::unix::fs::PermissionsExt;
                 let mut n = 0;
                 let mut err = None;
                 let mut changed = Vec::new();
                 for f in &files {
-                    let r = std::fs::metadata(f).and_then(|m| {
-                        let mode = apply_mode(m.permissions().mode(), &spec).ok_or_else(|| std::io::Error::other(format!("{spec:?}: try 644, +x or -w")))?;
-                        std::fs::set_permissions(f, std::fs::Permissions::from_mode(mode))
+                    // (On the window's host: chmod there.)
+                    let r = turbine_host::fs::metadata(f).and_then(|m| {
+                        let mode = apply_mode(m.mode.unwrap_or(0), &spec).ok_or_else(|| std::io::Error::other(format!("{spec:?}: try 644, +x or -w")))?;
+                        let o = turbine_host::command("chmod").arg(format!("{:o}", mode & 0o7777)).arg("--").arg(f.display().to_string()).output()?;
+                        if o.status.success() { Ok(()) } else { Err(std::io::Error::other(String::from_utf8_lossy(&o.stderr).trim().to_string())) }
                     });
                     match r {
                         Ok(()) => n += 1,
@@ -255,10 +237,10 @@ fn worker(jobs: Receiver<Job>, done: Sender<Done>) {
                 let mut tag = Vec::new();
                 for (f, size, modified) in &files {
                     let Some(name) = f.file_name() else { continue };
-                    match std::fs::metadata(other.join(name)) {
+                    match turbine_host::fs::metadata(other.join(name)) {
                         // (Not there, a different size, or newer here: tagged.)
                         Ok(m) => {
-                            if m.len() != *size || modified.zip(m.modified().ok()).is_some_and(|(a, b)| a > b) {
+                            if m.len != *size || modified.zip(m.modified).is_some_and(|(a, b)| a > b) {
                                 tag.push(f.clone());
                             }
                         }
@@ -275,9 +257,13 @@ fn worker(jobs: Receiver<Job>, done: Sender<Done>) {
                 for f in &files {
                     // (To the trash, where the desktop keeps one, as Turbine's
                     // Explorer does; else gone.)
-                    let r = std::process::Command::new("gio").arg("trash").arg(f).status().ok().filter(|s| s.success()).map(|_| ()).ok_or(()).or_else(|_| {
-                        if f.is_dir() { std::fs::remove_dir_all(f) } else { std::fs::remove_file(f) }
-                    });
+                    // (On another host: its trash only, never gone for good.)
+                    let trashed = turbine_host::command("gio").arg("trash").arg("--").arg(f.display().to_string()).output().ok().filter(|o| o.status.success()).map(|_| ());
+                    let r = match trashed {
+                        Some(()) => Ok(()),
+                        None if !turbine_host::fs::local() => Err(std::io::Error::other("the host has no trash (gio) to move it to")),
+                        None => if f.is_dir() { std::fs::remove_dir_all(f) } else { std::fs::remove_file(f) },
+                    };
                     match r {
                         Ok(()) => n += 1,
                         Err(e) => err = Some(format!("{}: {e}", f.display())),
@@ -416,7 +402,7 @@ impl XTree {
                 }
                 Done::Finished(msg, dirs) => {
                     self.message = msg;
-                    self.tagged.retain(|t| t.exists());
+                    self.tagged.retain(|t| !turbine_host::fs::local() || t.exists());
                     for d in dirs {
                         if self.dirs.contains_key(&d) {
                             self.list(&d);
@@ -802,7 +788,7 @@ impl XTree {
                     Ask::Rename => {
                         let Some(from) = (if self.in_files { self.current_file() } else { Some(dir.clone()) }) else { return Out::None };
                         let to = from.with_file_name(text.trim());
-                        match std::fs::rename(&from, &to) {
+                        match turbine_host::fs::rename(&from, &to) {
                             Ok(()) => {
                                 self.message = format!("Renamed to {}", text.trim());
                                 if let Some(p) = from.parent() {
@@ -812,7 +798,7 @@ impl XTree {
                             Err(e) => self.message = e.to_string(),
                         }
                     }
-                    Ask::MakeDir => match std::fs::create_dir(dir.join(text.trim())) {
+                    Ask::MakeDir => match turbine_host::fs::create_dir(dir.join(text.trim())) {
                         Ok(()) => {
                             self.expanded.insert(dir.clone());
                             self.list(&dir);

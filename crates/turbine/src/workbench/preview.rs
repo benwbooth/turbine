@@ -176,7 +176,7 @@ impl Workbench {
                     r.places.get(line).cloned().flatten()
                 });
                 match place {
-                    Some((p, l)) if p.exists() => self.goto_file(&p, Some(l), 0),
+                    Some((p, l)) if !turbine_host::fs::local() || p.exists() => self.goto_file(&p, Some(l), 0),
                     Some((p, _)) => self.say(format!("{} isn't here", p.display())),
                     None => {}
                 }

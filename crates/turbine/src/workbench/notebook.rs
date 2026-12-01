@@ -67,6 +67,8 @@ struct Kernel {
     child: std::process::Child,
     stdin: std::process::ChildStdin,
     rx: Receiver<KMsg>,
+    /// The helper's own process id (on the window's host), for a Ctrl+C.
+    pid: std::sync::Arc<std::sync::atomic::AtomicU32>,
 }
 
 impl Drop for Kernel {
@@ -367,7 +369,7 @@ fn kmsg(v: &Value) -> Option<KMsg> {
 pub(super) fn venv_python(dir: &Path, root: &Path) -> Option<PathBuf> {
     let top = if dir.starts_with(root) { root } else { dir };
     for d in dir.ancestors() {
-        if let Some(p) = [".venv/bin/python", "venv/bin/python"].iter().map(|v| d.join(v)).find(|p| p.exists()) {
+        if let Some(p) = [".venv/bin/python", "venv/bin/python"].iter().map(|v| d.join(v)).find(|p| turbine_host::fs::exists(p)) {
             return Some(p);
         }
         if d == top {
@@ -379,15 +381,18 @@ pub(super) fn venv_python(dir: &Path, root: &Path) -> Option<PathBuf> {
 
 /// Start the helper for a notebook (off the UI thread).
 fn start_kernel(name: String, cwd: PathBuf, root: PathBuf) -> Result<Kernel, String> {
-    let script = std::env::temp_dir().join(format!("turbine-nb-kernel-{}.py", std::process::id()));
-    std::fs::write(&script, HELPER).map_err(|e| e.to_string())?;
+    // (The helper and Python on the window's host.)
+    let script = PathBuf::from("/tmp").join(format!("turbine-nb-kernel-{}.py", std::process::id()));
+    let script = if turbine_host::fs::local() { std::env::temp_dir().join(script.file_name().unwrap()) } else { script };
+    turbine_host::fs::write(&script, HELPER).map_err(|e| e.to_string())?;
     let python = venv_python(&cwd, &root).unwrap_or_else(|| PathBuf::from("python3"));
-    let mut child = std::process::Command::new(&python)
+    let mut child = turbine_host::command(python.display().to_string())
         .arg("-u")
-        .arg(&script)
+        .arg(script.display().to_string())
         .arg(&name)
-        .arg(&cwd)
+        .arg(cwd.display().to_string())
         .current_dir(&cwd)
+        .build()
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
@@ -396,9 +401,15 @@ fn start_kernel(name: String, cwd: PathBuf, root: PathBuf) -> Result<Kernel, Str
     let stdin = child.stdin.take().ok_or("no stdin")?;
     let stdout = child.stdout.take().ok_or("no stdout")?;
     let (tx, rx) = channel();
+    let pid = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let pid2 = pid.clone();
     std::thread::spawn(move || {
         for line in std::io::BufReader::new(stdout).lines().map_while(Result::ok) {
-            if let Some(m) = serde_json::from_str::<Value>(&line).ok().as_ref().and_then(kmsg) {
+            let v = serde_json::from_str::<Value>(&line).ok();
+            if let Some(p) = v.as_ref().filter(|v| v["type"] == "ready").and_then(|v| v["pid"].as_u64()) {
+                pid2.store(p as u32, std::sync::atomic::Ordering::Relaxed);
+            }
+            if let Some(m) = v.as_ref().and_then(kmsg) {
                 if tx.send(m).is_err() {
                     return;
                 }
@@ -406,7 +417,7 @@ fn start_kernel(name: String, cwd: PathBuf, root: PathBuf) -> Result<Kernel, Str
         }
         let _ = tx.send(KMsg::Exited);
     });
-    Ok(Kernel { child, stdin, rx })
+    Ok(Kernel { child, stdin, rx, pid })
 }
 
 impl Workbench {
@@ -670,9 +681,14 @@ impl Workbench {
                     let _ = writeln!(k.stdin, "{}", json!({"op": "interrupt"}));
                     // (Python itself, with no Jupyter: a Ctrl+C, while a cell runs.)
                     if nb.state.starts_with("Python (") && nb.cells.iter().any(|c| c.running) {
-                        let pid = k.child.id().to_string();
+                        // (Its own pid, where it runs: here, or on the host.)
+                        let pid = match k.pid.load(std::sync::atomic::Ordering::Relaxed) {
+                            0 => k.child.id(),
+                            p => p,
+                        }
+                        .to_string();
                         std::thread::spawn(move || {
-                            let _ = std::process::Command::new("kill").args(["-INT", &pid]).status();
+                            let _ = turbine_host::command("kill").args(["-INT", &pid]).output();
                         });
                     }
                 }

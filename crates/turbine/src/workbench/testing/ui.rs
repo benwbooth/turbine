@@ -335,7 +335,7 @@ impl Workbench {
             Some(RowRef::File(_)) => self.testing_fold(row, None),
             Some(RowRef::Test(i)) => {
                 let t = &self.testing.tests[i];
-                let (p, line) = t.at.clone().filter(|(p, _)| p.is_file()).unwrap_or((t.file.clone(), t.line));
+                let (p, line) = t.at.clone().filter(|(p, _)| !turbine_host::fs::local() || p.is_file()).unwrap_or((t.file.clone(), t.line));
                 self.goto_file(&p, Some(line), 0);
             }
             None => {}

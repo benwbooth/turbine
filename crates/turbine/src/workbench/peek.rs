@@ -171,7 +171,7 @@ impl Workbench {
             let out: Vec<(usize, String)> = missing
                 .into_iter()
                 .map(|(k, path, line)| {
-                    let lines = cache.entry(path.clone()).or_insert_with(|| std::fs::read_to_string(&path).map(|t| t.lines().map(str::to_string).collect()).unwrap_or_default());
+                    let lines = cache.entry(path.clone()).or_insert_with(|| turbine_host::fs::read_to_string(&path).map(|t| t.lines().map(str::to_string).collect()).unwrap_or_default());
                     (k, lines.get(line).map(|l| l.trim().chars().take(200).collect()).unwrap_or_default())
                 })
                 .collect();
@@ -208,7 +208,7 @@ impl Workbench {
         let (tx, rx) = std::sync::mpsc::channel();
         let path = want.0.clone();
         std::thread::spawn(move || {
-            let r = std::fs::read_to_string(&path).ok().filter(|t| t.len() < 8 << 20).map(|text| {
+            let r = turbine_host::fs::read_to_string(&path).ok().filter(|t| t.len() < 8 << 20).map(|text| {
                 let first = text.lines().next().unwrap_or("");
                 let hl = turbine_syntax::detect(Some(&path), first).and_then(|l| turbine_syntax::highlight(&l, &text, Duration::from_millis(400))).unwrap_or_default();
                 (path, Document::from_str(&text), hl)

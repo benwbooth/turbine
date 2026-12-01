@@ -27,6 +27,11 @@ impl Default for GitState {
 
 /// The repository a path is in (the folder holding .git).
 pub(super) fn repo_root(p: &Path) -> Option<PathBuf> {
+    // (On another host, not asked from the UI thread: its workspace folder
+    // holding the path; git, run there, finds the repository itself.)
+    if !turbine_host::fs::local() {
+        return turbine_host::workspace().into_iter().find(|r| p.starts_with(r));
+    }
     let mut d = if p.is_dir() { Some(p) } else { p.parent() };
     while let Some(x) = d {
         if x.join(".git").exists() {
@@ -164,7 +169,7 @@ impl Workbench {
                 (true, true) => vec!["diff", "--cached", "--", &r],
                 (true, false) => vec!["diff", "--", &r],
             };
-            let out = std::process::Command::new("git").arg("-C").arg(&root2).args(&args).output().map_err(|e| e.to_string())?;
+            let out = turbine_host::command("git").arg("-C").arg(root2.to_string_lossy()).args(args.iter().copied()).output().map_err(|e| e.to_string())?;
             // (diff --no-index exits 1 when there are differences.)
             if out.status.success() || out.status.code() == Some(1) {
                 Ok(String::from_utf8_lossy(&out.stdout).into_owned())

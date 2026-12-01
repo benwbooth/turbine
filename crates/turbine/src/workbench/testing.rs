@@ -17,7 +17,7 @@
 //! is the view and the editors' side.
 
 use super::*;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, LazyLock};
@@ -235,16 +235,16 @@ pub(super) fn discover(root: &Path) -> Vec<Test> {
     let mut files = Vec::new();
     let mut dirs = vec![root.to_path_buf()];
     'walk: while let Some(d) = dirs.pop() {
-        let Ok(rd) = std::fs::read_dir(&d) else { continue };
-        for e in rd.flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
-            let Ok(ft) = e.file_type() else { continue };
-            if ft.is_dir() {
-                if !skip_dir(&name) {
-                    dirs.push(e.path());
+        // (On the window's host.)
+        let Ok(rd) = turbine_host::fs::read_dir(&d) else { continue };
+        for e in rd {
+            let name = e.name.clone();
+            if e.meta.is_dir {
+                if !skip_dir(&name) && !e.meta.is_symlink {
+                    dirs.push(e.path);
                 }
-            } else if ft.is_file() && wanted(&name) {
-                files.push(e.path());
+            } else if e.meta.is_file && wanted(&name) {
+                files.push(e.path);
                 if files.len() >= MAX_FILES {
                     break 'walk;
                 }
@@ -255,7 +255,7 @@ pub(super) fn discover(root: &Path) -> Vec<Test> {
     let mut ctx = Ctx { root: root.to_path_buf(), ..Default::default() };
     let mut out = Vec::new();
     for f in files {
-        let Ok(text) = std::fs::read_to_string(&f) else { continue };
+        let Ok(text) = turbine_host::fs::read_to_string(&f) else { continue };
         out.extend(tests_in(&f, &text, &mut ctx));
     }
     out
@@ -288,7 +288,7 @@ fn nearest<T: Clone>(cache: &mut HashMap<PathBuf, Option<(PathBuf, T)>>, root: &
     }
     let mut found = None;
     for d in dir.ancestors() {
-        if let Some(v) = std::fs::read_to_string(d.join(name)).ok().and_then(|t| read(&t)) {
+        if let Some(v) = turbine_host::fs::read_to_string(d.join(name)).ok().and_then(|t| read(&t)) {
             found = Some((d.to_path_buf(), v));
             break;
         }
@@ -330,7 +330,7 @@ fn tests_in(f: &Path, text: &str, ctx: &mut Ctx) -> Vec<Test> {
             .entry(dir.clone())
             .or_insert_with(|| {
                 for d in dir.ancestors() {
-                    if ["pytest.ini", "pyproject.toml", "setup.cfg", "tox.ini", "setup.py"].iter().any(|n| d.join(n).exists()) {
+                    if ["pytest.ini", "pyproject.toml", "setup.cfg", "tox.ini", "setup.py"].iter().any(|n| turbine_host::fs::exists(d.join(n))) {
                         return d.to_path_buf();
                     }
                     if d == root || !d.starts_with(&root) {
@@ -396,7 +396,7 @@ fn rust_target(pdir: &Path, pkg: &str, f: &Path) -> Option<(Vec<String>, Vec<Str
                 .filter(|(k, p)| !(k + 2 == n && matches!(p.as_str(), "lib.rs" | "main.rs" | "mod.rs")))
                 .map(|(_, p)| stem(p))
                 .collect();
-            let lib = pdir.join("src/lib.rs").exists();
+            let lib = turbine_host::fs::exists(pdir.join("src/lib.rs"));
             let sel = if lib && rel != Path::new("src/main.rs") { vec!["--lib".to_string()] } else { vec!["--bin".to_string(), pkg.to_string()] };
             Some((mods, sel))
         }
@@ -709,9 +709,9 @@ fn run_jobs(jobs: Vec<Job>, tx: Sender<Ev>, cancel: Arc<AtomicBool>, pid: Arc<At
             continue;
         }
         let _ = tx.send(Ev::Start(k));
-        let mut cmd = Command::new(&j.cmd[0]);
-        cmd.args(&j.cmd[1..]).current_dir(&j.cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        cmd.env("CARGO_TERM_COLOR", "never").env("NO_COLOR", "1").env("FORCE_COLOR", "0");
+        // (On the window's host.)
+        let mut cmd = turbine_host::command(j.cmd[0].clone()).args(j.cmd[1..].iter().cloned()).current_dir(&j.cwd).env("CARGO_TERM_COLOR", "never").env("NO_COLOR", "1").env("FORCE_COLOR", "0").build();
+        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
@@ -746,10 +746,10 @@ fn run_jobs(jobs: Vec<Job>, tx: Sender<Ev>, cancel: Arc<AtomicBool>, pid: Arc<At
         let status = child.wait();
         pid.store(0, Ordering::SeqCst);
         if let Some(p) = &j.report {
-            if let Ok(t) = std::fs::read_to_string(p) {
+            if let Ok(t) = turbine_host::fs::read_to_string(p) {
                 let _ = tx.send(Ev::Report(k, t));
             }
-            let _ = std::fs::remove_file(p);
+            let _ = turbine_host::fs::remove_file(p);
         }
         let _ = tx.send(Ev::Done(k, status.map(|s| s.success()).map_err(|e| e.to_string())));
     }
@@ -964,6 +964,10 @@ fn apply(t: &mut Test, v: Verdict, cwd: &Path) {
         let pb = PathBuf::from(&p);
         let full = if pb.is_absolute() {
             pb
+        } else if !turbine_host::fs::local() {
+            // (On another host, not asked there from the UI thread: the
+            // test's own file when it ends so, else from the workspace.)
+            if t.file.ends_with(&pb) { t.file.clone() } else { turbine_host::workspace().first().map(|w| w.join(&pb)).unwrap_or_else(|| cwd.join(&pb)) }
         } else {
             // (Rust names places from the workspace's folder or the package's.)
             std::iter::once(t.file.parent().map(|d| d.join(&p)).unwrap_or_default()).chain(cwd.ancestors().map(|a| a.join(&p))).find(|x| x.is_file()).unwrap_or_else(|| cwd.join(&p))

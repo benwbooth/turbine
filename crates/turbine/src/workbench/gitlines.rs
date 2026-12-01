@@ -55,7 +55,7 @@ type Compared = (PathBuf, u64, Vec<u8>, Vec<Option<usize>>, Vec<Hunk>);
 /// `git show HEAD:file` and `git blame --porcelain HEAD -- file`.
 fn read_git(path: &Path) -> (Option<String>, Vec<Option<Blame>>) {
     let Some(dir) = path.parent() else { return (None, Vec::new()) };
-    let run = |args: &[&str]| std::process::Command::new("git").arg("-C").arg(dir).args(args).stdin(std::process::Stdio::null()).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+    let run = |args: &[&str]| turbine_host::command("git").arg("-C").arg(dir.to_string_lossy()).args(args.iter().copied()).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
     let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else { return (None, Vec::new()) };
     let Some(head) = run(&["show", &format!("HEAD:./{name}")]) else { return (None, Vec::new()) };
     let mut blame: Vec<Option<Blame>> = vec![None; head.lines().count()];

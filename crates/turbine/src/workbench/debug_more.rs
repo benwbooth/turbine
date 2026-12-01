@@ -145,13 +145,13 @@ impl Workbench {
     pub(super) fn edit_launch_json(&mut self) {
         let file = self.windows.iter().rev().find(|w| w.term.is_none() && w.special.is_none() && w.ed.doc.path.is_some()).and_then(|w| w.ed.doc.path.clone());
         let root = file.as_ref().map(|f| lsp::project_root(f)).unwrap_or_else(|| self.shell.explorer.root.clone());
-        let existing = [".turbine/launch.json", ".vscode/launch.json"].iter().map(|f| root.join(f)).find(|p| p.is_file());
+        let existing = [".turbine/launch.json", ".vscode/launch.json"].iter().map(|f| root.join(f)).find(|p| turbine_host::fs::is_file(p));
         let path = match existing {
             Some(p) => p,
             None => {
                 let p = root.join(".turbine/launch.json");
                 let lang = self.windows.iter().rev().find(|w| w.term.is_none() && w.special.is_none()).and_then(|w| w.lang.clone()).unwrap_or_default();
-                if let Err(e) = std::fs::create_dir_all(root.join(".turbine")).and_then(|_| std::fs::write(&p, launch_template(&lang))) {
+                if let Err(e) = turbine_host::fs::create_dir_all(root.join(".turbine")).and_then(|_| turbine_host::fs::write(&p, launch_template(&lang))) {
                     self.say(format!("Can't write {}: {e}", p.display()));
                     return;
                 }

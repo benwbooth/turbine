@@ -212,6 +212,10 @@ pub fn recipe(lang: &str) -> Option<&'static Recipe> {
 /// The debugger installed for a language, when it is: its command (with
 /// `{port}`, `{program}` left for the caller), TCP, request.
 pub fn installed(lang: &str) -> Option<(Vec<String>, bool, &'static str)> {
+    // (Turbine's own copies are on this machine: not for another host.)
+    if !turbine_host::fs::local() {
+        return None;
+    }
     let r = recipe(lang)?;
     let dir = root().join(r.key);
     if !dir.join(".installed").exists() {

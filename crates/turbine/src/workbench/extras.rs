@@ -140,7 +140,7 @@ impl Workbench {
                 }
             }
             Out::Execute(p) => {
-                let (dir, cmd) = if p.is_dir() { (p.clone(), String::new()) } else { (p.parent().map(Path::to_path_buf).unwrap_or_default(), format!("{}\n", turbine_services::build::sh_quote(&p.display().to_string()))) };
+                let (dir, cmd) = if turbine_host::fs::is_dir(&p) { (p.clone(), String::new()) } else { (p.parent().map(Path::to_path_buf).unwrap_or_default(), format!("{}\n", turbine_services::build::sh_quote(&p.display().to_string()))) };
                 self.new_terminal(Vec::new());
                 if let Some(t) = self.windows.last_mut().and_then(|w| w.term.as_mut()) {
                     t.paste(&format!("cd {}\n{cmd}", turbine_services::build::sh_quote(&dir.display().to_string())));

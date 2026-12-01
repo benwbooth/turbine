@@ -447,7 +447,7 @@ impl Workbench {
             let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
             // (After the save's written.)
             std::thread::sleep(Duration::from_millis(150));
-            let r = std::process::Command::new("git").arg("-C").arg(&dir).arg("add").arg("--").arg(&path).output();
+            let r = turbine_host::command("git").arg("-C").arg(dir.to_string_lossy()).arg("add").arg("--").arg(path.to_string_lossy()).output();
             let _ = tx.send(match r {
                 Ok(o) if o.status.success() => Ok(()),
                 Ok(o) => Err(String::from_utf8_lossy(&o.stderr).trim().to_string()),

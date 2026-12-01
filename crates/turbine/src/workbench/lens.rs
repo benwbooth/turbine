@@ -322,7 +322,7 @@ pub(super) fn cargo_debug_build(cargo: &[String], cwd: &Path) -> Result<PathBuf,
         _ => {}
     }
     args.push("--message-format=json".into());
-    let out = std::process::Command::new("cargo").args(&args).current_dir(cwd).stdin(std::process::Stdio::null()).output().map_err(|e| format!("cargo: {e}"))?;
+    let out = turbine_host::command("cargo").args(args.iter().cloned()).current_dir(cwd).output().map_err(|e| format!("cargo: {e}"))?;
     let text = String::from_utf8_lossy(&out.stdout);
     let mut program = None;
     let mut first_error = None;

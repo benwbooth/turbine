@@ -360,7 +360,7 @@ impl Workbench {
 /// unless it's there already.
 pub(super) fn add_to_gitignore(root: &Path, line: &str) -> Result<(), String> {
     let p = root.join(".gitignore");
-    let mut text = std::fs::read_to_string(&p).unwrap_or_default();
+    let mut text = turbine_host::fs::read_to_string(&p).unwrap_or_default();
     if text.lines().any(|l| l.trim() == line) {
         return Ok(());
     }
@@ -369,5 +369,5 @@ pub(super) fn add_to_gitignore(root: &Path, line: &str) -> Result<(), String> {
     }
     text.push_str(line);
     text.push('\n');
-    std::fs::write(&p, text).map_err(|e| e.to_string())
+    turbine_host::fs::write(&p, text).map_err(|e| e.to_string())
 }

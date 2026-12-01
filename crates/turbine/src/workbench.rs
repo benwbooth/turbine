@@ -1582,7 +1582,8 @@ impl Workbench {
                     return r.clone();
                 }
             }
-            let r = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+            // (On another host: as it is, not asked there from the UI thread.)
+            let r = if turbine_host::fs::local() { std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()) } else { p.to_path_buf() };
             let mut m = m.borrow_mut();
             if m.len() > 4096 {
                 m.clear();
@@ -1682,7 +1683,7 @@ impl Workbench {
         }
         let program = match lang.as_str() {
             "rust" => {
-                let name = std::fs::read_to_string(root.join("Cargo.toml"))
+                let name = turbine_host::fs::read_to_string(root.join("Cargo.toml"))
                     .ok()
                     .and_then(|t| t.lines().find_map(|l| l.trim().strip_prefix("name").map(|r| r.trim_start_matches([' ', '=']).trim().trim_matches('"').to_string())))
                     .unwrap_or_else(|| "main".into());
@@ -4098,7 +4099,7 @@ impl Workbench {
                 // A folder typed or selected is entered, not returned
                 // (Open Folder returns it).
                 if let Some(t) = f.target(d) {
-                    if t.is_dir() && !f.folder {
+                    if turbine_host::fs::is_dir(&t) && !f.folder {
                         f.go(t, d);
                         return false;
                     }
@@ -4118,12 +4119,13 @@ impl Workbench {
             let add = f.add_to_workspace;
             self.dialog = None;
             self.file_dlg = None;
-            if p.is_dir() && add {
+            let is_dir = turbine_host::fs::is_dir(&p);
+            if is_dir && add {
                 // (Another folder beside the project; its files' servers go
                 // by their own projects.)
                 self.shell.explorer.add_root(p.clone());
                 self.say(format!("Added {} to the workspace", p.display()));
-            } else if p.is_dir() {
+            } else if is_dir {
                 self.open_folder(&p);
             } else {
                 self.say(format!("{} isn't a folder", p.display()));
@@ -4140,7 +4142,7 @@ impl Workbench {
         if d.value("fname").unwrap_or_default().trim().is_empty() {
             return;
         }
-        if p.exists() && !overwrite_ok {
+        if turbine_host::fs::exists(&p) && !overwrite_ok {
             // Ask over the file dialog; Yes comes back here.
             let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let q = Dialog::new("overwrite", "Replace File")
@@ -5034,7 +5036,7 @@ impl Workbench {
                         self.say("E32: No file name");
                         return;
                     };
-                    let doc = if path.exists() {
+                    let doc = if turbine_host::fs::exists(&path) {
                         match Document::open(&path) {
                             Ok(d) => d,
                             Err(e) => {

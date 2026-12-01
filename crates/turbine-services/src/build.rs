@@ -10,7 +10,7 @@ use regex::Regex;
 use serde_json::Value;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::OnceLock;
 use std::sync::mpsc::{Receiver, channel};
 
@@ -42,7 +42,7 @@ pub fn sh_quote(s: &str) -> String {
 /// The project's tasks: its own file's first, then detected ones.
 pub fn tasks(root: &Path) -> Vec<Task> {
     let mut out = Vec::new();
-    let file = [".turbine/tasks.json", ".vscode/tasks.json"].iter().find_map(|f| std::fs::read_to_string(root.join(f)).ok());
+    let file = [".turbine/tasks.json", ".vscode/tasks.json"].iter().find_map(|f| turbine_host::fs::read_to_string(root.join(f)).ok());
     if let Some(v) = file.and_then(|t| serde_json::from_str::<Value>(&crate::dap::strip_jsonc(&t)).ok()) {
         for t in v["tasks"].as_array().into_iter().flatten() {
             let Some(cmd) = t["command"].as_str() else { continue };
@@ -59,7 +59,9 @@ pub fn tasks(root: &Path) -> Vec<Task> {
             out.push(Task { label, command, cwd, group, default });
         }
     }
-    let has = |f: &str| root.join(f).exists();
+    // (The project's files, on the window's host: listed once.)
+    let listing: Vec<String> = turbine_host::fs::read_dir(root).map(|v| v.into_iter().map(|e| e.name).collect()).unwrap_or_default();
+    let has = |f: &str| if f.contains('/') { turbine_host::fs::exists(root.join(f)) } else { listing.iter().any(|n| n == f) };
     if has("Cargo.toml") {
         out.push(task("cargo build", "cargo build", root, "build"));
         out.push(task("cargo build --workspace --all-targets", "cargo build --workspace --all-targets", root, "build-all"));
@@ -93,7 +95,7 @@ pub fn tasks(root: &Path) -> Vec<Task> {
         out.push(task("go test ./...", "go test ./...", root, "test"));
         out.push(task("go run .", "go run .", root, "run"));
     }
-    if let Some(pkg) = has("package.json").then(|| std::fs::read_to_string(root.join("package.json")).ok()).flatten().and_then(|t| serde_json::from_str::<Value>(&t).ok()) {
+    if let Some(pkg) = has("package.json").then(|| turbine_host::fs::read_to_string(root.join("package.json")).ok()).flatten().and_then(|t| serde_json::from_str::<Value>(&t).ok()) {
         let runner = if has("pnpm-lock.yaml") { "pnpm" } else if has("yarn.lock") { "yarn" } else if has("bun.lockb") || has("bun.lock") { "bun run" } else { "npm run" };
         for (name, _) in pkg["scripts"].as_object().into_iter().flatten() {
             let group = match name.as_str() {
@@ -114,7 +116,7 @@ pub fn tasks(root: &Path) -> Vec<Task> {
         out.push(task("nix build", "nix build -L", root, if out.iter().any(|t| t.group == "build") { "" } else { "build" }));
         out.push(task("nix flake check", "nix flake check -L", root, "check"));
     }
-    if std::fs::read_dir(root).ok().is_some_and(|rd| rd.flatten().any(|e| e.path().extension().is_some_and(|x| x == "sln" || x == "csproj" || x == "fsproj"))) {
+    if listing.iter().any(|n| n.ends_with(".sln") || n.ends_with(".csproj") || n.ends_with(".fsproj")) {
         out.push(task("dotnet build", "dotnet build", root, "build"));
         out.push(task("dotnet test", "dotnet test", root, "test"));
         out.push(task("dotnet run", "dotnet run", root, "run"));
@@ -135,7 +137,7 @@ pub fn tasks(root: &Path) -> Vec<Task> {
     }
     if has("stack.yaml") {
         out.push(task("stack build", "stack build", root, "build"));
-    } else if std::fs::read_dir(root).ok().is_some_and(|rd| rd.flatten().any(|e| e.path().extension().is_some_and(|x| x == "cabal"))) {
+    } else if listing.iter().any(|n| n.ends_with(".cabal")) {
         out.push(task("cabal build", "cabal build", root, "build"));
     }
     if has("dune-project") {
@@ -216,7 +218,8 @@ pub fn check_tools(lang: &str) -> Vec<&'static str> {
 /// Each tool that can check a file, with its command.
 fn check_candidates(lang: &str, file: &Path, root: &Path) -> Vec<(&'static str, String)> {
     let f = sh_quote(&file.display().to_string());
-    let in_cargo = root.join("Cargo.toml").exists();
+    // (Asked with no project, "/": not looked for.)
+    let in_cargo = root != Path::new("/") && turbine_host::fs::exists(root.join("Cargo.toml"));
     let candidates: Vec<(&'static str, String)> = match lang {
         "rust" if in_cargo => vec![("cargo", "cargo check --message-format=short".into())],
         "rust" => vec![("rustc", format!("rustc --edition 2024 --emit=metadata -o /dev/null {f}"))],
@@ -449,6 +452,10 @@ impl ProblemParser {
     fn path(&self, p: &str) -> Option<PathBuf> {
         let p = PathBuf::from(p.trim());
         let full = if p.is_absolute() { p } else { self.cwd.join(p) };
+        // (On another host: as written; not asked about from the UI thread.)
+        if !turbine_host::fs::local() {
+            return full.extension().is_some().then_some(full);
+        }
         // (A DOS compiler's name may differ in case: HELLO.C for hello.c.)
         let full = if full.is_file() {
             full
@@ -555,16 +562,15 @@ pub fn spawn(command: &str, cwd: &Path) -> Running {
         crate::env::Env::Ready(e) => e,
         crate::env::Env::Loading => Default::default(),
     };
-    let child = Command::new("sh")
-        .envs(&env)
-        .arg("-c")
-        .arg(command)
-        .current_dir(cwd)
+    let mut sh = turbine_host::current().shell(command).current_dir(cwd).env("CARGO_TERM_COLOR", "never").env("NO_COLOR", "1");
+    for (k, v) in &env {
+        sh = sh.env(k.clone(), v.clone());
+    }
+    let child = sh
+        .build()
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .env("CARGO_TERM_COLOR", "never")
-        .env("NO_COLOR", "1")
         .spawn();
     let mut child = match child {
         Ok(c) => c,

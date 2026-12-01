@@ -39,6 +39,11 @@ fn trash_dir() -> Option<PathBuf> {
     if let Some(t) = std::env::var_os("TURBINE_TRASH") {
         return Some(PathBuf::from(t));
     }
+    // (On another host: its own trash.)
+    let host = turbine_host::current();
+    if !host.is_local() {
+        return Some(host.home().join(".local/share/Trash"));
+    }
     let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))?;
     Some(data.join("Trash"))
 }
@@ -48,13 +53,13 @@ fn trash_dir() -> Option<PathBuf> {
 pub(super) fn trash(p: &Path) -> Result<(), String> {
     let dir = trash_dir().ok_or("no trash folder")?;
     let (files, info) = (dir.join("files"), dir.join("info"));
-    std::fs::create_dir_all(&files).map_err(|e| e.to_string())?;
-    std::fs::create_dir_all(&info).map_err(|e| e.to_string())?;
+    turbine_host::fs::create_dir_all(&files).map_err(|e| e.to_string())?;
+    turbine_host::fs::create_dir_all(&info).map_err(|e| e.to_string())?;
     let name = p.file_name().ok_or("no name")?.to_string_lossy().into_owned();
     let mut n = 0;
     let base = loop {
         let candidate = if n == 0 { name.clone() } else { format!("{name}.{n}") };
-        if !files.join(&candidate).exists() && !info.join(format!("{candidate}.trashinfo")).exists() {
+        if !turbine_host::fs::exists(files.join(&candidate)) && !turbine_host::fs::exists(info.join(format!("{candidate}.trashinfo"))) {
             break candidate;
         }
         n += 1;
@@ -66,9 +71,9 @@ pub(super) fn trash(p: &Path) -> Result<(), String> {
         .map(|b| if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
         .collect();
     let now = std::process::Command::new("date").arg("+%Y-%m-%dT%H:%M:%S").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
-    std::fs::write(info.join(format!("{base}.trashinfo")), format!("[Trash Info]\nPath={enc}\nDeletionDate={now}\n")).map_err(|e| e.to_string())?;
-    if let Err(e) = std::fs::rename(p, files.join(&base)) {
-        let _ = std::fs::remove_file(info.join(format!("{base}.trashinfo")));
+    turbine_host::fs::write(info.join(format!("{base}.trashinfo")), format!("[Trash Info]\nPath={enc}\nDeletionDate={now}\n")).map_err(|e| e.to_string())?;
+    if let Err(e) = turbine_host::fs::rename(p, files.join(&base)) {
+        let _ = turbine_host::fs::remove_file(info.join(format!("{base}.trashinfo")));
         return Err(if e.raw_os_error() == Some(18) { "it's on another drive than the trash".to_string() } else { e.to_string() });
     }
     Ok(())
@@ -104,13 +109,15 @@ impl Workbench {
         let root = self.shell.explorer.root.clone();
         // (The ".." row is never renamed, deleted or made the root.)
         let path = self.shell.explorer.path_at(row).filter(|_| !self.shell.explorer.is_up(row)).map(|(p, _)| p.clone());
+        // (Whether it's a folder, as listed: not asked of the disk again.)
+        let is_dir = self.shell.explorer.path_at(row).is_some_and(|(_, d)| *d);
         let name_dialog = |kind: String, title: &str, label: &str, value: &str| {
             Dialog::new(&kind, title).body(ui::input("name", label, value).chars(40)).buttons(vec![ui::button("ok", "O~K~", true), ui::button("cancel", "Cancel", false)])
         };
         match action {
             "size" => {
                 let dir = if self.shell.explorer.is_up(row) { None } else { path.clone() };
-                if let Some(d) = dir.filter(|d| d.is_dir()) {
+                if let Some(d) = dir.filter(|_| is_dir) {
                     self.shell.explorer.count_size(&d);
                 }
             }
@@ -121,7 +128,7 @@ impl Workbench {
             }
             "add_root" => self.run_command("file.add_folder"),
             "set_root" => {
-                if let Some(p) = path.filter(|p| p.is_dir()) {
+                if let Some(p) = path.filter(|_| is_dir) {
                     self.open_folder(&p);
                 }
             }
@@ -190,8 +197,8 @@ impl Workbench {
                 return true;
             }
             let p = Path::new(dir).join(&name);
-            self.ex_send(move || match std::fs::OpenOptions::new().write(true).create_new(true).open(&p) {
-                Ok(_) => Done::Created(p, false),
+            self.ex_send(move || match turbine_host::fs::create_new(&p, b"") {
+                Ok(()) => Done::Created(p, false),
                 Err(e) => Done::Failed(format!("Can't create {}: {e}", p.display())),
             });
         } else if let Some(dir) = kind.strip_prefix("ex_new_folder:") {
@@ -199,7 +206,7 @@ impl Workbench {
                 return true;
             }
             let p = Path::new(dir).join(&name);
-            self.ex_send(move || match std::fs::create_dir(&p) {
+            self.ex_send(move || match turbine_host::fs::create_dir(&p) {
                 Ok(()) => Done::Created(p, true),
                 Err(e) => Done::Failed(format!("Can't create {}: {e}", p.display())),
             });
@@ -210,10 +217,10 @@ impl Workbench {
             }
             let to = from.with_file_name(&name);
             self.ex_send(move || {
-                if to.exists() {
+                if turbine_host::fs::exists(&to) {
                     return Done::Failed(format!("{} already exists", to.display()));
                 }
-                match std::fs::rename(&from, &to) {
+                match turbine_host::fs::rename(&from, &to) {
                     Ok(()) => Done::Renamed(from, to),
                     Err(e) => Done::Failed(format!("Can't rename: {e}")),
                 }

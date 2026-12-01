@@ -82,12 +82,7 @@ pub fn adapter_in(lang: &str, env: &HashMap<String, String>) -> Option<(Adapter,
         }
         // (debugpy: only when the module is there.)
         if c.0.len() > 2 && c.0[1] == "-m" {
-            return std::process::Command::new(prog)
-                .args(["-c", &format!("import {}", c.0[2].split('.').next().unwrap_or(""))])
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .is_ok_and(|s| s.success());
+            return turbine_host::command(prog).args(["-c".to_string(), format!("import {}", c.0[2].split('.').next().unwrap_or(""))]).output().is_ok_and(|o| o.status.success());
         }
         true
     };
@@ -136,11 +131,12 @@ pub fn prepare(lang: &str, file: &Path, root: &Path) -> Prep {
     let dir = file.parent().unwrap_or(root).to_path_buf();
     let stem = file.with_extension("");
     let s = q(&stem);
-    let cargo = root.join("Cargo.toml").exists();
+    // (The project's files, on the window's host.)
+    let cargo = turbine_host::fs::exists(root.join("Cargo.toml"));
     let mut p = Prep { build: None, program: file.to_path_buf(), cwd: root.to_path_buf(), extra: Value::Null, adapter_lang: None, external: None };
     // A DOS program: DJGPP's through GDB (a stub in the program, COM1 over
     // TCP from DOSBox-X); Watcom's and Turbo C++'s own debuggers in DOSBox-X.
-    if matches!(lang, "c" | "cpp") {
+    if matches!(lang, "c" | "cpp") && turbine_host::fs::local() {
         if let Some(tc) = crate::dos::toolchain(file, root) {
             return dos_prep(tc, file, root);
         }
@@ -152,7 +148,7 @@ pub fn prepare(lang: &str, file: &Path, root: &Path) -> Prep {
     };
     match lang {
         "rust" if cargo => {
-            let name = std::fs::read_to_string(root.join("Cargo.toml"))
+            let name = turbine_host::fs::read_to_string(root.join("Cargo.toml"))
                 .ok()
                 .and_then(|t| t.lines().find_map(|l| l.trim().strip_prefix("name").map(|r| r.trim_start_matches([' ', '=']).trim().trim_matches('"').to_string())))
                 .unwrap_or_else(|| "main".into());
@@ -186,7 +182,7 @@ pub fn prepare(lang: &str, file: &Path, root: &Path) -> Prep {
         "gas" => compiled(format!("as -g -o {s}.o {f} && ld -o {s} {s}.o")),
         "basic" | "freebasic" => {
             // (QBasic's dialect when the file has none of its own.)
-            let qb = std::fs::read_to_string(file).is_ok_and(|t| !t.to_ascii_lowercase().contains("#lang"));
+            let qb = turbine_host::fs::read_to_string(file).is_ok_and(|t| !t.to_ascii_lowercase().contains("#lang"));
             // (Nix's compiler wrapper adds -Wformat-security, which fbc's
             // generated C trips over: off for its build.)
             compiled(format!("NIX_HARDENING_ENABLE= fbc -g {}{f} -x {s}", if qb { "-lang qb " } else { "" }));
@@ -195,7 +191,7 @@ pub fn prepare(lang: &str, file: &Path, root: &Path) -> Prep {
             let mut e = json!({"type": "python", "console": "internalConsole", "justMyCode": true, "redirectOutput": true});
             // (The project's own Python, when it has a .venv.)
             let venv = root.join(".venv/bin/python");
-            if venv.exists() {
+            if turbine_host::fs::exists(&venv) {
                 e["python"] = json!(venv);
             }
             p.extra = e;
@@ -204,7 +200,7 @@ pub fn prepare(lang: &str, file: &Path, root: &Path) -> Prep {
             // (dlv builds the package the file is in itself.)
             p.program = dir;
             // (No repository: go's VCS stamping would fail the build.)
-            p.extra = if root.join(".git").exists() { json!({"mode": "debug"}) } else { json!({"mode": "debug", "buildFlags": "-buildvcs=false"}) };
+            p.extra = if turbine_host::fs::exists(root.join(".git")) { json!({"mode": "debug"}) } else { json!({"mode": "debug", "buildFlags": "-buildvcs=false"}) };
         }
         "c-sharp" | "fsharp" => {
             p.build = Some("dotnet build -c Debug".into());
@@ -343,10 +339,10 @@ fn dos_prep(tc: crate::dos::Toolchain, file: &Path, root: &Path) -> Prep {
 
 /// A .NET project's built program (bin/Debug/<framework>/<project>.dll).
 pub fn dotnet_dll(root: &Path) -> Option<PathBuf> {
-    let proj = std::fs::read_dir(root).ok()?.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "csproj" || e == "fsproj"))?;
+    let proj = turbine_host::fs::read_dir(root).ok()?.into_iter().map(|e| e.path).find(|p| p.extension().is_some_and(|e| e == "csproj" || e == "fsproj"))?;
     let name = proj.file_stem()?.to_string_lossy().into_owned();
     let debug = root.join("bin/Debug");
-    std::fs::read_dir(&debug).ok()?.flatten().map(|e| e.path().join(format!("{name}.dll"))).find(|p| p.exists())
+    turbine_host::fs::read_dir(&debug).ok()?.into_iter().map(|e| e.path.join(format!("{name}.dll"))).find(|p| turbine_host::fs::exists(p))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1033,7 +1029,7 @@ pub fn strip_jsonc(t: &str) -> String {
 /// The project's debug configurations. `file`: the active file (for
 /// `${file}` and friends).
 pub fn launch_configs(root: &Path, file: Option<&Path>) -> Vec<LaunchConfig> {
-    let text = [".turbine/launch.json", ".vscode/launch.json"].iter().find_map(|f| std::fs::read_to_string(root.join(f)).ok());
+    let text = [".turbine/launch.json", ".vscode/launch.json"].iter().find_map(|f| turbine_host::fs::read_to_string(root.join(f)).ok());
     let Some(text) = text else { return Vec::new() };
     let Ok(v) = serde_json::from_str::<Value>(&strip_jsonc(&text)) else { return Vec::new() };
     let file_s = file.map(|f| f.display().to_string()).unwrap_or_default();
