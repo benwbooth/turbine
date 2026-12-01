@@ -643,6 +643,7 @@ void CellView::drawPictures(QPainter* p)
         QSizeF sz = QSizeF(img.size()).scaled(cell.size(), Qt::KeepAspectRatio);
         const QRectF target(cell.x() + (cell.width() - sz.width()) / 2, cell.y() + (cell.height() - sz.height()) / 2, sz.width(), sz.height());
         p->save();
+        p->setClipRect(QRectF(im.clip_x * m_cw, im.clip_y * m_ch, im.clip_w * m_cw, im.clip_h * m_ch));
         p->setRenderHint(QPainter::SmoothPixmapTransform, true);
         p->drawImage(target, img);
         p->restore();

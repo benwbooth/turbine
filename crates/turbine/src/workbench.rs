@@ -9,6 +9,7 @@ use turbine_text::unicode::str_width;
 use turbine_ui::list::ListView;
 use turbine_ui::theme::vga;
 use turbine_ui::Canvas;
+use turbine_ui::Picture;
 
 mod asks;
 mod build;
@@ -357,7 +358,7 @@ pub struct Workbench {
     /// Picture viewers, by window; where this frame's pictures go; and
     /// whether the front end can show them.
     viewers: HashMap<u32, images::Viewer>,
-    image_places: Vec<(Rect, PathBuf)>,
+    image_places: Vec<Picture>,
     images_inline: bool,
     lsp_spawn: LspSpawner,
     lsp_requests: HashMap<(LspKey, i64), (LspReq, u32)>,
@@ -5921,7 +5922,7 @@ impl App for Workbench {
             }
             surf.cursor = inner.cursor.map(|(p, shape)| (Point::new(p.x, p.y + tr), shape));
             surf.cursor_blink = inner.cursor_blink;
-            surf.images = inner.images.iter().map(|(r, p)| (Rect::new(r.x, r.y + tr, r.w, r.h), p.clone())).collect();
+            surf.images = inner.images.iter().map(|im| Picture { rect: Rect::new(im.rect.x, im.rect.y + tr, im.rect.w, im.rect.h), clip: Rect::new(im.clip.x, im.clip.y + tr, im.clip.w, im.clip.h), path: im.path.clone() }).collect();
             self.draw_title_row(surf);
         }
         self.slider_wake = turbine_ui::frame::take_slider_wake();
@@ -6067,7 +6068,7 @@ impl Workbench {
         let front = self.windows.iter().rev().find(|w| w.dock.is_none()).map(|w| w.win.id);
         let front_rect = self.windows.iter().find(|w| Some(w.win.id) == front).map(|w| w.win.rect);
         if let Some(fr) = front_rect {
-            self.image_places.retain(|(r, _)| fr.contains(Point::new(r.x, r.y)));
+            self.image_places.retain(|im| fr.contains(Point::new(im.clip.x, im.clip.y)));
         }
         self.sync_mirrors();
         self.layout_dock();
@@ -9888,7 +9889,7 @@ mod tests {
         wait_until(&mut wb, "its size", |wb| wb.viewers.values().any(|v| v.dims == Some((400, 100))));
         let mut surf = Surface::new(100, 30);
         wb.render(&mut surf);
-        let (r, path) = surf.images.first().cloned().expect("a picture placed");
+        let Picture { rect: r, path, .. } = surf.images.first().cloned().expect("a picture placed");
         assert_eq!(path, p);
         // 4:1 with cells twice as tall as wide: twice as many columns as rows... times 4.
         assert!((r.w as f64 / r.h as f64 - 8.0).abs() < 1.0, "{r:?}");

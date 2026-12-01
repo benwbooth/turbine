@@ -362,12 +362,26 @@ fn kmsg(v: &Value) -> Option<KMsg> {
     })
 }
 
+/// The project's own Python: a .venv (or venv) in the notebook's folder or
+/// any folder above it up to the project's root.
+fn venv_python(dir: &Path, root: &Path) -> Option<PathBuf> {
+    let top = if dir.starts_with(root) { root } else { dir };
+    for d in dir.ancestors() {
+        if let Some(p) = [".venv/bin/python", "venv/bin/python"].iter().map(|v| d.join(v)).find(|p| p.exists()) {
+            return Some(p);
+        }
+        if d == top {
+            break;
+        }
+    }
+    None
+}
+
 /// Start the helper for a notebook (off the UI thread).
-fn start_kernel(name: String, cwd: PathBuf) -> Result<Kernel, String> {
+fn start_kernel(name: String, cwd: PathBuf, root: PathBuf) -> Result<Kernel, String> {
     let script = std::env::temp_dir().join(format!("turbine-nb-kernel-{}.py", std::process::id()));
     std::fs::write(&script, HELPER).map_err(|e| e.to_string())?;
-    // (The project's own Python, when it has a .venv.)
-    let python = [cwd.join(".venv/bin/python"), cwd.join("venv/bin/python")].into_iter().find(|p| p.exists()).unwrap_or_else(|| PathBuf::from("python3"));
+    let python = venv_python(&cwd, &root).unwrap_or_else(|| PathBuf::from("python3"));
     let mut child = std::process::Command::new(&python)
         .arg("-u")
         .arg(&script)
@@ -595,7 +609,7 @@ impl Workbench {
     fn nb_run(&mut self, id: u32, which: Vec<usize>) {
         let root = self.shell.explorer.root.clone();
         let Some(nb) = self.notebooks.get_mut(&id) else { return };
-        let dir = self.windows.iter().find(|w| w.win.id == id).and_then(|w| w.ed.doc.path.as_ref()?.parent().map(Path::to_path_buf)).unwrap_or(root);
+        let dir = self.windows.iter().find(|w| w.win.id == id).and_then(|w| w.ed.doc.path.as_ref()?.parent().map(Path::to_path_buf)).unwrap_or_else(|| root.clone());
         for i in which {
             let Some(c) = nb.cells.get_mut(i) else { continue };
             if c.kind != Kind::Code {
@@ -620,7 +634,7 @@ impl Workbench {
             let (name, cwd) = (nb.kernel_name.clone(), dir);
             let (tx, rx) = channel();
             std::thread::spawn(move || {
-                let _ = tx.send(start_kernel(name, cwd));
+                let _ = tx.send(start_kernel(name, cwd, root));
             });
             nb.starting = Some(rx);
             nb.state = "starting".into();
@@ -1059,11 +1073,11 @@ impl Workbench {
                         let rows = n;
                         let cw = ((rows as f64) * 2.0 * size.0 as f64 / size.1.max(1) as f64).round() as i32;
                         let r = Rect::new(body.x + GUTTER, oy, cw.min(body.w - GUTTER).max(4), rows);
-                        if r.y >= body.y && r.bottom() <= body.bottom() {
-                            images.push((r, path.clone()));
-                        } else if oy < body.bottom() && oy + rows > body.y {
-                            let yy = oy.max(body.y);
-                            bc.print(body.x + GUTTER, yy, "[picture: scroll to see it]", Style { fg: dim, ..base });
+                        // (Cut off at the body's edges when it's partly scrolled out.)
+                        let top = r.y.max(body.y);
+                        let bottom = r.bottom().min(body.bottom());
+                        if bottom > top {
+                            images.push(Picture { rect: r, clip: Rect::new(r.x, top, r.w, bottom - top), path: path.clone() });
                         }
                     }
                 }
@@ -1073,17 +1087,28 @@ impl Workbench {
         }
         self.image_places.extend(images);
     }
-
-    /// For tests: the notebook as it would be saved.
-    #[cfg(test)]
-    pub(super) fn notebook_json(&self, id: u32) -> Option<String> {
-        self.notebooks.get(&id).map(|n| n.to_json())
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn venv_found_up_to_the_root() {
+        let t = std::env::temp_dir().join(format!("turbine-venv-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        std::fs::create_dir_all(t.join("proj/.venv/bin")).unwrap();
+        std::fs::create_dir_all(t.join("proj/notes/deep")).unwrap();
+        std::fs::create_dir_all(t.join(".venv/bin")).unwrap();
+        std::fs::write(t.join("proj/.venv/bin/python"), "").unwrap();
+        std::fs::write(t.join(".venv/bin/python"), "").unwrap();
+        let (root, deep) = (t.join("proj"), t.join("proj/notes/deep"));
+        assert_eq!(venv_python(&deep, &root), Some(root.join(".venv/bin/python")));
+        // (Not past the root: the outer .venv isn't the project's.)
+        std::fs::remove_file(root.join(".venv/bin/python")).unwrap();
+        assert_eq!(venv_python(&deep, &root), None);
+        let _ = std::fs::remove_dir_all(&t);
+    }
 
     #[test]
     fn notebooks_read_and_write_back() {

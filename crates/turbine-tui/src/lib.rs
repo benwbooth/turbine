@@ -231,7 +231,10 @@ impl Terminal {
             if full || before != s.images {
                 queue!(out, Print("\x1b_Ga=d,d=A,q=2\x1b\\"))?;
                 let px = terminal::window_size().ok().filter(|w| w.width > 0 && w.columns > 0).map(|w| ((w.width / w.columns) as u32, (w.height / w.rows.max(1)) as u32)).unwrap_or((8, 16));
-                for (r, path) in &s.images {
+                // (Kitty's protocol can't cut a picture off: one only partly
+                // in view isn't sent.)
+                for pic in s.images.iter().filter(|p| p.clip == p.rect) {
+                    let (r, path) = (&pic.rect, &pic.path);
                     let key = (path.clone(), r.w, r.h);
                     if !self.sent.contains_key(&key) {
                         let codes = kitty_picture(path, r.w, r.h, px).unwrap_or_default();

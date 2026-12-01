@@ -34,6 +34,11 @@ pub mod ffi {
         y: i32,
         w: i32,
         h: i32,
+        /// The part that shows (cells).
+        clip_x: i32,
+        clip_y: i32,
+        clip_w: i32,
+        clip_h: i32,
         path: String,
     }
 
@@ -327,7 +332,7 @@ fn app_frame() -> ffi::Frame {
         };
         st.shown = Some(s.clone());
         let dots = st.wb.theme().style.dots as i32;
-        let images = s.images.iter().map(|(r, p)| ffi::FrameImage { x: r.x, y: r.y, w: r.w, h: r.h, path: p.display().to_string() }).collect();
+        let images = s.images.iter().map(|im| ffi::FrameImage { x: im.rect.x, y: im.rect.y, w: im.rect.w, h: im.rect.h, clip_x: im.clip.x, clip_y: im.clip.y, clip_w: im.clip.w, clip_h: im.clip.h, path: im.path.display().to_string() }).collect();
         ffi::Frame { cols: s.w, rows: s.h, cells, cursor_x: cx, cursor_y: cy, cursor_shape: shape, cursor_blink: s.cursor_blink, dots, images }
     })
     .unwrap_or(ffi::Frame { cols: 0, rows: 0, cells: Vec::new(), cursor_x: 0, cursor_y: 0, cursor_shape: -1, cursor_blink: false, dots: 9, images: Vec::new() })

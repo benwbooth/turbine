@@ -39,9 +39,26 @@ pub struct Surface {
     pub cursor: Option<(Point, CursorShape)>,
     /// Whether the cursor blinks (a setting).
     pub cursor_blink: bool,
-    /// Pictures over the cells (an image viewer): where, and the file.
+    /// Pictures over the cells (an image viewer, a notebook's plots).
     /// The app draws them; a terminal with kitty's graphics protocol too.
-    pub images: Vec<(Rect, std::path::PathBuf)>,
+    pub images: Vec<Picture>,
+}
+
+/// A picture placed over the cells: where all of it goes, the part of
+/// that which shows (a picture scrolled half out of its window is cut
+/// off there), and its file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Picture {
+    pub rect: Rect,
+    pub clip: Rect,
+    pub path: std::path::PathBuf,
+}
+
+impl Picture {
+    /// A picture shown whole.
+    pub fn whole(rect: Rect, path: std::path::PathBuf) -> Self {
+        Picture { rect, clip: rect, path }
+    }
 }
 
 impl Surface {

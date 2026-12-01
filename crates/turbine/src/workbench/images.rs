@@ -110,6 +110,6 @@ impl Workbench {
         }
         let (cw, ch) = (cw.round().max(1.0) as i32, ch.round().max(1.0) as i32);
         let r = Rect::new(area.x + (area.w - cw) / 2, area.y + (area.h - ch) / 2, cw, ch);
-        self.image_places.push((r, v.path.clone()));
+        self.image_places.push(Picture::whole(r, v.path.clone()));
     }
 }

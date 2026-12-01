@@ -20,7 +20,7 @@ pub mod window;
 
 pub use event::{Event, Key, KeyEvent, Mods, MouseEvent};
 pub use geom::{Point, Rect};
-pub use surface::{Canvas, Cell, CursorShape, Surface};
+pub use surface::{Canvas, Cell, CursorShape, Picture, Surface};
 pub use theme::Theme;
 
 use std::time::Instant;
