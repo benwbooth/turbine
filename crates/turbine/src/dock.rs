@@ -30,6 +30,8 @@ pub enum Tab {
     Scm,
     Debug,
     Extensions,
+    /// The project's tests (VS Code's Test Explorer).
+    Testing,
     Problems,
     /// The current file's history (git), a section under the Explorer.
     Timeline,
@@ -52,6 +54,7 @@ impl Tab {
             Tab::Scm => "Source Control",
             Tab::Debug => "Run and Debug",
             Tab::Extensions => "Extensions",
+            Tab::Testing => "Testing",
             Tab::Problems => "Problems",
             Tab::Timeline => "Timeline",
             Tab::OpenEditors => "Open Editors",
@@ -70,6 +73,7 @@ impl Tab {
             Tab::Scm => "G",
             Tab::Debug => "D",
             Tab::Extensions => "X",
+            Tab::Testing => "K",
             Tab::Problems => "P",
             Tab::Timeline => "M",
             Tab::OpenEditors => "W",
@@ -167,7 +171,7 @@ pub struct Dock {
 impl Default for Dock {
     fn default() -> Self {
         Dock {
-            left: Part { visible: true, size: 30, tabs: vec![Tab::Explorer, Tab::Search, Tab::Scm, Tab::Debug, Tab::Extensions], active: 0 },
+            left: Part { visible: true, size: 30, tabs: vec![Tab::Explorer, Tab::Search, Tab::Scm, Tab::Debug, Tab::Testing, Tab::Extensions], active: 0 },
             bottom: Part { visible: false, size: 12, tabs: vec![Tab::Problems, Tab::Output, Tab::DebugConsole, Tab::Terminal], active: 0 },
             right: Part { visible: false, size: 46, tabs: Vec::new(), active: 0 },
             editor_tabs: true,

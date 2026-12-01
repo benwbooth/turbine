@@ -24,7 +24,7 @@ pub(super) struct Lenses {
     /// it's asked again a few seconds on (a few times).
     empty: HashMap<u32, (u64, Instant, u32)>,
     /// A Debug lens's build: the program it made, its arguments, folder.
-    build: Option<Receiver<Result<(PathBuf, Vec<String>, PathBuf), String>>>,
+    pub(super) build: Option<Receiver<Result<(PathBuf, Vec<String>, PathBuf), String>>>,
 }
 
 impl Lenses {
@@ -38,9 +38,13 @@ impl Workbench {
         // (A lens clicked in an editor.)
         for i in 0..self.windows.len() {
             if let Some((line, k)) = self.windows[i].ed.lens_click.take() {
+                // (A merge conflict's lenses first, then the tests', then the server's.)
                 let n = self.conflict_lens(i, line, k);
                 if k >= n {
-                    self.run_lens(i, line, k - n);
+                    let m = self.run_test_lens(i, line, k - n);
+                    if k - n >= m {
+                        self.run_lens(i, line, k - n - m);
+                    }
                 }
             }
         }
@@ -141,13 +145,24 @@ impl Workbench {
     }
 
     /// A window's lenses with titles, line by line, for its editor to show.
+    /// (A test's Run and Debug from the server are left to the Testing
+    /// view's own, which show how it went.)
     fn shown_lenses(&self, win: u32) -> Vec<&CodeLens> {
-        self.lens.by_win.get(&win).map(|(_, ls)| ls.iter().filter(|l| l.title.as_deref().is_some_and(|t| !t.trim().is_empty())).collect()).unwrap_or_default()
+        let path = self.windows.iter().find(|w| w.win.id == win).and_then(|w| w.ed.doc.path.clone());
+        let tests: HashSet<usize> = path.as_deref().map(|p| self.testing.in_file(p).map(|(_, t)| t.line).collect()).unwrap_or_default();
+        let ours = |l: &CodeLens| {
+            let t = lens_title(l.title.as_deref().unwrap_or(""));
+            tests.contains(&(l.line as usize)) && (t.contains("Run Test") || t.contains("Debug"))
+        };
+        self.lens.by_win.get(&win).map(|(_, ls)| ls.iter().filter(|l| l.title.as_deref().is_some_and(|t| !t.trim().is_empty()) && !ours(l)).collect()).unwrap_or_default()
     }
 
     pub(super) fn show_lenses(&mut self, win: u32) {
         // (A merge conflict's first, then the server's.)
         let mut map: BTreeMap<usize, Vec<String>> = self.conflict_titles(win);
+        for (line, ts) in self.test_lenses(win) {
+            map.entry(line).or_default().extend(ts.into_iter().map(|t| t.0));
+        }
         for l in self.shown_lenses(win) {
             map.entry(l.line as usize).or_default().push(lens_title(l.title.as_deref().unwrap_or("")));
         }
@@ -298,7 +313,7 @@ fn sh_quote(s: &str) -> String {
 /// Build what a Cargo runnable runs, with debug information, and find the
 /// program it made (a test's binary for `cargo test`). Runs off the UI
 /// thread.
-fn cargo_debug_build(cargo: &[String], cwd: &Path) -> Result<PathBuf, String> {
+pub(super) fn cargo_debug_build(cargo: &[String], cwd: &Path) -> Result<PathBuf, String> {
     let mut args: Vec<String> = cargo.to_vec();
     match args.first().map(String::as_str) {
         Some("test") => args.insert(1, "--no-run".into()),

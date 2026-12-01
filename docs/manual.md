@@ -19,6 +19,7 @@ Contents (F1); Help > Index (Shift+F1) lists its topics, and the
 - [Problems](#problems)
 - [Building](#building)
 - [Debugging](#debugging)
+- [Testing](#testing)
 - [Tools](#tools)
 - [Terminals](#terminals)
 - [Source control](#source-control)
@@ -203,6 +204,33 @@ A tasks file looks like VS Code's:
   "attach"` attaches to a running program.
 - Run > Arguments sets the program and its arguments when there is no
   configuration.
+
+## Testing
+
+- The Testing view (View > Testing, or Run > Tests) lists the project's
+  tests file by file, with how each last went: ✓ passed, ✗ failed,
+  – skipped, ○ not run yet. Turbine finds them by reading the files:
+  Rust's `#[test]`s (in Cargo packages), pytest's `test_` functions and
+  `Test` classes, Go's `TestXxx`, and Jest's or Vitest's `test()` and
+  `it()` (when `package.json` names one of them). Saving a file looks
+  again.
+- The toolbar runs them all (▶ All), only the failed ones (▶ Failed), or
+  looks for them again (↻); while they run, ■ Stop stops them. In the
+  list, Enter goes to a test (to where it failed, if it did), R runs the
+  test or file chosen, D debugs a test, O shows its output, and Left and
+  Right fold a file.
+- In the editor, each test has "▶ Run Test | ⚙ Debug Test" above it,
+  marked with how it last went. A failure's message shows over the line
+  that failed; clicking it shows the test's output.
+- Each run's output goes to the Output window as it comes. The status
+  bar shows how many passed and failed; clicking it opens the view.
+- Keys, as in VS Code: Ctrl+; then A runs all, C runs the test at the
+  cursor, Ctrl+C debugs it, Ctrl+F runs the file's tests, F reruns the
+  failed ones, L reruns the last run, Ctrl+O shows the output.
+- Debugging a test builds it for the debugger first (Rust) or starts the
+  test runner under it (pytest, `go test`); breakpoints work as usual.
+  JavaScript tests can be run but not debugged yet.
+- pytest runs with the project's own Python when it has a `.venv`.
 
 ## Tools
 

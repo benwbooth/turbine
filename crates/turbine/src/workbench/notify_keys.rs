@@ -27,6 +27,13 @@ pub(super) const DEFAULT_CHORDS: &[(&str, &str)] = &[
     ("Ctrl+K Ctrl+[", "view.fold"),
     ("Ctrl+K Ctrl+]", "view.unfold"),
     ("Ctrl+K Ctrl+Q", "go.last_edit"),
+    ("Ctrl+; A", "testing.run_all"),
+    ("Ctrl+; C", "testing.run_at_cursor"),
+    ("Ctrl+; Ctrl+C", "testing.debug_at_cursor"),
+    ("Ctrl+; Ctrl+F", "testing.run_file"),
+    ("Ctrl+; F", "testing.run_failed"),
+    ("Ctrl+; L", "testing.run_last"),
+    ("Ctrl+; Ctrl+O", "testing.show_output"),
 ];
 
 /// "Ctrl+K Ctrl+S" as its keys, each step a chord.

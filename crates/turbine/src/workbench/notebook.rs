@@ -364,7 +364,7 @@ fn kmsg(v: &Value) -> Option<KMsg> {
 
 /// The project's own Python: a .venv (or venv) in the notebook's folder or
 /// any folder above it up to the project's root.
-fn venv_python(dir: &Path, root: &Path) -> Option<PathBuf> {
+pub(super) fn venv_python(dir: &Path, root: &Path) -> Option<PathBuf> {
     let top = if dir.starts_with(root) { root } else { dir };
     for d in dir.ancestors() {
         if let Some(p) = [".venv/bin/python", "venv/bin/python"].iter().map(|v| d.join(v)).find(|p| p.exists()) {

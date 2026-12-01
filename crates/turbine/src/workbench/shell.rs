@@ -350,7 +350,7 @@ impl Workbench {
             let below_field = Rect::new(inner.x, inner.y + 2, inner.w, (inner.h - 2).max(0));
             let area = if matches!(t, Tab::Search | Tab::Scm) {
                 below_field
-            } else if t == Tab::Problems {
+            } else if matches!(t, Tab::Problems | Tab::Testing) {
                 Rect::new(inner.x, inner.y + 1, inner.w, (inner.h - 1).max(0))
             } else {
                 inner
@@ -599,6 +599,7 @@ impl Workbench {
             Tab::Scm => "\u{ea68}",
             Tab::Debug => "\u{eb91}",
             Tab::Extensions => "\u{eae6}",
+            Tab::Testing => "\u{ea79}",
             Tab::Problems => "\u{ea6c}",
             Tab::Timeline => "\u{ea82}",
             Tab::OpenEditors => "\u{eaf0}",
@@ -1558,6 +1559,7 @@ impl Workbench {
                 }
             }
             Tab::Problems => self.problems_key(k),
+            Tab::Testing => self.testing_key(k),
             Tab::OpenEditors => self.open_editors_key(k),
             Tab::Debug => {
                 // Delete on a watch removes it.
@@ -1912,6 +1914,7 @@ impl Workbench {
             Tab::Problems => &mut self.shell.problems,
             Tab::Debug => &mut self.shell.debug_view,
             Tab::Extensions => &mut self.shell.extensions.list,
+            Tab::Testing => &mut self.testing.list,
             Tab::Timeline => &mut self.shell.timeline.list,
             Tab::OpenEditors => &mut self.shell.open_editors,
             Tab::Pane(_) | Tab::Output | Tab::DebugConsole | Tab::Terminal => return None,
@@ -1938,6 +1941,10 @@ impl Workbench {
         }
         if t == Tab::OpenEditors {
             self.open_editors_mouse(m);
+            return;
+        }
+        if t == Tab::Testing {
+            self.testing_mouse(m, content);
             return;
         }
         // The Source Control message, its first row.
@@ -2256,6 +2263,10 @@ impl Workbench {
                     let in_field = self.shell.pfilter.in_field;
                     self.shell.problems.draw(c, Rect::new(inner.x, inner.y + 1, inner.w, (inner.h - 1).max(0)), theme, f && !in_field);
                 }
+                Some(Tab::Testing) => {
+                    let f = view_focus(Tab::Testing);
+                    self.draw_testing(c, inner, theme, f);
+                }
                 Some(Tab::Scm) => {
                     let f = view_focus(Tab::Scm);
                     let sc = &mut self.shell.scm;
@@ -2383,9 +2394,21 @@ impl Workbench {
                         Tab::Outline => &self.shell.outline.list,
                         Tab::Problems => &self.shell.problems,
                         Tab::Extensions => &self.shell.extensions.list,
+                        Tab::Testing => &self.testing.list,
                         _ => &self.shell.debug_view,
                     };
                     let mut ln = list.node(&format!("view.{}", t.key()), t.name(), self.shell.focus == Focus::View(t));
+                    // (The Testing view's toolbar.)
+                    if t == Tab::Testing {
+                        for (r, cmd, label) in self.testing_buttons(Rect::new(ln.rect.x, ln.rect.y.saturating_sub(1), ln.rect.w, 1)) {
+                            pn = pn.child(Node::new(cmd, "button", label.trim_start_matches(['▶', '■', ' ']).to_string(), r).tip(match cmd {
+                                "testing.run_all" => "Run all the tests",
+                                "testing.run_failed" => "Run the tests that failed again",
+                                "testing.refresh" => "Look for tests again",
+                                _ => "Stop the tests",
+                            }));
+                        }
+                    }
                     // (The Explorer's rows: where each is, its size, dates, permissions and git.)
                     if t == Tab::Outline {
                         for it in &mut ln.children {

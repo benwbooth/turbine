@@ -46,6 +46,7 @@ mod settings;
 mod shell;
 mod snippets;
 mod tabs;
+mod testing;
 mod welcome;
 use find::FindBar;
 use shell::{Focus, Shell};
@@ -341,6 +342,8 @@ pub struct Workbench {
     chord_off: bool,
     /// Merge conflicts in the editors, and the merge editor.
     merge: merge::Merges,
+    /// The Testing view: the project's tests, how they went, a run.
+    testing: testing::Testing,
     /// Notebooks (.ipynb) shown as cells; ones being read; ones shown as
     /// their text (not notebooks after all, or asked for).
     notebooks: HashMap<u32, notebook::Notebook>,
@@ -619,6 +622,7 @@ fn menus() -> Vec<Menu> {
                 it("Searc~h~", "Ctrl+Shift+F", "view.search"),
                 it("~S~ource Control", "Ctrl+Shift+G", "view.scm"),
                 it("~R~un and Debug", "Ctrl+Shift+D", "view.debug"),
+                it("Tes~t~ing", "", "view.testing"),
                 it("E~x~tensions", "Ctrl+Shift+X", "view.extensions"),
                 sep(),
                 it("~P~roblems", "Ctrl+Shift+M", "view.problems"),
@@ -790,6 +794,23 @@ fn menus() -> Vec<Menu> {
                 ),
                 it("~C~all Stack", "Ctrl+F3", "run.stack"),
                 sep(),
+                sub(
+                    "Te~s~ts",
+                    vec![
+                        it("Run ~A~ll Tests", "Ctrl+; A", "testing.run_all"),
+                        it("Run Test at ~C~ursor", "Ctrl+; C", "testing.run_at_cursor"),
+                        it("~D~ebug Test at Cursor", "Ctrl+; Ctrl+C", "testing.debug_at_cursor"),
+                        it("Run Tests in Current ~F~ile", "Ctrl+; Ctrl+F", "testing.run_file"),
+                        it("Rerun F~a~iled Tests", "Ctrl+; F", "testing.run_failed"),
+                        it("Rerun ~L~ast Run", "Ctrl+; L", "testing.run_last"),
+                        it("~S~top Tests", "", "testing.stop"),
+                        sep(),
+                        it("Show Test ~O~utput", "Ctrl+; Ctrl+O", "testing.show_output"),
+                        it("~R~efresh Tests", "", "testing.refresh"),
+                        it("~T~esting View", "", "view.testing"),
+                    ],
+                ),
+                sep(),
                 it("C~o~mpile", "Alt+F9", "build.compile"),
                 it("~M~ake", "F9", "build.make"),
                 it("Bui~l~d All", "", "build.all"),
@@ -935,6 +956,7 @@ impl Workbench {
             chord_wait: None,
             chord_off: false,
             merge: Default::default(),
+            testing: Default::default(),
             notebooks: HashMap::new(),
             nb_reading: HashMap::new(),
             nb_raw: HashSet::new(),
@@ -3241,7 +3263,7 @@ impl Workbench {
             self.sync_menu_checks();
             return;
         }
-        if self.ext_command(cmd) || self.notes_command(cmd) || self.merge_command(cmd) || self.notebook_command(cmd) {
+        if self.ext_command(cmd) || self.notes_command(cmd) || self.merge_command(cmd) || self.notebook_command(cmd) || self.testing_command(cmd) {
             return;
         }
         let desk = self.desktop();
@@ -3839,6 +3861,7 @@ impl Workbench {
                     for w in self.windows.iter_mut().filter(|w| w.ed.doc.path.as_ref() == Some(&path)) {
                         w.ed.doc.saved_as(mark);
                     }
+                    self.testing.file_saved(&path);
                     let w = self.windows.iter().find(|w| w.win.id == id).unwrap();
                     if say {
                         let msg = format!("Saved {} ({}, {})", w.ed.doc.title(), w.ed.doc.encoding.name(), w.ed.doc.line_ending.name());
@@ -5805,6 +5828,7 @@ impl App for Workbench {
         self.chord_tick();
         self.merge_tick();
         self.notebook_tick();
+        self.testing_tick();
         self.build_tick();
         self.preview_tick(now);
         self.git_tick();
@@ -5887,6 +5911,7 @@ impl App for Workbench {
             || self.chord_wait.is_some()
             || self.merge.busy()
             || self.notebook_busy()
+            || self.testing.busy()
             || self.preview_busy();
         let term_tick = (any_term || self.hl_pending > 0 || lsp_waiting).then(|| now + Duration::from_millis(16));
         // Servers send diagnostics unasked: look a few times a second.
@@ -6169,6 +6194,10 @@ impl Workbench {
                 .and_then(|w| w.ed.diagnostic_at_cursor())
                 .map(|d| format!("{} {}", if d.severity == 1 { "■ Error:" } else if d.severity == 2 { "■ Warning:" } else { "■" }, d.message))
         };
+        // (How the tests went, once they've run.)
+        if let Some(t) = self.testing_item() {
+            self.status.left.push(t);
+        }
         // (The bell, at the far right, every time.)
         let bell = self.bell_item();
         self.status.right.push(bell);
@@ -7597,6 +7626,69 @@ mod tests {
         wait_until(&mut wb, "staged", |wb| wb.message.as_ref().is_some_and(|m| m.0.contains("staged")));
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "fn a() {}\nlet x = 2;\nend\nA\n");
         assert!(git(&["diff", "--cached", "--name-only"]).contains("m.rs"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Testing view, end to end on a real Go module: found, shown,
+    /// run, a failure's place and message in the editor, chords.
+    #[test]
+    fn testing_view_runs_go_tests() {
+        if std::process::Command::new("go").arg("version").output().is_err() {
+            eprintln!("no go: skipped");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("turbine-testing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = std::fs::canonicalize(&dir).unwrap();
+        std::fs::write(dir.join("go.mod"), "module calc\n\ngo 1.21\n").unwrap();
+        std::fs::write(dir.join("calc.go"), "package calc\n\nfunc Add(a, b int) int { return a + b }\n").unwrap();
+        let test = dir.join("calc_test.go");
+        std::fs::write(&test, "package calc\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {\n\tif Add(1, 2) != 3 {\n\t\tt.Fatal(\"no\")\n\t}\n}\n\nfunc TestBroken(t *testing.T) {\n\tif got := Add(1, 2); got != 4 {\n\t\tt.Errorf(\"got %d, want 4\", got)\n\t}\n}\n").unwrap();
+        let mut wb = Workbench::new(&[dir.clone()]);
+        wb.set_lsp_spawner(std::sync::Arc::new(|_, _| None));
+        wb.driver.cps = 0.0;
+        wb.dispatch(Event::Resize(120, 36));
+        wait_until(&mut wb, "the tests found", |wb| wb.testing.tests.len() == 2);
+        assert_eq!(wb.testing.tests.iter().map(|t| (t.name.as_str(), t.line)).collect::<Vec<_>>(), [("TestAdd", 4), ("TestBroken", 10)]);
+        // Each test gets its lenses in the editor.
+        wb.open_path(&test);
+        wait_until(&mut wb, "the lenses", |wb| wb.windows.last().unwrap().ed.lenses.get(&4).is_some_and(|l| l.iter().any(|t| t == "▶ Run Test")));
+        // Run them all: one passes, one fails where it said so.
+        wb.run_command("testing.run_all");
+        let start = Instant::now();
+        while wb.testing.running() {
+            wb.tick(Instant::now());
+            assert!(start.elapsed() < Duration::from_secs(120), "the run took too long");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let st: Vec<testing::Status> = wb.testing.tests.iter().map(|t| t.status).collect();
+        assert_eq!(st, [testing::Status::Passed, testing::Status::Failed], "output: {:?}", wb.testing.tests[1].output);
+        let broken = &wb.testing.tests[1];
+        assert_eq!(broken.at, Some((test.clone(), 12)));
+        assert_eq!(broken.message.as_deref(), Some("got 3, want 4"));
+        wb.tick(Instant::now());
+        let lenses = &wb.windows.last().unwrap().ed.lenses;
+        assert_eq!(lenses[&4][0], "✓ ▶ Run Test");
+        assert!(lenses[&12].iter().any(|t| t == "✗ TestBroken: got 3, want 4"), "{lenses:?}");
+        assert!(wb.message.as_ref().is_some_and(|m| m.0.contains("1 failed, 1 passed")), "{:?}", wb.message);
+        // The view: the file, its tests, how they went.
+        wb.run_command("view.testing");
+        let mut surf = Surface::new(120, 36);
+        wb.render(&mut surf);
+        let t = surf.to_text();
+        assert!(t.contains("▶ All") && t.contains("calc_test.go") && t.contains("✓ TestAdd") && t.contains("✗ TestBroken") && t.contains("✓1 ✗1"), "{t}");
+        // Ctrl+; F runs the failed one again.
+        keys(&mut wb, &["Ctrl+;", "F"]);
+        assert!(wb.testing.running());
+        let run_names: Vec<String> = wb.testing.tests.iter().filter(|t| t.status == testing::Status::Queued).map(|t| t.name.clone()).collect();
+        assert_eq!(run_names, ["TestBroken"]);
+        wb.run_command("testing.stop");
+        let start = Instant::now();
+        while wb.testing.running() && start.elapsed() < Duration::from_secs(60) {
+            wb.tick(Instant::now());
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
