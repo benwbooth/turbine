@@ -159,9 +159,30 @@ impl Workbench {
         }
     }
 
+    /// Check a file: its command found off the UI thread (it looks at the
+    /// file and PATH, a DOS program's compiler), then run.
     fn check_file(&mut self, path: &Path, lang: &str) {
-        let root = lsp::project_root(path);
-        let Some(cmd) = build::check_command(lang, path, &root) else { return };
+        let (p, l, tx) = (path.to_path_buf(), lang.to_string(), self.check_ready.0.clone());
+        self.checks_finding += 1;
+        std::thread::spawn(move || {
+            let root = lsp::project_root(&p);
+            let cmd = build::check_command(&l, &p, &root);
+            let _ = tx.send((p, root, cmd));
+        });
+    }
+
+    /// Checks whose commands were found: run them.
+    pub(super) fn checks_found(&mut self) {
+        while let Ok((path, root, cmd)) = self.check_ready.1.try_recv() {
+            self.checks_finding = self.checks_finding.saturating_sub(1);
+            if let Some(cmd) = cmd {
+                self.run_check(&path, &root, cmd);
+            }
+        }
+    }
+
+    fn run_check(&mut self, path: &Path, root: &Path, cmd: String) {
+        let root = root.to_path_buf();
         let canon = Self::canon(path);
         self.build.checks.retain(|j| {
             let same = j.file.as_ref() == Some(&canon);
@@ -176,6 +197,7 @@ impl Workbench {
     /// Each tick: output and problems from what's running; checks of files
     /// no language server looks at, when opened or saved.
     pub(super) fn build_tick(&mut self) {
+        self.checks_found();
         let mut want = Vec::new();
         for w in &self.windows {
             if w.term.is_some() || w.special.is_some() {
@@ -320,6 +342,6 @@ impl Workbench {
     }
 
     pub(super) fn build_busy(&self) -> bool {
-        self.build.task.is_some() || !self.build.checks.is_empty()
+        self.build.task.is_some() || !self.build.checks.is_empty() || self.checks_finding > 0
     }
 }

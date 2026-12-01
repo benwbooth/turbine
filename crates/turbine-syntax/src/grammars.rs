@@ -24,12 +24,17 @@ pub fn runtime_dirs() -> &'static [PathBuf] {
         if let Some(path) = std::env::var_os("PATH") {
             for d in std::env::split_paths(&path) {
                 let hx = d.join("hx");
-                if let Ok(bytes) = std::fs::read(&hx) {
+                // (Nix's wrapper is a small script naming the runtime; the
+                // real hx is a large program, never read whole.)
+                let small = std::fs::metadata(&hx).is_ok_and(|m| m.len() < 256 * 1024);
+                if let Some(bytes) = small.then(|| std::fs::read(&hx).ok()).flatten() {
                     if let Some(i) = bytes.windows(14).position(|w| w == b"HELIX_RUNTIME=") {
                         let rest = &bytes[i + 14..];
                         let end = rest.iter().position(|&b| b == 0 || b == b' ' || b == b'\n' || b == b'\'' || b == b'"').unwrap_or(rest.len());
                         dirs.push(PathBuf::from(String::from_utf8_lossy(&rest[..end]).into_owned()));
                     }
+                }
+                if hx.exists() {
                     if let Ok(real) = std::fs::canonicalize(&hx) {
                         if let Some(prefix) = real.parent().and_then(Path::parent) {
                             dirs.push(prefix.join("lib/runtime"));

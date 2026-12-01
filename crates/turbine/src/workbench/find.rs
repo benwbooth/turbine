@@ -359,52 +359,103 @@ impl Workbench {
         if files.is_empty() {
             return self.say("Search first: nothing to replace");
         }
-        let n: usize = files.iter().map(|p| self.search_text(p).map(|t| re.find_iter(&t).filter(|m| !m.is_empty()).count()).unwrap_or(0)).sum();
-        let with = s.replace.text.clone();
-        let d = Dialog::new("replace_all", "Replace All")
-            .body(ui::label(&format!("Replace {n} occurrence{} across {} file{} with \"{with}\"?", if n == 1 { "" } else { "s" }, files.len(), if files.len() == 1 { "" } else { "s" })))
-            .buttons(vec![ui::button("yes", "~R~eplace", true), ui::button("cancel", "Cancel", false)]);
-        self.dialog = Some(d);
-    }
-
-    /// A file's text: its editor's when it's open (unsaved changes too).
-    fn search_text(&self, p: &Path) -> Option<String> {
-        match self.windows.iter().find(|w| w.ed.doc.path.as_deref() == Some(p)) {
-            Some(w) => Some(w.ed.doc.rope.to_string()),
-            None => std::fs::read_to_string(p).ok(),
-        }
+        // (Counted off the UI thread: a file not open is read from disk;
+        // an open one's text, unsaved changes and all, goes along.)
+        let open: Vec<(PathBuf, String)> = files.iter().filter_map(|p| self.windows.iter().find(|w| w.ed.doc.path.as_deref() == Some(p.as_path())).map(|w| (p.clone(), w.ed.doc.rope.to_string()))).collect();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let count = |t: &str| re.find_iter(t).filter(|m| !m.is_empty()).count();
+            let n: usize = files
+                .iter()
+                .map(|p| match open.iter().find(|(q, _)| q == p) {
+                    Some((_, t)) => count(t),
+                    None => std::fs::read_to_string(p).map(|t| count(&t)).unwrap_or(0),
+                })
+                .sum();
+            let _ = tx.send(ReplaceStep::Counted(n, files.len()));
+        });
+        self.replace_job = Some(rx);
+        self.say("Counting the matches…");
     }
 
     /// Replace every match in the results' files: an open file in its
-    /// editor (undoable, to save), the rest on disk; then search again.
+    /// editor (undoable, to save), the rest on disk off the UI thread; then
+    /// search again.
     pub(super) fn search_replace_all(&mut self) {
         let Ok(re) = self.shell.search.pattern() else { return };
         let (mut total, mut changed) = (0, 0);
+        let mut closed: Vec<PathBuf> = Vec::new();
         for p in self.shell.search.files() {
-            let Some(text) = self.search_text(&p) else { continue };
+            let Some(i) = self.windows.iter().position(|w| w.ed.doc.path.as_deref() == Some(p.as_path())) else {
+                closed.push(p);
+                continue;
+            };
+            let text = self.windows[i].ed.doc.rope.to_string();
             let (new, n) = self.shell.search.replaced(&re, &text);
             if n == 0 || new == text {
                 continue;
             }
-            match self.windows.iter_mut().find(|w| w.ed.doc.path.as_deref() == Some(p.as_path())) {
-                Some(w) => {
-                    let c = w.ed.cursor;
-                    w.ed.doc.replace_all_minimal(&new, c);
-                    w.ed.cursor = c.min(w.ed.doc.rope.len_chars());
-                    w.ed.anchor = None;
-                }
-                None => {
-                    if let Err(e) = std::fs::write(&p, &new) {
-                        self.say(format!("Can't write {}: {e}", p.display()));
-                        continue;
-                    }
-                }
-            }
+            let ed = &mut self.windows[i].ed;
+            let c = ed.cursor;
+            ed.doc.replace_all_minimal(&new, c);
+            ed.cursor = c.min(ed.doc.rope.len_chars());
+            ed.anchor = None;
             total += n;
             changed += 1;
         }
-        self.say(format!("Replaced {total} in {changed} file{}", if changed == 1 { "" } else { "s" }));
-        let root = self.shell.explorer.root.clone();
-        self.shell.search.run(&root);
+        let (with, regex) = (self.shell.search.replace.text.clone(), self.shell.search.regex);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut t, mut c, mut errors) = (total, changed, Vec::new());
+            for p in closed {
+                let Ok(text) = std::fs::read_to_string(&p) else { continue };
+                let n = re.find_iter(&text).filter(|m| !m.is_empty()).count();
+                if n == 0 {
+                    continue;
+                }
+                let new = if regex { re.replace_all(&text, with.as_str()).into_owned() } else { re.replace_all(&text, regex::NoExpand(with.as_str())).into_owned() };
+                match std::fs::write(&p, new) {
+                    Ok(()) => {
+                        t += n;
+                        c += 1;
+                    }
+                    Err(e) => errors.push(format!("{}: {e}", p.display())),
+                }
+            }
+            let _ = tx.send(ReplaceStep::Done(t, c, errors));
+        });
+        self.replace_job = Some(rx);
     }
+
+    /// Each tick: Replace All's count (then the question) or its end.
+    pub(super) fn replace_tick(&mut self) {
+        let Some(rx) = &self.replace_job else { return };
+        let Ok(step) = rx.try_recv() else { return };
+        self.replace_job = None;
+        match step {
+            ReplaceStep::Counted(n, files) => {
+                let with = self.shell.search.replace.text.clone();
+                let d = Dialog::new("replace_all", "Replace All")
+                    .body(ui::label(&format!("Replace {n} occurrence{} across {files} file{} with \"{with}\"?", if n == 1 { "" } else { "s" }, if files == 1 { "" } else { "s" })))
+                    .buttons(vec![ui::button("yes", "~R~eplace", true), ui::button("cancel", "Cancel", false)]);
+                self.dialog = Some(d);
+            }
+            ReplaceStep::Done(total, changed, errors) => {
+                let mut msg = format!("Replaced {total} in {changed} file{}", if changed == 1 { "" } else { "s" });
+                if let Some(e) = errors.first() {
+                    msg.push_str(&format!(" (couldn't write {e}{})", if errors.len() > 1 { format!(" and {} more", errors.len() - 1) } else { String::new() }));
+                }
+                self.say(msg);
+                let root = self.shell.explorer.root.clone();
+                self.shell.search.run(&root);
+            }
+        }
+    }
+}
+
+/// Replace All's background work: the matches counted (how many, in how
+/// many files), or done (how many, files changed, write errors).
+pub(super) enum ReplaceStep {
+    Counted(usize, usize),
+    Done(usize, usize, Vec<String>),
 }

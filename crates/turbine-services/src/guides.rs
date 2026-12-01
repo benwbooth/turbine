@@ -1379,7 +1379,13 @@ const CONVERT_VERSION: &str = "<!-- turbine-guide-convert 1 -->";
 
 /// Is this guide kept already (readable offline)?
 pub fn is_kept(lang: &str) -> bool {
-    find(lang).is_some_and(|g| std::fs::read_to_string(cache_path(g)).is_ok_and(|t| t.starts_with(CONVERT_VERSION)))
+    // (Only its start read: a guide can be megabytes, and this is asked
+    // for every guide when the list opens.)
+    find(lang).is_some_and(|g| {
+        use std::io::Read;
+        let mut head = vec![0u8; CONVERT_VERSION.len()];
+        std::fs::File::open(cache_path(g)).and_then(|mut f| f.read_exact(&mut head)).is_ok() && head == CONVERT_VERSION.as_bytes()
+    })
 }
 
 /// A guide as Markdown, fetched and converted the first time (or with

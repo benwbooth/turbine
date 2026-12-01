@@ -137,15 +137,7 @@ impl Workbench {
         };
         let mut launch = c.launch.clone();
         launch.stop_on_entry |= stop_on_entry;
-        match (self.dap_spawn)(&lang, launch, self.breakpoints.clone()) {
-            None => self.say(format!("No debugger for \"{}\" ({lang}): install lldb-dap, gdb, debugpy or dlv", c.kind)),
-            Some(Err(e)) => self.say(format!("Debugger didn't start: {e}")),
-            Some(Ok(mut client)) => {
-                client.options = self.dbx.bp_opts.clone();
-                self.say(format!("Debugging \"{}\" with {}", c.name, client.name()));
-                self.debug_started(client);
-            }
-        }
+        self.spawn_debugger(lang, launch, format!("\"{}\"", c.name), Some(c.kind.clone()));
     }
 
     /// Run > Debug Configurations: open the project's launch.json (made

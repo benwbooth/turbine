@@ -86,12 +86,14 @@ struct Completion {
 }
 
 /// Starts a debug adapter for a language: None when there is none.
-pub type DapSpawner = Box<dyn Fn(&str, Launch, BTreeMap<PathBuf, BTreeSet<u32>>) -> Option<std::io::Result<DapClient>>>;
+/// It runs off the UI thread (finding an adapter may run a program — is
+/// debugpy there? — and starting one spawns it).
+pub type DapSpawner = std::sync::Arc<dyn Fn(&str, Launch, BTreeMap<PathBuf, BTreeSet<u32>>) -> Option<std::io::Result<DapClient>> + Send + Sync>;
 
 /// `TURBINE_DAP_<LANG>` ("fake" = the built-in test adapter), else the
 /// first installed adapter for the language.
 fn default_dap_spawner() -> DapSpawner {
-    Box::new(|lang, launch, bps| {
+    std::sync::Arc::new(|lang, launch, bps| {
         let var = format!("TURBINE_DAP_{}", lang.to_uppercase().replace('-', "_"));
         let argv: Vec<String> = match std::env::var(&var) {
             Ok(v) if v.trim() == "fake" => {
@@ -334,6 +336,19 @@ pub struct Workbench {
     /// files open at the last look, and those closed since (Reopen Closed
     /// Editor), with their cursor lines.
     pinned: HashSet<u32>,
+    /// File checks whose commands are being found: (file, project, the
+    /// command), and how many are out.
+    #[allow(clippy::type_complexity)]
+    check_ready: (std::sync::mpsc::Sender<(PathBuf, PathBuf, Option<String>)>, std::sync::mpsc::Receiver<(PathBuf, PathBuf, Option<String>)>),
+    checks_finding: usize,
+    /// The Welcome page being made.
+    welcome_job: Option<std::sync::mpsc::Receiver<String>>,
+    /// A debugger being started off the UI thread: (language, what's
+    /// debugged, a configuration's type, its result).
+    #[allow(clippy::type_complexity)]
+    dap_starting: Option<(String, String, Option<String>, std::sync::mpsc::Receiver<Option<std::io::Result<DapClient>>>)>,
+    /// Replace All's count or writes, done in the background.
+    replace_job: Option<std::sync::mpsc::Receiver<find::ReplaceStep>>,
     /// A new project being written (its folder, first file, note).
     project_making: Option<std::sync::mpsc::Receiver<Result<(PathBuf, PathBuf, String), String>>>,
     /// A debugger being installed: its language, progress and end.
@@ -857,6 +872,11 @@ impl Workbench {
             debug_after_build: None,
             recent_commands: Vec::new(),
             pinned: HashSet::new(),
+            check_ready: std::sync::mpsc::channel(),
+            checks_finding: 0,
+            welcome_job: None,
+            dap_starting: None,
+            replace_job: None,
             project_making: None,
             dbg_install: None,
             lsp_starting: HashSet::new(),
@@ -1541,13 +1561,41 @@ impl Workbench {
 
     /// Start the language's adapter on a program (built if it had to be).
     pub(super) fn launch_debugger(&mut self, lang: String, launch: Launch) {
-        let program = launch.program.clone();
-        match (self.dap_spawn)(&lang, launch, self.breakpoints.clone()) {
-            None => self.offer_debugger(&lang),
+        let what = launch.program.display().to_string();
+        self.spawn_debugger(lang, launch, what, None);
+    }
+
+    /// Find and start the adapter on a thread of its own; `dap_tick` takes
+    /// it. `kind`: a launch.json configuration's type (said if there's no
+    /// adapter for it).
+    pub(super) fn spawn_debugger(&mut self, lang: String, launch: Launch, what: String, kind: Option<String>) {
+        if self.dap_starting.is_some() {
+            self.say("The debugger is starting already");
+            return;
+        }
+        let (spawn, bps, (tx, rx)) = (self.dap_spawn.clone(), self.breakpoints.clone(), std::sync::mpsc::channel());
+        let l = lang.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(spawn(&l, launch, bps));
+        });
+        self.say(format!("Starting the debugger for {what}…"));
+        self.dap_starting = Some((lang, what, kind, rx));
+    }
+
+    /// Each tick: a debugger started in the background, taken.
+    fn dap_tick(&mut self) {
+        let Some((_, _, _, rx)) = &self.dap_starting else { return };
+        let Ok(r) = rx.try_recv() else { return };
+        let (lang, what, kind, _) = self.dap_starting.take().unwrap();
+        match r {
+            None => match kind {
+                Some(k) => self.say(format!("No debugger for \"{k}\" ({lang}): Run > Debugger Setup")),
+                None => self.offer_debugger(&lang),
+            },
             Some(Err(e)) => self.say(format!("Debugger didn't start: {e}")),
             Some(Ok(mut c)) => {
                 c.options = self.dbx.bp_opts.clone();
-                self.say(format!("Debugging {} with {}", program.display(), c.name()));
+                self.say(format!("Debugging {what} with {}", c.name()));
                 self.debug_started(c);
             }
         }
@@ -3134,10 +3182,7 @@ impl Workbench {
                 self.say(if self.tab_complete { "AI tab completion on" } else { "AI tab completion off" });
             }
             "help.contents" => self.show_help("Turbine", MANUAL),
-            "help.welcome" => {
-                let md = self.welcome_md();
-                self.show_help("Welcome", &md);
-            }
+            "help.welcome" => self.open_welcome(),
             "help.report_issue" => {
                 let url = "https://github.com/benwbooth/turbine/issues/new";
                 let r = std::process::Command::new("xdg-open").arg(url).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
@@ -5421,6 +5466,9 @@ impl App for Workbench {
         self.poll_saves();
         self.dbg_install_tick();
         self.new_project_tick();
+        self.replace_tick();
+        self.dap_tick();
+        self.welcome_tick();
         // (The Open dialog's folder and file details, read in the background.)
         if let (Some(f), Some(d)) = (&mut self.file_dlg, &mut self.dialog) {
             if d.kind == "filedlg" {
@@ -5536,6 +5584,10 @@ impl App for Workbench {
             || self.asks.pending > 0
             || self.dbg_install.is_some()
             || self.project_making.is_some()
+            || self.replace_job.is_some()
+            || self.dap_starting.is_some()
+            || self.welcome_job.is_some()
+            || self.checks_finding > 0
             || self.file_dlg.as_ref().is_some_and(|f| f.busy())
             || !self.lsp_starting.is_empty()
             || self.saves_pending > 0
@@ -6317,7 +6369,7 @@ mod tests {
         let mut wb = bench();
         wb.dispatch(Event::Resize(100, 30));
         run(&mut wb, json!({"cmd": "menu", "path": "Help/Welcome"}));
-        wait_until(&mut wb, "the page", |wb| !wb.preview_busy());
+        wait_until(&mut wb, "the page", |wb| wb.welcome_job.is_none() && wb.windows.iter().any(|w| w.win.title == "HELP: Welcome") && !wb.preview_busy());
         let i = wb.windows.iter().rposition(|w| w.win.title == "HELP: Welcome").expect("the Welcome page");
         let text = wb.windows[i].ed.doc.rope.to_string();
         assert!(text.contains("New Text File") && text.contains("Command Palette"), "{text}");
@@ -8328,7 +8380,7 @@ mod tests {
         std::fs::write(&f, "print(a)\nx = 1\nprint(b)\nprint(c)\nprint(d)\n").unwrap();
         let mut wb = Workbench::new(&[f.clone()]);
         wb.set_lsp_spawner(std::sync::Arc::new(|_, _| None));
-        wb.set_dap_spawner(Box::new(|_, launch, bps| {
+        wb.set_dap_spawner(std::sync::Arc::new(|_, launch, bps| {
             Some(turbine_services::fake::fake_debug_adapter().map(|rpc| DapClient::with_rpc(rpc, launch, bps)))
         }));
         wb.driver.cps = 0.0;
@@ -8414,10 +8466,10 @@ mod tests {
         .unwrap();
         let mut wb = Workbench::new(&[dir.join("one.py")]);
         wb.set_lsp_spawner(std::sync::Arc::new(|_, _| None));
-        let langs = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let langs = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let seen = langs.clone();
-        wb.set_dap_spawner(Box::new(move |lang, launch, bps| {
-            seen.borrow_mut().push(lang.to_string());
+        wb.set_dap_spawner(std::sync::Arc::new(move |lang, launch, bps| {
+            seen.lock().unwrap().push(lang.to_string());
             Some(turbine_services::fake::fake_debug_adapter().map(|rpc| DapClient::with_rpc(rpc, launch, bps)))
         }));
         wb.driver.cps = 0.0;
@@ -8428,7 +8480,7 @@ mod tests {
         keys(&mut wb, &["Down", "Enter"]);
         let special = |wb: &Workbench, k: &str| wb.windows.iter().find(|w| w.special == Some(k)).map(|w| w.ed.doc.rope.to_string()).unwrap_or_default();
         wait_until(&mut wb, "finish", |wb| wb.debug.is_none() && special(wb, "output") == "two\n");
-        assert_eq!(*langs.borrow(), vec!["python".to_string()]);
+        assert_eq!(*langs.lock().unwrap(), vec!["python".to_string()]);
         // The choice is remembered.
         wb.run_command("run.debug");
         assert!(wb.dialog.is_none());
@@ -8979,7 +9031,7 @@ mod tests {
         std::fs::write(&f, "print(a)\nx = 1\nprint(b)\nprint(c)\n").unwrap();
         let mut wb = Workbench::new(&[f]);
         wb.set_lsp_spawner(std::sync::Arc::new(|_, _| None));
-        wb.set_dap_spawner(Box::new(|_, launch, bps| {
+        wb.set_dap_spawner(std::sync::Arc::new(|_, launch, bps| {
             Some(turbine_services::fake::fake_debug_adapter().map(|rpc| DapClient::with_rpc(rpc, launch, bps)))
         }));
         wb.driver.cps = 0.0;

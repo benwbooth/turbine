@@ -5,8 +5,29 @@
 use super::*;
 
 impl Workbench {
-    /// The Welcome page's text.
-    pub(super) fn welcome_md(&self) -> String {
+    /// Help > Welcome: the page made off the UI thread (its recent folders
+    /// are looked up on disk), shown when it's ready.
+    pub(super) fn open_welcome(&mut self) {
+        let recent = self.extras.recent.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(welcome_md(&recent));
+        });
+        self.welcome_job = Some(rx);
+    }
+
+    /// Each tick: the Welcome page, once made.
+    pub(super) fn welcome_tick(&mut self) {
+        let Some(rx) = &self.welcome_job else { return };
+        let Ok(md) = rx.try_recv() else { return };
+        self.welcome_job = None;
+        self.show_help("Welcome", &md);
+    }
+}
+
+/// The Welcome page's text (it looks at the disk: off the UI thread).
+pub(super) fn welcome_md(recent: &[PathBuf]) -> String {
+    {
         let mut md = String::from("# Welcome to Turbine\n\nA retro, AI-first IDE: VS Code's features in a DOS IDE's clothes.\n\n");
         md.push_str("## Start\n\n");
         for (label, cmd) in [
@@ -21,7 +42,7 @@ impl Workbench {
         }
         // (Projects first: the folders of the files used lately.)
         let mut folders: Vec<PathBuf> = Vec::new();
-        for f in &self.extras.recent {
+        for f in recent {
             let p = super::shell::project_of(std::slice::from_ref(f));
             if p.is_dir() && !folders.contains(&p) {
                 folders.push(p);
@@ -34,7 +55,7 @@ impl Workbench {
                 md.push_str(&format!("- [{name}](folder:{}) — {}\n", p.display(), p.parent().map(|d| d.display().to_string()).unwrap_or_default()));
             }
         }
-        let files: Vec<&PathBuf> = self.extras.recent.iter().filter(|p| p.is_file()).take(8).collect();
+        let files: Vec<&PathBuf> = recent.iter().filter(|p| p.is_file()).take(8).collect();
         if !files.is_empty() {
             md.push_str("\n## Recent Files\n\n");
             for p in files {
