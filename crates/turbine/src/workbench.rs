@@ -74,6 +74,20 @@ enum LspReq {
     Rename,
 }
 
+/// Write a settings file whole: to a file beside it, then renamed over it,
+/// so it's never read (or left, by a crash) half written.
+pub(super) fn write_whole(p: &Path, text: &str) {
+    if let Some(d) = p.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = p.with_extension(format!("tmp{}-{n}", std::process::id()));
+    if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, p).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
 /// What a Peek request finds, for its title.
 fn peek_noun(method: &str) -> &'static str {
     match method {
@@ -318,6 +332,10 @@ pub struct Workbench {
     user_keys: Vec<(String, String)>,
     key_defaults: HashMap<String, String>,
     keys_ed: Option<notify_keys::KeysEditor>,
+    /// A chord's steps pressed so far, and when; replaying keys that were
+    /// no chord (no chords then).
+    chord_wait: Option<(Vec<KeyEvent>, Instant)>,
+    chord_off: bool,
     peek_labels: Option<Receiver<Vec<(usize, String)>>>,
     calls_req: Option<(LspKey, i64, bool)>,
     dbx: debug_more::DebugExtra,
@@ -904,6 +922,8 @@ impl Workbench {
             user_keys: Vec::new(),
             key_defaults: HashMap::new(),
             keys_ed: None,
+            chord_wait: None,
+            chord_off: false,
             peek_labels: None,
             calls_req: None,
             dbx: Default::default(),
@@ -997,6 +1017,8 @@ impl Workbench {
             wb.new_window(Document::new());
         }
         wb.sync_menu_checks();
+        // (The menus show the default chords.)
+        wb.apply_user_keys();
         wb
     }
 
@@ -1309,12 +1331,7 @@ impl Workbench {
                 "settings": self.settings_json(),
                 "project": self.shell.explorer.root.display().to_string(),
             });
-            std::thread::spawn(move || {
-                if let Some(d) = p.parent() {
-                    let _ = std::fs::create_dir_all(d);
-                }
-                let _ = std::fs::write(&p, serde_json::to_string_pretty(&v).unwrap_or_default());
-            });
+            std::thread::spawn(move || write_whole(&p, &serde_json::to_string_pretty(&v).unwrap_or_default()));
         }
     }
 
@@ -4515,7 +4532,7 @@ impl Workbench {
             return;
         }
         // Your keys (keybindings.json) before the built-in ones.
-        if !self.menubar.is_open() && self.shell.palette.is_none() && self.user_key(&k) {
+        if !self.menubar.is_open() && self.shell.palette.is_none() && self.chord_key(&k) {
             return;
         }
         // Layout keys, and keys for a side bar or panel view.
@@ -5764,6 +5781,7 @@ impl App for Workbench {
         self.lsp_more_tick(now);
         self.lens_tick();
         self.peek_tick();
+        self.chord_tick();
         self.build_tick();
         self.preview_tick(now);
         self.git_tick();
@@ -5843,6 +5861,7 @@ impl App for Workbench {
             || self.build_busy()
             || self.lens.busy()
             || self.peek_busy()
+            || self.chord_wait.is_some()
             || self.preview_busy();
         let term_tick = (any_term || self.hl_pending > 0 || lsp_waiting).then(|| now + Duration::from_millis(16));
         // Servers send diagnostics unasked: look a few times a second.
@@ -7478,6 +7497,51 @@ mod tests {
         assert_eq!(wb.notes.list.last().unwrap().text, "Quiet one");
         wb.run_command("notifications.clear");
         assert!(wb.notes.list.is_empty());
+    }
+
+    #[test]
+    fn chords_of_any_length_wait_run_and_fall_back() {
+        let mut wb = bench();
+        wb.dispatch(Event::Resize(120, 36));
+        // Ctrl+K Ctrl+S: the shortcuts editor; the first step waits, said.
+        keys(&mut wb, &["Ctrl+K"]);
+        assert!(wb.chord_wait.is_some());
+        assert!(wb.message.as_ref().is_some_and(|m| m.0.contains("(Ctrl+K) was pressed")), "{:?}", wb.message);
+        keys(&mut wb, &["Ctrl+S"]);
+        assert!(wb.keys_ed.is_some() && wb.chord_wait.is_none());
+        keys(&mut wb, &["Esc"]);
+        // The menus show the chords.
+        let fold_all = wb.menubar.menus.iter().flat_map(|m| m.all_items()).find(|i| i.command == "view.fold_all").unwrap().shortcut.clone();
+        assert_eq!(fold_all, "Ctrl+K Ctrl+0");
+        // Ctrl+K left a moment: its own command (Inline AI).
+        run(&mut wb, json!({"cmd": "type", "text": "let x = 1;"}));
+        keys(&mut wb, &["Ctrl+K"]);
+        wb.chord_wait.as_mut().unwrap().1 -= Duration::from_secs(2);
+        wb.tick(Instant::now());
+        assert!(wb.inline.is_some() && wb.chord_wait.is_none());
+        keys(&mut wb, &["Esc"]);
+        assert!(wb.inline.is_none());
+        // Ctrl+K Esc: never mind.
+        keys(&mut wb, &["Ctrl+K", "Esc"]);
+        assert!(wb.inline.is_none() && wb.chord_wait.is_none());
+        // Three steps of yours; one wrong is said, not its first key's.
+        wb.set_user_key("view.panel", Some("Ctrl+Q Ctrl+W Z"));
+        assert_eq!(wb.key_for("view.panel").0, "Ctrl+Q Ctrl+W Z");
+        let before = wb.shell.dock.bottom.visible;
+        keys(&mut wb, &["Ctrl+Q", "Ctrl+W"]);
+        assert_eq!(wb.chord_wait.as_ref().map(|w| w.0.len()), Some(2));
+        keys(&mut wb, &["Z"]);
+        assert_ne!(wb.shell.dock.bottom.visible, before);
+        keys(&mut wb, &["Ctrl+Q", "Ctrl+W", "X"]);
+        assert!(wb.message.as_ref().is_some_and(|m| m.0.contains("(Ctrl+Q Ctrl+W X) is not a command")), "{:?}", wb.message);
+        assert_ne!(wb.shell.dock.bottom.visible, before);
+        // Recorded in the editor: steps one after another.
+        wb.run_command("options.keyboard_shortcuts");
+        let ed = wb.keys_ed.as_ref().unwrap();
+        let at = ed.shown.iter().position(|&i| ed.rows[i].cmd == "view.wrap").unwrap();
+        wb.keys_ed.as_mut().unwrap().list.select(at);
+        keys(&mut wb, &["Enter", "Ctrl+K", "W", "Enter"]);
+        assert_eq!(wb.key_for("view.wrap").0, "Ctrl+K W");
     }
 
     #[test]
@@ -9839,9 +9903,12 @@ mod tests {
         }]));
         wb.tab_complete = false;
         run(&mut wb, json!({"cmd": "type", "text": "let x = 1;\nkeep"}));
+        // (Ctrl+K waits for a chord's next key: typing is no chord, so the
+        // prompt opens with what's typed in it.)
         keys(&mut wb, &["Up", "Ctrl+K"]);
-        assert_eq!(wb.shell.focus, Focus::Inline);
         run(&mut wb, json!({"cmd": "type", "text": "say hello"}));
+        assert_eq!(wb.shell.focus, Focus::Inline);
+        assert_eq!(wb.inline.as_ref().unwrap().prompt.text, "say hello");
         keys(&mut wb, &["Enter"]);
         wait_until(&mut wb, "the rewrite", |wb| matches!(wb.inline.as_ref().map(|i| &i.phase), Some(inline_ai::Phase::Review)));
         let text = |wb: &mut Workbench| run(wb, json!({"cmd": "text"}))["text"].as_str().unwrap().to_string();

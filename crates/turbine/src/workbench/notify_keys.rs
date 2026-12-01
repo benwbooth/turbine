@@ -9,6 +9,45 @@ use super::*;
 use crate::palette::Pick;
 use turbine_ui::list::Row;
 
+// ---- chords -------------------------------------------------------------------------
+
+/// VS Code's two-step keys, for the commands Turbine has. (Only those
+/// whose second key has Ctrl: Ctrl+K and then typing is Inline AI's.)
+pub(super) const DEFAULT_CHORDS: &[(&str, &str)] = &[
+    ("Ctrl+K Ctrl+S", "options.keyboard_shortcuts"),
+    ("Ctrl+K Ctrl+R", "help.keys"),
+    ("Ctrl+K Ctrl+O", "file.open_folder"),
+    ("Ctrl+K Ctrl+T", "options.theme"),
+    ("Ctrl+K Ctrl+X", "edit.trim"),
+    ("Ctrl+K Ctrl+F", "edit.format"),
+    ("Ctrl+K Ctrl+I", "lsp.hover"),
+    ("Ctrl+K Ctrl+W", "window.close_all"),
+    ("Ctrl+K Ctrl+0", "view.fold_all"),
+    ("Ctrl+K Ctrl+J", "view.unfold_all"),
+    ("Ctrl+K Ctrl+[", "view.fold"),
+    ("Ctrl+K Ctrl+]", "view.unfold"),
+    ("Ctrl+K Ctrl+Q", "go.last_edit"),
+];
+
+/// "Ctrl+K Ctrl+S" as its keys, each step a chord.
+pub(super) fn parse_seq(s: &str) -> Option<Vec<KeyEvent>> {
+    let v: Option<Vec<KeyEvent>> = s.split_whitespace().map(KeyEvent::parse).collect();
+    v.filter(|v| !v.is_empty())
+}
+
+pub(super) fn seq_name(v: &[KeyEvent]) -> String {
+    v.iter().map(|k| k.name()).collect::<Vec<_>>().join(" ")
+}
+
+/// `seq` starts `of` (the same chords, step by step).
+fn starts(of: &[KeyEvent], seq: &[KeyEvent]) -> bool {
+    of.len() >= seq.len() && of.iter().zip(seq).all(|(a, b)| a.same_chord(b))
+}
+
+/// How long a first key with a command of its own (Ctrl+K: Inline AI)
+/// waits for a second before it's that command.
+const CHORD_PAUSE: Duration = Duration::from_millis(800);
+
 // ---- notifications ------------------------------------------------------------------
 
 pub(super) struct Note {
@@ -253,6 +292,8 @@ impl Workbench {
     /// keybindings.json beside look.json (VS Code's list of {key, command};
     /// "-command" takes a default key away).
     pub(super) fn load_user_keys(&mut self) {
+        // (The menus show the default chords even with no file of yours.)
+        self.apply_user_keys();
         let Some(p) = self.look_path.as_ref().and_then(|p| p.parent()).map(|d| d.join("keybindings.json")) else { return };
         let Ok(text) = std::fs::read_to_string(&p) else { return };
         // (Comments allowed, as VS Code's file has them.)
@@ -266,12 +307,7 @@ impl Workbench {
         let Some(p) = self.look_path.as_ref().and_then(|p| p.parent()).map(|d| d.join("keybindings.json")) else { return };
         let v: Vec<Value> = self.user_keys.iter().map(|(k, c)| json!({"key": k, "command": c})).collect();
         let text = format!("// Turbine's keys you've changed (Options > Preferences > Keyboard Shortcuts)\n{}\n", serde_json::to_string_pretty(&v).unwrap_or_default());
-        std::thread::spawn(move || {
-            if let Some(d) = p.parent() {
-                let _ = std::fs::create_dir_all(d);
-            }
-            let _ = std::fs::write(&p, text);
-        });
+        std::thread::spawn(move || super::write_whole(&p, &text));
     }
 
     /// Each command's default key (the menus' and the palette's), noted
@@ -295,6 +331,9 @@ impl Workbench {
                     m.entry(cmd.to_string()).or_insert_with(|| keys.to_string());
                 }
             }
+            for (keys, cmd) in DEFAULT_CHORDS {
+                m.entry(cmd.to_string()).or_insert_with(|| keys.to_string());
+            }
             m.insert(String::new(), String::new());
             self.key_defaults = m;
         }
@@ -314,7 +353,7 @@ impl Workbench {
     }
 
     /// The menus show the keys as they are now.
-    fn apply_user_keys(&mut self) {
+    pub(super) fn apply_user_keys(&mut self) {
         self.default_keys();
         let keys: HashMap<String, String> = self.key_defaults.keys().cloned().collect::<Vec<_>>().into_iter().map(|c| {
             let k = self.key_for(&c).0;
@@ -334,17 +373,121 @@ impl Workbench {
         }
     }
 
-    /// A key you bound (or took away): run (or swallow) it. True: it was.
-    pub(super) fn user_key(&mut self, k: &KeyEvent) -> bool {
-        if self.user_keys.is_empty() {
+    /// The keys that run commands through the chord matcher: yours (any
+    /// length), and the default chords (not for a terminal's or vim's
+    /// keys) unless you took them away.
+    fn chord_table(&mut self, defaults: bool) -> Vec<(Vec<KeyEvent>, String)> {
+        let mut t = Vec::new();
+        if defaults {
+            for (keys, cmd) in DEFAULT_CHORDS {
+                let removed = self.user_keys.iter().any(|(k, c)| c.strip_prefix('-') == Some(cmd) && k == keys);
+                if !removed {
+                    if let Some(s) = parse_seq(keys) {
+                        t.push((s, cmd.to_string()));
+                    }
+                }
+            }
+        }
+        for (k, c) in &self.user_keys {
+            if !c.starts_with('-') {
+                if let Some(s) = parse_seq(k) {
+                    t.push((s, c.clone()));
+                }
+            }
+        }
+        t
+    }
+
+    /// Whether the default chords apply: not while a terminal or a vim
+    /// editor has the keys (Ctrl+K is theirs there).
+    fn default_chords_apply(&self) -> bool {
+        let w = self.windows.last();
+        let term = self.shell.focus == shell::Focus::Editors && w.is_some_and(|w| w.is_terminal());
+        let vim = self.shell.focus == shell::Focus::Editors && w.is_some_and(|w| w.vim.is_some() && w.dock.is_none());
+        !(term || vim)
+    }
+
+    /// A key through the chords: a step of one (waiting for the next), the
+    /// last step of one (its command), or one you bound or took away.
+    /// True: it was taken.
+    pub(super) fn chord_key(&mut self, k: &KeyEvent) -> bool {
+        if self.chord_off {
             return false;
         }
-        let hit = |s: &str| KeyEvent::parse(s).is_some_and(|p| p.same_chord(k));
-        if let Some((_, cmd)) = self.user_keys.iter().rev().find(|(key, c)| !c.starts_with('-') && hit(key)).cloned() {
+        let defaults = self.default_chords_apply();
+        if self.user_keys.is_empty() && !defaults && self.chord_wait.is_none() {
+            return false;
+        }
+        let table = self.chord_table(defaults);
+        let mut seq = self.chord_wait.take().map(|w| w.0).unwrap_or_default();
+        let waiting = !seq.is_empty();
+        seq.push(*k);
+        let longer = table.iter().any(|(s, _)| s.len() > seq.len() && starts(s, &seq));
+        let exact = table.iter().rev().find(|(s, _)| s.len() == seq.len() && starts(s, &seq)).map(|(_, c)| c.clone());
+        if longer {
+            self.chord_wait = Some((seq.clone(), Instant::now()));
+            self.message = Some((format!("({}) was pressed. Waiting for the next key of the chord…", seq_name(&seq)), Instant::now()));
+            return true;
+        }
+        if let Some(cmd) = exact {
+            if waiting {
+                self.message = None;
+            }
             self.run_command(&cmd);
             return true;
         }
-        self.user_keys.iter().any(|(key, c)| c.starts_with('-') && hit(key))
+        if waiting {
+            // (Esc: never mind.)
+            if k.is(Key::Esc, Mods::NONE) {
+                self.message = None;
+                return true;
+            }
+            self.chord_fallback(seq);
+            return true;
+        }
+        // (A default key you took away: nothing.)
+        self.user_keys.iter().any(|(key, c)| c.starts_with('-') && parse_seq(key).is_some_and(|s| s.len() == 1 && s[0].same_chord(k)))
+    }
+
+    /// The command a first key has of its own (Ctrl+K: Inline AI) — only
+    /// for a key that starts a default chord: a chord of yours that turns
+    /// out a typo is just said, never its first key's command (Ctrl+Q's).
+    fn own_command(&mut self, k: &KeyEvent) -> Option<String> {
+        if !DEFAULT_CHORDS.iter().any(|(keys, _)| parse_seq(keys).is_some_and(|s| s[0].same_chord(k))) {
+            return None;
+        }
+        self.default_keys();
+        self.key_defaults.iter().find(|(_, keys)| parse_seq(keys).is_some_and(|s| s.len() == 1 && s[0].same_chord(k))).map(|(c, _)| c.clone())
+    }
+
+    /// Keys that turned out no chord: the first's own command and the rest
+    /// typed on (Ctrl+K then typing: Inline AI with the text); else said.
+    fn chord_fallback(&mut self, seq: Vec<KeyEvent>) {
+        self.message = None;
+        let Some(cmd) = self.own_command(&seq[0]) else {
+            self.say(format!("The key combination ({}) is not a command.", seq_name(&seq)));
+            return;
+        };
+        self.run_command(&cmd);
+        self.chord_off = true;
+        for k in &seq[1..] {
+            <Self as turbine_ui::App>::event(self, Event::Key(*k));
+        }
+        self.chord_off = false;
+    }
+
+    /// Each tick: a first key with a command of its own, left waiting a
+    /// moment, is that command.
+    pub(super) fn chord_tick(&mut self) {
+        let Some((seq, at)) = &self.chord_wait else { return };
+        if seq.len() != 1 || at.elapsed() < CHORD_PAUSE {
+            return;
+        }
+        let first = seq[0];
+        if self.own_command(&first).is_some() {
+            self.chord_wait = None;
+            self.chord_fallback(vec![first]);
+        }
     }
 
     /// Bind `cmd` to `key` ("" takes its key away; None: back to the default).
@@ -418,18 +561,19 @@ impl Workbench {
     pub(super) fn keys_editor_key(&mut self, k: &KeyEvent) -> bool {
         let Some(ed) = &mut self.keys_ed else { return false };
         // Recording: any chord; Enter keeps it, Esc gives up.
+        // (As many steps as you like: each key pressed one more.)
         if let Some((row, got)) = &mut ed.capture {
             if k.is(Key::Esc, Mods::NONE) {
                 ed.capture = None;
             } else if k.is(Key::Enter, Mods::NONE) {
-                let (row, got) = (*row, *got);
+                let (row, got) = (*row, std::mem::take(got));
                 ed.capture = None;
-                if let (Some(got), Some(r)) = (got, ed.rows.get(row)) {
+                if let (false, Some(r)) = (got.is_empty(), ed.rows.get(row)) {
                     let cmd = r.cmd.clone();
-                    self.set_user_key(&cmd, Some(&got.name()));
+                    self.set_user_key(&cmd, Some(&seq_name(&got)));
                 }
             } else {
-                *got = Some(*k);
+                got.push(*k);
             }
             return true;
         }
@@ -443,7 +587,7 @@ impl Workbench {
             }
         } else if k.is(Key::Enter, Mods::NONE) {
             if let Some(i) = chosen {
-                ed.capture = Some((i, None));
+                ed.capture = Some((i, Vec::new()));
             }
         } else if k.is(Key::Delete, Mods::NONE) {
             if let Some(cmd) = chosen.map(|i| ed.rows[i].cmd.clone()) {
@@ -475,7 +619,7 @@ impl Workbench {
         }
         if let turbine_ui::list::ListOut::Activated(i) = ed.list.mouse(m) {
             if let Some(&row) = ed.shown.get(i) {
-                ed.capture = Some((row, None));
+                ed.capture = Some((row, Vec::new()));
             }
         }
         true
@@ -502,17 +646,21 @@ impl Workbench {
         c.print(inner.x + 1, inner.bottom() - 1, help, Style { fg: s.menu_disabled.fg, ..s.dialog });
         let lr = Rect::new(inner.x, inner.y + 2, inner.w, (inner.h - 3).max(1));
         ed.list.draw(c, lr, theme, ed.capture.is_none());
-        if let Some((row, got)) = ed.capture {
-            let label = ed.rows.get(row).map(|r| r.label.clone()).unwrap_or_default();
-            let chord = got.map(|k| k.name()).unwrap_or_default();
-            // (What else the chord is bound to.)
-            let also = got.and_then(|k| ed.rows.iter().find(|x| !x.key.is_empty() && x.label != label && KeyEvent::parse(&x.key).is_some_and(|p| p.same_chord(&k))).map(|x| x.label.clone()));
+        if let Some((row, got)) = &ed.capture {
+            let label = ed.rows.get(*row).map(|r| r.label.clone()).unwrap_or_default();
+            let chord = seq_name(got);
+            // (What else the keys are bound to, or start.)
+            let also = (!got.is_empty())
+                .then(|| {
+                    ed.rows.iter().find(|x| !x.key.is_empty() && x.label != label && parse_seq(&x.key).is_some_and(|s| starts(&s, got) || starts(got, &s))).map(|x| format!("{} ({})", x.label, x.key))
+                })
+                .flatten();
             let bw = (w - 10).clamp(20.min(w), 70);
             let br = Rect::new((sw - bw) / 2, sh / 2 - 3, bw, 7);
             c.fill(br, " ", s.menu);
             turbine_ui::frame::draw_frame(c, br, theme.style.menu_frame, s.menu);
             c.print(br.x + 2, br.y + 1, &label, Style { attrs: turbine_ui::theme::Attrs { bold: true, ..s.menu.attrs }, ..s.menu });
-            c.print(br.x + 2, br.y + 2, "Press the keys you want, then Enter (Esc: cancel)", s.menu_disabled);
+            c.print(br.x + 2, br.y + 2, "Press the keys you want, one step or several, then Enter (Esc: cancel)", s.menu_disabled);
             let shown = if chord.is_empty() { "…".to_string() } else { chord };
             c.print(br.x + 2, br.y + 4, &shown, s.input);
             if let Some(a) = also {
@@ -536,6 +684,6 @@ pub(super) struct KeysEditor {
     /// The rows the search keeps (indices into `rows`).
     pub shown: Vec<usize>,
     /// Recording a key for a row: what's been pressed.
-    pub capture: Option<(usize, Option<KeyEvent>)>,
+    pub capture: Option<(usize, Vec<KeyEvent>)>,
     rect: Rect,
 }
