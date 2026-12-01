@@ -29,6 +29,7 @@ mod inline_ai;
 mod lens;
 mod lsp_more;
 mod navigate;
+mod notify_keys;
 mod panels;
 mod peek;
 mod new_project;
@@ -311,6 +312,12 @@ pub struct Workbench {
     /// Split terminals: each split's terminal -> the one whose tab they
     /// share (side by side in the panel, VS Code's terminal groups).
     term_split: HashMap<u32, u32>,
+    /// The notifications centre; your keys (keybindings.json: key,
+    /// command), each command's default key, and the shortcuts editor.
+    notes: notify_keys::Notes,
+    user_keys: Vec<(String, String)>,
+    key_defaults: HashMap<String, String>,
+    keys_ed: Option<notify_keys::KeysEditor>,
     peek_labels: Option<Receiver<Vec<(usize, String)>>>,
     calls_req: Option<(LspKey, i64, bool)>,
     dbx: debug_more::DebugExtra,
@@ -515,7 +522,7 @@ fn menus() -> Vec<Menu> {
                         sep(),
                         it("~E~ditor...", "", "options.editor"),
                         it("~D~irectories...", "", "options.dirs"),
-                        it("Keyboard S~h~ortcuts", "", "help.keys"),
+                        it("Keyboard S~h~ortcuts", "", "options.keyboard_shortcuts"),
                         it("User S~n~ippets", "", "options.snippets"),
                     ],
                 ),
@@ -893,6 +900,10 @@ impl Workbench {
             lens: Default::default(),
             peek: None,
             term_split: HashMap::new(),
+            notes: Default::default(),
+            user_keys: Vec::new(),
+            key_defaults: HashMap::new(),
+            keys_ed: None,
             peek_labels: None,
             calls_req: None,
             dbx: Default::default(),
@@ -1283,6 +1294,7 @@ impl Workbench {
             }
         }
         self.look_path = Some(p);
+        self.load_user_keys();
         self.restore_session();
     }
 
@@ -1391,7 +1403,13 @@ impl Workbench {
     }
 
     fn say(&mut self, m: impl Into<String>) {
-        self.message = Some((m.into(), Instant::now()));
+        let m = m.into();
+        // (Kept in the notifications centre; in the status line unless
+        // Do Not Disturb.)
+        self.notes.add(&m);
+        if !self.notes.dnd {
+            self.message = Some((m, Instant::now()));
+        }
     }
 
     fn active(&mut self) -> Option<&mut EdWin> {
@@ -3192,12 +3210,13 @@ impl Workbench {
             self.sync_menu_checks();
             return;
         }
-        if self.ext_command(cmd) {
+        if self.ext_command(cmd) || self.notes_command(cmd) {
             return;
         }
         let desk = self.desktop();
         match cmd {
             "file.new" => self.new_window(Document::new()),
+            "options.keyboard_shortcuts" => self.open_keys_editor(),
             "terminal.copy" | "terminal.paste" | "terminal.select_all" | "terminal.clear" | "terminal.kill" => {
                 let clip = self.clipboard.clone();
                 let Some(i) = self.windows.iter().rposition(|w| w.term.is_some()) else { return };
@@ -4399,6 +4418,11 @@ impl Workbench {
             }
             return;
         }
+        // The shortcuts editor has every key while it's open; the
+        // notifications centre its own.
+        if self.keys_editor_key(&k) || (self.dialog.is_none() && self.notes_key(&k)) {
+            return;
+        }
         // The quick fix menu, then the completion list take their keys
         // first; the rest type on.
         if self.dialog.is_none() && self.lsp_menu_key(&k) {
@@ -4488,6 +4512,10 @@ impl Workbench {
         if let Some(d) = self.top_dialog() {
             let r = d.handle_key(&k);
             self.dialog_result(r);
+            return;
+        }
+        // Your keys (keybindings.json) before the built-in ones.
+        if !self.menubar.is_open() && self.shell.palette.is_none() && self.user_key(&k) {
             return;
         }
         // Layout keys, and keys for a side bar or panel view.
@@ -4961,6 +4989,9 @@ impl Workbench {
     fn mouse_inner(&mut self, m: MouseEvent) {
         let screen = self.screen();
         let desk = self.desktop();
+        if self.keys_editor_mouse(&m) || self.notes_mouse(&m) {
+            return;
+        }
         if self.dialog.is_none() && self.lspx.menu.is_some() && self.lsp_menu_mouse(&m) {
             return;
         }
@@ -6083,10 +6114,14 @@ impl Workbench {
                 .and_then(|w| w.ed.diagnostic_at_cursor())
                 .map(|d| format!("{} {}", if d.severity == 1 { "■ Error:" } else if d.severity == 2 { "■ Warning:" } else { "■" }, d.message))
         };
+        // (The bell, at the far right, every time.)
+        let bell = self.bell_item();
+        self.status.right.push(bell);
         // (Hidden, it still shows for vim's ':' line.)
         if self.status_rows() > 0 || cmdline.is_some() {
             self.status.draw(&mut c, &theme, Rect::new(0, self.size.1 - 1, self.size.0, 1));
         }
+        self.draw_notes(&mut c, &theme);
         // Vim's ':' line: the commands it could be, with what each does,
         // in a box over the status line (Tab picks the lit one).
         if let Some(v) = self.windows.last().and_then(|w| w.vim.as_ref()).filter(|_| self.dialog.is_none()) {
@@ -6149,6 +6184,7 @@ impl Workbench {
         self.draw_find(&mut c, &theme);
         self.draw_inline(&mut c, &theme);
         self.draw_palette(&mut c, &theme);
+        self.draw_keys_editor(&mut c, &theme);
         self.layout_dialogs();
         for d in [&mut self.dialog, &mut self.overwrite_q].into_iter().flatten() {
             d.draw(&mut c, &theme);
@@ -7409,6 +7445,89 @@ mod tests {
         keys(&mut wb, &["End"]);
         run(&mut wb, json!({"cmd": "type", "text": "("}));
         assert!(wb.find.error.is_some());
+    }
+
+    #[test]
+    fn notifications_are_kept_counted_and_quietened() {
+        let mut wb = bench();
+        wb.dispatch(Event::Resize(120, 36));
+        wb.say("Built OK");
+        wb.say("Saved main.rs");
+        wb.say("Saved main.rs");
+        assert_eq!(wb.notes.list.len(), 2);
+        assert_eq!(wb.notes.unread, 2);
+        // The bell says how many; a click on it opens the centre.
+        let mut surf = Surface::new(120, 36);
+        wb.render(&mut surf);
+        let t = surf.to_text();
+        assert!(t.lines().last().unwrap().trim_end().ends_with("✉ 2") || t.lines().last().unwrap().contains(" 2"), "{}", t.lines().last().unwrap());
+        wb.run_command("notifications.toggle");
+        assert!(wb.notes.open && wb.notes.unread == 0);
+        wb.render(&mut surf);
+        let t = surf.to_text();
+        assert!(t.contains("NOTIFICATIONS") && t.contains("Saved main.rs (×2)") && t.contains("Built OK"), "{t}");
+        // Down to the older; Delete clears it; Esc closes.
+        keys(&mut wb, &["Down", "Delete"]);
+        assert_eq!(wb.notes.list.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(), ["Saved main.rs"]);
+        keys(&mut wb, &["Esc"]);
+        assert!(!wb.notes.open);
+        // Do Not Disturb: kept, not shown.
+        wb.run_command("notifications.dnd");
+        wb.say("Quiet one");
+        assert!(wb.message.is_none());
+        assert_eq!(wb.notes.list.last().unwrap().text, "Quiet one");
+        wb.run_command("notifications.clear");
+        assert!(wb.notes.list.is_empty());
+    }
+
+    #[test]
+    fn keyboard_shortcuts_rebind_a_command_and_keep_it() {
+        let dir = std::env::temp_dir().join(format!("turbine-keys-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let look = dir.join("look.json");
+        let mut wb = bench();
+        wb.set_look_path(look.clone());
+        wb.dispatch(Event::Resize(120, 36));
+        wb.run_command("options.keyboard_shortcuts");
+        assert!(wb.keys_ed.is_some());
+        run(&mut wb, json!({"cmd": "type", "text": "toggle panel"}));
+        let ed = wb.keys_ed.as_ref().unwrap();
+        let at = ed.shown.iter().position(|&i| ed.rows[i].cmd == "view.panel").expect("Toggle Panel listed");
+        assert_eq!(ed.rows[ed.shown[at]].key, "Ctrl+J");
+        wb.keys_ed.as_mut().unwrap().list.select(at);
+        // Enter, the new keys, Enter: kept as yours; the old taken away.
+        keys(&mut wb, &["Enter", "Ctrl+Alt+P", "Enter"]);
+        assert!(wb.user_keys.contains(&("Ctrl+Alt+P".to_string(), "view.panel".to_string())), "{:?}", wb.user_keys);
+        assert!(wb.user_keys.contains(&("Ctrl+J".to_string(), "-view.panel".to_string())), "{:?}", wb.user_keys);
+        let ed = wb.keys_ed.as_ref().unwrap();
+        let row = ed.rows.iter().find(|r| r.cmd == "view.panel").unwrap();
+        assert_eq!((row.key.as_str(), row.source), ("Ctrl+Alt+P", "User"));
+        // The menus show it.
+        let shown = wb.menubar.menus.iter().flat_map(|m| m.all_items()).find(|i| i.command == "view.panel").unwrap().shortcut.clone();
+        assert_eq!(shown, "Ctrl+Alt+P");
+        keys(&mut wb, &["Esc", "Esc"]);
+        assert!(wb.keys_ed.is_none());
+        // The new key works; the old does nothing.
+        let before = wb.shell.dock.bottom.visible;
+        keys(&mut wb, &["Ctrl+Alt+P"]);
+        assert_ne!(wb.shell.dock.bottom.visible, before);
+        keys(&mut wb, &["Ctrl+J"]);
+        assert_ne!(wb.shell.dock.bottom.visible, before);
+        // Kept for next time, in keybindings.json.
+        let file = dir.join("keybindings.json");
+        wait_until(&mut wb, "keybindings.json", |_| std::fs::read_to_string(&file).is_ok_and(|t| t.contains("Ctrl+Alt+P")));
+        let mut wb2 = bench();
+        wb2.set_look_path(look);
+        assert!(wb2.user_keys.contains(&("Ctrl+Alt+P".to_string(), "view.panel".to_string())));
+        // Ctrl+R: back to the default.
+        wb2.run_command("options.keyboard_shortcuts");
+        let ed = wb2.keys_ed.as_ref().unwrap();
+        let at = ed.shown.iter().position(|&i| ed.rows[i].cmd == "view.panel").unwrap();
+        wb2.keys_ed.as_mut().unwrap().list.select(at);
+        keys(&mut wb2, &["Ctrl+R"]);
+        assert!(wb2.user_keys.is_empty(), "{:?}", wb2.user_keys);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

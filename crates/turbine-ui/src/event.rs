@@ -83,6 +83,43 @@ impl KeyEvent {
             && matches!(self.key, Key::Char(k) if k.eq_ignore_ascii_case(&c))
     }
 
+    /// The chord as written ("Ctrl+Shift+P", "F12", "Alt+Left"): what
+    /// `parse` reads back.
+    pub fn name(&self) -> String {
+        let mut out = String::new();
+        let shift = self.mods.shift || self.key == Key::BackTab;
+        for (on, m) in [(self.mods.ctrl, "Ctrl+"), (shift, "Shift+"), (self.mods.alt, "Alt+"), (self.mods.meta, "Meta+")] {
+            if on {
+                out.push_str(m);
+            }
+        }
+        let key = match self.key {
+            Key::Char(' ') => "Space".to_string(),
+            Key::Char(c) => c.to_uppercase().to_string(),
+            Key::F(n) => format!("F{n}"),
+            Key::BackTab | Key::Tab => "Tab".into(),
+            k => format!("{k:?}"),
+        };
+        out + &key
+    }
+
+    /// The same chord (letters either case; Shift+Tab either way).
+    pub fn same_chord(&self, o: &KeyEvent) -> bool {
+        let norm = |k: &KeyEvent| {
+            let mut m = k.mods;
+            let key = match k.key {
+                Key::BackTab => {
+                    m.shift = true;
+                    Key::Tab
+                }
+                Key::Char(c) => Key::Char(c.to_ascii_lowercase()),
+                k => k,
+            };
+            (key, m)
+        };
+        norm(self) == norm(o)
+    }
+
     /// Parse a chord such as "Ctrl+S", "Alt+F", "F10", "Shift+Tab", "a".
     pub fn parse(chord: &str) -> Option<KeyEvent> {
         let mut mods = Mods::NONE;
@@ -171,6 +208,16 @@ pub enum Event {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn chord_names_read_back() {
+        for c in ["Ctrl+Shift+P", "F12", "Alt+Left", "Shift+Tab", "Ctrl+Space", "Shift+Alt+F12", "Ctrl+`"] {
+            let k = KeyEvent::parse(c).unwrap();
+            assert_eq!(k.name(), c);
+            assert!(KeyEvent::parse(&k.name()).unwrap().same_chord(&k));
+        }
+        assert!(KeyEvent::parse("Ctrl+Shift+P").unwrap().same_chord(&KeyEvent::new(Key::Char('p'), Mods { ctrl: true, shift: true, ..Mods::NONE })));
+    }
+
     #[test]
     fn parse_chords() {
         assert_eq!(KeyEvent::parse("Ctrl+S"), Some(KeyEvent::new(Key::Char('S'), Mods::CTRL)));

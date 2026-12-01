@@ -678,7 +678,7 @@ impl Workbench {
     // ---- the command palette and quick open -------------------------------------------
 
     /// Every menu command, as "Menu: Item".
-    fn palette_commands(&self) -> Vec<palette::Item> {
+    pub(super) fn palette_commands(&self) -> Vec<palette::Item> {
         let mut out = Vec::new();
         for m in &self.menubar.menus {
             let menu = m.plain_title();
@@ -2513,6 +2513,11 @@ pub(super) fn join_borders(surf: &mut turbine_ui::Surface, parts: &[Rect]) {
 /// Commands the palette offers that no menu does: (label, keys, command).
 pub(super) const PALETTE_ONLY: &[(&str, &str, &str)] = &[
     ("View: Timeline", "", "view.timeline"),
+    ("Preferences: Open Keyboard Shortcuts", "", "options.keyboard_shortcuts"),
+    ("Help: Keyboard Shortcuts Reference", "", "help.keys"),
+    ("Notifications: Show Notifications", "", "notifications.show"),
+    ("Notifications: Clear All Notifications", "", "notifications.clear"),
+    ("Notifications: Toggle Do Not Disturb Mode", "", "notifications.dnd"),
     ("View: Open Editors", "", "view.open_editors"),
     ("Problems: Focus Filter", "", "problems.filter"),
     ("View: Reopen Closed Editor", "Ctrl+Shift+T", "editor.reopen"),
