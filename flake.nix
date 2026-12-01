@@ -101,7 +101,7 @@
               # file is writable. Copy such files over themselves (mode and
               # times kept) so this user owns them; cheaper than rerunning
               # every build script.
-              find "$workDir"/target/*/build -path '*/out/*' -type f ! -user "$(id -u)" -print0 2>/dev/null |
+              find "$workDir"/target -path '*/build/*/out/*' -type f ! -user "$(id -u)" -print0 2>/dev/null |
                 while IFS= read -r -d "" f; do
                   cp -p "$f" "$f.own" 2>/dev/null && mv -f "$f.own" "$f" || rm -f "$f.own"
                 done
