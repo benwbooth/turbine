@@ -348,8 +348,9 @@ impl MenuBar {
                 return MenuResult::Consumed;
             }
         }
-        // Alt+letter opens a menu from anywhere.
-        if ev.mods.alt && !ev.mods.ctrl {
+        // Alt+letter opens a menu from anywhere (not Shift+Alt+letter: those
+        // are commands' keys, Format Document's and Show Callers').
+        if ev.mods.alt && !ev.mods.ctrl && !ev.mods.shift {
             if let Key::Char(c) = ev.key {
                 if let Some(i) = self.menus.iter().position(|m| hotkey(&m.title) == Some(c.to_ascii_lowercase())) {
                     self.open_menu(i);

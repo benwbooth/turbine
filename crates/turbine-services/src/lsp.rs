@@ -493,6 +493,10 @@ pub enum LspEvent {
     Signature { id: i64, sig: Option<Signature> },
     /// Inlay hints: (where, text, padding before, padding after).
     InlayHints { id: i64, hints: Vec<(Pos, String, bool, bool)> },
+    /// Call hierarchy: the items at a place (prepare), and the calls into
+    /// or out of one: (the other item, where the calls are).
+    CallItems { id: i64, items: Vec<CallItem> },
+    Calls { id: i64, calls: Vec<(CallItem, Vec<Pos>)> },
     /// Code lenses (a line's "3 references", "▶ Run | Debug").
     CodeLenses { id: i64, lenses: Vec<CodeLens> },
     CodeLensResolved { id: i64, lens: CodeLens },
@@ -507,6 +511,31 @@ pub enum LspEvent {
     Failed { id: i64, message: String },
     Log(String),
     Exited(String),
+}
+
+/// A function (or method...) in a call hierarchy: its name, detail, kind
+/// (LSP's SymbolKind), where its name is, and the item as the server sent
+/// it (to ask for its calls).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CallItem {
+    pub name: String,
+    pub detail: String,
+    pub kind: u32,
+    pub path: PathBuf,
+    pub at: Pos,
+    pub raw: Value,
+}
+
+fn call_item(v: &Value) -> Option<CallItem> {
+    let range = if v["selectionRange"].is_object() { &v["selectionRange"] } else { &v["range"] };
+    Some(CallItem {
+        name: v["name"].as_str()?.to_string(),
+        detail: v["detail"].as_str().unwrap_or("").to_string(),
+        kind: v["kind"].as_u64().unwrap_or(12) as u32,
+        path: uri_to_path(v["uri"].as_str()?)?,
+        at: pos(&range["start"]),
+        raw: v.clone(),
+    })
 }
 
 /// A code lens: its line, its title and command (once resolved), and the
@@ -537,6 +566,8 @@ enum Kind {
     CodeActionResolve,
     SignatureHelp,
     InlayHint,
+    CallPrepare,
+    Calls,
     CodeLens,
     CodeLensResolve,
     SemanticTokens,
@@ -634,6 +665,7 @@ impl LspClient {
                         "signatureHelp": {"signatureInformation": {"documentationFormat": ["markdown", "plaintext"], "parameterInformation": {"labelOffsetSupport": true}}},
                         "inlayHint": {},
                         "codeLens": {},
+                        "callHierarchy": {},
                         "semanticTokens": {
                             "requests": {"full": true},
                             "tokenTypes": ["namespace", "type", "class", "enum", "interface", "struct", "typeParameter", "parameter", "variable", "property", "enumMember", "event", "function", "method", "macro", "keyword", "modifier", "comment", "string", "number", "regexp", "operator", "decorator"],
@@ -784,6 +816,20 @@ impl LspClient {
     pub fn inlay_hints(&mut self, path: &Path, from_line: u32, to_line: u32, to_col: u32) -> i64 {
         let p = json!({"textDocument": {"uri": path_to_uri(path)}, "range": {"start": {"line": from_line, "character": 0}, "end": {"line": to_line, "character": to_col}}});
         self.request_kind(Kind::InlayHint, "textDocument/inlayHint", p)
+    }
+
+    /// The call hierarchy items at a place, when the server has them.
+    pub fn prepare_call_hierarchy(&mut self, path: &Path, pos: Pos) -> Option<i64> {
+        if self.capabilities["callHierarchyProvider"].is_null() || self.capabilities["callHierarchyProvider"] == false {
+            return None;
+        }
+        Some(self.request_kind(Kind::CallPrepare, "textDocument/prepareCallHierarchy", Self::at(path, pos)))
+    }
+
+    /// The calls into an item (incoming), or the ones it makes.
+    pub fn calls(&mut self, item: &Value, incoming: bool) -> i64 {
+        let method = if incoming { "callHierarchy/incomingCalls" } else { "callHierarchy/outgoingCalls" };
+        self.request_kind(Kind::Calls, method, json!({"item": item}))
     }
 
     /// The file's code lenses, when the server has them.
@@ -997,6 +1043,27 @@ impl LspClient {
                     })
                     .unwrap_or_default();
                 evs.push(LspEvent::InlayHints { id, hints });
+            }
+            Kind::CallPrepare => {
+                let items = r.as_array().map(|a| a.iter().filter_map(call_item).collect()).unwrap_or_default();
+                evs.push(LspEvent::CallItems { id, items });
+            }
+            Kind::Calls => {
+                // (Incoming: "from" and where in it; outgoing: "to" and
+                // where in the item asked about.)
+                let calls = r
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|c| {
+                                let item = call_item(if c["from"].is_object() { &c["from"] } else { &c["to"] })?;
+                                let at = c["fromRanges"].as_array().map(|rs| rs.iter().map(|r| pos(&r["start"])).collect()).unwrap_or_default();
+                                Some((item, at))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                evs.push(LspEvent::Calls { id, calls });
             }
             Kind::CodeLens => {
                 let lenses = r.as_array().map(|a| a.iter().map(code_lens).collect()).unwrap_or_default();

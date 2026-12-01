@@ -253,7 +253,7 @@ impl Workbench {
 
     /// The new kinds of answer. True when it was one of them.
     pub(super) fn lsp_more_event(&mut self, key: &LspKey, e: &LspEvent) -> bool {
-        if self.lens_event(key, e) {
+        if self.lens_event(key, e) || self.peek_event(key, e) {
             return true;
         }
         match e {

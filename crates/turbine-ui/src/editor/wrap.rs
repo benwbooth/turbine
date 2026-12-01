@@ -18,7 +18,7 @@ impl EditorView {
     }
 
     /// Where (line, column) is on screen: (row from the top line, column).
-    pub(super) fn screen_place(&self, line: usize, col: usize) -> (i32, usize) {
+    pub fn screen_place(&self, line: usize, col: usize) -> (i32, usize) {
         let w = self.wrap_width();
         if w == 0 {
             return (self.rows_between(self.scroll_y, line), col.saturating_sub(self.scroll_x));

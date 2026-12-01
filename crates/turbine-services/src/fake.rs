@@ -51,7 +51,7 @@ pub fn fake_server() -> std::io::Result<RpcProcess> {
                         "signatureHelpProvider": {"triggerCharacters": ["(", ","]}, "inlayHintProvider": true,
                         "semanticTokensProvider": {"legend": {"tokenTypes": ["type", "function"], "tokenModifiers": []}, "full": true},
                         "workspaceSymbolProvider": true, "executeCommandProvider": {"commands": ["fake.apply"]},
-                        "codeLensProvider": {"resolveProvider": true}
+                        "codeLensProvider": {"resolveProvider": true}, "callHierarchyProvider": true
                     }}),
                 ),
                 "textDocument/didOpen" | "textDocument/didChange" => {
@@ -179,6 +179,53 @@ pub fn fake_server() -> std::io::Result<RpcProcess> {
                         }
                         _ => reply(&mut w, Value::Null),
                     }
+                }
+                // (Call hierarchy over `fn name` lines: the word at the
+                // place; its callers are the functions whose lines call
+                // `name(`; its callees, the calls in its own body.)
+                "textDocument/prepareCallHierarchy" => {
+                    let text = docs.get(&uri).cloned().unwrap_or_default();
+                    let line = p["position"]["line"].as_u64().unwrap_or(0) as usize;
+                    let l = text.lines().nth(line).unwrap_or("");
+                    let b = crate::lsp::byte_of_utf16(l, p["position"]["character"].as_u64().unwrap_or(0) as u32);
+                    let is_w = |c: char| c.is_alphanumeric() || c == '_';
+                    let s = l[..b].rfind(|c: char| !is_w(c)).map_or(0, |i| i + 1);
+                    let e = l[b..].find(|c: char| !is_w(c)).map_or(l.len(), |i| b + i);
+                    let name = &l[s..e];
+                    let def = text.lines().position(|x| x.starts_with(&format!("fn {name}(")));
+                    match def {
+                        Some(d) => reply(&mut w, json!([fake_item(&uri, name, d)])),
+                        None => reply(&mut w, json!([])),
+                    }
+                }
+                "callHierarchy/incomingCalls" | "callHierarchy/outgoingCalls" => {
+                    let u = p["item"]["uri"].as_str().unwrap_or("").to_string();
+                    let text = docs.get(&u).cloned().unwrap_or_default();
+                    let name = p["item"]["name"].as_str().unwrap_or("").to_string();
+                    let lines: Vec<&str> = text.lines().collect();
+                    let fns: Vec<(usize, String)> = lines.iter().enumerate().filter_map(|(i, l)| Some((i, l.strip_prefix("fn ")?.split('(').next()?.to_string()))).collect();
+                    let owner = |i: usize| fns.iter().rev().find(|(d, _)| *d <= i).cloned();
+                    let mut calls = Vec::new();
+                    if method == "callHierarchy/incomingCalls" {
+                        for (i, l) in lines.iter().enumerate() {
+                            let Some(c) = l.find(&format!("{name}(")) else { continue };
+                            if l.starts_with("fn ") {
+                                continue;
+                            }
+                            if let Some((d, f)) = owner(i) {
+                                calls.push(json!({"from": fake_item(&u, &f, d), "fromRanges": [{"start": {"line": i, "character": c}, "end": {"line": i, "character": c + name.len()}}]}));
+                            }
+                        }
+                    } else if let Some(&(d, _)) = fns.iter().find(|(_, f)| *f == name) {
+                        for (i, l) in lines.iter().enumerate().skip(d + 1).take_while(|(_, l)| !l.starts_with("fn ")) {
+                            for (def, f) in &fns {
+                                if let Some(c) = l.find(&format!("{f}(")) {
+                                    calls.push(json!({"to": fake_item(&u, f, *def), "fromRanges": [{"start": {"line": i, "character": c}, "end": {"line": i, "character": c + f.len()}}]}));
+                                }
+                            }
+                        }
+                    }
+                    reply(&mut w, Value::Array(calls));
                 }
                 // (A function's lenses: its references, resolved later, and
                 // a Run the server does itself.)
@@ -444,4 +491,10 @@ pub fn fake_debug_adapter() -> std::io::Result<RpcProcess> {
         }
     })?;
     RpcProcess::from_streams("fake-dap", Box::new(client_r), Box::new(client_w), None)
+}
+
+/// A call hierarchy item for the fake server: a function on line `line`.
+fn fake_item(uri: &str, name: &str, line: usize) -> Value {
+    let r = json!({"start": {"line": line, "character": 3}, "end": {"line": line, "character": 3 + name.len()}});
+    json!({"name": name, "kind": 12, "detail": "fn", "uri": uri, "range": r, "selectionRange": r})
 }

@@ -29,6 +29,7 @@ mod inline_ai;
 mod lens;
 mod lsp_more;
 mod navigate;
+mod peek;
 mod new_project;
 mod preview;
 mod top_row;
@@ -66,7 +67,20 @@ enum LspReq {
     /// Declaration, type definition, implementations: the LSP method.
     Places(&'static str),
     References,
+    /// Shown in Peek's box: the LSP method (definition, references...).
+    Peek(&'static str),
     Rename,
+}
+
+/// What a Peek request finds, for its title.
+fn peek_noun(method: &str) -> &'static str {
+    match method {
+        "declaration" => "Declarations",
+        "typeDefinition" => "Type definitions",
+        "implementation" => "Implementations",
+        "references" => "References",
+        _ => "Definitions",
+    }
 }
 
 /// An open (or about to open) completion list.
@@ -290,6 +304,11 @@ pub struct Workbench {
     lsp_missing: HashSet<String>,
     lspx: lsp_more::LspExtra,
     lens: lens::Lenses,
+    /// Peek's box (places, or the call hierarchy), its labels being read,
+    /// and a call hierarchy asked for: (server, id, callers).
+    peek: Option<peek::Peek>,
+    peek_labels: Option<Receiver<Vec<(usize, String)>>>,
+    calls_req: Option<(LspKey, i64, bool)>,
     dbx: debug_more::DebugExtra,
     build: build::BuildState,
     preview: preview::PreviewState,
@@ -649,6 +668,20 @@ fn menus() -> Vec<Menu> {
                 it("Go to ~T~ype Definition", "", "go.type_definition"),
                 it("Go to I~m~plementations", "Ctrl+F12", "go.implementation"),
                 it("Go to ~R~eferences", "Shift+F12", "go.references"),
+                sub(
+                    "P~e~ek",
+                    vec![
+                        it("Peek ~D~efinition", "Alt+F12", "go.peek_definition"),
+                        it("Peek Decl~a~ration", "", "go.peek_declaration"),
+                        it("Peek ~T~ype Definition", "", "go.peek_type_definition"),
+                        it("Peek ~I~mplementations", "Ctrl+Shift+F12", "go.peek_implementation"),
+                        it("Peek ~R~eferences", "", "go.peek_references"),
+                        it("~F~ind All References", "Shift+Alt+F12", "go.find_all_references"),
+                        sep(),
+                        it("Show ~C~allers (Call Hierarchy)", "Shift+Alt+H", "go.calls_in"),
+                        it("Show Calls ~O~ut", "", "go.calls_out"),
+                    ],
+                ),
                 it("Go to ~L~ine...", "Ctrl+G", "search.goto"),
                 it("Go to Brac~k~et", "Ctrl+Shift+\\", "go.bracket"),
                 it("~N~ext Definition", "Alt+PgDn", "go.next_def"),
@@ -854,6 +887,9 @@ impl Workbench {
             lsp_missing: HashSet::new(),
             lspx: Default::default(),
             lens: Default::default(),
+            peek: None,
+            peek_labels: None,
+            calls_req: None,
             dbx: Default::default(),
             build: Default::default(),
             preview: Default::default(),
@@ -1006,6 +1042,8 @@ impl Workbench {
         if lsp {
             items.push(("Go to Definition", "F12", "go.definition"));
             items.push(("Go to References", "Shift+F12", "go.references"));
+            items.push(("Peek Definition", "Alt+F12", "go.peek_definition"));
+            items.push(("Show Call Hierarchy", "Shift+Alt+H", "go.calls_in"));
             items.push(("Rename Symbol...", "Shift+F2", "edit.rename"));
             items.push(("Quick Fix...", "Ctrl+.", "edit.quick_fix"));
         }
@@ -2562,16 +2600,17 @@ impl Workbench {
                 self.dialog = Some(d);
             }
             LspEvent::Definition { id, locations } => {
-                if self.lsp_requests.remove(&(key, id)).is_none() {
+                let Some((what, _)) = self.lsp_requests.remove(&(key, id)) else { return };
+                // (Peek's: in its box. Several — a trait's implementations —
+                // in the box too, to pick from, as VS Code does.)
+                if let LspReq::Peek(m) = what {
+                    let word = self.word_at_cursor();
+                    self.peek_places(format!("{}: {word}", peek_noun(m)), locations);
                     return;
                 }
-                // (Several — a trait's implementations — listed to pick from.)
                 if locations.len() > 1 {
                     let word = self.word_at_cursor();
-                    let places = locations.into_iter().map(|l| (l.path, l.start.line as usize)).collect();
-                    self.shell.search.show_places(&format!("Places: {word}"), places);
-                    self.run_command("view.search");
-                    self.shell.search.in_field = false;
+                    self.peek_places(format!("Definitions: {word}"), locations);
                     return;
                 }
                 let Some(loc) = locations.into_iter().next() else {
@@ -2601,11 +2640,14 @@ impl Workbench {
                 }
             }
             LspEvent::References { id, locations } => {
-                if self.lsp_requests.remove(&(key, id)).is_none() {
-                    return;
-                }
+                let Some((what, _)) = self.lsp_requests.remove(&(key, id)) else { return };
                 if locations.is_empty() {
                     self.say("No references found");
+                    return;
+                }
+                if matches!(what, LspReq::Peek(_)) {
+                    let word = self.word_at_cursor();
+                    self.peek_places(format!("References: {word}"), locations);
                     return;
                 }
                 let word = self.word_at_cursor();
@@ -2670,6 +2712,8 @@ impl Workbench {
             LspReq::Definition => c.definition(&path, pos),
             LspReq::Places(m) => c.locations(m, &path, pos),
             LspReq::References => c.references(&path, pos),
+            LspReq::Peek("references") => c.references(&path, pos),
+            LspReq::Peek(m) => c.locations(m, &path, pos),
             // (Rename goes through lsp_rename, with the new name.)
             LspReq::Rename => return,
         };
@@ -3355,6 +3399,13 @@ impl Workbench {
             "lsp.hover" => self.lsp_request(LspReq::Hover),
             "help.topic" => self.topic_search(None),
             "go.definition" => self.lsp_request(LspReq::Definition),
+            "go.peek_definition" => self.lsp_request(LspReq::Peek("definition")),
+            "go.peek_declaration" => self.lsp_request(LspReq::Peek("declaration")),
+            "go.peek_type_definition" => self.lsp_request(LspReq::Peek("typeDefinition")),
+            "go.peek_implementation" => self.lsp_request(LspReq::Peek("implementation")),
+            "go.peek_references" => self.lsp_request(LspReq::Peek("references")),
+            "go.calls_in" => self.show_calls(true),
+            "go.calls_out" => self.show_calls(false),
             "go.declaration" => self.lsp_request(LspReq::Places("declaration")),
             "go.type_definition" => self.lsp_request(LspReq::Places("typeDefinition")),
             "go.implementation" => self.lsp_request(LspReq::Places("implementation")),
@@ -3476,7 +3527,10 @@ impl Workbench {
                 }
             }
             "go.workspace_symbol" => self.open_palette("#"),
-            "go.references" => self.lsp_request(LspReq::References),
+            // (VS Code's: References in Peek's box; Find All References
+            // in the Search view.)
+            "go.references" => self.lsp_request(LspReq::Peek("references")),
+            "go.find_all_references" => self.lsp_request(LspReq::References),
             "edit.rename" => {
                 let word = self.word_at_cursor();
                 if word.is_empty() {
@@ -4344,6 +4398,10 @@ impl Workbench {
         if self.dialog.is_none() && self.lsp_menu_key(&k) {
             return;
         }
+        // (Peek's box: its list's keys, while the editor has the focus.)
+        if self.dialog.is_none() && self.completion.is_none() && self.shell.focus == Focus::Editors && self.peek_key(&k) {
+            return;
+        }
         if let Some((popup, _, acts)) = &mut self.status_menu {
             match popup.handle_key(&k) {
                 PopupResult::Accept(i) => {
@@ -4528,6 +4586,14 @@ impl Workbench {
             Some("go.next_def")
         } else if k.is(Key::PageUp, Mods::ALT) {
             Some("go.prev_def")
+        } else if k.is(Key::F(12), Mods::ALT) {
+            Some("go.peek_definition")
+        } else if k.is(Key::F(12), Mods { shift: true, alt: true, ..Mods::NONE }) {
+            Some("go.find_all_references")
+        } else if k.is(Key::F(12), Mods { ctrl: true, shift: true, ..Mods::NONE }) {
+            Some("go.peek_implementation")
+        } else if k.mods.shift && k.mods.alt && !k.mods.ctrl && k.kind != KeyKind::Release && matches!(k.key, Key::Char('h' | 'H')) {
+            Some("go.calls_in")
         } else if k.is(Key::F(12), Mods::NONE) {
             Some("go.definition")
         } else if k.is(Key::F(12), Mods::SHIFT) {
@@ -4890,6 +4956,9 @@ impl Workbench {
         let screen = self.screen();
         let desk = self.desktop();
         if self.dialog.is_none() && self.lspx.menu.is_some() && self.lsp_menu_mouse(&m) {
+            return;
+        }
+        if self.dialog.is_none() && self.peek_mouse(&m) {
             return;
         }
         if let Some((popup, _, acts)) = &mut self.status_menu {
@@ -5657,6 +5726,7 @@ impl App for Workbench {
         self.update_lsp();
         self.lsp_more_tick(now);
         self.lens_tick();
+        self.peek_tick();
         self.build_tick();
         self.preview_tick(now);
         self.git_tick();
@@ -5735,6 +5805,7 @@ impl App for Workbench {
             || self.last_edit.is_some()
             || self.build_busy()
             || self.lens.busy()
+            || self.peek_busy()
             || self.preview_busy();
         let term_tick = (any_term || self.hl_pending > 0 || lsp_waiting).then(|| now + Duration::from_millis(16));
         // Servers send diagnostics unasked: look a few times a second.
@@ -6047,6 +6118,7 @@ impl Workbench {
         // (The rest of the top row: ← → and the command center, the layout
         // toggles lit when their part shows, the window's buttons.)
         self.draw_top_items(&mut c, &theme);
+        self.draw_peek(&mut c, &theme);
         if let Some(comp) = &mut self.completion {
             let at = self.windows.last().filter(|w| w.win.id == comp.win_id).and_then(|w| w.ed.cursor_screen_pos());
             if let (Some(at), false) = (at, comp.popup.items.is_empty()) {
@@ -8339,6 +8411,54 @@ mod tests {
     }
 
     #[test]
+    fn peek_shows_places_and_the_call_hierarchy() {
+        let dir = std::env::temp_dir().join(format!("turbine-peek-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("main.rs");
+        std::fs::write(&f, "fn helper() {\n}\nfn main() {\n    helper();\n    other();\n}\nfn other() {\n    helper();\n}\n").unwrap();
+        let mut wb = Workbench::new(&[f.clone()]);
+        wb.set_lsp_spawner(std::sync::Arc::new(|lang, root| Some(turbine_services::fake::fake_server().map(|rpc| LspClient::with_rpc(rpc, root, lang)))));
+        wb.shell.explorer.set_root(dir.clone());
+        wb.driver.cps = 0.0;
+        wb.dispatch(Event::Resize(120, 36));
+        wait_until(&mut wb, "the server", |wb| wb.windows[0].lsp_key.is_some() && wb.lsp.values().all(|c| c.is_ready()));
+        // Shift+F12 on "helper": its three places in the box, under the line.
+        wb.goto_file(&f, Some(0), 4);
+        keys(&mut wb, &["Shift+F12"]);
+        wait_until(&mut wb, "the peek", |wb| wb.peek.as_ref().is_some_and(|p| p.items.len() == 3 && p.items.iter().all(|i| !i.label.is_empty())));
+        let mut surf = Surface::new(120, 36);
+        wb.render(&mut surf);
+        let t = surf.to_text();
+        assert!(t.contains("References: helper — 3 places"), "{t}");
+        assert!(t.contains("main.rs:4") && t.contains("helper();"), "{t}");
+        // Down: the next place, shown at the left; the file's own text.
+        keys(&mut wb, &["Down"]);
+        let p = wb.peek.as_ref().unwrap();
+        assert_eq!((p.sel, p.preview.cursor_line_col().0), (1, 3));
+        // Enter: there, the box gone.
+        keys(&mut wb, &["Enter"]);
+        assert!(wb.peek.is_none());
+        assert_eq!(wb.windows.last().unwrap().ed.cursor_line_col(), (3, 4));
+        // The callers of helper: main and other, each opened for its own.
+        wb.goto_file(&f, Some(0), 4);
+        keys(&mut wb, &["Shift+Alt+H"]);
+        wait_until(&mut wb, "the callers", |wb| wb.peek.as_ref().is_some_and(|p| p.items.len() == 3));
+        let names: Vec<String> = wb.peek.as_ref().unwrap().items.iter().map(|i| format!("{}{}", " ".repeat(i.depth), i.label)).collect();
+        assert_eq!(names, ["helper", " main", " other"]);
+        keys(&mut wb, &["Down", "Down", "Right"]);
+        wait_until(&mut wb, "other's callers", |wb| wb.peek.as_ref().is_some_and(|p| p.items.len() == 4));
+        assert_eq!(wb.peek.as_ref().unwrap().items[3].label, "main");
+        assert_eq!(wb.peek.as_ref().unwrap().items[3].depth, 2);
+        // ⇄: the calls main makes, the other way.
+        wb.goto_file(&f, Some(2), 4);
+        wb.run_command("go.calls_out");
+        wait_until(&mut wb, "main's calls", |wb| wb.peek.as_ref().is_some_and(|p| p.title == "Calls from main" && p.items.len() == 3));
+        let names: Vec<&str> = wb.peek.as_ref().unwrap().items.iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(names, ["main", "helper", "other"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn code_lenses_show_after_their_lines_and_run() {
         let dir = std::env::temp_dir().join(format!("turbine-lens-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -8522,10 +8642,17 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
 
-        // Shift+F12 on "println!": its uses, in the Search view.
-        keys(&mut wb, &["Shift+F12"]);
+        // Shift+Alt+F12 on "println!" (Find All References): its uses, in
+        // the Search view; Shift+F12, in Peek's box.
+        keys(&mut wb, &["Shift+Alt+F12"]);
         wait_until(&mut wb, "references", |wb| !wb.shell.search.busy() && wb.shell.search.hits.iter().flatten().count() == 1);
         assert!(wb.shell.search.query.text.starts_with("References: println"));
+        wb.run_command("view.focus_editor");
+        keys(&mut wb, &["Shift+F12"]);
+        wait_until(&mut wb, "peek", |wb| wb.peek.is_some());
+        assert!(wb.peek.as_ref().unwrap().title.starts_with("References: println"));
+        keys(&mut wb, &["Esc"]);
+        assert!(wb.peek.is_none());
 
         // Shift+F2 renames "main" (line 0) everywhere it's used.
         wb.goto_file(&f, Some(0), 3);
