@@ -64,6 +64,8 @@
               export ZIG_GLOBAL_CACHE_DIR="$workDir/zig-cache"
               rsync -rc --no-times --no-perms --chmod=a+rwX --delete ./ "$workDir/src/"
               export NIX_ENFORCE_PURITY=0
+              # mold links several times faster than the default linker.
+              export RUSTFLAGS="''${RUSTFLAGS:-} -C link-arg=-fuse-ld=mold"
               cd "$workDir/src"
               # cxx-qt copies its QML exports with fs::copy, which also
               # chmods the destination: that fails on a file left by another
@@ -109,7 +111,7 @@
             version = "0.1.0";
             src = pkgs.lib.cleanSource ./.;
             inherit cargoDeps;
-            nativeBuildInputs = [ pkgs.rsync pkgs.zig_0_15 ];
+            nativeBuildInputs = [ pkgs.rsync pkgs.zig_0_15 pkgs.mold ];
             buildPhase = persistentCargo "turbine" "--profile dev -p turbine";
             installPhase = ''
               runHook preInstall
@@ -131,7 +133,7 @@
               version = "0.1.0";
               src = pkgs.lib.cleanSource ./.;
               inherit cargoDeps;
-              nativeBuildInputs = [ pkgs.rsync pkgs.zig_0_15 pkgs.pkg-config pkgs.qt6.wrapQtAppsHook qtEnv ];
+              nativeBuildInputs = [ pkgs.rsync pkgs.zig_0_15 pkgs.pkg-config pkgs.qt6.wrapQtAppsHook qtEnv pkgs.mold ];
               buildInputs = (qtFor pkgs) ++ [ pkgs.libGL qtEnv ];
               # (Qt's setup hook sets QMAKE to qtbase's alone: the merged tree's.)
               preBuild = "export QMAKE=${qtEnv}/bin/qmake";
