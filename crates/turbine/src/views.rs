@@ -130,12 +130,11 @@ pub struct Meta {
     pub link: Option<PathBuf>,
 }
 
-fn meta_of(p: &Path) -> Option<Meta> {
-    use std::os::unix::fs::PermissionsExt;
-    let lm = std::fs::symlink_metadata(p).ok()?;
-    let link = lm.file_type().is_symlink().then(|| std::fs::read_link(p).ok()).flatten();
-    let m = if link.is_some() { std::fs::metadata(p).unwrap_or(lm) } else { lm };
-    Some(Meta { size: m.len(), modified: m.modified().ok(), mode: m.permissions().mode(), link })
+/// A listed entry's details (where a link leads: read here only on this
+/// machine).
+fn meta_of(e: &turbine_host::Entry) -> Meta {
+    let link = (e.meta.is_symlink && turbine_host::fs::local()).then(|| std::fs::read_link(&e.path).ok()).flatten();
+    Meta { size: e.meta.len, modified: e.meta.modified, mode: e.meta.mode.unwrap_or(0), link }
 }
 
 /// 1.2 KB, 3.4 MB (powers of 1024).
@@ -208,6 +207,22 @@ impl Explorer {
         e
     }
 
+    /// An Explorer for a folder not reachable yet (a host still being
+    /// connected to): nothing listed.
+    pub fn waiting(root: PathBuf) -> Explorer {
+        let (tx, rx) = channel();
+        let (size_tx, size_rx) = channel();
+        let mut e = Explorer::new(PathBuf::new());
+        e.root = root.clone();
+        e.expanded = HashSet::from([root]);
+        e.children.clear();
+        e.pending.clear();
+        e.git_rx = None;
+        (e.tx, e.rx, e.size_tx, e.size_rx) = (tx, rx, size_tx, size_rx);
+        e.rebuild();
+        e
+    }
+
     pub fn set_root(&mut self, root: PathBuf) {
         if root != self.root {
             let hidden = self.show_hidden;
@@ -224,6 +239,23 @@ impl Explorer {
         let tx = self.size_tx.clone();
         let dir = dir.to_path_buf();
         std::thread::spawn(move || {
+            // (Elsewhere: the files' lengths, over SFTP.)
+            if !turbine_host::fs::local() {
+                let (mut bytes, mut files) = (0u64, 0u64);
+                let mut stack = vec![dir.clone()];
+                while let Some(d) = stack.pop() {
+                    for e in turbine_host::fs::read_dir(&d).unwrap_or_default() {
+                        if e.meta.is_dir && !e.meta.is_symlink {
+                            stack.push(e.path);
+                        } else {
+                            bytes += e.meta.len;
+                            files += 1;
+                        }
+                    }
+                }
+                let _ = tx.send((dir, (bytes, files)));
+                return;
+            }
             use std::os::unix::fs::MetadataExt;
             let dev = std::fs::symlink_metadata(&dir).map(|m| m.dev()).unwrap_or(0);
             let (mut bytes, mut files) = (0u64, 0u64);
@@ -313,7 +345,7 @@ impl Explorer {
     /// Folders open last time (the session), read again.
     pub fn restore_expanded(&mut self, dirs: impl IntoIterator<Item = PathBuf>) {
         for d in dirs {
-            if self.roots().iter().any(|r| d.starts_with(r)) && d.is_dir() && self.expanded.insert(d.clone()) {
+            if self.roots().iter().any(|r| d.starts_with(r)) && turbine_host::fs::is_dir(&d) && self.expanded.insert(d.clone()) {
                 self.request(&d);
             }
         }
@@ -326,17 +358,11 @@ impl Explorer {
         let tx = self.tx.clone();
         let dir = dir.to_path_buf();
         std::thread::spawn(move || {
-            let mut v: Vec<(String, bool)> = std::fs::read_dir(&dir)
-                .map(|rd| {
-                    rd.flatten()
-                        .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path().is_dir()))
-                        .filter(|(n, _)| !skipped(n))
-                        .collect()
-                })
-                .unwrap_or_default();
+            let entries: Vec<turbine_host::Entry> = turbine_host::fs::read_dir(&dir).unwrap_or_default().into_iter().filter(|e| !skipped(&e.name)).collect();
+            let mut v: Vec<(String, bool)> = entries.iter().map(|e| (e.name.clone(), e.meta.is_dir)).collect();
             v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase())));
             // (Each one's details too, for its tooltip.)
-            let metas: Vec<(PathBuf, Meta)> = v.iter().filter_map(|(n, _)| meta_of(&dir.join(n)).map(|m| (dir.join(n), m))).collect();
+            let metas: Vec<(PathBuf, Meta)> = entries.iter().map(|e| (e.path.clone(), meta_of(e))).collect();
             let _ = tx.send((dir, v, metas));
         });
     }
@@ -352,9 +378,9 @@ impl Explorer {
         std::thread::spawn(move || {
             let mut out = HashMap::new();
             for root in roots {
-            let top = std::process::Command::new("git").arg("-C").arg(&root).args(["rev-parse", "--show-toplevel"]).output().ok().filter(|o| o.status.success()).map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()));
+            let top = turbine_host::command("git").arg("-C").arg(root.to_string_lossy()).args(["rev-parse", "--show-toplevel"]).output().ok().filter(|o| o.status.success()).map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()));
             if let Some(top) = top {
-                if let Ok(o) = std::process::Command::new("git").arg("-C").arg(&top).args(["status", "--porcelain=v1", "-z", "--untracked-files=normal", "--ignored=matching"]).output() {
+                if let Ok(o) = turbine_host::command("git").arg("-C").arg(top.to_string_lossy()).args(["status", "--porcelain=v1", "-z", "--untracked-files=normal", "--ignored=matching"]).output() {
                     for (path, code) in crate::filetypes::parse_git_status(&String::from_utf8_lossy(&o.stdout)) {
                         let p = top.join(&path);
                         if code == 'I' {
@@ -978,18 +1004,19 @@ impl Search {
             let rel = move |p: &Path| p.strip_prefix(&base).unwrap_or(p).to_string_lossy().into_owned();
             let mut stack = vec![root];
             while let Some(dir) = stack.pop() {
-                let Ok(rd) = std::fs::read_dir(&dir) else { continue };
-                let mut entries: Vec<_> = rd.flatten().collect();
-                entries.sort_by_key(|e| e.file_name());
+                let Ok(entries) = turbine_host::fs::read_dir(&dir) else { continue };
                 for e in entries.into_iter().rev() {
-                    let name = e.file_name().to_string_lossy().into_owned();
-                    let p = e.path();
-                    let Ok(ft) = e.file_type() else { continue };
+                    let name = e.name.clone();
+                    let p = e.path.clone();
                     let r = rel(&p);
                     if exclude.iter().any(|g| g.is_match(&r)) {
                         continue;
                     }
-                    if ft.is_dir() {
+                    // (Links to folders aren't followed: no loops.)
+                    if e.meta.is_dir {
+                        if e.meta.is_symlink {
+                            continue;
+                        }
                         if !bulky(&name) {
                             stack.push(p);
                         }
@@ -998,10 +1025,10 @@ impl Search {
                     if !include.is_empty() && !include.iter().any(|g| g.is_match(&r)) {
                         continue;
                     }
-                    if e.metadata().map(|m| m.len() > 4 << 20).unwrap_or(true) {
+                    if e.meta.len > 4 << 20 {
                         continue;
                     }
-                    let Ok(bytes) = std::fs::read(&p) else { continue };
+                    let Ok(bytes) = turbine_host::fs::read(&p) else { continue };
                     if bytes.iter().take(8000).any(|&b| b == 0) {
                         continue;
                     }
@@ -1111,7 +1138,7 @@ impl Search {
             let mut cache: HashMap<PathBuf, Vec<String>> = HashMap::new();
             let mut hits = Vec::new();
             for (p, line) in places {
-                let lines = cache.entry(p.clone()).or_insert_with(|| std::fs::read_to_string(&p).map(|t| t.lines().map(str::to_string).collect()).unwrap_or_default());
+                let lines = cache.entry(p.clone()).or_insert_with(|| turbine_host::fs::read_to_string(&p).map(|t| t.lines().map(str::to_string).collect()).unwrap_or_default());
                 let text = lines.get(line).map(|l| l.trim().chars().take(200).collect()).unwrap_or_default();
                 hits.push((p, line, text));
             }
@@ -1251,7 +1278,7 @@ fn scm_status(folder: &Path) -> ScmMsg {
 }
 
 pub fn git(root: &Path, args: &[&str]) -> Result<String, String> {
-    let out = std::process::Command::new("git").arg("-C").arg(root).args(args).output().map_err(|e| e.to_string())?;
+    let out = turbine_host::command("git").arg("-C").arg(root.to_string_lossy()).args(args.iter().copied()).output().map_err(|e| e.to_string())?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {

@@ -2,7 +2,6 @@
 //! name): text Turbine edits, or pictures, PDFs, media, office documents,
 //! archives and other binaries the desktop's own app shows (xdg-open).
 
-use std::io::Read;
 use std::path::Path;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -17,17 +16,7 @@ pub enum Kind {
 }
 
 fn head(p: &Path) -> Vec<u8> {
-    let mut buf = vec![0u8; 8192];
-    let Ok(mut f) = std::fs::File::open(p) else { return vec![] };
-    let mut n = 0;
-    while n < buf.len() {
-        match f.read(&mut buf[n..]) {
-            Ok(0) | Err(_) => break,
-            Ok(k) => n += k,
-        }
-    }
-    buf.truncate(n);
-    buf
+    turbine_host::fs::read_head(p, 8192).unwrap_or_default()
 }
 
 /// Text in any encoding: no NUL bytes (but UTF-16), and few control
@@ -96,7 +85,7 @@ pub fn open_outside(p: &Path) -> std::io::Result<()> {
 
 /// A hex dump (offset, 16 bytes, and what they read as), the first 1 MB.
 pub fn hex_dump(p: &Path) -> String {
-    let bytes = std::fs::read(p).unwrap_or_default();
+    let bytes = turbine_host::fs::read(p).unwrap_or_default();
     let shown = &bytes[..bytes.len().min(1 << 20)];
     let mut out = String::with_capacity(shown.len() * 4 + 64);
     for (i, row) in shown.chunks(16).enumerate() {

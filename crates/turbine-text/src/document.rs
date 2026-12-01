@@ -86,8 +86,9 @@ impl Document {
         self.dirty = !(self.rope.len_bytes() == self.saved.0 && text_hash(&self.rope) == self.saved.1);
     }
 
+    /// Read a file (on the window's host: see turbine_host).
     pub fn open(path: &Path) -> std::io::Result<Self> {
-        let bytes = std::fs::read(path)?;
+        let bytes = turbine_host::fs::read(path)?;
         let dec = encoding::decode(&bytes);
         let mut d = Self::new();
         d.rope = Rope::from_str(&dec.text);
@@ -103,7 +104,7 @@ impl Document {
     /// Read the file again in a chosen encoding (None: detect it).
     pub fn reopen_as(&mut self, enc: Option<encoding::TextEncoding>) -> std::io::Result<()> {
         let Some(path) = self.path.clone() else { return Err(std::io::Error::other("no file name")) };
-        let bytes = std::fs::read(&path)?;
+        let bytes = turbine_host::fs::read(&path)?;
         let dec = match enc {
             Some(e) => {
                 let bom = match e {
@@ -131,7 +132,7 @@ impl Document {
             return Err(std::io::Error::other("no file name"));
         };
         let bytes = encoding::encode(&self.rope.to_string(), self.encoding, self.bom, self.line_ending);
-        std::fs::write(&path, bytes)?;
+        turbine_host::fs::write(&path, bytes)?;
         self.mark_saved();
         Ok(())
     }

@@ -12,6 +12,7 @@
 //! Every call here may wait on the network: call it off the UI thread.
 
 mod sftp;
+pub mod fs;
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -34,6 +35,10 @@ pub struct Meta {
 }
 
 impl Meta {
+    /// How long ago it changed, as std's would say.
+    pub fn modified(&self) -> io::Result<SystemTime> {
+        self.modified.ok_or_else(|| io::Error::other("no modification time"))
+    }
     fn of_std(m: &std::fs::Metadata) -> Meta {
         #[cfg(unix)]
         let mode = {
@@ -120,6 +125,19 @@ impl Host {
         match self {
             Host::Local => std::fs::read(p),
             Host::Ssh(s) => s.sftp()?.read(p),
+        }
+    }
+
+    /// A file's first bytes (up to `n`, at most 32 KB), for telling what it is.
+    pub fn read_head(&self, p: &Path, n: usize) -> io::Result<Vec<u8>> {
+        match self {
+            Host::Local => {
+                use std::io::Read;
+                let mut buf = Vec::with_capacity(n);
+                std::fs::File::open(p)?.take(n as u64).read_to_end(&mut buf)?;
+                Ok(buf)
+            }
+            Host::Ssh(s) => s.sftp()?.read_head(p, n),
         }
     }
 
@@ -322,6 +340,74 @@ impl Host {
 
     // ---- programs ---------------------------------------------------------------------
 
+    /// Where a program is on the host: on `path` (a PATH, the project's),
+    /// else the host's own. Over SSH the answer is remembered; one not
+    /// known yet is asked for (a round trip) unless `wait` is false, when
+    /// it's asked for in the background and None is said meanwhile.
+    pub fn which(&self, name: &str, path: Option<&str>, wait: bool) -> Option<PathBuf> {
+        match self {
+            Host::Local => {
+                if Path::new(name).is_absolute() {
+                    return Path::new(name).is_file().then(|| PathBuf::from(name));
+                }
+                let p = path.map(std::ffi::OsString::from).or_else(|| std::env::var_os("PATH"))?;
+                std::env::split_paths(&p).flat_map(|d| [d.join(name), d.join(format!("{name}.exe"))]).find(|p| p.is_file())
+            }
+            Host::Ssh(s) => {
+                let key = (name.to_string(), path.map(str::to_string));
+                if let Some(v) = s.which.lock().unwrap().get(&key) {
+                    return v.clone();
+                }
+                if !wait {
+                    let (h, names, p) = (self.clone(), vec![name.to_string()], path.map(str::to_string));
+                    std::thread::spawn(move || h.prefetch_programs(&names, p.as_deref()));
+                    return None;
+                }
+                self.prefetch_programs(&[name.to_string()], path);
+                s.which.lock().unwrap().get(&key).cloned().flatten()
+            }
+        }
+    }
+
+    /// Look for these programs on the host at once (one round trip), so
+    /// asking `which` about them later doesn't wait.
+    pub fn prefetch_programs(&self, names: &[String], path: Option<&str>) {
+        let Host::Ssh(s) = self else { return };
+        if names.is_empty() {
+            return;
+        }
+        let script = names.iter().map(|n| format!("printf '%s\\t%s\\n' {} \"$(command -v {} 2>/dev/null)\"", quote(n), quote(n))).collect::<Vec<_>>().join("; ");
+        let mut c = self.shell(&script);
+        if let Some(p) = path {
+            c = c.env("PATH", p);
+        }
+        let Ok(out) = c.output() else { return };
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut w = s.which.lock().unwrap();
+        for line in text.lines() {
+            let (n, p) = line.split_once('\t').unwrap_or((line, ""));
+            let p = p.trim();
+            w.insert((n.to_string(), path.map(str::to_string)), p.starts_with('/').then(|| PathBuf::from(p)));
+        }
+        for n in names {
+            w.entry((n.clone(), path.map(str::to_string))).or_insert(None);
+        }
+    }
+
+    /// Make a port on the host (where a debugger listens) reachable on the
+    /// same port here. Nothing to do on this machine.
+    pub fn forward_port(&self, port: u16) -> io::Result<()> {
+        let Host::Ssh(s) = self else { return Ok(()) };
+        let out = Command::new("ssh")
+            .arg("-S")
+            .arg(&s.ctl)
+            .args(["-O", "forward", "-L", &format!("127.0.0.1:{port}:127.0.0.1:{port}")])
+            .args(&s.args)
+            .stdin(Stdio::null())
+            .output()?;
+        if out.status.success() { Ok(()) } else { Err(io::Error::other(String::from_utf8_lossy(&out.stderr).trim().to_string())) }
+    }
+
     /// A program to run there.
     pub fn command(&self, program: impl Into<String>) -> Cmd {
         Cmd { host: self.clone(), program: program.into(), args: Vec::new(), cwd: None, env: Vec::new() }
@@ -349,6 +435,42 @@ impl Host {
             }
         }
     }
+}
+
+/// The window's host: a Turbine window is one process with one host, set
+/// once it's connected. (Its files and programs go there; its settings
+/// and caches stay on this machine.)
+static CURRENT: std::sync::RwLock<Option<Host>> = std::sync::RwLock::new(None);
+
+/// The window's host (this machine until one is set).
+pub fn current() -> Host {
+    CURRENT.read().ok().and_then(|h| h.clone()).unwrap_or_default()
+}
+
+/// Make `h` the window's host.
+pub fn set_current(h: Host) {
+    if let Ok(mut c) = CURRENT.write() {
+        *c = Some(h);
+    }
+}
+
+/// The window's workspace folders (on its host): the project roots a
+/// file's project is found in without asking the host.
+static WORKSPACE: std::sync::RwLock<Vec<PathBuf>> = std::sync::RwLock::new(Vec::new());
+
+pub fn set_workspace(roots: Vec<PathBuf>) {
+    if let Ok(mut w) = WORKSPACE.write() {
+        *w = roots;
+    }
+}
+
+pub fn workspace() -> Vec<PathBuf> {
+    WORKSPACE.read().map(|w| w.clone()).unwrap_or_default()
+}
+
+/// A program to run on the window's host.
+pub fn command(program: impl Into<String>) -> Cmd {
+    current().command(program)
 }
 
 /// A program to run on a host: its arguments, folder and variables; made
@@ -451,6 +573,8 @@ pub struct Ssh {
     sftp: Mutex<Option<Arc<sftp::Sftp>>>,
     home: PathBuf,
     path: String,
+    /// Programs looked for: (name, PATH) -> where.
+    which: Mutex<std::collections::HashMap<(String, Option<String>), Option<PathBuf>>>,
     /// "Linux x86_64", "Darwin arm64".
     pub system: String,
 }
@@ -463,7 +587,7 @@ impl Ssh {
         }
         let ctl = ctl_path(host);
         master(&ctl, &args, host)?;
-        let mut s = Ssh { host: host.to_string(), args, ctl, sftp: Mutex::new(None), home: PathBuf::from("/"), path: String::new(), system: String::new() };
+        let mut s = Ssh { host: host.to_string(), args, ctl, sftp: Mutex::new(None), home: PathBuf::from("/"), path: String::new(), system: String::new(), which: Mutex::default() };
         // What the host is, where home is, and its login PATH.
         let probe = r#"uname -sm 2>/dev/null || echo unknown; printf '%s\n' "$HOME"; p=$("${SHELL:-sh}" -lc 'printf "%s" "$PATH"' 2>/dev/null </dev/null); case "$p" in /*) printf '%s\n' "$p";; *) printf '%s\n' "$PATH";; esac"#;
         let mut c = Command::new("ssh");

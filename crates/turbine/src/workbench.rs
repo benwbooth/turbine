@@ -37,6 +37,7 @@ mod panels;
 mod peek;
 mod new_project;
 mod preview;
+mod remote;
 mod top_row;
 mod scm;
 mod sections;
@@ -76,6 +77,38 @@ enum LspReq {
     /// Shown in Peek's box: the LSP method (definition, references...).
     Peek(&'static str),
     Rename,
+}
+
+/// What a file on another host turned out to be.
+enum RemoteOpen {
+    Text(Document),
+    /// Not there: a new file.
+    New,
+    /// Not text: its hex dump.
+    Hex(String),
+    /// A picture, copied here to be shown.
+    Image(PathBuf),
+    /// Opened in this machine's app for it (a copy), or why not.
+    Outside(Result<(), String>),
+    Failed(String),
+}
+
+/// A copy here of a file on the window's host (for this machine's apps and
+/// picture viewer), in the cache, under its own name.
+pub(crate) fn fetch_copy(p: &Path) -> Result<PathBuf, String> {
+    let host = turbine_host::current();
+    if host.is_local() {
+        return Ok(p.to_path_buf());
+    }
+    let bytes = host.read(p).map_err(|e| e.to_string())?;
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (host.name(), p).hash(&mut h);
+    let dir = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).unwrap_or_else(|| std::env::temp_dir()).join("turbine/remote").join(format!("{:016x}", h.finish()));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let local = dir.join(p.file_name().unwrap_or_default());
+    std::fs::write(&local, bytes).map_err(|e| e.to_string())?;
+    Ok(local)
 }
 
 /// Write a settings file whole: to a file beside it, then renamed over it,
@@ -344,6 +377,8 @@ pub struct Workbench {
     merge: merge::Merges,
     /// The Testing view: the project's tests, how they went, a run.
     testing: testing::Testing,
+    /// A window on another machine: connecting, connected, or failed.
+    remote: remote::Remote,
     /// Notebooks (.ipynb) shown as cells; ones being read; ones shown as
     /// their text (not notebooks after all, or asked for).
     notebooks: HashMap<u32, notebook::Notebook>,
@@ -404,6 +439,8 @@ pub struct Workbench {
     loading: HashMap<u32, Option<usize>>,
     #[allow(clippy::type_complexity)]
     loaded: (std::sync::mpsc::Sender<(u32, PathBuf, Result<Document, String>)>, std::sync::mpsc::Receiver<(u32, PathBuf, Result<Document, String>)>),
+    /// Files on another host, read in the background: what each turned out to be.
+    remote_opened: (std::sync::mpsc::Sender<(u32, PathBuf, RemoteOpen)>, std::sync::mpsc::Receiver<(u32, PathBuf, RemoteOpen)>),
     /// File checks whose commands are being found: (file, project, the
     /// command), and how many are out.
     #[allow(clippy::type_complexity)]
@@ -527,6 +564,7 @@ fn menus() -> Vec<Menu> {
                 it("~N~ew Text File", "Ctrl+N", "file.new"),
                 it("New Pro~j~ect...", "", "file.new_project"),
                 it("New ~W~indow", "Ctrl+Shift+N", "file.new_window"),
+                it("Connect to ~H~ost...", "", "remote.connect"),
                 sep(),
                 it("~O~pen File...", "F3", "file.open"),
                 it("Open ~F~older...", "", "file.open_folder"),
@@ -906,6 +944,9 @@ const DEMO_CODE: &str = "fn main() {\n    let name = \"Turbine\";\n    for i in 
 
 impl Workbench {
     pub fn new(files: &[PathBuf]) -> Self {
+        // (ssh://host/path: a window on that host, connected in the background.)
+        let (remote_arg, files) = remote::split_args(files);
+        let files = &files[..];
         let (guide_tx, guide_rx) = std::sync::mpsc::channel();
         let mut wb = Workbench {
             theme: Theme::default(),
@@ -957,6 +998,7 @@ impl Workbench {
             chord_off: false,
             merge: Default::default(),
             testing: Default::default(),
+            remote: Default::default(),
             notebooks: HashMap::new(),
             nb_reading: HashMap::new(),
             nb_raw: HashSet::new(),
@@ -994,6 +1036,7 @@ impl Workbench {
             pinned: HashSet::new(),
             loading: HashMap::new(),
             loaded: std::sync::mpsc::channel(),
+            remote_opened: std::sync::mpsc::channel(),
             check_ready: std::sync::mpsc::channel(),
             checks_finding: 0,
             welcome_job: None,
@@ -1043,10 +1086,17 @@ impl Workbench {
             outer: (80, 25),
             last_input: None,
         };
-        for f in files {
-            // (A folder is the project: the Explorer shows it.)
-            if !f.is_dir() {
-                wb.open_path(f);
+        if let Some((host, path)) = remote_arg {
+            // (Nothing listed here meanwhile: the folder is the host's.)
+            wb.shell.explorer = crate::views::Explorer::waiting(path.clone().unwrap_or_else(|| PathBuf::from("~")));
+            wb.shell.explicit_project = true;
+            wb.remote_connect(host, path, files.to_vec());
+        } else {
+            for f in files {
+                // (A folder is the project: the Explorer shows it.)
+                if !f.is_dir() {
+                    wb.open_path(f);
+                }
             }
         }
         if wb.windows.is_empty() {
@@ -3106,7 +3156,14 @@ impl Workbench {
         if let turbine_services::env::Env::Ready(e) = turbine_services::env::project_env(&root) {
             env.extend(e);
         }
-        let view = TerminalView::new(Spawn { argv, env, cwd: Some(root) });
+        // (On another host: ssh with a terminal, there, in the project's
+        // folder; its login shell sets its own environment.)
+        let host = turbine_host::current();
+        let view = if host.is_local() {
+            TerminalView::new(Spawn { argv, env, cwd: Some(root) })
+        } else {
+            TerminalView::new(Spawn { argv: host.terminal_argv(&root, &argv), env: Vec::new(), cwd: None })
+        };
         if let Some(e) = view.error() {
             self.say(format!("Terminal: {e}"));
         }
@@ -3115,6 +3172,13 @@ impl Workbench {
     }
 
     fn open_path(&mut self, p: &Path) {
+        // (On another host: never on the UI thread; still connecting, once it is.)
+        if self.remote.connecting() {
+            return self.remote.queue(p);
+        }
+        if !turbine_host::fs::local() {
+            return self.open_remote(p);
+        }
         if !p.exists() {
             let mut d = Document::new();
             d.path = Some(p.to_path_buf());
@@ -3184,9 +3248,86 @@ impl Workbench {
         }
     }
 
+    /// Open a file on another host: a window that says it's loading, then
+    /// what the file turns out to be (read in the background).
+    fn open_remote(&mut self, p: &Path) {
+        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        // (Instead of an untouched empty window.)
+        if self.windows.len() == 1 && self.windows[0].ed.doc.path.is_none() && !self.windows[0].ed.doc.dirty && self.windows[0].special.is_none() && self.windows[0].term.is_none() {
+            self.windows.clear();
+        }
+        self.new_window(Document::from_str(&format!("Loading {}…\n", p.display())));
+        let w = self.windows.last_mut().unwrap();
+        w.special = Some("loading");
+        w.win.title = format!("{name} (loading)");
+        let id = w.win.id;
+        self.loading.insert(id, None);
+        let (path, tx, inline) = (p.to_path_buf(), self.remote_opened.0.clone(), self.images_inline);
+        std::thread::spawn(move || {
+            use crate::filekind::Kind;
+            let r = match turbine_host::fs::metadata(&path) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => RemoteOpen::New,
+                Err(e) => RemoteOpen::Failed(e.to_string()),
+                Ok(m) if m.is_dir => RemoteOpen::Failed("it's a folder".into()),
+                Ok(_) => match crate::filekind::classify(&path) {
+                    Kind::Text => match Document::open(&path) {
+                        Ok(d) => RemoteOpen::Text(d),
+                        Err(e) => RemoteOpen::Failed(e.to_string()),
+                    },
+                    Kind::Binary => RemoteOpen::Hex(crate::filekind::hex_dump(&path)),
+                    // (Pictures and the rest: a copy here, shown or opened in its app.)
+                    kind => match fetch_copy(&path) {
+                        Ok(local) if kind == Kind::Image && inline => RemoteOpen::Image(local),
+                        Ok(local) => RemoteOpen::Outside(crate::filekind::open_outside(&local).map_err(|e| e.to_string())),
+                        Err(e) => RemoteOpen::Failed(e),
+                    },
+                },
+            };
+            let _ = tx.send((id, path, r));
+        });
+    }
+
     /// Each tick: big files read in the background, put in their windows
     /// (at the line asked for meanwhile).
     fn loading_tick(&mut self) {
+        while let Ok((id, path, r)) = self.remote_opened.1.try_recv() {
+            let Some(i) = self.windows.iter().position(|w| w.win.id == id) else { continue };
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let text = match r {
+                RemoteOpen::Text(d) => {
+                    let _ = self.loaded.0.send((id, path, Ok(d)));
+                    continue;
+                }
+                RemoteOpen::New => {
+                    let mut d = Document::new();
+                    d.path = Some(path.clone());
+                    let _ = self.loaded.0.send((id, path.clone(), Ok(d)));
+                    self.say(format!("New file {}", path.display()));
+                    continue;
+                }
+                RemoteOpen::Hex(h) => {
+                    let w = &mut self.windows[i];
+                    w.ed.doc = Document::from_str(&h);
+                    w.special = None;
+                    w.win.title = format!("{name} (hex)");
+                    self.loading.remove(&id);
+                    continue;
+                }
+                RemoteOpen::Image(local) => {
+                    self.windows.remove(i);
+                    self.renumber();
+                    self.loading.remove(&id);
+                    self.open_image(&local);
+                    continue;
+                }
+                RemoteOpen::Outside(Ok(())) => format!("Opened {name} in its app (a copy from {})", turbine_host::current().name().unwrap_or("the host")),
+                RemoteOpen::Outside(Err(e)) | RemoteOpen::Failed(e) => format!("Can't open {}: {e}", path.display()),
+            };
+            self.windows.remove(i);
+            self.renumber();
+            self.loading.remove(&id);
+            self.say(text);
+        }
         while let Ok((id, path, r)) = self.loaded.1.try_recv() {
             let line = self.loading.remove(&id).flatten();
             let Some(i) = self.windows.iter().position(|w| w.win.id == id) else { continue };
@@ -3263,7 +3404,7 @@ impl Workbench {
             self.sync_menu_checks();
             return;
         }
-        if self.ext_command(cmd) || self.notes_command(cmd) || self.merge_command(cmd) || self.notebook_command(cmd) || self.testing_command(cmd) {
+        if self.ext_command(cmd) || self.notes_command(cmd) || self.merge_command(cmd) || self.notebook_command(cmd) || self.testing_command(cmd) || self.remote_command(cmd) {
             return;
         }
         let desk = self.desktop();
@@ -3844,7 +3985,7 @@ impl Workbench {
         let tx = self.saves.0.clone();
         self.saves_pending += 1;
         std::thread::spawn(move || {
-            let r = std::fs::write(&path, bytes).map_err(|e| e.to_string());
+            let r = turbine_host::fs::write(&path, bytes).map_err(|e| e.to_string());
             let _ = tx.send((id, mark, version, say, r));
         });
     }
@@ -4235,6 +4376,10 @@ impl Workbench {
         }
         if matches!(kind.as_str(), "recent" | "calculator") {
             self.extras_dialog(d, &b);
+            return;
+        }
+        if kind.starts_with("remote_") {
+            self.remote_dialog(d, &b);
             return;
         }
         if let Some(root) = kind.strip_prefix("checkout:") {
@@ -5829,6 +5974,7 @@ impl App for Workbench {
         self.merge_tick();
         self.notebook_tick();
         self.testing_tick();
+        self.remote_tick();
         self.build_tick();
         self.preview_tick(now);
         self.git_tick();
@@ -5912,6 +6058,7 @@ impl App for Workbench {
             || self.merge.busy()
             || self.notebook_busy()
             || self.testing.busy()
+            || self.remote.busy()
             || self.preview_busy();
         let term_tick = (any_term || self.hl_pending > 0 || lsp_waiting).then(|| now + Duration::from_millis(16));
         // Servers send diagnostics unasked: look a few times a second.
@@ -6151,6 +6298,10 @@ impl Workbench {
         self.status.width_hint = self.size.0;
         self.status.left.clear();
         self.status.right.clear();
+        // (Where the window is, first: VS Code's remote item.)
+        if let Some(r) = self.remote_item() {
+            self.status.left.push(r);
+        }
         if let Some(w) = self.windows.last().filter(|w| w.term.is_none()) {
             let icons = self.theme.style.icons;
             let branch = self.shell.scm.branch_of(w.ed.doc.path.as_deref());

@@ -34,6 +34,10 @@ impl Workbench {
         let base = self.look_path.as_ref()?.parent()?.join("sessions");
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.shell.explorer.root.hash(&mut h);
+        // (A host's project: its own, apart from a folder of that name here.)
+        if let Some(host) = turbine_host::current().name() {
+            host.hash(&mut h);
+        }
         let name = self.shell.explorer.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "root".into());
         Some(base.join(format!("{}-{:016x}", crate::markdown::slug(&name), h.finish())))
     }
@@ -152,7 +156,8 @@ impl Workbench {
 
     /// Open last time's files again (once, when the look is set).
     pub(super) fn restore_session(&mut self) {
-        if self.session.restored {
+        // (A window on a host: once it's connected.)
+        if self.session.restored || self.remote.connecting() {
             return;
         }
         self.session.restored = true;

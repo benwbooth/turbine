@@ -177,10 +177,10 @@ pub fn install_command(lang: &str) -> Option<(&'static str, String)> {
     let Some((server, nixpkg, other)) = install_table(lang) else {
         // (A server only Helix names: its nixpkgs package, when there's Nix.)
         let first = all_candidates(lang).first().map(|c| c[0])?;
-        let has_nix = std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("nix").is_file()));
+        let has_nix = crate::env::has_nix();
         return has_nix.then(|| (first, format!("nix profile install nixpkgs#{}", nix_attr_for(first))));
     };
-    let has_nix = std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("nix").is_file()));
+    let has_nix = crate::env::has_nix();
     if has_nix {
         // (An expression's packages aren't one installable: none to offer.)
         if nixpkg.starts_with("expr:") {
@@ -315,6 +315,12 @@ pub fn project_root(file: &Path) -> PathBuf {
 }
 
 fn project_root_uncached(file: &Path) -> PathBuf {
+    // (On another host: its workspace folder holding the file, or the
+    // file's own; the host isn't asked, this is called on the UI thread.)
+    if !turbine_host::fs::local() {
+        let start = file.parent().unwrap_or(Path::new("/"));
+        return turbine_host::workspace().into_iter().filter(|r| file.starts_with(r)).max_by_key(|r| r.as_os_str().len()).unwrap_or_else(|| start.to_path_buf());
+    }
     const MARKERS: &[&str] = &[
         ".git", "Cargo.toml", "package.json", "go.mod", "pyproject.toml", "setup.py", "flake.nix", "CMakeLists.txt",
         "Makefile", "build.gradle", "pom.xml", "Gemfile", "mix.exs", "deno.json", ".hg",
@@ -345,7 +351,7 @@ fn project_root_uncached(file: &Path) -> PathBuf {
 }
 
 pub fn path_to_uri(p: &Path) -> String {
-    let abs = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let abs = if turbine_host::fs::local() { std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()) } else { p.to_path_buf() };
     let s = abs.to_string_lossy().replace('\\', "/");
     let mut out = String::from("file://");
     if !s.starts_with('/') {

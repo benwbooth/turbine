@@ -35,7 +35,7 @@ pub fn envrc_for(root: &Path) -> Option<PathBuf> {
     let mut d = Some(root);
     while let Some(x) = d {
         let f = x.join(".envrc");
-        if f.is_file() {
+        if turbine_host::fs::is_file(&f) {
             return Some(f);
         }
         d = x.parent();
@@ -46,6 +46,23 @@ pub fn envrc_for(root: &Path) -> Option<PathBuf> {
 /// The environment for a project's tools. Never waits: the first ask
 /// starts direnv in the background and says Loading.
 pub fn project_env(root: &Path) -> Env {
+    // (On another host: all of it in the background, the UI never waiting.)
+    if !turbine_host::fs::local() {
+        let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
+        match c.get(root) {
+            Some((State::Ready(v, _), _)) => return Env::Ready(v.clone().unwrap_or_default()),
+            Some((State::Loading, _)) => return Env::Loading,
+            None => {}
+        }
+        c.insert(root.to_path_buf(), (State::Loading, None));
+        drop(c);
+        let root = root.to_path_buf();
+        std::thread::spawn(move || {
+            let r = if envrc_for(&root).is_some() && turbine_host::current().which("direnv", None, true).is_some() { direnv_export(&root) } else { (Some(HashMap::new()), None) };
+            cache().lock().unwrap_or_else(|e| e.into_inner()).insert(root, (State::Ready(r.0, r.1), None));
+        });
+        return Env::Loading;
+    }
     let Some(envrc) = envrc_for(root) else { return Env::Ready(HashMap::new()) };
     if !crate::rpc::on_path("direnv") {
         return Env::Ready(HashMap::new());
@@ -77,7 +94,7 @@ pub fn project_env_error(root: &Path) -> Option<String> {
 }
 
 fn direnv_export(root: &Path) -> (Option<HashMap<String, String>>, Option<String>) {
-    let out = std::process::Command::new("direnv").arg("export").arg("json").current_dir(root).stdin(std::process::Stdio::null()).output();
+    let out = turbine_host::command("direnv").arg("export").arg("json").current_dir(root).output();
     let Ok(o) = out else { return (None, Some("direnv didn't run".into())) };
     let err = String::from_utf8_lossy(&o.stderr);
     if err.contains("is blocked") {
@@ -99,6 +116,9 @@ fn direnv_export(root: &Path) -> (Option<HashMap<String, String>>, Option<String
 
 /// A program found on the project's PATH (direnv's, else the process's).
 pub fn find_program(name: &str, env: &HashMap<String, String>) -> Option<PathBuf> {
+    if !turbine_host::fs::local() {
+        return turbine_host::current().which(name, env.get("PATH").map(String::as_str), true);
+    }
     if Path::new(name).is_absolute() {
         return Path::new(name).is_file().then(|| PathBuf::from(name));
     }

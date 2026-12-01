@@ -398,6 +398,23 @@ impl Sftp {
         r
     }
 
+    /// A file's first `n` bytes (at most a chunk), for telling what it is.
+    pub fn read_head(&self, p: &Path, n: usize) -> io::Result<Vec<u8>> {
+        let h = self.handle(p, self.call(OPEN, |b| b.path(p).u32(READ_FLAG).u32(0))?)?;
+        let a = self.call(READ, |b| b.bytes(&h).u64(0).u32(n.min(CHUNK) as u32));
+        self.close(&h);
+        let a = a?;
+        match a.kind {
+            DATA => Ok(Rd(&a.body[4..]).bytes()?.to_vec()),
+            STATUS => match status(&a.body[4..], p) {
+                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Ok(Vec::new()),
+                Err(e) => Err(e),
+                Ok(()) => Ok(Vec::new()),
+            },
+            _ => Err(bad("unexpected answer")),
+        }
+    }
+
     fn read_all(&self, p: &Path, h: &[u8]) -> io::Result<Vec<u8>> {
         let mut out = Vec::new();
         let mut asked: std::collections::VecDeque<(u64, Receiver<Packet>)> = Default::default();

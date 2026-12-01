@@ -32,6 +32,10 @@ pub struct RpcProcess {
 
 /// Is a program on PATH?
 pub fn on_path(name: &str) -> bool {
+    // (On another host: asked of it once, in the background, then known.)
+    if !turbine_host::fs::local() {
+        return turbine_host::current().which(name, None, false).is_some();
+    }
     if Path::new(name).is_absolute() {
         return Path::new(name).is_file();
     }
@@ -71,6 +75,19 @@ pub fn write_message(w: &mut impl Write, v: &Value) -> std::io::Result<()> {
     w.flush()
 }
 
+/// A program on the window's host (this machine, or over SSH), with these
+/// variables over its own.
+fn host_command(argv: &[String], cwd: Option<&Path>, env: &std::collections::HashMap<String, String>) -> Command {
+    let mut c = turbine_host::command(argv[0].clone()).args(argv[1..].iter().cloned());
+    if let Some(d) = cwd {
+        c = c.current_dir(d);
+    }
+    for (k, v) in env {
+        c = c.env(k.clone(), v.clone());
+    }
+    c.build()
+}
+
 impl RpcProcess {
     pub fn spawn(argv: &[String], cwd: Option<&Path>) -> std::io::Result<RpcProcess> {
         Self::spawn_env(argv, cwd, &std::collections::HashMap::new())
@@ -78,12 +95,8 @@ impl RpcProcess {
 
     /// With the project's environment (direnv's) over the process's own.
     pub fn spawn_env(argv: &[String], cwd: Option<&Path>, env: &std::collections::HashMap<String, String>) -> std::io::Result<RpcProcess> {
-        let mut cmd = Command::new(&argv[0]);
-        cmd.envs(env);
-        cmd.args(&argv[1..]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        if let Some(d) = cwd {
-            cmd.current_dir(d);
-        }
+        let mut cmd = host_command(argv, cwd, env);
+        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd.spawn()?;
         let stdin = child.stdin.take().unwrap();
         let stdout = child.stdout.take().unwrap();
@@ -102,13 +115,23 @@ impl RpcProcess {
     pub fn spawn_tcp(argv: &[String], cwd: Option<&Path>, env: &std::collections::HashMap<String, String>) -> std::io::Result<RpcProcess> {
         let port = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
         let argv: Vec<String> = argv.iter().map(|a| a.replace("{port}", &port.to_string())).collect();
-        let mut cmd = Command::new(&argv[0]);
-        cmd.envs(env);
-        cmd.args(&argv[1..]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        if let Some(d) = cwd {
-            cmd.current_dir(d);
-        }
+        let mut cmd = host_command(&argv, cwd, env);
+        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd.spawn()?;
+        // (An adapter on another host: its port reached through the connection.)
+        let host = turbine_host::current();
+        if !host.is_local() {
+            let h = host.clone();
+            std::thread::spawn(move || {
+                // (Once it's had a moment to listen; asked again a few times.)
+                for _ in 0..20 {
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                    if h.forward_port(port).is_ok() {
+                        break;
+                    }
+                }
+            });
+        }
         let name = argv[0].rsplit(['/', '\\']).next().unwrap_or(&argv[0]).to_string();
         let (out, out_rx) = mpsc::channel::<Value>();
         let (inc_tx, inc) = mpsc::channel();
