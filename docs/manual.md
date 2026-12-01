@@ -255,6 +255,18 @@ Terminal > New Terminal (Ctrl+Shift+`) opens your shell in the panel.
 Ctrl+Shift+C and Ctrl+Shift+V copy and paste; every other key goes to
 the program. Drag the scroll bar, or use the wheel, to read back.
 
+- Ctrl+Shift+F in a terminal (or Terminal > Find) finds text in its
+  scrollback: a box at the top right, the matches lit and counted. Enter
+  or Up goes to the one above, Shift+Enter or Down the one below; Alt+C
+  matches case, Alt+R takes a regular expression; Esc closes it.
+- Each command's prompt is marked in the terminal's left edge: green when
+  it worked, red when it failed, hollow while it runs. Ctrl+Up and
+  Ctrl+Down (or Terminal > Previous/Next Command) jump between commands.
+  Turbine adds the marks to bash and zsh itself (reading your own startup
+  files first); fish 4 and tessh mark their prompts on their own. Other
+  shells can too, with OSC 133. TURBINE_SHELL_INTEGRATION=0 turns
+  Turbine's off.
+
 ## Workspaces
 
 - A workspace holds several project folders in one window, as VS Code's

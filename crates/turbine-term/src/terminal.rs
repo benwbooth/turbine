@@ -9,13 +9,13 @@ use libghostty_vt::{
     key, mouse,
     paste,
     render::{CellIterator, CursorVisualStyle, RenderState, RowIterator},
-    screen::{CellWide, Screen},
+    screen::{CellWide, RowSemanticPrompt, Screen, TrackedGridRef},
     selection::{
         gesture::{Behavior, Behaviors, DragEvent, Geometry, Gesture, PressEvent, ReleaseEvent},
         Selection,
     },
     style::{RgbColor, Underline},
-    terminal::{Mode, Options, Point, PointCoordinate, ScrollViewport},
+    terminal::{Mode, Options, Point, PointCoordinate, PointSpace, ScrollViewport},
     Terminal as VtTerminal,
 };
 use std::time::{Duration, Instant};
@@ -41,6 +41,32 @@ pub struct CellStyle {
     pub faint: bool,
     /// Inside the mouse selection.
     pub selected: bool,
+    /// A find's match (1), the current one (2).
+    pub found: u8,
+}
+
+/// A command the shell marked (OSC 133): where its prompt is in the
+/// scrollback (row 0 the oldest), and how it ended (None: running, or the
+/// shell didn't say).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mark {
+    pub row: usize,
+    pub exit: Option<i32>,
+    pub finished: bool,
+}
+
+/// A find's match: its row in the scrollback (0 the oldest) and columns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Found {
+    pub row: usize,
+    pub x0: u16,
+    pub x1: u16,
+}
+
+struct MarkRef {
+    at: TrackedGridRef,
+    exit: Option<i32>,
+    finished: bool,
 }
 
 /// A mouse action on the terminal, in cells.
@@ -155,6 +181,13 @@ pub struct Terminal {
     /// Engine replies are flushed after each pump; this is set when the
     /// screen changed since the last render.
     changed: bool,
+    /// The shell's command marks (OSC 133), oldest first.
+    marks: Vec<MarkRef>,
+    /// Output held back: an OSC 133 sequence not yet ended.
+    carry: Vec<u8>,
+    /// A find's matches, and which is current.
+    found: Vec<Found>,
+    found_cur: Option<usize>,
 }
 
 fn rgb(c: RgbColor) -> Rgb {
@@ -178,6 +211,63 @@ pub fn default_shell() -> Vec<String> {
         return vec![sh, "-l".into()];
     }
     vec![std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into())]
+}
+
+/// The shell started with Turbine's integration (OSC 133 marks): bash with
+/// its own init file (reading the user's first, as a login shell would),
+/// zsh through a ZDOTDIR of Turbine's (reading the user's files). fish 4+
+/// and tessh mark their prompts themselves; others are left as they are.
+/// TURBINE_SHELL_INTEGRATION=0 turns it off.
+pub fn shell_integration(argv: Vec<String>) -> (Vec<String>, Vec<(String, String)>) {
+    if cfg!(windows) || std::env::var("TURBINE_SHELL_INTEGRATION").is_ok_and(|v| v == "0") {
+        return (argv, Vec::new());
+    }
+    let name = std::path::Path::new(&argv[0]).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let login = argv.iter().skip(1).any(|a| a == "-l" || a == "--login");
+    let Some(dir) = integration_dir() else { return (argv, Vec::new()) };
+    match name.as_str() {
+        "bash" => {
+            let f = dir.join("bash-init.sh");
+            if write_if_changed(&f, include_str!("../shell/bash-init.sh")).is_err() {
+                return (argv, Vec::new());
+            }
+            (vec![argv[0].clone(), "--init-file".into(), f.display().to_string(), "-i".into()], vec![("TURBINE_LOGIN".into(), if login { "1" } else { "0" }.into())])
+        }
+        "zsh" => {
+            let z = dir.join("zsh");
+            let _ = std::fs::create_dir_all(&z);
+            let mut ok = write_if_changed(&z.join(".zshrc"), include_str!("../shell/zshrc.zsh")).is_ok();
+            for f in [".zshenv", ".zprofile", ".zlogin"] {
+                ok &= write_if_changed(&z.join(f), &include_str!("../shell/zfile.zsh").replace("__FILE__", f)).is_ok();
+            }
+            if !ok {
+                return (argv, Vec::new());
+            }
+            let user = std::env::var("ZDOTDIR").ok().filter(|d| !d.is_empty()).or_else(|| std::env::var("HOME").ok()).unwrap_or_default();
+            (argv, vec![("ZDOTDIR".into(), z.display().to_string()), ("TURBINE_USER_ZDOTDIR".into(), user)])
+        }
+        _ => (argv, Vec::new()),
+    }
+}
+
+/// Where the integration's scripts are written (private to the user).
+fn integration_dir() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let d = base.join(format!("turbine-shell-{}", unsafe { libc::getuid() }));
+    std::fs::create_dir_all(&d).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).ok()?;
+    }
+    Some(d)
+}
+
+fn write_if_changed(p: &std::path::Path, text: &str) -> std::io::Result<()> {
+    if std::fs::read_to_string(p).is_ok_and(|t| t == text) {
+        return Ok(());
+    }
+    std::fs::write(p, text)
 }
 
 #[cfg(unix)]
@@ -219,9 +309,14 @@ impl Terminal {
         let pair = pty
             .openpty(PtySize { rows, cols, pixel_width: cols * 8, pixel_height: rows * 16 })
             .map_err(err)?;
-        let argv = if spawn.argv.is_empty() { default_shell() } else { spawn.argv.clone() };
+        // (The user's shell: with Turbine's marks for its prompts, where
+        // Turbine knows how to add them.)
+        let (argv, extra) = if spawn.argv.is_empty() { shell_integration(default_shell()) } else { (spawn.argv.clone(), Vec::new()) };
         let mut cmd = CommandBuilder::new(&argv[0]);
         cmd.args(&argv[1..]);
+        for (k, v) in &extra {
+            cmd.env(k, v);
+        }
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
         cmd.env("TERM_PROGRAM", "turbine");
@@ -291,6 +386,10 @@ impl Terminal {
             rows,
             exit: None,
             changed: true,
+            marks: Vec::new(),
+            carry: Vec::new(),
+            found: Vec::new(),
+            found_cur: None,
         })
     }
 
@@ -304,7 +403,7 @@ impl Terminal {
         loop {
             match self.rx.try_recv() {
                 Ok(bytes) => {
-                    self.term.vt_write(&bytes);
+                    self.feed(bytes);
                     got = true;
                 }
                 Err(TryRecvError::Empty) => break,
@@ -329,6 +428,173 @@ impl Terminal {
             self.changed = true;
         }
         got
+    }
+
+    /// Output to the engine, the shell's OSC 133 marks noted as they pass:
+    /// A (a prompt starts: a command's mark, where the cursor is), D;code
+    /// (the command ended).
+    fn feed(&mut self, bytes: Vec<u8>) {
+        let mut buf = std::mem::take(&mut self.carry);
+        buf.extend_from_slice(&bytes);
+        let mut i = 0;
+        while let Some(at) = find(&buf[i..], b"\x1b]133;").map(|p| p + i) {
+            // (Its end: BEL or ST; not here yet, held for the next output.)
+            let body = at + b"\x1b]133;".len();
+            let Some((end, term_len)) = buf[body..].iter().position(|b| *b == 0x07 || *b == 0x1b).map(|p| (body + p, if buf[body + p] == 0x07 { 1 } else { 2 })) else {
+                self.term.vt_write(&buf[i..at]);
+                self.carry = buf[at..].to_vec();
+                // (A stray one never ended: let go after a while.)
+                if self.carry.len() > 4096 {
+                    self.term.vt_write(&std::mem::take(&mut self.carry));
+                }
+                return;
+            };
+            if term_len == 2 && end + 1 >= buf.len() {
+                self.term.vt_write(&buf[i..at]);
+                self.carry = buf[at..].to_vec();
+                return;
+            }
+            let stop = end + term_len;
+            self.term.vt_write(&buf[i..stop]);
+            let params = String::from_utf8_lossy(&buf[body..end]).into_owned();
+            self.osc133(&params);
+            i = stop;
+        }
+        // (The output cut inside "ESC ] 1 3 3 ;": that much waits too.)
+        const START: &[u8] = b"\x1b]133;";
+        let rest = &buf[i..];
+        let keep = (1..START.len().min(rest.len() + 1)).rev().find(|n| rest.ends_with(&START[..*n])).unwrap_or(0);
+        self.term.vt_write(&rest[..rest.len() - keep]);
+        self.carry = rest[rest.len() - keep..].to_vec();
+    }
+
+    fn osc133(&mut self, params: &str) {
+        let mut it = params.split(';');
+        match it.next() {
+            Some("A") => {
+                // (A prompt drawn again in place, as some shells do on each
+                // keypress, isn't a new command.)
+                let (x, y) = (self.term.cursor_x().unwrap_or(0), self.term.cursor_y().unwrap_or(0) as u32);
+                let Ok(at) = self.term.track_grid_ref(Point::Active(PointCoordinate { x, y })) else { return };
+                let row = at.point(PointSpace::Screen).ok().flatten().map(|p| p.y as usize);
+                if let (Some(row), Some(last)) = (row, self.marks.last()) {
+                    if last.at.point(PointSpace::Screen).ok().flatten().map(|p| p.y as usize) == Some(row) {
+                        self.marks.pop();
+                    }
+                }
+                self.marks.push(MarkRef { at, exit: None, finished: false });
+            }
+            Some("D") => {
+                if let Some(m) = self.marks.iter_mut().rev().find(|m| !m.finished) {
+                    m.finished = true;
+                    m.exit = it.next().and_then(|c| c.trim().parse().ok());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The shell's command marks still in the scrollback, oldest first.
+    pub fn marks(&self) -> Vec<Mark> {
+        self.marks
+            .iter()
+            .filter_map(|m| {
+                let row = m.at.point(PointSpace::Screen).ok().flatten()?.y as usize;
+                Some(Mark { row, exit: m.exit, finished: m.finished })
+            })
+            .collect()
+    }
+
+    /// Whether a row (0 the oldest) is a prompt's, as the shell marked it.
+    pub fn is_prompt_row(&self, row: usize) -> bool {
+        self.term.grid_ref(Point::Screen(PointCoordinate { x: 0, y: row as u32 })).ok().and_then(|g| g.row().ok()).and_then(|r| r.semantic_prompt().ok()).is_some_and(|p| p != RowSemanticPrompt::None)
+    }
+
+    /// Every row of the scrollback and screen as text (one line a row).
+    pub fn all_text(&self) -> Vec<String> {
+        let opts = FormatterOptions::new().with_format(Format::Plain).with_trim(false).with_unwrap(false);
+        let Ok(mut f) = Formatter::new(&self.term, opts) else { return Vec::new() };
+        let text = f.format_alloc(None).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+        text.split('\n').map(|l| l.trim_end_matches('\r').to_string()).collect()
+    }
+
+    /// Find `re` in the scrollback and screen: every match, and the one
+    /// nearest the bottom made current (and shown).
+    pub fn find(&mut self, re: Option<&regex::Regex>) -> usize {
+        self.found.clear();
+        self.found_cur = None;
+        self.changed = true;
+        let Some(re) = re else { return 0 };
+        for (row, line) in self.all_text().iter().enumerate() {
+            for m in re.find_iter(line).filter(|m| !m.is_empty()) {
+                // (Columns by width: a wide character takes two.)
+                let col = |b: usize| turbine_text::unicode::str_width(&line[..b]) as u16;
+                self.found.push(Found { row, x0: col(m.start()), x1: col(m.end()) });
+                if self.found.len() >= 5000 {
+                    break;
+                }
+            }
+        }
+        if !self.found.is_empty() {
+            self.found_cur = Some(self.found.len() - 1);
+            self.show_found();
+        }
+        self.found.len()
+    }
+
+    /// The next (or previous) match made current, and shown.
+    pub fn find_step(&mut self, forward: bool) {
+        let n = self.found.len();
+        if n == 0 {
+            return;
+        }
+        self.found_cur = Some(match self.found_cur {
+            Some(i) if forward => (i + 1) % n,
+            Some(i) => (i + n - 1) % n,
+            None => 0,
+        });
+        self.show_found();
+    }
+
+    /// The find's matches and which is current (0-based), for a counter.
+    pub fn found(&self) -> (usize, Option<usize>) {
+        (self.found.len(), self.found_cur)
+    }
+
+    fn show_found(&mut self) {
+        let Some(f) = self.found_cur.and_then(|i| self.found.get(i)).copied() else { return };
+        self.reveal_row(f.row);
+    }
+
+    /// Scroll so `row` (0 the oldest) shows, a little below the top.
+    pub fn reveal_row(&mut self, row: usize) {
+        let Some((total, offset, len)) = self.scrollbar() else { return };
+        if row >= offset && row < offset + len {
+            self.changed = true;
+            return;
+        }
+        let top = row.saturating_sub(len / 3).min(total.saturating_sub(len));
+        self.scroll_to_row(top);
+    }
+
+    /// The previous (or next) command's prompt shown at the top. True when
+    /// there was one.
+    pub fn goto_mark(&mut self, forward: bool) -> bool {
+        let Some((_, offset, _)) = self.scrollbar() else { return false };
+        let rows: Vec<usize> = self.marks().iter().map(|m| m.row).collect();
+        let to = if forward { rows.iter().find(|r| **r > offset) } else { rows.iter().rev().find(|r| **r < offset) };
+        match to {
+            Some(r) => {
+                self.scroll_to_row(*r);
+                true
+            }
+            None if forward => {
+                self.term.scroll_viewport(ScrollViewport::Bottom);
+                self.changed = true;
+                false
+            }
+            None => false,
+        }
     }
 
     fn flush_outbox(&mut self) {
@@ -626,6 +892,10 @@ impl Terminal {
             _ => CursorShape::Block,
         };
         let Ok(mut rows) = self.rows_it.update(&snap) else { return None };
+        // (The find's matches on these rows: by the row in the scrollback.)
+        let top = self.term.scrollbar().map(|b| b.offset as usize).unwrap_or(0);
+        let found = &self.found;
+        let cur = self.found_cur.and_then(|i| found.get(i)).copied();
         let mut y: u16 = 0;
         let mut text = String::new();
         while let Some(row) = rows.next() {
@@ -645,10 +915,13 @@ impl Terminal {
                     if text.is_empty() {
                         text.push(' ');
                     }
+                    let row = top + y as usize;
+                    let hit = |f: &Found| f.row == row && x >= f.x0 && x < f.x1;
                     let mut st = CellStyle {
                         fg: cell.fg_color().ok().flatten().map(rgb),
                         bg: cell.bg_color().ok().flatten().map(rgb),
                         selected: cell.is_selected().unwrap_or(false),
+                        found: if cur.as_ref().is_some_and(hit) { 2 } else if !found.is_empty() && found.iter().any(hit) { 1 } else { 0 },
                         ..Default::default()
                     };
                     if cell.has_styling().unwrap_or(false) {
@@ -702,8 +975,104 @@ impl Drop for Terminal {
     }
 }
 
+/// The first place `needle` is in `hay`.
+fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    hay.windows(needle.len()).position(|w| w == needle)
+}
+
 fn format_selection(term: &VtTerminal<'static, 'static>, sel: &Selection<'_>) -> String {
     let opts = FormatterOptions::new().with_format(Format::Plain).with_selection(sel).with_trim(true).with_unwrap(true);
     let Ok(mut f) = Formatter::new(term, opts) else { return String::new() };
     f.format_alloc(None).map(|b| String::from_utf8_lossy(&b).trim_end_matches(['\n', '\r']).to_string()).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn quiet() -> Terminal {
+        Terminal::spawn(&Spawn { argv: vec!["sh".into(), "-c".into(), "sleep 30".into()], ..Default::default() }, 40, 10).unwrap()
+    }
+
+    #[test]
+    fn osc_133_marks_survive_split_output() {
+        let mut t = quiet();
+        // A prompt, a command that fails, the next prompt: the sequences
+        // cut anywhere, BEL and ST both.
+        let all = b"\x1b]133;A\x07$ false\r\n\x1b]133;C\x07\x1b]133;D;1\x1b\\\x1b]133;A\x07$ true\r\nok\r\n\x1b]133;D;0\x07\x1b]133;A\x07$ ";
+        for chunk in all.chunks(5) {
+            t.feed(chunk.to_vec());
+        }
+        let m = t.marks();
+        assert_eq!(m.iter().map(|m| (m.row, m.exit, m.finished)).collect::<Vec<_>>(), [(0, Some(1), true), (1, Some(0), true), (3, None, false)]);
+        // (A prompt drawn again on its own row isn't another command.)
+        t.feed(b"\r\x1b]133;A\x07$ ".to_vec());
+        assert_eq!(t.marks().len(), 3);
+        // A sequence cut right after its ESC terminator waits for the rest.
+        t.feed(b"x\r\n\x1b]133;D;2\x1b".to_vec());
+        t.feed(b"\\".to_vec());
+        assert_eq!(t.marks()[2].exit, Some(2));
+    }
+
+    #[test]
+    fn find_in_the_scrollback() {
+        let mut t = quiet();
+        for i in 0..40 {
+            t.feed(format!("line {i}{}\r\n", if i % 10 == 3 { " needle" } else { "" }).into_bytes());
+        }
+        let re = regex::Regex::new("needle").unwrap();
+        assert_eq!(t.find(Some(&re)), 4);
+        // The newest current, and shown.
+        let (n, cur) = t.found();
+        assert_eq!((n, cur), (4, Some(3)));
+        let row = t.found[3].row;
+        let (_, offset, len) = t.scrollbar().unwrap();
+        assert!(row >= offset && row < offset + len);
+        assert_eq!((t.found[3].x0, t.found[3].x1), (8, 14));
+        // Older, older: wraps round.
+        t.find_step(false);
+        t.find_step(false);
+        assert_eq!(t.found().1, Some(1));
+        let (_, offset, _) = t.scrollbar().unwrap();
+        assert!(t.found[1].row >= offset, "scrolled up to it");
+        assert_eq!(t.find(None), 0);
+    }
+
+    /// bash with Turbine's integration, in a home of its own.
+    #[test]
+    fn bash_marks_its_commands() {
+        if std::process::Command::new("bash").arg("--version").output().is_err() {
+            return;
+        }
+        let home = std::env::temp_dir().join(format!("turbine-bash-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&home);
+        // (The system's interactive bash: a dev shell's has no readline.)
+        let bash = ["/run/current-system/sw/bin/bash", "/bin/bash"].iter().find(|b| std::path::Path::new(b).exists()).map(|b| b.to_string()).unwrap_or_else(|| "bash".into());
+        let (argv, mut env) = shell_integration(vec![bash, "-l".into()]);
+        assert!(argv.iter().any(|a| a == "--init-file"), "{argv:?}");
+        env.push(("HOME".into(), home.display().to_string()));
+        env.push(("PS1".into(), "$ ".into()));
+        env.push(("HISTFILE".into(), home.join("h").display().to_string()));
+        let mut t = Terminal::spawn(&Spawn { argv, env, cwd: Some(home.clone()) }, 60, 20).unwrap();
+        let wait = |t: &mut Terminal, f: &dyn Fn(&Terminal) -> bool| {
+            let start = Instant::now();
+            while !f(t) {
+                t.pump();
+                std::thread::sleep(Duration::from_millis(10));
+                assert!(start.elapsed() < Duration::from_secs(10), "marks: {:?}\n{}", t.marks(), t.all_text().join("\n"));
+            }
+        };
+        wait(&mut t, &|t| t.marks().len() == 1);
+        t.write(b"true\r");
+        wait(&mut t, &|t| t.marks().len() == 2);
+        t.write(b"false\r");
+        wait(&mut t, &|t| t.marks().len() == 3);
+        t.write(b"echo needle\r");
+        wait(&mut t, &|t| t.marks().len() == 4);
+        let m = t.marks();
+        assert_eq!(m.iter().map(|m| m.exit).collect::<Vec<_>>(), [Some(0), Some(1), Some(0), None]);
+        let re = regex::Regex::new("needle").unwrap();
+        assert_eq!(t.find(Some(&re)), 2);
+        let _ = std::fs::remove_dir_all(&home);
+    }
 }

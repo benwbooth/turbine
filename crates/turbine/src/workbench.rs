@@ -870,6 +870,10 @@ fn menus() -> Vec<Menu> {
                 it("~N~ew Terminal", "Ctrl+Shift+`", "terminal.new"),
                 it("~S~plit Terminal", "", "terminal.split"),
                 sep(),
+                it("~F~ind...", "Ctrl+Shift+F", "terminal.find"),
+                it("~P~revious Command", "Ctrl+Up", "terminal.prev_command"),
+                it("Ne~x~t Command", "Ctrl+Down", "terminal.next_command"),
+                sep(),
                 it("~R~un Task...", "", "terminal.task"),
                 it("Run ~B~uild Task...", "Ctrl+Shift+B", "terminal.build"),
             ],
@@ -1215,6 +1219,7 @@ impl Workbench {
         }
         items.push(("Paste", "Ctrl+Shift+V", "terminal.paste"));
         items.push(("Select All", "", "terminal.select_all"));
+        items.push(("Find...", "Ctrl+Shift+F", "terminal.find"));
         items.push(("Clear", "Ctrl+L", "terminal.clear"));
         items.push(("New Terminal", "Ctrl+Shift+`", "terminal.new"));
         items.push(("Split Terminal", "", "terminal.split"));
@@ -3445,7 +3450,7 @@ impl Workbench {
         match cmd {
             "file.new" => self.new_window(Document::new()),
             "options.keyboard_shortcuts" => self.open_keys_editor(),
-            "terminal.copy" | "terminal.paste" | "terminal.select_all" | "terminal.clear" | "terminal.kill" => {
+            "terminal.copy" | "terminal.paste" | "terminal.select_all" | "terminal.clear" | "terminal.kill" | "terminal.find" | "terminal.prev_command" | "terminal.next_command" => {
                 let clip = self.clipboard.clone();
                 let Some(i) = self.windows.iter().rposition(|w| w.term.is_some()) else { return };
                 let t = self.windows[i].term.as_mut().unwrap();
@@ -3457,6 +3462,13 @@ impl Workbench {
                     }
                     "terminal.paste" => t.paste(&clip),
                     "terminal.select_all" => t.select_all(),
+                    "terminal.find" => t.open_find(),
+                    "terminal.prev_command" | "terminal.next_command" => {
+                        let fwd = cmd == "terminal.next_command";
+                        if !t.terminal().is_some_and(|t| !t.marks().is_empty() && { t.goto_mark(fwd); true }) {
+                            self.say("No commands marked in this terminal: its shell doesn't say where they are (OSC 133)");
+                        }
+                    }
                     // (Ctrl+L: the shell clears its screen.)
                     "terminal.clear" => {
                         if let Some(t) = t.terminal() {
@@ -4796,6 +4808,9 @@ impl Workbench {
             } else if paste {
                 let c = self.clipboard.clone();
                 t.paste(&c);
+            } else if k.mods.ctrl && k.mods.shift && !k.mods.alt && ch('f') {
+                // (Find in the scrollback: the shell keeps Ctrl+F.)
+                t.open_find();
             } else {
                 t.handle_key(&k);
             }

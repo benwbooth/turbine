@@ -26,7 +26,7 @@ What Turbine does today (2026-12-01), and what it doesn't yet. The manual
 | Testing view (Test Explorer): Rust, pytest, Go, Jest, Vitest; run all / file / one / failed / last, debug one; failures as lenses where they failed; Ctrl+; chords | done (all five runners tested live) |
 | Source control: status, stage/unstage, commit, branches, diffs, gutter change marks, blame, Timeline, merge conflicts with Accept lenses and a merge editor | done |
 | Notebooks (.ipynb): cells, Markdown rendered, outputs (text, errors, pictures), Jupyter kernels or plain Python | done |
-| Terminal (libghostty-vt on a PTY): mouse, selection, copy on select, OSC 52, split terminals, scrollback | done |
+| Terminal (libghostty-vt on a PTY): mouse, selection, copy on select, OSC 52, split terminals, scrollback, find in the scrollback, command marks with exit status (OSC 133; bash and zsh integration added) | done |
 | Build: tasks (tasks.json, detected per project), problems from compiler output, Run Task | done |
 | Multi-root workspaces: several folders searched, listed and tested together; .code-workspace files opened, saved and kept up to date, their settings used while open (yours kept); a session each | done |
 | Remote over SSH (VS Code's Remote - SSH): a window's files by SFTP and programs through one shared connection; nothing installed on the host | done (tested over ssh localhost and against macOS) |
@@ -45,7 +45,6 @@ What Turbine does today (2026-12-01), and what it doesn't yet. The manual
 | Remote: Windows hosts (needs PowerShell commands), Dev Containers | planned |
 | Emacs and VS Code keymaps | planned |
 | Emmet | planned |
-| Terminal: find, OSC 133 prompt marks | planned |
 | LSP incremental sync (whole text is sent) | planned |
 | Archive and PDF viewers inside Turbine (they open in their apps) | planned |
 | Vim: vimrc, `"+` through the system clipboard | planned |

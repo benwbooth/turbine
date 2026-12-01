@@ -1,4 +1,11 @@
 //! The terminal drawn as a Turbine view.
+//!
+//! Find (Ctrl+Shift+F in the terminal, or Terminal > Find) searches the
+//! scrollback: a box at the top right, its matches lit, Enter/Up for the
+//! one above, Shift+Enter/Down for the one below, Alt+C case, Alt+R regex,
+//! Esc closes. The shell's command marks (OSC 133) show in the window's
+//! left edge, green when the command worked and red when it failed;
+//! Ctrl+Up and Ctrl+Down go to the command before or after.
 
 use crate::terminal::{CellStyle, CursorShape as TermCursor, KeyInput, MouseAct, MouseOutcome, Spawn, Terminal};
 use libghostty_vt::key::{Key as GKey, Mods as GMods};
@@ -10,13 +17,42 @@ pub struct TerminalView {
     term: Result<Terminal, String>,
     spawn: Spawn,
     area: Rect,
+    /// The find box, while it's open.
+    pub find: Option<TermFind>,
+}
+
+/// What the find box has: the text, and how it matches.
+#[derive(Clone, Debug, Default)]
+pub struct TermFind {
+    pub query: String,
+    pub case: bool,
+    pub regex: bool,
+    /// A bad regular expression: why.
+    pub error: Option<String>,
+}
+
+impl TermFind {
+    fn pattern(&mut self) -> Option<regex::Regex> {
+        self.error = None;
+        if self.query.is_empty() {
+            return None;
+        }
+        let body = if self.regex { self.query.clone() } else { regex::escape(&self.query) };
+        match regex::RegexBuilder::new(&body).case_insensitive(!self.case).build() {
+            Ok(r) => Some(r),
+            Err(_) => {
+                self.error = Some("bad pattern".into());
+                None
+            }
+        }
+    }
 }
 
 impl TerminalView {
     /// Start a terminal; it sizes itself to the view on first draw.
     pub fn new(spawn: Spawn) -> Self {
         let term = Terminal::spawn(&spawn, 80, 24);
-        TerminalView { term, spawn, area: Rect::default() }
+        TerminalView { term, spawn, area: Rect::default(), find: None }
     }
 
     pub fn terminal(&mut self) -> Option<&mut Terminal> {
@@ -55,7 +91,75 @@ impl TerminalView {
         }
     }
 
+    /// Open the find box (its last text, searched again).
+    pub fn open_find(&mut self) {
+        let f = self.find.take().unwrap_or_default();
+        self.find = Some(f);
+        self.refind();
+    }
+
+    pub fn close_find(&mut self) {
+        self.find = None;
+        if let Ok(t) = &mut self.term {
+            t.find(None);
+        }
+    }
+
+    fn refind(&mut self) {
+        let (Some(f), Ok(t)) = (&mut self.find, &mut self.term) else { return };
+        let re = f.pattern();
+        t.find(re.as_ref());
+    }
+
+    /// The find box's keys. True when it took the key.
+    fn find_key(&mut self, ev: &KeyEvent) -> bool {
+        let Some(f) = &mut self.find else { return false };
+        let alt = |c: char| ev.mods.alt && !ev.mods.ctrl && matches!(ev.key, Key::Char(k) if k.eq_ignore_ascii_case(&c));
+        match ev.key {
+            Key::Esc => {
+                self.close_find();
+                return true;
+            }
+            // (Up the scrollback: older; down: newer.)
+            Key::Enter | Key::Up | Key::F(3) => {
+                let newer = ev.mods.shift && ev.key != Key::Up;
+                if let Ok(t) = &mut self.term {
+                    t.find_step(newer);
+                }
+                return true;
+            }
+            Key::Down => {
+                if let Ok(t) = &mut self.term {
+                    t.find_step(true);
+                }
+                return true;
+            }
+            Key::Backspace => {
+                f.query.pop();
+            }
+            _ if alt('c') => f.case = !f.case,
+            _ if alt('r') => f.regex = !f.regex,
+            Key::Char(c) if !ev.mods.ctrl && !ev.mods.alt => f.query.push(c),
+            // (Anything else goes to the program, the box staying open.)
+            _ => return false,
+        }
+        self.refind();
+        true
+    }
+
     pub fn handle_key(&mut self, ev: &KeyEvent) -> bool {
+        if ev.kind == KeyKind::Press && self.find_key(ev) {
+            return true;
+        }
+        // (Ctrl+Up/Down: the command before or after, when the shell marks them.)
+        if ev.kind == KeyKind::Press && ev.mods.ctrl && !ev.mods.shift && !ev.mods.alt && matches!(ev.key, Key::Up | Key::Down) {
+            if let Ok(t) = &mut self.term {
+                if !t.marks().is_empty() {
+                    t.goto_mark(ev.key == Key::Down);
+                    return true;
+                }
+            }
+        }
         // (Releases and repeats: for programs that asked kitty for them.)
         if ev.kind != KeyKind::Press {
             if let Ok(t) = &mut self.term {
@@ -139,12 +243,51 @@ impl TerminalView {
             }
         };
         t.resize(area.w.max(2) as u16, area.h.max(1) as u16);
+        // The shell's command marks, in the window's left edge beside their
+        // prompts: green it worked, red it failed, dim still running.
+        if area.x > 0 {
+            if let Some((_, offset, len)) = t.scrollbar() {
+                for m in t.marks().into_iter().filter(|m| m.row >= offset && m.row < offset + len) {
+                    let colour = match m.exit {
+                        Some(0) => turbine_ui::theme::vga::LIGHT_GREEN,
+                        Some(_) => turbine_ui::theme::vga::LIGHT_RED,
+                        None => theme.scheme.menu_disabled.fg,
+                    };
+                    let g = if m.finished { "●" } else { "○" };
+                    c.print(area.x - 1, area.y + (m.row - offset) as i32, g, Style { fg: colour, ..base });
+                }
+            }
+        }
         let mut c = c.sub(area);
         let sel = theme.scheme.editor_selection;
+        let (fm, fc) = (theme.scheme.find_match, theme.scheme.find_current);
         let cursor = t.render(|x, y, g, _w, st| {
-            let s = if st.selected { sel } else { style(st, base) };
+            let s = match st.found {
+                2 => fc,
+                1 => fm,
+                _ if st.selected => sel,
+                _ => style(st, base),
+            };
             c.print(area.x + x as i32, area.y + y as i32, g, s);
         });
+        // The find box, at the top right.
+        if let Some(f) = &self.find {
+            let (n, cur) = t.found();
+            let count = match (&f.error, n, cur) {
+                (Some(e), ..) => e.clone(),
+                (None, 0, _) if !f.query.is_empty() => "no results".into(),
+                (None, 0, _) => String::new(),
+                (None, n, Some(i)) => format!("{} of {n}", i + 1),
+                (None, n, None) => format!("{n}"),
+            };
+            let flags = format!("{}{}", if f.case { " Aa" } else { "" }, if f.regex { " .*" } else { "" });
+            let text = format!(" Find: {}▏ {count}{flags} ", f.query);
+            let w = (turbine_text::unicode::str_width(&text) as i32).min(area.w);
+            let st = theme.scheme.menu;
+            let x = area.right() - w;
+            c.fill(Rect::new(x, area.y, w, 1), " ", st);
+            c.print(x, area.y, &text, st);
+        }
         if focused {
             if let Some((x, y, shape)) = cursor {
                 let shape = match shape {
