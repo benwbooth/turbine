@@ -82,6 +82,7 @@ def plain():
     import ast
     import contextlib
     import io
+    import linecache
     import traceback
 
     try:
@@ -130,22 +131,32 @@ def plain():
         n += 1
         cell = m["cell"]
         out({"cell": cell, "type": "count", "count": n})
+        # Each run gets its own file name, with its source in linecache, so
+        # tracebacks show the cell's lines (and an older cell's function
+        # still shows its own).
+        name = f"<cell {n}>"
+        code = m["code"]
+        linecache.cache[name] = (len(code), None, code.splitlines(True), name)
         try:
-            tree = ast.parse(m["code"])
+            tree = ast.parse(code, name)
             last = None
             if tree.body and isinstance(tree.body[-1], ast.Expr):
                 last = ast.Expression(tree.body.pop().value)
             with contextlib.redirect_stdout(Live(cell, "stdout")), contextlib.redirect_stderr(Live(cell, "stderr")):
-                exec(compile(tree, "<cell>", "exec"), ns)
-                val = eval(compile(last, "<cell>", "eval"), ns) if last else None
+                exec(compile(tree, name, "exec"), ns)
+                val = eval(compile(last, name, "eval"), ns) if last else None
             figures(cell)
             if val is not None:
                 out({"cell": cell, "type": "execute_result", "data": {"text/plain": repr(val)}})
         except KeyboardInterrupt:
             out({"cell": cell, "type": "error", "ename": "KeyboardInterrupt", "evalue": "", "traceback": ["KeyboardInterrupt"]})
         except BaseException as e:
-            tb = traceback.format_exception(type(e), e, e.__traceback__)
-            out({"cell": cell, "type": "error", "ename": type(e).__name__, "evalue": str(e), "traceback": [t.rstrip("\n") for t in tb if '"<cell>"' in t or not t.startswith("  File")]})
+            # Drop this helper's own frames: start at the first cell frame.
+            tb = e.__traceback__
+            while tb is not None and not tb.tb_frame.f_code.co_filename.startswith("<cell "):
+                tb = tb.tb_next
+            lines = traceback.format_exception(type(e), e, tb)
+            out({"cell": cell, "type": "error", "ename": type(e).__name__, "evalue": str(e), "traceback": [t.rstrip("\n") for t in lines]})
         out({"cell": cell, "type": "done"})
 
 

@@ -931,19 +931,31 @@ impl Workbench {
         let bs = if s.menu.bg == s.editor.bg { Style { bg: s.input.bg, ..s.menu } } else { s.menu };
         c.fill(bar, " ", bs);
         nb.buttons.clear();
+        // The buttons come first; the kernel's state goes at the right,
+        // shortened to "(idle)" when the whole of it would crowd them, and
+        // left out when even that won't fit.
+        const BUTTONS: [(&str, &str); 6] = [("▶ Run All", "notebook.run_all"), ("■ Interrupt", "notebook.interrupt"), ("↻ Restart", "notebook.restart"), ("⌫ Clear Outputs", "notebook.clear_outputs"), ("+ Code", "notebook.add_code"), ("+ Markdown", "notebook.add_markdown")];
+        let buttons_end = bar.x + 1 + BUTTONS.iter().map(|(l, _)| str_width(l) as i32 + 3).sum::<i32>() - 3;
+        let running = nb.cells.iter().any(|c| c.running);
+        let busy = if running { "busy" } else { "idle" };
+        let state = [format!("{} ({busy})", nb.state), format!("({busy})")]
+            .into_iter()
+            .find(|t| bar.right() - str_width(t) as i32 - 1 >= buttons_end + 2)
+            .unwrap_or_default();
+        let state_x = bar.right() - str_width(&state) as i32 - 1;
         let mut x = bar.x + 1;
-        for (label, cmd) in [("▶ Run All", "notebook.run_all"), ("■ Interrupt", "notebook.interrupt"), ("↻ Restart", "notebook.restart"), ("⌫ Clear Outputs", "notebook.clear_outputs"), ("+ Code", "notebook.add_code"), ("+ Markdown", "notebook.add_markdown")] {
+        for (label, cmd) in BUTTONS {
             let w = str_width(label) as i32;
-            if x + w >= bar.right() - 20 {
+            if x + w > bar.right() - 1 || (!state.is_empty() && x + w > state_x - 2) {
                 break;
             }
             c.print(x, bar.y, label, bs);
             nb.buttons.push((Rect::new(x, bar.y, w, 1), cmd));
             x += w + 3;
         }
-        let running = nb.cells.iter().any(|c| c.running);
-        let state = format!("{} ({}) ", nb.state, if running { "busy" } else { "idle" });
-        c.print(bar.right() - str_width(&state) as i32 - 1, bar.y, &state, Style { fg: s.menu_disabled.fg, ..bs });
+        if !state.is_empty() {
+            c.print(state_x, bar.y, &state, Style { fg: s.menu_disabled.fg, ..bs });
+        }
         // The cells.
         let body = Rect::new(inner.x, inner.y + 1, inner.w, (inner.h - 1).max(0));
         let width = inner.w;
