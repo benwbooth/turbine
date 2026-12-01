@@ -68,6 +68,8 @@ pub fn split_args(files: &[PathBuf]) -> (Option<(String, Option<PathBuf>)>, Vec<
 impl Workbench {
     /// Start connecting to a host (from the window's arguments).
     pub(super) fn remote_connect(&mut self, host: String, path: Option<PathBuf>, files: Vec<PathBuf>) {
+        // (Meanwhile, and if it fails: offline, never this machine's files.)
+        turbine_host::set_current(turbine_host::Host::offline(&host));
         let (tx, rx) = channel();
         let h = host.clone();
         std::thread::spawn(move || {

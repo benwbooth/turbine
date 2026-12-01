@@ -99,6 +99,30 @@ impl Host {
         Ok(Host::Ssh(Arc::new(Ssh::connect(host)?)))
     }
 
+    /// A host not connected (yet, or any more): everything asked of it
+    /// fails, and nothing falls back to this machine's files.
+    pub fn offline(host: &str) -> Host {
+        Host::Ssh(Arc::new(Ssh {
+            host: host.to_string(),
+            args: split_host(host),
+            ctl: ctl_path(host),
+            sftp: Mutex::new(None),
+            home: PathBuf::from("/"),
+            path: String::new(),
+            system: String::new(),
+            which: Mutex::default(),
+            offline: true,
+        }))
+    }
+
+    /// Connected (this machine always is).
+    pub fn is_connected(&self) -> bool {
+        match self {
+            Host::Local => true,
+            Host::Ssh(s) => !s.offline,
+        }
+    }
+
     pub fn is_local(&self) -> bool {
         matches!(self, Host::Local)
     }
@@ -353,6 +377,7 @@ impl Host {
                 let p = path.map(std::ffi::OsString::from).or_else(|| std::env::var_os("PATH"))?;
                 std::env::split_paths(&p).flat_map(|d| [d.join(name), d.join(format!("{name}.exe"))]).find(|p| p.is_file())
             }
+            Host::Ssh(s) if s.offline => None,
             Host::Ssh(s) => {
                 let key = (name.to_string(), path.map(str::to_string));
                 if let Some(v) = s.which.lock().unwrap().get(&key) {
@@ -373,7 +398,7 @@ impl Host {
     /// asking `which` about them later doesn't wait.
     pub fn prefetch_programs(&self, names: &[String], path: Option<&str>) {
         let Host::Ssh(s) = self else { return };
-        if names.is_empty() {
+        if names.is_empty() || s.offline {
             return;
         }
         let script = names.iter().map(|n| format!("printf '%s\\t%s\\n' {} \"$(command -v {} 2>/dev/null)\"", quote(n), quote(n))).collect::<Vec<_>>().join("; ");
@@ -424,6 +449,7 @@ impl Host {
     pub fn terminal_argv(&self, cwd: &Path, argv: &[String]) -> Vec<String> {
         match self {
             Host::Local => argv.to_vec(),
+            Host::Ssh(s) if s.offline => vec!["sh".into(), "-c".into(), format!("echo {}; read _", quote(&format!("Not connected to {}.", s.host)))],
             Host::Ssh(s) => {
                 let run = if argv.is_empty() { r#"exec "${SHELL:-sh}" -l"#.to_string() } else { format!("exec {}", argv.iter().map(|a| quote(a)).collect::<Vec<_>>().join(" ")) };
                 let inner = format!("cd {} 2>/dev/null; {run}", quote(&cwd.to_string_lossy()));
@@ -536,6 +562,12 @@ impl Cmd {
                 c.stdin(Stdio::null());
                 c
             }
+            Host::Ssh(s) if s.offline => {
+                let mut c = Command::new("sh");
+                c.arg("-c").arg(format!("echo {} >&2; exit 255", quote(&format!("Not connected to {}", s.host))));
+                c.stdin(Stdio::null());
+                c
+            }
             Host::Ssh(s) => {
                 let mut c = Command::new("ssh");
                 c.arg("-S").arg(&s.ctl).args(["-o", "ControlMaster=no", "-T"]).args(&s.args).arg("--");
@@ -575,6 +607,8 @@ pub struct Ssh {
     path: String,
     /// Programs looked for: (name, PATH) -> where.
     which: Mutex<std::collections::HashMap<(String, Option<String>), Option<PathBuf>>>,
+    /// Not connected: nothing is asked of it.
+    offline: bool,
     /// "Linux x86_64", "Darwin arm64".
     pub system: String,
 }
@@ -587,7 +621,7 @@ impl Ssh {
         }
         let ctl = ctl_path(host);
         master(&ctl, &args, host)?;
-        let mut s = Ssh { host: host.to_string(), args, ctl, sftp: Mutex::new(None), home: PathBuf::from("/"), path: String::new(), system: String::new(), which: Mutex::default() };
+        let mut s = Ssh { host: host.to_string(), args, ctl, sftp: Mutex::new(None), home: PathBuf::from("/"), path: String::new(), system: String::new(), which: Mutex::default(), offline: false };
         // What the host is, where home is, and its login PATH.
         let probe = r#"uname -sm 2>/dev/null || echo unknown; printf '%s\n' "$HOME"; p=$("${SHELL:-sh}" -lc 'printf "%s" "$PATH"' 2>/dev/null </dev/null); case "$p" in /*) printf '%s\n' "$p";; *) printf '%s\n' "$PATH";; esac"#;
         let mut c = Command::new("ssh");
@@ -610,6 +644,9 @@ impl Ssh {
     /// The SFTP session, started again when it's gone (the connection
     /// dropped and came back).
     fn sftp(&self) -> io::Result<Arc<sftp::Sftp>> {
+        if self.offline {
+            return Err(io::Error::new(io::ErrorKind::NotConnected, format!("not connected to {}", self.host)));
+        }
         let mut g = self.sftp.lock().unwrap();
         if let Some(s) = g.as_ref().filter(|s| s.alive()) {
             return Ok(s.clone());
@@ -667,7 +704,22 @@ fn ctl_path(host: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o700));
     }
-    base.join(format!("{:012x}.ctl", h.finish() & 0xffff_ffff_ffff))
+    let name = format!("{:012x}.ctl", h.finish() & 0xffff_ffff_ffff);
+    // (A socket's path has room for about 100 bytes, and ssh adds a
+    // 17-byte suffix while making it: a long runtime folder won't do.)
+    let p = base.join(&name);
+    if p.as_os_str().len() <= 80 {
+        return p;
+    }
+    let uid = unsafe { libc::getuid() };
+    let short = PathBuf::from(format!("/tmp/turbine-ssh-{uid}"));
+    let _ = std::fs::create_dir_all(&short);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&short, std::fs::Permissions::from_mode(0o700));
+    }
+    short.join(name)
 }
 
 fn master_up(ctl: &Path, args: &[String]) -> bool {
