@@ -26,6 +26,7 @@ const DEFS: &[Def] = &[
     Def { key: "theme", category: "Appearance", label: "Theme", description: "The whole look: how windows, dialogs and controls are drawn and their colours — Turbo Vision, QBasic / MS-DOS Edit, VB-DOS, QuickBASIC, ASCII, or VS Code Dark, Light and OLED (true black) — thin lines, scroll bars that show as you scroll.", kind: Kind::Choice },
     Def { key: "editor_tabs", category: "Appearance", label: "Editor tabs", description: "A row of tabs for the open files above the editors.", kind: Kind::Bool },
     Def { key: "breadcrumbs", category: "Appearance", label: "Breadcrumbs", description: "A row under the tabs showing the file's folders and the definitions the cursor is in.", kind: Kind::Bool },
+    Def { key: "sticky_scroll", category: "Appearance", label: "Sticky Scroll", description: "Keep the first lines of the blocks you're scrolled into (the function, the class) at the editor's top; click one to go there.", kind: Kind::Bool },
     Def { key: "minimap", category: "Appearance", label: "Minimap", description: "A miniature of the file at the editor's right; click or drag it to scroll.", kind: Kind::Bool },
     Def { key: "line_numbers", category: "Editor", label: "Line numbers", description: "Number the lines in editors (QBasic and Edit never did).", kind: Kind::Bool },
     Def { key: "keymap", category: "Editor", label: "Keymap", description: "CUA keys (DOS and Windows style) or Vim.", kind: Kind::Choice },
@@ -81,6 +82,7 @@ impl Workbench {
             "editor_tabs" => b(self.shell.dock.editor_tabs),
             "breadcrumbs" => b(self.shell.dock.breadcrumbs),
             "minimap" => b(mm),
+            "sticky_scroll" => b(self.shell.sticky_scroll),
             "line_numbers" => b(self.editor_index().map(|i| self.windows[i].ed.line_numbers).unwrap_or(self.theme.style.line_numbers)),
             "keymap" => self.keymap.name().to_string(),
             "tab_complete" => b(self.tab_complete),
@@ -174,6 +176,7 @@ impl Workbench {
             "editor_tabs" => toggle(self, "view.editor_tabs", self.shell.dock.editor_tabs),
             "breadcrumbs" => toggle(self, "view.breadcrumbs", self.shell.dock.breadcrumbs),
             "minimap" => self.shell.minimap = Some(on),
+            "sticky_scroll" => self.shell.sticky_scroll = on,
             "line_numbers" => {
                 for w in self.windows.iter_mut().filter(|w| w.dock.is_none() && w.special.is_none()) {
                     w.ed.line_numbers = on;

@@ -102,6 +102,9 @@ pub(super) struct Shell {
     pub crumbs: Vec<(Rect, String, Crumb)>,
     /// Editors show a minimap (None: as the control style says).
     pub minimap: Option<bool>,
+    /// Editors keep the first lines of the blocks they're scrolled into at
+    /// the top (VS Code's Sticky Scroll).
+    pub sticky_scroll: bool,
     /// Editors number their lines (None: as the control style says).
     pub line_numbers: Option<bool>,
 }
@@ -159,6 +162,7 @@ impl Shell {
             mirrored: HashMap::new(),
             crumbs: Vec::new(),
             minimap: None,
+            sticky_scroll: true,
             line_numbers: None,
         }
     }
@@ -319,6 +323,7 @@ impl Workbench {
         let mm = self.shell.minimap.unwrap_or(self.theme.style.icons);
         for w in self.windows.iter_mut().filter(|w| w.dock.is_none() && w.term.is_none()) {
             w.ed.minimap = mm && w.special.is_none();
+            w.ed.sticky_scroll = self.shell.sticky_scroll && w.special.is_none();
         }
         let l = self.layout();
         self.layout_editor_tabs(&l);
@@ -1098,7 +1103,7 @@ impl Workbench {
         let d = &self.shell.dock;
         let part = |p: &crate::dock::Part| json!({"visible": p.visible, "size": p.size, "active": p.current().filter(|t| !matches!(t, Tab::Pane(_))).map(|t| t.key())});
         let sections: Vec<Value> = d.sections.iter().map(|(t, open, size)| json!({"view": t.key(), "open": open, "size": size})).collect();
-        json!({"left": part(&d.left), "bottom": part(&d.bottom), "right": part(&d.right), "editor_tabs": d.editor_tabs, "breadcrumbs": d.breadcrumbs, "minimap": self.shell.minimap, "sections": sections})
+        json!({"left": part(&d.left), "bottom": part(&d.bottom), "right": part(&d.right), "editor_tabs": d.editor_tabs, "breadcrumbs": d.breadcrumbs, "minimap": self.shell.minimap, "sticky_scroll": self.shell.sticky_scroll, "sections": sections})
     }
 
     pub(super) fn apply_layout_json(&mut self, v: &Value) {
@@ -1137,6 +1142,7 @@ impl Workbench {
             self.shell.dock.breadcrumbs = b;
         }
         self.shell.minimap = v["minimap"].as_bool();
+        self.shell.sticky_scroll = v["sticky_scroll"].as_bool().unwrap_or(true);
     }
 
     // ---- commands -------------------------------------------------------------------------
@@ -1189,6 +1195,7 @@ impl Workbench {
             "view.editor_tabs" => self.shell.dock.editor_tabs = !self.shell.dock.editor_tabs,
             "view.breadcrumbs" => self.shell.dock.breadcrumbs = !self.shell.dock.breadcrumbs,
             "view.minimap" => self.shell.minimap = Some(!self.shell.minimap.unwrap_or(self.theme.style.icons)),
+            "view.sticky_scroll" => self.shell.sticky_scroll = !self.shell.sticky_scroll,
             "ai.chat" => self.show_chat(),
             "view.focus_editor" => self.focus_editor(),
             "view.split" | "view.split_right" => self.split_editor(true, false),

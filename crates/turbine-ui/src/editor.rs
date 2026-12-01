@@ -90,6 +90,7 @@ pub mod snippet;
 pub use pairs::DEFAULT_PAIRS;
 mod wrap;
 mod structure;
+mod sticky;
 pub use structure::Structure;
 
 pub const MINIMAP_W: i32 = 10;
@@ -217,6 +218,10 @@ pub struct EditorView {
     /// A minimap at the right (Cursor's), when there's room; where it was
     /// drawn, and a drag on it.
     pub minimap: bool,
+    /// Sticky Scroll: the first lines of the blocks the view's top is in,
+    /// kept at the top (and those drawn there now).
+    pub sticky_scroll: bool,
+    sticky: Vec<usize>,
     minimap_rect: Option<Rect>,
     minimap_drag: bool,
     /// The cursor and text the view last followed: it scrolls to the
@@ -286,6 +291,8 @@ impl EditorView {
             unit_drag: None,
             longest: std::cell::Cell::new(None),
             minimap: false,
+            sticky_scroll: false,
+            sticky: Vec::new(),
             minimap_rect: None,
             minimap_drag: false,
             followed: (usize::MAX, u64::MAX),
@@ -823,6 +830,19 @@ impl EditorView {
                 _ => {}
             }
         }
+        // A stuck line: there, shown in its place (under the others).
+        if let MouseKind::Down(Button::Left) = ev.kind {
+            if self.area.contains(ev.pos) {
+                if let Some(line) = self.sticky_at(ev.pos.y - self.area.y) {
+                    let t = self.doc.line(line);
+                    let indent = t.chars().take_while(|c| *c == ' ' || *c == '\t').count();
+                    self.scroll_y = line;
+                    self.anchor = None;
+                    self.move_to(self.doc.rope.line_to_char(line) + indent, false);
+                    return true;
+                }
+            }
+        }
         match ev.kind {
             // The gutter's fold marker.
             MouseKind::Down(Button::Left) if self.area.contains(ev.pos) && self.line_numbers && ev.pos.x == self.area.x + self.gutter_width() - 1 => {
@@ -999,6 +1019,7 @@ impl EditorView {
         let area = if self.minimap_rect.is_some() { Rect::new(area.x, area.y, area.w - MINIMAP_W - 1, area.h) } else { area };
         self.area = area;
         let now = (self.cursor, self.doc.version);
+        let moved = follow_cursor && now != self.followed;
         if follow_cursor && now != self.followed {
             self.ensure_cursor_visible();
         }
@@ -1017,6 +1038,7 @@ impl EditorView {
         if self.hidden(self.scroll_y) {
             self.scroll_y = self.step_visible(self.scroll_y, 0);
         }
+        self.place_sticky(area.h, moved);
         let shown = self.visible_lines(self.scroll_y, area.h.max(0) as usize);
         let wrap_w = self.wrap_width();
         let mut row: i32 = 0;
@@ -1249,6 +1271,7 @@ impl EditorView {
                 }
             }
         }
+        self.draw_sticky(&mut c, area, theme);
         // The other cursors: a cell each, reversed.
         for &(cur, _) in &self.cursors {
             let (l, b) = self.doc.char_to_line_byte(cur.min(self.doc.rope.len_chars()));
@@ -1256,7 +1279,7 @@ impl EditorView {
                 continue;
             }
             let (row, cx) = self.screen_place(l, self.col_of(l, b));
-            if row >= area.h {
+            if row >= area.h || row < self.sticky.len() as i32 {
                 continue;
             }
             let x = text_x + cx as i32;
@@ -1270,7 +1293,8 @@ impl EditorView {
         if focused {
             let (crow, cx) = self.screen_place(cur_line, cur_col);
             let x = text_x + cx as i32;
-            let y = area.y + if self.hidden(cur_line) { -1 } else { crow };
+            // (Under a stuck line: not shown.)
+            let y = area.y + if self.hidden(cur_line) || crow < self.sticky.len() as i32 { -1 } else { crow };
             let other = if self.insert_shape == CursorShape::Block { CursorShape::Underline } else { CursorShape::Block };
             let shape = self.cursor_shape.unwrap_or(if self.overwrite { other } else { self.insert_shape });
             c.set_cursor(Point::new(x, y), shape);
