@@ -497,6 +497,48 @@ impl EditorView {
         true
     }
 
+    /// Delete the lines the cursor or selection covers (VS Code's
+    /// Ctrl+Shift+K), the cursor staying in its column.
+    pub fn delete_lines(&mut self) -> bool {
+        let (la, lb) = self.line_span();
+        let (_, cc) = self.cursor_line_col();
+        let r = &self.doc.rope;
+        let last = self.doc.len_lines().saturating_sub(1);
+        // (The line ends with it: the one after's start, or the one before's end.)
+        let (start, end) = if lb < last {
+            (r.line_to_char(la), r.line_to_char(lb + 1))
+        } else if la > 0 {
+            (r.line_to_char(la - 1) + self.doc.line(la - 1).chars().count(), r.len_chars())
+        } else {
+            (0, r.len_chars())
+        };
+        self.doc.break_undo_group();
+        self.doc.replace(start, end, "", self.cursor);
+        self.doc.break_undo_group();
+        self.anchor = None;
+        self.cursors.clear();
+        let line = la.min(self.doc.len_lines().saturating_sub(1));
+        self.cursor = self.doc.rope.line_to_char(line) + cc.min(self.doc.line(line).chars().count());
+        true
+    }
+
+    /// A new line below (or above) the cursor's, indented as it is, the
+    /// cursor on it (VS Code's Ctrl+Enter, Ctrl+Shift+Enter).
+    pub fn insert_line(&mut self, below: bool) -> bool {
+        let (line, _) = self.cursor_line_col();
+        let text = self.doc.line(line);
+        let indent: String = text.chars().take_while(|c| c.is_whitespace()).collect();
+        let at = if below { self.doc.rope.line_to_char(line) + text.chars().count() } else { self.doc.rope.line_to_char(line) };
+        let ins = if below { format!("\n{indent}") } else { format!("{indent}\n") };
+        self.doc.break_undo_group();
+        self.doc.replace(at, at, &ins, self.cursor);
+        self.doc.break_undo_group();
+        self.anchor = None;
+        self.cursors.clear();
+        self.cursor = if below { at + ins.chars().count() } else { at + indent.chars().count() };
+        true
+    }
+
     /// Alt+Up/Down: move the lines; with `copy`, duplicate them that way.
     pub fn move_lines(&mut self, down: bool, copy: bool) -> bool {
         let (la, lb) = self.line_span();

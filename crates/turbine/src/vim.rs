@@ -9,9 +9,12 @@ use turbine_vi::{Out, Session};
 /// Which keys the editors use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Keymap {
-    /// DOS/CUA: Shift+arrows, Ctrl+X/C/V, F-keys.
+    /// DOS/CUA: Shift+arrows, Ctrl+X/C/V, Borland's F-keys.
     Cua,
     Vim,
+    /// VS Code's keys (Cursor's: its AI keys too): F5 debugs, F2 renames,
+    /// F9 a breakpoint, F10/F11 step...
+    VsCode,
 }
 
 impl Keymap {
@@ -19,6 +22,7 @@ impl Keymap {
         match s.to_ascii_lowercase().as_str() {
             "cua" | "dos" | "default" => Some(Keymap::Cua),
             "vim" | "vi" => Some(Keymap::Vim),
+            "vscode" | "vs code" | "code" | "cursor" => Some(Keymap::VsCode),
             _ => None,
         }
     }
@@ -26,8 +30,10 @@ impl Keymap {
         match self {
             Keymap::Cua => "CUA (DOS)",
             Keymap::Vim => "Vim",
+            Keymap::VsCode => "VS Code",
         }
     }
+    pub const ALL: [Keymap; 3] = [Keymap::Cua, Keymap::VsCode, Keymap::Vim];
 }
 
 pub fn to_crossterm(k: &KeyEvent) -> Option<CtKey> {

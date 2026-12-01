@@ -70,7 +70,7 @@ fn parse_args() -> Result<Args, String> {
             "--speed" => a.speed = Some(val("--speed")?.parse().map_err(|_| "bad --speed")?),
             "--keymap" => {
                 let v = val("--keymap")?;
-                a.keymap = Some(vim::Keymap::parse(&v).ok_or_else(|| format!("unknown keymap {v} (cua, vim)"))?);
+                a.keymap = Some(vim::Keymap::parse(&v).ok_or_else(|| format!("unknown keymap {v} (cua, vscode, vim)"))?);
             }
             "--demo" => a.demo = true,
             "--headless" => a.headless = true,

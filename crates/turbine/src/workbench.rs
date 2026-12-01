@@ -27,6 +27,7 @@ mod gitlines;
 mod groups;
 mod images;
 mod inline_ai;
+mod keymap;
 mod lens;
 mod lsp_more;
 mod merge;
@@ -385,6 +386,8 @@ pub struct Workbench {
     /// The last local project and workspace (look.json's), kept as they
     /// were while the window is on another host.
     look_project: (Value, Value),
+    /// The DOS keymap's menu labels (command -> key), as the menus were built.
+    dos_keys: HashMap<String, String>,
     /// Notebooks (.ipynb) shown as cells; ones being read; ones shown as
     /// their text (not notebooks after all, or asked for).
     notebooks: HashMap<u32, notebook::Notebook>,
@@ -622,6 +625,7 @@ fn menus() -> Vec<Menu> {
                 it("~F~ind...", "Ctrl+F", "search.find"),
                 it("R~e~place...", "Ctrl+H", "search.replace"),
                 it("Search A~g~ain", "Enter", "search.again"),
+                it("Search ~P~revious", "", "search.prev"),
                 it("Find in F~i~les...", "Ctrl+Shift+F", "search.files"),
                 it("Repl~a~ce in Files...", "Ctrl+Shift+H", "search.replace_files"),
                 sep(),
@@ -647,6 +651,11 @@ fn menus() -> Vec<Menu> {
                 sep(),
                 it("Copy Line ~U~p", "Shift+Alt+Up", "selection.copy_up"),
                 it("Copy Line ~D~own", "Shift+Alt+Down", "selection.copy_down"),
+                it("Delete Line", "Ctrl+Shift+K", "edit.delete_line"),
+                it("Insert Line Below", "", "edit.insert_line_below"),
+                it("Insert Line Above", "", "edit.insert_line_above"),
+                it("Indent Line", "", "edit.indent"),
+                it("Outdent Line", "", "edit.outdent"),
                 it("Mo~v~e Line Up", "Alt+Up", "selection.move_up"),
                 it("Move Line Do~w~n", "Alt+Down", "selection.move_down"),
                 sep(),
@@ -1014,6 +1023,7 @@ impl Workbench {
             remote: Default::default(),
             workspace: Default::default(),
             look_project: (Value::Null, Value::Null),
+            dos_keys: HashMap::new(),
             notebooks: HashMap::new(),
             nb_reading: HashMap::new(),
             nb_raw: HashSet::new(),
@@ -1119,6 +1129,8 @@ impl Workbench {
         }
         wb.sync_menu_checks();
         // (The menus show the default chords.)
+        // (The DOS keymap's labels noted before any of yours go on them.)
+        wb.note_dos_keys();
         wb.apply_user_keys();
         wb
     }
@@ -1132,12 +1144,14 @@ impl Workbench {
                         w.vim = Some(vim::attach(&mut w.ed));
                     }
                 }
-                Keymap::Cua => {
+                Keymap::Cua | Keymap::VsCode => {
                     w.vim = None;
                     vim::detach(&mut w.ed);
                 }
             }
         }
+        // (The menus and the status bar show the keymap's keys.)
+        self.relabel_for_keymap();
     }
 
     /// The system clipboard's text, from a front end that has one (the Qt
@@ -3726,7 +3740,8 @@ impl Workbench {
             "run.watch" => self.add_watch_dialog(),
             "edit.comment" | "selection.expand" | "selection.shrink" | "selection.copy_up" | "selection.copy_down" | "selection.move_up" | "selection.move_down" | "go.bracket"
             | "go.next_def" | "go.prev_def" | "view.fold" | "view.unfold" | "view.fold_all" | "view.unfold_all" | "selection.cursor_above" | "selection.cursor_below"
-            | "selection.add_next" | "selection.column" | "edit.block_comment" | "edit.trim" | "selection.all_matches" | "selection.line_ends" | "selection.duplicate" => {
+            | "selection.add_next" | "selection.column" | "edit.block_comment" | "edit.trim" | "selection.all_matches" | "selection.line_ends" | "selection.duplicate"
+            | "edit.delete_line" | "edit.insert_line_below" | "edit.insert_line_above" | "edit.indent" | "edit.outdent" => {
                 let Some(w) = self.windows.last_mut().filter(|w| w.term.is_none()) else { return };
                 let ed = &mut w.ed;
                 let editable = w.special.is_none() || w.special == Some("immediate");
@@ -3739,6 +3754,17 @@ impl Workbench {
                     "selection.duplicate" if editable => ed.duplicate_selection(),
                     "selection.expand" => ed.expand_selection(),
                     "selection.shrink" => ed.shrink_selection(),
+                    "edit.delete_line" if editable => ed.delete_lines(),
+                    "edit.insert_line_below" if editable => ed.insert_line(true),
+                    "edit.insert_line_above" if editable => ed.insert_line(false),
+                    "edit.indent" if editable => {
+                        ed.indent_lines(true);
+                        true
+                    }
+                    "edit.outdent" if editable => {
+                        ed.indent_lines(false);
+                        true
+                    }
                     "selection.copy_up" if editable => ed.move_lines(false, true),
                     "selection.copy_down" if editable => ed.move_lines(true, true),
                     "selection.move_up" if editable => ed.move_lines(false, false),
@@ -3892,8 +3918,8 @@ impl Workbench {
             "file.revert" => self.vim_actions(vec![ExAction::EditFile(String::new(), true)]),
             "app.repaint" => {}
             "options.keymap" => {
-                let names = vec![Keymap::Cua.name().to_string(), Keymap::Vim.name().to_string()];
-                let cur = if self.keymap == Keymap::Vim { 1 } else { 0 };
+                let names: Vec<String> = Keymap::ALL.iter().map(|k| k.name().to_string()).collect();
+                let cur = Keymap::ALL.iter().position(|k| *k == self.keymap).unwrap_or(0);
                 let d = Dialog::new("keymap", "Keymap")
                     .body(ui::col(vec![ui::label("Editor keys:"), ui::list("keymap", names, cur).activates()]))
                     .buttons(vec![ui::button("ok", "O~K~", true), ui::button("cancel", "Cancel", false)]);
@@ -4551,7 +4577,7 @@ impl Workbench {
                 self.save_look();
             }
             "keymap" => {
-                let k = if d.selected_index("keymap") == Some(1) { Keymap::Vim } else { Keymap::Cua };
+                let k = d.selected_index("keymap").and_then(|i| Keymap::ALL.get(i).copied()).unwrap_or(Keymap::Cua);
                 self.set_keymap(k);
                 self.say(format!("Keymap: {}", k.name()));
             }
@@ -4852,6 +4878,16 @@ impl Workbench {
                 VimOut::Actions(a) => return self.vim_actions(a),
                 VimOut::Window(c) => return self.vim_window(c),
                 VimOut::NotMine => {}
+            }
+        }
+        // VS Code's keys first, in its keymap (Some(""): a DOS key VS Code
+        // doesn't have, kept from doing the DOS thing).
+        if self.keymap == Keymap::VsCode {
+            if let Some(c) = self.vscode_key(&k) {
+                if !c.is_empty() {
+                    self.run_command(c);
+                }
+                return;
             }
         }
         let shortcut = if k.mods.ctrl && k.mods.shift && !k.mods.alt && matches!(k.key, Key::Char('v' | 'V')) {
@@ -7833,6 +7869,45 @@ mod tests {
         wait_until(&mut wb, "staged", |wb| wb.message.as_ref().is_some_and(|m| m.0.contains("staged")));
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "fn a() {}\nlet x = 2;\nend\nA\n");
         assert!(git(&["diff", "--cached", "--name-only"]).contains("m.rs"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// VS Code's keymap: its keys first (F9 a breakpoint, Ctrl+Shift+K,
+    /// Ctrl+Enter), DOS-only keys quiet, the menus labelled its way; back
+    /// to DOS's; your own key over either.
+    #[test]
+    fn vscode_keymap() {
+        let (dir, mut wb) = project("vskeys");
+        let f = dir.join("src/main.rs");
+        wb.open_path(&f);
+        let label = |wb: &Workbench, cmd: &str| -> String {
+            fn find(items: &[turbine_ui::menu::MenuItem], cmd: &str) -> Option<String> {
+                items.iter().find_map(|it| if it.command == cmd { Some(it.shortcut.clone()) } else { find(&it.submenu, cmd) })
+            }
+            wb.menubar.menus.iter().find_map(|m| find(&m.items, cmd)).unwrap_or_default()
+        };
+        assert_eq!(label(&wb, "file.save"), "F2");
+        wb.set_keymap(Keymap::VsCode);
+        assert_eq!((label(&wb, "file.save").as_str(), label(&wb, "run.breakpoint").as_str(), label(&wb, "run.step_over").as_str(), label(&wb, "window.zoom").as_str()), ("Ctrl+S", "F9", "F10", ""));
+        assert!(wb.status.items.iter().any(|i| i.label == "Commands"));
+        // F9: a breakpoint (not Make); Ctrl+Shift+K deletes the line; Ctrl+Enter a new one below.
+        keys(&mut wb, &["F9"]);
+        assert!(wb.breakpoints.values().any(|v| !v.is_empty()), "{:?}", wb.breakpoints);
+        let text = |wb: &Workbench| wb.windows.last().unwrap().ed.doc.rope.to_string();
+        keys(&mut wb, &["Ctrl+Shift+K"]);
+        assert_eq!(text(&wb), "    let needle = 1;\n}\n");
+        keys(&mut wb, &["Ctrl+Enter"]);
+        assert_eq!(text(&wb), "    let needle = 1;\n    \n}\n");
+        // F5 (DOS: zoom) and F4 (DOS: run to cursor) aren't the DOS ones.
+        let zoomed = wb.windows.last().unwrap().win.zoomed;
+        keys(&mut wb, &["F4"]);
+        assert_eq!(wb.windows.last().unwrap().win.zoomed, zoomed);
+        // Back to DOS's keys; a key of yours stays in either.
+        wb.set_user_key("file.save", Some("Ctrl+Alt+S"));
+        wb.set_keymap(Keymap::Cua);
+        assert_eq!((label(&wb, "file.save").as_str(), label(&wb, "run.breakpoint").as_str()), ("Ctrl+Alt+S", "Ctrl+F8"));
+        wb.set_keymap(Keymap::VsCode);
+        assert_eq!(label(&wb, "file.save"), "Ctrl+Alt+S");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

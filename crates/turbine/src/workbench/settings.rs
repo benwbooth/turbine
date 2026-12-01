@@ -116,7 +116,7 @@ impl Workbench {
         match key {
             "theme" => Theme::all().iter().map(|(n, _)| n.to_string()).collect(),
             "auto_save" => AUTO_SAVE.iter().map(|s| s.to_string()).collect(),
-            "keymap" => vec![Keymap::Cua.name().to_string(), Keymap::Vim.name().to_string()],
+            "keymap" => Keymap::ALL.iter().map(|k| k.name().to_string()).collect(),
             "cursor_style" => vec!["Block".into(), "Underline".into(), "Bar".into()],
             "chat_model" => self.ai.as_ref().map(|a| a.models.iter().filter(|m| m.chat).map(|m| m.name.clone()).collect()).unwrap_or_default(),
             "thinking" => super::chat_pickers::THINKING.iter().map(|(_, l)| l.to_string()).collect(),
@@ -185,7 +185,7 @@ impl Workbench {
                 }
                 self.shell.line_numbers = Some(on);
             }
-            "keymap" => self.set_keymap(if value == Keymap::Vim.name() { Keymap::Vim } else { Keymap::Cua }),
+            "keymap" => self.set_keymap(Keymap::ALL.into_iter().find(|k| k.name() == value).unwrap_or(Keymap::Cua)),
             "tab_complete" => self.tab_complete = on,
             "cursor_style" => {
                 if ["Block", "Underline", "Bar"].contains(&value) {

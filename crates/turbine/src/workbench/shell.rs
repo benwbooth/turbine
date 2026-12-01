@@ -1271,6 +1271,7 @@ impl Workbench {
                 self.open_find(true);
             }
             "search.again" => self.find_step(true),
+            "search.prev" => self.find_step(false),
             "go.file" => self.open_palette(""),
             "go.symbol" => self.open_palette("@"),
             _ => return false,

@@ -365,6 +365,23 @@ example; `extensions/build.sh` builds one.
 
 ## Keys
 
+Three keymaps, chosen in Options > Keymap (or Settings, or `--keymap`):
+the DOS one (CUA with Borland's F-keys, below), VS Code's, and Vim's.
+
+- **VS Code** (`--keymap vscode`) is Cursor's: VS Code's keys with
+  Ctrl+L for chat, Ctrl+K for inline edit and Ctrl+I for the agent.
+  Where it differs from the DOS keys: F1 the command palette, F2 rename,
+  F3 / Shift+F3 find next / previous, F5 start or continue debugging,
+  Shift+F5 stop, F6 pause, F9 breakpoint, F10 step over, F11 step into
+  (full screen when not debugging), Shift+F11 step out, F8 / Shift+F8
+  next / previous problem, Ctrl+W or Ctrl+F4 close, Ctrl+Shift+K delete
+  line, Ctrl+Enter / Ctrl+Shift+Enter insert a line below / above,
+  Ctrl+] / Ctrl+[ indent / outdent, Ctrl+F2 select every occurrence,
+  Ctrl+Shift+T reopen the closed editor. The menus and the status bar
+  show its keys; keys of your own (Keyboard Shortcuts) still come first.
+
+The DOS keymap's keys:
+
 | Key | Does |
 |---|---|
 | F1 | This manual |
