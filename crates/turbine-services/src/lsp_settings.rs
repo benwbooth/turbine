@@ -30,7 +30,8 @@ pub fn for_server(program: &str, root: &Path) -> (Value, Value) {
                     "lifetimeElisionHints": {"enable": "skip_trivial"},
                 },
                 "completion": {"callable": {"snippets": "none"}},
-                "lens": {"enable": false},
+                // (Lenses as VS Code has them: Run, Debug, implementations.)
+                "lens": {"enable": true},
             });
             (ra.clone(), json!({"rust-analyzer": ra}))
         }

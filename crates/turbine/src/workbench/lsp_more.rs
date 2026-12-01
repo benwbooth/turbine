@@ -253,6 +253,9 @@ impl Workbench {
 
     /// The new kinds of answer. True when it was one of them.
     pub(super) fn lsp_more_event(&mut self, key: &LspKey, e: &LspEvent) -> bool {
+        if self.lens_event(key, e) {
+            return true;
+        }
         match e {
             LspEvent::Formatting { id, edits } => {
                 if self.lspx.format.as_ref() != Some(&(key.clone(), *id)) {

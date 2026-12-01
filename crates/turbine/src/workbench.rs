@@ -26,6 +26,7 @@ mod gitlines;
 mod groups;
 mod images;
 mod inline_ai;
+mod lens;
 mod lsp_more;
 mod navigate;
 mod new_project;
@@ -288,6 +289,7 @@ pub struct Workbench {
     /// Languages with no server (or whose server failed): not tried again.
     lsp_missing: HashSet<String>,
     lspx: lsp_more::LspExtra,
+    lens: lens::Lenses,
     dbx: debug_more::DebugExtra,
     build: build::BuildState,
     preview: preview::PreviewState,
@@ -851,6 +853,7 @@ impl Workbench {
             lsp: HashMap::new(),
             lsp_missing: HashSet::new(),
             lspx: Default::default(),
+            lens: Default::default(),
             dbx: Default::default(),
             build: Default::default(),
             preview: Default::default(),
@@ -5653,6 +5656,7 @@ impl App for Workbench {
         self.update_highlights();
         self.update_lsp();
         self.lsp_more_tick(now);
+        self.lens_tick();
         self.build_tick();
         self.preview_tick(now);
         self.git_tick();
@@ -5730,6 +5734,7 @@ impl App for Workbench {
             || self.saves_pending > 0
             || self.last_edit.is_some()
             || self.build_busy()
+            || self.lens.busy()
             || self.preview_busy();
         let term_tick = (any_term || self.hl_pending > 0 || lsp_waiting).then(|| now + Duration::from_millis(16));
         // Servers send diagnostics unasked: look a few times a second.
@@ -8330,6 +8335,40 @@ mod tests {
         assert_eq!(labels, ["--color"]);
         keys(&mut wb, &["Enter"]);
         assert_eq!(wb.windows[0].ed.doc.line(0), "ls --color");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn code_lenses_show_after_their_lines_and_run() {
+        let dir = std::env::temp_dir().join(format!("turbine-lens-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("main.rs");
+        std::fs::write(&f, "// top\nfn main() {\n}\n").unwrap();
+        let mut wb = Workbench::new(&[f.clone()]);
+        wb.set_lsp_spawner(std::sync::Arc::new(|lang, root| Some(turbine_services::fake::fake_server().map(|rpc| LspClient::with_rpc(rpc, root, lang)))));
+        wb.driver.cps = 0.0;
+        wb.dispatch(Event::Resize(100, 30));
+        wait_until(&mut wb, "the server", |wb| wb.windows[0].lsp_key.is_some() && wb.lsp.values().all(|c| c.is_ready()));
+        // (The Run at once; the references once filled in.)
+        wait_until(&mut wb, "its lenses", |wb| wb.windows[0].ed.lenses.get(&1).is_some_and(|t| t.len() == 2));
+        assert_eq!(wb.windows[0].ed.lenses[&1], ["▶ Run", "2 references"]);
+        let mut surf = Surface::new(100, 30);
+        wb.render(&mut surf);
+        let t = surf.to_text();
+        let row = t.lines().find(|l| l.contains("fn main() {")).unwrap().to_string();
+        assert!(row.contains("▶ Run | 2 references"), "{row}");
+        // A click on the references: the Search view lists them.
+        let y = t.lines().position(|l| l.contains("fn main() {")).unwrap() as i32;
+        let x = row.chars().collect::<Vec<_>>().windows(4).position(|w| w.iter().collect::<String>() == "2 re").unwrap() as i32;
+        wb.dispatch(Event::Mouse(MouseEvent { kind: MouseKind::Down(Button::Left), pos: Point::new(x + 1, y), mods: Mods::NONE }));
+        wb.dispatch(Event::Mouse(MouseEvent { kind: MouseKind::Up(Button::Left), pos: Point::new(x + 1, y), mods: Mods::NONE }));
+        wait_until(&mut wb, "the references", |wb| wb.shell.search.query.text.contains("2 references"));
+        // The Run: the server's own command (it adds a line).
+        wb.windows[0].ed.lens_click = Some((1, 0));
+        wait_until(&mut wb, "the command's edit", |wb| wb.windows.iter().any(|w| w.ed.doc.rope.to_string().contains("// applied")));
+        // Off: gone.
+        wb.setting_set("code_lens", "off");
+        assert!(wb.windows[0].ed.lenses.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

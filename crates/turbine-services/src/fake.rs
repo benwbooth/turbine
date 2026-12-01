@@ -50,7 +50,8 @@ pub fn fake_server() -> std::io::Result<RpcProcess> {
                         "documentFormattingProvider": true, "codeActionProvider": {"resolveProvider": true},
                         "signatureHelpProvider": {"triggerCharacters": ["(", ","]}, "inlayHintProvider": true,
                         "semanticTokensProvider": {"legend": {"tokenTypes": ["type", "function"], "tokenModifiers": []}, "full": true},
-                        "workspaceSymbolProvider": true, "executeCommandProvider": {"commands": ["fake.apply"]}
+                        "workspaceSymbolProvider": true, "executeCommandProvider": {"commands": ["fake.apply"]},
+                        "codeLensProvider": {"resolveProvider": true}
                     }}),
                 ),
                 "textDocument/didOpen" | "textDocument/didChange" => {
@@ -178,6 +179,26 @@ pub fn fake_server() -> std::io::Result<RpcProcess> {
                         }
                         _ => reply(&mut w, Value::Null),
                     }
+                }
+                // (A function's lenses: its references, resolved later, and
+                // a Run the server does itself.)
+                "textDocument/codeLens" => {
+                    let text = docs.get(&uri).cloned().unwrap_or_default();
+                    let mut lenses = Vec::new();
+                    for (i, l) in text.lines().enumerate().filter(|(_, l)| l.starts_with("fn ")) {
+                        let range = json!({"start": {"line": i, "character": 0}, "end": {"line": i, "character": l.len()}});
+                        lenses.push(json!({"range": range, "command": {"title": "▶ Run", "command": "fake.apply", "arguments": [uri]}}));
+                        lenses.push(json!({"range": range, "data": {"uri": uri, "line": i}}));
+                    }
+                    reply(&mut w, Value::Array(lenses));
+                }
+                "codeLens/resolve" => {
+                    let (u, line) = (p["data"]["uri"].clone(), p["data"]["line"].as_u64().unwrap_or(0));
+                    let at = json!({"line": line, "character": 3});
+                    let locs = json!([{"uri": u, "range": {"start": {"line": line, "character": 3}, "end": {"line": line, "character": 4}}}, {"uri": u, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}}]);
+                    let mut lens = p.clone();
+                    lens["command"] = json!({"title": "2 references", "command": "editor.action.showReferences", "arguments": [u, at, locs]});
+                    reply(&mut w, lens);
                 }
                 "textDocument/inlayHint" => {
                     let text = docs.get(&uri).cloned().unwrap_or_default();

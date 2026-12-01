@@ -222,6 +222,13 @@ pub struct EditorView {
     /// kept at the top (and those drawn there now).
     pub sticky_scroll: bool,
     sticky: Vec<usize>,
+    /// Code lenses' titles by line ("3 references", "▶ Run"), shown dimmed
+    /// after the line; where each was drawn, and the one clicked (line,
+    /// which) for the workbench to run.
+    pub lenses: std::collections::BTreeMap<usize, Vec<String>>,
+    pub lenses_version: u64,
+    lens_rects: Vec<(Rect, usize, usize)>,
+    pub lens_click: Option<(usize, usize)>,
     minimap_rect: Option<Rect>,
     minimap_drag: bool,
     /// The cursor and text the view last followed: it scrolls to the
@@ -293,6 +300,10 @@ impl EditorView {
             minimap: false,
             sticky_scroll: false,
             sticky: Vec::new(),
+            lenses: Default::default(),
+            lenses_version: u64::MAX,
+            lens_rects: Vec::new(),
+            lens_click: None,
             minimap_rect: None,
             minimap_drag: false,
             followed: (usize::MAX, u64::MAX),
@@ -830,6 +841,14 @@ impl EditorView {
                 _ => {}
             }
         }
+        // A code lens: for the workbench to run.
+        if let MouseKind::Down(Button::Left) = ev.kind {
+            let covered = self.area.y + self.sticky.len() as i32;
+            if let Some(&(_, line, k)) = self.lens_rects.iter().find(|(r, ..)| r.contains(ev.pos) && r.y >= covered) {
+                self.lens_click = Some((line, k));
+                return true;
+            }
+        }
         // A stuck line: there, shown in its place (under the others).
         if let MouseKind::Down(Button::Left) = ev.kind {
             if self.area.contains(ev.pos) {
@@ -1039,6 +1058,7 @@ impl EditorView {
             self.scroll_y = self.step_visible(self.scroll_y, 0);
         }
         self.place_sticky(area.h, moved);
+        self.lens_rects.clear();
         let shown = self.visible_lines(self.scroll_y, area.h.max(0) as usize);
         let wrap_w = self.wrap_width();
         let mut row: i32 = 0;
@@ -1222,11 +1242,30 @@ impl EditorView {
                     let x = text_x + total as i32 - sx as i32;
                     tc.print(x + 1, y, "⋯", s.editor_ghost);
                 }
+                // Its code lenses after its text, dimmed: each a link.
+                let mut lens_w = 0;
+                if sub + 1 == nrows && !self.help_look {
+                    if let Some(titles) = self.lenses.get(&li).filter(|t| !t.is_empty()) {
+                        let mut x = text_x + total as i32 - sx as i32 + 3;
+                        let start = x;
+                        for (k, t) in titles.iter().enumerate() {
+                            if k > 0 {
+                                tc.print(x, y, " | ", s.editor_ghost);
+                                x += 3;
+                            }
+                            let w = turbine_text::unicode::str_width(t) as i32;
+                            tc.print(x, y, t, s.editor_ghost);
+                            self.lens_rects.push((Rect::new(x, y, w, 1), li, k));
+                            x += w;
+                        }
+                        lens_w = x - start + 3;
+                    }
+                }
                 // The cursor line's blame, after its text in grey.
                 if sub + 1 == nrows {
                     if let Some((bl, text)) = &self.blame {
                         if *bl == li && !text.is_empty() && focused {
-                            let x = text_x + total as i32 - sx as i32 + 4;
+                            let x = text_x + total as i32 - sx as i32 + 4 + lens_w;
                             tc.print(x, y, text, s.editor_ghost);
                         }
                     }

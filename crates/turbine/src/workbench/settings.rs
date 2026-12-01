@@ -48,6 +48,7 @@ const DEFS: &[Def] = &[
     Def { key: "show_whitespace", category: "Editor", label: "Render whitespace", description: "Show spaces (·), tabs (→) and line ends (↵; ←↵ for CR LF files) faintly.", kind: Kind::Bool },
     Def { key: "title_row", category: "Layout", label: "Separate title row", description: "With Turbine's own title bar: the title and the window's buttons on a row of their own above the menus, the whole row there to move the window by (double-click it to maximize). Off: they share the menus' row, as VS Code's.", kind: Kind::Bool },
     Def { key: "title_bar", category: "Layout", label: "Turbine's own title bar", description: "The desktop app without the desktop's window frame: the title and the minimize, maximize and close buttons in the menu bar's row; drag the free part of it to move the window.", kind: Kind::Bool },
+    Def { key: "code_lens", category: "Editor", label: "Code lenses", description: "What the language server says about a line after it, dimmed — \"3 references\", \"▶ Run | Debug\" — each a link to click.", kind: Kind::Bool },
     Def { key: "inlay_hints", category: "Editor", label: "Inlay hints", description: "Grey types and parameter names the language server adds between the words (they aren't in the file).", kind: Kind::Bool },
     Def { key: "semantic", category: "Editor", label: "Semantic highlighting", description: "Colour words by what the language server knows they are (a type, a function), over the syntax colours.", kind: Kind::Bool },
     Def { key: "sidebar", category: "Layout", label: "Primary side bar", description: "The Explorer, Outline, Search, Source Control, Run and Debug and Extensions at the left (Ctrl+B).", kind: Kind::Bool },
@@ -87,6 +88,7 @@ impl Workbench {
             "keymap" => self.keymap.name().to_string(),
             "tab_complete" => b(self.tab_complete),
             "inlay_hints" => b(!self.lspx.inlays_off),
+            "code_lens" => b(!self.lens.off),
             "word_wrap" => b(self.shell.word_wrap),
             "show_whitespace" => b(self.shell.show_whitespace),
             "rainbow_brackets" => b(self.shell.rainbow_brackets),
@@ -232,6 +234,7 @@ impl Workbench {
                     w.ed.show_whitespace = on;
                 }
             }
+            "code_lens" => self.set_lenses(on),
             "inlay_hints" => {
                 self.lspx.inlays_off = !on;
                 for w in &mut self.windows {
@@ -289,6 +292,7 @@ impl Workbench {
             "cursor_style": self.shell.cursor_style,
             "cursor_blink": self.shell.cursor_blink,
             "inlay_hints": !self.lspx.inlays_off,
+            "code_lens": !self.lens.off,
             "semantic": !self.lspx.semantic_off,
             // (Renamed: the old key saved the old default, showing them.)
             "show_hidden_files": self.shell.explorer.show_hidden,
@@ -359,6 +363,9 @@ impl Workbench {
         if let Some(a) = v["watches"].as_array() {
             self.dbx.watches = a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect();
             self.dbx.watch_vals = vec![None; self.dbx.watches.len()];
+        }
+        if let Some(b) = v["code_lens"].as_bool() {
+            self.lens.off = !b;
         }
         if let Some(b) = v["inlay_hints"].as_bool() {
             self.lspx.inlays_off = !b;

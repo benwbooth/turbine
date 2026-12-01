@@ -493,6 +493,9 @@ pub enum LspEvent {
     Signature { id: i64, sig: Option<Signature> },
     /// Inlay hints: (where, text, padding before, padding after).
     InlayHints { id: i64, hints: Vec<(Pos, String, bool, bool)> },
+    /// Code lenses (a line's "3 references", "▶ Run | Debug").
+    CodeLenses { id: i64, lenses: Vec<CodeLens> },
+    CodeLensResolved { id: i64, lens: CodeLens },
     /// Semantic tokens: (line, start, length in UTF-16 units, token type).
     SemanticTokens { id: i64, tokens: Vec<(u32, u32, u32, String)> },
     WorkspaceSymbols { id: i64, symbols: Vec<WorkspaceSymbol> },
@@ -504,6 +507,21 @@ pub enum LspEvent {
     Failed { id: i64, message: String },
     Log(String),
     Exited(String),
+}
+
+/// A code lens: its line, its title and command (once resolved), and the
+/// lens as the server sent it (to resolve).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CodeLens {
+    pub line: u32,
+    pub title: Option<String>,
+    pub command: Option<Value>,
+    pub raw: Value,
+}
+
+fn code_lens(v: &Value) -> CodeLens {
+    let command = v.get("command").filter(|c| c.is_object()).cloned();
+    CodeLens { line: v["range"]["start"]["line"].as_u64().unwrap_or(0) as u32, title: command.as_ref().and_then(|c| c["title"].as_str()).map(String::from), command, raw: v.clone() }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -519,6 +537,8 @@ enum Kind {
     CodeActionResolve,
     SignatureHelp,
     InlayHint,
+    CodeLens,
+    CodeLensResolve,
     SemanticTokens,
     WorkspaceSymbol,
     Other,
@@ -613,6 +633,7 @@ impl LspClient {
                         },
                         "signatureHelp": {"signatureInformation": {"documentationFormat": ["markdown", "plaintext"], "parameterInformation": {"labelOffsetSupport": true}}},
                         "inlayHint": {},
+                        "codeLens": {},
                         "semanticTokens": {
                             "requests": {"full": true},
                             "tokenTypes": ["namespace", "type", "class", "enum", "interface", "struct", "typeParameter", "parameter", "variable", "property", "enumMember", "event", "function", "method", "macro", "keyword", "modifier", "comment", "string", "number", "regexp", "operator", "decorator"],
@@ -620,7 +641,10 @@ impl LspClient {
                             "formats": ["relative"]
                         }
                     },
-                    "workspace": {"workspaceFolders": true, "configuration": true, "didChangeConfiguration": {"dynamicRegistration": false}, "applyEdit": true, "symbol": {}, "workspaceEdit": {"documentChanges": true}, "inlayHint": {"refreshSupport": true}, "semanticTokens": {"refreshSupport": true}}
+                    "workspace": {"workspaceFolders": true, "configuration": true, "didChangeConfiguration": {"dynamicRegistration": false}, "applyEdit": true, "symbol": {}, "workspaceEdit": {"documentChanges": true}, "inlayHint": {"refreshSupport": true}, "semanticTokens": {"refreshSupport": true}, "codeLens": {"refreshSupport": true}},
+                    // (rust-analyzer sends only the lenses whose commands
+                    // the client says it runs: these Turbine does.)
+                    "experimental": {"commands": {"commands": ["rust-analyzer.runSingle", "rust-analyzer.debugSingle", "rust-analyzer.showReferences", "rust-analyzer.gotoLocation"]}}
                 }
             }),
         );
@@ -760,6 +784,27 @@ impl LspClient {
     pub fn inlay_hints(&mut self, path: &Path, from_line: u32, to_line: u32, to_col: u32) -> i64 {
         let p = json!({"textDocument": {"uri": path_to_uri(path)}, "range": {"start": {"line": from_line, "character": 0}, "end": {"line": to_line, "character": to_col}}});
         self.request_kind(Kind::InlayHint, "textDocument/inlayHint", p)
+    }
+
+    /// The file's code lenses, when the server has them.
+    pub fn code_lens(&mut self, path: &Path) -> Option<i64> {
+        if self.capabilities["codeLensProvider"].is_null() {
+            return None;
+        }
+        Some(self.request_kind(Kind::CodeLens, "textDocument/codeLens", json!({"textDocument": {"uri": path_to_uri(path)}})))
+    }
+
+    /// A lens's command, filled in (servers that send them bare at first).
+    pub fn resolve_code_lens(&mut self, raw: &Value) -> Option<i64> {
+        if self.capabilities["codeLensProvider"]["resolveProvider"].as_bool() != Some(true) {
+            return None;
+        }
+        Some(self.request_kind(Kind::CodeLensResolve, "codeLens/resolve", raw.clone()))
+    }
+
+    /// Whether the server runs a command itself (workspace/executeCommand).
+    pub fn runs_command(&self, name: &str) -> bool {
+        self.capabilities["executeCommandProvider"]["commands"].as_array().is_some_and(|a| a.iter().any(|c| c.as_str() == Some(name)))
     }
 
     /// Semantic tokens, when the server has them.
@@ -953,6 +998,11 @@ impl LspClient {
                     .unwrap_or_default();
                 evs.push(LspEvent::InlayHints { id, hints });
             }
+            Kind::CodeLens => {
+                let lenses = r.as_array().map(|a| a.iter().map(code_lens).collect()).unwrap_or_default();
+                evs.push(LspEvent::CodeLenses { id, lenses });
+            }
+            Kind::CodeLensResolve => evs.push(LspEvent::CodeLensResolved { id, lens: code_lens(r) }),
             Kind::SemanticTokens => {
                 // Relative: (delta line, delta start, length, type, modifiers) ...
                 let data: Vec<u64> = r["data"].as_array().map(|a| a.iter().filter_map(Value::as_u64).collect()).unwrap_or_default();
