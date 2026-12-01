@@ -56,6 +56,20 @@
               umask 000
               mkdir -p "$workDir/src" "$workDir/target"
               touch "$workDir"
+              # One build at a time in this directory: devloop's builds of the
+              # working tree (home-services devloop/nix-dev-build) run these
+              # same steps, and two syncs into src/ would mix their files.
+              exec {lock}>>"$workDir/.lock"
+              flock "$lock"
+              # Nix seeds GCC with the output's hash (-frandom-seed), which
+              # differs per commit and in devloop's builds; bindgen reruns on
+              # any change to its clang flags, and everything above it with
+              # it. A fixed seed keeps builds deterministic and reusable.
+              for v in $(env | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*-frandom-seed=.*/\1/p'); do
+                case ''${!v} in *-frandom-seed=*)
+                  export "$v=$(sed 's/-frandom-seed=[^ ]*/-frandom-seed=${name}/g' <<<"''${!v}")" ;;
+                esac
+              done
               # Zig writes into Ghostty's tree: a writable copy at a fixed path,
               # so cargo doesn't rebuild the engine every time.
               rsync -rc --no-times --no-perms --chmod=a+rwX ${ghosttySrc}/ "$workDir/ghostty/"
@@ -111,7 +125,7 @@
             version = "0.1.0";
             src = pkgs.lib.cleanSource ./.;
             inherit cargoDeps;
-            nativeBuildInputs = [ pkgs.rsync pkgs.zig_0_15 pkgs.mold ];
+            nativeBuildInputs = [ pkgs.rsync pkgs.zig_0_15 pkgs.mold pkgs.flock ];
             buildPhase = persistentCargo "turbine" "--profile dev -p turbine";
             installPhase = ''
               runHook preInstall
@@ -133,7 +147,7 @@
               version = "0.1.0";
               src = pkgs.lib.cleanSource ./.;
               inherit cargoDeps;
-              nativeBuildInputs = [ pkgs.rsync pkgs.zig_0_15 pkgs.pkg-config pkgs.qt6.wrapQtAppsHook qtEnv pkgs.mold ];
+              nativeBuildInputs = [ pkgs.rsync pkgs.zig_0_15 pkgs.pkg-config pkgs.qt6.wrapQtAppsHook qtEnv pkgs.mold pkgs.flock ];
               buildInputs = (qtFor pkgs) ++ [ pkgs.libGL qtEnv ];
               # (Qt's setup hook sets QMAKE to qtbase's alone: the merged tree's.)
               preBuild = "export QMAKE=${qtEnv}/bin/qmake";
