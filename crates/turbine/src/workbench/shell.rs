@@ -83,6 +83,9 @@ pub(super) struct Shell {
     pub match_brackets: bool,
     /// The app draws its own title bar (the menu bar row: title, buttons).
     pub own_title_bar: bool,
+    /// With Turbine's own title bar: a row of its own for the title above
+    /// the menus (the whole row moves the window).
+    pub title_row: bool,
     /// The status line shows (View > Appearance > Status Bar).
     pub status_bar: bool,
     /// Zen mode's saved layout (the side bar, panel, secondary side bar,
@@ -148,6 +151,7 @@ impl Shell {
             indent_guides: true,
             match_brackets: true,
             own_title_bar: false,
+            title_row: true,
             status_bar: true,
             zen: None,
             full_screen: false,

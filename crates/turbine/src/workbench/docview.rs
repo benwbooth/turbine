@@ -557,8 +557,9 @@ pub(super) fn draw(w: &mut EdWin, dv: Option<&mut DocView>, c: &mut Canvas, them
     let inner = w.win.inner();
     let s = &theme.scheme;
     let bar = Rect::new(inner.x, inner.y, inner.w, 1);
-    // (A bar in the menus' grey, apart from the page under it.)
-    let bs = s.menu;
+    // (A bar in the menus' grey, apart from the page under it; where the
+    // menus are the page's own black, as OLED's, a field's dark grey.)
+    let bs = if s.menu.bg == s.editor.bg { Style { bg: s.input.bg, ..s.menu } } else { s.menu };
     c.fill(bar, " ", bs);
     let mode = dv.as_ref().map_or(Mode::Source, |d| d.mode);
     let pw = dv.as_ref().is_none_or(|d| d.preview_wrap);

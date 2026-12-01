@@ -25,7 +25,7 @@ impl Workbench {
     /// (QBasic's style keeps Help at the right end: the toggles go before it.)
     pub(super) fn menus_width(&self) -> i32 {
         let w = self.size.0;
-        let buttons = if self.shell.own_title_bar { 9 } else { 0 };
+        let buttons = if self.shell.own_title_bar && !self.shell.title_row { 9 } else { 0 };
         let toggles = if self.menubar.help_right { 0 } else { 10 };
         (w - buttons - toggles).max(10)
     }
@@ -37,7 +37,7 @@ impl Workbench {
         let mut right = w;
         // The window's buttons, in the style's own marks (QBasic's arrows,
         // Borland's triangles and close box).
-        if self.shell.own_title_bar {
+        if self.shell.own_title_bar && !self.shell.title_row {
             right -= 9;
             let qbasic = self.theme.style.name.contains("QBasic") || self.theme.style.name.contains("QuickBASIC");
             let (min, max, close) = if qbasic { ("[↓]", "[↑]", "[×]") } else { ("[▼]", "[▲]", "[■]") };
@@ -101,7 +101,9 @@ impl Workbench {
         let base = s.menu;
         for it in self.top_items() {
             let st = match it.action {
-                // (A box set in the bar, as VS Code's: the field's colours.)
+                // (A box set in the bar, as VS Code's: the editor's colours,
+                // or a field's where those are the bar's own — OLED's black.)
+                "center" if s.editor.bg == base.bg => s.input,
                 "center" => s.editor,
                 a if a.starts_with("win:") => s.frame_icons,
                 "go.back" | "go.forward" => base,
@@ -141,7 +143,7 @@ impl Workbench {
                 }
                 true
             }
-            None if self.shell.own_title_bar && !self.menubar.title_rects().iter().any(|r| r.contains(m.pos)) => {
+            None if self.shell.own_title_bar && !self.shell.title_row && !self.menubar.title_rects().iter().any(|r| r.contains(m.pos)) => {
                 if press {
                     let double = self.last_click.is_some_and(|(p, t)| p.y == -1 && (p.x - m.pos.x).abs() < 2 && t.elapsed() < Duration::from_millis(400));
                     self.last_click = Some((Point::new(m.pos.x, -1), Instant::now()));

@@ -45,6 +45,7 @@ const DEFS: &[Def] = &[
     Def { key: "final_newline", category: "Files", label: "Insert final newline", description: "A saved file ends with a line break.", kind: Kind::Bool },
     Def { key: "auto_save", category: "Files", label: "Auto save", description: "Save changed files by themselves: Off; After Delay (a second after you stop typing); On Editor Change (when you go to another editor). Unsaved text is kept across restarts either way.", kind: Kind::Choice },
     Def { key: "show_whitespace", category: "Editor", label: "Render whitespace", description: "Show spaces (·), tabs (→) and line ends (↵; ←↵ for CR LF files) faintly.", kind: Kind::Bool },
+    Def { key: "title_row", category: "Layout", label: "Separate title row", description: "With Turbine's own title bar: the title and the window's buttons on a row of their own above the menus, the whole row there to move the window by (double-click it to maximize). Off: they share the menus' row, as VS Code's.", kind: Kind::Bool },
     Def { key: "title_bar", category: "Layout", label: "Turbine's own title bar", description: "The desktop app without the desktop's window frame: the title and the minimize, maximize and close buttons in the menu bar's row; drag the free part of it to move the window.", kind: Kind::Bool },
     Def { key: "inlay_hints", category: "Editor", label: "Inlay hints", description: "Grey types and parameter names the language server adds between the words (they aren't in the file).", kind: Kind::Bool },
     Def { key: "semantic", category: "Editor", label: "Semantic highlighting", description: "Colour words by what the language server knows they are (a type, a function), over the syntax colours.", kind: Kind::Bool },
@@ -90,6 +91,7 @@ impl Workbench {
             "indent_guides" => b(self.shell.indent_guides),
             "match_brackets" => b(self.shell.match_brackets),
             "title_bar" => b(self.shell.own_title_bar),
+            "title_row" => b(self.shell.title_row),
             "cursor_style" => self.shell.cursor_style.clone(),
             "cursor_blink" => b(self.shell.cursor_blink),
             "semantic" => b(!self.lspx.semantic_off),
@@ -192,6 +194,11 @@ impl Workbench {
                     w.ed.wrap = on;
                 }
             }
+            "title_row" => {
+                self.shell.title_row = on;
+                let (w, h) = self.outer;
+                <Self as turbine_ui::App>::event(self, Event::Resize(w, h));
+            }
             "title_bar" => {
                 // (The window's layout again: a title row, or none.)
                 self.shell.own_title_bar = on;
@@ -275,6 +282,7 @@ impl Workbench {
             "indent_guides": self.shell.indent_guides,
             "match_brackets": self.shell.match_brackets,
             "title_bar": self.shell.own_title_bar,
+            "title_row": self.shell.title_row,
             "cursor_style": self.shell.cursor_style,
             "cursor_blink": self.shell.cursor_blink,
             "inlay_hints": !self.lspx.inlays_off,
@@ -313,6 +321,9 @@ impl Workbench {
         }
         if let Some(b) = v["cursor_blink"].as_bool() {
             self.shell.cursor_blink = b;
+        }
+        if let Some(b) = v["title_row"].as_bool() {
+            self.shell.title_row = b;
         }
         if let Some(b) = v["title_bar"].as_bool() {
             self.setting_set("title_bar", if b { "on" } else { "off" });

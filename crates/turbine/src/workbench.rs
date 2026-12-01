@@ -5497,10 +5497,70 @@ impl Workbench {
 
     /// An event in the window's terms.
     fn frame_event(&mut self, ev: Event) {
-        if let Event::Resize(w, h) = ev {
-            self.outer = (w, h);
-        }
+        // (With a title row above it all, the rest is a row lower: it gets
+        // a row less, and the mouse a row up; the row is the window's.)
+        let tr = self.title_rows();
+        let ev = match ev {
+            Event::Resize(w, h) => {
+                self.outer = (w, h);
+                Event::Resize(w, (h - tr).max(1))
+            }
+            Event::Mouse(m) if tr > 0 && m.pos.y >= 0 && m.pos.y < tr => {
+                self.title_row_mouse(&m);
+                return;
+            }
+            Event::Mouse(mut m) if tr > 0 && m.pos.y >= tr => {
+                m.pos.y -= tr;
+                Event::Mouse(m)
+            }
+            e => e,
+        };
         self.event_inner(ev);
+    }
+
+    /// Rows of the title row above the menus (0 or 1).
+    pub(super) fn title_rows(&self) -> i32 {
+        i32::from(self.shell.own_title_bar && self.shell.title_row)
+    }
+
+    /// The title row's buttons: (rect, action, label).
+    fn title_row_buttons(&self) -> Vec<(Rect, i32, &'static str)> {
+        let w = self.outer.0;
+        vec![(Rect::new(w - 9, 0, 3, 1), 1, " – "), (Rect::new(w - 6, 0, 3, 1), 2, " □ "), (Rect::new(w - 3, 0, 3, 1), 3, " × ")]
+    }
+
+    /// A press on the title row: its buttons, else the window moves (two
+    /// quick ones maximize).
+    fn title_row_mouse(&mut self, m: &MouseEvent) {
+        if !matches!(m.kind, MouseKind::Down(Button::Left)) {
+            return;
+        }
+        if let Some((_, op, _)) = self.title_row_buttons().into_iter().find(|(r, _, _)| r.contains(m.pos)) {
+            self.window_op = op;
+            return;
+        }
+        let double = self.last_click.is_some_and(|(p, t)| p.y == -2 && (p.x - m.pos.x).abs() < 3 && t.elapsed() < Duration::from_millis(400));
+        self.last_click = Some((Point::new(m.pos.x, -2), Instant::now()));
+        self.window_op = if double { 2 } else { 4 };
+    }
+
+    /// Draw the title row: the window's title in the middle, its buttons.
+    fn draw_title_row(&self, surf: &mut Surface) {
+        let s = &self.theme.scheme;
+        let w = self.outer.0;
+        let mut c = surf.canvas();
+        let st = Style { fg: s.title_inactive.fg, bg: s.menu.bg, ..s.menu };
+        c.fill(Rect::new(0, 0, w, 1), " ", st);
+        let title = match self.title() {
+            t if t.is_empty() => "Turbine".to_string(),
+            t => format!("{t} — Turbine"),
+        };
+        let tw = str_width(&title) as i32;
+        c.print(((w - tw) / 2).max(0), 0, &title, st);
+        for (r, op, label) in self.title_row_buttons() {
+            let _ = op;
+            c.print(r.x, r.y, label, Style { fg: s.menu.fg, ..st });
+        }
     }
 }
 
@@ -5680,7 +5740,32 @@ impl App for Workbench {
     }
 
     fn render(&mut self, surf: &mut Surface) {
-        self.render_client(surf);
+        let tr = self.title_rows();
+        if tr == 0 {
+            self.render_client(surf);
+        } else {
+            // (Everything a row lower, under the title row.)
+            let (w, h) = self.outer;
+            if surf.w != w || surf.h != h {
+                *surf = Surface::new(w, h);
+            }
+            let mut inner = Surface::new(self.size.0, self.size.1);
+            self.render_client(&mut inner);
+            {
+                let mut c = surf.canvas();
+                for y in 0..inner.h {
+                    for x in 0..inner.w {
+                        if let Some(cell) = inner.get(x, y) {
+                            c.put_cell(x, y + tr, cell.clone());
+                        }
+                    }
+                }
+            }
+            surf.cursor = inner.cursor.map(|(p, shape)| (Point::new(p.x, p.y + tr), shape));
+            surf.cursor_blink = inner.cursor_blink;
+            surf.images = inner.images.iter().map(|(r, p)| (Rect::new(r.x, r.y + tr, r.w, r.h), p.clone())).collect();
+            self.draw_title_row(surf);
+        }
         self.slider_wake = turbine_ui::frame::take_slider_wake();
     }
 
@@ -7446,6 +7531,7 @@ mod tests {
     fn its_own_title_bar_is_the_menu_row_as_vs_codes() {
         let mut wb = bench();
         wb.event(Event::Resize(120, 30));
+        wb.setting_set("title_row", "off");
         wb.setting_set("title_bar", "on");
         // (One row: the menus, ← → and the command center, the toggles, the
         // window's buttons; the client area is the whole window.)
@@ -7479,6 +7565,43 @@ mod tests {
         // A click on a menu's title still opens it.
         wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Down(Button::Left), pos: Point::new(3, 0), mods: Mods::NONE }));
         assert!(wb.menubar.is_open());
+    }
+
+    #[test]
+    fn a_title_row_above_the_menus_moves_the_window() {
+        let mut wb = bench();
+        wb.event(Event::Resize(120, 30));
+        wb.setting_set("title_bar", "on");
+        assert_eq!(wb.title_rows(), 1);
+        // (The rest a row lower and a row shorter; the menu row has no
+        // window buttons now.)
+        assert_eq!(wb.size, (120, 29));
+        assert!(!wb.top_items().iter().any(|t| t.action.starts_with("win:")));
+        let mut surf = Surface::new(120, 30);
+        wb.render(&mut surf);
+        let t = surf.to_text();
+        let mut rows = t.lines();
+        let title = rows.next().unwrap();
+        assert!(title.contains("Turbine") && title.trim_end().ends_with("×"), "{title}");
+        assert!(rows.next().unwrap().contains("File  Edit"), "{t}");
+        let down = |x: i32, y: i32| Event::Mouse(MouseEvent { kind: MouseKind::Down(Button::Left), pos: Point::new(x, y), mods: Mods::NONE });
+        // Anywhere on it moves the window; twice quickly maximizes.
+        wb.event(down(30, 0));
+        assert_eq!(wb.take_window_op(), 4);
+        wb.event(down(31, 0));
+        assert_eq!(wb.take_window_op(), 2);
+        // Its buttons.
+        wb.event(down(118, 0));
+        assert_eq!(wb.take_window_op(), 3);
+        wb.event(down(112, 0));
+        assert_eq!(wb.take_window_op(), 1);
+        // A click on the menus' row (now row 1) opens a menu.
+        wb.event(down(3, 1));
+        assert!(wb.menubar.is_open());
+        keys(&mut wb, &["Esc"]);
+        // Off again: one row, the window whole.
+        wb.setting_set("title_row", "off");
+        assert_eq!(wb.size, (120, 30));
     }
 
     #[test]

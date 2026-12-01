@@ -764,7 +764,11 @@ impl Scheme {
         s.frame_active.fg = c(0x2A2A2A);
         s.dialog_frame.fg = c(0x2A2A2A);
         s.scrollbar.fg = c(0x333333);
-        s.input.bg = c(0x141414);
+        // (Fields and the command center a dark grey, so they show on the
+        // black bars; the breadcrumbs' file the same.)
+        s.input = Style::new(c(0xD4D4D4), c(0x262626));
+        s.crumbs_sep.fg = c(0x333333);
+        s.crumbs_last.fg = c(0xFFFFFF);
         s.list_selected_unfocused.bg = c(0x161616);
         s.panel_selected.bg = c(0x161616);
         s.help_code.bg = c(0x141414);
