@@ -30,6 +30,7 @@ mod lens;
 mod lsp_more;
 mod merge;
 mod navigate;
+mod notebook;
 mod notify_keys;
 mod panels;
 mod peek;
@@ -339,6 +340,11 @@ pub struct Workbench {
     chord_off: bool,
     /// Merge conflicts in the editors, and the merge editor.
     merge: merge::Merges,
+    /// Notebooks (.ipynb) shown as cells; ones being read; ones shown as
+    /// their text (not notebooks after all, or asked for).
+    notebooks: HashMap<u32, notebook::Notebook>,
+    nb_reading: HashMap<u32, Receiver<Result<(Value, Vec<notebook::ReadCell>), String>>>,
+    nb_raw: HashSet<u32>,
     peek_labels: Option<Receiver<Vec<(usize, String)>>>,
     calls_req: Option<(LspKey, i64, bool)>,
     dbx: debug_more::DebugExtra,
@@ -928,6 +934,9 @@ impl Workbench {
             chord_wait: None,
             chord_off: false,
             merge: Default::default(),
+            notebooks: HashMap::new(),
+            nb_reading: HashMap::new(),
+            nb_raw: HashSet::new(),
             peek_labels: None,
             calls_req: None,
             dbx: Default::default(),
@@ -3231,7 +3240,7 @@ impl Workbench {
             self.sync_menu_checks();
             return;
         }
-        if self.ext_command(cmd) || self.notes_command(cmd) || self.merge_command(cmd) {
+        if self.ext_command(cmd) || self.notes_command(cmd) || self.merge_command(cmd) || self.notebook_command(cmd) {
             return;
         }
         let desk = self.desktop();
@@ -3804,6 +3813,8 @@ impl Workbench {
     /// Write a window's document in the background; `say`: tell how it
     /// went when it's done (an explicit save), else only a failure.
     fn write_off_thread(&mut self, id: u32, say: bool) {
+        // (A notebook: its cells into its text first.)
+        self.notebook_to_doc(id);
         let Some(w) = self.windows.iter().find(|w| w.win.id == id) else { return };
         let Some((path, bytes, mark)) = w.ed.doc.save_job() else { return };
         let version = w.ed.doc.version;
@@ -4417,6 +4428,7 @@ impl Workbench {
                 if let Some(d) = self.top_dialog() {
                     let r = d.handle_paste(&s);
                     self.dialog_result(r);
+                } else if self.shell.focus == Focus::Editors && self.notebook_paste(&s) {
                 } else if let Some(w) = self.active() {
                     match &mut w.term {
                         Some(t) => t.paste(&s),
@@ -4585,6 +4597,10 @@ impl Workbench {
             MenuResult::Command(c) => return self.run_command(&c),
             MenuResult::Consumed => return,
             MenuResult::Ignored => {}
+        }
+        // A notebook's cells have the keys.
+        if self.shell.focus == Focus::Editors && self.notebook_key(&k) {
+            return;
         }
         // A Markdown or data file's Preview or Tree has the keys (and Alt+Z).
         if self.shell.focus == Focus::Editors && self.docview_key(&k) {
@@ -5120,7 +5136,7 @@ impl Workbench {
             }
             return;
         }
-        if self.shell_mouse(&m) || self.find_mouse(&m) || (self.dialog.is_none() && self.docview_mouse(&m)) {
+        if self.shell_mouse(&m) || self.find_mouse(&m) || (self.dialog.is_none() && (self.notebook_mouse(&m) || self.docview_mouse(&m))) {
             return;
         }
         if let Some(i) = self.dragging {
@@ -5787,6 +5803,7 @@ impl App for Workbench {
         self.peek_tick();
         self.chord_tick();
         self.merge_tick();
+        self.notebook_tick();
         self.build_tick();
         self.preview_tick(now);
         self.git_tick();
@@ -5868,6 +5885,7 @@ impl App for Workbench {
             || self.peek_busy()
             || self.chord_wait.is_some()
             || self.merge.busy()
+            || self.notebook_busy()
             || self.preview_busy();
         let term_tick = (any_term || self.hl_pending > 0 || lsp_waiting).then(|| now + Duration::from_millis(16));
         // Servers send diagnostics unasked: look a few times a second.
@@ -5956,6 +5974,8 @@ impl Workbench {
         let bottom_shared = |r: Rect| panel_top == Some(r.bottom() - 1) || (grouped && r.bottom() != ed_area.bottom());
         self.image_places.clear();
         let mut to_view: Vec<(u32, Rect)> = Vec::new();
+        let nb_ids: HashSet<u32> = self.notebooks.keys().copied().collect();
+        let mut to_notebook: Vec<(u32, Rect, bool)> = Vec::new();
         for (i, w) in self.windows.iter_mut().enumerate() {
             if w.dock.is_some() {
                 continue;
@@ -5999,6 +6019,11 @@ impl Workbench {
                 }
                 continue;
             }
+            // (A notebook: its cells, drawn below.)
+            if nb_ids.contains(&w.win.id) {
+                to_notebook.push((w.win.id, w.win.inner(), active && !has_modal));
+                continue;
+            }
             // (Markdown and data files: a toolbar, and Preview or Tree.)
             let viewed = docview::draw(w, self.docviews.get_mut(&w.win.id), &mut wc, &theme, active && !has_modal);
             // (Against the right side bar: the bar a column in, the edge its.)
@@ -6034,6 +6059,10 @@ impl Workbench {
         for (id, inner) in to_view {
             let mut vc = c.sub(desk);
             self.draw_viewer(&mut vc, id, inner);
+        }
+        for (id, inner, active) in to_notebook {
+            let mut vc = c.sub(desk);
+            self.draw_notebook(id, &mut vc, inner, &theme, active);
         }
         let front = self.windows.iter().rev().find(|w| w.dock.is_none()).map(|w| w.win.id);
         let front_rect = self.windows.iter().find(|w| Some(w.win.id) == front).map(|w| w.win.rect);
@@ -7567,6 +7596,56 @@ mod tests {
         wait_until(&mut wb, "staged", |wb| wb.message.as_ref().is_some_and(|m| m.0.contains("staged")));
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "fn a() {}\nlet x = 2;\nend\nA\n");
         assert!(git(&["diff", "--cached", "--name-only"]).contains("m.rs"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn notebooks_run_cells_edit_and_save() {
+        if std::process::Command::new("python3").arg("--version").output().is_err() {
+            eprintln!("no python3: skipped");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("turbine-nb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("demo.ipynb");
+        std::fs::write(&f, r##"{"cells": [{"cell_type": "markdown", "metadata": {}, "source": ["# Demo notebook"]}, {"cell_type": "code", "metadata": {}, "execution_count": null, "source": ["x = 6 * 7\n", "print('hi')\n", "x"], "outputs": []}], "metadata": {"kernelspec": {"name": "python3", "language": "python"}}, "nbformat": 4, "nbformat_minor": 5}"##).unwrap();
+        let mut wb = Workbench::new(&[f.clone()]);
+        wb.set_lsp_spawner(std::sync::Arc::new(|_, _| None));
+        wb.dispatch(Event::Resize(120, 40));
+        wait_until(&mut wb, "the notebook", |wb| !wb.notebooks.is_empty());
+        let id = *wb.notebooks.keys().next().unwrap();
+        let mut surf = Surface::new(120, 40);
+        wb.render(&mut surf);
+        let t = surf.to_text();
+        assert!(t.contains("Run All") && t.contains("Demo notebook") && t.contains("x = 6 * 7") && t.contains("[ ]"), "{t}");
+        // Down to the code; Shift+Enter runs it (and adds a cell after the last).
+        keys(&mut wb, &["Down", "Shift+Enter"]);
+        wait_until(&mut wb, "the run", |wb| wb.notebooks[&id].cells[1].count.is_some() && !wb.notebooks[&id].cells[1].running);
+        let nb = &wb.notebooks[&id];
+        let outs: Vec<String> = nb.cells[1].outputs.iter().map(|o| match o { notebook::Output::Text { text, .. } => text.clone(), _ => "[picture]".into() }).collect();
+        assert_eq!(outs, ["hi\n", "42"], "{outs:?}");
+        assert_eq!((nb.cells.len(), nb.sel), (3, 2));
+        // Enter edits the new cell; an error shows red; Ctrl+Enter runs.
+        keys(&mut wb, &["Enter"]);
+        run(&mut wb, json!({"cmd": "type", "text": "1/0"}));
+        keys(&mut wb, &["Ctrl+Enter"]);
+        wait_until(&mut wb, "the error", |wb| wb.notebooks[&id].cells[2].count.is_some() && !wb.notebooks[&id].cells[2].running);
+        assert!(matches!(&wb.notebooks[&id].cells[2].outputs[0], notebook::Output::Text { text, err: true } if text.contains("ZeroDivisionError")));
+        wb.render(&mut surf);
+        assert!(surf.to_text().contains("ZeroDivisionError"));
+        // b adds one below, dd takes it away again.
+        keys(&mut wb, &["Esc", "b", "Esc", "d", "d"]);
+        assert_eq!(wb.notebooks[&id].cells.len(), 3);
+        // Saved: nbformat, the outputs kept.
+        assert!(wb.windows.iter().any(|w| w.win.id == id && w.ed.doc.dirty));
+        keys(&mut wb, &["Ctrl+S"]);
+        wait_until(&mut wb, "the save", |_| std::fs::read_to_string(&f).is_ok_and(|t| t.contains("1/0")));
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&f).unwrap()).unwrap();
+        assert_eq!(v["cells"][1]["execution_count"], 1);
+        assert_eq!(v["cells"][1]["outputs"][1]["data"]["text/plain"], "42");
+        assert_eq!(v["cells"][2]["source"], json!(["1/0"]));
+        assert_eq!(v["metadata"]["kernelspec"]["name"], "python3");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
