@@ -522,6 +522,8 @@ impl Workbench {
         for seg in &m.segs {
             let Seg::Conflict { lines, take, .. } = seg else { continue };
             for (side, (pane, r, line, on)) in [(&m.incoming, left, lines.0, take.1), (&m.current, right, lines.1, take.0)].into_iter().enumerate() {
+                // (On the line above it, so it hides none of its own.)
+                let line = line.saturating_sub(1);
                 if line < pane.scroll_y {
                     continue;
                 }
