@@ -91,6 +91,8 @@ pub struct Explorer {
     /// More folders in the workspace, each its own tree under the first
     /// (File > Add Folder to Workspace).
     pub extra: Vec<PathBuf>,
+    /// Workspace folders' names (a .code-workspace file's), else their own.
+    pub names: HashMap<PathBuf, String>,
     pub expanded: HashSet<PathBuf>,
     /// Workspace folders folded to their heading (▸).
     pub closed_roots: HashSet<PathBuf>,
@@ -179,6 +181,7 @@ impl Explorer {
         let mut e = Explorer {
             root: root.clone(),
             extra: Vec::new(),
+            names: HashMap::new(),
             expanded: HashSet::from([root.clone()]),
             closed_roots: HashSet::new(),
             children: HashMap::new(),
@@ -221,6 +224,11 @@ impl Explorer {
         (e.tx, e.rx, e.size_tx, e.size_rx) = (tx, rx, size_tx, size_rx);
         e.rebuild();
         e
+    }
+
+    /// Its rows again (names changed).
+    pub fn rebuild_now(&mut self) {
+        self.rebuild();
     }
 
     pub fn set_root(&mut self, root: PathBuf) {
@@ -454,7 +462,7 @@ impl Explorer {
         }
         // Each folder of the workspace: its name, then its tree.
         for root in self.roots() {
-            let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| root.display().to_string());
+            let name = self.names.get(&root).cloned().or_else(|| root.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_else(|| root.display().to_string());
             // (Each folds to its heading, as VS Code's workspace folders do.)
             let open = !self.closed_roots.contains(&root);
             rows.push(Row::new(name).heading().icon(if open { "▾" } else { "▸" }));
@@ -973,7 +981,7 @@ pub fn globs(list: &str) -> Vec<regex::Regex> {
 /// A search run by ripgrep on the window's host: what a walk here would
 /// find (hidden files too; build output, dependencies and binaries not),
 /// None when rg couldn't run.
-fn rg_search(root: &Path, body: &str, case: bool, include: &[regex::Regex], exclude: &[regex::Regex]) -> Option<Vec<(PathBuf, usize, String)>> {
+fn rg_search(roots: &[PathBuf], body: &str, case: bool, include: &[regex::Regex], exclude: &[regex::Regex]) -> Option<Vec<(PathBuf, usize, String)>> {
     let mut c = turbine_host::command("rg").args(["--no-heading", "--line-number", "--with-filename", "--null", "--color", "never", "--no-messages", "--hidden", "--no-ignore", "--max-filesize", "4M", "--max-columns", "400"]);
     for d in [".git", ".hg", ".svn", "target", "node_modules", ".direnv", "result", "__pycache__", ".venv", "dist", "build"] {
         c = c.arg("-g").arg(format!("!{d}/"));
@@ -981,7 +989,7 @@ fn rg_search(root: &Path, body: &str, case: bool, include: &[regex::Regex], excl
     if !case {
         c = c.arg("-i");
     }
-    let mut child = c.arg("-e").arg(body).arg("--").arg(root.display().to_string()).build().stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok()?;
+    let mut child = c.arg("-e").arg(body).arg("--").args(roots.iter().map(|r| r.display().to_string())).build().stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok()?;
     let out = child.stdout.take()?;
     let mut hits = Vec::new();
     use std::io::BufRead;
@@ -992,7 +1000,7 @@ fn rg_search(root: &Path, body: &str, case: bool, include: &[regex::Regex], excl
         let rest = String::from_utf8_lossy(&line[z + 1..]).into_owned();
         let Some((n, text)) = rest.split_once(':') else { continue };
         let Ok(n) = n.parse::<usize>() else { continue };
-        let r = p.strip_prefix(root).unwrap_or(&p).to_string_lossy().into_owned();
+        let r = roots.iter().find_map(|b| p.strip_prefix(b).ok()).unwrap_or(&p).to_string_lossy().into_owned();
         if exclude.iter().any(|g| g.is_match(&r)) || (!include.is_empty() && !include.iter().any(|g| g.is_match(&r))) {
             continue;
         }
@@ -1003,7 +1011,9 @@ fn rg_search(root: &Path, body: &str, case: bool, include: &[regex::Regex], excl
         }
     }
     let st = child.wait().ok()?;
-    hits.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
+    // (Folder by folder as given, then by file and line.)
+    let order = |p: &Path| roots.iter().position(|r| p.starts_with(r)).unwrap_or(usize::MAX);
+    hits.sort_by(|a, b| (order(&a.0), &a.0, a.1).cmp(&(order(&b.0), &b.0, b.1)));
     // (rg: 0 found, 1 none found, 2 trouble.)
     (st.code() != Some(2) || !hits.is_empty()).then_some(hits)
 }
@@ -1028,8 +1038,8 @@ impl Search {
         if self.word { format!(r"\b(?:{body})\b") } else { body }
     }
 
-    /// Search `root` for the query, in the background.
-    pub fn run(&mut self, root: &Path) {
+    /// Search the workspace's folders for the query, in the background.
+    pub fn run(&mut self, roots: &[PathBuf]) {
         let re = match self.pattern() {
             Ok(re) => re,
             Err(e) => {
@@ -1042,21 +1052,22 @@ impl Search {
         self.rx = Some(rx);
         self.started = Some(Instant::now());
         self.status = "Searching…".into();
-        let root = root.to_path_buf();
+        let roots = roots.to_vec();
         let (case, body) = (self.case, self.pattern_body());
         std::thread::spawn(move || {
             // (On another host with ripgrep: searched there, not file by file
             // over SFTP.)
             if !turbine_host::fs::local() && turbine_host::current().which("rg", None, true).is_some() {
-                if let Some(hits) = rg_search(&root, &body, case, &include, &exclude) {
+                if let Some(hits) = rg_search(&roots, &body, case, &include, &exclude) {
                     let _ = tx.send(colour_hits(hits, Some(&re)));
                     return;
                 }
             }
             let mut hits = Vec::new();
-            let base = root.clone();
-            let rel = move |p: &Path| p.strip_prefix(&base).unwrap_or(p).to_string_lossy().into_owned();
-            let mut stack = vec![root];
+            let bases = roots.clone();
+            let rel = move |p: &Path| bases.iter().find_map(|b| p.strip_prefix(b).ok()).unwrap_or(p).to_string_lossy().into_owned();
+            // (Each folder in turn, the first first.)
+            let mut stack: Vec<PathBuf> = roots.into_iter().rev().collect();
             while let Some(dir) = stack.pop() {
                 let Ok(entries) = turbine_host::fs::read_dir(&dir) else { continue };
                 for e in entries.into_iter().rev() {
@@ -1102,7 +1113,7 @@ impl Search {
         });
     }
 
-    pub fn poll(&mut self, root: &Path) -> bool {
+    pub fn poll(&mut self, roots: &[PathBuf]) -> bool {
         let Some(rx) = &self.rx else { return false };
         let Ok(found) = rx.try_recv() else { return false };
         self.rx = None;
@@ -1124,9 +1135,15 @@ impl Search {
             if last != Some(p) {
                 // (The file as the Explorer shows it: its icon and colour,
                 // its folder dim after it, how many lines matched.)
-                let rel = p.strip_prefix(root).unwrap_or(p);
+                // (Several folders: which one, before its folder in it.)
+                let base = roots.iter().find(|r| p.starts_with(r));
+                let rel = base.and_then(|b| p.strip_prefix(b).ok()).unwrap_or(p);
                 let name = rel.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| rel.display().to_string());
                 let dir = rel.parent().map(|d| d.display().to_string()).unwrap_or_default();
+                let dir = match base.and_then(|b| b.file_name()) {
+                    Some(f) if roots.len() > 1 => if dir.is_empty() { f.to_string_lossy().into_owned() } else { format!("{} · {dir}", f.to_string_lossy()) },
+                    _ => dir,
+                };
                 let row = Row::new(name.clone())
                     .heading()
                     .icon("▾")
@@ -1800,11 +1817,12 @@ mod tests {
         std::fs::write(dir.join("target/d.txt"), "needle in build output\n").unwrap();
         std::fs::write(dir.join("e.bin"), b"needle\0\x01binary").unwrap();
         let rel = |h: &[(PathBuf, usize, String)]| h.iter().map(|(p, n, t)| (p.strip_prefix(&dir).unwrap().display().to_string(), *n, t.clone())).collect::<Vec<_>>();
-        let hits = rg_search(&dir, "needle", false, &[], &[]).unwrap();
+        let d = std::slice::from_ref(&dir);
+        let hits = rg_search(d, "needle", false, &[], &[]).unwrap();
         assert_eq!(rel(&hits), [(".config/c.txt".into(), 0, "needle hidden".into()), ("a.txt".into(), 1, "Needle here".into()), ("b.md".into(), 0, "a needle: with a colon".into())]);
         // Case, and the include/exclude globs.
-        assert_eq!(rel(&rg_search(&dir, "needle", true, &[], &globs("*.md")).unwrap()).len(), 1);
-        assert_eq!(rel(&rg_search(&dir, "needle", false, &globs("*.md"), &[]).unwrap()).len(), 1);
+        assert_eq!(rel(&rg_search(d, "needle", true, &[], &globs("*.md")).unwrap()).len(), 1);
+        assert_eq!(rel(&rg_search(d, "needle", false, &globs("*.md"), &[]).unwrap()).len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1839,8 +1857,8 @@ mod tests {
         std::fs::write(dir.join("target/b.txt"), "needle in build output\n").unwrap();
         let mut s = Search::default();
         s.query.set("needle");
-        s.run(&dir);
-        wait(|| s.poll(&dir));
+        s.run(std::slice::from_ref(&dir));
+        wait(|| s.poll(std::slice::from_ref(&dir)));
         assert_eq!(s.hits, vec![None, Some((dir.join("a.txt"), 1))]);
         assert_eq!(s.list.rows[0].text, "a.txt");
         std::fs::remove_dir_all(&dir).unwrap();

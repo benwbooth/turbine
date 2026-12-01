@@ -215,7 +215,8 @@ pub(super) fn project_of(files: &[PathBuf]) -> PathBuf {
     files
         .first()
         .and_then(|f| std::fs::canonicalize(f).ok())
-        .map(|f| if f.is_dir() { f } else { turbine_services::lsp::project_root(&f) })
+        // (A workspace file: its folder, until its own folders are read.)
+        .map(|f| if f.is_dir() { f } else if super::workspace::is_workspace_file(&f) { f.parent().map(Path::to_path_buf).unwrap_or(f) } else { turbine_services::lsp::project_root(&f) })
         .or_else(|| std::env::current_dir().ok())
         .unwrap_or_else(|| PathBuf::from("/"))
 }
@@ -624,8 +625,8 @@ impl Workbench {
         let shown = |wb: &Workbench, t: Tab| wb.section_shown(t) || wb.shell.dock.side_of(t).is_some_and(|s| wb.shell.dock.part(s).visible && wb.shell.dock.part(s).current() == Some(t));
         let explorer_shown = shown(self, Tab::Explorer);
         self.shell.explorer.poll(explorer_shown);
-        let root = self.shell.explorer.root.clone();
-        self.shell.search.poll(&root);
+        let roots = self.shell.explorer.roots();
+        self.shell.search.poll(&roots);
         let ext_shown = shown(self, Tab::Extensions);
         let installed = self.extension_list();
         self.shell.extensions.set_installed(installed.iter().map(|i| (i.name.clone(), i.description.clone(), i.error.clone(), i.loaded)).collect());
@@ -727,8 +728,8 @@ impl Workbench {
     }
 
     pub(super) fn open_palette(&mut self, start: &str) {
-        let root = self.shell.explorer.root.clone();
-        let mut p = Palette::new(start, self.palette_commands(), Vec::new(), &root);
+        let roots = self.shell.explorer.roots();
+        let mut p = Palette::new(start, self.palette_commands(), Vec::new(), &roots);
         p.set_recent(self.recent_commands.clone(), self.extras.recent.clone());
         self.shell.palette = Some(p);
         self.palette_symbols();
@@ -1449,7 +1450,7 @@ impl Workbench {
     }
 
     fn view_key(&mut self, t: Tab, k: &KeyEvent) {
-        let root = self.shell.explorer.root.clone();
+        let roots = self.shell.explorer.roots();
         match t {
             Tab::Explorer => match {
                 let out = self.shell.explorer.list.key(k);
@@ -1482,7 +1483,7 @@ impl Workbench {
                             self.search_replace_ask();
                             return;
                         }
-                        Key::Enter => s.run(&root),
+                        Key::Enter => s.run(&roots),
                         // Down to the results; Tab and Shift+Tab (and Up) go
                         // through the fields.
                         Key::Down if !s.list.rows.is_empty() => s.in_field = false,

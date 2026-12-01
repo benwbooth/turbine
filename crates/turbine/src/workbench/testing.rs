@@ -25,8 +25,9 @@ use turbine_ui::list::Row;
 
 mod ui;
 
-/// Files read looking for tests, at most.
+/// Files read looking for tests, and folders looked in, at most.
 const MAX_FILES: usize = 20_000;
+const MAX_DIRS: usize = 20_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Lang {
@@ -185,8 +186,10 @@ pub(super) struct Testing {
     rows: Vec<RowRef>,
     folded: HashSet<PathBuf>,
     /// The folder the tests were looked for in, and a look under way.
-    root: Option<PathBuf>,
+    root: Option<Vec<PathBuf>>,
     finding: Option<Receiver<Vec<Test>>>,
+    /// Stops the look under way (the folders changed).
+    cancel: Arc<AtomicBool>,
     /// A file saved (or Refresh): look again, a moment on.
     stale: Option<Instant>,
     run: Option<Run>,
@@ -213,7 +216,7 @@ impl Testing {
     /// A file was saved: if it could have tests, look again.
     pub fn file_saved(&mut self, p: &Path) {
         let could = matches!(p.extension().and_then(|e| e.to_str()), Some("rs" | "py" | "go" | "js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs"));
-        if could && self.root.as_ref().is_some_and(|r| p.starts_with(r)) {
+        if could && self.root.as_ref().is_some_and(|rs| rs.iter().any(|r| p.starts_with(r))) {
             self.stale = Some(Instant::now());
         }
     }
@@ -231,10 +234,20 @@ fn skip_dir(name: &str) -> bool {
 }
 
 /// Every test under a folder.
-pub(super) fn discover(root: &Path) -> Vec<Test> {
+/// Every test in the workspace's folders, folder by folder.
+pub(super) fn discover(roots: &[PathBuf], cancel: &AtomicBool) -> Vec<Test> {
+    roots.iter().flat_map(|r| discover_in(r, cancel)).collect()
+}
+
+fn discover_in(root: &Path, cancel: &AtomicBool) -> Vec<Test> {
     let mut files = Vec::new();
     let mut dirs = vec![root.to_path_buf()];
+    let mut seen = 0;
     'walk: while let Some(d) = dirs.pop() {
+        seen += 1;
+        if seen > MAX_DIRS || cancel.load(Ordering::Relaxed) {
+            break;
+        }
         // (On the window's host.)
         let Ok(rd) = turbine_host::fs::read_dir(&d) else { continue };
         for e in rd {
@@ -1020,6 +1033,19 @@ fn top() {}
         let got: Vec<(Vec<String>, String)> = rust_scan(src).into_iter().map(|(_, m, n)| (m, n)).collect();
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
         assert_eq!(got, vec![(s(&["tests"]), "adds".into()), (s(&["tests"]), "waits".into()), (s(&["tests", "inner"]), "panics".into()), (s(&["tests"]), "same_line".into()), (vec![], "top".into())]);
+    }
+
+    #[test]
+    fn python_found_in_several_folders() {
+        let d = std::env::temp_dir().join(format!("turbine-tdisc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("api")).unwrap();
+        std::fs::create_dir_all(d.join("web")).unwrap();
+        std::fs::write(d.join("api/test_api.py"), "def test_api():\n    needle = 1\n").unwrap();
+        std::fs::write(d.join("web/test_web.py"), "def test_web():\n    pass\n").unwrap();
+        let found = discover(&[d.join("api"), d.join("web")], &AtomicBool::new(false));
+        assert_eq!(found.iter().map(|t| t.full.as_str()).collect::<Vec<_>>(), ["test_api.py::test_api", "test_web.py::test_web"]);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

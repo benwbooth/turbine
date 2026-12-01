@@ -81,7 +81,7 @@ impl Workbench {
 
     /// The command center's words: the file and the project, cut to fit.
     fn center_text(&self, width: usize) -> String {
-        let project = self.shell.explorer.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let project = self.project_name();
         let file = self.editor_index().map(|i| self.windows[i].ed.doc.title()).unwrap_or_default();
         let t = match (file.is_empty(), project.is_empty()) {
             (false, false) => format!("{file} - {project}"),

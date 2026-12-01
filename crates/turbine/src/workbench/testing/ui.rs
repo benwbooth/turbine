@@ -17,19 +17,24 @@ pub(in crate::workbench) enum TestLens {
 
 impl Workbench {
     pub(in crate::workbench) fn testing_tick(&mut self) {
-        let root = self.shell.explorer.root.clone();
+        let root = self.shell.explorer.roots();
         let t = &mut self.testing;
-        // (Looked for again: a new folder, or a test file saved.)
+        // (Looked for again: a folder added or changed, or a test file saved.)
         if t.root.as_ref() != Some(&root) {
             t.root = Some(root.clone());
             t.stale = Some(Instant::now() - Duration::from_secs(5));
+            // (A look under way for the old folders: stopped, not waited for.)
+            t.cancel.store(true, Ordering::Relaxed);
+            t.finding = None;
         }
         // (A host still being connected to: once it is.)
         if t.finding.is_none() && t.stale.is_some_and(|s| s.elapsed() > Duration::from_millis(800)) && turbine_host::current().is_connected() {
             t.stale = None;
             let (tx, rx) = channel();
+            t.cancel = Arc::new(AtomicBool::new(false));
+            let cancel = t.cancel.clone();
             std::thread::spawn(move || {
-                let _ = tx.send(discover(&root));
+                let _ = tx.send(discover(&root, &cancel));
             });
             t.finding = Some(rx);
         }
@@ -181,7 +186,7 @@ impl Workbench {
 
     fn update_testing_view(&mut self) {
         let t = &mut self.testing;
-        let root = t.root.clone().unwrap_or_default();
+        let roots = t.root.clone().unwrap_or_default();
         let mut rows = Vec::new();
         let mut refs = Vec::new();
         let mut k = 0;
@@ -190,7 +195,13 @@ impl Workbench {
             let end = k + t.tests[k..].iter().take_while(|x| x.file == file).count();
             let st = t.tests[k..end].iter().fold(Status::NotRun, |a, x| Status::combine(a, x.status));
             let folded = t.folded.contains(&file);
-            let rel = file.strip_prefix(&root).unwrap_or(&file).display().to_string();
+            // (Several folders: which one, first.)
+            let base = roots.iter().find(|r| file.starts_with(r));
+            let rel = base.and_then(|b| file.strip_prefix(b).ok()).unwrap_or(&file).display().to_string();
+            let rel = match base.and_then(|b| b.file_name()) {
+                Some(f) if roots.len() > 1 => format!("{} · {rel}", f.to_string_lossy()),
+                _ => rel,
+            };
             let failed = t.tests[k..end].iter().filter(|x| x.status == Status::Failed).count();
             let detail = if failed > 0 { format!("{failed}/{}", end - k) } else { format!("{}", end - k) };
             let mut r = Row::new(rel).icon(if folded { "▸" } else { "▾" }).detail(detail).bold();

@@ -22,6 +22,7 @@ Contents (F1); Help > Index (Shift+F1) lists its topics, and the
 - [Testing](#testing)
 - [Tools](#tools)
 - [Terminals](#terminals)
+- [Workspaces](#workspaces)
 - [Remote over SSH](#remote-over-ssh)
 - [Source control](#source-control)
 - [AI](#ai)
@@ -253,6 +254,22 @@ File > New Window starts another Turbine.
 Terminal > New Terminal (Ctrl+Shift+`) opens your shell in the panel.
 Ctrl+Shift+C and Ctrl+Shift+V copy and paste; every other key goes to
 the program. Drag the scroll bar, or use the wheel, to read back.
+
+## Workspaces
+
+- A workspace holds several project folders in one window, as VS Code's
+  do. File > Add Folder to Workspace adds one; each is its own tree in
+  the Explorer (right-click it to remove it).
+- Search, Quick Open (Ctrl+P) and the Testing view cover every folder;
+  results say which folder when there are several. Language servers, git
+  and build tasks go by each file's own project.
+- VS Code's `.code-workspace` files work: File > Open Workspace from File
+  (or `turbine-app all.code-workspace`) opens its folders, with the names
+  it gives them; File > Save Workspace As writes one. While one is open,
+  adding or removing a folder writes it again, keeping its other keys
+  (its settings). File > Close Workspace goes back to the first folder.
+- A workspace has its own session (open files, unsaved text), and the
+  last one opens again when Turbine starts with nothing to open.
 
 ## Remote over SSH
 

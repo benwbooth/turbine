@@ -6,7 +6,7 @@
 //! and files), and the letters that matched lit.
 
 use crate::views::LineInput;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
 use turbine_ui::list::{ListView, Row};
 
@@ -40,7 +40,7 @@ pub struct Palette {
     workspace_empty: &'static str,
     files: Vec<Item>,
     files_rx: Option<Receiver<Vec<PathBuf>>>,
-    root: PathBuf,
+    roots: Vec<PathBuf>,
     /// The items behind the list's rows.
     shown: Vec<Item>,
     /// Commands and files used lately, latest first (they lead the list).
@@ -99,7 +99,8 @@ pub fn fuzzy(query: &str, text: &str) -> Option<i32> {
 
 impl Palette {
     /// `start`: what's in the field to begin with (">" for commands).
-    pub fn new(start: &str, commands: Vec<Item>, symbols: Vec<Item>, root: &Path) -> Palette {
+    /// `roots`: the workspace's folders, whose files Quick Open lists.
+    pub fn new(start: &str, commands: Vec<Item>, symbols: Vec<Item>, roots: &[PathBuf]) -> Palette {
         let mut p = Palette {
             input: LineInput::default(),
             list: ListView::new(),
@@ -109,7 +110,7 @@ impl Palette {
             workspace_empty: "Searching…",
             files: Vec::new(),
             files_rx: None,
-            root: root.to_path_buf(),
+            roots: roots.to_vec(),
             shown: Vec::new(),
             recent_commands: Vec::new(),
             recent_files: Vec::new(),
@@ -117,10 +118,10 @@ impl Palette {
         p.input.set(start);
         // The project's files, listed in the background.
         let (tx, rx) = channel();
-        let root = root.to_path_buf();
+        let roots = roots.to_vec();
         std::thread::spawn(move || {
             let mut out = Vec::new();
-            let mut stack = vec![root];
+            let mut stack: Vec<PathBuf> = roots.into_iter().rev().collect();
             while let Some(d) = stack.pop() {
                 // (The window's host's files.)
                 let Ok(rd) = turbine_host::fs::read_dir(&d) else { continue };
@@ -141,6 +142,11 @@ impl Palette {
         p
     }
 
+    /// How many files Quick Open has listed.
+    pub fn file_count(&self) -> usize {
+        self.files.len()
+    }
+
     /// Take the file list when it's ready.
     pub fn poll(&mut self) -> bool {
         let Some(rx) = &self.files_rx else { return false };
@@ -149,9 +155,15 @@ impl Palette {
         self.files = files
             .into_iter()
             .map(|p| {
-                let rel = p.strip_prefix(&self.root).unwrap_or(&p).to_path_buf();
+                // (Several folders: which one, before the folder in it.)
+                let base = self.roots.iter().find(|r| p.starts_with(r));
+                let rel = base.and_then(|b| p.strip_prefix(b).ok()).unwrap_or(&p).to_path_buf();
                 let name = rel.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let dir = rel.parent().map(|d| d.display().to_string()).unwrap_or_default();
+                let dir = match base.and_then(|b| b.file_name()) {
+                    Some(f) if self.roots.len() > 1 => if dir.is_empty() { f.to_string_lossy().into_owned() } else { format!("{} · {dir}", f.to_string_lossy()) },
+                    _ => dir,
+                };
                 Item { label: name, detail: dir, pick: Pick::Open(p) }
             })
             .collect();
@@ -305,7 +317,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("turbine-pal-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(dir.join("src/lib.rs"), "").unwrap();
-        let mut p = Palette::new(">", cmds, syms, &dir);
+        let mut p = Palette::new(">", cmds, syms, std::slice::from_ref(&dir));
         p.input.set(">panel");
         p.refilter();
         assert_eq!(p.pick(0), Some(Pick::Command("view.panel".into())));

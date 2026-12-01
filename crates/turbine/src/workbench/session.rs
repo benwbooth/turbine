@@ -33,12 +33,16 @@ impl Workbench {
     fn session_dir(&self) -> Option<PathBuf> {
         let base = self.look_path.as_ref()?.parent()?.join("sessions");
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        self.shell.explorer.root.hash(&mut h);
+        // (A workspace's session is its file's; else the folder's.)
+        match &self.workspace.file {
+            Some(f) => f.hash(&mut h),
+            None => self.shell.explorer.root.hash(&mut h),
+        }
         // (A host's project: its own, apart from a folder of that name here.)
         if let Some(host) = turbine_host::current().name() {
             host.hash(&mut h);
         }
-        let name = self.shell.explorer.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "root".into());
+        let name = self.workspace.name().or_else(|| self.shell.explorer.root.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_else(|| "root".into());
         Some(base.join(format!("{}-{:016x}", crate::markdown::slug(&name), h.finish())))
     }
 

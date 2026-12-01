@@ -334,7 +334,7 @@ impl Workbench {
 impl Workbench {
     /// A Search view button: a toggle (searching again), or Replace All.
     pub(super) fn search_button(&mut self, id: &str) {
-        let root = self.shell.explorer.root.clone();
+        let roots = self.shell.explorer.roots();
         let s = &mut self.shell.search;
         match id {
             "search.case" => s.case = !s.case,
@@ -344,7 +344,7 @@ impl Workbench {
             _ => return,
         }
         if !s.query.text.trim().is_empty() {
-            s.run(&root);
+            s.run(&roots);
         }
     }
 
@@ -446,8 +446,8 @@ impl Workbench {
                     msg.push_str(&format!(" (couldn't write {e}{})", if errors.len() > 1 { format!(" and {} more", errors.len() - 1) } else { String::new() }));
                 }
                 self.say(msg);
-                let root = self.shell.explorer.root.clone();
-                self.shell.search.run(&root);
+                let roots = self.shell.explorer.roots();
+                self.shell.search.run(&roots);
             }
         }
     }

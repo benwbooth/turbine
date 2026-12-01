@@ -49,6 +49,7 @@ mod snippets;
 mod tabs;
 mod testing;
 mod welcome;
+mod workspace;
 use find::FindBar;
 use shell::{Focus, Shell};
 use turbine_term::{MouseOutcome, Spawn, TerminalView};
@@ -379,6 +380,11 @@ pub struct Workbench {
     testing: testing::Testing,
     /// A window on another machine: connecting, connected, or failed.
     remote: remote::Remote,
+    /// The open .code-workspace file, if any.
+    workspace: workspace::Workspace,
+    /// The last local project and workspace (look.json's), kept as they
+    /// were while the window is on another host.
+    look_project: (Value, Value),
     /// Notebooks (.ipynb) shown as cells; ones being read; ones shown as
     /// their text (not notebooks after all, or asked for).
     notebooks: HashMap<u32, notebook::Notebook>,
@@ -569,6 +575,9 @@ fn menus() -> Vec<Menu> {
                 it("~O~pen File...", "F3", "file.open"),
                 it("Open ~F~older...", "", "file.open_folder"),
                 it("Add Folder to Wor~k~space...", "", "file.add_folder"),
+                it("Open Wor~k~space from File...", "", "file.open_workspace"),
+                it("Save Workspace As...", "", "file.save_workspace_as"),
+                it("Close Workspace", "", "file.close_workspace"),
                 it("Open ~R~ecent", "", "file.recent"),
                 sep(),
                 it("~S~ave", "F2", "file.save"),
@@ -999,6 +1008,8 @@ impl Workbench {
             merge: Default::default(),
             testing: Default::default(),
             remote: Default::default(),
+            workspace: Default::default(),
+            look_project: (Value::Null, Value::Null),
             notebooks: HashMap::new(),
             nb_reading: HashMap::new(),
             nb_raw: HashSet::new(),
@@ -1399,9 +1410,13 @@ impl Workbench {
                 }
                 self.apply_layout_json(&v["layout"]);
                 self.apply_settings_json(&v["settings"]);
-                // Started without a file or folder: the last project again.
+                // Started without a file or folder: the last project (or
+                // workspace) again.
+                self.look_project = (v["project"].clone(), v["workspace"].clone());
                 if !self.shell.explicit_project {
-                    if let Some(p) = v["project"].as_str().map(PathBuf::from).filter(|p| p.is_dir()) {
+                    if let Some(w) = v["workspace"].as_str().map(PathBuf::from).filter(|w| w.is_file()) {
+                        self.open_workspace(&w);
+                    } else if let Some(p) = v["project"].as_str().map(PathBuf::from).filter(|p| p.is_dir()) {
                         self.shell.explorer.set_root(p);
                     }
                 }
@@ -1421,7 +1436,9 @@ impl Workbench {
                 "scheme": self.theme.scheme.name,
                 "layout": self.layout_json(),
                 "settings": self.settings_json(),
-                "project": self.shell.explorer.root.display().to_string(),
+                // (A window on another host keeps this machine's last project.)
+                "project": if turbine_host::fs::local() { json!(self.shell.explorer.root.display().to_string()) } else { self.look_project.0.clone() },
+                "workspace": if turbine_host::fs::local() { json!(self.workspace.file.as_ref().map(|f| f.display().to_string())) } else { self.look_project.1.clone() },
             });
             std::thread::spawn(move || write_whole(&p, &serde_json::to_string_pretty(&v).unwrap_or_default()));
         }
@@ -3183,6 +3200,10 @@ impl Workbench {
         if self.remote.connecting() {
             return self.remote.queue(p);
         }
+        // (A .code-workspace file: its folders, not its text.)
+        if workspace::is_workspace_file(p) {
+            return self.open_workspace(p);
+        }
         if !turbine_host::fs::local() {
             return self.open_remote(p);
         }
@@ -3411,7 +3432,7 @@ impl Workbench {
             self.sync_menu_checks();
             return;
         }
-        if self.ext_command(cmd) || self.notes_command(cmd) || self.merge_command(cmd) || self.notebook_command(cmd) || self.testing_command(cmd) || self.remote_command(cmd) {
+        if self.ext_command(cmd) || self.notes_command(cmd) || self.merge_command(cmd) || self.notebook_command(cmd) || self.testing_command(cmd) || self.remote_command(cmd) || self.workspace_command(cmd) {
             return;
         }
         let desk = self.desktop();
@@ -4384,6 +4405,10 @@ impl Workbench {
         }
         if matches!(kind.as_str(), "recent" | "calculator") {
             self.extras_dialog(d, &b);
+            return;
+        }
+        if kind == "workspace_save" {
+            self.workspace_dialog(&d, &b);
             return;
         }
         if kind.starts_with("remote_") {
@@ -5983,6 +6008,7 @@ impl App for Workbench {
         self.notebook_tick();
         self.testing_tick();
         self.remote_tick();
+        self.workspace_tick();
         self.build_tick();
         self.preview_tick(now);
         self.git_tick();
@@ -6067,6 +6093,7 @@ impl App for Workbench {
             || self.notebook_busy()
             || self.testing.busy()
             || self.remote.busy()
+            || self.workspace.busy()
             || self.preview_busy();
         let term_tick = (any_term || self.hl_pending > 0 || lsp_waiting).then(|| now + Duration::from_millis(16));
         // Servers send diagnostics unasked: look a few times a second.
@@ -7785,6 +7812,61 @@ mod tests {
         wait_until(&mut wb, "staged", |wb| wb.message.as_ref().is_some_and(|m| m.0.contains("staged")));
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "fn a() {}\nlet x = 2;\nend\nA\n");
         assert!(git(&["diff", "--cached", "--name-only"]).contains("m.rs"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A .code-workspace file: its folders in the Explorer (one named),
+    /// searched and tested together; a folder added writes the file again
+    /// (its settings kept); its own session; closed back to one folder.
+    #[test]
+    fn multi_root_workspaces() {
+        let dir = std::env::temp_dir().join(format!("turbine-ws-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for d in ["api", "web", "more"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        let dir = std::fs::canonicalize(&dir).unwrap();
+        std::fs::write(dir.join("api/test_api.py"), "def test_api():\n    needle = 1\n").unwrap();
+        std::fs::write(dir.join("web/test_web.py"), "def test_web():\n    needle = 2\n").unwrap();
+        let ws = dir.join("all.code-workspace");
+        std::fs::write(&ws, r#"{"folders": [{"path": "api"}, {"path": "web", "name": "Website"}], "settings": {"x": 1}}"#).unwrap();
+        let mut wb = Workbench::new(&[ws.clone()]);
+        wb.set_lsp_spawner(std::sync::Arc::new(|_, _| None));
+        wb.driver.cps = 0.0;
+        wb.dispatch(Event::Resize(120, 36));
+        wait_until(&mut wb, "the workspace", |wb| wb.shell.explorer.roots().len() == 2);
+        assert_eq!(wb.shell.explorer.roots(), [dir.join("api"), dir.join("web")]);
+        assert_eq!(wb.project_name(), "all (Workspace)");
+        let mut surf = Surface::new(120, 36);
+        wb.render(&mut surf);
+        let t = surf.to_text();
+        assert!(t.contains("api") && t.contains("Website") && t.contains("all (Workspace)"), "{t}");
+        // Searched together.
+        wb.shell.search.query.set("needle");
+        let roots = wb.shell.explorer.roots();
+        wb.shell.search.run(&roots);
+        wait_until(&mut wb, "the search", |wb| wb.shell.search.status.contains("results"));
+        let files: Vec<PathBuf> = wb.shell.search.hits.iter().flatten().map(|h| h.0.clone()).collect();
+        assert_eq!(files, [dir.join("api/test_api.py"), dir.join("web/test_web.py")]);
+        // Tested together.
+        wait_until(&mut wb, "the tests", |wb| wb.testing.tests.len() == 2);
+        // Quick Open lists both folders' files.
+        wb.run_command("go.file");
+        wait_until(&mut wb, "the file list", |wb| wb.shell.palette.as_mut().is_some_and(|p| {
+            p.poll();
+            p.file_count() == 2
+        }));
+        wb.shell.palette = None;
+        // A folder added: the file says so, its settings kept.
+        wb.shell.explorer.add_root(dir.join("more"));
+        wait_until(&mut wb, "the file written", |_| std::fs::read_to_string(&ws).is_ok_and(|t| t.contains("\"more\"")));
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&ws).unwrap()).unwrap();
+        assert_eq!(v["folders"][1]["name"], "Website");
+        assert_eq!(v["settings"]["x"], 1);
+        // Closed: the first folder alone.
+        wb.run_command("file.close_workspace");
+        assert_eq!(wb.shell.explorer.roots(), [dir.join("api")]);
+        assert!(wb.workspace.file.is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
