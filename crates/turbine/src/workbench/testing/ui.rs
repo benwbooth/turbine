@@ -90,6 +90,14 @@ impl Workbench {
                             apply(t, v, &cwd);
                         }
                     }
+                    // (A file that couldn't run at all: its tests failed, with why.)
+                    for (file, why) in js_file_errors(&json) {
+                        for t in self.testing.tests.iter_mut().filter(|t| t.group == g && t.file == file) {
+                            t.status = Status::Failed;
+                            t.message = why.lines().next().map(str::to_string);
+                            t.output = why.clone();
+                        }
+                    }
                 }
                 Ev::Done(k, r) => {
                     let mut out = Vec::new();

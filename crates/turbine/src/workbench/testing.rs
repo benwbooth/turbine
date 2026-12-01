@@ -950,6 +950,19 @@ fn parse_js_report(text: &str) -> Vec<(PathBuf, Verdict)> {
     out
 }
 
+/// Files the runner couldn't run at all (a syntax error, an import that
+/// fails): each file and why.
+fn js_file_errors(text: &str) -> Vec<(PathBuf, String)> {
+    let Ok(v) = serde_json::from_str::<Value>(text) else { return Vec::new() };
+    v["testResults"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|f| f["status"] == "failed" && f["assertionResults"].as_array().is_none_or(|a| a.is_empty()))
+        .map(|f| (PathBuf::from(f["name"].as_str().unwrap_or("")), f["message"].as_str().or(f["failureMessage"].as_str()).unwrap_or("The file couldn't be run").to_string()))
+        .collect()
+}
+
 /// A verdict on a test: its status (a running one's place only adds to
 /// it; once failed in a run, a parametrized test stays failed), message,
 /// place and output. `cwd`: where the runner names places from.
@@ -1084,6 +1097,9 @@ fn top() {}
         assert_eq!(v[1].at, Some(("a_test.go".into(), 7)));
         let report = r#"{"testResults":[{"name":"/p/sum.test.js","assertionResults":[{"fullName":"math adds","status":"passed","failureMessages":[]},{"fullName":"math breaks","status":"failed","failureMessages":["Error: expect(received).toBe(expected)\n\n    at Object.<anonymous> (/p/sum.test.js:9:17)"]}]}]}"#;
         let r = parse_js_report(report);
+        let broken = r#"{"testResults":[{"name":"/p/x.test.js","status":"failed","assertionResults":[],"message":"Vitest cannot be imported in a CommonJS module"}]}"#;
+        assert_eq!(js_file_errors(broken), [(PathBuf::from("/p/x.test.js"), "Vitest cannot be imported in a CommonJS module".to_string())]);
+        assert!(js_file_errors(report).is_empty());
         assert_eq!(r[0].1.status, Status::Passed);
         assert_eq!(r[1].1.status, Status::Failed);
         assert_eq!(r[1].1.at, Some(("/p/sum.test.js".into(), 9)));
