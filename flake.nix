@@ -124,30 +124,14 @@
           '';
         in
         rec {
-          turbine = pkgs.rustPlatform.buildRustPackage {
-            pname = "turbine";
-            version = "0.1.0";
-            src = pkgs.lib.cleanSource ./.;
-            inherit cargoDeps;
-            nativeBuildInputs = [ pkgs.rsync pkgs.zig_0_15 pkgs.mold pkgs.flock ];
-            buildPhase = persistentCargo "turbine" "--profile dev -p turbine";
-            installPhase = ''
-              runHook preInstall
-              install -Dm755 target/debug/turbine $out/bin/turbine
-              runHook postInstall
-            '';
-            doCheck = false;
-            meta = {
-              description = "A retro DOS-style, AI-first code editor and IDE";
-              license = pkgs.lib.licenses.mit;
-              mainProgram = "turbine";
-            };
-          };
-          # The desktop app (Qt Quick, cxx-qt): native fonts, the global menu.
-          turbine-app =
+          # Both executables (turbine in the terminal, turbine-app the Qt
+          # desktop app) in one cargo run and one build folder: the turbine
+          # crate they share compiles once, and devloop's one dev build covers
+          # both.
+          turbine =
             let qtEnv = qtEnvFor pkgs; in
             pkgs.rustPlatform.buildRustPackage {
-              pname = "turbine-app";
+              pname = "turbine";
               version = "0.1.0";
               src = pkgs.lib.cleanSource ./.;
               inherit cargoDeps;
@@ -155,9 +139,13 @@
               buildInputs = (qtFor pkgs) ++ [ pkgs.libGL qtEnv ];
               # (Qt's setup hook sets QMAKE to qtbase's alone: the merged tree's.)
               preBuild = "export QMAKE=${qtEnv}/bin/qmake";
-              buildPhase = persistentCargo "turbine-app" "--profile dev -p turbine-app";
+              buildPhase = persistentCargo "turbine" "--profile dev -p turbine -p turbine-app";
+              # Only the desktop app gets Qt's wrapper.
+              dontWrapQtApps = true;
+              postFixup = "wrapQtApp $out/bin/turbine-app";
               installPhase = ''
                 runHook preInstall
+                install -Dm755 target/debug/turbine $out/bin/turbine
                 install -Dm755 target/debug/turbine-app $out/bin/turbine-app
                 mkdir -p $out/share/applications
                 cat > $out/share/applications/turbine.desktop <<DESKTOP
@@ -176,11 +164,13 @@
               '';
               doCheck = false;
               meta = {
-                description = "Turbine's desktop app (Qt Quick)";
+                description = "A retro DOS-style, AI-first code editor and IDE (terminal and desktop app)";
                 license = pkgs.lib.licenses.mit;
-                mainProgram = "turbine-app";
+                mainProgram = "turbine";
               };
             };
+          # (The same package: both executables are in it.)
+          turbine-app = turbine;
           default = turbine;
         });
 
