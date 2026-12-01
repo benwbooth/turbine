@@ -1333,7 +1333,12 @@ impl Workbench {
     /// The active window's title (for a desktop window's title).
     pub fn title(&self) -> String {
         let t = self.windows.last().map(|w| w.win.title.clone()).unwrap_or_default();
-        // (A window on another host says which, as VS Code's does.)
+        // (A workspace's name, and the host a window is on, as VS Code's say.)
+        let t = match self.workspace.name() {
+            Some(n) if t.is_empty() => format!("{n} (Workspace)"),
+            Some(n) => format!("{t} - {n} (Workspace)"),
+            None => t,
+        };
         match &self.remote.host {
             Some(h) if t.is_empty() => format!("[SSH: {h}]"),
             Some(h) => format!("{t} [SSH: {h}]"),
@@ -1435,7 +1440,8 @@ impl Workbench {
                 "style": self.theme.style.name,
                 "scheme": self.theme.scheme.name,
                 "layout": self.layout_json(),
-                "settings": self.settings_json(),
+                // (Yours: a workspace's settings over them aren't kept.)
+                "settings": self.user_settings_json(),
                 // (A window on another host keeps this machine's last project.)
                 "project": if turbine_host::fs::local() { json!(self.shell.explorer.root.display().to_string()) } else { self.look_project.0.clone() },
                 "workspace": if turbine_host::fs::local() { json!(self.workspace.file.as_ref().map(|f| f.display().to_string())) } else { self.look_project.1.clone() },
@@ -7829,14 +7835,19 @@ mod tests {
         std::fs::write(dir.join("api/test_api.py"), "def test_api():\n    needle = 1\n").unwrap();
         std::fs::write(dir.join("web/test_web.py"), "def test_web():\n    needle = 2\n").unwrap();
         let ws = dir.join("all.code-workspace");
-        std::fs::write(&ws, r#"{"folders": [{"path": "api"}, {"path": "web", "name": "Website"}], "settings": {"x": 1}}"#).unwrap();
+        std::fs::write(&ws, r#"{"folders": [{"path": "api"}, {"path": "web", "name": "Website"}], "settings": {"x": 1, "editor.wordWrap": "on"}}"#).unwrap();
         let mut wb = Workbench::new(&[ws.clone()]);
+        let wrap_before = wb.shell.word_wrap;
         wb.set_lsp_spawner(std::sync::Arc::new(|_, _| None));
         wb.driver.cps = 0.0;
         wb.dispatch(Event::Resize(120, 36));
         wait_until(&mut wb, "the workspace", |wb| wb.shell.explorer.roots().len() == 2);
         assert_eq!(wb.shell.explorer.roots(), [dir.join("api"), dir.join("web")]);
         assert_eq!(wb.project_name(), "all (Workspace)");
+        assert!(wb.title().ends_with("all (Workspace)"), "{}", wb.title());
+        // Its settings over yours while it's open; yours what's kept.
+        assert!(wb.shell.word_wrap);
+        assert_eq!(wb.user_settings_json()["word_wrap"], json!(wrap_before));
         let mut surf = Surface::new(120, 36);
         wb.render(&mut surf);
         let t = surf.to_text();
@@ -7867,6 +7878,7 @@ mod tests {
         wb.run_command("file.close_workspace");
         assert_eq!(wb.shell.explorer.roots(), [dir.join("api")]);
         assert!(wb.workspace.file.is_none());
+        assert_eq!(wb.shell.word_wrap, wrap_before);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

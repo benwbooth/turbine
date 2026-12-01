@@ -8,6 +8,10 @@
 //! an optional name). File > Save Workspace As writes one; while one is
 //! open, adding or removing a folder writes it again (its other keys, its
 //! settings, kept). The workspace has its own session.
+//!
+//! Its settings (VS Code's names: editor.tabSize, files.trimTrailingWhitespace,
+//! ...) are used while it's open, over yours; yours are kept as they were
+//! (look.json never gets the workspace's) and come back when it closes.
 
 use super::*;
 use std::sync::mpsc::channel;
@@ -16,8 +20,11 @@ use std::sync::mpsc::channel;
 pub(super) struct Workspace {
     /// The open workspace's file.
     pub file: Option<PathBuf>,
-    /// A workspace file being read: its folders and their names.
-    loading: Option<Receiver<(PathBuf, Result<Vec<(PathBuf, Option<String>)>, String>)>>,
+    /// A workspace file being read: its folders and their names, and its settings.
+    loading: Option<Receiver<(PathBuf, Result<(Vec<(PathBuf, Option<String>)>, Value), String>)>>,
+    /// Its settings in use (Turbine's keys), and yours they're over.
+    pub overrides: Value,
+    pub user: Value,
     /// The folders as last written to the file.
     written: Vec<PathBuf>,
     /// A write under way (one at a time).
@@ -77,6 +84,59 @@ pub(super) fn parse(file: &Path, text: &str) -> Result<Vec<(PathBuf, Option<Stri
     Ok(folders)
 }
 
+/// A workspace file's settings, as Turbine's own keys: VS Code's names
+/// for what Turbine has (and "turbine.<key>" for Turbine's own).
+pub(super) fn settings_of(text: &str) -> Value {
+    let v: Value = serde_json::from_str(&turbine_services::dap::strip_jsonc(text)).unwrap_or(Value::Null);
+    let mut out = serde_json::Map::new();
+    let Some(s) = v["settings"].as_object() else { return Value::Object(out) };
+    let on = |x: &Value| match x {
+        Value::Bool(b) => Some(*b),
+        Value::String(s) => Some(!matches!(s.as_str(), "off" | "none" | "never" | "false")),
+        _ => None,
+    };
+    for (k, x) in s {
+        let (key, val) = match k.as_str() {
+            "editor.tabSize" => ("tab_size", x.as_u64().map(Value::from)),
+            "editor.insertSpaces" => ("insert_spaces", x.as_bool().map(Value::from)),
+            "editor.detectIndentation" => ("detect_indent", x.as_bool().map(Value::from)),
+            "editor.autoClosingBrackets" => ("auto_close", on(x).map(Value::from)),
+            "editor.formatOnSave" => ("format_on_save", x.as_bool().map(Value::from)),
+            "files.trimTrailingWhitespace" => ("trim_on_save", x.as_bool().map(Value::from)),
+            "files.insertFinalNewline" => ("final_newline", x.as_bool().map(Value::from)),
+            "files.autoSave" => (
+                "auto_save",
+                x.as_str().map(|a| Value::from(match a {
+                    "afterDelay" => "After Delay",
+                    "onFocusChange" | "onWindowChange" => "On Editor Change",
+                    _ => "Off",
+                })),
+            ),
+            "editor.renderWhitespace" => ("show_whitespace", on(x).map(Value::from)),
+            "editor.wordWrap" => ("word_wrap", on(x).map(Value::from)),
+            "editor.lineNumbers" => ("line_numbers", on(x).map(Value::from)),
+            "editor.bracketPairColorization.enabled" => ("rainbow_brackets", x.as_bool().map(Value::from)),
+            "editor.guides.indentation" => ("indent_guides", x.as_bool().map(Value::from)),
+            "editor.matchBrackets" => ("match_brackets", on(x).map(Value::from)),
+            "editor.inlayHints.enabled" => ("inlay_hints", on(x).map(Value::from)),
+            "editor.codeLens" => ("code_lens", x.as_bool().map(Value::from)),
+            "editor.semanticHighlighting.enabled" => ("semantic", on(x).map(Value::from)),
+            "files.exclude" | "search.exclude" => continue,
+            k => match k.strip_prefix("turbine.") {
+                Some(own) => {
+                    out.insert(own.to_string(), x.clone());
+                    continue;
+                }
+                None => continue,
+            },
+        };
+        if let Some(val) = val {
+            out.insert(key.to_string(), val);
+        }
+    }
+    Value::Object(out)
+}
+
 /// A path as a workspace file keeps it: relative to the file's folder when
 /// it's under it or near it, else whole.
 fn relative(file: &Path, p: &Path) -> String {
@@ -120,7 +180,7 @@ impl Workbench {
         let (tx, rx) = channel();
         let f = file.to_path_buf();
         std::thread::spawn(move || {
-            let r = turbine_host::fs::read_to_string(&f).map_err(|e| e.to_string()).and_then(|t| parse(&f, &t));
+            let r = turbine_host::fs::read_to_string(&f).map_err(|e| e.to_string()).and_then(|t| parse(&f, &t).map(|folders| (folders, settings_of(&t))));
             let _ = tx.send((f, r));
         });
         self.workspace.loading = Some(rx);
@@ -130,7 +190,7 @@ impl Workbench {
         if let Some(Ok((file, r))) = self.workspace.loading.as_ref().map(|rx| rx.try_recv()) {
             self.workspace.loading = None;
             match r {
-                Ok(folders) => self.use_workspace(file, folders),
+                Ok((folders, settings)) => self.use_workspace(file, folders, settings),
                 Err(e) => self.say(format!("Can't open {}: {e}", file.display())),
             }
         }
@@ -153,7 +213,8 @@ impl Workbench {
 
     /// The window becomes the workspace: its folders in the Explorer, its
     /// session.
-    fn use_workspace(&mut self, file: PathBuf, folders: Vec<(PathBuf, Option<String>)>) {
+    fn use_workspace(&mut self, file: PathBuf, folders: Vec<(PathBuf, Option<String>)>, settings: Value) {
+        self.workspace_settings(settings);
         let hidden = self.shell.explorer.show_hidden;
         self.shell.explorer = crate::views::Explorer::new(folders[0].0.clone());
         self.shell.explorer.show_hidden = hidden;
@@ -188,6 +249,32 @@ impl Workbench {
             let _ = tx.send(turbine_host::fs::write(&file, with_folders(&file, old.as_deref(), &folders)).map_err(|e| e.to_string()));
         });
         self.workspace.writing = Some(rx);
+    }
+
+    /// A workspace's settings put in place (Null: none, yours back).
+    fn workspace_settings(&mut self, overrides: Value) {
+        // (The last workspace's taken away first: yours as they were.)
+        let user = std::mem::replace(&mut self.workspace.user, Value::Null);
+        if user.is_object() {
+            self.apply_settings_json(&user);
+        }
+        self.workspace.overrides = Value::Null;
+        let Some(o) = overrides.as_object().filter(|o| !o.is_empty()) else { return };
+        let now = self.settings_json();
+        self.workspace.user = Value::Object(o.keys().filter(|k| !now[k.as_str()].is_null()).map(|k| (k.clone(), now[k.as_str()].clone())).collect());
+        self.apply_settings_json(&overrides);
+        self.workspace.overrides = overrides;
+    }
+
+    /// Settings as kept in look.json: yours, not the workspace's over them.
+    pub(super) fn user_settings_json(&self) -> Value {
+        let mut v = self.settings_json();
+        if let (Some(o), Some(u)) = (v.as_object_mut(), self.workspace.user.as_object()) {
+            for (k, x) in u {
+                o.insert(k.clone(), x.clone());
+            }
+        }
+        v
     }
 
     /// The project's name as shown: the workspace's, else the folder's.
@@ -227,6 +314,7 @@ impl Workbench {
                     self.say("No workspace is open");
                     return true;
                 }
+                self.workspace_settings(Value::Null);
                 let first = self.shell.explorer.root.clone();
                 let hidden = self.shell.explorer.show_hidden;
                 self.shell.explorer = crate::views::Explorer::new(first.clone());
@@ -305,5 +393,7 @@ mod tests {
         assert_eq!(v["folders"][3]["path"], ".");
         assert_eq!(v["settings"]["editor.tabSize"], 2);
         assert!(parse(f, r#"{"folders": []}"#).is_err());
+        let s = settings_of(r#"{"folders": [], "settings": {"editor.tabSize": 2, "files.trimTrailingWhitespace": true, "editor.renderWhitespace": "all", "files.autoSave": "afterDelay", "editor.lineNumbers": "off", "turbine.minimap": false, "python.analysis.x": 1}}"#);
+        assert_eq!(s, json!({"tab_size": 2, "trim_on_save": true, "show_whitespace": true, "auto_save": "After Delay", "line_numbers": false, "minimap": false}));
     }
 }

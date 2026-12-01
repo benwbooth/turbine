@@ -268,8 +268,15 @@ the program. Drag the scroll bar, or use the wheel, to read back.
   it gives them; File > Save Workspace As writes one. While one is open,
   adding or removing a folder writes it again, keeping its other keys
   (its settings). File > Close Workspace goes back to the first folder.
+- A workspace's settings (VS Code's names: `editor.tabSize`,
+  `editor.insertSpaces`, `files.trimTrailingWhitespace`,
+  `files.insertFinalNewline`, `editor.formatOnSave`, `files.autoSave`,
+  `editor.wordWrap`, `editor.renderWhitespace`, `editor.lineNumbers` and
+  the like; `turbine.<setting>` for Turbine's own) are used while it's
+  open, over yours. Yours aren't changed: they're back when it closes.
 - A workspace has its own session (open files, unsaved text), and the
-  last one opens again when Turbine starts with nothing to open.
+  last one opens again when Turbine starts with nothing to open. The
+  window's title names it.
 
 ## Remote over SSH
 
