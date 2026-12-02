@@ -24,6 +24,7 @@ Contents (F1); Help > Index (Shift+F1) lists its topics, and the
 - [Terminals](#terminals)
 - [Workspaces](#workspaces)
 - [Remote over SSH](#remote-over-ssh)
+- [Dev Containers](#dev-containers)
 - [Source control](#source-control)
 - [AI](#ai)
 - [Settings and looks](#settings-and-looks)
@@ -330,6 +331,33 @@ the program. Drag the scroll bar, or use the wheel, to read back.
 - The host needs a Unix shell (Linux, macOS, BSD); Windows hosts aren't
   supported yet. Debuggers Turbine installs itself are for this machine:
   on a host, the host's own are used.
+
+## Dev Containers
+
+- A project with `.devcontainer/devcontainer.json` (VS Code's format, see
+  containers.dev) can be opened in its container: File > Reopen in
+  Container, or `turbine-app devcontainer:///home/me/project`. A project
+  without one is offered a starting one (a Debian image) to edit.
+- The project folder is mounted in the container at the same path, so
+  its files are this machine's and the Explorer shows them at once.
+  Terminals, language servers, the debugger, the Testing view, build
+  tasks and notebooks run in the container (`docker exec`), with its
+  tools and its login PATH. Files outside the project that a language
+  server points to (a library's source) are read from the container.
+- Starting it (pulling the image, building the Dockerfile) goes on in the
+  background; docker's output is in Output and the status bar. The
+  container is named after the project and kept, so the next window on
+  it starts at once. File > Rebuild Container makes it afresh; Reopen
+  Locally opens the project in a window on this machine. The status
+  bar's first item (Dev Container: name) offers both too.
+- Followed from devcontainer.json: `image`, `build` (dockerfile, context,
+  args), `runArgs`, `containerEnv` and `remoteEnv`, `mounts`,
+  `remoteUser`, `postCreateCommand` (once, when the container is made;
+  else `onCreateCommand`) and `postStartCommand`. The container shares
+  this machine's network, so its ports need no forwarding. Not followed
+  yet: features and Docker Compose ones.
+- It needs docker (or a docker-compatible `docker` command) that you can
+  use without sudo.
 
 ## Source control
 

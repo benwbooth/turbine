@@ -22,6 +22,10 @@ pub(super) struct Remote {
     pub failed: Option<String>,
     /// Files asked for on the host, opened once it's connected.
     files: Vec<PathBuf>,
+    /// A dev container's project (the window is in its container, not on
+    /// an SSH host), and what docker says while it starts.
+    container: Option<PathBuf>,
+    progress: Option<Receiver<String>>,
 }
 
 impl Remote {
@@ -34,6 +38,23 @@ impl Remote {
     /// A file to open once connected.
     pub fn queue(&mut self, p: &Path) {
         self.files.push(p.to_path_buf());
+    }
+    /// A dev container being started for the window.
+    pub fn start_container(&mut self, label: String, root: PathBuf, files: Vec<PathBuf>, rx: Receiver<std::io::Result<turbine_host::Host>>, progress: Receiver<String>) {
+        self.host = Some(label.clone());
+        self.failed = None;
+        self.container = Some(root.clone());
+        self.files = files;
+        self.pending = Some((label, Some(root), rx));
+        self.progress = Some(progress);
+    }
+    /// The dev container's project, when the window is in one.
+    pub fn container_root(&self) -> Option<PathBuf> {
+        self.container.clone()
+    }
+    /// What the window is on, as its title and status bar say it.
+    pub fn kind(&self) -> &'static str {
+        if self.container.is_some() { "Dev Container" } else { "SSH" }
     }
 }
 
@@ -48,6 +69,12 @@ pub fn parse(arg: &Path) -> Option<(String, Option<PathBuf>)> {
     // ("~/x": from home.)
     let path = path.filter(|p| p != Path::new("/"));
     (!host.is_empty()).then(|| (host.to_string(), path))
+}
+
+/// `devcontainer:///path/to/project`: the project to open in its container.
+pub fn parse_container(arg: &Path) -> Option<PathBuf> {
+    let p = arg.to_str()?.strip_prefix("devcontainer://")?;
+    p.starts_with('/').then(|| PathBuf::from(p))
 }
 
 /// The arguments with a remote one taken out: (host, path, the rest).
@@ -82,6 +109,8 @@ impl Workbench {
     }
 
     pub(super) fn remote_tick(&mut self) {
+        let lines: Vec<String> = self.remote.progress.as_ref().map(|p| p.try_iter().collect()).unwrap_or_default();
+        self.container_progress(lines);
         let Some((_, _, rx)) = &self.remote.pending else { return };
         let Ok(r) = rx.try_recv() else { return };
         let (host, path, _) = self.remote.pending.take().unwrap();
@@ -94,6 +123,10 @@ impl Workbench {
                 };
                 turbine_host::set_current(h.clone());
                 turbine_host::set_workspace(vec![root.clone()]);
+                // (A container's own name, from its devcontainer.json.)
+                if let turbine_host::Host::Container(c) = &h {
+                    self.remote.host = Some(c.label.clone());
+                }
                 // (The programs Turbine looks for, looked for there at once.)
                 std::thread::spawn(move || {
                     let mut names: Vec<String> = TOOLS.iter().map(|s| s.to_string()).collect();
@@ -113,15 +146,22 @@ impl Workbench {
                 for f in std::mem::take(&mut self.remote.files) {
                     self.open_path(&f);
                 }
-                self.say(format!("Connected to {host} ({system})"));
+                if self.remote.container.is_some() {
+                    self.remote.progress = None;
+                    self.say(format!("The dev container for {host} is up"));
+                } else {
+                    self.say(format!("Connected to {host} ({system})"));
+                }
                 // (Its own session, now that it's known where.)
                 self.session.restored = false;
                 self.restore_session();
             }
             Err(e) => {
                 self.remote.failed = Some(e.to_string());
-                let d = Dialog::new("remote_failed", "Connect to Host")
-                    .body(ui::label(&format!("Couldn't connect to {host}:\n{e}")).chars(60))
+                self.remote.progress = None;
+                let what = if self.remote.container.is_some() { format!("Couldn't start the dev container for {host}:\n{e}") } else { format!("Couldn't connect to {host}:\n{e}") };
+                let d = Dialog::new("remote_failed", if self.remote.container.is_some() { "Reopen in Container" } else { "Connect to Host" })
+                    .body(ui::label(&what).chars(60))
                     .buttons(vec![ui::button("retry", "~R~etry", true), ui::button("cancel", "Close", false)]);
                 self.dialog = Some(d);
             }
@@ -133,12 +173,17 @@ impl Workbench {
     pub(super) fn remote_item(&self) -> Option<(String, String, String)> {
         let host = self.remote.host.as_ref()?;
         let icon = if self.theme.style.icons { "\u{eb39}" } else { "⇄" };
-        Some(if self.remote.connecting() {
+        let kind = self.remote.kind();
+        Some(if self.remote.connecting() && self.remote.container.is_some() {
+            (format!("{icon} Starting dev container…"), "view.output".into(), format!("Starting {host}'s dev container: Output has what docker says"))
+        } else if self.remote.connecting() {
             (format!("{icon} Connecting to {host}…"), String::new(), format!("Connecting to {host} over SSH"))
         } else if self.remote.failed.is_some() {
             (format!("{icon} {host}: not connected"), "remote.retry".into(), "Not connected: click to try again".into())
+        } else if self.remote.container.is_some() {
+            (format!("{icon} {kind}: {host}"), "remote.menu".into(), format!("This window's programs run in {host}'s dev container: click for its menu"))
         } else {
-            (format!("{icon} SSH: {host}"), "remote.menu".into(), format!("This window's files and programs are on {host}: click for its menu"))
+            (format!("{icon} {kind}: {host}"), "remote.menu".into(), format!("This window's files and programs are on {host}: click for its menu"))
         })
     }
 
@@ -159,12 +204,23 @@ impl Workbench {
                     .buttons(vec![ui::button("ok", "~C~onnect", true), ui::button("cancel", "Cancel", false)]);
                 self.dialog = Some(d);
             }
+            "remote.menu" if self.remote.container.is_some() => {
+                let host = self.remote.host.clone().unwrap_or_default();
+                let d = Dialog::new("remote_menu", &format!("Dev Container: {host}"))
+                    .body(ui::label(&format!("{host}'s programs run in its dev container (its terminals, language servers, debugger, tests and builds); its files are this machine's, mounted there.")).chars(56))
+                    .buttons(vec![ui::button("rebuild", "~R~ebuild Container", true), ui::button("locally", "Reopen ~L~ocally", false), ui::button("cancel", "Close", false)]);
+                self.dialog = Some(d);
+            }
             "remote.menu" => {
                 let host = self.remote.host.clone().unwrap_or_default();
                 let d = Dialog::new("remote_menu", &format!("SSH: {host}"))
                     .body(ui::label(&format!("This window's project is on {host}: its files, terminals, language servers, debugger, tests and git run there. Settings stay on this machine.")).chars(56))
                     .buttons(vec![ui::button("other", "~C~onnect to Another Host...", true), ui::button("local", "~L~ocal Window", false), ui::button("cancel", "Close", false)]);
                 self.dialog = Some(d);
+            }
+            "remote.retry" if self.remote.container.is_some() => {
+                let root = self.remote.container.clone().unwrap();
+                self.container_connect(root, false, Vec::new());
             }
             "remote.retry" => {
                 if let Some(host) = self.remote.host.clone() {
@@ -196,7 +252,10 @@ impl Workbench {
             ("remote_failed", "retry") => self.run_command("remote.retry"),
             ("remote_menu", "other") => self.run_command("remote.connect"),
             ("remote_menu", "local") => self.run_command("remote.local_window"),
-            ("remote_connect" | "remote_failed" | "remote_menu", _) => {}
+            ("remote_menu", "rebuild") => self.run_command("remote.rebuild_container"),
+            ("remote_menu", "locally") => self.run_command("remote.reopen_locally"),
+            ("remote_devcontainer_add", "add") => self.devcontainer_add(),
+            ("remote_connect" | "remote_failed" | "remote_menu" | "remote_devcontainer_add", _) => {}
             _ => return false,
         }
         true

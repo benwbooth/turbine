@@ -46,8 +46,9 @@ pub fn envrc_for(root: &Path) -> Option<PathBuf> {
 /// The environment for a project's tools. Never waits: the first ask
 /// starts direnv in the background and says Loading.
 pub fn project_env(root: &Path) -> Env {
-    // (On another host: all of it in the background, the UI never waiting.)
-    if !turbine_host::fs::local() {
+    // (On another host or in a container: all of it in the background, the
+    // UI never waiting.)
+    if !turbine_host::current().is_local() {
         // (Not connected yet: nothing learned, nothing kept.)
         if !turbine_host::current().is_connected() {
             return Env::Loading;
@@ -120,7 +121,7 @@ fn direnv_export(root: &Path) -> (Option<HashMap<String, String>>, Option<String
 
 /// A program found on the project's PATH (direnv's, else the process's).
 pub fn find_program(name: &str, env: &HashMap<String, String>) -> Option<PathBuf> {
-    if !turbine_host::fs::local() {
+    if !turbine_host::current().is_local() {
         return turbine_host::current().which(name, env.get("PATH").map(String::as_str), true);
     }
     if Path::new(name).is_absolute() {

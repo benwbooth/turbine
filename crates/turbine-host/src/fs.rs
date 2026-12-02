@@ -78,7 +78,9 @@ pub fn canonicalize(p: impl AsRef<Path>) -> io::Result<PathBuf> {
     current().canonicalize(p.as_ref())
 }
 
-/// Whether the window's project is on this machine.
+/// Whether the window's project files are this machine's (here, or a
+/// dev container's: the same files). Its programs may still run elsewhere:
+/// `current().is_local()` says.
 pub fn local() -> bool {
-    current().is_local()
+    current().files_local()
 }

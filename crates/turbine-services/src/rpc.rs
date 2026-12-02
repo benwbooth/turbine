@@ -33,7 +33,7 @@ pub struct RpcProcess {
 /// Is a program on PATH?
 pub fn on_path(name: &str) -> bool {
     // (On another host: asked of it once, in the background, then known.)
-    if !turbine_host::fs::local() {
+    if !turbine_host::current().is_local() {
         return turbine_host::current().which(name, None, false).is_some();
     }
     if Path::new(name).is_absolute() {

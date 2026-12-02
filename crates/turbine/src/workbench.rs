@@ -16,6 +16,8 @@ mod build;
 mod chat_pickers;
 mod debug_more;
 mod dbg_install;
+mod devcontainer;
+pub use devcontainer::read_devcontainer;
 mod docview;
 mod explorer_ops;
 mod emmet_keys;
@@ -111,7 +113,7 @@ enum RemoteOpen {
 /// picture viewer), in the cache, under its own name.
 pub(crate) fn fetch_copy(p: &Path) -> Result<PathBuf, String> {
     let host = turbine_host::current();
-    if host.is_local() {
+    if host.files_local() {
         return Ok(p.to_path_buf());
     }
     let bytes = host.read(p).map_err(|e| e.to_string())?;
@@ -590,6 +592,9 @@ fn menus() -> Vec<Menu> {
                 it("New Pro~j~ect...", "", "file.new_project"),
                 it("New ~W~indow", "Ctrl+Shift+N", "file.new_window"),
                 it("Connect to ~H~ost...", "", "remote.connect"),
+                it("Reopen in ~C~ontainer", "", "remote.reopen_in_container"),
+                it("Rebuild Container", "", "remote.rebuild_container"),
+                it("Reopen Locally", "", "remote.reopen_locally"),
                 sep(),
                 it("~O~pen File...", "F3", "file.open"),
                 it("Open ~F~older...", "", "file.open_folder"),
@@ -984,7 +989,9 @@ const DEMO_CODE: &str = "fn main() {\n    let name = \"Turbine\";\n    for i in 
 impl Workbench {
     pub fn new(files: &[PathBuf]) -> Self {
         // (ssh://host/path: a window on that host, connected in the background.)
-        let (remote_arg, files) = remote::split_args(files);
+        let container_arg = files.iter().find_map(|f| remote::parse_container(f));
+        let files: Vec<PathBuf> = files.iter().filter(|f| remote::parse_container(f).is_none()).cloned().collect();
+        let (remote_arg, files) = remote::split_args(&files);
         let files = &files[..];
         let (guide_tx, guide_rx) = std::sync::mpsc::channel();
         let mut wb = Workbench {
@@ -1130,7 +1137,12 @@ impl Workbench {
             outer: (80, 25),
             last_input: None,
         };
-        if let Some((host, path)) = remote_arg {
+        if let Some(root) = container_arg {
+            // (Its files are here: listed now; its programs wait for it.)
+            wb.shell.explorer = crate::views::Explorer::new(root.clone());
+            wb.shell.explicit_project = true;
+            wb.container_connect(root, false, files.to_vec());
+        } else if let Some((host, path)) = remote_arg {
             // (Nothing listed here meanwhile: the folder is the host's.)
             wb.shell.explorer = crate::views::Explorer::waiting(path.clone().unwrap_or_else(|| PathBuf::from("~")));
             wb.shell.explicit_project = true;
@@ -1377,9 +1389,10 @@ impl Workbench {
             Some(n) => format!("{t} - {n} (Workspace)"),
             None => t,
         };
+        let kind = self.remote.kind();
         match &self.remote.host {
-            Some(h) if t.is_empty() => format!("[SSH: {h}]"),
-            Some(h) => format!("{t} [SSH: {h}]"),
+            Some(h) if t.is_empty() => format!("[{kind}: {h}]"),
+            Some(h) => format!("{t} [{kind}: {h}]"),
             None => t,
         }
     }
@@ -3252,6 +3265,10 @@ impl Workbench {
         if !turbine_host::fs::local() {
             return self.open_remote(p);
         }
+        // (A dev container's own files outside the project are there.)
+        if !turbine_host::current().is_local() && !p.exists() && turbine_host::fs::exists(p) {
+            return self.open_remote(p);
+        }
         if !p.exists() {
             let mut d = Document::new();
             d.path = Some(p.to_path_buf());
@@ -3477,7 +3494,7 @@ impl Workbench {
             self.sync_menu_checks();
             return;
         }
-        if self.ext_command(cmd) || self.notes_command(cmd) || self.merge_command(cmd) || self.notebook_command(cmd) || self.testing_command(cmd) || self.remote_command(cmd) || self.workspace_command(cmd) {
+        if self.ext_command(cmd) || self.notes_command(cmd) || self.merge_command(cmd) || self.notebook_command(cmd) || self.testing_command(cmd) || self.remote_command(cmd) || self.devcontainer_command(cmd) || self.workspace_command(cmd) {
             return;
         }
         let desk = self.desktop();

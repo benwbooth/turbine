@@ -213,7 +213,7 @@ pub fn recipe(lang: &str) -> Option<&'static Recipe> {
 /// `{port}`, `{program}` left for the caller), TCP, request.
 pub fn installed(lang: &str) -> Option<(Vec<String>, bool, &'static str)> {
     // (Turbine's own copies are on this machine: not for another host.)
-    if !turbine_host::fs::local() {
+    if !turbine_host::current().is_local() {
         return None;
     }
     let r = recipe(lang)?;

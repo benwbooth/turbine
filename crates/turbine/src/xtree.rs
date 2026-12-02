@@ -258,7 +258,9 @@ fn worker(jobs: Receiver<Job>, done: Sender<Done>) {
                     // (To the trash, where the desktop keeps one, as Turbine's
                     // Explorer does; else gone.)
                     // (On another host: its trash only, never gone for good.)
-                    let trashed = turbine_host::command("gio").arg("trash").arg("--").arg(f.display().to_string()).output().ok().filter(|o| o.status.success()).map(|_| ());
+                    // (This machine's files, a container's too: its own trash.)
+                    let gio = if turbine_host::fs::local() { turbine_host::Host::Local.command("gio") } else { turbine_host::command("gio") };
+                    let trashed = gio.arg("trash").arg("--").arg(f.display().to_string()).output().ok().filter(|o| o.status.success()).map(|_| ());
                     let r = match trashed {
                         Some(()) => Ok(()),
                         None if !turbine_host::fs::local() => Err(std::io::Error::other("the host has no trash (gio) to move it to")),

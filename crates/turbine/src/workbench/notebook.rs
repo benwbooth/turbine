@@ -381,14 +381,18 @@ pub(super) fn venv_python(dir: &Path, root: &Path) -> Option<PathBuf> {
 
 /// Start the helper for a notebook (off the UI thread).
 fn start_kernel(name: String, cwd: PathBuf, root: PathBuf) -> Result<Kernel, String> {
-    // (The helper and Python on the window's host.)
-    let script = PathBuf::from("/tmp").join(format!("turbine-nb-kernel-{}.py", std::process::id()));
-    let script = if turbine_host::fs::local() { std::env::temp_dir().join(script.file_name().unwrap()) } else { script };
-    turbine_host::fs::write(&script, HELPER).map_err(|e| e.to_string())?;
+    // (The helper and Python on the window's host: here a file of it; on
+    // another host or in a container, given inline.)
     let python = venv_python(&cwd, &root).unwrap_or_else(|| PathBuf::from("python3"));
-    let mut child = turbine_host::command(python.display().to_string())
-        .arg("-u")
-        .arg(script.display().to_string())
+    let mut cmd = turbine_host::command(python.display().to_string()).arg("-u");
+    if turbine_host::current().is_local() {
+        let script = std::env::temp_dir().join(format!("turbine-nb-kernel-{}.py", std::process::id()));
+        std::fs::write(&script, HELPER).map_err(|e| e.to_string())?;
+        cmd = cmd.arg(script.display().to_string());
+    } else {
+        cmd = cmd.arg("-c").arg(HELPER);
+    }
+    let mut child = cmd
         .arg(&name)
         .arg(cwd.display().to_string())
         .current_dir(&cwd)

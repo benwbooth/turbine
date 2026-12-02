@@ -13,6 +13,7 @@
 
 mod sftp;
 pub mod fs;
+pub mod container;
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -70,6 +71,8 @@ pub enum Host {
     #[default]
     Local,
     Ssh(Arc<Ssh>),
+    /// A dev container: this machine's files, programs run in it.
+    Container(Arc<container::Container>),
 }
 
 impl std::fmt::Debug for Host {
@@ -77,6 +80,7 @@ impl std::fmt::Debug for Host {
         match self {
             Host::Local => write!(f, "Local"),
             Host::Ssh(s) => write!(f, "Ssh({})", s.host),
+            Host::Container(c) => write!(f, "Container({})", c.id),
         }
     }
 }
@@ -86,6 +90,7 @@ impl PartialEq for Host {
         match (self, o) {
             (Host::Local, Host::Local) => true,
             (Host::Ssh(a), Host::Ssh(b)) => a.host == b.host,
+            (Host::Container(a), Host::Container(b)) => a.id == b.id,
             _ => false,
         }
     }
@@ -120,7 +125,24 @@ impl Host {
         match self {
             Host::Local => true,
             Host::Ssh(s) => !s.offline,
+            Host::Container(c) => !c.offline,
         }
+    }
+
+    /// Whether its files are this machine's (here, or a dev container's).
+    pub fn files_local(&self) -> bool {
+        !matches!(self, Host::Ssh(_))
+    }
+
+    /// A dev container for a project folder, started (or made), what
+    /// docker says told to `progress`.
+    pub fn start_container(workspace: &Path, cfg: &container::DevContainer, rebuild: bool, progress: &dyn Fn(&str)) -> io::Result<Host> {
+        Ok(Host::Container(Arc::new(container::Container::start(workspace, cfg, rebuild, progress)?)))
+    }
+
+    /// A dev container being started: its files are here, nothing runs.
+    pub fn container_offline(workspace: &Path, label: &str) -> Host {
+        Host::Container(Arc::new(container::Container::offline(workspace, label)))
     }
 
     pub fn is_local(&self) -> bool {
@@ -132,6 +154,7 @@ impl Host {
         match self {
             Host::Local => None,
             Host::Ssh(s) => Some(&s.host),
+            Host::Container(c) => Some(&c.label),
         }
     }
 
@@ -140,6 +163,7 @@ impl Host {
         match self {
             Host::Local => std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/")),
             Host::Ssh(s) => s.home.clone(),
+            Host::Container(c) => c.home.clone(),
         }
     }
 
@@ -149,13 +173,20 @@ impl Host {
         match self {
             Host::Local => std::fs::read(p),
             Host::Ssh(s) => s.sftp()?.read(p),
+            // (Outside the project: the container's own, a library's source.)
+            Host::Container(c) if c.owns(p) => c.read_inside(p),
+            Host::Container(_) => std::fs::read(p),
         }
     }
 
     /// A file's first bytes (up to `n`, at most 32 KB), for telling what it is.
     pub fn read_head(&self, p: &Path, n: usize) -> io::Result<Vec<u8>> {
         match self {
-            Host::Local => {
+            Host::Container(c) if c.owns(p) => c.read_inside(p).map(|mut b| {
+                b.truncate(n);
+                b
+            }),
+            Host::Local | Host::Container(_) => {
                 use std::io::Read;
                 let mut buf = Vec::with_capacity(n);
                 std::fs::File::open(p)?.take(n as u64).read_to_end(&mut buf)?;
@@ -174,7 +205,7 @@ impl Host {
     /// it keeps its permissions.
     pub fn write(&self, p: &Path, data: &[u8]) -> io::Result<()> {
         match self {
-            Host::Local => std::fs::write(p, data),
+            Host::Local | Host::Container(_) => std::fs::write(p, data),
             Host::Ssh(s) => {
                 let sf = s.sftp()?;
                 let old = sf.lstat(p).ok();
@@ -200,7 +231,7 @@ impl Host {
     /// Write a file that mustn't be there yet.
     pub fn create_new(&self, p: &Path, data: &[u8]) -> io::Result<()> {
         match self {
-            Host::Local => {
+            Host::Local | Host::Container(_) => {
                 use std::io::Write;
                 std::fs::OpenOptions::new().write(true).create_new(true).open(p)?.write_all(data)
             }
@@ -211,7 +242,7 @@ impl Host {
     /// A folder's entries, sorted by name.
     pub fn read_dir(&self, p: &Path) -> io::Result<Vec<Entry>> {
         let mut out = match self {
-            Host::Local => {
+            Host::Local | Host::Container(_) => {
                 let mut v = Vec::new();
                 for e in std::fs::read_dir(p)? {
                     let e = e?;
@@ -251,7 +282,8 @@ impl Host {
     /// What a file is (through links).
     pub fn metadata(&self, p: &Path) -> io::Result<Meta> {
         match self {
-            Host::Local => std::fs::metadata(p).map(|m| Meta::of_std(&m)),
+            Host::Container(c) if c.owns(p) => c.meta_inside(p, true),
+            Host::Local | Host::Container(_) => std::fs::metadata(p).map(|m| Meta::of_std(&m)),
             Host::Ssh(s) => s.sftp()?.stat(p).map(|a| Meta::of_attrs(&a)),
         }
     }
@@ -259,7 +291,8 @@ impl Host {
     /// What a file is (a link as itself).
     pub fn symlink_metadata(&self, p: &Path) -> io::Result<Meta> {
         match self {
-            Host::Local => std::fs::symlink_metadata(p).map(|m| Meta::of_std(&m)),
+            Host::Container(c) if c.owns(p) => c.meta_inside(p, false),
+            Host::Local | Host::Container(_) => std::fs::symlink_metadata(p).map(|m| Meta::of_std(&m)),
             Host::Ssh(s) => s.sftp()?.lstat(p).map(|a| Meta::of_attrs(&a)),
         }
     }
@@ -278,14 +311,14 @@ impl Host {
 
     pub fn create_dir(&self, p: &Path) -> io::Result<()> {
         match self {
-            Host::Local => std::fs::create_dir(p),
+            Host::Local | Host::Container(_) => std::fs::create_dir(p),
             Host::Ssh(s) => s.sftp()?.mkdir(p),
         }
     }
 
     pub fn create_dir_all(&self, p: &Path) -> io::Result<()> {
         match self {
-            Host::Local => std::fs::create_dir_all(p),
+            Host::Local | Host::Container(_) => std::fs::create_dir_all(p),
             Host::Ssh(s) => {
                 let sf = s.sftp()?;
                 let mut missing = Vec::new();
@@ -309,14 +342,14 @@ impl Host {
 
     pub fn remove_file(&self, p: &Path) -> io::Result<()> {
         match self {
-            Host::Local => std::fs::remove_file(p),
+            Host::Local | Host::Container(_) => std::fs::remove_file(p),
             Host::Ssh(s) => s.sftp()?.remove(p),
         }
     }
 
     pub fn remove_dir_all(&self, p: &Path) -> io::Result<()> {
         match self {
-            Host::Local => std::fs::remove_dir_all(p),
+            Host::Local | Host::Container(_) => std::fs::remove_dir_all(p),
             Host::Ssh(s) => {
                 let sf = s.sftp()?;
                 fn rm(sf: &sftp::Sftp, p: &Path) -> io::Result<()> {
@@ -334,7 +367,7 @@ impl Host {
     /// Rename (or move), replacing what's at `to`.
     pub fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         match self {
-            Host::Local => std::fs::rename(from, to),
+            Host::Local | Host::Container(_) => std::fs::rename(from, to),
             Host::Ssh(s) => s.sftp()?.rename(from, to),
         }
     }
@@ -350,14 +383,14 @@ impl Host {
             return Ok(());
         }
         match self {
-            Host::Local => std::fs::copy(from, to).map(|_| ()),
+            Host::Local | Host::Container(_) => std::fs::copy(from, to).map(|_| ()),
             Host::Ssh(s) => s.sftp()?.write(to, &s.sftp()?.read(from)?, m.mode.map(|x| x & 0o7777), false),
         }
     }
 
     pub fn canonicalize(&self, p: &Path) -> io::Result<PathBuf> {
         match self {
-            Host::Local => std::fs::canonicalize(p),
+            Host::Local | Host::Container(_) => std::fs::canonicalize(p),
             Host::Ssh(s) => s.sftp()?.realpath(p),
         }
     }
@@ -377,10 +410,10 @@ impl Host {
                 let p = path.map(std::ffi::OsString::from).or_else(|| std::env::var_os("PATH"))?;
                 std::env::split_paths(&p).flat_map(|d| [d.join(name), d.join(format!("{name}.exe"))]).find(|p| p.is_file())
             }
-            Host::Ssh(s) if s.offline => None,
-            Host::Ssh(s) => {
+            _ => {
+                let cache = self.which_cache().filter(|_| self.is_connected())?;
                 let key = (name.to_string(), path.map(str::to_string));
-                if let Some(v) = s.which.lock().unwrap().get(&key) {
+                if let Some(v) = cache.lock().unwrap().get(&key) {
                     return v.clone();
                 }
                 if !wait {
@@ -389,16 +422,25 @@ impl Host {
                     return None;
                 }
                 self.prefetch_programs(&[name.to_string()], path);
-                s.which.lock().unwrap().get(&key).cloned().flatten()
+                cache.lock().unwrap().get(&key).cloned().flatten()
             }
+        }
+    }
+
+    /// Where programs found there are remembered (not this machine's).
+    fn which_cache(&self) -> Option<&Mutex<std::collections::HashMap<(String, Option<String>), Option<PathBuf>>>> {
+        match self {
+            Host::Local => None,
+            Host::Ssh(s) => Some(&s.which),
+            Host::Container(c) => Some(&c.which),
         }
     }
 
     /// Look for these programs on the host at once (one round trip), so
     /// asking `which` about them later doesn't wait.
     pub fn prefetch_programs(&self, names: &[String], path: Option<&str>) {
-        let Host::Ssh(s) = self else { return };
-        if names.is_empty() || s.offline {
+        let Some(cache) = self.which_cache() else { return };
+        if names.is_empty() || !self.is_connected() {
             return;
         }
         let script = names.iter().map(|n| format!("printf '%s\\t%s\\n' {} \"$(command -v {} 2>/dev/null)\"", quote(n), quote(n))).collect::<Vec<_>>().join("; ");
@@ -408,7 +450,7 @@ impl Host {
         }
         let Ok(out) = c.output() else { return };
         let text = String::from_utf8_lossy(&out.stdout);
-        let mut w = s.which.lock().unwrap();
+        let mut w = cache.lock().unwrap();
         for line in text.lines() {
             let (n, p) = line.split_once('\t').unwrap_or((line, ""));
             let p = p.trim();
@@ -450,6 +492,8 @@ impl Host {
         match self {
             Host::Local => argv.to_vec(),
             Host::Ssh(s) if s.offline => vec!["sh".into(), "-c".into(), format!("echo {}; read _", quote(&format!("Not connected to {}.", s.host)))],
+            Host::Container(c) if c.offline => vec!["sh".into(), "-c".into(), format!("echo {}; read _", quote(&format!("The dev container {} isn't up yet.", c.label)))],
+            Host::Container(c) => c.terminal_argv(cwd, argv),
             Host::Ssh(s) => {
                 let run = if argv.is_empty() { r#"exec "${SHELL:-sh}" -l"#.to_string() } else { format!("exec {}", argv.iter().map(|a| quote(a)).collect::<Vec<_>>().join(" ")) };
                 let inner = format!("cd {} 2>/dev/null; {run}", quote(&cwd.to_string_lossy()));
@@ -562,6 +606,14 @@ impl Cmd {
                 c.stdin(Stdio::null());
                 c
             }
+            Host::Container(c) if c.offline => {
+                let mut c2 = Command::new("sh");
+                c2.arg("-c").arg(format!("echo {} >&2; exit 255", quote(&format!("The dev container {} isn't up yet", c.label))));
+                c2.stdin(Stdio::null());
+                c2
+            }
+            // (In the container: the script, its folder and variables, run there.)
+            Host::Container(c) => c.exec_cmd(None, &self.script(), false),
             Host::Ssh(s) if s.offline => {
                 let mut c = Command::new("sh");
                 c.arg("-c").arg(format!("echo {} >&2; exit 255", quote(&format!("Not connected to {}", s.host))));

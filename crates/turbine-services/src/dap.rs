@@ -136,7 +136,7 @@ pub fn prepare(lang: &str, file: &Path, root: &Path) -> Prep {
     let mut p = Prep { build: None, program: file.to_path_buf(), cwd: root.to_path_buf(), extra: Value::Null, adapter_lang: None, external: None };
     // A DOS program: DJGPP's through GDB (a stub in the program, COM1 over
     // TCP from DOSBox-X); Watcom's and Turbo C++'s own debuggers in DOSBox-X.
-    if matches!(lang, "c" | "cpp") && turbine_host::fs::local() {
+    if matches!(lang, "c" | "cpp") && turbine_host::current().is_local() {
         if let Some(tc) = crate::dos::toolchain(file, root) {
             return dos_prep(tc, file, root);
         }
