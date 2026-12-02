@@ -1128,15 +1128,6 @@ impl Workbench {
     }
 
     /// The chat's mode pill and its field's hint.
-    pub(super) fn chat_mode_label(&self, icons: bool) -> (String, &'static str) {
-        match (self.shell.chat_agent, icons) {
-            (true, true) => (" \u{f06a9} Agent ".into(), "What should the agent do? (Enter)"),
-            (true, false) => (" Agent ".into(), "What should the agent do? (Enter)"),
-            (false, true) => (" \u{eac7} Ask ".into(), "Ask about the code… (Enter)"),
-            (false, false) => (" Ask ".into(), "Ask about the code… (Enter)"),
-        }
-    }
-
     // ---- remembering the layout --------------------------------------------------------
 
     pub(super) fn layout_json(&self) -> Value {
@@ -2314,7 +2305,6 @@ impl Workbench {
                 Some(Tab::Pane(id)) => {
                     if self.windows.iter().any(|w| w.win.id == id && w.special == Some("chat")) {
                         let cl = self.chat_layout(r);
-                        pn = pn.child(Node::new("chat.mode", "button", if self.shell.chat_agent { "Mode: Agent" } else { "Mode: Ask" }, cl.pill));
                         pn = pn.child(
                             Node::new("chat.input", "input", "Ask AI", cl.field).focused(self.shell.focus == Focus::Chat).value(self.shell.chat_box.text.clone()),
                         );

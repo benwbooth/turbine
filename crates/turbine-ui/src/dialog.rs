@@ -937,7 +937,7 @@ impl Dialog {
             },
             Control::Input { id, value, cursor, fresh, .. } => {
                 // Ctrl+A: all of it highlighted (typing replaces it).
-                if ev.key == Key::Char('a') && ev.mods.ctrl && !ev.mods.alt {
+                if matches!(ev.key, Key::Char('a' | 'A')) && ev.mods.ctrl && !ev.mods.alt {
                     *fresh = !value.is_empty();
                     *cursor = value.len();
                     return DialogResult::None;

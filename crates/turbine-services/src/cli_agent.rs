@@ -86,6 +86,9 @@ pub struct Spec {
     pub cwd: PathBuf,
     /// Where a run may write its config (Gemini's settings file).
     pub scratch: PathBuf,
+    /// The conversation to go on with (its session id, from an earlier
+    /// run's CliEvent::Session): it remembers what was said and done.
+    pub resume: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -113,6 +116,9 @@ pub fn command(spec: &Spec) -> (Vec<String>, Vec<(String, String)>) {
             if !model.is_empty() {
                 v.extend(["--model".into(), model.into()]);
             }
+            if let Some(id) = &spec.resume {
+                v.extend(["--resume".into(), id.clone()]);
+            }
             v.push(spec.prompt.clone());
         }
         CliKind::Codex => {
@@ -131,7 +137,11 @@ pub fn command(spec: &Spec) -> (Vec<String>, Vec<(String, String)>) {
             if !model.is_empty() {
                 v.extend(["-m".into(), model.into()]);
             }
-            v.push(with_system(spec));
+            // (Going on: its instructions were in the first message.)
+            match &spec.resume {
+                Some(id) => v.extend(["resume".into(), id.clone(), spec.prompt.clone()]),
+                None => v.push(with_system(spec)),
+            }
         }
         CliKind::Gemini => {
             v.extend(["-o", "stream-json"].map(String::from));
@@ -156,7 +166,10 @@ pub fn command(spec: &Spec) -> (Vec<String>, Vec<(String, String)>) {
             if !model.is_empty() {
                 v.extend(["-m".into(), model.into()]);
             }
-            v.extend(["-p".into(), with_system(spec)]);
+            match &spec.resume {
+                Some(_) => v.extend(["--resume".into(), "latest".into(), "-p".into(), spec.prompt.clone()]),
+                None => v.extend(["-p".into(), with_system(spec)]),
+            }
         }
     }
     (v, env)
@@ -188,6 +201,8 @@ pub enum CliEvent {
     Tool { name: String, args: Value },
     /// A tool's answer came back.
     ToolDone { ok: bool, text: String },
+    /// The conversation's id, to go on with it next time (Spec::resume).
+    Session(String),
     /// It finished (an error when it failed).
     Finished { error: Option<String> },
 }
@@ -213,6 +228,9 @@ pub fn parse_line(kind: CliKind, line: &str, streamed: &mut bool) -> Vec<CliEven
         CliKind::Claude => match v["type"].as_str().unwrap_or("") {
             // (Signed in with your account: "none". Anything else is a key.)
             "system" if v["subtype"] == "init" => {
+                if let Some(id) = v["session_id"].as_str() {
+                    out.push(CliEvent::Session(id.to_string()));
+                }
                 if let Some(src) = v["apiKeySource"].as_str().filter(|s| *s != "none") {
                     out.push(CliEvent::Text(format!("*(Claude Code is using an API key from {src}, not your account: run `claude` and /login)*\n\n")));
                 }
@@ -261,6 +279,7 @@ pub fn parse_line(kind: CliKind, line: &str, streamed: &mut bool) -> Vec<CliEven
         CliKind::Codex => {
             let item = &v["item"];
             match (v["type"].as_str().unwrap_or(""), item["type"].as_str().unwrap_or("")) {
+                ("thread.started", _) => out.push(CliEvent::Session(s(&v["thread_id"]))),
                 ("item.completed", "agent_message") => out.push(CliEvent::Text(format!("{}\n", s(&item["text"])))),
                 ("item.completed", "reasoning") => out.push(CliEvent::Thinking(format!("{}\n", s(&item["text"])))),
                 ("item.started", "mcp_tool_call") => out.push(CliEvent::Tool { name: tool_name(item["tool"].as_str().unwrap_or("")), args: item["arguments"].clone() }),
@@ -276,6 +295,7 @@ pub fn parse_line(kind: CliKind, line: &str, streamed: &mut bool) -> Vec<CliEven
             }
         }
         CliKind::Gemini => match v["type"].as_str().unwrap_or("") {
+            "init" => out.push(CliEvent::Session("latest".into())),
             "message" if v["role"] == "assistant" => out.push(CliEvent::Text(s(&v["content"]))),
             "tool_use" => out.push(CliEvent::Tool { name: tool_name(v["tool_name"].as_str().unwrap_or("")), args: v["parameters"].clone() }),
             "tool_result" => out.push(CliEvent::ToolDone { ok: v["status"] != "error", text: v["output"].as_str().map(str::to_string).unwrap_or_else(|| s(&v["error"]["message"])) }),
@@ -402,6 +422,7 @@ mod tests {
             agent: agent.then(|| AgentSetup { system: "SYS".into(), mcp: vec!["/bin/turbine".into(), "mcp".into(), "--socket".into(), "/run/t.sock".into()] }),
             cwd: "/".into(),
             scratch: std::env::temp_dir().join("turbine-cli-agent-test"),
+            resume: None,
         }
     }
 

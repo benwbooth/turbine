@@ -58,6 +58,9 @@ impl Workbench {
         let Some((pr, which, _)) = self.chat_pickers(r).into_iter().find(|(pr, _, _)| pr.contains(at)) else { return false };
         if self.ai.is_none() {
             self.start_ai();
+        } else if which == "model" {
+            // (Asked again: a hub that wasn't there may be.)
+            self.ai.as_mut().unwrap().refresh();
         }
         let (items, acts, sel): (Vec<(String, String)>, Vec<String>, usize) = match which {
             "model" => {

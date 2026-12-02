@@ -217,9 +217,15 @@ struct AgentRun {
     /// The person said yes to all terminal commands this run.
     terminal_ok: bool,
     turns: usize,
+    /// The person's message (for the conversation), and what it answered.
+    user: String,
+    answer: String,
 }
 
-const AGENT_PROMPT: &str = "You are Turbine's agent. Turbine is a DOS-style code editor (menus, windows, \
+const AGENT_PROMPT: &str = "You are the AI in Turbine's chat, and you can work the whole IDE yourself. Answer questions \
+in plain text (Markdown). When the person asks you to do something in the IDE (start a project, write or change code, \
+build, run, debug, use git, search, change a setting...), do it yourself with the tools, step by step on screen; never \
+tell them to do it themselves or hand them code to paste. Turbine is a DOS-style code editor (menus, windows, \
 dialogs, editors, terminals) and you work it like a person, with tools: look at the screen, open menus, \
 click widgets, type, press keys, read a window's text, wait for text. The person watches everything you \
 do. Start with look. After each action that changes the screen, look again before the next. To write \
@@ -229,7 +235,8 @@ task is done, answer briefly in plain text without calling a tool.\n\nUse Turbin
 File > New Project... starts a project from a template (a page of them: Rust, C, Python, web, ... and DOS games with \
 DJGPP, Open Watcom or Turbo C++, mode 13h graphics, run in DOSBox-X); its dialog asks the name and the folder. \
 Run > Make builds the project (a DOS one with its DOS compiler, which Turbine fetches itself the first time: \
-don't look for compilers, just Make and wait for the Output panel to say it finished, which can take minutes), \
+don't look for compilers, just Make; it's done when the Output panel says \"succeeded\" or \"failed\": wait for \
+\"succeeded\" (a few minutes at most the first time) and read the Output panel if it failed), \
 Run > Run runs it, Run > Start Debugging debugs it. \
 The keys differ by keymap: use the menu tool (menus show their shortcuts) rather than guessing keys. \
 A dialog's text field starts with its text selected (typing replaces it) when reached with Tab; after a click \
@@ -558,6 +565,9 @@ pub struct Workbench {
     agent: Option<AgentRun>,
     /// A modifier key down, maybe to be tapped alone.
     taps: turbine_ui::TapWatch,
+    /// The chat's CLI conversation to go on with: (which CLI, model and
+    /// project; its session id).
+    chat_cli_session: Option<(String, String)>,
     /// Each terminal's output as last kept (a hash of its screen).
     session_terms: HashMap<u32, u64>,
     session_terms_at: Option<Instant>,
@@ -1184,6 +1194,7 @@ impl Workbench {
             pending_question: None,
             agent: None,
             taps: Default::default(),
+            chat_cli_session: None,
             session_terms: HashMap::new(),
             session_terms_at: None,
             front_seen: None,
@@ -2261,28 +2272,11 @@ impl Workbench {
     /// Ask, with context the person attached (else the code around the
     /// cursor).
     fn ask_with(&mut self, q: &str, attached: &str) {
-        let Some(model) = self.chat_model() else {
-            // The model list may not be here yet: ask when it is.
-            self.pending_question = Some(q.to_string());
-            self.say("Waiting for the AI model list...");
-            return;
-        };
-        if self.chat_history.is_empty() {
-            self.chat_history.push(ChatMessage {
-                role: "system".into(),
-                content: "You are the assistant inside Turbine, a retro DOS-style code editor. Answer briefly, in Markdown, with code in fenced blocks.".into(),
-            });
-        }
+        // (What the editor shows, so "this file" means something; the AI
+        // can look and read for more.)
         let ctx = if attached.trim().is_empty() { self.chat_context() } else { attached.to_string() };
-        self.chat_history.push(ChatMessage { role: "user".into(), content: format!("{q}\n\n{ctx}") });
-        let shown = if model.label.is_empty() { model.name.clone() } else { model.label.clone() };
-        self.append_chat(&format!("\n## You\n\n{q}\n\n## {shown}\n\n"));
-        // (A model starting, or thinking first, takes a while: say so.)
-        self.chat_wait = self.windows.iter().find(|w| w.special == Some("chat")).map(|w| w.ed.doc.rope.len_chars());
-        self.append_chat(CHAT_WAIT);
-        let msgs = self.chat_history.clone();
-        let id = self.ai.as_mut().unwrap().chat(&model, msgs);
-        self.chat_streaming = Some((id, String::new()));
+        let for_model = if ctx.trim().is_empty() { q.to_string() } else { format!("{q}\n\n{ctx}") };
+        self.chat_turn(q, &for_model);
     }
 
     /// Take the chat's "thinking…" away (its answer is coming, or failed).
@@ -2382,23 +2376,39 @@ impl Workbench {
         self.dialog = Some(d);
     }
 
+    /// The agent dialog's task (Ctrl+I), or a task from elsewhere: a turn
+    /// of the chat.
     fn start_agent(&mut self, task: &str) {
+        self.chat_turn(task, task);
+    }
+
+    /// One message to the AI (`shown` in the log; `for_model` with any
+    /// context): it answers, and does what's asked with the IDE's tools,
+    /// on screen. One conversation: it remembers earlier messages (a CLI's
+    /// session, else the history sent again).
+    pub(super) fn chat_turn(&mut self, shown: &str, for_model: &str) {
         let Some(model) = self.chat_model() else {
-            self.pending_task = Some(task.to_string());
+            self.pending_task = Some(for_model.to_string());
             self.say("Waiting for the AI model list...");
             return;
         };
         if self.agent.is_some() || self.cli_agent.is_some() {
-            self.say("An agent is already working: AI > Stop Agent first");
+            self.say("The AI is still working: AI > Stop Agent first");
             return;
         }
-        if self.start_cli_agent(&model, task) {
+        let label = if model.label.is_empty() { model.name.clone() } else { model.label.clone() };
+        self.append_chat(&format!("\n## You\n\n{shown}\n\n## {label}\n\n"));
+        // (A model starting, or thinking first, takes a while: say so.)
+        self.chat_wait = self.windows.iter().find(|w| w.special == Some("chat")).map(|w| w.ed.doc.rope.len_chars());
+        self.append_chat(CHAT_WAIT);
+        if self.start_cli_agent(&model, shown, for_model) {
             return;
         }
-        self.append_chat(&format!("\n## Agent task\n\n{task}\n\n*({} is working; Esc stops it)*\n\n", model.name));
-        let messages = vec![json!({"role": "system", "content": AGENT_PROMPT}), json!({"role": "user", "content": task})];
+        let mut messages = vec![json!({"role": "system", "content": AGENT_PROMPT})];
+        messages.extend(self.chat_history.iter().filter(|m| m.role != "system").map(|m| json!({"role": m.role, "content": m.content})));
+        messages.push(json!({"role": "user", "content": for_model}));
         let id = self.ai.as_mut().unwrap().chat_with_tools(&model, messages.clone(), crate::tools::openai_tools());
-        self.driver.agent_name = format!("Agent ({})", model.name);
+        self.driver.agent_name = format!("AI ({})", model.name);
         self.agent = Some(AgentRun {
             model,
             messages,
@@ -2408,6 +2418,8 @@ impl Workbench {
             approving: None,
             terminal_ok: false,
             turns: 0,
+            user: shown.to_string(),
+            answer: String::new(),
         });
     }
 
@@ -2429,6 +2441,8 @@ impl Workbench {
         }
         a.waiting = None;
         a.turns += 1;
+        self.clear_chat_wait();
+        let Some(a) = &mut self.agent else { return };
         a.messages.push(message.clone());
         let text = message["content"].as_str().unwrap_or("").trim().to_string();
         let calls: Vec<(String, String, Value)> = message["tool_calls"]
@@ -2449,12 +2463,15 @@ impl Workbench {
         let too_long = a.turns > 40;
         a.calls.extend(calls);
         if !text.is_empty() {
+            a.answer.push_str(&text);
+            a.answer.push_str("\n\n");
             self.append_chat(&format!("{text}\n\n"));
         }
         if done {
-            self.agent = None;
+            let a = self.agent.take().unwrap();
             self.driver.agent_name = "Agent".into();
-            self.append_chat("*(Agent finished)*\n");
+            self.chat_history.push(ChatMessage { role: "user".into(), content: a.user });
+            self.chat_history.push(ChatMessage { role: "assistant".into(), content: a.answer.trim().to_string() });
         } else if too_long {
             self.stop_agent("too many steps");
         }
@@ -2523,6 +2540,10 @@ impl Workbench {
 
     fn models_dialog(&mut self) {
         self.start_ai();
+        // (Asked again: what's loaded changes; a hub that wasn't there may be.)
+        if let Some(a) = &mut self.ai {
+            a.refresh();
+        }
         let Some(a) = &self.ai else { return };
         if a.models.is_empty() {
             self.say("No AI models found yet (looking...)");
@@ -11282,7 +11303,12 @@ mod tests {
                 let mut body = vec![0; len];
                 r.read_exact(&mut body).unwrap();
                 let mut w = conn;
-                if first.contains("/v1/chat/completions") {
+                let req: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                if first.contains("/v1/chat/completions") && req["stream"] == false {
+                    // (A turn of the chat, which can use the IDE's tools.)
+                    let out = json!({"choices": [{"message": {"role": "assistant", "content": "Hello <think>hmm</think>world"}}]}).to_string();
+                    let _ = write!(w, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}", out.len());
+                } else if first.contains("/v1/chat/completions") {
                     let chunk = |t: &str| format!("data: {}\n\n", json!({"choices": [{"delta": {"content": t}}]}));
                     let out = format!("{}{}{}data: [DONE]\n\n", chunk("Hello"), chunk(" <think>hmm</think>"), chunk("world"));
                     let _ = write!(w, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}", out.len());
@@ -11309,9 +11335,10 @@ mod tests {
             chat: true,
             ..Default::default()
         }]));
-        // Chat: the answer streams into the AI Chat window, thinking left out.
+        // Chat: the answer comes into the AI Chat window, thinking left out
+        // (the AI could also have worked the IDE with its tools).
         wb.ask("what does this do?");
-        wait_until(&mut wb, "chat answer", |wb| wb.chat_streaming.is_none());
+        wait_until(&mut wb, "chat answer", |wb| wb.agent.is_none() && !wb.chat_history.is_empty());
         let chat = wb.windows.iter().find(|w| w.special == Some("chat")).unwrap().ed.doc.rope.to_string();
         assert!(chat.contains("## You\n\nwhat does this do?"), "{chat}");
         assert!(wb.windows.last().unwrap().special.is_none(), "the chat window doesn't take focus");
@@ -11373,10 +11400,6 @@ mod tests {
         keys(&mut wb, &["Enter"]);
         assert_eq!(text(&mut wb), "Hello world\nkeep");
         assert!(wb.windows.last().unwrap().ed.found.is_empty(), "no highlight left");
-        // The chat's mode: Ctrl+. switches Ask to Agent.
-        keys(&mut wb, &["Ctrl+L", "Ctrl+."]);
-        assert!(wb.shell.chat_agent);
-        assert_eq!(wb.tree().find_target("chat.mode").map(|n| n.name.clone()).as_deref(), Some("Mode: Agent"));
     }
 
     /// A pretend tool-calling model: answers each chat turn from a script,
@@ -11456,7 +11479,9 @@ mod tests {
         assert!(tool_msg["content"].as_str().unwrap().contains("Widgets:"), "{tool_msg}");
         let chat = wb.windows.iter().find(|w| w.special == Some("chat")).unwrap().ed.doc.rope.to_string();
         assert!(chat.contains("▶ menu \"File/New Text File\""), "{chat}");
-        assert!(chat.contains("I wrote the greeting.") && chat.contains("Agent finished"), "{chat}");
+        assert!(chat.contains("I wrote the greeting."), "{chat}");
+        // (Remembered for the next message.)
+        assert_eq!(wb.chat_history.last().unwrap().content, "I wrote the greeting.");
     }
 
     #[test]

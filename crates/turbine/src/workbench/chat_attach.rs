@@ -28,14 +28,13 @@ pub(super) struct ChatLayout {
     /// The line with the model and thinking pickers.
     pub divider: i32,
     pub chips: Option<Rect>,
-    pub pill: Rect,
     pub field: Rect,
 }
 
 impl Workbench {
     pub(super) fn chat_layout(&self, r: Rect) -> ChatLayout {
-        let (mode, _) = self.chat_mode_label(self.theme.style.icons);
-        let pill_w = str_width(&mode) as i32 + if self.theme.style.icons { 2 } else { 0 };
+        // (No mode any more: the AI answers and works the IDE alike.)
+        let pill_w = 0;
         let fx = r.x + 2 + pill_w;
         let fw = (r.right() - 1 - fx).max(8);
         let rows = self.shell.chat_box.height((fw - 4).max(4) as usize) as i32;
@@ -47,7 +46,6 @@ impl Workbench {
         ChatLayout {
             divider: top - 1 - chips,
             chips: (chips > 0).then(|| Rect::new(r.x + 1, top - 1, r.w - 2, 1)),
-            pill: Rect::new(r.x + 1, top, pill_w, 1),
             field: Rect::new(fx, top, fw, rows),
         }
     }
@@ -62,18 +60,7 @@ impl Workbench {
         let s = &theme.scheme;
         let l = self.chat_layout(r);
         c.fill(Rect::new(r.x + 1, l.divider + 1, r.w - 2, r.bottom() - 2 - l.divider), " ", s.panel);
-        let (mode, hint) = self.chat_mode_label(theme.style.icons);
-        let pill = s.menu_selected;
-        let mut px = l.pill.x;
-        if theme.style.icons {
-            c.print(px, l.pill.y, crate::dock::CAP_LEFT, Style::new(pill.bg, s.panel.bg));
-            px += 1;
-        }
-        let px = c.print(px, l.pill.y, &mode, pill);
-        if theme.style.icons {
-            c.print(px, l.pill.y, crate::dock::CAP_RIGHT, Style::new(pill.bg, s.panel.bg));
-        }
-        let hint = if self.shell.chat_box.attached.is_empty() { hint.to_string() } else { "Ask about what's attached… (Enter)".into() };
+        let hint = if self.shell.chat_box.attached.is_empty() { "Ask, or tell it what to do… (Enter)".to_string() } else { "Ask about what's attached… (Enter)".into() };
         let hint = format!("{hint}  @ adds context");
         self.shell.chat_box.draw(c, l.chips, l.field, theme, focused, &hint, &self.shell.explorer.root);
     }
@@ -125,10 +112,7 @@ impl Workbench {
                 _ => {}
             }
         }
-        if k.is_ctrl('.') {
-            self.shell.chat_agent = !self.shell.chat_agent;
-            return;
-        }
+
         match k.key {
             Key::Esc => self.focus_editor(),
             Key::Enter if k.mods.shift && !k.mods.ctrl && !k.mods.alt => self.shell.chat_box.insert("\n"),
@@ -212,14 +196,9 @@ impl Workbench {
         }
         if let Some((_, _, rx)) = &self.chat.sending {
             if let Ok(ctx) = rx.try_recv() {
-                let (q, agent, _) = self.chat.sending.take().unwrap();
-                if agent {
-                    let task = if ctx.trim().is_empty() { q.clone() } else { format!("{q}\n\nContext the person attached:\n\n{ctx}") };
-                    self.append_chat(&format!("\n## You (to the agent)\n\n{q}\n\n"));
-                    self.start_agent(&task);
-                } else {
-                    self.ask_with(&q, &ctx);
-                }
+                let (q, _, _) = self.chat.sending.take().unwrap();
+                let ctx = if ctx.trim().is_empty() { ctx } else { format!("Context the person attached:\n\n{ctx}") };
+                self.ask_with(&q, &ctx);
             }
         }
     }
@@ -265,7 +244,7 @@ impl Workbench {
             }
             let _ = tx.send(out);
         });
-        self.chat.sending = Some((q, self.shell.chat_agent, rx));
+        self.chat.sending = Some((q, true, rx));
     }
 
     /// An @special's text, from what's open.
@@ -328,7 +307,6 @@ impl Workbench {
                 return true;
             }
         }
-        let l = self.chat_layout(r);
         self.shell.focus = Focus::Chat;
         // A chip's ×: it goes.
         let hit = self.shell.chat_box.chip_rects.borrow().iter().position(|(_, x)| x.contains(at));
@@ -349,9 +327,6 @@ impl Workbench {
             }
             self.chat_mention_update();
             return true;
-        }
-        if l.pill.contains(at) {
-            self.shell.chat_agent = !self.shell.chat_agent;
         }
         true
     }

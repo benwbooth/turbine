@@ -14,6 +14,11 @@ pub(super) struct CliAgentRun {
     run: CliRun,
     /// Its words are being written to the log (a step ends the paragraph).
     talking: bool,
+    /// The person's message and the words it answered (the conversation).
+    user: String,
+    answer: String,
+    /// Which CLI and model (a session goes on only with the same one).
+    key: String,
 }
 
 /// A tool call as the log shows it (`▶ menu "File/New"`).
@@ -45,28 +50,32 @@ pub(super) fn wrap(text: &str, width: usize) -> String {
 }
 
 impl Workbench {
-    /// Start a CLI agent on the task. False when it can't (said why).
-    pub(super) fn start_cli_agent(&mut self, model: &ai::Model, task: &str) -> bool {
-        let Some(kind) = model.cli() else { return false };
+    /// The turn run by a coding-agent CLI, when the model is one (or the
+    /// hub's, with that CLI here). False when it isn't.
+    pub(super) fn start_cli_agent(&mut self, model: &ai::Model, shown: &str, for_model: &str) -> bool {
+        let Some((kind, bin, cli_model)) = model.as_cli() else { return false };
         let Some(sock) = self.socket_path.clone() else {
-            self.append_chat(&format!("\n*({} needs Turbine's automation socket, which is off (--no-automation))*\n", kind.label()));
+            self.append_chat(&format!("*({} needs Turbine's automation socket, which is off (--no-automation))*\n", kind.label()));
             return true;
         };
         let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "turbine".into());
         let cwd = self.project_root();
         let scratch = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join(format!("turbine-agent-{}", std::process::id()));
+        let key = format!("{}|{cli_model}|{}", kind.bin(), cwd.display());
+        // (The same conversation: its session goes on.)
+        let resume = self.chat_cli_session.as_ref().filter(|(k, _)| *k == key).map(|(_, id)| id.clone());
         let spec = Spec {
             kind,
-            bin: PathBuf::from(&model.base),
-            model: model.cli_model(),
-            prompt: task.to_string(),
+            bin,
+            model: cli_model,
+            prompt: for_model.to_string(),
             agent: Some(AgentSetup { system: AGENT_PROMPT.to_string(), mcp: vec![exe, "mcp".into(), "--socket".into(), sock.display().to_string()] }),
             cwd,
             scratch,
+            resume,
         };
-        self.append_chat(&format!("\n## Agent task\n\n{task}\n\n*({} is working; AI > Stop Agent, or Esc while it moves, stops it)*\n\n", model.label));
-        self.driver.agent_name = format!("Agent ({})", kind.label());
-        self.cli_agent = Some(CliAgentRun { run: CliRun::start(spec), talking: false });
+        self.driver.agent_name = format!("AI ({})", kind.label());
+        self.cli_agent = Some(CliAgentRun { run: CliRun::start(spec), talking: false, user: shown.to_string(), answer: String::new(), key });
         true
     }
 
@@ -84,11 +93,19 @@ impl Workbench {
         let Some(r) = &self.cli_agent else { return };
         let events = r.run.poll();
         for e in events {
+            if !matches!(e, CliEvent::Session(_) | CliEvent::Thinking(_)) {
+                self.clear_chat_wait();
+            }
             let Some(r) = &mut self.cli_agent else { return };
             match e {
                 CliEvent::Text(t) => {
                     r.talking = true;
+                    r.answer.push_str(&t);
                     self.append_chat(&t);
+                }
+                CliEvent::Session(id) => {
+                    let key = r.key.clone();
+                    self.chat_cli_session = Some((key, id));
                 }
                 CliEvent::Thinking(_) => {}
                 CliEvent::Tool { name, args } => {
@@ -100,12 +117,18 @@ impl Workbench {
                     self.append_chat(&format!("   → {short}\n"));
                 }
                 CliEvent::Finished { error } => {
-                    self.cli_agent = None;
+                    let r = self.cli_agent.take().unwrap();
                     self.driver.agent_name = "Agent".into();
-                    self.append_chat(&match error {
-                        None => "\n\n*(Agent finished)*\n".to_string(),
-                        Some(e) => format!("\n\n*(Agent stopped: {e})*\n"),
-                    });
+                    self.chat_history.push(ChatMessage { role: "user".into(), content: r.user });
+                    self.chat_history.push(ChatMessage { role: "assistant".into(), content: r.answer.trim().to_string() });
+                    match error {
+                        None => self.append_chat("\n\n"),
+                        Some(e) => {
+                            // (A session it couldn't go on with: a new one next time.)
+                            self.chat_cli_session = None;
+                            self.append_chat(&format!("\n\n*(Stopped: {e})*\n"));
+                        }
+                    }
                     return;
                 }
             }

@@ -96,6 +96,7 @@ impl Workbench {
             "chat": {
                 "history": self.chat_history.iter().map(|m| json!({"role": m.role, "content": m.content})).collect::<Vec<_>>(),
                 "draft": self.shell.chat_box.text,
+                "cli_session": self.chat_cli_session.as_ref().map(|(k, id)| json!([k, id])),
                 "cursor": self.shell.chat_box.cursor,
                 "attached": self.shell.chat_box.attached.iter().map(attach_json).collect::<Vec<_>>(),
             },
@@ -427,6 +428,9 @@ impl Workbench {
                 .flatten()
                 .filter_map(|m| Some(ChatMessage { role: m["role"].as_str()?.to_string(), content: m["content"].as_str()?.to_string() }))
                 .collect();
+        }
+        if let (Some(k), Some(id)) = (v["cli_session"][0].as_str(), v["cli_session"][1].as_str()) {
+            self.chat_cli_session.get_or_insert_with(|| (k.to_string(), id.to_string()));
         }
         let b = &mut self.shell.chat_box;
         if b.text.is_empty() && b.attached.is_empty() {

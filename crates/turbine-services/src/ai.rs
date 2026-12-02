@@ -113,6 +113,24 @@ pub fn cli_models() -> Vec<Model> {
 }
 
 impl Model {
+    /// A coding-agent CLI to run this model as Turbine's agent: one of the
+    /// CLIs Turbine found, or the hub's Claude Code / Codex / Gemini CLI
+    /// model when that CLI is here too (the hub only answers a step at a
+    /// time; the CLI itself works the IDE through MCP, remembering the
+    /// conversation). (kind, program, its model name or "".)
+    pub fn as_cli(&self) -> Option<(CliKind, std::path::PathBuf, String)> {
+        if let Some(k) = self.cli() {
+            return Some((k, self.base.clone().into(), self.cli_model()));
+        }
+        if !self.via_hub {
+            return None;
+        }
+        let k = CliKind::ALL.into_iter().find(|k| self.provider == k.bin())?;
+        let bin = cli_agent::which(k.bin())?;
+        let m = self.name.split_once('/').map_or("", |(_, m)| m);
+        Some((k, bin, if m == "default" { String::new() } else { m.to_string() }))
+    }
+
     /// The coding-agent CLI this model is, if it is one.
     pub fn cli(&self) -> Option<CliKind> {
         CliKind::from_provider(&self.provider)
@@ -367,7 +385,7 @@ fn cli_chat(id: u64, kind: CliKind, model: &Model, messages: &[ChatMessage], tx:
         format!("Answer the last USER message of this conversation with an editor's user. Don't use tools.\n\n{}", convo.join("\n\n"))
     };
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_else(|| "/".into());
-    let spec = cli_agent::Spec { kind, bin: model.base.clone().into(), model: model.cli_model(), prompt, agent: None, cwd: home, scratch: std::env::temp_dir() };
+    let spec = cli_agent::Spec { kind, bin: model.base.clone().into(), model: model.cli_model(), prompt, agent: None, cwd: home, scratch: std::env::temp_dir(), resume: None };
     std::thread::spawn(move || {
         let run = CliRun::start(spec);
         for e in run.rx.iter() {
@@ -466,6 +484,14 @@ impl Ai {
 
     /// Ask for the model list again.
     pub fn refresh(&mut self) {
+        // (Standalone because the hub wasn't there, or didn't answer once:
+        // it may be now.)
+        if self.hub.is_none() && std::env::var("TURBINE_AI_HUB").map(|v| v != "0").unwrap_or(true) && std::env::var("TURBINE_AI_URL").is_err() {
+            self.hub = hub_api();
+            if self.hub.is_some() {
+                self.source = "hearth AI hub".into();
+            }
+        }
         let tx = self.tx.clone();
         let servers = self.servers.clone();
         match self.hub.clone() {
