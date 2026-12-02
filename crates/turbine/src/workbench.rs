@@ -2343,7 +2343,7 @@ impl Workbench {
         let ms = since.elapsed().as_millis() as usize;
         let secs = ms / 1000;
         let dots = ".".repeat(ms / 400 % 4);
-        let head = format!("*{} thinking{dots}*{}", SPIN[ms / 100 % SPIN.len()], if secs > 0 { format!(" {secs} s") } else { String::new() });
+        let head = format!("{} thinking{dots:<3}{}", SPIN[ms / 100 % SPIN.len()], if secs > 0 { format!(" {secs} s") } else { String::new() });
         let lines: Vec<&str> = self.chat_thought.0.lines().filter(|l| !l.trim().is_empty()).collect();
         let tail = lines[lines.len().saturating_sub(8)..].iter().map(|l| format!("> {}", l.trim())).collect::<Vec<_>>().join("\n");
         let shown = if tail.is_empty() { format!("{head}\n") } else { format!("{head}\n\n{tail}\n") };
@@ -7204,7 +7204,7 @@ fn chat_line_colours(doc: &Document) -> Vec<u8> {
         if let Some(h) = l.strip_prefix("## ") {
             mine = h.starts_with("You");
             out.push(if mine { 4 } else { 3 });
-        } else if !mine && (l.starts_with("> ") || l == ">" || (l.starts_with('*') && (l.contains(" thinking") || l.starts_with("*Thought for")))) {
+        } else if !mine && (l.starts_with("> ") || l == ">" || l.starts_with("*Thought for") || l.chars().next().is_some_and(|c| ('\u{2800}'..='\u{28ff}').contains(&c)) && l.contains(" thinking")) {
             // (The model's thinking, and its "thinking" line: dim.)
             out.push(5);
         } else {

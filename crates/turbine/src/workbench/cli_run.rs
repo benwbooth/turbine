@@ -73,6 +73,7 @@ impl Workbench {
             cwd,
             scratch,
             resume,
+            effort: self.chat_thinking.clone(),
         };
         self.driver.agent_name = format!("AI ({})", kind.label());
         self.cli_agent = Some(CliAgentRun { run: CliRun::start(spec), talking: false, user: shown.to_string(), answer: String::new(), key });

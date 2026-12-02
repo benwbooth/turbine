@@ -385,7 +385,7 @@ fn cli_chat(id: u64, kind: CliKind, model: &Model, messages: &[ChatMessage], tx:
         format!("Answer the last USER message of this conversation with an editor's user. Don't use tools.\n\n{}", convo.join("\n\n"))
     };
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_else(|| "/".into());
-    let spec = cli_agent::Spec { kind, bin: model.base.clone().into(), model: model.cli_model(), prompt, agent: None, cwd: home, scratch: std::env::temp_dir(), resume: None };
+    let spec = cli_agent::Spec { kind, bin: model.base.clone().into(), model: model.cli_model(), prompt, agent: None, cwd: home, scratch: std::env::temp_dir(), resume: None, effort: None };
     std::thread::spawn(move || {
         let run = CliRun::start(spec);
         for e in run.rx.iter() {

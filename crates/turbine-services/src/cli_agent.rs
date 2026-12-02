@@ -89,6 +89,9 @@ pub struct Spec {
     /// The conversation to go on with (its session id, from an earlier
     /// run's CliEvent::Session): it remembers what was said and done.
     pub resume: Option<String>,
+    /// How hard it thinks (the chat's Think picker: "low", "medium",
+    /// "high"; "off" or None: its own default).
+    pub effort: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -119,6 +122,9 @@ pub fn command(spec: &Spec) -> (Vec<String>, Vec<(String, String)>) {
             if let Some(id) = &spec.resume {
                 v.extend(["--resume".into(), id.clone()]);
             }
+            if let Some(e) = spec.effort.as_deref().filter(|e| *e != "off") {
+                v.extend(["--effort".into(), e.into()]);
+            }
             v.push(spec.prompt.clone());
         }
         CliKind::Codex => {
@@ -136,6 +142,10 @@ pub fn command(spec: &Spec) -> (Vec<String>, Vec<(String, String)>) {
             }
             if !model.is_empty() {
                 v.extend(["-m".into(), model.into()]);
+            }
+            if let Some(e) = spec.effort.as_deref() {
+                let e = if e == "off" { "minimal" } else { e };
+                v.extend(["-c".into(), format!("model_reasoning_effort={}", toml_str(e))]);
             }
             // (Going on: its instructions were in the first message.)
             match &spec.resume {
@@ -429,6 +439,7 @@ mod tests {
             cwd: "/".into(),
             scratch: std::env::temp_dir().join("turbine-cli-agent-test"),
             resume: None,
+            effort: None,
         }
     }
 
