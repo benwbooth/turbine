@@ -30,6 +30,7 @@ What Turbine does today (2026-12-01), and what it doesn't yet. The manual
 | Build: tasks (tasks.json, detected per project), problems from compiler output, Run Task | done |
 | Multi-root workspaces: several folders searched, listed and tested together; .code-workspace files opened, saved and kept up to date, their settings used while open (yours kept); a session each | done |
 | Remote over SSH (VS Code's Remote - SSH): a window's files by SFTP and programs through one shared connection; nothing installed on the host | done (tested over ssh localhost and against macOS) |
+| Remote over SSH to Windows hosts (Windows OpenSSH): PowerShell commands with exact arguments, `/C:/` paths, PowerShell terminals, Recycle Bin | done (tested against Windows 11) |
 | Dev Containers: Reopen in Container from devcontainer.json (image or Dockerfile, env, mounts, user, post-create/start); files mounted, programs by docker exec; Rebuild, Reopen Locally | done (tested against a real container) |
 | File viewers: hex, pictures, Markdown preview, structured files (JSON/YAML/TOML/XML) as trees; other kinds opened in their desktop app | done |
 | Notifications centre (bell, Do Not Disturb), Settings editor, sessions (open files, unsaved text, layout per project) | done |
@@ -43,7 +44,7 @@ What Turbine does today (2026-12-01), and what it doesn't yet. The manual
 
 | Area | State |
 |---|---|
-| Remote: Windows hosts (needs PowerShell commands); Dev Container features and Docker Compose | planned |
+| Remote: Dev Container features and Docker Compose | planned |
 | Archive and PDF viewers inside Turbine (they open in their apps) | planned |
 | Vim: vimrc, `"+` through the system clipboard | planned |
 | App: row textures instead of a full repaint, smooth scrolling | planned |

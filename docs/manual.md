@@ -328,8 +328,15 @@ the program. Drag the scroll bar, or use the wheel, to read back.
 - Saving writes beside the file and then puts it in place, so a dropped
   connection never leaves half a file. Delete moves to the host's trash.
 - Pictures and PDFs on the host are copied here to be shown or opened.
-- The host needs a Unix shell (Linux, macOS, BSD); Windows hosts aren't
-  supported yet. Debuggers Turbine installs itself are for this machine:
+- Windows hosts work too, with Windows' own OpenSSH server (whether its
+  default shell is PowerShell or cmd). Give the folder as Windows writes
+  it (`C:\Users\me\project`, or `ssh://box/C:/Users/me/project`).
+  Terminals and tasks there are PowerShell; programs are found on the
+  host's PATH, `.cmd` and `.bat` ones included; Delete moves to its
+  Recycle Bin. Inside Turbine a Windows path is written `/C:/Users/...`
+  (as SFTP writes it). PowerShell starts with each program, so a command
+  there takes about half a second more than on a Unix host.
+- Other hosts need a Unix shell (Linux, macOS, BSD). Debuggers Turbine installs itself are for this machine:
   on a host, the host's own are used.
 
 ## Dev Containers

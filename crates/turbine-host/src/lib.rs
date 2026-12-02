@@ -14,6 +14,7 @@
 mod sftp;
 pub mod fs;
 pub mod container;
+pub mod win;
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -22,6 +23,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 pub use sftp::Attrs;
+pub use win::host_path;
 
 /// What a file is.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -117,6 +119,7 @@ impl Host {
             system: String::new(),
             which: Mutex::default(),
             offline: true,
+            win: None,
         }))
     }
 
@@ -147,6 +150,19 @@ impl Host {
 
     pub fn is_local(&self) -> bool {
         matches!(self, Host::Local)
+    }
+
+    /// A Windows host (its paths `/C:/...`, its shell PowerShell).
+    pub fn is_windows(&self) -> bool {
+        matches!(self, Host::Ssh(s) if s.win.is_some())
+    }
+
+    /// Move a file or folder on a Windows host to its Recycle Bin.
+    pub fn recycle(&self, p: &Path) -> io::Result<()> {
+        let w = win::ps_quote(&win::win_path_of(p));
+        let line = format!("Add-Type -AssemblyName Microsoft.VisualBasic; if (Test-Path -LiteralPath {w} -PathType Container) {{ [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory({w}, 'OnlyErrorDialogs', 'SendToRecycleBin') }} else {{ [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile({w}, 'OnlyErrorDialogs', 'SendToRecycleBin') }}");
+        let o = self.shell(&line).output()?;
+        if o.status.success() { Ok(()) } else { Err(io::Error::other(String::from_utf8_lossy(&o.stderr).trim().to_string())) }
     }
 
     /// The host's name ("box"), None for this machine.
@@ -443,18 +459,31 @@ impl Host {
         if names.is_empty() || !self.is_connected() {
             return;
         }
-        let script = names.iter().map(|n| format!("printf '%s\\t%s\\n' {} \"$(command -v {} 2>/dev/null)\"", quote(n), quote(n))).collect::<Vec<_>>().join("; ");
-        let mut c = self.shell(&script);
-        if let Some(p) = path {
-            c = c.env("PATH", p);
+        let mut text = String::new();
+        if self.is_windows() {
+            // (Windows' PATH is its own: a project's Unix one means nothing there.
+            // In batches: a command line has room for so much.)
+            for chunk in names.chunks(40) {
+                let list = chunk.iter().map(|n| win::ps_quote(n)).collect::<Vec<_>>().join(",");
+                let line = format!("foreach ($n in @({list})) {{ $c = Get-Command -CommandType Application -Name $n -ErrorAction SilentlyContinue | Select-Object -First 1; [Console]::Out.WriteLine($n + \"`t\" + $c.Source) }}");
+                if let Ok(out) = self.shell(&line).output() {
+                    text.push_str(&String::from_utf8_lossy(&out.stdout));
+                }
+            }
+        } else {
+            let script = names.iter().map(|n| format!("printf '%s\\t%s\\n' {} \"$(command -v {} 2>/dev/null)\"", quote(n), quote(n))).collect::<Vec<_>>().join("; ");
+            let mut c = self.shell(&script);
+            if let Some(p) = path {
+                c = c.env("PATH", p);
+            }
+            let Ok(out) = c.output() else { return };
+            text = String::from_utf8_lossy(&out.stdout).into_owned();
         }
-        let Ok(out) = c.output() else { return };
-        let text = String::from_utf8_lossy(&out.stdout);
         let mut w = cache.lock().unwrap();
         for line in text.lines() {
             let (n, p) = line.split_once('\t').unwrap_or((line, ""));
-            let p = p.trim();
-            w.insert((n.to_string(), path.map(str::to_string)), p.starts_with('/').then(|| PathBuf::from(p)));
+            let p = host_path(p.trim());
+            w.insert((n.to_string(), path.map(str::to_string)), p.is_absolute().then_some(p));
         }
         for n in names {
             w.entry((n.clone(), path.map(str::to_string))).or_insert(None);
@@ -477,11 +506,14 @@ impl Host {
 
     /// A program to run there.
     pub fn command(&self, program: impl Into<String>) -> Cmd {
-        Cmd { host: self.clone(), program: program.into(), args: Vec::new(), cwd: None, env: Vec::new() }
+        Cmd { host: self.clone(), program: program.into(), args: Vec::new(), cwd: None, env: Vec::new(), line: None }
     }
 
-    /// A line for the shell (sh) to run there.
+    /// A line for the host's shell to run: sh's, or on Windows PowerShell's.
     pub fn shell(&self, line: &str) -> Cmd {
+        if self.is_windows() {
+            return Cmd { line: Some(line.to_string()), ..self.command("powershell") };
+        }
         self.command("sh").arg("-c").arg(line)
     }
 
@@ -494,6 +526,16 @@ impl Host {
             Host::Ssh(s) if s.offline => vec!["sh".into(), "-c".into(), format!("echo {}; read _", quote(&format!("Not connected to {}.", s.host)))],
             Host::Container(c) if c.offline => vec!["sh".into(), "-c".into(), format!("echo {}; read _", quote(&format!("The dev container {} isn't up yet.", c.label)))],
             Host::Container(c) => c.terminal_argv(cwd, argv),
+            Host::Ssh(s) if s.win.is_some() => {
+                // (PowerShell's own, interactive; or the program, in a terminal.)
+                let run = if argv.is_empty() { "& powershell.exe -NoLogo".to_string() } else { format!("& {}", argv.iter().map(|a| win::ps_quote(&win::win_arg(a))).collect::<Vec<_>>().join(" ")) };
+                let script = format!("{}{run}\nexit $LASTEXITCODE\n", win::setup(Some(cwd), &[]));
+                let mut v = vec!["ssh".to_string(), "-S".into(), s.ctl.to_string_lossy().into_owned(), "-o".into(), "ControlMaster=no".into(), "-t".into()];
+                v.extend(s.args.iter().cloned());
+                v.push("--".into());
+                v.push(win::remote_command(s.win.unwrap(), &script));
+                v
+            }
             Host::Ssh(s) => {
                 let run = if argv.is_empty() { r#"exec "${SHELL:-sh}" -l"#.to_string() } else { format!("exec {}", argv.iter().map(|a| quote(a)).collect::<Vec<_>>().join(" ")) };
                 let inner = format!("cd {} 2>/dev/null; {run}", quote(&cwd.to_string_lossy()));
@@ -552,6 +594,8 @@ pub struct Cmd {
     args: Vec<String>,
     cwd: Option<PathBuf>,
     env: Vec<(String, String)>,
+    /// A line for the host's shell instead of a program (Windows).
+    line: Option<String>,
 }
 
 impl Cmd {
@@ -620,6 +664,16 @@ impl Cmd {
                 c.stdin(Stdio::null());
                 c
             }
+            Host::Ssh(s) if s.win.is_some() => {
+                let body = match &self.line {
+                    Some(l) => win::run_line(l),
+                    None => win::run_program(&self.program, &self.args),
+                };
+                let script = format!("{}{body}", win::setup(self.cwd.as_deref(), &self.env));
+                let mut c = s.ssh(&win::remote_command(s.win.unwrap(), &script));
+                c.stdin(Stdio::null());
+                c
+            }
             Host::Ssh(s) => {
                 let mut c = Command::new("ssh");
                 c.arg("-S").arg(&s.ctl).args(["-o", "ControlMaster=no", "-T"]).args(&s.args).arg("--");
@@ -661,8 +715,10 @@ pub struct Ssh {
     which: Mutex<std::collections::HashMap<(String, Option<String>), Option<PathBuf>>>,
     /// Not connected: nothing is asked of it.
     offline: bool,
-    /// "Linux x86_64", "Darwin arm64".
+    /// "Linux x86_64", "Darwin arm64", "Windows AMD64".
     pub system: String,
+    /// A Windows host: the shell sshd runs commands with.
+    pub win: Option<win::WinShell>,
 }
 
 impl Ssh {
@@ -673,7 +729,7 @@ impl Ssh {
         }
         let ctl = ctl_path(host);
         master(&ctl, &args, host)?;
-        let mut s = Ssh { host: host.to_string(), args, ctl, sftp: Mutex::new(None), home: PathBuf::from("/"), path: String::new(), system: String::new(), which: Mutex::default(), offline: false };
+        let mut s = Ssh { host: host.to_string(), args, ctl, sftp: Mutex::new(None), home: PathBuf::from("/"), path: String::new(), system: String::new(), which: Mutex::default(), offline: false, win: None };
         // What the host is, where home is, and its login PATH.
         let probe = r#"uname -sm 2>/dev/null || echo unknown; printf '%s\n' "$HOME"; p=$("${SHELL:-sh}" -lc 'printf "%s" "$PATH"' 2>/dev/null </dev/null); case "$p" in /*) printf '%s\n' "$p";; *) printf '%s\n' "$PATH";; esac"#;
         let mut c = Command::new("ssh");
@@ -682,8 +738,22 @@ impl Ssh {
         let text = String::from_utf8_lossy(&out.stdout);
         let mut lines = text.lines();
         s.system = lines.next().unwrap_or("").trim().to_string();
-        if !out.status.success() || s.system.is_empty() || s.system == "unknown" {
-            return Err(io::Error::other(format!("{host} doesn't run commands the way Turbine needs yet (a Unix shell): {}", String::from_utf8_lossy(&out.stderr).trim())));
+        if !out.status.success() || s.system.is_empty() || s.system == "unknown" || s.system.starts_with("exec ") {
+            // Windows: PowerShell is its shell, or cmd (which starts it).
+            let probe = format!("{}[Console]::Out.WriteLine('Windows ' + $env:PROCESSOR_ARCHITECTURE); [Console]::Out.WriteLine($HOME); [Console]::Out.WriteLine($env:PATH)\n", win::PRELUDE);
+            for shell in [win::WinShell::PowerShell, win::WinShell::Cmd] {
+                let Ok(o) = s.ssh(&win::remote_command(shell, &probe)).stdin(Stdio::null()).output() else { continue };
+                let text = String::from_utf8_lossy(&o.stdout);
+                let mut lines = text.lines();
+                let Some(sys) = lines.next().filter(|l| l.starts_with("Windows ")) else { continue };
+                s.system = sys.trim().to_string();
+                s.home = host_path(lines.next().unwrap_or("C:\\"));
+                s.path = lines.next().unwrap_or("").trim().to_string();
+                s.win = Some(shell);
+                s.sftp()?;
+                return Ok(s);
+            }
+            return Err(io::Error::other(format!("{host} doesn't run commands the way Turbine needs (a Unix shell, or Windows' PowerShell): {}", String::from_utf8_lossy(&out.stderr).trim())));
         }
         if let Some(h) = lines.next().filter(|h| h.starts_with('/')) {
             s.home = PathBuf::from(h.trim());
@@ -691,6 +761,13 @@ impl Ssh {
         s.path = lines.next().unwrap_or("").trim().to_string();
         s.sftp()?;
         Ok(s)
+    }
+
+    /// ssh running a command line there (through the shared connection).
+    fn ssh(&self, remote: &str) -> Command {
+        let mut c = Command::new("ssh");
+        c.arg("-S").arg(&self.ctl).args(["-o", "ControlMaster=no", "-T"]).args(&self.args).arg("--").arg(remote);
+        c
     }
 
     /// The SFTP session, started again when it's gone (the connection
@@ -941,5 +1018,71 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&out.stdout), format!("{}\nit's\npiped", std::fs::canonicalize(&d).unwrap().display()));
         h.remove_dir_all(&d).unwrap();
         assert!(!d.exists());
+    }
+
+    /// Over SSH to a Windows host (`TURBINE_TEST_WINDOWS_HOST=me@box`,
+    /// a key it can use without asking): `cargo test -p turbine-host -- --ignored windows`.
+    /// It works in a folder of its own in the host's temp folder.
+    #[test]
+    #[ignore]
+    fn over_ssh_windows() {
+        let Some(host) = std::env::var("TURBINE_TEST_WINDOWS_HOST").ok() else { return };
+        let h = Host::connect(&host).unwrap();
+        assert!(h.is_windows(), "{:?}", h);
+        let home = h.home();
+        assert!(home.to_string_lossy().starts_with("/C:/"), "{}", home.display());
+        let d = home.join(format!("AppData/Local/Temp/turbine-test-{}", std::process::id()));
+        h.create_dir_all(&d.join("a b/c")).unwrap();
+        assert!(h.is_dir(&d.join("a b/c")));
+        // Files: written beside and put in place (over one that's there).
+        h.write(&d.join("a b/f.txt"), b"one\r\n").unwrap();
+        h.write(&d.join("a b/f.txt"), b"two\r\n").unwrap();
+        assert_eq!(h.read(&d.join("a b/f.txt")).unwrap(), b"two\r\n");
+        let names: Vec<String> = h.read_dir(&d.join("a b")).unwrap().into_iter().map(|e| e.name).collect();
+        assert_eq!(names, ["c", "f.txt"]);
+        // A program: exact arguments, its folder, variables, input, exit code.
+        h.write(&d.join("args.ps1"), b"foreach ($a in $args) { [Console]::Out.WriteLine('[' + $a + ']') }\n[Console]::Out.WriteLine((Get-Location).Path)\n[Console]::Out.WriteLine($env:K)\n[Console]::Out.WriteLine([Console]::In.ReadToEnd())\nexit 7\n").unwrap();
+        let out = h
+            .command("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(d.join("args.ps1").to_string_lossy())
+            .args(["a b", "it's", "", "x\\"])
+            .arg(d.join("a b").to_string_lossy())
+            .current_dir(d.join("a b"))
+            .env("K", "v w")
+            .build()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .and_then(|mut c| {
+                use std::io::Write;
+                c.stdin.take().unwrap().write_all(b"piped in")?;
+                c.wait_with_output()
+            })
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+        let dir = win::win_path_of(&d.join("a b"));
+        assert_eq!(text.trim_end(), format!("[a b]\n[it's]\n[]\n[x\\]\n[{dir}]\n{dir}\nv w\npiped in"), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(out.status.code(), Some(7));
+        // A shell line (PowerShell's) and its exit code.
+        let o = h.shell("Write-Output ('x' * 3); cmd /c exit 4").current_dir(&d).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "xxx");
+        assert_eq!(o.status.code(), Some(4));
+        // Not there: 127.
+        assert_eq!(h.command("no-such-program").output().unwrap().status.code(), Some(127));
+        // Found on its PATH, as Turbine writes paths.
+        let cmd = h.which("cmd", None, true).unwrap();
+        assert!(cmd.to_string_lossy().to_lowercase().ends_with("/system32/cmd.exe"), "{}", cmd.display());
+        assert_eq!(h.which("no-such-program", None, true), None);
+        // A .cmd script runs (through cmd), arguments and all.
+        h.write(&d.join("hi.cmd"), b"@echo hi %1\r\n").unwrap();
+        let o = h.command(d.join("hi.cmd").to_string_lossy()).arg("there").output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "hi there");
+        // To the Recycle Bin.
+        h.recycle(&d.join("a b/f.txt")).unwrap();
+        assert!(!h.exists(&d.join("a b/f.txt")));
+        h.remove_dir_all(&d).unwrap();
+        assert!(!h.exists(&d));
     }
 }

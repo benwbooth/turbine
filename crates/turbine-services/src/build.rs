@@ -450,7 +450,8 @@ impl ProblemParser {
     }
 
     fn path(&self, p: &str) -> Option<PathBuf> {
-        let p = PathBuf::from(p.trim());
+        // (A Windows host's C:\x is /C:/x here.)
+        let p = turbine_host::host_path(p.trim());
         let full = if p.is_absolute() { p } else { self.cwd.join(p) };
         // (On another host: as written; not asked about from the UI thread.)
         if !turbine_host::fs::local() {

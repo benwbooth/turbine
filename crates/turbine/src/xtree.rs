@@ -259,6 +259,15 @@ fn worker(jobs: Receiver<Job>, done: Sender<Done>) {
                     // Explorer does; else gone.)
                     // (On another host: its trash only, never gone for good.)
                     // (This machine's files, a container's too: its own trash.)
+                    // (A Windows host: its Recycle Bin.)
+                    if turbine_host::current().is_windows() {
+                        match turbine_host::current().recycle(f) {
+                            Ok(()) => n += 1,
+                            Err(e) => err = Some(format!("{}: {e}", f.display())),
+                        }
+                        changed.extend(f.parent().map(Path::to_path_buf));
+                        continue;
+                    }
                     let gio = if turbine_host::fs::local() { turbine_host::Host::Local.command("gio") } else { turbine_host::command("gio") };
                     let trashed = gio.arg("trash").arg("--").arg(f.display().to_string()).output().ok().filter(|o| o.status.success()).map(|_| ());
                     let r = match trashed {

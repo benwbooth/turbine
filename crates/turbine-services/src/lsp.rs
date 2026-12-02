@@ -392,9 +392,12 @@ pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
         i += 1;
     }
     let s = String::from_utf8_lossy(&out).into_owned();
-    // file:///C:/x on Windows.
-    let s = if s.len() > 2 && s.as_bytes()[2] == b':' { s[1..].to_string() } else { s };
-    Some(PathBuf::from(s))
+    // file:///C:/x: on Windows C:/x; a Windows host's here, /C:/x (its
+    // drive in capitals, as some servers write it small).
+    if cfg!(windows) && s.len() > 2 && s.as_bytes()[2] == b':' {
+        return Some(PathBuf::from(&s[1..]));
+    }
+    Some(turbine_host::host_path(&s))
 }
 
 /// UTF-16 column of a byte offset in a line (what LSP counts).

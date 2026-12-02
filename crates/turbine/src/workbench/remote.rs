@@ -116,7 +116,8 @@ impl Workbench {
         let (host, path, _) = self.remote.pending.take().unwrap();
         match r {
             Ok(h) => {
-                let root = path.unwrap_or_else(|| h.home());
+                // (A Windows host's folder as typed, C:\x, is /C:/x.)
+                let root = path.map(|p| turbine_host::host_path(&p.to_string_lossy())).unwrap_or_else(|| h.home());
                 let system = match &h {
                     turbine_host::Host::Ssh(s) => s.system.clone(),
                     _ => String::new(),

@@ -386,7 +386,7 @@ impl Explorer {
         std::thread::spawn(move || {
             let mut out = HashMap::new();
             for root in roots {
-            let top = turbine_host::command("git").arg("-C").arg(root.to_string_lossy()).args(["rev-parse", "--show-toplevel"]).output().ok().filter(|o| o.status.success()).map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()));
+            let top = turbine_host::command("git").arg("-C").arg(root.to_string_lossy()).args(["rev-parse", "--show-toplevel"]).output().ok().filter(|o| o.status.success()).map(|o| turbine_host::host_path(String::from_utf8_lossy(&o.stdout).trim()));
             if let Some(top) = top {
                 if let Ok(o) = turbine_host::command("git").arg("-C").arg(top.to_string_lossy()).args(["status", "--porcelain=v1", "-z", "--untracked-files=normal", "--ignored=matching"]).output() {
                     for (path, code) in crate::filetypes::parse_git_status(&String::from_utf8_lossy(&o.stdout)) {
@@ -996,7 +996,7 @@ fn rg_search(roots: &[PathBuf], body: &str, case: bool, include: &[regex::Regex]
     for line in std::io::BufReader::new(out).split(b'\n').map_while(Result::ok) {
         // path NUL line:text
         let Some(z) = line.iter().position(|b| *b == 0) else { continue };
-        let p = PathBuf::from(String::from_utf8_lossy(&line[..z]).into_owned());
+        let p = turbine_host::host_path(&String::from_utf8_lossy(&line[..z]));
         let rest = String::from_utf8_lossy(&line[z + 1..]).into_owned();
         let Some((n, text)) = rest.split_once(':') else { continue };
         let Ok(n) = n.parse::<usize>() else { continue };
