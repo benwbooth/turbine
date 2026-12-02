@@ -159,7 +159,7 @@
               exec {lock}>>"$workDir/.lock"
               flock "$lock"
               ln -sfn ${webDeps} "$workDir/vendor.new" && mv -fT "$workDir/vendor.new" "$workDir/vendor"
-              rsync -rc --no-times --no-perms --chmod=a+rwX --delete --exclude target --exclude dist ./web/ "$workDir/src/"
+              rsync -rc --no-times --no-perms --chmod=a+rwX --delete --exclude target --exclude dist ./ "$workDir/src/"
               export NIX_ENFORCE_PURITY=0
               cd "$workDir/src"
               CARGO_HOME="$NIX_BUILD_TOP/.cargo" CARGO_TARGET_DIR="$workDir/target" \
@@ -176,9 +176,13 @@
           web = pkgs.rustPlatform.buildRustPackage {
             pname = "turbine-web";
             version = "0.1.0";
-            src = pkgs.lib.cleanSource ./.;
+            # (web/ alone: the page is built again only when it changes, not
+            # with every commit to the rest of Turbine.)
+            src = pkgs.lib.fileset.toSource {
+              root = ./web;
+              fileset = pkgs.lib.fileset.unions [ ./web/src ./web/Cargo.toml ./web/Cargo.lock ];
+            };
             cargoDeps = webDeps;
-            cargoRoot = "web";
             nativeBuildInputs = [ pkgs.wasm-bindgen-cli pkgs.lld pkgs.rsync pkgs.flock ];
             buildPhase = webCargo;
             installPhase = ''
