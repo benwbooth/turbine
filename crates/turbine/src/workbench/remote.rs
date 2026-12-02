@@ -153,6 +153,7 @@ impl Workbench {
                 } else {
                     self.say(format!("Connected to {host} ({system})"));
                 }
+                self.sync_menu_checks();
                 // (Its own session, now that it's known where.)
                 self.session.restored = false;
                 self.restore_session();

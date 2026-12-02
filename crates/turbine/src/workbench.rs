@@ -508,6 +508,9 @@ pub struct Workbench {
     theme_before: Option<Theme>,
     /// When an overlay scroll bar shown for a scroll goes (to draw again).
     slider_wake: Option<Instant>,
+    /// When something last happened that more may follow soon (a terminal's
+    /// output, an agent's request): ticks come fast for a while after.
+    busy_at: Option<Instant>,
     /// Where the text last changed (Last Edit Location), and the front
     /// editor's (window, version) at the last look.
     edit_place: Option<(PathBuf, usize)>,
@@ -1107,6 +1110,7 @@ impl Workbench {
             save_after_format: None,
             theme_before: None,
             slider_wake: None,
+            busy_at: None,
             edit_place: None,
             edit_seen: None,
             tab_target: None,
@@ -3477,11 +3481,21 @@ impl Workbench {
             ("view.full_screen", self.shell.full_screen),
             ("view.zen", self.shell.zen.is_some()),
         ];
+        // (Where the window is: only the remote items that apply there.)
+        let host = turbine_host::current();
+        let usable = [
+            ("remote.reopen_in_container", host.is_local()),
+            ("remote.rebuild_container", matches!(host, turbine_host::Host::Container(_))),
+            ("remote.reopen_locally", !host.is_local()),
+        ];
         // (Submenus' items too: Appearance's toggles.)
         for m in &mut self.menubar.menus {
             m.for_each_item_mut(&mut |it| {
                 if let Some((_, v)) = on.iter().find(|(c, _)| *c == it.command) {
                     it.checked = Some(*v);
+                }
+                if let Some((_, v)) = usable.iter().find(|(c, _)| *c == it.command) {
+                    it.enabled = *v;
                 }
             });
         }
@@ -6100,6 +6114,7 @@ impl App for Workbench {
                 any_term = true;
                 t.layout(w.win.inner());
                 if t.pump() {
+                    self.busy_at = Some(now);
                     w.term_text = t.screen_text();
                     w.win.title = t.title().unwrap_or_else(|| "Terminal".into());
                 }
@@ -6136,6 +6151,9 @@ impl App for Workbench {
         self.update_ai(now);
         if let Some(rx) = &self.requests {
             let reqs: Vec<Request> = rx.try_iter().collect();
+            if !reqs.is_empty() {
+                self.busy_at = Some(now);
+            }
             for r in reqs {
                 self.request(r.cmd, r.reply);
             }
@@ -6170,8 +6188,12 @@ impl App for Workbench {
             }
         }
         let msg_tick = self.message.as_ref().map(|(_, t)| *t + Duration::from_secs(4));
-        let poll = self.requests.as_ref().map(|_| now + Duration::from_millis(50));
-        // Terminals are read on ticks: ~60 a second while one is open.
+        // Fast while things happen; when all is quiet, a few looks a second
+        // (each tick draws the screen: an idle window shouldn't cost a core).
+        let active = self.busy_at.is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(1500));
+        let quiet = Duration::from_millis(250);
+        let poll = self.requests.as_ref().map(|_| now + if active { Duration::from_millis(50) } else { quiet });
+        // Terminals are read on ticks: ~60 a second while one is printing.
         let lsp_waiting = self.lsp.values().any(|c| c.waiting() > 0)
             || self.debug.is_some()
             || self.guides_fetching > 0
@@ -6203,14 +6225,15 @@ impl App for Workbench {
             || self.remote.busy()
             || self.workspace.busy()
             || self.preview_busy();
-        let term_tick = (any_term || self.hl_pending > 0 || lsp_waiting).then(|| now + Duration::from_millis(16));
+        let term_tick = ((any_term && active) || self.hl_pending > 0 || lsp_waiting).then(|| now + Duration::from_millis(16));
+        let idle_term = any_term.then(|| now + quiet);
         // Servers send diagnostics unasked: look a few times a second.
-        let lsp_tick = (!self.lsp.is_empty()).then(|| now + Duration::from_millis(100));
+        let lsp_tick = (!self.lsp.is_empty()).then(|| now + quiet);
         let tip_tick = self.tip_tick(now);
         let lively = self.last_input.filter(|t| now.saturating_duration_since(*t) < Duration::from_millis(1500)).map(|_| now + Duration::from_millis(16));
         // (An overlay scroll bar shown for a scroll: drawn again as it goes.)
         let slider_tick = self.slider_wake.filter(|t| *t > now).map(|t| t + Duration::from_millis(20));
-        [next, msg_tick, poll, term_tick, lsp_tick, tip_tick, lively, slider_tick].into_iter().flatten().min()
+        [next, msg_tick, poll, term_tick, idle_term, lsp_tick, tip_tick, lively, slider_tick].into_iter().flatten().min()
     }
 
     fn render(&mut self, surf: &mut Surface) {
