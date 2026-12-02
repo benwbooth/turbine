@@ -123,6 +123,13 @@ pub fn project_toolchain(root: &Path) -> Option<Toolchain> {
     sources(root).iter().take(200).find_map(|f| std::fs::read_to_string(f).ok().and_then(|t| detect(&t)))
 }
 
+/// The project's program: the C or C++ file with `main` (a DOS one's).
+pub fn main_source(root: &Path) -> Option<PathBuf> {
+    let mut all = sources(root);
+    all.sort();
+    all.into_iter().take(200).find(|f| std::fs::read_to_string(f).is_ok_and(|t| t.contains("main(") || t.contains("main (")))
+}
+
 /// The project's C and C++ files (not too deep, not build output).
 fn sources(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();

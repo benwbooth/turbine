@@ -348,6 +348,7 @@ impl ListView {
                         detail.remove(0);
                     }
                     detail.insert(0, '…');
+                    crate::cut::note(Rect::new(x, y, avail.max(1), 1), &format!("{}  {}", row.text, row.detail));
                 } else {
                     detail.clear();
                 }
@@ -361,6 +362,7 @@ impl ListView {
                     t.pop();
                 }
                 t.push('…');
+                crate::cut::note(Rect::new(x, y, avail.max(1), 1), &if row.detail.is_empty() { row.text.clone() } else { format!("{}  {}", row.text, row.detail) });
             }
             if row.syntax.is_empty() && row.marks.is_empty() {
                 lc.print(x, y, &t, stl);

@@ -223,7 +223,15 @@ click widgets, type, press keys, read a window's text, wait for text. The person
 do. Start with look. After each action that changes the screen, look again before the next. To write \
 code, focus an editor and type it (newlines become Enter; editors don't auto-indent your text). Save with \
 F2. Terminals run a real shell: type a command and a newline to run it, then wait for its output. When the \
-task is done, answer briefly in plain text without calling a tool.";
+task is done, answer briefly in plain text without calling a tool.\n\nUse Turbine's own features before a terminal: \
+File > New Project... starts a project from a template (a page of them: Rust, C, Python, web, ... and DOS games with \
+DJGPP, Open Watcom or Turbo C++, mode 13h graphics, run in DOSBox-X); its dialog asks the name and the folder. \
+Run > Make builds the project (a DOS one with its DOS compiler, which Turbine fetches itself the first time: \
+don't look for compilers, just Make and wait for the Output panel to say it finished, which can take minutes), \
+Run > Run runs it, Run > Start Debugging debugs it. \
+The keys differ by keymap: use the menu tool (menus show their shortcuts) rather than guessing keys. \
+A dialog's text field starts with its text selected (typing replaces it) when reached with Tab; after a click \
+press Ctrl+A first to replace what's there.";
 
 /// A debugging session.
 struct Debug {
@@ -2317,9 +2325,15 @@ impl Workbench {
         };
         let ed = &mut self.windows[i].ed;
         let end = ed.doc.rope.len_chars();
+        // (Following the log as it grows, unless you moved off its end to
+        // read further up.)
+        let follow = ed.cursor >= end;
         ed.doc.insert(end, text, end);
         ed.doc.dirty = false;
-        ed.cursor = ed.doc.rope.len_chars();
+        if follow {
+            ed.cursor = ed.doc.rope.len_chars();
+            ed.ensure_cursor_visible();
+        }
         ed.line_bg = chat_line_colours(&ed.doc);
     }
 
@@ -2436,7 +2450,7 @@ impl Workbench {
                 let what = args["text"].as_str().unwrap_or("Enter").trim().to_string();
                 a.approving = Some((call_id, name, args));
                 let d = Dialog::new("agent_approve", "Agent wants to run a command")
-                    .body(ui::col(vec![ui::label("In the terminal:"), ui::label(&format!("  {what}"))]))
+                    .body(ui::col(vec![ui::label("In the terminal:"), ui::label(&cli_run::wrap(&what, 70))]))
                     .buttons(vec![
                         ui::button("allow", "~A~llow", true),
                         ui::button("always", "Allow A~l~ways", false),
@@ -3295,6 +3309,9 @@ impl Workbench {
     /// variables, in `cwd` (else the project's folder); `shell`: argv is a
     /// shell, to get Turbine's integration.
     fn new_terminal_with(&mut self, argv: Vec<String>, extra_env: Vec<(String, String)>, cwd: Option<PathBuf>, shell: bool) {
+        // (A shell, the login one or a profile's: its `exit` closes it, as
+        // Kill Terminal does. Programs run in a terminal stay, to be read.)
+        let closes = argv.is_empty() || shell;
         let d = self.desktop();
         // The lower part of the desktop, like VS Code's panel.
         let h = (d.h * 2 / 5).max(8).min(d.h);
@@ -3322,7 +3339,11 @@ impl Workbench {
         if let Some(e) = view.error() {
             self.say(format!("Terminal: {e}"));
         }
+        let id = win.id;
         self.windows.push(EdWin { win, ed: EditorView::new(Document::new()), vim: None, term: Some(view), term_text: String::new(), lang: None, lang_for: None, lang_fixed: None, hl_sent: None, lsp_key: None, lsp_sent: None, was_dirty: false, special: None, dock: Some(Side::Bottom), mirror: None });
+        if closes {
+            self.term_profiles.close_on_exit.insert(id, Instant::now());
+        }
         self.renumber();
     }
 
@@ -6384,6 +6405,7 @@ impl App for Workbench {
 
 impl Workbench {
     fn render_client(&mut self, surf: &mut Surface) {
+        turbine_ui::cut::clear();
         // The cursor setting: editors insert with it; fields and dialogs use
         // it too (vim's normal mode keeps its block).
         let shape = match self.shell.cursor_style.as_str() {
@@ -9179,6 +9201,26 @@ mod tests {
         // (Where the tip was, kept inside the editors' area.)
         let d = wb.desktop();
         assert!(w.win.rect.y <= r.y && d.contains(Point::new(w.win.rect.x, w.win.rect.y)), "where the tip was: {:?} {r:?}", w.win.rect);
+    }
+
+    #[test]
+    fn typing_exit_closes_any_shell() {
+        let mut wb = bench();
+        let terms = |wb: &Workbench| wb.windows.iter().filter(|w| w.term.is_some()).count();
+        // A shell opened anywhere (the panel, the Explorer, a session): its
+        // exit closes it, an error code too once it was used.
+        wb.new_terminal_with(vec!["sh".into()], Vec::new(), None, true);
+        assert_eq!(terms(&wb), 1);
+        wb.term_profiles.close_on_exit.insert(wb.windows.last().unwrap().win.id, Instant::now() - Duration::from_secs(5));
+        run(&mut wb, json!({"cmd": "type", "text": "false; exit 4\n"}));
+        wait_until(&mut wb, "the terminal to close", |wb| wb.windows.iter().all(|w| w.term.is_none()));
+        // A program run in a terminal (not a shell) stays when it ends.
+        wb.new_terminal(vec!["sh".into(), "-c".into(), "exit 0".into()]);
+        wait_until(&mut wb, "its exit", |wb| wb.windows.iter().any(|w| w.term.as_ref().and_then(|t| t.exited()).is_some()));
+        for _ in 0..5 {
+            wb.tick(Instant::now());
+        }
+        assert_eq!(terms(&wb), 1);
     }
 
     #[test]

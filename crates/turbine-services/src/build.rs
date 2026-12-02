@@ -59,6 +59,17 @@ pub fn tasks(root: &Path) -> Vec<Task> {
             out.push(Task { label, command, cwd, group, default });
         }
     }
+    // (A DOS program: Make builds it with its DOS compiler, fetched the
+    // first time; Run runs it in DOSBox-X.)
+    if turbine_host::fs::local() && !out.iter().any(|t| t.group == "build") {
+        if let (Some(tc), Some(main)) = (crate::dos::project_toolchain(root), crate::dos::main_source(root)) {
+            let name = main.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let mut b = task(&format!("Build {name} ({})", tc.name()), &crate::dos::build_command(tc, &main, root, false), root, "build");
+            b.default = true;
+            out.push(b);
+            out.push(task(&format!("Run {name} in DOSBox-X"), &crate::dos::run_command(tc, &main, root), root, "run"));
+        }
+    }
     // (The project's files, on the window's host: listed once.)
     let listing: Vec<String> = turbine_host::fs::read_dir(root).map(|v| v.into_iter().map(|e| e.name).collect()).unwrap_or_default();
     let has = |f: &str| if f.contains('/') { turbine_host::fs::exists(root.join(f)) } else { listing.iter().any(|n| n == f) };
@@ -718,5 +729,23 @@ mod tessh_tests {
         let adv = crate::guides::guide_markdown("tessh-advanced", false).unwrap();
         assert!(adv.contains("Advanced tessh Scripting Guide"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod dos_task_tests {
+    use super::*;
+
+    #[test]
+    fn a_dos_project_has_make_and_run() {
+        let dir = std::env::temp_dir().join(format!("turbine-dos-tasks-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join(".turbine")).unwrap();
+        std::fs::write(dir.join(".turbine/dos.json"), "{ \"toolchain\": \"djgpp\" }").unwrap();
+        std::fs::write(dir.join("game.c"), "#include <conio.h>\nint main(void) { getch(); return 0; }\n").unwrap();
+        let t = tasks(&dir);
+        let b = default_build(&t).expect("a build task");
+        assert!(b.label.contains("game.c") && b.label.contains("DJGPP"), "{}", b.label);
+        assert!(t.iter().any(|t| t.group == "run" && t.command.contains("-conf")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

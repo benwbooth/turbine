@@ -175,6 +175,9 @@ fn toml_str(s: &str) -> String {
     serde_json::to_string(s).unwrap_or_default()
 }
 
+/// Variables that make Claude Code use something other than your account.
+pub const CLAUDE_NOT_ACCOUNT: [&str; 6] = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"];
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum CliEvent {
     /// Words for the person (streamed: parts of one answer).
@@ -208,6 +211,12 @@ pub fn parse_line(kind: CliKind, line: &str, streamed: &mut bool) -> Vec<CliEven
     let mut out = Vec::new();
     match kind {
         CliKind::Claude => match v["type"].as_str().unwrap_or("") {
+            // (Signed in with your account: "none". Anything else is a key.)
+            "system" if v["subtype"] == "init" => {
+                if let Some(src) = v["apiKeySource"].as_str().filter(|s| *s != "none") {
+                    out.push(CliEvent::Text(format!("*(Claude Code is using an API key from {src}, not your account: run `claude` and /login)*\n\n")));
+                }
+            }
             "stream_event" => {
                 let d = &v["event"]["delta"];
                 match d["type"].as_str() {
@@ -320,6 +329,13 @@ fn run(spec: Spec, tx: Sender<CliEvent>, slot: Arc<Mutex<Option<Child>>>) {
     let (argv, env) = command(&spec);
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..]).envs(env).current_dir(existing(&spec.cwd)).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    // (Your own account, as signed in with `claude`: not an API key or a
+    // proxy a shell happened to set.)
+    if spec.kind == CliKind::Claude {
+        for v in CLAUDE_NOT_ACCOUNT {
+            cmd.env_remove(v);
+        }
+    }
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
@@ -414,6 +430,8 @@ mod tests {
     fn claude_stream() {
         let mut st = false;
         let p = |l: &str, st: &mut bool| parse_line(CliKind::Claude, l, st);
+        assert!(p(r#"{"type":"system","subtype":"init","apiKeySource":"none"}"#, &mut st).is_empty());
+        assert!(matches!(&p(r#"{"type":"system","subtype":"init","apiKeySource":"ANTHROPIC_API_KEY"}"#, &mut st)[0], CliEvent::Text(t) if t.contains("not your account")));
         assert!(p(r#"{"type":"stream_event","event":{"type":"message_start"}}"#, &mut st).is_empty());
         assert_eq!(p(r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hi"}}}"#, &mut st), [CliEvent::Text("Hi".into())]);
         // (The whole message repeats the text: only its tool call counts.)

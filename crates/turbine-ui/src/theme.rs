@@ -419,7 +419,7 @@ impl Scheme {
     pub fn borland_cyan() -> Scheme {
         let mut s = Scheme::turbo();
         s.name = "Borland Cyan";
-        s.frame = s!(LIGHT_GRAY on CYAN);
+        s.frame = s!(BLUE on CYAN);
         s.frame_active = s!(WHITE on CYAN);
         s.frame_icons = s!(LIGHT_GREEN on CYAN);
         s.editor = s!(BLACK on CYAN);
@@ -618,11 +618,12 @@ impl Scheme {
     pub fn vscode(dark: bool) -> Scheme {
         let c = |h: u32| Color((h >> 16) as u8, (h >> 8) as u8, h as u8);
         let st = |fg: u32, bg: u32| Style::new(c(fg), c(bg));
-        // (Dark Modern's and Light Modern's colours.)
+        // (Dark Modern's and Light Modern's colours, but the borders: VS
+        // Code's #2B2B2B / #E5E5E5 vanish as thin box-drawing lines.)
         let (ed_bg, ed_fg, side, border, dim, faint, sel, input, slider, accent, accent_fg, hover) = if dark {
-            (0x1F1F1F, 0xCCCCCC, 0x181818, 0x2B2B2B, 0x9D9D9D, 0x6E7681, 0x264F78, 0x313131, 0x424242, 0x0078D4, 0xFFFFFF, 0x2A2D2E)
+            (0x1F1F1F, 0xCCCCCC, 0x181818, 0x4A4A4A, 0x9D9D9D, 0x6E7681, 0x264F78, 0x313131, 0x424242, 0x0078D4, 0xFFFFFF, 0x2A2D2E)
         } else {
-            (0xFFFFFF, 0x3B3B3B, 0xF8F8F8, 0xE5E5E5, 0x868686, 0x6E7681, 0xADD6FF, 0xFFFFFF, 0xC1C1C1, 0x005FB8, 0xFFFFFF, 0xE8E8E8)
+            (0xFFFFFF, 0x3B3B3B, 0xF8F8F8, 0xACACAC, 0x868686, 0x6E7681, 0xADD6FF, 0xFFFFFF, 0xC1C1C1, 0x005FB8, 0xFFFFFF, 0xE8E8E8)
         };
         let syntax = if dark {
             syntax_table(&[
@@ -683,7 +684,7 @@ impl Scheme {
             menu_selected_hotkey: accent_st,
             menu_disabled: st(faint, side),
             frame: st(border, ed_bg),
-            frame_active: st(if dark { 0x3C3C3C } else { 0xCECECE }, ed_bg),
+            frame_active: st(if dark { 0x6E6E6E } else { 0x9A9A9A }, ed_bg),
             frame_icons: st(dim, ed_bg),
             editor,
             editor_selection: st(if dark { 0xFFFFFF } else { 0x000000 }, sel),
@@ -724,7 +725,7 @@ impl Scheme {
             tab_active: st(if dark { 0xFFFFFF } else { 0x3B3B3B }, ed_bg),
             tab_inactive: st(dim, side),
             crumbs: st(dim, ed_bg),
-            crumbs_sep: st(if dark { 0x3C3C3C } else { 0xD4D4D4 }, ed_bg),
+            crumbs_sep: st(if dark { 0x6E6E6E } else { 0xA8A8A8 }, ed_bg),
             crumbs_last: st(ed_fg, ed_bg),
             title_active: st(ed_fg, side),
             title_inactive: st(dim, side),
@@ -760,14 +761,14 @@ impl Scheme {
             st.bg = black;
         }
         // (Lines and the slider dim on black; the input a step up so it shows.)
-        s.frame.fg = c(0x1E1E1E);
-        s.frame_active.fg = c(0x2A2A2A);
-        s.dialog_frame.fg = c(0x2A2A2A);
+        s.frame.fg = c(0x3A3A3A);
+        s.frame_active.fg = c(0x5A5A5A);
+        s.dialog_frame.fg = c(0x4A4A4A);
         s.scrollbar.fg = c(0x333333);
         // (Fields and the command center a dark grey, so they show on the
         // black bars; the breadcrumbs' file the same.)
         s.input = Style::new(c(0xD4D4D4), c(0x262626));
-        s.crumbs_sep.fg = c(0x333333);
+        s.crumbs_sep.fg = c(0x4A4A4A);
         s.crumbs_last.fg = c(0xFFFFFF);
         s.list_selected_unfocused.bg = c(0x161616);
         s.panel_selected.bg = c(0x161616);
@@ -1216,5 +1217,39 @@ impl Theme {
 impl Default for Theme {
     fn default() -> Self {
         Theme { scheme: Scheme::turbo(), style: ControlStyle::turbo_vision() }
+    }
+}
+
+#[cfg(test)]
+mod frame_contrast_tests {
+    use super::*;
+
+    fn lum(c: Color) -> f64 {
+        let ch = |v: u8| {
+            let v = v as f64 / 255.0;
+            if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * ch(c.0) + 0.7152 * ch(c.1) + 0.0722 * ch(c.2)
+    }
+
+    fn ratio(a: Color, b: Color) -> f64 {
+        let (x, y) = (lum(a), lum(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    /// Window and dialog outlines must show (thin box-drawing lines need
+    /// more contrast than a filled border).
+    #[test]
+    fn every_scheme_frame_shows() {
+        let mut faint = Vec::new();
+        for s in Scheme::all() {
+            for (what, st) in [("frame", s.frame), ("frame_active", s.frame_active), ("dialog_frame", s.dialog_frame), ("panel_frame", s.panel_frame)] {
+                let r = ratio(st.fg, st.bg);
+                if r < 1.8 {
+                    faint.push(format!("{} {what} {r:.2}", s.name));
+                }
+            }
+        }
+        assert!(faint.is_empty(), "faint outlines: {faint:#?}");
     }
 }

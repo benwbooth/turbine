@@ -44,7 +44,7 @@ pub(super) struct TermProfiles {
     found: Arc<OnceLock<Vec<Profile>>>,
     looking: bool,
     /// Terminals that close when their program exits without an error.
-    pub close_on_exit: HashSet<u32>,
+    pub close_on_exit: HashMap<u32, Instant>,
 }
 
 /// Shells worth offering, looked for on PATH as well as in /etc/shells.
@@ -170,7 +170,7 @@ impl Workbench {
     /// The terminal just made: closes when its shell exits, shown in the panel.
     fn shell_terminal_shown(&mut self) {
         if let Some(id) = self.windows.last().filter(|w| w.term.is_some()).map(|w| w.win.id) {
-            self.term_profiles.close_on_exit.insert(id);
+            self.term_profiles.close_on_exit.entry(id).or_insert_with(Instant::now);
             self.layout_dock();
             self.shell.dock.show(crate::dock::Tab::Pane(id));
         }
@@ -181,8 +181,18 @@ impl Workbench {
         let done: Vec<u32> = self
             .windows
             .iter()
-            .filter(|w| self.term_profiles.close_on_exit.contains(&w.win.id))
-            .filter(|w| w.term.as_ref().and_then(|t| t.exited()) == Some("exited"))
+            .filter(|w| {
+                // A shell that exits closes, as Kill Terminal: cleanly, or
+                // with an error code once it was used (`exit` after a
+                // failed command); one that fails as it starts stays, its
+                // error there to read.
+                let Some(started) = self.term_profiles.close_on_exit.get(&w.win.id) else { return false };
+                match w.term.as_ref().and_then(|t| t.exited()) {
+                    Some("exited") => true,
+                    Some(e) => e.starts_with("exited with code") && started.elapsed() >= Duration::from_secs(2),
+                    None => false,
+                }
+            })
             .map(|w| w.win.id)
             .collect();
         if done.is_empty() {

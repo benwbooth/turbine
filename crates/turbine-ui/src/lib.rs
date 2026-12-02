@@ -5,6 +5,7 @@
 //! sequences and turn their input into [`Event`]s.
 
 pub mod automation;
+pub mod cut;
 pub mod dialog;
 pub mod editor;
 pub mod event;

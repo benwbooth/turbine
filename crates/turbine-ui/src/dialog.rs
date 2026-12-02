@@ -936,6 +936,12 @@ impl Dialog {
                 _ => {}
             },
             Control::Input { id, value, cursor, fresh, .. } => {
+                // Ctrl+A: all of it highlighted (typing replaces it).
+                if ev.key == Key::Char('a') && ev.mods.ctrl && !ev.mods.alt {
+                    *fresh = !value.is_empty();
+                    *cursor = value.len();
+                    return DialogResult::None;
+                }
                 // Highlighted text: typing (or Backspace, Delete) replaces
                 // it; moving the cursor keeps it.
                 if std::mem::take(fresh) {

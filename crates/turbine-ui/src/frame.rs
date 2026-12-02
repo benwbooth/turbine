@@ -44,6 +44,9 @@ pub fn draw_title_in(c: &mut Canvas, r: Rect, title: &str, style: Style, right_r
     let w = str_width(&text) as i32;
     let x = (r.x + (r.w - w) / 2).clamp(left, (right - w).max(left));
     c.print(x, r.y, &text, style);
+    if t != title {
+        crate::cut::note(Rect::new(x, r.y, w, 1), title);
+    }
 }
 
 /// The default scroll bar characters: up, down, left, right, track, thumb.

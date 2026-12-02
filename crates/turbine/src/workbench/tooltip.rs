@@ -396,11 +396,17 @@ impl Workbench {
                 return Some(t);
             }
         }
+        // Text drawn shortened ("…"): whole.
+        if let Some(t) = turbine_ui::cut::at(p) {
+            return Some(t);
+        }
         let tree = self.tree();
         let n = deepest(&tree, p)?;
+        // (A one-row control whose name doesn't fit: drawn cut.)
+        let cut = n.rect.h == 1 && !matches!(n.role.as_str(), "editor" | "terminal" | "document" | "window" | "list" | "tree" | "pane" | "dialog" | "group" | "statusbar" | "menubar");
         let text = match &n.tip {
             Some(t) => t.clone(),
-            None if matches!(n.role.as_str(), "button" | "tab") && str_width(&n.name) as i32 > n.rect.w => n.name.replace('~', ""),
+            None if cut && str_width(&n.name.replace('~', "")) as i32 > n.rect.w => n.name.replace('~', ""),
             None => return None,
         };
         (!text.trim().is_empty()).then(|| (n.rect, text))

@@ -283,6 +283,7 @@ impl Workbench {
             }
             let room = (body.w - 9).max(4) as usize;
             if str_width(&text) > room {
+                turbine_ui::cut::note(Rect::new(body.x + 1, y, room as i32, 1), &note.text);
                 text = text.chars().take(room.saturating_sub(1)).collect::<String>() + "…";
             }
             lc.print(body.x + 1, y, &text, st);

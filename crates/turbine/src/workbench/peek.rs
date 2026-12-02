@@ -391,6 +391,7 @@ impl Workbench {
             PeekKind::Calls { .. } => format!(" {}  ⇄ ", p.title),
         };
         if str_width(&title) as i32 > r.w - 6 {
+            turbine_ui::cut::note(Rect::new(r.x + 2, r.y, (r.w - 6).max(1), 1), title.trim());
             title = title.chars().take((r.w - 7).max(0) as usize).collect::<String>() + "…";
         }
         let tx = r.x + 2;
@@ -426,7 +427,7 @@ impl Workbench {
             // (The place at the right; the label cut to leave it room.)
             let dw = str_width(&it.detail) as i32;
             let room = (list.right() - 1 - dw - 2 - x).max(4);
-            let label = if str_width(&label) as i32 > room { label.chars().take((room - 1).max(0) as usize).collect::<String>() + "…" } else { label };
+            let label = turbine_ui::cut::fit_end(&label, room, x, yy);
             lc.print(x, yy, &label, st);
             let dim = if i == p.sel { st } else { Style { fg: s.editor_ghost.fg, ..st } };
             lc.print((list.right() - 1 - dw).max(x + 2), yy, &it.detail, dim);

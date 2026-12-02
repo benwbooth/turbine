@@ -36,6 +36,7 @@ impl Workbench {
                 t.pop();
             }
             m = format!("{t}… ▾");
+            turbine_ui::cut::note(Rect::new(r.x + 2, y, str_width(&m) as i32, 1), &model);
         }
         let mw = str_width(&m) as i32;
         let mx = r.x + 2;

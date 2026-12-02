@@ -135,7 +135,7 @@ impl Workbench {
         let what = cmd["text"].as_str().unwrap_or("Enter").trim().to_string();
         self.socket_approving = Some((who.to_string(), cmd.clone(), reply.clone()));
         let d = Dialog::new("sock_approve", "Agent wants to run a command")
-            .body(ui::col(vec![ui::label(&format!("{who}, in the terminal:")), ui::label(&format!("  {what}"))]))
+            .body(ui::col(vec![ui::label(&format!("{who}, in the terminal:")), ui::label(&wrap(&what, 70))]))
             .buttons(vec![ui::button("allow", "~A~llow", true), ui::button("always", "Allow A~l~ways", false), ui::button("deny", "~D~eny", false)]);
         self.dialog = Some(d);
         true
