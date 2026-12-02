@@ -1,7 +1,9 @@
 //! Language servers' health: what each wrote last (its log), why one
 //! stopped, and starting it again. A server that stops is started again
 //! (after 2, 4, 6 seconds) up to three times in ten minutes; then the
-//! window says why and Edit > Restart Language Server tries once more. It
+//! window says why and Edit > Restart Language Server tries once more.
+//! All of it is per project: the same language's server in another
+//! project starts as usual. It
 //! used to be dropped for the rest of the session, with Turbine saying
 //! there was no server at all (offering to install one).
 //!
@@ -33,14 +35,16 @@ pub(super) struct LspHealth {
 }
 
 impl LspHealth {
-    /// Not to be started yet (it stopped a moment ago).
-    pub fn waiting(&self, key: &LspKey, now: Instant) -> bool {
-        self.exits.get(key).and_then(|e| e.retry_at).is_some_and(|t| now < t)
+    /// Not to be started (yet): it stopped a moment ago, or kept stopping.
+    /// Only for that project: a server refused in one folder (a stray file
+    /// in /tmp) mustn't keep it from the language's other projects.
+    pub fn blocked(&self, key: &LspKey, now: Instant) -> bool {
+        self.exits.get(key).is_some_and(|e| e.retry_at.is_none_or(|t| now < t))
     }
 
-    /// Why a language's server stopped for good, if it did.
-    pub fn gave_up(&self, lang: &str) -> Option<&Exit> {
-        self.exits.iter().find(|(k, e)| k.0 == lang && e.retry_at.is_none()).map(|(_, e)| e)
+    /// Why this project's server stopped for good, if it did.
+    pub fn gave_up(&self, key: &LspKey) -> Option<&Exit> {
+        self.exits.get(key).filter(|e| e.retry_at.is_none())
     }
 
     pub fn note(&mut self, key: &LspKey, line: String) {
@@ -88,7 +92,6 @@ impl Workbench {
             self.say(format!("{name} stopped ({why}): starting it again…"));
         } else {
             e.retry_at = None;
-            self.lsp_missing.insert(key.0.clone());
             self.say(format!("{name} keeps stopping: {why} (Edit > Restart Language Server)"));
         }
     }

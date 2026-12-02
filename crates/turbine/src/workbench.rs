@@ -2705,7 +2705,7 @@ impl Workbench {
             let key: LspKey = (lang.clone(), lsp::project_root(&path));
             if !self.lsp.contains_key(&key) && !self.lsp_missing.contains(&lang) {
                 // (One that stopped a moment ago starts again in a while.)
-                if self.lsp_health.waiting(&key, Instant::now()) {
+                if self.lsp_health.blocked(&key, Instant::now()) {
                     continue;
                 }
                 // (The project's direnv environment first: still loading,
@@ -7729,6 +7729,33 @@ mod tests {
     }
 
     #[test]
+    fn a_server_refused_in_one_folder_still_starts_in_another() {
+        let (dir, mut wb) = project("lspgood");
+        let bad = std::env::temp_dir().join(format!("turbine-lspbad-{}", std::process::id()));
+        std::fs::create_dir_all(bad.join("src")).unwrap();
+        std::fs::write(bad.join("Cargo.toml"), "[package]\nname = \"bad\"\n").unwrap();
+        std::fs::write(bad.join("src/lib.rs"), "fn x() {}\n").unwrap();
+        std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"good\"\n").unwrap();
+        // The server refuses the bad folder (as a wrapper refusing /tmp), works in the good one.
+        wb.set_lsp_spawner(std::sync::Arc::new(|lang, root| {
+            if root.to_string_lossy().contains("lspbad") {
+                let argv = ["sh".to_string(), "-c".into(), "echo 'not a project' >&2; exit 1".into()];
+                Some(turbine_services::rpc::RpcProcess::spawn(&argv, Some(root)).map(|rpc| LspClient::with_rpc(rpc, root, lang)))
+            } else {
+                Some(turbine_services::fake::fake_server().map(|rpc| LspClient::with_rpc(rpc, root, lang)))
+            }
+        }));
+        // The bad one first (a stray file restored before the project's).
+        wb.open_path(&bad.join("src/lib.rs"));
+        let bad_key: LspKey = ("rust".into(), lsp::project_root(&bad.join("src/lib.rs")));
+        wait_until(&mut wb, "giving up on the bad folder", |wb| wb.lsp_health.gave_up(&bad_key).is_some());
+        wb.open_path(&dir.join("src/main.rs"));
+        wait_until(&mut wb, "the good folder's server", |wb| wb.lsp.keys().any(|k| k.0 == "rust" && !k.1.to_string_lossy().contains("lspbad")));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&bad);
+    }
+
+    #[test]
     fn a_server_that_stops_starts_again_then_says_why() {
         let (dir, mut wb) = project("lspdies");
         let starts = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
@@ -7740,11 +7767,16 @@ mod tests {
             Some(turbine_services::rpc::RpcProcess::spawn(&argv, Some(root)).map(|rpc| LspClient::with_rpc(rpc, root, lang)))
         }));
         wb.open_path(&dir.join("src/main.rs"));
-        wait_until(&mut wb, "giving up", |wb| wb.lsp_health.gave_up("rust").is_some());
+        let key: LspKey = ("rust".into(), lsp::project_root(&dir.join("src/main.rs")));
+        wait_until(&mut wb, "giving up", |wb| wb.lsp_health.gave_up(&key).is_some());
         // Started, then three times again; then not.
+        for _ in 0..20 {
+            wb.tick(Instant::now());
+        }
         assert_eq!(starts.load(std::sync::atomic::Ordering::SeqCst), 4);
-        assert!(wb.lsp_missing.contains("rust"));
-        let why = wb.lsp_health.gave_up("rust").unwrap().why.clone();
+        // (Only that project: Rust elsewhere isn't "missing".)
+        assert!(!wb.lsp_missing.contains("rust"));
+        let why = wb.lsp_health.gave_up(&key).unwrap().why.clone();
         assert!(why.contains("boom: no workspace"), "{why}");
         // The request says so, with its log.
         let r = wb.lsp_report();
@@ -7757,7 +7789,7 @@ mod tests {
         assert!(wb.dialog.is_none());
         // Restart: tried again.
         wb.run_command("lsp.restart");
-        assert!(!wb.lsp_missing.contains("rust"));
+        assert!(wb.lsp_health.gave_up(&key).is_none());
         wait_until(&mut wb, "a start", |_| starts.load(std::sync::atomic::Ordering::SeqCst) > 4);
         let _ = std::fs::remove_dir_all(&dir);
     }

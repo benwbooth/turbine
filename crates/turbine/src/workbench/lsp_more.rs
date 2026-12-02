@@ -509,7 +509,8 @@ impl Workbench {
     pub(super) fn no_server(&mut self) {
         let lang = self.windows.last().and_then(|w| w.lang.clone());
         // (It's there but keeps stopping: say why, not "install one".)
-        if let Some(e) = lang.as_deref().and_then(|l| self.lsp_health.gave_up(l)) {
+        let key = self.windows.last().and_then(|w| Some((w.lang.clone()?, lsp::project_root(w.ed.doc.path.as_ref()?))));
+        if let Some(e) = key.as_ref().and_then(|k| self.lsp_health.gave_up(k)) {
             let why = e.why.clone();
             self.say(format!("The language server stopped: {why} (Edit > Restart Language Server)"));
             return;
