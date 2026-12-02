@@ -36,6 +36,17 @@ menus, click, type, press keys, read, wait for text), every step on screen
 and in the AI Chat log. Commands it wants to run in a terminal wait for
 your Allow.
 
+Its model comes from hearth's AI hub when that runs (the hub keeps the
+graphics memory in order and lists Claude Code, Codex and Gemini when cloud
+AI is allowed). Without the hub Turbine finds models itself: Ollama,
+llama.cpp, LM Studio, cloud APIs whose keys are set, the servers you add in
+**AI > Model Servers** (any OpenAI-compatible address, with a key and one
+model if you like), and the coding-agent CLIs on your PATH: **Claude Code,
+Codex and Gemini CLI**, signed in with your own account. A CLI chosen in
+AI > Models runs the agent's task itself with Turbine's tools over MCP and
+none of its own (no shell, no file edits), so it too works only through the
+screen you watch; in the chat it just answers.
+
 Outside agents drive it the same way over MCP:
 
 ```bash

@@ -31,7 +31,7 @@ pub(super) struct BuildState {
 }
 
 impl Workbench {
-    fn project_root(&self) -> PathBuf {
+    pub(super) fn project_root(&self) -> PathBuf {
         self.windows
             .iter()
             .rev()

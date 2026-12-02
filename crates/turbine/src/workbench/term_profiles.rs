@@ -274,7 +274,7 @@ impl Workbench {
                 ui::input("name", "~N~ame:", "").chars(50),
                 ui::input("command", "~C~ommand:", "").chars(50),
                 ui::input("cwd", "~F~older:", "").chars(50),
-                ui::label("The command with its arguments, as a shell would split them (\"zsh -l\", \"ssh build-box\", \"python3 -q\"). Folder: empty for the project's.").chars(50),
+                ui::label(&super::cli_run::wrap("The command with its arguments, as a shell would split them (\"zsh -l\", \"ssh build-box\", \"python3 -q\"). Folder: empty for the project's.", 56)),
             ]))
             .buttons(vec![ui::button("ok", "C~r~eate", true), ui::button("cancel", "Cancel", false)]);
         self.dialog = Some(d);

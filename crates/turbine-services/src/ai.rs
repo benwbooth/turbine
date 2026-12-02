@@ -12,11 +12,15 @@
 //!   server, any OpenAI-compatible server named by `TURBINE_AI_URL`
 //!   (+ `TURBINE_AI_KEY`, `TURBINE_AI_MODEL`), and the cloud APIs whose keys
 //!   are set (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`,
-//!   `ZAI_API_KEY` for GLM). `TURBINE_AI_HUB=0` forces this.
+//!   `ZAI_API_KEY` for GLM), LM Studio, the coding-agent CLIs on PATH
+//!   (Claude Code, Codex, Gemini CLI: signed in with your own account; see
+//!   cli_agent.rs), and the model servers you added (AI > Model Servers,
+//!   [`Server`]). `TURBINE_AI_HUB=0` forces this.
 //!
 //! How hard a reasoning model thinks is [`Ai::thinking`].
 //! Everything slow runs on threads; results come back as [`AiEvent`]s.
 
+use crate::cli_agent::{self, CliEvent, CliKind, CliRun};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -43,6 +47,81 @@ pub struct Model {
     /// Can fill in the middle (Ollama's "insert" capability, or a *-base coder).
     pub fim: bool,
     pub chat: bool,
+}
+
+/// A model server you added (AI > Model Servers): any OpenAI-compatible
+/// API (Ollama or LM Studio on another computer, vLLM, llama.cpp, a cloud).
+/// Listed with or without the hub.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Server {
+    pub name: String,
+    /// Its address ("http://box:11434"; /v1 is added when missing).
+    pub url: String,
+    /// Its API key, if it wants one.
+    pub key: String,
+    /// One model to use; empty: every model it lists.
+    pub model: String,
+}
+
+impl Server {
+    pub fn to_json(&self) -> Value {
+        json!({"name": self.name, "url": self.url, "key": self.key, "model": self.model})
+    }
+
+    pub fn from_json(v: &Value) -> Option<Server> {
+        let s = |k: &str| v[k].as_str().unwrap_or("").trim().to_string();
+        let sv = Server { name: s("name"), url: s("url"), key: s("key"), model: s("model") };
+        (!sv.url.is_empty()).then_some(sv)
+    }
+
+    /// Its models (asks it: call off the UI thread).
+    pub fn models(&self) -> Vec<Model> {
+        let base = api_base(&self.url);
+        let key = (!self.key.is_empty()).then_some(self.key.as_str());
+        let label = if self.name.is_empty() { self.url.as_str() } else { self.name.as_str() };
+        let provider = format!("server:{label}");
+        let local = local_url(&base);
+        if !self.model.is_empty() {
+            return vec![Model { provider, label: format!("{} ({label})", self.model), name: self.model.clone(), cloud: !local, base, key: key.map(str::to_string), loaded: true, chat: true, ..Default::default() }];
+        }
+        list_models(&provider, label, &base, key, !local)
+    }
+}
+
+/// An address on this computer or the home network (what's typed stays home).
+fn local_url(base: &str) -> bool {
+    let host = base.split("://").nth(1).unwrap_or(base).split(['/', ':']).next().unwrap_or("");
+    host == "localhost" || host.ends_with(".local") || host.ends_with(".lan") || !host.contains('.')
+        || host.parse::<std::net::IpAddr>().is_ok_and(|ip| match ip {
+            std::net::IpAddr::V4(v) => v.is_private() || v.is_loopback() || v.is_link_local(),
+            std::net::IpAddr::V6(v) => v.is_loopback() || (v.segments()[0] & 0xfe00) == 0xfc00,
+        })
+}
+
+/// The coding-agent CLIs on PATH, as models (they think in the cloud).
+pub fn cli_models() -> Vec<Model> {
+    let mut out = Vec::new();
+    for k in CliKind::ALL {
+        let Some(bin) = cli_agent::which(k.bin()) else { continue };
+        for m in k.models() {
+            let slug = k.label().to_lowercase().replace(' ', "-");
+            let (name, label) = if m.is_empty() { (slug, format!("{} (agent CLI)", k.label())) } else { (format!("{slug}/{m}"), format!("{} {m} (agent CLI)", k.label())) };
+            out.push(Model { provider: k.provider(), name, label, cloud: true, base: bin.display().to_string(), key: Some(m.to_string()), chat: true, ..Default::default() });
+        }
+    }
+    out
+}
+
+impl Model {
+    /// The coding-agent CLI this model is, if it is one.
+    pub fn cli(&self) -> Option<CliKind> {
+        CliKind::from_provider(&self.provider)
+    }
+
+    /// The CLI's own model name ("" = its default).
+    pub fn cli_model(&self) -> String {
+        self.key.clone().unwrap_or_default()
+    }
 }
 
 #[derive(Debug)]
@@ -114,7 +193,8 @@ pub fn pick_chat(models: &[Model]) -> Option<&Model> {
     let rank = |m: &Model| {
         let lower = m.name.to_lowercase();
         let pref = PREFERRED.iter().position(|p| lower.contains(p)).map_or(0, |i| PREFERRED.len() - i);
-        (pref, m.provider.starts_with("service:"), m.loaded, std::cmp::Reverse(m.name.len()))
+        // (On this computer before the cloud: a cloud model is picked by you.)
+        (pref, !m.cloud, m.provider.starts_with("service:"), m.loaded, std::cmp::Reverse(m.name.len()))
     };
     models.iter().filter(|m| m.chat).max_by_key(|m| rank(m))
 }
@@ -198,6 +278,8 @@ pub struct Ai {
     pub models: Vec<Model>,
     /// Where models came from, for the status line.
     pub source: String,
+    /// Model servers you added.
+    pub servers: Vec<Server>,
 }
 
 fn agent() -> ureq::Agent {
@@ -215,8 +297,8 @@ fn hub_api() -> Option<HubApi> {
 }
 
 /// Standalone: what this computer has, and the clouds whose keys are set.
-fn standalone_models() -> Vec<Model> {
-    let mut out = Vec::new();
+fn standalone_models(servers: &[Server]) -> Vec<Model> {
+    let mut out: Vec<Model> = servers.iter().flat_map(Server::models).collect();
     if let Ok(url) = std::env::var("TURBINE_AI_URL") {
         let base = api_base(&url);
         let key = std::env::var("TURBINE_AI_KEY").ok();
@@ -233,11 +315,13 @@ fn standalone_models() -> Vec<Model> {
     }
     let llama = std::env::var("TURBINE_LLAMA_URL").unwrap_or_else(|_| "http://127.0.0.1:8181".into());
     out.extend(list_models("llamacpp", "llama.cpp", &api_base(&llama), None, false));
+    out.extend(list_models("lmstudio", "LM Studio", "http://127.0.0.1:1234/v1", None, false));
     for (id, label, base, vars) in CLOUD {
         if let Some(key) = vars.iter().find_map(|v| std::env::var(v).ok().filter(|k| !k.is_empty())) {
             out.extend(list_models(id, label, base, Some(&key), true));
         }
     }
+    out.extend(cli_models());
     out
 }
 
@@ -272,6 +356,34 @@ pub fn models_from_hub(v: &Value, base: &str, token: &str) -> Vec<Model> {
         });
     }
     out
+}
+
+/// A chat answer from a coding-agent CLI (no tools: it only answers).
+fn cli_chat(id: u64, kind: CliKind, model: &Model, messages: &[ChatMessage], tx: Sender<AiEvent>) {
+    let prompt = if messages.len() == 1 {
+        messages[0].content.clone()
+    } else {
+        let convo: Vec<String> = messages.iter().map(|m| format!("{}:\n{}", m.role.to_uppercase(), m.content)).collect();
+        format!("Answer the last USER message of this conversation with an editor's user. Don't use tools.\n\n{}", convo.join("\n\n"))
+    };
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_else(|| "/".into());
+    let spec = cli_agent::Spec { kind, bin: model.base.clone().into(), model: model.cli_model(), prompt, agent: None, cwd: home, scratch: std::env::temp_dir() };
+    std::thread::spawn(move || {
+        let run = CliRun::start(spec);
+        for e in run.rx.iter() {
+            let ev = match e {
+                CliEvent::Text(text) => AiEvent::Chunk { id, text },
+                CliEvent::Thinking(text) => AiEvent::Thinking { id, text },
+                CliEvent::Finished { error: None } => AiEvent::Done { id },
+                CliEvent::Finished { error: Some(message) } => AiEvent::Error { id, message },
+                _ => continue,
+            };
+            let last = matches!(ev, AiEvent::Done { .. } | AiEvent::Error { .. });
+            if tx.send(ev).is_err() || last {
+                return;
+            }
+        }
+    });
 }
 
 /// The cloud APIs Turbine can use standalone: (provider, label, base, key's variables).
@@ -332,9 +444,9 @@ pub fn thinking_fields(m: &Model, thinking: Option<&str>) -> Vec<(&'static str, 
 impl Ai {
     /// Connect: the hub's app API when hearth's hub runs (and
     /// `TURBINE_AI_HUB` isn't "0"), else standalone. Models arrive as an event.
-    pub fn start() -> Ai {
+    pub fn start(servers: Vec<Server>) -> Ai {
         let (tx, rx) = mpsc::channel();
-        let mut ai = Ai { hub: None, thinking: None, tx, rx, next_id: 1, models: Vec::new(), source: String::new() };
+        let mut ai = Ai { hub: None, thinking: None, tx, rx, next_id: 1, models: Vec::new(), source: String::new(), servers };
         let use_hub = std::env::var("TURBINE_AI_HUB").map(|v| v != "0").unwrap_or(true) && std::env::var("TURBINE_AI_URL").is_err();
         ai.hub = use_hub.then(hub_api).flatten();
         ai.source = if ai.hub.is_some() { "hearth AI hub".into() } else { "standalone".into() };
@@ -345,7 +457,7 @@ impl Ai {
     /// A client that knows only these models (tests).
     pub fn with_models(models: Vec<Model>) -> Ai {
         let (tx, rx) = mpsc::channel();
-        Ai { hub: None, thinking: None, tx, rx, next_id: 1, models, source: "test".into() }
+        Ai { hub: None, thinking: None, tx, rx, next_id: 1, models, source: "test".into(), servers: Vec::new() }
     }
 
     pub fn has_hub(&self) -> bool {
@@ -355,25 +467,28 @@ impl Ai {
     /// Ask for the model list again.
     pub fn refresh(&mut self) {
         let tx = self.tx.clone();
+        let servers = self.servers.clone();
         match self.hub.clone() {
             Some(h) => {
                 std::thread::spawn(move || {
                     let r = agent().get(&format!("{}/models", h.base)).header("Authorization", &format!("Bearer {}", h.token)).call();
                     match r.map_err(|e| e.to_string()).and_then(|mut r| r.body_mut().read_json::<Value>().map_err(|e| e.to_string())) {
                         Ok(v) => {
-                            let _ = tx.send(AiEvent::Models(models_from_hub(&v, &h.base, &h.token)));
+                            let mut ms = models_from_hub(&v, &h.base, &h.token);
+                            ms.extend(servers.iter().flat_map(Server::models));
+                            let _ = tx.send(AiEvent::Models(ms));
                         }
                         // (The hub stopped: standalone, as it was never there.)
                         Err(e) => {
                             let _ = tx.send(AiEvent::HubGone(e));
-                            let _ = tx.send(AiEvent::Models(standalone_models()));
+                            let _ = tx.send(AiEvent::Models(standalone_models(&servers)));
                         }
                     }
                 });
             }
             None => {
                 std::thread::spawn(move || {
-                    let _ = tx.send(AiEvent::Models(standalone_models()));
+                    let _ = tx.send(AiEvent::Models(standalone_models(&servers)));
                 });
             }
         }
@@ -403,6 +518,10 @@ impl Ai {
         self.next_id += 1;
         self.prepare(model);
         let tx = self.tx.clone();
+        if let Some(kind) = model.cli() {
+            cli_chat(id, kind, model, &messages, tx);
+            return id;
+        }
         let m = model.clone();
         let think = thinking_fields(model, self.thinking.as_deref());
         std::thread::spawn(move || {

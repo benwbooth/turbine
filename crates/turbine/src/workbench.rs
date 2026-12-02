@@ -14,6 +14,7 @@ use turbine_ui::Picture;
 mod asks;
 mod build;
 mod chat_pickers;
+mod cli_run;
 mod debug_more;
 mod dbg_install;
 mod devcontainer;
@@ -545,6 +546,16 @@ pub struct Workbench {
     /// A question asked before the model list arrived.
     pending_question: Option<String>,
     agent: Option<AgentRun>,
+    /// The agent a coding-agent CLI is running (cli_run.rs).
+    cli_agent: Option<cli_run::CliAgentRun>,
+    /// A socket agent's terminal command waiting for Allow: (agent, command, reply).
+    socket_approving: Option<(String, Value, Sender<Value>)>,
+    /// Socket agents allowed to run terminal commands without asking.
+    socket_terminal_ok: HashSet<String>,
+    /// The next socket command was just allowed.
+    socket_allow_once: bool,
+    /// Model servers you added (AI > Model Servers).
+    ai_servers: Vec<ai::Server>,
     /// A task given before the model list arrived.
     pending_task: Option<String>,
     /// The automation socket, told to programs in terminals (TURBINE_SOCKET).
@@ -943,6 +954,7 @@ fn menus() -> Vec<Menu> {
                 it("~A~gent...", "Ctrl+I", "ai.agent"),
                 it("~T~ab Completion", "", "ai.tab"),
                 it("~M~odels...", "", "ai.models"),
+                it("Model Se~r~vers...", "", "ai.servers"),
                 sep(),
                 it("Agent ~D~emo", "", "agent.demo"),
                 it("~S~top Agent", "Esc", "agent.stop"),
@@ -1150,6 +1162,11 @@ impl Workbench {
             chat_thought: (String::new(), None),
             pending_question: None,
             agent: None,
+            cli_agent: None,
+            socket_approving: None,
+            socket_terminal_ok: HashSet::new(),
+            socket_allow_once: false,
+            ai_servers: Vec::new(),
             pending_task: None,
             socket_path: None,
             look_path: None,
@@ -2148,7 +2165,7 @@ impl Workbench {
     /// Connect to the AI models (hearth's hub when it's there).
     pub fn start_ai(&mut self) {
         if self.ai.is_none() {
-            let mut ai = Ai::start();
+            let mut ai = Ai::start(self.ai_servers.clone());
             ai.thinking = self.chat_thinking.clone();
             self.ai = Some(ai);
         }
@@ -2320,6 +2337,13 @@ impl Workbench {
             self.say("Waiting for the AI model list...");
             return;
         };
+        if self.agent.is_some() || self.cli_agent.is_some() {
+            self.say("An agent is already working: AI > Stop Agent first");
+            return;
+        }
+        if self.start_cli_agent(&model, task) {
+            return;
+        }
         self.append_chat(&format!("\n## Agent task\n\n{task}\n\n*({} is working; Esc stops it)*\n\n", model.name));
         let messages = vec![json!({"role": "system", "content": AGENT_PROMPT}), json!({"role": "user", "content": task})];
         let id = self.ai.as_mut().unwrap().chat_with_tools(&model, messages.clone(), crate::tools::openai_tools());
@@ -2337,6 +2361,9 @@ impl Workbench {
     }
 
     fn stop_agent(&mut self, why: &str) {
+        if self.stop_cli_agent(why) {
+            return;
+        }
         if self.agent.take().is_some() {
             self.driver.agent_name = "Agent".into();
             self.append_chat(&format!("\n*(Agent stopped: {why})*\n"));
@@ -2430,11 +2457,7 @@ impl Workbench {
     }
 
     fn agent_run_call(&mut self, call_id: String, name: String, args: Value) {
-        let shown = match name.as_str() {
-            "look" | "read" => String::new(),
-            _ => args.as_object().map(|o| o.values().map(|v| v.as_str().map(|s| format!("{s:?}")).unwrap_or_else(|| v.to_string())).collect::<Vec<_>>().join(" ")).unwrap_or_default(),
-        };
-        self.append_chat(&format!("▶ {name} {shown}\n"));
+        self.append_chat(&cli_run::shown_call(&name, &args));
         let (tx, rx) = std::sync::mpsc::channel();
         match crate::tools::to_command(&name, &args) {
             Ok(cmd) => self.request(cmd, tx),
@@ -3675,6 +3698,7 @@ impl Workbench {
             "ai.chat" => self.ask_dialog(),
             "ai.agent" => self.agent_dialog(),
             "ai.models" => self.models_dialog(),
+            "ai.servers" => self.ai_servers_dialog(),
             "ai.tab" => {
                 self.tab_complete = !self.tab_complete;
                 if self.tab_complete {
@@ -4425,7 +4449,7 @@ impl Workbench {
             DialogResult::Cancel => {
                 let d = self.dialog.take().unwrap();
                 // (Closing the agent's question is a no.)
-                if d.kind == "agent_approve" {
+                if d.kind == "agent_approve" || d.kind == "sock_approve" {
                     self.finish_dialog(d, Some("deny".into()));
                 }
             }
@@ -4567,7 +4591,7 @@ impl Workbench {
             self.remote_dialog(d, &b);
             return;
         }
-        if self.term_profile_dialog_answer(&d, &b) {
+        if self.term_profile_dialog_answer(&d, &b) || self.socket_approve_answer(&kind, &b) || self.ai_servers_answer(&d, &b) {
             return;
         }
         if let Some(root) = kind.strip_prefix("checkout:") {
@@ -5863,6 +5887,9 @@ impl Workbench {
     /// Handle one automation request. Actions reply when they finish.
     pub fn request(&mut self, cmd: Value, reply: Sender<Value>) {
         let name = cmd.get("cmd").and_then(Value::as_str).unwrap_or("").to_string();
+        if self.hold_socket_command(&name, &cmd, &reply) {
+            return;
+        }
         let s = |k: &str| cmd.get(k).and_then(Value::as_str).map(str::to_string);
         let ok = json!({"ok": true});
         match name.as_str() {
@@ -6211,6 +6238,7 @@ impl App for Workbench {
         self.build_tick();
         self.preview_tick(now);
         self.doc_tick();
+        self.cli_agent_tick();
         self.git_tick();
         self.preview_tab_tick();
         self.images_tick();

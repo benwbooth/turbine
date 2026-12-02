@@ -34,7 +34,7 @@ What Turbine does today (2026-12-01), and what it doesn't yet. The manual
 | Dev Containers: Reopen in Container from devcontainer.json (image or Dockerfile, env, mounts, user, post-create/start); files mounted, programs by docker exec; Rebuild, Reopen Locally | done (tested against a real container) |
 | File viewers: hex, pictures, Markdown preview, structured files (JSON/YAML/TOML/XML) as trees; other kinds opened in their desktop app | done |
 | Notifications centre (bell, Do Not Disturb), Settings editor, sessions (open files, unsaved text, layout per project) | done |
-| AI: hearth's AI hub or Ollama; Chat (Ctrl+L), inline edit (Ctrl+K), tab completion (fill in the middle), Agent mode working the UI on screen; `turbine mcp` for other agents | done |
+| AI: hearth's AI hub, else Ollama, llama.cpp, LM Studio, cloud keys, your own model servers (AI > Model Servers) and the Claude Code / Codex / Gemini CLIs; Chat (Ctrl+L), inline edit (Ctrl+K), tab completion (fill in the middle), Agent mode working the UI on screen (the CLIs drive it through `turbine mcp`, terminal commands wait for Allow); `turbine mcp` for other agents | done (Gemini CLI untested: not signed in here) |
 | Automation tree, JSON-lines socket, paced agent driver; headless mode with scripts and text screenshots | done |
 | WebAssembly extensions (wasmtime, wit/turbine.wit): commands, menus, keys, document access; Extensions view | done (views, languages, viewers and AI worlds still drafts) |
 | Language guides: ~230 guides from official sites, kept offline as Markdown; F1 for the file's language | done |

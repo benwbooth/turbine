@@ -312,6 +312,7 @@ impl Workbench {
             "auto_save": self.prefs.auto_save,
             "terminal_profiles": self.term_profiles_json().0,
             "terminal_default": self.term_profiles_json().1,
+            "ai_servers": self.ai_servers_json(),
         })
     }
 
@@ -394,6 +395,7 @@ impl Workbench {
             self.driver.cps = n;
         }
         self.apply_term_profiles_json(v);
+        self.apply_ai_servers_json(v);
         if let Some(b) = v["line_numbers"].as_bool() {
             self.setting_set("line_numbers", if b { "on" } else { "off" });
         }

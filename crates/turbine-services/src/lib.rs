@@ -3,6 +3,7 @@
 
 pub mod ai;
 pub mod build;
+pub mod cli_agent;
 pub mod dap;
 pub mod debuggers;
 pub mod dos;
