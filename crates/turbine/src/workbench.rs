@@ -398,6 +398,8 @@ pub struct Workbench {
     look_project: (Value, Value),
     /// The DOS keymap's menu labels (command -> key), as the menus were built.
     dos_keys: HashMap<String, String>,
+    /// Emacs's keymap's state: a prefix typed, the mark, the last key a kill.
+    emacs: keymap::Emacs,
     /// Notebooks (.ipynb) shown as cells; ones being read; ones shown as
     /// their text (not notebooks after all, or asked for).
     notebooks: HashMap<u32, notebook::Notebook>,
@@ -1034,6 +1036,7 @@ impl Workbench {
             workspace: Default::default(),
             look_project: (Value::Null, Value::Null),
             dos_keys: HashMap::new(),
+            emacs: Default::default(),
             notebooks: HashMap::new(),
             nb_reading: HashMap::new(),
             nb_raw: HashSet::new(),
@@ -1154,7 +1157,7 @@ impl Workbench {
                         w.vim = Some(vim::attach(&mut w.ed));
                     }
                 }
-                Keymap::Cua | Keymap::VsCode => {
+                Keymap::Cua | Keymap::VsCode | Keymap::Emacs => {
                     w.vim = None;
                     vim::detach(&mut w.ed);
                 }
@@ -4808,6 +4811,10 @@ impl Workbench {
         if !self.menubar.is_open() && self.shell.palette.is_none() && self.chord_key(&k) {
             return;
         }
+        // Emacs's keys, in an editor, before Turbine's own and the menus'.
+        if !self.menubar.is_open() && self.shell.palette.is_none() && self.emacs_key(&k) {
+            return;
+        }
         // Layout keys, and keys for a side bar or panel view.
         if !self.menubar.is_open() && self.shell_key(&k) {
             return;
@@ -7911,6 +7918,52 @@ mod tests {
         step(&mut wb, &["Ctrl+Z"]);
         step(&mut wb, &["Ctrl+Z", "Ctrl+Y"]);
         step(&mut wb, &["Ctrl+Shift+K"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Emacs's keymap: moving, the mark, kills that gather, yanking, C-x
+    /// and M-x, the menus labelled its way.
+    #[test]
+    fn emacs_keymap() {
+        let (dir, mut wb) = project("emacs");
+        let f = dir.join("notes.md");
+        std::fs::write(&f, "abc\ndef\nghi\n").unwrap();
+        wb.open_path(&f);
+        wb.set_keymap(Keymap::Emacs);
+        let text = |wb: &Workbench| wb.windows.last().unwrap().ed.doc.rope.to_string();
+        // C-n C-e: line 2's end; C-k there kills its newline.
+        keys(&mut wb, &["Ctrl+N", "Ctrl+E", "Ctrl+K"]);
+        assert_eq!(text(&wb), "abc\ndefghi\n");
+        // C-a C-k C-k: the line and its newline, gathered in one kill.
+        keys(&mut wb, &["Ctrl+A", "Ctrl+K", "Ctrl+K"]);
+        assert_eq!(text(&wb), "abc\n");
+        assert_eq!(wb.clipboard, "defghi\n");
+        keys(&mut wb, &["Ctrl+Y"]);
+        assert_eq!(text(&wb), "abc\ndefghi\n");
+        // C-SPC, C-f C-f: a region; M-w copies it, the mark goes.
+        keys(&mut wb, &["Ctrl+P", "Ctrl+P", "Ctrl+A", "Ctrl+Space", "Ctrl+F", "Ctrl+F", "Alt+W"]);
+        assert_eq!(wb.clipboard, "ab");
+        assert!(wb.windows.last().unwrap().ed.anchor.is_none());
+        // Typing with the mark set inserts, not replacing.
+        keys(&mut wb, &["Ctrl+Space", "Ctrl+F"]);
+        run(&mut wb, json!({"cmd": "type", "text": "X"}));
+        assert_eq!(text(&wb), "abcX\ndefghi\n");
+        // C-x C-s saves; C-x then an unbound key says so.
+        keys(&mut wb, &["Ctrl+X", "Ctrl+S"]);
+        wait_until(&mut wb, "the save", |_| std::fs::read_to_string(&f).is_ok_and(|t| t == "abcX\ndefghi\n"));
+        keys(&mut wb, &["Ctrl+X", "Z"]);
+        assert!(wb.message.as_ref().is_some_and(|m| m.0.contains("is undefined")), "{:?}", wb.message);
+        // M-x: the command palette.
+        keys(&mut wb, &["Alt+X"]);
+        assert!(wb.shell.palette.is_some());
+        wb.shell.palette = None;
+        // The menus say Emacs's keys.
+        fn find(items: &[turbine_ui::menu::MenuItem], cmd: &str) -> Option<String> {
+            items.iter().find_map(|it| if it.command == cmd { Some(it.shortcut.clone()) } else { find(&it.submenu, cmd) })
+        }
+        let label = |cmd: &str| wb.menubar.menus.iter().find_map(|m| find(&m.items, cmd)).unwrap_or_default();
+        assert_eq!(label("file.save"), "Ctrl+X Ctrl+S");
+        assert_eq!(label("edit.paste"), "Ctrl+Y");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

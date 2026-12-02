@@ -411,7 +411,9 @@ impl Workbench {
         let w = self.windows.last();
         let term = self.shell.focus == shell::Focus::Editors && w.is_some_and(|w| w.is_terminal());
         let vim = self.shell.focus == shell::Focus::Editors && w.is_some_and(|w| w.vim.is_some() && w.dock.is_none());
-        !(term || vim)
+        // (Emacs's keymap has its own C-x and C-k.)
+        let emacs = self.keymap == Keymap::Emacs;
+        !(term || vim || emacs)
     }
 
     /// A key through the chords: a step of one (waiting for the next), the

@@ -19,7 +19,7 @@ What Turbine does today (2026-12-01), and what it doesn't yet. The manual
 | Find/replace in the editor; Find in Files with replace; command palette; quick open (:line, @symbol, #workspace symbol) | done |
 | Encodings: UTF-8/16, DOS code pages, detection, line endings; reopen and save with an encoding | done |
 | Vim mode (turbine-vi, from tessh): operators, text objects, registers, marks, dot, ex (:s :g :norm :sort ranges), macros, Ctrl-W windows, :sp/:vs into editor groups | done |
-| Keymaps: CUA (DOS), VS Code's (Cursor's) and Vim; Keyboard Shortcuts editor (any key, chords of any length, VS Code's keybindings.json) | done |
+| Keymaps: CUA (DOS), VS Code's (Cursor's), Emacs's and Vim; Keyboard Shortcuts editor (any key, chords of any length, VS Code's keybindings.json) | done |
 | tree-sitter highlighting on a worker thread: built-in grammars + Helix's ~250 on demand | done |
 | LSP: ~25 languages' servers found (or run through `nix shell`), diagnostics, completion, hover, signature help, go to definition/declaration/type/implementations, references, rename, code actions and quick fixes, formatting, inlay hints, semantic tokens, document/workspace symbols, Code Lens, Peek, Call Hierarchy; incremental sync (only the edits sent, where the server takes them) | done |
 | DAP: lldb-dap/codelldb/gdb, debugpy, dlv and more (or `nix shell`); breakpoints with conditions, hit counts and log messages; watches; Evaluate/Modify; Immediate window; nested variables; launch.json (launch and attach); build before run | done (debugpy and dlv tested live) |
@@ -43,7 +43,6 @@ What Turbine does today (2026-12-01), and what it doesn't yet. The manual
 | Area | State |
 |---|---|
 | Remote: Windows hosts (needs PowerShell commands), Dev Containers | planned |
-| Emacs keymap | planned |
 | Emmet | planned |
 | Archive and PDF viewers inside Turbine (they open in their apps) | planned |
 | Vim: vimrc, `"+` through the system clipboard | planned |

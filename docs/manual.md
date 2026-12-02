@@ -365,8 +365,21 @@ example; `extensions/build.sh` builds one.
 
 ## Keys
 
-Three keymaps, chosen in Options > Keymap (or Settings, or `--keymap`):
-the DOS one (CUA with Borland's F-keys, below), VS Code's, and Vim's.
+Four keymaps, chosen in Options > Keymap (or Settings, or `--keymap`):
+the DOS one (CUA with Borland's F-keys, below), VS Code's, Emacs's and
+Vim's.
+
+- **Emacs** (`--keymap emacs`), in the editors: C-f C-b C-n C-p C-a C-e,
+  M-f M-b, C-v M-v, M-< M-> move; C-SPC sets the mark, and moving then
+  grows the region; C-w kills it, M-w copies it, C-y yanks (the kill ring
+  is the clipboard); C-k kills to the line's end (kills in a row gather),
+  C-d M-d M-DEL delete; C-/ undoes; C-s and C-r find; M-% replaces; M-x
+  is the command palette; M-g g goes to a line; M-; comments; C-o opens a
+  line, C-t swaps two characters, C-l centres the cursor's line; C-g
+  cancels. C-x C-s saves, C-x C-w saves as, C-x C-f opens, C-x k closes,
+  C-x b lists the windows, C-x 2 / 3 / 1 / 0 / o split, unsplit and move
+  between groups, C-x h selects all, C-x C-x swaps point and mark, C-x
+  C-c quits. Alt+letters are Emacs's, so F10 opens the menus.
 
 - **VS Code** (`--keymap vscode`) is Cursor's: VS Code's keys with
   Ctrl+L for chat, Ctrl+K for inline edit and Ctrl+I for the agent.

@@ -15,6 +15,8 @@ pub enum Keymap {
     /// VS Code's keys (Cursor's: its AI keys too): F5 debugs, F2 renames,
     /// F9 a breakpoint, F10/F11 step...
     VsCode,
+    /// Emacs's: C-f/C-b/C-n/C-p, the mark, C-k/C-w/C-y, C-x and M-g keys.
+    Emacs,
 }
 
 impl Keymap {
@@ -23,6 +25,7 @@ impl Keymap {
             "cua" | "dos" | "default" => Some(Keymap::Cua),
             "vim" | "vi" => Some(Keymap::Vim),
             "vscode" | "vs code" | "code" | "cursor" => Some(Keymap::VsCode),
+            "emacs" => Some(Keymap::Emacs),
             _ => None,
         }
     }
@@ -31,9 +34,10 @@ impl Keymap {
             Keymap::Cua => "CUA (DOS)",
             Keymap::Vim => "Vim",
             Keymap::VsCode => "VS Code",
+            Keymap::Emacs => "Emacs",
         }
     }
-    pub const ALL: [Keymap; 3] = [Keymap::Cua, Keymap::VsCode, Keymap::Vim];
+    pub const ALL: [Keymap; 4] = [Keymap::Cua, Keymap::VsCode, Keymap::Emacs, Keymap::Vim];
 }
 
 pub fn to_crossterm(k: &KeyEvent) -> Option<CtKey> {

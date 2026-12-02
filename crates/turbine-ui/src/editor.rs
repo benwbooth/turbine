@@ -430,7 +430,7 @@ impl EditorView {
         self.selection().map(|(a, b)| self.doc.rope.slice(a..b).to_string())
     }
 
-    fn delete_selection(&mut self) -> bool {
+    pub fn delete_selection(&mut self) -> bool {
         if let Some((a, b)) = self.selection() {
             self.doc.remove(a, b, self.cursor);
             self.cursor = a;
