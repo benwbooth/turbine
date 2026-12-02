@@ -39,6 +39,7 @@ What Turbine does today (2026-12-01), and what it doesn't yet. The manual
 | WebAssembly extensions (wasmtime, wit/turbine.wit): commands, menus, keys, document access; Extensions view | done (views, languages, viewers and AI worlds still drafts) |
 | Language guides: ~230 guides from official sites, kept offline as Markdown; F1 for the file's language | done |
 | DOS toolchains (Turbo C, Watcom, DJGPP in DOSBox-X) for building and debugging DOS programs | done (Watcom's debugger parked) |
+| Web front end: `turbine serve` (Leptos/WebAssembly page drawing the cells on a canvas over a WebSocket; token sign-in) | done (tested in a browser) |
 
 ## Not yet
 
@@ -48,6 +49,5 @@ What Turbine does today (2026-12-01), and what it doesn't yet. The manual
 | Archive and PDF viewers inside Turbine (they open in their apps) | planned |
 | Vim: vimrc, `"+` through the system clipboard | planned |
 | App: row textures instead of a full repaint, smooth scrolling | planned |
-| Web front end: Leptos (no hand-written JS) and `turbine serve` | planned |
 | Windows 9x (rust9x) TUI build; DOS / Win 3.1 thin clients | planned |
 | hearth's assistant configured to use `turbine mcp` | planned |

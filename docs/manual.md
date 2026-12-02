@@ -25,6 +25,7 @@ Contents (F1); Help > Index (Shift+F1) lists its topics, and the
 - [Workspaces](#workspaces)
 - [Remote over SSH](#remote-over-ssh)
 - [Dev Containers](#dev-containers)
+- [In a browser](#in-a-browser)
 - [Source control](#source-control)
 - [AI](#ai)
 - [Settings and looks](#settings-and-looks)
@@ -365,6 +366,31 @@ the program. Drag the scroll bar, or use the wheel, to read back.
   yet: features and Docker Compose ones.
 - It needs docker (or a docker-compatible `docker` command) that you can
   use without sudo.
+
+## In a browser
+
+- `turbine serve [folder]` runs Turbine where the files are and serves it
+  to a browser: it prints an address with a token
+  (`http://127.0.0.1:8790/?token=…`). Open that; the browser keeps the
+  token (a cookie, for a year) and the address bar loses it. `--listen
+  HOST:PORT` picks where it listens (`0.0.0.0:8790` for other computers;
+  port 0 for any free one).
+- The page is Turbine's own screen, drawn on a canvas: menus, windows,
+  terminals, language servers and the rest work as in the terminal or the
+  app. Every tab open on it shows the same window. Ctrl+= and Ctrl+- zoom,
+  Ctrl+0 resets. Copy goes to the browser's clipboard; paste with the
+  browser's paste (Ctrl+V).
+- Without the token a page gets a sign-in form, and a wrong token is slow
+  to try. `TURBINE_WEB_TOKEN` sets a lasting token (for a service), else a
+  new one is made each start. Only the server's own page may open its
+  connection, and behind an HTTPS proxy the cookie is marked secure.
+  Anyone with the token can do what you can: keep it to 127.0.0.1 or put
+  TLS in front.
+- Some keys are the browser's own (Ctrl+W, Ctrl+T, Ctrl+N): an app window
+  (Install as app, or `--app=URL`) lets Turbine have them. Pictures
+  (images, notebook plots) aren't drawn in the browser yet.
+- The page is Rust built for WebAssembly (web/): `web/build.sh` builds
+  it into web/dist for a source build; the Nix package has it already.
 
 ## Source control
 

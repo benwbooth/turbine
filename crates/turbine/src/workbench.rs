@@ -8839,6 +8839,17 @@ mod tests {
     }
 
     #[test]
+    fn no_title_row_outside_the_app() {
+        // (A terminal or a browser tab has its own title.)
+        let mut wb = bench();
+        wb.event(Event::Resize(120, 30));
+        wb.setting_set("title_bar", "on");
+        wb.setting_set("title_row", "on");
+        assert_eq!(wb.title_rows(), 0);
+        assert!(!wb.top_items().iter().any(|t| t.action.starts_with("win:")));
+    }
+
+    #[test]
     fn its_own_title_bar_is_the_menu_row_as_vs_codes() {
         let mut wb = bench();
         wb.set_app_window();
@@ -8882,6 +8893,7 @@ mod tests {
     #[test]
     fn a_title_row_above_the_menus_moves_the_window() {
         let mut wb = bench();
+        wb.set_app_window();
         wb.event(Event::Resize(120, 30));
         wb.setting_set("title_bar", "on");
         assert_eq!(wb.title_rows(), 1);

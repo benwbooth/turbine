@@ -135,6 +135,7 @@ pub fn init(files: &[PathBuf]) {
     // (The app draws pictures itself, and its own title bar unless turned off.)
     wb.set_images_inline(true);
     wb.default_own_title_bar(true);
+    wb.set_app_window();
     let (tx, rx) = mpsc::channel::<Request>();
     wb.set_requests(rx);
     let socket = turbine::server::listen(None, tx).ok();

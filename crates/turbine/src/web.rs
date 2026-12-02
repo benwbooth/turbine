@@ -53,7 +53,16 @@ pub fn web_dir() -> Option<PathBuf> {
     c.into_iter().find(|d| d.join("turbine_web_bg.wasm").is_file())
 }
 
-fn token() -> String {
+/// The token a page needs: TURBINE_WEB_TOKEN's (a service's, kept
+/// between runs), else a new random one.
+fn token() -> (String, bool) {
+    if let Some(t) = std::env::var("TURBINE_WEB_TOKEN").ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()) {
+        return (t, true);
+    }
+    (random_token(), false)
+}
+
+fn random_token() -> String {
     let mut b = [0u8; 16];
     if std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).is_err() {
         // (No urandom: the clock and the process, which is weaker.)
@@ -65,13 +74,16 @@ fn token() -> String {
 
 /// Serve the workbench on `addr` until it quits.
 pub fn serve(wb: &mut Workbench, addr: &str) -> io::Result<()> {
-    wb.set_in_browser();
     let listener = TcpListener::bind(addr)?;
     let local = listener.local_addr()?;
-    let tok = token();
+    let (tok, fixed) = token();
     let dir = web_dir();
     let host = if local.ip().is_unspecified() { "localhost".to_string() } else { local.ip().to_string() };
-    eprintln!("turbine: serving on http://{host}:{}/?token={tok}", local.port());
+    if fixed {
+        eprintln!("turbine: serving on http://{host}:{}/ (sign in with TURBINE_WEB_TOKEN)", local.port());
+    } else {
+        eprintln!("turbine: serving on http://{host}:{}/?token={tok}", local.port());
+    }
     if dir.is_none() {
         eprintln!("turbine: the web page isn't built (web/build.sh), or TURBINE_WEB_DIR isn't set");
     }
@@ -111,12 +123,21 @@ fn handle(stream: TcpStream, id: u64, tok: &str, dir: Option<&std::path::Path>, 
     let (method, target) = (req.next().unwrap_or(""), req.next().unwrap_or("/"));
     let headers: HashMap<String, String> = lines.filter_map(|l| l.split_once(':')).map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string())).collect();
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
-    let q_token = query.split('&').find_map(|kv| kv.strip_prefix("token="));
+    let q_token = query.split('&').find_map(|kv| kv.strip_prefix("token=")).map(url_decode);
     let c_token = headers.get("cookie").and_then(|c| c.split(';').find_map(|kv| kv.trim().strip_prefix("turbine_token=")));
-    let authorized = q_token == Some(tok) || c_token == Some(tok);
+    let by_cookie = c_token.is_some_and(|c| same_secret(c, tok));
+    let by_query = q_token.as_deref().is_some_and(|q| same_secret(q.trim(), tok));
+    let authorized = by_cookie || by_query;
+    // (A wrong token costs a moment: guessing one is slow.)
+    if !authorized && (q_token.is_some() || c_token.is_some()) {
+        std::thread::sleep(Duration::from_millis(750));
+    }
     if path == "/ws" {
-        // (Only from this server's own page: another site can't drive it.)
-        let same = headers.get("origin").is_none_or(|o| headers.get("host").is_some_and(|h| o.ends_with(&format!("//{h}"))));
+        // (Only from this server's own page: another site can't drive it.
+        // Behind a proxy the page's host is the one it forwards.)
+        let same = headers.get("origin").is_none_or(|o| {
+            ["host", "x-forwarded-host"].iter().filter_map(|h| headers.get(*h)).any(|h| o.ends_with(&format!("//{h}")))
+        });
         if !authorized || !same {
             return respond(stream, head.len(), "403 Forbidden", "text/plain", b"no token", None);
         }
@@ -128,9 +149,17 @@ fn handle(stream: TcpStream, id: u64, tok: &str, dir: Option<&std::path::Path>, 
     match path {
         "/" | "/index.html" => {
             if !authorized {
-                return respond(stream, head.len(), "403 Forbidden", "text/html", NO_TOKEN.as_bytes(), None);
+                let page = sign_in(q_token.is_some());
+                return respond(stream, head.len(), "401 Unauthorized", "text/html; charset=utf-8", page.as_bytes(), None);
             }
-            let cookie = format!("turbine_token={tok}; Path=/; HttpOnly; SameSite=Strict");
+            // Kept a year; Secure where the page came over HTTPS (a proxy's).
+            let https = headers.get("x-forwarded-proto").is_some_and(|p| p.eq_ignore_ascii_case("https"));
+            let cookie = format!("turbine_token={tok}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict{}", if https { "; Secure" } else { "" });
+            // (Signed in by the address: on to the plain one, so the token
+            // isn't left in the address bar or the history.)
+            if by_query {
+                return redirect(stream, head.len(), "/", &cookie);
+            }
             let page: &[u8] = if dir.is_some() { INDEX.as_bytes() } else { NOT_BUILT.as_bytes() };
             respond(stream, head.len(), "200 OK", "text/html; charset=utf-8", page, Some(&cookie))
         }
@@ -146,11 +175,58 @@ fn handle(stream: TcpStream, id: u64, tok: &str, dir: Option<&std::path::Path>, 
     }
 }
 
+/// Whether two secrets are equal, taking as long whatever they share.
+fn same_secret(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
+}
+
+/// A query value: %XX and + undone.
+fn url_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = (b[i] == b'%').then(|| b.get(i + 1..i + 3)).flatten().and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok());
+        match (b[i], hex) {
+            (b'+', _) => out.push(b' '),
+            (b'%', Some(v)) => {
+                out.push(v);
+                i += 2;
+            }
+            (c, _) => out.push(c),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The sign-in page: the token asked for (a form, no script).
+fn sign_in(wrong: bool) -> String {
+    let note = if wrong { "<p class=wrong>That isn't the token.</p>" } else { "" };
+    format!(
+        "<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content=\"width=device-width, initial-scale=1\"><title>Turbine</title>\
+<style>body{{background:#0000aa;color:#fff;font:16px monospace;display:flex;min-height:100vh;margin:0;align-items:center;justify-content:center}}\
+form{{background:#aaa;color:#000;padding:20px 28px;border:3px double #fff;box-shadow:8px 8px #000}}h1{{font-size:16px;margin:0 0 12px}}\
+input{{font:16px monospace;width:22em;padding:4px}}button{{font:16px monospace;margin-top:12px;padding:2px 14px}}.wrong{{color:#a00}}</style></head>\
+<body><form method=get action=/><h1>Turbine</h1>{note}<label>Token<br><input name=token type=password autofocus autocomplete=current-password></label><br>\
+<button>Sign in</button><p>It's the one <code>turbine serve</code> printed, or TURBINE_WEB_TOKEN.</p></form></body></html>"
+    )
+}
+
+fn redirect(mut stream: TcpStream, head_len: usize, to: &str, cookie: &str) -> io::Result<()> {
+    let mut skip = vec![0u8; head_len + 4];
+    let _ = stream.read_exact(&mut skip);
+    let h = format!("HTTP/1.1 303 See Other\r\nLocation: {to}\r\nSet-Cookie: {cookie}\r\nContent-Length: 0\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n");
+    stream.write_all(h.as_bytes())?;
+    stream.flush()
+}
+
 fn respond(mut stream: TcpStream, head_len: usize, status: &str, ty: &str, body: &[u8], cookie: Option<&str>) -> io::Result<()> {
     // (The request, read now that it's answered.)
     let mut skip = vec![0u8; head_len + 4];
     let _ = stream.read_exact(&mut skip);
-    let mut h = format!("HTTP/1.1 {status}\r\nContent-Type: {ty}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n", body.len());
+    let mut h = format!("HTTP/1.1 {status}\r\nContent-Type: {ty}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: frame-ancestors 'none'\r\nReferrer-Policy: no-referrer\r\n", body.len());
     if let Some(c) = cookie {
         h.push_str(&format!("Set-Cookie: {c}\r\n"));
     }
@@ -473,7 +549,6 @@ const INDEX: &str = r#"<!doctype html>
 <body><script type="module">import init from "/turbine_web.js"; init();</script></body></html>
 "#;
 
-const NO_TOKEN: &str = "<!doctype html><title>Turbine</title><p>Open the address <code>turbine serve</code> printed (it has <code>?token=…</code>).</p>";
 
 const NOT_BUILT: &str = "<!doctype html><title>Turbine</title><p>The web page isn't built: run <code>web/build.sh</code> in Turbine's source (or set <code>TURBINE_WEB_DIR</code>).</p>";
 
@@ -494,6 +569,16 @@ mod tests {
         assert_eq!(k("F5", "F5", 0), KeyEvent::plain(Key::F(5)));
         assert_eq!(k("é", "KeyE", 0), KeyEvent::plain(Key::Char('é')));
         assert!(key_event("Unidentified", "", 0, false, false).is_none());
+    }
+
+    #[test]
+    fn tokens_and_queries() {
+        assert!(same_secret("ab12", "ab12"));
+        assert!(!same_secret("ab12", "ab13"));
+        assert!(!same_secret("ab1", "ab12"));
+        assert_eq!(url_decode("a%20b+c%2"), "a b c%2");
+        assert_eq!(url_decode("%zz"), "%zz");
+        assert!(sign_in(true).contains("isn't the token"));
     }
 
     #[test]

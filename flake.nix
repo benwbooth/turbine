@@ -140,8 +140,56 @@
             ln -sfn "$workDir/target" target
             runHook postBuild
           '';
+
+          # The web front end's page (web/, its own Cargo workspace): Rust built
+          # for WebAssembly, served by `turbine serve`. In a persistent build
+          # folder too, so devloop's builds of the working tree and the
+          # system's build of a commit share one compile.
+          webDeps = pkgs.rustPlatform.importCargoLock { lockFile = ./web/Cargo.lock; };
+          webCargo = ''
+            runHook preBuild
+            workDir=$TMPDIR/cargo-nix-web
+            if [ -w /var/tmp/cargo-nix ]; then
+              workDir=/var/tmp/cargo-nix/turbine-web
+            fi
+            sed -i "s|^directory = .*|directory = \"$workDir/vendor\"|" "$NIX_BUILD_TOP/.cargo/config.toml"
+            (
+              umask 000
+              mkdir -p "$workDir/src" "$workDir/target"
+              exec {lock}>>"$workDir/.lock"
+              flock "$lock"
+              ln -sfn ${webDeps} "$workDir/vendor.new" && mv -fT "$workDir/vendor.new" "$workDir/vendor"
+              rsync -rc --no-times --no-perms --chmod=a+rwX --delete --exclude target --exclude dist ./web/ "$workDir/src/"
+              export NIX_ENFORCE_PURITY=0
+              cd "$workDir/src"
+              CARGO_HOME="$NIX_BUILD_TOP/.cargo" CARGO_TARGET_DIR="$workDir/target" \
+                cargo build --release --target wasm32-unknown-unknown --offline --locked -j "$NIX_BUILD_CORES"
+              find "$workDir/target" -mindepth 1 -user "$(id -u)" ! -perm -o+w -exec chmod a+rwX {} + 2>/dev/null || true
+            )
+            ln -sfn "$workDir/target" target
+            runHook postBuild
+          '';
         in
         rec {
+          # The page `turbine serve` serves: wasm-bindgen's module and its
+          # WebAssembly (nixpkgs' wasm-bindgen-cli is the version web/Cargo.lock pins).
+          web = pkgs.rustPlatform.buildRustPackage {
+            pname = "turbine-web";
+            version = "0.1.0";
+            src = pkgs.lib.cleanSource ./.;
+            cargoDeps = webDeps;
+            cargoRoot = "web";
+            nativeBuildInputs = [ pkgs.wasm-bindgen-cli pkgs.lld pkgs.rsync pkgs.flock ];
+            buildPhase = webCargo;
+            installPhase = ''
+              runHook preInstall
+              mkdir -p $out
+              wasm-bindgen --target web --no-typescript --out-dir $out target/wasm32-unknown-unknown/release/turbine_web.wasm
+              runHook postInstall
+            '';
+            doCheck = false;
+          };
+
           # Both executables (turbine in the terminal, turbine-app the Qt
           # desktop app) in one cargo run and one build folder: the turbine
           # crate they share compiles once, and devloop's one dev build covers
@@ -165,6 +213,9 @@
                 runHook preInstall
                 install -Dm755 target/debug/turbine $out/bin/turbine
                 install -Dm755 target/debug/turbine-app $out/bin/turbine-app
+                # (`turbine serve` finds its page beside the program.)
+                mkdir -p $out/share/turbine
+                ln -s ${web} $out/share/turbine/web
                 mkdir -p $out/share/applications
                 cat > $out/share/applications/turbine.desktop <<DESKTOP
                 [Desktop Entry]
@@ -199,7 +250,8 @@
             # Zig 0.15 and git: libghostty-vt-sys builds Ghostty's terminal engine.
             # Qt (qmake) for turbine-app.
             # lld: extensions link for wasm32-unknown-unknown (extensions/build.sh).
-            packages = with pkgs; [ cargo rustc rustfmt clippy rust-analyzer zig_0_15 git pkg-config qtEnv libGL lld ];
+            # wasm-bindgen-cli: the web front end's page (web/build.sh).
+            packages = with pkgs; [ cargo rustc rustfmt clippy rust-analyzer zig_0_15 git pkg-config qtEnv libGL lld wasm-bindgen-cli ];
             QMAKE = "${qtEnv}/bin/qmake";
             # Link with this shell's compiler: a system clang links against the
             # system glibc and the binary can't load this nixpkgs' Qt.
