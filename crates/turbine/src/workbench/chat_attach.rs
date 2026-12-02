@@ -18,6 +18,10 @@ pub(super) struct ChatAttach {
     files_rx: Option<Receiver<Vec<(PathBuf, bool)>>>,
     /// The `@` list shown, and what each item attaches.
     pub popup: Option<(ListPopup, Vec<Attach>)>,
+    /// The mouse selecting in the box (a drag from a press there).
+    pub dragging: bool,
+    /// The last press in the box: when and where (double-click: the word).
+    last_press: Option<(Instant, usize)>,
     /// A question whose attachments are being read: (question, shown
     /// question, agent), its context when ready.
     pub sending: Option<(String, bool, Receiver<String>)>,
@@ -333,6 +337,82 @@ impl Workbench {
             self.chat_mention_update();
             return true;
         }
+        true
+    }
+
+    /// The mouse on the box's text: a press puts the cursor there (with
+    /// Shift: the selection goes there), a double press takes the word, a
+    /// drag selects; the right button opens Cut / Copy / Paste / Select All.
+    /// True when it was the box's.
+    pub(super) fn chat_box_mouse(&mut self, m: &MouseEvent) -> bool {
+        let r = self.shell.chat_box.text_rect.get();
+        let inside = r.w > 0 && r.contains(m.pos);
+        match m.kind {
+            MouseKind::Down(turbine_ui::event::Button::Left) if inside => {
+                self.shell.focus = Focus::Chat;
+                self.chat.popup = None;
+                let at = self.shell.chat_box.offset_at(m.pos);
+                let b = &mut self.shell.chat_box;
+                let double = self.chat.last_press.is_some_and(|(t, o)| t.elapsed() < Duration::from_millis(400) && o == at);
+                if double {
+                    let (s, e) = b.word_at(at);
+                    b.anchor = Some(s);
+                    b.cursor = e;
+                    self.chat.dragging = false;
+                } else {
+                    if m.mods.shift {
+                        b.anchor.get_or_insert(b.cursor);
+                    } else {
+                        b.anchor = Some(at);
+                    }
+                    b.cursor = at;
+                    self.chat.dragging = true;
+                }
+                self.chat.last_press = Some((Instant::now(), at));
+                true
+            }
+            MouseKind::Drag(turbine_ui::event::Button::Left) if self.chat.dragging => {
+                let at = self.shell.chat_box.offset_at(m.pos);
+                self.shell.chat_box.cursor = at;
+                true
+            }
+            MouseKind::Up(_) if self.chat.dragging => {
+                self.chat.dragging = false;
+                // (A press without a drag: no selection.)
+                let b = &mut self.shell.chat_box;
+                if b.anchor == Some(b.cursor) {
+                    b.anchor = None;
+                }
+                true
+            }
+            MouseKind::Down(turbine_ui::event::Button::Right) if inside => {
+                self.shell.focus = Focus::Chat;
+                self.text_field_menu(m.pos);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Cut / Copy / Paste / Select All for the text field with the keys, at `at`.
+    pub(super) fn text_field_menu(&mut self, at: Point) {
+        let items = vec![("Cut".to_string(), "Ctrl+X".to_string()), ("Copy".into(), "Ctrl+C".into()), ("Paste".into(), "Ctrl+V".into()), ("Select All".into(), "Ctrl+A".into())];
+        let acts = vec!["field:cut".to_string(), "field:copy".into(), "field:paste".into(), "field:all".into()];
+        let mut popup = ListPopup::new(items);
+        popup.place(at, self.screen());
+        self.status_menu = Some((popup, at, acts));
+    }
+
+    /// A choice from that menu. True when it was one.
+    pub(super) fn text_field_choice(&mut self, a: &str) -> bool {
+        let c = match a {
+            "field:cut" => 'x',
+            "field:copy" => 'c',
+            "field:paste" => 'v',
+            "field:all" => 'a',
+            _ => return false,
+        };
+        self.run_field_key(c);
         true
     }
 

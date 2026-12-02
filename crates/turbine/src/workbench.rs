@@ -1435,7 +1435,7 @@ impl Workbench {
             self.scm_action(x);
             return;
         }
-        if self.chat_picker_choice(a) || self.chat_thread_choice(a) || self.term_profile_choice(a) {
+        if self.chat_picker_choice(a) || self.chat_thread_choice(a) || self.text_field_choice(a) || self.term_profile_choice(a) {
             return;
         }
         let Some(w) = self.windows.iter_mut().rev().find(|w| w.term.is_none() && w.special.is_none()) else { return };
@@ -5117,6 +5117,11 @@ impl Workbench {
     /// Copy, cut, paste and select all in whatever text field has the keys
     /// (Ctrl+C / X / V / A, Ctrl+Insert, Shift+Delete, Shift+Insert), and
     /// paste into a dialog's field. True when it was one of those.
+    /// Ctrl+`c` in the text field with the keys (the field menu's).
+    pub(super) fn run_field_key(&mut self, c: char) {
+        self.field_clipboard_key(&KeyEvent::new(Key::Char(c), Mods::CTRL));
+    }
+
     fn field_clipboard_key(&mut self, k: &KeyEvent) -> bool {
         let ch = |c: char| k.mods.ctrl && !k.mods.alt && matches!(k.key, Key::Char(x) if x.eq_ignore_ascii_case(&c));
         let copy = ch('c') || k.is(Key::Insert, Mods::CTRL);
@@ -5689,8 +5694,9 @@ impl Workbench {
     fn mouse(&mut self, m: MouseEvent) {
         // (Overlay scroll bars show while the mouse is over their view.)
         turbine_ui::frame::set_pointer(Some((m.pos.x, m.pos.y)));
-        // The AI box's @ list, over everything: its clicks, wheel, hover.
-        if self.dialog.is_none() && self.chat_popup_mouse(&m) {
+        // The AI box's @ list, over everything: its clicks, wheel, hover;
+        // then the box's own text (selecting, its menu).
+        if self.dialog.is_none() && (self.chat_popup_mouse(&m) || self.chat_box_mouse(&m)) {
             return;
         }
         if matches!(m.kind, MouseKind::Down(Button::Left)) {
@@ -9672,6 +9678,47 @@ mod tests {
         wb.event(m(MouseKind::Up(Button::Left), col + 10));
         wb.event(Event::Key(KeyEvent::new(Key::Char('c'), Mods::CTRL)));
         assert_eq!(wb.clipboard, "the answer", "Ctrl+C in the log");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_ai_box_selects_with_the_mouse_and_has_a_menu() {
+        let (dir, mut wb) = project("aimouse");
+        wb.dispatch(Event::Resize(140, 44));
+        wb.run_command("view.secondary");
+        wb.shell.focus = Focus::Chat;
+        wb.shell.chat_box.insert("hello wide world");
+        let mut surf = Surface::new(140, 44);
+        wb.render(&mut surf);
+        let r = wb.shell.chat_box.text_rect.get();
+        let m = |wb: &mut Workbench, kind, x: i32, mods| wb.event(Event::Mouse(MouseEvent { kind, pos: Point::new(r.x + x, r.y), mods }));
+        // A click puts the cursor there; a drag selects.
+        m(&mut wb, MouseKind::Down(Button::Left), 6, Mods::NONE);
+        assert_eq!(wb.shell.chat_box.cursor, 6);
+        m(&mut wb, MouseKind::Drag(Button::Left), 10, Mods::NONE);
+        m(&mut wb, MouseKind::Up(Button::Left), 10, Mods::NONE);
+        assert_eq!(wb.shell.chat_box.selection(), Some((6, 10)));
+        // Shift+click stretches it.
+        m(&mut wb, MouseKind::Down(Button::Left), 16, Mods::SHIFT);
+        m(&mut wb, MouseKind::Up(Button::Left), 16, Mods::SHIFT);
+        assert_eq!(wb.shell.chat_box.selection(), Some((6, 16)));
+        // A double click takes the word.
+        std::thread::sleep(Duration::from_millis(450));
+        m(&mut wb, MouseKind::Down(Button::Left), 1, Mods::NONE);
+        m(&mut wb, MouseKind::Up(Button::Left), 1, Mods::NONE);
+        m(&mut wb, MouseKind::Down(Button::Left), 1, Mods::NONE);
+        m(&mut wb, MouseKind::Up(Button::Left), 1, Mods::NONE);
+        assert_eq!(wb.shell.chat_box.selection(), Some((0, 5)));
+        // The right button: Cut / Copy / Paste / Select All; Copy copies.
+        m(&mut wb, MouseKind::Down(Button::Right), 2, Mods::NONE);
+        let acts = wb.status_menu.as_ref().map(|(_, _, a)| a.clone()).expect("a menu");
+        assert_eq!(acts, ["field:cut", "field:copy", "field:paste", "field:all"]);
+        wb.status_menu = None;
+        assert!(wb.text_field_choice("field:copy"));
+        assert_eq!(wb.clipboard, "hello");
+        wb.set_clipboard("HEY".into());
+        assert!(wb.text_field_choice("field:paste"));
+        assert_eq!(wb.shell.chat_box.text, "HEY wide world");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

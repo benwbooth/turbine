@@ -59,6 +59,9 @@ pub struct ChatBox {
     pub chip_rects: std::cell::RefCell<Vec<(Rect, Rect)>>,
     /// Where the 📎 button was drawn.
     pub clip_rect: std::cell::Cell<Rect>,
+    /// Where the text was drawn, and its first row shown (for the mouse).
+    pub text_rect: std::cell::Cell<Rect>,
+    pub scroll_drawn: std::cell::Cell<usize>,
 }
 
 impl ChatBox {
@@ -260,6 +263,7 @@ impl ChatBox {
         self.clip_rect.set(clip);
         c.print(clip.x, clip.y, if theme.style.icons { "\u{ea7f}" } else { "+" }, Style::new(s.editor_gutter.fg, s.input.bg));
         let text_r = Rect::new(field.x + 1, field.y, (field.w - 4).max(1), field.h);
+        self.text_rect.set(text_r);
         let mut fc = c.sub(text_r);
         if self.text.is_empty() && !hint.is_empty() {
             fc.print(text_r.x, text_r.y, hint, Style::new(s.editor_gutter.fg, s.input.bg));
@@ -269,6 +273,7 @@ impl ChatBox {
         let h = field.h.max(1) as usize;
         // (The cursor's row kept in view.)
         let scroll = self.scroll.min(cr).max((cr + 1).saturating_sub(h));
+        self.scroll_drawn.set(scroll);
         for (i, (a, b)) in rows.iter().enumerate().skip(scroll).take(h) {
             let line = &self.text[*a..*b];
             let y = text_r.y + (i - scroll) as i32;
@@ -295,6 +300,44 @@ impl ChatBox {
         if focused {
             c.set_cursor(Point::new(text_r.x + ccol as i32, text_r.y + (cr - scroll) as i32), CursorShape::Bar);
         }
+    }
+}
+
+impl ChatBox {
+    /// The byte under a point of the screen (nearest, when off the text).
+    pub fn offset_at(&self, p: Point) -> usize {
+        let r = self.text_rect.get();
+        if r.w <= 0 {
+            return self.text.len();
+        }
+        let rows = self.rows(r.w as usize);
+        let row = (self.scroll_drawn.get() as i64 + (p.y - r.y) as i64).clamp(0, rows.len() as i64 - 1) as usize;
+        let (a, b) = rows[row];
+        let col = (p.x - r.x).max(0) as usize;
+        let mut w = 0;
+        for (i, ch) in self.text[a..b].char_indices() {
+            let cw = str_width(ch.encode_utf8(&mut [0; 4])).max(1);
+            // (Past half a character: after it.)
+            if w + cw / 2 + cw % 2 > col {
+                return a + i;
+            }
+            w += cw;
+        }
+        b
+    }
+
+    /// The word around byte `at` (letters, digits, _ ; else the one character).
+    pub fn word_at(&self, at: usize) -> (usize, usize) {
+        let is_w = |c: char| c.is_alphanumeric() || c == '_';
+        let t = &self.text;
+        let at = at.min(t.len());
+        let start = t[..at].char_indices().rev().take_while(|(_, c)| is_w(*c)).last().map_or(at, |(i, _)| i);
+        let end = t[at..].char_indices().find(|(_, c)| !is_w(*c)).map_or(t.len(), |(i, _)| at + i);
+        if start == end {
+            let n = t[at..].chars().next().map_or(0, char::len_utf8);
+            return (at, at + n);
+        }
+        (start, end)
     }
 }
 
