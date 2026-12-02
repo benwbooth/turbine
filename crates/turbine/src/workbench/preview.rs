@@ -15,6 +15,9 @@ pub(super) enum PageKind {
     Markdown,
     /// Help and guides: Markdown with the Contents / Index / Back row.
     Help,
+    /// A tooltip made a window (a hover's page, or a page its links led to):
+    /// Markdown with the Back / Forward / Browser row.
+    Doc,
     Diff { side_by_side: bool },
     Log,
 }
@@ -33,7 +36,7 @@ pub(super) struct Preview {
     /// Relative links are from here.
     pub base: Option<PathBuf>,
     /// What was asked to render last: (source version, width), and when.
-    asked: Option<(u64, usize)>,
+    pub asked: Option<(u64, usize)>,
     changed_at: Option<(u64, Instant)>,
     generation: u64,
     pub rendered: Option<Rendered>,
@@ -90,6 +93,7 @@ impl Default for PreviewState {
                         let r = match kind {
                             PageKind::Markdown => markdown::render(&md, width),
                             PageKind::Help => markdown::with_nav(markdown::render(&md, width), width),
+                            PageKind::Doc => markdown::with_nav_items(markdown::render(&md, width), width, &[("Back", "doc:back"), ("Forward", "doc:forward"), ("Browser", "doc:browser")]),
                             PageKind::Diff { side_by_side } => crate::diffview::render(&md, width, side_by_side, &root),
                             PageKind::Log => log_page(&md),
                         };
@@ -149,6 +153,11 @@ impl Workbench {
         let Some(kind) = self.page_kind() else { return false };
         let id = self.windows.last().unwrap().win.id;
         match (kind, k.key) {
+            // (A tooltip's window: Alt+Left back, Alt+Right forward, as a browser.)
+            (PageKind::Doc, Key::Left | Key::Right) if k.mods == Mods::ALT => {
+                self.doc_go(id, if k.key == Key::Left { -1 } else { 1 });
+                true
+            }
             (PageKind::Diff { side_by_side }, Key::Char('s')) if k.mods == Mods::NONE => {
                 let p = self.preview.previews.get_mut(&id).unwrap();
                 p.kind = PageKind::Diff { side_by_side: !side_by_side };
@@ -342,11 +351,21 @@ impl Workbench {
                 let l = (cursor_line * n / old_lines).min(n - 1);
                 ed.cursor = ed.doc.rope.line_to_char(l);
             }
+            // (Where to land: "@12" a line, "#id" an anchor, else a heading's text.)
             if let Some(h) = p.jump.take() {
-                if let Some((l, _, _)) = r.headings.iter().find(|(_, _, t)| *t == h) {
-                    ed.cursor = ed.doc.rope.line_to_char(*l);
-                    ed.scroll_y = *l;
+                let line = if let Some(n) = h.strip_prefix('@') {
+                    n.parse::<usize>().ok()
+                } else if let Some(a) = h.strip_prefix('#') {
+                    r.anchors.iter().find(|(s, _)| s == a).map(|(_, l)| *l)
+                } else {
+                    r.headings.iter().find(|(_, _, t)| *t == h).map(|(l, _, _)| *l)
+                };
+                if let Some(l) = line {
+                    let l = l.min(ed.doc.len_lines().saturating_sub(1));
+                    ed.cursor = ed.doc.rope.line_to_char(l);
+                    ed.scroll_y = l;
                 }
+                ed.anchor = None;
             }
             p.rendered = Some(r);
         }
@@ -369,6 +388,10 @@ impl Workbench {
     /// Follow the link at the cursor. True when there was one.
     pub(super) fn follow_link(&mut self) -> bool {
         let Some((id, target)) = self.link_here() else { return false };
+        // (A tooltip's window: its links open in it.)
+        if self.doc_link(id, &target) {
+            return true;
+        }
         match target.as_str() {
             "help:index" => {
                 self.run_command("help.index");

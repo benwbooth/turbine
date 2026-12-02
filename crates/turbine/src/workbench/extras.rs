@@ -163,6 +163,11 @@ impl Workbench {
                     .buttons(vec![ui::button("ok", "~O~pen", true), ui::button("cancel", "Cancel", false)]);
                 self.dialog = Some(d);
             }
+            // (A tooltip's window in front: through its pages, as a browser.)
+            "go.back" | "go.forward" if self.windows.last().is_some_and(|w| self.docwins.nav.contains_key(&w.win.id)) => {
+                let id = self.windows.last().unwrap().win.id;
+                self.doc_go(id, if cmd == "go.back" { -1 } else { 1 });
+            }
             "go.back" => self.nav_go(true),
             "go.forward" => self.nav_go(false),
             "edit.show_clipboard" => {

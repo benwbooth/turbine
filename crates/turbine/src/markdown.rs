@@ -458,8 +458,13 @@ pub fn render(md: &str, width: usize) -> Rendered {
                 o.blank();
             }
             Event::Html(h) | Event::InlineHtml(h) => {
-                // (Comments and tags left out; <br> breaks.)
+                // (Comments and tags left out; <br> breaks; an element's id
+                // (<a id="method.push">, as kept from a web page) is an
+                // anchor its links land on.)
                 let t = h.trim();
+                if let Some(id) = html_id(t) {
+                    o.r.anchors.push((id, o.lines()));
+                }
                 if t.eq_ignore_ascii_case("<br>") || t.eq_ignore_ascii_case("<br/>") || t.eq_ignore_ascii_case("<br />") {
                     o.end_line();
                 }
@@ -482,8 +487,12 @@ pub fn render(md: &str, width: usize) -> Rendered {
 /// A help page's first line, as QBasic's and VB-DOS's help have it:
 /// ◄Contents► ◄Index► ◄Back► at the right (links to `help:contents`,
 /// `help:index` and `help:back`), then a blank line.
-pub fn with_nav(mut r: Rendered, width: usize) -> Rendered {
-    let items = [("Contents", "help:contents"), ("Index", "help:index"), ("Back", "help:back")];
+pub fn with_nav(r: Rendered, width: usize) -> Rendered {
+    with_nav_items(r, width, &[("Contents", "help:contents"), ("Index", "help:index"), ("Back", "help:back")])
+}
+
+/// A page's first line of links at the right (◄Name► each), then a blank line.
+pub fn with_nav_items(mut r: Rendered, width: usize, items: &[(&str, &str)]) -> Rendered {
     let row_w: usize = items.iter().map(|(t, _)| str_width(t) + 2).sum::<usize>() + 2 * (items.len() - 1);
     let mut line = " ".repeat(width.saturating_sub(row_w + 1));
     let mut spans = Vec::new();
@@ -611,6 +620,14 @@ fn draw_table(o: &mut Out, al: &[Alignment], rows: &[Vec<String>]) {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn html_ids_are_anchors() {
+        let r = render("Intro.\n\n<a id=\"method.push\"></a>\n\n#### fn push\n\nText.\n", 60);
+        let (_, l) = r.anchors.iter().find(|(a, _)| a == "method.push").expect("anchor");
+        assert!(r.text.lines().nth(*l).is_some_and(|t| t.is_empty() || t.contains("push")), "{:?} at {l}", r.text);
+    }
+
     use super::*;
 
     #[test]
@@ -658,4 +675,22 @@ mod tests {
         assert!(r.text.lines().all(|l| str_width(l) <= 30));
         assert!(r.text.lines().count() >= 5);
     }
+}
+
+/// The id (or name) an HTML tag gives its element, if any.
+fn html_id(tag: &str) -> Option<String> {
+    if !tag.starts_with('<') || tag.starts_with("</") || tag.starts_with("<!") {
+        return None;
+    }
+    for attr in [" id=", " name="] {
+        if let Some(i) = tag.find(attr) {
+            let rest = &tag[i + attr.len()..];
+            let q = rest.chars().next()?;
+            let v: String = if q == '"' || q == '\'' { rest[1..].chars().take_while(|c| *c != q).collect() } else { rest.chars().take_while(|c| !c.is_whitespace() && *c != '>').collect() };
+            if !v.is_empty() {
+                return Some(v);
+            }
+        }
+    }
+    None
 }

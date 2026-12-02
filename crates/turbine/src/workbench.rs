@@ -19,6 +19,7 @@ mod dbg_install;
 mod devcontainer;
 pub use devcontainer::read_devcontainer;
 mod docview;
+mod docwin;
 mod explorer_ops;
 mod emmet_keys;
 mod extras;
@@ -377,6 +378,8 @@ pub struct Workbench {
     lsp_health: lsp_health::LspHealth,
     /// Terminal profiles: yours, the shells found, the default.
     term_profiles: term_profiles::TermProfiles,
+    /// Tooltips made windows: their pages, Back and Forward.
+    docwins: docwin::DocWins,
     lspx: lsp_more::LspExtra,
     lens: lens::Lenses,
     /// Peek's box (places, or the call hierarchy), its labels being read,
@@ -1054,6 +1057,7 @@ impl Workbench {
             lsp_missing: HashSet::new(),
             lsp_health: Default::default(),
             term_profiles: Default::default(),
+            docwins: Default::default(),
             lspx: Default::default(),
             lens: Default::default(),
             peek: None,
@@ -3296,6 +3300,16 @@ impl Workbench {
     }
 
     fn open_path(&mut self, p: &Path) {
+        // (A relative path, as typed in a shell: from the folder Turbine
+        // started in. Its project, its server's folder and the session
+        // all need the whole path.)
+        let whole;
+        let p = if p.is_relative() && turbine_host::current().is_local() {
+            whole = std::env::current_dir().map(|d| d.join(p)).unwrap_or_else(|_| p.to_path_buf());
+            whole.as_path()
+        } else {
+            p
+        };
         // (On another host: never on the UI thread; still connecting, once it is.)
         if self.remote.connecting() {
             return self.remote.queue(p);
@@ -6187,6 +6201,7 @@ impl App for Workbench {
         self.workspace_tick();
         self.build_tick();
         self.preview_tick(now);
+        self.doc_tick();
         self.git_tick();
         self.preview_tab_tick();
         self.images_tick();
@@ -6277,6 +6292,7 @@ impl App for Workbench {
             || self.notebook_busy()
             || self.testing.busy()
             || self.remote.busy()
+            || self.docwins.busy()
             || self.workspace.busy()
             || self.preview_busy();
         let term_tick = ((any_term && active) || self.hl_pending > 0 || lsp_waiting).then(|| now + Duration::from_millis(16));
@@ -9165,6 +9181,58 @@ mod tests {
         assert_eq!(wb2.term_profiles.default.as_deref(), Some("quick"));
         assert_eq!(wb2.term_profiles.user.len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_hover_tip_becomes_a_window_that_goes_back_and_forward() {
+        let mut wb = bench();
+        wb.dispatch(Event::Resize(120, 40));
+        let md = "```rust\npub struct PathBuf {\n    inner: OsString,\n}\n```\n\nAn owned path, akin to [String](https://example.invalid/string.html).";
+        wb.tip.at = Some((Point::new(30, 6), Instant::now()));
+        wb.tip.shown = Some((Rect::new(30, 6, 7, 1), md.into()));
+        wb.tip.md = Some(md.into());
+        let mut surf = Surface::new(120, 40);
+        wb.render(&mut surf);
+        let tr = wb.tip.drawn.get().unwrap();
+        // A click on the tip (not on a link): a window where it was.
+        let at = Point::new(tr.x + 2, tr.bottom() - 1);
+        wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Down(Button::Left), pos: at, mods: Mods::NONE }));
+        let w = wb.windows.last().unwrap();
+        assert_eq!(w.win.title, "PathBuf");
+        assert!(w.win.closable && !w.win.zoomed);
+        let id = w.win.id;
+        assert!(matches!(wb.preview.previews[&id].kind, preview::PageKind::Doc));
+        // Its [×] drawn in the frame.
+        wb.render(&mut surf);
+        let r = wb.windows.last().unwrap().win.rect;
+        let icon = if wb.theme.style.close_icon.is_empty() { "[×]" } else { wb.theme.style.close_icon };
+        let row = surf.to_text().lines().nth(r.y as usize).unwrap().to_string();
+        assert!(row.contains(icon), "{row}");
+        // Back with nowhere to go; a second page (as a link fetched it), then back and forward.
+        wb.doc_go(id, -1);
+        assert!(wb.message.as_ref().unwrap().0.contains("Nowhere"));
+        {
+            let n = wb.docwins.nav.get_mut(&id).unwrap();
+            n.pages.push(docwin::DocPage { url: Some("https://example.invalid/string.html".into()), md: "# Struct String\n\n<a id=\"method.push\"></a>\n\n#### fn push\n".into(), title: "Struct String".into(), line: 0 });
+        }
+        wb.doc_go(id, 1);
+        assert_eq!(wb.windows.last().unwrap().win.title, "Struct String");
+        // A link to a part of the page shown: there, not fetched again.
+        assert!(wb.doc_link(id, "https://example.invalid/string.html#method.push"));
+        assert_eq!(wb.preview.previews[&id].jump.as_deref(), Some("#method.push"));
+        assert!(!wb.docwins.busy());
+        wb.doc_go(id, -1);
+        assert_eq!(wb.windows.last().unwrap().win.title, "PathBuf");
+        // Alt+Right: forward again.
+        keys(&mut wb, &["Alt+Right"]);
+        assert_eq!(wb.windows.last().unwrap().win.title, "Struct String");
+        // Its [×] closes it.
+        let r = wb.windows.last().unwrap().win.rect;
+        wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Down(Button::Left), pos: Point::new(r.x + 3, r.y), mods: Mods::NONE }));
+        wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Up(Button::Left), pos: Point::new(r.x + 3, r.y), mods: Mods::NONE }));
+        wb.tick(Instant::now());
+        assert!(!wb.windows.iter().any(|w| w.win.id == id));
+        assert!(!wb.docwins.nav.contains_key(&id));
     }
 
     #[test]

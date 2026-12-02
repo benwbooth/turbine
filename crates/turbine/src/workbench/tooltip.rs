@@ -96,6 +96,13 @@ impl Workbench {
             MouseKind::Down(Button::Left) => {
                 let link = self.tip.link_rects.borrow().iter().find(|(lr, _)| lr.contains(m.pos)).map(|(_, t)| t.clone());
                 match link {
+                    // (A web page from a hover: the hover's window, the page in it.)
+                    Some(t) if self.tip.md.is_some() && (t.starts_with("http://") || t.starts_with("https://")) => {
+                        self.tip_to_window(r);
+                        if let Some(id) = self.windows.last().map(|w| w.win.id) {
+                            self.doc_link(id, &t);
+                        }
+                    }
                     Some(t) => {
                         self.tip = TipState::default();
                         self.open_link_target(&t);
@@ -121,11 +128,16 @@ impl Workbench {
     fn tip_to_window(&mut self, r: Rect) {
         let Some((_, text)) = self.tip.shown.clone() else { return };
         let md = self.tip.md.clone();
-        let title = text.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("```")).unwrap_or("Hover").chars().take(40).collect::<String>();
         self.tip = TipState::default();
-        match md {
-            Some(md) => self.show_help(&title, &md),
-            None => self.show_plain(&title, &text),
+        // (A hover's page: its own window, its links opening in it.)
+        if let Some(md) = md {
+            let title = super::docwin::hover_title(&md);
+            return self.open_doc_window(&title, &md, r);
+        }
+        let title = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("Tip").chars().take(40).collect::<String>();
+        self.show_plain(&title, &text);
+        if let Some(w) = self.windows.last_mut() {
+            w.win.closable = true;
         }
         // (Where the tip was, a little bigger: room for its frame.)
         let d = self.desktop();

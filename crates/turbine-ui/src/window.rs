@@ -39,11 +39,14 @@ pub struct Window {
     drag: Option<Drag>,
     pub min_w: i32,
     pub min_h: i32,
+    /// A [×] close box in its frame whatever the theme (a tooltip made a
+    /// window: it floats, with no tab to close it by).
+    pub closable: bool,
 }
 
 impl Window {
     pub fn new(id: u32, title: &str, rect: Rect) -> Self {
-        Window { id, title: title.into(), rect, number: None, zoomed: false, saved: rect, drag: None, min_w: 16, min_h: 5 }
+        Window { id, title: title.into(), rect, number: None, zoomed: false, saved: rect, drag: None, min_w: 16, min_h: 5, closable: false }
     }
 
     /// The area inside the frame.
@@ -204,8 +207,12 @@ impl Window {
         // (QBasic shows the file's name, not its path.)
         let title = if st.title_reverse { self.title.rsplit(['/', '\\']).next().unwrap_or(&self.title) } else { &self.title };
         draw_title_in(c, self.rect, title, title_style, if st.window_numbers { 10 } else { 6 });
+        if self.closable {
+            let icon = if st.close_icon.is_empty() { "[×]" } else { st.close_icon };
+            c.print(self.rect.x + 2, self.rect.y, icon, s.frame_icons);
+        }
         if active || st.title_reverse {
-            if !st.close_icon.is_empty() && active {
+            if !st.close_icon.is_empty() && active && !self.closable {
                 c.print(self.rect.x + 2, self.rect.y, st.close_icon, s.frame_icons);
             }
             let x = self.zoom_rect().x;

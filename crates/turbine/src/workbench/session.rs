@@ -292,6 +292,11 @@ fn read_session(dir: &Path, open_before: &HashSet<PathBuf>) -> Option<Restored> 
     let mut docs = Vec::new();
     for f in v["files"].as_array().into_iter().flatten() {
         let path = f["path"].as_str().map(PathBuf::from);
+        // (A relative path, saved by an older build: which folder it meant
+        // isn't known; the file opens by its whole path instead.)
+        if path.as_ref().is_some_and(|p| p.is_relative()) {
+            continue;
+        }
         let unsaved = f["dirty"].as_bool() == Some(true);
         let backup = f["id"].as_u64().map(|id| dir.join(format!("unsaved-{id}.txt"))).filter(|_| unsaved).and_then(|p| std::fs::read_to_string(p).ok());
         let doc = match (&path, backup) {

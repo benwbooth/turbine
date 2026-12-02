@@ -1728,6 +1728,20 @@ fn get(url: &str) -> Result<String, String> {
     })
 }
 
+/// One web page's document as Markdown, its links made whole: a page a
+/// hover's link leads to, shown in Turbine's own window (which can go back
+/// and forward). Fetching waits on the network: call it off the UI thread.
+pub fn page_markdown(url: &str) -> Result<String, String> {
+    let page = strip_fragment(url);
+    let html = get(page)?;
+    // (The page's document: rustdoc's, an article, main; never its menus.)
+    let g = g(&[], "", "", "", &[], "#main-content, main, article, [role=main], .content, #content", "")
+        .drop("nav, header, footer, aside, .sidebar, #sidebar, rustdoc-toolbar, rustdoc-search, .search-form, .out-of-band, .sub-heading, #copy-path, .main-heading .src, .item-info .stab.portability, .code-attribute, .hideme, a.doc-anchor, a.test-arrow, .rightside, .example-wrap > .button-holder");
+    let md = html_to_markdown(&html, &g)?;
+    let link = regex::Regex::new(r"\]\(([^)\s]+)((?:\s+\x22[^\x22]*\x22)?)\)").unwrap();
+    Ok(link.replace_all(&md, |c: &regex::Captures| format!("]({}{})", join(page, &c[1]), &c[2])).into_owned())
+}
+
 /// An address relative to a page, made whole.
 pub fn join(base: &str, href: &str) -> String {
     if href.contains("://") || href.starts_with("mailto:") || href.starts_with("data:") {
@@ -2677,5 +2691,14 @@ mod stall_probe {
         let t = std::time::Instant::now();
         let r = super::guide_markdown(&lang, false);
         eprintln!("done in {:.1}s: {}", t.elapsed().as_secs_f32(), r.map(|h| h.len().to_string()).unwrap_or_else(|e| e));
+    }
+
+    /// A real page (needs the network): `cargo test -p turbine-services -- --ignored page_markdown`.
+    #[test]
+    #[ignore]
+    fn page_markdown_real() {
+        let md = super::page_markdown("https://doc.rust-lang.org/stable/std/path/struct.PathBuf.html").unwrap();
+        std::fs::write(std::env::temp_dir().join("turbine-page.md"), &md).unwrap();
+        assert!(md.contains("method.push"), "no anchor");
     }
 }
