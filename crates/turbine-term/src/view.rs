@@ -69,6 +69,29 @@ impl TerminalView {
     }
 
     /// Start the program again (after it exited).
+    /// What it was started with.
+    pub fn spawn_info(&self) -> &Spawn {
+        &self.spawn
+    }
+
+    /// Its scrollback and screen with colours (see Terminal::history).
+    pub fn history(&self, max: usize) -> String {
+        self.term.as_ref().map(|t| t.history(max)).unwrap_or_default()
+    }
+
+    /// Earlier output shown again before the program's own.
+    pub fn replay(&mut self, vt: &str) {
+        if let Ok(t) = &mut self.term {
+            t.replay(vt);
+        }
+    }
+
+    /// The folder its program is in now (Linux: /proc).
+    pub fn cwd(&self) -> Option<std::path::PathBuf> {
+        let pid = self.term.as_ref().ok()?.pid()?;
+        std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+    }
+
     pub fn restart(&mut self) {
         let (c, r) = (self.area.w.max(2) as u16, self.area.h.max(1) as u16);
         self.term = Terminal::spawn(&self.spawn, c, r);

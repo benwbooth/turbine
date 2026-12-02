@@ -192,6 +192,30 @@ pub struct Terminal {
     found_cur: Option<usize>,
 }
 
+/// A row's text without its escape sequences.
+fn strip_vt(s: &str) -> String {
+    let mut out = String::new();
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        if c == '\x1b' {
+            // (CSI: to its final letter; others: the next character.)
+            if it.peek() == Some(&'[') {
+                it.next();
+                for d in it.by_ref() {
+                    if d.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            } else {
+                it.next();
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 fn rgb(c: RgbColor) -> Rgb {
     (c.r, c.g, c.b)
 }
@@ -524,6 +548,34 @@ impl Terminal {
         let Ok(mut f) = Formatter::new(&self.term, opts) else { return Vec::new() };
         let text = f.format_alloc(None).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
         text.split('\n').map(|l| l.trim_end_matches('\r').to_string()).collect()
+    }
+
+    /// The scrollback and screen with their colours (VT sequences), for
+    /// showing again after a restart: at most `max` rows, the newest; empty
+    /// rows at the end dropped.
+    pub fn history(&self, max: usize) -> String {
+        let opts = FormatterOptions::new().with_format(Format::Vt).with_trim(true).with_unwrap(false);
+        let Ok(mut f) = Formatter::new(&self.term, opts) else { return String::new() };
+        let text = f.format_alloc(None).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+        let mut rows: Vec<&str> = text.split('\n').collect();
+        while rows.last().is_some_and(|r| strip_vt(r).trim().is_empty()) {
+            rows.pop();
+        }
+        let from = rows.len().saturating_sub(max);
+        rows[from..].join("\n")
+    }
+
+    /// Earlier output shown again (a restart's), before the program's own.
+    pub fn replay(&mut self, vt: &str) {
+        let vt = vt.replace("\r\n", "\n").replace('\n', "\r\n");
+        self.term.vt_write(vt.as_bytes());
+        self.term.vt_write(b"\x1b[0m\r\n\x1b[2m-- restored --\x1b[0m\r\n");
+        self.changed = true;
+    }
+
+    /// The program's process id.
+    pub fn pid(&self) -> Option<u32> {
+        self.child.process_id()
     }
 
     /// Find `re` in the scrollback and screen: every match, and the one

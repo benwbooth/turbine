@@ -50,6 +50,7 @@ mod top_row;
 mod scm;
 mod sections;
 mod session;
+mod session_more;
 mod tooltip;
 mod undo_store;
 mod settings;
@@ -557,6 +558,13 @@ pub struct Workbench {
     agent: Option<AgentRun>,
     /// A modifier key down, maybe to be tapped alone.
     taps: turbine_ui::TapWatch,
+    /// Each terminal's output as last kept (a hash of its screen).
+    session_terms: HashMap<u32, u64>,
+    session_terms_at: Option<Instant>,
+    /// The window in front when last looked (renumber).
+    front_seen: Option<u32>,
+    /// Keys go to the empty editor area, not the docked window in front.
+    editor_area_keys: bool,
     /// The AI box's @ list, attachments being read (chat_attach.rs).
     chat: chat_attach::ChatAttach,
     /// The agent a coding-agent CLI is running (cli_run.rs).
@@ -1176,6 +1184,10 @@ impl Workbench {
             pending_question: None,
             agent: None,
             taps: Default::default(),
+            session_terms: HashMap::new(),
+            session_terms_at: None,
+            front_seen: None,
+            editor_area_keys: false,
             chat: Default::default(),
             cli_agent: None,
             socket_approving: None,
@@ -1672,6 +1684,18 @@ impl Workbench {
 
     fn renumber(&mut self) {
         self.note_closed();
+        // (The window in front closed and a docked one is left in front, as
+        // the panel's terminal once the last file closes: the keys stay
+        // with the empty editor area, as VS Code's, until you go to it.)
+        let front = self.windows.last().map(|w| (w.win.id, w.dock.is_some()));
+        let gone = self.front_seen.is_some_and(|id| !self.windows.iter().any(|w| w.win.id == id));
+        self.editor_area_keys = match front {
+            Some((_, true)) if gone => true,
+            Some((id, _)) if Some(id) != self.front_seen => false,
+            None => false,
+            _ => self.editor_area_keys,
+        };
+        self.front_seen = front.map(|f| f.0);
         let mut n = 0;
         for w in self.windows.iter_mut() {
             if w.dock.is_some() {
@@ -3617,6 +3641,10 @@ impl Workbench {
     // ----- commands ---------------------------------------------------------
 
     pub fn run_command(&mut self, cmd: &str) {
+        // (Going to the terminal or panel: it gets the keys again.)
+        if cmd.starts_with("terminal.") || cmd.starts_with("view.panel") || cmd.starts_with("view.terminal") {
+            self.editor_area_keys = false;
+        }
         if self.shell_command(cmd) {
             self.sync_menu_checks();
             return;
@@ -4966,7 +4994,29 @@ impl Workbench {
         }
     }
 
+    /// A window you can see: on the desktop, or docked in a part that's
+    /// shown with its tab current.
+    fn window_showing(&self, w: &EdWin) -> bool {
+        let Some(side) = w.dock else { return true };
+        if self.editor_area_keys && self.windows.last().is_some_and(|l| l.win.id == w.win.id) {
+            return false;
+        }
+        let id = self.term_split.get(&w.win.id).copied().unwrap_or(w.win.id);
+        let p = self.shell.dock.part(side);
+        p.visible && p.current() == Some(crate::dock::Tab::Pane(id))
+    }
+
     fn key_inner(&mut self, k: KeyEvent) {
+        // (A window in front you can't see, as a terminal in a hidden panel
+        // once the last file closed, doesn't get the keys: the one in front
+        // that shows does, else Turbine's own keys (Ctrl+N...).)
+        if self.windows.last().is_some_and(|w| !self.window_showing(w)) {
+            if let Some(i) = self.windows.iter().rposition(|w| w.dock.is_none()) {
+                let w = self.windows.remove(i);
+                self.windows.push(w);
+                self.renumber();
+            }
+        }
         if let Some(d) = self.top_dialog() {
             let r = d.handle_key(&k);
             self.dialog_result(r);
@@ -4997,7 +5047,7 @@ impl Workbench {
                 return;
             }
         }
-        if !self.menubar.is_open() && !reserved && self.windows.last().is_some_and(EdWin::is_terminal) {
+        if !self.menubar.is_open() && !reserved && self.windows.last().is_some_and(|w| w.is_terminal() && self.window_showing(w)) {
             let from_agent = self.from_agent;
             let w = self.windows.last_mut().unwrap();
             let mut k = k;
@@ -6220,7 +6270,11 @@ impl App for Workbench {
                 return;
             }
             Event::Key(k) if k.kind != KeyKind::Release => self.taps.other(),
-            Event::Mouse(m) if matches!(m.kind, MouseKind::Down(_)) => self.taps.other(),
+            Event::Mouse(m) if matches!(m.kind, MouseKind::Down(_)) => {
+                self.taps.other();
+                // (A click puts the keys where it lands.)
+                self.editor_area_keys = false;
+            }
             _ => {}
         }
         self.frame_event(ev);
@@ -9288,6 +9342,82 @@ mod tests {
         let r = wb.chat_part_rect().unwrap();
         wb.chat_box_click(r, Point::new(x.x, x.y));
         assert!(wb.shell.chat_box.attached.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ctrl_n_makes_a_file_with_none_open() {
+        for km in ["DOS", "Vim", "VS Code"] {
+            let (dir, mut wb) = project(&format!("ctrln-{km}"));
+            wb.setting_set("keymap", km);
+            wb.new_terminal(vec!["sh".into()]);
+            wb.layout_dock();
+            if let Some(id) = wb.windows.iter().find(|w| w.term.is_some()).map(|w| w.win.id) {
+                wb.shell.dock.show(crate::dock::Tab::Pane(id));
+            }
+            wb.open_path(&dir.join("notes.md"));
+            for _ in 0..6 {
+                if !wb.windows.iter().any(|w| w.special.is_none() && w.term.is_none() && w.dock.is_none()) {
+                    break;
+                }
+                wb.run_command("file.close");
+                wb.dialog = None;
+            }
+            let before = wb.windows.iter().filter(|w| w.special.is_none() && w.term.is_none()).count();
+            keys(&mut wb, &["Ctrl+N"]);
+            let after = wb.windows.iter().filter(|w| w.special.is_none() && w.term.is_none()).count();
+            assert_eq!(after, before + 1, "{km}: focus {:?}", wb.shell.focus);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn a_restart_looks_the_same() {
+        let (dir, mut wb) = project("samelook");
+        let look = dir.join("look.json");
+        wb.look_path = Some(look.clone());
+        wb.restore_session();
+        wait_until(&mut wb, "the session read", |wb| wb.session.restoring.is_none());
+        // Two files in two groups side by side.
+        wb.open_path(&dir.join("src/main.rs"));
+        wb.open_path(&dir.join("notes.md"));
+        wb.run_command("view.split_right");
+        assert_eq!(wb.group_count(), 2);
+        let groups_before = wb.groups.of.len();
+        // A Help page, and a terminal with something in it.
+        wb.show_rendered("About Turbine", "# About\n\nA page.", None);
+        wb.new_terminal(vec!["sh".into()]);
+        run(&mut wb, json!({"cmd": "type", "text": "echo marker-$((40+2))\n"}));
+        wait_until(&mut wb, "the echo", |wb| wb.windows.iter().any(|w| w.term_text.contains("marker-42")));
+        // A search and a commit message.
+        wb.shell.search.query.set("needle");
+        wb.shell.scm.message.set("half-written message");
+        // A file's folds and word wrap.
+        let mw = wb.windows.iter_mut().find(|w| w.ed.doc.path.as_ref().is_some_and(|p| p.ends_with("main.rs")) && w.mirror.is_none()).unwrap();
+        mw.ed.folds.insert(0, 1);
+        mw.ed.wrap = true;
+        let kinds_before: Vec<String> = wb.windows.iter().map(|w| format!("{:?}/{}", w.special, w.term.is_some())).collect();
+        wb.save_session(true);
+        // Next time:
+        let mut wb2 = bench();
+        wb2.shell.explorer.root = wb.shell.explorer.root.clone();
+        wb2.look_path = Some(look);
+        wb2.dispatch(Event::Resize(120, 36));
+        wb2.restore_session();
+        wait_until(&mut wb2, "the session back", |wb| wb.session.restoring.is_none());
+        assert_eq!(wb2.group_count(), 2, "the groups");
+        assert!(wb2.groups.of.len() >= groups_before.min(2));
+        assert!(wb2.windows.iter().any(|w| w.win.title.ends_with("About Turbine")), "the Help page: {:?}", wb2.windows.iter().map(|w| (&w.win.title, w.special)).collect::<Vec<_>>());
+        let t = wb2.windows.iter_mut().find(|w| w.term.is_some()).expect("the terminal");
+        let text = t.term.as_mut().unwrap().screen_text();
+        let all = t.term.as_ref().unwrap().history(100);
+        assert!(text.contains("marker-42") || all.contains("marker-42"), "its output: {text}");
+        assert_eq!(wb2.shell.search.query.text, "needle");
+        assert_eq!(wb2.shell.scm.message.text, "half-written message");
+        let mw = wb2.windows.iter().find(|w| w.ed.doc.path.as_ref().is_some_and(|p| p.ends_with("main.rs"))).unwrap();
+        assert!(mw.ed.wrap && mw.ed.folds.get(&0) == Some(&1), "folds and wrap");
+        let kinds_after: Vec<String> = wb2.windows.iter().map(|w| format!("{:?}/{}", w.special, w.term.is_some())).collect();
+        assert_eq!(kinds_after.len(), kinds_before.len(), "{kinds_before:?} → {kinds_after:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

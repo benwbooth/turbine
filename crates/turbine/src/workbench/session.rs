@@ -56,7 +56,9 @@ impl Workbench {
     }
 
     fn session_windows(&self) -> impl Iterator<Item = &EdWin> {
-        self.windows.iter().filter(|w| w.term.is_none() && w.special.is_none() && w.dock.is_none() && w.mirror.is_none())
+        // (A split file's first window, not its mirrors: session_more.rs
+        // keeps those.)
+        self.windows.iter().filter(|w| w.term.is_none() && w.special.is_none() && w.dock.is_none() && w.mirror.is_none_or(|m| m == w.win.id))
     }
 
     fn session_json(&self) -> Value {
@@ -87,6 +89,8 @@ impl Workbench {
             "folders": self.shell.explorer.extra.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
             "breakpoints": bps,
             "terminal": self.windows.iter().any(|w| w.term.is_some() && w.dock.is_some()),
+            // Every window, the groups, terminals, views (session_more.rs).
+            "more": self.windows_json(),
             // The AI chat: the conversation (its log is chat.md) and the
             // box's unsent text and attachments.
             "chat": {
@@ -140,6 +144,9 @@ impl Workbench {
                 writes.push((dir.join(format!("unsaved-{}.txt", w.win.id)), w.ed.doc.rope.to_string()));
             }
         }
+        // Terminals' output, where it changed (all of it at the end).
+        writes.extend(self.terminal_writes(&dir, wait));
+        let terms: HashSet<u32> = self.windows.iter().filter(|w| w.term.is_some()).map(|w| w.win.id).collect();
         // The chat's log, when it changed.
         if let Some(w) = self.windows.iter().find(|w| w.special == Some("chat")) {
             let ver = (w.ed.doc.rope.len_chars(), w.ed.doc.version);
@@ -175,6 +182,11 @@ impl Workbench {
                     let name = e.file_name().to_string_lossy().into_owned();
                     let id = name.strip_prefix("unsaved-").and_then(|n| n.strip_suffix(".txt")).and_then(|n| n.parse::<u32>().ok());
                     if id.is_some_and(|id| !keep.contains(&id)) {
+                        let _ = std::fs::remove_file(e.path());
+                    }
+                    // (And output of terminals since closed.)
+                    let tid = name.strip_prefix("term-").and_then(|n| n.strip_suffix(".vt")).and_then(|n| n.parse::<u32>().ok());
+                    if tid.is_some_and(|id| !terms.contains(&id)) {
                         let _ = std::fs::remove_file(e.path());
                     }
                 }
@@ -229,6 +241,8 @@ impl Workbench {
         // (An empty Untitled the start made gives way to the session's files.)
         let blank = self.windows.len() == 1 && self.windows[0].term.is_none() && self.windows[0].ed.doc.path.is_none() && !self.windows[0].ed.doc.dirty && self.windows[0].ed.doc.rope.len_chars() == 0;
         let mut opened = 0;
+        // (Each file's window id last time → now.)
+        let mut ids: HashMap<u32, u32> = HashMap::new();
         for (doc, f) in r.docs {
             // (Opened meanwhile: not twice.)
             if doc.path.as_ref().is_some_and(|p| self.windows.iter().any(|w| w.ed.doc.path.as_ref() == Some(p))) {
@@ -236,6 +250,9 @@ impl Workbench {
             }
             self.new_window(doc);
             let w = self.windows.last_mut().unwrap();
+            if let Some(old) = f["id"].as_u64() {
+                ids.insert(old as u32, w.win.id);
+            }
             let len = w.ed.doc.rope.len_chars();
             w.ed.cursor = f["cursor"].as_u64().map_or(0, |n| (n as usize).min(len));
             w.ed.anchor = f["anchor"].as_u64().map(|n| (n as usize).min(len));
@@ -255,8 +272,16 @@ impl Workbench {
             self.windows.remove(0);
             self.renumber();
         }
-        // The AI chat as it was (before the dock: its side bar has it then).
+        // The AI chat as it was, and every window's place, the groups,
+        // terminals, pages and views (session_more.rs); before the dock, so
+        // its parts' tabs are there.
         self.restore_chat(&v["chat"], r.chat_log);
+        let more = v["more"].is_object();
+        if more {
+            if let Some(dir) = self.session_dir() {
+                self.restore_more(&v["more"], &ids, &dir);
+            }
+        }
         let d = &v["dock"];
         if d.is_object() {
             let dock = &mut self.shell.dock;
@@ -272,7 +297,7 @@ impl Workbench {
             }
             self.layout_dock();
         }
-        if v["terminal"].as_bool() == Some(true) && !self.windows.iter().any(|w| w.term.is_some()) {
+        if !more && v["terminal"].as_bool() == Some(true) && !self.windows.iter().any(|w| w.term.is_some()) {
             self.new_terminal(Vec::new());
             self.layout_dock();
             if let Some(id) = self.windows.last().map(|w| w.win.id) {

@@ -66,6 +66,25 @@ impl Default for Groups {
     }
 }
 
+impl Groups {
+    /// The layout as it was last time: the tree, each window's group (by
+    /// its id now) and the group in use.
+    pub(super) fn restore(&mut self, tree: GNode, of: HashMap<u32, u32>, active: u32) {
+        let mut leaves = Vec::new();
+        tree.leaves(&mut leaves);
+        // (Only groups something is in: an empty one would linger.)
+        let used: HashSet<u32> = of.values().copied().collect();
+        if leaves.iter().any(|g| !used.contains(g)) {
+            return;
+        }
+        self.next = leaves.iter().copied().max().unwrap_or(0) + 1;
+        self.had = leaves.iter().copied().collect();
+        self.active = if leaves.contains(&active) { active } else { leaves[0] };
+        self.tree = tree;
+        self.of = of;
+    }
+}
+
 impl GNode {
     pub fn leaves(&self, out: &mut Vec<u32>) {
         match self {
