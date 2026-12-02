@@ -284,6 +284,72 @@ impl Workbench {
 
 #[cfg(test)]
 mod tests {
+    use turbine_ui::App;
+    use turbine_ui::event::{Button, Event, Mods, MouseEvent, MouseKind};
+
+    #[test]
+    fn its_cancel_closes_it() {
+        // (In every look: QBasic's buttons are drawn "< Cancel >".)
+        for theme in ["", "QBasic / MS-DOS Edit"] {
+            cancel_closes_it(theme);
+        }
+    }
+
+    fn cancel_closes_it(theme: &str) {
+        let mut wb = super::Workbench::new(&[]);
+        if !theme.is_empty() {
+            wb.setting_set("theme", theme);
+        }
+        wb.event(Event::Resize(120, 36));
+        wb.run_command("file.new_project");
+        let mut surf = turbine_ui::Surface::new(120, 36);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            wb.tick(std::time::Instant::now());
+            wb.render(&mut surf);
+            if surf.to_text().contains("Cargo binary") || std::time::Instant::now() > until {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        // Its language picked by clicking the page's link (the page's cursor
+        // stays on it).
+        let text = surf.to_text();
+        let (ly, line) = text.lines().enumerate().find(|(_, l)| l.contains("Rust") && l.contains("Cargo binary")).unwrap_or_else(|| panic!("the Rust link: {text}"));
+        let lx = line[..line.find("Rust").unwrap()].chars().count() as i32;
+        let link = turbine_ui::Point::new(lx + 1, ly as i32);
+        for kind in [MouseKind::Down(Button::Left), MouseKind::Up(Button::Left)] {
+            wb.event(Event::Mouse(MouseEvent { kind, pos: link, mods: Mods::NONE }));
+            wb.tick(std::time::Instant::now());
+        }
+        assert!(wb.dialog.is_some(), "the link didn't open the dialog: {text}");
+        wb.render(&mut surf);
+        let d = wb.dialog.as_ref().expect("the dialog");
+        let i = d.controls.iter().position(|c| c.control.id() == Some("cancel")).expect("its Cancel");
+        let r = d.control_rect(i);
+        let at = turbine_ui::Point::new(r.x + r.w / 2, r.y);
+        // The pointer comes to rest on it first (as a real one does: a
+        // tooltip may show), then a click.
+        wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Moved, pos: at, mods: Mods::NONE }));
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+        while std::time::Instant::now() < until {
+            wb.tick(std::time::Instant::now());
+            wb.render(&mut surf);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        for kind in [MouseKind::Down(Button::Left), MouseKind::Up(Button::Left)] {
+            wb.event(Event::Mouse(MouseEvent { kind, pos: at, mods: Mods::NONE }));
+            wb.tick(std::time::Instant::now());
+            wb.render(&mut surf);
+        }
+        assert!(wb.dialog.is_none(), "{theme}: still open after a click at {at:?} (Cancel at {r:?}): {}", surf.to_text());
+        // Esc too.
+        wb.run_command("project.new:rust");
+        wb.event(Event::Key(turbine_ui::event::KeyEvent::plain(turbine_ui::event::Key::Esc)));
+        wb.tick(std::time::Instant::now());
+        assert!(wb.dialog.is_none());
+    }
+
     #[test]
     fn projects_are_written_one_or_several_languages() {
         let base = std::env::temp_dir().join(format!("turbine-newproj-{}", std::process::id()));

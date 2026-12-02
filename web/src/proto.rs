@@ -12,8 +12,10 @@ pub enum Down {
     Title { s: String },
     /// Text Turbine copied: for the browser's clipboard.
     Clip { s: String },
-    /// Turbine quit.
+    /// Turbine quit (a server that stops).
     Bye,
+    /// Turbine quit and a fresh one is starting: its screen follows.
+    Restart,
 }
 
 #[derive(Deserialize)]

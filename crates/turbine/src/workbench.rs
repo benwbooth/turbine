@@ -524,6 +524,9 @@ pub struct Workbench {
     /// to move, minimize or close: the title row is for it alone (a
     /// terminal or a browser tab has its own title).
     app_window: bool,
+    /// The left button went down with no dialog open: its release may
+    /// follow a page's link (a press that closed a dialog mustn't).
+    page_press: bool,
     /// Where the text last changed (Last Edit Location), and the front
     /// editor's (window, version) at the last look.
     edit_place: Option<(PathBuf, usize)>,
@@ -1135,6 +1138,7 @@ impl Workbench {
             slider_wake: None,
             busy_at: None,
             app_window: false,
+            page_press: false,
             edit_place: None,
             edit_seen: None,
             tab_target: None,
@@ -5392,7 +5396,12 @@ impl Workbench {
     fn mouse(&mut self, m: MouseEvent) {
         // (Overlay scroll bars show while the mouse is over their view.)
         turbine_ui::frame::set_pointer(Some((m.pos.x, m.pos.y)));
-        let click = matches!(m.kind, MouseKind::Up(Button::Left)) && self.dialog.is_none();
+        if matches!(m.kind, MouseKind::Down(Button::Left)) {
+            self.page_press = self.dialog.is_none();
+        }
+        // (A release whose press was the page's: not one that pressed a
+        // dialog's Cancel, which would follow the link that opened it again.)
+        let click = matches!(m.kind, MouseKind::Up(Button::Left)) && self.dialog.is_none() && std::mem::take(&mut self.page_press);
         self.mouse_inner(m);
         // A click on a rendered page's link follows it.
         if click && self.windows.last().is_some_and(|w| matches!(w.special, Some("help" | "preview")) && w.ed.selection().is_none()) {

@@ -130,6 +130,62 @@ fn main() {
             std::process::exit(2);
         }
     };
+    let (mut wb, socket_path) = make_workbench(&args, true);
+
+    if args.headless {
+        wb.event(Event::Resize(args.size.0, args.size.1));
+        let script_done = server::script_done();
+        let start = Instant::now();
+        loop {
+            let next = wb.tick(Instant::now());
+            let script_idle = args.script.is_none() || script_done.load(std::sync::atomic::Ordering::SeqCst);
+            let idle = script_idle && !wb.driver_mut().busy() && !wb.agent_running();
+            if wb.should_quit() || idle || start.elapsed() > Duration::from_secs(600) {
+                break;
+            }
+            let wait = next.map(|t| t.saturating_duration_since(Instant::now())).unwrap_or(Duration::from_millis(5));
+            std::thread::sleep(wait.min(Duration::from_millis(20)));
+        }
+        wb.tick(Instant::now());
+        let mut surf = Surface::new(args.size.0, args.size.1);
+        wb.render(&mut surf);
+        let text = surf.to_text();
+        match &args.screenshot {
+            Some(p) => {
+                if let Err(e) = std::fs::write(p, &text) {
+                    eprintln!("turbine: can't write {}: {e}", p.display());
+                    std::process::exit(1);
+                }
+            }
+            None => print!("{text}"),
+        }
+        return;
+    }
+
+    // In a browser: quitting starts a fresh Turbine, on the same address.
+    if let Some(addr) = &args.serve {
+        if let Err(e) = turbine::web::serve(addr, wb, || make_workbench(&args, false).0) {
+            eprintln!("turbine: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    let r = turbine_tui::run(&mut wb);
+    // (The session, written before going: open files, unsaved text.)
+    wb.save_session(true);
+    if let Some(p) = socket_path {
+        let _ = std::fs::remove_file(p);
+    }
+    if let Err(e) = r {
+        eprintln!("turbine: {e}");
+        std::process::exit(1);
+    }
+}
+
+/// A workbench as the options say: settings, extensions, keys, the
+/// automation socket (its path returned), AI. `first`: the process's first
+/// (a script and the demo run in that one only).
+fn make_workbench(args: &Args, first: bool) -> (Workbench, Option<PathBuf>) {
     let mut wb = Workbench::new(&args.files);
     // The chosen colours and style, kept between runs (not for headless tests).
     if !args.headless {
@@ -168,58 +224,18 @@ fn main() {
             Err(e) => eprintln!("turbine: automation socket failed: {e}"),
         }
     }
-    if let Some(script) = &args.script {
-        server::run_script(script.clone(), tx.clone());
-    }
-    if args.demo {
-        wb.run_command("agent.demo");
+    // (A script and the demo: the first Turbine's, not one started again.)
+    if first {
+        if let Some(script) = &args.script {
+            server::run_script(script.clone(), tx.clone());
+        }
+        if args.demo {
+            wb.run_command("agent.demo");
+        }
     }
     // AI models: hearth's hub when it's installed (TURBINE_AI_HUB=0 skips it).
     if !args.headless || std::env::var("TURBINE_AI").is_ok() {
         wb.start_ai();
     }
-
-    if args.headless {
-        wb.event(Event::Resize(args.size.0, args.size.1));
-        let script_done = server::script_done();
-        let start = Instant::now();
-        loop {
-            let next = wb.tick(Instant::now());
-            let script_idle = args.script.is_none() || script_done.load(std::sync::atomic::Ordering::SeqCst);
-            let idle = script_idle && !wb.driver_mut().busy() && !wb.agent_running();
-            if wb.should_quit() || idle || start.elapsed() > Duration::from_secs(600) {
-                break;
-            }
-            let wait = next.map(|t| t.saturating_duration_since(Instant::now())).unwrap_or(Duration::from_millis(5));
-            std::thread::sleep(wait.min(Duration::from_millis(20)));
-        }
-        wb.tick(Instant::now());
-        let mut surf = Surface::new(args.size.0, args.size.1);
-        wb.render(&mut surf);
-        let text = surf.to_text();
-        match &args.screenshot {
-            Some(p) => {
-                if let Err(e) = std::fs::write(p, &text) {
-                    eprintln!("turbine: can't write {}: {e}", p.display());
-                    std::process::exit(1);
-                }
-            }
-            None => print!("{text}"),
-        }
-        return;
-    }
-
-    let r = match &args.serve {
-        Some(addr) => turbine::web::serve(&mut wb, addr),
-        None => turbine_tui::run(&mut wb),
-    };
-    // (The session, written before going: open files, unsaved text.)
-    wb.save_session(true);
-    if let Some(p) = socket_path {
-        let _ = std::fs::remove_file(p);
-    }
-    if let Err(e) = r {
-        eprintln!("turbine: {e}");
-        std::process::exit(1);
-    }
+    (wb, socket_path)
 }

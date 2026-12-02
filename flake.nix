@@ -189,6 +189,12 @@
               runHook preInstall
               mkdir -p $out
               wasm-bindgen --target web --no-typescript --out-dir $out target/wasm32-unknown-unknown/release/turbine_web.wasm
+              # The desktop app's fonts, so the page looks as it does: the VGA
+              # ROM's (8- and 9-dot) and a Nerd Font for Turbine's icons.
+              mkdir -p $out/fonts
+              cp ${pkgs.ultimate-oldschool-pc-font-pack}/share/fonts/truetype/PxPlus_IBM_VGA_9x16.ttf \
+                 ${pkgs.ultimate-oldschool-pc-font-pack}/share/fonts/truetype/PxPlus_IBM_VGA_8x16.ttf \
+                 ${pkgs.nerd-fonts.ubuntu-mono}/share/fonts/truetype/NerdFonts/UbuntuMono/UbuntuMonoNerdFontMono-Regular.ttf $out/fonts/
               runHook postInstall
             '';
             doCheck = false;

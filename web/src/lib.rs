@@ -213,6 +213,10 @@ fn received(d: Down) {
     match d {
         Down::Frame { w, h, full, rows, cursor } => {
             with(|st| {
+                // (The new Turbine's screen: it's back.)
+                if st.status.get_untracked().starts_with("Restarting") {
+                    st.status.set(String::new());
+                }
                 if full || w != st.grid.cols || h != st.grid.rows {
                     st.grid.resize(w, h);
                 }
@@ -243,6 +247,9 @@ fn received(d: Down) {
         Down::Title { s } => document().set_title(&s),
         Down::Clip { s } => {
             let _ = window().navigator().clipboard().write_text(&s);
+        }
+        Down::Restart => {
+            with(|st| st.status.set("Restarting Turbine…".into()));
         }
         Down::Bye => {
             with(|st| st.status.set("Turbine has quit".into()));

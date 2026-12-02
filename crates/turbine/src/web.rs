@@ -72,8 +72,10 @@ fn random_token() -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-/// Serve the workbench on `addr` until it quits.
-pub fn serve(wb: &mut Workbench, addr: &str) -> io::Result<()> {
+/// Serve the workbench on `addr`. When it quits, `again` makes a fresh
+/// one on the same address (pages see "restarting" and then it): a
+/// server's Turbine never just stops.
+pub fn serve(addr: &str, mut wb: Workbench, mut again: impl FnMut() -> Workbench) -> io::Result<()> {
     let listener = TcpListener::bind(addr)?;
     let local = listener.local_addr()?;
     let (tok, fixed) = token();
@@ -100,7 +102,22 @@ pub fn serve(wb: &mut Workbench, addr: &str) -> io::Result<()> {
             });
         }
     });
-    run(wb, rx)
+    let mut pages: HashMap<u64, (Sender<String>, bool)> = HashMap::new();
+    let mut size = (120, 36);
+    loop {
+        if !run(&mut wb, &rx, &mut pages, &mut size)? {
+            return Ok(());
+        }
+        // (Its open files and unsaved text kept, as any Turbine's on quitting.)
+        wb.save_session(true);
+        drop(wb);
+        eprintln!("turbine: quit; starting again");
+        wb = again();
+        // (Every page gets the new one's whole screen.)
+        for (_, fresh) in pages.values_mut() {
+            *fresh = true;
+        }
+    }
 }
 
 /// One request: the page and its files, or the WebSocket.
@@ -162,6 +179,14 @@ fn handle(stream: TcpStream, id: u64, tok: &str, dir: Option<&std::path::Path>, 
             }
             let page: &[u8] = if dir.is_some() { INDEX.as_bytes() } else { NOT_BUILT.as_bytes() };
             respond(stream, head.len(), "200 OK", "text/html; charset=utf-8", page, Some(&cookie))
+        }
+        // The fonts the page draws with (the desktop app's): plain names only.
+        f if f.starts_with("/fonts/") && f[7..].ends_with(".ttf") && !f[7..].contains(['/', '\\']) && !f[7..].starts_with('.') => {
+            let Some(d) = dir else { return respond(stream, head.len(), "404 Not Found", "text/plain", b"", None) };
+            match std::fs::read(d.join(&f[1..])) {
+                Ok(b) => respond(stream, head.len(), "200 OK", "font/ttf", &b, None),
+                Err(_) => respond(stream, head.len(), "404 Not Found", "text/plain", b"", None),
+            }
         }
         "/turbine_web.js" | "/turbine_web_bg.wasm" => {
             let Some(d) = dir else { return respond(stream, head.len(), "404 Not Found", "text/plain", b"", None) };
@@ -226,7 +251,7 @@ fn respond(mut stream: TcpStream, head_len: usize, status: &str, ty: &str, body:
     // (The request, read now that it's answered.)
     let mut skip = vec![0u8; head_len + 4];
     let _ = stream.read_exact(&mut skip);
-    let mut h = format!("HTTP/1.1 {status}\r\nContent-Type: {ty}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: frame-ancestors 'none'\r\nReferrer-Policy: no-referrer\r\n", body.len());
+    let mut h = format!("HTTP/1.1 {status}\r\nContent-Type: {ty}\r\nContent-Length: {}\r\nCache-Control: {}\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: frame-ancestors 'none'\r\nReferrer-Policy: no-referrer\r\n", body.len(), if ty.starts_with("font/") { "public, max-age=86400" } else { "no-store" });
     if let Some(c) = cookie {
         h.push_str(&format!("Set-Cookie: {c}\r\n"));
     }
@@ -287,10 +312,9 @@ fn socket(stream: TcpStream, id: u64, tx: Sender<In>) -> io::Result<()> {
 }
 
 /// The workbench's loop: what pages send, ticks, and the screen to them
-/// when it changed.
-fn run(wb: &mut Workbench, rx: Receiver<In>) -> io::Result<()> {
-    let mut pages: HashMap<u64, (Sender<String>, bool)> = HashMap::new();
-    let mut size = (120, 36);
+/// when it changed. True when the workbench quit (false: the server's
+/// listener is gone).
+fn run(wb: &mut Workbench, rx: &Receiver<In>, pages: &mut HashMap<u64, (Sender<String>, bool)>, size: &mut (i32, i32)) -> io::Result<bool> {
     wb.event(Event::Resize(size.0, size.1));
     let mut surf = Surface::new(size.0, size.1);
     let mut shown: Option<Surface> = None;
@@ -302,7 +326,7 @@ fn run(wb: &mut Workbench, rx: Receiver<In>) -> io::Result<()> {
         match rx.recv_timeout(wait) {
             Ok(i) => ins.push(i),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-            Err(_) => return Ok(()),
+            Err(_) => return Ok(false),
         }
         ins.extend(rx.try_iter());
         for i in ins {
@@ -316,8 +340,8 @@ fn run(wb: &mut Workbench, rx: Receiver<In>) -> io::Result<()> {
                 }
                 In::Msg(Up::Size { w, h }) => {
                     let (w, h) = (w.clamp(20, 1000), h.clamp(8, 500));
-                    if (w, h) != size {
-                        size = (w, h);
+                    if (w, h) != *size {
+                        *size = (w, h);
                         wb.event(Event::Resize(w, h));
                         surf = Surface::new(w, h);
                         shown = None;
@@ -333,10 +357,9 @@ fn run(wb: &mut Workbench, rx: Receiver<In>) -> io::Result<()> {
         next = wb.tick(Instant::now());
         if wb.should_quit() {
             for (tx, _) in pages.values() {
-                let _ = tx.send(json!({"t": "bye"}).to_string());
+                let _ = tx.send(json!({"t": "restart"}).to_string());
             }
-            std::thread::sleep(Duration::from_millis(100));
-            return Ok(());
+            return Ok(true);
         }
         if let Some(c) = wb.take_clipboard() {
             for (tx, _) in pages.values() {
@@ -367,8 +390,10 @@ fn run(wb: &mut Workbench, rx: Receiver<In>) -> io::Result<()> {
         if rows.is_empty() && !cursor_moved && !any_new {
             continue;
         }
-        let diff = (!rows.is_empty() || cursor_moved).then(|| frame(&surf, &rows, false));
-        let full = any_new.then(|| frame(&surf, &(0..surf.h).collect::<Vec<_>>(), true));
+        // (The style's character cell: 9 dots wide as the VGA's, or 8.)
+        let dots = wb.theme().style.dots;
+        let diff = (!rows.is_empty() || cursor_moved).then(|| frame(&surf, &rows, false, dots));
+        let full = any_new.then(|| frame(&surf, &(0..surf.h).collect::<Vec<_>>(), true, dots));
         for (tx, fresh) in pages.values_mut() {
             let msg = if *fresh { full.as_ref() } else { diff.as_ref() };
             if let Some(m) = msg {
@@ -391,7 +416,7 @@ fn rgb(c: turbine_ui::theme::Color) -> u32 {
 }
 
 /// Rows of the screen as runs of cells in one style.
-fn frame(s: &Surface, rows: &[i32], full: bool) -> String {
+fn frame(s: &Surface, rows: &[i32], full: bool, dots: u8) -> String {
     let mut out = Vec::with_capacity(rows.len());
     for &y in rows {
         let mut runs: Vec<Value> = Vec::new();
@@ -428,7 +453,7 @@ fn frame(s: &Surface, rows: &[i32], full: bool) -> String {
         };
         json!([p.x, p.y, n, s.cursor_blink])
     });
-    json!({"t": "frame", "w": s.w, "h": s.h, "full": full, "rows": out, "cursor": cursor}).to_string()
+    json!({"t": "frame", "w": s.w, "h": s.h, "full": full, "rows": out, "cursor": cursor, "dots": dots}).to_string()
 }
 
 fn mods(m: u8) -> Mods {
@@ -589,7 +614,7 @@ mod tests {
             c.print(0, 0, "ab", turbine_ui::theme::Style::new(turbine_ui::theme::vga::WHITE, turbine_ui::theme::vga::BLUE));
             c.print(2, 0, "中x", turbine_ui::theme::Style::new(turbine_ui::theme::vga::WHITE, turbine_ui::theme::vga::BLUE));
         }
-        let f: Value = serde_json::from_str(&frame(&s, &[0], true)).unwrap();
+        let f: Value = serde_json::from_str(&frame(&s, &[0], true, 9)).unwrap();
         let runs = &f["rows"][0]["runs"];
         assert_eq!(runs[0]["s"], json!(["a", "b"]));
         assert_eq!(runs[1]["s"], json!(["中"]));
