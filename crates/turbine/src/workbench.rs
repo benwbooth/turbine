@@ -9292,6 +9292,33 @@ mod tests {
     }
 
     #[test]
+    fn the_chat_and_ai_box_come_back_next_time() {
+        let (dir, mut wb) = project("chatkeep");
+        let look = dir.join("look.json");
+        wb.look_path = Some(look.clone());
+        wb.restore_session();
+        wait_until(&mut wb, "the session read", |wb| wb.session.restoring.is_none());
+        wb.append_chat("\n## You\n\nwhat is 2+2?\n\n## Model\n\n4\n");
+        wb.chat_history.push(ChatMessage { role: "user".into(), content: "what is 2+2?".into() });
+        wb.shell.chat_box.insert("and 3+3?");
+        wb.shell.chat_box.attach(crate::chat_box::Attach::Special("problems"));
+        wb.shell.dock.right.visible = true;
+        wb.save_session(true);
+        // Next time:
+        let mut wb2 = bench();
+        wb2.shell.explorer.root = wb.shell.explorer.root.clone();
+        wb2.look_path = Some(look);
+        wb2.restore_session();
+        wait_until(&mut wb2, "the session back", |wb| wb.session.restoring.is_none());
+        let log = wb2.windows.iter().find(|w| w.special == Some("chat")).expect("the chat").ed.doc.rope.to_string();
+        assert!(log.contains("what is 2+2?") && log.contains("\n4\n"), "{log}");
+        assert_eq!(wb2.chat_history.len(), 1);
+        assert_eq!(wb2.shell.chat_box.text, "and 3+3?");
+        assert_eq!(wb2.shell.chat_box.attached, [crate::chat_box::Attach::Special("problems")]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn typing_exit_closes_any_shell() {
         let mut wb = bench();
         let terms = |wb: &Workbench| wb.windows.iter().filter(|w| w.term.is_some()).count();

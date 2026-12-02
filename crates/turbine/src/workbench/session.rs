@@ -2,7 +2,9 @@
 //! files open (in their order, the front one last) with their cursors and
 //! scroll, text not yet saved (hot exit: Exit doesn't ask, the text comes
 //! back next time), folders open in the Explorer, breakpoints and whether
-//! the panel had a terminal. Written next to look.json, off the UI thread,
+//! the panel had a terminal, and the AI chat: its log (chat.md), the
+//! conversation the model was given, and the AI box's unsent text and
+//! attachments. Written next to look.json, off the UI thread,
 //! a moment after anything changes; read when the front end sets the look.
 
 use super::*;
@@ -25,6 +27,8 @@ pub(super) struct SessionState {
     /// state never lands after a newer one (the last save at exit).
     generation: u64,
     written: std::sync::Arc<std::sync::Mutex<u64>>,
+    /// The chat log's version written to chat.md.
+    chat_written: Option<(usize, u64)>,
 }
 
 impl Workbench {
@@ -83,6 +87,14 @@ impl Workbench {
             "folders": self.shell.explorer.extra.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
             "breakpoints": bps,
             "terminal": self.windows.iter().any(|w| w.term.is_some() && w.dock.is_some()),
+            // The AI chat: the conversation (its log is chat.md) and the
+            // box's unsent text and attachments.
+            "chat": {
+                "history": self.chat_history.iter().map(|m| json!({"role": m.role, "content": m.content})).collect::<Vec<_>>(),
+                "draft": self.shell.chat_box.text,
+                "cursor": self.shell.chat_box.cursor,
+                "attached": self.shell.chat_box.attached.iter().map(attach_json).collect::<Vec<_>>(),
+            },
             // The side bars' widths, the panel's height, which are shown and
             // on which tab, and the Explorer's sections (open, rows).
             "dock": {
@@ -126,6 +138,14 @@ impl Workbench {
             keep.insert(w.win.id);
             if self.session.backed_up.get(&w.win.id) != Some(&w.ed.doc.version) {
                 writes.push((dir.join(format!("unsaved-{}.txt", w.win.id)), w.ed.doc.rope.to_string()));
+            }
+        }
+        // The chat's log, when it changed.
+        if let Some(w) = self.windows.iter().find(|w| w.special == Some("chat")) {
+            let ver = (w.ed.doc.rope.len_chars(), w.ed.doc.version);
+            if self.session.chat_written != Some(ver) {
+                self.session.chat_written = Some(ver);
+                writes.push((dir.join("chat.md"), w.ed.doc.rope.to_string()));
             }
         }
         let versions: Vec<(u32, u64)> = self.session_windows().filter(|w| keep.contains(&w.win.id)).map(|w| (w.win.id, w.ed.doc.version)).collect();
@@ -235,6 +255,8 @@ impl Workbench {
             self.windows.remove(0);
             self.renumber();
         }
+        // The AI chat as it was (before the dock: its side bar has it then).
+        self.restore_chat(&v["chat"], r.chat_log);
         let d = &v["dock"];
         if d.is_object() {
             let dock = &mut self.shell.dock;
@@ -274,6 +296,7 @@ pub(super) struct Restored {
     folders: Vec<PathBuf>,
     breakpoints: Vec<(PathBuf, BTreeSet<u32>)>,
     docs: Vec<(Document, Value)>,
+    chat_log: Option<String>,
 }
 
 fn read_session(dir: &Path, open_before: &HashSet<PathBuf>) -> Option<Restored> {
@@ -327,7 +350,69 @@ fn read_session(dir: &Path, open_before: &HashSet<PathBuf>) -> Option<Restored> 
         };
         docs.push((doc, f.clone()));
     }
-    Some(Restored { v, folders, breakpoints, docs })
+    let chat_log = std::fs::read_to_string(dir.join("chat.md")).ok().filter(|t| !t.trim().is_empty());
+    Some(Restored { v, folders, breakpoints, docs, chat_log })
+}
+
+fn attach_json(a: &crate::chat_box::Attach) -> Value {
+    use crate::chat_box::Attach;
+    match a {
+        Attach::File(p) => json!({"file": p.display().to_string()}),
+        Attach::Folder(p) => json!({"folder": p.display().to_string()}),
+        Attach::Special(s) => json!({"special": s}),
+    }
+}
+
+fn attach_from(v: &Value) -> Option<crate::chat_box::Attach> {
+    use crate::chat_box::{Attach, SPECIALS};
+    if let Some(p) = v["file"].as_str() {
+        return Some(Attach::File(PathBuf::from(p)));
+    }
+    if let Some(p) = v["folder"].as_str() {
+        return Some(Attach::Folder(PathBuf::from(p)));
+    }
+    let s = v["special"].as_str()?;
+    SPECIALS.iter().find(|(n, _)| *n == s).map(|(n, _)| Attach::Special(n))
+}
+
+impl Workbench {
+    /// The chat's log, conversation and AI box back as they were.
+    fn restore_chat(&mut self, v: &Value, log: Option<String>) {
+        if let Some(log) = log {
+            if !self.windows.iter().any(|w| w.special == Some("chat")) {
+                self.append_chat("");
+            }
+            if let Some(w) = self.windows.iter_mut().find(|w| w.special == Some("chat")) {
+                let end = w.ed.doc.rope.len_chars();
+                w.ed.doc.replace_all_minimal(&log, end);
+                w.ed.doc.dirty = false;
+                w.ed.cursor = w.ed.doc.rope.len_chars();
+                w.ed.line_bg = chat_line_colours(&w.ed.doc);
+                self.session.chat_written = Some((w.ed.doc.rope.len_chars(), w.ed.doc.version));
+            }
+            self.layout_dock();
+        }
+        if !v.is_object() {
+            return;
+        }
+        if self.chat_history.is_empty() {
+            self.chat_history = v["history"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|m| Some(ChatMessage { role: m["role"].as_str()?.to_string(), content: m["content"].as_str()?.to_string() }))
+                .collect();
+        }
+        let b = &mut self.shell.chat_box;
+        if b.text.is_empty() && b.attached.is_empty() {
+            b.text = v["draft"].as_str().unwrap_or("").to_string();
+            b.cursor = v["cursor"].as_u64().map_or(b.text.len(), |c| (c as usize).min(b.text.len()));
+            while !b.text.is_char_boundary(b.cursor) {
+                b.cursor -= 1;
+            }
+            b.attached = v["attached"].as_array().into_iter().flatten().filter_map(attach_from).collect();
+        }
+    }
 }
 
 fn part_json(p: &crate::dock::Part) -> Value {
