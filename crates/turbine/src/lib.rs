@@ -18,6 +18,7 @@ pub mod structview;
 pub mod tools;
 pub mod views;
 pub mod vim;
+pub mod web;
 pub mod workbench;
 pub mod xtree;
 

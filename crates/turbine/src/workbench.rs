@@ -511,6 +511,8 @@ pub struct Workbench {
     /// When something last happened that more may follow soon (a terminal's
     /// output, an agent's request): ticks come fast for a while after.
     busy_at: Option<Instant>,
+    /// Shown in a browser (`turbine serve`): no title bar of its own.
+    in_browser: bool,
     /// Where the text last changed (Last Edit Location), and the front
     /// editor's (window, version) at the last look.
     edit_place: Option<(PathBuf, usize)>,
@@ -1111,6 +1113,7 @@ impl Workbench {
             theme_before: None,
             slider_wake: None,
             busy_at: None,
+            in_browser: false,
             edit_place: None,
             edit_seen: None,
             tab_target: None,
@@ -1513,6 +1516,12 @@ impl Workbench {
     /// Its own title bar unless the settings say otherwise (the app's default).
     pub fn default_own_title_bar(&mut self, on: bool) {
         self.shell.own_title_bar = on;
+    }
+
+    /// Shown in a browser tab (`turbine serve`): the tab has the title, and
+    /// there's no window to move or close.
+    pub fn set_in_browser(&mut self) {
+        self.in_browser = true;
     }
 
     /// The app's window drawn with Turbine's own title bar (no desktop frame).
@@ -5038,6 +5047,9 @@ impl Workbench {
             Some("go.prev_problem")
         } else if k.is(Key::Char('`'), Mods::CTRL) {
             Some("view.terminal")
+        } else if k.is(Key::Char('`'), Mods::CTRL.with_shift()) || k.is(Key::Char('~'), Mods::CTRL.with_shift()) {
+            // (Shift+` is '`' with Shift from kitty's keys and the web, '~' from Qt.)
+            Some("terminal.new")
         } else if k.is(Key::F(6), Mods::SHIFT) {
             Some("window.prev")
         } else if k.is_alt('0') {
@@ -5991,7 +6003,7 @@ impl Workbench {
 
     /// Rows of the title row above the menus (0 or 1).
     pub(super) fn title_rows(&self) -> i32 {
-        i32::from(self.shell.own_title_bar && self.shell.title_row)
+        i32::from(self.shell.own_title_bar && self.shell.title_row && !self.in_browser)
     }
 
     /// The title row's buttons: (rect, action, label).

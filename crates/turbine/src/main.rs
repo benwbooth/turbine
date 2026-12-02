@@ -10,6 +10,9 @@ use workbench::{Request, Workbench};
 
 const USAGE: &str = "\
 turbine [options] [files...]
+turbine serve [--listen ADDR] [options] [files...]
+                              In a browser: serve on ADDR (127.0.0.1:8790), print
+                              its address (with the token it needs)
 turbine mcp [--socket PATH]   MCP server (stdio) driving a running Turbine
 turbine pack-extension CORE.wasm OUT.wasm
                               Make a WebAssembly extension component (see extensions/)
@@ -23,6 +26,7 @@ Options:
   --demo                Start the agent demo right away
   --headless            Run without a terminal (for tests and screenshots)
   --size WxH            Screen size for --headless (default 100x30)
+  --listen ADDR         Where `turbine serve` listens (host:port; 0 = any port)
   --script FILE         Run JSON-line agent commands from FILE (headless or not)
   --screenshot FILE     Write the final screen as text to FILE (headless)
   -h, --help            Show this help
@@ -39,6 +43,8 @@ struct Args {
     size: (i32, i32),
     script: Option<PathBuf>,
     screenshot: Option<PathBuf>,
+    /// `turbine serve`: in a browser, listening here.
+    serve: Option<String>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -53,8 +59,13 @@ fn parse_args() -> Result<Args, String> {
         size: (100, 30),
         script: None,
         screenshot: None,
+        serve: None,
     };
     let mut it = std::env::args().skip(1).peekable();
+    if it.peek().map(String::as_str) == Some("serve") {
+        it.next();
+        a.serve = Some("127.0.0.1:8790".into());
+    }
     while let Some(arg) = it.next() {
         let mut val = |name: &str| it.next().ok_or_else(|| format!("{name} needs a value"));
         match arg.as_str() {
@@ -79,6 +90,7 @@ fn parse_args() -> Result<Args, String> {
                 let (w, h) = v.split_once('x').ok_or("--size wants WxH")?;
                 a.size = (w.parse().map_err(|_| "bad width")?, h.parse().map_err(|_| "bad height")?);
             }
+            "--listen" => a.serve = Some(val("--listen")?),
             "--script" => a.script = Some(PathBuf::from(val("--script")?)),
             "--screenshot" => a.screenshot = Some(PathBuf::from(val("--screenshot")?)),
             s if s.starts_with('-') => return Err(format!("unknown option {s}")),
@@ -129,7 +141,7 @@ fn main() {
         wb.start_extensions(turbine::workbench::extension_dirs());
     }
     // (Pictures where the terminal draws them: kitty's graphics protocol.)
-    wb.set_images_inline(!args.headless && turbine_tui::graphics_supported());
+    wb.set_images_inline(!args.headless && args.serve.is_none() && turbine_tui::graphics_supported());
     if let Some(k) = args.keymap {
         wb.set_keymap(k);
     }
@@ -197,7 +209,10 @@ fn main() {
         return;
     }
 
-    let r = turbine_tui::run(&mut wb);
+    let r = match &args.serve {
+        Some(addr) => turbine::web::serve(&mut wb, addr),
+        None => turbine_tui::run(&mut wb),
+    };
     // (The session, written before going: open files, unsaved text.)
     wb.save_session(true);
     if let Some(p) = socket_path {
