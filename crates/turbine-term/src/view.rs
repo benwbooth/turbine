@@ -426,5 +426,7 @@ pub fn key_input(ev: &KeyEvent) -> KeyInput {
             12 => GKey::F12,
             _ => GKey::Unidentified,
         }),
+        // (A modifier's tap is Turbine's: programs got its press already.)
+        Key::Tap(_) => special(GKey::Unidentified),
     }
 }

@@ -110,7 +110,8 @@ pub struct EditorView {
     pub overwrite: bool,
     /// Right-to-left paragraphs (None/false = left to right).
     pub base_rtl: Option<bool>,
-    /// AI completion shown as ghost text after the cursor; Tab accepts.
+    /// AI completion shown as ghost text after the cursor; a tap of Left
+    /// Shift takes it (the workbench's Key::Tap).
     pub ghost: Option<String>,
     /// Overrides the cursor shape (vim's normal mode: a block).
     pub cursor_shape: Option<CursorShape>,
@@ -626,18 +627,17 @@ impl EditorView {
                 Key::Enter if !m.ctrl && !m.alt => self.smart_newline(),
                 Key::Tab if !m.ctrl && !m.alt && m.shift => self.indent_lines(false),
                 Key::Tab if !m.ctrl && !m.alt && self.selection().is_some_and(|(a, b)| self.doc.rope.char_to_line(a) != self.doc.rope.char_to_line(b)) => self.indent_lines(true),
+                // (Tab indents, or takes the language server's completion
+                // (the workbench's); a tap of Left Shift takes the grey AI
+                // suggestion.)
                 Key::Tab if !m.ctrl && !m.alt => {
-                    if let Some(g) = self.ghost.take() {
-                        self.insert_text(&g);
+                    // (The file's own indent: a tab where it uses tabs,
+                    // else spaces to the next tab stop.)
+                    let (_, col) = self.cursor_line_col();
+                    if self.indent_unit() == "\t" {
+                        self.insert_text("\t");
                     } else {
-                        // (The file's own indent: a tab where it uses tabs,
-                        // else spaces to the next tab stop.)
-                        let (_, col) = self.cursor_line_col();
-                        if self.indent_unit() == "\t" {
-                            self.insert_text("\t");
-                        } else {
-                            self.insert_text(&" ".repeat(tab_width() - col % tab_width()));
-                        }
+                        self.insert_text(&" ".repeat(tab_width() - col % tab_width()));
                     }
                 }
                 Key::Backspace if self.delete_pair() => {}

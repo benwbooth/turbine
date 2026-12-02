@@ -303,8 +303,19 @@ bool CellView::event(QEvent* e)
     return QQuickPaintedItem::event(e);
 }
 
+// A modifier key itself (Shift, Ctrl, Alt, Super): Turbine notices one
+// tapped alone (Right Shift in the AI box: a new line).
+static bool isModifier(int k)
+{
+    return k == Qt::Key_Shift || k == Qt::Key_Control || k == Qt::Key_Alt || k == Qt::Key_Meta || k == Qt::Key_Super_L || k == Qt::Key_Super_R || k == Qt::Key_AltGr;
+}
+
 void CellView::keyPressEvent(QKeyEvent* e)
 {
+    if (isModifier(e->key())) {
+        if (!e->isAutoRepeat())
+            turbine::app_mod_key(true, e->nativeScanCode());
+    }
     const auto mods = e->modifiers();
     // Zoom, as VS Code's: Ctrl+= (or +) bigger, Ctrl+- smaller, Ctrl+0 back.
     if ((mods & Qt::ControlModifier) && !(mods & (Qt::AltModifier | Qt::MetaModifier))) {
@@ -333,6 +344,12 @@ void CellView::keyPressEvent(QKeyEvent* e)
 void CellView::keyReleaseEvent(QKeyEvent* e)
 {
     if (e->isAutoRepeat()) return;
+    if (isModifier(e->key())) {
+        turbine::app_mod_key(false, e->nativeScanCode());
+        e->accept();
+        afterInput();
+        return;
+    }
     turbine::app_key_kind(2, e->key(), uint32_t(e->modifiers()), rust::Str(e->text().toStdString()));
     e->accept();
     afterInput();

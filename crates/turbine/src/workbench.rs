@@ -13,6 +13,7 @@ use turbine_ui::Picture;
 
 mod asks;
 mod build;
+mod chat_attach;
 mod chat_pickers;
 mod cli_run;
 mod debug_more;
@@ -554,6 +555,10 @@ pub struct Workbench {
     /// A question asked before the model list arrived.
     pending_question: Option<String>,
     agent: Option<AgentRun>,
+    /// A modifier key down, maybe to be tapped alone.
+    taps: turbine_ui::TapWatch,
+    /// The AI box's @ list, attachments being read (chat_attach.rs).
+    chat: chat_attach::ChatAttach,
     /// The agent a coding-agent CLI is running (cli_run.rs).
     cli_agent: Option<cli_run::CliAgentRun>,
     /// A socket agent's terminal command waiting for Allow: (agent, command, reply).
@@ -1170,6 +1175,8 @@ impl Workbench {
             chat_thought: (String::new(), None),
             pending_question: None,
             agent: None,
+            taps: Default::default(),
+            chat: Default::default(),
             cli_agent: None,
             socket_approving: None,
             socket_terminal_ok: HashSet::new(),
@@ -2224,6 +2231,12 @@ impl Workbench {
     }
 
     fn ask(&mut self, q: &str) {
+        self.ask_with(q, "");
+    }
+
+    /// Ask, with context the person attached (else the code around the
+    /// cursor).
+    fn ask_with(&mut self, q: &str, attached: &str) {
         let Some(model) = self.chat_model() else {
             // The model list may not be here yet: ask when it is.
             self.pending_question = Some(q.to_string());
@@ -2236,7 +2249,7 @@ impl Workbench {
                 content: "You are the assistant inside Turbine, a retro DOS-style code editor. Answer briefly, in Markdown, with code in fenced blocks.".into(),
             });
         }
-        let ctx = self.chat_context();
+        let ctx = if attached.trim().is_empty() { self.chat_context() } else { attached.to_string() };
         self.chat_history.push(ChatMessage { role: "user".into(), content: format!("{q}\n\n{ctx}") });
         let shown = if model.label.is_empty() { model.name.clone() } else { model.label.clone() };
         self.append_chat(&format!("\n## You\n\n{q}\n\n## {shown}\n\n"));
@@ -4826,10 +4839,14 @@ impl Workbench {
             }
             Event::Key(k) => self.key(k),
             Event::Mouse(m) => self.mouse(m),
+            // (Taken by event(): they come back as Key::Tap.)
+            Event::ModKey(..) => {}
             Event::Paste(s) => {
                 if let Some(d) = self.top_dialog() {
                     let r = d.handle_paste(&s);
                     self.dialog_result(r);
+                } else if self.shell.focus == Focus::Chat {
+                    self.chat_box_paste(&s);
                 } else if self.shell.focus == Focus::Editors && self.notebook_paste(&s) {
                 } else if let Some(w) = self.active() {
                     match &mut w.term {
@@ -4856,6 +4873,12 @@ impl Workbench {
         // The shortcuts editor has every key while it's open; the
         // notifications centre its own.
         if self.keys_editor_key(&k) || (self.dialog.is_none() && self.notes_key(&k)) {
+            return;
+        }
+        // A modifier tapped alone: Right Shift a new line in the AI box,
+        // Left Shift takes the grey AI suggestion; else nothing.
+        if let Key::Tap(m) = k.key {
+            self.tap_key(m);
             return;
         }
         // The quick fix menu, then the completion list take their keys
@@ -6183,6 +6206,23 @@ impl Workbench {
 
 impl App for Workbench {
     fn event(&mut self, ev: Event) {
+        // A modifier tapped alone becomes a key of its own (Key::Tap):
+        // anything else while it's down (a key, a click) makes it a chord.
+        match &ev {
+            Event::ModKey(k, true) => {
+                self.taps.press(*k);
+                return;
+            }
+            Event::ModKey(k, false) => {
+                if let Some(t) = self.taps.release(*k) {
+                    self.frame_event(Event::Key(t));
+                }
+                return;
+            }
+            Event::Key(k) if k.kind != KeyKind::Release => self.taps.other(),
+            Event::Mouse(m) if matches!(m.kind, MouseKind::Down(_)) => self.taps.other(),
+            _ => {}
+        }
         self.frame_event(ev);
     }
 
@@ -6260,6 +6300,7 @@ impl App for Workbench {
         self.preview_tick(now);
         self.doc_tick();
         self.cli_agent_tick();
+        self.chat_box_tick();
         self.git_tick();
         self.preview_tab_tick();
         self.images_tick();
@@ -6739,6 +6780,10 @@ impl Workbench {
         }
         if self.dialog.is_none() && !self.menubar.is_open() {
             shell::join_borders(surf, &parts);
+        }
+        // (The AI box's @ list over everything.)
+        if self.dialog.is_none() {
+            self.draw_chat_popup(&mut surf.canvas(), &theme);
         }
         self.draw_tip(&mut surf.canvas(), &theme);
         surf.cursor_blink = self.shell.cursor_blink;
@@ -7668,7 +7713,7 @@ mod tests {
         assert!(wb.shell.dock.right.visible, "the chat side bar shows");
         assert_eq!(wb.shell.focus, Focus::Chat);
         run(&mut wb, json!({"cmd": "type", "text": "hi"}));
-        assert_eq!(wb.shell.chat_input.text, "hi");
+        assert_eq!(wb.shell.chat_box.text, "hi");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -7797,7 +7842,7 @@ mod tests {
         assert!(wb.shell.dock.right.visible);
         assert_eq!(wb.shell.focus, Focus::Chat);
         run(&mut wb, json!({"cmd": "type", "text": "hi"}));
-        assert_eq!(wb.shell.chat_input.text, "hi");
+        assert_eq!(wb.shell.chat_box.text, "hi");
         let tree = wb.tree();
         assert_eq!(tree.find_target("chat.input").and_then(|n| n.value.clone()).as_deref(), Some("hi"));
         keys(&mut wb, &["Esc"]);
@@ -9201,6 +9246,49 @@ mod tests {
         // (Where the tip was, kept inside the editors' area.)
         let d = wb.desktop();
         assert!(w.win.rect.y <= r.y && d.contains(Point::new(w.win.rect.x, w.win.rect.y)), "where the tip was: {:?} {r:?}", w.win.rect);
+    }
+
+    #[test]
+    fn the_ai_box_takes_lines_mentions_and_attachments() {
+        let (dir, mut wb) = project("aibox");
+        std::fs::write(dir.join("notes.txt"), "remember the milk\n").unwrap();
+        wb.dispatch(Event::Resize(140, 44));
+        wb.run_command("ai.chat");
+        wb.dialog = None;
+        wb.shell.focus = Focus::Chat;
+        // Shift+Enter and a tap of Right Shift: new lines; the box grows.
+        for c in "one".chars() {
+            wb.key(KeyEvent::plain(Key::Char(c)));
+        }
+        wb.key(KeyEvent::new(Key::Enter, Mods::SHIFT));
+        wb.key(KeyEvent::plain(Key::Char('2')));
+        wb.event(Event::ModKey(turbine_ui::ModKey::RightShift, true));
+        wb.event(Event::ModKey(turbine_ui::ModKey::RightShift, false));
+        wb.key(KeyEvent::plain(Key::Char('3')));
+        assert_eq!(wb.shell.chat_box.text, "one\n2\n3");
+        // (Shift held for a capital: no tap.)
+        wb.event(Event::ModKey(turbine_ui::ModKey::RightShift, true));
+        wb.event(Event::Key(KeyEvent::new(Key::Char('X'), Mods::SHIFT)));
+        wb.event(Event::ModKey(turbine_ui::ModKey::RightShift, false));
+        assert_eq!(wb.shell.chat_box.text, "one\n2\n3X");
+        // @: the list of what can be attached; Enter attaches the pick.
+        wb.key(KeyEvent::plain(Key::Char(' ')));
+        for c in "@notes.t".chars() {
+            wb.key(KeyEvent::plain(Key::Char(c)));
+        }
+        wait_until(&mut wb, "the @ list", |wb| wb.chat.popup.as_ref().is_some_and(|(p, _)| p.items.iter().any(|i| i.0 == "notes.txt")));
+        wb.key(KeyEvent::plain(Key::Enter));
+        assert!(wb.shell.chat_box.text.ends_with("@notes.txt "), "{:?}", wb.shell.chat_box.text);
+        assert_eq!(wb.shell.chat_box.attached, [crate::chat_box::Attach::File(dir.join("notes.txt"))]);
+        // (Drawn: its chip; its × takes it away.)
+        let mut surf = Surface::new(140, 44);
+        wb.render(&mut surf);
+        assert!(surf.to_text().contains("notes.txt ×"), "{}", surf.to_text());
+        let x = wb.shell.chat_box.chip_rects.borrow()[0].1;
+        let r = wb.chat_part_rect().unwrap();
+        wb.chat_box_click(r, Point::new(x.x, x.y));
+        assert!(wb.shell.chat_box.attached.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -11073,7 +11161,8 @@ mod tests {
         assert!(chat.contains("Hello world"), "{chat}");
         assert_eq!(wb.chat_history.last().unwrap().content, "Hello world");
 
-        // Tab completion: a person types, pauses, and a ghost appears; Tab takes it.
+        // Tab completion: a person types, pauses, and a ghost appears; a tap
+        // of Left Shift takes it (Tab is the language server's).
         let ed = wb.windows.iter().position(|w| w.special.is_none()).unwrap();
         let w = wb.windows.remove(ed);
         wb.windows.push(w);
@@ -11083,7 +11172,8 @@ mod tests {
         }
         wait_until(&mut wb, "ghost text", |wb| wb.windows.last().unwrap().ed.ghost.is_some());
         assert_eq!(wb.windows.last().unwrap().ed.ghost.as_deref(), Some("println!(\"hi\");"));
-        wb.key(KeyEvent::plain(Key::Tab));
+        wb.event(Event::ModKey(turbine_ui::ModKey::LeftShift, true));
+        wb.event(Event::ModKey(turbine_ui::ModKey::LeftShift, false));
         // (The brace closed itself as it was typed.)
         assert_eq!(wb.windows.last().unwrap().ed.doc.line(0), "fn greet(name: &str) { let n = 1; println!(\"hi\");}");
     }

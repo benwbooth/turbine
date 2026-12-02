@@ -13,7 +13,7 @@ use crossterm::style::{Attribute, Color as CtColor, Print, SetAttribute, SetBack
 use crossterm::{cursor, execute, queue, terminal};
 use std::io::{self, Write};
 use std::time::{Duration, Instant};
-use turbine_ui::event::{Button, Event, Key, KeyEvent, KeyKind, Mods, MouseEvent, MouseKind};
+use turbine_ui::event::{Button, Event, Key, KeyEvent, KeyKind, ModKey, Mods, MouseEvent, MouseKind};
 use turbine_ui::theme::{Color, Style, vga};
 use turbine_ui::{App, CursorShape, Point, Surface};
 
@@ -307,6 +307,22 @@ fn mods(m: ct::KeyModifiers) -> Mods {
 /// Translate a crossterm event.
 pub fn convert(e: ct::Event) -> Option<Event> {
     Some(match e {
+        // (A modifier key itself, as kitty's protocol reports it: for taps.)
+        ct::Event::Key(ct::KeyEvent { code: ct::KeyCode::Modifier(mk), kind, .. }) => {
+            use ct::ModifierKeyCode as M;
+            let m = match mk {
+                M::LeftShift => ModKey::LeftShift,
+                M::RightShift => ModKey::RightShift,
+                M::LeftControl => ModKey::LeftCtrl,
+                M::RightControl => ModKey::RightCtrl,
+                M::LeftAlt => ModKey::LeftAlt,
+                M::RightAlt => ModKey::RightAlt,
+                M::LeftSuper | M::LeftMeta | M::LeftHyper => ModKey::LeftMeta,
+                M::RightSuper | M::RightMeta | M::RightHyper => ModKey::RightMeta,
+                _ => return None,
+            };
+            Event::ModKey(m, kind != ct::KeyEventKind::Release)
+        }
         ct::Event::Key(k) => {
             let kind = match k.kind {
                 ct::KeyEventKind::Press => KeyKind::Press,

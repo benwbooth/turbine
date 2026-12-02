@@ -75,6 +75,8 @@ pub fn to_crossterm(k: &KeyEvent) -> Option<CtKey> {
         Key::Insert => KeyCode::Insert,
         Key::Delete => KeyCode::Delete,
         Key::F(n) => KeyCode::F(n),
+        // (A modifier tapped alone means nothing to vim.)
+        Key::Tap(_) => return None,
     };
     Some(CtKey::new(code, m))
 }

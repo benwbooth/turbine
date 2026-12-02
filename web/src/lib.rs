@@ -352,7 +352,14 @@ fn key(e: &KeyboardEvent, up: bool) {
         return;
     }
     let k = e.key();
-    if matches!(k.as_str(), "Shift" | "Control" | "Alt" | "Meta" | "AltGraph" | "CapsLock" | "NumLock" | "ScrollLock" | "Dead" | "Process" | "Unidentified" | "Compose") {
+    // (A modifier key itself, down and up: Turbine notices one tapped alone.)
+    if matches!(k.as_str(), "Shift" | "Control" | "Alt" | "Meta") {
+        if !e.repeat() {
+            send(&Up::Key { k: &k, c: &e.code(), m: 0, r: false, up });
+        }
+        return;
+    }
+    if matches!(k.as_str(), "AltGraph" | "CapsLock" | "NumLock" | "ScrollLock" | "Dead" | "Process" | "Unidentified" | "Compose") {
         return;
     }
     let (ctrl, meta, shift, alt) = (e.ctrl_key(), e.meta_key(), e.shift_key(), e.alt_key());

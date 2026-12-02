@@ -19,7 +19,7 @@ impl Workbench {
     /// The pickers' places on the chat's divider line (part rect `r`):
     /// (place, which, label).
     pub(super) fn chat_pickers(&self, r: Rect) -> Vec<(Rect, &'static str, String)> {
-        let y = r.bottom() - 3;
+        let y = self.chat_layout(r).divider;
         let model = match self.chat_model() {
             Some(m) => format!("{}{}", if m.cloud { "☁ " } else { "◆ " }, if m.label.is_empty() { m.name } else { m.label }),
             None if self.ai.is_none() => "◆ AI off".into(),

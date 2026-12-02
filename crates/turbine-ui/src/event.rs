@@ -22,6 +22,95 @@ pub enum Key {
     Insert,
     Delete,
     F(u8),
+    /// A modifier key pressed and let go alone ("RightShift" as a chord).
+    Tap(ModKey),
+}
+
+/// A modifier key itself (for taps of one alone).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+pub enum ModKey {
+    LeftShift,
+    RightShift,
+    LeftCtrl,
+    RightCtrl,
+    LeftAlt,
+    RightAlt,
+    LeftMeta,
+    RightMeta,
+}
+
+impl ModKey {
+    pub const ALL: [ModKey; 8] = [ModKey::LeftShift, ModKey::RightShift, ModKey::LeftCtrl, ModKey::RightCtrl, ModKey::LeftAlt, ModKey::RightAlt, ModKey::LeftMeta, ModKey::RightMeta];
+
+    /// Its name as a chord ("RightShift").
+    pub fn name(self) -> String {
+        format!("{self:?}")
+    }
+
+    /// The browser's KeyboardEvent.code for it ("ShiftRight").
+    pub fn from_dom_code(code: &str) -> Option<ModKey> {
+        Some(match code {
+            "ShiftLeft" => ModKey::LeftShift,
+            "ShiftRight" => ModKey::RightShift,
+            "ControlLeft" => ModKey::LeftCtrl,
+            "ControlRight" => ModKey::RightCtrl,
+            "AltLeft" => ModKey::LeftAlt,
+            "AltRight" => ModKey::RightAlt,
+            "MetaLeft" | "OSLeft" => ModKey::LeftMeta,
+            "MetaRight" | "OSRight" => ModKey::RightMeta,
+            _ => return None,
+        })
+    }
+
+    /// An X/xkb keycode (what Qt's nativeScanCode is on Linux).
+    pub fn from_xkb(code: u32) -> Option<ModKey> {
+        Some(match code {
+            50 => ModKey::LeftShift,
+            62 => ModKey::RightShift,
+            37 => ModKey::LeftCtrl,
+            105 => ModKey::RightCtrl,
+            64 => ModKey::LeftAlt,
+            108 => ModKey::RightAlt,
+            133 => ModKey::LeftMeta,
+            134 => ModKey::RightMeta,
+            _ => return None,
+        })
+    }
+}
+
+/// Notices a modifier key tapped alone: pressed, nothing else (a key, a
+/// click) before it's let go, and let go soon. Each front end feeds it
+/// the keys as they go down and up.
+#[derive(Default, Debug)]
+pub struct TapWatch {
+    down: Option<(ModKey, std::time::Instant)>,
+}
+
+impl TapWatch {
+    /// How long a tap may be held.
+    pub const MAX: std::time::Duration = std::time::Duration::from_millis(400);
+
+    pub fn press(&mut self, k: ModKey) {
+        // (Two modifiers at once is a chord being started: no tap.)
+        self.down = match self.down {
+            None => Some((k, std::time::Instant::now())),
+            Some((d, t)) if d == k => Some((d, t)),
+            Some(_) => None,
+        };
+    }
+
+    /// Any other key or button: whatever modifier is down isn't a tap.
+    pub fn other(&mut self) {
+        self.down = None;
+    }
+
+    /// Let go: the tap's event, if it was one.
+    pub fn release(&mut self, k: ModKey) -> Option<KeyEvent> {
+        match self.down.take() {
+            Some((d, t)) if d == k && t.elapsed() <= Self::MAX => Some(KeyEvent::plain(Key::Tap(k))),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize)]
@@ -98,6 +187,7 @@ impl KeyEvent {
             Key::Char(c) => c.to_uppercase().to_string(),
             Key::F(n) => format!("F{n}"),
             Key::BackTab | Key::Tab => "Tab".into(),
+            Key::Tap(m) => m.name(),
             k => format!("{k:?}"),
         };
         out + &key
@@ -137,6 +227,7 @@ impl KeyEvent {
         let l = last.to_ascii_lowercase();
         let key = match l.as_str() {
             "enter" | "return" => Key::Enter,
+            t if rest.is_empty() && ModKey::ALL.iter().any(|m| m.name().eq_ignore_ascii_case(t)) => Key::Tap(*ModKey::ALL.iter().find(|m| m.name().eq_ignore_ascii_case(t)).unwrap()),
             "esc" | "escape" => Key::Esc,
             "backspace" | "bs" => Key::Backspace,
             "tab" if mods.shift => {
@@ -203,6 +294,8 @@ pub enum Event {
     Paste(String),
     Resize(i32, i32),
     Focus(bool),
+    /// A modifier key itself went down (true) or up: for taps of one alone.
+    ModKey(ModKey, bool),
 }
 
 #[cfg(test)]

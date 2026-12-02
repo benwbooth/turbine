@@ -112,7 +112,11 @@ comes back once the action has finished on screen.
   (`TURBINE_AI_URL`): Ctrl+L asks about the selection or the code around
   the cursor and streams the answer into an AI Chat window; tab completion
   shows a fill-in-the-middle model's suggestion as dim ghost text after you
-  pause typing, and Tab takes it
+  pause typing, and a tap of Left Shift takes it (Tab stays the language
+  server's completion). The AI box under the chat takes several lines
+  (Shift+Enter or a tap of Right Shift), and `@` (or its 📎) attaches
+  files, folders, the open file, the selection, Problems, the terminal's
+  output or git's changes as context
 - Unicode: grapheme clusters, East Asian wide characters (two cells each),
   combining marks, emoji, and bidirectional text with an RTL mode
 - Encodings detected on open and kept on save: UTF-8/16 (with or without

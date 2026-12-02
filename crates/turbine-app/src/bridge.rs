@@ -66,6 +66,10 @@ pub mod ffi {
         /// A key repeated (kind 1) or let go (kind 2).
         #[namespace = "turbine"]
         fn app_key_kind(kind: i32, key: i32, mods: u32, text: &str) -> bool;
+        /// A modifier key itself down or up (its native scan code: which
+        /// one), for taps of one alone.
+        #[namespace = "turbine"]
+        fn app_mod_key(down: bool, scancode: u32);
         /// kind: 0 press, 1 release, 2 drag, 3 move, 4 wheel up, 5 wheel down,
         /// 6 wheel left, 7 wheel right;
         /// button: 1 left, 2 right, 3 middle.
@@ -227,6 +231,14 @@ fn app_key(key: i32, mods: u32, text: &str) -> bool {
         true
     })
     .unwrap_or(false)
+}
+
+fn app_mod_key(down: bool, scancode: u32) {
+    let Some(k) = turbine_ui::ModKey::from_xkb(scancode) else { return };
+    with(|st| {
+        st.wb.event(Event::ModKey(k, down));
+        st.dirty = true;
+    });
 }
 
 fn app_key_kind(kind: i32, key: i32, mods: u32, text: &str) -> bool {

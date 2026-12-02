@@ -9,6 +9,7 @@ pub mod emmet;
 pub mod file_dialog;
 pub mod filekind;
 pub mod filetypes;
+pub mod chat_box;
 pub mod diffview;
 pub mod markdown;
 pub mod mcp;

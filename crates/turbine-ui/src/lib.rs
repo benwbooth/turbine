@@ -19,7 +19,7 @@ pub mod surface;
 pub mod theme;
 pub mod window;
 
-pub use event::{Event, Key, KeyEvent, Mods, MouseEvent};
+pub use event::{Event, Key, KeyEvent, ModKey, Mods, MouseEvent, TapWatch};
 pub use geom::{Point, Rect};
 pub use surface::{Canvas, Cell, CursorShape, Picture, Surface};
 pub use theme::Theme;

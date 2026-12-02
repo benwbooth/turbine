@@ -535,6 +535,8 @@ fn key_event(k: &str, code: &str, m: u8, repeat: bool, up: bool) -> Option<KeyEv
 fn events(m: Up) -> Vec<Event> {
     match m {
         Up::Size { .. } => Vec::new(),
+        // (A modifier key itself, for taps: which one from its code.)
+        Up::Key { c, up, .. } if turbine_ui::ModKey::from_dom_code(&c).is_some() => vec![Event::ModKey(turbine_ui::ModKey::from_dom_code(&c).unwrap(), !up)],
         Up::Key { k, c, m, r, up } => key_event(&k, &c, m, r, up).map(Event::Key).into_iter().collect(),
         Up::Text { s } => s.chars().filter(|c| !c.is_control()).map(|c| Event::Key(KeyEvent::plain(Key::Char(c)))).collect(),
         Up::Paste { s } => vec![Event::Paste(s)],

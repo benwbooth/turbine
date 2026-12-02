@@ -30,7 +30,7 @@ const DEFS: &[Def] = &[
     Def { key: "minimap", category: "Appearance", label: "Minimap", description: "A miniature of the file at the editor's right; click or drag it to scroll.", kind: Kind::Bool },
     Def { key: "line_numbers", category: "Editor", label: "Line numbers", description: "Number the lines in editors (QBasic and Edit never did).", kind: Kind::Bool },
     Def { key: "keymap", category: "Editor", label: "Keymap", description: "CUA keys (DOS and Windows style) or Vim.", kind: Kind::Choice },
-    Def { key: "tab_complete", category: "Editor", label: "AI tab completion", description: "Grey suggestions from the AI model as you type; Tab takes one.", kind: Kind::Bool },
+    Def { key: "tab_complete", category: "Editor", label: "AI tab completion", description: "Grey suggestions from the AI model as you type; a tap of Left Shift takes one (Tab is the language server's completion).", kind: Kind::Bool },
     Def { key: "cursor_style", category: "Editor", label: "Cursor", description: "The text cursor: a block, as DOS's overwrite cursor; an underline, as DOS's insert cursor; or a bar. Typing over (Insert) shows the other of block and underline.", kind: Kind::Choice },
     Def { key: "cursor_blink", category: "Editor", label: "Cursor blinks", description: "Whether the cursor blinks.", kind: Kind::Bool },
     Def { key: "word_wrap", category: "Editor", label: "Word wrap", description: "Long lines wrap at the window's edge instead of running off it (Alt+Z).", kind: Kind::Bool },

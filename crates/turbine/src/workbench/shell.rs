@@ -47,7 +47,8 @@ pub(super) struct Shell {
     pub problem_count: (usize, usize),
     pub debug_view: ListView,
     pub extensions: Extensions,
-    pub chat_input: LineInput,
+    /// The AI box (chat_box.rs).
+    pub chat_box: crate::chat_box::ChatBox,
     /// The editor whose file the Explorer last showed.
     pub revealed: Option<(u32, Option<PathBuf>)>,
     /// Places of the editor tabs from the last layout: (window id, tab, ×).
@@ -141,7 +142,7 @@ impl Shell {
             problem_count: (0, 0),
             debug_view: ListView::new(),
             extensions: Extensions::default(),
-            chat_input: LineInput::default(),
+            chat_box: Default::default(),
             revealed: None,
             editor_tab_rects: Vec::new(),
             palette: None,
@@ -382,6 +383,8 @@ impl Workbench {
         self.layout_groups(l.editors);
         let grouped = self.group_count() > 1;
         let splits = self.term_split_places();
+        // (The AI box's rows beyond one: the chat's log that much shorter.)
+        let chat_extra = self.chat_part_rect().map_or(0, |r| self.chat_extra_rows(r));
         for w in &mut self.windows {
             if w.dock.is_none() && grouped {
                 continue;
@@ -394,7 +397,7 @@ impl Workbench {
                     w.win.zoomed = false;
                     w.win.rect = match (shown, l.part(side)) {
                         // (The chat keeps two rows at the bottom for its question.)
-                        (true, Some(r)) if w.special == Some("chat") => Rect::new(r.x, r.y, r.w, (r.h - 2).max(3)),
+                        (true, Some(r)) if w.special == Some("chat") => Rect::new(r.x, r.y, r.w, (r.h - 2 - chat_extra).max(3)),
                         (true, Some(r)) if n > 1 => {
                             let each = r.w / n as i32;
                             let x = r.x + each * k as i32;
@@ -1125,7 +1128,7 @@ impl Workbench {
     }
 
     /// The chat's mode pill and its field's hint.
-    fn chat_mode_label(&self, icons: bool) -> (String, &'static str) {
+    pub(super) fn chat_mode_label(&self, icons: bool) -> (String, &'static str) {
         match (self.shell.chat_agent, icons) {
             (true, true) => (" \u{f06a9} Agent ".into(), "What should the agent do? (Enter)"),
             (true, false) => (" Agent ".into(), "What should the agent do? (Enter)"),
@@ -1427,34 +1430,7 @@ impl Workbench {
     }
 
     fn chat_key(&mut self, k: &KeyEvent) {
-        if k.is_ctrl('.') {
-            self.shell.chat_agent = !self.shell.chat_agent;
-            return;
-        }
-        match k.key {
-            Key::Esc => self.focus_editor(),
-            Key::Enter => {
-                let q = std::mem::take(&mut self.shell.chat_input.text);
-                self.shell.chat_input.cursor = 0;
-                if !q.trim().is_empty() {
-                    if self.shell.chat_agent {
-                        self.append_chat(&format!("\n## You (to the agent)\n\n{}\n\n", q.trim()));
-                        self.start_agent(q.trim());
-                    } else {
-                        self.ask(q.trim());
-                    }
-                }
-            }
-            Key::PageUp | Key::PageDown => {
-                if let Some(w) = self.windows.iter_mut().find(|w| w.special == Some("chat")) {
-                    let mut clip = String::new();
-                    w.ed.handle_key(k, &mut clip);
-                }
-            }
-            _ => {
-                self.shell.chat_input.key(k);
-            }
-        }
+        self.chat_box_key(k);
     }
 
     fn view_key(&mut self, t: Tab, k: &KeyEvent) {
@@ -1874,19 +1850,14 @@ impl Workbench {
                 // A docked window: the chat's question field, else the window.
                 Some(Tab::Pane(id)) => {
                     let is_chat = self.windows.iter().any(|w| w.win.id == id && w.special == Some("chat"));
-                    if is_chat && m.pos.y >= r.bottom() - 3 {
-                        if press && m.pos.y == r.bottom() - 3 {
+                    let divider = if is_chat { self.chat_layout(r).divider } else { 0 };
+                    if is_chat && m.pos.y >= divider {
+                        if press && m.pos.y == divider {
                             self.chat_picker_click(r, m.pos);
                             return true;
                         }
                         if press {
-                            self.shell.focus = Focus::Chat;
-                            // (The mode pill at the row's start switches the mode.)
-                            let (mode, _) = self.chat_mode_label(self.theme.style.icons);
-                            let pill_w = str_width(&mode) as i32 + if self.theme.style.icons { 2 } else { 0 };
-                            if m.pos.y == r.bottom() - 2 && m.pos.x <= r.x + pill_w {
-                                self.shell.chat_agent = !self.shell.chat_agent;
-                            }
+                            self.chat_box_click(r, m.pos);
                         }
                         return true;
                     }
@@ -2201,7 +2172,7 @@ impl Workbench {
                     }
                     if w.special == Some("chat") {
                         // The question field under the log.
-                        let y = r.bottom() - 3;
+                        let y = self.chat_layout(r).divider;
                         let fc = if focused { theme.style.active_frame } else { theme.style.inactive_frame };
                         let fs = if focused { s.frame_active } else { s.frame };
                         c.print(r.x, y, if fc.v == "║" { "╟" } else { "├" }, fs);
@@ -2209,19 +2180,8 @@ impl Workbench {
                         c.print(r.right() - 1, y, if fc.v == "║" { "╢" } else { "┤" }, fs);
                         // (The model and how hard it thinks, on that line.)
                         self.draw_chat_pickers(c, r, theme, focused);
-                        // The mode (Ctrl+. or a click switches it), then the field.
-                        let (mode, hint) = self.chat_mode_label(theme.style.icons);
-                        let pill = s.menu_selected;
-                        let mx = r.x + 1;
-                        let mut px = mx;
-                        if theme.style.icons {
-                            c.print(px, r.bottom() - 2, crate::dock::CAP_LEFT, Style::new(pill.bg, s.panel.bg));
-                            px += 1;
-                        }
-                        let px = c.print(px, r.bottom() - 2, &mode, pill);
-                        let px = if theme.style.icons { c.print(px, r.bottom() - 2, crate::dock::CAP_RIGHT, Style::new(pill.bg, s.panel.bg)) } else { px };
-                        let field = Rect::new(px + 1, r.bottom() - 2, (r.right() - 1 - (px + 1)).max(4), 1);
-                        self.shell.chat_input.draw(c, field, theme, chat_focus, hint);
+                        // The mode (Ctrl+. or a click switches it), then the box.
+                        self.draw_chat_box(c, r, theme, chat_focus);
                     }
                     // (A terminal group: the others beside it, a line between
                     // each, the one with the keys' brighter.)
@@ -2353,16 +2313,23 @@ impl Workbench {
             match self.shell.dock.part(side).current() {
                 Some(Tab::Pane(id)) => {
                     if self.windows.iter().any(|w| w.win.id == id && w.special == Some("chat")) {
-                        let field = Rect::new(r.x + 1, r.bottom() - 2, r.w - 2, 1);
-                        let (mode, _) = self.chat_mode_label(self.theme.style.icons);
-                        let pill_w = str_width(&mode) as i32 + if self.theme.style.icons { 2 } else { 0 };
-                        let field = Rect::new(r.x + 2 + pill_w, field.y, (r.right() - 1 - (r.x + 2 + pill_w)).max(4), 1);
+                        let cl = self.chat_layout(r);
+                        pn = pn.child(Node::new("chat.mode", "button", if self.shell.chat_agent { "Mode: Agent" } else { "Mode: Ask" }, cl.pill));
                         pn = pn.child(
-                            Node::new("chat.mode", "button", if self.shell.chat_agent { "Mode: Agent" } else { "Mode: Ask" }, Rect::new(r.x + 1, r.bottom() - 2, pill_w, 1)),
+                            Node::new("chat.input", "input", "Ask AI", cl.field).focused(self.shell.focus == Focus::Chat).value(self.shell.chat_box.text.clone()),
                         );
-                        pn = pn.child(
-                            Node::new("chat.input", "input", "Ask AI", field).focused(self.shell.focus == Focus::Chat).value(self.shell.chat_input.text.clone()),
-                        );
+                        let clip = self.shell.chat_box.clip_rect.get();
+                        if clip.w > 0 {
+                            pn = pn.child(Node::new("chat.attach", "button", "Attach files, folders or context (@)", clip));
+                        }
+                        let root = self.shell.explorer.root.clone();
+                        for (i, (cr, x)) in self.shell.chat_box.chip_rects.borrow().iter().enumerate() {
+                            if let Some(a) = self.shell.chat_box.attached.get(i) {
+                                let name = a.label(&root);
+                                pn = pn.child(Node::new(&format!("chat.attached.{i}"), "label", &name, *cr));
+                                pn = pn.child(Node::new(&format!("chat.attached.{i}.remove"), "button", &format!("Remove {name}"), *x));
+                            }
+                        }
                     }
                 }
                 Some(t @ (Tab::Search | Tab::Scm)) => {

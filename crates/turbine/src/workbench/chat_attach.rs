@@ -1,0 +1,383 @@
+//! The AI box's workings (chat_box.rs is the field itself): its place under
+//! the chat log (it grows with its text), keys (Enter sends, Shift+Enter
+//! or a tap of Right Shift a new line), `@` suggestions, the attachments'
+//! chips and 📎, and sending: what's attached read off the UI thread and
+//! put with the question (or the agent's task).
+//!
+//! Also the taps of a modifier alone (Key::Tap): Right Shift a new line in
+//! the AI box, Left Shift takes the editor's grey AI suggestion.
+
+use super::*;
+use crate::chat_box::{self, Attach};
+use turbine_ui::ModKey;
+
+#[derive(Default)]
+pub(super) struct ChatAttach {
+    /// The project's files and folders for `@` (listed when first needed).
+    files: Option<Vec<(PathBuf, bool)>>,
+    files_rx: Option<Receiver<Vec<(PathBuf, bool)>>>,
+    /// The `@` list shown, and what each item attaches.
+    pub popup: Option<(ListPopup, Vec<Attach>)>,
+    /// A question whose attachments are being read: (question, shown
+    /// question, agent), its context when ready.
+    sending: Option<(String, bool, Receiver<String>)>,
+}
+
+/// Where the box's parts are, in the chat's dock part `r`.
+pub(super) struct ChatLayout {
+    /// The line with the model and thinking pickers.
+    pub divider: i32,
+    pub chips: Option<Rect>,
+    pub pill: Rect,
+    pub field: Rect,
+}
+
+impl Workbench {
+    pub(super) fn chat_layout(&self, r: Rect) -> ChatLayout {
+        let (mode, _) = self.chat_mode_label(self.theme.style.icons);
+        let pill_w = str_width(&mode) as i32 + if self.theme.style.icons { 2 } else { 0 };
+        let fx = r.x + 2 + pill_w;
+        let fw = (r.right() - 1 - fx).max(8);
+        let rows = self.shell.chat_box.height((fw - 4).max(4) as usize) as i32;
+        // (Never more than half the part.)
+        let rows = rows.min(((r.h - 4) / 2).max(1));
+        let chips = self.shell.chat_box.chip_rows();
+        let bottom = r.bottom() - 2;
+        let top = bottom - rows + 1;
+        ChatLayout {
+            divider: top - 1 - chips,
+            chips: (chips > 0).then(|| Rect::new(r.x + 1, top - 1, r.w - 2, 1)),
+            pill: Rect::new(r.x + 1, top, pill_w, 1),
+            field: Rect::new(fx, top, fw, rows),
+        }
+    }
+
+    /// The rows the box takes beyond the one a single-line field had.
+    pub(super) fn chat_extra_rows(&self, r: Rect) -> i32 {
+        let l = self.chat_layout(r);
+        (r.bottom() - 3) - l.divider
+    }
+
+    pub(super) fn draw_chat_box(&self, c: &mut Canvas, r: Rect, theme: &Theme, focused: bool) {
+        let s = &theme.scheme;
+        let l = self.chat_layout(r);
+        c.fill(Rect::new(r.x + 1, l.divider + 1, r.w - 2, r.bottom() - 2 - l.divider), " ", s.panel);
+        let (mode, hint) = self.chat_mode_label(theme.style.icons);
+        let pill = s.menu_selected;
+        let mut px = l.pill.x;
+        if theme.style.icons {
+            c.print(px, l.pill.y, crate::dock::CAP_LEFT, Style::new(pill.bg, s.panel.bg));
+            px += 1;
+        }
+        let px = c.print(px, l.pill.y, &mode, pill);
+        if theme.style.icons {
+            c.print(px, l.pill.y, crate::dock::CAP_RIGHT, Style::new(pill.bg, s.panel.bg));
+        }
+        let hint = if self.shell.chat_box.attached.is_empty() { hint.to_string() } else { "Ask about what's attached… (Enter)".into() };
+        let hint = format!("{hint}  @ adds context");
+        self.shell.chat_box.draw(c, l.chips, l.field, theme, focused, &hint, &self.shell.explorer.root);
+    }
+
+    /// The `@` list, over everything (drawn last).
+    pub(super) fn draw_chat_popup(&mut self, c: &mut Canvas, theme: &Theme) {
+        let Some(r) = self.chat_part_rect() else { return };
+        let l = self.chat_layout(r);
+        let screen = self.desktop();
+        if let Some((p, _)) = &mut self.chat.popup {
+            p.draw(c, Point::new(l.field.x + 1, l.field.y), screen, theme);
+        }
+    }
+
+    /// The chat's dock part, when it's showing.
+    pub(super) fn chat_part_rect(&self) -> Option<Rect> {
+        let id = self.windows.iter().find(|w| w.special == Some("chat"))?.win.id;
+        let l = self.layout();
+        for side in [Side::Right, Side::Left, Side::Bottom] {
+            let part = self.shell.dock.part(side);
+            if part.visible && part.current() == Some(crate::dock::Tab::Pane(id)) {
+                return l.part(side);
+            }
+        }
+        None
+    }
+
+    /// A key for the box. (Enter: send; Shift+Enter: a new line.)
+    pub(super) fn chat_box_key(&mut self, k: &KeyEvent) {
+        // The @ list has the keys that move in it and pick.
+        if let Some((p, items)) = &mut self.chat.popup {
+            match k.key {
+                Key::Up | Key::Down | Key::PageUp | Key::PageDown => {
+                    p.handle_key(k);
+                    return;
+                }
+                Key::Enter | Key::Tab if k.mods == Mods::NONE => {
+                    let a = items.get(p.sel).cloned();
+                    self.chat.popup = None;
+                    if let Some(a) = a {
+                        self.chat_attach_pick(a);
+                    }
+                    return;
+                }
+                Key::Esc => {
+                    self.chat.popup = None;
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if k.is_ctrl('.') {
+            self.shell.chat_agent = !self.shell.chat_agent;
+            return;
+        }
+        match k.key {
+            Key::Esc => self.focus_editor(),
+            Key::Enter if k.mods.shift && !k.mods.ctrl && !k.mods.alt => self.shell.chat_box.insert("\n"),
+            Key::Enter => self.chat_send(),
+            Key::PageUp | Key::PageDown => {
+                if let Some(w) = self.windows.iter_mut().find(|w| w.special == Some("chat")) {
+                    let mut clip = String::new();
+                    w.ed.handle_key(k, &mut clip);
+                }
+            }
+            _ => {
+                let w = self.chat_part_rect().map(|r| (self.chat_layout(r).field.w - 4).max(4)).unwrap_or(40);
+                self.shell.chat_box.key(k, w as usize);
+            }
+        }
+        self.chat_mention_update();
+    }
+
+    /// Text pasted into the box.
+    pub(super) fn chat_box_paste(&mut self, s: &str) {
+        self.shell.chat_box.insert(s);
+        self.chat_mention_update();
+    }
+
+    /// A pick from the @ list (or 📎): its chip; its @word in the text.
+    fn chat_attach_pick(&mut self, a: Attach) {
+        let label = a.label(&self.shell.explorer.root);
+        let word = label.trim_start_matches('@').to_string();
+        if self.shell.chat_box.mention().is_some() {
+            self.shell.chat_box.finish_mention(&word);
+        }
+        self.shell.chat_box.attach(a);
+    }
+
+    /// The @ list for the word being typed (or none).
+    fn chat_mention_update(&mut self) {
+        let Some((_, q)) = self.shell.chat_box.mention() else {
+            self.chat.popup = None;
+            return;
+        };
+        self.chat_files_wanted();
+        let files = self.chat.files.as_deref().unwrap_or(&[]);
+        let s = chat_box::suggestions(&q, files, &self.shell.explorer.root);
+        if s.is_empty() {
+            self.chat.popup = None;
+            return;
+        }
+        let items: Vec<(String, String)> = s.iter().map(|(l, d, _)| (l.clone(), d.clone())).collect();
+        let what: Vec<Attach> = s.into_iter().map(|(_, _, a)| a).collect();
+        let sel = self.chat.popup.as_ref().map_or(0, |(p, _)| p.sel).min(items.len() - 1);
+        let mut p = ListPopup::new(items);
+        p.sel = sel;
+        self.chat.popup = Some((p, what));
+    }
+
+    /// List the project's files for @, once, in the background.
+    fn chat_files_wanted(&mut self) {
+        if self.chat.files.is_some() || self.chat.files_rx.is_some() {
+            return;
+        }
+        let mut roots = vec![self.shell.explorer.root.clone()];
+        roots.extend(self.shell.explorer.extra.iter().cloned());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(chat_box::list_project(&roots));
+        });
+        self.chat.files_rx = Some(rx);
+    }
+
+    /// Each tick: the file list for @ arrived; a question's attachments read.
+    pub(super) fn chat_box_tick(&mut self) {
+        if let Some(rx) = &self.chat.files_rx {
+            if let Ok(f) = rx.try_recv() {
+                self.chat.files = Some(f);
+                self.chat.files_rx = None;
+                // (An @word typed while they were listed: its list now.)
+                if self.shell.focus == Focus::Chat {
+                    self.chat_mention_update();
+                }
+            }
+        }
+        if let Some((_, _, rx)) = &self.chat.sending {
+            if let Ok(ctx) = rx.try_recv() {
+                let (q, agent, _) = self.chat.sending.take().unwrap();
+                if agent {
+                    let task = if ctx.trim().is_empty() { q.clone() } else { format!("{q}\n\nContext the person attached:\n\n{ctx}") };
+                    self.append_chat(&format!("\n## You (to the agent)\n\n{q}\n\n"));
+                    self.start_agent(&task);
+                } else {
+                    self.ask_with(&q, &ctx);
+                }
+            }
+        }
+    }
+
+    /// Enter: the question (or task) with what's attached.
+    fn chat_send(&mut self) {
+        let b = &mut self.shell.chat_box;
+        let q = b.text.trim().to_string();
+        if q.is_empty() && b.attached.is_empty() {
+            return;
+        }
+        let attached = std::mem::take(&mut b.attached);
+        b.clear();
+        self.chat.popup = None;
+        // (What's in memory now; files, folders and git's changes read off
+        // the UI thread.)
+        let mut ctx = String::new();
+        let mut disk = Vec::new();
+        let mut changes = false;
+        for a in &attached {
+            match a {
+                Attach::Special(s) => match *s {
+                    "changes" => changes = true,
+                    s => ctx.push_str(&self.chat_special(s)),
+                },
+                a => disk.push(a.clone()),
+            }
+        }
+        let shown: Vec<String> = attached.iter().map(|a| a.label(&self.shell.explorer.root)).collect();
+        let q = if shown.is_empty() { q } else { format!("{q}\n\n*Attached: {}*", shown.join(", ")) };
+        let root = self.shell.explorer.root.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut out = ctx;
+            out.push_str(&chat_box::read_attached(&disk, &root));
+            if changes {
+                let diff = turbine_host::command("git").arg("-C").arg(root.display().to_string()).args(["diff", "HEAD", "--stat", "-p"]).output();
+                if let Ok(o) = diff {
+                    let d = String::from_utf8_lossy(&o.stdout);
+                    let d = if d.len() > 128 * 1024 { &d[..d.floor_char_boundary(128 * 1024)] } else { &d[..] };
+                    out.push_str(&format!("Uncommitted changes (git diff HEAD):\n```diff\n{d}\n```\n\n"));
+                }
+            }
+            let _ = tx.send(out);
+        });
+        self.chat.sending = Some((q, self.shell.chat_agent, rx));
+    }
+
+    /// An @special's text, from what's open.
+    fn chat_special(&self, s: &str) -> String {
+        let front = self.windows.iter().rev().find(|w| w.special.is_none() && w.term.is_none());
+        let name = |w: &EdWin| w.ed.doc.path.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| w.ed.doc.title());
+        match s {
+            "file" => front.map_or(String::new(), |w| {
+                let t = w.ed.doc.rope.to_string();
+                let t = if t.len() > 64 * 1024 { t[..t.floor_char_boundary(64 * 1024)].to_string() } else { t };
+                format!("File: {}\n```{}\n{t}\n```\n\n", name(w), w.lang.clone().unwrap_or_default())
+            }),
+            "selection" => front.and_then(|w| w.ed.selected_text().map(|t| format!("Selected in {}:\n```{}\n{t}\n```\n\n", name(w), w.lang.clone().unwrap_or_default()))).unwrap_or_default(),
+            "problems" => {
+                let mut out = String::from("Problems:\n");
+                for w in self.windows.iter().filter(|w| w.term.is_none()) {
+                    for d in &w.ed.diagnostics {
+                        let sev = match d.severity {
+                            1 => "error",
+                            2 => "warning",
+                            _ => "info",
+                        };
+                        out.push_str(&format!("  {}:{}:{}: {sev}: {}\n", name(w), d.line + 1, d.start + 1, d.message.lines().next().unwrap_or("")));
+                    }
+                }
+                for (p, probs) in self.closed_file_problems() {
+                    for d in probs {
+                        out.push_str(&format!("  {}:{}:{}: {}\n", p.display(), d.line + 1, d.col + 1, d.message.lines().next().unwrap_or("")));
+                    }
+                }
+                out + "\n"
+            }
+            "terminal" => self
+                .windows
+                .iter()
+                .rev()
+                .find(|w| w.term.is_some())
+                .map(|w| {
+                    let lines: Vec<&str> = w.term_text.lines().collect();
+                    let tail = lines[lines.len().saturating_sub(200)..].join("\n");
+                    format!("The terminal's last output:\n```\n{}\n```\n\n", tail.trim_end())
+                })
+                .unwrap_or_default(),
+            _ => String::new(),
+        }
+    }
+
+    /// A click in the box's rows (below the pickers' line). True when used.
+    pub(super) fn chat_box_click(&mut self, r: Rect, at: Point) -> bool {
+        // (The @ list first.)
+        if let Some((p, items)) = &mut self.chat.popup {
+            if p.rect().contains(at) {
+                if let PopupResult::Accept(i) = p.handle_mouse(&MouseEvent { kind: MouseKind::Down(turbine_ui::event::Button::Left), pos: at, mods: Mods::NONE }) {
+                    let a = items.get(i).cloned();
+                    self.chat.popup = None;
+                    if let Some(a) = a {
+                        self.chat_attach_pick(a);
+                    }
+                }
+                return true;
+            }
+        }
+        let l = self.chat_layout(r);
+        self.shell.focus = Focus::Chat;
+        // A chip's ×: it goes.
+        let hit = self.shell.chat_box.chip_rects.borrow().iter().position(|(_, x)| x.contains(at));
+        if let Some(i) = hit {
+            if i < self.shell.chat_box.attached.len() {
+                self.shell.chat_box.attached.remove(i);
+            }
+            return true;
+        }
+        // 📎: the @ list (files, folders and the rest) to pick from.
+        if self.shell.chat_box.clip_rect.get().contains(at) {
+            let b = &mut self.shell.chat_box;
+            if b.mention().is_none() {
+                if b.cursor > 0 && !b.text[..b.cursor].ends_with(char::is_whitespace) {
+                    b.insert(" ");
+                }
+                b.insert("@");
+            }
+            self.chat_mention_update();
+            return true;
+        }
+        if l.pill.contains(at) {
+            self.shell.chat_agent = !self.shell.chat_agent;
+        }
+        true
+    }
+
+    /// The popup's place, for tests and agents.
+    #[allow(dead_code)]
+    pub(super) fn chat_popup_rect(&self) -> Option<Rect> {
+        self.chat.popup.as_ref().map(|(p, _)| p.rect())
+    }
+
+    /// A modifier tapped alone. True when it did something.
+    pub(super) fn tap_key(&mut self, m: ModKey) -> bool {
+        match m {
+            // A new line in the AI box, as Shift+Enter.
+            ModKey::RightShift if self.dialog.is_none() && self.shell.focus == Focus::Chat => {
+                self.chat_box_key(&KeyEvent::new(Key::Enter, Mods::SHIFT));
+                true
+            }
+            // The editor's grey AI suggestion taken.
+            ModKey::LeftShift if self.dialog.is_none() && self.shell.focus == Focus::Editors => {
+                let Some(w) = self.windows.last_mut().filter(|w| w.term.is_none()) else { return false };
+                let Some(g) = w.ed.ghost.take() else { return false };
+                w.ed.insert_text(&g);
+                true
+            }
+            _ => false,
+        }
+    }
+}
