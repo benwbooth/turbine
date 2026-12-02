@@ -4958,6 +4958,9 @@ impl Workbench {
                     self.dialog_result(r);
                 } else if self.shell.focus == Focus::Chat {
                     self.chat_box_paste(&s);
+                } else if let Some(f) = self.focused_text_field() {
+                    // (Search, Find, the palette, the commit message...)
+                    f.insert_text(&s);
                 } else if self.shell.focus == Focus::Editors && self.notebook_paste(&s) {
                 } else if let Some(w) = self.active() {
                     match &mut w.term {
@@ -5089,7 +5092,96 @@ impl Workbench {
         p.visible && p.current() == Some(crate::dock::Tab::Pane(id))
     }
 
+    /// The text field that has the keys, when one does: the palette's, the
+    /// shortcuts editor's, the AI box, Find's, the inline AI prompt,
+    /// Search's, the commit message, the Problems filter.
+    fn focused_text_field(&mut self) -> Option<&mut dyn crate::views::TextEdit> {
+        use crate::dock::Tab;
+        if self.shell.palette.is_some() {
+            return self.shell.palette.as_mut().map(|p| &mut p.input as &mut dyn crate::views::TextEdit);
+        }
+        if self.keys_ed.is_some() {
+            return self.keys_ed.as_mut().map(|k| &mut k.input as &mut dyn crate::views::TextEdit);
+        }
+        match self.shell.focus {
+            Focus::Chat => Some(&mut self.shell.chat_box),
+            Focus::Find => Some(if self.find.in_replace { &mut self.find.replace } else { &mut self.find.query }),
+            Focus::Inline => self.inline.as_mut().map(|i| &mut i.prompt as &mut dyn crate::views::TextEdit),
+            Focus::View(Tab::Search) => Some(self.shell.search.field_mut()),
+            Focus::View(Tab::Scm) if self.shell.scm.in_field => Some(&mut self.shell.scm.message),
+            _ if self.shell.pfilter.in_field => Some(&mut self.shell.pfilter.input),
+            _ => None,
+        }
+    }
+
+    /// Copy, cut, paste and select all in whatever text field has the keys
+    /// (Ctrl+C / X / V / A, Ctrl+Insert, Shift+Delete, Shift+Insert), and
+    /// paste into a dialog's field. True when it was one of those.
+    fn field_clipboard_key(&mut self, k: &KeyEvent) -> bool {
+        let ch = |c: char| k.mods.ctrl && !k.mods.alt && matches!(k.key, Key::Char(x) if x.eq_ignore_ascii_case(&c));
+        let copy = ch('c') || k.is(Key::Insert, Mods::CTRL);
+        let cut = ch('x') || k.is(Key::Delete, Mods::SHIFT);
+        let paste = ch('v') || k.is(Key::Insert, Mods::SHIFT);
+        let all = ch('a');
+        if !(copy || cut || paste || all) {
+            return false;
+        }
+        if self.top_dialog().is_some() {
+            if !paste {
+                return false;
+            }
+            let c = self.clipboard.clone();
+            let r = self.top_dialog().unwrap().handle_paste(&c);
+            self.dialog_result(r);
+            return true;
+        }
+        if self.menubar.is_open() {
+            return false;
+        }
+        let clip = self.clipboard.clone();
+        let Some(f) = self.focused_text_field() else { return false };
+        let mut out = None;
+        if copy {
+            out = f.selected_text();
+        } else if cut {
+            out = f.take_selection();
+        } else if paste {
+            f.insert_text(&clip);
+        } else {
+            f.select_all();
+        }
+        if let Some(t) = out.filter(|t| !t.is_empty()) {
+            self.copy(t);
+        }
+        if self.shell.focus == Focus::Chat {
+            self.chat_after_edit();
+        }
+        true
+    }
+
     fn key_inner(&mut self, k: KeyEvent) {
+        if self.field_clipboard_key(&k) {
+            return;
+        }
+        // Ctrl+C (Ctrl+Insert) with text selected copies it, in any
+        // keymap (Vim's too, as VS Code's Vim does); in a window you only
+        // read (the chat's log, Help, Output, a page) Ctrl+A selects it all.
+        if self.top_dialog().is_none() && !self.menubar.is_open() && self.shell.focus == Focus::Editors {
+            let copy = k.is_ctrl('c') && !k.mods.shift || k.is(Key::Insert, Mods::CTRL);
+            if let Some(w) = self.windows.last_mut().filter(|w| w.term.is_none()) {
+                if copy {
+                    if let Some(t) = w.ed.selected_text().filter(|t| !t.is_empty()) {
+                        self.copy(t);
+                        return;
+                    }
+                }
+                if k.is_ctrl('a') && !k.mods.shift && (w.special.is_some() || w.ed.help_look) {
+                    w.ed.anchor = Some(0);
+                    w.ed.cursor = w.ed.doc.rope.len_chars();
+                    return;
+                }
+            }
+        }
         // (A window in front you can't see, as a terminal in a hidden panel
         // once the last file closed, doesn't get the keys: the one in front
         // that shows does, else Turbine's own keys (Ctrl+N...).)
@@ -9537,6 +9629,49 @@ mod tests {
         wb2.run_command("chat.delete");
         assert_eq!(wb2.chat_title(), "second");
         assert!(wb2.chats.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn copy_and_paste_in_the_ai_pane() {
+        let (dir, mut wb) = project("aicopy");
+        wb.setting_set("keymap", "Vim");
+        wb.dispatch(Event::Resize(140, 44));
+        wb.run_command("view.secondary");
+        wb.append_chat("\n## You\n\nhello there\n\n## Model\n\nthe answer text\n");
+        // The AI box: Ctrl+V pastes; Ctrl+A then Ctrl+C copies; Ctrl+X cuts.
+        wb.shell.focus = Focus::Chat;
+        wb.set_clipboard("pasted words".into());
+        wb.event(Event::Key(KeyEvent::new(Key::Char('v'), Mods::CTRL)));
+        assert_eq!(wb.shell.chat_box.text, "pasted words", "Ctrl+V in the box");
+        wb.event(Event::Key(KeyEvent::new(Key::Char('a'), Mods::CTRL)));
+        wb.event(Event::Key(KeyEvent::new(Key::Char('c'), Mods::CTRL)));
+        assert_eq!(wb.clipboard, "pasted words", "Ctrl+C in the box");
+        wb.event(Event::Key(KeyEvent::new(Key::Char('x'), Mods::CTRL)));
+        assert!(wb.shell.chat_box.text.is_empty(), "Ctrl+X in the box");
+        // Shift+Left selects; typing replaces the selection.
+        for c in "abcdef".chars() {
+            wb.event(Event::Key(KeyEvent::plain(Key::Char(c))));
+        }
+        wb.event(Event::Key(KeyEvent::new(Key::Left, Mods::SHIFT)));
+        wb.event(Event::Key(KeyEvent::new(Key::Left, Mods::SHIFT)));
+        wb.event(Event::Key(KeyEvent::new(Key::Char('c'), Mods::CTRL)));
+        assert_eq!(wb.clipboard, "ef");
+        wb.event(Event::Key(KeyEvent::plain(Key::Char('Z'))));
+        assert_eq!(wb.shell.chat_box.text, "abcdZ");
+        // The log: a drag selects its text, Ctrl+C copies it.
+        let mut surf = Surface::new(140, 44);
+        wb.render(&mut surf);
+        let text = surf.to_text();
+        let row = text.lines().position(|l| l.contains("the answer text")).expect("drawn") as i32;
+        let col = text.lines().nth(row as usize).unwrap().chars().collect::<Vec<_>>().iter().collect::<String>().find("the answer").unwrap();
+        let col = text.lines().nth(row as usize).unwrap()[..col].chars().count() as i32;
+        let m = |kind, x| Event::Mouse(MouseEvent { kind, pos: Point::new(x, row), mods: Mods::NONE });
+        wb.event(m(MouseKind::Down(Button::Left), col));
+        wb.event(m(MouseKind::Drag(Button::Left), col + 10));
+        wb.event(m(MouseKind::Up(Button::Left), col + 10));
+        wb.event(Event::Key(KeyEvent::new(Key::Char('c'), Mods::CTRL)));
+        assert_eq!(wb.clipboard, "the answer", "Ctrl+C in the log");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

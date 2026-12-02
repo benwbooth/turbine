@@ -30,22 +30,75 @@ pub struct LineInput {
     pub text: String,
     /// Byte offset.
     pub cursor: usize,
+    /// The selection's other end (byte offset), while there's one.
+    pub anchor: Option<usize>,
+}
+
+/// A text field's clipboard side: the workbench's Ctrl+C / X / V / A in
+/// any field (one-line fields, the AI box).
+pub trait TextEdit {
+    fn select_all(&mut self);
+    fn selected_text(&self) -> Option<String>;
+    /// The selection taken out (cut).
+    fn take_selection(&mut self) -> Option<String>;
+    /// Text put in, over the selection.
+    fn insert_text(&mut self, s: &str);
+}
+
+/// The byte range between `a` and `b`, whichever comes first.
+pub fn ordered(a: usize, b: usize) -> (usize, usize) {
+    (a.min(b), a.max(b))
 }
 
 impl LineInput {
     pub fn set(&mut self, t: &str) {
         self.text = t.to_string();
         self.cursor = self.text.len();
+        self.anchor = None;
     }
 
-    /// Edit keys; true when the text or cursor changed.
+    /// The selected bytes, when any.
+    pub fn selection(&self) -> Option<(usize, usize)> {
+        self.anchor.filter(|a| *a != self.cursor && *a <= self.text.len()).map(|a| ordered(a, self.cursor))
+    }
+
+    fn delete_selection(&mut self) -> bool {
+        let Some((a, b)) = self.selection() else {
+            self.anchor = None;
+            return false;
+        };
+        self.text.replace_range(a..b, "");
+        self.cursor = a;
+        self.anchor = None;
+        true
+    }
+
+    /// Edit keys; true when the text or cursor changed. (Shift with a
+    /// move selects; typing replaces the selection.)
     pub fn key(&mut self, k: &KeyEvent) -> bool {
         let prev = |s: &str, i: usize| s[..i].char_indices().next_back().map_or(0, |(j, _)| j);
         let next = |s: &str, i: usize| s[i..].chars().next().map_or(i, |c| i + c.len_utf8());
+        let moving = matches!(k.key, Key::Left | Key::Right | Key::Home | Key::End);
+        if moving {
+            if k.mods.shift {
+                self.anchor.get_or_insert(self.cursor);
+            } else if let Some((a, b)) = self.selection().filter(|_| matches!(k.key, Key::Left | Key::Right)) {
+                // (Left or Right without Shift: to the selection's side.)
+                self.anchor = None;
+                self.cursor = if k.key == Key::Left { a } else { b };
+                return true;
+            } else {
+                self.anchor = None;
+            }
+        }
         match k.key {
             Key::Char(c) if !k.mods.ctrl && !k.mods.alt => {
+                self.delete_selection();
                 self.text.insert(self.cursor, c);
                 self.cursor += c.len_utf8();
+            }
+            Key::Backspace | Key::Delete if self.selection().is_some() => {
+                self.delete_selection();
             }
             Key::Backspace if self.cursor > 0 => {
                 let p = prev(&self.text, self.cursor);
@@ -73,12 +126,45 @@ impl LineInput {
         if self.text.is_empty() && !hint.is_empty() {
             fc.print(r.x + 1, r.y, hint, turbine_ui::theme::Style::new(s.editor_gutter.fg, s.input.bg));
         }
-        let before = str_width(&self.text[..self.cursor]) as i32;
+        let cursor = self.cursor.min(self.text.len());
+        let before = str_width(&self.text[..cursor]) as i32;
         let skip = (before - r.w + 3).max(0);
-        fc.print(r.x + 1 - skip, r.y, &self.text, s.input);
+        match self.selection() {
+            // (The selection in the selection's colours.)
+            Some((a, b)) => {
+                let x = fc.print(r.x + 1 - skip, r.y, &self.text[..a], s.input);
+                let x = fc.print(x, r.y, &self.text[a..b], s.editor_selection);
+                fc.print(x, r.y, &self.text[b..], s.input);
+            }
+            None => {
+                fc.print(r.x + 1 - skip, r.y, &self.text, s.input);
+            }
+        }
         if focused {
             c.set_cursor(Point::new(r.x + 1 + before - skip, r.y), CursorShape::Bar);
         }
+    }
+}
+
+impl TextEdit for LineInput {
+    fn select_all(&mut self) {
+        self.anchor = Some(0);
+        self.cursor = self.text.len();
+    }
+    fn selected_text(&self) -> Option<String> {
+        self.selection().map(|(a, b)| self.text[a..b].to_string())
+    }
+    fn take_selection(&mut self) -> Option<String> {
+        let t = self.selected_text()?;
+        self.delete_selection();
+        Some(t)
+    }
+    fn insert_text(&mut self, s: &str) {
+        // (One line: line breaks become spaces.)
+        let s = s.replace("\r\n", " ").replace(['\n', '\r'], " ");
+        self.delete_selection();
+        self.text.insert_str(self.cursor, &s);
+        self.cursor += s.len();
     }
 }
 

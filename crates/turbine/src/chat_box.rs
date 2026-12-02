@@ -50,6 +50,8 @@ pub struct ChatBox {
     pub text: String,
     /// Byte offset.
     pub cursor: usize,
+    /// The selection's other end (byte offset), while there's one.
+    pub anchor: Option<usize>,
     pub attached: Vec<Attach>,
     /// The first row shown (a long question scrolls).
     pub scroll: usize,
@@ -63,6 +65,7 @@ impl ChatBox {
     pub fn clear(&mut self) {
         self.text.clear();
         self.cursor = 0;
+        self.anchor = None;
         self.scroll = 0;
         self.attached.clear();
     }
@@ -73,7 +76,24 @@ impl ChatBox {
         }
     }
 
+    /// The selected bytes, when any.
+    pub fn selection(&self) -> Option<(usize, usize)> {
+        self.anchor.filter(|a| *a != self.cursor && *a <= self.text.len()).map(|a| crate::views::ordered(a, self.cursor))
+    }
+
+    fn delete_selection(&mut self) -> bool {
+        let Some((a, b)) = self.selection() else {
+            self.anchor = None;
+            return false;
+        };
+        self.text.replace_range(a..b, "");
+        self.cursor = a;
+        self.anchor = None;
+        true
+    }
+
     pub fn insert(&mut self, s: &str) {
+        self.delete_selection();
         let s = s.replace("\r\n", "\n");
         self.text.insert_str(self.cursor, &s);
         self.cursor += s.len();
@@ -145,10 +165,27 @@ impl ChatBox {
         let prev = |s: &str, i: usize| s[..i].char_indices().next_back().map_or(0, |(j, _)| j);
         let next = |s: &str, i: usize| s[i..].chars().next().map_or(i, |c| i + c.len_utf8());
         let rows = self.rows(width);
+        // (Shift with a move selects; a move without it ends the selection,
+        // Left / Right at its side.)
+        if matches!(k.key, Key::Left | Key::Right | Key::Home | Key::End | Key::Up | Key::Down) {
+            if k.mods.shift {
+                self.anchor.get_or_insert(self.cursor);
+            } else if let Some((a, b)) = self.selection().filter(|_| matches!(k.key, Key::Left | Key::Right)) {
+                self.anchor = None;
+                self.cursor = if k.key == Key::Left { a } else { b };
+                return true;
+            } else {
+                self.anchor = None;
+            }
+        }
         match k.key {
             Key::Char(c) if !k.mods.ctrl && !k.mods.alt => {
+                self.delete_selection();
                 self.text.insert(self.cursor, c);
                 self.cursor += c.len_utf8();
+            }
+            Key::Backspace | Key::Delete if self.selection().is_some() => {
+                self.delete_selection();
             }
             Key::Backspace if self.cursor > 0 => {
                 let p = prev(&self.text, self.cursor);
@@ -237,14 +274,45 @@ impl ChatBox {
             let y = text_r.y + (i - scroll) as i32;
             // (An @mention stands out.)
             let mut x = text_r.x;
+            let sel = self.selection();
+            let mut at = *a;
             for word in split_keep(line) {
                 let st = if word.starts_with('@') && word.len() > 1 { Style::new(s.help_link.fg, s.input.bg) } else { s.input };
-                x = fc.print(x, y, word, st);
+                // (Selected characters in the selection's colours.)
+                match sel {
+                    Some((sa, sb)) if at < sb && at + word.len() > sa => {
+                        for (i, ch) in word.char_indices() {
+                            let b = at + i;
+                            let cs = if b >= sa && b < sb { s.editor_selection } else { st };
+                            x = fc.print(x, y, ch.encode_utf8(&mut [0; 4]), cs);
+                        }
+                    }
+                    _ => x = fc.print(x, y, word, st),
+                }
+                at += word.len();
             }
         }
         if focused {
             c.set_cursor(Point::new(text_r.x + ccol as i32, text_r.y + (cr - scroll) as i32), CursorShape::Bar);
         }
+    }
+}
+
+impl crate::views::TextEdit for ChatBox {
+    fn select_all(&mut self) {
+        self.anchor = Some(0);
+        self.cursor = self.text.len();
+    }
+    fn selected_text(&self) -> Option<String> {
+        self.selection().map(|(a, b)| self.text[a..b].to_string())
+    }
+    fn take_selection(&mut self) -> Option<String> {
+        let t = self.selected_text()?;
+        self.delete_selection();
+        Some(t)
+    }
+    fn insert_text(&mut self, s: &str) {
+        self.insert(s);
     }
 }
 

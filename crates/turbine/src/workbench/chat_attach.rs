@@ -131,6 +131,11 @@ impl Workbench {
         self.chat_mention_update();
     }
 
+    /// The box's text changed (a paste, a cut): its @ list follows.
+    pub(super) fn chat_after_edit(&mut self) {
+        self.chat_mention_update();
+    }
+
     /// Text pasted into the box.
     pub(super) fn chat_box_paste(&mut self, s: &str) {
         self.shell.chat_box.insert(s);
