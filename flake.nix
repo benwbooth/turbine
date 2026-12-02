@@ -183,7 +183,8 @@
               fileset = pkgs.lib.fileset.unions [ ./web/src ./web/Cargo.toml ./web/Cargo.lock ];
             };
             cargoDeps = webDeps;
-            nativeBuildInputs = [ pkgs.wasm-bindgen-cli pkgs.lld pkgs.rsync pkgs.flock ];
+            # wasm-bindgen-cli must match the lock's wasm-bindgen exactly (NixOS 26.11's default is newer).
+            nativeBuildInputs = [ (let wb = (pkgs.lib.findFirst (p: p.name == "wasm-bindgen") null (builtins.fromTOML (builtins.readFile ./web/Cargo.lock)).package).version; in pkgs."wasm-bindgen-cli_${builtins.replaceStrings [ "." ] [ "_" ] wb}" or pkgs.wasm-bindgen-cli) pkgs.lld pkgs.rsync pkgs.flock ];
             buildPhase = webCargo;
             installPhase = ''
               runHook preInstall
