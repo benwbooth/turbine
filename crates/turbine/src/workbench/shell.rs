@@ -246,6 +246,8 @@ impl Workbench {
         let mut items: Vec<(&'static str, &'static str, &str)> = Vec::new();
         if on_term {
             items.push(("new_terminal", "New Terminal", if icons { "\u{ea60}" } else { "+" }));
+            items.push(("profiles", "New Terminal With Profile", "▾"));
+            items.push(("kill", "Kill Terminal", if icons { "\u{ea81}" } else { "×" }));
         }
         items.push(if max { ("maximize", "Restore Panel Size", "↓") } else { ("maximize", "Maximize Panel Size", "↑") });
         items.push(("close", "Close Panel", if icons { "\u{ea76}" } else { "■" }));
@@ -266,7 +268,12 @@ impl Workbench {
 
     pub(super) fn panel_button(&mut self, action: &str) {
         match action {
-            "new_terminal" => self.show_tab(Tab::Terminal),
+            "new_terminal" => self.run_command("terminal.new"),
+            "kill" => self.run_command("terminal.kill"),
+            "profiles" => {
+                let at = self.panel_buttons().into_iter().find(|b| b.1 == "profiles").map(|b| Point::new(b.0.x, b.0.y + 1)).unwrap_or_default();
+                self.term_profiles_menu(at);
+            }
             "maximize" => self.shell.dock.maximized = !self.shell.dock.maximized,
             _ => {
                 self.shell.dock.bottom.visible = false;
@@ -2574,6 +2581,10 @@ pub(super) const PALETTE_ONLY: &[(&str, &str, &str)] = &[
     ("Editor: Show Hover", "Ctrl+K Ctrl+I", "lsp.hover"),
     ("File: Change End of Line Sequence", "", "file.line_ending"),
     ("Terminal: Kill the Active Terminal", "", "terminal.kill"),
+    ("Terminal: Create New Terminal (With Profile)", "", "terminal.new_with_profile"),
+    ("Terminal: Select Default Profile", "", "terminal.select_default_profile"),
+    ("Terminal: Create Terminal Profile", "", "terminal.create_profile"),
+    ("Terminal: Delete Terminal Profile", "", "terminal.delete_profile"),
     ("Terminal: Clear", "", "terminal.clear"),
     ("Terminal: Split Terminal", "", "terminal.split"),
     ("Terminal: Focus Next Terminal in Terminal Group", "", "terminal.focus_next"),

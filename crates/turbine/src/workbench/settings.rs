@@ -310,6 +310,8 @@ impl Workbench {
             "trim_on_save": self.prefs.trim_on_save,
             "final_newline": self.prefs.final_newline,
             "auto_save": self.prefs.auto_save,
+            "terminal_profiles": self.term_profiles_json().0,
+            "terminal_default": self.term_profiles_json().1,
         })
     }
 
@@ -391,6 +393,7 @@ impl Workbench {
         if let Some(n) = v["agent_speed"].as_f64() {
             self.driver.cps = n;
         }
+        self.apply_term_profiles_json(v);
         if let Some(b) = v["line_numbers"].as_bool() {
             self.setting_set("line_numbers", if b { "on" } else { "off" });
         }

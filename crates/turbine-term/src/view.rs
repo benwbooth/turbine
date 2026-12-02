@@ -63,6 +63,11 @@ impl TerminalView {
         self.term.as_ref().err().map(String::as_str)
     }
 
+    /// Why its program ended ("exited", "exited with code 2"), if it did.
+    pub fn exited(&self) -> Option<&str> {
+        self.term.as_ref().ok().and_then(|t| t.exited())
+    }
+
     /// Start the program again (after it exited).
     pub fn restart(&mut self) {
         let (c, r) = (self.area.w.max(2) as u16, self.area.h.max(1) as u16);

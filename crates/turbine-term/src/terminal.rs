@@ -125,6 +125,8 @@ pub struct Spawn {
     pub argv: Vec<String>,
     pub cwd: Option<PathBuf>,
     pub env: Vec<(String, String)>,
+    /// `argv` is a shell (a profile's): Turbine's shell integration too.
+    pub shell: bool,
 }
 
 /// The 16 colours as a DOS text screen shows them (CGA/VGA), so programs
@@ -311,7 +313,13 @@ impl Terminal {
             .map_err(err)?;
         // (The user's shell: with Turbine's marks for its prompts, where
         // Turbine knows how to add them.)
-        let (argv, extra) = if spawn.argv.is_empty() { shell_integration(default_shell()) } else { (spawn.argv.clone(), Vec::new()) };
+        let (argv, extra) = if spawn.argv.is_empty() {
+            shell_integration(default_shell())
+        } else if spawn.shell {
+            shell_integration(spawn.argv.clone())
+        } else {
+            (spawn.argv.clone(), Vec::new())
+        };
         let mut cmd = CommandBuilder::new(&argv[0]);
         cmd.args(&argv[1..]);
         for (k, v) in &extra {
@@ -1065,7 +1073,7 @@ mod tests {
         assert!(env.iter().any(|(k, _)| k == "ZDOTDIR"), "{env:?}");
         let mut env = env;
         env.push(("HOME".into(), home.display().to_string()));
-        let mut t = Terminal::spawn(&Spawn { argv, env, cwd: Some(home.clone()) }, 60, 20).unwrap();
+        let mut t = Terminal::spawn(&Spawn { argv, env, cwd: Some(home.clone()), shell: false }, 60, 20).unwrap();
         let wait = |t: &mut Terminal, f: &dyn Fn(&Terminal) -> bool| {
             let start = Instant::now();
             while !f(t) {
@@ -1102,7 +1110,7 @@ mod tests {
         env.push(("HOME".into(), home.display().to_string()));
         env.push(("PS1".into(), "$ ".into()));
         env.push(("HISTFILE".into(), home.join("h").display().to_string()));
-        let mut t = Terminal::spawn(&Spawn { argv, env, cwd: Some(home.clone()) }, 60, 20).unwrap();
+        let mut t = Terminal::spawn(&Spawn { argv, env, cwd: Some(home.clone()), shell: false }, 60, 20).unwrap();
         let wait = |t: &mut Terminal, f: &dyn Fn(&Terminal) -> bool| {
             let start = Instant::now();
             while !f(t) {

@@ -53,6 +53,7 @@ mod settings;
 mod shell;
 mod snippets;
 mod tabs;
+mod term_profiles;
 mod testing;
 mod welcome;
 mod workspace;
@@ -374,6 +375,8 @@ pub struct Workbench {
     lsp_missing: HashSet<String>,
     /// Servers' logs, why one stopped, when to start it again.
     lsp_health: lsp_health::LspHealth,
+    /// Terminal profiles: yours, the shells found, the default.
+    term_profiles: term_profiles::TermProfiles,
     lspx: lsp_more::LspExtra,
     lens: lens::Lenses,
     /// Peek's box (places, or the call hierarchy), its labels being read,
@@ -910,7 +913,13 @@ fn menus() -> Vec<Menu> {
             "Ter~m~inal",
             vec![
                 it("~N~ew Terminal", "Ctrl+Shift+`", "terminal.new"),
+                it("New Terminal With ~P~rofile...", "", "terminal.new_with_profile"),
                 it("~S~plit Terminal", "", "terminal.split"),
+                it("~K~ill Terminal", "", "terminal.kill"),
+                sep(),
+                it("Select ~D~efault Profile...", "", "terminal.select_default_profile"),
+                it("~C~reate Terminal Profile...", "", "terminal.create_profile"),
+                it("D~e~lete Terminal Profile...", "", "terminal.delete_profile"),
                 sep(),
                 it("~F~ind...", "Ctrl+Shift+F", "terminal.find"),
                 it("~P~revious Command", "Ctrl+Up", "terminal.prev_command"),
@@ -1044,6 +1053,7 @@ impl Workbench {
             lsp: HashMap::new(),
             lsp_missing: HashSet::new(),
             lsp_health: Default::default(),
+            term_profiles: Default::default(),
             lspx: Default::default(),
             lens: Default::default(),
             peek: None,
@@ -1173,6 +1183,8 @@ impl Workbench {
             wb.new_window(Document::new());
         }
         wb.sync_menu_checks();
+        // (The shells here, for terminal profiles: looked for in the background.)
+        wb.term_profiles_look();
         // (The menus show the default chords.)
         // (The DOS keymap's labels noted before any of yours go on them.)
         wb.note_dos_keys();
@@ -1346,7 +1358,7 @@ impl Workbench {
             self.scm_action(x);
             return;
         }
-        if self.chat_picker_choice(a) {
+        if self.chat_picker_choice(a) || self.term_profile_choice(a) {
             return;
         }
         let Some(w) = self.windows.iter_mut().rev().find(|w| w.term.is_none() && w.special.is_none()) else { return };
@@ -3245,6 +3257,13 @@ impl Workbench {
 
     /// A terminal window running the user's shell (or `argv`).
     fn new_terminal(&mut self, argv: Vec<String>) {
+        self.new_terminal_with(argv, Vec::new(), None, false);
+    }
+
+    /// A terminal running `argv` (empty: the login shell), with these
+    /// variables, in `cwd` (else the project's folder); `shell`: argv is a
+    /// shell, to get Turbine's integration.
+    fn new_terminal_with(&mut self, argv: Vec<String>, extra_env: Vec<(String, String)>, cwd: Option<PathBuf>, shell: bool) {
         let d = self.desktop();
         // The lower part of the desktop, like VS Code's panel.
         let h = (d.h * 2 / 5).max(8).min(d.h);
@@ -3259,13 +3278,15 @@ impl Workbench {
         if let turbine_services::env::Env::Ready(e) = turbine_services::env::project_env(&root) {
             env.extend(e);
         }
+        env.extend(extra_env);
+        let root = cwd.unwrap_or(root);
         // (On another host: ssh with a terminal, there, in the project's
         // folder; its login shell sets its own environment.)
         let host = turbine_host::current();
         let view = if host.is_local() {
-            TerminalView::new(Spawn { argv, env, cwd: Some(root) })
+            TerminalView::new(Spawn { argv, env, cwd: Some(root), shell })
         } else {
-            TerminalView::new(Spawn { argv: host.terminal_argv(&root, &argv), env: Vec::new(), cwd: None })
+            TerminalView::new(Spawn { argv: host.terminal_argv(&root, &argv), env: Vec::new(), cwd: None, shell: false })
         };
         if let Some(e) = view.error() {
             self.say(format!("Terminal: {e}"));
@@ -3525,7 +3546,7 @@ impl Workbench {
             self.sync_menu_checks();
             return;
         }
-        if self.ext_command(cmd) || self.notes_command(cmd) || self.merge_command(cmd) || self.notebook_command(cmd) || self.testing_command(cmd) || self.remote_command(cmd) || self.devcontainer_command(cmd) || self.workspace_command(cmd) {
+        if self.term_profile_command(cmd) || self.ext_command(cmd) || self.notes_command(cmd) || self.merge_command(cmd) || self.notebook_command(cmd) || self.testing_command(cmd) || self.remote_command(cmd) || self.devcontainer_command(cmd) || self.workspace_command(cmd) {
             return;
         }
         let desk = self.desktop();
@@ -3564,13 +3585,8 @@ impl Workbench {
                     }
                 }
             }
-            "terminal.new" => {
-                self.new_terminal(Vec::new());
-                self.layout_dock();
-                if let Some(id) = self.windows.last().map(|w| w.win.id) {
-                    self.shell.dock.show(crate::dock::Tab::Pane(id));
-                }
-            }
+            // (The default profile, else the login shell; closes on `exit`.)
+            "terminal.new" => self.new_shell_terminal(),
             "file.open" => self.open_dialog(std::env::current_dir().unwrap_or_default()),
             "options.settings" => self.open_settings(),
             "options.snippets" => self.edit_user_snippets(),
@@ -4531,6 +4547,9 @@ impl Workbench {
         }
         if kind.starts_with("remote_") {
             self.remote_dialog(d, &b);
+            return;
+        }
+        if self.term_profile_dialog_answer(&d, &b) {
             return;
         }
         if let Some(root) = kind.strip_prefix("checkout:") {
@@ -6153,6 +6172,8 @@ impl App for Workbench {
                 }
             }
         }
+        // (A shell opened as one closes when it exits without an error.)
+        self.close_exited_shells();
         self.update_highlights();
         self.update_lsp();
         self.lsp_more_tick(now);
@@ -9071,6 +9092,47 @@ mod tests {
         // (Where the tip was, kept inside the editors' area.)
         let d = wb.desktop();
         assert!(w.win.rect.y <= r.y && d.contains(Point::new(w.win.rect.x, w.win.rect.y)), "where the tip was: {:?} {r:?}", w.win.rect);
+    }
+
+    #[test]
+    fn terminal_profiles_and_exits() {
+        let (dir, mut wb) = project("tprof");
+        let terms = |wb: &Workbench| wb.windows.iter().filter(|w| w.term.is_some()).count();
+        // A profile made in the dialog: kept with the settings.
+        wb.run_command("terminal.create_profile");
+        let mut d = wb.dialog.take().unwrap();
+        d.set_value("name", "quick");
+        d.set_value("command", "sh -c 'sleep 0.3; exit 0'");
+        assert!(wb.term_profile_dialog_answer(&d, "ok"));
+        assert_eq!(wb.term_profiles.user.len(), 1);
+        assert_eq!(wb.term_profiles.user[0].args, ["-c", "sleep 0.3; exit 0"]);
+        assert_eq!(wb.settings_json()["terminal_profiles"][0]["name"], "quick");
+        // Started from its picker's choice; the panel has Kill and the profiles' ▾.
+        assert!(wb.term_profile_choice("tprof:new:quick"));
+        assert_eq!(terms(&wb), 1);
+        let acts: Vec<&str> = wb.panel_buttons().iter().map(|b| b.1).collect();
+        assert!(acts.contains(&"kill") && acts.contains(&"profiles"), "{acts:?}");
+        // It exits without an error: its terminal closes.
+        wait_until(&mut wb, "the shell's exit", |wb| wb.windows.iter().all(|w| w.term.is_none()));
+        // One that fails stays, its output there to read.
+        wb.term_profiles.user.push(term_profiles::Profile { name: "fails".into(), path: "sh".into(), args: vec!["-c".into(), "exit 3".into()], ..Default::default() });
+        wb.term_profile_choice("tprof:new:fails");
+        wait_until(&mut wb, "its exit", |wb| wb.windows.iter().any(|w| w.term.as_ref().and_then(|t| t.exited()).is_some()));
+        for _ in 0..5 {
+            wb.tick(Instant::now());
+        }
+        assert_eq!(terms(&wb), 1);
+        // The panel's kill button closes it.
+        wb.panel_button("kill");
+        assert_eq!(terms(&wb), 0);
+        // The default profile: what New Terminal starts; settings read back.
+        wb.term_profile_choice("tprof:default:quick");
+        let v = wb.settings_json();
+        let mut wb2 = bench();
+        wb2.apply_settings_json(&v);
+        assert_eq!(wb2.term_profiles.default.as_deref(), Some("quick"));
+        assert_eq!(wb2.term_profiles.user.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
