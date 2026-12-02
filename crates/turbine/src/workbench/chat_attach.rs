@@ -20,7 +20,7 @@ pub(super) struct ChatAttach {
     pub popup: Option<(ListPopup, Vec<Attach>)>,
     /// A question whose attachments are being read: (question, shown
     /// question, agent), its context when ready.
-    sending: Option<(String, bool, Receiver<String>)>,
+    pub sending: Option<(String, bool, Receiver<String>)>,
 }
 
 /// Where the box's parts are, in the chat's dock part `r`.
@@ -293,7 +293,7 @@ impl Workbench {
     }
 
     /// A click in the box's rows (below the pickers' line). True when used.
-    pub(super) fn chat_box_click(&mut self, r: Rect, at: Point) -> bool {
+    pub(super) fn chat_box_click(&mut self, _r: Rect, at: Point) -> bool {
         // (The @ list first.)
         if let Some((p, items)) = &mut self.chat.popup {
             if p.rect().contains(at) {
@@ -329,6 +329,29 @@ impl Workbench {
             return true;
         }
         true
+    }
+
+    /// The mouse on the @ list: a click picks, the wheel moves, the
+    /// highlight follows; a click elsewhere closes it. True when it was its.
+    pub(super) fn chat_popup_mouse(&mut self, m: &MouseEvent) -> bool {
+        let Some((p, items)) = &mut self.chat.popup else { return false };
+        match p.handle_mouse(m) {
+            PopupResult::Accept(i) => {
+                let a = items.get(i).cloned();
+                self.chat.popup = None;
+                self.shell.focus = Focus::Chat;
+                if let Some(a) = a {
+                    self.chat_attach_pick(a);
+                }
+                true
+            }
+            PopupResult::Close => {
+                self.chat.popup = None;
+                false
+            }
+            PopupResult::Ignored => false,
+            PopupResult::Consumed => true,
+        }
     }
 
     /// The popup's place, for tests and agents.

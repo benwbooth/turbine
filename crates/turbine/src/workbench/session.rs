@@ -94,7 +94,9 @@ impl Workbench {
             // The AI chat: the conversation (its log is chat.md) and the
             // box's unsent text and attachments.
             "chat": {
-                "history": self.chat_history.iter().map(|m| json!({"role": m.role, "content": m.content})).collect::<Vec<_>>(),
+                // (A temporary chat isn't kept.)
+                "history": if self.chat_meta.temporary { Vec::new() } else { self.chat_history.iter().map(|m| json!({"role": m.role, "content": m.content})).collect::<Vec<_>>() },
+                "threads": self.chats_json(),
                 "draft": self.shell.chat_box.text,
                 "cli_session": self.chat_cli_session.as_ref().map(|(k, id)| json!([k, id])),
                 "cursor": self.shell.chat_box.cursor,
@@ -153,9 +155,13 @@ impl Workbench {
             let ver = (w.ed.doc.rope.len_chars(), w.ed.doc.version);
             if self.session.chat_written != Some(ver) {
                 self.session.chat_written = Some(ver);
-                writes.push((dir.join("chat.md"), w.ed.doc.rope.to_string()));
+                let log = if self.chat_meta.temporary { String::new() } else { w.ed.doc.rope.to_string() };
+                writes.push((dir.join("chat.md"), log));
             }
         }
+        // The other chats' logs; deleted chats' go.
+        let (chat_logs, chat_ids) = self.chat_writes(&dir);
+        writes.extend(chat_logs);
         let versions: Vec<(u32, u64)> = self.session_windows().filter(|w| keep.contains(&w.win.id)).map(|w| (w.win.id, w.ed.doc.version)).collect();
         self.session.backed_up.extend(versions);
         self.session.backed_up.retain(|id, _| keep.contains(id));
@@ -173,7 +179,15 @@ impl Workbench {
                 return;
             }
             *newest = generation;
-            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::create_dir_all(dir.join("chats"));
+            if let Ok(rd) = std::fs::read_dir(dir.join("chats")) {
+                for e in rd.flatten() {
+                    let id = e.file_name().to_string_lossy().strip_suffix(".md").and_then(|n| n.parse::<u64>().ok());
+                    if id.is_some_and(|id| !chat_ids.contains(&id)) {
+                        let _ = std::fs::remove_file(e.path());
+                    }
+                }
+            }
             for (p, t) in writes {
                 let _ = std::fs::write(&p, t);
             }
@@ -277,6 +291,7 @@ impl Workbench {
         // terminals, pages and views (session_more.rs); before the dock, so
         // its parts' tabs are there.
         self.restore_chat(&v["chat"], r.chat_log);
+        self.restore_chats(&v["chat"]["threads"], &r.chat_logs);
         let more = v["more"].is_object();
         if more {
             if let Some(dir) = self.session_dir() {
@@ -323,6 +338,8 @@ pub(super) struct Restored {
     breakpoints: Vec<(PathBuf, BTreeSet<u32>)>,
     docs: Vec<(Document, Value)>,
     chat_log: Option<String>,
+    /// The other chats' logs (chats/<id>.md).
+    chat_logs: HashMap<u64, String>,
 }
 
 fn read_session(dir: &Path, open_before: &HashSet<PathBuf>) -> Option<Restored> {
@@ -377,7 +394,13 @@ fn read_session(dir: &Path, open_before: &HashSet<PathBuf>) -> Option<Restored> 
         docs.push((doc, f.clone()));
     }
     let chat_log = std::fs::read_to_string(dir.join("chat.md")).ok().filter(|t| !t.trim().is_empty());
-    Some(Restored { v, folders, breakpoints, docs, chat_log })
+    let chat_logs = std::fs::read_dir(dir.join("chats"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| Some((e.file_name().to_string_lossy().strip_suffix(".md")?.parse::<u64>().ok()?, std::fs::read_to_string(e.path()).ok()?)))
+        .collect();
+    Some(Restored { v, folders, breakpoints, docs, chat_log, chat_logs })
 }
 
 fn attach_json(a: &crate::chat_box::Attach) -> Value {
@@ -402,6 +425,11 @@ fn attach_from(v: &Value) -> Option<crate::chat_box::Attach> {
 }
 
 impl Workbench {
+    /// The chat shown changed whole (another chat): written again.
+    pub(super) fn session_chat_changed(&mut self) {
+        self.session.chat_written = None;
+    }
+
     /// The chat's log, conversation and AI box back as they were.
     fn restore_chat(&mut self, v: &Value, log: Option<String>) {
         if let Some(log) = log {

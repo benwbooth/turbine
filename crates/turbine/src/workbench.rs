@@ -15,6 +15,7 @@ mod asks;
 mod build;
 mod chat_attach;
 mod chat_pickers;
+mod chat_threads;
 mod cli_run;
 mod debug_more;
 mod dbg_install;
@@ -565,6 +566,9 @@ pub struct Workbench {
     agent: Option<AgentRun>,
     /// A modifier key down, maybe to be tapped alone.
     taps: turbine_ui::TapWatch,
+    /// The project's other AI chats, and the one shown (chat_threads.rs).
+    chats: Vec<chat_threads::ChatThread>,
+    chat_meta: chat_threads::ChatMeta,
     /// The chat's CLI conversation to go on with: (which CLI, model and
     /// project; its session id).
     chat_cli_session: Option<(String, String)>,
@@ -987,6 +991,11 @@ fn menus() -> Vec<Menu> {
                 it("~M~odels...", "", "ai.models"),
                 it("Model Se~r~vers...", "", "ai.servers"),
                 sep(),
+                it("~N~ew Chat", "", "chat.new"),
+                it("New Tem~p~orary Chat", "", "chat.temp"),
+                it("C~h~ats...", "", "chat.list"),
+                it("D~e~lete Chat", "", "chat.delete"),
+                sep(),
                 it("Agent ~D~emo", "", "agent.demo"),
                 it("~S~top Agent", "Esc", "agent.stop"),
             ],
@@ -1194,6 +1203,8 @@ impl Workbench {
             pending_question: None,
             agent: None,
             taps: Default::default(),
+            chats: Vec::new(),
+            chat_meta: Default::default(),
             chat_cli_session: None,
             session_terms: HashMap::new(),
             session_terms_at: None,
@@ -1421,7 +1432,7 @@ impl Workbench {
             self.scm_action(x);
             return;
         }
-        if self.chat_picker_choice(a) || self.term_profile_choice(a) {
+        if self.chat_picker_choice(a) || self.chat_thread_choice(a) || self.term_profile_choice(a) {
             return;
         }
         let Some(w) = self.windows.iter_mut().rev().find(|w| w.term.is_none() && w.special.is_none()) else { return };
@@ -2397,6 +2408,7 @@ impl Workbench {
             return;
         }
         let label = if model.label.is_empty() { model.name.clone() } else { model.label.clone() };
+        self.chat_named(shown);
         self.append_chat(&format!("\n## You\n\n{shown}\n\n## {label}\n\n"));
         // (A model starting, or thinking first, takes a while: say so.)
         self.chat_wait = self.windows.iter().find(|w| w.special == Some("chat")).map(|w| w.ed.doc.rope.len_chars());
@@ -3781,6 +3793,13 @@ impl Workbench {
             "ai.chat" => self.ask_dialog(),
             "ai.agent" => self.agent_dialog(),
             "ai.models" => self.models_dialog(),
+            "chat.new" => self.chat_new(false),
+            "chat.temp" => self.chat_new(true),
+            "chat.delete" => self.chat_delete(),
+            "chat.list" => {
+                let at = self.chat_part_rect().map_or(Point::new(1, 1), |r| Point::new(r.x + 2, r.y + 1));
+                self.chat_list_popup(at);
+            }
             "ai.servers" => self.ai_servers_dialog(),
             "ai.tab" => {
                 self.tab_complete = !self.tab_complete;
@@ -5535,6 +5554,10 @@ impl Workbench {
     fn mouse(&mut self, m: MouseEvent) {
         // (Overlay scroll bars show while the mouse is over their view.)
         turbine_ui::frame::set_pointer(Some((m.pos.x, m.pos.y)));
+        // The AI box's @ list, over everything: its clicks, wheel, hover.
+        if self.dialog.is_none() && self.chat_popup_mouse(&m) {
+            return;
+        }
         if matches!(m.kind, MouseKind::Down(Button::Left)) {
             self.page_press = self.dialog.is_none();
         }
@@ -9390,6 +9413,81 @@ mod tests {
             assert_eq!(after, before + 1, "{km}: focus {:?}", wb.shell.focus);
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    #[test]
+    fn the_at_list_takes_keys_and_clicks() {
+        let (dir, mut wb) = project("atlist");
+        wb.dispatch(Event::Resize(140, 44));
+        wb.run_command("view.secondary");
+        wb.shell.focus = Focus::Chat;
+        let mut surf = Surface::new(140, 44);
+        wb.event(Event::Key(KeyEvent::plain(Key::Char('@'))));
+        wait_until(&mut wb, "the @ list", |wb| wb.chat.popup.as_ref().is_some_and(|(p, _)| p.items.len() > 5));
+        wb.render(&mut surf);
+        // Keys: Down twice, Enter → the third item (@problems).
+        wb.event(Event::Key(KeyEvent::plain(Key::Down)));
+        wb.event(Event::Key(KeyEvent::plain(Key::Down)));
+        wb.event(Event::Key(KeyEvent::plain(Key::Enter)));
+        assert_eq!(wb.shell.chat_box.attached, [crate::chat_box::Attach::Special("problems")], "keys");
+        // A click on an item picks it.
+        wb.event(Event::Key(KeyEvent::plain(Key::Char('@'))));
+        wb.render(&mut surf);
+        let r = wb.chat.popup.as_ref().unwrap().0.item_rect(0).expect("drawn");
+        wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Down(Button::Left), pos: Point::new(r.x + 2, r.y), mods: Mods::NONE }));
+        wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Up(Button::Left), pos: Point::new(r.x + 2, r.y), mods: Mods::NONE }));
+        assert!(wb.shell.chat_box.attached.contains(&crate::chat_box::Attach::Special("file")), "click: {:?}", wb.shell.chat_box.attached);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn several_chats_new_switch_delete_temporary_and_kept() {
+        let (dir, mut wb) = project("chats");
+        let look = dir.join("look.json");
+        wb.look_path = Some(look.clone());
+        wb.restore_session();
+        wait_until(&mut wb, "the session read", |wb| wb.session.restoring.is_none());
+        let log = |wb: &Workbench| wb.windows.iter().find(|w| w.special == Some("chat")).map(|w| w.ed.doc.rope.to_string()).unwrap_or_default();
+        // A first chat, named by its first message.
+        wb.chat_named("first question about the build");
+        wb.append_chat("\n## You\n\nfirst question about the build\n\n## Model\n\nanswer one\n");
+        wb.chat_history.push(ChatMessage { role: "user".into(), content: "first question about the build".into() });
+        assert_eq!(wb.chat_title(), "first question about the build");
+        // A second chat: empty; the first waits.
+        wb.run_command("chat.new");
+        assert!(!log(&wb).contains("answer one") && wb.chat_history.is_empty());
+        wb.chat_named("second");
+        wb.append_chat("\n## You\n\nsecond\n\n## Model\n\nanswer two\n");
+        wb.chat_history.push(ChatMessage { role: "user".into(), content: "second".into() });
+        assert_eq!(wb.chats.len(), 1);
+        // The list switches back.
+        let id = wb.chats[0].id;
+        assert!(wb.chat_thread_choice(&format!("chat:switch:{id}")));
+        assert!(log(&wb).contains("answer one"), "{}", log(&wb));
+        assert_eq!(wb.chats.len(), 1, "the second waits now");
+        // A temporary chat isn't kept once left.
+        wb.run_command("chat.temp");
+        wb.chat_named("scratch");
+        wb.append_chat("\n## You\n\nscratch\n");
+        wb.chat_history.push(ChatMessage { role: "user".into(), content: "scratch".into() });
+        let other = wb.chats.iter().find(|t| t.title == "first question about the build").unwrap().id;
+        wb.chat_switch(other);
+        assert!(!wb.chats.iter().any(|t| t.title == "scratch"), "temporary gone");
+        // Kept across a restart: both chats.
+        wb.save_session(true);
+        let mut wb2 = bench();
+        wb2.shell.explorer.root = wb.shell.explorer.root.clone();
+        wb2.look_path = Some(look);
+        wb2.restore_session();
+        wait_until(&mut wb2, "the session back", |wb| wb.session.restoring.is_none());
+        assert_eq!(wb2.chat_title(), "first question about the build");
+        assert_eq!(wb2.chats.len(), 1);
+        assert!(wb2.chats[0].log.contains("answer two"), "{:?}", wb2.chats[0].log);
+        // Delete: the other shows.
+        wb2.run_command("chat.delete");
+        assert_eq!(wb2.chat_title(), "second");
+        assert!(wb2.chats.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

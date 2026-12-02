@@ -502,6 +502,10 @@ impl Ai {
                         Ok(v) => {
                             let mut ms = models_from_hub(&v, &h.base, &h.token);
                             ms.extend(servers.iter().flat_map(Server::models));
+                            // (Claude Code, Codex and Gemini CLI installed here, the ones
+                            // the hub doesn't list itself.)
+                            let hub_has: Vec<String> = ms.iter().filter(|m| m.via_hub).map(|m| m.provider.clone()).collect();
+                            ms.extend(cli_models().into_iter().filter(|m| m.cli().is_some_and(|k| !hub_has.iter().any(|p| p == k.bin()))));
                             let _ = tx.send(AiEvent::Models(ms));
                         }
                         // (The hub stopped: standalone, as it was never there.)

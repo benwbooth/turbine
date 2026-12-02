@@ -588,6 +588,15 @@ impl Workbench {
             Tab::Pane(id) => match self.windows.iter().find(|w| w.win.id == id) {
                 Some(w) if w.dock == Some(Side::Bottom) && w.special == Some("output") => "Output".into(),
                 Some(w) if w.dock == Some(Side::Bottom) && w.special == Some("immediate") => "Debug Console".into(),
+                // (The chat: which one, ▾ lists them.)
+                Some(w) if w.special == Some("chat") => {
+                    // (Room left for the [+] and delete at the edge's end.)
+                    let room = self.chat_part_rect().map_or(24, |r| (r.w - 26).max(8) as usize);
+                    let t = self.chat_title();
+                    let t = if t.chars().count() > room { t.chars().take(room.saturating_sub(1)).collect::<String>() + "…" } else { t };
+                    let _ = w;
+                    format!("{t} ▾")
+                }
                 Some(w) if w.dock == Some(Side::Bottom) && w.term.is_some() => {
                     let n = self.windows.iter().filter(|x| x.term.is_some() && x.dock == Some(Side::Bottom) && x.win.id <= id).count();
                     if n <= 1 { "Terminal".into() } else { format!("Terminal {n}") }
@@ -1826,12 +1835,28 @@ impl Workbench {
                         return true;
                     }
                 }
+                // (The chat's [+] and delete, at the edge's right.)
+                let chat_id = self.windows.iter().find(|w| w.special == Some("chat")).map(|w| w.win.id);
+                let chat_here = chat_id.is_some_and(|id| self.shell.dock.part(side).current() == Some(Tab::Pane(id)));
+                if chat_here {
+                    if let Some((_, what)) = self.chat_border_buttons(r).into_iter().find(|(b, _)| b.contains(m.pos)) {
+                        if press {
+                            self.run_command(what);
+                        }
+                        return true;
+                    }
+                }
                 if press {
                     let titles: Vec<(Tab, String)> = self.shell.dock.part(side).tabs.iter().map(|t| (*t, self.tab_title(*t))).collect();
                     let title = |t: Tab| titles.iter().find(|(x, _)| *x == t).map(|(_, s)| s.clone()).unwrap_or_default();
-                    if let Some((t, _, _)) = self.shell.dock.tab_rects(side, r, &title).into_iter().find(|(_, tr, _)| tr.contains(m.pos)) {
-                        self.show_tab(t);
-                        self.layout_dock();
+                    if let Some((t, tr, _)) = self.shell.dock.tab_rects(side, r, &title).into_iter().find(|(_, tr, _)| tr.contains(m.pos)) {
+                        // (The chat's tab, shown: its ▾ lists the chats.)
+                        if chat_here && Some(t) == chat_id.map(Tab::Pane) {
+                            self.chat_list_popup(Point::new(tr.x, tr.y + 1));
+                        } else {
+                            self.show_tab(t);
+                            self.layout_dock();
+                        }
                     }
                 }
                 return true;
@@ -2132,6 +2157,11 @@ impl Workbench {
             let titles: Vec<(Tab, String)> = self.shell.dock.part(side).tabs.iter().map(|t| (*t, self.tab_title(*t))).collect();
             let title = |t: Tab| titles.iter().find(|(x, _)| *x == t).map(|(_, s)| s.clone()).unwrap_or_default();
             self.shell.dock.draw_frame(c, theme, side, r, focused, &title);
+            // (The chat's [+] and delete on its edge.)
+            let chat_id = self.windows.iter().find(|w| w.special == Some("chat")).map(|w| w.win.id);
+            if chat_id.is_some_and(|id| self.shell.dock.part(side).current() == Some(Tab::Pane(id))) {
+                self.draw_chat_border(c, r, theme, focused);
+            }
             if side == Side::Bottom {
                 let fs = if focused && !theme.style.title_bar { Style { fg: s.frame_active.fg, ..s.panel_frame } } else { s.panel_frame };
                 for (br, _, _, label) in self.panel_buttons() {
@@ -2305,6 +2335,9 @@ impl Workbench {
                 Some(Tab::Pane(id)) => {
                     if self.windows.iter().any(|w| w.win.id == id && w.special == Some("chat")) {
                         let cl = self.chat_layout(r);
+                        for (b, what) in self.chat_border_buttons(r) {
+                            pn = pn.child(Node::new(what, "button", if what == "chat.new" { "New Chat" } else { "Delete This Chat" }, b));
+                        }
                         pn = pn.child(
                             Node::new("chat.input", "input", "Ask AI", cl.field).focused(self.shell.focus == Focus::Chat).value(self.shell.chat_box.text.clone()),
                         );
