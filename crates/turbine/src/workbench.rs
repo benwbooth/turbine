@@ -6442,10 +6442,12 @@ impl Workbench {
                 if w.ed.vbar_inside {
                     body.w -= 1;
                 }
+                // (Known before it draws: a bar over its last row hides that
+                // row, so scrolling to the cursor counts one row less.)
+                w.ed.hbar_over_last_row = active && bottom_shared(w.win.rect);
                 w.ed.draw(&mut wc, body, &theme, active && !has_modal, active);
             }
             if active && !viewed {
-                w.ed.hbar_over_last_row = bottom_shared(w.win.rect);
                 w.ed.draw_scrollbars(&mut wc, w.win.rect, &theme);
                 // (Its bottom edge is the panel's top: the bar over the last row.)
                 if bottom_shared(w.win.rect) {
@@ -9233,6 +9235,33 @@ mod tests {
         wb.tick(Instant::now());
         assert!(!wb.windows.iter().any(|w| w.win.id == id));
         assert!(!wb.docwins.nav.contains_key(&id));
+    }
+
+    #[test]
+    fn vim_line_jump_scrolls_to_it() {
+        let (dir, mut wb) = project("vimjump");
+        // (Long lines: the editor has a sideways scroll bar on its last row.)
+        let text: String = (1..=100).map(|i| format!("line {i} {}\n", "x".repeat(300))).collect();
+        std::fs::write(dir.join("long.txt"), &text).unwrap();
+        wb.set_keymap(Keymap::Vim);
+        // (QBasic's look: with the panel under it, the editor's sideways
+        // bar sits over its last row.)
+        wb.setting_set("theme", "QBasic / MS-DOS Edit");
+        wb.run_command("view.panel");
+        wb.open_path(&dir.join("long.txt"));
+        let mut surf = Surface::new(120, 36);
+        wb.render(&mut surf);
+        keys(&mut wb, &["Esc", "2", "9", "G"]);
+        wb.render(&mut surf);
+        let w = wb.windows.last().unwrap();
+        assert_eq!(w.ed.cursor_line_col().0, 28);
+        assert!(w.ed.hbar_over_last_row && w.ed.hbar_inside_shown(), "the case: the bar over the last row");
+        assert!(surf.to_text().contains("29 line 29") || surf.to_text().contains("line 29 x"), "not scrolled to: scroll_y {}\n{}", w.ed.scroll_y, surf.to_text());
+        // And back to the top.
+        keys(&mut wb, &["g", "g"]);
+        wb.render(&mut surf);
+        assert!(surf.to_text().contains("line 1\n") || surf.to_text().contains("line 1 "));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

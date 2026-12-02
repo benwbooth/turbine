@@ -997,7 +997,8 @@ impl EditorView {
         let (line, col) = self.cursor_line_col();
         // (A cursor put inside a fold opens it.)
         self.unfold_around(line);
-        let h = self.area.h.max(1);
+        // (A sideways bar over the last row hides that row: not in view.)
+        let h = (self.area.h - i32::from(self.hbar_over_last_row && self.hbar_inside_shown())).max(1);
         let w = (self.area.w - self.gutter_width()).max(1) as usize;
         let ww = self.wrap_width();
         if ww > 0 {
