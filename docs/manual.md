@@ -115,6 +115,16 @@ Contents (F1); Help > Index (Shift+F1) lists its topics, and the
   changed by another program in between starts afresh. The last 500
   steps of each file are kept, beside the sessions.
 
+- **Emmet** (as VS Code's): in HTML, JSX/TSX, Vue, Svelte, CSS, SCSS and
+  Less, Tab after an abbreviation expands it. `ul>li.item*3` is a list
+  of three items, `nav#top>a[href=/]{Home}+a{About}` a nav with two
+  links, `(dt+dd)*2`, `li.n$*3` (numbered), `p>lorem10`, `!` an HTML5
+  page; `>` child, `+` sibling, `^` up, `*N` repeat. In CSS, `m10-20` is
+  `margin: 10px 20px;`, `w100p` 100%, `df` display: flex, `jcsb`,
+  `c#f`, `m10!` !important, `df+aic` both. The cursor goes where there's
+  something to fill in. A plain word keeps Tab (Edit > Emmet: Expand
+  Abbreviation expands any); in CSS only inside a rule's braces.
+
 ## Languages
 
 Turbine knows a language from the file's name, its extension or its

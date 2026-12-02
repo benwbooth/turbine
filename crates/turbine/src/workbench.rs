@@ -18,6 +18,7 @@ mod debug_more;
 mod dbg_install;
 mod docview;
 mod explorer_ops;
+mod emmet_keys;
 mod extras;
 mod extensions;
 pub use extensions::extension_dirs;
@@ -652,6 +653,7 @@ fn menus() -> Vec<Menu> {
                 it("Trigger ~S~uggest", "Ctrl+Space", "lsp.complete"),
                 it("Parameter ~H~ints", "Ctrl+Shift+Space", "lsp.signature"),
                 it("~Q~uick Fix...", "Ctrl+.", "edit.quick_fix"),
+                it("Emmet: E~x~pand Abbreviation", "", "edit.emmet"),
                 it("Re~n~ame Symbol...", "Shift+F2", "edit.rename"),
                 it("Change ~L~anguage Mode...", "", "edit.language"),
                 it("Install Language Ser~v~er...", "", "lsp.install"),
@@ -3828,6 +3830,11 @@ impl Workbench {
             "run.configurations" => self.edit_launch_json(),
             "edit.format" => self.lsp_format(),
             "edit.quick_fix" => self.lsp_quick_fix(),
+            "edit.emmet" => {
+                if !self.emmet_expand(true) {
+                    self.say("No Emmet abbreviation before the cursor (HTML, JSX, CSS files)");
+                }
+            }
             "lsp.signature" => self.lsp_signature(),
             "lsp.install" => {
                 match self.windows.last().and_then(|w| w.lang.clone()) {
@@ -5068,6 +5075,10 @@ impl Workbench {
         }
         // In vim, only paging keys vim doesn't take reach the editor.
         if vim_on && !matches!(k.key, Key::PageUp | Key::PageDown) {
+            return;
+        }
+        // (Tab after an Emmet abbreviation: expanded.)
+        if k.is(Key::Tab, Mods::NONE) && self.shell.focus == Focus::Editors && self.emmet_expand(false) {
             return;
         }
         let before = self.clipboard.clone();
@@ -7923,6 +7934,44 @@ mod tests {
         step(&mut wb, &["Ctrl+Z"]);
         step(&mut wb, &["Ctrl+Z", "Ctrl+Y"]);
         step(&mut wb, &["Ctrl+Shift+K"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Emmet: Tab after an abbreviation in HTML and CSS expands it, the
+    /// cursor where there's something to fill in; a plain word keeps Tab.
+    #[test]
+    fn emmet_on_tab() {
+        let (dir, mut wb) = project("emmet");
+        let html = dir.join("index.html");
+        std::fs::write(&html, "").unwrap();
+        wb.open_path(&html);
+        wait_until(&mut wb, "its language", |wb| wb.windows.last().is_some_and(|w| w.lang.as_deref() == Some("html")));
+        run(&mut wb, json!({"cmd": "type", "text": "ul>li.item*2"}));
+        keys(&mut wb, &["Tab"]);
+        let text = |wb: &Workbench| wb.windows.last().unwrap().ed.doc.rope.to_string();
+        assert!(text(&wb).starts_with("<ul>\n") && text(&wb).matches("<li class=\"item\"></li>").count() == 2, "{}", text(&wb));
+        // (The cursor inside the first li.)
+        run(&mut wb, json!({"cmd": "type", "text": "X"}));
+        assert!(text(&wb).contains("<li class=\"item\">X</li>"), "{}", text(&wb));
+        // A plain word: Tab is Tab.
+        keys(&mut wb, &["Ctrl+End", "Enter"]);
+        run(&mut wb, json!({"cmd": "type", "text": "hello"}));
+        keys(&mut wb, &["Tab"]);
+        assert!(text(&wb).ends_with("hello ") || text(&wb).contains("hello\t") || text(&wb).contains("hello  "), "{:?}", text(&wb));
+        // CSS, inside a rule; a selector before its brace stays.
+        let css = dir.join("site.css");
+        std::fs::write(&css, "").unwrap();
+        wb.open_path(&css);
+        wait_until(&mut wb, "its language", |wb| wb.windows.last().is_some_and(|w| w.lang.as_deref() == Some("css")));
+        run(&mut wb, json!({"cmd": "type", "text": "p"}));
+        keys(&mut wb, &["Tab"]);
+        assert!(!text(&wb).contains("padding"), "{}", text(&wb));
+        keys(&mut wb, &["Ctrl+A", "Delete"]);
+        run(&mut wb, json!({"cmd": "type", "text": "a {"}));
+        keys(&mut wb, &["Enter"]);
+        run(&mut wb, json!({"cmd": "type", "text": "m10-20"}));
+        keys(&mut wb, &["Tab"]);
+        assert!(text(&wb).contains("margin: 10px 20px;"), "{}", text(&wb));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

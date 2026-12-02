@@ -5,6 +5,7 @@
 
 pub mod agent;
 pub mod dock;
+pub mod emmet;
 pub mod file_dialog;
 pub mod filekind;
 pub mod filetypes;
