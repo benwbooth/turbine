@@ -109,6 +109,12 @@ Contents (F1); Help > Index (Shift+F1) lists its topics, and the
 - **Vim.** Options > Keymap (or Settings) switches to Vim keys; Help >
   Vim Keys lists them.
 
+- **Undo is kept between runs**, as Vim's undofile keeps it: close a file
+  (or Turbine) and open it again later, and Ctrl+Z still undoes what you
+  did to it, Ctrl+Y redoes. It's kept for the text it belongs to: a file
+  changed by another program in between starts afresh. The last 500
+  steps of each file are kept, beside the sessions.
+
 ## Languages
 
 Turbine knows a language from the file's name, its extension or its

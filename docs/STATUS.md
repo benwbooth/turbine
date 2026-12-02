@@ -15,7 +15,7 @@ What Turbine does today (2026-12-01), and what it doesn't yet. The manual
 | Windows: move, resize, zoom, tile, cascade; editor groups (split right/down, grids), tabs, breadcrumbs, preview tabs | done |
 | Dialogs: layout engine (rows, columns, group boxes, stretch), every control the styles draw | done |
 | Shell: side bars (Explorer with Open Editors, Outline and Timeline sections; Search; Source Control; Run and Debug; Testing; Extensions), panel (Problems with a filter, Output, Debug Console, terminals), secondary side bar (AI Chat) | done |
-| Editor: selection, multiple cursors, undo, auto-indent from tree-sitter, folding, minimap, Sticky Scroll, bidi, whitespace, word wrap, snippets (VS Code's JSON too) | done |
+| Editor: selection, multiple cursors, undo (kept between runs), auto-indent from tree-sitter, folding, minimap, Sticky Scroll, bidi, whitespace, word wrap, snippets (VS Code's JSON too) | done |
 | Find/replace in the editor; Find in Files with replace; command palette; quick open (:line, @symbol, #workspace symbol) | done |
 | Encodings: UTF-8/16, DOS code pages, detection, line endings; reopen and save with an encoding | done |
 | Vim mode (turbine-vi, from tessh): operators, text objects, registers, marks, dot, ex (:s :g :norm :sort ranges), macros, Ctrl-W windows, :sp/:vs into editor groups | done |

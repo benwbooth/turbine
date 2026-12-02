@@ -98,6 +98,10 @@ impl Workbench {
     /// Write the session (and unsaved text) if it changed; `wait` writes
     /// it before returning (the app's last moment).
     pub fn save_session(&mut self, wait: bool) {
+        // (The undo histories too, at the app's last moment.)
+        if wait {
+            self.undo_store_final();
+        }
         let Some(dir) = self.session_dir() else { return };
         if !self.session.restored || self.session.restoring.is_some() {
             return;

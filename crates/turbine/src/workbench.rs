@@ -44,6 +44,7 @@ mod scm;
 mod sections;
 mod session;
 mod tooltip;
+mod undo_store;
 mod settings;
 mod shell;
 mod snippets;
@@ -400,6 +401,8 @@ pub struct Workbench {
     dos_keys: HashMap<String, String>,
     /// Emacs's keymap's state: a prefix typed, the mark, the last key a kill.
     emacs: keymap::Emacs,
+    /// Each file's undo history, kept between runs.
+    undo_store: undo_store::UndoStore,
     /// Notebooks (.ipynb) shown as cells; ones being read; ones shown as
     /// their text (not notebooks after all, or asked for).
     notebooks: HashMap<u32, notebook::Notebook>,
@@ -1037,6 +1040,7 @@ impl Workbench {
             look_project: (Value::Null, Value::Null),
             dos_keys: HashMap::new(),
             emacs: Default::default(),
+            undo_store: Default::default(),
             notebooks: HashMap::new(),
             nb_reading: HashMap::new(),
             nb_raw: HashSet::new(),
@@ -6090,6 +6094,7 @@ impl App for Workbench {
         self.preview_tab_tick();
         self.images_tick();
         self.session_tick(now);
+        self.undo_store_tick(now);
         self.docview_tick();
         self.gitlines_tick();
         // (Closed file managers' state goes; the rest take their answers.)
@@ -7918,6 +7923,63 @@ mod tests {
         step(&mut wb, &["Ctrl+Z"]);
         step(&mut wb, &["Ctrl+Z", "Ctrl+Y"]);
         step(&mut wb, &["Ctrl+Shift+K"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Persistent undo: edits saved in one run undone in the next; a file
+    /// changed elsewhere keeps its old history out.
+    #[test]
+    fn undo_survives_a_restart() {
+        let (dir, mut wb) = project("pundo");
+        let look = dir.join("cfg/look.json");
+        std::fs::create_dir_all(dir.join("cfg")).unwrap();
+        wb.set_look_path(look.clone());
+        wait_until(&mut wb, "the session", |w| w.session.restoring.is_none());
+        let f = dir.join("notes.md");
+        std::fs::write(&f, "one\n").unwrap();
+        wb.open_path(&f);
+        keys(&mut wb, &["End"]);
+        run(&mut wb, json!({"cmd": "type", "text": " two"}));
+        keys(&mut wb, &["Ctrl+Down", "Ctrl+End"]);
+        run(&mut wb, json!({"cmd": "paste", "text": "three\n"}));
+        keys(&mut wb, &["Ctrl+S"]);
+        wait_until(&mut wb, "the save", |_| std::fs::read_to_string(&f).is_ok_and(|t| t == "one two\nthree\n"));
+        wait_until(&mut wb, "the history kept", |wb| {
+            wb.tick(Instant::now() + Duration::from_secs(2));
+            std::fs::read_dir(dir.join("cfg/undo")).is_ok_and(|mut d| d.next().is_some())
+        });
+        drop(wb);
+        // Another run: the file opened again, its edits undone.
+        let mut wb = Workbench::new(&[dir.clone()]);
+        wb.set_lsp_spawner(std::sync::Arc::new(|_, _| None));
+        wb.dispatch(Event::Resize(120, 36));
+        wb.set_look_path(look.clone());
+        wait_until(&mut wb, "the session", |w| w.session.restoring.is_none());
+        wb.open_path(&f);
+        let text = |wb: &Workbench| wb.windows.iter().rev().find(|w| w.ed.doc.path.as_deref() == Some(f.as_path())).map(|w| w.ed.doc.rope.to_string()).unwrap_or_default();
+        wait_until(&mut wb, "the history back", |wb| {
+            wb.tick(Instant::now() + Duration::from_secs(2));
+            wb.windows.last().is_some_and(|w| w.ed.doc.history().0.len() >= 2)
+        });
+        keys(&mut wb, &["Ctrl+Z"]);
+        assert_eq!(text(&wb), "one two\n");
+        keys(&mut wb, &["Ctrl+Z"]);
+        assert_eq!(text(&wb), "one\n");
+        keys(&mut wb, &["Ctrl+Y", "Ctrl+Y"]);
+        assert_eq!(text(&wb), "one two\nthree\n");
+        drop(wb);
+        // Changed elsewhere: no history for it.
+        std::fs::write(&f, "different\n").unwrap();
+        let mut wb = Workbench::new(&[dir.clone()]);
+        wb.set_lsp_spawner(std::sync::Arc::new(|_, _| None));
+        wb.set_look_path(look);
+        wait_until(&mut wb, "the session", |w| w.session.restoring.is_none());
+        wb.open_path(&f);
+        for _ in 0..30 {
+            wb.tick(Instant::now() + Duration::from_secs(2));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(wb.windows.last().unwrap().ed.doc.history().0.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

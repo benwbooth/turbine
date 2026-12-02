@@ -4,6 +4,9 @@ use crate::encoding::{self, LineEnding, TextEncoding};
 use ropey::Rope;
 use std::path::{Path, PathBuf};
 
+/// An undo step's edit as kept: (at, removed, inserted, cursor before).
+pub type HistoryEdit = (usize, String, String, usize);
+
 /// One reversible change, in char offsets.
 #[derive(Clone, Debug)]
 struct Edit {
@@ -371,6 +374,49 @@ impl Document {
         self.undo.push(vec![e]);
     }
 
+    /// The text's hash (what an undo history kept on disk belongs to).
+    pub fn text_hash(&self) -> u64 {
+        text_hash(&self.rope)
+    }
+
+    /// The undo and redo histories, oldest first: each step its edits as
+    /// (at, removed, inserted, cursor before), in char offsets.
+    pub fn history(&self) -> (Vec<Vec<HistoryEdit>>, Vec<Vec<HistoryEdit>>) {
+        let g = |v: &Vec<Vec<Edit>>| v.iter().map(|s| s.iter().map(|e| (e.at, e.removed.clone(), e.inserted.clone(), e.cursor_before)).collect()).collect();
+        (g(&self.undo), g(&self.redo))
+    }
+
+    /// Put back histories from `history` (kept for this very text). Steps
+    /// that don't fit the text are left out, with all before them.
+    pub fn set_history(&mut self, undo: Vec<Vec<HistoryEdit>>, redo: Vec<Vec<HistoryEdit>>) {
+        let mk = |v: Vec<Vec<HistoryEdit>>| -> Vec<Vec<Edit>> { v.into_iter().map(|s| s.into_iter().map(|(at, removed, inserted, cursor_before)| Edit { at, removed, inserted, cursor_before }).collect()).collect() };
+        let (undo, redo) = (mk(undo), mk(redo));
+        // (Checked against the text by playing them on a copy: an undo
+        // step's inserted text has to be where it says.)
+        let mut r = self.rope.clone();
+        let mut ok = undo.len();
+        for (i, step) in undo.iter().enumerate().rev() {
+            let fits = step.iter().rev().all(|e| {
+                let n = e.inserted.chars().count();
+                if e.at + n > r.len_chars() || r.slice(e.at..e.at + n) != e.inserted.as_str() {
+                    return false;
+                }
+                r.remove(e.at..e.at + n);
+                r.insert(e.at, &e.removed);
+                true
+            });
+            if !fits {
+                ok = undo.len() - (i + 1);
+                break;
+            }
+        }
+        let skip = undo.len() - ok;
+        self.undo = undo.into_iter().skip(skip).collect();
+        // (Redo only when undo all fitted: it starts from this text.)
+        self.redo = if skip == 0 { redo } else { Vec::new() };
+        self.open_group = false;
+    }
+
     /// End the current typing group so the next edit starts a new undo step.
     pub fn break_undo_group(&mut self) {
         self.open_group = false;
@@ -417,6 +463,32 @@ impl Document {
 #[cfg(test)]
 mod dirty_tests {
     use super::*;
+
+    /// Undo and redo kept and put back on the same text: they work as
+    /// before; on a different text, what doesn't fit is left out.
+    #[test]
+    fn history_round_trips() {
+        let mut d = Document::from_str("one\n");
+        d.insert(3, " two", 3);
+        d.break_undo_group();
+        d.insert(0, "zero ", 0);
+        d.break_undo_group();
+        d.undo();
+        let (u, r) = d.history();
+        let text = d.rope.to_string();
+        let mut e = Document::from_str(&text);
+        e.set_history(u.clone(), r.clone());
+        e.redo();
+        assert_eq!(e.rope.to_string(), "zero one two\n");
+        e.undo();
+        e.undo();
+        assert_eq!(e.rope.to_string(), "one\n");
+        // Not this text: nothing put back that wouldn't fit.
+        let mut f = Document::from_str("other\n");
+        f.set_history(u, r);
+        assert!(f.undo().is_none());
+        assert_eq!(f.rope.to_string(), "other\n");
+    }
 
     /// The edits a server would get, applied to the text it had, make the
     /// text Turbine has: typing, replacing across lines, wide characters,
