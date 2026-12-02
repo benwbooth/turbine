@@ -9,6 +9,13 @@ use std::path::PathBuf;
 fn main() {
     // (As a grammar's trial child: try it and exit, before any Qt.)
     turbine::grammars_check_from_args();
+    // `turbine-app mcp`: Turbine's tools for an AI agent (the chat's
+    // Claude Code / Codex / Gemini runs this), no window: as `turbine mcp`.
+    let argv: Vec<String> = std::env::args().collect();
+    if argv.get(1).map(String::as_str) == Some("mcp") {
+        let socket = argv.iter().position(|a| a == "--socket").and_then(|i| argv.get(i + 1)).map(PathBuf::from);
+        std::process::exit(turbine::mcp::run(socket));
+    }
     let files: Vec<PathBuf> = std::env::args().skip(1).filter(|a| !a.starts_with('-')).map(PathBuf::from).collect();
     bridge::ffi::create_app();
     bridge::init(&files);

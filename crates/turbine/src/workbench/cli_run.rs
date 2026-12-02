@@ -94,6 +94,7 @@ impl Workbench {
         let events = r.run.poll();
         for e in events {
             if !matches!(e, CliEvent::Session(_) | CliEvent::Thinking(_)) {
+                // (Its words or a step: the thinking so far gives way.)
                 self.clear_chat_wait();
             }
             let Some(r) = &mut self.cli_agent else { return };
@@ -107,7 +108,11 @@ impl Workbench {
                     let key = r.key.clone();
                     self.chat_cli_session = Some((key, id));
                 }
-                CliEvent::Thinking(_) => {}
+                // (Its thinking, live and dim under "thinking".)
+                CliEvent::Thinking(t) => {
+                    self.chat_wait_start();
+                    self.show_chat_thinking(&t);
+                }
                 CliEvent::Tool { name, args } => {
                     let gap = if std::mem::take(&mut r.talking) { "\n\n" } else { "" };
                     self.append_chat(&format!("{gap}{}", shown_call(&name, &args)));
@@ -115,6 +120,8 @@ impl Workbench {
                 CliEvent::ToolDone { ok, text } => {
                     let short = if ok { "ok".to_string() } else { text.lines().next().unwrap_or("failed").chars().take(200).collect() };
                     self.append_chat(&format!("   → {short}\n"));
+                    // (Its next step coming: "thinking" meanwhile.)
+                    self.chat_wait_start();
                 }
                 CliEvent::Finished { error } => {
                     let r = self.cli_agent.take().unwrap();

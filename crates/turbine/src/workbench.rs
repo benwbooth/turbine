@@ -561,6 +561,8 @@ pub struct Workbench {
     chat_wait: Option<usize>,
     /// The answer's thinking so far, and when it started (shown as it comes).
     chat_thought: (String, Option<Instant>),
+    /// Since when the chat's "thinking" shows, and its text last drawn.
+    chat_wait_since: Option<(Instant, String)>,
     /// A question asked before the model list arrived.
     pending_question: Option<String>,
     agent: Option<AgentRun>,
@@ -1200,6 +1202,7 @@ impl Workbench {
             chat_thinking: None,
             chat_wait: None,
             chat_thought: (String::new(), None),
+            chat_wait_since: None,
             pending_question: None,
             agent: None,
             taps: Default::default(),
@@ -1603,7 +1606,7 @@ impl Workbench {
 
     /// An agent (or a question for it) is still at work.
     pub fn agent_running(&self) -> bool {
-        self.agent.is_some() || self.pending_task.is_some() || self.chat_streaming.is_some() || self.pending_question.is_some()
+        self.agent.is_some() || self.cli_agent.is_some() || self.pending_task.is_some() || self.chat_streaming.is_some() || self.pending_question.is_some()
     }
 
     /// Its own title bar unless the settings say otherwise (the app's default).
@@ -2292,6 +2295,7 @@ impl Workbench {
 
     /// Take the chat's "thinking…" away (its answer is coming, or failed).
     fn clear_chat_wait(&mut self) {
+        self.chat_wait_since = None;
         let Some(at) = self.chat_wait.take() else { return };
         let (thought, since) = std::mem::take(&mut self.chat_thought);
         let Some(w) = self.windows.iter_mut().find(|w| w.special == Some("chat")) else { return };
@@ -2311,12 +2315,44 @@ impl Workbench {
     /// few lines in a quote (a stream to watch, not to read back).
     fn show_chat_thinking(&mut self, text: &str) {
         let Some(at) = self.chat_wait else { return };
+        let _ = at;
         let (thought, since) = &mut self.chat_thought;
         since.get_or_insert_with(Instant::now);
         thought.push_str(text);
-        let lines: Vec<&str> = thought.lines().filter(|l| !l.trim().is_empty()).collect();
-        let tail = lines[lines.len().saturating_sub(4)..].iter().map(|l| format!("> {}", l.trim())).collect::<Vec<_>>().join("\n");
-        let shown = format!("*thinking…*\n\n{tail}\n");
+        self.chat_wait_draw(true);
+    }
+
+    /// "thinking" in the chat while the model works, from now on (until
+    /// its words or its next step come).
+    fn chat_wait_start(&mut self) {
+        if self.chat_wait.is_some() {
+            return;
+        }
+        self.chat_wait = Some(self.windows.iter().find(|w| w.special == Some("chat")).map_or(0, |w| w.ed.doc.rope.len_chars()));
+        self.chat_wait_since = Some((Instant::now(), String::new()));
+        self.chat_wait_draw(true);
+    }
+
+    /// The "thinking" line, animated: a spinner, dots, the seconds so far,
+    /// and the model's thinking (its last lines) under it. Drawn again when
+    /// it changes (`force`: now).
+    fn chat_wait_draw(&mut self, force: bool) {
+        let Some(at) = self.chat_wait else { return };
+        const SPIN: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+        let since = self.chat_wait_since.get_or_insert_with(|| (Instant::now(), String::new())).0;
+        let ms = since.elapsed().as_millis() as usize;
+        let secs = ms / 1000;
+        let dots = ".".repeat(ms / 400 % 4);
+        let head = format!("*{} thinking{dots}*{}", SPIN[ms / 100 % SPIN.len()], if secs > 0 { format!(" {secs} s") } else { String::new() });
+        let lines: Vec<&str> = self.chat_thought.0.lines().filter(|l| !l.trim().is_empty()).collect();
+        let tail = lines[lines.len().saturating_sub(8)..].iter().map(|l| format!("> {}", l.trim())).collect::<Vec<_>>().join("\n");
+        let shown = if tail.is_empty() { format!("{head}\n") } else { format!("{head}\n\n{tail}\n") };
+        if !force && self.chat_wait_since.as_ref().is_some_and(|(_, last)| *last == shown) {
+            return;
+        }
+        if let Some((_, last)) = &mut self.chat_wait_since {
+            *last = shown.clone();
+        }
         let Some(w) = self.windows.iter_mut().find(|w| w.special == Some("chat")) else { return };
         let end = w.ed.doc.rope.len_chars();
         if at <= end {
@@ -2411,8 +2447,7 @@ impl Workbench {
         self.chat_named(shown);
         self.append_chat(&format!("\n## You\n\n{shown}\n\n## {label}\n\n"));
         // (A model starting, or thinking first, takes a while: say so.)
-        self.chat_wait = self.windows.iter().find(|w| w.special == Some("chat")).map(|w| w.ed.doc.rope.len_chars());
-        self.append_chat(CHAT_WAIT);
+        self.chat_wait_start();
         if self.start_cli_agent(&model, shown, for_model) {
             return;
         }
@@ -2454,6 +2489,12 @@ impl Workbench {
         a.waiting = None;
         a.turns += 1;
         self.clear_chat_wait();
+        // (Its thinking this step, dim, before what it says and does.)
+        let thought = message["reasoning_content"].as_str().or(message["reasoning"].as_str()).unwrap_or("").trim().to_string();
+        if !thought.is_empty() {
+            let q: Vec<String> = thought.lines().map(|l| if l.trim().is_empty() { ">".to_string() } else { format!("> {}", l.trim()) }).collect();
+            self.append_chat(&format!("{}\n\n", q.join("\n")));
+        }
         let Some(a) = &mut self.agent else { return };
         a.messages.push(message.clone());
         let text = message["content"].as_str().unwrap_or("").trim().to_string();
@@ -2534,6 +2575,8 @@ impl Workbench {
         if let (Some(a), Some(id)) = (&mut self.agent, id) {
             a.waiting = Some(id);
         }
+        // (Its next step coming: "thinking" again meanwhile.)
+        self.chat_wait_start();
     }
 
     fn agent_run_call(&mut self, call_id: String, name: String, args: Value) {
@@ -6398,6 +6441,7 @@ impl App for Workbench {
         self.preview_tick(now);
         self.doc_tick();
         self.cli_agent_tick();
+        self.chat_wait_draw(false);
         self.chat_box_tick();
         self.git_tick();
         self.preview_tab_tick();
@@ -6425,11 +6469,13 @@ impl App for Workbench {
             }
         }
         if let Some((text, deadline)) = self.driver.waiting.clone() {
-            let shown = self
-                .windows
-                .last()
-                .map(|w| if w.term.is_some() { w.term_text.contains(&text) } else { w.ed.doc.rope.to_string().contains(&text) })
-                .unwrap_or(false);
+            // (In any window you can see: the one in front, the Output
+            // panel or a terminal in its part, not the chat's own log, which
+            // names the text it waits for; or the status line.)
+            let front = self.windows.last().map(|w| w.win.id);
+            let shown = self.windows.iter().filter(|w| w.special != Some("chat") && (Some(w.win.id) == front || (w.dock.is_some() && self.window_showing(w)))).any(|w| {
+                if w.term.is_some() { w.term_text.contains(&text) } else { w.ed.doc.rope.to_string().contains(&text) }
+            }) || self.message.as_ref().is_some_and(|(m, _)| m.contains(&text));
             if shown {
                 self.driver.waiting = None;
             } else if now >= deadline {
@@ -6467,6 +6513,8 @@ impl App for Workbench {
             || self.chat_streaming.is_some()
             || self.pending_question.is_some()
             || self.agent.is_some()
+            || self.cli_agent.is_some()
+            || self.chat_wait.is_some()
             || self.pending_task.is_some()
             || self.asks.pending > 0
             || self.dbg_install.is_some()
@@ -7145,7 +7193,6 @@ fn keys_help_md(menus: &[Menu], vim: bool) -> String {
 }
 
 /// The chat's placeholder while the model starts or thinks.
-const CHAT_WAIT: &str = "*thinking…*";
 
 /// A chat's line colours: the user's turns (from a "## You" heading to the
 /// next heading) as a bubble (4), each answer's heading a bar (3).
@@ -7157,6 +7204,9 @@ fn chat_line_colours(doc: &Document) -> Vec<u8> {
         if let Some(h) = l.strip_prefix("## ") {
             mine = h.starts_with("You");
             out.push(if mine { 4 } else { 3 });
+        } else if !mine && (l.starts_with("> ") || l == ">" || (l.starts_with('*') && (l.contains(" thinking") || l.starts_with("*Thought for")))) {
+            // (The model's thinking, and its "thinking" line: dim.)
+            out.push(5);
         } else {
             out.push(if mine { 4 } else { 0 });
         }

@@ -231,6 +231,12 @@ pub fn parse_line(kind: CliKind, line: &str, streamed: &mut bool) -> Vec<CliEven
                 if let Some(id) = v["session_id"].as_str() {
                     out.push(CliEvent::Session(id.to_string()));
                 }
+                // (Turbine's tools not there: say so, not leave it to guess.)
+                for m in v["mcp_servers"].as_array().into_iter().flatten() {
+                    if m["name"] == "turbine" && m["status"] != "connected" {
+                        out.push(CliEvent::Text(format!("*(Turbine's IDE tools didn't start for it: {})*\n\n", m["status"].as_str().unwrap_or("failed"))));
+                    }
+                }
                 if let Some(src) = v["apiKeySource"].as_str().filter(|s| *s != "none") {
                     out.push(CliEvent::Text(format!("*(Claude Code is using an API key from {src}, not your account: run `claude` and /login)*\n\n")));
                 }

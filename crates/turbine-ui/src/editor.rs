@@ -1117,6 +1117,7 @@ impl EditorView {
                         Some(3) => Some(s.diff_hunk),
                         // (A chat's own words: a bubble apart from the answers.)
                         Some(4) => Some(chat_bubble(s)),
+                        // (5: dim text, no bar: the model's thinking.)
                         _ => None,
                     }
                 };
@@ -1147,6 +1148,8 @@ impl EditorView {
                     // (Selected text: its own colours inverted, below.)
                     let st = if let Some(cur) = found.filter(|_| !selected) {
                         if cur { s.find_current } else { s.find_match }
+                    } else if self.line_bg.get(li) == Some(&5) {
+                        Style { fg: s.editor_ghost.fg, ..s.editor }
                     } else if let Some(b) = bar.filter(|_| !diff_line) {
                         b
                     } else if diff_line && self.words.get(li).is_some_and(|w| w.iter().any(|(a, b)| (*a as usize) <= p.offset && p.offset < *b as usize)) {
