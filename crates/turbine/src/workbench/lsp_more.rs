@@ -508,6 +508,12 @@ impl Workbench {
     /// one (once a session per language), else say so.
     pub(super) fn no_server(&mut self) {
         let lang = self.windows.last().and_then(|w| w.lang.clone());
+        // (It's there but keeps stopping: say why, not "install one".)
+        if let Some(e) = lang.as_deref().and_then(|l| self.lsp_health.gave_up(l)) {
+            let why = e.why.clone();
+            self.say(format!("The language server stopped: {why} (Edit > Restart Language Server)"));
+            return;
+        }
         match lang {
             Some(l) if self.lsp_missing.contains(&l) && !self.lspx.offered.contains(&l) && lsp::install_command(&l).is_some() => {
                 self.lspx.offered.insert(l.clone());

@@ -32,6 +32,7 @@ mod images;
 mod inline_ai;
 mod keymap;
 mod lens;
+mod lsp_health;
 mod lsp_more;
 mod merge;
 mod navigate;
@@ -371,6 +372,8 @@ pub struct Workbench {
     lsp: HashMap<LspKey, LspClient>,
     /// Languages with no server (or whose server failed): not tried again.
     lsp_missing: HashSet<String>,
+    /// Servers' logs, why one stopped, when to start it again.
+    lsp_health: lsp_health::LspHealth,
     lspx: lsp_more::LspExtra,
     lens: lens::Lenses,
     /// Peek's box (places, or the call hierarchy), its labels being read,
@@ -511,8 +514,10 @@ pub struct Workbench {
     /// When something last happened that more may follow soon (a terminal's
     /// output, an agent's request): ticks come fast for a while after.
     busy_at: Option<Instant>,
-    /// Shown in a browser (`turbine serve`): no title bar of its own.
-    in_browser: bool,
+    /// In the desktop app's own window, the only front end with a window
+    /// to move, minimize or close: the title row is for it alone (a
+    /// terminal or a browser tab has its own title).
+    app_window: bool,
     /// Where the text last changed (Last Edit Location), and the front
     /// editor's (window, version) at the last look.
     edit_place: Option<(PathBuf, usize)>,
@@ -667,6 +672,7 @@ fn menus() -> Vec<Menu> {
                 it("Re~n~ame Symbol...", "Shift+F2", "edit.rename"),
                 it("Change ~L~anguage Mode...", "", "edit.language"),
                 it("Install Language Ser~v~er...", "", "lsp.install"),
+                it("Restart Language Server", "", "lsp.restart"),
             ],
         ),
         Menu::new(
@@ -1037,6 +1043,7 @@ impl Workbench {
             hl_pending: 0,
             lsp: HashMap::new(),
             lsp_missing: HashSet::new(),
+            lsp_health: Default::default(),
             lspx: Default::default(),
             lens: Default::default(),
             peek: None,
@@ -1113,7 +1120,7 @@ impl Workbench {
             theme_before: None,
             slider_wake: None,
             busy_at: None,
-            in_browser: false,
+            app_window: false,
             edit_place: None,
             edit_seen: None,
             tab_target: None,
@@ -1518,10 +1525,9 @@ impl Workbench {
         self.shell.own_title_bar = on;
     }
 
-    /// Shown in a browser tab (`turbine serve`): the tab has the title, and
-    /// there's no window to move or close.
-    pub fn set_in_browser(&mut self) {
-        self.in_browser = true;
+    /// Drawn in the desktop app's window (its title row can be shown).
+    pub fn set_app_window(&mut self) {
+        self.app_window = true;
     }
 
     /// The app's window drawn with Turbine's own title bar (no desktop frame).
@@ -2666,12 +2672,14 @@ impl Workbench {
                     self.lsp_missing.insert(lang);
                 }
                 Some(Err(e)) => {
-                    self.lsp_missing.insert(lang.clone());
-                    started.push(format!("Language server for {lang} didn't start: {e}"));
+                    // (Tried again a few times, as one that stops: it may
+                    // have failed for a moment.)
+                    self.lsp_stopped(key, format!("didn't start: {e}"));
                 }
                 Some(Ok(c)) => {
                     let from_nix = if c.name() == "nix" { " from nixpkgs (the first time downloads it)" } else { "" };
-                    started.push(format!("Started {}{from_nix} for {}", c.name(), key.1.display()));
+                    let again = if self.lsp_health.exits.contains_key(&key) { "Started again" } else { "Started" };
+                    started.push(format!("{again} {}{from_nix} for {}", c.name(), key.1.display()));
                     self.lsp.insert(key, c);
                 }
             }
@@ -2684,6 +2692,10 @@ impl Workbench {
             let (Some(path), Some(lang)) = (w.ed.doc.path.clone(), w.lang.clone()) else { continue };
             let key: LspKey = (lang.clone(), lsp::project_root(&path));
             if !self.lsp.contains_key(&key) && !self.lsp_missing.contains(&lang) {
+                // (One that stopped a moment ago starts again in a while.)
+                if self.lsp_health.waiting(&key, Instant::now()) {
+                    continue;
+                }
                 // (The project's direnv environment first: still loading,
                 // the server waits for it.)
                 // (Asked at most twice a second while it loads: it stats.)
@@ -2747,7 +2759,8 @@ impl Workbench {
             return;
         }
         match e {
-            LspEvent::Ready | LspEvent::Log(_) => {}
+            LspEvent::Ready => {}
+            LspEvent::Log(l) => self.lsp_log(&key, l),
             LspEvent::Diagnostics { path, items } => {
                 let want = Workbench::canon(&path);
                 self.lspx.diags.insert(want.clone(), items.iter().map(|d| d.raw.clone()).collect());
@@ -2894,12 +2907,7 @@ impl Workbench {
                     self.say(format!("Language server: {message}"));
                 }
             }
-            LspEvent::Exited(why) => {
-                if let Some(c) = self.lsp.remove(&key) {
-                    self.say(format!("{} stopped: {why}", c.name()));
-                }
-                self.lsp_missing.insert(key.0);
-            }
+            LspEvent::Exited(why) => self.lsp_stopped(key, why),
             _ => {}
         }
     }
@@ -3876,6 +3884,7 @@ impl Workbench {
                 }
             }
             "lsp.signature" => self.lsp_signature(),
+            "lsp.restart" => self.lsp_restart(),
             "lsp.install" => {
                 match self.windows.last().and_then(|w| w.lang.clone()) {
                     Some(l) => self.offer_install(&l),
@@ -5815,6 +5824,12 @@ impl Workbench {
         let s = |k: &str| cmd.get(k).and_then(Value::as_str).map(str::to_string);
         let ok = json!({"ok": true});
         match name.as_str() {
+            // Every language server: running, starting, stopped (why, its
+            // log) or missing.
+            "lsp" => {
+                let _ = reply.send(self.lsp_report());
+                return;
+            }
             "snapshot" => {
                 self.layout_dialogs();
                 let mut v = json!({"ok": true, "tree": self.tree(), "focus": self.focus_summary()});
@@ -6003,7 +6018,13 @@ impl Workbench {
 
     /// Rows of the title row above the menus (0 or 1).
     pub(super) fn title_rows(&self) -> i32 {
-        i32::from(self.shell.own_title_bar && self.shell.title_row && !self.in_browser)
+        i32::from(self.decorated() && self.shell.title_row)
+    }
+
+    /// Its own window decorations (a title row, or the window's buttons in
+    /// the menu row): the setting, in the desktop app only.
+    pub(super) fn decorated(&self) -> bool {
+        self.shell.own_title_bar && self.app_window
     }
 
     /// The title row's buttons: (rect, action, label).
@@ -7687,6 +7708,40 @@ mod tests {
     }
 
     #[test]
+    fn a_server_that_stops_starts_again_then_says_why() {
+        let (dir, mut wb) = project("lspdies");
+        let starts = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let n = starts.clone();
+        // A server that says why on stderr and exits at once.
+        wb.set_lsp_spawner(std::sync::Arc::new(move |lang, root| {
+            n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let argv = ["sh".to_string(), "-c".into(), "echo 'boom: no workspace' >&2; exit 1".into()];
+            Some(turbine_services::rpc::RpcProcess::spawn(&argv, Some(root)).map(|rpc| LspClient::with_rpc(rpc, root, lang)))
+        }));
+        wb.open_path(&dir.join("src/main.rs"));
+        wait_until(&mut wb, "giving up", |wb| wb.lsp_health.gave_up("rust").is_some());
+        // Started, then three times again; then not.
+        assert_eq!(starts.load(std::sync::atomic::Ordering::SeqCst), 4);
+        assert!(wb.lsp_missing.contains("rust"));
+        let why = wb.lsp_health.gave_up("rust").unwrap().why.clone();
+        assert!(why.contains("boom: no workspace"), "{why}");
+        // The request says so, with its log.
+        let r = wb.lsp_report();
+        assert_eq!(r["stopped"][0]["lang"], "rust");
+        assert_eq!(r["stopped"][0]["gave_up"], true);
+        assert!(r["stopped"][0]["log"].to_string().contains("boom"));
+        // Hover says why, not "install one".
+        wb.no_server();
+        assert!(wb.message.as_ref().unwrap().0.contains("boom"), "{:?}", wb.message);
+        assert!(wb.dialog.is_none());
+        // Restart: tried again.
+        wb.run_command("lsp.restart");
+        assert!(!wb.lsp_missing.contains("rust"));
+        wait_until(&mut wb, "a start", |_| starts.load(std::sync::atomic::Ordering::SeqCst) > 4);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn problems_list_diagnostics_and_jump_to_them() {
         let (dir, mut wb) = project("problems");
         // (A server attached — the test's own — so no checker runs over it.)
@@ -8786,6 +8841,7 @@ mod tests {
     #[test]
     fn its_own_title_bar_is_the_menu_row_as_vs_codes() {
         let mut wb = bench();
+        wb.set_app_window();
         wb.event(Event::Resize(120, 30));
         wb.setting_set("title_row", "off");
         wb.setting_set("title_bar", "on");

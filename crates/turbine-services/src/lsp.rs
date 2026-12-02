@@ -708,6 +708,11 @@ impl LspClient {
         &self.rpc.name
     }
 
+    /// Its process id (None: in-process, or over TCP elsewhere).
+    pub fn pid(&self) -> Option<u32> {
+        self.rpc.pid()
+    }
+
     pub fn is_ready(&self) -> bool {
         self.ready
     }

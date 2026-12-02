@@ -235,6 +235,13 @@ impl RpcProcess {
     }
 }
 
+impl RpcProcess {
+    /// The program's process id (None when in-process).
+    pub fn pid(&self) -> Option<u32> {
+        self.child.as_ref().map(|c| c.id())
+    }
+}
+
 impl Drop for RpcProcess {
     fn drop(&mut self) {
         if let Some(c) = &mut self.child {
