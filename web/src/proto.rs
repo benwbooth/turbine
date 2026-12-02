@@ -8,7 +8,16 @@ use serde::{Deserialize, Serialize};
 #[serde(tag = "t", rename_all = "lowercase")]
 pub enum Down {
     /// The screen's changed rows (all of them when `full`), and the cursor.
-    Frame { w: i32, h: i32, full: bool, rows: Vec<Row>, cursor: Option<(i32, i32, i32, bool)> },
+    Frame {
+        w: i32,
+        h: i32,
+        full: bool,
+        rows: Vec<Row>,
+        cursor: Option<(i32, i32, i32, bool)>,
+        /// The style's character width in dots (VGA text mode).
+        #[serde(default)]
+        dots: u8,
+    },
     Title { s: String },
     /// Text Turbine copied: for the browser's clipboard.
     Clip { s: String },

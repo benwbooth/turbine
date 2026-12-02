@@ -71,6 +71,9 @@ pub struct Metrics {
     pub ascent: f64,
     pub px: f64,
     pub family: String,
+    /// VGA text mode (the desktop app's look): the dot width of a
+    /// character (9, or 8 for VB-DOS); cells are then fractional.
+    pub vga: Option<u8>,
 }
 
 impl Metrics {
@@ -85,7 +88,16 @@ impl Metrics {
         let cw = w.ceil().max(1.0);
         let line = (asc + desc).max(px * 1.15);
         let ch = line.ceil().max(1.0);
-        Metrics { cw, ch, ascent: (asc + (ch - (asc + desc)) / 2.0).round(), px, family: family.to_string() }
+        Metrics { cw, ch, ascent: (asc + (ch - (asc + desc)) / 2.0).round(), px, family: family.to_string(), vga: None }
+    }
+
+    /// The desktop app's VGA cell: 9 x 21.6 at the zoom (16 lines at 4:3
+    /// make a cell 1.35 times as tall as its dots), in device pixels; the
+    /// glyphs are the VGA ROM's, 16 dots tall, drawn on that grid.
+    pub fn vga(zoom: f64, dpr: f64, dots: u8) -> Metrics {
+        let dots = if dots == 8 { 8 } else { 9 };
+        let face = if dots == 8 { "TurbineVGA8" } else { "TurbineVGA9" };
+        Metrics { cw: 9.0 * zoom * dpr, ch: 21.6 * zoom * dpr, ascent: 12.0, px: 16.0, family: format!("{face}, TurbineIcons, monospace"), vga: Some(dots) }
     }
 
     fn font(&self, f: u8) -> String {
@@ -105,6 +117,9 @@ fn colors(c: &Cell) -> (u32, u32) {
 
 /// Paint a row of the grid (and the cursor, if it's on it).
 pub fn paint_row(ctx: &Ctx, g: &Grid, m: &Metrics, y: i32) {
+    if let Some(dots) = m.vga {
+        return paint_row_vga(ctx, g, m, y, dots);
+    }
     let top = y as f64 * m.ch;
     ctx.save();
     ctx.begin_path();
@@ -391,4 +406,107 @@ fn shape(ctx: &Ctx, m: &Metrics, c: char, x: f64, y: f64, w: f64, h: f64, fg: u3
         }
     }
     true
+}
+
+/// A row in VGA text mode, as the desktop app paints it: the glyphs on a
+/// grid of dots (`dots` x 16 a cell) scaled to the cell; fills, lines,
+/// blocks and braille on the screen's own pixels so cells meet with no
+/// seams; underline and cursor on the VGA's scan lines; one weight (a DOS
+/// font has no bold or italic: emphasis is a colour).
+fn paint_row_vga(ctx: &Ctx, g: &Grid, m: &Metrics, y: i32, dots: u8) {
+    let (cw, ch) = (m.cw, m.ch);
+    let d = dots as f64;
+    let (sx, sy) = (cw / d, ch / 16.0);
+    let px = |x: i32| (x as f64 * cw).round();
+    let top = (y as f64 * ch).round();
+    let bottom = ((y + 1) as f64 * ch).round();
+    let h = bottom - top;
+    ctx.save();
+    ctx.begin_path();
+    ctx.rect(0.0, top, px(g.cols), h);
+    ctx.clip();
+    let mut x = 0;
+    while x < g.cols {
+        let bg = g.get(x, y).map(|c| colors(c).1).unwrap_or(0);
+        let mut x1 = x + 1;
+        while x1 < g.cols && g.get(x1, y).map(|c| colors(c).1) == Some(bg) {
+            x1 += 1;
+        }
+        ctx.set_fill_style_str(&css(bg));
+        ctx.fill_rect(px(x), top, px(x1) - px(x), h);
+        x = x1;
+    }
+    let font = format!("16px {}", m.family);
+    ctx.set_font(&font);
+    let mut x = 0;
+    while x < g.cols {
+        let Some(c) = g.get(x, y) else { break };
+        if c.f & 32 != 0 {
+            x += 1;
+            continue;
+        }
+        let (fg, bg) = colors(c);
+        let w = if c.f & 16 != 0 { 2 } else { 1 };
+        let mut x1 = x + w;
+        // Runs of plain ASCII in one style; one cell at a time otherwise.
+        let mut run = c.s.clone();
+        let ascii = |s: &str| s.len() == 1 && s.as_bytes()[0] < 0x80;
+        if ascii(&c.s) && w == 1 {
+            while let Some(n) = g.get(x1, y).filter(|n| n.fg == c.fg && n.bg == c.bg && n.f == c.f && ascii(&n.s)) {
+                run.push_str(&n.s);
+                x1 += 1;
+            }
+        }
+        if !run.trim().is_empty() {
+            let mut chars = run.chars();
+            let one = chars.next().filter(|_| chars.next().is_none());
+            let shaped = one.is_some_and(|c0| {
+                let u = c0 as u32;
+                (0x2500..=0x259F).contains(&u) || (0x2800..=0x28FF).contains(&u) || (0xE0B4..=0xE0B7).contains(&u) || (0x10FF00..=0x10FF07).contains(&u)
+            }) && shape(ctx, m, one.unwrap(), px(x), top, px(x + w) - px(x), h, fg, bg);
+            if !shaped {
+                ctx.set_fill_style_str(&css(fg));
+                let _ = ctx.set_transform(sx, 0.0, 0.0, sy, 0.0, 0.0);
+                let (gx, gy) = (x as f64 * d, y as f64 * 16.0 + m.ascent);
+                let _ = ctx.fill_text(&run, gx, gy);
+                // Icons (Nerd Font's) come from a thin outline font: drawn
+                // again half a dot over, as heavy as the VGA font's strokes.
+                if one.is_some_and(|c0| (0xE000..=0xF8FF).contains(&(c0 as u32)) || (c0 as u32) > 0xFFFF) {
+                    let _ = ctx.fill_text(&run, gx + 0.5, gy);
+                }
+                let _ = ctx.set_transform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
+            }
+        }
+        if c.f & 4 != 0 {
+            ctx.set_fill_style_str(&css(fg));
+            ctx.fill_rect(px(x), top + (15.0 * sy).round(), px(x1) - px(x), sy.round().max(1.0));
+        }
+        x = x1;
+    }
+    ctx.restore();
+    // The cursor: the VGA's two bottom scan lines, a bar, or the whole cell.
+    if let Some((cx, cy, cursor, _)) = g.cursor {
+        if cy == y && g.cursor_on {
+            if let Some(c) = g.get(cx, cy) {
+                let (fg, bg) = colors(c);
+                let w = if c.f & 16 != 0 { 2 } else { 1 };
+                let (left, width) = (px(cx), px(cx + w) - px(cx));
+                ctx.set_fill_style_str(&css(fg));
+                match cursor {
+                    0 => ctx.fill_rect(left, top + (14.0 * sy).round(), width, (2.0 * sy).round().max(1.0)),
+                    2 => ctx.fill_rect(left, top, (2.0 * sx).round().max(1.0), h),
+                    _ => {
+                        ctx.fill_rect(left, top, width, h);
+                        if !c.s.trim().is_empty() {
+                            ctx.set_font(&font);
+                            ctx.set_fill_style_str(&css(bg));
+                            let _ = ctx.set_transform(sx, 0.0, 0.0, sy, 0.0, 0.0);
+                            let _ = ctx.fill_text(&c.s, cx as f64 * d, cy as f64 * 16.0 + m.ascent);
+                            let _ = ctx.set_transform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

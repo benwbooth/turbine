@@ -18,6 +18,15 @@ use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, HtmlTextAreaElement, 
 /// The font stack: a Nerd Font for Turbine's icons where there is one.
 const FAMILY: &str = "\"UbuntuMono Nerd Font Mono\", \"JetBrainsMono Nerd Font Mono\", \"Symbols Nerd Font Mono\", \"DejaVu Sans Mono\", \"Cascadia Mono\", Consolas, monospace";
 const BASE_PX: f64 = 16.0;
+/// The zoom the desktop app starts at (its VGA cell is 9 x 21.6 at 1.0).
+const ZOOM: f64 = 0.85;
+/// The desktop app's fonts, served beside the page: the VGA ROM's glyphs
+/// (9 and 8 dots wide) and a Nerd Font for Turbine's icons.
+const FONTS: &[(&str, &str)] = &[
+    ("TurbineVGA9", "PxPlus_IBM_VGA_9x16.ttf"),
+    ("TurbineVGA8", "PxPlus_IBM_VGA_8x16.ttf"),
+    ("TurbineIcons", "UbuntuMonoNerdFontMono-Regular.ttf"),
+];
 
 struct State {
     canvas: HtmlCanvasElement,
@@ -32,6 +41,10 @@ struct State {
     /// Wheel movement not yet a whole line.
     wheel: (f64, f64),
     status: RwSignal<String>,
+    /// The VGA fonts are in: drawn as the desktop app draws.
+    vga: bool,
+    /// The style's character width in dots (9, or 8 for VB-DOS).
+    dots: u8,
 }
 
 thread_local! {
@@ -82,9 +95,10 @@ fn setup(canvas: HtmlCanvasElement, input: HtmlTextAreaElement, status: RwSignal
         status.set("This browser can't draw on a canvas".into());
         return;
     };
-    let zoom = storage().and_then(|s| s.get_item("turbine.zoom").ok().flatten()).and_then(|z| z.parse().ok()).unwrap_or(1.0f64).clamp(0.5, 3.0);
-    let m = Metrics::measure(&ctx, FAMILY, (BASE_PX * zoom * dpr()).round());
-    ST.with(|s| *s.borrow_mut() = Some(State { canvas, ctx, input: input.clone(), ws: None, grid: Grid::new(), m, zoom, last_cell: (-1, -1), wheel: (0.0, 0.0), status }));
+    let zoom = storage().and_then(|s| s.get_item("turbine.zoom2").ok().flatten()).and_then(|z| z.parse().ok()).unwrap_or(ZOOM).clamp(0.5, 3.0);
+    let m = Metrics::measure(&ctx, FAMILY, (BASE_PX * zoom / ZOOM * dpr()).round());
+    ST.with(|s| *s.borrow_mut() = Some(State { canvas, ctx, input: input.clone(), ws: None, grid: Grid::new(), m, zoom, last_cell: (-1, -1), wheel: (0.0, 0.0), status, vga: false, dots: 9 }));
+    load_fonts();
     listen_input(&input);
     listen_canvas();
     listen_window();
@@ -108,6 +122,32 @@ fn setup(canvas: HtmlCanvasElement, input: HtmlTextAreaElement, status: RwSignal
     let _ = window().set_interval_with_callback_and_timeout_and_arguments_0(blink.as_ref().unchecked_ref(), 530);
     blink.forget();
     let _ = input.focus();
+}
+
+/// The desktop app's fonts as web fonts; once they're in, the screen is
+/// drawn in VGA text mode. (Without them: the browser's monospace.)
+fn load_fonts() {
+    let set = document().fonts();
+    let mut loads = js_sys::Array::new();
+    for (family, file) in FONTS {
+        let Ok(face) = web_sys::FontFace::new_with_str(family, &format!("url(/fonts/{file})")) else { return };
+        let _ = set.add(&face);
+        match face.load() {
+            Ok(p) => {
+                loads.push(&p);
+            }
+            Err(_) => return,
+        }
+    }
+    let ok = Closure::once(move |_: JsValue| {
+        with(|st| st.vga = true);
+        refit();
+    });
+    let failed = Closure::once(move |_: JsValue| {});
+    let _ = js_sys::Promise::all(&loads).then2(&ok, &failed);
+    ok.forget();
+    failed.forget();
+    let _ = &mut loads;
 }
 
 fn window() -> web_sys::Window {
@@ -143,7 +183,7 @@ fn send(msg: &Up) {
 fn refit() {
     let size = with(|st| {
         let d = dpr();
-        st.m = Metrics::measure(&st.ctx, FAMILY, (BASE_PX * st.zoom * d).round());
+        st.m = if st.vga { Metrics::vga(st.zoom, d, st.dots) } else { Metrics::measure(&st.ctx, FAMILY, (BASE_PX * st.zoom / ZOOM * d).round()) };
         let (w, h) = (window().inner_width().ok().and_then(|v| v.as_f64()).unwrap_or(800.0), window().inner_height().ok().and_then(|v| v.as_f64()).unwrap_or(600.0));
         st.canvas.set_width((w * d).round() as u32);
         st.canvas.set_height((h * d).round() as u32);
@@ -211,7 +251,12 @@ fn retry() {
 
 fn received(d: Down) {
     match d {
-        Down::Frame { w, h, full, rows, cursor } => {
+        Down::Frame { w, h, full, rows, cursor, dots } => {
+            // (Another style's character width: the cells change size.)
+            let dots = if dots == 8 { 8 } else { 9 };
+            if with(|st| std::mem::replace(&mut st.dots, dots) != dots && st.vga) == Some(true) {
+                refit();
+            }
             with(|st| {
                 // (The new Turbine's screen: it's back.)
                 if st.status.get_untracked().starts_with("Restarting") {
@@ -320,9 +365,9 @@ fn key(e: &KeyboardEvent, up: bool) {
     if ctrl && !alt && !meta && !up && matches!(k.as_str(), "=" | "+" | "-" | "_" | "0") {
         e.prevent_default();
         with(|st| {
-            st.zoom = if k == "0" { 1.0 } else { (st.zoom * if k == "-" || k == "_" { 1.0 / 1.1 } else { 1.1 }).clamp(0.5, 3.0) };
+            st.zoom = if k == "0" { ZOOM } else { (st.zoom * if k == "-" || k == "_" { 1.0 / 1.1 } else { 1.1 }).clamp(0.5, 3.0) };
             if let Some(s) = storage() {
-                let _ = s.set_item("turbine.zoom", &st.zoom.to_string());
+                let _ = s.set_item("turbine.zoom2", &st.zoom.to_string());
             }
         });
         refit();
