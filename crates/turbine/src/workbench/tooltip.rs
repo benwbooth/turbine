@@ -35,6 +35,9 @@ pub(super) struct TipState {
     pub md: Option<String>,
     pub links: Vec<Vec<(usize, usize, String)>>,
     pub link_rects: std::cell::RefCell<Vec<(Rect, String)>>,
+    /// Where the shown tip appeared (its control, the pointer then): it
+    /// stays there while the pointer moves on, as VS Code's do.
+    pub pinned: std::cell::Cell<Option<(Rect, Point)>>,
 }
 
 /// How long a tip stays after the mouse leaves its control.
@@ -396,7 +399,15 @@ impl Workbench {
     /// slashes and its name (in the tree's colour); sizes, dates,
     /// permissions and git's status each their own.
     pub(super) fn draw_tip(&self, c: &mut Canvas, theme: &Theme) {
-        let (Some((_, text)), Some((p, _))) = (&self.tip.shown, self.tip.at) else { return };
+        let (Some((anchor, text)), Some((at, _))) = (&self.tip.shown, self.tip.at) else { return };
+        // (Where it first showed, not where the pointer is now.)
+        let p = match self.tip.pinned.get() {
+            Some((r, p)) if r == *anchor => p,
+            _ => {
+                self.tip.pinned.set(Some((*anchor, at)));
+                at
+            }
+        };
         let screen = self.screen();
         let max_w = (screen.w - 4).clamp(10, 70) as usize;
         let base = theme.scheme.tooltip;

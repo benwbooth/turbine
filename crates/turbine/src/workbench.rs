@@ -9062,6 +9062,25 @@ mod tests {
     }
 
     #[test]
+    fn a_tooltip_stays_where_it_showed() {
+        let mut wb = bench();
+        wb.dispatch(Event::Resize(100, 40));
+        wb.tip.at = Some((Point::new(10, 5), Instant::now()));
+        wb.tip.shown = Some((Rect::new(10, 5, 1, 1), "A tip".into()));
+        let mut surf = Surface::new(100, 40);
+        wb.render(&mut surf);
+        let first = wb.tip.drawn.get().unwrap();
+        // The pointer moves on (toward the tip, or past it): the tip stays put.
+        for x in [12, 20, 30] {
+            wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Moved, pos: Point::new(x, 9), mods: Mods::NONE }));
+            wb.render(&mut surf);
+            if wb.tip.shown.is_some() {
+                assert_eq!(wb.tip.drawn.get().unwrap(), first);
+            }
+        }
+    }
+
+    #[test]
     fn tooltips_linger_and_their_links_work() {
         let mut wb = bench();
         wb.dispatch(Event::Resize(100, 40));
