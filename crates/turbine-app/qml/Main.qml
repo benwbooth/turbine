@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Window
+import QtCore as QC
 import GlobalMenu
 import Turbine.Native
 
@@ -11,6 +12,31 @@ Window {
     visible: true
     color: "black"
     title: view.title
+
+    // The window's size (in pixels), and whether it was maximized, come back
+    // at the next start; until a size is saved, 200 × 64 cells as above.
+    QC.Settings {
+        id: windowPlace
+        category: "window"
+        location: QC.StandardPaths.writableLocation(QC.StandardPaths.AppConfigLocation) + "/window.ini"
+        property int width: 0
+        property int height: 0
+        property bool maximized: false
+        property bool restored: false
+        function note() {
+            if (!restored) return
+            if (win.visibility === Window.Maximized || win.visibility === Window.FullScreen) maximized = true
+            else if (win.visibility === Window.Windowed) { maximized = false; width = win.width; height = win.height }
+        }
+        Component.onCompleted: {
+            if (width >= 320 && height >= 200) { win.width = width; win.height = height }
+            if (maximized) win.showMaximized()
+            restored = true
+        }
+    }
+    onWidthChanged: windowPlace.note()
+    onHeightChanged: windowPlace.note()
+    onVisibilityChanged: windowPlace.note()
 
     // Turbine's menus in the desktop's global menu bar (hearth/arbor,
     // Plasma): the DOS menu bar stays in the window too.

@@ -83,6 +83,15 @@ impl Workbench {
             "folders": self.shell.explorer.extra.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
             "breakpoints": bps,
             "terminal": self.windows.iter().any(|w| w.term.is_some() && w.dock.is_some()),
+            // The side bars' widths, the panel's height, which are shown and
+            // on which tab, and the Explorer's sections (open, rows).
+            "dock": {
+                "left": part_json(&self.shell.dock.left),
+                "bottom": part_json(&self.shell.dock.bottom),
+                "right": part_json(&self.shell.dock.right),
+                "maximized": self.shell.dock.maximized,
+                "sections": self.shell.dock.sections.iter().map(|(_, open, rows)| json!([open, rows])).collect::<Vec<_>>(),
+            },
         })
     }
 
@@ -226,6 +235,21 @@ impl Workbench {
             self.windows.remove(0);
             self.renumber();
         }
+        let d = &v["dock"];
+        if d.is_object() {
+            let dock = &mut self.shell.dock;
+            restore_part(&mut dock.left, &d["left"]);
+            restore_part(&mut dock.bottom, &d["bottom"]);
+            restore_part(&mut dock.right, &d["right"]);
+            dock.maximized = d["maximized"].as_bool().unwrap_or(false);
+            if let Some(secs) = d["sections"].as_array().filter(|a| a.len() == dock.sections.len()) {
+                for ((_, open, rows), saved) in dock.sections.iter_mut().zip(secs) {
+                    *open = saved[0].as_bool().unwrap_or(*open);
+                    *rows = saved[1].as_i64().map_or(*rows, |r| r as i32);
+                }
+            }
+            self.layout_dock();
+        }
         if v["terminal"].as_bool() == Some(true) && !self.windows.iter().any(|w| w.term.is_some()) {
             self.new_terminal(Vec::new());
             self.layout_dock();
@@ -299,4 +323,21 @@ fn read_session(dir: &Path, open_before: &HashSet<PathBuf>) -> Option<Restored> 
         docs.push((doc, f.clone()));
     }
     Some(Restored { v, folders, breakpoints, docs })
+}
+
+fn part_json(p: &crate::dock::Part) -> Value {
+    json!({"size": p.size, "visible": p.visible, "active": p.active})
+}
+
+/// A side bar or the panel as last time (its tabs are the app's own).
+fn restore_part(p: &mut crate::dock::Part, v: &Value) {
+    if let Some(size) = v["size"].as_i64() {
+        p.size = (size as i32).max(1);
+    }
+    if let Some(vis) = v["visible"].as_bool() {
+        p.visible = vis && !p.tabs.is_empty();
+    }
+    if let Some(a) = v["active"].as_u64() {
+        p.active = (a as usize).min(p.tabs.len().saturating_sub(1));
+    }
 }
