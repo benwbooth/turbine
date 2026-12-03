@@ -9,7 +9,36 @@ use super::*;
 /// The thinking levels: (setting, shown).
 pub(super) const THINKING: [(&str, &str); 5] = [("", "Default"), ("off", "Off"), ("low", "Low"), ("medium", "Medium"), ("high", "High")];
 
+/// The AI's typing speeds: (characters a second, name, note).
+pub(super) const SPEEDS: [(f64, &str, &str); 5] = [
+    (30.0, "Slow", "30 characters a second: every keystroke to watch"),
+    (60.0, "Steady", "60 a second"),
+    (120.0, "Fast", "120 a second (the default)"),
+    (400.0, "Very Fast", "400 a second"),
+    (0.0, "Instant", "as fast as it can"),
+];
+
+/// A typing speed's name: a preset's, else its number.
+pub(super) fn speed_label(cps: f64) -> String {
+    SPEEDS.iter().find(|(c, _, _)| (*c - cps).abs() < 0.5).map_or_else(|| format!("{cps} a second"), |(_, n, _)| n.to_string())
+}
+
+/// A typing speed from its name or a number.
+pub(super) fn speed_of(value: &str) -> Option<f64> {
+    let v = value.trim();
+    SPEEDS.iter().find(|(_, n, _)| n.eq_ignore_ascii_case(v)).map(|(c, _, _)| *c).or_else(|| v.split_whitespace().next()?.parse::<f64>().ok()).map(|n| n.clamp(0.0, 10_000.0))
+}
+
 impl Workbench {
+    /// The AI's typing speed to pick, from a list at `at` (AI > Typing Speed).
+    pub(super) fn speed_popup(&mut self, at: Point) {
+        let items: Vec<(String, String)> = SPEEDS.iter().map(|(_, n, note)| (n.to_string(), note.to_string())).collect();
+        let mut popup = ListPopup::new(items);
+        popup.sel = SPEEDS.iter().position(|(c, _, _)| (*c - self.driver.cps).abs() < 0.5).unwrap_or(2);
+        popup.place(at, self.screen());
+        self.status_menu = Some((popup, at, SPEEDS.iter().map(|(c, _, _)| format!("speed:{c}")).collect()));
+    }
+
     /// The thinking level's name for the picker.
     fn thinking_label(&self) -> &'static str {
         let cur = self.chat_thinking.as_deref().unwrap_or("");
@@ -102,6 +131,11 @@ impl Workbench {
         if let Some(name) = a.strip_prefix("chatmodel:") {
             self.setting_set("chat_model", name);
             self.save_look();
+            true
+        } else if let Some(v) = a.strip_prefix("speed:") {
+            self.setting_set("agent_speed", v);
+            self.save_look();
+            self.say(format!("The AI types {}", speed_label(self.driver.cps).to_lowercase()));
             true
         } else if let Some(l) = a.strip_prefix("thinking:") {
             self.setting_set("thinking", l);

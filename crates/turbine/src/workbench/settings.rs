@@ -60,7 +60,7 @@ const DEFS: &[Def] = &[
     Def { key: "chat_model", category: "AI", label: "Chat model", description: "The model for the chat, Ctrl+K and the agent (from hearth's AI hub, or Ollama / llama.cpp).", kind: Kind::Choice },
     Def { key: "thinking", category: "AI", label: "Thinking", description: "How hard a reasoning model thinks before it answers: Default (the model's own way), Off, Low, Medium or High. More is slower; you watch it think in the chat.", kind: Kind::Choice },
     Def { key: "chat_agent", category: "AI", label: "Chat sends to the agent", description: "The chat field starts in Agent mode (Ctrl+. switches it).", kind: Kind::Bool },
-    Def { key: "agent_speed", category: "Agent", label: "Typing speed", description: "Characters a second the agent types at, so you can watch it work (0: as fast as it can).", kind: Kind::Text },
+    Def { key: "agent_speed", category: "Agent", label: "AI typing speed", description: "How fast the AI types as it works the IDE, so you can watch it: Slow (30 characters a second), Steady (60), Fast (120, the default), Very Fast (400) or Instant. Also AI > Typing Speed.", kind: Kind::Choice },
 ];
 
 fn def(key: &str) -> Option<&'static Def> {
@@ -110,7 +110,7 @@ impl Workbench {
             "chat_model" => self.chat_model().map(|m| m.name).unwrap_or_else(|| "(none yet)".into()),
             "thinking" => self.chat_thinking.clone().map_or("Default".into(), |t| super::chat_pickers::THINKING.iter().find(|(k, _)| *k == t).map_or(t.clone(), |(_, l)| l.to_string())),
             "chat_agent" => b(self.shell.chat_agent),
-            "agent_speed" => format!("{}", self.driver.cps),
+            "agent_speed" => super::chat_pickers::speed_label(self.driver.cps),
             _ => String::new(),
         }
     }
@@ -124,6 +124,7 @@ impl Workbench {
             "cursor_style" => vec!["Block".into(), "Underline".into(), "Bar".into()],
             "chat_model" => self.ai.as_ref().map(|a| a.models.iter().filter(|m| m.chat).map(|m| m.name.clone()).collect()).unwrap_or_default(),
             "thinking" => super::chat_pickers::THINKING.iter().map(|(_, l)| l.to_string()).collect(),
+            "agent_speed" => super::chat_pickers::SPEEDS.iter().map(|(_, n, _)| n.to_string()).collect(),
             _ => Vec::new(),
         }
     }
@@ -272,8 +273,8 @@ impl Workbench {
             }
             "chat_agent" => self.shell.chat_agent = on,
             "agent_speed" => {
-                if let Ok(n) = value.trim().parse::<f64>() {
-                    self.driver.cps = n.clamp(0.0, 10_000.0);
+                if let Some(n) = super::chat_pickers::speed_of(value) {
+                    self.driver.cps = n;
                 }
             }
             _ => {}

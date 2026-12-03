@@ -1108,6 +1108,7 @@ fn menus() -> Vec<Menu> {
                 it("Model Se~r~vers...", "", "ai.servers"),
                 sep(),
                 it("Show Thin~k~ing and Steps", "", "chat.thinking"),
+                it("Typing Spee~d~...", "", "ai.speed"),
                 it("~N~ew Chat", "", "chat.new"),
                 it("New Tem~p~orary Chat", "", "chat.temp"),
                 it("C~h~ats...", "", "chat.list"),
@@ -4524,6 +4525,10 @@ impl Workbench {
                 self.show_help("Keyboard", &md);
             }
             "agent.demo" => self.queue_demo(),
+            "ai.speed" => {
+                let s = self.screen();
+                self.speed_popup(Point::new(s.w / 2 - 20, 2));
+            }
             "agent.resume" => {
                 if self.ai_working() {
                     self.agent_go_on();
@@ -10587,6 +10592,22 @@ mod tests {
     }
 
     #[test]
+    fn the_ai_typing_speed_is_picked_from_the_ai_menu_and_settings() {
+        let (dir, mut wb) = project("speed");
+        wb.run_command("ai.speed");
+        let acts = wb.status_menu.as_ref().unwrap().2.clone();
+        assert!(acts.contains(&"speed:0".to_string()) && acts.contains(&"speed:30".to_string()));
+        assert!(wb.chat_picker_choice("speed:30"));
+        assert_eq!(wb.driver.cps, 30.0);
+        assert_eq!(wb.setting_value("agent_speed"), "Slow");
+        wb.setting_set("agent_speed", "Very Fast");
+        assert_eq!(wb.driver.cps, 400.0);
+        wb.setting_set("agent_speed", "75");
+        assert_eq!((wb.driver.cps, wb.setting_value("agent_speed")), (75.0, "75 a second".to_string()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn the_wheel_glides_on_more_in_a_long_file() {
         let coast = |lines: usize| -> usize {
             let (dir, mut wb) = project(&format!("glide{lines}"));
@@ -11986,22 +12007,22 @@ mod tests {
         keys(&mut wb, &["Enter"]);
         assert_eq!((wb.theme.style.name, wb.theme.scheme.name), ("VB-DOS", "VB-DOS"));
         assert!(wb.dialog.as_ref().is_some_and(|d| d.kind == "settings"), "Settings stays open");
-        // A typed value: the agent's typing speed.
+        // The AI's typing speed, from its list.
         keys(&mut wb, &["Shift+Tab"]);
         for _ in 0..13 {
             keys(&mut wb, &["Backspace"]);
         }
         run(&mut wb, json!({"cmd": "type", "text": "typing speed"}));
         keys(&mut wb, &["Tab", "Enter"]);
-        run(&mut wb, json!({"cmd": "type", "text": "120"}));
+        run(&mut wb, json!({"cmd": "click", "target": "listitem:Very Fast"}));
         keys(&mut wb, &["Enter"]);
-        assert_eq!(wb.driver.cps, 120.0);
+        assert_eq!(wb.driver.cps, 400.0);
         // Kept: a new start reads them back.
-        wait_until(&mut wb, "look.json", |_| std::fs::read_to_string(&look).is_ok_and(|t| t.contains("\"agent_speed\": 120")));
+        wait_until(&mut wb, "look.json", |_| std::fs::read_to_string(&look).is_ok_and(|t| t.contains("\"agent_speed\": 400")));
         let mut wb2 = Workbench::new(&[dir.clone()]);
         wb2.set_look_path(look);
         wait_until(&mut wb2, "the session", |w| w.session.restoring.is_none());
-        assert_eq!((wb2.theme.style.name, wb2.shell.minimap, wb2.driver.cps), ("VB-DOS", Some(false), 120.0));
+        assert_eq!((wb2.theme.style.name, wb2.shell.minimap, wb2.driver.cps), ("VB-DOS", Some(false), 400.0));
         // (look.json may still be being written off the UI thread.)
         let _ = std::fs::remove_dir_all(&dir);
     }
