@@ -344,6 +344,9 @@ pub fn detect(path: Option<&Path>, first_line: &str) -> Option<String> {
     if l.to_ascii_lowercase().starts_with("<!doctype html") || l.starts_with("<html") {
         return Some("html".into());
     }
+    // (Untitled: one line is too little for the MIME magic - "def f(x):"
+    // reads as Ruby - so guess() weighs all of the text instead.)
+    path?;
     // Then the desktop's MIME database (shared-mime-info, as grove and
     // the file managers use): its globs for the name, its magic for the
     // first line, and each type's parents in turn.
@@ -1570,6 +1573,9 @@ mod tests {
 
     #[test]
     fn detects_languages() {
+        // (Untitled, no #!: left to guess(), which reads all of it.)
+        assert_eq!(detect(None, "def f(x):"), None);
+        assert_eq!(guess("def f(x):\n    return x\nimport os\n"), Some("python"));
         assert_eq!(detect(Some(Path::new("a/b.rs")), "").as_deref(), Some("rust"));
         assert_eq!(detect(None, "#!/usr/bin/env python3").as_deref(), Some("python"));
         assert_eq!(detect(Some(Path::new("Makefile")), "").as_deref(), Some("make"));
