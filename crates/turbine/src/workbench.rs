@@ -622,6 +622,8 @@ pub struct Workbench {
     agent_focus: Focus,
     /// Messages sent while the AI worked: they go to it once it's done.
     chat_queue: Vec<String>,
+    /// Input the lock kept from the IDE: it flashes.
+    lock_flash: Option<Instant>,
     /// The chat's CLI conversation to go on with: (which CLI, model and
     /// project; its session id).
     chat_cli_session: Option<(String, String)>,
@@ -1273,6 +1275,7 @@ impl Workbench {
             pending_resume: None,
             agent_focus: Focus::Editors,
             chat_queue: Vec::new(),
+            lock_flash: None,
             chat_cli_session: None,
             session_terms: HashMap::new(),
             session_terms_at: None,
@@ -2638,6 +2641,9 @@ impl Workbench {
             self.say("The AI gets this when it's done");
             return;
         }
+        // (A pause left from a turn that ended paused: not this one's.)
+        self.driver.paused = false;
+        self.agent_hold = None;
         // (The agent's own focus: where the person is, unless that's the chat.)
         self.agent_focus = if self.shell.focus == Focus::Chat { Focus::Editors } else { self.shell.focus };
         let label = if model.label.is_empty() { model.name.clone() } else { model.label.clone() };
@@ -4471,7 +4477,7 @@ impl Workbench {
             }
             "agent.demo" => self.queue_demo(),
             "agent.resume" => {
-                if self.driver.busy() {
+                if self.ai_working() {
                     self.agent_go_on();
                 } else {
                     self.say("No agent is waiting to go on");
@@ -5146,38 +5152,96 @@ impl Workbench {
     /// for that (not to go on to the app). Once paused, the keys are the
     /// person's again (AI > Resume Agent lets it go on).
     fn human_input(&mut self, ev: &Event) -> bool {
-        if !self.driver.busy() {
+        if !self.ai_working() {
             return false;
         }
-        let driving = !self.driver.paused;
+        let paused = self.driver.paused;
+        let on_lock = |wb: &Self, p: Point| wb.lock_rect().is_some_and(|r| r.contains(p));
         match ev {
+            // The lock: a click pauses the AI (the IDE is yours), another
+            // lets it go on.
+            Event::Mouse(MouseEvent { kind: MouseKind::Down(_), pos, .. }) if on_lock(self, *pos) => {
+                if paused {
+                    self.agent_go_on();
+                    self.say(format!("{} goes on", self.driver.agent_name));
+                } else {
+                    self.agent_pause();
+                }
+                true
+            }
+            Event::Mouse(m) if on_lock(self, m.pos) => !matches!(m.kind, MouseKind::Moved),
             Event::Key(k) if k.key == Key::Esc && self.shell.focus == Focus::Chat && (self.chat.popup.is_some() || self.shell.chat_box.anchor.is_some()) => false,
-            Event::Key(k) if k.key == Key::Esc => {
+            Event::Key(k) if k.key == Key::Esc && k.kind != KeyKind::Release => {
                 self.driver.cancel();
                 self.say("Agent stopped");
                 self.stop_agent("you pressed Esc");
-                driving
+                true
             }
-            Event::Key(k) if k.kind == KeyKind::Release => driving,
-            // (Typing in the chat, or clicking in it: the person's own,
-            // beside the agent's work - it goes on.)
-            Event::Key(_) if self.shell.focus == Focus::Chat => false,
-            Event::Mouse(MouseEvent { kind: MouseKind::Down(_), pos, .. }) if self.chat_part_rect().is_some_and(|r| r.contains(*pos)) => false,
-            Event::Key(_) | Event::Mouse(MouseEvent { kind: MouseKind::Down(_), .. }) => {
-                let now = Instant::now();
-                if driving {
-                    // (Where the agent was working, to put back when it goes on.)
-                    let held = matches!(ev, Event::Key(k) if k.key == Key::Char(' '));
-                    self.agent_hold = Some(AgentHold { last: now, held, focus: self.shell.focus, front: self.windows.last().map(|w| w.win.id) });
-                } else if let Some(h) = &mut self.agent_hold {
-                    h.last = now;
+            _ if paused => false,
+            // (The AI asking the person - may it run this? - is theirs to answer.)
+            _ if self.dialog.as_ref().is_some_and(|d| matches!(d.kind.as_str(), "sock_approve" | "agent_approve")) => false,
+            // (The chat is always yours: typing and clicking in it, and its
+            // lists - @, the chats, the models - wherever they open.)
+            _ if self.chat.popup.is_some() || (self.status_menu.is_some() && self.shell.focus == Focus::Chat) => false,
+            Event::Key(_) | Event::Paste(_) if self.shell.focus == Focus::Chat => false,
+            Event::Mouse(m) if self.chat_part_rect().is_some_and(|r| r.contains(m.pos)) => false,
+            Event::Mouse(m) if matches!(m.kind, MouseKind::Moved) => false,
+            // Anything else while it works: locked (the lock flashes).
+            Event::Key(_) | Event::Paste(_) | Event::Mouse(_) => {
+                if !matches!(ev, Event::Key(k) if k.kind == KeyKind::Release) && !matches!(ev, Event::Mouse(MouseEvent { kind: MouseKind::Up(_), .. })) {
+                    self.lock_flash = Some(Instant::now());
                 }
-                self.driver.paused = true;
-                // (The key that paused it is only that; a click goes on.)
-                driving && matches!(ev, Event::Key(_))
+                true
             }
             _ => false,
         }
+    }
+
+    /// The AI is at work in this chat (thinking, or driving the IDE).
+    fn ai_working(&self) -> bool {
+        self.agent.is_some() || self.cli_agent.is_some() || self.driver.busy()
+    }
+
+    /// The person takes the IDE back: the AI waits (its next action doesn't
+    /// run) until the lock is clicked again.
+    fn agent_pause(&mut self) {
+        self.agent_hold = Some(AgentHold { last: Instant::now(), held: true, focus: if self.shell.focus == Focus::Chat { self.agent_focus } else { self.shell.focus }, front: self.windows.iter().rev().find(|w| w.special != Some("chat")).map(|w| w.win.id) });
+        self.driver.paused = true;
+        self.say(format!("{} paused: the IDE is yours - click the lock to let it go on", self.driver.agent_name));
+    }
+
+    /// The lock's text, while the AI works.
+    fn lock_label(&self, icons: bool) -> Option<String> {
+        if !self.ai_working() {
+            return None;
+        }
+        let (i, t) = if self.driver.paused {
+            (if icons { "\u{f09c}" } else { "||" }, "AI PAUSED - the IDE is yours.  Click here to let it go on")
+        } else {
+            (if icons { "\u{f023}" } else { "##" }, "AI WORKING - the IDE is locked (the chat isn't).  Click here to pause")
+        };
+        Some(format!("{i}  {t}  {i}"))
+    }
+
+    /// The lock: a big button across the foot of the editors.
+    fn lock_rect(&self) -> Option<Rect> {
+        let label = self.lock_label(true)?;
+        let d = self.desktop();
+        let w = (str_width(&label) as i32 + 6).min(d.w);
+        Some(Rect::new(d.x + (d.w - w) / 2, d.bottom() - 4, w, 3))
+    }
+
+    fn draw_lock(&self, c: &mut Canvas, theme: &Theme) {
+        let (Some(r), Some(label)) = (self.lock_rect(), self.lock_label(theme.style.icons)) else { return };
+        let flash = self.lock_flash.is_some_and(|t| t.elapsed() < Duration::from_millis(400));
+        let (fg, bg) = if self.driver.paused { (vga::WHITE, vga::BLUE) } else { (vga::BLACK, vga::YELLOW) };
+        let (fg, bg) = if flash { (bg, fg) } else { (fg, bg) };
+        let mut st = Style::new(fg, bg);
+        st.attrs.bold = true;
+        c.fill(r, " ", st);
+        turbine_ui::frame::draw_frame(c, r, turbine_ui::theme::DOUBLE, st);
+        let x = r.x + (r.w - str_width(&label) as i32) / 2;
+        c.print(x.max(r.x + 1), r.y + 1, &label, st);
     }
 
     /// A paused agent goes on: where it was working comes back to the front.
@@ -5187,7 +5251,12 @@ impl Workbench {
             if let Some(id) = h.front {
                 self.activate_window_id(id);
             }
-            self.shell.focus = h.focus;
+            // (The person in the chat stays there: the agent has its own focus.)
+            if self.shell.focus == Focus::Chat {
+                self.agent_focus = h.focus;
+            } else {
+                self.shell.focus = h.focus;
+            }
         }
     }
 
@@ -7380,13 +7449,11 @@ impl Workbench {
             }
         }
         let cmdline = vim_line.and_then(|(_, c)| c);
-        self.status.message = if self.driver.busy() {
-            Some(if self.driver.paused && self.agent_hold.as_ref().is_some_and(|h| !h.held) {
-                format!("⏸ {} waits while you type or click - it goes on once you stop (Space holds it, Esc stops)", self.driver.agent_name)
-            } else if self.driver.paused {
-                format!("⏸ {} paused: your keys are yours - AI > Resume Agent goes on, Esc stops", self.driver.agent_name)
+        self.status.message = if self.ai_working() {
+            Some(if self.driver.paused {
+                format!("⏸ {} paused - click the lock to go on, Esc stops", self.driver.agent_name)
             } else {
-                format!("► {} - Esc stops, Space pauses", self.driver.agent_name)
+                format!("🔒 {} works - click the lock to pause, Esc stops", self.driver.agent_name)
             })
         } else if let Some((line, _, _)) = &cmdline {
             Some(line.clone())
@@ -7481,6 +7548,7 @@ impl Workbench {
             d.draw_overlays(&mut c, &theme);
         }
         self.menubar.draw_dropdown(&mut c, &theme, screen);
+        self.draw_lock(&mut c, &theme);
         // The agent's pointer: a highlighted cell, like a DOS mouse cursor.
         if let Some(p) = self.driver.pointer {
             if self.driver.busy() {
@@ -10225,35 +10293,42 @@ mod tests {
     }
 
     #[test]
-    fn a_paused_or_finished_agent_leaves_the_keys_alone() {
+    fn the_lock_keeps_the_ide_from_the_person_until_they_click_it() {
         let (dir, mut wb) = project("agentkeys");
         wb.open_path(&dir.join("notes.md"));
-        // An agent's steps queued (a long wait), then the person types: the
-        // first key pauses it, the rest type.
+        // An agent's steps queued (a long wait): the IDE is locked - keys
+        // and clicks outside the chat do nothing; the lock shows.
         wb.driver.cps = 0.0;
         wb.driver.queue.push_back(crate::agent::Step::WaitText("never shows".into(), Duration::from_secs(300)));
         wb.tick(Instant::now());
-        assert!(wb.driver.busy());
+        let lock = wb.lock_rect().expect("the lock shows");
         wb.event(Event::Key(KeyEvent::plain(Key::Char('x'))));
+        assert!(!wb.driver.paused && wb.lock_flash.is_some());
+        let text = wb.windows.last().unwrap().ed.doc.rope.to_string();
+        assert!(!text.contains('x'), "{text:?}");
+        // Its click pauses the agent: the keys are the person's.
+        let click = |wb: &mut Workbench, p: Point| {
+            wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Down(turbine_ui::event::Button::Left), pos: p, mods: Mods::NONE }));
+            wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Up(turbine_ui::event::Button::Left), pos: p, mods: Mods::NONE }));
+        };
+        click(&mut wb, Point::new(lock.x + 2, lock.y + 1));
         assert!(wb.driver.paused);
         for c in "hi".chars() {
             wb.event(Event::Key(KeyEvent::plain(Key::Char(c))));
         }
         let text = wb.windows.last().unwrap().ed.doc.rope.to_string();
-        assert!(text.contains("hi") && !text.contains('x'), "{text:?}");
-        // Quiet a moment, it goes on by itself, back where it was.
-        wb.tick(Instant::now() + AGENT_QUIET + Duration::from_millis(10));
+        assert!(text.contains("hi"), "{text:?}");
+        // Paused, it stays paused however long; a click again: it goes on.
+        wb.tick(Instant::now() + Duration::from_secs(30));
+        assert!(wb.driver.paused);
+        let lock = wb.lock_rect().unwrap();
+        click(&mut wb, Point::new(lock.x + 2, lock.y + 1));
         assert!(!wb.driver.paused && wb.driver.busy());
-        // Space holds it: quiet or not, it waits for Resume.
-        wb.event(Event::Key(KeyEvent::plain(Key::Char(' '))));
-        assert!(wb.driver.paused);
-        wb.tick(Instant::now() + AGENT_QUIET * 2);
-        assert!(wb.driver.paused);
-        // Resume goes on; Esc stops it, and the keys type after.
-        wb.run_command("agent.resume");
-        assert!(!wb.driver.paused);
+        // Esc stops it; then the keys are the person's, and no lock.
         wb.event(Event::Key(KeyEvent::plain(Key::Esc)));
-        assert!(!wb.driver.busy());
+        assert!(!wb.driver.busy() && wb.lock_rect().is_none());
+        wb.event(Event::Key(KeyEvent::plain(Key::Char('z'))));
+        assert!(wb.windows.last().unwrap().ed.doc.rope.to_string().contains('z'));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
