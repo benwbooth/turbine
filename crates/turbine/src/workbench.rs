@@ -5783,6 +5783,13 @@ impl Workbench {
     }
 
     fn key_inner(&mut self, k: KeyEvent) {
+        // (Esc on a tooltip's popup closes it.)
+        if k.key == Key::Esc && k.kind != KeyKind::Release && self.dialog.is_none() && self.shell.focus == Focus::Editors && self.windows.last().is_some_and(|w| self.is_tip_window(w.win.id)) {
+            let id = self.windows.last().map(|w| w.win.id);
+            self.close_tip_windows(None);
+            let _ = id;
+            return;
+        }
         if self.field_clipboard_key(&k) {
             return;
         }
@@ -6332,6 +6339,11 @@ impl Workbench {
         // then the box's own text (selecting, its menu).
         if self.dialog.is_none() && (self.chat_popup_mouse(&m) || self.chat_box_mouse(&m)) {
             return;
+        }
+        // (A click anywhere but a tooltip's popup closes it, as Eclipse's.)
+        if matches!(m.kind, MouseKind::Down(_)) && self.dialog.is_none() {
+            let on = self.windows.iter().rev().find(|w| w.dock.is_none() && w.win.rect.contains(m.pos)).map(|w| w.win.id).filter(|id| self.is_tip_window(*id));
+            self.close_tip_windows(on);
         }
         if matches!(m.kind, MouseKind::Down(Button::Left)) {
             self.page_press = self.dialog.is_none();
@@ -11297,9 +11309,10 @@ mod tests {
         assert_eq!(w.win.title, "PathBuf");
         assert!(w.win.closable && !w.win.zoomed);
         let id = w.win.id;
-        // Open Editors names it by its title (the bench's own empty editor is the one Untitled).
+        // A popup, not an editor: not in Open Editors, no tab, not kept.
         wb.update_open_editors();
-        assert!(wb.shell.open_editors.rows.iter().filter(|r| r.text == "PathBuf").count() == 1 && wb.shell.open_editors.rows.iter().filter(|r| r.text == "Untitled").count() == 1, "{:?}", wb.shell.open_editors.rows.iter().map(|r| r.text.clone()).collect::<Vec<_>>());
+        assert!(!wb.shell.open_editors.rows.iter().any(|r| r.text == "PathBuf"), "{:?}", wb.shell.open_editors.rows.iter().map(|r| r.text.clone()).collect::<Vec<_>>());
+        assert!(!wb.windows_json()["windows"].as_array().unwrap().iter().any(|v| v["id"] == json!(id)), "not kept in the session");
         assert!(matches!(wb.preview.previews[&id].kind, preview::PageKind::Doc { back: false, forward: false, browser: false }), "nothing to go to: no buttons");
         // Its [×] drawn in the frame.
         wb.render(&mut surf);
@@ -11343,6 +11356,18 @@ mod tests {
         wb.tick(Instant::now());
         assert!(!wb.windows.iter().any(|w| w.win.id == id));
         assert!(!wb.docwins.nav.contains_key(&id));
+        // A click anywhere else closes one, as Eclipse's focused hover; so does Esc.
+        let d = wb.desktop();
+        wb.open_doc_window("Again", "# Again\n\nwords\n", Rect::new(d.x + 40, d.y + 2, 10, 1));
+        let r = wb.windows.last().unwrap().win.rect;
+        let away = Point::new(if r.x > d.x + 2 { d.x + 1 } else { r.right() + 1 }, d.bottom() - 2);
+        assert!(!r.contains(away));
+        wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Down(Button::Left), pos: away, mods: Mods::NONE }));
+        assert!(!wb.windows.iter().any(|w| w.win.title == "Again"), "a click away closed it");
+        wb.open_doc_window("Again", "# Again\n\nwords\n", Rect::new(d.x + 40, d.y + 2, 10, 1));
+        wb.shell.focus = Focus::Editors;
+        wb.event(Event::Key(KeyEvent::plain(Key::Esc)));
+        assert!(!wb.windows.iter().any(|w| w.win.title == "Again"), "Esc closed it");
     }
 
     #[test]

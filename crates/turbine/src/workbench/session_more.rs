@@ -83,6 +83,10 @@ impl Workbench {
     pub(super) fn windows_json(&self) -> Value {
         let mut out = Vec::new();
         for w in &self.windows {
+            // (A tooltip's popup is gone with the moment: not kept.)
+            if self.is_tip_window(w.win.id) {
+                continue;
+            }
             let mut v = json!({
                 "id": w.win.id,
                 "rect": rect_json(w.win.rect),

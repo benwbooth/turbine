@@ -115,6 +115,27 @@ impl Workbench {
         }
     }
 
+    /// A tooltip made a window: a popup as Eclipse's focused hover, not an
+    /// editor - no tab, not in Open Editors or the session; Esc or a click
+    /// anywhere else closes it.
+    pub(super) fn is_tip_window(&self, id: u32) -> bool {
+        self.docwins.nav.contains_key(&id)
+    }
+
+    /// Close the tooltips' popups (but `keep`).
+    pub(super) fn close_tip_windows(&mut self, keep: Option<u32>) {
+        let ids: Vec<u32> = self.windows.iter().map(|w| w.win.id).filter(|id| self.is_tip_window(*id) && Some(*id) != keep).collect();
+        if ids.is_empty() {
+            return;
+        }
+        self.windows.retain(|w| !ids.contains(&w.win.id));
+        for id in &ids {
+            self.docwins.nav.remove(id);
+            self.preview.previews.remove(id);
+        }
+        self.renumber();
+    }
+
     /// The page's kind: Back, Forward and Browser shown only when they
     /// can go somewhere.
     fn docwin_kind(&self, id: u32) -> preview::PageKind {

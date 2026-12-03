@@ -253,7 +253,8 @@ impl Workbench {
 
     /// A group's windows, oldest first (its tabs' order).
     pub(super) fn group_windows(&self, g: u32) -> Vec<u32> {
-        let mut v: Vec<u32> = self.windows.iter().filter(|w| w.dock.is_none() && self.groups.of.get(&w.win.id).is_none_or(|x| *x == g)).map(|w| w.win.id).collect();
+        // (A tooltip's popup isn't an editor: no tab, not in Open Editors.)
+        let mut v: Vec<u32> = self.windows.iter().filter(|w| w.dock.is_none() && !self.is_tip_window(w.win.id) && self.groups.of.get(&w.win.id).is_none_or(|x| *x == g)).map(|w| w.win.id).collect();
         if self.group_count() > 1 {
             v.retain(|id| self.groups.of.get(id) == Some(&g));
         }
@@ -264,7 +265,7 @@ impl Workbench {
 
     /// A group's editor in front.
     pub(super) fn group_front(&self, g: u32) -> Option<u32> {
-        self.windows.iter().rev().find(|w| w.dock.is_none() && self.groups.of.get(&w.win.id).is_none_or(|x| *x == g)).map(|w| w.win.id)
+        self.windows.iter().rev().find(|w| w.dock.is_none() && !self.is_tip_window(w.win.id) && self.groups.of.get(&w.win.id).is_none_or(|x| *x == g)).map(|w| w.win.id)
     }
 
     /// Split Right (`across`) or Down (after; else Left / Up): the file in
