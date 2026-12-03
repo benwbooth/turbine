@@ -10664,6 +10664,14 @@ mod tests {
         assert_eq!(folds(&wb).len(), 2);
         wb.run_command("chat.thinking");
         assert!(folds(&wb).is_empty(), "shown again");
+        // A chat shown (switched to, or the one restored at start) folds
+        // while thinking's hidden, and a restart's leftover "thinking" line goes.
+        wb.run_command("chat.thinking");
+        wb.run_command("chat.new");
+        wb.chat_show(Some(chat_threads::ChatThread { id: 7, title: "old".into(), log: "## Model\n\n*Thought*\n> hmm\n\n⠸ thinking..  4 s\nDone.\n".into(), history: Vec::new(), cli_session: None, saved: true }), false);
+        assert_eq!(folds(&wb).len(), 1);
+        let log = wb.windows.iter().find(|w| w.special == Some("chat")).unwrap().ed.doc.rope.to_string();
+        assert!(!log.contains("thinking.."), "{log:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -157,7 +157,7 @@ impl Workbench {
     }
 
     /// Show a chat (its log, conversation, session) or a new empty one.
-    fn chat_show(&mut self, t: Option<ChatThread>, temporary: bool) {
+    pub(super) fn chat_show(&mut self, t: Option<ChatThread>, temporary: bool) {
         let (meta, log) = match t {
             Some(t) => {
                 self.chat_history = t.history;
@@ -167,6 +167,9 @@ impl Workbench {
             None => (ChatMeta { temporary, ..Default::default() }, "# AI Chat\n".to_string()),
         };
         self.chat_meta = meta;
+        // (A "thinking" line a restart left behind: not part of the chat.)
+        let spin = |l: &str| l.chars().next().is_some_and(|c| ('\u{2800}'..='\u{28ff}').contains(&c)) && l.contains(" thinking");
+        let log = if log.lines().any(spin) { log.lines().filter(|l| !spin(l)).collect::<Vec<_>>().join("\n") + "\n" } else { log };
         self.chat_streaming = None;
         self.chat_wait = None;
         if !self.windows.iter().any(|w| w.special == Some("chat")) {
@@ -174,11 +177,16 @@ impl Workbench {
         }
         if let Some(w) = self.windows.iter_mut().find(|w| w.special == Some("chat")) {
             w.ed.doc = Document::from_str(&log);
+            w.ed.folds.clear();
             w.ed.doc.dirty = false;
             w.ed.cursor = w.ed.doc.rope.len_chars();
             w.ed.scroll_y = w.ed.doc.len_lines().saturating_sub(1);
             w.ed.ensure_cursor_visible();
             w.ed.line_bg = chat_line_colours(&w.ed.doc);
+        }
+        // (Thinking folded away while it's hidden.)
+        if !self.chat_show_thinking {
+            self.chat_fold_thinking();
         }
         self.session_chat_changed();
         self.shell.focus = Focus::Chat;
