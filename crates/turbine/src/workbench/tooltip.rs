@@ -229,7 +229,28 @@ impl Workbench {
             w.lsp_sent = Some(v);
         }
         let id = c.hover(&path, Pos { line: line as u32, character: lsp::utf16_col(&text, byte) });
-        self.tip.hover = Some((key, id, Rect::new(p.x, p.y, 1, 1)));
+        let anchor = self.word_anchor(p);
+        self.tip.hover = Some((key, id, anchor));
+    }
+
+    /// The word under the mouse in the front editor, on the screen: a tip
+    /// about it stays put while the mouse moves over the word (not a new
+    /// one at each cell, following the mouse).
+    fn word_anchor(&self, p: Point) -> Rect {
+        let one = Rect::new(p.x, p.y, 1, 1);
+        let Some(w) = self.windows.last() else { return one };
+        let Some(ch) = w.ed.char_at(p) else { return one };
+        let (line, _) = w.ed.doc.char_to_line_byte(ch);
+        let start = w.ed.doc.rope.line_to_char(line);
+        let chars: Vec<char> = w.ed.doc.line(line).chars().collect();
+        let i = ch - start;
+        let word = |c: &char| c.is_alphanumeric() || *c == '_';
+        if !chars.get(i).is_some_and(word) {
+            return one;
+        }
+        let a = (0..i).rev().take_while(|k| word(&chars[*k])).count();
+        let b = chars[i..].iter().take_while(|c| word(c)).count();
+        Rect::new(p.x - a as i32, p.y, (a + b) as i32, 1)
     }
 
     /// A hover answer for the tooltip: true when it was the tooltip's.
@@ -387,7 +408,7 @@ impl Workbench {
                         3 => "Info",
                         _ => "Hint",
                     };
-                    return Some((Rect::new(p.x, p.y, 1, 1), format!("{what}: {}", d.message)));
+                    return Some((self.word_anchor(p), format!("{what}: {}", d.message)));
                 }
             }
         }

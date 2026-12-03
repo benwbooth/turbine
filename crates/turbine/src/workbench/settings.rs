@@ -400,7 +400,8 @@ impl Workbench {
             self.shell.chat_agent = b;
         }
         if let Some(n) = v["agent_speed"].as_f64() {
-            self.driver.cps = n;
+            // (The old default, kept by an older Turbine: the new one.)
+            self.driver.cps = if n == 25.0 { crate::agent::DEFAULT_CPS } else { n };
         }
         self.apply_term_profiles_json(v);
         self.apply_ai_servers_json(v);

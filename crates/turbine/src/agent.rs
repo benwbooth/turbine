@@ -34,6 +34,10 @@ pub enum Step {
     Reply(Sender<Value>, Value),
 }
 
+/// How fast the agent types by default (characters a second): quick, but
+/// still a stream to watch.
+pub const DEFAULT_CPS: f64 = 120.0;
+
 pub struct Driver {
     pub queue: VecDeque<Step>,
     /// Where the agent's pointer is (None until it first moves).
@@ -81,7 +85,7 @@ impl Driver {
             pointer: None,
             glide: None,
             next_at: Instant::now(),
-            cps: 25.0,
+            cps: DEFAULT_CPS,
             beat: Duration::from_millis(90),
             paused: false,
             held: None,
@@ -188,8 +192,11 @@ impl Driver {
                 Step::Char(c) => {
                     out.push(Output::Key(KeyEvent::plain(turbine_ui::Key::Char(c))));
                     let gap = if self.instant() { Duration::ZERO } else { self.char_gap(c) };
-                    self.next_at = now + gap;
-                    if !self.instant() {
+                    // (Faster than frames come: a few characters a frame, at
+                    // the speed asked - not one a frame.)
+                    let from = self.next_at.max(now.checked_sub(Duration::from_millis(50)).unwrap_or(now));
+                    self.next_at = from + gap;
+                    if !self.instant() && self.next_at > now {
                         return (out, Some(self.next_at));
                     }
                 }
@@ -250,6 +257,22 @@ mod tests {
             }));
         }
         pts
+    }
+
+    #[test]
+    fn types_at_its_speed_though_frames_come_slower() {
+        let mut d = Driver::new();
+        d.cps = 120.0;
+        for _ in 0..400 {
+            d.queue.push_back(Step::Char('x'));
+        }
+        let start = Instant::now();
+        let mut typed = 0;
+        for f in 0..=60 {
+            let (outs, _) = d.tick(start + Duration::from_millis(16 * f));
+            typed += outs.len();
+        }
+        assert!((100..=130).contains(&typed), "{typed} in about a second");
     }
 
     #[test]
