@@ -207,7 +207,9 @@ pub struct Explorer {
     /// Git's status of changed paths (absolute), and of the folders holding
     /// them; read in the background with the listings.
     git: HashMap<PathBuf, char>,
-    git_rx: Option<Receiver<HashMap<PathBuf, char>>>,
+    git_rx: Option<Receiver<(HashMap<PathBuf, char>, HashMap<PathBuf, String>)>>,
+    /// Repositories inside a folder that isn't one: each's branch.
+    branches: HashMap<PathBuf, String>,
 }
 
 /// A listed file's details.
@@ -292,6 +294,7 @@ impl Explorer {
             show_hidden: false,
             git: HashMap::new(),
             git_rx: None,
+            branches: HashMap::new(),
         };
         e.request(&root);
         e.read_git();
@@ -464,7 +467,25 @@ impl Explorer {
         });
     }
 
-    /// Git's status for the project, off the UI thread.
+    /// A folder's git branch, when it's a repository's top (read from
+/// .git/HEAD; a worktree's .git file points at its own HEAD).
+fn repo_branch(dir: &Path) -> Option<String> {
+    let git = dir.join(".git");
+    let head_dir = if turbine_host::fs::is_dir(&git) {
+        git
+    } else {
+        let t = turbine_host::fs::read_to_string(&git).ok()?;
+        PathBuf::from(t.strip_prefix("gitdir:")?.trim())
+    };
+    let head = turbine_host::fs::read_to_string(head_dir.join("HEAD")).ok()?;
+    let head = head.trim();
+    Some(match head.strip_prefix("ref: refs/heads/") {
+        Some(b) => b.to_string(),
+        None => head.chars().take(7).collect(),
+    })
+}
+
+/// Git's status for the project, off the UI thread.
     fn read_git(&mut self) {
         if self.git_rx.is_some() {
             return;
@@ -472,11 +493,34 @@ impl Explorer {
         let (tx, rx) = channel();
         self.git_rx = Some(rx);
         let roots = self.roots();
+        let expanded = self.expanded.clone();
         std::thread::spawn(move || {
             let mut out = HashMap::new();
+            let mut branches = HashMap::new();
+            // (The repositories to read: each folder's own; a folder that
+            // isn't one (~/src): the repositories in it, each's branch,
+            // and the status of those opened in the tree.)
+            let mut tops: Vec<PathBuf> = Vec::new();
             for root in roots {
-            let top = turbine_host::command("git").arg("-C").arg(root.to_string_lossy()).args(["rev-parse", "--show-toplevel"]).output().ok().filter(|o| o.status.success()).map(|o| turbine_host::host_path(String::from_utf8_lossy(&o.stdout).trim()));
-            if let Some(top) = top {
+                let top = turbine_host::command("git").arg("-C").arg(root.to_string_lossy()).args(["rev-parse", "--show-toplevel"]).output().ok().filter(|o| o.status.success()).map(|o| turbine_host::host_path(String::from_utf8_lossy(&o.stdout).trim()));
+                match top {
+                    Some(t) => tops.push(t),
+                    None => {
+                        for e in turbine_host::fs::read_dir(&root).unwrap_or_default() {
+                            if !e.meta.is_dir {
+                                continue;
+                            }
+                            let Some(b) = Self::repo_branch(&e.path) else { continue };
+                            branches.insert(e.path.clone(), b);
+                            if expanded.contains(&e.path) {
+                                tops.push(e.path.clone());
+                            }
+                        }
+                    }
+                }
+            }
+            for top in tops {
+            {
                 if let Ok(o) = turbine_host::command("git").arg("-C").arg(top.to_string_lossy()).args(["status", "--porcelain=v1", "-z", "--untracked-files=normal", "--ignored=matching"]).output() {
                     for (path, code) in crate::filetypes::parse_git_status(&String::from_utf8_lossy(&o.stdout)) {
                         let p = top.join(&path);
@@ -498,7 +542,7 @@ impl Explorer {
                 }
             }
             }
-            let _ = tx.send(out);
+            let _ = tx.send((out, branches));
         });
     }
 
@@ -519,10 +563,11 @@ impl Explorer {
             }
         }
         if let Some(rx) = &self.git_rx {
-            if let Ok(g) = rx.try_recv() {
+            if let Ok((g, b)) = rx.try_recv() {
                 self.git_rx = None;
-                if g != self.git {
+                if g != self.git || b != self.branches {
                     self.git = g;
+                    self.branches = b;
                     changed = true;
                 }
             }
@@ -639,6 +684,10 @@ impl Explorer {
                 if !*is_dir {
                     row = row.fg(c);
                 }
+            }
+            // (A repository inside a folder that isn't one: its branch.)
+            if let Some(b) = self.branches.get(&p) {
+                row = row.detail(format!("⎇ {b}"));
             }
             // (A folder's counted size, once asked for.)
             match self.sizes.get(&p) {
