@@ -184,6 +184,9 @@ impl Item {
 }
 
 /// Text; several lines with `\n`.
+/// The widest a label grows before it word-wraps.
+pub const LABEL_W: i32 = 72;
+
 pub fn label(text: &str) -> Item {
     Item::control(Control::Label { id: String::new(), text: text.into() })
 }
@@ -409,9 +412,11 @@ impl Dialog {
         let text_w = |s: &str| str_width(&s.replace('~', "")) as i32;
         let mut m = match &self.controls[i].control {
             Control::Label { text, .. } => {
-                let w = h.chars.unwrap_or_else(|| text.split('\n').map(|l| str_width(l) as i32).max().unwrap_or(0));
+                // (A long line word-wraps: at most LABEL_W wide.)
+                let w = h.chars.unwrap_or_else(|| text.split('\n').map(|l| str_width(l) as i32).max().unwrap_or(0).min(LABEL_W));
+                let rows: i32 = text.split('\n').map(|l| crate::wordwrap::rows(l, w.max(1) as usize).len() as i32).sum();
                 // (Rows asked for: a label filled in later, a details pane.)
-                let n = (text.split('\n').count() as i32).max(h.lines.unwrap_or(0));
+                let n = rows.max(h.lines.unwrap_or(0));
                 Measure { min_w: w.min(12), min_h: n.min(3), w, h: n, ..Default::default() }
             }
             Control::Input { label, .. } | Control::Combo { label, .. } => {
@@ -1343,8 +1348,9 @@ impl Dialog {
             match &mut self.controls[i].control {
                 Control::Label { text, .. } => {
                     let mut lc = c.sub(cr);
-                    for (k, line) in text.split('\n').enumerate() {
-                        lc.print(cr.x, cr.y + k as i32, line, s.dialog);
+                    let rows = text.split('\n').flat_map(|l| crate::wordwrap::wrap_line(l, cr.w.max(1) as usize));
+                    for (k, line) in rows.enumerate() {
+                        lc.print(cr.x, cr.y + k as i32, &line, s.dialog);
                     }
                 }
                 Control::Group { title } if cr.h == 1 => {

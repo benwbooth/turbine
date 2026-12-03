@@ -67,20 +67,7 @@ pub(super) fn short_step(line: &str) -> String {
 /// Words folded into lines of at most `width` columns (dialog labels draw
 /// one line per \n).
 pub(super) fn wrap(text: &str, width: usize) -> String {
-    let mut out = String::new();
-    let mut line = String::new();
-    for w in text.split_whitespace() {
-        if !line.is_empty() && line.chars().count() + 1 + w.chars().count() > width {
-            out.push_str(&line);
-            out.push('\n');
-            line.clear();
-        }
-        if !line.is_empty() {
-            line.push(' ');
-        }
-        line.push_str(w);
-    }
-    out + &line
+    turbine_ui::wordwrap::wrap(text, width)
 }
 
 impl CliAgentRun {

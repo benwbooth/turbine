@@ -447,29 +447,50 @@ impl Workbench {
         // (Where each link's characters land: (row, column, target).)
         let mut link_cells: Vec<(usize, usize, String)> = Vec::new();
         for (li, pieces) in source.into_iter().enumerate() {
-            let mut cur: Vec<(String, Style)> = Vec::new();
-            let mut w = 0;
-            let mut byte = 0;
+            // (Word-wrapped: rows break between words, later rows under the
+            // line's indent; each character keeps its colour and link.)
             let line_links = self.tip.links.get(li);
-            for (t, st) in pieces {
+            let mut chars: Vec<(char, Style, usize)> = Vec::new();
+            let mut plain = String::new();
+            for (t, st) in &pieces {
                 for ch in t.chars() {
-                    let cw = str_width(&ch.to_string());
-                    if w + cw > max_w {
-                        lines.push(std::mem::take(&mut cur));
-                        w = 0;
-                    }
-                    if let Some((_, _, target)) = line_links.and_then(|ls| ls.iter().find(|(a, b, _)| *a <= byte && byte < *b)) {
-                        link_cells.push((lines.len(), w, target.clone()));
-                    }
-                    byte += ch.len_utf8();
-                    match cur.last_mut() {
-                        Some((s, x)) if *x == st => s.push(ch),
-                        _ => cur.push((ch.to_string(), st)),
-                    }
-                    w += cw;
+                    chars.push((ch, *st, plain.len()));
+                    plain.push(ch);
                 }
             }
-            lines.push(cur);
+            let rows = turbine_ui::wordwrap::rows(&plain, max_w);
+            for (k, (start, indent)) in rows.iter().enumerate() {
+                let end = rows.get(k + 1).map_or(plain.len(), |n| n.0);
+                let last = k + 1 == rows.len();
+                let mut cur: Vec<(String, Style)> = Vec::new();
+                let mut w = 0;
+                if *indent > 0 {
+                    cur.push((" ".repeat(*indent), base));
+                    w = *indent;
+                }
+                let mut row: Vec<&(char, Style, usize)> = chars.iter().filter(|(_, _, b)| *b >= *start && *b < end).collect();
+                // (Blanks at a row's end hang off it; a later row's first ones go.)
+                if !last {
+                    while row.last().is_some_and(|(c, _, _)| *c == ' ') {
+                        row.pop();
+                    }
+                }
+                if k > 0 {
+                    let skip = row.iter().take_while(|(c, _, _)| *c == ' ').count();
+                    row.drain(..skip);
+                }
+                for (ch, st, byte) in row {
+                    if let Some((_, _, target)) = line_links.and_then(|ls| ls.iter().find(|(a, b, _)| *a <= *byte && *byte < *b)) {
+                        link_cells.push((lines.len(), w, target.clone()));
+                    }
+                    match cur.last_mut() {
+                        Some((s, x)) if *x == *st => s.push(*ch),
+                        _ => cur.push((ch.to_string(), *st)),
+                    }
+                    w += str_width(&ch.to_string());
+                }
+                lines.push(cur);
+            }
             if lines.len() >= 400 {
                 break;
             }

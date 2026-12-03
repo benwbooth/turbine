@@ -18,6 +18,7 @@ pub mod statusbar;
 pub mod surface;
 pub mod theme;
 pub mod window;
+pub mod wordwrap;
 
 pub use event::{Event, Key, KeyEvent, ModKey, Mods, MouseEvent, TapWatch};
 pub use geom::{Point, Rect};
