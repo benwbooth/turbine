@@ -39,6 +39,10 @@ impl Workbench {
         let Some(name) = vim_name(k) else { return false };
         let Some(w) = self.windows.last() else { return false };
         let Some(s) = &w.vim else { return false };
+        // (A : or / line being typed is its own: every key goes in it.)
+        if s.cmd.kind != '\0' {
+            return false;
+        }
         let mode = s.vi.mode_name();
         let pending = s.vi.pending.clone();
         // (Prefixes vim itself has no use for, held here: z [ ] gc.)
