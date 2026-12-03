@@ -39,7 +39,7 @@ impl Workbench {
         self.viewers.insert(id, Viewer { path: p.to_path_buf(), dims: None, rx: Some(rx) });
     }
 
-    fn activate_window_id(&mut self, id: u32) {
+    pub(super) fn activate_window_id(&mut self, id: u32) {
         if let Some(i) = self.windows.iter().position(|w| w.win.id == id) {
             let w = self.windows.remove(i);
             self.windows.push(w);

@@ -5805,12 +5805,8 @@ impl Workbench {
                         self.new_window(Document::new());
                         self.arrange_split(c == "vnew");
                     }
-                    "enew" => {
-                        if self.windows.last().is_some_and(|w| !w.ed.doc.dirty) {
-                            self.windows.pop();
-                        }
-                        self.new_window(Document::new());
-                    }
+                    // (A new file; the one shown stays open, as Vim's buffer does.)
+                    "enew" => self.new_window(Document::new()),
                     "only" => {
                         let n = self.windows.len();
                         let mut kept = 0;
@@ -5838,6 +5834,7 @@ impl Workbench {
                     "bprev" => self.run_command("window.prev"),
                     _ => {}
                 },
+                ExAction::Host(name, arg, bang) => self.vim_host_ex(&name, arg.trim(), bang),
                 ExAction::SetOption(name, value) => {
                     let on = value != "false" && value != "0";
                     match name.as_str() {
@@ -10187,6 +10184,41 @@ mod tests {
         assert!(wb.windows.last().unwrap().ed.doc.line(1).starts_with("int v2"), "dd");
         keys(&mut wb, &["g", "U", "i", "w"]);
         assert!(wb.windows.last().unwrap().ed.doc.line(1).starts_with("INT v2"), "gUiw: {:?}", wb.windows.last().unwrap().ed.doc.line(1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn vim_colon_commands_for_editors_terminal_and_build() {
+        let (dir, mut wb) = project("vimex");
+        wb.setting_set("keymap", "Vim");
+        wb.open_path(&dir.join("src/main.rs"));
+        wb.open_path(&dir.join("notes.md"));
+        let ex = |wb: &mut Workbench, cmd: &str| {
+            let mut k = vec![":".to_string()];
+            k.extend(cmd.chars().map(|c| c.to_string()));
+            k.push("Enter".into());
+            let refs: Vec<&str> = k.iter().map(String::as_str).collect();
+            keys(wb, &refs);
+        };
+        let front = |wb: &Workbench| wb.windows.last().unwrap().ed.doc.path.as_ref().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).unwrap_or_default();
+        let editors = |wb: &Workbench| wb.windows.iter().filter(|w| w.term.is_none() && w.special.is_none() && w.dock.is_none()).count();
+        // :enew keeps the file shown open; :b1 goes back to the first; :ls lists.
+        let n = editors(&wb);
+        ex(&mut wb, "enew");
+        assert_eq!(editors(&wb), n + 1, ":enew opens beside");
+        ex(&mut wb, "b1");
+        assert!(front(&wb).ends_with(".rs") || front(&wb).ends_with(".md"), ":b1 → {}", front(&wb));
+        ex(&mut wb, "ls");
+        assert!(wb.message.as_ref().is_some_and(|(m, _)| m.contains("main.rs") && m.contains("notes.md")), "{:?}", wb.message);
+        // :bd closes the one shown; :blast the last.
+        let before = editors(&wb);
+        ex(&mut wb, "bd");
+        assert_eq!(editors(&wb), before - 1, ":bd");
+        // :term opens a terminal; :copen shows Problems.
+        ex(&mut wb, "term");
+        assert!(wb.windows.iter().any(|w| w.term.is_some()), ":term");
+        ex(&mut wb, "copen");
+        assert!(wb.shell.dock.bottom.visible);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

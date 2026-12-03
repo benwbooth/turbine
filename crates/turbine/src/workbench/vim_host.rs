@@ -137,6 +137,161 @@ impl Workbench {
         true
     }
 
+    /// A `:` command Turbine carries out (the vim engine handed it on).
+    pub(super) fn vim_host_ex(&mut self, name: &str, arg: &str, bang: bool) {
+        // (The editors, in order: what :ls lists and :b N picks.)
+        let editors: Vec<(u32, String, bool)> = self
+            .windows
+            .iter()
+            .filter(|w| w.term.is_none() && w.special.is_none() && w.dock.is_none() && w.mirror.is_none_or(|m| m == w.win.id))
+            .map(|w| (w.win.id, w.ed.doc.path.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| w.ed.doc.title()), w.ed.doc.dirty))
+            .collect();
+        match name {
+            "buffer" => {
+                if arg.is_empty() {
+                    return;
+                }
+                let pick = match arg.parse::<usize>() {
+                    Ok(n) => editors.get(n.saturating_sub(1)).map(|e| e.0),
+                    Err(_) => editors.iter().find(|e| e.1.contains(arg)).map(|e| e.0),
+                };
+                match pick {
+                    Some(id) => self.activate_window_id(id),
+                    None => self.say(format!("E94: No matching buffer for {arg}")),
+                }
+            }
+            "bdelete" | "bwipeout" | "tabclose" => {
+                if self.windows.last().is_some_and(|w| w.ed.doc.dirty) && !bang {
+                    self.say("E89: No write since last change (add ! to override)");
+                } else if bang {
+                    if let Some(w) = self.windows.last_mut() {
+                        w.ed.doc.dirty = false;
+                    }
+                    self.run_command("window.close");
+                } else {
+                    self.run_command("window.close");
+                }
+            }
+            "bfirst" | "brewind" | "tabfirst" | "tabrewind" => {
+                if let Some(e) = editors.first() {
+                    self.activate_window_id(e.0);
+                }
+            }
+            "blast" | "tablast" => {
+                if let Some(e) = editors.last() {
+                    self.activate_window_id(e.0);
+                }
+            }
+            "tabonly" => {
+                let keep = self.windows.last().map(|w| w.win.id);
+                let others: Vec<u32> = editors.iter().filter(|e| Some(e.0) != keep && (bang || !e.2)).map(|e| e.0).collect();
+                let left = editors.iter().filter(|e| Some(e.0) != keep && e.2 && !bang).count();
+                self.windows.retain(|w| !others.contains(&w.win.id));
+                self.renumber();
+                if left > 0 {
+                    self.say("E445: Other window contains changes");
+                }
+            }
+            "ls" | "buffers" | "files" | "tabs" => {
+                let front = self.windows.last().map(|w| w.win.id);
+                let list: Vec<String> = editors.iter().enumerate().map(|(i, e)| format!("{}{} {}{}", i + 1, if Some(e.0) == front { "%a" } else { "" }, e.1, if e.2 { " +" } else { "" })).collect();
+                self.say(list.join("   "));
+            }
+            "terminal" => {
+                if arg.is_empty() {
+                    self.run_command("terminal.new");
+                } else {
+                    self.new_terminal(term_profiles::split_words(arg));
+                    self.layout_dock();
+                }
+            }
+            "shell" => self.run_command("terminal.new"),
+            // (:!cmd: run in a terminal, its output there until Enter.)
+            "!" => {
+                if arg.is_empty() {
+                    self.run_command("terminal.new");
+                } else {
+                    self.new_terminal(vec!["sh".into(), "-c".into(), format!("{arg}; echo; printf '[Press Enter]'; read _")]);
+                    self.layout_dock();
+                }
+            }
+            "make" => self.run_command("build.make"),
+            "cnext" => self.run_command("go.next_problem"),
+            "cprevious" | "cNext" => self.run_command("go.prev_problem"),
+            "cfirst" | "crewind" | "clast" => {
+                let rows: Vec<usize> = self.shell.problem_at.iter().enumerate().filter(|(_, p)| p.is_some()).map(|(i, _)| i).collect();
+                let pick = if name == "clast" { rows.last() } else { rows.first() };
+                match pick {
+                    Some(&i) => self.problem_goto(i),
+                    None => self.say("E42: No Errors"),
+                }
+            }
+            "copen" | "cwindow" => self.run_command("view.problems"),
+            "cclose" => {
+                if self.shell.dock.bottom.visible {
+                    self.run_command("view.panel");
+                }
+            }
+            "grep" | "vimgrep" => {
+                // (:vimgrep /pat/ files: the pattern between its slashes.)
+                let pat = if let Some(rest) = arg.strip_prefix('/') { rest.split('/').next().unwrap_or("").to_string() } else { arg.split_whitespace().next().unwrap_or("").to_string() };
+                if pat.is_empty() {
+                    self.run_command("search.files");
+                } else {
+                    self.shell.search.query.set(&pat);
+                    self.run_command("search.files");
+                    let mut roots = vec![self.shell.explorer.root.clone()];
+                    roots.extend(self.shell.explorer.extra.iter().cloned());
+                    self.shell.search.run(&roots);
+                }
+            }
+            "find" => self.open_palette(arg),
+            "Explore" | "Vexplore" | "Sexplore" | "Lexplore" => self.run_command("view.files"),
+            "cd" | "lcd" => {
+                let base = self.windows.last().and_then(|w| w.ed.doc.path.as_ref().and_then(|p| p.parent().map(Path::to_path_buf))).unwrap_or_else(|| self.shell.explorer.root.clone());
+                let p = if arg.is_empty() { std::env::var_os("HOME").map(PathBuf::from).unwrap_or(base) } else if arg.starts_with('/') { PathBuf::from(arg) } else if let Some(r) = arg.strip_prefix("~/") { std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join(r) } else { base.join(arg) };
+                if p.is_dir() {
+                    self.open_folder(&p);
+                } else {
+                    self.say(format!("E344: Can't find directory \"{arg}\""));
+                }
+            }
+            "colorscheme" => {
+                if arg.is_empty() {
+                    self.run_command("options.theme");
+                } else if turbine_ui::theme::Theme::all().iter().any(|(n, _)| n.eq_ignore_ascii_case(arg)) {
+                    let n = turbine_ui::theme::Theme::all().into_iter().find(|(n, _)| n.eq_ignore_ascii_case(arg)).unwrap().0;
+                    self.setting_set("theme", n);
+                    self.save_look();
+                } else {
+                    self.say(format!("E185: Cannot find color scheme '{arg}'"));
+                }
+            }
+            "help" => self.run_command("help.vim"),
+            // (:vert split / :vert new: side by side.)
+            "vertical" | "botright" | "aboveleft" | "topleft" => {
+                let word = arg.split_whitespace().next().unwrap_or("");
+                let rest = arg[word.len()..].trim();
+                if ["sp", "spl", "spli", "split", "new", "vs", "vsplit"].contains(&word) {
+                    if rest.is_empty() {
+                        if word.starts_with('n') {
+                            self.new_window(Document::new());
+                        } else if let Some(i) = self.windows.iter().rposition(|w| w.term.is_none() && w.special.is_none() && w.dock.is_none()) {
+                            let id = self.mirror_window(i);
+                            let _ = id;
+                        }
+                    } else {
+                        self.open_path(Path::new(rest));
+                    }
+                    self.arrange_split(name == "vertical");
+                } else {
+                    self.say(format!("Not here: :{name} {arg}"));
+                }
+            }
+            _ => self.say(format!("E492: Not an editor command: {name}")),
+        }
+    }
+
     /// The non-blank run under the cursor (a path, a link), its brackets
     /// and quotes left off.
     fn word_under_cursor(ed: &EditorView) -> String {

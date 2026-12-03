@@ -481,6 +481,12 @@ pub enum ExAction {
     /// "" with force: reload.
     EditFile(String, bool),
     SetOption(String, String),
+    /// A command the host carries out (its name as typed in full, its
+    /// argument, !): buffers and tabs (b, bd, bfirst, blast, ls, tabclose,
+    /// tabonly, tabfirst, tablast), terminal and shell (terminal, shell, !),
+    /// building and its list (make, cnext, cprevious, cfirst, clast, copen),
+    /// grep, find, Explore, cd, colorscheme, help.
+    Host(String, String, bool),
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -1763,14 +1769,26 @@ impl Ex {
             }
             return Ok(String::new());
         }
+        // (The host's: Turbine's editors, terminal, build, search...)
         if name == "!" || (bang && name.is_empty()) {
-            return Err("Not here: :!{cmd} (run it in the terminal)".into());
+            self.actions.push(ExAction::Host("!".into(), arg.clone(), false));
+            return Ok(String::new());
         }
-        if matches!(
-            name.as_str(),
-            "sp" | "split" | "vs" | "vsplit" | "new" | "vne" | "vnew" | "tabe" | "tabedit" | "tabnew" | "tabc" | "tabclose" | "tabn" | "tabnext" | "tabp" | "tabprevious" | "b" | "buffer" | "bn" | "bnext" | "bp" | "bprevious" | "bd" | "bdelete" | "on" | "only" | "te" | "terminal" | "sh" | "shell"
-        ) {
-            return Err(format!("Not here: :{name} (a file card shows one file)"));
+        const HOST: &[(&str, &str)] = &[
+            ("b", "buffer"), ("bd", "bdelete"), ("bw", "bwipeout"), ("bf", "bfirst"), ("br", "brewind"), ("bl", "blast"),
+            ("ls", "ls"), ("buffers", "buffers"), ("files", "files"), ("tabs", "tabs"),
+            ("tabc", "tabclose"), ("tabo", "tabonly"), ("tabfir", "tabfirst"), ("tabr", "tabrewind"), ("tabl", "tablast"),
+            ("te", "terminal"), ("sh", "shell"),
+            ("mak", "make"), ("cn", "cnext"), ("cp", "cprevious"), ("cN", "cNext"), ("cfir", "cfirst"), ("cr", "crewind"), ("cla", "clast"),
+            ("cope", "copen"), ("cw", "cwindow"), ("ccl", "cclose"),
+            ("gr", "grep"), ("vim", "vimgrep"), ("fin", "find"),
+            ("Ex", "Explore"), ("Exp", "Explore"), ("Vex", "Vexplore"), ("Sex", "Sexplore"), ("Lex", "Lexplore"),
+            ("cd", "cd"), ("lcd", "lcd"), ("colo", "colorscheme"), ("h", "help"),
+            ("vert", "vertical"), ("bo", "botright"), ("abo", "aboveleft"), ("to", "topleft"),
+        ];
+        if let Some((_, full)) = HOST.iter().find(|(short, full)| is(short, full)) {
+            self.actions.push(ExAction::Host(full.to_string(), arg.clone(), bang));
+            return Ok(String::new());
         }
         Err(format!("E492: Not an editor command: {}", js_trim(line)))
     }
