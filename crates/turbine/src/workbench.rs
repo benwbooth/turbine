@@ -414,6 +414,16 @@ fn prepare_save(ed: &mut EditorView, trim: bool, newline: bool) {
 }
 
 impl EdWin {
+    /// What it's called in lists and tabs: its file's name, else its
+    /// window's title (a hover's page, a help page), else Untitled.
+    fn name(&self) -> String {
+        if self.ed.doc.path.is_some() || self.win.title.trim().is_empty() {
+            self.ed.doc.title()
+        } else {
+            self.win.title.clone()
+        }
+    }
+
     fn is_terminal(&self) -> bool {
         self.term.is_some()
     }
@@ -6665,7 +6675,7 @@ impl Workbench {
                 root = root.child(wn);
                 continue;
             }
-            let mut ed = Node::new(format!("editor.{id}"), "editor", w.ed.doc.title(), w.win.inner())
+            let mut ed = Node::new(format!("editor.{id}"), "editor", w.name(), w.win.inner())
                 .focused(i == top && self.dialog.is_none())
                 .value(format!(
                     "line {} col {} of {} lines{}",
@@ -11263,6 +11273,9 @@ mod tests {
         assert_eq!(w.win.title, "PathBuf");
         assert!(w.win.closable && !w.win.zoomed);
         let id = w.win.id;
+        // Open Editors names it by its title (the bench's own empty editor is the one Untitled).
+        wb.update_open_editors();
+        assert!(wb.shell.open_editors.rows.iter().filter(|r| r.text == "PathBuf").count() == 1 && wb.shell.open_editors.rows.iter().filter(|r| r.text == "Untitled").count() == 1, "{:?}", wb.shell.open_editors.rows.iter().map(|r| r.text.clone()).collect::<Vec<_>>());
         assert!(matches!(wb.preview.previews[&id].kind, preview::PageKind::Doc { back: false, forward: false, browser: false }), "nothing to go to: no buttons");
         // Its [×] drawn in the frame.
         wb.render(&mut surf);

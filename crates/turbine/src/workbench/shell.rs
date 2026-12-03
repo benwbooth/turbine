@@ -539,7 +539,7 @@ impl Workbench {
             }
             // (A page with no file: its window's title, HELP: Turbine.)
             None if w.special.is_some() => items.push((w.win.title.clone(), Crumb::File)),
-            None => items.push((w.ed.doc.title(), Crumb::File)),
+            None => items.push((w.name(), Crumb::File)),
         }
         let line = w.ed.cursor_line_col().0;
         if self.shell.outline.shows(w.win.id) {
@@ -2323,7 +2323,7 @@ impl Workbench {
             let mut tabs = Node::new("editor_tabs", "tablist", "Open Editors", l.editor_tabs.unwrap());
             for (id, r, x) in &self.shell.editor_tab_rects {
                 let w = self.windows.iter().find(|w| w.win.id == *id);
-                let name = w.map(|w| w.ed.doc.title()).unwrap_or_default();
+                let name = w.map(|w| w.name()).unwrap_or_default();
                 let mut tab = Node::new(format!("editor_tab.{id}"), "tab", name.clone(), *r).focused(self.editor_index().map(|i| self.windows[i].win.id) == Some(*id));
                 // (Hovering shows where the file is, as VS Code's tabs do.)
                 if let Some(p) = w.and_then(|w| w.ed.doc.path.as_ref()) {

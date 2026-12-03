@@ -161,7 +161,7 @@ impl Workbench {
                 let Some(w) = self.windows.iter().find(|w| w.win.id == id && w.dock.is_none() && w.term.is_none()) else { continue };
                 let dir = w.ed.doc.path.as_ref().and_then(|p| p.parent()).map(|d| d.strip_prefix(&self.shell.explorer.root).unwrap_or(d).display().to_string()).unwrap_or_default();
                 let mark = if w.ed.doc.dirty { "●" } else { "×" };
-                let mut row = Row::new(w.ed.doc.title()).icon(mark).detail(dir);
+                let mut row = Row::new(w.name()).icon(mark).detail(dir);
                 if several {
                     row = row.indent(1);
                 }
