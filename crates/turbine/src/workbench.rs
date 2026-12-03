@@ -999,6 +999,7 @@ fn menus() -> Vec<Menu> {
                 it("D~e~lete Chat", "", "chat.delete"),
                 sep(),
                 it("Agent ~D~emo", "", "agent.demo"),
+                it("Res~u~me Agent", "", "agent.resume"),
                 it("~S~top Agent", "Esc", "agent.stop"),
             ],
         ),
@@ -2522,6 +2523,8 @@ impl Workbench {
         }
         if done {
             let a = self.agent.take().unwrap();
+            // (Steps it left queued go: the keys are the person's again.)
+            self.driver.cancel();
             self.driver.agent_name = "Agent".into();
             self.chat_history.push(ChatMessage { role: "user".into(), content: a.user });
             self.chat_history.push(ChatMessage { role: "assistant".into(), content: a.answer.trim().to_string() });
@@ -4243,6 +4246,13 @@ impl Workbench {
                 self.show_help("Keyboard", &md);
             }
             "agent.demo" => self.queue_demo(),
+            "agent.resume" => {
+                if self.driver.busy() {
+                    self.driver.paused = false;
+                } else {
+                    self.say("No agent is waiting to go on");
+                }
+            }
             "agent.stop" => {
                 self.stop_agent("stopped from the menu");
                 self.driver.cancel();
@@ -4906,24 +4916,29 @@ impl Workbench {
 
     // ----- input ------------------------------------------------------------
 
-    /// Input from the person at the keyboard: pauses a running agent.
-    fn human_input(&mut self, ev: &Event) {
+    /// Input from the person while an agent drives: Esc stops it, Space
+    /// or any other key or click pauses it. True when the input was used
+    /// for that (not to go on to the app). Once paused, the keys are the
+    /// person's again (AI > Resume Agent lets it go on).
+    fn human_input(&mut self, ev: &Event) -> bool {
         if !self.driver.busy() {
-            return;
+            return false;
         }
+        let driving = !self.driver.paused;
         match ev {
             Event::Key(k) if k.key == Key::Esc => {
                 self.driver.cancel();
                 self.say("Agent stopped");
                 self.stop_agent("you pressed Esc");
+                driving
             }
-            Event::Key(k) if k.key == Key::Char(' ') && k.mods == Mods::NONE => {
-                self.driver.paused = !self.driver.paused;
-            }
+            Event::Key(k) if k.kind == KeyKind::Release => driving,
             Event::Key(_) | Event::Mouse(MouseEvent { kind: MouseKind::Down(_), .. }) => {
                 self.driver.paused = true;
+                // (The key that paused it is only that; a click goes on.)
+                driving && matches!(ev, Event::Key(_))
             }
-            _ => {}
+            _ => false,
         }
     }
 
@@ -6430,9 +6445,8 @@ impl Workbench {
             self.tip_event(&ev);
             return;
         }
-        self.human_input(&ev);
-        if self.driver.busy() && matches!(ev, Event::Key(_)) {
-            return; // keys go to the agent controls while it drives
+        if self.human_input(&ev) {
+            return;
         }
         self.dispatch(ev);
     }
@@ -6910,12 +6924,11 @@ impl Workbench {
         }
         let cmdline = vim_line.and_then(|(_, c)| c);
         self.status.message = if self.driver.busy() {
-            Some(format!(
-                "{} {} - Esc stops, Space {}",
-                if self.driver.paused { "⏸" } else { "►" },
-                self.driver.agent_name,
-                if self.driver.paused { "resumes" } else { "pauses" }
-            ))
+            Some(if self.driver.paused {
+                format!("⏸ {} paused: your keys are yours - AI > Resume Agent goes on, Esc stops", self.driver.agent_name)
+            } else {
+                format!("► {} - Esc stops, Space pauses", self.driver.agent_name)
+            })
         } else if let Some((line, _, _)) = &cmdline {
             Some(line.clone())
         } else if let Some((m, _)) = &self.message {
@@ -9719,6 +9732,31 @@ mod tests {
         wb.set_clipboard("HEY".into());
         assert!(wb.text_field_choice("field:paste"));
         assert_eq!(wb.shell.chat_box.text, "HEY wide world");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_paused_or_finished_agent_leaves_the_keys_alone() {
+        let (dir, mut wb) = project("agentkeys");
+        wb.open_path(&dir.join("notes.md"));
+        // An agent's steps queued (a long wait), then the person types: the
+        // first key pauses it, the rest type.
+        wb.driver.cps = 0.0;
+        wb.driver.queue.push_back(crate::agent::Step::WaitText("never shows".into(), Duration::from_secs(300)));
+        wb.tick(Instant::now());
+        assert!(wb.driver.busy());
+        wb.event(Event::Key(KeyEvent::plain(Key::Char('x'))));
+        assert!(wb.driver.paused);
+        for c in "hi".chars() {
+            wb.event(Event::Key(KeyEvent::plain(Key::Char(c))));
+        }
+        let text = wb.windows.last().unwrap().ed.doc.rope.to_string();
+        assert!(text.contains("hi") && !text.contains('x'), "{text:?}");
+        // Resume goes on; Esc stops it, and the keys type after.
+        wb.run_command("agent.resume");
+        assert!(!wb.driver.paused);
+        wb.event(Event::Key(KeyEvent::plain(Key::Esc)));
+        assert!(!wb.driver.busy());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

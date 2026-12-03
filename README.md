@@ -29,7 +29,8 @@ reflows when the screen changes.
 Agents drive Turbine through its own widget tree and the same input path
 you use. The pointer glides to its target, menus drop open, dialogs fill
 in, and code is typed at a speed you can read, so you can watch what the AI
-is doing. Pressing any key pauses it, **Space** pauses or resumes, and **Esc** stops it.
+is doing. Pressing any key pauses it (after that your keys are yours again;
+**AI > Resume Agent** lets it go on), and **Esc** stops it.
 Try **AI > Agent Demo**, or **AI > Agent** (Ctrl+I) and give your model a
 task: it works the editor with the same tools (look at the screen, open
 menus, click, type, press keys, read, wait for text), every step on screen

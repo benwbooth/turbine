@@ -84,6 +84,7 @@ impl Workbench {
     pub(super) fn stop_cli_agent(&mut self, why: &str) -> bool {
         let Some(r) = self.cli_agent.take() else { return false };
         r.run.stop();
+        self.driver.cancel();
         self.driver.agent_name = "Agent".into();
         self.append_chat(&format!("\n*(Agent stopped: {why})*\n"));
         true
@@ -126,6 +127,8 @@ impl Workbench {
                 }
                 CliEvent::Finished { error } => {
                     let r = self.cli_agent.take().unwrap();
+                    // (Steps it left queued go: the keys are the person's again.)
+                    self.driver.cancel();
                     self.driver.agent_name = "Agent".into();
                     self.chat_history.push(ChatMessage { role: "user".into(), content: r.user });
                     self.chat_history.push(ChatMessage { role: "assistant".into(), content: r.answer.trim().to_string() });
