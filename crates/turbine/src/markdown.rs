@@ -85,7 +85,12 @@ impl Out {
             let a = self.line.len();
             self.line.push_str(&t);
             if let Some(k) = k {
-                self.spans.push((a as u32, self.line.len() as u32, k));
+                // (A link's words: one span, its spaces in its colour too.)
+                let end = self.line.len() as u32;
+                match self.spans.last_mut() {
+                    Some((_, e, lk)) if link.is_some() && *lk == k && (*e as usize) <= a && self.line[*e as usize..a].chars().all(|c| c == ' ') => *e = end,
+                    _ => self.spans.push((a as u32, end, k)),
+                }
             }
         }
     }
@@ -152,7 +157,13 @@ impl Out {
                 }
             }
             if let Some(t) = link {
-                self.links.push((a, self.line.len(), t.to_string()));
+                // (The link's words on one row are one link: the spaces
+                // between them click too.)
+                let end = self.line.len();
+                match self.links.last_mut() {
+                    Some((_, e, lt)) if lt == t && self.line[*e..a].chars().all(|c| c == ' ') => *e = end,
+                    _ => self.links.push((a, end, t.to_string())),
+                }
             }
         }
     }
@@ -670,6 +681,15 @@ mod tests {
         assert!(r.spans[0].iter().any(|s| s.0 == at("Ctrl+S") && s.2 == esc), "{:?}", r.spans[0]);
         assert!(r.spans[0].iter().any(|s| s.0 == at("F2") && s.2 == esc));
         assert!(!r.spans[0].iter().any(|s| s.0 == at("x+1") && s.2 == esc));
+    }
+
+    #[test]
+    fn a_links_spaces_click_too() {
+        let r = render("See [Explain with AI](ai:explain:f) now.", 70);
+        let l: Vec<_> = r.links.iter().filter(|l| l.3 == "ai:explain:f").collect();
+        assert_eq!(l.len(), 1, "one link: {:?}", r.links);
+        let line = r.text.lines().nth(l[0].0).unwrap();
+        assert_eq!(&line[l[0].1..l[0].2], "Explain with AI");
     }
 
     #[test]
