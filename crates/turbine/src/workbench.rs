@@ -206,6 +206,20 @@ fn default_dap_spawner() -> DapSpawner {
 }
 
 /// Turbine's assistant working the UI with tools.
+/// How long the person is quiet before an agent they paused goes on.
+const AGENT_QUIET: Duration = Duration::from_secs(3);
+
+/// An agent the person paused by typing or clicking.
+struct AgentHold {
+    /// Their last key or click.
+    last: Instant,
+    /// Space paused it: it waits for AI > Resume Agent.
+    held: bool,
+    /// Where the agent was working.
+    focus: Focus,
+    front: Option<u32>,
+}
+
 struct AgentRun {
     model: ai::Model,
     messages: Vec<Value>,
@@ -379,6 +393,9 @@ pub struct Workbench {
     next_id: u32,
     message: Option<(String, Instant)>,
     driver: Driver,
+    /// The agent paused by the person's keys or clicks: it goes on by itself
+    /// once they've been quiet a moment (unless Space held it).
+    agent_hold: Option<AgentHold>,
     requests: Option<Receiver<Request>>,
     /// Window index being moved/resized with the mouse.
     dragging: Option<usize>,
@@ -1123,6 +1140,7 @@ impl Workbench {
             next_id: 1,
             message: None,
             driver: Driver::new(),
+            agent_hold: None,
             requests: None,
             dragging: None,
             scroll_drag: None,
@@ -4414,7 +4432,7 @@ impl Workbench {
             "agent.demo" => self.queue_demo(),
             "agent.resume" => {
                 if self.driver.busy() {
-                    self.driver.paused = false;
+                    self.agent_go_on();
                 } else {
                     self.say("No agent is waiting to go on");
                 }
@@ -5101,12 +5119,48 @@ impl Workbench {
             }
             Event::Key(k) if k.kind == KeyKind::Release => driving,
             Event::Key(_) | Event::Mouse(MouseEvent { kind: MouseKind::Down(_), .. }) => {
+                let now = Instant::now();
+                if driving {
+                    // (Where the agent was working, to put back when it goes on.)
+                    let held = matches!(ev, Event::Key(k) if k.key == Key::Char(' '));
+                    self.agent_hold = Some(AgentHold { last: now, held, focus: self.shell.focus, front: self.windows.last().map(|w| w.win.id) });
+                } else if let Some(h) = &mut self.agent_hold {
+                    h.last = now;
+                }
                 self.driver.paused = true;
                 // (The key that paused it is only that; a click goes on.)
                 driving && matches!(ev, Event::Key(_))
             }
             _ => false,
         }
+    }
+
+    /// A paused agent goes on: where it was working comes back to the front.
+    fn agent_go_on(&mut self) {
+        self.driver.paused = false;
+        if let Some(h) = self.agent_hold.take() {
+            if let Some(id) = h.front {
+                self.activate_window_id(id);
+            }
+            self.shell.focus = h.focus;
+        }
+    }
+
+    /// The person quiet a moment (and nothing of theirs open, a dialog or
+    /// menu): the agent they paused by typing or clicking goes on.
+    fn agent_hold_tick(&mut self, now: Instant) {
+        if !self.driver.busy() || !self.driver.paused {
+            if !self.driver.paused {
+                self.agent_hold = None;
+            }
+            return;
+        }
+        let Some(h) = &self.agent_hold else { return };
+        if h.held || now.saturating_duration_since(h.last) < AGENT_QUIET || self.dialog.is_some() || self.menubar.is_open() || self.status_menu.is_some() {
+            return;
+        }
+        self.agent_go_on();
+        self.say(format!("{} goes on", self.driver.agent_name));
     }
 
     fn dispatch(&mut self, ev: Event) {
@@ -6795,6 +6849,7 @@ impl App for Workbench {
     }
 
     fn tick(&mut self, now: Instant) -> Option<Instant> {
+        self.agent_hold_tick(now);
         self.note_edit();
         self.poll_saves();
         self.dbg_install_tick();
@@ -6978,7 +7033,8 @@ impl App for Workbench {
         let lively = self.last_input.filter(|t| now.saturating_duration_since(*t) < Duration::from_millis(1500)).map(|_| now + Duration::from_millis(16));
         // (An overlay scroll bar shown for a scroll: drawn again as it goes.)
         let slider_tick = self.slider_wake.filter(|t| *t > now).map(|t| t + Duration::from_millis(20));
-        [next, msg_tick, poll, term_tick, idle_term, lsp_tick, tip_tick, lively, slider_tick].into_iter().flatten().min()
+        let hold_tick = self.agent_hold.as_ref().filter(|h| !h.held).map(|h| h.last + AGENT_QUIET);
+        [next, msg_tick, poll, term_tick, idle_term, lsp_tick, tip_tick, lively, slider_tick, hold_tick].into_iter().flatten().min()
     }
 
     fn render(&mut self, surf: &mut Surface) {
@@ -7242,7 +7298,9 @@ impl Workbench {
         }
         let cmdline = vim_line.and_then(|(_, c)| c);
         self.status.message = if self.driver.busy() {
-            Some(if self.driver.paused {
+            Some(if self.driver.paused && self.agent_hold.as_ref().is_some_and(|h| !h.held) {
+                format!("⏸ {} waits while you type or click - it goes on once you stop (Space holds it, Esc stops)", self.driver.agent_name)
+            } else if self.driver.paused {
                 format!("⏸ {} paused: your keys are yours - AI > Resume Agent goes on, Esc stops", self.driver.agent_name)
             } else {
                 format!("► {} - Esc stops, Space pauses", self.driver.agent_name)
@@ -10070,6 +10128,14 @@ mod tests {
         }
         let text = wb.windows.last().unwrap().ed.doc.rope.to_string();
         assert!(text.contains("hi") && !text.contains('x'), "{text:?}");
+        // Quiet a moment, it goes on by itself, back where it was.
+        wb.tick(Instant::now() + AGENT_QUIET + Duration::from_millis(10));
+        assert!(!wb.driver.paused && wb.driver.busy());
+        // Space holds it: quiet or not, it waits for Resume.
+        wb.event(Event::Key(KeyEvent::plain(Key::Char(' '))));
+        assert!(wb.driver.paused);
+        wb.tick(Instant::now() + AGENT_QUIET * 2);
+        assert!(wb.driver.paused);
         // Resume goes on; Esc stops it, and the keys type after.
         wb.run_command("agent.resume");
         assert!(!wb.driver.paused);
