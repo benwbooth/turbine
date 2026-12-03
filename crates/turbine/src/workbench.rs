@@ -5309,15 +5309,17 @@ impl Workbench {
         }
     }
 
-    /// The lock: a big button across the foot of the editors.
+    /// The lock: a button at the editors' lower right.
     fn lock_rect(&self) -> Option<Rect> {
         let label = self.lock_label(false)?;
         let d = self.desktop();
-        let w = (str_width(&label) as i32 + 8).min(d.w);
-        Some(Rect::new(d.x + (d.w - w) / 2, d.bottom() - 4, w, 3))
+        let w = (str_width(&label) as i32 + 4).min(d.w);
+        // (At the editors' lower right, over the minimap, not the code; the
+        // scroll bar's column left clear.)
+        Some(Rect::new((d.right() - 2 - w).max(d.x), d.bottom() - 4, w, 3))
     }
 
-    /// "Back to AI", beside the lock, once the person has looked away.
+    /// "Back to AI", above the lock, once the person has looked away.
     fn ai_back_rect(&self) -> Option<Rect> {
         if !self.ai_view_left {
             return None;
@@ -5325,8 +5327,8 @@ impl Workbench {
         let lock = self.lock_rect()?;
         let d = self.desktop();
         let w = str_width(AI_BACK) as i32 + 4;
-        let x = if lock.right() + 1 + w <= d.right() { lock.right() + 1 } else { (lock.x - 1 - w).max(d.x) };
-        Some(Rect::new(x, lock.y, w, 3))
+        // (Above the lock, at the same right edge.)
+        Some(Rect::new((lock.right() - w).max(d.x), (lock.y - 3).max(d.y), w, 3))
     }
 
     /// The view goes back to where the AI works, and follows it again.
