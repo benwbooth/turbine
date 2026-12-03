@@ -971,6 +971,11 @@ impl EditorView {
             }
             l = prev;
         }
+        // (Not a line inside a fold: the top steps back to its fold's head,
+        // which would push the end out of view.)
+        while l + 1 < self.doc.len_lines() && self.hidden(l) {
+            l += 1;
+        }
         l
     }
 
@@ -1078,9 +1083,22 @@ impl EditorView {
         if self.area.h <= 0 {
             return true;
         }
-        let last = self.doc.len_lines().saturating_sub(1);
+        // (The last line shown: one folded away counts as its fold's.)
+        let mut last = self.doc.len_lines().saturating_sub(1);
+        while last > 0 && self.hidden(last) {
+            last -= 1;
+        }
+        if last < self.scroll_y {
+            return false;
+        }
         let row = self.screen_place(last, 0).0;
         (0..self.area.h).contains(&row)
+    }
+
+    /// Scrolled to the end: its last line at the bottom (folds kept shut).
+    pub fn scroll_to_end(&mut self) {
+        self.sync_folds();
+        self.scroll_y = self.last_top(self.area.h.max(1) as usize);
     }
 
     pub fn ensure_cursor_visible(&mut self) {
@@ -1494,7 +1512,10 @@ impl EditorView {
         if corner {
             c.print(vx, frame.bottom() - 2, " ", theme.scheme.editor);
         }
-        draw_vscroll(c, vx, frame.y + 1, vh, self.scroll_y, rows, self.doc.len_lines().max(self.scroll_y + rows), theme.scheme.scrollbar, ch);
+        // (No scrolling past the end: the bar's bottom is the last line at
+        // the bottom of the view.)
+        let total = if self.no_scroll_past_end { self.last_top(rows) + rows } else { self.doc.len_lines().max(self.scroll_y + rows) };
+        draw_vscroll(c, vx, frame.y + 1, vh, self.scroll_y.min(total.saturating_sub(rows)), rows, total, theme.scheme.scrollbar, ch);
         let w = (self.area.w - self.gutter_width()).max(1) as usize;
         let longest = self.longest_in_view().max(self.scroll_x + w);
         // (Borland's windows show line:column in the bottom edge's first

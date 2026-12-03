@@ -2453,10 +2453,6 @@ impl Workbench {
         let len = ed.doc.rope.len_chars();
         if follow {
             ed.cursor = len;
-            // (Not drawn yet: no size to scroll in.)
-            if ed.area().h > 0 {
-                ed.ensure_cursor_visible();
-            }
         } else {
             ed.cursor = ed.cursor.min(len);
             ed.anchor = ed.anchor.map(|a| a.min(len));
@@ -2464,6 +2460,15 @@ impl Workbench {
         ed.line_bg = chat_line_colours(&ed.doc);
         if !self.chat_show_thinking {
             self.chat_fold_thinking();
+        }
+        // (Following: the end in view - the folds as they are now, not
+        // opened to show the cursor. Not drawn yet: no size to scroll in.)
+        if follow {
+            if let Some(w) = self.windows.iter_mut().find(|w| w.special == Some("chat")) {
+                if w.ed.area().h > 0 {
+                    w.ed.scroll_to_end();
+                }
+            }
         }
     }
 
@@ -2494,13 +2499,8 @@ impl Workbench {
         let show = self.chat_show_thinking;
         let Some(w) = self.windows.iter_mut().find(|w| w.special == Some("chat")) else { return };
         let ed = &mut w.ed;
-        ed.folds.clear();
-        if show {
-            return;
-        }
-        for (a, b) in thinking_runs(&ed.doc) {
-            ed.folds.insert(a, b);
-        }
+        let runs = if show { Vec::new() } else { thinking_runs(&ed.doc) };
+        ed.set_folds(runs);
     }
 
     /// The model's thinking so far, live where the answer will go: its last
@@ -10977,6 +10977,23 @@ mod tests {
         let log = wb.windows.iter().find(|w| w.special == Some("chat")).unwrap();
         let (a, b) = f.iter().next().map(|(a, b)| (*a, *b)).unwrap();
         assert!(log.ed.doc.line(a).starts_with("▶ type") && log.ed.doc.line(b) == "   ┆ c");
+        // Steps hidden, the AI answering: the view follows its words down,
+        // past folded runs, the folds staying shut.
+        {
+            wb.run_command("chat.new");
+            wb.chat_show_thinking = false;
+            let mut surf = Surface::new(140, 44);
+            for i in 0..30 {
+                wb.append_chat(&format!("▶ look \n   → ok\n▶ click \"x{i}\"\n   → ok\nSaid {i}.\n"));
+                wb.render(&mut surf);
+            }
+            wb.append_chat("▶ look \n   → ok\n");
+            wb.render(&mut surf);
+            assert!(surf.to_text().contains("Said 29."), "the latest words in view");
+            let ed = &wb.windows.iter().find(|w| w.special == Some("chat")).unwrap().ed;
+            assert!(!ed.folds.is_empty(), "folds");
+            assert!(ed.shows_end(), "end: scroll {} of {} h {} last_top {}", ed.scroll_y, ed.doc.len_lines(), ed.area().h, ed.last_top(ed.area().h as usize));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

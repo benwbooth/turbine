@@ -141,6 +141,14 @@ impl EditorView {
         self.fold_sync = (self.doc.version, now, line, self.doc.rope.line_to_char(line) == c);
     }
 
+    /// Folds set from outside for the text as it is now (not moved as if
+    /// they were from before its last edit).
+    pub fn set_folds(&mut self, folds: impl IntoIterator<Item = (usize, usize)>) {
+        self.folds.clear();
+        self.sync_folds();
+        self.folds.extend(folds);
+    }
+
     /// Open any fold hiding a line.
     pub fn unfold_around(&mut self, line: usize) {
         if self.hidden(line) {
