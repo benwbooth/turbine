@@ -33,12 +33,24 @@ impl Default for ChatMeta {
     }
 }
 
+/// A new chat's id: the time in ms, past the last one given (two chats in
+/// one ms still differ).
 fn new_chat_id() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_millis() as u64)
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_millis() as u64);
+    let mut last = LAST.load(Ordering::SeqCst);
+    loop {
+        let id = now.max(last + 1);
+        match LAST.compare_exchange(last, id, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => return id,
+            Err(l) => last = l,
+        }
+    }
 }
 
 /// A chat's title from its first message.
-fn title_of(q: &str) -> String {
+pub(super) fn title_of(q: &str) -> String {
     let line = q.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
     let mut t: String = line.chars().take(30).collect();
     if line.chars().count() > 30 {
@@ -201,61 +213,5 @@ impl Workbench {
         let next = self.chats.pop();
         self.chat_show(next, false);
         self.say(format!("Chat \"{gone}\" deleted"));
-    }
-
-    // ---- kept in the session --------------------------------------------------------
-
-    /// The other chats for the session JSON (their logs go in chats/<id>.md).
-    pub(super) fn chats_json(&self) -> Value {
-        json!({
-            "id": self.chat_meta.id,
-            "title": self.chat_meta.title,
-            "temporary": self.chat_meta.temporary,
-            "others": self.chats.iter().map(|t| json!({
-                "id": t.id,
-                "title": t.title,
-                "history": t.history.iter().map(|m| json!({"role": m.role, "content": m.content})).collect::<Vec<_>>(),
-                "cli_session": t.cli_session.as_ref().map(|(k, id)| json!([k, id])),
-            })).collect::<Vec<_>>(),
-        })
-    }
-
-    /// Other chats' logs to write (those changed), and every id kept.
-    pub(super) fn chat_writes(&mut self, dir: &Path) -> (Vec<(PathBuf, String)>, HashSet<u64>) {
-        let mut out = Vec::new();
-        for t in &mut self.chats {
-            if !t.saved {
-                t.saved = true;
-                out.push((dir.join("chats").join(format!("{}.md", t.id)), t.log.clone()));
-            }
-        }
-        (out, self.chats.iter().map(|t| t.id).collect())
-    }
-
-    /// The chats back (`logs`: chats/<id>.md read off the UI thread).
-    pub(super) fn restore_chats(&mut self, v: &Value, logs: &HashMap<u64, String>) {
-        if let Some(id) = v["id"].as_u64() {
-            self.chat_meta = ChatMeta { id, title: v["title"].as_str().unwrap_or("").to_string(), temporary: false };
-        }
-        // (A chat kept before chats had names: its first message names it.)
-        if self.chat_meta.title.is_empty() {
-            let from_log = || {
-                let log = self.windows.iter().find(|w| w.special == Some("chat"))?.ed.doc.rope.to_string();
-                let after = log.split("## You").nth(1)?;
-                Some(after.to_string())
-            };
-            if let Some(q) = self.chat_history.iter().find(|m| m.role == "user").map(|m| m.content.clone()).or_else(from_log) {
-                self.chat_meta.title = title_of(&q);
-            }
-        }
-        for o in v["others"].as_array().into_iter().flatten() {
-            let Some(id) = o["id"].as_u64() else { continue };
-            if self.chats.iter().any(|t| t.id == id) {
-                continue;
-            }
-            let history = o["history"].as_array().into_iter().flatten().filter_map(|m| Some(ChatMessage { role: m["role"].as_str()?.to_string(), content: m["content"].as_str()?.to_string() })).collect();
-            let cli_session = o["cli_session"][0].as_str().zip(o["cli_session"][1].as_str()).map(|(k, i)| (k.to_string(), i.to_string()));
-            self.chats.push(ChatThread { id, title: o["title"].as_str().unwrap_or("").to_string(), log: logs.get(&id).cloned().unwrap_or_default(), history, cli_session, saved: true });
-        }
     }
 }

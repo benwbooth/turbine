@@ -15,6 +15,7 @@ mod asks;
 mod build;
 mod chat_attach;
 mod chat_pickers;
+mod chat_store;
 mod chat_threads;
 mod cli_run;
 mod debug_more;
@@ -571,6 +572,9 @@ pub struct Workbench {
     /// The project's other AI chats, and the one shown (chat_threads.rs).
     chats: Vec<chat_threads::ChatThread>,
     chat_meta: chat_threads::ChatMeta,
+    chat_store: chat_store::ChatStore,
+    /// A turn a restart interrupted, to go on once the models are known.
+    pending_resume: Option<String>,
     /// The chat's CLI conversation to go on with: (which CLI, model and
     /// project; its session id).
     chat_cli_session: Option<(String, String)>,
@@ -1209,6 +1213,8 @@ impl Workbench {
             taps: Default::default(),
             chats: Vec::new(),
             chat_meta: Default::default(),
+            chat_store: Default::default(),
+            pending_resume: None,
             chat_cli_session: None,
             session_terms: HashMap::new(),
             session_terms_at: None,
@@ -2449,8 +2455,34 @@ impl Workbench {
     /// on screen. One conversation: it remembers earlier messages (a CLI's
     /// session, else the history sent again).
     pub(super) fn chat_turn(&mut self, shown: &str, for_model: &str) {
+        self.chat_turn_as(shown, for_model, false);
+    }
+
+    /// The person's message of the turn going on (kept, to go on after a restart).
+    pub(super) fn chat_running_user(&self) -> String {
+        self.agent.as_ref().map(|a| a.user.clone()).or_else(|| self.cli_agent.as_ref().map(|r| r.user().to_string())).unwrap_or_default()
+    }
+
+    /// A turn Turbine's restart interrupted goes on: the same conversation
+    /// (its CLI session), told to look and carry on.
+    pub(super) fn chat_resume_turn(&mut self, user: String) {
+        if self.chat_model().is_none() {
+            self.pending_resume = Some(user);
+            return;
+        }
+        let prompt = format!(
+            "Turbine restarted while you were working on this (the person's message: {user:?}). Look at the screen and carry on where you left off; don't redo what's done."
+        );
+        self.chat_turn_as(&user, &prompt, true);
+    }
+
+    fn chat_turn_as(&mut self, shown: &str, for_model: &str, resumed: bool) {
         let Some(model) = self.chat_model() else {
-            self.pending_task = Some(for_model.to_string());
+            if resumed {
+                self.pending_resume = Some(shown.to_string());
+            } else {
+                self.pending_task = Some(for_model.to_string());
+            }
             self.say("Waiting for the AI model list...");
             return;
         };
@@ -2460,7 +2492,11 @@ impl Workbench {
         }
         let label = if model.label.is_empty() { model.name.clone() } else { model.label.clone() };
         self.chat_named(shown);
-        self.append_chat(&format!("\n## You\n\n{shown}\n\n## {label}\n\n"));
+        if resumed {
+            self.append_chat(&format!("\n\n*(Turbine restarted while the AI worked: it goes on)*\n\n## {label}\n\n"));
+        } else {
+            self.append_chat(&format!("\n## You\n\n{shown}\n\n## {label}\n\n"));
+        }
         // (A model starting, or thinking first, takes a while: say so.)
         self.chat_wait_start();
         if self.start_cli_agent(&model, shown, for_model) {
@@ -2650,6 +2686,9 @@ impl Workbench {
                 AiEvent::Models(models) => {
                     if let Some(t) = self.pending_task.take() {
                         self.start_agent(&t);
+                    }
+                    if let Some(u) = self.pending_resume.take() {
+                        self.chat_resume_turn(u);
                     }
                     if let Some(q) = self.pending_question.take() {
                         if models.iter().any(|m| m.chat) {
@@ -6573,6 +6612,7 @@ impl App for Workbench {
         self.preview_tab_tick();
         self.images_tick();
         self.session_tick(now);
+        self.chat_store_tick(now);
         self.undo_store_tick(now);
         self.docview_tick();
         self.gitlines_tick();
@@ -9621,7 +9661,7 @@ mod tests {
         let look = dir.join("look.json");
         wb.look_path = Some(look.clone());
         wb.restore_session();
-        wait_until(&mut wb, "the session read", |wb| wb.session.restoring.is_none());
+        wait_until(&mut wb, "the session read", |wb| wb.session.restoring.is_none() && wb.chat_store.loaded);
         let log = |wb: &Workbench| wb.windows.iter().find(|w| w.special == Some("chat")).map(|w| w.ed.doc.rope.to_string()).unwrap_or_default();
         // A first chat, named by its first message.
         wb.chat_named("first question about the build");
@@ -9654,7 +9694,7 @@ mod tests {
         wb2.shell.explorer.root = wb.shell.explorer.root.clone();
         wb2.look_path = Some(look);
         wb2.restore_session();
-        wait_until(&mut wb2, "the session back", |wb| wb.session.restoring.is_none());
+        wait_until(&mut wb2, "the session back", |wb| wb.session.restoring.is_none() && wb.chat_store.loaded);
         assert_eq!(wb2.chat_title(), "first question about the build");
         assert_eq!(wb2.chats.len(), 1);
         assert!(wb2.chats[0].log.contains("answer two"), "{:?}", wb2.chats[0].log);
@@ -9811,12 +9851,36 @@ mod tests {
     }
 
     #[test]
+    fn a_turn_a_restart_cut_short_goes_on() {
+        let (dir, mut wb) = project("resume");
+        let look = dir.join("look.json");
+        wb.look_path = Some(look.clone());
+        wb.restore_session();
+        wait_until(&mut wb, "the chats read", |wb| wb.chat_store.loaded);
+        // The AI is in the middle of a turn when Turbine stops.
+        wb.chat_named("make a game");
+        wb.append_chat("\n## You\n\nmake a game\n\n## Model\n\n▶ look\n");
+        let model = ai::Model { name: "m".into(), chat: true, ..Default::default() };
+        wb.agent = Some(AgentRun { model, messages: Vec::new(), waiting: Some(999), calls: Default::default(), current: None, approving: None, terminal_ok: false, turns: 0, user: "make a game".into(), answer: String::new() });
+        wb.save_session(true);
+        wb.agent = None;
+        // Next time: it goes on (once the models are known).
+        let mut wb2 = bench();
+        wb2.shell.explorer.root = wb.shell.explorer.root.clone();
+        wb2.look_path = Some(look);
+        wb2.restore_session();
+        wait_until(&mut wb2, "the chats back", |wb| wb.chat_store.loaded);
+        assert_eq!(wb2.pending_resume.as_deref(), Some("make a game"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_restart_looks_the_same() {
         let (dir, mut wb) = project("samelook");
         let look = dir.join("look.json");
         wb.look_path = Some(look.clone());
         wb.restore_session();
-        wait_until(&mut wb, "the session read", |wb| wb.session.restoring.is_none());
+        wait_until(&mut wb, "the session read", |wb| wb.session.restoring.is_none() && wb.chat_store.loaded);
         // Two files in two groups side by side.
         wb.open_path(&dir.join("src/main.rs"));
         wb.open_path(&dir.join("notes.md"));
@@ -9843,7 +9907,7 @@ mod tests {
         wb2.look_path = Some(look);
         wb2.dispatch(Event::Resize(120, 36));
         wb2.restore_session();
-        wait_until(&mut wb2, "the session back", |wb| wb.session.restoring.is_none());
+        wait_until(&mut wb2, "the session back", |wb| wb.session.restoring.is_none() && wb.chat_store.loaded);
         assert_eq!(wb2.group_count(), 2, "the groups");
         assert!(wb2.groups.of.len() >= groups_before.min(2));
         assert!(wb2.windows.iter().any(|w| w.win.title.ends_with("About Turbine")), "the Help page: {:?}", wb2.windows.iter().map(|w| (&w.win.title, w.special)).collect::<Vec<_>>());
@@ -9866,7 +9930,7 @@ mod tests {
         let look = dir.join("look.json");
         wb.look_path = Some(look.clone());
         wb.restore_session();
-        wait_until(&mut wb, "the session read", |wb| wb.session.restoring.is_none());
+        wait_until(&mut wb, "the session read", |wb| wb.session.restoring.is_none() && wb.chat_store.loaded);
         wb.append_chat("\n## You\n\nwhat is 2+2?\n\n## Model\n\n4\n");
         wb.chat_history.push(ChatMessage { role: "user".into(), content: "what is 2+2?".into() });
         wb.shell.chat_box.insert("and 3+3?");
@@ -9878,7 +9942,7 @@ mod tests {
         wb2.shell.explorer.root = wb.shell.explorer.root.clone();
         wb2.look_path = Some(look);
         wb2.restore_session();
-        wait_until(&mut wb2, "the session back", |wb| wb.session.restoring.is_none());
+        wait_until(&mut wb2, "the session back", |wb| wb.session.restoring.is_none() && wb.chat_store.loaded);
         let log = wb2.windows.iter().find(|w| w.special == Some("chat")).expect("the chat").ed.doc.rope.to_string();
         assert!(log.contains("what is 2+2?") && log.contains("\n4\n"), "{log}");
         assert_eq!(wb2.chat_history.len(), 1);

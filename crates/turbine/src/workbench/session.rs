@@ -27,8 +27,6 @@ pub(super) struct SessionState {
     /// state never lands after a newer one (the last save at exit).
     generation: u64,
     written: std::sync::Arc<std::sync::Mutex<u64>>,
-    /// The chat log's version written to chat.md.
-    chat_written: Option<(usize, u64)>,
 }
 
 impl Workbench {
@@ -91,17 +89,7 @@ impl Workbench {
             "terminal": self.windows.iter().any(|w| w.term.is_some() && w.dock.is_some()),
             // Every window, the groups, terminals, views (session_more.rs).
             "more": self.windows_json(),
-            // The AI chat: the conversation (its log is chat.md) and the
-            // box's unsent text and attachments.
-            "chat": {
-                // (A temporary chat isn't kept.)
-                "history": if self.chat_meta.temporary { Vec::new() } else { self.chat_history.iter().map(|m| json!({"role": m.role, "content": m.content})).collect::<Vec<_>>() },
-                "threads": self.chats_json(),
-                "draft": self.shell.chat_box.text,
-                "cli_session": self.chat_cli_session.as_ref().map(|(k, id)| json!([k, id])),
-                "cursor": self.shell.chat_box.cursor,
-                "attached": self.shell.chat_box.attached.iter().map(attach_json).collect::<Vec<_>>(),
-            },
+            // (The AI chats are the app's, not the project's: chat_store.rs.)
             // The side bars' widths, the panel's height, which are shown and
             // on which tab, and the Explorer's sections (open, rows).
             "dock": {
@@ -150,18 +138,8 @@ impl Workbench {
         // Terminals' output, where it changed (all of it at the end).
         writes.extend(self.terminal_writes(&dir, wait));
         let terms: HashSet<u32> = self.windows.iter().filter(|w| w.term.is_some()).map(|w| w.win.id).collect();
-        // The chat's log, when it changed.
-        if let Some(w) = self.windows.iter().find(|w| w.special == Some("chat")) {
-            let ver = (w.ed.doc.rope.len_chars(), w.ed.doc.version);
-            if self.session.chat_written != Some(ver) {
-                self.session.chat_written = Some(ver);
-                let log = if self.chat_meta.temporary { String::new() } else { w.ed.doc.rope.to_string() };
-                writes.push((dir.join("chat.md"), log));
-            }
-        }
-        // The other chats' logs; deleted chats' go.
-        let (chat_logs, chat_ids) = self.chat_writes(&dir);
-        writes.extend(chat_logs);
+        // (The chats, kept for the whole app.)
+        self.chat_store_save(wait);
         let versions: Vec<(u32, u64)> = self.session_windows().filter(|w| keep.contains(&w.win.id)).map(|w| (w.win.id, w.ed.doc.version)).collect();
         self.session.backed_up.extend(versions);
         self.session.backed_up.retain(|id, _| keep.contains(id));
@@ -179,15 +157,7 @@ impl Workbench {
                 return;
             }
             *newest = generation;
-            let _ = std::fs::create_dir_all(dir.join("chats"));
-            if let Ok(rd) = std::fs::read_dir(dir.join("chats")) {
-                for e in rd.flatten() {
-                    let id = e.file_name().to_string_lossy().strip_suffix(".md").and_then(|n| n.parse::<u64>().ok());
-                    if id.is_some_and(|id| !chat_ids.contains(&id)) {
-                        let _ = std::fs::remove_file(e.path());
-                    }
-                }
-            }
+            let _ = std::fs::create_dir_all(&dir);
             for (p, t) in writes {
                 let _ = std::fs::write(&p, t);
             }
@@ -220,6 +190,8 @@ impl Workbench {
 
     /// Open last time's files again (once, when the look is set).
     pub(super) fn restore_session(&mut self) {
+        // (The AI chats are the app's: read once.)
+        self.chat_store_load();
         // (A window on a host: once it's connected.)
         if self.session.restored || self.remote.connecting() {
             return;
@@ -290,8 +262,6 @@ impl Workbench {
         // The AI chat as it was, and every window's place, the groups,
         // terminals, pages and views (session_more.rs); before the dock, so
         // its parts' tabs are there.
-        self.restore_chat(&v["chat"], r.chat_log);
-        self.restore_chats(&v["chat"]["threads"], &r.chat_logs);
         let more = v["more"].is_object();
         if more {
             if let Some(dir) = self.session_dir() {
@@ -337,9 +307,6 @@ pub(super) struct Restored {
     folders: Vec<PathBuf>,
     breakpoints: Vec<(PathBuf, BTreeSet<u32>)>,
     docs: Vec<(Document, Value)>,
-    chat_log: Option<String>,
-    /// The other chats' logs (chats/<id>.md).
-    chat_logs: HashMap<u64, String>,
 }
 
 fn read_session(dir: &Path, open_before: &HashSet<PathBuf>) -> Option<Restored> {
@@ -393,17 +360,10 @@ fn read_session(dir: &Path, open_before: &HashSet<PathBuf>) -> Option<Restored> 
         };
         docs.push((doc, f.clone()));
     }
-    let chat_log = std::fs::read_to_string(dir.join("chat.md")).ok().filter(|t| !t.trim().is_empty());
-    let chat_logs = std::fs::read_dir(dir.join("chats"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| Some((e.file_name().to_string_lossy().strip_suffix(".md")?.parse::<u64>().ok()?, std::fs::read_to_string(e.path()).ok()?)))
-        .collect();
-    Some(Restored { v, folders, breakpoints, docs, chat_log, chat_logs })
+    Some(Restored { v, folders, breakpoints, docs })
 }
 
-fn attach_json(a: &crate::chat_box::Attach) -> Value {
+pub(super) fn attach_json(a: &crate::chat_box::Attach) -> Value {
     use crate::chat_box::Attach;
     match a {
         Attach::File(p) => json!({"file": p.display().to_string()}),
@@ -412,7 +372,7 @@ fn attach_json(a: &crate::chat_box::Attach) -> Value {
     }
 }
 
-fn attach_from(v: &Value) -> Option<crate::chat_box::Attach> {
+pub(super) fn attach_from(v: &Value) -> Option<crate::chat_box::Attach> {
     use crate::chat_box::{Attach, SPECIALS};
     if let Some(p) = v["file"].as_str() {
         return Some(Attach::File(PathBuf::from(p)));
@@ -425,51 +385,6 @@ fn attach_from(v: &Value) -> Option<crate::chat_box::Attach> {
 }
 
 impl Workbench {
-    /// The chat shown changed whole (another chat): written again.
-    pub(super) fn session_chat_changed(&mut self) {
-        self.session.chat_written = None;
-    }
-
-    /// The chat's log, conversation and AI box back as they were.
-    fn restore_chat(&mut self, v: &Value, log: Option<String>) {
-        if let Some(log) = log {
-            if !self.windows.iter().any(|w| w.special == Some("chat")) {
-                self.append_chat("");
-            }
-            if let Some(w) = self.windows.iter_mut().find(|w| w.special == Some("chat")) {
-                let end = w.ed.doc.rope.len_chars();
-                w.ed.doc.replace_all_minimal(&log, end);
-                w.ed.doc.dirty = false;
-                w.ed.cursor = w.ed.doc.rope.len_chars();
-                w.ed.line_bg = chat_line_colours(&w.ed.doc);
-                self.session.chat_written = Some((w.ed.doc.rope.len_chars(), w.ed.doc.version));
-            }
-            self.layout_dock();
-        }
-        if !v.is_object() {
-            return;
-        }
-        if self.chat_history.is_empty() {
-            self.chat_history = v["history"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|m| Some(ChatMessage { role: m["role"].as_str()?.to_string(), content: m["content"].as_str()?.to_string() }))
-                .collect();
-        }
-        if let (Some(k), Some(id)) = (v["cli_session"][0].as_str(), v["cli_session"][1].as_str()) {
-            self.chat_cli_session.get_or_insert_with(|| (k.to_string(), id.to_string()));
-        }
-        let b = &mut self.shell.chat_box;
-        if b.text.is_empty() && b.attached.is_empty() {
-            b.text = v["draft"].as_str().unwrap_or("").to_string();
-            b.cursor = v["cursor"].as_u64().map_or(b.text.len(), |c| (c as usize).min(b.text.len()));
-            while !b.text.is_char_boundary(b.cursor) {
-                b.cursor -= 1;
-            }
-            b.attached = v["attached"].as_array().into_iter().flatten().filter_map(attach_from).collect();
-        }
-    }
 }
 
 fn part_json(p: &crate::dock::Part) -> Value {

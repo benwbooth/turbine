@@ -49,6 +49,13 @@ pub(super) fn wrap(text: &str, width: usize) -> String {
     out + &line
 }
 
+impl CliAgentRun {
+    /// The person's message this turn answers.
+    pub(super) fn user(&self) -> &str {
+        &self.user
+    }
+}
+
 impl Workbench {
     /// The turn run by a coding-agent CLI, when the model is one (or the
     /// hub's, with that CLI here). False when it isn't.
