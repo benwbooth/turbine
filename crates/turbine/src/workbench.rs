@@ -5226,11 +5226,18 @@ impl Workbench {
     }
 
     /// The lock's text, while the AI works (its tooltip says more).
-    fn lock_label(&self, _icons: bool) -> Option<String> {
+    fn lock_label(&self, icons: bool) -> Option<String> {
         if !self.ai_working() {
             return None;
         }
-        Some(if self.driver.paused { "AI PAUSED" } else { "AI WORKING" }.to_string())
+        // (A padlock: shut while it works, open while it's paused.)
+        let (icon, text) = match (self.driver.paused, icons) {
+            (false, true) => ("\u{f023}", "AI WORKING"),
+            (true, true) => ("\u{f09c}", "AI PAUSED"),
+            (false, false) => ("🔒", "AI WORKING"),
+            (true, false) => ("🔓", "AI PAUSED"),
+        };
+        Some(format!("{icon} {text}"))
     }
 
     /// The lock's tooltip.
@@ -5244,7 +5251,7 @@ impl Workbench {
 
     /// The lock: a big button across the foot of the editors.
     fn lock_rect(&self) -> Option<Rect> {
-        let label = self.lock_label(true)?;
+        let label = self.lock_label(false)?;
         let d = self.desktop();
         let w = (str_width(&label) as i32 + 8).min(d.w);
         Some(Rect::new(d.x + (d.w - w) / 2, d.bottom() - 4, w, 3))
