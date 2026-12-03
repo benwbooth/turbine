@@ -19,7 +19,7 @@ pub(super) const DEFAULT_CHORDS: &[(&str, &str)] = &[
     ("Ctrl+K Ctrl+O", "file.open_folder"),
     ("Ctrl+K Ctrl+T", "options.theme"),
     ("Ctrl+K Ctrl+X", "edit.trim"),
-    ("Ctrl+K Ctrl+F", "edit.format"),
+    ("Ctrl+K Ctrl+F", "edit.reindent"),
     ("Ctrl+K Ctrl+I", "lsp.hover"),
     ("Ctrl+K Ctrl+W", "window.close_all"),
     ("Ctrl+K Ctrl+0", "view.fold_all"),

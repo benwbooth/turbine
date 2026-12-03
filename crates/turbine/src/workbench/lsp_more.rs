@@ -122,8 +122,9 @@ impl Workbench {
     // ---- requests -----------------------------------------------------------------------
 
     pub(super) fn lsp_format(&mut self) {
+        // (No language server to format it: reindented, at least.)
         let Some((key, path, _)) = self.lsp_here() else {
-            self.no_server();
+            self.reindent_lines();
             return;
         };
         let indent = self.windows.last().map(|w| detect_indent(&w.ed.doc)).unwrap_or(4);

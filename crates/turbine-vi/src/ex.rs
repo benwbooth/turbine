@@ -611,6 +611,9 @@ struct Cx<'a> {
 type R<T> = Result<T, String>;
 
 pub struct Ex {
+    /// The host's reindenter for `=`: given the text and lines l1..=l2,
+    /// each line's indent level (None: leave the line).
+    pub reindent: Option<std::rc::Rc<dyn Fn(&str, usize, usize) -> Vec<Option<usize>>>>,
     /// (:set sw / et's indentation; None: the editor's.)
     pub indent_unit: Option<String>,
     pub ignore_case: bool,
@@ -798,6 +801,7 @@ impl Ex {
         .into_iter()
         .collect();
         Ex {
+            reindent: None,
             indent_unit: None,
             ignore_case: true,
             smart_case: true,

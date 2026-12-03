@@ -485,7 +485,7 @@ fn parse(k: &[String]) -> Parse<Cmd> {
     }
     let mut op = String::new();
     let mut j = i + 1;
-    if one_in(c, "dcy<>") {
+    if one_in(c, "dcy<>=") {
         op = c.unwrap().to_string();
     }
     if c == Some("g") {
@@ -622,7 +622,7 @@ fn parse_visual(k: &[String]) -> Parse<Cmd> {
         return Bad;
     }
     if [
-        "d", "x", "X", "D", "c", "s", "C", "R", "y", "Y", ">", "<", "~", "u", "U", "J", "p", "P", "I", "A", "o", "O", "v", "V", "<C-v>", "<C-q>", ":", "<C-a>", "<C-x>", "<del>",
+        "d", "x", "X", "D", "c", "s", "C", "R", "y", "Y", ">", "<", "=", "~", "u", "U", "J", "p", "P", "I", "A", "o", "O", "v", "V", "<C-v>", "<C-q>", ":", "<C-a>", "<C-x>", "<del>",
     ]
     .contains(&c)
     {
@@ -1351,6 +1351,12 @@ impl Vi {
         }
     }
 
+    /// Forget keys waiting for more (the host took the sequence).
+    pub fn clear_keys(&mut self) {
+        self.key_buf.clear();
+        self.pending.clear();
+    }
+
     pub fn mode_name(&self) -> &'static str {
         if !self.normal {
             return if self.replacing { "REPLACE" } else { "INSERT" };
@@ -2053,6 +2059,10 @@ impl Vi {
                 let (l1, l2) = (t.line_of(x.a), t.line_of(last_in(t, x.a, x.b)));
                 shift_lines(t, ind, l1, l2, if op == ">" { 1 } else { -1 }, 1)
             }
+            "=" => {
+                let (l1, l2) = (t.line_of(x.a), t.line_of(last_in(t, x.a, x.b)));
+                reindent_lines(t, ind, ex, l1, l2);
+            }
             "gu" | "gU" | "g~" | "g?" => {
                 let s = case_op(op, &t.text[x.a..x.b]);
                 rep(t, x.a, x.b, &s);
@@ -2565,6 +2575,7 @@ impl Vi {
                 set_cursor(t, x.a);
             }
             ">" | "<" => shift_lines(t, ind, l1, l2, if r.name == ">" { 1 } else { -1 }, n),
+            "=" => reindent_lines(t, ind, ex, l1, l2),
             "~" | "u" | "U" | "g~" | "gu" | "gU" | "g?" => {
                 let op = if r.name == "~" { "g~" } else { r.name.as_str() };
                 let s = case_op(op, &t.text[x.a..x.b]);
@@ -2687,6 +2698,7 @@ impl Vi {
                 set_cursor(t, at);
             }
             ">" | "<" => shift_lines(t, ind, b.l1, b.l2, if r.name == ">" { 1 } else { -1 }, n),
+            "=" => reindent_lines(t, ind, ex, b.l1, b.l2),
             "J" | "gJ" => join(t, b.l1, (b.l2 - b.l1 + 1).max(2), r.name == "J"),
             "S" => {
                 let (o, c) = surround_pair(&r.target);
@@ -2833,6 +2845,22 @@ impl Vi {
 }
 
 // ---- other changes ---------------------------------------------------------------
+/// `=`: lines l1..=l2 indented as the language wants (the host's
+/// reindenter, Ex::reindent: each line's level, None to leave it); the
+/// cursor to the first line's first non-blank, as Vim's.
+fn reindent_lines(t: &mut Text, ind: &Indent, ex: &Ex, l1: usize, l2: usize) {
+    let Some(f) = ex.reindent.clone() else { return };
+    let levels = f(&t.text, l1, l2);
+    for (k, lv) in levels.into_iter().enumerate() {
+        let Some(lv) = lv else { continue };
+        let a = t.pos_of_line(l1 + k);
+        t.set_indent(a, lv * ind.size.max(1), ind);
+    }
+    let a = t.pos_of_line(l1);
+    let first = a + t.text[a..t.line_end(a)].len() - t.text[a..t.line_end(a)].trim_start().len();
+    set_cursor(t, first);
+}
+
 fn shift_lines(t: &mut Text, ind: &Indent, l1: usize, l2: usize, dir: i32, times: usize) {
     let unit = ind.unit();
     let ul = clen(&unit).max(1);

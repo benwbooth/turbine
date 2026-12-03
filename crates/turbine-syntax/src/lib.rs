@@ -675,6 +675,183 @@ fn opens_indent_in(lang: &str, text: &str, line: usize, end: Instant) -> Option<
     Some(false)
 }
 
+/// Each line's indent level for reindenting (Vim's `=`, Reindent Lines):
+/// from the language's indent query (as Helix reads it: a line inside an
+/// `@indent` node that starts on an earlier line is a level in, once per
+/// line such nodes start on; a line starting with an `@outdent` node is a
+/// level out), else from brackets. None for a line to leave as it is
+/// (inside a string or comment that began earlier). Lines `l1..=l2`.
+pub fn reindent_levels(lang: &str, text: &str, l1: usize, l2: usize, deadline: Duration) -> Vec<Option<usize>> {
+    reindent_levels_if(lang, text, l1, l2, deadline, false).unwrap_or_default()
+}
+
+/// The same, only when the text is whole (it parses without errors; for
+/// brackets, they balance): None while code is still being written, which
+/// can't be placed yet (a line finished with Enter is left then).
+pub fn reindent_levels_whole(lang: &str, text: &str, l1: usize, l2: usize, deadline: Duration) -> Option<Vec<Option<usize>>> {
+    reindent_levels_if(lang, text, l1, l2, deadline, true)
+}
+
+fn reindent_levels_if(lang: &str, text: &str, l1: usize, l2: usize, deadline: Duration, whole: bool) -> Option<Vec<Option<usize>>> {
+    let end = Instant::now() + deadline;
+    let n = text.split('\n').count();
+    let (l1, l2) = (l1.min(n.saturating_sub(1)), l2.min(n.saturating_sub(1)));
+    let levels = match query_levels(lang, text, end, whole) {
+        Some(Some(l)) => l,
+        // (Parsed with errors and whole text asked for.)
+        Some(None) => return None,
+        None => {
+            if whole && !brackets_balance(text) {
+                return None;
+            }
+            bracket_levels(text)
+        }
+    };
+    Some((l1..=l2).map(|l| levels.get(l).copied().flatten()).collect())
+}
+
+fn brackets_balance(text: &str) -> bool {
+    let mut d: i64 = 0;
+    for c in text.chars() {
+        match c {
+            '(' | '[' | '{' => d += 1,
+            ')' | ']' | '}' => d -= 1,
+            _ => {}
+        }
+    }
+    d == 0
+}
+
+/// None: no indent query here; Some(None): it parsed with errors and
+/// `whole` was asked for.
+fn query_levels(lang: &str, text: &str, end: Instant, whole: bool) -> Option<Option<Vec<Option<usize>>>> {
+    let iq = indent_query(lang)?;
+    let (language, query) = &*iq;
+    let mut p = Parser::new();
+    p.set_language(language).ok()?;
+    let mut over = |_: &tree_sitter::ParseState| if Instant::now() > end { std::ops::ControlFlow::Break(()) } else { std::ops::ControlFlow::Continue(()) };
+    let bytes = text.as_bytes();
+    let mut read = |i: usize, _: tree_sitter::Point| -> &[u8] { if i < bytes.len() { &bytes[i..] } else { b"" } };
+    let tree = p.parse_with_options(&mut read, None, Some(tree_sitter::ParseOptions::new().progress_callback(&mut over)))?;
+    if whole && tree.root_node().has_error() {
+        return Some(None);
+    }
+    let lines: Vec<&str> = text.split('\n').collect();
+    let n = lines.len();
+    let starts: Vec<usize> = lines.iter().scan(0usize, |acc, l| {
+        let s = *acc;
+        *acc += l.len() + 1;
+        Some(s)
+    }).collect();
+    let first_col = |l: usize| lines[l].len() - lines[l].trim_start().len();
+    // (For each row blocks start on: the furthest row one goes to.)
+    let mut furthest: HashMap<usize, usize> = HashMap::new();
+    let mut out = vec![false; n];
+    let names = query.capture_names();
+    let mut cursor = QueryCursor::new();
+    let mut caps = cursor.captures(query, tree.root_node(), bytes);
+    while let Some((m, i)) = caps.next() {
+        let c = m.captures()[*i];
+        let name = names[c.index as usize];
+        let (a, b) = (c.node.start_position(), c.node.end_position());
+        match name {
+            "indent" | "indent.always" => {
+                // (A node ending at a line's very start doesn't take that line.)
+                let last = if b.column == 0 { b.row.saturating_sub(1) } else { b.row };
+                if last > a.row {
+                    let e = furthest.entry(a.row).or_insert(last);
+                    *e = (*e).max(last);
+                }
+            }
+            "outdent" | "outdent.always" => {
+                if a.row < n && a.column == first_col(a.row) {
+                    out[a.row] = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut diff = vec![0i64; n + 1];
+    for (s, e) in furthest {
+        if s + 1 <= e.min(n - 1) {
+            diff[s + 1] += 1;
+            diff[e.min(n - 1) + 1] -= 1;
+        }
+    }
+    let mut level = 0i64;
+    let mut res = Vec::with_capacity(n);
+    for l in 0..n {
+        level += diff[l];
+        let blank = lines[l].trim().is_empty();
+        // (Inside a string or comment that began on an earlier line: left.)
+        let at = starts[l] + first_col(l);
+        let mut node = tree.root_node().descendant_for_byte_range(at, at);
+        let mut inside = false;
+        while let Some(nd) = node {
+            let k = nd.kind();
+            if (k.contains("string") || k.contains("comment") || k.contains("heredoc")) && nd.start_position().row < l && !blank {
+                inside = true;
+                break;
+            }
+            node = nd.parent();
+        }
+        res.push(if inside { None } else if blank { Some(0) } else { Some((level - i64::from(out[l])).max(0) as usize) });
+    }
+    Some(Some(res))
+}
+
+/// Levels by brackets: ( [ { open, ) ] } close; strings and comments
+/// (// # /* */ and quotes) skipped. A line starting with a closer is a
+/// level out.
+fn bracket_levels(text: &str) -> Vec<Option<usize>> {
+    let mut res = Vec::new();
+    let mut depth: i64 = 0;
+    let mut in_block = false;
+    for line in text.split('\n') {
+        let t = line.trim_start();
+        if in_block {
+            res.push(None);
+        } else if t.is_empty() {
+            res.push(Some(0));
+        } else {
+            let closer = t.starts_with([')', ']', '}']);
+            res.push(Some((depth - i64::from(closer)).max(0) as usize));
+        }
+        let mut chars = line.chars().peekable();
+        let mut quote: Option<char> = None;
+        while let Some(c) = chars.next() {
+            if in_block {
+                if c == '*' && chars.peek() == Some(&'/') {
+                    chars.next();
+                    in_block = false;
+                }
+                continue;
+            }
+            if let Some(q) = quote {
+                if c == '\\' {
+                    chars.next();
+                } else if c == q {
+                    quote = None;
+                }
+                continue;
+            }
+            match c {
+                '"' | '\'' | '`' => quote = Some(c),
+                '/' if chars.peek() == Some(&'/') => break,
+                '/' if chars.peek() == Some(&'*') => {
+                    chars.next();
+                    in_block = true;
+                }
+                '#' => break,
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => depth = (depth - 1).max(0),
+                _ => {}
+            }
+        }
+    }
+    res
+}
+
 /// Words that close a block (an indent query's `"end" @outdent` and the
 /// like): typed alone on a line, the line steps back a level.
 pub fn outdent_words(lang: &str) -> Vec<String> {
@@ -1414,5 +1591,30 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(5));
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+}
+
+#[cfg(test)]
+mod reindent_tests {
+    use super::*;
+
+    fn re(lang: &str, text: &str) -> String {
+        let n = text.split('\n').count();
+        let lv = reindent_levels(lang, text, 0, n - 1, Duration::from_secs(5));
+        text.split('\n').zip(lv).map(|(l, v)| match v { Some(v) if !l.trim().is_empty() => format!("{}{}", "    ".repeat(v), l.trim_start()), Some(_) => String::new(), None => l.to_string() }).collect::<Vec<_>>().join("\n")
+    }
+
+    #[test]
+    fn c_reindents_by_its_blocks() {
+        let messy = "int main(void) {\nint x = 1;\n        if (x) {\nx++;\n  }\nreturn 0;\n}\n";
+        assert_eq!(re("c", messy), "int main(void) {\n    int x = 1;\n    if (x) {\n        x++;\n    }\n    return 0;\n}\n");
+    }
+
+    #[test]
+    fn rust_python_and_brackets() {
+        assert_eq!(re("rust", "fn f() {\nlet v = vec![\n1,\n];\n}"), "fn f() {\n    let v = vec![\n        1,\n    ];\n}");
+        assert_eq!(re("python", "def f():\n  if x:\n        y()\n  return 1"), "def f():\n    if x:\n        y()\n    return 1");
+        // (No indent rules: brackets.)
+        assert_eq!(bracket_levels("a {\nb(\nc)\n}"), vec![Some(0), Some(1), Some(2), Some(0)]);
     }
 }

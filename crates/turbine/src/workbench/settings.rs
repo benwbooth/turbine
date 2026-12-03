@@ -41,6 +41,7 @@ const DEFS: &[Def] = &[
     Def { key: "insert_spaces", category: "Editor", label: "Insert spaces", description: "Tab and new indentation insert spaces (else tab characters) in a file whose own indentation can't be told.", kind: Kind::Bool },
     Def { key: "detect_indent", category: "Editor", label: "Detect indentation", description: "Indent as each file already does (its tabs or its number of spaces), as VS Code does.", kind: Kind::Bool },
     Def { key: "auto_close", category: "Editor", label: "Auto-close brackets and quotes", description: "Typing ( [ { \" ' or ` adds its partner; typing the closer steps over it; Backspace between an empty pair takes both; an opener around a selection surrounds it.", kind: Kind::Bool },
+    Def { key: "auto_reindent", category: "Editor", label: "Indent lines as you finish them", description: "Pressing Enter at a line's end indents that line as its language wants (a } typed too far in steps back). Reindent Lines (Ctrl+K Ctrl+F, Vim's =) does a selection or the whole file.", kind: Kind::Bool },
     Def { key: "format_on_save", category: "Files", label: "Format on save", description: "The language server formats the file each time it's saved (Shift+Alt+F does it by hand).", kind: Kind::Bool },
     Def { key: "trim_on_save", category: "Files", label: "Trim trailing whitespace", description: "Spaces and tabs at the ends of lines go when the file is saved.", kind: Kind::Bool },
     Def { key: "final_newline", category: "Files", label: "Insert final newline", description: "A saved file ends with a line break.", kind: Kind::Bool },
@@ -77,6 +78,7 @@ impl Workbench {
             "detect_indent" => b(turbine_ui::editor::indentation().2),
             "auto_close" => b(self.prefs.auto_close),
             "format_on_save" => b(self.prefs.format_on_save),
+            "auto_reindent" => b(self.auto_reindent),
             "trim_on_save" => b(self.prefs.trim_on_save),
             "final_newline" => b(self.prefs.final_newline),
             "auto_save" => self.prefs.auto_save.clone(),
@@ -153,6 +155,7 @@ impl Workbench {
                 }
             }
             "format_on_save" => self.prefs.format_on_save = on,
+            "auto_reindent" => self.auto_reindent = on,
             "trim_on_save" => self.prefs.trim_on_save = on,
             "final_newline" => self.prefs.final_newline = on,
             "auto_save" => {
@@ -307,6 +310,7 @@ impl Workbench {
             "detect_indent": turbine_ui::editor::indentation().2,
             "auto_close": self.prefs.auto_close,
             "format_on_save": self.prefs.format_on_save,
+            "auto_reindent": self.auto_reindent,
             "trim_on_save": self.prefs.trim_on_save,
             "final_newline": self.prefs.final_newline,
             "auto_save": self.prefs.auto_save,
@@ -346,7 +350,7 @@ impl Workbench {
         if let Some(n) = v["tab_size"].as_u64() {
             self.setting_set("tab_size", &n.to_string());
         }
-        for key in ["insert_spaces", "detect_indent", "auto_close", "format_on_save", "trim_on_save", "final_newline"] {
+        for key in ["insert_spaces", "detect_indent", "auto_close", "format_on_save", "trim_on_save", "final_newline", "auto_reindent"] {
             if let Some(b) = v[key].as_bool() {
                 self.setting_set(key, if b { "on" } else { "off" });
             }

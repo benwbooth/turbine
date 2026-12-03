@@ -53,6 +53,7 @@ mod scm;
 mod sections;
 mod session;
 mod session_more;
+mod vim_host;
 mod tooltip;
 mod undo_store;
 mod settings;
@@ -227,11 +228,12 @@ struct AgentRun {
 const AGENT_PROMPT: &str = "You are the AI in Turbine's chat, and you can work the whole IDE yourself. Answer questions \
 in plain text (Markdown). When the person asks you to do something in the IDE (start a project, write or change code, \
 build, run, debug, use git, search, change a setting...), do it yourself with the tools, step by step on screen; never \
-tell them to do it themselves or hand them code to paste. Turbine is a DOS-style code editor (menus, windows, \
+tell them to do it themselves or hand them code to paste. Code you type into an editor is reindented for its \
+language once typed, so type it plainly (well indented, or not at all). Turbine is a DOS-style code editor (menus, windows, \
 dialogs, editors, terminals) and you work it like a person, with tools: look at the screen, open menus, \
 click widgets, type, press keys, read a window's text, wait for text. The person watches everything you \
 do. Start with look. After each action that changes the screen, look again before the next. To write \
-code, focus an editor and type it (newlines become Enter; editors don't auto-indent your text). Save with \
+code, focus an editor and type it (newlines become Enter; the lines you type are reindented after). Save with \
 F2. Terminals run a real shell: type a command and a newline to run it, then wait for its output. When the \
 task is done, answer briefly in plain text without calling a tool.\n\nUse Turbine's own features before a terminal: \
 File > New Project... starts a project from a template (a page of them: Rust, C, Python, web, ... and DOS games with \
@@ -569,6 +571,12 @@ pub struct Workbench {
     agent: Option<AgentRun>,
     /// A modifier key down, maybe to be tapped alone.
     taps: turbine_ui::TapWatch,
+    /// Vim keys held for a host sequence (z, [, ], gc): vim_host.rs.
+    vim_hold: String,
+    /// Lines finished with Enter are reindented (setting).
+    auto_reindent: bool,
+    /// Where an agent's typing began: (window, line).
+    typing_from: Option<(u32, usize)>,
     /// The project's other AI chats, and the one shown (chat_threads.rs).
     chats: Vec<chat_threads::ChatThread>,
     chat_meta: chat_threads::ChatMeta,
@@ -724,6 +732,7 @@ fn menus() -> Vec<Menu> {
                 it("Toggle Line C~o~mment", "Ctrl+/", "edit.comment"),
                 it("Toggle ~B~lock Comment", "Shift+Alt+A", "edit.block_comment"),
                 it("Format ~D~ocument", "Ctrl+Shift+I", "edit.format"),
+                it("Rei~n~dent Lines", "", "edit.reindent"),
                 it("Trim Trailing ~W~hitespace", "", "edit.trim"),
                 sep(),
                 it("Trigger ~S~uggest", "Ctrl+Space", "lsp.complete"),
@@ -1211,6 +1220,9 @@ impl Workbench {
             pending_question: None,
             agent: None,
             taps: Default::default(),
+            vim_hold: String::new(),
+            auto_reindent: true,
+            typing_from: None,
             chats: Vec::new(),
             chat_meta: Default::default(),
             chat_store: Default::default(),
@@ -4136,6 +4148,19 @@ impl Workbench {
             "run.immediate" => self.open_immediate(),
             "run.configurations" => self.edit_launch_json(),
             "edit.format" => self.lsp_format(),
+            "edit.reindent" => self.reindent_lines(),
+            // (An agent's typing: where it started; then those lines reindented.)
+            "edit.typing_from_here" => {
+                self.typing_from = self.windows.last().filter(|w| w.term.is_none() && w.special.is_none()).map(|w| (w.win.id, w.ed.cursor_line_col().0));
+            }
+            "edit.reindent_typed" => {
+                if let Some((id, from)) = self.typing_from.take() {
+                    if self.windows.last().is_some_and(|w| w.win.id == id && w.lang.is_some()) {
+                        let to = self.windows.last().unwrap().ed.cursor_line_col().0;
+                        self.reindent_range(from, to, false);
+                    }
+                }
+            }
             "edit.quick_fix" => self.lsp_quick_fix(),
             "edit.emmet" => {
                 if !self.emmet_expand(true) {
@@ -5185,6 +5210,129 @@ impl Workbench {
     /// Copy, cut, paste and select all in whatever text field has the keys
     /// (Ctrl+C / X / V / A, Ctrl+Insert, Shift+Delete, Shift+Insert), and
     /// paste into a dialog's field. True when it was one of those.
+    /// Reindent Lines (Vim's `=` for any keymap): the selected lines, else
+    /// the whole file, indented as the language wants, as one edit.
+    fn reindent_lines(&mut self) {
+        let Some(w) = self.windows.last().filter(|w| w.term.is_none() && w.special.is_none()) else { return };
+        let ed = &w.ed;
+        let (l1, l2) = match ed.selection() {
+            Some((a, b)) => (ed.doc.rope.char_to_line(a), ed.doc.rope.char_to_line(b.saturating_sub(1).max(a))),
+            None => (0, ed.doc.len_lines().saturating_sub(1)),
+        };
+        let changed = self.reindent_range(l1, l2, true);
+        self.say(if changed == 0 { "Already indented as it should be".to_string() } else { format!("Reindented {changed} line{}", if changed == 1 { "" } else { "s" }) });
+    }
+
+    #[cfg(test)]
+    fn auto_close_off_for_test(&mut self) {
+        self.prefs.auto_close = false;
+    }
+
+    /// The indent to reindent with: the file's own when it's indented
+    /// cleanly (each indented line a multiple of the smallest indent, and
+    /// lines stepping in a level at a time), else the settings' (Tab Size,
+    /// Insert Spaces). A messy file (as an AI typed it) doesn't decide.
+    fn reindent_unit(text: &str) -> String {
+        let (size, spaces, _) = turbine_ui::editor::indentation();
+        let default = if spaces { " ".repeat(size) } else { "\t".into() };
+        let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).take(2000).collect();
+        let tabs = lines.iter().filter(|l| l.starts_with('\t')).count();
+        let spaced: Vec<usize> = lines.iter().map(|l| l.len() - l.trim_start_matches(' ').len()).collect();
+        if tabs > spaced.iter().filter(|n| **n > 0).count() {
+            return "\t".into();
+        }
+        let Some(unit) = spaced.iter().copied().filter(|n| *n > 0).min() else { return default };
+        let indented = spaced.iter().filter(|n| **n > 0).count();
+        let even = spaced.iter().filter(|n| **n > 0 && **n % unit == 0).count();
+        let steps: Vec<usize> = spaced.windows(2).filter(|w| w[1] > w[0]).map(|w| w[1] - w[0]).collect();
+        let level_steps = steps.iter().filter(|d| **d == unit).count();
+        if indented >= 2 && (2..=8).contains(&unit) && even * 10 >= indented * 9 && level_steps * 10 >= steps.len() * 8 {
+            " ".repeat(unit)
+        } else {
+            default
+        }
+    }
+
+    /// Lines l1..=l2 of the front editor indented as its language wants, as
+    /// one edit (`drop_selection`: the selection goes). How many changed.
+    fn reindent_range(&mut self, l1: usize, l2: usize, drop_selection: bool) -> usize {
+        let Some(w) = self.windows.last_mut().filter(|w| w.term.is_none() && w.special.is_none()) else { return 0 };
+        let lang = w.lang.clone().unwrap_or_default();
+        let ed = &mut w.ed;
+        let last = ed.doc.len_lines().saturating_sub(1);
+        let (l1, l2) = (l1.min(last), l2.min(last));
+        let text = ed.doc.rope.to_string();
+        let levels = turbine_syntax::reindent_levels(&lang, &text, l1, l2, Duration::from_millis(800));
+        let unit = Self::reindent_unit(&text);
+        let mut changed = 0;
+        let mut out = String::new();
+        for (k, lv) in levels.iter().enumerate() {
+            let line = ed.doc.line(l1 + k);
+            let new = match lv {
+                Some(_) if line.trim().is_empty() => String::new(),
+                Some(lv) => format!("{}{}", unit.repeat(*lv), line.trim_start()),
+                None => line.to_string(),
+            };
+            changed += usize::from(new != line);
+            if k > 0 {
+                out.push('\n');
+            }
+            out.push_str(&new);
+        }
+        let a = ed.doc.rope.line_to_char(l1);
+        let b = ed.doc.rope.line_to_char(l2) + ed.doc.line(l2).chars().count();
+        if changed > 0 {
+            // (The cursor keeps its place in its line's text.)
+            let (cl, cc) = ed.cursor_line_col();
+            let old_ws = ed.doc.line(cl).chars().take_while(|c| *c == ' ' || *c == '\t').count();
+            let c = ed.cursor;
+            ed.doc.replace(a, b, &out, c);
+            let new_ws = ed.doc.line(cl).chars().take_while(|c| *c == ' ' || *c == '\t').count();
+            let line_start = ed.doc.rope.line_to_char(cl.min(ed.doc.len_lines().saturating_sub(1)));
+            let in_text = cc.saturating_sub(old_ws);
+            let _ = cc;
+            ed.cursor = (line_start + new_ws + in_text).min(ed.doc.rope.len_chars());
+            if drop_selection {
+                ed.anchor = None;
+            }
+        }
+        changed
+    }
+
+    /// Enter at the end of a line you were writing: that line indented as
+    /// the language wants first (a `}` typed at the wrong level steps back).
+    fn reindent_on_enter(&mut self, k: &KeyEvent) {
+        if !self.auto_reindent || !k.is(Key::Enter, Mods::NONE) || self.top_dialog().is_some() || self.menubar.is_open() || self.completion.is_some() || self.shell.focus != Focus::Editors {
+            return;
+        }
+        let Some(w) = self.windows.last().filter(|w| w.term.is_none() && w.special.is_none()) else { return };
+        // (Vim: in Insert mode only.)
+        if w.vim.as_ref().is_some_and(|s| s.vi.mode_name() != "INSERT") || (self.keymap == Keymap::Vim && w.vim.is_none()) {
+            return;
+        }
+        if w.lang.is_none() || w.ed.selection().is_some() {
+            return;
+        }
+        let (line, _) = w.ed.cursor_line_col();
+        let text = w.ed.doc.line(line);
+        let t = text.trim_start();
+        // (Only a line that starts by closing a block: a } or end typed at
+        // the wrong level. Others are being written in code not finished
+        // yet, which the language can't place.)
+        let first_word: String = t.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+        let closer = t.starts_with([')', ']', '}']) || (!first_word.is_empty() && w.ed.outdent_words.iter().any(|o| *o == first_word));
+        if t.is_empty() || !closer {
+            return;
+        }
+        // (Only when the code around it is whole: else it can't be placed.)
+        let lang = w.lang.clone().unwrap_or_default();
+        let whole = w.ed.doc.rope.to_string();
+        if turbine_syntax::reindent_levels_whole(&lang, &whole, line, line, Duration::from_millis(200)).is_none() {
+            return;
+        }
+        self.reindent_range(line, line, false);
+    }
+
     /// Ctrl+`c` in the text field with the keys (the field menu's).
     pub(super) fn run_field_key(&mut self, c: char) {
         self.field_clipboard_key(&KeyEvent::new(Key::Char(c), Mods::CTRL));
@@ -5236,6 +5384,8 @@ impl Workbench {
         if self.field_clipboard_key(&k) {
             return;
         }
+        // (The line you're leaving with Enter: indented first.)
+        self.reindent_on_enter(&k);
         // Ctrl+C (Ctrl+Insert) with text selected copies it, in any
         // keymap (Vim's too, as VS Code's Vim does); in a window you only
         // read (the chat's log, Help, Output, a page) Ctrl+A selects it all.
@@ -5338,6 +5488,11 @@ impl Workbench {
         }
         // Vim gets every key but the F-keys and Alt chords (menus).
         let vim_on = self.keymap == Keymap::Vim && self.windows.last().is_some_and(|w| !w.is_terminal());
+        // (Vim's keys for the editor around the text: scrolling, folds, the
+        // language server, editors, jumps, comments.)
+        if vim_on && self.vim_host_key(&k) {
+            return;
+        }
         if vim_on && !matches!(k.key, Key::F(_)) && !k.mods.alt {
             // (vi's clipboard is Turbine's, and so the desktop's: a yank
             // copies, p pastes what was copied anywhere.)
@@ -5348,6 +5503,16 @@ impl Workbench {
             let p2 = put.clone();
             session.vi.clip_set = Some(Box::new(move |s: &str| *p2.borrow_mut() = Some(s.to_string())));
             session.vi.clip_get = Some(Box::new(move || Some(have.clone())));
+            // (`=` reindents as the file's language wants, with the file's
+            // own indent when it's clean.)
+            let lang = w.lang.clone().unwrap_or_default();
+            let unit = Self::reindent_unit(&w.ed.doc.rope.to_string());
+            session.indent = if unit == "\t" {
+                turbine_vi::text::Indent { mode: turbine_vi::text::IndentMode::Tabs, size: turbine_ui::editor::tab_width() }
+            } else {
+                turbine_vi::text::Indent { mode: turbine_vi::text::IndentMode::Spaces, size: unit.len() }
+            };
+            session.ex.reindent = Some(std::rc::Rc::new(move |t: &str, a: usize, b: usize| turbine_syntax::reindent_levels(&lang, t, a, b, Duration::from_millis(800))));
             let out = vim::key(&mut w.ed, session, &k);
             session.vi.clip_set = None;
             session.vi.clip_get = None;
@@ -6209,6 +6374,12 @@ impl Workbench {
     }
 
     fn queue_type(&mut self, text: &str) {
+        // (Several lines into an editor: indented as the language wants
+        // once typed, however the agent indented them.)
+        let lines = text.contains('\n');
+        if lines {
+            self.driver.queue.push_back(Step::Command("edit.typing_from_here".into()));
+        }
         for c in text.chars() {
             self.driver.queue.push_back(match c {
                 // Literal text: no auto-indent on top of the text's own.
@@ -6216,6 +6387,9 @@ impl Workbench {
                 '\t' => Step::Key(KeyEvent::plain(Key::Tab)),
                 c => Step::Char(c),
             });
+        }
+        if lines {
+            self.driver.queue.push_back(Step::Command("edit.reindent_typed".into()));
         }
     }
 
@@ -9913,6 +10087,106 @@ mod tests {
         assert_eq!(scroll(&wb), 0);
         key(&mut wb, Key::End, Mods::CTRL);
         assert_eq!(scroll(&wb), at_end);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn vim_equals_and_reindent_lines_indent_by_the_language() {
+        let (dir, mut wb) = project("reindent");
+        let messy = "int main(void) {\nint x = 1;\n        if (x) {\nx++;\n  }\nreturn 0;\n}\n";
+        let tidy = "int main(void) {\n    int x = 1;\n    if (x) {\n        x++;\n    }\n    return 0;\n}\n";
+        std::fs::write(dir.join("game.c"), messy).unwrap();
+        wb.setting_set("keymap", "Vim");
+        wb.open_path(&dir.join("game.c"));
+        wait_until(&mut wb, "the language", |wb| wb.windows.last().unwrap().lang.as_deref() == Some("c"));
+        let text = |wb: &Workbench| wb.windows.last().unwrap().ed.doc.rope.to_string();
+        // Select all (ggVG) then =.
+        keys(&mut wb, &["g", "g", "V", "G", "="]);
+        assert_eq!(text(&wb), tidy, "ggVG=");
+        // u puts it back; gg=G does it again; == one line.
+        keys(&mut wb, &["u"]);
+        assert_eq!(text(&wb), messy);
+        keys(&mut wb, &["g", "g", "=", "G"]);
+        assert_eq!(text(&wb), tidy, "gg=G");
+        keys(&mut wb, &["u", "j", "=", "="]);
+        // (Only the cursor's line: the if, under int x.)
+        assert_eq!(text(&wb), "int main(void) {\nint x = 1;\n    if (x) {\nx++;\n  }\nreturn 0;\n}\n", "==");
+        // Reindent Lines, any keymap.
+        keys(&mut wb, &["u"]);
+        wb.setting_set("keymap", "DOS");
+        wb.run_command("edit.reindent");
+        assert_eq!(text(&wb), tidy, "Reindent Lines");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn enter_and_agent_typing_indent_lines() {
+        let (dir, mut wb) = project("autoindent");
+        std::fs::write(dir.join("m.c"), "").unwrap();
+        wb.open_path(&dir.join("m.c"));
+        wait_until(&mut wb, "the language", |wb| wb.windows.last().unwrap().lang.as_deref() == Some("c"));
+        let text = |wb: &Workbench| wb.windows.last().unwrap().ed.doc.rope.to_string();
+        // A person: a } typed too far in steps back when Enter ends the line.
+        for c in "int f() {".chars() {
+            wb.event(Event::Key(KeyEvent::plain(Key::Char(c))));
+        }
+        wb.event(Event::Key(KeyEvent::plain(Key::Enter)));
+        for c in "return 1;".chars() {
+            wb.event(Event::Key(KeyEvent::plain(Key::Char(c))));
+        }
+        wb.event(Event::Key(KeyEvent::plain(Key::Enter)));
+        // (Auto-close may have put the } already: type it only if missing.)
+        if !text(&wb).contains('}') {
+            for c in "        }".chars() {
+                wb.event(Event::Key(KeyEvent::plain(Key::Char(c))));
+            }
+            wb.event(Event::Key(KeyEvent::plain(Key::Enter)));
+        }
+        // (The } at the block's level; the cursor on the new line inside.)
+        let t = text(&wb);
+        assert!(t.starts_with("int f() {\n    return 1;\n"), "{t:?}");
+        assert!(t.lines().any(|l| l == "}"), "{t:?}");
+        // An agent typing code with no indentation: indented once typed.
+        std::fs::write(dir.join("g.c"), "").unwrap();
+        wb.open_path(&dir.join("g.c"));
+        wait_until(&mut wb, "the language", |wb| wb.windows.last().unwrap().lang.as_deref() == Some("c"));
+        wb.auto_close_off_for_test();
+        run(&mut wb, json!({"cmd": "type", "text": "int g() {\nif (1) {\nreturn 2;\n}\n}\n"}));
+        assert_eq!(text(&wb), "int g() {\n    if (1) {\n        return 2;\n    }\n}\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn vim_keys_for_the_editor_around_the_text() {
+        let (dir, mut wb) = project("vimhost");
+        let body: String = (0..120).map(|i| format!("int v{i} = {i};\n")).collect();
+        std::fs::write(dir.join("v.c"), &body).unwrap();
+        wb.setting_set("keymap", "Vim");
+        wb.open_path(&dir.join("v.c"));
+        wait_until(&mut wb, "the language", |wb| wb.windows.last().unwrap().lang.as_deref() == Some("c"));
+        let mut surf = Surface::new(120, 36);
+        wb.render(&mut surf);
+        let line = |wb: &Workbench| wb.windows.last().unwrap().ed.cursor_line_col().0;
+        let scroll = |wb: &Workbench| wb.windows.last().unwrap().ed.scroll_y;
+        // Ctrl-D half a page down, Ctrl-U back.
+        keys(&mut wb, &["Ctrl+D"]);
+        assert!(line(&wb) > 5, "Ctrl-D: line {}", line(&wb));
+        keys(&mut wb, &["Ctrl+U"]);
+        assert_eq!(line(&wb), 0);
+        // 50G then zt: that line at the top; zz in the middle; H to the top line.
+        keys(&mut wb, &["5", "0", "G", "z", "t"]);
+        assert_eq!((line(&wb), scroll(&wb)), (49, 49), "zt");
+        keys(&mut wb, &["z", "z"]);
+        assert!(scroll(&wb) < 49 && scroll(&wb) > 30, "zz: {}", scroll(&wb));
+        keys(&mut wb, &["H"]);
+        assert_eq!(line(&wb), scroll(&wb), "H");
+        // gcc comments the line; vim's own keys still work (gg, dd, guiw).
+        keys(&mut wb, &["g", "g", "g", "c", "c"]);
+        assert!(wb.windows.last().unwrap().ed.doc.line(0).starts_with("// int v0"), "gcc: {:?}", wb.windows.last().unwrap().ed.doc.line(0));
+        keys(&mut wb, &["j", "d", "d"]);
+        assert!(wb.windows.last().unwrap().ed.doc.line(1).starts_with("int v2"), "dd");
+        keys(&mut wb, &["g", "U", "i", "w"]);
+        assert!(wb.windows.last().unwrap().ed.doc.line(1).starts_with("INT v2"), "gUiw: {:?}", wb.windows.last().unwrap().ed.doc.line(1));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
