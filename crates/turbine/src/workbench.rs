@@ -671,6 +671,8 @@ pub struct Workbench {
     chat_queue: Vec<String>,
     /// The chat's code blocks' colours, kept while they stay the same.
     chat_code: chat_present::CodeCache,
+    /// The width the chat's tables were laid out for.
+    chat_present_w: usize,
     /// Input the lock kept from the IDE: it flashes.
     lock_flash: Option<Instant>,
     /// The person scrolled or looked away from where the AI works: the
@@ -1334,6 +1336,7 @@ impl Workbench {
             agent_focus: Focus::Editors,
             chat_queue: Vec::new(),
             chat_code: Default::default(),
+            chat_present_w: 0,
             lock_flash: None,
             ai_view_left: false,
             ai_window: None,
@@ -7222,6 +7225,7 @@ impl App for Workbench {
         }
         self.gliding = gliding;
         self.ai_read_tick(now);
+        self.chat_present_tick();
         self.chat_queue_tick();
         self.note_edit();
         self.poll_saves();
