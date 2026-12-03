@@ -10672,6 +10672,11 @@ mod tests {
         assert_eq!(folds(&wb).len(), 1);
         let log = wb.windows.iter().find(|w| w.special == Some("chat")).unwrap().ed.doc.rope.to_string();
         assert!(!log.contains("thinking.."), "{log:?}");
+        // The same for the chat restored at start.
+        wb.chat_show_restored(chat_threads::ChatThread { id: 8, title: "kept".into(), log: "## Model\n\n*Thought*\n> a\n> b\n\n⠴ thinking.   8 s\nOk.\n".into(), history: Vec::new(), cli_session: None, saved: true });
+        assert_eq!(folds(&wb).len(), 1);
+        let log = wb.windows.iter().find(|w| w.special == Some("chat")).unwrap().ed.doc.rope.to_string();
+        assert!(!log.contains("thinking."), "{log:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

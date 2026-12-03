@@ -321,7 +321,7 @@ impl Workbench {
     }
 
     /// A chat read from the store, shown (its meta, log, conversation).
-    fn chat_show_restored(&mut self, t: ChatThread) {
+    pub(super) fn chat_show_restored(&mut self, t: ChatThread) {
         self.chat_history = t.history;
         self.chat_cli_session = t.cli_session;
         self.chat_meta = ChatMeta { id: t.id, title: t.title, temporary: false };
@@ -339,13 +339,18 @@ impl Workbench {
             self.append_chat("");
         }
         if let Some(w) = self.windows.iter_mut().find(|w| w.special == Some("chat")) {
-            w.ed.doc = Document::from_str(&t.log);
+            w.ed.doc = Document::from_str(&chat_threads::log_cleaned(t.log));
+            w.ed.folds.clear();
             w.ed.doc.dirty = false;
             w.ed.cursor = w.ed.doc.rope.len_chars();
             w.ed.line_bg = chat_line_colours(&w.ed.doc);
             if w.ed.area().h > 0 {
                 w.ed.ensure_cursor_visible();
             }
+        }
+        // (Thinking folded away while it's hidden.)
+        if !self.chat_show_thinking {
+            self.chat_fold_thinking();
         }
         self.layout_dock();
     }

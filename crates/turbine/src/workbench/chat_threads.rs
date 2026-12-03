@@ -49,6 +49,13 @@ fn new_chat_id() -> u64 {
     }
 }
 
+/// A kept log as shown: a "thinking" line a restart left behind isn't
+/// part of the chat.
+pub(super) fn log_cleaned(log: String) -> String {
+    let spin = |l: &str| l.chars().next().is_some_and(|c| ('\u{2800}'..='\u{28ff}').contains(&c)) && l.contains(" thinking");
+    if log.lines().any(spin) { log.lines().filter(|l| !spin(l)).collect::<Vec<_>>().join("\n") + "\n" } else { log }
+}
+
 /// A chat's title from its first message.
 pub(super) fn title_of(q: &str) -> String {
     let line = q.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
@@ -167,9 +174,7 @@ impl Workbench {
             None => (ChatMeta { temporary, ..Default::default() }, "# AI Chat\n".to_string()),
         };
         self.chat_meta = meta;
-        // (A "thinking" line a restart left behind: not part of the chat.)
-        let spin = |l: &str| l.chars().next().is_some_and(|c| ('\u{2800}'..='\u{28ff}').contains(&c)) && l.contains(" thinking");
-        let log = if log.lines().any(spin) { log.lines().filter(|l| !spin(l)).collect::<Vec<_>>().join("\n") + "\n" } else { log };
+        let log = log_cleaned(log);
         self.chat_streaming = None;
         self.chat_wait = None;
         if !self.windows.iter().any(|w| w.special == Some("chat")) {
