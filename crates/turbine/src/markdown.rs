@@ -85,12 +85,7 @@ impl Out {
             let a = self.line.len();
             self.line.push_str(&t);
             if let Some(k) = k {
-                // (A link's words: one span, its spaces in its colour too.)
-                let end = self.line.len() as u32;
-                match self.spans.last_mut() {
-                    Some((_, e, lk)) if link.is_some() && *lk == k && (*e as usize) <= a && self.line[*e as usize..a].chars().all(|c| c == ' ') => *e = end,
-                    _ => self.spans.push((a as u32, end, k)),
-                }
+                self.spans.push((a as u32, self.line.len() as u32, k));
             }
         }
     }
@@ -147,7 +142,12 @@ impl Out {
             let a = self.line.len();
             self.line.push_str(word);
             if let Some(k) = k {
-                self.spans.push((a as u32, self.line.len() as u32, k));
+                // (A link's words: one span, its spaces in its colour too.)
+                let end = self.line.len() as u32;
+                match self.spans.last_mut() {
+                    Some((_, e, lk)) if link.is_some() && *lk == k && (*e as usize) <= a && self.line[*e as usize..a].chars().all(|c| c == ' ') => *e = end,
+                    _ => self.spans.push((a as u32, end, k)),
+                }
             }
             // Key combinations (Ctrl+S, F5, Alt+F1) in their own colour, in
             // text, bold and code alike (not links or headings).
