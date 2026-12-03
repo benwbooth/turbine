@@ -1046,7 +1046,7 @@ impl Workbench {
     }
 
     /// The AI chat in the right side bar, its question field focused.
-    fn show_chat(&mut self) {
+    pub(super) fn show_chat(&mut self) {
         if !self.windows.iter().any(|w| w.special == Some("chat")) {
             self.append_chat("");
         }

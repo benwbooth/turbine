@@ -155,6 +155,9 @@ impl Workbench {
 
     /// Where a hover's link goes: a web page, a file (at a line: file:…#L12).
     fn open_link_target(&mut self, t: &str) {
+        if let Some(name) = t.strip_prefix("ai:explain:") {
+            return self.ai_explain(name);
+        }
         if let Some(rest) = t.strip_prefix("file://") {
             let (path, line) = match rest.split_once("#L") {
                 Some((p, l)) => (p.to_string(), l.split(|c: char| !c.is_ascii_digit()).next().and_then(|n| n.parse::<usize>().ok()).map(|n| n.saturating_sub(1))),
@@ -289,9 +292,28 @@ impl Workbench {
                 self.tip.man = Some((anchor, text.to_string(), lang, rx));
                 return true;
             }
-            self.asks.ask(super::asks::Ask::Tip { anchor, md: text.to_string(), width: 70, lang });
+            // (The project's own code, nothing to look up: the AI can read
+            // it and say what it does.)
+            let md = match hover_name(text) {
+                Some(name) => format!("{text}\n\n[✨ Explain with AI](ai:explain:{name})"),
+                None => text.to_string(),
+            };
+            self.asks.ask(super::asks::Ask::Tip { anchor, md, width: 70, lang });
         }
         true
+    }
+
+    /// Ask the AI in the chat what something in the file shown does.
+    pub(super) fn ai_explain(&mut self, name: &str) {
+        self.tip = TipState::default();
+        self.close_tip_windows(None);
+        let file = self.windows.iter().rev().find(|w| w.special.is_none() && w.term.is_none() && w.dock.is_none()).and_then(|w| w.ed.doc.path.clone());
+        let place = file.map(|f| format!(" in {}", f.display())).unwrap_or_default();
+        self.show_chat();
+        self.chat_turn(
+            &format!("Explain `{name}`"),
+            &format!("Explain what `{name}`{place} does: its purpose, its parameters and what it returns, and how the code uses it. Read the code (look, read; open it if needed); don't change anything, and keep it short."),
+        );
     }
 
     /// A hover waiting for its man page: shown once it's read.
@@ -346,6 +368,15 @@ impl Workbench {
 /// parses: off the UI thread).
 /// The function clangd says a system header provides ("### function
 /// `printf`  provided by `<stdio.h>`"): its name, to look up its man page.
+pub(super) fn hover_name(md: &str) -> Option<String> {
+    let head = md.lines().next()?;
+    if !head.starts_with("### ") {
+        return None;
+    }
+    let name = head.split('`').nth(1)?;
+    (!name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':')).then(|| name.to_string())
+}
+
 pub(super) fn system_symbol(md: &str) -> Option<String> {
     let mut lines = md.lines();
     let head = lines.next()?;

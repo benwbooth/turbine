@@ -11229,6 +11229,7 @@ mod tests {
     fn a_c_library_function_hover_says_what_it_does() {
         assert_eq!(tooltip::system_symbol("### function `printf`  \nprovided by `<stdio.h>`  \n\n---\n→ `int`"), Some("printf".into()));
         assert_eq!(tooltip::system_symbol("### function `play_sfx`  \n\n---\n→ `void`"), None, "the project's own: not asked");
+        assert_eq!(tooltip::hover_name("### function `play_sfx`  \n\n---\n→ `void`"), Some("play_sfx".into()), "its own: Explain with AI");
         // Its man page's summary (kept on disk) under clangd's words.
         let (dir, mut wb) = project("manhover");
         let cache = dir.join("man");
@@ -11246,6 +11247,11 @@ mod tests {
         wait_until(&mut wb, "the tip", |wb| wb.tip.shown.is_some());
         let shown = wb.tip.shown.as_ref().unwrap().1.clone();
         assert!(shown.contains("printf") && shown.contains("formatted output conversion") && shown.contains("Writes to stdout."), "{shown}");
+        // The project's own function: Explain with AI asks the chat.
+        wb.ai_explain("play_sfx");
+        assert_eq!(wb.shell.focus, Focus::Chat);
+        let asked = wb.pending_task.clone().unwrap_or_default() + &wb.chat_running_user();
+        assert!(asked.contains("play_sfx") && asked.contains("a.c"), "{asked:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

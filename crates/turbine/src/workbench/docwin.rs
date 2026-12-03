@@ -189,6 +189,10 @@ impl Workbench {
 
     /// A link followed in a tip's window. True when it was dealt with here.
     pub(super) fn doc_link(&mut self, id: u32, target: &str) -> bool {
+        if let Some(name) = target.strip_prefix("ai:explain:") {
+            self.ai_explain(name);
+            return true;
+        }
         if !self.docwins.nav.contains_key(&id) {
             return false;
         }
