@@ -199,6 +199,7 @@ impl Workbench {
         if !self.chat_show_thinking {
             self.chat_fold_thinking();
         }
+        self.chat_present();
         self.session_chat_changed();
         self.shell.focus = Focus::Chat;
     }

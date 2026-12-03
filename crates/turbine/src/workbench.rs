@@ -14,6 +14,7 @@ use turbine_ui::Picture;
 mod asks;
 mod build;
 mod chat_attach;
+mod chat_present;
 mod chat_pickers;
 mod chat_store;
 mod chat_threads;
@@ -668,6 +669,8 @@ pub struct Workbench {
     agent_focus: Focus,
     /// Messages sent while the AI worked: they go to it once it's done.
     chat_queue: Vec<String>,
+    /// The chat's code blocks' colours, kept while they stay the same.
+    chat_code: chat_present::CodeCache,
     /// Input the lock kept from the IDE: it flashes.
     lock_flash: Option<Instant>,
     /// The person scrolled or looked away from where the AI works: the
@@ -1328,6 +1331,7 @@ impl Workbench {
             pending_resume: None,
             agent_focus: Focus::Editors,
             chat_queue: Vec::new(),
+            chat_code: Default::default(),
             lock_flash: None,
             ai_view_left: false,
             ai_window: None,
@@ -2471,6 +2475,7 @@ impl Workbench {
         if !self.chat_show_thinking {
             self.chat_fold_thinking();
         }
+        self.chat_present();
         // (The view: kept at the end as it's drawn while it sticks there -
         // EditorView::stick_to_end, which the person's scrolling sets.)
     }

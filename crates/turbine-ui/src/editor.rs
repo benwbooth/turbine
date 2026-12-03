@@ -190,6 +190,9 @@ pub struct EditorView {
     /// Semantic highlighting (like `highlights`, from the language server),
     /// over the tree-sitter colours; for the version it was made for.
     pub semantic: Vec<Vec<(u32, u32, u8)>>,
+    /// Bytes of each line drawn as nothing (a Markdown page's markup: its
+    /// `**`, backticks, fences) - the text keeps them, the eye doesn't see them.
+    pub conceal: Vec<Vec<(u32, u32)>>,
     pub semantic_version: u64,
     /// The text's shape from its syntax tree (folds, nodes, definitions),
     /// for the version it was made for.
@@ -315,6 +318,7 @@ impl EditorView {
             inlays: std::collections::BTreeMap::new(),
             inlays_version: u64::MAX,
             semantic: Vec::new(),
+            conceal: Vec::new(),
             semantic_version: u64::MAX,
             area: Rect::default(),
             dragging: false,
@@ -358,23 +362,43 @@ impl EditorView {
         self.line_inlays(line).iter().filter(|(b, _)| if inclusive { *b <= byte } else { *b < byte }).map(|(_, t)| turbine_text::unicode::str_width(t)).sum()
     }
 
-    /// The line's layout with inlay hints making room.
+    /// Columns the line's hidden bytes before `byte` would have taken
+    /// (the markup is ASCII: a column a byte).
+    fn conceal_shift(&self, line: usize, byte: usize) -> usize {
+        self.conceal.get(line).map_or(0, |r| r.iter().filter(|(a, _)| (*a as usize) < byte).map(|(a, b)| (*b as usize).min(byte) - *a as usize).sum())
+    }
+
+    /// A byte drawn as nothing.
+    fn concealed(&self, line: usize, byte: usize) -> bool {
+        self.conceal.get(line).is_some_and(|r| r.iter().any(|(a, b)| (*a as usize) <= byte && byte < *b as usize))
+    }
+
+    /// The line's layout with inlay hints making room, hidden markup taking none.
     fn layout_line(&self, line: usize, text: &str) -> (Vec<Placed>, usize) {
-        let (mut placed, total) = layout(text, self.base_rtl);
-        if self.line_inlays(line).is_empty() {
-            return (placed, total);
+        let (mut placed, mut total) = layout(text, self.base_rtl);
+        if !self.line_inlays(line).is_empty() {
+            for p in &mut placed {
+                p.col += self.inlay_shift(line, p.offset, true);
+            }
+            total += self.inlay_shift(line, usize::MAX, true);
         }
-        for p in &mut placed {
-            p.col += self.inlay_shift(line, p.offset, true);
+        if self.conceal.get(line).is_some_and(|r| !r.is_empty()) {
+            for p in &mut placed {
+                p.col -= self.conceal_shift(line, p.offset);
+                if self.concealed(line, p.offset) {
+                    p.width = 0;
+                }
+            }
+            total -= self.conceal_shift(line, usize::MAX);
         }
-        (placed, total + self.inlay_shift(line, usize::MAX, true))
+        (placed, total)
     }
 
     fn col_of(&self, line: usize, byte: usize) -> usize {
         let text = self.doc.line(line);
         let (placed, total) = layout(&text, self.base_rtl);
         let base = placed.iter().find(|p| p.offset == byte).map(|p| p.col).unwrap_or(total);
-        base + self.inlay_shift(line, byte, false)
+        (base + self.inlay_shift(line, byte, false)).saturating_sub(self.conceal_shift(line, byte))
     }
 
     fn byte_at_col(&self, line: usize, col: usize) -> usize {
@@ -1266,6 +1290,10 @@ impl EditorView {
                 let mut tc = c.sub(Rect::new(text_x, y, area.w - gw, 1));
                 for p in &placed {
                     if wrap_w > 0 && (p.col < sx || p.col >= ex) {
+                        continue;
+                    }
+                    // (Hidden markup: not drawn.)
+                    if p.width == 0 && self.concealed(li, p.offset) {
                         continue;
                     }
                     let x = text_x + p.col as i32 - ox;

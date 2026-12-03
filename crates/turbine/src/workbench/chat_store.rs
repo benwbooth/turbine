@@ -352,6 +352,7 @@ impl Workbench {
         if !self.chat_show_thinking {
             self.chat_fold_thinking();
         }
+        self.chat_present();
         self.layout_dock();
     }
 }
