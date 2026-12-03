@@ -10,35 +10,68 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-/// The page's summary as Markdown, if man7.org has one for `name`.
-pub fn summary(name: &str) -> Option<String> {
+/// The C library's reference pages, by where they're from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// man7.org's Linux man-pages: standard C and POSIX.
+    Man7,
+    /// The DJGPP C Library Reference (also Borland's conio.h and bios.h).
+    Djgpp,
+    /// The Open Watcom C Library Reference.
+    Watcom,
+}
+
+impl Source {
+    fn key(self) -> &'static str {
+        match self {
+            Source::Man7 => "man7",
+            Source::Djgpp => "djgpp",
+            Source::Watcom => "watcom",
+        }
+    }
+}
+
+/// The references to ask, first the one for the program's compiler.
+pub fn sources_for(toolchain: Option<crate::dos::Toolchain>) -> Vec<Source> {
+    use crate::dos::Toolchain as T;
+    match toolchain {
+        None => vec![Source::Man7, Source::Djgpp],
+        Some(T::Djgpp) => vec![Source::Djgpp, Source::Man7],
+        Some(T::Watcom32 | T::Watcom16) => vec![Source::Watcom, Source::Man7, Source::Djgpp],
+        // (Borland's own conio.h and bios.h are DJGPP's too.)
+        Some(T::Turbo) => vec![Source::Djgpp, Source::Watcom, Source::Man7],
+    }
+}
+
+/// What the first of these references that has `name` says, as Markdown.
+pub fn summary_from(name: &str, sources: &[Source]) -> Option<String> {
     if name.is_empty() || name.len() > 64 || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
         return None;
     }
-    // (".2": kept since the DJGPP reference was asked too.)
-    let cache = cache_dir().join(format!("{name}.2.md"));
+    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(5))).build().into();
+    sources.iter().find_map(|s| from_source(*s, name, &agent))
+}
+
+/// The page's summary as Markdown, if man7.org (or DJGPP's reference) has `name`.
+pub fn summary(name: &str) -> Option<String> {
+    summary_from(name, &sources_for(None))
+}
+
+/// One reference's page for a name, kept on disk (a "none" for a name it
+/// hasn't; offline, nothing kept, so it's asked again later).
+fn from_source(src: Source, name: &str, agent: &ureq::Agent) -> Option<String> {
+    let dir = cache_dir().join(src.key());
+    let cache = dir.join(format!("{name}.md"));
     if let Ok(t) = std::fs::read_to_string(&cache) {
         return (t != "none").then_some(t);
     }
-    // (A page missing is a 404; anything else - offline - isn't kept as "none".)
     let mut failed = false;
-    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(3))).build().into();
-    let found = ["3", "2", "3p"].iter().find_map(|sec| {
-        let url = format!("https://man7.org/linux/man-pages/man{sec}/{name}.{sec}.html");
-        match agent.get(&url).call() {
-            Ok(mut r) => {
-                let html = r.body_mut().read_to_string().ok()?;
-                to_markdown(&html, name, sec, &url)
-            }
-            Err(ureq::Error::StatusCode(404)) => None,
-            Err(_) => {
-                failed = true;
-                None
-            }
-        }
-    });
-    let found = found.or_else(|| if failed { None } else { djgpp(name, &agent, &mut failed) });
-    let _ = std::fs::create_dir_all(cache_dir());
+    let found = match src {
+        Source::Man7 => man7(name, agent, &mut failed),
+        Source::Djgpp => djgpp(name, agent, &mut failed),
+        Source::Watcom => watcom(name, agent, &mut failed),
+    };
+    let _ = std::fs::create_dir_all(&dir);
     match &found {
         Some(md) => {
             let _ = std::fs::write(&cache, md);
@@ -49,6 +82,78 @@ pub fn summary(name: &str) -> Option<String> {
         None => {}
     }
     found
+}
+
+fn man7(name: &str, agent: &ureq::Agent, failed: &mut bool) -> Option<String> {
+    ["3", "2", "3p"].iter().find_map(|sec| {
+        let url = format!("https://man7.org/linux/man-pages/man{sec}/{name}.{sec}.html");
+        match agent.get(&url).call() {
+            Ok(mut r) => {
+                let html = r.body_mut().read_to_string().ok()?;
+                to_markdown(&html, name, sec, &url)
+            }
+            Err(ureq::Error::StatusCode(404)) => None,
+            Err(_) => {
+                *failed = true;
+                None
+            }
+        }
+    })
+}
+
+const WATCOM: &str = "https://open-watcom.github.io/open-watcom-v2-wikidocs/clib.html";
+
+/// The Open Watcom reference (one page, read once and kept): the name's part.
+fn watcom(name: &str, agent: &ureq::Agent, failed: &mut bool) -> Option<String> {
+    let file = cache_dir().join("watcom-clib.html");
+    let html = match std::fs::read_to_string(&file) {
+        Ok(t) => t,
+        Err(_) => {
+            let big: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(30))).build().into();
+            let _ = agent;
+            let t = match big.get(WATCOM).call() {
+                Ok(mut r) => r.body_mut().with_config().limit(32 << 20).read_to_string().ok()?,
+                Err(_) => {
+                    *failed = true;
+                    return None;
+                }
+            };
+            let _ = std::fs::create_dir_all(cache_dir());
+            let _ = std::fs::write(&file, &t);
+            t
+        }
+    };
+    watcom_markdown(&html, name)
+}
+
+/// A <dl>'s part of a Watcom entry ("Description:", "Returns:"): its text.
+fn watcom_part(entry: &str, what: &str) -> Option<String> {
+    let at = entry.find(&format!("<dt>{what}"))?;
+    let rest = &entry[at..];
+    let start = rest.find("<dd>")? + 4;
+    let end = rest[start..].find("</dl>").map_or(rest.len(), |e| e + start);
+    Some(plain(&rest[start..end].replace("<br>", "\n")))
+}
+
+fn watcom_markdown(html: &str, name: &str) -> Option<String> {
+    let at = html.find(&format!("<h2 id=\"{name}\">"))?;
+    let rest = &html[at + 4..];
+    let entry = &rest[..rest.find("<h2 ").unwrap_or(rest.len())];
+    let desc = watcom_part(entry, "Description:")?;
+    let mut md = format!("**{name}** — Open Watcom C library\n");
+    let mut n = 0;
+    for p in paragraphs(&desc) {
+        if n > 0 && n + p.len() > 600 {
+            break;
+        }
+        n += p.len();
+        md.push_str(&format!("\n{p}\n"));
+    }
+    if let Some(r) = watcom_part(entry, "Returns:").map(|r| paragraphs(&r)).and_then(|p| p.into_iter().next()) {
+        md.push_str(&format!("\n**Returns:** {r}\n"));
+    }
+    md.push_str(&format!("\n[{name} in the Open Watcom C Library Reference]({WATCOM}#{name})\n"));
+    Some(md)
 }
 
 const DJGPP: &str = "https://www.delorie.com/djgpp/doc/libc/";
@@ -275,6 +380,41 @@ None.
         let md = summary("dosmemget").expect("its page");
         println!("{md}");
         assert!(md.contains("conventional memory"));
+    }
+
+    #[test]
+    fn a_watcom_entry_becomes_a_summary() {
+        let html = r##"<h2 id="_dos_getvect"> _dos_getvect </h2>
+<dl><dt>Synopsis:<dd><br><tt>#include &lt;dos.h&gt;</tt></dl>
+<dl><dt>Description:
+<dd>The<tt> _dos_getvect</tt> function gets the current value of interrupt vector number<i> intnum</i>.
+</dl>
+<dl><dt>Returns:
+<dd>A far pointer to the current interrupt handler.
+</dl>
+<h2 id="_dos_keep"> _dos_keep </h2>"##;
+        let md = watcom_markdown(html, "_dos_getvect").unwrap();
+        assert!(md.starts_with("**_dos_getvect** — Open Watcom C library\n"), "{md}");
+        assert!(md.contains("The _dos_getvect function gets the current value of interrupt vector number intnum."), "{md}");
+        assert!(md.contains("**Returns:** A far pointer"), "{md}");
+        assert!(watcom_markdown(html, "nope").is_none());
+    }
+
+    #[test]
+    fn the_compilers_reference_first() {
+        use crate::dos::Toolchain as T;
+        assert_eq!(sources_for(Some(T::Watcom32))[0], Source::Watcom);
+        assert_eq!(sources_for(Some(T::Turbo))[0], Source::Djgpp);
+        assert_eq!(sources_for(None)[0], Source::Man7);
+    }
+
+    /// (Network.)
+    #[test]
+    #[ignore]
+    fn watcom_dos_getvect() {
+        let md = summary_from("_dos_getvect", &[Source::Watcom]).expect("its entry");
+        println!("{md}");
+        assert!(md.contains("interrupt vector"));
     }
 
     #[test]

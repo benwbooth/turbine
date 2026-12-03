@@ -11232,8 +11232,8 @@ mod tests {
         // Its man page's summary (kept on disk) under clangd's words.
         let (dir, mut wb) = project("manhover");
         let cache = dir.join("man");
-        std::fs::create_dir_all(&cache).unwrap();
-        std::fs::write(cache.join("printf.md"), "**printf(3)** — formatted output conversion\n\nWrites to stdout.\n").unwrap();
+        std::fs::create_dir_all(cache.join("man7")).unwrap();
+        std::fs::write(cache.join("man7/printf.md"), "**printf(3)** — formatted output conversion\n\nWrites to stdout.\n").unwrap();
         turbine_services::mandoc::set_cache_dir(cache.clone());
         std::fs::write(dir.join("a.c"), "int main(void) { printf(\"hi\"); }\n").unwrap();
         wb.open_path(&dir.join("a.c"));

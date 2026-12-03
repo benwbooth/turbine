@@ -278,8 +278,13 @@ impl Workbench {
             // its man page says, under it.)
             if let (Some("c" | "cpp"), Some(name)) = (lang.as_deref(), system_symbol(text)) {
                 let (tx, rx) = std::sync::mpsc::channel();
+                // (A DOS program: its compiler's reference first - Watcom's,
+                // DJGPP's (Borland's conio and bios too) - read off the UI thread.)
+                let file = self.windows.last().and_then(|w| w.ed.doc.path.clone());
+                let root = key.1.clone();
                 std::thread::spawn(move || {
-                    let _ = tx.send(turbine_services::mandoc::summary(&name));
+                    let toolchain = file.and_then(|f| turbine_services::dos::toolchain(&f, &root));
+                    let _ = tx.send(turbine_services::mandoc::summary_from(&name, &turbine_services::mandoc::sources_for(toolchain)));
                 });
                 self.tip.man = Some((anchor, text.to_string(), lang, rx));
                 return true;
