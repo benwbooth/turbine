@@ -591,7 +591,7 @@ impl Workbench {
                 // (The chat: which one, ▾ lists them.)
                 Some(w) if w.special == Some("chat") => {
                     // (Room left for the [+] and delete at the edge's end.)
-                    let room = self.chat_part_rect().map_or(24, |r| (r.w - 26).max(8) as usize);
+                    let room = self.chat_part_rect().map_or(24, |r| (r.w - 30).max(8) as usize);
                     let t = self.chat_title();
                     let t = if t.chars().count() > room { t.chars().take(room.saturating_sub(1)).collect::<String>() + "…" } else { t };
                     let _ = w;
@@ -974,6 +974,10 @@ impl Workbench {
         self.shell.search = Search::default();
         self.show_tab(Tab::Explorer);
         self.say(format!("Opened folder {}", p.display()));
+        // (The project to come back to next time.)
+        if !Workbench::not_a_project(&p) {
+            self.look_project.0 = json!(p.display().to_string());
+        }
         self.save_look();
     }
 
@@ -2336,7 +2340,13 @@ impl Workbench {
                     if self.windows.iter().any(|w| w.win.id == id && w.special == Some("chat")) {
                         let cl = self.chat_layout(r);
                         for (b, what) in self.chat_border_buttons(r) {
-                            pn = pn.child(Node::new(what, "button", if what == "chat.new" { "New Chat" } else { "Delete This Chat" }, b));
+                            let name = match what {
+                                "chat.new" => "New Chat",
+                                "chat.thinking" if self.chat_show_thinking => "Hide Thinking",
+                                "chat.thinking" => "Show Thinking",
+                                _ => "Delete This Chat",
+                            };
+                            pn = pn.child(Node::new(what, "button", name, b).tip(name));
                         }
                         pn = pn.child(
                             Node::new("chat.input", "input", "Ask AI", cl.field).focused(self.shell.focus == Focus::Chat).value(self.shell.chat_box.text.clone()),

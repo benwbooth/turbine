@@ -75,9 +75,9 @@ impl Workbench {
 
     /// The top border's buttons: (place, what), in the chat part `r`.
     pub(super) fn chat_border_buttons(&self, r: Rect) -> Vec<(Rect, &'static str)> {
-        // (At the edge's right end.)
-        let x = r.right() - 9;
-        vec![(Rect::new(x, r.y, 3, 1), "chat.new"), (Rect::new(x + 4, r.y, 3, 1), "chat.delete")]
+        // (At the edge's right end: thinking shown, new, delete.)
+        let x = r.right() - 13;
+        vec![(Rect::new(x, r.y, 3, 1), "chat.thinking"), (Rect::new(x + 4, r.y, 3, 1), "chat.new"), (Rect::new(x + 8, r.y, 3, 1), "chat.delete")]
     }
 
     /// The chat's [+] and delete on its part's top edge.
@@ -87,6 +87,8 @@ impl Workbench {
         let icons = theme.style.icons;
         for (b, what) in self.chat_border_buttons(r) {
             let label = match (what, icons) {
+                ("chat.thinking", true) => if self.chat_show_thinking { "[\u{f0b02}]" } else { "[\u{f0b03}]" },
+                ("chat.thinking", false) => if self.chat_show_thinking { "[T]" } else { "[t]" },
                 ("chat.new", true) => "[\u{ea60}]",
                 ("chat.new", false) => "[+]",
                 (_, true) => "[\u{ea81}]",

@@ -237,7 +237,9 @@ code, focus an editor and type it (newlines become Enter; the lines you type are
 F2. Terminals run a real shell: type a command and a newline to run it, then wait for its output. When the \
 task is done, answer briefly in plain text without calling a tool.\n\nUse Turbine's own features before a terminal: \
 File > New Project... starts a project from a template (a page of them: Rust, C, Python, web, ... and DOS games with \
-DJGPP, Open Watcom or Turbo C++, mode 13h graphics, run in DOSBox-X); its dialog asks the name and the folder. \
+DJGPP, Open Watcom or Turbo C++, mode 13h graphics, run in DOSBox-X); its dialog asks the name and the folder, \
+and the new project becomes the one the Explorer shows. A folder you make another way (a terminal) you open with \
+File > Open Folder, so the person sees it; work inside the project's folder, with paths you've seen exist. \
 Run > Make builds the project (a DOS one with its DOS compiler, which Turbine fetches itself the first time: \
 don't look for compilers, just Make; it's done when the Output panel says \"succeeded\" or \"failed\": wait for \
 \"succeeded\" (a few minutes at most the first time) and read the Output panel if it failed), \
@@ -571,6 +573,8 @@ pub struct Workbench {
     agent: Option<AgentRun>,
     /// A modifier key down, maybe to be tapped alone.
     taps: turbine_ui::TapWatch,
+    /// The AI's thinking shown in the chat (else folded under its headings).
+    chat_show_thinking: bool,
     /// Vim keys held for a host sequence (z, [, ], gc): vim_host.rs.
     vim_hold: String,
     /// Vim's shell commands running: (window, kind, command, lines, result).
@@ -1008,6 +1012,7 @@ fn menus() -> Vec<Menu> {
                 it("~M~odels...", "", "ai.models"),
                 it("Model Se~r~vers...", "", "ai.servers"),
                 sep(),
+                it("Show Thin~k~ing", "", "chat.thinking"),
                 it("~N~ew Chat", "", "chat.new"),
                 it("New Tem~p~orary Chat", "", "chat.temp"),
                 it("C~h~ats...", "", "chat.list"),
@@ -1222,6 +1227,7 @@ impl Workbench {
             pending_question: None,
             agent: None,
             taps: Default::default(),
+            chat_show_thinking: true,
             vim_hold: String::new(),
             vim_shell_jobs: Vec::new(),
             auto_reindent: true,
@@ -1593,11 +1599,15 @@ impl Workbench {
                 self.apply_settings_json(&v["settings"]);
                 // Started without a file or folder: the last project (or
                 // workspace) again.
-                self.look_project = (v["project"].clone(), v["workspace"].clone());
+                // (Kept as the home folder by an older build: the project
+                // last used instead, by its session.)
+                let saved = v["project"].as_str().map(PathBuf::from).filter(|p| p.is_dir() && !Self::not_a_project(p));
+                let project = saved.or_else(|| p.parent().and_then(|d| Self::last_session_project(&d.join("sessions"))));
+                self.look_project = (project.as_ref().map_or(v["project"].clone(), |p| json!(p.display().to_string())), v["workspace"].clone());
                 if !self.shell.explicit_project {
                     if let Some(w) = v["workspace"].as_str().map(PathBuf::from).filter(|w| w.is_file()) {
                         self.open_workspace(&w);
-                    } else if let Some(p) = v["project"].as_str().map(PathBuf::from).filter(|p| p.is_dir()) {
+                    } else if let Some(p) = project {
                         self.shell.explorer.set_root(p);
                     }
                 }
@@ -1608,10 +1618,37 @@ impl Workbench {
         self.restore_session();
     }
 
+    /// The project whose session changed last (not the home folder).
+    fn last_session_project(sessions: &Path) -> Option<PathBuf> {
+        let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+        for e in std::fs::read_dir(sessions).ok()?.flatten() {
+            let f = e.path().join("session.json");
+            let Ok(t) = std::fs::metadata(&f).and_then(|m| m.modified()) else { continue };
+            let Some(p) = std::fs::read_to_string(&f).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).and_then(|v| v["project"].as_str().map(PathBuf::from)) else { continue };
+            if p.is_dir() && !Self::not_a_project(&p) && best.as_ref().is_none_or(|(bt, _)| t > *bt) {
+                best = Some((t, p));
+            }
+        }
+        best.map(|(_, p)| p)
+    }
+
+    /// A folder too broad to be a project to reopen: the home folder, /.
+    fn not_a_project(p: &Path) -> bool {
+        p.parent().is_none() || std::env::var_os("HOME").is_some_and(|h| Path::new(&h) == p)
+    }
+
     /// Keep the look and layout for next time (written off the UI thread).
     fn save_look(&self) {
         if let Some(p) = self.look_path.clone() {
-            let v = json!({
+            let v = self.look_json();
+            std::thread::spawn(move || write_whole(&p, &serde_json::to_string_pretty(&v).unwrap_or_default()));
+        }
+    }
+
+    /// What look.json keeps.
+    fn look_json(&self) -> Value {
+        {
+            json!({
                 "theme": self.theme.name(),
                 "style": self.theme.style.name,
                 "scheme": self.theme.scheme.name,
@@ -1619,10 +1656,11 @@ impl Workbench {
                 // (Yours: a workspace's settings over them aren't kept.)
                 "settings": self.user_settings_json(),
                 // (A window on another host keeps this machine's last project.)
-                "project": if turbine_host::fs::local() { json!(self.shell.explorer.root.display().to_string()) } else { self.look_project.0.clone() },
+                // (The home folder or / isn't a project to come back to: the
+                // last real one is kept.)
+                "project": if turbine_host::fs::local() && !Self::not_a_project(&self.shell.explorer.root) { json!(self.shell.explorer.root.display().to_string()) } else { self.look_project.0.clone() },
                 "workspace": if turbine_host::fs::local() { json!(self.workspace.file.as_ref().map(|f| f.display().to_string())) } else { self.look_project.1.clone() },
-            });
-            std::thread::spawn(move || write_whole(&p, &serde_json::to_string_pretty(&v).unwrap_or_default()));
+            })
         }
     }
 
@@ -2337,6 +2375,9 @@ impl Workbench {
             ed.anchor = ed.anchor.map(|a| a.min(len));
         }
         ed.line_bg = chat_line_colours(&ed.doc);
+        if !self.chat_show_thinking {
+            self.chat_fold_thinking();
+        }
     }
 
     /// Take the chat's "thinking…" away (its answer is coming, or failed).
@@ -2350,9 +2391,44 @@ impl Workbench {
                 d.remove(at, end, end);
             }
         });
-        // (It thought: for how long stays, as Cursor's "Thought for 4s".)
+        // (It thought: "Thought for 4s", as Cursor's, its thinking under
+        // it, dim, folded away while thinking's hidden.)
         if let (false, Some(t)) = (thought.trim().is_empty(), since) {
-            self.append_chat(&format!("*Thought for {} s*\n\n", t.elapsed().as_secs().max(1)));
+            let q: Vec<String> = thought.trim().lines().take(400).map(|l| if l.trim().is_empty() { ">".to_string() } else { format!("> {}", l.trim_end()) }).collect();
+            self.append_chat(&format!("*Thought for {} s*\n{}\n\n", t.elapsed().as_secs().max(1), q.join("\n")));
+        }
+    }
+
+    /// The chat's thinking blocks folded (hidden) or open, as the setting
+    /// says: each "Thought…" heading keeps its quoted lines under it.
+    fn chat_fold_thinking(&mut self) {
+        let show = self.chat_show_thinking;
+        let Some(w) = self.windows.iter_mut().find(|w| w.special == Some("chat")) else { return };
+        let ed = &mut w.ed;
+        let n = ed.doc.len_lines();
+        let mut blocks: Vec<(usize, usize)> = Vec::new();
+        let mut i = 0;
+        while i < n {
+            let l = ed.doc.line(i);
+            if l.starts_with("*Thought") {
+                let mut j = i + 1;
+                while j < n && { let t = ed.doc.line(j); t.starts_with("> ") || t == ">" } {
+                    j += 1;
+                }
+                if j > i + 1 {
+                    blocks.push((i, j - 1));
+                }
+                i = j;
+            } else {
+                i += 1;
+            }
+        }
+        for (a, b) in blocks {
+            if show {
+                ed.folds.remove(&a);
+            } else {
+                ed.folds.insert(a, b);
+            }
         }
     }
 
@@ -2389,7 +2465,7 @@ impl Workbench {
         let secs = ms / 1000;
         let dots = ".".repeat(ms / 400 % 4);
         let head = format!("{} thinking{dots:<3}{}", SPIN[ms / 100 % SPIN.len()], if secs > 0 { format!(" {secs} s") } else { String::new() });
-        let lines: Vec<&str> = self.chat_thought.0.lines().filter(|l| !l.trim().is_empty()).collect();
+        let lines: Vec<&str> = if self.chat_show_thinking { self.chat_thought.0.lines().filter(|l| !l.trim().is_empty()).collect() } else { Vec::new() };
         let tail = lines[lines.len().saturating_sub(8)..].iter().map(|l| format!("> {}", l.trim())).collect::<Vec<_>>().join("\n");
         let shown = if tail.is_empty() { format!("{head}\n") } else { format!("{head}\n\n{tail}\n") };
         if !force && self.chat_wait_since.as_ref().is_some_and(|(_, last)| *last == shown) {
@@ -2559,7 +2635,7 @@ impl Workbench {
         let thought = message["reasoning_content"].as_str().or(message["reasoning"].as_str()).unwrap_or("").trim().to_string();
         if !thought.is_empty() {
             let q: Vec<String> = thought.lines().map(|l| if l.trim().is_empty() { ">".to_string() } else { format!("> {}", l.trim()) }).collect();
-            self.append_chat(&format!("{}\n\n", q.join("\n")));
+            self.append_chat(&format!("*Thought*\n{}\n\n", q.join("\n")));
         }
         let Some(a) = &mut self.agent else { return };
         a.messages.push(message.clone());
@@ -3908,6 +3984,12 @@ impl Workbench {
             "ai.agent" => self.agent_dialog(),
             "ai.models" => self.models_dialog(),
             "chat.new" => self.chat_new(false),
+            "chat.thinking" => {
+                self.chat_show_thinking = !self.chat_show_thinking;
+                self.chat_fold_thinking();
+                self.save_look();
+                self.say(if self.chat_show_thinking { "Thinking shown" } else { "Thinking hidden (each answer's \"Thought for\" line stays)" });
+            }
             "chat.temp" => self.chat_new(true),
             "chat.delete" => self.chat_delete(),
             "chat.list" => {
@@ -10282,6 +10364,48 @@ mod tests {
         let t = wb.windows.last().unwrap().ed.doc.rope.to_string();
         let tail: Vec<&str> = t.lines().skip(4).collect();
         assert!(tail.len() >= 3 && tail.iter().all(|l| l.starts_with("// ") && l.chars().count() <= 30), "{tail:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_home_folder_is_never_the_project_to_reopen() {
+        let base = std::env::temp_dir().join(format!("turbine-lastproj-{}", std::process::id()));
+        let proj = base.join("game");
+        std::fs::create_dir_all(base.join("sessions/game-1")).unwrap();
+        std::fs::create_dir_all(&proj).unwrap();
+        let home = std::env::var("HOME").unwrap();
+        // look.json says the home folder (as an older build kept it); the
+        // session last used is the game's.
+        std::fs::write(base.join("look.json"), json!({"project": home}).to_string()).unwrap();
+        std::fs::write(base.join("sessions/game-1/session.json"), json!({"project": proj.display().to_string()}).to_string()).unwrap();
+        let mut wb = bench();
+        wb.set_look_path(base.join("look.json"));
+        assert_eq!(wb.shell.explorer.root, proj, "the last real project");
+        // Going up to the home folder doesn't make it the one kept.
+        wb.shell.explorer.set_root(PathBuf::from(&home));
+        assert_eq!(wb.look_json()["project"], json!(proj.display().to_string()));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn thinking_shows_or_folds_away_for_the_whole_chat() {
+        let (dir, mut wb) = project("thinkfold");
+        wb.dispatch(Event::Resize(140, 44));
+        wb.run_command("view.secondary");
+        wb.append_chat("\n## You\n\nq\n\n## Model\n\n*Thought for 3 s*\n> step one\n> step two\n\nThe answer.\n");
+        let folds = |wb: &Workbench| wb.windows.iter().find(|w| w.special == Some("chat")).unwrap().ed.folds.clone();
+        assert!(folds(&wb).is_empty(), "shown at first");
+        wb.run_command("chat.thinking");
+        let f = folds(&wb);
+        assert_eq!(f.len(), 1, "the block folded under its heading");
+        let (a, b) = f.iter().next().map(|(a, b)| (*a, *b)).unwrap();
+        let log = wb.windows.iter().find(|w| w.special == Some("chat")).unwrap();
+        assert!(log.ed.doc.line(a).starts_with("*Thought for") && log.ed.doc.line(b) == "> step two");
+        // (New thinking folds too while hidden.)
+        wb.append_chat("*Thought*\n> more\n\nAgain.\n");
+        assert_eq!(folds(&wb).len(), 2);
+        wb.run_command("chat.thinking");
+        assert!(folds(&wb).is_empty(), "shown again");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
