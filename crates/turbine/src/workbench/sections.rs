@@ -121,7 +121,9 @@ impl Workbench {
             match m.kind {
                 MouseKind::Drag(_) => {
                     if let Some(s) = self.shell.dock.sections.get_mut(i) {
-                        s.2 = (size0 + (y0 - m.pos.y)).clamp(2, 200);
+                        // (Over the tree, dragged down it grows; under it, dragged up.)
+                        let by = if crate::dock::Dock::above_tree(s.0) { m.pos.y - y0 } else { y0 - m.pos.y };
+                        s.2 = (size0 + by).clamp(2, 200);
                         s.1 = true;
                     }
                     self.layout_dock();

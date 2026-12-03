@@ -9869,8 +9869,10 @@ mod tests {
         wait_until(&mut wb, "the outline", |wb| wb.shell.outline.list.rows.iter().any(|r| r.text.contains("main")));
         let l = wb.layout();
         let (main, secs) = wb.shell.dock.sections_in(Side::Left, l.left.unwrap()).unwrap();
-        // (Open Editors first, folded as VS Code has it; then Outline, Timeline.)
+        // (Open Editors first, folded as VS Code has it, above the folders;
+        // then Outline, Timeline under them.)
         assert_eq!(secs.len(), 3);
+        assert!(secs[0].1.y < main.y && secs[1].1.y >= main.bottom() && secs[2].1.y > secs[1].1.y, "Open Editors above the tree, the others under it");
         assert!(secs[0].2.is_none() && secs[1].2.is_some() && secs[2].2.is_none(), "Open Editors folded, Outline open, Timeline folded");
         assert!(main.h >= 4 && wb.shell.outline.list.area == secs[1].2.unwrap());
         // A click on an Outline row: the cursor (and view) at it.

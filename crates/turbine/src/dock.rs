@@ -229,18 +229,35 @@ impl Dock {
             }
             *m -= 1;
         }
+        // (As VS Code's: Open Editors above the folders, Outline and
+        // Timeline under them.)
+        let mut out: Vec<Option<(Tab, Rect, Option<Rect>)>> = vec![None; self.sections.len()];
+        let mut top = inner.y;
+        for (i, (t, open, _)) in self.sections.iter().enumerate().filter(|(_, s)| Self::above_tree(s.0)) {
+            let hdr = Rect::new(r.x, top, r.w, 1);
+            top += 1;
+            let body = (*open && want[i] > 0).then(|| {
+                let b = Rect::new(inner.x, top, inner.w, want[i]);
+                top += want[i];
+                b
+            });
+            out[i] = Some((*t, hdr, body));
+        }
         let mut y = inner.bottom();
-        let mut out = Vec::new();
-        for (i, (t, open, _)) in self.sections.iter().enumerate().rev() {
+        for (i, (t, open, _)) in self.sections.iter().enumerate().rev().filter(|(_, s)| !Self::above_tree(s.0)) {
             let body = (*open && want[i] > 0).then(|| {
                 y -= want[i];
                 Rect::new(inner.x, y, inner.w, want[i])
             });
             y -= 1;
-            out.push((*t, Rect::new(r.x, y, r.w, 1), body));
+            out[i] = Some((*t, Rect::new(r.x, y, r.w, 1), body));
         }
-        out.reverse();
-        Some((Rect::new(inner.x, inner.y, inner.w, (y - inner.y).max(0)), out))
+        Some((Rect::new(inner.x, top, inner.w, (y - top).max(0)), out.into_iter().flatten().collect()))
+    }
+
+    /// A section over the folder tree (Open Editors), not under it.
+    pub fn above_tree(t: Tab) -> bool {
+        t == Tab::OpenEditors
     }
 
     /// Show a tab (its part too).
