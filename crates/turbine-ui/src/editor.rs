@@ -992,6 +992,16 @@ impl EditorView {
         self.scroll_x = if by > 0 { (self.scroll_x + by as usize).min(max.max(self.scroll_x)) } else { self.scroll_x.saturating_sub(by.unsigned_abs()) };
     }
 
+    /// The document's end is in view (a log that grows follows only then).
+    pub fn shows_end(&self) -> bool {
+        if self.area.h <= 0 {
+            return true;
+        }
+        let last = self.doc.len_lines().saturating_sub(1);
+        let row = self.screen_place(last, 0).0;
+        (0..self.area.h).contains(&row)
+    }
+
     pub fn ensure_cursor_visible(&mut self) {
         self.sync_folds();
         let (line, col) = self.cursor_line_col();

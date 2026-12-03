@@ -2294,18 +2294,41 @@ impl Workbench {
         self.chat_turn(q, &for_model);
     }
 
+    /// Change the chat's log (`f` edits its end): it follows to the new end
+    /// only when you aren't selecting and were at the end (its end in view,
+    /// or the cursor there); else your cursor, selection and scroll stay.
+    fn chat_log_edit(&mut self, f: impl FnOnce(&mut Document)) {
+        let Some(w) = self.windows.iter_mut().find(|w| w.special == Some("chat")) else { return };
+        let ed = &mut w.ed;
+        let end = ed.doc.rope.len_chars();
+        let follow = ed.anchor.is_none() && (ed.cursor >= end || ed.shows_end());
+        f(&mut ed.doc);
+        ed.doc.dirty = false;
+        let len = ed.doc.rope.len_chars();
+        if follow {
+            ed.cursor = len;
+            // (Not drawn yet: no size to scroll in.)
+            if ed.area().h > 0 {
+                ed.ensure_cursor_visible();
+            }
+        } else {
+            ed.cursor = ed.cursor.min(len);
+            ed.anchor = ed.anchor.map(|a| a.min(len));
+        }
+        ed.line_bg = chat_line_colours(&ed.doc);
+    }
+
     /// Take the chat's "thinking…" away (its answer is coming, or failed).
     fn clear_chat_wait(&mut self) {
         self.chat_wait_since = None;
         let Some(at) = self.chat_wait.take() else { return };
         let (thought, since) = std::mem::take(&mut self.chat_thought);
-        let Some(w) = self.windows.iter_mut().find(|w| w.special == Some("chat")) else { return };
-        let end = w.ed.doc.rope.len_chars();
-        if at <= end {
-            w.ed.doc.remove(at, end, end);
-            w.ed.doc.dirty = false;
-            w.ed.cursor = w.ed.doc.rope.len_chars();
-        }
+        self.chat_log_edit(|d| {
+            let end = d.rope.len_chars();
+            if at <= end {
+                d.remove(at, end, end);
+            }
+        });
         // (It thought: for how long stays, as Cursor's "Thought for 4s".)
         if let (false, Some(t)) = (thought.trim().is_empty(), since) {
             self.append_chat(&format!("*Thought for {} s*\n\n", t.elapsed().as_secs().max(1)));
@@ -2354,14 +2377,12 @@ impl Workbench {
         if let Some((_, last)) = &mut self.chat_wait_since {
             *last = shown.clone();
         }
-        let Some(w) = self.windows.iter_mut().find(|w| w.special == Some("chat")) else { return };
-        let end = w.ed.doc.rope.len_chars();
-        if at <= end {
-            w.ed.doc.replace(at, end, &shown, end);
-            w.ed.doc.dirty = false;
-            w.ed.cursor = w.ed.doc.rope.len_chars();
-            w.ed.line_bg = chat_line_colours(&w.ed.doc);
-        }
+        self.chat_log_edit(|d| {
+            let end = d.rope.len_chars();
+            if at <= end {
+                d.replace(at, end, &shown, end);
+            }
+        });
     }
 
     fn append_chat(&mut self, text: &str) {
@@ -2402,18 +2423,11 @@ impl Workbench {
                 self.windows.len().saturating_sub(2).min(n - 1)
             }
         };
-        let ed = &mut self.windows[i].ed;
-        let end = ed.doc.rope.len_chars();
-        // (Following the log as it grows, unless you moved off its end to
-        // read further up.)
-        let follow = ed.cursor >= end;
-        ed.doc.insert(end, text, end);
-        ed.doc.dirty = false;
-        if follow {
-            ed.cursor = ed.doc.rope.len_chars();
-            ed.ensure_cursor_visible();
-        }
-        ed.line_bg = chat_line_colours(&ed.doc);
+        let _ = i;
+        self.chat_log_edit(|d| {
+            let end = d.rope.len_chars();
+            d.insert(end, text, end);
+        });
     }
 
     fn agent_dialog(&mut self) {
@@ -9757,6 +9771,42 @@ mod tests {
         assert!(!wb.driver.paused);
         wb.event(Event::Key(KeyEvent::plain(Key::Esc)));
         assert!(!wb.driver.busy());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn selecting_in_the_chat_log_stays_where_the_mouse_is() {
+        let (dir, mut wb) = project("chatsel");
+        wb.dispatch(Event::Resize(140, 44));
+        wb.run_command("view.secondary");
+        let long = "word ".repeat(40);
+        // (A long log, scrolled to its end, wrapped lines above.)
+        wb.append_chat("");
+        let mut surf = Surface::new(140, 44);
+        wb.render(&mut surf);
+        for i in 0..30 {
+            wb.append_chat(&format!("\n## You\n\nquestion {i}\n\n## Model\n\n{long}\n"));
+        }
+        wb.append_chat(&format!("\n## You\n\nfirst line\n\n## Model\n\n{long}\nalpha beta gamma\ndelta epsilon\n\nlast words here\n"));
+        let mut surf = Surface::new(140, 44);
+        wb.render(&mut surf);
+        let text = surf.to_text();
+        let find = |s: &str| {
+            let (y, l) = text.lines().enumerate().find(|(_, l)| l.contains(s)).unwrap_or_else(|| panic!("{s} not shown:\n{text}"));
+            let i = l.find(s).unwrap();
+            Point::new(l[..i].chars().count() as i32, y as i32)
+        };
+        let (a, b) = (find("alpha"), find("epsilon"));
+        let m = |wb: &mut Workbench, kind, p: Point| wb.event(Event::Mouse(MouseEvent { kind, pos: p, mods: Mods::NONE }));
+        m(&mut wb, MouseKind::Down(Button::Left), a);
+        m(&mut wb, MouseKind::Drag(Button::Left), Point::new(a.x + 3, a.y));
+        m(&mut wb, MouseKind::Drag(Button::Left), Point::new(b.x + 7, b.y));
+        m(&mut wb, MouseKind::Up(Button::Left), Point::new(b.x + 7, b.y));
+        for _ in 0..5 {
+            wb.tick(Instant::now());
+        }
+        let w = wb.windows.iter().find(|w| w.special == Some("chat")).unwrap();
+        assert_eq!(w.ed.selected_text().as_deref(), Some("alpha beta gamma\ndelta epsilon"), "the selection");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
