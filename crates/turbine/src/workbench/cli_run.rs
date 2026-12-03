@@ -25,9 +25,43 @@ pub(super) struct CliAgentRun {
 pub(super) fn shown_call(name: &str, args: &Value) -> String {
     let shown = match name {
         "look" | "read" => String::new(),
-        _ => args.as_object().map(|o| o.values().map(|v| v.as_str().map(|s| format!("{s:?}")).unwrap_or_else(|| v.to_string())).collect::<Vec<_>>().join(" ")).unwrap_or_default(),
+        _ => args.as_object().map(|o| o.values().map(|v| v.as_str().map(short_arg).unwrap_or_else(|| v.to_string())).collect::<Vec<_>>().join(" ")).unwrap_or_default(),
     };
-    format!("▶ {name} {shown}\n")
+    // (A long text - what it types - whole under it, line by line: folded
+    // away with the steps when they're hidden.)
+    let mut out = short_step(&format!("▶ {name} {shown}")) + "\n";
+    for s in args.as_object().into_iter().flat_map(|o| o.values()).filter_map(Value::as_str) {
+        if s.contains('\n') || s.chars().count() > 40 {
+            for l in s.trim_end_matches('\n').lines() {
+                out.push_str(&format!("{STEP_TEXT}{l}\n"));
+            }
+        }
+    }
+    out
+}
+
+/// Under a step, its whole text's lines start so.
+pub(super) const STEP_TEXT: &str = "   ┆ ";
+
+/// A step's text, short: its first line, and how many more (what it typed
+/// is in the editor to read, not the chat).
+fn short_arg(s: &str) -> String {
+    let lines: Vec<&str> = s.lines().filter(|l| !l.trim().is_empty()).collect();
+    let first = lines.first().map(|l| l.trim()).unwrap_or("");
+    let first: String = if first.chars().count() > 40 { first.chars().take(40).collect::<String>() + "…" } else { first.to_string() };
+    match lines.len() {
+        0 | 1 if !s.contains('\n') => format!("{first:?}"),
+        0 | 1 => format!("{first:?}⏎"),
+        n => format!("{first:?} +{} lines", n - 1),
+    }
+}
+
+/// A step line kept to one row's worth (an older log's long ones too).
+pub(super) fn short_step(line: &str) -> String {
+    if line.chars().count() <= 70 {
+        return line.to_string();
+    }
+    line.chars().take(69).collect::<String>() + "…"
 }
 
 /// Words folded into lines of at most `width` columns (dialog labels draw

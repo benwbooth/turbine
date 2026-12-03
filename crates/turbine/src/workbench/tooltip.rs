@@ -364,6 +364,10 @@ impl Workbench {
 
     /// What hovering here shows, and the place it belongs to.
     pub(super) fn tip_at(&self, p: Point) -> Option<(Rect, String)> {
+        // The AI's lock: what it means.
+        if let Some(r) = self.lock_rect().filter(|r| r.contains(p)) {
+            return Some((r, self.lock_tip().to_string()));
+        }
         // A change mark in the gutter: what the lines were.
         if self.dialog.is_none() {
             if let Some(t) = self.git_mark_tip(p) {

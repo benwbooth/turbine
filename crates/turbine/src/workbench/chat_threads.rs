@@ -53,7 +53,13 @@ fn new_chat_id() -> u64 {
 /// part of the chat.
 pub(super) fn log_cleaned(log: String) -> String {
     let spin = |l: &str| l.chars().next().is_some_and(|c| ('\u{2800}'..='\u{28ff}').contains(&c)) && l.contains(" thinking");
-    if log.lines().any(spin) { log.lines().filter(|l| !spin(l)).collect::<Vec<_>>().join("\n") + "\n" } else { log }
+    let long = |l: &str| l.starts_with("▶ ") && l.chars().count() > 70;
+    if !log.lines().any(|l| spin(l) || long(l)) {
+        return log;
+    }
+    // (And an older log's long steps - a whole file typed - kept short.)
+    // (Its whole line under it, to unfold.)
+    log.lines().filter(|l| !spin(l)).map(|l| if long(l) { format!("{}\n{}{}", super::cli_run::short_step(l), super::cli_run::STEP_TEXT, l.trim_start_matches("▶ ")) } else { l.to_string() }).collect::<Vec<_>>().join("\n") + "\n"
 }
 
 /// A chat's title from its first message.

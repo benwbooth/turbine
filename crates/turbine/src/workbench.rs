@@ -218,7 +218,7 @@ enum TurnStart {
 /// The chat log's runs of thinking and steps, as (first line, last line).
 fn thinking_runs(doc: &Document) -> Vec<(usize, usize)> {
     let n = doc.len_lines();
-    let part = |l: &str| l.starts_with("▶ ") || l.starts_with("   → ") || l.starts_with("*Thought") || l.starts_with("> ") || l == ">";
+    let part = |l: &str| l.starts_with("▶ ") || l.starts_with(cli_run::STEP_TEXT) || l.starts_with("   → ") || l.starts_with("*Thought") || l.starts_with("> ") || l == ">";
     let mut runs = Vec::new();
     let mut i = 0;
     while i < n {
@@ -5225,24 +5225,28 @@ impl Workbench {
         self.say(format!("{} paused: the IDE is yours - click the lock to let it go on", self.driver.agent_name));
     }
 
-    /// The lock's text, while the AI works.
-    fn lock_label(&self, icons: bool) -> Option<String> {
+    /// The lock's text, while the AI works (its tooltip says more).
+    fn lock_label(&self, _icons: bool) -> Option<String> {
         if !self.ai_working() {
             return None;
         }
-        let (i, t) = if self.driver.paused {
-            (if icons { "\u{f09c}" } else { "||" }, "AI PAUSED - the IDE is yours.  Click here to let it go on")
+        Some(if self.driver.paused { "AI PAUSED" } else { "AI WORKING" }.to_string())
+    }
+
+    /// The lock's tooltip.
+    fn lock_tip(&self) -> &'static str {
+        if self.driver.paused {
+            "The AI is paused: the IDE is yours to use.\nClick to let the AI go on. Esc stops it."
         } else {
-            (if icons { "\u{f023}" } else { "##" }, "AI WORKING - the IDE is locked (the chat isn't).  Click here to pause")
-        };
-        Some(format!("{i}  {t}  {i}"))
+            "The AI is working the IDE: keys and clicks outside the AI chat are locked (the chat is always yours).\nClick to pause the AI and use the IDE; click again to let it go on. Esc stops it."
+        }
     }
 
     /// The lock: a big button across the foot of the editors.
     fn lock_rect(&self) -> Option<Rect> {
         let label = self.lock_label(true)?;
         let d = self.desktop();
-        let w = (str_width(&label) as i32 + 6).min(d.w);
+        let w = (str_width(&label) as i32 + 8).min(d.w);
         Some(Rect::new(d.x + (d.w - w) / 2, d.bottom() - 4, w, 3))
     }
 
@@ -10699,6 +10703,24 @@ mod tests {
         assert_eq!(folds(&wb).len(), 1);
         let log = wb.windows.iter().find(|w| w.special == Some("chat")).unwrap().ed.doc.rope.to_string();
         assert!(!log.contains("thinking."), "{log:?}");
+        // Steps are one short line: what it typed is in the editor.
+        assert_eq!(
+            cli_run::shown_call("type", &json!({"text": "static void pset(int x, int y, int c)\n{\n  buf[y] = c;\n}\n"})),
+            "▶ type \"static void pset(int x, int y, int c)\" +3 lines\n   ┆ static void pset(int x, int y, int c)\n   ┆ {\n   ┆   buf[y] = c;\n   ┆ }\n"
+        );
+        assert_eq!(cli_run::shown_call("key", &json!({"key": "F2"})), "▶ key \"F2\"\n");
+        let long = format!("▶ type \"{}\"", "x".repeat(300));
+        let cleaned = chat_threads::log_cleaned(long);
+        assert_eq!(cleaned.lines().next().unwrap().chars().count(), 70);
+        assert!(cleaned.lines().nth(1).unwrap().starts_with("   ┆ type \"xxx"), "the whole step under it");
+        // Hidden, the step's text folds with it; shown, it's there.
+        wb.run_command("chat.new");
+        wb.append_chat(&format!("\n{}Done.\n", cli_run::shown_call("type", &json!({"text": "a\nb\nc\n"}))));
+        let f = folds(&wb);
+        assert_eq!(f.len(), 1, "{f:?}");
+        let log = wb.windows.iter().find(|w| w.special == Some("chat")).unwrap();
+        let (a, b) = f.iter().next().map(|(a, b)| (*a, *b)).unwrap();
+        assert!(log.ed.doc.line(a).starts_with("▶ type") && log.ed.doc.line(b) == "   ┆ c");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
