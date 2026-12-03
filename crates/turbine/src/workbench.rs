@@ -2446,8 +2446,8 @@ impl Workbench {
         let Some(w) = self.windows.iter_mut().find(|w| w.special == Some("chat")) else { return };
         let ed = &mut w.ed;
         let end = ed.doc.rope.len_chars();
-        // (Following its end only while it shows it: scrolled up, it stays.)
-        let follow = ed.anchor.is_none() && if ed.area().h > 0 { ed.shows_end() } else { ed.cursor >= end };
+        // (The cursor follows the end unless something's selected.)
+        let follow = ed.anchor.is_none() && (ed.cursor >= end || ed.stick_to_end);
         f(&mut ed.doc);
         ed.doc.dirty = false;
         let len = ed.doc.rope.len_chars();
@@ -2461,15 +2461,8 @@ impl Workbench {
         if !self.chat_show_thinking {
             self.chat_fold_thinking();
         }
-        // (Following: the end in view - the folds as they are now, not
-        // opened to show the cursor. Not drawn yet: no size to scroll in.)
-        if follow {
-            if let Some(w) = self.windows.iter_mut().find(|w| w.special == Some("chat")) {
-                if w.ed.area().h > 0 {
-                    w.ed.scroll_to_end();
-                }
-            }
-        }
+        // (The view: kept at the end as it's drawn while it sticks there -
+        // EditorView::stick_to_end, which the person's scrolling sets.)
     }
 
     /// Take the chat's "thinking…" away (its answer is coming, or failed).
@@ -10903,6 +10896,62 @@ mod tests {
         wb.shell.explorer.set_root(PathBuf::from(&home));
         assert_eq!(wb.look_json()["project"], json!(proj.display().to_string()));
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn the_chat_follows_the_ai_until_the_person_scrolls_up() {
+        let (dir, mut wb) = project("chatfollow");
+        wb.dispatch(Event::Resize(250, 84));
+        wb.run_command("view.secondary");
+        let mut surf = Surface::new(250, 84);
+        // (Filled before it's ever drawn: a restored chat.)
+        for i in 0..120 {
+            wb.append_chat(&format!("old line {i} with some words to wrap around the narrow chat pane here\n"));
+        }
+        wb.render(&mut surf);
+        wb.chat_show_thinking = false;
+        let chat = |wb: &Workbench| -> (usize, usize) {
+            let ed = &wb.windows.iter().find(|w| w.special == Some("chat")).unwrap().ed;
+            (ed.scroll_y, ed.last_top(ed.area().h as usize))
+        };
+        let answer = |wb: &mut Workbench, k: usize| {
+            let mut surf = Surface::new(250, 84);
+            wb.chat_wait_start();
+            wb.render(&mut surf);
+            wb.show_chat_thinking("hmm\n");
+            wb.clear_chat_wait();
+            for w in format!("Here is part {k} of the answer, which goes on for a while. ").split_inclusive(' ') {
+                wb.append_chat(w);
+            }
+            wb.append_chat("\n\n");
+            wb.append_chat(&cli_run::shown_call("type", &json!({"text": "a\nb\nc\n"})));
+            wb.append_chat("   → ok\n");
+            wb.render(&mut surf);
+        };
+        for k in 0..5 {
+            answer(&mut wb, k);
+            let (y, last) = chat(&wb);
+            assert_eq!(y, last, "follows the AI ({k})");
+        }
+        // Scrolled up to read: it stays there as the AI goes on.
+        let r = wb.chat_part_rect().unwrap();
+        for _ in 0..5 {
+            wb.event(Event::Mouse(MouseEvent { kind: MouseKind::ScrollUp, pos: Point::new(r.x + 5, r.y + 5), mods: Mods::NONE }));
+        }
+        wb.render(&mut surf);
+        let (kept, _) = chat(&wb);
+        answer(&mut wb, 5);
+        let (y, last) = chat(&wb);
+        assert!(y == kept && y < last, "stays where scrolled: {y} {kept} {last}");
+        // Back down to the end: it follows again.
+        for _ in 0..40 {
+            wb.event(Event::Mouse(MouseEvent { kind: MouseKind::ScrollDown, pos: Point::new(r.x + 5, r.y + 5), mods: Mods::NONE }));
+        }
+        wb.render(&mut surf);
+        answer(&mut wb, 6);
+        let (y, last) = chat(&wb);
+        assert_eq!(y, last, "follows again");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

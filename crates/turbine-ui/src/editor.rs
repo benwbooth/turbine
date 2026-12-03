@@ -145,6 +145,11 @@ pub struct EditorView {
     /// Scrolling stops with the last line at the bottom (a log, the AI
     /// chat), not past it into empty rows.
     pub no_scroll_past_end: bool,
+    /// With no_scroll_past_end: kept at its end as it grows (a log), until
+    /// the person scrolls up; scrolled back down to the end, it sticks again.
+    pub stick_to_end: bool,
+    /// Where it was scrolled when last drawn (a change since is the person's).
+    drawn_scroll: usize,
     pub column_mode: bool,
     /// Long lines wrap at the window's edge (View > Word Wrap).
     pub wrap: bool,
@@ -275,6 +280,8 @@ impl EditorView {
             agent_marks: std::collections::HashMap::new(),
             agent_cursor: None,
             no_scroll_past_end: false,
+            stick_to_end: true,
+            drawn_scroll: usize::MAX,
             column_mode: false,
             vbar_inside: false,
             hbar_over_last_row: false,
@@ -1168,7 +1175,14 @@ impl EditorView {
             self.scroll_y = self.step_visible(self.scroll_y, 0);
         }
         if self.no_scroll_past_end {
-            self.scroll_y = self.scroll_y.min(self.last_top(area.h.max(1) as usize));
+            let last = self.last_top(area.h.max(1) as usize);
+            // (Scrolled since it was drawn - the wheel, the bar, a page key:
+            // at the end it sticks there, else it stays where it was put.)
+            if self.scroll_y != self.drawn_scroll && self.drawn_scroll != usize::MAX {
+                self.stick_to_end = self.scroll_y >= last;
+            }
+            self.scroll_y = if self.stick_to_end { last } else { self.scroll_y.min(last) };
+            self.drawn_scroll = self.scroll_y;
         }
         self.place_sticky(area.h, moved);
         self.lens_rects.clear();
