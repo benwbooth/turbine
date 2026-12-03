@@ -206,6 +206,15 @@ fn default_dap_spawner() -> DapSpawner {
 }
 
 /// Turbine's assistant working the UI with tools.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TurnStart {
+    New,
+    /// Going on after Turbine restarted.
+    Resumed,
+    /// Sent while the AI worked (already shown in the chat).
+    Queued,
+}
+
 /// How long the person is quiet before an agent they paused goes on.
 const AGENT_QUIET: Duration = Duration::from_secs(3);
 
@@ -608,6 +617,11 @@ pub struct Workbench {
     chat_store: chat_store::ChatStore,
     /// A turn a restart interrupted, to go on once the models are known.
     pending_resume: Option<String>,
+    /// Where the agent types while the person types in the chat (each has
+    /// their own focus then).
+    agent_focus: Focus,
+    /// Messages sent while the AI worked: they go to it once it's done.
+    chat_queue: Vec<String>,
     /// The chat's CLI conversation to go on with: (which CLI, model and
     /// project; its session id).
     chat_cli_session: Option<(String, String)>,
@@ -1257,6 +1271,8 @@ impl Workbench {
             chat_meta: Default::default(),
             chat_store: Default::default(),
             pending_resume: None,
+            agent_focus: Focus::Editors,
+            chat_queue: Vec::new(),
             chat_cli_session: None,
             session_terms: HashMap::new(),
             session_terms_at: None,
@@ -2589,6 +2605,20 @@ impl Workbench {
     }
 
     fn chat_turn_as(&mut self, shown: &str, for_model: &str, resumed: bool) {
+        self.chat_turn_start(shown, for_model, if resumed { TurnStart::Resumed } else { TurnStart::New });
+    }
+
+    /// Messages sent while the AI worked go to it once it's done (together).
+    fn chat_queue_tick(&mut self) {
+        if self.chat_queue.is_empty() || self.agent.is_some() || self.cli_agent.is_some() || self.chat.sending.is_some() || self.driver.busy() || self.pending_question.is_some() {
+            return;
+        }
+        let q = std::mem::take(&mut self.chat_queue).join("\n\n");
+        self.chat_turn_start(&q, &q, TurnStart::Queued);
+    }
+
+    fn chat_turn_start(&mut self, shown: &str, for_model: &str, how: TurnStart) {
+        let resumed = how == TurnStart::Resumed;
         let Some(model) = self.chat_model() else {
             if resumed {
                 self.pending_resume = Some(shown.to_string());
@@ -2599,13 +2629,23 @@ impl Workbench {
             return;
         };
         if self.agent.is_some() || self.cli_agent.is_some() {
-            self.say("The AI is still working: AI > Stop Agent first");
+            if resumed {
+                return;
+            }
+            // (Kept, and shown, until the AI is done: then it's sent.)
+            self.append_chat(&format!("\n## You\n\n{shown}\n\n*(Sent to the AI when it finishes what it's doing)*\n\n"));
+            self.chat_queue.push(for_model.to_string());
+            self.say("The AI gets this when it's done");
             return;
         }
+        // (The agent's own focus: where the person is, unless that's the chat.)
+        self.agent_focus = if self.shell.focus == Focus::Chat { Focus::Editors } else { self.shell.focus };
         let label = if model.label.is_empty() { model.name.clone() } else { model.label.clone() };
         self.chat_named(shown);
         if resumed {
             self.append_chat(&format!("\n\n*(Turbine restarted while the AI worked: it goes on)*\n\n## {label}\n\n"));
+        } else if how == TurnStart::Queued {
+            self.append_chat(&format!("\n## {label}\n\n"));
         } else {
             self.append_chat(&format!("\n## You\n\n{shown}\n\n## {label}\n\n"));
         }
@@ -5111,6 +5151,7 @@ impl Workbench {
         }
         let driving = !self.driver.paused;
         match ev {
+            Event::Key(k) if k.key == Key::Esc && self.shell.focus == Focus::Chat && (self.chat.popup.is_some() || self.shell.chat_box.anchor.is_some()) => false,
             Event::Key(k) if k.key == Key::Esc => {
                 self.driver.cancel();
                 self.say("Agent stopped");
@@ -5118,6 +5159,10 @@ impl Workbench {
                 driving
             }
             Event::Key(k) if k.kind == KeyKind::Release => driving,
+            // (Typing in the chat, or clicking in it: the person's own,
+            // beside the agent's work - it goes on.)
+            Event::Key(_) if self.shell.focus == Focus::Chat => false,
+            Event::Mouse(MouseEvent { kind: MouseKind::Down(_), pos, .. }) if self.chat_part_rect().is_some_and(|r| r.contains(*pos)) => false,
             Event::Key(_) | Event::Mouse(MouseEvent { kind: MouseKind::Down(_), .. }) => {
                 let now = Instant::now();
                 if driving {
@@ -6650,7 +6695,33 @@ impl Workbench {
         self.driver.queue.push_back(Step::Reply(reply, ok));
     }
 
+    /// The agent's work done with its own focus while the person types in
+    /// the chat (its keys go where it works, not into the chat box); then
+    /// the chat has the person's keys again.
+    fn as_agent<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        // (Only an AI's turn: a script driving Turbine is the person's hands.)
+        let working = self.agent.is_some() || self.cli_agent.is_some();
+        if !working || self.shell.focus != Focus::Chat {
+            let r = f(self);
+            if working && self.shell.focus != Focus::Chat {
+                self.agent_focus = self.shell.focus;
+            }
+            return r;
+        }
+        self.shell.focus = self.agent_focus;
+        let r = f(self);
+        if self.shell.focus != Focus::Chat {
+            self.agent_focus = self.shell.focus;
+        }
+        self.shell.focus = Focus::Chat;
+        r
+    }
+
     fn apply_driver(&mut self, outs: Vec<Output>) {
+        self.as_agent(|wb| wb.apply_driver_now(outs));
+    }
+
+    fn apply_driver_now(&mut self, outs: Vec<Output>) {
         for o in outs {
             match o {
                 Output::Pointer(p, held) => {
@@ -6817,6 +6888,17 @@ impl Workbench {
         if self.human_input(&ev) {
             return;
         }
+        // (Typing in the chat while the agent works in a dialog it opened:
+        // the keys go to the chat, the dialog stays the agent's.)
+        let working = self.agent.is_some() || self.cli_agent.is_some() || self.driver.busy();
+        if working && self.shell.focus == Focus::Chat && matches!(ev, Event::Key(_) | Event::Paste(_)) && self.dialog.is_some() {
+            let d = self.dialog.take();
+            self.dispatch(ev);
+            if self.dialog.is_none() {
+                self.dialog = d;
+            }
+            return;
+        }
         self.dispatch(ev);
     }
 
@@ -6850,6 +6932,7 @@ impl App for Workbench {
 
     fn tick(&mut self, now: Instant) -> Option<Instant> {
         self.agent_hold_tick(now);
+        self.chat_queue_tick();
         self.note_edit();
         self.poll_saves();
         self.dbg_install_tick();
@@ -6949,7 +7032,7 @@ impl App for Workbench {
                 self.busy_at = Some(now);
             }
             for r in reqs {
-                self.request(r.cmd, r.reply);
+                self.as_agent(|wb| wb.request(r.cmd, r.reply));
             }
         }
         if let Some((text, deadline)) = self.driver.waiting.clone() {
@@ -10108,6 +10191,36 @@ mod tests {
         wb.set_clipboard("HEY".into());
         assert!(wb.text_field_choice("field:paste"));
         assert_eq!(wb.shell.chat_box.text, "HEY wide world");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_person_types_in_the_chat_while_the_agent_types_in_its_file() {
+        let (dir, mut wb) = project("agentchat");
+        wb.open_path(&dir.join("notes.md"));
+        wb.driver.cps = 0.0;
+        wb.driver.queue.push_back(crate::agent::Step::WaitText("never shows".into(), Duration::from_secs(300)));
+        wb.tick(Instant::now());
+        // The person clicks into the chat and types: the agent isn't paused.
+        wb.shell.focus = Focus::Chat;
+        for c in "hey".chars() {
+            wb.event(Event::Key(KeyEvent::plain(Key::Char(c))));
+        }
+        assert!(!wb.driver.paused);
+        assert_eq!(wb.shell.chat_box.text, "hey");
+        // An AI's turn: its keys go to its file; the chat keeps the person's.
+        let model = ai::Model { name: "m".into(), chat: true, ..Default::default() };
+        wb.agent = Some(AgentRun { model, messages: Vec::new(), waiting: Some(999), calls: Default::default(), current: None, approving: None, terminal_ok: false, turns: 0, user: "x".into(), answer: String::new() });
+        wb.driver.cancel();
+        for c in "ok".chars() {
+            wb.driver.queue.push_back(crate::agent::Step::Char(c));
+        }
+        wb.driver.queue.push_back(crate::agent::Step::WaitText("never shows".into(), Duration::from_secs(300)));
+        wb.tick(Instant::now());
+        let text = wb.windows.iter().rev().find(|w| w.special.is_none()).unwrap().ed.doc.rope.to_string();
+        assert!(text.contains("ok"), "{text:?}");
+        assert_eq!(wb.shell.chat_box.text, "hey");
+        assert_eq!(wb.shell.focus, Focus::Chat);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
