@@ -9875,6 +9875,48 @@ mod tests {
     }
 
     #[test]
+    fn up_down_and_pages_through_the_conversation() {
+        let (dir, mut wb) = project("chathist");
+        wb.dispatch(Event::Resize(140, 44));
+        wb.run_command("view.secondary");
+        wb.shell.focus = Focus::Chat;
+        for q in ["first question", "second question"] {
+            wb.chat_history.push(ChatMessage { role: "user".into(), content: q.into() });
+            wb.chat_history.push(ChatMessage { role: "assistant".into(), content: "answer".into() });
+        }
+        for i in 0..80 {
+            wb.append_chat(&format!("line {i} of the log\n"));
+        }
+        let mut surf = Surface::new(140, 44);
+        wb.render(&mut surf);
+        wb.shell.chat_box.insert("draft");
+        let key = |wb: &mut Workbench, k: Key, m: Mods| wb.event(Event::Key(KeyEvent::new(k, m)));
+        // Up: the newest sent, then the one before; Down back to the draft.
+        key(&mut wb, Key::Up, Mods::NONE);
+        assert_eq!(wb.shell.chat_box.text, "second question");
+        key(&mut wb, Key::Up, Mods::NONE);
+        assert_eq!(wb.shell.chat_box.text, "first question");
+        key(&mut wb, Key::Down, Mods::NONE);
+        assert_eq!(wb.shell.chat_box.text, "second question");
+        key(&mut wb, Key::Down, Mods::NONE);
+        assert_eq!(wb.shell.chat_box.text, "draft");
+        // PgUp / PgDn scroll the log; Ctrl+Home / Ctrl+End its ends.
+        let scroll = |wb: &Workbench| wb.windows.iter().find(|w| w.special == Some("chat")).unwrap().ed.scroll_y;
+        key(&mut wb, Key::End, Mods::CTRL);
+        let at_end = scroll(&wb);
+        assert!(at_end > 0);
+        key(&mut wb, Key::PageUp, Mods::NONE);
+        assert!(scroll(&wb) < at_end, "PgUp");
+        key(&mut wb, Key::PageDown, Mods::NONE);
+        assert_eq!(scroll(&wb), at_end, "PgDn back");
+        key(&mut wb, Key::Home, Mods::CTRL);
+        assert_eq!(scroll(&wb), 0);
+        key(&mut wb, Key::End, Mods::CTRL);
+        assert_eq!(scroll(&wb), at_end);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_restart_looks_the_same() {
         let (dir, mut wb) = project("samelook");
         let look = dir.join("look.json");

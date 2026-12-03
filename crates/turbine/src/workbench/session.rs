@@ -114,6 +114,8 @@ impl Workbench {
     /// Write the session (and unsaved text) if it changed; `wait` writes
     /// it before returning (the app's last moment).
     pub fn save_session(&mut self, wait: bool) {
+        // (The chats, kept for the whole app: whatever the project's state.)
+        self.chat_store_save(wait);
         // (The undo histories too, at the app's last moment.)
         if wait {
             self.undo_store_final();
@@ -138,8 +140,7 @@ impl Workbench {
         // Terminals' output, where it changed (all of it at the end).
         writes.extend(self.terminal_writes(&dir, wait));
         let terms: HashSet<u32> = self.windows.iter().filter(|w| w.term.is_some()).map(|w| w.win.id).collect();
-        // (The chats, kept for the whole app.)
-        self.chat_store_save(wait);
+
         let versions: Vec<(u32, u64)> = self.session_windows().filter(|w| keep.contains(&w.win.id)).map(|w| (w.win.id, w.ed.doc.version)).collect();
         self.session.backed_up.extend(versions);
         self.session.backed_up.retain(|id, _| keep.contains(id));

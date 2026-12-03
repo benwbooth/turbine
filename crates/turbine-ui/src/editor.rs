@@ -992,6 +992,52 @@ impl EditorView {
         self.scroll_x = if by > 0 { (self.scroll_x + by as usize).min(max.max(self.scroll_x)) } else { self.scroll_x.saturating_sub(by.unsigned_abs()) };
     }
 
+    /// The view a page up or down (wrapped rows counted), the cursor left
+    /// where it is: reading back through a log.
+    pub fn scroll_page(&mut self, down: bool) {
+        let page = (self.area.h - 1).max(1);
+        let ww = self.wrap_width();
+        let mut moved = 0;
+        while moved < page {
+            let next = self.step_visible(self.scroll_y, if down { 1 } else { -1 });
+            if next == self.scroll_y {
+                break;
+            }
+            let line = if down { self.scroll_y } else { next };
+            moved += if ww > 0 { self.line_rows(line, ww) as i32 } else { 1 };
+            self.scroll_y = next;
+        }
+        // (Not past the end: its last page shows full.)
+        if down {
+            let last = self.doc.len_lines().saturating_sub(1);
+            while self.scroll_y > 0 && self.rows_between(self.scroll_y, last) + 1 < self.area.h {
+                let prev = self.step_visible(self.scroll_y, -1);
+                if prev == self.scroll_y || self.rows_between(prev, last) + 1 > self.area.h {
+                    break;
+                }
+                self.scroll_y = prev;
+            }
+        }
+    }
+
+    /// The view at the document's top or end.
+    pub fn scroll_to(&mut self, end: bool) {
+        if end {
+            self.scroll_y = self.doc.len_lines().saturating_sub(1);
+            self.scroll_page(true);
+            let last = self.doc.len_lines().saturating_sub(1);
+            while self.scroll_y > 0 {
+                let prev = self.step_visible(self.scroll_y, -1);
+                if prev == self.scroll_y || self.rows_between(prev, last) + 1 > self.area.h {
+                    break;
+                }
+                self.scroll_y = prev;
+            }
+        } else {
+            self.scroll_y = 0;
+        }
+    }
+
     /// The document's end is in view (a log that grows follows only then).
     pub fn shows_end(&self) -> bool {
         if self.area.h <= 0 {
@@ -1082,15 +1128,19 @@ impl EditorView {
         let guide = Style { fg: if light_page { crate::theme::vga::LIGHT_GRAY } else { crate::theme::vga::DARK_GRAY }, ..base };
         let guide_on = Style { fg: if light_page { crate::theme::vga::DARK_GRAY } else { crate::theme::vga::LIGHT_GRAY }, ..base };
         for &li in shown.iter() {
-            let nrows = if wrap_w > 0 { self.line_rows(li, wrap_w) } else { 1 };
+            let wrows = if wrap_w > 0 { self.wrap_rows(li, wrap_w) } else { vec![(0, 0)] };
+            let nrows = wrows.len();
             for sub in 0..nrows {
                 if row >= area.h {
                     break;
                 }
                 let y = area.y + row;
                 row += 1;
-                // (Wrapped: each row shows its own stretch of the line.)
-                let sx = if wrap_w > 0 { sub * wrap_w } else { self.scroll_x };
+                // (Wrapped: each row shows its own stretch of the line, its
+                // later rows indented; `ox`: the column at the text's left.)
+                let sx = if wrap_w > 0 { wrows[sub].0 } else { self.scroll_x };
+                let ex = if wrap_w > 0 { wrows.get(sub + 1).map_or(usize::MAX, |r| r.0) } else { usize::MAX };
+                let ox = sx as i32 - if wrap_w > 0 { wrows[sub].1 as i32 } else { 0 };
                 if gw > 0 && sub == 0 {
                     let n = format!("{:>w$} ", li + 1, w = (gw - 1) as usize);
                     c.print(area.x, y, &n, s.editor_gutter);
@@ -1137,10 +1187,10 @@ impl EditorView {
                 }
                 let mut tc = c.sub(Rect::new(text_x, y, area.w - gw, 1));
                 for p in &placed {
-                    if wrap_w > 0 && (p.col < sx || p.col >= sx + wrap_w) {
+                    if wrap_w > 0 && (p.col < sx || p.col >= ex) {
                         continue;
                     }
-                    let x = text_x + p.col as i32 - sx as i32;
+                    let x = text_x + p.col as i32 - ox;
                     if x + p.width as i32 <= text_x || x >= area.right() {
                         continue;
                     }
@@ -1248,19 +1298,19 @@ impl EditorView {
                 }
                 // Inlay hints (types, parameter names) in their places, dimmed.
                 for (b, t) in self.line_inlays(li) {
-                    let x = text_x + self.col_of(li, *b) as i32 - sx as i32;
+                    let x = text_x + self.col_of(li, *b) as i32 - ox;
                     tc.print(x, y, t, s.editor_ghost);
                 }
                 // A folded line ends in ⋯ (what's hidden).
                 if self.folds.contains_key(&li) {
-                    let x = text_x + total as i32 - sx as i32;
+                    let x = text_x + total as i32 - ox;
                     tc.print(x + 1, y, "⋯", s.editor_ghost);
                 }
                 // Its code lenses after its text, dimmed: each a link.
                 let mut lens_w = 0;
                 if sub + 1 == nrows && !self.help_look {
                     if let Some(titles) = self.lenses.get(&li).filter(|t| !t.is_empty()) {
-                        let mut x = text_x + total as i32 - sx as i32 + 3;
+                        let mut x = text_x + total as i32 - ox + 3;
                         let start = x;
                         for (k, t) in titles.iter().enumerate() {
                             if k > 0 {
@@ -1279,7 +1329,7 @@ impl EditorView {
                 if sub + 1 == nrows {
                     if let Some((bl, text)) = &self.blame {
                         if *bl == li && !text.is_empty() && focused {
-                            let x = text_x + total as i32 - sx as i32 + 4 + lens_w;
+                            let x = text_x + total as i32 - ox + 4 + lens_w;
                             tc.print(x, y, text, s.editor_ghost);
                         }
                     }
@@ -1296,7 +1346,7 @@ impl EditorView {
                             continue;
                         }
                         let on = active_guide.is_some_and(|(c, a, b)| c == gc && li >= a && li <= b);
-                        tc.print(text_x + gc as i32 - sx as i32, y, "│", if on { guide_on } else { guide });
+                        tc.print(text_x + gc as i32 - ox, y, "│", if on { guide_on } else { guide });
                     }
                 }
                 // A wrapped row's end: ↩ in the column kept for it.
@@ -1305,20 +1355,20 @@ impl EditorView {
                 }
                 // The line's end, when whitespace shows (↵; ←↵ for CR LF files).
                 if self.show_whitespace && sub + 1 == nrows && li + 1 < self.doc.len_lines() {
-                    let x = text_x + total as i32 - sx as i32;
+                    let x = text_x + total as i32 - ox;
                     let mark = if self.doc.line_ending == turbine_text::encoding::LineEnding::CrLf { "←↵" } else { "↵" };
                     tc.print(x, y, mark, s.editor_ghost);
                 }
                 // Selected newline shows as one highlighted cell.
                 let eol = line_start + text.chars().count();
                 if sel.is_some_and(|(a, b)| eol >= a && eol < b) {
-                    let x = text_x + total as i32 - sx as i32;
+                    let x = text_x + total as i32 - ox;
                     tc.print(x, y, " ", Style { fg: base.bg, bg: base.fg, ..base });
                 }
                 if li == cur_line {
                     if let Some(g) = &self.ghost {
                         let first = g.lines().next().unwrap_or("");
-                        let x = text_x + cur_col as i32 - sx as i32;
+                        let x = text_x + cur_col as i32 - ox;
                         tc.print(x, y, first, s.editor_ghost);
                     }
                 }

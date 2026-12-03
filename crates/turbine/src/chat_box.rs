@@ -112,14 +112,31 @@ impl ChatBox {
             let end_of_line = start + line.len();
             let mut row_start = start;
             let mut w = 0;
+            // (Where the row may break: after a blank or a dash; a word wider
+            // than a row is cut.)
+            let mut brk: Option<(usize, usize)> = None;
             for (i, ch) in line.char_indices() {
+                let at = start + i;
                 let cw = str_width(ch.encode_utf8(&mut [0; 4])).max(1);
-                if w + cw > width {
-                    out.push((row_start, start + i));
-                    row_start = start + i;
-                    w = 0;
+                if w + cw > width && ch != ' ' {
+                    match brk.filter(|(b, _)| *b > row_start) {
+                        Some((b, bw)) => {
+                            out.push((row_start, b));
+                            row_start = b;
+                            w -= bw;
+                        }
+                        None => {
+                            out.push((row_start, at));
+                            row_start = at;
+                            w = 0;
+                        }
+                    }
+                    brk = None;
                 }
                 w += cw;
+                if ch == ' ' || ch == '-' || ch == '/' {
+                    brk = Some((at + ch.len_utf8(), w));
+                }
             }
             out.push((row_start, end_of_line));
             start = end_of_line + 1;
@@ -138,6 +155,18 @@ impl ChatBox {
         let r = rows.iter().rposition(|(a, _)| *a <= self.cursor).unwrap_or(0);
         let (a, _) = rows[r];
         (r, str_width(&self.text[a..self.cursor]))
+    }
+
+    /// The cursor's on the box's first row, or its last (Up / Down go
+    /// through the messages sent from there).
+    pub fn on_first_row(&self, width: usize) -> bool {
+        let rows = self.rows(width);
+        self.cursor_row_col(&rows).0 == 0
+    }
+
+    pub fn on_last_row(&self, width: usize) -> bool {
+        let rows = self.rows(width);
+        self.cursor_row_col(&rows).0 + 1 >= rows.len()
     }
 
     /// The `@word` being typed: where its @ is, and the word.
@@ -484,6 +513,11 @@ mod tests {
         b.insert("hello world\nsecond");
         // ("hello " | "world" | "second")
         assert_eq!(b.rows(6).len(), 3);
+        // (Words kept whole.)
+        let mut b2 = ChatBox::default();
+        b2.insert("one two three four");
+        let r: Vec<&str> = b2.rows(9).iter().map(|(a, z)| &b2.text[*a..*z]).collect();
+        assert_eq!(r, ["one two ", "three ", "four"]);
         assert_eq!(b.height(80), 2);
         b.insert(&"\nx".repeat(20));
         assert_eq!(b.height(80), MAX_ROWS);

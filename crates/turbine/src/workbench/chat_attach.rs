@@ -18,6 +18,9 @@ pub(super) struct ChatAttach {
     files_rx: Option<Receiver<Vec<(PathBuf, bool)>>>,
     /// The `@` list shown, and what each item attaches.
     pub popup: Option<(ListPopup, Vec<Attach>)>,
+    /// Going back through the messages sent (Up / Down): how far back, and
+    /// the text the box had before.
+    recall: Option<(usize, String)>,
     /// The mouse selecting in the box (a drag from a press there).
     pub dragging: bool,
     /// The last press in the box: when and where (double-click: the word).
@@ -121,14 +124,28 @@ impl Workbench {
             Key::Esc => self.focus_editor(),
             Key::Enter if k.mods.shift && !k.mods.ctrl && !k.mods.alt => self.shell.chat_box.insert("\n"),
             Key::Enter => self.chat_send(),
+            // The conversation: PgUp / PgDn a page, Ctrl+Home / Ctrl+End its
+            // start and end.
             Key::PageUp | Key::PageDown => {
                 if let Some(w) = self.windows.iter_mut().find(|w| w.special == Some("chat")) {
-                    let mut clip = String::new();
-                    w.ed.handle_key(k, &mut clip);
+                    w.ed.scroll_page(k.key == Key::PageDown);
                 }
             }
+            Key::Home | Key::End if k.mods.ctrl => {
+                if let Some(w) = self.windows.iter_mut().find(|w| w.special == Some("chat")) {
+                    w.ed.scroll_to(k.key == Key::End);
+                }
+            }
+            // The messages sent: Up on the box's first row goes back,
+            // Down on its last comes forward (to what was being written).
+            Key::Up if k.mods == Mods::NONE && self.shell.chat_box.on_first_row(self.chat_box_width()) && self.chat_recall(1) => {}
+            Key::Down if k.mods == Mods::NONE && self.chat.recall.is_some() && self.shell.chat_box.on_last_row(self.chat_box_width()) && self.chat_recall(-1) => {}
             _ => {
                 let w = self.chat_part_rect().map(|r| (self.chat_layout(r).field.w - 4).max(4)).unwrap_or(40);
+                // (Editing a recalled message: it's the new draft.)
+                if matches!(k.key, Key::Char(_) | Key::Backspace | Key::Delete) {
+                    self.chat.recall = None;
+                }
                 self.shell.chat_box.key(k, w as usize);
             }
         }
@@ -138,6 +155,47 @@ impl Workbench {
     /// The box's text changed (a paste, a cut): its @ list follows.
     pub(super) fn chat_after_edit(&mut self) {
         self.chat_mention_update();
+    }
+
+    /// The box's text width.
+    fn chat_box_width(&self) -> usize {
+        self.chat_part_rect().map_or(40, |r| (self.chat_layout(r).field.w - 4).max(4) as usize)
+    }
+
+    /// The messages sent in this chat, newest first.
+    fn chat_sent(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.chat_history.iter().filter(|m| m.role == "user").map(|m| m.content.clone()).collect();
+        out.reverse();
+        out.dedup();
+        out
+    }
+
+    /// Back (1) or forward (-1) through the messages sent. True when it moved.
+    fn chat_recall(&mut self, by: isize) -> bool {
+        let sent = self.chat_sent();
+        let (at, draft) = match self.chat.recall.take() {
+            Some(r) => r,
+            None if by > 0 => (0, self.shell.chat_box.text.clone()),
+            None => return false,
+        };
+        let to = at as isize + by;
+        let b = &mut self.shell.chat_box;
+        if to <= 0 {
+            // (Forward past the newest: what was being written.)
+            b.text = draft;
+            b.cursor = b.text.len();
+            b.anchor = None;
+            return true;
+        }
+        let Some(msg) = sent.get(to as usize - 1) else {
+            self.chat.recall = Some((at, draft));
+            return false;
+        };
+        b.text = msg.clone();
+        b.cursor = if by > 0 { 0 } else { b.text.len() };
+        b.anchor = None;
+        self.chat.recall = Some((to as usize, draft));
+        true
     }
 
     /// Text pasted into the box.
@@ -214,6 +272,7 @@ impl Workbench {
 
     /// Enter: the question (or task) with what's attached.
     fn chat_send(&mut self) {
+        self.chat.recall = None;
         let b = &mut self.shell.chat_box;
         let q = b.text.trim().to_string();
         if q.is_empty() && b.attached.is_empty() {
