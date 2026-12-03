@@ -142,6 +142,9 @@ pub struct EditorView {
     /// An AI works here (the person typing elsewhere): its cursor shows,
     /// in the AI's colour, though this editor hasn't the keys.
     pub agent_cursor: Option<Style>,
+    /// Scrolling stops with the last line at the bottom (a log, the AI
+    /// chat), not past it into empty rows.
+    pub no_scroll_past_end: bool,
     pub column_mode: bool,
     /// Long lines wrap at the window's edge (View > Word Wrap).
     pub wrap: bool,
@@ -271,6 +274,7 @@ impl EditorView {
             cursors: Vec::new(),
             agent_marks: std::collections::HashMap::new(),
             agent_cursor: None,
+            no_scroll_past_end: false,
             column_mode: false,
             vbar_inside: false,
             hbar_over_last_row: false,
@@ -950,6 +954,26 @@ impl EditorView {
         }
     }
 
+    /// The top line that shows the last line at the bottom (wrapped rows
+    /// and folds counted).
+    pub fn last_top(&self, h: usize) -> usize {
+        let wrap_w = self.wrap_width();
+        let mut rows = 0;
+        let mut l = self.doc.len_lines();
+        while l > 0 {
+            let prev = l - 1;
+            if !self.hidden(prev) {
+                let r = if wrap_w > 0 { self.wrap_rows(prev, wrap_w).len() } else { 1 };
+                if rows + r > h {
+                    break;
+                }
+                rows += r;
+            }
+            l = prev;
+        }
+        l
+    }
+
     /// The minimap's place (for clicks routed here).
     pub fn minimap_rect(&self) -> Option<Rect> {
         self.minimap_rect
@@ -1124,6 +1148,9 @@ impl EditorView {
         self.sync_folds();
         if self.hidden(self.scroll_y) {
             self.scroll_y = self.step_visible(self.scroll_y, 0);
+        }
+        if self.no_scroll_past_end {
+            self.scroll_y = self.scroll_y.min(self.last_top(area.h.max(1) as usize));
         }
         self.place_sticky(area.h, moved);
         self.lens_rects.clear();

@@ -2564,6 +2564,8 @@ impl Workbench {
                 ed.line_numbers = false;
                 // (Answers are prose: wrapped to the side bar.)
                 ed.wrap = true;
+                // (Its last line at the bottom at most: no empty rows under it.)
+                ed.no_scroll_past_end = true;
                 self.windows.push(EdWin {
                     win,
                     ed,
@@ -10878,6 +10880,21 @@ mod tests {
         wb.run_command("view.secondary");
         wb.append_chat("\n## You\n\nq\n\n## Model\n\n*Thought for 3 s*\n> step one\n> step two\n\nThe answer.\n");
         let folds = |wb: &Workbench| wb.windows.iter().find(|w| w.special == Some("chat")).unwrap().ed.folds.clone();
+        // The log scrolls no further than its last line at the bottom.
+        {
+            for i in 0..80 {
+                wb.append_chat(&format!("line {i}\n"));
+            }
+            let mut surf = Surface::new(140, 44);
+            wb.render(&mut surf);
+            let w = wb.windows.iter_mut().find(|w| w.special == Some("chat")).unwrap();
+            w.ed.scroll_y = 10_000;
+            wb.render(&mut surf);
+            let ed = &wb.windows.iter().find(|w| w.special == Some("chat")).unwrap().ed;
+            let h = ed.area().h as usize;
+            assert_eq!(ed.scroll_y, ed.last_top(h));
+            assert!(ed.scroll_y + h >= ed.doc.len_lines() && ed.scroll_y > 0, "{} of {}", ed.scroll_y, ed.doc.len_lines());
+        }
         assert!(folds(&wb).is_empty(), "shown at first");
         wb.run_command("chat.thinking");
         let f = folds(&wb);
