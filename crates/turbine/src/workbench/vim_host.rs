@@ -30,7 +30,7 @@ const KEYS: &[(&str, &str)] = &[
     ("[m", "go.prev_def"), ("]m", "go.next_def"),
     ("gt", "editor.next"), ("gT", "editor.prev"),
     ("<C-o>", "go.back"), ("<C-i>", "go.forward"), ("<Tab>", "go.forward"),
-    ("gcc", "edit.comment"), ("gx", ""), ("gf", ""),
+    ("gx", ""), ("gf", ""),
 ];
 
 impl Workbench {
@@ -44,17 +44,10 @@ impl Workbench {
         // (Prefixes vim itself has no use for, held here: z [ ] gc.)
         let held = std::mem::take(&mut self.vim_hold);
         let seq = format!("{held}{pending}{name}");
-        // (gc on a selection: the lines commented.)
-        if matches!(mode, "VISUAL" | "V-LINE") && seq == "gc" {
-            self.vim_clear_pending();
-            self.run_command("edit.comment");
-            self.vim_escape();
-            return true;
-        }
         if mode != "NORMAL" {
             return false;
         }
-        if ["z", "[", "]", "gc"].contains(&seq.as_str()) {
+        if ["z", "[", "]"].contains(&seq.as_str()) {
             self.vim_clear_pending();
             self.vim_hold = seq;
             return true;
@@ -292,6 +285,90 @@ impl Workbench {
         }
     }
 
+    /// `:r !cmd`, `:w !cmd`, `:{range}!cmd`: the command run off the UI
+    /// thread (on the file's host, in its folder); its output applied when
+    /// it's done (vim_shell_tick).
+    pub(super) fn vim_shell(&mut self, kind: String, cmd: String, l1: usize, l2: usize, input: String) {
+        let Some(w) = self.windows.last() else { return };
+        let id = w.win.id;
+        let dir = w.ed.doc.path.as_ref().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_else(|| self.shell.explorer.root.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let c = cmd.clone();
+        std::thread::spawn(move || {
+            use std::io::Write;
+            let r = (|| -> std::io::Result<std::process::Output> {
+                let mut p = turbine_host::command("sh").args(["-c", c.as_str()]).current_dir(dir).build();
+                p.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+                let mut child = p.spawn()?;
+                if let Some(mut si) = child.stdin.take() {
+                    let _ = si.write_all(input.as_bytes());
+                }
+                child.wait_with_output()
+            })();
+            let _ = tx.send(r.map_err(|e| e.to_string()));
+        });
+        self.say(format!("Running {cmd}…"));
+        self.vim_shell_jobs.push((id, kind, cmd, l1, l2, rx));
+    }
+
+    /// Each tick: shell commands done, their output where it goes.
+    pub(super) fn vim_shell_tick(&mut self) {
+        let mut done = Vec::new();
+        self.vim_shell_jobs.retain(|j| match j.5.try_recv() {
+            Ok(r) => {
+                done.push((j.0, j.1.clone(), j.2.clone(), j.3, j.4, r));
+                false
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => true,
+            Err(_) => false,
+        });
+        for (id, kind, cmd, l1, l2, r) in done {
+            let out = match r {
+                Ok(o) => o,
+                Err(e) => {
+                    self.say(format!("E282: Can't run {cmd}: {e}"));
+                    continue;
+                }
+            };
+            let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+            let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+            let failed = !out.status.success();
+            if kind == "write" {
+                // (Its output to read: the Output panel, and its first line said.)
+                self.append_output(&format!("> {cmd}\n{stdout}{stderr}\n"));
+                let first = stdout.lines().chain(stderr.lines()).next().unwrap_or("").to_string();
+                self.say(if failed { format!("shell returned {}: {first}", out.status.code().unwrap_or(-1)) } else { first });
+                continue;
+            }
+            if failed && stdout.is_empty() {
+                self.say(format!("shell returned {}: {}", out.status.code().unwrap_or(-1), stderr.lines().next().unwrap_or("")));
+                continue;
+            }
+            let Some(w) = self.windows.iter_mut().find(|w| w.win.id == id) else { continue };
+            let ed = &mut w.ed;
+            let last = ed.doc.len_lines().saturating_sub(1);
+            let body = stdout.strip_suffix('\n').unwrap_or(&stdout).to_string();
+            let n = if body.is_empty() { 0 } else { body.split('\n').count() };
+            let c = ed.cursor;
+            if kind == "read" {
+                // (Under line l2: at the next line's start, or the text's end.)
+                let at_line = l2.min(last);
+                let at = ed.doc.rope.line_to_char(at_line) + ed.doc.line(at_line).chars().count();
+                ed.doc.insert(at, &format!("\n{body}"), c);
+                ed.cursor = ed.doc.rope.line_to_char((at_line + 1).min(ed.doc.len_lines().saturating_sub(1)));
+            } else {
+                // (filter: lines l1..=l2 become its output.)
+                let (a_line, b_line) = (l1.min(last), l2.min(last));
+                let a = ed.doc.rope.line_to_char(a_line);
+                let b = ed.doc.rope.line_to_char(b_line) + ed.doc.line(b_line).chars().count();
+                ed.doc.replace(a, b, &body, c);
+                ed.cursor = ed.doc.rope.line_to_char(a_line.min(ed.doc.len_lines().saturating_sub(1)));
+            }
+            ed.anchor = None;
+            self.say(format!("{n} line{} {}", if n == 1 { "" } else { "s" }, if kind == "read" { "read" } else { "filtered" }));
+        }
+    }
+
     /// The non-blank run under the cursor (a path, a link), its brackets
     /// and quotes left off.
     fn word_under_cursor(ed: &EditorView) -> String {
@@ -320,10 +397,5 @@ impl Workbench {
         }
     }
 
-    /// Back to Normal mode (after gc on a selection).
-    fn vim_escape(&mut self) {
-        let Some(w) = self.windows.last_mut() else { return };
-        let Some(s) = w.vim.as_mut() else { return };
-        let _ = vim::key(&mut w.ed, s, &KeyEvent::plain(Key::Esc));
-    }
+
 }

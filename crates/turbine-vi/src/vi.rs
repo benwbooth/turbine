@@ -490,7 +490,7 @@ fn parse(k: &[String]) -> Parse<Cmd> {
     }
     if c == Some("g") {
         let Some(n) = n1 else { return Need };
-        if one_in(Some(n), "uU~?") {
+        if one_in(Some(n), "uU~?cqw") {
             op = format!("g{n}");
             j = i + 2;
         }
@@ -615,7 +615,7 @@ fn parse_visual(k: &[String]) -> Parse<Cmd> {
     }
     if c == "g" {
         let Some(n) = n1 else { return Need };
-        if ["u", "U", "~", "?", "J", "v"].contains(&n) {
+        if ["u", "U", "~", "?", "J", "v", "c", "q", "w"].contains(&n) {
             r.name = format!("g{n}");
             return Got(r);
         }
@@ -2063,6 +2063,19 @@ impl Vi {
                 let (l1, l2) = (t.line_of(x.a), t.line_of(last_in(t, x.a, x.b)));
                 reindent_lines(t, ind, ex, l1, l2);
             }
+            "gc" => {
+                let (l1, l2) = (t.line_of(x.a), t.line_of(last_in(t, x.a, x.b)));
+                comment_lines(t, ex, l1, l2);
+            }
+            "gq" | "gw" => {
+                let (l1, l2) = (t.line_of(x.a), t.line_of(last_in(t, x.a, x.b)));
+                let keep = t.cursor;
+                reflow_lines(t, ex, l1, l2);
+                // (gw keeps the cursor; gq goes to the last line formatted.)
+                if op == "gw" {
+                    set_cursor(t, keep.min(t.text.len()));
+                }
+            }
             "gu" | "gU" | "g~" | "g?" => {
                 let s = case_op(op, &t.text[x.a..x.b]);
                 rep(t, x.a, x.b, &s);
@@ -2576,6 +2589,8 @@ impl Vi {
             }
             ">" | "<" => shift_lines(t, ind, l1, l2, if r.name == ">" { 1 } else { -1 }, n),
             "=" => reindent_lines(t, ind, ex, l1, l2),
+            "gc" => comment_lines(t, ex, l1, l2),
+            "gq" | "gw" => reflow_lines(t, ex, l1, l2),
             "~" | "u" | "U" | "g~" | "gu" | "gU" | "g?" => {
                 let op = if r.name == "~" { "g~" } else { r.name.as_str() };
                 let s = case_op(op, &t.text[x.a..x.b]);
@@ -2845,6 +2860,103 @@ impl Vi {
 }
 
 // ---- other changes ---------------------------------------------------------------
+/// `gc`: lines l1..=l2 commented with the language's line comment, or
+/// uncommented when they all are (as vim-commentary); blank lines left.
+fn comment_lines(t: &mut Text, ex: &Ex, l1: usize, l2: usize) {
+    let Some(tok) = ex.line_comment.clone().filter(|s| !s.is_empty()) else { return };
+    let lines: Vec<String> = (l1..=l2).map(|l| {
+        let a = t.pos_of_line(l);
+        t.text[a..t.line_end(a)].to_string()
+    }).collect();
+    let body: Vec<&String> = lines.iter().filter(|l| !l.trim().is_empty()).collect();
+    if body.is_empty() {
+        return;
+    }
+    let all = body.iter().all(|l| l.trim_start().starts_with(tok.as_str()));
+    let ind = body.iter().map(|l| l.len() - l.trim_start().len()).min().unwrap_or(0);
+    let new: Vec<String> = lines
+        .iter()
+        .map(|l| {
+            if l.trim().is_empty() {
+                l.clone()
+            } else if all {
+                let lead = l.len() - l.trim_start().len();
+                let rest = &l[lead + tok.len()..];
+                format!("{}{}", &l[..lead], rest.strip_prefix(' ').unwrap_or(rest))
+            } else {
+                format!("{}{tok} {}", &l[..ind], &l[ind..])
+            }
+        })
+        .collect();
+    replace_lines(t, l1, l2, &new);
+    let a = t.pos_of_line(l1);
+    let first = a + t.text[a..t.line_end(a)].len() - t.text[a..t.line_end(a)].trim_start().len();
+    set_cursor(t, first);
+}
+
+/// `gq` / `gw`: lines l1..=l2 reflowed to the text width, paragraph by
+/// paragraph (blank lines keep them apart), each kept at its first line's
+/// indent and comment leader ("// ", "# ", "* ", "> ").
+fn reflow_lines(t: &mut Text, ex: &Ex, l1: usize, l2: usize) {
+    let width = if ex.textwidth > 0 { ex.textwidth } else { 79 };
+    let lines: Vec<String> = (l1..=l2).map(|l| {
+        let a = t.pos_of_line(l);
+        t.text[a..t.line_end(a)].to_string()
+    }).collect();
+    let leader_of = |l: &str| -> String {
+        let ind = &l[..l.len() - l.trim_start().len()];
+        let rest = l.trim_start();
+        let mark = ["//!", "///", "//", "#", "--", ";", "*", ">", "-"].iter().find(|m| rest.starts_with(**m) && rest[m.len()..].starts_with(' ')).map_or(String::new(), |m| format!("{m} "));
+        format!("{ind}{mark}")
+    };
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        if lines[i].trim().is_empty() {
+            out.push(String::new());
+            i += 1;
+            continue;
+        }
+        let lead = leader_of(&lines[i]);
+        // (Later lines of a list item or comment carry their own leader.)
+        let cont = if lead.trim_end().ends_with('-') || lead.trim_end().ends_with('*') && !lead.contains("//") { " ".repeat(lead.chars().count()) } else { lead.clone() };
+        let mut words: Vec<String> = Vec::new();
+        let mut j = i;
+        while j < lines.len() && !lines[j].trim().is_empty() {
+            let l = &lines[j];
+            // (Its own leader, when it's the paragraph's; else just its indent.)
+            let own = if j == i {
+                lead.clone()
+            } else {
+                let lj = leader_of(l);
+                if lj.trim() == lead.trim() || lj.trim().is_empty() { lj } else { String::new() }
+            };
+            let text = l.strip_prefix(own.as_str()).unwrap_or(l.trim_start());
+            words.extend(text.split_whitespace().map(String::from));
+            j += 1;
+        }
+        let mut line = lead.clone();
+        let mut has_word = false;
+        for w in words {
+            if has_word && line.chars().count() + 1 + w.chars().count() > width {
+                out.push(line);
+                line = cont.clone();
+                has_word = false;
+            }
+            if has_word {
+                line.push(' ');
+            }
+            line.push_str(&w);
+            has_word = true;
+        }
+        out.push(line);
+        i = j;
+    }
+    replace_lines(t, l1, l2, &out);
+    let last = l1 + out.len().saturating_sub(1);
+    set_cursor(t, t.pos_of_line(last));
+}
+
 /// `=`: lines l1..=l2 indented as the language wants (the host's
 /// reindenter, Ex::reindent: each line's level, None to leave it); the
 /// cursor to the first line's first non-blank, as Vim's.

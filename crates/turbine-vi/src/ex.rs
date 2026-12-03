@@ -487,6 +487,12 @@ pub enum ExAction {
     /// building and its list (make, cnext, cprevious, cfirst, clast, copen),
     /// grep, find, Explore, cd, colorscheme, help.
     Host(String, String, bool),
+    /// A shell command with lines (the host runs it, off its UI thread):
+    /// `:r !cmd` its output under line `l2` ("read"); `:w !cmd` lines
+    /// l1..=l2 as its input, its output shown ("write"); `:{range}!cmd`
+    /// lines l1..=l2 through it, replaced by its output ("filter").
+    /// Lines count from 0; `input` is the lines' text.
+    Shell { kind: String, cmd: String, l1: usize, l2: usize, input: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -620,6 +626,10 @@ pub struct Ex {
     /// The host's reindenter for `=`: given the text and lines l1..=l2,
     /// each line's indent level (None: leave the line).
     pub reindent: Option<std::rc::Rc<dyn Fn(&str, usize, usize) -> Vec<Option<usize>>>>,
+    /// The language's line comment ("//", "#"...) for `gc`.
+    pub line_comment: Option<String>,
+    /// gq's line width (:set textwidth; 0: 79).
+    pub textwidth: usize,
     /// (:set sw / et's indentation; None: the editor's.)
     pub indent_unit: Option<String>,
     pub ignore_case: bool,
@@ -808,6 +818,8 @@ impl Ex {
         .collect();
         Ex {
             reindent: None,
+            line_comment: None,
+            textwidth: 0,
             indent_unit: None,
             ignore_case: true,
             smart_case: true,
@@ -1688,8 +1700,12 @@ impl Ex {
             return Ok(String::new());
         }
         if is("w", "write") || is("up", "update") {
-            if arg.starts_with('!') {
-                return Err("Not here: :w !{cmd}".into());
+            if let Some(cmd) = arg.strip_prefix('!') {
+                // (:w !cmd: the lines, the whole text unless a range, to it.)
+                let (a, b) = if r.given { (r.a.max(0) as usize, r.b.max(0) as usize) } else { (0, self.ln.len().saturating_sub(1)) };
+                let input = self.ln[a.min(self.ln.len())..(b + 1).min(self.ln.len())].iter().map(|l| l.s.clone()).collect::<Vec<_>>().join("\n") + "\n";
+                self.actions.push(ExAction::Shell { kind: "write".into(), cmd: cmd.trim().into(), l1: a, l2: b, input });
+                return Ok(String::new());
             }
             let p = if arg.is_empty() { String::new() } else { self.path(&arg) };
             self.actions.push(ExAction::Write(p, bang));
@@ -1754,8 +1770,11 @@ impl Ex {
             return Ok(String::new());
         }
         if is("r", "read") {
-            if arg.starts_with('!') {
-                return Err("Not here: :r !{cmd}".into());
+            if let Some(cmd) = arg.strip_prefix('!') {
+                // (:r !cmd: its output under the line, the range's last or the cursor's.)
+                let at = if r.given { r.b.max(0) as usize } else { cur.max(0) as usize };
+                self.actions.push(ExAction::Shell { kind: "read".into(), cmd: cmd.trim().into(), l1: at, l2: at, input: String::new() });
+                return Ok(String::new());
             }
             let Some(rf) = &self.read_file else { return Err("Not here: :read".into()) };
             let p = if arg.is_empty() { String::new() } else { self.path(&arg) };
@@ -1771,6 +1790,13 @@ impl Ex {
         }
         // (The host's: Turbine's editors, terminal, build, search...)
         if name == "!" || (bang && name.is_empty()) {
+            // (:{range}!cmd: those lines through it; :!cmd alone: run it.)
+            if r.given && !arg.trim().is_empty() {
+                let (a, b) = (r.a.max(0) as usize, r.b.max(0) as usize);
+                let input = self.ln[a.min(self.ln.len())..(b + 1).min(self.ln.len())].iter().map(|l| l.s.clone()).collect::<Vec<_>>().join("\n") + "\n";
+                self.actions.push(ExAction::Shell { kind: "filter".into(), cmd: arg.trim().into(), l1: a, l2: b, input });
+                return Ok(String::new());
+            }
             self.actions.push(ExAction::Host("!".into(), arg.clone(), false));
             return Ok(String::new());
         }
@@ -2096,6 +2122,7 @@ impl Ex {
                 "scs" => "smartcase",
                 "sw" => "shiftwidth",
                 "ts" => "tabstop",
+                "tw" => "textwidth",
                 "et" => "expandtab",
                 "sts" => "softtabstop",
                 "nu" => "number",
@@ -2141,6 +2168,10 @@ impl Ex {
                         self.tabstop = n as usize;
                     }
                     _ => out.push(format!("tabstop={}", self.tabstop)),
+                },
+                "textwidth" => match val {
+                    Some(v) if !ask => self.textwidth = v.parse::<usize>().unwrap_or(0),
+                    _ => out.push(format!("textwidth={}", self.textwidth)),
                 },
                 "expandtab" => {
                     if ask {

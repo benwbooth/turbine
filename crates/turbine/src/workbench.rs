@@ -573,6 +573,8 @@ pub struct Workbench {
     taps: turbine_ui::TapWatch,
     /// Vim keys held for a host sequence (z, [, ], gc): vim_host.rs.
     vim_hold: String,
+    /// Vim's shell commands running: (window, kind, command, lines, result).
+    vim_shell_jobs: Vec<(u32, String, String, usize, usize, Receiver<Result<std::process::Output, String>>)>,
     /// Lines finished with Enter are reindented (setting).
     auto_reindent: bool,
     /// Where an agent's typing began: (window, line).
@@ -1221,6 +1223,7 @@ impl Workbench {
             agent: None,
             taps: Default::default(),
             vim_hold: String::new(),
+            vim_shell_jobs: Vec::new(),
             auto_reindent: true,
             typing_from: None,
             chats: Vec::new(),
@@ -5512,6 +5515,7 @@ impl Workbench {
             } else {
                 turbine_vi::text::Indent { mode: turbine_vi::text::IndentMode::Spaces, size: unit.len() }
             };
+            session.ex.line_comment = w.ed.line_comment.clone().or_else(|| turbine_syntax::line_comment(&lang).map(str::to_string));
             session.ex.reindent = Some(std::rc::Rc::new(move |t: &str, a: usize, b: usize| turbine_syntax::reindent_levels(&lang, t, a, b, Duration::from_millis(800))));
             let out = vim::key(&mut w.ed, session, &k);
             session.vi.clip_set = None;
@@ -5835,6 +5839,7 @@ impl Workbench {
                     _ => {}
                 },
                 ExAction::Host(name, arg, bang) => self.vim_host_ex(&name, arg.trim(), bang),
+                ExAction::Shell { kind, cmd, l1, l2, input } => self.vim_shell(kind, cmd, l1, l2, input),
                 ExAction::SetOption(name, value) => {
                     let on = value != "false" && value != "0";
                     match name.as_str() {
@@ -6777,6 +6782,7 @@ impl App for Workbench {
         self.preview_tick(now);
         self.doc_tick();
         self.cli_agent_tick();
+        self.vim_shell_tick();
         self.chat_wait_draw(false);
         self.chat_box_tick();
         self.git_tick();
@@ -6852,6 +6858,7 @@ impl App for Workbench {
             || self.agent.is_some()
             || self.cli_agent.is_some()
             || self.chat_wait.is_some()
+            || !self.vim_shell_jobs.is_empty()
             || self.pending_task.is_some()
             || self.asks.pending > 0
             || self.dbg_install.is_some()
@@ -10219,6 +10226,62 @@ mod tests {
         assert!(wb.windows.iter().any(|w| w.term.is_some()), ":term");
         ex(&mut wb, "copen");
         assert!(wb.shell.dock.bottom.visible);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn vim_shell_commands_read_write_and_filter() {
+        let (dir, mut wb) = project("vimshell");
+        std::fs::write(dir.join("f.txt"), "pear\napple\nfig\n").unwrap();
+        wb.setting_set("keymap", "Vim");
+        wb.open_path(&dir.join("f.txt"));
+        let ex = |wb: &mut Workbench, cmd: &str| {
+            let mut k = vec![":".to_string()];
+            k.extend(cmd.chars().map(|c| c.to_string()));
+            k.push("Enter".into());
+            let refs: Vec<&str> = k.iter().map(String::as_str).collect();
+            keys(wb, &refs);
+            wait_until(wb, "the command", |wb| wb.vim_shell_jobs.is_empty());
+        };
+        let text = |wb: &Workbench| wb.windows.last().unwrap().ed.doc.rope.to_string();
+        // :%!sort: the lines through sort.
+        ex(&mut wb, "%!sort");
+        assert_eq!(text(&wb), "apple\nfig\npear\n");
+        // :r !cmd: its output under the cursor's line.
+        ex(&mut wb, "r !echo kiwi");
+        assert_eq!(text(&wb), "apple\nkiwi\nfig\npear\n");
+        // :w !cmd: the text to it, its output said.
+        ex(&mut wb, "w !wc -l");
+        assert!(wb.message.as_ref().is_some_and(|(m, _)| m.trim() == "4"), "{:?}", wb.message);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn vim_gc_and_gq_operators() {
+        let (dir, mut wb) = project("vimgcgq");
+        std::fs::write(dir.join("c.c"), "int a;\nint b;\nint c;\n\n// one two three four five six seven eight nine ten eleven twelve\n").unwrap();
+        wb.setting_set("keymap", "Vim");
+        wb.open_path(&dir.join("c.c"));
+        wait_until(&mut wb, "the language", |wb| wb.windows.last().unwrap().lang.as_deref() == Some("c"));
+        let line = |wb: &Workbench, n: usize| wb.windows.last().unwrap().ed.doc.line(n).to_string();
+        // gcj: two lines commented; gcip: the paragraph back.
+        keys(&mut wb, &["g", "c", "j"]);
+        assert_eq!((line(&wb, 0), line(&wb, 1), line(&wb, 2)), ("// int a;".into(), "// int b;".into(), "int c;".into()));
+        keys(&mut wb, &["g", "c", "c"]);
+        assert_eq!(line(&wb, 0), "int a;", "gcc uncomments");
+        // :set tw=30 then gqq: the long comment reflowed, its leader kept.
+        let ex = |wb: &mut Workbench, cmd: &str| {
+            let mut k = vec![":".to_string()];
+            k.extend(cmd.chars().map(|c| c.to_string()));
+            k.push("Enter".into());
+            let refs: Vec<&str> = k.iter().map(String::as_str).collect();
+            keys(wb, &refs);
+        };
+        ex(&mut wb, "set tw=30");
+        keys(&mut wb, &["G", "k", "g", "q", "q"]);
+        let t = wb.windows.last().unwrap().ed.doc.rope.to_string();
+        let tail: Vec<&str> = t.lines().skip(4).collect();
+        assert!(tail.len() >= 3 && tail.iter().all(|l| l.starts_with("// ") && l.chars().count() <= 30), "{tail:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
