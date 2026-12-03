@@ -207,9 +207,12 @@ pub struct Explorer {
     /// Git's status of changed paths (absolute), and of the folders holding
     /// them; read in the background with the listings.
     git: HashMap<PathBuf, char>,
-    git_rx: Option<Receiver<(HashMap<PathBuf, char>, HashMap<PathBuf, String>)>>,
+    git_rx: Option<Receiver<(HashMap<PathBuf, char>, HashMap<PathBuf, String>, Option<HashSet<PathBuf>>)>>,
     /// Repositories inside a folder that isn't one: each's branch.
     branches: HashMap<PathBuf, String>,
+    /// Those with changes not committed (looked at every 30 s), and when.
+    repos_changed: HashSet<PathBuf>,
+    repos_checked: Option<Instant>,
 }
 
 /// A listed file's details.
@@ -295,6 +298,8 @@ impl Explorer {
             git: HashMap::new(),
             git_rx: None,
             branches: HashMap::new(),
+            repos_changed: HashSet::new(),
+            repos_checked: None,
         };
         e.request(&root);
         e.read_git();
@@ -494,9 +499,15 @@ fn repo_branch(dir: &Path) -> Option<String> {
         self.git_rx = Some(rx);
         let roots = self.roots();
         let expanded = self.expanded.clone();
+        // (Whether each repository has changes: every 30 s, not each read.)
+        let check_all = self.repos_checked.is_none_or(|t| t.elapsed() > Duration::from_secs(30));
+        if check_all {
+            self.repos_checked = Some(Instant::now());
+        }
         std::thread::spawn(move || {
             let mut out = HashMap::new();
             let mut branches = HashMap::new();
+            let mut repos: Vec<PathBuf> = Vec::new();
             // (The repositories to read: each folder's own; a folder that
             // isn't one (~/src): the repositories in it, each's branch,
             // and the status of those opened in the tree.)
@@ -512,6 +523,7 @@ fn repo_branch(dir: &Path) -> Option<String> {
                             }
                             let Some(b) = Self::repo_branch(&e.path) else { continue };
                             branches.insert(e.path.clone(), b);
+                            repos.push(e.path.clone());
                             if expanded.contains(&e.path) {
                                 tops.push(e.path.clone());
                             }
@@ -542,7 +554,25 @@ fn repo_branch(dir: &Path) -> Option<String> {
                 }
             }
             }
-            let _ = tx.send((out, branches));
+            // (Each repository's changes, a few at a time.)
+            let changed = (check_all && !repos.is_empty()).then(|| {
+                let found = std::sync::Mutex::new(HashSet::new());
+                let next = std::sync::atomic::AtomicUsize::new(0);
+                std::thread::scope(|s| {
+                    for _ in 0..4 {
+                        s.spawn(|| loop {
+                            let i = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            let Some(r) = repos.get(i) else { break };
+                            let o = turbine_host::command("git").arg("-C").arg(r.to_string_lossy()).args(["status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules"]).output();
+                            if o.is_ok_and(|o| o.status.success() && !o.stdout.is_empty()) {
+                                found.lock().unwrap().insert(r.clone());
+                            }
+                        });
+                    }
+                });
+                found.into_inner().unwrap()
+            });
+            let _ = tx.send((out, branches, changed));
         });
     }
 
@@ -563,8 +593,14 @@ fn repo_branch(dir: &Path) -> Option<String> {
             }
         }
         if let Some(rx) = &self.git_rx {
-            if let Ok((g, b)) = rx.try_recv() {
+            if let Ok((g, b, c)) = rx.try_recv() {
                 self.git_rx = None;
+                if let Some(c) = c {
+                    if c != self.repos_changed {
+                        self.repos_changed = c;
+                        changed = true;
+                    }
+                }
                 if g != self.git || b != self.branches {
                     self.git = g;
                     self.branches = b;
@@ -688,6 +724,11 @@ fn repo_branch(dir: &Path) -> Option<String> {
             // (A repository inside a folder that isn't one: its branch.)
             if let Some(b) = self.branches.get(&p) {
                 row = row.detail(format!("⎇ {b}"));
+                // (Changes not committed: a dot, as an opened one's folders get.)
+                if self.repos_changed.contains(&p) && !self.git.contains_key(&p) {
+                    let (badge, c) = crate::filetypes::git_badge('•');
+                    row = row.badge(badge, c);
+                }
             }
             // (A folder's counted size, once asked for.)
             match self.sizes.get(&p) {
