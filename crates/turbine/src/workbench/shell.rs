@@ -644,6 +644,20 @@ impl Workbench {
         let shown = |wb: &Workbench, t: Tab| wb.section_shown(t) || wb.shell.dock.side_of(t).is_some_and(|s| wb.shell.dock.part(s).visible && wb.shell.dock.part(s).current() == Some(t));
         let explorer_shown = shown(self, Tab::Explorer);
         self.shell.explorer.poll(explorer_shown);
+        // (Files open but not on disk yet, for the tree: looked at now and then.)
+        if self.unsaved_checked.is_none_or(|t| t.elapsed() > Duration::from_secs(2)) {
+            self.unsaved_checked = Some(Instant::now());
+            let mut un: Vec<PathBuf> = self
+                .windows
+                .iter()
+                .filter(|w| w.term.is_none() && w.special.is_none() && w.ed.doc.dirty)
+                .filter_map(|w| w.ed.doc.path.clone())
+                .filter(|p| p.is_absolute() && !turbine_host::fs::exists(p))
+                .collect();
+            un.sort();
+            un.dedup();
+            self.shell.explorer.set_unsaved(un);
+        }
         let roots = self.shell.explorer.roots();
         self.shell.search.poll(&roots);
         let ext_shown = shown(self, Tab::Extensions);

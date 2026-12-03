@@ -180,6 +180,8 @@ pub struct Explorer {
     /// Workspace folders' names (a .code-workspace file's), else their own.
     pub names: HashMap<PathBuf, String>,
     pub expanded: HashSet<PathBuf>,
+    /// Files open in editors, not on disk yet (set_unsaved).
+    unsaved: Vec<PathBuf>,
     /// Workspace folders folded to their heading (▸).
     pub closed_roots: HashSet<PathBuf>,
     children: HashMap<PathBuf, Vec<(String, bool)>>,
@@ -269,6 +271,7 @@ impl Explorer {
             extra: Vec::new(),
             names: HashMap::new(),
             expanded: HashSet::from([root.clone()]),
+            unsaved: Vec::new(),
             closed_roots: HashSet::new(),
             children: HashMap::new(),
             pending: HashSet::new(),
@@ -567,15 +570,53 @@ impl Explorer {
         }
     }
 
+    /// Files open in editors that aren't on disk yet (not saved): shown in
+    /// the tree where they'll go, with their folders, dim and marked.
+    pub fn set_unsaved(&mut self, paths: Vec<PathBuf>) {
+        if paths != self.unsaved {
+            self.unsaved = paths;
+            self.rebuild();
+        }
+    }
+
+    /// The names under `dir` that only unsaved files make (a file, or the
+    /// folder it'll go in): (name, is a folder).
+    fn unsaved_under(&self, dir: &Path) -> Vec<(String, bool)> {
+        let mut out: Vec<(String, bool)> = Vec::new();
+        for u in &self.unsaved {
+            let Ok(rest) = u.strip_prefix(dir) else { continue };
+            let mut parts = rest.components();
+            let Some(first) = parts.next() else { continue };
+            let name = first.as_os_str().to_string_lossy().into_owned();
+            let is_dir = parts.next().is_some();
+            if !out.iter().any(|(n, _)| *n == name) {
+                out.push((name, is_dir));
+            }
+        }
+        out
+    }
+
     fn walk(&self, dir: &Path, depth: u16, rows: &mut Vec<Row>, paths: &mut Vec<(PathBuf, bool)>) {
-        let Some(kids) = self.children.get(dir) else {
+        let extra = self.unsaved_under(dir);
+        let listed = self.children.get(dir);
+        if listed.is_none() && extra.is_empty() {
             if self.pending.contains(dir) {
                 rows.push(Row::new("…").indent(depth + 1));
                 paths.push((dir.to_path_buf(), true));
             }
             return;
-        };
-        for (name, is_dir) in kids {
+        }
+        // (On disk, and what unsaved files add, folders first.)
+        let mut kids: Vec<(String, bool)> = listed.cloned().unwrap_or_default();
+        let on_disk: HashSet<String> = kids.iter().map(|(n, _)| n.clone()).collect();
+        for e in &extra {
+            if !on_disk.contains(&e.0) {
+                kids.push(e.clone());
+            }
+        }
+        kids.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase())));
+        for (name, is_dir) in &kids {
+            let unsaved = !on_disk.contains(name);
             if !self.show_hidden && name.starts_with('.') {
                 continue;
             }
@@ -605,9 +646,13 @@ impl Explorer {
                 Some(None) => row = row.detail("…".to_string()),
                 None => {}
             }
+            // (Not on disk yet: an unsaved file, or the folder it'll go in.)
+            if unsaved {
+                row = row.fg(vga::DARK_GRAY).detail(if *is_dir { "new".to_string() } else { "unsaved".to_string() });
+            }
             rows.push(row);
             paths.push((p.clone(), *is_dir));
-            if *is_dir && open {
+            if *is_dir && (open || unsaved) {
                 self.walk(&p, depth + 1, rows, paths);
             }
         }

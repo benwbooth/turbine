@@ -573,6 +573,8 @@ pub struct Workbench {
     agent: Option<AgentRun>,
     /// A modifier key down, maybe to be tapped alone.
     taps: turbine_ui::TapWatch,
+    /// When open files not on disk were last looked for (the tree's).
+    unsaved_checked: Option<Instant>,
     /// The AI's thinking shown in the chat (else folded under its headings).
     chat_show_thinking: bool,
     /// Vim keys held for a host sequence (z, [, ], gc): vim_host.rs.
@@ -1227,6 +1229,7 @@ impl Workbench {
             pending_question: None,
             agent: None,
             taps: Default::default(),
+            unsaved_checked: None,
             chat_show_thinking: true,
             vim_hold: String::new(),
             vim_shell_jobs: Vec::new(),
@@ -4507,7 +4510,8 @@ impl Workbench {
         let tx = self.saves.0.clone();
         self.saves_pending += 1;
         std::thread::spawn(move || {
-            let r = turbine_host::fs::write(&path, bytes).map_err(|e| e.to_string());
+            // (Its folder made when it isn't there yet.)
+            let r = path.parent().filter(|d| !d.as_os_str().is_empty()).map_or(Ok(()), turbine_host::fs::create_dir_all).and_then(|_| turbine_host::fs::write(&path, bytes)).map_err(|e| e.to_string());
             let _ = tx.send((id, mark, version, say, r));
         });
     }
@@ -10406,6 +10410,25 @@ mod tests {
         assert_eq!(folds(&wb).len(), 2);
         wb.run_command("chat.thinking");
         assert!(folds(&wb).is_empty(), "shown again");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unsaved_files_show_in_the_tree_and_saving_makes_their_folders() {
+        let (dir, mut wb) = project("unsavedtree");
+        let f = dir.join("dos-sprites/src/dmain.c");
+        let mut d = Document::from_str("int main(void) { return 0; }\n");
+        d.path = Some(f.clone());
+        d.dirty = true;
+        wb.new_window(d);
+        wb.unsaved_checked = None;
+        wb.tick(Instant::now());
+        let names: Vec<String> = (0..500).filter_map(|i| wb.shell.explorer.path_at(i).map(|p| p.0.display().to_string())).collect();
+        assert!(names.iter().any(|n| n.ends_with("dos-sprites")) && names.iter().any(|n| n.ends_with("dmain.c")), "{names:?}");
+        // Saving makes dos-sprites/src.
+        wb.run_command("file.save");
+        wait_until(&mut wb, "the save", |wb| !wb.windows.last().unwrap().ed.doc.dirty);
+        assert!(f.is_file());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

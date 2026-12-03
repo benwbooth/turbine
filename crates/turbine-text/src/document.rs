@@ -233,6 +233,10 @@ impl Document {
             return Err(std::io::Error::other("no file name"));
         };
         let bytes = encoding::encode(&self.rope.to_string(), self.encoding, self.bom, self.line_ending);
+        // (Its folder made when it isn't there yet, as VS Code does.)
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            turbine_host::fs::create_dir_all(dir)?;
+        }
         turbine_host::fs::write(&path, bytes)?;
         self.mark_saved();
         Ok(())
