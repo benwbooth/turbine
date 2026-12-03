@@ -246,6 +246,11 @@ fn thinking_runs(doc: &Document) -> Vec<(usize, usize)> {
     runs
 }
 
+/// The button back to where the AI works.
+const AI_BACK: &str = "↩ Back to AI";
+/// How long the AI's view takes to sweep through what it reads.
+const AI_READ_FOR: Duration = Duration::from_millis(1500);
+
 /// How long the person is quiet before an agent they paused goes on.
 const AGENT_QUIET: Duration = Duration::from_secs(3);
 
@@ -655,6 +660,13 @@ pub struct Workbench {
     chat_queue: Vec<String>,
     /// Input the lock kept from the IDE: it flashes.
     lock_flash: Option<Instant>,
+    /// The person scrolled or looked away from where the AI works: the
+    /// view stops following it (Back to AI brings it back).
+    ai_view_left: bool,
+    /// The window the AI works in (its last action's front window).
+    ai_window: Option<u32>,
+    /// The AI reading a window: its view sweeps through it, marking lines.
+    ai_reading: Option<(u32, Instant)>,
     /// The chat's CLI conversation to go on with: (which CLI, model and
     /// project; its session id).
     chat_cli_session: Option<(String, String)>,
@@ -1307,6 +1319,9 @@ impl Workbench {
             agent_focus: Focus::Editors,
             chat_queue: Vec::new(),
             lock_flash: None,
+            ai_view_left: false,
+            ai_window: None,
+            ai_reading: None,
             chat_cli_session: None,
             session_terms: HashMap::new(),
             session_terms_at: None,
@@ -2659,6 +2674,7 @@ impl Workbench {
         // (A pause left from a turn that ended paused: not this one's.)
         self.driver.paused = false;
         self.agent_hold = None;
+        self.ai_view_left = false;
         // (The agent's own focus: where the person is, unless that's the chat.)
         self.agent_focus = if self.shell.focus == Focus::Chat { Focus::Editors } else { self.shell.focus };
         let label = if model.label.is_empty() { model.name.clone() } else { model.label.clone() };
@@ -5172,7 +5188,15 @@ impl Workbench {
         }
         let paused = self.driver.paused;
         let on_lock = |wb: &Self, p: Point| wb.lock_rect().is_some_and(|r| r.contains(p));
+        let on_back = |wb: &Self, p: Point| wb.ai_back_rect().is_some_and(|r| r.contains(p));
+        let in_chat = |wb: &Self, p: Point| wb.chat_part_rect().is_some_and(|r| r.contains(p));
         match ev {
+            // Back to where the AI works.
+            Event::Mouse(MouseEvent { kind: MouseKind::Down(_), pos, .. }) if on_back(self, *pos) => {
+                self.ai_view_back();
+                true
+            }
+            Event::Mouse(m) if on_back(self, m.pos) => !matches!(m.kind, MouseKind::Moved),
             // The lock: a click pauses the AI (the IDE is yours), another
             // lets it go on.
             Event::Mouse(MouseEvent { kind: MouseKind::Down(_), pos, .. }) if on_lock(self, *pos) => {
@@ -5192,7 +5216,21 @@ impl Workbench {
                 self.stop_agent("you pressed Esc");
                 true
             }
+            // (Paused, the IDE is the person's; looking elsewhere, the view
+            // stays where they put it.)
+            Event::Mouse(m) if paused && !in_chat(self, m.pos) && !matches!(m.kind, MouseKind::Moved | MouseKind::Up(_)) => {
+                self.ai_view_left = true;
+                false
+            }
             _ if paused => false,
+            // (Scrolling around is allowed while it works: the view stops
+            // following the AI until Back to AI.)
+            Event::Mouse(m) if matches!(m.kind, MouseKind::ScrollUp | MouseKind::ScrollDown | MouseKind::ScrollLeft | MouseKind::ScrollRight) => {
+                if !in_chat(self, m.pos) {
+                    self.ai_view_left = true;
+                }
+                false
+            }
             // (The AI asking the person - may it run this? - is theirs to answer.)
             _ if self.dialog.as_ref().is_some_and(|d| matches!(d.kind.as_str(), "sock_approve" | "agent_approve")) => false,
             // (The chat is always yours: typing and clicking in it, and its
@@ -5257,6 +5295,71 @@ impl Workbench {
         Some(Rect::new(d.x + (d.w - w) / 2, d.bottom() - 4, w, 3))
     }
 
+    /// "Back to AI", beside the lock, once the person has looked away.
+    fn ai_back_rect(&self) -> Option<Rect> {
+        if !self.ai_view_left {
+            return None;
+        }
+        let lock = self.lock_rect()?;
+        let d = self.desktop();
+        let w = str_width(AI_BACK) as i32 + 4;
+        let x = if lock.right() + 1 + w <= d.right() { lock.right() + 1 } else { (lock.x - 1 - w).max(d.x) };
+        Some(Rect::new(x, lock.y, w, 3))
+    }
+
+    /// The view goes back to where the AI works, and follows it again.
+    fn ai_view_back(&mut self) {
+        self.ai_view_left = false;
+        if let Some(id) = self.ai_window {
+            self.activate_window_id(id);
+        }
+        if let Some(w) = self.windows.iter_mut().rev().find(|w| w.special.is_none()) {
+            w.ed.ensure_cursor_visible();
+        }
+    }
+
+    /// After the AI's action: where it works now, its typing marked.
+    fn ai_note_window(&mut self) {
+        if let Some(w) = self.windows.iter().rev().find(|w| w.special != Some("chat") && w.dock.is_none()) {
+            self.ai_window = Some(w.win.id);
+        }
+    }
+
+    /// The AI reading the front window: its view sweeps through it.
+    fn ai_read_start(&mut self) {
+        if let Some(w) = self.windows.iter().rev().find(|w| w.special != Some("chat") && w.term.is_none()) {
+            self.ai_reading = Some((w.win.id, Instant::now()));
+        }
+    }
+
+    fn ai_read_tick(&mut self, now: Instant) {
+        let Some((id, start)) = self.ai_reading else { return };
+        let left = self.ai_view_left;
+        let Some(w) = self.windows.iter_mut().find(|w| w.win.id == id) else {
+            self.ai_reading = None;
+            return;
+        };
+        let ed = &mut w.ed;
+        let n = ed.doc.len_lines();
+        let h = (ed.area().h.max(1)) as usize;
+        let p = (now.saturating_duration_since(start).as_secs_f64() / AI_READ_FOR.as_secs_f64()).min(1.0);
+        let max = n.saturating_sub(h);
+        if !left {
+            ed.scroll_y = ((max as f64) * p).round() as usize;
+        }
+        let top = if left { ed.scroll_y } else { ed.scroll_y };
+        for l in top..(top + h).min(n) {
+            ed.agent_marks.insert(l, now);
+        }
+        if p >= 1.0 {
+            self.ai_reading = None;
+            // (Back to where it was working.)
+            if !left {
+                ed.ensure_cursor_visible();
+            }
+        }
+    }
+
     fn draw_lock(&self, c: &mut Canvas, theme: &Theme) {
         let (Some(r), Some(label)) = (self.lock_rect(), self.lock_label(theme.style.icons)) else { return };
         let flash = self.lock_flash.is_some_and(|t| t.elapsed() < Duration::from_millis(400));
@@ -5268,6 +5371,13 @@ impl Workbench {
         turbine_ui::frame::draw_frame(c, r, turbine_ui::theme::DOUBLE, st);
         let x = r.x + (r.w - str_width(&label) as i32) / 2;
         c.print(x.max(r.x + 1), r.y + 1, &label, st);
+        if let Some(b) = self.ai_back_rect() {
+            let mut bs = Style::new(vga::BLACK, vga::LIGHT_CYAN);
+            bs.attrs.bold = true;
+            c.fill(b, " ", bs);
+            turbine_ui::frame::draw_frame(c, b, turbine_ui::theme::SINGLE, bs);
+            c.print(b.x + 2, b.y + 1, AI_BACK, bs);
+        }
     }
 
     /// A paused agent goes on: where it was working comes back to the front.
@@ -5289,6 +5399,9 @@ impl Workbench {
     /// The person quiet a moment (and nothing of theirs open, a dialog or
     /// menu): the agent they paused by typing or clicking goes on.
     fn agent_hold_tick(&mut self, now: Instant) {
+        if !self.ai_working() {
+            self.ai_view_left = false;
+        }
         if !self.driver.busy() || !self.driver.paused {
             if !self.driver.paused {
                 self.agent_hold = None;
@@ -6714,6 +6827,9 @@ impl Workbench {
                 return;
             }
             "text" => {
+                if self.agent.is_some() || self.cli_agent.is_some() {
+                    self.ai_read_start();
+                }
                 let t = self
                     .windows
                     .last()
@@ -6801,15 +6917,33 @@ impl Workbench {
             if working && self.shell.focus != Focus::Chat {
                 self.agent_focus = self.shell.focus;
             }
+            if working {
+                self.ai_note_window();
+            }
             return r;
         }
         self.shell.focus = self.agent_focus;
         let r = f(self);
+        self.ai_note_window();
         if self.shell.focus != Focus::Chat {
             self.agent_focus = self.shell.focus;
         }
         self.shell.focus = Focus::Chat;
         r
+    }
+
+    /// The lines the AI's typing went over, marked (in an AI's turn).
+    fn ai_mark_typing(&mut self, before: Option<(u32, usize)>) {
+        if self.agent.is_none() && self.cli_agent.is_none() {
+            return;
+        }
+        let Some((id, from)) = before else { return };
+        let Some(w) = self.windows.last_mut().filter(|w| w.win.id == id && w.term.is_none() && w.special.is_none()) else { return };
+        let to = w.ed.doc.char_to_line_byte(w.ed.cursor.min(w.ed.doc.rope.len_chars())).0;
+        let now = Instant::now();
+        for l in from.min(to)..=from.max(to) {
+            w.ed.agent_marks.insert(l, now);
+        }
     }
 
     fn apply_driver(&mut self, outs: Vec<Output>) {
@@ -6837,13 +6971,19 @@ impl Workbench {
                     for w in &mut self.windows {
                         w.ed.auto_close = false;
                     }
+                    let before = self.windows.last().map(|w| (w.win.id, w.ed.doc.char_to_line_byte(w.ed.cursor.min(w.ed.doc.rope.len_chars())).0));
                     self.dispatch(Event::Key(k));
+                    self.ai_mark_typing(before);
                     for (w, c) in self.windows.iter_mut().zip(closing) {
                         w.ed.auto_close = c;
                     }
                     self.from_agent = false;
                 }
-                Output::Paste(s) => self.dispatch(Event::Paste(s)),
+                Output::Paste(s) => {
+                    let before = self.windows.last().map(|w| (w.win.id, w.ed.doc.char_to_line_byte(w.ed.cursor.min(w.ed.doc.rope.len_chars())).0));
+                    self.dispatch(Event::Paste(s));
+                    self.ai_mark_typing(before);
+                }
                 Output::Command(c) => self.run_command(&c),
                 Output::Resolve(t) => match {
                     self.layout_dialogs();
@@ -7027,6 +7167,7 @@ impl App for Workbench {
 
     fn tick(&mut self, now: Instant) -> Option<Instant> {
         self.agent_hold_tick(now);
+        self.ai_read_tick(now);
         self.chat_queue_tick();
         self.note_edit();
         self.poll_saves();
@@ -7211,8 +7352,10 @@ impl App for Workbench {
         let lively = self.last_input.filter(|t| now.saturating_duration_since(*t) < Duration::from_millis(1500)).map(|_| now + Duration::from_millis(16));
         // (An overlay scroll bar shown for a scroll: drawn again as it goes.)
         let slider_tick = self.slider_wake.filter(|t| *t > now).map(|t| t + Duration::from_millis(20));
+        // (Marks fading, a read sweeping: drawn again as they go.)
+        let ai_tick = (self.ai_reading.is_some() || self.ai_working()).then(|| now + Duration::from_millis(50));
         let hold_tick = self.agent_hold.as_ref().filter(|h| !h.held).map(|h| h.last + AGENT_QUIET);
-        [next, msg_tick, poll, term_tick, idle_term, lsp_tick, tip_tick, lively, slider_tick, hold_tick].into_iter().flatten().min()
+        [next, msg_tick, poll, term_tick, idle_term, lsp_tick, tip_tick, lively, slider_tick, hold_tick, ai_tick].into_iter().flatten().min()
     }
 
     fn render(&mut self, surf: &mut Surface) {
@@ -7295,11 +7438,17 @@ impl Workbench {
         let mut to_view: Vec<(u32, Rect)> = Vec::new();
         let nb_ids: HashSet<u32> = self.notebooks.keys().copied().collect();
         let mut to_notebook: Vec<(u32, Rect, bool)> = Vec::new();
+        // (Where the AI works follows it - its cursor in its colour - unless
+        // the person looked away.)
+        let ai_follow = self.ai_working() && !self.ai_view_left;
+        let ai_cursor = (self.ai_working() && self.shell.focus != Focus::Editors).then_some(theme.scheme.agent_pointer);
         for (i, w) in self.windows.iter_mut().enumerate() {
             if w.dock.is_some() {
                 continue;
             }
             let active = i + 1 == n && self.shell.focus == Focus::Editors;
+            let ai_here = ai_follow && i + 1 == n;
+            w.ed.agent_cursor = if i + 1 == n { ai_cursor } else { None };
             let mut wc = c.sub(desk);
             if theme.style.shadows {
                 wc.shadow(w.win.rect, theme.scheme.shadow);
@@ -7355,7 +7504,7 @@ impl Workbench {
                 // (Known before it draws: a bar over its last row hides that
                 // row, so scrolling to the cursor counts one row less.)
                 w.ed.hbar_over_last_row = active && bottom_shared(w.win.rect);
-                w.ed.draw(&mut wc, body, &theme, active && !has_modal, active);
+                w.ed.draw(&mut wc, body, &theme, active && !has_modal, active || ai_here);
             }
             if active && !viewed {
                 w.ed.draw_scrollbars(&mut wc, w.win.rect, &theme);
@@ -10315,6 +10464,57 @@ mod tests {
         assert!(text.contains("ok"), "{text:?}");
         assert_eq!(wb.shell.chat_box.text, "hey");
         assert_eq!(wb.shell.focus, Focus::Chat);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn what_the_ai_does_shows_and_the_person_can_look_away_and_back() {
+        let (dir, mut wb) = project("aifollow");
+        let long: String = (1..=200).map(|i| format!("line {i}\n")).collect();
+        std::fs::write(dir.join("long.txt"), &long).unwrap();
+        wb.open_path(&dir.join("long.txt"));
+        let draw = |wb: &mut Workbench| {
+            let mut surf = Surface::new(wb.size.0, wb.size.1);
+            wb.render(&mut surf);
+            surf
+        };
+        draw(&mut wb);
+        // An AI's turn, the person's keys in the chat.
+        let model = ai::Model { name: "m".into(), chat: true, ..Default::default() };
+        wb.agent = Some(AgentRun { model, messages: Vec::new(), waiting: Some(999), calls: Default::default(), current: None, approving: None, terminal_ok: false, turns: 0, user: "x".into(), answer: String::new() });
+        wb.shell.focus = Focus::Chat;
+        wb.agent_focus = Focus::Editors;
+        wb.driver.cps = 0.0;
+        wb.driver.queue.push_back(crate::agent::Step::Key(KeyEvent::new(Key::End, Mods::CTRL)));
+        for c in "THE END".chars() {
+            wb.driver.queue.push_back(crate::agent::Step::Char(c));
+        }
+        wb.driver.queue.push_back(crate::agent::Step::WaitText("never shows".into(), Duration::from_secs(300)));
+        wb.tick(Instant::now());
+        let surf = draw(&mut wb);
+        let ed = &wb.windows.iter().rev().find(|w| w.special.is_none()).unwrap().ed;
+        assert!(ed.scroll_y > 100, "the view followed the AI's typing to the end: {}", ed.scroll_y);
+        assert!(ed.agent_marks.contains_key(&200), "its line marked");
+        assert!(surf.to_text().contains("THE END"));
+        // The person scrolls away: allowed, and Back to AI shows.
+        let at = wb.windows.iter().rev().find(|w| w.special.is_none()).unwrap().win.inner();
+        let before = wb.windows.iter().rev().find(|w| w.special.is_none()).unwrap().ed.scroll_y;
+        for _ in 0..10 {
+            wb.event(Event::Mouse(MouseEvent { kind: MouseKind::ScrollUp, pos: Point::new(at.x + 5, at.y + 3), mods: Mods::NONE }));
+        }
+        draw(&mut wb);
+        let after = wb.windows.iter().rev().find(|w| w.special.is_none()).unwrap().ed.scroll_y;
+        assert!(after < before, "scrolled: {before} -> {after}");
+        let back = wb.ai_back_rect().expect("Back to AI shows");
+        wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Down(turbine_ui::event::Button::Left), pos: Point::new(back.x + 2, back.y + 1), mods: Mods::NONE }));
+        draw(&mut wb);
+        assert!(!wb.ai_view_left && wb.ai_back_rect().is_none());
+        assert!(wb.windows.iter().rev().find(|w| w.special.is_none()).unwrap().ed.scroll_y > 100, "back at the AI's place");
+        // Reading sweeps through the file, marking what it reads.
+        wb.ai_read_start();
+        wb.ai_read_tick(Instant::now() + AI_READ_FOR / 2);
+        let ed = &wb.windows.iter().rev().find(|w| w.special.is_none()).unwrap().ed;
+        assert!(ed.agent_marks.contains_key(&ed.scroll_y));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

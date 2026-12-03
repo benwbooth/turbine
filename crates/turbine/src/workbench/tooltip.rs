@@ -364,6 +364,9 @@ impl Workbench {
 
     /// What hovering here shows, and the place it belongs to.
     pub(super) fn tip_at(&self, p: Point) -> Option<(Rect, String)> {
+        if let Some(r) = self.ai_back_rect().filter(|r| r.contains(p)) {
+            return Some((r, "Go back to where the AI is working: the view follows it again".to_string()));
+        }
         // The AI's lock: what it means.
         if let Some(r) = self.lock_rect().filter(|r| r.contains(p)) {
             return Some((r, self.lock_tip().to_string()));

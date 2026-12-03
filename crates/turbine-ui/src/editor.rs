@@ -96,6 +96,9 @@ pub use structure::Structure;
 pub const MINIMAP_W: i32 = 10;
 const MINIMAP_LINES: usize = 4;
 
+/// How long an AI's read or changed line stays marked.
+pub const AGENT_MARK_FOR: std::time::Duration = std::time::Duration::from_secs(4);
+
 #[derive(Debug)]
 pub struct EditorView {
     pub doc: Document,
@@ -133,6 +136,12 @@ pub struct EditorView {
     /// The other cursors (and their selections' anchors), when there are
     /// several; column selection mode (Shift+Up/Down add cursors).
     pub cursors: Vec<(usize, Option<usize>)>,
+    /// Lines an AI read or changed just now (when): marked at the left edge
+    /// for a few seconds, so what it does shows.
+    pub agent_marks: std::collections::HashMap<usize, std::time::Instant>,
+    /// An AI works here (the person typing elsewhere): its cursor shows,
+    /// in the AI's colour, though this editor hasn't the keys.
+    pub agent_cursor: Option<Style>,
     pub column_mode: bool,
     /// Long lines wrap at the window's edge (View > Word Wrap).
     pub wrap: bool,
@@ -260,6 +269,8 @@ impl EditorView {
             words: Vec::new(),
             block: Vec::new(),
             cursors: Vec::new(),
+            agent_marks: std::collections::HashMap::new(),
+            agent_cursor: None,
             column_mode: false,
             vbar_inside: false,
             hbar_over_last_row: false,
@@ -1127,6 +1138,7 @@ impl EditorView {
         let active_guide = if self.help_look { None } else { self.active_guide() };
         let guide = Style { fg: if light_page { crate::theme::vga::LIGHT_GRAY } else { crate::theme::vga::DARK_GRAY }, ..base };
         let guide_on = Style { fg: if light_page { crate::theme::vga::DARK_GRAY } else { crate::theme::vga::LIGHT_GRAY }, ..base };
+        let mut marked_rows: Vec<i32> = Vec::new();
         for &li in shown.iter() {
             let wrows = if wrap_w > 0 { self.wrap_rows(li, wrap_w) } else { vec![(0, 0)] };
             let nrows = wrows.len();
@@ -1136,6 +1148,9 @@ impl EditorView {
                 }
                 let y = area.y + row;
                 row += 1;
+                if self.agent_marks.get(&li).is_some_and(|t| t.elapsed() < AGENT_MARK_FOR) {
+                    marked_rows.push(y);
+                }
                 // (Wrapped: each row shows its own stretch of the line, its
                 // later rows indented; `ox`: the column at the text's left.)
                 let sx = if wrap_w > 0 { wrows[sub].0 } else { self.scroll_x };
@@ -1391,6 +1406,22 @@ impl EditorView {
                 let t = self.doc.line(l);
                 let g = t[b.min(t.len())..].chars().next().filter(|c| *c != '\n').map(|c| c.to_string()).unwrap_or_else(|| " ".into());
                 c.print(x, area.y + row, &g, st);
+            }
+        }
+        // (The AI's lines: a bar in its colour at the left edge.)
+        if let Some(st) = self.agent_cursor.or(if marked_rows.is_empty() { None } else { Some(theme.scheme.agent_pointer) }) {
+            for y in &marked_rows {
+                c.print(area.x, *y, "▌", Style { fg: st.bg, bg: base.bg, ..base });
+            }
+        }
+        // (The AI's cursor, where it types, the keys being the person's.)
+        if let (false, Some(st)) = (focused, self.agent_cursor) {
+            let (crow, cx) = self.screen_place(cur_line, cur_col);
+            let x = text_x + cx as i32;
+            if !self.hidden(cur_line) && crow >= self.sticky.len() as i32 && crow < area.h && x >= text_x && x < area.right() {
+                let at = self.cursor.min(self.doc.rope.len_chars());
+                let g = (at < self.doc.rope.len_chars()).then(|| self.doc.rope.char(at)).filter(|c| *c != '\n').map(|c| c.to_string()).unwrap_or_else(|| " ".into());
+                c.print(x, area.y + crow, &g, st);
             }
         }
         if focused {
