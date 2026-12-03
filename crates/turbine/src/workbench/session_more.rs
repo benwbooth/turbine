@@ -61,7 +61,7 @@ fn page_kind_name(k: preview::PageKind) -> Value {
     match k {
         K::Markdown => json!("markdown"),
         K::Help => json!("help"),
-        K::Doc => json!("doc"),
+        K::Doc { .. } => json!("doc"),
         K::Diff { side_by_side } => json!({"diff": side_by_side}),
         K::Log => json!("log"),
     }
@@ -71,7 +71,7 @@ fn page_kind_from(v: &Value) -> preview::PageKind {
     use preview::PageKind as K;
     match v.as_str() {
         Some("markdown") => K::Markdown,
-        Some("doc") => K::Doc,
+        Some("doc") => K::Doc { back: false, forward: false, browser: false },
         Some("log") => K::Log,
         Some(_) => K::Help,
         None => v["diff"].as_bool().map_or(K::Help, |s| K::Diff { side_by_side: s }),

@@ -100,17 +100,30 @@ impl Workbench {
             w.win.toggle_zoom(d);
         }
         w.win.rect = Rect::new(x, y, ww, hh);
-        if let Some(p) = self.preview.previews.get_mut(&id) {
-            p.kind = preview::PageKind::Doc;
-        }
         self.docwins.nav.insert(id, DocNav { pages: vec![DocPage { url: None, md: md.to_string(), title: title.to_string(), line: 0 }], at: 0 });
+        let kind = self.docwin_kind(id);
+        if let Some(p) = self.preview.previews.get_mut(&id) {
+            p.kind = kind;
+        }
+    }
+
+    /// The page's kind: Back, Forward and Browser shown only when they
+    /// can go somewhere.
+    fn docwin_kind(&self, id: u32) -> preview::PageKind {
+        let n = self.docwins.nav.get(&id);
+        let at = n.map_or(0, |n| n.at);
+        let len = n.map_or(0, |n| n.pages.len());
+        let url = n.and_then(|n| n.pages.get(n.at)).is_some_and(|p| p.url.is_some());
+        preview::PageKind::Doc { back: at > 0, forward: at + 1 < len, browser: url }
     }
 
     /// Show the window's current page (at the line it was left at, or `jump`).
     fn doc_show(&mut self, id: u32, jump: Option<String>) {
         let Some(page) = self.docwins.nav.get(&id).and_then(|n| n.pages.get(n.at)) else { return };
         let (md, title, line) = (page.md.clone(), page.title.clone(), page.line);
+        let kind = self.docwin_kind(id);
         if let Some(p) = self.preview.previews.get_mut(&id) {
+            p.kind = kind;
             p.source = preview::Source::Text(md);
             p.asked = None;
             p.rendered = None;

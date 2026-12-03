@@ -16,8 +16,9 @@ pub(super) enum PageKind {
     /// Help and guides: Markdown with the Contents / Index / Back row.
     Help,
     /// A tooltip made a window (a hover's page, or a page its links led to):
-    /// Markdown with the Back / Forward / Browser row.
-    Doc,
+    /// Markdown with the Back / Forward / Browser row: each only when it
+    /// can go somewhere.
+    Doc { back: bool, forward: bool, browser: bool },
     Diff { side_by_side: bool },
     Log,
 }
@@ -93,7 +94,10 @@ impl Default for PreviewState {
                         let r = match kind {
                             PageKind::Markdown => markdown::render(&md, width),
                             PageKind::Help => markdown::with_nav(markdown::render(&md, width), width),
-                            PageKind::Doc => markdown::with_nav_items(markdown::render(&md, width), width, &[("Back", "doc:back"), ("Forward", "doc:forward"), ("Browser", "doc:browser")]),
+                            PageKind::Doc { back, forward, browser } => {
+                                let items: Vec<(&str, &str)> = [(back, ("Back", "doc:back")), (forward, ("Forward", "doc:forward")), (browser, ("Browser", "doc:browser"))].into_iter().filter(|(on, _)| *on).map(|(_, i)| i).collect();
+                                markdown::with_nav_items(markdown::render(&md, width), width, &items)
+                            }
                             PageKind::Diff { side_by_side } => crate::diffview::render(&md, width, side_by_side, &root),
                             PageKind::Log => log_page(&md),
                         };
@@ -154,7 +158,7 @@ impl Workbench {
         let id = self.windows.last().unwrap().win.id;
         match (kind, k.key) {
             // (A tooltip's window: Alt+Left back, Alt+Right forward, as a browser.)
-            (PageKind::Doc, Key::Left | Key::Right) if k.mods == Mods::ALT => {
+            (PageKind::Doc { .. }, Key::Left | Key::Right) if k.mods == Mods::ALT => {
                 self.doc_go(id, if k.key == Key::Left { -1 } else { 1 });
                 true
             }

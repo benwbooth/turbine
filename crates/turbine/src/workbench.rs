@@ -11221,7 +11221,7 @@ mod tests {
         assert_eq!(w.win.title, "PathBuf");
         assert!(w.win.closable && !w.win.zoomed);
         let id = w.win.id;
-        assert!(matches!(wb.preview.previews[&id].kind, preview::PageKind::Doc));
+        assert!(matches!(wb.preview.previews[&id].kind, preview::PageKind::Doc { back: false, forward: false, browser: false }), "nothing to go to: no buttons");
         // Its [×] drawn in the frame.
         wb.render(&mut surf);
         let r = wb.windows.last().unwrap().win.rect;
@@ -11246,6 +11246,17 @@ mod tests {
         // Alt+Right: forward again.
         keys(&mut wb, &["Alt+Right"]);
         assert_eq!(wb.windows.last().unwrap().win.title, "Struct String");
+        // ◄Back► clicked: back (as Alt+Left).
+        wait_until(&mut wb, "the page", |wb| !wb.preview_busy());
+        wb.render(&mut surf);
+        let screen = surf.to_text();
+        let (y, line) = screen.lines().enumerate().find(|(_, l)| l.contains("Back►")).expect("◄Back► drawn");
+        let x = line.chars().take_while(|_| true).collect::<Vec<_>>();
+        let col = x.iter().collect::<String>().find("Back►").map(|b| line[..b].chars().count()).unwrap() as i32;
+        let at = Point::new(col + 1, y as i32);
+        wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Down(Button::Left), pos: at, mods: Mods::NONE }));
+        wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Up(Button::Left), pos: at, mods: Mods::NONE }));
+        assert_eq!(wb.windows.last().unwrap().win.title, "PathBuf", "◄Back► clicked");
         // Its [×] closes it.
         let r = wb.windows.last().unwrap().win.rect;
         wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Down(Button::Left), pos: Point::new(r.x + 3, r.y), mods: Mods::NONE }));

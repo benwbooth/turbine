@@ -493,6 +493,9 @@ pub fn with_nav(r: Rendered, width: usize) -> Rendered {
 
 /// A page's first line of links at the right (◄Name► each), then a blank line.
 pub fn with_nav_items(mut r: Rendered, width: usize, items: &[(&str, &str)]) -> Rendered {
+    if items.is_empty() {
+        return r;
+    }
     let row_w: usize = items.iter().map(|(t, _)| str_width(t) + 2).sum::<usize>() + 2 * (items.len() - 1);
     let mut line = " ".repeat(width.saturating_sub(row_w + 1));
     let mut spans = Vec::new();
