@@ -205,5 +205,20 @@ impl Workbench {
                 list.draw(c, b, theme, has_keys);
             }
         }
+        // (The folder tree's header, under Open Editors: its folder's name.)
+        if let Some(h) = self.shell.dock.tree_header(side, r) {
+            let line = s.panel_frame;
+            c.print(h.x, h.y, "├", line);
+            for x in h.x + 1..h.right() - 1 {
+                c.print(x, h.y, "─", line);
+            }
+            c.print(h.right() - 1, h.y, "┤", line);
+            let root = &self.shell.explorer.root;
+            let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| root.display().to_string());
+            let has_keys = focused_part && !modal && self.shell.focus == shell::Focus::View(Tab::Explorer);
+            let st = if has_keys { s.menu_selected } else { Style { fg: s.frame_active.fg, ..line } };
+            let title: String = format!(" ▾ {name} ").chars().take((h.w - 3).max(0) as usize).collect();
+            c.print(h.x + 1, h.y, &title, st);
+        }
     }
 }

@@ -9873,8 +9873,17 @@ mod tests {
         // then Outline, Timeline under them.)
         assert_eq!(secs.len(), 3);
         assert!(secs[0].1.y < main.y && secs[1].1.y >= main.bottom() && secs[2].1.y > secs[1].1.y, "Open Editors above the tree, the others under it");
-        assert!(secs[0].2.is_none() && secs[1].2.is_some() && secs[2].2.is_none(), "Open Editors folded, Outline open, Timeline folded");
+        assert!(secs[0].2.is_none() && secs[1].2.is_some() && secs[2].2.is_none(), "Open Editors folded, Outline open, Timeline folded: {secs:?}");
         assert!(main.h >= 4 && wb.shell.outline.list.area == secs[1].2.unwrap());
+        // Opened, it's as tall as its list; the folders get a header of their own.
+        {
+            wb.shell.dock.sections[0].1 = true;
+            wb.update_open_editors();
+            let (main, secs) = wb.shell.dock.sections_in(Side::Left, l.left.unwrap()).unwrap();
+            assert_eq!(secs[0].2.unwrap().h, wb.shell.open_editors.rows.len() as i32);
+            assert_eq!(wb.shell.dock.tree_header(Side::Left, l.left.unwrap()).unwrap().y, main.y - 1);
+            wb.shell.dock.sections[0].1 = false;
+        }
         // A click on an Outline row: the cursor (and view) at it.
         wb.goto_file(&dir.join("src/main.rs"), Some(2), 0);
         let ob = secs[1].2.unwrap();

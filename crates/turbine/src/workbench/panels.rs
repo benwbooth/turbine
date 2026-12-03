@@ -177,6 +177,10 @@ impl Workbench {
             rows.push(Row::new("No open editors"));
             ids.push(None);
         }
+        // (As tall as its list, up to ten rows, as VS Code's.)
+        if let Some(s) = self.shell.dock.sections.iter_mut().find(|s| s.0 == Tab::OpenEditors) {
+            s.2 = rows.len().clamp(1, 10) as i32;
+        }
         let changed = ids != self.shell.open_editor_ids || rows.len() != self.shell.open_editors.rows.len() || rows.iter().zip(&self.shell.open_editors.rows).any(|(a, b)| a.text != b.text || a.icon != b.icon || a.bold != b.bold);
         if changed {
             self.shell.open_editors.set_rows(rows);

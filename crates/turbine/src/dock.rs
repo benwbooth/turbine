@@ -221,7 +221,8 @@ impl Dock {
         // (The Explorer keeps 4 rows at least; sections shrink first.)
         let headers = self.sections.len() as i32;
         let room = (inner.h - 4 - headers).max(0);
-        let mut want: Vec<i32> = self.sections.iter().map(|(_, open, size)| if *open { (*size).max(2) } else { 0 }).collect();
+        // (Open Editors as short as its one row; the others two at least.)
+        let mut want: Vec<i32> = self.sections.iter().map(|(t, open, size)| if *open { (*size).max(if Self::above_tree(*t) { 1 } else { 2 }) } else { 0 }).collect();
         while want.iter().sum::<i32>() > room {
             let Some(m) = want.iter_mut().max_by_key(|w| **w) else { break };
             if *m == 0 {
@@ -243,6 +244,11 @@ impl Dock {
             });
             out[i] = Some((*t, hdr, body));
         }
+        // (Sections over the tree: the tree gets a header of its own, its
+        // folder's name, as VS Code's.)
+        if self.sections.iter().any(|s| Self::above_tree(s.0)) {
+            top += 1;
+        }
         let mut y = inner.bottom();
         for (i, (t, open, _)) in self.sections.iter().enumerate().rev().filter(|(_, s)| !Self::above_tree(s.0)) {
             let body = (*open && want[i] > 0).then(|| {
@@ -253,6 +259,12 @@ impl Dock {
             out[i] = Some((*t, Rect::new(r.x, y, r.w, 1), body));
         }
         Some((Rect::new(inner.x, top, inner.w, (y - top).max(0)), out.into_iter().flatten().collect()))
+    }
+
+    /// The folder tree's own header (under the sections over it), if it has one.
+    pub fn tree_header(&self, side: Side, r: Rect) -> Option<Rect> {
+        let (main, _) = self.sections_in(side, r)?;
+        self.sections.iter().any(|s| Self::above_tree(s.0)).then(|| Rect::new(r.x, main.y - 1, r.w, 1))
     }
 
     /// A section over the folder tree (Open Editors), not under it.
