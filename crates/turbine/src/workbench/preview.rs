@@ -50,6 +50,8 @@ pub(super) struct Preview {
     pub back: Vec<usize>,
     /// Shown in its own file's window (the toolbar's Preview): that window.
     pub inplace: Option<u32>,
+    /// A hover's page: its code's language (inline code coloured by it).
+    pub lang: Option<String>,
 }
 
 impl Preview {
@@ -61,11 +63,11 @@ impl Preview {
     /// A file's preview drawn in its own window (docview's Preview).
     pub(super) fn in_place(src: u32, base: Option<PathBuf>) -> Preview {
         let root = base.clone().map(|b| lsp::project_root(&b.join("x"))).unwrap_or_default();
-        Preview { source: Source::Window(src), base, asked: None, changed_at: None, generation: 0, rendered: None, jump: None, kind: PageKind::Markdown, root, back: Vec::new(), inplace: Some(src) }
+        Preview { source: Source::Window(src), base, asked: None, changed_at: None, generation: 0, rendered: None, jump: None, kind: PageKind::Markdown, root, back: Vec::new(), inplace: Some(src), lang: None }
     }
 }
 
-type Job = (u32, u64, String, usize, PageKind, PathBuf);
+type Job = (u32, u64, String, usize, PageKind, PathBuf, Option<String>);
 
 pub(super) struct PreviewState {
     pub previews: HashMap<u32, Preview>,
@@ -90,13 +92,14 @@ impl Default for PreviewState {
                     for j in jobs.try_iter() {
                         latest.insert(j.0, j);
                     }
-                    for (_, (id, generation, md, width, kind, root)) in latest {
+                    for (_, (id, generation, md, width, kind, root, lang)) in latest {
                         let r = match kind {
                             PageKind::Markdown => markdown::render(&md, width),
                             PageKind::Help => markdown::with_nav(markdown::render(&md, width), width),
                             PageKind::Doc { back, forward, browser } => {
                                 let items: Vec<(&str, &str)> = [(back, ("Back", "doc:back")), (forward, ("Forward", "doc:forward")), (browser, ("Browser", "doc:browser"))].into_iter().filter(|(on, _)| *on).map(|(_, i)| i).collect();
-                                markdown::with_nav_items(markdown::render(&md, width), width, &items)
+                                // (As its tooltip was: inline code in the hovered file's language.)
+                                markdown::with_nav_items(super::tooltip::render_tip(&md, width, lang.as_deref()), width, &items)
                             }
                             PageKind::Diff { side_by_side } => crate::diffview::render(&md, width, side_by_side, &root),
                             PageKind::Log => log_page(&md),
@@ -120,7 +123,7 @@ impl Workbench {
         let w = self.windows.last_mut().unwrap();
         w.ed.doc = Document::from_str("Rendering…\n");
         let id = w.win.id;
-        self.preview.previews.insert(id, Preview { source: Source::Text(md.to_string()), base, asked: None, changed_at: None, generation: 0, rendered: None, jump: None, kind: PageKind::Help, root: PathBuf::new(), back: Vec::new(), inplace: None });
+        self.preview.previews.insert(id, Preview { source: Source::Text(md.to_string()), base, asked: None, changed_at: None, generation: 0, rendered: None, jump: None, kind: PageKind::Help, root: PathBuf::new(), back: Vec::new(), inplace: None, lang: None });
     }
 
     /// A page of `kind` whose text comes from running git (in the
@@ -139,7 +142,7 @@ impl Workbench {
         let w = self.windows.last_mut().unwrap();
         w.special = Some("preview");
         let id = w.win.id;
-        self.preview.previews.insert(id, Preview { source: Source::Pending, base: Some(root.to_path_buf()), asked: None, changed_at: None, generation: 0, rendered: None, jump: None, kind, root: root.to_path_buf(), back: Vec::new(), inplace: None });
+        self.preview.previews.insert(id, Preview { source: Source::Pending, base: Some(root.to_path_buf()), asked: None, changed_at: None, generation: 0, rendered: None, jump: None, kind, root: root.to_path_buf(), back: Vec::new(), inplace: None, lang: None });
         let tx = self.preview.text_tx.clone();
         std::thread::spawn(move || {
             let _ = tx.send((id, make()));
@@ -239,7 +242,7 @@ impl Workbench {
         w.special = Some("preview");
         let id = w.win.id;
         let root = base.clone().map(|b| lsp::project_root(&b.join("x"))).unwrap_or_default();
-        self.preview.previews.insert(id, Preview { source: Source::Window(src), base, asked: None, changed_at: None, generation: 0, rendered: None, jump: None, kind, root, back: Vec::new(), inplace: None });
+        self.preview.previews.insert(id, Preview { source: Source::Window(src), base, asked: None, changed_at: None, generation: 0, rendered: None, jump: None, kind, root, back: Vec::new(), inplace: None, lang: None });
         // Side by side with its file: a group of its own at the right.
         self.group_beside(src, id);
     }
@@ -302,7 +305,7 @@ impl Workbench {
             };
             p.asked = Some((version, width));
             p.generation += 1;
-            let _ = self.preview.tx.send((id, p.generation, md, width, p.kind, p.root.clone()));
+            let _ = self.preview.tx.send((id, p.generation, md, width, p.kind, p.root.clone(), p.lang.clone()));
         }
         // Git's output for pages waiting on it.
         let texts: Vec<(u32, Result<String, String>)> = self.preview.text_rx.try_iter().collect();

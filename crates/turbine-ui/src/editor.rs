@@ -178,6 +178,9 @@ pub struct EditorView {
     /// A help page: the scheme's help colours (QBasic's black, Borland's
     /// cyan), headings, links and their marks by highlight kind.
     pub help_look: bool,
+    /// A tooltip made a window: the tooltip's colours, its syntax colours
+    /// as the tooltip draws them (headings bright).
+    pub tip_look: bool,
     /// Extra selected char ranges (vim's visual block).
     pub block: Vec<(usize, usize)>,
     /// Inlay hints from the language server, per line: (byte, text), shown
@@ -292,6 +295,7 @@ impl EditorView {
             brackets: Default::default(),
             wrap: false,
             help_look: false,
+            tip_look: false,
             found: Vec::new(),
             found_current: None,
             structure: Structure::default(),
@@ -1148,7 +1152,7 @@ impl EditorView {
     /// the frame: right edge and bottom edge, given by `vbar`/`hbar`.
     pub fn draw(&mut self, c: &mut Canvas, area: Rect, theme: &Theme, focused: bool, follow_cursor: bool) {
         let s = &theme.scheme;
-        let base = if self.help_look { s.help } else { s.editor };
+        let base = if self.tip_look { s.tooltip } else if self.help_look { s.help } else { s.editor };
         // The minimap takes the right columns when the editor is wide enough.
         let full = area;
         self.minimap_rect = (self.minimap && area.w >= 50).then(|| Rect::new(area.right() - MINIMAP_W, area.y, MINIMAP_W, area.h));
@@ -1190,11 +1194,11 @@ impl EditorView {
         let wrap_w = self.wrap_width();
         let mut row: i32 = 0;
         // (The pair at the cursor, marked; it's not for a help page.)
-        let pair = if self.help_look { None } else { self.bracket_pair() };
+        let pair = if (self.help_look || self.tip_look) { None } else { self.bracket_pair() };
         let light_page = (base.bg.0 as u32 * 3 + base.bg.1 as u32 * 6 + base.bg.2 as u32) / 10 > 110;
         let pair_bg = if light_page { crate::theme::vga::LIGHT_GRAY } else { crate::theme::vga::DARK_GRAY };
         // (Indent guides: faint, the cursor's block's brighter.)
-        let active_guide = if self.help_look { None } else { self.active_guide() };
+        let active_guide = if (self.help_look || self.tip_look) { None } else { self.active_guide() };
         let guide = Style { fg: if light_page { crate::theme::vga::LIGHT_GRAY } else { crate::theme::vga::DARK_GRAY }, ..base };
         let guide_on = Style { fg: if light_page { crate::theme::vga::DARK_GRAY } else { crate::theme::vga::LIGHT_GRAY }, ..base };
         let mut marked_rows: Vec<i32> = Vec::new();
@@ -1238,7 +1242,7 @@ impl EditorView {
                 let text = self.doc.line(li);
                 let line_start = self.doc.rope.line_to_char(li);
                 let (placed, total) = self.layout_line(li, &text);
-                let line_brackets = if self.help_look || self.line_bg.get(li).is_some_and(|b| *b != 0) { Vec::new() } else { self.line_brackets(li, &text) };
+                let line_brackets = if (self.help_look || self.tip_look) || self.line_bg.get(li).is_some_and(|b| *b != 0) { Vec::new() } else { self.line_brackets(li, &text) };
                 // Borland's bars: the execution line, else a breakpoint line.
                 let bar = if self.exec_line == Some(li) {
                     Some(s.exec_bar)
@@ -1308,6 +1312,11 @@ impl EditorView {
                                     _ => s.help,
                                 }
                             }
+                            // (A tooltip's page: a heading bright and bold, keys as caps.)
+                            Some(k) if self.tip_look && matches!(crate::theme::SYNTAX_KINDS.get(k).copied(), Some("keyword" | "type")) && self.highlights.get(li).is_some_and(|sp| sp.iter().any(|x| x.0 == 0 && x.1 as usize >= text.len())) => {
+                                Style { fg: crate::theme::vga::WHITE, attrs: crate::theme::Attrs { bold: true, ..base.attrs }, ..base }
+                            }
+                            Some(k) if self.tip_look && crate::theme::SYNTAX_KINDS.get(k).copied() == Some("escape") => Style::new(crate::theme::vga::BLACK, crate::theme::vga::LIGHT_GRAY),
                             Some(k) => {
                                 let mut st = base;
                                 if let Some(Some(c)) = s.syntax.get(k) {
@@ -1382,7 +1391,7 @@ impl EditorView {
                 }
                 // Its code lenses after its text, dimmed: each a link.
                 let mut lens_w = 0;
-                if sub + 1 == nrows && !self.help_look {
+                if sub + 1 == nrows && !(self.help_look || self.tip_look) {
                     if let Some(titles) = self.lenses.get(&li).filter(|t| !t.is_empty()) {
                         let mut x = text_x + total as i32 - ox + 3;
                         let start = x;
@@ -1409,7 +1418,7 @@ impl EditorView {
                     }
                 }
                 // Indent guides in the leading whitespace (a row's first only).
-                if sub == 0 && !self.help_look && self.line_bg.get(li).is_none_or(|b| *b == 0) {
+                if sub == 0 && !(self.help_look || self.tip_look) && self.line_bg.get(li).is_none_or(|b| *b == 0) {
                     for gc in self.guide_cols(li) {
                         if gc < sx || (wrap_w > 0 && gc >= wrap_w) {
                             continue;

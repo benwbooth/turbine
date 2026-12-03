@@ -87,6 +87,8 @@ impl Workbench {
     /// A tip as a window near where it was (`near`): its page, the box's
     /// buttons, room to read.
     pub(super) fn open_doc_window(&mut self, title: &str, md: &str, near: Rect) {
+        // (The hovered file's language, for the page's inline code.)
+        let lang = self.windows.last().filter(|w| w.special.is_none()).and_then(|w| w.lang.clone());
         self.show_rendered(title, md, None);
         let d = self.desktop();
         let Some(w) = self.windows.last_mut() else { return };
@@ -104,6 +106,12 @@ impl Workbench {
         let kind = self.docwin_kind(id);
         if let Some(p) = self.preview.previews.get_mut(&id) {
             p.kind = kind;
+            p.lang = lang;
+        }
+        // (The tooltip's own look: its colours, not a help page's.)
+        if let Some(w) = self.windows.iter_mut().find(|w| w.win.id == id) {
+            w.ed.help_look = false;
+            w.ed.tip_look = true;
         }
     }
 

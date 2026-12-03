@@ -11204,6 +11204,48 @@ mod tests {
     }
 
     #[test]
+    fn a_tooltip_made_a_window_keeps_its_colours() {
+        let (dir, mut wb) = project("tipcolours");
+        std::fs::write(dir.join("a.cpp"), "int main() {}\n").unwrap();
+        wb.open_path(&dir.join("a.cpp"));
+        wait_until(&mut wb, "cpp", |wb| wb.windows.last().unwrap().lang.as_deref() == Some("cpp"));
+        wb.dispatch(Event::Resize(120, 40));
+        let md = "function `play_sfx`\n\n---\n\n→ `void`\nParameters:\n- `const Instrument * in`\n- `int note`\n\n```cpp\nstatic void play_sfx(const Instrument *in, int note, int len)\n```";
+        let r = super::tooltip::render_tip(md, 70, Some("cpp"));
+        let rich = wb.style_rich(&r);
+        wb.tip.at = Some((Point::new(30, 6), Instant::now()));
+        wb.tip.shown = Some((Rect::new(30, 6, 7, 1), md.into()));
+        wb.tip.md = Some(md.into());
+        wb.tip.rich = Some(rich);
+        let mut surf = Surface::new(120, 40);
+        wb.render(&mut surf);
+        let dump = |surf: &Surface, needle: &str| {
+            let t = surf.to_text();
+            let (y, line) = t.lines().enumerate().find(|(_, l)| l.contains(needle)).unwrap();
+            let x0 = line[..line.find(needle).unwrap()].chars().count() as i32;
+            let mut out = String::new();
+            let mut last = None;
+            for (k, ch) in needle.chars().enumerate() {
+                let st = surf.get(x0 + k as i32, y as i32).unwrap().style;
+                if Some(st.fg) != last { out.push_str(&format!("[{:?}]", st.fg)); last = Some(st.fg); }
+                out.push(ch);
+            }
+            out
+        };
+        let lines = ["static void play_sfx(const Instrument *in", "int note", "function play_sfx"];
+        let tip: Vec<String> = lines.iter().map(|l| dump(&surf, l)).collect();
+        let tr = wb.tip.drawn.get().unwrap();
+        let at = Point::new(tr.x + 2, tr.bottom() - 1);
+        wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Down(Button::Left), pos: at, mods: Mods::NONE }));
+        wait_until(&mut wb, "the page", |wb| !wb.preview_busy());
+        wb.render(&mut surf);
+        assert!(wb.windows.last().unwrap().ed.tip_look, "the tooltip's look");
+        let win: Vec<String> = lines.iter().map(|l| dump(&surf, l)).collect();
+        assert_eq!(win, tip, "the window's colours are the tooltip's");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_hover_tip_becomes_a_window_that_goes_back_and_forward() {
         let mut wb = bench();
         wb.dispatch(Event::Resize(120, 40));
