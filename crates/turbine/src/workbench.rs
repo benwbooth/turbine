@@ -2446,7 +2446,8 @@ impl Workbench {
         let Some(w) = self.windows.iter_mut().find(|w| w.special == Some("chat")) else { return };
         let ed = &mut w.ed;
         let end = ed.doc.rope.len_chars();
-        let follow = ed.anchor.is_none() && (ed.cursor >= end || ed.shows_end());
+        // (Following its end only while it shows it: scrolled up, it stays.)
+        let follow = ed.anchor.is_none() && if ed.area().h > 0 { ed.shows_end() } else { ed.cursor >= end };
         f(&mut ed.doc);
         ed.doc.dirty = false;
         let len = ed.doc.rope.len_chars();
@@ -6934,6 +6935,24 @@ impl Workbench {
         r
     }
 
+    /// Where the person scrolled the windows to, while they look away from
+    /// the AI: its typing doesn't pull them back.
+    fn ai_view_kept(&self) -> Vec<(u32, usize, usize)> {
+        if !self.ai_view_left {
+            return Vec::new();
+        }
+        self.windows.iter().filter(|w| w.term.is_none()).map(|w| (w.win.id, w.ed.scroll_y, w.ed.scroll_x)).collect()
+    }
+
+    fn ai_view_keep(&mut self, kept: Vec<(u32, usize, usize)>) {
+        for (id, y, x) in kept {
+            if let Some(w) = self.windows.iter_mut().find(|w| w.win.id == id) {
+                w.ed.scroll_y = y;
+                w.ed.scroll_x = x;
+            }
+        }
+    }
+
     /// The lines the AI's typing went over, marked (in an AI's turn).
     fn ai_mark_typing(&mut self, before: Option<(u32, usize)>) {
         if self.agent.is_none() && self.cli_agent.is_none() {
@@ -6974,7 +6993,9 @@ impl Workbench {
                         w.ed.auto_close = false;
                     }
                     let before = self.windows.last().map(|w| (w.win.id, w.ed.doc.char_to_line_byte(w.ed.cursor.min(w.ed.doc.rope.len_chars())).0));
+                    let kept = self.ai_view_kept();
                     self.dispatch(Event::Key(k));
+                    self.ai_view_keep(kept);
                     self.ai_mark_typing(before);
                     for (w, c) in self.windows.iter_mut().zip(closing) {
                         w.ed.auto_close = c;
@@ -6983,7 +7004,9 @@ impl Workbench {
                 }
                 Output::Paste(s) => {
                     let before = self.windows.last().map(|w| (w.win.id, w.ed.doc.char_to_line_byte(w.ed.cursor.min(w.ed.doc.rope.len_chars())).0));
+                    let kept = self.ai_view_kept();
                     self.dispatch(Event::Paste(s));
+                    self.ai_view_keep(kept);
                     self.ai_mark_typing(before);
                 }
                 Output::Command(c) => self.run_command(&c),
@@ -7443,6 +7466,8 @@ impl Workbench {
         // (Where the AI works follows it - its cursor in its colour - unless
         // the person looked away.)
         let ai_follow = self.ai_working() && !self.ai_view_left;
+        // (Looking away while it works: nothing pulls the view back.)
+        let looked_away = self.ai_working() && self.ai_view_left;
         let ai_cursor = (self.ai_working() && self.shell.focus != Focus::Editors).then_some(theme.scheme.agent_pointer);
         for (i, w) in self.windows.iter_mut().enumerate() {
             if w.dock.is_some() {
@@ -7506,7 +7531,7 @@ impl Workbench {
                 // (Known before it draws: a bar over its last row hides that
                 // row, so scrolling to the cursor counts one row less.)
                 w.ed.hbar_over_last_row = active && bottom_shared(w.win.rect);
-                w.ed.draw(&mut wc, body, &theme, active && !has_modal, active || ai_here);
+                w.ed.draw(&mut wc, body, &theme, active && !has_modal, (active && !looked_away) || ai_here);
             }
             if active && !viewed {
                 w.ed.draw_scrollbars(&mut wc, w.win.rect, &theme);
@@ -10507,6 +10532,13 @@ mod tests {
         draw(&mut wb);
         let after = wb.windows.iter().rev().find(|w| w.special.is_none()).unwrap().ed.scroll_y;
         assert!(after < before, "scrolled: {before} -> {after}");
+        // The AI types on: the view stays where the person put it.
+        for c in "MORE".chars() {
+            wb.driver.queue.push_front(crate::agent::Step::Char(c));
+        }
+        wb.tick(Instant::now());
+        draw(&mut wb);
+        assert_eq!(wb.windows.iter().rev().find(|w| w.special.is_none()).unwrap().ed.scroll_y, after, "not pulled back");
         let back = wb.ai_back_rect().expect("Back to AI shows");
         wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Down(turbine_ui::event::Button::Left), pos: Point::new(back.x + 2, back.y + 1), mods: Mods::NONE }));
         draw(&mut wb);

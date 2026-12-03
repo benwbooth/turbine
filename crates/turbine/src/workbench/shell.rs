@@ -2204,7 +2204,9 @@ impl Workbench {
                             }
                         }
                     } else {
-                        w.ed.draw(c, wi, theme, front, front);
+                        // (The AI chat follows its end only as chat_log_edit
+                        // says: scrolled up to read, it stays put.)
+                        w.ed.draw(c, wi, theme, front, front && w.special != Some("chat"));
                         if front {
                             w.ed.draw_scrollbars(c, w.win.rect, theme);
                         }
