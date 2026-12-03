@@ -2356,8 +2356,8 @@ impl Workbench {
                         for (b, what) in self.chat_border_buttons(r) {
                             let name = match what {
                                 "chat.new" => "New Chat",
-                                "chat.thinking" if self.chat_show_thinking => "Hide Thinking",
-                                "chat.thinking" => "Show Thinking",
+                                "chat.thinking" if self.chat_show_thinking => "Hide Thinking and Steps",
+                                "chat.thinking" => "Show Thinking and Steps",
                                 _ => "Delete This Chat",
                             };
                             pn = pn.child(Node::new(what, "button", name, b).tip(name));

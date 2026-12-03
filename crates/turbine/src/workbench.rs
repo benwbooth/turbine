@@ -215,6 +215,37 @@ enum TurnStart {
     Queued,
 }
 
+/// The chat log's runs of thinking and steps, as (first line, last line).
+fn thinking_runs(doc: &Document) -> Vec<(usize, usize)> {
+    let n = doc.len_lines();
+    let part = |l: &str| l.starts_with("▶ ") || l.starts_with("   → ") || l.starts_with("*Thought") || l.starts_with("> ") || l == ">";
+    let mut runs = Vec::new();
+    let mut i = 0;
+    while i < n {
+        let l = doc.line(i);
+        if !(l.starts_with("▶ ") || l.starts_with("*Thought")) {
+            i += 1;
+            continue;
+        }
+        // (Blank lines inside a run belong to it; not at its end.)
+        let (a, mut b, mut j) = (i, i, i + 1);
+        while j < n {
+            let t = doc.line(j);
+            if part(&t) {
+                b = j;
+            } else if !t.trim().is_empty() {
+                break;
+            }
+            j += 1;
+        }
+        if b > a {
+            runs.push((a, b));
+        }
+        i = b + 1;
+    }
+    runs
+}
+
 /// How long the person is quiet before an agent they paused goes on.
 const AGENT_QUIET: Duration = Duration::from_secs(3);
 
@@ -1047,7 +1078,7 @@ fn menus() -> Vec<Menu> {
                 it("~M~odels...", "", "ai.models"),
                 it("Model Se~r~vers...", "", "ai.servers"),
                 sep(),
-                it("Show Thin~k~ing", "", "chat.thinking"),
+                it("Show Thin~k~ing and Steps", "", "chat.thinking"),
                 it("~N~ew Chat", "", "chat.new"),
                 it("New Tem~p~orary Chat", "", "chat.temp"),
                 it("C~h~ats...", "", "chat.list"),
@@ -2439,36 +2470,20 @@ impl Workbench {
         }
     }
 
-    /// The chat's thinking blocks folded (hidden) or open, as the setting
-    /// says: each "Thought…" heading keeps its quoted lines under it.
+    /// The chat's thinking and the AI's steps folded (hidden) or open, as
+    /// the setting says: each run of them (its "Thought…" lines and their
+    /// quotes, its "▶ look" and "→ ok" lines) folds under its first line,
+    /// and what the AI says to you stays.
     fn chat_fold_thinking(&mut self) {
         let show = self.chat_show_thinking;
         let Some(w) = self.windows.iter_mut().find(|w| w.special == Some("chat")) else { return };
         let ed = &mut w.ed;
-        let n = ed.doc.len_lines();
-        let mut blocks: Vec<(usize, usize)> = Vec::new();
-        let mut i = 0;
-        while i < n {
-            let l = ed.doc.line(i);
-            if l.starts_with("*Thought") {
-                let mut j = i + 1;
-                while j < n && { let t = ed.doc.line(j); t.starts_with("> ") || t == ">" } {
-                    j += 1;
-                }
-                if j > i + 1 {
-                    blocks.push((i, j - 1));
-                }
-                i = j;
-            } else {
-                i += 1;
-            }
+        ed.folds.clear();
+        if show {
+            return;
         }
-        for (a, b) in blocks {
-            if show {
-                ed.folds.remove(&a);
-            } else {
-                ed.folds.insert(a, b);
-            }
+        for (a, b) in thinking_runs(&ed.doc) {
+            ed.folds.insert(a, b);
         }
     }
 
@@ -4055,7 +4070,7 @@ impl Workbench {
                 self.chat_show_thinking = !self.chat_show_thinking;
                 self.chat_fold_thinking();
                 self.save_look();
-                self.say(if self.chat_show_thinking { "Thinking shown" } else { "Thinking hidden (each answer's \"Thought for\" line stays)" });
+                self.say(if self.chat_show_thinking { "Thinking shown" } else { "Thinking and steps hidden (what the AI says stays)" });
             }
             "chat.temp" => self.chat_new(true),
             "chat.delete" => self.chat_delete(),
@@ -10662,6 +10677,13 @@ mod tests {
         // (New thinking folds too while hidden.)
         wb.append_chat("*Thought*\n> more\n\nAgain.\n");
         assert_eq!(folds(&wb).len(), 2);
+        // The AI's steps fold too, its words to you don't.
+        wb.append_chat("\n▶ look \n   → ok\n▶ click \"editor.2\"\n\n   → ok\nI'll type it now.\n▶ type \"x\"\n");
+        let f = folds(&wb);
+        assert_eq!(f.len(), 3, "{f:?}");
+        let log = wb.windows.iter().find(|w| w.special == Some("chat")).unwrap();
+        let steps: Vec<(String, String)> = f.iter().filter(|(a, _)| log.ed.doc.line(**a).starts_with("▶")).map(|(a, b)| (log.ed.doc.line(*a).to_string(), log.ed.doc.line(*b).to_string())).collect();
+        assert_eq!(steps, vec![("▶ look ".to_string(), "   → ok".to_string())]);
         wb.run_command("chat.thinking");
         assert!(folds(&wb).is_empty(), "shown again");
         // A chat shown (switched to, or the one restored at start) folds
