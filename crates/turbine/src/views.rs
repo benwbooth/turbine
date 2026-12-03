@@ -207,12 +207,101 @@ pub struct Explorer {
     /// Git's status of changed paths (absolute), and of the folders holding
     /// them; read in the background with the listings.
     git: HashMap<PathBuf, char>,
-    git_rx: Option<Receiver<(HashMap<PathBuf, char>, HashMap<PathBuf, String>, Option<HashSet<PathBuf>>)>>,
+    git_rx: Option<Receiver<(HashMap<PathBuf, char>, HashMap<PathBuf, String>, Option<HashMap<PathBuf, RepoInfo>>)>>,
     /// Repositories inside a folder that isn't one: each's branch.
     branches: HashMap<PathBuf, String>,
     /// Those with changes not committed (looked at every 30 s), and when.
     repos_changed: HashSet<PathBuf>,
+    /// Each one's status, for its row's tooltip.
+    repo_info: HashMap<PathBuf, RepoInfo>,
     repos_checked: Option<Instant>,
+}
+
+/// A repository's status in a few numbers (git status --porcelain=v2
+/// --branch, and its last commit).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RepoInfo {
+    pub upstream: Option<String>,
+    pub ahead: u32,
+    pub behind: u32,
+    pub staged: u32,
+    pub changed: u32,
+    pub untracked: u32,
+    pub conflicts: u32,
+    /// The last commit's subject and how long ago.
+    pub last: Option<(String, String)>,
+}
+
+impl RepoInfo {
+    pub fn dirty(&self) -> bool {
+        self.staged + self.changed + self.untracked + self.conflicts > 0
+    }
+
+    /// From git status --porcelain=v2 --branch.
+    pub fn parse(status: &str) -> RepoInfo {
+        let mut r = RepoInfo::default();
+        for l in status.lines() {
+            if let Some(u) = l.strip_prefix("# branch.upstream ") {
+                r.upstream = Some(u.to_string());
+            } else if let Some(ab) = l.strip_prefix("# branch.ab ") {
+                for w in ab.split_whitespace() {
+                    if let Some(n) = w.strip_prefix('+') {
+                        r.ahead = n.parse().unwrap_or(0);
+                    } else if let Some(n) = w.strip_prefix('-') {
+                        r.behind = n.parse().unwrap_or(0);
+                    }
+                }
+            } else if l.starts_with("1 ") || l.starts_with("2 ") {
+                let xy: Vec<char> = l[2..].chars().take(2).collect();
+                if xy.first().is_some_and(|c| *c != '.') {
+                    r.staged += 1;
+                }
+                if xy.get(1).is_some_and(|c| *c != '.') {
+                    r.changed += 1;
+                }
+            } else if l.starts_with("u ") {
+                r.conflicts += 1;
+            } else if l.starts_with("? ") {
+                r.untracked += 1;
+            }
+        }
+        r
+    }
+
+    /// Its lines for a tooltip, under the branch's name.
+    pub fn describe(&self, branch: &str) -> Vec<String> {
+        let mut lines = Vec::new();
+        let mut head = format!("Git branch {branch}");
+        match &self.upstream {
+            Some(u) => {
+                head.push_str(&format!(" → {u}"));
+                let n = |k: u32| if k == 1 { "1 commit".to_string() } else { format!("{k} commits") };
+                match (self.ahead, self.behind) {
+                    (0, 0) => head.push_str(", up to date"),
+                    (a, 0) => head.push_str(&format!(", {} ahead (not pushed)", n(a))),
+                    (0, b) => head.push_str(&format!(", {} behind (not pulled)", n(b))),
+                    (a, b) => head.push_str(&format!(", {} ahead and {b} behind", n(a))),
+                }
+            }
+            None => head.push_str(" (not pushed anywhere)"),
+        }
+        lines.push(head);
+        if self.dirty() {
+            let mut parts = Vec::new();
+            for (k, what) in [(self.conflicts, "in conflict"), (self.staged, "staged"), (self.changed, "changed"), (self.untracked, "new (untracked)")] {
+                if k > 0 {
+                    parts.push(format!("{k} {what}"));
+                }
+            }
+            lines.push(format!("Not committed: {}", parts.join(", ")));
+        } else {
+            lines.push("Nothing to commit".into());
+        }
+        if let Some((subject, when)) = &self.last {
+            lines.push(format!("Last commit {when}: {subject}"));
+        }
+        lines
+    }
 }
 
 /// A listed file's details.
@@ -299,6 +388,7 @@ impl Explorer {
             git_rx: None,
             branches: HashMap::new(),
             repos_changed: HashSet::new(),
+            repo_info: HashMap::new(),
             repos_checked: None,
         };
         e.request(&root);
@@ -429,6 +519,13 @@ impl Explorer {
                 None => lines.push("Right-click > Calculate Size for its whole size".into()),
             }
         }
+        // (A repository in a folder that isn't one: its branch and status.)
+        if let Some(b) = self.branches.get(p) {
+            match self.repo_info.get(p) {
+                Some(info) => lines.extend(info.describe(b)),
+                None => lines.push(format!("Git branch {b} (status: looking…)")),
+            }
+        }
         if let Some(code) = self.git.get(p) {
             lines.push(format!(
                 "Git: {}",
@@ -556,17 +653,18 @@ fn repo_branch(dir: &Path) -> Option<String> {
             }
             // (Each repository's changes, a few at a time.)
             let changed = (check_all && !repos.is_empty()).then(|| {
-                let found = std::sync::Mutex::new(HashSet::new());
+                let found = std::sync::Mutex::new(HashMap::new());
                 let next = std::sync::atomic::AtomicUsize::new(0);
                 std::thread::scope(|s| {
                     for _ in 0..4 {
                         s.spawn(|| loop {
                             let i = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                             let Some(r) = repos.get(i) else { break };
-                            let o = turbine_host::command("git").arg("-C").arg(r.to_string_lossy()).args(["status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules"]).output();
-                            if o.is_ok_and(|o| o.status.success() && !o.stdout.is_empty()) {
-                                found.lock().unwrap().insert(r.clone());
-                            }
+                            let git = |args: &[&str]| turbine_host::command("git").arg("-C").arg(r.to_string_lossy()).args(args.iter().copied()).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+                            let Some(st) = git(&["status", "--porcelain=v2", "--branch", "--untracked-files=normal", "--ignore-submodules"]) else { continue };
+                            let mut info = RepoInfo::parse(&st);
+                            info.last = git(&["log", "-1", "--format=%s%x00%cr"]).and_then(|l| l.trim_end().split_once('\0').map(|(s, w)| (s.to_string(), w.to_string())));
+                            found.lock().unwrap().insert(r.clone(), info);
                         });
                     }
                 });
@@ -595,11 +693,13 @@ fn repo_branch(dir: &Path) -> Option<String> {
         if let Some(rx) = &self.git_rx {
             if let Ok((g, b, c)) = rx.try_recv() {
                 self.git_rx = None;
-                if let Some(c) = c {
+                if let Some(info) = c {
+                    let c: HashSet<PathBuf> = info.iter().filter(|(_, i)| i.dirty()).map(|(p, _)| p.clone()).collect();
                     if c != self.repos_changed {
                         self.repos_changed = c;
                         changed = true;
                     }
+                    self.repo_info = info;
                 }
                 if g != self.git || b != self.branches {
                     self.git = g;
@@ -2146,6 +2246,12 @@ mod tests {
         };
         feed(&mut s, 0, "## main...origin/main\nM  staged.rs\n M src/changed.rs\n?? new.txt\n");
         assert_eq!(s.repos[0].branch, "main");
+        let i = RepoInfo::parse("# branch.oid abc\n# branch.head main\n# branch.upstream origin/main\n# branch.ab +2 -0\n1 M. N... 100644 100644 100644 a b x.rs\n1 .M N... 100644 100644 100644 a b y.rs\n1 MM N... 100644 100644 100644 a b z.rs\n? new.txt\n");
+        assert_eq!((i.ahead, i.behind, i.staged, i.changed, i.untracked), (2, 0, 2, 2, 1));
+        let d = i.describe("main");
+        assert_eq!(d[0], "Git branch main → origin/main, 2 commits ahead (not pushed)");
+        assert_eq!(d[1], "Not committed: 2 staged, 2 changed, 1 new (untracked)");
+        assert_eq!(RepoInfo::parse("# branch.head x\n").describe("x")[1], "Nothing to commit");
         let rows: Vec<_> = s.list.rows.iter().map(|r| (r.icon.clone(), r.text.clone())).collect();
         assert_eq!(
             rows,
