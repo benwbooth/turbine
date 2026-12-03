@@ -38,6 +38,9 @@ pub(super) struct TipState {
     /// Where the shown tip appeared (its control, the pointer then): it
     /// stays there while the pointer moves on, as VS Code's do.
     pub pinned: std::cell::Cell<Option<(Rect, Point)>>,
+    /// A C/C++ library function's hover waiting for its man page summary
+    /// (read off the UI thread): its place, the server's words, the language.
+    pub man: Option<(Rect, String, Option<String>, std::sync::mpsc::Receiver<Option<String>>)>,
 }
 
 /// How long a tip stays after the mouse leaves its control.
@@ -175,6 +178,9 @@ impl Workbench {
     /// When the mouse has rested long enough: the tip. Returns when to
     /// look again.
     pub(super) fn tip_tick(&mut self, now: Instant) -> Option<Instant> {
+        if let Some(t) = self.man_tick() {
+            return Some(t);
+        }
         // (Left its control: gone after a moment, unless the mouse is on it.)
         if let Some(t) = self.tip.leaving {
             if now >= t + LINGER {
@@ -268,9 +274,36 @@ impl Workbench {
             // (Rendered off the UI thread — its code is parsed to colour
             // it — and shown when it's ready, if still resting there.)
             let lang = self.windows.last().and_then(|w| w.lang.clone());
+            // (A C library function clangd has only the declaration of: what
+            // its man page says, under it.)
+            if let (Some("c" | "cpp"), Some(name)) = (lang.as_deref(), system_symbol(text)) {
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let _ = tx.send(turbine_services::mandoc::summary(&name));
+                });
+                self.tip.man = Some((anchor, text.to_string(), lang, rx));
+                return true;
+            }
             self.asks.ask(super::asks::Ask::Tip { anchor, md: text.to_string(), width: 70, lang });
         }
         true
+    }
+
+    /// A hover waiting for its man page: shown once it's read.
+    fn man_tick(&mut self) -> Option<Instant> {
+        let (_, _, _, rx) = self.tip.man.as_ref()?;
+        let extra = match rx.try_recv() {
+            Ok(e) => e,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return Some(Instant::now() + Duration::from_millis(50)),
+            Err(_) => None,
+        };
+        let (anchor, md, lang, _) = self.tip.man.take()?;
+        let md = match extra {
+            Some(e) => format!("{md}\n\n---\n\n{e}"),
+            None => md,
+        };
+        self.asks.ask(super::asks::Ask::Tip { anchor, md, width: 70, lang });
+        None
     }
 
     /// A rendered hover: shown, if the mouse still rests where it asked.
@@ -306,6 +339,18 @@ impl Workbench {
 
 /// A tooltip's Markdown rendered, its code in its language's colours (it
 /// parses: off the UI thread).
+/// The function clangd says a system header provides ("### function
+/// `printf`  provided by `<stdio.h>`"): its name, to look up its man page.
+pub(super) fn system_symbol(md: &str) -> Option<String> {
+    let mut lines = md.lines();
+    let head = lines.next()?;
+    if !(head.starts_with("### function ") || head.starts_with("### macro ")) || !md.lines().take(3).any(|l| l.trim_start().starts_with("provided by `<")) {
+        return None;
+    }
+    let name = head.split('`').nth(1)?;
+    name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_').then(|| name.to_string())
+}
+
 pub(super) fn render_tip(md: &str, width: usize, lang: Option<&str>) -> crate::markdown::Rendered {
     {
         let mut r = crate::markdown::render(md, width);

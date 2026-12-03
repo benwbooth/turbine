@@ -13,4 +13,5 @@ pub mod fake;
 pub mod guides;
 pub mod lsp;
 pub mod lsp_settings;
+pub mod mandoc;
 pub mod rpc;

@@ -11214,6 +11214,30 @@ mod tests {
     }
 
     #[test]
+    fn a_c_library_function_hover_says_what_it_does() {
+        assert_eq!(tooltip::system_symbol("### function `printf`  \nprovided by `<stdio.h>`  \n\n---\n→ `int`"), Some("printf".into()));
+        assert_eq!(tooltip::system_symbol("### function `play_sfx`  \n\n---\n→ `void`"), None, "the project's own: not asked");
+        // Its man page's summary (kept on disk) under clangd's words.
+        let (dir, mut wb) = project("manhover");
+        let cache = dir.join("man");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(cache.join("printf.md"), "**printf(3)** — formatted output conversion\n\nWrites to stdout.\n").unwrap();
+        turbine_services::mandoc::set_cache_dir(cache.clone());
+        std::fs::write(dir.join("a.c"), "int main(void) { printf(\"hi\"); }\n").unwrap();
+        wb.open_path(&dir.join("a.c"));
+        wait_until(&mut wb, "c", |wb| wb.windows.last().unwrap().lang.as_deref() == Some("c"));
+        let anchor = Rect::new(20, 5, 6, 1);
+        let key = ("c".to_string(), dir.clone());
+        wb.tip.at = Some((Point::new(21, 5), Instant::now()));
+        wb.tip.hover = Some((key.clone(), 7, anchor));
+        assert!(wb.hover_answer(&key, 7, "### function `printf`  \nprovided by `<stdio.h>`  \n\n---\n→ `int`"));
+        wait_until(&mut wb, "the tip", |wb| wb.tip.shown.is_some());
+        let shown = wb.tip.shown.as_ref().unwrap().1.clone();
+        assert!(shown.contains("printf") && shown.contains("formatted output conversion") && shown.contains("Writes to stdout."), "{shown}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_tooltip_made_a_window_keeps_its_colours() {
         let (dir, mut wb) = project("tipcolours");
         std::fs::write(dir.join("a.cpp"), "int main() {}\n").unwrap();
