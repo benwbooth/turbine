@@ -16,6 +16,7 @@ impl EditorView {
 
     /// Keys, at every cursor when there are several.
     pub fn handle_key(&mut self, ev: &KeyEvent, clipboard: &mut String) -> bool {
+        self.stop_glide();
         if ev.kind == KeyKind::Release {
             return false;
         }

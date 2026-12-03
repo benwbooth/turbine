@@ -193,6 +193,13 @@ pub struct EditorView {
     /// Bytes of each line drawn as nothing (a Markdown page's markup: its
     /// `**`, backticks, fences) - the text keeps them, the eye doesn't see them.
     pub conceal: Vec<Vec<(u32, u32)>>,
+    /// The wheel's momentum: lines a second (+ down), the last turn, the
+    /// part of a line moved so far, when it last moved.
+    momentum: f64,
+    wheel_at: Option<std::time::Instant>,
+    wheel_turns: u32,
+    glide_carry: f64,
+    glide_at: Option<std::time::Instant>,
     pub semantic_version: u64,
     /// The text's shape from its syntax tree (folds, nodes, definitions),
     /// for the version it was made for.
@@ -319,6 +326,11 @@ impl EditorView {
             inlays_version: u64::MAX,
             semantic: Vec::new(),
             conceal: Vec::new(),
+            momentum: 0.0,
+            wheel_at: None,
+            wheel_turns: 0,
+            glide_carry: 0.0,
+            glide_at: None,
             semantic_version: u64::MAX,
             area: Rect::default(),
             dragging: false,
@@ -866,6 +878,9 @@ impl EditorView {
     }
 
     pub fn handle_mouse(&mut self, ev: &MouseEvent) -> bool {
+        if matches!(ev.kind, MouseKind::Down(_)) {
+            self.stop_glide();
+        }
         // The minimap: a click or drag scrolls there.
         if let Some(mr) = self.minimap_rect {
             match ev.kind {
@@ -979,10 +994,12 @@ impl EditorView {
             }
             MouseKind::ScrollUp if self.area.contains(ev.pos) => {
                 self.scroll_y = self.step_visible(self.scroll_y, -3);
+                self.wheel_turned(-1.0);
                 true
             }
             MouseKind::ScrollDown if self.area.contains(ev.pos) => {
                 self.scroll_y = self.step_visible(self.scroll_y, 3);
+                self.wheel_turned(1.0);
                 true
             }
             _ => false,
@@ -1012,6 +1029,73 @@ impl EditorView {
             l += 1;
         }
         l
+    }
+
+    /// A wheel turn: turns in quick succession build momentum - more the
+    /// longer the text - that glides on once the wheel stops.
+    fn wheel_turned(&mut self, dir: f64) {
+        let now = std::time::Instant::now();
+        let quick = self.wheel_at.is_some_and(|t| now.duration_since(t) < std::time::Duration::from_millis(180)) && self.momentum * dir >= 0.0;
+        self.wheel_at = Some(now);
+        if !quick {
+            self.wheel_turns = 1;
+            self.momentum = 0.0;
+            return;
+        }
+        self.wheel_turns += 1;
+        let lines = self.doc.len_lines() as f64;
+        // (Each quick turn adds speed: a little in a short file, a lot in
+        // a long one; at most the whole text in a couple of seconds.)
+        let per_turn = 6.0 + lines / 60.0;
+        let cap = (lines / 2.0).max(40.0);
+        self.momentum = (self.momentum.abs() * 1.25 + per_turn).min(cap) * dir;
+        self.glide_at = None;
+    }
+
+    /// The wheel's glide: moved on as time passes. True while it glides
+    /// (draw again soon).
+    pub fn glide(&mut self, now: std::time::Instant) -> bool {
+        if self.momentum == 0.0 {
+            return false;
+        }
+        // (Not while the wheel's still turning: it moves the text itself.)
+        if self.wheel_at.is_some_and(|t| now.duration_since(t) < std::time::Duration::from_millis(60)) {
+            return true;
+        }
+        let last = self.glide_at.unwrap_or_else(|| self.wheel_at.unwrap_or(now) + std::time::Duration::from_millis(60));
+        let dt = now.saturating_duration_since(last).as_secs_f64().min(0.1);
+        self.glide_at = Some(now);
+        self.glide_carry += self.momentum * dt;
+        let whole = self.glide_carry.trunc();
+        if whole != 0.0 {
+            let before = self.scroll_y;
+            self.scroll_y = self.step_visible(self.scroll_y, whole as isize);
+            self.glide_carry -= whole;
+            // (At the top or the end: it stops there.)
+            if self.scroll_y == before {
+                self.stop_glide();
+                return false;
+            }
+        }
+        // (Friction: it slows, about a quarter of its speed gone each tenth of a second.)
+        self.momentum *= (-dt / 0.3).exp();
+        if self.momentum.abs() < 3.0 {
+            self.stop_glide();
+            return false;
+        }
+        true
+    }
+
+    /// A key or click: the glide stops.
+    pub fn stop_glide(&mut self) {
+        self.momentum = 0.0;
+        self.glide_carry = 0.0;
+        self.glide_at = None;
+    }
+
+    /// Gliding now.
+    pub fn gliding(&self) -> bool {
+        self.momentum != 0.0
     }
 
     /// The minimap's place (for clicks routed here).

@@ -680,6 +680,8 @@ pub struct Workbench {
     ai_window: Option<u32>,
     /// The AI reading a window: its view sweeps through it, marking lines.
     ai_reading: Option<(u32, Instant)>,
+    /// A window's text gliding on after the wheel (drawn again soon).
+    gliding: bool,
     /// The chat's CLI conversation to go on with: (which CLI, model and
     /// project; its session id).
     chat_cli_session: Option<(String, String)>,
@@ -1336,6 +1338,7 @@ impl Workbench {
             ai_view_left: false,
             ai_window: None,
             ai_reading: None,
+            gliding: false,
             chat_cli_session: None,
             session_terms: HashMap::new(),
             session_terms_at: None,
@@ -7212,6 +7215,12 @@ impl App for Workbench {
 
     fn tick(&mut self, now: Instant) -> Option<Instant> {
         self.agent_hold_tick(now);
+        // (The wheel's glide in any window still moving.)
+        let mut gliding = false;
+        for w in &mut self.windows {
+            gliding |= w.ed.glide(now);
+        }
+        self.gliding = gliding;
         self.ai_read_tick(now);
         self.chat_queue_tick();
         self.note_edit();
@@ -7399,8 +7408,9 @@ impl App for Workbench {
         let slider_tick = self.slider_wake.filter(|t| *t > now).map(|t| t + Duration::from_millis(20));
         // (Marks fading, a read sweeping: drawn again as they go.)
         let ai_tick = (self.ai_reading.is_some() || self.ai_working()).then(|| now + Duration::from_millis(50));
+        let glide_tick = self.gliding.then(|| now + Duration::from_millis(16));
         let hold_tick = self.agent_hold.as_ref().filter(|h| !h.held).map(|h| h.last + AGENT_QUIET);
-        [next, msg_tick, poll, term_tick, idle_term, lsp_tick, tip_tick, lively, slider_tick, hold_tick, ai_tick].into_iter().flatten().min()
+        [next, msg_tick, poll, term_tick, idle_term, lsp_tick, tip_tick, lively, slider_tick, hold_tick, ai_tick, glide_tick].into_iter().flatten().min()
     }
 
     fn render(&mut self, surf: &mut Surface) {
@@ -10570,6 +10580,35 @@ mod tests {
         let ed = &wb.windows.iter().rev().find(|w| w.special.is_none()).unwrap().ed;
         assert!(ed.agent_marks.contains_key(&ed.scroll_y));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_wheel_glides_on_more_in_a_long_file() {
+        let coast = |lines: usize| -> usize {
+            let (dir, mut wb) = project(&format!("glide{lines}"));
+            let text: String = (0..lines).map(|i| format!("line {i}\n")).collect();
+            std::fs::write(dir.join("t.txt"), text).unwrap();
+            wb.open_path(&dir.join("t.txt"));
+            let mut surf = Surface::new(120, 40);
+            wb.render(&mut surf);
+            let at = wb.windows.last().unwrap().win.inner();
+            let p = Point::new(at.x + 10, at.y + 5);
+            for _ in 0..5 {
+                wb.event(Event::Mouse(MouseEvent { kind: MouseKind::ScrollDown, pos: p, mods: Mods::NONE }));
+            }
+            let turned = wb.windows.last().unwrap().ed.scroll_y;
+            let t0 = Instant::now();
+            for k in 1..=300 {
+                wb.tick(t0 + Duration::from_millis(16 * k));
+            }
+            let after = wb.windows.last().unwrap().ed.scroll_y;
+            assert!(!wb.windows.last().unwrap().ed.gliding(), "it stops");
+            let _ = std::fs::remove_dir_all(&dir);
+            after - turned
+        };
+        let short = coast(300);
+        let long = coast(20_000);
+        assert!(short > 0 && long > short * 5, "glides on: {short} lines in a short file, {long} in a long one");
     }
 
     #[test]
