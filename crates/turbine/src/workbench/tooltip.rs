@@ -100,7 +100,7 @@ impl Workbench {
                 let link = self.tip.link_rects.borrow().iter().find(|(lr, _)| lr.contains(m.pos)).map(|(_, t)| t.clone());
                 match link {
                     // (A web page from a hover: the hover's window, the page in it.)
-                    Some(t) if self.tip.md.is_some() && (t.starts_with("http://") || t.starts_with("https://")) => {
+                    Some(t) if self.tip.md.is_some() && (t.starts_with("http://") || t.starts_with("https://") || t.starts_with("cref:")) => {
                         self.tip_to_window(r);
                         if let Some(id) = self.windows.last().map(|w| w.win.id) {
                             self.doc_link(id, &t);

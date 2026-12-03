@@ -60,7 +60,8 @@ pub fn summary(name: &str) -> Option<String> {
 /// One reference's page for a name, kept on disk (a "none" for a name it
 /// hasn't; offline, nothing kept, so it's asked again later).
 fn from_source(src: Source, name: &str, agent: &ureq::Agent) -> Option<String> {
-    let dir = cache_dir().join(src.key());
+    // ("-2": kept since its links to other functions were kept too.)
+    let dir = cache_dir().join(format!("{}-2", src.key()));
     let cache = dir.join(format!("{name}.md"));
     if let Ok(t) = std::fs::read_to_string(&cache) {
         return (t != "none").then_some(t);
@@ -151,6 +152,9 @@ fn watcom_markdown(html: &str, name: &str) -> Option<String> {
     }
     if let Some(r) = watcom_part(entry, "Returns:").map(|r| paragraphs(&r)).and_then(|p| p.into_iter().next()) {
         md.push_str(&format!("\n**Returns:** {r}\n"));
+    }
+    if let Some(r) = watcom_part(entry, "See Also:").map(|r| paragraphs(&r).join(" ")).filter(|r| !r.is_empty()) {
+        md.push_str(&format!("\n**See also:** {r}\n"));
     }
     md.push_str(&format!("\n[{name} in the Open Watcom C Library Reference]({WATCOM}#{name})\n"));
     Some(md)
@@ -267,6 +271,7 @@ fn section(html: &str, id: &str) -> Option<String> {
 
 /// HTML to text: tags dropped, entities read.
 fn plain(h: &str) -> String {
+    let h = &linkify(h);
     let mut out = String::new();
     let mut in_tag = false;
     for c in h.chars() {
@@ -278,6 +283,39 @@ fn plain(h: &str) -> String {
         }
     }
     out.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&nbsp;", " ").replace("&amp;", "&")
+}
+
+/// Links to other functions' pages ("See section memmove", memmove(3),
+/// Watcom's See Also) as Markdown links to their summaries: cref:memmove.
+/// Other links: their words only.
+fn linkify(h: &str) -> String {
+    let mut out = String::new();
+    let mut rest = h;
+    while let Some(at) = rest.find("<a ").or_else(|| rest.find("<A ")).map(|a| {
+        // (Whichever comes first.)
+        let b = rest.find("<A ").unwrap_or(usize::MAX);
+        let c = rest.find("<a ").unwrap_or(usize::MAX);
+        a.min(b).min(c)
+    }) {
+        out.push_str(&rest[..at]);
+        let tag = &rest[at..];
+        let Some(close) = tag.find('>') else { break };
+        let Some(end) = tag[close..].find("</a>").or_else(|| tag[close..].find("</A>")).map(|e| e + close) else { break };
+        let text = &tag[close + 1..end];
+        let words = text.replace("&lt;", "<").replace("&gt;", ">");
+        let words = words.trim();
+        // (A function's name, maybe with its man section: memmove(3).)
+        let name = words.split('(').next().unwrap_or("").trim();
+        let is_name = !name.is_empty() && name.len() <= 64 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !text.contains('<');
+        if is_name && tag[..close].to_ascii_lowercase().contains("href") {
+            out.push_str(&format!("[{words}](cref:{name})"));
+        } else {
+            out.push_str(text);
+        }
+        rest = &tag[end + 4..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Paragraphs (blank-line separated), each joined into one line.
@@ -305,6 +343,9 @@ fn to_markdown(html: &str, name: &str, sec: &str, url: &str) -> Option<String> {
     }
     if let Some(r) = section(html, "RETURN_VALUE").map(|r| paragraphs(&r)).and_then(|p| p.into_iter().next()) {
         md.push_str(&format!("\n**Returns:** {r}\n"));
+    }
+    if let Some(r) = section(html, "SEE_ALSO").map(|r| paragraphs(&r).join(" ")).filter(|r| !r.is_empty()) {
+        md.push_str(&format!("\n**See also:** {r}\n"));
     }
     md.push_str(&format!("\n[{name}({sec}) on man7.org]({url})\n"));
     Some(md)
@@ -415,6 +456,13 @@ None.
         let md = summary_from("_dos_getvect", &[Source::Watcom]).expect("its entry");
         println!("{md}");
         assert!(md.contains("interrupt vector"));
+    }
+
+    #[test]
+    fn links_to_functions_become_their_summaries() {
+        assert_eq!(linkify(r#"use memmove instead. See section <A HREF="libc_521.html#SEC1">memmove</A>."#), "use memmove instead. See section [memmove](cref:memmove).");
+        assert_eq!(linkify(r##"<a href="../man3/memmove.3.html">memmove(3)</a>, <a href="#top">top &gt;</a>"##), "[memmove(3)](cref:memmove), top &gt;");
+        assert!(plain(r#"See <A HREF="libc_1.html">memmove</A>"#).contains("[memmove](cref:memmove)"));
     }
 
     #[test]

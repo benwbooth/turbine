@@ -206,6 +206,20 @@ impl Workbench {
                     None => self.say("This page is the hover itself: its links open in the browser with ◄Browser› once followed"),
                 }
             }
+            // (Another C library function's summary, in this window.)
+            t if t.starts_with("cref:") => {
+                let name = t["cref:".len()..].to_string();
+                let file = self.windows.iter().rev().find(|w| w.special.is_none() && w.term.is_none() && w.dock.is_none()).and_then(|w| w.ed.doc.path.clone());
+                let root = self.shell.explorer.root.clone();
+                let (tx, rx) = std::sync::mpsc::channel();
+                let n = name.clone();
+                std::thread::spawn(move || {
+                    let toolchain = file.and_then(|f| turbine_services::dos::toolchain(&f, &root));
+                    let _ = tx.send(turbine_services::mandoc::summary_from(&n, &turbine_services::mandoc::sources_for(toolchain)).ok_or_else(|| format!("no reference has {n}")));
+                });
+                self.docwins.loading = Some((id, t.to_string(), rx));
+                self.say(format!("Looking up {name}…"));
+            }
             t if t.starts_with("http://") || t.starts_with("https://") => {
                 let (page, frag) = t.split_once('#').map(|(p, f)| (p, Some(f))).unwrap_or((t, None));
                 // (A part of the page shown: there, without fetching it again.)
@@ -253,11 +267,17 @@ impl Workbench {
         match r {
             Ok(md) if !md.trim().is_empty() => {
                 self.doc_remember(id);
+                // (A function's summary: titled by its name; Browser opens
+                // the reference page it came from.)
+                let (title, page_url) = match url.strip_prefix("cref:") {
+                    Some(name) => (name.to_string(), md.rsplit("](").next().and_then(|r| r.split(')').next()).filter(|u| u.starts_with("http")).map(str::to_string)),
+                    None => (page_title(&md, &url), Some(url.clone())),
+                };
                 let n = self.docwins.nav.get_mut(&id).unwrap();
                 n.pages.truncate(n.at + 1);
-                n.pages.push(DocPage { title: page_title(&md, &url), url: Some(url.clone()), md, line: 0 });
+                n.pages.push(DocPage { title, url: page_url, md, line: 0 });
                 n.at += 1;
-                let jump = url.split_once('#').map(|(_, f)| format!("#{f}")).unwrap_or_else(|| "@0".into());
+                let jump = url.split_once('#').filter(|_| !url.starts_with("cref:")).map(|(_, f)| format!("#{f}")).unwrap_or_else(|| "@0".into());
                 self.doc_show(id, Some(jump));
                 self.message = None;
             }

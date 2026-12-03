@@ -11238,8 +11238,8 @@ mod tests {
         // Its man page's summary (kept on disk) under clangd's words.
         let (dir, mut wb) = project("manhover");
         let cache = dir.join("man");
-        std::fs::create_dir_all(cache.join("man7")).unwrap();
-        std::fs::write(cache.join("man7/printf.md"), "**printf(3)** — formatted output conversion\n\nWrites to stdout.\n").unwrap();
+        std::fs::create_dir_all(cache.join("man7-2")).unwrap();
+        std::fs::write(cache.join("man7-2/printf.md"), "**printf(3)** — formatted output conversion\n\nWrites to stdout.\n").unwrap();
         turbine_services::mandoc::set_cache_dir(cache.clone());
         std::fs::write(dir.join("a.c"), "int main(void) { printf(\"hi\"); }\n").unwrap();
         wb.open_path(&dir.join("a.c"));
@@ -11252,6 +11252,19 @@ mod tests {
         wait_until(&mut wb, "the tip", |wb| wb.tip.shown.is_some());
         let shown = wb.tip.shown.as_ref().unwrap().1.clone();
         assert!(shown.contains("printf") && shown.contains("formatted output conversion") && shown.contains("Writes to stdout."), "{shown}");
+        // A link to another function in a summary: its summary in the
+        // window, Back to the first.
+        std::fs::write(cache.join("man7-2/memmove.md"), "**memmove(3)** — copy memory area\n\nCopies, overlapping or not.\n\n[memmove(3) on man7.org](https://man7.org/m.html)\n").unwrap();
+        let d = wb.desktop();
+        wb.open_doc_window("memcpy", "Use [memmove](cref:memmove) for overlaps.", Rect::new(d.x + 10, d.y + 2, 10, 1));
+        let id = wb.windows.last().unwrap().win.id;
+        assert!(wb.doc_link(id, "cref:memmove"));
+        wait_until(&mut wb, "memmove's page", |wb| !wb.docwins.busy());
+        assert_eq!(wb.windows.last().unwrap().win.title, "memmove");
+        assert!(matches!(wb.preview.previews[&id].kind, preview::PageKind::Doc { back: true, browser: true, .. }));
+        wb.doc_go(id, -1);
+        assert_eq!(wb.windows.last().unwrap().win.title, "memcpy");
+        wb.close_tip_windows(None);
         // The project's own function: Explain with AI asks the chat.
         wb.ai_explain("play_sfx");
         assert_eq!(wb.shell.focus, Focus::Chat);
