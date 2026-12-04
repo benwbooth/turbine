@@ -15,6 +15,7 @@ mod asks;
 mod build;
 mod chat_attach;
 mod chat_present;
+mod disk_watch;
 mod chat_pickers;
 mod chat_store;
 mod chat_threads;
@@ -673,6 +674,8 @@ pub struct Workbench {
     chat_code: chat_present::CodeCache,
     /// The width the chat's tables were laid out for.
     chat_present_w: usize,
+    /// Open files changed on disk: noticed, reloaded.
+    disk: disk_watch::DiskWatch,
     /// Input the lock kept from the IDE: it flashes.
     lock_flash: Option<Instant>,
     /// The person scrolled or looked away from where the AI works: the
@@ -1341,6 +1344,7 @@ impl Workbench {
             chat_queue: Vec::new(),
             chat_code: Default::default(),
             chat_present_w: 0,
+            disk: Default::default(),
             lock_flash: None,
             ai_view_left: false,
             ai_window: None,
@@ -7318,6 +7322,7 @@ impl App for Workbench {
         self.welcome_tick();
         self.loading_tick();
         self.restore_tick();
+        self.disk_watch_tick();
         // (The Open dialog's folder and file details, read in the background.)
         if let (Some(f), Some(d)) = (&mut self.file_dlg, &mut self.dialog) {
             if d.kind == "filedlg" {
@@ -10781,6 +10786,37 @@ mod tests {
         // A right-click anywhere in the box: its menu.
         wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Down(Button::Right), pos: Point::new(r.right(), r.y), mods: Mods::NONE }));
         assert!(wb.status_menu.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_changed_on_disk_is_reloaded_unless_edited() {
+        let (dir, mut wb) = project("diskwatch");
+        let f = dir.join("notes.md");
+        wb.open_path(&f);
+        let look = |wb: &mut Workbench| {
+            wb.disk.at = None;
+            wb.tick(Instant::now());
+            wait_until(wb, "the disk's answer", |wb| !wb.disk_pending());
+        };
+        look(&mut wb);
+        // Changed by something else: the editor shows it.
+        std::fs::write(&f, "# Notes\n\nwritten by the AI\n").unwrap();
+        let later = std::time::SystemTime::now() + Duration::from_secs(5);
+        std::fs::File::options().write(true).open(&f).unwrap().set_modified(later).unwrap();
+        look(&mut wb);
+        let text = |wb: &Workbench| wb.windows.iter().find(|w| w.ed.doc.path.as_deref() == Some(f.as_path())).unwrap().ed.doc.rope.to_string();
+        assert_eq!(text(&wb), "# Notes\n\nwritten by the AI\n");
+        assert!(!wb.windows.iter().find(|w| w.ed.doc.path.as_deref() == Some(f.as_path())).unwrap().ed.doc.dirty);
+        // With unsaved edits: they're kept.
+        let w = wb.windows.iter_mut().find(|w| w.ed.doc.path.as_deref() == Some(f.as_path())).unwrap();
+        let end = w.ed.doc.rope.len_chars();
+        w.ed.doc.insert(end, "mine\n", end);
+        std::fs::write(&f, "other\n").unwrap();
+        std::fs::File::options().write(true).open(&f).unwrap().set_modified(later + Duration::from_secs(5)).unwrap();
+        wb.message = None;
+        look(&mut wb);
+        assert!(text(&wb).ends_with("mine\n"), "{}", text(&wb));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
