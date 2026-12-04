@@ -10816,6 +10816,14 @@ mod tests {
         wb.message = None;
         look(&mut wb);
         assert!(text(&wb).ends_with("mine\n"), "{}", text(&wb));
+        // Deleted: its window closes (no unsaved edits), its problems with it.
+        let g = dir.join("gone.c");
+        std::fs::write(&g, "int x;\n").unwrap();
+        wb.open_path(&g);
+        look(&mut wb);
+        std::fs::remove_file(&g).unwrap();
+        look(&mut wb);
+        assert!(!wb.windows.iter().any(|w| w.ed.doc.path.as_deref() == Some(g.as_path())), "closed");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

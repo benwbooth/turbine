@@ -2,13 +2,15 @@
 //! as VS Code does, one with no unsaved edits shows the disk's text (one
 //! edit, so Undo goes back; the cursor's line kept), one with edits keeps
 //! them and says the file changed. Looked at every two seconds, off the UI
-//! thread; a file Turbine itself saved matches and is just noted.
+//! thread; a file Turbine itself saved matches and is just noted. A file
+//! deleted: its window closes (with no unsaved edits; else it stays, said).
 
 use super::*;
 use std::time::SystemTime;
 
-/// A file's state on disk: when it changed, and its text if that's new.
-type Seen = (u32, PathBuf, SystemTime, Option<String>);
+/// A file's state on disk: when it changed (None: it's gone), and its text
+/// if that's new.
+type Seen = (u32, PathBuf, Option<SystemTime>, Option<String>);
 
 #[derive(Default)]
 pub(super) struct DiskWatch {
@@ -60,15 +62,23 @@ impl Workbench {
         std::thread::spawn(move || {
             let mut out = Vec::new();
             for (id, path, known) in files {
-                let Ok(when) = std::fs::metadata(&path).and_then(|m| m.modified()) else { continue };
+                let when = match std::fs::metadata(&path).and_then(|m| m.modified()) {
+                    Ok(w) => w,
+                    // (Deleted since it was seen.)
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound && known.is_some() => {
+                        out.push((id, path, None, None));
+                        continue;
+                    }
+                    Err(_) => continue,
+                };
                 match known {
                     // (First seen: noted.)
-                    None => out.push((id, path, when, None)),
+                    None => out.push((id, path, Some(when), None)),
                     Some(k) if k == when => {}
                     // (Changed: its text, read as a file is opened.)
                     Some(_) => {
                         let text = std::fs::read(&path).ok().filter(|b| b.len() < 16 << 20).map(|b| turbine_text::encoding::decode(&b).text);
-                        out.push((id, path, when, text));
+                        out.push((id, path, Some(when), text));
                     }
                 }
             }
@@ -76,7 +86,22 @@ impl Workbench {
         });
     }
 
-    fn disk_seen(&mut self, id: u32, path: PathBuf, when: SystemTime, text: Option<String>) {
+    /// A window's file deleted: closed (its problems go with it), unless
+    /// it has edits not saved - those stay, and it says so.
+    fn disk_gone(&mut self, id: u32, path: &Path) {
+        self.disk.seen.remove(&id);
+        let Some(w) = self.windows.iter().find(|w| w.win.id == id && w.ed.doc.path.as_deref() == Some(path)) else { return };
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if w.ed.doc.dirty {
+            self.say(format!("{name} was deleted on disk - your unsaved copy is kept (save it to keep it)"));
+            return;
+        }
+        self.close_windows(&[id]);
+        self.say(format!("{name} was deleted on disk: closed"));
+    }
+
+    fn disk_seen(&mut self, id: u32, path: PathBuf, when: Option<SystemTime>, text: Option<String>) {
+        let Some(when) = when else { return self.disk_gone(id, &path) };
         self.disk.seen.insert(id, (path.clone(), when));
         let Some(text) = text else { return };
         let Some(w) = self.windows.iter_mut().find(|w| w.win.id == id && w.ed.doc.path.as_deref() == Some(path.as_path())) else { return };

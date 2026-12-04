@@ -41,7 +41,7 @@ impl Workbench {
     }
 
     /// Close these windows (a changed one is kept, and said so).
-    fn close_windows(&mut self, ids: &[u32]) {
+    pub(super) fn close_windows(&mut self, ids: &[u32]) {
         let dirty = ids.iter().filter(|id| self.windows.iter().any(|w| w.win.id == **id && w.ed.doc.dirty)).count();
         let gone: HashSet<u32> = ids.iter().copied().filter(|id| !self.windows.iter().any(|w| w.win.id == *id && w.ed.doc.dirty)).collect();
         self.windows.retain(|w| !gone.contains(&w.win.id));
