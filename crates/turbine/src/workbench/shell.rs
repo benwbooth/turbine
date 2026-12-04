@@ -233,7 +233,9 @@ impl Workbench {
 
     /// The window being edited: the front window that isn't docked.
     pub(super) fn editor_index(&self) -> Option<usize> {
-        self.windows.iter().rposition(|w| w.dock.is_none())
+        // (A tooltip's popup isn't the editor: the one under it is - the
+        // Outline, breadcrumbs and commands stay with it.)
+        self.windows.iter().rposition(|w| w.dock.is_none() && !self.is_tip_window(w.win.id))
     }
 
 

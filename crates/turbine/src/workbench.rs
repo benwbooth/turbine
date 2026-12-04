@@ -9921,6 +9921,16 @@ mod tests {
         wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Up(Button::Left), pos: at, mods: Mods::NONE }));
         let ed = &wb.windows.iter().rev().find(|w| w.ed.doc.path.as_deref() == Some(dir.join("src/main.rs").as_path())).unwrap().ed;
         assert_eq!(ed.cursor_line_col().0, wb.shell.outline.lines[row], "the cursor at the item");
+        // A tooltip made a window over it: the Outline stays with the file.
+        {
+            let d = wb.desktop();
+            wb.open_doc_window("main", "# main\n\nwords\n", Rect::new(d.x + 10, d.y + 2, 10, 1));
+            let mut surf = Surface::new(120, 36);
+            wb.render(&mut surf);
+            wb.tick(Instant::now());
+            assert!(wb.shell.outline.list.rows.iter().any(|r| r.text.contains("main")), "the Outline kept");
+            wb.close_tip_windows(None);
+        }
         // Timeline: a click on its title opens it; it lists the commit.
         let th = secs[2].1;
         wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Down(Button::Left), pos: Point::new(th.x + 3, th.y), mods: Mods::NONE }));
@@ -11476,6 +11486,8 @@ mod tests {
         assert_eq!(w.win.title, "PathBuf");
         assert!(w.win.closable && !w.win.zoomed);
         let id = w.win.id;
+        // The editor under it is still the front editor (the Outline stays with it).
+        assert!(wb.editor_index().is_some_and(|i| wb.windows[i].win.id != id));
         // A popup, not an editor: not in Open Editors, no tab, not kept.
         wb.update_open_editors();
         assert!(!wb.shell.open_editors.rows.iter().any(|r| r.text == "PathBuf"), "{:?}", wb.shell.open_editors.rows.iter().map(|r| r.text.clone()).collect::<Vec<_>>());
