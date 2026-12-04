@@ -1,5 +1,5 @@
 //! Indent guides, as VS Code draws them: a faint │ at each indent level
-//! inside a line's leading whitespace; blank lines inside a block keep the
+//! inside a line's leading whitespace (but the first, at column 0); blank lines inside a block keep the
 //! guides of the lines around them; the guide of the block the cursor is in
 //! brighter.
 
@@ -51,7 +51,8 @@ impl EditorView {
                 up.min(down)
             }
         };
-        (0..indent).step_by(step).collect()
+        // (None at column 0: against the gutter it only reads as its edge.)
+        (step..indent).step_by(step).collect()
     }
 
     /// The cursor's block's guide: (column, first line, last line) — the
@@ -70,6 +71,9 @@ impl EditorView {
             return None;
         }
         let col = (level_ind - 1) / step * step;
+        if col == 0 {
+            return None;
+        }
         let inside = |ed: &Self, l: usize| ed.line_indent(l).is_none_or(|i| i > col);
         let start = if next > ind { line + 1 } else { line };
         let mut first = start;
@@ -97,14 +101,18 @@ mod tests {
     fn guides_at_each_level_and_through_blank_lines() {
         let mut ed = EditorView::new(Document::from_str("fn a() {\n    if x {\n        y();\n\n        z();\n    }\n}\n"));
         assert_eq!(ed.guide_cols(0), Vec::<usize>::new());
-        assert_eq!(ed.guide_cols(1), vec![0]);
-        assert_eq!(ed.guide_cols(2), vec![0, 4]);
-        assert_eq!(ed.guide_cols(3), vec![0, 4], "a blank line keeps its block's guides");
+        // (None at column 0, by the gutter.)
+        assert_eq!(ed.guide_cols(1), Vec::<usize>::new());
+        assert_eq!(ed.guide_cols(2), vec![4]);
+        assert_eq!(ed.guide_cols(3), vec![4], "a blank line keeps its block's guides");
         // The cursor in y(): the `if` block's guide (column 4), lines 2 to 4.
         ed.cursor = ed.doc.rope.line_to_char(2) + 9;
         assert_eq!(ed.active_guide(), Some((4, 2, 4)));
         // On `if x {`: its inside's guide.
         ed.cursor = ed.doc.rope.line_to_char(1) + 4;
         assert_eq!(ed.active_guide(), Some((4, 2, 4)));
+        // In the outer block: its guide would be column 0, so none.
+        ed.cursor = ed.doc.rope.line_to_char(5) + 4;
+        assert_eq!(ed.active_guide(), None);
     }
 }
