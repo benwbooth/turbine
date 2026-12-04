@@ -187,6 +187,10 @@ fn main() {
 /// (a script and the demo run in that one only).
 fn make_workbench(args: &Args, first: bool) -> (Workbench, Option<PathBuf>) {
     let mut wb = Workbench::new(&args.files);
+    // (Scrolling Fast, unless the settings say otherwise; tests keep Normal.)
+    if !args.headless {
+        turbine_ui::editor::SCROLL_SPEED.store(2, std::sync::atomic::Ordering::Relaxed);
+    }
     // (In a terminal the wheel moves the text and stops: no momentum.)
     if args.serve.is_none() && !args.headless {
         wb.set_wheel_momentum(false);

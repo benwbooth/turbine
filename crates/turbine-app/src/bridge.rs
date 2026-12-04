@@ -137,6 +137,8 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
 /// Set up the workbench (files to open, automation socket, AI).
 pub fn init(files: &[PathBuf]) {
     let mut wb = Workbench::new(files);
+    // (Scrolling Fast, unless the settings say otherwise.)
+    turbine_ui::editor::SCROLL_SPEED.store(2, std::sync::atomic::Ordering::Relaxed);
     // (The app draws pictures itself, and its own title bar unless turned off.)
     wb.set_images_inline(true);
     wb.default_own_title_bar(true);

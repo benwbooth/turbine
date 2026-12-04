@@ -96,6 +96,14 @@ pub use structure::Structure;
 pub const MINIMAP_W: i32 = 10;
 const MINIMAP_LINES: usize = 4;
 
+/// Lines a scroll step moves, times this (the Scroll speed setting): a
+/// trackpad's step moves this many, a wheel's notch three times this.
+pub static SCROLL_SPEED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+
+fn scroll_speed() -> isize {
+    SCROLL_SPEED.load(std::sync::atomic::Ordering::Relaxed).clamp(1, 10) as isize
+}
+
 /// How long an AI's read or changed line stays marked.
 pub const AGENT_MARK_FOR: std::time::Duration = std::time::Duration::from_secs(4);
 
@@ -1000,7 +1008,7 @@ impl EditorView {
             }
             // (Fingers on a trackpad: a line a step, following them.)
             MouseKind::ScrollUp | MouseKind::ScrollDown if self.area.contains(ev.pos) && self.touch_held => {
-                let n = if ev.kind == MouseKind::ScrollUp { -1 } else { 1 };
+                let n = if ev.kind == MouseKind::ScrollUp { -scroll_speed() } else { scroll_speed() };
                 self.scroll_y = self.step_visible(self.scroll_y, n);
                 self.stop_glide();
                 let now = std::time::Instant::now();
@@ -1011,12 +1019,12 @@ impl EditorView {
                 true
             }
             MouseKind::ScrollUp if self.area.contains(ev.pos) => {
-                self.scroll_y = self.step_visible(self.scroll_y, -3);
+                self.scroll_y = self.step_visible(self.scroll_y, -3 * scroll_speed());
                 self.wheel_turned(-1.0);
                 true
             }
             MouseKind::ScrollDown if self.area.contains(ev.pos) => {
-                self.scroll_y = self.step_visible(self.scroll_y, 3);
+                self.scroll_y = self.step_visible(self.scroll_y, 3 * scroll_speed());
                 self.wheel_turned(1.0);
                 true
             }

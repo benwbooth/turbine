@@ -5,6 +5,9 @@
 
 use super::*;
 
+/// The Scroll speed setting's choices (1x to 4x).
+const SCROLL_SPEEDS: [&str; 4] = ["Normal", "Fast", "Faster", "Fastest"];
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Kind {
     Bool,
@@ -60,6 +63,7 @@ const DEFS: &[Def] = &[
     Def { key: "chat_model", category: "AI", label: "Chat model", description: "The model for the chat, Ctrl+K and the agent (from hearth's AI hub, or Ollama / llama.cpp).", kind: Kind::Choice },
     Def { key: "thinking", category: "AI", label: "Thinking", description: "How hard a reasoning model thinks before it answers: Default (the model's own way), Off, Low, Medium or High. More is slower; you watch it think in the chat.", kind: Kind::Choice },
     Def { key: "chat_agent", category: "AI", label: "Chat sends to the agent", description: "The chat field starts in Agent mode (Ctrl+. switches it).", kind: Kind::Bool },
+    Def { key: "scroll_speed", category: "Editor", label: "Scroll speed", description: "How far the wheel and trackpad move the text: Normal (a trackpad's step a line, a wheel's notch three), Fast (twice that, the default), Faster (three times) or Fastest (four times).", kind: Kind::Choice },
     Def { key: "agent_speed", category: "Agent", label: "AI typing speed", description: "How fast the AI types as it works the IDE, so you can watch it: Slow (30 characters a second), Steady (60), Fast (120, the default), Very Fast (400) or Instant. Also AI > Typing Speed.", kind: Kind::Choice },
 ];
 
@@ -111,6 +115,7 @@ impl Workbench {
             "thinking" => self.chat_thinking.clone().map_or("Default".into(), |t| super::chat_pickers::THINKING.iter().find(|(k, _)| *k == t).map_or(t.clone(), |(_, l)| l.to_string())),
             "chat_agent" => b(self.shell.chat_agent),
             "agent_speed" => super::chat_pickers::speed_label(self.driver.cps),
+            "scroll_speed" => SCROLL_SPEEDS.get(turbine_ui::editor::SCROLL_SPEED.load(std::sync::atomic::Ordering::Relaxed).saturating_sub(1)).unwrap_or(&"Fast").to_string(),
             _ => String::new(),
         }
     }
@@ -125,6 +130,7 @@ impl Workbench {
             "chat_model" => self.ai.as_ref().map(|a| a.models.iter().filter(|m| m.chat).map(|m| m.name.clone()).collect()).unwrap_or_default(),
             "thinking" => super::chat_pickers::THINKING.iter().map(|(_, l)| l.to_string()).collect(),
             "agent_speed" => super::chat_pickers::SPEEDS.iter().map(|(_, n, _)| n.to_string()).collect(),
+            "scroll_speed" => SCROLL_SPEEDS.iter().map(|s| s.to_string()).collect(),
             _ => Vec::new(),
         }
     }
@@ -277,6 +283,12 @@ impl Workbench {
                     self.driver.cps = n;
                 }
             }
+            "scroll_speed" => {
+                let n = SCROLL_SPEEDS.iter().position(|s| s.eq_ignore_ascii_case(value.trim())).map(|i| i + 1).or_else(|| value.trim().parse::<usize>().ok());
+                if let Some(n) = n {
+                    turbine_ui::editor::SCROLL_SPEED.store(n.clamp(1, 10), std::sync::atomic::Ordering::Relaxed);
+                }
+            }
             _ => {}
         }
         self.sync_menu_checks();
@@ -308,6 +320,7 @@ impl Workbench {
             "thinking": self.chat_thinking,
             "chat_agent": self.shell.chat_agent,
             "agent_speed": self.driver.cps,
+            "scroll_speed": turbine_ui::editor::SCROLL_SPEED.load(std::sync::atomic::Ordering::Relaxed),
             "line_numbers": self.shell.line_numbers,
             "tab_size": turbine_ui::editor::tab_width(),
             "insert_spaces": turbine_ui::editor::indentation().1,
@@ -399,6 +412,9 @@ impl Workbench {
         }
         if let Some(b) = v["chat_agent"].as_bool() {
             self.shell.chat_agent = b;
+        }
+        if let Some(n) = v["scroll_speed"].as_u64() {
+            turbine_ui::editor::SCROLL_SPEED.store((n as usize).clamp(1, 10), std::sync::atomic::Ordering::Relaxed);
         }
         if let Some(n) = v["agent_speed"].as_f64() {
             // (The old default, kept by an older Turbine: the new one.)
