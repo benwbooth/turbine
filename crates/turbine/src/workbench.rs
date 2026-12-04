@@ -250,6 +250,8 @@ fn thinking_runs(doc: &Document) -> Vec<(usize, usize)> {
 
 /// The button back to where the AI works.
 const AI_BACK: &str = "↩ Back to AI";
+/// The button beside the lock that stops the AI (as Esc does).
+const AI_STOP: &str = "■ STOP";
 /// How long the AI's view takes to sweep through what it reads.
 const AI_READ_FOR: Duration = Duration::from_millis(1500);
 
@@ -2741,7 +2743,7 @@ impl Workbench {
                 return;
             }
             // (Kept, and shown, until the AI is done: then it's sent.)
-            self.append_chat(&format!("\n## You\n\n{shown}\n\n*(Sent to the AI when it finishes what it's doing)*\n\n"));
+            self.append_chat(&format!("\n## You\n\n{shown}\n\n*(Sent to the AI when it finishes what it's doing - Stop or Esc sends it now)*\n\n"));
             self.chat_queue.push(for_model.to_string());
             self.say("The AI gets this when it's done");
             return;
@@ -5289,6 +5291,7 @@ impl Workbench {
         let paused = self.driver.paused;
         let on_lock = |wb: &Self, p: Point| wb.lock_rect().is_some_and(|r| r.contains(p));
         let on_back = |wb: &Self, p: Point| wb.ai_back_rect().is_some_and(|r| r.contains(p));
+        let on_stop = |wb: &Self, p: Point| wb.ai_stop_rect().is_some_and(|r| r.contains(p));
         let in_chat = |wb: &Self, p: Point| wb.chat_part_rect().is_some_and(|r| r.contains(p));
         match ev {
             // Back to where the AI works.
@@ -5297,6 +5300,14 @@ impl Workbench {
                 true
             }
             Event::Mouse(m) if on_back(self, m.pos) => !matches!(m.kind, MouseKind::Moved),
+            // Stop: the AI's turn ends (what you sent meanwhile goes to it).
+            Event::Mouse(MouseEvent { kind: MouseKind::Down(_), pos, .. }) if on_stop(self, *pos) => {
+                self.driver.cancel();
+                self.say("Agent stopped");
+                self.stop_agent("you clicked Stop");
+                true
+            }
+            Event::Mouse(m) if on_stop(self, m.pos) => !matches!(m.kind, MouseKind::Moved),
             // The lock: a click pauses the AI (the IDE is yours), another
             // lets it go on.
             Event::Mouse(MouseEvent { kind: MouseKind::Down(_), pos, .. }) if on_lock(self, *pos) => {
@@ -5397,6 +5408,14 @@ impl Workbench {
         Some(Rect::new((d.right() - 2 - w).max(d.x), d.bottom() - 4, w, 3))
     }
 
+    /// Stop, left of the lock.
+    fn ai_stop_rect(&self) -> Option<Rect> {
+        let lock = self.lock_rect()?;
+        let d = self.desktop();
+        let w = str_width(AI_STOP) as i32 + 4;
+        (lock.x - 1 - w >= d.x).then(|| Rect::new(lock.x - 1 - w, lock.y, w, 3))
+    }
+
     /// "Back to AI", above the lock, once the person has looked away.
     fn ai_back_rect(&self) -> Option<Rect> {
         if !self.ai_view_left {
@@ -5473,6 +5492,13 @@ impl Workbench {
         turbine_ui::frame::draw_frame(c, r, turbine_ui::theme::DOUBLE, st);
         let x = r.x + (r.w - str_width(&label) as i32) / 2;
         c.print(x.max(r.x + 1), r.y + 1, &label, st);
+        if let Some(b) = self.ai_stop_rect() {
+            let mut ss = Style::new(vga::WHITE, vga::RED);
+            ss.attrs.bold = true;
+            c.fill(b, " ", ss);
+            turbine_ui::frame::draw_frame(c, b, turbine_ui::theme::SINGLE, ss);
+            c.print(b.x + 2, b.y + 1, AI_STOP, ss);
+        }
         if let Some(b) = self.ai_back_rect() {
             let mut bs = Style::new(vga::BLACK, vga::LIGHT_CYAN);
             bs.attrs.bold = true;
@@ -11003,6 +11029,13 @@ mod tests {
         assert!(!wb.driver.busy() && wb.lock_rect().is_none());
         wb.event(Event::Key(KeyEvent::plain(Key::Char('z'))));
         assert!(wb.windows.last().unwrap().ed.doc.rope.to_string().contains('z'));
+        // The Stop button beside the lock stops it too.
+        wb.driver.queue.push_back(crate::agent::Step::WaitText("never shows".into(), Duration::from_secs(300)));
+        wb.tick(Instant::now());
+        let stop = wb.ai_stop_rect().expect("Stop shows beside the lock");
+        assert!(stop.right() < wb.lock_rect().unwrap().x + 1);
+        click(&mut wb, Point::new(stop.x + 2, stop.y + 1));
+        assert!(!wb.driver.busy() && wb.ai_stop_rect().is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

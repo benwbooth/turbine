@@ -508,6 +508,9 @@ impl Workbench {
         if let Some(r) = self.ai_back_rect().filter(|r| r.contains(p)) {
             return Some((r, "Go back to where the AI is working: the view follows it again".to_string()));
         }
+        if let Some(r) = self.ai_stop_rect().filter(|r| r.contains(p)) {
+            return Some((r, "Stop the AI (Esc does too): its turn ends, and anything you sent meanwhile goes to it".to_string()));
+        }
         // The AI's lock: what it means.
         if let Some(r) = self.lock_rect().filter(|r| r.contains(p)) {
             return Some((r, self.lock_tip().to_string()));

@@ -229,8 +229,8 @@ fn table(doc: &Document, run: &[usize], conceal: &mut [Vec<(u32, u32)>], spans: 
     }
 }
 
-/// A line's inline code (`x`) and bold (**x**): markers hidden, the words
-/// coloured.
+/// A line's inline code (`x`), bold (**x**) and italic (*x*): markers
+/// hidden, the words coloured.
 fn inline(line: &str, conceal: &mut Vec<(u32, u32)>, spans: &mut Vec<(u32, u32, u8)>) {
     let b = line.as_bytes();
     let mut i = 0;
@@ -250,6 +250,18 @@ fn inline(line: &str, conceal: &mut Vec<(u32, u32)>, spans: &mut Vec<(u32, u32, 
                 conceal.push((e as u32, (e + 2) as u32));
                 spans.push(((i + 2) as u32, e as u32, kind("type")));
                 i = e + 2;
+                continue;
+            }
+        }
+        // (Italic, *x*: the * against a word on its inner side only, so
+        // 2 * 3 and a*b*c stay as they are.)
+        if b[i] == b'*' && b.get(i + 1).is_some_and(|c| !c.is_ascii_whitespace() && *c != b'*') && (i == 0 || !b[i - 1].is_ascii_alphanumeric()) {
+            let close = (i + 2..b.len()).find(|&e| b[e] == b'*' && !b[e - 1].is_ascii_whitespace() && b.get(e + 1).is_none_or(|c| !c.is_ascii_alphanumeric() && *c != b'*'));
+            if let Some(e) = close {
+                conceal.push((i as u32, (i + 1) as u32));
+                conceal.push((e as u32, (e + 1) as u32));
+                spans.push(((i + 1) as u32, e as u32, kind("comment")));
+                i = e + 1;
                 continue;
             }
         }
@@ -317,6 +329,19 @@ mod tests {
         let doc = Document::from_str("| x | a long cell of words |\n");
         let (_, _, inlays) = present(&doc, &mut CodeCache::default(), 16);
         assert!(inlays[&0].iter().any(|(_, t)| t.starts_with('…')), "{:?}", inlays[&0]);
+    }
+
+    #[test]
+    fn italics_hide_their_stars_but_not_maths() {
+        let mut c = Vec::new();
+        let mut sp = Vec::new();
+        inline("*(Sent when it finishes)*", &mut c, &mut sp);
+        assert_eq!(c, vec![(0, 1), (24, 25)]);
+        for t in ["2 * 3 * 4", "a*b*c", "x = *p;"] {
+            let mut c = Vec::new();
+            inline(t, &mut c, &mut Vec::new());
+            assert!(c.is_empty(), "{t}: {c:?}");
+        }
     }
 
     #[test]
