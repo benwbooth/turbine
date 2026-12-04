@@ -513,6 +513,21 @@ static bool sliderShape(QPainter* p, char32_t c, const QRectF& r, const QColor& 
     return true;
 }
 
+// A glyph's outline (the font's shape), from its cell's top-left, kept.
+static const QPainterPath& glyphPath(const QFont& f, const QString& s, qreal ascent)
+{
+    static QHash<QString, QPainterPath> paths;
+    const QString key = s + QChar(0) + f.key() + QChar(0) + QString::number(ascent);
+    auto at = paths.find(key);
+    if (at == paths.end()) {
+        if (paths.size() > 2048) paths.clear();
+        QPainterPath path;
+        path.addText(QPointF(0, ascent), f, s);
+        at = paths.insert(key, path);
+    }
+    return *at;
+}
+
 // A cell's place on the screen's own pixels: the painter's transform and
 // the screen's scale (130%: a logical pixel is 1.3 of them) both counted,
 // its edges rounded to whole screen pixels - neighbours meet, no gaps -
@@ -706,12 +721,15 @@ void CellView::paintVga(QPainter* p)
                     // set on whole screen pixels - so a pane's sides and a
                     // scroll bar's track run on unbroken from row to row.
                     const QRectF snapped = onScreenPixels(p, QRectF(x * gw, y * gh, w * gw, gh));
+                    // (Its outline - the font's own shape - filled without
+                    // smoothing: its edges fall exactly on the cell's whole
+                    // pixels, no half-covered row where cells meet.)
                     p->save();
                     p->resetTransform();
                     p->translate(snapped.topLeft());
                     p->scale(snapped.width() / (w * gw), snapped.height() / gh);
-                    p->setPen(fg);
-                    p->drawText(QPointF(0, ascent), run);
+                    p->setRenderHint(QPainter::Antialiasing, false);
+                    p->fillPath(glyphPath(p->font(), run, ascent), fg);
                     p->restore();
                 } else if ((ch >= 0xE0B0 && ch <= 0xE0B7) || (ch >= 0x10FF00 && ch <= 0x10FF07)) {
                     // (Powerline's pieces fitted to the cell, on the screen's
