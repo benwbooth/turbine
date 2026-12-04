@@ -7972,8 +7972,10 @@ impl Workbench {
         self.draw_lock(&mut c, &theme);
         // The agent's pointer: the cell's colours inverted, as QBasic's
         // mouse cursor (on its blue, an orange block).
+        // (Kept while the AI works, between its steps too: gone and back
+        // looked like a jump.)
         if let Some(p) = self.driver.pointer {
-            if self.driver.busy() {
+            if self.driver.busy() || self.ai_working() {
                 c.invert_at(p);
             }
         }

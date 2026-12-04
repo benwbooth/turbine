@@ -162,8 +162,12 @@ impl Driver {
             match step {
                 Step::MoveTo(to) => {
                     let from = self.pointer.unwrap_or(Point::new(to.x, 0));
-                    let dist = ((to.x - from.x).abs() + (to.y - from.y).abs() * 2) as u64;
-                    let dur = if self.instant() { Duration::ZERO } else { Duration::from_millis((dist * 9).clamp(120, 600)) };
+                    let dist = ((to.x - from.x).abs() + (to.y - from.y).abs() * 2) as f64;
+                    // (Slow enough to follow with the eye: a quarter second
+                    // for a short hop to about a second across the screen,
+                    // longer at slower typing speeds.)
+                    let pace = (DEFAULT_CPS / self.cps.max(1.0)).clamp(0.5, 2.0);
+                    let dur = if self.instant() { Duration::ZERO } else { Duration::from_secs_f64(((dist * 0.014).clamp(0.25, 0.9)) * pace) };
                     self.glide = Some(Glide { from, to, start: now, dur });
                 }
                 Step::MoveToTarget(t) => {
@@ -389,6 +393,24 @@ fn human(c: &[char], out: &mut Vec<Step>) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_pointer_glides_slowly_enough_to_follow() {
+        let mut d = Driver::new();
+        d.pointer = Some(Point::new(0, 10));
+        d.queue.push_back(Step::MoveTo(Point::new(40, 10)));
+        let t0 = Instant::now();
+        let at = |d: &mut Driver, ms: u64| {
+            d.tick(t0 + Duration::from_millis(ms));
+            d.pointer.unwrap()
+        };
+        at(&mut d, 0);
+        // (40 cells at the default speed: over half a second, on its way
+        // at a quarter of a second, not there yet.)
+        let mid = at(&mut d, 250);
+        assert!(mid.x > 2 && mid.x < 38, "{mid:?}");
+        assert_eq!(at(&mut d, 800), Point::new(40, 10));
+    }
+
     /// Every point the pointer passes on a glide from `from` to `to`.
     fn path(from: Point, to: Point) -> Vec<Point> {
         let mut d = Driver::new();
@@ -397,7 +419,7 @@ mod tests {
         d.queue.push_back(Step::MoveTo(to));
         let t0 = Instant::now();
         let mut pts = vec![from];
-        for ms in (0..1000).step_by(4) {
+        for ms in (0..4000).step_by(4) {
             let (out, _) = d.tick(t0 + Duration::from_millis(ms));
             pts.extend(out.into_iter().filter_map(|o| match o {
                 Output::Pointer(p, _) => Some(p),
