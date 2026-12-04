@@ -508,6 +508,9 @@ impl Workbench {
         if let Some(r) = self.ai_back_rect().filter(|r| r.contains(p)) {
             return Some((r, "Go back to where the AI is working: the view follows it again".to_string()));
         }
+        if let Some(t) = self.debug_bar_tip(p) {
+            return Some(t);
+        }
         if let Some(r) = self.ai_stop_rect().filter(|r| r.contains(p)) {
             return Some((r, "Stop the AI (Esc does too): its turn ends, and anything you sent meanwhile goes to it".to_string()));
         }

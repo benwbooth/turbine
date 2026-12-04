@@ -136,6 +136,12 @@ pub struct EditorView {
     pub diagnostics: Vec<DiagMark>,
     /// Lines (0-based) with breakpoints, and where the debugger stopped.
     pub breakpoints: Vec<usize>,
+    /// Breakpoints that aren't plain: 1 with a condition (or hit count),
+    /// 2 a logpoint (logs, doesn't stop).
+    pub bp_kinds: std::collections::HashMap<usize, u8>,
+    /// The margin's dot column clicked: the line, for the workbench to
+    /// toggle its breakpoint.
+    pub breakpoint_click: Option<usize>,
     pub exec_line: Option<usize>,
     /// Lines with a background of their own (a diff's): 1 added, 2
     /// removed, 3 a hunk's header; and per line the byte ranges changed.
@@ -299,6 +305,8 @@ impl EditorView {
             highlights: Vec::new(),
             diagnostics: Vec::new(),
             breakpoints: Vec::new(),
+            bp_kinds: std::collections::HashMap::new(),
+            breakpoint_click: None,
             exec_line: None,
             line_bg: Vec::new(),
             words: Vec::new(),
@@ -945,6 +953,12 @@ impl EditorView {
             }
         }
         match ev.kind {
+            // The margin's dot column: a breakpoint on or off there.
+            MouseKind::Down(Button::Left) if self.area.contains(ev.pos) && self.line_numbers && ev.pos.x == self.area.x => {
+                let line = self.step_visible(self.scroll_y, (ev.pos.y - self.area.y) as isize);
+                self.breakpoint_click = Some(line);
+                true
+            }
             // The gutter's fold marker.
             MouseKind::Down(Button::Left) if self.area.contains(ev.pos) && self.line_numbers && ev.pos.x == self.area.x + self.gutter_width() - 1 => {
                 let line = self.step_visible(self.scroll_y, (ev.pos.y - self.area.y) as isize);
@@ -1190,8 +1204,9 @@ impl EditorView {
     }
 
     pub fn gutter_width(&self) -> i32 {
-        // (A column more for git's change marks when there are any.)
-        if self.line_numbers { self.doc.len_lines().to_string().len().max(3) as i32 + 1 + i32::from(!self.git_marks.is_empty()) } else { 0 }
+        // (The breakpoints' dot column first; a column more for git's
+        // change marks when there are any.)
+        if self.line_numbers { 1 + self.doc.len_lines().to_string().len().max(3) as i32 + 1 + i32::from(!self.git_marks.is_empty()) } else { 0 }
     }
 
     /// Scroll sideways by some columns, no further than the longest line
@@ -1384,15 +1399,26 @@ impl EditorView {
                 let ex = if wrap_w > 0 { wrows.get(sub + 1).map_or(usize::MAX, |r| r.0) } else { usize::MAX };
                 let ox = sx as i32 - if wrap_w > 0 { wrows[sub].1 as i32 } else { 0 };
                 if gw > 0 && sub == 0 {
-                    let n = format!("{:>w$} ", li + 1, w = (gw - 1) as usize);
+                    let n = format!(" {:>w$} ", li + 1, w = (gw - 2) as usize);
                     c.print(area.x, y, &n, s.editor_gutter);
+                    // A breakpoint: a red dot in the margin (a condition's
+                    // orange-yellow, a logpoint's a diamond), as VS Code.
+                    if self.breakpoints.contains(&li) {
+                        let (dot, fg) = match self.bp_kinds.get(&li) {
+                            Some(1) => ("●", crate::theme::vga::YELLOW),
+                            Some(2) => ("◆", crate::theme::vga::LIGHT_RED),
+                            _ => ("●", crate::theme::vga::LIGHT_RED),
+                        };
+                        c.print(area.x, y, dot, s.editor_gutter.fg(fg));
+                    }
                     // Git's mark: a bar for added (green) or changed (cyan)
                     // lines, a red ▼ where lines were deleted.
+                    let gx = area.x + 1;
                     match self.git_marks.get(li).copied().unwrap_or(0) {
-                        1 => c.print(area.x, y, "▌", s.editor_gutter.fg(crate::theme::vga::LIGHT_GREEN)),
-                        2 => c.print(area.x, y, "▌", s.editor_gutter.fg(crate::theme::vga::LIGHT_CYAN)),
-                        3 => c.print(area.x, y, "▼", s.editor_gutter.fg(crate::theme::vga::LIGHT_RED)),
-                        _ => area.x,
+                        1 => c.print(gx, y, "▌", s.editor_gutter.fg(crate::theme::vga::LIGHT_GREEN)),
+                        2 => c.print(gx, y, "▌", s.editor_gutter.fg(crate::theme::vga::LIGHT_CYAN)),
+                        3 => c.print(gx, y, "▼", s.editor_gutter.fg(crate::theme::vga::LIGHT_RED)),
+                        _ => gx,
                     };
                     if let Some(sev) = self.diagnostics.iter().filter(|d| d.line == li).map(|d| d.severity).min() {
                         let color = if sev == 1 { s.diag_error } else if sev == 2 { s.diag_warning } else { s.editor_gutter.fg };
@@ -1407,11 +1433,9 @@ impl EditorView {
                 let line_start = self.doc.rope.line_to_char(li);
                 let (placed, total) = self.layout_line(li, &text);
                 let line_brackets = if (self.help_look || self.tip_look) || self.line_bg.get(li).is_some_and(|b| *b != 0) { Vec::new() } else { self.line_brackets(li, &text) };
-                // Borland's bars: the execution line, else a breakpoint line.
+                // The execution line's bar (breakpoints are dots in the margin).
                 let bar = if self.exec_line == Some(li) {
                     Some(s.exec_bar)
-                } else if self.breakpoints.contains(&li) {
-                    Some(s.breakpoint)
                 } else {
                     match self.line_bg.get(li) {
                         Some(1) => Some(s.diff_add),
@@ -1423,7 +1447,7 @@ impl EditorView {
                         _ => None,
                     }
                 };
-                let diff_line = bar.is_some() && self.exec_line != Some(li) && !self.breakpoints.contains(&li);
+                let diff_line = bar.is_some() && self.exec_line != Some(li);
                 if let Some(b) = bar {
                     c.fill(Rect::new(text_x, y, area.w - gw, 1), " ", b);
                 }

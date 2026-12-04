@@ -899,49 +899,74 @@ impl Workbench {
         self.shell.problem_count = (errors, warnings);
     }
 
-    fn update_debug_view(&mut self) {
-        let mut rows = Vec::new();
+    pub(super) fn update_debug_view(&mut self) {
+        use super::debug_panel::{DbgRow, var_rows};
+        let mut rows: Vec<(Row, DbgRow)> = Vec::new();
         // Watches first (Delete removes one), then the stack and variables.
         if !self.dbx.watches.is_empty() {
-            rows.push(Row::new("Watch").heading());
-            for l in self.watch_lines() {
-                rows.push(Row::new(l.trim().to_string()).indent(1));
+            rows.push((Row::new("Watch").heading(), DbgRow::Other));
+            for (i, l) in self.watch_lines().into_iter().enumerate() {
+                let l = l.trim().to_string();
+                let syn = l.split_once(": ").map_or(Vec::new(), |(n, v)| named_value(n, ": ", v));
+                rows.push((Row::new(l).indent(1).syntax(syn), DbgRow::Watch(i)));
             }
         }
         let bps: Vec<(PathBuf, u32)> = self.breakpoints.iter().flat_map(|(p, ls)| ls.iter().map(move |l| (p.clone(), *l))).collect();
         if !bps.is_empty() {
-            rows.push(Row::new("Breakpoints").heading());
+            rows.push((Row::new("Breakpoints").heading(), DbgRow::Other));
             for (p, l) in bps {
                 let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let o = self.dbx.bp_opts.get(&p).and_then(|m| m.get(&l));
-                let how = match o {
-                    Some(o) if !o.log_message.is_empty() => format!("log: {}", o.log_message),
-                    Some(o) if !o.condition.is_empty() => format!("when {}", o.condition),
-                    Some(o) if !o.hit_condition.is_empty() => format!("hit {}", o.hit_condition),
-                    _ => String::new(),
+                let (how, dot, fg) = match o {
+                    Some(o) if !o.log_message.is_empty() => (format!("log: {}", o.log_message), "◆", vga::LIGHT_RED),
+                    Some(o) if !o.condition.is_empty() => (format!("when {}", o.condition), "●", vga::YELLOW),
+                    Some(o) if !o.hit_condition.is_empty() => (format!("hit {}", o.hit_condition), "●", vga::YELLOW),
+                    _ => (String::new(), "●", vga::LIGHT_RED),
                 };
-                rows.push(Row::new(format!("{name}:{l}")).indent(1).detail(how));
+                let t = format!("{name}:{l}");
+                let syn = vec![(0, name.len() as u32, syn_kind("string")), (name.len() as u32 + 1, t.len() as u32, syn_kind("number"))];
+                rows.push((Row::new(t).indent(1).icon_in(dot, fg).detail(how).syntax(syn), DbgRow::Breakpoint(p, l)));
             }
         }
+        let mut need = Vec::new();
         match &self.debug {
             None => {
-                rows.push(Row::new("Not debugging."));
-                rows.push(Row::new("Run > Start Debugging (or F7)").fg(vga::LIGHT_GRAY));
+                rows.push((Row::new("Not debugging."), DbgRow::Other));
+                rows.push((Row::new("Run > Start Debugging (or F7)").fg(vga::LIGHT_GRAY), DbgRow::Other));
             }
             Some(d) => {
-                rows.push(Row::new("Call Stack").heading());
-                for f in &d.frames {
+                rows.push((Row::new("Call Stack").heading(), DbgRow::Other));
+                for (i, f) in d.frames.iter().enumerate() {
                     let place = f.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    rows.push(Row::new(f.name.clone()).indent(1).detail(format!("{place}:{}", f.line)));
+                    // (The function bright, its namespaces dim; where it
+                    // stopped marked, the frame looked at bold.)
+                    let cut = scope_prefix(&f.name);
+                    let syn = vec![(0, cut as u32, syn_kind("comment")), (cut as u32, f.name.len() as u32, syn_kind("function"))];
+                    let mut row = Row::new(f.name.clone()).indent(1).detail(format!("{place}:{}", f.line)).syntax(syn);
+                    if i == 0 {
+                        row = row.icon("→");
+                    } else if i == self.dbx.frame {
+                        row = row.icon("▸");
+                    }
+                    if i == self.dbx.frame {
+                        row = row.bold();
+                    }
+                    rows.push((row, DbgRow::Frame(i)));
                 }
                 for (scope, vars) in &d.scopes {
-                    rows.push(Row::new(scope.clone()).heading());
-                    for v in vars {
-                        rows.push(Row::new(format!("{} = {}", v.name, v.value)).indent(1).detail(v.kind.clone()));
-                    }
+                    rows.push((Row::new(scope.clone()).heading(), DbgRow::Other));
+                    var_rows(vars, scope, 1, &self.dbx, &mut rows, &mut need);
                 }
             }
         }
+        if let Some(d) = &mut self.debug {
+            for r in need {
+                let id = d.client.children(r);
+                self.dbx.child_wait.insert(id, r);
+            }
+        }
+        let (rows, kinds): (Vec<Row>, Vec<DbgRow>) = rows.into_iter().unzip();
+        self.dbx.rows = kinds;
         if self.shell.debug_view.rows != rows {
             self.shell.debug_view.set_rows(rows);
         }
@@ -1573,7 +1598,21 @@ impl Workbench {
                     self.remove_watch(sel - 1);
                     return;
                 }
-                self.shell.debug_view.key(k);
+                // Enter: a frame looked at, a variable opened or shut, a
+                // breakpoint's place; → / ← open and shut a variable.
+                let sel = self.shell.debug_view.selected;
+                let var_open = |wb: &Self| match wb.dbx.rows.get(sel) {
+                    Some(super::debug_panel::DbgRow::Var(key, r)) if *r != 0 => Some(wb.dbx.expanded.contains(key)),
+                    _ => None,
+                };
+                match k.key {
+                    Key::Enter => self.debug_row_activate(sel),
+                    Key::Right if var_open(self) == Some(false) => self.debug_row_activate(sel),
+                    Key::Left if var_open(self) == Some(true) => self.debug_row_activate(sel),
+                    _ => {
+                        self.shell.debug_view.key(k);
+                    }
+                }
             }
             Tab::Extensions => match self.shell.extensions.list.key(k) {
                 ListOut::Selected(i) | ListOut::Activated(i) => {
@@ -1950,6 +1989,13 @@ impl Workbench {
             }
             return;
         }
+        // The Run and Debug toolbar, its first row.
+        if t == Tab::Debug && m.pos.y == content.y {
+            if matches!(m.kind, MouseKind::Down(Button::Left)) {
+                self.debug_bar_click(m.pos);
+            }
+            return;
+        }
         // The Problems filter, its first row.
         if t == Tab::Problems && m.pos.y == content.y {
             self.problems_filter_click(m, Rect::new(content.x, content.y, content.w, 1));
@@ -2018,6 +2064,7 @@ impl Workbench {
                     self.say(d);
                 }
             }
+            (Tab::Debug, ListOut::Selected(i) | ListOut::Activated(i)) if matches!(m.kind, MouseKind::Down(Button::Left)) => self.debug_row_activate(i),
             (Tab::Outline, ListOut::Selected(i)) => self.outline_goto(i, false),
             (Tab::Outline, ListOut::Activated(i)) => self.outline_goto(i, true),
             (Tab::Search, ListOut::Activated(i)) => {
@@ -2268,6 +2315,11 @@ impl Workbench {
                     c.sub(inner).print(inner.x + 1, inner.y + 4, &status, Style::new(s.panel_frame.fg, s.panel.bg));
                     let top = SEARCH_LIST_TOP;
                     sr.list.draw(c, Rect::new(inner.x, inner.y + top, inner.w, (inner.h - top).max(0)), theme, f && !sr.in_field);
+                }
+                Some(Tab::Debug) => {
+                    let f = view_focus(Tab::Debug);
+                    self.draw_debug_bar(c, Rect::new(inner.x, inner.y, inner.w, 1), theme);
+                    self.shell.debug_view.draw(c, Rect::new(inner.x, inner.y + 1, inner.w, (inner.h - 1).max(0)), theme, f);
                 }
                 Some(Tab::Problems) => {
                     let f = view_focus(Tab::Problems);
@@ -2629,4 +2681,95 @@ pub(super) fn search_buttons(inner: Rect) -> Vec<(Rect, &'static str, &'static s
         (Rect::new(x + 6, inner.y, 3, 1), "search.regex", ".* "),
         (Rect::new(x, inner.y + 1, 9, 1), "search.replace_all", "Replace…"),
     ]
+}
+
+/// A syntax colour's index, by its kind's name.
+fn syn_kind(k: &str) -> u8 {
+    turbine_ui::theme::SYNTAX_KINDS.iter().position(|x| *x == k).unwrap_or(0) as u8
+}
+
+/// Where a qualified name's own part starts: after its last `::` outside
+/// brackets ("(anonymous namespace)::f" -> 23).
+fn scope_prefix(name: &str) -> usize {
+    let mut depth = 0i32;
+    let mut cut = 0;
+    let b = name.as_bytes();
+    for i in 0..b.len() {
+        match b[i] {
+            b'(' | b'<' => depth += 1,
+            b')' | b'>' => depth -= 1,
+            b':' if depth == 0 && b.get(i + 1) == Some(&b':') => cut = i + 2,
+            _ => {}
+        }
+    }
+    cut.min(name.len())
+}
+
+/// Colours for "name<sep>value", as VS Code's variables: the name's scope
+/// dim and the name bright, the value by kind (numbers, strings, true/false).
+pub(super) fn named_value(name: &str, sep: &str, value: &str) -> Vec<(u32, u32, u8)> {
+    let cut = scope_prefix(name);
+    let mut out = vec![(0, cut as u32, syn_kind("comment")), (cut as u32, name.len() as u32, syn_kind("property"))];
+    let at = name.len() + sep.len();
+    if value == "{…}" {
+        out.push((at as u32, (at + value.len()) as u32, syn_kind("comment")));
+        return out;
+    }
+    let b = value.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        let start = i;
+        if c == b'"' || c == b'\'' {
+            i += 1;
+            while i < b.len() && b[i] != c {
+                i += if b[i] == b'\\' { 2 } else { 1 };
+            }
+            i = (i + 1).min(b.len());
+            out.push(((at + start) as u32, (at + i) as u32, syn_kind("string")));
+            continue;
+        }
+        if c.is_ascii_alphanumeric() || c == b'_' {
+            let prev_ok = start == 0 || !(b[start - 1].is_ascii_alphanumeric() || b[start - 1] == b'_');
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_' || b[i] == b'.') {
+                i += 1;
+            }
+            let word = &value[start..i];
+            let neg = start > 0 && b[start - 1] == b'-' && (start == 1 || !b[start - 2].is_ascii_alphanumeric());
+            let kind = if c.is_ascii_digit() && prev_ok {
+                Some("number")
+            } else if matches!(word, "true" | "false" | "nullptr" | "NULL" | "nil" | "None" | "null") {
+                Some("constant")
+            } else {
+                None
+            };
+            if let Some(k) = kind {
+                let s0 = if neg { start - 1 } else { start };
+                out.push(((at + s0) as u32, (at + i) as u32, syn_kind(k)));
+            }
+            continue;
+        }
+        i += value[i..].chars().next().map_or(1, char::len_utf8);
+    }
+    out
+}
+
+#[cfg(test)]
+mod debug_colour_tests {
+    use super::*;
+
+    #[test]
+    fn variables_coloured_by_kind() {
+        assert_eq!(scope_prefix("(anonymous namespace)::title_screen"), 23);
+        assert_eq!(scope_prefix("std::vector<a::b>::size"), 19);
+        assert_eq!(scope_prefix("main"), 0);
+        let s = named_value("k", " = ", "60");
+        assert!(s.contains(&(4, 6, syn_kind("number"))), "{s:?}");
+        let s = named_value("(anonymous namespace)::keys", " = ", "'\\000' <repeats 128 times>");
+        assert!(s.contains(&(0, 23, syn_kind("comment"))) && s.contains(&(23, 27, syn_kind("property"))));
+        assert!(s.contains(&(30, 36, syn_kind("string"))), "{s:?}");
+        assert!(s.contains(&(46, 49, syn_kind("number"))), "the count: {s:?}");
+        let s = named_value("p", " = ", "{x = -1, ok = true}");
+        assert!(s.contains(&(9, 11, syn_kind("number"))) && s.contains(&(18, 22, syn_kind("constant"))), "{s:?}");
+    }
 }

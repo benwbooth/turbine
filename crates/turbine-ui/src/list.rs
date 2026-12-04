@@ -31,6 +31,8 @@ pub struct Row {
     pub glyph: String,
     /// A status at the right in its own colour (git's M, U, A, D).
     pub badge: Option<(String, crate::theme::Color)>,
+    /// The mark's own colour (a breakpoint's red dot).
+    pub icon_fg: Option<crate::theme::Color>,
     /// Drawn bold (folders, to stand out).
     pub bold: bool,
     /// Syntax colours in the text: (byte from, byte to, kind), the kinds
@@ -81,6 +83,12 @@ impl Row {
     }
     pub fn icon(mut self, s: impl Into<String>) -> Row {
         self.icon = s.into();
+        self
+    }
+    /// A mark in a colour of its own.
+    pub fn icon_in(mut self, s: impl Into<String>, c: crate::theme::Color) -> Row {
+        self.icon = s.into();
+        self.icon_fg = Some(c);
         self
     }
     pub fn detail(mut self, s: impl Into<String>) -> Row {
@@ -321,7 +329,11 @@ impl ListView {
             let mut lc = c.sub(line);
             let mut x = r.x + 1 + row.indent as i32 * 2;
             if !row.icon.is_empty() {
-                lc.print(x, y, &row.icon, stl);
+                let ist = match row.icon_fg {
+                    Some(c) if !sel => Style { fg: c, ..stl },
+                    _ => stl,
+                };
+                lc.print(x, y, &row.icon, ist);
                 x += str_width(&row.icon) as i32 + 1;
             }
             if !row.glyph.is_empty() {

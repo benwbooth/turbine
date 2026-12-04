@@ -235,7 +235,7 @@ impl Workbench {
     pub(super) fn git_mark_tip(&self, p: Point) -> Option<(Rect, String)> {
         let w = self.windows.last().filter(|w| w.term.is_none() && w.dock.is_none())?;
         let a = w.ed.area();
-        if p.y < a.y || p.y >= a.bottom() || p.x != a.x || w.ed.gutter_width() == 0 {
+        if p.y < a.y || p.y >= a.bottom() || p.x != a.x + 1 || w.ed.gutter_width() == 0 {
             return None;
         }
         let ch = w.ed.char_at(Point::new(a.x + w.ed.gutter_width(), p.y))?;

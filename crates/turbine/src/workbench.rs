@@ -21,6 +21,7 @@ mod chat_store;
 mod chat_threads;
 mod cli_run;
 mod debug_more;
+mod debug_panel;
 mod dbg_install;
 mod devcontainer;
 pub use devcontainer::read_devcontainer;
@@ -2275,17 +2276,7 @@ impl Workbench {
                     return;
                 };
                 let line = w.ed.cursor_line_col().0 as u32 + 1;
-                let set = self.breakpoints.entry(path.clone()).or_default();
-                if !set.remove(&line) {
-                    set.insert(line);
-                }
-                let lines = set.clone();
-                if lines.is_empty() {
-                    self.breakpoints.remove(&path);
-                }
-                if let Some(d) = &mut self.debug {
-                    d.client.set_breakpoints(&path, lines);
-                }
+                self.toggle_breakpoint(path, line);
             }
             "run.stack" => {
                 self.special_window("debug");
@@ -3064,6 +3055,21 @@ impl Workbench {
         self.shell.dock.show(crate::dock::Tab::Debug);
     }
 
+    /// A breakpoint on or off at a line (1-based).
+    fn toggle_breakpoint(&mut self, path: PathBuf, line: u32) {
+        let set = self.breakpoints.entry(path.clone()).or_default();
+        if !set.remove(&line) {
+            set.insert(line);
+        }
+        let lines = set.clone();
+        if lines.is_empty() {
+            self.breakpoints.remove(&path);
+        }
+        if let Some(d) = &mut self.debug {
+            d.client.set_breakpoints(&path, lines);
+        }
+    }
+
     fn clear_exec_line(&mut self) {
         for w in &mut self.windows {
             w.ed.exec_line = None;
@@ -3072,18 +3078,35 @@ impl Workbench {
 
     /// Breakpoint marks into editors, and the debugger's events.
     fn update_debug(&mut self) {
+        // (A dot in an editor's margin clicked: its breakpoint on or off.)
+        for i in 0..self.windows.len() {
+            let Some(line) = self.windows[i].ed.breakpoint_click.take() else { continue };
+            match self.windows[i].ed.doc.path.clone() {
+                Some(p) => self.toggle_breakpoint(Self::canon(&p), line as u32 + 1),
+                None => self.say("Save the file first to set breakpoints in it"),
+            }
+        }
         for w in &mut self.windows {
             if w.term.is_some() || w.special.is_some() {
                 continue;
             }
-            let want = w.ed.doc.path.as_ref().map(|p| Self::canon(p)).and_then(|p| self.breakpoints.get(&p));
+            let path = w.ed.doc.path.as_ref().map(|p| Self::canon(p));
+            let want = path.as_ref().and_then(|p| self.breakpoints.get(p));
             w.ed.breakpoints = want.map(|s| s.iter().map(|l| *l as usize - 1).collect()).unwrap_or_default();
+            let opts = path.as_ref().and_then(|p| self.dbx.bp_opts.get(p));
+            w.ed.bp_kinds = opts
+                .map(|m| m.iter().filter_map(|(l, o)| {
+                    let k = if !o.log_message.is_empty() { 2 } else if !o.condition.is_empty() || !o.hit_condition.is_empty() { 1 } else { return None };
+                    Some((*l as usize - 1, k))
+                }).collect())
+                .unwrap_or_default();
         }
         let Some(d) = &mut self.debug else { return };
         let events = d.client.poll();
         for e in events {
             match e {
                 DapEvent::Stopped { reason, frames, .. } => {
+                    self.debug_stopped_reset();
                     let top = frames.first().cloned();
                     if let Some(d) = &mut self.debug {
                         d.frames = frames;
@@ -3120,7 +3143,7 @@ impl Workbench {
                     self.show_debug_info();
                 }
                 DapEvent::Evaluated { id, result } => self.debug_evaluated(id, result),
-                DapEvent::Children { .. } => {}
+                DapEvent::Children { id, vars } => self.debug_children(id, vars),
                 DapEvent::Variables { scopes } => {
                     if let Some(d) = &mut self.debug {
                         d.scopes = scopes;
@@ -4289,6 +4312,8 @@ impl Workbench {
                     let _ = tx.send(("all".into(), "Download Report".into(), Ok(msg)));
                 });
             }
+            "run.frame_up" => self.frame_step(true),
+            "run.frame_down" => self.frame_step(false),
             "run.run" | "run.debug" | "run.step_into" | "run.step_over" | "run.step_out" | "run.pause" | "run.reset"
             | "run.to_cursor" | "run.breakpoint" | "run.stack" | "run.restart" | "run.remove_breakpoints" | "run.disable_breakpoints" | "run.enable_breakpoints" => {
                 self.debug_command(cmd)
@@ -11849,6 +11874,29 @@ mod tests {
     }
 
     #[test]
+    fn clicking_the_margin_dot_column_toggles_a_breakpoint() {
+        let (dir, mut wb) = project("bpdot");
+        std::fs::write(dir.join("m.c"), "int main() {\n    return 0;\n}\n").unwrap();
+        wb.open_path(&dir.join("m.c"));
+        let mut surf = Surface::new(100, 30);
+        wb.render(&mut surf);
+        let a = wb.windows.last().unwrap().ed.area();
+        let click = |wb: &mut Workbench, p: Point| {
+            wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Down(turbine_ui::event::Button::Left), pos: p, mods: Mods::NONE }));
+            wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Up(turbine_ui::event::Button::Left), pos: p, mods: Mods::NONE }));
+            wb.tick(Instant::now());
+        };
+        click(&mut wb, Point::new(a.x, a.y + 1));
+        let f = Workbench::canon(&dir.join("m.c"));
+        assert_eq!(wb.breakpoints.get(&f).map(|s| s.iter().copied().collect::<Vec<_>>()), Some(vec![2]));
+        wb.render(&mut surf);
+        assert!(surf.to_text().lines().any(|l| l.contains("●") && l.contains("return 0")), "a red dot, no bar\n{}", surf.to_text());
+        click(&mut wb, Point::new(a.x, a.y + 1));
+        assert!(wb.breakpoints.get(&f).is_none(), "a second click: off");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn searches_highlight_as_typed() {
         let (dir, mut wb) = project("incsearch");
         let mut text: String = "foo bar\nfob\n".into();
@@ -11980,7 +12028,7 @@ mod tests {
         let mut surf = Surface::new(120, 36);
         wb.render(&mut surf);
         let a = wb.windows.last().unwrap().ed.area();
-        let tip = wb.git_mark_tip(Point::new(a.x, a.y)).map(|t| t.1).unwrap_or_default();
+        let tip = wb.git_mark_tip(Point::new(a.x + 1, a.y)).map(|t| t.1).unwrap_or_default();
         assert!(tip.contains("- fn main() {") && tip.contains("+ fn main() { // changed"), "{tip}");
         let _ = std::fs::remove_dir_all(&dir);
     }

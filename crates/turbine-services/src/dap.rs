@@ -639,6 +639,13 @@ impl DapClient {
         }
     }
 
+    /// Look at another frame of the stack: evaluations happen there, and
+    /// its variables come (as a Variables event).
+    pub fn select_frame(&mut self, id: i64) {
+        self.frame = Some(id);
+        self.request(Pending::Scopes, "scopes", json!({"frameId": id}));
+    }
+
     /// A structured value's children (its `reference`).
     pub fn children(&mut self, reference: i64) -> i64 {
         let seq = self.seq;

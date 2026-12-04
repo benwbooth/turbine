@@ -27,6 +27,18 @@ pub(super) struct DebugExtra {
     pub bp_opts: BTreeMap<PathBuf, BTreeMap<u32, BreakpointOpts>>,
     /// The launch configuration chosen per project (its name).
     pub config: HashMap<PathBuf, String>,
+    /// The stack frame looked at (0: where it stopped).
+    pub frame: usize,
+    /// Variables opened in the Run and Debug view, by path ("Locals/game").
+    pub expanded: HashSet<String>,
+    /// Structured values' children, by reference (good until the next stop).
+    pub children: HashMap<i64, Vec<turbine_services::dap::Variable>>,
+    /// Children asked for: request id → reference.
+    pub child_wait: HashMap<i64, i64>,
+    /// What each row of the Run and Debug view is.
+    pub rows: Vec<super::debug_panel::DbgRow>,
+    /// The view's toolbar row, as last drawn.
+    pub bar: Rect,
 }
 
 /// A starting launch.json for a language.
