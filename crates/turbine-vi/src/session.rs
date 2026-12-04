@@ -38,6 +38,9 @@ pub struct Session {
     /// What the search highlight was last worked out for (shown or not,
     /// the pattern, the text's version).
     pub hl_for: Option<(bool, String, u64)>,
+    /// The view's scroll (line, column) when "/" or "?" opened: shown again
+    /// when it closes (Esc), unless the cursor moves (Enter).
+    pub inc_scroll: Option<(usize, usize)>,
     /// `q` or `@` or `w` (Ctrl-W) waiting for its next key.
     awaiting: Option<char>,
     recording: Option<(char, Vec<KeyEvent>)>,
@@ -67,6 +70,7 @@ impl Session {
             indent: Indent { mode: crate::text::IndentMode::Spaces, size: 4 },
             version: None,
             hl_for: None,
+            inc_scroll: None,
             awaiting: None,
             recording: None,
             macros: HashMap::new(),

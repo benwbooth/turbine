@@ -11816,6 +11816,45 @@ mod tests {
     }
 
     #[test]
+    fn searches_highlight_as_typed() {
+        let (dir, mut wb) = project("incsearch");
+        let mut text: String = "foo bar\nfob\n".into();
+        text += &"filler\n".repeat(200);
+        text += "fox here\n";
+        std::fs::write(dir.join("t.txt"), &text).unwrap();
+        wb.set_keymap(Keymap::Vim);
+        wb.open_path(&dir.join("t.txt"));
+        let mut surf = Surface::new(100, 30);
+        wb.render(&mut surf);
+        let found = |wb: &Workbench| wb.windows.last().unwrap().ed.found.len();
+        // / : each key shows what's typed so far's matches.
+        keys(&mut wb, &["Esc", "/", "f"]);
+        assert_eq!(found(&wb), 203, "/f: f's matches (foo, fob, filler x200, fox)");
+        keys(&mut wb, &["o"]);
+        assert_eq!(found(&wb), 3, "/fo");
+        keys(&mut wb, &["x"]);
+        assert_eq!(found(&wb), 1, "/fox");
+        let w = wb.windows.last().unwrap();
+        assert!(w.ed.scroll_y > 150, "the match scrolled into view: {}", w.ed.scroll_y);
+        assert_eq!(w.ed.cursor, 0, "the cursor stays until Enter");
+        // Esc: none shown, the view back.
+        keys(&mut wb, &["Esc"]);
+        let w = wb.windows.last().unwrap();
+        assert_eq!((found(&wb), w.ed.scroll_y), (0, 0), "Esc: back as it was");
+        // ? too; Enter goes there and keeps them.
+        keys(&mut wb, &["?", "f", "o", "x", "Enter"]);
+        assert_eq!(found(&wb), 1);
+        assert_eq!(wb.windows.last().unwrap().ed.cursor_line_col().0, 202);
+        // Ctrl+F's box: matches as typed too.
+        keys(&mut wb, &[":", "n", "o", "h", "Enter"]);
+        wb.open_find(false);
+        wb.find.query.set("");
+        keys(&mut wb, &["f", "o"]);
+        assert_eq!(found(&wb), 3, "Ctrl+F: fo");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn vim_line_jump_scrolls_to_it() {
         let (dir, mut wb) = project("vimjump");
         // (Long lines: the editor has a sideways scroll bar on its last row.)

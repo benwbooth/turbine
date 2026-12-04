@@ -117,17 +117,48 @@ pub fn sync_out(ed: &mut EditorView, vim: &mut Session) {
     }
     ed.cursor_shape = Some(if vim.is_normal() { CursorShape::Block } else { CursorShape::Bar });
     // The search's matches highlighted (/ ? * #), until :noh; worked out
-    // again when the search, the highlight or the text changes.
-    let key = (vim.ex.hl, vim.ex.last_search.clone(), ed.doc.version);
+    // again when the search, the highlight or the text changes. While "/"
+    // or "?" is typed, what's typed so far is the search (incsearch): its
+    // matches shown, the next one marked and scrolled into view.
+    let typing = matches!(vim.cmd.kind, '/' | '?') && !vim.cmd.text.is_empty();
+    if matches!(vim.cmd.kind, '/' | '?') {
+        vim.inc_scroll.get_or_insert((ed.scroll_y, ed.scroll_x));
+    } else if let Some((y, x)) = vim.inc_scroll.take() {
+        // (Closed: the view as it was; Enter's match is followed anyway.)
+        (ed.scroll_y, ed.scroll_x) = (y, x);
+        ed.ensure_cursor_visible();
+    }
+    let (shown, pat) = if typing { (true, vim.cmd.text.clone()) } else { (vim.ex.hl, vim.ex.last_search.clone()) };
+    let key = (shown, pat, ed.doc.version);
     if vim.hl_for.as_ref() != Some(&key) {
         let was_shown = vim.hl_for.as_ref().is_some_and(|k| k.0);
-        vim.hl_for = Some(key);
-        if vim.ex.hl || was_shown {
+        let changed_pat = vim.hl_for.as_ref().is_none_or(|k| k.1 != key.1);
+        vim.hl_for = Some(key.clone());
+        if shown || was_shown {
             let rope = &ed.doc.rope;
-            ed.found = vim.ex.search_ranges(&vim.t.text).into_iter().map(|(a, b)| (rope.byte_to_char(a), rope.byte_to_char(b))).collect();
+            let ranges = if shown { vim.ex.ranges_of(&key.1, &vim.t.text) } else { Vec::new() };
+            ed.found = ranges.into_iter().map(|(a, b)| (rope.byte_to_char(a), rope.byte_to_char(b))).collect();
+        }
+        if typing && changed_pat {
+            // (The match the search would go to, in view.)
+            let n = ed.found.len();
+            let k = if vim.cmd.kind == '/' {
+                ed.found.partition_point(|&(a, _)| a <= ed.cursor) % n.max(1)
+            } else {
+                (ed.found.partition_point(|&(a, _)| a < ed.cursor) + n.max(1) - 1) % n.max(1)
+            };
+            let (y, x) = vim.inc_scroll.unwrap_or((ed.scroll_y, ed.scroll_x));
+            (ed.scroll_y, ed.scroll_x) = (y, x);
+            if let Some(&(a, _)) = ed.found.get(k) {
+                let cursor = ed.cursor;
+                ed.cursor = a;
+                ed.ensure_cursor_visible();
+                ed.cursor = cursor;
+            }
+            ed.found_current = (n > 0).then_some(k);
         }
     }
-    if vim.ex.hl {
+    if !typing && vim.ex.hl {
         ed.found_current = ed.found.iter().position(|&(a, b)| a <= ed.cursor && ed.cursor < b);
     }
 }

@@ -1102,10 +1102,17 @@ impl Ex {
 
     /// The last search's matches (byte ranges) while they're shown.
     pub fn search_ranges(&self, text: &str) -> Vec<(usize, usize)> {
-        if !self.hl || self.last_search.is_empty() {
+        if !self.hl {
             return Vec::new();
         }
-        let Ok(re) = self.regex(&self.last_search, "") else { return Vec::new() };
+        self.ranges_of(&self.last_search, text)
+    }
+    /// Every match of `pat` (byte ranges); none for an empty or bad one.
+    pub fn ranges_of(&self, pat: &str, text: &str) -> Vec<(usize, usize)> {
+        if pat.is_empty() {
+            return Vec::new();
+        }
+        let Ok(re) = self.regex(pat, "") else { return Vec::new() };
         re.all(text, 200000).iter().filter_map(|c| c[0]).filter(|(a, b)| b > a).collect()
     }
 
