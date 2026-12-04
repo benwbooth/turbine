@@ -2072,10 +2072,35 @@ impl Workbench {
     }
 
     /// Guess what Run should start for the active file.
+    /// The source of the program to run or debug, and its language: the
+    /// front file when its language can be debugged; else the editor last
+    /// in front that can be (a Makefile in front: the program's source,
+    /// not the Makefile); else, in a DOS project, its main source.
+    fn program_source(&self) -> Option<(PathBuf, String)> {
+        // (Every language but a build's or data's files: those aren't a
+        // program to run.)
+        let debuggable = |l: &str| {
+            !matches!(
+                l,
+                "" | "make" | "cmake" | "meson" | "just" | "json" | "jsonc" | "yaml" | "toml" | "ini" | "xml" | "csv" | "markdown" | "text" | "css" | "dockerfile" | "gitignore" | "gitattributes" | "git-config" | "gitcommit" | "git-rebase" | "diff" | "nginx" | "caddyfile" | "gomod" | "gowork"
+            )
+        };
+        let files: Vec<(PathBuf, String)> = self.windows.iter().rev().filter(|w| w.term.is_none() && w.special.is_none()).filter_map(|w| Some((w.ed.doc.path.clone()?, w.lang.clone().unwrap_or_default()))).collect();
+        let (front, front_lang) = files.first()?.clone();
+        if debuggable(&front_lang) {
+            return Some((front, front_lang));
+        }
+        if let Some(f) = files.iter().find(|(_, l)| debuggable(l)) {
+            return Some(f.clone());
+        }
+        let root = lsp::project_root(&front);
+        let main = turbine_services::dos::main_source(&root)?;
+        let lang = if main.extension().is_some_and(|e| e == "c" || e == "C") { "c" } else { "cpp" };
+        Some((main, lang.to_string()))
+    }
+
     fn guess_program(&self) -> Option<(PathBuf, PathBuf, String)> {
-        let w = self.windows.iter().rev().find(|w| w.term.is_none() && w.special.is_none() && w.ed.doc.path.is_some())?;
-        let path = w.ed.doc.path.clone()?;
-        let lang = w.lang.clone().unwrap_or_default();
+        let (path, lang) = self.program_source()?;
         let root = lsp::project_root(&path);
         if let Some((p, _)) = self.run_config.get(&root) {
             return Some((root.clone(), p.clone(), lang));
@@ -2121,7 +2146,7 @@ impl Workbench {
         // (The language's way: a build with debug information first when
         // it's compiled, then the program it makes; none when the program
         // was set by hand, in Run > Arguments.)
-        let file = self.windows.iter().rev().find(|w| w.term.is_none() && w.special.is_none()).and_then(|w| w.ed.doc.path.clone());
+        let file = self.program_source().map(|(f, _)| f);
         let prep = match (&file, self.run_config.contains_key(&root)) {
             (Some(f), false) => dap::prepare(&lang, f, &root),
             _ => dap::Prep { program: program.clone(), cwd: root.clone(), ..Default::default() },
@@ -10877,6 +10902,23 @@ mod tests {
         let code = "#include <stdio.h>\n\nint main(void) {\n    int a[3] = {1, 2, 3};\n    if (a[0] > 0) {\n        printf(\"%d it's (fine) {}\\n\", a[1]);\n    }\n    return 0;\n}\n";
         run(&mut wb, json!({"cmd": "type", "text": code}));
         assert_eq!(wb.windows.last().unwrap().ed.doc.rope.to_string(), code);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn debugging_from_a_makefile_debugs_the_program() {
+        let (dir, mut wb) = project("debugmake");
+        std::fs::write(dir.join("game.cpp"), "#include <dpmi.h>\nint main() { return 0; }\n").unwrap();
+        std::fs::write(dir.join("Makefile"), "all:\n\tmake game\n").unwrap();
+        // The program's source behind the Makefile: it's the one.
+        wb.open_path(&dir.join("game.cpp"));
+        wb.open_path(&dir.join("Makefile"));
+        wait_until(&mut wb, "langs", |wb| wb.windows.iter().filter(|w| w.lang.is_some()).count() >= 2);
+        assert_eq!(wb.program_source().map(|(f, l)| (f.file_name().unwrap().to_string_lossy().into_owned(), l)), Some(("game.cpp".into(), "cpp".into())));
+        // Only the Makefile open: the project's main source.
+        let i = wb.windows.iter().position(|w| w.ed.doc.path.as_deref() == Some(dir.join("game.cpp").as_path())).unwrap();
+        wb.windows.remove(i);
+        assert_eq!(wb.program_source().map(|(f, _)| f), Some(dir.join("game.cpp")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
