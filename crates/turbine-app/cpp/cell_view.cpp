@@ -513,16 +513,31 @@ static bool sliderShape(QPainter* p, char32_t c, const QRectF& r, const QColor& 
     return true;
 }
 
+// A cell's place on the screen's own pixels: the painter's transform and
+// the screen's scale (130%: a logical pixel is 1.3 of them) both counted,
+// its edges rounded to whole screen pixels - neighbours meet, no gaps -
+// and given back in the painter's own (untransformed) units.
+static QRectF onScreenPixels(QPainter* p, const QRectF& r)
+{
+    const qreal dpr = p->device() ? p->device()->devicePixelRatioF() : 1;
+    const QRectF dev = p->transform().mapRect(r);
+    const qreal l = std::round(dev.left() * dpr) / dpr, t = std::round(dev.top() * dpr) / dpr;
+    const qreal rt = std::round(dev.right() * dpr) / dpr, b = std::round(dev.bottom() * dpr) / dpr;
+    return QRectF(l, t, rt - l, b - t);
+}
+
 QImage CellView::shadeTile(char32_t c, const QColor& fg, const QColor& bg)
 {
     // The glyph drawn at its own size (16 px, a dot a pixel, no smoothing):
     // its dots as they are, the tile the shade repeats.
     static QHash<QString, QImage> tiles;
-    const QString key = QString::number(uint(c)) + QLatin1Char(' ') + fg.name(QColor::HexArgb) + bg.name(QColor::HexArgb);
+    const QString key = QString::number(uint(c)) + QLatin1Char(' ') + fg.name(QColor::HexArgb) + bg.name(QColor::HexArgb) + QString::number(m_dpr);
     auto at = tiles.constFind(key);
     if (at != tiles.constEnd()) return *at;
     QImage img(8, 16, QImage::Format_ARGB32_Premultiplied);
     img.fill(bg);
+    // (A tile pixel a screen pixel, at 130% too.)
+    img.setDevicePixelRatio(m_dpr);
     QPainter q(&img);
     QFont f = m_vga8;
     f.setPixelSize(16);
@@ -679,19 +694,18 @@ void CellView::paintVga(QPainter* p)
                     // dots, a dot a screen pixel, laid on the screen's grid -
                     // each row continues the one above, no seams. (The 9-dot
                     // face leaves these a blank ninth column.)
-                    const QRectF dev = p->transform().mapRect(QRectF(x * gw, y * gh, w * gw, gh));
-                    const QRect snapped(QPoint(int(std::round(dev.left())), int(std::round(dev.top()))), QPoint(int(std::round(dev.right())) - 1, int(std::round(dev.bottom())) - 1));
+                    const QRectF snapped = onScreenPixels(p, QRectF(x * gw, y * gh, w * gw, gh));
                     const QColor bgc = rgb((c.flags & 8) ? c.fg : c.bg);
                     p->save();
                     p->resetTransform();
+                    m_dpr = p->device() ? p->device()->devicePixelRatioF() : 1;
                     p->fillRect(snapped, QBrush(shadeTile(ch, fg, bgc)));
                     p->restore();
                 } else if (ch >= 0x2500 && ch <= 0x259F) {
                     // Box lines, blocks, shades: the font's glyph, its cell
                     // set on whole screen pixels - so a pane's sides and a
                     // scroll bar's track run on unbroken from row to row.
-                    const QRectF dev = p->transform().mapRect(QRectF(x * gw, y * gh, w * gw, gh));
-                    const QRectF snapped(std::round(dev.left()), std::round(dev.top()), std::round(dev.right()) - std::round(dev.left()), std::round(dev.bottom()) - std::round(dev.top()));
+                    const QRectF snapped = onScreenPixels(p, QRectF(x * gw, y * gh, w * gw, gh));
                     p->save();
                     p->resetTransform();
                     p->translate(snapped.topLeft());
@@ -702,8 +716,7 @@ void CellView::paintVga(QPainter* p)
                 } else if ((ch >= 0xE0B0 && ch <= 0xE0B7) || (ch >= 0x10FF00 && ch <= 0x10FF07)) {
                     // (Powerline's pieces fitted to the cell, on the screen's
                     // own pixels; Turbine's slider.)
-                    const QRectF dev = p->transform().mapRect(QRectF(x * gw, y * gh, gw, gh));
-                    const QRectF snapped(std::round(dev.left()), std::round(dev.top()), std::round(dev.right()) - std::round(dev.left()), std::round(dev.bottom()) - std::round(dev.top()));
+                    const QRectF snapped = onScreenPixels(p, QRectF(x * gw, y * gh, gw, gh));
                     const QTransform t = p->transform();
                     p->save();
                     p->resetTransform();
