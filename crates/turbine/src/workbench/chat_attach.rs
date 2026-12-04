@@ -24,7 +24,11 @@ pub(super) struct ChatAttach {
     /// The mouse selecting in the box (a drag from a press there).
     pub dragging: bool,
     /// The last press in the box: when and where (double-click: the word).
-    last_press: Option<(Instant, usize)>,
+    pub(super) last_press: Option<(Instant, usize)>,
+    /// Presses in a row there: 1 characters, 2 words, 3 lines, 4
+    /// paragraphs - what a drag then selects by, from the first one's.
+    clicks: u8,
+    sel_origin: (usize, usize),
     /// A question whose attachments are being read: (question, shown
     /// question, agent), its context when ready.
     pub sending: Option<(String, bool, Receiver<String>)>,
@@ -405,34 +409,53 @@ impl Workbench {
     /// True when it was the box's.
     pub(super) fn chat_box_mouse(&mut self, m: &MouseEvent) -> bool {
         let r = self.shell.chat_box.text_rect.get();
-        let inside = r.w > 0 && r.contains(m.pos);
+        // (The whole box, its edges and its unused rows too.)
+        let r = Rect::new(r.x - 1, r.y, r.w + 2, r.h);
+        let inside = r.w > 2 && r.contains(m.pos);
         match m.kind {
             MouseKind::Down(turbine_ui::event::Button::Left) if inside => {
                 self.shell.focus = Focus::Chat;
                 self.chat.popup = None;
                 let at = self.shell.chat_box.offset_at(m.pos);
                 let b = &mut self.shell.chat_box;
-                let double = self.chat.last_press.is_some_and(|(t, o)| t.elapsed() < Duration::from_millis(400) && o == at);
-                if double {
-                    let (s, e) = b.word_at(at);
-                    b.anchor = Some(s);
-                    b.cursor = e;
-                    self.chat.dragging = false;
-                } else {
+                // (Presses in quick succession on about the same place: a
+                // word, its line, its paragraph.)
+                let again = self.chat.last_press.is_some_and(|(t, o)| t.elapsed() < Duration::from_millis(450) && o.abs_diff(at) <= 1);
+                self.chat.clicks = if again { (self.chat.clicks % 4) + 1 } else { 1 };
+                if self.chat.clicks == 1 {
                     if m.mods.shift {
                         b.anchor.get_or_insert(b.cursor);
                     } else {
                         b.anchor = Some(at);
                     }
                     b.cursor = at;
-                    self.chat.dragging = true;
+                } else {
+                    let (s, e) = b.unit_at(at, self.chat.clicks);
+                    b.anchor = Some(s);
+                    b.cursor = e;
+                    self.chat.sel_origin = (s, e);
                 }
+                self.chat.dragging = true;
                 self.chat.last_press = Some((Instant::now(), at));
                 true
             }
             MouseKind::Drag(turbine_ui::event::Button::Left) if self.chat.dragging => {
                 let at = self.shell.chat_box.offset_at(m.pos);
-                self.shell.chat_box.cursor = at;
+                let b = &mut self.shell.chat_box;
+                if self.chat.clicks <= 1 {
+                    b.cursor = at;
+                } else {
+                    // (By whole words, lines or paragraphs, from the first.)
+                    let (s, e) = b.unit_at(at, self.chat.clicks);
+                    let (os, oe) = self.chat.sel_origin;
+                    if s < os {
+                        b.anchor = Some(oe);
+                        b.cursor = s;
+                    } else {
+                        b.anchor = Some(os);
+                        b.cursor = e.max(oe);
+                    }
+                }
                 true
             }
             MouseKind::Up(_) if self.chat.dragging => {

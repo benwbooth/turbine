@@ -1491,6 +1491,30 @@ impl Workbench {
         true
     }
 
+    /// A right-click in the AI chat's conversation: copy, select, the
+    /// chat's own commands.
+    fn chat_log_menu_open(&mut self, p: Point) -> bool {
+        let Some(w) = self.windows.iter_mut().find(|w| w.special == Some("chat")) else { return false };
+        if !w.ed.area().contains(p) || !self.chat_part_rect().is_some_and(|r| r.contains(p)) {
+            return false;
+        }
+        let w = self.windows.iter_mut().find(|w| w.special == Some("chat")).unwrap();
+        let has_sel = w.ed.selection().is_some_and(|(a, b)| b > a);
+        let mut items: Vec<(&str, &str, &'static str)> = Vec::new();
+        if has_sel {
+            items.push(("Copy", "Ctrl+C", "chat.copy"));
+        }
+        items.push(("Select All", "Ctrl+A", "chat.select_all"));
+        items.push(("Copy Whole Chat", "", "chat.copy_all"));
+        items.push((if self.chat_show_thinking { "Hide Thinking and Steps" } else { "Show Thinking and Steps" }, "", "chat.thinking"));
+        items.push(("New Chat", "", "chat.new"));
+        items.push(("Chats...", "", "chat.list"));
+        let mut popup = ListPopup::new(items.iter().map(|(l, k, _)| (l.to_string(), k.to_string())).collect());
+        popup.place(p, self.screen());
+        self.ed_menu = Some((popup, p, items.iter().map(|i| i.2).collect()));
+        true
+    }
+
     /// A right-click in the front terminal, when its program isn't using
     /// the mouse itself: copy, paste, and the like.
     fn term_menu_open(&mut self, p: Point) -> bool {
@@ -4104,6 +4128,21 @@ impl Workbench {
             "ai.agent" => self.agent_dialog(),
             "ai.models" => self.models_dialog(),
             "chat.new" => self.chat_new(false),
+            "chat.copy" | "chat.copy_all" | "chat.select_all" => {
+                let all = cmd == "chat.copy_all";
+                let Some(w) = self.windows.iter_mut().find(|w| w.special == Some("chat")) else { return };
+                if cmd == "chat.select_all" {
+                    w.ed.anchor = Some(0);
+                    w.ed.cursor = w.ed.doc.rope.len_chars();
+                } else {
+                    // (Its Markdown, as the AI wrote it.)
+                    let text = if all { w.ed.doc.rope.to_string() } else { w.ed.selected_text().unwrap_or_default() };
+                    if !text.is_empty() {
+                        self.copy(text);
+                        self.say(if all { "The whole chat copied (as Markdown)" } else { "Copied" });
+                    }
+                }
+            }
             "chat.thinking" => {
                 self.chat_show_thinking = !self.chat_show_thinking;
                 self.chat_fold_thinking();
@@ -6419,7 +6458,7 @@ impl Workbench {
             }
             return;
         }
-        if self.dialog.is_none() && matches!(m.kind, MouseKind::Down(Button::Right)) && (self.ed_menu_open(m.pos) || self.term_menu_open(m.pos)) {
+        if self.dialog.is_none() && matches!(m.kind, MouseKind::Down(Button::Right)) && (self.chat_log_menu_open(m.pos) || self.ed_menu_open(m.pos) || self.term_menu_open(m.pos)) {
             return;
         }
         if let Some((popup, ids, _)) = &mut self.shell.tab_menu {
@@ -10693,6 +10732,47 @@ mod tests {
         assert!(!wb.windows.last().unwrap().ed.gliding());
         // Fingers down again stop a glide.
         wb.event(Event::Mouse(MouseEvent { kind: MouseKind::ScrollDown, pos: p, mods: Mods::NONE }));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_ai_box_selects_words_lines_paragraphs_and_drags_by_them() {
+        let (dir, mut wb) = project("boxclicks");
+        wb.dispatch(Event::Resize(160, 40));
+        wb.run_command("view.secondary");
+        wb.shell.chat_box.text = "make a game\nwith sprites\n\nand sound".into();
+        let mut surf = Surface::new(160, 40);
+        wb.render(&mut surf);
+        let r = wb.shell.chat_box.text_rect.get();
+        let at = |col: i32, row: i32| Point::new(r.x + col, r.y + row);
+        let click = |wb: &mut Workbench, p: Point| {
+            wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Down(Button::Left), pos: p, mods: Mods::NONE }));
+            wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Up(Button::Left), pos: p, mods: Mods::NONE }));
+        };
+        let sel = |wb: &Workbench| wb.shell.chat_box.selection().map(|(a, b)| wb.shell.chat_box.text[a..b].to_string()).unwrap_or_default();
+        // Double-click: the word; dragged on, by whole words.
+        click(&mut wb, at(7, 0));
+        wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Down(Button::Left), pos: at(7, 0), mods: Mods::NONE }));
+        assert_eq!(sel(&wb), "game");
+        wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Drag(Button::Left), pos: at(1, 1), mods: Mods::NONE }));
+        wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Up(Button::Left), pos: at(1, 1), mods: Mods::NONE }));
+        assert_eq!(sel(&wb), "game\nwith");
+        // Triple: its line; four: its paragraph.
+        wb.chat.last_press = None;
+        click(&mut wb, at(2, 1));
+        click(&mut wb, at(2, 1));
+        click(&mut wb, at(2, 1));
+        assert_eq!(sel(&wb), "with sprites");
+        click(&mut wb, at(2, 1));
+        assert_eq!(sel(&wb), "make a game\nwith sprites");
+        // Shown in reversed colours.
+        wb.render(&mut surf);
+        let cell = surf.get(r.x + 2, r.y + 1).unwrap().style;
+        let plain = surf.get(r.x + 2, r.y + 3).unwrap().style;
+        assert_eq!((cell.fg, cell.bg), (plain.bg, plain.fg), "selected: reversed");
+        // A right-click anywhere in the box: its menu.
+        wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Down(Button::Right), pos: Point::new(r.right(), r.y), mods: Mods::NONE }));
+        assert!(wb.status_menu.is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

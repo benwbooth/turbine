@@ -317,7 +317,8 @@ impl ChatBox {
                     Some((sa, sb)) if at < sb && at + word.len() > sa => {
                         for (i, ch) in word.char_indices() {
                             let b = at + i;
-                            let cs = if b >= sa && b < sb { s.editor_selection } else { st };
+                            // (Selected: the colours reversed, plain to see on any theme.)
+                            let cs = if b >= sa && b < sb { Style { fg: st.bg, bg: st.fg, ..st } } else { st };
                             x = fc.print(x, y, ch.encode_utf8(&mut [0; 4]), cs);
                         }
                     }
@@ -356,6 +357,26 @@ impl ChatBox {
     }
 
     /// The word around byte `at` (letters, digits, _ ; else the one character).
+    /// What `clicks` presses select around `at`: 2 its word, 3 its line,
+    /// 4 its paragraph (lines up to blank ones).
+    pub fn unit_at(&self, at: usize, clicks: u8) -> (usize, usize) {
+        let t = &self.text;
+        let at = at.min(t.len());
+        match clicks {
+            0..=2 => self.word_at(at),
+            3 => {
+                let s = t[..at].rfind('\n').map_or(0, |i| i + 1);
+                let e = t[at..].find('\n').map_or(t.len(), |i| at + i);
+                (s, e)
+            }
+            _ => {
+                let s = t[..at].rfind("\n\n").map_or(0, |i| i + 2);
+                let e = t[at..].find("\n\n").map_or(t.len(), |i| at + i);
+                (s, e)
+            }
+        }
+    }
+
     pub fn word_at(&self, at: usize) -> (usize, usize) {
         let is_w = |c: char| c.is_alphanumeric() || c == '_';
         let t = &self.text;
