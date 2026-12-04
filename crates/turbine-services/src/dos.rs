@@ -76,7 +76,20 @@ fn settings(root: &Path) -> serde_json::Value {
     std::fs::read_to_string(root.join(".turbine/dos.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(serde_json::Value::Null)
 }
 
-/// Your Turbo C++ folder (the one with BIN\TCC.EXE), from the settings.
+/// Borland's command-line compiler in your copy: Turbo C++'s TCC.EXE, or
+/// Borland C++'s BCC.EXE (3.1, 4.52, 5.02) - its file named in any case.
+pub fn borland_compiler(tc_dir: &Path) -> &'static str {
+    let bin = std::fs::read_dir(tc_dir.join("BIN")).or_else(|_| std::fs::read_dir(tc_dir.join("bin")));
+    let names: Vec<String> = bin.map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().to_uppercase()).collect()).unwrap_or_default();
+    if !names.iter().any(|n| n == "TCC.EXE") && names.iter().any(|n| n == "BCC.EXE") {
+        "BCC.EXE"
+    } else {
+        "TCC.EXE"
+    }
+}
+
+/// Your Turbo C++ or Borland C++ folder (the one with BIN\TCC.EXE or
+/// BIN\BCC.EXE), from the settings.
 pub fn turbo_dir(root: &Path) -> Option<PathBuf> {
     settings(root)["turbo_dir"].as_str().map(PathBuf::from).filter(|d| d.join("BIN").exists() || d.join("bin").exists())
 }
@@ -203,7 +216,7 @@ pub fn build_command(tc: Toolchain, file: &Path, root: &Path, stub: bool) -> Str
     // (Turbo C++ with a makefile: Borland's MAKE, in DOSBox-X, as TCC is.)
     if let (Toolchain::Turbo, Some(mk), false) = (tc, makefile_dir(file, root), stub) {
         let Some(tc_dir) = turbo_dir(root) else {
-            return "echo 'Turbo C++ needs your copy: set \"turbo_dir\" (the folder with BIN\\TCC.EXE) in .turbine/dos.json' >&2; false".into();
+            return "echo 'Turbo C++ needs your copy: set \"turbo_dir\" (the folder with BIN\\TCC.EXE, or Borland C++'s BIN\\BCC.EXE) in .turbine/dos.json' >&2; false".into();
         };
         let mkfile = ["MAKEFILE", "Makefile", "makefile"].iter().find(|m| mk.join(m).is_file()).copied().unwrap_or("MAKEFILE");
         let conf = dosbox_conf(
@@ -243,7 +256,7 @@ pub fn build_command(tc: Toolchain, file: &Path, root: &Path, stub: bool) -> Str
         Toolchain::Turbo => {
             // (Inside DOSBox-X, the compiler's messages to a file, shown after.)
             let Some(tc_dir) = turbo_dir(root) else {
-                return "echo 'Turbo C++ needs your copy: set \"turbo_dir\" (the folder with BIN\\TCC.EXE) in .turbine/dos.json' >&2; false".into();
+                return "echo 'Turbo C++ needs your copy: set \"turbo_dir\" (the folder with BIN\\TCC.EXE, or Borland C++'s BIN\\BCC.EXE) in .turbine/dos.json' >&2; false".into();
             };
             let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let conf = dosbox_conf(
@@ -252,7 +265,7 @@ pub fn build_command(tc: Toolchain, file: &Path, root: &Path, stub: bool) -> Str
                     format!("mount t \"{}\"", tc_dir.display()),
                     // (TCC runs TLINK from the PATH.)
                     "set PATH=T:\\BIN;%PATH%".into(),
-                    format!("T:\\BIN\\TCC.EXE -v -IT:\\INCLUDE -LT:\\LIB {name} > BUILD.LOG"),
+                    format!("T:\\BIN\\{} -v -IT:\\INCLUDE -LT:\\LIB {name} > BUILD.LOG", borland_compiler(&tc_dir)),
                     "exit".into(),
                 ],
                 None,
@@ -488,6 +501,11 @@ mod tests {
         std::fs::write(dir.join("MAKEFILE"), "game.exe: game.cpp\n  tcc game.cpp\n").unwrap();
         let b = build_command(Toolchain::Turbo, &file, &dir, false);
         assert!(conf_of(&b).contains("T:\\BIN\\MAKE.EXE -fMAKEFILE > BUILD.LOG"), "{}", conf_of(&b));
+        // (Borland C++'s copy: BCC.EXE, its name in any case.)
+        std::fs::remove_file(dir.join("MAKEFILE")).unwrap();
+        std::fs::write(dir.join("tc/BIN/bcc.exe"), "MZ").unwrap();
+        let b = build_command(Toolchain::Turbo, &file, &dir, false);
+        assert!(conf_of(&b).contains("T:\\BIN\\BCC.EXE -v"), "{}", conf_of(&b));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
