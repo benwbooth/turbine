@@ -11896,6 +11896,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The Run and Debug view and margin dots as drawn (cargo test -- --ignored debug_view_looks --nocapture).
+    #[test]
+    #[ignore]
+    fn debug_view_looks() {
+        let (dir, mut wb) = project("dbglook");
+        wb.open_path(&dir.join("src/main.rs"));
+        let f = Workbench::canon(&dir.join("src/main.rs"));
+        wb.toggle_breakpoint(f, 2);
+        wb.add_watchpoint("game.lives");
+        wb.show_tab(crate::dock::Tab::Debug);
+        let mut surf = Surface::new(120, 20);
+        wb.tick(Instant::now());
+        wb.render(&mut surf);
+        println!("{}", surf.to_text());
+        // (The toolbar's icons are private-use glyphs to_text leaves out.)
+        let row: Vec<String> = (0..30).filter_map(|x| surf.get(x, 2).map(|c| c.text.clone())).collect();
+        println!("toolbar: {row:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn the_immediate_window_takes_typing_in_vim_mode() {
         let (dir, mut wb) = project("immvim");

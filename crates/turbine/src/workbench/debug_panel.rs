@@ -37,7 +37,7 @@ impl Workbench {
     /// The toolbar's buttons in the bar's row: (place, index into BAR).
     fn debug_bar_buttons(&self) -> Vec<(Rect, usize)> {
         let r = self.dbx.bar;
-        (0..BAR.len()).map(|i| (Rect::new(r.x + 1 + 3 * i as i32 + i32::from(i >= 7), r.y, 3, 1), i)).filter(|(b, _)| b.right() <= r.right()).collect()
+        (0..BAR.len()).map(|i| (Rect::new(r.x + 3 * i as i32 + i32::from(i >= 7), r.y, 3, 1), i)).filter(|(b, _)| b.right() <= r.right()).collect()
     }
 
     /// Whether a button does anything now.
