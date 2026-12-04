@@ -168,9 +168,18 @@ fn watcom_env() -> String {
     format!("W=$({NIX} build --impure --no-link --print-out-paths --expr {}) && export WATCOM=\"$W\" PATH=\"$W/binl64:$W/binl:$W/bin:$PATH\" INCLUDE=\"$W/h\" &&", sh_quote(expr))
 }
 
-/// The program a DOS build makes: the source's name, .EXE, beside it.
+/// The program a DOS build makes: the source's name, .EXE, beside it (or
+/// .exe, as a Makefile may have made it).
 pub fn exe(file: &Path) -> PathBuf {
-    file.with_extension("EXE")
+    let upper = file.with_extension("EXE");
+    let lower = file.with_extension("exe");
+    if !upper.exists() && lower.exists() { lower } else { upper }
+}
+
+/// The project's Makefile for a DOS source: beside it, else at the root.
+pub fn makefile_dir(file: &Path, root: &Path) -> Option<PathBuf> {
+    let has = |d: &Path| ["Makefile", "makefile", "GNUmakefile"].iter().any(|m| d.join(m).is_file());
+    file.parent().filter(|d| has(d)).map(Path::to_path_buf).or_else(|| has(root).then(|| root.to_path_buf()))
 }
 
 /// Shell: build `file` with debug information (`stub`: DJGPP's GDB stub
@@ -180,16 +189,28 @@ pub fn build_command(tc: Toolchain, file: &Path, root: &Path, stub: bool) -> Str
     let out = sh_quote(&exe(file).display().to_string());
     let dir = sh_quote(&file.parent().unwrap_or(root).display().to_string());
     let cpp = file.extension().is_some_and(|e| e != "c" && e != "C");
+    // (A Makefile: make builds it - its own flags and files - with the
+    // compiler on the PATH; not for the debugger's build, which links its stub.)
+    if let (Some(mk), false) = (makefile_dir(file, root), stub) {
+        let mk = sh_quote(&mk.display().to_string());
+        match tc {
+            Toolchain::Djgpp => return format!("{} cd {mk} && PATH=\"$D/bin:$PATH\" make && cp -f \"$D/cwsdpmi/CWSDPMI.EXE\" {dir}/", djgpp_root()),
+            Toolchain::Watcom32 => return format!("{} cd {mk} && make && cp -f \"$WATCOM/binw/dos4gw.exe\" {dir}/DOS4GW.EXE", watcom_env()),
+            Toolchain::Watcom16 => return format!("{} cd {mk} && make", watcom_env()),
+            Toolchain::Turbo => {}
+        }
+    }
     match tc {
         Toolchain::Djgpp => {
-            let cc = if cpp { "i586-pc-msdosdjgpp-g++" } else { "i586-pc-msdosdjgpp-gcc" };
+            // (C++ as the compiler's newest, with DJGPP's DOS functions: gnu++23.)
+            let (cc, std) = if cpp { ("i586-pc-msdosdjgpp-g++", " -std=gnu++23") } else { ("i586-pc-msdosdjgpp-gcc", "") };
             let (extra, inc) = if stub {
                 let c = cache();
                 (format!(" {}", sh_quote(&c.join("turbdbg.c").display().to_string())), format!(" -I{}", sh_quote(&c.display().to_string())))
             } else {
                 (String::new(), String::new())
             };
-            format!("{} \"$D/bin/{cc}\" -g -O0 -Wall{inc} -o {out} {f}{extra} && cp -f \"$D/cwsdpmi/CWSDPMI.EXE\" {dir}/", djgpp_root())
+            format!("{} \"$D/bin/{cc}\"{std} -g -O0 -Wall{inc} -o {out} {f}{extra} && cp -f \"$D/cwsdpmi/CWSDPMI.EXE\" {dir}/", djgpp_root())
         }
         Toolchain::Watcom32 => {
             let cc = if cpp { "wcl386 -xs" } else { "wcl386" };
@@ -382,6 +403,25 @@ pub fn clangd(root: &Path, base: &[String]) -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_makefile_is_made_and_cpp_is_gnu23() {
+        let dir = std::env::temp_dir().join(format!("turbine-dosmake-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let file = dir.join("src/game.cpp");
+        std::fs::write(&file, "int main(){}").unwrap();
+        let b = build_command(Toolchain::Djgpp, &file, &dir, false);
+        assert!(b.contains("-std=gnu++23") && !b.contains(" make"), "no Makefile: compiled itself, as C++23: {b}");
+        std::fs::write(dir.join("src/Makefile"), "all:\n\ttrue\n").unwrap();
+        let b = build_command(Toolchain::Djgpp, &file, &dir, false);
+        assert!(b.contains("&& PATH=\"$D/bin:$PATH\" make") && b.contains("src") && b.contains("CWSDPMI.EXE"), "its Makefile made: {b}");
+        // (The debugger's build links its stub: compiled itself.)
+        assert!(build_command(Toolchain::Djgpp, &file, &dir, true).contains("turbdbg.c"));
+        // A Makefile's lower-case .exe is found.
+        std::fs::write(dir.join("src/game.exe"), "MZ").unwrap();
+        assert_eq!(exe(&file), dir.join("src/game.exe"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn detects_dos_programs_and_their_compilers() {
