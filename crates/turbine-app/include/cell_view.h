@@ -55,7 +55,7 @@ private:
     void relayout();
     void afterInput();
     QPoint cellAt(QPointF pos) const;
-    /// Text drawn in its cell, scaled down to fit when a glyph is bigger.
+    /// Text drawn in its cell, moved up or down to stay inside its row.
     void drawFitted(QPainter* p, const QString& s, const QRectF& cell, qreal ascent);
     bool drawShape(QPainter* p, char32_t c, const QRectF& r, const QColor& fg, const QColor& bg);
     void brailleDots(QPainter* p, const QRectF& r, char32_t c, const QColor& fg);

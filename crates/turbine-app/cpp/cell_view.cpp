@@ -587,18 +587,19 @@ void CellView::drawFitted(QPainter* p, const QString& s, const QRectF& cell, qre
     }
     const QRectF ink = *at;
     const qreal top = cell.y() + ascent + ink.top(), bottom = cell.y() + ascent + ink.bottom();
-    const bool fits = ink.isEmpty() || (top >= cell.top() - 0.01 && bottom <= cell.bottom() + 0.01 && ink.width() <= cell.width() + 0.5);
+    const bool fits = ink.isEmpty() || (top >= cell.top() - 0.01 && bottom <= cell.bottom() + 0.01);
     if (fits) {
         p->drawText(QPointF(cell.x(), cell.y() + ascent), s);
         return;
     }
-    // (Bigger than its cell: scaled down to fit, centred in it.)
-    const qreal k = std::min({1.0, cell.height() * 0.9 / ink.height(), cell.width() * 0.95 / std::max<qreal>(ink.width(), 1)});
-    p->save();
-    p->translate(cell.center());
-    p->scale(k, k);
-    p->drawText(QPointF(-ink.center().x(), -ink.center().y()), s);
-    p->restore();
+    // (Its own size, as its font draws it; only moved up or down so it's
+    // inside its row - a fallback font's ▶ sat high and poked above.)
+    qreal dy = 0;
+    if (top < cell.top()) dy = cell.top() - top;
+    else if (bottom > cell.bottom()) dy = cell.bottom() - bottom;
+    // (Taller than the row itself: centred on it.)
+    if (ink.height() > cell.height()) dy = cell.center().y() - (top + bottom) / 2;
+    p->drawText(QPointF(cell.x(), cell.y() + ascent + dy), s);
 }
 
 bool CellView::drawShape(QPainter* p, char32_t c, const QRectF& r, const QColor& fg, const QColor& bg)
@@ -784,8 +785,8 @@ void CellView::paintVga(QPainter* p)
                 } else {
                     p->setPen(fg);
                     // (A symbol the VGA font hasn't comes from a fallback
-                    // font, maybe bigger than a cell - ► poked above its row:
-                    // scaled to fit.)
+                    // font, maybe placed higher - ▶ poked above its row:
+                    // moved into it, its size kept.)
                     const QRectF cell(x * gw, y * gh, w * gw, gh);
                     if (run.size() > 0 && run.at(0).unicode() >= 0x80) drawFitted(p, run, cell, ascent);
                     else p->drawText(QPoint(x * gw, y * gh + ascent), run);
@@ -882,7 +883,7 @@ void CellView::paint(QPainter* p)
                 p->setFont(bold && italic ? m_boldItalic : bold ? m_bold : italic ? m_italic : m_font);
                 p->setPen(fg);
                 // (A symbol from a fallback font may be bigger than its cell
-                // - ► poked above its row: scaled to fit.)
+                // - ▶ poked above its row: moved into it, its size kept.)
                 if (ch >= 0x80) drawFitted(p, run, QRectF(x * m_cw, y * m_ch, w * m_cw, m_ch), m_ascent);
                 else p->drawText(QPointF(x * m_cw, y * m_ch + m_ascent), run);
                 if (c.flags & 4) p->fillRect(QRectF(x * m_cw, y * m_ch + m_ch - std::max<qreal>(1, std::round(m_ch / 16)), (x1 - x) * m_cw, std::max<qreal>(1, std::round(m_ch / 16))), fg);
