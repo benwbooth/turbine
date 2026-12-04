@@ -407,6 +407,7 @@ enum Pending {
     Variables(String),
     Evaluate(i64),
     Children(i64),
+    DataInfo(String),
     Other(String),
 }
 
@@ -455,6 +456,12 @@ pub struct DapClient {
     child_wanted: Option<(Value, String)>,
     /// It has stopped before (the first stop may be the program's start).
     stopped_once: bool,
+    /// Data watchpoints: expressions to stop at when their value changes.
+    pub watchpoints: Vec<String>,
+    /// Those the adapter has (as of the last send).
+    watch_sent: Vec<String>,
+    /// dataBreakpointInfo answers being gathered: (expression, dataId).
+    data_ids: Vec<(String, Option<String>)>,
 }
 
 impl DapClient {
@@ -497,6 +504,9 @@ impl DapClient {
             parent: None,
             child_wanted: None,
             stopped_once: false,
+            watchpoints: Vec::new(),
+            watch_sent: Vec::new(),
+            data_ids: Vec::new(),
         };
         c.request(
             Pending::Initialize,
@@ -644,6 +654,50 @@ impl DapClient {
     pub fn select_frame(&mut self, id: i64) {
         self.frame = Some(id);
         self.request(Pending::Scopes, "scopes", json!({"frameId": id}));
+    }
+
+    /// Stop when one of these expressions' value changes (data
+    /// watchpoints): sent now if stopped, else at the next stop.
+    pub fn set_watchpoints(&mut self, list: Vec<String>) {
+        self.watchpoints = list;
+        if self.configured && !self.running {
+            self.send_watchpoints();
+        }
+    }
+
+    /// The watchpoints to the adapter: with DAP's data breakpoints when it
+    /// has them, else (GDB) as its `watch` command in the console.
+    fn send_watchpoints(&mut self) {
+        if self.watchpoints == self.watch_sent {
+            return;
+        }
+        if self.capabilities["supportsDataBreakpoints"].as_bool() == Some(true) {
+            self.data_ids = self.watchpoints.iter().map(|w| (w.clone(), None)).collect();
+            if self.data_ids.is_empty() {
+                self.request(Pending::Other("setDataBreakpoints".into()), "setDataBreakpoints", json!({"breakpoints": []}));
+            }
+            for w in self.watchpoints.clone() {
+                let mut a = json!({"name": w});
+                if let Some(f) = self.frame {
+                    a["frameId"] = json!(f);
+                }
+                self.request(Pending::DataInfo(w), "dataBreakpointInfo", a);
+            }
+        } else {
+            for w in self.watch_sent.clone() {
+                if !self.watchpoints.contains(&w) {
+                    let q = w.replace('\\', "\\\\").replace('\'', "\\'");
+                    let cmd = format!("python [b.delete() for b in gdb.breakpoints() if b.type in (gdb.BP_WATCHPOINT, gdb.BP_HARDWARE_WATCHPOINT) and b.expression == '{q}']");
+                    self.request(Pending::Other("unwatch".into()), "evaluate", json!({"expression": cmd, "context": "repl"}));
+                }
+            }
+            for w in self.watchpoints.clone() {
+                if !self.watch_sent.contains(&w) {
+                    self.request(Pending::Other("watch".into()), "evaluate", json!({"expression": format!("watch {w}"), "context": "repl"}));
+                }
+            }
+        }
+        self.watch_sent = self.watchpoints.clone();
     }
 
     /// A structured value's children (its `reference`).
@@ -883,6 +937,8 @@ impl DapClient {
                     self.frame = Some(top.id);
                     self.request(Pending::Scopes, "scopes", json!({"frameId": top.id}));
                 }
+                // (Watchpoints set before it stopped: now, while it can.)
+                self.send_watchpoints();
                 evs.push(DapEvent::Stopped { reason, thread, frames });
             }
             Pending::Scopes => {
@@ -906,6 +962,19 @@ impl DapClient {
                 evs.push(DapEvent::Evaluated { id, result: Ok((value, kind, b["variablesReference"].as_i64().unwrap_or(0))) });
             }
             Pending::Children(id) => evs.push(DapEvent::Children { id, vars: variables(b) }),
+            Pending::DataInfo(expr) => {
+                let id = b["dataId"].as_str().map(str::to_string).unwrap_or_default();
+                if id.is_empty() {
+                    evs.push(DapEvent::Failed(format!("can't watch {expr}: {}", b["description"].as_str().unwrap_or("no data breakpoint there"))));
+                }
+                if let Some(slot) = self.data_ids.iter_mut().find(|(e, v)| *e == expr && v.is_none()) {
+                    slot.1 = Some(id);
+                }
+                if self.data_ids.iter().all(|(_, v)| v.is_some()) {
+                    let bps: Vec<Value> = self.data_ids.drain(..).filter_map(|(_, v)| v.filter(|v| !v.is_empty())).map(|id| json!({"dataId": id, "accessType": "write"})).collect();
+                    self.request(Pending::Other("setDataBreakpoints".into()), "setDataBreakpoints", json!({"breakpoints": bps}));
+                }
+            }
             Pending::Variables(scope) => {
                 let vars = variables(b);
                 if let Some(slot) = self.gathering.iter_mut().find(|(n, v)| *n == scope && v.is_none()) {

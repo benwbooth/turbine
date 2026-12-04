@@ -912,8 +912,13 @@ impl Workbench {
             }
         }
         let bps: Vec<(PathBuf, u32)> = self.breakpoints.iter().flat_map(|(p, ls)| ls.iter().map(move |l| (p.clone(), *l))).collect();
-        if !bps.is_empty() {
+        if !bps.is_empty() || !self.dbx.watchpoints.is_empty() {
             rows.push((Row::new("Breakpoints").heading(), DbgRow::Other));
+            // (Data watchpoints: a cyan dot; Delete removes one.)
+            for (i, w) in self.dbx.watchpoints.iter().enumerate() {
+                let syn = named_value(w, "", "");
+                rows.push((Row::new(w.clone()).indent(1).icon_in("●", vga::LIGHT_CYAN).detail("when it changes").syntax(syn), DbgRow::Watchpoint(i)));
+            }
             for (p, l) in bps {
                 let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let o = self.dbx.bp_opts.get(&p).and_then(|m| m.get(&l));
@@ -1592,10 +1597,15 @@ impl Workbench {
             Tab::Testing => self.testing_key(k),
             Tab::OpenEditors => self.open_editors_key(k),
             Tab::Debug => {
-                // Delete on a watch removes it.
+                // Delete on a watch, a watchpoint or a breakpoint removes it.
                 let sel = self.shell.debug_view.selected;
-                if k.key == Key::Delete && !self.dbx.watches.is_empty() && (1..=self.dbx.watches.len()).contains(&sel) {
-                    self.remove_watch(sel - 1);
+                if k.key == Key::Delete {
+                    match self.dbx.rows.get(sel).cloned() {
+                        Some(super::debug_panel::DbgRow::Watch(i)) => self.remove_watch(i),
+                        Some(super::debug_panel::DbgRow::Watchpoint(i)) => self.remove_watchpoint(i),
+                        Some(super::debug_panel::DbgRow::Breakpoint(p, l)) => self.toggle_breakpoint(p, l),
+                        _ => {}
+                    }
                     return;
                 }
                 // Enter: a frame looked at, a variable opened or shut, a

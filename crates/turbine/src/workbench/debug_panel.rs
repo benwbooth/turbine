@@ -13,6 +13,7 @@ pub(super) enum DbgRow {
     Other,
     Watch(usize),
     Breakpoint(PathBuf, u32),
+    Watchpoint(usize),
     Frame(usize),
     /// A variable: its path (to stay open across stops) and reference
     /// (non-zero: it opens).

@@ -27,6 +27,8 @@ pub(super) struct DebugExtra {
     pub bp_opts: BTreeMap<PathBuf, BTreeMap<u32, BreakpointOpts>>,
     /// The launch configuration chosen per project (its name).
     pub config: HashMap<PathBuf, String>,
+    /// Data watchpoints: stop when these expressions' values change.
+    pub watchpoints: Vec<String>,
     /// The stack frame looked at (0: where it stopped).
     pub frame: usize,
     /// Variables opened in the Run and Debug view, by path ("Locals/game").
@@ -193,6 +195,43 @@ impl Workbench {
             .body(ui::input("expr", "~W~atch expression:", &expr).chars(40))
             .buttons(vec![ui::button("ok", "O~K~", true), ui::button("cancel", "Cancel", false)]);
         self.dialog = Some(d);
+    }
+
+    pub(super) fn watchpoint_dialog(&mut self) {
+        let expr = self.expression_here();
+        let d = Dialog::new("watchpoint", "Break When Value Changes")
+            .body(ui::input("expr", "~S~top when this changes:", &expr).chars(40))
+            .buttons(vec![ui::button("ok", "O~K~", true), ui::button("cancel", "Cancel", false)]);
+        self.dialog = Some(d);
+    }
+
+    /// A data watchpoint: the program stops when the expression's value
+    /// changes (a cyan dot in Run and Debug's Breakpoints).
+    pub(super) fn add_watchpoint(&mut self, expr: &str) {
+        let expr = expr.trim();
+        if expr.is_empty() || self.dbx.watchpoints.iter().any(|w| w == expr) {
+            return;
+        }
+        self.dbx.watchpoints.push(expr.to_string());
+        self.send_watchpoints();
+        self.say(format!("Stops when {expr} changes"));
+        self.layout_dock();
+        self.shell.dock.show(crate::dock::Tab::Debug);
+    }
+
+    pub(super) fn remove_watchpoint(&mut self, i: usize) {
+        if i < self.dbx.watchpoints.len() {
+            self.dbx.watchpoints.remove(i);
+            self.send_watchpoints();
+        }
+    }
+
+    fn send_watchpoints(&mut self) {
+        let list = self.dbx.watchpoints.clone();
+        if let Some(d) = &mut self.debug {
+            d.client.set_watchpoints(list);
+        }
+        self.update_debug_view();
     }
 
     pub(super) fn add_watch(&mut self, expr: &str) {
@@ -387,6 +426,13 @@ impl Workbench {
         if self.windows[i].ed.doc.rope.len_chars() == 0 {
             // (Empty: just a place to type.)
             self.windows[i].ed.doc.dirty = false;
+        }
+        // (Ready to type, with Vim's keys too: at the end, inserting - in
+        // normal mode the first letters of "watch x" were taken as commands.)
+        let w = &mut self.windows[i];
+        if let Some(v) = w.vim.as_mut().filter(|v| v.is_normal()) {
+            crate::vim::key(&mut w.ed, v, &KeyEvent::plain(Key::Char('G')));
+            crate::vim::key(&mut w.ed, v, &KeyEvent::plain(Key::Char('A')));
         }
         let id = self.windows[i].win.id;
         self.layout_dock();

@@ -1051,6 +1051,7 @@ fn menus() -> Vec<Menu> {
                     ],
                 ),
                 it("Add ~W~atch...", "Ctrl+F7", "run.watch"),
+                it("Break When Value ~C~hanges...", "", "run.watchpoint"),
                 it("E~v~aluate/Modify...", "Ctrl+F4", "run.evaluate"),
                 it("~I~mmediate Window", "Ctrl+Shift+Y", "run.immediate"),
                 sub(
@@ -1421,7 +1422,13 @@ impl Workbench {
             match k {
                 Keymap::Vim => {
                     if w.vim.is_none() {
-                        w.vim = Some(vim::attach(&mut w.ed));
+                        let mut v = vim::attach(&mut w.ed);
+                        // (The Immediate window: ready to type, at its end.)
+                        if w.special == Some("immediate") {
+                            vim::key(&mut w.ed, &mut v, &KeyEvent::plain(Key::Char('G')));
+                            vim::key(&mut w.ed, &mut v, &KeyEvent::plain(Key::Char('A')));
+                        }
+                        w.vim = Some(v);
                     }
                 }
                 Keymap::Cua | Keymap::VsCode | Keymap::Emacs => {
@@ -2216,6 +2223,8 @@ impl Workbench {
     }
 
     fn debug_started(&mut self, c: DapClient) {
+        let mut c = c;
+        c.watchpoints = self.dbx.watchpoints.clone();
         self.debug = Some(Debug { client: c, frames: Vec::new(), scopes: Vec::new(), temp: None });
         for v in &mut self.dbx.watch_vals {
             *v = None;
@@ -4382,6 +4391,7 @@ impl Workbench {
             "search.case" | "search.word" | "search.regex" | "search.replace_all" => self.search_button(cmd),
             "tools.file_manager" => self.open_file_manager(),
             "run.watch" => self.add_watch_dialog(),
+            "run.watchpoint" => self.watchpoint_dialog(),
             "edit.comment" | "selection.expand" | "selection.shrink" | "selection.copy_up" | "selection.copy_down" | "selection.move_up" | "selection.move_down" | "go.bracket"
             | "go.next_def" | "go.prev_def" | "view.fold" | "view.unfold" | "view.fold_all" | "view.unfold_all" | "selection.cursor_above" | "selection.cursor_below"
             | "selection.add_next" | "selection.column" | "edit.block_comment" | "edit.trim" | "selection.all_matches" | "selection.line_ends" | "selection.duplicate"
@@ -5146,6 +5156,11 @@ impl Workbench {
         if kind == "watch" {
             let e = d.value("expr").unwrap_or_default();
             self.add_watch(&e);
+            return;
+        }
+        if kind == "watchpoint" {
+            let e = d.value("expr").unwrap_or_default();
+            self.add_watchpoint(&e);
             return;
         }
         if kind == "evaluate" {
@@ -6055,6 +6070,14 @@ impl Workbench {
             let put: std::rc::Rc<std::cell::RefCell<Option<String>>> = Default::default();
             let have = self.clipboard.clone();
             let w = self.windows.last_mut().unwrap();
+            // (The Immediate window's first key: typing, at its end - in
+            // normal mode "watch x" lost its first letters as commands.)
+            if w.vim.is_none() && w.special == Some("immediate") {
+                let mut v = vim::attach(&mut w.ed);
+                vim::key(&mut w.ed, &mut v, &KeyEvent::plain(Key::Char('G')));
+                vim::key(&mut w.ed, &mut v, &KeyEvent::plain(Key::Char('A')));
+                w.vim = Some(v);
+            }
             let session = w.vim.get_or_insert_with(Session::new);
             let p2 = put.clone();
             session.vi.clip_set = Some(Box::new(move |s: &str| *p2.borrow_mut() = Some(s.to_string())));
@@ -11870,6 +11893,32 @@ mod tests {
         assert_eq!(found(&wb), 3, "# on foo");
         // In black on yellow.
         assert_eq!(wb.theme.scheme.find_match.bg, turbine_ui::theme::vga::YELLOW);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_immediate_window_takes_typing_in_vim_mode() {
+        let (dir, mut wb) = project("immvim");
+        wb.set_keymap(Keymap::Vim);
+        wb.run_command("run.immediate");
+        assert_eq!(wb.windows.last().unwrap().special, Some("immediate"));
+        run(&mut wb, json!({"cmd": "type", "text": "watch music.row"}));
+        assert_eq!(wb.windows.last().unwrap().ed.doc.rope.to_string(), "watch music.row");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn watchpoints_show_as_cyan_dots_and_delete() {
+        let (dir, mut wb) = project("wpoint");
+        wb.add_watchpoint("game.lives");
+        wb.update_debug_view();
+        let i = wb.shell.debug_view.rows.iter().position(|r| r.text == "game.lives").expect("listed");
+        let r = &wb.shell.debug_view.rows[i];
+        assert_eq!((r.icon.as_str(), r.icon_fg, r.detail.as_str()), ("●", Some(vga::LIGHT_CYAN), "when it changes"));
+        wb.shell.focus = Focus::View(crate::dock::Tab::Debug);
+        wb.shell.debug_view.select(i);
+        keys(&mut wb, &["Delete"]);
+        assert!(wb.dbx.watchpoints.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
