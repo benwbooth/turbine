@@ -7970,11 +7970,11 @@ impl Workbench {
         }
         self.menubar.draw_dropdown(&mut c, &theme, screen);
         self.draw_lock(&mut c, &theme);
-        // The agent's pointer: a highlighted cell, like a DOS mouse cursor.
+        // The agent's pointer: the cell's colours inverted, as QBasic's
+        // mouse cursor (on its blue, an orange block).
         if let Some(p) = self.driver.pointer {
             if self.driver.busy() {
-                let st: Style = theme.scheme.agent_pointer;
-                c.set_style_at(p, st);
+                c.invert_at(p);
             }
         }
         // (Side bars and the panel share their border with the editors.)

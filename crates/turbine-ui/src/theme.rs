@@ -32,6 +32,25 @@ pub mod vga {
         BLACK, BLUE, GREEN, CYAN, RED, MAGENTA, BROWN, LIGHT_GRAY, DARK_GRAY, LIGHT_BLUE, LIGHT_GREEN,
         LIGHT_CYAN, LIGHT_RED, LIGHT_MAGENTA, YELLOW, WHITE,
     ];
+
+    /// A colour as QBasic's mouse cursor shows it: its palette number
+    /// XOR 7 (blue → brown, white → dark gray), so on QBasic's blue the
+    /// cursor is an orange block; a colour not in the palette, its opposite.
+    pub fn invert(c: Color) -> Color {
+        match ALL.iter().position(|x| *x == c) {
+            Some(i) => ALL[i ^ 7],
+            None => Color(255 - c.0, 255 - c.1, 255 - c.2),
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn inverts_as_qbasic() {
+        assert_eq!(invert(BLUE), BROWN, "QBasic's blue: an orange block");
+        assert_eq!(invert(WHITE), DARK_GRAY);
+        assert_eq!(invert(YELLOW), LIGHT_BLUE);
+        assert_eq!(invert(Color(0x1E, 0x1E, 0x1E)), Color(0xE1, 0xE1, 0xE1));
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]

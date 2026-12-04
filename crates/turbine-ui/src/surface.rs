@@ -255,6 +255,16 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// A cell's colours inverted, as QBasic's mouse cursor shows it.
+    pub fn invert_at(&mut self, p: Point) {
+        if self.clip.contains(p) {
+            if let Some(c) = self.surf.get_mut(p.x, p.y) {
+                c.style.fg = crate::theme::vga::invert(c.style.fg);
+                c.style.bg = crate::theme::vga::invert(c.style.bg);
+            }
+        }
+    }
+
     pub fn color_at(&self, p: Point) -> Option<(Color, Color)> {
         self.surf.get(p.x, p.y).map(|c| (c.style.fg, c.style.bg))
     }
