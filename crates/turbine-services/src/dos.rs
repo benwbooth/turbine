@@ -338,6 +338,14 @@ pub fn debug_build(file: &Path, root: &Path, port: u16) -> String {
     )
 }
 
+/// The C++ standard a Makefile asks for (its first -std=…), if any.
+fn makefile_std(dir: &Path) -> Option<String> {
+    let text = ["Makefile", "makefile", "GNUmakefile"].iter().find_map(|m| std::fs::read_to_string(dir.join(m)).ok())?;
+    let at = text.find("-std=")? + 5;
+    let std: String = text[at..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '+').collect();
+    (!std.is_empty() && std.contains("++")).then_some(std)
+}
+
 /// clangd for a DOS project: a compile database in the cache with the
 /// toolchain's headers and macros (its keywords defined away, so clangd's
 /// parser takes them), filled in by a small script as clangd starts (the
@@ -356,7 +364,7 @@ pub fn clangd(root: &Path, base: &[String]) -> Option<Vec<String>> {
     ];
     let (inc, defs, mode): (Vec<String>, Vec<&str>, &str) = match tc {
         Toolchain::Djgpp => (
-            vec!["@DJGPP@/i586-pc-msdosdjgpp/sys-include".into(), "@DJGPP@/lib/gcc/i586-pc-msdosdjgpp/12.2.0/include".into()],
+            vec!["@DJGPP@/lib/gcc/i586-pc-msdosdjgpp/12.2.0/include".into(), "@DJGPP@/lib/gcc/i586-pc-msdosdjgpp/12.2.0/include-fixed".into(), "@DJGPP@/i586-pc-msdosdjgpp/sys-include".into()],
             vec!["-D__DJGPP__=2", "-D__DJGPP=2", "-D__MSDOS__", "-D__MSDOS", "-DMSDOS", "-D__GO32__", "-D__GO32", "-DGO32"],
             "-m32",
         ),
@@ -368,7 +376,13 @@ pub fn clangd(root: &Path, base: &[String]) -> Option<Vec<String>> {
             "-m16",
         ),
     };
-    let mut flags: Vec<String> = vec!["clang".into(), "--target=i386-unknown-unknown".into(), mode.into(), "-nostdinc".into(), "-fms-extensions".into(), "-Wno-everything".into(), "-Wall".into()];
+    // (DJGPP's GCC headers use __float128, which clang allows only on a
+    // Linux-like i386 target: that one, its Linux macros taken away.)
+    let target = if tc == Toolchain::Djgpp { "--target=i386-pc-linux-gnu" } else { "--target=i386-unknown-unknown" };
+    let mut flags: Vec<String> = vec!["clang".into(), target.into(), mode.into(), "-nostdinc".into(), "-fms-extensions".into(), "-Wno-everything".into(), "-Wall".into()];
+    if tc == Toolchain::Djgpp {
+        flags.extend(["-U__linux__", "-U__linux", "-Ulinux", "-U__gnu_linux__", "-U__unix__", "-U__unix", "-Uunix", "-U__ELF__"].iter().map(|d| d.to_string()));
+    }
     for i in &inc {
         flags.push("-isystem".into());
         flags.push(i.clone());
@@ -377,11 +391,28 @@ pub fn clangd(root: &Path, base: &[String]) -> Option<Vec<String>> {
     if tc != Toolchain::Djgpp {
         flags.extend(keywords.iter().map(|d| d.to_string()));
     }
+    // (C++: its library's headers first, and its standard - the Makefile's
+    // -std, else the build's gnu++23 - so C++20/23 isn't marked wrong.)
+    let cxx_inc: Vec<String> = match tc {
+        Toolchain::Djgpp => ["", "/i586-pc-msdosdjgpp", "/backward"].iter().map(|s| format!("@DJGPP@/lib/gcc/i586-pc-msdosdjgpp/12.2.0/include/c++{s}")).collect(),
+        _ => Vec::new(),
+    };
     let entries: Vec<serde_json::Value> = sources(root)
         .iter()
         .take(2000)
         .map(|f| {
+            let cpp = f.extension().is_some_and(|e| matches!(e.to_str(), Some("cpp" | "cc" | "cxx" | "c++" | "C" | "hpp" | "hh" | "hxx")));
             let mut a = flags.clone();
+            if cpp {
+                a[0] = "clang++".into();
+                let std = makefile_dir(f, root).and_then(|d| makefile_std(&d)).unwrap_or_else(|| if tc == Toolchain::Djgpp { "gnu++23".into() } else { "c++98".into() });
+                a.insert(1, format!("-std={std}"));
+                let at = a.iter().position(|x| x == "-isystem").unwrap_or(a.len());
+                for (k, i) in cxx_inc.iter().enumerate() {
+                    a.insert(at + 2 * k, "-isystem".into());
+                    a.insert(at + 2 * k + 1, i.clone());
+                }
+            }
             a.push("-c".into());
             a.push(f.display().to_string());
             serde_json::json!({"directory": root, "file": f, "arguments": a})
@@ -403,6 +434,25 @@ pub fn clangd(root: &Path, base: &[String]) -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clangd_reads_cpp_as_its_build_does() {
+        let dir = std::env::temp_dir().join(format!("turbine-dosclangd-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("dmain.cpp"), "#include <dpmi.h>\nint main(){}").unwrap();
+        std::fs::write(dir.join("old.c"), "#include <dpmi.h>\nint main(){}").unwrap();
+        std::fs::write(dir.join("Makefile"), "CXXFLAGS = -std=gnu++20 -Wall\nall:\n\tg++ $(CXXFLAGS)\n").unwrap();
+        clangd(&dir, &["clangd".into()]).unwrap();
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        dir.hash(&mut h);
+        let db: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(cache().join(format!("clangd-{:016x}", h.finish())).join("compile_commands.in.json")).unwrap()).unwrap();
+        let args = |name: &str| db.as_array().unwrap().iter().find(|e| e["file"].as_str().unwrap().ends_with(name)).unwrap()["arguments"].as_array().unwrap().iter().map(|a| a.as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let cpp = args("dmain.cpp");
+        assert!(cpp.contains(&"-std=gnu++20".to_string()) && cpp.iter().any(|a| a.ends_with("include/c++")), "{cpp:?}");
+        assert!(!args("old.c").iter().any(|a| a.starts_with("-std=")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_makefile_is_made_and_cpp_is_gnu23() {
