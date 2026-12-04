@@ -1,3 +1,4 @@
+#include <QHash>
 #include "cell_view.h"
 
 #include "turbine-app/src/bridge.cxxqt.h"
@@ -573,6 +574,33 @@ static bool sliderShape(QPainter* p, char32_t c, const QRectF& r, const QColor& 
     return true;
 }
 
+void CellView::drawFitted(QPainter* p, const QString& s, const QRectF& cell, qreal ascent)
+{
+    // Its ink's box, from the baseline (the font's or a fallback's glyph):
+    // measured once per symbol and font.
+    static QHash<QString, QRectF> measured;
+    const QString key = s + QChar(0) + p->font().key();
+    auto at = measured.constFind(key);
+    if (at == measured.constEnd()) {
+        if (measured.size() > 4096) measured.clear();
+        at = measured.insert(key, QFontMetricsF(p->font()).tightBoundingRect(s));
+    }
+    const QRectF ink = *at;
+    const qreal top = cell.y() + ascent + ink.top(), bottom = cell.y() + ascent + ink.bottom();
+    const bool fits = ink.isEmpty() || (top >= cell.top() - 0.01 && bottom <= cell.bottom() + 0.01 && ink.width() <= cell.width() + 0.5);
+    if (fits) {
+        p->drawText(QPointF(cell.x(), cell.y() + ascent), s);
+        return;
+    }
+    // (Bigger than its cell: scaled down to fit, centred in it.)
+    const qreal k = std::min({1.0, cell.height() * 0.9 / ink.height(), cell.width() * 0.95 / std::max<qreal>(ink.width(), 1)});
+    p->save();
+    p->translate(cell.center());
+    p->scale(k, k);
+    p->drawText(QPointF(-ink.center().x(), -ink.center().y()), s);
+    p->restore();
+}
+
 bool CellView::drawShape(QPainter* p, char32_t c, const QRectF& r, const QColor& fg, const QColor& bg)
 {
     if (capShape(p, c, r, fg)) return true;
@@ -755,12 +783,17 @@ void CellView::paintVga(QPainter* p)
                     // (A pill's end: a shape, not the font's glyph.)
                 } else {
                     p->setPen(fg);
-                    p->drawText(QPoint(x * gw, y * gh + ascent), run);
+                    // (A symbol the VGA font hasn't comes from a fallback
+                    // font, maybe bigger than a cell - ► poked above its row:
+                    // scaled to fit.)
+                    const QRectF cell(x * gw, y * gh, w * gw, gh);
+                    if (run.size() > 0 && run.at(0).unicode() >= 0x80) drawFitted(p, run, cell, ascent);
+                    else p->drawText(QPoint(x * gw, y * gh + ascent), run);
                     // Icons (Nerd Font's, from the Private Use Area) come
                     // from a thin outline font: drawn again a dot over, so
                     // their strokes are as heavy as the VGA font's.
                     if ((ch >= 0xE000 && ch <= 0xF8FF) || (run.size() == 2 && run.at(0).isHighSurrogate()))
-                        p->drawText(QPointF(x * gw + 0.5, y * gh + ascent), run);
+                        drawFitted(p, run, cell.translated(0.5, 0), ascent);
                 }
             }
             if (c.flags & 4) p->fillRect(QRect(x * gw, y * gh + 15 * k, (x1 - x) * gw, k), fg);
@@ -848,7 +881,10 @@ void CellView::paint(QPainter* p)
                 const bool bold = c.flags & 1, italic = c.flags & 2;
                 p->setFont(bold && italic ? m_boldItalic : bold ? m_bold : italic ? m_italic : m_font);
                 p->setPen(fg);
-                p->drawText(QPointF(x * m_cw, y * m_ch + m_ascent), run);
+                // (A symbol from a fallback font may be bigger than its cell
+                // - ► poked above its row: scaled to fit.)
+                if (ch >= 0x80) drawFitted(p, run, QRectF(x * m_cw, y * m_ch, w * m_cw, m_ch), m_ascent);
+                else p->drawText(QPointF(x * m_cw, y * m_ch + m_ascent), run);
                 if (c.flags & 4) p->fillRect(QRectF(x * m_cw, y * m_ch + m_ch - std::max<qreal>(1, std::round(m_ch / 16)), (x1 - x) * m_cw, std::max<qreal>(1, std::round(m_ch / 16))), fg);
                 x = x1;
                 continue;
