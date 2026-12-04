@@ -10748,6 +10748,46 @@ mod tests {
     }
 
     #[test]
+    fn the_ai_box_edits_by_words_lines_and_undoes() {
+        let (dir, mut wb) = project("boxkeys");
+        wb.run_command("view.secondary");
+        wb.shell.focus = Focus::Chat;
+        let key = |wb: &mut Workbench, k: &str| wb.event(Event::Key(KeyEvent::parse(k).unwrap()));
+        let typed = |wb: &mut Workbench, t: &str| {
+            for c in t.chars() {
+                wb.event(Event::Key(KeyEvent::plain(Key::Char(c))));
+            }
+        };
+        typed(&mut wb, "make a dos game");
+        key(&mut wb, "Alt+Backspace");
+        assert_eq!(wb.shell.chat_box.text, "make a dos ");
+        key(&mut wb, "Ctrl+Backspace");
+        assert_eq!(wb.shell.chat_box.text, "make a ");
+        // Words left and right; the word after deleted.
+        key(&mut wb, "Ctrl+Left");
+        key(&mut wb, "Alt+Left");
+        assert_eq!(wb.shell.chat_box.cursor, 0);
+        key(&mut wb, "Ctrl+Delete");
+        assert_eq!(wb.shell.chat_box.text, " a ");
+        // Undo, one step at a time; redo.
+        key(&mut wb, "Ctrl+Z");
+        assert_eq!(wb.shell.chat_box.text, "make a ");
+        key(&mut wb, "Ctrl+Z");
+        key(&mut wb, "Ctrl+Z");
+        assert_eq!(wb.shell.chat_box.text, "make a dos game");
+        key(&mut wb, "Ctrl+Y");
+        assert_eq!(wb.shell.chat_box.text, "make a dos ");
+        // Ctrl+U: back to the line's start; Shift+Ctrl+Left selects a word.
+        key(&mut wb, "End");
+        key(&mut wb, "Ctrl+U");
+        assert_eq!(wb.shell.chat_box.text, "");
+        typed(&mut wb, "one two");
+        key(&mut wb, "Ctrl+Shift+Left");
+        assert_eq!(wb.shell.chat_box.selection().map(|(a, b)| wb.shell.chat_box.text[a..b].to_string()).as_deref(), Some("two"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn the_ai_box_selects_words_lines_paragraphs_and_drags_by_them() {
         let (dir, mut wb) = project("boxclicks");
         wb.dispatch(Event::Resize(160, 40));

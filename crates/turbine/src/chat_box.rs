@@ -62,10 +62,19 @@ pub struct ChatBox {
     /// Where the text was drawn, and its first row shown (for the mouse).
     pub text_rect: std::cell::Cell<Rect>,
     pub scroll_drawn: std::cell::Cell<usize>,
+    /// Ctrl+Z / Ctrl+Y: the text and cursor before each change (a run of
+    /// typing one step), and what was undone.
+    undo: Vec<(String, usize)>,
+    redo: Vec<(String, usize)>,
+    /// The last change was typing a word (the next letter joins its step).
+    typing: bool,
 }
 
 impl ChatBox {
     pub fn clear(&mut self) {
+        self.undo.clear();
+        self.redo.clear();
+        self.typing = false;
         self.text.clear();
         self.cursor = 0;
         self.anchor = None;
@@ -84,6 +93,67 @@ impl ChatBox {
         self.anchor.filter(|a| *a != self.cursor && *a <= self.text.len()).map(|a| crate::views::ordered(a, self.cursor))
     }
 
+    /// Before a change: kept for Undo (typing a word: one step).
+    fn snapshot(&mut self, typing: bool) {
+        if !(typing && self.typing) {
+            self.undo.push((self.text.clone(), self.cursor));
+            if self.undo.len() > 200 {
+                self.undo.remove(0);
+            }
+        }
+        self.redo.clear();
+        self.typing = typing;
+    }
+
+    /// Ctrl+Z (or, `redo`, Ctrl+Y): the text as it was. True when there was a step.
+    pub fn undo(&mut self, redo: bool) -> bool {
+        let (from, to) = if redo { (&mut self.redo, &mut self.undo) } else { (&mut self.undo, &mut self.redo) };
+        let Some((t, c)) = from.pop() else { return false };
+        to.push((std::mem::replace(&mut self.text, t), self.cursor));
+        self.cursor = c.min(self.text.len());
+        self.anchor = None;
+        self.typing = false;
+        true
+    }
+
+    /// Where the word before `i` starts (blanks skipped, then a word or a
+    /// run of punctuation), and where the one after `i` ends.
+    fn word_left(&self, i: usize) -> usize {
+        let t = &self.text[..i];
+        let mut it = t.char_indices().rev().peekable();
+        while it.peek().is_some_and(|(_, c)| c.is_whitespace()) {
+            it.next();
+        }
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        let Some(&(_, first)) = it.peek() else { return 0 };
+        let same = |c: char| if word(first) { word(c) } else { !word(c) && !c.is_whitespace() };
+        let mut at = i;
+        for (j, c) in it {
+            if !same(c) {
+                break;
+            }
+            at = j;
+        }
+        if at == i { 0 } else { at }
+    }
+
+    fn word_right(&self, i: usize) -> usize {
+        let t = &self.text[i..];
+        let mut it = t.char_indices().peekable();
+        while it.peek().is_some_and(|(_, c)| c.is_whitespace()) {
+            it.next();
+        }
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        let Some(&(_, first)) = it.peek() else { return self.text.len() };
+        let same = |c: char| if word(first) { word(c) } else { !word(c) && !c.is_whitespace() };
+        for (j, c) in it {
+            if !same(c) {
+                return i + j;
+            }
+        }
+        self.text.len()
+    }
+
     fn delete_selection(&mut self) -> bool {
         let Some((a, b)) = self.selection() else {
             self.anchor = None;
@@ -96,6 +166,7 @@ impl ChatBox {
     }
 
     pub fn insert(&mut self, s: &str) {
+        self.snapshot(false);
         self.delete_selection();
         let s = s.replace("\r\n", "\n");
         self.text.insert_str(self.cursor, &s);
@@ -200,6 +271,8 @@ impl ChatBox {
         // (Shift with a move selects; a move without it ends the selection,
         // Left / Right at its side.)
         if matches!(k.key, Key::Left | Key::Right | Key::Home | Key::End | Key::Up | Key::Down) {
+            // (A move ends a run of typing: the next letter starts a step.)
+            self.typing = false;
             if k.mods.shift {
                 self.anchor.get_or_insert(self.cursor);
             } else if let Some((a, b)) = self.selection().filter(|_| matches!(k.key, Key::Left | Key::Right)) {
@@ -210,16 +283,53 @@ impl ChatBox {
                 self.anchor = None;
             }
         }
+        let word_key = k.mods.ctrl || k.mods.alt;
         match k.key {
+            // Undo and redo.
+            Key::Char('z' | 'Z') if k.mods.ctrl && !k.mods.alt => return self.undo(k.mods.shift),
+            Key::Char('y' | 'Y') if k.mods.ctrl && !k.mods.alt => return self.undo(true),
             Key::Char(c) if !k.mods.ctrl && !k.mods.alt => {
+                self.snapshot(!c.is_whitespace());
                 self.delete_selection();
                 self.text.insert(self.cursor, c);
                 self.cursor += c.len_utf8();
             }
             Key::Backspace | Key::Delete if self.selection().is_some() => {
+                self.snapshot(false);
                 self.delete_selection();
             }
+            // Ctrl/Alt+Backspace: the word before; Ctrl/Alt+Delete, Alt+D:
+            // the word after; Ctrl+U: back to the line's start.
+            Key::Backspace if word_key && self.cursor > 0 => {
+                self.snapshot(false);
+                let a = self.word_left(self.cursor);
+                self.text.replace_range(a..self.cursor, "");
+                self.cursor = a;
+            }
+            Key::Delete if word_key && self.cursor < self.text.len() => {
+                self.snapshot(false);
+                let b = self.word_right(self.cursor);
+                self.text.replace_range(self.cursor..b, "");
+            }
+            Key::Char('d' | 'D') if k.mods.alt && !k.mods.ctrl && self.cursor < self.text.len() => {
+                self.snapshot(false);
+                let b = self.word_right(self.cursor);
+                self.text.replace_range(self.cursor..b, "");
+            }
+            Key::Char('u' | 'U') if k.mods.ctrl && !k.mods.alt => {
+                let a = self.text[..self.cursor].rfind('\n').map_or(0, |i| i + 1);
+                if a == self.cursor {
+                    return false;
+                }
+                self.snapshot(false);
+                self.text.replace_range(a..self.cursor, "");
+                self.cursor = a;
+            }
+            // Ctrl/Alt+Left/Right: a word at a time (Shift: selecting).
+            Key::Left if word_key => self.cursor = self.word_left(self.cursor),
+            Key::Right if word_key => self.cursor = self.word_right(self.cursor),
             Key::Backspace if self.cursor > 0 => {
+                self.snapshot(false);
                 let p = prev(&self.text, self.cursor);
                 self.text.replace_range(p..self.cursor, "");
                 self.cursor = p;
@@ -229,6 +339,7 @@ impl ChatBox {
                 self.attached.pop();
             }
             Key::Delete if self.cursor < self.text.len() => {
+                self.snapshot(false);
                 let n = next(&self.text, self.cursor);
                 self.text.replace_range(self.cursor..n, "");
             }
@@ -401,6 +512,7 @@ impl crate::views::TextEdit for ChatBox {
     }
     fn take_selection(&mut self) -> Option<String> {
         let t = self.selected_text()?;
+        self.snapshot(false);
         self.delete_selection();
         Some(t)
     }
