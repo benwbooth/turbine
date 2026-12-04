@@ -151,6 +151,19 @@
           # folder too, so devloop's builds of the working tree and the
           # system's build of a commit share one compile.
           webDeps = pkgs.rustPlatform.importCargoLock { lockFile = ./web/Cargo.lock; };
+          # The fonts Turbine draws with, bundled so it looks the same on any
+          # machine (the desktop app loads these; the page is served them):
+          # the VGA ROM's 9- and 8-dot faces for the text, UbuntuMono Nerd
+          # Font Mono for icons and Powerline's pieces, DejaVu Sans Mono for
+          # the symbols the others haven't (▶). Each face: bold, italic too.
+          turbineFonts = pkgs.runCommand "turbine-fonts" { } ''
+            mkdir -p $out
+            cp ${pkgs.ultimate-oldschool-pc-font-pack}/share/fonts/truetype/PxPlus_IBM_VGA_9x16.ttf \
+               ${pkgs.ultimate-oldschool-pc-font-pack}/share/fonts/truetype/PxPlus_IBM_VGA_8x16.ttf \
+               ${pkgs.nerd-fonts.ubuntu-mono}/share/fonts/truetype/NerdFonts/UbuntuMono/UbuntuMonoNerdFontMono-{Regular,Bold,Italic,BoldItalic}.ttf \
+               ${pkgs.dejavu_fonts}/share/fonts/truetype/DejaVuSansMono{,-Bold,-Oblique,-BoldOblique}.ttf \
+               $out/
+          '';
           webCargo = ''
             runHook preBuild
             workDir=$TMPDIR/cargo-nix-web
@@ -195,12 +208,9 @@
               runHook preInstall
               mkdir -p $out
               wasm-bindgen --target web --no-typescript --out-dir $out target/wasm32-unknown-unknown/release/turbine_web.wasm
-              # The desktop app's fonts, so the page looks as it does: the VGA
-              # ROM's (8- and 9-dot) and a Nerd Font for Turbine's icons.
+              # The desktop app's fonts, so the page looks as it does.
               mkdir -p $out/fonts
-              cp ${pkgs.ultimate-oldschool-pc-font-pack}/share/fonts/truetype/PxPlus_IBM_VGA_9x16.ttf \
-                 ${pkgs.ultimate-oldschool-pc-font-pack}/share/fonts/truetype/PxPlus_IBM_VGA_8x16.ttf \
-                 ${pkgs.nerd-fonts.ubuntu-mono}/share/fonts/truetype/NerdFonts/UbuntuMono/UbuntuMonoNerdFontMono-Regular.ttf $out/fonts/
+              cp ${turbineFonts}/*.ttf $out/fonts/
               runHook postInstall
             '';
             doCheck = false;
@@ -232,6 +242,8 @@
                 # (`turbine serve` finds its page beside the program.)
                 mkdir -p $out/share/turbine
                 ln -s ${web} $out/share/turbine/web
+                # (The fonts it draws with: the desktop app loads them from here.)
+                ln -s ${turbineFonts} $out/share/turbine/fonts
                 mkdir -p $out/share/applications
                 cat > $out/share/applications/turbine.desktop <<DESKTOP
                 [Desktop Entry]

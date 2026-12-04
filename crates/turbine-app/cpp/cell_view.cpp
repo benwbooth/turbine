@@ -1,9 +1,10 @@
-#include <QHash>
 #include "cell_view.h"
 
 #include "turbine-app/src/bridge.cxxqt.h"
 
 #include <QtCore/QCoreApplication>
+#include <QtCore/QDir>
+#include <QtCore/QHash>
 #include <QtGui/QClipboard>
 #include <QtCore/QSettings>
 #include <QtCore/QElapsedTimer>
@@ -30,19 +31,36 @@ QColor rgb(uint32_t c) { return QColor((c >> 16) & 0xff, (c >> 8) & 0xff, c & 0x
 // ranges), then Ac437's, then good monospace fonts for anything else. The
 // desktop's monospace font when none of those is installed. TURBINE_FONT
 // overrides ("Family 16", "Family"; a size in pixels).
+// The fonts Turbine draws with, bundled beside the program (the package's
+// share/turbine/fonts: the VGA ROM's, UbuntuMono Nerd Font Mono, DejaVu Sans
+// Mono), loaded once - the same faces whatever the machine has installed.
+// (TURBINE_FONT_DIR: another folder; a build without them: the desktop's.)
+void loadBundledFonts()
+{
+    static bool done = false;
+    if (done) return;
+    done = true;
+    QString dir = qEnvironmentVariable("TURBINE_FONT_DIR");
+    if (dir.isEmpty()) dir = QCoreApplication::applicationDirPath() + QStringLiteral("/../share/turbine/fonts");
+    const QDir d(dir);
+    for (const QString& f : d.entryList({ QStringLiteral("*.ttf"), QStringLiteral("*.otf") }, QDir::Files))
+        QFontDatabase::addApplicationFont(d.filePath(f));
+}
+
 QFont baseFont()
 {
+    loadBundledFonts();
     const QString env = qEnvironmentVariable("TURBINE_FONT").trimmed();
     QFont f;
     if (!env.isEmpty()) {
         const int sp = env.lastIndexOf(QLatin1Char(' '));
         bool ok = false;
         const double size = sp > 0 ? env.mid(sp + 1).toDouble(&ok) : 0;
-        f.setFamilies({ ok ? env.left(sp) : env, QStringLiteral("PxPlus IBM VGA 9x16"), QStringLiteral("UbuntuMono Nerd Font Mono"), QStringLiteral("Hack") });
+        f.setFamilies({ ok ? env.left(sp) : env, QStringLiteral("PxPlus IBM VGA 9x16"), QStringLiteral("UbuntuMono Nerd Font Mono"), QStringLiteral("DejaVu Sans Mono") });
         f.setPixelSize(ok && size > 0 ? int(size) : 14);
     } else if (QFontDatabase::hasFamily(QStringLiteral("PxPlus IBM VGA 9x16")) || QFontDatabase::hasFamily(QStringLiteral("Ac437 IBM VGA 9x16"))) {
         f.setFamilies({ QStringLiteral("PxPlus IBM VGA 9x16"), QStringLiteral("Ac437 IBM VGA 9x16"),
-                        QStringLiteral("UbuntuMono Nerd Font Mono"), QStringLiteral("Hack"), QStringLiteral("DejaVu Sans Mono") });
+                        QStringLiteral("UbuntuMono Nerd Font Mono"), QStringLiteral("DejaVu Sans Mono") });
         // 14 pixels: a little under the font's own 16, so more fits.
         f.setPixelSize(14);
     } else {
@@ -82,7 +100,7 @@ CellView::CellView(QQuickItem* parent)
     m_vga = qEnvironmentVariable("TURBINE_FONT").trimmed().isEmpty() && QFontDatabase::hasFamily(QStringLiteral("PxPlus IBM VGA 9x16"))
         && QFontDatabase::hasFamily(QStringLiteral("PxPlus IBM VGA 8x16"));
     for (auto [font, fam] : { std::pair { &m_vga9, "PxPlus IBM VGA 9x16" }, std::pair { &m_vga8, "PxPlus IBM VGA 8x16" } }) {
-        font->setFamilies({ QString::fromLatin1(fam), QStringLiteral("UbuntuMono Nerd Font Mono"), QStringLiteral("Hack"), QStringLiteral("DejaVu Sans Mono") });
+        font->setFamilies({ QString::fromLatin1(fam), QStringLiteral("UbuntuMono Nerd Font Mono"), QStringLiteral("DejaVu Sans Mono") });
         font->setStyleHint(QFont::Monospace);
         font->setFixedPitch(true);
         font->setKerning(false);
@@ -495,6 +513,29 @@ static bool sliderShape(QPainter* p, char32_t c, const QRectF& r, const QColor& 
     return true;
 }
 
+QImage CellView::shadeTile(char32_t c, const QColor& fg, const QColor& bg)
+{
+    // The glyph drawn at its own size (16 px, a dot a pixel, no smoothing):
+    // its dots as they are, the tile the shade repeats.
+    static QHash<QString, QImage> tiles;
+    const QString key = QString::number(uint(c)) + QLatin1Char(' ') + fg.name(QColor::HexArgb) + bg.name(QColor::HexArgb);
+    auto at = tiles.constFind(key);
+    if (at != tiles.constEnd()) return *at;
+    QImage img(8, 16, QImage::Format_ARGB32_Premultiplied);
+    img.fill(bg);
+    QPainter q(&img);
+    QFont f = m_vga8;
+    f.setPixelSize(16);
+    f.setStyleStrategy(QFont::NoAntialias);
+    q.setFont(f);
+    q.setPen(fg);
+    q.drawText(QPointF(0, 12), QString::fromUcs4(&c, 1));
+    q.end();
+    if (tiles.size() > 256) tiles.clear();
+    tiles.insert(key, img);
+    return img;
+}
+
 void CellView::drawFitted(QPainter* p, const QString& s, const QRectF& cell, qreal ascent)
 {
     // Its ink's box, from the baseline (the font's or a fallback's glyph):
@@ -633,7 +674,32 @@ void CellView::paintVga(QPainter* p)
                 }
                 const char32_t ch = run.size() == 1 ? run.at(0).unicode()
                     : (run.size() == 2 && run.at(0).isHighSurrogate()) ? QChar::surrogateToUcs4(run.at(0), run.at(1)) : 0;
-                if ((ch >= 0xE0B0 && ch <= 0xE0B7) || (ch >= 0x10FF00 && ch <= 0x10FF07)) {
+                if (ch >= 0x2591 && ch <= 0x2593) {
+                    // Shades (a scroll bar's track): the 8-dot face's own
+                    // dots, a dot a screen pixel, laid on the screen's grid -
+                    // each row continues the one above, no seams. (The 9-dot
+                    // face leaves these a blank ninth column.)
+                    const QRectF dev = p->transform().mapRect(QRectF(x * gw, y * gh, w * gw, gh));
+                    const QRect snapped(QPoint(int(std::round(dev.left())), int(std::round(dev.top()))), QPoint(int(std::round(dev.right())) - 1, int(std::round(dev.bottom())) - 1));
+                    const QColor bgc = rgb((c.flags & 8) ? c.fg : c.bg);
+                    p->save();
+                    p->resetTransform();
+                    p->fillRect(snapped, QBrush(shadeTile(ch, fg, bgc)));
+                    p->restore();
+                } else if (ch >= 0x2500 && ch <= 0x259F) {
+                    // Box lines, blocks, shades: the font's glyph, its cell
+                    // set on whole screen pixels - so a pane's sides and a
+                    // scroll bar's track run on unbroken from row to row.
+                    const QRectF dev = p->transform().mapRect(QRectF(x * gw, y * gh, w * gw, gh));
+                    const QRectF snapped(std::round(dev.left()), std::round(dev.top()), std::round(dev.right()) - std::round(dev.left()), std::round(dev.bottom()) - std::round(dev.top()));
+                    p->save();
+                    p->resetTransform();
+                    p->translate(snapped.topLeft());
+                    p->scale(snapped.width() / (w * gw), snapped.height() / gh);
+                    p->setPen(fg);
+                    p->drawText(QPointF(0, ascent), run);
+                    p->restore();
+                } else if ((ch >= 0xE0B0 && ch <= 0xE0B7) || (ch >= 0x10FF00 && ch <= 0x10FF07)) {
                     // (Powerline's pieces fitted to the cell, on the screen's
                     // own pixels; Turbine's slider.)
                     const QRectF dev = p->transform().mapRect(QRectF(x * gw, y * gh, gw, gh));

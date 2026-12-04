@@ -97,7 +97,7 @@ impl Metrics {
     pub fn vga(zoom: f64, dpr: f64, dots: u8) -> Metrics {
         let dots = if dots == 8 { 8 } else { 9 };
         let face = if dots == 8 { "TurbineVGA8" } else { "TurbineVGA9" };
-        Metrics { cw: 9.0 * zoom * dpr, ch: 21.6 * zoom * dpr, ascent: 12.0, px: 16.0, family: format!("{face}, TurbineIcons, monospace"), vga: Some(dots) }
+        Metrics { cw: 9.0 * zoom * dpr, ch: 21.6 * zoom * dpr, ascent: 12.0, px: 16.0, family: format!("{face}, TurbineIcons, TurbineSymbols, monospace"), vga: Some(dots) }
     }
 
     fn font(&self, f: u8) -> String {

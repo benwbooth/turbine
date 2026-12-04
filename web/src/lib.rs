@@ -16,16 +16,19 @@ use wasm_bindgen::prelude::*;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, HtmlTextAreaElement, KeyboardEvent, MouseEvent, WebSocket, WheelEvent};
 
 /// The font stack: a Nerd Font for Turbine's icons where there is one.
-const FAMILY: &str = "\"UbuntuMono Nerd Font Mono\", \"JetBrainsMono Nerd Font Mono\", \"Symbols Nerd Font Mono\", \"DejaVu Sans Mono\", \"Cascadia Mono\", Consolas, monospace";
+const FAMILY: &str = "TurbineIcons, TurbineSymbols, \"UbuntuMono Nerd Font Mono\", \"DejaVu Sans Mono\", monospace";
 const BASE_PX: f64 = 16.0;
 /// The zoom the desktop app starts at (its VGA cell is 9 x 21.6 at 1.0).
 const ZOOM: f64 = 0.85;
-/// The desktop app's fonts, served beside the page: the VGA ROM's glyphs
-/// (9 and 8 dots wide) and a Nerd Font for Turbine's icons.
+/// The desktop app's fonts, served beside the page (the same files it
+/// bundles): the VGA ROM's glyphs (9 and 8 dots wide), a Nerd Font for
+/// Turbine's icons, DejaVu Sans Mono for the symbols those haven't (▶) -
+/// not the browser's own monospace, which differs from one to the next.
 const FONTS: &[(&str, &str)] = &[
     ("TurbineVGA9", "PxPlus_IBM_VGA_9x16.ttf"),
     ("TurbineVGA8", "PxPlus_IBM_VGA_8x16.ttf"),
     ("TurbineIcons", "UbuntuMonoNerdFontMono-Regular.ttf"),
+    ("TurbineSymbols", "DejaVuSansMono.ttf"),
 ];
 
 struct State {

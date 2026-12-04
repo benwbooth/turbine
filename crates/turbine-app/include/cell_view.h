@@ -55,6 +55,8 @@ private:
     void relayout();
     void afterInput();
     QPoint cellAt(QPointF pos) const;
+    /// A shade's tile: its glyph's own dots, a dot a pixel.
+    QImage shadeTile(char32_t c, const QColor& fg, const QColor& bg);
     /// Text drawn in its cell, moved up or down to stay inside its row.
     void drawFitted(QPainter* p, const QString& s, const QRectF& cell, qreal ascent);
     bool drawShape(QPainter* p, char32_t c, const QRectF& r, const QColor& fg, const QColor& bg);
