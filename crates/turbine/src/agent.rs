@@ -237,6 +237,154 @@ impl Driver {
     }
 }
 
+/// Keys that type `text` exactly, as they come: a newline a plain Enter
+/// (no auto-indent on top of the text's own), a tab a literal tab.
+pub fn plain_steps(text: &str) -> Vec<Step> {
+    text.chars().map(char_step).collect()
+}
+
+fn char_step(c: char) -> Step {
+    match c {
+        '\n' => Step::Key(KeyEvent::new(turbine_ui::Key::Enter, turbine_ui::Mods::SHIFT)),
+        // (A tab is a tab - a Makefile's recipe needs one - not the Tab key's.)
+        '\t' => Step::Paste("\t".into()),
+        c => Step::Char(c),
+    }
+}
+
+fn key(k: turbine_ui::Key) -> Step {
+    Step::Key(KeyEvent::plain(k))
+}
+
+/// Keys that type `text` exactly, as a person writing code does: a pair -
+/// brackets, quotes - typed both at once and filled in, the cursor then
+/// stepping past its close; a { block opened up first (the braces, Enter
+/// between them, the closing line's indent, back up, a line for the body)
+/// and its body typed into the room made. The same text in the end.
+pub fn human_steps(text: &str) -> Vec<Step> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = Vec::new();
+    human(&chars, &mut out);
+    out
+}
+
+/// A quote's close: the next one unescaped on its line.
+fn quote_close(c: &[char], i: usize) -> Option<usize> {
+    let q = c[i];
+    // (An apostrophe in a word - don't - isn't a quote.)
+    if q == '\'' && i > 0 && c[i - 1].is_alphanumeric() {
+        return None;
+    }
+    let mut k = i + 1;
+    while k < c.len() && c[k] != '\n' {
+        if c[k] == '\\' {
+            k += 2;
+            continue;
+        }
+        if c[k] == q {
+            return Some(k);
+        }
+        k += 1;
+    }
+    None
+}
+
+/// A bracket's close: the same kind at the same depth (quotes stepped over;
+/// ( and [ on their own line).
+fn bracket_close(c: &[char], i: usize) -> Option<usize> {
+    let (open, close) = (c[i], match c[i] {
+        '(' => ')',
+        '[' => ']',
+        _ => '}',
+    });
+    let mut depth = 0;
+    let mut k = i + 1;
+    while k < c.len() {
+        match c[k] {
+            '\n' if open != '{' => return None,
+            '"' | '\'' => {
+                if let Some(e) = quote_close(c, k) {
+                    k = e;
+                }
+            }
+            x if x == open => depth += 1,
+            x if x == close => {
+                if depth == 0 {
+                    return Some(k);
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+        k += 1;
+    }
+    None
+}
+
+fn human(c: &[char], out: &mut Vec<Step>) {
+    use turbine_ui::Key;
+    let mut i = 0;
+    while i < c.len() {
+        let ch = c[i];
+        match ch {
+            '(' | '[' | '{' => {
+                if let Some(j) = bracket_close(c, i) {
+                    let inner = &c[i + 1..j];
+                    let last_nl = inner.iter().rposition(|x| *x == '\n');
+                    match last_nl {
+                        // (On one line: both, back inside, filled, past the close.)
+                        None => {
+                            out.extend([Step::Char(ch), Step::Char(c[j]), key(Key::Left)]);
+                            human(inner, out);
+                            out.push(key(Key::Right));
+                        }
+                        // (A block: room made first, then its body.)
+                        Some(nl) if ch == '{' && inner.first() == Some(&'\n') && inner[nl + 1..].iter().all(|x| *x == ' ' || *x == '\t') => {
+                            let ind = &inner[nl + 1..];
+                            out.extend([Step::Char('{'), Step::Char('}'), key(Key::Left), char_step('\n')]);
+                            out.extend(ind.iter().map(|x| char_step(*x)));
+                            if nl == 0 {
+                                out.push(key(Key::Right));
+                            } else {
+                                // (Back up to the open brace's line end, a line for the body.)
+                                for _ in 0..=ind.len() {
+                                    out.push(key(Key::Left));
+                                }
+                                out.push(char_step('\n'));
+                                human(&inner[1..nl], out);
+                                // (Past the close: the line's end, its indent, the brace.)
+                                for _ in 0..ind.len() + 2 {
+                                    out.push(key(Key::Right));
+                                }
+                            }
+                        }
+                        Some(_) => {
+                            out.push(Step::Char(ch));
+                            i += 1;
+                            continue;
+                        }
+                    }
+                    i = j + 1;
+                    continue;
+                }
+                out.push(Step::Char(ch));
+            }
+            '"' | '\'' => {
+                if let Some(j) = quote_close(c, i) {
+                    out.extend([Step::Char(ch), Step::Char(ch), key(Key::Left)]);
+                    out.extend(c[i + 1..j].iter().map(|x| char_step(*x)));
+                    out.push(key(Key::Right));
+                    i = j + 1;
+                    continue;
+                }
+                out.push(Step::Char(ch));
+            }
+            x => out.push(char_step(x)),
+        }
+        i += 1;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -257,6 +405,27 @@ mod tests {
             }));
         }
         pts
+    }
+
+    #[test]
+    fn human_typing_opens_pairs_and_blocks_first() {
+        use turbine_ui::Key;
+        let names = |steps: Vec<Step>| -> String {
+            steps
+                .iter()
+                .map(|s| match s {
+                    Step::Char(c) => c.to_string(),
+                    Step::Key(k) if k.key == Key::Left => "←".into(),
+                    Step::Key(k) if k.key == Key::Right => "→".into(),
+                    Step::Key(k) if k.key == Key::Enter => "⏎".into(),
+                    Step::Paste(t) => t.clone(),
+                    _ => "?".into(),
+                })
+                .collect()
+        };
+        assert_eq!(names(human_steps("f(\"hi\")")), "f()←\"\"←hi→→");
+        assert_eq!(names(human_steps("if (x) {\n    go();\n}")), "if ()←x→ {}←⏎←⏎    go()←→;→→");
+        assert_eq!(names(human_steps("it's")), "it's", "an apostrophe isn't a quote");
     }
 
     #[test]

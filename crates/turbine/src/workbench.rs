@@ -6864,16 +6864,15 @@ impl Workbench {
         if lines {
             self.driver.queue.push_back(Step::Command("edit.typing_from_here".into()));
         }
-        for c in text.chars() {
-            self.driver.queue.push_back(match c {
-                // Literal text: no auto-indent on top of the text's own.
-                '\n' => Step::Key(KeyEvent::new(Key::Enter, Mods::SHIFT)),
-                // (A tab is a tab - a Makefile's recipe needs one - not the
-                // Tab key's indent or completion.)
-                '\t' => Step::Paste("\t".into()),
-                c => Step::Char(c),
-            });
-        }
+        // (Into an editor, typed as a person writes code: pairs both at
+        // once and filled in, a block opened up before its body. Elsewhere -
+        // a terminal, a field, Vim's keys - just the characters.)
+        let editor = self.dialog.is_none()
+            && self.keymap != Keymap::Vim
+            && self.shell.focus != Focus::Chat
+            && self.windows.last().is_some_and(|w| w.term.is_none() && w.special.is_none() && w.vim.is_none() && w.dock.is_none());
+        let steps = if editor { crate::agent::human_steps(text) } else { crate::agent::plain_steps(text) };
+        self.driver.queue.extend(steps);
         if lines {
             self.driver.queue.push_back(Step::Command("edit.reindent_typed".into()));
         }
@@ -10817,6 +10816,19 @@ mod tests {
         wb.message = None;
         look(&mut wb);
         assert!(text(&wb).ends_with("mine\n"), "{}", text(&wb));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_agent_types_code_as_a_person_and_the_text_comes_out_the_same() {
+        let (dir, mut wb) = project("humantype");
+        std::fs::write(dir.join("t.c"), "").unwrap();
+        wb.open_path(&dir.join("t.c"));
+        wait_until(&mut wb, "c", |wb| wb.windows.last().unwrap().lang.as_deref() == Some("c"));
+        wb.driver.cps = 0.0;
+        let code = "#include <stdio.h>\n\nint main(void) {\n    int a[3] = {1, 2, 3};\n    if (a[0] > 0) {\n        printf(\"%d it's (fine) {}\\n\", a[1]);\n    }\n    return 0;\n}\n";
+        run(&mut wb, json!({"cmd": "type", "text": code}));
+        assert_eq!(wb.windows.last().unwrap().ed.doc.rope.to_string(), code);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
