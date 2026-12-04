@@ -7,7 +7,7 @@
 //! DJGPP C Library Reference (delorie.com) next: DOS's own functions
 //! (dosmemget, __dpmi_int, _farpokeb...).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// The C library's reference pages, by where they're from.
@@ -157,6 +157,121 @@ fn watcom_markdown(html: &str, name: &str) -> Option<String> {
         md.push_str(&format!("\n**See also:** {r}\n"));
     }
     md.push_str(&format!("\n[{name} in the Open Watcom C Library Reference]({WATCOM}#{name})\n"));
+    Some(md)
+}
+
+/// The C++ standard library's reference: cppreference.com's offline copy
+/// (nixpkgs' cppreference-doc - the site itself turns programs away),
+/// fetched the first time, its pages indexed by their titles once and kept.
+/// The first of `names` it has (std::string_view, std::basic_string_view…):
+/// that page's header, its first paragraphs, a link to it on the web.
+pub fn cpp_summary(names: &[String]) -> Option<String> {
+    let root = cppref_root()?;
+    let index = cppref_index(&root)?;
+    let (name, rel) = names.iter().find_map(|n| index.lines().find_map(|l| l.split_once('\t').filter(|(k, _)| k == n).map(|(_, r)| (n.clone(), r.to_string()))))?;
+    let html = std::fs::read_to_string(root.join(&rel)).ok()?;
+    cppref_markdown(&html, &name, &rel)
+}
+
+/// The offline reference's folder (html/), built or fetched by Nix once.
+fn cppref_root() -> Option<PathBuf> {
+    let kept = cache_dir().join("cppreference-path");
+    if let Some(p) = std::fs::read_to_string(&kept).ok().map(|t| PathBuf::from(t.trim())).filter(|p| p.exists()) {
+        return Some(p);
+    }
+    let out = std::process::Command::new("nix")
+        .args(["--extra-experimental-features", "nix-command flakes", "build", "--no-link", "--print-out-paths", "nixpkgs#cppreference-doc"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    let root = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim()).join("share/cppreference/doc/html");
+    let _ = std::fs::create_dir_all(cache_dir());
+    let _ = std::fs::write(&kept, root.display().to_string());
+    root.exists().then_some(root)
+}
+
+/// Every C++ page's names (its title's, template arguments dropped) and
+/// file: "std::basic_string_view\ten/cpp/string/basic_string_view.html".
+fn cppref_index(root: &Path) -> Option<String> {
+    let kept = cache_dir().join("cppreference-index.txt");
+    if let Ok(t) = std::fs::read_to_string(&kept) {
+        return Some(t);
+    }
+    let mut out = String::new();
+    let mut stack = vec![root.join("en/cpp")];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).ok()?.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+                continue;
+            }
+            if p.extension().is_none_or(|x| x != "html") {
+                continue;
+            }
+            let Ok(head) = std::fs::read(&p).map(|b| String::from_utf8_lossy(&b[..b.len().min(4096)]).into_owned()) else { continue };
+            let Some(title) = head.split("<title>").nth(1).and_then(|t| t.split(" - cppreference.com").next()) else { continue };
+            let rel = p.strip_prefix(root).unwrap_or(&p).display().to_string();
+            for name in title.replace("&lt;", "<").replace("&gt;", ">").split(", ") {
+                let name = strip_templates(name.trim());
+                if name.starts_with("std::") {
+                    out.push_str(&format!("{name}\t{rel}\n"));
+                }
+            }
+        }
+    }
+    let _ = std::fs::write(&kept, &out);
+    Some(out)
+}
+
+/// std::basic_string_view<CharT,Traits>::size → std::basic_string_view::size.
+pub fn strip_templates(s: &str) -> String {
+    let mut out = String::new();
+    let mut depth = 0;
+    for c in s.chars() {
+        match c {
+            '<' => depth += 1,
+            '>' => depth -= 1,
+            c if depth == 0 => out.push(c),
+            _ => {}
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn cppref_markdown(html: &str, name: &str, rel: &str) -> Option<String> {
+    let body = &html[html.find("id=\"mw-content-text\"")?..];
+    let url = format!("https://en.cppreference.com/w/{}", rel.trim_start_matches("en/").trim_end_matches(".html"));
+    let mut md = format!("**{name}** — C++ standard library");
+    if let Some(h) = body.split("Defined in header <code>").nth(1).and_then(|t| t.split("</code>").next()) {
+        md.push_str(&format!(" · {}", plain(h).trim()));
+    }
+    md.push('\n');
+    // (Its first paragraphs: those outside the declaration tables.)
+    let mut n = 0;
+    let mut at = 0;
+    while let Some(i) = body[at..].find("<p>") {
+        let start = at + i;
+        let Some(end) = body[start..].find("</p>").map(|e| start + e) else { break };
+        at = end;
+        let before = &body[..start];
+        if before.matches("<table").count() > before.matches("</table>").count() {
+            continue;
+        }
+        let p = plain(&body[start + 3..end]).split_whitespace().collect::<Vec<_>>().join(" ");
+        if p.len() < 20 {
+            continue;
+        }
+        if n > 0 && n + p.len() > 700 {
+            break;
+        }
+        n += p.len();
+        md.push_str(&format!("\n{p}\n"));
+    }
+    if n == 0 {
+        return None;
+    }
+    md.push_str(&format!("\n[{name} on cppreference.com]({url})\n"));
     Some(md)
 }
 
@@ -463,6 +578,27 @@ None.
         assert_eq!(linkify(r#"use memmove instead. See section <A HREF="libc_521.html#SEC1">memmove</A>."#), "use memmove instead. See section [memmove](cref:memmove).");
         assert_eq!(linkify(r##"<a href="../man3/memmove.3.html">memmove(3)</a>, <a href="#top">top &gt;</a>"##), "[memmove(3)](cref:memmove), top &gt;");
         assert!(plain(r#"See <A HREF="libc_1.html">memmove</A>"#).contains("[memmove](cref:memmove)"));
+    }
+
+    #[test]
+    fn a_cppreference_page_becomes_a_summary() {
+        assert_eq!(strip_templates("std::basic_string_view<CharT,Traits>::size"), "std::basic_string_view::size");
+        let html = r##"<div id="mw-content-text"><table class="t-dcl-begin"><tr><td>Defined in header <code><a href="x">&lt;string_view&gt;</a></code></td></tr><tr><td><p>class CharT</p></td></tr></table>
+<p>The class template <code>basic_string_view</code> describes an object that can refer to a constant contiguous sequence of <code>CharT</code>.</p>
+<p>Several typedefs for common character types are provided.</p></div>"##;
+        let md = cppref_markdown(html, "std::basic_string_view", "en/cpp/string/basic_string_view.html").unwrap();
+        assert!(md.starts_with("**std::basic_string_view** — C++ standard library · <string_view>\n"), "{md}");
+        assert!(md.contains("The class template basic_string_view describes an object") && !md.contains("class CharT\n"), "{md}");
+        assert!(md.contains("(https://en.cppreference.com/w/cpp/string/basic_string_view)"));
+    }
+
+    /// (The offline reference, fetched: cargo test -- --ignored cppref --nocapture.)
+    #[test]
+    #[ignore]
+    fn cppref_string_view() {
+        let md = cpp_summary(&["std::string_view".into(), "std::basic_string_view".into()]).expect("its page");
+        println!("{md}");
+        assert!(md.contains("contiguous sequence"));
     }
 
     #[test]

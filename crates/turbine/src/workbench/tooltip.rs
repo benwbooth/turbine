@@ -279,7 +279,10 @@ impl Workbench {
             let lang = self.windows.last().and_then(|w| w.lang.clone());
             // (A C library function clangd has only the declaration of: what
             // its man page says, under it.)
-            if let (Some("c" | "cpp"), Some(name)) = (lang.as_deref(), system_symbol(text)) {
+            let cpp = if lang.as_deref() == Some("cpp") { cpp_candidates(text) } else { Vec::new() };
+            let sys = system_symbol(text);
+            if lang.as_deref().is_some_and(|l| l == "c" || l == "cpp") && (sys.is_some() || !cpp.is_empty()) {
+                let name = sys.unwrap_or_default();
                 let (tx, rx) = std::sync::mpsc::channel();
                 // (A DOS program: its compiler's reference first - Watcom's,
                 // DJGPP's (Borland's conio and bios too) - read off the UI thread.)
@@ -287,7 +290,10 @@ impl Workbench {
                 let root = key.1.clone();
                 std::thread::spawn(move || {
                     let toolchain = file.and_then(|f| turbine_services::dos::toolchain(&f, &root));
-                    let _ = tx.send(turbine_services::mandoc::summary_from(&name, &turbine_services::mandoc::sources_for(toolchain)));
+                    // (C++'s standard library: cppreference's page first.)
+                    let found = (!cpp.is_empty()).then(|| turbine_services::mandoc::cpp_summary(&cpp)).flatten();
+                    let found = found.or_else(|| (!name.is_empty()).then(|| turbine_services::mandoc::summary_from(&name, &turbine_services::mandoc::sources_for(toolchain))).flatten());
+                    let _ = tx.send(found);
                 });
                 self.tip.man = Some((anchor, text.to_string(), lang, rx));
                 return true;
@@ -375,6 +381,39 @@ pub(super) fn hover_name(md: &str) -> Option<String> {
     }
     let name = head.split('`').nth(1)?;
     (!name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':')).then(|| name.to_string())
+}
+
+/// A C++ standard library name clangd's hover is about, the ways
+/// cppreference may title it: std::string_view, and what it stands for
+/// (std::basic_string_view), a member as std::vector::push_back.
+pub(super) fn cpp_candidates(md: &str) -> Vec<String> {
+    let Some(name) = hover_name(md) else { return Vec::new() };
+    let std_lib = md.contains("namespace std") || md.contains("In std::") || md.lines().take(3).any(|l| l.trim_start().starts_with("provided by `<"));
+    if !std_lib {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut types = Vec::new();
+    for l in md.lines().map(str::trim) {
+        // (Its namespace, or the class it's a member of.)
+        if let Some(ns) = l.strip_prefix("// In namespace ") {
+            out.push(format!("{}::{name}", ns.trim()));
+        } else if let Some(scope) = l.strip_prefix("// In ") {
+            let scope = turbine_services::mandoc::strip_templates(scope.trim());
+            let scope = if scope.starts_with("std::") { scope } else { format!("std::{scope}") };
+            out.push(format!("{scope}::{name}"));
+        }
+        // (A type alias's type: string_view's basic_string_view - asked
+        // after the name itself.)
+        if let Some(t) = l.strip_prefix("Type:").and_then(|t| t.find("std::").map(|i| t[i..].to_string())) {
+            types.push(turbine_services::mandoc::strip_templates(t.split(|c: char| c == '`' || c == ' ').next().unwrap_or("")));
+        }
+    }
+    out.push(format!("std::{name}"));
+    out.extend(types);
+    let mut seen = HashSet::new();
+    out.retain(|n| seen.insert(n.clone()));
+    out
 }
 
 pub(super) fn system_symbol(md: &str) -> Option<String> {

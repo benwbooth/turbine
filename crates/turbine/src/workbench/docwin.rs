@@ -40,6 +40,10 @@ impl DocWins {
 /// A hover's name for its window: the item it's about (from its code:
 /// `pub struct PathBuf {` is PathBuf), else its first line.
 pub(super) fn hover_title(md: &str) -> String {
+    // (clangd's "### function `play_sfx`": its name.)
+    if let Some(name) = md.lines().next().filter(|l| l.starts_with("### ")).and_then(|l| l.split('`').nth(1)).filter(|n| !n.is_empty()) {
+        return name.to_string();
+    }
     const KEYWORDS: &[&str] = &["fn", "struct", "enum", "trait", "type", "union", "mod", "let", "static", "const", "macro_rules!", "class", "def", "interface", "function", "var", "func", "impl"];
     let mut in_code = false;
     let mut first_code: Option<String> = None;

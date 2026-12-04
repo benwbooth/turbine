@@ -11547,6 +11547,10 @@ mod tests {
         assert_eq!(tooltip::system_symbol("### function `printf`  \nprovided by `<stdio.h>`  \n\n---\n→ `int`"), Some("printf".into()));
         assert_eq!(tooltip::system_symbol("### function `play_sfx`  \n\n---\n→ `void`"), None, "the project's own: not asked");
         assert_eq!(tooltip::hover_name("### function `play_sfx`  \n\n---\n→ `void`"), Some("play_sfx".into()), "its own: Explain with AI");
+        // C++'s standard library: the names cppreference may have it under.
+        let sv = "### type-alias `string_view`  \nprovided by `<string_view>`  \n\n---\nType: `class std::basic_string_view<char>`  \n\n---\n```cpp\n// In namespace std\nusing string_view = basic_string_view<char>\n```";
+        assert_eq!(tooltip::cpp_candidates(sv), vec!["std::string_view".to_string(), "std::basic_string_view".into()]);
+        assert_eq!(docwin::hover_title(sv), "string_view");
         // Its man page's summary (kept on disk) under clangd's words.
         let (dir, mut wb) = project("manhover");
         let cache = dir.join("man");
