@@ -178,7 +178,7 @@ pub fn exe(file: &Path) -> PathBuf {
 
 /// The project's Makefile for a DOS source: beside it, else at the root.
 pub fn makefile_dir(file: &Path, root: &Path) -> Option<PathBuf> {
-    let has = |d: &Path| ["Makefile", "makefile", "GNUmakefile"].iter().any(|m| d.join(m).is_file());
+    let has = |d: &Path| ["Makefile", "makefile", "GNUmakefile", "MAKEFILE"].iter().any(|m| d.join(m).is_file());
     file.parent().filter(|d| has(d)).map(Path::to_path_buf).or_else(|| has(root).then(|| root.to_path_buf()))
 }
 
@@ -199,6 +199,26 @@ pub fn build_command(tc: Toolchain, file: &Path, root: &Path, stub: bool) -> Str
             Toolchain::Watcom16 => return format!("{} cd {mk} && make", watcom_env()),
             Toolchain::Turbo => {}
         }
+    }
+    // (Turbo C++ with a makefile: Borland's MAKE, in DOSBox-X, as TCC is.)
+    if let (Toolchain::Turbo, Some(mk), false) = (tc, makefile_dir(file, root), stub) {
+        let Some(tc_dir) = turbo_dir(root) else {
+            return "echo 'Turbo C++ needs your copy: set \"turbo_dir\" (the folder with BIN\\TCC.EXE) in .turbine/dos.json' >&2; false".into();
+        };
+        let mkfile = ["MAKEFILE", "Makefile", "makefile"].iter().find(|m| mk.join(m).is_file()).copied().unwrap_or("MAKEFILE");
+        let conf = dosbox_conf(
+            &mk,
+            &[format!("mount t \"{}\"", tc_dir.display()), "set PATH=T:\\BIN;%PATH%".into(), format!("T:\\BIN\\MAKE.EXE -f{mkfile} > BUILD.LOG"), "exit".into()],
+            None,
+            true,
+        );
+        let mkq = sh_quote(&mk.display().to_string());
+        let upper = sh_quote(&file.with_file_name(exe(file).file_name().unwrap_or_default().to_string_lossy().to_uppercase()).display().to_string());
+        return format!(
+            "{} -silent -exit -conf {} >/dev/null 2>&1; cat {mkq}/BUILD.LOG; grep -qiE '^(Error|Fatal)|\\*\\* error' {mkq}/BUILD.LOG && exit 1; {{ [ -f {out} ] || [ -f {upper} ]; }}",
+            dosbox(),
+            sh_quote(&conf.display().to_string())
+        );
     }
     match tc {
         Toolchain::Djgpp => {
@@ -451,6 +471,23 @@ mod tests {
         let cpp = args("dmain.cpp");
         assert!(cpp.contains(&"-std=gnu++20".to_string()) && cpp.iter().any(|a| a.ends_with("include/c++")), "{cpp:?}");
         assert!(!args("old.c").iter().any(|a| a.starts_with("-std=")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn turbo_cpp_makes_with_borlands_make() {
+        let dir = std::env::temp_dir().join(format!("turbine-turbomake-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join(".turbine")).unwrap();
+        std::fs::create_dir_all(dir.join("tc/BIN")).unwrap();
+        std::fs::write(dir.join(".turbine/dos.json"), serde_json::json!({"toolchain": "turbo", "turbo_dir": dir.join("tc")}).to_string()).unwrap();
+        let file = dir.join("game.cpp");
+        std::fs::write(&file, "int main(){return 0;}").unwrap();
+        let conf_of = |b: &str| std::fs::read_to_string(b.split("-conf ").nth(1).unwrap().split(' ').next().unwrap().trim_matches('\'')).unwrap();
+        let b = build_command(Toolchain::Turbo, &file, &dir, false);
+        assert!(conf_of(&b).contains("TCC.EXE") && !conf_of(&b).contains("MAKE.EXE"), "no makefile: TCC");
+        std::fs::write(dir.join("MAKEFILE"), "game.exe: game.cpp\n  tcc game.cpp\n").unwrap();
+        let b = build_command(Toolchain::Turbo, &file, &dir, false);
+        assert!(conf_of(&b).contains("T:\\BIN\\MAKE.EXE -fMAKEFILE > BUILD.LOG"), "{}", conf_of(&b));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
