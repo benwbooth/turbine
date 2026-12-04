@@ -200,6 +200,10 @@ pub struct EditorView {
     wheel_turns: u32,
     glide_carry: f64,
     glide_at: Option<std::time::Instant>,
+    /// Fingers on the trackpad: scrolling follows them a line a step, and
+    /// their last moves (when, lines) give the glide's speed when they lift.
+    pub touch_held: bool,
+    touch_moves: std::collections::VecDeque<(std::time::Instant, isize)>,
     pub semantic_version: u64,
     /// The text's shape from its syntax tree (folds, nodes, definitions),
     /// for the version it was made for.
@@ -331,6 +335,8 @@ impl EditorView {
             wheel_turns: 0,
             glide_carry: 0.0,
             glide_at: None,
+            touch_held: false,
+            touch_moves: std::collections::VecDeque::new(),
             semantic_version: u64::MAX,
             area: Rect::default(),
             dragging: false,
@@ -992,6 +998,18 @@ impl EditorView {
                 self.hscroll(if ev.kind == MouseKind::ScrollLeft { -3 } else { 3 });
                 true
             }
+            // (Fingers on a trackpad: a line a step, following them.)
+            MouseKind::ScrollUp | MouseKind::ScrollDown if self.area.contains(ev.pos) && self.touch_held => {
+                let n = if ev.kind == MouseKind::ScrollUp { -1 } else { 1 };
+                self.scroll_y = self.step_visible(self.scroll_y, n);
+                self.stop_glide();
+                let now = std::time::Instant::now();
+                self.touch_moves.push_back((now, n));
+                while self.touch_moves.len() > 32 {
+                    self.touch_moves.pop_front();
+                }
+                true
+            }
             MouseKind::ScrollUp if self.area.contains(ev.pos) => {
                 self.scroll_y = self.step_visible(self.scroll_y, -3);
                 self.wheel_turned(-1.0);
@@ -1052,10 +1070,37 @@ impl EditorView {
         self.glide_at = None;
     }
 
+    /// Fingers down on the trackpad: any glide stops, the scroll is theirs.
+    pub fn touch_down(&mut self) {
+        self.touch_held = true;
+        self.touch_moves.clear();
+        self.stop_glide();
+    }
+
+    /// Fingers lifted: the glide starts at the speed they were moving (the
+    /// last tenth of a second's), more in a longer text.
+    pub fn touch_up(&mut self, now: std::time::Instant) {
+        self.touch_held = false;
+        let recent: Vec<(std::time::Instant, isize)> = self.touch_moves.drain(..).filter(|(t, _)| now.saturating_duration_since(*t) < std::time::Duration::from_millis(120)).collect();
+        let lines: isize = recent.iter().map(|(_, n)| n).sum();
+        let (Some(first), Some(last)) = (recent.first(), recent.last()) else { return };
+        let span = last.0.saturating_duration_since(first.0).as_secs_f64().max(0.03);
+        if lines.unsigned_abs() < 2 {
+            return;
+        }
+        let speed = lines as f64 / span;
+        let len = self.doc.len_lines() as f64;
+        let boost = 1.0 + len / 4000.0;
+        let cap = (len / 2.0).max(40.0);
+        self.momentum = (speed * boost).clamp(-cap, cap);
+        self.wheel_at = None;
+        self.glide_at = Some(now);
+    }
+
     /// The wheel's glide: moved on as time passes. True while it glides
     /// (draw again soon).
     pub fn glide(&mut self, now: std::time::Instant) -> bool {
-        if self.momentum == 0.0 {
+        if self.momentum == 0.0 || self.touch_held {
             return false;
         }
         // (Not while the wheel's still turning: it moves the text itself.)

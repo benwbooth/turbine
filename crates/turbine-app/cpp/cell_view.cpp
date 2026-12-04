@@ -463,6 +463,11 @@ void CellView::wheelEvent(QWheelEvent* e)
     // Trackpads send pixels, wheels send angles: one step per 120 or per cell height.
     // Sideways (a trackpad's swipe, a tilting wheel) by cell widths.
     const QPoint px = e->pixelDelta();
+    // (A trackpad's fingers touching: the scroll follows them until they
+    // lift, then glides on - Turbine's, not before.)
+    if (e->phase() == Qt::ScrollBegin) {
+        turbine::app_mouse(8, 0, -1, -1, 0);
+    }
     m_wheel += px.isNull() ? e->angleDelta().y() / 120.0 : px.y() / m_ch;
     m_hwheel += px.isNull() ? e->angleDelta().x() / 120.0 : px.x() / m_cw;
     const QPoint c = cellAt(e->position());
@@ -480,6 +485,7 @@ void CellView::wheelEvent(QWheelEvent* e)
     if (e->phase() == Qt::ScrollEnd) {
         m_wheel = 0;
         m_hwheel = 0;
+        turbine::app_mouse(9, 0, -1, -1, 0);
     }
     e->accept();
     afterInput();

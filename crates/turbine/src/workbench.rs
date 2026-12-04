@@ -684,6 +684,9 @@ pub struct Workbench {
     ai_reading: Option<(u32, Instant)>,
     /// A window's text gliding on after the wheel (drawn again soon).
     gliding: bool,
+    /// The wheel's momentum on (off in a terminal: its wheel is coarse and
+    /// its frames few).
+    wheel_momentum: bool,
     /// The chat's CLI conversation to go on with: (which CLI, model and
     /// project; its session id).
     chat_cli_session: Option<(String, String)>,
@@ -1343,6 +1346,7 @@ impl Workbench {
             ai_window: None,
             ai_reading: None,
             gliding: false,
+            wheel_momentum: true,
             chat_cli_session: None,
             session_terms: HashMap::new(),
             session_terms_at: None,
@@ -5464,7 +5468,7 @@ impl Workbench {
             Event::Key(k) => self.key(k),
             Event::Mouse(m) => self.mouse(m),
             // (Taken by event(): they come back as Key::Tap.)
-            Event::ModKey(..) => {}
+            Event::ModKey(..) | Event::ScrollTouch(_) => {}
             Event::Paste(s) => {
                 if let Some(d) = self.top_dialog() {
                     let r = d.handle_paste(&s);
@@ -7197,6 +7201,13 @@ impl Workbench {
 
 }
 
+impl Workbench {
+    /// The wheel's momentum on or off (a terminal's front end turns it off).
+    pub fn set_wheel_momentum(&mut self, on: bool) {
+        self.wheel_momentum = on;
+    }
+}
+
 impl App for Workbench {
     fn event(&mut self, ev: Event) {
         // A modifier tapped alone becomes a key of its own (Key::Tap):
@@ -7209,6 +7220,19 @@ impl App for Workbench {
             Event::ModKey(k, false) => {
                 if let Some(t) = self.taps.release(*k) {
                     self.frame_event(Event::Key(t));
+                }
+                return;
+            }
+            // (Fingers on the trackpad or lifted: every editor follows them,
+            // and glides on from the one they moved.)
+            Event::ScrollTouch(down) => {
+                let now = Instant::now();
+                for w in &mut self.windows {
+                    if *down {
+                        w.ed.touch_down();
+                    } else {
+                        w.ed.touch_up(now);
+                    }
                 }
                 return;
             }
@@ -7228,7 +7252,11 @@ impl App for Workbench {
         // (The wheel's glide in any window still moving.)
         let mut gliding = false;
         for w in &mut self.windows {
-            gliding |= w.ed.glide(now);
+            if self.wheel_momentum {
+                gliding |= w.ed.glide(now);
+            } else if w.ed.gliding() {
+                w.ed.stop_glide();
+            }
         }
         self.gliding = gliding;
         self.ai_read_tick(now);
@@ -10617,6 +10645,44 @@ mod tests {
         assert_eq!(wb.driver.cps, 400.0);
         wb.setting_set("agent_speed", "75");
         assert_eq!((wb.driver.cps, wb.setting_value("agent_speed")), (75.0, "75 a second".to_string()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_trackpad_scroll_follows_the_fingers_and_glides_once_they_lift() {
+        let (dir, mut wb) = project("touch");
+        let text: String = (0..5000).map(|i| format!("line {i}\n")).collect();
+        std::fs::write(dir.join("t.txt"), text).unwrap();
+        wb.open_path(&dir.join("t.txt"));
+        let mut surf = Surface::new(120, 40);
+        wb.render(&mut surf);
+        let at = wb.windows.last().unwrap().win.inner();
+        let p = Point::new(at.x + 10, at.y + 5);
+        let y = |wb: &Workbench| wb.windows.last().unwrap().ed.scroll_y;
+        // Fingers down: a line a step, quick steps or not.
+        wb.event(Event::ScrollTouch(true));
+        for _ in 0..12 {
+            wb.event(Event::Mouse(MouseEvent { kind: MouseKind::ScrollDown, pos: p, mods: Mods::NONE }));
+        }
+        assert_eq!(y(&wb), 12, "a line a step");
+        // Still down: no glide, however long.
+        let t0 = Instant::now();
+        for k in 1..=40 {
+            wb.tick(t0 + Duration::from_millis(16 * k));
+        }
+        assert_eq!(y(&wb), 12, "held: it stays with the fingers");
+        // Lifted (moving quickly just then): it glides on, then stops.
+        wb.event(Event::Mouse(MouseEvent { kind: MouseKind::ScrollDown, pos: p, mods: Mods::NONE }));
+        wb.event(Event::Mouse(MouseEvent { kind: MouseKind::ScrollDown, pos: p, mods: Mods::NONE }));
+        wb.event(Event::ScrollTouch(false));
+        let t0 = Instant::now();
+        for k in 1..=300 {
+            wb.tick(t0 + Duration::from_millis(16 * k));
+        }
+        assert!(y(&wb) > 20, "it glided on: {}", y(&wb));
+        assert!(!wb.windows.last().unwrap().ed.gliding());
+        // Fingers down again stop a glide.
+        wb.event(Event::Mouse(MouseEvent { kind: MouseKind::ScrollDown, pos: p, mods: Mods::NONE }));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

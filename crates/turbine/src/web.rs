@@ -554,6 +554,8 @@ fn events(m: Up) -> Vec<Event> {
                 "up" => vec![one(MouseKind::Up(button))],
                 "drag" => vec![one(MouseKind::Drag(button))],
                 "move" => vec![one(MouseKind::Moved)],
+                // (A trackpad's fingers down or lifted, as the page judges.)
+                "touch" => vec![Event::ScrollTouch(b == 1)],
                 "wheel" => {
                     let mut v = Vec::new();
                     let vert = if dy < 0 { MouseKind::ScrollUp } else { MouseKind::ScrollDown };

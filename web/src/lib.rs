@@ -40,6 +40,10 @@ struct State {
     last_cell: (i32, i32),
     /// Wheel movement not yet a whole line.
     wheel: (f64, f64),
+    /// A trackpad's fingers taken as down (its pixel steps coming), and the
+    /// timer that takes them as lifted once the steps stop.
+    touch: bool,
+    touch_timer: i32,
     status: RwSignal<String>,
     /// The VGA fonts are in: drawn as the desktop app draws.
     vga: bool,
@@ -97,7 +101,7 @@ fn setup(canvas: HtmlCanvasElement, input: HtmlTextAreaElement, status: RwSignal
     };
     let zoom = storage().and_then(|s| s.get_item("turbine.zoom2").ok().flatten()).and_then(|z| z.parse().ok()).unwrap_or(ZOOM).clamp(0.5, 3.0);
     let m = Metrics::measure(&ctx, FAMILY, (BASE_PX * zoom / ZOOM * dpr()).round());
-    ST.with(|s| *s.borrow_mut() = Some(State { canvas, ctx, input: input.clone(), ws: None, grid: Grid::new(), m, zoom, last_cell: (-1, -1), wheel: (0.0, 0.0), status, vga: false, dots: 9 }));
+    ST.with(|s| *s.borrow_mut() = Some(State { canvas, ctx, input: input.clone(), ws: None, grid: Grid::new(), m, zoom, last_cell: (-1, -1), wheel: (0.0, 0.0), touch: false, touch_timer: 0, status, vga: false, dots: 9 }));
     load_fonts();
     listen_input(&input);
     listen_canvas();
@@ -445,9 +449,30 @@ fn listen_canvas() {
             2 => 1.0 / 30.0,
             _ => 40.0 / 3.0,
         };
+        // (A trackpad - pixel steps: browsers don't say when its fingers
+        // touch or lift, so they're down while its steps come and lifted
+        // 120 ms after the last; meanwhile the scroll follows them a line a
+        // step, and Turbine's glide starts only once they lift.)
+        let trackpad = e.delta_mode() == 0;
+        if trackpad {
+            let first = with(|st| !std::mem::replace(&mut st.touch, true)).unwrap_or(false);
+            if first {
+                send(&Up::Mouse { k: "touch", b: 1, x, y, m, dx: 0, dy: 0 });
+            }
+            let lift = Closure::once_into_js(move || {
+                with(|st| st.touch = false);
+                send(&Up::Mouse { k: "touch", b: 0, x, y, m: 0, dx: 0, dy: 0 });
+            });
+            with(|st| {
+                window().clear_timeout_with_handle(st.touch_timer);
+                st.touch_timer = window().set_timeout_with_callback_and_timeout_and_arguments_0(lift.unchecked_ref(), 120).unwrap_or(0);
+            });
+        }
+        // (Fingers down: a line a step; a wheel's notch: three lines a step.)
+        let per_step = if trackpad { 1.0 } else { 3.0 };
         let steps = with(|st| {
-            st.wheel.0 += e.delta_x() / per / 3.0;
-            st.wheel.1 += e.delta_y() / per / 3.0;
+            st.wheel.0 += e.delta_x() / per / per_step;
+            st.wheel.1 += e.delta_y() / per / per_step;
             let (dx, dy) = (st.wheel.0.trunc(), st.wheel.1.trunc());
             st.wheel.0 -= dx;
             st.wheel.1 -= dy;

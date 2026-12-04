@@ -187,6 +187,10 @@ fn main() {
 /// (a script and the demo run in that one only).
 fn make_workbench(args: &Args, first: bool) -> (Workbench, Option<PathBuf>) {
     let mut wb = Workbench::new(&args.files);
+    // (In a terminal the wheel moves the text and stops: no momentum.)
+    if args.serve.is_none() && !args.headless {
+        wb.set_wheel_momentum(false);
+    }
     // The chosen colours and style, kept between runs (not for headless tests).
     if !args.headless {
         if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config"))) {

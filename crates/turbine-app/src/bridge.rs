@@ -71,7 +71,8 @@ pub mod ffi {
         #[namespace = "turbine"]
         fn app_mod_key(down: bool, scancode: u32);
         /// kind: 0 press, 1 release, 2 drag, 3 move, 4 wheel up, 5 wheel down,
-        /// 6 wheel left, 7 wheel right;
+        /// 6 wheel left, 7 wheel right, 8 fingers down on the trackpad,
+        /// 9 fingers lifted;
         /// button: 1 left, 2 right, 3 middle.
         #[namespace = "turbine"]
         fn app_mouse(kind: i32, button: i32, col: i32, row: i32, mods: u32);
@@ -260,6 +261,11 @@ fn app_window_op() -> i32 {
 }
 
 fn app_mouse(kind: i32, button: i32, col: i32, row: i32, mods: u32) {
+    // (The trackpad's fingers down or lifted: scrolling follows them, then glides.)
+    if kind == 8 || kind == 9 {
+        with(|st| st.wb.event(Event::ScrollTouch(kind == 8)));
+        return;
+    }
     let b = match button {
         2 => Button::Right,
         3 => Button::Middle,

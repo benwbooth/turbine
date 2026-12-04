@@ -296,6 +296,9 @@ pub enum Event {
     Focus(bool),
     /// A modifier key itself went down (true) or up: for taps of one alone.
     ModKey(ModKey, bool),
+    /// Fingers on a trackpad scrolling (true) or lifted: the scroll follows
+    /// them line by line while they're down, and glides on once they lift.
+    ScrollTouch(bool),
 }
 
 #[cfg(test)]
