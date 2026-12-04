@@ -750,6 +750,7 @@ fn query_levels(lang: &str, text: &str, end: Instant, whole: bool) -> Option<Opt
     // (For each row blocks start on: the furthest row one goes to.)
     let mut furthest: HashMap<usize, usize> = HashMap::new();
     let mut out = vec![false; n];
+    let mut whole_lines: Vec<(usize, usize)> = Vec::new();
     let names = query.capture_names();
     let mut cursor = QueryCursor::new();
     let mut caps = cursor.captures(query, tree.root_node(), bytes);
@@ -761,6 +762,21 @@ fn query_levels(lang: &str, text: &str, end: Instant, whole: bool) -> Option<Opt
             "indent" | "indent.always" => {
                 // (A node ending at a line's very start doesn't take that line.)
                 let last = if b.column == 0 { b.row.saturating_sub(1) } else { b.row };
+                // (Helix's predicates: not this kind of node.)
+                if query.general_predicates(m.pattern_index).iter().any(|p| {
+                    p.operator.as_ref() == "not-kind-eq?" && p.args.iter().any(|a| matches!(a, tree_sitter::QueryPredicateArg::String(k) if k.as_ref() == c.node.kind()))
+                }) {
+                    continue;
+                }
+                // (Scope "all": the node's own lines, when it starts a line
+                // of its own after its parent's - a body without braces.)
+                let all = query.property_settings(m.pattern_index).iter().any(|p| p.key.as_ref() == "scope" && p.value.as_deref() == Some("all"));
+                if all {
+                    if a.row < n && a.column == first_col(a.row) && c.node.parent().is_some_and(|pa| pa.start_position().row < a.row) {
+                        whole_lines.push((a.row, last.min(n - 1)));
+                    }
+                    continue;
+                }
                 if last > a.row {
                     let e = furthest.entry(a.row).or_insert(last);
                     *e = (*e).max(last);
@@ -775,6 +791,12 @@ fn query_levels(lang: &str, text: &str, end: Instant, whole: bool) -> Option<Opt
         }
     }
     let mut diff = vec![0i64; n + 1];
+    // (A body without braces on lines of its own - `scope all` - its own
+    // lines in a level: the `if`/`for` line stays, the body steps in.)
+    for (s, e) in whole_lines {
+        diff[s] += 1;
+        diff[(e + 1).min(n)] -= 1;
+    }
     for (s, e) in furthest {
         if s + 1 <= e.min(n - 1) {
             diff[s + 1] += 1;
@@ -1614,6 +1636,15 @@ mod reindent_tests {
     fn c_reindents_by_its_blocks() {
         let messy = "int main(void) {\nint x = 1;\n        if (x) {\nx++;\n  }\nreturn 0;\n}\n";
         assert_eq!(re("c", messy), "int main(void) {\n    int x = 1;\n    if (x) {\n        x++;\n    }\n    return 0;\n}\n");
+    }
+
+    #[test]
+    fn bodies_without_braces_step_in() {
+        let flat = "void f(void) {\nfor (int r = 0; r < 8; ++r)\nfor (int c = 0; c < 8; ++c)\nif (g[r] & c)\nput(r, c);\nif (x) return;\nwhile (y)\ny--;\n}\n";
+        assert_eq!(re("c", flat), "void f(void) {\n    for (int r = 0; r < 8; ++r)\n        for (int c = 0; c < 8; ++c)\n            if (g[r] & c)\n                put(r, c);\n    if (x) return;\n    while (y)\n        y--;\n}\n");
+        // (C++'s range for too; a body in braces as before.)
+        let cpp = "void f() {\nfor (char ch : s)\ndraw(ch);\nfor (auto& p : ps) {\np.go();\n}\n}\n";
+        assert_eq!(re("cpp", cpp), "void f() {\n    for (char ch : s)\n        draw(ch);\n    for (auto& p : ps) {\n        p.go();\n    }\n}\n");
     }
 
     #[test]
