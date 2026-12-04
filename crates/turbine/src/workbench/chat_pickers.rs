@@ -11,10 +11,10 @@ pub(super) const THINKING: [(&str, &str); 5] = [("", "Default"), ("off", "Off"),
 
 /// The AI's typing speeds: (characters a second, name, note).
 pub(super) const SPEEDS: [(f64, &str, &str); 5] = [
-    (30.0, "Slow", "30 characters a second: every keystroke to watch"),
-    (60.0, "Steady", "60 a second"),
-    (120.0, "Fast", "120 a second (the default)"),
-    (400.0, "Very Fast", "400 a second"),
+    (60.0, "Slow", "60 characters a second: every keystroke to watch"),
+    (120.0, "Steady", "120 a second"),
+    (240.0, "Fast", "240 a second (the default)"),
+    (800.0, "Very Fast", "800 a second"),
     (0.0, "Instant", "as fast as it can"),
 ];
 

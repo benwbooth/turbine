@@ -64,7 +64,7 @@ const DEFS: &[Def] = &[
     Def { key: "thinking", category: "AI", label: "Thinking", description: "How hard a reasoning model thinks before it answers: Default (the model's own way), Off, Low, Medium or High. More is slower; you watch it think in the chat.", kind: Kind::Choice },
     Def { key: "chat_agent", category: "AI", label: "Chat sends to the agent", description: "The chat field starts in Agent mode (Ctrl+. switches it).", kind: Kind::Bool },
     Def { key: "scroll_speed", category: "Editor", label: "Scroll speed", description: "How far the wheel and trackpad move the text: Normal (a trackpad's step a line, a wheel's notch three), Fast (twice that, the default), Faster (three times) or Fastest (four times).", kind: Kind::Choice },
-    Def { key: "agent_speed", category: "Agent", label: "AI typing speed", description: "How fast the AI types as it works the IDE, so you can watch it: Slow (30 characters a second), Steady (60), Fast (120, the default), Very Fast (400) or Instant. Also AI > Typing Speed.", kind: Kind::Choice },
+    Def { key: "agent_speed", category: "Agent", label: "AI typing speed", description: "How fast the AI types as it works the IDE, so you can watch it: Slow (60 characters a second), Steady (120), Fast (240, the default), Very Fast (800) or Instant. Also AI > Typing Speed.", kind: Kind::Choice },
 ];
 
 fn def(key: &str) -> Option<&'static Def> {
@@ -417,8 +417,8 @@ impl Workbench {
             turbine_ui::editor::SCROLL_SPEED.store((n as usize).clamp(1, 10), std::sync::atomic::Ordering::Relaxed);
         }
         if let Some(n) = v["agent_speed"].as_f64() {
-            // (The old default, kept by an older Turbine: the new one.)
-            self.driver.cps = if n == 25.0 { crate::agent::DEFAULT_CPS } else { n };
+            // (An old default, kept by an older Turbine: the new one.)
+            self.driver.cps = if n == 25.0 || n == 120.0 { crate::agent::DEFAULT_CPS } else { n };
         }
         self.apply_term_profiles_json(v);
         self.apply_ai_servers_json(v);

@@ -36,7 +36,7 @@ pub enum Step {
 
 /// How fast the agent types by default (characters a second): quick, but
 /// still a stream to watch.
-pub const DEFAULT_CPS: f64 = 120.0;
+pub const DEFAULT_CPS: f64 = 240.0;
 
 pub struct Driver {
     pub queue: VecDeque<Step>,

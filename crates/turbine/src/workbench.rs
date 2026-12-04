@@ -10699,12 +10699,12 @@ mod tests {
         let (dir, mut wb) = project("speed");
         wb.run_command("ai.speed");
         let acts = wb.status_menu.as_ref().unwrap().2.clone();
-        assert!(acts.contains(&"speed:0".to_string()) && acts.contains(&"speed:30".to_string()));
-        assert!(wb.chat_picker_choice("speed:30"));
-        assert_eq!(wb.driver.cps, 30.0);
+        assert!(acts.contains(&"speed:0".to_string()) && acts.contains(&"speed:60".to_string()));
+        assert!(wb.chat_picker_choice("speed:60"));
+        assert_eq!(wb.driver.cps, 60.0);
         assert_eq!(wb.setting_value("agent_speed"), "Slow");
         wb.setting_set("agent_speed", "Very Fast");
-        assert_eq!(wb.driver.cps, 400.0);
+        assert_eq!(wb.driver.cps, 800.0);
         wb.setting_set("agent_speed", "75");
         assert_eq!((wb.driver.cps, wb.setting_value("agent_speed")), (75.0, "75 a second".to_string()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -12246,13 +12246,13 @@ mod tests {
         keys(&mut wb, &["Tab", "Enter"]);
         run(&mut wb, json!({"cmd": "click", "target": "listitem:Very Fast"}));
         keys(&mut wb, &["Enter"]);
-        assert_eq!(wb.driver.cps, 400.0);
+        assert_eq!(wb.driver.cps, 800.0);
         // Kept: a new start reads them back.
-        wait_until(&mut wb, "look.json", |_| std::fs::read_to_string(&look).is_ok_and(|t| t.contains("\"agent_speed\": 400")));
+        wait_until(&mut wb, "look.json", |_| std::fs::read_to_string(&look).is_ok_and(|t| t.contains("\"agent_speed\": 800")));
         let mut wb2 = Workbench::new(&[dir.clone()]);
         wb2.set_look_path(look);
         wait_until(&mut wb2, "the session", |w| w.session.restoring.is_none());
-        assert_eq!((wb2.theme.style.name, wb2.shell.minimap, wb2.driver.cps), ("VB-DOS", Some(false), 400.0));
+        assert_eq!((wb2.theme.style.name, wb2.shell.minimap, wb2.driver.cps), ("VB-DOS", Some(false), 800.0));
         // (look.json may still be being written off the UI thread.)
         let _ = std::fs::remove_dir_all(&dir);
     }
