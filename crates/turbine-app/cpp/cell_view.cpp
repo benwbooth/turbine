@@ -62,63 +62,6 @@ bool singleFace(const QFont& f)
     return fam.startsWith(QLatin1String("PxPlus")) || fam.startsWith(QLatin1String("Px437")) || fam.startsWith(QLatin1String("Ac437")) || fam.startsWith(QLatin1String("Mx437"));
 }
 
-// Box drawing: the four arms of a character (up, right, down, left), each
-// 0 none, 1 light, 2 heavy, 3 double. Characters not listed fall back to the font.
-struct Arms { uint8_t u, r, d, l; };
-
-bool armsOf(char32_t c, Arms& a)
-{
-    switch (c) {
-    case 0x2500: a = {0, 1, 0, 1}; return true; // ─
-    case 0x2501: a = {0, 2, 0, 2}; return true; // ━
-    case 0x2502: a = {1, 0, 1, 0}; return true; // │
-    case 0x2503: a = {2, 0, 2, 0}; return true; // ┃
-    case 0x250C: a = {0, 1, 1, 0}; return true; // ┌
-    case 0x250F: a = {0, 2, 2, 0}; return true; // ┏
-    case 0x2510: a = {0, 0, 1, 1}; return true; // ┐
-    case 0x2513: a = {0, 0, 2, 2}; return true; // ┓
-    case 0x2514: a = {1, 1, 0, 0}; return true; // └
-    case 0x2517: a = {2, 2, 0, 0}; return true; // ┗
-    case 0x2518: a = {1, 0, 0, 1}; return true; // ┘
-    case 0x251B: a = {2, 0, 0, 2}; return true; // ┛
-    case 0x251C: a = {1, 1, 1, 0}; return true; // ├
-    case 0x2524: a = {1, 0, 1, 1}; return true; // ┤
-    case 0x252C: a = {0, 1, 1, 1}; return true; // ┬
-    case 0x2534: a = {1, 1, 0, 1}; return true; // ┴
-    case 0x253C: a = {1, 1, 1, 1}; return true; // ┼
-    case 0x2550: a = {0, 3, 0, 3}; return true; // ═
-    case 0x2551: a = {3, 0, 3, 0}; return true; // ║
-    case 0x2552: a = {0, 3, 1, 0}; return true; // ╒
-    case 0x2553: a = {0, 1, 3, 0}; return true; // ╓
-    case 0x2554: a = {0, 3, 3, 0}; return true; // ╔
-    case 0x2555: a = {0, 0, 1, 3}; return true; // ╕
-    case 0x2556: a = {0, 0, 3, 1}; return true; // ╖
-    case 0x2557: a = {0, 0, 3, 3}; return true; // ╗
-    case 0x2558: a = {1, 3, 0, 0}; return true; // ╘
-    case 0x2559: a = {3, 1, 0, 0}; return true; // ╙
-    case 0x255A: a = {3, 3, 0, 0}; return true; // ╚
-    case 0x255B: a = {1, 0, 0, 3}; return true; // ╛
-    case 0x255C: a = {3, 0, 0, 1}; return true; // ╜
-    case 0x255D: a = {3, 0, 0, 3}; return true; // ╝
-    case 0x255E: a = {1, 3, 1, 0}; return true; // ╞
-    case 0x255F: a = {3, 1, 3, 0}; return true; // ╟
-    case 0x2560: a = {3, 3, 3, 0}; return true; // ╠
-    case 0x2561: a = {1, 0, 1, 3}; return true; // ╡
-    case 0x2562: a = {3, 0, 3, 1}; return true; // ╢
-    case 0x2563: a = {3, 0, 3, 3}; return true; // ╣
-    case 0x2564: a = {0, 3, 1, 3}; return true; // ╤
-    case 0x2565: a = {0, 1, 3, 1}; return true; // ╥
-    case 0x2566: a = {0, 3, 3, 3}; return true; // ╦
-    case 0x2567: a = {1, 3, 0, 3}; return true; // ╧
-    case 0x2568: a = {3, 1, 0, 1}; return true; // ╨
-    case 0x2569: a = {3, 3, 0, 3}; return true; // ╩
-    case 0x256A: a = {1, 3, 1, 3}; return true; // ╪
-    case 0x256B: a = {3, 1, 3, 1}; return true; // ╫
-    case 0x256C: a = {3, 3, 3, 3}; return true; // ╬
-    default: return false;
-    }
-}
-
 } // namespace
 
 CellView::CellView(QQuickItem* parent)
@@ -492,48 +435,26 @@ void CellView::wheelEvent(QWheelEvent* e)
     afterInput();
 }
 
-void CellView::brailleDots(QPainter* p, const QRectF& r, char32_t c, const QColor& fg)
+// Powerline's pieces (U+E0B0-E0B3 arrows, E0B4-E0B7 rounded caps): the
+// font's own glyph, its ink fitted to the cell - they join the blocks
+// beside them, so they fill it exactly, centred, not a pixel over.
+static bool fitPowerline(QPainter* p, char32_t c, const QRectF& r, const QColor& fg)
 {
-    // Dots 1-8: (column, row) for each bit of the pattern.
-    static const int pos[8][2] = { { 0, 0 }, { 0, 1 }, { 0, 2 }, { 1, 0 }, { 1, 1 }, { 1, 2 }, { 0, 3 }, { 1, 3 } };
-    const unsigned bits = unsigned(c - 0x2800);
-    const qreal dw = std::max<qreal>(1, std::round(r.width() / 4));
-    const qreal dh = std::max<qreal>(1, std::round(r.height() / 8));
-    for (int i = 0; i < 8; ++i) {
-        if (!(bits & (1u << i))) continue;
-        const qreal x = r.x() + std::round(r.width() * (0.25 + 0.5 * pos[i][0])) - dw / 2;
-        const qreal y = r.y() + std::round(r.height() * (0.125 + 0.25 * pos[i][1])) - dh / 2;
-        p->fillRect(QRectF(x, y, dw, dh), fg);
-    }
-}
-
-
-// Powerline's rounded caps (U+E0B4 right, U+E0B6 left; E0B5 and E0B7 their
-// outlines), drawn as half ellipses filling the cell, so a pill's ends
-// meet its middle exactly whatever the font has.
-static bool capShape(QPainter* p, char32_t c, const QRectF& r, const QColor& fg)
-{
-    if (c != 0xE0B4 && c != 0xE0B5 && c != 0xE0B6 && c != 0xE0B7) return false;
-    const bool left = c == 0xE0B6 || c == 0xE0B7;
-    const bool outline = c == 0xE0B5 || c == 0xE0B7;
-    // The ellipse's middle on the cell's flat side.
-    const QRectF e = left ? QRectF(r.left(), r.top(), 2 * r.width(), r.height()) : QRectF(r.left() - r.width(), r.top(), 2 * r.width(), r.height());
-    QPainterPath path;
-    const qreal flat = left ? r.right() : r.left();
-    path.moveTo(flat, r.top());
-    path.arcTo(e, 90, left ? 180 : -180);
-    path.closeSubpath();
+    if (c < 0xE0B0 || c > 0xE0B7) return false;
+    const QString s = QString::fromUcs4(&c, 1);
+    const QRectF ink = QFontMetricsF(p->font()).tightBoundingRect(s);
+    if (ink.isEmpty()) return false;
+    // (Its flat side a pixel over onto the block it joins, so no stripe of
+    // the cell's own background shows between them where edges round.)
+    const bool pointsLeft = c == 0xE0B2 || c == 0xE0B3 || c == 0xE0B6 || c == 0xE0B7;
+    const QRectF to = pointsLeft ? r.adjusted(0, 0, 1, 0) : r.adjusted(-1, 0, 0, 0);
     p->save();
     p->setRenderHint(QPainter::Antialiasing, true);
-    p->setClipRect(r);
-    if (outline) {
-        p->setPen(QPen(fg, std::max<qreal>(1, r.height() / 16)));
-        p->setBrush(Qt::NoBrush);
-    } else {
-        p->setPen(Qt::NoPen);
-        p->setBrush(fg);
-    }
-    p->drawPath(path);
+    p->setRenderHint(QPainter::TextAntialiasing, true);
+    p->setPen(fg);
+    p->translate(to.topLeft());
+    p->scale(to.width() / ink.width(), to.height() / ink.height());
+    p->drawText(QPointF(-ink.left(), -ink.top()), s);
     p->restore();
     return true;
 }
@@ -604,61 +525,11 @@ void CellView::drawFitted(QPainter* p, const QString& s, const QRectF& cell, qre
 
 bool CellView::drawShape(QPainter* p, char32_t c, const QRectF& r, const QColor& fg, const QColor& bg)
 {
-    if (capShape(p, c, r, fg)) return true;
-    if (sliderShape(p, c, r, fg)) return true;
-    if (c >= 0x2800 && c <= 0x28FF) {
-        brailleDots(p, r, c, fg);
-        return true;
-    }
-    // Blocks and shades.
-    switch (c) {
-    case 0x2588: p->fillRect(r, fg); return true;                                                  // █
-    case 0x2580: p->fillRect(QRectF(r.x(), r.y(), r.width(), std::round(r.height() / 2)), fg); return true; // ▀
-    case 0x2584: { const qreal h = std::round(r.height() / 2); p->fillRect(QRectF(r.x(), r.bottom() - h, r.width(), h), fg); return true; } // ▄
-    case 0x258C: p->fillRect(QRectF(r.x(), r.y(), std::round(r.width() / 2), r.height()), fg); return true; // ▌
-    case 0x2590: { const qreal w = std::round(r.width() / 2); p->fillRect(QRectF(r.right() - w, r.y(), w, r.height()), fg); return true; } // ▐
-    case 0x2591: case 0x2592: case 0x2593: {                                                         // ░ ▒ ▓
-        // (Dots, as the VGA font has them, on the screen's own pixel grid:
-        // neighbouring cells continue the pattern, no seams.)
-        p->fillRect(r, bg);
-        const Qt::BrushStyle pat = c == 0x2591 ? Qt::Dense5Pattern : c == 0x2592 ? Qt::Dense4Pattern : Qt::Dense3Pattern;
-        p->fillRect(r, QBrush(fg, pat));
-        return true;
-    }
-    default: break;
-    }
-    Arms a;
-    if (!armsOf(c, a)) return false;
-    const qreal t = std::max<qreal>(1, std::round(m_ch / 16));     // light line
-    const qreal T = std::max<qreal>(t + 1, std::round(m_ch / 8));  // heavy line
-    const qreal g = std::max<qreal>(t, std::round(m_cw / 5));      // half the gap of a double line
-    const qreal cx = std::round(r.x() + r.width() / 2);
-    const qreal cy = std::round(r.y() + r.height() / 2);
-    const bool anyDouble = a.u == 3 || a.r == 3 || a.d == 3 || a.l == 3;
-    auto hline = [&](qreal x0, qreal x1, qreal y, qreal w) { p->fillRect(QRectF(std::min(x0, x1), y - std::floor(w / 2), std::abs(x1 - x0), w), fg); };
-    auto vline = [&](qreal y0, qreal y1, qreal x, qreal w) { p->fillRect(QRectF(x - std::floor(w / 2), std::min(y0, y1), w, std::abs(y1 - y0)), fg); };
-    const qreal ext = anyDouble ? g : 0;  // single arms reach the double lines
-    // Right
-    if (a.r == 3) {
-        hline(a.u ? cx + g : cx - g, r.right(), cy - g, t);
-        hline(a.d ? cx + g : cx - g, r.right(), cy + g, t);
-    } else if (a.r) hline(cx - (a.r == 2 ? T : t) / 2 - ext, r.right(), cy, a.r == 2 ? T : t);
-    // Left
-    if (a.l == 3) {
-        hline(r.left(), a.u ? cx - g : cx + g, cy - g, t);
-        hline(r.left(), a.d ? cx - g : cx + g, cy + g, t);
-    } else if (a.l) hline(r.left(), cx + (a.l == 2 ? T : t) / 2 + ext, cy, a.l == 2 ? T : t);
-    // Down
-    if (a.d == 3) {
-        vline(a.l ? cy + g : cy - g, r.bottom(), cx - g, t);
-        vline(a.r ? cy + g : cy - g, r.bottom(), cx + g, t);
-    } else if (a.d) vline(cy - (a.d == 2 ? T : t) / 2 - ext, r.bottom(), cx, a.d == 2 ? T : t);
-    // Up
-    if (a.u == 3) {
-        vline(r.top(), a.l ? cy - g : cy + g, cx - g, t);
-        vline(r.top(), a.r ? cy - g : cy + g, cx + g, t);
-    } else if (a.u) vline(r.top(), cy + (a.u == 2 ? T : t) / 2 + ext, cx, a.u == 2 ? T : t);
-    return true;
+    // (Everything else - box lines, blocks, shades, braille - is the font's.)
+    Q_UNUSED(bg);
+    if (fitPowerline(p, c, r, fg)) return true;
+    // (Turbine's own slider characters: no font has them.)
+    return sliderShape(p, c, r, fg);
 }
 
 void CellView::drawPictures(QPainter* p)
@@ -762,26 +633,23 @@ void CellView::paintVga(QPainter* p)
                 }
                 const char32_t ch = run.size() == 1 ? run.at(0).unicode()
                     : (run.size() == 2 && run.at(0).isHighSurrogate()) ? QChar::surrogateToUcs4(run.at(0), run.at(1)) : 0;
-                if (ch >= 0x2800 && ch <= 0x28FF) {
-                    // Braille (the minimap): lit dots only, as blocks on the
-                    // VGA grid (fonts draw the unlit ones as circles).
-                    brailleDots(p, QRectF(x * gw, y * gh, gw, gh), ch, fg);
-                } else if ((ch >= 0x2580 && ch <= 0x259F) || (ch >= 0x2500 && ch <= 0x257F) || (ch >= 0xE0B4 && ch <= 0xE0B7) || (ch >= 0x10FF00 && ch <= 0x10FF07)) {
-                    // Blocks and shades (scroll bars' tracks): fills on the
-                    // screen's own pixels, so cells meet without gaps.
+                if ((ch >= 0xE0B0 && ch <= 0xE0B7) || (ch >= 0x10FF00 && ch <= 0x10FF07)) {
+                    // (Powerline's pieces fitted to the cell, on the screen's
+                    // own pixels; Turbine's slider.)
                     const QRectF dev = p->transform().mapRect(QRectF(x * gw, y * gh, gw, gh));
                     const QRectF snapped(std::round(dev.left()), std::round(dev.top()), std::round(dev.right()) - std::round(dev.left()), std::round(dev.bottom()) - std::round(dev.top()));
+                    const QTransform t = p->transform();
                     p->save();
                     p->resetTransform();
+                    QFont f = p->font();
+                    f.setPixelSize(std::max(1, int(std::round(16 * t.m22()))));
+                    p->setFont(f);
                     const bool drawn = drawShape(p, ch, snapped, fg, rgb((c.flags & 8) ? c.fg : c.bg));
                     p->restore();
-                    // (One the shapes don't know, a rounded corner, a dash: the font's.)
                     if (!drawn) {
                         p->setPen(fg);
                         p->drawText(QPoint(x * gw, y * gh + ascent), run);
                     }
-                } else if (capShape(p, ch, QRectF(x * gw, y * gh, gw, gh), fg)) {
-                    // (A pill's end: a shape, not the font's glyph.)
                 } else {
                     p->setPen(fg);
                     // (A symbol the VGA font hasn't comes from a fallback

@@ -58,7 +58,6 @@ private:
     /// Text drawn in its cell, moved up or down to stay inside its row.
     void drawFitted(QPainter* p, const QString& s, const QRectF& cell, qreal ascent);
     bool drawShape(QPainter* p, char32_t c, const QRectF& r, const QColor& fg, const QColor& bg);
-    void brailleDots(QPainter* p, const QRectF& r, char32_t c, const QColor& fg);
     void paintVga(QPainter* p);
 
     // The frame to paint, taken on the GUI thread: Turbine's state lives
