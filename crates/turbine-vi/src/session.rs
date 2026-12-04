@@ -35,6 +35,9 @@ pub struct Session {
     pub indent: Indent,
     /// Host text version this state was loaded from.
     version: Option<u64>,
+    /// What the search highlight was last worked out for (shown or not,
+    /// the pattern, the text's version).
+    pub hl_for: Option<(bool, String, u64)>,
     /// `q` or `@` or `w` (Ctrl-W) waiting for its next key.
     awaiting: Option<char>,
     recording: Option<(char, Vec<KeyEvent>)>,
@@ -63,6 +66,7 @@ impl Session {
             cmd: CmdLine::new(),
             indent: Indent { mode: crate::text::IndentMode::Spaces, size: 4 },
             version: None,
+            hl_for: None,
             awaiting: None,
             recording: None,
             macros: HashMap::new(),

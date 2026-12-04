@@ -642,6 +642,9 @@ pub struct Ex {
     pub marks: HashMap<char, usize>,
     pub history: Vec<String>,
     pub last_search: String,
+    /// The last search's matches shown (hlsearch): on with each search,
+    /// off with :noh until the next.
+    pub hl: bool,
     last_sub: Option<Sub>,
     pub file_name: String,
     pub folder: String,
@@ -828,6 +831,7 @@ impl Ex {
             marks: HashMap::new(),
             history: vec![],
             last_search: String::new(),
+            hl: false,
             last_sub: None,
             file_name: String::new(),
             folder: String::new(),
@@ -1096,6 +1100,15 @@ impl Ex {
         Ok(())
     }
 
+    /// The last search's matches (byte ranges) while they're shown.
+    pub fn search_ranges(&self, text: &str) -> Vec<(usize, usize)> {
+        if !self.hl || self.last_search.is_empty() {
+            return Vec::new();
+        }
+        let Ok(re) = self.regex(&self.last_search, "") else { return Vec::new() };
+        re.all(text, 200000).iter().filter_map(|c| c[0]).filter(|(a, b)| b > a).collect()
+    }
+
     // ---- "/" and "?": the next match from the cursor, wrapping ---------------
     pub fn search(&mut self, t: &mut Text, pat: &str, back: bool) -> String {
         let pat = if pat.is_empty() { self.last_search.clone() } else { pat.to_string() };
@@ -1103,6 +1116,7 @@ impl Ex {
             return "E35: No previous regular expression".into();
         }
         self.last_search = pat;
+        self.hl = true;
         self.search_back = back;
         self.search_next(t, false)
     }
@@ -1685,6 +1699,7 @@ impl Ex {
             return Ok(String::new());
         }
         if is("noh", "nohlsearch") {
+            self.hl = false;
             self.actions.push(ExAction::SetOption("hlsearch-off".into(), "true".into()));
             return Ok(String::new());
         }

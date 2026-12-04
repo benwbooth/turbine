@@ -11795,6 +11795,27 @@ mod tests {
     }
 
     #[test]
+    fn searches_highlight_every_match_until_noh() {
+        let (dir, mut wb) = project("hlsearch");
+        std::fs::write(dir.join("t.txt"), "foo bar\nfoo baz foo\nqux\n").unwrap();
+        wb.set_keymap(Keymap::Vim);
+        wb.open_path(&dir.join("t.txt"));
+        let found = |wb: &Workbench| wb.windows.last().unwrap().ed.found.len();
+        keys(&mut wb, &["Esc", "/", "f", "o", "o", "Enter"]);
+        assert_eq!(found(&wb), 3, "/foo: every match");
+        keys(&mut wb, &[":", "n", "o", "h", "Enter"]);
+        assert_eq!(found(&wb), 0, ":noh clears");
+        // * searches the word under the cursor; # too.
+        keys(&mut wb, &["g", "g", "w", "*"]);
+        assert_eq!(found(&wb), 1, "* on bar");
+        keys(&mut wb, &[":", "n", "o", "h", "Enter", "g", "g", "#"]);
+        assert_eq!(found(&wb), 3, "# on foo");
+        // In black on yellow.
+        assert_eq!(wb.theme.scheme.find_match.bg, turbine_ui::theme::vga::YELLOW);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn vim_line_jump_scrolls_to_it() {
         let (dir, mut wb) = project("vimjump");
         // (Long lines: the editor has a sideways scroll bar on its last row.)

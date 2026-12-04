@@ -116,6 +116,20 @@ pub fn sync_out(ed: &mut EditorView, vim: &mut Session) {
         }
     }
     ed.cursor_shape = Some(if vim.is_normal() { CursorShape::Block } else { CursorShape::Bar });
+    // The search's matches highlighted (/ ? * #), until :noh; worked out
+    // again when the search, the highlight or the text changes.
+    let key = (vim.ex.hl, vim.ex.last_search.clone(), ed.doc.version);
+    if vim.hl_for.as_ref() != Some(&key) {
+        let was_shown = vim.hl_for.as_ref().is_some_and(|k| k.0);
+        vim.hl_for = Some(key);
+        if vim.ex.hl || was_shown {
+            let rope = &ed.doc.rope;
+            ed.found = vim.ex.search_ranges(&vim.t.text).into_iter().map(|(a, b)| (rope.byte_to_char(a), rope.byte_to_char(b))).collect();
+        }
+    }
+    if vim.ex.hl {
+        ed.found_current = ed.found.iter().position(|&(a, b)| a <= ed.cursor && ed.cursor < b);
+    }
 }
 
 /// Start vim on an editor: load its text, show the block cursor.
