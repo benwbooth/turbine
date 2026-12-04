@@ -332,6 +332,9 @@ impl EditorView {
 
     /// One level of indentation, as the file has it.
     pub fn indent_unit(&self) -> String {
+        if self.hard_tabs {
+            return "\t".into();
+        }
         let (size, spaces, detect) = indentation();
         let default = if spaces { " ".repeat(size) } else { "\t".into() };
         if !detect {

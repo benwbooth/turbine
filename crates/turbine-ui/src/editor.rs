@@ -201,6 +201,8 @@ pub struct EditorView {
     /// Bytes of each line drawn as nothing (a Markdown page's markup: its
     /// `**`, backticks, fences) - the text keeps them, the eye doesn't see them.
     pub conceal: Vec<Vec<(u32, u32)>>,
+    /// Indent with tabs whatever the settings say (a Makefile's recipes).
+    pub hard_tabs: bool,
     /// The wheel's momentum: lines a second (+ down), the last turn, the
     /// part of a line moved so far, when it last moved.
     momentum: f64,
@@ -338,6 +340,7 @@ impl EditorView {
             inlays_version: u64::MAX,
             semantic: Vec::new(),
             conceal: Vec::new(),
+            hard_tabs: false,
             momentum: 0.0,
             wheel_at: None,
             wheel_turns: 0,

@@ -3648,6 +3648,8 @@ impl Workbench {
                     w.ed.pairs = turbine_syntax::auto_pairs(lang.as_deref().unwrap_or("text")).to_vec();
                     w.ed.auto_close = self.prefs.auto_close;
                     w.ed.colon_indents = matches!(lang.as_deref(), Some("python" | "yaml" | "nim" | "tessh"));
+                    // (A Makefile's recipes start with a tab: its indent is one.)
+                    w.ed.hard_tabs = lang.as_deref() == Some("make");
                     // (Smart indent as the language's indent query has it:
                     // asked on Enter, briefly; none for a grammar not here.)
                     w.ed.indent_queries = lang.is_some();
@@ -3676,7 +3678,10 @@ impl Workbench {
                 if let Some(st) = r.structure {
                     // (A language with no language server here and no
                     // checker at all: the parse's own syntax errors.)
-                    let parse_checks = w.lsp_key.is_none() && w.special.is_none() && w.lang.as_deref().is_some_and(|l| turbine_services::build::check_tools(l).is_empty());
+                    // (A Makefile with .RECIPEPREFIX: its recipes don't start
+                    // with tabs, which the grammar doesn't know - no errors from it.)
+                    let recipe_prefix = w.lang.as_deref() == Some("make") && w.ed.doc.rope.to_string().contains(".RECIPEPREFIX");
+                    let parse_checks = !recipe_prefix && w.lsp_key.is_none() && w.special.is_none() && w.lang.as_deref().is_some_and(|l| turbine_services::build::check_tools(l).is_empty());
                     if parse_checks && r.version == w.ed.doc.version {
                         w.ed.diagnostics = st
                             .errors
@@ -4399,7 +4404,8 @@ impl Workbench {
             }
             "edit.reindent_typed" => {
                 if let Some((id, from)) = self.typing_from.take() {
-                    if self.windows.last().is_some_and(|w| w.win.id == id && w.lang.is_some()) {
+                    // (A Makefile's tabs are its syntax: as typed.)
+                    if self.windows.last().is_some_and(|w| w.win.id == id && w.lang.is_some() && w.lang.as_deref() != Some("make")) {
                         let to = self.windows.last().unwrap().ed.cursor_line_col().0;
                         self.reindent_range(from, to, false);
                     }
@@ -5768,7 +5774,7 @@ impl Workbench {
         if !self.auto_reindent || !k.is(Key::Enter, Mods::NONE) || self.top_dialog().is_some() || self.menubar.is_open() || self.completion.is_some() || self.shell.focus != Focus::Editors {
             return;
         }
-        let Some(w) = self.windows.last().filter(|w| w.term.is_none() && w.special.is_none()) else { return };
+        let Some(w) = self.windows.last().filter(|w| w.term.is_none() && w.special.is_none() && w.lang.as_deref() != Some("make")) else { return };
         // (Vim: in Insert mode only.)
         if w.vim.as_ref().is_some_and(|s| s.vi.mode_name() != "INSERT") || (self.keymap == Keymap::Vim && w.vim.is_none()) {
             return;
@@ -6858,7 +6864,9 @@ impl Workbench {
             self.driver.queue.push_back(match c {
                 // Literal text: no auto-indent on top of the text's own.
                 '\n' => Step::Key(KeyEvent::new(Key::Enter, Mods::SHIFT)),
-                '\t' => Step::Key(KeyEvent::plain(Key::Tab)),
+                // (A tab is a tab - a Makefile's recipe needs one - not the
+                // Tab key's indent or completion.)
+                '\t' => Step::Paste("\t".into()),
                 c => Step::Char(c),
             });
         }
@@ -10773,6 +10781,21 @@ mod tests {
         // A right-click anywhere in the box: its menu.
         wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Down(Button::Right), pos: Point::new(r.right(), r.y), mods: Mods::NONE }));
         assert!(wb.status_menu.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_makefile_gets_tabs_typed_and_kept() {
+        let (dir, mut wb) = project("maketabs");
+        std::fs::write(dir.join("Makefile"), "").unwrap();
+        wb.open_path(&dir.join("Makefile"));
+        wait_until(&mut wb, "make", |wb| wb.windows.last().unwrap().lang.as_deref() == Some("make"));
+        assert_eq!(wb.windows.last().unwrap().ed.indent_unit(), "\t", "a Makefile indents with tabs");
+        // The agent types a recipe: its tab is a tab, and stays one.
+        wb.driver.cps = 0.0;
+        run(&mut wb, json!({"cmd": "type", "text": "all:\n\tgcc -o x x.c\n"}));
+        let text = wb.windows.last().unwrap().ed.doc.rope.to_string();
+        assert_eq!(text, "all:\n\tgcc -o x x.c\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
