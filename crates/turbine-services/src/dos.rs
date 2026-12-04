@@ -237,13 +237,18 @@ pub fn build_command(tc: Toolchain, file: &Path, root: &Path, stub: bool) -> Str
         Toolchain::Djgpp => {
             // (C++ as the compiler's newest, with DJGPP's DOS functions: gnu++23.)
             let (cc, std) = if cpp { ("i586-pc-msdosdjgpp-g++", " -std=gnu++23") } else { ("i586-pc-msdosdjgpp-gcc", "") };
-            let (extra, inc) = if stub {
+            // (The debugger's stub is C: compiled by the C compiler on its
+            // own, then linked in - a C++ build would reject what C allows.)
+            let (pre, extra, inc) = if stub {
                 let c = cache();
-                (format!(" {}", sh_quote(&c.join("turbdbg.c").display().to_string())), format!(" -I{}", sh_quote(&c.display().to_string())))
+                let src = sh_quote(&c.join("turbdbg.c").display().to_string());
+                let obj = sh_quote(&c.join("turbdbg.o").display().to_string());
+                let i = sh_quote(&c.display().to_string());
+                (format!(" \"$D/bin/i586-pc-msdosdjgpp-gcc\" -g -O0 -I{i} -c {src} -o {obj} &&"), format!(" {obj}"), format!(" -I{i}"))
             } else {
-                (String::new(), String::new())
+                (String::new(), String::new(), String::new())
             };
-            format!("{} \"$D/bin/{cc}\"{std} -g -O0 -Wall{inc} -o {out} {f}{extra} && cp -f \"$D/cwsdpmi/CWSDPMI.EXE\" {dir}/", djgpp_root())
+            format!("{}{pre} \"$D/bin/{cc}\"{std} -g -O0 -Wall{inc} -o {out} {f}{extra} && cp -f \"$D/cwsdpmi/CWSDPMI.EXE\" {dir}/", djgpp_root())
         }
         Toolchain::Watcom32 => {
             let cc = if cpp { "wcl386 -xs" } else { "wcl386" };
@@ -520,8 +525,9 @@ mod tests {
         std::fs::write(dir.join("src/Makefile"), "all:\n\ttrue\n").unwrap();
         let b = build_command(Toolchain::Djgpp, &file, &dir, false);
         assert!(b.contains("&& PATH=\"$D/bin:$PATH\" make") && b.contains("src") && b.contains("CWSDPMI.EXE"), "its Makefile made: {b}");
-        // (The debugger's build links its stub: compiled itself.)
-        assert!(build_command(Toolchain::Djgpp, &file, &dir, true).contains("turbdbg.c"));
+        // (The debugger's build links its stub, compiled as C on its own.)
+        let d = build_command(Toolchain::Djgpp, &file, &dir, true);
+        assert!(d.contains("msdosdjgpp-gcc\" -g -O0") && d.contains("-c ") && d.contains("turbdbg.o") && d.contains("msdosdjgpp-g++\" -std=gnu++23"), "{d}");
         // A Makefile's lower-case .exe is found.
         std::fs::write(dir.join("src/game.exe"), "MZ").unwrap();
         assert_eq!(exe(&file), dir.join("src/game.exe"));
@@ -537,7 +543,7 @@ mod tests {
         assert_eq!(detect("#include <graphics.h>\nint main(){}"), Some(Toolchain::Turbo));
         assert_eq!(detect("#include <stdio.h>\nint main(){}"), None);
         let b = build_command(Toolchain::Djgpp, Path::new("/p/game.c"), Path::new("/p"), true);
-        assert!(b.contains("i586-pc-msdosdjgpp-gcc") && b.contains("-g -O0") && b.contains("turbdbg.c") && b.contains("CWSDPMI.EXE"), "{b}");
+        assert!(b.contains("i586-pc-msdosdjgpp-gcc") && b.contains("-g -O0") && b.contains("turbdbg.c") && b.contains("turbdbg.o") && b.contains("CWSDPMI.EXE"), "{b}");
         let c = dosbox_conf(Path::new("/p"), &["GAME.EXE".into()], Some(5123), true);
         let t = std::fs::read_to_string(c).unwrap();
         assert!(t.contains("serial1 = nullmodem port:5123") && t.contains("mount c \"/p\"") && t.contains("GAME.EXE\nexit"), "{t}");
