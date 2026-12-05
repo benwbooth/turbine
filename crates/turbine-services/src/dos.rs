@@ -369,6 +369,52 @@ pub fn run_command(tc: Toolchain, file: &Path, root: &Path) -> String {
 /// Debugging a DJGPP program: the build (the stub linked in) that also
 /// starts DOSBox-X running it, COM1 on `port`, in the background; GDB then
 /// attaches through `localhost:port`.
+/// DOSBox-X windows left from debug sessions whose debugger is gone (a
+/// Turbine that quit or restarted): their program sits in the stub waiting
+/// for GDB, frozen (a note held, as the sound chip was). Those with a
+/// Turbine debug configuration (COM1 on a TCP port) and nothing connected
+/// to that port: their process ids, to close. (Linux: /proc.)
+pub fn orphan_debuggers() -> Vec<i32> {
+    let cache = cache();
+    let connected = established_ports();
+    let mut out = Vec::new();
+    let Ok(procs) = std::fs::read_dir("/proc") else { return out };
+    for e in procs.flatten() {
+        let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<i32>().ok()) else { continue };
+        let Ok(cmd) = std::fs::read(e.path().join("cmdline")) else { continue };
+        let args: Vec<String> = cmd.split(|b| *b == 0).map(|a| String::from_utf8_lossy(a).into_owned()).collect();
+        if !args.first().is_some_and(|a| a.ends_with("dosbox-x")) {
+            continue;
+        }
+        let Some(conf) = args.iter().skip_while(|a| *a != "-conf").nth(1).map(PathBuf::from) else { continue };
+        if !conf.starts_with(&cache) {
+            continue;
+        }
+        let Some(port) = std::fs::read_to_string(&conf).ok().and_then(|t| t.lines().find_map(|l| l.trim().strip_prefix("serial1 = nullmodem port:")?.split_whitespace().next()?.parse::<u16>().ok())) else { continue };
+        if !connected.contains(&port) {
+            out.push(pid);
+        }
+    }
+    out
+}
+
+/// Local TCP ports with a connection up (from /proc/net/tcp and tcp6).
+fn established_ports() -> std::collections::HashSet<u16> {
+    let mut out = std::collections::HashSet::new();
+    for f in ["/proc/net/tcp", "/proc/net/tcp6"] {
+        for line in std::fs::read_to_string(f).unwrap_or_default().lines().skip(1) {
+            let cols: Vec<&str> = line.split_whitespace().collect();
+            // (local address "ADDR:PORT" in hex; state 01: established.)
+            if let (Some(local), Some("01")) = (cols.get(1), cols.get(3).copied()) {
+                if let Some(p) = local.rsplit(':').next().and_then(|p| u16::from_str_radix(p, 16).ok()) {
+                    out.insert(p);
+                }
+            }
+        }
+    }
+    out
+}
+
 pub fn debug_build(file: &Path, root: &Path, port: u16) -> String {
     let dir = file.parent().unwrap_or(root);
     let name = exe(file).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -646,5 +692,16 @@ mod tests {
         let log = String::from_utf8_lossy(&out.stdout).into_owned();
         assert!(!out.status.success() && log.contains("Undefined symbol 'x'"), "{log}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod orphan_tests {
+    /// (Reads /proc only: what it would close, printed.)
+    #[test]
+    fn the_orphan_scan_reads_proc() {
+        let found = super::orphan_debuggers();
+        eprintln!("orphan debug DOSBox-X windows: {found:?}");
+        assert!(super::established_ports().len() < 65536);
     }
 }

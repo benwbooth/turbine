@@ -462,6 +462,10 @@ pub struct DapClient {
     watch_sent: Vec<String>,
     /// dataBreakpointInfo answers being gathered: (expression, dataId).
     data_ids: Vec<(String, Option<String>)>,
+    /// Turbine set it going (continue, a step): said as Continued at the
+    /// next poll - adapters (GDB's) don't send `continued` for what the
+    /// client asked itself.
+    resumed: bool,
 }
 
 impl DapClient {
@@ -507,6 +511,7 @@ impl DapClient {
             watchpoints: Vec::new(),
             watch_sent: Vec::new(),
             data_ids: Vec::new(),
+            resumed: false,
         };
         c.request(
             Pending::Initialize,
@@ -580,24 +585,28 @@ impl DapClient {
         let a = self.thread_args();
         self.request(Pending::Other("continue".into()), "continue", a);
         self.running = true;
+        self.resumed = true;
     }
 
     pub fn step_over(&mut self) {
         let a = self.thread_args();
         self.request(Pending::Other("next".into()), "next", a);
         self.running = true;
+        self.resumed = true;
     }
 
     pub fn step_in(&mut self) {
         let a = self.thread_args();
         self.request(Pending::Other("stepIn".into()), "stepIn", a);
         self.running = true;
+        self.resumed = true;
     }
 
     pub fn step_out(&mut self) {
         let a = self.thread_args();
         self.request(Pending::Other("stepOut".into()), "stepOut", a);
         self.running = true;
+        self.resumed = true;
     }
 
     pub fn pause(&mut self) {
@@ -708,6 +717,9 @@ impl DapClient {
 
     pub fn poll(&mut self) -> Vec<DapEvent> {
         let mut evs = Vec::new();
+        if std::mem::take(&mut self.resumed) {
+            evs.push(DapEvent::Continued);
+        }
         for inc in self.rpc.incoming() {
             match inc {
                 Incoming::Log(l) => evs.push(DapEvent::Log(l)),

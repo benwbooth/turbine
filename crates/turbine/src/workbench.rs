@@ -1413,6 +1413,17 @@ impl Workbench {
         // (The DOS keymap's labels noted before any of yours go on them.)
         wb.note_dos_keys();
         wb.apply_user_keys();
+        // (DOSBox-X windows a debug session left when Turbine last quit or
+        // restarted - their program frozen, waiting for a debugger that's
+        // gone: closed, in the background. Not in tests: those mustn't
+        // touch the desktop's.)
+        #[cfg(not(test))]
+        std::thread::spawn(|| {
+            for pid in turbine_services::dos::orphan_debuggers() {
+                // SAFETY: a signal to a process id just read from /proc.
+                unsafe { libc::kill(pid, libc::SIGTERM) };
+            }
+        });
         wb
     }
 
@@ -2742,8 +2753,11 @@ impl Workbench {
             if resumed {
                 return;
             }
-            // (Kept, and shown, until the AI is done: then it's sent.)
-            self.append_chat(&format!("\n## You\n\n{shown}\n\n*(Sent to the AI when it finishes what it's doing - Stop or Esc sends it now)*\n\n"));
+            // (Kept, and shown, until the AI is done: then it's sent. The
+            // AI's heading again after it: what it goes on writing is its
+            // own, not drawn in your bubble.)
+            let label = if model.label.is_empty() { model.name.clone() } else { model.label.clone() };
+            self.append_chat(&format!("\n## You\n\n{shown}\n\n*(Sent to the AI when it finishes what it's doing - Stop or Esc sends it now)*\n\n## {label}\n\n"));
             self.chat_queue.push(for_model.to_string());
             self.say("The AI gets this when it's done");
             return;
@@ -3159,7 +3173,16 @@ impl Workbench {
                     }
                     self.show_debug_info();
                 }
-                DapEvent::Continued => self.clear_exec_line(),
+                // (Running: where it stopped is gone, from the editor and
+                // the Run and Debug view - not left showing as if stopped.)
+                DapEvent::Continued => {
+                    self.clear_exec_line();
+                    if let Some(d) = &mut self.debug {
+                        d.frames.clear();
+                        d.scopes.clear();
+                    }
+                    self.update_debug_view();
+                }
                 DapEvent::Output { category, text } => {
                     if category != "telemetry" {
                         self.append_output(&text);

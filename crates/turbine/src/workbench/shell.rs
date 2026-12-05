@@ -939,6 +939,10 @@ impl Workbench {
                 rows.push((Row::new("Not debugging."), DbgRow::Other));
                 rows.push((Row::new("Run > Start Debugging (or F7)").fg(vga::LIGHT_GRAY), DbgRow::Other));
             }
+            Some(d) if d.client.running && d.frames.is_empty() => {
+                rows.push((Row::new("Running…").fg(vga::LIGHT_GREEN), DbgRow::Other));
+                rows.push((Row::new("Pause (‖) stops it where it is").fg(vga::LIGHT_GRAY), DbgRow::Other));
+            }
             Some(d) => {
                 rows.push((Row::new("Call Stack").heading(), DbgRow::Other));
                 for (i, f) in d.frames.iter().enumerate() {
