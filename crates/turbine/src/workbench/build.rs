@@ -261,6 +261,12 @@ impl Workbench {
             let tail = if errors + warnings > 0 { format!(": {errors} errors, {warnings} warnings") } else { String::new() };
             self.append_output(&format!("\n{} {how}{tail}\n", j.label));
             self.say(format!("{} {how}{tail}", j.label));
+            // (An agent waiting for "succeeded" hears now that it won't
+            // come, instead of waiting out its time.)
+            if code != Some(0) && self.driver.waiting.as_ref().is_some_and(|(t, _)| t.contains("succeeded")) {
+                self.driver.waiting = None;
+                self.fail_queue(format!("{} {how}{tail} - read the Output panel", j.label));
+            }
             // (Debugging waited for this build: its program now, or not at all.)
             if let Some((lang, launch)) = self.debug_after_build.take() {
                 if code == Some(0) {

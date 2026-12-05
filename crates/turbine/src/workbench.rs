@@ -2106,15 +2106,21 @@ impl Workbench {
                 "" | "make" | "cmake" | "meson" | "just" | "json" | "jsonc" | "yaml" | "toml" | "ini" | "xml" | "csv" | "markdown" | "text" | "css" | "dockerfile" | "gitignore" | "gitattributes" | "git-config" | "gitcommit" | "git-rebase" | "diff" | "nginx" | "caddyfile" | "gomod" | "gowork"
             )
         };
+        // (Not a header - a .h is no program - and, with a project open,
+        // one of its files: one opened from elsewhere, as Turbine's DOS
+        // debugger stub in its cache, isn't what's being debugged.)
+        let header = |p: &Path| p.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "h" | "hh" | "hpp" | "hxx" | "inc" | "inl"));
+        let project = Some(self.shell.explorer.root.clone()).filter(|r| r.is_dir() && !Workbench::not_a_project(r)).map(|r| Self::canon(&r));
+        let in_project = |p: &Path| project.as_ref().is_none_or(|r| Self::canon(p).starts_with(r));
         let files: Vec<(PathBuf, String)> = self.windows.iter().rev().filter(|w| w.term.is_none() && w.special.is_none()).filter_map(|w| Some((w.ed.doc.path.clone()?, w.lang.clone().unwrap_or_default()))).collect();
-        let (front, front_lang) = files.first()?.clone();
-        if debuggable(&front_lang) {
-            return Some((front, front_lang));
-        }
-        if let Some(f) = files.iter().find(|(_, l)| debuggable(l)) {
+        let front = files.first().map(|f| f.0.clone());
+        if let Some(f) = files.iter().find(|(p, l)| debuggable(l) && !header(p) && in_project(p)) {
             return Some(f.clone());
         }
-        let root = lsp::project_root(&front);
+        let root = match &project {
+            Some(r) => r.clone(),
+            None => lsp::project_root(&front?),
+        };
         let main = turbine_services::dos::main_source(&root)?;
         let lang = if main.extension().is_some_and(|e| e == "c" || e == "C") { "c" } else { "cpp" };
         Some((main, lang.to_string()))
@@ -11939,6 +11945,39 @@ mod tests {
         let row: Vec<String> = (0..30).filter_map(|x| surf.get(x, 2).map(|c| c.text.clone())).collect();
         println!("toolbar: {row:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_build_ends_a_wait_for_succeeded() {
+        let (dir, mut wb) = project("waitfail");
+        let (tx, rx) = std::sync::mpsc::channel();
+        wb.driver.waiting = Some(("succeeded".into(), Instant::now() + Duration::from_secs(300)));
+        wb.driver.queue.push_back(crate::agent::Step::Reply(tx, json!({"ok": true})));
+        let t = turbine_services::build::Task { label: "Build for debugging".into(), command: "echo oops; exit 1".into(), cwd: dir.clone(), group: String::new(), default: false };
+        wb.run_task(&t);
+        wait_until(&mut wb, "the build to end", |wb| wb.windows.iter().any(|w| w.special == Some("output") && w.ed.doc.rope.to_string().contains("Build for debugging failed")));
+        let r = rx.try_recv().expect("the wait answered at once");
+        assert_eq!(r["ok"], false);
+        assert!(r["error"].as_str().unwrap().contains("Build for debugging failed (exit 1)"), "{r}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn debugging_skips_headers_and_files_from_outside_the_project() {
+        let (dir, mut wb) = project("dbgpick");
+        std::fs::write(dir.join("src/game.cpp"), "int main() {}\n").unwrap();
+        std::fs::write(dir.join("src/game.h"), "#pragma once\n").unwrap();
+        let other = std::env::temp_dir().join(format!("turbine-dbgpick-stub-{}", std::process::id()));
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("gdbstub.c"), "void stub(void) {}\n").unwrap();
+        wb.open_path(&dir.join("src/game.cpp"));
+        wb.open_path(&dir.join("src/game.h"));
+        wb.open_path(&other.join("gdbstub.c"));
+        // (In front: a C file from elsewhere, then the project's header.)
+        let (f, _) = wb.program_source().expect("a program");
+        assert_eq!(Workbench::canon(&f), Workbench::canon(&dir.join("src/game.cpp")), "{f:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&other);
     }
 
     #[test]
