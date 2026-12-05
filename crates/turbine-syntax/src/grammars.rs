@@ -199,17 +199,39 @@ fn archive() -> Result<PathBuf, String> {
     Ok(dest)
 }
 
+/// Every member of Helix's .tar.xz, read in process (tar + xz2).
+fn archive_list(archive: &Path) -> Result<Vec<String>, String> {
+    let f = std::fs::File::open(archive).map_err(|e| e.to_string())?;
+    let mut a = tar::Archive::new(xz2::read::XzDecoder::new(std::io::BufReader::new(f)));
+    let mut v = Vec::new();
+    for e in a.entries().map_err(|e| format!("couldn't read Helix's archive: {e}"))? {
+        let e = e.map_err(|e| e.to_string())?;
+        v.push(e.path().map_err(|e| e.to_string())?.to_string_lossy().into_owned());
+    }
+    Ok(v)
+}
+
+/// Unpacks `members` of the archive under `to`, keeping their paths.
+fn archive_extract(archive: &Path, to: &Path, members: &[String]) -> Result<(), String> {
+    let want: std::collections::HashSet<&str> = members.iter().map(String::as_str).collect();
+    let f = std::fs::File::open(archive).map_err(|e| e.to_string())?;
+    let mut a = tar::Archive::new(xz2::read::XzDecoder::new(std::io::BufReader::new(f)));
+    for e in a.entries().map_err(|e| e.to_string())? {
+        let mut e = e.map_err(|e| e.to_string())?;
+        let p = e.path().map_err(|e| e.to_string())?.to_string_lossy().into_owned();
+        if want.contains(p.as_str()) { e.unpack_in(to).map_err(|e| e.to_string())?; }
+    }
+    Ok(())
+}
+
 /// The archive's file list (cached next to it).
 fn archive_index(archive: &Path) -> Result<Vec<String>, String> {
     let idx = archive.with_extension("index");
     if let Ok(t) = std::fs::read_to_string(&idx) {
         return Ok(t.lines().map(str::to_string).collect());
     }
-    let out = std::process::Command::new("tar").arg("-tf").arg(archive).output().map_err(|e| format!("couldn't run tar: {e}"))?;
-    if !out.status.success() {
-        return Err("couldn't read Helix's archive".into());
-    }
-    let list: Vec<String> = String::from_utf8_lossy(&out.stdout).lines().filter(|l| l.contains("/runtime/grammars/") || l.contains("/runtime/queries/")).map(str::to_string).collect();
+    let all = archive_list(archive)?;
+    let list: Vec<String> = all.into_iter().filter(|l| l.contains("/runtime/grammars/") || l.contains("/runtime/queries/")).collect();
     let _ = std::fs::write(&idx, list.join("\n"));
     Ok(list)
 }
@@ -225,10 +247,9 @@ fn unpack(archive: &Path, members: &[String]) -> Result<(), String> {
     let tmp = cache_dir().join(format!("helix-unpack-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
-    let ok = std::process::Command::new("tar").arg("-xf").arg(archive).arg("-C").arg(&tmp).args(members).status().map_err(|e| e.to_string())?;
-    if !ok.success() {
+    if let Err(e) = archive_extract(archive, &tmp, members) {
         let _ = std::fs::remove_dir_all(&tmp);
-        return Err("couldn't unpack from Helix's archive".into());
+        return Err(format!("couldn't unpack from Helix's archive: {e}"));
     }
     let own = own_dir();
     for m in members {

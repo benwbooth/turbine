@@ -74,7 +74,15 @@ pub(super) fn trash(p: &Path) -> Result<(), String> {
         .bytes()
         .map(|b| if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
         .collect();
-    let now = std::process::Command::new("date").arg("+%Y-%m-%dT%H:%M:%S").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    // Local time as the trash spec wants it (strftime in process, no `date`).
+    let now = {
+        let t = unsafe { libc::time(std::ptr::null_mut()) };
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        unsafe { libc::localtime_r(&t, &mut tm) };
+        let mut buf = [0u8; 32];
+        let n = unsafe { libc::strftime(buf.as_mut_ptr().cast(), buf.len(), c"%Y-%m-%dT%H:%M:%S".as_ptr(), &tm) };
+        String::from_utf8_lossy(&buf[..n]).into_owned()
+    };
     turbine_host::fs::write(info.join(format!("{base}.trashinfo")), format!("[Trash Info]\nPath={enc}\nDeletionDate={now}\n")).map_err(|e| e.to_string())?;
     if let Err(e) = turbine_host::fs::rename(p, files.join(&base)) {
         let _ = turbine_host::fs::remove_file(info.join(format!("{base}.trashinfo")));
