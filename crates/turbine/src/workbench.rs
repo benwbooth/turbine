@@ -5419,6 +5419,11 @@ impl Workbench {
             Event::Key(_) | Event::Paste(_) if self.shell.focus == Focus::Chat => false,
             Event::Mouse(m) if self.chat_part_rect().is_some_and(|r| r.contains(m.pos)) => false,
             Event::Mouse(m) if matches!(m.kind, MouseKind::Moved) => false,
+            // (Looking around the debugger is yours too: its rows picked,
+            // variables opened, frames looked at - nothing changed. Its
+            // toolbar and Delete change things: locked.)
+            Event::Mouse(m) if self.debug_view_shown() && self.shell.debug_view.area.contains(m.pos) => false,
+            Event::Key(k) if self.shell.focus == Focus::View(crate::dock::Tab::Debug) && matches!(k.key, Key::Up | Key::Down | Key::Left | Key::Right | Key::Enter | Key::PageUp | Key::PageDown | Key::Home | Key::End) => false,
             // Anything else while it works: locked (the lock flashes).
             Event::Key(_) | Event::Paste(_) | Event::Mouse(_) => {
                 if !matches!(ev, Event::Key(k) if k.kind == KeyKind::Release) && !matches!(ev, Event::Mouse(MouseEvent { kind: MouseKind::Up(_), .. })) {
@@ -5428,6 +5433,11 @@ impl Workbench {
             }
             _ => false,
         }
+    }
+
+    /// The Run and Debug view is shown (in a side bar or the panel).
+    fn debug_view_shown(&self) -> bool {
+        [Side::Left, Side::Bottom, Side::Right].into_iter().any(|s| self.shell.dock.part(s).current() == Some(crate::dock::Tab::Debug))
     }
 
     /// The AI is at work in this chat (thinking, or driving the IDE).
@@ -11944,6 +11954,44 @@ mod tests {
         // (The toolbar's icons are private-use glyphs to_text leaves out.)
         let row: Vec<String> = (0..30).filter_map(|x| surf.get(x, 2).map(|c| c.text.clone())).collect();
         println!("toolbar: {row:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_debugger_can_be_looked_at_but_not_changed_while_the_ai_works() {
+        let (dir, mut wb) = project("dbglook2");
+        wb.add_watchpoint("game.lives");
+        wb.add_watchpoint("music.row");
+        wb.show_tab(crate::dock::Tab::Debug);
+        let mut surf = Surface::new(120, 36);
+        wb.render(&mut surf);
+        // The AI at work.
+        wb.driver.cps = 0.0;
+        wb.driver.queue.push_back(crate::agent::Step::WaitText("never shows".into(), Duration::from_secs(300)));
+        wb.tick(Instant::now());
+        assert!(wb.ai_working());
+        let click = |wb: &mut Workbench, p: Point| {
+            wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Down(turbine_ui::event::Button::Left), pos: p, mods: Mods::NONE }));
+            wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Up(turbine_ui::event::Button::Left), pos: p, mods: Mods::NONE }));
+        };
+        // A row: picked, the lock quiet.
+        let a = wb.shell.debug_view.area;
+        let row = wb.shell.debug_view.rows.iter().position(|r| r.text == "music.row").unwrap();
+        let y = a.y + row as i32 - wb.shell.debug_view.scroll as i32;
+        click(&mut wb, Point::new(a.x + 4, y));
+        assert_eq!(wb.shell.debug_view.selected, row);
+        assert!(wb.lock_flash.is_none(), "looking isn't locked");
+        // Keys move about it; Delete would change it: locked.
+        wb.event(Event::Key(KeyEvent::plain(Key::Up)));
+        assert_eq!(wb.shell.debug_view.selected, row - 1);
+        wb.event(Event::Key(KeyEvent::plain(Key::Delete)));
+        assert_eq!(wb.dbx.watchpoints.len(), 2, "nothing removed");
+        assert!(wb.lock_flash.is_some(), "the lock flashed");
+        // The toolbar runs the program: locked.
+        wb.lock_flash = None;
+        let bar = wb.dbx.bar;
+        click(&mut wb, Point::new(bar.x + 1, bar.y));
+        assert!(wb.lock_flash.is_some() && wb.debug.is_none() && wb.dap_starting.is_none(), "no debugging started");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

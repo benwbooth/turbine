@@ -361,7 +361,7 @@ impl Workbench {
             let below_field = Rect::new(inner.x, inner.y + 2, inner.w, (inner.h - 2).max(0));
             let area = if matches!(t, Tab::Search | Tab::Scm) {
                 below_field
-            } else if matches!(t, Tab::Problems | Tab::Testing) {
+            } else if matches!(t, Tab::Problems | Tab::Testing | Tab::Debug) {
                 Rect::new(inner.x, inner.y + 1, inner.w, (inner.h - 1).max(0))
             } else {
                 inner

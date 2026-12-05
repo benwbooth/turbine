@@ -120,8 +120,16 @@ impl Workbench {
 
     /// A row clicked (or Enter on it).
     pub(super) fn debug_row_activate(&mut self, i: usize) {
+        // (While the AI works, looking only: another frame would change
+        // where its evaluations happen, and the editor in front.)
+        let ai_busy = self.ai_working() && !self.driver.paused;
         match self.dbx.rows.get(i).cloned() {
+            Some(DbgRow::Frame(_)) if ai_busy => {
+                self.lock_flash = Some(Instant::now());
+                self.say("The AI is working: pause it (the lock) to look at another frame");
+            }
             Some(DbgRow::Frame(k)) => self.select_frame(k),
+            Some(DbgRow::Breakpoint(..)) if ai_busy => self.lock_flash = Some(Instant::now()),
             Some(DbgRow::Breakpoint(p, l)) => self.goto_file(&p, Some(l as usize - 1), 0),
             Some(DbgRow::Var(key, r)) if r != 0 => {
                 if !self.dbx.expanded.remove(&key) {
