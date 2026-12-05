@@ -84,6 +84,62 @@ typedef struct gdb_context {
 gdb_context ctx = {0};
 static int handler_mutex;
 
+/* Turbine: data watchpoints (GDB's Z2). The timer's tick compares the
+   watched bytes with their copy, and on a change stops the program as
+   Pause does, reporting the watchpoint: GDB shows the old and new values.
+   It stops within a tick of the write, not on it (the CPU's debug
+   registers would, but DOSBox-X doesn't fire them, and read-only pages
+   fault fatally in interrupt handlers that share the page). */
+#define MAX_WATCH 4
+#define WATCH_BYTES 64
+typedef struct gdb_watch {
+	int used;
+	unsigned addr, len;
+	unsigned char old[WATCH_BYTES];
+} gdb_watch;
+static gdb_watch watches[MAX_WATCH];
+static gdb_watch *watch_pending;
+
+static int watch_insert(unsigned addr, unsigned len) {
+	if (len == 0 || len > WATCH_BYTES)
+		return 0;
+	for (int i = 0; i < MAX_WATCH; i++)
+		if (!watches[i].used) {
+			memcpy(watches[i].old, (void *) addr, len);
+			watches[i].addr = addr;
+			watches[i].len = len;
+			watches[i].used = 1;
+			return 1;
+		}
+	return 0;
+}
+
+static int watch_remove(unsigned addr, unsigned len) {
+	int found = 0;
+	for (int i = 0; i < MAX_WATCH; i++)
+		if (watches[i].used && watches[i].addr == addr && watches[i].len == len) {
+			watches[i].used = 0;
+			if (watch_pending == &watches[i]) watch_pending = NULL;
+			found = 1;
+		}
+	return found;
+}
+
+/* A watch whose bytes differ from its copy (from the tick: no copying). */
+static gdb_watch *watch_changed(void) {
+	for (int i = 0; i < MAX_WATCH; i++)
+		if (watches[i].used && memcmp(watches[i].old, (void *) watches[i].addr, watches[i].len))
+			return &watches[i];
+	return NULL;
+}
+
+/* Every watch's copy brought up to date (the values GDB has seen). */
+static void watch_resync(void) {
+	for (int i = 0; i < MAX_WATCH; i++)
+		if (watches[i].used)
+			memcpy(watches[i].old, (void *) watches[i].addr, watches[i].len);
+}
+
 static void serial_port_init() {
 	_bios_serialcom(_COM_INIT, 0,
 					(char) (_COM_9600 | _COM_NOPARITY | _COM_STOP1 | _COM_CHR8));
@@ -257,6 +313,9 @@ static int exception_to_signal(int exception_number) {
 		case 3:
 			signal_number = 5;
 			break; /* breakpoint */
+		case SIGINT:
+			signal_number = 2;
+			break; /* Turbine: GDB's interrupt (Pause) */
 		case 4:
 			signal_number = 16;
 			break; /* into instruction (overflow) */
@@ -327,11 +386,16 @@ static void exception_init() {
 	_go32_dpmi_lock_code(gdb_write_packet, 4096);
 	_go32_dpmi_lock_code(gdb_loop, 4096);
 	_go32_dpmi_lock_code(_gdb_checkpoint, 4096);
+	_go32_dpmi_lock_code(watch_changed, 4096);
+	_go32_dpmi_lock_data(watches, sizeof(watches));
+	_go32_dpmi_lock_data(&watch_pending, sizeof(watch_pending));
 
 	signal(SIGSEGV, exception_sigsegv_handler);
 	signal(SIGFPE, exception_handler);
 	signal(SIGTRAP, exception_handler);
 	signal(SIGILL, exception_handler);
+	/* Turbine: Pause - the tick handler turns GDB's interrupt into this. */
+	signal(SIGINT, exception_handler);
 
 	_go32_dpmi_get_protected_mode_interrupt_vector(0x1c, &ctx.old_tick_handler);
 	ctx.tick_handler.pm_offset = (int) gdb_tick_handler;
@@ -345,6 +409,7 @@ static void exception_dispose() {
 	signal(SIGFPE, SIG_DFL);
 	signal(SIGTRAP, SIG_DFL);
 	signal(SIGILL, SIG_DFL);
+	signal(SIGINT, SIG_DFL);
 
 	_go32_dpmi_set_protected_mode_interrupt_vector(0x1c, &ctx.old_tick_handler);
 }
@@ -457,6 +522,12 @@ void gdb_loop(int exception_number) {
 	ctx.output_buffer[1] = hex_chars[sigval >> 4];
 	ctx.output_buffer[2] = hex_chars[sigval % 16];
 	ctx.output_buffer[3] = 0;
+	/* Turbine: a watched value changed: the stop is its watchpoint's. */
+	if (watch_pending && exception_number == SIGINT) {
+		sprintf(ctx.output_buffer, "T05watch:%x;", watch_pending->addr);
+		sigval = 5;
+	}
+	watch_pending = NULL;
 
 	if (ctx.connected) gdb_write_packet((unsigned char *) ctx.output_buffer);
 	ctx.connected = 1;
@@ -621,9 +692,22 @@ void gdb_loop(int exception_number) {
 				ctx.registers[EFLAGS] &= 0xfffffeff;
 				if (stepping)
 					ctx.registers[EFLAGS] |= 0x100;
+				/* Turbine: changes from here on are the ones to stop at. */
+				watch_resync();
 
 				handler_mutex = 0;
 				return;
+			}
+			case 'Z':
+			case 'z': {
+				/* Turbine: write watchpoints (2; 3 and 4, reads, refused).
+				   0 and 1 unanswered: GDB writes its own int3 breakpoints. */
+				int type = -1;
+				if (hex_to_int(&ptr, &type) && type >= 2 && type <= 4 && *ptr++ == ',' && hex_to_int(&ptr, &addr) && *ptr++ == ',' && hex_to_int(&ptr, &length)) {
+					int ok = type == 2 && (cmd == 'Z' ? watch_insert(addr, length) : watch_remove(addr, length));
+					strcpy(ctx.output_buffer, ok || cmd == 'z' ? "OK" : "E01");
+				}
+				break;
 			}
 			case 'k':
 				break;
@@ -639,9 +723,16 @@ void gdb_loop(int exception_number) {
 }
 
 void gdb_tick_handler(void) {
-	/* Turbine: data waiting at the UART (GDB's interrupt). */
+	/* Turbine: data waiting at the UART (GDB's interrupt, Pause): stop the
+	   program where it is, as DJGPP's own Ctrl-C does - its data segment
+	   made too short, so its next access faults, and DJGPP raises SIGINT
+	   there with its registers (which the stub hands GDB). */
+	/* (A watched value changed: stopped the same way, as its watchpoint.) */
+	if (!handler_mutex && !watch_pending && (watch_pending = watch_changed()) != NULL)
+		asm volatile("movb $0x79, %%al\n\tcall ___djgpp_hw_exception" ::: "eax", "memory", "cc");
 	if ((inp(serial_port_base() + UART_LINE_STATUS) & UART_LSR_DATA_READY) && !handler_mutex) {
 		ctx.was_interrupted = 1;
+		asm volatile("movb $0x79, %%al\n\tcall ___djgpp_hw_exception" ::: "eax", "memory", "cc");
 	}
 }
 

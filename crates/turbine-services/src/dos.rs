@@ -308,6 +308,11 @@ pub fn dosbox() -> String {
 pub fn dosbox_conf(dir: &Path, commands: &[String], com1_port: Option<u16>, exit: bool) -> PathBuf {
     let mut c = String::from("[sdl]\nautolock = false\n[dosbox]\nquit warning = false\n[cpu]\ncycles = auto\n");
     if let Some(p) = com1_port {
+        // (Debugging: the CPU core that checks segment limits - the debugger
+        // stub's Pause and watchpoints stop the program by making its data
+        // segment too short, as DJGPP's Ctrl-C does, which the faster
+        // dynamic core never notices.)
+        c.push_str("core = normal\n");
         c.push_str(&format!("[serial]\nserial1 = nullmodem port:{p} transparent:1\n"));
     }
     c.push_str(&format!("[autoexec]\nmount c \"{}\"\nc:\n", dir.display()));
@@ -546,7 +551,7 @@ mod tests {
         assert!(b.contains("i586-pc-msdosdjgpp-gcc") && b.contains("-g -O0") && b.contains("turbdbg.c") && b.contains("turbdbg.o") && b.contains("CWSDPMI.EXE"), "{b}");
         let c = dosbox_conf(Path::new("/p"), &["GAME.EXE".into()], Some(5123), true);
         let t = std::fs::read_to_string(c).unwrap();
-        assert!(t.contains("serial1 = nullmodem port:5123") && t.contains("mount c \"/p\"") && t.contains("GAME.EXE\nexit"), "{t}");
+        assert!(t.contains("core = normal\n[serial]") && t.contains("serial1 = nullmodem port:5123") && t.contains("mount c \"/p\"") && t.contains("GAME.EXE\nexit"), "{t}");
     }
 
     /// A shell command run with DOSBox-X on a private X display (never the

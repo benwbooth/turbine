@@ -11937,10 +11937,25 @@ mod tests {
         let i = wb.shell.debug_view.rows.iter().position(|r| r.text == "game.lives").expect("listed");
         let r = &wb.shell.debug_view.rows[i];
         assert_eq!((r.icon.as_str(), r.icon_fg, r.detail.as_str()), ("●", Some(vga::LIGHT_CYAN), "when it changes"));
+        // A click on it (as the AI did) and on the others: nothing breaks.
+        wb.show_tab(crate::dock::Tab::Debug);
+        let mut surf = Surface::new(120, 36);
+        wb.render(&mut surf);
+        let a = wb.shell.debug_view.area;
+        for row in 0..4 {
+            let p = Point::new(a.x + 4, a.y + row);
+            wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Down(turbine_ui::event::Button::Left), pos: p, mods: Mods::NONE }));
+            wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Up(turbine_ui::event::Button::Left), pos: p, mods: Mods::NONE }));
+            wb.tick(Instant::now());
+            wb.render(&mut surf);
+        }
         wb.shell.focus = Focus::View(crate::dock::Tab::Debug);
         wb.shell.debug_view.select(i);
         keys(&mut wb, &["Delete"]);
         assert!(wb.dbx.watchpoints.is_empty());
+        wb.render(&mut surf);
+        keys(&mut wb, &["Delete", "Delete"]);
+        wb.render(&mut surf);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
