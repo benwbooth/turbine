@@ -11958,6 +11958,40 @@ mod tests {
     }
 
     #[test]
+    fn typing_in_the_ai_box_shows() {
+        for vim in [false, true] {
+            let (dir, mut wb) = project(if vim { "aiecho-vim" } else { "aiecho" });
+            if vim {
+                wb.set_keymap(Keymap::Vim);
+            }
+            wb.open_path(&dir.join("notes.md"));
+            wb.run_command("ai.chat");
+            let mut surf = Surface::new(120, 36);
+            wb.render(&mut surf);
+            // (The AI mid-turn: a model's turn, its steps queued.)
+            let model = ai::Model { name: "m".into(), chat: true, ..Default::default() };
+            wb.agent = Some(AgentRun { model, messages: Vec::new(), waiting: Some(999), calls: Default::default(), current: None, approving: None, terminal_ok: false, turns: 0, user: "x".into(), answer: String::new() });
+            wb.agent_focus = Focus::Editors;
+            wb.driver.cps = 0.0;
+            wb.driver.queue.push_back(crate::agent::Step::WaitText("never shows".into(), Duration::from_secs(300)));
+            wb.tick(Instant::now());
+            // The person clicks into the AI box and types.
+            let f = wb.chat_part_rect().map(|r| wb.chat_layout(r).field).unwrap();
+            let p = Point::new(f.x + 2, f.y);
+            wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Down(turbine_ui::event::Button::Left), pos: p, mods: Mods::NONE }));
+            wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Up(turbine_ui::event::Button::Left), pos: p, mods: Mods::NONE }));
+            for c in "hello there".chars() {
+                wb.event(Event::Key(KeyEvent::plain(Key::Char(c))));
+                wb.tick(Instant::now());
+                wb.render(&mut surf);
+            }
+            eprintln!("vim {vim} focus {:?} box {:?}", wb.shell.focus, wb.shell.chat_box.text);
+            assert!(surf.to_text().contains("hello there"), "vim {vim}:\n{}", surf.to_text());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
     fn the_debugger_can_be_looked_at_but_not_changed_while_the_ai_works() {
         let (dir, mut wb) = project("dbglook2");
         wb.add_watchpoint("game.lives");
