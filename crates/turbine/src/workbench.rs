@@ -795,7 +795,7 @@ fn menus() -> Vec<Menu> {
                 sep(),
                 it("~S~ave", "F2", "file.save"),
                 it("Save ~A~s...", "", "file.save_as"),
-                it("Save A~l~l", "Ctrl+K S", "file.save_all"),
+                it("Save A~l~l", "Ctrl+Alt+S", "file.save_all"),
                 sep(),
                 it("Re~v~ert File", "", "file.revert"),
                 sub(

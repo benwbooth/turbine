@@ -22,7 +22,7 @@ pub(super) const DEFAULT_CHORDS: &[(&str, &str)] = &[
     ("Ctrl+K Ctrl+F", "edit.reindent"),
     ("Ctrl+K Ctrl+I", "lsp.hover"),
     ("Ctrl+K Ctrl+W", "window.close_all"),
-    ("Ctrl+K S", "file.save_all"),
+    ("Ctrl+Alt+S", "file.save_all"),
     ("Ctrl+K Ctrl+0", "view.fold_all"),
     ("Ctrl+K Ctrl+J", "view.unfold_all"),
     ("Ctrl+K Ctrl+[", "view.fold"),

@@ -20,7 +20,7 @@ impl Workbench {
             ("Close to the Right", "", "tab.close_right"),
             ("Close Saved", "", "tab.close_saved"),
             ("Close All", "Ctrl+K Ctrl+W", "tab.close_all"),
-            ("Save All", "Ctrl+K S", "file.save_all"),
+            ("Save All", "Ctrl+Alt+S", "file.save_all"),
         ];
         items.push(if pinned { ("Unpin", "", "tab.pin") } else { ("Pin", "", "tab.pin") });
         if has_path {
