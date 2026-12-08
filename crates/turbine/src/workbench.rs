@@ -153,6 +153,76 @@ pub(super) fn write_whole(p: &Path, text: &str) {
     }
 }
 
+/// Match a line that defines `word` (e.g. `def foo`, `pub fn foo`, `foo()`),
+/// returning `(tier, byte_col)` where lower tier is a stronger match.
+fn def_match_col(line: &str, word: &str) -> Option<(u8, usize)> {
+    if !line.contains(word) {
+        return None;
+    }
+    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    let trimmed = line.trim_start();
+    let lead = line.len() - trimmed.len();
+    let mut s = trimmed;
+    let mut had_vis = false;
+    loop {
+        let next = if let Some(r) = s.strip_prefix("pub(") {
+            r.find(')').and_then(|i| r.get(i + 1..)).and_then(|r| r.strip_prefix(' '))
+        } else {
+            [
+                "pub ", "export ", "default ", "async ", "unsafe ", "extern ", "override ", "abstract ",
+                "final ", "inline ", "virtual ", "private ", "protected ", "public ", "local ",
+            ]
+            .iter()
+            .find_map(|p| s.strip_prefix(p))
+        };
+        match next {
+            Some(r) => {
+                if s.starts_with("pub") || s.starts_with("export") {
+                    had_vis = true;
+                }
+                s = r.trim_start();
+            }
+            None => break,
+        }
+    }
+    for kw in [
+        "def ", "defmacro ", "defop ", "fn ", "function ", "func ", "sub ", "proc ", "class ",
+        "struct ", "enum ", "trait ", "interface ", "type ", "mod ", "module ", "macro_rules! ",
+        "macro ", "alias ",
+    ] {
+        if let Some(rest) = s.strip_prefix(kw) {
+            let rest = rest.trim_start();
+            if let Some(after) = rest.strip_prefix(word) {
+                if after.chars().next().is_none_or(|c| !is_ident(c)) {
+                    return Some((0, line.len() - rest.len()));
+                }
+            }
+        }
+    }
+    if lead == 0 || had_vis {
+        for kw in ["const ", "static ", "let ", "var ", "val "] {
+            if let Some(rest) = s.strip_prefix(kw) {
+                let rest = rest.trim_start();
+                if let Some(after) = rest.strip_prefix(word) {
+                    if after.chars().next().is_none_or(|c| !is_ident(c)) {
+                        return Some((1, line.len() - rest.len()));
+                    }
+                }
+            }
+        }
+    }
+    if let Some(after) = trimmed.strip_prefix(word) {
+        let after_ws = after.trim_start();
+        if after_ws.starts_with("()") {
+            return Some((1, lead));
+        }
+        if lead == 0 && after_ws.starts_with('=') && !after_ws.starts_with("==") {
+            return Some((1, lead));
+        }
+    }
+    None
+}
+
 /// What a Peek request finds, for its title.
 fn peek_noun(method: &str) -> &'static str {
     match method {
@@ -1742,20 +1812,12 @@ impl Workbench {
 
     /// Where the chosen look is kept (set by the front end; tests keep none).
     pub fn set_look_path(&mut self, p: PathBuf) {
+        self.disk.look_seen = std::fs::metadata(&p).ok().and_then(|m| Some((m.modified().ok()?, m.len())));
         if let Ok(text) = std::fs::read_to_string(&p) {
+            self.disk.look_text = Some(text.clone());
             if let Ok(v) = serde_json::from_str::<Value>(&text) {
-                // (A theme by name; else, as kept before themes, a style and
-                // a scheme.)
-                if let Some(t) = v["theme"].as_str().and_then(Theme::named) {
-                    self.apply_theme(t);
-                } else {
-                    if let Some(st) = v["style"].as_str().and_then(|n| ControlStyle::all().into_iter().find(|s| s.name == n)) {
-                        self.apply_style(st);
-                    }
-                    if let Some(sc) = v["scheme"].as_str().and_then(|n| Scheme::all().into_iter().find(|s| s.name == n)) {
-                        self.theme.scheme = sc;
-                    }
-                }
+                self.disk.look_json = Some(v.clone());
+                self.apply_look_appearance(&v);
                 self.apply_layout_json(&v["layout"]);
                 self.apply_settings_json(&v["settings"]);
                 // Started without a file or folder: the last project (or
@@ -1799,10 +1861,13 @@ impl Workbench {
     }
 
     /// Keep the look and layout for next time (written off the UI thread).
-    fn save_look(&self) {
+    fn save_look(&mut self) {
         if let Some(p) = self.look_path.clone() {
             let v = self.look_json();
-            std::thread::spawn(move || write_whole(&p, &serde_json::to_string_pretty(&v).unwrap_or_default()));
+            let text = serde_json::to_string_pretty(&v).unwrap_or_default();
+            self.disk.look_text = Some(text.clone());
+            self.disk.look_json = Some(v);
+            std::thread::spawn(move || write_whole(&p, &text));
         }
     }
 
@@ -1958,6 +2023,7 @@ impl Workbench {
         let mut ed = EditorView::new(doc);
         ed.line_numbers = self.shell.line_numbers.unwrap_or(self.theme.style.line_numbers);
         ed.wrap = self.shell.word_wrap;
+        ed.wrap_column = self.shell.word_wrap_column;
         ed.show_whitespace = self.shell.show_whitespace;
         ed.rainbow_brackets = self.shell.rainbow_brackets;
         ed.indent_guides = self.shell.indent_guides;
@@ -3388,45 +3454,12 @@ impl Workbench {
                     .buttons(vec![ui::button("ok", "O~K~", true)]);
                 self.dialog = Some(d);
             }
-            LspEvent::Definition { id, locations } => {
+            LspEvent::Definition { id, mut locations } => {
                 let Some((what, _)) = self.lsp_requests.remove(&(key, id)) else { return };
-                // (Peek's: in its box. Several — a trait's implementations —
-                // in the box too, to pick from, as VS Code does.)
-                if let LspReq::Peek(m) = what {
-                    let word = self.word_at_cursor();
-                    self.peek_places(format!("{}: {word}", peek_noun(m)), locations);
-                    return;
+                if locations.is_empty() && matches!(what, LspReq::Definition | LspReq::Peek("definition")) {
+                    locations = self.fallback_definitions(matches!(what, LspReq::Peek(_)));
                 }
-                if locations.len() > 1 {
-                    let word = self.word_at_cursor();
-                    self.peek_places(format!("Definitions: {word}"), locations);
-                    return;
-                }
-                let Some(loc) = locations.into_iter().next() else {
-                    self.say("Nothing found");
-                    return;
-                };
-                self.nav_push();
-                let same = self.windows.last().and_then(|w| w.ed.doc.path.clone()).map(|p| Workbench::canon(&p))
-                    == Some(Workbench::canon(&loc.path));
-                if !same {
-                    if let Some(i) = self.windows.iter().position(|w| {
-                        w.ed.doc.path.as_ref().is_some_and(|p| Workbench::canon(p) == Workbench::canon(&loc.path))
-                    }) {
-                        let w = self.windows.remove(i);
-                        self.windows.push(w);
-                        self.renumber();
-                    } else {
-                        self.open_path(&loc.path);
-                    }
-                }
-                if let Some(w) = self.windows.last_mut() {
-                    let line = loc.start.line as usize;
-                    let text = w.ed.doc.line(line);
-                    let b = lsp::byte_of_utf16(&text, loc.start.character);
-                    w.ed.cursor = w.ed.doc.line_byte_to_char(line, b);
-                    w.ed.anchor = None;
-                }
+                self.apply_definition_locations(what, locations);
             }
             LspEvent::References { id, locations } => {
                 let Some((what, _)) = self.lsp_requests.remove(&(key, id)) else { return };
@@ -3503,6 +3536,13 @@ impl Workbench {
             }
         }
         let Some((key, path, pos)) = self.lsp_here() else {
+            if matches!(what, LspReq::Definition | LspReq::Peek("definition")) {
+                let locs = self.fallback_definitions(matches!(what, LspReq::Peek(_)));
+                if !locs.is_empty() {
+                    self.apply_definition_locations(what, locs);
+                    return;
+                }
+            }
             self.no_server();
             return;
         };
@@ -3581,6 +3621,178 @@ impl Workbench {
             b += 1;
         }
         rope.slice(a..b).to_string()
+    }
+
+    fn apply_definition_locations(&mut self, what: LspReq, locations: Vec<lsp::Location>) {
+        // (Peek's: in its box. Several — a trait's implementations —
+        // in the box too, to pick from, as VS Code does.)
+        if let LspReq::Peek(m) = what {
+            let word = self.word_at_cursor();
+            self.peek_places(format!("{}: {word}", peek_noun(m)), locations);
+            return;
+        }
+        if locations.len() > 1 {
+            let word = self.word_at_cursor();
+            self.peek_places(format!("Definitions: {word}"), locations);
+            return;
+        }
+        let Some(loc) = locations.into_iter().next() else {
+            self.say("Nothing found");
+            return;
+        };
+        self.nav_push();
+        let same = self.windows.last().and_then(|w| w.ed.doc.path.clone()).map(|p| Workbench::canon(&p))
+            == Some(Workbench::canon(&loc.path));
+        if !same {
+            if let Some(i) = self.windows.iter().position(|w| {
+                w.ed.doc.path.as_ref().is_some_and(|p| Workbench::canon(p) == Workbench::canon(&loc.path))
+            }) {
+                let w = self.windows.remove(i);
+                self.windows.push(w);
+                self.renumber();
+            } else {
+                self.open_path(&loc.path);
+            }
+        }
+        if let Some(w) = self.windows.last_mut() {
+            let line = loc.start.line as usize;
+            let text = w.ed.doc.line(line);
+            let b = lsp::byte_of_utf16(&text, loc.start.character);
+            w.ed.cursor = w.ed.doc.line_byte_to_char(line, b);
+            w.ed.anchor = None;
+        }
+    }
+
+    /// Workspace-wide definition fallback when the language server returns
+    /// nothing (or isn't running): scans the file's project root for explicit
+    /// definitions of the word at the cursor.
+    fn fallback_definitions(&self, all_tiers: bool) -> Vec<lsp::Location> {
+        let Some(w) = self.windows.last().filter(|w| w.term.is_none() && w.dock.is_none() && w.special.is_none()) else {
+            return Vec::new();
+        };
+        let word = self.word_at_cursor();
+        if word.is_empty() {
+            return Vec::new();
+        }
+        let cur_path = w.ed.doc.path.clone();
+        let cur_canon = cur_path.as_deref().map(Self::canon);
+        let (cur_line, cur_byte) = w.ed.doc.char_to_line_byte(w.ed.cursor);
+        // If the cursor is on a relative file path (e.g. `include_str!("../lib/eval-driver.tsh")`
+        // or `load lib/modules.tsh`), jump directly to that file.
+        if let Some(line_str) = w.ed.doc.rope.get_line(cur_line).map(|l| l.to_string()) {
+            let is_path_ch = |b: u8| {
+                b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-')
+            };
+            let bytes = line_str.as_bytes();
+            let pos = cur_byte.min(bytes.len());
+            let mut s = pos;
+            while s > 0 && is_path_ch(bytes[s - 1]) {
+                s -= 1;
+            }
+            let mut e = pos;
+            while e < bytes.len() && is_path_ch(bytes[e]) {
+                e += 1;
+            }
+            let tok = &line_str[s..e];
+            if tok.contains('/') || tok.contains('.') {
+                let root = cur_path
+                    .as_deref()
+                    .map(lsp::project_root)
+                    .unwrap_or_else(|| self.shell.explorer.root.clone());
+                let mut candidates = Vec::new();
+                if let Some(parent) = cur_path.as_deref().and_then(Path::parent) {
+                    candidates.push(parent.join(tok));
+                }
+                candidates.push(root.join(tok));
+                for cand in candidates {
+                    if cand.is_file() {
+                        if let Ok(canon) = std::fs::canonicalize(&cand) {
+                            return vec![lsp::Location {
+                                path: canon,
+                                start: Pos { line: 0, character: 0 },
+                            }];
+                        }
+                    }
+                }
+            }
+        }
+        let is_stub = |p: &Path| {
+            let n = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            n.ends_with(".pyi") || n.ends_with(".d.ts")
+        };
+        let mut hits: Vec<(u8, lsp::Location)> = Vec::new();
+        // Check the active buffer in memory first.
+        if let Some(p) = &cur_path {
+            let text = w.ed.doc.rope.to_string();
+            let stub_pen = u8::from(is_stub(p));
+            for (li, line) in text.lines().enumerate() {
+                if li == cur_line {
+                    continue;
+                }
+                if let Some((tier, col)) = def_match_col(line, &word) {
+                    let start = Pos { line: li as u32, character: lsp::utf16_col(line, col) };
+                    hits.push((tier + stub_pen, lsp::Location { path: p.clone(), start }));
+                }
+            }
+        }
+        if turbine_host::fs::local() {
+            let root = cur_path.as_deref().map(lsp::project_root).unwrap_or_else(|| self.shell.explorer.root.clone());
+            let mut stack = vec![root];
+            let mut scanned = 0usize;
+            while let Some(dir) = stack.pop() {
+                if scanned >= 5000 {
+                    break;
+                }
+                let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    let Ok(ft) = entry.file_type() else { continue };
+                    if ft.is_symlink() {
+                        continue;
+                    }
+                    let name = entry.file_name();
+                    let name = name.to_string_lossy();
+                    if ft.is_dir() {
+                        if !name.starts_with('.') && !matches!(name.as_ref(), "target" | "node_modules" | "result" | "__pycache__" | "venv" | "dist" | "build" | "vendor") {
+                            stack.push(p);
+                        }
+                        continue;
+                    }
+                    if !ft.is_file() {
+                        continue;
+                    }
+                    if cur_canon.as_ref().is_some_and(|c| *c == Self::canon(&p)) {
+                        continue;
+                    }
+                    if entry.metadata().is_ok_and(|m| m.len() > 2 << 20) {
+                        continue;
+                    }
+                    scanned += 1;
+                    let Ok(bytes) = std::fs::read(&p) else { continue };
+                    if bytes.iter().take(4096).any(|&b| b == 0) {
+                        continue;
+                    }
+                    let Ok(text) = std::str::from_utf8(&bytes) else { continue };
+                    if !text.contains(&word) {
+                        continue;
+                    }
+                    let stub_pen = u8::from(is_stub(&p));
+                    for (li, line) in text.lines().enumerate() {
+                        if let Some((tier, col)) = def_match_col(line, &word) {
+                            let start = Pos { line: li as u32, character: lsp::utf16_col(line, col) };
+                            hits.push((tier + stub_pen, lsp::Location { path: p.clone(), start }));
+                        }
+                    }
+                }
+            }
+        }
+        hits.sort_by(|(ta, a), (tb, b)| ta.cmp(tb).then_with(|| a.path.cmp(&b.path)).then_with(|| a.start.line.cmp(&b.start.line)));
+        if !all_tiers {
+            if let Some(best) = hits.first().map(|(t, _)| *t) {
+                hits.retain(|(t, _)| *t == best);
+            }
+        }
+        hits.into_iter().map(|(_, l)| l).collect()
     }
 
     /// Apply a rename's edits: open files get them, others open (in the
@@ -7734,7 +7946,8 @@ impl App for Workbench {
             || self.remote.busy()
             || self.docwins.busy()
             || self.workspace.busy()
-            || self.preview_busy();
+            || self.preview_busy()
+            || self.disk_pending();
         let term_tick = ((any_term && active) || self.hl_pending > 0 || lsp_waiting).then(|| now + Duration::from_millis(16));
         let idle_term = any_term.then(|| now + quiet);
         // Servers send diagnostics unasked: look a few times a second.
@@ -7747,7 +7960,8 @@ impl App for Workbench {
         let ai_tick = (self.ai_reading.is_some() || self.ai_working()).then(|| now + Duration::from_millis(50));
         let glide_tick = self.gliding.then(|| now + Duration::from_millis(16));
         let hold_tick = self.agent_hold.as_ref().filter(|h| !h.held).map(|h| h.last + AGENT_QUIET);
-        [next, msg_tick, poll, term_tick, idle_term, lsp_tick, tip_tick, lively, slider_tick, hold_tick, ai_tick, glide_tick].into_iter().flatten().min()
+        let disk_tick = self.disk.at.map(|t| t + Duration::from_secs(2));
+        [next, msg_tick, poll, term_tick, idle_term, lsp_tick, tip_tick, lively, slider_tick, hold_tick, ai_tick, glide_tick, disk_tick].into_iter().flatten().min()
     }
 
     fn render(&mut self, surf: &mut Surface) {
@@ -11117,6 +11331,49 @@ mod tests {
     }
 
     #[test]
+    fn config_changes_on_disk_are_picked_up_automatically() {
+        let (dir, mut wb) = project("cfgwatch");
+        let cfg_dir = dir.join("cfg");
+        std::fs::create_dir_all(&cfg_dir).unwrap();
+        let look_path = cfg_dir.join("look.json");
+        std::fs::write(&look_path, json!({"settings": {"word_wrap": false}}).to_string()).unwrap();
+        wb.set_look_path(look_path.clone());
+        let f = dir.join("notes.md");
+        wb.open_path(&f);
+        assert!(!wb.shell.word_wrap);
+        assert!(!wb.windows.iter().find(|w| w.ed.doc.path.as_deref() == Some(f.as_path())).unwrap().ed.wrap);
+
+        let poll = |wb: &mut Workbench| {
+            wb.disk.at = None;
+            let next = wb.tick(Instant::now());
+            assert!(next.is_some(), "idle workbench still schedules config polling");
+            wait_until(wb, "the disk's answer", |wb| !wb.disk_pending());
+        };
+
+        // External edit to look.json enables word_wrap on both shell and open editors.
+        let later = std::time::SystemTime::now() + Duration::from_secs(5);
+        std::fs::write(&look_path, json!({"settings": {"word_wrap": true}}).to_string()).unwrap();
+        std::fs::File::options().write(true).open(&look_path).unwrap().set_modified(later).unwrap();
+        poll(&mut wb);
+        assert!(wb.shell.word_wrap);
+        assert!(wb.windows.iter().find(|w| w.ed.doc.path.as_deref() == Some(f.as_path())).unwrap().ed.wrap);
+
+        // Broken JSON mid-edit is ignored without clobbering current settings.
+        std::fs::write(&look_path, "{ not valid json").unwrap();
+        std::fs::File::options().write(true).open(&look_path).unwrap().set_modified(later + Duration::from_secs(5)).unwrap();
+        poll(&mut wb);
+        assert!(wb.shell.word_wrap);
+
+        // External edit to keybindings.json is picked up automatically.
+        let keys_path = cfg_dir.join("keybindings.json");
+        std::fs::write(&keys_path, r#"[{"key": "Ctrl+Shift+W", "command": "view.wrap"}]"#).unwrap();
+        poll(&mut wb);
+        assert!(wb.user_keys.iter().any(|(k, c)| k == "Ctrl+Shift+W" && c == "view.wrap"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn the_agent_types_code_as_a_person_and_the_text_comes_out_the_same() {
         let (dir, mut wb) = project("humantype");
         std::fs::write(dir.join("t.c"), "").unwrap();
@@ -13769,6 +14026,110 @@ mod tests {
         let i = rows(&wb, "notes.md");
         click(&mut wb, i);
         assert_eq!(wb.windows.len(), n0 + 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn explorer_arrow_keys_preview_files_and_keep_focus() {
+        let dir = std::env::temp_dir().join(format!("turbine-key-preview-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "alpha\n").unwrap();
+        std::fs::write(dir.join("b.txt"), "beta\n").unwrap();
+        std::fs::write(dir.join("c.txt"), "gamma\n").unwrap();
+        let dir = std::fs::canonicalize(&dir).unwrap();
+        let mut wb = Workbench::new(&[dir.clone()]);
+        wb.driver.cps = 0.0;
+        wb.dispatch(Event::Resize(120, 36));
+        wait_until(&mut wb, "files listed", |wb| wb.shell.explorer.list.rows.iter().any(|r| r.text.ends_with("c.txt")));
+        keys(&mut wb, &["Ctrl+Shift+E"]);
+        assert_eq!(wb.shell.focus, Focus::View(crate::dock::Tab::Explorer));
+        // Arrow down to a.txt: opens in the preview tab while keeping Explorer focus.
+        let a_row = wb.shell.explorer.list.rows.iter().position(|r| r.text.ends_with("a.txt")).unwrap();
+        wb.shell.explorer.list.selected = a_row.saturating_sub(1);
+        keys(&mut wb, &["Down"]);
+        assert_eq!(title(&wb), "a.txt");
+        assert!(wb.shell.preview_tab.is_some());
+        assert_eq!(wb.shell.focus, Focus::View(crate::dock::Tab::Explorer));
+        let pv = wb.shell.preview_tab.unwrap();
+        // Arrow down to b.txt: replaces the preview tab and keeps Explorer focus.
+        keys(&mut wb, &["Down"]);
+        assert_eq!(title(&wb), "b.txt");
+        assert!(wb.windows.iter().all(|w| w.win.id != pv));
+        assert_eq!(wb.shell.focus, Focus::View(crate::dock::Tab::Explorer));
+        // Enter promotes the preview tab and moves focus to the editor.
+        keys(&mut wb, &["Enter"]);
+        assert_eq!(title(&wb), "b.txt");
+        assert!(wb.shell.preview_tab.is_none());
+        assert_eq!(wb.shell.focus, Focus::Editors);
+        // Back to Explorer: arrowing over an already-open file (b.txt) brings it to front without stealing Explorer focus.
+        keys(&mut wb, &["Ctrl+Shift+E"]);
+        keys(&mut wb, &["Down"]);
+        assert_eq!(title(&wb), "c.txt");
+        assert_eq!(wb.shell.focus, Focus::View(crate::dock::Tab::Explorer));
+        keys(&mut wb, &["Up"]);
+        assert_eq!(title(&wb), "b.txt");
+        assert_eq!(wb.shell.focus, Focus::View(crate::dock::Tab::Explorer));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn explorer_menu_has_open_and_open_with_runs_command() {
+        let (dir, mut wb) = project("openwith");
+        wait_until(&mut wb, "files listed", |wb| wb.shell.explorer.list.rows.iter().any(|r| r.text == "notes.md"));
+        let row = wb.shell.explorer.list.rows.iter().position(|r| r.text == "notes.md").unwrap();
+        wb.open_ex_menu(row, Point::new(5, 5));
+        let actions = wb.ex.menu.as_ref().unwrap().actions.clone();
+        assert!(actions.contains(&"open_external"));
+        assert!(actions.contains(&"open_with"));
+        wb.ex.menu = None;
+        // Open With... dialog runs a custom command with the file's path.
+        let out = dir.join("opened.txt");
+        wb.ex_command("open_with", row);
+        let d = wb.dialog.as_ref().expect("open_with dialog");
+        assert!(d.kind.starts_with("open_with:"));
+        let cmd = format!("sh -c 'printf %s \"$1\" > {}' _ %f", out.display());
+        run(&mut wb, json!({"cmd": "type", "text": cmd}));
+        keys(&mut wb, &["Enter"]);
+        assert!(wb.dialog.is_none());
+        let target = std::fs::canonicalize(dir.join("notes.md")).unwrap();
+        wait_until(&mut wb, "command ran", |_| std::fs::read_to_string(&out).ok().as_deref() == Some(target.to_string_lossy().as_ref()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn goto_definition_falls_back_to_workspace_definitions() {
+        let dir = std::env::temp_dir().join(format!("turbine-def-fallback-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("pkgs")).unwrap();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::create_dir_all(dir.join("lib")).unwrap();
+        std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"demo\"\n").unwrap();
+        std::fs::write(dir.join("pkgs/chatgpt.tsh"), "def recipe {fetch_latest deb_app} = rec\n  name = chatgpt\n  build = deb_app name=chatgpt\n").unwrap();
+        std::fs::write(dir.join("lib/eval-driver.tsh"), "def deb_app name=None exec_rel=None\n  return \"\"\n").unwrap();
+        std::fs::write(dir.join("src/eval.rs"), "const EVAL: &str = include_str!(\"../lib/eval-driver.tsh\");\n").unwrap();
+        std::fs::write(dir.join("lib/types.pyi"), "def deb_app(name: str = \"\") -> str: ...\n").unwrap();
+        let dir = std::fs::canonicalize(&dir).unwrap();
+        let mut wb = Workbench::new(&[dir.clone()]);
+        wb.driver.cps = 0.0;
+        wb.dispatch(Event::Resize(120, 36));
+        wb.open_path(&dir.join("pkgs/chatgpt.tsh"));
+        // Place cursor on `deb_app` on line 3 (`  build = deb_app name=chatgpt`).
+        let w = wb.windows.last_mut().unwrap();
+        w.ed.cursor = w.ed.doc.line_byte_to_char(2, 11);
+        wb.run_command("go.definition");
+        wait_until(&mut wb, "jumped to lib/eval-driver.tsh", |wb| {
+            wb.windows.last().and_then(|w| w.ed.doc.path.as_ref()).is_some_and(|p| p.ends_with("lib/eval-driver.tsh"))
+        });
+        let w = wb.windows.last().unwrap();
+        assert_eq!(w.ed.cursor_line_col(), (0, 4));
+        // Also verify F12 / go.definition on include_str!("../lib/eval-driver.tsh") in src/eval.rs.
+        wb.open_path(&dir.join("src/eval.rs"));
+        let w = wb.windows.last_mut().unwrap();
+        w.ed.cursor = w.ed.doc.line_byte_to_char(0, 40);
+        wb.run_command("go.definition");
+        wait_until(&mut wb, "jumped from include_str! to lib/eval-driver.tsh", |wb| {
+            wb.windows.last().and_then(|w| w.ed.doc.path.as_ref()).is_some_and(|p| p.ends_with("lib/eval-driver.tsh"))
+        });
         let _ = std::fs::remove_dir_all(&dir);
     }
 
