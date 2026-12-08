@@ -6,9 +6,11 @@
 //! worker thread: the editor asks with [`Highlighter::request`] and picks up
 //! results on its ticks, so a big file never stalls typing.
 
+pub mod asm;
 pub mod basic;
 pub mod grammars;
 pub mod helix_langs;
+pub mod magika;
 pub mod plain;
 
 use std::collections::HashMap;
@@ -158,6 +160,7 @@ pub fn detect(path: Option<&Path>, first_line: &str) -> Option<String> {
             "nginx.conf" => Some("nginx"),
             "caddyfile" => Some("caddyfile"),
             "build.zig.zon" => Some("zig"),
+            _ if name.starts_with("makefile.") || name.starts_with("gnumakefile.") => Some("make"),
             _ if name.starts_with("dockerfile.") => Some("dockerfile"),
             _ if name.ends_with(".env") || name == ".env" => Some("bash"),
             _ => None,
@@ -220,11 +223,11 @@ pub fn detect(path: Option<&Path>, first_line: &str) -> Option<String> {
             | "nuspec" | "wsdl" | "rss" | "atom" | "kml" | "gpx" | "ui" | "qrc" => "xml",
             "proto" => "proto",
             "pas" | "pp" | "inc" | "dpr" => "pascal",
-            "asm" | "s" | "nasm" => "nasm",
+            "asm" | "s" | "nasm" | "s65" | "a65" | "6502" | "z80" | "m68k" | "68k" | "avr" => "nasm",
             "f" | "f90" | "f95" | "f03" | "for" => "fortran",
             "ini" | "cfg" | "conf" | "desktop" | "service" | "timer" | "socket" | "mount" | "target" => "ini",
             "properties" => "properties",
-            "make" | "mk" => "make",
+            "make" | "mk" | "mak" => "make",
             "cmake" => "cmake",
             "dockerfile" => "dockerfile",
             "tex" | "sty" | "cls" | "ltx" => "latex",
@@ -435,6 +438,61 @@ fn by_mime(path: Option<&Path>, first_line: &str) -> Option<String> {
     None
 }
 
+fn says_plain(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .is_some_and(|e| matches!(e.as_str(), "txt" | "text" | "asc" | "nfo" | "diz"))
+}
+
+fn lang_for_magika(g: &magika::Guess) -> Option<String> {
+    if !g.is_text || matches!(g.label, "txt" | "unknown" | "empty" | "undefined" | "randomtxt") {
+        return None;
+    }
+    let mapped = match g.label {
+        "makefile" => "make",
+        "shell" => "bash",
+        "cs" => "c-sharp",
+        "asm" => "nasm",
+        "bib" => "bibtex",
+        "jinja" => "jinja2",
+        "objectivec" => "objc",
+        "csproj" | "vcxproj" | "appleplist" | "rdf" | "svg" | "mum" => "xml",
+        "ipynb" | "jsonl" => "json",
+        "gemfile" | "gemspec" | "erb" => "ruby",
+        "gradle" => "groovy",
+        "ignorefile" => "gitignore",
+        "gitmodules" | "winregistry" => "ini",
+        "bazel" => "python",
+        "tsv" => "csv",
+        "vba" => "basic",
+        _ => "",
+    };
+    if !mapped.is_empty() {
+        return Some(mapped.into());
+    }
+    if BUILTIN.iter().any(|(n, _)| *n == g.label) || grammars::known().iter().any(|n| *n == g.label) {
+        return Some(g.label.into());
+    }
+    if let Some(ext) = g.extensions.first() {
+        let probe = format!("x.{ext}");
+        if let Some(l) = detect(Some(Path::new(&probe)), "") {
+            return Some(l);
+        }
+    }
+    lang_for_mime(g.mime)
+}
+
+/// Content-based language detection via Magika (run off the UI thread when
+/// name, extension, shebang, and MIME didn't identify the file).
+pub fn detect_content(path: Option<&Path>, text: &str) -> Option<String> {
+    if path.is_some_and(says_plain) || text.trim().is_empty() {
+        return None;
+    }
+    let g = magika::identify_bytes(text.as_bytes())?;
+    lang_for_magika(&g)
+}
+
 /// What an untitled text is written in, when it says so clearly (a
 /// shebang, JSON, a doctype, or lines with unmistakable marks): Tessera's
 /// input's guess, a few more languages added.
@@ -614,6 +672,9 @@ fn indent_query(lang: &str) -> Option<std::rc::Rc<(Language, Query)>> {
 /// node starting on the line and ending after it. None: the language has
 /// no indent query here, or the parse ran out of time.
 pub fn opens_indent(lang: &str, text: &str, line: usize, deadline: Duration) -> Option<bool> {
+    if matches!(lang, "nasm" | "gas" | "asm") {
+        return Some(asm::opens_indent(text, line));
+    }
     let end = Instant::now() + deadline;
     if opens_indent_in(lang, text, line, end)? {
         return Some(true);
@@ -880,6 +941,9 @@ fn bracket_levels(text: &str) -> Vec<Option<usize>> {
 /// Words that close a block (an indent query's `"end" @outdent` and the
 /// like): typed alone on a line, the line steps back a level.
 pub fn outdent_words(lang: &str) -> Vec<String> {
+    if matches!(lang, "nasm" | "gas" | "asm") {
+        return asm::outdent_words();
+    }
     let src = indents_text(lang);
     let mut out: Vec<String> = Vec::new();
     // (Strings in the [ … ] or alone just before an @outdent capture.)
@@ -1158,6 +1222,9 @@ pub fn analyze(lang: &str, text: &str, deadline: Duration) -> Option<(Vec<LineSp
     if lang == "basic" {
         return Some(basic::analyze(text));
     }
+    if matches!(lang, "nasm" | "gas" | "asm") {
+        return Some(asm::analyze(text));
+    }
     let l = cached(lang)?;
     let end = Instant::now() + deadline;
     let mut p = Parser::new();
@@ -1277,6 +1344,9 @@ pub fn symbols(lang: &str, text: &str, deadline: Duration) -> Option<Vec<Symbol>
     if lang == "basic" {
         return Some(basic::symbols(text));
     }
+    if matches!(lang, "nasm" | "gas" | "asm") {
+        return Some(asm::symbols(text));
+    }
     let l = cached(lang)?;
     let end = Instant::now() + deadline;
     let mut p = Parser::new();
@@ -1354,12 +1424,16 @@ pub struct Highlights {
     /// None: no grammar for that language here.
     pub lines: Option<Vec<LineSpans>>,
     pub structure: Option<Structure>,
+    /// Set when the worker thread identified the language from content (Magika).
+    pub detected_lang: Option<String>,
 }
 
 struct Job {
     id: u64,
     version: u64,
     lang: String,
+    path: Option<std::path::PathBuf>,
+    detect: bool,
     text: String,
 }
 
@@ -1391,19 +1465,32 @@ impl Highlighter {
                         latest.insert(j.id, j);
                     }
                     for (_, j) in latest {
+                        let mut lang = j.lang;
+                        let mut detected_lang = None;
+                        if j.detect {
+                            if let Some(l) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                detect_content(j.path.as_deref(), &j.text)
+                            }))
+                            .ok()
+                            .flatten()
+                            {
+                                detected_lang = Some(l.clone());
+                                lang = l;
+                            }
+                        }
                         // (A grammar or query that panics on some text costs
                         // that text its colours, never the thread: else no
                         // file would be coloured again.)
-                        let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| analyze(&j.lang, &j.text, Duration::from_secs(2)))).ok().flatten();
+                        let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| analyze(&lang, &j.text, Duration::from_secs(2)))).ok().flatten();
                         // (A grammar not tried or unpacked yet: plain for now,
                         // and the real colours once it's ready, once per language.)
-                        if got.is_none() && j.lang != "text" && grammars::is_known(&j.lang) && waited.insert(j.lang.clone()) {
+                        if got.is_none() && lang != "text" && grammars::is_known(&lang) && waited.insert(lang.clone()) {
                             let done = done.clone();
-                            let (id, version, lang, text) = (j.id, j.version, j.lang.clone(), j.text.clone());
+                            let (id, version, lang, text) = (j.id, j.version, lang.clone(), j.text.clone());
                             std::thread::spawn(move || {
                                 if grammars::ensure(&lang).is_ok() {
                                     if let Some((l, s)) = analyze(&lang, &text, Duration::from_secs(2)) {
-                                        let _ = done.send(Highlights { id, version, lines: Some(l), structure: Some(s) });
+                                        let _ = done.send(Highlights { id, version, lines: Some(l), structure: Some(s), detected_lang: None });
                                     }
                                 }
                             });
@@ -1423,7 +1510,7 @@ impl Highlighter {
                                 }
                             }
                         };
-                        if done.send(Highlights { id: j.id, version: j.version, lines, structure }).is_err() {
+                        if done.send(Highlights { id: j.id, version: j.version, lines, structure, detected_lang }).is_err() {
                             return;
                         }
                     }
@@ -1434,7 +1521,13 @@ impl Highlighter {
     }
 
     pub fn request(&self, id: u64, version: u64, lang: &str, text: String) {
-        let _ = self.tx.send(Job { id, version, lang: lang.into(), text });
+        let _ = self.tx.send(Job { id, version, lang: lang.into(), path: None, detect: false, text });
+    }
+
+    /// Highlight, asking the worker thread to identify the language from
+    /// content via Magika first (so inference never blocks the UI thread).
+    pub fn request_detect(&self, id: u64, version: u64, path: Option<std::path::PathBuf>, text: String) {
+        let _ = self.tx.send(Job { id, version, lang: "text".into(), path, detect: true, text });
     }
 
     pub fn results(&self) -> Vec<Highlights> {
@@ -1536,6 +1629,32 @@ mod tests {
         let syms = super::symbols("tessh", src, std::time::Duration::from_secs(1)).unwrap();
         let got: Vec<_> = syms.iter().map(|s| (s.name.as_str(), s.kind, s.depth)).collect();
         assert_eq!(got, vec![("greet", "function", 0), ("Box", "class", 0), ("size", "function", 1)]);
+
+        // Newer tessh syntax: glued $vars in paths, typed params, -> None,
+        // spaced assignments, paren calls, kwargs, \cmd, rec/inherit.
+        let src2 = "def write_exec [path:str body:str] -> None\n  real_bin = $raw/bin/x86_64-$src\n  if (os.path.exists $real_bin)\n    os.makedirs $out/bin/$dst exist_ok=True\n    \\make -j4\ndef recipe [{fetch}] = rec\n  inherit build\n";
+        let (lines2, _) = super::analyze("tessh", src2, std::time::Duration::from_secs(2)).unwrap();
+        let kind2 = |line: usize, word: &str| {
+            let l = src2.lines().nth(line).unwrap();
+            let b = l.find(word).unwrap() as u32;
+            lines2[line].iter().rev().find(|(s, e, _)| *s <= b && b < *e).map(|x| super::KINDS[x.2 as usize])
+        };
+        assert_eq!(kind2(0, "write_exec"), Some("function"));
+        assert_eq!(kind2(0, "path"), Some("variable"));
+        assert_eq!(kind2(0, "str"), Some("type"));
+        assert_eq!(kind2(0, "None"), Some("constant"));
+        assert_eq!(kind2(1, "real_bin"), Some("variable"));
+        assert_eq!(kind2(1, "$raw"), Some("variable"));
+        assert_eq!(kind2(1, "$src"), Some("variable"));
+        assert_eq!(kind2(2, "os.path.exists"), Some("function"));
+        assert_eq!(kind2(3, "$dst"), Some("variable"));
+        assert_eq!(kind2(3, "exist_ok"), Some("property"));
+        assert_eq!(kind2(3, "True"), Some("constant"));
+        assert_eq!(kind2(4, "\\make"), Some("function"));
+        assert_eq!(kind2(5, "= rec"), Some("operator"));
+        let rec_b = src2.lines().nth(5).unwrap().rfind("rec").unwrap() as u32;
+        assert_eq!(lines2[5].iter().rev().find(|(s, e, _)| *s <= rec_b && rec_b < *e).map(|x| super::KINDS[x.2 as usize]), Some("keyword"));
+        assert_eq!(kind2(6, "inherit"), Some("keyword"));
     }
 
     #[test]
@@ -1601,7 +1720,32 @@ mod tests {
         assert_eq!(detect(Some(Path::new("a/b.rs")), "").as_deref(), Some("rust"));
         assert_eq!(detect(None, "#!/usr/bin/env python3").as_deref(), Some("python"));
         assert_eq!(detect(Some(Path::new("Makefile")), "").as_deref(), Some("make"));
+        assert_eq!(detect(Some(Path::new("Makefile.nes")), "").as_deref(), Some("make"));
+        assert_eq!(detect(Some(Path::new("GNUmakefile.linux")), "").as_deref(), Some("make"));
+        assert_eq!(detect(Some(Path::new("rules.mak")), "").as_deref(), Some("make"));
         assert_eq!(detect(None, "hello"), None);
+    }
+
+    #[test]
+    fn magika_detects_makefile_content() {
+        let mk = "\
+# Separate NES build
+CL65 = cl65
+CA65 = ca65
+LD65 = ld65
+
+.PHONY: all clean run
+all: dragonfall.nes
+
+dmain_nes.o: dmain_nes.c
+\t$(CL65) -t nes -Oirs -g -c $< -o $@
+
+clean:
+\trm -f dmain_nes.o dragonfall.nes
+";
+        assert_eq!(detect_content(Some(Path::new("build.nes")), mk).as_deref(), Some("make"));
+        // Explicit plain-text extensions are left alone.
+        assert_eq!(detect_content(Some(Path::new("notes.txt")), mk), None);
     }
 
     #[test]

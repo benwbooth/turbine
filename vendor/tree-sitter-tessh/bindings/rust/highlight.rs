@@ -39,9 +39,51 @@ pub fn captures(root: Node, text: &str) -> Vec<(usize, usize, &'static str)> {
     out
 }
 
-/// Spans with each "string" one split as a tessh string reads.
+/// Spans with each "string", "property" (key=val), and typed param (name:Type)
+/// split so embedded code, values, and types highlight properly.
 pub fn split_strings(text: &str, spans: Vec<(usize, usize, &'static str)>) -> Vec<(usize, usize, &'static str)> {
-    spans.into_iter().flat_map(|(s, e, k)| if k == "string" { tessh_string(text, s, e) } else { vec![(s, e, k)] }).collect()
+    spans
+        .into_iter()
+        .flat_map(|(s, e, k)| match k {
+            "string" => tessh_string(text, s, e),
+            "property" => tessh_kv(text, s, e, "property"),
+            "variable" if text[s..e].contains('=') => tessh_kv(text, s, e, "variable"),
+            "type" if text[s..e].contains(':') => tessh_typed_param(text, s, e),
+            _ => vec![(s, e, k)],
+        })
+        .collect()
+}
+
+/// Split `name=value` into `name` (key_kind), `=` (operator), and highlighted `value`.
+fn tessh_kv(text: &str, s: usize, e: usize, key_kind: &'static str) -> Vec<(usize, usize, &'static str)> {
+    let t = &text[s..e];
+    let Some(eq) = t.find('=') else { return vec![(s, e, key_kind)] };
+    let mut out = vec![(s, s + eq, key_kind), (s + eq, s + eq + 1, "operator")];
+    let val_start = s + eq + 1;
+    if val_start < e {
+        let val = &text[val_start..e];
+        if matches!(val, "True" | "False" | "None") {
+            out.push((val_start, e, "constant"));
+        } else if val.starts_with('$') {
+            out.push((val_start, e, "variable"));
+        } else if val.starts_with(|c: char| c.is_ascii_digit()) {
+            out.push((val_start, e, "number"));
+        } else if (val.starts_with('"') && val.ends_with('"')) || (val.starts_with('\'') && val.ends_with('\'')) {
+            out.extend(tessh_string(text, val_start, e));
+        }
+    }
+    out
+}
+
+/// Split `name:Type` into `name` (variable), `:` (punctuation), and `Type` (type).
+fn tessh_typed_param(text: &str, s: usize, e: usize) -> Vec<(usize, usize, &'static str)> {
+    let t = &text[s..e];
+    let Some(col) = t.find(':') else { return vec![(s, e, "type")] };
+    vec![
+        (s, s + col, "variable"),
+        (s + col, s + col + 1, "punctuation"),
+        (s + col + 1, e, "type"),
+    ]
 }
 
 /// tessh code inside a string (text[s..e]), highlighted on its own.

@@ -22,25 +22,46 @@
 
 ; Keywords: special forms and word operators.
 ((bareword) @keyword
-  (#match? @keyword "^(def|class|if|elif|else|then|while|for|in|try|except|except\\*|finally|with|as|match|case|return|yield|await|async|raise|assert|del|pass|break|continue|global|nonlocal|import|from|do|fn|lambda|quote|quasi|defmacro|defop|and|or|not|is)$"))
+  (#match? @keyword "^(def|class|if|elif|else|then|while|for|in|try|except|except\\*|finally|with|as|match|case|return|yield|await|async|raise|assert|del|pass|break|continue|global|nonlocal|import|from|do|fn|lambda|quote|quasi|defmacro|defop|recur|loop|rec|inherit|and|or|not|is)$"))
 
 ((bareword) @constant.builtin
   (#match? @constant.builtin "^(True|False|None)$"))
 
-; name=value first on a line: an assignment, as name = value (before a
-; program, its environment). Ahead of the next: the first match wins.
+; \cmd: explicit external command.
+((bareword) @function.builtin
+  (#match? @function.builtin "^\\\\"))
+
+; Definition names (def foo, async def foo, defmacro foo, class Foo).
+((line . (bareword) @_kw . (bareword) @function)
+  (#match? @_kw "^(def|defmacro|defop)$"))
+((line . (bareword) @_kw . (bareword) @type)
+  (#eq? @_kw "class"))
+((line . (bareword) @_kw . (bareword) @_kw2 . (bareword) @function)
+  (#eq? @_kw "async")
+  (#eq? @_kw2 "def"))
+
+; Return type annotations (-> None, -> str, -> int).
+((operator) @_arrow . (bareword) @type
+  (#eq? @_arrow "->"))
+
+; Typed parameters (path:str, mode:int) — split into variable : type in highlight.rs.
+((bareword) @type
+  (#match? @type "^[A-Za-z_][A-Za-z0-9_]*:[A-Za-z_][A-Za-z0-9_\\[\\]|,.]*$"))
+
+; Spaced assignments first on a line: name = value, x += 1, a.b = 1.
+((line . (bareword) @variable . (operator) @_op)
+  (#match? @_op "^(=|\\+=|-=|\\*=|/=|//=|%=|\\*\\*=|&=|\\|=|\\^=|<<=|>>=|:=)$"))
+
+; Glued name=value first on a line: an assignment, as name = value.
 ((line . (bareword) @variable)
   (#match? @variable "^[A-Za-z_][A-Za-z0-9_]*=([^=]|$)"))
 
-; A line's first word: the command or function it runs.
-(line . (bareword) @function)
-
-; Flags and keyword arguments.
+; Flags and keyword arguments (exist_ok=True split into property = value in highlight.rs).
 ((bareword) @attribute
   (#match? @attribute "^--?[A-Za-z]"))
 ((bareword) @property
   (#match? @property "^[A-Za-z_][A-Za-z0-9_]*="))
 
-; \cmd: a program, not a function.
-((bareword) @function.builtin
-  (#match? @function.builtin "^\\\\"))
+; A line's or parenthesized form's first word: the command or function it runs.
+(line . (bareword) @function)
+(paren "(" . (bareword) @function)
