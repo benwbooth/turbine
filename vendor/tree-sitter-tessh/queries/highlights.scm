@@ -9,6 +9,11 @@
 (unquote) @embedded
 (interpolation "$(" @punctuation.special ")" @punctuation.special)
 (interpolation "${" @punctuation.special "}" @punctuation.special)
+; ${name}, ${obj.attr}, and ${name[i]} outside quotes: name is a variable.
+((interpolation "${" . (bareword) @variable.parameter . "}")
+  (#match? @variable.parameter "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$"))
+((interpolation "${" . (bareword) @variable.parameter . (bracket))
+  (#match? @variable.parameter "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$"))
 (quasi ":(" @punctuation.special)
 (process_substitution (procsub_open) @punctuation.special ")" @punctuation.special)
 

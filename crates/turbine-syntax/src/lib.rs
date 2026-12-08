@@ -1655,6 +1655,18 @@ mod tests {
         let rec_b = src2.lines().nth(5).unwrap().rfind("rec").unwrap() as u32;
         assert_eq!(lines2[5].iter().rev().find(|(s, e, _)| *s <= rec_b && rec_b < *e).map(|x| super::KINDS[x.2 as usize]), Some("keyword"));
         assert_eq!(kind2(6, "inherit"), Some("keyword"));
+
+        // ${var} and ${obj.attr} inside unquoted bareword URLs/paths.
+        let src3 = "src = fetch https://example.org/$version/$name-${version}-${arch.musl}.tar.bz2\n";
+        let (lines3, _) = super::analyze("tessh", src3, std::time::Duration::from_secs(2)).unwrap();
+        let kind3 = |needle: &str| {
+            let b = src3.find(needle).unwrap() as u32;
+            lines3[0].iter().rev().find(|(s, e, _)| *s <= b && b < *e).map(|x| super::KINDS[x.2 as usize])
+        };
+        assert_eq!(kind3("$version"), Some("variable"));
+        assert_eq!(kind3("$name"), Some("variable"));
+        assert_eq!(kind3("version}"), Some("variable"));
+        assert_eq!(kind3("arch.musl"), Some("variable"));
     }
 
     #[test]
