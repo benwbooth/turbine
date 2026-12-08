@@ -1397,6 +1397,8 @@ impl Workbench {
             Some("search.replace")
         } else if cs && ch('p') {
             Some("view.palette")
+        } else if cs && ch('w') {
+            Some("window.close")
         } else if cs && ch('t') && !vim_editor {
             Some("editor.reopen")
         } else if cs && ch('l') && self.shell.focus == Focus::Editors && !self.windows.last().is_some_and(|w| w.is_terminal()) {

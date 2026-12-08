@@ -15,11 +15,12 @@ impl Workbench {
         let pinned = self.pinned.contains(&id);
         let has_path = self.windows.iter().find(|w| w.win.id == id).is_some_and(|w| w.ed.doc.path.is_some());
         let mut items: Vec<(&str, &str, &'static str)> = vec![
-            ("Close", "Alt+F3", "tab.close"),
+            ("Close", "Ctrl+Shift+W", "tab.close"),
             ("Close Others", "", "tab.close_others"),
             ("Close to the Right", "", "tab.close_right"),
             ("Close Saved", "", "tab.close_saved"),
-            ("Close All", "", "tab.close_all"),
+            ("Close All", "Ctrl+K Ctrl+W", "tab.close_all"),
+            ("Save All", "Ctrl+K S", "file.save_all"),
         ];
         items.push(if pinned { ("Unpin", "", "tab.pin") } else { ("Pin", "", "tab.pin") });
         if has_path {
@@ -40,17 +41,26 @@ impl Workbench {
         self.groups.of.get(&id).copied().unwrap_or(self.groups.active)
     }
 
-    /// Close these windows (a changed one is kept, and said so).
+    /// Close these windows; clean ones close at once, unsaved ones prompt
+    /// Save All / Don't Save / Cancel (as VS Code does).
     pub(super) fn close_windows(&mut self, ids: &[u32]) {
-        let dirty = ids.iter().filter(|id| self.windows.iter().any(|w| w.win.id == **id && w.ed.doc.dirty)).count();
-        let gone: HashSet<u32> = ids.iter().copied().filter(|id| !self.windows.iter().any(|w| w.win.id == *id && w.ed.doc.dirty)).collect();
+        let dirty_ids: Vec<u32> = ids
+            .iter()
+            .copied()
+            .filter(|id| self.windows.iter().any(|w| w.win.id == *id && w.ed.doc.dirty))
+            .collect();
+        let gone: HashSet<u32> = ids
+            .iter()
+            .copied()
+            .filter(|id| !dirty_ids.contains(id))
+            .collect();
         self.windows.retain(|w| !gone.contains(&w.win.id));
         for id in &gone {
             self.pinned.remove(id);
         }
         self.renumber();
-        if dirty > 0 {
-            self.say(format!("{dirty} changed editor{} kept open: save or close {}", if dirty == 1 { "" } else { "s" }, if dirty == 1 { "it" } else { "them" }));
+        if !dirty_ids.is_empty() {
+            self.unsaved_many_dialog(&dirty_ids);
         }
     }
 

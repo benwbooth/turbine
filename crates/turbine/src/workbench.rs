@@ -795,14 +795,15 @@ fn menus() -> Vec<Menu> {
                 sep(),
                 it("~S~ave", "F2", "file.save"),
                 it("Save ~A~s...", "", "file.save_as"),
-                it("Save A~l~l", "", "file.save_all"),
+                it("Save A~l~l", "Ctrl+K S", "file.save_all"),
                 sep(),
                 it("Re~v~ert File", "", "file.revert"),
                 sub(
                     "~E~ncoding",
                     vec![it("~R~eopen with Encoding...", "", "file.reopen_encoding"), it("~S~ave with Encoding...", "", "file.save_encoding")],
                 ),
-                it("~C~lose Editor", "Alt+F3", "window.close"),
+                it("~C~lose Editor", "Ctrl+Shift+W", "window.close"),
+                it("Close A~l~l", "Ctrl+K Ctrl+W", "window.close_all"),
                 sep(),
                 sub(
                     "~P~references",
@@ -951,7 +952,7 @@ fn menus() -> Vec<Menu> {
                         it("~N~ext", "F6", "window.next"),
                         it("~P~revious", "Shift+F6", "window.prev"),
                         it("~C~lose", "Alt+F3", "window.close"),
-                        it("C~l~ose All", "", "window.close_all"),
+                        it("C~l~ose All", "Ctrl+K Ctrl+W", "window.close_all"),
                         sep(),
                         it("L~i~st...", "Alt+0", "window.list"),
                     ],
@@ -3485,6 +3486,22 @@ impl Workbench {
     }
 
     fn lsp_request(&mut self, what: LspReq) {
+        if matches!(what, LspReq::Hover) {
+            if let Some(w) = self.windows.last().filter(|w| w.term.is_none() && w.dock.is_none() && w.special.is_none()) {
+                if turbine_services::asm::is_asm(w.lang.as_deref(), w.ed.doc.path.as_deref()) {
+                    let (line, byte) = w.ed.doc.char_to_line_byte(w.ed.cursor);
+                    let source = w.ed.doc.rope.to_string();
+                    let path = w.ed.doc.path.clone();
+                    let r = w.win.inner();
+                    if let Some(h) = turbine_services::asm::hover(&source, line, byte, path.as_deref()) {
+                        let title = docwin::hover_title(&h.markdown);
+                        let box_r = Rect::new(r.x + 2, r.y + 2, (r.w - 4).clamp(40, 72), (r.h - 4).clamp(10, 22));
+                        self.open_doc_window(&title, &h.markdown, box_r);
+                        return;
+                    }
+                }
+            }
+        }
         let Some((key, path, pos)) = self.lsp_here() else {
             self.no_server();
             return;
@@ -3712,10 +3729,29 @@ impl Workbench {
         w.ed.anchor = None;
     }
 
+    fn apply_lang(w: &mut EdWin, lang: Option<String>, auto_close: bool, learn: &mut Vec<String>) {
+        w.ed.line_comment = lang.as_deref().and_then(turbine_syntax::line_comment).map(str::to_string);
+        w.ed.block_comment = lang.as_deref().and_then(turbine_syntax::block_comment).map(|(a, b)| (a.to_string(), b.to_string()));
+        w.ed.pairs = turbine_syntax::auto_pairs(lang.as_deref().unwrap_or("text")).to_vec();
+        w.ed.auto_close = auto_close;
+        w.ed.colon_indents = matches!(lang.as_deref(), Some("python" | "yaml" | "nim" | "tessh"));
+        // (A Makefile's recipes start with a tab: its indent is one.)
+        w.ed.hard_tabs = lang.as_deref() == Some("make");
+        // (Smart indent as the language's indent query has it:
+        // asked on Enter, briefly; none for a grammar not here.)
+        w.ed.indent_queries = lang.is_some();
+        w.ed.outdent_words = Vec::new();
+        if let Some(l) = &lang {
+            learn.push(l.clone());
+        }
+        w.lang = lang;
+    }
+
     /// Detect languages, send changed documents to the highlighter, and
     /// take its answers.
     fn update_highlights(&mut self) {
         let mut learn: Vec<String> = Vec::new();
+        let auto_close = self.prefs.auto_close;
         for w in &mut self.windows {
             if w.term.is_some() {
                 continue;
@@ -3735,21 +3771,7 @@ impl Workbench {
                 });
                 let lang = w.lang_fixed.clone().or(lang);
                 if lang != w.lang {
-                    w.ed.line_comment = lang.as_deref().and_then(turbine_syntax::line_comment).map(str::to_string);
-                    w.ed.block_comment = lang.as_deref().and_then(turbine_syntax::block_comment).map(|(a, b)| (a.to_string(), b.to_string()));
-                    w.ed.pairs = turbine_syntax::auto_pairs(lang.as_deref().unwrap_or("text")).to_vec();
-                    w.ed.auto_close = self.prefs.auto_close;
-                    w.ed.colon_indents = matches!(lang.as_deref(), Some("python" | "yaml" | "nim" | "tessh"));
-                    // (A Makefile's recipes start with a tab: its indent is one.)
-                    w.ed.hard_tabs = lang.as_deref() == Some("make");
-                    // (Smart indent as the language's indent query has it:
-                    // asked on Enter, briefly; none for a grammar not here.)
-                    w.ed.indent_queries = lang.is_some();
-                    w.ed.outdent_words = Vec::new();
-                    if let Some(l) = &lang {
-                        learn.push(l.clone());
-                    }
-                    w.lang = lang;
+                    Self::apply_lang(w, lang, auto_close, &mut learn);
                     w.ed.highlights.clear();
                     w.hl_sent = None;
                 }
@@ -3757,8 +3779,12 @@ impl Workbench {
             }
             // (Text no grammar covers is coloured too: "text" has none.)
             if w.hl_sent != Some(w.ed.doc.version) && !fixed && (w.lang.is_some() || w.lang_for.is_some() || w.special.is_some()) {
-                let lang = w.lang.as_deref().unwrap_or("text");
-                self.highlighter.request(w.win.id as u64, w.ed.doc.version, lang, w.ed.doc.rope.to_string());
+                if w.lang.is_none() && w.lang_fixed.is_none() && w.special.is_none() {
+                    self.highlighter.request_detect(w.win.id as u64, w.ed.doc.version, w.ed.doc.path.clone(), w.ed.doc.rope.to_string());
+                } else {
+                    let lang = w.lang.as_deref().unwrap_or("text");
+                    self.highlighter.request(w.win.id as u64, w.ed.doc.version, lang, w.ed.doc.rope.to_string());
+                }
                 w.hl_sent = Some(w.ed.doc.version);
                 self.hl_pending += 1;
             }
@@ -3766,6 +3792,11 @@ impl Workbench {
         for r in self.highlighter.results() {
             self.hl_pending = self.hl_pending.saturating_sub(1);
             if let Some(w) = self.windows.iter_mut().find(|w| w.win.id as u64 == r.id) {
+                if let Some(det) = r.detected_lang {
+                    if w.lang.is_none() && w.lang_fixed.is_none() && r.version == w.ed.doc.version {
+                        Self::apply_lang(w, Some(det), auto_close, &mut learn);
+                    }
+                }
                 w.ed.highlights = r.lines.unwrap_or_default();
                 if let Some(st) = r.structure {
                     // (A language with no language server here and no
@@ -3773,7 +3804,8 @@ impl Workbench {
                     // (A Makefile with .RECIPEPREFIX: its recipes don't start
                     // with tabs, which the grammar doesn't know - no errors from it.)
                     let recipe_prefix = w.lang.as_deref() == Some("make") && w.ed.doc.rope.to_string().contains(".RECIPEPREFIX");
-                    let parse_checks = !recipe_prefix && w.lsp_key.is_none() && w.special.is_none() && w.lang.as_deref().is_some_and(|l| turbine_services::build::check_tools(l).is_empty());
+                    let is_asm = w.lang.as_deref().is_some_and(|l| matches!(l, "nasm" | "gas" | "asm"));
+                    let parse_checks = !recipe_prefix && w.lsp_key.is_none() && w.special.is_none() && (is_asm || w.lang.as_deref().is_some_and(|l| turbine_services::build::check_tools(l).is_empty()));
                     if parse_checks && r.version == w.ed.doc.version {
                         w.ed.diagnostics = st
                             .errors
@@ -4596,11 +4628,8 @@ impl Workbench {
                 }
             }
             "window.close_all" => {
-                self.windows.retain(|w| w.ed.doc.dirty);
-                self.renumber();
-                if !self.windows.is_empty() {
-                    self.say("Windows with unsaved changes were left open");
-                }
+                let ids: Vec<u32> = self.windows.iter().map(|w| w.win.id).collect();
+                self.close_windows(&ids);
             }
             "window.list" => {
                 let items: Vec<String> = self
@@ -5069,6 +5098,37 @@ impl Workbench {
         self.dialog = Some(d);
     }
 
+    pub(super) fn unsaved_many_dialog(&mut self, ids: &[u32]) {
+        let names: Vec<String> = ids
+            .iter()
+            .filter_map(|id| self.windows.iter().find(|w| w.win.id == *id && w.ed.doc.dirty))
+            .map(|w| w.ed.doc.title())
+            .collect();
+        if names.is_empty() {
+            return;
+        }
+        let body = if names.len() == 1 {
+            format!("{} has unsaved changes.", names[0])
+        } else {
+            let shown: Vec<&str> = names.iter().take(5).map(String::as_str).collect();
+            let mut msg = format!("Do you want to save the changes to {} files?\n\n{}", names.len(), shown.join("\n"));
+            if names.len() > 5 {
+                msg.push_str(&format!("\n...and {} more", names.len() - 5));
+            }
+            msg
+        };
+        let save_label = if names.len() == 1 { "~S~ave" } else { "~S~ave All" };
+        let csv = ids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+        let d = Dialog::new(&format!("unsaved_many:{csv}"), "Unsaved Changes")
+            .body(ui::label(&body))
+            .buttons(vec![
+                ui::button("save_all", save_label, true),
+                ui::button("discard", "~D~on't Save", false),
+                ui::button("cancel", "Cancel", false),
+            ]);
+        self.dialog = Some(d);
+    }
+
     fn finish_dialog(&mut self, d: Dialog, button: Option<String>) {
         let Some(b) = button else { return };
         if b == "cancel" {
@@ -5341,6 +5401,55 @@ impl Workbench {
                     self.renumber();
                 } else if then == "quit" {
                     self.run_command("app.quit");
+                }
+            }
+            k if k.starts_with("unsaved_many:") => {
+                let ids: Vec<u32> = k["unsaved_many:".len()..]
+                    .split(',')
+                    .filter_map(|s| s.parse::<u32>().ok())
+                    .collect();
+                match b.as_str() {
+                    "save_all" => {
+                        let mut needs_save_as = None;
+                        for &id in &ids {
+                            if let Some(w) = self.windows.iter().find(|w| w.win.id == id && w.ed.doc.dirty) {
+                                if w.ed.doc.path.is_none() {
+                                    needs_save_as = Some(id);
+                                    continue;
+                                }
+                                self.activate_pane(id);
+                                self.save(false);
+                            }
+                        }
+                        let close_set: HashSet<u32> = ids
+                            .iter()
+                            .copied()
+                            .filter(|id| self.windows.iter().any(|w| w.win.id == *id && !w.ed.doc.dirty))
+                            .collect();
+                        self.windows.retain(|w| !close_set.contains(&w.win.id));
+                        for id in &close_set {
+                            self.pinned.remove(id);
+                        }
+                        self.renumber();
+                        if let Some(id) = needs_save_as {
+                            self.activate_pane(id);
+                            self.save(true);
+                        }
+                    }
+                    "discard" => {
+                        let drop_set: HashSet<u32> = ids.into_iter().collect();
+                        for w in &mut self.windows {
+                            if drop_set.contains(&w.win.id) {
+                                w.ed.doc.dirty = false;
+                            }
+                        }
+                        self.windows.retain(|w| !drop_set.contains(&w.win.id));
+                        for id in &drop_set {
+                            self.pinned.remove(id);
+                        }
+                        self.renumber();
+                    }
+                    _ => {}
                 }
             }
             _ => {}
@@ -12209,6 +12318,60 @@ mod tests {
                 assert_eq!(wb.tip.drawn.get().unwrap(), first);
             }
         }
+    }
+
+    #[test]
+    fn assembly_tooltips_coloring_and_syntax_check() {
+        let dir = std::env::temp_dir().join(format!("turbine-asm-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join("demo.asm");
+        std::fs::write(
+            &file,
+            "section .data\nmsg db \"hi\", 0\nsection .text\n_start:\n    mov rax, msg\n    mov rbx, [rax\n",
+        )
+        .unwrap();
+        let mut wb = bench();
+        wb.dispatch(Event::Resize(100, 30));
+        wb.open_path(&file);
+        let mut surf = Surface::new(100, 30);
+        wb.render(&mut surf);
+
+        // Wait for built-in assembly syntax highlighting and live syntax check.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            wb.tick(Instant::now());
+            if !wb.windows.last().unwrap().ed.highlights.is_empty() && !wb.windows.last().unwrap().ed.diagnostics.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let w = wb.windows.last().unwrap();
+        assert!(!w.ed.highlights.is_empty(), "assembly should be syntax-highlighted");
+        assert!(w.ed.diagnostics.iter().any(|d| d.message.contains("Unclosed `[`")), "live syntax error expected: {:?}", w.ed.diagnostics);
+
+        // Find screen cell of `rax` on line 4 (`    mov rax, msg`) and hover it.
+        wb.render(&mut surf);
+        let text = surf.to_text();
+        let (hy, hx) = text
+            .lines()
+            .enumerate()
+            .find_map(|(y, l)| l.find("rax").map(|b| (y as i32, str_width(&l[..b]) as i32)))
+            .expect("rax should be visible on screen");
+        let p = Point::new(hx + 1, hy);
+        wb.tip.at = Some((p, Instant::now() - Duration::from_secs(2)));
+        wb.tip.looked = false;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            wb.tick(Instant::now());
+            if wb.tip.shown.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let shown = wb.tip.shown.as_ref().expect("assembly hover tooltip should appear");
+        assert!(shown.1.contains("rax") && shown.1.contains("x86-64"), "tooltip text: {}", shown.1);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
