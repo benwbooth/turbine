@@ -175,14 +175,14 @@ pub struct Scheme {
 }
 
 /// Highlight kinds, in index order (the same list as turbine-syntax's).
-pub const SYNTAX_KINDS: [&str; 19] = [
+pub const SYNTAX_KINDS: [&str; 20] = [
     "keyword", "string", "comment", "number", "constant", "function", "operator", "property", "variable", "embedded",
-    "type", "constructor", "punctuation", "escape", "attribute", "tag", "label", "namespace", "special",
+    "type", "constructor", "punctuation", "escape", "attribute", "tag", "label", "namespace", "special", "url",
 ];
 
 /// Build a syntax colour table from (kind, colour) pairs.
-pub fn syntax_table(pairs: &[(&str, Color)]) -> [Option<Color>; 19] {
-    let mut t = [None; 19];
+pub fn syntax_table(pairs: &[(&str, Color)]) -> [Option<Color>; 20] {
+    let mut t = [None; 20];
     for (k, c) in pairs {
         if let Some(i) = SYNTAX_KINDS.iter().position(|x| x == k) {
             t[i] = Some(*c);
@@ -192,7 +192,7 @@ pub fn syntax_table(pairs: &[(&str, Color)]) -> [Option<Color>; 19] {
 }
 
 /// Borland C++'s editor colours on blue.
-fn borland_blue_syntax() -> [Option<Color>; 19] {
+fn borland_blue_syntax() -> [Option<Color>; 20] {
     use vga::*;
     syntax_table(&[
         ("keyword", WHITE),
@@ -208,13 +208,14 @@ fn borland_blue_syntax() -> [Option<Color>; 19] {
         ("escape", LIGHT_RED),
         ("special", LIGHT_RED),
         ("tag", WHITE),
+        ("url", LIGHT_BLUE),
     ])
 }
 
 /// Code on QBasic's blue, its text light grey: comments cyan (not the
 /// text's grey), keywords white, functions yellow (Turbo Pascal's
 /// identifiers), strings light cyan, numbers light green, types magenta.
-fn qbasic_syntax() -> [Option<Color>; 19] {
+fn qbasic_syntax() -> [Option<Color>; 20] {
     use vga::*;
     // (No light grey: the controls and frames are light grey already. Few
     // yellows: keywords only.)
@@ -238,6 +239,7 @@ fn qbasic_syntax() -> [Option<Color>; 19] {
         ("special", LIGHT_RED),
         ("embedded", LIGHT_RED),
         ("tag", YELLOW),
+        ("url", LIGHT_BLUE),
     ])
 }
 
@@ -456,6 +458,7 @@ impl Scheme {
                 ("attribute", GREEN),
                 ("type", BLUE),
                 ("escape", LIGHT_RED),
+                ("url", BLUE),
             ])
         };
         s.diag_error = vga::RED;
@@ -665,6 +668,7 @@ impl Scheme {
                 ("tag", c(0x569CD6)),
                 ("label", c(0xC8C8C8)),
                 ("embedded", c(0xD4D4D4)),
+                ("url", c(0x4DA6FF)),
             ])
         } else {
             syntax_table(&[
@@ -687,6 +691,7 @@ impl Scheme {
                 ("tag", c(0x800000)),
                 ("label", c(0x000000)),
                 ("embedded", c(0x000000)),
+                ("url", c(0x005FB8)),
             ])
         };
         let editor = st(ed_fg, ed_bg);

@@ -32,6 +32,10 @@
 ((bareword) @constant.builtin
   (#match? @constant.builtin "^(True|False|None)$"))
 
+; URLs (https://..., http://...).
+((bareword) @url
+  (#match? @url "^https?://"))
+
 ; \cmd: explicit external command.
 ((bareword) @function.builtin
   (#match? @function.builtin "^\\\\"))

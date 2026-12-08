@@ -23,7 +23,7 @@ use tree_sitter::{Language, Parser, Query, QueryCursor};
 /// Highlight kinds, in the order their indexes are used everywhere.
 pub const KINDS: &[&str] = &[
     "keyword", "string", "comment", "number", "constant", "function", "operator", "property", "variable", "embedded",
-    "type", "constructor", "punctuation", "escape", "attribute", "tag", "label", "namespace", "special",
+    "type", "constructor", "punctuation", "escape", "attribute", "tag", "label", "namespace", "special", "url",
 ];
 
 /// A language's line comment, if it has one.
@@ -1035,7 +1035,8 @@ fn kind_of(name: &str) -> &str {
     match name {
         "text.title" | "markup.heading" => "keyword",
         "text.literal" | "markup.raw" | "markup.raw.block" => "string",
-        "text.uri" | "text.reference" | "markup.link" | "markup.link.url" | "markup.link.label" => "function",
+        "text.uri" | "markup.link.url" => "url",
+        "text.reference" | "markup.link" | "markup.link.label" => "function",
         "text.emphasis" | "text.strong" | "markup.italic" | "markup.bold" => "attribute",
         "markup.list" | "markup.quote" => "punctuation",
         _ => name.split('.').next().unwrap_or(""),

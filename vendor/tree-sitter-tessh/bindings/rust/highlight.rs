@@ -70,6 +70,8 @@ fn tessh_kv(text: &str, s: usize, e: usize, key_kind: &'static str) -> Vec<(usiz
             out.push((val_start, e, "number"));
         } else if (val.starts_with('"') && val.ends_with('"')) || (val.starts_with('\'') && val.ends_with('\'')) {
             out.extend(tessh_string(text, val_start, e));
+        } else if val.starts_with("http://") || val.starts_with("https://") {
+            out.push((val_start, e, "url"));
         }
     }
     out
@@ -151,7 +153,19 @@ fn tessh_string(text: &str, s: usize, e: usize) -> Vec<(usize, usize, &'static s
     } else if heredoc && heredoc_interpolates(text, s) {
         0
     } else {
-        return vec![(s, e, "string")];
+        let inner = t.trim_matches('\'');
+        let k = if inner.starts_with("http://") || inner.starts_with("https://") {
+            "url"
+        } else {
+            "string"
+        };
+        return vec![(s, e, k)];
+    };
+    let inner = &t[q..t.len() - q];
+    let base_kind = if !heredoc && (inner.starts_with("http://") || inner.starts_with("https://")) {
+        "url"
+    } else {
+        "string"
     };
     let b = text.as_bytes();
     let end = e - q;
@@ -267,13 +281,13 @@ fn tessh_string(text: &str, s: usize, e: usize) -> Vec<(usize, usize, &'static s
             continue;
         }
         if start > lit {
-            out.push((lit, start, "string"));
+            out.push((lit, start, base_kind));
         }
         out.extend(code);
         lit = i;
     }
     if e > lit {
-        out.push((lit, e, "string"));
+        out.push((lit, e, base_kind));
     }
     out
 }

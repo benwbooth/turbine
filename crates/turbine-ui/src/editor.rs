@@ -1518,6 +1518,9 @@ impl EditorView {
                                 if k == 0 && s.bold_keywords {
                                     st.attrs.bold = true;
                                 }
+                                if crate::theme::SYNTAX_KINDS.get(k).copied() == Some("url") {
+                                    st.attrs.underline = true;
+                                }
                                 st
                             }
                             None => base,
