@@ -657,7 +657,7 @@ impl Scheme {
                 ("punctuation", c(0xD4D4D4)),
                 ("property", c(0x9CDCFE)),
                 ("variable", c(0x9CDCFE)),
-                ("attribute", c(0x9CDCFE)),
+                ("attribute", c(0xD7BA7D)),
                 ("type", c(0x4EC9B0)),
                 ("constructor", c(0x4EC9B0)),
                 ("namespace", c(0x4EC9B0)),
