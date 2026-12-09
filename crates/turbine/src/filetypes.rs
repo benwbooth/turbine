@@ -68,7 +68,8 @@ pub fn icon(name: &str, dir: bool, open: bool) -> &'static str {
         "r" => "\u{f25d}",
         "jl" => "\u{e624}",
         "pl" | "pm" => "\u{e769}",
-        "sh" | "bash" | "zsh" | "fish" | "ksh" | "ben" | "bensh" | "tsh" | "tessh" | "nu" | "ps1" | "bat" | "cmd" => "\u{f489}",
+        "ben" | "bensh" | "tsh" | "tessh" => "\u{f1b2}",
+        "sh" | "bash" | "zsh" | "fish" | "ksh" | "nu" | "ps1" | "bat" | "cmd" => "\u{f489}",
         "html" | "htm" | "xhtml" => "\u{e736}",
         "css" | "scss" | "sass" | "less" => "\u{e749}",
         "vue" => "\u{e6a0}",
@@ -118,11 +119,11 @@ pub fn colour(name: &str, dir: bool) -> Color {
     }
     match ext_of(name).as_str() {
         "rs" | "java" | "jar" | "class" | "scala" | "rb" | "erl" | "swift" => vga::LIGHT_RED,
-        "py" | "pyi" | "pyw" | "sh" | "bash" | "zsh" | "fish" | "ksh" | "ben" | "bensh" | "tsh" | "tessh" | "nu" | "ps1" | "bat" | "cmd" | "pl" | "pm" | "lua" => vga::LIGHT_GREEN,
+        "py" | "pyi" | "pyw" | "sh" | "bash" | "zsh" | "fish" | "ksh" | "nu" | "ps1" | "bat" | "cmd" | "pl" | "pm" | "lua" => vga::LIGHT_GREEN,
         "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" | "cs" | "zig" | "dart" | "bas" | "bi" | "pas" | "asm" | "s" => vga::LIGHT_BLUE,
         "go" | "md" | "markdown" | "mdx" | "txt" | "rst" | "org" | "tex" | "typ" | "html" | "htm" | "css" | "scss" | "sass" | "vue" | "svelte" | "qml" => vga::WHITE,
         "js" | "mjs" | "cjs" | "jsx" | "ts" | "mts" | "tsx" | "kt" | "kts" | "php" | "hs" | "ml" | "mli" | "ex" | "exs" | "clj" | "cljs" | "jl" | "r" => vga::YELLOW,
-        "json" | "jsonc" | "json5" | "toml" | "yaml" | "yml" | "ini" | "cfg" | "conf" | "nix" | "xml" | "lock" | "env" | "properties" | "sql" => vga::LIGHT_MAGENTA,
+        "json" | "jsonc" | "json5" | "toml" | "yaml" | "yml" | "ini" | "cfg" | "conf" | "nix" | "ben" | "bensh" | "tsh" | "tessh" | "xml" | "lock" | "env" | "properties" | "sql" => vga::LIGHT_MAGENTA,
         "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "svg" | "ico" | "mp3" | "flac" | "ogg" | "wav" | "mp4" | "mkv" | "webm" | "mov" | "pdf" | "ttf" | "otf" => vga::MAGENTA,
         "zip" | "tar" | "gz" | "tgz" | "xz" | "bz2" | "zst" | "7z" | "rar" | "deb" | "rpm" | "iso" => vga::RED,
         "exe" | "com" | "msi" | "appimage" | "so" | "dll" | "o" | "a" | "wasm" => vga::GREEN,
