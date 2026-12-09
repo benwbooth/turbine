@@ -98,7 +98,7 @@ impl Workbench {
     }
 
     /// Restart any running language server whose executable was replaced on disk
-    /// (e.g. `devloop` rebuilding `tessh` or a toolchain update), detected via
+    /// (e.g. `devloop` rebuilding `bensh` or a toolchain update), detected via
     /// `/proc/<pid>/exe` pointing to a ` (deleted)` binary on Linux.
     pub(super) fn lsp_watch_binaries(&mut self) {
         #[cfg(target_os = "linux")]

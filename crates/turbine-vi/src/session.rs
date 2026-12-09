@@ -2,7 +2,7 @@
 //!
 //! The host hands in the text when it changed outside vim (a paste from a
 //! menu, an agent, a reload), sends keys, and reads the text, cursor and
-//! selection back. On top of tessh's engine this adds what a multi-window
+//! selection back. On top of bensh's engine this adds what a multi-window
 //! editor needs: insert-mode editing keys, macros (`q{reg}` … `q`,
 //! `[count]@{reg}`, `@@`), `Ctrl-W` window commands, and ex commands that
 //! act on files and windows ([`Out::Actions`]).

@@ -242,7 +242,7 @@ pub fn default_shell() -> Vec<String> {
 /// The shell started with Turbine's integration (OSC 133 marks): bash with
 /// its own init file (reading the user's first, as a login shell would),
 /// zsh through a ZDOTDIR of Turbine's (reading the user's files). fish 4+
-/// and tessh mark their prompts themselves; others are left as they are.
+/// and bensh mark their prompts themselves; others are left as they are.
 /// TURBINE_SHELL_INTEGRATION=0 turns it off.
 pub fn shell_integration(argv: Vec<String>) -> (Vec<String>, Vec<(String, String)>) {
     if cfg!(windows) || std::env::var("TURBINE_SHELL_INTEGRATION").is_ok_and(|v| v == "0") {

@@ -1,4 +1,4 @@
-//! What a file is, as tessh's viewer tells (by its first bytes, then its
+//! What a file is, as bensh's viewer tells (by its first bytes, then its
 //! name): text Turbine edits, or pictures, PDFs, media, office documents,
 //! archives and other binaries the desktop's own app shows (xdg-open).
 
@@ -20,7 +20,7 @@ fn head(p: &Path) -> Vec<u8> {
 }
 
 /// Text in any encoding: no NUL bytes (but UTF-16), and few control
-/// characters. (Unlike tessh's rule, bytes that aren't UTF-8 are fine:
+/// characters. (Unlike bensh's rule, bytes that aren't UTF-8 are fine:
 /// they're a code page Turbine decodes.)
 pub fn is_text(b: &[u8]) -> bool {
     if b.starts_with(&[0xff, 0xfe]) || b.starts_with(&[0xfe, 0xff]) {

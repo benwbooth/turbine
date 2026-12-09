@@ -3947,7 +3947,7 @@ impl Workbench {
         w.ed.block_comment = lang.as_deref().and_then(turbine_syntax::block_comment).map(|(a, b)| (a.to_string(), b.to_string()));
         w.ed.pairs = turbine_syntax::auto_pairs(lang.as_deref().unwrap_or("text")).to_vec();
         w.ed.auto_close = auto_close;
-        w.ed.colon_indents = matches!(lang.as_deref(), Some("python" | "yaml" | "nim" | "bensh" | "tessh"));
+        w.ed.colon_indents = matches!(lang.as_deref(), Some("python" | "yaml" | "nim" | "bensh" | "bensh"));
         // (A Makefile's recipes start with a tab: its indent is one.)
         w.ed.hard_tabs = lang.as_deref() == Some("make");
         // (Smart indent as the language's indent query has it:
@@ -13988,7 +13988,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         wait_until(&mut wb, "variables", |wb| special(wb, "debug").contains("a: int = 1"));
-        // The Immediate window: tessh's own syntax works there.
+        // The Immediate window: bensh's own syntax works there.
         wb.add_watch("a + b");
         wait_until(&mut wb, "the watch", |wb| special(wb, "debug").contains("a + b: 3"));
         keys(&mut wb, &["F8"]);
