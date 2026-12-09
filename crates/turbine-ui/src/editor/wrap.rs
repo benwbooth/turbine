@@ -9,7 +9,11 @@ use super::*;
 impl EditorView {
     /// The columns a wrapped row holds (0: not wrapping).
     pub(super) fn wrap_width(&self) -> usize {
-        if self.wrap { (self.area.w - self.gutter_width() - 1).max(10) as usize } else { 0 }
+        if !self.wrap {
+            return 0;
+        }
+        let avail = (self.area.w - self.gutter_width() - 1).max(10) as usize;
+        if self.wrap_column > 0 { avail.min(self.wrap_column.max(10)) } else { avail }
     }
 
     /// A line's wrapped rows at `w` columns: each's first column and its
@@ -206,5 +210,26 @@ mod tests {
         assert_eq!(ed.cursor_line_col(), (0, 15));
         assert_eq!(ed.cursor_screen_pos(), Some(crate::geom::Point::new(0, 1)));
         assert_eq!(ed.wrapped_pos(2, 2), Some(31 + 2));
+    }
+
+    #[test]
+    fn wrap_column_bounds_wrapping_and_draws_guide() {
+        let mut ed = EditorView::new(Document::from_str(&format!("{}\nshort\n", "abcdefghij".repeat(3))));
+        ed.wrap = true;
+        ed.wrap_column = 15;
+        ed.line_numbers = false;
+        let mut surf = crate::Surface::new(30, 5);
+        let theme = Theme::default();
+        ed.draw(&mut surf.canvas(), Rect::new(0, 0, 30, 5), &theme, true, true);
+        let t = surf.to_text();
+        let rows: Vec<&str> = t.lines().collect();
+        // Wraps at 15 even though viewport is 30 wide; ↩ sits on the guide column.
+        assert_eq!(rows[0].trim_end(), "abcdefghijabcde↩");
+        assert_eq!(rows[1].chars().nth(15), Some('│'));
+        assert_eq!(rows[2].chars().nth(15), Some('│'));
+        // Narrower viewport than wrap_column still wraps at viewport edge.
+        let mut narrow = crate::Surface::new(12, 5);
+        ed.draw(&mut narrow.canvas(), Rect::new(0, 0, 12, 5), &theme, true, true);
+        assert_eq!(ed.wrap_width(), 11);
     }
 }

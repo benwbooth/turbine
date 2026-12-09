@@ -18,7 +18,7 @@ What Turbine does today (2026-12-01), and what it doesn't yet. The manual
 | Editor: selection, multiple cursors, undo (kept between runs), auto-indent from tree-sitter, folding, minimap, Sticky Scroll, bidi, whitespace, word wrap, snippets (VS Code's JSON too), Emmet (HTML, JSX, CSS) | done |
 | Find/replace in the editor; Find in Files with replace; command palette; quick open (:line, @symbol, #workspace symbol) | done |
 | Encodings: UTF-8/16, DOS code pages, detection, line endings; reopen and save with an encoding | done |
-| Vim mode (turbine-vi, from tessh): operators, text objects, registers, marks, dot, ex (:s :g :norm :sort ranges), macros, Ctrl-W windows, :sp/:vs into editor groups | done |
+| Vim mode (turbine-vi, from bensh): operators, text objects, registers, marks, dot, ex (:s :g :norm :sort ranges), macros, Ctrl-W windows, :sp/:vs into editor groups | done |
 | Keymaps: CUA (DOS), VS Code's (Cursor's), Emacs's and Vim; Keyboard Shortcuts editor (any key, chords of any length, VS Code's keybindings.json) | done |
 | tree-sitter highlighting on a worker thread: built-in grammars + Helix's ~250 on demand | done |
 | LSP: ~25 languages' servers found (or run through `nix shell`), diagnostics, completion, hover, signature help, go to definition/declaration/type/implementations, references, rename, code actions and quick fixes, formatting, inlay hints, semantic tokens, document/workspace symbols, Code Lens, Peek, Call Hierarchy; incremental sync (only the edits sent, where the server takes them) | done |

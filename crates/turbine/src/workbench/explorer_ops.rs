@@ -31,6 +31,7 @@ pub(super) struct ExOps {
     pub menu: Option<ExMenu>,
     pub rx: Option<std::sync::mpsc::Receiver<Done>>,
     pub tx: Option<Sender<Done>>,
+    pub open_with_apps: Vec<crate::filekind::DesktopApp>,
 }
 
 /// The desktop trash (the freedesktop.org spec): `TURBINE_TRASH` for tests,
@@ -127,6 +128,16 @@ impl Workbench {
             Dialog::new(&kind, title).body(ui::input("name", label, value).chars(40)).buttons(vec![ui::button("ok", "O~K~", true), ui::button("cancel", "Cancel", false)])
         };
         match action {
+            "open_external" => {
+                if let Some(p) = path {
+                    self.open_external(&p);
+                }
+            }
+            "open_with" => {
+                if let Some(p) = path {
+                    self.open_with_dialog(&p);
+                }
+            }
             "size" => {
                 let dir = if self.shell.explorer.is_up(row) { None } else { path.clone() };
                 if let Some(d) = dir.filter(|_| is_dir) {
@@ -243,6 +254,26 @@ impl Workbench {
                 Ok(()) => Done::Trashed(p),
                 Err(e) => Done::Failed(format!("Can't move {} to the trash: {e}", p.display())),
             });
+        } else if let Some(p) = kind.strip_prefix("open_with:") {
+            let p = PathBuf::from(p);
+            let cmd = d.value("cmd").unwrap_or_default().trim().to_string();
+            let apps = std::mem::take(&mut self.ex.open_with_apps);
+            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string());
+            if !cmd.is_empty() {
+                match crate::filekind::open_with_exec(&cmd, &p) {
+                    Ok(()) => self.say(format!("Opened {name} with {cmd}")),
+                    Err(e) => self.say(format!("Can't open {name} with {cmd}: {e}")),
+                }
+            } else if let Some(app) = d.selected_index("apps").and_then(|i| apps.get(i)) {
+                if app.exec.is_empty() {
+                    self.open_external(&p);
+                } else {
+                    match crate::filekind::open_with_exec(&app.exec, &p) {
+                        Ok(()) => self.say(format!("Opened {name} with {}", app.name)),
+                        Err(e) => self.say(format!("Can't open {name} with {}: {e}", app.name)),
+                    }
+                }
+            }
         } else {
             return false;
         }
@@ -286,8 +317,59 @@ impl Workbench {
         }
     }
 
+    /// Open a local file or folder in the desktop's default app (xdg-open / open).
+    pub(super) fn open_external(&mut self, p: &Path) {
+        if !turbine_host::fs::local() {
+            self.say("Open externally is only available for local files");
+            return;
+        }
+        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string());
+        match crate::filekind::open_outside(p) {
+            Ok(()) => self.say(format!("Opened {name}")),
+            Err(e) => self.say(format!("Can't open {name}: {e}")),
+        }
+    }
+
+    /// Show the Open With... dialog for a local file or folder.
+    pub(super) fn open_with_dialog(&mut self, p: &Path) {
+        if !turbine_host::fs::local() {
+            self.say("Open With is only available for local files");
+            return;
+        }
+        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string());
+        let mut apps = crate::filekind::apps_for(p);
+        apps.insert(
+            0,
+            crate::filekind::DesktopApp {
+                name: "Default application".into(),
+                exec: String::new(),
+                desktop_id: String::new(),
+            },
+        );
+        let rows: Vec<String> = apps
+            .iter()
+            .map(|a| {
+                let detail = if a.exec.is_empty() {
+                    if cfg!(target_os = "macos") { "open" } else { "xdg-open" }
+                } else {
+                    a.exec.as_str()
+                };
+                format!("{:<24} {detail}", a.name)
+            })
+            .collect();
+        self.ex.open_with_apps = apps;
+        let d = Dialog::new(&format!("open_with:{}", p.display()), &format!("Open \"{name}\" With"))
+            .body(ui::col(vec![
+                ui::input("cmd", "~C~ommand (or pick an app below):", "").chars(50),
+                ui::list("apps", rows, 0).activates().chars(50).lines(10),
+            ]))
+            .buttons(vec![ui::button("ok", "~O~pen", true), ui::button("cancel", "Cancel", false)]);
+        self.dialog = Some(d);
+    }
+
     pub(super) fn open_ex_menu(&mut self, row: usize, at: Point) {
-        let is_root = self.shell.explorer.is_root_row(row) || self.shell.explorer.is_up(row);
+        let is_up = self.shell.explorer.is_up(row);
+        let is_root = self.shell.explorer.is_root_row(row) || is_up;
         let is_extra = self.shell.explorer.path_at(row).is_some_and(|(p, _)| self.shell.explorer.extra.contains(p));
         let is_dir = self.shell.explorer.path_at(row).is_some_and(|(_, d)| *d);
         let mut items: Vec<(&'static str, &'static str, &'static str)> = vec![
@@ -295,6 +377,10 @@ impl Workbench {
             ("New Folder...", "", "new_folder"),
             ("Open in Terminal", "", "terminal"),
         ];
+        if !is_up && self.shell.explorer.path_at(row).is_some() {
+            items.insert(0, ("Open With...", "", "open_with"));
+            items.insert(0, ("Open", "", "open_external"));
+        }
         if is_dir && !is_root {
             items.insert(0, ("Set as Root", "", "set_root"));
         }
@@ -317,7 +403,7 @@ impl Workbench {
         items.push(("Refresh", "", "refresh"));
         items.push(("Collapse All", "", "collapse"));
         let mut popup = ListPopup::new(items.iter().map(|(l, k, _)| (l.to_string(), k.to_string())).collect());
-        popup.max_rows = 12;
+        popup.max_rows = 15;
         popup.place(at, self.screen());
         self.ex.menu = Some(ExMenu { popup, at, row, actions: items.iter().map(|(_, _, a)| *a).collect() });
     }

@@ -167,6 +167,8 @@ pub struct EditorView {
     pub column_mode: bool,
     /// Long lines wrap at the window's edge (View > Word Wrap).
     pub wrap: bool,
+    /// Column to wrap at when `wrap` is on (0: window's edge; >0: bounded by window's edge).
+    pub wrap_column: usize,
     /// Spaces, tabs and line ends drawn faintly (· → ↵).
     pub show_whitespace: bool,
     /// The up-down bar inside the window's last column, not on its edge
@@ -326,6 +328,7 @@ impl EditorView {
             match_brackets: true,
             brackets: Default::default(),
             wrap: false,
+            wrap_column: 0,
             help_look: false,
             tip_look: false,
             found: Vec::new(),
@@ -1204,9 +1207,9 @@ impl EditorView {
     }
 
     pub fn gutter_width(&self) -> i32 {
-        // (The breakpoints' dot column first; a column more for git's
-        // change marks when there are any.)
-        if self.line_numbers { 1 + self.doc.len_lines().to_string().len().max(3) as i32 + 1 + i32::from(!self.git_marks.is_empty()) } else { 0 }
+        // (The breakpoints' dot column and git change-mark column are always
+        // reserved so opening a file or loading git diff never shifts text.)
+        if self.line_numbers { 2 + self.doc.len_lines().to_string().len().max(3) as i32 + 1 } else { 0 }
     }
 
     /// Scroll sideways by some columns, no further than the longest line
@@ -1380,6 +1383,14 @@ impl EditorView {
         let active_guide = if (self.help_look || self.tip_look) { None } else { self.active_guide() };
         let guide = Style { fg: if light_page { crate::theme::vga::LIGHT_GRAY } else { crate::theme::vga::DARK_GRAY }, ..base };
         let guide_on = Style { fg: if light_page { crate::theme::vga::DARK_GRAY } else { crate::theme::vga::LIGHT_GRAY }, ..base };
+        if self.wrap && self.wrap_column > 0 && !(self.help_look || self.tip_look) {
+            let gx = text_x + self.wrap_column.max(10) as i32;
+            if gx < area.x + area.w {
+                for y in area.y..area.y + area.h {
+                    c.print(gx, y, "│", guide);
+                }
+            }
+        }
         let mut marked_rows: Vec<i32> = Vec::new();
         for &li in shown.iter() {
             let wrows = if wrap_w > 0 { self.wrap_rows(li, wrap_w) } else { vec![(0, 0)] };

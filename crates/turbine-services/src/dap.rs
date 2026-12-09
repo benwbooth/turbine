@@ -40,7 +40,7 @@ fn adapter_candidates(lang: &str) -> &'static [Cand] {
         "go" => &[(&["dlv", "dap", "--listen=127.0.0.1:{port}"], true, "launch", "delve go")],
         // (rdbg runs the program and waits for the debugger to connect.)
         "ruby" => &[(&["rdbg", "--open", "--host=127.0.0.1", "--port={port}", "{program}"], true, "attach", "rubyPackages.debug ruby")],
-        "tessh" => &[(&["tessh", "--dap"], false, "launch", "")],
+        "bensh" | "tessh" => &[(&["bensh", "--dap"], false, "launch", ""), (&["tessh", "--dap"], false, "launch", "")],
         // (VS Code's own JavaScript debugger: a parent session starts Node,
         // a child one — startDebugging — debugs it.)
         "javascript" | "typescript" | "tsx" => &[(&["js-debug", "{port}", "127.0.0.1"], true, "launch", "vscode-js-debug nodejs")],
@@ -1049,7 +1049,7 @@ pub fn lang_for_type(kind: &str) -> &'static str {
         "ocaml.earlybird" | "ocaml" => "ocaml",
         "mix_task" => "elixir",
         "rdbg" | "ruby_lsp" => "ruby",
-        "tessh" => "tessh",
+        "bensh" | "tessh" => "bensh",
         _ => "",
     }
 }

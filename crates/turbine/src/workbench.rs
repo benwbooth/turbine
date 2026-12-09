@@ -3947,7 +3947,7 @@ impl Workbench {
         w.ed.block_comment = lang.as_deref().and_then(turbine_syntax::block_comment).map(|(a, b)| (a.to_string(), b.to_string()));
         w.ed.pairs = turbine_syntax::auto_pairs(lang.as_deref().unwrap_or("text")).to_vec();
         w.ed.auto_close = auto_close;
-        w.ed.colon_indents = matches!(lang.as_deref(), Some("python" | "yaml" | "nim" | "tessh"));
+        w.ed.colon_indents = matches!(lang.as_deref(), Some("python" | "yaml" | "nim" | "bensh" | "tessh"));
         // (A Makefile's recipes start with a tab: its indent is one.)
         w.ed.hard_tabs = lang.as_deref() == Some("make");
         // (Smart indent as the language's indent query has it:
@@ -3958,6 +3958,28 @@ impl Workbench {
             learn.push(l.clone());
         }
         w.lang = lang;
+    }
+
+    fn apply_analysis(w: &mut EdWin, version: u64, lines: Option<Vec<turbine_syntax::LineSpans>>, structure: Option<turbine_syntax::Structure>) {
+        w.ed.highlights = lines.unwrap_or_default();
+        if let Some(st) = structure {
+            // (A language with no language server here and no
+            // checker at all: the parse's own syntax errors.)
+            // (A Makefile with .RECIPEPREFIX: its recipes don't start
+            // with tabs, which the grammar doesn't know - no errors from it.)
+            let recipe_prefix = w.lang.as_deref() == Some("make") && w.ed.doc.rope.to_string().contains(".RECIPEPREFIX");
+            let is_asm = w.lang.as_deref().is_some_and(|l| matches!(l, "nasm" | "gas" | "asm"));
+            let parse_checks = !recipe_prefix && w.lsp_key.is_none() && w.special.is_none() && (is_asm || w.lang.as_deref().is_some_and(|l| turbine_services::build::check_tools(l).is_empty()));
+            if parse_checks && version == w.ed.doc.version {
+                w.ed.diagnostics = st
+                    .errors
+                    .iter()
+                    .map(|(line, a, b, msg)| DiagMark { line: *line, start: *a, end: *b, severity: 1, message: format!("{msg} (parse)") })
+                    .collect();
+            }
+            w.ed.structure = turbine_ui::editor::Structure { folds: st.folds, nodes: st.nodes, defs: st.defs };
+            w.ed.structure_version = version;
+        }
     }
 
     /// Detect languages, send changed documents to the highlighter, and
@@ -3992,6 +4014,26 @@ impl Workbench {
             }
             // (Text no grammar covers is coloured too: "text" has none.)
             if w.hl_sent != Some(w.ed.doc.version) && !fixed && (w.lang.is_some() || w.lang_for.is_some() || w.special.is_some()) {
+                // Freshly opened file with a known local grammar: highlight
+                // synchronously within a tight budget so the first frame is
+                // already coloured (no uncoloured flash). Edits and large or
+                // uncached files stay async on the worker thread.
+                if w.ed.highlights.is_empty() && w.ed.doc.rope.len_bytes() <= 256 * 1024 {
+                    if let Some(lang) = w.lang.as_deref() {
+                        let text = w.ed.doc.rope.to_string();
+                        let fast = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            turbine_syntax::analyze_local(lang, &text, Duration::from_millis(40))
+                        }))
+                        .ok()
+                        .flatten();
+                        if let Some((lines, st)) = fast {
+                            let v = w.ed.doc.version;
+                            Self::apply_analysis(w, v, Some(lines), Some(st));
+                            w.hl_sent = Some(v);
+                            continue;
+                        }
+                    }
+                }
                 if w.lang.is_none() && w.lang_fixed.is_none() && w.special.is_none() {
                     self.highlighter.request_detect(w.win.id as u64, w.ed.doc.version, w.ed.doc.path.clone(), w.ed.doc.rope.to_string());
                 } else {
@@ -4010,25 +4052,7 @@ impl Workbench {
                         Self::apply_lang(w, Some(det), auto_close, &mut learn);
                     }
                 }
-                w.ed.highlights = r.lines.unwrap_or_default();
-                if let Some(st) = r.structure {
-                    // (A language with no language server here and no
-                    // checker at all: the parse's own syntax errors.)
-                    // (A Makefile with .RECIPEPREFIX: its recipes don't start
-                    // with tabs, which the grammar doesn't know - no errors from it.)
-                    let recipe_prefix = w.lang.as_deref() == Some("make") && w.ed.doc.rope.to_string().contains(".RECIPEPREFIX");
-                    let is_asm = w.lang.as_deref().is_some_and(|l| matches!(l, "nasm" | "gas" | "asm"));
-                    let parse_checks = !recipe_prefix && w.lsp_key.is_none() && w.special.is_none() && (is_asm || w.lang.as_deref().is_some_and(|l| turbine_services::build::check_tools(l).is_empty()));
-                    if parse_checks && r.version == w.ed.doc.version {
-                        w.ed.diagnostics = st
-                            .errors
-                            .iter()
-                            .map(|(line, a, b, msg)| DiagMark { line: *line, start: *a, end: *b, severity: 1, message: format!("{msg} (parse)") })
-                            .collect();
-                    }
-                    w.ed.structure = turbine_ui::editor::Structure { folds: st.folds, nodes: st.nodes, defs: st.defs };
-                    w.ed.structure_version = r.version;
-                }
+                Self::apply_analysis(w, r.version, r.lines, r.structure);
             }
         }
         for l in learn {
@@ -9184,6 +9208,18 @@ mod tests {
     }
 
     #[test]
+    fn opening_a_file_highlights_on_the_first_tick() {
+        let (dir, mut wb) = project("firsttickhl");
+        wb.open_path(&dir.join("src/main.rs"));
+        wb.tick(Instant::now());
+        let w = wb.windows.last().unwrap();
+        assert_eq!(w.lang.as_deref(), Some("rust"));
+        assert!(!w.ed.highlights.is_empty(), "highlighted on the very first tick without an uncolored frame");
+        assert_eq!(wb.hl_pending, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn rust_file_is_highlighted_in_borland_colours() {
         let dir = std::env::temp_dir().join(format!("turbine-hl-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -13773,7 +13809,7 @@ mod tests {
             None => panic!("no list"),
         };
         let at = items.iter().position(|t| t == "Debugging").unwrap();
-        assert!(items.iter().any(|t| t.trim() == "tessh"));
+        assert!(items.iter().any(|t| t.trim() == "bensh"));
         for _ in 0..at {
             keys(&mut wb, &["Down"]);
         }
@@ -13838,17 +13874,17 @@ mod tests {
             Some(v) => v,
             None => panic!(),
         };
-        let i = items.iter().position(|t| t == "tessh").unwrap();
+        let i = items.iter().position(|t| t == "bensh").unwrap();
         for p in &mut d.controls {
             if let turbine_ui::dialog::Control::List { selected, .. } = &mut p.control {
                 *selected = i;
             }
         }
         wb.finish_dialog(d, Some("ok".into()));
-        wait_until(&mut wb, "tessh", |wb| wb.windows.last().unwrap().lang.as_deref() == Some("tessh"));
+        wait_until(&mut wb, "bensh", |wb| wb.windows.last().unwrap().lang.as_deref() == Some("bensh"));
         run(&mut wb, json!({"cmd": "type", "text": "print(1)\n"}));
         wb.tick(Instant::now());
-        assert_eq!(wb.windows.last().unwrap().lang.as_deref(), Some("tessh"));
+        assert_eq!(wb.windows.last().unwrap().lang.as_deref(), Some("bensh"));
     }
 
     #[test]
@@ -13922,11 +13958,11 @@ mod tests {
     }
 
     #[test]
-    fn debugging_a_tessh_script() {
-        // (Needs a tessh with --dap.)
-        let has = std::process::Command::new("tessh").arg("--help").output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("--dap"));
+    fn debugging_a_bensh_script() {
+        // (Needs a bensh with --dap.)
+        let has = std::process::Command::new("bensh").arg("--help").output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("--dap"));
         if !has {
-            eprintln!("skipped: no tessh --dap");
+            eprintln!("skipped: no bensh --dap");
             return;
         }
         let dir = std::env::temp_dir().join(format!("turbine-tsh-{}", std::process::id()));
@@ -13938,7 +13974,7 @@ mod tests {
         wb.driver.cps = 0.0;
         wb.dispatch(Event::Resize(100, 30));
         let special = |wb: &Workbench, k: &str| wb.windows.iter().find(|w| w.special == Some(k)).map(|w| w.ed.doc.rope.to_string()).unwrap_or_default();
-        wait_until(&mut wb, "tessh", |wb| wb.windows[0].lang.as_deref() == Some("tessh"));
+        wait_until(&mut wb, "bensh", |wb| wb.windows[0].lang.as_deref() == Some("bensh"));
         // A breakpoint in add, only when a is 1.
         wb.goto_file(&f, Some(2), 0);
         keys(&mut wb, &["Ctrl+Shift+F8"]);

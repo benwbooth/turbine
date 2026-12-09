@@ -26,6 +26,8 @@ pub fn icon(name: &str, dir: bool, open: bool) -> &'static str {
     match lower.as_str() {
         "makefile" | "gnumakefile" | "justfile" => return "\u{e779}",
         "dockerfile" | "containerfile" => return "\u{f308}",
+        _ if lower.starts_with("makefile.") || lower.starts_with("gnumakefile.") || lower.starts_with("justfile.") => return "\u{e779}",
+        _ if lower.starts_with("dockerfile.") || lower.starts_with("containerfile.") => return "\u{f308}",
         "license" | "licence" | "copying" => return "\u{e60a}",
         "readme" | "readme.md" => return "\u{eb33}",
         "cargo.toml" | "cargo.lock" => return "\u{e7a8}",
@@ -66,7 +68,7 @@ pub fn icon(name: &str, dir: bool, open: bool) -> &'static str {
         "r" => "\u{f25d}",
         "jl" => "\u{e624}",
         "pl" | "pm" => "\u{e769}",
-        "sh" | "bash" | "zsh" | "fish" | "ksh" | "tsh" | "tessh" | "nu" | "ps1" | "bat" | "cmd" => "\u{f489}",
+        "sh" | "bash" | "zsh" | "fish" | "ksh" | "ben" | "bensh" | "tsh" | "tessh" | "nu" | "ps1" | "bat" | "cmd" => "\u{f489}",
         "html" | "htm" | "xhtml" => "\u{e736}",
         "css" | "scss" | "sass" | "less" => "\u{e749}",
         "vue" => "\u{e6a0}",
@@ -105,12 +107,18 @@ pub fn colour(name: &str, dir: bool) -> Color {
         return vga::LIGHT_CYAN;
     }
     let lower = name.to_ascii_lowercase();
-    if matches!(lower.as_str(), "makefile" | "dockerfile" | "justfile" | "containerfile") {
+    if matches!(lower.as_str(), "makefile" | "gnumakefile" | "dockerfile" | "justfile" | "containerfile")
+        || lower.starts_with("makefile.")
+        || lower.starts_with("gnumakefile.")
+        || lower.starts_with("dockerfile.")
+        || lower.starts_with("containerfile.")
+        || lower.starts_with("justfile.")
+    {
         return vga::LIGHT_GREEN;
     }
     match ext_of(name).as_str() {
         "rs" | "java" | "jar" | "class" | "scala" | "rb" | "erl" | "swift" => vga::LIGHT_RED,
-        "py" | "pyi" | "pyw" | "sh" | "bash" | "zsh" | "fish" | "ksh" | "tsh" | "tessh" | "nu" | "ps1" | "bat" | "cmd" | "pl" | "pm" | "lua" => vga::LIGHT_GREEN,
+        "py" | "pyi" | "pyw" | "sh" | "bash" | "zsh" | "fish" | "ksh" | "ben" | "bensh" | "tsh" | "tessh" | "nu" | "ps1" | "bat" | "cmd" | "pl" | "pm" | "lua" => vga::LIGHT_GREEN,
         "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" | "cs" | "zig" | "dart" | "bas" | "bi" | "pas" | "asm" | "s" => vga::LIGHT_BLUE,
         "go" | "md" | "markdown" | "mdx" | "txt" | "rst" | "org" | "tex" | "typ" | "html" | "htm" | "css" | "scss" | "sass" | "vue" | "svelte" | "qml" => vga::WHITE,
         "js" | "mjs" | "cjs" | "jsx" | "ts" | "mts" | "tsx" | "kt" | "kts" | "php" | "hs" | "ml" | "mli" | "ex" | "exs" | "clj" | "cljs" | "jl" | "r" => vga::YELLOW,

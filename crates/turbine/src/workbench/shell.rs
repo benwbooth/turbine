@@ -61,6 +61,7 @@ pub(super) struct Shell {
     pub chat_agent: bool,
     /// Long lines wrap (new editors too).
     pub word_wrap: bool,
+    pub word_wrap_column: usize,
     /// The preview tab (VS Code's): a file clicked once in the Explorer
     /// opens here and the next one replaces it, until it's kept (edited,
     /// double-clicked, or its tab double-clicked).
@@ -149,6 +150,7 @@ impl Shell {
             explicit_project,
             chat_agent: false,
             word_wrap: false,
+            word_wrap_column: 90,
             preview_tab: None,
             tab_click: None,
             tab_more: Vec::new(),
@@ -1503,6 +1505,12 @@ impl Workbench {
                 ListOut::Activated(i) => {
                     if let Some(p) = self.shell.explorer.activate(i) {
                         self.goto_file(&p, None, 0);
+                        self.keep_preview();
+                    }
+                }
+                ListOut::Selected(i) => {
+                    if let Some(p) = self.shell.explorer.file_at(i) {
+                        self.preview_file(&p);
                     }
                 }
                 ListOut::Collapse(i) => self.shell.explorer.collapse(i),
@@ -2663,6 +2671,8 @@ pub(super) const PALETTE_ONLY: &[(&str, &str, &str)] = &[
     ("View: Close All Editors in Group", "", "tab.close_all"),
     ("File: Copy Path of Active File", "", "tab.copy_path"),
     ("File: Copy Relative Path of Active File", "", "tab.copy_relative"),
+    ("File: Open Externally", "", "tab.open_external"),
+    ("File: Open With...", "", "tab.open_with"),
     ("File: Reveal Active File in Explorer View", "", "tab.reveal"),
     ("Editor: Show Hover", "Ctrl+K Ctrl+I", "lsp.hover"),
     ("File: Change End of Line Sequence", "", "file.line_ending"),

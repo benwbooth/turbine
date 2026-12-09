@@ -2,6 +2,7 @@
 //! and talks to the UI thread only through channels, polled on ticks.
 
 pub mod ai;
+pub mod asm;
 pub mod build;
 pub mod cli_agent;
 pub mod dap;

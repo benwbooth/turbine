@@ -304,18 +304,26 @@ impl Workbench {
         // (The menus show the default chords even with no file of yours.)
         self.apply_user_keys();
         let Some(p) = self.look_path.as_ref().and_then(|p| p.parent()).map(|d| d.join("keybindings.json")) else { return };
+        self.disk.keys_seen = std::fs::metadata(&p).ok().and_then(|m| Some((m.modified().ok()?, m.len())));
         let Ok(text) = std::fs::read_to_string(&p) else { return };
-        // (Comments allowed, as VS Code's file has them.)
-        let text: String = text.lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
-        let Ok(Value::Array(a)) = serde_json::from_str::<Value>(&text) else { return };
-        self.user_keys = a.iter().filter_map(|v| Some((v["key"].as_str()?.to_string(), v["command"].as_str()?.to_string()))).collect();
-        self.apply_user_keys();
+        self.disk.keys_text = Some(text.clone());
+        self.apply_user_keys_text(&text);
     }
 
-    fn save_user_keys(&self) {
+    pub(super) fn apply_user_keys_text(&mut self, text: &str) -> bool {
+        // (Comments allowed, as VS Code's file has them.)
+        let stripped: String = text.lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
+        let Ok(Value::Array(a)) = serde_json::from_str::<Value>(&stripped) else { return false };
+        self.user_keys = a.iter().filter_map(|v| Some((v["key"].as_str()?.to_string(), v["command"].as_str()?.to_string()))).collect();
+        self.apply_user_keys();
+        true
+    }
+
+    fn save_user_keys(&mut self) {
         let Some(p) = self.look_path.as_ref().and_then(|p| p.parent()).map(|d| d.join("keybindings.json")) else { return };
         let v: Vec<Value> = self.user_keys.iter().map(|(k, c)| json!({"key": k, "command": c})).collect();
         let text = format!("// Turbine's keys you've changed (Options > Preferences > Keyboard Shortcuts)\n{}\n", serde_json::to_string_pretty(&v).unwrap_or_default());
+        self.disk.keys_text = Some(text.clone());
         std::thread::spawn(move || super::write_whole(&p, &text));
     }
 

@@ -210,7 +210,8 @@ impl Workbench {
         std::thread::spawn(move || {
             let r = turbine_host::fs::read_to_string(&path).ok().filter(|t| t.len() < 8 << 20).map(|text| {
                 let first = text.lines().next().unwrap_or("");
-                let hl = turbine_syntax::detect(Some(&path), first).and_then(|l| turbine_syntax::highlight(&l, &text, Duration::from_millis(400))).unwrap_or_default();
+                let lang = turbine_syntax::detect(Some(&path), first).or_else(|| turbine_syntax::detect_content(Some(&path), &text));
+                let hl = lang.and_then(|l| turbine_syntax::highlight(&l, &text, Duration::from_millis(400))).unwrap_or_default();
                 (path, Document::from_str(&text), hl)
             });
             let _ = tx.send(r);

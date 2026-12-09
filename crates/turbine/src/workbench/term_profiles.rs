@@ -48,7 +48,7 @@ pub(super) struct TermProfiles {
 }
 
 /// Shells worth offering, looked for on PATH as well as in /etc/shells.
-const SHELLS: &[&str] = &["bash", "zsh", "fish", "nu", "tessh", "pwsh", "xonsh", "elvish", "ksh", "dash", "sh"];
+const SHELLS: &[&str] = &["bash", "zsh", "fish", "nu", "bensh", "tessh", "pwsh", "xonsh", "elvish", "ksh", "dash", "sh"];
 
 /// The shells on this machine, one per name, in SHELLS' order.
 fn detect() -> Vec<Profile> {

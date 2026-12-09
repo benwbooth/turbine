@@ -114,6 +114,7 @@ pub(super) fn settings_of(text: &str) -> Value {
             ),
             "editor.renderWhitespace" => ("show_whitespace", on(x).map(Value::from)),
             "editor.wordWrap" => ("word_wrap", on(x).map(Value::from)),
+            "editor.wordWrapColumn" => ("word_wrap_column", x.as_u64().map(Value::from)),
             "editor.lineNumbers" => ("line_numbers", on(x).map(Value::from)),
             "editor.bracketPairColorization.enabled" => ("rainbow_brackets", x.as_bool().map(Value::from)),
             "editor.guides.indentation" => ("indent_guides", x.as_bool().map(Value::from)),
@@ -252,7 +253,7 @@ impl Workbench {
     }
 
     /// A workspace's settings put in place (Null: none, yours back).
-    fn workspace_settings(&mut self, overrides: Value) {
+    pub(super) fn workspace_settings(&mut self, overrides: Value) {
         // (The last workspace's taken away first: yours as they were.)
         let user = std::mem::replace(&mut self.workspace.user, Value::Null);
         if user.is_object() {

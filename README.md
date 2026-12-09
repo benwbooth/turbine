@@ -88,7 +88,7 @@ comes back once the action has finished on screen.
   visual line/block and replace modes; operators, motions, text objects and
   surround; registers, marks, dot repeat, macros; the `:` command line with
   ranges, `:s`, `:g`, `:norm`, `:sort`; `:e`/`:w`/`:q`/`:sp`/`:bn` and
-  `Ctrl-W` work on Turbine's windows. The engine comes from tessh's editor.
+  `Ctrl-W` work on Turbine's windows. The engine comes from bensh's editor.
 - Editing: graphemes, wide characters, selection, clipboard, undo/redo,
   auto-indent, overwrite mode
 - Syntax highlighting with tree-sitter in Borland's colours: 18 grammars

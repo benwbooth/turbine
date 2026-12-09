@@ -63,9 +63,10 @@ impl Workbench {
     /// replacing the file there (unless that one was kept or changed).
     pub(super) fn preview_file(&mut self, p: &Path) {
         let want = Self::canon(p);
-        // (Open already: just to the front.)
+        // (Open already: just to the front, keeping focus in the Explorer.)
         if self.windows.iter().any(|w| w.dock.is_none() && w.ed.doc.path.as_ref().is_some_and(|q| Self::canon(q) == want)) {
             self.goto_file(p, None, 0);
+            self.shell.focus = shell::Focus::View(crate::dock::Tab::Explorer);
             return;
         }
         if let Some(id) = self.shell.preview_tab {

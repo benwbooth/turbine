@@ -5,6 +5,7 @@
 //! (box drawing), then `chardetng` for everything the web knows about.
 
 use encoding_rs::Encoding;
+use std::path::Path;
 
 /// A text encoding Turbine can read and write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,8 +126,22 @@ pub struct Decoded {
     pub lossy: bool,
 }
 
+/// Names that are DOS art (CP437) by convention, matching grove.
+fn dos_name(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .is_some_and(|e| matches!(e.as_str(), "nfo" | "diz" | "ans" | "asc"))
+}
+
 /// Detect the encoding of `bytes` without decoding.
 pub fn detect(bytes: &[u8]) -> (TextEncoding, bool) {
+    detect_for(bytes, None)
+}
+
+/// Detect the encoding of `bytes`, using `path`'s extension when present
+/// (e.g. `.nfo`, `.diz`, `.asc`, `.ans` assume CP437 if not valid UTF-8/UTF-16).
+pub fn detect_for(bytes: &[u8], path: Option<&Path>) -> (TextEncoding, bool) {
     if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
         return (TextEncoding::Utf8, true);
     }
@@ -142,7 +157,7 @@ pub fn detect(bytes: &[u8]) -> (TextEncoding, bool) {
     if std::str::from_utf8(bytes).is_ok() {
         return (TextEncoding::Utf8, false);
     }
-    if looks_like_dos(bytes) {
+    if path.is_some_and(dos_name) || looks_like_dos(bytes) {
         return (TextEncoding::Dos(CodePage::Cp437), false);
     }
     let mut det = chardetng::EncodingDetector::new();
@@ -189,7 +204,12 @@ fn looks_like_dos(bytes: &[u8]) -> bool {
 
 /// Decode a file's bytes, detecting the encoding.
 pub fn decode(bytes: &[u8]) -> Decoded {
-    let (enc, bom) = detect(bytes);
+    decode_for(bytes, None)
+}
+
+/// Decode a file's bytes, using `path`'s extension to help detect the encoding.
+pub fn decode_for(bytes: &[u8], path: Option<&Path>) -> Decoded {
+    let (enc, bom) = detect_for(bytes, path);
     decode_as(bytes, enc, bom)
 }
 
@@ -369,5 +389,19 @@ mod tests {
     fn utf16_no_bom() {
         let bytes: Vec<u8> = "hello world".encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
         assert_eq!(decode(&bytes).text, "hello world");
+    }
+
+    #[test]
+    fn dos_art_extensions_assume_cp437() {
+        // Fewer than 4 high bytes (or non-box CP437 bytes like 0xFE '■'):
+        // looks_like_dos alone wouldn't fire, so extension decides CP437.
+        for ext in ["info.nfo", "FILE_ID.DIZ", "art.asc", "banner.ans"] {
+            let d = decode_for(&[b' ', 0xB0, 0xFE, b' '], Some(Path::new(ext)));
+            assert_eq!(d.encoding, TextEncoding::Dos(CodePage::Cp437), "{ext}");
+            assert_eq!(d.text, " ░■ ");
+        }
+        // Valid UTF-8 .nfo stays UTF-8.
+        let d = decode_for("╔══╗".as_bytes(), Some(Path::new("utf8.nfo")));
+        assert_eq!(d.encoding, TextEncoding::Utf8);
     }
 }

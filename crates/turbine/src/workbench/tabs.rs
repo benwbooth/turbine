@@ -24,6 +24,8 @@ impl Workbench {
         ];
         items.push(if pinned { ("Unpin", "", "tab.pin") } else { ("Pin", "", "tab.pin") });
         if has_path {
+            items.push(("Open", "", "tab.open_external"));
+            items.push(("Open With...", "", "tab.open_with"));
             items.push(("Copy Path", "", "tab.copy_path"));
             items.push(("Copy Relative Path", "", "tab.copy_relative"));
             items.push(("Reveal in Explorer View", "", "tab.reveal"));
@@ -31,7 +33,7 @@ impl Workbench {
         items.push(("Split Right", "", "tab.split_right"));
         items.push(("Reopen Closed Editor", "Ctrl+Shift+T", "editor.reopen"));
         let mut popup = ListPopup::new(items.iter().map(|(l, k, _)| (l.to_string(), k.to_string())).collect());
-        popup.max_rows = 14;
+        popup.max_rows = 16;
         popup.place(p, self.screen());
         self.ed_menu = Some((popup, p, items.iter().map(|i| i.2).collect()));
     }
@@ -112,6 +114,18 @@ impl Workbench {
                     let text = if cmd == "tab.copy_relative" { p.strip_prefix(root).unwrap_or(&p).display().to_string() } else { p.display().to_string() };
                     self.clipboard = text.clone();
                     self.say(format!("Copied {text}"));
+                }
+            }
+            "tab.open_external" => {
+                let path = target.and_then(|id| self.windows.iter().find(|w| w.win.id == id)).and_then(|w| w.ed.doc.path.clone());
+                if let Some(p) = path {
+                    self.open_external(&p);
+                }
+            }
+            "tab.open_with" => {
+                let path = target.and_then(|id| self.windows.iter().find(|w| w.win.id == id)).and_then(|w| w.ed.doc.path.clone());
+                if let Some(p) = path {
+                    self.open_with_dialog(&p);
                 }
             }
             "tab.reveal" => {

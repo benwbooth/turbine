@@ -138,8 +138,8 @@ fn candidates(lang: &str) -> &'static [&'static [&'static str]] {
         "lean" => &[&["lake", "serve"]],
         "gdscript" => &[],
         "just" => &[&["just-lsp"]],
-        // (tessh's own: `tessh --lsp`, in the tessh that runs and checks the file.)
-        "tessh" => &[&["tessh", "--lsp"]],
+        // (bensh's own: `bensh --lsp`, with fallback to legacy `tessh --lsp`.)
+        "bensh" | "tessh" => &[&["bensh", "--lsp"], &["tessh", "--lsp"]],
         "awk" => &[&["awk-language-server"]],
         "hare" => &[],
         "jsonnet" => &[&["jsonnet-language-server"]],

@@ -257,18 +257,34 @@ fn unpack(archive: &Path, members: &[String]) -> Result<(), String> {
         let rel = &m[i + "/runtime/".len()..];
         let (from, to) = (tmp.join(m), own.join(rel));
         if from.is_file() {
-            let _ = std::fs::create_dir_all(to.parent().unwrap());
-            std::fs::copy(&from, &to).map_err(|e| e.to_string())?;
+            let parent = to.parent().unwrap();
+            let _ = std::fs::create_dir_all(parent);
+            // (Stage beside `to` and rename so a live mmap'd .so is never
+            // truncated in place while another thread runs dlopen/dlsym.)
+            let fname = to.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
+            let stage = parent.join(format!(".{fname}.tmp-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
+            let res = std::fs::copy(&from, &stage).and_then(|_| std::fs::rename(&stage, &to));
+            if let Err(e) = res {
+                let _ = std::fs::remove_file(&stage);
+                let _ = std::fs::remove_dir_all(&tmp);
+                return Err(e.to_string());
+            }
         }
     }
     let _ = std::fs::remove_dir_all(&tmp);
     Ok(())
 }
 
+fn ensure_lock() -> &'static std::sync::Mutex<()> {
+    static LOCK: OnceLock<std::sync::Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| std::sync::Mutex::new(()))
+}
+
 /// Make a language usable: unpack its grammar and queries (and the queries
 /// they inherit) from Helix's archive, fetching that first if need be.
 /// Ok(true) when something was added.
 pub fn ensure(name: &str) -> Result<bool, String> {
+    let _guard = ensure_lock().lock().unwrap_or_else(|e| e.into_inner());
     let r = ensure_files(name);
     // (Tried now, so it's ready, or known to be left alone, when this returns.)
     if grammar_file(name).is_some() {
@@ -315,6 +331,7 @@ fn ensure_files(name: &str) -> Result<bool, String> {
 
 /// Everything at once (for working offline): every grammar and query.
 pub fn ensure_all() -> Result<usize, String> {
+    let _guard = ensure_lock().lock().unwrap_or_else(|e| e.into_inner());
     let archive = archive()?;
     let index = archive_index(&archive)?;
     let members: Vec<String> = index.into_iter().filter(|m| !m.ends_with('/')).collect();
@@ -505,15 +522,24 @@ mod trial_child {
 }
 
 fn load_unchecked(name: &str) -> Option<Language> {
+    static LOADED: OnceLock<std::sync::Mutex<std::collections::HashMap<String, Option<Language>>>> = OnceLock::new();
+    let mut cache = LOADED.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(lang) = cache.get(name) {
+        return lang.clone();
+    }
     let file = grammar_file(name)?;
-    let lib = unsafe { libloading::Library::new(&file) }.ok()?;
-    let lib: &'static libloading::Library = Box::leak(Box::new(lib));
-    let sym = format!("tree_sitter_{}", name.replace('-', "_"));
-    let f: libloading::Symbol<'static, unsafe extern "C" fn() -> *const ()> = unsafe { lib.get(sym.as_bytes()) }.ok()?;
-    let lang: Language = unsafe { tree_sitter_language::LanguageFn::from_raw(*f) }.into();
-    // A grammar from a tree-sitter this one can't read is left alone.
-    let v = lang.abi_version();
-    (tree_sitter::MIN_COMPATIBLE_LANGUAGE_VERSION..=tree_sitter::LANGUAGE_VERSION).contains(&v).then_some(lang)
+    let lang = (|| {
+        let lib = unsafe { libloading::Library::new(&file) }.ok()?;
+        let lib: &'static libloading::Library = Box::leak(Box::new(lib));
+        let sym = format!("tree_sitter_{}", name.replace('-', "_"));
+        let f: libloading::Symbol<'static, unsafe extern "C" fn() -> *const ()> = unsafe { lib.get(sym.as_bytes()) }.ok()?;
+        let lang: Language = unsafe { tree_sitter_language::LanguageFn::from_raw(*f) }.into();
+        // A grammar from a tree-sitter this one can't read is left alone.
+        let v = lang.abi_version();
+        (tree_sitter::MIN_COMPATIBLE_LANGUAGE_VERSION..=tree_sitter::LANGUAGE_VERSION).contains(&v).then_some(lang)
+    })();
+    cache.insert(name.to_string(), lang.clone());
+    lang
 }
 
 #[cfg(test)]

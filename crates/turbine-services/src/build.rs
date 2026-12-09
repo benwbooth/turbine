@@ -243,7 +243,7 @@ fn check_candidates(lang: &str, file: &Path, root: &Path) -> Vec<(&'static str, 
         "bash" => vec![("shellcheck", format!("shellcheck -f gcc {f}")), ("bash", format!("bash -n {f}"))],
         "fish" => vec![("fish", format!("fish -n {f}"))],
         "zsh" => vec![("zsh", format!("zsh -n {f}"))],
-        "tessh" => vec![("tessh", format!("tessh --check {f}"))],
+        "bensh" | "tessh" => vec![("bensh", format!("bensh --check {f}"))],
         "lua" => vec![("luac", format!("luac -p {f}")), ("luacheck", format!("luacheck --formatter plain {f}"))],
         "ruby" => vec![("ruby", format!("ruby -wc {f}"))],
         "perl" => vec![("perl", format!("perl -c {f}"))],
@@ -317,7 +317,7 @@ pub fn run_command(lang: &str, file: &Path, root: &Path) -> Option<String> {
         "bash" => vec![("bash", format!("bash {f}"))],
         "zsh" => vec![("zsh", format!("zsh {f}"))],
         "fish" => vec![("fish", format!("fish {f}"))],
-        "tessh" => vec![("tessh", format!("tessh {f}"))],
+        "bensh" | "tessh" => vec![("bensh", format!("bensh {f}"))],
         "nu" => vec![("nu", format!("nu {f}"))],
         "elvish" => vec![("elvish", format!("elvish {f}"))],
         "powershell" => vec![("pwsh", format!("pwsh -File {f}"))],
@@ -703,16 +703,16 @@ mod tessh_tests {
 
     /// tessh's checker and guides, when tessh is installed.
     #[test]
-    fn tessh_check_and_guides() {
-        if !on_path("tessh") {
+    fn bensh_check_and_guides() {
+        if !on_path("bensh") {
             return;
         }
-        let dir = std::env::temp_dir().join(format!("turbine-tessh-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("turbine-bensh-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let f = dir.join("bad.tsh");
+        let f = dir.join("bad.ben");
         std::fs::write(&f, "def f x\n    print (1 +\n").unwrap();
-        let cmd = check_command("tessh", &f, &dir).unwrap();
-        assert!(cmd.starts_with("tessh --check"));
+        let cmd = check_command("bensh", &f, &dir).unwrap();
+        assert!(cmd.starts_with("bensh --check"));
         let r = spawn(&cmd, &dir);
         let mut p = ProblemParser::new(&dir);
         let mut probs = Vec::new();
@@ -724,10 +724,10 @@ mod tessh_tests {
         }
         assert!(!probs.is_empty(), "tessh --check found nothing");
         assert_eq!(probs[0].path, std::fs::canonicalize(&f).unwrap());
-        let md = crate::guides::guide_markdown("tessh", false).unwrap();
-        assert!(md.starts_with("# tessh guide"), "{}", &md[..80.min(md.len())]);
-        let adv = crate::guides::guide_markdown("tessh-advanced", false).unwrap();
-        assert!(adv.contains("Advanced tessh Scripting Guide"));
+        let md = crate::guides::guide_markdown("bensh", false).unwrap();
+        assert!(md.starts_with("# bensh guide"), "{}", &md[..80.min(md.len())]);
+        let adv = crate::guides::guide_markdown("bensh-advanced", false).unwrap();
+        assert!(adv.contains("Advanced bensh Scripting Guide"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

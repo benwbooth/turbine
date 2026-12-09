@@ -31,7 +31,7 @@ pub fn line_comment(lang: &str) -> Option<&'static str> {
     Some(match lang {
         "rust" | "c" | "cpp" | "java" | "javascript" | "typescript" | "tsx" | "go" | "c-sharp" | "kotlin" | "swift" | "dart" | "zig" | "php" | "qml" | "scala"
         | "jsonc" | "glsl" | "wgsl" | "proto" => "//",
-        "python" | "bash" | "ruby" | "yaml" | "toml" | "nix" | "make" | "cmake" | "perl" | "r" | "elixir" | "julia" | "dockerfile" | "fish" | "tessh"
+        "python" | "bash" | "ruby" | "yaml" | "toml" | "nix" | "make" | "cmake" | "perl" | "r" | "elixir" | "julia" | "dockerfile" | "fish" | "bensh" | "tessh"
         | "nim" | "powershell" | "gdscript" => "#",
         "lua" | "haskell" | "sql" | "elm" | "ada" => "--",
         "lisp" | "scheme" | "clojure" | "commonlisp" | "racket" | "fennel" | "ini" | "asm" | "nasm" => ";",
@@ -62,7 +62,7 @@ pub fn block_comment(lang: &str) -> Option<(&'static str, &'static str)> {
         "powershell" => ("<#", "#>"),
         "ruby" => ("=begin", "=end"),
         "perl" => ("=pod", "=cut"),
-        "tessh" => return None,
+        "bensh" | "tessh" => return None,
         other => return helix_langs::block_comment(other),
     })
 }
@@ -104,7 +104,8 @@ pub const BUILTIN: &[(&str, &str)] = &[
     ("ruby", "Ruby"),
     ("rust", "Rust"),
     ("sql", "SQL"),
-    ("tessh", "tessh"),
+    ("bensh", "bensh"),
+    ("tessh", "bensh"),
     ("toml", "TOML"),
     ("typescript", "TypeScript"),
     ("tsx", "TSX"),
@@ -147,7 +148,7 @@ pub fn detect(path: Option<&Path>, first_line: &str) -> Option<String> {
             "cargo.lock" => Some("toml"),
             "flake.lock" | "package-lock.json" => Some("json"),
             ".bashrc" | ".bash_profile" | ".profile" | ".zshrc" | ".zprofile" | ".zshenv" | "pkgbuild" | ".envrc" => Some("bash"),
-            "login.tsh" | "rc.tsh" | "logout.tsh" => Some("tessh"),
+            "login.ben" | "rc.ben" | "logout.ben" | "login.tsh" | "rc.tsh" | "logout.tsh" => Some("bensh"),
             "justfile" | ".justfile" => Some("just"),
             "meson.build" => Some("meson"),
             "go.mod" => Some("gomod"),
@@ -190,7 +191,7 @@ pub fn detect(path: Option<&Path>, first_line: &str) -> Option<String> {
             "md" | "markdown" | "mdx" => "markdown",
             "sh" | "bash" | "zsh" | "ksh" | "dash" => "bash",
             "fish" => "fish",
-            "tsh" | "tessh" => "tessh",
+            "ben" | "bensh" | "tsh" | "tessh" => "bensh",
             "nu" => "nu",
             "ps1" | "psm1" | "psd1" => "powershell",
             "nix" => "nix",
@@ -320,7 +321,7 @@ pub fn detect(path: Option<&Path>, first_line: &str) -> Option<String> {
             "python" | "pypy" => "python",
             "sh" | "bash" | "zsh" | "dash" | "ksh" => "bash",
             "fish" => "fish",
-            "tessh" | "tessh-static" => "tessh",
+            "bensh" | "bensh-static" | "tessh" | "tessh-static" => "bensh",
             "nu" => "nu",
             "node" | "bun" => "javascript",
             "deno" | "ts-node" | "tsx" => "typescript",
@@ -560,8 +561,8 @@ struct Lang {
     query: Query,
 }
 
-fn make(name: &str) -> Option<Lang> {
-    let (language, query) = language_of(name, true)?;
+fn make_with(name: &str, fetch: bool) -> Option<Lang> {
+    let (language, query) = language_of(name, fetch)?;
     let query = salvaged_query(&language, &query).or_else(|| Query::new(&language, "").ok())?;
     Some(Lang { language, query })
 }
@@ -599,7 +600,7 @@ fn language_of(name: &str, fetch: bool) -> Option<(Language, String)> {
         "css" => (tree_sitter_css::LANGUAGE.into(), tree_sitter_css::HIGHLIGHTS_QUERY.into()),
         "markdown" => (tree_sitter_md::LANGUAGE.into(), tree_sitter_md::HIGHLIGHT_QUERY_BLOCK.into()),
         "sql" => (tree_sitter_sequel::LANGUAGE.into(), tree_sitter_sequel::HIGHLIGHTS_QUERY.into()),
-        "tessh" => (tree_sitter_tessh::LANGUAGE.into(), tree_sitter_tessh::HIGHLIGHTS_QUERY.into()),
+        "bensh" | "tessh" => (tree_sitter_bensh::LANGUAGE.into(), tree_sitter_bensh::HIGHLIGHTS_QUERY.into()),
         // Anything else: Helix's grammar for it, if there is one.
         other => {
             if fetch {
@@ -1049,16 +1050,24 @@ pub type LineSpans = Vec<(u32, u32, u8)>;
 /// Highlight a whole text: spans per line. None when there's no grammar.
 /// A language's grammar and query, made once per thread.
 fn cached(lang: &str) -> Option<std::rc::Rc<Lang>> {
+    cached_with(lang, true)
+}
+
+fn cached_with(lang: &str, fetch: bool) -> Option<std::rc::Rc<Lang>> {
     thread_local! {
         static CACHE: std::cell::RefCell<HashMap<String, Option<std::rc::Rc<Lang>>>> = Default::default();
     }
     CACHE.with(|c| {
         let mut c = c.borrow_mut();
         if let Some(l) = c.get(lang) {
-            return l.clone();
+            if fetch || l.is_some() {
+                return l.clone();
+            }
         }
-        let l = make(lang).map(std::rc::Rc::new);
-        c.insert(lang.to_string(), l.clone());
+        let l = make_with(lang, fetch).map(std::rc::Rc::new);
+        if fetch || l.is_some() {
+            c.insert(lang.to_string(), l.clone());
+        }
         l
     })
 }
@@ -1220,13 +1229,24 @@ fn indent_blocks(text: &str) -> (Vec<(usize, usize)>, Vec<Symbol>) {
 /// Highlight spans per line, and the text's structure. None when there's
 /// no grammar.
 pub fn analyze(lang: &str, text: &str, deadline: Duration) -> Option<(Vec<LineSpans>, Structure)> {
+    analyze_impl(lang, text, deadline, true)
+}
+
+/// Like [`analyze`], but never downloads or unpacks missing grammars: safe
+/// to call on the UI thread with a short deadline so freshly opened files
+/// render highlighted on their very first frame.
+pub fn analyze_local(lang: &str, text: &str, deadline: Duration) -> Option<(Vec<LineSpans>, Structure)> {
+    analyze_impl(lang, text, deadline, false)
+}
+
+fn analyze_impl(lang: &str, text: &str, deadline: Duration, fetch: bool) -> Option<(Vec<LineSpans>, Structure)> {
     if lang == "basic" {
         return Some(basic::analyze(text));
     }
     if matches!(lang, "nasm" | "gas" | "asm") {
         return Some(asm::analyze(text));
     }
-    let l = cached(lang)?;
+    let l = cached_with(lang, fetch)?;
     let end = Instant::now() + deadline;
     let mut p = Parser::new();
     p.set_language(&l.language).ok()?;
@@ -1269,12 +1289,12 @@ pub fn analyze(lang: &str, text: &str, deadline: Duration) -> Option<(Vec<LineSp
         }
     }
     let mut st = structure(&tree, text, end + Duration::from_millis(500));
-    if lang == "tessh" {
-        // (tessh's grammar is a line at a time: its strings' $x and $(…)
+    if lang == "bensh" || lang == "tessh" {
+        // (bensh's grammar is a line at a time: its strings' $x and $(…)
         // come from its own splitter, its blocks from indentation.)
         lines = vec![Vec::new(); line_starts.len()];
         // (Its query's first match wins; here later spans win: reversed.)
-        for (s0, e0, k) in tree_sitter_tessh::highlight::spans(text).into_iter().rev() {
+        for (s0, e0, k) in tree_sitter_bensh::highlight::spans(text).into_iter().rev() {
             let Some(kind) = kind_index(kind_of(k)) else { continue };
             let mut li = line_starts.partition_point(|&x| x <= s0).saturating_sub(1);
             while li < line_starts.len() && line_starts[li] < e0 {
@@ -1339,7 +1359,7 @@ fn symbol_kind(node_kind: &str) -> Option<&'static str> {
 /// The definitions in a text, in order (the editor's Outline). None when
 /// there's no grammar for the language.
 pub fn symbols(lang: &str, text: &str, deadline: Duration) -> Option<Vec<Symbol>> {
-    if lang == "tessh" {
+    if lang == "bensh" || lang == "tessh" {
         return Some(indent_blocks(text).1);
     }
     if lang == "basic" {
@@ -1595,7 +1615,8 @@ mod tests {
         assert_eq!(guess("SELECT a\nFROM t\nWHERE b = 1\n"), Some("sql"));
         assert_eq!(guess("# Title\n\nSome text with a [link](x).\n## More\n"), Some("markdown"));
         assert_eq!(guess("hello there\nhow are you\n"), None);
-        assert_eq!(guess("#!/usr/bin/env tessh\nls\n"), Some("tessh"));
+        assert_eq!(guess("#!/usr/bin/env bensh\nls\n"), Some("bensh"));
+        assert_eq!(guess("#!/usr/bin/env tessh\nls\n"), Some("bensh"));
     }
 
     #[test]
@@ -1611,11 +1632,12 @@ mod tests {
     }
 
     #[test]
-    fn tessh_highlights_folds_outline() {
+    fn bensh_highlights_folds_outline() {
         let src = "# tools\ndef greet name\n    print \"hi $name\"\n    if name\n        echo yes\n\nclass Box\n    def size self\n        return 1\nls -la | grep x\n";
-        assert_eq!(super::detect(Some(std::path::Path::new("a.tsh")), ""), Some("tessh".into()));
-        assert_eq!(super::detect(None, "#!/usr/bin/env tessh"), Some("tessh".into()));
-        let (lines, st) = super::analyze("tessh", src, std::time::Duration::from_secs(2)).unwrap();
+        assert_eq!(super::detect(Some(std::path::Path::new("a.ben")), ""), Some("bensh".into()));
+        assert_eq!(super::detect(Some(std::path::Path::new("a.tsh")), ""), Some("bensh".into()));
+        assert_eq!(super::detect(None, "#!/usr/bin/env bensh"), Some("bensh".into()));
+        let (lines, st) = super::analyze("bensh", src, std::time::Duration::from_secs(2)).unwrap();
         let kind = |line: usize, word: &str| {
             let l = src.lines().nth(line).unwrap();
             let b = l.find(word).unwrap() as u32;
@@ -1627,14 +1649,14 @@ mod tests {
         assert_eq!(kind(9, "-la"), Some("attribute"));
         assert_eq!(st.folds, vec![(1, 4), (3, 4), (6, 8), (7, 8)]);
         assert_eq!(st.defs, vec![1, 6, 7]);
-        let syms = super::symbols("tessh", src, std::time::Duration::from_secs(1)).unwrap();
+        let syms = super::symbols("bensh", src, std::time::Duration::from_secs(1)).unwrap();
         let got: Vec<_> = syms.iter().map(|s| (s.name.as_str(), s.kind, s.depth)).collect();
         assert_eq!(got, vec![("greet", "function", 0), ("Box", "class", 0), ("size", "function", 1)]);
 
         // Newer tessh syntax: glued $vars in paths, typed params, -> None,
         // spaced assignments, paren calls, kwargs, \cmd, rec/inherit.
         let src2 = "def write_exec [path:str body:str] -> None\n  real_bin = $raw/bin/x86_64-$src\n  if (os.path.exists $real_bin)\n    os.makedirs $out/bin/$dst exist_ok=True\n    \\make -j4\ndef recipe [{fetch}] = rec\n  inherit build\n";
-        let (lines2, _) = super::analyze("tessh", src2, std::time::Duration::from_secs(2)).unwrap();
+        let (lines2, _) = super::analyze("bensh", src2, std::time::Duration::from_secs(2)).unwrap();
         let kind2 = |line: usize, word: &str| {
             let l = src2.lines().nth(line).unwrap();
             let b = l.find(word).unwrap() as u32;
@@ -1659,7 +1681,7 @@ mod tests {
 
         // ${var} and ${obj.attr} inside unquoted bareword URLs/paths.
         let src3 = "src = fetch https://example.org/$version/$name-${version}-${arch.musl}.tar.bz2\n";
-        let (lines3, _) = super::analyze("tessh", src3, std::time::Duration::from_secs(2)).unwrap();
+        let (lines3, _) = super::analyze("bensh", src3, std::time::Duration::from_secs(2)).unwrap();
         let kind3 = |needle: &str| {
             let b = src3.find(needle).unwrap() as u32;
             lines3[0].iter().rev().find(|(s, e, _)| *s <= b && b < *e).map(|x| super::KINDS[x.2 as usize])

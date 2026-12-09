@@ -37,6 +37,7 @@ const DEFS: &[Def] = &[
     Def { key: "cursor_style", category: "Editor", label: "Cursor", description: "The text cursor: a block, as DOS's overwrite cursor; an underline, as DOS's insert cursor; or a bar. Typing over (Insert) shows the other of block and underline.", kind: Kind::Choice },
     Def { key: "cursor_blink", category: "Editor", label: "Cursor blinks", description: "Whether the cursor blinks.", kind: Kind::Bool },
     Def { key: "word_wrap", category: "Editor", label: "Word wrap", description: "Long lines wrap at the window's edge instead of running off it (Alt+Z).", kind: Kind::Bool },
+    Def { key: "word_wrap_column", category: "Editor", label: "Word wrap column", description: "Column to wrap lines at when word wrap is on (0 wraps at the window's edge; default 90).", kind: Kind::Text },
     Def { key: "indent_guides", category: "Editor", label: "Indent guides", description: "Faint lines at each indent level; the one around the cursor brighter.", kind: Kind::Bool },
     Def { key: "rainbow_brackets", category: "Editor", label: "Bracket pair colours", description: "Brackets coloured by how deeply they nest (yellow, magenta, cyan), as VS Code's; one with no opener red.", kind: Kind::Bool },
     Def { key: "match_brackets", category: "Editor", label: "Match brackets", description: "The bracket at the cursor and its partner marked.", kind: Kind::Bool },
@@ -98,6 +99,7 @@ impl Workbench {
             "inlay_hints" => b(!self.lspx.inlays_off),
             "code_lens" => b(!self.lens.off),
             "word_wrap" => b(self.shell.word_wrap),
+            "word_wrap_column" => self.shell.word_wrap_column.to_string(),
             "show_whitespace" => b(self.shell.show_whitespace),
             "rainbow_brackets" => b(self.shell.rainbow_brackets),
             "indent_guides" => b(self.shell.indent_guides),
@@ -212,6 +214,15 @@ impl Workbench {
                     w.ed.wrap = on;
                 }
             }
+            "word_wrap_column" => {
+                if let Ok(n) = value.trim().parse::<usize>() {
+                    let col = if n == 0 { 0 } else { n.clamp(10, 500) };
+                    self.shell.word_wrap_column = col;
+                    for w in self.windows.iter_mut().filter(|w| w.term.is_none() && w.dock.is_none() && w.special.is_none()) {
+                        w.ed.wrap_column = col;
+                    }
+                }
+            }
             "title_row" => {
                 self.shell.title_row = on;
                 let (w, h) = self.outer;
@@ -302,6 +313,7 @@ impl Workbench {
             "watches": self.dbx.watches,
             "recent_files": self.extras.recent,
             "word_wrap": self.shell.word_wrap,
+            "word_wrap_column": self.shell.word_wrap_column,
             "show_whitespace": self.shell.show_whitespace,
             "rainbow_brackets": self.shell.rainbow_brackets,
             "indent_guides": self.shell.indent_guides,
@@ -381,6 +393,9 @@ impl Workbench {
         }
         if let Some(b) = v["word_wrap"].as_bool() {
             self.setting_set("word_wrap", if b { "on" } else { "off" });
+        }
+        if let Some(n) = v["word_wrap_column"].as_u64() {
+            self.setting_set("word_wrap_column", &n.to_string());
         }
         if let Some(a) = v["recent_files"].as_array() {
             self.extras.recent = a.iter().filter_map(|x| x.as_str().map(PathBuf::from)).collect();

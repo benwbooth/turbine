@@ -190,7 +190,7 @@ impl Document {
     /// Read a file (on the window's host: see turbine_host).
     pub fn open(path: &Path) -> std::io::Result<Self> {
         let bytes = turbine_host::fs::read(path)?;
-        let dec = encoding::decode(&bytes);
+        let dec = encoding::decode_for(&bytes, Some(path));
         let mut d = Self::new();
         d.rope = Rope::from_str(&dec.text);
         d.path = Some(path.to_path_buf());
@@ -216,7 +216,7 @@ impl Document {
                 };
                 encoding::decode_as(&bytes, e, bom)
             }
-            None => encoding::decode(&bytes),
+            None => encoding::decode_for(&bytes, Some(&path)),
         };
         let text = dec.text.clone();
         self.replace_all_minimal(&text, 0);

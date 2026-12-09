@@ -131,8 +131,8 @@ to legacy decoding.
 Keymaps are layered: **CUA/DOS** (the default: F10 menu, Alt+letter,
 Shift+arrows, Ctrl+Ins/Shift+Ins), **VS Code**, **Emacs**, **Vim**.
 
-**Vim** is a full modal layer, starting from tessh's vi engine
-(`tessera/tessh/src/editor/{vi,ex,text}.rs`: operators, motions, text
+**Vim** is a full modal layer, starting from bensh's vi engine
+(`tessera/bensh/src/editor/{vi,ex,text}.rs`: operators, motions, text
 objects, surround, registers, marks, dot repeat, visual block, and a real
 ex command line with ranges, `:s`, `:g`, `:norm`, `:sort`), extended with
 macros, windows (`:sp`, `Ctrl-W`), buffers, `:set` options and a vimrc
@@ -213,7 +213,7 @@ feature into or out of the core never changes its API.
   (`guides.rs`, ~230 languages) and its HTML→Markdown pipeline.
 - **File viewers:** text, hex, images (kitty/sixel in TUI, real pixels in
   app), Markdown, CSV/TSV tables, JSON/YAML/TOML trees, archives, PDF text,
-  following tessh's viewer kinds.
+  following bensh's viewer kinds.
 
 ### AI
 
@@ -319,7 +319,7 @@ crates/
   turbine-text   rope, encodings, unicode width/graphemes/bidi
   turbine-ui     surface, themes, widgets, layout, automation tree
   turbine-tui    terminal front end (crossterm, kitty keyboard)
-  turbine-vi     vim engine (from tessh) + host session (macros, Ctrl-W)
+  turbine-vi     vim engine (from bensh) + host session (macros, Ctrl-W)
   turbine        the binary
 wit/turbine.wit  extension interface
 docs/            design and status

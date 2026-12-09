@@ -85,7 +85,7 @@ Contents (F1); Help > Index (Shift+F1) lists its topics, and the
 - Shift with the arrows selects; Ctrl+X, Ctrl+C and Ctrl+V cut, copy and
   paste; Ctrl+Z undoes and Ctrl+Y redoes.
 - Enter keeps the line's indentation and adds a level after an opening
-  bracket (or a `:` in Python and tessh). A closing bracket typed on an
+  bracket (or a `:` in Python and bensh). A closing bracket typed on an
   empty line goes back a level. Tab and Shift+Tab indent and outdent the
   selected lines.
 - Ctrl+/ comments the lines out, or back in.
@@ -144,7 +144,7 @@ For each language, Turbine uses what is installed:
   server, using one of these offers to install one (Edit > Install
   Language Server), in a terminal so you can see what runs.
 - **A checker.** Files of languages with no server are checked with the
-  language's own tool (`bash -n`, `python3 -m py_compile`, `tessh
+  language's own tool (`bash -n`, `python3 -m py_compile`, `bensh
   --check`, `node --check`, ...) when they are opened and saved. Their
   problems are marked in the text and listed in [Problems](#problems).
 - **A runner.** Run > Run Without Debugging (Ctrl+F5) runs the file, or
@@ -152,22 +152,22 @@ For each language, Turbine uses what is installed:
   compiling and tasks.
 - **A debugger.** Run > Start Debugging uses the language's debug adapter
   (lldb-dap or gdb for native languages, debugpy for Python, dlv for Go,
-  tessh's own for [tessh](#tessh), and others); see [Debugging](#debugging).
+  bensh's own for [bensh](#bensh), and others); see [Debugging](#debugging).
 - **A guide.** Help > Language Guide opens the guide for the file's
   language; Help > Language Guides lists them all.
 
-### tessh
+### bensh
 
-tessh is a shell that is Python underneath. Turbine colours tessh
-(`.tsh` files, and `#!/usr/bin/env tessh` scripts), including what its
+bensh is a shell that is Python underneath. Turbine colours bensh
+(`.ben` files, and `#!/usr/bin/env bensh` scripts), including what its
 strings interpolate (`$x`, `$(...)`), outlines its `def`, `class`,
 `defmacro` and `defop` definitions, folds its blocks by indentation,
-checks files with `tessh --check`, runs them with `tessh`, and debugs
-them with tessh's own debugger (`tessh --dap`): breakpoints with
+checks files with `bensh --check`, runs them with `bensh`, and debugs
+them with bensh's own debugger (`bensh --dap`): breakpoints with
 conditions, stepping, variables, and an Immediate window that takes
-tessh or Python and can change the running script. Its two
-guides, the tessh guide and the Advanced tessh Scripting Guide, come
-from the installed tessh.
+bensh or Python and can change the running script. Its two
+guides, the bensh guide and the Advanced bensh Scripting Guide, come
+from the installed bensh.
 
 ## Problems
 
@@ -281,7 +281,7 @@ the program. Drag the scroll bar, or use the wheel, to read back.
   it worked, red when it failed, hollow while it runs. Ctrl+Up and
   Ctrl+Down (or Terminal > Previous/Next Command) jump between commands.
   Turbine adds the marks to bash and zsh itself (reading your own startup
-  files first); fish 4 and tessh mark their prompts on their own. Other
+  files first); fish 4 and bensh mark their prompts on their own. Other
   shells can too, with OSC 133. TURBINE_SHELL_INTEGRATION=0 turns
   Turbine's off.
 
