@@ -68,7 +68,7 @@ pub fn icon(name: &str, dir: bool, open: bool) -> &'static str {
         "r" => "\u{f25d}",
         "jl" => "\u{e624}",
         "pl" | "pm" => "\u{e769}",
-        "ben" | "bensh" | "tsh" | "tessh" => "\u{f1b2}",
+        "ben" | "bensh" | "tsh" | "tessh" => "\u{2756}",
         "sh" | "bash" | "zsh" | "fish" | "ksh" | "nu" | "ps1" | "bat" | "cmd" => "\u{f489}",
         "html" | "htm" | "xhtml" => "\u{e736}",
         "css" | "scss" | "sass" | "less" => "\u{e749}",
