@@ -3363,6 +3363,7 @@ impl Workbench {
         for m in started {
             self.say(m);
         }
+        self.lsp_watch_binaries();
         let mut events = Vec::new();
         for (key, c) in self.lsp.iter_mut() {
             for e in c.poll() {

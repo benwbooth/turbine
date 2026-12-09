@@ -32,6 +32,7 @@ pub(super) struct Exit {
 pub(super) struct LspHealth {
     pub log: HashMap<LspKey, VecDeque<String>>,
     pub exits: HashMap<LspKey, Exit>,
+    pub bin_check: Option<Instant>,
 }
 
 impl LspHealth {
@@ -93,6 +94,50 @@ impl Workbench {
         } else {
             e.retry_at = None;
             self.say(format!("{name} keeps stopping: {why} (Edit > Restart Language Server)"));
+        }
+    }
+
+    /// Restart any running language server whose executable was replaced on disk
+    /// (e.g. `devloop` rebuilding `tessh` or a toolchain update), detected via
+    /// `/proc/<pid>/exe` pointing to a ` (deleted)` binary on Linux.
+    pub(super) fn lsp_watch_binaries(&mut self) {
+        #[cfg(target_os = "linux")]
+        {
+            if self.lsp.is_empty() {
+                return;
+            }
+            if self.lsp_health.bin_check.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) {
+                return;
+            }
+            self.lsp_health.bin_check = Some(Instant::now());
+            let stale: Vec<LspKey> = self
+                .lsp
+                .iter()
+                .filter_map(|(k, c)| {
+                    let pid = c.pid()?;
+                    let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+                    exe.to_string_lossy().ends_with(" (deleted)").then(|| k.clone())
+                })
+                .collect();
+            if stale.is_empty() {
+                return;
+            }
+            let mut names = Vec::new();
+            for k in &stale {
+                if let Some(mut c) = self.lsp.remove(k) {
+                    names.push(c.name().to_string());
+                    c.shutdown();
+                }
+                self.lsp_health.exits.remove(k);
+                for w in &mut self.windows {
+                    if w.lsp_key.as_ref() == Some(k) {
+                        w.lsp_key = None;
+                        w.lsp_sent = None;
+                    }
+                }
+            }
+            names.dedup();
+            self.say(format!("{} updated on disk: restarting…", names.join(", ")));
         }
     }
 
