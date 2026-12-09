@@ -27,6 +27,11 @@ pub(super) struct TipState {
     pub drawn: std::cell::Cell<Option<Rect>>,
     /// Lines scrolled past in a long tip.
     pub scroll: std::cell::Cell<usize>,
+    /// Maximum valid scroll offset and total wrapped rows for the drawn tip.
+    pub max_scroll: std::cell::Cell<usize>,
+    pub total_rows: std::cell::Cell<usize>,
+    /// Dragging the tooltip's vertical scrollbar thumb.
+    pub scroll_drag: bool,
     /// The mouse left the tip's control at this time: it stays a moment
     /// (half a second), so the mouse can reach the tip.
     pub leaving: Option<Instant>,
@@ -49,9 +54,11 @@ const LINGER: Duration = Duration::from_millis(500);
 impl Workbench {
     /// Every event: moving rests the mouse anew; keys and clicks hide it.
     pub(super) fn tip_event(&mut self, ev: &Event) {
-        // (On the tip itself: it stays, the pointer resting there.)
+        // (On the tip itself, or while dragging its scrollbar: it stays.)
         if let Event::Mouse(m) = ev {
-            if self.tip.shown.is_some() && self.tip.drawn.get().is_some_and(|r| r.contains(m.pos)) {
+            if self.tip.shown.is_some()
+                && (self.tip.scroll_drag || self.tip.drawn.get().is_some_and(|r| r.contains(m.pos)))
+            {
                 self.tip.leaving = None;
                 return;
             }
@@ -88,14 +95,59 @@ impl Workbench {
         }
     }
 
-    /// The mouse on a shown tip: the wheel scrolls it, a click copies its
-    /// text. True when it was on the tip.
-    /// A link clicked follows it; any other click, or the wheel, makes the
-    /// tip a window of its own (its frame, × and scroll bars).
+    /// Scroll the shown tooltip so the scrollbar thumb tracks screen row `y`.
+    fn tip_scroll_to_y(&self, r: Rect, y: i32) {
+        let max = self.tip.max_scroll.get();
+        if max == 0 {
+            return;
+        }
+        let track_top = r.y + 1;
+        let track_h = (r.h - 2).max(1);
+        let rel = (y - track_top).clamp(0, track_h - 1) as usize;
+        let denom = (track_h - 1).max(1) as usize;
+        let next = (rel * max + denom / 2) / denom;
+        self.tip.scroll.set(next.min(max));
+    }
+
+    /// The mouse on a shown tip: the wheel and scrollbar scroll it smoothly in place;
+    /// clicking a link follows it; clicking the body pops it out into a window.
     pub(super) fn tip_mouse(&mut self, m: &MouseEvent) -> bool {
-        let Some(r) = self.tip.drawn.get().filter(|r| r.contains(m.pos) && self.tip.shown.is_some()) else { return false };
+        let Some(r) = self.tip.drawn.get().filter(|_| self.tip.shown.is_some()) else {
+            self.tip.scroll_drag = false;
+            return false;
+        };
+        if self.tip.scroll_drag {
+            self.tip.leaving = None;
+            match m.kind {
+                MouseKind::Drag(Button::Left) | MouseKind::Moved => {
+                    self.tip_scroll_to_y(r, m.pos.y);
+                }
+                MouseKind::Up(_) => {
+                    self.tip_scroll_to_y(r, m.pos.y);
+                    self.tip.scroll_drag = false;
+                }
+                _ => {}
+            }
+            return true;
+        }
+        if !r.contains(m.pos) {
+            return false;
+        }
         self.tip.leaving = None;
+        let max_scroll = self.tip.max_scroll.get();
+        let on_scrollbar = max_scroll > 0 && m.pos.x == r.right() - 1;
         match m.kind {
+            MouseKind::Down(Button::Left) if on_scrollbar => {
+                let cur = self.tip.scroll.get();
+                if m.pos.y == r.y {
+                    self.tip.scroll.set(cur.saturating_sub(1));
+                } else if m.pos.y == r.bottom() - 1 {
+                    self.tip.scroll.set((cur + 1).min(max_scroll));
+                } else {
+                    self.tip_scroll_to_y(r, m.pos.y);
+                    self.tip.scroll_drag = true;
+                }
+            }
             MouseKind::Down(Button::Left) => {
                 let link = self.tip.link_rects.borrow().iter().find(|(lr, _)| lr.contains(m.pos)).map(|(_, t)| t.clone());
                 match link {
@@ -113,13 +165,13 @@ impl Workbench {
                     None => self.tip_to_window(r),
                 }
             }
-            MouseKind::ScrollDown | MouseKind::ScrollUp => {
-                let down = matches!(m.kind, MouseKind::ScrollDown);
-                self.tip_to_window(r);
-                if let Some(w) = self.windows.last_mut() {
-                    let max = w.ed.doc.len_lines().saturating_sub(1);
-                    w.ed.scroll_y = if down { (w.ed.scroll_y + 3).min(max) } else { w.ed.scroll_y.saturating_sub(3) };
-                }
+            MouseKind::ScrollDown => {
+                let cur = self.tip.scroll.get();
+                self.tip.scroll.set((cur + 1).min(max_scroll));
+            }
+            MouseKind::ScrollUp => {
+                let cur = self.tip.scroll.get();
+                self.tip.scroll.set(cur.saturating_sub(1));
             }
             _ => {}
         }
@@ -223,13 +275,33 @@ impl Workbench {
         }
         let Some(w) = self.windows.last_mut().filter(|w| w.term.is_none() && w.dock.is_none() && w.special.is_none()) else { return };
         let Some(ch) = w.ed.char_at(p) else { return };
-        let (Some(key), Some(path)) = (w.lsp_key.clone(), w.ed.doc.path.clone()) else { return };
         let (line, byte) = w.ed.doc.char_to_line_byte(ch);
         let text = w.ed.doc.line(line);
         // (Nothing under the mouse but space: nothing to ask.)
         if text.get(byte..).and_then(|t| t.chars().next()).is_none_or(char::is_whitespace) {
             return;
         }
+        // Built-in assembly tooltips (autodetects machine type; registers,
+        // opcodes & params, labels, variables, constants, macros, directives,
+        // and numeric literals) — works without an external language server.
+        if turbine_services::asm::is_asm(w.lang.as_deref(), w.ed.doc.path.as_deref()) {
+            let source = w.ed.doc.rope.to_string();
+            let path = w.ed.doc.path.clone();
+            let lang = w.lang.clone().or_else(|| Some("nasm".to_string()));
+            if let Some(h) = turbine_services::asm::hover(&source, line, byte, path.as_deref()) {
+                let (s, e) = h.byte_range;
+                let a = text.get(s..byte.min(e)).map(str_width).unwrap_or(0);
+                let b = text.get(byte.min(e)..e).map(str_width).unwrap_or(1);
+                let anchor = Rect::new(p.x - a as i32, p.y, (a + b).max(1) as i32, 1);
+                let md = match hover_name(&h.markdown) {
+                    Some(name) => format!("{}\n\n[✨ Explain with AI](ai:explain:{name})", h.markdown),
+                    None => h.markdown,
+                };
+                self.asks.ask(super::asks::Ask::Tip { anchor, md, width: 70, lang });
+                return;
+            }
+        }
+        let (Some(key), Some(path)) = (w.lsp_key.clone(), w.ed.doc.path.clone()) else { return };
         let v = w.ed.doc.version;
         let stale = w.lsp_sent != Some(v);
         let Some(c) = self.lsp.get_mut(&key).filter(|c| c.is_open(&path)) else { return };
@@ -642,16 +714,19 @@ impl Workbench {
                 break;
             }
         }
-        // (A long one scrolls with the wheel over it.)
-        // (Its size from all of it, so scrolling never shrinks the box: at
-        // most 16 rows, scrolled no further than its last line at the bottom.)
-        let w = lines.iter().map(|l| l.iter().map(|(t, _)| str_width(t)).sum::<usize>()).max().unwrap_or(0) as i32 + 2;
+        // (A long one scrolls smoothly in place with the wheel or its right-edge scrollbar.)
+        let total = lines.len();
         // (Up to half the screen, at least 16 rows.)
         let cap = ((screen.h / 2).max(16) as usize).min(40);
-        let rows = lines.len().min(cap);
-        let skip = self.tip.scroll.get().min(lines.len() - rows);
+        let rows = total.min(cap);
+        let needs_scroll = total > rows;
+        let max_scroll = total.saturating_sub(rows);
+        self.tip.total_rows.set(total);
+        self.tip.max_scroll.set(max_scroll);
+        let content_w = lines.iter().map(|l| l.iter().map(|(t, _)| str_width(t)).sum::<usize>()).max().unwrap_or(0) as i32;
+        let w = (content_w + 2 + if needs_scroll { 1 } else { 0 }).min(screen.w);
+        let skip = self.tip.scroll.get().min(max_scroll);
         self.tip.scroll.set(skip);
-        let more_below = skip + rows < lines.len();
         let lines: Vec<Vec<(String, Style)>> = lines.into_iter().skip(skip).take(rows).collect();
         let h = rows as i32;
         let x = p.x.min(screen.right() - w).max(0);
@@ -669,13 +744,14 @@ impl Workbench {
             for (t, st) in l {
                 cx = c.print(cx, y + i as i32, t, *st);
             }
-            // (More above or below: an arrow at the right edge.)
-            if i == 0 && skip > 0 {
-                c.print(x + w - 1, y, "↑", Style { fg: vga::YELLOW, ..base });
-            }
-            if i + 1 == rows && more_below {
-                c.print(x + w - 1, y + i as i32, "↓", Style { fg: vga::YELLOW, ..base });
-            }
+        }
+        if needs_scroll {
+            let scroll_ch = if theme.style.scroll[0].is_empty() {
+                ["▲", "▼", "◄", "►", "│", "█"]
+            } else {
+                theme.style.scroll
+            };
+            turbine_ui::frame::draw_vscroll(c, x + w - 1, y, h, skip, rows, total, theme.scheme.scrollbar, scroll_ch);
         }
         // (A shadow, as DOS windows have one.)
         if theme.style.shadows {

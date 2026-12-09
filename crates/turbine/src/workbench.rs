@@ -10827,14 +10827,25 @@ mod tests {
         wb.render(&mut surf);
         let r = wb.tip.drawn.get().unwrap();
         assert_eq!(r.h, 20, "half the screen");
-        // Scrolling it makes it a window of its own where it was (its
-        // frame, × and scroll bars), scrolled.
+        // Scrolling it moves smoothly in place without shrinking or popping out a window.
         let n = wb.windows.len();
         wb.event(Event::Mouse(MouseEvent { kind: MouseKind::ScrollDown, pos: Point::new(r.x + 1, r.y + 1), mods: Mods::NONE }));
+        assert!(wb.tip.shown.is_some());
+        assert_eq!(wb.windows.len(), n);
+        assert_eq!(wb.tip.scroll.get(), 1);
+        wb.render(&mut surf);
+        let r2 = wb.tip.drawn.get().unwrap();
+        assert_eq!(r2.h, r.h, "tooltip keeps its height while scrolling");
+        // Clicking the bottom scrollbar track scrolls down to the bottom.
+        wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Down(Button::Left), pos: Point::new(r2.right() - 1, r2.bottom() - 2), mods: Mods::NONE }));
+        wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Up(Button::Left), pos: Point::new(r2.right() - 1, r2.bottom() - 2), mods: Mods::NONE }));
+        assert_eq!(wb.tip.scroll.get(), wb.tip.max_scroll.get());
+        // Clicking the tooltip body pops it out into a window where it was.
+        wb.event(Event::Mouse(MouseEvent { kind: MouseKind::Down(Button::Left), pos: Point::new(r2.x + 1, r2.y + 1), mods: Mods::NONE }));
         assert!(wb.tip.shown.is_none());
         assert_eq!(wb.windows.len(), n + 1);
         let w = wb.windows.last().unwrap();
-        assert!(w.ed.doc.rope.to_string().contains("line 29") && w.ed.scroll_y > 0);
+        assert!(w.ed.doc.rope.to_string().contains("line 29"));
         // (Where the tip was, kept inside the editors' area.)
         let d = wb.desktop();
         assert!(w.win.rect.y <= r.y && d.contains(Point::new(w.win.rect.x, w.win.rect.y)), "where the tip was: {:?} {r:?}", w.win.rect);
