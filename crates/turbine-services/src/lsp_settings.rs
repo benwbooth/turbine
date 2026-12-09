@@ -13,15 +13,39 @@ pub fn program(argv: &[String]) -> String {
     argv.get(at).map(|a| Path::new(a).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| a.clone())).unwrap_or_default()
 }
 
+/// Top-level directories to exclude from rust-analyzer's VFS/watcher (e.g. `.benix-test`,
+/// `.direnv`, `node_modules`, plus any ignored directories in `root/.gitignore`).
+fn rust_exclude_dirs(root: &Path) -> Vec<String> {
+    let mut dirs: Vec<String> = [".git", ".direnv", ".benix-test", "node_modules", "result"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    if let Ok(gi) = std::fs::read_to_string(root.join(".gitignore")) {
+        for raw in gi.lines() {
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with('#') || line.starts_with('!') || line.contains('*') {
+                continue;
+            }
+            let rel = line.trim_start_matches('/').trim_end_matches('/');
+            if !rel.is_empty() && root.join(rel).is_dir() && !dirs.iter().any(|d| d == rel) {
+                dirs.push(rel.to_string());
+            }
+        }
+    }
+    dirs
+}
+
 /// Settings for a server, by its program, for the project at `root`.
 pub fn for_server(program: &str, root: &Path) -> (Value, Value) {
     match program {
         "rust-analyzer" => {
+            let exclude = rust_exclude_dirs(root);
             let ra = json!({
                 // (Clippy's lints on save, as most Rust projects want.)
                 "check": {"command": "clippy"},
                 "cargo": {"buildScripts": {"enable": true}},
                 "procMacro": {"enable": true},
+                "files": {"excludeDirs": exclude},
                 "inlayHints": {
                     "parameterHints": {"enable": true},
                     "typeHints": {"enable": true},
