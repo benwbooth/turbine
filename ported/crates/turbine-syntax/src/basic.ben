@@ -1,0 +1,296 @@
+## Auto-ported from basic.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## BASIC — FreeBASIC, QB64 and QBasic/QuickBASIC — without a grammar:
+## keywords (any case), strings, numbers (&H, &O, &B too), type suffixes,
+## comments (' and REM), metacommands ('$DYNAMIC, $INCLUDE) and the
+## preprocessor (#include, #define); folds for every block (SUB … END SUB,
+## IF … END IF, FOR … NEXT, DO … LOOP, SELECT … END SELECT, TYPE …), and
+## the outline's subs, functions and types.
+# use crate::{LineSpans,Structure,Symbol,kind_index}
+# rs:basic.rs:10
+def k name:String -> i64
+  (kind_index name) ?? 0
+
+# rs:basic.rs:14
+def KEYWORDS -> Array[String]
+  ["abs", "access", "alias", "and", "andalso", "any", "append", "as", "asm", "base", "beep", "binary", "bload", "bsave", "byref", "byval", "call", "case", "cast", "chain", "chdir", "circle", "class", "clear", "close", "cls", "color", "common", "const", "constructor", "continue", "cptr", "data", "declare", "def", "defint", "deflng", "defsng", "defdbl", "defstr", "delete", "destructor", "dim", "do", "draw", "dynamic", "else", "elseif", "end", "enum", "environ", "eqv", "erase", "error", "exit", "explicit", "export", "extends", "extern", "field", "files", "for", "function", "get", "gosub", "goto", "if", "imp", "implements", "import", "input", "is", "kill", "let", "lib", "line", "locate", "lock", "loop", "lprint", "lset", "mod", "name", "namespace", "new", "next", "not", "on", "open", "operator", "option", "or", "orelse", "out", "output", "overload", "override", "paint", "palette", "pascal", "pointer", "poke", "preserve", "preset", "print", "private", "property", "protected", "pset", "public", "put", "random", "randomize", "read", "redim", "rem", "reset", "restore", "resume", "return", "rset", "run", "scope", "screen", "seek", "select", "shared", "shl", "shr", "sleep", "sound", "static", "stdcall", "step", "stop", "sub", "swap", "system", "then", "to", "type", "union", "unlock", "until", "using", "var", "view", "virtual", "wait", "wend", "while", "width", "window", "with", "write", "xor", "cdecl", "naked", "abstract", "base", "this", "nothing", "_define", "_title", "_fullscreen", "_limit", "_display", "_dest", "_source", "_putimage", "_newimage", "_loadimage", "_freeimage", "_sndplay", "_sndopen", "_sndclose", "_keyhit", "_keydown", "_mousex", "_mousey", "_mouseinput", "_mousebutton", "_rgb", "_rgb32", "_rgba", "_rgba32", "_delay", "_autodisplay", "_font", "_printstring", "_width", "_height", "_screenexists", "_exit", "_console", "_dontwait", "_unsigned", "_offset", "_mem"]
+# rs:basic.rs:31
+def TYPES -> Array[String]
+  ["integer", "long", "single", "double", "string", "byte", "ubyte", "short", "ushort", "uinteger", "ulong", "longint", "ulongint", "boolean", "zstring", "wstring", "object", "_byte", "_integer64", "_float", "_bit", "_unsigned"]
+# rs:basic.rs:36
+def CONSTANTS -> Array[String]
+  ["true", "false", "null", "__fb_version__", "__file__", "__line__", "__function__"]
+## Built-in functions (the ones with $ are names with their suffix).
+# rs:basic.rs:39
+def FUNCTIONS -> Array[String]
+  ["asc", "atn", "chr\$", "chr", "cint", "clng", "cos", "csng", "cdbl", "csrlin", "date\$", "eof", "exp", "fix", "fre", "hex\$", "hex", "inkey\$", "inkey", "inp", "input\$", "instr", "int", "lbound", "lcase\$", "lcase", "left\$", "left", "len", "loc", "lof", "log", "ltrim\$", "ltrim", "mid\$", "mid", "mkdir", "oct\$", "peek", "point", "pos", "right\$", "right", "rnd", "rtrim\$", "rtrim", "sgn", "sin", "space\$", "space", "spc", "sqr", "str\$", "str", "string\$", "tab", "tan", "time\$", "timer", "trim\$", "trim", "ubound", "ucase\$", "ucase", "val", "varptr", "varseg", "sizeof", "allocate", "deallocate", "callocate", "reallocate", "command\$", "command", "shell", "rgb", "rgba", "screenres", "screenlock", "screenunlock", "screensync", "multikey", "getmouse", "setmouse", "imagecreate", "imagedestroy"]
+# rs:basic.rs:48
+def is_word c:i64 -> bool
+  c.is_ascii_alphanumeric or (c == "_")
+
+## One line's colours.
+# rs:basic.rs:53
+def line l:String -> LineSpans
+  mut b = l
+  mut out: LineSpans = []
+  mut t = l.trim_start
+  mut lead = l.length - t.length
+  mut i = lead
+  if t.starts_with "#" or ((t.starts_with "\$" and (t.length > 1)) and t[1].is_ascii_alphabetic)
+    mut e = (lead + 1) + (t[rs_compat.range_from 1].bytes.take_while (fn (c) = is_word c)).count
+    out.push [lead, e, k "attribute"]
+    i = e
+  while i < b.length
+    mut c = b[i]
+    if c == "'"
+      mut kind = rs_compat.if_else (l[rs_compat.range_from (i + 1)].trim_start.starts_with "\$") "attribute" "comment"
+      out.push [i, l.trim_end.length, k kind]
+      break
+    if (c == "/") and (b.get (i + 1) == Some "'")
+      mut e = ((l[rs_compat.range_from (i + 2)].rs_compat.str_find "'/") |> map (fn (p) = ((i + 2) + p) + 2)) ?? l.length
+      out.push [i, e, k "comment"]
+      i = e
+      continue
+    if c == "\""
+      mut j = i + 1
+      while (j < b.length) and (b[j] != "\"")
+        j += 1
+      mut e = (j + 1).rs_compat.min_i64 b.length
+      out.push [i, e, k "string"]
+      i = e
+      continue
+    if ((c == "&") and rs_compat.matches_pat ((b.get (i + 1)) |> map (fn (c) = c.to_upper))) and (b.get (i + 2)).is_some_and (fn (c) = c.is_ascii_hexdigit)
+      mut e = (i + 2) + (b[rs_compat.range_from (i + 2)].take_while (fn (c) = c.is_ascii_hexdigit)).count
+      mut e = e + (b[rs_compat.range_from e].take_while (fn (c) = rs_compat.matches_pat c)).count.rs_compat.min_i64 2
+      out.push [i, e, k "number"]
+      i = e
+      continue
+    if c.is_ascii_digit or (((c == ".") and (b.get (i + 1)).is_some_and (fn (d) = d.is_ascii_digit)) and not ((i > 0) and is_word b[i - 1]))
+      mut e = i
+      while (e < b.length) and (b[e].is_ascii_digit or (b[e] == "."))
+        e += 1
+      if ((e < b.length) and rs_compat.matches_pat b[e]) and (b.get (e + 1)).is_some_and (fn (d) = (d.is_ascii_digit or (d == "-")) or (d == "+"))
+        e += 2
+        while (e < b.length) and b[e].is_ascii_digit
+          e += 1
+      if (e < b.length) and rs_compat.matches_pat b[e]
+        e += 1
+      out.push [i, e, k "number"]
+      i = e
+      continue
+    if c.is_ascii_alphabetic or (c == "_")
+      mut e = i
+      while (e < b.length) and is_word b[e]
+        e += 1
+      mut suffix = (e < b.length) and rs_compat.matches_pat b[e]
+      mut word = l[i:e].to_lower
+      mut with = rs_compat.if_else suffix "$word${b[e]}" word
+      if word == "rem"
+        out.push [i, l.trim_end.length, k "comment"]
+        break
+      mut kind = rs_compat.if_else (FUNCTIONS.contains with or (not suffix and FUNCTIONS.contains word)) (Some "function") (rs_compat.if_else (KEYWORDS.contains word and not suffix) (Some "keyword") (rs_compat.if_else (TYPES.contains word and not suffix) (Some "type") (rs_compat.if_else (CONSTANTS.contains word) (Some "constant") (rs_compat.if_else (((((e < b.length) and (b[e] == ":")) and out.is_empty) and (i == lead)) and (b.get (e + 1) != Some "=")) (Some "label") None))))
+      mut r_end = rs_compat.if_else suffix (e + 1) e
+      _if0 = kind
+      if _if0.is_some
+        mut kind = _if0.unwrap
+        out.push [i, r_end, k kind]
+      i = r_end
+      continue
+    if "=<>+-*/\\^".contains c
+      out.push [i, i + 1, k "operator"]
+    i += 1
+  _if1 = out.first_mut
+  if _if1.is_some
+    mut first = _if1.unwrap
+    if ((first[0] == lead) and (first[2] == k "number")) and (b.get first[1] == Some " ")
+      first[2] = k "label"
+  out
+
+## The line's words, upper-cased, without its comment or strings.
+# rs:basic.rs:168
+def words l:String -> Array[String]
+  mut code = ""
+  mut in_str = false
+  for c in l.rs_compat.str_chars
+    _m2 = c
+    match _m2
+      "\"" -> in_str = not in_str
+      "'" ->
+        if not in_str
+          break
+      _ ->
+        if in_str
+          0
+      _ -> code.push c
+  ((code.split (fn (c) = not (((c.is_alphanumeric or (c == "_")) or (c == "\$")) or (c == "#")))) |> filter (fn (w) = not w.is_empty)) |> map (fn (w) = w.to_upper)
+
+## What a line opens or closes: Some(opener) to push, a close to pop.
+# rs:basic.rs:186
+enum Block
+  Open(String)
+  Close
+  Both
+  None
+
+# rs:basic.rs:193
+def block l:String -> Block
+  mut w = words l
+  mut first = (w.first |> map String_as_str) ?? ""
+  mut second = ((w.get 1) |> map String_as_str) ?? ""
+  mut first = rs_compat.if_else (rs_compat.matches_pat first) second first
+  _m3 = [first, second]
+  match _m3
+    _ ->
+      if (_m3[0] == "END") and (_m3[1] == "SUB")
+        Block.Close
+    _ ->
+      if (_m3[0] == "#ENDIF")
+        Block.Close
+    _ ->
+      if (_m3[0] == "NEXT")
+        Block.Close
+    _ ->
+      if (_m3[0] == "ELSE")
+        Block.Both
+    _ ->
+      if (_m3[0] == "SUB")
+        Block.Open "def"
+    _ ->
+      if ((_m3[0] == "TYPE")) and (not (w.any (fn (x) = x == "AS")))
+        Block.Open "type"
+    _ ->
+      if (_m3[0] == "ENUM")
+        Block.Open "type"
+    _ ->
+      if (_m3[0] == "SELECT")
+        Block.Open "block"
+    _ ->
+      if (_m3[0] == "#IF")
+        Block.Open "block"
+    _ ->
+      if (_m3[0] == "FOR")
+        if (w.skip 1).any (fn (x) = (x == "NEXT") or (x == "LOOP"))
+          Block.None
+        else
+          Block.Open "block"
+    _ ->
+      if (_m3[0] == "WHILE")
+        if w.any (fn (x) = x == "WEND")
+          Block.None
+        else
+          Block.Open "block"
+    _ ->
+      if (_m3[0] == "IF")
+        if w.last.is_some_and (fn (x) = x == "THEN")
+          Block.Open "block"
+        else
+          Block.None
+    _ -> Block.None
+
+## Colours and structure (folds, where definitions start).
+# rs:basic.rs:227
+def analyze text:String -> Tuple[Array[LineSpans], Structure]
+  mut lines = text.split "\n"
+  mut spans = lines |> map (fn (l) = line l)
+  mut st = Structure_default
+  mut stack: Array[i64] = []
+  mut in_comment = false
+  for _for4 in lines.enumerate
+    mut n = _for4[0]
+    mut l = _for4[1]
+    if in_comment
+      if l.contains "'/"
+        in_comment = false
+      continue
+    if l.contains "/'" and not (l.contains "'/")
+      in_comment = true
+    _m5 = block l
+    match _m5
+      Block.Open(what) ->
+        if (what == "def") or (what == "type")
+          st.defs.push n
+        stack.push n
+      Block.Close ->
+        _if6 = stack.pop
+        if _if6.is_some
+          mut s = _if6.unwrap
+          if n > s
+            st.folds.push [s, n]
+      Block.Both ->
+        _if7 = stack.pop
+        if _if7.is_some
+          mut s = _if7.unwrap
+          if n > (s + 1)
+            st.folds.push [s, n - 1]
+        stack.push n
+      Block.None ->
+        0
+  st.folds.sort
+  [spans, st]
+
+## The outline: subs, functions, types and their kin.
+# rs:basic.rs:274
+def symbols text:String -> Array[Symbol]
+  mut out = []
+  mut depth = 0
+  for _for8 in (text.split "\n").enumerate
+    mut n = _for8[0]
+    mut l = _for8[1]
+    mut w = words l
+    mut it = (w |> map String_as_str).peekable
+    mut first = it.next ?? ""
+    if rs_compat.matches_pat first
+      if first == "DECLARE"
+        continue
+      first = it.next ?? ""
+    mut kind = match_expr first
+    mut t = l.trim_start
+    mut lower = t.to_lower
+    mut key = first.to_lower
+    mut name = (((lower.rs_compat.str_find key) |> map (fn (p) = t[rs_compat.range_from (p + key.length)])) ?? "").trim_start
+    mut name = name.rs_compat.str_chars.take_while (fn (c) = c.is_alphanumeric or rs_compat.matches_pat c)
+    if name.is_empty and not (rs_compat.matches_pat first)
+      continue
+    mut name = rs_compat.if_else name.is_empty first.to_lower name
+    out.push (Symbol
+      name: name
+      kind: kind
+      line: n
+      depth: depth)
+    if rs_compat.matches_pat kind
+      depth += 1
+  out
+
+# --- mod tests (rs:basic.rs:322) ---
+# use super::*
+# rs:basic.rs:326
+def colours_folds_and_outline -> i64
+  mut src = "' a game\n'\$DYNAMIC\n#include \"fbgfx.bi\"\nTYPE Player\n    x AS INTEGER\nEND TYPE\n\nSUB Draw (p AS Player)\n    IF p.x > 10 THEN\n        PRINT \"far\"; &HFF\n    ELSE\n        PRINT LEFT\$(\"near\", 2)\n    END IF\nEND SUB\n\nFUNCTION Twice% (n%)\n    Twice% = n% * 2\nEND FUNCTION\n10 PRINT \"old\": REM line number\n"
+  _tup9 = analyze src
+  mut spans = _tup9[0]
+  mut st = _tup9[1]
+  mut kind = fn (line, text)
+    mut l = ((src.split "\n").nth line).unwrap
+    mut at = (l.rs_compat.str_find text).unwrap
+    (spans[line].rs_compat.str_find (fn (s) = s[0] == at)) |> map (fn (s) = crate.KINDS[s[2]])
+  assert_eq_macro (kind 0 "'") (Some "comment")
+  assert_eq_macro (kind 1 "'") (Some "attribute")
+  assert_eq_macro (kind 2 "#include") (Some "attribute")
+  assert_eq_macro (kind 3 "TYPE") (Some "keyword")
+  assert_eq_macro (kind 4 "INTEGER") (Some "type")
+  assert_eq_macro (kind 9 "\"far\"") (Some "string")
+  assert_eq_macro (kind 9 "&HFF") (Some "number")
+  assert_eq_macro (kind 11 "LEFT\$") (Some "function")
+  assert_eq_macro (kind 18 "10") (Some "label")
+  assert_eq_macro (kind 18 "REM") (Some "comment")
+  assert_macro ((((st.folds.contains [3, 5] and st.folds.contains [7, 13]) and st.folds.contains [8, 9]) and st.folds.contains [10, 12]) and st.folds.contains [15, 17]) "{:?}" st.folds
+  assert_eq_macro st.defs [3, 7, 15]
+  mut syms = (symbols src) |> map (fn (s) = [s.name, s.kind])
+  assert_eq_macro syms [["Player", "struct"], ["Draw", "function"], ["Twice%", "function"]]
+

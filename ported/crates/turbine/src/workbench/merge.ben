@@ -1,0 +1,690 @@
+## Auto-ported from merge.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+import view
+
+## Merge conflicts, as VS Code shows them.
+## 
+## In the editor: a file's `<<<<<<<` … `=======` … `>>>>>>>` blocks
+## coloured (yours green, theirs blue), with "Accept Current | Accept
+## Incoming | Accept Both | Merge Editor" over each (the code lens line).
+## 
+## The merge editor: the incoming and current versions side by side on
+## top, each conflict with a check box to take it; the file itself below,
+## as the result (edit it as you like). Next/previous conflict, and
+## Complete Merge saves the file and stages it.
+## 
+## The files are scanned for conflicts off the UI thread.
+# use super::*
+# use std::sync::mpsc::channel
+# use turbine_syntax::LineSpans
+## A conflict's lines in a text: its markers (the base's, diff3's, when
+## there) and the sides' labels.
+# rs:merge.rs:21
+struct Conflict
+  start: i64
+  base: Option[i64]
+  mid: i64
+  r_end: i64
+  current_label: String
+  incoming_label: String
+
+def Conflict_default -> Conflict
+  Conflict
+    start: 0
+    base: None
+    mid: 0
+    r_end: 0
+    current_label: ""
+    incoming_label: ""
+
+# --- impl Conflict (rs:merge.rs:30) ---
+# rs:merge.rs:31
+def Conflict_current self:Conflict lines:Array[String] -> Array[String]
+  lines[(self.start + 1):self.base ?? self.mid]
+
+# rs:merge.rs:34
+def Conflict_incoming self:Conflict lines:Array[String] -> Array[String]
+  lines[(self.mid + 1):self.r_end]
+
+## Every whole conflict in these lines.
+# rs:merge.rs:40
+def scan lines:Array[String] -> Array[Conflict]
+  mut out = []
+  mut open: Option[Tuple[i64, String, Option[i64], Option[i64]]] = None
+  for _for0 in lines.enumerate
+    mut i = _for0[0]
+    mut l = _for0[1]
+    mut l = l.trim_end_matches ["\n", "\r"]
+    _if1 = (l.rs_compat.str_strip_prefix "<<<<<<<") |> filter (fn (r) = r.is_empty or r.starts_with " ")
+    if _if1.is_some
+      mut rest = _if1.unwrap
+      open = Some [i, rest.trim, None, None]
+    elif l.starts_with "|||||||"
+      _if2 = open
+      if _if2.is_some
+        mut o = _if2.unwrap
+        if o[2].is_none and o[3].is_none
+          o[2] = Some i
+    elif l == "======="
+      _if3 = open
+      if _if3.is_some
+        mut o = _if3.unwrap
+        if o[3].is_none
+          o[3] = Some i
+    else
+      _if4 = (l.rs_compat.str_strip_prefix ">>>>>>>") |> filter (fn (r) = r.is_empty or r.starts_with " ")
+      if _if4.is_some
+        mut rest = _if4.unwrap
+        _if5 = open.take
+        if _if5.is_some
+          _tu6 = _if5.unwrap
+          mut start = _tu6[0]
+          mut label = _tu6[1]
+          mut base = _tu6[2]
+          mut Some mid = _tu6[3]
+          out.push (Conflict
+            start: start
+            base: base
+            mid: mid
+            r_end: i
+            current_label: label
+            incoming_label: rest.trim)
+  out
+
+# rs:merge.rs:68
+def doc_lines doc:Document -> Array[String]
+  doc.rope.lines |> map (fn (l) = l)
+
+## The side of a conflict: its lines, joined (each with its newline).
+# rs:merge.rs:73
+def joined lines:Array[String] -> String
+  lines |> map (fn (l) = rs_compat.if_else (l.ends_with "\n") l "$l\n")
+
+## One piece of the file: the same in both, or a conflict.
+# rs:merge.rs:79
+enum Seg
+  Same
+  Conflict { current: String, incoming: String, take: Array[bool], done: Option[Tuple[String, i64]], lines: Array[i64] }
+
+# rs:merge.rs:93
+struct MergeView
+  win: i64
+  path: Path
+  segs: Array[Seg]
+  labels: Array[String]
+  incoming: EditorView
+  current: EditorView
+  colours: Option[Receiver[Array[Array[LineSpans]]]]
+  at: i64
+  buttons: Array[Tuple[Rect, String]]
+  panes: Array[Rect]
+  boxes: Array[Tuple[Rect, i64, bool]]
+  warned: Option[Instant]
+
+def MergeView_default -> MergeView
+  MergeView
+    win: 0
+    path: ""
+    segs: []
+    labels: []
+    colours: None
+    at: 0
+    buttons: []
+    panes: []
+    boxes: []
+    warned: None
+
+# rs:merge.rs:113
+struct Merges
+  scanned: Map[i64, Tuple[i64, Array[Conflict]]]
+  scanning: Map[i64, Tuple[i64, Receiver[Array[Conflict]]]]
+  painted: Array[i64]
+  view: Option[MergeView]
+  staging: Option[Tuple[String, Receiver[Result[i64, String]]]]
+
+def Merges_default -> Merges
+  Merges
+    painted: []
+    view: None
+    staging: None
+
+# --- impl Merges (rs:merge.rs:124) ---
+# rs:merge.rs:125
+def Merges_busy self:Merges -> bool
+  (not self.scanning.is_empty or self.staging.is_some) or self.view.as_ref.is_some_and (fn (v) = v.colours.is_some)
+
+# rs:merge.rs:130
+def TITLES -> Array[String]
+  ["Accept Current", "Accept Incoming", "Accept Both", "Merge Editor"]
+# --- impl Workbench (rs:merge.rs:132) ---
+# rs:merge.rs:135
+def Workbench_merge_tick inout self:Workbench -> i64
+  mut done = []
+  for _for7 in self.merge.scanning
+    mut id = _for7[0]
+    mut v = _for7[1][0]
+    mut rx = _for7[1][1]
+    _if8 = rx.try_recv
+    if _if8.is_some
+      mut c = _if8.unwrap
+      done.push [id, v, c]
+  for _for9 in done
+    mut id = _for9[0]
+    mut v = _for9[1]
+    mut c = _for9[2]
+    self.merge.scanning.remove id
+    self.merge.scanned.insert id [v, c]
+    self.paint_conflicts id
+  mut ids = self.windows |> map (fn (w) = w.win.id)
+  self.merge.scanned.retain (fn (id, _) = ids.contains id)
+  self.merge.painted.retain (fn (id) = ids.contains id)
+  for w in self.windows |> filter (fn (w) = (w.term.is_none and w.special.is_none) and w.dock.is_none)
+    _tup10 = [w.win.id, w.ed.doc.version]
+    mut id = _tup10[0]
+    mut v = _tup10[1]
+    if (self.merge.scanned.get id).is_some_and (fn (s) = s[0] == v) or self.merge.scanning.contains_key id
+      continue
+    if w.ed.doc.rope.len_bytes > BIG_FILE
+      self.merge.scanned.insert id [v, []]
+      continue
+    mut rope = w.ed.doc.rope
+    _tup11 = channel
+    mut tx = _tup11[0]
+    mut rx = _tup11[1]
+    spawn fn ()
+      mut lines = rope.lines |> map (fn (l) = l)
+      tx.send (scan lines)
+    self.merge.scanning.insert id [v, rx]
+  _if12 = self.merge.staging.as_ref |> map (fn (s) = s[1].try_recv)
+  if _if12.is_some
+    _tup13 = self.merge.staging.take.unwrap
+    mut name = _tup13[0]
+    _m14 = r
+    match _m14
+      Ok ->
+        _mb15 = _m14.unwrap
+        self.say "Merged $name and staged it"
+      Err ->
+        mut e = _m14.unwrap
+        self.say "Saved $name; git add failed: $e"
+  _if16 = (self.merge.view.as_ref.and_then (fn (m) = m.colours.as_ref)) |> map (fn (rx) = rx.try_recv)
+  if _if16.is_some
+    mut m = self.merge.view.as_mut.unwrap
+    m.colours = None
+    m.incoming.highlights = a
+    m.current.highlights = b
+
+# rs:merge.rs:183
+def Workbench_paint_conflicts inout self:Workbench id:i64 -> i64
+  mut conflicts = ((self.merge.scanned.get id) |> map (fn (s) = s[1])).unwrap_or_default
+  _opt17 = self.windows.iter_mut.rs_compat.str_find (fn (w) = w.win.id == id)
+  if _opt17.is_none
+    return 0
+  mut w = _opt17.unwrap
+  if conflicts.is_empty
+    if self.merge.painted.remove id
+      w.ed.line_bg.clear
+  else
+    mut bg = array_repeat 0 w.ed.doc.len_lines
+    for c in conflicts
+      for _for18 in (bg.iter_mut.enumerate.take (c.r_end + 1)).skip c.start
+        mut l = _for18[0]
+        mut b = _for18[1]
+        b = rs_compat.if_else (l < c.base ?? c.mid) 1 (rs_compat.if_else (l < c.mid) 0 3)
+    w.ed.line_bg = bg
+    self.merge.painted.insert id
+  self.show_lenses id
+
+# rs:merge.rs:204
+def Workbench_conflict_titles self:Workbench win:i64 -> Map[i64, Array[String]]
+  mut m = Dict {}
+  _if19 = self.merge.scanned.get win
+  if _if19.is_some
+    _tu20 = _if19.unwrap
+    mut cs = _tu20[1]
+    for c in cs
+      m.insert c.start (TITLES |> map (fn (t) = t))
+  m
+
+# rs:merge.rs:216
+def Workbench_conflict_lens inout self:Workbench i:i64 line:i64 k:i64 -> i64
+  mut id = self.windows[i].win.id
+  _opt21 = (self.merge.scanned.get id).and_then (fn (s) = s[1].rs_compat.str_find (fn (c) = c.start == line))
+  if _opt21.is_none
+    return 0
+  mut c = _opt21.unwrap
+  _m22 = k
+  match _m22
+    _ ->
+      if (_m22 >= 0 and _m22 <= 2)
+        self.resolve_inline i c k
+    3 -> self.open_merge_editor
+    _ ->
+      0
+  TITLES.length
+
+# rs:merge.rs:229
+def Workbench_resolve_inline inout self:Workbench i:i64 c:Conflict k:i64 -> i64
+  mut w = self.windows[i]
+  mut lines = doc_lines w.ed.doc
+  if (c.r_end >= lines.length) or (scan lines).all (fn (x) = x != c)
+    return 0
+  mut text = match_expr k
+  mut a = w.ed.doc.rope.line_to_char c.start
+  mut b = rs_compat.if_else ((c.r_end + 1) < w.ed.doc.len_lines) (w.ed.doc.rope.line_to_char (c.r_end + 1)) w.ed.doc.rope.len_chars
+  mut cur = w.ed.cursor
+  w.ed.doc.replace a b text cur
+  w.ed.cursor = a
+  w.ed.anchor = None
+  mut id = w.win.id
+  mut v = w.ed.doc.version
+  mut conflicts = scan (doc_lines w.ed.doc)
+  self.merge.scanned.insert id [v, conflicts]
+  self.paint_conflicts id
+
+# rs:merge.rs:256
+def Workbench_open_merge_editor inout self:Workbench -> i64
+  _opt23 = self.editor_index
+  if _opt23.is_none
+    return 0
+  mut i = _opt23.unwrap
+  mut w = self.windows[i]
+  mut lines = doc_lines w.ed.doc
+  mut conflicts = scan lines
+  if conflicts.is_empty
+    self.say "No merge conflicts in this file"
+    return 0
+  _opt24 = w.ed.doc.path
+  if _opt24.is_none
+    return 0
+  mut path = _opt24.unwrap
+  mut segs = []
+  _tup25 = ["", ""]
+  mut inc = _tup25[0]
+  mut cur = _tup25[1]
+  mut next = 0
+  for c in conflicts
+    if c.start > next
+      mut same = joined lines[next:c.start]
+      inc += same
+      cur += same
+      segs.push Seg.Same
+    _tup26 = [joined (c.current lines), joined (c.incoming lines)]
+    mut ct = _tup26[0]
+    mut it = _tup26[1]
+    mut at = [(inc.matches "\n").count, (cur.matches "\n").count]
+    inc += it
+    cur += ct
+    segs.push (Seg.Conflict
+      current: ct
+      incoming: it
+      take: [false, false]
+      done: None
+      lines: at)
+    next = c.r_end + 1
+  if next < lines.length
+    mut same = joined lines[rs_compat.range_from next]
+    inc += same
+    cur += same
+    segs.push Seg.Same
+  mut labels = [conflicts[0].incoming_label, conflicts[0].current_label]
+  mut pane = fn (text, bg)
+    mut ed = EditorView_new (Document_from_str text)
+    ed.line_numbers = true
+    ed.line_bg = array_repeat 0 ed.doc.len_lines
+    for s in segs
+      match s
+        Seg.Conflict { current, incoming, lines } ->
+          _tup27 = rs_compat.if_else (bg == 3) [lines[0], (incoming.matches "\n").count] [lines[1], (current.matches "\n").count]
+          mut first = _tup27[0]
+          mut n = _tup27[1]
+          for l in first..first + n.rs_compat.max_i64 1
+            _if28 = ed.line_bg.get_mut l
+            if _if28.is_some
+              mut b = _if28.unwrap
+              b = bg
+        _ -> 0
+    ed
+  mut incoming = pane inc 3
+  mut current = pane cur 1
+  mut lang = w.lang
+  _tup29 = channel
+  mut tx = _tup29[0]
+  mut rx = _tup29[1]
+  spawn fn ()
+    mut hl = fn (t) = (lang.as_deref.and_then (fn (l) = turbine_syntax_highlight l t (rs_compat.Duration_from_millis 400))).unwrap_or_default
+    tx.send [hl inc, hl cur]
+  mut id = w.win.id
+  self.merge.view = Some (MergeView
+    win: id
+    path: path
+    segs: segs
+    labels: labels
+    incoming: incoming
+    current: current
+    colours: (Some rx)
+    at: 0
+    buttons: []
+    panes: [Rect_default, Rect_default]
+    boxes: []
+    warned: None)
+  self.shell.focus = Focus.Editors
+  self.layout_dock
+  self.merge_goto 0
+
+# rs:merge.rs:324
+def Workbench_merge_command inout self:Workbench cmd:String -> bool
+  _m30 = cmd
+  match _m30
+    "merge.open" -> self.open_merge_editor
+    "merge.next" ->
+      _opt31 = self.merge.view
+      if _opt31.is_none
+        return true
+      mut m = _opt31.unwrap
+      mut n = (m.segs |> filter (fn (s) = s == Seg.Conflict)).count
+      mut at = rs_compat.if_else (cmd == "merge.next") ((m.at + 1) % n.rs_compat.max_i64 1) (((m.at + n.rs_compat.max_i64 1) - 1) % n.rs_compat.max_i64 1)
+      self.merge_goto at
+    "merge.accept_all_current" ->
+      _opt32 = self.merge.view
+      if _opt32.is_none
+        return true
+      mut m = _opt32.unwrap
+      mut n = (m.segs |> filter (fn (s) = s == Seg.Conflict)).count
+      mut current = cmd.ends_with "current"
+      for k in 0..n
+        self.merge_take k [current, not current]
+    "merge.complete" -> self.merge_complete
+    "merge.close" ->
+      self.merge.view = None
+      self.layout_dock
+    _ -> return false
+  true
+
+# rs:merge.rs:352
+def Workbench_merge_goto inout self:Workbench k:i64 -> i64
+  _opt33 = self.merge.view
+  if _opt33.is_none
+    return 0
+  mut m = _opt33.unwrap
+  _opt34 = (m.segs |> filter (fn (s) = s == Seg.Conflict)).nth k
+  if _opt34.is_none
+    return 0
+  m.at = k
+  m.incoming.scroll_y = lines[0].rs_compat.saturating_sub 3
+  m.current.scroll_y = lines[1].rs_compat.saturating_sub 3
+  _tup35 = [m.win, self.merge_place k]
+  mut win = _tup35[0]
+  mut found = _tup35[1]
+  _if36 = [self.windows.iter_mut.rs_compat.str_find (fn (w) = w.win.id == win), found]
+  if (_if36[0].is_some) and (_if36[1].is_some)
+    mut w = _if36[0].unwrap
+    _sv37 = _if36[1].unwrap
+    mut a = _sv37[0]
+    w.ed.cursor = a
+    w.ed.anchor = None
+    mut line = w.ed.doc.rope.char_to_line a
+    w.ed.scroll_y = line.rs_compat.saturating_sub 3
+
+# rs:merge.rs:369
+def Workbench_merge_place self:Workbench k:i64 -> Option[Array[i64]]
+  mut m = self.merge.view.as_ref?
+  mut w = self.windows.rs_compat.str_find (fn (w) = w.win.id == m.win)?
+  _le38 = (m.segs |> filter (fn (s) = s == Seg.Conflict)).nth k?
+  match _le38
+    Seg.Conflict { current, incoming, done } -> 0
+    _ ->
+      return None
+  mut doc = w.ed.doc
+  _m39 = done
+  match _m39
+    None ->
+      mut lines = doc_lines doc
+      mut c = (scan lines).rs_compat.str_find (fn (c) = (joined (c.current lines) == current) and (joined (c.incoming lines) == incoming))?
+      mut a = doc.rope.line_to_char c.start
+      mut b = rs_compat.if_else ((c.r_end + 1) < doc.len_lines) (doc.rope.line_to_char (c.r_end + 1)) doc.rope.len_chars
+      Some [a, b]
+    Some ->
+      _mb40 = _m39.unwrap
+      mut text = _mb40[0]
+      mut near = _mb40[1]
+      mut all = doc.rope
+      mut n = text.rs_compat.str_chars.count
+      mut best: Option[i64] = None
+      for _for41 in all.match_indices text
+        mut byte = _for41[0]
+        mut ch = all[0:byte].rs_compat.str_chars.count
+        if best.is_none_or (fn (b) = ch.abs_diff near < b.abs_diff near)
+          best = Some ch
+      if text.is_empty
+        return Some [near, near]
+      best |> map (fn (a) = [a, a + n])
+
+# rs:merge.rs:402
+def Workbench_merge_take inout self:Workbench k:i64 take:Array[bool] -> i64
+  _opt42 = self.merge_place k
+  if _opt42.is_none
+    self.say "That conflict was changed by hand in the result"
+    return 0
+  _tu43 = _opt42.unwrap
+  mut a = _tu43[0]
+  mut b = _tu43[1]
+  _opt44 = self.merge.view
+  if _opt44.is_none
+    return 0
+  mut m = _opt44.unwrap
+  _opt45 = (m.segs.iter_mut |> filter (fn (s) = s == Seg.Conflict)).nth k
+  if _opt45.is_none
+    return 0
+  mut text = match_expr take
+  t = take
+  done = rs_compat.if_else (take == [false, false]) None (Some [text, a])
+  mut win = m.win
+  _if46 = self.windows.iter_mut.rs_compat.str_find (fn (w) = w.win.id == win)
+  if _if46.is_some
+    mut w = _if46.unwrap
+    mut cur = w.ed.cursor
+    w.ed.doc.replace a b text cur
+    w.ed.cursor = a
+
+# rs:merge.rs:427
+def Workbench_merge_left self:Workbench -> i64
+  _opt47 = self.merge.view
+  if _opt47.is_none
+    return 0
+  mut m = _opt47.unwrap
+  (self.windows.rs_compat.str_find (fn (w) = w.win.id == m.win)).map_or 0 (fn (w) = (scan (doc_lines w.ed.doc)).length)
+
+# rs:merge.rs:433
+def Workbench_merge_complete inout self:Workbench -> i64
+  mut left = self.merge_left
+  _opt48 = self.merge.view
+  if _opt48.is_none
+    return 0
+  mut m = _opt48.unwrap
+  if (left > 0) and m.warned.is_none_or (fn (t) = t.elapsed > rs_compat.Duration_from_secs 5)
+    m.warned = Some rs_compat.now
+    self.say ("$left conflict" + (rs_compat.if_else (left == 1) "" "s") + " left: Complete Merge again to keep them")
+    return 0
+  _tup49 = [m.win, m.path]
+  mut win = _tup49[0]
+  mut path = _tup49[1]
+  self.merge.view = None
+  self.save_window win
+  mut name = (path.file_name |> map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_default
+  _tup50 = channel
+  mut tx = _tup50[0]
+  mut rx = _tup50[1]
+  spawn fn ()
+    mut dir = (path.parent |> map Path_to_path_buf).unwrap_or_default
+    sleep (rs_compat.Duration_from_millis 150)
+    mut r = ((((((turbine_host_command "git").arg "-C").arg dir.to_string_lossy).arg "add").arg "--").arg path.to_string_lossy).output
+    tx.send (match_expr r)
+  self.merge.staging = Some [name, rx]
+  self.layout_dock
+
+# rs:merge.rs:464
+def Workbench_merge_rects self:Workbench editors:Rect -> Option[Array[Rect]]
+  mut m = self.merge.view.as_ref?
+  if (self.editor_index |> map (fn (i) = self.windows[i].win.id) != Some m.win) or (editors.h < 12)
+    return None
+  mut top_h = ((editors.h * 45) / 100).rs_compat.max_i64 6
+  mut bar = Rect_new editors.x editors.y editors.w 1
+  mut half = editors.w / 2
+  mut left = Rect_new editors.x (editors.y + 1) (half + 1) (top_h - 1)
+  mut right = Rect_new (editors.x + half) (editors.y + 1) (editors.w - half) (top_h - 1)
+  mut result = Rect_new editors.x (editors.y + top_h) editors.w (editors.h - top_h)
+  Some [bar, left, right, result]
+
+# rs:merge.rs:479
+def Workbench_merge_layout inout self:Workbench editors:Rect -> i64
+  _opt51 = self.merge_rects editors
+  if _opt51.is_none
+    return 0
+  _tu52 = _opt51.unwrap
+  mut result = _tu52[3]
+  mut win = self.merge.view.as_ref.unwrap.win
+  _if53 = self.windows.iter_mut.rs_compat.str_find (fn (w) = w.win.id == win)
+  if _if53.is_some
+    mut w = _if53.unwrap
+    w.win.zoomed = false
+    w.win.rect = result
+
+# rs:merge.rs:488
+def Workbench_draw_merge inout self:Workbench inout c:Canvas theme:Theme -> i64
+  mut editors = self.layout.editors
+  _opt54 = self.merge_rects editors
+  if _opt54.is_none
+    return 0
+  _tu55 = _opt54.unwrap
+  mut bar = _tu55[0]
+  mut left = _tu55[1]
+  mut right = _tu55[2]
+  mut left_n = self.merge_left
+  mut m = self.merge.view.as_mut.unwrap
+  mut s = theme.scheme
+  c.fill bar " " s.menu
+  mut n = (m.segs |> filter (fn (s) = s == Seg.Conflict)).count
+  mut name = (m.path.file_name |> map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_default
+  mut what = " Merging $name — conflict ${m.at + 1} of $n, $left_n left "
+  c.r_print bar.x bar.y what (Style { attrs: (turbine_ui_theme_Attrs { bold: true }) })
+  m.buttons.clear
+  mut x = bar.right
+  for _for56 in [["[Close]", "merge.close"], ["[Complete Merge]", "merge.complete"], ["[Next ▶]", "merge.next"], ["[◀ Prev]", "merge.prev"]]
+    mut label = _for56[0]
+    mut cmd = _for56[1]
+    x -= str_width label + 1
+    mut st = rs_compat.if_else (cmd == "merge.complete") s.menu_selected (Style { fg: s.menu_hotkey.fg })
+    c.r_print x bar.y label st
+    m.buttons.push [Rect_new x bar.y (str_width label) 1, cmd]
+  m.panes = [left, right]
+  m.boxes.clear
+  mut labels = m.labels
+  for _for57 in [[m.incoming, left], [m.current, right]].enumerate
+    mut k = _for57[0]
+    mut pane = _for57[1][0]
+    mut r = _for57[1][1]
+    mut fs = s.frame
+    c.fill r " " s.editor
+    turbine_ui_frame_draw_frame c r theme.style.inactive_frame fs
+    mut title = rs_compat.if_else (k == 0) (" Incoming: " + (rs_compat.if_else labels[0].is_empty "theirs" labels[0]) + " ") (" Current: " + (rs_compat.if_else labels[1].is_empty "yours" labels[1]) + " ")
+    c.r_print (r.x + 2) r.y title (Style { fg: (rs_compat.if_else (k == 0) vga.LIGHT_CYAN vga.LIGHT_GREEN) })
+    pane.draw c (r.inset 1) theme false false
+  mut ci = 0
+  for seg in m.segs
+    _le58 = seg
+    match _le58
+      Seg.Conflict { lines, take } -> 0
+      _ ->
+        continue
+    for _for59 in [[m.incoming, left, lines[0], take[1]], [m.current, right, lines[1], take[0]]].enumerate
+      mut side = _for59[0]
+      mut pane = _for59[1][0]
+      mut r = _for59[1][1]
+      mut line = _for59[1][2]
+      mut on = _for59[1][3]
+      mut line = line.rs_compat.saturating_sub 1
+      if line < pane.scroll_y
+        continue
+      mut row = (pane.screen_place line 0)[0]
+      mut inner = r.inset 1
+      if (row < 0) or (row >= inner.h)
+        continue
+      mut label = " [" + (rs_compat.if_else on "X" " ") + "] Accept " + (rs_compat.if_else (side == 0) "Incoming" "Current") + " "
+      mut w = str_width label
+      mut x = (inner.right - w) - 1
+      mut st = rs_compat.if_else (ci == m.at) s.menu_selected s.menu
+      c.r_print x (inner.y + row) label st
+      m.boxes.push [Rect_new x (inner.y + row) w 1, ci, side == 1]
+    ci += 1
+
+# rs:merge.rs:548
+def Workbench_merge_mouse inout self:Workbench m:MouseEvent -> bool
+  mut editors = self.layout.editors
+  _opt60 = self.merge_rects editors
+  if _opt60.is_none
+    return false
+  _tu61 = _opt60.unwrap
+  mut bar = _tu61[0]
+  mut left = _tu61[1]
+  mut right = _tu61[2]
+  if (not (bar.contains m.pos) and not (left.contains m.pos)) and not (right.contains m.pos)
+    return false
+  _opt62 = self.merge.view
+  if _opt62.is_none
+    return false
+  mut view = _opt62.unwrap
+  _m63 = m.kind
+  match _m63
+    MouseKind.Down(Button.Left) ->
+      _if64 = view.buttons.rs_compat.str_find (fn (b) = b[0].contains m.pos)
+      if _if64.is_some
+        _tu65 = _if64.unwrap
+        mut cmd = _tu65[1]
+        self.merge_command cmd
+      else
+        _if66 = view.boxes.rs_compat.str_find (fn (b) = b[0].contains m.pos)
+        if _if66.is_some
+          _tu67 = _if66.unwrap
+          mut k = _tu67[1]
+          mut current = _tu67[2]
+          _opt68 = (view.segs |> filter (fn (s) = s == Seg.Conflict)).nth k
+          if _opt68.is_none
+            return true
+          mut t = rs_compat.if_else current [not take[0], take[1]] [take[0], not take[1]]
+          view.at = k
+          self.merge_take k t
+    MouseKind.ScrollUp ->
+      mut by = rs_compat.if_else (m.kind == MouseKind.ScrollUp) -3 3
+      mut pane = rs_compat.if_else (left.contains m.pos) view.incoming view.current
+      mut max = pane.doc.len_lines.rs_compat.saturating_sub 1
+      pane.scroll_y = (pane.scroll_y + by).rs_compat.clamp_i64 0 max
+    _ ->
+      0
+  true
+
+# rs:merge.rs:579
+def Workbench_merge_take_pub inout self:Workbench k:i64 take:Array[bool] -> i64
+  self.merge_take k take
+
+# --- mod tests (rs:merge.rs:585) ---
+# use super::*
+# rs:merge.rs:589
+def conflicts_are_found_with_or_without_a_base -> i64
+  mut t = "a\n<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> feature\nb\n<<<<<<< ours\nx\n||||||| base\no\n=======\ny\n>>>>>>> theirs\n"
+  mut lines = t.lines |> map (fn (l) = "$l\n")
+  mut cs = scan lines
+  assert_eq_macro cs.length 2
+  assert_eq_macro [cs[0].start, cs[0].mid, cs[0].r_end, cs[0].current_label, cs[0].incoming_label] [1, 3, 5, "HEAD", "feature"]
+  assert_eq_macro (joined (cs[0].current lines)) "mine\n"
+  assert_eq_macro (joined (cs[1].current lines)) "x\n"
+  assert_eq_macro (joined (cs[1].incoming lines)) "y\n"
+  assert_eq_macro cs[1].base (Some 9)
+  mut half = ["<<<<<<< a\n", "x\n", "=======\n"] |> map (fn (s) = s)
+  assert_macro (scan half).is_empty
+

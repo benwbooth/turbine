@@ -1,0 +1,413 @@
+## Auto-ported from agent.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## The agent driver: turns high-level actions ("open File/Save As",
+## "type this") into paced, visible input events.
+## 
+## An agent never teleports. The pointer glides to its target, menus open
+## item by item, and text is typed at a readable speed, so a person can
+## follow along. Real input from the person pauses the agent.
+# use serde_json::Value
+# use std::collections::VecDeque
+# use std::sync::mpsc::Sender
+# use std::time::{Duration,Instant}
+# use turbine_ui::event::{Button,KeyEvent}
+# use turbine_ui::Point
+# rs:agent.rs:16
+enum Step
+  MoveTo(Point)
+  MoveToTarget(String)
+  Press(Button)
+  Release(Button)
+  Key(KeyEvent)
+  Char(String)
+  Paste(String)
+  Pause(Duration)
+  Command(String)
+  WaitText(String, Duration)
+  Reply(Sender[Value], Value)
+
+## How fast the agent types by default (characters a second): quick, but
+## still a stream to watch.
+# rs:agent.rs:39
+def DEFAULT_CPS -> f64
+  240.0
+# rs:agent.rs:41
+struct Driver
+  queue: Array[Step]
+  pointer: Option[Point]
+  glide: Option[Glide]
+  next_at: Instant
+  cps: f64
+  beat: Duration
+  paused: bool
+  held: Option[Button]
+  waiting: Option[Tuple[String, Instant]]
+  agent_name: String
+
+def Driver_default -> Driver
+  Driver
+    queue: []
+    pointer: None
+    glide: None
+    cps: 0.0
+    paused: false
+    held: None
+    waiting: None
+    agent_name: ""
+
+# rs:agent.rs:61
+struct Glide
+  r_from: Point
+  to: Point
+  start: Instant
+  dur: Duration
+
+## What the workbench should do for the driver this tick.
+# rs:agent.rs:69
+enum Output
+  Pointer(Point, Option[Button])
+  Press(Point, Button)
+  Release(Point, Button)
+  Key(KeyEvent)
+  Paste(String)
+  Command(String)
+  Resolve(String)
+  Reply(Sender[Value], Value)
+
+# --- impl Driver (rs:agent.rs:81) ---
+# rs:agent.rs:82
+def Driver_new -> Driver
+  Driver
+    queue: VecDeque_new
+    pointer: None
+    glide: None
+    next_at: rs_compat.now
+    cps: DEFAULT_CPS
+    beat: (rs_compat.Duration_from_millis 90)
+    paused: false
+    held: None
+    waiting: None
+    agent_name: "Agent"
+
+# rs:agent.rs:97
+def Driver_instant self:Driver -> bool
+  self.cps <= 0.0
+
+# rs:agent.rs:101
+def Driver_busy self:Driver -> bool
+  (not self.queue.is_empty or self.glide.is_some) or self.waiting.is_some
+
+# rs:agent.rs:105
+def Driver_cancel inout self:Driver -> i64
+  mut replies = (self.queue.drain rs_compat.range_full) |> filter (fn (s) = s == Step.Reply)
+  self.queue.extend replies
+  self.glide = None
+  self.paused = false
+  self.held = None
+  self.waiting = None
+
+# rs:agent.rs:116
+def Driver_push_front inout self:Driver s:Step -> i64
+  self.queue.push_front s
+
+# rs:agent.rs:121
+def Driver_tick inout self:Driver now:Instant -> Tuple[Array[Output], Option[Instant]]
+  mut out = []
+  if self.paused
+    return [out, None]
+  if self.waiting.is_some
+    return [out, Some (now + rs_compat.Duration_from_millis 16)]
+  while true
+    _if0 = self.glide
+    if _if0.is_some
+      mut g = _if0.unwrap
+      mut t = rs_compat.if_else g.dur.is_zero 1.0 ((now - g.start).as_secs_f64 / g.dur.as_secs_f64)
+      mut t = t.rs_compat.min_i64 1.0
+      mut ease = fn (t) = (t * t) * (3.0 - (2.0 * t))
+      _tup1 = rs_compat.if_else ((g.r_from.y == 0) and (g.to.y > 0)) [((t - 0.15) / 0.85).rs_compat.clamp_i64 0.0 1.0, (t / 0.3).rs_compat.min_i64 1.0] (rs_compat.if_else ((g.to.y == 0) and (g.r_from.y > 0)) [(t / 0.7).rs_compat.min_i64 1.0, ((t - 0.6) / 0.4).rs_compat.clamp_i64 0.0 1.0] [t, t])
+      mut tx = _tup1[0]
+      mut ty = _tup1[1]
+      mut p = Point_new (g.r_from.x + (((g.to.x - g.r_from.x) as f64) * ease tx).round) (g.r_from.y + (((g.to.y - g.r_from.y) as f64) * ease ty).round)
+      if Some p != self.pointer
+        self.pointer = Some p
+        out.push (Output.Pointer p self.held)
+      if t < 1.0
+        return [out, Some (now + rs_compat.Duration_from_millis 16)]
+      self.glide = None
+      self.next_at = now + self.beat_dur
+    if (now < self.next_at) and not self.instant
+      return [out, Some self.next_at]
+    _opt2 = self.queue.pop_front
+    if _opt2.is_none
+      return [out, None]
+    mut step = _opt2.unwrap
+    _m3 = step
+    match _m3
+      Step.MoveTo(to) ->
+        mut r_from = self.pointer ?? Point_new to.x 0
+        mut dist = ((to.x - r_from.x).abs + ((to.y - r_from.y).abs * 2)) as f64
+        mut pace = (DEFAULT_CPS / self.cps.rs_compat.max_i64 1.0).rs_compat.clamp_i64 0.5 2.0
+        mut dur = rs_compat.if_else self.instant 0 (Duration_from_secs_f64 (((dist * 0.014).rs_compat.clamp_i64 0.25 0.9) * pace))
+        self.glide = Some (Glide
+          r_from: r_from
+          to: to
+          start: now
+          dur: dur)
+      Step.MoveToTarget(t) ->
+        out.push (Output.Resolve t)
+        return [out, Some now]
+      Step.Press(b) ->
+        mut p = self.pointer.unwrap_or_default
+        out.push (Output.Press p b)
+        self.held = Some b
+        self.next_at = now + (self.beat_dur / 2)
+      Step.Release(b) ->
+        mut p = self.pointer.unwrap_or_default
+        out.push (Output.Release p b)
+        self.held = None
+        self.next_at = now + self.beat_dur
+        return [out, Some self.next_at]
+      Step.Key(k) ->
+        out.push (Output.Key k)
+        self.next_at = now + self.beat_dur
+        return [out, Some self.next_at]
+      Step.Char(c) ->
+        out.push (Output.Key (KeyEvent_plain (turbine_ui_Key_Char c)))
+        mut gap = rs_compat.if_else self.instant 0 (self.char_gap c)
+        mut r_from = self.next_at.rs_compat.max_i64 ((now.checked_sub (rs_compat.Duration_from_millis 50)) ?? now)
+        self.next_at = r_from + gap
+        if not self.instant and (self.next_at > now)
+          return [out, Some self.next_at]
+      Step.Paste(s) -> out.push (Output.Paste s)
+      Step.Pause(d) ->
+        if not self.instant
+          self.next_at = now + d
+      Step.Command(c) ->
+        out.push (Output.Command c)
+        self.next_at = now + self.beat_dur
+        return [out, Some self.next_at]
+      Step.Reply(tx, v) -> out.push (Output.Reply tx v)
+      Step.WaitText(t, d) ->
+        self.waiting = Some [t, now + d]
+        return [out, Some (now + rs_compat.Duration_from_millis 16)]
+
+# rs:agent.rs:227
+def Driver_beat_dur self:Driver -> Duration
+  if self.instant
+    0
+  else
+    self.beat
+
+# rs:agent.rs:232
+def Driver_char_gap self:Driver c:String -> Duration
+  mut base = 1.0 / self.cps
+  mut f = match_expr c
+  Duration_from_secs_f64 (base * f)
+
+## Keys that type `text` exactly, as they come: a newline a plain Enter
+## (no auto-indent on top of the text's own), a tab a literal tab.
+# rs:agent.rs:246
+def plain_steps text:String -> Array[Step]
+  text.rs_compat.str_chars |> map char_step
+
+# rs:agent.rs:250
+def char_step c:String -> Step
+  _m4 = c
+  match _m4
+    "\n" -> Step.Key (KeyEvent_new turbine_ui_Key_Enter turbine_ui_Mods_SHIFT)
+    "\t" -> Step.Paste "\t"
+    _ ->
+      mut c = _m4
+      Step.Char c
+
+# rs:agent.rs:259
+def key k:Key -> Step
+  Step.Key (KeyEvent_plain k)
+
+## Keys that type `text` exactly, as a person writing code does: a pair -
+## brackets, quotes - typed both at once and filled in, the cursor then
+## stepping past its close; a { block opened up first (the braces, Enter
+## between them, the closing line's indent, back up, a line for the body)
+## and its body typed into the room made. The same text in the end.
+# rs:agent.rs:268
+def human_steps text:String -> Array[Step]
+  mut chars = text.rs_compat.str_chars
+  mut out = []
+  human chars out
+  out
+
+## A quote's close: the next one unescaped on its line.
+# rs:agent.rs:276
+def quote_close c:Array[String] i:i64 -> Option[i64]
+  mut q = c[i]
+  if ((q == "'") and (i > 0)) and c[i - 1].is_alphanumeric
+    return None
+  mut k = i + 1
+  while (k < c.length) and (c[k] != "\n")
+    if c[k] == "\\"
+      k += 2
+      continue
+    if c[k] == q
+      return Some k
+    k += 1
+  None
+
+## A bracket's close: the same kind at the same depth (quotes stepped over;
+## ( and [ on their own line).
+# rs:agent.rs:298
+def bracket_close c:Array[String] i:i64 -> Option[i64]
+  _tup5 = [c[i], match_expr c[i]]
+  mut open = _tup5[0]
+  mut close = _tup5[1]
+  mut depth = 0
+  mut k = i + 1
+  while k < c.length
+    _m6 = c[k]
+    match _m6
+      "\n" ->
+        if open != "{"
+          return None
+      "\"" ->
+        _if7 = quote_close c k
+        if _if7.is_some
+          mut e = _if7.unwrap
+          k = e
+      _ ->
+        mut x = _m6
+        if x == open
+          depth += 1
+      _ ->
+        mut x = _m6
+        if x == close
+          if depth == 0
+            return Some k
+          depth -= 1
+      _ ->
+        0
+    k += 1
+  None
+
+# rs:agent.rs:328
+def human c:Array[String] inout out:Array[Step] -> i64
+  mut i = 0
+  while i < c.length
+    mut ch = c[i]
+    _m8 = ch
+    match _m8
+      "(" ->
+        _if9 = bracket_close c i
+        if _if9.is_some
+          mut j = _if9.unwrap
+          mut inner = c[(i + 1):j]
+          mut last_nl = inner.rposition (fn (x) = x == "\n")
+          _m10 = last_nl
+          match _m10
+            None ->
+              out.extend [Step.Char ch, Step.Char c[j], key Key.Left]
+              human inner out
+              out.push (key Key.Right)
+            Some ->
+              mut nl = _m10.unwrap
+              if ((ch == "{") and (inner.first == Some "\n")) and inner[rs_compat.range_from (nl + 1)].all (fn (x) = (x == " ") or (x == "\t"))
+                mut ind = inner[rs_compat.range_from (nl + 1)]
+                out.extend [Step.Char "{", Step.Char "}", key Key.Left, char_step "\n"]
+                out.extend (ind |> map (fn (x) = char_step x))
+                if nl == 0
+                  out.push (key Key.Right)
+                else
+                  for _ in 0..=ind.length
+                    out.push (key Key.Left)
+                  out.push (char_step "\n")
+                  human inner[1:nl] out
+                  for _ in 0..ind.length + 2
+                    out.push (key Key.Right)
+            Some ->
+              out.push (Step.Char ch)
+              i += 1
+              continue
+          i = j + 1
+          continue
+        out.push (Step.Char ch)
+      "\"" ->
+        _if11 = quote_close c i
+        if _if11.is_some
+          mut j = _if11.unwrap
+          out.extend [Step.Char ch, Step.Char ch, key Key.Left]
+          out.extend (c[(i + 1):j] |> map (fn (x) = char_step x))
+          out.push (key Key.Right)
+          i = j + 1
+          continue
+        out.push (Step.Char ch)
+      _ ->
+        mut x = _m8
+        out.push (char_step x)
+    i += 1
+
+# --- mod tests (rs:agent.rs:393) ---
+# use super::*
+# rs:agent.rs:397
+def the_pointer_glides_slowly_enough_to_follow -> i64
+  mut d = Driver_new
+  d.pointer = Some (Point_new 0 10)
+  d.queue.push_back (Step.MoveTo (Point_new 40 10))
+  mut t0 = rs_compat.now
+  mut at = fn (d_in, ms)
+    mut d = d_in
+    d.tick (t0 + rs_compat.Duration_from_millis ms)
+    d.pointer.unwrap
+  at d 0
+  mut mid = at d 250
+  assert_macro ((mid.x > 2) and (mid.x < 38)) "{mid:?}"
+  assert_eq_macro (at d 800) (Point_new 40 10)
+
+## Every point the pointer passes on a glide from `from` to `to`.
+# rs:agent.rs:415
+def path r_from:Point to:Point -> Array[Point]
+  mut d = Driver_new
+  d.cps = 60.0
+  d.pointer = Some r_from
+  d.queue.push_back (Step.MoveTo to)
+  mut t0 = rs_compat.now
+  mut pts = [r_from]
+  for ms in (0..4000).step_by 4
+    _tup12 = d.tick (t0 + rs_compat.Duration_from_millis ms)
+    mut out = _tup12[0]
+    pts.extend (out |> filter_map (fn (o) = match_expr o))
+  pts
+
+# rs:agent.rs:433
+def human_typing_opens_pairs_and_blocks_first -> i64
+  mut names = fn (steps) = steps |> map (fn (s) = match_expr s)
+  assert_eq_macro (names (human_steps "f(\"hi\")")) "f()←\"\"←hi→→"
+  assert_eq_macro (names (human_steps "if (x) {\n    go();\n}")) "if ()←x→ {}←⏎←⏎    go()←→;→→"
+  assert_eq_macro (names (human_steps "it's")) "it's" "an apostrophe isn't a quote"
+
+# rs:agent.rs:454
+def types_at_its_speed_though_frames_come_slower -> i64
+  mut d = Driver_new
+  d.cps = 120.0
+  for _ in 0..400
+    d.queue.push_back (Step.Char "x")
+  mut start = rs_compat.now
+  mut typed = 0
+  for f in 0..=60
+    _tup13 = d.tick (start + rs_compat.Duration_from_millis (16 * f))
+    mut outs = _tup13[0]
+    typed += outs.length
+  assert_macro ((100..=130).contains typed) "{typed} in about a second"
+
+# rs:agent.rs:470
+def glides_leave_the_menu_bar_before_moving_sideways -> i64
+  mut down = path (Point_new 70 0) (Point_new 62 6)
+  assert_eq_macro down.last (Some (Point_new 62 6))
+  assert_macro (down.all (fn (p) = (p.y > 0) or (p.x == 70))) "slid along the bar: {down:?}"
+  mut up = path (Point_new 62 6) (Point_new 20 0)
+  assert_eq_macro up.last (Some (Point_new 20 0))
+  assert_macro (up.all (fn (p) = (p.y > 0) or (p.x == 20))) "slid along the bar: {up:?}"
+

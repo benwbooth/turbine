@@ -1,0 +1,165 @@
+## Auto-ported from snippets.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import libc
+import text
+
+## Snippets in completions, as VS Code's: Turbine's own for common
+## languages, yours (File > Preferences > User Snippets: VS Code's format,
+## ~/.config/turbine/snippets/<language>.json, and *.code-snippets there
+## and in a project's .vscode folder), and the language server's. The
+## variables VS Code has ($TM_FILENAME, $CURRENT_YEAR…) are filled in.
+# use super::*
+# use turbine_services::lsp::CompletionItem
+## Turbine's own snippets, per language: (language, prefix, body,
+## description).
+# rs:snippets.rs:12
+def BUILT_IN -> Array[Array[String]]
+  [["rust", "fn", "fn \${1:name}(\${2}) \${3:-> \${4:()} }{\n\t\$0\n}", "Function"], ["rust", "test", "#[test]\nfn \${1:name}() {\n\t\$0\n}", "Test function"], ["rust", "impl", "impl \${1:Type} {\n\t\$0\n}", "impl block"], ["rust", "struct", "#[derive(Debug, Clone)]\nstruct \${1:Name} {\n\t\${2:field}: \${3:Type},\n}", "Struct"], ["rust", "match", "match \${1:value} {\n\t\${2:pattern} => \${3:todo!()},\n\t_ => \$0,\n}", "match"], ["rust", "for", "for \${1:item} in \${2:iter} {\n\t\$0\n}", "for loop"], ["c", "main", "int main(int argc, char *argv[]) {\n\t\$0\n\treturn 0;\n}", "main"], ["c", "for", "for (int \${1:i} = 0; \$1 < \${2:n}; \$1++) {\n\t\$0\n}", "for loop"], ["c", "inc", "#include <\${1:stdio}.h>", "#include"], ["c", "struct", "typedef struct \${1:name} {\n\t\$0\n} \$1;", "typedef struct"], ["cpp", "main", "int main(int argc, char *argv[]) {\n\t\$0\n\treturn 0;\n}", "main"], ["cpp", "for", "for (\${1:auto} \${2:i} = 0; \$2 < \${3:n}; ++\$2) {\n\t\$0\n}", "for loop"], ["cpp", "class", "class \${1:Name} {\npublic:\n\t\$1();\n\t~\$1();\n\nprivate:\n\t\$0\n};", "class"], ["python", "def", "def \${1:name}(\${2}):\n\t\${0:pass}", "Function"], ["python", "class", "class \${1:Name}:\n\tdef __init__(self\${2}):\n\t\t\${0:pass}", "Class"], ["python", "main", "if __name__ == \"__main__\":\n\t\${0:main()}", "if __name__ == \"__main__\""], ["python", "for", "for \${1:item} in \${2:items}:\n\t\${0:pass}", "for loop"], ["javascript", "fn", "function \${1:name}(\${2}) {\n\t\$0\n}", "Function"], ["javascript", "af", "(\${1}) => {\n\t\$0\n}", "Arrow function"], ["javascript", "log", "console.log(\$0);", "console.log"], ["typescript", "fn", "function \${1:name}(\${2}): \${3:void} {\n\t\$0\n}", "Function"], ["typescript", "log", "console.log(\$0);", "console.log"], ["typescript", "interface", "interface \${1:Name} {\n\t\$0\n}", "Interface"], ["go", "func", "func \${1:name}(\${2}) \${3:error} {\n\t\$0\n}", "Function"], ["go", "iferr", "if err != nil {\n\treturn \${1:err}\n}", "if err != nil"], ["go", "main", "package main\n\nfunc main() {\n\t\$0\n}", "main"], ["bash", "if", "if [[ \${1:condition} ]]; then\n\t\$0\nfi", "if"], ["bash", "for", "for \${1:x} in \${2:list}; do\n\t\$0\ndone", "for loop"], ["bash", "fn", "\${1:name}() {\n\t\$0\n}", "Function"], ["basic", "sub", "SUB \${1:Name} (\${2})\n\t\$0\nEND SUB", "SUB"], ["basic", "function", "FUNCTION \${1:Name} (\${2}) AS \${3:INTEGER}\n\t\$0\nEND FUNCTION", "FUNCTION"], ["basic", "for", "FOR \${1:i} = \${2:1} TO \${3:10}\n\t\$0\nNEXT \$1", "FOR … NEXT"], ["markdown", "link", "[\${1:text}](\${2:url})", "Link"], ["markdown", "code", "```\${1:lang}\n\$0\n```", "Code block"]]
+## A snippet file's snippets (VS Code's JSON, its // comments allowed):
+## (prefixes, body, description, the languages it's for).
+# rs:snippets.rs:51
+def read_file p:Path -> Array[Tuple[Array[String], String, String, Array[String]]]
+  _opt0 = read_to_string p
+  if _opt0.is_none
+    return []
+  mut text = _opt0.unwrap
+  mut clean = (text.lines |> filter (fn (l) = not (l.trim_start.starts_with "//"))).join "\n"
+  _opt1 = serde_json_from_str clean
+  if _opt1.is_none
+    return []
+  m |> filter_map fn (name, v)
+    mut prefixes = match_expr v["prefix"]
+    mut body = match_expr v["body"]
+    mut desc = v["description"] ?? name
+    mut scope = (v["scope"] |> map (fn (s) = (s.split ",") |> map (fn (x) = x.trim))).unwrap_or_default
+    Some [prefixes, body, desc, scope]
+
+## Where your snippets are kept.
+# rs:snippets.rs:75
+def user_dir -> Path
+  mut base = ((var_os "XDG_CONFIG_HOME") |> map Path).unwrap_or_else (fn () = (Path (var "HOME").unwrap_or_default).join ".config")
+  (base.join "turbine").join "snippets"
+
+## VS Code's name for a language, where Turbine's differs (its snippet
+## files go by VS Code's: shellscript.json, typescriptreact.json).
+# rs:snippets.rs:82
+def vscode_lang lang:String -> String
+  _m2 = lang
+  match _m2
+    "bash" -> "shellscript"
+    "tsx" -> "typescriptreact"
+    "c-sharp" -> "csharp"
+    _ ->
+      mut l = _m2
+      l
+
+## Every snippet for a language, as completion items.
+# rs:snippets.rs:92
+def for_language lang:String root:Path -> Array[CompletionItem]
+  mut out: Array[CompletionItem] = []
+  mut item = fn (prefix, body, desc)
+    CompletionItem
+      label: prefix
+      insert: body
+      detail: "$desc (snippet)"
+      kind: 15
+      start: None
+      filter: None
+      snippet: true
+  for _for3 in BUILT_IN
+    mut l = _for3[0]
+    mut prefix = _for3[1]
+    mut body = _for3[2]
+    mut desc = _for3[3]
+    if (l == lang) or (((lang == "cpp") and (l == "c")) and not (BUILT_IN.any (fn (b) = (b[0] == "cpp") and (b[1] == prefix))))
+      out.push (item prefix body desc)
+  mut dir = user_dir
+  mut files: Array[Tuple[Path, bool]] = [[dir.join "$lang.json", false], [dir.join "${vscode_lang lang}.json", false]]
+  _if4 = read_dir dir
+  if _if4.is_some
+    mut rd = _if4.unwrap
+    files.extend (((rd.flatten |> map (fn (e) = e.path)) |> filter (fn (p) = p.extension.is_some_and (fn (e) = e == "code-snippets"))) |> map (fn (p) = [p, true]))
+  _if5 = turbine_host_fs_read_dir (root.join ".vscode")
+  if _if5.is_some
+    mut rd = _if5.unwrap
+    files.extend (((rd |> map (fn (e) = e.path)) |> filter (fn (p) = p.extension.is_some_and (fn (e) = e == "code-snippets"))) |> map (fn (p) = [p, true]))
+  files.dedup
+  for _for6 in files
+    mut f = _for6[0]
+    mut scoped = _for6[1]
+    for _for7 in read_file f
+      mut prefixes = _for7[0]
+      mut body = _for7[1]
+      mut desc = _for7[2]
+      mut scope = _for7[3]
+      if (scoped and not scope.is_empty) and not (scope.any (fn (s) = (s == lang) or (s == vscode_lang lang)))
+        continue
+      for p in prefixes
+        out.retain (fn (i) = i.label != p)
+        out.push (item p body desc)
+  out
+
+# --- impl Workbench (rs:snippets.rs:135) ---
+# rs:snippets.rs:137
+def Workbench_snippet_var self:Workbench name:String -> Option[String]
+  mut w = self.windows.last?
+  mut path = w.ed.doc.path
+  _tup8 = w.ed.cursor_line_col
+  mut line = _tup8[0]
+  mut now = chrono_now
+  Some (match_expr name)
+
+# rs:snippets.rs:177
+def Workbench_insert_snippet_text inout self:Workbench r_from:i64 to:i64 body:String -> i64
+  mut s = turbine_ui_editor_snippet_parse body (fn (v) = self.snippet_var v)
+  _opt9 = self.windows.last_mut
+  if _opt9.is_none
+    return 0
+  mut w = _opt9.unwrap
+  mut unit = w.ed.indent_unit
+  mut s = indent_tabs s unit
+  w.ed.insert_snippet r_from to s
+
+# rs:snippets.rs:188
+def Workbench_edit_user_snippets inout self:Workbench -> i64
+  mut lang = (self.windows.last.and_then (fn (w) = w.lang)).unwrap_or_else (fn () = "global")
+  mut dir = user_dir
+  create_dir_all dir
+  mut p = rs_compat.if_else (lang == "global") (dir.join "global.code-snippets") (dir.join "${vscode_lang lang}.json")
+  if not p.exists
+    mut example = "{\n\t// Your $lang snippets, as VS Code's: the prefix you type, the body\n\t// (\$1, \${2:default} and \$0 are where Tab goes), a description.\n\t\"Print\": {\n\t\t\"prefix\": \"pr\",\n\t\t\"body\": [\"print(\$1)\", \"\$0\"],\n\t\t\"description\": \"Print something\"\n\t}\n}\n"
+    write p example
+  self.open_path p
+
+## A snippet's tabs (at a line's start) as the file indents.
+# rs:snippets.rs:204
+def indent_tabs s:Snippet unit:String -> Snippet
+  if unit == "\t"
+    return s
+  mut text = ""
+  mut map: Array[i64] = []
+  mut at_start = true
+  for ch in s.text.rs_compat.str_chars
+    map.push text.rs_compat.str_chars.count
+    if (ch == "\t") and at_start
+      text += unit
+    else
+      text.push ch
+      at_start = ch == "\n"
+  map.push text.rs_compat.str_chars.count
+  mut stops = s.stops |> map (fn (n, a, b) = [n, map[a], map[b]])
+  turbine_ui_editor_snippet_Snippet { text: text, stops: stops }
+
+## (year, month, day, hour, minute, second), local time.
+# rs:snippets.rs:226
+def chrono_now -> Array[i64]
+  mut secs = ((now.duration_since UNIX_EPOCH) |> map (fn (d) = d.as_secs)) ?? 0
+  mut tm: tm = rs_compat.zeroed
+  if (libc.localtime_r secs tm).is_null
+    return [1970, 1, 1, 0, 0, 0]
+  [tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec]
+

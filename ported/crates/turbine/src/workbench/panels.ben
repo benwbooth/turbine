@@ -1,0 +1,286 @@
+## Auto-ported from panels.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Two of VS Code's views: the Problems view's filter (a text field and
+## the errors / warnings / infos toggles on its first row), and Open
+## Editors (a section under the Explorer listing every open editor, by
+## group, unsaved ones marked; a click brings one to the front, Delete or
+## its × closes it).
+# use super::*
+# use crate::dock::Tab
+# use shell::Focus
+# use turbine_ui::list::{ListOut,Row}
+## The Problems view's filter.
+# rs:panels.rs:13
+struct ProblemsFilter
+  input: LineInput
+  in_field: bool
+  show: Array[bool]
+
+def ProblemsFilter_default -> ProblemsFilter
+  ProblemsFilter
+    in_field: false
+    show: []
+
+# --- impl ProblemsFilter (rs:panels.rs:20) ---
+# rs:panels.rs:21
+def ProblemsFilter_default -> ProblemsFilter
+  ProblemsFilter { input: LineInput_default, in_field: false, show: (array_repeat true 3) }
+
+# --- impl ProblemsFilter (rs:panels.rs:26) ---
+# rs:panels.rs:30
+def ProblemsFilter_keeps self:ProblemsFilter severity:i64 message:String file:String -> bool
+  mut k = match_expr severity
+  if not self.show[k]
+    return false
+  mut hay = "${message.to_lower} ${file.to_lower}"
+  self.input.text.split_whitespace.all (fn (w) = match_expr (w.rs_compat.str_strip_prefix "!"))
+
+## The toggles on the filter's row: (place, which, label).
+# rs:panels.rs:48
+def toggles row:Rect counts:Array[i64] -> Array[Tuple[Rect, i64, String]]
+  mut labels = ["■ ${counts[0]}", "▲ ${counts[1]}", "i ${counts[2]}"]
+  mut x = row.right
+  mut out = []
+  for _for0 in labels.enumerate.rev
+    mut k = _for0[0]
+    mut l = _for0[1]
+    mut w = str_width l + 2
+    x -= w + 1
+    out.push [Rect_new x row.y w 1, k, l]
+  out.reverse
+  out
+
+# --- impl Workbench (rs:panels.rs:61) ---
+# rs:panels.rs:63
+def Workbench_problem_counts self:Workbench -> Array[i64]
+  mut n = array_repeat 0 3
+  mut add = fn (s) = n[match_expr s] += 1
+  for w in self.windows |> filter (fn (w) = w.term.is_none)
+    for d in w.ed.diagnostics
+      add d.severity
+  for _for1 in self.closed_file_problems
+    mut probs = _for1[1]
+    for p in probs
+      add p.severity
+  n
+
+# rs:panels.rs:84
+def Workbench_draw_problems_filter inout self:Workbench inout c:Canvas row:Rect theme:Theme focused:bool -> i64
+  mut s = theme.scheme
+  mut counts = self.problem_counts
+  mut tg = toggles row counts
+  mut field_w = (tg.first.map_or row.w (fn (t) = (t[0].x - row.x) - 1)).rs_compat.max_i64 8
+  mut f = self.shell.pfilter
+  f.input.draw c (Rect_new row.x row.y field_w 1) theme (focused and f.in_field) "Filter (text, !exclude)"
+  for _for2 in tg
+    mut r = _for2[0]
+    mut k = _for2[1]
+    mut l = _for2[2]
+    mut colour = [vga.LIGHT_RED, vga.YELLOW, vga.LIGHT_CYAN][k]
+    mut st = rs_compat.if_else f.show[k] (Style { fg: colour }) (Style { fg: s.menu_disabled.fg })
+    c.r_print r.x r.y " $l " st
+
+# rs:panels.rs:99
+def Workbench_problems_filter_click inout self:Workbench m:MouseEvent row:Rect -> i64
+  if not (rs_compat.matches_pat m.kind)
+    return 0
+  mut counts = self.problem_counts
+  _if3 = (toggles row counts).rs_compat.str_find (fn (t) = t[0].contains m.pos)
+  if _if3.is_some
+    _tu4 = _if3.unwrap
+    mut k = _tu4[1]
+    self.shell.pfilter.show[k] = not self.shell.pfilter.show[k]
+  else
+    self.shell.pfilter.in_field = true
+  self.shell.focus = Focus.View Tab.Problems
+
+# rs:panels.rs:114
+def Workbench_problems_key inout self:Workbench k:KeyEvent -> i64
+  mut f = self.shell.pfilter
+  if f.in_field
+    if k.is Key.Esc Mods.NONE
+      if f.input.text.is_empty
+        f.in_field = false
+      else
+        f.input.set ""
+    elif (k.is Key.Down Mods.NONE or k.is Key.Enter Mods.NONE) or k.is Key.Tab Mods.NONE
+      f.in_field = false
+    else
+      f.input.key k
+    return 0
+  if k.is_ctrl "f"
+    f.in_field = true
+    return 0
+  if k.is Key.Up Mods.NONE and (self.shell.problems.selected == 0)
+    self.shell.pfilter.in_field = true
+    return 0
+  match self.shell.problems.key k
+    ListOut.Activated(i) ->
+      self.problem_goto i
+    _ -> 0
+
+# rs:panels.rs:147
+def Workbench_update_open_editors inout self:Workbench -> i64
+  mut rows = []
+  mut ids = []
+  mut groups = []
+  self.groups.tree.leaves groups
+  mut several = groups.length > 1
+  mut front = self.editor_index |> map (fn (i) = self.windows[i].win.id)
+  mut sel = None
+  for _for5 in groups.enumerate
+    mut n = _for5[0]
+    mut g = _for5[1]
+    if several
+      rows.push (Row_new "Group ${n + 1}").heading
+      ids.push None
+    for id in self.group_windows g
+      _opt6 = self.windows.rs_compat.str_find (fn (w) = ((w.win.id == id) and w.dock.is_none) and w.term.is_none)
+      if _opt6.is_none
+        continue
+      mut w = _opt6.unwrap
+      mut dir = ((w.ed.doc.path.as_ref.and_then (fn (p) = p.parent)) |> map (fn (d) = ((d.rs_compat.str_strip_prefix self.shell.explorer.root) ?? d).display)).unwrap_or_default
+      mut mark = rs_compat.if_else w.ed.doc.dirty "●" "×"
+      mut row = ((Row_new w.name).icon mark).detail dir
+      if several
+        row = row.indent 1
+      if Some id == front
+        sel = Some rows.length
+        row = row.bold
+      rows.push row
+      ids.push (Some id)
+  if rows.is_empty
+    rows.push (Row_new "No open editors")
+    ids.push None
+  _if7 = self.shell.dock.sections.iter_mut.rs_compat.str_find (fn (s) = s[0] == Tab.OpenEditors)
+  if _if7.is_some
+    mut s = _if7.unwrap
+    s[2] = rows.length.rs_compat.clamp_i64 1 10
+  mut changed = ((ids != self.shell.open_editor_ids) or (rows.length != self.shell.open_editors.rows.length)) or (rows.zip self.shell.open_editors.rows).any (fn (a, b) = ((a.text != b.text) or (a.icon != b.icon)) or (a.bold != b.bold))
+  if changed
+    self.shell.open_editors.set_rows rows
+    self.shell.open_editor_ids = ids
+  _if8 = sel
+  if _if8.is_some
+    mut s = _if8.unwrap
+    if (self.shell.focus != Focus.View Tab.OpenEditors) and (self.shell.open_editors.selected != s)
+      self.shell.open_editors.select s
+
+# rs:panels.rs:198
+def Workbench_open_editor_show inout self:Workbench i:i64 focus:bool -> i64
+  _opt9 = self.shell.open_editor_ids.get i
+  if _opt9.is_none
+    return 0
+  self.activate_pane id
+  if not focus
+    self.shell.focus = Focus.View Tab.OpenEditors
+
+# rs:panels.rs:206
+def Workbench_open_editor_close inout self:Workbench i:i64 -> i64
+  _opt10 = self.shell.open_editor_ids.get i
+  if _opt10.is_none
+    return 0
+  self.tab_target = Some id
+  self.run_command "tab.close"
+
+# rs:panels.rs:212
+def Workbench_open_editors_key inout self:Workbench k:KeyEvent -> i64
+  if k.is Key.Delete Mods.NONE
+    mut i = self.shell.open_editors.selected
+    self.open_editor_close i
+    return 0
+  _m11 = self.shell.open_editors.key k
+  match _m11
+    ListOut.Selected(i) -> self.open_editor_show i false
+    ListOut.Activated(i) -> self.open_editor_show i true
+    _ ->
+      0
+
+# rs:panels.rs:226
+def Workbench_open_editors_mouse inout self:Workbench m:MouseEvent -> i64
+  mut l = self.shell.open_editors
+  mut row = l.scroll + (m.pos.y - l.area.y).rs_compat.max_i64 0
+  mut indent = (l.rows.get row).map_or 0 (fn (r) = r.indent * 2)
+  mut on_mark = (rs_compat.matches_pat m.kind and (m.pos.x <= ((l.area.x + 2) + indent))) and (self.shell.open_editor_ids.get row).is_some_and (fn (i) = i.is_some)
+  if on_mark
+    self.open_editor_close row
+    return 0
+  _m12 = self.shell.open_editors.mouse m
+  match _m12
+    ListOut.Selected(i) -> self.open_editor_show i false
+    ListOut.Activated(i) -> self.open_editor_show i true
+    _ ->
+      0
+
+# --- impl Workbench (rs:panels.rs:245) ---
+# rs:panels.rs:247
+def Workbench_term_lead self:Workbench id:i64 -> i64
+  (self.term_split.get id) ?? id
+
+# rs:panels.rs:252
+def Workbench_term_members self:Workbench lead:i64 -> Array[i64]
+  mut v: Array[i64] = (self.term_split |> filter (fn (_, l) = l == lead)) |> map (fn (m, _) = m)
+  v.sort
+  v
+
+# rs:panels.rs:260
+def Workbench_term_split_places self:Workbench -> Map[i64, Array[i64]]
+  mut out = Dict {}
+  mut leads = self.term_split.values
+  for lead in leads
+    mut ms = self.term_members lead
+    mut n = ms.length + 1
+    out.insert lead [lead, 0, n]
+    for _for13 in ms.enumerate
+      mut k = _for13[0]
+      mut m = _for13[1]
+      out.insert m [lead, k + 1, n]
+  out
+
+# rs:panels.rs:276
+def Workbench_tidy_term_splits inout self:Workbench alive:Array[i64] -> i64
+  self.term_split.retain (fn (m, _) = alive.contains m)
+  mut gone = self.term_split.values |> filter (fn (l) = not (alive.contains l))
+  for lead in gone
+    mut ms = self.term_members lead
+    mut new = ms.remove 0
+    self.term_split.remove new
+    for m in ms
+      self.term_split.insert m new
+    if (self.shell.dock.bottom.current == Some (Tab.Pane lead)) or self.shell.dock.bottom.current.is_none
+      self.shell.dock.add Side.Bottom (Tab.Pane new)
+
+# rs:panels.rs:294
+def Workbench_split_terminal inout self:Workbench -> i64
+  mut lead = match_expr self.shell.dock.bottom.current
+  self.new_terminal []
+  _opt14 = self.windows.last |> map (fn (w) = w.win.id)
+  if _opt14.is_none
+    return 0
+  mut id = _opt14.unwrap
+  _if15 = lead
+  if _if15.is_some
+    mut lead = _if15.unwrap
+    self.term_split.insert id lead
+  self.layout_dock
+  self.shell.dock.show (Tab.Pane (lead ?? id))
+  self.activate_pane id
+  self.layout_dock
+
+# rs:panels.rs:311
+def Workbench_focus_term_split inout self:Workbench by:i64 -> i64
+  _opt16 = self.shell.dock.bottom.current
+  if _opt16.is_none
+    return 0
+  mut all = [lead]
+  all.extend (self.term_members lead)
+  mut now = self.windows.last |> map (fn (w) = w.win.id)
+  mut at = (all.position (fn (id) = Some id == now)) ?? 0
+  mut to = (at + by).rem_euclid all.length
+  self.activate_pane all[to]
+

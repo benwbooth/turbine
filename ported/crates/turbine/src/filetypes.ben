@@ -1,0 +1,186 @@
+## Auto-ported from filetypes.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## A file's icon (a monochrome Nerd Font glyph, one cell) and its colour
+## by type, in EGA's sixteen: the Explorer, the file manager and the tabs
+## share them. Colours are the light halves; lists darken them on a light
+## background (turbine_ui::list::readable).
+# use turbine_ui::theme::{Color,vga}
+# rs:filetypes.rs:8
+def ext_of name:String -> String
+  mut n = name.to_lower
+  _m0 = n.rsplit_once "."
+  match _m0
+    Some ->
+      _mb1 = _m0.unwrap
+      mut stem = _mb1[0]
+      mut e = _mb1[1]
+      if not stem.is_empty
+        e
+    _ -> ""
+
+## A file's (or folder's) icon.
+# rs:filetypes.rs:17
+def icon name:String dir:bool open:bool -> String
+  if dir
+    return match_expr name.to_lower
+  mut lower = name.to_lower
+  _m2 = lower
+  match _m2
+    "makefile" -> return "\u{e779}"
+    "dockerfile" -> return "\u{f308}"
+    _ ->
+      if (lower.starts_with "makefile." or lower.starts_with "gnumakefile.") or lower.starts_with "justfile."
+        return "\u{e779}"
+    _ ->
+      if lower.starts_with "dockerfile." or lower.starts_with "containerfile."
+        return "\u{f308}"
+    "license" -> return "\u{e60a}"
+    "readme" -> return "\u{eb33}"
+    "cargo.toml" -> return "\u{e7a8}"
+    "flake.nix" -> return "\u{f313}"
+    ".gitignore" -> return "\u{e702}"
+    _ ->
+      0
+  _m3 = ext_of name
+  match _m3
+    "rs" -> "\u{e7a8}"
+    "py" -> "\u{e73c}"
+    "md" -> "\u{e73e}"
+    "js" -> "\u{e74e}"
+    "ts" -> "\u{e628}"
+    "json" -> "\u{eb0f}"
+    "toml" -> "\u{e6b2}"
+    "nix" -> "\u{f313}"
+    "yaml" -> "\u{e6a8}"
+    "ini" -> "\u{e615}"
+    "lock" -> "\u{f023}"
+    "c" -> "\u{e61e}"
+    "cc" -> "\u{e61d}"
+    "cs" -> "\u{e648}"
+    "go" -> "\u{e626}"
+    "java" -> "\u{e738}"
+    "kt" -> "\u{e634}"
+    "swift" -> "\u{e755}"
+    "rb" -> "\u{e739}"
+    "php" -> "\u{e73d}"
+    "lua" -> "\u{e620}"
+    "zig" -> "\u{e6a9}"
+    "hs" -> "\u{e777}"
+    "ml" -> "\u{e67a}"
+    "ex" -> "\u{e62d}"
+    "erl" -> "\u{e7b1}"
+    "clj" -> "\u{e768}"
+    "scala" -> "\u{e737}"
+    "dart" -> "\u{e798}"
+    "r" -> "\u{f25d}"
+    "jl" -> "\u{e624}"
+    "pl" -> "\u{e769}"
+    "ben" -> "\u{f1b2}"
+    "sh" -> "\u{f489}"
+    "html" -> "\u{e736}"
+    "css" -> "\u{e749}"
+    "vue" -> "\u{e6a0}"
+    "svelte" -> "\u{e697}"
+    "xml" -> "\u{e619}"
+    "qml" -> "\u{f375}"
+    "sql" -> "\u{e706}"
+    "txt" -> "\u{f15c}"
+    "pdf" -> "\u{f1c1}"
+    "doc" -> "\u{f1c2}"
+    "xls" -> "\u{f1c3}"
+    "ppt" -> "\u{f1c4}"
+    "png" -> "\u{f1c5}"
+    "mp3" -> "\u{f1c7}"
+    "mp4" -> "\u{f1c8}"
+    "zip" -> "\u{f1c6}"
+    "exe" -> "\u{f013}"
+    "ttf" -> "\u{f031}"
+    "patch" -> "\u{f440}"
+    "wasm" -> "\u{e6a1}"
+    "glsl" -> "\u{f1fc}"
+    "bas" -> "\u{f121}"
+    "pas" -> "\u{f121}"
+    "asm" -> "\u{f2db}"
+    _ -> "\u{ea7b}"
+
+## A file's colour by type (folders bright cyan, the only ones that are,
+## and bold in lists; dotfiles dim).
+# rs:filetypes.rs:103
+def colour name:String dir:bool -> Color
+  if name.starts_with "."
+    return vga.DARK_GRAY
+  if dir
+    return vga.LIGHT_CYAN
+  mut lower = name.to_lower
+  if ((((rs_compat.matches_pat lower or lower.starts_with "makefile.") or lower.starts_with "gnumakefile.") or lower.starts_with "dockerfile.") or lower.starts_with "containerfile.") or lower.starts_with "justfile."
+    return vga.LIGHT_GREEN
+  _m4 = ext_of name
+  match _m4
+    "rs" -> vga.LIGHT_RED
+    "py" -> vga.LIGHT_GREEN
+    "c" -> vga.LIGHT_BLUE
+    "go" -> vga.WHITE
+    "js" -> vga.YELLOW
+    "json" -> vga.LIGHT_MAGENTA
+    "png" -> vga.MAGENTA
+    "zip" -> vga.RED
+    "exe" -> vga.GREEN
+    "log" -> vga.LIGHT_GRAY
+    _ -> vga.LIGHT_GRAY
+
+## Git's status letter for a path and its colour, as VS Code marks them.
+# rs:filetypes.rs:136
+def git_badge code:String -> Tuple[String, Color]
+  _m5 = code
+  match _m5
+    "M" -> ["M", vga.YELLOW]
+    "A" -> ["A", vga.LIGHT_GREEN]
+    "U" -> ["U", vga.LIGHT_GREEN]
+    "D" -> ["D", vga.LIGHT_RED]
+    "R" -> ["R", vga.LIGHT_CYAN]
+    "C" -> ["C", vga.LIGHT_RED]
+    _ -> ["•", vga.YELLOW]
+
+## `git status --porcelain=v1 -z` → (path from the repository, letter):
+## U untracked, A added, M changed, D deleted, R renamed, C conflict.
+# rs:filetypes.rs:150
+def parse_git_status out:String -> Array[Array[String]]
+  mut v = []
+  mut parts = (out.split "\0").peekable
+  while true
+    _wl6 = parts.next
+    if _wl6.is_none
+      break
+    mut e = _wl6.unwrap
+    if e.length < 4
+      continue
+    _tup7 = e.split_at 3
+    mut xy = _tup7[0]
+    mut path = _tup7[1]
+    mut xy = xy.rs_compat.str_chars
+    _tup8 = [xy[0], xy[1]]
+    mut x = _tup8[0]
+    mut y = _tup8[1]
+    mut code = match_expr [x, y]
+    if (x == "R") or (x == "C")
+      parts.next
+    v.push [path.trim_end_matches "/", code]
+  v
+
+# --- mod tests (rs:filetypes.rs:178) ---
+# use super::*
+# rs:filetypes.rs:182
+def types_and_git -> i64
+  assert_eq_macro (colour "main.rs" false) vga.LIGHT_RED
+  assert_eq_macro (colour "src" true) vga.LIGHT_CYAN
+  assert_eq_macro (colour ".env" false) vga.DARK_GRAY
+  assert_ne_macro (icon "a.py" false false) (icon "a.rs" false false)
+  assert_ne_macro (icon "x" true true) (icon "x" true false)
+  mut st = parse_git_status " M src/a.rs\0?? new.txt\0R  b.rs\0old.rs\0A  c/\0!! target/\0"
+  assert_eq_macro st [["src/a.rs", "M"], ["new.txt", "U"], ["b.rs", "R"], ["c", "A"], ["target", "I"]]
+

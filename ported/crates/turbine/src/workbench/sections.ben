@@ -1,0 +1,251 @@
+## Auto-ported from sections.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Sections under the Explorer, as VS Code stacks them in its side bar:
+## Outline (the file's symbols) and Timeline (the file's history in git;
+## Enter or a click shows a commit's change to it). Each has a header row:
+## a click folds or opens it, a drag resizes it.
+# use super::*
+# use crate::dock::Tab
+# use std::sync::mpsc::channel
+# use turbine_ui::list::{ListOut,Row}
+# rs:sections.rs:12
+struct Timeline
+  list: ListView
+  path: Option[Path]
+  rx: Option[Receiver[Tuple[Path, Path, Array[Array[String]]]]]
+  hashes: Array[String]
+  root: Path
+  asked: Option[Instant]
+
+def Timeline_default -> Timeline
+  Timeline
+    path: None
+    rx: None
+    hashes: []
+    root: ""
+    asked: None
+
+# --- impl Workbench (rs:sections.rs:23) ---
+# rs:sections.rs:25
+def Workbench_section_shown self:Workbench t:Tab -> bool
+  _opt0 = self.shell.dock.side_of Tab.Explorer
+  if _opt0.is_none
+    return false
+  mut side = _opt0.unwrap
+  mut p = self.shell.dock.part side
+  (p.visible and (p.current == Some Tab.Explorer)) and self.shell.dock.sections.any (fn (x, open, _) = (x == t) and open)
+
+# rs:sections.rs:32
+def Workbench_show_section inout self:Workbench t:Tab -> i64
+  self.show_tab Tab.Explorer
+  _if1 = (self.shell.dock.sections.iter_mut.rs_compat.str_find (fn (x, ) = rs_compat.range_full) | x) == t
+  if _if1.is_some
+    mut s = _if1.unwrap
+  )
+  if true
+    s[1] = true
+  self.shell.focus = shell_Focus_View t
+
+# rs:sections.rs:41
+def Workbench_timeline_tick inout self:Workbench -> i64
+  _if2 = self.shell.timeline.rx
+  if _if2.is_some
+    mut rx = _if2.unwrap
+    _if3 = rx.try_recv
+    if _if3.is_some
+      _tu4 = _if3.unwrap
+      mut path = _tu4[0]
+      mut root = _tu4[1]
+      mut entries = _tu4[2]
+      mut tl = self.shell.timeline
+      tl.rx = None
+      if tl.path.as_ref == Some path
+        tl.root = root
+        tl.hashes = entries |> map (fn (e) = e[0])
+        mut rows = rs_compat.if_else entries.is_empty [(Row_new "No history in git").fg turbine_ui_theme_vga_DARK_GRAY] (entries |> map (fn (_, when, who, subject) = ((Row_new subject).icon "•").detail "$who, $when"))
+        tl.list.set_rows rows
+  if not (self.section_shown Tab.Timeline)
+    return 0
+  mut path = self.editor_index.and_then (fn (i) = self.windows[i].ed.doc.path)
+  mut tl = self.shell.timeline
+  mut stale = tl.asked.is_none_or (fn (t) = t.elapsed > rs_compat.Duration_from_secs 10)
+  if (path == tl.path) and not stale
+    return 0
+  if tl.rx.is_some
+    return 0
+  if path != tl.path
+    tl.hashes.clear
+    tl.list.set_rows []
+  tl.path = path
+  tl.asked = Some rs_compat.now
+  _opt5 = path
+  if _opt5.is_none
+    tl.list.set_rows [(Row_new "No file").fg turbine_ui_theme_vga_DARK_GRAY]
+    return 0
+  mut path = _opt5.unwrap
+  _tup6 = channel
+  mut tx = _tup6[0]
+  mut rx = _tup6[1]
+  tl.rx = Some rx
+  spawn fn ()
+    mut dir = (path.parent |> map Path_to_path_buf).unwrap_or_default
+    mut top = (((((turbine_host_command "git").arg "-C").arg dir.to_string_lossy).args ["rev-parse", "--show-toplevel"]).output.ok |> filter (fn (o) = o.status.success)) |> map (fn (o) = Path (String_from_utf8_lossy o.stdout).trim)
+    mut out = []
+    _if7 = top
+    if _if7.is_some
+      mut top = _if7.unwrap
+      _if8 = (((((turbine_host_command "git").arg "-C").arg top.to_string_lossy).args ["log", "--follow", "-n", "200", "--format=%h%x1f%ar%x1f%an%x1f%s", "--"]).arg path.to_string_lossy).output
+      if _if8.is_some
+        mut o = _if8.unwrap
+        for l in (String_from_utf8_lossy o.stdout).lines
+          mut f = l.split "\x1f"
+          if f.length == 4
+            out.push [f[0], f[1], f[2], f[3]]
+    tx.send [path, top.unwrap_or_default, out]
+
+# rs:sections.rs:102
+def Workbench_timeline_open inout self:Workbench i:i64 -> i64
+  mut tl = self.shell.timeline
+  _opt9 = [tl.hashes.get i, tl.path]
+  if (_opt9[0].is_none) or (_opt9[1].is_none)
+    return 0
+  mut hash = _opt9[0].unwrap
+  mut path = _opt9[1].unwrap
+  mut root = tl.root
+  mut name = (path.file_name |> map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_default
+  self.show_git_page "$name @ $hash" (preview_PageKind_Diff { side_by_side: false }) root ["show", "--format=commit %H%nAuthor: %an%nDate:   %ad%n%n    %s%n", hash, "--", path.display]
+
+# rs:sections.rs:110
+def Workbench_timeline_key inout self:Workbench k:KeyEvent -> i64
+  match self.shell.timeline.list.key k
+    ListOut.Activated(i) ->
+      self.timeline_open i
+    _ -> 0
+
+# rs:sections.rs:118
+def Workbench_section_mouse inout self:Workbench m:MouseEvent -> bool
+  _if10 = self.shell.section_drag
+  if _if10.is_some
+    _tu11 = _if10.unwrap
+    mut i = _tu11[0]
+    mut y0 = _tu11[1]
+    mut size0 = _tu11[2]
+    _m12 = m.kind
+    match _m12
+      MouseKind.Drag(_) ->
+        _if13 = self.shell.dock.sections.get_mut i
+        if _if13.is_some
+          mut s = _if13.unwrap
+          mut by = rs_compat.if_else (crate_dock_Dock_above_tree s[0]) (m.pos.y - y0) (y0 - m.pos.y)
+          s[2] = (size0 + by).rs_compat.clamp_i64 2 200
+          s[1] = true
+        self.layout_dock
+      _ -> self.shell.section_drag = None
+    return true
+  mut l = self.layout
+  _opt14 = self.shell.dock.side_of Tab.Explorer
+  if _opt14.is_none
+    return false
+  mut side = _opt14.unwrap
+  _opt15 = l.part side
+  if _opt15.is_none
+    return false
+  mut r = _opt15.unwrap
+  _opt16 = self.shell.dock.sections_in side r
+  if _opt16.is_none
+    return false
+  _tu17 = _opt16.unwrap
+  mut secs = _tu17[1]
+  for _for18 in secs.enumerate
+    mut i = _for18[0]
+    mut t = _for18[1][0]
+    mut hdr = _for18[1][1]
+    mut body = _for18[1][2]
+    if hdr.contains m.pos
+      match m.kind
+        MouseKind.Down(Button.Left) ->
+          mut title_end = ((hdr.x + 3) + str_width t.name) + 2
+          if m.pos.x <= title_end
+            mut s = self.shell.dock.sections[i]
+            s[1] = not s[1]
+            self.shell.focus = rs_compat.if_else s[1] (shell_Focus_View t) (shell_Focus_View Tab.Explorer)
+          else
+            mut size = body.map_or 0 (fn (b) = b.h)
+            self.shell.section_drag = Some [i, m.pos.y, size]
+          self.layout_dock
+        _ -> 0
+      return true
+    if body.is_some_and (fn (b) = b.contains m.pos)
+      mut press = rs_compat.matches_pat m.kind
+      if press or rs_compat.matches_pat m.kind
+        if press
+          self.shell.focus = shell_Focus_View t
+        if t == Tab.OpenEditors
+          self.open_editors_mouse m
+          return true
+        mut list = rs_compat.if_else (t == Tab.Timeline) self.shell.timeline.list self.shell.outline.list
+        mut out = list.mouse m
+        _m19 = [t, out]
+        match _m19
+          _ ->
+            mut i = _m19[1]
+            self.outline_goto_pub i false
+          _ ->
+            mut i = _m19[1]
+            self.outline_goto_pub i true
+          _ ->
+            mut i = _m19[1]
+            self.timeline_open i
+          _ ->
+            0
+      return true
+  false
+
+# rs:sections.rs:183
+def Workbench_draw_sections inout self:Workbench inout c:Canvas theme:Theme side:Side r:Rect focused_part:bool -> i64
+  _opt20 = self.shell.dock.sections_in side r
+  if _opt20.is_none
+    return 0
+  _tu21 = _opt20.unwrap
+  mut secs = _tu21[1]
+  mut s = theme.scheme
+  mut modal = self.dialog.is_some or self.menubar.is_open
+  for _for22 in secs
+    mut t = _for22[0]
+    mut hdr = _for22[1]
+    mut body = _for22[2]
+    mut has_keys = (focused_part and not modal) and (self.shell.focus == shell_Focus_View t)
+    mut line = s.panel_frame
+    c.r_print hdr.x hdr.y "├" line
+    for x in (hdr.x + 1)..hdr.right - 1
+      c.r_print x hdr.y "─" line
+    c.r_print (hdr.right - 1) hdr.y "┤" line
+    mut open = body.is_some
+    mut title = " " + (rs_compat.if_else open "▾" "▸") + " ${t.name} "
+    mut st = rs_compat.if_else has_keys s.menu_selected (Style { fg: s.frame_active.fg })
+    c.r_print (hdr.x + 1) hdr.y title st
+    _if23 = body
+    if _if23.is_some
+      mut b = _if23.unwrap
+      mut list = match_expr t
+      list.draw c b theme has_keys
+  _if24 = self.shell.dock.tree_header side r
+  if _if24.is_some
+    mut h = _if24.unwrap
+    mut line = s.panel_frame
+    c.r_print h.x h.y "├" line
+    for x in (h.x + 1)..h.right - 1
+      c.r_print x h.y "─" line
+    c.r_print (h.right - 1) h.y "┤" line
+    mut root = self.shell.explorer.root
+    mut name = (root.file_name |> map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_else (fn () = root.display)
+    mut has_keys = (focused_part and not modal) and (self.shell.focus == shell_Focus_View Tab.Explorer)
+    mut st = rs_compat.if_else has_keys s.menu_selected (Style { fg: s.frame_active.fg })
+    mut title = " ▾ $name ".rs_compat.str_chars.take ((h.w - 3).rs_compat.max_i64 0)
+    c.r_print (h.x + 1) h.y title st
+

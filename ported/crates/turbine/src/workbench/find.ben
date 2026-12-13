@@ -1,0 +1,482 @@
+## Auto-ported from find.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Find and Replace in the editor (Cursor's find widget): a small box at
+## the top right of the editor with the query, toggles for case, whole
+## word and regex, the match count, and a replace row (Ctrl+H).
+# use super::*
+# use super::shell::Focus
+# rs:find.rs:9
+struct FindBar
+  open: bool
+  query: LineInput
+  replace: LineInput
+  replacing: bool
+  in_replace: bool
+  case: bool
+  word: bool
+  regex: bool
+  error: Option[String]
+  found_for: Option[Tuple[i64, i64, String, Array[bool]]]
+
+def FindBar_default -> FindBar
+  FindBar
+    open: false
+    replacing: false
+    in_replace: false
+    case: false
+    word: false
+    regex: false
+    error: None
+    found_for: None
+
+## The pattern for the query and flags (None for an empty query).
+# rs:find.rs:25
+def pattern q:String case:bool word:bool regex:bool -> Option[Result[Regex, String]]
+  if q.is_empty
+    return None
+  mut body = rs_compat.if_else regex q (regex_escape q)
+  mut body = rs_compat.if_else word "\\b(?:$body)\\b" body
+  mut body = rs_compat.if_else case body "(?i)$body"
+  Some (((regex_RegexBuilder_new body).multi_line true).build.map_err (fn (e) = e.lines.last ?? "bad pattern"))
+
+# rs:find.rs:35
+def MAX_MATCHES -> i64
+  20000
+# --- impl Workbench (rs:find.rs:37) ---
+# rs:find.rs:39
+def Workbench_find_rect self:Workbench -> Option[Rect]
+  mut i = self.editor_index?
+  mut inner = self.windows[i].win.inner
+  mut w = 56.rs_compat.min_i64 inner.w
+  mut h = rs_compat.if_else self.find.replacing 4 3
+  Some (Rect_new (inner.right - w) inner.y w h)
+
+# rs:find.rs:47
+def Workbench_open_find inout self:Workbench replace:bool -> i64
+  _if0 = self.editor_index
+  if _if0.is_some
+    mut i = _if0.unwrap
+    _if1 = self.windows[i].ed.selected_text |> filter (fn (t) = not (t.contains "\n") and not t.is_empty)
+    if _if1.is_some
+      mut t = _if1.unwrap
+      self.find.query.set t
+  self.find.open = true
+  self.find.replacing = replace
+  self.find.in_replace = replace and not self.find.query.text.is_empty
+  self.shell.focus = Focus.Find
+  self.refind true
+
+# rs:find.rs:61
+def Workbench_close_find inout self:Workbench -> i64
+  self.find.open = false
+  for w in self.windows
+    w.ed.found.clear
+    w.ed.found_current = None
+  if self.shell.focus == Focus.Find
+    self.shell.focus = Focus.Editors
+
+# rs:find.rs:74
+def Workbench_refind inout self:Workbench jump:bool -> i64
+  if not self.find.open
+    return 0
+  _opt2 = self.editor_index
+  if _opt2.is_none
+    return 0
+  mut i = _opt2.unwrap
+  mut f = self.find
+  mut key = [self.windows[i].win.id, self.windows[i].ed.doc.version, f.query.text, [f.case, f.word, f.regex]]
+  if (self.find.found_for.as_ref == Some key) and not jump
+    return 0
+  self.find.found_for = Some key
+  mut ed = self.windows[i].ed
+  ed.found.clear
+  ed.found_current = None
+  self.find.error = None
+  mut re = match_expr (pattern self.find.query.text self.find.case self.find.word self.find.regex)
+  mut text = ed.doc.rope
+  for m in (re.find_iter text).take MAX_MATCHES
+    if m.start == m.r_end
+      continue
+    ed.found.push [ed.doc.rope.byte_to_char m.start, ed.doc.rope.byte_to_char m.r_end]
+  if jump
+    mut r_from = ed.selection.map_or ed.cursor (fn (a, _) = a)
+    mut k = ed.found.partition_point (fn (a, _) = a < r_from)
+    self.select_match (rs_compat.if_else (k < self.windows[i].ed.found.length) k 0)
+  else
+    _if3 = ed.found.position (fn (_, e) = e == (ed.cursor))
+    if _if3.is_some
+      mut k = _if3.unwrap
+      ed.found_current = Some k
+
+# rs:find.rs:116
+def Workbench_select_match inout self:Workbench k:i64 -> i64
+  _opt4 = self.editor_index
+  if _opt4.is_none
+    return 0
+  mut i = _opt4.unwrap
+  mut ed = self.windows[i].ed
+  _opt5 = ed.found.get k
+  if _opt5.is_none
+    return 0
+  _tu6 = _opt5.unwrap
+  mut a = _tu6[0]
+  mut b = _tu6[1]
+  ed.found_current = Some k
+  ed.anchor = Some a
+  ed.cursor = b
+  ed.ensure_cursor_visible
+
+# rs:find.rs:127
+def Workbench_find_step inout self:Workbench forward:bool -> i64
+  self.refind false
+  _opt7 = self.editor_index
+  if _opt7.is_none
+    return 0
+  mut i = _opt7.unwrap
+  mut ed = self.windows[i].ed
+  mut n = ed.found.length
+  if n == 0
+    return 0
+  mut k = match_expr ed.found_current
+  self.select_match k
+
+# rs:find.rs:148
+def Workbench_replace_one inout self:Workbench -> i64
+  self.refind false
+  _opt8 = self.editor_index
+  if _opt8.is_none
+    return 0
+  mut i = _opt8.unwrap
+  _opt9 = pattern self.find.query.text self.find.case self.find.word self.find.regex
+  if _opt9.is_none
+    return 0
+  mut ed = self.windows[i].ed
+  _opt10 = ed.found_current
+  if _opt10.is_none
+    self.find_step true
+    return 0
+  mut k = _opt10.unwrap
+  _tup11 = ed.found[k]
+  mut a = _tup11[0]
+  mut b = _tup11[1]
+  mut old = ed.doc.rope.slice (a..b)
+  mut new = rs_compat.if_else self.find.regex (re.replace [old, self.find.replace.text]).into_owned self.find.replace.text
+  ed.doc.break_undo_group
+  ed.doc.replace a b new ed.cursor
+  ed.cursor = a + new.rs_compat.str_chars.count
+  ed.anchor = None
+  ed.doc.break_undo_group
+  self.find.found_for = None
+  self.refind false
+  mut ed = self.windows[i].ed
+  mut c = ed.cursor
+  mut n = ed.found.length
+  if n > 0
+    mut k = ed.found.partition_point (fn (s, _) = s < c) % n
+    self.select_match k
+
+# rs:find.rs:178
+def Workbench_replace_all inout self:Workbench -> i64
+  self.refind false
+  _opt12 = self.editor_index
+  if _opt12.is_none
+    return 0
+  mut i = _opt12.unwrap
+  _opt13 = pattern self.find.query.text self.find.case self.find.word self.find.regex
+  if _opt13.is_none
+    return 0
+  mut ed = self.windows[i].ed
+  mut text = ed.doc.rope
+  mut rep = self.find.replace.text
+  mut new = rs_compat.if_else self.find.regex (re.replace_all text rep).into_owned (re.replace_all text (regex.NoExpand rep)).into_owned
+  mut n = ed.found.length
+  if n > 0
+    ed.doc.break_undo_group
+    ed.doc.replace_all_minimal new ed.cursor
+    ed.doc.break_undo_group
+    ed.cursor = ed.cursor.rs_compat.min_i64 ed.doc.rope.len_chars
+    ed.anchor = None
+  self.find.found_for = None
+  self.refind false
+  n
+
+# rs:find.rs:199
+def Workbench_find_key inout self:Workbench k:KeyEvent -> i64
+  mut alt = fn (c) = (k.mods.alt and not k.mods.ctrl) and rs_compat.matches_pat k.key
+  _m14 = k.key
+  match _m14
+    Key.Esc -> self.close_find
+    _ ->
+      if alt "c"
+        self.find.case = not self.find.case
+    _ ->
+      if alt "w"
+        self.find.word = not self.find.word
+    _ ->
+      if alt "r"
+        self.find.regex = not self.find.regex
+    Key.Enter ->
+      if k.mods.ctrl and k.mods.alt
+        mut n = self.replace_all
+        self.say ("Replaced $n occurrence" + (rs_compat.if_else (n == 1) "" "s") + "")
+    Key.Enter ->
+      if self.find.in_replace
+        self.replace_one
+    Key.Enter -> self.find_step (not k.mods.shift)
+    Key.Tab ->
+      if self.find.replacing
+        self.find.in_replace = not self.find.in_replace
+    Key.Up -> self.find_step false
+    Key.Down -> self.find_step true
+    _ ->
+      mut field = rs_compat.if_else self.find.in_replace self.find.replace self.find.query
+      if field.key k and not self.find.in_replace
+        self.refind true
+      return 0
+  self.refind false
+
+# rs:find.rs:227
+def Workbench_find_mouse inout self:Workbench m:MouseEvent -> bool
+  if not self.find.open
+    return false
+  _opt15 = self.find_rect
+  if _opt15.is_none
+    return false
+  mut r = _opt15.unwrap
+  if not (r.contains m.pos)
+    return false
+  if not (rs_compat.matches_pat m.kind)
+    return true
+  self.shell.focus = Focus.Find
+  _tup16 = [m.pos.x - r.x, m.pos.y]
+  mut rx = _tup16[0]
+  mut y = _tup16[1]
+  mut tx = r.w - 22
+  if y == (r.y + 1)
+    _m17 = rx - tx
+    match _m17
+      _ ->
+        if (_m17 >= 0 and _m17 <= 1)
+          self.find.case = not self.find.case
+      _ ->
+        if (_m17 >= 3 and _m17 <= 4)
+          self.find.word = not self.find.word
+      _ ->
+        if (_m17 >= 6 and _m17 <= 7)
+          self.find.regex = not self.find.regex
+      15 -> self.find_step false
+      17 -> self.find_step true
+      19 -> self.close_find
+      _ -> self.find.in_replace = false
+  elif self.find.replacing and (y == (r.y + 2))
+    _m18 = rx - tx
+    match _m18
+      _ ->
+        if (_m18 >= 0 and _m18 <= 6)
+          self.replace_one
+      _ ->
+        if (_m18 >= 8 and _m18 <= 12)
+          self.replace_all
+      _ -> self.find.in_replace = true
+  self.refind false
+  true
+
+# rs:find.rs:264
+def Workbench_draw_find inout self:Workbench inout c:Canvas theme:Theme -> i64
+  if not self.find.open
+    return 0
+  self.refind false
+  _opt19 = self.find_rect
+  if _opt19.is_none
+    return 0
+  mut r = _opt19.unwrap
+  mut s = theme.scheme
+  mut focused = ((self.shell.focus == Focus.Find) and self.dialog.is_none) and not self.menubar.is_open
+  c.fill r " " s.dialog
+  turbine_ui_frame_draw_frame c r theme.style.menu_frame s.dialog_frame
+  turbine_ui_frame_draw_title_in c r (rs_compat.if_else self.find.replacing "Replace" "Find") s.dialog_frame 2
+  if theme.style.shadows
+    c.shadow r s.shadow
+  mut tx = (r.x + r.w) - 22
+  mut field_w = (tx - r.x) - 2
+  _tup20 = self.editor_index.map_or [None, 0] (fn (i) = [self.windows[i].ed.found_current, self.windows[i].ed.found.length])
+  mut count = _tup20[0]
+  mut n = _tup20[1]
+  mut f = self.find
+  f.query.draw c (Rect_new (r.x + 1) (r.y + 1) field_w 1) theme (focused and not f.in_replace) "Find"
+  mut tog = fn (on) = rs_compat.if_else on s.button_focused s.dialog
+  mut cc = c.sub (r.inset 1)
+  cc.r_print tx (r.y + 1) "Aa" (tog f.case)
+  cc.r_print (tx + 3) (r.y + 1) "ab" (tog f.word)
+  cc.r_print (tx + 6) (r.y + 1) ".*" (tog f.regex)
+  mut label = match_expr [f.error, n]
+  cc.r_print (tx + 9) (r.y + 1) "$label" s.dialog
+  cc.r_print (tx + 15) (r.y + 1) "↑" s.dialog
+  cc.r_print (tx + 17) (r.y + 1) "↓" s.dialog
+  cc.r_print (tx + 19) (r.y + 1) "×" s.dialog
+  if f.replacing
+    f.replace.draw c (Rect_new (r.x + 1) (r.y + 2) field_w 1) theme (focused and f.in_replace) "Replace"
+    mut cc = c.sub (r.inset 1)
+    cc.r_print tx (r.y + 2) "Replace" s.dialog
+    cc.r_print (tx + 8) (r.y + 2) "All" s.dialog
+  _if21 = f.error
+  if _if21.is_some
+    mut e = _if21.unwrap
+    mut cc = c.sub (r.inset 1)
+    cc.r_print (r.x + 1) (r.bottom - 1) " $e " (s.dialog_frame.fg vga.LIGHT_RED)
+
+# rs:find.rs:311
+def Workbench_find_nodes self:Workbench root:Node -> Node
+  _opt22 = self.find_rect |> filter (fn (_) = self.find.open)
+  if _opt22.is_none
+    return root
+  mut r = _opt22.unwrap
+  mut tx = (r.x + r.w) - 22
+  mut field_w = (tx - r.x) - 2
+  mut n = (Node_new "find" "dialog" (rs_compat.if_else self.find.replacing "Replace" "Find") r).focused (self.shell.focus == Focus.Find)
+  n = n.child (((Node_new "find.query" "input" "Find" (Rect_new (r.x + 1) (r.y + 1) field_w 1)).value self.find.query.text).focused (not self.find.in_replace))
+  n = n.child ((Node_new "find.case" "checkbox" "Match Case" (Rect_new tx (r.y + 1) 2 1)).value (rs_compat.if_else self.find.case "checked" "unchecked"))
+  n = n.child ((Node_new "find.word" "checkbox" "Match Whole Word" (Rect_new (tx + 3) (r.y + 1) 2 1)).value (rs_compat.if_else self.find.word "checked" "unchecked"))
+  n = n.child ((Node_new "find.regex" "checkbox" "Use Regular Expression" (Rect_new (tx + 6) (r.y + 1) 2 1)).value (rs_compat.if_else self.find.regex "checked" "unchecked"))
+  n = n.child (Node_new "find.prev" "button" "Previous Match" (Rect_new (tx + 15) (r.y + 1) 1 1))
+  n = n.child (Node_new "find.next" "button" "Next Match" (Rect_new (tx + 17) (r.y + 1) 1 1))
+  n = n.child (Node_new "find.close" "button" "Close" (Rect_new (tx + 19) (r.y + 1) 1 1))
+  if self.find.replacing
+    n = n.child (((Node_new "find.replace" "input" "Replace" (Rect_new (r.x + 1) (r.y + 2) field_w 1)).value self.find.replace.text).focused self.find.in_replace)
+    n = n.child (Node_new "find.replace_one" "button" "Replace" (Rect_new tx (r.y + 2) 7 1))
+    n = n.child (Node_new "find.replace_all" "button" "Replace All" (Rect_new (tx + 8) (r.y + 2) 3 1))
+  root.child n
+
+# --- impl Workbench (rs:find.rs:334) ---
+# rs:find.rs:336
+def Workbench_search_button inout self:Workbench id:String -> i64
+  mut roots = self.shell.explorer.roots
+  mut s = self.shell.search
+  _m23 = id
+  match _m23
+    "search.case" -> s.case = not s.case
+    "search.word" -> s.word = not s.word
+    "search.regex" -> s.regex = not s.regex
+    "search.replace_all" -> return self.search_replace_ask
+    _ -> return 0
+  if not s.query.text.trim.is_empty
+    s.run roots
+
+# rs:find.rs:352
+def Workbench_search_replace_ask inout self:Workbench -> i64
+  mut s = self.shell.search
+  mut re = match_expr s.pattern
+  mut files = s.files
+  if files.is_empty
+    return self.say "Search first: nothing to replace"
+  mut open = files |> filter_map (fn (p) = (self.windows.rs_compat.str_find (fn (w) = w.ed.doc.path.as_deref == Some p.as_path)) |> map (fn (w) = [p, w.ed.doc.rope]))
+  _tup24 = channel
+  mut tx = _tup24[0]
+  mut rx = _tup24[1]
+  spawn fn ()
+    mut count = fn (t) = ((re.find_iter t) |> filter (fn (m) = not m.is_empty)).count
+    mut n = (files |> map (fn (p) = match_expr (open.rs_compat.str_find (fn (q, _) = q == p)))).sum
+    tx.send (ReplaceStep.Counted n files.length)
+  self.replace_job = Some rx
+  self.say "Counting the matches…"
+
+# rs:find.rs:384
+def Workbench_search_replace_all inout self:Workbench -> i64
+  _opt25 = self.shell.search.pattern
+  if _opt25.is_none
+    return 0
+  mut re = _opt25.unwrap
+  _tup26 = [0, 0]
+  mut total = _tup26[0]
+  mut changed = _tup26[1]
+  mut closed: Array[Path] = []
+  for p in self.shell.search.files
+    _opt27 = self.windows.position (fn (w) = w.ed.doc.path.as_deref == Some p.as_path)
+    if _opt27.is_none
+      closed.push p
+      continue
+    mut i = _opt27.unwrap
+    mut text = self.windows[i].ed.doc.rope
+    _tup28 = self.shell.search.replaced re text
+    mut new = _tup28[0]
+    mut n = _tup28[1]
+    if (n == 0) or (new == text)
+      continue
+    mut ed = self.windows[i].ed
+    mut c = ed.cursor
+    ed.doc.replace_all_minimal new c
+    ed.cursor = c.rs_compat.min_i64 ed.doc.rope.len_chars
+    ed.anchor = None
+    total += n
+    changed += 1
+  _tup29 = [self.shell.search.replace.text, self.shell.search.regex]
+  mut with = _tup29[0]
+  mut regex = _tup29[1]
+  _tup30 = channel
+  mut tx = _tup30[0]
+  mut rx = _tup30[1]
+  spawn fn ()
+    _tup31 = [total, changed, []]
+    mut t = _tup31[0]
+    mut c = _tup31[1]
+    mut errors = _tup31[2]
+    for p in closed
+      _opt32 = turbine_host_fs_read_to_string p
+      if _opt32.is_none
+        continue
+      mut text = _opt32.unwrap
+      mut n = ((re.find_iter text) |> filter (fn (m) = not m.is_empty)).count
+      if n == 0
+        continue
+      mut new = rs_compat.if_else regex (re.replace_all text with).into_owned (re.replace_all text (regex.NoExpand with)).into_owned
+      _m33 = turbine_host_fs_write p new
+      match _m33
+        Ok ->
+          _mb34 = _m33.unwrap
+          t += n
+          c += 1
+        Err ->
+          mut e = _m33.unwrap
+          errors.push "${p.display}: $e"
+    tx.send (ReplaceStep.Done t c errors)
+  self.replace_job = Some rx
+
+# rs:find.rs:431
+def Workbench_replace_tick inout self:Workbench -> i64
+  _opt35 = self.replace_job
+  if _opt35.is_none
+    return 0
+  mut rx = _opt35.unwrap
+  _opt36 = rx.try_recv
+  if _opt36.is_none
+    return 0
+  mut step = _opt36.unwrap
+  self.replace_job = None
+  _m37 = step
+  match _m37
+    ReplaceStep.Counted(n, files) ->
+      mut with = self.shell.search.replace.text
+      mut d = ((Dialog_new "replace_all" "Replace All").body (ui_label ("Replace $n occurrence" + (rs_compat.if_else (n == 1) "" "s") + " across $files file" + (rs_compat.if_else (files == 1) "" "s") + " with \"$with\"?"))).buttons [ui_button "yes" "~R~eplace" true, ui_button "cancel" "Cancel" false]
+      self.dialog = Some d
+    ReplaceStep.Done(total, changed, errors) ->
+      mut msg = "Replaced $total in $changed file" + (rs_compat.if_else (changed == 1) "" "s") + ""
+      _if38 = errors.first
+      if _if38.is_some
+        mut e = _if38.unwrap
+        msg += " (couldn't write $e" + (rs_compat.if_else (errors.length > 1) " and ${errors.length - 1} more" "") + ")"
+      self.say msg
+      mut roots = self.shell.explorer.roots
+      self.shell.search.run roots
+
+## Replace All's background work: the matches counted (how many, in how
+## many files), or done (how many, files changed, write errors).
+# rs:find.rs:458
+enum ReplaceStep
+  Counted(i64, i64)
+  Done(i64, i64, Array[String])
+

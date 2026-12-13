@@ -1,0 +1,186 @@
+## Auto-ported from win.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Windows hosts over SSH (Windows' own OpenSSH server). Turbine keeps a
+## Windows path as its SFTP server writes it, `/C:/Users/me/project`, so it
+## joins and has parents like any other; programs there get it back as
+## `C:\Users\me\project`.
+## 
+## Commands go to the host's default shell (PowerShell, or cmd, which then
+## starts PowerShell) as a PowerShell script, Base64 so that neither
+## shell's quoting touches it. A program is started from there by .NET
+## with the exact command line Windows programs read (and its input and
+## output the connection's own, byte for byte).
+# use std::path::{Path,PathBuf}
+## The default shell sshd runs commands with there.
+# rs:win.rs:16
+enum WinShell
+  PowerShell
+  Cmd
+
+## A path a Windows program wrote (`C:\x\y`, `C:/x/y`, `/c:/x`) as Turbine
+## keeps it: `/C:/x/y`. Any other path as it is.
+# rs:win.rs:23
+def host_path s:String -> Path
+  mut s = s.trim_end_matches ["\r", "\n"]
+  mut b = s
+  mut drive = fn (i) = (((b.length > (i + 1)) and b[i].is_ascii_alphabetic) and (b[i + 1] == ":")) and (((b.length == (i + 2)) or (b[i + 2] == "\\")) or (b[i + 2] == "/"))
+  if drive 0
+    mut rest = s[rs_compat.range_from 2].replace ["\\", "/"]
+    return Path ("/${(b[0]).to_upper}:" + (rs_compat.if_else rest.is_empty "/" rest) + "")
+  if (b.first == Some "/") and drive 1
+    return Path ("/${(b[1]).to_upper}" + (s[rs_compat.range_from 2].replace ["\\", "/"]) + "")
+  Path s
+
+## `/C:/x/y` as Windows writes it (`C:\x\y`); None for anything else.
+# rs:win.rs:38
+def win_path s:String -> Option[String]
+  mut b = s
+  if ((((b.length >= 3) and (b[0] == "/")) and b[1].is_ascii_alphabetic) and (b[2] == ":")) and ((b.length == 3) or (b[3] == "/"))
+    mut rest = s[rs_compat.range_from 3].replace ["/", "\\"]
+    return Some ("${(b[1]).to_upper}:" + (rs_compat.if_else rest.is_empty "\\" rest) + "")
+  None
+
+## An argument for a Windows program: a path of Turbine's as Windows
+## writes it (alone, or after `--opt=`).
+# rs:win.rs:49
+def win_arg a:String -> String
+  _if0 = win_path a
+  if _if0.is_some
+    mut w = _if0.unwrap
+    return w
+  _if1 = a.split_once "="
+  if _if1.is_some
+    _tu2 = _if1.unwrap
+    mut k = _tu2[0]
+    mut v = _tu2[1]
+    _if3 = win_path v
+    if _if3.is_some
+      mut w = _if3.unwrap
+      return "$k=$w"
+  a
+
+# rs:win.rs:61
+def win_path_of p:Path -> String
+  mut s = p.to_string_lossy
+  (win_path s).unwrap_or_else (fn () = s.replace ["/", "\\"])
+
+## Quoted for PowerShell (single quotes; its curly ones count too).
+# rs:win.rs:67
+def ps_quote s:String -> String
+  mut o = "'"
+  for c in s.rs_compat.str_chars
+    if rs_compat.matches_pat c
+      o.push c
+    o.push c
+  o.push "'"
+  o
+
+## One argument of a Windows command line (as the C runtime splits it).
+# rs:win.rs:80
+def cmdline_arg a:String -> String
+  if not a.is_empty and not (a.contains [" ", "\t", "\n", "\x0b", "\""])
+    return a
+  mut o = "\""
+  mut slashes = 0
+  for c in a.rs_compat.str_chars
+    _m4 = c
+    match _m4
+      "\\" -> slashes += 1
+      "\"" ->
+        o.extend (repeat_n "\\" ((slashes * 2) + 1))
+        o.push "\""
+        slashes = 0
+      _ ->
+        o.extend (repeat_n "\\" slashes)
+        o.push c
+        slashes = 0
+  o.extend (repeat_n "\\" (slashes * 2))
+  o.push "\""
+  o
+
+## Every script starts so: no progress noise on stderr, UTF-8 out.
+# rs:win.rs:107
+def PRELUDE -> String
+  "\$ProgressPreference='SilentlyContinue'; try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding \$false } catch {}\n"
+## A script's lines to go to `cwd` and set variables.
+# rs:win.rs:110
+def setup cwd:Option[Path] env:Array[Array[String]] -> String
+  mut s = PRELUDE
+  _if5 = cwd
+  if _if5.is_some
+    mut d = _if5.unwrap
+    s += "try { Set-Location -LiteralPath ${ps_quote (win_path_of d)} -ErrorAction Stop } catch { [Console]::Error.WriteLine(\$_.ToString()); exit 127 }\n[Environment]::CurrentDirectory = (Get-Location).ProviderPath\n"
+  for _for6 in env
+    mut k = _for6[0]
+    mut v = _for6[1]
+    s += "Set-Item -LiteralPath " + (ps_quote "env:$k") + " -Value ${ps_quote (win_arg v)}\n"
+  s
+
+## A script that runs a program (found on PATH, or a path) with these
+## arguments exactly, its input and output the connection's, and ends
+## with its exit code.
+# rs:win.rs:124
+def run_program program:String args:Array[String] -> String
+  mut prog = win_arg program
+  mut line = (args |> map (fn (a) = cmdline_arg (win_arg a))).join " "
+  "\$f = $p\nif (-not (\$f -match '[\\\\/:]')) { \$c = Get-Command -CommandType Application -Name \$f -ErrorAction SilentlyContinue | Select-Object -First 1; if (-not \$c) { [Console]::Error.WriteLine(\"\$f`: not found\"); exit 127 }; \$f = \$c.Source }\n\$a = $a\n\$si = New-Object Diagnostics.ProcessStartInfo\n\$si.UseShellExecute = \$false\n\$si.WorkingDirectory = (Get-Location).ProviderPath\nif (\$f -match '\\.(cmd|bat)\$') { \$si.FileName = \$env:ComSpec; \$si.Arguments = '/d /s /c \"\"' + \$f + '\" ' + \$a + '\"' } else { \$si.FileName = \$f; \$si.Arguments = \$a }\ntry { \$p = [Diagnostics.Process]::Start(\$si) } catch { [Console]::Error.WriteLine(\$_.ToString()); exit 126 }\n\$p.WaitForExit()\nexit \$p.ExitCode\n"
+
+## A script that runs a line of PowerShell, ending with its result.
+# rs:win.rs:135
+def run_line line:String -> String
+  "$line\n\$ok = \$?\nif (-not \$ok -and \$LASTEXITCODE) { exit \$LASTEXITCODE }\nif (-not \$ok) { exit 1 }\nexit 0\n"
+
+## The command line for sshd that runs a script under its default shell.
+# rs:win.rs:141
+def remote_command shell:WinShell script:String -> String
+  mut b64 = base64 (script.encode_utf16.flat_map (fn (u) = u.to_le_bytes))
+  _m7 = shell
+  match _m7
+    WinShell.PowerShell -> "& ([scriptblock]::Create([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('$b64'))))"
+    WinShell.Cmd -> "powershell -NoProfile -NonInteractive -EncodedCommand $b64"
+
+# rs:win.rs:150
+def base64 data:Array[i64] -> String
+  # rs:win.rs:151
+  T = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+  mut o = String_with_capacity (data.length.div_ceil 3 * 4)
+  for c in data.chunks 3
+    mut n = (((c[0]) << 16) | (((c.get 1) ?? 0) << 8)) | (c.get 2) ?? 0
+    o.push T[(n >> 18) & 63]
+    o.push T[(n >> 12) & 63]
+    o.push (rs_compat.if_else (c.length > 1) T[(n >> 6) & 63] "=")
+    o.push (rs_compat.if_else (c.length > 2) T[n & 63] "=")
+  o
+
+# --- mod tests (rs:win.rs:164) ---
+# use super::*
+# rs:win.rs:168
+def windows_paths_and_quoting -> i64
+  assert_eq_macro (host_path "C:\\Users\\me") (Path "/C:/Users/me")
+  assert_eq_macro (host_path "c:/x/y\r\n") (Path "/C:/x/y")
+  assert_eq_macro (host_path "/c:/x") (Path "/C:/x")
+  assert_eq_macro (host_path "/C:\\Users\\me") (Path "/C:/Users/me")
+  assert_eq_macro (host_path "D:") (Path "/D:/")
+  assert_eq_macro (host_path "/home/me") (Path "/home/me")
+  assert_eq_macro (host_path "rel\\x") (Path "rel\\x")
+  assert_eq_macro (win_path "/C:/Users/me").as_deref (Some "C:\\Users\\me")
+  assert_eq_macro (win_path "/C:").as_deref (Some "C:\\")
+  assert_eq_macro (win_path "/home") None
+  assert_eq_macro (win_arg "--root=/D:/p") "--root=D:\\p"
+  assert_eq_macro (ps_quote "it's") "'it''s'"
+  assert_eq_macro (cmdline_arg "plain") "plain"
+  assert_eq_macro (cmdline_arg "") "\"\""
+  assert_eq_macro (cmdline_arg "a b") "\"a b\""
+  assert_eq_macro (cmdline_arg "say \"hi\"") "\"say \\\"hi\\\"\""
+  assert_eq_macro (cmdline_arg "C:\\dir with space\\") "\"C:\\dir with space\\\\\""
+  assert_eq_macro (base64 "Ma") "TWE="
+  assert_eq_macro (base64 "Man") "TWFu"
+  assert_eq_macro (base64 "M") "TQ=="
+  assert_macro ((remote_command WinShell.PowerShell "x").starts_with "& ([scriptblock]")
+  assert_macro ((remote_command WinShell.Cmd "x").starts_with "powershell -NoProfile")
+

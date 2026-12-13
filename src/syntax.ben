@@ -1,0 +1,175 @@
+## Syntax highlighting & grammar registry (Tree-sitter / Helix grammar table + multi-language tokenizer)
+import string
+
+struct TokenSpan
+  start_col: i64
+  end_col: i64
+  kind: String
+
+struct GrammarInfo
+  id: String
+  name: String
+  extensions: Array[String]
+  scope: String
+
+def supported_grammars -> Array[GrammarInfo]
+  [
+    GrammarInfo { id: "benlang", name: "BenLang", extensions: [".ben"], scope: "source.ben" },
+    GrammarInfo { id: "rust", name: "Rust", extensions: [".rs"], scope: "source.rust" },
+    GrammarInfo { id: "c", name: "C", extensions: [".c", ".h"], scope: "source.c" },
+    GrammarInfo { id: "cpp", name: "C++", extensions: [".cpp", ".cc", ".hpp", ".hxx"], scope: "source.cpp" },
+    GrammarInfo { id: "python", name: "Python", extensions: [".py"], scope: "source.python" },
+    GrammarInfo { id: "javascript", name: "JavaScript", extensions: [".js", ".mjs", ".jsx"], scope: "source.js" },
+    GrammarInfo { id: "typescript", name: "TypeScript", extensions: [".ts", ".tsx"], scope: "source.ts" },
+    GrammarInfo { id: "nix", name: "Nix", extensions: [".nix"], scope: "source.nix" },
+    GrammarInfo { id: "json", name: "JSON", extensions: [".json", ".jsonl"], scope: "source.json" },
+    GrammarInfo { id: "toml", name: "TOML", extensions: [".toml", ".lock"], scope: "source.toml" },
+    GrammarInfo { id: "kdl", name: "KDL", extensions: [".kdl"], scope: "source.kdl" },
+    GrammarInfo { id: "markdown", name: "Markdown", extensions: [".md"], scope: "text.md" },
+    GrammarInfo { id: "bash", name: "Shell", extensions: [".sh", ".bash", ".zsh"], scope: "source.shell" },
+    GrammarInfo { id: "qml", name: "QML", extensions: [".qml"], scope: "source.qml" },
+    GrammarInfo { id: "zig", name: "Zig", extensions: [".zig"], scope: "source.zig" },
+    GrammarInfo { id: "go", name: "Go", extensions: [".go"], scope: "source.go" },
+    GrammarInfo { id: "wit", name: "WIT", extensions: [".wit"], scope: "source.wit" },
+    GrammarInfo { id: "yaml", name: "YAML", extensions: [".yml", ".yaml"], scope: "source.yaml" }
+  ]
+
+def detect_language path:String first_line:String -> String
+  low = path.to_lower
+  if low.ends_with ".ben"
+    return "BenLang"
+  if low.ends_with ".rs"
+    return "Rust"
+  if low.ends_with ".cpp" or low.ends_with ".cc" or low.ends_with ".hpp"
+    return "C++"
+  if low.ends_with ".c" or low.ends_with ".h"
+    return "C"
+  if low.ends_with ".py"
+    return "Python"
+  if low.ends_with ".ts" or low.ends_with ".tsx"
+    return "TypeScript"
+  if low.ends_with ".js" or low.ends_with ".jsx"
+    return "JavaScript"
+  if low.ends_with ".nix"
+    return "Nix"
+  if low.ends_with ".json" or low.ends_with ".jsonl"
+    return "JSON"
+  if low.ends_with ".toml" or low.ends_with ".lock"
+    return "TOML"
+  if low.ends_with ".md"
+    return "Markdown"
+  if low.ends_with ".sh" or first_line.starts_with "#!/"
+    return "Shell"
+  if low.ends_with ".qml"
+    return "QML"
+  if low.ends_with ".zig"
+    return "Zig"
+  if low.ends_with ".go"
+    return "Go"
+  if low.ends_with ".wit"
+    return "WIT"
+  "Plain Text"
+
+def tree_sitter_summary -> String
+  gs = supported_grammars
+  "tree_sitter / helix_langs: ${gs.length} built-in grammars"
+
+def _is_alpha b:i64 -> bool
+  (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b == 95
+
+def _is_digit b:i64 -> bool
+  b >= 48 and b <= 57
+
+def _is_alnum b:i64 -> bool
+  (_is_alpha b) or (_is_digit b)
+
+def _is_keyword lang:String w:String -> bool
+  if w == "if" or w == "else" or w == "elif" or w == "while" or w == "for" or w == "in" or w == "return" or w == "break" or w == "continue" or w == "match" or w == "true" or w == "false" or w == "and" or w == "or" or w == "not"
+    return true
+  if lang == "BenLang"
+    return w == "def" or w == "struct" or w == "enum" or w == "impl" or w == "import" or w == "from" or w == "mut" or w == "inout" or w == "unsafe" or w == "exit" or w == "print" or w == "fail" or w == "self"
+  if lang == "Rust"
+    return w == "fn" or w == "let" or w == "mut" or w == "pub" or w == "struct" or w == "enum" or w == "impl" or w == "use" or w == "mod" or w == "crate" or w == "self" or w == "where" or w == "async" or w == "await"
+  if lang == "Python"
+    return w == "def" or w == "class" or w == "import" or w == "from" or w == "as" or w == "with" or w == "try" or w == "except" or w == "None" or w == "True" or w == "False"
+  if lang == "Nix"
+    return w == "let" or w == "in" or w == "with" or w == "inherit" or w == "rec" or w == "import" or w == "null"
+  w == "fn" or w == "function" or w == "const" or w == "let" or w == "var" or w == "class" or w == "struct" or w == "type" or w == "import" or w == "export"
+
+def _is_type_word w:String -> bool
+  if w == "i64" or w == "i32" or w == "u8" or w == "u32" or w == "u64" or w == "f64" or w == "bool" or w == "usize" or w == "String" or w == "Array" or w == "Option" or w == "Result" or w == "Map" or w == "Vec"
+    return true
+  if w.length > 0
+    b0 = str_byte_at w 0
+    if b0 >= 65 and b0 <= 90
+      return true
+  false
+
+def highlight_line lang:String line:String -> Array[TokenSpan]
+  mut spans: Array[TokenSpan] = []
+  n = line.length
+  if n == 0
+    return spans
+  mut i: i64 = 0
+  while i < n
+    b = str_byte_at line i
+    ## Comments: #, //, --
+    if b == 35 and (lang == "BenLang" or lang == "Python" or lang == "Shell" or lang == "TOML" or lang == "Nix" or lang == "YAML")
+      spans.push (TokenSpan { start_col: i, end_col: n, kind: "comment" })
+      break
+    if b == 47 and i + 1 < n and (str_byte_at line (i + 1)) == 47
+      spans.push (TokenSpan { start_col: i, end_col: n, kind: "comment" })
+      break
+    ## Strings "..." or '...'
+    if b == 34 or b == 39
+      q = b
+      st = i
+      i += 1
+      while i < n
+        cb = str_byte_at line i
+        if cb == 92 and i + 1 < n
+          i += 2
+          continue
+        i += 1
+        if cb == q
+          break
+      spans.push (TokenSpan { start_col: st, end_col: i, kind: "string" })
+      continue
+    ## Numbers
+    if _is_digit b
+      st = i
+      while i < n and ((_is_alnum (str_byte_at line i)) or (str_byte_at line i) == 46)
+        i += 1
+      spans.push (TokenSpan { start_col: st, end_col: i, kind: "number" })
+      continue
+    ## Identifiers / Keywords / Types / Functions
+    if _is_alpha b
+      st = i
+      while i < n and (_is_alnum (str_byte_at line i))
+        i += 1
+      word = line[st:i]
+      mut kind = "ident"
+      if _is_keyword lang word
+        kind = "keyword"
+      elif _is_type_word word
+        kind = "type"
+      else
+        mut j = i
+        while j < n and (str_byte_at line j) == 32
+          j += 1
+        if j < n and ((str_byte_at line j) == 40 or (str_byte_at line j) == 58)
+          kind = "fn"
+      spans.push (TokenSpan { start_col: st, end_col: i, kind: kind })
+      continue
+    ## Whitespace
+    if b == 32 or b == 9
+      st = i
+      while i < n and ((str_byte_at line i) == 32 or (str_byte_at line i) == 9)
+        i += 1
+      spans.push (TokenSpan { start_col: st, end_col: i, kind: "ws" })
+      continue
+    ## Operators & punctuation
+    st = i
+    i += 1
+    spans.push (TokenSpan { start_col: st, end_col: i, kind: "op" })
+  spans

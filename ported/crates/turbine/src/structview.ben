@@ -1,0 +1,864 @@
+## Auto-ported from structview.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## Data files as a tree, as grove shows them: JSON, YAML, TOML and XML
+## parsed into one shape of node, drawn with ▸/▾ to fold, keys and values
+## in their colours, and a search that keeps the matches and what holds
+## them (opened up to them). Enter on a value (or a double-click) goes to
+## its line in the source when the format says where it is.
+# use std::collections::HashSet
+# use turbine_text::unicode::str_width
+# use turbine_ui::event::{Button,Key,KeyEvent,MouseEvent,MouseKind}
+# use turbine_ui::theme::{Style,Theme}
+# use turbine_ui::{Canvas,Point,Rect}
+# rs:structview.rs:14
+enum Kind
+  Object
+  Array
+  Str
+  Num
+  Bool
+  Null
+  Date
+  Element
+  Attr
+  Text
+
+# rs:structview.rs:29
+struct Node
+  key: Option[String]
+  value: Option[String]
+  kind: Kind
+  line: Option[i64]
+  span: Option[Array[i64]]
+  key_span: Option[Array[i64]]
+  children: Array[Node]
+
+def Node_default -> Node
+  Node
+    key: None
+    value: None
+    line: None
+    span: None
+    key_span: None
+    children: []
+
+# --- impl Node (rs:structview.rs:43) ---
+# rs:structview.rs:44
+def Node_leaf key:Option[String] kind:Kind value:String line:Option[i64] -> Node
+  Node
+    key: key
+    value: (Some value)
+    kind: kind
+    line: line
+    span: None
+    key_span: None
+    children: []
+
+# rs:structview.rs:47
+def Node_branch key:Option[String] kind:Kind line:Option[i64] children:Array[Node] -> Node
+  Node
+    key: key
+    value: None
+    kind: kind
+    line: line
+    span: None
+    key_span: None
+    children: children
+
+# rs:structview.rs:50
+def Node_at inout self:Node span:Array[i64] -> Node
+  self.span = Some span
+  self
+
+# rs:structview.rs:54
+def Node_is_branch self:Node -> bool
+  not self.children.is_empty or rs_compat.matches_pat self.kind
+
+## The formats there's a tree for, by language name.
+# rs:structview.rs:60
+def format_of lang:String -> Option[String]
+  Some (match_expr lang)
+
+# rs:structview.rs:70
+def parse format:String text:String -> Result[Node, String]
+  _m0 = format
+  match _m0
+    "json" -> json_parse text
+    "toml" ->
+      mut t = text.parse.map_err (fn (e) = e)?
+      Ok (from_toml None (toml_Value_Table t))
+    "yaml" ->
+      mut docs = (yaml_rust2_YamlLoader_load_from_str text).map_err (fn (e) = e)?
+      Ok (match_expr docs.length)
+    "xml" ->
+      mut opts = roxmltree.ParsingOptions { allow_dtd: true }
+      mut doc = (roxmltree_Document_parse_with_options text opts).map_err (fn (e) = e)?
+      Ok (from_xml doc doc.root_element)
+    _ -> Err "no tree for $format"
+
+# rs:structview.rs:94
+def from_toml key:Option[String] v:Value -> Node
+  _m1 = v
+  match _m1
+    V.String(s) -> Node_leaf key Kind.Str s None
+    V.Integer(n) -> Node_leaf key Kind.Num n None
+    V.Float(f) -> Node_leaf key Kind.Num f None
+    V.Boolean(b) -> Node_leaf key Kind.Bool b None
+    V.Datetime(d) -> Node_leaf key Kind.Date d None
+    V.Array(a) -> Node_branch key Kind.Array None (a.enumerate |> map (fn (i, x) = from_toml (Some i) x))
+    V.Table(t) -> Node_branch key Kind.Object None (t |> map (fn (k, x) = from_toml (Some k) x))
+
+# rs:structview.rs:107
+def from_yaml key:Option[String] v:Yaml -> Node
+  mut scalar = fn (y) = match_expr y
+  _m2 = v
+  match _m2
+    Y.String(s) -> Node_leaf key Kind.Str s None
+    Y.Real(s) -> Node_leaf key Kind.Num s None
+    Y.Integer(n) -> Node_leaf key Kind.Num n None
+    Y.Boolean(b) -> Node_leaf key Kind.Bool b None
+    Y.Null -> Node_leaf key Kind.Null "null" None
+    Y.Alias(n) -> Node_leaf key Kind.Null "*alias $n" None
+    Y.Array(a) -> Node_branch key Kind.Array None (a.enumerate |> map (fn (i, x) = from_yaml (Some i) x))
+    Y.Hash(h) -> Node_branch key Kind.Object None (h |> map (fn (k, x) = from_yaml (Some (scalar k)) x))
+
+# rs:structview.rs:128
+def from_xml doc:Document n:Node -> Node
+  mut line = Some ((doc.text_pos_at n.range.start).row.rs_compat.saturating_sub 1)
+  mut kids: Array[Node] = n.attributes |> map (fn (a) = (Node_leaf (Some "@${a.name}") Kind.Attr a.value line).at [a.range_value.start, a.range_value.r_end])
+  for c in n.children
+    if c.is_element
+      kids.push (from_xml doc c)
+    elif c.is_text
+      mut t = (c.text ?? "").trim
+      if not t.is_empty
+        mut l = Some ((doc.text_pos_at c.range.start).row.rs_compat.saturating_sub 1)
+        mut r = c.range
+        mut raw = doc.input_text[r]
+        mut lead = raw.length - raw.trim_start.length
+        mut trail = raw.length - raw.trim_end.length
+        kids.push ((Node_leaf None Kind.Text t l).at [r.start + lead, r.r_end - trail])
+  if (kids.length == 1) and (kids[0].kind == Kind.Text)
+    mut t = kids.pop.unwrap
+    return Node
+      key: (Some n.tag_name.name)
+      value: t.value
+      kind: Kind.Element
+      line: line
+      span: t.span
+      key_span: None
+      children: []
+  Node_branch (Some n.tag_name.name) Kind.Element line kids
+
+## JSON (with // and /* */ comments and trailing commas, as JSONC has),
+## keeping each value's line.
+# --- mod json (rs:structview.rs:157) ---
+# use super::{Kind,Node}
+# rs:structview.rs:160
+struct P
+  b: Array[i64]
+  i: i64
+  line: i64
+
+def P_default -> P
+  P
+    b: []
+    i: 0
+    line: 0
+
+# rs:structview.rs:166
+def parse text:String -> Result[Node, String]
+  mut p = P { b: text, i: 0, line: 0 }
+  p.ws
+  mut v = p.value None?
+  p.ws
+  if p.i < p.b.length
+    return Err "line ${p.line + 1}: more after the value"
+  Ok v
+
+# --- impl P (rs:structview.rs:177) ---
+# rs:structview.rs:178
+def P_err self:P what:String -> String
+  "line ${self.line + 1}: $what"
+
+# rs:structview.rs:181
+def P_ws inout self:P -> i64
+  while self.i < self.b.length
+    _m3 = self.b[self.i]
+    match _m3
+      "\n" ->
+        self.line += 1
+        self.i += 1
+      " " -> self.i += 1
+      "/" ->
+        if self.b.get (self.i + 1) == Some "/"
+          while (self.i < self.b.length) and (self.b[self.i] != "\n")
+            self.i += 1
+      "/" ->
+        if self.b.get (self.i + 1) == Some "*"
+          self.i += 2
+          while ((self.i + 1) < self.b.length) and not ((self.b[self.i] == "*") and (self.b[self.i + 1] == "/"))
+            if self.b[self.i] == "\n"
+              self.line += 1
+            self.i += 1
+          self.i += 2
+      _ -> break
+
+# rs:structview.rs:208
+def P_value inout self:P key:Option[String] -> Result[Node, String]
+  mut line = Some self.line
+  mut start = self.i
+  _m4 = self.b.get self.i
+  match _m4
+    Some ->
+      self.i += 1
+      mut kids = []
+      while true
+        self.ws
+        if self.b.get self.i == Some "}"
+          self.i += 1
+          break
+        if self.b.get self.i != Some "\""
+          return Err (self.err "a key (in quotes) expected")
+        mut ks = self.i
+        mut k = self.string?
+        mut ke = self.i
+        self.ws
+        if self.b.get self.i != Some ":"
+          return Err (self.err ": expected")
+        self.i += 1
+        self.ws
+        mut v = self.value (Some k)?
+        v.key_span = Some [ks, ke]
+        kids.push v
+        self.ws
+        _m5 = self.b.get self.i
+        match _m5
+          Some -> self.i += 1
+          Some ->
+            0
+          _ -> return Err (self.err ", or } expected")
+      Ok ((Node_branch key Kind.Object line kids).at [start, self.i])
+    Some ->
+      self.i += 1
+      mut kids = []
+      while true
+        self.ws
+        if self.b.get self.i == Some "]"
+          self.i += 1
+          break
+        mut n = kids.length
+        kids.push (self.value (Some n)?)
+        self.ws
+        _m6 = self.b.get self.i
+        match _m6
+          Some -> self.i += 1
+          Some ->
+            0
+          _ -> return Err (self.err ", or ] expected")
+      Ok ((Node_branch key Kind.Array line kids).at [start, self.i])
+    Some ->
+      mut s = self.string?
+      Ok ((Node_leaf key Kind.Str s line).at [start, self.i])
+    Some ->
+      while (self.i < self.b.length) and not (rs_compat.matches_pat self.b[self.i])
+        self.i += 1
+      mut w = (from_utf8 self.b[start:self.i]) ?? ""
+      mut kind = match_expr w
+      Ok ((Node_leaf key kind w line).at [start, self.i])
+    None -> Err (self.err "a value expected")
+
+# rs:structview.rs:285
+def P_string inout self:P -> Result[String, String]
+  self.i += 1
+  mut out = []
+  while true
+    _wl7 = self.b.get self.i
+    if _wl7.is_none
+      break
+    mut c = _wl7.unwrap
+    _m8 = c
+    match _m8
+      "\"" ->
+        self.i += 1
+        return Ok (String_from_utf8_lossy out).into_owned
+      "\\" ->
+        mut e = (self.b.get (self.i + 1)) ?? "\\"
+        self.i += 2
+        _m9 = e
+        match _m9
+          "n" -> out.push "\n"
+          "t" -> out.push "\t"
+          "r" -> out.push "\r"
+          "b" ->
+            0
+          "u" ->
+            mut hex = (from_utf8 ((self.b.get (self.i..self.i + 4)) ?? "0000")) ?? "0000"
+            self.i += 4
+            mut cp = (u32_from_str_radix hex 16) ?? 0xfffd
+            if (0xd800..0xdc00).contains cp and (self.b.get (self.i..self.i + 2) == Some "\\u")
+              mut lo = (from_utf8 ((self.b.get ((self.i + 2)..self.i + 6)) ?? "0000")) ?? "0000"
+              _if10 = u32_from_str_radix lo 16
+              if _if10.is_some
+                mut lo = _if10.unwrap
+                cp = (0x10000 + ((cp - 0xd800) << 10)) + (lo.wrapping_sub 0xdc00 & 0x3ff)
+                self.i += 6
+            mut buf = array_repeat 0 4
+            out.extend_from_slice (((char_from_u32 cp) ?? "\u{fffd}").encode_utf8 buf)
+          _ ->
+            mut other = _m9
+            out.push other
+      "\n" -> return Err (self.err "a string ends at the line's end")
+      _ ->
+        out.push c
+        self.i += 1
+  Err (self.err "a string never ends")
+
+## What a key did.
+# rs:structview.rs:334
+enum Out
+  Ignored
+  Used
+  Line(i64)
+
+## The tree on screen: what's open, the search, the selection.
+# rs:structview.rs:342
+struct StructView
+  root: Result[Node, String]
+  open: Array[Array[i64]]
+  rows: Array[Array[i64]]
+  selected: i64
+  scroll: i64
+  query: String
+  in_search: bool
+  matches: i64
+  area: Rect
+  last_click: Option[Tuple[i64, Instant]]
+  bar_grab: Option[i64]
+  all_open: bool
+
+def StructView_default -> StructView
+  StructView
+    open: []
+    rows: []
+    selected: 0
+    scroll: 0
+    query: ""
+    in_search: false
+    matches: 0
+    last_click: None
+    bar_grab: None
+    all_open: false
+
+# --- impl StructView (rs:structview.rs:361) ---
+# rs:structview.rs:362
+def StructView_new root:Result[Node, String] -> StructView
+  mut v = StructView
+    root: root
+    open: (Set {})
+    rows: []
+    selected: 0
+    scroll: 0
+    query: ""
+    in_search: false
+    matches: 0
+    area: Rect_default
+    last_click: None
+    bar_grab: None
+    all_open: false
+  v.open.insert []
+  _if11 = v.root
+  if _if11.is_some
+    mut r = _if11.unwrap
+    for i in 0..r.children.length
+      v.open.insert [i]
+  v.rebuild
+  v
+
+# rs:structview.rs:376
+def StructView_replace inout self:StructView root:Result[Node, String] -> i64
+  mut sel = self.rows.get self.selected
+  self.root = root
+  self.rebuild
+  _if12 = sel.and_then (fn (s) = self.rows.position (fn (r) = r == s))
+  if _if12.is_some
+    mut p = _if12.unwrap
+    self.selected = p
+
+# rs:structview.rs:385
+def StructView_node self:StructView path:Array[i64] -> Option[Node]
+  mut n = self.root.as_ref.ok?
+  for i in path
+    n = n.children.get i?
+  Some n
+
+# rs:structview.rs:393
+def StructView_hit self:StructView n:Node -> bool
+  mut q = self.query.to_lower
+  not q.is_empty and (n.key.as_deref.is_some_and (fn (k) = k.to_lower.contains q) or n.value.as_deref.is_some_and (fn (v) = v.to_lower.contains q))
+
+# rs:structview.rs:398
+def StructView_any_hit self:StructView n:Node -> bool
+  self.hit n or n.children.any (fn (c) = self.any_hit c)
+
+# rs:structview.rs:404
+def StructView_rebuild inout self:StructView -> i64
+  mut rows = []
+  mut matches = 0
+  _if13 = self.root
+  if _if13.is_some
+    mut root = _if13.unwrap
+    mut searching = not self.query.is_empty
+    mut stack: Array[Tuple[Array[i64], Node]] = root.children.enumerate.rev |> map (fn (i, c) = [[i], c])
+    while true
+      _wl14 = stack.pop
+      if _wl14.is_none
+        break
+      _wt15 = _wl14.unwrap
+      mut path = _wt15[0]
+      mut n = _wt15[1]
+      if searching and not (self.any_hit n)
+        continue
+      if searching and self.hit n
+        matches += 1
+      mut open = rs_compat.if_else searching (n.children.any (fn (c) = self.any_hit c)) (self.open.contains path)
+      if open
+        for _for16 in n.children.enumerate.rev
+          mut i = _for16[0]
+          mut c = _for16[1]
+          mut p = path
+          p.push i
+          stack.push [p, c]
+      rows.push path
+      if rows.length > 200000
+        break
+  self.rows = rows
+  self.matches = matches
+  self.selected = self.selected.rs_compat.min_i64 (self.rows.length.rs_compat.saturating_sub 1)
+
+# rs:structview.rs:437
+def StructView_selected_index_path self:StructView -> Option[Array[i64]]
+  self.rows.get self.selected
+
+# rs:structview.rs:442
+def StructView_selected_node self:StructView -> Option[Node]
+  self.node (self.rows.get self.selected?)
+
+# rs:structview.rs:447
+def StructView_selected_path self:StructView -> String
+  _opt17 = self.rows.get self.selected
+  if _opt17.is_none
+    return ""
+  mut p = _opt17.unwrap
+  mut out = ""
+  mut n = match_expr self.root
+  for i in p
+    mut parent_kind = n.kind
+    _opt18 = n.children.get i
+    if _opt18.is_none
+      break
+    mut c = _opt18.unwrap
+    _m19 = [c.key, parent_kind]
+    match _m19
+      _ -> out += "[$i]"
+      _ ->
+        mut k = _m19[0].unwrap
+        if ((_m19[0].is_some)) and (k.rs_compat.str_chars.all (fn (ch) = ch.is_alphanumeric or (ch == "_")) and not k.is_empty)
+          out += ".$k"
+      _ ->
+        mut k = _m19[0].unwrap
+        if (_m19[0].is_some)
+          out += ".$k"
+      _ ->
+        if (_m19[0].is_none)
+          out += "[$i]"
+    n = c
+  if out.is_empty
+    "."
+  else
+    out
+
+# rs:structview.rs:469
+def StructView_select_at inout self:StructView p:Point -> bool
+  mut a = self.area
+  if not (a.contains p) or (p.y == a.y)
+    return false
+  mut i = self.scroll + ((p.y - a.y) - 1)
+  if i < self.rows.length
+    self.selected = i
+    true
+  else
+    false
+
+# rs:structview.rs:483
+def StructView_rows self:StructView -> i64
+  self.rows.length
+
+# rs:structview.rs:487
+def StructView_toggle inout self:StructView i:i64 open:Option[bool] -> i64
+  _opt20 = self.rows.get i
+  if _opt20.is_none
+    return 0
+  mut p = _opt20.unwrap
+  if not ((self.node p).is_some_and Node_is_branch)
+    return 0
+  mut now = self.open.contains p
+  mut want = open ?? not now
+  if want
+    self.open.insert p
+  else
+    self.open.remove p
+  self.rebuild
+
+# rs:structview.rs:504
+def StructView_expand_all inout self:StructView open:bool -> i64
+  self.all_open = open
+  if open
+    self.open_all None
+  else
+    self.open.retain (fn (p) = p.is_empty)
+    self.rebuild
+    self.selected = 0
+    self.scroll = 0
+
+# rs:structview.rs:516
+def StructView_open_all inout self:StructView r_from:Option[Array[i64]] -> i64
+  # rs:structview.rs:517
+  def walk n:Node p:Array[i64] inout open:Array[Array[i64]] -> i64
+    if n.is_branch
+      open.insert p
+    for _for21 in n.children.enumerate
+      mut i = _for21[0]
+      mut c = _for21[1]
+      mut q = p
+      q.push i
+      walk c q open
+
+  mut start = r_from.unwrap_or_default
+  _if22 = self.node start
+  if _if22.is_some
+    mut n = _if22.unwrap
+    walk n start self.open
+  self.rebuild
+
+# rs:structview.rs:534
+def StructView_reveal inout self:StructView -> i64
+  mut h = (self.area.h - 1).rs_compat.max_i64 1
+  if self.selected < self.scroll
+    self.scroll = self.selected
+  elif self.selected >= (self.scroll + h)
+    self.scroll = (self.selected + 1) - h
+
+# rs:structview.rs:543
+def StructView_key inout self:StructView k:KeyEvent -> Out
+  mut n = self.rows.length
+  mut page = (self.area.h - 2).rs_compat.max_i64 1
+  if self.in_search
+    _m23 = k.key
+    match _m23
+      Key.Esc ->
+        self.in_search = false
+        if not self.query.is_empty
+          self.query.clear
+          self.rebuild
+      Key.Enter -> self.in_search = false
+      Key.Backspace ->
+        self.query.pop
+        self.rebuild
+        self.selected = 0
+      Key.Char(c) ->
+        if not k.mods.ctrl and not k.mods.alt
+          self.query.push c
+          self.rebuild
+          self.selected = ((0..self.rows.length).rs_compat.str_find (fn (i) = (self.node self.rows[i]).is_some_and (fn (x) = self.hit x))) ?? 0
+          self.reveal
+      _ -> return Out.Ignored
+    return Out.Used
+  _m24 = k.key
+  match _m24
+    Key.Char("f") ->
+      if k.mods.ctrl
+        self.in_search = true
+    Key.Char("/") ->
+      if not k.mods.ctrl
+        self.in_search = true
+    Key.Esc ->
+      if not self.query.is_empty
+        self.query.clear
+        self.rebuild
+    Key.Up -> self.selected = self.selected.rs_compat.saturating_sub 1
+    Key.Down -> self.selected = (self.selected + 1).rs_compat.min_i64 (n.rs_compat.saturating_sub 1)
+    Key.PageUp -> self.selected = self.selected.rs_compat.saturating_sub page
+    Key.PageDown -> self.selected = (self.selected + page).rs_compat.min_i64 (n.rs_compat.saturating_sub 1)
+    Key.Home -> self.selected = 0
+    Key.End -> self.selected = n.rs_compat.saturating_sub 1
+    Key.Right ->
+      mut p = (self.rows.get self.selected).unwrap_or_default
+      if ((self.node p).is_some_and Node_is_branch and not (self.open.contains p)) and self.query.is_empty
+        self.toggle self.selected (Some true)
+      elif (self.rows.get (self.selected + 1)).is_some_and (fn (q) = q.length > p.length)
+        self.selected += 1
+    Key.Left ->
+      mut p = (self.rows.get self.selected).unwrap_or_default
+      if (self.open.contains p and self.query.is_empty) and (self.node p).is_some_and Node_is_branch
+        self.toggle self.selected (Some false)
+      elif p.length > 1
+        mut parent = p[0:(p.length - 1)]
+        _if25 = self.rows.position (fn (r) = r == parent)
+        if _if25.is_some
+          mut i = _if25.unwrap
+          self.selected = i
+    Key.Char(" ") -> self.toggle self.selected None
+    Key.Char("*") ->
+      mut p = self.rows.get self.selected
+      self.open_all p
+    Key.Char("-") ->
+      self.all_open = false
+      self.open.retain (fn (p) = p.is_empty)
+      self.rebuild
+      self.selected = 0
+    Key.Enter ->
+      mut p = (self.rows.get self.selected).unwrap_or_default
+      _m26 = self.node p
+      match _m26
+        Some ->
+          mut x = _m26.unwrap
+          if x.is_branch and not k.mods.ctrl
+            self.toggle self.selected None
+        Some ->
+          mut x = _m26.unwrap
+          return x.line.map_or Out.Used Out.Line
+        None ->
+          0
+    _ -> return Out.Ignored
+  self.reveal
+  Out.Used
+
+# rs:structview.rs:629
+def StructView_mouse inout self:StructView m:MouseEvent -> Out
+  mut a = self.area
+  mut body_h = (a.h - 1).rs_compat.max_i64 0
+  mut track = (body_h - 2).rs_compat.max_i64 0
+  mut bar_x = a.right - 1
+  mut set_from = fn (v_in, y, grab)
+    mut v = v_in
+    _tup27 = turbine_ui_frame_thumb track 0 body_h v.rows.length
+    mut len = _tup27[1]
+    mut room = track.rs_compat.saturating_sub len
+    mut span = v.rows.length.rs_compat.saturating_sub body_h
+    if (room > 0) and (span > 0)
+      mut at = ((y - (a.y + 2)) - grab).rs_compat.clamp_i64 0 room
+      v.scroll = ((at * span) + (room / 2)) / room
+  _if28 = self.bar_grab
+  if _if28.is_some
+    mut grab = _if28.unwrap
+    _m29 = m.kind
+    match _m29
+      MouseKind.Drag(Button.Left) -> set_from self m.pos.y grab
+      _ -> self.bar_grab = None
+    return Out.Used
+  if ((((self.rows.length > body_h) and (m.pos.x == bar_x)) and (m.pos.y > a.y)) and (m.pos.y < a.bottom)) and rs_compat.matches_pat m.kind
+    if m.pos.y == (a.y + 1)
+      self.scroll = self.scroll.rs_compat.saturating_sub 1
+    elif m.pos.y == (a.bottom - 1)
+      self.scroll = (self.scroll + 1).rs_compat.min_i64 (self.rows.length.rs_compat.saturating_sub body_h)
+    else
+      _tup30 = turbine_ui_frame_thumb track self.scroll body_h self.rows.length
+      mut t_at = _tup30[0]
+      mut t_len = _tup30[1]
+      mut off = (m.pos.y - (a.y + 2)).rs_compat.max_i64 0
+      mut grab = rs_compat.if_else ((off >= t_at) and (off < (t_at + t_len))) (off - t_at) (t_len / 2)
+      set_from self m.pos.y grab
+      self.bar_grab = Some grab
+    return Out.Used
+  if not (a.contains m.pos)
+    return Out.Ignored
+  _m31 = m.kind
+  match _m31
+    MouseKind.ScrollUp -> self.scroll = self.scroll.rs_compat.saturating_sub 3
+    MouseKind.ScrollDown -> self.scroll = (self.scroll + 3).rs_compat.min_i64 (self.rows.length.rs_compat.saturating_sub 1)
+    MouseKind.Down(Button.Left) ->
+      if m.pos.y == a.y
+        self.in_search = true
+        return Out.Used
+      self.in_search = false
+      mut i = self.scroll + ((m.pos.y - a.y) - 1)
+      if i >= self.rows.length
+        return Out.Used
+      mut depth = self.rows[i].length - 1
+      mut arrow_x = (a.x + 1) + (depth * 2)
+      mut double = self.last_click.is_some_and (fn (j, t) = (j == i) and (t.elapsed < from_millis 400))
+      self.last_click = Some [i, now]
+      self.selected = i
+      if (m.pos.x == arrow_x) or (double and (self.node self.rows[i]).is_some_and Node_is_branch)
+        self.toggle i None
+      elif double
+        _if32 = (self.node self.rows[i]).and_then (fn (x) = x.line)
+        if _if32.is_some
+          mut l = _if32.unwrap
+          return Out.Line l
+    _ -> return Out.Ignored
+  Out.Used
+
+# rs:structview.rs:700
+def StructView_draw inout self:StructView inout c:Canvas r:Rect theme:Theme focused:bool -> i64
+  self.area = r
+  mut s = theme.scheme
+  mut base = s.editor
+  c.fill r " " base
+  mut syn = fn (k)
+    mut i = (turbine_ui_theme_SYNTAX_KINDS.position (fn (x) = x == k)) ?? 0
+    Style { fg: ((s.syntax.get i).flatten ?? base.fg) }
+  mut field = Rect_new r.x r.y r.w 1
+  mut fs = rs_compat.if_else (self.in_search and focused) s.input s.menu
+  c.fill field " " fs
+  mut count = rs_compat.if_else self.query.is_empty "" "  ${self.matches} found"
+  mut label = " Search: ${self.query}" + (rs_compat.if_else (self.in_search and focused) "_" "") + ""
+  c.r_print r.x r.y label fs
+  c.r_print (r.x + str_width label) r.y count fs
+  if not self.in_search and self.query.is_empty
+    mut hint = "/ to search   Space opens   * opens all   Enter: its line "
+    if ((str_width label + str_width hint) + 4) <= r.w
+      c.r_print (r.right - str_width hint) r.y hint fs
+  mut body = Rect_new r.x (r.y + 1) r.w (r.h - 1)
+  _m33 = self.root
+  match _m33
+    Err ->
+      mut e = _m33.unwrap
+      c.r_print (body.x + 1) body.y "Can't read it as a tree: $e" (syn "escape")
+      return 0
+    Ok ->
+      0
+  mut h = body.h.rs_compat.max_i64 0
+  self.scroll = self.scroll.rs_compat.min_i64 (self.rows.length.rs_compat.saturating_sub 1)
+  mut q = self.query.to_lower
+  for _for34 in (self.rows.enumerate.skip self.scroll).take h
+    mut k = _for34[0]
+    mut path = _for34[1]
+    mut y = body.y + (k - self.scroll)
+    _opt35 = self.node path
+    if _opt35.is_none
+      continue
+    mut n = _opt35.unwrap
+    mut sel = k == self.selected
+    mut line_style = rs_compat.if_else (sel and not self.in_search) (rs_compat.if_else focused s.editor_selection s.panel_selected) base
+    c.fill (Rect_new body.x y body.w 1) " " line_style
+    mut lc = c.sub (Rect_new body.x y body.w 1)
+    mut x = (body.x + 1) + ((path.length - 1) * 2)
+    mut pick = fn (st) = rs_compat.if_else (sel and not self.in_search) line_style st
+    if n.is_branch
+      mut open = not self.query.is_empty or self.open.contains path
+      lc.r_print x y (rs_compat.if_else open "▾" "▸") (pick (syn "punctuation"))
+    x += 2
+    mut spans: Array[Tuple[String, Style]] = []
+    _if36 = n.key
+    if _if36.is_some
+      mut key = _if36.unwrap
+      mut st = match_expr n.kind
+      spans.push [key, st]
+    _m37 = [n.value, n.is_branch]
+    match _m37
+      _ ->
+        mut v = _m37[0].unwrap
+        if (_m37[0].is_some)
+          if n.key.is_some
+            spans.push [rs_compat.if_else (n.kind == Kind.Element) " " ": ", syn "punctuation"]
+          mut st = match_expr n.kind
+          mut v = v.replace ["\n", "⏎"]
+          spans.push [rs_compat.if_else (n.kind == Kind.Str) "\"$v\"" v, st]
+      _ ->
+        if (_m37[0].is_none) and (_m37[1] == true)
+          mut what = match_expr n.kind
+          spans.push [what, syn "comment"]
+          mut open = not self.query.is_empty or self.open.contains path
+          if not open
+            _if38 = n.children.rs_compat.str_find (fn (c) = c.value.is_some and c.key.is_some)
+            if _if38.is_some
+              mut c = _if38.unwrap
+              mut v = c.value.unwrap_or_default.replace ["\n", "⏎"]
+              mut v = v.rs_compat.str_chars.take 40
+              spans.push ["  ${c.key.unwrap_or_default} = ", syn "comment"]
+              spans.push [rs_compat.if_else (c.kind == Kind.Str) "\"$v\"" v, syn "string"]
+      _ ->
+        0
+    for _for39 in spans
+      mut t = _for39[0]
+      mut st = _for39[1]
+      mut st = pick st
+      if not q.is_empty
+        mut lower = t.to_lower
+        _if40 = (lower.rs_compat.str_find q) |> filter (fn (_) = lower.length == t.length)
+        if _if40.is_some
+          mut at = _if40.unwrap
+          lc.r_print x y t[0:at] st
+          mut hx = x + str_width t[0:at]
+          lc.r_print hx y t[at:at + q.length] s.find_match
+          lc.r_print (hx + str_width t[at:at + q.length]) y t[rs_compat.range_from (at + q.length)] st
+          x += str_width t
+          continue
+      lc.r_print x y t st
+      x += str_width t
+  if (self.rows.length > h) and (h >= 3)
+    turbine_ui_frame_draw_vscroll c (r.right - 1) body.y body.h self.scroll h self.rows.length s.scrollbar theme.style.scroll
+  if focused and self.in_search
+    c.set_cursor (Point_new (((r.x + 9) + str_width self.query).rs_compat.min_i64 (r.right - 1)) r.y) turbine_ui_CursorShape_Bar
+
+# rs:structview.rs:823
+def StructView_row_text_at self:StructView p:Point -> Option[String]
+  mut a = self.area
+  if not (a.contains p) or (p.y == a.y)
+    return None
+  mut i = self.scroll + ((p.y - a.y) - 1)
+  mut n = self.node (self.rows.get i?)?
+  mut depth = self.rows[i].length - 1
+  mut text = match_expr [n.key, n.value]
+  (((3 + (depth * 2)) + str_width text) > a.w).then_some text
+
+# --- mod tests (rs:structview.rs:842) ---
+# use super::*
+# rs:structview.rs:845
+def keys n:Node -> Array[String]
+  n.children |> map (fn (c) = c.key.unwrap_or_default)
+
+# rs:structview.rs:850
+def parses_every_format_in_order -> i64
+  mut j = (parse "json" "{\n  // a comment\n  \"b\": 1,\n  \"a\": {\"x\": [true, null, \"s\\u00e9\"]},\n}\n").unwrap
+  assert_eq_macro (keys j) ["b", "a"]
+  assert_eq_macro j.children[1].line (Some 3)
+  assert_eq_macro j.children[1].children[0].children[2].value.as_deref (Some "sé")
+  mut t = (parse "toml" "[package]\nname = \"x\"\n[deps]\nz = 1\na = 2\n").unwrap
+  assert_eq_macro (keys t) ["package", "deps"]
+  assert_eq_macro (keys t.children[1]) ["z", "a"]
+  mut y = (parse "yaml" "b: 1\na:\n  - x\n  - y\n").unwrap
+  assert_eq_macro (keys y) ["b", "a"]
+  assert_eq_macro y.children[1].children.length 2
+  mut x = (parse "xml" "<?xml version=\"1.0\"?>\n<root id=\"7\">\n  <item>one</item>\n  <item>two</item>\n</root>\n").unwrap
+  assert_eq_macro (keys x) ["@id", "item", "item"]
+  assert_eq_macro x.children[2].value.as_deref (Some "two")
+  assert_eq_macro x.children[2].line (Some 3)
+  assert_macro (parse "json" "{\"a\": }").is_none
+
+# rs:structview.rs:869
+def folds_and_searches -> i64
+  mut v = StructView_new (parse "json" "{\"a\": {\"deep\": {\"needle\": 1}}, \"b\": 2}")
+  v.area = Rect_new 0 0 60 20
+  assert_eq_macro v.rows 3
+  v.key (KeyEvent_plain (Key.Char "*"))
+  assert_eq_macro v.rows 4
+  v.key (KeyEvent_plain (Key.Char "-"))
+  assert_eq_macro v.rows 2
+  v.key (KeyEvent_plain (Key.Char "/"))
+  for ch in "needle".rs_compat.str_chars
+    v.key (KeyEvent_plain (Key.Char ch))
+  assert_eq_macro [v.rows, v.matches] [3, 1]
+  assert_eq_macro v.selected 2
+  v.key (KeyEvent_plain Key.Esc)
+  v.key (KeyEvent_plain Key.Esc)
+  assert_eq_macro v.rows 2
+

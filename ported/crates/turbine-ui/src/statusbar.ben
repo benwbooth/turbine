@@ -1,0 +1,141 @@
+## Auto-ported from statusbar.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## The bottom status line: key hints on the left, info on the right.
+# use crate::geom::{Point,Rect}
+# use crate::surface::Canvas
+# use crate::theme::Theme
+# use turbine_text::unicode::str_width
+# rs:statusbar.rs:9
+struct StatusItem
+  key: String
+  label: String
+  command: String
+
+def StatusItem_default -> StatusItem
+  StatusItem
+    key: ""
+    label: ""
+    command: ""
+
+# --- impl StatusItem (rs:statusbar.rs:15) ---
+# rs:statusbar.rs:16
+def StatusItem_new key:String label:String command:String -> StatusItem
+  StatusItem { key: key, label: label, command: command }
+
+# rs:statusbar.rs:22
+struct StatusBar
+  items: Array[StatusItem]
+  info: String
+  message: Option[String]
+  dos: bool
+  rules: bool
+  width_hint: i64
+  left: Array[Array[String]]
+  right: Array[Array[String]]
+
+def StatusBar_default -> StatusBar
+  StatusBar
+    items: []
+    info: ""
+    message: None
+    dos: false
+    rules: false
+    width_hint: 0
+    left: []
+    right: []
+
+# --- impl StatusBar (rs:statusbar.rs:40) ---
+# rs:statusbar.rs:41
+def StatusBar_item_rects self:StatusBar y:i64 -> Array[Rect]
+  mut x = 1
+  self.items |> map fn (it)
+    mut w = ((str_width it.key + 1) + str_width it.label) + rs_compat.if_else (self.dos and not self.rules) 2 0
+    mut r = Rect_new x y w 1
+    x += w + rs_compat.if_else self.rules 3 (rs_compat.if_else self.dos 1 2)
+    r
+
+# rs:statusbar.rs:55
+def StatusBar_segment_rects self:StatusBar r:Rect -> Array[Tuple[Rect, String, String, String]]
+  mut out = []
+  if self.message.is_none
+    mut x = r.x + 1
+    for _for0 in self.left
+      mut t = _for0[0]
+      mut c = _for0[1]
+      mut tip = _for0[2]
+      mut w = str_width t + 2
+      out.push [Rect_new x r.y w 1, c, tip, t]
+      x += w + 1
+  mut x = r.right - 1
+  for _for1 in self.right.rev
+    mut t = _for1[0]
+    mut c = _for1[1]
+    mut tip = _for1[2]
+    mut w = str_width t + 2
+    x -= w
+    out.push [Rect_new x r.y w 1, c, tip, t]
+    x -= 1
+  out
+
+# rs:statusbar.rs:75
+def StatusBar_hit self:StatusBar p:Point y:i64 -> Option[String]
+  if not self.left.is_empty or not self.right.is_empty
+    return ((self.segment_rects (Rect_new 0 y (10000.rs_compat.min_i64 self.width_hint) 1)).rs_compat.str_find (fn (s) = s[0].contains p and not s[1].is_empty)) |> map (fn (s) = s[1])
+  if self.message.is_some
+    return None
+  (((self.item_rects y).zip self.items).rs_compat.str_find (fn (r, _) = r.contains p)) |> map (fn (_, it) = it.command)
+
+# rs:statusbar.rs:85
+def StatusBar_draw self:StatusBar inout c:Canvas theme:Theme r:Rect -> i64
+  mut s = theme.scheme
+  c.fill r " " s.status
+  if not self.left.is_empty or not self.right.is_empty
+    _if2 = self.message
+    if _if2.is_some
+      mut m = _if2.unwrap
+      mut right_w = (self.right |> map (fn (x) = str_width x[0] + 3)).sum
+      (c.sub (Rect_new r.x r.y (((r.w - right_w) - 1).rs_compat.max_i64 0) 1)).r_print (r.x + 1) r.y m s.status
+    mut segs = self.segment_rects r
+    mut n_left = rs_compat.if_else self.message.is_none self.left.length 0
+    for _for3 in segs.enumerate
+      mut i = _for3[0]
+      mut sr = _for3[1][0]
+      mut t = _for3[1][3]
+      c.r_print (sr.x + 1) sr.y t s.status
+      if self.dos and (i >= n_left)
+        c.r_print (sr.x - 1) sr.y "│" (s.status.fg crate_theme_vga_BLACK)
+    return 0
+  mut w = str_width self.info + rs_compat.if_else self.dos 2 0
+  mut left = Rect_new r.x r.y (((r.w - w) - 2).rs_compat.max_i64 0) 1
+  mut lc = c.sub left
+  _if4 = self.message
+  if _if4.is_some
+    mut m = _if4.unwrap
+    lc.r_print (r.x + 1) r.y m s.status
+  else
+    for _for5 in self.items.zip (self.item_rects r.y)
+      mut it = _for5[0]
+      mut ir = _for5[1]
+      if ir.right > left.right
+        break
+      if self.rules
+        mut x = lc.r_print ir.x ir.y "${it.key}=${it.label}" s.status
+        lc.r_print (x + 1) ir.y "│" s.status
+      elif self.dos
+        lc.r_print ir.x ir.y "<${it.key}=${it.label}>" s.status
+      else
+        mut x = lc.r_print ir.x ir.y it.key s.status_key
+        lc.r_print (x + 1) ir.y it.label s.status
+  if w > 0
+    if self.dos
+      mut x = (r.right - w) - 1
+      c.r_print x r.y "│" (s.status.fg crate_theme_vga_BLACK)
+      c.r_print (x + 2) r.y self.info s.status
+    else
+      c.r_print ((r.right - w) - 1) r.y self.info s.status
+

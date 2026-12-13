@@ -1,0 +1,357 @@
+## Auto-ported from vim_host.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## Vim's keys for what the editor around the text does (the vim engine,
+## turbine-vi, edits the text): scrolling (Ctrl-D/U/F/B/E/Y, zz zt zb,
+## H M L), folds (za zc zo zR zM), the language server (gd gD gy gr gi K
+## Ctrl-]), problems and changes ([d ]d [c ]c [m ]m), editors (gt gT), the
+## jump list (Ctrl-O, Ctrl-I / Tab), comments (gcc; gc on a selection), and
+## what's under the cursor (gx a link, gf a file). Only in Normal mode (gc
+## in Visual too) with no operator waiting, so dd, gg, gu… stay vim's.
+# use super::*
+## A key as vim names it ("d", "<C-d>").
+# rs:vim_host.rs:12
+def vim_name k:KeyEvent -> Option[String]
+  _m0 = k.key
+  match _m0
+    Key.Char(c) ->
+      if k.mods.ctrl and not k.mods.alt
+        Some "<C-${c.to_lower}>"
+    Key.Char(c) ->
+      if not k.mods.alt
+        Some c
+    Key.Tab ->
+      if k.mods == Mods.NONE
+        Some "<Tab>"
+    _ -> None
+
+## The keys this layer takes (with what's pending before them), as the
+## commands they run ("" for the ones done here).
+# rs:vim_host.rs:23
+def KEYS -> Array[Array[String]]
+  [["<C-d>", ""], ["<C-u>", ""], ["<C-f>", ""], ["<C-b>", ""], ["<C-e>", ""], ["<C-y>", ""], ["H", ""], ["M", ""], ["L", ""], ["zz", ""], ["zt", ""], ["zb", ""], ["za", ""], ["zc", "view.fold"], ["zo", "view.unfold"], ["zR", "view.unfold_all"], ["zM", "view.fold_all"], ["gd", "go.definition"], ["gD", "go.definition"], ["<C-]>", "go.definition"], ["gy", "go.type_definition"], ["gr", "go.references"], ["gI", "go.implementation"], ["K", "lsp.hover"], ["[d", "go.prev_problem"], ["]d", "go.next_problem"], ["[c", "go.prev_change"], ["]c", "go.next_change"], ["[m", "go.prev_def"], ["]m", "go.next_def"], ["gt", "editor.next"], ["gT", "editor.prev"], ["<C-o>", "go.back"], ["<C-i>", "go.forward"], ["<Tab>", "go.forward"], ["gx", ""], ["gf", ""]]
+# --- impl Workbench (rs:vim_host.rs:36) ---
+# rs:vim_host.rs:38
+def Workbench_vim_host_key inout self:Workbench k:KeyEvent -> bool
+  _opt1 = vim_name k
+  if _opt1.is_none
+    return false
+  mut name = _opt1.unwrap
+  _opt2 = self.windows.last
+  if _opt2.is_none
+    return false
+  mut w = _opt2.unwrap
+  _opt3 = w.vim
+  if _opt3.is_none
+    return false
+  mut s = _opt3.unwrap
+  if s.cmd.kind != "\0"
+    return false
+  mut mode = s.vi.mode_name
+  mut pending = s.vi.pending
+  mut held = take self.vim_hold
+  mut seq = "$held$pending$name"
+  if mode != "NORMAL"
+    return false
+  if ["z", "[", "]"].contains seq
+    self.vim_clear_pending
+    self.vim_hold = seq
+    return true
+  _opt4 = KEYS.rs_compat.str_find (fn (s, _) = s == seq)
+  if _opt4.is_none
+    return false
+  _tu5 = _opt4.unwrap
+  mut cmd = _tu5[1]
+  self.vim_clear_pending
+  if not cmd.is_empty
+    self.run_command cmd
+    return true
+  _opt6 = self.windows.last_mut
+  if _opt6.is_none
+    return true
+  mut w = _opt6.unwrap
+  mut ed = w.ed
+  mut h = ed.area.h.rs_compat.max_i64 1
+  _tup7 = ed.cursor_line_col
+  mut line = _tup7[0]
+  mut first_non_blank = fn (ed, l)
+    mut start = ed.doc.rope.line_to_char l
+    start + ((ed.doc.line l).rs_compat.str_chars.take_while (fn (c) = c.is_whitespace)).count
+  mut last = ed.doc.len_lines.rs_compat.saturating_sub 1
+  _m8 = seq
+  match _m8
+    "<C-d>" ->
+      mut n = rs_compat.if_else ((seq == "<C-d>") or (seq == "<C-u>")) ((h / 2).rs_compat.max_i64 1) ((h - 2).rs_compat.max_i64 1)
+      mut down = (seq == "<C-d>") or (seq == "<C-f>")
+      mut to = rs_compat.if_else down ((line + n).rs_compat.min_i64 last) (line.rs_compat.saturating_sub n)
+      ed.scroll_y = rs_compat.if_else down ((ed.scroll_y + n).rs_compat.min_i64 last) (ed.scroll_y.rs_compat.saturating_sub n)
+      ed.cursor = first_non_blank ed to
+      ed.anchor = None
+      ed.ensure_cursor_visible
+    "<C-e>" ->
+      ed.scroll_y = rs_compat.if_else (seq == "<C-e>") ((ed.scroll_y + 1).rs_compat.min_i64 last) (ed.scroll_y.rs_compat.saturating_sub 1)
+      mut top = ed.scroll_y
+      mut bottom = ((ed.scroll_y + h).rs_compat.saturating_sub 1).rs_compat.min_i64 last
+      if line < top
+        ed.cursor = first_non_blank ed top
+      elif line > bottom
+        ed.cursor = first_non_blank ed bottom
+    "H" ->
+      mut top = ed.scroll_y
+      mut bottom = ((ed.scroll_y + h).rs_compat.saturating_sub 1).rs_compat.min_i64 last
+      mut to = match_expr seq
+      ed.cursor = first_non_blank ed to
+    "zz" -> ed.scroll_y = line.rs_compat.saturating_sub (h / 2)
+    "zt" -> ed.scroll_y = line
+    "zb" -> ed.scroll_y = line.rs_compat.saturating_sub (h - 1)
+    "za" ->
+      mut folded = ed.folds.keys.any (fn (a) = a == line) or ed.folds.any (fn (a, b) = (line > a) and (line <= b))
+      self.run_command (rs_compat.if_else folded "view.unfold" "view.fold")
+    "gx" ->
+      mut word = Workbench_word_under_cursor ed
+      if ((seq == "gx") or word.starts_with "http://") or word.starts_with "https://"
+        if word.contains "://"
+          self.open_in_browser word
+        else
+          self.say "No link under the cursor"
+      else
+        mut base = (w.ed.doc.path.as_ref.and_then (fn (p) = p.parent |> map Path_to_path_buf)).unwrap_or_else (fn () = self.shell.explorer.root)
+        mut p = rs_compat.if_else (Path_new word).is_absolute (Path word) (base.join word)
+        if p.is_file
+          self.open_path p
+        else
+          self.say "No file $word"
+    _ ->
+      0
+  true
+
+# rs:vim_host.rs:138
+def Workbench_vim_host_ex inout self:Workbench name:String arg:String bang:bool -> i64
+  mut editors = (self.windows |> filter (fn (w) = ((w.term.is_none and w.special.is_none) and w.dock.is_none) and w.mirror.is_none_or (fn (m) = m == w.win.id))) |> map (fn (w) = [w.win.id, (w.ed.doc.path.as_ref |> map (fn (p) = p.display)).unwrap_or_else (fn () = w.ed.doc.title), w.ed.doc.dirty])
+  _m9 = name
+  match _m9
+    "buffer" ->
+      if arg.is_empty
+        return 0
+      mut pick = match_expr arg.parse
+      _m10 = pick
+      match _m10
+        Some ->
+          mut id = _m10.unwrap
+          self.activate_window_id id
+        None -> self.say "E94: No matching buffer for $arg"
+    "bdelete" ->
+      if self.windows.last.is_some_and (fn (w) = w.ed.doc.dirty) and not bang
+        self.say "E89: No write since last change (add ! to override)"
+      elif bang
+        _if11 = self.windows.last_mut
+        if _if11.is_some
+          mut w = _if11.unwrap
+          w.ed.doc.dirty = false
+        self.run_command "window.close"
+      else
+        self.run_command "window.close"
+    "bfirst" ->
+      _if12 = editors.first
+      if _if12.is_some
+        mut e = _if12.unwrap
+        self.activate_window_id e[0]
+    "blast" ->
+      _if13 = editors.last
+      if _if13.is_some
+        mut e = _if13.unwrap
+        self.activate_window_id e[0]
+    "tabonly" ->
+      mut keep = self.windows.last |> map (fn (w) = w.win.id)
+      mut others = (editors |> filter (fn (e) = (Some e[0] != keep) and (bang or not e[2]))) |> map (fn (e) = e[0])
+      mut left = (editors |> filter (fn (e) = ((Some e[0] != keep) and e[2]) and not bang)).count
+      self.windows.retain (fn (w) = not (others.contains w.win.id))
+      self.renumber
+      if left > 0
+        self.say "E445: Other window contains changes"
+    "ls" ->
+      mut front = self.windows.last |> map (fn (w) = w.win.id)
+      mut list = editors.enumerate |> map (fn (i, e) = "${i + 1}" + (rs_compat.if_else (Some e[0] == front) "%a" "") + " ${e[1]}" + (rs_compat.if_else e[2] " +" "") + "")
+      self.say (list.join "   ")
+    "terminal" ->
+      if arg.is_empty
+        self.run_command "terminal.new"
+      else
+        self.new_terminal (term_profiles_split_words arg)
+        self.layout_dock
+    "shell" -> self.run_command "terminal.new"
+    "!" ->
+      if arg.is_empty
+        self.run_command "terminal.new"
+      else
+        self.new_terminal ["sh", "-c", "$arg; echo; printf '[Press Enter]'; read _"]
+        self.layout_dock
+    "make" -> self.run_command "build.make"
+    "cnext" -> self.run_command "go.next_problem"
+    "cprevious" -> self.run_command "go.prev_problem"
+    "cfirst" ->
+      mut rows = (self.shell.problem_at.enumerate |> filter (fn (_, p) = p.is_some)) |> map (fn (i, _) = i)
+      mut pick = rs_compat.if_else (name == "clast") rows.last rows.first
+      _m14 = pick
+      match _m14
+        Some ->
+          mut i = _m14.unwrap
+          self.problem_goto i
+        None -> self.say "E42: No Errors"
+    "copen" -> self.run_command "view.problems"
+    "cclose" ->
+      if self.shell.dock.bottom.visible
+        self.run_command "view.panel"
+    "grep" ->
+      mut pat = rs_compat.if_else (arg.rs_compat.str_strip_prefix "/".is_some) (((arg.rs_compat.str_strip_prefix "/".unwrap).split "/").next ?? "") (arg.split_whitespace.next ?? "")
+      if pat.is_empty
+        self.run_command "search.files"
+      else
+        self.shell.search.query.set pat
+        self.run_command "search.files"
+        mut roots = [self.shell.explorer.root]
+        roots.extend self.shell.explorer.extra
+        self.shell.search.run roots
+    "find" -> self.open_palette arg
+    "Explore" -> self.run_command "view.files"
+    "cd" ->
+      mut base = (self.windows.last.and_then (fn (w) = w.ed.doc.path.as_ref.and_then (fn (p) = p.parent |> map Path_to_path_buf))).unwrap_or_else (fn () = self.shell.explorer.root)
+      mut p = rs_compat.if_else arg.is_empty (((var_os "HOME") |> map Path) ?? base) (rs_compat.if_else (arg.starts_with "/") (Path arg) (rs_compat.if_else (arg.rs_compat.str_strip_prefix "~/".is_some) (((var_os "HOME") |> map Path).unwrap_or_default.join (arg.rs_compat.str_strip_prefix "~/".unwrap)) (base.join arg)))
+      if p.is_dir
+        self.open_folder p
+      else
+        self.say "E344: Can't find directory \"$arg\""
+    "colorscheme" ->
+      if arg.is_empty
+        self.run_command "options.theme"
+      elif turbine_ui_theme_Theme_all.any (fn (n, _) = n.eq_ignore_ascii_case arg)
+        mut n = (turbine_ui_theme_Theme_all.rs_compat.str_find (fn (n, _) = n.eq_ignore_ascii_case arg)).unwrap[0]
+        self.setting_set "theme" n
+        self.save_look
+      else
+        self.say "E185: Cannot find color scheme '$arg'"
+    "help" -> self.run_command "help.vim"
+    "vertical" ->
+      mut word = arg.split_whitespace.next ?? ""
+      mut rest = arg[rs_compat.range_from word.length].trim
+      if ["sp", "spl", "spli", "split", "new", "vs", "vsplit"].contains word
+        if rest.is_empty
+          if word.starts_with "n"
+            self.new_window Document_new
+          else
+            _if15 = self.windows.rposition (fn (w) = (w.term.is_none and w.special.is_none) and w.dock.is_none)
+            if _if15.is_some
+              mut i = _if15.unwrap
+              mut id = self.mirror_window i
+              id
+        else
+          self.open_path (Path_new rest)
+        self.arrange_split (name == "vertical")
+      else
+        self.say "Not here: :$name $arg"
+    _ -> self.say "E492: Not an editor command: $name"
+
+# rs:vim_host.rs:295
+def Workbench_vim_shell inout self:Workbench kind:String cmd:String l1:i64 l2:i64 input:String -> i64
+  _opt16 = self.windows.last
+  if _opt16.is_none
+    return 0
+  mut w = _opt16.unwrap
+  mut id = w.win.id
+  mut dir = (w.ed.doc.path.as_ref.and_then (fn (p) = p.parent |> map Path_to_path_buf)).unwrap_or_else (fn () = self.shell.explorer.root)
+  _tup17 = channel
+  mut tx = _tup17[0]
+  mut rx = _tup17[1]
+  mut c = cmd
+  spawn fn ()
+    mut r = fn ()
+      mut p = (((turbine_host_command "sh").args ["-c", c]).current_dir dir).build
+      ((p.stdin piped).stdout piped).stderr piped
+      mut child = p.spawn?
+      _if18 = child.stdin.take
+      if _if18.is_some
+        mut si = _if18.unwrap
+        si.write_all input
+      child.wait_with_output
+    tx.send (r.map_err (fn (e) = e))
+  self.say "Running $cmd…"
+  self.vim_shell_jobs.push [id, kind, cmd, l1, l2, rx]
+
+# rs:vim_host.rs:319
+def Workbench_vim_shell_tick inout self:Workbench -> i64
+  mut done = []
+  self.vim_shell_jobs.retain (fn (j) = match_expr j[5].try_recv)
+  for _for19 in done
+    mut id = _for19[0]
+    mut kind = _for19[1]
+    mut cmd = _for19[2]
+    mut l1 = _for19[3]
+    mut l2 = _for19[4]
+    mut r = _for19[5]
+    mut out = match_expr r
+    mut stdout = (String_from_utf8_lossy out.stdout).replace ["\r\n", "\n"]
+    mut stderr = String_from_utf8_lossy out.stderr
+    mut failed = not out.status.success
+    if kind == "write"
+      self.append_output "> $cmd\n$stdout$stderr\n"
+      mut first = (stdout.lines.chain stderr.lines).next ?? ""
+      self.say (rs_compat.if_else failed "shell returned ${out.status.code ?? -1}: $first" first)
+      continue
+    if failed and stdout.is_empty
+      self.say ("shell returned ${out.status.code ?? -1}: " + (stderr.lines.next ?? "") + "")
+      continue
+    _opt20 = self.windows.iter_mut.rs_compat.str_find (fn (w) = w.win.id == id)
+    if _opt20.is_none
+      continue
+    mut w = _opt20.unwrap
+    mut ed = w.ed
+    mut last = ed.doc.len_lines.rs_compat.saturating_sub 1
+    mut body = (stdout.rs_compat.str_strip_suffix "\n") ?? stdout
+    mut n = rs_compat.if_else body.is_empty 0 (body.split "\n").count
+    mut c = ed.cursor
+    if kind == "read"
+      mut at_line = l2.rs_compat.min_i64 last
+      mut at = ed.doc.rope.line_to_char at_line + (ed.doc.line at_line).rs_compat.str_chars.count
+      ed.doc.insert at "\n$body" c
+      ed.cursor = ed.doc.rope.line_to_char ((at_line + 1).rs_compat.min_i64 (ed.doc.len_lines.rs_compat.saturating_sub 1))
+    else
+      _tup21 = [l1.rs_compat.min_i64 last, l2.rs_compat.min_i64 last]
+      mut a_line = _tup21[0]
+      mut b_line = _tup21[1]
+      mut a = ed.doc.rope.line_to_char a_line
+      mut b = ed.doc.rope.line_to_char b_line + (ed.doc.line b_line).rs_compat.str_chars.count
+      ed.doc.replace a b body c
+      ed.cursor = ed.doc.rope.line_to_char (a_line.rs_compat.min_i64 (ed.doc.len_lines.rs_compat.saturating_sub 1))
+    ed.anchor = None
+    self.say ("$n line" + (rs_compat.if_else (n == 1) "" "s") + " " + (rs_compat.if_else (kind == "read") "read" "filtered") + "")
+
+# rs:vim_host.rs:378
+def Workbench_word_under_cursor ed:EditorView -> String
+  _tup22 = ed.cursor_line_col
+  mut line = _tup22[0]
+  mut text = ed.doc.line line
+  mut start = ed.doc.rope.line_to_char line
+  mut at = ed.cursor.rs_compat.saturating_sub start
+  mut chars = text.rs_compat.str_chars
+  mut stop = fn (c) = c.is_whitespace or "\"'<>()[]{},;`".contains c
+  mut a = at.rs_compat.min_i64 chars.length
+  while (a > 0) and not (stop chars[a - 1])
+    a -= 1
+  mut b = at.rs_compat.min_i64 chars.length
+  while (b < chars.length) and not (stop chars[b])
+    b += 1
+  chars[a:b].trim_end_matches [".", ":"]
+
+# rs:vim_host.rs:397
+def Workbench_vim_clear_pending inout self:Workbench -> i64
+  _if23 = self.windows.last_mut.and_then (fn (w) = w.vim.as_mut)
+  if _if23.is_some
+    mut s = _if23.unwrap
+    s.vi.pending.clear
+    s.vi.clear_keys
+

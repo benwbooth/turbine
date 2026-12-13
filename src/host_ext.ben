@@ -1,0 +1,168 @@
+## Host filesystem, Sftp/Container abstraction, WASI extensions (`turbine_ext`) & MCP stdio (`turbine mcp`)
+import env
+import ffi
+import fs
+import json
+import net
+import process
+import string
+
+struct FileEntry
+  name: String
+  path: String
+  is_dir: bool
+  depth: i64
+  expanded: bool
+
+struct ExtensionInfo
+  name: String
+  path: String
+  enabled: bool
+
+struct HostLayer
+  kind: String
+  target: String
+  connected: bool
+
+def host_local root_dir:String -> HostLayer
+  HostLayer { kind: "Local", target: root_dir, connected: true }
+
+def host_sftp target:String -> HostLayer
+  HostLayer { kind: "Sftp", target: target, connected: false }
+
+def host_container name:String -> HostLayer
+  HostLayer { kind: "Container", target: name, connected: false }
+
+def list_workspace_entries dir:String depth:i64=0 -> Array[FileEntry]
+  mut dirs: Array[FileEntry] = []
+  mut files: Array[FileEntry] = []
+  if not (fs_is_dir dir)
+    return dirs
+  for name in fs.list_dir dir
+    if name == ".git" or name == "target" or name == ".direnv"
+      continue
+    full = "$dir/$name"
+    if fs_is_dir full
+      dirs.push (FileEntry { name: name, path: full, is_dir: true, depth: depth, expanded: false })
+    else
+      files.push (FileEntry { name: name, path: full, is_dir: false, depth: depth, expanded: false })
+  mut out: Array[FileEntry] = []
+  for d in dirs
+    out.push d
+  for f in files
+    out.push f
+  out
+
+def scan_extensions -> Array[ExtensionInfo]
+  mut exts: Array[ExtensionInfo] = []
+  home = env.get_env_or "HOME" ""
+  if home.is_empty
+    return exts
+  dir = "$home/.local/share/turbine/extensions"
+  if fs_is_dir dir
+    for name in fs.list_dir dir
+      if name.ends_with ".wasm"
+        exts.push (ExtensionInfo { name: name, path: "$dir/$name", enabled: true })
+  exts
+
+def pack_extension_wasm input_path:String output_path:String -> i64
+  if not (fs.path_exists input_path)
+    print "turbine: cannot read $input_path"
+    return 1
+  sz = fs_file_size input_path
+  if sz < 8
+    print "turbine: $input_path is not a valid WASM module ($sz bytes)"
+    return 1
+  mut valid_magic = false
+  unsafe
+    h = ffi.dlopen ""
+    fn_open = ffi.dlsym h "open"
+    fn_read = ffi.dlsym h "read"
+    fn_close = ffi.dlsym h "close"
+    fd = ffi.call3 fn_open (ffi.cstr input_path) 0 0
+    if fd >= 0
+      hdr = ffi.alloc 8
+      n = ffi.call3 fn_read fd hdr 8
+      _ = ffi.call1 fn_close fd
+      if n >= 4
+        b0 = ffi.read_u8 hdr 0
+        b1 = ffi.read_u8 hdr 1
+        b2 = ffi.read_u8 hdr 2
+        b3 = ffi.read_u8 hdr 3
+        if b0 == 0 and b1 == 97 and b2 == 115 and b3 == 109
+          valid_magic = true
+      ffi.free hdr
+  if not valid_magic
+    print "turbine: $input_path missing \\0asm magic"
+    return 1
+  r = fs.copy_file input_path output_path
+  if r.is_err
+    print "turbine: ${r.error.message}"
+    return 1
+  0
+
+def resolve_mcp_socket explicit_sock:String -> String
+  if not explicit_sock.is_empty
+    return explicit_sock
+  env_sock = env.get_env_or "TURBINE_SOCKET" ""
+  if not env_sock.is_empty
+    return env_sock
+  xdg = env.get_env_or "XDG_RUNTIME_DIR" "/tmp"
+  for name in fs.list_dir xdg
+    if name.starts_with "turbine-" and name.ends_with ".sock"
+      return "$xdg/$name"
+  "$xdg/turbine.sock"
+
+def _read_stdin_line -> String
+  mut line = ""
+  unsafe
+    h = ffi.dlopen ""
+    fn_read = ffi.dlsym h "read"
+    buf = ffi.alloc 2
+    while true
+      n = ffi.call3 fn_read 0 buf 1
+      if n <= 0
+        break
+      b = ffi.read_u8 buf 0
+      if b == 10
+        break
+      line += str_from_byte b
+    ffi.free buf
+  line
+
+def run_mcp_stdio explicit_sock:String -> i64
+  sock_path = resolve_mcp_socket explicit_sock
+  if not (fs.path_exists sock_path)
+    print "turbine mcp: automation socket not found at $sock_path"
+    return 1
+  fd = net.unix_connect sock_path 1000
+  if fd < 0
+    print "turbine mcp: could not connect to socket $sock_path"
+    return 1
+  net.net_close fd
+  ## Stdio JSON-RPC 2.0 loop forwarding to Turbine automation socket
+  mut running = true
+  while running
+    raw = _read_stdin_line
+    if raw.is_empty
+      running = false
+      break
+    req = json.parse raw
+    id_tok = (req.get "id").as_str ?? "1"
+    method = (req.get "method").as_str ?? ""
+    if method == "initialize"
+      print "{\"jsonrpc\":\"2.0\",\"id\":$id_tok,\"result\":{\"protocolVersion\":\"2024-11-05\",\"serverInfo\":{\"name\":\"turbine-mcp\",\"version\":\"0.1.0\"},\"capabilities\":{\"tools\":{}}}}"
+    elif method == "tools/list"
+      print "{\"jsonrpc\":\"2.0\",\"id\":$id_tok,\"result\":{\"tools\":[{\"name\":\"snapshot\",\"description\":\"Get screen text and widget tree\"},{\"name\":\"menu\",\"description\":\"Trigger a menu item\"},{\"name\":\"type\",\"description\":\"Type text into editor\"},{\"name\":\"key\",\"description\":\"Press key\"}]}}"
+    elif method == "tools/call"
+      cfd = net.unix_connect sock_path 1500
+      if cfd < 0
+        print "{\"jsonrpc\":\"2.0\",\"id\":$id_tok,\"error\":{\"code\":-32000,\"message\":\"socket disconnected\"}}"
+      else
+        _ = net.unix_write cfd "$raw\n"
+        resp = net.net_read cfd 65536
+        net.net_close cfd
+        print "{\"jsonrpc\":\"2.0\",\"id\":$id_tok,\"result\":{\"content\":[{\"type\":\"text\",\"text\":${json.quote resp}}]}}"
+    else
+      print "{\"jsonrpc\":\"2.0\",\"id\":$id_tok,\"result\":{}}"
+  0

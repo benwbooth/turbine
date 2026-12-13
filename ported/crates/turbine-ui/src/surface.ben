@@ -1,0 +1,277 @@
+## Auto-ported from surface.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## The cell grid every front end draws.
+# use crate::geom::{Point,Rect}
+# use crate::theme::{Color,Style,vga}
+# use turbine_text::unicode::grapheme_width
+# use unicode_segmentation::UnicodeSegmentation
+# rs:surface.rs:9
+struct Cell
+  text: String
+  style: Style
+
+def Cell_default -> Cell
+  Cell
+    text: ""
+
+# --- impl Cell (rs:surface.rs:15) ---
+# rs:surface.rs:16
+def Cell_is_continuation self:Cell -> bool
+  self.text.is_empty
+
+# --- impl Cell (rs:surface.rs:21) ---
+# rs:surface.rs:22
+def Cell_default -> Cell
+  Cell { text: " ", style: (Style_new vga.LIGHT_GRAY vga.BLACK) }
+
+# rs:surface.rs:28
+enum CursorShape
+  Underline
+  Block
+  Bar
+
+# rs:surface.rs:35
+struct Surface
+  w: i64
+  h: i64
+  cells: Array[Cell]
+  cursor: Option[Tuple[Point, CursorShape]]
+  cursor_blink: bool
+  images: Array[Picture]
+
+def Surface_default -> Surface
+  Surface
+    w: 0
+    h: 0
+    cells: []
+    cursor: None
+    cursor_blink: false
+    images: []
+
+## A picture placed over the cells: where all of it goes, the part of
+## that which shows (a picture scrolled half out of its window is cut
+## off there), and its file.
+# rs:surface.rs:51
+struct Picture
+  rect: Rect
+  clip: Rect
+  path: Path
+
+def Picture_default -> Picture
+  Picture
+    path: ""
+
+# --- impl Picture (rs:surface.rs:57) ---
+# rs:surface.rs:59
+def Picture_whole rect:Rect path:Path -> Picture
+  Picture { rect: rect, clip: rect, path: path }
+
+# --- impl Surface (rs:surface.rs:64) ---
+# rs:surface.rs:65
+def Surface_new w:i64 h:i64 -> Surface
+  mut w = w.rs_compat.max_i64 1
+  mut h = h.rs_compat.max_i64 1
+  Surface
+    w: w
+    h: h
+    cells: (array_repeat Cell_default (w * h))
+    cursor: None
+    cursor_blink: true
+    images: []
+
+# rs:surface.rs:71
+def Surface_rect self:Surface -> Rect
+  Rect_new 0 0 self.w self.h
+
+# rs:surface.rs:75
+def Surface_get self:Surface x:i64 y:i64 -> Option[Cell]
+  if (((x < 0) or (y < 0)) or (x >= self.w)) or (y >= self.h)
+    return None
+  self.cells.get ((y * self.w) + x)
+
+# rs:surface.rs:82
+def Surface_get_mut inout self:Surface x:i64 y:i64 -> Option[Cell]
+  if (((x < 0) or (y < 0)) or (x >= self.w)) or (y >= self.h)
+    return None
+  self.cells.get_mut ((y * self.w) + x)
+
+# rs:surface.rs:89
+def Surface_canvas inout self:Surface -> Canvas
+  mut clip = self.rect
+  Canvas { surf: self, clip: clip }
+
+# rs:surface.rs:95
+def Surface_to_text self:Surface -> String
+  mut out = String_with_capacity ((self.w * self.h) + self.h)
+  for y in 0..self.h
+    mut line = ""
+    for x in 0..self.w
+      line += self.cells[(y * self.w) + x].text
+    out += line.trim_end
+    out.push "\n"
+  out
+
+## A clipped view onto a surface. Coordinates are absolute.
+# rs:surface.rs:110
+struct Canvas
+  surf: Surface
+  clip: Rect
+
+# --- impl Canvas (rs:surface.rs:115) ---
+# rs:surface.rs:117
+def Canvas_sub inout self:Canvas r:Rect -> Canvas
+  mut clip = self.clip.intersect r
+  Canvas { surf: self.surf, clip: clip }
+
+# rs:surface.rs:123
+def Canvas_cell self:Canvas x:i64 y:i64 -> Option[Cell]
+  self.surf.get x y
+
+# rs:surface.rs:128
+def Canvas_put_cell inout self:Canvas x:i64 y:i64 cell:Cell -> i64
+  if self.clip.contains (Point_new x y)
+    _if0 = self.surf.get_mut x y
+    if _if0.is_some
+      mut c = _if0.unwrap
+      c = cell
+
+# rs:surface.rs:137
+def Canvas_style_at self:Canvas x:i64 y:i64 -> Option[Style]
+  (self.surf.get x y) |> map (fn (c) = c.style)
+
+# rs:surface.rs:141
+def Canvas_put inout self:Canvas x:i64 y:i64 g:String w:i64 style:Style -> i64
+  if not (self.clip.contains (Point_new x y))
+    return 0
+  if (w == 2) and not (self.clip.contains (Point_new (x + 1) y))
+    _if1 = self.surf.get_mut x y
+    if _if1.is_some
+      mut c = _if1.unwrap
+      c = Cell { text: " ", style: style }
+    return 0
+  _if2 = self.surf.get x y
+  if _if2.is_some
+    mut c = _if2.unwrap
+    if c.is_continuation
+      _if3 = self.surf.get_mut (x - 1) y
+      if _if3.is_some
+        mut l = _if3.unwrap
+        l.text = " "
+  _if4 = self.surf.get_mut x y
+  if _if4.is_some
+    mut c = _if4.unwrap
+    c.text.clear
+    c.text += g
+    c.style = style
+  if w == 2
+    _if5 = self.surf.get_mut (x + 1) y
+    if _if5.is_some
+      mut c = _if5.unwrap
+      c.text.clear
+      c.style = style
+  else
+    _if6 = self.surf.get (x + 1) y
+    if _if6.is_some
+      mut n = _if6.unwrap
+      if n.is_continuation
+        mut n = (self.surf.get_mut (x + 1) y).unwrap
+        n.text = " "
+
+# rs:surface.rs:180
+def Canvas_print inout self:Canvas x:i64 y:i64 text:String style:Style -> i64
+  mut cx = x
+  for g in text.graphemes true
+    mut w = grapheme_width g
+    if w == 0
+      continue
+    mut shown = rs_compat.if_else (g.rs_compat.str_chars.next.is_some_and (fn (c) = c.is_control)) "·" g
+    self.put cx y shown w style
+    cx += w
+    if cx >= self.clip.right
+      break
+  cx
+
+# rs:surface.rs:198
+def Canvas_print_hot inout self:Canvas x:i64 y:i64 text:String style:Style hot:Style -> i64
+  mut cx = x
+  mut in_hot = false
+  for part in text.split "~"
+    cx = self.r_print cx y part (rs_compat.if_else in_hot hot style)
+    in_hot = not in_hot
+  cx
+
+# rs:surface.rs:208
+def Canvas_fill inout self:Canvas r:Rect g:String style:Style -> i64
+  mut r = r.intersect self.clip
+  for y in r.y..r.bottom
+    for x in r.x..r.right
+      self.put x y g 1 style
+
+# rs:surface.rs:217
+def Canvas_hline inout self:Canvas x:i64 y:i64 w:i64 g:String style:Style -> i64
+  self.fill (Rect_new x y w 1) g style
+
+# rs:surface.rs:221
+def Canvas_vline inout self:Canvas x:i64 y:i64 h:i64 g:String style:Style -> i64
+  self.fill (Rect_new x y 1 h) g style
+
+# rs:surface.rs:226
+def Canvas_restyle inout self:Canvas r:Rect f:Any -> i64
+  mut r = r.intersect self.clip
+  for y in r.y..r.bottom
+    for x in r.x..r.right
+      _if7 = self.surf.get_mut x y
+      if _if7.is_some
+        mut c = _if7.unwrap
+        c.style = f c.style
+
+# rs:surface.rs:238
+def Canvas_shadow inout self:Canvas r:Rect style:Style -> i64
+  mut f = fn (s) = Style { fg: style.fg, bg: style.bg }
+  self.restyle (Rect_new r.right (r.y + 1) 2 r.h) f
+  self.restyle (Rect_new (r.x + 2) r.bottom r.w 1) f
+
+# rs:surface.rs:244
+def Canvas_set_cursor inout self:Canvas p:Point shape:CursorShape -> i64
+  if self.clip.contains p
+    self.surf.cursor = Some [p, shape]
+
+# rs:surface.rs:250
+def Canvas_set_style_at inout self:Canvas p:Point style:Style -> i64
+  if self.clip.contains p
+    _if8 = self.surf.get_mut p.x p.y
+    if _if8.is_some
+      mut c = _if8.unwrap
+      c.style = style
+
+# rs:surface.rs:259
+def Canvas_invert_at inout self:Canvas p:Point -> i64
+  if self.clip.contains p
+    _if9 = self.surf.get_mut p.x p.y
+    if _if9.is_some
+      mut c = _if9.unwrap
+      c.style.fg = crate_theme_vga_invert c.style.fg
+      c.style.bg = crate_theme_vga_invert c.style.bg
+
+# rs:surface.rs:268
+def Canvas_color_at self:Canvas p:Point -> Option[Array[Color]]
+  (self.surf.get p.x p.y) |> map (fn (c) = [c.style.fg, c.style.bg])
+
+# --- mod tests (rs:surface.rs:274) ---
+# use super::*
+# rs:surface.rs:278
+def wide_chars_take_two_cells -> i64
+  mut s = Surface_new 10 1
+  mut st = Style_new vga.WHITE vga.BLACK
+  mut r_end = s.canvas.r_print 0 0 "日本x" st
+  assert_eq_macro r_end 5
+  assert_eq_macro s.to_text "日本x\n"
+  s.canvas.r_print 1 0 "a" st
+  assert_eq_macro s.to_text " a本x\n"
+

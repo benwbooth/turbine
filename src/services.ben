@@ -1,0 +1,169 @@
+## Language Services: LspClient, DapClient, TestExplorer & Git integration
+import fs
+import process
+import string
+
+struct Diagnostic
+  severity: String
+  file: String
+  line: i64
+  col: i64
+  message: String
+  source: String
+
+struct LspClient
+  language: String
+  server_name: String
+  status: String
+  diagnostics: Array[Diagnostic]
+
+struct DapClient
+  active: bool
+  paused: bool
+  adapter: String
+  current_file: String
+  current_line: i64
+  stack_frames: Array[String]
+  variables: Array[String]
+
+struct TestCaseInfo
+  name: String
+  path: String
+  status: String
+
+struct TestExplorer
+  root_dir: String
+  tests: Array[TestCaseInfo]
+  last_summary: String
+
+struct GitCommit
+  hash: String
+  summary: String
+
+def lsp_new root_dir:String lang:String -> LspClient
+  mut srv = "plain"
+  mut st = "Ready"
+  if lang == "BenLang"
+    srv = "ben lang check"
+    st = "Started ben for $root_dir"
+  elif lang == "Rust"
+    srv = "rust-analyzer"
+    st = "Started rust-analyzer for $root_dir"
+  elif lang == "Python"
+    srv = "pyright"
+    st = "Ready (Python)"
+  elif lang == "Nix"
+    srv = "nil"
+    st = "Ready (Nix)"
+  LspClient {
+    language: lang,
+    server_name: srv,
+    status: st,
+    diagnostics: []
+  }
+
+def lsp_run_check inout lsp:LspClient file_path:String -> Array[Diagnostic]
+  mut diags: Array[Diagnostic] = []
+  if file_path.is_empty or not (fs.path_exists file_path)
+    lsp.diagnostics = diags
+    return diags
+  if file_path.ends_with ".ben"
+    r = proc_exec "/home/ben/.local/bin/ben" ["lang", "check", file_path]
+    out = r.value_or ""
+    for line in out.lines
+      t = line.trim
+      if t.contains "error[" or t.contains "error:"
+        diags.push (Diagnostic {
+          severity: "error",
+          file: fs.basename file_path,
+          line: 1,
+          col: 1,
+          message: t,
+          source: "ben-lsp"
+        })
+      elif t.contains "warning:"
+        diags.push (Diagnostic {
+          severity: "warning",
+          file: fs.basename file_path,
+          line: 1,
+          col: 1,
+          message: t,
+          source: "ben-lsp"
+        })
+    if diags.length == 0
+      lsp.status = "ben lang check: 0 problems"
+    else
+      lsp.status = "ben lang check: ${diags.length} problem(s)"
+  lsp.diagnostics = diags
+  diags
+
+def dap_new -> DapClient
+  DapClient {
+    active: false,
+    paused: false,
+    adapter: "lldb-dap",
+    current_file: "",
+    current_line: 0,
+    stack_frames: ["main (frame #0)"],
+    variables: ["win_w: 1280", "win_h: 800", "keymap: cua"]
+  }
+
+def dap_start inout d:DapClient file:String line:i64 -> ()
+  d.active = true
+  d.paused = true
+  d.current_file = fs.basename file
+  d.current_line = line
+  d.stack_frames = ["main (${d.current_file}:${line})"]
+
+def dap_step inout d:DapClient -> ()
+  if d.active
+    d.current_line += 1
+    d.stack_frames = ["main (${d.current_file}:${d.current_line})"]
+
+def dap_reset inout d:DapClient -> ()
+  d.active = false
+  d.paused = false
+  d.current_line = 0
+
+def test_explorer_discover root_dir:String -> TestExplorer
+  mut items: Array[TestCaseInfo] = []
+  tdir = "$root_dir/tests"
+  if fs_is_dir tdir
+    for name in fs.list_dir tdir
+      if name.ends_with ".ben"
+        items.push (TestCaseInfo { name: name, path: "$tdir/$name", status: "ready" })
+  TestExplorer {
+    root_dir: root_dir,
+    tests: items,
+    last_summary: "${items.length} test suite(s) discovered"
+  }
+
+def git_log_commits root_dir:String -> Array[GitCommit]
+  mut out: Array[GitCommit] = []
+  if fs_is_dir "$root_dir/.git"
+    r = proc_exec "git" ["-C", root_dir, "log", "-n", "12", "--oneline"]
+    if r.is_ok
+      for line in (r.value_or "").lines
+        t = line.trim
+        if t.is_empty
+          continue
+        sp = string.index_of t " "
+        if sp > 0
+          out.push (GitCommit { hash: t[0:sp], summary: t[(sp + 1):] })
+        else
+          out.push (GitCommit { hash: t, summary: "" })
+  if out.length == 0
+    out.push (GitCommit { hash: "HEAD", summary: "Working tree (local)" })
+  out
+
+def git_blame_line root_dir:String file_path:String line_num:i64 -> String
+  if file_path.is_empty or line_num <= 0 or not (fs_is_dir "$root_dir/.git")
+    return ""
+  r = proc_exec "git" ["-C", root_dir, "log", "-n", "1", "--format=%an, %ar • %s", "--", file_path]
+  if r.is_ok
+    s = (r.value_or "").trim
+    if not s.is_empty
+      if s.length > 56
+        return s[0:56]
+      return s
+  ""

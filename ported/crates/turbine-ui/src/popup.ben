@@ -1,0 +1,165 @@
+## Auto-ported from popup.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import screen
+
+## A drop-down list next to the cursor (completion, quick picks).
+# use crate::event::{Button,Key,KeyEvent,MouseEvent,MouseKind}
+# use crate::frame::draw_frame
+# use crate::geom::{Point,Rect}
+# use crate::surface::Canvas
+# use crate::theme::Theme
+# use turbine_text::unicode::str_width
+# rs:popup.rs:11
+enum PopupResult
+  Ignored
+  Consumed
+  Accept(i64)
+  Close
+
+# rs:popup.rs:20
+struct ListPopup
+  items: Array[Array[String]]
+  sel: i64
+  scroll: i64
+  rect: Rect
+  max_rows: i64
+
+def ListPopup_default -> ListPopup
+  ListPopup
+    items: []
+    sel: 0
+    scroll: 0
+    max_rows: 0
+
+# --- impl ListPopup (rs:popup.rs:29) ---
+# rs:popup.rs:30
+def ListPopup_new items:Array[Array[String]] -> ListPopup
+  ListPopup
+    items: items
+    sel: 0
+    scroll: 0
+    rect: Rect_default
+    max_rows: 8
+
+# rs:popup.rs:34
+def ListPopup_rect self:ListPopup -> Rect
+  self.rect
+
+# rs:popup.rs:39
+def ListPopup_item_rect self:ListPopup i:i64 -> Option[Rect]
+  mut rows = self.rect.h - 2
+  ((i >= self.scroll) and (i < (self.scroll + rows.rs_compat.max_i64 0))).then (fn () = Rect_new (self.rect.x + 1) ((self.rect.y + 1) + (i - self.scroll)) (self.rect.w - 2) 1)
+
+# rs:popup.rs:45
+def ListPopup_handle_key inout self:ListPopup ev:KeyEvent -> PopupResult
+  mut n = self.items.length
+  if n == 0
+    return PopupResult.Close
+  mut page = self.max_rows.rs_compat.max_i64 1
+  _m0 = ev.key
+  match _m0
+    Key.Up -> self.sel = ((self.sel + n) - 1) % n
+    Key.Down -> self.sel = (self.sel + 1) % n
+    Key.PageUp -> self.sel = self.sel.rs_compat.saturating_sub page
+    Key.PageDown -> self.sel = (self.sel + page).rs_compat.min_i64 (n - 1)
+    Key.Enter -> return PopupResult.Accept self.sel
+    Key.Esc -> return PopupResult.Close
+    _ -> return PopupResult.Ignored
+  PopupResult.Consumed
+
+# rs:popup.rs:63
+def ListPopup_handle_mouse inout self:ListPopup ev:MouseEvent -> PopupResult
+  if not (self.rect.contains ev.pos)
+    return rs_compat.if_else (rs_compat.matches_pat ev.kind) PopupResult.Close PopupResult.Ignored
+  _m1 = ev.kind
+  match _m1
+    MouseKind.Down(Button.Left) ->
+      for i in 0..self.items.length
+        if (self.item_rect i).is_some_and (fn (r) = r.contains ev.pos)
+          return PopupResult.Accept i
+      PopupResult.Consumed
+    MouseKind.Moved ->
+      _if2 = (0..self.items.length).rs_compat.str_find (fn (i) = (self.item_rect i).is_some_and (fn (r) = r.contains ev.pos))
+      if _if2.is_some
+        mut i = _if2.unwrap
+        self.sel = i
+      PopupResult.Consumed
+    MouseKind.ScrollUp ->
+      self.sel = self.sel.rs_compat.saturating_sub 1
+      PopupResult.Consumed
+    MouseKind.ScrollDown ->
+      self.sel = (self.sel + 1).rs_compat.min_i64 (self.items.length.rs_compat.saturating_sub 1)
+      PopupResult.Consumed
+    _ -> PopupResult.Consumed
+
+# rs:popup.rs:98
+def ListPopup_place inout self:ListPopup at:Point screen:Rect -> i64
+  mut room_below = (screen.bottom - (at.y + 1)) - 2
+  mut room_above = (at.y - screen.y) - 2
+  mut below = (room_below >= self.items.length.rs_compat.min_i64 self.max_rows) or (room_below >= room_above)
+  mut room = (rs_compat.if_else below room_below room_above).rs_compat.max_i64 1
+  mut rows = (self.items.length.rs_compat.min_i64 self.max_rows).rs_compat.min_i64 room
+  mut label_w = (self.items |> map (fn (l, _) = str_width l)).max ?? 0
+  mut detail_w = ((self.items |> map (fn (_, d) = str_width d)).max ?? 0).rs_compat.min_i64 30
+  mut w = ((label_w + rs_compat.if_else (detail_w > 0) (detail_w + 2) 0) + 4).rs_compat.clamp_i64 12 (screen.w - 2)
+  mut h = rows + 2
+  mut y = rs_compat.if_else below (at.y + 1) ((at.y - h).rs_compat.max_i64 screen.y)
+  mut x = ((at.x - 1).rs_compat.min_i64 ((screen.right - w) - 2)).rs_compat.max_i64 screen.x
+  self.rect = Rect_new x y w h
+  rows
+
+# rs:popup.rs:115
+def ListPopup_draw inout self:ListPopup inout c:Canvas at:Point screen:Rect theme:Theme -> i64
+  mut s = theme.scheme
+  self.place at screen
+  mut room_below = (screen.bottom - (at.y + 1)) - 2
+  mut room_above = (at.y - screen.y) - 2
+  mut below = (room_below >= self.items.length.rs_compat.min_i64 self.max_rows) or (room_below >= room_above)
+  mut room = (rs_compat.if_else below room_below room_above).rs_compat.max_i64 1
+  mut rows = (self.items.length.rs_compat.min_i64 self.max_rows).rs_compat.min_i64 room
+  mut label_w = (self.items |> map (fn (l, _) = str_width l)).max ?? 0
+  mut detail_w = ((self.items |> map (fn (_, d) = str_width d)).max ?? 0).rs_compat.min_i64 30
+  mut w = ((label_w + rs_compat.if_else (detail_w > 0) (detail_w + 2) 0) + 4).rs_compat.clamp_i64 12 (screen.w - 2)
+  mut h = rows + 2
+  mut y = rs_compat.if_else below (at.y + 1) ((at.y - h).rs_compat.max_i64 screen.y)
+  mut x = ((at.x - 1).rs_compat.min_i64 ((screen.right - w) - 2)).rs_compat.max_i64 screen.x
+  self.rect = Rect_new x y w h
+  if self.sel < self.scroll
+    self.scroll = self.sel
+  elif self.sel >= (self.scroll + rows)
+    self.scroll = (self.sel + 1) - rows
+  c.fill self.rect " " s.menu
+  draw_frame c self.rect theme.style.menu_frame s.menu
+  if theme.style.shadows
+    c.shadow self.rect s.shadow
+  for _for3 in (self.items.enumerate.skip self.scroll).take rows
+    mut i = _for3[0]
+    mut label = _for3[1][0]
+    mut detail = _for3[1][1]
+    mut r = Rect_new (x + 1) ((y + 1) + (i - self.scroll)) (w - 2) 1
+    mut st = rs_compat.if_else (i == self.sel) s.menu_selected s.menu
+    mut sub = c.sub r
+    sub.fill r " " st
+    sub.r_print (r.x + 1) r.y label st
+    if not detail.is_empty
+      mut dw = str_width detail
+      mut dx = ((r.right - dw) - 1).rs_compat.max_i64 ((r.x + label_w) + 3)
+      sub.r_print dx r.y detail (rs_compat.if_else (i == self.sel) st s.menu_disabled)
+  if self.items.length > rows
+    crate_frame_draw_vscroll c (self.rect.right - 1) (y + 1) rows self.scroll rows self.items.length s.menu theme.style.scroll
+
+# --- mod tests (rs:popup.rs:160) ---
+# use super::*
+# rs:popup.rs:164
+def hovering_moves_the_highlight -> i64
+  mut p = ListPopup_new [["One", ""], ["Two", ""], ["Three", ""]]
+  p.place (Point_new 5 5) (Rect_new 0 0 80 25)
+  mut r = (p.item_rect 2).unwrap
+  mut ev = MouseEvent { kind: MouseKind.Moved, pos: (Point_new (r.x + 1) r.y), mods: crate_event_Mods_NONE }
+  p.handle_mouse ev
+  assert_eq_macro p.sel 2
+

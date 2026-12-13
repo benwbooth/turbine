@@ -1,0 +1,99 @@
+## Auto-ported from dbg_install.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## A debugger missing: Turbine offers to install it (where from and how
+## big, said first; a thread of its own does it, its progress in Output),
+## or shows how to set it up by hand.
+# use super::*
+# use turbine_services::debuggers
+# --- impl Workbench (rs:dbg_install.rs:8) ---
+# rs:dbg_install.rs:11
+def Workbench_offer_debugger inout self:Workbench lang:String -> i64
+  mut label = turbine_syntax_label lang
+  _opt0 = debuggers_recipe lang
+  if _opt0.is_none
+    self.show_help "Debugging $label" (debuggers_guide lang)
+    return 0
+  mut r = _opt0.unwrap
+  mut missing = debuggers_missing_needs r
+  mut text = "No debugger for $label is installed.\n\nTurbine can install ${r.name}: from ${r.source}\n(${r.size}), into ${(debuggers_root.join r.key).display}."
+  if not missing.is_empty
+    text += "\n\nIt needs " + (missing.join ", ") + " first (see the guide)."
+  mut buttons = []
+  if missing.is_empty
+    buttons.push (ui_button "install" "~I~nstall" true)
+  buttons.push (ui_button "guide" "Setup ~G~uide" ((missing.is_empty.then_some false) ?? true))
+  buttons.push (ui_button "cancel" "Cancel" false)
+  mut d = ((Dialog_new "install_debugger:$lang" "Install a Debugger").body (ui_label text)).buttons buttons
+  self.dialog = Some d
+
+# rs:dbg_install.rs:39
+def Workbench_debugger_dialog_done inout self:Workbench kind:String button:String -> bool
+  _opt1 = kind.rs_compat.str_strip_prefix "install_debugger:"
+  if _opt1.is_none
+    return false
+  mut lang = _opt1.unwrap
+  mut lang = lang
+  _m2 = button
+  match _m2
+    "install" -> self.install_debugger lang
+    "guide" ->
+      mut label = turbine_syntax_label lang
+      self.show_help "Debugging $label" (debuggers_guide lang)
+    _ ->
+      0
+  true
+
+# rs:dbg_install.rs:54
+def Workbench_install_debugger inout self:Workbench lang:String -> i64
+  if self.dbg_install.is_some
+    self.say "A debugger is being installed already"
+    return 0
+  _tup3 = channel
+  mut tx = _tup3[0]
+  mut rx = _tup3[1]
+  _tup4 = channel
+  mut done_tx = _tup4[0]
+  mut done_rx = _tup4[1]
+  mut l = lang
+  spawn fn ()
+    mut r = debuggers_install l tx
+    done_tx.send r
+  self.special_window "output"
+  self.append_output "Installing the ${turbine_syntax_label lang} debugger…\n"
+  self.dbg_install = Some [lang, rx, done_rx]
+
+# rs:dbg_install.rs:72
+def Workbench_dbg_install_tick inout self:Workbench -> i64
+  _opt5 = self.dbg_install
+  if _opt5.is_none
+    return 0
+  _tu6 = _opt5.unwrap
+  mut lang = _tu6[0]
+  mut rx = _tu6[1]
+  mut done = _tu6[2]
+  mut lines = rx.try_iter
+  mut finished = done.try_recv.ok
+  mut lang = lang
+  for l in lines
+    self.append_output "$l\n"
+  _opt7 = finished
+  if _opt7.is_none
+    return 0
+  mut r = _opt7.unwrap
+  self.dbg_install = None
+  _m8 = r
+  match _m8
+    Ok ->
+      _mb9 = _m8.unwrap
+      self.say "Debugger for ${turbine_syntax_label lang} installed: debugging"
+      self.start_debugging false
+    Err ->
+      mut e = _m8.unwrap
+      self.append_output "Failed: $e\n"
+      self.say "Couldn't install the debugger: $e (Run > Debugger Setup Guide)"
+

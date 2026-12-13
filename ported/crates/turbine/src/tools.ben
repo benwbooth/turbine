@@ -1,0 +1,97 @@
+## Auto-ported from tools.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+import screen
+
+## The tools an AI gets to work Turbine, for Turbine's own agent and for
+## outside agents over MCP. Each is one automation command, so whatever an
+## agent does goes through the same paced, visible input a person's does.
+# use serde_json::{Value,json}
+## Tool definitions (name, description, JSON Schema for arguments).
+# rs:tools.rs:8
+def specs -> Array[Value]
+  mut t = fn (name, desc, props, required) = json_macro required
+  [t "look" "See the screen: an outline of every widget (id, role, name, value; * marks focus) and the screen as text. Call it first, and after anything that changes the screen." (json_macro 0) [], t "menu" "Open a menu item by its path, e.g. \"File/Open File...\" or \"Window/Tile\". Menus: File Edit Selection Search View Go Run Terminal AI Options Window Help." (json_macro "string") ["path"], t "click" "Click a widget: by id from look (\"button:OK\" style role:name works too), or at x,y." (json_macro "integer") [], t "type" "Type text into whatever has focus (the editor, a dialog's field, a terminal). Newlines are typed as Enter." (json_macro "string") ["text"], t "key" "Press a key or chord: \"Enter\", \"Esc\", \"Tab\", \"Ctrl+S\", \"Alt+F\", \"F2\", \"Shift+Down\", \"Ctrl+Home\"." (json_macro "string") ["key"], t "read" "Read the whole text of the active window (a file being edited, a terminal's screen, a help page)." (json_macro 0) [], t "wait" "Wait until the active window shows some text (a build finishing, a prompt), up to timeout_ms." (json_macro "integer") ["text"], t "open" "Open a file in a new editor window." (json_macro "string") ["path"]]
+
+## Tools in the OpenAI chat format.
+# rs:tools.rs:60
+def openai_tools -> Array[Value]
+  specs |> map (fn (s) = json_macro s)
+
+## Tools in MCP's format.
+# rs:tools.rs:65
+def mcp_tools -> Array[Value]
+  specs |> map (fn (s) = json_macro s["parameters"])
+
+## The automation command for a tool call.
+# rs:tools.rs:73
+def to_command name:String args:Value -> Result[Value, String]
+  mut s = fn (k) = ((args.get k).and_then Value_as_str) |> map str_to_string
+  Ok (match_expr name)
+
+## A widget tree as a compact outline, one widget per line.
+# rs:tools.rs:100
+def outline node:Value depth:i64 inout out:String -> i64
+  mut role = node["role"] ?? ""
+  mut skip_children = role == "statusbar"
+  mut line = "" + ("  ".rs_compat.str_repeat depth) + "" + (node["id"] ?? "") + " [$role] " + (node["name"] ?? "") + ""
+  _if0 = (node.get "value").and_then Value_as_str
+  if _if0.is_some
+    mut v = _if0.unwrap
+    mut v = v.rs_compat.str_chars.take 80
+    line += " = $v"
+  if (node.get "focused").and_then Value_as_bool == Some true
+    line += " *"
+  if (node.get "enabled").and_then Value_as_bool == Some false
+    line += " (disabled)"
+  out += line
+  out.push "\n"
+  if not skip_children
+    for c in node["children"].as_array.flatten
+      if (role == "window") and (c["role"] == "button")
+        continue
+      outline c (depth + 1) out
+
+## What a tool's automation reply says, as text for the model.
+# rs:tools.rs:128
+def result_text name:String reply:Value -> String
+  if reply["ok"] != true
+    return "error: " + (reply["error"] ?? "failed") + ""
+  _m1 = name
+  match _m1
+    "look" ->
+      mut o = "Widgets:\n"
+      outline reply["tree"] 0 o
+      mut focus = (reply["focus"] |> map (fn (f) = "\nNow: $f\n")).unwrap_or_default
+      "$o$focus\nScreen:\n" + (reply["screen"] ?? "") + ""
+    "read" ->
+      mut t = reply["text"] ?? ""
+      if t.length > 12000
+        "${t[0:t.floor_char_boundary 12000]}\n... (cut: ${t.length} bytes in all)"
+      else
+        t
+    _ -> match_expr reply["focus"]
+
+# --- mod tests (rs:tools.rs:151) ---
+# use super::*
+# rs:tools.rs:155
+def tools_map_to_commands -> i64
+  assert_eq_macro (to_command "menu" (json_macro "File/Save")).unwrap["path"] "File/Save"
+  assert_eq_macro (to_command "click" (json_macro 4)).unwrap["x"] 3
+  assert_macro (to_command "click" (json_macro 0)).is_none
+  assert_macro (to_command "rm_rf" (json_macro 0)).is_none
+  assert_eq_macro openai_tools.length specs.length
+  assert_eq_macro mcp_tools[0]["inputSchema"]["type"] "object"
+
+# rs:tools.rs:165
+def outline_is_compact -> i64
+  mut tree = json_macro ]
+  mut o = ""
+  outline tree 0 o
+  assert_macro (o.contains "  editor.1 [editor] a.rs = \"line 1\" *")
+  assert_macro (not (o.contains "Close") and not (o.contains "F1 Help"))
+

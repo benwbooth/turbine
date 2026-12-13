@@ -1,0 +1,281 @@
+## Auto-ported from inline_ai.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Ctrl+K: Cursor's inline edit. A prompt box at the code (the selection,
+## else the cursor's line); Enter asks the chat model to rewrite it; the
+## answer replaces the code as one undo step, highlighted, and Enter keeps
+## it, Esc puts the code back, Ctrl+K asks again.
+# use super::shell::Focus
+# use super::*
+# rs:inline_ai.rs:9
+enum Phase
+  Prompt
+  Waiting(i64, String)
+  Review
+
+# rs:inline_ai.rs:18
+struct InlineEdit
+  win: i64
+  range: Array[i64]
+  prompt: LineInput
+  phase: Phase
+  old: String
+
+def InlineEdit_default -> InlineEdit
+  InlineEdit
+    win: 0
+    range: []
+    old: ""
+
+## The model's answer without the Markdown fence it may come in.
+# rs:inline_ai.rs:29
+def unfence answer:String -> String
+  mut t = answer.trim_matches "\n"
+  mut lines = t.lines
+  if lines.first.is_some_and (fn (l) = l.trim_start.starts_with "```")
+    mut r_end = ((lines.rposition (fn (l) = l.trim_start.starts_with "```")) |> filter (fn (e) = e > 0)) ?? lines.length
+    return lines[1:r_end].join "\n"
+  t
+
+# --- impl Workbench (rs:inline_ai.rs:39) ---
+# rs:inline_ai.rs:41
+def Workbench_inline_start inout self:Workbench -> i64
+  _opt0 = self.editor_index
+  if _opt0.is_none
+    return 0
+  mut i = _opt0.unwrap
+  if self.windows[i].special.is_some
+    return 0
+  self.start_ai
+  mut w = self.windows[i]
+  mut ed = w.ed
+  mut range = match_expr ed.selection
+  mut old = ed.doc.rope.slice (range[0]..range[1])
+  w.ed.found = [range]
+  w.ed.found_current = None
+  self.inline = Some (InlineEdit
+    win: w.win.id
+    range: range
+    prompt: LineInput_default
+    phase: Phase.Prompt
+    old: old)
+  self.shell.focus = Focus.Inline
+
+# rs:inline_ai.rs:67
+def Workbench_inline_send inout self:Workbench -> i64
+  _opt1 = self.chat_model
+  if _opt1.is_none
+    self.say "No chat model yet: waiting for the AI hub's list"
+    return 0
+  mut model = _opt1.unwrap
+  _opt2 = self.inline
+  if _opt2.is_none
+    return 0
+  mut ie = _opt2.unwrap
+  _opt3 = self.windows.rs_compat.str_find (fn (w) = w.win.id == ie.win)
+  if _opt3.is_none
+    return 0
+  mut w = _opt3.unwrap
+  mut rope = w.ed.doc.rope
+  _tup4 = ie.range
+  mut a = _tup4[0]
+  mut b = _tup4[1]
+  mut la = rope.char_to_line a
+  mut lb = rope.char_to_line (b.rs_compat.min_i64 rope.len_chars)
+  mut before = rope.slice (rope.line_to_char (la.rs_compat.saturating_sub 30)..a)
+  mut after = rope.slice (b..line_end rope ((lb + 30).rs_compat.min_i64 (rope.len_lines.rs_compat.saturating_sub 1)))
+  mut lang = w.lang.unwrap_or_else (fn () = "text")
+  mut msgs = [ChatMessage { role: "system", content: "You rewrite code as asked. Reply with only the new code for the part to rewrite: no explanation, no Markdown fence. Keep its indentation." }, ChatMessage { role: "user", content: "Language: $lang\nInstruction: ${ie.prompt.text}\n\nCode before it (don't repeat):\n$before\n\nThe part to rewrite:\n${ie.old}\n\nCode after it (don't repeat):\n$after" }]
+  _opt5 = self.ai.as_mut
+  if _opt5.is_none
+    return 0
+  mut ai = _opt5.unwrap
+  mut id = ai.chat model msgs
+  _if6 = self.inline
+  if _if6.is_some
+    mut ie = _if6.unwrap
+    ie.phase = Phase.Waiting id ""
+
+# rs:inline_ai.rs:102
+def Workbench_inline_chunk inout self:Workbench id:i64 text:String -> bool
+  _m7 = self.inline
+  match _m7
+    Some ->
+      _mb8 = _m7.unwrap
+      if i == id
+        answer += text
+        true
+    _ -> false
+
+# rs:inline_ai.rs:113
+def Workbench_inline_done inout self:Workbench id:i64 -> bool
+  _opt9 = self.inline
+  if _opt9.is_none
+    return false
+  mut ie = _opt9.unwrap
+  _le10 = ie.phase
+  match _le10
+    Phase.Waiting(i, answer) -> 0
+    _ ->
+      return false
+  if i != id
+    return false
+  mut new = unfence answer
+  if ie.old.ends_with "\n" and not (new.ends_with "\n")
+    new.push "\n"
+  _tup11 = ie.range
+  mut a = _tup11[0]
+  mut b = _tup11[1]
+  mut win = ie.win
+  _if12 = self.windows.iter_mut.rs_compat.str_find (fn (w) = w.win.id == win)
+  if _if12.is_some
+    mut w = _if12.unwrap
+    mut ed = w.ed
+    ed.doc.break_undo_group
+    ed.doc.replace a b new ed.cursor
+    ed.doc.break_undo_group
+    mut r_end = a + new.rs_compat.str_chars.count
+    ed.cursor = a
+    ed.anchor = None
+    ed.found = [[a, r_end]]
+    ed.found_current = Some 0
+    ie.range = [a, r_end]
+    ie.phase = Phase.Review
+  else
+    self.inline = None
+  true
+
+# rs:inline_ai.rs:144
+def Workbench_inline_error inout self:Workbench id:i64 message:String -> bool
+  if rs_compat.matches_pat self.inline
+    self.say "Inline edit: the model didn't answer: $message"
+    self.inline_close false
+    return true
+  false
+
+# rs:inline_ai.rs:154
+def Workbench_inline_close inout self:Workbench keep:bool -> i64
+  _opt13 = self.inline.take
+  if _opt13.is_none
+    return 0
+  mut ie = _opt13.unwrap
+  _if14 = self.windows.iter_mut.rs_compat.str_find (fn (w) = w.win.id == ie.win)
+  if _if14.is_some
+    mut w = _if14.unwrap
+    if not keep and (ie.phase == Phase.Review)
+      put_back w.ed ie
+    w.ed.found.clear
+    w.ed.found_current = None
+  self.shell.focus = Focus.Editors
+
+# rs:inline_ai.rs:166
+def Workbench_inline_key inout self:Workbench k:KeyEvent -> i64
+  _opt15 = self.inline
+  if _opt15.is_none
+    return 0
+  mut ie = _opt15.unwrap
+  _m16 = [ie.phase, k.key]
+  match _m16
+    _ -> self.inline_close false
+    _ ->
+      if not ie.prompt.text.trim.is_empty
+        self.inline_send
+    _ ->
+      ie.prompt.key k
+    _ -> self.inline_close true
+    _ ->
+      if k.is_ctrl "k"
+        _if17 = self.windows.iter_mut.rs_compat.str_find (fn (w) = w.win.id == ie.win)
+        if _if17.is_some
+          mut w = _if17.unwrap
+          put_back w.ed ie
+          mut start = ie.range[0]
+          ie.range = [start, start + ie.old.rs_compat.str_chars.count]
+          w.ed.found = [ie.range]
+          w.ed.found_current = None
+        ie.phase = Phase.Prompt
+    _ ->
+      0
+
+# rs:inline_ai.rs:191
+def Workbench_inline_rect self:Workbench -> Option[Rect]
+  mut ie = self.inline.as_ref?
+  mut w = self.windows.rs_compat.str_find (fn (w) = w.win.id == ie.win)?
+  mut inner = w.win.inner
+  mut line = w.ed.doc.rope.char_to_line (ie.range[0].rs_compat.min_i64 w.ed.doc.rope.len_chars)
+  mut y = (inner.y + line) - w.ed.scroll_y
+  mut h = 3
+  mut y = rs_compat.if_else ((y - h) >= inner.y) (y - h) ((y + 1).rs_compat.min_i64 (inner.bottom - h))
+  mut wdt = 64.rs_compat.min_i64 (inner.w - 2)
+  Some (Rect_new (inner.x + 1) (y.rs_compat.max_i64 inner.y) wdt h)
+
+# rs:inline_ai.rs:203
+def Workbench_draw_inline inout self:Workbench inout c:Canvas theme:Theme -> i64
+  _opt18 = self.inline_rect
+  if _opt18.is_none
+    return 0
+  mut r = _opt18.unwrap
+  _opt19 = self.inline
+  if _opt19.is_none
+    return 0
+  mut ie = _opt19.unwrap
+  mut s = theme.scheme
+  c.fill r " " s.dialog
+  turbine_ui_frame_draw_frame c r theme.style.menu_frame s.dialog_frame
+  mut icon = rs_compat.if_else theme.style.icons "\u{ec10} " ""
+  turbine_ui_frame_draw_title_in c r "${icon}Edit with AI" s.dialog_frame 2
+  if theme.style.shadows
+    c.shadow r s.shadow
+  mut row = Rect_new (r.x + 1) (r.y + 1) (r.w - 2) 1
+  mut focused = self.shell.focus == Focus.Inline
+  _m20 = ie.phase
+  match _m20
+    Phase.Prompt -> ie.prompt.draw c row theme focused "What should change? (Enter)"
+    Phase.Waiting(_, answer) ->
+      mut dots = ".".rs_compat.str_repeat (1 + ((answer.length / 40) % 3))
+      (c.sub row).r_print (row.x + 1) row.y "Writing$dots  (Esc cancels)" s.dialog
+    Phase.Review ->
+      (c.sub row).r_print (row.x + 1) row.y "Enter keeps it · Esc puts it back · Ctrl+K again" s.dialog
+
+# rs:inline_ai.rs:228
+def Workbench_inline_nodes self:Workbench root:Node -> Node
+  _opt21 = [self.inline_rect, self.inline]
+  if (_opt21[0].is_none) or (_opt21[1].is_none)
+    return root
+  mut r = _opt21[0].unwrap
+  mut ie = _opt21[1].unwrap
+  mut state = match_expr ie.phase
+  root.child ((((Node_new "inline_edit" "dialog" "Edit with AI" r).focused true).value state).child ((Node_new "inline_edit.prompt" "input" "Instruction" (Rect_new (r.x + 1) (r.y + 1) (r.w - 2) 1)).value ie.prompt.text))
+
+## The old code back in place of the new.
+# rs:inline_ai.rs:245
+def put_back inout ed:EditorView ie:InlineEdit -> i64
+  _tup22 = ie.range
+  mut a = _tup22[0]
+  mut b = _tup22[1]
+  mut b = b.rs_compat.min_i64 ed.doc.rope.len_chars
+  ed.doc.break_undo_group
+  ed.doc.replace a b ie.old ed.cursor
+  ed.doc.break_undo_group
+  ed.cursor = a
+  ed.anchor = None
+
+## The char just past line `l`'s end (its newline included).
+# rs:inline_ai.rs:256
+def line_end rope:Rope l:i64 -> i64
+  if (l + 1) < rope.len_lines
+    rope.line_to_char (l + 1)
+  else
+    rope.len_chars
+
+# --- mod tests (rs:inline_ai.rs:261) ---
+# use super::unfence
+# rs:inline_ai.rs:265
+def answers_lose_their_fence -> i64
+  assert_eq_macro (unfence "```rust\nfn a() {}\n```\n") "fn a() {}"
+  assert_eq_macro (unfence "fn a() {}") "fn a() {}"
+

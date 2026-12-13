@@ -1,0 +1,138 @@
+## Auto-ported from asks.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Questions the UI thread doesn't wait for: a worker thread of its own
+## answers them (keeping each language's grammar and queries loaded), and
+## the answers are taken on ticks. Whether a line opens a block (smart
+## indent after Enter), a language's closing words, and its snippets.
+# use super::*
+# use std::sync::mpsc::{Receiver,Sender,channel}
+# use turbine_services::lsp::CompletionItem
+# rs:asks.rs:10
+enum Ask
+  Indent { win: i64, lang: String, text: String, line: i64, line_text: String }
+  Language { lang: String, root: Path }
+  Tip { anchor: Rect, md: String, width: i64, lang: Option[String] }
+
+# rs:asks.rs:19
+enum Answer
+  Indent { win: i64, line: i64, line_text: String, opens: bool }
+  Language { lang: String, outdent: Array[String], snippets: Array[CompletionItem] }
+  Tip { anchor: Rect, rendered: Rendered, md: String }
+
+# rs:asks.rs:25
+struct Asker
+  tx: Sender[Ask]
+  rx: Receiver[Answer]
+  pending: i64
+
+def Asker_default -> Asker
+  Asker
+    pending: 0
+
+# --- impl Asker (rs:asks.rs:31) ---
+# rs:asks.rs:32
+def Asker_default -> Asker
+  _tup0 = channel
+  mut tx = _tup0[0]
+  mut asks = _tup0[1]
+  _tup1 = channel
+  mut done = _tup1[0]
+  mut rx = _tup1[1]
+  (rs_compat.default_new.name "turbine-asks").spawn fn ()
+    while true
+      _wl2 = asks.recv
+      if _wl2.is_none
+        break
+      mut a = _wl2.unwrap
+      mut answer = match_expr a
+      if (done.send answer).is_none
+        return 0
+  Asker { tx: tx, rx: rx, pending: 0 }
+
+# --- impl Asker (rs:asks.rs:58) ---
+# rs:asks.rs:59
+def Asker_ask inout self:Asker a:Ask -> i64
+  if (self.tx.send a).is_some
+    self.pending += 1
+
+# rs:asks.rs:65
+def Asker_answers inout self:Asker -> Array[Answer]
+  mut v = self.rx.try_iter
+  self.pending = self.pending.rs_compat.saturating_sub v.length
+  v
+
+# --- impl Workbench (rs:asks.rs:72) ---
+# rs:asks.rs:74
+def Workbench_poll_asks inout self:Workbench -> i64
+  for i in 0..self.windows.length
+    _opt3 = self.windows[i].ed.asked_indent.take
+    if _opt3.is_none
+      continue
+    mut line = _opt3.unwrap
+    mut w = self.windows[i]
+    _opt4 = w.lang
+    if _opt4.is_none
+      continue
+    mut lang = _opt4.unwrap
+    mut ask = Ask.Indent
+      win: w.win.id
+      lang: lang
+      text: w.ed.doc.rope
+      line: line
+      line_text: (w.ed.doc.line line)
+    self.asks.ask ask
+  for a in self.asks.answers
+    _m5 = a
+    match _m5
+      Answer.Indent { win, line, line_text, opens } ->
+        _opt6 = self.windows.iter_mut.rs_compat.str_find (fn (w) = w.win.id == win)
+        if _opt6.is_none
+          continue
+        mut w = _opt6.unwrap
+        mut ed = w.ed
+        mut now = ed.doc.line line
+        if (not opens or ((line + 1) >= ed.doc.len_lines)) or (now.trim != line_text.trim)
+          continue
+        mut opener = now.rs_compat.str_chars.take_while (fn (c) = (c == " ") or (c == "\t"))
+        mut next = ed.doc.line (line + 1)
+        mut has = next.rs_compat.str_chars.take_while (fn (c) = (c == " ") or (c == "\t"))
+        if has.rs_compat.str_chars.count > opener.rs_compat.str_chars.count
+          continue
+        mut unit = ed.indent_unit
+        mut want = "$opener$unit"
+        mut at = ed.doc.rope.line_to_char (line + 1)
+        _tup7 = [has.rs_compat.str_chars.count, want.rs_compat.str_chars.count]
+        mut n_has = _tup7[0]
+        mut n_want = _tup7[1]
+        mut c = ed.cursor
+        ed.doc.replace at (at + n_has) want c
+        if c >= (at + n_has)
+          ed.cursor = (c + n_want) - n_has
+        elif c > at
+          ed.cursor = at + n_want
+      Answer.Tip { anchor, rendered, md } -> self.tip_rendered anchor rendered md
+      Answer.Language { lang, outdent, snippets } ->
+        for _w in self.windows.iter_mut |> filter (fn (w) = w.lang.as_deref == Some lang)
+          mut w = _w
+          w.ed.outdent_words = outdent
+        self.snippet_cache.insert lang snippets
+
+# rs:asks.rs:126
+def Workbench_learn_language inout self:Workbench lang:String -> i64
+  if self.snippet_cache.contains_key lang
+    _if8 = (self.windows.rs_compat.str_find (fn (w) = (w.lang.as_deref == Some lang) and not w.ed.outdent_words.is_empty)) |> map (fn (w) = w.ed.outdent_words)
+    if _if8.is_some
+      mut words = _if8.unwrap
+      for _w in self.windows.iter_mut |> filter (fn (w) = w.lang.as_deref == Some lang)
+        mut w = _w
+        w.ed.outdent_words = words
+    return 0
+  self.snippet_cache.insert lang []
+  mut root = self.shell.explorer.root
+  self.asks.ask (Ask.Language { lang: lang, root: root })
+

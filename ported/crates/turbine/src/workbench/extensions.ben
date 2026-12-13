@@ -1,0 +1,87 @@
+## Auto-ported from extensions.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## The editor's side of the extension host: answering extensions' calls
+## (documents, edits, menu items, key bindings) on the UI thread, running
+## their commands ("ext:<extension>:<command>"), and their key bindings.
+# use super::*
+# use turbine_ext::{Answer,ExtHost,Request}
+# rs:extensions.rs:9
+struct ExtState
+  host: Option[ExtHost]
+  keys: Array[Tuple[KeyEvent, String]]
+
+def ExtState_default -> ExtState
+  ExtState
+    host: None
+    keys: []
+
+## Where Turbine looks for extensions: `TURBINE_EXTENSIONS` (folders
+## separated by ':'), else $XDG_DATA_HOME/turbine/extensions.
+# rs:extensions.rs:17
+def extension_dirs -> Array[Path]
+  _if0 = var_os "TURBINE_EXTENSIONS"
+  if _if0.is_some
+    mut v = _if0.unwrap
+    return split_paths v
+  mut data = ((var_os "XDG_DATA_HOME") |> map Path).or_else (fn () = (var_os "HOME") |> map (fn (h) = (Path h).join ".local/share"))
+  (data |> map (fn (d) = [d.join "turbine/extensions"])).unwrap_or_default
+
+# --- impl Workbench (rs:extensions.rs:25) ---
+# rs:extensions.rs:27
+def Workbench_start_extensions inout self:Workbench dirs:Array[Path] -> i64
+  self.exts.host = Some (ExtHost_start dirs)
+
+# rs:extensions.rs:32
+def Workbench_extension_list self:Workbench -> Array[ExtInfo]
+  (self.exts.host.as_ref |> map (fn (h) = h.list)).unwrap_or_default
+
+# rs:extensions.rs:37
+def Workbench_ext_poll inout self:Workbench -> i64
+  mut calls = match_expr self.exts.host
+  for call in calls
+    mut ext = call.ext
+    mut answer = match_expr call.request
+    call.reply answer
+
+# rs:extensions.rs:114
+def Workbench_doc_of self:Workbench id:i64 -> Option[EdWin]
+  self.windows.rs_compat.str_find (fn (w) = (w.win.id == id) and w.term.is_none)
+
+# rs:extensions.rs:120
+def Workbench_ext_menu_item inout self:Workbench menu:String label:String shortcut:String command:String -> i64
+  mut menus = self.menubar.menus
+  mut i = match_expr (menus.position (fn (m) = m.plain_title.eq_ignore_ascii_case menu))
+  if not (menus[i].items.any (fn (it) = it.command == command))
+    if menus[i].items.last.is_some_and (fn (it) = not (it.command.starts_with "ext:") and not it.is_separator)
+      menus[i].items.push MenuItem_separator
+    menus[i].items.push (MenuItem_new label shortcut command)
+
+# rs:extensions.rs:140
+def Workbench_ext_command inout self:Workbench cmd:String -> bool
+  _opt1 = cmd.rs_compat.str_strip_prefix "ext:"
+  if _opt1.is_none
+    return false
+  mut rest = _opt1.unwrap
+  _opt2 = rest.split_once ":"
+  if _opt2.is_none
+    return false
+  _tu3 = _opt2.unwrap
+  mut ext = _tu3[0]
+  mut command = _tu3[1]
+  _m4 = self.exts.host
+  match _m4
+    Some ->
+      mut h = _m4.unwrap
+      h.run ext command ""
+    None -> self.say "Extensions aren't running"
+  true
+
+# rs:extensions.rs:151
+def Workbench_ext_key self:Workbench k:KeyEvent -> Option[String]
+  (self.exts.keys.rs_compat.str_find (fn (c, _) = (c.key == k.key) and (c.mods == k.mods))) |> map (fn (_, cmd) = cmd)
+

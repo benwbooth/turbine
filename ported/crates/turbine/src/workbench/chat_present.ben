@@ -1,0 +1,354 @@
+## Auto-ported from chat_present.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## The AI chat shown as a page, not as Markdown source: its markup hidden
+## (headings' #s, `**`, inline code's backticks, code fences) and its code
+## blocks in their language's colours. The log keeps its Markdown (copied,
+## saved, read back as it was): this is only how it's drawn - the editor's
+## concealed bytes and its first-choice spans.
+# use super::*
+# use turbine_ui::theme::SYNTAX_KINDS
+# rs:chat_present.rs:10
+def kind name:String -> i64
+  (SYNTAX_KINDS.position (fn (k) = k == name)) ?? 0
+
+## A code block's colours, kept while its text stays the same (the chat is
+## drawn again for every word streamed in).
+# rs:chat_present.rs:17
+struct CodeCache
+  blocks: Map[Array[String], Array[Array[Array[i64]]]]
+
+# --- impl CodeCache (rs:chat_present.rs:21) ---
+# rs:chat_present.rs:22
+def CodeCache_spans inout self:CodeCache lang:String text:String -> Array[Array[Array[i64]]]
+  mut key = [lang, text]
+  _if0 = self.blocks.get key
+  if _if0.is_some
+    mut s = _if0.unwrap
+    return s
+  mut name = (turbine_syntax_detect (Some (Path_new "x.$lang")) "").or_else (fn () = (not lang.is_empty).then (fn () = lang))
+  mut s = (name.and_then (fn (l) = turbine_syntax_highlight l text (rs_compat.Duration_from_millis 200))).unwrap_or_default
+  if self.blocks.length > 200
+    self.blocks.clear
+  self.blocks.insert key s
+  s
+
+## The page's look for a chat log: per line, its hidden bytes and spans.
+## Inlaid text: per line, (byte, text) drawn there (a table's borders and
+## padding).
+# type Inlays = Map[i64, Array[Tuple[i64, String]]]
+# rs:chat_present.rs:42
+def present doc:Document inout cache:CodeCache width:i64 -> Tuple[Array[Array[Array[i64]]], Array[Array[Array[i64]]], Inlays]
+  mut n = doc.len_lines
+  mut conceal = array_repeat [] n
+  mut spans = array_repeat [] n
+  mut inlays = Inlays_new
+  mut tables: Array[Array[i64]] = []
+  mut last_row: Option[i64] = None
+  mut block: Option[Tuple[String, i64]] = None
+  mut close_block = fn (r_from, to, lang, spans_in)
+    mut spans = spans_in
+    mut text = (r_from..to) |> map (fn (l) = (doc.line l) + "\n")
+    for _for1 in (cache.spans lang text).enumerate
+      mut k = _for1[0]
+      mut s = _for1[1]
+      _if2 = spans.get_mut (r_from + k)
+      if _if2.is_some
+        mut line = _if2.unwrap
+        line = s
+  for l in 0..n
+    mut line = doc.line l
+    mut line = line.trim_end_matches "\n"
+    mut lead = line.length - line.trim_start.length
+    mut t = line.trim_start
+    _if3 = t.rs_compat.str_strip_prefix "```"
+    if _if3.is_some
+      mut rest = _if3.unwrap
+      _m4 = block.take
+      match _m4
+        Some ->
+          _mb5 = _m4.unwrap
+          mut lang = _mb5[0]
+          mut r_from = _mb5[1]
+          close_block r_from l lang spans
+        None -> block = Some [rest.trim, l + 1]
+      conceal[l].push [lead, lead + 3]
+      if not rest.trim.is_empty
+        spans[l].push [lead + 3, line.length, kind "comment"]
+      continue
+    if block.is_some
+      continue
+    if (((t.starts_with "▶ " or line.starts_with cli_run.STEP_TEXT) or line.starts_with "   → ") or t.starts_with "> ") or (t == ">")
+      continue
+    mut hashes = (t.rs_compat.str_chars.take_while (fn (c) = c == "#")).count
+    if (1..=6).contains hashes and t[rs_compat.range_from hashes].starts_with " "
+      conceal[l].push [lead, (lead + hashes) + 1]
+      spans[l].push [(lead + hashes) + 1, line.length, kind "keyword"]
+      continue
+    inline line conceal[l] spans[l]
+    if t.starts_with "|" and t[rs_compat.range_from 1].contains "|"
+      _m6 = [tables.last_mut, last_row]
+      match _m6
+        _ ->
+          mut run = _m6[0].unwrap
+          mut prev = _m6[1].unwrap
+          if ((_m6[0].is_some) and (_m6[1].is_some)) and ((prev + 1) == l)
+            run.push l
+        _ -> tables.push [l]
+      last_row = Some l
+  for run in tables
+    table doc run conceal spans inlays width
+  _if7 = block
+  if _if7.is_some
+    _tu8 = _if7.unwrap
+    mut lang = _tu8[0]
+    mut r_from = _tu8[1]
+    close_block r_from n lang spans
+  [conceal, spans, inlays]
+
+## A row's cells: each one's content (trimmed) as a byte range.
+# rs:chat_present.rs:111
+def cells line:String -> Array[Array[i64]]
+  mut pipes: Array[i64] = (line.char_indices |> filter (fn (_, c) = c == "|")) |> map (fn (i, _) = i)
+  if line[rs_compat.range_from (pipes.last.map_or 0 (fn (p) = p + 1))].trim.is_empty
+    0
+  else
+    pipes.push line.length
+  (pipes.windows 2) |> map fn (w)
+    _tup9 = [w[0] + 1, w[1]]
+    mut a = _tup9[0]
+    mut b = _tup9[1]
+    mut inner = line[a:b]
+    mut s = a + (inner.length - inner.trim_start.length)
+    mut e = (b - (inner.length - inner.trim_end.length)).rs_compat.max_i64 s
+    [s, e]
+
+## A |---|:--:| row.
+# rs:chat_present.rs:131
+def rule_row line:String -> bool
+  mut t = line.trim
+  (t.starts_with "|" and t.rs_compat.str_chars.all (fn (c) = rs_compat.matches_pat c)) and t.contains "-"
+
+## A table drawn with its columns lined up: the |s hidden, box lines and
+## each cell's padding inlaid, the header row bright.
+# rs:chat_present.rs:138
+def table doc:Document run:Array[i64] inout conceal:Array[Array[Array[i64]]] inout spans:Array[Array[Array[i64]]] inout inlays:Inlays width:i64 -> i64
+  mut lines = run |> map (fn (l) = (doc.line l).trim_end_matches "\n")
+  mut shown = fn (l, a, b)
+    mut hidden = (conceal[l] |> map (fn (x, y) = ((y).rs_compat.min_i64 b).rs_compat.saturating_sub ((x).rs_compat.max_i64 a))).sum
+    (str_width (doc.line l)[a:b]).rs_compat.saturating_sub hidden
+  mut rows = lines.enumerate |> map (fn (k, line) = (cells line) |> map (fn (a, b) = [a, b, shown run[k] a b]))
+  mut widths: Array[i64] = []
+  for _for10 in lines.enumerate
+    mut k = _for10[0]
+    mut line = _for10[1]
+    if rule_row line
+      continue
+    for _for11 in rows[k].enumerate
+      mut c = _for11[0]
+      mut w = _for11[1][2]
+      if widths.length <= c
+        widths.push 0
+      widths[c] = widths[c].rs_compat.max_i64 w
+  mut total = fn (w) = (w.sum + (3 * w.length)) + 1
+  while ((width > 0) and (total widths > width)) and widths.any (fn (w) = w > 3)
+    _if12 = widths.iter_mut.max_by_key (fn (w) = w)
+    if _if12.is_some
+      mut m = _if12.unwrap
+      m -= 1
+  mut header = (run.length > 1) and rule_row lines[1]
+  for _for13 in lines.enumerate
+    mut k = _for13[0]
+    mut line = _for13[1]
+    mut l = run[k]
+    if rule_row line
+      conceal[l] = [[0, line.length]]
+      mut parts = widths |> map (fn (w) = "─".rs_compat.str_repeat (w + 2))
+      inlays.insert l [[0, "├" + (parts.join "┼") + "┤"]]
+      continue
+    mut cs = rows[k]
+    mut at: Array[Tuple[i64, String]] = []
+    mut prev_end = 0
+    for _for14 in cs.enumerate
+      mut c = _for14[0]
+      mut a = _for14[1][0]
+      mut b = _for14[1][1]
+      mut w = _for14[1][2]
+      conceal[l].push [prev_end, a]
+      mut col = (widths.get c) ?? 0
+      at.push [a, rs_compat.if_else (c == 0) "│ " " │ "]
+      if w > col
+        mut text = line[a:b]
+        mut shown_w = 0
+        mut cut = b
+        for _for15 in text.char_indices
+          mut i = _for15[0]
+          mut ch = _for15[1]
+          mut at_byte = a + i
+          if conceal[l].any (fn (x, y) = ((x) <= at_byte) and (at_byte < y))
+            continue
+          mut cw = str_width (ch.encode_utf8 (array_repeat 0 4))
+          if (shown_w + cw) > col.rs_compat.saturating_sub 1
+            cut = at_byte
+            break
+          shown_w += cw
+        conceal[l].push [cut, b]
+        at.push [cut, "…" + (" ".rs_compat.str_repeat (col.rs_compat.saturating_sub (shown_w + 1))) + ""]
+      else
+        at.push [b, " ".rs_compat.str_repeat (col - w)]
+      if (header and (k == 0)) and (b > a)
+        spans[l].push [a, b, kind "keyword"]
+      prev_end = b
+    conceal[l].push [prev_end, line.length]
+    mut tail = ""
+    for w in widths.skip cs.length
+      tail += " │ " + (" ".rs_compat.str_repeat w) + ""
+    at.push [line.length, "$tail │"]
+    mut merged: Array[Tuple[i64, String]] = []
+    for _for16 in at
+      mut b = _for16[0]
+      mut t = _for16[1]
+      _m17 = merged.last_mut
+      match _m17
+        Some ->
+          _mb18 = _m17.unwrap
+          mut pb = _mb18[0]
+          mut pt = _mb18[1]
+          if pb == b
+            pt += t
+        _ -> merged.push [b, t]
+    conceal[l].sort
+    conceal[l].retain (fn (a, b) = b > a)
+    inlays.insert l merged
+
+## A line's inline code (`x`), bold (**x**) and italic (*x*): markers
+## hidden, the words coloured.
+# rs:chat_present.rs:234
+def inline line:String inout conceal:Array[Array[i64]] inout spans:Array[Array[i64]] -> i64
+  mut b = line
+  mut i = 0
+  while i < b.length
+    if b[i] == "`"
+      _if19 = ((line[rs_compat.range_from (i + 1)].rs_compat.str_find "`") |> map (fn (e) = (e + i) + 1)) |> filter (fn (e) = e > (i + 1))
+      if _if19.is_some
+        mut e = _if19.unwrap
+        conceal.push [i, i + 1]
+        conceal.push [e, e + 1]
+        spans.push [i + 1, e, kind "string"]
+        i = e + 1
+        continue
+    if line[rs_compat.range_from i].starts_with "**"
+      _if20 = ((line[rs_compat.range_from (i + 2)].rs_compat.str_find "**") |> map (fn (e) = (e + i) + 2)) |> filter (fn (e) = e > (i + 2))
+      if _if20.is_some
+        mut e = _if20.unwrap
+        conceal.push [i, i + 2]
+        conceal.push [e, e + 2]
+        spans.push [i + 2, e, kind "type"]
+        i = e + 2
+        continue
+    if ((b[i] == "*") and (b.get (i + 1)).is_some_and (fn (c) = not c.is_ascii_whitespace and (c != "*"))) and ((i == 0) or not b[i - 1].is_ascii_alphanumeric)
+      mut close = ((i + 2)..b.length).rs_compat.str_find (fn (e) = ((b[e] == "*") and not b[e - 1].is_ascii_whitespace) and (b.get (e + 1)).is_none_or (fn (c) = not c.is_ascii_alphanumeric and (c != "*")))
+      _if21 = close
+      if _if21.is_some
+        mut e = _if21.unwrap
+        conceal.push [i, i + 1]
+        conceal.push [e, e + 1]
+        spans.push [i + 1, e, kind "comment"]
+        i = e + 1
+        continue
+    i += line[rs_compat.range_from i].rs_compat.str_chars.next.map_or 1 char_len_utf8
+
+# --- impl Workbench (rs:chat_present.rs:272) ---
+# rs:chat_present.rs:274
+def Workbench_chat_present_tick inout self:Workbench -> i64
+  _opt22 = self.windows.rs_compat.str_find (fn (w) = w.special == Some "chat")
+  if _opt22.is_none
+    return 0
+  mut w = _opt22.unwrap
+  mut width = (w.ed.area.w.rs_compat.max_i64 0).rs_compat.saturating_sub 1
+  if (width != self.chat_present_w) and (w.ed.doc.rope.len_chars > 0)
+    self.chat_present
+
+# rs:chat_present.rs:283
+def Workbench_chat_present inout self:Workbench -> i64
+  _opt23 = self.windows.iter_mut.rs_compat.str_find (fn (w) = w.special == Some "chat")
+  if _opt23.is_none
+    return 0
+  mut w = _opt23.unwrap
+  mut width = (w.ed.area.w.rs_compat.max_i64 0).rs_compat.saturating_sub 1
+  self.chat_present_w = width
+  _tup24 = present w.ed.doc self.chat_code width
+  mut conceal = _tup24[0]
+  mut spans = _tup24[1]
+  mut inlays = _tup24[2]
+  w.ed.conceal = conceal
+  w.ed.inlays = inlays
+  w.ed.inlays_version = w.ed.doc.version
+  w.ed.semantic = spans
+  w.ed.semantic_version = w.ed.doc.version
+
+# --- mod tests (rs:chat_present.rs:298) ---
+# use super::*
+# rs:chat_present.rs:302
+def tables_line_up_and_fit -> i64
+  mut doc = Document_from_str "| a | bb |\n|---|---|\n| ccc | d |\n"
+  _tup25 = present doc CodeCache_default 80
+  mut conceal = _tup25[0]
+  mut spans = _tup25[1]
+  mut inlays = _tup25[2]
+  assert_eq_macro inlays[1] [[0, "├─────┼────┤"]] "the rule under the header"
+  assert_eq_macro conceal[1] [[0, 9]]
+  mut row = fn (l)
+    mut line = (doc.line l).trim_end_matches "\n"
+    mut out = ""
+    for _for26 in line.char_indices
+      mut i = _for26[0]
+      mut ch = _for26[1]
+      for _for27 in inlays[l] |> filter (fn (b, _) = b == i)
+        mut b = _for27[0]
+        mut t = _for27[1]
+        b
+        out += t
+      if not (conceal[l].any (fn (x, y) = ((x) <= i) and (i < y)))
+        out.push ch
+    for _for28 in inlays[l] |> filter (fn (b, _) = b == line.length)
+      mut t = _for28[1]
+      out += t
+    out
+  assert_eq_macro (row 0) "│ a   │ bb │"
+  assert_eq_macro (row 2) "│ ccc │ d  │"
+  assert_macro (spans[0].any (fn (s) = s[2] == kind "keyword")) "the header bright"
+  mut doc = Document_from_str "| x | a long cell of words |\n"
+  _tup29 = present doc CodeCache_default 16
+  mut inlays = _tup29[2]
+  assert_macro (inlays[0].any (fn (_, t) = t.starts_with "…")) "{:?}" inlays[0]
+
+# rs:chat_present.rs:335
+def italics_hide_their_stars_but_not_maths -> i64
+  mut c = []
+  mut sp = []
+  inline "*(Sent when it finishes)*" c sp
+  assert_eq_macro c [[0, 1], [24, 25]]
+  for t in ["2 * 3 * 4", "a*b*c", "x = *p;"]
+    mut c = []
+    inline t c []
+    assert_macro c.is_empty "{t}: {c:?}"
+
+# rs:chat_present.rs:348
+def markup_hides_and_code_is_coloured -> i64
+  mut doc = Document_from_str "## Claude\n\nIt **undoes** `kb_install`.\n\n```c\nstatic void f(void) {}\n```\n"
+  _tup30 = present doc CodeCache_default 80
+  mut conceal = _tup30[0]
+  mut spans = _tup30[1]
+  assert_eq_macro conceal[0] [[0, 3]] "the heading's ##"
+  assert_eq_macro conceal[2] [[3, 5], [11, 13], [14, 15], [25, 26]] "** and backticks"
+  assert_macro (spans[2].contains [15, 25, kind "string"] and spans[2].contains [5, 11, kind "type"])
+  assert_eq_macro conceal[4] [[0, 3]] "the fence's backticks"
+  assert_macro (spans[5].any (fn (s) = (s[2] == kind "keyword") or (s[2] == kind "type"))) "C's colours: {:?}" spans[5]
+  assert_eq_macro conceal[6] [[0, 3]]
+

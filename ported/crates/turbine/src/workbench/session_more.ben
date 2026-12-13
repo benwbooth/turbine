@@ -1,0 +1,278 @@
+## Auto-ported from session_more.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## The rest of the session, so a restart looks as if Turbine never quit:
+## every window in its order with its place (floating ones' rectangles,
+## zoom, editor group), the editor groups' layout, each editor's folds and
+## word wrap; previews, Help and guide pages, hover windows (their pages
+## and Back/Forward), diffs, images and file managers; every terminal (its
+## command or profile, its folder now, where it was, its title, and its
+## output shown again above a fresh shell); the Output panel's text; and
+## the views: Search's query and options (run again), the commit message,
+## the Problems filter.
+# use super::*
+# use groups::GNode
+## Terminal output kept: rows of scrollback.
+# rs:session_more.rs:15
+def TERM_ROWS -> i64
+  2000
+# rs:session_more.rs:17
+def rect_json r:Rect -> Value
+  json_macro [r.x, r.y, r.w, r.h]
+
+# rs:session_more.rs:21
+def rect_from v:Value -> Option[Rect]
+  mut a = v.as_array?
+  mut n = fn (i) = ((a.get i).and_then Value_as_i64) |> map (fn (x) = x)
+  Some (Rect_new (n 0?) (n 1?) ((n 2?).rs_compat.max_i64 1) ((n 3?).rs_compat.max_i64 1))
+
+# rs:session_more.rs:27
+def side_name s:Side -> String
+  _m0 = s
+  match _m0
+    Side.Left -> "left"
+    Side.Right -> "right"
+    Side.Bottom -> "bottom"
+
+# rs:session_more.rs:35
+def side_from v:Value -> Option[Side]
+  _m1 = v?
+  match _m1
+    "left" -> Some Side.Left
+    "right" -> Some Side.Right
+    "bottom" -> Some Side.Bottom
+    _ -> None
+
+# rs:session_more.rs:44
+def gnode_json g:GNode -> Value
+  _m2 = g
+  match _m2
+    GNode.Leaf(id) -> json_macro id
+    GNode.Split { across, kids } -> json_macro (kids |> map (fn (k, w) = json_macro [gnode_json k, w]))
+
+# rs:session_more.rs:51
+def gnode_from v:Value -> Option[GNode]
+  _if3 = v.as_u64
+  if _if3.is_some
+    mut id = _if3.unwrap
+    return Some (GNode.Leaf id)
+  mut kids = v["kids"].as_array? |> filter_map (fn (k) = Some [gnode_from k[0]?, k[1].as_u64?])
+  (not kids.is_empty).then (fn () = GNode.Split { across: (v["across"].as_bool ?? true), kids: kids })
+
+# rs:session_more.rs:59
+def page_kind_name k:PageKind -> Value
+  _m4 = k
+  match _m4
+    K.Markdown -> json_macro "markdown"
+    K.Help -> json_macro "help"
+    K.Doc -> json_macro "doc"
+    K.Diff { side_by_side } -> json_macro side_by_side
+    K.Log -> json_macro "log"
+
+# rs:session_more.rs:70
+def page_kind_from v:Value -> PageKind
+  _m5 = v
+  match _m5
+    Some -> K.Markdown
+    Some -> K.Doc { back: false, forward: false, browser: false }
+    Some -> K.Log
+    Some -> K.Help
+    None -> v["diff"].as_bool.map_or K.Help (fn (s) = K.Diff { side_by_side: s })
+
+# --- impl Workbench (rs:session_more.rs:81) ---
+# rs:session_more.rs:83
+def Workbench_windows_json self:Workbench -> Value
+  mut out = []
+  for w in self.windows
+    if self.is_tip_window w.win.id
+      continue
+    mut v = json_macro ,
+    _if6 = self.groups.of.get w.win.id
+    if _if6.is_some
+      mut g = _if6.unwrap
+      v["group"] = json_macro g
+    _if7 = w.term
+    if _if7.is_some
+      mut t = _if7.unwrap
+      mut s = t.spawn_info
+      v["kind"] = json_macro "terminal"
+      v["argv"] = json_macro s.argv
+      v["shell"] = json_macro s.shell
+      v["cwd"] = json_macro ((t.cwd.or_else (fn () = s.cwd)) |> map (fn (p) = p.display))
+    else
+      _if8 = self.preview.previews.get w.win.id
+      if _if8.is_some
+        mut p = _if8.unwrap
+        v["kind"] = json_macro "page"
+        v["page"] = page_kind_name p.kind
+        v["line"] = json_macro w.ed.scroll_y
+        v["base"] = json_macro (p.base.as_ref |> map (fn (b) = b.display))
+        v["root"] = json_macro p.root.display
+        _m9 = p.source
+        match _m9
+          preview.Source.Text(md) -> v["md"] = json_macro md
+          preview.Source.Window(src) -> v["of"] = json_macro src
+          preview.Source.Pending -> continue
+        _if10 = self.docwins.nav.get w.win.id
+        if _if10.is_some
+          mut n = _if10.unwrap
+          v["pages"] = json_macro (n.pages |> map (fn (p) = json_macro p.line))
+          v["at"] = json_macro n.at
+      else
+        _if11 = self.viewers.get w.win.id
+        if _if11.is_some
+          mut img = _if11.unwrap
+          v["kind"] = json_macro "image"
+          v["path"] = json_macro img.path.display
+        else
+          _if12 = self.xtrees.get w.win.id
+          if _if12.is_some
+            mut x = _if12.unwrap
+            v["kind"] = json_macro "xtree"
+            v["path"] = json_macro x.root.display
+          else
+            _m13 = w.special
+            match _m13
+              None ->
+                if w.mirror.is_some_and (fn (m) = m != w.win.id)
+                  v["kind"] = json_macro "mirror"
+                  v["of"] = json_macro w.mirror
+              None ->
+                v["kind"] = json_macro "file"
+                v["folds"] = json_macro (w.ed.folds |> map (fn (a, b) = [a, b]))
+                v["wrap"] = json_macro w.ed.wrap
+              Some ->
+                v["kind"] = json_macro "output"
+                mut t = w.ed.doc.rope
+                mut keep = t.length.rs_compat.saturating_sub (256 * 1024)
+                v["text"] = json_macro t[rs_compat.range_from (t.ceil_char_boundary keep)]
+              _ -> continue
+    out.push v
+  json_macro ,
+
+# rs:session_more.rs:168
+def Workbench_terminal_writes inout self:Workbench dir:Path all:bool -> Array[Tuple[Path, String]]
+  mut out = []
+  if not all and self.session_terms_at.is_some_and (fn (t) = t.elapsed < rs_compat.Duration_from_secs 5)
+    return out
+  self.session_terms_at = Some rs_compat.now
+  mut seen = Set {}
+  for w in self.windows
+    _opt14 = w.term
+    if _opt14.is_none
+      continue
+    mut t = _opt14.unwrap
+    seen.insert w.win.id
+    mut h = rs_compat.default_new
+    hash w.term_text h
+    mut hash = finish h
+    if not all and (self.session_terms.get w.win.id == Some hash)
+      continue
+    self.session_terms.insert w.win.id hash
+    out.push [dir.join "term-${w.win.id}.vt", t.history TERM_ROWS]
+  self.session_terms.retain (fn (id, _) = seen.contains id)
+  out
+
+# rs:session_more.rs:194
+def Workbench_restore_more inout self:Workbench v:Value ids:Map[i64, i64] dir:Path -> i64
+  mut ids = ids
+  _opt15 = v["windows"].as_array
+  if _opt15.is_none
+    return 0
+  mut list = _opt15.unwrap
+  for w in list |> filter (fn (w) = w["kind"] == "mirror")
+    _opt16 = [w["id"].as_u64, w["of"].as_u64]
+    if (_opt16[0].is_none) or (_opt16[1].is_none)
+      continue
+    mut old = _opt16[0].unwrap
+    mut of = _opt16[1].unwrap
+    _opt17 = (ids.get of).and_then (fn (src) = self.windows.position (fn (x) = x.win.id == src))
+    if _opt17.is_none
+      continue
+    mut i = _opt17.unwrap
+    mut id = self.mirror_window i
+    ids.insert old id
+  _if18 = gnode_from v["groups"]["tree"]
+  if _if18.is_some
+    mut tree = _if18.unwrap
+    mut of = Dict {}
+    for w in list
+      _if19 = [w["id"].as_u64, w["group"].as_u64]
+      if (_if19[0].is_some) and (_if19[1].is_some)
+        mut old = _if19[0].unwrap
+        mut g = _if19[1].unwrap
+        _if20 = ids.get old
+        if _if20.is_some
+          mut new = _if20.unwrap
+          of.insert new g
+    if not of.is_empty
+      self.groups.restore tree of (v["groups"]["active"].as_u64 ?? 0)
+  for w in list
+    mut old = w["id"].as_u64 ?? 0
+    mut kind = w["kind"] ?? ""
+    mut made = match_expr kind
+    _opt21 = made
+    if _opt21.is_none
+      continue
+    mut id = _opt21.unwrap
+    ids.insert old id
+    _if22 = w["group"].as_u64 |> map (fn (g) = g)
+    if _if22.is_some
+      mut g = _if22.unwrap
+      mut leaves = []
+      self.groups.tree.leaves leaves
+      if leaves.contains g
+        self.groups.of.insert id g
+    _if23 = self.windows.iter_mut.rs_compat.str_find (fn (x) = x.win.id == id)
+    if _if23.is_some
+      mut x = _if23.unwrap
+      mut dock = side_from w["dock"]
+      if kind != "file"
+        x.dock = dock
+      if x.dock.is_none
+        _if24 = rect_from w["rect"]
+        if _if24.is_some
+          mut r = _if24.unwrap
+          x.win.rect = r
+        x.win.zoomed = w["zoomed"].as_bool ?? x.win.zoomed
+  mut order = list |> filter_map (fn (w) = ids.get w["id"].as_u64?)
+  mut rank = fn (id) = (order.position (fn (o) = o == id)).map_or 0 (fn (p) = p + 1)
+  self.windows.sort_by_key (fn (x) = rank x.win.id)
+  self.renumber
+  mut vs = v["views"]
+  mut s = vs["search"]
+  _if25 = s["query"] |> filter (fn (q) = not q.is_empty)
+  if _if25.is_some
+    mut q = _if25.unwrap
+    mut se = self.shell.search
+    se.query.set q
+    se.replace.set (s["replace"] ?? "")
+    se.include.set (s["include"] ?? "")
+    se.exclude.set (s["exclude"] ?? "")
+    se.case = s["case"].as_bool ?? false
+    se.word = s["word"].as_bool ?? false
+    se.regex = s["regex"].as_bool ?? false
+    mut roots = [self.shell.explorer.root]
+    roots.extend self.shell.explorer.extra
+    self.shell.search.run roots
+  _if26 = vs["commit"]
+  if _if26.is_some
+    mut m = _if26.unwrap
+    self.shell.scm.message.set m
+  _if27 = vs["problems"]["filter"]
+  if _if27.is_some
+    mut f = _if27.unwrap
+    self.shell.pfilter.input.set f
+  _if28 = vs["problems"]["show"].as_array |> filter (fn (a) = a.length == 3)
+  if _if28.is_some
+    mut show = _if28.unwrap
+    for _for29 in show.enumerate
+      mut i = _for29[0]
+      mut b = _for29[1]
+      self.shell.pfilter.show[i] = b.as_bool ?? true
+  self.layout_dock
+

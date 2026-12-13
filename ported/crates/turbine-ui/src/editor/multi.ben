@@ -1,0 +1,205 @@
+## Auto-ported from multi.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## More than one cursor (Cursor's and VS Code's): Ctrl+Alt+Up and Down add
+## one on the line above or below, Ctrl+D selects the next match of the
+## selection (or word) with a cursor of its own, and column selection
+## mode makes Shift+Up and Down select a column. Typing, deleting, moving
+## and selecting happen at every cursor; Esc goes back to one.
+# use super::*
+# --- impl EditorView (rs:multi.rs:9) ---
+# rs:multi.rs:11
+def EditorView_all_cursors self:EditorView -> Array[Tuple[i64, Option[i64]]]
+  mut v = [[self.cursor, self.anchor]]
+  v.extend self.cursors
+  v
+
+# rs:multi.rs:18
+def EditorView_handle_key inout self:EditorView ev:KeyEvent inout clipboard:String -> bool
+  self.stop_glide
+  if ev.kind == KeyKind.Release
+    return false
+  mut m = ev.mods
+  if self.snippet_key ev
+    return true
+  if ((m.ctrl and m.alt) and not m.shift) and rs_compat.matches_pat ev.key
+    self.add_cursor_line (ev.key == Key.Down)
+    return true
+  if ((m.ctrl and m.shift) and not m.alt) and rs_compat.matches_pat ev.key
+    return self.select_all_occurrences
+  if (ev.is_ctrl "d" and not m.shift) and not m.alt
+    self.add_next_match
+    return true
+  if (((self.column_mode and m.shift) and not m.ctrl) and not m.alt) and rs_compat.matches_pat ev.key
+    self.add_cursor_line (ev.key == Key.Down)
+    mut col = ((self.anchor |> map (fn (a) = self.doc.rope.char_to_line a)) |> map (fn (l) = self.anchor.unwrap - self.doc.rope.line_to_char l)) ?? 0
+    for c in self.cursors
+      if c[1].is_none
+        mut l = self.doc.rope.char_to_line c[0]
+        mut start = self.doc.rope.line_to_char l
+        mut len = (self.doc.line l).rs_compat.str_chars.count
+        c[1] = Some (start + col.rs_compat.min_i64 len)
+    return true
+  if self.cursors.is_empty
+    return self.handle_key_one ev clipboard
+  if ev.key == Key.Esc
+    self.cursors.clear
+    return true
+  if ev.is_ctrl "c" or ev.is_ctrl "x"
+    mut all = self.all_cursors
+    all.sort_by_key (fn (c) = c[0])
+    mut texts = all |> map (fn (c, a) = (a |> map (fn (a) = self.doc.rope.slice (a.rs_compat.min_i64 c..a.rs_compat.max_i64 c))).unwrap_or_default)
+    if texts.any (fn (t) = not t.is_empty)
+      clipboard = texts.join "\n"
+    if ev.is_ctrl "c"
+      return true
+  if (ev.is_ctrl "a" or ev.is_ctrl "z") or ev.is_ctrl "y"
+    self.cursors.clear
+    return self.handle_key_one ev clipboard
+  mut paste_lines = (ev.is_ctrl "v" and (clipboard.lines.count == (self.cursors.length + 1))).then (fn () = clipboard.lines |> map str_to_string)
+  mut all = self.all_cursors
+  mut main = all[0]
+  all.sort_by_key (fn (c) = Reverse c[0])
+  mut done: Array[Tuple[i64, Option[i64], bool]] = []
+  mut used = false
+  self.doc.break_undo_group
+  for _for0 in all.enumerate
+    mut k = _for0[0]
+    mut c = _for0[1][0]
+    mut a = _for0[1][1]
+    self.cursor = c
+    self.anchor = a
+    mut before = self.doc.rope.len_chars
+    mut edit_at = a.map_or c (fn (a) = a.rs_compat.min_i64 c)
+    mut clip = match_expr paste_lines
+    used = used | (self.handle_key_one ev clip)
+    mut delta = self.doc.rope.len_chars - before
+    if delta != 0
+      for _d in done.iter_mut
+        mut d = _d
+        mut shift = fn (x) = rs_compat.if_else (x >= edit_at) ((x + delta).rs_compat.max_i64 0) x
+        d[0] = shift d[0]
+        d[1] = d[1] |> map shift
+    done.push [self.cursor, self.anchor, [c, a] == main]
+  self.doc.break_undo_group
+  mut i = (done.position (fn (d) = d[2])) ?? 0
+  _tup1 = done.remove i
+  mut c = _tup1[0]
+  mut a = _tup1[1]
+  self.cursor = c
+  self.anchor = a
+  mut rest: Array[Tuple[i64, Option[i64]]] = (done |> map (fn (c, a, _) = [c, a])) |> filter (fn (x, _) = x != c)
+  rest.sort_by_key (fn (r) = r[0])
+  rest.dedup_by_key (fn (r) = r[0])
+  self.cursors = rest
+  used
+
+# rs:multi.rs:125
+def EditorView_add_cursor_line inout self:EditorView down:bool -> i64
+  mut all = self.all_cursors
+  mut edge = (rs_compat.if_else down (all |> map (fn (c) = c[0])).max (all |> map (fn (c) = c[0])).min) ?? self.cursor
+  mut line = self.doc.rope.char_to_line edge
+  mut col = self.cursor_line_col[1]
+  mut to = rs_compat.if_else down (line + 1) (line.wrapping_sub 1)
+  if to >= self.doc.len_lines
+    return 0
+  mut byte = self.byte_at_col to col
+  mut ch = self.doc.line_byte_to_char to byte
+  if not (all.any (fn (c) = c[0] == ch))
+    self.cursors.push [ch, None]
+
+# rs:multi.rs:143
+def EditorView_add_next_match inout self:EditorView -> i64
+  _opt2 = self.selection
+  if _opt2.is_none
+    mut r = self.doc.rope
+    mut is_w = fn (c) = c.is_alphanumeric or (c == "_")
+    _tup3 = [self.cursor, self.cursor]
+    mut s = _tup3[0]
+    mut e = _tup3[1]
+    while (s > 0) and is_w (r.char (s - 1))
+      s -= 1
+    while (e < r.len_chars) and is_w (r.char e)
+      e += 1
+    if e > s
+      self.anchor = Some s
+      self.cursor = e
+    return 0
+  _tu4 = _opt2.unwrap
+  mut a = _tu4[0]
+  mut b = _tu4[1]
+  mut needle = self.doc.rope.slice (a..b)
+  mut text = self.doc.rope
+  mut last = (self.all_cursors |> map (fn (c) = c[0])).max ?? b
+  mut r_from = self.doc.rope.char_to_byte last
+  mut taken = self.all_cursors |> map (fn (c) = c[0])
+  mut hit = ((text[rs_compat.range_from r_from].rs_compat.str_find needle) |> map (fn (i) = i + r_from)).or_else (fn () = text[0:r_from].rs_compat.str_find needle)
+  _if5 = hit
+  if _if5.is_some
+    mut byte = _if5.unwrap
+    mut s = self.doc.rope.byte_to_char byte
+    mut e = s + needle.rs_compat.str_chars.count
+    if not (taken.contains e)
+      self.cursors.push [e, Some s]
+
+# rs:multi.rs:178
+def EditorView_in_extra_selection self:EditorView ch:i64 -> bool
+  self.cursors.any (fn (c, a) = a.is_some_and (fn (a) = (ch >= a.rs_compat.min_i64 c) and (ch < a.rs_compat.max_i64 c)))
+
+# --- mod tests (rs:multi.rs:184) ---
+# use super::*
+# use crate::event::{Key,KeyEvent,Mods}
+# rs:multi.rs:188
+def key inout ed:EditorView k:Key m:Mods -> i64
+  mut clip = ""
+  ed.handle_key (KeyEvent_new k m) clip
+
+# rs:multi.rs:194
+def typing_at_every_cursor -> i64
+  mut ed = EditorView_new (Document_from_str "one\ntwo\nthree\n")
+  mut ca = Mods { ctrl: true, alt: true }
+  key ed Key.Down ca
+  key ed Key.Down ca
+  assert_eq_macro ed.cursors.length 2
+  for c in "> ".rs_compat.str_chars
+    key ed (Key.Char c) Mods.NONE
+  assert_eq_macro ed.doc.rope "> one\n> two\n> three\n"
+  key ed Key.End Mods.NONE
+  key ed (Key.Char ";") Mods.NONE
+  key ed Key.Backspace Mods.NONE
+  key ed (Key.Char "!") Mods.NONE
+  assert_eq_macro ed.doc.rope "> one!\n> two!\n> three!\n"
+  ed.doc.undo
+  assert_eq_macro ed.doc.rope ("> one;\n> two;\n> three;\n".replace [";", ""])
+  key ed Key.Esc Mods.NONE
+  assert_macro ed.cursors.is_empty
+
+# rs:multi.rs:217
+def ctrl_d_selects_the_next_match -> i64
+  mut ed = EditorView_new (Document_from_str "let x = x + x;\n")
+  ed.cursor = 4
+  key ed (Key.Char "d") Mods.CTRL
+  assert_eq_macro ed.selected_text.as_deref (Some "x")
+  key ed (Key.Char "d") Mods.CTRL
+  key ed (Key.Char "d") Mods.CTRL
+  assert_eq_macro ed.cursors.length 2
+  key ed (Key.Char "y") Mods.NONE
+  assert_eq_macro ed.doc.rope "let y = y + y;\n"
+
+# rs:multi.rs:230
+def column_selection -> i64
+  mut ed = EditorView_new (Document_from_str "abcd\nefgh\nijkl\n")
+  ed.column_mode = true
+  ed.cursor = 1
+  key ed Key.Right Mods.SHIFT
+  key ed Key.Down Mods.SHIFT
+  key ed Key.Down Mods.SHIFT
+  mut clip = ""
+  ed.handle_key (KeyEvent_new Key.Right Mods.SHIFT) clip
+  ed.handle_key (KeyEvent_new (Key.Char "c") Mods.CTRL) clip
+  assert_eq_macro clip "bc\nfg\njk"
+

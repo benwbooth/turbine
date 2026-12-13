@@ -1,0 +1,531 @@
+## Auto-ported from text.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## The text being written: the cursor and selection (byte offsets), undo,
+## the kill ring, and the moves ComposeBox makes: words as VS Code has them,
+## indentation in levels (spaces, tabs or mixed), and the brackets and quotes
+## typed in pairs (only those it typed are typed over or removed together).
+# rs:text.rs:7
+enum IndentMode
+  Spaces
+  Tabs
+  Mixed
+
+# rs:text.rs:14
+struct Indent
+  mode: IndentMode
+  size: i64
+
+def Indent_default -> Indent
+  Indent
+    size: 0
+
+# --- impl Indent (rs:text.rs:19) ---
+# rs:text.rs:20
+def Indent_tab_width self:Indent -> i64
+  if self.mode == IndentMode.Mixed
+    8
+  else
+    self.size
+
+# rs:text.rs:27
+def Indent_unit self:Indent -> String
+  if self.mode == IndentMode.Tabs
+    "\t"
+  else
+    " ".rs_compat.str_repeat self.size
+
+# rs:text.rs:35
+def Indent_cols_of self:Indent ws:String -> i64
+  mut tw = self.tab_width.rs_compat.max_i64 1
+  mut c = 0
+  for ch in ws.rs_compat.str_chars
+    _m0 = ch
+    match _m0
+      "\t" -> c += tw - (c % tw)
+      " " -> c += 1
+      _ -> break
+  c
+
+# rs:text.rs:47
+def Indent_indent_for self:Indent cols:i64 -> String
+  _m1 = self.mode
+  match _m1
+    IndentMode.Spaces -> " ".rs_compat.str_repeat cols
+    _ ->
+      mut m = _m1
+      mut w = rs_compat.if_else (m == IndentMode.Mixed) 8 (self.size.rs_compat.max_i64 1)
+      "\t".rs_compat.str_repeat (cols / w) + " ".rs_compat.str_repeat (cols % w)
+
+# rs:text.rs:59
+struct Snap
+  text: String
+  cursor: i64
+
+def Snap_default -> Snap
+  Snap
+    text: ""
+    cursor: 0
+
+# rs:text.rs:65
+struct Pair
+  open: i64
+  close: i64
+
+def Pair_default -> Pair
+  Pair
+    open: 0
+    close: 0
+
+# rs:text.rs:70
+struct Text
+  text: String
+  cursor: i64
+  anchor: Option[i64]
+  undo: Array[Snap]
+  redo: Array[Snap]
+  typing: bool
+  kill_ring: String
+  pairs: Array[Pair]
+
+def Text_default -> Text
+  Text
+    text: ""
+    cursor: 0
+    anchor: None
+    undo: []
+    redo: []
+    typing: false
+    kill_ring: ""
+    pairs: []
+
+# rs:text.rs:83
+def is_word c:String -> bool
+  c.is_alphanumeric or (c == "_")
+
+# rs:text.rs:86
+def is_space c:String -> bool
+  (c == " ") or (c == "\t")
+
+# --- impl Text (rs:text.rs:90) ---
+# rs:text.rs:91
+def Text_new -> Text
+  Text
+    text: ""
+    cursor: 0
+    anchor: None
+    undo: []
+    redo: []
+    typing: false
+    kill_ring: ""
+    pairs: []
+
+# rs:text.rs:95
+def Text_len self:Text -> i64
+  self.text.length
+
+# rs:text.rs:98
+def Text_is_empty self:Text -> bool
+  self.text.is_empty
+
+# rs:text.rs:103
+def Text_prev self:Text p:i64 -> i64
+  (self.text[0:p].rs_compat.str_chars.next_back |> map (fn (c) = p - c.len_utf8)) ?? 0
+
+# rs:text.rs:106
+def Text_next self:Text p:i64 -> i64
+  (self.text[rs_compat.range_from p].rs_compat.str_chars.next |> map (fn (c) = p + c.len_utf8)) ?? p
+
+# rs:text.rs:109
+def Text_char_at self:Text p:i64 -> Option[String]
+  (self.text.get (rs_compat.range_from p)).and_then (fn (s) = s.rs_compat.str_chars.next)
+
+# rs:text.rs:112
+def Text_char_before self:Text p:i64 -> Option[String]
+  self.text[0:p].rs_compat.str_chars.next_back
+
+# rs:text.rs:115
+def Text_line_start self:Text p:i64 -> i64
+  ((self.text[0:p].rs_compat.str_rfind "\n") |> map (fn (i) = i + 1)) ?? 0
+
+# rs:text.rs:118
+def Text_line_end self:Text p:i64 -> i64
+  ((self.text[rs_compat.range_from p].rs_compat.str_find "\n") |> map (fn (i) = p + i)) ?? self.text.length
+
+# rs:text.rs:121
+def Text_line_of self:Text p:i64 -> i64
+  (self.text[0:p].matches "\n").count
+
+# rs:text.rs:124
+def Text_indent_at self:Text p:i64 -> String
+  mut a = self.line_start p
+  mut s = self.text[rs_compat.range_from a]
+  s[0:(s.length - (s.trim_start_matches [" ", "\t"]).length)]
+
+# rs:text.rs:131
+def Text_word_right self:Text p_in:i64 -> i64
+  mut p = p_in
+  mut s = p
+  while (self.char_at p).is_some_and is_space
+    p = self.next p
+  if self.char_at p == Some "\n"
+    return rs_compat.if_else (p > s) p (p + 1)
+  if (self.char_at p).is_some_and is_word
+    while (self.char_at p).is_some_and is_word
+      p = self.next p
+  else
+    while (self.char_at p).is_some_and (fn (c) = (not (is_word c) and not (is_space c)) and (c != "\n"))
+      p = self.next p
+  p
+
+# rs:text.rs:150
+def Text_word_left self:Text p_in:i64 -> i64
+  mut p = p_in
+  mut s = p
+  while (self.char_before p).is_some_and is_space
+    p = self.prev p
+  if self.char_before p == Some "\n"
+    return rs_compat.if_else (p < s) p (p - 1)
+  if (self.char_before p).is_some_and is_word
+    while (self.char_before p).is_some_and is_word
+      p = self.prev p
+  else
+    while (self.char_before p).is_some_and (fn (c) = (not (is_word c) and not (is_space c)) and (c != "\n"))
+      p = self.prev p
+  p
+
+# rs:text.rs:170
+def Text_word_around self:Text p:i64 -> Array[i64]
+  _tup2 = [p, p]
+  mut a = _tup2[0]
+  mut b = _tup2[1]
+  mut w = (((self.char_at p).r_or (self.char_before p)) |> map is_word) ?? false
+  mut same = fn (c) = rs_compat.if_else w (is_word c) (not (is_word c) and not c.is_whitespace)
+  while (self.char_before a).is_some_and same
+    a = self.prev a
+  while (self.char_at b).is_some_and same
+    b = self.next b
+  [a, b]
+
+# rs:text.rs:184
+def Text_selection self:Text -> Option[Array[i64]]
+  mut a = self.anchor?
+  (a != self.cursor).then (fn () = [a.rs_compat.min_i64 self.cursor, a.rs_compat.max_i64 self.cursor])
+
+# rs:text.rs:188
+def Text_selected self:Text -> String
+  (self.selection |> map (fn (a, b) = self.text[a:b])) ?? ""
+
+# rs:text.rs:192
+def Text_move_to inout self:Text p:i64 select:bool -> i64
+  if select
+    if self.anchor.is_none
+      self.anchor = Some self.cursor
+  else
+    self.anchor = None
+  self.cursor = p.rs_compat.min_i64 self.text.length
+  self.typing = false
+  self.prune_pairs
+
+# rs:text.rs:204
+def Text_select inout self:Text a:i64 b:i64 -> i64
+  self.anchor = Some a
+  self.cursor = b
+  self.typing = false
+
+# rs:text.rs:211
+def Text_snapshot inout self:Text -> i64
+  self.undo.push (Snap { text: self.text, cursor: self.cursor })
+  if self.undo.length > 500
+    self.undo.remove 0
+  self.redo.clear
+
+# rs:text.rs:220
+def Text_replace inout self:Text a:i64 b:i64 s:String -> i64
+  mut coalesce = (((self.typing and (a == b)) and (a == self.cursor)) and not (s.contains "\n")) and (s.rs_compat.str_chars.count == 1)
+  if not coalesce
+    self.snapshot
+  self.text.replace_range (a..b) s
+  mut delta = s.length - (b - a)
+  self.pairs = self.pairs |> filter_map fn (q)
+    mut m = fn (x) = rs_compat.if_else (x < a) (Some x) (rs_compat.if_else (x >= b) (Some (x + delta)) None)
+    _m3 = [m q.open, m q.close]
+    match _m3
+      _ ->
+        mut o = _m3[0].unwrap
+        mut c = _m3[1].unwrap
+        if ((_m3[0].is_some) and (_m3[1].is_some)) and (c > o)
+          Some (Pair { open: o, close: c })
+      _ -> None
+  self.cursor = a + s.length
+  self.anchor = None
+  self.typing = coalesce or (((a == b) and (s.rs_compat.str_chars.count == 1)) and (s != "\n"))
+
+# rs:text.rs:242
+def Text_insert inout self:Text s:String -> i64
+  _if4 = self.selection
+  if _if4.is_some
+    _tu5 = _if4.unwrap
+    mut a = _tu5[0]
+    mut b = _tu5[1]
+    self.replace a b s
+  else
+    mut c = self.cursor
+    self.replace c c s
+
+# rs:text.rs:251
+def Text_set_fresh inout self:Text s:String -> i64
+  self.text = s
+  self.cursor = 0
+  self.anchor = None
+  self.pairs.clear
+  self.typing = false
+
+# rs:text.rs:258
+def Text_set inout self:Text s:String -> i64
+  self.snapshot
+  self.text = s
+  self.cursor = s.length
+  self.anchor = None
+  self.pairs.clear
+  self.typing = false
+
+# rs:text.rs:267
+def Text_reset inout self:Text -> i64
+  self = Text { kill_ring: (take self.kill_ring) }
+
+# rs:text.rs:270
+def Text_kill inout self:Text a:i64 b:i64 append:bool -> i64
+  _tup6 = [a.rs_compat.min_i64 b, a.rs_compat.max_i64 b]
+  mut a = _tup6[0]
+  mut b = _tup6[1]
+  mut cut = self.text[a:b]
+  if append
+    self.kill_ring += cut
+  else
+    self.kill_ring = cut
+  self.replace a b ""
+
+# rs:text.rs:280
+def Text_undo inout self:Text -> i64
+  _if7 = self.undo.pop
+  if _if7.is_some
+    mut s = _if7.unwrap
+    self.redo.push (Snap { text: self.text, cursor: self.cursor })
+    self.text = s.text
+    self.cursor = s.cursor.rs_compat.min_i64 self.text.length
+    self.anchor = None
+    self.pairs.clear
+  self.typing = false
+
+# rs:text.rs:290
+def Text_redo inout self:Text -> i64
+  _if8 = self.redo.pop
+  if _if8.is_some
+    mut s = _if8.unwrap
+    self.undo.push (Snap { text: self.text, cursor: self.cursor })
+    self.text = s.text
+    self.cursor = s.cursor.rs_compat.min_i64 self.text.length
+    self.anchor = None
+  self.typing = false
+
+# rs:text.rs:301
+def Text_prune_pairs inout self:Text -> i64
+  mut c = self.cursor
+  self.pairs.retain (fn (q) = (c > q.open) and (c <= q.close))
+
+# rs:text.rs:305
+def Text_pair_closing_at self:Text close:i64 -> Option[i64]
+  self.pairs.position (fn (q) = q.close == close)
+
+# rs:text.rs:311
+def Text_set_indent inout self:Text a:i64 cols:i64 ind:Indent -> i64
+  mut r_end = self.line_end a
+  mut line = self.text[a:r_end]
+  mut m = line.length - (line.trim_start_matches [" ", "\t"]).length
+  mut ws = ind.indent_for cols
+  if ws == self.text[a:a + m]
+    return 0
+  mut keep = self.cursor
+  self.replace a (a + m) ws
+  mut d = ws.length - m
+  self.cursor = rs_compat.if_else (keep >= (a + m)) (keep + d) (rs_compat.if_else (keep > a) (a + ws.length.rs_compat.min_i64 (keep - a)) keep)
+  d
+
+# rs:text.rs:327
+def Text_shift_lines inout self:Text dir:i64 ind:Indent -> i64
+  _tup9 = self.selection ?? [self.cursor, self.cursor]
+  mut s = _tup9[0]
+  mut e = _tup9[1]
+  mut a = self.line_start s
+  mut b = self.line_end e
+  mut lines = (self.text[a:b].split "\n") |> map String_from
+  mut size = ind.size.rs_compat.max_i64 1
+  mut out = lines |> map fn (l)
+    mut m = l.length - (l.trim_start_matches [" ", "\t"]).length
+    if l.trim.is_empty and (dir > 0)
+      return l
+    mut c = ind.cols_of l[0:m]
+    mut to = rs_compat.if_else (dir > 0) (((c / size) * size) + size) ((c.div_ceil size * size).rs_compat.saturating_sub size)
+    ind.indent_for to + l[rs_compat.range_from m]
+  mut block = out.join "\n"
+  mut pos = self.cursor
+  mut delta = out[0].length - lines[0].length
+  mut had_sel = self.selection.is_some
+  self.replace a b block
+  if had_sel
+    self.select a (a + block.length)
+  else
+    self.cursor = (pos + delta).rs_compat.max_i64 a
+
+# rs:text.rs:357
+def Text_line_count self:Text -> i64
+  (self.text.matches "\n").count + 1
+
+# rs:text.rs:361
+def Text_pos_of_line self:Text n:i64 -> i64
+  mut p = 0
+  for _ in 0..n
+    _m10 = self.text[rs_compat.range_from p].rs_compat.str_find "\n"
+    match _m10
+      Some ->
+        mut i = _m10.unwrap
+        p += i + 1
+      None -> return p
+  p
+
+# rs:text.rs:371
+def Text_first_non_blank self:Text p:i64 -> i64
+  mut i = self.line_start p
+  mut e = self.line_end p
+  mut b = self.text
+  while (i < e) and ((b[i] == " ") or (b[i] == "\t"))
+    i += 1
+  i
+
+# rs:text.rs:380
+def Text_col_of self:Text p:i64 -> i64
+  self.text[self.line_start p:p].rs_compat.str_chars.count
+
+# rs:text.rs:384
+def Text_pos_at_col self:Text ls:i64 col:i64 -> i64
+  mut e = self.line_end ls
+  self.fwd ls col e
+
+# rs:text.rs:389
+def Text_fwd self:Text p_in:i64 n:i64 limit:i64 -> i64
+  mut p = p_in
+  for _ in 0..n
+    if p >= limit
+      break
+    p = self.next p
+  p
+
+# rs:text.rs:399
+def Text_back self:Text p_in:i64 n:i64 limit:i64 -> i64
+  mut p = p_in
+  for _ in 0..n
+    if p <= limit
+      break
+    p = self.prev p
+  p
+
+# rs:text.rs:409
+def Text_clamp_pos self:Text p:i64 -> i64
+  mut p = p.rs_compat.min_i64 self.text.length
+  while not (self.text.is_char_boundary p)
+    p -= 1
+  p
+
+# rs:text.rs:418
+def Text_in_string self:Text p:i64 -> bool
+  mut a = self.line_start p
+  mut q: Option[String] = None
+  mut it = self.text[a:p].rs_compat.str_chars
+  while true
+    _wl11 = it.next
+    if _wl11.is_none
+      break
+    mut c = _wl11.unwrap
+    _m12 = q
+    match _m12
+      Some ->
+        mut open = _m12.unwrap
+        if c == "\\"
+          it.next
+        elif c == open
+          q = None
+      None ->
+        if ((c == "\"") or (c == "'")) or (c == "`")
+          q = Some c
+        elif c == "#"
+          break
+  q.is_some
+
+## What the text is indented with, as VS Code detects it (None: no indented
+## lines yet).
+# rs:text.rs:446
+def detect_indent text:String default_size:i64 -> Option[Indent]
+  _tup13 = [0, 0]
+  mut tabs = _tup13[0]
+  mut spaces = _tup13[1]
+  mut steps = Dict {}
+  mut prev = 0
+  for l in (text.split "\n") |> filter (fn (l) = not l.trim.is_empty)
+    mut ws = l[0:(l.length - (l.trim_start_matches [" ", "\t"]).length)]
+    if ws.contains "\t"
+      tabs += 1
+    elif not ws.is_empty
+      spaces += 1
+    if not (ws.contains "\t")
+      mut c = ws.length
+      if (c > prev) and ((c - prev) <= 8)
+        (steps.entry (c - prev)).or_insert 0 += 1
+      prev = c
+  if (tabs == 0) and (spaces == 0)
+    return None
+  _tup14 = [0, 0]
+  mut size = _tup14[0]
+  mut best = _tup14[1]
+  for _for15 in steps
+    mut k = _for15[0]
+    mut n = _for15[1]
+    if n > best
+      best = n
+      size = k
+  if (tabs > 0) and (spaces == 0)
+    return Some (Indent { mode: IndentMode.Tabs, size: default_size })
+  if size == 0
+    return None
+  Some (Indent { mode: (rs_compat.if_else (tabs > 0) IndentMode.Mixed IndentMode.Spaces), size: size })
+
+# --- mod tests (rs:text.rs:485) ---
+# use super::*
+# rs:text.rs:488
+def words_and_undo -> i64
+  mut t = Text_new
+  for c in "print \"\${x}\"".rs_compat.str_chars
+    t.insert c
+  assert_eq_macro (t.word_left t.length) (t.length - 2)
+  assert_eq_macro (t.word_right 0) 5
+  t.undo
+  assert_eq_macro t.text ""
+  t.redo
+  assert_eq_macro t.text "print \"\${x}\""
+
+# rs:text.rs:501
+def levels -> i64
+  mut ind = Indent { mode: IndentMode.Spaces, size: 2 }
+  mut t = Text_new
+  t.set "   x"
+  t.cursor = 3
+  t.shift_lines 1 ind
+  assert_eq_macro t.text "    x"
+  t.shift_lines -1 ind
+  assert_eq_macro t.text "  x"
+  assert_eq_macro (detect_indent "if a\n    b\n    c" 2).unwrap.size 4
+

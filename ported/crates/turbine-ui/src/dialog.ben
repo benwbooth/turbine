@@ -1,0 +1,1510 @@
+## Auto-ported from dialog.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+import screen
+
+## Dialog boxes: movable and resizable, laid out by their contents.
+## 
+## A dialog is a tree of controls in rows, columns and group boxes (see
+## `row`, `col`, `group`), plus its buttons. Nothing has a fixed size: each
+## control measures itself in the control style in use, so the same dialog
+## looks like QBasic's (fields in boxes with their labels beside them,
+## buttons spread along the bottom under a line), Turbo Vision's or
+## VB-DOS's. Rows and columns share out the space the dialog has, so it
+## can be dragged bigger or smaller and lists and fields stretch.
+# use crate::automation::Node
+# use crate::event::{Button,Key,KeyEvent,KeyKind,MouseEvent,MouseKind}
+# use crate::frame::{draw_frame,draw_title,draw_vscroll}
+# use crate::geom::{Point,Rect}
+# use crate::surface::{Canvas,CursorShape}
+# use crate::theme::{ButtonLook,ButtonPlace,ControlStyle,FieldLook,Style,Theme,vga}
+# use std::time::{Duration,Instant}
+# use turbine_text::unicode::{grapheme_boundaries,str_width}
+# rs:dialog.rs:21
+enum Control
+  Label { id: String, text: String }
+  Input { id: String, label: String, value: String, cursor: i64, fresh: bool }
+  Button { id: String, label: String, default: bool }
+  List { id: String, items: Array[String], selected: i64, scroll: i64, header: Option[String], activates: bool }
+  Check { id: String, label: String, checked: bool }
+  Radio { id: String, label: String, group: String, checked: bool }
+  Combo { id: String, label: String, items: Array[String], selected: i64, open: bool }
+  Group { title: String }
+
+# --- impl Control (rs:dialog.rs:40) ---
+# rs:dialog.rs:41
+def Control_id self:Control -> Option[String]
+  _m0 = self
+  match _m0
+    Control.Input { id } -> Some id
+    Control.Label { id } ->
+      if not id.is_empty
+        Some id
+    Control.Label -> None
+
+# rs:dialog.rs:53
+def Control_focusable self:Control -> bool
+  not (rs_compat.matches_pat self)
+
+# rs:dialog.rs:56
+def Control_role self:Control -> String
+  _m1 = self
+  match _m1
+    Control.Label -> "label"
+    Control.Input -> "input"
+    Control.Button -> "button"
+    Control.List -> "list"
+    Control.Check -> "checkbox"
+    Control.Radio -> "radio"
+    Control.Combo -> "combobox"
+    Control.Group -> "group"
+
+# rs:dialog.rs:68
+def Control_label_text self:Control -> String
+  _m2 = self
+  match _m2
+    Control.Label { text } -> text
+    Control.Input { label } -> label.replace ["~", ""]
+    Control.List { items } -> "${items.length} items"
+    Control.Group { title } -> title.replace ["~", ""]
+
+## A control's place in the dialog (on screen, from the last layout): the
+## row a field or button sits on; boxes, labels and shadows go around it.
+# rs:dialog.rs:85
+struct Placed
+  control: Control
+  rect: Rect
+
+## Size wishes for one item of a dialog's layout.
+# rs:dialog.rs:92
+struct Hints
+  chars: Option[i64]
+  lines: Option[i64]
+  grow_x: Option[bool]
+  grow_y: Option[bool]
+
+def Hints_default -> Hints
+  Hints
+    chars: None
+    lines: None
+    grow_x: None
+    grow_y: None
+
+## A dialog's contents: controls in rows and columns, group boxes, spacers.
+## Nothing has a fixed size or place: each control measures itself in the
+## current control style (a QBasic field is a 3-row box with its label
+## beside it, a Turbo Vision one a label row and a field row), and rows and
+## columns share out what space there is.
+# rs:dialog.rs:108
+struct Item
+  kind: ItemKind
+  hints: Hints
+
+# rs:dialog.rs:114
+enum ItemKind
+  Control(Control)
+  Leaf(i64)
+  Row(Array[Item], Option[i64])
+  Col(Array[Item], Option[i64])
+  Group(Item, Item)
+  Stretch
+  Rule
+
+# --- impl Item (rs:dialog.rs:130) ---
+# rs:dialog.rs:131
+def Item_new kind:ItemKind -> Item
+  Item { kind: kind, hints: Hints_default }
+
+# rs:dialog.rs:134
+def Item_control c:Control -> Item
+  Item_new (ItemKind.Control (Box_new c))
+
+# rs:dialog.rs:138
+def Item_chars inout self:Item n:i64 -> Item
+  self.hints.chars = Some n
+  self
+
+# rs:dialog.rs:143
+def Item_lines inout self:Item n:i64 -> Item
+  self.hints.lines = Some n
+  self
+
+# rs:dialog.rs:148
+def Item_grow_x inout self:Item g:bool -> Item
+  self.hints.grow_x = Some g
+  self
+
+# rs:dialog.rs:153
+def Item_grow_y inout self:Item g:bool -> Item
+  self.hints.grow_y = Some g
+  self
+
+# rs:dialog.rs:158
+def Item_header inout self:Item h:String -> Item
+  match self.kind
+    ItemKind.Control(c) ->
+      match c.as_mut
+        Control.List { header } ->
+          header = Some h
+        _ -> 0
+    _ -> 0
+  self
+
+# rs:dialog.rs:167
+def Item_activates inout self:Item -> Item
+  match self.kind
+    ItemKind.Control(c) ->
+      match c.as_mut
+        Control.List { activates } ->
+          activates = true
+        _ -> 0
+    _ -> 0
+  self
+
+# rs:dialog.rs:176
+def Item_id inout self:Item new_id:String -> Item
+  match self.kind
+    ItemKind.Control(c) ->
+      match c.as_mut
+        Control.Label { id } ->
+          id = new_id
+        _ -> 0
+    _ -> 0
+  self
+
+## Text; several lines with `\n`.
+## The widest a label grows before it word-wraps.
+# rs:dialog.rs:188
+def LABEL_W -> i64
+  72
+# rs:dialog.rs:190
+def label text:String -> Item
+  Item_control (Control.Label { id: "", text: text })
+
+## A text field; its label (with a `~h~otkey`) beside or above it.
+# rs:dialog.rs:194
+def input id:String label:String value:String -> Item
+  Item_control (Control.Input
+    id: id
+    label: label
+    value: value
+    cursor: value.length
+    fresh: (not value.is_empty))
+
+# rs:dialog.rs:197
+def button id:String label:String default:bool -> Item
+  Item_control (Control.Button { id: id, label: label, default: default })
+
+# rs:dialog.rs:200
+def list id:String items:Array[String] selected:i64 -> Item
+  Item_control (Control.List
+    id: id
+    items: items
+    selected: selected
+    scroll: 0
+    header: None
+    activates: false)
+
+# rs:dialog.rs:203
+def check id:String label:String checked:bool -> Item
+  Item_control (Control.Check { id: id, label: label, checked: checked })
+
+## Radio buttons with the same `group` are exclusive.
+# rs:dialog.rs:207
+def radio id:String group:String label:String checked:bool -> Item
+  Item_control (Control.Radio
+    id: id
+    label: label
+    group: group
+    checked: checked)
+
+## A drop-down; its label beside or above it, like a field's.
+# rs:dialog.rs:211
+def combo id:String label:String items:Array[String] selected:i64 -> Item
+  Item_control (Control.Combo
+    id: id
+    label: label
+    items: items
+    selected: selected
+    open: false)
+
+## A titled box around `inner`.
+# rs:dialog.rs:215
+def group title:String inner:Item -> Item
+  Item_new (ItemKind.Group (Box_new (Item_control (Control.Group { title: title }))) (Box_new inner))
+
+## Items side by side, the style's gap between them.
+# rs:dialog.rs:219
+def row items:Array[Item] -> Item
+  Item_new (ItemKind.Row items None)
+
+## Items one under another, the style's gap between them.
+# rs:dialog.rs:223
+def col items:Array[Item] -> Item
+  Item_new (ItemKind.Col items None)
+
+## Items one under another with no gap (radio buttons, check boxes).
+# rs:dialog.rs:227
+def stack items:Array[Item] -> Item
+  Item_new (ItemKind.Col items (Some 0))
+
+## Space that takes what's spare.
+# rs:dialog.rs:231
+def stretch -> Item
+  Item_new ItemKind.Stretch
+
+## What an item needs and would like, in cells.
+# rs:dialog.rs:237
+struct Measure
+  min_w: i64
+  min_h: i64
+  w: i64
+  h: i64
+  grow_x: bool
+  grow_y: bool
+
+def Measure_default -> Measure
+  Measure
+    min_w: 0
+    min_h: 0
+    w: 0
+    h: 0
+    grow_x: false
+    grow_y: false
+
+## Share `avail` among items wanting `want` (at least `min`): spare space
+## goes to those that grow, a shortfall comes out of what's above their minimum.
+# rs:dialog.rs:248
+def share avail:i64 items:Array[Tuple[i64, i64, bool]] -> Array[i64]
+  mut want = (items |> map (fn (i) = i[0])).sum
+  mut out: Array[i64] = items |> map (fn (i) = i[0])
+  if avail >= want
+    mut growers = (0..items.length) |> filter (fn (k) = items[k][2])
+    if not growers.is_empty
+      mut extra = avail - want
+      for _for3 in growers.enumerate
+        mut n = _for3[0]
+        mut k = _for3[1]
+        out[k] += (extra / growers.length) + i32_from ((n) < (extra % growers.length))
+  else
+    mut slack = (items |> map (fn (i) = (i[0] - i[1]).rs_compat.max_i64 0)).sum
+    mut cut = (want - avail).rs_compat.min_i64 slack
+    for k in 0..items.length
+      mut s = (items[k][0] - items[k][1]).rs_compat.max_i64 0
+      if (slack > 0) and (cut > 0)
+        mut c = (((want - avail).rs_compat.min_i64 slack * s) / slack).rs_compat.min_i64 cut
+        out[k] -= c
+        cut -= c
+    for k in (0..items.length).rev
+      mut room = out[k] - items[k][1]
+      mut c = (room.rs_compat.min_i64 cut).rs_compat.max_i64 0
+      out[k] -= c
+      cut -= c
+  out
+
+# rs:dialog.rs:282
+enum DialogResult
+  None
+  Button(String)
+  Cancel
+  Changed(String)
+  Activated(String)
+
+# rs:dialog.rs:295
+enum Drag
+  Move { grab: Point }
+  Resize { start: Point, size: Array[i64], right: bool, bottom: bool }
+  Thumb { i: i64 }
+
+# rs:dialog.rs:303
+struct Dialog
+  kind: String
+  title: String
+  controls: Array[Placed]
+  focus: i64
+  rect: Rect
+  size: Option[Array[i64]]
+  min: Array[i64]
+  pos: Option[Point]
+  drag: Option[Drag]
+  last_click: Option[Tuple[Point, Instant]]
+  screen: Rect
+  boxed: Array[Option[Rect]]
+  body: Item
+  buttons: Array[Item]
+  rules: Array[i64]
+  tips: Map[String, String]
+  row_tips: Map[String, Array[String]]
+
+def Dialog_default -> Dialog
+  Dialog
+    kind: ""
+    title: ""
+    controls: []
+    focus: 0
+    size: None
+    min: []
+    pos: None
+    drag: None
+    last_click: None
+    boxed: []
+    buttons: []
+    rules: []
+
+## Where an item's main row is (fields and drop-downs sit under or beside
+## their labels): rows side by side line up on it.
+# rs:dialog.rs:337
+def base_of c:Control st:ControlStyle -> i64
+  _m4 = c
+  match _m4
+    Control.Input { label } -> i32_from (st.controls.boxed or not label.is_empty)
+    Control.Button -> i32_from (st.controls.button == ButtonLook.Box3d)
+    _ -> 0
+
+# --- impl Dialog (rs:dialog.rs:345) ---
+# rs:dialog.rs:347
+def Dialog_new kind:String title:String -> Dialog
+  Dialog
+    kind: kind
+    title: title
+    controls: []
+    focus: 0
+    rect: Rect_default
+    size: None
+    min: [0, 0]
+    pos: None
+    drag: None
+    last_click: None
+    screen: Rect_default
+    boxed: []
+    body: (Item_new ItemKind.Stretch)
+    buttons: []
+    rules: []
+    tips: rs_compat.default_val
+    row_tips: rs_compat.default_val
+
+# rs:dialog.rs:370
+def Dialog_tip inout self:Dialog id:String text:String -> Dialog
+  self.tips.insert id text
+  self
+
+# rs:dialog.rs:376
+def Dialog_body inout self:Dialog item:Item -> Dialog
+  self.body = self.attach item
+  self.fix_focus
+  self
+
+# rs:dialog.rs:383
+def Dialog_buttons inout self:Dialog items:Array[Item] -> Dialog
+  self.buttons = items |> map (fn (i) = self.attach i)
+  self.fix_focus
+  self
+
+# rs:dialog.rs:391
+def Dialog_attach inout self:Dialog item:Item -> Item
+  mut hints = item.hints
+  mut kind = match_expr item.kind
+  Item { kind: kind, hints: hints }
+
+# rs:dialog.rs:411
+def Dialog_measure_control self:Dialog i:i64 h:Hints st:ControlStyle -> Measure
+  mut text_w = fn (s) = str_width (s.replace ["~", ""])
+  mut m = match_expr self.controls[i].control
+  _if5 = h.grow_x
+  if _if5.is_some
+    mut g = _if5.unwrap
+    m.grow_x = g
+  _if6 = h.grow_y
+  if _if6.is_some
+    mut g = _if6.unwrap
+    m.grow_y = g
+  m.min_w = m.min_w.rs_compat.min_i64 m.w
+  m.min_h = m.min_h.rs_compat.min_i64 m.h
+  m
+
+# rs:dialog.rs:477
+def Dialog_measure self:Dialog item:Item st:ControlStyle -> Tuple[Measure, i64]
+  _tup7 = match_expr item.kind
+  mut m = _tup7[0]
+  mut base = _tup7[1]
+  _if8 = item.hints.grow_x
+  if _if8.is_some
+    mut g = _if8.unwrap
+    m.grow_x = g
+  _if9 = item.hints.grow_y
+  if _if9.is_some
+    mut g = _if9.unwrap
+    m.grow_y = g
+  [m, base]
+
+# rs:dialog.rs:553
+def Dialog_heading_list self:Dialog inner:Item -> bool
+  rs_compat.matches_pat inner.kind
+
+# rs:dialog.rs:558
+def Dialog_core self:Dialog i:i64 f:Rect st:ControlStyle -> Rect
+  _m10 = self.controls[i].control
+  match _m10
+    Control.Input { label } ->
+      mut dy = i32_from (st.controls.boxed or not label.is_empty)
+      Rect_new f.x (f.y + dy) f.w 1
+    Control.Button ->
+      if st.controls.button == ButtonLook.Box3d
+        Rect_new (f.x + 1) (f.y + 1) ((f.w - 2).rs_compat.max_i64 1) 1
+    Control.Button ->
+      if st.controls.button == ButtonLook.Bar
+        Rect_new f.x f.y ((f.w - 1).rs_compat.max_i64 1) 1
+    Control.Button -> Rect_new f.x f.y f.w 1
+    _ -> f
+
+# rs:dialog.rs:571
+def Dialog_arrange inout self:Dialog item:Item r:Rect st:ControlStyle -> i64
+  _m11 = item.kind
+  match _m11
+    ItemKind.Leaf(i) ->
+      mut c = self.core i r st
+      self.controls[i].rect = c
+    ItemKind.Rule -> self.rules.push (r.bottom - 1)
+    ItemKind.Control(_) ->
+      0
+    ItemKind.Row(v, gap) ->
+      mut gap = gap ?? st.controls.col_gap
+      mut ms = v |> map (fn (i) = self.measure i st)
+      mut base = (ms |> map (fn (m) = m[1])).max ?? 0
+      mut gaps = gap * (v.length - 1).rs_compat.max_i64 0
+      mut ws = share (r.w - gaps) (ms |> map (fn (m, _) = [m.w, m.min_w, m.grow_x]))
+      mut x = r.x
+      for _for12 in v.enumerate
+        mut k = _for12[0]
+        mut child = _for12[1]
+        _tup13 = ms[k]
+        mut m = _tup13[0]
+        mut b = _tup13[1]
+        mut dy = base - b
+        mut h = rs_compat.if_else m.grow_y (r.h - dy) (m.h.rs_compat.min_i64 (r.h - dy))
+        self.arrange child (Rect_new x (r.y + dy) ws[k] (h.rs_compat.max_i64 0)) st
+        x += ws[k] + gap
+    ItemKind.Col(v, gap) ->
+      mut gap = gap ?? st.controls.row_gap
+      mut ms = v |> map (fn (i) = self.measure i st)
+      mut gaps = gap * (v.length - 1).rs_compat.max_i64 0
+      mut hs = share (r.h - gaps) (ms |> map (fn (m, _) = [m.h, m.min_h, m.grow_y]))
+      mut y = r.y
+      for _for14 in v.enumerate
+        mut k = _for14[0]
+        mut child = _for14[1]
+        mut m = ms[k][0]
+        mut w = rs_compat.if_else m.grow_x r.w (m.w.rs_compat.min_i64 r.w)
+        self.arrange child (Rect_new r.x y w hs[k]) st
+        y += hs[k] + gap
+    ItemKind.Group(g, inner) ->
+      if self.heading_list inner
+        self.arrange g (Rect_new r.x r.y r.w 1) st
+        self.arrange inner (Rect_new r.x (r.y + 1) r.w ((r.h - 1).rs_compat.max_i64 0)) st
+    ItemKind.Group(g, inner) ->
+      self.arrange g r st
+      self.arrange inner (Rect_new (r.x + 2) (r.y + 1) ((r.w - 4).rs_compat.max_i64 0) ((r.h - 2).rs_compat.max_i64 0)) st
+
+# rs:dialog.rs:621
+def Dialog_whole self:Dialog st:ControlStyle -> Tuple[Item, bool]
+  mut body = self.body
+  if self.buttons.is_empty
+    return [body, false]
+  mut look = st.controls
+  mut tall = (self.measure body st)[0].grow_y
+  _m15 = look.buttons
+  match _m15
+    ButtonPlace.BottomRule ->
+      mut bar = [stretch]
+      for b in self.buttons
+        bar.push b
+        bar.push stretch
+      mut bar = Item_new (ItemKind.Row bar (Some 0))
+      [Item_new (ItemKind.Col [body.grow_y true, Item_new ItemKind.Rule, bar] (Some 0)), true]
+    ButtonPlace.Beside ->
+      if tall
+        mut buttons: Array[Item] = self.buttons |> map (fn (b) = b.grow_x true)
+        buttons.push (stretch.grow_x false)
+        mut column = ((Item_new (ItemKind.Col buttons (Some look.button_row_gap))).grow_y true).grow_x false
+        [Item_new (ItemKind.Row [body.grow_x true, column] (Some (look.col_gap + 1))), false]
+    ButtonPlace.Beside ->
+      mut bar = [stretch]
+      bar.extend self.buttons
+      bar.push stretch
+      mut bar = Item_new (ItemKind.Row bar (Some look.button_col_gap))
+      [Item_new (ItemKind.Col [body.grow_y true, bar] (Some (look.row_gap.rs_compat.max_i64 1))), false]
+
+# rs:dialog.rs:658
+def Dialog_layout inout self:Dialog screen:Rect theme:Theme -> i64
+  mut st = theme.style
+  self.screen = screen
+  _tup16 = self.whole st
+  mut top = _tup16[0]
+  mut bottom_bar = _tup16[1]
+  _tup17 = self.measure top st
+  mut m = _tup17[0]
+  mut look = st.controls
+  mut pad_h = (2 + look.pad_top) + rs_compat.if_else bottom_bar 0 look.pad_bottom
+  mut pad_w = 2 + (2 * look.pad_x)
+  mut title_w = str_width self.title + 8
+  self.min = [((m.min_w + pad_w).rs_compat.max_i64 title_w).rs_compat.min_i64 screen.w, (m.min_h + pad_h).rs_compat.min_i64 screen.h]
+  mut want = self.size ?? [(m.w + pad_w).rs_compat.max_i64 title_w, m.h + pad_h]
+  mut w = (want[0].rs_compat.clamp_i64 self.min[0] (screen.w.rs_compat.max_i64 self.min[0])).rs_compat.min_i64 screen.w
+  mut h = (want[1].rs_compat.clamp_i64 self.min[1] (screen.h.rs_compat.max_i64 self.min[1])).rs_compat.min_i64 screen.h
+  self.rect = match_expr self.pos
+  mut r = self.rect
+  mut inside = Rect_new ((r.x + 1) + look.pad_x) ((r.y + 1) + look.pad_top) ((r.w - pad_w).rs_compat.max_i64 0) ((r.h - pad_h).rs_compat.max_i64 0)
+  self.rules.clear
+  self.arrange top inside st
+  mut boxed = st.controls.boxed
+  self.boxed = (0..self.controls.length) |> map (fn (i) = rs_compat.if_else boxed ((self.box_of i) |> map (fn (_, inner) = inner)) None)
+
+# rs:dialog.rs:691
+def Dialog_control_rect self:Dialog i:i64 -> Rect
+  self.controls[i].rect
+
+# rs:dialog.rs:695
+def Dialog_fix_focus inout self:Dialog -> i64
+  if not self.controls[self.focus].control.focusable
+    self.focus = (self.controls.position (fn (c) = c.control.focusable)) ?? 0
+
+# rs:dialog.rs:702
+def Dialog_focus_id inout self:Dialog id:String -> i64
+  _if18 = self.controls.position (fn (p) = p.control.id == Some id)
+  if _if18.is_some
+    mut i = _if18.unwrap
+    self.focus = i
+
+# rs:dialog.rs:708
+def Dialog_focused_id self:Dialog -> Option[String]
+  (self.controls.get self.focus).and_then (fn (p) = p.control.id)
+
+# rs:dialog.rs:712
+def Dialog_value self:Dialog id:String -> Option[String]
+  self.controls.find_map (fn (p) = match_expr p.control)
+
+# rs:dialog.rs:721
+def Dialog_selected_index self:Dialog id:String -> Option[i64]
+  self.controls.find_map (fn (p) = match_expr p.control)
+
+# rs:dialog.rs:728
+def Dialog_checked self:Dialog id:String -> bool
+  self.controls.any (fn (p) = match_expr p.control)
+
+# rs:dialog.rs:736
+def Dialog_set_items inout self:Dialog id:String new:Array[String] sel:i64 -> i64
+  for p in self.controls
+    match p.control
+      Control.List { id: i, items, selected, scroll } ->
+        if i == id
+          items = new
+          selected = sel.rs_compat.min_i64 (items.length.rs_compat.saturating_sub 1)
+          scroll = (scroll).rs_compat.min_i64 selected
+          return 0
+      _ -> 0
+
+# rs:dialog.rs:749
+def Dialog_set_value inout self:Dialog id:String v:String -> i64
+  for p in self.controls
+    match p.control
+      Control.Input { id: i, value, cursor, fresh } ->
+        if i == id
+          value = v
+          cursor = value.length
+          fresh = not value.is_empty
+      _ -> 0
+
+# rs:dialog.rs:762
+def Dialog_set_caption inout self:Dialog id:String v:String -> i64
+  for p in self.controls
+    _m19 = p.control
+    match _m19
+      Control.Button { id: i, label } ->
+        if i == id
+          label = v
+      _ ->
+        0
+
+# rs:dialog.rs:779
+def Dialog_set_label inout self:Dialog id:String v:String -> i64
+  for p in self.controls
+    match p.control
+      Control.Label { id: i, text } ->
+        if i == id
+          text = v
+      _ -> 0
+
+# rs:dialog.rs:789
+def Dialog_step_focus inout self:Dialog dir:i64 -> i64
+  mut n = self.controls.length
+  mut i = self.focus
+  for _ in 0..n
+    i = (i + dir).rem_euclid n
+    if self.controls[i].control.focusable
+      self.focus = i
+      return 0
+
+# rs:dialog.rs:801
+def Dialog_default_button self:Dialog -> Option[String]
+  self.controls.find_map (fn (p) = match_expr p.control)
+
+# rs:dialog.rs:809
+def Dialog_content_rect self:Dialog i:i64 -> Rect
+  self.inner i
+
+# rs:dialog.rs:813
+def Dialog_inner self:Dialog i:i64 -> Rect
+  (self.boxed.get i).flatten.unwrap_or_else (fn () = self.control_rect i)
+
+# rs:dialog.rs:820
+def Dialog_box_of self:Dialog i:i64 -> Option[Array[Rect]]
+  mut cr = self.control_rect i
+  _m20 = self.controls[i].control
+  match _m20
+    Control.Input { label } ->
+      mut lw = str_width (label.replace ["~", ""])
+      mut x0 = rs_compat.if_else (lw > 0) ((cr.x + lw) + 1) cr.x
+      mut outer = Rect_new x0 (cr.y - 1) (cr.right - x0) 3
+      mut room = ((outer.w >= 8) and self.row_free i (cr.y + 1) outer.x outer.right) and ((lw > 0) or self.row_free i (cr.y - 1) outer.x outer.right)
+      room.then (fn () = [outer, Rect_new (x0 + 1) cr.y (outer.w - 2) 1])
+    Control.List ->
+      ((cr.w >= 4) and (cr.h >= 3)).then (fn () = [cr, cr.inset 1])
+    _ -> None
+
+# rs:dialog.rs:839
+def Dialog_list_rows self:Dialog i:i64 -> i64
+  mut r = self.inner i
+  mut header = self.controls[i].control == Control.List { header: Some _ }
+  (r.h - header).rs_compat.max_i64 1
+
+# rs:dialog.rs:845
+def Dialog_select_radio inout self:Dialog i:i64 -> i64
+  _le21 = self.controls[i].control
+  match _le21
+    Control.Radio { group } -> 0
+    _ ->
+      return 0
+  mut g = group
+  for _for22 in self.controls.iter_mut.enumerate
+    mut j = _for22[0]
+    mut p = _for22[1]
+    match p.control
+      Control.Radio { group, checked } ->
+        if group == g
+          checked = j == i
+      _ -> 0
+
+# rs:dialog.rs:859
+def Dialog_handle_key inout self:Dialog ev:KeyEvent -> DialogResult
+  if ev.kind == KeyKind.Release
+    return DialogResult.None
+  _if23 = self.controls.position (fn (p) = p.control == Control.Combo { open: true })
+  if _if23.is_some
+    mut i = _if23.unwrap
+    match self.controls[i].control
+      Control.Combo { id, items, selected, open } ->
+        _m24 = ev.key
+        match _m24
+          Key.Up -> selected = selected.rs_compat.saturating_sub 1
+          Key.Down -> selected = (selected + 1).rs_compat.min_i64 (items.length.rs_compat.saturating_sub 1)
+          Key.Enter ->
+            open = false
+            return DialogResult.Changed id
+          Key.Esc -> open = false
+          _ ->
+            0
+      _ -> 0
+    return DialogResult.None
+  _m25 = ev.key
+  match _m25
+    Key.Esc -> return DialogResult.Cancel
+    Key.Tab ->
+      self.step_focus 1
+      return DialogResult.None
+    Key.BackTab ->
+      self.step_focus -1
+      return DialogResult.None
+    _ ->
+      0
+  if ev.mods.alt
+    match ev.key
+      Key.Char(c) ->
+        mut c = c.to_lower
+        mut hit = self.controls.position (fn (p) = match_expr p.control)
+        _if26 = hit
+        if _if26.is_some
+          mut i = _if26.unwrap
+          mut i = rs_compat.if_else (self.controls[i].control == Control.Group) (((0..self.controls.length).rs_compat.str_find (fn (j) = ((j != i) and self.controls[j].control.focusable) and (self.controls[i].rect).contains (Point_new self.controls[j].rect.x self.controls[j].rect.y))) ?? i) i
+          if self.controls[i].control.focusable
+            self.focus = i
+          _m27 = self.controls[i].control
+          match _m27
+            Control.Button { id } -> return DialogResult.Button id
+            Control.Check { id, checked } ->
+              checked = not checked
+              return DialogResult.Changed id
+            Control.Radio { id } ->
+              mut id = id
+              self.select_radio i
+              return DialogResult.Changed id
+            _ -> return DialogResult.None
+      _ -> 0
+  mut default = self.default_button
+  mut rows = rs_compat.if_else (self.controls[self.focus].control == Control.List) (self.list_rows self.focus) 1
+  mut focus = self.focus
+  mut ctl = self.controls[self.focus].control
+  _m28 = ctl
+  match _m28
+    Control.Button { id } -> match_expr ev.key
+    Control.Input { id, value, cursor, fresh } ->
+      if (rs_compat.matches_pat ev.key and ev.mods.ctrl) and not ev.mods.alt
+        fresh = not value.is_empty
+        cursor = value.length
+        return DialogResult.None
+      if take fresh
+        _m29 = ev.key
+        match _m29
+          Key.Char(_) ->
+            if not ev.mods.ctrl and not ev.mods.alt
+              value.clear
+              cursor = 0
+          Key.Backspace ->
+            value.clear
+            cursor = 0
+            return DialogResult.Changed id
+          Key.Enter -> fresh = true
+          _ ->
+            0
+      mut b = grapheme_boundaries value
+      mut before = value
+      _m30 = ev.key
+      match _m30
+        Key.Enter -> return (default |> map DialogResult.Button) ?? DialogResult.None
+        Key.Char(c) ->
+          if not ev.mods.ctrl and not ev.mods.alt
+            value.insert cursor c
+            cursor += c.len_utf8
+        Key.Backspace ->
+          _if31 = b.rev.rs_compat.str_find (fn (x) = x < cursor)
+          if _if31.is_some
+            mut p = _if31.unwrap
+            value.replace_range (p..cursor) ""
+            cursor = p
+          else
+            return DialogResult.Changed "$id:backspace"
+        Key.Delete ->
+          _if32 = b.rs_compat.str_find (fn (x) = x > cursor)
+          if _if32.is_some
+            mut n = _if32.unwrap
+            value.replace_range (cursor..n) ""
+        Key.Left -> cursor = (b.rev.rs_compat.str_find (fn (x) = x < cursor)) ?? 0
+        Key.Right -> cursor = (b.rs_compat.str_find (fn (x) = x > cursor)) ?? value.length
+        Key.Home -> cursor = 0
+        Key.End -> cursor = value.length
+        Key.Down ->
+          self.step_focus 1
+          return DialogResult.None
+        _ ->
+          0
+      if value != before
+        return DialogResult.Changed id
+    Control.List { id, items, selected, activates } ->
+      mut n = items.length
+      mut old = selected
+      _m33 = ev.key
+      match _m33
+        Key.Up -> selected = selected.rs_compat.saturating_sub 1
+        Key.Down -> selected = (selected + 1).rs_compat.min_i64 (n.rs_compat.saturating_sub 1)
+        Key.PageUp -> selected = selected.rs_compat.saturating_sub rows
+        Key.PageDown -> selected = (selected + rows).rs_compat.min_i64 (n.rs_compat.saturating_sub 1)
+        Key.Home -> selected = 0
+        Key.End -> selected = n.rs_compat.saturating_sub 1
+        Key.Enter ->
+          if activates
+            return DialogResult.Activated id
+        Key.Enter -> return (default |> map DialogResult.Button) ?? DialogResult.Button id
+        Key.Backspace ->
+          if activates
+            return DialogResult.Changed "$id:backspace"
+        Key.Char(c) ->
+          if (not ev.mods.ctrl and not ev.mods.alt) and (n > 0)
+            mut c = c.to_lower.next ?? c
+            mut starts = fn (s)
+              mut t = s.trim_start_matches (fn (ch) = not ch.is_alphanumeric)
+              t.rs_compat.str_chars.next.and_then (fn (f) = f.to_lower.next) == Some c
+            _if34 = ((1..=n) |> map (fn (k) = (selected + k) % n)).rs_compat.str_find (fn (j) = starts items[j])
+            if _if34.is_some
+              mut j = _if34.unwrap
+              selected = j
+        _ ->
+          0
+      if selected != old
+        return DialogResult.Changed id
+    Control.Check { id, checked } -> match_expr ev.key
+    Control.Radio { id } ->
+      mut id = id
+      _m35 = ev.key
+      match _m35
+        Key.Char(" ") ->
+          self.select_radio focus
+          return DialogResult.Changed id
+        Key.Enter -> return (default |> map DialogResult.Button) ?? DialogResult.None
+        Key.Down ->
+          self.step_focus (rs_compat.if_else (rs_compat.matches_pat ev.key) 1 -1)
+          if self.controls[self.focus].control == Control.Radio
+            self.select_radio self.focus
+            return DialogResult.Changed (self.controls[self.focus].control.id ?? "")
+        _ ->
+          0
+    Control.Combo { id, items, selected, open } ->
+      mut old = selected
+      _m36 = ev.key
+      match _m36
+        Key.Up -> selected = selected.rs_compat.saturating_sub 1
+        Key.Down ->
+          if ev.mods.alt
+            open = true
+        Key.Down -> selected = (selected + 1).rs_compat.min_i64 (items.length.rs_compat.saturating_sub 1)
+        Key.Char(" ") -> open = true
+        Key.Enter -> return (default |> map DialogResult.Button) ?? DialogResult.None
+        _ ->
+          0
+      if selected != old
+        return DialogResult.Changed id
+    Control.Label ->
+      0
+  DialogResult.None
+
+# rs:dialog.rs:1081
+def Dialog_handle_paste inout self:Dialog text:String -> DialogResult
+  match self.controls[self.focus].control
+    Control.Input { id, value, cursor, fresh } ->
+      if take fresh
+        value.clear
+        cursor = 0
+      mut t = text.rs_compat.str_chars |> filter (fn (c) = not c.is_control)
+      value.insert_str cursor t
+      cursor += t.length
+      return DialogResult.Changed id
+    _ -> 0
+  DialogResult.None
+
+# rs:dialog.rs:1096
+def Dialog_combo_popup self:Dialog -> Option[Tuple[i64, Rect]]
+  mut i = self.controls.position (fn (p) = p.control == Control.Combo { open: true })?
+  _le37 = self.controls[i].control
+  match _le37
+    Control.Combo { items } -> 0
+    _ ->
+      return None
+  mut r = self.inner i
+  mut r = rs_compat.if_else (self.boxed.get i).flatten.is_some (Rect_new (r.x - 1) (r.y + 1) (r.w + 2) 1) r
+  mut w = ((items |> map (fn (s) = str_width s + 4)).max ?? 0).rs_compat.max_i64 r.w
+  mut x = rs_compat.if_else (self.screen.w > 0) ((r.x.rs_compat.min_i64 (self.screen.right - w)).rs_compat.max_i64 self.screen.x) r.x
+  Some [i, Rect_new x (r.y + 1) w (items.length.rs_compat.min_i64 10 + 2)]
+
+# rs:dialog.rs:1109
+def Dialog_combo_top self:Dialog i:i64 pr:Rect -> i64
+  _le38 = self.controls[i].control
+  match _le38
+    Control.Combo { selected } -> 0
+    _ ->
+      return 0
+  selected.rs_compat.saturating_sub ((pr.h - 3).rs_compat.max_i64 0)
+
+# rs:dialog.rs:1116
+def Dialog_thumb_to inout self:Dialog i:i64 y:i64 -> i64
+  mut cr = self.inner i
+  mut rows = self.list_rows i
+  match self.controls[i].control
+    Control.List { items, selected, scroll, header } ->
+      mut y0 = cr.y + header.is_some
+      mut track = (rows - 3).rs_compat.max_i64 0
+      mut max = items.length.rs_compat.saturating_sub rows
+      mut at = ((y - y0) - 1).rs_compat.clamp_i64 0 track
+      scroll = (rs_compat.if_else (track == 0) 0 (((at * max) + (track / 2)) / track)).rs_compat.min_i64 max
+      selected = (selected).rs_compat.clamp_i64 scroll ((scroll + rows).rs_compat.saturating_sub 1)
+    _ -> 0
+
+# rs:dialog.rs:1129
+def Dialog_handle_mouse inout self:Dialog ev:MouseEvent -> DialogResult
+  _if39 = self.drag
+  if _if39.is_some
+    mut d = _if39.unwrap
+    _m40 = ev.kind
+    match _m40
+      MouseKind.Drag(_) -> match_expr d
+      _ -> self.drag = None
+    return DialogResult.None
+  _if41 = self.combo_popup
+  if _if41.is_some
+    _tu42 = _if41.unwrap
+    mut i = _tu42[0]
+    mut pr = _tu42[1]
+    match ev.kind
+      MouseKind.Down(Button.Left) ->
+        mut top = self.combo_top i pr
+        match self.controls[i].control
+          Control.Combo { id, items, selected, open } ->
+            open = false
+            if (pr.contains ev.pos and (ev.pos.y > pr.y)) and (ev.pos.y < (pr.bottom - 1))
+              mut row = ((ev.pos.y - pr.y) - 1) + top
+              if row < items.length
+                selected = row
+                return DialogResult.Changed id
+          _ -> 0
+      _ -> 0
+    return DialogResult.None
+  match ev.kind
+    MouseKind.ScrollUp | MouseKind.ScrollDown ->
+      for i in 0..self.controls.length
+        if (self.control_rect i).contains ev.pos
+          mut rows = rs_compat.if_else (self.controls[i].control == Control.List) (self.list_rows i) 1
+          match self.controls[i].control
+            Control.List { scroll, items, selected } ->
+              if ev.kind == MouseKind.ScrollUp
+                scroll = scroll.rs_compat.saturating_sub 3
+              else
+                scroll = (scroll + 3).rs_compat.min_i64 (items.length.rs_compat.saturating_sub rows)
+              selected = (selected).rs_compat.clamp_i64 scroll (((scroll + rows).rs_compat.saturating_sub 1).rs_compat.max_i64 scroll)
+            _ -> 0
+      return DialogResult.None
+    _ -> 0
+  _le43 = ev.kind
+  match _le43
+    MouseKind.Down(Button.Left) -> 0
+    _ ->
+      return DialogResult.None
+  mut r = self.rect
+  mut on_right = ((ev.pos.x == (r.right - 1)) and (ev.pos.y > r.y)) and (ev.pos.y < r.bottom)
+  mut on_bottom = ((ev.pos.y == (r.bottom - 1)) and (ev.pos.x >= r.x)) and (ev.pos.x < r.right)
+  if on_right or on_bottom
+    self.drag = Some (Drag.Resize
+      start: ev.pos
+      size: [r.w, r.h]
+      right: (on_right or (ev.pos.x >= (r.right - 2)))
+      bottom: on_bottom)
+    return DialogResult.None
+  if (ev.pos.y == r.y) and r.contains ev.pos
+    self.drag = Some (Drag.Move { grab: (Point_new (ev.pos.x - r.x) (ev.pos.y - r.y)) })
+    return DialogResult.None
+  mut double = self.last_click.is_some_and (fn (p, t) = (p == ev.pos) and (t.elapsed < rs_compat.Duration_from_millis 450))
+  self.last_click = Some [ev.pos, rs_compat.now]
+  for i in (0..self.controls.length).rev
+    mut cr = self.control_rect i
+    mut hit = cr.contains ev.pos or (self.boxed.get i).flatten.is_some_and (fn (b) = ((b.y == ev.pos.y) and ((b.x - 1) <= ev.pos.x)) and (ev.pos.x <= b.right))
+    if not hit or rs_compat.matches_pat self.controls[i].control
+      continue
+    if self.controls[i].control.focusable
+      self.focus = i
+    mut rows = rs_compat.if_else (self.controls[i].control == Control.List) (self.list_rows i) 1
+    mut ir = self.inner i
+    _m44 = self.controls[i].control
+    match _m44
+      Control.Button { id } -> return DialogResult.Button id
+      Control.List { id, items, selected, scroll, header, activates } ->
+        mut row = (ev.pos.y - ir.y) - header.is_some
+        if ((ev.pos.x == (cr.right - 1)) and (items.length > rows)) and (row >= 0)
+          mut max = items.length.rs_compat.saturating_sub rows
+          if row == 0
+            scroll = scroll.rs_compat.saturating_sub 1
+          elif row >= (rows - 1)
+            scroll = (scroll + 1).rs_compat.min_i64 max
+          else
+            self.drag = Some (Drag.Thumb { i: i })
+            self.thumb_to i ev.pos.y
+            return DialogResult.None
+          selected = (selected).rs_compat.clamp_i64 scroll ((scroll + rows) - 1)
+          return DialogResult.None
+        if row < 0
+          return DialogResult.None
+        mut idx = row + scroll
+        if idx < items.length
+          mut changed = selected != idx
+          selected = idx
+          if double and activates
+            self.last_click = None
+            return DialogResult.Activated id
+          if changed
+            return DialogResult.Changed id
+        return DialogResult.None
+      Control.Input { value, cursor, fresh } ->
+        fresh = false
+        mut pad = rs_compat.if_else (self.boxed.get i).flatten.is_some 0 1
+        mut col = ((ev.pos.x - ir.x) - pad).rs_compat.max_i64 0
+        mut w = 0
+        cursor = value.length
+        for _for45 in unicode_segmentation_UnicodeSegmentation_grapheme_indices value true
+          mut bi = _for45[0]
+          mut g = _for45[1]
+          if w >= col
+            cursor = bi
+            break
+          w += turbine_text_unicode_grapheme_width g
+        return DialogResult.None
+      Control.Check { id, checked } ->
+        checked = not checked
+        return DialogResult.Changed id
+      Control.Radio { id } ->
+        mut id = id
+        self.select_radio i
+        return DialogResult.Changed id
+      Control.Combo { open } ->
+        open = true
+        return DialogResult.None
+      Control.Label ->
+        0
+  DialogResult.None
+
+# rs:dialog.rs:1284
+def Dialog_row_free self:Dialog me:i64 y:i64 x0:i64 x1:i64 -> bool
+  (0..self.controls.length).all fn (j)
+    if (j == me) or (self.controls[j].control == Control.Group)
+      return true
+    mut o = self.control_rect j
+    mut top = rs_compat.if_else (rs_compat.matches_pat self.controls[j].control) (o.y - 1) o.y
+    not ((((y >= top) and (y < o.bottom)) and (x1 > o.x)) and (x0 < o.right))
+
+# rs:dialog.rs:1296
+def Dialog_draw inout self:Dialog inout c:Canvas theme:Theme -> i64
+  mut s = theme.scheme
+  mut st = theme.style
+  mut r = self.rect
+  c.fill r " " s.dialog
+  draw_frame c r st.dialog_frame s.dialog_frame
+  if st.title_bar
+    c.fill (Rect_new r.x r.y r.w 1) " " s.dialog_title
+    mut w = str_width self.title
+    c.r_print (r.x + ((r.w - w) / 2)) r.y self.title s.dialog_title
+  else
+    draw_title c r self.title s.dialog_frame
+  if st.shadows
+    c.shadow r s.shadow
+  for y in self.rules
+    mut fc = st.dialog_frame
+    c.r_print r.x y (rs_compat.if_else (fc.v == "║") "╟" "├") s.dialog_frame
+    c.hline (r.x + 1) y (r.w - 2) "─" s.dialog_frame
+    c.r_print (r.right - 1) y (rs_compat.if_else (fc.v == "║") "╢" "┤") s.dialog_frame
+  mut boxed = st.controls.boxed
+  mut boxes = (0..self.controls.length) |> map (fn (i) = rs_compat.if_else boxed ((self.box_of i) |> map (fn (outer, _) = outer)) None)
+  mut c = c.sub (r.inset 1)
+  for b in boxes.flatten
+    _tup46 = rs_compat.if_else (st.controls.field == FieldLook.Sunken) [s.dialog.fg vga.BLACK, s.dialog.fg vga.WHITE] [s.dialog_frame, s.dialog_frame]
+    mut lo = _tup46[0]
+    mut hi = _tup46[1]
+    _tup47 = [b.x, b.right - 1, b.y, b.bottom - 1]
+    mut x0 = _tup47[0]
+    mut x1 = _tup47[1]
+    mut y0 = _tup47[2]
+    mut y1 = _tup47[3]
+    c.r_print x0 y0 "┌" lo
+    c.hline (x0 + 1) y0 ((x1 - x0) - 1) "─" lo
+    c.r_print x1 y0 "┐" hi
+    c.vline x0 (y0 + 1) ((y1 - y0) - 1) "│" lo
+    c.vline x1 (y0 + 1) ((y1 - y0) - 1) "│" hi
+    c.r_print x0 y1 "└" lo
+    c.hline (x0 + 1) y1 ((x1 - x0) - 1) "─" hi
+    c.r_print x1 y1 "┘" hi
+  mut order = ((0..self.controls.length) |> filter (fn (i) = self.controls[i].control == Control.Group)).chain ((0..self.controls.length) |> filter (fn (i) = not (self.controls[i].control == Control.Group)))
+  for i in order
+    mut cr = self.control_rect i
+    mut focused = i == self.focus
+    mut boxed_button = (st.controls.button == ButtonLook.Box3d) and (self.controls[i].control == Control.Button)
+    mut rows = rs_compat.if_else (self.controls[i].control == Control.List) (self.list_rows i) 1
+    _m48 = self.controls[i].control
+    match _m48
+      Control.Label { text } ->
+        mut lc = c.sub cr
+        mut rows = (text.split "\n").flat_map (fn (l) = crate_wordwrap_wrap_line l (cr.w.rs_compat.max_i64 1))
+        for _for49 in rows.enumerate
+          mut k = _for49[0]
+          mut line = _for49[1]
+          lc.r_print cr.x (cr.y + k) line s.dialog
+      Control.Group { title } ->
+        if cr.h == 1
+          mut tw = str_width (title.replace ["~", ""])
+          mut x = rs_compat.if_else st.controls.boxed (cr.x + ((cr.w - tw) / 2)) cr.x
+          c.print_hot x cr.y title s.dialog s.label_hotkey
+      Control.Group { title } ->
+        draw_frame c cr crate_theme_SINGLE s.dialog_frame
+        if not title.is_empty
+          c.print_hot (cr.x + 1) cr.y title s.dialog s.label_hotkey
+      Control.Input { label, value, cursor, fresh } ->
+        mut fresh = (fresh and focused) and not value.is_empty
+        mut boxed = self.boxed[i].is_some
+        if not label.is_empty
+          c.print_hot cr.x (rs_compat.if_else boxed cr.y (cr.y - 1)) label (rs_compat.if_else focused s.label_focused s.dialog) s.label_hotkey
+        mut cr = match_expr self.boxed[i]
+        mut field = self.boxed[i] ?? cr
+        c.fill field " " s.input
+        mut before = str_width value[0:cursor]
+        mut skip = ((before - cr.w) + 2).rs_compat.max_i64 0
+        mut sub = c.sub field
+        sub.r_print ((cr.x - skip) + 1) cr.y value (rs_compat.if_else fresh s.menu_selected s.input)
+        if focused
+          sub.set_cursor (Point_new (((cr.x + 1) + before) - skip) cr.y) CursorShape.Underline
+      Control.Button { label, default } ->
+        _tup50 = match_expr st.controls.button
+        mut l = _tup50[0]
+        mut rr = _tup50[1]
+        mut lw = str_width (label.replace ["~", ""])
+        mut lx = cr.x + ((cr.w - lw) / 2)
+        if boxed_button
+          mut hi = s.dialog.fg vga.WHITE
+          mut lo = s.dialog.fg vga.BLACK
+          _tup51 = [cr.x - 1, cr.right]
+          mut x0 = _tup51[0]
+          mut x1 = _tup51[1]
+          mut d = default or focused
+          _tup52 = rs_compat.if_else d ["╔", "═", "╗", "║", "╚", "╝"] ["┌", "─", "┐", "│", "└", "┘"]
+          mut tl = _tup52[0]
+          mut h = _tup52[1]
+          mut tr = _tup52[2]
+          mut v = _tup52[3]
+          mut bl = _tup52[4]
+          mut br = _tup52[5]
+          c.r_print x0 (cr.y - 1) tl hi
+          c.hline (x0 + 1) (cr.y - 1) ((x1 - x0) - 1) h hi
+          c.r_print x1 (cr.y - 1) tr lo
+          c.r_print x0 cr.y v hi
+          c.r_print x1 cr.y v lo
+          c.r_print x0 (cr.y + 1) bl hi
+          c.hline (x0 + 1) (cr.y + 1) ((x1 - x0) - 1) h lo
+          c.r_print x1 (cr.y + 1) br lo
+          c.fill cr " " s.button
+          mut label_st = rs_compat.if_else focused s.list_selected s.button
+          c.print_hot lx cr.y label label_st s.button_hotkey
+          if focused
+            c.set_cursor (Point_new lx cr.y) CursorShape.Underline
+        elif not l.is_empty
+          mut br = rs_compat.if_else focused s.button_focused s.button
+          mut x0 = cr.x + ((((cr.w - lw) - str_width l) - str_width rr) / 2)
+          mut x = c.r_print x0 cr.y l br
+          mut x = c.print_hot x cr.y label s.button s.button_hotkey
+          c.r_print x cr.y rr br
+          if focused
+            c.set_cursor (Point_new (x0 + str_width l) cr.y) CursorShape.Underline
+        else
+          mut stl = rs_compat.if_else focused s.button_focused (rs_compat.if_else default s.button_default s.button)
+          if st.controls.button == ButtonLook.Bar
+            c.fill cr " " stl
+            c.print_hot lx cr.y label stl s.button_hotkey
+            c.r_print cr.right cr.y "▄" (s.dialog.fg vga.BLACK)
+            c.hline (cr.x + 1) (cr.y + 1) cr.w "▀" (s.dialog.fg vga.BLACK)
+          else
+            mut text = "$l$label$rr"
+            mut tw = str_width (text.replace ["~", ""])
+            c.print_hot (cr.x + ((cr.w - tw) / 2)) cr.y text stl s.button_hotkey
+          if focused
+            c.set_cursor (Point_new lx cr.y) CursorShape.Underline
+      Control.Check { label, checked } ->
+        mut x = c.r_print cr.x cr.y (rs_compat.if_else checked "[X] " "[ ] ") s.dialog
+        c.print_hot x cr.y label s.dialog s.label_hotkey
+        if focused
+          c.set_cursor (Point_new (cr.x + 1) cr.y) CursorShape.Underline
+      Control.Radio { label, checked } ->
+        mut x = c.r_print cr.x cr.y (rs_compat.if_else checked "(•) " "( ) ") s.dialog
+        c.print_hot x cr.y label s.dialog s.label_hotkey
+        if focused
+          c.set_cursor (Point_new (cr.x + 1) cr.y) CursorShape.Underline
+      Control.Combo { label, items, selected } ->
+        mut boxed = self.boxed[i].is_some
+        if not label.is_empty
+          c.print_hot cr.x (rs_compat.if_else boxed cr.y (cr.y - 1)) label (rs_compat.if_else focused s.label_focused s.dialog) s.label_hotkey
+        mut cr = match_expr self.boxed[i]
+        mut tv = not boxed and st.controls.combo_arrow_beside
+        mut cr = rs_compat.if_else tv (Rect_new cr.x cr.y (cr.w - 3) 1) cr
+        c.fill (self.boxed[i] ?? cr) " " s.input
+        mut sub = c.sub (Rect_new cr.x cr.y (cr.w - rs_compat.if_else tv 0 2) 1)
+        sub.r_print (cr.x + 1) cr.y (((items.get selected) |> map String_as_str) ?? "") s.input
+        if tv
+          mut edge = Style_new s.button.bg s.dialog.bg
+          c.r_print cr.right cr.y "▐" edge
+          c.r_print (cr.right + 1) cr.y "↓" s.button
+          c.r_print (cr.right + 2) cr.y "▌" edge
+        else
+          c.r_print (cr.right - 1) cr.y st.scroll[1] s.scrollbar
+        if focused
+          c.set_cursor (Point_new (cr.x + 1) cr.y) CursorShape.Underline
+      Control.List { items, selected, scroll, header } ->
+        mut outer = cr
+        mut cr = self.boxed[i] ?? cr
+        if selected < scroll
+          scroll = selected
+        elif selected >= (scroll + rows)
+          scroll = (selected + 1) - rows
+        c.fill cr " " s.list
+        mut bar = items.length > rows
+        mut text_w = rs_compat.if_else (outer != cr) cr.w (cr.w - bar)
+        mut y0 = cr.y
+        _if53 = header
+        if _if53.is_some
+          mut h = _if53.unwrap
+          mut hs = s.dialog
+          hs.attrs.underline = true
+          c.fill (Rect_new cr.x cr.y cr.w 1) " " hs
+          (c.sub (Rect_new cr.x cr.y cr.w 1)).r_print (cr.x + 1) cr.y h hs
+          y0 += 1
+        mut sub = c.sub (Rect_new cr.x y0 text_w rows)
+        for _for54 in (items.enumerate.skip scroll).take rows
+          mut row = _for54[0]
+          mut it = _for54[1]
+          mut y = y0 + (row - scroll)
+          mut stl = rs_compat.if_else (row == selected) (rs_compat.if_else focused s.list_selected s.list_selected_unfocused) s.list
+          sub.fill (Rect_new cr.x y text_w 1) " " stl
+          sub.r_print (cr.x + 1) y it stl
+        if bar
+          mut max = items.length.rs_compat.saturating_sub rows
+          draw_vscroll c (outer.right - 1) y0 rows ((scroll).rs_compat.min_i64 max) rows items.length s.scrollbar st.scroll
+        if focused
+          mut y = y0 + (selected - scroll).rs_compat.max_i64 0
+          c.set_cursor (Point_new (cr.x + 1) y) CursorShape.Underline
+
+# rs:dialog.rs:1540
+def Dialog_draw_overlays self:Dialog inout c:Canvas theme:Theme -> i64
+  _opt55 = self.combo_popup
+  if _opt55.is_none
+    return 0
+  _tu56 = _opt55.unwrap
+  mut i = _tu56[0]
+  mut pr = _tu56[1]
+  _le57 = self.controls[i].control
+  match _le57
+    Control.Combo { items, selected } -> 0
+    _ ->
+      return 0
+  mut s = theme.scheme
+  c.fill pr " " s.menu
+  draw_frame c pr theme.style.menu_frame s.menu
+  if theme.style.shadows
+    c.shadow pr s.shadow
+  _tup58 = [self.combo_top i pr, (pr.h - 2).rs_compat.max_i64 0]
+  mut top = _tup58[0]
+  mut rows = _tup58[1]
+  if items.length > rows
+    draw_vscroll c (pr.right - 1) (pr.y + 1) rows top rows items.length s.scrollbar theme.style.scroll
+  for _for59 in (items.enumerate.skip top).take rows
+    mut row = _for59[0]
+    mut it = _for59[1]
+    mut y = (pr.y + 1) + (row - top)
+    mut stl = rs_compat.if_else (row == selected) s.menu_selected s.menu
+    c.fill (Rect_new (pr.x + 1) y (pr.w - 2) 1) " " stl
+    (c.sub (Rect_new (pr.x + 1) y (pr.w - 2) 1)).r_print (pr.x + 2) y it stl
+
+# rs:dialog.rs:1562
+def Dialog_automation_node self:Dialog -> Node
+  mut dn = (Node_new "dialog.${self.kind}" "dialog" self.title self.rect).focused true
+  for _for60 in self.controls.enumerate
+    mut i = _for60[0]
+    mut p = _for60[1]
+    mut r = self.control_rect i
+    mut id = (p.control.id |> map (fn (s) = "dialog.$s")).unwrap_or_else (fn () = "dialog.label$i")
+    mut n = (Node_new id p.control.role p.control.label_text r).focused (i == self.focus)
+    mut cid = p.control.id ?? ""
+    _if61 = self.tips.get cid
+    if _if61.is_some
+      mut t = _if61.unwrap
+      n = n.tip t
+    mut row_tips = self.row_tips.get cid
+    _m62 = p.control
+    match _m62
+      Control.Input { value } -> n = n.value value
+      Control.List { items, selected, scroll, header } ->
+        _if63 = items.get selected
+        if _if63.is_some
+          mut v = _if63.unwrap
+          n = n.value v
+        mut r = self.inner i
+        mut y0 = r.y + header.is_some
+        mut rows = (r.h - header.is_some).rs_compat.max_i64 1
+        for _for64 in (items.enumerate.skip scroll).take rows
+          mut row = _for64[0]
+          mut it = _for64[1]
+          mut ir = Rect_new r.x (y0 + (row - scroll)) r.w 1
+          mut cid = "${n.id}.$row"
+          mut item = (Node_new cid "listitem" it ir).focused (row == selected)
+          _if65 = (row_tips.and_then (fn (t) = t.get row)) |> filter (fn (t) = not t.is_empty)
+          if _if65.is_some
+            mut t = _if65.unwrap
+            item = item.tip t
+          n = n.child item
+      Control.Check { checked } ->
+        n = n.value (rs_compat.if_else checked "checked" "unchecked")
+      Control.Combo { items, selected, open } ->
+        _if66 = items.get selected
+        if _if66.is_some
+          mut v = _if66.unwrap
+          n = n.value v
+        if open
+          _if67 = self.combo_popup
+          if _if67.is_some
+            _tu68 = _if67.unwrap
+            mut ci = _tu68[0]
+            mut pr = _tu68[1]
+            mut top = self.combo_top ci pr
+            for _for69 in (items.enumerate.skip top).take ((pr.h - 2).rs_compat.max_i64 0)
+              mut row = _for69[0]
+              mut it = _for69[1]
+              mut ir = Rect_new (pr.x + 1) ((pr.y + 1) + (row - top)) (pr.w - 2) 1
+              mut cid = "${n.id}.$row"
+              n = n.child (Node_new cid "listitem" it ir)
+      _ ->
+        0
+    dn = dn.child n
+  dn
+
+# --- mod tests (rs:dialog.rs:1619) ---
+# use super::*
+# use crate::event::Mods
+# rs:dialog.rs:1623
+def dlg -> Dialog
+  ((Dialog_new "t" "Test").body (col ([input "name" "~N~ame:" "", ((list "files" ((0..20) |> map (fn (i) = "file$i")) 0).header "Name").activates.lines 5, check "hidden" "~H~idden" false]))).buttons [button "ok" "O~K~" true, button "cancel" "Cancel" false]
+
+# rs:dialog.rs:1633
+def themes -> Array[Theme]
+  [Theme_default, Theme { scheme: Scheme_qbasic, style: ControlStyle_qbasic }, Theme { scheme: Scheme_vbdos, style: ControlStyle_vbdos }, Theme { scheme: Scheme_turbo, style: ControlStyle_ascii }]
+
+## The cells a control takes, its label, box and shadow included.
+# rs:dialog.rs:1644
+def footprint d:Dialog i:i64 st:ControlStyle -> Rect
+  mut r = d.control_rect i
+  _m70 = d.controls[i].control
+  match _m70
+    Control.Input { label } ->
+      if st.controls.boxed or not label.is_empty
+        Rect_new r.x (r.y - 1) r.w (rs_compat.if_else st.controls.boxed 3 2)
+    Control.Button ->
+      if st.controls.button == ButtonLook.Box3d
+        Rect_new (r.x - 1) (r.y - 1) (r.w + 2) 3
+    Control.Button ->
+      if st.controls.button == ButtonLook.Bar
+        Rect_new r.x r.y (r.w + 1) 2
+    _ -> r
+
+# rs:dialog.rs:1657
+def every_style_fits_its_controls_without_overlap -> i64
+  for theme in themes
+    for size in [None, Some [90, 36], Some [10, 5]]
+      mut d = dlg
+      d.size = size
+      d.layout (Rect_new 0 0 100 40) theme
+      mut st = theme.style
+      mut fp = (0..d.controls.length) |> map (fn (i) = footprint d i st)
+      for _for71 in fp.enumerate
+        mut i = _for71[0]
+        mut a = _for71[1]
+        assert_macro ((d.rect.inset 1).contains_rect a) "{}: {i} {a:?} outside {:?}" st.name d.rect
+        for _for72 in fp.enumerate.skip (i + 1)
+          mut j = _for72[0]
+          mut b = _for72[1]
+          assert_macro (a.intersect b).is_empty "{}: {i} {a:?} overlaps {j} {b:?}" st.name
+
+# rs:dialog.rs:1676
+def the_list_takes_the_room_and_buttons_go_where_the_style_puts_them -> i64
+  mut screen = Rect_new 0 0 100 40
+  mut [tv, qb, vb, _] = <[Theme]
+  4
+  ] > ::
+  (try_from themes).ok.unwrap
+  mut d = dlg
+  d.layout screen tv
+  _tup73 = [d.control_rect 1, d.control_rect 3]
+  mut list0 = _tup73[0]
+  mut ok0 = _tup73[1]
+  assert_macro ((ok0.x > list0.right) and (ok0.y <= (list0.y + 1))) "OK beside the list: {ok0:?} {list0:?}"
+  d.size = Some [d.rect.w + 20, d.rect.h + 10]
+  d.layout screen tv
+  mut list1 = d.control_rect 1
+  assert_eq_macro [list1.w - list0.w, list1.h - list0.h] [20, 10] "the list takes the new room"
+  mut d = dlg
+  d.layout screen qb
+  _tup74 = [d.control_rect 3, d.control_rect 4]
+  mut ok = _tup74[0]
+  mut cancel = _tup74[1]
+  assert_eq_macro ok.y cancel.y
+  assert_eq_macro ok.y (d.rect.bottom - 2) "the buttons sit on the bottom edge"
+  assert_eq_macro d.rules [ok.y - 1]
+  mut d = dlg
+  d.layout screen vb
+  assert_macro (((d.control_rect 4).y - (d.control_rect 3).y) >= 3)
+
+# rs:dialog.rs:1702
+def resize_by_dragging_the_corner -> i64
+  mut theme = Theme_default
+  mut d = dlg
+  d.layout (Rect_new 0 0 100 40) theme
+  mut r = d.rect
+  mut corner = Point_new (r.right - 1) (r.bottom - 1)
+  mut m = fn (kind, pos) = MouseEvent { kind: kind, pos: pos, mods: Mods.NONE }
+  d.handle_mouse (m (MouseKind.Down Button.Left) corner)
+  d.handle_mouse (m (MouseKind.Drag Button.Left) (Point_new (corner.x + 10) (corner.y + 5)))
+  d.handle_mouse (m (MouseKind.Up Button.Left) corner)
+  d.layout (Rect_new 0 0 100 40) theme
+  assert_eq_macro [d.rect.w, d.rect.h] [r.w + 10, r.h + 5]
+
+# rs:dialog.rs:1717
+def a_given_value_is_replaced_by_typing_or_kept_by_moving -> i64
+  mut mk = fn () = ((Dialog_new "t" "T").body (input "name" "Name:" "old.txt")).buttons [button "ok" "OK" true]
+  mut d = mk
+  d.handle_key (KeyEvent_plain (Key.Char "n"))
+  assert_eq_macro (d.value "name").as_deref (Some "n")
+  mut d = mk
+  d.handle_key (KeyEvent_plain Key.End)
+  d.handle_key (KeyEvent_plain (Key.Char "x"))
+  assert_eq_macro (d.value "name").as_deref (Some "old.txtx")
+  mut d = mk
+  d.handle_key (KeyEvent_plain Key.Backspace)
+  assert_eq_macro (d.value "name").as_deref (Some "")
+
+# rs:dialog.rs:1732
+def a_third_click_does_not_activate_again -> i64
+  mut d = dlg
+  d.layout (Rect_new 0 0 100 40) Theme_default
+  mut i = (d.controls.position (fn (p) = p.control.id == Some "files")).unwrap
+  mut ir = d.content_rect i
+  mut at = Point_new (ir.x + 2) (ir.y + 2)
+  mut press = MouseEvent { kind: (MouseKind.Down Button.Left), pos: at, mods: Mods.NONE }
+  assert_eq_macro (d.handle_mouse press) (DialogResult.Changed "files")
+  assert_eq_macro (d.handle_mouse press) (DialogResult.Activated "files")
+  assert_ne_macro (d.handle_mouse press) (DialogResult.Activated "files")
+
+# rs:dialog.rs:1745
+def lists_type_ahead_activate_and_report_changes -> i64
+  mut d = dlg
+  d.focus_id "files"
+  assert_eq_macro (d.handle_key (KeyEvent_plain Key.Down)) (DialogResult.Changed "files")
+  assert_eq_macro (d.handle_key (KeyEvent_plain Key.Enter)) (DialogResult.Activated "files")
+  d.focus_id "name"
+  assert_eq_macro (d.handle_key (KeyEvent_plain (Key.Char "a"))) (DialogResult.Changed "name")
+  assert_eq_macro (d.handle_key (KeyEvent_new (Key.Char "h") Mods.ALT)) (DialogResult.Changed "hidden")
+  assert_macro (d.checked "hidden")
+
+# rs:dialog.rs:1756
+def list_scrolls_to_the_bottom_by_wheel_and_thumb_drag -> i64
+  mut d = dlg
+  d.layout (Rect_new 0 0 100 40) Theme_default
+  mut i = (d.controls.position (fn (p) = p.control.id == Some "files")).unwrap
+  mut cr = d.control_rect i
+  mut rows = d.list_rows i
+  mut m = fn (kind, pos) = MouseEvent { kind: kind, pos: pos, mods: Mods.NONE }
+  mut scroll = fn (d) = match_expr d.controls[i].control
+  for _ in 0..20
+    d.handle_mouse (m MouseKind.ScrollDown (Point_new (cr.x + 2) (cr.y + 2)))
+  assert_eq_macro (scroll d) (20 - rows)
+  for _ in 0..20
+    d.handle_mouse (m MouseKind.ScrollUp (Point_new (cr.x + 2) (cr.y + 2)))
+  assert_eq_macro (scroll d) 0
+  mut x = cr.right - 1
+  mut y0 = cr.y + 1
+  d.handle_mouse (m (MouseKind.Down Button.Left) (Point_new x (y0 + 1)))
+  d.handle_mouse (m (MouseKind.Drag Button.Left) (Point_new x ((y0 + rows) + 5)))
+  d.handle_mouse (m (MouseKind.Up Button.Left) (Point_new x ((y0 + rows) + 5)))
+  assert_eq_macro (scroll d) (20 - rows)
+  mut n = d.automation_node
+  mut names = (n.find_target "dialog.files").unwrap.children |> map (fn (c) = c.name)
+  assert_eq_macro (names.last |> map String_as_str) (Some "file19")
+

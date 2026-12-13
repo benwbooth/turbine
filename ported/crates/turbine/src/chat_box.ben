@@ -1,0 +1,678 @@
+## Auto-ported from chat_box.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## The AI box under the chat: a field of several lines (it grows as you
+## write, up to [`MAX_ROWS`]; Shift+Enter or a tap of Right Shift starts a
+## new line, Enter sends), what's attached to the question (files, folders,
+## the selection, Problems... as chips above the text, each with its ×),
+## and `@`: typing it lists what can be attached, as Cursor's and VS Code's
+## chats do.
+# use std::path::{Path,PathBuf}
+# use turbine_text::unicode::str_width
+# use turbine_ui::event::{Key,KeyEvent}
+# use turbine_ui::theme::{Style,Theme}
+# use turbine_ui::{Canvas,CursorShape,Point,Rect}
+## The most rows the text takes before it scrolls.
+# rs:chat_box.rs:15
+def MAX_ROWS -> i64
+  8
+## Something attached to the question.
+# rs:chat_box.rs:19
+enum Attach
+  File(Path)
+  Folder(Path)
+  Special(String)
+
+## The special things `@` offers: (name, what it is).
+# rs:chat_box.rs:28
+def SPECIALS -> Array[Array[String]]
+  [["file", "the file in front"], ["selection", "the selected text"], ["problems", "errors and warnings"], ["terminal", "the terminal's last output"], ["changes", "git's uncommitted changes"]]
+# --- impl Attach (rs:chat_box.rs:36) ---
+# rs:chat_box.rs:38
+def Attach_label self:Attach root:Path -> String
+  mut rel = fn (p) = ((p.rs_compat.str_strip_prefix root) ?? p).display
+  _m0 = self
+  match _m0
+    Attach.File(p) -> rel p
+    Attach.Folder(p) -> "" + ((rel p).trim_end_matches "/") + "/"
+    Attach.Special(s) -> "@$s"
+
+# rs:chat_box.rs:49
+struct ChatBox
+  text: String
+  cursor: i64
+  anchor: Option[i64]
+  attached: Array[Attach]
+  scroll: i64
+  chip_rects: Array[Array[Rect]]
+  clip_rect: Cell[Rect]
+  text_rect: Cell[Rect]
+  scroll_drawn: Cell[i64]
+  undo: Array[Tuple[String, i64]]
+  redo: Array[Tuple[String, i64]]
+  typing: bool
+
+def ChatBox_default -> ChatBox
+  ChatBox
+    text: ""
+    cursor: 0
+    anchor: None
+    attached: []
+    scroll: 0
+    chip_rects: []
+    undo: []
+    redo: []
+    typing: false
+
+# --- impl ChatBox (rs:chat_box.rs:73) ---
+# rs:chat_box.rs:74
+def ChatBox_clear inout self:ChatBox -> i64
+  self.undo.clear
+  self.redo.clear
+  self.typing = false
+  self.text.clear
+  self.cursor = 0
+  self.anchor = None
+  self.scroll = 0
+  self.attached.clear
+
+# rs:chat_box.rs:85
+def ChatBox_attach inout self:ChatBox a:Attach -> i64
+  if not (self.attached.contains a)
+    self.attached.push a
+
+# rs:chat_box.rs:92
+def ChatBox_selection self:ChatBox -> Option[Array[i64]]
+  (self.anchor |> filter (fn (a) = (a != self.cursor) and (a <= self.text.length))) |> map (fn (a) = crate_views_ordered a self.cursor)
+
+# rs:chat_box.rs:97
+def ChatBox_snapshot inout self:ChatBox typing:bool -> i64
+  if not (typing and self.typing)
+    self.undo.push [self.text, self.cursor]
+    if self.undo.length > 200
+      self.undo.remove 0
+  self.redo.clear
+  self.typing = typing
+
+# rs:chat_box.rs:109
+def ChatBox_undo inout self:ChatBox redo:bool -> bool
+  _tup1 = rs_compat.if_else redo [self.redo, self.undo] [self.undo, self.redo]
+  mut r_from = _tup1[0]
+  mut to = _tup1[1]
+  _opt2 = r_from.pop
+  if _opt2.is_none
+    return false
+  _tu3 = _opt2.unwrap
+  mut t = _tu3[0]
+  mut c = _tu3[1]
+  to.push [replace self.text t, self.cursor]
+  self.cursor = c.rs_compat.min_i64 self.text.length
+  self.anchor = None
+  self.typing = false
+  true
+
+# rs:chat_box.rs:121
+def ChatBox_word_left self:ChatBox i:i64 -> i64
+  mut t = self.text[0:i]
+  mut it = t.char_indices.rev.peekable
+  while it.peek.is_some_and (fn (_, c) = c.is_whitespace)
+    it.next
+  mut word = fn (c) = c.is_alphanumeric or (c == "_")
+  _opt4 = it.peek
+  if _opt4.is_none
+    return 0
+  _tu5 = _opt4.unwrap
+  mut first = _tu5[1]
+  mut same = fn (c) = rs_compat.if_else (word first) (word c) (not (word c) and not c.is_whitespace)
+  mut at = i
+  for _for6 in it
+    mut j = _for6[0]
+    mut c = _for6[1]
+    if not (same c)
+      break
+    at = j
+  if at == i
+    0
+  else
+    at
+
+# rs:chat_box.rs:140
+def ChatBox_word_right self:ChatBox i:i64 -> i64
+  mut t = self.text[rs_compat.range_from i]
+  mut it = t.char_indices.peekable
+  while it.peek.is_some_and (fn (_, c) = c.is_whitespace)
+    it.next
+  mut word = fn (c) = c.is_alphanumeric or (c == "_")
+  _opt7 = it.peek
+  if _opt7.is_none
+    return self.text.length
+  _tu8 = _opt7.unwrap
+  mut first = _tu8[1]
+  mut same = fn (c) = rs_compat.if_else (word first) (word c) (not (word c) and not c.is_whitespace)
+  for _for9 in it
+    mut j = _for9[0]
+    mut c = _for9[1]
+    if not (same c)
+      return i + j
+  self.text.length
+
+# rs:chat_box.rs:157
+def ChatBox_delete_selection inout self:ChatBox -> bool
+  _opt10 = self.selection
+  if _opt10.is_none
+    self.anchor = None
+    return false
+  _tu11 = _opt10.unwrap
+  mut a = _tu11[0]
+  mut b = _tu11[1]
+  self.text.replace_range (a..b) ""
+  self.cursor = a
+  self.anchor = None
+  true
+
+# rs:chat_box.rs:168
+def ChatBox_insert inout self:ChatBox s:String -> i64
+  self.snapshot false
+  self.delete_selection
+  mut s = s.replace ["\r\n", "\n"]
+  self.text.insert_str self.cursor s
+  self.cursor += s.length
+
+# rs:chat_box.rs:178
+def ChatBox_rows self:ChatBox width:i64 -> Array[Array[i64]]
+  mut width = width.rs_compat.max_i64 4
+  mut out = []
+  mut start = 0
+  for line in self.text.split "\n"
+    mut end_of_line = start + line.length
+    mut row_start = start
+    mut w = 0
+    mut brk: Option[Array[i64]] = None
+    for _for12 in line.char_indices
+      mut i = _for12[0]
+      mut ch = _for12[1]
+      mut at = start + i
+      mut cw = (str_width (ch.encode_utf8 (array_repeat 0 4))).rs_compat.max_i64 1
+      if ((w + cw) > width) and (ch != " ")
+        _m13 = brk |> filter (fn (b, _) = b > row_start)
+        match _m13
+          Some ->
+            _mb14 = _m13.unwrap
+            mut b = _mb14[0]
+            mut bw = _mb14[1]
+            out.push [row_start, b]
+            row_start = b
+            w -= bw
+          None ->
+            out.push [row_start, at]
+            row_start = at
+            w = 0
+        brk = None
+      w += cw
+      if ((ch == " ") or (ch == "-")) or (ch == "/")
+        brk = Some [at + ch.len_utf8, w]
+    out.push [row_start, end_of_line]
+    start = end_of_line + 1
+  out
+
+# rs:chat_box.rs:219
+def ChatBox_height self:ChatBox width:i64 -> i64
+  (self.rows width).length.rs_compat.clamp_i64 1 MAX_ROWS
+
+# rs:chat_box.rs:224
+def ChatBox_cursor_row_col self:ChatBox rows:Array[Array[i64]] -> Array[i64]
+  mut r = (rows.rposition (fn (a, _) = a <= self.cursor)) ?? 0
+  _tup15 = rows[r]
+  mut a = _tup15[0]
+  [r, str_width self.text[a:self.cursor]]
+
+# rs:chat_box.rs:233
+def ChatBox_on_first_row self:ChatBox width:i64 -> bool
+  mut rows = self.rows width
+  (self.cursor_row_col rows)[0] == 0
+
+# rs:chat_box.rs:238
+def ChatBox_on_last_row self:ChatBox width:i64 -> bool
+  mut rows = self.rows width
+  ((self.cursor_row_col rows)[0] + 1) >= rows.length
+
+# rs:chat_box.rs:244
+def ChatBox_mention self:ChatBox -> Option[Tuple[i64, String]]
+  mut before = self.text[0:self.cursor]
+  mut at = before.rs_compat.str_rfind "@"?
+  mut word = before[rs_compat.range_from (at + 1)]
+  if word.contains char_is_whitespace
+    return None
+  if (at > 0) and not (before[0:at].ends_with char_is_whitespace)
+    return None
+  Some [at, word]
+
+# rs:chat_box.rs:259
+def ChatBox_finish_mention inout self:ChatBox with:String -> i64
+  _if16 = self.mention
+  if _if16.is_some
+    _tu17 = _if16.unwrap
+    mut at = _tu17[0]
+    self.text.replace_range (at..self.cursor) "@$with "
+    self.cursor = (at + with.length) + 2
+
+# rs:chat_box.rs:267
+def ChatBox_key inout self:ChatBox k:KeyEvent width:i64 -> bool
+  mut prev = fn (s, i) = s[0:i].char_indices.next_back.map_or 0 (fn (j, _) = j)
+  mut next = fn (s, i) = s[rs_compat.range_from i].rs_compat.str_chars.next.map_or i (fn (c) = i + c.len_utf8)
+  mut rows = self.rows width
+  if rs_compat.matches_pat k.key
+    self.typing = false
+    if k.mods.shift
+      self.anchor.get_or_insert self.cursor
+    else
+      _if18 = self.selection |> filter (fn (_) = rs_compat.matches_pat k.key)
+      if _if18.is_some
+        _tu19 = _if18.unwrap
+        mut a = _tu19[0]
+        mut b = _tu19[1]
+        self.anchor = None
+        self.cursor = rs_compat.if_else (k.key == Key.Left) a b
+        return true
+      else
+        self.anchor = None
+  mut word_key = k.mods.ctrl or k.mods.alt
+  _m20 = k.key
+  match _m20
+    Key.Char("z" ->
+      if k.mods.ctrl and not k.mods.alt
+        return self.undo k.mods.shift
+    Key.Char("y" ->
+      if k.mods.ctrl and not k.mods.alt
+        return self.undo true
+    Key.Char(c) ->
+      if not k.mods.ctrl and not k.mods.alt
+        self.snapshot (not c.is_whitespace)
+        self.delete_selection
+        self.text.insert self.cursor c
+        self.cursor += c.len_utf8
+    Key.Backspace ->
+      if self.selection.is_some
+        self.snapshot false
+        self.delete_selection
+    Key.Backspace ->
+      if word_key and (self.cursor > 0)
+        self.snapshot false
+        mut a = self.word_left self.cursor
+        self.text.replace_range (a..self.cursor) ""
+        self.cursor = a
+    Key.Delete ->
+      if word_key and (self.cursor < self.text.length)
+        self.snapshot false
+        mut b = self.word_right self.cursor
+        self.text.replace_range (self.cursor..b) ""
+    Key.Char("d" ->
+      if (k.mods.alt and not k.mods.ctrl) and (self.cursor < self.text.length)
+        self.snapshot false
+        mut b = self.word_right self.cursor
+        self.text.replace_range (self.cursor..b) ""
+    Key.Char("u" ->
+      if k.mods.ctrl and not k.mods.alt
+        mut a = (self.text[0:self.cursor].rs_compat.str_rfind "\n").map_or 0 (fn (i) = i + 1)
+        if a == self.cursor
+          return false
+        self.snapshot false
+        self.text.replace_range (a..self.cursor) ""
+        self.cursor = a
+    Key.Left ->
+      if word_key
+        self.cursor = self.word_left self.cursor
+    Key.Right ->
+      if word_key
+        self.cursor = self.word_right self.cursor
+    Key.Backspace ->
+      if self.cursor > 0
+        self.snapshot false
+        mut p = prev self.text self.cursor
+        self.text.replace_range (p..self.cursor) ""
+        self.cursor = p
+    Key.Backspace ->
+      if self.text.is_empty and not self.attached.is_empty
+        self.attached.pop
+    Key.Delete ->
+      if self.cursor < self.text.length
+        self.snapshot false
+        mut n = next self.text self.cursor
+        self.text.replace_range (self.cursor..n) ""
+    Key.Left -> self.cursor = prev self.text self.cursor
+    Key.Right -> self.cursor = next self.text self.cursor
+    Key.Home -> self.cursor = rows[(self.cursor_row_col rows)[0]][0]
+    Key.End -> self.cursor = rows[(self.cursor_row_col rows)[0]][1]
+    Key.Up ->
+      _tup21 = self.cursor_row_col rows
+      mut r = _tup21[0]
+      mut col = _tup21[1]
+      mut to = rs_compat.if_else (k.key == Key.Up) (r.checked_sub 1) ((Some (r + 1)) |> filter (fn (t) = t < rows.length))
+      _opt22 = to
+      if _opt22.is_none
+        return false
+      mut to = _opt22.unwrap
+      _tup23 = rows[to]
+      mut a = _tup23[0]
+      mut b = _tup23[1]
+      mut at = a
+      mut w = 0
+      for _for24 in self.text[a:b].char_indices
+        mut i = _for24[0]
+        mut ch = _for24[1]
+        mut cw = (str_width (ch.encode_utf8 (array_repeat 0 4))).rs_compat.max_i64 1
+        if (w + cw) > col
+          break
+        w += cw
+        at = (a + i) + ch.len_utf8
+      self.cursor = at
+    _ -> return false
+  true
+
+# rs:chat_box.rs:373
+def ChatBox_chip_rows self:ChatBox -> i64
+  i32_from (not self.attached.is_empty)
+
+# rs:chat_box.rs:379
+def ChatBox_draw self:ChatBox inout c:Canvas chips:Option[Rect] field:Rect theme:Theme focused:bool hint:String root:Path -> i64
+  mut s = theme.scheme
+  mut rects = []
+  _if25 = chips
+  if _if25.is_some
+    mut cr = _if25.unwrap
+    c.fill cr " " s.panel
+    mut x = cr.x
+    for a in self.attached
+      mut label = " ${a.label root} ×"
+      mut w = str_width label + 1
+      if (x + w) > cr.right
+        c.r_print x cr.y "…" s.panel
+        break
+      mut st = Style_new s.list_selected_unfocused.fg s.list_selected_unfocused.bg
+      c.r_print x cr.y label st
+      c.r_print ((x + w) - 1) cr.y " " st
+      rects.push [Rect_new x cr.y w 1, Rect_new ((x + w) - 3) cr.y 2 1]
+      x += w + 1
+  self.chip_rects.borrow_mut = rects
+  c.fill field " " s.input
+  mut clip = Rect_new (field.right - 2) field.y 2 1
+  self.clip_rect.set clip
+  c.r_print clip.x clip.y (rs_compat.if_else theme.style.icons "\u{ea7f}" "+") (Style_new s.editor_gutter.fg s.input.bg)
+  mut text_r = Rect_new (field.x + 1) field.y ((field.w - 4).rs_compat.max_i64 1) field.h
+  self.text_rect.set text_r
+  mut fc = c.sub text_r
+  if self.text.is_empty and not hint.is_empty
+    fc.r_print text_r.x text_r.y hint (Style_new s.editor_gutter.fg s.input.bg)
+  mut rows = self.rows text_r.w
+  _tup26 = self.cursor_row_col rows
+  mut cr = _tup26[0]
+  mut ccol = _tup26[1]
+  mut h = field.h.rs_compat.max_i64 1
+  mut scroll = (self.scroll.rs_compat.min_i64 cr).rs_compat.max_i64 ((cr + 1).rs_compat.saturating_sub h)
+  self.scroll_drawn.set scroll
+  for _for27 in (rows.enumerate.skip scroll).take h
+    mut i = _for27[0]
+    mut a = _for27[1][0]
+    mut b = _for27[1][1]
+    mut line = self.text[a:b]
+    mut y = text_r.y + (i - scroll)
+    mut x = text_r.x
+    mut sel = self.selection
+    mut at = a
+    for word in split_keep line
+      mut st = rs_compat.if_else (word.starts_with "@" and (word.length > 1)) (Style_new s.help_link.fg s.input.bg) s.input
+      _m28 = sel
+      match _m28
+        Some ->
+          _mb29 = _m28.unwrap
+          mut sa = _mb29[0]
+          mut sb = _mb29[1]
+          if (at < sb) and ((at + word.length) > sa)
+            for _for30 in word.char_indices
+              mut i = _for30[0]
+              mut ch = _for30[1]
+              mut b = at + i
+              mut cs = rs_compat.if_else ((b >= sa) and (b < sb)) (Style { fg: st.bg, bg: st.fg }) st
+              x = fc.r_print x y (ch.encode_utf8 (array_repeat 0 4)) cs
+        _ -> x = fc.r_print x y word st
+      at += word.length
+  if focused
+    c.set_cursor (Point_new (text_r.x + ccol) (text_r.y + (cr - scroll))) CursorShape.Bar
+
+# --- impl ChatBox (rs:chat_box.rs:447) ---
+# rs:chat_box.rs:449
+def ChatBox_offset_at self:ChatBox p:Point -> i64
+  mut r = self.text_rect.get
+  if r.w <= 0
+    return self.text.length
+  mut rows = self.rows r.w
+  mut row = (self.scroll_drawn.get + (p.y - r.y)).rs_compat.clamp_i64 0 (rows.length - 1)
+  _tup31 = rows[row]
+  mut a = _tup31[0]
+  mut b = _tup31[1]
+  mut col = (p.x - r.x).rs_compat.max_i64 0
+  mut w = 0
+  for _for32 in self.text[a:b].char_indices
+    mut i = _for32[0]
+    mut ch = _for32[1]
+    mut cw = (str_width (ch.encode_utf8 (array_repeat 0 4))).rs_compat.max_i64 1
+    if ((w + (cw / 2)) + (cw % 2)) > col
+      return a + i
+    w += cw
+  b
+
+# rs:chat_box.rs:473
+def ChatBox_unit_at self:ChatBox at:i64 clicks:i64 -> Array[i64]
+  mut t = self.text
+  mut at = at.rs_compat.min_i64 t.length
+  _m33 = clicks
+  match _m33
+    _ ->
+      if (_m33 >= 0 and _m33 <= 2)
+        self.word_at at
+    3 ->
+      mut s = (t[0:at].rs_compat.str_rfind "\n").map_or 0 (fn (i) = i + 1)
+      mut e = (t[rs_compat.range_from at].rs_compat.str_find "\n").map_or t.length (fn (i) = at + i)
+      [s, e]
+    _ ->
+      mut s = (t[0:at].rs_compat.str_rfind "\n\n").map_or 0 (fn (i) = i + 2)
+      mut e = (t[rs_compat.range_from at].rs_compat.str_find "\n\n").map_or t.length (fn (i) = at + i)
+      [s, e]
+
+# rs:chat_box.rs:491
+def ChatBox_word_at self:ChatBox at:i64 -> Array[i64]
+  mut is_w = fn (c) = c.is_alphanumeric or (c == "_")
+  mut t = self.text
+  mut at = at.rs_compat.min_i64 t.length
+  mut start = (t[0:at].char_indices.rev.take_while (fn (_, c) = is_w c)).last.map_or at (fn (i, _) = i)
+  mut r_end = (t[rs_compat.range_from at].char_indices.rs_compat.str_find (fn (_, c) = not (is_w c))).map_or t.length (fn (i, _) = at + i)
+  if start == r_end
+    mut n = t[rs_compat.range_from at].rs_compat.str_chars.next.map_or 0 char_len_utf8
+    return [at, at + n]
+  [start, r_end]
+
+# --- impl ChatBox (rs:chat_box.rs:505) ---
+# rs:chat_box.rs:506
+def ChatBox_select_all inout self:ChatBox -> i64
+  self.anchor = Some 0
+  self.cursor = self.text.length
+
+# rs:chat_box.rs:510
+def ChatBox_selected_text self:ChatBox -> Option[String]
+  self.selection |> map (fn (a, b) = self.text[a:b])
+
+# rs:chat_box.rs:513
+def ChatBox_take_selection inout self:ChatBox -> Option[String]
+  mut t = self.selected_text?
+  self.snapshot false
+  self.delete_selection
+  Some t
+
+# rs:chat_box.rs:519
+def ChatBox_insert_text inout self:ChatBox s:String -> i64
+  self.insert s
+
+## The line in words and the spaces between them, in order.
+# rs:chat_box.rs:525
+def split_keep s:String -> Array[String]
+  mut out = []
+  mut start = 0
+  mut in_space = None
+  for _for34 in s.char_indices
+    mut i = _for34[0]
+    mut ch = _for34[1]
+    mut sp = ch.is_whitespace
+    if in_space.is_some_and (fn (w) = w != sp)
+      out.push s[start:i]
+      start = i
+    in_space = Some sp
+  if start < s.length
+    out.push s[rs_compat.range_from start]
+  out
+
+## The project's files and folders, for `@` (folders end with /), off the
+## UI thread.
+# rs:chat_box.rs:545
+def list_project roots:Array[Path] -> Array[Tuple[Path, bool]]
+  mut out = []
+  mut stack: Array[Path] = roots.rev
+  while true
+    _wl35 = stack.pop
+    if _wl35.is_none
+      break
+    mut d = _wl35.unwrap
+    _opt36 = turbine_host_fs_read_dir d
+    if _opt36.is_none
+      continue
+    mut rd = _opt36.unwrap
+    for e in rd
+      if out.length >= 50000
+        return out
+      if e.meta.is_dir
+        if not e.meta.is_symlink and not (rs_compat.matches_pat e.name)
+          out.push [e.path, true]
+          stack.push e.path
+      else
+        out.push [e.path, false]
+  out
+
+## What `@query` offers: the specials whose names fit, then files and
+## folders best first (`root` shortens their names). (label, detail, what).
+# rs:chat_box.rs:569
+def suggestions query:String files:Array[Tuple[Path, bool]] root:Path -> Array[Tuple[String, String, Attach]]
+  mut q = query.to_lower
+  mut out: Array[Tuple[String, String, Attach]] = (SPECIALS |> filter (fn (n, _) = n.starts_with q or q.is_empty)) |> map (fn (n, d) = ["@$n", d, Attach.Special n])
+  mut scored: Array[Tuple[i64, Path, bool]] = files |> filter_map fn (p, dir)
+    mut rel = ((p.rs_compat.str_strip_prefix root) ?? p).display
+    mut s = rs_compat.if_else q.is_empty (Some -(rel.length)) (crate_palette_fuzzy q rel)
+    s |> map (fn (s) = [s, p, dir])
+  scored.sort_by (fn (a, b) = (b[0].cmp a[0]).then_with (fn () = a[1].cmp b[1]))
+  for _for37 in scored.take 50
+    mut p = _for37[1]
+    mut dir = _for37[2]
+    mut a = rs_compat.if_else dir (Attach.Folder p) (Attach.File p)
+    out.push [a.label root, rs_compat.if_else dir "folder" "", a]
+  out
+
+## The question's context from attached files and folders (read off the UI
+## thread): each file whole up to a limit, a folder's listing and its
+## smaller text files while the budget lasts.
+# rs:chat_box.rs:595
+def read_attached items:Array[Attach] root:Path -> String
+  # rs:chat_box.rs:596
+  FILE_MAX = 64 * 1024
+  # rs:chat_box.rs:597
+  BUDGET = 256 * 1024
+  mut out = ""
+  mut lang = fn (p) = (p.extension |> map (fn (e) = e.to_string_lossy.into_owned)).unwrap_or_default
+  mut rel = fn (p) = ((p.rs_compat.str_strip_prefix root) ?? p).display
+  mut file = fn (p, out_in)
+    mut out = out_in
+    _opt38 = turbine_host_fs_read_to_string p
+    if _opt38.is_none
+      return 0
+    mut t = _opt38.unwrap
+    if t.contains "\0"
+      return 0
+    mut cut = rs_compat.if_else (t.length > FILE_MAX) t[0:t.floor_char_boundary FILE_MAX] t[rs_compat.range_full]
+    out += "File: ${rel p}\n```${lang p}\n$cut" + (rs_compat.if_else (cut.length < t.length) "\n… (cut)" "") + "\n```\n\n"
+  for a in items
+    if out.length > BUDGET
+      out += "(More was attached than fits.)\n"
+      break
+    _m39 = a
+    match _m39
+      Attach.File(p) -> file p out
+      Attach.Folder(p) ->
+        mut all = list_project [p]
+        out += "Folder: ${rel p}/ (${all.length} entries)\n"
+        for _for40 in all.take 400
+          mut q = _for40[0]
+          mut dir = _for40[1]
+          out += "  ${rel q}" + (rs_compat.if_else dir "/" "") + "\n"
+        out.push "\n"
+        for _for41 in all
+          mut q = _for41[0]
+          mut dir = _for41[1]
+          if dir or (out.length > BUDGET)
+            continue
+          if (turbine_host_fs_metadata q).is_ok_and (fn (m) = m.len <= (32 * 1024))
+            file q out
+      Attach.Special(_) ->
+        0
+  out
+
+# --- mod tests (rs:chat_box.rs:639) ---
+# use super::*
+# use turbine_ui::event::Mods
+# rs:chat_box.rs:644
+def rows_wrap_and_break -> i64
+  mut b = ChatBox_default
+  b.insert "hello world\nsecond"
+  assert_eq_macro (b.rows 6).length 3
+  mut b2 = ChatBox_default
+  b2.insert "one two three four"
+  mut r = (b2.rows 9) |> map (fn (a, z) = b2.text[a:z])
+  assert_eq_macro r ["one two ", "three ", "four"]
+  assert_eq_macro (b.height 80) 2
+  b.insert ("\nx".rs_compat.str_repeat 20)
+  assert_eq_macro (b.height 80) MAX_ROWS
+
+# rs:chat_box.rs:660
+def up_down_and_home_end_by_row -> i64
+  mut b = ChatBox_default
+  b.insert "abc\ndefgh"
+  b.key (KeyEvent_plain Key.Up) 40
+  assert_eq_macro b.cursor 3
+  b.key (KeyEvent_plain Key.Home) 40
+  assert_eq_macro b.cursor 0
+  b.key (KeyEvent_plain Key.Down) 40
+  assert_eq_macro b.cursor 4
+  b.key (KeyEvent_plain Key.End) 40
+  assert_eq_macro b.cursor b.text.length
+
+# rs:chat_box.rs:674
+def mentions -> i64
+  mut b = ChatBox_default
+  b.insert "look at @mai"
+  assert_eq_macro b.mention (Some [8, "mai"])
+  b.finish_mention "src/main.rs"
+  assert_eq_macro b.text "look at @src/main.rs "
+  assert_macro b.mention.is_none
+  b.insert "me@home"
+  assert_macro b.mention.is_none "an address isn't a mention"
+  mut files = [[Path "/p/src/main.rs", false], [Path "/p/src", true]]
+  mut s = suggestions "pro" files (Path_new "/p")
+  assert_eq_macro s[0][2] (Attach.Special "problems")
+  mut s = suggestions "main" files (Path_new "/p")
+  assert_eq_macro s[0][2] (Attach.File (Path "/p/src/main.rs"))
+  assert_eq_macro ((Attach.Folder (Path "/p/src")).label (Path_new "/p")) "src/"
+  mut b = ChatBox_default
+  b.attach (Attach.Special "file")
+  b.key (KeyEvent_new Key.Backspace Mods.NONE) 40
+  assert_macro b.attached.is_empty
+

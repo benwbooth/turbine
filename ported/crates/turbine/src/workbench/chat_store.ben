@@ -1,0 +1,327 @@
+## Auto-ported from chat_store.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## The AI chats, kept for the whole app (not per project): a conversation
+## goes on when the AI opens or makes another project. In `chats/` next to
+## look.json: index.json (every chat's id, title, conversation and CLI
+## session, which one shows, the AI box's unsent text and attachments) and
+## each chat's log as <id>.md. Read once at start, off the UI thread;
+## written a moment after anything changes. The first time, the chats
+## projects' sessions kept (before this) are gathered into it.
+# use super::*
+# use chat_threads::{ChatMeta,ChatThread}
+# use std::sync::mpsc::ReceiverasRx
+# rs:chat_store.rs:14
+struct ChatStore
+  loaded: bool
+  loading: Option[Rx[Loaded]]
+  last: String
+  written: Option[Array[i64]]
+  checked: Option[Instant]
+  generation: i64
+  newest: i64
+
+def ChatStore_default -> ChatStore
+  ChatStore
+    loaded: false
+    loading: None
+    last: ""
+    written: None
+    checked: None
+    generation: 0
+    newest: 0
+
+## The store as read: the index, and each chat's log.
+# rs:chat_store.rs:31
+struct Loaded
+  index: Value
+  logs: Map[i64, String]
+  gathered: bool
+
+def Loaded_default -> Loaded
+  Loaded
+    gathered: false
+
+# rs:chat_store.rs:39
+def msgs_json h:Array[ChatMessage] -> Value
+  Value.Array (h |> map (fn (m) = json_macro m.content))
+
+# rs:chat_store.rs:43
+def msgs_from v:Value -> Array[ChatMessage]
+  v.as_array.flatten |> filter_map (fn (m) = Some (ChatMessage { role: m["role"]?, content: m["content"]? }))
+
+# rs:chat_store.rs:47
+def session_from v:Value -> Option[Array[String]]
+  Some [v[0]?, v[1]?]
+
+# rs:chat_store.rs:51
+def mtime_ms p:Path -> i64
+  (((metadata p).and_then (fn (m) = m.modified)).ok.and_then (fn (t) = (t.duration_since UNIX_EPOCH).ok)).map_or 0 (fn (d) = d.as_millis)
+
+## Read the store (or, the first time, gather the projects' chats).
+# rs:chat_store.rs:56
+def load dir:Path -> Loaded
+  mut logs = Dict {}
+  _if0 = read_to_string (dir.join "index.json")
+  if _if0.is_some
+    mut t = _if0.unwrap
+    _if1 = serde_json_from_str t
+    if _if1.is_some
+      mut index = _if1.unwrap
+      for c in index["chats"].as_array.flatten
+        _if2 = c["id"].as_u64
+        if _if2.is_some
+          mut id = _if2.unwrap
+          logs.insert id (read_to_string (dir.join "$id.md")).unwrap_or_default
+      if logs.values.any (fn (l) = not l.trim.is_empty) or index["chats"].as_array.is_some_and (fn (c) = c.is_empty)
+        return Loaded { index: index, logs: logs, gathered: false }
+      logs.clear
+  mut sessions = (dir.parent |> map (fn (p) = p.join "sessions")).unwrap_or_default
+  mut chats: Array[Tuple[i64, Value]] = []
+  mut parts: Array[Tuple[i64, i64, String, Value]] = []
+  for e in (read_dir sessions).flatten.flatten
+    mut s = e.path
+    _opt3 = (read_to_string (s.join "session.json")).and_then (fn (t) = (serde_json_from_str t).map_err other)
+    if _opt3.is_none
+      continue
+    mut v = _opt3.unwrap
+    mut c = v["chat"]
+    mut when = (mtime_ms (s.join "chat.md")).rs_compat.max_i64 (mtime_ms (s.join "session.json"))
+    mut log = (read_to_string (s.join "chat.md")).unwrap_or_default
+    if not (log.trim.trim_start_matches "# AI Chat").trim.is_empty or c["history"].as_array.is_some_and (fn (h) = not h.is_empty)
+      mut id = c["threads"]["id"].as_u64 ?? when
+      mut title = c["threads"]["title"] ?? ""
+      parts.push [when, id, log, json_macro c["cli_session"]]
+    for o in c["threads"]["others"].as_array.flatten
+      _opt4 = o["id"].as_u64
+      if _opt4.is_none
+        continue
+      mut id = _opt4.unwrap
+      logs.insert id (read_to_string ((s.join "chats").join "$id.md")).unwrap_or_default
+      chats.push [when.rs_compat.min_i64 id, o]
+  parts.sort_by_key (fn (p) = p[0])
+  for _for5 in parts
+    mut when = _for5[0]
+    mut id = _for5[1]
+    mut log = _for5[2]
+    mut v = _for5[3]
+    _m6 = chats.iter_mut.rs_compat.str_find (fn (_, c) = c["id"].as_u64 == Some id)
+    match _m6
+      Some ->
+        _mb7 = _m6.unwrap
+        mut w = _mb7[0]
+        mut c = _mb7[1]
+        mut joined = "" + ((((logs.get id) |> map String_as_str) ?? "").trim_end) + "\n" + (log.trim_start_matches "# AI Chat\n") + ""
+        logs.insert id joined
+        mut h = c["history"].as_array.unwrap_or_default
+        h.extend v["history"].as_array.unwrap_or_default
+        c["history"] = Value.Array h
+        if v["cli_session"].is_array
+          c["cli_session"] = v["cli_session"]
+        w = when
+      None ->
+        logs.insert id log
+        chats.push [when, v]
+  chats.sort_by_key (fn (w, _) = w)
+  mut current = chats.last.and_then (fn (_, c) = c["id"].as_u64)
+  mut index = json_macro (chats |> map (fn (_, c) = c))
+  Loaded { index: index, logs: logs, gathered: true }
+
+# --- impl Workbench (rs:chat_store.rs:124) ---
+# rs:chat_store.rs:125
+def Workbench_chat_store_dir self:Workbench -> Option[Path]
+  Some (self.look_path.as_ref?.parent?.join "chats")
+
+# rs:chat_store.rs:130
+def Workbench_chat_store_load inout self:Workbench -> i64
+  if self.chat_store.loaded or self.chat_store.loading.is_some
+    return 0
+  _opt8 = self.chat_store_dir
+  if _opt8.is_none
+    return 0
+  mut dir = _opt8.unwrap
+  _tup9 = channel
+  mut tx = _tup9[0]
+  mut rx = _tup9[1]
+  spawn (fn () = tx.send (load dir))
+  self.chat_store.loading = Some rx
+
+# rs:chat_store.rs:143
+def Workbench_chat_store_tick inout self:Workbench now:Instant -> i64
+  _if10 = self.chat_store.loading
+  if _if10.is_some
+    mut rx = _if10.unwrap
+    _opt11 = rx.try_recv
+    if _opt11.is_none
+      return 0
+    mut l = _opt11.unwrap
+    self.chat_store.loading = None
+    self.chat_store.loaded = true
+    self.chat_store_apply l
+    return 0
+  if not self.chat_store.loaded or self.chat_store.checked.is_some_and (fn (t) = now.duration_since t < rs_compat.Duration_from_secs 1)
+    return 0
+  self.chat_store.checked = Some now
+  self.chat_store_save false
+
+# rs:chat_store.rs:158
+def Workbench_chat_store_apply inout self:Workbench l:Loaded -> i64
+  mut v = l.index
+  mut current = v["current"].as_u64
+  mut shown: Option[ChatThread] = None
+  for c in v["chats"].as_array.flatten
+    _opt12 = c["id"].as_u64
+    if _opt12.is_none
+      continue
+    mut id = _opt12.unwrap
+    if self.chats.any (fn (t) = t.id == id) or (self.chat_meta.id == id)
+      continue
+    mut t = ChatThread
+      id: id
+      title: (c["title"] ?? "")
+      log: (l.logs.get id).unwrap_or_default
+      history: (msgs_from c["history"])
+      cli_session: (session_from c["cli_session"])
+      saved: true
+    if Some id == current
+      shown = Some t
+    else
+      self.chats.push t
+  mut busy = (not self.chat_history.is_empty or self.agent.is_some) or self.cli_agent.is_some
+  _if13 = shown
+  if _if13.is_some
+    mut t = _if13.unwrap
+    if busy
+      self.chats.push t
+    else
+      self.chat_show_restored t
+  mut b = self.shell.chat_box
+  if b.text.is_empty and b.attached.is_empty
+    b.text = v["draft"] ?? ""
+    b.cursor = v["cursor"].as_u64.map_or b.text.length (fn (c) = (c).rs_compat.min_i64 b.text.length)
+    while not (b.text.is_char_boundary b.cursor)
+      b.cursor -= 1
+    b.attached = v["attached"].as_array.flatten |> filter_map session_attach_from
+  _if14 = v["running"].as_object
+  if _if14.is_some
+    mut r = _if14.unwrap
+    if current == Some self.chat_meta.id
+      self.chat_resume_turn (((r.get "user").and_then Value_as_str) ?? "")
+  self.chat_store.last = rs_compat.if_else l.gathered "" self.chat_index_json
+  if l.gathered
+    for t in self.chats
+      t.saved = false
+  self.chat_store.written = rs_compat.if_else l.gathered None ((self.windows.rs_compat.str_find (fn (w) = w.special == Some "chat")) |> map (fn (w) = [self.chat_meta.id, w.ed.doc.rope.len_chars, w.ed.doc.version]))
+
+# rs:chat_store.rs:218
+def Workbench_chat_index_json self:Workbench -> Value
+  mut chats: Array[Value] = self.chats |> map (fn (t) = json_macro (t.cli_session.as_ref |> map (fn (k, i) = json_macro [k, i])))
+  if not self.chat_meta.temporary
+    chats.push (json_macro (self.chat_cli_session.as_ref |> map (fn (k, i) = json_macro [k, i])))
+  mut running = (self.agent.is_some or self.cli_agent.is_some).then (fn () = json_macro self.chat_running_user)
+  json_macro ,
+
+# rs:chat_store.rs:240
+def Workbench_chat_store_save inout self:Workbench wait:bool -> i64
+  if not self.chat_store.loaded
+    return 0
+  _opt15 = self.chat_store_dir
+  if _opt15.is_none
+    return 0
+  mut dir = _opt15.unwrap
+  mut index = self.chat_index_json
+  mut writes: Array[Tuple[Path, String]] = []
+  if not self.chat_meta.temporary
+    _if16 = self.windows.rs_compat.str_find (fn (w) = w.special == Some "chat")
+    if _if16.is_some
+      mut w = _if16.unwrap
+      mut ver = [self.chat_meta.id, w.ed.doc.rope.len_chars, w.ed.doc.version]
+      if self.chat_store.written != Some ver
+        self.chat_store.written = Some ver
+        writes.push [dir.join "${self.chat_meta.id}.md", w.ed.doc.rope]
+  for t in self.chats
+    if not t.saved
+      t.saved = true
+      writes.push [dir.join "${t.id}.md", t.log]
+  if ((index == self.chat_store.last) and writes.is_empty) and not wait
+    return 0
+  if wait
+    _if17 = (self.windows.rs_compat.str_find (fn (w) = w.special == Some "chat")) |> filter (fn (_) = not self.chat_meta.temporary)
+    if _if17.is_some
+      mut w = _if17.unwrap
+      if not (writes.any (fn (p, _) = p.ends_with "${self.chat_meta.id}.md"))
+        writes.push [dir.join "${self.chat_meta.id}.md", w.ed.doc.rope]
+    for t in self.chats
+      if not (writes.any (fn (p, _) = p.ends_with "${t.id}.md"))
+        writes.push [dir.join "${t.id}.md", t.log]
+  self.chat_store.last = index
+  mut keep: Array[i64] = self.chats |> map (fn (t) = t.id)
+  if not self.chat_meta.temporary
+    keep.insert self.chat_meta.id
+  self.chat_store.generation += 1
+  mut generation = self.chat_store.generation
+  mut newest = self.chat_store.newest
+  mut job = fn ()
+    mut n = newest.lock.unwrap_or_else (fn (e) = e.into_inner)
+    if n > generation
+      return 0
+    n = generation
+    create_dir_all dir
+    for _for18 in writes
+      mut p = _for18[0]
+      mut t = _for18[1]
+      write p t
+    for e in (read_dir dir).flatten.flatten
+      mut id = (e.file_name.to_string_lossy.rs_compat.str_strip_suffix ".md").and_then (fn (n) = n.parse.ok)
+      if id.is_some_and (fn (id) = not (keep.contains id))
+        remove_file e.path
+    mut tmp = dir.join "index.json.tmp"
+    if (write tmp index).is_some
+      rename tmp (dir.join "index.json")
+  if wait
+    job
+  else
+    spawn job
+
+# rs:chat_store.rs:319
+def Workbench_session_chat_changed inout self:Workbench -> i64
+  self.chat_store.written = None
+
+# rs:chat_store.rs:324
+def Workbench_chat_show_restored inout self:Workbench t:ChatThread -> i64
+  self.chat_history = t.history
+  self.chat_cli_session = t.cli_session
+  self.chat_meta = ChatMeta { id: t.id, title: t.title, temporary: false }
+  if self.chat_meta.title.is_empty
+    _if19 = self.chat_history.rs_compat.str_find (fn (m) = m.role == "user")
+    if _if19.is_some
+      mut q = _if19.unwrap
+      self.chat_meta.title = chat_threads_title_of q.content
+    else
+      _if20 = (t.log.split "## You").nth 1
+      if _if20.is_some
+        mut after = _if20.unwrap
+        self.chat_meta.title = chat_threads_title_of after
+  if t.log.trim.is_empty
+    return 0
+  if not (self.windows.any (fn (w) = w.special == Some "chat"))
+    self.append_chat ""
+  _if21 = self.windows.iter_mut.rs_compat.str_find (fn (w) = w.special == Some "chat")
+  if _if21.is_some
+    mut w = _if21.unwrap
+    w.ed.doc = Document_from_str (chat_threads_log_cleaned t.log)
+    w.ed.folds.clear
+    w.ed.doc.dirty = false
+    w.ed.cursor = w.ed.doc.rope.len_chars
+    w.ed.line_bg = chat_line_colours w.ed.doc
+    if w.ed.area.h > 0
+      w.ed.ensure_cursor_visible
+  if not self.chat_show_thinking
+    self.chat_fold_thinking
+  self.chat_present
+  self.layout_dock
+

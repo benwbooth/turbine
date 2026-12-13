@@ -1,0 +1,173 @@
+## Auto-ported from devcontainer.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Dev Containers (VS Code's): a project with .devcontainer/devcontainer.json
+## reopened in its container (File > Reopen in Container, or
+## `devcontainer:///path/to/project`). Files stay this machine's (the
+## folder is mounted at the same path); programs, terminals, language
+## servers, tests and builds run in the container. Starting it (pulling,
+## building) goes on in the background, docker's words in Output.
+# use super::*
+# use std::sync::mpsc::channel
+# use turbine_host::container::DevContainer
+## The project's devcontainer.json, if it has one.
+# rs:devcontainer.rs:13
+def config_file root:Path -> Option[Path]
+  [root.join ".devcontainer/devcontainer.json", root.join ".devcontainer.json"].rs_compat.str_find (fn (p) = p.is_file)
+
+## devcontainer.json read (JSON with comments): what Turbine follows of it,
+## and what it leaves out (said, not failed on).
+# rs:devcontainer.rs:19
+def read_config file:Path text:String -> Result[Tuple[DevContainer, Array[String]], String]
+  mut v = (serde_json_from_str (turbine_services_dap_strip_jsonc text)).map_err (fn (e) = "${file.display}: $e")?
+  mut dir = file.parent ?? Path_new "/"
+  mut s = fn (k) = v[k] |> map String_from
+  mut strs = fn (x) = x.as_array.flatten |> filter_map (fn (a) = a |> map String_from)
+  mut pairs = fn (x) = x.as_object.flatten |> map (fn (k, v) = [k, (v |> map String_from).unwrap_or_else (fn () = v)])
+  mut command = fn (x)
+    _m0 = x
+    match _m0
+      Value.String(c) -> Some c
+      Value.Array(a) -> Some (((a |> filter_map (fn (w) = w)) |> map turbine_host_quote).join " ")
+      Value.Object(o) -> Some ((o.values |> filter_map (fn (c) = c)).join " && ")
+      _ -> None
+  mut build = v["build"]
+  mut dockerfile = (build["dockerfile"].r_or v["dockerFile"]) |> map (fn (d) = dir.join d)
+  mut context = ((build["context"].r_or v["context"]) |> map (fn (c) = dir.join c)).or_else (fn () = dockerfile.as_ref |> map (fn (_) = dir.to_path_buf))
+  mut mounts = v["mounts"].as_array.flatten |> filter_map (fn (m) = match_expr m)
+  mut env = pairs v["containerEnv"]
+  env.extend (pairs v["remoteEnv"])
+  mut cfg = DevContainer
+    name: (s "name").unwrap_or_default
+    image: (s "image")
+    dockerfile: dockerfile
+    context: context
+    build_args: (pairs build["args"])
+    run_args: (strs v["runArgs"])
+    env: env
+    mounts: mounts
+    user: ((s "remoteUser").or_else (fn () = s "containerUser"))
+    post_create: ((command v["postCreateCommand"]).or_else (fn () = command v["onCreateCommand"]))
+    post_start: (command v["postStartCommand"])
+  if cfg.image.is_none and cfg.dockerfile.is_none
+    return Err (rs_compat.if_else v["dockerComposeFile"].is_null "it gives no image or Dockerfile" "Docker Compose dev containers aren't supported yet")
+  mut left_out = []
+  if v["features"].as_object.is_some_and (fn (f) = not f.is_empty)
+    left_out.push "features"
+  if not v["forwardPorts"].is_null
+    left_out.push "forwardPorts (the container shares this machine's network)"
+  Ok [cfg, left_out]
+
+## A project's dev container, as Turbine reads it.
+# rs:devcontainer.rs:76
+def read_devcontainer root:Path -> Result[DevContainer, String]
+  mut file = (config_file root).ok_or_else (fn () = "${root.display} has no .devcontainer/devcontainer.json")?
+  mut text = (read_to_string file).map_err (fn (e) = e)?
+  (read_config file text) |> map (fn (c, _) = c)
+
+## A starting point for a project without one.
+# rs:devcontainer.rs:83
+def TEMPLATE -> String
+  "// The project's dev container (VS Code's format): Turbine's File > Reopen\n// in Container opens the project in it. https://containers.dev\n{\n    \"name\": \"{name}\",\n    \"image\": \"mcr.microsoft.com/devcontainers/base:debian\",\n    // Or build your own: \"build\": { \"dockerfile\": \"Dockerfile\" },\n    // \"postCreateCommand\": \"sudo apt-get update && sudo apt-get install -y ripgrep\",\n    \"remoteUser\": \"vscode\"\n}\n"
+# --- impl Workbench (rs:devcontainer.rs:94) ---
+# rs:devcontainer.rs:97
+def Workbench_container_connect inout self:Workbench root:Path rebuild:bool files:Array[Path] -> i64
+  mut label = (root.file_name |> map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_default
+  turbine_host_set_current (turbine_host_Host_container_offline root label)
+  _tup1 = channel
+  mut tx = _tup1[0]
+  mut rx = _tup1[1]
+  _tup2 = channel
+  mut ptx = _tup2[0]
+  mut prx = _tup2[1]
+  mut r = root
+  spawn fn ()
+    mut res = fn ()
+      mut file = (config_file r).ok_or_else (fn () = other "${r.display} has no .devcontainer/devcontainer.json")?
+      mut text = read_to_string file?
+      _tup3 = (read_config file text).map_err other?
+      mut cfg = _tup3[0]
+      mut left_out = _tup3[1]
+      if not left_out.is_empty
+        ptx.send ("(Not followed yet: " + (left_out.join ", ") + ".)")
+      mut p = ptx
+      turbine_host_Host_start_container r cfg rebuild (fn (l) = p.send l)
+    tx.send res
+  self.remote.start_container label root files rx prx
+  self.say "Starting the dev container for $label…"
+
+# rs:devcontainer.rs:125
+def Workbench_container_progress inout self:Workbench lines:Array[String] -> i64
+  if lines.is_empty
+    return 0
+  mut text = lines |> map (fn (l) = "$l\n")
+  self.append_output text
+  _if4 = lines.last
+  if _if4.is_some
+    mut l = _if4.unwrap
+    self.message = Some ["Dev container: ${l.rs_compat.str_chars.take 100}", rs_compat.now]
+
+# rs:devcontainer.rs:136
+def Workbench_devcontainer_command inout self:Workbench cmd:String -> bool
+  _m5 = cmd
+  match _m5
+    "remote.reopen_in_container" ->
+      mut root = self.shell.explorer.root
+      if not turbine_host_current.is_local
+        self.say "This window isn't on this machine: Reopen Locally first"
+      elif (config_file root).is_some
+        self.open_window_with ["devcontainer://${root.display}"]
+      else
+        mut d = ((Dialog_new "remote_devcontainer_add" "Reopen in Container").body ((ui_label "${root.display} has no dev container yet. Add .devcontainer/devcontainer.json (a Debian image to start from; change it to suit)?").chars 60)).buttons [ui_button "add" "~A~dd and Open It" true, ui_button "cancel" "Cancel" false]
+        self.dialog = Some d
+    "remote.rebuild_container" -> match_expr [turbine_host_current, self.remote.container_root]
+    "remote.reopen_locally" ->
+      mut root = self.shell.explorer.root
+      self.open_window_with [root.display]
+    _ -> return false
+  true
+
+# rs:devcontainer.rs:173
+def Workbench_devcontainer_add inout self:Workbench -> i64
+  mut root = self.shell.explorer.root
+  mut f = root.join ".devcontainer/devcontainer.json"
+  mut name = (root.file_name |> map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_default
+  mut r = (create_dir_all f.parent.unwrap).and_then (fn (_) = write f (TEMPLATE.replace ["{name}", name]))
+  _m6 = r
+  match _m6
+    Ok ->
+      _mb7 = _m6.unwrap
+      self.open_path f
+      self.say "Added .devcontainer/devcontainer.json: edit it, then File > Reopen in Container"
+    Err ->
+      mut e = _m6.unwrap
+      self.say "Can't add it: $e"
+
+# --- mod tests (rs:devcontainer.rs:189) ---
+# use super::*
+# rs:devcontainer.rs:193
+def devcontainer_json_read -> i64
+  mut f = Path_new "/p/.devcontainer/devcontainer.json"
+  mut text = "{\n            // a comment\n            \"name\": \"Dev\",\n            \"build\": {\"dockerfile\": \"Dockerfile\", \"context\": \"..\", \"args\": {\"V\": \"1\"}},\n            \"runArgs\": [\"--cap-add=SYS_PTRACE\"],\n            \"containerEnv\": {\"A\": \"1\"},\n            \"mounts\": [\"source=x,target=/x,type=volume\", {\"source\": \"y\", \"target\": \"/y\", \"type\": \"bind\"}],\n            \"remoteUser\": \"dev\",\n            \"postCreateCommand\": [\"make\", \"deps\"],\n            \"features\": {\"ghcr.io/devcontainers/features/go:1\": {}}\n        }"
+  _tup8 = (read_config f text).unwrap
+  mut c = _tup8[0]
+  mut left = _tup8[1]
+  assert_eq_macro c.name "Dev"
+  assert_eq_macro c.dockerfile (Some (Path "/p/.devcontainer/Dockerfile"))
+  assert_eq_macro c.context (Some (Path "/p/.devcontainer/.."))
+  assert_eq_macro c.build_args [["V", "1"]]
+  assert_eq_macro c.env [["A", "1"]]
+  assert_eq_macro c.mounts.length 2
+  assert_macro (c.mounts[1].contains "target=/y")
+  assert_eq_macro c.user.as_deref (Some "dev")
+  assert_eq_macro c.post_create.as_deref (Some "make deps")
+  assert_eq_macro left ["features"]
+  assert_macro (read_config f "{\"name\": \"x\"}").is_none
+  _tup9 = (read_config f "{\"image\": \"debian:stable-slim\"}").unwrap
+  mut c = _tup9[0]
+  assert_eq_macro c.image.as_deref (Some "debian:stable-slim")
+

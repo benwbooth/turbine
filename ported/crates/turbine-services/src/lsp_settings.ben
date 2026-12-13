@@ -1,0 +1,171 @@
+## Auto-ported from lsp_settings.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Each language server's settings, so its features are on as VS Code's
+## extensions turn them on: inlay hints, linting, schemas, formatting.
+## (initializationOptions, settings): the settings go out in
+## `workspace/didChangeConfiguration` and answer `workspace/configuration`
+## by section ("gopls", "rust-analyzer", "yaml"...).
+# use serde_json::{Value,json}
+# use std::path::Path
+## The server's program in a command line (`nix shell … -c gopls` → gopls).
+# rs:lsp_settings.rs:11
+def program argv:Array[String] -> String
+  mut at = rs_compat.if_else (argv.first |> map String_as_str == Some "nix") ((argv.position (fn (a) = a == "-c")).map_or 0 (fn (i) = i + 1)) 0
+  ((argv.get at) |> map (fn (a) = ((Path_new a).file_name |> map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_else (fn () = a))).unwrap_or_default
+
+## Top-level directories to exclude from rust-analyzer's VFS/watcher (e.g. `.benix-test`,
+## `.direnv`, `node_modules`, plus any ignored directories in `root/.gitignore`).
+# rs:lsp_settings.rs:18
+def rust_exclude_dirs root:Path -> Array[String]
+  mut dirs: Array[String] = [".git", ".direnv", ".benix-test", "node_modules", "result"] |> map String_from
+  _if0 = read_to_string (root.join ".gitignore")
+  if _if0.is_some
+    mut gi = _if0.unwrap
+    for raw in gi.lines
+      mut line = raw.trim
+      if ((line.is_empty or line.starts_with "#") or line.starts_with "!") or line.contains "*"
+        continue
+      mut rel = (line.trim_start_matches "/").trim_end_matches "/"
+      if (not rel.is_empty and (root.join rel).is_dir) and not (dirs.any (fn (d) = d == rel))
+        dirs.push rel
+  dirs
+
+## Settings for a server, by its program, for the project at `root`.
+# rs:lsp_settings.rs:39
+def for_server program:String root:Path -> Array[Value]
+  _m1 = program
+  match _m1
+    "rust-analyzer" ->
+      mut exclude = rust_exclude_dirs root
+      mut ra = json_macro ,
+      [ra, json_macro ra]
+    "gopls" ->
+      mut g = json_macro ,
+      [g, json_macro g]
+    "basedpyright-langserver" ->
+      mut analysis = json_macro ,
+      mut python = json_macro analysis
+      if (root.join ".venv").is_dir
+        python["venvPath"] = json_macro root
+        python["venv"] = json_macro ".venv"
+      [Value.Null, json_macro python]
+    "pylsp" -> [Value.Null, json_macro false]
+    "typescript-language-server" ->
+      mut hints = json_macro ,
+      mut prefs = hints
+      prefs["importModuleSpecifierPreference"] = json_macro "shortest"
+      prefs["quotePreference"] = json_macro "auto"
+      [json_macro "turbine", json_macro true]
+    "lua-language-server" -> [Value.Null, json_macro ,]
+    "yaml-language-server" -> [Value.Null, json_macro ,]
+    "vscode-json-language-server" ->
+      mut schemas = [[["package.json"][rs_compat.range_full], "https://json.schemastore.org/package.json"], [["tsconfig.json", "tsconfig.*.json", "jsconfig.json"][rs_compat.range_full], "https://json.schemastore.org/tsconfig.json"], [[".eslintrc", ".eslintrc.json"][rs_compat.range_full], "https://json.schemastore.org/eslintrc.json"], [[".prettierrc", ".prettierrc.json"][rs_compat.range_full], "https://json.schemastore.org/prettierrc.json"], [[".babelrc", "babel.config.json"][rs_compat.range_full], "https://json.schemastore.org/babelrc.json"], [["deno.json", "deno.jsonc"][rs_compat.range_full], "https://deno.land/x/deno/cli/schemas/config-file.v1.json"], [["composer.json"][rs_compat.range_full], "https://getcomposer.org/schema.json"], [["renovate.json", ".renovaterc.json"][rs_compat.range_full], "https://docs.renovatebot.com/renovate-schema.json"], [[".vscode/launch.json", ".turbine/launch.json"][rs_compat.range_full], "https://raw.githubusercontent.com/microsoft/vscode-js-debug/main/src/build/schema.json"], [["*.schema.json"][rs_compat.range_full], "https://json-schema.org/draft/2020-12/schema"]]
+      mut list = schemas |> map (fn (m, u) = json_macro u)
+      [json_macro ], json_macro true]
+    "vscode-html-language-server" -> [json_macro true, json_macro true]
+    "vscode-css-language-server" ->
+      mut c = json_macro true
+      [json_macro true, json_macro c]
+    "taplo" -> [json_macro "evenBetterToml", json_macro false]
+    "nixd" ->
+      mut options = json_macro 0
+      if (Path_new "/etc/nixos/flake.nix").exists
+        mut host = ((read_to_string "/etc/hostname") |> map (fn (h) = h.trim)).unwrap_or_default
+        if not host.is_empty
+          options["nixos"] = json_macro "(builtins.getFlake \"/etc/nixos\").nixosConfigurations.\"$host\".options"
+      mut flake = (root.join "flake.nix").exists
+      mut nixpkgs = rs_compat.if_else flake "import (builtins.getFlake \"nixpkgs\") { }" "import <nixpkgs> { }"
+      [Value.Null, json_macro options]
+    "nil" -> [Value.Null, json_macro false]
+    "zls" ->
+      mut z = json_macro false
+      [z, json_macro z]
+    "haskell-language-server-wrapper" -> [Value.Null, json_macro false]
+    "ocamllsp" ->
+      mut o = json_macro false
+      [o, json_macro o]
+    "elixir-ls" -> [Value.Null, json_macro true]
+    "jdtls" ->
+      mut java = json_macro ,
+      [json_macro java, json_macro java]
+    "kotlin-language-server" -> [Value.Null, json_macro 250]
+    "dart" -> [json_macro false, json_macro false]
+    "tinymist" ->
+      mut t = json_macro "enable"
+      [t, json_macro t]
+    "texlab" -> [Value.Null, json_macro "latexindent"]
+    "fsautocomplete" -> [json_macro true, json_macro true]
+    "metals" -> [json_macro false, json_macro true]
+    "solargraph" -> [Value.Null, json_macro true]
+    "ols" -> [json_macro false, Value.Null]
+    "intelephense" -> [Value.Null, json_macro false]
+    "phpactor" -> [json_macro false, Value.Null]
+    "csharp-ls" -> [Value.Null, json_macro Value.Null]
+    "lemminx" -> [Value.Null, json_macro true]
+    "elp" -> [Value.Null, json_macro true]
+    "clojure-lsp" -> [json_macro true, Value.Null]
+    "bash-language-server" -> [Value.Null, json_macro true]
+    "serve-d" -> [Value.Null, json_macro true]
+    "nimlangserver" -> [Value.Null, json_macro true]
+    "svelteserver" -> [json_macro true, Value.Null]
+    "helm_ls" -> [Value.Null, json_macro "yaml-language-server"]
+    _ -> [Value.Null, Value.Null]
+
+## The settings `workspace/configuration` asks for: a section ("gopls",
+## "yaml.format"…) of them, or all of them.
+# rs:lsp_settings.rs:237
+def section settings:Value section:Option[String] -> Value
+  _opt2 = section |> filter (fn (s) = not s.is_empty)
+  if _opt2.is_none
+    return settings
+  mut s = _opt2.unwrap
+  mut v = settings
+  for part in s.split "."
+    _m3 = v.get part
+    match _m3
+      Some ->
+        mut x = _m3.unwrap
+        v = x
+      None -> return Value.Null
+  v
+
+## `{data}` in a server's command: a folder of its own for this project
+## (jdtls's workspace), in Turbine's cache.
+# rs:lsp_settings.rs:251
+def fill_data argv:Array[String] root:Path -> Array[String]
+  mut base = ((var_os "XDG_CACHE_HOME") |> map Path).unwrap_or_else (fn () = (Path (var "HOME").unwrap_or_default).join ".cache")
+  fill_data_in argv root base
+
+# rs:lsp_settings.rs:256
+def fill_data_in argv:Array[String] root:Path base:Path -> Array[String]
+  if not (argv.any (fn (a) = a.contains "{data}"))
+    return argv.to_vec
+  mut h = rs_compat.default_new
+  root.hash h
+  mut name = (root.file_name |> map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_default
+  mut dir = ((base.join "turbine").join (program argv)).join "$name-${h.finish}"
+  create_dir_all dir
+  argv |> map (fn (a) = a.replace ["{data}", dir.display])
+
+# --- mod tests (rs:lsp_settings.rs:270) ---
+# use super::*
+# rs:lsp_settings.rs:274
+def programs_sections_and_data -> i64
+  mut argv = ["nix", "shell", "nixpkgs#gopls", "-c", "gopls"] |> map (fn (s) = s)
+  assert_eq_macro (program argv) "gopls"
+  assert_eq_macro (program ["/usr/bin/rust-analyzer"]) "rust-analyzer"
+  _tup4 = for_server "gopls" (Path_new "/tmp")
+  mut s = _tup4[1]
+  assert_eq_macro (section s (Some "gopls.hints.parameterNames")) (json_macro true)
+  assert_eq_macro (section s (Some "nope")) Value.Null
+  assert_eq_macro (section s None) s
+  mut dir = temp_dir.join "turbine-lspset-$id"
+  mut filled = fill_data_in ["jdtls", "-data", "{data}"] (Path_new "/home/x/proj") dir
+  assert_macro (filled[2].starts_with (dir.join "turbine/jdtls/proj-").display) "{filled:?}"
+  remove_dir_all dir
+

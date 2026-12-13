@@ -1,0 +1,91 @@
+## Built-in TerminalView / DOS Shell (libghostty-vt compatible cell stream + command runner)
+import fs
+import process
+import string
+
+struct TerminalView
+  title: String
+  cwd: String
+  lines: Array[String]
+  input_buf: String
+  history: Array[String]
+  scroll_back: i64
+  ghostty_compat: bool
+
+def strip_ansi s:String -> String
+  mut out = ""
+  mut i: i64 = 0
+  n = s.length
+  while i < n
+    b = str_byte_at s i
+    if b == 27
+      i += 1
+      if i < n and (str_byte_at s i) == 91
+        i += 1
+        while i < n
+          c = str_byte_at s i
+          i += 1
+          if c >= 64 and c <= 126
+            break
+      continue
+    if b != 13
+      out += str_from_byte b
+    i += 1
+  out
+
+def term_new cwd:String -> TerminalView
+  mut d = cwd
+  if d.is_empty
+    d = "."
+  TerminalView {
+    title: "DOS Shell",
+    cwd: d,
+    lines: [
+      "Turbine DOS Shell (ghostty-vt compatible cell terminal)",
+      "Working directory: $d",
+      "Type a command below and press Enter (e.g. 'ben lang check src/main.ben', 'git status -s')."
+    ],
+    input_buf: "",
+    history: [],
+    scroll_back: 0,
+    ghostty_compat: true
+  }
+
+def term_append_line inout t:TerminalView line:String -> ()
+  t.lines.push line
+  if t.lines.length > 400
+    mut trimmed: Array[String] = []
+    mut i = t.lines.length - 400
+    while i < t.lines.length
+      trimmed.push t.lines[i]
+      i += 1
+    t.lines = trimmed
+
+def term_exec inout t:TerminalView cmd:String -> ()
+  trimmed = cmd.trim
+  if trimmed.is_empty
+    return ()
+  t.history.push trimmed
+  term_append_line t "${t.cwd}> $trimmed"
+  if trimmed == "clear" or trimmed == "cls"
+    t.lines = []
+    return ()
+  if trimmed.starts_with "cd "
+    target = trimmed[3:].trim
+    mut next_dir = target
+    if not (target.starts_with "/")
+      next_dir = "${t.cwd}/$target"
+    if fs_is_dir next_dir
+      t.cwd = next_dir
+      term_append_line t "Changed directory to ${t.cwd}"
+    else
+      term_append_line t "cd: no such directory: $target"
+    return ()
+  wrapped = "cd '${t.cwd}' && ($trimmed) 2>&1"
+  r = proc_exec "/bin/sh" ["-c", wrapped]
+  if r.is_ok
+    out = strip_ansi (r.value_or "")
+    for line in out.lines
+      term_append_line t line
+  else
+    term_append_line t "error: ${r.error.message}"

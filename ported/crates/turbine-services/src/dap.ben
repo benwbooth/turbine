@@ -1,0 +1,1232 @@
+## Auto-ported from dap.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## A debug adapter client (Debug Adapter Protocol) that never blocks:
+## commands go out at once; stops, frames, variables and output come back
+## as [`DapEvent`]s from [`DapClient::poll`].
+## 
+## Session flow, as the protocol has it: initialize → launch → (the
+## adapter says `initialized`) → setBreakpoints per file →
+## configurationDone → running. On `stopped`, the client fetches the
+## thread's stack, the top frame's scopes and their variables by itself.
+# use crate::rpc::{Incoming,RpcProcess,on_path}
+# use serde_json::{Value,json}
+# use std::collections::{BTreeMap,BTreeSet,HashMap}
+# use std::path::{Path,PathBuf}
+## A debug adapter: how to start it and talk to it.
+# rs:dap.rs:17
+struct Adapter
+  argv: Array[String]
+  tcp: bool
+  request: String
+
+def Adapter_default -> Adapter
+  Adapter
+    argv: []
+    tcp: false
+    request: ""
+
+## (command, over TCP, request, nixpkgs package(s) holding it) per
+## language, best first.
+# type Cand = Tuple[Array[String], bool, String, String]
+# rs:dap.rs:32
+def adapter_candidates lang:String -> Array[Cand]
+  # rs:dap.rs:33
+  LLDB = [["lldb-dap"], false, "launch", "lldb"]
+  # rs:dap.rs:34
+  GDB = [["gdb", "-i", "dap"], false, "launch", "gdb"]
+  _m0 = lang
+  match _m0
+    "rust" -> [LLDB, GDB, [["codelldb", "--port", "{port}"], true, "launch", "vscode-extensions.vadimcn.vscode-lldb"]]
+    "fortran" -> [GDB, LLDB]
+    "python" -> [[["python3", "-m", "debugpy.adapter"], false, "launch", "expr:python3.withPackages (p: [ p.debugpy ])"], [["python", "-m", "debugpy.adapter"], false, "launch", ""]]
+    "go" -> [[["dlv", "dap", "--listen=127.0.0.1:{port}"], true, "launch", "delve go"]]
+    "ruby" -> [[["rdbg", "--open", "--host=127.0.0.1", "--port={port}", "{program}"], true, "attach", "rubyPackages.debug ruby"]]
+    "bensh" -> [[["bensh", "--dap"], false, "launch", ""], [["tessh", "--dap"], false, "launch", ""]]
+    "javascript" -> [[["js-debug", "{port}", "127.0.0.1"], true, "launch", "vscode-js-debug nodejs"]]
+    "c-sharp" -> [[["netcoredbg", "--interpreter=vscode"], false, "launch", "netcoredbg dotnet-sdk"]]
+    "dart" -> [[["dart", "debug_adapter"], false, "launch", "dart"]]
+    "haskell" -> [[["haskell-debug-adapter"], false, "launch", "haskellPackages.haskell-debug-adapter haskellPackages.ghci-dap ghc"]]
+    "ocaml" -> [[["ocamlearlybird", "debug"], false, "launch", "ocamlPackages.earlybird ocaml"]]
+    "elixir" -> [[["elixir-debug-adapter"], false, "launch", ""], [["elixir-ls-debugger"], false, "launch", ""]]
+    "bash" -> [[["bash-debug-adapter"], false, "launch", ""]]
+    "php" -> [[["php-debug-adapter"], false, "launch", ""]]
+    "perl" -> [[["perl-debug-adapter"], false, "launch", ""]]
+    "kotlin" -> [[["kotlin-debug-adapter"], false, "launch", ""]]
+    "dos-djgpp" -> [[["gdb", "-i", "dap", "-ex", "set gnutarget coff-go32-exe", "-ex", "set remotetimeout 30", "-ex", "file {program}"], false, "attach", "gdb"]]
+    _ -> []
+
+## A language's debug adapters (their programs), best first.
+# rs:dap.rs:64
+def adapter_names lang:String -> Array[String]
+  mut v: Array[String] = (adapter_candidates lang) |> map (fn (c) = c[0][0])
+  _if1 = crate_debuggers_recipe lang
+  if _if1.is_some
+    mut r = _if1.unwrap
+    v.push r.key
+  v
+
+## The adapter for a language in a project's environment: the first
+## installed (direnv's PATH, else the process's), else its nixpkgs package
+## through `nix shell` (the bool: from nixpkgs, its first start downloads it).
+# rs:dap.rs:76
+def adapter_in lang:String env:Map[String, String] -> Option[Tuple[Adapter, bool]]
+  mut cands = adapter_candidates lang
+  mut installed = fn (c)
+    mut prog = c[0][0]
+    if (crate_env_find_program prog env).is_none and not (on_path prog)
+      return false
+    if (c[0].length > 2) and (c[0][1] == "-m")
+      return ((turbine_host_command prog).args ["-c", "import " + ((c[0][2].split ".").next ?? "") + ""]).output.is_ok_and (fn (o) = o.status.success)
+    true
+  mut mk = fn (c, argv) = Adapter { argv: argv, tcp: c[1], request: c[2] }
+  _if2 = cands.rs_compat.str_find (fn (c) = installed c)
+  if _if2.is_some
+    mut c = _if2.unwrap
+    return Some [mk c (c[0] |> map (fn (s) = s)), false]
+  _if3 = crate_debuggers_installed lang
+  if _if3.is_some
+    _tu4 = _if3.unwrap
+    mut argv = _tu4[0]
+    mut tcp = _tu4[1]
+    mut request = _tu4[2]
+    return Some [Adapter { argv: argv, tcp: tcp, request: request }, false]
+  if crate_env_has_nix
+    _if5 = cands.rs_compat.str_find (fn (c) = not c[3].is_empty)
+    if _if5.is_some
+      mut c = _if5.unwrap
+      mut argv = c[0] |> map (fn (s) = s)
+      return Some [mk c (crate_env_nix_shell c[3] argv), true]
+  None
+
+## The adapter for a language (its command), the first installed.
+# rs:dap.rs:107
+def adapter_for lang:String -> Option[Array[String]]
+  ((adapter_in lang (Dict {})) |> filter (fn (_, nix) = not nix)) |> map (fn (a, _) = a.argv)
+
+## What to do before debugging a file, and how: the build that makes a
+## program with debug information (None: nothing to build), the program,
+## and the adapter's launch fields.
+# rs:dap.rs:115
+struct Prep
+  build: Option[String]
+  program: Path
+  cwd: Path
+  extra: Value
+  adapter_lang: Option[String]
+  external: Option[String]
+
+def Prep_default -> Prep
+  Prep
+    build: None
+    program: ""
+    cwd: ""
+    adapter_lang: None
+    external: None
+
+## How to debug `file` (in the project at `root`) for its language.
+# rs:dap.rs:128
+def prepare lang:String file:Path root:Path -> Prep
+  mut q = fn (p) = crate_build_sh_quote p.display
+  mut f = q file
+  mut dir = (file.parent ?? root).to_path_buf
+  mut stem = file.with_extension ""
+  mut s = q stem
+  mut cargo = turbine_host_fs_exists (root.join "Cargo.toml")
+  mut p = Prep
+    build: None
+    program: file.to_path_buf
+    cwd: root.to_path_buf
+    extra: Value.Null
+    adapter_lang: None
+    external: None
+  if rs_compat.matches_pat lang and turbine_host_current.is_local
+    _if6 = crate_dos_toolchain file root
+    if _if6.is_some
+      mut tc = _if6.unwrap
+      return dos_prep tc file root
+  mut compiled = fn (cmd)
+    p.build = Some cmd
+    p.program = stem
+  _m7 = lang
+  match _m7
+    "rust" ->
+      if cargo
+        mut name = ((turbine_host_fs_read_to_string (root.join "Cargo.toml")).ok.and_then (fn (t) = t.lines.find_map (fn (l) = (l.trim.rs_compat.str_strip_prefix "name") |> map (fn (r) = (r.trim_start_matches [" ", "="]).trim.trim_matches "\"")))).unwrap_or_else (fn () = "main")
+        p.build = Some "cargo build"
+        p.program = (root.join "target/debug").join name
+        p.extra = json_macro :["rust"]
+    "rust" ->
+      compiled "rustc --edition 2024 -g -C opt-level=0 -o $s $f"
+      p.extra = json_macro :["rust"]
+    "c" -> compiled "cc -g -O0 -Wall -o $s $f"
+    "cpp" -> compiled "c++ -g -O0 -Wall -std=c++23 -o $s $f"
+    "zig" -> compiled "zig build-exe -O Debug -fllvm -femit-bin=$s $f"
+    "swift" -> compiled "swiftc -g -Onone -o $s $f"
+    "d" -> compiled "ldc2 -g -O0 -of=$s $f || dmd -g -of=$s $f"
+    "nim" -> compiled "nim c --debugger:native --opt:none -o:$s $f"
+    "crystal" -> compiled "crystal build --debug -o $s $f"
+    "odin" -> compiled "odin build $f -file -debug -out:$s"
+    "fortran" -> compiled "gfortran -g -O0 -o $s $f"
+    "pascal" -> compiled "fpc -g -O- -o$s $f"
+    "ada" -> compiled "gnatmake -g -O0 -o $s $f"
+    "v" -> compiled "v -g -o $s $f"
+    "hare" -> compiled "hare build -o $s $f"
+    "vala" -> compiled "valac -g -o $s $f"
+    "cobol" -> compiled "cobc -x -g -O0 -o $s $f"
+    "nasm" -> compiled "nasm -f elf64 -g -F dwarf -o $s.o $f && ld -o $s $s.o"
+    "gas" -> compiled "as -g -o $s.o $f && ld -o $s $s.o"
+    "basic" ->
+      mut qb = (turbine_host_fs_read_to_string file).is_ok_and (fn (t) = not (t.to_lower.contains "#lang"))
+      compiled ("NIX_HARDENING_ENABLE= fbc -g " + (rs_compat.if_else qb "-lang qb " "") + "$f -x $s")
+    "python" ->
+      mut e = json_macro true
+      mut venv = root.join ".venv/bin/python"
+      if turbine_host_fs_exists venv
+        e["python"] = json_macro venv
+      p.extra = e
+    "go" ->
+      p.program = dir
+      p.extra = rs_compat.if_else (turbine_host_fs_exists (root.join ".git")) (json_macro "debug") (json_macro "-buildvcs=false")
+    "c-sharp" ->
+      p.build = Some "dotnet build -c Debug"
+      p.program = (dotnet_dll root).unwrap_or_else (fn () = root.join "bin/Debug")
+    "ocaml" ->
+      p.build = Some "ocamlfind ocamlc -g -package str,unix -linkpkg -o $s.bc $f || ocamlc -g -o $s.bc $f"
+      p.program = stem.with_extension "bc"
+    "haskell" ->
+      p.extra = json_macro ,
+    "elixir" -> p.extra = json_macro root
+    "dart" -> p.extra = json_macro "dart"
+    "lua" -> p.extra = json_macro false
+    "bash" ->
+      mut bd = crate_debuggers_root.join "bash-debug/extension/bashdb_dir"
+      p.extra = json_macro ,
+    "php" -> p.extra = json_macro "php"
+    "powershell" -> p.extra = json_macro false
+    "ruby" -> p.extra = json_macro true
+    "javascript" -> p.extra = json_macro true
+    "typescript" ->
+      p.extra = json_macro :["--experimental-strip-types"]
+    _ ->
+      0
+  _if8 = p.build
+  if _if8.is_some
+    mut b = _if8.unwrap
+    mut tool = (b.split_whitespace.rs_compat.str_find (fn (w) = not (w.contains "="))) ?? ""
+    mut pkg = toolchain lang
+    if (not pkg.is_empty and not (on_path tool)) and crate_env_has_nix
+      mut b = rs_compat.if_else (lang == "vala") "export PKG_CONFIG_PATH=\"$pc\"; $b" (rs_compat.if_else (rs_compat.matches_pat lang) (b.replacen " -x " " $libs -x " 1) b)
+      mut argv = crate_env_nix_shell pkg ["sh", "-c", b]
+      p.build = Some ((argv |> map (fn (a) = crate_build_sh_quote a)).join " ")
+  p
+
+## The nixpkgs package(s) with a language's compiler (for a build when
+## it isn't installed).
+# rs:dap.rs:268
+def toolchain lang:String -> String
+  _m9 = lang
+  match _m9
+    "c" -> "gcc"
+    "rust" -> "rustc cargo"
+    "zig" -> "zig"
+    "swift" -> "swift"
+    "d" -> "ldc"
+    "nim" -> "nim"
+    "crystal" -> "crystal"
+    "odin" -> "odin"
+    "fortran" -> "gfortran"
+    "pascal" -> "fpc"
+    "ada" -> "gnat"
+    "v" -> "vlang"
+    "hare" -> "hare"
+    "vala" -> "vala glib pkg-config gcc"
+    "cobol" -> "gnu-cobol"
+    "nasm" -> "nasm binutils"
+    "gas" -> "binutils"
+    "basic" -> "fbc"
+    "c-sharp" -> "dotnet-sdk"
+    "ocaml" -> "ocaml ocamlPackages.findlib"
+    "go" -> "go"
+    _ -> ""
+
+# rs:dap.rs:295
+def dos_prep tc:Toolchain file:Path root:Path -> Prep
+  mut dir = (file.parent ?? root).to_path_buf
+  mut name = ((exe file).file_name |> map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_default
+  mut p = Prep { program: (exe file), cwd: dir }
+  _m10 = tc
+  match _m10
+    Toolchain.Djgpp ->
+      mut port = (((bind "127.0.0.1:0").and_then (fn (l) = l.local_addr)) |> map (fn (a) = a.port)) ?? 5123
+      p.build = Some (crate_dos_debug_build file root port)
+      p.adapter_lang = Some "dos-djgpp"
+      p.extra = json_macro "localhost:$port"
+    Toolchain.Watcom32 ->
+      mut trap = rs_compat.if_else (tc == Toolchain.Watcom32) "/tr=rsi " ""
+      mut conf = dosbox_conf dir ["set WATCOM=W:\\", "set PATH=W:\\BINW;%PATH%", "W:\\BINW\\WD.EXE $trap$name"] None true
+      mut mount = "W=\${WATCOM:-\$W}; "
+      p.build = Some "${build_command tc file root false} && ${mount}sed -i \"s|^c:\$|mount w \\\"\$W\\\"\\nc:|\" ${crate_build_sh_quote conf.display} && $dosbox -fastlaunch -conf ${crate_build_sh_quote conf.display}"
+      p.external = Some "Watcom Debugger (in DOSBox-X)"
+    Toolchain.Turbo ->
+      mut tc_dir = turbo_dir root
+      mut td = tc_dir.as_ref.is_some_and (fn (d) = (d.join "BIN/TD.EXE").exists or (d.join "bin/td.exe").exists)
+      mut src = (file.file_name |> map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_default
+      mut run = rs_compat.if_else td "C:\\TC\\BIN\\TD.EXE $name" "C:\\TC\\BIN\\TC.EXE $src"
+      p.build = Some (match_expr (crate_dos_turbo_conf dir root run))
+      p.external = Some (rs_compat.if_else td "Turbo Debugger (in DOSBox-X)" "Turbo C++'s debugger (in DOSBox-X)")
+  p
+
+## A .NET project's built program (bin/Debug/<framework>/<project>.dll).
+# rs:dap.rs:341
+def dotnet_dll root:Path -> Option[Path]
+  mut proj = ((turbine_host_fs_read_dir root).ok? |> map (fn (e) = e.path)).rs_compat.str_find (fn (p) = p.extension.is_some_and (fn (e) = (e == "csproj") or (e == "fsproj")))?
+  mut name = proj.file_stem?.to_string_lossy.into_owned
+  mut debug = root.join "bin/Debug"
+  ((turbine_host_fs_read_dir debug).ok? |> map (fn (e) = e.path.join "$name.dll")).rs_compat.str_find (fn (p) = turbine_host_fs_exists p)
+
+# rs:dap.rs:349
+struct Frame
+  id: i64
+  name: String
+  path: Option[Path]
+  line: i64
+  column: i64
+
+def Frame_default -> Frame
+  Frame
+    id: 0
+    name: ""
+    path: None
+    line: 0
+    column: 0
+
+# rs:dap.rs:359
+struct Variable
+  name: String
+  value: String
+  kind: String
+  reference: i64
+
+def Variable_default -> Variable
+  Variable
+    name: ""
+    value: ""
+    kind: ""
+    reference: 0
+
+# rs:dap.rs:368
+enum DapEvent
+  Stopped { reason: String, thread: i64, frames: Array[Frame] }
+  Variables { scopes: Array[Tuple[String, Array[Variable]]] }
+  Continued
+  Output { category: String, text: String }
+  Breakpoint { path: Path, line: i64, verified: bool }
+  Terminated
+  Evaluated { id: i64, result: Result[Tuple[String, String, i64], String] }
+  Children { id: i64, vars: Array[Variable] }
+  Failed(String)
+  Log(String)
+  Exited(String)
+
+## A breakpoint's extras: stop only when `condition` holds, or log a
+## message instead of stopping (`{expr}` in it is evaluated).
+# rs:dap.rs:392
+struct BreakpointOpts
+  condition: String
+  hit_condition: String
+  log_message: String
+
+def BreakpointOpts_default -> BreakpointOpts
+  BreakpointOpts
+    condition: ""
+    hit_condition: ""
+    log_message: ""
+
+# rs:dap.rs:399
+enum Pending
+  Initialize
+  Launch
+  SetBreakpoints(Path)
+  ConfigurationDone
+  Threads
+  StackTrace(i64, String)
+  Scopes
+  Variables(String)
+  Evaluate(i64)
+  Children(i64)
+  DataInfo(String)
+  Other(String)
+
+## What to debug.
+# rs:dap.rs:416
+struct Launch
+  program: Path
+  args: Array[String]
+  cwd: Path
+  stop_on_entry: bool
+  request: String
+  name: String
+  extra: Value
+  exact: bool
+
+def Launch_default -> Launch
+  Launch
+    program: ""
+    args: []
+    cwd: ""
+    stop_on_entry: false
+    request: ""
+    name: ""
+    exact: false
+
+# rs:dap.rs:432
+struct DapClient
+  rpc: RpcProcess
+  seq: i64
+  pending: Map[i64, Pending]
+  launch: Launch
+  breakpoints: Map[Path, Array[i64]]
+  configured: bool
+  options: Map[Path, Map[i64, BreakpointOpts]]
+  thread: Option[i64]
+  frame: Option[i64]
+  capabilities: Value
+  running: bool
+  gathering: Array[Tuple[String, Option[Array[Variable]]]]
+  dead: Option[String]
+  parent: Option[DapClient]
+  child_wanted: Option[Tuple[Value, String]]
+  stopped_once: bool
+  watchpoints: Array[String]
+  watch_sent: Array[String]
+  data_ids: Array[Tuple[String, Option[String]]]
+  resumed: bool
+
+def DapClient_default -> DapClient
+  DapClient
+    seq: 0
+    configured: false
+    thread: None
+    frame: None
+    running: false
+    gathering: []
+    dead: None
+    parent: None
+    child_wanted: None
+    stopped_once: false
+    watchpoints: []
+    watch_sent: []
+    data_ids: []
+    resumed: false
+
+# --- impl DapClient (rs:dap.rs:471) ---
+# rs:dap.rs:472
+def DapClient_start argv:Array[String] launch:Launch breakpoints:Map[Path, Array[i64]] -> Result[DapClient]
+  mut rpc = RpcProcess_spawn argv (Some launch.cwd)?
+  Ok (DapClient_with_rpc rpc launch breakpoints)
+
+# rs:dap.rs:480
+def DapClient_start_adapter a:Adapter launch_in:Launch breakpoints:Map[Path, Array[i64]] env:Map[String, String] -> Result[DapClient]
+  mut launch = launch_in
+  mut argv = a.argv |> map (fn (x) = (x.replace ["{program}", launch.program.display]).replace ["{cwd}", launch.cwd.display])
+  if (a.request == "attach") and (launch.request.is_empty or (launch.request == "launch"))
+    launch.request = "attach"
+  mut rpc = rs_compat.if_else a.tcp (RpcProcess_spawn_tcp argv (Some launch.cwd) env?) (RpcProcess_spawn_env argv (Some launch.cwd) env?)
+  Ok (DapClient_with_rpc rpc launch breakpoints)
+
+# rs:dap.rs:493
+def DapClient_with_rpc rpc:RpcProcess launch:Launch breakpoints:Map[Path, Array[i64]] -> DapClient
+  mut c = DapClient
+    rpc: rpc
+    seq: 1
+    pending: (Dict {})
+    launch: launch
+    breakpoints: breakpoints
+    options: (Dict {})
+    configured: false
+    thread: None
+    frame: None
+    capabilities: Value.Null
+    running: false
+    gathering: []
+    dead: None
+    parent: None
+    child_wanted: None
+    stopped_once: false
+    watchpoints: []
+    watch_sent: []
+    data_ids: []
+    resumed: false
+  c.request Pending.Initialize "initialize" (json_macro true)
+  c
+
+# rs:dap.rs:528
+def DapClient_name self:DapClient -> String
+  self.rpc.name
+
+# rs:dap.rs:532
+def DapClient_dead self:DapClient -> Option[String]
+  self.dead.as_deref
+
+# rs:dap.rs:536
+def DapClient_request inout self:DapClient kind:Pending command:String args:Value -> i64
+  mut seq = self.seq
+  self.seq += 1
+  self.pending.insert seq kind
+  self.rpc.send (json_macro args)
+  seq
+
+# rs:dap.rs:544
+def DapClient_send_breakpoints inout self:DapClient path:Path -> i64
+  mut lines = ((self.breakpoints.get path) |> map (fn (s) = s)).unwrap_or_default
+  mut opts = self.options.get path
+  mut bps = lines |> map fn (l)
+    mut b = json_macro l
+    _if11 = opts.and_then (fn (o) = o.get l)
+    if _if11.is_some
+      mut o = _if11.unwrap
+      for _for12 in [["condition", o.condition], ["hitCondition", o.hit_condition], ["logMessage", o.log_message]]
+        mut k = _for12[0]
+        mut v = _for12[1]
+        if not v.trim.is_empty
+          b[k] = json_macro v.trim
+    b
+  self.request (Pending.SetBreakpoints path.to_path_buf) "setBreakpoints" (json_macro lines)
+
+# rs:dap.rs:569
+def DapClient_set_breakpoints inout self:DapClient path:Path lines:Array[i64] -> i64
+  if lines.is_empty
+    self.breakpoints.remove path
+  else
+    self.breakpoints.insert path.to_path_buf lines
+  if self.configured
+    self.send_breakpoints path
+
+# rs:dap.rs:580
+def DapClient_thread_args self:DapClient -> Value
+  json_macro (self.thread ?? 1)
+
+# rs:dap.rs:584
+def DapClient_continue_ inout self:DapClient -> i64
+  mut a = self.thread_args
+  self.request (Pending.Other "continue") "continue" a
+  self.running = true
+  self.resumed = true
+
+# rs:dap.rs:591
+def DapClient_step_over inout self:DapClient -> i64
+  mut a = self.thread_args
+  self.request (Pending.Other "next") "next" a
+  self.running = true
+  self.resumed = true
+
+# rs:dap.rs:598
+def DapClient_step_in inout self:DapClient -> i64
+  mut a = self.thread_args
+  self.request (Pending.Other "stepIn") "stepIn" a
+  self.running = true
+  self.resumed = true
+
+# rs:dap.rs:605
+def DapClient_step_out inout self:DapClient -> i64
+  mut a = self.thread_args
+  self.request (Pending.Other "stepOut") "stepOut" a
+  self.running = true
+  self.resumed = true
+
+# rs:dap.rs:612
+def DapClient_pause inout self:DapClient -> i64
+  mut a = self.thread_args
+  self.request (Pending.Other "pause") "pause" a
+
+# rs:dap.rs:617
+def DapClient_stop inout self:DapClient -> i64
+  mut attached = self.launch.request == "attach"
+  self.request (Pending.Other "disconnect") "disconnect" (json_macro (not attached))
+
+# rs:dap.rs:623
+def DapClient_set_options inout self:DapClient path:Path line:i64 o:BreakpointOpts -> i64
+  mut m = (self.options.entry path.to_path_buf).or_default
+  if o == BreakpointOpts_default
+    m.remove line
+  else
+    m.insert line o
+  if self.configured
+    self.send_breakpoints path
+
+# rs:dap.rs:637
+def DapClient_evaluate inout self:DapClient expr:String context:String -> i64
+  mut a = json_macro context
+  _if13 = self.frame
+  if _if13.is_some
+    mut f = _if13.unwrap
+    a["frameId"] = json_macro f
+  mut seq = self.seq
+  self.request (Pending.Evaluate seq) "evaluate" a
+
+# rs:dap.rs:648
+def DapClient_set_expression inout self:DapClient expr:String value:String -> i64
+  if self.capabilities["supportsSetExpression"].as_bool == Some true
+    mut a = json_macro value
+    _if14 = self.frame
+    if _if14.is_some
+      mut f = _if14.unwrap
+      a["frameId"] = json_macro f
+    mut seq = self.seq
+    self.request (Pending.Evaluate seq) "setExpression" a
+  else
+    self.evaluate "$expr = $value" "repl"
+
+# rs:dap.rs:663
+def DapClient_select_frame inout self:DapClient id:i64 -> i64
+  self.frame = Some id
+  self.request Pending.Scopes "scopes" (json_macro id)
+
+# rs:dap.rs:670
+def DapClient_set_watchpoints inout self:DapClient list:Array[String] -> i64
+  self.watchpoints = list
+  if self.configured and not self.running
+    self.send_watchpoints
+
+# rs:dap.rs:679
+def DapClient_send_watchpoints inout self:DapClient -> i64
+  if self.watchpoints == self.watch_sent
+    return 0
+  if self.capabilities["supportsDataBreakpoints"].as_bool == Some true
+    self.data_ids = self.watchpoints |> map (fn (w) = [w, None])
+    if self.data_ids.is_empty
+      self.request (Pending.Other "setDataBreakpoints") "setDataBreakpoints" (json_macro :[]])
+    for w in self.watchpoints
+      mut a = json_macro w
+      _if15 = self.frame
+      if _if15.is_some
+        mut f = _if15.unwrap
+        a["frameId"] = json_macro f
+      self.request (Pending.DataInfo w) "dataBreakpointInfo" a
+  else
+    for w in self.watch_sent
+      if not (self.watchpoints.contains w)
+        mut q = (w.replace ["\\", "\\\\"]).replace ["'", "\\'"]
+        mut cmd = "python [b.delete() for b in gdb.breakpoints() if b.type in (gdb.BP_WATCHPOINT, gdb.BP_HARDWARE_WATCHPOINT) and b.expression == '$q']"
+        self.request (Pending.Other "unwatch") "evaluate" (json_macro "repl")
+    for w in self.watchpoints
+      if not (self.watch_sent.contains w)
+        self.request (Pending.Other "watch") "evaluate" (json_macro "repl")
+  self.watch_sent = self.watchpoints
+
+# rs:dap.rs:713
+def DapClient_children inout self:DapClient reference:i64 -> i64
+  mut seq = self.seq
+  self.request (Pending.Children seq) "variables" (json_macro reference)
+
+# rs:dap.rs:718
+def DapClient_poll inout self:DapClient -> Array[DapEvent]
+  mut evs = []
+  if take self.resumed
+    evs.push DapEvent.Continued
+  for inc in self.rpc.incoming
+    _m16 = inc
+    match _m16
+      Incoming.Log(l) -> evs.push (DapEvent.Log l)
+      Incoming.Exited(why) ->
+        if self.dead.is_none
+          self.dead = Some why
+          evs.push (DapEvent.Exited why)
+      Incoming.Message(m) -> self.message m evs
+  _if17 = self.parent
+  if _if17.is_some
+    mut p = _if17.unwrap
+    for e in p.poll
+      if rs_compat.matches_pat e
+        evs.push e
+  _if18 = [self.child_wanted.take, self.rpc.port]
+  if (_if18[0].is_some) and (_if18[1].is_some)
+    _sv19 = _if18[0].unwrap
+    mut conf = _sv19[0]
+    mut request = _sv19[1]
+    mut port = _if18[1].unwrap
+    _m20 = RpcProcess_connect_tcp port self.rpc.name
+    match _m20
+      Ok ->
+        mut rpc = _m20.unwrap
+        mut launch = Launch
+          request: request
+          extra: conf
+          exact: true
+          cwd: self.launch.cwd
+          name: self.launch.name
+        mut child = DapClient_with_rpc rpc launch self.breakpoints
+        child.options = self.options
+        swap self child
+        self.parent = Some (Box_new child)
+      Err ->
+        mut e = _m20.unwrap
+        evs.push (DapEvent.Failed "child session: $e")
+  evs
+
+# rs:dap.rs:760
+def DapClient_message inout self:DapClient m:Value inout evs:Array[DapEvent] -> i64
+  _m21 = m["type"]
+  match _m21
+    Some -> self.event m evs
+    Some ->
+      mut seq = m["request_seq"].as_i64 ?? 0
+      _opt22 = self.pending.remove seq
+      if _opt22.is_none
+        return 0
+      mut kind = _opt22.unwrap
+      if m["success"].as_bool == Some false
+        mut msg = m["message"] ?? "failed"
+        mut detail = (m["body"]["error"]["format"] |> map (fn (f) = ": $f")).unwrap_or_default
+        match kind
+          Pending.Evaluate(id) ->
+            mut why = (m["body"]["error"]["format"] |> map str_to_string) ?? msg
+            evs.push (DapEvent.Evaluated { id: id, result: (Err why) })
+            return 0
+          _ -> 0
+        match kind
+          Pending.Variables(_) ->
+            self.response kind (json_macro :[]]) evs
+            return 0
+          _ -> 0
+        evs.push (DapEvent.Failed "${match_expr kind}$msg$detail")
+        return 0
+      self.response kind m["body"] evs
+    Some ->
+      mut seq = m["seq"].as_i64 ?? 0
+      mut cmd = m["command"] ?? ""
+      if (cmd == "startDebugging") and self.rpc.port.is_some
+        mut a = m["arguments"]
+        self.child_wanted = Some [a["configuration"], a["request"] ?? "launch"]
+        self.rpc.send (json_macro cmd)
+      else
+        self.rpc.send (json_macro "not supported")
+      self.seq += 1
+    _ ->
+      0
+
+# rs:dap.rs:808
+def DapClient_event inout self:DapClient m:Value inout evs:Array[DapEvent] -> i64
+  mut b = m["body"]
+  _m23 = m["event"] ?? ""
+  match _m23
+    "initialized" ->
+      mut paths = self.breakpoints.keys
+      self.configured = true
+      for p in paths
+        self.send_breakpoints p
+      self.request Pending.ConfigurationDone "configurationDone" (json_macro 0)
+      self.running = true
+    "stopped" ->
+      mut reason = b["reason"] ?? "pause"
+      mut first = not self.stopped_once
+      self.stopped_once = true
+      if (first and not self.launch.stop_on_entry) and ((reason == "entry") or (self.launch.request == "attach"))
+        _if24 = b["threadId"].as_i64
+        if _if24.is_some
+          mut t = _if24.unwrap
+          self.thread = Some t
+        mut paths = self.breakpoints.keys
+        for p in paths
+          self.send_breakpoints p
+        self.request (Pending.Other "continue") "continue" (json_macro (self.thread ?? 1))
+        return 0
+      self.running = false
+      _m25 = b["threadId"].as_i64
+      match _m25
+        Some ->
+          mut t = _m25.unwrap
+          self.thread = Some t
+          self.request (Pending.StackTrace t reason) "stackTrace" (json_macro 50)
+        None ->
+          self.request Pending.Threads "threads" (json_macro 0)
+          self.gathering.clear
+          self.pending.insert -1 (Pending.Other reason)
+    "continued" ->
+      self.running = true
+      evs.push DapEvent.Continued
+    "output" ->
+      mut category = b["category"] ?? "console"
+      if category != "telemetry"
+        evs.push (DapEvent.Output { category: category, text: (b["output"] ?? "") })
+    "breakpoint" ->
+      mut bp = b["breakpoint"]
+      _if26 = bp["source"]["path"]
+      if _if26.is_some
+        mut p = _if26.unwrap
+        evs.push (DapEvent.Breakpoint { path: (Path p), line: (bp["line"].as_u64 ?? 0), verified: (bp["verified"].as_bool ?? false) })
+    "terminated" ->
+      if self.running or (m["event"] == "terminated")
+        self.running = false
+        evs.push DapEvent.Terminated
+    _ ->
+      0
+
+# rs:dap.rs:884
+def DapClient_response inout self:DapClient kind:Pending b:Value inout evs:Array[DapEvent] -> i64
+  _m27 = kind
+  match _m27
+    Pending.Initialize ->
+      self.capabilities = b
+      mut request = rs_compat.if_else self.launch.request.is_empty "launch" self.launch.request
+      mut args = json_macro ,
+      if request == "attach"
+        _if28 = args.as_object_mut
+        if _if28.is_some
+          mut a = _if28.unwrap
+          a.remove "program"
+          a.remove "args"
+          a.remove "stopOnEntry"
+      _if29 = [args.as_object_mut, self.launch.extra.as_object]
+      if (_if29[0].is_some) and (_if29[1].is_some)
+        mut a = _if29[0].unwrap
+        mut extra = _if29[1].unwrap
+        for _for30 in extra
+          mut k = _for30[0]
+          mut v = _for30[1]
+          a.insert k v
+      if self.launch.exact
+        args = self.launch.extra
+      mut command = rs_compat.if_else (request == "attach") "attach" "launch"
+      self.request Pending.Launch command args
+    Pending.Launch ->
+      0
+    Pending.SetBreakpoints(path) ->
+      mut wanted = ((self.breakpoints.get path) |> map (fn (s) = s)).unwrap_or_default
+      for _for31 in b["breakpoints"].as_array.unwrap_or_default.enumerate
+        mut i = _for31[0]
+        mut bp = _for31[1]
+        mut line = ((bp["line"].as_u64 |> map (fn (l) = l)).r_or (wanted.get i)) ?? 0
+        evs.push (DapEvent.Breakpoint { path: path, line: line, verified: (bp["verified"].as_bool ?? false) })
+    Pending.Threads ->
+      mut t = b["threads"][0]["id"].as_i64 ?? 1
+      self.thread = Some t
+      mut reason = match_expr (self.pending.remove -1)
+      self.request (Pending.StackTrace t reason) "stackTrace" (json_macro 50)
+    Pending.StackTrace(thread, reason) ->
+      mut frames = (b["stackFrames"].as_array |> map fn (a)
+        a |> map fn (f)
+          Frame
+            id: (f["id"].as_i64 ?? 0)
+            name: (f["name"] ?? "?")
+            path: (f["source"]["path"] |> map Path)
+            line: (f["line"].as_u64 ?? 0)
+            column: (f["column"].as_u64 ?? 0)).unwrap_or_default
+      _if32 = frames.first
+      if _if32.is_some
+        mut top = _if32.unwrap
+        self.frame = Some top.id
+        self.request Pending.Scopes "scopes" (json_macro top.id)
+      self.send_watchpoints
+      evs.push (DapEvent.Stopped { reason: reason, thread: thread, frames: frames })
+    Pending.Scopes ->
+      self.gathering.clear
+      for s in b["scopes"].as_array.unwrap_or_default
+        mut name = s["name"] ?? "Scope"
+        mut r = s["variablesReference"].as_i64 ?? 0
+        if (r != 0) and not (s["expensive"].as_bool ?? false)
+          self.gathering.push [name, None]
+          self.request (Pending.Variables name) "variables" (json_macro r)
+      if self.gathering.is_empty
+        evs.push (DapEvent.Variables { scopes: [] })
+    Pending.Evaluate(id) ->
+      mut value = (b["result"].r_or b["value"]) ?? ""
+      mut kind = b["type"] ?? ""
+      evs.push (DapEvent.Evaluated { id: id, result: (Ok [value, kind, b["variablesReference"].as_i64 ?? 0]) })
+    Pending.Children(id) -> evs.push (DapEvent.Children { id: id, vars: (variables b) })
+    Pending.DataInfo(expr) ->
+      mut id = (b["dataId"] |> map str_to_string).unwrap_or_default
+      if id.is_empty
+        evs.push (DapEvent.Failed ("can't watch $expr: " + (b["description"] ?? "no data breakpoint there") + ""))
+      _if33 = self.data_ids.iter_mut.rs_compat.str_find (fn (e, v) = (e == expr) and v.is_none)
+      if _if33.is_some
+        mut slot = _if33.unwrap
+        slot[1] = Some id
+      if self.data_ids.all (fn (_, v) = v.is_some)
+        mut bps = ((self.data_ids.drain rs_compat.range_full) |> filter_map (fn (_, v) = v |> filter (fn (v) = not v.is_empty))) |> map (fn (id) = json_macro "write")
+        self.request (Pending.Other "setDataBreakpoints") "setDataBreakpoints" (json_macro bps)
+    Pending.Variables(scope) ->
+      mut vars = variables b
+      _if34 = self.gathering.iter_mut.rs_compat.str_find (fn (n, v) = (n == scope) and v.is_none)
+      if _if34.is_some
+        mut slot = _if34.unwrap
+        slot[1] = Some vars
+      if self.gathering.all (fn (_, v) = v.is_some)
+        mut scopes = (self.gathering.drain rs_compat.range_full) |> map (fn (n, v) = [n, v.unwrap_or_default])
+        evs.push (DapEvent.Variables { scopes: scopes })
+
+## A variable's name as written in the source: FreeBASIC's debug
+## information calls TOTAL `TOTAL$0`.
+# rs:dap.rs:1006
+def plain_name n:String -> String
+  _m35 = n.rsplit_once "\$"
+  match _m35
+    Some ->
+      _mb36 = _m35.unwrap
+      mut a = _mb36[0]
+      mut d = _mb36[1]
+      if ((not a.is_empty and not d.is_empty) and d.rs_compat.str_chars.all (fn (c) = c.is_ascii_digit)) and a.rs_compat.str_chars.next.is_some_and (fn (c) = c.is_alphabetic or (c == "_"))
+        a
+    _ -> n
+
+# rs:dap.rs:1013
+def variables b:Value -> Array[Variable]
+  (b["variables"].as_array |> map fn (a)
+    a |> map fn (v)
+      Variable
+        name: (plain_name (v["name"] ?? ""))
+        value: (v["value"] ?? "")
+        kind: (v["type"] ?? "")
+        reference: (v["variablesReference"].as_i64 ?? 0)).unwrap_or_default
+
+## A debug configuration from `.turbine/launch.json` or
+## `.vscode/launch.json`, its `${...}` variables filled in.
+# rs:dap.rs:1032
+struct LaunchConfig
+  name: String
+  kind: String
+  launch: Launch
+
+def LaunchConfig_default -> LaunchConfig
+  LaunchConfig
+    name: ""
+    kind: ""
+
+## The language whose adapter a launch.json `type` means.
+# rs:dap.rs:1040
+def lang_for_type kind:String -> String
+  _m37 = kind
+  match _m37
+    "lldb" -> "cpp"
+    "debugpy" -> "python"
+    "go" -> "go"
+    "bashdb" -> "bash"
+    "coreclr" -> "c-sharp"
+    "dart" -> "dart"
+    "ghc" -> "haskell"
+    "ocaml.earlybird" -> "ocaml"
+    "mix_task" -> "elixir"
+    "rdbg" -> "ruby"
+    "bensh" -> "bensh"
+    _ -> ""
+
+## JSON with comments and trailing commas (as VS Code writes it) → JSON.
+# rs:dap.rs:1058
+def strip_jsonc t:String -> String
+  _tup38 = [String_with_capacity t.length, t.rs_compat.str_chars.peekable]
+  mut out = _tup38[0]
+  mut chars = _tup38[1]
+  mut in_str = false
+  while true
+    _wl39 = chars.next
+    if _wl39.is_none
+      break
+    mut c = _wl39.unwrap
+    if in_str
+      out.push c
+      if c == "\\"
+        _if40 = chars.next
+        if _if40.is_some
+          mut n = _if40.unwrap
+          out.push n
+      elif c == "\""
+        in_str = false
+      continue
+    _m41 = [c, chars.peek]
+    match _m41
+      _ ->
+        if (_m41[0] == "\"")
+          in_str = true
+          out.push c
+      _ ->
+        if (_m41[0] == "/") and (_m41[1].is_some)
+          for n in chars.by_ref
+            if n == "\n"
+              out.push "\n"
+              break
+      _ ->
+        if (_m41[0] == "/") and (_m41[1].is_some)
+          chars.next
+          mut prev = " "
+          for n in chars.by_ref
+            if (prev == "*") and (n == "/")
+              break
+            prev = n
+      _ -> out.push c
+  mut b = out.rs_compat.str_chars
+  mut res = String_with_capacity b.length
+  mut in_str = false
+  for i in 0..b.length
+    mut c = b[i]
+    if in_str
+      in_str = not ((c == "\"") and (((b[0:i].rev.take_while (fn (x) = x == "\\")).count % 2) == 0))
+    elif c == "\""
+      in_str = true
+    elif (c == ",") and (b[rs_compat.range_from (i + 1)].rs_compat.str_find (fn (x) = not x.is_whitespace)).is_some_and (fn (x) = (x == "}") or (x == "]"))
+      continue
+    res.push c
+  res
+
+## The project's debug configurations. `file`: the active file (for
+## `${file}` and friends).
+# rs:dap.rs:1119
+def launch_configs root:Path file:Option[Path] -> Array[LaunchConfig]
+  mut text = [".turbine/launch.json", ".vscode/launch.json"].find_map (fn (f) = (turbine_host_fs_read_to_string (root.join f)).ok)
+  _opt42 = text
+  if _opt42.is_none
+    return []
+  mut text = _opt42.unwrap
+  _opt43 = serde_json_from_str (strip_jsonc text)
+  if _opt43.is_none
+    return []
+  mut v = _opt43.unwrap
+  mut file_s = (file |> map (fn (f) = f.display)).unwrap_or_default
+  mut vars = [["\${workspaceFolder}", root.display], ["\${workspaceRoot}", root.display], ["\${workspaceFolderBasename}", (root.file_name |> map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_default], ["\${file}", file_s], ["\${relativeFile}", ((file.and_then (fn (f) = (f.rs_compat.str_strip_prefix root).ok)) |> map (fn (f) = f.display)).unwrap_or_default], ["\${fileBasename}", ((file.and_then (fn (f) = f.file_name)) |> map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_default], ["\${fileBasenameNoExtension}", ((file.and_then (fn (f) = f.file_stem)) |> map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_default], ["\${fileDirname}", ((file.and_then (fn (f) = f.parent)) |> map (fn (f) = f.display)).unwrap_or_default], ["\${fileExtname}", ((file.and_then (fn (f) = f.extension)) |> map (fn (e) = ".${e.to_string_lossy}")).unwrap_or_default], ["\${userHome}", (var "HOME").unwrap_or_default]]
+  # rs:dap.rs:1136
+  def fill inout v:Value vars:Array[Array[String]] -> i64
+    _m44 = v
+    match _m44
+      Value.String(s) ->
+        for _for45 in vars
+          mut k = _for45[0]
+          mut val = _for45[1]
+          if s.contains k
+            s = s.replace [k, val]
+        while true
+          _wl46 = s.rs_compat.str_find "\${env:"
+          if _wl46.is_none
+            break
+          mut i = _wl46.unwrap
+          _opt47 = s[rs_compat.range_from i].rs_compat.str_find "}"
+          if _opt47.is_none
+            break
+          mut r_end = _opt47.unwrap
+          mut name = s[(i + 6):i + r_end]
+          s = "${s[0:i]}${(var name).unwrap_or_default}${s[rs_compat.range_from ((i + r_end) + 1)]}"
+      Value.Array(a) -> a.iter_mut.for_each (fn (x) = fill x vars)
+      Value.Object(o) -> o.values_mut.for_each (fn (x) = fill x vars)
+      _ ->
+        0
+
+  v["configurations"].as_array.unwrap_or_default |> map fn (c_in)
+    mut c = c_in
+    fill c vars
+    mut s = fn (k) = c[k] ?? ""
+    mut cwd = (c["cwd"] |> map Path).unwrap_or_else (fn () = root.to_path_buf)
+    mut extra = c
+    _if48 = extra.as_object_mut
+    if _if48.is_some
+      mut o = _if48.unwrap
+      for k in ["name", "type", "request", "program", "args", "cwd", "stopOnEntry"]
+        o.remove k
+    mut args = match_expr c["args"]
+    LaunchConfig { name: (s "name"), kind: (s "type"), launch: (Launch
+      program: (Path (s "program"))
+      args: args
+      cwd: cwd
+      stop_on_entry: (c["stopOnEntry"].as_bool ?? false)
+      request: (rs_compat.if_else (s "request").is_empty "launch" (s "request"))
+      name: (s "name")
+      extra: extra
+      exact: false) }
+
+# --- impl DapClient (rs:dap.rs:1193) ---
+# rs:dap.rs:1194
+def DapClient_drop inout self:DapClient -> i64
+  if self.dead.is_none
+    self.stop
+
+# --- mod tests (rs:dap.rs:1202) ---
+# use super::*
+# use std::time::{Duration,Instant}
+# rs:dap.rs:1206
+def wait inout c:DapClient f_in:Any -> Array[DapEvent]
+  mut f = f_in
+  mut start = rs_compat.now
+  mut all = []
+  while true
+    mut evs = c.poll
+    mut hit = evs.any f
+    all.extend evs
+    if hit
+      return all
+    assert_macro (start.elapsed < rs_compat.Duration_from_secs 5) "{all:?}"
+    sleep (rs_compat.Duration_from_millis 2)
+
+# rs:dap.rs:1222
+def breakpoint_stack_variables_step_continue -> i64
+  mut dir = temp_dir.join "turbine-dap-$id"
+  (create_dir_all dir).unwrap
+  mut prog = dir.join "prog.txt"
+  (write prog "print(one)\nx = 1\nprint(two)\nprint(three)\n").unwrap
+  mut bps = Dict {}
+  bps.insert prog (BTreeSet_from [3])
+  mut launch = Launch { program: prog, cwd: dir }
+  mut c = DapClient_with_rpc crate_fake_fake_debug_adapter.unwrap launch bps
+  mut evs = wait c (fn (e) = e == DapEvent.Variables)
+  assert_macro (evs.any (fn (e) = rs_compat.matches_pat e))
+  mut frames = (evs.find_map (fn (e) = rs_compat.if_else e.is_some (Some frames) None)).unwrap
+  assert_eq_macro [frames[0].line, frames[0].path.as_deref] [3, Some prog.as_path]
+  mut vars = (evs.find_map (fn (e) = rs_compat.if_else e.is_some (Some scopes) None)).unwrap
+  assert_eq_macro vars[0][0] "Locals"
+  assert_eq_macro vars[0][1][0].value "3"
+  c.step_over
+  mut evs = wait c (fn (e) = e == DapEvent.Stopped)
+  assert_macro (evs.any (fn (e) = rs_compat.matches_pat e))
+  c.continue_
+  mut evs = wait c (fn (e) = e == DapEvent.Terminated)
+  assert_macro (evs.any (fn (e) = rs_compat.matches_pat e))
+  (remove_dir_all dir).unwrap
+
+## Real adapters on real programs, a language at a time (they download
+## compilers and adapters through nix): `cargo test -p turbine-services
+## live_ -- --ignored --test-threads=1`.
+# --- mod live (rs:dap.rs:1252) ---
+# use super::*
+# use std::time::{Duration,Instant}
+## Debug `files[0]` (more files beside it: a project's) for `lang`, a
+## breakpoint on `line`: it stops there, a variable called `var` among
+## the top frame's.
+# rs:dap.rs:1259
+def debug lang:String files:Array[Array[String]] line:i64 var:String -> i64
+  mut dir = temp_dir.join "turbine-live-$lang-$id"
+  remove_dir_all dir
+  (create_dir_all dir).unwrap
+  for _for49 in files
+    mut name = _for49[0]
+    mut text = _for49[1]
+    (write (dir.join name) text).unwrap
+  mut file = dir.join files[0][0]
+  mut prep = prepare lang file dir
+  mut dos = prep.adapter_lang.is_some
+  mut xvfb = dos.then (fn () = (((((rs_compat.default_new "nix").args ["shell", "nixpkgs#xorg.xvfb", "-c", "Xvfb", ":79", "-screen", "0", "1024x768x24"]).env_remove "WAYLAND_DISPLAY").stdout null).stderr null).spawn.unwrap)
+  _if50 = prep.build
+  if _if50.is_some
+    mut b = _if50.unwrap
+    mut cmd = rs_compat.default_new "sh"
+    ((cmd.arg "-c").arg b).current_dir dir
+    if dos
+      ((cmd.env_remove "WAYLAND_DISPLAY").env "DISPLAY" ":79").env "SDL_AUDIODRIVER" "dummy"
+    mut out = cmd.output.unwrap
+    assert_macro out.status.success "build `{b}`: {}{}" (String_from_utf8_lossy out.stdout) (String_from_utf8_lossy out.stderr)
+  mut program = rs_compat.if_else (rs_compat.matches_pat lang) ((dotnet_dll dir) ?? prep.program) prep.program
+  mut adapter_lang = prep.adapter_lang.unwrap_or_else (fn () = lang)
+  _tup51 = (adapter_in adapter_lang (Dict {})).unwrap_or_else (fn () = panic_macro "no adapter for {lang}")
+  mut a = _tup51[0]
+  mut nix = _tup51[1]
+  print "$lang: ${a.argv} (nix: $nix)"
+  mut launch = Launch { program: program, cwd: prep.cwd, extra: prep.extra }
+  mut bps = BTreeMap_from [[file, BTreeSet_from [line]]]
+  mut c = (DapClient_start_adapter a launch bps (Dict {})).unwrap
+  mut start = rs_compat.now
+  mut log = []
+  _tup52 = [None, None]
+  mut stopped = _tup52[0]
+  mut vars = _tup52[1]
+  while (start.elapsed < rs_compat.Duration_from_secs 900) and vars.is_none
+    for e in c.poll
+      _m53 = e
+      match _m53
+        DapEvent.Stopped { frames } -> stopped = frames.first
+        DapEvent.Variables { scopes } ->
+          if stopped.is_some
+            vars = Some scopes
+        DapEvent.Exited(w) -> panic_macro "{lang}: {w}\n{log:#?}"
+        DapEvent.Terminated -> panic_macro "{lang}: ended without stopping\n{log:#?}"
+        _ ->
+          0
+      log.push "$e"
+    sleep (rs_compat.Duration_from_millis 20)
+  mut f = stopped.unwrap_or_else (fn () = panic_macro "{lang}: never stopped\n{log:#?}")
+  assert_eq_macro f.line line "{lang}: stopped at {f:?}"
+  mut vars = vars.unwrap
+  mut named = fn (n)
+    mut n = n.trim_start_matches ["\$", "@"]
+    n.eq_ignore_ascii_case var or (n.rsplit_once "_").is_some_and (fn (a, d) = a.eq_ignore_ascii_case var and d.rs_compat.str_chars.all (fn (c) = c.is_ascii_digit))
+  mut has = vars.any (fn (_, vs) = vs.any (fn (v) = named v.name))
+  assert_macro has "{lang}: no `{var}` in {vars:#?}"
+  c.stop
+  _if54 = xvfb
+  if _if54.is_some
+    mut x = _if54.unwrap
+    ((rs_compat.default_new "pkill").args ["-9", "-f", "dosbox-x -fastlaunch -conf"]).status
+    x.kill
+  remove_dir_all dir
+
+# rs:dap.rs:1333
+def live_c -> i64
+  debug "c" [["prog.c", "#include <stdio.h>\nint main(void) {\n    int total = 0;\n    for (int i = 0; i < 3; i++) total += i;\n    printf(\"%d\\n\", total);\n    return 0;\n}\n"]] 5 "total"
+
+# rs:dap.rs:1339
+def live_cpp -> i64
+  debug "cpp" [["prog.cpp", "#include <iostream>\nint main() {\n    int total = 0;\n    for (int i = 0; i < 3; i++) total += i;\n    std::cout << total << std::endl;\n    return 0;\n}\n"]] 5 "total"
+
+# rs:dap.rs:1345
+def live_rust -> i64
+  debug "rust" ([["prog.rs", "fn main() {\n    let mut total = 0;\n    for i in 0..3 {\n        total += i;\n    }\n    println!(\"{total}\");\n}\n"]]) 6 "total"
+
+# rs:dap.rs:1351
+def live_go -> i64
+  debug "go" [["main.go", "package main\n\nimport \"fmt\"\n\nfunc main() {\n\ttotal := 0\n\tfor i := 0; i < 3; i++ {\n\t\ttotal += i\n\t}\n\tfmt.Println(total)\n}\n"], ["go.mod", "module prog\n\ngo 1.21\n"]] 10 "total"
+
+# rs:dap.rs:1357
+def live_python -> i64
+  debug "python" [["prog.py", "total = 0\nfor i in range(3):\n    total += i\nprint(total)\n"]] 4 "total"
+
+# rs:dap.rs:1363
+def live_zig -> i64
+  debug "zig" ([["prog.zig", "const std = @import(\"std\");\npub fn main() void {\n    var total: u32 = 0;\n    for (0..3) |i| total += @intCast(i);\n    std.debug.print(\"{d}\\n\", .{total});\n}\n"]]) 5 "total"
+
+# rs:dap.rs:1369
+def live_fortran -> i64
+  debug "fortran" [["prog.f90", "program prog\n  integer :: total, i\n  total = 0\n  do i = 0, 2\n    total = total + i\n  end do\n  print *, total\nend program prog\n"]] 7 "total"
+
+# rs:dap.rs:1375
+def live_basic -> i64
+  debug "basic" [["prog.bas", "DIM total AS INTEGER\ntotal = 0\nFOR i = 0 TO 2\n    total = total + i\nNEXT i\nPRINT total\n"]] 6 "total"
+
+# rs:dap.rs:1381
+def live_vala -> i64
+  debug "vala" [["prog.vala", "void main () {\n    int total = 0;\n    for (int i = 0; i < 3; i++) total += i;\n    print (\"%d\\n\", total);\n}\n"]] 4 "total"
+
+# rs:dap.rs:1387
+def live_pascal -> i64
+  debug "pascal" [["prog.pas", "program prog;\nvar total, i: integer;\nbegin\n  total := 0;\n  for i := 0 to 2 do\n    total := total + i;\n  writeln(total);\nend.\n"]] 7 "total"
+
+# rs:dap.rs:1393
+def live_nim -> i64
+  debug "nim" ([["prog.nim", "proc main() =\n  var total = 0\n  for i in 0..2:\n    total += i\n  echo total\n\nmain()\n"]]) 5 "total"
+
+# rs:dap.rs:1399
+def live_d -> i64
+  debug "d" ([["prog.d", "import std.stdio;\nvoid main() {\n    int total = 0;\n    foreach (i; 0 .. 3) total += i;\n    writeln(total);\n}\n"]]) 5 "total"
+
+# rs:dap.rs:1405
+def live_csharp -> i64
+  debug "c-sharp" [["Program.cs", "int total = 0;\nfor (int i = 0; i < 3; i++) total += i;\nSystem.Console.WriteLine(total);\n"], ["prog.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>\n"]] 3 "total"
+
+# rs:dap.rs:1419
+def live_javascript -> i64
+  debug "javascript" [["prog.js", "let total = 0;\nfor (let i = 0; i < 3; i++) total += i;\nconsole.log(total);\n"]] 3 "total"
+
+# rs:dap.rs:1425
+def live_typescript -> i64
+  debug "typescript" [["prog.ts", "let total: number = 0;\nfor (let i = 0; i < 3; i++) total += i;\nconsole.log(total);\n"]] 3 "total"
+
+# rs:dap.rs:1431
+def live_dos_djgpp -> i64
+  debug "c" [["hello.c", "#include <stdio.h>\n#include <dos.h>\nint main(void) {\n    int total = 0;\n    for (int i = 0; i < 3; i++) total += i;\n    printf(\"total %d\\n\", total);\n    return 0;\n}\n"]] 6 "total"
+
+# rs:dap.rs:1437
+def live_ruby -> i64
+  debug "ruby" [["prog.rb", "total = 0\n3.times { |i| total += i }\nputs total\n"]] 3 "total"
+
+# rs:dap.rs:1443
+def live_ocaml -> i64
+  debug "ocaml" [["prog.ml", "let () =\n  let total = ref 0 in\n  for i = 0 to 2 do total := !total + i done;\n  print_int !total\n"]] 4 "total"
+

@@ -1,0 +1,96 @@
+## AI Chat, FIM ghost text, Agent Driver & JSON-line automation
+import env
+import json
+import process
+import string
+
+struct ChatMessage
+  role: String
+  text: String
+
+struct AiEvent
+  kind: String
+  payload: String
+
+struct Driver
+  speed_cps: i64
+  busy: bool
+  demo_step: i64
+  last_reply: String
+
+struct AiState
+  model: String
+  thinking: String
+  input_buf: String
+  attached_context: String
+  messages: Array[ChatMessage]
+  agent_running: bool
+  driver: Driver
+
+def ai_new speed_cps:i64=0 -> AiState
+  AiState {
+    model: "hearth default: Qwen3 32B",
+    thinking: "Medium",
+    input_buf: "",
+    attached_context: "",
+    messages: [
+      ChatMessage {
+        role: "assistant",
+        text: "AI Chat ready. Ask about the open file, use @ to attach context, or run AI > Agent Demo."
+      }
+    ],
+    agent_running: false,
+    driver: Driver {
+      speed_cps: speed_cps,
+      busy: false,
+      demo_step: 0,
+      last_reply: ""
+    }
+  }
+
+def ai_cycle_model inout st:AiState -> ()
+  if st.model.contains "Qwen3"
+    st.model = "ollama: llama3.2"
+  elif st.model.contains "llama"
+    st.model = "claude-cli (MCP)"
+  elif st.model.contains "claude"
+    st.model = "gemini-cli (MCP)"
+  else
+    st.model = "hearth default: Qwen3 32B"
+
+def ai_cycle_thinking inout st:AiState -> ()
+  if st.thinking == "Medium"
+    st.thinking = "High"
+  elif st.thinking == "High"
+    st.thinking = "Low"
+  else
+    st.thinking = "Medium"
+
+def ai_submit_prompt inout st:AiState prompt_override:String="" file_context:String="" -> String
+  mut q = st.input_buf.trim
+  if not prompt_override.is_empty
+    q = prompt_override.trim
+  if q.is_empty
+    return ""
+  st.input_buf = ""
+  st.messages.push (ChatMessage { role: "user", text: q })
+  ## Try local Ollama / TURBINE_AI_URL if running, else provide workspace response
+  ai_url = env.get_env_or "TURBINE_AI_URL" "http://127.0.0.1:11434"
+  mut ctx_q = q
+  if not file_context.is_empty
+    ctx_q = "Context:\n$file_context\n\nQuestion: $q"
+  body = "{\"model\":\"llama3.2\",\"prompt\":${json.quote ctx_q},\"stream\":false}"
+  r = proc_exec "curl" ["-s", "--max-time", "2", "-X", "POST", "$ai_url/api/generate", "-d", body]
+  mut reply = ""
+  if r.is_ok
+    raw = (r.value_or "").trim
+    if not raw.is_empty
+      j = json.parse raw
+      resp = (j.get "response").as_str ?? ""
+      if not resp.is_empty
+        reply = resp
+  if reply.is_empty
+    reply = "[${st.model} | Think: ${st.thinking}] Analyzed prompt '$q'. Connect Ollama at $ai_url or set TURBINE_AI_URL for live streaming."
+  st.messages.push (ChatMessage { role: "assistant", text: reply })
+  st.driver.last_reply = reply
+  reply

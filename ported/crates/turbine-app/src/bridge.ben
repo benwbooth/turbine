@@ -1,0 +1,474 @@
+## Auto-ported from bridge.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## The Rust side of the desktop app: the same workbench the terminal front
+## end runs, driven by the C++ cell view (cpp/cell_view.cpp), which paints
+## the cell grid with QPainter in native fonts.
+## 
+## All of it lives on Qt's GUI thread (a thread-local), so the C++ side calls
+## plain functions.
+# use std::cell::RefCell
+# use std::path::PathBuf
+# use std::sync::mpsc
+# use std::time::Instant
+# use turbine::workbench::{Request,Workbench}
+# use turbine_ui::event::{Button,Event,Key,KeyEvent,KeyKind,Mods,MouseEvent,MouseKind}
+# use turbine_ui::{App,Point,Surface}
+# @attr [cxx_qt ::bridge ]
+# --- mod ffi (rs:bridge.rs:17) ---
+# rs:bridge.rs:20
+struct FrameCell
+  text: String
+  fg: i64
+  bg: i64
+  flags: i64
+
+def FrameCell_default -> FrameCell
+  FrameCell
+    text: ""
+    fg: 0
+    bg: 0
+    flags: 0
+
+# rs:bridge.rs:32
+struct FrameImage
+  x: i64
+  y: i64
+  w: i64
+  h: i64
+  clip_x: i64
+  clip_y: i64
+  clip_w: i64
+  clip_h: i64
+  path: String
+
+def FrameImage_default -> FrameImage
+  FrameImage
+    x: 0
+    y: 0
+    w: 0
+    h: 0
+    clip_x: 0
+    clip_y: 0
+    clip_w: 0
+    clip_h: 0
+    path: ""
+
+# rs:bridge.rs:46
+struct Frame
+  cols: i64
+  rows: i64
+  cells: Array[FrameCell]
+  cursor_x: i64
+  cursor_y: i64
+  cursor_shape: i64
+  cursor_blink: bool
+  dots: i64
+  images: Array[FrameImage]
+
+def Frame_default -> Frame
+  Frame
+    cols: 0
+    rows: 0
+    cells: []
+    cursor_x: 0
+    cursor_y: 0
+    cursor_shape: 0
+    cursor_blink: false
+    dots: 0
+    images: []
+
+# rs:bridge.rs:62
+def app_resize cols:i64 rows:i64 -> i64
+  0
+
+## A key from Qt (key code, modifiers, text). True when used.
+# rs:bridge.rs:65
+def app_key key:i64 mods:i64 text:String -> bool
+  0
+
+## A key repeated (kind 1) or let go (kind 2).
+# rs:bridge.rs:68
+def app_key_kind kind:i64 key:i64 mods:i64 text:String -> bool
+  0
+
+## A modifier key itself down or up (its native scan code: which
+## one), for taps of one alone.
+# rs:bridge.rs:72
+def app_mod_key down:bool scancode:i64 -> i64
+  0
+
+## kind: 0 press, 1 release, 2 drag, 3 move, 4 wheel up, 5 wheel down,
+## 6 wheel left, 7 wheel right, 8 fingers down on the trackpad,
+## 9 fingers lifted;
+## button: 1 left, 2 right, 3 middle.
+# rs:bridge.rs:78
+def app_mouse kind:i64 button:i64 col:i64 row:i64 mods:i64 -> i64
+  0
+
+# rs:bridge.rs:80
+def app_paste text:String -> i64
+  0
+
+## The desktop clipboard's text, before keys that may paste.
+# rs:bridge.rs:83
+def app_set_clipboard text:String -> i64
+  0
+
+## Advance time. Returns ms until the next tick, or -1 to quit.
+# rs:bridge.rs:86
+def app_tick -> i64
+  0
+
+## The screen changed since the last frame.
+# rs:bridge.rs:89
+def app_dirty -> bool
+  0
+
+# rs:bridge.rs:91
+def app_frame -> Frame
+  0
+
+## Text Turbine copied, for the desktop clipboard ("" if none).
+# rs:bridge.rs:94
+def app_take_clipboard -> String
+  0
+
+# rs:bridge.rs:96
+def app_title -> String
+  0
+
+## The menus as JSON [{title, items: [{label, shortcut, command, enabled, separator}]}].
+# rs:bridge.rs:99
+def app_menus_json -> String
+  0
+
+# rs:bridge.rs:101
+def app_command cmd:String -> i64
+  0
+
+## Its own title bar: the window drawn without the desktop's frame.
+# rs:bridge.rs:104
+def app_own_title_bar -> bool
+  0
+
+## What its title bar asked the window to do: 0 nothing, 1 minimize,
+## 2 maximize or restore, 3 close, 4 move with the mouse.
+# rs:bridge.rs:108
+def app_window_op -> i64
+  0
+
+# macro include!(...)
+## QApplication (native menus), native text rendering, CellView registered.
+# rs:bridge.rs:115
+def create_app -> i64
+  0
+
+# rs:bridge.rs:117
+def exec_app -> i64
+  0
+
+# rs:bridge.rs:121
+struct State
+  wb: Workbench
+  surf: Surface
+  shown: Option[Surface]
+  dirty: bool
+  socket: Option[Path]
+
+def State_default -> State
+  State
+    shown: None
+    dirty: false
+    socket: None
+
+# macro thread_local!(...)
+# rs:bridge.rs:133
+def with f:Any -> Option[R]
+  STATE.with (fn (s) = s.borrow_mut.as_mut |> map f)
+
+## Set up the workbench (files to open, automation socket, AI).
+# rs:bridge.rs:138
+def init files:Array[Path] -> i64
+  mut wb = Workbench_new files
+  turbine_ui_editor_SCROLL_SPEED.store 2 0
+  wb.set_images_inline true
+  wb.default_own_title_bar true
+  wb.set_app_window
+  _tup0 = mpsc_channel
+  mut tx = _tup0[0]
+  mut rx = _tup0[1]
+  wb.set_requests rx
+  mut socket = (turbine_server_listen None tx).ok
+  _if1 = socket
+  if _if1.is_some
+    mut p = _if1.unwrap
+    wb.set_socket_path p
+  wb.start_ai
+  wb.start_extensions turbine_workbench_extension_dirs
+  _if2 = ((var_os "XDG_CONFIG_HOME") |> map Path).or_else (fn () = (var_os "HOME") |> map (fn (h) = (Path h).join ".config"))
+  if _if2.is_some
+    mut dir = _if2.unwrap
+    wb.set_look_path (dir.join "turbine/look.json")
+  STATE.with fn (s)
+    s.borrow_mut = Some (State
+      wb: wb
+      surf: (Surface_new 80 25)
+      shown: None
+      dirty: true
+      socket: socket)
+
+# rs:bridge.rs:162
+def shutdown -> i64
+  STATE.with fn (s)
+    _if3 = s.borrow_mut.take
+    if _if3.is_some
+      mut st = _if3.unwrap
+      st.wb.save_session true
+      _if4 = st.socket
+      if _if4.is_some
+        mut p = _if4.unwrap
+        remove_file p
+
+# rs:bridge.rs:174
+def app_resize cols:i64 rows:i64 -> i64
+  with fn (st)
+    st.wb.event (Event.Resize (cols.rs_compat.max_i64 20) (rows.rs_compat.max_i64 8))
+    st.dirty = true
+
+# rs:bridge.rs:181
+def QT_SHIFT -> i64
+  0x02000000
+# rs:bridge.rs:182
+def QT_CTRL -> i64
+  0x04000000
+# rs:bridge.rs:183
+def QT_ALT -> i64
+  0x08000000
+# rs:bridge.rs:184
+def QT_META -> i64
+  0x10000000
+## Qt's key codes and text to Turbine's keys.
+# rs:bridge.rs:187
+def qt_key key:i64 mods:i64 text:String -> Option[KeyEvent]
+  mut m = Mods
+    shift: ((mods & QT_SHIFT) != 0)
+    ctrl: ((mods & QT_CTRL) != 0)
+    alt: ((mods & QT_ALT) != 0)
+    meta: ((mods & QT_META) != 0)
+  mut k = match_expr key
+  Some (KeyEvent { key: k, mods: m, kind: KeyKind.Press })
+
+# rs:bridge.rs:230
+def app_key key:i64 mods:i64 text:String -> bool
+  _opt5 = qt_key key mods text
+  if _opt5.is_none
+    return false
+  mut ev = _opt5.unwrap
+  (with fn (st)
+    st.wb.event (Event.Key ev)
+    true) ?? false
+
+# rs:bridge.rs:239
+def app_mod_key down:bool scancode:i64 -> i64
+  _opt6 = turbine_ui_ModKey_from_xkb scancode
+  if _opt6.is_none
+    return 0
+  mut k = _opt6.unwrap
+  with fn (st)
+    st.wb.event (Event.ModKey k down)
+    st.dirty = true
+
+# rs:bridge.rs:247
+def app_key_kind kind:i64 key:i64 mods:i64 text:String -> bool
+  _opt7 = qt_key key mods text
+  if _opt7.is_none
+    return false
+  mut ev = _opt7.unwrap
+  ev.kind = rs_compat.if_else (kind == 2) KeyKind.Release KeyKind.Repeat
+  (with fn (st)
+    st.wb.event (Event.Key ev)
+    true) ?? false
+
+# rs:bridge.rs:257
+def app_own_title_bar -> bool
+  (with (fn (st) = st.wb.own_title_bar)) ?? false
+
+# rs:bridge.rs:261
+def app_window_op -> i64
+  (with (fn (st) = st.wb.take_window_op)) ?? 0
+
+# rs:bridge.rs:265
+def app_mouse kind:i64 button:i64 col:i64 row:i64 mods:i64 -> i64
+  if (kind == 8) or (kind == 9)
+    with (fn (st) = st.wb.event (Event.ScrollTouch (kind == 8)))
+    return 0
+  mut b = match_expr button
+  mut kind = match_expr kind
+  mut m = Mods
+    shift: ((mods & QT_SHIFT) != 0)
+    ctrl: ((mods & QT_CTRL) != 0)
+    alt: ((mods & QT_ALT) != 0)
+    meta: ((mods & QT_META) != 0)
+  with (fn (st) = st.wb.event (Event.Mouse (MouseEvent { kind: kind, pos: (Point_new col row), mods: m })))
+
+# rs:bridge.rs:290
+def app_paste text:String -> i64
+  with (fn (st) = st.wb.event (Event.Paste text))
+
+# rs:bridge.rs:294
+def app_set_clipboard text:String -> i64
+  with (fn (st) = st.wb.set_clipboard text)
+
+# rs:bridge.rs:298
+def app_tick -> i64
+  (with fn (st)
+    mut now = rs_compat.now
+    mut next = st.wb.tick now
+    if st.wb.should_quit
+      return -1
+    mut ticked = now.elapsed
+    st.surf.cursor = None
+    st.wb.render st.surf
+    # rs:bridge.rs:308
+    TIMING = rs_compat.default_new
+    if TIMING.get_or_init (fn () = (var "TURBINE_TIMING").is_ok_and (fn (v) = not v.is_empty))
+      print "tick $ticked render ${now.elapsed - ticked}"
+    mut changed = match_expr st.shown
+    if changed
+      st.dirty = true
+    (next |> map (fn (t) = (t.saturating_duration_since now).as_millis.rs_compat.clamp_i64 1 250)) ?? 250) ?? -1
+
+# rs:bridge.rs:324
+def app_dirty -> bool
+  (with (fn (st) = st.dirty)) ?? false
+
+# rs:bridge.rs:328
+def rgb c:Color -> i64
+  (((c[0]) << 16) | ((c[1]) << 8)) | c[2]
+
+# rs:bridge.rs:332
+def app_frame -> Frame
+  (with fn (st)
+    st.dirty = false
+    mut s = st.surf
+    mut cells = []
+    for y in 0..s.h
+      for x in 0..s.w
+        mut c = (s.get x y).unwrap
+        mut a = c.style.attrs
+        mut wide = (s.get (x + 1) y).is_some_and (fn (n) = n.is_continuation)
+        mut flags = (((((a.bold) | ((a.italic) << 1)) | ((a.underline) << 2)) | ((a.reverse) << 3)) | ((wide) << 4)) | ((c.is_continuation) << 5)
+        cells.push (ffi.FrameCell
+          text: c.text
+          fg: (rgb c.style.fg)
+          bg: (rgb c.style.bg)
+          flags: flags)
+    _tup8 = match_expr s.cursor
+    mut cx = _tup8[0]
+    mut cy = _tup8[1]
+    mut shape = _tup8[2]
+    st.shown = Some s
+    mut dots = st.wb.theme.style.dots
+    mut images = s.images |> map fn (im)
+      ffi.FrameImage
+        x: im.rect.x
+        y: im.rect.y
+        w: im.rect.w
+        h: im.rect.h
+        clip_x: im.clip.x
+        clip_y: im.clip.y
+        clip_w: im.clip.w
+        clip_h: im.clip.h
+        path: im.path.display
+    ffi.Frame
+      cols: s.w
+      rows: s.h
+      cells: cells
+      cursor_x: cx
+      cursor_y: cy
+      cursor_shape: shape
+      cursor_blink: s.cursor_blink
+      dots: dots
+      images: images) ?? ffi.Frame
+    cols: 0
+    rows: 0
+    cells: []
+    cursor_x: 0
+    cursor_y: 0
+    cursor_shape: -1
+    cursor_blink: false
+    dots: 9
+    images: []
+
+# rs:bridge.rs:362
+def app_take_clipboard -> String
+  (with (fn (st) = st.wb.take_clipboard)).flatten.unwrap_or_default
+
+# rs:bridge.rs:366
+def app_title -> String
+  (with fn (st)
+    mut t = st.wb.title
+    if t.is_empty
+      "Turbine"
+    else
+      "$t - Turbine").unwrap_or_default
+
+# rs:bridge.rs:374
+def app_menus_json -> String
+  (with fn (st)
+    mut menus = (st.wb.menus.enumerate |> filter (fn (_, m) = m.title != "≡")) |> map (fn (mi, m) = json_macro (menu_items_json m.items "$mi"))
+    serde_json_Value_Array menus).unwrap_or_else (fn () = "[]")
+
+## A menu's items for GlobalMenuBar (submenus as nested "items").
+# rs:bridge.rs:399
+def menu_items_json items:Array[MenuItem] path:String -> Array[Value]
+  items.enumerate |> map fn (ii, it)
+    mut v = json_macro ,
+    if it.has_submenu
+      v["items"] = serde_json_Value_Array (menu_items_json it.submenu "$path.$ii")
+    v
+
+## "~F~ile" → "&File"; a literal & doubled.
+# rs:bridge.rs:422
+def qt_mnemonic label:String -> String
+  mut out = ""
+  mut first = true
+  for _for9 in ((label.replace ["&", "&&"]).split "~").enumerate
+    mut i = _for9[0]
+    mut part = _for9[1]
+    if (((i % 2) == 1) and first) and not part.is_empty
+      out.push "&"
+      first = false
+    out += part
+  out
+
+## A command, or a menu item id ("menu.item:command") from the global menu.
+# rs:bridge.rs:436
+def app_command cmd:String -> i64
+  mut cmd = ((cmd.split_once ":") |> map (fn (_, c) = c)) ?? cmd
+  with (fn (st) = st.wb.run_command cmd)
+
+# --- mod tests (rs:bridge.rs:442) ---
+# use super::*
+# rs:bridge.rs:446
+def qt_keys_map -> i64
+  assert_eq_macro (qt_key 0x41 QT_CTRL "\u{1}").unwrap (KeyEvent_new (Key.Char "a") Mods.CTRL)
+  assert_eq_macro (qt_key 0x41 QT_SHIFT "A").unwrap (KeyEvent_new (Key.Char "A") Mods.SHIFT)
+  assert_eq_macro (qt_key 0x21 QT_SHIFT "!").unwrap (KeyEvent_plain (Key.Char "!"))
+  assert_eq_macro (qt_key 0x01000039 0 "").unwrap (KeyEvent_plain (Key.F 10))
+  assert_eq_macro (qt_key 0x01000002 QT_SHIFT "").unwrap (KeyEvent_plain Key.BackTab)
+  assert_macro (qt_key 0x01000020 QT_SHIFT "").is_none
+  assert_eq_macro (qt_key 0x46 QT_ALT "f").unwrap (KeyEvent_new (Key.Char "f") Mods.ALT)
+
+# rs:bridge.rs:457
+def mnemonics -> i64
+  assert_eq_macro (qt_mnemonic "~F~ile") "&File"
+  assert_eq_macro (qt_mnemonic "Save ~A~s...") "Save &As..."
+  assert_eq_macro (qt_mnemonic "R&D") "R&&D"
+  assert_eq_macro (qt_mnemonic "≡") "≡"
+

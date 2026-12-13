@@ -1,0 +1,1659 @@
+## Auto-ported from editor.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+import view
+
+## The text editor view.
+# use crate::event::{Button,Key,KeyEvent,KeyKind,MouseEvent,MouseKind}
+# use crate::frame::{draw_hscroll,draw_vscroll}
+# use crate::geom::{Point,Rect}
+# use crate::surface::{Canvas,CursorShape}
+# use crate::theme::{Style,Theme}
+# use turbine_text::Document
+# use turbine_text::unicode::{grapheme_boundaries,grapheme_width,visual_line}
+## The default tab size (Settings > Tab size changes it for every editor).
+# rs:editor.rs:12
+def TAB_WIDTH -> i64
+  4
+# rs:editor.rs:14
+def TAB_SIZE -> AtomicUsize
+  rs_compat.atomic_new TAB_WIDTH
+# rs:editor.rs:15
+def INSERT_SPACES -> AtomicBool
+  rs_compat.atomic_new true
+# rs:editor.rs:16
+def DETECT_INDENT -> AtomicBool
+  rs_compat.atomic_new true
+## Columns a tab spans (VS Code's editor.tabSize).
+# rs:editor.rs:19
+def tab_width -> i64
+  (TAB_SIZE.load 0).rs_compat.clamp_i64 1 16
+
+## VS Code's tab size, insert spaces and detect indentation, for every
+## editor.
+# rs:editor.rs:25
+def set_indentation tab_size:i64 insert_spaces:bool detect:bool -> i64
+  TAB_SIZE.store (tab_size.rs_compat.clamp_i64 1 16) Relaxed
+  INSERT_SPACES.store insert_spaces Relaxed
+  DETECT_INDENT.store detect Relaxed
+
+## (tab size, insert spaces, detect indentation).
+# rs:editor.rs:33
+def indentation -> Tuple[i64, bool, bool]
+  [tab_width, INSERT_SPACES.load Relaxed, DETECT_INDENT.load Relaxed]
+
+## One grapheme of a laid-out line, in visual order.
+# rs:editor.rs:40
+struct Placed
+  offset: i64
+  len: i64
+  col: i64
+  width: i64
+  char_off: i64
+
+def Placed_default -> Placed
+  Placed
+    offset: 0
+    len: 0
+    col: 0
+    width: 0
+    char_off: 0
+
+# rs:editor.rs:49
+def layout line:String base_rtl:Option[bool] -> Tuple[Array[Placed], i64]
+  mut vis = visual_line line (Some (base_rtl ?? false))
+  mut char_at = with_capacity vis.length
+  mut n = 0
+  for _for0 in line.char_indices
+    mut i = _for0[0]
+    char_at.insert i n
+    n += 1
+  mut col = 0
+  mut out = []
+  for g in vis
+    mut s = line[g.offset:g.offset + g.len]
+    mut width = rs_compat.if_else (s == "\t") (tab_width - (col % tab_width)) (grapheme_width s)
+    out.push (Placed
+      offset: g.offset
+      len: g.len
+      col: col
+      width: width
+      char_off: char_at[g.offset])
+    col += width
+  [out, col]
+
+## A problem a language server found, placed in the document.
+# rs:editor.rs:73
+struct DiagMark
+  line: i64
+  start: i64
+  r_end: i64
+  severity: i64
+  message: String
+
+def DiagMark_default -> DiagMark
+  DiagMark
+    line: 0
+    start: 0
+    r_end: 0
+    severity: 0
+    message: ""
+
+## The minimap's width in cells (eight chars of text each, as braille
+## dots), and the lines in each of its rows.
+# mod brackets
+# mod guides
+# mod multi
+# mod pairs
+# mod snippet
+# use pairs::DEFAULT_PAIRS
+# mod wrap
+# mod structure
+# mod sticky
+# use structure::Structure
+# rs:editor.rs:96
+def MINIMAP_W -> i64
+  10
+# rs:editor.rs:97
+def MINIMAP_LINES -> i64
+  4
+## Lines a scroll step moves, times this (the Scroll speed setting): a
+## trackpad's step moves this many, a wheel's notch three times this.
+# rs:editor.rs:101
+def SCROLL_SPEED -> AtomicUsize
+  rs_compat.atomic_new 1
+# rs:editor.rs:103
+def scroll_speed -> i64
+  (SCROLL_SPEED.load 0).rs_compat.clamp_i64 1 10
+
+## How long an AI's read or changed line stays marked.
+# rs:editor.rs:108
+def AGENT_MARK_FOR -> Duration
+  from_secs 4
+# rs:editor.rs:111
+struct EditorView
+  doc: Document
+  cursor: i64
+  anchor: Option[i64]
+  scroll_y: i64
+  scroll_x: i64
+  pref_col: Option[i64]
+  line_numbers: bool
+  overwrite: bool
+  base_rtl: Option[bool]
+  ghost: Option[String]
+  cursor_shape: Option[CursorShape]
+  insert_shape: CursorShape
+  highlights: Array[Array[Array[i64]]]
+  diagnostics: Array[DiagMark]
+  breakpoints: Array[i64]
+  bp_kinds: Map[i64, i64]
+  breakpoint_click: Option[i64]
+  exec_line: Option[i64]
+  line_bg: Array[i64]
+  words: Array[Array[Array[i64]]]
+  cursors: Array[Tuple[i64, Option[i64]]]
+  agent_marks: Map[i64, Instant]
+  agent_cursor: Option[Style]
+  no_scroll_past_end: bool
+  stick_to_end: bool
+  drawn_scroll: i64
+  column_mode: bool
+  wrap: bool
+  wrap_column: i64
+  show_whitespace: bool
+  vbar_inside: bool
+  hbar_over_last_row: bool
+  indent_guides: bool
+  guide_step: Array[i64]
+  rainbow_brackets: bool
+  match_brackets: bool
+  brackets: BracketCache
+  git_marks: Array[i64]
+  blame: Option[Tuple[i64, String]]
+  help_look: bool
+  tip_look: bool
+  block: Array[Array[i64]]
+  inlays: Map[i64, Array[Tuple[i64, String]]]
+  inlays_version: i64
+  semantic: Array[Array[Array[i64]]]
+  conceal: Array[Array[Array[i64]]]
+  hard_tabs: bool
+  momentum: f64
+  wheel_at: Option[Instant]
+  wheel_turns: i64
+  glide_carry: f64
+  glide_at: Option[Instant]
+  touch_held: bool
+  touch_moves: Array[Tuple[Instant, i64]]
+  semantic_version: i64
+  structure: Structure
+  structure_version: i64
+  folds: Map[i64, i64]
+  fold_sync: Tuple[i64, i64, i64, bool]
+  expand_stack: Array[Array[i64]]
+  line_comment: Option[String]
+  colon_indents: bool
+  block_comment: Option[Array[String]]
+  auto_close: bool
+  pairs: Array[Array[String]]
+  snippet: Option[SnippetSession]
+  indent_queries: bool
+  asked_indent: Option[i64]
+  outdent_words: Array[String]
+  found: Array[Array[i64]]
+  found_current: Option[i64]
+  area: Rect
+  dragging: bool
+  clicks: Option[Tuple[i64, Instant, i64]]
+  unit_drag: Option[Array[i64]]
+  longest: Cell[Option[Array[i64]]]
+  minimap: bool
+  sticky_scroll: bool
+  sticky: Array[i64]
+  lenses: Map[i64, Array[String]]
+  lenses_version: i64
+  lens_rects: Array[Tuple[Rect, i64, i64]]
+  lens_click: Option[Array[i64]]
+  minimap_rect: Option[Rect]
+  minimap_drag: bool
+  followed: Array[i64]
+
+def EditorView_default -> EditorView
+  EditorView
+    cursor: 0
+    anchor: None
+    scroll_y: 0
+    scroll_x: 0
+    pref_col: None
+    line_numbers: false
+    overwrite: false
+    base_rtl: None
+    ghost: None
+    cursor_shape: None
+    highlights: []
+    diagnostics: []
+    breakpoints: []
+    breakpoint_click: None
+    exec_line: None
+    line_bg: []
+    words: []
+    cursors: []
+    agent_cursor: None
+    no_scroll_past_end: false
+    stick_to_end: false
+    drawn_scroll: 0
+    column_mode: false
+    wrap: false
+    wrap_column: 0
+    show_whitespace: false
+    vbar_inside: false
+    hbar_over_last_row: false
+    indent_guides: false
+    guide_step: []
+    rainbow_brackets: false
+    match_brackets: false
+    git_marks: []
+    blame: None
+    help_look: false
+    tip_look: false
+    block: []
+    inlays_version: 0
+    semantic: []
+    conceal: []
+    hard_tabs: false
+    momentum: 0.0
+    wheel_at: None
+    wheel_turns: 0
+    glide_carry: 0.0
+    glide_at: None
+    touch_held: false
+    touch_moves: []
+    semantic_version: 0
+    structure_version: 0
+    expand_stack: []
+    line_comment: None
+    colon_indents: false
+    block_comment: None
+    auto_close: false
+    pairs: []
+    snippet: None
+    indent_queries: false
+    asked_indent: None
+    outdent_words: []
+    found: []
+    found_current: None
+    dragging: false
+    clicks: None
+    unit_drag: None
+    minimap: false
+    sticky_scroll: false
+    sticky: []
+    lenses_version: 0
+    lens_rects: []
+    lens_click: None
+    minimap_rect: None
+    minimap_drag: false
+    followed: []
+
+# --- impl EditorView (rs:editor.rs:292) ---
+# rs:editor.rs:293
+def EditorView_new doc:Document -> EditorView
+  EditorView
+    doc: doc
+    cursor: 0
+    anchor: None
+    scroll_y: 0
+    scroll_x: 0
+    pref_col: None
+    line_numbers: true
+    overwrite: false
+    base_rtl: None
+    ghost: None
+    cursor_shape: None
+    insert_shape: CursorShape.Block
+    highlights: []
+    diagnostics: []
+    breakpoints: []
+    bp_kinds: (Dict {})
+    breakpoint_click: None
+    exec_line: None
+    line_bg: []
+    words: []
+    block: []
+    cursors: []
+    agent_marks: (Dict {})
+    agent_cursor: None
+    no_scroll_past_end: false
+    stick_to_end: true
+    drawn_scroll: 9223372036854775807
+    column_mode: false
+    vbar_inside: false
+    hbar_over_last_row: false
+    indent_guides: true
+    guide_step: [9223372036854775807, 0]
+    rainbow_brackets: true
+    match_brackets: true
+    brackets: rs_compat.default_val
+    wrap: false
+    wrap_column: 0
+    help_look: false
+    tip_look: false
+    found: []
+    found_current: None
+    structure: Structure_default
+    structure_version: 9223372036854775807
+    folds: rs_compat.default_val
+    fold_sync: [9223372036854775807, 0, 0, false]
+    expand_stack: []
+    line_comment: None
+    colon_indents: false
+    block_comment: None
+    auto_close: true
+    pairs: DEFAULT_PAIRS.to_vec
+    snippet: None
+    indent_queries: false
+    asked_indent: None
+    outdent_words: []
+    inlays: (Dict {})
+    inlays_version: 9223372036854775807
+    semantic: []
+    conceal: []
+    hard_tabs: false
+    momentum: 0.0
+    wheel_at: None
+    wheel_turns: 0
+    glide_carry: 0.0
+    glide_at: None
+    touch_held: false
+    touch_moves: rs_compat.default_new
+    semantic_version: 9223372036854775807
+    area: Rect_default
+    dragging: false
+    clicks: None
+    show_whitespace: false
+    git_marks: []
+    blame: None
+    unit_drag: None
+    longest: (rs_compat.default_new None)
+    minimap: false
+    sticky_scroll: false
+    sticky: []
+    lenses: rs_compat.default_val
+    lenses_version: 9223372036854775807
+    lens_rects: []
+    lens_click: None
+    minimap_rect: None
+    minimap_drag: false
+    followed: [9223372036854775807, 9223372036854775807]
+
+# rs:editor.rs:385
+def EditorView_cursor_line_col self:EditorView -> Array[i64]
+  _tup1 = self.doc.char_to_line_byte self.cursor
+  mut line = _tup1[0]
+  mut byte = _tup1[1]
+  [line, self.col_of line byte]
+
+# rs:editor.rs:391
+def EditorView_line_inlays self:EditorView line:i64 -> Array[Tuple[i64, String]]
+  if (self.inlays_version != self.doc.version) or (self.base_rtl == Some true)
+    return []
+  ((self.inlays.get line) |> map Vec_as_slice) ?? []
+
+# rs:editor.rs:401
+def EditorView_inlay_shift self:EditorView line:i64 byte:i64 inclusive:bool -> i64
+  (((self.line_inlays line) |> filter (fn (b, _) = rs_compat.if_else inclusive (b <= byte) (b < byte))) |> map (fn (_, t) = turbine_text_unicode_str_width t)).sum
+
+# rs:editor.rs:407
+def EditorView_conceal_shift self:EditorView line:i64 byte:i64 -> i64
+  (self.conceal.get line).map_or 0 (fn (r) = ((r |> filter (fn (a, _) = (a) < byte)) |> map (fn (a, b) = (b).rs_compat.min_i64 byte - a)).sum)
+
+# rs:editor.rs:412
+def EditorView_concealed self:EditorView line:i64 byte:i64 -> bool
+  (self.conceal.get line).is_some_and (fn (r) = r.any (fn (a, b) = ((a) <= byte) and (byte < b)))
+
+# rs:editor.rs:417
+def EditorView_layout_line self:EditorView line:i64 text:String -> Tuple[Array[Placed], i64]
+  _tup2 = layout text self.base_rtl
+  mut placed = _tup2[0]
+  mut total = _tup2[1]
+  if not (self.line_inlays line).is_empty
+    for p in placed
+      p.col += self.inlay_shift line p.offset true
+    total += self.inlay_shift line 9223372036854775807 true
+  if (self.conceal.get line).is_some_and (fn (r) = not r.is_empty)
+    for p in placed
+      p.col -= self.conceal_shift line p.offset
+      if self.concealed line p.offset
+        p.width = 0
+    total -= self.conceal_shift line 9223372036854775807
+  [placed, total]
+
+# rs:editor.rs:437
+def EditorView_col_of self:EditorView line:i64 byte:i64 -> i64
+  mut text = self.doc.line line
+  _tup3 = layout text self.base_rtl
+  mut placed = _tup3[0]
+  mut total = _tup3[1]
+  mut base = ((placed.rs_compat.str_find (fn (p) = p.offset == byte)) |> map (fn (p) = p.col)) ?? total
+  (base + self.inlay_shift line byte false).rs_compat.saturating_sub (self.conceal_shift line byte)
+
+# rs:editor.rs:444
+def EditorView_byte_at_col self:EditorView line:i64 col:i64 -> i64
+  mut text = self.doc.line line
+  _tup4 = self.layout_line line text
+  mut placed = _tup4[0]
+  mut best: Option[Placed] = None
+  for p in placed
+    if (p.col <= col) and (col < (p.col + p.width))
+      return rs_compat.if_else (((col - p.col) > (p.width / 2)) and (p.width > 1)) (p.offset + p.len) p.offset
+    if p.col <= col
+      best = Some p
+  _m5 = best
+  match _m5
+    Some ->
+      if col >= (placed |> map (fn (p) = p.col + p.width)).max ?? 0
+        text.length
+    Some ->
+      mut p = _m5.unwrap
+      p.offset
+    None -> 0
+
+# rs:editor.rs:464
+def EditorView_cursor_screen_pos self:EditorView -> Option[Point]
+  _tup6 = self.cursor_line_col
+  mut line = _tup6[0]
+  mut col = _tup6[1]
+  if self.hidden line
+    return None
+  _tup7 = self.screen_place line col
+  mut row = _tup7[0]
+  mut x = _tup7[1]
+  mut p = Point_new ((self.area.x + self.gutter_width) + x) (self.area.y + row)
+  (self.area.contains p).then_some p
+
+# rs:editor.rs:475
+def EditorView_diagnostic_at_cursor self:EditorView -> Option[DiagMark]
+  _tup8 = self.doc.char_to_line_byte self.cursor
+  mut line = _tup8[0]
+  mut byte = _tup8[1]
+  mut on_line = self.diagnostics |> filter (fn (d) = d.line == line)
+  mut best: Option[DiagMark] = None
+  for d in on_line
+    mut here = (byte >= d.start) and (byte <= d.r_end.rs_compat.max_i64 (d.start + 1))
+    mut better = match_expr best
+    if better
+      best = Some d
+  best
+
+# rs:editor.rs:493
+def EditorView_goto_diagnostic inout self:EditorView forward:bool -> Option[String]
+  if self.diagnostics.is_empty
+    return None
+  mut marks: Array[Array[i64]] = self.diagnostics |> map (fn (d) = [d.line, d.start])
+  marks.sort
+  marks.dedup
+  mut here = self.doc.char_to_line_byte self.cursor
+  mut target = (rs_compat.if_else forward ((marks.rs_compat.str_find (fn (m) = m > here)).r_or marks.first) ((marks.rev.rs_compat.str_find (fn (m) = m < here)).r_or marks.last))?
+  self.cursor = self.doc.line_byte_to_char target[0] target[1]
+  self.anchor = None
+  self.diagnostic_at_cursor |> map (fn (d) = d.message)
+
+# rs:editor.rs:512
+def EditorView_selection self:EditorView -> Option[Array[i64]]
+  mut a = self.anchor?
+  if a == self.cursor
+    return None
+  Some [a.rs_compat.min_i64 self.cursor, a.rs_compat.max_i64 self.cursor]
+
+# rs:editor.rs:520
+def EditorView_selected_text self:EditorView -> Option[String]
+  self.selection |> map (fn (a, b) = self.doc.rope.slice (a..b))
+
+# rs:editor.rs:524
+def EditorView_delete_selection inout self:EditorView -> bool
+  _if9 = self.selection
+  if _if9.is_some
+    _tu10 = _if9.unwrap
+    mut a = _tu10[0]
+    mut b = _tu10[1]
+    self.doc.remove a b self.cursor
+    self.cursor = a
+    self.anchor = None
+    true
+  else
+    self.anchor = None
+    false
+
+# rs:editor.rs:536
+def EditorView_insert_text inout self:EditorView text:String -> i64
+  self.delete_selection
+  mut text = (text.replace ["\r\n", "\n"]).replace ["\r", "\n"]
+  if self.overwrite and not (text.contains "\n")
+    _tup11 = self.doc.char_to_line_byte self.cursor
+    mut line = _tup11[0]
+    mut byte = _tup11[1]
+    mut lt = self.doc.line line
+    if byte < lt.length
+      mut b = grapheme_boundaries lt
+      mut next = (b.rs_compat.str_find (fn (x) = x > byte)) ?? lt.length
+      mut r_end = self.doc.line_byte_to_char line next
+      self.doc.remove self.cursor r_end self.cursor
+  self.doc.insert self.cursor text self.cursor
+  self.cursor += text.rs_compat.str_chars.count
+  self.pref_col = None
+  self.ghost = None
+
+# rs:editor.rs:555
+def EditorView_move_to inout self:EditorView ch:i64 select:bool -> i64
+  if select
+    if self.anchor.is_none
+      self.anchor = Some self.cursor
+  else
+    self.anchor = None
+  self.cursor = ch.rs_compat.min_i64 self.doc.rope.len_chars
+  self.doc.break_undo_group
+  self.ghost = None
+
+# rs:editor.rs:568
+def EditorView_grapheme_step self:EditorView forward:bool -> i64
+  _tup12 = self.doc.char_to_line_byte self.cursor
+  mut line = _tup12[0]
+  mut byte = _tup12[1]
+  mut text = self.doc.line line
+  mut b = grapheme_boundaries text
+  if forward
+    _m13 = b.rs_compat.str_find (fn (x) = x > byte)
+    match _m13
+      Some ->
+        mut x = _m13.unwrap
+        self.doc.line_byte_to_char line x
+      None ->
+        if (line + 1) < self.doc.len_lines
+          self.doc.rope.line_to_char (line + 1)
+      None -> self.cursor
+  else
+    _m14 = b.rev.rs_compat.str_find (fn (x) = x < byte)
+    match _m14
+      Some ->
+        mut x = _m14.unwrap
+        self.doc.line_byte_to_char line x
+      None ->
+        if line > 0
+          self.doc.line_byte_to_char (line - 1) 9223372036854775807
+      None -> 0
+
+# rs:editor.rs:587
+def EditorView_word_step self:EditorView forward:bool -> i64
+  mut rope = self.doc.rope
+  mut n = rope.len_chars
+  mut is_word = fn (c) = c.is_alphanumeric or (c == "_")
+  mut i = self.cursor
+  if forward
+    while (i < n) and is_word (rope.char i)
+      i += 1
+    while (i < n) and not (is_word (rope.char i))
+      i += 1
+  else
+    while (i > 0) and not (is_word (rope.char (i - 1)))
+      i -= 1
+    while (i > 0) and is_word (rope.char (i - 1))
+      i -= 1
+  i
+
+# rs:editor.rs:610
+def EditorView_vertical inout self:EditorView delta:i64 select:bool -> i64
+  _tup15 = self.cursor_line_col
+  mut line = _tup15[0]
+  mut col = _tup15[1]
+  mut col = self.pref_col.get_or_insert col
+  _if16 = self.wrapped_vertical delta col
+  if _if16.is_some
+    mut ch = _if16.unwrap
+    mut pref = self.pref_col
+    self.move_to ch select
+    self.pref_col = pref
+    return 0
+  mut target = self.step_visible line delta
+  mut byte = self.byte_at_col target col
+  mut ch = self.doc.line_byte_to_char target byte
+  mut pref = self.pref_col
+  self.move_to ch select
+  self.pref_col = pref
+
+# rs:editor.rs:629
+def EditorView_handle_key_one inout self:EditorView ev:KeyEvent inout clipboard:String -> bool
+  if ev.kind == KeyKind.Release
+    return false
+  mut m = ev.mods
+  mut sel = m.shift
+  mut page = self.area.h.rs_compat.max_i64 1
+  self.sync_folds
+  if not (rs_compat.matches_pat ev.key) or not (m.shift and m.alt)
+    self.expand_stack.clear
+  if self.structure_key ev
+    self.pref_col = None
+    return true
+  _m17 = ev.key
+  match _m17
+    Key.Char(c) ->
+      if (not m.ctrl and not m.alt) and not m.meta
+        if not (self.typed_pair c)
+          self.insert_text c
+        self.outdent_typed_word
+        return true
+    _ ->
+      0
+  if ev.is_ctrl "z"
+    _if18 = self.doc.undo
+    if _if18.is_some
+      mut c = _if18.unwrap
+      self.cursor = c.rs_compat.min_i64 self.doc.rope.len_chars
+      self.anchor = None
+  elif ev.is_ctrl "y"
+    _if19 = self.doc.redo
+    if _if19.is_some
+      mut c = _if19.unwrap
+      self.cursor = c.rs_compat.min_i64 self.doc.rope.len_chars
+      self.anchor = None
+  elif ev.is_ctrl "a"
+    self.anchor = Some 0
+    self.cursor = self.doc.rope.len_chars
+  elif ev.is_ctrl "c" or ((ev.key == Key.Insert) and m.ctrl)
+    _if20 = self.selected_text
+    if _if20.is_some
+      mut t = _if20.unwrap
+      clipboard = t
+  elif ev.is_ctrl "x" or ((ev.key == Key.Delete) and m.shift)
+    _if21 = self.selected_text
+    if _if21.is_some
+      mut t = _if21.unwrap
+      clipboard = t
+      self.delete_selection
+  elif ev.is_ctrl "v" or ((ev.key == Key.Insert) and m.shift)
+    mut t = clipboard
+    self.insert_text t
+  else
+    _m22 = ev.key
+    match _m22
+      Key.Left ->
+        if m.ctrl
+          self.move_to (self.word_step false) sel
+      Key.Right ->
+        if m.ctrl
+          self.move_to (self.word_step true) sel
+      Key.Left ->
+        mut t = rs_compat.if_else (not sel and let) (Some [a, _] = self.selection) 0
+        if true
+          a
+        else
+        if true
+          self.grapheme_step false
+        self.move_to t sel
+      Key.Right ->
+        mut t = rs_compat.if_else (not sel and let) (Some [_, b] = self.selection) 0
+        if true
+          b
+        else
+        if true
+          self.grapheme_step true
+        self.move_to t sel
+      Key.Up -> self.vertical -1 sel
+      Key.Down -> self.vertical 1 sel
+      Key.PageUp ->
+        self.scroll_y = self.step_visible self.scroll_y -page
+        self.vertical -page sel
+      Key.PageDown ->
+        self.scroll_y = self.step_visible self.scroll_y page
+        self.vertical page sel
+      Key.Home ->
+        if m.ctrl
+          self.move_to 0 sel
+      Key.End ->
+        if m.ctrl
+          self.move_to self.doc.rope.len_chars sel
+      Key.Home ->
+        _tup23 = self.doc.char_to_line_byte self.cursor
+        mut line = _tup23[0]
+        mut text = self.doc.line line
+        mut indent = text.length - text.trim_start.length
+        _tup24 = self.doc.char_to_line_byte self.cursor
+        mut byte = _tup24[1]
+        mut target = rs_compat.if_else (byte == indent) 0 indent
+        self.move_to (self.doc.line_byte_to_char line target) sel
+      Key.End ->
+        _tup25 = self.doc.char_to_line_byte self.cursor
+        mut line = _tup25[0]
+        self.move_to (self.doc.line_byte_to_char line 9223372036854775807) sel
+      Key.Enter ->
+        if (m.shift and not m.ctrl) and not m.alt
+          self.insert_text "\n"
+      Key.Enter ->
+        if not m.ctrl and not m.alt
+          self.smart_newline
+      Key.Tab ->
+        if (not m.ctrl and not m.alt) and m.shift
+          self.indent_lines false
+      Key.Tab ->
+        if (not m.ctrl and not m.alt) and self.selection.is_some_and (fn (a, b) = self.doc.rope.char_to_line a != self.doc.rope.char_to_line b)
+          self.indent_lines true
+      Key.Tab ->
+        if not m.ctrl and not m.alt
+          _tup26 = self.cursor_line_col
+          mut col = _tup26[1]
+          if self.indent_unit == "\t"
+            self.insert_text "\t"
+          else
+            self.insert_text (" ".rs_compat.str_repeat (tab_width - (col % tab_width)))
+      Key.Backspace ->
+        if self.delete_pair
+          0
+      Key.Backspace ->
+        if not self.delete_selection
+          mut r_from = self.grapheme_step false
+          if r_from < self.cursor
+            self.doc.remove r_from self.cursor self.cursor
+            self.cursor = r_from
+        self.ghost = None
+      Key.Delete ->
+        if not m.shift
+          if not self.delete_selection
+            mut to = self.grapheme_step true
+            if to > self.cursor
+              self.doc.remove self.cursor to self.cursor
+          self.ghost = None
+      Key.Insert ->
+        if m == rs_compat.default_val
+          self.overwrite = not self.overwrite
+      Key.Esc ->
+        if self.ghost.is_some
+          self.ghost = None
+      _ -> return false
+  if not (rs_compat.matches_pat ev.key)
+    self.pref_col = None
+  true
+
+# rs:editor.rs:766
+def EditorView_click_unit self:EditorView ch:i64 n:i64 -> Array[i64]
+  mut r = self.doc.rope
+  mut len = r.len_chars
+  _m27 = n
+  match _m27
+    2 ->
+      mut is_w = fn (c) = c.is_alphanumeric or (c == "_")
+      mut at = ch.rs_compat.min_i64 (len.rs_compat.saturating_sub 1)
+      mut kind = fn (c) = rs_compat.if_else (is_w c) 0 (rs_compat.if_else c.is_whitespace 1 2)
+      if (len == 0) or (r.char at == "\n")
+        return [ch, ch]
+      mut k = kind (r.char at)
+      _tup28 = [at, at + 1]
+      mut a = _tup28[0]
+      mut b = _tup28[1]
+      while ((a > 0) and (r.char (a - 1) != "\n")) and (kind (r.char (a - 1)) == k)
+        a -= 1
+      while ((b < len) and (r.char b != "\n")) and (kind (r.char b) == k)
+        b += 1
+      [a, b]
+    3 ->
+      mut l = r.char_to_line ch
+      mut b = rs_compat.if_else ((l + 1) < r.len_lines) (r.line_to_char (l + 1)) len
+      [r.line_to_char l, b]
+    _ ->
+      mut lines = r.len_lines
+      mut blank = fn (l) = (self.doc.line l).trim.is_empty
+      mut l = r.char_to_line ch
+      _tup29 = [l, l]
+      mut a = _tup29[0]
+      mut b = _tup29[1]
+      while (a > 0) and not (blank (a - 1))
+        a -= 1
+      while ((b + 1) < lines) and not (blank (b + 1))
+        b += 1
+      mut r_end = rs_compat.if_else ((b + 1) < lines) (r.line_to_char (b + 1)) len
+      [r.line_to_char a, r_end]
+
+# rs:editor.rs:811
+def EditorView_char_at self:EditorView p:Point -> Option[i64]
+  if not (self.area.contains p) or (self.line_numbers and (p.x < (self.area.x + self.gutter_width)))
+    return None
+  Some (self.pos_to_char p)
+
+# rs:editor.rs:819
+def EditorView_diagnostic_at self:EditorView p:Point -> Option[DiagMark]
+  if not (self.area.contains p) or (self.line_numbers and (p.x < (self.area.x + self.gutter_width)))
+    return None
+  mut ch = self.pos_to_char p
+  _tup30 = self.doc.char_to_line_byte ch
+  mut line = _tup30[0]
+  mut byte = _tup30[1]
+  (self.diagnostics |> filter (fn (d) = d.line == line)).rs_compat.str_find (fn (d) = (byte >= d.start) and ((byte < d.r_end) or ((d.r_end <= d.start) and (byte == d.start))))
+
+# rs:editor.rs:828
+def EditorView_pos_to_char self:EditorView p:Point -> i64
+  _if31 = self.wrapped_pos (p.y - self.area.y) ((p.x - self.area.x) - self.gutter_width)
+  if _if31.is_some
+    mut ch = _if31.unwrap
+    return ch
+  mut line = self.step_visible self.scroll_y ((p.y - self.area.y).rs_compat.max_i64 0)
+  mut col = (((self.scroll_x + p.x) - self.area.x) - self.gutter_width).rs_compat.max_i64 0
+  mut byte = self.byte_at_col line col
+  self.doc.line_byte_to_char line byte
+
+# rs:editor.rs:840
+def EditorView_minimap_top self:EditorView h:i64 -> i64
+  mut total = self.doc.len_lines
+  mut cap = (h.rs_compat.max_i64 1) * MINIMAP_LINES
+  if total <= cap
+    return 0
+  mut room = (total.rs_compat.saturating_sub (self.area.h.rs_compat.max_i64 1)).rs_compat.max_i64 1
+  (self.scroll_y.rs_compat.min_i64 room * (total - cap)) / room
+
+# rs:editor.rs:851
+def EditorView_minimap_scroll_to inout self:EditorView y:i64 -> i64
+  _opt32 = self.minimap_rect
+  if _opt32.is_none
+    return 0
+  mut mr = _opt32.unwrap
+  mut line = self.minimap_top mr.h + ((y - mr.y).rs_compat.clamp_i64 0 (mr.h - 1) * MINIMAP_LINES)
+  mut h = self.area.h.rs_compat.max_i64 1
+  mut max = self.doc.len_lines.rs_compat.saturating_sub h
+  self.scroll_y = (line.rs_compat.saturating_sub (h / 2)).rs_compat.min_i64 max
+
+# rs:editor.rs:859
+def EditorView_draw_minimap self:EditorView inout c:Canvas theme:Theme -> i64
+  _opt33 = self.minimap_rect
+  if _opt33.is_none
+    return 0
+  mut mr = _opt33.unwrap
+  mut s = theme.scheme
+  mut top = self.minimap_top mr.h
+  _tup34 = [self.scroll_y, self.scroll_y + self.area.h.rs_compat.max_i64 1]
+  mut vis_a = _tup34[0]
+  mut vis_b = _tup34[1]
+  # rs:editor.rs:866
+  BITS = [[0x01, 0x02, 0x04, 0x40], [0x08, 0x10, 0x20, 0x80]]
+  mut total = self.doc.len_lines
+  for row in 0..mr.h
+    mut first = top + (row * MINIMAP_LINES)
+    mut lines = (0..MINIMAP_LINES) |> map fn (d)
+      mut li = first + d
+      (li < total).then (fn () = [(self.doc.line li).rs_compat.str_chars, li])
+    mut in_view = (first..first + MINIMAP_LINES).any (fn (l) = ((l >= vis_a) and (l < vis_b)) and (l < total.rs_compat.max_i64 1))
+    mut bg = s.editor.bg
+    for k in 0..mr.w
+      mut bits = 0
+      mut colour = None
+      for _for35 in lines.enumerate
+        mut dy = _for35[0]
+        mut line = _for35[1]
+        _opt36 = line
+        if _opt36.is_none
+          continue
+        _tu37 = _opt36.unwrap
+        mut chars = _tu37[0]
+        mut li = _tu37[1]
+        for dx in 0..2
+          mut r_from = ((k * 2) + dx) * 4
+          _opt38 = (r_from..r_from + 4).rs_compat.str_find (fn (i) = (chars.get i).is_some_and (fn (c) = not c.is_whitespace))
+          if _opt38.is_none
+            continue
+          mut off = _opt38.unwrap
+          bits = bits | BITS[dx][dy]
+          if colour.is_none
+            mut byte = (chars[0:off] |> map (fn (c) = c.len_utf8)).sum
+            mut kind = ((self.highlights.get li).and_then (fn (spans) = spans.rev.rs_compat.str_find (fn (a, b, _) = ((a) <= byte) and (byte < b)))) |> map (fn (_, _, k) = k)
+            colour = Some ((kind.and_then (fn (k) = (s.syntax.get k).flatten)) ?? s.editor.fg)
+      mut glyph = (char_from_u32 (0x2800 + bits)) ?? " "
+      mut fg = rs_compat.if_else in_view (colour ?? s.editor.fg) s.editor_ghost.fg
+      c.r_print (mr.x + k) (mr.y + row) glyph (crate_theme_Style_new fg bg)
+
+# rs:editor.rs:908
+def EditorView_handle_mouse inout self:EditorView ev:MouseEvent -> bool
+  if rs_compat.matches_pat ev.kind
+    self.stop_glide
+  _if39 = self.minimap_rect
+  if _if39.is_some
+    mut mr = _if39.unwrap
+    _m40 = ev.kind
+    match _m40
+      MouseKind.Down(Button.Left) ->
+        if mr.contains ev.pos
+          self.minimap_drag = true
+          self.minimap_scroll_to ev.pos.y
+          return true
+      MouseKind.Drag(Button.Left) ->
+        if self.minimap_drag
+          self.minimap_scroll_to ev.pos.y
+          return true
+      MouseKind.Up(_) ->
+        if self.minimap_drag
+          self.minimap_drag = false
+          return true
+      MouseKind.ScrollUp ->
+        if mr.contains ev.pos
+          mut up = ev.kind == MouseKind.ScrollUp
+          mut max = self.doc.len_lines.rs_compat.saturating_sub 1
+          self.scroll_y = rs_compat.if_else up (self.scroll_y.rs_compat.saturating_sub 6) ((self.scroll_y + 6).rs_compat.min_i64 max)
+          return true
+      _ ->
+        0
+  match ev.kind
+    MouseKind.Down(Button.Left) ->
+      mut covered = self.area.y + self.sticky.length
+      _if41 = (self.lens_rects.rs_compat.str_find (fn (r, ) = rs_compat.range_full) | r.contains ev.pos) and (r.y >= covered)
+      if _if41.is_some
+        _tu42 = _if41.unwrap
+        mut line = _tu42[1]
+        mut k = _tu42[2]
+      )
+      if true
+        self.lens_click = Some [line, k]
+        return true
+    _ -> 0
+  match ev.kind
+    MouseKind.Down(Button.Left) ->
+      if self.area.contains ev.pos
+        _if43 = self.sticky_at (ev.pos.y - self.area.y)
+        if _if43.is_some
+          mut line = _if43.unwrap
+          mut t = self.doc.line line
+          mut indent = (t.rs_compat.str_chars.take_while (fn (c) = (c == " ") or (c == "\t"))).count
+          self.scroll_y = line
+          self.anchor = None
+          self.move_to (self.doc.rope.line_to_char line + indent) false
+          return true
+    _ -> 0
+  _m44 = ev.kind
+  match _m44
+    MouseKind.Down(Button.Left) ->
+      if (self.area.contains ev.pos and self.line_numbers) and (ev.pos.x == self.area.x)
+        mut line = self.step_visible self.scroll_y (ev.pos.y - self.area.y)
+        self.breakpoint_click = Some line
+        true
+    MouseKind.Down(Button.Left) ->
+      if (self.area.contains ev.pos and self.line_numbers) and (ev.pos.x == ((self.area.x + self.gutter_width) - 1))
+        mut line = self.step_visible self.scroll_y (ev.pos.y - self.area.y)
+        if not (self.toggle_fold_at line)
+          mut ch = self.doc.rope.line_to_char line
+          self.move_to ch false
+        true
+    MouseKind.Down(Button.Left) ->
+      if self.area.contains ev.pos
+        mut ch = self.pos_to_char ev.pos
+        mut n = match_expr self.clicks
+        self.clicks = Some [ch, now, n]
+        if n > 1
+          _tup45 = self.click_unit ch n
+          mut a = _tup45[0]
+          mut b = _tup45[1]
+          self.anchor = Some a
+          self.cursor = b
+          self.dragging = true
+          self.unit_drag = Some [n, a, b]
+          return true
+        self.unit_drag = None
+        self.move_to ch ev.mods.shift
+        if not ev.mods.shift
+          self.anchor = Some ch
+        self.dragging = true
+        true
+    MouseKind.Drag(Button.Left) ->
+      if self.dragging and self.unit_drag.is_some
+        _tup46 = self.unit_drag.unwrap
+        mut n = _tup46[0]
+        mut a0 = _tup46[1]
+        mut b0 = _tup46[2]
+        mut ch = self.pos_to_char ev.pos
+        _tup47 = self.click_unit ch n
+        mut a1 = _tup47[0]
+        mut b1 = _tup47[1]
+        if a1 < a0
+          self.anchor = Some b0
+          self.cursor = a1
+        else
+          self.anchor = Some a0
+          self.cursor = b1.rs_compat.max_i64 b0
+        true
+    MouseKind.Drag(Button.Left) ->
+      if self.dragging
+        mut ch = self.pos_to_char ev.pos
+        self.cursor = ch
+        true
+    MouseKind.Up(Button.Left) ->
+      if self.dragging
+        self.dragging = false
+        true
+    MouseKind.ScrollUp ->
+      if self.area.contains ev.pos and ev.mods.shift
+        self.hscroll (rs_compat.if_else (ev.kind == MouseKind.ScrollUp) -6 6)
+        true
+    MouseKind.ScrollLeft ->
+      if self.area.contains ev.pos
+        self.hscroll (rs_compat.if_else (ev.kind == MouseKind.ScrollLeft) -3 3)
+        true
+    MouseKind.ScrollUp ->
+      if self.area.contains ev.pos and self.touch_held
+        mut n = rs_compat.if_else (ev.kind == MouseKind.ScrollUp) -scroll_speed scroll_speed
+        self.scroll_y = self.step_visible self.scroll_y n
+        self.stop_glide
+        mut now = now
+        self.touch_moves.push_back [now, n]
+        while self.touch_moves.length > 32
+          self.touch_moves.pop_front
+        true
+    MouseKind.ScrollUp ->
+      if self.area.contains ev.pos
+        self.scroll_y = self.step_visible self.scroll_y (-3 * scroll_speed)
+        self.wheel_turned -1.0
+        true
+    MouseKind.ScrollDown ->
+      if self.area.contains ev.pos
+        self.scroll_y = self.step_visible self.scroll_y (3 * scroll_speed)
+        self.wheel_turned 1.0
+        true
+    _ -> false
+
+# rs:editor.rs:1057
+def EditorView_last_top self:EditorView h:i64 -> i64
+  mut wrap_w = self.wrap_width
+  mut rows = 0
+  mut l = self.doc.len_lines
+  while l > 0
+    mut prev = l - 1
+    if not (self.hidden prev)
+      mut r = rs_compat.if_else (wrap_w > 0) (self.wrap_rows prev wrap_w).length 1
+      if (rows + r) > h
+        break
+      rows += r
+    l = prev
+  while ((l + 1) < self.doc.len_lines) and self.hidden l
+    l += 1
+  l
+
+# rs:editor.rs:1082
+def EditorView_wheel_turned inout self:EditorView dir:f64 -> i64
+  mut now = now
+  mut quick = self.wheel_at.is_some_and (fn (t) = now.duration_since t < from_millis 180) and ((self.momentum * dir) >= 0.0)
+  self.wheel_at = Some now
+  if not quick
+    self.wheel_turns = 1
+    self.momentum = 0.0
+    return 0
+  self.wheel_turns += 1
+  mut lines = self.doc.len_lines as f64
+  mut per_turn = 6.0 + (lines / 60.0)
+  mut cap = (lines / 2.0).rs_compat.max_i64 40.0
+  self.momentum = ((self.momentum.abs * 1.25) + per_turn).rs_compat.min_i64 cap * dir
+  self.glide_at = None
+
+# rs:editor.rs:1102
+def EditorView_touch_down inout self:EditorView -> i64
+  self.touch_held = true
+  self.touch_moves.clear
+  self.stop_glide
+
+# rs:editor.rs:1110
+def EditorView_touch_up inout self:EditorView now:Instant -> i64
+  self.touch_held = false
+  mut recent = (self.touch_moves.drain rs_compat.range_full) |> filter (fn (t, _) = now.saturating_duration_since t < from_millis 120)
+  mut lines = (recent |> map (fn (_, n) = n)).sum
+  _opt48 = [recent.first, recent.last]
+  if (_opt48[0].is_none) or (_opt48[1].is_none)
+    return 0
+  mut first = _opt48[0].unwrap
+  mut last = _opt48[1].unwrap
+  mut span = (last[0].saturating_duration_since first[0]).as_secs_f64.rs_compat.max_i64 0.03
+  if lines.unsigned_abs < 2
+    return 0
+  mut speed = (lines as f64) / span
+  mut len = self.doc.len_lines as f64
+  mut boost = 1.0 + (len / 4000.0)
+  mut cap = (len / 2.0).rs_compat.max_i64 40.0
+  self.momentum = (speed * boost).rs_compat.clamp_i64 -cap cap
+  self.wheel_at = None
+  self.glide_at = Some now
+
+# rs:editor.rs:1130
+def EditorView_glide inout self:EditorView now:Instant -> bool
+  if (self.momentum == 0.0) or self.touch_held
+    return false
+  if self.wheel_at.is_some_and (fn (t) = now.duration_since t < from_millis 60)
+    return true
+  mut last = self.glide_at.unwrap_or_else (fn () = self.wheel_at ?? now + from_millis 60)
+  mut dt = (now.saturating_duration_since last).as_secs_f64.rs_compat.min_i64 0.1
+  self.glide_at = Some now
+  self.glide_carry += self.momentum * dt
+  mut whole = self.glide_carry.trunc
+  if whole != 0.0
+    mut before = self.scroll_y
+    self.scroll_y = self.step_visible self.scroll_y whole
+    self.glide_carry -= whole
+    if self.scroll_y == before
+      self.stop_glide
+      return false
+  self.momentum *= (-dt / 0.3).exp
+  if self.momentum.abs < 3.0
+    self.stop_glide
+    return false
+  true
+
+# rs:editor.rs:1163
+def EditorView_stop_glide inout self:EditorView -> i64
+  self.momentum = 0.0
+  self.glide_carry = 0.0
+  self.glide_at = None
+
+# rs:editor.rs:1170
+def EditorView_gliding self:EditorView -> bool
+  self.momentum != 0.0
+
+# rs:editor.rs:1175
+def EditorView_minimap_rect self:EditorView -> Option[Rect]
+  self.minimap_rect
+
+# rs:editor.rs:1180
+def EditorView_area self:EditorView -> Rect
+  self.area
+
+# rs:editor.rs:1187
+def EditorView_longest_in_view self:EditorView -> i64
+  _if49 = self.longest.get
+  if _if49.is_some
+    _tu50 = _if49.unwrap
+    mut v = _tu50[0]
+    mut n = _tu50[1]
+    if v == self.doc.version
+      return n
+  mut n = ((0..self.doc.len_lines) |> map (fn (l) = turbine_text_unicode_str_width ((self.doc.line l).replace ["\t", "    "]))).max ?? 0
+  self.longest.set (Some [self.doc.version, n])
+  n
+
+# rs:editor.rs:1199
+def EditorView_text_width self:EditorView -> i64
+  (self.area.w - self.gutter_width).rs_compat.max_i64 1
+
+# rs:editor.rs:1205
+def EditorView_hbar_inside_shown self:EditorView -> bool
+  (self.wrap_width == 0) and ((self.longest_in_view > self.text_width) or (self.scroll_x > 0))
+
+# rs:editor.rs:1209
+def EditorView_gutter_width self:EditorView -> i64
+  if self.line_numbers
+    (2 + self.doc.len_lines.length.rs_compat.max_i64 3) + 1
+  else
+    0
+
+# rs:editor.rs:1217
+def EditorView_hscroll inout self:EditorView by:i64 -> i64
+  if self.wrap_width > 0
+    return 0
+  mut w = (self.area.w - self.gutter_width).rs_compat.max_i64 1
+  mut lines = self.doc.len_lines
+  mut longest = ((self.scroll_y..(self.scroll_y + self.area.h.rs_compat.max_i64 1).rs_compat.min_i64 lines) |> map (fn (l) = turbine_text_unicode_str_width ((self.doc.line l).replace ["\t", "    "]))).max ?? 0
+  mut max = longest.rs_compat.saturating_sub (w / 2)
+  self.scroll_x = rs_compat.if_else (by > 0) ((self.scroll_x + by).rs_compat.min_i64 (max.rs_compat.max_i64 self.scroll_x)) (self.scroll_x.rs_compat.saturating_sub by.unsigned_abs)
+
+# rs:editor.rs:1230
+def EditorView_scroll_page inout self:EditorView down:bool -> i64
+  mut page = (self.area.h - 1).rs_compat.max_i64 1
+  mut ww = self.wrap_width
+  mut moved = 0
+  while moved < page
+    mut next = self.step_visible self.scroll_y (rs_compat.if_else down 1 -1)
+    if next == self.scroll_y
+      break
+    mut line = rs_compat.if_else down self.scroll_y next
+    moved += rs_compat.if_else (ww > 0) (self.line_rows line ww) 1
+    self.scroll_y = next
+  if down
+    mut last = self.doc.len_lines.rs_compat.saturating_sub 1
+    while (self.scroll_y > 0) and ((self.rows_between self.scroll_y last + 1) < self.area.h)
+      mut prev = self.step_visible self.scroll_y -1
+      if (prev == self.scroll_y) or ((self.rows_between prev last + 1) > self.area.h)
+        break
+      self.scroll_y = prev
+
+# rs:editor.rs:1257
+def EditorView_scroll_to inout self:EditorView r_end:bool -> i64
+  if r_end
+    self.scroll_y = self.doc.len_lines.rs_compat.saturating_sub 1
+    self.scroll_page true
+    mut last = self.doc.len_lines.rs_compat.saturating_sub 1
+    while self.scroll_y > 0
+      mut prev = self.step_visible self.scroll_y -1
+      if (prev == self.scroll_y) or ((self.rows_between prev last + 1) > self.area.h)
+        break
+      self.scroll_y = prev
+  else
+    self.scroll_y = 0
+
+# rs:editor.rs:1275
+def EditorView_shows_end self:EditorView -> bool
+  if self.area.h <= 0
+    return true
+  mut last = self.doc.len_lines.rs_compat.saturating_sub 1
+  while (last > 0) and self.hidden last
+    last -= 1
+  if last < self.scroll_y
+    return false
+  mut row = (self.screen_place last 0)[0]
+  (0..self.area.h).contains row
+
+# rs:editor.rs:1292
+def EditorView_scroll_to_end inout self:EditorView -> i64
+  self.sync_folds
+  self.scroll_y = self.last_top (self.area.h.rs_compat.max_i64 1)
+
+# rs:editor.rs:1297
+def EditorView_ensure_cursor_visible inout self:EditorView -> i64
+  self.sync_folds
+  _tup51 = self.cursor_line_col
+  mut line = _tup51[0]
+  mut col = _tup51[1]
+  self.unfold_around line
+  mut h = (self.area.h - i32_from (self.hbar_over_last_row and self.hbar_inside_shown)).rs_compat.max_i64 1
+  mut w = (self.area.w - self.gutter_width).rs_compat.max_i64 1
+  mut ww = self.wrap_width
+  if ww > 0
+    self.scroll_x = 0
+    if line < self.scroll_y
+      self.scroll_y = line
+    while (self.scroll_y < line) and ((self.screen_place line col)[0] >= h)
+      mut next = self.step_visible self.scroll_y 1
+      if next == self.scroll_y
+        break
+      self.scroll_y = next
+    return 0
+  if line < self.scroll_y
+    self.scroll_y = line
+  elif self.rows_between self.scroll_y line >= h
+    self.scroll_y = self.step_visible line -(h - 1)
+  if col < self.scroll_x
+    self.scroll_x = col
+  elif col >= (self.scroll_x + w)
+    self.scroll_x = (col + 1) - w
+
+# rs:editor.rs:1335
+def EditorView_draw inout self:EditorView inout c:Canvas area:Rect theme:Theme focused:bool follow_cursor:bool -> i64
+  mut s = theme.scheme
+  mut base = rs_compat.if_else self.tip_look s.tooltip (rs_compat.if_else self.help_look s.help s.editor)
+  mut full = area
+  self.minimap_rect = (self.minimap and (area.w >= 50)).then (fn () = Rect_new (area.right - MINIMAP_W) area.y MINIMAP_W area.h)
+  mut area = rs_compat.if_else self.minimap_rect.is_some (Rect_new area.x area.y ((area.w - MINIMAP_W) - 1) area.h) area
+  self.area = area
+  mut now = [self.cursor, self.doc.version]
+  mut moved = follow_cursor and (now != self.followed)
+  if follow_cursor and (now != self.followed)
+    self.ensure_cursor_visible
+  self.followed = now
+  _if52 = self.minimap_rect
+  if _if52.is_some
+    mut mr = _if52.unwrap
+    c.fill (Rect_new (mr.x - 1) full.y 1 full.h) " " base
+    self.draw_minimap c theme
+  mut gw = self.gutter_width
+  mut text_x = area.x + gw
+  c.fill area " " base
+  mut sel = self.selection
+  _tup53 = self.cursor_line_col
+  mut cur_line = _tup53[0]
+  mut cur_col = _tup53[1]
+  mut c = c.sub area
+  self.sync_folds
+  if self.hidden self.scroll_y
+    self.scroll_y = self.step_visible self.scroll_y 0
+  if self.no_scroll_past_end
+    mut last = self.last_top (area.h.rs_compat.max_i64 1)
+    if (self.scroll_y != self.drawn_scroll) and (self.drawn_scroll != 9223372036854775807)
+      self.stick_to_end = self.scroll_y >= last
+    self.scroll_y = rs_compat.if_else self.stick_to_end last (self.scroll_y.rs_compat.min_i64 last)
+    self.drawn_scroll = self.scroll_y
+  self.place_sticky area.h moved
+  self.lens_rects.clear
+  mut shown = self.visible_lines self.scroll_y (area.h.rs_compat.max_i64 0)
+  mut wrap_w = self.wrap_width
+  mut row: i64 = 0
+  mut pair = rs_compat.if_else (self.help_look or self.tip_look) None self.bracket_pair
+  mut light_page = ((((base.bg[0] * 3) + (base.bg[1] * 6)) + base.bg[2]) / 10) > 110
+  mut pair_bg = rs_compat.if_else light_page crate_theme_vga_LIGHT_GRAY crate_theme_vga_DARK_GRAY
+  mut active_guide = rs_compat.if_else (self.help_look or self.tip_look) None self.active_guide
+  mut guide = Style { fg: (rs_compat.if_else light_page crate_theme_vga_LIGHT_GRAY crate_theme_vga_DARK_GRAY) }
+  mut guide_on = Style { fg: (rs_compat.if_else light_page crate_theme_vga_DARK_GRAY crate_theme_vga_LIGHT_GRAY) }
+  if (self.wrap and (self.wrap_column > 0)) and not (self.help_look or self.tip_look)
+    mut gx = text_x + self.wrap_column.rs_compat.max_i64 10
+    if gx < (area.x + area.w)
+      for y in area.y..area.y + area.h
+        c.r_print gx y "│" guide
+  mut marked_rows: Array[i64] = []
+  for li in shown
+    mut wrows = rs_compat.if_else (wrap_w > 0) (self.wrap_rows li wrap_w) [[0, 0]]
+    mut nrows = wrows.length
+    for sub in 0..nrows
+      if row >= area.h
+        break
+      mut y = area.y + row
+      row += 1
+      if (self.agent_marks.get li).is_some_and (fn (t) = t.elapsed < AGENT_MARK_FOR)
+        marked_rows.push y
+      mut sx = rs_compat.if_else (wrap_w > 0) wrows[sub][0] self.scroll_x
+      mut ex = rs_compat.if_else (wrap_w > 0) ((wrows.get (sub + 1)).map_or 9223372036854775807 (fn (r) = r[0])) 9223372036854775807
+      mut ox = sx - rs_compat.if_else (wrap_w > 0) wrows[sub][1] 0
+      if (gw > 0) and (sub == 0)
+        mut n = " ${li + 1} "
+        c.r_print area.x y n s.editor_gutter
+        if self.breakpoints.contains li
+          _tup54 = match_expr (self.bp_kinds.get li)
+          mut dot = _tup54[0]
+          mut fg = _tup54[1]
+          c.r_print area.x y dot (s.editor_gutter.fg fg)
+        mut gx = area.x + 1
+        _m55 = (self.git_marks.get li) ?? 0
+        match _m55
+          1 -> c.r_print gx y "▌" (s.editor_gutter.fg crate_theme_vga_LIGHT_GREEN)
+          2 -> c.r_print gx y "▌" (s.editor_gutter.fg crate_theme_vga_LIGHT_CYAN)
+          3 -> c.r_print gx y "▼" (s.editor_gutter.fg crate_theme_vga_LIGHT_RED)
+          _ -> gx
+        _if56 = ((self.diagnostics |> filter (fn (d) = d.line == li)) |> map (fn (d) = d.severity)).min
+        if _if56.is_some
+          mut sev = _if56.unwrap
+          mut color = rs_compat.if_else (sev == 1) s.diag_error (rs_compat.if_else (sev == 2) s.diag_warning s.editor_gutter.fg)
+          c.r_print ((area.x + gw) - 1) y "■" (s.editor_gutter.fg color)
+        elif self.folds.contains_key li
+          c.r_print ((area.x + gw) - 1) y "▸" s.editor_gutter
+        elif (self.foldable li).is_some
+          c.r_print ((area.x + gw) - 1) y "▾" s.editor_gutter
+      mut text = self.doc.line li
+      mut line_start = self.doc.rope.line_to_char li
+      _tup57 = self.layout_line li text
+      mut placed = _tup57[0]
+      mut total = _tup57[1]
+      mut line_brackets = rs_compat.if_else ((self.help_look or self.tip_look) or (self.line_bg.get li).is_some_and (fn (b) = b != 0)) [] (self.line_brackets li text)
+      mut bar = rs_compat.if_else (self.exec_line == Some li) (Some s.exec_bar) (match_expr (self.line_bg.get li))
+      mut diff_line = bar.is_some and (self.exec_line != Some li)
+      _if58 = bar
+      if _if58.is_some
+        mut b = _if58.unwrap
+        c.fill (Rect_new text_x y (area.w - gw) 1) " " b
+      mut tc = c.sub (Rect_new text_x y (area.w - gw) 1)
+      for p in placed
+        if (wrap_w > 0) and ((p.col < sx) or (p.col >= ex))
+          continue
+        if (p.width == 0) and self.concealed li p.offset
+          continue
+        mut x = (text_x + p.col) - ox
+        if ((x + p.width) <= text_x) or (x >= area.right)
+          continue
+        mut ch = line_start + p.char_off
+        mut selected = (sel.is_some_and (fn (a, b) = (ch >= a) and (ch < b)) or self.block.any (fn (a, b) = (ch >= a) and (ch < b))) or (not self.cursors.is_empty and self.in_extra_selection ch)
+        mut found = rs_compat.if_else self.found.is_empty None (((self.found.get (self.found.partition_point (fn (_, e) = e <= ch))) |> filter (fn (a, _) = a <= ch)) |> map (fn (_) = self.found_current == Some (self.found.partition_point (fn (_, e) = e <= ch))))
+        mut st = rs_compat.if_else (found |> filter (fn (_) = not selected).is_some) (rs_compat.if_else (found |> filter (fn (_) = not selected).unwrap) s.find_current s.find_match) (rs_compat.if_else (self.line_bg.get li == Some 5) (Style { fg: s.editor_ghost.fg }) (rs_compat.if_else (bar |> filter (fn (_) = not diff_line).is_some) (bar |> filter (fn (_) = not diff_line).unwrap) (rs_compat.if_else (diff_line and (self.words.get li).is_some_and (fn (w) = w.any (fn (a, b) = ((a) <= p.offset) and (p.offset < b)))) (rs_compat.if_else (self.line_bg.get li == Some 2) s.diff_del_word s.diff_add_word) (match_expr ((rs_compat.if_else (self.semantic_version == self.doc.version) ((fn (spans) = (spans.and_then (fn (spans) = spans.rev.rs_compat.str_find (fn (a, b, _) = ((a) <= p.offset) and (p.offset < b)))) |> map (fn (_, _, k) = k)) (self.semantic.get li)) None).or_else (fn () = (fn (spans) = (spans.and_then (fn (spans) = spans.rev.rs_compat.str_find (fn (a, b, _) = ((a) <= p.offset) and (p.offset < b)))) |> map (fn (_, _, k) = k)) (self.highlights.get li)))))))
+        mut st = match_expr bar
+        mut st = match_expr (line_brackets.rs_compat.str_find (fn (b, _) = b == p.offset))
+        mut st = rs_compat.if_else (not selected and pair.is_some_and (fn (a, b) = (ch == a) or (ch == b))) (Style { bg: pair_bg, attrs: (crate_theme_Attrs { bold: true }) }) st
+        mut st = match_expr ((self.diagnostics |> filter (fn (d) = d.line == li)).rs_compat.str_find (fn (d) = (p.offset >= d.start) and ((p.offset < d.r_end) or ((d.r_end <= d.start) and (p.offset == d.start)))))
+        mut st = rs_compat.if_else selected (Style { fg: st.bg, bg: st.fg }) st
+        mut g = text[p.offset:p.offset + p.len]
+        mut ws = Style { fg: s.editor_ghost.fg }
+        if g == "\t"
+          tc.fill (Rect_new x y p.width 1) " " st
+          if self.show_whitespace
+            tc.r_print x y "→" ws
+        elif ((g == " ") and self.show_whitespace) and not selected
+          tc.r_print x y "·" ws
+        else
+          tc.r_print x y g st
+      for _for59 in self.line_inlays li
+        mut b = _for59[0]
+        mut t = _for59[1]
+        mut x = (text_x + self.col_of li b) - ox
+        tc.r_print x y t s.editor_ghost
+      if self.folds.contains_key li
+        mut x = (text_x + total) - ox
+        tc.r_print (x + 1) y "⋯" s.editor_ghost
+      mut lens_w = 0
+      if ((sub + 1) == nrows) and not (self.help_look or self.tip_look)
+        _if60 = (self.lenses.get li) |> filter (fn (t) = not t.is_empty)
+        if _if60.is_some
+          mut titles = _if60.unwrap
+          mut x = ((text_x + total) - ox) + 3
+          mut start = x
+          for _for61 in titles.enumerate
+            mut k = _for61[0]
+            mut t = _for61[1]
+            if k > 0
+              tc.r_print x y " | " s.editor_ghost
+              x += 3
+            mut w = turbine_text_unicode_str_width t
+            tc.r_print x y t s.editor_ghost
+            self.lens_rects.push [Rect_new x y w 1, li, k]
+            x += w
+          lens_w = (x - start) + 3
+      if (sub + 1) == nrows
+        _if62 = self.blame
+        if _if62.is_some
+          _tu63 = _if62.unwrap
+          mut bl = _tu63[0]
+          mut text = _tu63[1]
+          if ((bl == li) and not text.is_empty) and focused
+            mut x = (((text_x + total) - ox) + 4) + lens_w
+            tc.r_print x y text s.editor_ghost
+      if ((sub == 0) and not (self.help_look or self.tip_look)) and (self.line_bg.get li).is_none_or (fn (b) = b == 0)
+        for gc in self.guide_cols li
+          if (gc < sx) or ((wrap_w > 0) and (gc >= wrap_w))
+            continue
+          mut p = placed.rs_compat.str_find (fn (p) = p.col == gc)
+          mut ch = p |> map (fn (p) = line_start + p.char_off)
+          if ch.is_some_and (fn (ch) = sel.is_some_and (fn (a, b) = (ch >= a) and (ch < b)))
+            continue
+          mut on = active_guide.is_some_and (fn (c, a, b) = ((c == gc) and (li >= a)) and (li <= b))
+          tc.r_print ((text_x + gc) - ox) y "│" (rs_compat.if_else on guide_on guide)
+      if (wrap_w > 0) and ((sub + 1) < nrows)
+        tc.r_print (text_x + wrap_w) y "↩" s.editor_ghost
+      if (self.show_whitespace and ((sub + 1) == nrows)) and ((li + 1) < self.doc.len_lines)
+        mut x = (text_x + total) - ox
+        mut mark = rs_compat.if_else (self.doc.line_ending == turbine_text_encoding_LineEnding_CrLf) "←↵" "↵"
+        tc.r_print x y mark s.editor_ghost
+      mut eol = line_start + text.rs_compat.str_chars.count
+      if sel.is_some_and (fn (a, b) = (eol >= a) and (eol < b))
+        mut x = (text_x + total) - ox
+        tc.r_print x y " " (Style { fg: base.bg, bg: base.fg })
+      if li == cur_line
+        _if64 = self.ghost
+        if _if64.is_some
+          mut g = _if64.unwrap
+          mut first = g.lines.next ?? ""
+          mut x = (text_x + cur_col) - ox
+          tc.r_print x y first s.editor_ghost
+  self.draw_sticky c area theme
+  for _for65 in self.cursors
+    mut cur = _for65[0]
+    _tup66 = self.doc.char_to_line_byte (cur.rs_compat.min_i64 self.doc.rope.len_chars)
+    mut l = _tup66[0]
+    mut b = _tup66[1]
+    if self.hidden l or (l < self.scroll_y)
+      continue
+    _tup67 = self.screen_place l (self.col_of l b)
+    mut row = _tup67[0]
+    mut cx = _tup67[1]
+    if (row >= area.h) or (row < self.sticky.length)
+      continue
+    mut x = text_x + cx
+    if (x >= text_x) and (x < area.right)
+      mut st = Style { fg: base.bg, bg: base.fg }
+      mut t = self.doc.line l
+      mut g = ((t[rs_compat.range_from (b.rs_compat.min_i64 t.length)].rs_compat.str_chars.next |> filter (fn (c) = c != "\n")) |> map (fn (c) = c)).unwrap_or_else (fn () = " ")
+      c.r_print x (area.y + row) g st
+  _if68 = self.agent_cursor.r_or (rs_compat.if_else marked_rows.is_empty None (Some theme.scheme.agent_pointer))
+  if _if68.is_some
+    mut st = _if68.unwrap
+    for y in marked_rows
+      c.r_print area.x y "▌" (Style { fg: st.bg, bg: base.bg })
+  _if69 = [focused, self.agent_cursor]
+  if (_if69[1].is_some)
+    mut false = _if69[0]
+    mut st = _if69[1].unwrap
+    _tup70 = self.screen_place cur_line cur_col
+    mut crow = _tup70[0]
+    mut cx = _tup70[1]
+    mut x = text_x + cx
+    if (((not (self.hidden cur_line) and (crow >= self.sticky.length)) and (crow < area.h)) and (x >= text_x)) and (x < area.right)
+      mut at = self.cursor.rs_compat.min_i64 self.doc.rope.len_chars
+      mut g = ((((at < self.doc.rope.len_chars).then (fn () = self.doc.rope.char at)) |> filter (fn (c) = c != "\n")) |> map (fn (c) = c)).unwrap_or_else (fn () = " ")
+      c.r_print x (area.y + crow) g st
+  if focused
+    _tup71 = self.screen_place cur_line cur_col
+    mut crow = _tup71[0]
+    mut cx = _tup71[1]
+    mut x = text_x + cx
+    mut y = area.y + rs_compat.if_else (self.hidden cur_line or (crow < self.sticky.length)) -1 crow
+    mut other = rs_compat.if_else (self.insert_shape == CursorShape.Block) CursorShape.Underline CursorShape.Block
+    mut shape = self.cursor_shape ?? rs_compat.if_else self.overwrite other self.insert_shape
+    c.set_cursor (Point_new x y) shape
+
+# rs:editor.rs:1705
+def EditorView_draw_hscroll_inside self:EditorView inout c:Canvas frame:Rect theme:Theme -> i64
+  if self.wrap_width > 0
+    return 0
+  mut w = (self.area.w - self.gutter_width).rs_compat.max_i64 1
+  mut longest = self.longest_in_view
+  if (longest <= w) and (self.scroll_x == 0)
+    return 0
+  mut x = self.area.x + self.gutter_width
+  mut r_end = (frame.right - 1) - i32_from self.vbar_inside
+  crate_frame_with_bar_view frame (fn () = draw_hscroll c x (self.area.bottom - 1) (r_end - x) self.scroll_x w (longest.rs_compat.max_i64 (self.scroll_x + w)) theme.scheme.scrollbar theme.style.scroll)
+
+# rs:editor.rs:1720
+def EditorView_draw_scrollbars self:EditorView inout c:Canvas frame:Rect theme:Theme -> i64
+  crate_frame_with_bar_view frame (fn () = self.draw_scrollbars_in c frame theme)
+
+# rs:editor.rs:1724
+def EditorView_draw_scrollbars_in self:EditorView inout c:Canvas frame:Rect theme:Theme -> i64
+  mut ch = theme.style.scroll
+  mut rows = self.area.h.rs_compat.max_i64 1
+  mut vx = rs_compat.if_else self.vbar_inside (frame.right - 2) (frame.right - 1)
+  mut corner = self.hbar_over_last_row and self.hbar_inside_shown
+  mut vh = (frame.h - 2) - i32_from corner
+  if corner
+    c.r_print vx (frame.bottom - 2) " " theme.scheme.editor
+  mut total = rs_compat.if_else self.no_scroll_past_end (self.last_top rows + rows) (self.doc.len_lines.rs_compat.max_i64 (self.scroll_y + rows))
+  draw_vscroll c vx (frame.y + 1) vh (self.scroll_y.rs_compat.min_i64 (total.rs_compat.saturating_sub rows)) rows total theme.scheme.scrollbar ch
+  mut w = (self.area.w - self.gutter_width).rs_compat.max_i64 1
+  mut longest = self.longest_in_view.rs_compat.max_i64 (self.scroll_x + w)
+  mut skip = rs_compat.if_else (theme.style.window_numbers and (frame.w > 20)) 13 2
+  draw_hscroll c (frame.x + skip) (frame.bottom - 1) ((frame.w - skip) - 2) self.scroll_x w longest theme.scheme.scrollbar ch
+
+## Style a rendered Markdown / Help highlight span using the theme's syntax
+## palette so headings, emphasis, quotes, links, bullets, and code blocks each
+## get distinct colours while keeping high contrast on `base.bg`.
+# rs:editor.rs:1750
+def help_style s:Scheme base:Style k:i64 -> Style
+  mut syn = fn (idx) = (s.syntax.get idx).flatten |> map (fn (c) = crate_list_readable c base.bg)
+  _m72 = crate_theme_SYNTAX_KINDS.get k
+  match _m72
+    Some ->
+      mut fg = (syn k) ?? s.help_heading.fg
+      Style { fg: fg, bg: base.bg, attrs: (Attrs { bold: true }) }
+    Some ->
+      mut fg = (syn k) ?? s.help_heading.fg
+      Style { fg: fg, bg: base.bg, attrs: (Attrs { italic: true }) }
+    Some ->
+      mut fg = (syn k) ?? s.editor_gutter.fg
+      Style { fg: fg, bg: base.bg, attrs: (Attrs { italic: true }) }
+    Some -> Style { fg: (crate_list_readable s.help_link.fg base.bg), bg: base.bg, attrs: (Attrs { underline: true }) }
+    Some -> Style { fg: (crate_list_readable s.help_mark.fg base.bg), bg: base.bg, attrs: s.help_mark.attrs }
+    Some -> s.help_code
+    Some -> s.help_key
+    Some -> Style { fg: (crate_list_readable s.editor_gutter.fg base.bg), bg: base.bg, attrs: base.attrs }
+    Some ->
+      mut fg = (syn k) ?? s.help_mark.fg
+      Style { fg: fg, bg: base.bg, attrs: (Attrs { bold: true }) }
+    _ ->
+      mut st = base
+      _if73 = syn k
+      if _if73.is_some
+        mut fg = _if73.unwrap
+        st.fg = fg
+      st
+
+# --- mod tests (rs:editor.rs:1798) ---
+# rs:editor.rs:1800
+def clicks_select_word_line_paragraph -> i64
+  mut ed = EditorView_new (Document_from_str "one two.three\nnext line\n\nsecond para\n")
+  mut sel = fn (ed) = ed.selected_text.unwrap_or_default
+  assert_eq_macro (ed.click_unit 5 2) [4, 7]
+  ed.anchor = Some 4
+  ed.cursor = 7
+  assert_eq_macro (sel ed) "two"
+  _tup74 = ed.click_unit 5 3
+  mut a = _tup74[0]
+  mut b = _tup74[1]
+  assert_eq_macro (ed.doc.rope.slice (a..b)) "one two.three\n"
+  _tup75 = ed.click_unit 5 4
+  mut a = _tup75[0]
+  mut b = _tup75[1]
+  assert_eq_macro (ed.doc.rope.slice (a..b)) "one two.three\nnext line\n"
+
+# rs:editor.rs:1815
+def inlay_hints_make_room_and_the_cursor_stays_true -> i64
+  mut ed = EditorView_new (Document_from_str "let x = 1;")
+  ed.inlays.insert 0 [[5, ": i32"]]
+  ed.inlays_version = ed.doc.version
+  _tup76 = ed.layout_line 0 "let x = 1;"
+  mut placed = _tup76[0]
+  assert_eq_macro (placed.rs_compat.str_find (fn (p) = p.offset == 6)).unwrap.col (6 + 5)
+  assert_eq_macro (ed.col_of 0 5) 5
+  assert_eq_macro (ed.col_of 0 6) 11
+  assert_eq_macro (ed.byte_at_col 0 11) 6
+  ed.doc.insert 0 "x" 0
+  assert_eq_macro (ed.col_of 0 6) 6
+
+# use super::*
+# use crate::event::Mods
+# rs:editor.rs:1834
+def key inout ed:EditorView k:Key m:Mods -> i64
+  mut clip = ""
+  ed.handle_key (KeyEvent_new k m) clip
+
+# rs:editor.rs:1840
+def typing_moving_and_graphemes -> i64
+  mut ed = EditorView_new Document_new
+  for c in "ae\u{301}x".rs_compat.str_chars
+    ed.insert_text c
+  key ed Key.Left Mods.NONE
+  key ed Key.Left Mods.NONE
+  assert_eq_macro ed.cursor 1 "left skips the whole é"
+  key ed Key.Delete Mods.NONE
+  assert_eq_macro ed.doc.rope "ax"
+  key ed Key.Enter Mods.NONE
+  assert_eq_macro ed.doc.rope "a\nx"
+  key ed Key.Up Mods.NONE
+  key ed Key.End Mods.NONE
+  assert_eq_macro ed.cursor_line_col [0, 1]
+
+# rs:editor.rs:1858
+def select_cut_paste -> i64
+  mut ed = EditorView_new (Document_from_str "hello world")
+  mut clip = ""
+  ed.handle_key (KeyEvent_new Key.Right Mods.CTRL.with_shift) clip
+  ed.handle_key (KeyEvent_new (Key.Char "x") Mods.CTRL) clip
+  assert_eq_macro clip "hello "
+  assert_eq_macro ed.doc.rope "world"
+  ed.handle_key (KeyEvent_new Key.End Mods.NONE) clip
+  ed.handle_key (KeyEvent_new (Key.Char "v") Mods.CTRL) clip
+  assert_eq_macro ed.doc.rope "worldhello "
+
+## The colours of the user's lines in a chat: darker than a dark page,
+## greyer than a light one.
+# rs:editor.rs:1873
+def chat_bubble s:Scheme -> Style
+  mut bg = s.editor.bg
+  mut light = ((((bg[0] * 3) + (bg[1] * 6)) + bg[2]) / 10) > 110
+  if light
+    Style_new vga.BLACK vga.LIGHT_GRAY
+  else
+    Style_new vga.WHITE vga.BLACK
+

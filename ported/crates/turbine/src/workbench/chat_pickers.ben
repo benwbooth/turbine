@@ -1,0 +1,125 @@
+## Auto-ported from chat_pickers.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## The AI chat's model and thinking pickers, on the line above its question
+## field (as VS Code's chat footer): `◆ Inkling 2 Mini ▾` and `Think: Medium ▾`.
+## A click opens a list; the choices are settings (chat_model, thinking).
+## The models are the hub's (hearth's, its "default" and "fast" first) or,
+## standalone, the ones Turbine found; cloud ones are marked ☁.
+# use super::*
+## The thinking levels: (setting, shown).
+# rs:chat_pickers.rs:10
+def THINKING -> Array[Array[String]]
+  [["", "Default"], ["off", "Off"], ["low", "Low"], ["medium", "Medium"], ["high", "High"]]
+## The AI's typing speeds: (characters a second, name, note).
+# rs:chat_pickers.rs:13
+def SPEEDS -> Array[Tuple[f64, String, String]]
+  [[60.0, "Slow", "60 characters a second: every keystroke to watch"], [120.0, "Steady", "120 a second"], [240.0, "Fast", "240 a second (the default)"], [800.0, "Very Fast", "800 a second"], [0.0, "Instant", "as fast as it can"]]
+## A typing speed's name: a preset's, else its number.
+# rs:chat_pickers.rs:22
+def speed_label cps:f64 -> String
+  (SPEEDS.rs_compat.str_find (fn (c, _, _) = (c - cps).abs < 0.5)).map_or_else (fn () = "$cps a second") (fn (_, n, _) = n)
+
+## A typing speed from its name or a number.
+# rs:chat_pickers.rs:27
+def speed_of value:String -> Option[f64]
+  mut v = value.trim
+  (((SPEEDS.rs_compat.str_find (fn (_, n, _) = n.eq_ignore_ascii_case v)) |> map (fn (c, _, _) = c)).or_else (fn () = v.split_whitespace.next?.parse.ok)) |> map (fn (n) = n.rs_compat.clamp_i64 0.0 10000.0)
+
+# --- impl Workbench (rs:chat_pickers.rs:32) ---
+# rs:chat_pickers.rs:34
+def Workbench_speed_popup inout self:Workbench at:Point -> i64
+  mut items = SPEEDS |> map (fn (_, n, note) = [n, note])
+  mut popup = ListPopup_new items
+  popup.sel = (SPEEDS.position (fn (c, _, _) = (c - self.driver.cps).abs < 0.5)) ?? 2
+  popup.place at self.screen
+  self.status_menu = Some [popup, at, SPEEDS |> map (fn (c, _, _) = "speed:$c")]
+
+# rs:chat_pickers.rs:43
+def Workbench_thinking_label self:Workbench -> String
+  mut cur = self.chat_thinking.as_deref ?? ""
+  (THINKING.rs_compat.str_find (fn (k, _) = k == cur)).map_or "Default" (fn (_, l) = l)
+
+# rs:chat_pickers.rs:50
+def Workbench_chat_pickers self:Workbench r:Rect -> Array[Tuple[Rect, String, String]]
+  mut y = (self.chat_layout r).divider
+  mut model = match_expr self.chat_model
+  mut think = "Think: ${self.thinking_label}"
+  mut tw = str_width think + 2
+  mut room = (((r.w - 4) - tw) - 1).rs_compat.max_i64 6
+  mut m = "$model ▾"
+  if str_width m > room
+    mut t: String = model.rs_compat.str_chars
+    while not t.is_empty and ((str_width t + 3) > room)
+      t.pop
+    m = "$t… ▾"
+    turbine_ui_cut_note (Rect_new (r.x + 2) y (str_width m) 1) model
+  mut mw = str_width m
+  mut mx = r.x + 2
+  [[Rect_new mx y mw 1, "model", m], [Rect_new ((mx + mw) + 1) y tw 1, "thinking", "$think ▾"]]
+
+# rs:chat_pickers.rs:75
+def Workbench_draw_chat_pickers self:Workbench inout c:Canvas r:Rect theme:Theme focused:bool -> i64
+  mut s = theme.scheme
+  mut fs = rs_compat.if_else focused s.frame_active s.frame
+  for _for0 in self.chat_pickers r
+    mut pr = _for0[0]
+    mut label = _for0[2]
+    c.r_print pr.x pr.y " " fs
+    c.r_print (pr.x + 1) pr.y label (Style { fg: s.menu_hotkey.fg })
+    c.r_print ((pr.x + 1) + str_width label) pr.y " " fs
+
+# rs:chat_pickers.rs:86
+def Workbench_chat_picker_click inout self:Workbench r:Rect at:Point -> bool
+  _opt1 = (self.chat_pickers r).rs_compat.str_find (fn (pr, _, _) = pr.contains at)
+  if _opt1.is_none
+    return false
+  _tu2 = _opt1.unwrap
+  mut pr = _tu2[0]
+  mut which = _tu2[1]
+  if self.ai.is_none
+    self.start_ai
+  elif which == "model"
+    self.ai.as_mut.unwrap.refresh
+  _tup3 = match_expr which
+  mut items = _tup3[0]
+  mut acts = _tup3[1]
+  mut sel = _tup3[2]
+  mut popup = ListPopup_new items
+  popup.max_rows = 18
+  popup.sel = sel
+  mut p = Point_new pr.x pr.y
+  popup.place p self.screen
+  self.status_menu = Some [popup, p, acts]
+  true
+
+# rs:chat_pickers.rs:130
+def Workbench_chat_picker_choice inout self:Workbench a:String -> bool
+  _if4 = a.rs_compat.str_strip_prefix "chatmodel:"
+  if _if4.is_some
+    mut name = _if4.unwrap
+    self.setting_set "chat_model" name
+    self.save_look
+    true
+  else
+    _if5 = a.rs_compat.str_strip_prefix "speed:"
+    if _if5.is_some
+      mut v = _if5.unwrap
+      self.setting_set "agent_speed" v
+      self.save_look
+      self.say "The AI types ${(speed_label self.driver.cps).to_lower}"
+      true
+    else
+      _if6 = a.rs_compat.str_strip_prefix "thinking:"
+      if _if6.is_some
+        mut l = _if6.unwrap
+        self.setting_set "thinking" l
+        self.save_look
+        true
+      else
+        false
+

@@ -1,0 +1,196 @@
+## Auto-ported from magika.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Magika (Google's file-type model) run in pure Rust on tract: no
+## onnxruntime. The model (standard_v3_3) and its label table come from the
+## magika crate (Apache-2.0, same as grove); the input is Magika's own: the
+## first and last 1 KiB of the file with leading/trailing whitespace
+## stripped, padded with token 256.
+# use std::io::{Read,Seek,SeekFrom}
+# use std::path::Path
+# use std::sync::OnceLock
+# use tract_onnx::prelude::*
+# mod table
+# use table::Label
+# rs:magika.rs:16
+def MODEL -> Array[i64]
+  include_bytes_macro "../data/magika/standard_v3_3.onnx"
+# rs:magika.rs:17
+def BEG -> i64
+  1024
+# rs:magika.rs:18
+def END -> i64
+  1024
+# rs:magika.rs:19
+def BLOCK -> i64
+  4096
+# rs:magika.rs:20
+def PAD -> i64
+  256
+## Fewer meaningful bytes than this: decided by a rule, not the model.
+# rs:magika.rs:22
+def MIN_FOR_MODEL -> i64
+  8
+# type Plan = TypedRunnableModel
+# rs:magika.rs:26
+def plan -> Option[Plan]
+  # rs:magika.rs:27
+  P = OnceLock_new
+  (P.get_or_init fn ()
+    mut m = (((tract_onnx_onnx.model_for_read (rs_compat.default_new MODEL)).and_then (fn (m) = m.with_input_fact 0 (i32_fact [1, BEG + END]))).and_then (fn (m) = m.into_optimized)).and_then (fn (m) = m.into_runnable)
+    _m0 = m
+    match _m0
+      Ok ->
+        mut p = _m0.unwrap
+        Some p
+      Err ->
+        mut e = _m0.unwrap
+        print "turbine: Magika's model didn't load: $e"
+        None).as_ref
+
+## Load Magika's model ahead (off the UI thread) so the first look is quick.
+# rs:magika.rs:46
+def warm -> i64
+  spawn (fn () = plan)
+
+## What a file's content is.
+# rs:magika.rs:54
+struct Guess
+  label: String
+  description: String
+  mime: String
+  group: String
+  extensions: Array[String]
+  is_text: bool
+  score: f64
+
+def Guess_default -> Guess
+  Guess
+    label: ""
+    description: ""
+    mime: ""
+    group: ""
+    extensions: []
+    is_text: false
+    score: 0.0
+
+# rs:magika.rs:65
+def by_label l:String -> Option[Label]
+  table.LABELS.rs_compat.str_find (fn (x) = x.label == l)
+
+# rs:magika.rs:69
+def guess_of l:Label score:f64 -> Guess
+  Guess
+    label: l.label
+    description: l.description
+    mime: l.mime
+    group: l.group
+    extensions: l.extensions
+    is_text: l.is_text
+    score: score
+
+# rs:magika.rs:81
+def generic text:bool -> Guess
+  if text
+    ((by_label "txt") |> map (fn (l) = guess_of l 1.0)) ?? Guess
+      label: "txt"
+      description: "Generic text document"
+      mime: "text/plain"
+      group: "text"
+      extensions: ["txt"]
+      is_text: true
+      score: 1.0
+  else
+    Guess
+      label: "unknown"
+      description: "Unknown binary data"
+      mime: "application/octet-stream"
+      group: "unknown"
+      extensions: []
+      is_text: false
+      score: 1.0
+
+# rs:magika.rs:105
+def ws b:i64 -> bool
+  b.is_ascii_whitespace or (b == 0x0b)
+
+# rs:magika.rs:109
+def build_features beg:Array[i64] r_end:Array[i64] -> Array[i64]
+  mut i = (beg.position (fn (c) = not (ws c))) ?? beg.length
+  mut b = beg[rs_compat.range_from i]
+  mut i = ((r_end.rposition (fn (c) = not (ws c))) |> map (fn (i) = i + 1)) ?? 0
+  mut e = r_end[0:i]
+  mut feat = array_repeat PAD (BEG + END)
+  for _for1 in (b.take BEG).enumerate
+    mut i = _for1[0]
+    mut c = _for1[1]
+    feat[i] = c
+  mut k = e.length.rs_compat.min_i64 END
+  for _for2 in e[rs_compat.range_from (e.length - k)].enumerate
+    mut i = _for2[0]
+    mut c = _for2[1]
+    feat[((BEG + END) - k) + i] = c
+  feat
+
+# rs:magika.rs:129
+def classify feat:Array[i64] first:Array[i64] -> Option[Guess]
+  if feat[MIN_FOR_MODEL - 1] == PAD
+    return Some (generic (from_utf8 first).is_some)
+  mut p = plan?
+  mut input = (tract_ndarray_Array2_from_shape_vec [1, BEG + END] feat).ok?.into_tensor
+  mut out = (p.run (tvec_macro input)).ok?
+  mut scores = out[0].to_plain_array_view.ok?
+  mut scores = scores
+  _tup3 = scores.enumerate.max_by (fn (a, b) = (a[1].partial_cmp b[1]) ?? Equal)?
+  mut best = _tup3[0]
+  mut score = _tup3[1]
+  mut l = table.LABELS.get best?
+  if score < l.threshold
+    return Some (Guess { score: score })
+  mut l = (by_label l.overwrite) ?? l
+  Some (guess_of l score)
+
+## The content type of `bytes`, by Magika.
+# rs:magika.rs:152
+def identify_bytes bytes:Array[i64] -> Option[Guess]
+  if bytes.is_empty
+    return Some (Guess
+      label: "empty"
+      description: "Empty file"
+      mime: "inode/x-empty"
+      group: "inode"
+      extensions: []
+      is_text: false
+      score: 1.0)
+  mut n = BLOCK.rs_compat.min_i64 bytes.length
+  mut beg = bytes[0:n]
+  mut r_end = bytes[rs_compat.range_from (bytes.length - n)]
+  classify (build_features beg r_end) beg
+
+## The content type of `path`, by Magika.
+# rs:magika.rs:171
+def identify path:Path -> Option[Guess]
+  mut f = (open path).ok?
+  mut len = f.metadata.ok?.length
+  if len == 0
+    return Some (Guess
+      label: "empty"
+      description: "Empty file"
+      mime: "inode/x-empty"
+      group: "inode"
+      extensions: []
+      is_text: false
+      score: 1.0)
+  mut n = (BLOCK).rs_compat.min_i64 len
+  mut beg = array_repeat 0 n
+  (f.seek (SeekFrom.Start 0)).ok?
+  (f.read_exact beg).ok?
+  mut r_end = array_repeat 0 n
+  (f.seek (SeekFrom.Start (len - n))).ok?
+  (f.read_exact r_end).ok?
+  classify (build_features beg r_end) beg
+

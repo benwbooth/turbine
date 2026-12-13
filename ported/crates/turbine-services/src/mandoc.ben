@@ -1,0 +1,538 @@
+## Auto-ported from mandoc.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## What a C library function does, from its man page (man7.org's Linux
+## man-pages: the C standard library and POSIX): its one-line summary,
+## the start of its description and what it returns, for a C/C++ hover
+## that has only the declaration. Asked only for names a system header
+## provides (never the project's own), cached on disk, a "none" kept for
+## names it doesn't have. A name man7.org lacks is looked up in the
+## DJGPP C Library Reference (delorie.com) next: DOS's own functions
+## (dosmemget, __dpmi_int, _farpokeb...).
+# use std::path::{Path,PathBuf}
+# use std::time::Duration
+## The C library's reference pages, by where they're from.
+# rs:mandoc.rs:15
+enum Source
+  Man7
+  Djgpp
+  Watcom
+
+# --- impl Source (rs:mandoc.rs:24) ---
+# rs:mandoc.rs:25
+def Source_key self:Source -> String
+  _m0 = self
+  match _m0
+    Source.Man7 -> "man7"
+    Source.Djgpp -> "djgpp"
+    Source.Watcom -> "watcom"
+
+## The references to ask, first the one for the program's compiler.
+# rs:mandoc.rs:35
+def sources_for toolchain:Option[Toolchain] -> Array[Source]
+  _m1 = toolchain
+  match _m1
+    None -> [Source.Man7, Source.Djgpp]
+    Some -> [Source.Djgpp, Source.Man7]
+    Some -> [Source.Watcom, Source.Man7, Source.Djgpp]
+    Some -> [Source.Djgpp, Source.Watcom, Source.Man7]
+
+## What the first of these references that has `name` says, as Markdown.
+# rs:mandoc.rs:47
+def summary_from name:String sources:Array[Source] -> Option[String]
+  if (name.is_empty or (name.length > 64)) or not (name.rs_compat.str_chars.all (fn (c) = c.is_ascii_alphanumeric or (c == "_")))
+    return None
+  mut agent = (ureq_Agent_config_builder.timeout_global (Some (rs_compat.Duration_from_secs 5))).build
+  sources.find_map (fn (s) = from_source s name agent)
+
+## The page's summary as Markdown, if man7.org (or DJGPP's reference) has `name`.
+# rs:mandoc.rs:56
+def summary name:String -> Option[String]
+  summary_from name (sources_for None)
+
+## One reference's page for a name, kept on disk (a "none" for a name it
+## hasn't; offline, nothing kept, so it's asked again later).
+# rs:mandoc.rs:62
+def from_source src:Source name:String agent:Agent -> Option[String]
+  mut dir = cache_dir.join "${src.key}-2"
+  mut cache = dir.join "$name.md"
+  _if2 = read_to_string cache
+  if _if2.is_some
+    mut t = _if2.unwrap
+    return (t != "none").then_some t
+  mut failed = false
+  mut found = match_expr src
+  create_dir_all dir
+  _m3 = found
+  match _m3
+    Some ->
+      mut md = _m3.unwrap
+      write cache md
+    None ->
+      if not failed
+        write cache "none"
+    None ->
+      0
+  found
+
+# rs:mandoc.rs:88
+def man7 name:String agent:Agent inout failed:bool -> Option[String]
+  ["3", "2", "3p"].find_map fn (sec)
+    mut url = "https://man7.org/linux/man-pages/man$sec/$name.$sec.html"
+    _m4 = (agent.get url).call
+    match _m4
+      Ok ->
+        mut r = _m4.unwrap
+        mut html = r.body_mut.read_to_string.ok?
+        to_markdown html name sec url
+      Err -> None
+      Err ->
+        failed = true
+        None
+
+# rs:mandoc.rs:105
+def WATCOM -> String
+  "https://open-watcom.github.io/open-watcom-v2-wikidocs/clib.html"
+## The Open Watcom reference (one page, read once and kept): the name's part.
+# rs:mandoc.rs:108
+def watcom name:String agent:Agent inout failed:bool -> Option[String]
+  mut file = cache_dir.join "watcom-clib.html"
+  mut html = match_expr (read_to_string file)
+  watcom_markdown html name
+
+## A <dl>'s part of a Watcom entry ("Description:", "Returns:"): its text.
+# rs:mandoc.rs:131
+def watcom_part entry:String what:String -> Option[String]
+  mut at = entry.rs_compat.str_find "<dt>$what"?
+  mut rest = entry[rs_compat.range_from at]
+  mut start = rest.rs_compat.str_find "<dd>"? + 4
+  mut r_end = (rest[rs_compat.range_from start].rs_compat.str_find "</dl>").map_or rest.length (fn (e) = e + start)
+  Some (plain (rest[start:r_end].replace ["<br>", "\n"]))
+
+# rs:mandoc.rs:139
+def watcom_markdown html:String name:String -> Option[String]
+  mut at = html.rs_compat.str_find "<h2 id=\"$name\">"?
+  mut rest = html[rs_compat.range_from (at + 4)]
+  mut entry = rest[0:(rest.rs_compat.str_find "<h2 ") ?? rest.length]
+  mut desc = watcom_part entry "Description:"?
+  mut md = "**$name** — Open Watcom C library\n"
+  mut n = 0
+  for p in paragraphs desc
+    if (n > 0) and ((n + p.length) > 600)
+      break
+    n += p.length
+    md += "\n$p\n"
+  _if5 = ((watcom_part entry "Returns:") |> map (fn (r) = paragraphs r)).and_then (fn (p) = p.next)
+  if _if5.is_some
+    mut r = _if5.unwrap
+    md += "\n**Returns:** $r\n"
+  _if6 = ((watcom_part entry "See Also:") |> map (fn (r) = (paragraphs r).join " ")) |> filter (fn (r) = not r.is_empty)
+  if _if6.is_some
+    mut r = _if6.unwrap
+    md += "\n**See also:** $r\n"
+  md += "\n[$name in the Open Watcom C Library Reference]($WATCOM#$name)\n"
+  Some md
+
+## The C++ standard library's reference: cppreference.com's offline copy
+## (nixpkgs' cppreference-doc - the site itself turns programs away),
+## fetched the first time, its pages indexed by their titles once and kept.
+## The first of `names` it has (std::string_view, std::basic_string_view…):
+## that page's header, its first paragraphs, a link to it on the web.
+# rs:mandoc.rs:168
+def cpp_summary names:Array[String] -> Option[String]
+  mut root = cppref_root?
+  mut index = cppref_index root?
+  _tup7 = names.find_map (fn (n) = index.lines.find_map (fn (l) = ((l.split_once "\t") |> filter (fn (k, _) = k == n)) |> map (fn (_, r) = [n, r])))?
+  mut name = _tup7[0]
+  mut rel = _tup7[1]
+  mut html = (read_to_string (root.join rel)).ok?
+  cppref_markdown html name rel
+
+## The offline reference's folder (html/), built or fetched by Nix once.
+# rs:mandoc.rs:177
+def cppref_root -> Option[Path]
+  mut kept = cache_dir.join "cppreference-path"
+  _if8 = ((read_to_string kept).ok |> map (fn (t) = Path t.trim)) |> filter (fn (p) = p.exists)
+  if _if8.is_some
+    mut p = _if8.unwrap
+    return Some p
+  mut out = ((rs_compat.default_new "nix").args ["--extra-experimental-features", "nix-command flakes", "build", "--no-link", "--print-out-paths", "nixpkgs#cppreference-doc"]).output.ok |> filter (fn (o) = o.status.success)?
+  mut root = (Path (String_from_utf8_lossy out.stdout).trim).join "share/cppreference/doc/html"
+  create_dir_all cache_dir
+  write kept root.display
+  root.exists.then_some root
+
+## Every C++ page's names (its title's, template arguments dropped) and
+## file: "std::basic_string_view\ten/cpp/string/basic_string_view.html".
+# rs:mandoc.rs:195
+def cppref_index root:Path -> Option[String]
+  mut kept = cache_dir.join "cppreference-index.txt"
+  _if9 = read_to_string kept
+  if _if9.is_some
+    mut t = _if9.unwrap
+    return Some t
+  mut out = ""
+  mut stack = [root.join "en/cpp"]
+  while true
+    _wl10 = stack.pop
+    if _wl10.is_none
+      break
+    mut d = _wl10.unwrap
+    for e in (read_dir d).ok?.flatten
+      mut p = e.path
+      if p.is_dir
+        stack.push p
+        continue
+      if p.extension.is_none_or (fn (x) = x != "html")
+        continue
+      _opt11 = (read p) |> map (fn (b) = (String_from_utf8_lossy b[0:b.length.rs_compat.min_i64 4096]).into_owned)
+      if _opt11.is_none
+        continue
+      mut head = _opt11.unwrap
+      _opt12 = ((head.split "<title>").nth 1).and_then (fn (t) = (t.split " - cppreference.com").next)
+      if _opt12.is_none
+        continue
+      mut title = _opt12.unwrap
+      mut rel = ((p.rs_compat.str_strip_prefix root) ?? p).display
+      for name in ((title.replace ["&lt;", "<"]).replace ["&gt;", ">"]).split ", "
+        mut name = strip_templates name.trim
+        if name.starts_with "std::"
+          out += "$name\t$rel\n"
+  write kept out
+  Some out
+
+## std::basic_string_view<CharT,Traits>::size → std::basic_string_view::size.
+# rs:mandoc.rs:228
+def strip_templates s:String -> String
+  mut out = ""
+  mut depth = 0
+  for c in s.rs_compat.str_chars
+    _m13 = c
+    match _m13
+      "<" -> depth += 1
+      ">" -> depth -= 1
+      _ ->
+        mut c = _m13
+        if depth == 0
+          out.push c
+      _ ->
+        0
+  out.split_whitespace.join " "
+
+# rs:mandoc.rs:242
+def cppref_markdown html:String name:String rel:String -> Option[String]
+  mut body = html[rs_compat.range_from (html.rs_compat.str_find "id=\"mw-content-text\""?)]
+  mut url = "https://en.cppreference.com/w/" + ((rel.trim_start_matches "en/").trim_end_matches ".html") + ""
+  mut md = "**$name** — C++ standard library"
+  _if14 = ((body.split "Defined in header <code>").nth 1).and_then (fn (t) = (t.split "</code>").next)
+  if _if14.is_some
+    mut h = _if14.unwrap
+    md += " · ${(plain h).trim}"
+  md.push "\n"
+  mut n = 0
+  mut at = 0
+  while true
+    _wl15 = body[rs_compat.range_from at].rs_compat.str_find "<p>"
+    if _wl15.is_none
+      break
+    mut i = _wl15.unwrap
+    mut start = at + i
+    _opt16 = (body[rs_compat.range_from start].rs_compat.str_find "</p>") |> map (fn (e) = start + e)
+    if _opt16.is_none
+      break
+    mut r_end = _opt16.unwrap
+    at = r_end
+    mut before = body[0:start]
+    if (before.matches "<table").count > (before.matches "</table>").count
+      continue
+    mut p = (plain body[(start + 3):r_end]).split_whitespace.join " "
+    if p.length < 20
+      continue
+    if (n > 0) and ((n + p.length) > 700)
+      break
+    n += p.length
+    md += "\n$p\n"
+  if n == 0
+    return None
+  md += "\n[$name on cppreference.com]($url)\n"
+  Some md
+
+# rs:mandoc.rs:278
+def DJGPP -> String
+  "https://www.delorie.com/djgpp/doc/libc/"
+## The DJGPP reference's page for a function (its index read once, kept).
+# rs:mandoc.rs:281
+def djgpp name:String agent:Agent inout failed:bool -> Option[String]
+  mut index = cache_dir.join "djgpp-index.txt"
+  mut list = match_expr (read_to_string index)
+  mut page = list.lines.find_map (fn (l) = ((l.split_once "\t") |> filter (fn (n, _) = n == name)) |> map (fn (_, p) = p))?
+  mut url = "$DJGPP$page"
+  _m17 = (agent.get url).call
+  match _m17
+    Ok ->
+      mut r = _m17.unwrap
+      djgpp_markdown r.body_mut.read_to_string.ok? name url
+    Err ->
+      failed = true
+      None
+
+## The table of contents' functions: "name\tlibc_N.html" lines.
+# rs:mandoc.rs:311
+def djgpp_index toc:String -> String
+  mut out = ""
+  for part in (toc.split "HREF=\"").skip 1
+    _opt18 = part.split_once "\">"
+    if _opt18.is_none
+      continue
+    _tu19 = _opt18.unwrap
+    mut page = _tu19[0]
+    mut rest = _tu19[1]
+    _opt20 = rest.split_once "</A>"
+    if _opt20.is_none
+      continue
+    _tu21 = _opt20.unwrap
+    mut name = _tu21[0]
+    if ((page.starts_with "libc_" and not (page.contains "#")) and not name.is_empty) and name.rs_compat.str_chars.all (fn (c) = c.is_ascii_alphanumeric or (c == "_"))
+      out += "$name\t$page\n"
+  out
+
+## A part of a DJGPP page: the text under its <H3> heading.
+# rs:mandoc.rs:324
+def djgpp_part html:String heading:String -> Option[String]
+  mut at = html.rs_compat.str_find "<H3> $heading"?
+  mut rest = html[rs_compat.range_from at]
+  mut body = rest[rs_compat.range_from (rest.rs_compat.str_find "</H3>"? + 5)]
+  mut r_end = ((body.rs_compat.str_find "<H3>").or_else (fn () = body.rs_compat.str_find "<HR")) ?? body.length
+  mut part = ((body[0:r_end].replace ["<pre>", "\n\n```c\n"]).replace ["\n</pre>", "\n```\n\n"]).replace ["</pre>", "\n```\n\n"]
+  Some (plain part)
+
+# rs:mandoc.rs:334
+def djgpp_markdown html:String name:String url:String -> Option[String]
+  mut desc = djgpp_part html "Description"?
+  mut md = "**$name** — DJGPP C library"
+  _if22 = djgpp_part html "Portability"
+  if _if22.is_some
+    mut p = _if22.unwrap
+    mut words = p.split_whitespace
+    mut no = fn (what) = (words.windows 2).any (fn (w) = w[0].contains what and (w[1] == "No")) or ((words.position (fn (w) = w.contains what)).and_then (fn (i) = words.get ((i + 1)..i + 3))).is_some_and (fn (n) = n.contains "No")
+    if no "C" and no "POSIX"
+      md += " (DOS only)"
+  md.push "\n"
+  mut n = 0
+  for p in paragraphs desc
+    if (n > 0) and ((n + p.length) > 600)
+      break
+    n += p.length
+    md += "\n$p\n"
+  _if23 = ((djgpp_part html "Return Value") |> map (fn (r) = paragraphs r)).and_then (fn (p) = p.next)
+  if _if23.is_some
+    mut r = _if23.unwrap
+    md += "\n**Returns:** $r\n"
+  md += "\n[$name in the DJGPP C Library Reference]($url)\n"
+  Some md
+
+# rs:mandoc.rs:361
+def CACHE -> Option[Path]
+  rs_compat.default_new None
+## Keep the pages somewhere else (tests).
+# rs:mandoc.rs:364
+def set_cache_dir dir:Path -> i64
+  _if24 = CACHE.lock
+  if _if24.is_some
+    mut c = _if24.unwrap
+    c = Some dir
+
+# rs:mandoc.rs:370
+def cache_dir -> Path
+  _if25 = CACHE.lock.ok.and_then (fn (c) = c)
+  if _if25.is_some
+    mut d = _if25.unwrap
+    return d
+  mut base = ((var_os "XDG_CACHE_HOME") |> map Path).unwrap_or_else (fn () = (Path (var "HOME").unwrap_or_default).join ".cache")
+  base.join "turbine/man"
+
+## A section's text (its <pre> after the heading with this id), tags gone.
+# rs:mandoc.rs:379
+def section html:String id:String -> Option[String]
+  mut at = html.rs_compat.str_find "id=\"$id\""?
+  mut rest = html[rs_compat.range_from at]
+  mut start = rest.rs_compat.str_find "<pre>"? + 5
+  mut r_end = rest[rs_compat.range_from start].rs_compat.str_find "</pre>"? + start
+  Some (plain rest[start:r_end])
+
+## HTML to text: tags dropped, entities read.
+# rs:mandoc.rs:388
+def plain h:String -> String
+  mut h = linkify h
+  mut out = ""
+  mut in_tag = false
+  for c in h.rs_compat.str_chars
+    _m26 = c
+    match _m26
+      "<" -> in_tag = true
+      ">" -> in_tag = false
+      _ ->
+        if not in_tag
+          out.push c
+      _ ->
+        0
+  (((((out.replace ["&lt;", "<"]).replace ["&gt;", ">"]).replace ["&quot;", "\""]).replace ["&#39;", "'"]).replace ["&nbsp;", " "]).replace ["&amp;", "&"]
+
+## Links to other functions' pages ("See section memmove", memmove(3),
+## Watcom's See Also) as Markdown links to their summaries: cref:memmove.
+## Other links: their words only.
+# rs:mandoc.rs:406
+def linkify h:String -> String
+  mut out = ""
+  mut rest = h
+  while true
+    _wl27 = ((rest.rs_compat.str_find "<a ").or_else (fn () = rest.rs_compat.str_find "<A ")) |> map fn (a)
+    mut b = (rest.rs_compat.str_find "<A ") ?? 9223372036854775807
+    mut c = (rest.rs_compat.str_find "<a ") ?? 9223372036854775807
+    (a.rs_compat.min_i64 b).rs_compat.min_i64 c
+    if _wl27.is_none
+      break
+    mut at = _wl27.unwrap
+    out += rest[0:at]
+    mut tag = rest[rs_compat.range_from at]
+    _opt28 = tag.rs_compat.str_find ">"
+    if _opt28.is_none
+      break
+    mut close = _opt28.unwrap
+    _opt29 = ((tag[rs_compat.range_from close].rs_compat.str_find "</a>").or_else (fn () = tag[rs_compat.range_from close].rs_compat.str_find "</A>")) |> map (fn (e) = e + close)
+    if _opt29.is_none
+      break
+    mut r_end = _opt29.unwrap
+    mut text = tag[(close + 1):r_end]
+    mut words = (text.replace ["&lt;", "<"]).replace ["&gt;", ">"]
+    mut words = words.trim
+    mut name = ((words.split "(").next ?? "").trim
+    mut is_name = ((not name.is_empty and (name.length <= 64)) and name.rs_compat.str_chars.all (fn (c) = c.is_ascii_alphanumeric or (c == "_"))) and not (text.contains "<")
+    if is_name and tag[0:close].to_lower.contains "href"
+      out += "[$words](cref:$name)"
+    else
+      out += text
+    rest = tag[rs_compat.range_from (r_end + 4)]
+  out += rest
+  out
+
+## Paragraphs (blank-line separated), each joined into one line.
+# rs:mandoc.rs:437
+def paragraphs t:String -> Array[String]
+  ((t.split "\n\n") |> map (fn (p) = rs_compat.if_else (p.trim_start.starts_with "```") p.trim (p.split_whitespace.join " "))) |> filter (fn (p) = not p.is_empty and (p != "```"))
+
+# rs:mandoc.rs:444
+def to_markdown html:String name:String sec:String url:String -> Option[String]
+  mut title = section html "NAME"?
+  mut what = (((title.split_once " - ") |> map (fn (_, w) = w)) ?? title).split_whitespace.join " "
+  mut md = "**$name($sec)** — $what\n"
+  _if30 = section html "DESCRIPTION"
+  if _if30.is_some
+    mut d = _if30.unwrap
+    mut n = 0
+    for p in paragraphs d
+      if (n > 0) and ((n + p.length) > 600)
+        break
+      n += p.length
+      md += "\n$p\n"
+  _if31 = ((section html "RETURN_VALUE") |> map (fn (r) = paragraphs r)).and_then (fn (p) = p.next)
+  if _if31.is_some
+    mut r = _if31.unwrap
+    md += "\n**Returns:** $r\n"
+  _if32 = ((section html "SEE_ALSO") |> map (fn (r) = (paragraphs r).join " ")) |> filter (fn (r) = not r.is_empty)
+  if _if32.is_some
+    mut r = _if32.unwrap
+    md += "\n**See also:** $r\n"
+  md += "\n[$name($sec) on man7.org]($url)\n"
+  Some md
+
+# --- mod tests (rs:mandoc.rs:470) ---
+# use super::*
+# rs:mandoc.rs:474
+def a_page_becomes_a_summary -> i64
+  mut html = "<h2><a id=\"NAME\" href=\"#NAME\"></a>NAME</h2><pre>\n       printf, fprintf - formatted\n       output conversion\n</pre>\n<h2><a id=\"DESCRIPTION\" href=\"#DESCRIPTION\"></a>DESCRIPTION</h2><pre>\n       The functions in the <b>printf</b>() family produce output\n       according to a <i>format</i>.\n\n       Second &lt;para&gt;.\n</pre>\n<h2><a id=\"RETURN_VALUE\" href=\"#RETURN_VALUE\"></a>RETURN VALUE</h2><pre>\n       The number of bytes printed.\n\n       On error, negative.\n</pre>"
+  mut md = (to_markdown html "printf" "3" "https://man7.org/x").unwrap
+  assert_macro (md.starts_with "**printf(3)** — formatted output conversion\n") "{md}"
+  assert_macro (md.contains "The functions in the printf() family produce output according to a format.") "{md}"
+  assert_macro (md.contains "Second <para>.") "{md}"
+  assert_macro (md.contains "**Returns:** The number of bytes printed.\n") "{md}"
+  assert_macro (md.contains "[printf(3) on man7.org](https://man7.org/x)")
+
+## (Network: cargo test -p turbine-services -- --ignored man7 --nocapture.)
+# rs:mandoc.rs:501
+def man7_printf -> i64
+  mut md = (summary "printf").expect "printf's page"
+  print "$md"
+  assert_macro (md.contains "formatted output conversion")
+
+# rs:mandoc.rs:508
+def a_djgpp_page_becomes_a_summary -> i64
+  mut toc = "<A NAME=\"TOC881\" HREF=\"libc_190.html\">dosmemget</A>\n<A NAME=\"TOC1\" HREF=\"libc_1.html\">1. Introduction</A>"
+  assert_eq_macro (djgpp_index toc) "dosmemget\tlibc_190.html\n"
+  mut html = "<H2> dosmemget </H2>\n<H3> Syntax  </H3><P><pre>void dosmemget(int offset, int length, void *buffer);</pre></P><P>\n<H3> Description   </H3>\n<P>\nThis function transfers data from MS-DOS's conventional memory space to\nthe program's virtual address space.\n</P><P>\n<H3> Return Value  </H3>\n<P>\nNone.\n</P><P>\n<H3> Portability   </H3>\n<P><TABLE><TR><TD>ANSI/ISO C</TD></TD><TD> No</TR><TR><TD>POSIX</TD></TD><TD> No</TR></TABLE><P>\n<H3> Example   </H3>"
+  mut md = (djgpp_markdown html "dosmemget" "https://x/libc_190.html").unwrap
+  assert_macro (md.starts_with "**dosmemget** — DJGPP C library (DOS only)\n") "{md}"
+  assert_macro (md.contains "transfers data from MS-DOS's conventional memory space to the program's virtual address space.") "{md}"
+  assert_macro (md.contains "**Returns:** None.") "{md}"
+
+## (Network.)
+# rs:mandoc.rs:535
+def djgpp_dosmemget -> i64
+  mut md = (summary "dosmemget").expect "its page"
+  print "$md"
+  assert_macro (md.contains "conventional memory")
+
+# rs:mandoc.rs:542
+def a_watcom_entry_becomes_a_summary -> i64
+  mut html = "<h2 id=\"_dos_getvect\"> _dos_getvect </h2>\n<dl><dt>Synopsis:<dd><br><tt>#include &lt;dos.h&gt;</tt></dl>\n<dl><dt>Description:\n<dd>The<tt> _dos_getvect</tt> function gets the current value of interrupt vector number<i> intnum</i>.\n</dl>\n<dl><dt>Returns:\n<dd>A far pointer to the current interrupt handler.\n</dl>\n<h2 id=\"_dos_keep\"> _dos_keep </h2>"
+  mut md = (watcom_markdown html "_dos_getvect").unwrap
+  assert_macro (md.starts_with "**_dos_getvect** — Open Watcom C library\n") "{md}"
+  assert_macro (md.contains "The _dos_getvect function gets the current value of interrupt vector number intnum.") "{md}"
+  assert_macro (md.contains "**Returns:** A far pointer") "{md}"
+  assert_macro (watcom_markdown html "nope").is_none
+
+# rs:mandoc.rs:560
+def the_compilers_reference_first -> i64
+  assert_eq_macro (sources_for (Some T.Watcom32))[0] Source.Watcom
+  assert_eq_macro (sources_for (Some T.Turbo))[0] Source.Djgpp
+  assert_eq_macro (sources_for None)[0] Source.Man7
+
+## (Network.)
+# rs:mandoc.rs:570
+def watcom_dos_getvect -> i64
+  mut md = (summary_from "_dos_getvect" [Source.Watcom]).expect "its entry"
+  print "$md"
+  assert_macro (md.contains "interrupt vector")
+
+# rs:mandoc.rs:577
+def links_to_functions_become_their_summaries -> i64
+  assert_eq_macro (linkify "use memmove instead. See section <A HREF=\"libc_521.html#SEC1\">memmove</A>.") "use memmove instead. See section [memmove](cref:memmove)."
+  assert_eq_macro (linkify "<a href=\"../man3/memmove.3.html\">memmove(3)</a>, <a href=\"#top\">top &gt;</a>") "[memmove(3)](cref:memmove), top &gt;"
+  assert_macro ((plain "See <A HREF=\"libc_1.html\">memmove</A>").contains "[memmove](cref:memmove)")
+
+# rs:mandoc.rs:584
+def a_cppreference_page_becomes_a_summary -> i64
+  assert_eq_macro (strip_templates "std::basic_string_view<CharT,Traits>::size") "std::basic_string_view::size"
+  mut html = "<div id=\"mw-content-text\"><table class=\"t-dcl-begin\"><tr><td>Defined in header <code><a href=\"x\">&lt;string_view&gt;</a></code></td></tr><tr><td><p>class CharT</p></td></tr></table>\n<p>The class template <code>basic_string_view</code> describes an object that can refer to a constant contiguous sequence of <code>CharT</code>.</p>\n<p>Several typedefs for common character types are provided.</p></div>"
+  mut md = (cppref_markdown html "std::basic_string_view" "en/cpp/string/basic_string_view.html").unwrap
+  assert_macro (md.starts_with "**std::basic_string_view** — C++ standard library · <string_view>\n") "{md}"
+  assert_macro (md.contains "The class template basic_string_view describes an object" and not (md.contains "class CharT\n")) "{md}"
+  assert_macro (md.contains "(https://en.cppreference.com/w/cpp/string/basic_string_view)")
+
+## (The offline reference, fetched: cargo test -- --ignored cppref --nocapture.)
+# rs:mandoc.rs:598
+def cppref_string_view -> i64
+  mut md = (cpp_summary ["std::string_view", "std::basic_string_view"]).expect "its page"
+  print "$md"
+  assert_macro (md.contains "contiguous sequence")
+
+# rs:mandoc.rs:605
+def only_plain_names_are_asked -> i64
+  assert_eq_macro (summary "../etc") None
+  assert_eq_macro (summary "") None
+

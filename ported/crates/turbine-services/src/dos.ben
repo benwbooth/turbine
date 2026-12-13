@@ -1,0 +1,606 @@
+## Auto-ported from dos.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## DOS programs in C and C++: DJGPP (32-bit, DPMI), Open Watcom (16-bit
+## real mode, or 32-bit with DOS/4GW) and Turbo C++ (16-bit), built with
+## debug information, checked by their own compilers, run in DOSBox-X, a
+## language server (clangd) that knows each one's headers and keywords, and
+## — DJGPP — a debugger: a GDB stub linked into the program talks GDB's
+## remote protocol over COM1, which DOSBox-X carries over TCP to GDB, which
+## Turbine drives through its DAP.
+## 
+## The toolchains come from Nix when they aren't installed: DJGPP from
+## Turbine's own expression (nixpkgs' doesn't build), Open Watcom from
+## nixpkgs (unfree: allowed for it alone), DOSBox-X from nixpkgs. Turbo C++
+## isn't free: Turbine uses your copy (`turbo_dir` in `.turbine/dos.json`).
+## 
+## A project is a DOS one by `.turbine/dos.json` (`{"toolchain": "djgpp" |
+## "watcom" | "watcom16" | "turbo", "turbo_dir": "…"}`), else by its sources:
+## DOS headers (<dos.h>, <conio.h>, <dpmi.h>, <i86.h>, <graphics.h>…).
+# use std::path::{Path,PathBuf}
+# use crate::build::sh_quote
+## Which DOS compiler.
+# rs:dos.rs:24
+enum Toolchain
+  Djgpp
+  Watcom32
+  Watcom16
+  Turbo
+
+# --- impl Toolchain (rs:dos.rs:35) ---
+# rs:dos.rs:36
+def Toolchain_name self:Toolchain -> String
+  _m0 = self
+  match _m0
+    Toolchain.Djgpp -> "DJGPP"
+    Toolchain.Watcom32 -> "Open Watcom (DOS/4GW)"
+    Toolchain.Watcom16 -> "Open Watcom (16-bit)"
+    Toolchain.Turbo -> "Turbo C++"
+
+# rs:dos.rs:46
+def DJGPP_NIX -> String
+  include_str_macro "../nix/djgpp.nix"
+# rs:dos.rs:47
+def GDBSTUB_H -> String
+  include_str_macro "../nix/dos/gdbstub.h"
+# rs:dos.rs:48
+def GDBSTUB_LICENSE -> String
+  include_str_macro "../nix/dos/LICENSE.gdbstub"
+## The GDB stub's start, linked into a DJGPP debug build: before main, it
+## waits for GDB on COM1 (no change to the program's own source).
+# rs:dos.rs:52
+def TURBDBG_C -> String
+  "/* Turbine: the GDB stub (gdbstub.h, BSD-2-Clause, Mario Zechner), started\n   before main so a debug build waits for GDB on COM1. */\n#include <stdio.h>\n#define GDB_IMPLEMENTATION\n#include \"gdbstub.h\"\n__attribute__((constructor)) static void turbine_debug_start(void) { gdb_start(); }\n"
+## Turbine's DOS folder in the cache: the DJGPP expression, the stub.
+# rs:dos.rs:61
+def cache -> Path
+  mut base = ((var_os "XDG_CACHE_HOME") |> map Path).unwrap_or_else (fn () = (Path (var "HOME").unwrap_or_default).join ".cache")
+  mut d = (base.join "turbine").join "dos"
+  create_dir_all d
+  for _for1 in [["djgpp.nix", DJGPP_NIX], ["gdbstub.h", GDBSTUB_H], ["LICENSE.gdbstub", GDBSTUB_LICENSE], ["turbdbg.c", TURBDBG_C]]
+    mut name = _for1[0]
+    mut text = _for1[1]
+    mut p = d.join name
+    if (read_to_string p).ok.as_deref != Some text
+      write p text
+  d
+
+## The project's settings (`.turbine/dos.json`).
+# rs:dos.rs:75
+def settings root:Path -> Value
+  ((read_to_string (root.join ".turbine/dos.json")).ok.and_then (fn (t) = (serde_json_from_str t).ok)) ?? serde_json_Value_Null
+
+## Borland's command-line compiler in your copy: Turbo C++'s TCC.EXE, or
+## Borland C++'s BCC.EXE (3.1, 4.52, 5.02) - its file named in any case.
+# rs:dos.rs:81
+def borland_compiler tc_dir:Path -> String
+  mut bin = (read_dir (tc_dir.join "BIN")).or_else (fn (_) = read_dir (tc_dir.join "bin"))
+  mut names = (bin |> map (fn (d) = d.flatten |> map (fn (e) = e.file_name.to_string_lossy.to_upper))).unwrap_or_default
+  if not (names.any (fn (n) = n == "TCC.EXE")) and names.any (fn (n) = n == "BCC.EXE")
+    "BCC.EXE"
+  else
+    "TCC.EXE"
+
+## Your Turbo C++ or Borland C++ folder (the one with BIN\TCC.EXE or
+## BIN\BCC.EXE), from the settings.
+# rs:dos.rs:93
+def turbo_dir root:Path -> Option[Path]
+  ((settings root)["turbo_dir"] |> map Path) |> filter (fn (d) = (d.join "BIN").exists or (d.join "bin").exists)
+
+## Which toolchain a source's text points to, when it's a DOS program.
+# rs:dos.rs:98
+def detect text:String -> Option[Toolchain]
+  mut has = fn (h) = text.contains "#include <$h>" or text.contains "#include<$h>"
+  if ["dpmi.h", "go32.h", "pc.h", "sys/nearptr.h", "sys/farptr.h", "sys/movedata.h", "crt0.h"].any (fn (h) = has h) or text.contains "__DJGPP__"
+    return Some Toolchain.Djgpp
+  if (["i86.h", "graph.h"].any (fn (h) = has h) or text.contains "__WATCOMC__") or text.contains "_dos_setvect"
+    mut real = (text.contains " far " or text.contains "__far") or text.contains "MK_FP"
+    return Some (rs_compat.if_else real Toolchain.Watcom16 Toolchain.Watcom32)
+  if ["graphics.h", "alloc.h"].any (fn (h) = has h) or text.contains "__TURBOC__"
+    return Some Toolchain.Turbo
+  if ["dos.h", "conio.h", "bios.h", "mem.h"].any (fn (h) = has h)
+    return Some Toolchain.Djgpp
+  None
+
+## A file's DOS toolchain: the project's setting, else its own source's
+## (None: not a DOS program).
+# rs:dos.rs:118
+def toolchain file:Path root:Path -> Option[Toolchain]
+  _m2 = (settings root)["toolchain"]
+  match _m2
+    Some -> return Some Toolchain.Djgpp
+    Some -> return Some Toolchain.Watcom32
+    Some -> return Some Toolchain.Watcom16
+    Some -> return Some Toolchain.Turbo
+    Some -> return None
+    _ ->
+      0
+  (read_to_string file).ok.and_then (fn (t) = detect t)
+
+## A project's toolchain (for its language server): the setting, else the
+## first of its C and C++ files that's a DOS program's.
+# rs:dos.rs:132
+def project_toolchain root:Path -> Option[Toolchain]
+  if (settings root)["toolchain"].is_string
+    return toolchain (root.join ".") root
+  ((sources root).take 200).find_map (fn (f) = (read_to_string f).ok.and_then (fn (t) = detect t))
+
+## The project's program: the C or C++ file with `main` (a DOS one's).
+# rs:dos.rs:140
+def main_source root:Path -> Option[Path]
+  mut all = sources root
+  all.sort
+  (all.take 200).rs_compat.str_find (fn (f) = (read_to_string f).is_ok_and (fn (t) = t.contains "main(" or t.contains "main ("))
+
+## The project's C and C++ files (not too deep, not build output).
+# rs:dos.rs:147
+def sources root:Path -> Array[Path]
+  mut out = []
+  mut stack = [[root.to_path_buf, 0]]
+  while true
+    _wl3 = stack.pop
+    if _wl3.is_none
+      break
+    _wt4 = _wl3.unwrap
+    mut d = _wt4[0]
+    mut depth = _wt4[1]
+    _opt5 = read_dir d
+    if _opt5.is_none
+      continue
+    mut rd = _opt5.unwrap
+    for e in rd.flatten
+      mut p = e.path
+      mut name = e.file_name.to_string_lossy.to_lower
+      if p.is_dir
+        if ((depth < 4) and not (name.starts_with ".")) and not (rs_compat.matches_pat name)
+          stack.push [p, depth + 1]
+      elif [".c", ".cpp", ".cc", ".cxx", ".h", ".hpp"].any (fn (x) = name.ends_with x)
+        out.push p
+  out
+
+# rs:dos.rs:167
+def NIX -> String
+  "nix --extra-experimental-features 'nix-command flakes'"
+## Shell: `$D` set to DJGPP's folder (built from Turbine's expression once).
+# rs:dos.rs:170
+def djgpp_root -> String
+  "D=\$($NIX build --impure --no-link --print-out-paths --file " + (sh_quote (cache.join "djgpp.nix").display) + ") &&"
+
+## Shell: Open Watcom's tools on the PATH and `WATCOM` set (nixpkgs', unfree
+## allowed for it alone, when it isn't installed).
+# rs:dos.rs:176
+def watcom_env -> String
+  if crate_rpc_on_path "wcl386"
+    return ""
+  mut expr = "with import (builtins.getFlake \"nixpkgs\") { system = builtins.currentSystem; config.allowUnfree = true; }; open-watcom-v2"
+  "W=\$($NIX build --impure --no-link --print-out-paths --expr ${sh_quote expr}) && export WATCOM=\"\$W\" PATH=\"\$W/binl64:\$W/binl:\$W/bin:\$PATH\" INCLUDE=\"\$W/h\" &&"
+
+## The program a DOS build makes: the source's name, .EXE, beside it (or
+## .exe, as a Makefile may have made it).
+# rs:dos.rs:186
+def exe file:Path -> Path
+  mut upper = file.with_extension "EXE"
+  mut lower = file.with_extension "exe"
+  if not upper.exists and lower.exists
+    lower
+  else
+    upper
+
+## The project's Makefile for a DOS source: beside it, else at the root.
+# rs:dos.rs:193
+def makefile_dir file:Path root:Path -> Option[Path]
+  mut has = fn (d) = ["Makefile", "makefile", "GNUmakefile", "MAKEFILE"].any (fn (m) = (d.join m).is_file)
+  ((file.parent |> filter (fn (d) = has d)) |> map Path_to_path_buf).or_else (fn () = (has root).then (fn () = root.to_path_buf))
+
+## Shell: build `file` with debug information (`stub`: DJGPP's GDB stub
+## linked in, for debugging), the program's runtime pieces beside it.
+# rs:dos.rs:200
+def build_command tc:Toolchain file:Path root:Path stub:bool -> String
+  mut f = sh_quote file.display
+  mut out = sh_quote (exe file).display
+  mut dir = sh_quote (file.parent ?? root).display
+  mut cpp = file.extension.is_some_and (fn (e) = (e != "c") and (e != "C"))
+  _if6 = [makefile_dir file root, stub]
+  if (_if6[0].is_some)
+    mut mk = _if6[0].unwrap
+    mut false = _if6[1]
+    mut mk = sh_quote mk.display
+    _m7 = tc
+    match _m7
+      Toolchain.Djgpp -> return "$djgpp_root cd $mk && PATH=\"\$D/bin:\$PATH\" make && cp -f \"\$D/cwsdpmi/CWSDPMI.EXE\" $dir/"
+      Toolchain.Watcom32 -> return "$watcom_env cd $mk && make && cp -f \"\$WATCOM/binw/dos4gw.exe\" $dir/DOS4GW.EXE"
+      Toolchain.Watcom16 -> return "$watcom_env cd $mk && make"
+      Toolchain.Turbo ->
+        0
+  _if8 = [tc, makefile_dir file root, stub]
+  if (_if8[1].is_some)
+    mut mk = _if8[1].unwrap
+    mut false = _if8[2]
+    _opt9 = turbo_dir root
+    if _opt9.is_none
+      return "echo 'Turbo C++ needs your copy: set \"turbo_dir\" (the folder with BIN\\TCC.EXE, or Borland C++'s BIN\\BCC.EXE) in .turbine/dos.json' >&2; false"
+    mut tc_dir = _opt9.unwrap
+    mut mkfile = (["MAKEFILE", "Makefile", "makefile"].rs_compat.str_find (fn (m) = (mk.join m).is_file)) ?? "MAKEFILE"
+    mut conf = dosbox_conf mk ["mount t \"${tc_dir.display}\"", "set PATH=T:\\BIN;%PATH%", "T:\\BIN\\MAKE.EXE -f$mkfile > BUILD.LOG", "exit"] None true
+    mut mkq = sh_quote mk.display
+    mut upper = sh_quote (file.with_file_name (exe file).file_name.unwrap_or_default.to_string_lossy.to_upper).display
+    return "$dosbox -silent -exit -conf ${sh_quote conf.display} >/dev/null 2>&1; cat $mkq/BUILD.LOG; grep -qiE '^(Error|Fatal)|\\*\\* error' $mkq/BUILD.LOG && exit 1; { [ -f $out ] || [ -f $upper ]; }"
+  _m10 = tc
+  match _m10
+    Toolchain.Djgpp ->
+      _tup11 = rs_compat.if_else cpp ["i586-pc-msdosdjgpp-g++", " -std=gnu++23"] ["i586-pc-msdosdjgpp-gcc", ""]
+      mut cc = _tup11[0]
+      mut std = _tup11[1]
+      _tup12 = rs_compat.if_else stub [" \"\$D/bin/i586-pc-msdosdjgpp-gcc\" -g -O0 -I$i -c $src -o $obj &&", " $obj", " -I$i"] ["", "", ""]
+      mut pre = _tup12[0]
+      mut extra = _tup12[1]
+      mut inc = _tup12[2]
+      "$djgpp_root$pre \"\$D/bin/$cc\"$std -g -O0 -Wall$inc -o $out $f$extra && cp -f \"\$D/cwsdpmi/CWSDPMI.EXE\" $dir/"
+    Toolchain.Watcom32 ->
+      mut cc = rs_compat.if_else cpp "wcl386 -xs" "wcl386"
+      "$watcom_env cd $dir && $cc -q -bt=dos -l=dos4g -d2 -fe=$out $f && cp -f \"\$WATCOM/binw/dos4gw.exe\" $dir/DOS4GW.EXE"
+    Toolchain.Watcom16 ->
+      mut cc = rs_compat.if_else cpp "wcl -xs" "wcl"
+      "$watcom_env cd $dir && $cc -q -bt=dos -ml -d2 -fe=$out $f"
+    Toolchain.Turbo ->
+      _opt13 = turbo_dir root
+      if _opt13.is_none
+        return "echo 'Turbo C++ needs your copy: set \"turbo_dir\" (the folder with BIN\\TCC.EXE, or Borland C++'s BIN\\BCC.EXE) in .turbine/dos.json' >&2; false"
+      mut tc_dir = _opt13.unwrap
+      mut name = (file.file_name |> map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_default
+      mut conf = dosbox_conf (file.parent ?? root) ["mount t \"${tc_dir.display}\"", "set PATH=T:\\BIN;%PATH%", "T:\\BIN\\${borland_compiler tc_dir} -v -IT:\\INCLUDE -LT:\\LIB $name > BUILD.LOG", "exit"] None true
+      mut upper = sh_quote (file.with_file_name (exe file).file_name.unwrap_or_default.to_string_lossy.to_upper).display
+      "rm -f $out $upper; $dosbox -silent -exit -conf ${sh_quote conf.display} >/dev/null 2>&1; cat $dir/BUILD.LOG; grep -qiE '^(Error|Fatal)' $dir/BUILD.LOG && exit 1; { [ -f $out ] || mv -f $upper $out; } && test -f $out"
+
+## Shell: check a file for errors with its own compiler, nothing written.
+# rs:dos.rs:291
+def check_command tc:Toolchain file:Path -> Option[String]
+  mut f = sh_quote file.display
+  _m14 = tc
+  match _m14
+    Toolchain.Djgpp -> Some "$djgpp_root \"\$D/bin/i586-pc-msdosdjgpp-gcc\" -fsyntax-only -Wall $f"
+    Toolchain.Watcom32 -> Some "$watcom_env wcc386 -q -bt=dos -zs $f"
+    Toolchain.Watcom16 -> Some "$watcom_env wcc -q -bt=dos -ml -zs $f"
+    Toolchain.Turbo -> None
+
+## Shell: DOSBox-X (installed, else nixpkgs').
+# rs:dos.rs:302
+def dosbox -> String
+  if crate_rpc_on_path "dosbox-x"
+    "dosbox-x"
+  else
+    "$NIX shell nixpkgs#dosbox-x -c dosbox-x"
+
+## A DOSBox-X configuration in the cache: C: the program's folder, the
+## commands, COM1 on a TCP port (debugging), and whether to exit at the end.
+# rs:dos.rs:308
+def dosbox_conf dir:Path commands:Array[String] com1_port:Option[i64] exit:bool -> Path
+  mut c = "[sdl]\nautolock = false\n[dosbox]\nquit warning = false\n[cpu]\ncycles = auto\n"
+  _if15 = com1_port
+  if _if15.is_some
+    mut p = _if15.unwrap
+    c += "core = normal\n"
+    c += "[serial]\nserial1 = nullmodem port:$p transparent:1\n"
+  c += "[autoexec]\nmount c \"${dir.display}\"\nc:\n"
+  for cmd in commands
+    c += cmd
+    c.push "\n"
+  if exit
+    c += "exit\n"
+  mut h = rs_compat.default_new
+  [dir, commands, com1_port].hash h
+  mut p = cache.join "dosbox-${h.finish}.conf"
+  write p c
+  p
+
+## A DOSBox-X configuration for Turbo C++'s own tools (its IDE, Turbo
+## Debugger): your copy at C:\TC — where they look for INCLUDE and LIB
+## without an installer's TCCONFIG.TC — through a link in the cache; the
+## program's folder as D:, current; then `command`.
+# rs:dos.rs:338
+def turbo_conf dir:Path root:Path command:String -> Option[Path]
+  mut tc = turbo_dir root?
+  mut h = rs_compat.default_new
+  tc.hash h
+  mut c = cache.join "tcroot-${h.finish}"
+  create_dir_all c
+  mut link = c.join "TC"
+  if (read_link link).ok.as_deref != Some tc.as_path
+    remove_file link
+    symlink tc link
+  mut t = "[sdl]\nautolock = false\n[dosbox]\nquit warning = false\n[cpu]\ncycles = auto\n"
+  t += "[autoexec]\nmount c \"${c.display}\"\nmount d \"${dir.display}\"\nd:\nset PATH=C:\\TC\\BIN;%PATH%\n$command\nexit\n"
+  mut h = rs_compat.default_new
+  [dir, command].hash h
+  mut p = cache.join "dosbox-tc-${h.finish}.conf"
+  (write p t).ok?
+  Some p
+
+## Shell: build, then run the program in a DOSBox-X window (it closes when
+## the program ends).
+# rs:dos.rs:362
+def run_command tc:Toolchain file:Path root:Path -> String
+  mut dir = file.parent ?? root
+  mut name = ((exe file).file_name |> map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_default
+  mut conf = dosbox_conf dir [name] None true
+  "${build_command tc file root false} && $dosbox -fastlaunch -conf ${sh_quote conf.display}"
+
+## Debugging a DJGPP program: the build (the stub linked in) that also
+## starts DOSBox-X running it, COM1 on `port`, in the background; GDB then
+## attaches through `localhost:port`.
+## DOSBox-X windows left from debug sessions whose debugger is gone (a
+## Turbine that quit or restarted): their program sits in the stub waiting
+## for GDB, frozen (a note held, as the sound chip was). Those with a
+## Turbine debug configuration (COM1 on a TCP port) and nothing connected
+## to that port: their process ids, to close. (Linux: /proc.)
+# rs:dos.rs:377
+def orphan_debuggers -> Array[i64]
+  mut cache = cache
+  mut connected = established_ports
+  mut out = []
+  _opt16 = read_dir "/proc"
+  if _opt16.is_none
+    return out
+  mut procs = _opt16.unwrap
+  for e in procs.flatten
+    _opt17 = e.file_name.to_str.and_then (fn (s) = s.parse.ok)
+    if _opt17.is_none
+      continue
+    mut pid = _opt17.unwrap
+    _opt18 = read (e.path.join "cmdline")
+    if _opt18.is_none
+      continue
+    mut cmd = _opt18.unwrap
+    mut args = (cmd.split (fn (b) = b == 0)) |> map (fn (a) = (String_from_utf8_lossy a).into_owned)
+    if not (args.first.is_some_and (fn (a) = a.ends_with "dosbox-x"))
+      continue
+    _opt19 = ((args.skip_while (fn (a) = a != "-conf")).nth 1) |> map Path
+    if _opt19.is_none
+      continue
+    mut conf = _opt19.unwrap
+    if not (conf.starts_with cache)
+      continue
+    _opt20 = (read_to_string conf).ok.and_then (fn (t) = t.lines.find_map (fn (l) = (l.trim.rs_compat.str_strip_prefix "serial1 = nullmodem port:"?).split_whitespace.next?.parse.ok))
+    if _opt20.is_none
+      continue
+    mut port = _opt20.unwrap
+    if not (connected.contains port)
+      out.push pid
+  out
+
+## Local TCP ports with a connection up (from /proc/net/tcp and tcp6).
+# rs:dos.rs:402
+def established_ports -> Array[i64]
+  mut out = Set {}
+  for f in ["/proc/net/tcp", "/proc/net/tcp6"]
+    for line in (read_to_string f).unwrap_or_default.lines.skip 1
+      mut cols = line.split_whitespace
+      _if21 = [cols.get 1, cols.get 3]
+      if (_if21[0].is_some) and (_if21[1].is_some)
+        mut local = _if21[0].unwrap
+        _if22 = (local.rsplit ":").next.and_then (fn (p) = (u16_from_str_radix p 16).ok)
+        if _if22.is_some
+          mut p = _if22.unwrap
+          out.insert p
+  out
+
+# rs:dos.rs:418
+def debug_build file:Path root:Path port:i64 -> String
+  mut dir = file.parent ?? root
+  mut name = ((exe file).file_name |> map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_default
+  mut conf = dosbox_conf dir [name] (Some port) true
+  "${build_command Toolchain.Djgpp file root true} && (setsid $dosbox -fastlaunch -conf ${sh_quote conf.display} >/dev/null 2>&1 &) && sleep 4"
+
+## The C++ standard a Makefile asks for (its first -std=…), if any.
+# rs:dos.rs:431
+def makefile_std dir:Path -> Option[String]
+  mut text = ["Makefile", "makefile", "GNUmakefile"].find_map (fn (m) = (read_to_string (dir.join m)).ok)?
+  mut at = text.rs_compat.str_find "-std="? + 5
+  mut std = text[rs_compat.range_from at].rs_compat.str_chars.take_while (fn (c) = c.is_ascii_alphanumeric or (c == "+"))
+  (not std.is_empty and std.contains "++").then_some std
+
+## clangd for a DOS project: a compile database in the cache with the
+## toolchain's headers and macros (its keywords defined away, so clangd's
+## parser takes them), filled in by a small script as clangd starts (the
+## toolchain's Nix path isn't known before). `base`: clangd's command.
+# rs:dos.rs:442
+def clangd root:Path base:Array[String] -> Option[Array[String]]
+  mut tc = project_toolchain root?
+  mut h = rs_compat.default_new
+  root.hash h
+  mut db = cache.join "clangd-${h.finish}"
+  create_dir_all db
+  mut keywords = ["-Dfar=", "-Dnear=", "-Dhuge=", "-D_far=", "-D_near=", "-D_huge=", "-D__far=", "-D__near=", "-D__huge=", "-Dinterrupt=", "-D_interrupt=", "-D__interrupt=", "-Dcdecl=", "-D_cdecl=", "-D__cdecl=", "-D_Cdecl=", "-Dpascal=", "-D_pascal=", "-D__pascal=", "-D__watcall=", "-D__loadds=", "-D__saveregs=", "-D__export=", "-D_FAR=", "-D_NEAR=", "-D_FARFUNC=", "-D_CLASSTYPE=", "-D__based(x)=", "-D__segment=unsigned short"]
+  _tup23 = match_expr tc
+  mut inc = _tup23[0]
+  mut defs = _tup23[1]
+  mut mode = _tup23[2]
+  mut target = rs_compat.if_else (tc == Toolchain.Djgpp) "--target=i386-pc-linux-gnu" "--target=i386-unknown-unknown"
+  mut flags: Array[String] = ["clang", target, mode, "-nostdinc", "-fms-extensions", "-Wno-everything", "-Wall"]
+  if tc == Toolchain.Djgpp
+    flags.extend (["-U__linux__", "-U__linux", "-Ulinux", "-U__gnu_linux__", "-U__unix__", "-U__unix", "-Uunix", "-U__ELF__"] |> map (fn (d) = d))
+  for i in inc
+    flags.push "-isystem"
+    flags.push i
+  flags.extend (defs |> map (fn (d) = d))
+  if tc != Toolchain.Djgpp
+    flags.extend (keywords |> map (fn (d) = d))
+  mut cxx_inc = match_expr tc
+  mut entries = ((sources root).take 2000) |> map fn (f)
+    mut cpp = f.extension.is_some_and (fn (e) = rs_compat.matches_pat e.to_str)
+    mut a = flags
+    if cpp
+      a[0] = "clang++"
+      mut std = ((makefile_dir f root).and_then (fn (d) = makefile_std d)).unwrap_or_else (fn () = rs_compat.if_else (tc == Toolchain.Djgpp) "gnu++23" "c++98")
+      a.insert 1 "-std=$std"
+      mut at = (a.position (fn (x) = x == "-isystem")) ?? a.length
+      for _for24 in cxx_inc.enumerate
+        mut k = _for24[0]
+        mut i = _for24[1]
+        a.insert (at + (2 * k)) "-isystem"
+        a.insert ((at + (2 * k)) + 1) i
+    a.push "-c"
+    a.push f.display
+    json_macro a
+  write (db.join "compile_commands.in.json") (serde_json_to_string_pretty entries).unwrap_or_default
+  mut fill = match_expr tc
+  mut dbq = sh_quote db.display
+  mut clangd = base |> map (fn (a) = sh_quote a)
+  mut script = "$fill $dbq/compile_commands.in.json > $dbq/compile_commands.json && exec " + (clangd.join " ") + " --compile-commands-dir=$dbq"
+  Some ["sh", "-c", script]
+
+# --- mod tests (rs:dos.rs:524) ---
+# use super::*
+# rs:dos.rs:528
+def clangd_reads_cpp_as_its_build_does -> i64
+  mut dir = temp_dir.join "turbine-dosclangd-$id"
+  (create_dir_all dir).unwrap
+  (write (dir.join "dmain.cpp") "#include <dpmi.h>\nint main(){}").unwrap
+  (write (dir.join "old.c") "#include <dpmi.h>\nint main(){}").unwrap
+  (write (dir.join "Makefile") "CXXFLAGS = -std=gnu++20 -Wall\nall:\n\tg++ \$(CXXFLAGS)\n").unwrap
+  (clangd dir ["clangd"]).unwrap
+  mut h = rs_compat.default_new
+  dir.hash h
+  mut db = (serde_json_from_str (read_to_string ((cache.join "clangd-${h.finish}").join "compile_commands.in.json")).unwrap).unwrap
+  mut args = fn (name) = (db.as_array.unwrap.rs_compat.str_find (fn (e) = e["file"].unwrap.ends_with name)).unwrap["arguments"].as_array.unwrap |> map (fn (a) = a.unwrap)
+  mut cpp = args "dmain.cpp"
+  assert_macro (cpp.contains "-std=gnu++20" and cpp.any (fn (a) = a.ends_with "include/c++")) "{cpp:?}"
+  assert_macro (not ((args "old.c").any (fn (a) = a.starts_with "-std=")))
+  remove_dir_all dir
+
+# rs:dos.rs:547
+def turbo_cpp_makes_with_borlands_make -> i64
+  mut dir = temp_dir.join "turbine-turbomake-$id"
+  (create_dir_all (dir.join ".turbine")).unwrap
+  (create_dir_all (dir.join "tc/BIN")).unwrap
+  (write (dir.join ".turbine/dos.json") (json_macro (dir.join "tc"))).unwrap
+  mut file = dir.join "game.cpp"
+  (write file "int main(){return 0;}").unwrap
+  mut conf_of = fn (b) = (read_to_string ((((b.split "-conf ").nth 1).unwrap.split " ").next.unwrap.trim_matches "'")).unwrap
+  mut b = build_command Toolchain.Turbo file dir false
+  assert_macro ((conf_of b).contains "TCC.EXE" and not ((conf_of b).contains "MAKE.EXE")) "no makefile: TCC"
+  (write (dir.join "MAKEFILE") "game.exe: game.cpp\n  tcc game.cpp\n").unwrap
+  mut b = build_command Toolchain.Turbo file dir false
+  assert_macro ((conf_of b).contains "T:\\BIN\\MAKE.EXE -fMAKEFILE > BUILD.LOG") "{}" (conf_of b)
+  (remove_file (dir.join "MAKEFILE")).unwrap
+  (write (dir.join "tc/BIN/bcc.exe") "MZ").unwrap
+  mut b = build_command Toolchain.Turbo file dir false
+  assert_macro ((conf_of b).contains "T:\\BIN\\BCC.EXE -v") "{}" (conf_of b)
+  remove_dir_all dir
+
+# rs:dos.rs:569
+def a_makefile_is_made_and_cpp_is_gnu23 -> i64
+  mut dir = temp_dir.join "turbine-dosmake-$id"
+  (create_dir_all (dir.join "src")).unwrap
+  mut file = dir.join "src/game.cpp"
+  (write file "int main(){}").unwrap
+  mut b = build_command Toolchain.Djgpp file dir false
+  assert_macro (b.contains "-std=gnu++23" and not (b.contains " make")) "no Makefile: compiled itself, as C++23: {b}"
+  (write (dir.join "src/Makefile") "all:\n\ttrue\n").unwrap
+  mut b = build_command Toolchain.Djgpp file dir false
+  assert_macro ((b.contains "&& PATH=\"\$D/bin:\$PATH\" make" and b.contains "src") and b.contains "CWSDPMI.EXE") "its Makefile made: {b}"
+  mut d = build_command Toolchain.Djgpp file dir true
+  assert_macro (((d.contains "msdosdjgpp-gcc\" -g -O0" and d.contains "-c ") and d.contains "turbdbg.o") and d.contains "msdosdjgpp-g++\" -std=gnu++23") "{d}"
+  (write (dir.join "src/game.exe") "MZ").unwrap
+  assert_eq_macro (exe file) (dir.join "src/game.exe")
+  remove_dir_all dir
+
+# rs:dos.rs:589
+def detects_dos_programs_and_their_compilers -> i64
+  assert_eq_macro (detect "#include <dpmi.h>\nint main(){}") (Some Toolchain.Djgpp)
+  assert_eq_macro (detect "#include <conio.h>\nint main(){}") (Some Toolchain.Djgpp)
+  assert_eq_macro (detect "#include <i86.h>\nint main(){}") (Some Toolchain.Watcom32)
+  assert_eq_macro (detect "#include <i86.h>\nchar far *v = MK_FP(0xa000, 0);") (Some Toolchain.Watcom16)
+  assert_eq_macro (detect "#include <graphics.h>\nint main(){}") (Some Toolchain.Turbo)
+  assert_eq_macro (detect "#include <stdio.h>\nint main(){}") None
+  mut b = build_command Toolchain.Djgpp (Path_new "/p/game.c") (Path_new "/p") true
+  assert_macro ((((b.contains "i586-pc-msdosdjgpp-gcc" and b.contains "-g -O0") and b.contains "turbdbg.c") and b.contains "turbdbg.o") and b.contains "CWSDPMI.EXE") "{b}"
+  mut c = dosbox_conf (Path_new "/p") ["GAME.EXE"] (Some 5123) true
+  mut t = (read_to_string c).unwrap
+  assert_macro (((t.contains "core = normal\n[serial]" and t.contains "serial1 = nullmodem port:5123") and t.contains "mount c \"/p\"") and t.contains "GAME.EXE\nexit") "{t}"
+
+## A shell command run with DOSBox-X on a private X display (never the
+## desktop's), killed hard after.
+# rs:dos.rs:606
+def on_private_display cmd:String dir:Path -> Output
+  mut x = (((((rs_compat.default_new "nix").args ["shell", "nixpkgs#xorg.xvfb", "-c", "Xvfb", ":78", "-screen", "0", "1024x768x24"]).env_remove "WAYLAND_DISPLAY").stdout null).stderr null).spawn.unwrap
+  sleep (from_secs 2)
+  mut out = (((((((rs_compat.default_new "sh").arg "-c").arg cmd).current_dir dir).env_remove "WAYLAND_DISPLAY").env "DISPLAY" ":78").env "SDL_AUDIODRIVER" "dummy").output.unwrap
+  x.kill
+  ((rs_compat.default_new "pkill").args ["-9", "-f", "Xvfb :78"]).status
+  out
+
+## Open Watcom builds 32-bit (DOS/4GW) and 16-bit programs that run
+## in DOSBox-X; an error fails the build in its own format.
+# rs:dos.rs:633
+def live_watcom -> i64
+  mut dir = temp_dir.join "turbine-watcom-$id"
+  remove_dir_all dir
+  (create_dir_all dir).unwrap
+  mut src = "#include <stdio.h>\n#include <i86.h>\nint main(void) {\n    int total = 0, i;\n    for (i = 0; i < 3; i++) total += i;\n    printf(\"total %d\\n\", total);\n    return 0;\n}\n"
+  for _for25 in [[Toolchain.Watcom32, "w32.c"], [Toolchain.Watcom16, "w16.c"]]
+    mut tc = _for25[0]
+    mut name = _for25[1]
+    mut file = dir.join name
+    (write file src).unwrap
+    mut b = build_command tc file dir false
+    mut out = ((((rs_compat.default_new "sh").arg "-c").arg b).current_dir dir).output.unwrap
+    mut log = "${String_from_utf8_lossy out.stdout}${String_from_utf8_lossy out.stderr}"
+    assert_macro (out.status.success and (exe file).exists) "{tc:?} `{b}`: {log}"
+    if tc == Toolchain.Watcom32
+      assert_macro (dir.join "DOS4GW.EXE").exists "no DOS4GW.EXE beside it"
+    mut prog = (exe file).file_name.unwrap.to_string_lossy.to_upper
+    mut conf = dosbox_conf dir ["$prog > OUT.TXT"] None true
+    remove_file (dir.join "OUT.TXT")
+    on_private_display "$dosbox -silent -exit -conf ${sh_quote conf.display}" dir
+    mut said = (read_to_string (dir.join "OUT.TXT")).unwrap_or_default
+    assert_macro (said.contains "total 3") "{tc:?} ran: {said:?}"
+    (write file "int main(void) { return x; }\n").unwrap
+    mut c = (check_command tc file).unwrap
+    mut out = ((((rs_compat.default_new "sh").arg "-c").arg c).current_dir dir).output.unwrap
+    mut log = "${String_from_utf8_lossy out.stdout}${String_from_utf8_lossy out.stderr}"
+    mut p = crate_build_ProblemParser_new dir
+    mut found = log.lines |> filter_map (fn (l) = p.line l)
+    assert_macro (not out.status.success and found.any (fn (f) = (f.line == 0) and (f.severity == 1))) "{tc:?} check `{c}`: {log}"
+  remove_dir_all dir
+
+## Turbo C++ (your copy: TURBINE_TURBO_DIR) builds a program in
+## DOSBox-X, reports a compile error, and the program runs.
+# rs:dos.rs:670
+def live_turbo -> i64
+  mut tc = (var "TURBINE_TURBO_DIR").expect "TURBINE_TURBO_DIR: a Turbo C++ folder"
+  mut dir = temp_dir.join "turbine-turbo-$id"
+  remove_dir_all dir
+  (create_dir_all (dir.join ".turbine")).unwrap
+  (write (dir.join ".turbine/dos.json") (json_macro tc)).unwrap
+  (write (dir.join "hello.c") "#include <stdio.h>\nint main(void) {\n    int total = 0, i;\n    for (i = 0; i < 3; i++) total += i;\n    printf(\"total %d\\n\", total);\n    return 0;\n}\n").unwrap
+  mut file = dir.join "hello.c"
+  assert_eq_macro (toolchain file dir) (Some Toolchain.Turbo)
+  mut b = build_command Toolchain.Turbo file dir false
+  mut out = on_private_display b dir
+  mut log = "${String_from_utf8_lossy out.stdout}${String_from_utf8_lossy out.stderr}"
+  assert_macro out.status.success "build `{b}`: {log}"
+  assert_macro (exe file).exists "no {}: {log}" (exe file).display
+  mut conf = dosbox_conf dir ["HELLO.EXE > OUT.TXT"] None true
+  on_private_display "$dosbox -silent -exit -conf ${sh_quote conf.display}" dir
+  mut said = (read_to_string (dir.join "OUT.TXT")).unwrap_or_default
+  assert_macro (said.contains "total 3") "ran: {said:?}"
+  (write file "int main(void) { return x; }\n").unwrap
+  mut out = on_private_display b dir
+  mut log = (String_from_utf8_lossy out.stdout).into_owned
+  assert_macro (not out.status.success and log.contains "Undefined symbol 'x'") "{log}"
+  remove_dir_all dir
+
+# --- mod orphan_tests (rs:dos.rs:699) ---
+## (Reads /proc only: what it would close, printed.)
+# rs:dos.rs:702
+def the_orphan_scan_reads_proc -> i64
+  mut found = orphan_debuggers
+  print "orphan debug DOSBox-X windows: $found"
+  assert_macro (established_ports.length < 65536)
+

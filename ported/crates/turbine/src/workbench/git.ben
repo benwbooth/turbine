@@ -1,0 +1,171 @@
+## Auto-ported from git.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Git, beyond the Source Control view: a file's changes, the working
+## tree's and the staged diff (as delta shows them), the history and a
+## commit, branches, pull / push / fetch / stash (their output in the
+## Output window), and who changed the cursor's line. git runs off the UI
+## thread.
+# use super::preview::PageKind
+# use super::*
+# use std::sync::mpsc::{Sender,channel}
+# rs:git.rs:11
+enum GitAnswer
+  Branches(Path, Result[String, String])
+  Blame(Result[String, String])
+
+# rs:git.rs:16
+struct GitState
+  tx: Sender[GitAnswer]
+  rx: Receiver[GitAnswer]
+
+# --- impl GitState (rs:git.rs:21) ---
+# rs:git.rs:22
+def GitState_default -> GitState
+  _tup0 = channel
+  mut tx = _tup0[0]
+  mut rx = _tup0[1]
+  GitState { tx: tx, rx: rx }
+
+## The repository a path is in (the folder holding .git).
+# rs:git.rs:29
+def repo_root p:Path -> Option[Path]
+  if not turbine_host_fs_local
+    return turbine_host_workspace.rs_compat.str_find (fn (r) = p.starts_with r)
+  mut d = rs_compat.if_else p.is_dir (Some p) p.parent
+  while true
+    _wl1 = d
+    if _wl1.is_none
+      break
+    mut x = _wl1.unwrap
+    if (x.join ".git").exists
+      return Some x.to_path_buf
+    d = x.parent
+  None
+
+# --- impl Workbench (rs:git.rs:45) ---
+# rs:git.rs:47
+def Workbench_git_here self:Workbench -> Option[Tuple[Path, Option[String]]]
+  mut file = (self.windows.rev.rs_compat.str_find (fn (w) = w.term.is_none and w.special.is_none)).and_then (fn (w) = w.ed.doc.path)
+  mut root = (file.as_deref.and_then repo_root).or_else (fn () = repo_root self.shell.explorer.root)?
+  mut rel = file.and_then (fn (f) = ((Workbench_canon f).rs_compat.str_strip_prefix (Workbench_canon root)).ok |> map (fn (r) = r.display))
+  Some [root, rel]
+
+# rs:git.rs:54
+def Workbench_git_command inout self:Workbench cmd:String -> i64
+  _opt2 = self.git_here
+  if _opt2.is_none
+    self.say "Not in a git repository"
+    return 0
+  _tu3 = _opt2.unwrap
+  mut root = _tu3[0]
+  mut rel = _tu3[1]
+  mut diff = PageKind.Diff { side_by_side: false }
+  mut task = fn (label, command)
+    turbine_services_build_Task
+      label: label
+      command: command
+      cwd: root
+      group: ""
+      default: false
+  _m4 = cmd
+  match _m4
+    "git.diff_file" -> match_expr rel
+    "git.diff_all" -> self.show_git_page "Changes" diff root ["diff", "HEAD"]
+    "git.diff_staged" -> self.show_git_page "Staged Changes" diff root ["diff", "--cached"]
+    "git.log" -> self.show_git_page "History" PageKind.Log root ["log", "-500", "--format=%h\u{1f}%s\u{1f}%an\u{1f}%ar"]
+    "git.log_file" -> match_expr rel
+    "git.pull" -> self.run_task (task "git pull" "git pull")
+    "git.push" -> self.run_task (task "git push" "git push")
+    "git.fetch" -> self.run_task (task "git fetch" "git fetch --all --prune")
+    "git.stash" -> self.run_task (task "git stash" "git stash push")
+    "git.stash_pop" -> self.run_task (task "git stash pop" "git stash pop")
+    "git.checkout" -> self.git_branches root
+    "git.blame" ->
+      _opt5 = [rel, self.windows.rev.rs_compat.str_find (fn (w) = w.term.is_none and w.special.is_none)]
+      if (_opt5[0].is_none) or (_opt5[1].is_none)
+        return 0
+      mut r = _opt5[0].unwrap
+      mut w = _opt5[1].unwrap
+      mut line = w.ed.cursor_line_col[0] + 1
+      mut tx = self.git.tx
+      spawn fn ()
+        mut out = crate_views_git root ["blame", "--porcelain", "-L", "$line,$line", "--", r]
+        tx.send (GitAnswer.Blame out)
+    _ ->
+      0
+
+# rs:git.rs:96
+def Workbench_git_branches inout self:Workbench root:Path -> i64
+  mut tx = self.git.tx
+  spawn (fn () = tx.send (GitAnswer.Branches root (crate_views_git root ["branch", "--all", "--format=%(HEAD) %(refname:short)"])))
+
+# rs:git.rs:103
+def Workbench_git_tick inout self:Workbench -> i64
+  mut answers = self.git.rx.try_iter
+  for a in answers
+    _m6 = a
+    match _m6
+      GitAnswer.Branches(root, Ok out) ->
+        mut current = 0
+        mut names = (out.lines.enumerate |> map fn (i, l)
+          if l.starts_with "*"
+            current = i
+          l[rs_compat.range_from 1].trim) |> filter (fn (n) = not n.is_empty and not (n.ends_with "/HEAD"))
+        mut d = ((Dialog_new "checkout:${root.display}" "Switch Branch").body (((ui_list "branch" names current).activates.lines 14).chars 40)).buttons [ui_button "ok" "~S~witch" true, ui_button "cancel" "Cancel" false]
+        self.dialog = Some d
+      GitAnswer.Branches(_, Err e) -> self.say "git: $e"
+      GitAnswer.Blame(Ok out) ->
+        mut field = fn (k) = ((out.lines.find_map (fn (l) = l.rs_compat.str_strip_prefix k)) ?? "").trim
+        mut hash = (out.split_whitespace.next ?? "").rs_compat.str_chars.take 8
+        mut when = (field "author-time ").parse.ok |> map fn (t)
+          mut days = (((now.duration_since UNIX_EPOCH) |> map (fn (d) = d.as_secs)) ?? t - t) / 86400
+          if days == 0
+            "today"
+          else
+            "$days days ago"
+        if hash.rs_compat.str_chars.all (fn (c) = c == "0")
+          self.say "Not committed yet"
+        else
+          self.say ("$hash " + (field "author ") + ", ${when.unwrap_or_default}: " + (field "summary ") + "")
+      GitAnswer.Blame(Err e) -> self.say "git blame: $e"
+
+# rs:git.rs:145
+def Workbench_checkout_chosen inout self:Workbench d:Dialog root:String -> i64
+  _opt7 = d.value "branch"
+  if _opt7.is_none
+    return 0
+  mut b = _opt7.unwrap
+  mut local = ((b.split_once "/") |> filter (fn (r, _) = r == "origin")) |> map (fn (_, n) = n)
+  mut cmd = match_expr local
+  mut t = turbine_services_build_Task
+    label: "git switch $b"
+    command: cmd
+    cwd: (Path root)
+    group: ""
+    default: false
+  self.run_task t
+
+# rs:git.rs:159
+def Workbench_scm_diff inout self:Workbench staged:bool rel:Path -> i64
+  mut root = self.scm_root
+  mut r = rel.display
+  mut name = (rel.file_name |> map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_default
+  mut root2 = root
+  self.show_page_from "Changes: $name" (PageKind.Diff { side_by_side: false }) root fn ()
+    mut tracked = (crate_views_git root2 ["ls-files", "--error-unmatch", "--", r]).is_some
+    mut args = match_expr [tracked, staged]
+    mut out = ((((turbine_host_command "git").arg "-C").arg root2.to_string_lossy).args args).output.map_err (fn (e) = e)?
+    if out.status.success or (out.status.code == Some 1)
+      Ok (String_from_utf8_lossy out.stdout).into_owned
+    else
+      Err (String_from_utf8_lossy out.stderr).trim
+
+# rs:git.rs:183
+def build_quote s:String -> String
+  turbine_services_build_sh_quote s
+

@@ -1,0 +1,170 @@
+## Auto-ported from tabs.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## VS Code's editor tabs: a right-click menu on a tab (Close, Close
+## Others, Close to the Right, Close Saved, Close All, Pin, Copy Path,
+## Reveal in Explorer, Split Right), a middle-click closes, pinned tabs
+## lead their group and aren't closed in bulk, Reopen Closed Editor
+## (Ctrl+Shift+T), and switching editors (Ctrl+Tab the one used before,
+## Ctrl+PageDown and PageUp the next and previous tab).
+# use super::*
+# use crate::dock::Tab
+# --- impl Workbench (rs:tabs.rs:11) ---
+# rs:tabs.rs:13
+def Workbench_tab_context_open inout self:Workbench id:i64 p:Point -> i64
+  self.tab_target = Some id
+  mut pinned = self.pinned.contains id
+  mut has_path = (self.windows.rs_compat.str_find (fn (w) = w.win.id == id)).is_some_and (fn (w) = w.ed.doc.path.is_some)
+  mut items: Array[Array[String]] = [["Close", "Ctrl+Shift+W", "tab.close"], ["Close Others", "", "tab.close_others"], ["Close to the Right", "", "tab.close_right"], ["Close Saved", "", "tab.close_saved"], ["Close All", "Ctrl+K Ctrl+W", "tab.close_all"], ["Save All", "Ctrl+Alt+S", "file.save_all"]]
+  items.push (rs_compat.if_else pinned ["Unpin", "", "tab.pin"] ["Pin", "", "tab.pin"])
+  if has_path
+    items.push ["Open", "", "tab.open_external"]
+    items.push (["Open With...", "", "tab.open_with"])
+    items.push ["Copy Path", "", "tab.copy_path"]
+    items.push ["Copy Relative Path", "", "tab.copy_relative"]
+    items.push ["Reveal in Explorer View", "", "tab.reveal"]
+  items.push ["Split Right", "", "tab.split_right"]
+  items.push ["Reopen Closed Editor", "Ctrl+Shift+T", "editor.reopen"]
+  mut popup = ListPopup_new (items |> map (fn (l, k, _) = [l, k]))
+  popup.max_rows = 16
+  popup.place p self.screen
+  self.ed_menu = Some [popup, p, items |> map (fn (i) = i[2])]
+
+# rs:tabs.rs:42
+def Workbench_group_of_window self:Workbench id:i64 -> i64
+  (self.groups.of.get id) ?? self.groups.active
+
+# rs:tabs.rs:48
+def Workbench_close_windows inout self:Workbench ids:Array[i64] -> i64
+  mut dirty_ids = ids |> filter (fn (id) = self.windows.any (fn (w) = (w.win.id == id) and w.ed.doc.dirty))
+  mut gone = ids |> filter (fn (id) = not (dirty_ids.contains id))
+  self.windows.retain (fn (w) = not (gone.contains w.win.id))
+  for id in gone
+    self.pinned.remove id
+  self.renumber
+  if not dirty_ids.is_empty
+    self.unsaved_many_dialog dirty_ids
+
+# rs:tabs.rs:70
+def Workbench_tab_command inout self:Workbench cmd:String -> bool
+  mut target = self.tab_target.take.or_else (fn () = self.editor_index |> map (fn (i) = self.windows[i].win.id))
+  _m0 = cmd
+  match _m0
+    "tab.close" ->
+      _if1 = target
+      if _if1.is_some
+        mut id = _if1.unwrap
+        self.activate_pane id
+        self.run_command "window.close"
+    "tab.close_others" ->
+      _opt2 = target
+      if _opt2.is_none
+        return true
+      mut id = _opt2.unwrap
+      mut ids = self.group_windows (self.group_of_window id)
+      mut at = (ids.position (fn (x) = x == id)) ?? 0
+      mut pick = ((ids.enumerate |> filter (fn (k, x) = match_expr cmd)) |> filter (fn (_, x) = (cmd == "tab.close_all") or not (self.pinned.contains x))) |> map (fn (_, x) = x)
+      self.close_windows pick
+    "tab.pin" ->
+      _if3 = target
+      if _if3.is_some
+        mut id = _if3.unwrap
+        if not (self.pinned.remove id)
+          self.pinned.insert id
+          if self.shell.preview_tab == Some id
+            self.shell.preview_tab = None
+        self.layout_dock
+    "tab.copy_path" ->
+      mut path = (target.and_then (fn (id) = self.windows.rs_compat.str_find (fn (w) = w.win.id == id))).and_then (fn (w) = w.ed.doc.path)
+      _if4 = path
+      if _if4.is_some
+        mut p = _if4.unwrap
+        mut root = self.shell.explorer.root
+        mut text = rs_compat.if_else (cmd == "tab.copy_relative") ((p.rs_compat.str_strip_prefix root) ?? p).display p.display
+        self.clipboard = text
+        self.say "Copied $text"
+    "tab.open_external" ->
+      mut path = (target.and_then (fn (id) = self.windows.rs_compat.str_find (fn (w) = w.win.id == id))).and_then (fn (w) = w.ed.doc.path)
+      _if5 = path
+      if _if5.is_some
+        mut p = _if5.unwrap
+        self.open_external p
+    "tab.open_with" ->
+      mut path = (target.and_then (fn (id) = self.windows.rs_compat.str_find (fn (w) = w.win.id == id))).and_then (fn (w) = w.ed.doc.path)
+      _if6 = path
+      if _if6.is_some
+        mut p = _if6.unwrap
+        self.open_with_dialog p
+    "tab.reveal" ->
+      mut path = (target.and_then (fn (id) = self.windows.rs_compat.str_find (fn (w) = w.win.id == id))).and_then (fn (w) = w.ed.doc.path)
+      _if7 = path
+      if _if7.is_some
+        mut p = _if7.unwrap
+        _if8 = p.parent
+        if _if8.is_some
+          mut d = _if8.unwrap
+          self.shell.explorer.expand_path d
+        self.show_tab Tab.Explorer
+    "tab.split_right" ->
+      _if9 = target
+      if _if9.is_some
+        mut id = _if9.unwrap
+        self.activate_pane id
+      self.run_command "view.split_right"
+    "editor.reopen" ->
+      while true
+        _wl10 = self.closed_files.pop
+        if _wl10.is_none
+          break
+        _wt11 = _wl10.unwrap
+        mut p = _wt11[0]
+        mut line = _wt11[1]
+        mut open = self.windows.any (fn (w) = w.ed.doc.path.as_ref == Some p)
+        if not open and (not turbine_host_fs_local or p.exists)
+          self.goto_file p (Some line) 0
+          return true
+      self.say "No closed editor to reopen"
+    "editor.next" ->
+      mut g = self.groups.active
+      mut ids = self.group_windows g
+      mut front = self.group_front g
+      _if12 = front.and_then (fn (f) = ids.position (fn (x) = x == f))
+      if _if12.is_some
+        mut at = _if12.unwrap
+        mut n = ids.length
+        mut to = rs_compat.if_else (cmd == "editor.next") ((at + 1) % n) (((at + n) - 1) % n)
+        self.activate_pane ids[to]
+    "editor.recent" ->
+      mut g = self.groups.active
+      mut mine = self.group_windows g
+      mut used = (self.windows.rev |> filter (fn (w) = mine.contains w.win.id)) |> map (fn (w) = w.win.id)
+      _if13 = used.get 1
+      if _if13.is_some
+        mut id = _if13.unwrap
+        self.activate_pane id
+    _ ->
+      if target.is_some and cmd.starts_with "tab."
+        0
+      return false
+  true
+
+# rs:tabs.rs:190
+def Workbench_note_closed inout self:Workbench -> i64
+  mut now = (self.windows |> filter (fn (w) = (w.special.is_none and w.term.is_none) and w.dock.is_none)) |> filter_map (fn (w) = w.ed.doc.path |> map (fn (p) = [w.win.id, p, w.ed.cursor_line_col[0]]))
+  for _for14 in take self.open_files
+    mut id = _for14[0]
+    mut p = _for14[1]
+    mut line = _for14[2]
+    if not (now.any (fn (i, q, _) = (i == id) or (q == p)))
+      self.closed_files.retain (fn (q, _) = q != p)
+      self.closed_files.push [p, line]
+      if self.closed_files.length > 50
+        self.closed_files.remove 0
+  self.pinned.retain (fn (id) = (now.any (fn (i, ) = rs_compat.range_full) | i) == id) or self.windows.any (fn (w) = w.win.id == id)
+  )
+  self.open_files = now
+

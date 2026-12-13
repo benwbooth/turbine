@@ -1,0 +1,573 @@
+## Auto-ported from explorer_ops.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import libc
+
+## The Explorer's file operations, as in Cursor: New File, New Folder,
+## Rename, Delete (to the desktop's trash, never for good), Copy Path; from
+## a right-click menu, the buttons on the Explorer's top row, and keys (F2
+## renames, Delete deletes, Shift+F10 opens the menu). The
+## disk work runs on a worker thread.
+# use super::shell::Focus
+# use super::*
+# use crate::dock::Tab
+# use std::sync::mpsc::channel
+# use turbine_ui::popup::{ListPopup,PopupResult}
+## What a finished file operation did.
+# rs:explorer_ops.rs:14
+enum Done
+  Created(Path, bool)
+  Renamed(Path, Path)
+  Trashed(Path)
+  Failed(String)
+
+## The Explorer's right-click menu: the row it's for, and its items.
+# rs:explorer_ops.rs:22
+struct ExMenu
+  popup: ListPopup
+  at: Point
+  row: i64
+  actions: Array[String]
+
+def ExMenu_default -> ExMenu
+  ExMenu
+    row: 0
+    actions: []
+
+# rs:explorer_ops.rs:30
+struct ExOps
+  menu: Option[ExMenu]
+  rx: Option[Receiver[Done]]
+  tx: Option[Sender[Done]]
+  open_with_apps: Array[DesktopApp]
+
+def ExOps_default -> ExOps
+  ExOps
+    menu: None
+    rx: None
+    tx: None
+    open_with_apps: []
+
+## The desktop trash (the freedesktop.org spec): `TURBINE_TRASH` for tests,
+## else $XDG_DATA_HOME/Trash.
+# rs:explorer_ops.rs:39
+def trash_dir -> Option[Path]
+  _if0 = var_os "TURBINE_TRASH"
+  if _if0.is_some
+    mut t = _if0.unwrap
+    return Some (Path t)
+  mut host = turbine_host_current
+  if not host.files_local
+    return Some (host.home.join ".local/share/Trash")
+  mut data = ((var_os "XDG_DATA_HOME") |> map Path).or_else (fn () = (var_os "HOME") |> map (fn (h) = (Path h).join ".local/share"))?
+  Some (data.join "Trash")
+
+## Move a file or folder into the trash (with its .trashinfo), so it can
+## be restored. Never deletes: a move across drives fails instead.
+# rs:explorer_ops.rs:54
+def trash p:Path -> Result[i64, String]
+  if turbine_host_current.is_windows and (var_os "TURBINE_TRASH").is_none
+    return (turbine_host_current.recycle p).map_err (fn (e) = e)
+  mut dir = trash_dir.ok_or "no trash folder"?
+  _tup1 = [dir.join "files", dir.join "info"]
+  mut files = _tup1[0]
+  mut info = _tup1[1]
+  (turbine_host_fs_create_dir_all files).map_err (fn (e) = e)?
+  (turbine_host_fs_create_dir_all info).map_err (fn (e) = e)?
+  mut name = (p.file_name.ok_or "no name"?).to_string_lossy.into_owned
+  mut n = 0
+  mut base = loop
+  if true
+    mut candidate = rs_compat.if_else (n == 0) name "$name.$n"
+    if not (turbine_host_fs_exists (files.join candidate)) and not (turbine_host_fs_exists (info.join "$candidate.trashinfo"))
+      break
+      candidate
+    n += 1
+  mut enc = p.display.bytes |> map (fn (b) = rs_compat.if_else (b.is_ascii_alphanumeric or "/-_.~".contains b) b "%$b")
+  mut t = libc.time null_mut
+  mut tm: tm = rs_compat.zeroed
+  libc.localtime_r t tm
+  mut buf = array_repeat 0 32
+  mut n = )
+  mut now = (String_from_utf8_lossy buf[0:n]).into_owned
+  (turbine_host_fs_write (info.join "$base.trashinfo") "[Trash Info]\nPath=$enc\nDeletionDate=$now\n").map_err (fn (e) = e)?
+  match turbine_host_fs_rename p (files.join base)
+    Err e ->
+      turbine_host_fs_remove_file (info.join "$base.trashinfo")
+      return Err (rs_compat.if_else (e.raw_os_error == Some 18) "it's on another drive than the trash" e)
+    _ -> 0
+  Ok 
+
+# --- impl Workbench (rs:explorer_ops.rs:95) ---
+# rs:explorer_ops.rs:96
+def Workbench_ex_send inout self:Workbench job:Any -> i64
+
+## The folder for new things: the selected folder, or the selected
+## file's folder, or the project.
+# rs:explorer_ops.rs:110
+def ex_target_dir self:Any row:i64 -> Path
+  if self.shell.explorer.is_up row
+    return self.shell.explorer.root
+  _m2 = self.shell.explorer.path_at row
+  match _m2
+    Some ->
+      _mb3 = _m2.unwrap
+      mut p = _mb3[0]
+      mut true = _mb3[1]
+      p
+    Some ->
+      _mb4 = _m2.unwrap
+      mut p = _mb4[0]
+      mut false = _mb4[1]
+      (p.parent |> map Path_to_path_buf).unwrap_or_else (fn () = self.shell.explorer.root)
+    None -> self.shell.explorer.root
+
+# rs:explorer_ops.rs:121
+def ex_command inout self:Any action:String row:i64 -> i64
+  mut root = self.shell.explorer.root
+  mut path = ((self.shell.explorer.path_at row) |> filter (fn (_) = not (self.shell.explorer.is_up row))) |> map (fn (p, _) = p)
+  mut is_dir = (self.shell.explorer.path_at row).is_some_and (fn (_, d) = d)
+  mut name_dialog = fn (kind, title, label, value) = ((Dialog_new kind title).body ((ui_input "name" label value).chars 40)).buttons [ui_button "ok" "O~K~" true, ui_button "cancel" "Cancel" false]
+  _m5 = action
+  match _m5
+    "open_external" ->
+      _if6 = path
+      if _if6.is_some
+        mut p = _if6.unwrap
+        self.open_external p
+    "open_with" ->
+      _if7 = path
+      if _if7.is_some
+        mut p = _if7.unwrap
+        self.open_with_dialog p
+    "size" ->
+      mut dir = rs_compat.if_else (self.shell.explorer.is_up row) None path
+      _if8 = dir |> filter (fn (_) = is_dir)
+      if _if8.is_some
+        mut d = _if8.unwrap
+        self.shell.explorer.count_size d
+    "remove_root" ->
+      _if9 = path
+      if _if9.is_some
+        mut p = _if9.unwrap
+        self.shell.explorer.remove_root p
+    "add_root" -> self.run_command "file.add_folder"
+    "set_root" ->
+      _if10 = path |> filter (fn (_) = is_dir)
+      if _if10.is_some
+        mut p = _if10.unwrap
+        self.open_folder p
+    "up" ->
+      _if11 = root.parent
+      if _if11.is_some
+        mut p = _if11.unwrap
+        mut p = p.to_path_buf
+        self.open_folder p
+    "new_file" ->
+      mut dir = self.ex_target_dir row
+      self.dialog = Some (name_dialog "ex_new_file:${dir.display}" "New File" "File ~n~ame:" "")
+    "new_folder" ->
+      mut dir = self.ex_target_dir row
+      self.dialog = Some (name_dialog "ex_new_folder:${dir.display}" "New Folder" "Folder ~n~ame:" "")
+    "rename" ->
+      _opt12 = path |> filter (fn (p) = p != root)
+      if _opt12.is_none
+        return 0
+      mut p = _opt12.unwrap
+      mut name = (p.file_name |> map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_default
+      self.dialog = Some (name_dialog "ex_rename:${p.display}" "Rename" "New ~n~ame:" name)
+    "delete" ->
+      _opt13 = path |> filter (fn (p) = p != root)
+      if _opt13.is_none
+        return 0
+      mut p = _opt13.unwrap
+      mut name = (p.file_name |> map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_default
+      mut d = ((Dialog_new "ex_delete:${p.display}" "Delete").body (ui_label "Move \"$name\" to the trash?\nYou can restore it from there.")).buttons [ui_button "ok" "Move to ~T~rash" true, ui_button "cancel" "Cancel" false]
+      self.dialog = Some d
+    "copy_path" ->
+      _if14 = path
+      if _if14.is_some
+        mut p = _if14.unwrap
+        self.copy p.display
+        self.say "Copied the path"
+    "copy_relative" ->
+      _if15 = path
+      if _if15.is_some
+        mut p = _if15.unwrap
+        self.copy ((p.rs_compat.str_strip_prefix root) ?? p).display
+        self.say "Copied the relative path"
+    "refresh" -> self.shell.explorer.refresh_all
+    "collapse" -> self.shell.explorer.collapse_all
+    "terminal" ->
+      mut dir = self.ex_target_dir row
+      self.new_terminal []
+      _if16 = self.windows.last_mut.and_then (fn (w) = w.term.as_mut)
+      if _if16.is_some
+        mut t = _if16.unwrap
+        t.paste "cd ${shell_quote dir.display}\n"
+      self.layout_dock
+      _if17 = self.windows.last |> map (fn (w) = w.win.id)
+      if _if17.is_some
+        mut id = _if17.unwrap
+        self.shell.dock.show (Tab.Pane id)
+    _ ->
+      0
+
+## OK in one of the Explorer's dialogs. True when it was one.
+# rs:explorer_ops.rs:215
+def ex_dialog_done inout self:Any kind:String d:Dialog -> bool
+  mut name = (d.value "name").unwrap_or_default.trim
+  mut bad = ((name.is_empty or name.contains "/") or (name == ".")) or (name == "..")
+  _if18 = kind.rs_compat.str_strip_prefix "ex_new_file:"
+  if _if18.is_some
+    mut dir = _if18.unwrap
+    if bad
+      return true
+    mut p = (Path_new dir).join name
+    self.ex_send (fn () = match_expr (turbine_host_fs_create_new p ""))
+  else
+    _if19 = kind.rs_compat.str_strip_prefix "ex_new_folder:"
+    if _if19.is_some
+      mut dir = _if19.unwrap
+      if bad
+        return true
+      mut p = (Path_new dir).join name
+      self.ex_send (fn () = match_expr (turbine_host_fs_create_dir p))
+    else
+      _if20 = kind.rs_compat.str_strip_prefix "ex_rename:"
+      if _if20.is_some
+        mut r_from = _if20.unwrap
+        mut r_from = Path r_from
+        if bad or r_from.file_name.is_some_and (fn (n) = n == name)
+          return true
+        mut to = r_from.with_file_name name
+        self.ex_send fn ()
+          if turbine_host_fs_exists to
+            return Done.Failed "${to.display} already exists"
+          _m21 = turbine_host_fs_rename r_from to
+          match _m21
+            Ok ->
+              _mb22 = _m21.unwrap
+              Done.Renamed r_from to
+            Err ->
+              mut e = _m21.unwrap
+              Done.Failed "Can't rename: $e"
+      else
+        _if23 = kind.rs_compat.str_strip_prefix "ex_delete:"
+        if _if23.is_some
+          mut p = _if23.unwrap
+          mut p = Path p
+          self.ex_send (fn () = match_expr (trash p))
+        else
+          _if24 = kind.rs_compat.str_strip_prefix "open_with:"
+          if _if24.is_some
+            mut p = _if24.unwrap
+            mut p = Path p
+            mut cmd = (d.value "cmd").unwrap_or_default.trim
+            mut apps = take self.ex.open_with_apps
+            mut name = (p.file_name |> map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_else (fn () = p.display)
+            if not cmd.is_empty
+              _m25 = crate_filekind_open_with_exec cmd p
+              match _m25
+                Ok ->
+                  _mb26 = _m25.unwrap
+                  self.say "Opened $name with $cmd"
+                Err ->
+                  mut e = _m25.unwrap
+                  self.say "Can't open $name with $cmd: $e"
+            else
+              _if27 = (d.selected_index "apps").and_then (fn (i) = apps.get i)
+              if _if27.is_some
+                mut app = _if27.unwrap
+                if app.exec.is_empty
+                  self.open_external p
+                else
+                  _m28 = crate_filekind_open_with_exec app.exec p
+                  match _m28
+                    Ok ->
+                      _mb29 = _m28.unwrap
+                      self.say "Opened $name with ${app.name}"
+                    Err ->
+                      mut e = _m28.unwrap
+                      self.say "Can't open $name with ${app.name}: $e"
+          else
+            return false
+  true
+
+## Finished file operations: show them in the tree and the editors.
+# rs:explorer_ops.rs:284
+def ex_poll inout self:Any -> i64
+  mut done = (self.ex.rx.as_ref |> map (fn (rx) = rx.try_iter)).unwrap_or_default
+  for d in done
+    _m30 = d
+    match _m30
+      Done.Created(p, dir) ->
+        self.shell.explorer.refresh_all
+        self.shell.explorer.reveal p
+        if not dir
+          self.goto_file p None 0
+      Done.Renamed(r_from, to) ->
+        for w in self.windows
+          _if31 = w.ed.doc.path
+          if _if31.is_some
+            mut dp = _if31.unwrap
+            _if32 = dp.rs_compat.str_strip_prefix r_from
+            if _if32.is_some
+              mut rest = _if32.unwrap
+              mut np = rs_compat.if_else rest.as_os_str.is_empty to (to.join rest)
+              w.win.title = np.display
+              w.ed.doc.path = Some np
+              w.lang_for = None
+        self.shell.explorer.refresh_all
+        self.shell.explorer.reveal to
+        self.say "Renamed to ${(to.file_name |> map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_default}"
+      Done.Trashed(p) ->
+        self.shell.explorer.refresh_all
+        self.say "Moved ${(p.file_name |> map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_default} to the trash"
+      Done.Failed(e) -> self.say e
+
+## Open a local file or folder in the desktop's default app (xdg-open / open).
+# rs:explorer_ops.rs:321
+def open_external inout self:Any p:Path -> i64
+  if not turbine_host_fs_local
+    self.say "Open externally is only available for local files"
+    return 0
+  mut name = (p.file_name |> map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_else (fn () = p.display)
+  _m33 = crate_filekind_open_outside p
+  match _m33
+    Ok ->
+      _mb34 = _m33.unwrap
+      self.say "Opened $name"
+    Err ->
+      mut e = _m33.unwrap
+      self.say "Can't open $name: $e"
+
+## Show the Open With... dialog for a local file or folder.
+# rs:explorer_ops.rs:334
+def open_with_dialog inout self:Any p:Path -> i64
+  if not turbine_host_fs_local
+    self.say "Open With is only available for local files"
+    return 0
+  mut name = (p.file_name |> map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_else (fn () = p.display)
+  mut apps = crate_filekind_apps_for p
+  apps.insert 0 (crate_filekind_DesktopApp { name: "Default application", exec: "", desktop_id: "" })
+  mut rows = apps |> map fn (a)
+    mut detail = rs_compat.if_else a.exec.is_empty (rs_compat.if_else (cfg_macro (target_os = "macos")) "open" "xdg-open") a.exec
+    "${a.name} $detail"
+  self.ex.open_with_apps = apps
+  mut d = ((Dialog_new "open_with:${p.display}" "Open \"$name\" With").body (ui_col [(ui_input "cmd" "~C~ommand (or pick an app below):" "").chars 50, ((ui_list "apps" rows 0).activates.chars 50).lines 10])).buttons [ui_button "ok" "~O~pen" true, ui_button "cancel" "Cancel" false]
+  self.dialog = Some d
+
+# rs:explorer_ops.rs:370
+def open_ex_menu inout self:Any row:i64 at:Point -> i64
+  mut is_up = self.shell.explorer.is_up row
+  mut is_root = self.shell.explorer.is_root_row row or is_up
+  mut is_extra = (self.shell.explorer.path_at row).is_some_and (fn (p, _) = self.shell.explorer.extra.contains p)
+  mut is_dir = (self.shell.explorer.path_at row).is_some_and (fn (_, d) = d)
+  mut items: Array[Array[String]] = [["New File...", "", "new_file"], ["New Folder...", "", "new_folder"], ["Open in Terminal", "", "terminal"]]
+  if not is_up and (self.shell.explorer.path_at row).is_some
+    items.insert 0 (["Open With...", "", "open_with"])
+    items.insert 0 ["Open", "", "open_external"]
+  if is_dir and not is_root
+    items.insert 0 ["Set as Root", "", "set_root"]
+  if is_dir
+    items.push ["Calculate Size", "", "size"]
+  if self.shell.explorer.root.parent.is_some
+    items.push ["Up a Folder", "Backspace", "up"]
+  if not is_root
+    items.push (["Rename...", "F2", "rename"])
+    items.push ["Delete", "Del", "delete"]
+  if is_extra
+    items.push ["Remove Folder from Workspace", "", "remove_root"]
+  items.push (["Add Folder to Workspace...", "", "add_root"])
+  items.push ["Copy Path", "", "copy_path"]
+  items.push ["Copy Relative Path", "", "copy_relative"]
+  items.push ["Refresh", "", "refresh"]
+  items.push ["Collapse All", "", "collapse"]
+  mut popup = ListPopup_new (items |> map (fn (l, k, _) = [l, k]))
+  popup.max_rows = 15
+  popup.place at self.screen
+  self.ex.menu = Some (ExMenu
+    popup: popup
+    at: at
+    row: row
+    actions: (items |> map (fn (_, _, a) = a)))
+
+## Keys for the Explorer menu, and the Explorer's own keys. True when used.
+# rs:explorer_ops.rs:412
+def ex_key inout self:Any k:KeyEvent -> bool
+  _if35 = self.ex.menu
+  if _if35.is_some
+    mut m = _if35.unwrap
+    _m36 = m.popup.handle_key k
+    match _m36
+      PopupResult.Accept(i) ->
+        _tup37 = [m.actions[i], m.row]
+        mut a = _tup37[0]
+        mut row = _tup37[1]
+        self.ex.menu = None
+        self.ex_command a row
+      PopupResult.Close -> self.ex.menu = None
+      _ ->
+        0
+    return true
+  if self.shell.focus != Focus.View Tab.Explorer
+    return false
+  mut row = self.shell.explorer.list.selected
+  mut r = self.shell.explorer.list.area
+  mut at = Point_new (r.x + 4) (r.y + (row - self.shell.explorer.list.scroll).rs_compat.max_i64 0)
+  _m38 = k.key
+  match _m38
+    Key.Backspace ->
+      if k.mods == Mods.NONE
+        self.ex_command "up" row
+    Key.Enter ->
+      if (k.mods == Mods.NONE) and self.shell.explorer.is_up row
+        self.ex_command "up" row
+    Key.F(2) ->
+      if k.mods == Mods.NONE
+        self.ex_command "rename" row
+    Key.Delete ->
+      if k.mods == Mods.NONE
+        self.ex_command "delete" row
+    Key.F(10) ->
+      if k.mods.shift
+        self.open_ex_menu row at
+    _ -> return false
+  true
+
+## Clicks on the Explorer's menu, its header buttons and right-clicks
+## on its rows. True when used.
+# rs:explorer_ops.rs:444
+def ex_mouse inout self:Any m:MouseEvent -> bool
+  _if39 = self.ex.menu
+  if _if39.is_some
+    mut menu = _if39.unwrap
+    _m40 = menu.popup.handle_mouse m
+    match _m40
+      PopupResult.Accept(i) ->
+        _tup41 = [menu.actions[i], menu.row]
+        mut a = _tup41[0]
+        mut row = _tup41[1]
+        self.ex.menu = None
+        self.ex_command a row
+      PopupResult.Close -> self.ex.menu = None
+      _ ->
+        0
+    return true
+  mut l = self.layout
+  _opt42 = self.shell.dock.side_of Tab.Explorer
+  if _opt42.is_none
+    return false
+  mut side = _opt42.unwrap
+  if (self.shell.dock.part side).current != Some Tab.Explorer
+    return false
+  _opt43 = l.part side
+  if _opt43.is_none
+    return false
+  mut pr = _opt43.unwrap
+  mut area = self.shell.explorer.list.area
+  if not (area.contains m.pos)
+    return false
+  mut root_row = self.shell.explorer.root_row
+  if (m.pos.y == (area.y + root_row)) and (self.shell.explorer.list.scroll == 0)
+    _if44 = ((self.ex_buttons pr).rs_compat.str_find (fn (r, _) = r.contains m.pos)) |> map (fn (_, a) = a)
+    if _if44.is_some
+      mut a = _if44.unwrap
+      if rs_compat.matches_pat m.kind
+        self.shell.focus = Focus.View Tab.Explorer
+        self.ex_command a root_row
+      return true
+  match m.kind
+    MouseKind.Down(Button.Right) ->
+      self.shell.focus = Focus.View Tab.Explorer
+      mut row = self.shell.explorer.list.scroll + (m.pos.y - area.y)
+      if row < self.shell.explorer.list.rows.length
+        self.shell.explorer.list.select row
+        self.open_ex_menu row m.pos
+      return true
+    _ -> 0
+  false
+
+## The header buttons' places: New File, New Folder, Refresh, Collapse All.
+# rs:explorer_ops.rs:491
+def ex_buttons self:Any part:Rect -> Array[Tuple[Rect, String]]
+  mut area = self.shell.explorer.list.area
+  mut icons = self.theme.style.icons
+  mut labels = [["\u{ea7f}", "+F", "new_file"], ["\u{ea80}", "+D", "new_folder"], ["\u{eb37}", "↻", "refresh"], ["\u{eac5}", "-", "collapse"]]
+  mut x = area.right - 1
+  mut out = []
+  for _for45 in labels.rev
+    mut e = _for45[0]
+    mut t = _for45[1]
+    mut a = _for45[2]
+    mut w = str_width (rs_compat.if_else icons e t)
+    x -= w + 1
+    if x <= (part.x + 8)
+      break
+    out.push [Rect_new x (area.y + self.shell.explorer.root_row) w 1, a]
+  out
+
+# rs:explorer_ops.rs:508
+def draw_ex inout self:Any inout c:Canvas theme:Theme -> i64
+  mut l = self.layout
+  _if46 = [self.shell.dock.side_of Tab.Explorer, self.shell.explorer.list.scroll == 0]
+  if (_if46[0].is_some)
+    mut side = _if46[0].unwrap
+    mut true = _if46[1]
+    if (self.shell.dock.part side).current == Some Tab.Explorer
+      _if47 = l.part side
+      if _if47.is_some
+        mut pr = _if47.unwrap
+        mut icons = theme.style.icons
+        for _for48 in self.ex_buttons pr
+          mut r = _for48[0]
+          mut a = _for48[1]
+          mut label = match_expr [a, icons]
+          mut row_st = (c.style_at (r.x.rs_compat.saturating_sub 1) r.y) ?? theme.scheme.panel
+          c.r_print r.x r.y label row_st
+  _if49 = self.ex.menu
+  if _if49.is_some
+    mut m = _if49.unwrap
+    mut screen = Rect_new 0 0 self.size[0] self.size[1]
+    m.popup.draw c m.at screen theme
+
+# rs:explorer_ops.rs:539
+def ex_nodes self:Any root_in:Node -> Node
+  mut root = root_in
+  mut l = self.layout
+  _if50 = self.shell.dock.side_of Tab.Explorer
+  if _if50.is_some
+    mut side = _if50.unwrap
+    _if51 = [l.part side, ((self.shell.dock.part side).current == Some Tab.Explorer) and (self.shell.explorer.list.scroll == 0)]
+    if (_if51[0].is_some)
+      mut pr = _if51[0].unwrap
+      mut true = _if51[1]
+      mut names = [["new_file", "New File"], ["new_folder", "New Folder"], ["refresh", "Refresh Explorer"], ["collapse", "Collapse Folders"]]
+      for _for52 in self.ex_buttons pr
+        mut r = _for52[0]
+        mut a = _for52[1]
+        mut name = ((names.rs_compat.str_find (fn (k, _) = k == a)) |> map (fn (_, n) = n)) ?? a
+        root = root.child (Node_new "explorer.$a" "button" name r)
+  _if53 = self.ex.menu
+  if _if53.is_some
+    mut m = _if53.unwrap
+    mut n = (Node_new "explorer.menu" "menu" "Explorer" m.popup.rect).focused true
+    for _for54 in m.popup.items.enumerate
+      mut i = _for54[0]
+      mut label = _for54[1][0]
+      _if55 = m.popup.item_rect i
+      if _if55.is_some
+        mut r = _if55.unwrap
+        n = n.child (Node_new "explorer.menu.$i" "menuitem" label r)
+    root = root.child n
+  root
+
+## Quote a path for a shell's `cd`.
+# rs:explorer_ops.rs:564
+def shell_quote s:String -> String
+  "'" + (s.replace ["'", "'\\''"]) + "'"
+

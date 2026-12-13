@@ -1,0 +1,1014 @@
+## Auto-ported from lib.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import libc
+import text
+
+## Where a Turbine window's project lives: this machine, or another one
+## over SSH (VS Code's Remote - SSH). The editor itself always runs here;
+## the project's files and the programs that work on them (language
+## servers, debuggers, terminals, tests, git, builds) are the host's.
+## 
+## Over SSH there's one shared connection per host (OpenSSH's connection
+## sharing: a password or key asked for once). Files go by SFTP, which
+## every SSH server has, so nothing is installed there. A program runs as
+## a local `ssh` with its input and output piped through: whatever reads
+## a local program's pipes reads a remote one's the same way.
+## 
+## Every call here may wait on the network: call it off the UI thread.
+# mod sftp
+# mod fs
+# mod container
+# mod win
+# use std::io
+# use std::path::{Path,PathBuf}
+# use std::process::{Command,Stdio}
+# use std::sync::{Arc,Mutex}
+# use std::time::{Duration,Instant,SystemTime}
+# use sftp::Attrs
+# use win::host_path
+## What a file is.
+# rs:lib.rs:30
+struct Meta
+  is_dir: bool
+  is_file: bool
+  is_symlink: bool
+  len: i64
+  modified: Option[SystemTime]
+  mode: Option[i64]
+
+def Meta_default -> Meta
+  Meta
+    is_dir: false
+    is_file: false
+    is_symlink: false
+    len: 0
+    modified: None
+    mode: None
+
+# --- impl Meta (rs:lib.rs:40) ---
+# rs:lib.rs:42
+def Meta_modified self:Meta -> Result[SystemTime]
+  self.modified.ok_or_else (fn () = io_Error_other "no modification time")
+
+# rs:lib.rs:45
+def Meta_of_std m:Metadata -> Meta
+  PermissionsExt
+  mut mode = Some m.permissions.mode
+  mut mode = None
+  Meta
+    is_dir: m.is_dir
+    is_file: m.is_file
+    is_symlink: m.file_type.is_symlink
+    len: m.length
+    modified: m.modified.ok
+    mode: mode
+
+# rs:lib.rs:55
+def Meta_of_attrs a:Attrs -> Meta
+  Meta
+    is_dir: a.is_dir
+    is_file: a.is_file
+    is_symlink: a.is_symlink
+    len: (a.size ?? 0)
+    modified: a.modified
+    mode: a.perm
+
+## An entry in a folder: its name and path, and what it is (a link
+## that leads to a folder counts as a folder, `meta.is_symlink` says it's
+## a link).
+# rs:lib.rs:64
+struct Entry
+  name: String
+  path: Path
+  meta: Meta
+
+def Entry_default -> Entry
+  Entry
+    name: ""
+    path: ""
+
+## This machine, or another over SSH.
+# rs:lib.rs:72
+enum Host
+  Local
+  Ssh(Ssh)
+  Container(Container)
+
+# --- impl Host (rs:lib.rs:80) ---
+# rs:lib.rs:81
+def Host_fmt self:Host inout f:Formatter -> Result
+  _m0 = self
+  match _m0
+    Host.Local -> f += "Local"
+    Host.Ssh(s) -> f += "Ssh(${s.host})"
+    Host.Container(c) -> f += "Container(${c.id})"
+
+# --- impl Host (rs:lib.rs:90) ---
+# rs:lib.rs:91
+def Host_eq self:Host o:Host -> bool
+  _m1 = [self, o]
+  match _m1
+    _ -> true
+    _ ->
+      mut a = _m1[0]
+      mut b = _m1[1]
+      a.host == b.host
+    _ ->
+      mut a = _m1[0]
+      mut b = _m1[1]
+      a.id == b.id
+    _ -> false
+
+# --- impl Host (rs:lib.rs:101) ---
+# rs:lib.rs:105
+def Host_connect host:String -> Result[Host]
+  Ok (Host.Ssh (Arc_new (Ssh_connect host?)))
+
+# rs:lib.rs:111
+def Host_offline host:String -> Host
+  Host.Ssh (Arc_new (Ssh
+    host: host
+    args: (split_host host)
+    ctl: (ctl_path host)
+    sftp: (rs_compat.mutex_new None)
+    home: (Path "/")
+    path: ""
+    system: ""
+    which: Mutex_default
+    offline: true
+    win: None))
+
+# rs:lib.rs:127
+def Host_is_connected self:Host -> bool
+  _m2 = self
+  match _m2
+    Host.Local -> true
+    Host.Ssh(s) -> not s.offline
+    Host.Container(c) -> not c.offline
+
+# rs:lib.rs:136
+def Host_files_local self:Host -> bool
+  not (rs_compat.matches_pat self)
+
+# rs:lib.rs:142
+def Host_start_container workspace:Path cfg:DevContainer rebuild:bool progress:Any -> Result[Host]
+  Ok (Host.Container (Arc_new (container_Container_start workspace cfg rebuild progress?)))
+
+# rs:lib.rs:147
+def Host_container_offline workspace:Path label:String -> Host
+  Host.Container (Arc_new (container_Container_offline workspace label))
+
+# rs:lib.rs:151
+def Host_is_local self:Host -> bool
+  self == Host.Local
+
+# rs:lib.rs:156
+def Host_is_windows self:Host -> bool
+  rs_compat.matches_pat self
+
+# rs:lib.rs:161
+def Host_recycle self:Host p:Path -> Result[i64]
+  mut w = win_ps_quote (win_win_path_of p)
+  mut line = "Add-Type -AssemblyName Microsoft.VisualBasic; if (Test-Path -LiteralPath $w -PathType Container) { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($w, 'OnlyErrorDialogs', 'SendToRecycleBin') } else { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($w, 'OnlyErrorDialogs', 'SendToRecycleBin') }"
+  mut o = (self.shell line).output?
+  if o.status.success
+    Ok 
+  else
+    Err (io_Error_other (String_from_utf8_lossy o.stderr).trim)
+
+# rs:lib.rs:169
+def Host_name self:Host -> Option[String]
+  _m3 = self
+  match _m3
+    Host.Local -> None
+    Host.Ssh(s) -> Some s.host
+    Host.Container(c) -> Some c.label
+
+# rs:lib.rs:178
+def Host_home self:Host -> Path
+  _m4 = self
+  match _m4
+    Host.Local -> ((var_os "HOME") |> map Path).unwrap_or_else (fn () = Path "/")
+    Host.Ssh(s) -> s.home
+    Host.Container(c) -> c.home
+
+# rs:lib.rs:188
+def Host_read self:Host p:Path -> Result[Array[i64]]
+  _m5 = self
+  match _m5
+    Host.Local -> read p
+    Host.Ssh(s) -> s.sftp?.read p
+    Host.Container(c) ->
+      if c.owns p
+        c.read_inside p
+    Host.Container(_) -> read p
+
+# rs:lib.rs:199
+def Host_read_head self:Host p:Path n:i64 -> Result[Array[i64]]
+  _m6 = self
+  match _m6
+    Host.Container(c) ->
+      if c.owns p
+        (c.read_inside p) |> map fn (b_in)
+      mut b = b_in
+      b.truncate n
+      b
+    Host.Local ->
+      mut buf = []
+      ((open p?).take n).read_to_end buf?
+      Ok buf
+    Host.Ssh(s) -> s.sftp?.read_head p n
+
+# rs:lib.rs:215
+def Host_read_to_string self:Host p:Path -> Result[String]
+  (String_from_utf8 (self.read p?)).map_err (fn (e) = io_Error_new io_ErrorKind_InvalidData e)
+
+# rs:lib.rs:222
+def Host_write self:Host p:Path data:Array[i64] -> Result[i64]
+  _m7 = self
+  match _m7
+    Host.Local -> write p data
+    Host.Ssh(s) ->
+      mut sf = s.sftp?
+      mut old = (sf.lstat p).ok
+      if old.as_ref.is_some_and (fn (a) = a.is_symlink)
+        return sf.write p data None false
+      mut perm = (old.and_then (fn (a) = a.perm)) |> map (fn (m) = m & 0o7777)
+      mut name = (p.file_name |> map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_default
+      mut tmp = p.with_file_name ".$name.turbine-$id"
+      _m8 = (sf.write tmp data (Some (perm ?? 0o644)) false).and_then (fn (_) = sf.rename tmp p)
+      match _m8
+        Ok ->
+          _mb9 = _m8.unwrap
+          Ok 
+        Err ->
+          sf.remove tmp
+          sf.write p data None false
+
+# rs:lib.rs:248
+def Host_create_new self:Host p:Path data:Array[i64] -> Result[i64]
+  _m10 = self
+  match _m10
+    Host.Local ->
+      (((rs_compat.open_options_new.write true).create_new true).open p?).write_all data
+    Host.Ssh(s) -> s.sftp?.write p data (Some 0o644) true
+
+# rs:lib.rs:259
+def Host_read_dir self:Host p:Path -> Result[Array[Entry]]
+  mut out = match_expr self
+  out.sort_by (fn (a, b) = a.name.cmp b.name)
+  Ok out
+
+# rs:lib.rs:299
+def Host_metadata self:Host p:Path -> Result[Meta]
+  _m12 = self
+  match _m12
+    Host.Container(c) ->
+      if c.owns p
+        c.meta_inside p true
+    Host.Local -> (metadata p) |> map (fn (m) = Meta_of_std m)
+    Host.Ssh(s) -> (s.sftp?.stat p) |> map (fn (a) = Meta_of_attrs a)
+
+# rs:lib.rs:308
+def Host_symlink_metadata self:Host p:Path -> Result[Meta]
+  _m13 = self
+  match _m13
+    Host.Container(c) ->
+      if c.owns p
+        c.meta_inside p false
+    Host.Local -> (symlink_metadata p) |> map (fn (m) = Meta_of_std m)
+    Host.Ssh(s) -> (s.sftp?.lstat p) |> map (fn (a) = Meta_of_attrs a)
+
+# rs:lib.rs:316
+def Host_exists self:Host p:Path -> bool
+  (self.metadata p).is_some
+
+# rs:lib.rs:320
+def Host_is_dir self:Host p:Path -> bool
+  (self.metadata p).is_ok_and (fn (m) = m.is_dir)
+
+# rs:lib.rs:324
+def Host_is_file self:Host p:Path -> bool
+  (self.metadata p).is_ok_and (fn (m) = m.is_file)
+
+# rs:lib.rs:328
+def Host_create_dir self:Host p:Path -> Result[i64]
+  _m14 = self
+  match _m14
+    Host.Local -> create_dir p
+    Host.Ssh(s) -> s.sftp?.mkdir p
+
+# rs:lib.rs:335
+def Host_create_dir_all self:Host p:Path -> Result[i64]
+  _m15 = self
+  match _m15
+    Host.Local -> create_dir_all p
+    Host.Ssh(s) ->
+      mut sf = s.sftp?
+      mut missing = []
+      for a in p.ancestors
+        if a.as_os_str.is_empty or (sf.stat a).is_ok_and (fn (m) = m.is_dir)
+          break
+        missing.push a.to_path_buf
+      for d in missing.rev
+        match sf.mkdir d
+          Err e ->
+            if not ((sf.stat d).is_ok_and (fn (m) = m.is_dir))
+              return Err e
+          _ -> 0
+      Ok 
+
+# rs:lib.rs:359
+def Host_remove_file self:Host p:Path -> Result[i64]
+  _m16 = self
+  match _m16
+    Host.Local -> remove_file p
+    Host.Ssh(s) -> s.sftp?.remove p
+
+# rs:lib.rs:366
+def Host_remove_dir_all self:Host p:Path -> Result[i64]
+  _m17 = self
+  match _m17
+    Host.Local -> remove_dir_all p
+    Host.Ssh(s) ->
+      mut sf = s.sftp?
+      # rs:lib.rs:371
+      def rm sf:Sftp p:Path -> Result[i64]
+        for _for18 in sf.read_dir p?
+          mut name = _for18[0]
+          mut a = _for18[1]
+          mut c = p.join name
+          if a.is_dir
+            rm sf c?
+          else
+            sf.remove c?
+        sf.rmdir p
+
+      rm sf p
+
+# rs:lib.rs:384
+def Host_rename self:Host r_from:Path to:Path -> Result[i64]
+  _m19 = self
+  match _m19
+    Host.Local -> rename r_from to
+    Host.Ssh(s) -> s.sftp?.rename r_from to
+
+# rs:lib.rs:392
+def Host_copy self:Host r_from:Path to:Path -> Result[i64]
+  mut m = self.metadata r_from?
+  if m.is_dir
+    self.create_dir_all to?
+    for e in self.read_dir r_from?
+      self.copy e.path (to.join e.name)?
+    return Ok 
+  _m20 = self
+  match _m20
+    Host.Local -> (copy r_from to) |> map (fn (_) = )
+    Host.Ssh(s) -> s.sftp?.write to (s.sftp?.read r_from?) (m.mode |> map (fn (x) = x & 0o7777)) false
+
+# rs:lib.rs:407
+def Host_canonicalize self:Host p:Path -> Result[Path]
+  _m21 = self
+  match _m21
+    Host.Local -> canonicalize p
+    Host.Ssh(s) -> s.sftp?.realpath p
+
+# rs:lib.rs:420
+def Host_which self:Host name:String path:Option[String] wait:bool -> Option[Path]
+  _m22 = self
+  match _m22
+    Host.Local ->
+      if (Path_new name).is_absolute
+        return (Path_new name).is_file.then (fn () = Path name)
+      mut p = (path |> map r_from).or_else (fn () = var_os "PATH")?
+      ((split_paths p).flat_map (fn (d) = [d.join name, d.join "$name.exe"])).rs_compat.str_find (fn (p) = p.is_file)
+    _ ->
+      mut cache = self.which_cache |> filter (fn (_) = self.is_connected)?
+      mut key = [name, path |> map str_to_string]
+      _if23 = cache.lock.unwrap.get key
+      if _if23.is_some
+        mut v = _if23.unwrap
+        return v
+      if not wait
+        _tup24 = [self, [name], path |> map str_to_string]
+        mut h = _tup24[0]
+        mut names = _tup24[1]
+        mut p = _tup24[2]
+        spawn (fn () = h.prefetch_programs names p.as_deref)
+        return None
+      self.prefetch_programs [name] path
+      (cache.lock.unwrap.get key).flatten
+
+# rs:lib.rs:447
+def Host_which_cache self:Host -> Option[Map[Tuple[String, Option[String]], Option[Path]]]
+  _m25 = self
+  match _m25
+    Host.Local -> None
+    Host.Ssh(s) -> Some s.which
+    Host.Container(c) -> Some c.which
+
+# rs:lib.rs:457
+def Host_prefetch_programs self:Host names:Array[String] path:Option[String] -> i64
+  _opt26 = self.which_cache
+  if _opt26.is_none
+    return 0
+  mut cache = _opt26.unwrap
+  if names.is_empty or not self.is_connected
+    return 0
+  mut text = ""
+  if self.is_windows
+    for chunk in names.chunks 40
+      mut list = (chunk |> map (fn (n) = win_ps_quote n)).join ","
+      mut line = "foreach (\$n in @($list)) { \$c = Get-Command -CommandType Application -Name \$n -ErrorAction SilentlyContinue | Select-Object -First 1; [Console]::Out.WriteLine(\$n + \"`t\" + \$c.Source) }"
+      _if27 = (self.shell line).output
+      if _if27.is_some
+        mut out = _if27.unwrap
+        text += String_from_utf8_lossy out.stdout
+  else
+    mut script = (names |> map (fn (n) = "printf '%s\\t%s\\n' ${quote n} \"\$(command -v ${quote n} 2>/dev/null)\"")).join "; "
+    mut c = self.shell script
+    _if28 = path
+    if _if28.is_some
+      mut p = _if28.unwrap
+      c = c.env "PATH" p
+    _opt29 = c.output
+    if _opt29.is_none
+      return 0
+    mut out = _opt29.unwrap
+    text = (String_from_utf8_lossy out.stdout).into_owned
+  mut w = cache.lock.unwrap
+  for line in text.lines
+    _tup30 = (line.split_once "\t") ?? [line, ""]
+    mut n = _tup30[0]
+    mut p = _tup30[1]
+    mut p = host_path p.trim
+    w.insert [n, path |> map str_to_string] (p.is_absolute.then_some p)
+  for n in names
+    (w.entry [n, path |> map str_to_string]).or_insert None
+
+# rs:lib.rs:495
+def Host_forward_port self:Host port:i64 -> Result[i64]
+  _le31 = self
+  match _le31
+    Host.Ssh(s) -> 0
+    _ ->
+      return Ok 
+  mut s = _le31
+  mut out = ((((((Command_new "ssh").arg "-S").arg s.ctl).args ["-O", "forward", "-L", "127.0.0.1:$port:127.0.0.1:$port"]).args s.args).stdin Stdio_null).output?
+  if out.status.success
+    Ok 
+  else
+    Err (io_Error_other (String_from_utf8_lossy out.stderr).trim)
+
+# rs:lib.rs:508
+def Host_command self:Host program:String -> Cmd
+  Cmd
+    host: self
+    program: program
+    args: []
+    cwd: None
+    env: []
+    line: None
+
+# rs:lib.rs:513
+def Host_shell self:Host line:String -> Cmd
+  if self.is_windows
+    return Cmd { line: (Some line) }
+  ((self.command "sh").arg "-c").arg line
+
+# rs:lib.rs:523
+def Host_terminal_argv self:Host cwd:Path argv:Array[String] -> Array[String]
+  _m32 = self
+  match _m32
+    Host.Local -> argv.to_vec
+    Host.Ssh(s) ->
+      if s.offline
+        ["sh", "-c", "echo " + (quote "Not connected to ${s.host}.") + "; read _"]
+    Host.Container(c) ->
+      if c.offline
+        ["sh", "-c", "echo " + (quote "The dev container ${c.label} isn't up yet.") + "; read _"]
+    Host.Container(c) -> c.terminal_argv cwd argv
+    Host.Ssh(s) ->
+      if s.win.is_some
+        mut run = rs_compat.if_else argv.is_empty "& powershell.exe -NoLogo" ("& " + ((argv |> map (fn (a) = win_ps_quote (win_win_arg a))).join " ") + "")
+        mut script = "${win_setup (Some cwd) []}$run\nexit \$LASTEXITCODE\n"
+        mut v = ["ssh", "-S", s.ctl.to_string_lossy.into_owned, "-o", "ControlMaster=no", "-t"]
+        v.extend s.args
+        v.push "--"
+        v.push (win_remote_command s.win.unwrap script)
+        v
+    Host.Ssh(s) ->
+      mut run = rs_compat.if_else argv.is_empty "exec \"\${SHELL:-sh}\" -l" ("exec " + ((argv |> map (fn (a) = quote a)).join " ") + "")
+      mut inner = "cd ${quote cwd.to_string_lossy} 2>/dev/null; $run"
+      mut v = ["ssh", "-S", s.ctl.to_string_lossy.into_owned, "-o", "ControlMaster=no", "-t"]
+      v.extend s.args
+      v.push "--"
+      v.push "exec sh -c ${quote inner}"
+      v
+
+## The window's host: a Turbine window is one process with one host, set
+## once it's connected. (Its files and programs go there; its settings
+## and caches stay on this machine.)
+# rs:lib.rs:555
+def CURRENT -> RwLock[Option[Host]]
+  rs_compat.default_new None
+## The window's host (this machine until one is set).
+# rs:lib.rs:558
+def current -> Host
+  (CURRENT.read.ok.and_then (fn (h) = h)).unwrap_or_default
+
+## Make `h` the window's host.
+# rs:lib.rs:563
+def set_current h:Host -> i64
+  _if33 = CURRENT.write
+  if _if33.is_some
+    mut c = _if33.unwrap
+    c = Some h
+
+## The window's workspace folders (on its host): the project roots a
+## file's project is found in without asking the host.
+# rs:lib.rs:571
+def WORKSPACE -> RwLock[Array[Path]]
+  rs_compat.default_new []
+# rs:lib.rs:573
+def set_workspace roots:Array[Path] -> i64
+  _if34 = WORKSPACE.write
+  if _if34.is_some
+    mut w = _if34.unwrap
+    w = roots
+
+# rs:lib.rs:579
+def workspace -> Array[Path]
+  (WORKSPACE.read |> map (fn (w) = w)).unwrap_or_default
+
+## A program to run on the window's host.
+# rs:lib.rs:584
+def command program:String -> Cmd
+  current.command program
+
+## A program to run on a host: its arguments, folder and variables; made
+## into a `std::process::Command` (over SSH, an `ssh` that runs it there).
+# rs:lib.rs:591
+struct Cmd
+  host: Host
+  program: String
+  args: Array[String]
+  cwd: Option[Path]
+  env: Array[Array[String]]
+  line: Option[String]
+
+def Cmd_default -> Cmd
+  Cmd
+    program: ""
+    args: []
+    cwd: None
+    env: []
+    line: None
+
+# --- impl Cmd (rs:lib.rs:601) ---
+# rs:lib.rs:602
+def Cmd_arg inout self:Cmd a:String -> Cmd
+  self.args.push a
+  self
+
+# rs:lib.rs:606
+def Cmd_args inout self:Cmd a:I -> Cmd
+  self.args.extend (a |> map Into_into)
+  self
+
+# rs:lib.rs:610
+def Cmd_current_dir inout self:Cmd d:Path -> Cmd
+  self.cwd = Some d
+  self
+
+# rs:lib.rs:614
+def Cmd_env inout self:Cmd k:String v:String -> Cmd
+  self.env.push [k, v]
+  self
+
+# rs:lib.rs:620
+def Cmd_script self:Cmd -> String
+  mut s = ""
+  _if35 = self.cwd
+  if _if35.is_some
+    mut d = _if35.unwrap
+    s += "cd ${quote d.to_string_lossy} || exit 127; "
+  s += "exec"
+  if not self.env.is_empty
+    s += " env"
+    for _for36 in self.env
+      mut k = _for36[0]
+      mut v = _for36[1]
+      s.push " "
+      s += quote "$k=$v"
+  for a in (once self.program).chain self.args
+    s.push " "
+    s += quote a
+  s
+
+# rs:lib.rs:641
+def Cmd_build self:Cmd -> Command
+  _m37 = self.host
+  match _m37
+    Host.Local ->
+      mut c = Command_new self.program
+      c.args self.args
+      _if38 = self.cwd
+      if _if38.is_some
+        mut d = _if38.unwrap
+        c.current_dir d
+      c.envs (self.env |> map (fn (k, v) = [k, v]))
+      c.stdin Stdio_null
+      c
+    Host.Container(c) ->
+      if c.offline
+        mut c2 = Command_new "sh"
+        (c2.arg "-c").arg ("echo " + (quote "The dev container ${c.label} isn't up yet") + " >&2; exit 255")
+        c2.stdin Stdio_null
+        c2
+    Host.Container(c) -> c.exec_cmd None self.script false
+    Host.Ssh(s) ->
+      if s.offline
+        mut c = Command_new "sh"
+        (c.arg "-c").arg ("echo " + (quote "Not connected to ${s.host}") + " >&2; exit 255")
+        c.stdin Stdio_null
+        c
+    Host.Ssh(s) ->
+      if s.win.is_some
+        mut body = match_expr self.line
+        mut script = "${win_setup self.cwd.as_deref self.env}$body"
+        mut c = s.ssh (win_remote_command s.win.unwrap script)
+        c.stdin Stdio_null
+        c
+    Host.Ssh(s) ->
+      mut c = Command_new "ssh"
+      ((((c.arg "-S").arg s.ctl).args ["-o", "ControlMaster=no", "-T"]).args s.args).arg "--"
+      mut path = rs_compat.if_else s.path.is_empty "" "PATH=${quote s.path}; export PATH; "
+      c.arg ("exec sh -c " + (quote "$path${self.script}") + "")
+      c.stdin Stdio_null
+      c
+
+# rs:lib.rs:690
+def Cmd_output self:Cmd -> Result[Output]
+  (self.build.stdin Stdio_null).output
+
+## Quoted for sh (and for the login shells that read sh's single quotes).
+# rs:lib.rs:696
+def quote s:String -> String
+  if not s.is_empty and s.rs_compat.str_chars.all (fn (c) = c.is_ascii_alphanumeric or "-_./:=+@,%".contains c)
+    s
+  else
+    "'" + (s.replace ["'", "'\\''"]) + "'"
+
+## One host: its shared connection, SFTP session, home and PATH.
+# rs:lib.rs:707
+struct Ssh
+  host: String
+  args: Array[String]
+  ctl: Path
+  sftp: Option[Sftp]
+  home: Path
+  path: String
+  which: Map[Tuple[String, Option[String]], Option[Path]]
+  offline: bool
+  system: String
+  win: Option[WinShell]
+
+def Ssh_default -> Ssh
+  Ssh
+    host: ""
+    args: []
+    ctl: ""
+    sftp: None
+    home: ""
+    path: ""
+    offline: false
+    system: ""
+    win: None
+
+# --- impl Ssh (rs:lib.rs:724) ---
+# rs:lib.rs:725
+def Ssh_connect host:String -> Result[Ssh]
+  mut args = split_host host
+  if args.is_empty
+    return Err (io_Error_new io_ErrorKind_InvalidInput "no host given")
+  mut ctl = ctl_path host
+  master ctl args host?
+  mut s = Ssh
+    host: host
+    args: args
+    ctl: ctl
+    sftp: (rs_compat.mutex_new None)
+    home: (Path "/")
+    path: ""
+    system: ""
+    which: Mutex_default
+    offline: false
+    win: None
+  mut probe = "uname -sm 2>/dev/null || echo unknown; printf '%s\\n' \"\$HOME\"; p=\$(\"\${SHELL:-sh}\" -lc 'printf \"%s\" \"\$PATH\"' 2>/dev/null </dev/null); case \"\$p\" in /*) printf '%s\\n' \"\$p\";; *) printf '%s\\n' \"\$PATH\";; esac"
+  mut c = Command_new "ssh"
+  (((((c.arg "-S").arg s.ctl).args ["-o", "ControlMaster=no", "-T"]).args s.args).arg "--").arg "exec sh -c ${quote probe}"
+  mut out = (c.stdin Stdio_null).output?
+  mut text = String_from_utf8_lossy out.stdout
+  mut lines = text.lines
+  s.system = (lines.next ?? "").trim
+  if ((not out.status.success or s.system.is_empty) or (s.system == "unknown")) or s.system.starts_with "exec "
+    mut probe = "${win.PRELUDE}[Console]::Out.WriteLine('Windows ' + \$env:PROCESSOR_ARCHITECTURE); [Console]::Out.WriteLine(\$HOME); [Console]::Out.WriteLine(\$env:PATH)\n"
+    for shell in [win_WinShell_PowerShell, win_WinShell_Cmd]
+      _opt39 = ((s.ssh (win_remote_command shell probe)).stdin Stdio_null).output
+      if _opt39.is_none
+        continue
+      mut o = _opt39.unwrap
+      mut text = String_from_utf8_lossy o.stdout
+      mut lines = text.lines
+      _opt40 = lines.next |> filter (fn (l) = l.starts_with "Windows ")
+      if _opt40.is_none
+        continue
+      mut sys = _opt40.unwrap
+      s.system = sys.trim
+      s.home = host_path (lines.next ?? "C:\\")
+      s.path = (lines.next ?? "").trim
+      s.win = Some shell
+      s.sftp?
+      return Ok s
+    return Err (io_Error_other "$host doesn't run commands the way Turbine needs (a Unix shell, or Windows' PowerShell): ${(String_from_utf8_lossy out.stderr).trim}")
+  _if41 = lines.next |> filter (fn (h) = h.starts_with "/")
+  if _if41.is_some
+    mut h = _if41.unwrap
+    s.home = Path h.trim
+  s.path = (lines.next ?? "").trim
+  s.sftp?
+  Ok s
+
+# rs:lib.rs:767
+def Ssh_ssh self:Ssh remote:String -> Command
+  mut c = Command_new "ssh"
+  (((((c.arg "-S").arg self.ctl).args ["-o", "ControlMaster=no", "-T"]).args self.args).arg "--").arg remote
+  c
+
+# rs:lib.rs:775
+def Ssh_sftp self:Ssh -> Result[Sftp]
+  if self.offline
+    return Err (io_Error_new io_ErrorKind_NotConnected "not connected to ${self.host}")
+  mut g = self.sftp.lock.unwrap
+  _if42 = g.as_ref |> filter (fn (s) = s.alive)
+  if _if42.is_some
+    mut s = _if42.unwrap
+    return Ok s
+  master self.ctl self.args self.host?
+  mut c = Command_new "ssh"
+  ((((c.arg "-S").arg self.ctl).args ["-o", "ControlMaster=no", "-s"]).args self.args).arg "sftp"
+  ((c.stdin Stdio_piped).stdout Stdio_piped).stderr Stdio_null
+  mut s = Arc_new (sftp_Sftp_start c.spawn??)
+  g = Some s
+  Ok s
+
+## ssh's arguments for a host as typed ("-p 2222 me@box": split on spaces,
+## quotes kept together).
+# rs:lib.rs:795
+def split_host host:String -> Array[String]
+  mut out = []
+  mut cur = ""
+  mut q: Option[String] = None
+  mut any = false
+  for c in host.rs_compat.str_chars
+    _m43 = [q, c]
+    match _m43
+      _ ->
+        mut x = _m43[0].unwrap
+        mut c = _m43[1]
+        if ((_m43[0].is_some)) and (c == x)
+          q = None
+      _ ->
+        mut c = _m43[1]
+        if (_m43[0].is_some)
+          cur.push c
+      _ ->
+        if (_m43[0].is_none) and (_m43[1] == "'")
+          q = Some c
+          any = true
+      _ ->
+        mut c = _m43[1]
+        if ((_m43[0].is_none)) and (c.is_whitespace)
+          if not cur.is_empty or any
+            out.push (take cur)
+          any = false
+      _ ->
+        mut c = _m43[1]
+        if (_m43[0].is_none)
+          cur.push c
+  if not cur.is_empty or any
+    out.push cur
+  out
+
+## The shared connection's socket: short (a socket's path is limited to
+## about 100 bytes), private.
+# rs:lib.rs:825
+def ctl_path host:String -> Path
+  mut h = rs_compat.default_new
+  host.hash h
+  mut base = (((var_os "XDG_RUNTIME_DIR") |> map Path).unwrap_or_else temp_dir).join "turbine-ssh"
+  create_dir_all base
+  if true
+    set_permissions base (from_mode 0o700)
+  mut name = "${h.finish & 0xffffffffffff}.ctl"
+  mut p = base.join name
+  if p.as_os_str.length <= 80
+    return p
+  mut uid = libc.getuid
+  mut short = Path "/tmp/turbine-ssh-$uid"
+  create_dir_all short
+  if true
+    set_permissions short (from_mode 0o700)
+  short.join name
+
+# rs:lib.rs:854
+def master_up ctl:Path args:Array[String] -> bool
+  mut c = Command_new "ssh"
+  (((c.arg "-S").arg ctl).args ["-O", "check"]).args args
+  ((c.stdin Stdio_null).stdout Stdio_null).stderr Stdio_null
+  c.status.is_ok_and (fn (s) = s.success)
+
+## The shared connection, started when it isn't up. (A password, if one's
+## needed, is asked for through SSH_ASKPASS: there's no terminal here.)
+# rs:lib.rs:863
+def master ctl:Path args:Array[String] host:String -> Result[i64]
+  if master_up ctl args
+    return Ok 
+  remove_file ctl
+  mut c = Command_new "ssh"
+  c.args ["-M", "-N", "-o", "ControlPersist=no", "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=4"]
+  ((c.arg "-S").arg ctl).args args
+  ((c.stdin Stdio_null).stdout Stdio_null).stderr Stdio_piped
+  c.pre_exec fn ()
+    libc.setsid
+    Ok 
+  mut child = c.spawn.map_err (fn (e) = io_Error_other "Couldn't run ssh: $e")?
+  mut start = rs_compat.now
+  while true
+    if master_up ctl args
+      break
+    _if44 = child.try_wait
+    if _if44.is_some
+      mut err = ""
+      _if45 = child.stderr.take
+      if _if45.is_some
+        mut e = _if45.unwrap
+        e.read_to_string err
+      return Err (io_Error_other "ssh $host failed ($st): ${err.trim}")
+    if start.elapsed > rs_compat.Duration_from_secs 90
+      child.kill
+      return Err (io_Error_new io_ErrorKind_TimedOut "ssh $host: no connection after 90 seconds")
+    sleep (rs_compat.Duration_from_millis 50)
+  drop child.stderr.take
+  spawn (fn () = child.wait)
+  Ok 
+
+## The hosts in ~/.ssh/config (not patterns), for picking one.
+# rs:lib.rs:909
+def config_hosts -> Array[String]
+  mut home = ((var_os "HOME") |> map Path).unwrap_or_default
+  mut out = []
+  # rs:lib.rs:912
+  def read p:Path home:Path inout out:Array[String] depth:i64 -> i64
+    _opt46 = read_to_string p
+    if _opt46.is_none
+      return 0
+    mut t = _opt46.unwrap
+    for l in t.lines
+      mut l = l.trim
+      mut it = l.splitn 2 char_is_whitespace
+      mut key = (it.next ?? "").to_lower
+      mut rest = (it.next ?? "").trim
+      if key == "host"
+        for h in rest.split_whitespace
+          if not (h.contains ["*", "?", "!"]) and not (out.any (fn (x) = x == h))
+            out.push h
+      elif (key == "include") and (depth < 4)
+        for pat in rest.split_whitespace
+          mut pat = rs_compat.if_else (pat.rs_compat.str_strip_prefix "~/".is_some) (home.join (pat.rs_compat.str_strip_prefix "~/".unwrap)) (rs_compat.if_else (pat.starts_with "/") (Path pat) ((home.join ".ssh").join pat))
+          if pat.file_name.is_some_and (fn (n) = n == "*")
+            _if47 = read_dir (pat.parent ?? Path_new "/")
+            if _if47.is_some
+              mut rd = _if47.unwrap
+              mut fs: Array[Path] = rd.flatten |> map (fn (e) = e.path)
+              fs.sort
+              for f in fs
+                read f home out (depth + 1)
+          else
+            read pat home out (depth + 1)
+
+  read (home.join ".ssh/config") home out 0
+  out
+
+# --- mod tests (rs:lib.rs:949) ---
+# use super::*
+# rs:lib.rs:953
+def quoting_and_hosts -> i64
+  assert_eq_macro (quote "a/b.rs") "a/b.rs"
+  assert_eq_macro (quote "it's") "'it'\\''s'"
+  assert_eq_macro (quote "") "''"
+  assert_eq_macro (split_host "-p 2222 'me@box'") ["-p", "2222", "me@box"]
+  mut c = ((((Host.Local.command "cargo").arg "test").arg "a b").current_dir "/x y").env "K" "1 2"
+  assert_eq_macro c.script "cd '/x y' || exit 127; exec env 'K=1 2' cargo test 'a b'"
+
+# rs:lib.rs:963
+def local_files -> i64
+  mut d = temp_dir.join "turbine-host-$id"
+  remove_dir_all d
+  mut h = Host.Local
+  (h.create_dir_all (d.join "a/b")).unwrap
+  (h.write (d.join "a/f.txt") "hi").unwrap
+  assert_macro (h.create_new (d.join "a/f.txt") "no").is_none
+  mut names = (h.read_dir (d.join "a")).unwrap |> map (fn (e) = e.name)
+  assert_eq_macro names ["b", "f.txt"]
+  (h.copy (d.join "a") (d.join "c")).unwrap
+  assert_eq_macro (h.read (d.join "c/f.txt")).unwrap "hi"
+  (h.remove_dir_all d).unwrap
+
+## Over `ssh localhost` (needs a key it can use without asking):
+## `cargo test -p turbine-host -- --ignored`.
+# rs:lib.rs:981
+def over_ssh_localhost -> i64
+  mut h = (Host_connect "localhost").unwrap
+  mut d = temp_dir.join "turbine-host-ssh-$id"
+  remove_dir_all d
+  (h.create_dir_all (d.join "a/b")).unwrap
+  assert_macro (metadata (d.join "a/b")).unwrap.is_dir
+  mut big = (0..300000).flat_map (fn (i) = i.to_le_bytes)
+  (h.write (d.join "a/big.bin") big).unwrap
+  assert_eq_macro (read (d.join "a/big.bin")).unwrap big
+  assert_eq_macro (h.read (d.join "a/big.bin")).unwrap big
+  if true
+    (set_permissions (d.join "a/big.bin") (from_mode 0o755)).unwrap
+    (h.write (d.join "a/big.bin") "small").unwrap
+    assert_eq_macro ((metadata (d.join "a/big.bin")).unwrap.permissions.mode & 0o777) 0o755
+  (h.write (d.join "a/empty") "").unwrap
+  assert_eq_macro (h.read (d.join "a/empty")).unwrap ""
+  mut es = (h.read_dir (d.join "a")).unwrap
+  assert_eq_macro (es |> map (fn (e) = [e.name, e.meta.is_dir])) [["b", true], ["big.bin", false], ["empty", false]]
+  assert_eq_macro (h.metadata (d.join "a/big.bin")).unwrap.len 5
+  assert_macro ((h.read (d.join "nope")).unwrap_err.kind == io_ErrorKind_NotFound)
+  (h.rename (d.join "a/empty") (d.join "a/big.bin")).unwrap
+  assert_eq_macro (h.read (d.join "a/big.bin")).unwrap ""
+  (h.copy (d.join "a") (d.join "c")).unwrap
+  assert_macro (d.join "c/b").is_dir
+  assert_eq_macro (h.canonicalize (d.join "a/../c")).unwrap (canonicalize (d.join "c")).unwrap
+  mut out = (((((((h.command "sh").arg "-c").arg "pwd; echo \"\$K\"; cat").current_dir d).env "K" "it's").build.stdin Stdio_piped).stdout Stdio_piped).spawn.and_then fn (c_in)
+    mut c = c_in
+    c.stdin.take.unwrap.write_all "piped"?
+    c.wait_with_output
+  mut out = out.unwrap
+  assert_eq_macro (String_from_utf8_lossy out.stdout) "${(canonicalize d).unwrap.display}\nit's\npiped"
+  (h.remove_dir_all d).unwrap
+  assert_macro (not d.exists)
+
+## Over SSH to a Windows host (`TURBINE_TEST_WINDOWS_HOST=me@box`,
+## a key it can use without asking): `cargo test -p turbine-host -- --ignored windows`.
+## It works in a folder of its own in the host's temp folder.
+# rs:lib.rs:1028
+def over_ssh_windows -> i64
+  _opt48 = (var "TURBINE_TEST_WINDOWS_HOST").ok
+  if _opt48.is_none
+    return 0
+  mut host = _opt48.unwrap
+  mut h = (Host_connect host).unwrap
+  assert_macro h.is_windows "{:?}" h
+  mut home = h.home
+  assert_macro (home.to_string_lossy.starts_with "/C:/") "{}" home.display
+  mut d = home.join "AppData/Local/Temp/turbine-test-$id"
+  (h.create_dir_all (d.join "a b/c")).unwrap
+  assert_macro (h.is_dir (d.join "a b/c"))
+  (h.write (d.join "a b/f.txt") "one\r\n").unwrap
+  (h.write (d.join "a b/f.txt") "two\r\n").unwrap
+  assert_eq_macro (h.read (d.join "a b/f.txt")).unwrap "two\r\n"
+  mut names = (h.read_dir (d.join "a b")).unwrap |> map (fn (e) = e.name)
+  assert_eq_macro names ["c", "f.txt"]
+  (h.write (d.join "args.ps1") "foreach (\$a in \$args) { [Console]::Out.WriteLine('[' + \$a + ']') }\n[Console]::Out.WriteLine((Get-Location).Path)\n[Console]::Out.WriteLine(\$env:K)\n[Console]::Out.WriteLine([Console]::In.ReadToEnd())\nexit 7\n").unwrap
+  mut out = ((((h.command "powershell.exe").args ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]).arg (d.join "args.ps1").to_string_lossy).args ["a b", "it's", "", "x\\"]).arg (d.join "a b").to_string_lossy.current_dir (d.join "a b").env "K" "v w".build.stdin Stdio_piped.stdout Stdio_piped.stderr Stdio_piped.spawn.and_then fn (c_in)
+    mut c = c_in
+    c.stdin.take.unwrap.write_all "piped in"?
+    c.wait_with_output.unwrap
+  mut text = (String_from_utf8_lossy out.stdout).replace ["\r\n", "\n"]
+  mut dir = win_win_path_of (d.join "a b")
+  assert_eq_macro text.trim_end "[a b]\n[it's]\n[]\n[x\\]\n[$dir]\n$dir\nv w\npiped in" "stderr: {}" (String_from_utf8_lossy out.stderr)
+  assert_eq_macro out.status.code (Some 7)
+  mut o = ((h.shell "Write-Output ('x' * 3); cmd /c exit 4").current_dir d).output.unwrap
+  assert_eq_macro (String_from_utf8_lossy o.stdout).trim "xxx"
+  assert_eq_macro o.status.code (Some 4)
+  assert_eq_macro (h.command "no-such-program").output.unwrap.status.code (Some 127)
+  mut cmd = (h.which "cmd" None true).unwrap
+  assert_macro (cmd.to_string_lossy.to_lower.ends_with "/system32/cmd.exe") "{}" cmd.display
+  assert_eq_macro (h.which "no-such-program" None true) None
+  (h.write (d.join "hi.cmd") "@echo hi %1\r\n").unwrap
+  mut o = ((h.command (d.join "hi.cmd").to_string_lossy).arg "there").output.unwrap
+  assert_eq_macro (String_from_utf8_lossy o.stdout).trim "hi there"
+  (h.recycle (d.join "a b/f.txt")).unwrap
+  assert_macro (not (h.exists (d.join "a b/f.txt")))
+  (h.remove_dir_all d).unwrap
+  assert_macro (not (h.exists d))
+

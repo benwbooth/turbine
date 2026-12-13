@@ -1,0 +1,367 @@
+## `turbine serve`: HTTP server with token authentication, JSON API, BenUI HTML & interactive web workbench
+import env
+import ffi
+import fs
+import json
+import net
+import string
+import surface
+import ui
+import vim
+import workbench
+
+def _parse_host_port addr:String -> Array[String]
+  idx = str_rfind addr ":"
+  if idx <= 0
+    return ["127.0.0.1", "8790"]
+  [addr[0:idx], addr[(idx + 1):]]
+
+def _bound_port fd:i64 fallback:i64 -> i64
+  mut p = fallback
+  unsafe
+    h = ffi.dlopen ""
+    fn_gsn = ffi.dlsym h "getsockname"
+    if fn_gsn != 0
+      addr = ffi.alloc 32
+      alen = ffi.alloc 8
+      ffi.write_i32 alen 0 16
+      rc = (ffi.call3 fn_gsn fd addr alen) & 4294967295
+      if rc == 0
+        hi = ffi.read_u8 addr 2
+        lo = ffi.read_u8 addr 3
+        p = (hi * 256) + lo
+      ffi.free addr
+      ffi.free alen
+  p
+
+def _random_token -> String
+  fixed = env.get_env_or "TURBINE_WEB_TOKEN" ""
+  if not fixed.trim.is_empty
+    return fixed.trim
+  mut tok = ""
+  unsafe
+    h = ffi.dlopen ""
+    fn_open = ffi.dlsym h "open"
+    fn_read = ffi.dlsym h "read"
+    fn_close = ffi.dlsym h "close"
+    fd = ffi.call3 fn_open (ffi.cstr "/dev/urandom") 0 0
+    if fd >= 0
+      buf = ffi.alloc 16
+      n = ffi.call3 fn_read fd buf 16
+      _ = ffi.call1 fn_close fd
+      if n == 16
+        digits = "0123456789abcdef"
+        mut i: i64 = 0
+        while i < 16
+          b = ffi.read_u8 buf i
+          tok += str_from_byte (str_byte_at digits ((b >> 4) & 15))
+          tok += str_from_byte (str_byte_at digits (b & 15))
+          i += 1
+      ffi.free buf
+  if tok.is_empty
+    tok = "74757262696e65303030303030303031"
+  tok
+
+def _hex_val b:i64 -> i64
+  if b >= 48 and b <= 57
+    return b - 48
+  if b >= 65 and b <= 70
+    return b - 55
+  if b >= 97 and b <= 102
+    return b - 87
+  -1
+
+def _url_decode s:String -> String
+  mut out = ""
+  n = s.length
+  mut i: i64 = 0
+  while i < n
+    b = str_byte_at s i
+    if b == 43
+      out += " "
+      i += 1
+    elif b == 37 and i + 2 < n
+      hi = _hex_val (str_byte_at s (i + 1))
+      lo = _hex_val (str_byte_at s (i + 2))
+      if hi >= 0 and lo >= 0
+        out += str_from_byte (hi * 16 + lo)
+        i += 3
+      else
+        out += "%"
+        i += 1
+    else
+      out += s[i:(i + 1)]
+      i += 1
+  out
+
+def _query_param query:String key:String -> String
+  if query.is_empty
+    return ""
+  parts = string.split query "&"
+  prefix = "${key}="
+  for kv in parts
+    if kv.starts_with prefix
+      return _url_decode kv[prefix.length:]
+  ""
+
+def _cookie_token req:String -> String
+  for line in req.lines
+    t = line.trim
+    lo = string.to_ascii_lower t
+    if lo.starts_with "cookie:"
+      rest = t[7:].trim
+      pairs = string.split rest ";"
+      for p in pairs
+        kv = p.trim
+        if kv.starts_with "turbine_token="
+          return kv[14:].trim
+  ""
+
+def _parse_req_target req:String -> Array[String]
+  mut method = "GET"
+  mut target = "/"
+  for line in req.lines
+    t = line.trim
+    if not t.is_empty
+      sp1 = string.index_of t " "
+      if sp1 > 0
+        method = t[0:sp1]
+        rest = t[(sp1 + 1):]
+        sp2 = string.index_of rest " "
+        if sp2 > 0
+          target = rest[0:sp2]
+        else
+          target = rest
+      break
+  qpos = string.index_of target "?"
+  if qpos >= 0
+    return [method, target[0:qpos], target[(qpos + 1):]]
+  [method, target, ""]
+
+def _html_esc s:String -> String
+  mut out = s
+  out = string.replace_all out ["&", "&amp;", "<", "&lt;", ">", "&gt;", "\"", "&quot;"]
+  out
+
+def _build_signin_html wrong:bool -> String
+  mut note = ""
+  if wrong
+    note = "<p class=wrong>That isn't the token.</p>"
+  "<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\"><title>Turbine</title><style>body{background:#0000aa;color:#fff;font:16px monospace;display:flex;min-height:100vh;margin:0;align-items:center;justify-content:center}form{background:#aaa;color:#000;padding:20px 28px;border:3px double #fff;box-shadow:8px 8px #000}h1{font-size:16px;margin:0 0 12px}input{font:16px monospace;width:22em;padding:4px}button{font:16px monospace;margin-top:12px;padding:2px 14px}.wrong{color:#a00}</style></head><body><form method=get action=/><h1>Turbine</h1>${note}<label>Token<br><input name=token type=password autofocus></label><br><button>Sign in</button><p>Enter the token printed by <code>turbine serve</code> or <code>TURBINE_WEB_TOKEN</code>.</p></form></body></html>"
+
+def _build_ui_tree_html wb:workbench.Workbench -> String
+  mut active_title = "Untitled"
+  mut active_lang = "Plain Text"
+  mut line_cnt: i64 = 0
+  if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
+    d = wb.docs[wb.active_doc]
+    active_title = d.title
+    active_lang = d.language
+    line_cnt = d.lines.length
+  mut doc_btns: Array[El] = []
+  mut i: i64 = 0
+  for d in wb.docs
+    doc_btns.push (ui.Button "${d.title}" primary=(i == wb.active_doc) action="open:$i")
+    i += 1
+  root = ui.Column spacing=12 pad=16 children:[
+    ui.Row spacing=10 children:[
+      ui.Label "Turbine Web IDE" size=18 bold=true,
+      ui.Label "Workspace: ${wb.workspace_dir}" size=12
+    ],
+    ui.Card pad=12 spacing=8 children:[
+      ui.Label "Active: $active_title ($active_lang, $line_cnt lines)" size=14 bold=true,
+      ui.Label "Status: ${wb.status_msg} | Keymap: ${vim.vim_mode_badge wb.vim} | Diagnostics: ${wb.lsp.diagnostics.length}" size=12,
+      ui.Row spacing=8 children:doc_btns
+    ],
+    ui.Row spacing=8 children:[
+      ui.Button "Run Check" primary=true action="cmd:run.check",
+      ui.Button "AI Demo" action="cmd:ai.demo",
+      ui.Button "New File" action="cmd:file.new",
+      ui.Button "Toggle Explorer" action="cmd:view.explorer"
+    ]
+  ]
+  tree = ui.build root 960 640
+  ui.render_html tree "Turbine Web UI"
+
+def _build_state_json wb:workbench.Workbench cols:i64 rows:i64 -> String
+  mut title = "Untitled"
+  mut lang = "Plain Text"
+  mut cur_line: i64 = 1
+  mut cur_col: i64 = 1
+  if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
+    d = wb.docs[wb.active_doc]
+    title = d.title
+    lang = d.language
+    cur_line = d.cursor_line + 1
+    cur_col = d.cursor_col + 1
+  mut doc_items: Array[String] = []
+  mut di: i64 = 0
+  for d in wb.docs
+    doc_items.push (json.obj [
+      json.kv_int "idx" di,
+      json.kv "title" d.title,
+      json.kv "lang" d.language,
+      json.kv_bool "dirty" d.dirty
+    ])
+    di += 1
+  mut ai_items: Array[String] = []
+  for m in wb.ai.messages
+    ai_items.push (json.obj [
+      json.kv "role" m.role,
+      json.kv "text" m.text
+    ])
+  surf = workbench.wb_render_surface wb cols rows
+  scr = surface.surface_to_text surf
+  json.obj [
+    json.kv_bool "ok" true,
+    json.kv "title" title,
+    json.kv "lang" lang,
+    json.kv "keymap" wb.vim.keymap,
+    json.kv "mode" (vim.vim_mode_badge wb.vim),
+    json.kv "status" wb.status_msg,
+    json.kv_int "cursor_line" cur_line,
+    json.kv_int "cursor_col" cur_col,
+    json.kv_int "active_doc" wb.active_doc,
+    json.kv "panel_tab" wb.panel_tab,
+    json.kv_bool "show_explorer" wb.show_explorer,
+    json.kv_bool "show_panel" wb.show_panel,
+    json.kv_bool "show_ai" wb.show_ai,
+    json.kv_int "diagnostics" wb.lsp.diagnostics.length,
+    "\"docs\":${json.arr doc_items}",
+    "\"ai_messages\":${json.arr ai_items}",
+    json.kv "screen" scr
+  ]
+
+def _build_web_html wb:workbench.Workbench tok:String -> String
+  surf = workbench.wb_render_surface wb 120 34
+  txt = _html_esc (surface.surface_to_text surf)
+  st_json = _build_state_json wb 120 34
+  mut html = "<!doctype html><html lang='en'><head><meta charset='utf-8'><title>Turbine Web</title><style>"
+  html += "html,body{margin:0;height:100%;background:#0e1116;color:#d8dce4;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;display:flex;flex-direction:column}"
+  html += ".menubar{display:flex;gap:8px;align-items:center;background:#161b24;border-bottom:1px solid #2b3240;padding:6px 10px;font-size:12px}"
+  html += ".mbtn{background:#212836;color:#d8dce4;border:1px solid #343d4f;border-radius:6px;padding:3px 9px;cursor:pointer;font:inherit}"
+  html += ".mbtn:hover{background:#2c3649}.mbtn.pri{background:#1878e0;border-color:#3a92f5;color:#fff}"
+  html += ".tabs{display:flex;gap:4px;background:#12161e;border-bottom:1px solid #242a36;padding:4px 10px;overflow-x:auto}"
+  html += ".tab{background:#1a202b;color:#9aa6bc;border:1px solid #293140;border-radius:6px;padding:3px 10px;cursor:pointer;font-size:12px}"
+  html += ".tab.act{background:#232b3a;color:#fff;border-color:#4989e8}"
+  html += ".main{flex:1;display:flex;min-height:0;padding:8px;gap:8px}"
+  html += ".screen-wrap{flex:1;background:#0b0d12;border:1px solid #2b3240;border-radius:8px;padding:10px;overflow:auto;outline:none}"
+  html += "pre#screen{margin:0;font-size:13px;line-height:1.25;white-space:pre;color:#d8dce4}"
+  html += ".side{width:280px;background:#131720;border:1px solid #2b3240;border-radius:8px;padding:10px;display:flex;flex-direction:column;gap:8px;font-size:12px}"
+  html += ".msg{background:#1b212e;border:1px solid #2c3547;border-radius:6px;padding:6px 8px;white-space:pre-wrap}"
+  html += ".status{display:flex;justify-content:space-between;background:#161b24;border-top:1px solid #2b3240;padding:4px 10px;font-size:12px;color:#9cb0ce}"
+  html += "</style></head><body>"
+  html += "<div class='menubar'><strong>Turbine</strong>"
+  html += "<button class='mbtn' onclick=\"runCmd('file.new')\">New</button>"
+  html += "<button class='mbtn' onclick=\"runCmd('file.save')\">Save</button>"
+  html += "<button class='mbtn' onclick=\"runCmd('view.explorer')\">Explorer</button>"
+  html += "<button class='mbtn' onclick=\"runCmd('view.terminal')\">Terminal</button>"
+  html += "<button class='mbtn' onclick=\"runCmd('view.ai')\">AI Chat</button>"
+  html += "<button class='mbtn' onclick=\"runCmd('options.keymap')\">Keymap</button>"
+  html += "<button class='mbtn pri' onclick=\"runCmd('run.check')\">Check</button>"
+  html += "<button class='mbtn pri' onclick=\"runCmd('ai.demo')\">AI Demo</button>"
+  html += "<a class='mbtn' style='text-decoration:none' href='/api/ui?token=${tok}'>BenUI HTML</a>"
+  html += "</div><div class='tabs' id='tabs'></div>"
+  html += "<div class='main'><div class='screen-wrap' tabindex='0' id='stage'><pre id='screen'>$txt</pre></div>"
+  html += "<div class='side'><strong>AI Assistant &amp; Diagnostics</strong><div id='ailog' style='flex:1;overflow:auto;display:flex;flex-direction:column;gap:6px'></div></div></div>"
+  html += "<div class='status'><span id='st-left'>Ready</span><span id='st-right'>CUA</span></div>"
+  html += "<script>"
+  html += "var TOK='${tok}';var INIT=$st_json;"
+  html += "function applyState(s){if(!s||!s.ok)return;document.getElementById('screen').textContent=s.screen;"
+  html += "document.getElementById('st-left').textContent=s.status+' | Diagnostics: '+s.diagnostics;"
+  html += "document.getElementById('st-right').textContent=s.mode+' | Ln '+s.cursor_line+', Col '+s.cursor_col+' | '+s.lang;"
+  html += "var tabs=document.getElementById('tabs');tabs.innerHTML='';"
+  html += "for(var i=0;i<s.docs.length;i++){(function(d){var b=document.createElement('button');b.className='tab'+(d.idx===s.active_doc?' act':'');"
+  html += "b.textContent=d.title+(d.dirty?' *':'');b.onclick=function(){openTab(d.idx);};tabs.appendChild(b);})(s.docs[i]);}"
+  html += "var ai=document.getElementById('ailog');ai.innerHTML='';"
+  html += "for(var j=0;j<s.ai_messages.length;j++){var m=document.createElement('div');m.className='msg';m.textContent=s.ai_messages[j].role+': '+s.ai_messages[j].text;ai.appendChild(m);}}"
+  html += "function runCmd(c){fetch('/api/cmd?token='+encodeURIComponent(TOK)+'&c='+encodeURIComponent(c)).then(function(r){return r.json();}).then(applyState);}"
+  html += "function openTab(idx){fetch('/api/open?token='+encodeURIComponent(TOK)+'&idx='+idx).then(function(r){return r.json();}).then(applyState);}"
+  html += "function sendKey(k){fetch('/api/key?token='+encodeURIComponent(TOK)+'&k='+encodeURIComponent(k)).then(function(r){return r.json();}).then(applyState);}"
+  html += "document.getElementById('stage').addEventListener('keydown',function(e){if(e.ctrlKey||e.metaKey||e.altKey)return;var k=e.key;"
+  html += "if(k==='ArrowUp')k='Up';else if(k==='ArrowDown')k='Down';else if(k==='ArrowLeft')k='Left';else if(k==='ArrowRight')k='Right';else if(k==='Escape')k='Esc';"
+  html += "if(k.length===1||k==='Enter'||k==='Backspace'||k==='Delete'||k==='Tab'||k==='Up'||k==='Down'||k==='Left'||k==='Right'||k==='Esc'||k==='Home'||k==='End'){e.preventDefault();sendKey(k);}});"
+  html += "applyState(INIT);</script></body></html>"
+  html
+
+def _send_http fd:i64 status:String ctype:String body:String cookie:String="" -> ()
+  mut extra = ""
+  if not cookie.is_empty
+    extra = "Set-Cookie: $cookie\r\n"
+  hdr = "HTTP/1.1 $status\r\nContent-Type: $ctype\r\nContent-Length: ${body.length}\r\nCache-Control: no-store\r\n${extra}Connection: close\r\n\r\n"
+  _ = net.net_write fd "$hdr$body"
+
+def web_serve addr:String inout wb:workbench.Workbench -> i64
+  hp = _parse_host_port addr
+  host = hp[0]
+  req_port = string.parse_i64 hp[1] 8790
+  lr = net.net_listen host req_port
+  if lr.is_err
+    print "turbine: failed to bind $addr: ${lr.error.message}"
+    return 1
+  lfd = lr.value_or -1
+  port = _bound_port lfd req_port
+  tok = _random_token
+  mut show_host = host
+  if show_host == "0.0.0.0" or show_host.is_empty
+    show_host = "localhost"
+  print "turbine: serving on http://$show_host:$port/?token=$tok"
+  unsafe
+    h = ffi.dlopen ""
+    fn_fflush = ffi.dlsym h "fflush"
+    if fn_fflush != 0
+      _ = ffi.call1 fn_fflush 0
+  while not wb.should_quit
+    ar = net.net_accept lfd
+    if ar.is_err
+      break
+    cfd = ar.value_or -1
+    if cfd >= 0
+      req = net.net_read cfd 16384
+      rt = _parse_req_target req
+      path = rt[1]
+      query = rt[2]
+      q_tok = _query_param query "token"
+      c_tok = _cookie_token req
+      authorized = (q_tok == tok) or (c_tok == tok)
+      if not authorized
+        _send_http cfd "401 Unauthorized" "text/html; charset=utf-8" (_build_signin_html (not q_tok.is_empty))
+      elif path == "/" or path == "/index.html"
+        cookie = "turbine_token=$tok; Path=/; HttpOnly; SameSite=Strict"
+        _send_http cfd "200 OK" "text/html; charset=utf-8" (_build_web_html wb tok) cookie
+      elif path == "/api/ui"
+        _send_http cfd "200 OK" "text/html; charset=utf-8" (_build_ui_tree_html wb)
+      elif path == "/api/state"
+        cols = string.parse_i64 (_query_param query "cols") 120
+        rows = string.parse_i64 (_query_param query "rows") 34
+        _send_http cfd "200 OK" "application/json; charset=utf-8" (_build_state_json wb cols rows)
+      elif path == "/api/cmd"
+        cmd = _query_param query "c"
+        if not cmd.is_empty
+          workbench.wb_exec_command wb cmd
+        _send_http cfd "200 OK" "application/json; charset=utf-8" (_build_state_json wb 120 34)
+      elif path == "/api/key"
+        key = _query_param query "k"
+        if not key.is_empty
+          workbench.wb_handle_key wb key
+        _send_http cfd "200 OK" "application/json; charset=utf-8" (_build_state_json wb 120 34)
+      elif path == "/api/open"
+        idx_s = _query_param query "idx"
+        fpath = _query_param query "path"
+        if not fpath.is_empty
+          workbench.wb_open_file wb fpath
+        elif not idx_s.is_empty
+          idx = string.parse_i64 idx_s -1
+          if idx >= 0 and idx < wb.docs.length
+            wb.active_doc = idx
+            wb.editor_scroll_y = 0
+            workbench.wb_refresh_outline wb
+        _send_http cfd "200 OK" "application/json; charset=utf-8" (_build_state_json wb 120 34)
+      elif path == "/api/quit"
+        wb.should_quit = true
+        _send_http cfd "200 OK" "application/json; charset=utf-8" "{\"ok\":true,\"quit\":true}"
+      else
+        _send_http cfd "404 Not Found" "text/plain" "404 Not Found"
+      net.net_close cfd
+  net.net_close lfd
+  0

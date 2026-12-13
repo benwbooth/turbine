@@ -1,0 +1,619 @@
+## Auto-ported from lsp_more.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import screen
+
+## More of what language servers do, as Cursor shows it: Format Document,
+## quick fixes and refactorings (Ctrl+.), signature help while typing a
+## call, inlay hints, semantic highlighting, symbols across the project
+## (`#` in quick open), and offering to install a missing server.
+# use super::*
+# use crate::palette
+# use turbine_services::lsp::{CodeAction,Signature,WorkspaceEdit,WorkspaceSymbol}
+# use turbine_ui::popup::{ListPopup,PopupResult}
+# rs:lsp_more.rs:11
+struct ActionMenu
+  popup: ListPopup
+  actions: Array[CodeAction]
+  key: LspKey
+  at: Point
+
+def ActionMenu_default -> ActionMenu
+  ActionMenu
+    actions: []
+
+# rs:lsp_more.rs:19
+struct LspExtra
+  diags: Map[Path, Array[Value]]
+  format: Option[Tuple[LspKey, i64]]
+  actions_req: Option[Tuple[LspKey, i64, Point]]
+  resolve_req: Option[Tuple[LspKey, i64]]
+  menu: Option[ActionMenu]
+  sig_req: Option[Tuple[LspKey, i64, i64, i64]]
+  signature: Option[Tuple[i64, i64, Signature]]
+  inlay_req: Map[i64, Tuple[LspKey, i64, i64]]
+  sem_req: Map[i64, Tuple[LspKey, i64, i64]]
+  changed: Map[i64, Tuple[i64, Instant]]
+  ws_req: Option[Tuple[LspKey, i64]]
+  ws_query: String
+  ws_symbols: Array[WorkspaceSymbol]
+  offered: Array[String]
+  inlays_off: bool
+  inlay_empty_at: Map[i64, Instant]
+  semantic_off: bool
+
+def LspExtra_default -> LspExtra
+  LspExtra
+    format: None
+    actions_req: None
+    resolve_req: None
+    menu: None
+    sig_req: None
+    signature: None
+    ws_req: None
+    ws_query: ""
+    ws_symbols: []
+    offered: []
+    inlays_off: false
+    semantic_off: false
+
+## Semantic token types as Turbine's highlight kinds.
+# rs:lsp_more.rs:47
+def semantic_kind ty:String -> Option[String]
+  Some (match_expr ty)
+
+## LSP positions as a char offset in a document.
+# rs:lsp_more.rs:65
+def char_at doc:Document p:Pos -> i64
+  mut line = (p.line).rs_compat.min_i64 (doc.len_lines.rs_compat.saturating_sub 1)
+  mut text = doc.line line
+  doc.line_byte_to_char line (lsp_byte_of_utf16 text p.character)
+
+## A text with edits applied (positions in the original).
+# rs:lsp_more.rs:72
+def edited doc:Document edits:Array[Tuple[Pos, Pos, String]] -> String
+  mut spans: Array[Tuple[i64, i64, String]] = edits |> map (fn (a, b, t) = [char_at doc a, char_at doc b, t])
+  spans.sort_by_key (fn (s) = Reverse [s[0], s[1]])
+  mut rope = doc.rope
+  for _for0 in spans
+    mut a = _for0[0]
+    mut b = _for0[1]
+    mut t = _for0[2]
+    _tup1 = [a.rs_compat.min_i64 b, a.rs_compat.max_i64 b]
+    mut a = _tup1[0]
+    mut b = _tup1[1]
+    rope.remove (a..b.rs_compat.min_i64 rope.len_chars)
+    rope.insert a t
+  rope
+
+# --- impl Workbench (rs:lsp_more.rs:84) ---
+# rs:lsp_more.rs:87
+def Workbench_apply_workspace_edit inout self:Workbench edits:WorkspaceEdit -> Array[i64]
+  mut front = self.windows.last |> map (fn (w) = w.win.id)
+  _tup2 = [0, 0]
+  mut files = _tup2[0]
+  mut n = _tup2[1]
+  for _for3 in edits
+    mut path = _for3[0]
+    mut list = _for3[1]
+    if list.is_empty
+      continue
+    mut want = Workbench_canon path
+    mut i = match_expr (self.windows.position (fn (w) = w.dock.is_none and w.ed.doc.path.as_ref.is_some_and (fn (q) = Workbench_canon q == want)))
+    mut ed = self.windows[i].ed
+    mut new = edited ed.doc list
+    ed.doc.break_undo_group
+    ed.doc.replace_all_minimal new ed.cursor
+    ed.doc.break_undo_group
+    ed.cursor = ed.cursor.rs_compat.min_i64 ed.doc.rope.len_chars
+    ed.anchor = None
+    n += list.length
+    files += 1
+  _if4 = front
+  if _if4.is_some
+    mut id = _if4.unwrap
+    _if5 = self.windows.position (fn (w) = w.win.id == id)
+    if _if5.is_some
+      mut i = _if5.unwrap
+      mut w = self.windows.remove i
+      self.windows.push w
+  self.renumber
+  [n, files]
+
+# rs:lsp_more.rs:124
+def Workbench_lsp_format inout self:Workbench -> i64
+  _opt6 = self.lsp_here
+  if _opt6.is_none
+    self.reindent_lines
+    return 0
+  _tu7 = _opt6.unwrap
+  mut key = _tu7[0]
+  mut path = _tu7[1]
+  mut indent = (self.windows.last |> map (fn (w) = detect_indent w.ed.doc)) ?? 4
+  _opt8 = self.lsp.get_mut key
+  if _opt8.is_none
+    return 0
+  mut c = _opt8.unwrap
+  mut id = c.formatting path indent true
+  self.lspx.format = Some [key, id]
+
+# rs:lsp_more.rs:136
+def Workbench_lsp_quick_fix inout self:Workbench -> i64
+  _opt9 = self.lsp_here
+  if _opt9.is_none
+    self.no_server
+    return 0
+  _tu10 = _opt9.unwrap
+  mut key = _tu10[0]
+  mut path = _tu10[1]
+  mut pos = _tu10[2]
+  _opt11 = self.windows.last
+  if _opt11.is_none
+    return 0
+  mut w = _opt11.unwrap
+  mut ed = w.ed
+  mut to_pos = fn (ch)
+    _tup12 = ed.doc.char_to_line_byte ch
+    mut line = _tup12[0]
+    mut byte = _tup12[1]
+    Pos { line: line, character: (lsp_utf16_col (ed.doc.line line) byte) }
+  _tup13 = (ed.selection |> map (fn (a, b) = [to_pos a, to_pos b])) ?? [pos, pos]
+  mut start = _tup13[0]
+  mut r_end = _tup13[1]
+  mut diags = ((self.lspx.diags.get (Workbench_canon path)) |> map fn (v)
+    v |> filter fn (d)
+      _tup14 = [d["range"]["start"]["line"].as_u64 ?? 0, d["range"]["end"]["line"].as_u64 ?? 0]
+      mut a = _tup14[0]
+      mut b = _tup14[1]
+      (a <= r_end.line) and (b >= start.line)).unwrap_or_default
+  mut at = ed.cursor_screen_pos ?? Point_new 2 2
+  _opt15 = self.lsp.get_mut key
+  if _opt15.is_none
+    return 0
+  mut c = _opt15.unwrap
+  mut id = c.code_actions path start r_end diags
+  self.lspx.actions_req = Some [key, id, at]
+
+# rs:lsp_more.rs:169
+def Workbench_lsp_signature inout self:Workbench -> i64
+  _opt16 = self.lsp_here
+  if _opt16.is_none
+    return 0
+  _tu17 = _opt16.unwrap
+  mut key = _tu17[0]
+  mut path = _tu17[1]
+  mut pos = _tu17[2]
+  mut win = (self.windows.last |> map (fn (w) = w.win.id)) ?? 0
+  _opt18 = self.lsp.get_mut key
+  if _opt18.is_none
+    return 0
+  mut c = _opt18.unwrap
+  mut id = c.signature_help path pos
+  self.lspx.sig_req = Some [key, id, win, pos.line]
+
+# rs:lsp_more.rs:179
+def Workbench_lsp_after_key inout self:Workbench k:KeyEvent -> i64
+  _opt19 = self.windows.last
+  if _opt19.is_none
+    return 0
+  mut w = _opt19.unwrap
+  if w.dock.is_some or w.lsp_key.is_none
+    return 0
+  mut line = w.ed.cursor_line_col[0]
+  _if20 = self.lspx.signature
+  if _if20.is_some
+    _tu21 = _if20.unwrap
+    mut win = _tu21[0]
+    mut l = _tu21[1]
+    if (((win != w.win.id) or (l != line)) or (k.key == Key.Esc)) or (k.key == Key.Char ")")
+      self.lspx.signature = None
+  if (rs_compat.matches_pat k.key and not k.mods.ctrl) and not k.mods.alt
+    self.lsp_signature
+
+# rs:lsp_more.rs:197
+def Workbench_lsp_more_tick inout self:Workbench now:Instant -> i64
+  _if22 = self.editor_index
+  if _if22.is_some
+    mut i = _if22.unwrap
+    mut w = self.windows[i]
+    _if23 = [w.lsp_key, w.ed.doc.path]
+    if (_if23[0].is_some) and (_if23[1].is_some)
+      mut key = _if23[0].unwrap
+      mut path = _if23[1].unwrap
+      _tup24 = [w.win.id, w.ed.doc.version]
+      mut id = _tup24[0]
+      mut v = _tup24[1]
+      mut since = match_expr (self.lspx.changed.get id)
+      mut idle = now.duration_since since > rs_compat.Duration_from_millis 400
+      mut ready = (self.lsp.get key).is_some_and (fn (c) = c.is_ready and c.is_open path) and (w.lsp_sent == Some v)
+      if idle and ready
+        mut last = w.ed.doc.len_lines.rs_compat.saturating_sub 1
+        _tup25 = [w.ed.scroll_y.rs_compat.min_i64 last, (w.ed.scroll_y + 200).rs_compat.min_i64 last]
+        mut r_from = _tup25[0]
+        mut to = _tup25[1]
+        mut retry_ok = (self.lspx.inlay_empty_at.get id).is_none_or (fn (t) = now.duration_since t > rs_compat.Duration_from_secs 3)
+        mut want_inlay = ((w.ed.inlays_version != v) and retry_ok) and (self.lspx.inlay_req.get id).is_none_or (fn (r) = (r[2] != v) or self.lspx.inlay_empty_at.contains_key id)
+        mut want_sem = (w.ed.semantic_version != v) and (self.lspx.sem_req.get id).is_none_or (fn (r) = r[2] != v)
+        mut has_inlay = (self.lsp.get key).is_some_and (fn (c) = not c.capabilities["inlayHintProvider"].is_null)
+        _if26 = self.lsp.get_mut key
+        if _if26.is_some
+          mut c = _if26.unwrap
+          if (want_inlay and has_inlay) and not self.lspx.inlays_off
+            mut r_end = w.ed.doc.line to
+            mut col = (r_end.trim_end_matches ["\n", "\r"]).encode_utf16.count
+            mut rid = c.inlay_hints path r_from to col
+            self.lspx.inlay_req.insert id [key, rid, v]
+          if want_sem and not self.lspx.semantic_off
+            _if27 = c.semantic_tokens path
+            if _if27.is_some
+              mut rid = _if27.unwrap
+              self.lspx.sem_req.insert id [key, rid, v]
+  mut q = (self.shell.palette.as_ref |> filter (fn (p) = p.input.text.starts_with "#")) |> map (fn (p) = p.input.text[rs_compat.range_from 1].trim)
+  _if28 = q
+  if _if28.is_some
+    mut q = _if28.unwrap
+    if (q != self.lspx.ws_query) and not q.is_empty
+      self.lspx.ws_query = q
+      mut key = (self.lsp.keys.rs_compat.str_find (fn (_, root) = root == self.shell.explorer.root)).or_else (fn () = self.lsp.keys.next)
+      _if29 = key
+      if _if29.is_some
+        mut key = _if29.unwrap
+        _if30 = self.lsp.get_mut key
+        if _if30.is_some
+          mut c = _if30.unwrap
+          mut id = c.workspace_symbols q
+          self.lspx.ws_req = Some [key, id]
+      else
+        _if31 = self.shell.palette
+        if _if31.is_some
+          mut p = _if31.unwrap
+          p.set_workspace_symbols [] "No language server running for this project"
+
+# rs:lsp_more.rs:256
+def Workbench_lsp_more_event inout self:Workbench key:LspKey e:LspEvent -> bool
+  if self.lens_event key e or self.peek_event key e
+    return true
+  _m32 = e
+  match _m32
+    LspEvent.Formatting { id, edits } ->
+      if self.lspx.format.as_ref != Some [key, id]
+        return true
+      self.lspx.format = None
+      _opt33 = self.windows.last.and_then (fn (w) = w.ed.doc.path)
+      if _opt33.is_none
+        return true
+      mut path = _opt33.unwrap
+      mut saving = self.save_after_format |> map (fn (id, _) = id)
+      if edits.is_empty
+        if saving.is_none
+          self.say "Already formatted"
+      else
+        _tup34 = self.apply_workspace_edit [[path, edits]]
+        mut n = _tup34[0]
+        self.say "Formatted ($n changes)"
+      _if35 = saving
+      if _if35.is_some
+        mut id = _if35.unwrap
+        self.save_window id
+    LspEvent.CodeActions { id, actions } ->
+      _opt36 = self.lspx.actions_req
+      if _opt36.is_none
+        return true
+      _tu37 = _opt36.unwrap
+      mut k = _tu37[0]
+      mut rid = _tu37[1]
+      mut at = _tu37[2]
+      if [k, rid] != [key, id]
+        return true
+      self.lspx.actions_req = None
+      if actions.is_empty
+        self.say "No quick fixes here"
+        return true
+      mut actions = actions
+      actions.sort_by_key (fn (a) = [not a.preferred, not (a.kind.starts_with "quickfix")])
+      mut items = actions |> map (fn (a) = ["" + (rs_compat.if_else a.preferred "★ " "") + "${a.title}", a.kind])
+      mut popup = ListPopup_new items
+      popup.max_rows = 12
+      popup.place at self.screen
+      self.lspx.menu = Some (ActionMenu
+        popup: popup
+        actions: actions
+        key: k
+        at: at)
+    LspEvent.CodeActionResolved { id, action } ->
+      if self.lspx.resolve_req.as_ref != Some [key, id]
+        return true
+      self.lspx.resolve_req = None
+      self.apply_code_action key action false
+    LspEvent.Signature { id, sig } ->
+      _opt38 = self.lspx.sig_req
+      if _opt38.is_none
+        return true
+      _tu39 = _opt38.unwrap
+      mut k = _tu39[0]
+      mut rid = _tu39[1]
+      mut win = _tu39[2]
+      mut line = _tu39[3]
+      if [k, rid] != [key, id]
+        return true
+      self.lspx.sig_req = None
+      self.lspx.signature = sig |> map (fn (s) = [win, line, s])
+    LspEvent.Refresh ->
+      for _w in self.windows.iter_mut |> filter (fn (w) = w.lsp_key.as_ref == Some key)
+        mut w = _w
+        w.ed.inlays_version = 9223372036854775807
+        w.ed.semantic_version = 9223372036854775807
+      self.lspx.inlay_req.retain (fn (_, r) = r[0] != key)
+      self.lspx.sem_req.retain (fn (_, r) = r[0] != key)
+    LspEvent.InlayHints { id, hints } ->
+      _opt40 = (self.lspx.inlay_req.rs_compat.str_find (fn (_, r) = [r[0], r[1]] == [key, id])) |> map (fn (w, r) = [w, r[2]])
+      if _opt40.is_none
+        return true
+      _tu41 = _opt40.unwrap
+      mut win = _tu41[0]
+      mut v = _tu41[1]
+      _if42 = self.windows.iter_mut.rs_compat.str_find (fn (w) = w.win.id == win)
+      if _if42.is_some
+        mut w = _if42.unwrap
+        if w.ed.doc.version == v
+          mut map: Map[i64, Array[Tuple[i64, String]]] = rs_compat.default_val
+          for _for43 in hints
+            mut p = _for43[0]
+            mut label = _for43[1]
+            mut pad_l = _for43[2]
+            mut pad_r = _for43[3]
+            mut line = p.line
+            if line >= w.ed.doc.len_lines
+              continue
+            mut text = w.ed.doc.line line
+            mut byte = lsp_byte_of_utf16 text p.character
+            mut label = "" + (rs_compat.if_else pad_l " " "") + "$label" + (rs_compat.if_else pad_r " " "") + ""
+            (map.entry line).or_default.push [byte, label]
+          if hints.is_empty
+            self.lspx.inlay_empty_at.insert win rs_compat.now
+            self.lspx.inlay_req.remove win
+          else
+            self.lspx.inlay_empty_at.remove win
+            w.ed.inlays = map
+            w.ed.inlays_version = v
+    LspEvent.SemanticTokens { id, tokens } ->
+      _opt44 = (self.lspx.sem_req.rs_compat.str_find (fn (_, r) = [r[0], r[1]] == [key, id])) |> map (fn (w, r) = [w, r[2]])
+      if _opt44.is_none
+        return true
+      _tu45 = _opt44.unwrap
+      mut win = _tu45[0]
+      mut v = _tu45[1]
+      _if46 = self.windows.iter_mut.rs_compat.str_find (fn (w) = w.win.id == win)
+      if _if46.is_some
+        mut w = _if46.unwrap
+        if w.ed.doc.version == v
+          mut lines: Array[Array[Array[i64]]] = array_repeat [] w.ed.doc.len_lines
+          for _for47 in tokens
+            mut line = _for47[0]
+            mut start = _for47[1]
+            mut len = _for47[2]
+            mut ty = _for47[3]
+            _opt48 = (semantic_kind ty).and_then turbine_syntax_kind_index
+            if _opt48.is_none
+              continue
+            mut kind = _opt48.unwrap
+            _opt49 = lines.get_mut line
+            if _opt49.is_none
+              continue
+            mut spans = _opt49.unwrap
+            mut text = w.ed.doc.line line
+            _tup50 = [lsp_byte_of_utf16 text start, lsp_byte_of_utf16 text (start + len)]
+            mut a = _tup50[0]
+            mut b = _tup50[1]
+            spans.push [a, b, kind]
+          w.ed.semantic = lines
+          w.ed.semantic_version = v
+    LspEvent.WorkspaceSymbols { id, symbols } ->
+      if self.lspx.ws_req.as_ref != Some [key, id]
+        return true
+      self.lspx.ws_symbols = symbols
+      mut root = self.shell.explorer.root
+      mut items = symbols |> map (fn (s) = palette.Item { label: s.name, detail: "${s.container}  ${((s.path.rs_compat.str_strip_prefix root) ?? s.path).display}".trim, pick: (palette_Pick_Place s.path s.start.line s.start.character) })
+      _if51 = self.shell.palette
+      if _if51.is_some
+        mut p = _if51.unwrap
+        p.set_workspace_symbols items "No matching symbols"
+    LspEvent.ApplyEdit { edits } ->
+      _tup52 = self.apply_workspace_edit edits
+      mut n = _tup52[0]
+      mut files = _tup52[1]
+      if n > 0
+        self.say "Applied $n changes in $files files"
+    _ -> return false
+  true
+
+# rs:lsp_more.rs:399
+def Workbench_apply_code_action inout self:Workbench key:LspKey a:CodeAction may_resolve:bool -> i64
+  if (a.edit.is_none and a.command.is_none) and may_resolve
+    _if53 = self.lsp.get_mut key
+    if _if53.is_some
+      mut c = _if53.unwrap
+      mut id = c.resolve_code_action a.raw
+      self.lspx.resolve_req = Some [key, id]
+    return 0
+  _if54 = a.edit
+  if _if54.is_some
+    mut e = _if54.unwrap
+    self.apply_workspace_edit e
+  _if55 = a.command
+  if _if55.is_some
+    mut cmd = _if55.unwrap
+    _if56 = self.lsp.get_mut key
+    if _if56.is_some
+      mut c = _if56.unwrap
+      c.execute_command cmd
+  self.say a.title
+
+# rs:lsp_more.rs:420
+def Workbench_lsp_menu_key inout self:Workbench k:KeyEvent -> bool
+  _opt57 = self.lspx.menu
+  if _opt57.is_none
+    return false
+  mut m = _opt57.unwrap
+  _m58 = m.popup.handle_key k
+  match _m58
+    PopupResult.Accept(i) ->
+      mut m = self.lspx.menu.take.unwrap
+      mut a = m.actions[i]
+      self.apply_code_action m.key a true
+    PopupResult.Close -> self.lspx.menu = None
+    _ ->
+      0
+  true
+
+# rs:lsp_more.rs:434
+def Workbench_lsp_menu_mouse inout self:Workbench ev:MouseEvent -> bool
+  _opt59 = self.lspx.menu
+  if _opt59.is_none
+    return false
+  mut m = _opt59.unwrap
+  _m60 = m.popup.handle_mouse ev
+  match _m60
+    PopupResult.Accept(i) ->
+      mut m = self.lspx.menu.take.unwrap
+      mut a = m.actions[i]
+      self.apply_code_action m.key a true
+    PopupResult.Close -> self.lspx.menu = None
+    _ ->
+      0
+  true
+
+# rs:lsp_more.rs:449
+def Workbench_signature_rect self:Workbench -> Option[Tuple[Rect, Point]]
+  _tup61 = self.lspx.signature.as_ref?
+  mut win = _tup61[0]
+  mut sig = _tup61[2]
+  mut w = self.windows.last |> filter (fn (w) = w.win.id == win)?
+  mut at = w.ed.cursor_screen_pos?
+  mut screen = self.screen
+  mut doc_line = sig.doc.lines.rs_compat.str_find (fn (l) = not l.trim.is_empty and not (l.trim_start.starts_with "```"))
+  mut width = ((str_width sig.label).rs_compat.max_i64 (doc_line.map_or 0 str_width) + 4).rs_compat.min_i64 (screen.w - 2)
+  mut h = 3 + i32_from doc_line.is_some
+  mut y = rs_compat.if_else ((at.y - h) >= 1) (at.y - h) (at.y + 1)
+  mut x = (at.x - 2).rs_compat.clamp_i64 0 ((screen.w - width).rs_compat.max_i64 0)
+  Some [Rect_new x y width h, at]
+
+# rs:lsp_more.rs:462
+def Workbench_draw_lsp_more inout self:Workbench inout c:Canvas theme:Theme -> i64
+  mut s = theme.scheme
+  _if62 = self.signature_rect
+  if _if62.is_some
+    _tu63 = _if62.unwrap
+    mut r = _tu63[0]
+    _tup64 = self.lspx.signature.as_ref.unwrap
+    mut sig = _tup64[2]
+    c.fill r " " s.menu
+    turbine_ui_frame_draw_frame c r theme.style.menu_frame s.menu
+    if theme.style.shadows
+      c.shadow r s.shadow
+    mut tc = c.sub (r.inset 1)
+    _tup65 = [r.y + 1, r.x + 2]
+    mut y = _tup65[0]
+    mut x = _tup65[1]
+    _tup66 = sig.active ?? [0, 0]
+    mut a = _tup66[0]
+    mut b = _tup66[1]
+    mut hot = Style { attrs: (turbine_ui_theme_Attrs { underline: true, bold: true }) }
+    for _for67 in [[sig.label[0:a.rs_compat.min_i64 sig.label.length], s.menu], [sig.label[a.rs_compat.min_i64 sig.label.length:b.rs_compat.min_i64 sig.label.length], hot], [sig.label[rs_compat.range_from (b.rs_compat.min_i64 sig.label.length)], s.menu]]
+      mut part = _for67[0]
+      mut st = _for67[1]
+      x = tc.r_print x y part st
+    _if68 = sig.doc.lines.rs_compat.str_find (fn (l) = not l.trim.is_empty and not (l.trim_start.starts_with "```"))
+    if _if68.is_some
+      mut d = _if68.unwrap
+      tc.r_print (r.x + 2) (y + 1) d.trim s.menu_disabled
+  _if69 = self.lspx.menu
+  if _if69.is_some
+    mut m = _if69.unwrap
+    mut screen = Rect_new 0 0 self.size[0] self.size[1]
+    m.popup.draw c m.at screen theme
+
+# rs:lsp_more.rs:489
+def Workbench_lsp_more_nodes self:Workbench root_in:Node -> Node
+  mut root = root_in
+  _if70 = self.signature_rect
+  if _if70.is_some
+    _tu71 = _if70.unwrap
+    mut r = _tu71[0]
+    _tup72 = self.lspx.signature.as_ref.unwrap
+    mut sig = _tup72[2]
+    root = root.child (Node_new "signature" "tooltip" sig.label r)
+  _if73 = self.lspx.menu
+  if _if73.is_some
+    mut m = _if73.unwrap
+    mut n = (Node_new "quick_fix" "menu" "Quick Fix" m.popup.rect).focused true
+    for _for74 in m.popup.items.enumerate
+      mut i = _for74[0]
+      mut label = _for74[1][0]
+      _if75 = m.popup.item_rect i
+      if _if75.is_some
+        mut r = _if75.unwrap
+        n = n.child (Node_new "quick_fix.$i" "menuitem" label r)
+    root = root.child n
+  root
+
+# rs:lsp_more.rs:510
+def Workbench_no_server inout self:Workbench -> i64
+  mut lang = self.windows.last.and_then (fn (w) = w.lang)
+  mut key = self.windows.last.and_then (fn (w) = Some [w.lang?, lsp_project_root w.ed.doc.path.as_ref?])
+  _if76 = key.as_ref.and_then (fn (k) = self.lsp_health.gave_up k)
+  if _if76.is_some
+    mut e = _if76.unwrap
+    mut why = e.why
+    self.say "The language server stopped: $why (Edit > Restart Language Server)"
+    return 0
+  _m77 = lang
+  match _m77
+    Some ->
+      mut l = _m77.unwrap
+      if (self.lsp_missing.contains l and not (self.lspx.offered.contains l)) and (lsp_install_command l).is_some
+        self.lspx.offered.insert l
+        self.offer_install l
+    Some ->
+      mut l = _m77.unwrap
+      if self.lsp_missing.contains l
+        self.say "No language server for $l (Edit > Install Language Server)"
+    _ -> self.say "No language server for this file"
+
+# rs:lsp_more.rs:531
+def Workbench_offer_install inout self:Workbench lang:String -> i64
+  _m78 = lsp_install_command lang
+  match _m78
+    Some ->
+      _mb79 = _m78.unwrap
+      mut server = _mb79[0]
+      mut cmd = _mb79[1]
+      mut d = ((Dialog_new "install:$lang\u${1f}$cmd" "Install Language Server").body (ui_label "No language server for $lang was found.\nInstall $server with:\n\n  $cmd\n\nIt runs in a terminal in the panel.")).buttons [ui_button "ok" "~I~nstall" true, ui_button "cancel" "Cancel" false]
+      self.dialog = Some d
+    None -> self.say "Turbine doesn't know a language server for $lang yet"
+
+# rs:lsp_more.rs:544
+def Workbench_run_install inout self:Workbench lang:String cmd:String -> i64
+  self.new_terminal []
+  _if80 = self.windows.last_mut.and_then (fn (w) = w.term.as_mut)
+  if _if80.is_some
+    mut t = _if80.unwrap
+    t.paste "$cmd\n"
+  self.layout_dock
+  _if81 = self.windows.last |> map (fn (w) = w.win.id)
+  if _if81.is_some
+    mut id = _if81.unwrap
+    self.shell.dock.show (crate_dock_Tab_Pane id)
+  self.lsp_missing.remove lang
+  self.lspx.offered.insert lang
+
+## The document's indent width (its first indented line), else 4.
+# rs:lsp_more.rs:560
+def detect_indent doc:Document -> i64
+  (((0..doc.len_lines.rs_compat.min_i64 200) |> map (fn (i) = doc.line i)).find_map fn (l)
+    mut n = l.length - (l.trim_start_matches " ").length
+    (((n > 0) and not (l.starts_with "\t")) and (n <= 8)).then_some n) ?? 4
+

@@ -1,0 +1,98 @@
+## Auto-ported from helix_langs.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## What Helix knows about each language (a digest of its languages.toml,
+## MPL-2.0, made by scripts/helix-languages.py): language servers, comment
+## tokens, the indent unit, auto-pairs, file types, project roots, a
+## formatter and a debugger. Turbine's own tables come first; this is
+## what every other language falls back on.
+# use serde_json::Value
+# use std::sync::OnceLock
+# rs:helix_langs.rs:10
+def data -> Value
+  # rs:helix_langs.rs:11
+  D = OnceLock_new
+  D.get_or_init (fn () = (serde_json_from_str (include_str_macro "helix_languages.json")) ?? Value.Null)
+
+# rs:helix_langs.rs:15
+def lang name:String -> Option[Value]
+  data.get name
+
+# rs:helix_langs.rs:19
+def strs v:Value -> Array[String]
+  (v.as_array |> map (fn (a) = a |> filter_map Value_as_str)).unwrap_or_default
+
+## The language servers Helix runs for a language: each one's command and
+## arguments.
+# rs:helix_langs.rs:25
+def servers name:String -> Array[Array[String]]
+  (((lang name).and_then (fn (l) = l["servers"].as_array)) |> map (fn (a) = (a |> map strs) |> filter (fn (c) = not c.is_empty))).unwrap_or_default
+
+## A line comment's token.
+# rs:helix_langs.rs:30
+def comment name:String -> Option[String]
+  (lang name?)["comment"]
+
+## A block comment's start and end.
+# rs:helix_langs.rs:35
+def block_comment name:String -> Option[Array[String]]
+  mut b = strs (lang name?)["block"]
+  (b.length == 2).then (fn () = [b[0], b[1]])
+
+## One level of indentation (spaces, or a tab).
+# rs:helix_langs.rs:41
+def indent_unit name:String -> Option[String]
+  (lang name?)["indent"]
+
+## The pairs that close themselves.
+# rs:helix_langs.rs:46
+def pairs name:String -> Option[Array[Array[String]]]
+  # rs:helix_langs.rs:47
+  P = OnceLock_new
+  mut m = P.get_or_init rs_compat.default_val
+  _if0 = m.lock.ok?.get name
+  if _if0.is_some
+    mut p = _if0.unwrap
+    return Some p
+  mut list = (lang name?)["pairs"].as_array? |> filter_map fn (p)
+    mut p = strs p
+    Some [p.first?.rs_compat.str_chars.next?, (p.get 1?).rs_compat.str_chars.next?]
+  mut leaked = Box_leak list.into_boxed_slice
+  m.lock.ok?.insert name leaked
+  Some leaked
+
+## A formatter's command (reads the file on stdin, writes it formatted).
+# rs:helix_langs.rs:66
+def formatter name:String -> Option[Array[String]]
+  mut f = strs (lang name?)["formatter"]
+  (not f.is_empty).then_some f
+
+## Files that mark a project's root.
+# rs:helix_langs.rs:72
+def roots name:String -> Array[String]
+  ((lang name) |> map (fn (l) = strs l["roots"])).unwrap_or_default
+
+## A debug adapter's command and arguments, and its transport ("stdio"
+## or "tcp").
+# rs:helix_langs.rs:78
+def debugger name:String -> Option[Tuple[Array[String], String]]
+  mut d = (lang name?)["debugger"]
+  mut argv = [d["command"]?]
+  argv.extend (strs d["args"])
+  Some [argv, d["transport"] ?? "stdio"]
+
+# --- mod tests (rs:helix_langs.rs:86) ---
+# rs:helix_langs.rs:88
+def helix_knows_every_languages_basics -> i64
+  assert_eq_macro (servers "tcl") []
+  assert_macro ((servers "gdscript").is_empty or not (servers "gdscript")[0].is_empty)
+  assert_eq_macro (servers "haskell")[0][0] "haskell-language-server-wrapper"
+  assert_eq_macro (comment "tcl") (Some "#")
+  assert_eq_macro (block_comment "haskell") (Some ["{-", "-}"])
+  assert_eq_macro (indent_unit "haskell") (Some "  ")
+  assert_macro ((pairs "rust").is_some_and (fn (p) = p.contains ["(", ")"]))
+

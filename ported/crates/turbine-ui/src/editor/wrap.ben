@@ -1,0 +1,194 @@
+## Auto-ported from wrap.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## Word wrap (View > Word Wrap): a long line takes as many rows as it
+## needs at the window's width, broken between words (a word wider than a
+## row is cut), its later rows indented as the line is (and past a list's
+## marker: "- ", "* ", "1. ", "> "). Rows, the cursor's place on screen,
+## Up and Down (a row at a time) and clicks follow the wrapped rows.
+# use super::*
+# --- impl EditorView (rs:wrap.rs:9) ---
+# rs:wrap.rs:11
+def EditorView_wrap_width self:EditorView -> i64
+  if not self.wrap
+    return 0
+  mut avail = ((self.area.w - self.gutter_width) - 1).rs_compat.max_i64 10
+  if self.wrap_column > 0
+    avail.rs_compat.min_i64 (self.wrap_column.rs_compat.max_i64 10)
+  else
+    avail
+
+# rs:wrap.rs:21
+def EditorView_wrap_rows self:EditorView line:i64 w:i64 -> Array[Array[i64]]
+  mut text = self.doc.line line
+  _tup0 = self.layout_line line text
+  mut placed = _tup0[0]
+  mut total = _tup0[1]
+  wrap_rows_of text placed total w
+
+# rs:wrap.rs:28
+def EditorView_line_rows self:EditorView line:i64 w:i64 -> i64
+  (self.wrap_rows line w).length
+
+# rs:wrap.rs:33
+def EditorView_screen_place self:EditorView line:i64 col:i64 -> Array[i64]
+  mut w = self.wrap_width
+  if w == 0
+    return [self.rows_between self.scroll_y line, col.rs_compat.saturating_sub self.scroll_x]
+  mut rows = self.wrap_rows line w
+  mut r = row_of rows col
+  _tup1 = rows[r]
+  mut start = _tup1[0]
+  mut ind = _tup1[1]
+  [self.rows_between self.scroll_y line + r, (ind + col) - start]
+
+# rs:wrap.rs:46
+def EditorView_wrapped_vertical self:EditorView delta:i64 col:i64 -> Option[i64]
+  mut w = self.wrap_width
+  if (w == 0) or (delta.unsigned_abs != 1)
+    return None
+  _tup2 = self.cursor_line_col
+  mut line = _tup2[0]
+  mut cur = _tup2[1]
+  mut rows = self.wrap_rows line w
+  mut sub = row_of rows cur
+  mut r = row_of rows col
+  mut pref = (rows[r][1] + col) - rows[r][0]
+  mut at = fn (rows, r, x)
+    _tup3 = rows[r]
+    mut start = _tup3[0]
+    mut ind = _tup3[1]
+    mut r_end = (rows.get (r + 1)).map_or 9223372036854775807 (fn (n) = n[0].rs_compat.saturating_sub 1)
+    (start + x.rs_compat.saturating_sub ind).rs_compat.min_i64 r_end
+  _tup4 = rs_compat.if_else (delta > 0) (rs_compat.if_else ((sub + 1) < rows.length) [line, at rows (sub + 1) pref] (rs_compat.if_else ((self.step_visible line 1) == line) 0 0 (self.step_visible line 1) (at (self.wrap_rows (self.step_visible line 1) w) 0 pref))) (rs_compat.if_else (sub > 0) [line, at rows (sub - 1) pref] [(self.step_visible line -1), at (self.wrap_rows (self.step_visible line -1) w) ((self.wrap_rows (self.step_visible line -1) w).length - 1) pref])
+  mut to_line = _tup4[0]
+  mut to_col = _tup4[1]
+  mut byte = self.byte_at_col to_line to_col
+  Some (self.doc.line_byte_to_char to_line byte)
+
+# rs:wrap.rs:90
+def EditorView_wrapped_pos self:EditorView row:i64 x:i64 -> Option[i64]
+  mut w = self.wrap_width
+  if w == 0
+    return None
+  mut left = row.rs_compat.max_i64 0
+  mut line = self.scroll_y
+  mut last = self.doc.len_lines.rs_compat.saturating_sub 1
+  while true
+    mut wr = self.wrap_rows line w
+    mut rows = wr.length
+    if (left < rows) or (line >= last)
+      mut r = left.rs_compat.min_i64 (rows - 1)
+      _tup5 = wr[r]
+      mut start = _tup5[0]
+      mut ind = _tup5[1]
+      mut r_end = (wr.get (r + 1)).map_or 9223372036854775807 (fn (n) = n[0].rs_compat.saturating_sub 1)
+      mut col = (start + (x.rs_compat.max_i64 0).rs_compat.saturating_sub ind).rs_compat.min_i64 r_end
+      mut byte = self.byte_at_col line col
+      return Some (self.doc.line_byte_to_char line byte)
+    left -= rows
+    mut next = self.step_visible line 1
+    if next == line
+      return Some self.doc.rope.len_chars
+    line = next
+
+## The row a column is in.
+# rs:wrap.rs:120
+def row_of rows:Array[Array[i64]] col:i64 -> i64
+  (rows.rposition (fn (s, _) = s <= col)) ?? 0
+
+## Wrap a laid-out line at `w` columns: rows' (first column, indent).
+# rs:wrap.rs:125
+def wrap_rows_of text:String placed:Array[Placed] total:i64 w:i64 -> Array[Array[i64]]
+  mut w = w.rs_compat.max_i64 4
+  mut rows = [[0, 0]]
+  if total <= w
+    return rows
+  mut lead = (text.rs_compat.str_chars.take_while (fn (c) = (c == " ") or (c == "\t"))).count
+  mut rest = text[rs_compat.range_from ((text.char_indices.nth lead).map_or text.length (fn (i, _) = i))]
+  mut marker = ((["- ", "* ", "+ ", "> "].rs_compat.str_find (fn (m) = rest.starts_with m)) |> map (fn (m) = m.length)).or_else fn ()
+    mut digits = (rest.rs_compat.str_chars.take_while char_is_ascii_digit).count
+    ((digits > 0) and rest[rs_compat.range_from digits].starts_with ". ").then_some (digits + 2)
+  mut lead_cols = (placed.rs_compat.str_find (fn (p) = p.offset >= (text.char_indices.nth lead).map_or text.length (fn (i, _) = i))).map_or 0 (fn (p) = p.col)
+  mut indent = (lead_cols + marker ?? 0).rs_compat.min_i64 (w / 2)
+  mut gs: Array[Placed] = placed
+  gs.sort_by_key (fn (p) = p.col)
+  mut start = 0
+  mut room = w
+  mut brk: Option[i64] = None
+  for p in gs
+    mut ch = text[rs_compat.range_from p.offset].rs_compat.str_chars.next ?? " "
+    if ((p.col + p.width) > (start + room)) and (p.col > start)
+      if (ch != " ") and (ch != "\t")
+        mut at = (brk |> filter (fn (b) = b > start)) ?? p.col
+        rows.push [at, indent]
+        start = at
+        room = w - indent
+        brk = None
+    if (((ch == " ") or (ch == "\t")) or (ch == "-")) or (ch == "/")
+      brk = Some (p.col + p.width)
+  rows
+
+# --- mod tests (rs:wrap.rs:166) ---
+# use super::*
+# use crate::event::{Key,KeyEvent,Mods}
+# rs:wrap.rs:171
+def wraps_between_words_and_indents_later_rows -> i64
+  mut ed = EditorView_new (Document_from_str "hello there wonderful world\n  - a list item that wraps along\n")
+  ed.wrap = true
+  ed.line_numbers = false
+  mut surf = crate_Surface_new 17 8
+  mut theme = Theme_default
+  ed.draw surf.canvas (Rect_new 0 0 17 8) theme true true
+  mut t = surf.to_text
+  mut t = t.replace ["│", " "]
+  mut rows = t.lines |> map (fn (l) = (l.trim_end.trim_end_matches "↩").trim_end)
+  assert_eq_macro rows[0:2] ["hello there", "wonderful world"] "{t}"
+  assert_eq_macro rows[2] "  - a list item"
+  assert_macro (rows[3].starts_with "    that") "{t}"
+  mut clip = ""
+  ed.handle_key (KeyEvent_new Key.Down Mods.NONE) clip
+  assert_eq_macro ed.cursor_line_col [0, 12] "the second row's start"
+
+# rs:wrap.rs:193
+def long_lines_wrap -> i64
+  mut ed = EditorView_new (Document_from_str ("" + ("abcdefghij".rs_compat.str_repeat 3) + "\nshort\n"))
+  ed.wrap = true
+  ed.line_numbers = false
+  mut surf = crate_Surface_new 16 6
+  mut theme = Theme_default
+  ed.draw surf.canvas (Rect_new 0 0 16 6) theme true true
+  mut t = surf.to_text
+  mut rows = t.lines
+  assert_eq_macro rows[0].trim_end "abcdefghijabcde↩"
+  assert_eq_macro (rows[1].trim_end.trim_end_matches "↩") "fghijabcdefghij"
+  assert_eq_macro rows[2].trim_end "short"
+  mut clip = ""
+  ed.handle_key (KeyEvent_new Key.Down Mods.NONE) clip
+  assert_eq_macro ed.cursor_line_col [0, 15]
+  assert_eq_macro ed.cursor_screen_pos (Some (crate_geom_Point_new 0 1))
+  assert_eq_macro (ed.wrapped_pos 2 2) (Some (31 + 2))
+
+# rs:wrap.rs:216
+def wrap_column_bounds_wrapping_and_draws_guide -> i64
+  mut ed = EditorView_new (Document_from_str ("" + ("abcdefghij".rs_compat.str_repeat 3) + "\nshort\n"))
+  ed.wrap = true
+  ed.wrap_column = 15
+  ed.line_numbers = false
+  mut surf = crate_Surface_new 30 5
+  mut theme = Theme_default
+  ed.draw surf.canvas (Rect_new 0 0 30 5) theme true true
+  mut t = surf.to_text
+  mut rows = t.lines
+  assert_eq_macro rows[0].trim_end "abcdefghijabcde↩"
+  assert_eq_macro (rows[1].rs_compat.str_chars.nth 15) (Some "│")
+  assert_eq_macro (rows[2].rs_compat.str_chars.nth 15) (Some "│")
+  mut narrow = crate_Surface_new 12 5
+  ed.draw narrow.canvas (Rect_new 0 0 12 5) theme true true
+  assert_eq_macro ed.wrap_width 11
+

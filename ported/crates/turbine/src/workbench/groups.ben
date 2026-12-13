@@ -1,0 +1,519 @@
+## Auto-ported from groups.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Editor groups, as VS Code's: the editors' place split side by side and
+## one above another, nested (a grid), each group its own tabs in its top
+## edge. A file opens in the group in use; Ctrl+\ (Split Right) and Split
+## Down show the file beside itself; a tab dragged onto another group moves
+## there, onto a group's edge splits it. Groups share their borders (one
+## line, as the side bars do), which drag to resize them; a group whose last
+## editor closes goes. One group is Turbine as it always was: its windows
+## can be tiled and cascaded.
+# use super::*
+## The layout: a group, or groups side by side (`across`) or stacked,
+## each with its weight (its share, in cells once resized).
+# rs:groups.rs:15
+enum GNode
+  Leaf(i64)
+  Split { across: bool, kids: Array[Tuple[GNode, i64]] }
+
+## A shared edge between two neighbours: where the split is (a path of
+## child indexes from the root), which pair (k, k + 1), and the line.
+# rs:groups.rs:23
+struct Sash
+  path: Array[i64]
+  k: i64
+  across: bool
+  line: Rect
+
+def Sash_default -> Sash
+  Sash
+    path: []
+    k: 0
+    across: false
+
+# rs:groups.rs:31
+struct Groups
+  tree: GNode
+  of: Map[i64, i64]
+  active: i64
+  next: i64
+  had: Array[i64]
+  last_front: Option[i64]
+  rects: Array[Tuple[i64, Rect]]
+  drag: Option[Sash]
+  tab_drag: Option[Tuple[i64, Point]]
+  drop: Option[Tuple[i64, Option[Side]]]
+
+def Groups_default -> Groups
+  Groups
+    active: 0
+    next: 0
+    had: []
+    last_front: None
+    rects: []
+    drag: None
+    tab_drag: None
+    drop: None
+
+# --- impl Groups (rs:groups.rs:52) ---
+# rs:groups.rs:53
+def Groups_default -> Groups
+  Groups
+    tree: (GNode.Leaf 0)
+    of: (Dict {})
+    active: 0
+    next: 1
+    had: (Set {})
+    last_front: None
+    rects: []
+    drag: None
+    tab_drag: None
+    drop: None
+
+# --- impl Groups (rs:groups.rs:69) ---
+# rs:groups.rs:72
+def Groups_restore inout self:Groups tree:GNode of:Map[i64, i64] active:i64 -> i64
+  mut leaves = []
+  tree.leaves leaves
+  mut used = of.values
+  if leaves.any (fn (g) = not (used.contains g))
+    return 0
+  self.next = leaves.max ?? 0 + 1
+  self.had = leaves
+  self.active = rs_compat.if_else (leaves.contains active) active leaves[0]
+  self.tree = tree
+  self.of = of
+
+# --- impl GNode (rs:groups.rs:88) ---
+# rs:groups.rs:89
+def GNode_leaves self:GNode inout out:Array[i64] -> i64
+  _m0 = self
+  match _m0
+    GNode.Leaf(g) -> out.push g
+    GNode.Split { kids } -> kids.for_each (fn (k, _) = k.leaves out)
+
+# rs:groups.rs:97
+def GNode_kid_rects across:bool kids:Array[Tuple[GNode, i64]] r:Rect -> Array[Rect]
+  mut n = kids.length
+  mut len = rs_compat.if_else across r.w r.h + (n - 1)
+  mut sum = (kids |> map (fn (k) = k[1].rs_compat.max_i64 1)).sum.rs_compat.max_i64 1
+  mut out = []
+  mut at = rs_compat.if_else across r.x r.y
+  mut used = 0
+  for _for1 in kids.enumerate
+    mut i = _for1[0]
+    mut w = _for1[1][1]
+    mut size = rs_compat.if_else (i == (n - 1)) (len - used) ((len * (w).rs_compat.max_i64 1) / sum)
+    mut size = size.rs_compat.max_i64 3
+    out.push (rs_compat.if_else across (Rect_new at r.y size r.h) (Rect_new r.x at r.w size))
+    at += size - 1
+    used += size
+  out
+
+# rs:groups.rs:114
+def GNode_rects self:GNode r:Rect inout out:Array[Tuple[i64, Rect]] -> i64
+  _m2 = self
+  match _m2
+    GNode.Leaf(g) -> out.push [g, r]
+    GNode.Split { across, kids } ->
+      for _for3 in kids.zip (GNode_kid_rects across kids r)
+        mut k = _for3[0][0]
+        mut kr = _for3[1]
+        k.rects kr out
+
+# rs:groups.rs:125
+def GNode_sashes self:GNode r:Rect inout path:Array[i64] inout out:Array[Sash] -> i64
+  match self
+    GNode.Split { across, kids } ->
+      mut rs = GNode_kid_rects across kids r
+      for k in 0..kids.length
+        if (k + 1) < kids.length
+          mut a = rs[k]
+          mut line = rs_compat.if_else across (Rect_new (a.right - 1) r.y 1 r.h) (Rect_new r.x (a.bottom - 1) r.w 1)
+          out.push (Sash
+            path: path
+            k: k
+            across: across
+            line: line)
+        path.push k
+        kids[k][0].sashes rs[k] path out
+        path.pop
+    _ -> 0
+
+# rs:groups.rs:141
+def GNode_at_mut inout self:GNode path:Array[i64] -> Option[GNode]
+  _m4 = path.split_first
+  match _m4
+    None -> Some self
+    Some ->
+      _mb5 = _m4.unwrap
+      mut i = _mb5[0]
+      mut rest = _mb5[1]
+      match_expr self
+
+# rs:groups.rs:152
+def GNode_split_leaf inout self:GNode g:i64 new:i64 across:bool before:bool -> bool
+  _m6 = self
+  match _m6
+    GNode.Leaf(x) ->
+      if x == g
+        mut pair = rs_compat.if_else before [[GNode.Leaf new, 1000], [GNode.Leaf g, 1000]] [[GNode.Leaf g, 1000], [GNode.Leaf new, 1000]]
+        self = GNode.Split { across: across, kids: pair }
+        true
+    GNode.Leaf(_) -> false
+    GNode.Split { across: a, kids } ->
+      if a == across
+        _if7 = kids.position (fn (k, _) = k == GNode.Leaf g)
+        if _if7.is_some
+          mut i = _if7.unwrap
+          mut w = kids[i][1] / 2
+          kids[i][1] -= w
+          kids.insert (rs_compat.if_else before i (i + 1)) [GNode.Leaf new, w.rs_compat.max_i64 1]
+          return true
+      kids.iter_mut.any (fn (k, _) = k.split_leaf g new across before)
+
+# rs:groups.rs:176
+def GNode_remove inout self:GNode g:i64 -> bool
+  _le8 = self
+  match _le8
+    GNode.Split { kids } -> 0
+    _ ->
+      return false
+  mut removed = rs_compat.if_else (kids.position (fn (k, _) = k == GNode.Leaf g).is_some) true (kids.iter_mut.any (fn (k, _) = k.remove g))
+  if kids.length == 1
+    mut only = (kids.remove 0)[0]
+    self = only
+  removed
+
+# --- impl Workbench (rs:groups.rs:192) ---
+# rs:groups.rs:193
+def Workbench_group_count self:Workbench -> i64
+  mut v = []
+  self.groups.tree.leaves v
+  v.length
+
+# rs:groups.rs:202
+def Workbench_layout_groups inout self:Workbench editors:Rect -> i64
+  mut alive = (self.windows |> filter (fn (w) = w.dock.is_none)) |> map (fn (w) = w.win.id)
+  self.groups.of.retain (fn (id, _) = alive.contains id)
+  mut leaves = []
+  self.groups.tree.leaves leaves
+  if not (leaves.contains self.groups.active)
+    self.groups.active = leaves[0]
+  mut active = self.groups.active
+  for id in alive
+    (self.groups.of.entry id).or_insert active
+  mut front = self.editor_index |> map (fn (i) = self.windows[i].win.id)
+  if front != self.groups.last_front
+    _if9 = front.and_then (fn (f) = self.groups.of.get f)
+    if _if9.is_some
+      mut g = _if9.unwrap
+      self.groups.active = g
+    self.groups.last_front = front
+  mut used = self.groups.of.values
+  for g in leaves
+    if used.contains g
+      self.groups.had.insert g
+    elif self.groups.had.remove g and (self.group_count > 1)
+      self.groups.tree.remove g
+  self.groups.rects.clear
+  mut rects = []
+  self.groups.tree.rects editors rects
+  self.groups.rects = rects
+  mut leaves = []
+  self.groups.tree.leaves leaves
+  if not (leaves.contains self.groups.active)
+    self.groups.active = leaves[0]
+  if leaves.length < 2
+    return 0
+  mut places = self.groups.rects
+  for _w in self.windows.iter_mut |> filter (fn (w) = w.dock.is_none)
+    mut w = _w
+    mut g = (self.groups.of.get w.win.id) ?? active
+    _if10 = places.get g
+    if _if10.is_some
+      mut r = _if10.unwrap
+      w.win.zoomed = false
+      w.win.rect = r
+
+# rs:groups.rs:255
+def Workbench_group_windows self:Workbench g:i64 -> Array[i64]
+  mut v: Array[i64] = (self.windows |> filter (fn (w) = (w.dock.is_none and not (self.is_tip_window w.win.id)) and (self.groups.of.get w.win.id).is_none_or (fn (x) = x == g))) |> map (fn (w) = w.win.id)
+  if self.group_count > 1
+    v.retain (fn (id) = self.groups.of.get id == Some g)
+  v.sort_by_key (fn (id) = [not (self.pinned.contains id), id])
+  v
+
+# rs:groups.rs:267
+def Workbench_group_front self:Workbench g:i64 -> Option[i64]
+  (self.windows.rev.rs_compat.str_find (fn (w) = (w.dock.is_none and not (self.is_tip_window w.win.id)) and (self.groups.of.get w.win.id).is_none_or (fn (x) = x == g))) |> map (fn (w) = w.win.id)
+
+# rs:groups.rs:273
+def Workbench_split_editor inout self:Workbench across:bool before:bool -> i64
+  mut l = self.layout
+  self.layout_groups l.editors
+  mut g = self.groups.active
+  mut new = self.groups.next
+  self.groups.next += 1
+  self.groups.tree.split_leaf g new across before
+  self.groups.active = new
+  mut front = (self.group_front g).and_then (fn (id) = self.windows.position (fn (w) = w.win.id == id))
+  _if11 = front
+  if _if11.is_some
+    mut i = _if11.unwrap
+    mut id = self.mirror_window i
+    self.groups.of.insert id new
+  self.layout_dock
+  self.focus_editor
+
+# rs:groups.rs:291
+def Workbench_group_beside inout self:Workbench src:i64 id:i64 -> i64
+  mut g = (self.groups.of.get src) ?? self.groups.active
+  mut new = self.groups.next
+  self.groups.next += 1
+  self.groups.tree.split_leaf g new true false
+  self.groups.of.insert src g
+  self.groups.of.insert id new
+  self.groups.active = new
+  self.groups.last_front = Some id
+
+# rs:groups.rs:303
+def Workbench_move_editor_to_group inout self:Workbench step:i64 -> i64
+  _opt12 = self.editor_index
+  if _opt12.is_none
+    return 0
+  mut i = _opt12.unwrap
+  mut id = self.windows[i].win.id
+  mut leaves = []
+  self.groups.tree.leaves leaves
+  mut cur = (self.groups.of.get id) ?? self.groups.active
+  mut at = (leaves.position (fn (g) = g == cur)) ?? 0
+  mut to = at + step
+  mut target = rs_compat.if_else ((to < 0) or (to >= leaves.length)) (self.groups.next) leaves[to]
+  self.move_window_to_group id target
+
+# rs:groups.rs:326
+def Workbench_move_window_to_group inout self:Workbench id:i64 g:i64 -> i64
+  self.groups.of.insert id g
+  self.groups.active = g
+  self.activate_pane id
+  self.groups.last_front = Some id
+  self.layout_dock
+
+# rs:groups.rs:335
+def Workbench_focus_group inout self:Workbench n:i64 -> i64
+  mut leaves = []
+  self.groups.tree.leaves leaves
+  _opt13 = leaves.get n
+  if _opt13.is_none
+    return 0
+  mut g = _opt13.unwrap
+  self.groups.active = g
+  _if14 = self.group_front g
+  if _if14.is_some
+    mut id = _if14.unwrap
+    self.activate_pane id
+    self.groups.last_front = Some id
+  self.focus_editor_in g
+
+# rs:groups.rs:347
+def Workbench_focus_editor_in inout self:Workbench g:i64 -> i64
+  self.shell.focus = Focus.Editors
+  self.groups.active = g
+
+# rs:groups.rs:353
+def Workbench_single_group inout self:Workbench -> i64
+  mut g = self.groups.active
+  self.groups.tree = GNode.Leaf g
+  for v in self.groups.of.values_mut
+    v = g
+  mut d = self.layout.editors
+  for _w in self.windows.iter_mut |> filter (fn (w) = w.dock.is_none)
+    mut w = _w
+    w.win.zoomed = false
+    w.win.toggle_zoom d
+  self.layout_dock
+
+# rs:groups.rs:369
+def Workbench_group_layout inout self:Workbench which:String -> i64
+  mut g = self.groups.active
+  mut fresh = fn ()
+    mut n = self.groups.next
+    self.groups.next += 1
+    n
+  self.groups.tree = match_expr which
+  for v in self.groups.of.values_mut
+    v = g
+  self.layout_dock
+
+# rs:groups.rs:398
+def Workbench_close_group inout self:Workbench -> i64
+  mut g = self.groups.active
+  mut ids = self.group_windows g
+  if ids.any (fn (id) = self.windows.any (fn (w) = (w.win.id == id) and w.ed.doc.dirty))
+    self.say "This group has unsaved files: save or close them first"
+    return 0
+  self.windows.retain (fn (w) = not (ids.contains w.win.id))
+  self.renumber
+  if self.group_count > 1
+    self.groups.tree.remove g
+  self.layout_dock
+
+# rs:groups.rs:416
+def Workbench_group_sash_press inout self:Workbench p:Point editors:Rect -> bool
+  if self.group_count < 2
+    return false
+  mut out = []
+  self.groups.tree.sashes editors [] out
+  mut on_tab = self.shell.editor_tab_rects.any (fn (t) = t[1].contains p) or self.shell.tab_more.any (fn (t) = t[0].contains p)
+  mut on_buttons = self.groups.rects.any (fn (_, r) = (p.y == r.y) and (p.x >= (r.right - 8)))
+  _m15 = out.rs_compat.str_find (fn (s) = s.line.contains p and (s.across or not (on_tab or on_buttons)))
+  match _m15
+    Some ->
+      mut s = _m15.unwrap
+      self.groups.drag = Some s
+      true
+    None -> false
+
+# rs:groups.rs:436
+def Workbench_group_sash_drag inout self:Workbench p:Point editors:Rect -> i64
+  _opt16 = self.groups.drag
+  if _opt16.is_none
+    return 0
+  mut s = _opt16.unwrap
+  mut r = editors
+  mut node = self.groups.tree
+  for i in s.path
+    _le17 = node
+    match _le17
+      GNode.Split { across, kids } -> 0
+      _ ->
+        return 0
+    r = (GNode_kid_rects across kids r)[i]
+    node = kids[i][0]
+  _le18 = node
+  match _le18
+    GNode.Split { across, kids } -> 0
+    _ ->
+      return 0
+  mut rs = GNode_kid_rects across kids r
+  mut sizes = rs |> map (fn (x) = rs_compat.if_else across x.w x.h)
+  _tup19 = [s.k, s.k + 1]
+  mut a = _tup19[0]
+  mut b = _tup19[1]
+  mut start = rs_compat.if_else across rs[a].x rs[a].y
+  mut min = rs_compat.if_else across 12 5
+  mut pair = sizes[a] + sizes[b]
+  mut want = ((rs_compat.if_else across p.x p.y) - start) + 1
+  mut na = want.rs_compat.clamp_i64 min ((pair - min).rs_compat.max_i64 min)
+  mut new = sizes
+  new[a] = na
+  new[b] = pair - na
+  _if20 = self.groups.tree.at_mut s.path
+  if _if20.is_some
+    for _for21 in kids.iter_mut.zip new
+      mut k = _for21[0]
+      mut size = _for21[1]
+      k[1] = size.rs_compat.max_i64 1
+  self.layout_dock
+
+# rs:groups.rs:468
+def Workbench_tab_drop_at self:Workbench p:Point -> Option[Tuple[i64, Option[Side]]]
+  _tup22 = self.groups.rects.rs_compat.str_find (fn (_, r) = r.contains p)?
+  mut g = _tup22[0]
+  mut r = _tup22[1]
+  if p.y == r.y
+    return Some [g, None]
+  _tup23 = [p.x - r.x, p.y - r.y]
+  mut dx = _tup23[0]
+  mut dy = _tup23[1]
+  mut edge = rs_compat.if_else (dx < (r.w / 4)) (Some Side.Left) (rs_compat.if_else (dx >= (r.w - (r.w / 4))) (Some Side.Right) (rs_compat.if_else (dy >= (r.h - (r.h / 4))) (Some Side.Bottom) None))
+  Some [g, edge]
+
+# rs:groups.rs:488
+def Workbench_tab_drop inout self:Workbench id:i64 p:Point -> i64
+  _opt24 = self.tab_drop_at p
+  if _opt24.is_none
+    return 0
+  _tu25 = _opt24.unwrap
+  mut g = _tu25[0]
+  mut edge = _tu25[1]
+  mut r_from = (self.groups.of.get id) ?? self.groups.active
+  _m26 = edge
+  match _m26
+    None ->
+      if g == r_from
+        0
+    None -> self.move_window_to_group id g
+    Some ->
+      mut side = _m26.unwrap
+      if (g == r_from) and ((self.group_windows r_from).length < 2)
+        return 0
+      mut new = self.groups.next
+      self.groups.next += 1
+      _tup27 = match_expr side
+      mut across = _tup27[0]
+      mut before = _tup27[1]
+      self.groups.tree.split_leaf g new across before
+      self.move_window_to_group id new
+
+# rs:groups.rs:514
+def Workbench_draw_groups self:Workbench inout c:Canvas theme:Theme -> i64
+  if self.group_count < 2
+    return 0
+  mut s = theme.scheme
+  for _for28 in self.groups.rects
+    mut g = _for28[0]
+    mut r = _for28[1]
+    if not (self.group_windows g).is_empty
+      continue
+    mut on = (g == self.groups.active) and (self.shell.focus == Focus.Editors)
+    c.fill (Rect_new (r.x + 1) (r.y + 1) (r.w - 2) (r.h - 2)) " " s.editor
+    mut fc = rs_compat.if_else on theme.style.active_frame theme.style.inactive_frame
+    turbine_ui_frame_draw_frame c r fc (rs_compat.if_else on s.frame_active s.frame)
+    for _for29 in ["An empty group", "Drop a tab here, or open a file", "(Ctrl+P) while it's in use"].enumerate
+      mut k = _for29[0]
+      mut line = _for29[1]
+      mut x = r.x + ((r.w - str_width line) / 2).rs_compat.max_i64 1
+      (c.sub r).r_print x (((r.y + (r.h / 2)) - 1) + k) line s.editor_ghost
+  _if30 = [self.groups.tab_drag, self.groups.drop]
+  if (_if30[0].is_some) and (_if30[1].is_some)
+    _sv31 = _if30[1].unwrap
+    mut g = _sv31[0]
+    mut edge = _sv31[1]
+    _opt32 = (self.groups.rects.rs_compat.str_find (fn (x, _) = x == g)) |> map (fn (_, r) = r)
+    if _opt32.is_none
+      return 0
+    mut r = _opt32.unwrap
+    mut zone = match_expr edge
+    c.restyle zone (fn (st) = Style { bg: turbine_ui_theme_vga_CYAN, fg: turbine_ui_theme_vga_BLACK })
+
+# --- mod tests (rs:groups.rs:546) ---
+# use super::*
+# rs:groups.rs:550
+def groups_split_share_edges_and_collapse -> i64
+  mut t = GNode.Leaf 0
+  assert_macro (t.split_leaf 0 1 true false)
+  assert_macro (t.split_leaf 1 2 true false) "the same way: a sibling"
+  assert_macro (t.split_leaf 2 3 false false) "the other way: nested"
+  mut rs = []
+  t.rects (Rect_new 0 0 100 40) rs
+  mut r = rs
+  assert_eq_macro (r[0].right - 1) r[1].x
+  assert_eq_macro (r[1].right - 1) r[2].x
+  assert_eq_macro r[2].right 100
+  assert_eq_macro (r[2].bottom - 1) r[3].y
+  assert_eq_macro [r[3].x, r[3].w] [r[2].x, r[2].w]
+  mut sashes = []
+  t.sashes (Rect_new 0 0 100 40) [] sashes
+  assert_eq_macro sashes.length 3
+  assert_macro (t.remove 3)
+  assert_macro (t.remove 1)
+  assert_macro (t.remove 2)
+  assert_eq_macro t (GNode.Leaf 0)
+

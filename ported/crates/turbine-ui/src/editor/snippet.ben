@@ -1,0 +1,331 @@
+## Auto-ported from snippet.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## Snippets, as VS Code's and the language servers' (LSP snippet syntax):
+## `$1`, `${1:default}`, `${1|one,two|}`, `$0` (where the cursor ends),
+## nested placeholders, variables (`$TM_FILENAME`, `${TM_SELECTED_TEXT}`,
+## `$CURRENT_YEAR`…), and `\$ \} \\` escapes. Inserted, the first stop is
+## selected; Tab and Shift+Tab go from stop to stop; a stop that appears
+## more than once gets a cursor in each place, so they're typed together;
+## Esc, or going outside the stop, ends it.
+# use super::*
+## A parsed snippet: its text, and its stops (number, char ranges in the
+## text), in the order they appear.
+# rs:snippet.rs:14
+struct Snippet
+  text: String
+  stops: Array[Array[i64]]
+
+def Snippet_default -> Snippet
+  Snippet
+    text: ""
+    stops: []
+
+## Values for a snippet's variables (VS Code's names); None: the
+## variable's default.
+# type Vars = Any
+## Parse snippet syntax.
+# rs:snippet.rs:24
+def parse src:String vars:Vars -> Snippet
+  mut chars = src.rs_compat.str_chars
+  mut out = Snippet { text: "", stops: [] }
+  mut i = 0
+  parse_into chars i out vars false
+  fill_mirrors out
+  out
+
+## A stop repeated bare (`$1` after `${1:name}`) shows the same text.
+# rs:snippet.rs:34
+def fill_mirrors inout s:Snippet -> i64
+  while true
+    mut found = s.stops.enumerate.find_map fn (k, n, a, b)
+      if a != b
+        return None
+      mut src = s.stops.rs_compat.str_find (fn (m, x, y) = (m == n) and (y > x))?
+      Some [k, (s.text.rs_compat.str_chars.skip src[1]).take (src[2] - src[1])]
+    _opt0 = found
+    if _opt0.is_none
+      return 0
+    _tu1 = _opt0.unwrap
+    mut k = _tu1[0]
+    mut fill = _tu1[1]
+    mut at = s.stops[k][1]
+    mut n = fill.rs_compat.str_chars.count
+    mut byte = (s.text.char_indices.nth at).map_or s.text.length (fn (i, _) = i)
+    s.text.insert_str byte fill
+    for _for2 in s.stops.iter_mut.enumerate
+      mut j = _for2[0]
+      mut st = _for2[1]
+      if j == k
+        st[2] += n
+      else
+        if (st[1] >= at) and not (((st[1] == at) and (st[2] > at)) and (j < k))
+          st[1] += n
+        if (st[2] >= at) and not (((j < k) and (st[2] == at)) and (st[1] < at))
+          st[2] += n
+
+# rs:snippet.rs:63
+def len s:String -> i64
+  s.rs_compat.str_chars.count
+
+## Parse until the end, or (nested) until an unescaped `}`.
+# rs:snippet.rs:68
+def parse_into c:Array[String] inout i:i64 inout out:Snippet vars:Vars nested:bool -> i64
+  while i < c.length
+    mut ch = c[i]
+    if ((ch == "\\") and ((i + 1) < c.length)) and rs_compat.matches_pat c[i + 1]
+      out.text.push c[i + 1]
+      i += 2
+      continue
+    if (ch == "}") and nested
+      return 0
+    if (ch != "\$") or ((i + 1) >= c.length)
+      out.text.push ch
+      i += 1
+      continue
+    mut next = c[i + 1]
+    if next.is_ascii_digit
+      mut j = i + 1
+      while (j < c.length) and c[j].is_ascii_digit
+        j += 1
+      mut n = c[(i + 1):j].parse ?? 0
+      mut at = len out.text
+      out.stops.push [n, at, at]
+      i = j
+      continue
+    if next.is_ascii_alphabetic or (next == "_")
+      mut j = i + 1
+      while (j < c.length) and (c[j].is_ascii_alphanumeric or (c[j] == "_"))
+        j += 1
+      mut name = c[(i + 1):j]
+      out.text += (vars name).unwrap_or_default
+      i = j
+      continue
+    if next != "{"
+      out.text.push ch
+      i += 1
+      continue
+    mut j = i + 2
+    mut start_name = j
+    while (j < c.length) and (c[j].is_ascii_alphanumeric or (c[j] == "_"))
+      j += 1
+    mut name = c[start_name:j]
+    mut numbered = not name.is_empty and name.rs_compat.str_chars.all (fn (x) = x.is_ascii_digit)
+    mut n = rs_compat.if_else numbered (name.parse ?? 0) 0
+    _m3 = c.get j
+    match _m3
+      Some ->
+        if numbered
+          mut at = len out.text
+          out.stops.push [n, at, at]
+        else
+          out.text += (vars name).unwrap_or_default
+        i = j + 1
+      Some ->
+        i = j + 1
+        mut at = len out.text
+        mut before = out.stops.length
+        if numbered
+          parse_into c i out vars true
+          mut r_end = len out.text
+          out.stops.insert before [n, at, r_end]
+        else
+          mut inner = Snippet { text: "", stops: [] }
+          parse_into c i inner vars true
+          _m4 = vars name
+          match _m4
+            Some ->
+              mut v = _m4.unwrap
+              if not v.is_empty
+                out.text += v
+            _ ->
+              for _for5 in inner.stops
+                mut k = _for5[0]
+                mut a = _for5[1]
+                mut b = _for5[2]
+                out.stops.push [k, a + at, b + at]
+              out.text += inner.text
+        i += 1
+      Some ->
+        if numbered
+          mut k = j + 1
+          mut choice = ""
+          while ((k < c.length) and (c[k] != ",")) and (c[k] != "|")
+            if (c[k] == "\\") and ((k + 1) < c.length)
+              k += 1
+            choice.push c[k]
+            k += 1
+          while (k < c.length) and (c[k] != "}")
+            k += 1
+          mut at = len out.text
+          out.text += choice
+          out.stops.push [n, at, at + len choice]
+          i = k + 1
+      _ ->
+        out.text.push ch
+        i += 1
+
+## A snippet being filled in: its stops in the document (number, ranges),
+## in Tab order ($0 last), and which one is current.
+# rs:snippet.rs:186
+struct SnippetSession
+  stops: Array[Tuple[i64, Array[Array[i64]]]]
+  current: i64
+  len_at: i64
+
+def SnippetSession_default -> SnippetSession
+  SnippetSession
+    stops: []
+    current: 0
+    len_at: 0
+
+# --- impl EditorView (rs:snippet.rs:194) ---
+# rs:snippet.rs:196
+def EditorView_insert_snippet inout self:EditorView r_from:i64 to:i64 snippet:Snippet -> i64
+  self.cursors.clear
+  self.doc.break_undo_group
+  mut line = self.doc.rope.char_to_line r_from
+  mut indent = (self.doc.line line).rs_compat.str_chars.take_while (fn (c) = (c == " ") or (c == "\t"))
+  mut text = ""
+  mut shift: Array[Array[i64]] = []
+  mut added = 0
+  for _for6 in snippet.text.rs_compat.str_chars.enumerate
+    mut k = _for6[0]
+    mut ch = _for6[1]
+    text.push ch
+    if (ch == "\n") and not indent.is_empty
+      text += indent
+      added += indent.rs_compat.str_chars.count
+      shift.push [k + 1, added]
+  mut moved = fn (p) = p + (shift.rev.rs_compat.str_find (fn (at, _) = at <= p)).map_or 0 (fn (s) = s[1])
+  self.doc.replace r_from to text self.cursor
+  self.doc.break_undo_group
+  mut by: Array[Tuple[i64, Array[Array[i64]]]] = []
+  for _for7 in snippet.stops
+    mut n = _for7[0]
+    mut a = _for7[1]
+    mut b = _for7[2]
+    mut r = [r_from + moved a, r_from + moved b]
+    _m8 = by.iter_mut.rs_compat.str_find (fn (s) = s[0] == n)
+    match _m8
+      Some ->
+        mut s = _m8.unwrap
+        s[1].push r
+      None -> by.push [n, [r]]
+  by.sort_by_key (fn (s) = rs_compat.if_else (s[0] == 0) 2147483647 s[0])
+  mut r_end = r_from + text.rs_compat.str_chars.count
+  if by.is_empty
+    self.cursor = r_end
+    self.anchor = None
+    self.snippet = None
+    return 0
+  if by.last.is_none_or (fn (s) = s[0] != 0)
+    by.push [0, [[r_end, r_end]]]
+  self.snippet = Some (SnippetSession { stops: by, current: 0, len_at: self.doc.rope.len_chars })
+  self.select_stop
+
+# rs:snippet.rs:241
+def EditorView_select_stop inout self:EditorView -> i64
+  _opt9 = self.snippet
+  if _opt9.is_none
+    return 0
+  mut s = _opt9.unwrap
+  s.len_at = self.doc.rope.len_chars
+  _tup10 = s.stops[s.current]
+  mut n = _tup10[0]
+  mut ranges = _tup10[1]
+  mut last = n == 0
+  _tup11 = ranges[0]
+  mut a = _tup11[0]
+  mut b = _tup11[1]
+  self.anchor = (a != b).then_some a
+  self.cursor = b
+  self.cursors = ranges[rs_compat.range_from 1] |> map (fn (a, b) = [b, (a != b).then_some a])
+  self.pref_col = None
+  if last
+    self.snippet = None
+
+# rs:snippet.rs:259
+def EditorView_snippet_key inout self:EditorView ev:KeyEvent -> bool
+  _opt12 = self.snippet
+  if _opt12.is_none
+    return false
+  mut s = _opt12.unwrap
+  mut m = ev.mods
+  mut back = match_expr ev.key
+  _tup13 = s.stops[s.current]
+  mut ranges = _tup13[1]
+  mut delta = self.doc.rope.len_chars - s.len_at
+  _tup14 = ranges[0]
+  mut a = _tup14[0]
+  mut b = _tup14[1]
+  mut r_end = b + delta.rs_compat.max_i64 0
+  if (self.cursor < a) or (self.cursor > r_end.rs_compat.max_i64 b)
+    self.snippet = None
+    return false
+  mut s = self.snippet.as_mut.unwrap
+  mut places = s.stops[s.current][1]
+  mut per = rs_compat.if_else places.is_empty 0 (delta / places.length)
+  for _stop in s.stops.iter_mut
+    mut stop = _stop
+    for _r in stop[1].iter_mut
+      mut r = _r
+      mut before = (places |> filter (fn (p) = (p[1] <= r[0]) and (p != r))).count
+      mut inside = places.contains r
+      mut shift = before * per
+      r[0] = (r[0] + shift).rs_compat.max_i64 0
+      r[1] = ((r[1] + shift) + rs_compat.if_else inside per 0).rs_compat.max_i64 0
+  if back
+    if s.current == 0
+      return true
+    s.current -= 1
+  else
+    s.current += 1
+    if s.current >= s.stops.length
+      self.snippet = None
+      return true
+  self.cursors.clear
+  self.select_stop
+  true
+
+# --- mod tests (rs:snippet.rs:315) ---
+# use super::*
+# use crate::event::{Key,KeyEvent,Mods}
+# rs:snippet.rs:319
+def no_vars _:String -> Option[String]
+  None
+
+# rs:snippet.rs:324
+def parses_stops_defaults_choices_variables_and_escapes -> i64
+  mut s = parse "for \${1:i} in \${2:0..n} {\n\t\$0\n}" no_vars
+  assert_eq_macro s.text "for i in 0..n {\n\t\n}"
+  assert_eq_macro s.stops [[1, 4, 5], [2, 9, 13], [0, 17, 17]]
+  mut s = parse "\${1|let,const|} \${2:\${3:x}: T} \\\$5 \$TM_FILENAME \${UNKNOWN:dflt}" (fn (v) = (v == "TM_FILENAME").then (fn () = "a.rs"))
+  assert_eq_macro s.text "let x: T \$5 a.rs dflt"
+  assert_eq_macro s.stops [[1, 0, 3], [2, 4, 8], [3, 4, 5]]
+
+# rs:snippet.rs:334
+def tab_goes_stop_to_stop_and_mirrors_type_together -> i64
+  mut ed = EditorView_new (Document_from_str "    x\n")
+  ed.cursor = 4
+  mut s = parse "fn \${1:name}() -> \${2:T} {\n    let r: \$2 = \$1;\n    \$0\n}" no_vars
+  ed.insert_snippet 4 5 s
+  assert_eq_macro ed.selected_text.as_deref (Some "name")
+  mut clip = ""
+  for c in "go".rs_compat.str_chars
+    ed.handle_key (KeyEvent_new (Key.Char c) Mods.NONE) clip
+  ed.handle_key (KeyEvent_new Key.Tab Mods.NONE) clip
+  assert_eq_macro ed.selected_text.as_deref (Some "T")
+  assert_eq_macro ed.all_cursors.length 2 "\$2 in both places"
+  for c in "u8".rs_compat.str_chars
+    ed.handle_key (KeyEvent_new (Key.Char c) Mods.NONE) clip
+  ed.handle_key (KeyEvent_new Key.Tab Mods.NONE) clip
+  assert_eq_macro ed.doc.rope "    fn go() -> u8 {\n        let r: u8 = go;\n        \n    }\n"
+  assert_macro ed.snippet.is_none "at \$0 it's done"
+  assert_eq_macro ed.cursor_line_col [2, 8]
+

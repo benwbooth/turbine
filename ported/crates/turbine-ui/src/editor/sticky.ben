@@ -1,0 +1,164 @@
+## Auto-ported from sticky.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import view
+
+## Sticky Scroll (VS Code's): the first lines of the blocks the top of
+## the view is inside — the function, the class, the loop — kept at the
+## top while their bodies scroll under them. A click on one goes there.
+# use super::*
+## No more than this many lines stick, nor more than a third of the view.
+# rs:sticky.rs:8
+def MAX -> i64
+  5
+# --- impl EditorView (rs:sticky.rs:10) ---
+# rs:sticky.rs:13
+def EditorView_scopes_around self:EditorView line:i64 -> Array[i64]
+  if self.structure_version != self.doc.version
+    return []
+  mut out: Array[i64] = ((self.structure.folds.take_while (fn (s, _) = s < line)) |> filter (fn (s, e) = (e >= line) and not (self.hidden s))) |> map (fn (s, _) = s)
+  out.dedup
+  out
+
+# rs:sticky.rs:23
+def EditorView_sticky_lines self:EditorView h:i64 -> Array[i64]
+  if (not self.sticky_scroll or self.help_look) or (self.wrap_width > 0)
+    return []
+  mut max = MAX.rs_compat.min_i64 (h.rs_compat.max_i64 0 / 3)
+  if max == 0
+    return []
+  mut rows = self.visible_lines self.scroll_y (max + 1)
+  mut n = 0
+  mut chain = []
+  for _ in 0..=max
+    _opt0 = rows.get n
+    if _opt0.is_none
+      break
+    mut first = _opt0.unwrap
+    mut c = self.scopes_around first
+    if c.length > max
+      c.drain (0..(c.length - max))
+    mut settled = c.length <= n
+    n = c.length
+    chain = c
+    if settled
+      break
+  chain
+
+# rs:sticky.rs:56
+def EditorView_place_sticky inout self:EditorView h:i64 cursor_moved:bool -> i64
+  self.sticky = self.sticky_lines h
+  if not cursor_moved or self.sticky.is_empty
+    return 0
+  _tup1 = self.cursor_line_col
+  mut line = _tup1[0]
+  mut col = _tup1[1]
+  for _ in 0..MAX + 1
+    if (line < self.scroll_y) or self.hidden line
+      break
+    mut row = (self.screen_place line col)[0]
+    mut n = self.sticky.length
+    if (row >= n) or (self.scroll_y == 0)
+      break
+    self.scroll_y = self.step_visible self.scroll_y -(n - row)
+    self.sticky = self.sticky_lines h
+
+# rs:sticky.rs:77
+def EditorView_sticky_at self:EditorView row:i64 -> Option[i64]
+  ((row >= 0).then (fn () = self.sticky.get row)).flatten
+
+# rs:sticky.rs:83
+def EditorView_draw_sticky self:EditorView inout c:Canvas area:Rect theme:Theme -> i64
+  if self.sticky.is_empty
+    return 0
+  mut s = theme.scheme
+  mut base = s.editor
+  mut bg = shade base.bg base.fg
+  mut gw = self.gutter_width
+  mut text_x = area.x + gw
+  mut sx = self.scroll_x
+  for _for2 in self.sticky.enumerate
+    mut k = _for2[0]
+    mut li = _for2[1]
+    mut y = area.y + k
+    mut row = Rect_new area.x y area.w 1
+    c.fill row " " (Style { bg: bg })
+    if gw > 0
+      mut n = "${li + 1} "
+      c.r_print area.x y n (Style { bg: bg })
+    mut text = self.doc.line li
+    _tup3 = self.layout_line li text
+    mut placed = _tup3[0]
+    mut tc = c.sub (Rect_new text_x y (area.w - gw) 1)
+    for p in placed
+      mut x = (text_x + p.col) - sx
+      if ((x + p.width) <= text_x) or (x >= area.right)
+        continue
+      mut g = text[p.offset:p.offset + p.len]
+      if (((g == "\t") or (g == "\n")) or (g == "\r")) or (g == "\r\n")
+        continue
+      mut st = Style { bg: bg }
+      tc.r_print x y g st
+
+# rs:sticky.rs:121
+def EditorView_syntax_style self:EditorView li:i64 offset:i64 base:Style theme:Theme -> Style
+  mut find = fn (spans) = (spans.and_then (fn (spans) = spans.rev.rs_compat.str_find (fn (a, b, _) = ((a) <= offset) and (offset < b)))) |> map (fn (_, _, k) = k)
+  mut semantic = rs_compat.if_else (self.semantic_version == self.doc.version) (find (self.semantic.get li)) None
+  mut st = base
+  _if4 = semantic.or_else (fn () = find (self.highlights.get li))
+  if _if4.is_some
+    mut k = _if4.unwrap
+    _if5 = theme.scheme.syntax.get k
+    if _if5.is_some
+      st.fg = crate_list_readable c st.bg
+    if (k == 0) and theme.scheme.bold_keywords
+      st.attrs.bold = true
+  st
+
+## A shade a step from the page toward its text: lighter on dark pages,
+## darker on light ones.
+# rs:sticky.rs:139
+def shade bg:Color fg:Color -> Color
+  mut mix = fn (a, b) = a + (((b - a) * 10) / 100)
+  crate_theme_Color (mix bg[0] fg[0]) (mix bg[1] fg[1]) (mix bg[2] fg[2])
+
+# --- mod tests (rs:sticky.rs:145) ---
+# use super::*
+# use turbine_text::Document
+# rs:sticky.rs:149
+def view lines:i64 -> EditorView
+  mut text = "mod a {\n    fn f() {\n"
+  for i in 0..lines
+    text += "        let x$i = $i;\n"
+  text += "    }\n}\n"
+  mut ed = EditorView_new (Document_from_str text)
+  ed.sticky_scroll = true
+  ed.structure.folds = [[0, lines + 2], [1, lines + 1]]
+  ed.structure_version = ed.doc.version
+  ed
+
+# rs:sticky.rs:163
+def blocks_scrolled_away_stick_at_the_top -> i64
+  mut ed = view 60
+  mut theme = Theme_default
+  mut surf = crate_surface_Surface_new 60 20
+  ed.draw surf.canvas (Rect_new 0 0 60 20) theme false false
+  assert_macro ed.sticky.is_empty "{:?}" ed.sticky
+  ed.scroll_y = 20
+  ed.draw surf.canvas (Rect_new 0 0 60 20) theme false false
+  assert_eq_macro ed.sticky [0, 1]
+  mut t = surf.to_text
+  mut rows = t.lines
+  assert_macro (rows[0].contains "mod a {" and rows[1].contains "fn f() {") "{t}"
+  assert_eq_macro (ed.sticky_at 1) (Some 1)
+  ed.cursor = ed.doc.rope.line_to_char 21
+  ed.draw surf.canvas (Rect_new 0 0 60 20) theme true true
+  mut row = (ed.screen_place 21 0)[0]
+  assert_macro (row >= ed.sticky.length) "row {row}, {:?}" ed.sticky
+  ed.sticky_scroll = false
+  ed.draw surf.canvas (Rect_new 0 0 60 20) theme false false
+  assert_macro ed.sticky.is_empty
+

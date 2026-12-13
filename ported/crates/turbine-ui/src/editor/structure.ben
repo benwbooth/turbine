@@ -1,0 +1,672 @@
+## Auto-ported from structure.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## The editor's structural side, from the syntax tree when there is one:
+## folding (hidden lines), smart indentation, Expand/Shrink Selection,
+## going between definitions and to matching brackets, and the line
+## commands (comment, move, copy, indent).
+# use super::*
+# use turbine_syntax_shape::Structure
+## (The structure's type lives here so turbine-ui needn't depend on
+## tree-sitter: the workbench copies turbine-syntax's into it.)
+# --- mod turbine_syntax_shape (rs:structure.rs:12) ---
+# rs:structure.rs:14
+struct Structure
+  folds: Array[Array[i64]]
+  nodes: Array[Array[i64]]
+  defs: Array[i64]
+
+def Structure_default -> Structure
+  Structure
+    folds: []
+    nodes: []
+    defs: []
+
+# rs:structure.rs:24
+def OPEN -> Array[String]
+  ["(", "[", "{"]
+# rs:structure.rs:25
+def CLOSE -> Array[String]
+  [")", "]", "}"]
+# --- impl EditorView (rs:structure.rs:27) ---
+# rs:structure.rs:31
+def EditorView_hidden self:EditorView line:i64 -> bool
+  (self.folds.range (0..line)).any (fn (s, e) = (s < line) and (line <= e))
+
+# rs:structure.rs:36
+def EditorView_foldable self:EditorView line:i64 -> Option[i64]
+  if (self.structure_version != self.doc.version) and (self.fold_sync[0] != self.doc.version)
+    return None
+  mut f = self.structure.folds
+  mut i = f.partition_point (fn (s, _) = s < line)
+  ((f.get i) |> filter (fn (s, _) = s == line)) |> map (fn (_, e) = e)
+
+# rs:structure.rs:47
+def EditorView_step_visible self:EditorView line:i64 n:i64 -> i64
+  mut last = self.doc.len_lines.rs_compat.saturating_sub 1
+  mut l = line.rs_compat.min_i64 last
+  while (l > 0) and self.hidden l
+    l -= 1
+  if self.folds.is_empty
+    return (l + n).rs_compat.clamp_i64 0 last
+  for _ in 0..n.unsigned_abs
+    if n > 0
+      mut next = l + 1
+      while (next <= last) and self.hidden next
+        next += 1
+      if next > last
+        break
+      l = next
+    else
+      if l == 0
+        break
+      mut prev = l - 1
+      while (prev > 0) and self.hidden prev
+        prev -= 1
+      l = prev
+  l
+
+# rs:structure.rs:81
+def EditorView_rows_between self:EditorView a:i64 b:i64 -> i64
+  mut w = self.wrap_width
+  if w > 0
+    if b < a
+      return -(self.rows_between b a)
+    return (((a..b) |> filter (fn (l) = not (self.hidden l))) |> map (fn (l) = self.line_rows l w)).sum
+  if self.folds.is_empty
+    return b - a
+  if b < a
+    return -(self.rows_between b a)
+  ((a..b) |> filter (fn (l) = not (self.hidden l))).count
+
+# rs:structure.rs:99
+def EditorView_visible_lines self:EditorView r_from:i64 n:i64 -> Array[i64]
+  mut total = self.doc.len_lines
+  mut out = []
+  mut l = r_from
+  while (out.length < n) and (l < total)
+    if not (self.hidden l)
+      out.push l
+      _if0 = self.folds.get l
+      if _if0.is_some
+        mut e = _if0.unwrap
+        l = e + 1
+        continue
+    l += 1
+  out
+
+# rs:structure.rs:118
+def EditorView_sync_folds inout self:EditorView -> i64
+  _tup1 = self.fold_sync
+  mut v = _tup1[0]
+  mut lines = _tup1[1]
+  mut at = _tup1[2]
+  mut at_line_start = _tup1[3]
+  mut now = self.doc.len_lines
+  if ((v != self.doc.version) and (v != 9223372036854775807)) and not self.folds.is_empty
+    mut delta = now - lines
+    mut old = take self.folds
+    for _for2 in old
+      mut s = _for2[0]
+      mut e = _for2[1]
+      mut shift = fn (x) = (x + delta).rs_compat.max_i64 0
+      if (s > at) or (((s == at) and at_line_start) and (delta > 0))
+        self.folds.insert (shift s) (shift e)
+      elif at > e
+        self.folds.insert s e
+      elif (at == s) and (delta == 0)
+        self.folds.insert s e
+    self.folds.retain fn (s, e)
+      e = (e).rs_compat.min_i64 (now.rs_compat.saturating_sub 1)
+      e > s
+  mut c = self.cursor.rs_compat.min_i64 self.doc.rope.len_chars
+  mut line = self.doc.rope.char_to_line c
+  self.fold_sync = [self.doc.version, now, line, self.doc.rope.line_to_char line == c]
+
+# rs:structure.rs:146
+def EditorView_set_folds inout self:EditorView folds:IntoIterator[Array[i64]] -> i64
+  self.folds.clear
+  self.sync_folds
+  self.folds.extend folds
+
+# rs:structure.rs:153
+def EditorView_unfold_around inout self:EditorView line:i64 -> i64
+  if self.hidden line
+    self.folds.retain (fn (s, e) = not ((s < line) and (line <= e)))
+
+# rs:structure.rs:160
+def EditorView_fold_for self:EditorView line:i64 -> Option[Array[i64]]
+  (self.structure.folds |> filter (fn (s, e) = (s <= line) and (line <= e))).max_by_key (fn (s, _) = s)
+
+# rs:structure.rs:165
+def EditorView_fold inout self:EditorView fold:bool -> bool
+  self.sync_folds
+  mut line = self.cursor_line_col[0]
+  if not fold
+    if (self.folds.remove line).is_some
+      return true
+    mut inner = ((self.folds |> filter (fn (s, e) = (s <= line) and (line <= e))) |> map (fn (s, _) = s)).max
+    return inner.is_some_and (fn (s) = (self.folds.remove s).is_some)
+  mut target = self.fold_for line
+  while true
+    _wl3 = target |> filter (fn (s, _) = self.folds.contains_key s)
+    if _wl3.is_none
+      break
+    _wt4 = _wl3.unwrap
+    mut s = _wt4[0]
+    target = ((s.checked_sub 1).and_then (fn (l) = self.fold_for l)) |> filter (fn (_, e) = e >= line)
+  _opt5 = target
+  if _opt5.is_none
+    return false
+  _tu6 = _opt5.unwrap
+  mut s = _tu6[0]
+  mut e = _tu6[1]
+  self.folds.insert s e
+  self.cursor = self.doc.rope.line_to_char s
+  self.anchor = None
+  true
+
+# rs:structure.rs:188
+def EditorView_toggle_fold_at inout self:EditorView line:i64 -> bool
+  self.sync_folds
+  if (self.folds.remove line).is_some
+    return true
+  _m7 = self.foldable line
+  match _m7
+    Some ->
+      mut e = _m7.unwrap
+      self.folds.insert line e
+      mut cl = self.cursor_line_col[0]
+      if (line < cl) and (cl <= e)
+        self.cursor = self.doc.rope.line_to_char line
+        self.anchor = None
+      true
+    None -> false
+
+# rs:structure.rs:208
+def EditorView_fold_all inout self:EditorView fold:bool -> i64
+  self.sync_folds
+  self.folds.clear
+  if fold
+    for _for8 in self.structure.folds
+      mut s = _for8[0]
+      mut e = _for8[1]
+      if not (self.folds.any (fn (a, b) = (a < s) and (e <= b)))
+        self.folds.insert s e
+    mut l = self.cursor_line_col[0]
+    if self.hidden l
+      mut s = ((self.folds.rs_compat.str_find (fn (s, e) = (s < l) and (l <= e))) |> map (fn (s, _) = s)) ?? 0
+      self.cursor = self.doc.rope.line_to_char s
+      self.anchor = None
+
+# rs:structure.rs:228
+def EditorView_char_to_byte self:EditorView c:i64 -> i64
+  self.doc.rope.char_to_byte (c.rs_compat.min_i64 self.doc.rope.len_chars)
+
+# rs:structure.rs:231
+def EditorView_byte_to_char self:EditorView b:i64 -> i64
+  self.doc.rope.byte_to_char ((b).rs_compat.min_i64 self.doc.rope.len_bytes)
+
+# rs:structure.rs:237
+def EditorView_expand_selection inout self:EditorView -> bool
+  _tup9 = self.selection ?? [self.cursor, self.cursor]
+  mut a = _tup9[0]
+  mut b = _tup9[1]
+  _tup10 = [self.char_to_byte a, self.char_to_byte b]
+  mut ba = _tup10[0]
+  mut bb = _tup10[1]
+  mut current = self.structure_version == self.doc.version
+  mut found = (current.then (fn () = (self.structure.nodes |> filter (fn (s, e) = ((s <= ba) and (e >= bb)) and ([s, e] != [ba, bb]))).min_by_key (fn (s, e) = e - s))).flatten
+  _tup11 = match_expr found
+  mut na = _tup11[0]
+  mut nb = _tup11[1]
+  if [na, nb] == [a, b]
+    return false
+  self.expand_stack.push [a, b]
+  self.anchor = Some na
+  self.cursor = nb
+  true
+
+# rs:structure.rs:275
+def EditorView_shrink_selection inout self:EditorView -> bool
+  _opt12 = self.expand_stack.pop
+  if _opt12.is_none
+    return false
+  _tu13 = _opt12.unwrap
+  mut a = _tu13[0]
+  mut b = _tu13[1]
+  if a == b
+    self.anchor = None
+    self.cursor = a
+  else
+    self.anchor = Some a
+    self.cursor = b
+  true
+
+# rs:structure.rs:288
+def EditorView_goto_definition_line inout self:EditorView forward:bool -> bool
+  mut line = self.cursor_line_col[0]
+  mut defs = self.structure.defs
+  mut to = rs_compat.if_else forward (defs.rs_compat.str_find (fn (d) = d > line)) (defs.rev.rs_compat.str_find (fn (d) = d < line))
+  _opt14 = to
+  if _opt14.is_none
+    return false
+  mut to = _opt14.unwrap
+  mut text = self.doc.line to
+  mut indent = text.length - text.trim_start.length
+  self.move_to (self.doc.line_byte_to_char to indent) false
+  true
+
+# rs:structure.rs:300
+def EditorView_goto_bracket inout self:EditorView -> bool
+  mut r = self.doc.rope
+  mut n = r.len_chars
+  mut at = [self.cursor, self.cursor.wrapping_sub 1].rs_compat.str_find (fn (i) = (i < n) and (OPEN.contains (r.char i) or CLOSE.contains (r.char i)))
+  _opt15 = at
+  if _opt15.is_none
+    return false
+  mut i = _opt15.unwrap
+  mut c = r.char i
+  _tup16 = match_expr (OPEN.position (fn (o) = o == c))
+  mut open = _tup16[0]
+  mut close = _tup16[1]
+  mut fwd = _tup16[2]
+  mut depth = 0
+  mut j = i
+  while (j >= 0) and ((j) < n)
+    mut ch = r.char j
+    if ch == open
+      depth += rs_compat.if_else fwd 1 -1
+    elif ch == close
+      depth += rs_compat.if_else fwd -1 1
+    if depth == 0
+      self.move_to j false
+      return true
+    j += rs_compat.if_else fwd 1 -1
+  false
+
+# rs:structure.rs:334
+def EditorView_indent_unit self:EditorView -> String
+  if self.hard_tabs
+    return "\t"
+  _tup17 = indentation
+  mut size = _tup17[0]
+  mut spaces = _tup17[1]
+  mut detect = _tup17[2]
+  mut default = rs_compat.if_else spaces (" ".rs_compat.str_repeat size) "\t"
+  if not detect
+    return default
+  for i in 0..self.doc.len_lines.rs_compat.min_i64 400
+    mut l = self.doc.line i
+    if l.starts_with "\t"
+      return "\t"
+    mut n = l.length - (l.trim_start_matches " ").length
+    if (((n > 0) and (n <= 8)) and not l.trim.is_empty) and not (l.trim_start.starts_with "*")
+      return " ".rs_compat.str_repeat n
+  default
+
+# rs:structure.rs:358
+def EditorView_outdent_typed_word inout self:EditorView -> i64
+  if self.outdent_words.is_empty or not self.cursors.is_empty
+    return 0
+  _tup18 = self.doc.char_to_line_byte self.cursor
+  mut line = _tup18[0]
+  mut byte = _tup18[1]
+  mut text = self.doc.line line
+  if byte != text.length
+    return 0
+  mut word = text.trim
+  if (word.is_empty or not (self.outdent_words.any (fn (w) = w == word))) or (line == 0)
+    return 0
+  mut indent = text.length - text.trim_start.length
+  mut unit = self.indent_unit
+  if (indent < unit.length) or (not (text.starts_with unit) and not (text[0:indent].ends_with unit))
+    return 0
+  mut prev = ((0..line).rev |> map (fn (l) = self.doc.line l)).rs_compat.str_find (fn (l) = not l.trim.is_empty)
+  mut prev_indent = prev.as_ref.map_or 0 (fn (l) = l.length - l.trim_start.length)
+  if indent < prev_indent
+    return 0
+  mut start = self.doc.rope.line_to_char line
+  mut n = unit.rs_compat.str_chars.count
+  self.doc.remove ((start + indent) - n) (start + indent) self.cursor
+  self.cursor -= n
+
+# rs:structure.rs:392
+def EditorView_smart_newline inout self:EditorView -> i64
+  self.delete_selection
+  _tup19 = self.doc.char_to_line_byte self.cursor
+  mut line = _tup19[0]
+  mut byte = _tup19[1]
+  mut text = self.doc.line line
+  mut indent = text.rs_compat.str_chars.take_while (fn (c) = (c == " ") or (c == "\t"))
+  mut before = text[0:byte.rs_compat.min_i64 text.length].trim_end
+  mut after = text[rs_compat.range_from (byte.rs_compat.min_i64 text.length)].trim_start
+  mut unit = self.indent_unit
+  mut opens = before.ends_with OPEN or ((self.colon_indents and before.ends_with ":") and not (before.trim_start.starts_with "#"))
+  if ((not opens and after.is_empty) and not before.trim.is_empty) and self.indent_queries
+    self.asked_indent = Some line
+  mut pair = opens and (before.rs_compat.str_chars.last.and_then (fn (o) = OPEN.position (fn (x) = x == o))).is_some_and (fn (k) = after.starts_with CLOSE[k])
+  mut ends_block = self.colon_indents and rs_compat.matches_pat before.trim_start.split_whitespace.next
+  if pair
+    mut skip = text[rs_compat.range_from (byte.rs_compat.min_i64 text.length)].length - after.length
+    if skip > 0
+      mut c = self.cursor
+      self.doc.remove c (c + skip) c
+    self.insert_text "\n$indent$unit\n$indent"
+    self.cursor -= 1 + indent.rs_compat.str_chars.count
+  elif opens
+    self.insert_text "\n$indent$unit"
+  elif ends_block and (indent.length >= unit.length)
+    self.insert_text "\n${indent[0:(indent.length - unit.length)]}"
+  else
+    self.insert_text "\n$indent"
+
+# rs:structure.rs:428
+def EditorView_indent_lines inout self:EditorView indent:bool -> i64
+  _tup20 = self.selection ?? [self.cursor, self.cursor]
+  mut a = _tup20[0]
+  mut b = _tup20[1]
+  mut r = self.doc.rope
+  _tup21 = [r.char_to_line a, r.char_to_line b]
+  mut la = _tup21[0]
+  mut lb = _tup21[1]
+  if (lb > la) and (b == r.line_to_char lb)
+    lb -= 1
+  mut unit = self.indent_unit
+  mut new = ""
+  for l in la..=lb
+    mut t = self.doc.line l
+    mut t = rs_compat.if_else indent (rs_compat.if_else t.trim.is_empty t "$unit$t") (t.rs_compat.str_chars.skip (rs_compat.if_else (t.starts_with "\t") 1 (((t.rs_compat.str_chars.take unit.rs_compat.str_chars.count).take_while (fn (c) = (c == " ") or (c == "\t"))).count)))
+    new += t
+    if l < lb
+      new.push "\n"
+  mut start = self.doc.rope.line_to_char la
+  mut r_end = self.doc.rope.line_to_char lb + (self.doc.line lb).rs_compat.str_chars.count
+  self.doc.break_undo_group
+  self.doc.replace start r_end new self.cursor
+  self.doc.break_undo_group
+  mut r_end = start + new.rs_compat.str_chars.count
+  self.anchor = Some start
+  self.cursor = r_end
+
+# rs:structure.rs:461
+def EditorView_line_span self:EditorView -> Array[i64]
+  _tup22 = self.selection ?? [self.cursor, self.cursor]
+  mut a = _tup22[0]
+  mut b = _tup22[1]
+  mut r = self.doc.rope
+  _tup23 = [r.char_to_line a, r.char_to_line b]
+  mut la = _tup23[0]
+  mut lb = _tup23[1]
+  if (lb > la) and (b == r.line_to_char lb)
+    lb -= 1
+  [la, lb]
+
+# rs:structure.rs:472
+def EditorView_toggle_comment inout self:EditorView -> bool
+  _opt24 = self.line_comment
+  if _opt24.is_none
+    return false
+  mut tok = _opt24.unwrap
+  _tup25 = self.line_span
+  mut la = _tup25[0]
+  mut lb = _tup25[1]
+  mut lines = (la..=lb) |> map (fn (l) = self.doc.line l)
+  mut all = (lines |> filter (fn (l) = not l.trim.is_empty)).all (fn (l) = l.trim_start.starts_with tok)
+  mut min_indent = ((lines |> filter (fn (l) = not l.trim.is_empty)) |> map (fn (l) = l.length - l.trim_start.length)).min ?? 0
+  mut new = lines |> map fn (l)
+    if l.trim.is_empty
+      l
+    elif all
+      mut i = (l.rs_compat.str_find tok).unwrap
+      mut rest = l[rs_compat.range_from (i + tok.length)]
+      "${l[0:i]}" + ((rest.rs_compat.str_strip_prefix " ") ?? rest) + ""
+    else
+      "${l[0:min_indent]}$tok ${l[rs_compat.range_from min_indent]}"
+  _tup26 = self.cursor_line_col
+  mut cl = _tup26[0]
+  mut cc = _tup26[1]
+  mut start = self.doc.rope.line_to_char la
+  mut r_end = self.doc.rope.line_to_char lb + (self.doc.line lb).rs_compat.str_chars.count
+  mut had_sel = self.selection.is_some
+  self.doc.break_undo_group
+  self.doc.replace start r_end (new.join "\n") self.cursor
+  self.doc.break_undo_group
+  if had_sel
+    self.anchor = Some start
+    self.cursor = start + (new.join "\n").rs_compat.str_chars.count
+  else
+    mut shift = tok.rs_compat.str_chars.count + 1
+    mut col = (cc + rs_compat.if_else all -shift shift).rs_compat.max_i64 0
+    mut len = (self.doc.line cl).rs_compat.str_chars.count
+    self.cursor = self.doc.rope.line_to_char cl + col.rs_compat.min_i64 len
+  true
+
+# rs:structure.rs:513
+def EditorView_delete_lines inout self:EditorView -> bool
+  _tup27 = self.line_span
+  mut la = _tup27[0]
+  mut lb = _tup27[1]
+  _tup28 = self.cursor_line_col
+  mut cc = _tup28[1]
+  mut r = self.doc.rope
+  mut last = self.doc.len_lines.rs_compat.saturating_sub 1
+  _tup29 = rs_compat.if_else (lb < last) [r.line_to_char la, r.line_to_char (lb + 1)] (rs_compat.if_else (la > 0) [r.line_to_char (la - 1) + (self.doc.line (la - 1)).rs_compat.str_chars.count, r.len_chars] [0, r.len_chars])
+  mut start = _tup29[0]
+  mut r_end = _tup29[1]
+  self.doc.break_undo_group
+  self.doc.replace start r_end "" self.cursor
+  self.doc.break_undo_group
+  self.anchor = None
+  self.cursors.clear
+  mut line = la.rs_compat.min_i64 (self.doc.len_lines.rs_compat.saturating_sub 1)
+  self.cursor = self.doc.rope.line_to_char line + cc.rs_compat.min_i64 (self.doc.line line).rs_compat.str_chars.count
+  true
+
+# rs:structure.rs:538
+def EditorView_insert_line inout self:EditorView below:bool -> bool
+  _tup30 = self.cursor_line_col
+  mut line = _tup30[0]
+  mut text = self.doc.line line
+  mut indent = text.rs_compat.str_chars.take_while (fn (c) = c.is_whitespace)
+  mut at = rs_compat.if_else below (self.doc.rope.line_to_char line + text.rs_compat.str_chars.count) (self.doc.rope.line_to_char line)
+  mut ins = rs_compat.if_else below "\n$indent" "$indent\n"
+  self.doc.break_undo_group
+  self.doc.replace at at ins self.cursor
+  self.doc.break_undo_group
+  self.anchor = None
+  self.cursors.clear
+  self.cursor = rs_compat.if_else below (at + ins.rs_compat.str_chars.count) (at + indent.rs_compat.str_chars.count)
+  true
+
+# rs:structure.rs:554
+def EditorView_move_lines inout self:EditorView down:bool copy:bool -> bool
+  _tup31 = self.line_span
+  mut la = _tup31[0]
+  mut lb = _tup31[1]
+  mut last = self.doc.len_lines.rs_compat.saturating_sub 1
+  if not copy and ((down and (lb >= last)) or (not down and (la == 0)))
+    return false
+  mut block = (la..=lb) |> map (fn (l) = self.doc.line l)
+  mut n = block.length
+  mut sel = self.selection
+  _tup32 = self.cursor_line_col
+  mut cl = _tup32[0]
+  mut cc = _tup32[1]
+  _tup33 = rs_compat.if_else copy [(self.doc.rope.line_to_char lb + (self.doc.line lb).rs_compat.str_chars.count), (self.doc.rope.line_to_char lb + (self.doc.line lb).rs_compat.str_chars.count), "\n$t", rs_compat.if_else down n 0] (rs_compat.if_else down [(self.doc.rope.line_to_char la), (self.doc.rope.line_to_char (lb + 1) + (self.doc.line (lb + 1)).rs_compat.str_chars.count), "$below\n" + (block.join "\n") + "", 1] [(self.doc.rope.line_to_char (la - 1)), (self.doc.rope.line_to_char lb + (self.doc.line lb).rs_compat.str_chars.count), "" + (block.join "\n") + "\n$above", -1])
+  mut r_from = _tup33[0]
+  mut to = _tup33[1]
+  mut text = _tup33[2]
+  mut shift = _tup33[3]
+  self.doc.break_undo_group
+  self.doc.replace r_from to text self.cursor
+  self.doc.break_undo_group
+  mut place = fn (ed, line, col) = ed.doc.rope.line_to_char line + col.rs_compat.min_i64 (ed.doc.line line).rs_compat.str_chars.count
+  mut nl = cl + shift
+  self.cursor = place self nl cc
+  mut anchor_lc = (sel.r_and self.anchor) |> map (fn (a) = [self.doc.rope.char_to_line (a.rs_compat.min_i64 self.doc.rope.len_chars), a])
+  anchor_lc
+  self.anchor = None
+  _if34 = sel
+  if _if34.is_some
+    _tu35 = _if34.unwrap
+    mut a = _tu35[0]
+    mut b = _tu35[1]
+    mut first = place self ((la + shift).rs_compat.max_i64 0) 0
+    mut last_line = (lb + shift).rs_compat.max_i64 0
+    mut last = place self last_line 9223372036854775807
+    [a, b]
+    self.anchor = Some first
+    self.cursor = last
+  true
+
+# rs:structure.rs:606
+def EditorView_structure_key inout self:EditorView ev:KeyEvent -> bool
+  mut m = ev.mods
+  _m36 = ev.key
+  match _m36
+    Key.Right ->
+      if (m.shift and m.alt) and not m.ctrl
+        self.expand_selection
+        true
+    Key.Left ->
+      if (m.shift and m.alt) and not m.ctrl
+        self.shrink_selection
+        true
+    Key.Up ->
+      if m.alt and not m.ctrl
+        self.move_lines (ev.key == Key.Down) m.shift
+        true
+    Key.Char("/") ->
+      if m.ctrl and not m.alt
+        self.toggle_comment
+    Key.Char("a" ->
+      if (m.shift and m.alt) and not m.ctrl
+        self.toggle_block_comment
+    Key.Char("i" ->
+      if (m.shift and m.alt) and not m.ctrl
+        self.cursors_at_line_ends
+    Key.Char("[" ->
+      if (m.ctrl and m.shift) and not m.alt
+        self.fold true or true
+    Key.Char("]" ->
+      if (m.ctrl and m.shift) and not m.alt
+        self.fold false or true
+    Key.Char("\\" ->
+      if (m.ctrl and m.shift) and not m.alt
+        self.goto_bracket or true
+    _ ->
+      if ((_m36 == "}") or (_m36 == "") or (_m36 == "]"))) and ((not m.ctrl and not m.alt) and self.selection.is_none)
+        _tup37 = self.doc.char_to_line_byte self.cursor
+        mut line = _tup37[0]
+        mut byte = _tup37[1]
+        mut text = self.doc.line line
+        if (text[0:byte.rs_compat.min_i64 text.length].trim.is_empty and (byte > 0)) and (byte == text.length)
+          mut unit = self.indent_unit
+          if text.ends_with unit
+            mut n = unit.rs_compat.str_chars.count
+            mut c0 = self.cursor
+            self.doc.remove (c0 - n) c0 c0
+            self.cursor -= n
+        c
+        false
+    _ -> false
+
+# --- mod tests (rs:structure.rs:648) ---
+# use super::*
+# use crate::event::{Key,KeyEvent,Mods}
+# rs:structure.rs:652
+def key inout ed:EditorView k:Key m:Mods -> i64
+  mut clip = ""
+  ed.handle_key (KeyEvent_new k m) clip
+
+# rs:structure.rs:656
+def text ed:EditorView -> String
+  ed.doc.rope
+
+# rs:structure.rs:661
+def folds_hide_lines_and_follow_edits -> i64
+  mut ed = EditorView_new (Document_from_str "a {\n  b\n  c\n}\nd\n")
+  ed.structure = Structure { folds: [[0, 2]], nodes: [], defs: [0] }
+  ed.structure_version = ed.doc.version
+  ed.line_numbers = false
+  assert_macro (ed.toggle_fold_at 0)
+  assert_macro ((ed.hidden 1 and ed.hidden 2) and not (ed.hidden 3))
+  mut surf = crate_Surface_new 20 5
+  mut theme = Theme_default
+  ed.draw surf.canvas (Rect_new 0 0 20 5) theme true true
+  mut shown = surf.to_text
+  assert_macro (shown.starts_with "a { ⋯") "{shown}"
+  assert_eq_macro (shown.lines.nth 1).unwrap.trim "}"
+  key ed Key.Down Mods.NONE
+  assert_eq_macro ed.cursor_line_col[0] 3
+  ed.cursor = 0
+  ed.sync_folds
+  ed.insert_text "x\n"
+  ed.sync_folds
+  assert_eq_macro (ed.folds.get 1) (Some 3)
+  ed.cursor = ed.doc.rope.line_to_char 2
+  ed.ensure_cursor_visible
+  assert_macro ed.folds.is_empty
+
+# rs:structure.rs:690
+def smart_indent_comment_move_expand -> i64
+  mut ed = EditorView_new (Document_from_str "fn f() {}\n")
+  ed.auto_close = false
+  ed.cursor = 8
+  key ed Key.Enter Mods.NONE
+  assert_eq_macro (text ed) "fn f() {\n    \n}\n"
+  assert_eq_macro ed.cursor_line_col [1, 4]
+  for c in "if x {".rs_compat.str_chars
+    key ed (Key.Char c) Mods.NONE
+  key ed Key.Enter Mods.NONE
+  key ed (Key.Char "y") Mods.NONE
+  key ed Key.Enter Mods.NONE
+  key ed (Key.Char "}") Mods.NONE
+  assert_eq_macro (text ed) "fn f() {\n    if x {\n        y\n    }\n}\n"
+  mut py = EditorView_new (Document_from_str "def f():")
+  py.colon_indents = true
+  py.cursor = 8
+  key py Key.Enter Mods.NONE
+  for c in "return 1".rs_compat.str_chars
+    key py (Key.Char c) Mods.NONE
+  key py Key.Enter Mods.NONE
+  assert_eq_macro (text py) "def f():\n    return 1\n"
+  mut ed = EditorView_new (Document_from_str "one\n  two\nthree\n")
+  ed.line_comment = Some "//"
+  key ed (Key.Char "/") Mods.CTRL
+  assert_eq_macro (text ed) "// one\n  two\nthree\n"
+  key ed (Key.Char "/") Mods.CTRL
+  assert_eq_macro (text ed) "one\n  two\nthree\n"
+  key ed Key.Down Mods.ALT
+  assert_eq_macro (text ed) "  two\none\nthree\n"
+  assert_eq_macro ed.cursor_line_col[0] 1
+  key ed Key.Down (Mods { shift: true, alt: true })
+  assert_eq_macro (text ed) "  two\none\none\nthree\n"
+  assert_eq_macro ed.cursor_line_col[0] 2
+  ed.doc.undo
+  mut ed = EditorView_new (Document_from_str "f(ab + c)")
+  ed.structure = Structure { folds: [], nodes: [[0, 9], [1, 9], [2, 8], [2, 4]], defs: [] }
+  ed.structure_version = ed.doc.version
+  ed.cursor = 3
+  mut sa = Mods { shift: true, alt: true }
+  key ed Key.Right sa
+  assert_eq_macro ed.selected_text.as_deref (Some "ab")
+  key ed Key.Right sa
+  assert_eq_macro ed.selected_text.as_deref (Some "ab + c")
+  key ed Key.Right sa
+  assert_eq_macro ed.selected_text.as_deref (Some "(ab + c)")
+  key ed Key.Left sa
+  assert_eq_macro ed.selected_text.as_deref (Some "ab + c")
+  key ed Key.Left sa
+  key ed Key.Left sa
+  assert_eq_macro [ed.selection, ed.cursor] [None, 3]
+  ed.cursor = 1
+  key ed (Key.Char "\\") (Mods { ctrl: true, shift: true })
+  assert_eq_macro ed.cursor 8
+

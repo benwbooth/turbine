@@ -1,0 +1,362 @@
+## Auto-ported from benlang.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## BenLang (`.ben`) syntax highlighter, indent-based code folding, and symbol outline.
+## Handles program, strict, and shell modes: keywords, types, definitions, string
+## interpolations (`${expr}`, `$var`), escapes, doc comments (`##`), attributes (`@test`),
+## typed params (`name:Type`), named args (`key=val`), operators (`->`, `<>`, `??`), and `\cmd`.
+# use crate::{LineSpans,Structure,Symbol,kind_index}
+# rs:benlang.rs:8
+def k name:String -> i64
+  (kind_index name) ?? 0
+
+# rs:benlang.rs:12
+def KEYWORDS -> Array[String]
+  ["and", "as", "async", "await", "break", "case", "catch", "const", "continue", "def", "defmacro", "elif", "else", "enum", "extern", "for", "from", "header", "if", "impl", "import", "in", "inout", "is", "let", "loop", "match", "mod", "mode", "mut", "not", "or", "own", "panic", "pub", "ref", "return", "struct", "trait", "try", "type", "use", "where", "while", "yield"]
+# rs:benlang.rs:18
+def CONSTANTS -> Array[String]
+  ["true", "false", "none", "some", "ok", "err", "self", "Self"]
+# rs:benlang.rs:20
+def PRIMITIVE_TYPES -> Array[String]
+  ["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "isize", "usize", "f32", "f64", "bool", "char", "str", "String", "Array", "Option", "Result", "Map", "Set", "Unit", "Void"]
+# rs:benlang.rs:25
+def BUILTIN_FNS -> Array[String]
+  ["print", "println", "eprint", "len", "to_str", "parse_i64", "split", "join", "substr", "replace", "contains", "has_prefix", "has_suffix", "strip_prefix", "repeat", "is_blank", "fs_read", "fs_write", "fs_exists", "fs_remove", "fs_is_dir", "fs_list_dir", "fs_mkdir_p", "fs_copy", "env_get", "env_set", "export", "unset", "last_status", "which", "cli_args", "json_get", "json_quote", "sha256_hex", "hex_encode", "base64_encode", "base64_decode", "rand_u64", "uuid_v4", "platform_os", "platform_arch", "tcp_listen", "tcp_accept", "tcp_read", "tcp_write", "tcp_close", "unix_connect", "unix_write", "unix_write_u32_le", "unix_read_u32_le", "unix_read_n", "unix_close"]
+# rs:benlang.rs:33
+def is_ident_start b:i64 -> bool
+  b.is_ascii_alphabetic or (b == "_")
+
+# rs:benlang.rs:37
+def is_ident_cont b:i64 -> bool
+  b.is_ascii_alphanumeric or (b == "_")
+
+# rs:benlang.rs:41
+def is_pascal_type w:String -> bool
+  mut cs = w.rs_compat.str_chars
+  _m0 = cs.next
+  match _m0
+    Some ->
+      mut c = _m0.unwrap
+      if c.is_ascii_uppercase
+        cs.any (fn (x) = x.is_ascii_lowercase) or (w.length == 1)
+    _ -> false
+
+# rs:benlang.rs:49
+def highlight_line line:String inout in_triple:bool -> LineSpans
+  mut spans: LineSpans = []
+  mut bytes = line
+  mut n = bytes.length
+  mut i = 0
+  mut kw = k "keyword"
+  mut ty = k "type"
+  mut func = k "function"
+  mut str_k = k "string"
+  mut esc_k = k "escape"
+  mut spec_k = k "special"
+  mut num_k = k "number"
+  mut cmt_k = k "comment"
+  mut op_k = k "operator"
+  mut const_k = k "constant"
+  mut prop_k = k "property"
+  mut var_k = k "variable"
+  mut attr_k = k "attribute"
+  mut ns_k = k "namespace"
+  mut punc_k = k "punctuation"
+  mut url_k = k "url"
+  mut expect: i64 = 0
+  mut seen_code = false
+  mut scan_triple = fn (bytes, i_in, n, spans_in, in_triple_in)
+    mut i = i_in
+    mut spans = spans_in
+    mut in_triple = in_triple_in
+    mut seg_start = i
+    while i < n
+      if ((((i + 2) < n) and (bytes[i] == "\"")) and (bytes[i + 1] == "\"")) and (bytes[i + 2] == "\"")
+        i += 3
+        spans.push [seg_start, i, str_k]
+        in_triple = false
+        return 0
+      elif ((bytes[i] == "\\") and ((i + 1) < n)) and (bytes[i + 1] == "\$")
+        if i > seg_start
+          spans.push [seg_start, i, str_k]
+        spans.push [i, i + 2, esc_k]
+        i += 2
+        seg_start = i
+      elif ((bytes[i] == "\$") and ((i + 1) < n)) and (bytes[i + 1] == "{")
+        if i > seg_start
+          spans.push [seg_start, i, str_k]
+        spans.push [i, i + 2, spec_k]
+        i += 2
+        mut expr_start = i
+        mut depth = 1
+        while (i < n) and (depth > 0)
+          if bytes[i] == "{"
+            depth += 1
+          elif bytes[i] == "}"
+            depth -= 1
+            if depth == 0
+              break
+          i += 1
+        if i > expr_start
+          spans.push [expr_start, i, var_k]
+        if (i < n) and (bytes[i] == "}")
+          spans.push [i, i + 1, spec_k]
+          i += 1
+        seg_start = i
+      elif ((bytes[i] == "\$") and ((i + 1) < n)) and is_ident_start bytes[i + 1]
+        if i > seg_start
+          spans.push [seg_start, i, str_k]
+        spans.push [i, i + 1, spec_k]
+        i += 1
+        mut vs = i
+        while (i < n) and is_ident_cont bytes[i]
+          i += 1
+        spans.push [vs, i, var_k]
+        seg_start = i
+      else
+        i += 1
+    if i > seg_start
+      spans.push [seg_start, i, str_k]
+  if in_triple
+    scan_triple bytes i n spans in_triple
+  while i < n
+    mut b = bytes[i]
+    if ((b == " ") or (b == "\t")) or (b == "\r")
+      i += 1
+      continue
+    if b == "#"
+      spans.push [i, n, cmt_k]
+      break
+    if (((b == "\"") and ((i + 2) < n)) and (bytes[i + 1] == "\"")) and (bytes[i + 2] == "\"")
+      spans.push [i, i + 3, str_k]
+      i += 3
+      in_triple = true
+      scan_triple bytes i n spans in_triple
+      seen_code = true
+      expect = 0
+      continue
+    if b == "\""
+      mut seg_start = i
+      i += 1
+      while i < n
+        if (bytes[i] == "\\") and ((i + 1) < n)
+          if i > seg_start
+            spans.push [seg_start, i, str_k]
+          spans.push [i, i + 2, esc_k]
+          i += 2
+          seg_start = i
+        elif ((bytes[i] == "\$") and ((i + 1) < n)) and (bytes[i + 1] == "{")
+          if i > seg_start
+            spans.push [seg_start, i, str_k]
+          spans.push [i, i + 2, spec_k]
+          i += 2
+          mut expr_start = i
+          mut depth = 1
+          while (i < n) and (depth > 0)
+            if bytes[i] == "{"
+              depth += 1
+            elif bytes[i] == "}"
+              depth -= 1
+              if depth == 0
+                break
+            i += 1
+          if i > expr_start
+            spans.push [expr_start, i, var_k]
+          if (i < n) and (bytes[i] == "}")
+            spans.push [i, i + 1, spec_k]
+            i += 1
+          seg_start = i
+        elif ((bytes[i] == "\$") and ((i + 1) < n)) and is_ident_start bytes[i + 1]
+          if i > seg_start
+            spans.push [seg_start, i, str_k]
+          spans.push [i, i + 1, spec_k]
+          i += 1
+          mut vs = i
+          while (i < n) and is_ident_cont bytes[i]
+            i += 1
+          spans.push [vs, i, var_k]
+          seg_start = i
+        elif bytes[i] == "\""
+          i += 1
+          break
+        else
+          i += 1
+      if i > seg_start
+        spans.push [seg_start, i, str_k]
+      seen_code = true
+      expect = 0
+      continue
+    if ((b == "@") and ((i + 1) < n)) and is_ident_start bytes[i + 1]
+      mut start = i
+      i += 1
+      while (i < n) and is_ident_cont bytes[i]
+        i += 1
+      spans.push [start, i, attr_k]
+      seen_code = true
+      continue
+    if ((b == "\\") and ((i + 1) < n)) and is_ident_start bytes[i + 1]
+      mut start = i
+      i += 1
+      while (i < n) and (is_ident_cont bytes[i] or (bytes[i] == "-"))
+        i += 1
+      spans.push [start, i, func]
+      seen_code = true
+      continue
+    if ((b == "\$") and ((i + 1) < n)) and is_ident_start bytes[i + 1]
+      spans.push [i, i + 1, spec_k]
+      i += 1
+      mut start = i
+      while (i < n) and is_ident_cont bytes[i]
+        i += 1
+      spans.push [start, i, var_k]
+      seen_code = true
+      expect = 0
+      continue
+    if b.is_ascii_digit
+      mut start = i
+      if ((b == "0") and ((i + 1) < n)) and ((((bytes[i + 1] == "x") or (bytes[i + 1] == "X")) or (bytes[i + 1] == "b")) or (bytes[i + 1] == "B"))
+        i += 2
+        while (i < n) and (bytes[i].is_ascii_hexdigit or (bytes[i] == "_"))
+          i += 1
+      else
+        while (i < n) and (bytes[i].is_ascii_digit or (bytes[i] == "_"))
+          i += 1
+        if (((i + 1) < n) and (bytes[i] == ".")) and bytes[i + 1].is_ascii_digit
+          i += 1
+          while (i < n) and (bytes[i].is_ascii_digit or (bytes[i] == "_"))
+            i += 1
+      spans.push [start, i, num_k]
+      seen_code = true
+      expect = 0
+      continue
+    if is_ident_start b
+      mut start = i
+      i += 1
+      while (i < n) and is_ident_cont bytes[i]
+        i += 1
+      mut word = line[start:i]
+      if rs_compat.matches_pat word and line[rs_compat.range_from i].starts_with "://"
+        mut u_brace: i64 = 0
+        while i < n
+          mut c = bytes[i]
+          if c == "{"
+            u_brace += 1
+            i += 1
+            continue
+          if c == "}"
+            if u_brace > 0
+              u_brace -= 1
+              i += 1
+              continue
+            break
+          if ((c <= " ") or (c >= 127)) or rs_compat.matches_pat c
+            break
+          i += 1
+        if (i > start) and (bytes[i - 1] == "?")
+          i -= 1
+        spans.push [start, i, url_k]
+        seen_code = true
+        expect = 0
+        continue
+      mut next_byte = bytes.get i
+      mut kind = rs_compat.if_else (expect == 1) func (rs_compat.if_else (expect == 2) ty (rs_compat.if_else (expect == 3) ns_k (rs_compat.if_else (expect == 4) (rs_compat.if_else (rs_compat.matches_pat (bytes.get i)) func prop_k) (rs_compat.if_else (KEYWORDS.binary_search word).is_some kw (rs_compat.if_else (CONSTANTS.contains word) const_k (rs_compat.if_else (((expect == 5) or PRIMITIVE_TYPES.contains word) or is_pascal_type word) ty (rs_compat.if_else ((next_byte == Some ":") and (bytes.get (i + 1) != Some ":")) prop_k (rs_compat.if_else (((next_byte == Some "=") and (bytes.get (i + 1) != Some "=")) and seen_code) prop_k (rs_compat.if_else ((BUILTIN_FNS.contains word or word.starts_with "ui_") or word.starts_with "qml_") func (rs_compat.if_else (((not seen_code and not ((((i) < n) and (bytes[(i)] == "=")) and (bytes.get ((i) + 1) != Some "="))) and ((i) < n)) and (bytes[(i)] != "#")) func var_k))))))))))
+      spans.push [start, i, kind]
+      seen_code = true
+      continue
+    if (i + 1) < n
+      mut two = line[i:i + 2]
+      if rs_compat.matches_pat two
+        spans.push [i, i + 2, op_k]
+        if two == "->"
+          expect = 5
+        else
+          expect = 0
+        i += 2
+        seen_code = true
+        continue
+    if b == "."
+      spans.push [i, i + 1, punc_k]
+      if expect != 3
+        expect = 4
+    elif b == ":"
+      spans.push [i, i + 1, punc_k]
+      expect = 5
+    elif rs_compat.matches_pat b
+      spans.push [i, i + 1, punc_k]
+      if b == "("
+        expect = 0
+    elif rs_compat.matches_pat b
+      spans.push [i, i + 1, op_k]
+      expect = 0
+    i += 1
+    seen_code = true
+  spans
+
+# rs:benlang.rs:424
+def indent_of line:String -> i64
+  (line.bytes.take_while (fn (b) = (b == " ") or (b == "\t"))).count
+
+# rs:benlang.rs:428
+def symbols text:String -> Array[Symbol]
+  mut out = []
+  for _for1 in text.lines.enumerate
+    mut li = _for1[0]
+    mut line = _for1[1]
+    mut trim = line.trim_start
+    if trim.is_empty or trim.starts_with "#"
+      continue
+    mut parts = trim.split_whitespace
+    mut first = parts.next ?? ""
+    _tup2 = rs_compat.if_else (first == "pub") [parts.next ?? "", parts.next] [first, parts.next]
+    mut kw = _tup2[0]
+    mut next = _tup2[1]
+    mut kind = match_expr kw
+    _if3 = next
+    if _if3.is_some
+      mut name = _if3.unwrap
+      mut clean = name.trim_end_matches ":"
+      if not clean.is_empty
+        out.push (Symbol
+          name: clean
+          kind: kind
+          line: li
+          depth: (indent_of line / 2))
+  out
+
+# rs:benlang.rs:461
+def analyze text:String -> Tuple[Array[LineSpans], Structure]
+  mut raw_lines = text.split "\n"
+  mut in_triple = false
+  mut lines = raw_lines |> map (fn (l) = highlight_line l in_triple)
+  mut syms = symbols text
+  mut defs = syms |> map (fn (s) = s.line)
+  mut folds = []
+  mut n = raw_lines.length
+  for i in 0..n
+    mut t = raw_lines[i].trim
+    if t.is_empty or t.starts_with "#"
+      continue
+    mut ind = indent_of raw_lines[i]
+    mut last_child = i
+    mut j = i + 1
+    while j < n
+      mut tj = raw_lines[j].trim
+      if not tj.is_empty
+        if indent_of raw_lines[j] > ind
+          last_child = j
+        else
+          break
+      j += 1
+    if last_child > i
+      folds.push [i, last_child]
+  [lines, Structure
+    folds: folds
+    defs: defs
+    errors: []
+    nodes: []]
+

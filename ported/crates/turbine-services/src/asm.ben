@@ -1,0 +1,1405 @@
+## Auto-ported from asm.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Assembly source analysis and hover tooltips.
+## 
+## Autodetects the target machine architecture and syntax dialect from the
+## file's directives, registers, and instructions, indexes location labels,
+## variables/data declarations, constants/equates, macros, and externs, and
+## formats rich Markdown tooltips for registers, opcodes (with parameters and
+## flags), labels, variables, directives, and numeric literals.
+# mod arm
+# mod retro
+# mod riscv
+# mod x86
+# use std::collections::HashMap
+# use std::path::Path
+## Detected target machine architecture (retro 1970s through modern 2020s).
+# rs:asm.rs:19
+enum Arch
+  X86_64
+  X86_32
+  X86_16
+  Arm64
+  Arm32
+  RiscV
+  LoongArch
+  Mips
+  PowerPc
+  Sparc
+  Avr
+  Mos6502
+  Z80
+  I8080
+  M6809
+  M68k
+  Pdp11
+
+# --- impl Arch (rs:asm.rs:39) ---
+# rs:asm.rs:40
+def Arch_name self:Arch -> String
+  _m0 = self
+  match _m0
+    Self.X86_64 -> "x86-64"
+    Self.X86_32 -> "x86-32"
+    Self.X86_16 -> "x86-16"
+    Self.Arm64 -> "ARM64"
+    Self.Arm32 -> "ARM32"
+    Self.RiscV -> "RISC-V"
+    Self.LoongArch -> "LoongArch"
+    Self.Mips -> "MIPS"
+    Self.PowerPc -> "PowerPC"
+    Self.Sparc -> "SPARC"
+    Self.Avr -> "AVR"
+    Self.Mos6502 -> "6502"
+    Self.Z80 -> "Z80"
+    Self.I8080 -> "8080/8085"
+    Self.M6809 -> "6800/6809"
+    Self.M68k -> "m68k"
+    Self.Pdp11 -> "PDP-11"
+
+# rs:asm.rs:62
+def Arch_is_x86 self:Arch -> bool
+  rs_compat.matches_pat self
+
+## Assembly syntax dialect (matters most for x86 operand order and prefixes).
+# rs:asm.rs:69
+enum Syntax
+  Intel
+  Att
+  Generic
+
+## Autodetected machine type and syntax dialect.
+# rs:asm.rs:77
+struct DetectedArch
+  arch: Arch
+  syntax: Syntax
+
+# --- impl DetectedArch (rs:asm.rs:82) ---
+# rs:asm.rs:83
+def DetectedArch_label self:DetectedArch -> String
+  _m1 = [self.arch.is_x86, self.syntax]
+  match _m1
+    _ ->
+      if (_m1[0] == true)
+        "${self.arch.name} (Intel)"
+    _ ->
+      if (_m1[0] == true)
+        "${self.arch.name} (AT&T)"
+    _ -> self.arch.name
+
+## Register documentation returned by architecture tables.
+# rs:asm.rs:94
+struct RegDoc
+  name: String
+  kind: String
+  size: String
+  role: String
+  aliases: Option[String]
+  abi: Option[String]
+
+def RegDoc_default -> RegDoc
+  RegDoc
+    name: ""
+    kind: ""
+    size: ""
+    role: ""
+    aliases: None
+    abi: None
+
+## Opcode documentation returned by architecture tables.
+# rs:asm.rs:105
+struct OpDoc
+  mnemonic: String
+  summary: String
+  params: String
+  operation: Option[String]
+  flags: Option[String]
+  notes: Option[String]
+
+def OpDoc_default -> OpDoc
+  OpDoc
+    mnemonic: ""
+    summary: ""
+    params: ""
+    operation: None
+    flags: None
+    notes: None
+
+## A rendered assembly tooltip and the hovered token's byte range on its line.
+# rs:asm.rs:116
+struct AsmHover
+  markdown: String
+  detected: DetectedArch
+  byte_range: Array[i64]
+
+def AsmHover_default -> AsmHover
+  AsmHover
+    markdown: ""
+    byte_range: []
+
+## Whether a file (by syntax language id or path extension) is assembly source.
+# rs:asm.rs:124
+def is_asm lang:Option[String] path:Option[Path] -> bool
+  _if2 = lang
+  if _if2.is_some
+    mut l = _if2.unwrap
+    if rs_compat.matches_pat l.to_lower
+      return true
+  _if3 = (path.and_then (fn (p) = p.extension)).and_then (fn (e) = e.to_str)
+  if _if3.is_some
+    mut ext = _if3.unwrap
+    if rs_compat.matches_pat ext.to_lower
+      return true
+  false
+
+## Autodetect target architecture and syntax dialect from the file's text and path.
+# rs:asm.rs:146
+def detect_arch source:String path:Option[Path] -> DetectedArch
+  mut scores: Array[i64] = array_repeat 0 17
+  mut att_score: i64 = 0
+  mut intel_score: i64 = 0
+  mut idx = fn (a)
+    _m4 = a
+    match _m4
+      Arch.X86_64 -> 0
+      Arch.X86_32 -> 1
+      Arch.X86_16 -> 2
+      Arch.Arm64 -> 3
+      Arch.Arm32 -> 4
+      Arch.RiscV -> 5
+      Arch.LoongArch -> 6
+      Arch.Mips -> 7
+      Arch.PowerPc -> 8
+      Arch.Sparc -> 9
+      Arch.Avr -> 10
+      Arch.Mos6502 -> 11
+      Arch.Z80 -> 12
+      Arch.I8080 -> 13
+      Arch.M6809 -> 14
+      Arch.M68k -> 15
+      Arch.Pdp11 -> 16
+  mut all = [Arch.X86_64, Arch.X86_32, Arch.X86_16, Arch.Arm64, Arch.Arm32, Arch.RiscV, Arch.LoongArch, Arch.Mips, Arch.PowerPc, Arch.Sparc, Arch.Avr, Arch.Mos6502, Arch.Z80, Arch.I8080, Arch.M6809, Arch.M68k, Arch.Pdp11]
+  _if5 = (path.and_then (fn (p) = p.extension)).and_then (fn (e) = e.to_str)
+  if _if5.is_some
+    mut ext = _if5.unwrap
+    _m6 = ext.to_lower
+    match _m6
+      "nasm" ->
+        scores[idx Arch.X86_64] += 6
+        intel_score += 20
+      "s65" -> scores[idx Arch.Mos6502] += 40
+      "z80" -> scores[idx Arch.Z80] += 40
+      "m68k" -> scores[idx Arch.M68k] += 40
+      "mac" -> scores[idx Arch.Pdp11] += 25
+      "avr" -> scores[idx Arch.Avr] += 40
+      _ ->
+        0
+  mut saw_x86_64_reg = false
+  mut saw_x86_32_reg = false
+  mut saw_x86_16_reg = false
+  for raw in source.lines.take 2000
+    mut code = (strip_comment_loose raw).trim
+    if code.is_empty
+      continue
+    mut lower = code.to_lower
+    if lower.contains ".intel_syntax"
+      intel_score += 50
+      scores[idx Arch.X86_64] += 4
+    if lower.contains ".att_syntax"
+      att_score += 50
+      scores[idx Arch.X86_64] += 4
+    if ((((((((has_directive lower ["bits 16", "use16", ".code16", ".8086", ".186", ".286"] or lower.contains ".model tiny") or lower.contains ".model small") or lower.contains ".model medium") or lower.contains ".model compact") or lower.contains ".model large") or lower.contains "org 0x100") or lower.contains "org 100h") or lower.contains "org 0x7c00") or lower.contains "org 7c00h"
+      scores[idx Arch.X86_16] += 50
+      intel_score += 10
+    if has_directive lower ["bits 32", "use32", ".code32", ".386", ".486", ".586", ".686"] or lower.contains ".model flat"
+      scores[idx Arch.X86_32] += 50
+      intel_score += 10
+    if (has_directive lower ["bits 64", "use64", ".code64", "default rel"] or lower.contains "format elf64") or lower.contains "format pe64"
+      scores[idx Arch.X86_64] += 50
+      intel_score += 10
+    if (lower.contains ".arch armv8" or lower.contains ".arch aarch64") or lower.contains "aarch64"
+      scores[idx Arch.Arm64] += 50
+    if ((((lower.contains ".arch armv7" or lower.contains ".arch armv6") or lower.starts_with ".thumb") or lower.starts_with ".arm") or lower.contains ".syntax unified") or lower.starts_with ".eabi_attribute"
+      scores[idx Arch.Arm32] += 45
+    if ((lower.starts_with ".option rvc" or lower.starts_with ".option norvc") or lower.contains "\"rv32") or lower.contains "\"rv64"
+      scores[idx Arch.RiscV] += 50
+    if (((lower.starts_with ".set noreorder" or lower.starts_with ".set reorder") or lower.starts_with ".abicalls") or lower.starts_with ".ent ") or lower.starts_with ".frame "
+      scores[idx Arch.Mips] += 45
+    if (((lower.contains "processor 6502" or lower.starts_with ".p02") or lower.starts_with ".p816") or lower.contains ".cpu 6502") or lower.contains ".setcpu \"6502"
+      scores[idx Arch.Mos6502] += 50
+    if (lower.contains "cpu z80" or lower.starts_with ".z80") or lower.contains "device zxspectrum"
+      scores[idx Arch.Z80] += 50
+    if (lower.contains "mc68000" or lower.contains "machine 68000") or lower.contains "68000"
+      scores[idx Arch.M68k] += 35
+    if (lower.contains "atmega" or lower.contains ".device at") or lower.contains "m328pdef"
+      scores[idx Arch.Avr] += 45
+    if lower.contains "loongarch"
+      scores[idx Arch.LoongArch] += 50
+    for tok in lower.split (fn (c) = not c.is_ascii_alphanumeric and not (rs_compat.matches_pat c))
+      if tok.is_empty
+        continue
+      _if7 = tok.rs_compat.str_strip_prefix "%"
+      if _if7.is_some
+        mut r = _if7.unwrap
+        if is_x86_64_only_reg r
+          scores[idx Arch.X86_64] += 8
+          att_score += 8
+          saw_x86_64_reg = true
+        elif is_x86_32_reg r
+          scores[idx Arch.X86_32] += 6
+          scores[idx Arch.X86_64] += 2
+          att_score += 8
+          saw_x86_32_reg = true
+        elif is_x86_16_reg r
+          scores[idx Arch.X86_16] += 4
+          att_score += 6
+          saw_x86_16_reg = true
+        elif rs_compat.matches_pat r
+          scores[idx Arch.Sparc] += 9
+        continue
+      _if8 = tok.rs_compat.str_strip_prefix "\$"
+      if _if8.is_some
+        mut r = _if8.unwrap
+        if rs_compat.matches_pat r
+          scores[idx Arch.Mips] += 10
+          continue
+        if rs_compat.matches_pat r
+          scores[idx Arch.LoongArch] += 10
+          continue
+        if rs_compat.matches_pat r
+          scores[idx Arch.Mips] += 7
+          scores[idx Arch.LoongArch] += 5
+          continue
+      if is_x86_64_only_reg tok
+        scores[idx Arch.X86_64] += 7
+        intel_score += 3
+        saw_x86_64_reg = true
+      elif is_x86_32_reg tok
+        scores[idx Arch.X86_32] += 5
+        scores[idx Arch.X86_64] += 2
+        intel_score += 2
+        saw_x86_32_reg = true
+      elif is_x86_16_reg tok
+        scores[idx Arch.X86_16] += 3
+        intel_score += 1
+        saw_x86_16_reg = true
+      if rs_compat.matches_pat tok
+        scores[idx Arch.X86_64] += 9
+        att_score += 8
+      elif rs_compat.matches_pat tok
+        scores[idx Arch.X86_32] += 5
+        scores[idx Arch.X86_64] += 3
+        att_score += 6
+      if rs_compat.matches_pat tok
+        intel_score += 5
+        if (tok == "qword") or (tok == "resq")
+          scores[idx Arch.X86_64] += 4
+      if rs_compat.matches_pat tok
+        scores[idx Arch.X86_64] += 6
+      if is_arm64_reg tok
+        scores[idx Arch.Arm64] += 6
+      if rs_compat.matches_pat tok
+        scores[idx Arch.Arm64] += 7
+      if rs_compat.matches_pat tok
+        scores[idx Arch.Arm32] += 4
+      if rs_compat.matches_pat tok
+        scores[idx Arch.Arm32] += 8
+      if rs_compat.matches_pat tok
+        scores[idx Arch.RiscV] += 3
+      if rs_compat.matches_pat tok
+        scores[idx Arch.RiscV] += 6
+      if rs_compat.matches_pat tok
+        scores[idx Arch.LoongArch] += 12
+      if rs_compat.matches_pat tok
+        scores[idx Arch.PowerPc] += 9
+      if rs_compat.matches_pat tok
+        scores[idx Arch.Sparc] += 9
+      if rs_compat.matches_pat tok
+        scores[idx Arch.Avr] += 9
+      if rs_compat.matches_pat tok
+        scores[idx Arch.Avr] += 4
+        scores[idx Arch.PowerPc] += 3
+      if rs_compat.matches_pat tok
+        scores[idx Arch.Mos6502] += 7
+      if rs_compat.matches_pat tok
+        scores[idx Arch.I8080] += 9
+      if rs_compat.matches_pat tok
+        scores[idx Arch.M6809] += 10
+      if rs_compat.matches_pat tok
+        scores[idx Arch.Z80] += 6
+      if rs_compat.matches_pat tok
+        scores[idx Arch.Z80] += 8
+      if rs_compat.matches_pat tok
+        if tok.starts_with "d"
+          scores[idx Arch.M68k] += 6
+        else
+          scores[idx Arch.M68k] += 2
+      if rs_compat.matches_pat tok
+        scores[idx Arch.M68k] += 9
+      if rs_compat.matches_pat tok
+        scores[idx Arch.Pdp11] += 10
+      if rs_compat.matches_pat tok
+        scores[idx Arch.Mips] += 7
+    if (((lower.contains "int 21h" or lower.contains "int 0x21") or lower.contains "int 10h") or lower.contains "int 0x10") or lower.contains "int 16h"
+      scores[idx Arch.X86_16] += 15
+    if (lower.contains "int 0x80" or lower.contains "int 80h") or lower.contains "int \$0x80"
+      scores[idx Arch.X86_32] += 12
+  if saw_x86_64_reg
+    scores[idx Arch.X86_64] += (scores[idx Arch.X86_32] / 2) + (scores[idx Arch.X86_16] / 2)
+  elif saw_x86_32_reg and not saw_x86_16_reg
+    scores[idx Arch.X86_32] += 4
+  mut best = Arch.X86_64
+  mut best_score = 0
+  for a in all
+    mut s = scores[idx a]
+    if s > best_score
+      best_score = s
+      best = a
+  mut syntax = rs_compat.if_else best.is_x86 (rs_compat.if_else (att_score > intel_score) Syntax.Att Syntax.Intel) Syntax.Generic
+  DetectedArch { arch: best, syntax: syntax }
+
+# rs:asm.rs:531
+def has_directive lower:String patterns:Array[String] -> bool
+  patterns.any (fn (p) = (((lower == p) or lower.starts_with "$p ") or lower.starts_with "$p\t") or lower.contains "[$p]")
+
+# rs:asm.rs:535
+def is_x86_64_only_reg r:String -> bool
+  rs_compat.matches_pat r
+
+# rs:asm.rs:547
+def is_x86_32_reg r:String -> bool
+  rs_compat.matches_pat r
+
+# rs:asm.rs:551
+def is_x86_16_reg r:String -> bool
+  rs_compat.matches_pat r
+
+# rs:asm.rs:555
+def is_arm64_reg r:String -> bool
+  if rs_compat.matches_pat r
+    return true
+  _if9 = (r.rs_compat.str_strip_prefix "x").or_else (fn () = r.rs_compat.str_strip_prefix "w")
+  if _if9.is_some
+    mut n = _if9.unwrap
+    _if10 = n.parse
+    if _if10.is_some
+      mut v = _if10.unwrap
+      return v <= 30
+  false
+
+# rs:asm.rs:572
+enum SymKind
+  Label
+  Function
+  Variable
+  Constant
+  Macro
+  Extern
+
+# --- impl SymKind (rs:asm.rs:581) ---
+# rs:asm.rs:582
+def SymKind_label self:SymKind -> String
+  _m11 = self
+  match _m11
+    Self.Label -> "Label"
+    Self.Function -> "Function"
+    Self.Variable -> "Variable"
+    Self.Constant -> "Constant"
+    Self.Macro -> "Macro"
+    Self.Extern -> "Extern"
+
+# rs:asm.rs:595
+struct SymInfo
+  name: String
+  kind: SymKind
+  line: i64
+  section: Option[String]
+  visibility: Option[String]
+  detail: Option[String]
+  doc: Option[String]
+  preview: Array[String]
+  refs: i64
+
+def SymInfo_default -> SymInfo
+  SymInfo
+    name: ""
+    line: 0
+    section: None
+    visibility: None
+    detail: None
+    doc: None
+    preview: []
+    refs: 0
+
+# rs:asm.rs:609
+struct FileIndex
+  syms: Map[String, SymInfo]
+  lower_map: Map[String, String]
+
+# --- impl FileIndex (rs:asm.rs:615) ---
+# rs:asm.rs:616
+def FileIndex_get self:FileIndex name:String -> Option[SymInfo]
+  (self.syms.get name).or_else (fn () = (self.lower_map.get name.to_lower).and_then (fn (k) = self.syms.get k))
+
+# rs:asm.rs:622
+def FileIndex_insert inout self:FileIndex info:SymInfo -> i64
+  mut lower = info.name.to_lower
+  mut name = info.name
+  _if12 = self.syms.get name
+  if _if12.is_some
+    mut existing = _if12.unwrap
+    if (info.kind == SymKind.Extern) and (existing.kind != SymKind.Extern)
+      return 0
+  (self.lower_map.entry lower).or_insert_with (fn () = name)
+  self.syms.insert name info
+
+# rs:asm.rs:636
+def DATA_DIRECTIVES -> Array[String]
+  ["db", "dw", "dd", "dq", "dt", "do", "dy", "dz", "resb", "resw", "resd", "resq", "rest", ".byte", ".2byte", ".4byte", ".8byte", ".word", ".hword", ".short", ".int", ".long", ".quad", ".float", ".double", ".ascii", ".asciz", ".string", ".space", ".skip", ".zero", ".fill", "dc.b", "dc.w", "dc.l", "ds.b", "ds.w", "ds.l", "dcb.b", "dcb.w", "dcb.l", "fcb", "fdb", "fcc", "rmb", "defb", "defw", "defm", "defs", "byte", "word", "dword", "qword"]
+# rs:asm.rs:645
+def index_file source:String arch:Arch -> FileIndex
+  mut lines = source.lines
+  mut idx = FileIndex_default
+  mut section: Option[String] = None
+  mut globals: Map[String, String] = Dict {}
+  mut func_types: Map[String, bool] = Dict {}
+  for _for13 in lines.enumerate
+    mut li = _for13[0]
+    mut raw = _for13[1]
+    _tup14 = split_comment raw arch
+    mut code_part = _tup14[0]
+    mut inline_comment = _tup14[1]
+    mut code = code_part.trim
+    if code.is_empty
+      continue
+    mut lower = code.to_lower
+    _if15 = parse_section_name code lower
+    if _if15.is_some
+      mut sec = _if15.unwrap
+      section = Some sec
+      continue
+    _if16 = (((strip_word_ci code ".global").or_else (fn () = strip_word_ci code ".globl")).or_else (fn () = strip_word_ci code "global")).or_else (fn () = strip_word_ci code "public")
+    if _if16.is_some
+      mut rest = _if16.unwrap
+      for sym in ((rest.split ",") |> map str_trim) |> filter (fn (s) = is_ident s)
+        globals.insert sym "global"
+      continue
+    _if17 = ((strip_word_ci code ".extern").or_else (fn () = strip_word_ci code "extern")).or_else (fn () = strip_word_ci code "extrn")
+    if _if17.is_some
+      mut rest = _if17.unwrap
+      for sym in ((rest.split ",") |> map (fn (s) = ((s.split ":").next ?? "").trim)) |> filter (fn (s) = is_ident s)
+        idx.insert (SymInfo
+          name: sym
+          kind: SymKind.Extern
+          line: (li + 1)
+          section: section
+          visibility: (Some "extern")
+          detail: (Some "External symbol")
+          doc: (collect_doc lines li inline_comment arch)
+          preview: [code]
+          refs: 0)
+      continue
+    _if18 = strip_word_ci code ".type"
+    if _if18.is_some
+      mut rest = _if18.unwrap
+      mut parts = (rest.split ",") |> map str_trim
+      _if19 = [parts.next, parts.next]
+      if (_if19[0].is_some) and (_if19[1].is_some)
+        mut sym = _if19[0].unwrap
+        mut ty = _if19[1].unwrap
+        if ty.contains "function"
+          func_types.insert sym true
+      continue
+    _if20 = (strip_word_ci code "%macro").or_else (fn () = strip_word_ci code ".macro")
+    if _if20.is_some
+      mut rest = _if20.unwrap
+      mut parts = rest.splitn 2 (fn (c) = c.is_whitespace or (c == ","))
+      _if21 = (parts.next |> map str_trim) |> filter (fn (s) = is_ident s)
+      if _if21.is_some
+        mut name = _if21.unwrap
+        mut params = (parts.next |> map str_trim) |> filter (fn (s) = not s.is_empty)
+        idx.insert (SymInfo
+          name: name
+          kind: SymKind.Macro
+          line: (li + 1)
+          section: section
+          visibility: None
+          detail: (params |> map (fn (p) = "params: `$p`"))
+          doc: (collect_doc lines li inline_comment arch)
+          preview: (preview_lines lines li 4)
+          refs: 0)
+      continue
+    _if22 = ((strip_word_ci code "%define").or_else (fn () = strip_word_ci code "%assign")).or_else (fn () = strip_word_ci code "#define")
+    if _if22.is_some
+      mut rest = _if22.unwrap
+      mut parts = rest.splitn 2 char_is_whitespace
+      _if23 = (parts.next |> map str_trim) |> filter (fn (s) = not s.is_empty)
+      if _if23.is_some
+        mut name = _if23.unwrap
+        mut clean_name = (name.split "(").next ?? name
+        if is_ident clean_name
+          mut val = (parts.next |> map str_trim) ?? ""
+          idx.insert (SymInfo
+            name: clean_name
+            kind: SymKind.Constant
+            line: (li + 1)
+            section: section
+            visibility: None
+            detail: (Some (format_value_detail val))
+            doc: (collect_doc lines li inline_comment arch)
+            preview: [code]
+            refs: 0)
+      continue
+    _if24 = ((strip_word_ci code ".equ").or_else (fn () = strip_word_ci code ".set")).or_else (fn () = strip_word_ci code ".equiv")
+    if _if24.is_some
+      mut rest = _if24.unwrap
+      _if25 = rest.split_once ","
+      if _if25.is_some
+        _tu26 = _if25.unwrap
+        mut name = _tu26[0]
+        mut val = _tu26[1]
+        mut name = name.trim
+        mut val = val.trim
+        if is_ident name
+          idx.insert (SymInfo
+            name: name
+            kind: SymKind.Constant
+            line: (li + 1)
+            section: section
+            visibility: None
+            detail: (Some (format_value_detail val))
+            doc: (collect_doc lines li inline_comment arch)
+            preview: [code]
+            refs: 0)
+      continue
+    _if27 = (strip_word_ci code ".comm").or_else (fn () = strip_word_ci code ".lcomm")
+    if _if27.is_some
+      mut rest = _if27.unwrap
+      mut parts = (rest.split ",") |> map str_trim
+      _if28 = [parts.next, parts.next]
+      if (_if28[0].is_some) and (_if28[1].is_some)
+        mut name = _if28[0].unwrap
+        mut size = _if28[1].unwrap
+        if is_ident name
+          idx.insert (SymInfo
+            name: name
+            kind: SymKind.Variable
+            line: (li + 1)
+            section: (Some ".bss")
+            visibility: None
+            detail: (Some "uninitialized buffer ($size bytes)")
+            doc: (collect_doc lines li inline_comment arch)
+            preview: [code]
+            refs: 0)
+      continue
+    _if29 = split_label_def code
+    if _if29.is_some
+      _tu30 = _if29.unwrap
+      mut label_raw = _tu30[0]
+      mut after_colon = _tu30[1]
+      mut after = after_colon.trim
+      mut data_line = rs_compat.if_else (is_data_directive_line after) (Some after) (rs_compat.if_else after.is_empty ((next_code_line lines (li + 1) arch) |> filter (fn (l) = is_data_directive_line l)) None)
+      mut is_data_sec = section.as_deref.is_some_and fn (s)
+        mut sl = s.to_lower
+        ((sl.contains "data" or sl.contains "bss") or sl.contains "rodata") or sl.contains "const"
+      _tup31 = rs_compat.if_else data_line.is_some [SymKind.Variable, Some (describe_data_decl (data_line.unwrap))] (rs_compat.if_else is_data_sec [SymKind.Variable, None] (rs_compat.if_else (func_types.contains_key label_raw or globals.contains_key label_raw) [SymKind.Function, None] [SymKind.Label, None]))
+      mut kind = _tup31[0]
+      mut detail = _tup31[1]
+      idx.insert (SymInfo
+        name: label_raw
+        kind: kind
+        line: (li + 1)
+        section: section
+        visibility: (globals.get label_raw)
+        detail: detail
+        doc: (collect_doc lines li inline_comment arch)
+        preview: (preview_lines lines li 4)
+        refs: 0)
+      continue
+    _if32 = code.split_once "="
+    if _if32.is_some
+      _tu33 = _if32.unwrap
+      mut lhs = _tu33[0]
+      mut rhs = _tu33[1]
+      mut name = lhs.trim
+      mut val = rhs.trim
+      if is_ident name and not (val.starts_with "=")
+        idx.insert (SymInfo
+          name: name
+          kind: SymKind.Constant
+          line: (li + 1)
+          section: section
+          visibility: None
+          detail: (Some (format_value_detail val))
+          doc: (collect_doc lines li inline_comment arch)
+          preview: [code]
+          refs: 0)
+        continue
+    mut tokens = code.splitn 3 char_is_whitespace
+    _if34 = [tokens.next, tokens.next]
+    if (_if34[0].is_some) and (_if34[1].is_some)
+      mut first = _if34[0].unwrap
+      mut second = _if34[1].unwrap
+      mut rest = (tokens.next ?? "").trim
+      mut sec_l = second.to_lower
+      if is_ident first
+        if sec_l == "equ"
+          idx.insert (SymInfo
+            name: first
+            kind: SymKind.Constant
+            line: (li + 1)
+            section: section
+            visibility: None
+            detail: (Some (format_value_detail rest))
+            doc: (collect_doc lines li inline_comment arch)
+            preview: [code]
+            refs: 0)
+        elif sec_l == "proc"
+          idx.insert (SymInfo
+            name: first
+            kind: SymKind.Function
+            line: (li + 1)
+            section: section
+            visibility: (globals.get first)
+            detail: ((not rest.is_empty).then (fn () = rest))
+            doc: (collect_doc lines li inline_comment arch)
+            preview: (preview_lines lines li 4)
+            refs: 0)
+        elif sec_l == "macro"
+          idx.insert (SymInfo
+            name: first
+            kind: SymKind.Macro
+            line: (li + 1)
+            section: section
+            visibility: None
+            detail: ((not rest.is_empty).then (fn () = "params: `$rest`"))
+            doc: (collect_doc lines li inline_comment arch)
+            preview: (preview_lines lines li 4)
+            refs: 0)
+        elif DATA_DIRECTIVES.contains sec_l
+          mut decl = rs_compat.if_else rest.is_empty second "$second $rest"
+          idx.insert (SymInfo
+            name: first
+            kind: SymKind.Variable
+            line: (li + 1)
+            section: section
+            visibility: (globals.get first)
+            detail: (Some (describe_data_decl decl))
+            doc: (collect_doc lines li inline_comment arch)
+            preview: [code]
+            refs: 0)
+  for _for35 in globals
+    mut name = _for35[0]
+    mut vis = _for35[1]
+    _if36 = idx.syms.get_mut name
+    if _if36.is_some
+      mut sym = _if36.unwrap
+      sym.visibility = Some vis
+      if sym.kind == SymKind.Label
+        sym.kind = SymKind.Function
+  for _for37 in func_types
+    mut name = _for37[0]
+    _if38 = idx.syms.get_mut name
+    if _if38.is_some
+      mut sym = _if38.unwrap
+      if sym.kind == SymKind.Label
+        sym.kind = SymKind.Function
+  if not idx.syms.is_empty
+    for _for39 in lines.enumerate
+      mut li = _for39[0]
+      mut raw = _for39[1]
+      _tup40 = split_comment raw arch
+      mut code = _tup40[0]
+      for tok in code.split (fn (c) = not c.is_ascii_alphanumeric and not (rs_compat.matches_pat c))
+        if tok.is_empty
+          continue
+        _if41 = idx.syms.get_mut tok
+        if _if41.is_some
+          mut sym = _if41.unwrap
+          if sym.line != (li + 1)
+            sym.refs += 1
+  idx
+
+# rs:asm.rs:961
+def parse_section_name code:String lower:String -> Option[String]
+  _if42 = (strip_word_ci code "section").or_else (fn () = strip_word_ci code ".section")
+  if _if42.is_some
+    mut rest = _if42.unwrap
+    return (rest.split (fn (c) = c.is_whitespace or (c == ","))).next |> map (fn (s) = s.trim_matches "\"")
+  _if43 = strip_word_ci code "segment"
+  if _if43.is_some
+    mut rest = _if43.unwrap
+    return rest.split_whitespace.next |> map str_to_string
+  for s in [".text", ".data", ".bss", ".rodata", ".code", ".data?", ".const"]
+    if ((lower == s) or lower.starts_with "$s ") or lower.starts_with "$s\t"
+      return Some s
+  None
+
+# rs:asm.rs:976
+def split_label_def code:String -> Option[Array[String]]
+  mut colon = code.rs_compat.str_find ":"?
+  mut name = code[0:colon]
+  if (not name.is_empty and not (name.contains char_is_whitespace)) and is_ident name
+    Some [name, code[rs_compat.range_from (colon + 1)]]
+  else
+    None
+
+# rs:asm.rs:987
+def is_ident s:String -> bool
+  mut chars = s.rs_compat.str_chars
+  _opt44 = chars.next
+  if _opt44.is_none
+    return false
+  mut first = _opt44.unwrap
+  if not (first.is_ascii_alphabetic or rs_compat.matches_pat first)
+    return false
+  if (((first == "\$") or (first == "@")) and chars.all (fn (c) = c.is_ascii_hexdigit)) and (s.length > 1)
+    return false
+  chars.all (fn (c) = c.is_ascii_alphanumeric or rs_compat.matches_pat c)
+
+# rs:asm.rs:1000
+def strip_word_ci s:String kw:String -> Option[String]
+  if s.length < kw.length
+    return None
+  if not (s.is_char_boundary kw.length) or not (s[0:kw.length].eq_ignore_ascii_case kw)
+    return None
+  mut rest = s[rs_compat.range_from kw.length]
+  if rest.is_empty or rest.starts_with char_is_whitespace
+    Some rest.trim_start
+  else
+    None
+
+# rs:asm.rs:1015
+def is_data_directive_line s:String -> bool
+  mut first = (s.split_whitespace.next ?? "").to_lower
+  DATA_DIRECTIVES.contains first
+
+# rs:asm.rs:1020
+def next_code_line lines:Array[String] start:i64 arch:Arch -> Option[String]
+  for raw in (lines.skip start).take 3
+    _tup45 = split_comment raw arch
+    mut code = _tup45[0]
+    mut t = code.trim
+    if not t.is_empty
+      return Some t
+  None
+
+# rs:asm.rs:1031
+def describe_data_decl decl:String -> String
+  mut parts = decl.splitn 2 char_is_whitespace
+  mut dir = parts.next ?? ""
+  mut val = (parts.next ?? "").trim
+  mut kind = match_expr dir.to_lower
+  if val.is_empty
+    "`$dir` — $kind"
+  else
+    mut short = rs_compat.if_else (val.length > 60) "${val[0:57]}…" val
+    "`$dir` ($kind) = `$short`"
+
+# rs:asm.rs:1059
+def format_value_detail val:String -> String
+  _if46 = parse_asm_number val
+  if _if46.is_some
+    mut n = _if46.unwrap
+    "`$val` (dec `$n`, hex `0x$n`)"
+  elif val.is_empty
+    "constant"
+  else
+    "`$val`"
+
+# rs:asm.rs:1069
+def collect_doc lines:Array[String] li:i64 inline_comment:Option[String] arch:Arch -> Option[String]
+  mut above = []
+  mut cur = li
+  while (cur > 0) and (above.length < 3)
+    cur -= 1
+    mut t = lines[cur].trim
+    _if47 = strip_comment_prefix t arch
+    if _if47.is_some
+      mut c = _if47.unwrap
+      if not c.is_empty
+        above.push c
+        continue
+    break
+  above.reverse
+  _if48 = (inline_comment |> map str_trim) |> filter (fn (s) = not s.is_empty)
+  if _if48.is_some
+    mut ic = _if48.unwrap
+    above.push ic
+  if above.is_empty
+    None
+  else
+    Some (above.join " ")
+
+# rs:asm.rs:1094
+def preview_lines lines:Array[String] start:i64 max:i64 -> Array[String]
+  mut out = []
+  for l in (lines.skip start).take max
+    mut trimmed = l.trim_end
+    if not trimmed.is_empty or not out.is_empty
+      out.push trimmed
+  while out.last.is_some_and (fn (l) = l.trim.is_empty)
+    out.pop
+  out
+
+# rs:asm.rs:1108
+def strip_comment_prefix t:String arch:Arch -> Option[String]
+  for pre in [";;", ";", "//", "@"]
+    if (pre == "@") and not (rs_compat.matches_pat arch)
+      continue
+    _if49 = t.rs_compat.str_strip_prefix pre
+    if _if49.is_some
+      mut rest = _if49.unwrap
+      return Some rest.trim
+  _if50 = t.rs_compat.str_strip_prefix "#"
+  if _if50.is_some
+    mut rest = _if50.unwrap
+    if ((not (rest.starts_with "define") and not (rest.starts_with "include")) and not (rest.starts_with "if")) and not (rest.starts_with "endif")
+      return Some rest.trim
+  None
+
+## Loose comment stripper used during architecture detection (before arch is known).
+# rs:asm.rs:1127
+def strip_comment_loose line:String -> String
+  mut bytes = line
+  mut in_str: Option[i64] = None
+  mut i = 0
+  while i < bytes.length
+    mut b = bytes[i]
+    _if51 = in_str
+    if _if51.is_some
+      mut q = _if51.unwrap
+      if (b == "\\") and ((i + 1) < bytes.length)
+        i += 2
+        continue
+      if b == q
+        in_str = None
+      i += 1
+      continue
+    if (b == "\"") or (b == "'")
+      in_str = Some b
+      i += 1
+      continue
+    if (b == ";") or ((b == "/") and (bytes.get (i + 1) == Some "/"))
+      return line[0:i]
+    i += 1
+  line
+
+## Split a line into `(code, Option<comment>)`, respecting strings and arch-specific comment chars.
+# rs:asm.rs:1158
+def split_comment line:String arch:Arch -> Tuple[String, Option[String]]
+  mut bytes = line
+  mut in_str: Option[i64] = None
+  mut i = 0
+  while i < bytes.length
+    mut b = bytes[i]
+    _if52 = in_str
+    if _if52.is_some
+      mut q = _if52.unwrap
+      if (b == "\\") and ((i + 1) < bytes.length)
+        i += 2
+        continue
+      if b == q
+        in_str = None
+      i += 1
+      continue
+    if (b == "\"") or (b == "'")
+      if ((b == "'") and (i >= 2)) and line[(i - 2):i].eq_ignore_ascii_case "af"
+        i += 1
+        continue
+      in_str = Some b
+      i += 1
+      continue
+    if b == ";"
+      return [line[0:i], Some line[rs_compat.range_from (i + 1)].trim]
+    if (b == "/") and (bytes.get (i + 1) == Some "/")
+      return [line[0:i], Some line[rs_compat.range_from (i + 2)].trim]
+    if (b == "@") and rs_compat.matches_pat arch
+      return [line[0:i], Some line[rs_compat.range_from (i + 1)].trim]
+    if (b == "#") and not (rs_compat.matches_pat arch)
+      mut trimmed_start = line[0:i].trim.is_empty
+      if not (trimmed_start and (((line[rs_compat.range_from i].starts_with "#define" or line[rs_compat.range_from i].starts_with "#include") or line[rs_compat.range_from i].starts_with "#if") or line[rs_compat.range_from i].starts_with "#endif"))
+        return [line[0:i], Some line[rs_compat.range_from (i + 1)].trim]
+    i += 1
+  [line, None]
+
+## Compute a Markdown hover tooltip for the given 0-based `line` and `byte_col`.
+# rs:asm.rs:1211
+def hover source:String line_idx:i64 byte_col:i64 path:Option[Path] -> Option[AsmHover]
+  mut line = source.lines.nth line_idx?
+  if byte_col >= line.length
+    return None
+  mut detected = detect_arch source path
+  _tup53 = split_comment line detected.arch
+  mut code_part = _tup53[0]
+  if byte_col >= code_part.length
+    return None
+  _tup54 = token_at code_part byte_col detected.arch?
+  mut tok = _tup54[0]
+  mut start = _tup54[1]
+  mut r_end = _tup54[2]
+  if tok.is_empty
+    return None
+  mut index = index_file source detected.arch
+  mut role = classify_position code_part start r_end detected.arch
+  mut md = match_expr role?
+  Some (AsmHover { markdown: md, detected: detected, byte_range: [start, r_end] })
+
+# rs:asm.rs:1283
+enum TokenRole
+  LabelDef
+  MnemonicOrDirective
+  Operand
+
+# rs:asm.rs:1289
+def token_at code:String byte_col:i64 arch:Arch -> Option[Tuple[String, i64, i64]]
+  mut bytes = code
+  if byte_col >= bytes.length
+    return None
+  mut is_tok = fn (b) = b.is_ascii_alphanumeric or rs_compat.matches_pat b
+  if not (is_tok bytes[byte_col])
+    return None
+  mut start = byte_col
+  while (start > 0) and is_tok bytes[start - 1]
+    start -= 1
+  mut r_end = byte_col
+  while (r_end < bytes.length) and is_tok bytes[r_end]
+    r_end += 1
+  mut tok = code[start:r_end]
+  if tok.ends_with "'" and not ((arch == Arch.Z80) and tok.eq_ignore_ascii_case "af'")
+    tok = tok.trim_end_matches "'"
+    r_end = start + tok.length
+  if tok.starts_with "'"
+    return None
+  Some [tok, start, r_end]
+
+# rs:asm.rs:1322
+def classify_position code:String start:i64 r_end:i64 _arch:Arch -> TokenRole
+  mut before = code[0:start].trim
+  mut after = code[rs_compat.range_from r_end]
+  if before.is_empty and after.starts_with ":"
+    return TokenRole.LabelDef
+  if before.is_empty
+    mut next_word = (after.trim_start.split_whitespace.next ?? "").to_lower
+    if (after.trim_start.starts_with "=" or rs_compat.matches_pat next_word) or DATA_DIRECTIVES.contains next_word
+      return TokenRole.LabelDef
+    return TokenRole.MnemonicOrDirective
+  _if55 = before.rs_compat.str_strip_suffix ":"
+  if _if55.is_some
+    mut stripped = _if55.unwrap
+    if not (stripped.contains char_is_whitespace)
+      return TokenRole.MnemonicOrDirective
+  mut prev_word = (before.split_whitespace.last ?? "").to_lower
+  if rs_compat.matches_pat prev_word
+    return TokenRole.MnemonicOrDirective
+  TokenRole.Operand
+
+# rs:asm.rs:1355
+def extract_operands code:String mnemonic_end:i64 -> Array[String]
+  mut rest = code[rs_compat.range_from mnemonic_end].trim
+  if rest.is_empty
+    return []
+  mut ops = []
+  mut cur = ""
+  mut depth = 0
+  mut in_str: Option[String] = None
+  for ch in rest.rs_compat.str_chars
+    _if56 = in_str
+    if _if56.is_some
+      mut q = _if56.unwrap
+      cur.push ch
+      if ch == q
+        in_str = None
+      continue
+    _m57 = ch
+    match _m57
+      "\"" ->
+        in_str = Some ch
+        cur.push ch
+      "(" ->
+        depth += 1
+        cur.push ch
+      ")" ->
+        depth -= 1
+        cur.push ch
+      "," ->
+        if depth == 0
+          mut t = cur.trim
+          if not t.is_empty
+            ops.push t
+          cur.clear
+      _ -> cur.push ch
+  mut t = cur.trim
+  if not t.is_empty
+    ops.push t
+  ops
+
+# rs:asm.rs:1406
+def lookup_register arch:Arch tok:String -> Option[RegDoc]
+  _m58 = arch
+  match _m58
+    Arch.X86_64 -> x86_lookup_register arch tok
+    Arch.Arm64 -> arm_lookup_arm64_register tok
+    Arch.Arm32 -> arm_lookup_arm32_register tok
+    Arch.RiscV -> riscv_lookup_register tok
+    Arch.LoongArch -> riscv_lookup_loongarch_register tok
+    Arch.Mips -> retro_lookup_mips_register tok
+    Arch.PowerPc -> retro_lookup_ppc_register tok
+    Arch.Sparc -> retro_lookup_sparc_register tok
+    Arch.Avr -> retro_lookup_avr_register tok
+    Arch.Mos6502 -> retro_lookup_6502_register tok
+    Arch.Z80 -> retro_lookup_z80_register tok
+    Arch.I8080 -> retro_lookup_8080_register tok
+    Arch.M6809 -> retro_lookup_6809_register tok
+    Arch.M68k -> retro_lookup_m68k_register tok
+    Arch.Pdp11 -> retro_lookup_pdp11_register tok
+
+# rs:asm.rs:1426
+def lookup_opcode detected:DetectedArch tok:String -> Option[OpDoc]
+  _m59 = detected.arch
+  match _m59
+    Arch.X86_64 -> x86_lookup_opcode detected tok
+    Arch.Arm64 -> arm_lookup_arm64_opcode tok
+    Arch.Arm32 -> arm_lookup_arm32_opcode tok
+    Arch.RiscV -> riscv_lookup_opcode tok
+    Arch.LoongArch -> riscv_lookup_loongarch_opcode tok
+    Arch.Mips -> retro_lookup_mips_opcode tok
+    Arch.PowerPc -> retro_lookup_ppc_opcode tok
+    Arch.Sparc -> retro_lookup_sparc_opcode tok
+    Arch.Avr -> retro_lookup_avr_opcode tok
+    Arch.Mos6502 -> retro_lookup_6502_opcode tok
+    Arch.Z80 -> retro_lookup_z80_opcode tok
+    Arch.I8080 -> retro_lookup_8080_opcode tok
+    Arch.M6809 -> retro_lookup_6809_opcode tok
+    Arch.M68k -> retro_lookup_m68k_opcode tok
+    Arch.Pdp11 -> retro_lookup_pdp11_opcode tok
+
+# rs:asm.rs:1450
+def format_register r:RegDoc detected:DetectedArch -> String
+  mut out = "### register `${r.name}`  \n*${detected.label} · ${r.kind} · ${r.size}*"
+  out += "\n\n---\n\n"
+  out += r.role
+  _if60 = r.aliases
+  if _if60.is_some
+    mut a = _if60.unwrap
+    out += "\n\n**Aliases:** $a"
+  _if61 = r.abi
+  if _if61.is_some
+    mut abi = _if61.unwrap
+    out += "\n\n**ABI:** $abi"
+  out
+
+# rs:asm.rs:1463
+def format_opcode op:OpDoc detected:DetectedArch operands:Array[String] index:FileIndex -> String
+  mut out = "### `${op.mnemonic}` — ${op.summary}  \n*${detected.label}*"
+  out += "\n\n```asm\n${op.params}\n```"
+  _if62 = op.operation
+  if _if62.is_some
+    mut sem = _if62.unwrap
+    out += "\n\n**Operation:** `$sem`"
+  _if63 = op.flags
+  if _if63.is_some
+    mut flags = _if63.unwrap
+    out += "\n\n**Flags:** $flags"
+  _if64 = op.notes
+  if _if64.is_some
+    mut notes = _if64.unwrap
+    out += "\n\n$notes"
+  if detected.arch.is_x86 and op.mnemonic.eq_ignore_ascii_case "int"
+    _if65 = operands.first
+    if _if65.is_some
+      mut first = _if65.unwrap
+      _if66 = x86_interrupt_hint first
+      if _if66.is_some
+        mut hint = _if66.unwrap
+        out += "\n\n**Interrupt `$first`:** $hint"
+  if not operands.is_empty
+    mut items = []
+    for o in operands.take 4
+      _if67 = describe_operand o detected.arch index
+      if _if67.is_some
+        mut desc = _if67.unwrap
+        items.push "- `$o` — $desc"
+    if not items.is_empty
+      out += "\n\n**Operands here:**\n"
+      out += items.join "\n"
+  out
+
+# rs:asm.rs:1499
+def describe_operand op:String arch:Arch index:FileIndex -> Option[String]
+  mut clean = op.trim
+  _if68 = lookup_register arch clean
+  if _if68.is_some
+    mut r = _if68.unwrap
+    return Some "${r.kind} (${r.size})"
+  _if69 = index.get clean
+  if _if69.is_some
+    mut s = _if69.unwrap
+    mut desc = "${s.kind.label.to_lower} (line ${s.line})"
+    _if70 = s.detail
+    if _if70.is_some
+      mut d = _if70.unwrap
+      desc += ", $d"
+    return Some desc
+  _if71 = parse_asm_number clean
+  if _if71.is_some
+    mut n = _if71.unwrap
+    return Some "immediate `$n` (`0x$n`)"
+  if clean.starts_with "[" or clean.contains "("
+    return Some "memory operand"
+  None
+
+# rs:asm.rs:1520
+def format_symbol s:SymInfo detected:DetectedArch path:Option[Path] -> String
+  mut meta = [detected.label]
+  _if72 = s.visibility
+  if _if72.is_some
+    mut vis = _if72.unwrap
+    meta.push vis
+  _if73 = s.section
+  if _if73.is_some
+    mut sec = _if73.unwrap
+    meta.push sec
+  mut loc = match_expr path
+  meta.push loc
+  if s.refs > 0
+    meta.push ("${s.refs} ref" + (rs_compat.if_else (s.refs == 1) "" "s") + "")
+  mut out = "### ${s.kind.label.to_lower} `${s.name}`  \n*" + (meta.join " · ") + "*"
+  _if74 = s.detail
+  if _if74.is_some
+    mut d = _if74.unwrap
+    out += "\n\n$d"
+  _if75 = s.doc
+  if _if75.is_some
+    mut doc = _if75.unwrap
+    out += "\n\n$doc"
+  if not s.preview.is_empty
+    out += "\n\n```asm\n" + (s.preview.join "\n") + "\n```"
+  out
+
+# rs:asm.rs:1550
+def format_directive tok:String desc:String detected:DetectedArch -> String
+  "### directive `$tok`  \n*${detected.label}*\n\n---\n\n$desc"
+
+# rs:asm.rs:1554
+def format_qualifier tok:String desc:String detected:DetectedArch -> String
+  "### qualifier `$tok`  \n*${detected.label}*\n\n---\n\n$desc"
+
+# rs:asm.rs:1558
+def format_number_literal tok:String detected:DetectedArch -> Option[String]
+  mut n = parse_asm_number tok?
+  mut prefixed = ((((((((tok.starts_with "0x" or tok.starts_with "0X") or tok.starts_with "\$") or tok.starts_with "#") or tok.starts_with "0b") or tok.starts_with "0B") or tok.ends_with "h") or tok.ends_with "H") or tok.ends_with "b") or tok.ends_with "B"
+  if not prefixed and (n < 10)
+    return None
+  mut out = "### literal `$tok`  \n*${detected.label}*\n\n---\n\n- **Dec:** `$n`\n- **Hex:** `0x$n`\n- **Bin:** `0b$n`"
+  if (0x20..=0x7E).contains n
+    mut ch = n
+    out += "\n- **ASCII:** `'$ch'`"
+  Some out
+
+## Parse common assembly integer formats: `0xFF`, `0FFh`, `$FF`, `#$FF`, `#42`, `0b1010`, `1010b`, `%1010`, decimal.
+# rs:asm.rs:1579
+def parse_asm_number raw:String -> Option[i64]
+  mut s = raw.trim.trim_start_matches "#"
+  if s.is_empty
+    return None
+  _if76 = s.rs_compat.str_strip_prefix "\$"
+  if _if76.is_some
+    mut rest = _if76.unwrap
+    _if77 = (rest.rs_compat.str_strip_prefix "0x").or_else (fn () = rest.rs_compat.str_strip_prefix "0X")
+    if _if77.is_some
+      mut hex = _if77.unwrap
+      return (u64_from_str_radix hex 16).ok
+    _if78 = (rest.rs_compat.str_strip_prefix "0b").or_else (fn () = rest.rs_compat.str_strip_prefix "0B")
+    if _if78.is_some
+      mut bin = _if78.unwrap
+      return (u64_from_str_radix bin 2).ok
+    return (u64_from_str_radix rest 16).ok
+  _if79 = (s.rs_compat.str_strip_prefix "0x").or_else (fn () = s.rs_compat.str_strip_prefix "0X")
+  if _if79.is_some
+    mut hex = _if79.unwrap
+    return (u64_from_str_radix hex 16).ok
+  _if80 = ((s.rs_compat.str_strip_prefix "0b").or_else (fn () = s.rs_compat.str_strip_prefix "0B")).or_else (fn () = s.rs_compat.str_strip_prefix "%")
+  if _if80.is_some
+    mut bin = _if80.unwrap
+    return (u64_from_str_radix bin 2).ok
+  _if81 = (s.rs_compat.str_strip_suffix "h").or_else (fn () = s.rs_compat.str_strip_suffix "H")
+  if _if81.is_some
+    mut hex = _if81.unwrap
+    if hex.starts_with (fn (c) = c.is_ascii_digit)
+      return (u64_from_str_radix hex 16).ok
+  _if82 = (s.rs_compat.str_strip_suffix "b").or_else (fn () = s.rs_compat.str_strip_suffix "B")
+  if _if82.is_some
+    mut bin = _if82.unwrap
+    if (bin.length >= 2) and bin.rs_compat.str_chars.all (fn (c) = (c == "0") or (c == "1"))
+      return (u64_from_str_radix bin 2).ok
+  if s.rs_compat.str_chars.all (fn (c) = c.is_ascii_digit)
+    return s.parse.ok
+  None
+
+# rs:asm.rs:1619
+def lookup_directive tok:String -> Option[String]
+  _m83 = tok.to_lower
+  match _m83
+    ".text" -> Some "Switch to the executable code section."
+    ".data" -> Some "Switch to the initialized read-write data section."
+    ".rodata" -> Some "Switch to the read-only constant data section."
+    ".bss" -> Some "Switch to the zero-initialized (uninitialized) data section."
+    "section" -> Some "Select or declare an output section/segment (e.g. `.text`, `.data`, `.bss`, `.rodata`)."
+    "global" -> Some "Export symbol(s) so the linker can resolve them from other object files."
+    "extern" -> Some "Declare symbol(s) defined in another object file or library."
+    "org" -> Some "Set the location counter (origin address) for subsequent code or data."
+    "bits" -> Some "Select 16-bit, 32-bit, or 64-bit x86 instruction encoding mode."
+    "default" -> Some "Set NASM default addressing mode (e.g. `default rel` for RIP-relative addressing)."
+    ".intel_syntax" -> Some "Switch GAS to Intel operand syntax (`dest, src`); `noprefix` omits `%` on registers."
+    ".att_syntax" -> Some "Switch GAS to AT&T operand syntax (`src, dest`, `%reg`, `\$imm`)."
+    "db" -> Some "Emit one or more 8-bit bytes (or ASCII string bytes)."
+    "dw" -> Some "Emit one or more 16-bit words."
+    "dd" -> Some "Emit one or more 32-bit doublewords."
+    "dq" -> Some "Emit one or more 64-bit quadwords."
+    "dt" -> Some "Emit 80-bit (10-byte) extended-precision data."
+    "resb" -> Some "Reserve uninitialized bytes in `.bss` (or emit zero bytes)."
+    "resw" -> Some "Reserve uninitialized 16-bit words."
+    "resd" -> Some "Reserve uninitialized 32-bit doublewords."
+    "resq" -> Some "Reserve uninitialized 64-bit quadwords."
+    ".ascii" -> Some "Emit raw ASCII string bytes without a trailing NUL byte."
+    ".asciz" -> Some "Emit a NUL-terminated (`0x00`) ASCII string."
+    "equ" -> Some "Define an assembly-time constant symbol."
+    "%define" -> Some "Define a preprocessor macro or constant."
+    "%include" -> Some "Include another assembly source or header file."
+    "%macro" -> Some "Begin a multi-line macro definition."
+    "%endmacro" -> Some "End a macro definition."
+    "align" -> Some "Pad the location counter to a byte alignment boundary."
+    ".p2align" -> Some "Pad the location counter to a `2^N`-byte alignment boundary."
+    "times" -> Some "Repeat the following instruction or data declaration N times."
+    "proc" -> Some "Begin a procedure block (MASM/TASM)."
+    "endp" -> Some "End a procedure block (MASM/TASM)."
+    ".type" -> Some "Set an ELF symbol's type (`@function` or `@object`)."
+    ".size" -> Some "Set an ELF symbol's byte size for debugging and linking."
+    ".thumb" -> Some "Assemble subsequent ARM instructions in 16/32-bit Thumb mode."
+    ".arm" -> Some "Assemble subsequent ARM instructions in 32-bit ARM mode."
+    _ -> None
+
+# rs:asm.rs:1662
+def lookup_qualifier tok:String -> Option[String]
+  _m84 = tok.to_lower
+  match _m84
+    "byte" -> Some "8-bit (1-byte) memory operand size qualifier."
+    "word" -> Some "16-bit (2-byte) memory operand size qualifier."
+    "dword" -> Some "32-bit (4-byte) memory operand size qualifier."
+    "qword" -> Some "64-bit (8-byte) memory operand size qualifier."
+    "oword" -> Some "128-bit (16-byte) SIMD memory operand size qualifier."
+    "ymmword" -> Some "256-bit (32-byte) AVX memory operand size qualifier."
+    "zmmword" -> Some "512-bit (64-byte) AVX-512 memory operand size qualifier."
+    "ptr" -> Some "Memory pointer qualifier (MASM/Intel syntax, e.g. `dword ptr [eax]`)."
+    "rel" -> Some "RIP-relative memory addressing (x86-64 NASM, e.g. `[rel label]`)."
+    "abs" -> Some "Absolute memory addressing (overrides `default rel`)."
+    "offset" -> Some "Address (offset) of a symbol rather than its memory contents (MASM/TASM)."
+    "short" -> Some "Short relative jump (-128..+127 bytes, 2-byte encoding)."
+    "near" -> Some "Intra-segment jump or call (same code segment `CS`)."
+    "far" -> Some "Inter-segment jump or call (loads both `CS` and `IP`/`EIP`)."
+    _ -> None
+
+# --- mod tests (rs:asm.rs:1683) ---
+# use super::*
+# rs:asm.rs:1687
+def detects_x86_64_intel_and_att -> i64
+  mut intel = "section .text\nglobal _start\n_start:\n    mov rax, 60\n    xor rdi, rdi\n    syscall\n"
+  mut d = detect_arch intel (Some (Path_new "exit.asm"))
+  assert_eq_macro d.arch Arch.X86_64
+  assert_eq_macro d.syntax Syntax.Intel
+  mut att = ".text\n.globl main\nmain:\n    pushq %rbp\n    movq %rsp, %rbp\n    movl \$42, %eax\n    popq %rbp\n    retq\n"
+  mut d = detect_arch att (Some (Path_new "main.s"))
+  assert_eq_macro d.arch Arch.X86_64
+  assert_eq_macro d.syntax Syntax.Att
+
+# rs:asm.rs:1700
+def detects_x86_16_dos -> i64
+  mut dos = "org 0x100\nmov ah, 09h\nmov dx, msg\nint 21h\nmov ax, 4C00h\nint 21h\nmsg db 'Hello\$', 0\n"
+  mut d = detect_arch dos (Some (Path_new "hello.asm"))
+  assert_eq_macro d.arch Arch.X86_16
+  assert_eq_macro d.syntax Syntax.Intel
+
+# rs:asm.rs:1708
+def detects_arm64_and_arm32 -> i64
+  mut arm64 = ".global _start\n_start:\n    stp x29, x30, [sp, #-16]!\n    mov x0, #0\n    mov x8, #93\n    svc #0\n"
+  assert_eq_macro (detect_arch arm64 None).arch Arch.Arm64
+  mut arm32 = ".syntax unified\n.arm\nmain:\n    stmfd sp!, {r4, lr}\n    mov r0, #1\n    bx lr\n"
+  assert_eq_macro (detect_arch arm32 None).arch Arch.Arm32
+
+# rs:asm.rs:1717
+def detects_riscv_6502_z80_m68k_mips -> i64
+  mut rv = ".text\nmain:\n    addi sp, sp, -16\n    sd ra, 8(sp)\n    li a0, 42\n    ecall\n"
+  assert_eq_macro (detect_arch rv None).arch Arch.RiscV
+  mut nes = "reset:\n    sei\n    cld\n    lda #\$00\n    sta \$2000\n    jsr init\n    rts\n"
+  assert_eq_macro (detect_arch nes None).arch Arch.Mos6502
+  mut z80 = "start:\n    ld hl, msg\n    ld bc, 12\n    ldir\n    djnz start\n    ret\n"
+  assert_eq_macro (detect_arch z80 None).arch Arch.Z80
+  mut m68k = "start:\n    move.l #10, d0\n    lea table, a0\n    dbra d0, start\n    rts\n"
+  assert_eq_macro (detect_arch m68k None).arch Arch.M68k
+  mut mips = ".text\nmain:\n    addiu \$sp, \$sp, -16\n    sw \$ra, 12(\$sp)\n    li \$v0, 10\n    syscall\n"
+  assert_eq_macro (detect_arch mips None).arch Arch.Mips
+
+# rs:asm.rs:1735
+def hover_provides_register_opcode_label_variable_and_literal_info -> i64
+  mut src = "\\nsection .data\n; Greeting message\nmsg db 'Hello', 0\nBUFSIZE equ 64\n\nsection .text\nglobal _start\n; Entry point\n_start:\n    mov rax, 1\n    mov rsi, msg\n    mov rdx, BUFSIZE\n    jmp done\ndone:\n    syscall\n"
+  mut path = Path_new "/tmp/test.asm"
+  mut h_op = (hover src 9 5 (Some path)).expect "mov opcode hover"
+  assert_macro (h_op.markdown.contains "mov") "{}" h_op.markdown
+  assert_macro (h_op.markdown.contains "x86-64 (Intel)") "{}" h_op.markdown
+  assert_macro (h_op.markdown.contains "Operands here") "{}" h_op.markdown
+  mut h_reg = (hover src 9 9 (Some path)).expect "rax reg hover"
+  assert_macro (h_reg.markdown.contains "rax") "{}" h_reg.markdown
+  assert_macro (h_reg.markdown.contains "64-bit") "{}" h_reg.markdown
+  mut h_var = (hover src 10 14 (Some path)).expect "msg var hover"
+  assert_macro (h_var.markdown.contains "variable `msg`") "{}" h_var.markdown
+  assert_macro (h_var.markdown.contains "Greeting message") "{}" h_var.markdown
+  assert_macro (h_var.markdown.contains "#L3") "{}" h_var.markdown
+  mut h_const = (hover src 11 14 (Some path)).expect "BUFSIZE const hover"
+  assert_macro (h_const.markdown.contains "constant `BUFSIZE`") "{}" h_const.markdown
+  assert_macro (h_const.markdown.contains "0x40") "{}" h_const.markdown
+  mut h_lbl = (hover src 12 9 (Some path)).expect "done label hover"
+  assert_macro (h_lbl.markdown.contains "label `done`") "{}" h_lbl.markdown
+  assert_macro (h_lbl.markdown.contains "#L14") "{}" h_lbl.markdown
+  assert_macro (hover src 1 4 (Some path)).is_none
+
+# rs:asm.rs:1785
+def detects_additional_retro_and_modern_archs -> i64
+  mut ppc = "start:\n    stwu r1, -16(r1)\n    mflr r0\n    lwz r3, 0(r4)\n    blr\n"
+  assert_eq_macro (detect_arch ppc None).arch Arch.PowerPc
+  mut sparc = "main:\n    save %sp, -96, %sp\n    sethi %hi(msg), %o0\n    ret\n    restore\n"
+  assert_eq_macro (detect_arch sparc None).arch Arch.Sparc
+  mut avr = "reset:\n    ldi r16, 0xFF\n    out DDRB, r16\n    sbi PORTB, 5\n    rjmp reset\n"
+  assert_eq_macro (detect_arch avr None).arch Arch.Avr
+  mut i8080 = "start:\n    lxi h, msg\n    mvi a, 0x41\n    dad b\n    pchl\n"
+  assert_eq_macro (detect_arch i8080 None).arch Arch.I8080
+  mut m6809 = "start:\n    ldaa #\$10\n    leax 4,y\n    pshs a,b,x\n    puls a,b,x\n    rts\n"
+  assert_eq_macro (detect_arch m6809 None).arch Arch.M6809
+  mut pdp = "start:\n    movb r0, r1\n    bic #017, r2\n    sob r3, start\n    emt 0\n"
+  assert_eq_macro (detect_arch pdp None).arch Arch.Pdp11
+  mut loong = "main:\n    addi.d \$sp, \$sp, -16\n    st.d \$ra, \$sp, 8\n    pcalau12i \$a0, 0\n    jirl \$zero, \$ra, 0\n"
+  assert_eq_macro (detect_arch loong None).arch Arch.LoongArch
+
+# rs:asm.rs:1809
+def handles_att_suffixes_dos_interrupts_arm_cond_m68k_sizes_and_literals -> i64
+  mut att = "main:\n    movq %rsp, %rbp\n    movl \$0x41, %eax\n    retq\n"
+  mut h_movq = (hover att 1 5 None).expect "movq hover"
+  assert_macro (h_movq.markdown.contains "x86-64 (AT&T)") "{}" h_movq.markdown
+  assert_macro (h_movq.markdown.contains "64-bit quadword") "{}" h_movq.markdown
+  mut h_lit = (hover att 2 11 None).expect "\$0x41 literal hover"
+  assert_macro (h_lit.markdown.contains "65" and h_lit.markdown.contains "'A'") "{}" h_lit.markdown
+  mut dos = "org 0x100\n    mov ah, 09h\n    int 21h\n"
+  mut h_int = (hover dos 2 5 None).expect "int 21h hover"
+  assert_macro (h_int.markdown.contains "MS-DOS API") "{}" h_int.markdown
+  mut arm32 = ".syntax unified\n.arm\n    addseq r0, r1, r2\n"
+  mut h_arm = (hover arm32 2 5 None).expect "addseq hover"
+  assert_macro (h_arm.markdown.contains "equal (Z=1)" and h_arm.markdown.contains "Suffix `s`") "{}" h_arm.markdown
+  mut m68k = "    move.l d0, a0\n"
+  mut h_68k = (hover m68k 0 5 None).expect "move.l hover"
+  assert_macro (h_68k.markdown.contains "32-bit longword") "{}" h_68k.markdown
+

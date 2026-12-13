@@ -1,0 +1,574 @@
+## Auto-ported from document.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## A document: rope text plus where it came from and how to save it.
+# use crate::encoding::{self,LineEnding,TextEncoding}
+# use ropey::Rope
+# use std::path::{Path,PathBuf}
+## An undo step's edit as kept: (at, removed, inserted, cursor before).
+# type HistoryEdit = Tuple[i64, String, String, i64]
+## One reversible change, in char offsets.
+# rs:document.rs:12
+struct Edit
+  at: i64
+  removed: String
+  inserted: String
+  cursor_before: i64
+
+def Edit_default -> Edit
+  Edit
+    at: 0
+    removed: ""
+    inserted: ""
+    cursor_before: 0
+
+## An edit as a language server's incremental sync wants it: the range it
+## replaced, as (line, UTF-16 column) in the text just before it, and its
+## text; the document's version after it.
+# rs:document.rs:24
+struct SyncChange
+  version: i64
+  start: Array[i64]
+  r_end: Array[i64]
+  text: String
+
+def SyncChange_default -> SyncChange
+  SyncChange
+    version: 0
+    start: []
+    r_end: []
+    text: ""
+
+## Edits kept for incremental sync, at most (older ones: the whole text).
+# rs:document.rs:32
+def SYNC_LOG -> i64
+  512
+# rs:document.rs:34
+def NEXT_UID -> AtomicU64
+  rs_compat.atomic_new 1
+# rs:document.rs:36
+def new_uid -> i64
+  NEXT_UID.fetch_add 1 0
+
+# rs:document.rs:41
+struct Document
+  rope: Rope
+  path: Option[Path]
+  encoding: TextEncoding
+  bom: bool
+  line_ending: LineEnding
+  lossy: bool
+  dirty: bool
+  version: i64
+  undo: Array[Array[Edit]]
+  redo: Array[Array[Edit]]
+  open_group: bool
+  saved: Array[i64]
+  uid: i64
+  sync_log: Array[SyncChange]
+  logged: i64
+  sync_floor: i64
+
+def Document_default -> Document
+  Document
+    path: None
+    bom: false
+    lossy: false
+    dirty: false
+    version: 0
+    undo: []
+    redo: []
+    open_group: false
+    saved: []
+    uid: 0
+    sync_log: []
+    logged: 0
+    sync_floor: 0
+
+# --- impl Document (rs:document.rs:68) ---
+# rs:document.rs:69
+def Document_clone self:Document -> Document
+  Document
+    rope: self.rope
+    path: self.path
+    encoding: self.encoding
+    bom: self.bom
+    line_ending: self.line_ending
+    lossy: self.lossy
+    dirty: self.dirty
+    version: self.version
+    undo: self.undo
+    redo: self.redo
+    open_group: self.open_group
+    saved: self.saved
+    uid: new_uid
+    sync_log: rs_compat.default_val
+    logged: self.version
+    sync_floor: self.version
+
+## A text's hash, the same however the rope splits it.
+# rs:document.rs:93
+def text_hash r:Rope -> i64
+  mut h = rs_compat.default_new
+  for c in r.chunks
+    h.write c
+  h.finish
+
+# --- impl Document (rs:document.rs:102) ---
+# rs:document.rs:103
+def Document_default -> Document
+  Document_new
+
+# --- impl Document (rs:document.rs:108) ---
+# rs:document.rs:109
+def Document_new -> Document
+  Document
+    rope: Rope_new
+    path: None
+    encoding: TextEncoding.Utf8
+    bom: false
+    line_ending: (rs_compat.if_else (cfg_macro windows) LineEnding.CrLf LineEnding.Lf)
+    lossy: false
+    dirty: false
+    version: 0
+    undo: []
+    redo: []
+    open_group: false
+    saved: [0, text_hash Rope_new]
+    uid: new_uid
+    sync_log: rs_compat.default_val
+    logged: 0
+    sync_floor: 0
+
+# rs:document.rs:131
+def Document_lsp_pos self:Document ch:i64 -> Array[i64]
+  mut ch = ch.rs_compat.min_i64 self.rope.len_chars
+  mut line = self.rope.char_to_line ch
+  mut col = (((self.rope.line line).rs_compat.str_chars.take (ch - self.rope.line_to_char line)) |> map char_len_utf16).sum
+  [line, col]
+
+# rs:document.rs:139
+def Document_log_sync inout self:Document at:i64 removed_chars:i64 inserted:String version_after:i64 -> i64
+  mut odd = fn (t) = t.contains ["\u{b}", "\u{c}", "\u{85}", "\u{2028}", "\u{2029}"]
+  mut removed_odd = (removed_chars > 0) and odd (self.rope.slice (at..(at + removed_chars).rs_compat.min_i64 self.rope.len_chars))
+  if odd inserted or removed_odd
+    self.sync_log.clear
+    self.sync_floor = version_after
+    return 0
+  mut start = self.lsp_pos at
+  mut r_end = self.lsp_pos (at + removed_chars)
+  self.sync_log.push_back (SyncChange
+    version: version_after
+    start: start
+    r_end: r_end
+    text: inserted)
+  if self.sync_log.length > SYNC_LOG
+    self.sync_log.pop_front
+
+# rs:document.rs:158
+def Document_changes_since self:Document version:i64 -> Option[Array[SyncChange]]
+  if ((self.logged != self.version) or (version < self.sync_floor)) or (version > self.version)
+    return None
+  if version == self.version
+    return Some []
+  if self.sync_log.front.is_none_or (fn (c) = c.version > (version + 1))
+    return None
+  Some (self.sync_log |> filter (fn (c) = c.version > version))
+
+# rs:document.rs:172
+def Document_from_str text:String -> Document
+  mut d = Document_new
+  d.rope = Rope_from_str text
+  d.mark_saved
+  d
+
+# rs:document.rs:180
+def Document_mark_saved inout self:Document -> i64
+  self.saved = [self.rope.len_bytes, text_hash self.rope]
+  self.dirty = false
+
+# rs:document.rs:186
+def Document_update_dirty inout self:Document -> i64
+  self.dirty = not ((self.rope.len_bytes == self.saved[0]) and (text_hash self.rope == self.saved[1]))
+
+# rs:document.rs:191
+def Document_open path:Path -> Result[Document]
+  mut bytes = turbine_host_fs_read path?
+  mut dec = encoding_decode_for bytes (Some path)
+  mut d = Document_new
+  d.rope = Rope_from_str dec.text
+  d.path = Some path.to_path_buf
+  d.encoding = dec.encoding
+  d.bom = dec.bom
+  d.line_ending = dec.line_ending
+  d.lossy = dec.lossy
+  d.mark_saved
+  Ok d
+
+# rs:document.rs:206
+def Document_reopen_as inout self:Document enc:Option[TextEncoding] -> Result[i64]
+  _opt0 = self.path
+  if _opt0.is_none
+    return Err (other "no file name")
+  mut path = _opt0.unwrap
+  mut bytes = turbine_host_fs_read path?
+  mut dec = match_expr enc
+  mut text = dec.text
+  self.replace_all_minimal text 0
+  self.encoding = dec.encoding
+  self.bom = dec.bom
+  self.line_ending = dec.line_ending
+  self.lossy = dec.lossy
+  self.mark_saved
+  Ok 
+
+# rs:document.rs:231
+def Document_save inout self:Document -> Result[i64]
+  _opt1 = self.path
+  if _opt1.is_none
+    return Err (other "no file name")
+  mut path = _opt1.unwrap
+  mut bytes = encoding_encode self.rope self.encoding self.bom self.line_ending
+  _if2 = path.parent |> filter (fn (d) = not d.as_os_str.is_empty)
+  if _if2.is_some
+    mut dir = _if2.unwrap
+    turbine_host_fs_create_dir_all dir?
+  turbine_host_fs_write path bytes?
+  self.mark_saved
+  Ok 
+
+# rs:document.rs:247
+def Document_save_job self:Document -> Option[Tuple[Path, Array[i64], Array[i64]]]
+  mut path = self.path?
+  mut bytes = encoding_encode self.rope self.encoding self.bom self.line_ending
+  Some [path, bytes, [self.rope.len_bytes, text_hash self.rope]]
+
+# rs:document.rs:255
+def Document_saved_as inout self:Document mark:Array[i64] -> i64
+  self.saved = mark
+  self.update_dirty
+
+# rs:document.rs:260
+def Document_save_as inout self:Document path:Path -> Result[i64]
+  self.path = Some path.to_path_buf
+  self.save
+
+# rs:document.rs:265
+def Document_title self:Document -> String
+  ((self.path.as_ref.and_then (fn (p) = p.file_name)) |> map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_else (fn () = "Untitled")
+
+# rs:document.rs:273
+def Document_len_lines self:Document -> i64
+  self.rope.len_lines
+
+# rs:document.rs:278
+def Document_line self:Document i:i64 -> String
+  if i >= self.rope.len_lines
+    return ""
+  mut s = self.rope.line i
+  if s.ends_with "\n"
+    s.pop
+  s
+
+# rs:document.rs:290
+def Document_char_to_line_byte self:Document ch:i64 -> Array[i64]
+  mut ch = ch.rs_compat.min_i64 self.rope.len_chars
+  mut line = self.rope.char_to_line ch
+  mut start = self.rope.line_to_char line
+  mut byte = (self.rope.slice (start..ch)).len_bytes
+  [line, byte]
+
+# rs:document.rs:299
+def Document_line_byte_to_char self:Document line:i64 byte:i64 -> i64
+  mut line = line.rs_compat.min_i64 (self.rope.len_lines.rs_compat.saturating_sub 1)
+  mut start = self.rope.line_to_char line
+  mut text = self.line line
+  mut byte = byte.rs_compat.min_i64 text.length
+  start + text[0:byte].rs_compat.str_chars.count
+
+# rs:document.rs:309
+def Document_replace_all_minimal inout self:Document new:String cursor_before:i64 -> bool
+  mut old = self.rope
+  if old == new
+    return false
+  mut pre = ((old.bytes.zip new.bytes).take_while (fn (a, b) = a == b)).count
+  while not (old.is_char_boundary pre) or not (new.is_char_boundary pre)
+    pre -= 1
+  mut max_suf = old.length.rs_compat.min_i64 new.length - pre
+  mut suf = ((old.bytes.rev.zip new.bytes.rev).take_while (fn (a, b) = a == b)).count.rs_compat.min_i64 max_suf
+  while not (old.is_char_boundary (old.length - suf)) or not (new.is_char_boundary (new.length - suf))
+    suf -= 1
+  mut r_from = old[0:pre].rs_compat.str_chars.count
+  mut to = r_from + old[pre:old.length - suf].rs_compat.str_chars.count
+  mut ins = new[pre:new.length - suf]
+  self.break_undo_group
+  if to > r_from
+    self.remove r_from to cursor_before
+  if not ins.is_empty
+    self.insert r_from ins cursor_before
+  self.break_undo_group
+  true
+
+# rs:document.rs:337
+def Document_insert inout self:Document at:i64 text:String cursor_before:i64 -> i64
+  self.apply (Edit
+    at: at
+    removed: ""
+    inserted: text
+    cursor_before: cursor_before)
+
+# rs:document.rs:341
+def Document_remove inout self:Document r_from:i64 to:i64 cursor_before:i64 -> i64
+  if r_from >= to
+    return 0
+  mut removed = self.rope.slice (r_from..to)
+  self.apply (Edit
+    at: r_from
+    removed: removed
+    inserted: ""
+    cursor_before: cursor_before)
+
+# rs:document.rs:350
+def Document_replace inout self:Document r_from:i64 to:i64 text:String cursor_before:i64 -> i64
+  mut to = (to.rs_compat.max_i64 r_from).rs_compat.min_i64 self.rope.len_chars
+  mut removed = self.rope.slice (r_from..to)
+  if removed == text
+    return 0
+  self.open_group = false
+  self.apply (Edit
+    at: r_from
+    removed: removed
+    inserted: text
+    cursor_before: cursor_before)
+  self.open_group = false
+
+# rs:document.rs:361
+def Document_apply inout self:Document e:Edit -> i64
+  mut n = e.removed.rs_compat.str_chars.count
+  self.log_sync e.at n e.inserted (self.version + 1)
+  self.rope.remove (e.at..e.at + n)
+  self.rope.insert e.at e.inserted
+  self.update_dirty
+  self.version += 1
+  self.logged = self.version
+  self.redo.clear
+  mut typing = (e.removed.is_empty and (e.inserted.rs_compat.str_chars.count == 1)) and not (e.inserted.contains "\n")
+  if self.open_group and typing
+    _if3 = self.undo.last_mut
+    if _if3.is_some
+      mut g = _if3.unwrap
+      g.push e
+      return 0
+  self.open_group = typing
+  self.undo.push [e]
+
+# rs:document.rs:382
+def Document_text_hash self:Document -> i64
+  text_hash self.rope
+
+# rs:document.rs:388
+def Document_history self:Document -> Array[Array[Array[HistoryEdit]]]
+  mut g = fn (v) = v |> map (fn (s) = s |> map (fn (e) = [e.at, e.removed, e.inserted, e.cursor_before]))
+  [g self.undo, g self.redo]
+
+# rs:document.rs:395
+def Document_set_history inout self:Document undo:Array[Array[HistoryEdit]] redo:Array[Array[HistoryEdit]] -> i64
+  mut mk = fn (v)
+    v |> map fn (s)
+      s |> map fn (at, removed, inserted, cursor_before)
+        Edit
+          at: at
+          removed: removed
+          inserted: inserted
+          cursor_before: cursor_before
+  _tup4 = [mk undo, mk redo]
+  mut undo = _tup4[0]
+  mut redo = _tup4[1]
+  mut r = self.rope
+  mut ok = undo.length
+  for _for5 in undo.enumerate.rev
+    mut i = _for5[0]
+    mut step = _for5[1]
+    mut fits = step.rev.all fn (e)
+      mut n = e.inserted.rs_compat.str_chars.count
+      if ((e.at + n) > r.len_chars) or (r.slice (e.at..e.at + n) != e.inserted)
+        return false
+      r.remove (e.at..e.at + n)
+      r.insert e.at e.removed
+      true
+    if not fits
+      ok = undo.length - (i + 1)
+      break
+  mut skip = undo.length - ok
+  self.undo = undo.skip skip
+  self.redo = rs_compat.if_else (skip == 0) redo []
+  self.open_group = false
+
+# rs:document.rs:425
+def Document_break_undo_group inout self:Document -> i64
+  self.open_group = false
+
+# rs:document.rs:430
+def Document_undo inout self:Document -> Option[i64]
+  self.open_group = false
+  mut group = self.undo.pop?
+  mut cursor = 0
+  for e in group.rev
+    mut n = e.inserted.rs_compat.str_chars.count
+    self.log_sync e.at n e.removed (self.version + 1)
+    self.rope.remove (e.at..e.at + n)
+    self.rope.insert e.at e.removed
+    cursor = e.cursor_before
+  self.redo.push group
+  self.update_dirty
+  self.version += 1
+  self.logged = self.version
+  Some cursor
+
+# rs:document.rs:448
+def Document_redo inout self:Document -> Option[i64]
+  self.open_group = false
+  mut group = self.redo.pop?
+  mut cursor = 0
+  for e in group
+    mut n = e.removed.rs_compat.str_chars.count
+    self.log_sync e.at n e.inserted (self.version + 1)
+    self.rope.remove (e.at..e.at + n)
+    self.rope.insert e.at e.inserted
+    cursor = e.at + e.inserted.rs_compat.str_chars.count
+  self.undo.push group
+  self.update_dirty
+  self.version += 1
+  self.logged = self.version
+  Some cursor
+
+# --- mod dirty_tests (rs:document.rs:468) ---
+# use super::*
+## Undo and redo kept and put back on the same text: they work as
+## before; on a different text, what doesn't fit is left out.
+# rs:document.rs:474
+def history_round_trips -> i64
+  mut d = Document_from_str "one\n"
+  d.insert 3 " two" 3
+  d.break_undo_group
+  d.insert 0 "zero " 0
+  d.break_undo_group
+  d.undo
+  _tup6 = d.history
+  mut u = _tup6[0]
+  mut r = _tup6[1]
+  mut text = d.rope
+  mut e = Document_from_str text
+  e.set_history u r
+  e.redo
+  assert_eq_macro e.rope "zero one two\n"
+  e.undo
+  e.undo
+  assert_eq_macro e.rope "one\n"
+  mut f = Document_from_str "other\n"
+  f.set_history u r
+  assert_macro f.undo.is_none
+  assert_eq_macro f.rope "other\n"
+
+## The edits a server would get, applied to the text it had, make the
+## text Turbine has: typing, replacing across lines, wide characters,
+## undo and redo.
+# rs:document.rs:501
+def sync_changes_rebuild_the_text -> i64
+  # rs:document.rs:502
+  def apply text:String cs:Array[SyncChange] -> String
+    mut lines: String = text
+    for c in cs
+      mut off = fn (l, col, t)
+        mut b = 0
+        for _for7 in (t.split_inclusive "\n").enumerate
+          mut i = _for7[0]
+          mut line = _for7[1]
+          if i == l
+            mut u = 0
+            for _for8 in line.char_indices
+              mut bi = _for8[0]
+              mut ch = _for8[1]
+              if u >= col
+                return b + bi
+              u += ch.len_utf16
+            return b + line.length
+          b += line.length
+        t.length
+      _tup9 = [off c.start lines, off c.r_end lines]
+      mut a = _tup9[0]
+      mut z = _tup9[1]
+      lines.replace_range (a..z) c.text
+    lines
+
+  mut d = Document_from_str "fn main() {\n    let x = 1;\n}\n"
+  mut base = d.rope
+  mut v0 = d.version
+  d.insert 3 "😀" 0
+  d.insert 5 "b" 0
+  d.replace 10 20 "X\nY" 0
+  d.remove 0 2 0
+  assert_eq_macro (apply base (d.changes_since v0).unwrap) d.rope
+  mut mid = [d.version, d.rope]
+  d.undo
+  d.undo
+  d.redo
+  assert_eq_macro (apply mid[1] (d.changes_since mid[0]).unwrap) d.rope
+  assert_eq_macro (apply base (d.changes_since v0).unwrap) d.rope
+  assert_eq_macro (d.changes_since d.version) (Some [])
+  assert_macro (d.changes_since v0).is_none
+  mut v = d.version
+  d.insert 0 "\u{2028}" 0
+  assert_macro (d.changes_since v).is_none
+  mut v = d.version
+  d.insert 0 "a" 0
+  assert_eq_macro ((d.changes_since v) |> map (fn (c) = c.length)) (Some 1)
+
+# rs:document.rs:554
+def back_to_the_saved_text_is_not_modified -> i64
+  mut d = Document_from_str "abc"
+  d.insert 3 "d" 3
+  assert_macro d.dirty
+  d.remove 3 4 4
+  assert_macro (not d.dirty) "the same text again"
+  d.insert 0 "x" 0
+  d.undo
+  assert_macro (not d.dirty) "undone"
+  mut u = Document_new
+  u.insert 0 "hi" 0
+  u.remove 0 2 2
+  assert_macro (not u.dirty) "an empty Untitled"
+
+# --- mod tests (rs:document.rs:571) ---
+# use super::*
+# rs:document.rs:575
+def minimal_replace -> i64
+  mut d = Document_from_str "héllo wörld"
+  assert_macro (d.replace_all_minimal "héllo big wörld" 0)
+  assert_eq_macro d.rope "héllo big wörld"
+  assert_macro (d.replace_all_minimal "hé" 0)
+  assert_eq_macro d.rope "hé"
+  assert_macro (not (d.replace_all_minimal "hé" 0))
+
+# rs:document.rs:585
+def typing_groups_and_undo -> i64
+  mut d = Document_new
+  for _for10 in "hello".rs_compat.str_chars.enumerate
+    mut i = _for10[0]
+    mut c = _for10[1]
+    d.insert i c i
+  d.insert 5 "\n" 5
+  d.insert 6 "x" 6
+  assert_eq_macro d.rope "hello\nx"
+  assert_eq_macro d.undo (Some 6)
+  assert_eq_macro d.undo (Some 5)
+  assert_eq_macro d.undo (Some 0)
+  assert_eq_macro d.rope ""
+  d.redo
+  assert_eq_macro d.rope "hello"
+

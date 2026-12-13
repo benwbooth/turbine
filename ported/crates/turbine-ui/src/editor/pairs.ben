@@ -1,0 +1,284 @@
+## Auto-ported from pairs.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## VS Code's typing help: brackets and quotes close themselves (when the
+## next character is a space, a line's end or a closer), a closer typed
+## before its twin steps over it, Backspace between an empty pair takes
+## both, and an opener typed over a selection surrounds it. Block comments
+## toggle (Shift+Alt+A); every match of the selection or word gets a
+## cursor (Ctrl+Shift+L); each selected line gets one at its end
+## (Shift+Alt+I); a selection is duplicated; trailing spaces trimmed.
+# use super::*
+## The pairs most languages share (the workbench narrows them per
+## language: no ' in Rust, where it starts lifetimes).
+# rs:pairs.rs:13
+def DEFAULT_PAIRS -> Array[Array[String]]
+  [["(", ")"], ["[", "]"], ["{", "}"], ["\"", "\""], ["'", "'"], ["`", "`"]]
+# --- impl EditorView (rs:pairs.rs:15) ---
+# rs:pairs.rs:16
+def EditorView_text_char self:EditorView ch:i64 -> Option[String]
+  (ch < self.doc.rope.len_chars).then (fn () = self.doc.rope.char ch)
+
+# rs:pairs.rs:21
+def EditorView_typed_pair inout self:EditorView c:String -> bool
+  if not self.auto_close or self.overwrite
+    return false
+  mut pairs = self.pairs
+  mut next = self.text_char self.cursor
+  mut prev = (self.cursor.checked_sub 1).and_then (fn (p) = self.text_char p)
+  _if0 = self.selection
+  if _if0.is_some
+    _tu1 = _if0.unwrap
+    mut a = _tu1[0]
+    mut b = _tu1[1]
+    _opt2 = pairs.rs_compat.str_find (fn (p) = p[0] == c)
+    if _opt2.is_none
+      return false
+    _tu3 = _opt2.unwrap
+    mut open = _tu3[0]
+    mut close = _tu3[1]
+    self.doc.break_undo_group
+    self.doc.insert b close self.cursor
+    self.doc.insert a open self.cursor
+    self.doc.break_undo_group
+    mut forward = self.cursor >= self.anchor ?? 0
+    _tup4 = [a + 1, b + 1]
+    mut s = _tup4[0]
+    mut e = _tup4[1]
+    if forward
+      self.anchor = Some s
+      self.cursor = e
+    else
+      self.anchor = Some e
+      self.cursor = s
+    return true
+  if (next == Some c) and pairs.any (fn (p) = p[1] == c)
+    self.cursor += 1
+    self.pref_col = None
+    self.ghost = None
+    return true
+  _opt5 = pairs.rs_compat.str_find (fn (p) = p[0] == c)
+  if _opt5.is_none
+    return false
+  _tu6 = _opt5.unwrap
+  mut open = _tu6[0]
+  mut close = _tu6[1]
+  mut room = next.is_none_or (fn (n) = (n.is_whitespace or pairs.any (fn (p) = (p[1] == n) and (p[0] != p[1]))) or rs_compat.matches_pat n)
+  if not room
+    return false
+  if (open == close) and prev.is_some_and (fn (p) = ((p.is_alphanumeric or (p == "_")) or (p == "\\")) or (p == open))
+    return false
+  self.insert_text "$open$close"
+  self.cursor -= 1
+  true
+
+# rs:pairs.rs:69
+def EditorView_delete_pair inout self:EditorView -> bool
+  if (not self.auto_close or self.selection.is_some) or (self.cursor == 0)
+    return false
+  _opt7 = [self.text_char (self.cursor - 1), self.text_char self.cursor]
+  if (_opt7[0].is_none) or (_opt7[1].is_none)
+    return false
+  mut p = _opt7[0].unwrap
+  mut n = _opt7[1].unwrap
+  if self.pairs.any (fn (o, c) = (o == p) and (c == n))
+    self.doc.remove (self.cursor - 1) (self.cursor + 1) self.cursor
+    self.cursor -= 1
+    self.ghost = None
+    return true
+  false
+
+# rs:pairs.rs:85
+def EditorView_toggle_block_comment inout self:EditorView -> bool
+  _opt8 = self.block_comment
+  if _opt8.is_none
+    return self.toggle_comment
+  _tu9 = _opt8.unwrap
+  mut open = _tu9[0]
+  mut close = _tu9[1]
+  _tup10 = self.selection.unwrap_or_else fn ()
+    mut line = self.doc.rope.char_to_line self.cursor
+    mut text = self.doc.line line
+    mut start = self.doc.rope.line_to_char line
+    mut lead = (text.rs_compat.str_chars.take_while (fn (c) = c.is_whitespace)).count
+    [start + lead, start + text.trim_end.rs_compat.str_chars.count]
+  mut a = _tup10[0]
+  mut b = _tup10[1]
+  mut text = self.doc.rope.slice (a..b)
+  mut t = text.trim
+  self.doc.break_undo_group
+  if (t.starts_with open and t.ends_with close) and (t.length >= (open.length + close.length))
+    mut lead = text.length - text.trim_start.length
+    mut inner = t[open.length:t.length - close.length]
+    mut inner = (inner.rs_compat.str_strip_prefix " ") ?? inner
+    mut inner = (inner.rs_compat.str_strip_suffix " ") ?? inner
+    mut new = "${text[0:lead]}$inner${text[rs_compat.range_from (lead + t.length)]}"
+    self.doc.replace a b new self.cursor
+    mut n = new.rs_compat.str_chars.count
+    if self.anchor.is_some
+      self.anchor = Some a
+    self.cursor = a + n
+  else
+    mut new = "$open $text $close"
+    self.doc.replace a b new self.cursor
+    if self.anchor.is_some
+      self.anchor = Some a
+    self.cursor = a + new.rs_compat.str_chars.count
+  self.doc.break_undo_group
+  true
+
+# rs:pairs.rs:125
+def EditorView_word_or_selection self:EditorView -> Option[Array[i64]]
+  _if11 = self.selection
+  if _if11.is_some
+    mut s = _if11.unwrap
+    return Some s
+  mut r = self.doc.rope
+  mut is_w = fn (c) = c.is_alphanumeric or (c == "_")
+  _tup12 = [self.cursor, self.cursor]
+  mut s = _tup12[0]
+  mut e = _tup12[1]
+  while (s > 0) and is_w (r.char (s - 1))
+    s -= 1
+  while (e < r.len_chars) and is_w (r.char e)
+    e += 1
+  (e > s).then_some [s, e]
+
+# rs:pairs.rs:143
+def EditorView_select_all_occurrences inout self:EditorView -> bool
+  _opt13 = self.word_or_selection
+  if _opt13.is_none
+    return false
+  _tu14 = _opt13.unwrap
+  mut a = _tu14[0]
+  mut b = _tu14[1]
+  mut needle = self.doc.rope.slice (a..b)
+  mut text = self.doc.rope
+  mut n = needle.rs_compat.str_chars.count
+  mut hits: Array[i64] = (text.match_indices needle) |> map (fn (i, _) = self.doc.rope.byte_to_char i)
+  hits.dedup
+  if hits.length > 10000
+    hits.truncate 10000
+  self.anchor = Some a
+  self.cursor = b
+  self.cursors = (hits |> filter (fn (s) = s != a)) |> map (fn (s) = [s + n, Some s])
+  true
+
+# rs:pairs.rs:161
+def EditorView_cursors_at_line_ends inout self:EditorView -> bool
+  _opt15 = self.selection
+  if _opt15.is_none
+    return false
+  _tu16 = _opt15.unwrap
+  mut a = _tu16[0]
+  mut b = _tu16[1]
+  mut r = self.doc.rope
+  _tup17 = [r.char_to_line a, r.char_to_line b]
+  mut la = _tup17[0]
+  mut lb = _tup17[1]
+  if (lb > la) and (b == r.line_to_char lb)
+    lb -= 1
+  mut r_end = fn (l) = self.doc.line_byte_to_char l 9223372036854775807
+  self.anchor = None
+  self.cursor = r_end la
+  self.cursors = ((la + 1)..=lb) |> map (fn (l) = [r_end l, None])
+  true
+
+# rs:pairs.rs:178
+def EditorView_duplicate_selection inout self:EditorView -> bool
+  _opt18 = self.selection
+  if _opt18.is_none
+    self.move_lines true true
+    return true
+  _tu19 = _opt18.unwrap
+  mut a = _tu19[0]
+  mut b = _tu19[1]
+  mut text = self.doc.rope.slice (a..b)
+  self.doc.break_undo_group
+  self.doc.insert b text self.cursor
+  self.doc.break_undo_group
+  self.anchor = Some b
+  self.cursor = b + text.rs_compat.str_chars.count
+  true
+
+# rs:pairs.rs:193
+def EditorView_trim_trailing_whitespace inout self:EditorView -> bool
+  mut text = self.doc.rope
+  mut trimmed = ((text.split "\n") |> map (fn (l) = l.trim_end_matches [" ", "\t"])).join "\n"
+  if trimmed == text
+    return false
+  _tup20 = self.cursor_line_col
+  mut line = _tup20[0]
+  mut col = _tup20[1]
+  self.doc.replace_all_minimal trimmed self.cursor
+  mut line = line.rs_compat.min_i64 (self.doc.len_lines.rs_compat.saturating_sub 1)
+  mut len = (self.doc.line line).rs_compat.str_chars.count
+  self.cursor = self.doc.rope.line_to_char line + col.rs_compat.min_i64 len
+  self.anchor = None
+  true
+
+# --- mod tests (rs:pairs.rs:210) ---
+# use super::*
+# use crate::event::{Key,KeyEvent,Mods}
+# rs:pairs.rs:214
+def key inout ed:EditorView k:Key m:Mods -> i64
+  mut clip = ""
+  ed.handle_key (KeyEvent_new k m) clip
+
+# rs:pairs.rs:219
+def typed inout ed:EditorView s:String -> i64
+  for c in s.rs_compat.str_chars
+    key ed (Key.Char c) Mods.NONE
+
+# rs:pairs.rs:226
+def pairs_close_step_over_and_go_together -> i64
+  mut ed = EditorView_new Document_new
+  typed ed "f("
+  assert_eq_macro ed.doc.rope "f()"
+  typed ed "x)"
+  assert_eq_macro [ed.doc.rope, ed.cursor] ["f(x)", 4]
+  typed ed " ["
+  key ed Key.Backspace Mods.NONE
+  assert_eq_macro ed.doc.rope "f(x) "
+  mut ed = EditorView_new (Document_from_str "word")
+  typed ed "("
+  assert_eq_macro ed.doc.rope "(word"
+  mut ed = EditorView_new Document_new
+  typed ed "don't"
+  assert_eq_macro ed.doc.rope "don't"
+  typed ed " \"hi\""
+  assert_eq_macro ed.doc.rope "don't \"hi\""
+  mut ed = EditorView_new (Document_from_str "a + b")
+  ed.anchor = Some 0
+  ed.cursor = 5
+  typed ed "("
+  assert_eq_macro [ed.doc.rope, ed.selection] ["(a + b)", Some [1, 6]]
+
+# rs:pairs.rs:253
+def block_comments_occurrences_and_line_ends -> i64
+  mut ed = EditorView_new (Document_from_str "  int x = 1;\nint y;")
+  ed.block_comment = Some ["/*", "*/"]
+  ed.toggle_block_comment
+  assert_eq_macro ed.doc.rope "  /* int x = 1; */\nint y;"
+  ed.toggle_block_comment
+  assert_eq_macro ed.doc.rope "  int x = 1;\nint y;"
+  mut ed = EditorView_new (Document_from_str "ab x ab y ab")
+  ed.select_all_occurrences
+  assert_eq_macro ed.all_cursors.length 3
+  typed ed "z"
+  assert_eq_macro ed.doc.rope "z x z y z"
+  mut ed = EditorView_new (Document_from_str "one\ntwo\nthree")
+  ed.anchor = Some 0
+  ed.cursor = 9
+  ed.cursors_at_line_ends
+  typed ed ";"
+  assert_eq_macro ed.doc.rope "one;\ntwo;\nthree;"
+  mut ed = EditorView_new (Document_from_str "a  \nb\t\n")
+  ed.trim_trailing_whitespace
+  assert_eq_macro ed.doc.rope "a\nb\n"
+

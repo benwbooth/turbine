@@ -1,0 +1,215 @@
+## Auto-ported from debug_panel.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## The Run and Debug view as VS Code has it: a toolbar (continue, pause,
+## step over / into / out, restart, stop, and up / down the stack), call
+## stack frames to click (their variables show), and variables that open
+## to show their fields and elements.
+# use super::*
+# use turbine_services::dap::Variable
+# use turbine_ui::list::Row
+## What a row of the Run and Debug view is.
+# rs:debug_panel.rs:12
+enum DbgRow
+  Other
+  Watch(i64)
+  Breakpoint(Path, i64)
+  Watchpoint(i64)
+  Frame(i64)
+  Var(String, i64)
+
+## The toolbar's buttons: (plain glyph, icon-font glyph, command, tip).
+# rs:debug_panel.rs:24
+def BAR -> Array[Array[String]]
+  [["▶", "\u{eacf}", "run.run", "Continue (F5) - or start debugging"], ["‖", "\u{ead1}", "run.pause", "Pause"], ["↷", "\u{ead6}", "run.step_over", "Step Over (F10)"], ["↓", "\u{ead4}", "run.step_into", "Step Into (F11)"], ["↑", "\u{ead5}", "run.step_out", "Step Out (Shift+F11)"], ["↻", "\u{ead2}", "run.restart", "Restart"], ["■", "\u{ead7}", "run.reset", "Stop"], ["▲", "\u{eaa1}", "run.frame_up", "Up the stack: the caller's frame"], ["▼", "\u{ea9a}", "run.frame_down", "Down the stack: back toward where it stopped"]]
+# --- impl Workbench (rs:debug_panel.rs:36) ---
+# rs:debug_panel.rs:38
+def Workbench_debug_bar_buttons self:Workbench -> Array[Tuple[Rect, i64]]
+  mut r = self.dbx.bar
+  ((0..BAR.length) |> map (fn (i) = [Rect_new ((r.x + (3 * i)) + i32_from (i >= 7)) r.y 3 1, i])) |> filter (fn (b, _) = b.right <= r.right)
+
+# rs:debug_panel.rs:44
+def Workbench_debug_bar_on self:Workbench i:i64 -> bool
+  mut paused = self.debug.as_ref.is_some_and (fn (d) = not d.client.running)
+  mut running = self.debug.as_ref.is_some_and (fn (d) = d.client.running)
+  _m0 = BAR[i][2]
+  match _m0
+    "run.run" -> self.debug.is_none or paused
+    "run.pause" -> running
+    "run.step_over" -> self.debug.is_none or paused
+    "run.step_out" -> paused
+    "run.restart" -> self.debug.is_some
+    "run.frame_up" -> paused and self.debug.as_ref.is_some_and (fn (d) = (self.dbx.frame + 1) < d.frames.length)
+    "run.frame_down" -> paused and (self.dbx.frame > 0)
+    _ -> false
+
+# rs:debug_panel.rs:59
+def Workbench_draw_debug_bar inout self:Workbench inout c:Canvas r:Rect theme:Theme -> i64
+  self.dbx.bar = r
+  mut s = theme.scheme
+  c.fill r " " s.panel
+  for _for1 in self.debug_bar_buttons
+    mut b = _for1[0]
+    mut i = _for1[1]
+    _tup2 = BAR[i]
+    mut plain = _tup2[0]
+    mut icon = _tup2[1]
+    mut cmd = _tup2[2]
+    mut on = self.debug_bar_on i
+    mut fg = rs_compat.if_else (not on) vga.DARK_GRAY (match_expr cmd)
+    mut g = rs_compat.if_else theme.style.icons icon plain
+    c.r_print (b.x + 1) b.y g (Style_new fg s.panel.bg)
+
+# rs:debug_panel.rs:83
+def Workbench_debug_bar_click inout self:Workbench p:Point -> bool
+  _opt3 = self.debug_bar_buttons.rs_compat.str_find (fn (b, _) = b.contains p)
+  if _opt3.is_none
+    return false
+  _tu4 = _opt3.unwrap
+  mut i = _tu4[1]
+  if self.debug_bar_on i
+    self.run_command BAR[i][2]
+  true
+
+# rs:debug_panel.rs:92
+def Workbench_debug_bar_tip self:Workbench p:Point -> Option[Tuple[Rect, String]]
+  if self.dbx.bar.w == 0
+    return None
+  (self.debug_bar_buttons.rs_compat.str_find (fn (b, _) = b.contains p)) |> map (fn (b, i) = [b, BAR[i][3]])
+
+# rs:debug_panel.rs:100
+def Workbench_frame_step inout self:Workbench up:bool -> i64
+  mut n = self.debug.as_ref.map_or 0 (fn (d) = d.frames.length)
+  mut k = rs_compat.if_else up (self.dbx.frame + 1) (self.dbx.frame.wrapping_sub 1)
+  if k < n
+    self.select_frame k
+
+# rs:debug_panel.rs:109
+def Workbench_select_frame inout self:Workbench k:i64 -> i64
+  _opt5 = self.debug
+  if _opt5.is_none
+    return 0
+  mut d = _opt5.unwrap
+  _opt6 = d.frames.get k
+  if _opt6.is_none
+    return 0
+  mut f = _opt6.unwrap
+  self.dbx.frame = k
+  d.client.select_frame f.id
+  self.eval_watches
+  _if7 = f.path
+  if _if7.is_some
+    mut p = _if7.unwrap
+    self.goto_file p (Some ((f.line).rs_compat.saturating_sub 1)) 0
+  self.update_debug_view
+
+# rs:debug_panel.rs:122
+def Workbench_debug_row_activate inout self:Workbench i:i64 -> i64
+  mut ai_busy = self.ai_working and not self.driver.paused
+  _m8 = self.dbx.rows.get i
+  match _m8
+    Some ->
+      if ai_busy
+        self.lock_flash = Some rs_compat.now
+        self.say "The AI is working: pause it (the lock) to look at another frame"
+    Some ->
+      mut k = _m8.unwrap
+      self.select_frame k
+    Some ->
+      if ai_busy
+        self.lock_flash = Some rs_compat.now
+    Some ->
+      _mb9 = _m8.unwrap
+      mut p = _mb9[0]
+      mut l = _mb9[1]
+      self.goto_file p (Some (l - 1)) 0
+    Some ->
+      _mb10 = _m8.unwrap
+      mut key = _mb10[0]
+      mut r = _mb10[1]
+      if r != 0
+        if not (self.dbx.expanded.remove key)
+          self.dbx.expanded.insert key
+        self.update_debug_view
+    _ ->
+      0
+
+# rs:debug_panel.rs:145
+def Workbench_debug_children inout self:Workbench id:i64 vars:Array[Variable] -> i64
+  _if11 = self.dbx.child_wait.remove id
+  if _if11.is_some
+    mut r = _if11.unwrap
+    self.dbx.children.insert r vars
+    self.update_debug_view
+
+# rs:debug_panel.rs:153
+def Workbench_debug_stopped_reset inout self:Workbench -> i64
+  self.dbx.frame = 0
+  self.dbx.children.clear
+  self.dbx.child_wait.clear
+
+## Rows for variables (and, for each opened one, its children), and the
+## references whose children are still to fetch.
+# rs:debug_panel.rs:162
+def var_rows vars:Array[Variable] parent:String depth:i64 dbx:DebugExtra inout rows:Array[Tuple[Row, DbgRow]] inout need:Array[i64] -> i64
+  for v in vars
+    mut key = "$parent/${v.name}"
+    mut value = rs_compat.if_else v.value.trim.is_empty "{…}" v.value
+    mut t = "${v.name} = $value"
+    mut row = (((Row_new t).indent depth).detail v.kind).syntax (shell.named_value v.name " = " value)
+    mut open = (v.reference != 0) and dbx.expanded.contains key
+    if v.reference != 0
+      row = row.icon (rs_compat.if_else open "▾" "▸")
+    rows.push [row, DbgRow.Var key v.reference]
+    if open
+      _m12 = dbx.children.get v.reference
+      match _m12
+        Some ->
+          mut kids = _m12.unwrap
+          var_rows kids key (depth + 1) dbx rows need
+        None ->
+          rows.push [((Row_new "…").indent (depth + 1)).fg vga.LIGHT_GRAY, DbgRow.Other]
+          if not (dbx.child_wait.values.any (fn (r) = r == v.reference))
+            need.push v.reference
+
+# --- mod tests (rs:debug_panel.rs:188) ---
+# use super::*
+# rs:debug_panel.rs:191
+def var name:String value:String reference:i64 -> Variable
+  Variable
+    name: name
+    value: value
+    kind: ""
+    reference: reference
+
+# rs:debug_panel.rs:196
+def variables_open_to_show_their_fields -> i64
+  mut dbx = debug_more_DebugExtra_default
+  mut vars = [var "game" "" 7, var "k" "0" 0]
+  _tup13 = [[], []]
+  mut rows = _tup13[0]
+  mut need = _tup13[1]
+  var_rows vars "Locals" 1 dbx rows need
+  assert_eq_macro rows[0][0].text "game = {…}"
+  assert_eq_macro [rows[0][0].icon, rows[1][0].icon] ["▸", ""]
+  assert_macro need.is_empty "shut: nothing fetched"
+  dbx.expanded.insert "Locals/game"
+  _tup14 = [[], []]
+  mut rows = _tup14[0]
+  mut need = _tup14[1]
+  var_rows vars "Locals" 1 dbx rows need
+  assert_eq_macro [need, rows[1][0].text, rows[0][0].icon] [[7], "…", "▾"]
+  dbx.children.insert 7 [var "frame" "60" 0, var "lives" "3" 0]
+  _tup15 = [[], []]
+  mut rows = _tup15[0]
+  mut need = _tup15[1]
+  var_rows vars "Locals" 1 dbx rows need
+  mut t = rows |> map (fn (r) = r[0].text)
+  assert_eq_macro t ["game = {…}", "frame = 60", "lives = 3", "k = 0"]
+  assert_eq_macro rows[1][0].indent 2
+  assert_eq_macro rows[1][1] (DbgRow.Var "Locals/game/frame" 0)
+

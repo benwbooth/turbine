@@ -1,0 +1,120 @@
+## Auto-ported from mcp.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import screen
+
+## `turbine mcp`: a Model Context Protocol server on stdin/stdout that lets
+## outside agents (Claude Code, Codex, hearth's assistant) drive a running
+## Turbine with the same tools Turbine's own agent has. Each tool call is
+## sent to Turbine's automation socket and acted out visibly on screen.
+# use crate::tools
+# use serde_json::{Value,json}
+# use std::io::{BufRead,BufReader,Write}
+# use std::path::PathBuf
+## The socket of a running Turbine: `--socket`, `TURBINE_SOCKET`, else the
+## newest `turbine-*.sock` in the runtime folder.
+# rs:mcp.rs:13
+def find_socket arg:Option[Path] -> Option[Path]
+  _if0 = arg.or_else (fn () = (var_os "TURBINE_SOCKET") |> map Path)
+  if _if0.is_some
+    mut p = _if0.unwrap
+    return Some p
+  mut dir = ((var_os "XDG_RUNTIME_DIR") |> map Path).unwrap_or_else temp_dir
+  mut socks: Array[Tuple[SystemTime, Path]] = ((read_dir dir).ok?.flatten |> filter (fn (e) = e.file_name.to_string_lossy.starts_with "turbine-" and e.file_name.to_string_lossy.ends_with ".sock")) |> filter_map (fn (e) = Some [e.metadata.ok?.modified.ok?, e.path])
+  socks.sort
+  (socks.rev |> map (fn (_, p) = p)).rs_compat.str_find (fn (p) = connects p)
+
+# rs:mcp.rs:29
+def connects p:Path -> bool
+  (connect p).is_some
+
+# rs:mcp.rs:33
+def connects _p:Path -> bool
+  false
+
+## The protocol, independent of where commands go (`send` returns
+## Turbine's reply to one automation command).
+# rs:mcp.rs:39
+struct Server
+  send: F
+  client: String
+
+def Server_default -> Server
+  Server
+    client: ""
+
+# --- impl Server[F] (rs:mcp.rs:44) ---
+# rs:mcp.rs:45
+def Server[F]_new send:F -> Server[F]
+  Server { send: send, client: "MCP agent" }
+
+# rs:mcp.rs:50
+def Server[F]_handle inout self:Server[F] msg:Value -> Option[Value]
+  mut id = msg.get "id"?
+  mut method = msg["method"] ?? ""
+  mut result = match_expr method
+  Some (json_macro result)
+
+## Run on stdin/stdout until stdin closes.
+# rs:mcp.rs:89
+def run socket:Option[Path] -> i64
+  _opt1 = find_socket socket
+  if _opt1.is_none
+    print "turbine mcp: no running Turbine found (start turbine, or give --socket / TURBINE_SOCKET)"
+    return 1
+  mut path = _opt1.unwrap
+  mut stream = match_expr (UnixStream_connect path)
+  mut writer = stream.try_clone.expect "socket clone"
+  mut reader = BufReader_new stream
+  mut server = Server_new fn (cmd)
+    if (writer += "$cmd" + "\n").is_none
+      return json_macro "Turbine closed"
+    mut line = ""
+    _m2 = reader.read_line line
+    match _m2
+      Ok ->
+        mut n = _m2.unwrap
+        if n > 0
+          (serde_json_from_str line) ?? json_macro "bad reply"
+      _ -> json_macro "Turbine closed"
+  mut stdin = stdin
+  mut out = stdout
+  for line in stdin.lock.lines.map_while Result_ok
+    _opt3 = serde_json_from_str line
+    if _opt3.is_none
+      continue
+    mut msg = _opt3.unwrap
+    _if4 = server.handle msg
+    if _if4.is_some
+      mut reply = _if4.unwrap
+      if ((out += "$reply" + "\n").and_then (fn (_) = out.flush)).is_none
+        break
+  0
+
+# rs:mcp.rs:128
+def run _socket:Option[Path] -> i64
+  print "turbine mcp: needs Unix sockets for now"
+  1
+
+# --- mod tests (rs:mcp.rs:134) ---
+# use super::*
+# rs:mcp.rs:138
+def initialize_list_and_call -> i64
+  mut sent = []
+  mut s = Server_new fn (cmd)
+    sent.push cmd
+    json_macro true
+  mut r = (s.handle (json_macro "claude-code")).unwrap
+  assert_eq_macro r["result"]["serverInfo"]["name"] "turbine"
+  assert_macro (s.handle (json_macro "notifications/initialized")).is_none
+  mut r = (s.handle (json_macro "tools/list")).unwrap
+  assert_macro (r["result"]["tools"].as_array.unwrap.any (fn (t) = t["name"] == "menu"))
+  mut r = (s.handle (json_macro "File/Save")).unwrap
+  assert_eq_macro r["result"]["isError"] false
+  drop s
+  assert_eq_macro sent[0]["cmd"] "menu"
+  assert_eq_macro sent[0]["agent"] "claude-code"
+

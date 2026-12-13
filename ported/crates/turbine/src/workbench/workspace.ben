@@ -1,0 +1,335 @@
+## Auto-ported from workspace.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Multi-root workspaces (VS Code's .code-workspace files): several project
+## folders in one window, each its own tree in the Explorer, searched,
+## listed in Quick Open and tested together; language servers and git go
+## by each folder's own project.
+## 
+## Opening a .code-workspace file (File > Open Workspace from File, or as
+## an argument) opens its folders (paths relative to the file, each with
+## an optional name). File > Save Workspace As writes one; while one is
+## open, adding or removing a folder writes it again (its other keys, its
+## settings, kept). The workspace has its own session.
+## 
+## Its settings (VS Code's names: editor.tabSize, files.trimTrailingWhitespace,
+## ...) are used while it's open, over yours; yours are kept as they were
+## (look.json never gets the workspace's) and come back when it closes.
+# use super::*
+# use std::sync::mpsc::channel
+# rs:workspace.rs:20
+struct Workspace
+  file: Option[Path]
+  loading: Option[Receiver[Tuple[Path, Result[Tuple[Array[Tuple[Path, Option[String]]], Value], String]]]]
+  overrides: Value
+  user: Value
+  written: Array[Path]
+  writing: Option[Receiver[Result[i64, String]]]
+
+def Workspace_default -> Workspace
+  Workspace
+    file: None
+    loading: None
+    written: []
+    writing: None
+
+# --- impl Workspace (rs:workspace.rs:34) ---
+# rs:workspace.rs:35
+def Workspace_busy self:Workspace -> bool
+  self.loading.is_some or self.writing.is_some
+
+# rs:workspace.rs:39
+def Workspace_name self:Workspace -> Option[String]
+  mut f = self.file.as_ref?
+  mut n = f.file_name?.to_string_lossy.into_owned
+  Some ((n.rs_compat.str_strip_suffix ".code-workspace") ?? n)
+
+# rs:workspace.rs:46
+def is_workspace_file p:Path -> bool
+  p.extension.is_some_and (fn (e) = e == "code-workspace")
+
+## A path with `.` and `..` taken out (without asking the disk).
+# rs:workspace.rs:51
+def normal p:Path -> Path
+  mut out = PathBuf_new
+  for c in p.components
+    _m0 = c
+    match _m0
+      Component.CurDir ->
+        0
+      Component.ParentDir ->
+        out.pop
+      _ ->
+        mut c = _m0
+        out.push c
+  out
+
+## A workspace file's folders: (folder, name), relative paths from the
+## file's own folder.
+# rs:workspace.rs:67
+def parse file:Path text:String -> Result[Array[Tuple[Path, Option[String]]], String]
+  mut v = (serde_json_from_str (turbine_services_dap_strip_jsonc text)).map_err (fn (e) = "not a workspace file: $e")?
+  mut base = file.parent ?? Path_new "/"
+  mut folders = v["folders"].as_array.flatten |> filter_map fn (f)
+    mut p = f["path"].r_or (f["uri"].and_then (fn (u) = u.rs_compat.str_strip_prefix "file://"))?
+    mut p = Path_new p
+    mut full = rs_compat.if_else p.is_absolute p.to_path_buf (base.join p)
+    Some [normal full, f["name"] |> map String_from]
+  if folders.is_empty
+    return Err "it has no folders"
+  Ok folders
+
+## A workspace file's settings, as Turbine's own keys: VS Code's names
+## for what Turbine has (and "turbine.<key>" for Turbine's own).
+# rs:workspace.rs:89
+def settings_of text:String -> Value
+  mut v = (serde_json_from_str (turbine_services_dap_strip_jsonc text)) ?? Value.Null
+  mut out = serde_json_Map_new
+  _opt1 = v["settings"].as_object
+  if _opt1.is_none
+    return Value.Object out
+  mut s = _opt1.unwrap
+  mut on = fn (x) = match_expr x
+  for _for2 in s
+    mut k = _for2[0]
+    mut x = _for2[1]
+    _tup3 = match_expr k
+    mut key = _tup3[0]
+    mut val = _tup3[1]
+    _if4 = val
+    if _if4.is_some
+      mut val = _if4.unwrap
+      out.insert key val
+  Value.Object out
+
+## A path as a workspace file keeps it: relative to the file's folder when
+## it's under it or near it, else whole.
+# rs:workspace.rs:143
+def relative file:Path p:Path -> String
+  mut base = file.parent ?? Path_new "/"
+  _if5 = p.rs_compat.str_strip_prefix base
+  if _if5.is_some
+    mut r = _if5.unwrap
+    mut s = r.to_string_lossy.into_owned
+    return rs_compat.if_else s.is_empty "." s
+  for _for6 in (base.ancestors.enumerate.skip 1).take 2
+    mut n = _for6[0]
+    mut a = _for6[1]
+    _if7 = p.rs_compat.str_strip_prefix a
+    if _if7.is_some
+      mut r = _if7.unwrap
+      return "" + ("../".rs_compat.str_repeat n) + "${r.to_string_lossy}"
+  p.display
+
+## The workspace file's text with these folders (its other keys kept).
+# rs:workspace.rs:159
+def with_folders file:Path old:Option[String] folders:Array[Tuple[Path, Option[String]]] -> String
+  mut v: Value = ((old.and_then (fn (t) = (serde_json_from_str (turbine_services_dap_strip_jsonc t)).ok)) |> filter Value_is_object).unwrap_or_else (fn () = json_macro 0)
+  v["folders"] = Value.Array (folders |> map fn (p, name)
+    mut f = json_macro (relative file p)
+    _if8 = name
+    if _if8.is_some
+      mut n = _if8.unwrap
+      f["name"] = json_macro n
+    f)
+  mut s = (serde_json_to_string_pretty v).unwrap_or_default
+  s.push "\n"
+  s
+
+# --- impl Workbench (rs:workspace.rs:178) ---
+# rs:workspace.rs:180
+def Workbench_open_workspace inout self:Workbench file:Path -> i64
+  _tup9 = channel
+  mut tx = _tup9[0]
+  mut rx = _tup9[1]
+  mut f = file.to_path_buf
+  spawn fn ()
+    mut r = ((turbine_host_fs_read_to_string f).map_err (fn (e) = e)).and_then (fn (t) = (parse f t) |> map (fn (folders) = [folders, settings_of t]))
+    tx.send [f, r]
+  self.workspace.loading = Some rx
+
+# rs:workspace.rs:190
+def Workbench_workspace_tick inout self:Workbench -> i64
+  _if10 = self.workspace.loading.as_ref |> map (fn (rx) = rx.try_recv)
+  if _if10.is_some
+    self.workspace.loading = None
+    _m11 = r
+    match _m11
+      Ok ->
+        _mb12 = _m11.unwrap
+        mut folders = _mb12[0]
+        mut settings = _mb12[1]
+        self.use_workspace file folders settings
+      Err ->
+        mut e = _m11.unwrap
+        self.say "Can't open ${file.display}: $e"
+  _if13 = self.workspace.writing.as_ref |> map (fn (rx) = rx.try_recv)
+  if _if13.is_some
+    self.workspace.writing = None
+    match r
+      Err e ->
+        self.say "Can't write the workspace file: $e"
+      _ -> 0
+  mut roots = self.shell.explorer.roots
+  if ((self.workspace.file.is_some and self.workspace.writing.is_none) and self.workspace.loading.is_none) and (roots != self.workspace.written)
+    self.write_workspace None
+  if (not turbine_host_fs_local and turbine_host_current.is_connected) and (turbine_host_workspace != roots)
+    turbine_host_set_workspace roots
+
+# rs:workspace.rs:217
+def Workbench_use_workspace inout self:Workbench file:Path folders:Array[Tuple[Path, Option[String]]] settings:Value -> i64
+  self.workspace_settings settings
+  mut hidden = self.shell.explorer.show_hidden
+  self.shell.explorer = crate_views_Explorer_new folders[0][0]
+  self.shell.explorer.show_hidden = hidden
+  for _for14 in folders[rs_compat.range_from 1]
+    mut p = _for14[0]
+    self.shell.explorer.add_root p
+  self.shell.explorer.names = folders |> filter_map (fn (p, n) = n |> map (fn (n) = [p, n]))
+  self.shell.explorer.rebuild_now
+  self.shell.explicit_project = true
+  self.shell.revealed = None
+  self.workspace.written = folders |> map (fn (f) = f[0])
+  self.workspace.file = Some file
+  self.note_recent file
+  mut n = folders.length
+  self.say ("Opened the workspace ${self.workspace.name.unwrap_or_default} ($n folder" + (rs_compat.if_else (n == 1) "" "s") + ")")
+  self.session.restored = false
+  self.restore_session
+  self.save_look
+
+# rs:workspace.rs:241
+def Workbench_write_workspace inout self:Workbench to:Option[Path] -> i64
+  _opt15 = to.or_else (fn () = self.workspace.file)
+  if _opt15.is_none
+    return 0
+  mut file = _opt15.unwrap
+  mut roots = self.shell.explorer.roots
+  mut folders = roots |> map (fn (r) = [r, self.shell.explorer.names.get r])
+  self.workspace.written = roots
+  self.workspace.file = Some file
+  _tup16 = channel
+  mut tx = _tup16[0]
+  mut rx = _tup16[1]
+  spawn fn ()
+    mut old = (turbine_host_fs_read_to_string file).ok
+    tx.send ((turbine_host_fs_write file (with_folders file old.as_deref folders)).map_err (fn (e) = e))
+  self.workspace.writing = Some rx
+
+# rs:workspace.rs:256
+def Workbench_workspace_settings inout self:Workbench overrides:Value -> i64
+  mut user = replace self.workspace.user Value.Null
+  if user.is_object
+    self.apply_settings_json user
+  self.workspace.overrides = Value.Null
+  _opt17 = overrides.as_object |> filter (fn (o) = not o.is_empty)
+  if _opt17.is_none
+    return 0
+  mut o = _opt17.unwrap
+  mut now = self.settings_json
+  self.workspace.user = Value.Object ((o.keys |> filter (fn (k) = not now[k].is_null)) |> map (fn (k) = [k, now[k]]))
+  self.apply_settings_json overrides
+  self.workspace.overrides = overrides
+
+# rs:workspace.rs:271
+def Workbench_user_settings_json self:Workbench -> Value
+  mut v = self.settings_json
+  _if18 = [v.as_object_mut, self.workspace.user.as_object]
+  if (_if18[0].is_some) and (_if18[1].is_some)
+    mut o = _if18[0].unwrap
+    mut u = _if18[1].unwrap
+    for _for19 in u
+      mut k = _for19[0]
+      mut x = _for19[1]
+      o.insert k x
+  v
+
+# rs:workspace.rs:282
+def Workbench_project_name self:Workbench -> String
+  _m20 = self.workspace.name
+  match _m20
+    Some ->
+      mut n = _m20.unwrap
+      "$n (Workspace)"
+    None -> (self.shell.explorer.root.file_name |> map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_default
+
+# rs:workspace.rs:289
+def Workbench_workspace_command inout self:Workbench cmd:String -> bool
+  _m21 = cmd
+  match _m21
+    "file.open_workspace" ->
+      mut root = self.shell.explorer.root
+      mut start = (root.parent |> map Path_to_path_buf) ?? root
+      _tup22 = FileDialog_new false start "" (Some root) self.recent_dirs None LineEnding.Lf
+      mut f = _tup22[0]
+      mut d = _tup22[1]
+      d.title = "Open Workspace from File"
+      self.file_dlg = Some f
+      self.dialog = Some d
+    "file.save_workspace_as" ->
+      mut root = self.shell.explorer.root
+      mut suggested = self.workspace.file.unwrap_or_else fn ()
+        mut name = (root.file_name |> map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_else (fn () = "workspace")
+        root.join "$name.code-workspace"
+      mut d = ((Dialog_new "workspace_save" "Save Workspace As").body (ui_col [(ui_input "path" "~F~ile:" suggested.display).chars 60, (ui_label "A .code-workspace file, as VS Code's: the folders, relative to it.").chars 60])).buttons [ui_button "ok" "~S~ave" true, ui_button "cancel" "Cancel" false]
+      self.dialog = Some d
+    "file.close_workspace" ->
+      if self.workspace.file.take.is_none and self.shell.explorer.extra.is_empty
+        self.say "No workspace is open"
+        return true
+      self.workspace_settings Value.Null
+      mut first = self.shell.explorer.root
+      mut hidden = self.shell.explorer.show_hidden
+      self.shell.explorer = crate_views_Explorer_new first
+      self.shell.explorer.show_hidden = hidden
+      self.workspace.written.clear
+      self.session.restored = false
+      self.restore_session
+      self.save_look
+      self.say "Closed the workspace: ${first.display} alone"
+    _ -> return false
+  true
+
+# rs:workspace.rs:335
+def Workbench_workspace_dialog inout self:Workbench d:Dialog b:String -> bool
+  if d.kind != "workspace_save"
+    return false
+  if b != "ok"
+    return true
+  mut p = Path (d.value "path").unwrap_or_default.trim
+  if p.as_os_str.is_empty
+    return true
+  if not (is_workspace_file p)
+    p.set_extension "code-workspace"
+  if p.is_relative
+    p = self.shell.explorer.root.join p
+  self.write_workspace (Some p)
+  self.note_recent p
+  self.save_look
+  self.say "Saved the workspace as ${p.display}"
+  true
+
+# --- mod tests (rs:workspace.rs:361) ---
+# use super::*
+# rs:workspace.rs:365
+def workspace_files_read_and_written -> i64
+  mut f = Path_new "/home/me/work/all.code-workspace"
+  mut text = "{\n            // comments, as VS Code allows\n            \"folders\": [\n                {\"path\": \"api\"},\n                {\"path\": \"../shared\", \"name\": \"Shared code\"},\n                {\"path\": \"/opt/tools\"},\n                {\"path\": \".\"},\n            ],\n            \"settings\": {\"editor.tabSize\": 2}\n        }"
+  mut folders = (parse f text).unwrap
+  assert_eq_macro folders [[Path "/home/me/work/api", None], [Path "/home/me/shared", Some "Shared code"], [Path "/opt/tools", None], [Path "/home/me/work", None]]
+  mut out = with_folders f (Some text) folders
+  mut v = (serde_json_from_str out).unwrap
+  assert_eq_macro v["folders"][0]["path"] "api"
+  assert_eq_macro v["folders"][1]["path"] "../shared"
+  assert_eq_macro v["folders"][1]["name"] "Shared code"
+  assert_eq_macro v["folders"][2]["path"] "/opt/tools"
+  assert_eq_macro v["folders"][3]["path"] "."
+  assert_eq_macro v["settings"]["editor.tabSize"] 2
+  assert_macro (parse f "{\"folders\": []}").is_none
+  mut s = settings_of "{\"folders\": [], \"settings\": {\"editor.tabSize\": 2, \"files.trimTrailingWhitespace\": true, \"editor.renderWhitespace\": \"all\", \"files.autoSave\": \"afterDelay\", \"editor.lineNumbers\": \"off\", \"turbine.minimap\": false, \"python.analysis.x\": 1}}"
+  assert_eq_macro s (json_macro false)
+

@@ -1,0 +1,36 @@
+## Auto-ported from main.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Turbine's desktop app (Qt Quick, cxx-qt): the same IDE as the terminal
+## version, its cells painted with QPainter in the desktop's own fonts.
+# mod bridge
+# use cxx_qt_lib::{QQmlApplicationEngine,QString,QUrl}
+# use std::path::PathBuf
+# rs:main.rs:9
+def main -> i64
+  turbine_grammars_check_from_args
+  mut argv = args
+  if (argv.get 1) |> map String_as_str == Some "mcp"
+    mut socket = ((argv.position (fn (a) = a == "--socket")).and_then (fn (i) = argv.get (i + 1))) |> map Path
+    exit (turbine_mcp_run socket)
+  mut files = ((args.skip 1) |> filter (fn (a) = not (a.starts_with "-"))) |> map Path
+  bridge_ffi_create_app
+  bridge_init files
+  mut engine = QQmlApplicationEngine_new
+  _if0 = engine.as_mut
+  if _if0.is_some
+    mut engine = _if0.unwrap
+    _if1 = option_env_macro "TURBINE_QT_QML"
+    if _if1.is_some
+      mut qml = _if1.unwrap
+      if (rs_compat.default_new qml).exists
+        engine.as_mut.add_import_path (QString_from qml)
+    engine.load (QUrl_from "qrc:/qt/qml/Turbine/qml/Main.qml")
+  mut code = bridge_ffi_exec_app
+  bridge_shutdown
+  exit code
+

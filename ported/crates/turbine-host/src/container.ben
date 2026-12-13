@@ -1,0 +1,249 @@
+## Auto-ported from container.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## A dev container (VS Code's Dev Containers): the project's own
+## container, from its .devcontainer/devcontainer.json, with the project
+## folder mounted at the same path inside. Its files are this machine's;
+## its programs run in the container (`docker exec`), so language
+## servers, terminals, builds and tests use the container's tools.
+## 
+## The container is named after the project folder and kept between
+## windows (as VS Code keeps it); Rebuild makes it afresh.
+# use crate::quote
+# use std::collections::HashMap
+# use std::io
+# use std::path::{Path,PathBuf}
+# use std::process::{Command,Stdio}
+# use std::sync::Mutex
+## What devcontainer.json says (the parts Turbine follows).
+# rs:container.rs:19
+struct DevContainer
+  name: String
+  image: Option[String]
+  dockerfile: Option[Path]
+  context: Option[Path]
+  build_args: Array[Array[String]]
+  run_args: Array[String]
+  env: Array[Array[String]]
+  mounts: Array[String]
+  user: Option[String]
+  post_create: Option[String]
+  post_start: Option[String]
+
+def DevContainer_default -> DevContainer
+  DevContainer
+    name: ""
+    image: None
+    dockerfile: None
+    context: None
+    build_args: []
+    run_args: []
+    env: []
+    mounts: []
+    user: None
+    post_create: None
+    post_start: None
+
+# rs:container.rs:38
+struct Container
+  id: String
+  label: String
+  workspace: Path
+  user: Option[String]
+  home: Path
+  path: String
+  which: Map[Tuple[String, Option[String]], Option[Path]]
+  offline: bool
+
+def Container_default -> Container
+  Container
+    id: ""
+    label: ""
+    workspace: ""
+    user: None
+    home: ""
+    path: ""
+    offline: false
+
+## The container's name for a project folder.
+# rs:container.rs:52
+def container_name workspace:Path -> String
+  mut h = rs_compat.default_new
+  workspace.hash h
+  mut base = ((workspace.file_name |> map (fn (n) = n.to_string_lossy.to_lower)).unwrap_or_default.rs_compat.str_chars |> filter (fn (c) = c.is_ascii_alphanumeric or (c == "-"))).take 24
+  "turbine-$base-${h.finish}"
+
+# rs:container.rs:60
+def docker -> Command
+  mut c = Command_new "docker"
+  c.stdin Stdio_null
+  c
+
+## Run docker, its output lines told to `progress` as they come; an error
+## with its last words when it fails.
+# rs:container.rs:68
+def run_told c_in:Command progress:Any -> Result[i64]
+  mut c = c_in
+  (c.stdout Stdio_piped).stderr Stdio_piped
+  mut child = c.spawn.map_err (fn (e) = io_Error_other "docker: $e")?
+  mut err = child.stderr.take
+  mut tail = rs_compat.default_val
+  mut t2 = tail
+  mut errs = spawn fn ()
+    _if0 = err
+    if _if0.is_some
+      mut e = _if0.unwrap
+      for l in (rs_compat.default_new e).lines.map_while Result_ok
+        mut t = t2.lock.unwrap
+        t.push l
+        if t.length > 8
+          t.remove 0
+  _if1 = child.stdout.take
+  if _if1.is_some
+    mut o = _if1.unwrap
+    for l in (rs_compat.default_new o).lines.map_while Result_ok
+      progress l
+  errs.join
+  mut st = child.wait?
+  mut tail = tail.lock.unwrap
+  for l in tail
+    progress l
+  if st.success
+    Ok 
+  else
+    Err (io_Error_other (tail.last.unwrap_or_else (fn () = "docker failed ($st)")))
+
+# rs:container.rs:100
+def inspect id:String what:String -> Option[String]
+  mut o = (docker.args ["inspect", "-f", what, id]).output.ok |> filter (fn (o) = o.status.success)?
+  Some (String_from_utf8_lossy o.stdout).trim
+
+# --- impl Container (rs:container.rs:105) ---
+# rs:container.rs:107
+def Container_offline workspace:Path label:String -> Container
+  Container
+    id: (container_name workspace)
+    label: label
+    workspace: workspace.to_path_buf
+    user: None
+    home: (Path "/")
+    path: ""
+    which: Mutex_default
+    offline: true
+
+# rs:container.rs:114
+def Container_start workspace:Path cfg:DevContainer rebuild:bool progress:Any -> Result[Container]
+  mut id = container_name workspace
+  if (((docker.arg "version").stdout Stdio_null).stderr Stdio_null).status.map_or true (fn (s) = not s.success)
+    return Err (io_Error_other "docker isn't running here (or you can't use it)")
+  if rebuild
+    progress "Removing $id…"
+    (docker.args ["rm", "-f", id]).output
+  mut made = false
+  _m2 = (inspect id "{{.State.Running}}").as_deref
+  match _m2
+    Some -> progress "$id is running"
+    Some ->
+      progress "Starting $id…"
+      run_told docker progress?
+    None ->
+      mut image = match_expr [cfg.image, cfg.dockerfile]
+      progress "Making $id…"
+      mut ws = workspace.display
+      mut c = docker
+      c.args ["run", "-d", "--name", id, "--label", "turbine.workspace"]
+      (((c.arg "-v").arg "$ws:$ws").arg "-w").arg ws
+      if not (cfg.run_args.any (fn (a) = a.starts_with "--network" or (a == "--net")))
+        c.args ["--network", "host"]
+      for _for3 in cfg.env
+        mut k = _for3[0]
+        mut v = _for3[1]
+        (c.arg "-e").arg "$k=$v"
+      for m in cfg.mounts
+        (c.arg "--mount").arg m
+      c.args cfg.run_args
+      c.args ["--entrypoint", "sh", image, "-c", "trap 'exit 0' TERM; while sleep 1000; do :; done"]
+      run_told c progress?
+      made = true
+  mut con = Container
+    id: id
+    label: (rs_compat.if_else cfg.name.is_empty (workspace.file_name |> map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_default cfg.name)
+    workspace: workspace.to_path_buf
+    user: cfg.user
+    home: (Path "/")
+    path: ""
+    which: Mutex_default
+    offline: false
+  mut probe = "printf '%s\\n' \"\$HOME\"; p=\$(\"\${SHELL:-sh}\" -lc 'printf \"%s\" \"\$PATH\"' 2>/dev/null </dev/null); case \"\$p\" in /*) printf '%s\\n' \"\$p\";; *) printf '%s\\n' \"\$PATH\";; esac"
+  mut o = (con.exec_cmd None "exec sh -c ${quote probe}" false).output?
+  mut text = String_from_utf8_lossy o.stdout
+  mut lines = text.lines
+  _if4 = lines.next |> filter (fn (h) = h.starts_with "/")
+  if _if4.is_some
+    mut h = _if4.unwrap
+    con.home = Path h.trim
+  con.path = (lines.next ?? "").trim
+  mut hook = rs_compat.if_else made cfg.post_create None
+  for cmd in hook.chain cfg.post_start
+    progress "Running $cmd…"
+    run_told (con.exec_cmd (Some workspace) "exec sh -c ${quote cmd}" false) progress?
+  Ok con
+
+# rs:container.rs:203
+def Container_exec_cmd self:Container cwd:Option[Path] line:String tty:bool -> Command
+  mut c = Command_new "docker"
+  (c.arg "exec").arg (rs_compat.if_else tty "-it" "-i")
+  _if5 = self.user
+  if _if5.is_some
+    mut u = _if5.unwrap
+    c.args ["-u", u]
+  _if6 = cwd
+  if _if6.is_some
+    mut d = _if6.unwrap
+    (c.arg "-w").arg d
+  (c.arg self.id).args ["sh", "-c"]
+  mut path = rs_compat.if_else self.path.is_empty "" "PATH=${quote self.path}; export PATH; "
+  c.arg "$path$line"
+  c.stdin Stdio_null
+  c
+
+# rs:container.rs:221
+def Container_read_inside self:Container p:Path -> Result[Array[i64]]
+  mut o = (self.exec_cmd None "exec cat -- ${quote p.to_string_lossy}" false).output?
+  if o.status.success
+    Ok o.stdout
+  else
+    Err (io_Error_new io_ErrorKind_NotFound "${p.display}: not in the container either")
+
+# rs:container.rs:228
+def Container_owns self:Container p:Path -> bool
+  not self.offline and not (p.starts_with self.workspace)
+
+# rs:container.rs:233
+def Container_meta_inside self:Container p:Path follow:bool -> Result[Meta]
+  mut line = "exec stat " + (rs_compat.if_else follow "-L " "") + "-c '%F|%s|%Y|%f' -- ${quote p.to_string_lossy}"
+  mut o = (self.exec_cmd None line false).output?
+  if not o.status.success
+    return Err (io_Error_new io_ErrorKind_NotFound "${p.display}: not in the container")
+  mut t = String_from_utf8_lossy o.stdout
+  mut f = t.trim.split "|"
+  mut kind = f.first ?? ""
+  Ok (crate.Meta
+    is_dir: (kind == "directory")
+    is_file: (kind.contains "regular")
+    is_symlink: (kind == "symbolic link")
+    len: (((f.get 1).and_then (fn (n) = n.parse.ok)) ?? 0)
+    modified: (((f.get 2).and_then (fn (n) = n.parse.ok)) |> map (fn (s) = UNIX_EPOCH + from_secs s))
+    mode: ((f.get 3).and_then (fn (n) = (u32_from_str_radix n 16).ok)))
+
+# rs:container.rs:253
+def Container_terminal_argv self:Container cwd:Path argv:Array[String] -> Array[String]
+  mut run = rs_compat.if_else argv.is_empty "if command -v bash >/dev/null 2>&1; then exec bash -l; else exec sh -l; fi" ("exec " + ((argv |> map (fn (a) = quote a)).join " ") + "")
+  mut c = self.exec_cmd (Some cwd) run true
+  ((once c.get_program).chain c.get_args) |> map (fn (a) = a.to_string_lossy.into_owned)
+

@@ -1,0 +1,388 @@
+## DOS-style character-cell Surface, ColorScheme, ControlStyle, MenuBar & StatusBar
+import string
+import unicode_width
+
+struct Rgb
+  r: i64
+  g: i64
+  b: i64
+
+def rgb r:i64 g:i64 b:i64 -> Rgb
+  Rgb { r, g, b }
+
+struct Cell
+  ch: String
+  fg: Rgb
+  bg: Rgb
+  bold: bool
+  dim: bool
+  underline: bool
+
+def cell_blank fg:Rgb bg:Rgb -> Cell
+  Cell { ch: " ", fg: fg, bg: bg, bold: false, dim: false, underline: false }
+
+struct Surface
+  cols: i64
+  rows: i64
+  cells: Array[Cell]
+
+def surface_new cols:i64 rows:i64 -> Surface
+  mut w = cols
+  mut h = rows
+  if w < 1
+    w = 1
+  if h < 1
+    h = 1
+  fg = rgb 212 212 212
+  bg = rgb 0 0 0
+  total = w * h
+  mut arr: Array[Cell] = []
+  mut i: i64 = 0
+  while i < total
+    arr.push (cell_blank fg bg)
+    i += 1
+  Surface { cols: w, rows: h, cells: arr }
+
+def surface_clear inout s:Surface fg:Rgb bg:Rgb -> ()
+  total = s.cols * s.rows
+  mut i: i64 = 0
+  while i < total
+    s.cells.set i (cell_blank fg bg)
+    i += 1
+
+def surface_set inout s:Surface x:i64 y:i64 ch:String fg:Rgb bg:Rgb bold:bool=false underline:bool=false -> ()
+  if x < 0 or y < 0 or x >= s.cols or y >= s.rows
+    return ()
+  idx = y * s.cols + x
+  mut glyph = ch
+  if glyph.is_empty
+    glyph = " "
+  s.cells.set idx (Cell { ch: glyph, fg: fg, bg: bg, bold: bold, dim: false, underline: underline })
+
+def surface_fill_rect inout s:Surface x:i64 y:i64 w:i64 h:i64 ch:String fg:Rgb bg:Rgb -> ()
+  mut ry = y
+  while ry < y + h
+    mut rx = x
+    while rx < x + w
+      surface_set s rx ry ch fg bg false false
+      rx += 1
+    ry += 1
+
+def surface_put_str inout s:Surface x:i64 y:i64 max_w:i64 txt:String fg:Rgb bg:Rgb bold:bool=false -> ()
+  if y < 0 or y >= s.rows or max_w <= 0
+    return ()
+  n = txt.length
+  mut i: i64 = 0
+  mut col = x
+  limit = x + max_w
+  while i < n and col < limit
+    d = unicode_width.decode_cp txt i
+    cp = d[0]
+    blen = d[1]
+    if blen <= 0
+      break
+    mut slice_end = i + blen
+    if slice_end > n
+      slice_end = n
+    ch = txt[i:slice_end]
+    cw = unicode_width.cp_width cp
+    if cw <= 0
+      i += blen
+      continue
+    if col >= 0 and col < s.cols
+      surface_set s col y ch fg bg bold false
+    if cw == 2 and col + 1 < limit and col + 1 < s.cols
+      if col + 1 >= 0
+        surface_set s (col + 1) y "" fg bg bold false
+    col += cw
+    i += blen
+
+def surface_draw_box inout s:Surface x:i64 y:i64 w:i64 h:i64 double_line:bool fg:Rgb bg:Rgb -> ()
+  if w < 2 or h < 2
+    return ()
+  mut tl = "┌"
+  mut tr = "┐"
+  mut bl = "└"
+  mut br = "┘"
+  mut hz = "─"
+  mut vt = "│"
+  if double_line
+    tl = "╔"
+    tr = "╗"
+    bl = "╚"
+    br = "╝"
+    hz = "═"
+    vt = "║"
+  surface_set s x y tl fg bg false false
+  surface_set s (x + w - 1) y tr fg bg false false
+  surface_set s x (y + h - 1) bl fg bg false false
+  surface_set s (x + w - 1) (y + h - 1) br fg bg false false
+  mut cx = x + 1
+  while cx < x + w - 1
+    surface_set s cx y hz fg bg false false
+    surface_set s cx (y + h - 1) hz fg bg false false
+    cx += 1
+  mut cy = y + 1
+  while cy < y + h - 1
+    surface_set s x cy vt fg bg false false
+    surface_set s (x + w - 1) cy vt fg bg false false
+    cy += 1
+
+def surface_to_text s:Surface -> String
+  mut lines: Array[String] = []
+  mut y: i64 = 0
+  while y < s.rows
+    mut row_str = ""
+    mut x: i64 = 0
+    while x < s.cols
+      c = s.cells[y * s.cols + x]
+      if not c.ch.is_empty
+        row_str += c.ch
+      x += 1
+    lines.push row_str
+    y += 1
+  lines.join "\n"
+
+struct MenuItemDef
+  id: String
+  label: String
+  shortcut: String
+  separator: bool
+
+struct MenuDef
+  id: String
+  label: String
+  items: Array[MenuItemDef]
+
+def menu_item id:String label:String shortcut:String="" -> MenuItemDef
+  MenuItemDef { id: id, label: label, shortcut: shortcut, separator: false }
+
+def menu_sep -> MenuItemDef
+  MenuItemDef { id: "", label: "", shortcut: "", separator: true }
+
+def build_menus -> Array[MenuDef]
+  [
+    MenuDef {
+      id: "sys",
+      label: "≡",
+      items: [
+        menu_item "view.palette" "Command Palette..." "Ctrl+Shift+P",
+        menu_item "ai.demo" "Agent Demo" "",
+        menu_sep,
+        menu_item "window.zoom" "Zoom Window" "F5",
+        menu_item "window.next" "Next Window" "F6",
+        menu_sep,
+        menu_item "file.quit" "Quit Turbine" "Alt+X"
+      ]
+    },
+    MenuDef {
+      id: "file",
+      label: "File",
+      items: [
+        menu_item "file.new" "New File" "Ctrl+N",
+        menu_item "file.open" "Open File..." "F3",
+        menu_item "file.save" "Save" "F2",
+        menu_item "file.close" "Close Editor" "Alt+F3",
+        menu_sep,
+        menu_item "term.dos_shell" "DOS Shell" "",
+        menu_sep,
+        menu_item "file.quit" "Exit" "Alt+X"
+      ]
+    },
+    MenuDef {
+      id: "edit",
+      label: "Edit",
+      items: [
+        menu_item "edit.undo" "Undo" "Ctrl+Z",
+        menu_item "edit.redo" "Redo" "Ctrl+Y",
+        menu_sep,
+        menu_item "edit.cut" "Cut" "Ctrl+X",
+        menu_item "edit.copy" "Copy" "Ctrl+C",
+        menu_item "edit.paste" "Paste" "Ctrl+V",
+        menu_sep,
+        menu_item "edit.find" "Find in File" "Ctrl+F"
+      ]
+    },
+    MenuDef {
+      id: "selection",
+      label: "Selection",
+      items: [
+        menu_item "sel.all" "Select All" "Ctrl+A",
+        menu_item "sel.line" "Select Line" "Ctrl+L",
+        menu_item "sel.dup" "Duplicate Line" "Shift+Alt+Down"
+      ]
+    },
+    MenuDef {
+      id: "view",
+      label: "View",
+      items: [
+        menu_item "view.explorer" "Toggle Explorer" "Ctrl+B",
+        menu_item "view.panel" "Toggle Bottom Panel" "Ctrl+J",
+        menu_item "view.ai" "Toggle AI Chat" "Ctrl+Alt+B",
+        menu_sep,
+        menu_item "view.problems" "Problems" "Ctrl+Shift+M",
+        menu_item "view.output" "Output" "",
+        menu_item "view.terminal" "Terminal" "Ctrl+`"
+      ]
+    },
+    MenuDef {
+      id: "go",
+      label: "Go",
+      items: [
+        menu_item "go.line" "Go to Line..." "Ctrl+G",
+        menu_item "go.symbol" "Go to Symbol..." "Ctrl+Shift+O",
+        menu_item "go.def" "Go to Definition" "F12",
+        menu_sep,
+        menu_item "go.next_prob" "Next Problem" "F8",
+        menu_item "go.prev_prob" "Previous Problem" "Shift+F8"
+      ]
+    },
+    MenuDef {
+      id: "run",
+      label: "Run",
+      items: [
+        menu_item "run.check" "Run Typecheck (ben lang check)" "F9",
+        menu_item "run.debug" "Start Debugging" "Ctrl+F9",
+        menu_item "run.step_over" "Step Over" "F8",
+        menu_item "run.step_into" "Step Into" "F7",
+        menu_item "run.breakpoint" "Toggle Breakpoint" "Ctrl+F8",
+        menu_sep,
+        menu_item "run.tests" "Run Test Explorer" ""
+      ]
+    },
+    MenuDef {
+      id: "terminal",
+      label: "Terminal",
+      items: [
+        menu_item "term.new" "New Terminal" "Ctrl+`",
+        menu_item "term.dos_shell" "DOS Shell" "",
+        menu_item "term.clear" "Clear Terminal" ""
+      ]
+    },
+    MenuDef {
+      id: "ai",
+      label: "AI",
+      items: [
+        menu_item "ai.new_chat" "New Chat" "Ctrl+L",
+        menu_item "ai.agent" "Agent Mode" "Ctrl+I",
+        menu_item "ai.demo" "Agent Demo" "",
+        menu_sep,
+        menu_item "ai.attach_file" "Attach Active File (@file)" ""
+      ]
+    },
+    MenuDef {
+      id: "tools",
+      label: "Tools",
+      items: [
+        menu_item "options.keymap" "Toggle Keymap (CUA / Vim)" "",
+        menu_item "options.theme" "Cycle Color Scheme" "",
+        menu_sep,
+        menu_item "tools.extensions" "Extensions (WASI)" "Ctrl+Shift+X"
+      ]
+    },
+    MenuDef {
+      id: "help",
+      label: "Help",
+      items: [
+        menu_item "help.guide" "Language Guide" "F1",
+        menu_item "help.shortcuts" "Keyboard Shortcuts" "Shift+F1",
+        menu_item "help.about" "About Turbine" ""
+      ]
+    }
+  ]
+
+struct ColorScheme
+  name: String
+  desktop_bg: Rgb
+  bar_bg: Rgb
+  bar_fg: Rgb
+  border_fg: Rgb
+  active_border_fg: Rgb
+  text_fg: Rgb
+  muted_fg: Rgb
+  accent_bg: Rgb
+  accent_fg: Rgb
+  sel_bg: Rgb
+  status_bg: Rgb
+  status_fg: Rgb
+
+def scheme_by_name name:String -> ColorScheme
+  if name == "Turbo"
+    return ColorScheme {
+      name: "Turbo",
+      desktop_bg: rgb 0 0 170,
+      bar_bg: rgb 170 170 170,
+      bar_fg: rgb 0 0 0,
+      border_fg: rgb 170 170 170,
+      active_border_fg: rgb 255 255 255,
+      text_fg: rgb 255 255 85,
+      muted_fg: rgb 170 170 170,
+      accent_bg: rgb 0 170 170,
+      accent_fg: rgb 0 0 0,
+      sel_bg: rgb 0 170 170,
+      status_bg: rgb 170 170 170,
+      status_fg: rgb 0 0 0
+    }
+  elif name == "QBasic"
+    return ColorScheme {
+      name: "QBasic",
+      desktop_bg: rgb 0 0 136,
+      bar_bg: rgb 180 180 180,
+      bar_fg: rgb 0 0 0,
+      border_fg: rgb 220 220 220,
+      active_border_fg: rgb 255 255 255,
+      text_fg: rgb 245 245 245,
+      muted_fg: rgb 165 180 205,
+      accent_bg: rgb 0 130 180,
+      accent_fg: rgb 255 255 255,
+      sel_bg: rgb 0 120 170,
+      status_bg: rgb 0 150 160,
+      status_fg: rgb 255 255 255
+    }
+  elif name == "Amber"
+    return ColorScheme {
+      name: "Amber",
+      desktop_bg: rgb 14 10 4,
+      bar_bg: rgb 36 24 8,
+      bar_fg: rgb 255 190 70,
+      border_fg: rgb 140 90 20,
+      active_border_fg: rgb 255 185 55,
+      text_fg: rgb 255 196 80,
+      muted_fg: rgb 175 120 40,
+      accent_bg: rgb 180 105 15,
+      accent_fg: rgb 16 10 2,
+      sel_bg: rgb 85 52 12,
+      status_bg: rgb 28 18 6,
+      status_fg: rgb 245 180 65
+    }
+  ColorScheme {
+    name: "Turbine Dark",
+    desktop_bg: rgb 0 0 0,
+    bar_bg: rgb 0 0 0,
+    bar_fg: rgb 216 220 228,
+    border_fg: rgb 92 98 112,
+    active_border_fg: rgb 148 164 196,
+    text_fg: rgb 226 230 236,
+    muted_fg: rgb 128 134 148,
+    accent_bg: rgb 24 118 220,
+    accent_fg: rgb 255 255 255,
+    sel_bg: rgb 32 54 88,
+    status_bg: rgb 0 0 0,
+    status_fg: rgb 195 202 214
+  }
+
+struct MenuBar
+  menus: Array[MenuDef]
+  active_idx: i64
+
+struct StatusBar
+  left_msg: String
+  errors: i64
+  warnings: i64
+  mode_label: String
+  line: i64
+  col: i64
+  encoding: String
+  eol: String
+  language: String
+  insert_mode: String

@@ -1,0 +1,300 @@
+## Auto-ported from cli_run.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## The agent run by a coding-agent CLI (Claude Code, Codex, Gemini CLI),
+## for when hearth's AI hub isn't there: the CLI gets Turbine's tools over
+## MCP (`turbine mcp` on this Turbine's automation socket) and nothing of
+## its own, so every step it takes is acted out on screen by the paced
+## driver; its words and steps go to the AI Chat log. Commands it types into
+## a terminal wait for the person's Allow, as with any agent on the socket.
+## 
+## Also: AI > Model Servers (your own OpenAI-compatible servers).
+# use super::*
+# use turbine_services::cli_agent::{AgentSetup,CliEvent,CliRun,Spec}
+# rs:cli_run.rs:13
+struct CliAgentRun
+  run: CliRun
+  talking: bool
+  user: String
+  answer: String
+  key: String
+
+def CliAgentRun_default -> CliAgentRun
+  CliAgentRun
+    talking: false
+    user: ""
+    answer: ""
+    key: ""
+
+## A tool call as the log shows it (`▶ menu "File/New"`).
+# rs:cli_run.rs:25
+def shown_call name:String args:Value -> String
+  mut shown = match_expr name
+  mut out = short_step "▶ $name $shown" + "\n"
+  for s in (args.as_object.flat_map (fn (o) = o.values)) |> filter_map Value_as_str
+    if s.contains "\n" or (s.rs_compat.str_chars.count > 40)
+      for l in (s.trim_end_matches "\n").lines
+        out += "$STEP_TEXT$l\n"
+  out
+
+## Under a step, its whole text's lines start so.
+# rs:cli_run.rs:44
+def STEP_TEXT -> String
+  "   ┆ "
+## A step's text, short: its first line, and how many more (what it typed
+## is in the editor to read, not the chat).
+# rs:cli_run.rs:48
+def short_arg s:String -> String
+  mut lines = s.lines |> filter (fn (l) = not l.trim.is_empty)
+  mut first = (lines.first |> map (fn (l) = l.trim)) ?? ""
+  mut first = rs_compat.if_else (first.rs_compat.str_chars.count > 40) ((first.rs_compat.str_chars.take 40) + "…") first
+  _m0 = lines.length
+  match _m0
+    0 ->
+      if not (s.contains "\n")
+        "$first"
+    0 -> "$first⏎"
+    _ ->
+      mut n = _m0
+      "$first +${n - 1} lines"
+
+## A step line kept to one row's worth (an older log's long ones too).
+# rs:cli_run.rs:60
+def short_step line:String -> String
+  if line.rs_compat.str_chars.count <= 70
+    return line
+  (line.rs_compat.str_chars.take 69) + "…"
+
+## Words folded into lines of at most `width` columns (dialog labels draw
+## one line per \n).
+# rs:cli_run.rs:69
+def wrap text:String width:i64 -> String
+  turbine_ui_wordwrap_wrap text width
+
+# --- impl CliAgentRun (rs:cli_run.rs:73) ---
+# rs:cli_run.rs:75
+def CliAgentRun_user self:CliAgentRun -> String
+  self.user
+
+# --- impl Workbench (rs:cli_run.rs:80) ---
+# rs:cli_run.rs:83
+def Workbench_start_cli_agent inout self:Workbench model:Model shown:String for_model:String -> bool
+  _opt1 = model.as_cli
+  if _opt1.is_none
+    return false
+  _tu2 = _opt1.unwrap
+  mut kind = _tu2[0]
+  mut bin = _tu2[1]
+  mut cli_model = _tu2[2]
+  _opt3 = self.socket_path
+  if _opt3.is_none
+    self.append_chat "*(${kind.label} needs Turbine's automation socket, which is off (--no-automation))*\n"
+    return true
+  mut sock = _opt3.unwrap
+  mut exe = (current_exe |> map (fn (p) = p.display)).unwrap_or_else (fn (_) = "turbine")
+  mut cwd = self.project_root
+  mut scratch = (((var_os "XDG_RUNTIME_DIR") |> map Path).unwrap_or_else temp_dir).join "turbine-agent-$id"
+  mut key = "${kind.bin}|$cli_model|${cwd.display}"
+  mut resume = (self.chat_cli_session.as_ref |> filter (fn (k, _) = k == key)) |> map (fn (_, id) = id)
+  mut spec = Spec
+    kind: kind
+    bin: bin
+    model: cli_model
+    prompt: for_model
+    agent: (Some (AgentSetup { system: AGENT_PROMPT, mcp: [exe, "mcp", "--socket", sock.display] }))
+    cwd: cwd
+    scratch: scratch
+    resume: resume
+    effort: self.chat_thinking
+  self.driver.agent_name = "AI (${kind.label})"
+  self.cli_agent = Some (CliAgentRun
+    run: (CliRun_start spec)
+    talking: false
+    user: shown
+    answer: ""
+    key: key)
+  true
+
+# rs:cli_run.rs:112
+def Workbench_stop_cli_agent inout self:Workbench why:String -> bool
+  _opt4 = self.cli_agent.take
+  if _opt4.is_none
+    return false
+  mut r = _opt4.unwrap
+  r.run.stop
+  self.driver.cancel
+  self.driver.agent_name = "Agent"
+  self.append_chat "\n*(Agent stopped: $why)*\n"
+  true
+
+# rs:cli_run.rs:122
+def Workbench_cli_agent_tick inout self:Workbench -> i64
+  _opt5 = self.cli_agent
+  if _opt5.is_none
+    return 0
+  mut r = _opt5.unwrap
+  mut events = r.run.poll
+  for e in events
+    if not (rs_compat.matches_pat e)
+      self.clear_chat_wait
+    _opt6 = self.cli_agent
+    if _opt6.is_none
+      return 0
+    mut r = _opt6.unwrap
+    _m7 = e
+    match _m7
+      CliEvent.Text(t) ->
+        r.talking = true
+        r.answer += t
+        self.append_chat t
+      CliEvent.Session(id) ->
+        mut key = r.key
+        self.chat_cli_session = Some [key, id]
+      CliEvent.Thinking(t) ->
+        self.chat_wait_start
+        self.show_chat_thinking t
+      CliEvent.Tool { name, args } ->
+        mut gap = rs_compat.if_else (take r.talking) "\n\n" ""
+        self.append_chat "$gap${shown_call name args}"
+      CliEvent.ToolDone { ok, text } ->
+        mut short = rs_compat.if_else ok "ok" ((text.lines.next ?? "failed").rs_compat.str_chars.take 200)
+        self.append_chat "   → $short\n"
+        self.chat_wait_start
+      CliEvent.Finished { error } ->
+        mut r = self.cli_agent.take.unwrap
+        self.driver.cancel
+        self.driver.agent_name = "Agent"
+        self.chat_history.push (ChatMessage { role: "user", content: r.user })
+        self.chat_history.push (ChatMessage { role: "assistant", content: r.answer.trim })
+        _m8 = error
+        match _m8
+          None -> self.append_chat "\n\n"
+          Some ->
+            mut e = _m8.unwrap
+            self.chat_cli_session = None
+            self.append_chat "\n\n*(Stopped: $e)*\n"
+        return 0
+
+# rs:cli_run.rs:179
+def Workbench_hold_socket_command inout self:Workbench name:String cmd:Value reply:Sender[Value] -> bool
+  _opt9 = cmd["agent"]
+  if _opt9.is_none
+    return false
+  mut who = _opt9.unwrap
+  if take self.socket_allow_once or self.socket_terminal_ok.contains who
+    return false
+  mut in_terminal = self.windows.last.is_some_and (fn (w) = w.term.is_some)
+  mut runs = match_expr name
+  if not in_terminal or not runs
+    return false
+  _if10 = self.socket_approving.take
+  if _if10.is_some
+    _tu11 = _if10.unwrap
+    mut old = _tu11[2]
+    old.send (json_macro "The person said no: don't run that.")
+  mut what = (cmd["text"] ?? "Enter").trim
+  self.socket_approving = Some [who, cmd, reply]
+  mut d = ((Dialog_new "sock_approve" "Agent wants to run a command").body (ui_col [ui_label "$who, in the terminal:", ui_label (wrap what 70)])).buttons [ui_button "allow" "~A~llow" true, ui_button "always" "Allow A~l~ways" false, ui_button "deny" "~D~eny" false]
+  self.dialog = Some d
+  true
+
+# rs:cli_run.rs:207
+def Workbench_socket_approve_answer inout self:Workbench kind:String b:String -> bool
+  if kind != "sock_approve"
+    return false
+  _opt12 = self.socket_approving.take
+  if _opt12.is_none
+    return true
+  _tu13 = _opt12.unwrap
+  mut who = _tu13[0]
+  mut cmd = _tu13[1]
+  mut reply = _tu13[2]
+  _m14 = b
+  match _m14
+    "allow" ->
+      if b == "always"
+        self.socket_terminal_ok.insert who
+      self.socket_allow_once = true
+      self.request cmd reply
+    _ ->
+      reply.send (json_macro "The person said no: don't run that.")
+      self.append_chat "   → denied\n"
+  true
+
+# rs:cli_run.rs:230
+def Workbench_ai_servers_dialog inout self:Workbench -> i64
+  mut items: Array[String] = self.ai_servers |> map (fn (s) = "${rs_compat.if_else s.name.is_empty s.url s.name}  ${s.url}" + (rs_compat.if_else s.model.is_empty "" "  (${s.model})") + "")
+  if items.is_empty
+    items.push "(none yet: Add one)"
+  mut d = ((Dialog_new "ai_servers" "AI Model Servers").body (ui_col [ui_label (wrap "Your own OpenAI-compatible servers (Ollama or LM Studio on another computer, vLLM, llama.cpp, a cloud API). Their models join AI > Models, with or without hearth's AI hub." 60), ui_list "servers" items 0])).buttons ([ui_button "add" "~A~dd..." true, ui_button "remove" "~R~emove" false, ui_button "cancel" "Close" false])
+  self.dialog = Some d
+
+# rs:cli_run.rs:244
+def Workbench_ai_server_add_dialog inout self:Workbench -> i64
+  mut d = ((Dialog_new "ai_server_add" "Add a Model Server").body (ui_col [(ui_input "name" "~N~ame:" "").chars 50, (ui_input "url" "~A~ddress:" "http://").chars 50, (ui_input "key" "API ~k~ey:" "").chars 50, (ui_input "model" "~M~odel:" "").chars 50, ui_label (wrap "Address: where its API is (http://gpu-box:11434 for Ollama, …:1234 for LM Studio; /v1 is added). Key: only if it wants one. Model: empty for every model it lists." 56)])).buttons [ui_button "ok" "A~d~d" true, ui_button "cancel" "Cancel" false]
+  self.dialog = Some d
+
+# rs:cli_run.rs:258
+def Workbench_ai_servers_answer inout self:Workbench d:Dialog b:String -> bool
+  _m15 = [d.kind, b]
+  match _m15
+    _ ->
+      if (_m15[0] == "ai_servers") and (_m15[1] == "add")
+        self.ai_server_add_dialog
+    _ ->
+      if (_m15[0] == "ai_servers") and (_m15[1] == "remove")
+        _if16 = (d.selected_index "servers") |> filter (fn (i) = i < self.ai_servers.length)
+        if _if16.is_some
+          mut i = _if16.unwrap
+          mut s = self.ai_servers.remove i
+          self.ai_servers_changed
+          self.say "Model server ${rs_compat.if_else s.name.is_empty s.url s.name} removed"
+        self.ai_servers_dialog
+    _ ->
+      if (_m15[0] == "ai_servers")
+        0
+    _ ->
+      if (_m15[0] == "ai_server_add") and (_m15[1] == "ok")
+        mut v = json_macro (d.value "model")
+        _m17 = (ai_Server_from_json v) |> filter (fn (s) = (s.url != "http://") and s.url.contains "://")
+        match _m17
+          Some ->
+            mut s = _m17.unwrap
+            mut shown = rs_compat.if_else s.name.is_empty s.url s.name
+            self.ai_servers.retain (fn (o) = (o.url != s.url) or (o.model != s.model))
+            self.ai_servers.push s
+            self.ai_servers_changed
+            self.say "Model server $shown added: its models are in AI > Models once it answers"
+          None -> self.say "A model server needs an address (http://host:port)"
+        self.ai_servers_dialog
+    _ ->
+      if (_m15[0] == "ai_server_add")
+        self.ai_servers_dialog
+    _ -> return false
+  true
+
+# rs:cli_run.rs:290
+def Workbench_ai_servers_changed inout self:Workbench -> i64
+  self.save_look
+  _if18 = self.ai
+  if _if18.is_some
+    mut a = _if18.unwrap
+    a.servers = self.ai_servers
+    a.refresh
+
+# rs:cli_run.rs:298
+def Workbench_ai_servers_json self:Workbench -> Value
+  Value.Array (self.ai_servers |> map ai_Server_to_json)
+
+# rs:cli_run.rs:302
+def Workbench_apply_ai_servers_json inout self:Workbench v:Value -> i64
+  _if19 = v["ai_servers"].as_array
+  if _if19.is_some
+    mut a = _if19.unwrap
+    self.ai_servers = a |> filter_map ai_Server_from_json
+

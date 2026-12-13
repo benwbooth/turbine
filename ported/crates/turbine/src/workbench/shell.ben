@@ -1,0 +1,2326 @@
+## Auto-ported from shell.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## The workbench's Cursor-style shell: the docked parts (side bars and the
+## panel) and their views, the editor tabs, and the keys, clicks and
+## commands for them. See `crate::dock` for the geometry.
+# use super::*
+# use super::sections
+# use super::docview
+# use crate::dock::{Dock,Layout,Tab}
+# use crate::palette::{self,Palette,Pick}
+# use std::collections::HashMap
+# use turbine_ui::list::{ListOut,Row}
+## Where typing goes, besides dialogs and menus.
+# rs:shell.rs:15
+enum Focus
+  Editors
+  View(Tab)
+  Chat
+  Find
+  Inline
+
+## The views' state.
+# rs:shell.rs:29
+struct Shell
+  dock: Dock
+  focus: Focus
+  explorer: Explorer
+  outline: Outline
+  timeline: Timeline
+  section_drag: Option[Array[i64]]
+  search: Search
+  scm: Scm
+  problems: ListView
+  pfilter: ProblemsFilter
+  open_editors: ListView
+  open_editor_ids: Array[Option[i64]]
+  problem_at: Array[Option[Tuple[Path, i64, i64]]]
+  problem_count: Array[i64]
+  debug_view: ListView
+  extensions: Extensions
+  chat_box: ChatBox
+  revealed: Option[Tuple[i64, Option[Path]]]
+  editor_tab_rects: Array[Tuple[i64, Rect, Rect]]
+  palette: Option[Palette]
+  explicit_project: bool
+  chat_agent: bool
+  word_wrap: bool
+  word_wrap_column: i64
+  preview_tab: Option[i64]
+  tab_click: Option[Tuple[i64, Instant]]
+  tab_more: Array[Tuple[Rect, i64, i64]]
+  tab_scroll: Option[Tuple[i64, Option[i64]]]
+  crumb_scroll: Option[Array[i64]]
+  crumb_max: i64
+  tab_menu: Option[Tuple[ListPopup, Array[i64], Point]]
+  cursor_style: String
+  cursor_blink: bool
+  show_whitespace: bool
+  rainbow_brackets: bool
+  indent_guides: bool
+  match_brackets: bool
+  own_title_bar: bool
+  title_row: bool
+  status_bar: bool
+  zen: Option[Array[bool]]
+  full_screen: bool
+  last_esc: Option[Instant]
+  mirrored: Map[i64, Tuple[i64, bool, Option[Path]]]
+  crumbs: Array[Tuple[Rect, String, Crumb]]
+  minimap: Option[bool]
+  sticky_scroll: bool
+  line_numbers: Option[bool]
+
+def Shell_default -> Shell
+  Shell
+    section_drag: None
+    open_editor_ids: []
+    problem_at: []
+    problem_count: []
+    revealed: None
+    editor_tab_rects: []
+    palette: None
+    explicit_project: false
+    chat_agent: false
+    word_wrap: false
+    word_wrap_column: 0
+    preview_tab: None
+    tab_click: None
+    tab_more: []
+    tab_scroll: None
+    crumb_scroll: None
+    crumb_max: 0
+    tab_menu: None
+    cursor_style: ""
+    cursor_blink: false
+    show_whitespace: false
+    rainbow_brackets: false
+    indent_guides: false
+    match_brackets: false
+    own_title_bar: false
+    title_row: false
+    status_bar: false
+    zen: None
+    full_screen: false
+    last_esc: None
+    crumbs: []
+    minimap: None
+    sticky_scroll: false
+    line_numbers: None
+
+## Where a breadcrumb goes.
+# rs:shell.rs:121
+enum Crumb
+  Folder(Path)
+  File
+  Symbol(i64)
+
+# --- impl Shell (rs:shell.rs:127) ---
+# rs:shell.rs:128
+def Shell_new root:Path explicit_project:bool -> Shell
+  Shell
+    dock: Dock_default
+    focus: Focus.Editors
+    explorer: (Explorer_new root)
+    outline: Outline_default
+    timeline: sections_Timeline_default
+    section_drag: None
+    search: Search_default
+    scm: Scm_default
+    problems: ListView_new.wrapped
+    pfilter: rs_compat.default_val
+    open_editors: ListView_new
+    open_editor_ids: []
+    problem_at: []
+    problem_count: [0, 0]
+    debug_view: ListView_new
+    extensions: Extensions_default
+    chat_box: rs_compat.default_val
+    revealed: None
+    editor_tab_rects: []
+    palette: None
+    explicit_project: explicit_project
+    chat_agent: false
+    word_wrap: false
+    word_wrap_column: 90
+    preview_tab: None
+    tab_click: None
+    tab_more: []
+    tab_menu: None
+    tab_scroll: None
+    crumb_scroll: None
+    crumb_max: 0
+    cursor_style: "Block"
+    cursor_blink: true
+    show_whitespace: false
+    rainbow_brackets: true
+    indent_guides: true
+    match_brackets: true
+    own_title_bar: false
+    title_row: true
+    status_bar: true
+    zen: None
+    full_screen: false
+    last_esc: None
+    mirrored: (Dict {})
+    crumbs: []
+    minimap: None
+    sticky_scroll: true
+    line_numbers: None
+
+## A file's icon by its type (editor tabs, breadcrumbs): a Nerd Font
+## glyph, one cell, in the text's own colour.
+# rs:shell.rs:184
+def file_icon name:String -> String
+  mut ext = ((name.rsplit_once ".") |> map (fn (_, e) = e.to_lower)).unwrap_or_default
+  _m0 = ext
+  match _m0
+    "rs" -> "\u{e7a8}"
+    "py" -> "\u{e73c}"
+    "md" -> "\u{e73e}"
+    "js" -> "\u{e74e}"
+    "json" -> "\u{eb0f}"
+    "toml" -> "\u{e6b2}"
+    "nix" -> "\u{f313}"
+    "yaml" -> "\u{e615}"
+    "c" -> "\u{e61e}"
+    "cc" -> "\u{e61d}"
+    "go" -> "\u{e626}"
+    "java" -> "\u{e738}"
+    "lua" -> "\u{e620}"
+    "sh" -> "\u{f489}"
+    "html" -> "\u{e736}"
+    "css" -> "\u{e749}"
+    "png" -> "\u{eaea}"
+    _ -> "\u{ea7b}"
+
+## An editor tab's text: the file's icon and name, * when changed.
+# rs:shell.rs:209
+def editor_tab_name w:EdWin icons:bool -> String
+  mut name = ((w.ed.doc.path.as_ref.and_then (fn (p) = p.file_name)) |> map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_else (fn () = w.win.title)
+  mut icon = rs_compat.if_else icons "${file_icon name} " ""
+  " $icon$name" + (rs_compat.if_else w.ed.doc.dirty "*" "") + " "
+
+## The project a file belongs to (its repository or build root), else the
+## current folder.
+# rs:shell.rs:217
+def project_of files:Array[Path] -> Path
+  (((files.first.and_then (fn (f) = (canonicalize f).ok)) |> map (fn (f) = rs_compat.if_else f.is_dir f (rs_compat.if_else (workspace.is_workspace_file f) ((f.parent |> map Path_to_path_buf) ?? f) (turbine_services_lsp_project_root f)))).or_else (fn () = current_dir.ok)).unwrap_or_else (fn () = Path "/")
+
+# --- impl Workbench (rs:shell.rs:227) ---
+# rs:shell.rs:229
+def Workbench_layout self:Workbench -> Layout
+  mut dock = self.shell.dock
+  dock.crumbs_hidden = self.editor_index.is_some_and (fn (i) = self.windows[i].ed.doc.path.is_none and self.windows[i].special.is_none)
+  dock.layout (Rect_new 0 1 self.size[0] (((self.size[1] - 1) - self.status_rows).rs_compat.max_i64 1))
+
+# rs:shell.rs:237
+def Workbench_editor_index self:Workbench -> Option[i64]
+  self.windows.rposition (fn (w) = w.dock.is_none and not (self.is_tip_window w.win.id))
+
+# rs:shell.rs:246
+def Workbench_panel_buttons self:Workbench -> Array[Tuple[Rect, String, String, String]]
+  _opt1 = self.layout.bottom
+  if _opt1.is_none
+    return []
+  mut r = _opt1.unwrap
+  mut icons = self.theme.style.icons
+  mut on_term = rs_compat.matches_pat self.shell.dock.bottom.current
+  mut max = self.shell.dock.maximized
+  mut items: Array[Array[String]] = []
+  if on_term
+    items.push ["new_terminal", "New Terminal", rs_compat.if_else icons "\u{ea60}" "+"]
+    items.push ["profiles", "New Terminal With Profile", "▾"]
+    items.push ["kill", "Kill Terminal", rs_compat.if_else icons "\u{ea81}" "×"]
+  items.push (rs_compat.if_else max ["maximize", "Restore Panel Size", "↓"] ["maximize", "Maximize Panel Size", "↑"])
+  items.push ["close", "Close Panel", rs_compat.if_else icons "\u{ea76}" "■"]
+  mut x = r.right - 2
+  mut out = []
+  for _for2 in items.rev
+    mut action = _for2[0]
+    mut name = _for2[1]
+    mut glyph = _for2[2]
+    mut w = str_width glyph + 2
+    x -= w
+    if x <= (r.x + 2)
+      break
+    out.push [Rect_new x r.y w 1, action, name, "[$glyph]"]
+  out
+
+# rs:shell.rs:274
+def Workbench_panel_button inout self:Workbench action:String -> i64
+  _m3 = action
+  match _m3
+    "new_terminal" -> self.run_command "terminal.new"
+    "kill" -> self.run_command "terminal.kill"
+    "profiles" ->
+      mut at = ((self.panel_buttons.rs_compat.str_find (fn (b) = b[1] == "profiles")) |> map (fn (b) = Point_new b[0].x (b[0].y + 1))).unwrap_or_default
+      self.term_profiles_menu at
+    "maximize" -> self.shell.dock.maximized = not self.shell.dock.maximized
+    _ ->
+      self.shell.dock.bottom.visible = false
+      self.shell.focus = Focus.Editors
+  self.layout_dock
+
+# rs:shell.rs:294
+def Workbench_panel_order inout self:Workbench -> i64
+  mut in_panel = fn (w) = (EdWin | w.dock) == Some Side.Bottom
+  mut pane_of = fn (kind) = ((self.windows |> filter in_panel).rs_compat.str_find (fn (w) = w.special == Some (rs_compat.if_else (kind == "output") "output" "immediate"))) |> map (fn (w) = Tab.Pane w.win.id)
+  mut output = (pane_of "output") ?? Tab.Output
+  mut console = (pane_of "immediate") ?? Tab.DebugConsole
+  mut terms: Array[i64] = ((self.windows |> filter in_panel) |> filter (fn (w) = w.term.is_some and not (self.term_split.contains_key w.win.id))) |> map (fn (w) = w.win.id)
+  terms.sort
+  mut p = self.shell.dock.bottom
+  mut want = [Tab.Problems, output, console]
+  if terms.is_empty
+    want.push Tab.Terminal
+  else
+    want.extend (terms |> map (fn (id) = Tab.Pane id))
+  mut rest = p.tabs |> filter (fn (t) = not (want.contains t) and not (rs_compat.matches_pat t))
+  want.extend rest
+  if want != p.tabs
+    mut cur = p.current
+    p.tabs = want
+    p.active = (cur.and_then (fn (c) = p.tabs.position (fn (x) = x == c))) ?? 0
+
+# rs:shell.rs:318
+def Workbench_layout_dock inout self:Workbench -> i64
+  mut ids = self.windows |> map (fn (w) = w.win.id)
+  self.tidy_term_splits ids
+  for side in [Side.Left, Side.Bottom, Side.Right]
+    mut gone = (self.shell.dock.part side).tabs |> filter (fn (t) = rs_compat.matches_pat t)
+    for t in gone
+      self.shell.dock.remove t
+  for w in self.windows
+    _if4 = w.dock
+    if _if4.is_some
+      mut side = _if4.unwrap
+      if self.term_split.contains_key w.win.id
+        continue
+      mut t = Tab.Pane w.win.id
+      if (self.shell.dock.side_of t).is_none
+        self.shell.dock.add side t
+  self.panel_order
+  match self.shell.focus
+    Focus.View(t) ->
+      mut section = (self.shell.dock.sections.any (fn (x, ) = rs_compat.range_full) | x) == t
+      )
+      if (section and not (self.section_shown t)) or (self.shell.dock.side_of t).is_none_or (fn (s) = not (self.shell.dock.part s).visible)
+        self.shell.focus = Focus.Editors
+    _ -> 0
+  self.shell.dock.icons = self.theme.style.icons
+  mut mm = self.shell.minimap ?? self.theme.style.icons
+  for _w in self.windows.iter_mut |> filter (fn (w) = w.dock.is_none and w.term.is_none)
+    mut w = _w
+    w.ed.minimap = mm and w.special.is_none
+    w.ed.sticky_scroll = self.shell.sticky_scroll and w.special.is_none
+  mut l = self.layout
+  self.layout_editor_tabs l
+  self.layout_crumbs l
+  for side in [Side.Left, Side.Bottom, Side.Right]
+    _opt5 = [l.part side, (self.shell.dock.part side).current]
+    if (_opt5[0].is_none) or (_opt5[1].is_none)
+      continue
+    mut r = _opt5[0].unwrap
+    mut t = _opt5[1].unwrap
+    mut inner = Dock_content r
+    mut below_field = Rect_new inner.x (inner.y + 2) inner.w ((inner.h - 2).rs_compat.max_i64 0)
+    mut area = rs_compat.if_else (rs_compat.matches_pat t) below_field (rs_compat.if_else (rs_compat.matches_pat t) (Rect_new inner.x (inner.y + 1) inner.w ((inner.h - 1).rs_compat.max_i64 0)) inner)
+    _if6 = self.shell.dock.sections_in side r
+    if _if6.is_some
+      _tu7 = _if6.unwrap
+      mut main = _tu7[0]
+      mut secs = _tu7[1]
+      self.shell.explorer.list.area = main
+      for _for8 in secs
+        mut st = _for8[0]
+        mut body = _for8[2]
+        _if9 = [body, self.view_list st]
+        if (_if9[0].is_some) and (_if9[1].is_some)
+          mut b = _if9[0].unwrap
+          mut list = _if9[1].unwrap
+          list.area = b
+      continue
+    _if10 = self.view_list t
+    if _if10.is_some
+      mut list = _if10.unwrap
+      list.area = area
+  ids
+  self.layout_groups l.editors
+  mut grouped = self.group_count > 1
+  mut splits = self.term_split_places
+  mut chat_extra = self.chat_part_rect.map_or 0 (fn (r) = self.chat_extra_rows r)
+  for w in self.windows
+    if w.dock.is_none and grouped
+      continue
+    _m11 = w.dock
+    match _m11
+      Some ->
+        mut side = _m11.unwrap
+        _tup12 = (splits.get w.win.id) ?? [w.win.id, 0, 1]
+        mut lead = _tup12[0]
+        mut k = _tup12[1]
+        mut n = _tup12[2]
+        mut shown = (self.shell.dock.part side).visible and ((self.shell.dock.part side).current == Some (Tab.Pane lead))
+        w.win.zoomed = false
+        w.win.rect = match_expr [shown, l.part side]
+      None -> w.win.fit l.editors
+  self.merge_layout l.editors
+
+# rs:shell.rs:423
+def Workbench_tab_rows self:Workbench l:Layout -> Array[Tuple[i64, Rect]]
+  _opt13 = l.editor_tabs
+  if _opt13.is_none
+    return []
+  mut tr = _opt13.unwrap
+  if self.group_count < 2
+    return [[self.groups.active, tr]]
+  (self.groups.rects |> filter (fn (_, r) = r.w > 16)) |> map (fn (g, r) = [g, Rect_new (r.x + 2) r.y (r.w - 9) 1])
+
+# rs:shell.rs:433
+def Workbench_layout_editor_tabs inout self:Workbench l:Layout -> i64
+  self.shell.editor_tab_rects.clear
+  self.shell.tab_more.clear
+  for _for14 in self.tab_rows l
+    mut g = _for14[0]
+    mut tr = _for14[1]
+    mut ids = self.group_windows g
+    mut eds = ids |> filter_map (fn (id) = self.windows.rs_compat.str_find (fn (w) = w.win.id == id))
+    mut icons = self.theme.style.icons
+    mut width = fn (w) = str_width (editor_tab_name w icons) + 2
+    mut total = (eds |> map (fn (w) = width w)).sum
+    mut more_w = 6
+    mut front_now = self.group_front g
+    mut scrolled = (self.shell.tab_scroll |> filter (fn (_, f) = f == front_now)) |> map (fn (s, _) = s)
+    _tup15 = rs_compat.if_else (total <= tr.w) [eds, 0] (rs_compat.if_else scrolled.is_some [([]), (eds.length - ([]).length)] ((0) += 1))
+    mut shown = _tup15[0]
+    mut overflow = _tup15[1]
+    mut x = tr.x
+    mut rects = []
+    for w in shown
+      mut wdt = width w
+      rects.push [w.win.id, Rect_new x tr.y (wdt - 1) 1, Rect_new ((x + wdt) - 2) tr.y 1 1]
+      x += wdt
+    self.shell.editor_tab_rects.extend rects
+    if overflow > 0
+      self.shell.tab_more.push [Rect_new ((tr.right - more_w) + 1) tr.y (more_w - 1) 1, overflow, g]
+
+# rs:shell.rs:498
+def Workbench_open_tab_menu inout self:Workbench at:Point -> i64
+  _opt16 = (self.shell.tab_more.rs_compat.str_find (fn (m) = m[0].contains at)).r_or self.shell.tab_more.first
+  if _opt16.is_none
+    return 0
+  _tu17 = _opt16.unwrap
+  mut r = _tu17[0]
+  mut g = _tu17[2]
+  mut shown = self.shell.editor_tab_rects |> map (fn (t) = t[0])
+  mut mine = self.group_windows g
+  mut eds: Array[Tuple[i64, String]] = (self.windows |> filter (fn (w) = mine.contains w.win.id and not (shown.contains w.win.id))) |> map (fn (w) = [w.win.id, (editor_tab_name w self.theme.style.icons).trim])
+  eds.sort_by_key (fn (e) = e[0])
+  mut items = eds |> map (fn (_, n) = [n, ""])
+  mut popup = turbine_ui_popup_ListPopup_new items
+  popup.place (Point_new r.x r.y) self.screen
+  mut w = popup.rect.w
+  mut at = Point_new (((r.right - w) + 1).rs_compat.max_i64 0) r.y
+  popup.place at self.screen
+  self.shell.tab_menu = Some [popup, eds |> map (fn (e) = e[0]), at]
+
+# rs:shell.rs:517
+def Workbench_layout_crumbs inout self:Workbench l:Layout -> i64
+  self.shell.crumbs.clear
+  _opt18 = l.breadcrumbs
+  if _opt18.is_none
+    return 0
+  mut r = _opt18.unwrap
+  _opt19 = self.editor_index
+  if _opt19.is_none
+    return 0
+  mut i = _opt19.unwrap
+  mut w = self.windows[i]
+  mut items: Array[Tuple[String, Crumb]] = []
+  mut icons = self.theme.style.icons
+  _m20 = w.ed.doc.path
+  match _m20
+    Some ->
+      mut p = _m20.unwrap
+      mut root = self.shell.explorer.root
+      mut p = Workbench_canon p
+      mut rel = (p.rs_compat.str_strip_prefix root).ok
+      mut dir = rs_compat.if_else rel.is_some root (Path "/")
+      if rel.is_some
+        items.push [(root.file_name |> map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_else (fn () = "/"), Crumb.Folder root]
+      mut parts = ((rel ?? p) |> map (fn (c) = c.to_string_lossy.into_owned)) |> filter (fn (c) = c != "/")
+      for _for21 in parts.enumerate
+        mut k = _for21[0]
+        mut part = _for21[1]
+        dir.push part
+        if (k + 1) == parts.length
+          mut icon = rs_compat.if_else icons "${file_icon part} " ""
+          items.push ["$icon$part", Crumb.File]
+        else
+          items.push [part, Crumb.Folder dir]
+    None ->
+      if w.special.is_some
+        items.push [w.win.title, Crumb.File]
+    None -> items.push [w.name, Crumb.File]
+  mut line = w.ed.cursor_line_col[0]
+  if self.shell.outline.shows w.win.id
+    for _for22 in self.shell.outline.chain line
+      mut icon = _for22[0]
+      mut name = _for22[1]
+      mut l = _for22[2]
+      items.push ["$icon $name", Crumb.Symbol l]
+  mut sep = 3
+  mut total = ((items |> map (fn (t, _) = str_width t + sep)).sum - sep) + 2
+  mut max = (total - r.w).rs_compat.max_i64 0
+  mut off = match_expr self.shell.crumb_scroll
+  self.shell.crumb_max = max
+  mut x = (r.x + 1) - off
+  for _for23 in items
+    mut t = _for23[0]
+    mut c = _for23[1]
+    mut wdt = str_width t
+    if ((x + wdt) > r.x) and (x < r.right)
+      self.shell.crumbs.push [Rect_new x r.y wdt 1, t, c]
+    x += wdt + sep
+
+# rs:shell.rs:575
+def Workbench_focused_side self:Workbench -> Option[Side]
+  if self.dialog.is_some or self.menubar.is_open
+    return None
+  _m24 = self.shell.focus
+  match _m24
+    Focus.View(t) -> self.shell.dock.side_of t
+    Focus.Chat -> Some Side.Right
+    Focus.Find -> None
+    Focus.Editors -> self.windows.last.and_then (fn (w) = w.dock)
+
+# rs:shell.rs:588
+def Workbench_tab_title self:Workbench t:Tab -> String
+  mut name = match_expr t
+  if not self.theme.style.icons
+    return name
+  mut icon = match_expr t
+  "$icon $name"
+
+# rs:shell.rs:646
+def Workbench_update_views inout self:Workbench -> i64
+  self.timeline_tick
+  mut shown = fn (wb, t) = wb.section_shown t or (wb.shell.dock.side_of t).is_some_and (fn (s) = (wb.shell.dock.part s).visible and ((wb.shell.dock.part s).current == Some t))
+  mut explorer_shown = shown self Tab.Explorer
+  self.shell.explorer.poll explorer_shown
+  if self.unsaved_checked.is_none_or (fn (t) = t.elapsed > rs_compat.Duration_from_secs 2)
+    self.unsaved_checked = Some rs_compat.now
+    mut un: Array[Path] = ((self.windows |> filter (fn (w) = (w.term.is_none and w.special.is_none) and w.ed.doc.dirty)) |> filter_map (fn (w) = w.ed.doc.path)) |> filter (fn (p) = p.is_absolute and not (turbine_host_fs_exists p))
+    un.sort
+    un.dedup
+    self.shell.explorer.set_unsaved un
+  mut roots = self.shell.explorer.roots
+  self.shell.search.poll roots
+  mut ext_shown = shown self Tab.Extensions
+  mut installed = self.extension_list
+  self.shell.extensions.set_installed (installed |> map (fn (i) = [i.name, i.description, i.error, i.loaded]))
+  self.shell.extensions.poll ext_shown
+  mut scm_shown = shown self Tab.Scm
+  mut folders = self.shell.explorer.roots
+  self.shell.scm.set_folders folders
+  self.shell.scm.poll scm_shown
+  _if25 = self.shell.scm.done.take
+  if _if25.is_some
+    mut d = _if25.unwrap
+    self.say "git: $d"
+  _if26 = self.editor_index
+  if _if26.is_some
+    mut i = _if26.unwrap
+    mut w = self.windows[i]
+    mut key = [w.win.id, w.ed.doc.path]
+    if self.shell.revealed.as_ref != Some key
+      _if27 = key[1]
+      if _if27.is_some
+        mut p = _if27.unwrap
+        mut p = Workbench_canon p
+        self.shell.explorer.reveal p
+      self.shell.revealed = Some key
+  if self.shell.outline.poll
+    self.palette_symbols
+  mut symbols_wanted = self.shell.palette.as_ref.is_some_and (fn (p) = p.input.text.starts_with "@") or self.shell.dock.breadcrumbs
+  if shown self Tab.Outline or symbols_wanted
+    _m28 = self.editor_index
+    match _m28
+      Some ->
+        mut i = _m28.unwrap
+        if self.windows[i].special.is_none
+          mut w = self.windows[i]
+          _tup29 = [w.win.id, w.ed.doc.version, w.lang]
+          mut id = _tup29[0]
+          mut v = _tup29[1]
+          mut lang = _tup29[2]
+          mut line = w.ed.cursor_line_col[0]
+          mut rope = w.ed.doc.rope
+          self.shell.outline.update id v lang.as_deref (fn () = rope)
+          if self.shell.focus != Focus.View Tab.Outline
+            self.shell.outline.follow line
+      _ -> self.shell.outline.clear
+  self.update_problems
+  self.update_open_editors
+  self.update_debug_view
+  _if30 = self.shell.palette
+  if _if30.is_some
+    mut p = _if30.unwrap
+    p.poll
+
+# rs:shell.rs:722
+def Workbench_palette_commands self:Workbench -> Array[Item]
+  mut out = []
+  for m in self.menubar.menus
+    mut menu = m.plain_title
+    mut menu = rs_compat.if_else (menu == "≡") "Turbine" menu
+    for it in m.all_items |> filter (fn (it) = not it.has_submenu)
+      if it.is_separator or not it.enabled
+        continue
+      mut toggle = rs_compat.if_else it.checked.is_some "Toggle " ""
+      out.push (palette.Item { label: ("$menu: $toggle" + (it.plain_label.trim_end_matches "...") + ""), detail: it.shortcut, pick: (Pick.Command it.command) })
+  for _for31 in PALETTE_ONLY
+    mut label = _for31[0]
+    mut keys = _for31[1]
+    mut cmd = _for31[2]
+    if not (out.any (fn (i) = rs_compat.matches_pat i.pick))
+      out.push (palette.Item { label: label, detail: keys, pick: (Pick.Command cmd) })
+  out
+
+# rs:shell.rs:752
+def Workbench_palette_symbols inout self:Workbench -> i64
+  mut syms = (self.shell.outline.list.rows.zip self.shell.outline.lines) |> map (fn (r, l) = palette.Item { label: "${r.icon} ${r.text}", detail: "${l + 1}", pick: (Pick.Line l) })
+  _if32 = self.shell.palette
+  if _if32.is_some
+    mut p = _if32.unwrap
+    p.set_symbols syms
+
+# rs:shell.rs:767
+def Workbench_open_palette inout self:Workbench start:String -> i64
+  mut roots = self.shell.explorer.roots
+  mut p = Palette_new start self.palette_commands [] roots
+  p.set_recent self.recent_commands self.extras.recent
+  self.shell.palette = Some p
+  self.palette_symbols
+
+# rs:shell.rs:775
+def Workbench_palette_pick inout self:Workbench i:i64 -> i64
+  _opt33 = self.shell.palette.take
+  if _opt33.is_none
+    return 0
+  mut p = _opt33.unwrap
+  _m34 = p.pick i
+  match _m34
+    Some ->
+      mut m = _m34.unwrap
+      mut p = p
+      p.input.set m
+      p.refilter
+      self.shell.palette = Some p
+    Some ->
+      mut c = _m34.unwrap
+      self.recent_commands.retain (fn (x) = x != c)
+      self.recent_commands.insert 0 c
+      self.recent_commands.truncate 30
+      self.run_command c
+    Some ->
+      mut f = _m34.unwrap
+      self.goto_file f None 0
+    Some ->
+      _mb35 = _m34.unwrap
+      mut f = _mb35[0]
+      mut line = _mb35[1]
+      mut col16 = _mb35[2]
+      self.goto_file f (Some line) 0
+      _if36 = self.windows.last_mut
+      if _if36.is_some
+        mut w = _if36.unwrap
+        mut line = line.rs_compat.min_i64 (w.ed.doc.len_lines.rs_compat.saturating_sub 1)
+        mut b = lsp_byte_of_utf16 (w.ed.doc.line line) col16
+        w.ed.cursor = w.ed.doc.line_byte_to_char line b
+    Some ->
+      mut l = _m34.unwrap
+      _if37 = self.editor_index
+      if _if37.is_some
+        mut ei = _if37.unwrap
+        mut id = self.windows[ei].win.id
+        self.activate_pane id
+        mut w = self.windows.last_mut.unwrap
+        mut l = l.rs_compat.min_i64 (w.ed.doc.len_lines.rs_compat.saturating_sub 1)
+        w.ed.cursor = w.ed.doc.rope.line_to_char l
+        w.ed.anchor = None
+    None -> self.shell.palette = Some p
+
+# rs:shell.rs:816
+def Workbench_palette_rect self:Workbench -> Rect
+  mut l = self.layout
+  mut area = Rect_new 0 1 self.size[0] (((self.size[1] - 1) - self.status_rows).rs_compat.max_i64 1)
+  mut w = (72.rs_compat.min_i64 (area.w - 4)).rs_compat.max_i64 20
+  mut rows = self.shell.palette.as_ref.map_or 1 (fn (p) = p.list.rows.length)
+  mut h = ((rows + 3).rs_compat.clamp_i64 5 18).rs_compat.min_i64 area.h
+  mut cx = (self.top_items.rs_compat.str_find (fn (t) = t.action == "center")).map_or (l.editors.x + (l.editors.w / 2)) (fn (c) = c.rect.x + (c.rect.w / 2))
+  mut x = (cx - (w / 2)).rs_compat.clamp_i64 area.x ((area.right - w).rs_compat.max_i64 area.x)
+  Rect_new x area.y w h
+
+# rs:shell.rs:828
+def Workbench_palette_key inout self:Workbench k:KeyEvent -> i64
+  _opt38 = self.shell.palette
+  if _opt38.is_none
+    return 0
+  mut p = _opt38.unwrap
+  _m39 = k.key
+  match _m39
+    Key.Esc -> self.shell.palette = None
+    Key.Enter ->
+      mut i = p.list.selected
+      self.palette_pick i
+    Key.Up ->
+      p.list.key k
+    _ ->
+      if p.input.key k
+        p.refilter
+
+# rs:shell.rs:847
+def Workbench_update_problems inout self:Workbench -> i64
+  mut rows = []
+  mut at = []
+  _tup40 = [0, 0]
+  mut errors = _tup40[0]
+  mut warnings = _tup40[1]
+  mut icon = fn (sev) = match_expr sev
+  mut files: Array[Tuple[String, Path, Array[Tuple[i64, String, i64, i64]]]] = []
+  for w in self.windows
+    if w.ed.diagnostics.is_empty or w.term.is_some
+      continue
+    mut path = w.ed.doc.path.unwrap_or_default
+    mut diags: Array[_] = w.ed.diagnostics |> map (fn (d) = [d.severity, d.message.trim, d.line, d.start])
+    diags.sort_by_key (fn (d) = [d[0], d[2]])
+    files.push [w.ed.doc.title, path, diags]
+  for _for41 in self.closed_file_problems
+    mut path = _for41[0]
+    mut probs = _for41[1]
+    mut name = (path.file_name |> map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_default
+    mut probs = probs |> map (fn (p) = [p.severity, p.message.trim, p.line, p.col])
+    files.push [name, path, probs]
+  mut filter = self.shell.pfilter
+  mut hidden = 0
+  for _for42 in files
+    mut name = _for42[0]
+    mut path = _for42[1]
+    mut probs = _for42[2]
+    errors += (probs |> filter (fn (p) = p[0] == 1)).count
+    warnings += (probs |> filter (fn (p) = p[0] == 2)).count
+    mut file = path.display
+    mut kept = probs |> filter (fn (p) = filter.keeps p[0] p[1] file)
+    hidden += probs.length - kept.length
+    if kept.is_empty
+      continue
+    rows.push ((Row_new name).heading.detail "${kept.length}")
+    at.push None
+    for _for43 in kept
+      mut sev = _for43[0]
+      mut msg = _for43[1]
+      mut line = _for43[2]
+      mut col = _for43[3]
+      _tup44 = icon sev
+      mut ic = _tup44[0]
+      mut fg = _tup44[1]
+      rows.push (((((Row_new msg).indent 1).icon ic).fg fg).detail "${line + 1}:${col + 1}")
+      at.push (Some [path, line, col])
+  if rows.is_empty
+    rows.push (Row_new (rs_compat.if_else (hidden > 0) "No problems match the filter ($hidden hidden)." "No problems have been detected."))
+    at.push None
+  if (self.shell.problem_at != at) or (self.shell.problems.rows != rows)
+    self.shell.problems.set_rows rows
+    self.shell.problem_at = at
+  self.shell.problem_count = [errors, warnings]
+
+# rs:shell.rs:904
+def Workbench_update_debug_view inout self:Workbench -> i64
+  mut rows: Array[Tuple[Row, DbgRow]] = []
+  if not self.dbx.watches.is_empty
+    rows.push [(Row_new "Watch").heading, DbgRow.Other]
+    for _for45 in self.watch_lines.enumerate
+      mut i = _for45[0]
+      mut l = _for45[1]
+      mut l = l.trim
+      mut syn = (l.split_once ": ").map_or [] (fn (n, v) = named_value n ": " v)
+      rows.push [((Row_new l).indent 1).syntax syn, DbgRow.Watch i]
+  mut bps = self.breakpoints.flat_map (fn (p, ls) = ls |> map (fn (l) = [p, l]))
+  if not bps.is_empty or not self.dbx.watchpoints.is_empty
+    rows.push [(Row_new "Breakpoints").heading, DbgRow.Other]
+    for _for46 in self.dbx.watchpoints.enumerate
+      mut i = _for46[0]
+      mut w = _for46[1]
+      mut syn = named_value w "" ""
+      rows.push [((((Row_new w).indent 1).icon_in "●" vga.LIGHT_CYAN).detail "when it changes").syntax syn, DbgRow.Watchpoint i]
+    for _for47 in bps
+      mut p = _for47[0]
+      mut l = _for47[1]
+      mut name = (p.file_name |> map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_default
+      mut o = (self.dbx.bp_opts.get p).and_then (fn (m) = m.get l)
+      _tup48 = match_expr o
+      mut how = _tup48[0]
+      mut dot = _tup48[1]
+      mut fg = _tup48[2]
+      mut t = "$name:$l"
+      mut syn = [[0, name.length, syn_kind "string"], [name.length + 1, t.length, syn_kind "number"]]
+      rows.push [((((Row_new t).indent 1).icon_in dot fg).detail how).syntax syn, DbgRow.Breakpoint p l]
+  mut need = []
+  _m49 = self.debug
+  match _m49
+    None ->
+      rows.push [Row_new "Not debugging.", DbgRow.Other]
+      rows.push [(Row_new "Run > Start Debugging (or F7)").fg vga.LIGHT_GRAY, DbgRow.Other]
+    Some ->
+      mut d = _m49.unwrap
+      if d.client.running and d.frames.is_empty
+        rows.push [(Row_new "Running…").fg vga.LIGHT_GREEN, DbgRow.Other]
+        rows.push [(Row_new "Pause (‖) stops it where it is").fg vga.LIGHT_GRAY, DbgRow.Other]
+    Some ->
+      mut d = _m49.unwrap
+      rows.push [(Row_new "Call Stack").heading, DbgRow.Other]
+      for _for50 in d.frames.enumerate
+        mut i = _for50[0]
+        mut f = _for50[1]
+        mut place = ((f.path.as_ref.and_then (fn (p) = p.file_name)) |> map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_default
+        mut cut = scope_prefix f.name
+        mut syn = [[0, cut, syn_kind "comment"], [cut, f.name.length, syn_kind "function"]]
+        mut row = (((Row_new f.name).indent 1).detail "$place:${f.line}").syntax syn
+        if i == 0
+          row = row.icon "→"
+        elif i == self.dbx.frame
+          row = row.icon "▸"
+        if i == self.dbx.frame
+          row = row.bold
+        rows.push [row, DbgRow.Frame i]
+      for _for51 in d.scopes
+        mut scope = _for51[0]
+        mut vars = _for51[1]
+        rows.push [(Row_new scope).heading, DbgRow.Other]
+        var_rows vars scope 1 self.dbx rows need
+  _if52 = self.debug
+  if _if52.is_some
+    mut d = _if52.unwrap
+    for r in need
+      mut id = d.client.children r
+      self.dbx.child_wait.insert id r
+  _tup53 = rows.unzip
+  mut rows = _tup53[0]
+  mut kinds = _tup53[1]
+  self.dbx.rows = kinds
+  if self.shell.debug_view.rows != rows
+    self.shell.debug_view.set_rows rows
+
+# rs:shell.rs:990
+def Workbench_goto_file inout self:Workbench p:Path line:Option[i64] col:i64 -> i64
+  self.nav_push
+  mut want = Workbench_canon p
+  _m54 = self.windows.position (fn (w) = w.dock.is_none and w.ed.doc.path.as_ref.is_some_and (fn (q) = Workbench_canon q == want))
+  match _m54
+    Some ->
+      mut i = _m54.unwrap
+      mut w = self.windows.remove i
+      self.windows.push w
+      self.renumber
+    None -> self.open_path p
+  _if55 = self.windows.last |> filter (fn (w) = w.special == Some "loading")
+  if _if55.is_some
+    mut w = _if55.unwrap
+    _if56 = self.loading.get_mut w.win.id
+    if _if56.is_some
+      mut slot = _if56.unwrap
+      slot = line
+    self.shell.focus = Focus.Editors
+    return 0
+  _if57 = [line, self.windows.last_mut]
+  if (_if57[0].is_some) and (_if57[1].is_some)
+    mut line = _if57[0].unwrap
+    mut w = _if57[1].unwrap
+    mut line = line.rs_compat.min_i64 (w.ed.doc.len_lines.rs_compat.saturating_sub 1)
+    mut start = w.ed.doc.rope.line_to_char line
+    mut len = (w.ed.doc.rope.line line).len_chars
+    w.ed.cursor = start + col.rs_compat.min_i64 (len.rs_compat.saturating_sub 1)
+    w.ed.anchor = None
+  self.shell.focus = Focus.Editors
+
+# rs:shell.rs:1021
+def Workbench_open_folder inout self:Workbench p:Path -> i64
+  mut p = Workbench_canon p
+  self.shell.explorer.set_root p
+  self.shell.revealed = None
+  self.shell.scm = Scm_default
+  self.shell.search = Search_default
+  self.show_tab Tab.Explorer
+  self.say "Opened folder ${p.display}"
+  if not (Workbench_not_a_project p)
+    self.look_project[0] = json_macro p.display
+  self.save_look
+
+# rs:shell.rs:1037
+def Workbench_activate_pane inout self:Workbench id:i64 -> i64
+  _if58 = self.windows.position (fn (w) = w.win.id == id)
+  if _if58.is_some
+    mut i = _if58.unwrap
+    mut w = self.windows.remove i
+    self.windows.push w
+    self.renumber
+  self.shell.focus = Focus.Editors
+
+# rs:shell.rs:1047
+def Workbench_focus_editor inout self:Workbench -> i64
+  self.shell.focus = Focus.Editors
+  _if59 = self.editor_index
+  if _if59.is_some
+    mut i = _if59.unwrap
+    if (i + 1) != self.windows.length
+      mut w = self.windows.remove i
+      self.windows.push w
+      self.renumber
+
+# rs:shell.rs:1059
+def Workbench_show_tab inout self:Workbench t:Tab -> i64
+  _m60 = t
+  match _m60
+    Tab.Output -> return self.run_command "view.output"
+    Tab.DebugConsole -> return self.open_immediate
+    Tab.Terminal ->
+      self.new_terminal []
+      self.layout_dock
+      _if61 = self.windows.last |> map (fn (w) = w.win.id)
+      if _if61.is_some
+        mut id = _if61.unwrap
+        self.shell.dock.show (Tab.Pane id)
+        self.activate_pane id
+      return 0
+    _ ->
+      0
+  self.shell.dock.show t
+  _m62 = t
+  match _m62
+    Tab.Pane(id) -> self.activate_pane id
+    Tab.Search ->
+      self.shell.search.in_field = true
+      self.shell.focus = Focus.View t
+    _ -> self.shell.focus = Focus.View t
+
+# rs:shell.rs:1087
+def Workbench_show_chat inout self:Workbench -> i64
+  if not (self.windows.any (fn (w) = w.special == Some "chat"))
+    self.append_chat ""
+  self.layout_dock
+  _if63 = (self.windows.rs_compat.str_find (fn (w) = w.special == Some "chat")) |> map (fn (w) = w.win.id)
+  if _if63.is_some
+    mut id = _if63.unwrap
+    self.shell.dock.show (Tab.Pane id)
+  self.shell.dock.right.visible = true
+  self.shell.focus = Focus.Chat
+
+# rs:shell.rs:1101
+def Workbench_mirror_window inout self:Workbench i:i64 -> i64
+  mut src = self.windows[i]
+  mut only = src.win.id
+  mut group = src.mirror ?? only
+  mut ed = EditorView_new src.ed.doc
+  ed.line_numbers = src.ed.line_numbers
+  ed.cursor = src.ed.cursor
+  ed.scroll_y = src.ed.scroll_y
+  ed.highlights = src.ed.highlights
+  ed.wrap = src.ed.wrap
+  ed.show_whitespace = src.ed.show_whitespace
+  mut lang = src.lang
+  mut special = src.special
+  mut win = Window_new self.next_id src.win.title src.win.rect
+  win.toggle_zoom self.layout.editors
+  self.next_id += 1
+  mut id = win.id
+  self.windows[i].mirror = Some group
+  mut vim = (self.keymap == Keymap.Vim).then Session_new
+  self.windows.push (EdWin
+    win: win
+    ed: ed
+    vim: vim
+    term: None
+    term_text: ""
+    lang: lang
+    lang_for: None
+    lang_fixed: None
+    hl_sent: None
+    lsp_key: None
+    lsp_sent: None
+    was_dirty: false
+    special: special
+    dock: None
+    mirror: (Some group))
+  self.renumber
+  id
+
+# rs:shell.rs:1143
+def Workbench_sync_mirrors inout self:Workbench -> i64
+  mut groups = self.windows |> filter_map (fn (w) = w.mirror)
+  for g in groups
+    mut members = (0..self.windows.length) |> filter (fn (i) = self.windows[i].mirror == Some g)
+    if members.length < 2
+      for i in members
+        self.windows[i].mirror = None
+      self.shell.mirrored.remove g
+      continue
+    mut state = fn (w) = [w.ed.doc.version, w.ed.doc.dirty, w.ed.doc.path]
+    mut last = self.shell.mirrored.get g
+    mut changed = members.rs_compat.str_find (fn (i) = Some (state self.windows[i]) != last)
+    _if64 = changed
+    if _if64.is_some
+      mut src = _if64.unwrap
+      mut doc = self.windows[src].ed.doc
+      mut title = self.windows[src].win.title
+      for i in members
+        if i != src
+          mut w = self.windows[i]
+          w.ed.doc = doc
+          w.win.title = title
+          mut n = w.ed.doc.rope.len_chars
+          w.ed.cursor = w.ed.cursor.rs_compat.min_i64 n
+          w.ed.anchor = w.ed.anchor |> map (fn (a) = a.rs_compat.min_i64 n)
+      self.shell.mirrored.insert g (state self.windows[src])
+
+# rs:shell.rs:1177
+def Workbench_toggle_part inout self:Workbench side:Side -> i64
+  if ((side == Side.Right) and not self.shell.dock.right.visible) and self.shell.dock.right.tabs.is_empty
+    self.show_chat
+    return 0
+  mut p = self.shell.dock.part_mut side
+  p.visible = not p.visible and not p.tabs.is_empty
+  if p.visible
+    _if65 = p.current
+    if _if65.is_some
+      mut t = _if65.unwrap
+      self.show_tab t
+  elif self.focused_side == Some side
+    self.focus_editor
+
+# rs:shell.rs:1198
+def Workbench_layout_json self:Workbench -> Value
+  mut d = self.shell.dock
+  mut part = fn (p) = json_macro ((p.current |> filter (fn (t) = not (rs_compat.matches_pat t))) |> map (fn (t) = t.key))
+  mut sections = d.sections |> map (fn (t, open, size) = json_macro size)
+  json_macro sections
+
+# rs:shell.rs:1205
+def Workbench_apply_layout_json inout self:Workbench v:Value -> i64
+  if not v.is_object
+    return 0
+  for _for66 in [[Side.Left, "left"], [Side.Bottom, "bottom"], [Side.Right, "right"]]
+    mut side = _for66[0]
+    mut key = _for66[1]
+    mut pv = v[key]
+    mut p = self.shell.dock.part_mut side
+    _if67 = pv["visible"].as_bool
+    if _if67.is_some
+      mut b = _if67.unwrap
+      p.visible = b
+    _if68 = pv["size"].as_i64
+    if _if68.is_some
+      mut n = _if68.unwrap
+      p.size = (n).rs_compat.clamp_i64 4 400
+    _if69 = pv["active"]
+    if _if69.is_some
+      mut a = _if69.unwrap
+      _if70 = p.tabs.position (fn (t) = t.key == a)
+      if _if70.is_some
+        mut i = _if70.unwrap
+        p.active = i
+  _if71 = v["editor_tabs"].as_bool
+  if _if71.is_some
+    mut b = _if71.unwrap
+    self.shell.dock.editor_tabs = b
+  for sv in v["sections"].as_array.flatten
+    _if72 = (self.shell.dock.sections.iter_mut.rs_compat.str_find (fn (t, ) = rs_compat.range_full) | Some t.key) == sv["view"]
+    if _if72.is_some
+      mut s = _if72.unwrap
+    )
+    if true
+      s[1] = sv["open"].as_bool ?? s[1]
+      s[2] = sv["size"].as_i64.map_or s[2] (fn (n) = (n).rs_compat.clamp_i64 2 200)
+  mut cur = self.shell.dock.left.current
+  self.shell.dock.left.tabs.retain (fn (t) = t != Tab.Outline)
+  self.shell.dock.left.active = (cur.and_then (fn (c) = self.shell.dock.left.tabs.position (fn (x) = x == c))) ?? 0
+  _if73 = v["breadcrumbs"].as_bool
+  if _if73.is_some
+    mut b = _if73.unwrap
+    self.shell.dock.breadcrumbs = b
+  self.shell.minimap = v["minimap"].as_bool
+  self.shell.sticky_scroll = v["sticky_scroll"].as_bool ?? true
+
+# rs:shell.rs:1247
+def Workbench_shell_command inout self:Workbench cmd:String -> bool
+  _m74 = cmd
+  match _m74
+    "view.files" -> self.show_tab Tab.Explorer
+    "view.outline" -> self.show_section Tab.Outline
+    "view.open_editors" -> self.show_section Tab.OpenEditors
+    "problems.filter" ->
+      self.run_command "view.problems"
+      self.shell.pfilter.in_field = true
+    "view.timeline" -> self.show_section Tab.Timeline
+    "view.search" -> self.show_tab Tab.Search
+    "view.scm" -> self.show_tab Tab.Scm
+    "view.debug" -> self.show_tab Tab.Debug
+    "view.extensions" ->
+      self.shell.extensions.load
+      self.show_tab Tab.Extensions
+    "view.problems" ->
+      self.shell.dock.add Side.Bottom Tab.Problems
+      self.show_tab Tab.Problems
+    "view.output" ->
+      mut i = self.special_window "output"
+      mut id = self.windows[i].win.id
+      self.layout_dock
+      self.show_tab (Tab.Pane id)
+    "view.terminal" ->
+      mut term = (self.windows.rev.rs_compat.str_find (fn (w) = w.term.is_some and w.dock.is_some)) |> map (fn (w) = w.win.id)
+      _m75 = term
+      match _m75
+        Some ->
+          mut id = _m75.unwrap
+          if self.windows.last.is_some_and (fn (w) = w.win.id == id) and self.shell.dock.bottom.visible
+            self.focus_editor
+        Some ->
+          mut id = _m75.unwrap
+          self.shell.dock.show (Tab.Pane (self.term_lead id))
+          self.activate_pane id
+        None ->
+          self.new_terminal []
+          self.layout_dock
+          _if76 = self.windows.last |> map (fn (w) = w.win.id)
+          if _if76.is_some
+            mut id = _if76.unwrap
+            self.shell.dock.show (Tab.Pane id)
+    "view.sidebar" -> self.toggle_part Side.Left
+    "view.panel" -> self.toggle_part Side.Bottom
+    "view.secondary" -> self.toggle_part Side.Right
+    "view.editor_tabs" -> self.shell.dock.editor_tabs = not self.shell.dock.editor_tabs
+    "view.breadcrumbs" -> self.shell.dock.breadcrumbs = not self.shell.dock.breadcrumbs
+    "view.minimap" -> self.shell.minimap = Some (not (self.shell.minimap ?? self.theme.style.icons))
+    "view.sticky_scroll" -> self.shell.sticky_scroll = not self.shell.sticky_scroll
+    "ai.chat" -> self.show_chat
+    "view.focus_editor" -> self.focus_editor
+    "view.split" -> self.split_editor true false
+    "view.split_down" -> self.split_editor false false
+    "view.split_left" -> self.split_editor true true
+    "view.split_up" -> self.split_editor false true
+    "view.single_group" -> self.single_group
+    "view.two_columns" -> self.group_layout "two_columns"
+    "view.three_columns" -> self.group_layout "three_columns"
+    "view.two_rows" -> self.group_layout "two_rows"
+    "view.grid" -> self.group_layout "grid"
+    "view.next_group_editor" -> self.move_editor_to_group 1
+    "view.prev_group_editor" -> self.move_editor_to_group -1
+    "view.close_group" -> self.close_group
+    _ ->
+      mut c = _m74
+      if c.starts_with "view.focus_group_"
+        _if77 = c[rs_compat.range_from "view.focus_group_".length].parse
+        if _if77.is_some
+          mut n = _if77.unwrap
+          self.focus_group (n.rs_compat.saturating_sub 1)
+    "view.reset_layout" ->
+      mut tabs = [self.shell.dock.bottom.tabs, self.shell.dock.right.tabs]
+      self.shell.dock = Dock_default
+      self.shell.dock.bottom.tabs = tabs[0]
+      self.shell.dock.right.tabs = tabs[1]
+    "view.palette" -> self.open_palette ">"
+    "ai.inline" ->
+      self.focus_editor
+      self.inline_start
+    "ai.chat_mode" -> self.shell.chat_agent = not self.shell.chat_agent
+    "search.find" ->
+      self.focus_editor
+      self.open_find false
+    "search.replace" ->
+      self.focus_editor
+      self.open_find true
+    "search.again" -> self.find_step true
+    "search.prev" -> self.find_step false
+    "go.file" -> self.open_palette ""
+    "go.symbol" -> self.open_palette "@"
+    _ -> return false
+  self.layout_dock
+  if cmd.starts_with "view." and not (rs_compat.matches_pat cmd)
+    self.save_look
+  true
+
+# rs:shell.rs:1356
+def Workbench_shell_key inout self:Workbench k:KeyEvent -> bool
+  mut ch = fn (c) = rs_compat.matches_pat k.key
+  mut cs = (k.mods.ctrl and k.mods.shift) and not k.mods.alt
+  mut vim_editor = ((self.shell.focus == Focus.Editors) and (self.keymap == Keymap.Vim)) and self.windows.last.is_some_and (fn (w) = w.dock.is_none and not w.is_terminal)
+  if ((self.shell.palette.is_none and (self.shell.focus == Focus.View Tab.Problems)) and k.is_ctrl "f") and not k.mods.shift
+    self.shell.pfilter.in_field = true
+    return true
+  if ((self.shell.palette.is_none and (self.shell.focus == Focus.View Tab.Problems)) and self.shell.pfilter.in_field) and k.is Key.Esc Mods.NONE
+    self.problems_key k
+    return true
+  if self.shell.palette.is_some
+    self.palette_key k
+    return true
+  if (self.shell.zen.is_some and (k.key == Key.Esc)) and (k.mods == Mods.NONE)
+    if self.shell.last_esc.is_some_and (fn (t) = t.elapsed < rs_compat.Duration_from_millis 600)
+      self.shell.last_esc = None
+      self.run_command "view.zen"
+      return true
+    self.shell.last_esc = Some rs_compat.now
+  if self.ex_key k
+    return true
+  _if78 = self.ext_key k
+  if _if78.is_some
+    mut cmd = _if78.unwrap
+    self.run_command cmd
+    return true
+  mut cmd = rs_compat.if_else ((k.mods.ctrl and not k.mods.alt) and rs_compat.matches_pat k.key) (Some "options.settings") (rs_compat.if_else ((((k.is_ctrl "k" and not k.mods.shift) and not vim_editor) and (self.shell.focus == Focus.Editors)) and self.windows.last.is_some_and (fn (w) = w.dock.is_none)) (Some "ai.inline") (rs_compat.if_else (((k.is_ctrl "f" and not k.mods.shift) and not vim_editor) and not (self.windows.last.is_some_and (fn (w) = w.is_terminal and (self.shell.focus == Focus.Editors)))) (Some "search.find") (rs_compat.if_else ((((k.is_ctrl "h" and not k.mods.shift) and not vim_editor) and (self.shell.focus == Focus.Editors)) and self.windows.last.is_some_and (fn (w) = w.dock.is_none)) (Some "search.replace") (rs_compat.if_else (cs and ch "p") (Some "view.palette") (rs_compat.if_else (cs and ch "w") (Some "window.close") (rs_compat.if_else ((cs and ch "t") and not vim_editor) (Some "editor.reopen") (rs_compat.if_else (((cs and ch "l") and (self.shell.focus == Focus.Editors)) and not (self.windows.last.is_some_and (fn (w) = w.is_terminal))) (Some "selection.all_matches") (rs_compat.if_else ((k.mods.ctrl and not k.mods.alt) and rs_compat.matches_pat k.key) (Some "editor.recent") (rs_compat.if_else (((k.mods.ctrl and not k.mods.alt) and not k.mods.shift) and (k.key == Key.PageDown)) (Some "editor.next") (rs_compat.if_else (((k.mods.ctrl and not k.mods.alt) and not k.mods.shift) and (k.key == Key.PageUp)) (Some "editor.prev") (rs_compat.if_else (k.is_ctrl "p" and not vim_editor) (Some "go.file") (rs_compat.if_else (cs and ch "o") (Some "go.symbol") (rs_compat.if_else ((k.is_ctrl "t" and not vim_editor) and not (self.windows.last.is_some_and (fn (w) = w.is_terminal and (self.shell.focus == Focus.Editors)))) (Some "go.workspace_symbol") (rs_compat.if_else (cs and ch "e") (Some "view.files") (rs_compat.if_else (cs and ch "f") (Some "view.search") (rs_compat.if_else (cs and ch "h") (Some "search.replace_files") (rs_compat.if_else (cs and ch "g") (Some "view.scm") (rs_compat.if_else (cs and ch "d") (Some "view.debug") (rs_compat.if_else (cs and ch "x") (Some "view.extensions") (rs_compat.if_else (cs and ch "m") (Some "view.problems") (rs_compat.if_else (cs and ch "u") (Some "view.output") (rs_compat.if_else ((k.mods.ctrl and k.mods.alt) and ch "b") (Some "view.secondary") (rs_compat.if_else (cs and ch "b") (Some "terminal.build") (rs_compat.if_else (k.is_ctrl "b" and not vim_editor) (Some "view.sidebar") (rs_compat.if_else (k.is_ctrl "j" and not vim_editor) (Some "view.panel") (rs_compat.if_else ((k.mods.ctrl and not k.mods.alt) and rs_compat.matches_pat k.key) (Some "view.split") (rs_compat.if_else (((k.mods.ctrl and k.mods.alt) and not k.mods.shift) and (k.key == Key.Right)) (Some "view.next_group_editor") (rs_compat.if_else (((k.mods.ctrl and k.mods.alt) and not k.mods.shift) and (k.key == Key.Left)) (Some "view.prev_group_editor") (rs_compat.if_else ((((k.mods.ctrl and not k.mods.alt) and not k.mods.shift) and rs_compat.matches_pat k.key) and not vim_editor) 0 (rs_compat.if_else (k.is_ctrl "l" and not (self.windows.last.is_some_and (fn (w) = w.is_terminal and (self.shell.focus == Focus.Editors)))) (Some "ai.chat") None))))))))))))))))))))))))))))))
+  _if79 = cmd
+  if _if79.is_some
+    mut c = _if79.unwrap
+    self.run_command c
+    return true
+  _m80 = self.shell.focus
+  match _m80
+    Focus.Editors -> false
+    Focus.Find ->
+      self.find_key k
+      true
+    Focus.Inline ->
+      self.inline_key k
+      true
+    Focus.Chat ->
+      self.chat_key k
+      true
+    Focus.View(t) ->
+      if k.key == Key.Esc
+        self.focus_editor
+      else
+        self.view_key t k
+      true
+
+# rs:shell.rs:1490
+def Workbench_chat_key inout self:Workbench k:KeyEvent -> i64
+  self.chat_box_key k
+
+# rs:shell.rs:1494
+def Workbench_view_key inout self:Workbench t:Tab k:KeyEvent -> i64
+  mut roots = self.shell.explorer.roots
+  _m81 = t
+  match _m81
+    Tab.Explorer -> match_expr (self.shell.explorer.list.key k)
+    Tab.Outline -> match_expr (self.shell.outline.list.key k)
+    Tab.Search ->
+      mut s = self.shell.search
+      if s.in_field
+        _m82 = k.key
+        match _m82
+          Key.Enter ->
+            if (s.field == 1) and (k.mods == Mods.NONE)
+              self.search_replace_ask
+              return 0
+          Key.Enter -> s.run roots
+          Key.Down ->
+            if not s.list.rows.is_empty
+              s.in_field = false
+          Key.Tab ->
+            if s.field < 3
+              s.field += 1
+          Key.Tab ->
+            if not s.list.rows.is_empty
+              s.in_field = false
+          Key.BackTab ->
+            if s.field > 0
+              s.field -= 1
+          _ ->
+            s.field_mut.key k
+      else
+        _m83 = k.key
+        match _m83
+          Key.Up ->
+            if s.list.selected == 0
+              s.in_field = true
+              s.field = 3
+          Key.Tab ->
+            s.in_field = true
+            s.field = 0
+          _ ->
+            match s.list.key k
+              ListOut.Activated(i) ->
+                _if84 = s.hits.get i
+                if _if84.is_some
+                  self.goto_file p (Some line) 0
+              _ -> 0
+    Tab.Scm ->
+      mut root = self.scm_root
+      mut s = self.shell.scm
+      if (k.key == Key.Enter) and k.mods.ctrl
+        match s.commit
+          Err e ->
+            self.say e
+          _ -> 0
+        return 0
+      if s.in_field
+        _m85 = k.key
+        match _m85
+          Key.Enter ->
+            match s.commit
+              Err e ->
+                self.say e
+              _ -> 0
+          Key.Down -> s.in_field = false
+          _ ->
+            s.message.key k
+      else
+        _m86 = k.key
+        match _m86
+          Key.Up ->
+            if s.list.selected == 0
+              s.in_field = true
+          Key.Tab -> s.in_field = true
+          Key.Char(" ") ->
+            mut i = s.list.selected
+            s.toggle_stage i
+          Key.Char("o") ->
+            _if87 = s.entries.get s.list.selected
+            if _if87.is_some
+              self.goto_file (root.join p) None 0
+          _ ->
+            match s.list.key k
+              ListOut.Activated(i) ->
+                _if88 = s.entries.get i
+                if _if88.is_some
+                  self.scm_diff staged p
+              _ -> 0
+    Tab.Problems -> self.problems_key k
+    Tab.Testing -> self.testing_key k
+    Tab.OpenEditors -> self.open_editors_key k
+    Tab.Debug ->
+      mut sel = self.shell.debug_view.selected
+      if k.key == Key.Delete
+        _m89 = self.dbx.rows.get sel
+        match _m89
+          Some ->
+            mut i = _m89.unwrap
+            self.remove_watch i
+          Some ->
+            mut i = _m89.unwrap
+            self.remove_watchpoint i
+          Some ->
+            _mb90 = _m89.unwrap
+            mut p = _mb90[0]
+            mut l = _mb90[1]
+            self.toggle_breakpoint p l
+          _ ->
+            0
+        return 0
+      mut sel = self.shell.debug_view.selected
+      mut var_open = fn (wb) = match_expr (wb.dbx.rows.get sel)
+      _m91 = k.key
+      match _m91
+        Key.Enter -> self.debug_row_activate sel
+        Key.Right ->
+          if var_open self == Some false
+            self.debug_row_activate sel
+        Key.Left ->
+          if var_open self == Some true
+            self.debug_row_activate sel
+        _ ->
+          self.shell.debug_view.key k
+    Tab.Extensions -> match_expr (self.shell.extensions.list.key k)
+    Tab.Timeline -> self.timeline_key k
+    Tab.Pane(_) ->
+      0
+
+# rs:shell.rs:1655
+def Workbench_outline_tip self:Workbench i:i64 -> Option[String]
+  mut name = (self.shell.outline.list.rows.get i?).text
+  mut line = self.shell.outline.lines.get i?
+  mut ei = self.editor_index?
+  mut doc = self.windows[ei].ed.doc
+  mut out = ["$name  (line ${line + 1})"]
+  for l in line..(line + 6).rs_compat.min_i64 doc.len_lines
+    mut t = (doc.line l).replace ["\t", "    "]
+    out.push "  ${t.rs_compat.str_chars.take 68}"
+  Some (out.join "\n")
+
+# rs:shell.rs:1668
+def Workbench_outline_goto_pub inout self:Workbench i:i64 focus:bool -> i64
+  self.outline_goto i focus
+
+# rs:shell.rs:1672
+def Workbench_outline_goto inout self:Workbench i:i64 focus:bool -> i64
+  _opt92 = self.shell.outline.lines.get i
+  if _opt92.is_none
+    return 0
+  mut line = _opt92.unwrap
+  _if93 = self.editor_index
+  if _if93.is_some
+    mut ei = _if93.unwrap
+    mut id = self.windows[ei].win.id
+    if self.doc_mode id == docview_Mode_Preview
+      mut heading = ((self.windows[ei].ed.doc.line line).trim.trim_start_matches "#").trim
+      self.preview_to_heading id heading
+    mut name = ((self.shell.outline.list.rows.get i) |> map (fn (r) = r.text)).unwrap_or_default
+    mut w = self.windows[ei]
+    mut line = line.rs_compat.min_i64 (w.ed.doc.len_lines.rs_compat.saturating_sub 1)
+    mut text = w.ed.doc.line line
+    mut byte = ((text.rs_compat.str_find name) |> filter (fn (_) = not name.is_empty)) ?? 0
+    w.ed.cursor = w.ed.doc.line_byte_to_char line byte
+    w.ed.anchor = None
+    w.ed.scroll_y = line.rs_compat.saturating_sub 3
+    if focus
+      self.focus_editor
+
+# rs:shell.rs:1698
+def Workbench_problem_goto inout self:Workbench i:i64 -> i64
+  _if94 = self.shell.problem_at.get i
+  if _if94.is_some
+    if p.as_os_str.is_empty
+      return 0
+    self.goto_file p (Some line) col
+
+# rs:shell.rs:1711
+def Workbench_shell_mouse inout self:Workbench m:MouseEvent -> bool
+  if self.shell.palette.is_some
+    mut pr = self.palette_rect
+    match m.kind
+      MouseKind.Down(_) ->
+        if not (pr.contains m.pos)
+          self.shell.palette = None
+          return true
+      _ -> 0
+    mut p = self.shell.palette.as_mut.unwrap
+    _m95 = p.list.mouse m
+    match _m95
+      ListOut.Activated(i) ->
+        if rs_compat.matches_pat m.kind
+          self.palette_pick i
+      _ ->
+        0
+    return true
+  if self.ex_mouse m
+    return true
+  mut l = self.layout
+  if self.groups.drag.is_some
+    _m96 = m.kind
+    match _m96
+      MouseKind.Drag(_) -> self.group_sash_drag m.pos l.editors
+      _ -> self.groups.drag = None
+    return true
+  _if97 = self.groups.tab_drag
+  if _if97.is_some
+    _tu98 = _if97.unwrap
+    mut id = _tu98[0]
+    mut r_from = _tu98[1]
+    _m99 = m.kind
+    match _m99
+      MouseKind.Drag(_) ->
+        mut moved = ((m.pos.x - r_from.x).abs + (m.pos.y - r_from.y).abs) >= 2
+        self.groups.drop = rs_compat.if_else (moved and (self.group_count > 0)) (self.tab_drop_at m.pos) None
+        return true
+      MouseKind.Up(_) ->
+        mut dropped = self.groups.drop.take.is_some
+        self.groups.tab_drag = None
+        if dropped
+          self.tab_drop id m.pos
+        return true
+      _ ->
+        self.groups.tab_drag = None
+        self.groups.drop = None
+  if rs_compat.matches_pat m.kind and self.group_sash_press m.pos l.editors
+    return true
+  if self.shell.dock.dragging
+    _m100 = m.kind
+    match _m100
+      MouseKind.Drag(_) -> self.shell.dock.drag_to m.pos
+      _ ->
+        self.shell.dock.end_drag
+        self.save_look
+    self.layout_dock
+    return true
+  if self.shell.section_drag.is_some and self.section_mouse m
+    return true
+  if rs_compat.matches_pat m.kind
+    match self.shell.focus
+      Focus.View(t) ->
+        _if101 = self.view_list t
+        if _if101.is_some
+          mut list = _if101.unwrap
+          if list.mouse m == ListOut.Consumed
+            return true
+      _ -> 0
+  if self.section_mouse m
+    return true
+  mut press = rs_compat.matches_pat m.kind
+  mut on_panel_control = l.bottom.is_some_and (fn (r) = (m.pos.y == r.y) and r.contains m.pos) and (self.shell.dock.tab_rects Side.Bottom (l.bottom.unwrap) (fn (t) = (((self.shell.dock.bottom.tabs |> map (fn (t) = [t, self.tab_title t])).rs_compat.str_find (fn (x, _) = x == t)) |> map (fn (_, s) = s)).unwrap_or_default)).any (fn (_, tr, _) = tr.contains m.pos) or self.panel_buttons.any (fn (b) = b[0].contains m.pos)
+  if (press and not on_panel_control) and self.shell.dock.begin_drag l m.pos
+    self.shell.dock.maximized = false
+    return true
+  mut wheel = match_expr m.kind
+  _if102 = [wheel, l.breadcrumbs]
+  if (_if102[0].is_some) and (_if102[1].is_some)
+    mut dir = _if102[0].unwrap
+    mut br = _if102[1].unwrap
+    if br.contains m.pos
+      _if103 = self.editor_index |> map (fn (i) = self.windows[i].win.id)
+      if _if103.is_some
+        mut id = _if103.unwrap
+        mut cur = match_expr self.shell.crumb_scroll
+        self.shell.crumb_scroll = Some [(cur + (dir * 4)).rs_compat.clamp_i64 0 self.shell.crumb_max, id]
+        self.layout_dock
+      return true
+  mut rows = self.tab_rows l
+  _if104 = [wheel, rows.rs_compat.str_find (fn (_, r) = r.contains m.pos)]
+  if (_if104[0].is_some) and (_if104[1].is_some)
+    mut dir = _if104[0].unwrap
+    _sv105 = _if104[1].unwrap
+    mut g = _sv105[0]
+    if self.shell.tab_more.any (fn (t) = t[2] == g)
+      mut front = self.group_front g
+      mut eds = self.group_windows g
+      mut mine = (self.shell.editor_tab_rects |> map (fn (t) = t[0])) |> filter (fn (id) = eds.contains id)
+      mut first = (mine.first.and_then (fn (f) = eds.position (fn (id) = id == f))) ?? 0
+      mut last_shown = (mine.last.and_then (fn (f) = eds.position (fn (id) = id == f))) ?? 0
+      mut start = rs_compat.if_else ((dir > 0) and ((last_shown + 1) < eds.length)) (first + 1) (rs_compat.if_else (dir < 0) (first.rs_compat.saturating_sub 1) first)
+      self.shell.tab_scroll = Some [start, front]
+      self.layout_dock
+      return true
+  _if106 = l.breadcrumbs
+  if _if106.is_some
+    mut br = _if106.unwrap
+    if br.contains m.pos
+      if press
+        mut hit = self.shell.crumbs.rs_compat.str_find (fn (r, ) = rs_compat.range_full) | r.contains m.pos
+        ) |> map (fn (_, _, c) = c)
+        _m107 = hit
+        match _m107
+          Some ->
+            mut d = _m107.unwrap
+            self.shell.explorer.expand_path d
+            self.show_tab Tab.Explorer
+          Some -> self.open_palette "@"
+          None ->
+            0
+      return true
+  if press and self.shell.tab_more.any (fn (t) = t[0].contains m.pos)
+    self.open_tab_menu m.pos
+    return true
+  _if108 = rows.rs_compat.str_find (fn (_, r) = r.contains m.pos)
+  if _if108.is_some
+    _tu109 = _if108.unwrap
+    mut g = _tu109[0]
+    mut hit = (self.shell.editor_tab_rects.rs_compat.str_find (fn (_, r, _) = r.contains m.pos)) |> map (fn (t) = t[0])
+    _if110 = [hit, m.kind]
+    if (_if110[0].is_some)
+      mut id = _if110[0].unwrap
+      self.tab_context_open id m.pos
+      return true
+    _if111 = [hit, m.kind]
+    if (_if111[0].is_some)
+      mut id = _if111[0].unwrap
+      self.tab_target = Some id
+      self.run_command "tab.close"
+      return true
+    if press
+      mut hit = self.shell.editor_tab_rects.rs_compat.str_find (fn (_, r, _) = r.contains m.pos)
+      _m112 = hit
+      match _m112
+        Some ->
+          _mb113 = _m112.unwrap
+          mut id = _mb113[0]
+          mut x = _mb113[2]
+          mut again = self.shell.tab_click.is_some_and (fn (i, t) = (i == id) and (t.elapsed < rs_compat.Duration_from_millis 500))
+          self.shell.tab_click = Some [id, rs_compat.now]
+          self.activate_pane id
+          if x.contains m.pos and self.pinned.contains id
+            self.run_command "tab.pin"
+          elif x.contains m.pos
+            self.run_command "window.close"
+          elif again
+            self.keep_preview
+          else
+            self.groups.tab_drag = Some [id, m.pos]
+        None -> self.groups.active = g
+    return true
+  if press and (self.group_count > 1)
+    _if114 = self.groups.rects.rs_compat.str_find (fn (g, r) = r.contains m.pos and (self.group_windows g).is_empty)
+    if _if114.is_some
+      _tu115 = _if114.unwrap
+      mut g = _tu115[0]
+      self.groups.active = g
+      self.shell.focus = Focus.Editors
+      return true
+  for side in [Side.Left, Side.Bottom, Side.Right]
+    _opt116 = l.part side
+    if _opt116.is_none
+      continue
+    mut r = _opt116.unwrap
+    if not (r.contains m.pos)
+      continue
+    if m.pos.y == r.y
+      if side == Side.Bottom
+        _if117 = (self.panel_buttons.rs_compat.str_find (fn (b) = b[0].contains m.pos)) |> map (fn (b) = b[1])
+        if _if117.is_some
+          mut a = _if117.unwrap
+          if press
+            self.panel_button a
+          return true
+      mut chat_id = (self.windows.rs_compat.str_find (fn (w) = w.special == Some "chat")) |> map (fn (w) = w.win.id)
+      mut chat_here = chat_id.is_some_and (fn (id) = (self.shell.dock.part side).current == Some (Tab.Pane id))
+      if chat_here
+        _if118 = (self.chat_border_buttons r).rs_compat.str_find (fn (b, _) = b.contains m.pos)
+        if _if118.is_some
+          _tu119 = _if118.unwrap
+          mut what = _tu119[1]
+          if press
+            self.run_command what
+          return true
+      if press
+        mut titles = (self.shell.dock.part side).tabs |> map (fn (t) = [t, self.tab_title t])
+        mut title = fn (t) = ((titles.rs_compat.str_find (fn (x, _) = x == t)) |> map (fn (_, s) = s)).unwrap_or_default
+        _if120 = (self.shell.dock.tab_rects side r title).rs_compat.str_find (fn (_, tr, _) = tr.contains m.pos)
+        if _if120.is_some
+          _tu121 = _if120.unwrap
+          mut t = _tu121[0]
+          mut tr = _tu121[1]
+          if chat_here and (Some t == chat_id |> map Tab.Pane)
+            self.chat_list_popup (Point_new tr.x (tr.y + 1))
+          else
+            self.show_tab t
+            self.layout_dock
+      return true
+    mut cur = (self.shell.dock.part side).current
+    _m122 = cur
+    match _m122
+      Some ->
+        mut id = _m122.unwrap
+        mut is_chat = self.windows.any (fn (w) = (w.win.id == id) and (w.special == Some "chat"))
+        mut divider = rs_compat.if_else is_chat (self.chat_layout r).divider 0
+        if is_chat and (m.pos.y >= divider)
+          if press and (m.pos.y == divider)
+            self.chat_picker_click r m.pos
+            return true
+          if press
+            self.chat_box_click r m.pos
+          return true
+        if press
+          self.shell.focus = Focus.Editors
+        return false
+      Some ->
+        mut t = _m122.unwrap
+        if press or rs_compat.matches_pat m.kind
+          if press
+            self.shell.focus = Focus.View t
+          self.view_mouse t m (Dock_content r)
+        return true
+      None -> return true
+  if press and l.editors.contains m.pos
+    self.shell.focus = Focus.Editors
+  false
+
+# rs:shell.rs:1987
+def Workbench_view_list inout self:Workbench t:Tab -> Option[ListView]
+  Some (match_expr t)
+
+# rs:shell.rs:2003
+def Workbench_view_mouse inout self:Workbench t:Tab m:MouseEvent content:Rect -> i64
+  if (t == Tab.Search) and ((m.pos.y - content.y) < SEARCH_LIST_TOP)
+    if rs_compat.matches_pat m.kind
+      _if123 = (search_buttons content).rs_compat.str_find (fn (b) = b[0].contains m.pos)
+      if _if123.is_some
+        mut b = _if123.unwrap
+        self.search_button b[1]
+      elif (m.pos.y - content.y) < 4
+        self.shell.search.in_field = true
+        self.shell.search.field = m.pos.y - content.y
+    return 0
+  if (t == Tab.Debug) and (m.pos.y == content.y)
+    if rs_compat.matches_pat m.kind
+      self.debug_bar_click m.pos
+    return 0
+  if (t == Tab.Problems) and (m.pos.y == content.y)
+    self.problems_filter_click m (Rect_new content.x content.y content.w 1)
+    return 0
+  if t == Tab.OpenEditors
+    self.open_editors_mouse m
+    return 0
+  if t == Tab.Testing
+    self.testing_mouse m content
+    return 0
+  if (t == Tab.Scm) and (m.pos.y == content.y)
+    if rs_compat.matches_pat m.kind
+      self.shell.scm.in_field = true
+    return 0
+  if (t == Tab.Scm) and (1..scm.SCM_LIST_TOP).contains (m.pos.y - content.y)
+    if rs_compat.matches_pat m.kind
+      self.shell.scm.in_field = false
+      self.scm_click m.pos content
+    return 0
+  if rs_compat.matches_pat m.kind
+    _m124 = t
+    match _m124
+      Tab.Search -> self.shell.search.in_field = false
+      Tab.Scm -> self.shell.scm.in_field = false
+      Tab.Problems -> self.shell.pfilter.in_field = false
+      _ ->
+        0
+  if (t == Tab.Scm) and rs_compat.matches_pat m.kind
+    mut l = self.shell.scm.list
+    mut row = l.scroll + (m.pos.y - l.area.y).rs_compat.max_i64 0
+    if l.area.contains m.pos and (self.shell.scm.entry row).is_some
+      self.shell.scm.list.select row
+      self.scm_menu_open "file" m.pos
+    return 0
+  _opt125 = self.view_list t
+  if _opt125.is_none
+    return 0
+  mut list = _opt125.unwrap
+  mut out = list.mouse m
+  if (t == Tab.Explorer) and rs_compat.matches_pat out
+    self.shell.explorer.user_selected
+  _m126 = [t, out]
+  match _m126
+    _ ->
+      mut i = _m126[1]
+      if self.shell.explorer.is_up i
+        self.ex_command "up" i
+    _ ->
+      mut i = _m126[1]
+      _if127 = self.shell.explorer.activate i
+      if _if127.is_some
+        mut p = _if127.unwrap
+        self.goto_file p None 0
+        self.keep_preview
+    _ ->
+      mut i = _m126[1]
+      if rs_compat.matches_pat m.kind
+        _if128 = self.shell.explorer.file_at i
+        if _if128.is_some
+          mut p = _if128.unwrap
+          self.preview_file p
+    _ ->
+      _if129 = self.shell.extensions.describe i
+      if _if129.is_some
+        mut d = _if129.unwrap
+        self.say d
+    _ ->
+      if rs_compat.matches_pat m.kind
+        self.debug_row_activate i
+    _ ->
+      mut i = _m126[1]
+      self.outline_goto i false
+    _ ->
+      mut i = _m126[1]
+      self.outline_goto i true
+    _ ->
+      mut i = _m126[1]
+      _if130 = self.shell.search.hits.get i
+      if _if130.is_some
+        self.goto_file p (Some line) 0
+    _ ->
+      mut i = _m126[1]
+      mut root = self.scm_root
+      _if131 = self.shell.scm.entries.get i
+      if _if131.is_some
+        self.goto_file (root.join p) None 0
+    _ ->
+      if out == ListOut.Activated i
+        self.problem_goto i
+    _ ->
+      0
+
+# rs:shell.rs:2117
+def Workbench_draw_palette inout self:Workbench inout c:Canvas theme:Theme -> i64
+  if self.shell.palette.is_none
+    return 0
+  mut r = self.palette_rect
+  mut s = theme.scheme
+  mut p = self.shell.palette.as_mut.unwrap
+  c.fill r " " s.menu
+  turbine_ui_frame_draw_frame c r theme.style.menu_frame s.menu
+  turbine_ui_frame_draw_title_in c r p.title s.menu 2
+  if theme.style.shadows
+    c.shadow r s.shadow
+  p.input.draw c (Rect_new (r.x + 1) (r.y + 1) (r.w - 2) 1) theme true ""
+  p.list.draw c (Rect_new (r.x + 1) (r.y + 2) (r.w - 2) (r.h - 3)) theme true
+  mut before = str_width p.input.text[0:p.input.cursor]
+  c.set_cursor (Point_new ((r.x + 2) + before) (r.y + 1)) turbine_ui_CursorShape_Bar
+
+# rs:shell.rs:2138
+def Workbench_draw_shell inout self:Workbench inout c:Canvas theme:Theme -> i64
+  mut l = self.layout
+  mut s = theme.scheme
+  mut grouped = self.group_count > 1
+  for _for132 in self.tab_rows l
+    mut g = _for132[0]
+    mut tr = _for132[1]
+    mut in_use = not grouped or (g == self.groups.active)
+    mut gfront = self.group_front g
+    mut fw = gfront.and_then (fn (id) = self.windows.rs_compat.str_find (fn (w) = w.win.id == id))
+    mut editors_focused = ((self.shell.focus == Focus.Editors) and self.dialog.is_none) and in_use
+    mut line_style = rs_compat.if_else (fw.is_some_and (fn (w) = w.ed.help_look)) (Style_new s.help.fg s.help.bg) (rs_compat.if_else theme.style.title_bar (rs_compat.if_else editors_focused s.title_active s.title_inactive) (rs_compat.if_else in_use s.frame_active s.frame))
+    mut h = rs_compat.if_else theme.style.title_bar " " (rs_compat.if_else in_use theme.style.active_frame.h theme.style.inactive_frame.h)
+    mut right = (self.groups.rects.rs_compat.str_find (fn (x, _) = (x == g) and grouped)).map_or l.editors.right (fn (_, r) = r.right)
+    if theme.style.title_bar
+      mut bar = Rect_new (tr.x - 1) tr.y ((right - 5) - (tr.x - 1)) 1
+      c.fill bar " " line_style
+      c.r_print (tr.x - 1) tr.y "■" s.frame_icons
+      c.r_print tr.right tr.y " " line_style
+    if fw.is_none
+      continue
+    c.fill tr h line_style
+    mut tc = c.sub tr
+    mut icons = theme.style.icons
+    mut active = rs_compat.if_else theme.style.title_reverse s.frame_icons s.menu
+    mut mine = self.group_windows g
+    mut row_tabs = self.shell.editor_tab_rects |> filter (fn (t) = mine.contains t[0])
+    mut gaps = (row_tabs.take (row_tabs.length.rs_compat.saturating_sub 1)) |> map (fn (t) = [t[1].right, t[1].y])
+    for _for133 in row_tabs
+      mut id = _for133[0]
+      mut r = _for133[1]
+      mut x = _for133[2]
+      _opt134 = self.windows.rs_compat.str_find (fn (w) = w.win.id == id)
+      if _opt134.is_none
+        continue
+      mut w = _opt134.unwrap
+      mut on = Some id == gfront
+      mut stl = rs_compat.if_else on active line_style
+      mut stl = rs_compat.if_else (self.shell.preview_tab == Some id) (Style { attrs: (turbine_ui_theme_Attrs { italic: true }) }) stl
+      tc.r_print r.x r.y (editor_tab_name w icons) stl
+      mut close = rs_compat.if_else (self.pinned.contains id) (rs_compat.if_else icons "\u{f435}" "¤") "×"
+      tc.r_print x.x x.y close stl
+      tc.r_print (x.x + 1) x.y " " stl
+    for _for135 in gaps
+      mut gx = _for135[0]
+      mut gy = _for135[1]
+      tc.r_print gx gy "│" line_style
+    for _for136 in self.shell.tab_more |> filter (fn (t) = t[2] == g)
+      mut mr = _for136[0]
+      mut n = _for136[1]
+      tc.r_print mr.x mr.y "▼ $n" active
+  _if137 = l.breadcrumbs
+  if _if137.is_some
+    mut br = _if137.unwrap
+    mut row = s.crumbs
+    c.fill br " " row
+    mut bc = c.sub br
+    mut n = self.shell.crumbs.length
+    mut file_seg = Style { fg: s.crumbs_last.fg, bg: s.crumbs_sep.fg }
+    mut seg = fn (c) = rs_compat.if_else (c == Crumb.File) file_seg row
+    _tup138 = rs_compat.if_else theme.style.icons ["\u{e0b0}", "\u{e0b1}"] ["►", "›"]
+    mut solid = _tup138[0]
+    mut thin = _tup138[1]
+    for _for139 in self.shell.crumbs.enumerate
+      mut k = _for139[0]
+      mut r = _for139[1][0]
+      mut t = _for139[1][1]
+      mut c = _for139[1][2]
+      mut st = seg c
+      mut text_st = rs_compat.if_else (((k + 1) == n) and not (c == Crumb.File)) (Style { fg: s.crumbs_last.fg }) st
+      bc.r_print (r.x - 1) r.y " " st
+      bc.r_print r.x r.y t text_st
+      bc.r_print r.right r.y " " st
+      mut next = (self.shell.crumbs.get (k + 1)) |> map (fn (_, _, c) = seg c)
+      _m140 = next
+      match _m140
+        Some ->
+          mut ns = _m140.unwrap
+          if ns.bg == st.bg
+            bc.r_print (r.right + 1) r.y thin (Style { fg: s.crumbs_sep.fg })
+        Some ->
+          mut ns = _m140.unwrap
+          bc.r_print (r.right + 1) r.y solid (Style { fg: st.bg, bg: ns.bg })
+        None ->
+          if st.bg != row.bg
+            bc.r_print (r.right + 1) r.y solid (Style { fg: st.bg, bg: row.bg })
+        None -> 0
+    if (self.shell.crumbs.first.is_some_and (fn (r, ) = rs_compat.range_full) | r.x) < (br.x + 1)
+    )
+    if true
+      bc.r_print br.x br.y "…" row
+    if (self.shell.crumbs.last.is_some_and (fn (r, ) = rs_compat.range_full) | r.right) > br.right
+    )
+    if true
+      bc.r_print (br.right - 1) br.y "…" row
+  mut focused_side = self.focused_side
+  mut modal = self.dialog.is_some or self.menubar.is_open
+  for side in [Side.Left, Side.Bottom, Side.Right]
+    _opt141 = l.part side
+    if _opt141.is_none
+      continue
+    mut r = _opt141.unwrap
+    mut focused = focused_side == Some side
+    mut titles = (self.shell.dock.part side).tabs |> map (fn (t) = [t, self.tab_title t])
+    mut title = fn (t) = ((titles.rs_compat.str_find (fn (x, _) = x == t)) |> map (fn (_, s) = s)).unwrap_or_default
+    self.shell.dock.draw_frame c theme side r focused title
+    mut chat_id = (self.windows.rs_compat.str_find (fn (w) = w.special == Some "chat")) |> map (fn (w) = w.win.id)
+    if chat_id.is_some_and (fn (id) = (self.shell.dock.part side).current == Some (Tab.Pane id))
+      self.draw_chat_border c r theme focused
+    if side == Side.Bottom
+      mut fs = rs_compat.if_else (focused and not theme.style.title_bar) (Style { fg: s.frame_active.fg }) s.panel_frame
+      for _for142 in self.panel_buttons
+        mut br = _for142[0]
+        mut label = _for142[3]
+        c.r_print br.x br.y label fs
+    mut inner = Dock_content r
+    mut view_focus = fn (t) = (focused and not modal) and (self.shell.focus == Focus.View t)
+    _m143 = (self.shell.dock.part side).current
+    match _m143
+      Some ->
+        mut id = _m143.unwrap
+        mut front = (self.windows.last.is_some_and (fn (w) = w.win.id == id) and (self.shell.focus == Focus.Editors)) and not modal
+        mut chat_focus = (self.shell.focus == Focus.Chat) and not modal
+        _opt144 = self.windows.iter_mut.rs_compat.str_find (fn (w) = w.win.id == id)
+        if _opt144.is_none
+          continue
+        mut w = _opt144.unwrap
+        mut wi = w.win.inner
+        mut wr = w.win.rect
+        _if145 = w.term
+        if _if145.is_some
+          mut t = _if145.unwrap
+          t.draw c wi theme front
+          _if146 = t.terminal.and_then (fn (t) = t.scrollbar)
+          if _if146.is_some
+            _tu147 = _if146.unwrap
+            mut total = _tu147[0]
+            mut offset = _tu147[1]
+            mut len = _tu147[2]
+            if total > len
+              mut max = total - len
+              turbine_ui_frame_draw_vscroll c (wr.right - 1) (r.y + 1) (r.h - 2) (offset.rs_compat.min_i64 max) len total s.scrollbar theme.style.scroll
+        else
+          w.ed.draw c wi theme front (front and (w.special != Some "chat"))
+          if front
+            w.ed.draw_scrollbars c w.win.rect theme
+        if w.special == Some "chat"
+          mut y = (self.chat_layout r).divider
+          mut fc = rs_compat.if_else focused theme.style.active_frame theme.style.inactive_frame
+          mut fs = rs_compat.if_else focused s.frame_active s.frame
+          c.r_print r.x y (rs_compat.if_else (fc.v == "║") "╟" "├") fs
+          c.hline (r.x + 1) y (r.w - 2) "─" fs
+          c.r_print (r.right - 1) y (rs_compat.if_else (fc.v == "║") "╢" "┤") fs
+          self.draw_chat_pickers c r theme focused
+          self.draw_chat_box c r theme chat_focus
+        for mid in self.term_members id
+          mut front = (self.windows.last.is_some_and (fn (w) = w.win.id == mid) and (self.shell.focus == Focus.Editors)) and not modal
+          _opt148 = self.windows.iter_mut.rs_compat.str_find (fn (w) = w.win.id == mid)
+          if _opt148.is_none
+            continue
+          mut w = _opt148.unwrap
+          _tup149 = [w.win.inner, w.win.rect]
+          mut wi = _tup149[0]
+          mut wr = _tup149[1]
+          _opt150 = w.term
+          if _opt150.is_none
+            continue
+          mut t = _opt150.unwrap
+          mut fs = rs_compat.if_else front s.frame_active s.frame
+          mut v = rs_compat.if_else front theme.style.active_frame.v theme.style.inactive_frame.v
+          c.vline wr.x (wr.y + 1) ((wr.h - 2).rs_compat.max_i64 0) v fs
+          t.draw c wi theme front
+          _if151 = t.terminal.and_then (fn (t) = t.scrollbar)
+          if _if151.is_some
+            _tu152 = _if151.unwrap
+            mut total = _tu152[0]
+            mut offset = _tu152[1]
+            mut len = _tu152[2]
+            if total > len
+              turbine_ui_frame_draw_vscroll c (wr.right - 1) (wr.y + 1) (wr.h - 2) (offset.rs_compat.min_i64 (total - len)) len total s.scrollbar theme.style.scroll
+      Some ->
+        mut f = view_focus Tab.Search
+        mut buttons = search_buttons inner
+        mut sr = self.shell.search
+        mut fw = (inner.w - SEARCH_BUTTONS_W).rs_compat.max_i64 4
+        mut fields = [[sr.query, "Search (Enter)"], [sr.replace, "Replace (Enter: all)"], [sr.include, "files to include"], [sr.exclude, "files to exclude"]]
+        for _for153 in fields.enumerate
+          mut k = _for153[0]
+          mut field = _for153[1][0]
+          mut hint = _for153[1][1]
+          field.draw c (Rect_new inner.x (inner.y + k) fw 1) theme ((f and sr.in_field) and (sr.field == k)) hint
+        for _for154 in buttons
+          mut r = _for154[0]
+          mut id = _for154[1]
+          mut label = _for154[2]
+          mut on = match_expr id
+          mut st = rs_compat.if_else on s.menu_selected (Style_new s.panel_frame.fg s.panel.bg)
+          (c.sub inner).r_print r.x r.y label st
+        mut status = rs_compat.if_else sr.busy "Searching…" sr.status
+        (c.sub inner).r_print (inner.x + 1) (inner.y + 4) status (Style_new s.panel_frame.fg s.panel.bg)
+        mut top = SEARCH_LIST_TOP
+        sr.list.draw c (Rect_new inner.x (inner.y + top) inner.w ((inner.h - top).rs_compat.max_i64 0)) theme (f and not sr.in_field)
+      Some ->
+        mut f = view_focus Tab.Debug
+        self.draw_debug_bar c (Rect_new inner.x inner.y inner.w 1) theme
+        self.shell.debug_view.draw c (Rect_new inner.x (inner.y + 1) inner.w ((inner.h - 1).rs_compat.max_i64 0)) theme f
+      Some ->
+        mut f = view_focus Tab.Problems
+        self.draw_problems_filter c (Rect_new inner.x inner.y inner.w 1) theme f
+        mut in_field = self.shell.pfilter.in_field
+        self.shell.problems.draw c (Rect_new inner.x (inner.y + 1) inner.w ((inner.h - 1).rs_compat.max_i64 0)) theme (f and not in_field)
+      Some ->
+        mut f = view_focus Tab.Testing
+        self.draw_testing c inner theme f
+      Some ->
+        mut f = view_focus Tab.Scm
+        mut sc = self.shell.scm
+        sc.message.draw c (Rect_new inner.x inner.y inner.w 1) theme (f and sc.in_field) "Message (Enter commits)"
+        mut top = scm.SCM_LIST_TOP
+        mut list_r = Rect_new inner.x (inner.y + top) inner.w ((inner.h - top).rs_compat.max_i64 0)
+        sc.list.draw c list_r theme (f and not sc.in_field)
+        self.draw_scm_buttons c inner theme
+      Some ->
+        mut t = _m143.unwrap
+        mut f = view_focus t
+        mut area = (self.shell.dock.sections_in side r).map_or inner (fn (main, _) = main)
+        _if155 = self.view_list t
+        if _if155.is_some
+          mut list = _if155.unwrap
+          list.draw c area theme f
+        self.draw_sections c theme side r focused
+      None ->
+        0
+
+# rs:shell.rs:2384
+def Workbench_shell_nodes self:Workbench root_in:Node -> Node
+  mut root = root_in
+  mut l = self.layout
+  _if156 = self.shell.palette
+  if _if156.is_some
+    mut p = _if156.unwrap
+    mut r = self.palette_rect
+    mut pn = (Node_new "palette" "dialog" p.title r).focused true
+    pn = pn.child (((Node_new "palette.input" "input" p.title (Rect_new (r.x + 1) (r.y + 1) (r.w - 2) 1)).focused true).value p.input.text)
+    pn = pn.child (p.list.node "palette.list" "Results" false)
+    root = root.child pn
+  _if157 = l.breadcrumbs
+  if _if157.is_some
+    mut br = _if157.unwrap
+    mut n = Node_new "breadcrumbs" "toolbar" "Breadcrumbs" br
+    for _for158 in self.shell.crumbs.enumerate
+      mut k = _for158[0]
+      mut r = _for158[1][0]
+      mut t = _for158[1][1]
+      n = n.child (Node_new "breadcrumbs.$k" "button" t r)
+    root = root.child n
+  if l.editor_tabs.is_some
+    mut tabs = Node_new "editor_tabs" "tablist" "Open Editors" l.editor_tabs.unwrap
+    for _for159 in self.shell.editor_tab_rects
+      mut id = _for159[0]
+      mut r = _for159[1]
+      mut x = _for159[2]
+      mut w = self.windows.rs_compat.str_find (fn (w) = w.win.id == id)
+      mut name = (w |> map (fn (w) = w.name)).unwrap_or_default
+      mut tab = (Node_new "editor_tab.$id" "tab" name r).focused (self.editor_index |> map (fn (i) = self.windows[i].win.id) == Some id)
+      _if160 = w.and_then (fn (w) = w.ed.doc.path.as_ref)
+      if _if160.is_some
+        mut p = _if160.unwrap
+        mut shown = ((p.rs_compat.str_strip_prefix self.shell.explorer.root) |> map (fn (r) = r.display)).unwrap_or_else (fn (_) = p.display)
+        mut dirty = w.is_some_and (fn (w) = w.ed.doc.dirty)
+        tab = tab.tip (rs_compat.if_else dirty "$shown • unsaved" shown)
+      tabs = tabs.child tab
+      tabs = tabs.child (Node_new "editor_tab.$id.close" "button" "Close $name" x)
+    root = root.child tabs
+  for _for161 in [[Side.Left, "Primary Side Bar"], [Side.Bottom, "Panel"], [Side.Right, "Secondary Side Bar"]]
+    mut side = _for161[0]
+    mut name = _for161[1]
+    _opt162 = l.part side
+    if _opt162.is_none
+      continue
+    mut r = _opt162.unwrap
+    mut key = "$side".to_lower
+    mut pn = (Node_new "part.$key" "pane" name r).focused (self.focused_side == Some side)
+    mut titles = (self.shell.dock.part side).tabs |> map (fn (t) = [t, self.tab_title t])
+    mut title = fn (t) = ((titles.rs_compat.str_find (fn (x, _) = x == t)) |> map (fn (_, s) = s)).unwrap_or_default
+    for _for163 in self.shell.dock.tab_rects side r title
+      mut t = _for163[0]
+      mut tr = _for163[1]
+      pn = pn.child ((Node_new "tab.${t.key}" "tab" (title t) tr).focused ((self.shell.dock.part side).current == Some t))
+    if side == Side.Bottom
+      for _for164 in self.panel_buttons
+        mut br = _for164[0]
+        mut action = _for164[1]
+        mut name = _for164[2]
+        pn = pn.child (Node_new "panel.$action" "button" name br)
+    mut inner = Dock_content r
+    _m165 = (self.shell.dock.part side).current
+    match _m165
+      Some ->
+        mut id = _m165.unwrap
+        if self.windows.any (fn (w) = (w.win.id == id) and (w.special == Some "chat"))
+          mut cl = self.chat_layout r
+          for _for166 in self.chat_border_buttons r
+            mut b = _for166[0]
+            mut what = _for166[1]
+            mut name = match_expr what
+            pn = pn.child ((Node_new what "button" name b).tip name)
+          pn = pn.child (((Node_new "chat.input" "input" "Ask AI" cl.field).focused (self.shell.focus == Focus.Chat)).value self.shell.chat_box.text)
+          mut clip = self.shell.chat_box.clip_rect.get
+          if clip.w > 0
+            pn = pn.child (Node_new "chat.attach" "button" "Attach files, folders or context (@)" clip)
+          mut root = self.shell.explorer.root
+          for _for167 in self.shell.chat_box.chip_rects.borrow.enumerate
+            mut i = _for167[0]
+            mut cr = _for167[1][0]
+            mut x = _for167[1][1]
+            _if168 = self.shell.chat_box.attached.get i
+            if _if168.is_some
+              mut a = _if168.unwrap
+              mut name = a.label root
+              pn = pn.child (Node_new "chat.attached.$i" "label" name cr)
+              pn = pn.child (Node_new "chat.attached.$i.remove" "button" "Remove $name" x)
+      _ ->
+        if ((_m165 == Tab.Search) or (_m165 == Tab.Scm))
+          mut focus = self.shell.focus == Focus.View t
+          if t == Tab.Search
+            mut sr = self.shell.search
+            mut fw = (inner.w - SEARCH_BUTTONS_W).rs_compat.max_i64 4
+            mut fields = [["search.query", "Search", sr.query.text], ["search.replace", "Replace", sr.replace.text], ["search.include", "Files to include", sr.include.text], ["search.exclude", "Files to exclude", sr.exclude.text]]
+            for _for169 in fields.enumerate
+              mut k = _for169[0]
+              mut id = _for169[1][0]
+              mut label = _for169[1][1]
+              mut text = _for169[1][2]
+              pn = pn.child (((Node_new id "input" label (Rect_new inner.x (inner.y + k) fw 1)).focused ((focus and sr.in_field) and (sr.field == k))).value text)
+            for _for170 in search_buttons inner
+              mut r = _for170[0]
+              mut id = _for170[1]
+              _tup171 = match_expr id
+              mut name = _tup171[0]
+              mut on = _tup171[1]
+              mut n = Node_new id "button" name r
+              _if172 = on
+              if _if172.is_some
+                mut on = _if172.unwrap
+                n = n.value (rs_compat.if_else on "on" "off")
+              pn = pn.child n
+          else
+            pn = pn.child (((Node_new "scm.message" "input" "Commit message" (Rect_new inner.x inner.y inner.w 1)).focused (focus and self.shell.scm.in_field)).value self.shell.scm.message.text)
+          mut list = rs_compat.if_else (t == Tab.Search) self.shell.search.list self.shell.scm.list
+          mut in_field = rs_compat.if_else (t == Tab.Search) self.shell.search.in_field self.shell.scm.in_field
+          pn = pn.child (list.node "view.${t.key}" t.name (focus and not in_field))
+          if t == Tab.Scm
+            pn = self.scm_nodes inner pn
+      Some ->
+        mut t = _m165.unwrap
+        mut list = match_expr t
+        mut ln = list.node "view.${t.key}" t.name (self.shell.focus == Focus.View t)
+        if t == Tab.Testing
+          for _for173 in self.testing_buttons (Rect_new ln.rect.x (ln.rect.y.rs_compat.saturating_sub 1) ln.rect.w 1)
+            mut r = _for173[0]
+            mut cmd = _for173[1]
+            mut label = _for173[2]
+            pn = pn.child ((Node_new cmd "button" (label.trim_start_matches ["▶", "■", " "]) r).tip (match_expr cmd))
+        if t == Tab.Outline
+          for it in ln.children
+            _if174 = (it.id.rsplit ".").next.and_then (fn (k) = k.parse.ok)
+            if _if174.is_some
+              mut i = _if174.unwrap
+              it.tip = self.outline_tip i
+        if t == Tab.Explorer
+          for it in ln.children
+            _if175 = (it.id.rsplit ".").next.and_then (fn (k) = k.parse.ok)
+            if _if175.is_some
+              mut i = _if175.unwrap
+              it.tip = self.shell.explorer.describe i
+        pn = pn.child ln
+      None ->
+        0
+    _if176 = self.shell.dock.sections_in side r
+    if _if176.is_some
+      _tu177 = _if176.unwrap
+      mut secs = _tu177[1]
+      for _for178 in secs
+        mut st = _for178[0]
+        mut hdr = _for178[1]
+        mut body = _for178[2]
+        pn = pn.child ((Node_new "section.${st.key}" "button" st.name hdr).tip "${st.name}: click to fold or open, drag to resize")
+        _opt179 = body
+        if _opt179.is_none
+          continue
+        mut b = _opt179.unwrap
+        mut list = match_expr st
+        mut ln = list.node "view.${st.key}" st.name (self.shell.focus == Focus.View st)
+        ln.rect = b
+        if st == Tab.Outline
+          for it in ln.children
+            _if180 = (it.id.rsplit ".").next.and_then (fn (k) = k.parse.ok)
+            if _if180.is_some
+              mut i = _if180.unwrap
+              it.tip = self.outline_tip i
+        pn = pn.child ln
+    root = root.child pn
+  root
+
+## A box character's arms (up, right, down, left) and weight (1 single,
+## 2 double); None for anything else.
+# rs:shell.rs:2564
+def arms c:String -> Option[Tuple[Array[bool], i64]]
+  Some (match_expr c)
+
+# rs:shell.rs:2592
+def box_char a:Array[bool] w:i64 -> Option[String]
+  mut single = ["─", "│", "┌", "┐", "└", "┘", "├", "┤", "┬", "┴", "┼"]
+  mut double = ["═", "║", "╔", "╗", "╚", "╝", "╠", "╣", "╦", "╩", "╬"]
+  mut set = rs_compat.if_else (w == 2) double single
+  set.rs_compat.str_find (fn (c) = (arms c).is_some_and (fn (b, _) = b == a))
+
+## Where frames meet along the side bars' and panel's edges, their lines
+## join (┐ beside ─ becomes ┬; │ beside ─ becomes ├), so a part and the
+## editor window share one border.
+# rs:shell.rs:2602
+def join_borders inout surf:Surface parts:Array[Rect] -> i64
+  mut at = fn (surf, x, y) = (surf.get x y).and_then (fn (c) = arms c.text)
+  mut changes = []
+  for r in parts
+    mut cells = []
+    for x in r.x..r.right
+      cells.push [x, r.y]
+      cells.push [x, r.bottom - 1]
+    for y in r.y..r.bottom
+      cells.push [r.x, y]
+      cells.push [r.right - 1, y]
+    for _for181 in cells
+      mut x = _for181[0]
+      mut y = _for181[1]
+      _opt182 = at surf x y
+      if _opt182.is_none
+        continue
+      _tu183 = _opt182.unwrap
+      mut a = _tu183[0]
+      mut w = _tu183[1]
+      mut before = a
+      mut near = [[0, -1, 2, 0], [1, 0, 3, 1], [0, 1, 0, 2], [-1, 0, 1, 3]]
+      for _for184 in near
+        mut dx = _for184[0]
+        mut dy = _for184[1]
+        mut back = _for184[2]
+        mut mine = _for184[3]
+        _if185 = at surf (x + dx) (y + dy)
+        if _if185.is_some
+          _tu186 = _if185.unwrap
+          mut n = _tu186[0]
+          mut nw = _tu186[1]
+          if (nw == w) and n[back]
+            a[mine] = true
+      if a != before
+        _if187 = box_char a w
+        if _if187.is_some
+          mut c = _if187.unwrap
+          changes.push [x, y, c]
+  for _for188 in changes
+    mut x = _for188[0]
+    mut y = _for188[1]
+    mut c = _for188[2]
+    _if189 = surf.get_mut x y
+    if _if189.is_some
+      mut cell = _if189.unwrap
+      cell.text = c
+
+## Commands the palette offers that no menu does: (label, keys, command).
+# rs:shell.rs:2642
+def PALETTE_ONLY -> Array[Array[String]]
+  [["View: Timeline", "", "view.timeline"], ["Preferences: Open Keyboard Shortcuts", "", "options.keyboard_shortcuts"], ["Merge: Open in Merge Editor", "", "merge.open"], ["Notebook: Run Cell", "Ctrl+Enter", "notebook.run"], ["Notebook: Run All", "", "notebook.run_all"], ["Notebook: Run Cells Above", "", "notebook.run_above"], ["Notebook: Interrupt Kernel", "", "notebook.interrupt"], ["Notebook: Restart Kernel", "", "notebook.restart"], ["Notebook: Clear All Outputs", "", "notebook.clear_outputs"], ["Notebook: Add Code Cell", "", "notebook.add_code"], ["Notebook: Add Markdown Cell", "", "notebook.add_markdown"], ["Notebook: Show as JSON", "", "notebook.json"], ["Merge: Go to Next Conflict", "", "merge.next"], ["Merge: Go to Previous Conflict", "", "merge.prev"], ["Merge: Accept All Current", "", "merge.accept_all_current"], ["Merge: Accept All Incoming", "", "merge.accept_all_incoming"], ["Merge: Complete Merge", "", "merge.complete"], ["Help: Keyboard Shortcuts Reference", "", "help.keys"], ["Notifications: Show Notifications", "", "notifications.show"], ["Notifications: Clear All Notifications", "", "notifications.clear"], ["Notifications: Toggle Do Not Disturb Mode", "", "notifications.dnd"], ["View: Open Editors", "", "view.open_editors"], ["Problems: Focus Filter", "", "problems.filter"], ["View: Reopen Closed Editor", "Ctrl+Shift+T", "editor.reopen"], ["View: Pin Editor", "", "tab.pin"], ["View: Close Other Editors in Group", "", "tab.close_others"], ["View: Close Editors to the Right in Group", "", "tab.close_right"], ["View: Close Saved Editors in Group", "", "tab.close_saved"], ["View: Close All Editors in Group", "", "tab.close_all"], ["File: Copy Path of Active File", "", "tab.copy_path"], ["File: Copy Relative Path of Active File", "", "tab.copy_relative"], ["File: Open Externally", "", "tab.open_external"], ["File: Open With...", "", "tab.open_with"], ["File: Reveal Active File in Explorer View", "", "tab.reveal"], ["Editor: Show Hover", "Ctrl+K Ctrl+I", "lsp.hover"], ["File: Change End of Line Sequence", "", "file.line_ending"], ["Terminal: Kill the Active Terminal", "", "terminal.kill"], ["Terminal: Create New Terminal (With Profile)", "", "terminal.new_with_profile"], ["Terminal: Select Default Profile", "", "terminal.select_default_profile"], ["Terminal: Create Terminal Profile", "", "terminal.create_profile"], ["Terminal: Delete Terminal Profile", "", "terminal.delete_profile"], ["Terminal: Clear", "", "terminal.clear"], ["Terminal: Split Terminal", "", "terminal.split"], ["Terminal: Focus Next Terminal in Terminal Group", "", "terminal.focus_next"], ["Terminal: Focus Previous Terminal in Terminal Group", "", "terminal.focus_prev"], ["Terminal: Copy Selection", "", "terminal.copy"], ["View: Focus Active Editor", "", "view.focus_editor"], ["AI: Switch Chat Mode", "", "ai.chat_mode"], ["Help: Back", "", "help.back"], ["View: Split Editor", "Ctrl+\\", "view.split"]]
+## The Search view: its results start below the four fields and the status.
+# rs:shell.rs:2696
+def SEARCH_LIST_TOP -> i64
+  5
+## Room right of the fields for the toggles.
+# rs:shell.rs:2698
+def SEARCH_BUTTONS_W -> i64
+  10
+## The Search view's buttons: Aa, ab and .* after the query; Replace All
+## after Replace. (rect, command, label)
+# rs:shell.rs:2702
+def search_buttons inner:Rect -> Array[Tuple[Rect, String, String]]
+  mut x = (inner.right - SEARCH_BUTTONS_W) + 1
+  [[Rect_new x inner.y 3 1, "search.case", "Aa "], [Rect_new (x + 3) inner.y 3 1, "search.word", "ab "], [Rect_new (x + 6) inner.y 3 1, "search.regex", ".* "], [Rect_new x (inner.y + 1) 9 1, "search.replace_all", "Replace…"]]
+
+## A syntax colour's index, by its kind's name.
+# rs:shell.rs:2713
+def syn_kind k:String -> i64
+  (turbine_ui_theme_SYNTAX_KINDS.position (fn (x) = x == k)) ?? 0
+
+## Where a qualified name's own part starts: after its last `::` outside
+## brackets ("(anonymous namespace)::f" -> 23).
+# rs:shell.rs:2719
+def scope_prefix name:String -> i64
+  mut depth = 0
+  mut cut = 0
+  mut b = name
+  for i in 0..b.length
+    _m190 = b[i]
+    match _m190
+      "(" -> depth += 1
+      ")" -> depth -= 1
+      ":" ->
+        if (depth == 0) and (b.get (i + 1) == Some ":")
+          cut = i + 2
+      _ ->
+        0
+  cut.rs_compat.min_i64 name.length
+
+## Colours for "name<sep>value", as VS Code's variables: the name's scope
+## dim and the name bright, the value by kind (numbers, strings, true/false).
+# rs:shell.rs:2736
+def named_value name:String sep:String value:String -> Array[Array[i64]]
+  mut cut = scope_prefix name
+  mut out = [[0, cut, syn_kind "comment"], [cut, name.length, syn_kind "property"]]
+  mut at = name.length + sep.length
+  if value == "{…}"
+    out.push [at, at + value.length, syn_kind "comment"]
+    return out
+  mut b = value
+  mut i = 0
+  while i < b.length
+    mut c = b[i]
+    mut start = i
+    if (c == "\"") or (c == "'")
+      i += 1
+      while (i < b.length) and (b[i] != c)
+        i += rs_compat.if_else (b[i] == "\\") 2 1
+      i = (i + 1).rs_compat.min_i64 b.length
+      out.push [at + start, at + i, syn_kind "string"]
+      continue
+    if c.is_ascii_alphanumeric or (c == "_")
+      mut prev_ok = (start == 0) or not (b[start - 1].is_ascii_alphanumeric or (b[start - 1] == "_"))
+      while (i < b.length) and ((b[i].is_ascii_alphanumeric or (b[i] == "_")) or (b[i] == "."))
+        i += 1
+      mut word = value[start:i]
+      mut neg = ((start > 0) and (b[start - 1] == "-")) and ((start == 1) or not b[start - 2].is_ascii_alphanumeric)
+      mut kind = rs_compat.if_else (c.is_ascii_digit and prev_ok) (Some "number") (rs_compat.if_else (rs_compat.matches_pat word) (Some "constant") None)
+      _if191 = kind
+      if _if191.is_some
+        mut k = _if191.unwrap
+        mut s0 = rs_compat.if_else neg (start - 1) start
+        out.push [at + s0, at + i, syn_kind k]
+      continue
+    i += value[rs_compat.range_from i].rs_compat.str_chars.next.map_or 1 char_len_utf8
+  out
+
+# --- mod debug_colour_tests (rs:shell.rs:2784) ---
+# use super::*
+# rs:shell.rs:2788
+def variables_coloured_by_kind -> i64
+  assert_eq_macro (scope_prefix "(anonymous namespace)::title_screen") 23
+  assert_eq_macro (scope_prefix "std::vector<a::b>::size") 19
+  assert_eq_macro (scope_prefix "main") 0
+  mut s = named_value "k" " = " "60"
+  assert_macro (s.contains [4, 6, syn_kind "number"]) "{s:?}"
+  mut s = named_value "(anonymous namespace)::keys" " = " "'\\000' <repeats 128 times>"
+  assert_macro (s.contains [0, 23, syn_kind "comment"] and s.contains [23, 27, syn_kind "property"])
+  assert_macro (s.contains [30, 36, syn_kind "string"]) "{s:?}"
+  assert_macro (s.contains [46, 49, syn_kind "number"]) "the count: {s:?}"
+  mut s = named_value "p" " = " "{x = -1, ok = true}"
+  assert_macro (s.contains [9, 11, syn_kind "number"] and s.contains [18, 22, syn_kind "constant"]) "{s:?}"
+

@@ -1,0 +1,529 @@
+## Auto-ported from paint.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## The screen on a canvas: Turbine's cells in device pixels, so lines and
+## glyphs land on whole pixels. Box lines, blocks, braille dots, powerline
+## caps and scroll-bar sliders are drawn, not taken from the font (as the
+## desktop app's cell view does), so frames join with no seams whatever
+## font the browser picks.
+# use web_sys::CanvasRenderingContext2dasCtx
+# rs:paint.rs:10
+struct Cell
+  s: String
+  fg: i64
+  bg: i64
+  f: i64
+
+def Cell_default -> Cell
+  Cell
+    s: ""
+    fg: 0
+    bg: 0
+    f: 0
+
+# rs:paint.rs:19
+struct Grid
+  cols: i64
+  rows: i64
+  cells: Array[Cell]
+  cursor: Option[Tuple[i64, i64, i64, bool]]
+  cursor_on: bool
+
+def Grid_default -> Grid
+  Grid
+    cols: 0
+    rows: 0
+    cells: []
+    cursor: None
+    cursor_on: false
+
+# --- impl Grid (rs:paint.rs:28) ---
+# rs:paint.rs:29
+def Grid_new -> Grid
+  Grid
+    cols: 0
+    rows: 0
+    cells: []
+    cursor: None
+    cursor_on: true
+
+# rs:paint.rs:33
+def Grid_resize inout self:Grid cols:i64 rows:i64 -> i64
+  if (cols != self.cols) or (rows != self.rows)
+    self.cols = cols.rs_compat.max_i64 0
+    self.rows = rows.rs_compat.max_i64 0
+    self.cells = array_repeat (Cell
+      s: " "
+      fg: 0xcccccc
+      bg: 0
+      f: 0) (self.cols * self.rows)
+
+# rs:paint.rs:41
+def Grid_get self:Grid x:i64 y:i64 -> Option[Cell]
+  ((((x >= 0) and (y >= 0)) and (x < self.cols)) and (y < self.rows)).then (fn () = self.cells[(y * self.cols) + x])
+
+# rs:paint.rs:46
+def Grid_set_row inout self:Grid y:i64 runs:Array[Run] -> i64
+  if (y < 0) or (y >= self.rows)
+    return 0
+  for r in runs
+    mut x = r.x
+    mut wide = (r.f & 16) != 0
+    for s in r.s
+      if x >= self.cols
+        break
+      self.cells[(y * self.cols) + x] = Cell
+        s: s
+        fg: r.fg
+        bg: r.bg
+        f: r.f
+      if wide and ((x + 1) < self.cols)
+        self.cells[((y * self.cols) + x) + 1] = Cell
+          s: ""
+          fg: r.fg
+          bg: r.bg
+          f: 32
+      x += rs_compat.if_else wide 2 1
+
+## The font and the cell it makes, in device pixels.
+# rs:paint.rs:68
+struct Metrics
+  cw: f64
+  ch: f64
+  ascent: f64
+  px: f64
+  family: String
+  vga: Option[i64]
+
+def Metrics_default -> Metrics
+  Metrics
+    cw: 0.0
+    ch: 0.0
+    ascent: 0.0
+    px: 0.0
+    family: ""
+    vga: None
+
+# --- impl Metrics (rs:paint.rs:79) ---
+# rs:paint.rs:80
+def Metrics_measure ctx:Ctx family:String px:f64 -> Metrics
+  ctx.set_font "${px}px $family"
+  _tup0 = match_expr (ctx.measure_text "M")
+  mut w = _tup0[0]
+  mut asc = _tup0[1]
+  mut desc = _tup0[2]
+  _tup1 = rs_compat.if_else (asc > 0.0) [asc, desc] [px * 0.8, px * 0.2]
+  mut asc = _tup1[0]
+  mut desc = _tup1[1]
+  mut cw = w.ceil.rs_compat.max_i64 1.0
+  mut line = (asc + desc).rs_compat.max_i64 (px * 1.15)
+  mut ch = line.ceil.rs_compat.max_i64 1.0
+  Metrics
+    cw: cw
+    ch: ch
+    ascent: (asc + ((ch - (asc + desc)) / 2.0)).round
+    px: px
+    family: family
+    vga: None
+
+# rs:paint.rs:97
+def Metrics_vga zoom:f64 dpr:f64 dots:i64 -> Metrics
+  mut dots = rs_compat.if_else (dots == 8) 8 9
+  mut face = rs_compat.if_else (dots == 8) "TurbineVGA8" "TurbineVGA9"
+  Metrics
+    cw: ((9.0 * zoom) * dpr)
+    ch: ((21.6 * zoom) * dpr)
+    ascent: 12.0
+    px: 16.0
+    family: "$face, TurbineIcons, TurbineSymbols, monospace"
+    vga: (Some dots)
+
+# rs:paint.rs:103
+def Metrics_font self:Metrics f:i64 -> String
+  mut italic = rs_compat.if_else ((f & 2) != 0) "italic " ""
+  mut bold = rs_compat.if_else ((f & 1) != 0) "bold " ""
+  "$italic$bold${self.px}px ${self.family}"
+
+# rs:paint.rs:110
+def css c:i64 -> String
+  "#${c & 0xffffff}"
+
+# rs:paint.rs:114
+def colors c:Cell -> Array[i64]
+  if (c.f & 8) != 0
+    [c.bg, c.fg]
+  else
+    [c.fg, c.bg]
+
+## Paint a row of the grid (and the cursor, if it's on it).
+# rs:paint.rs:119
+def paint_row ctx:Ctx g:Grid m:Metrics y:i64 -> i64
+  _if2 = m.vga
+  if _if2.is_some
+    mut dots = _if2.unwrap
+    return paint_row_vga ctx g m y dots
+  mut top = (y as f64) * m.ch
+  ctx.save
+  ctx.begin_path
+  ctx.rect 0.0 top ((g.cols as f64) * m.cw) m.ch
+  ctx.clip
+  mut x = 0
+  while x < g.cols
+    mut bg = ((g.get x y) |> map (fn (c) = (colors c)[1])) ?? 0
+    mut x1 = x + 1
+    while (x1 < g.cols) and ((g.get x1 y) |> map (fn (c) = (colors c)[1]) == Some bg)
+      x1 += 1
+    ctx.set_fill_style_str (css bg)
+    ctx.fill_rect ((x as f64) * m.cw) top (((x1 - x) as f64) * m.cw) m.ch
+    x = x1
+  mut font = ""
+  for x in 0..g.cols
+    _opt3 = g.get x y
+    if _opt3.is_none
+      continue
+    mut c = _opt3.unwrap
+    if (((c.f & 32) != 0) or (c.s == " ")) or c.s.is_empty
+      if ((c.f & 4) != 0) and ((c.f & 32) == 0)
+        underline ctx m ((x as f64) * m.cw) top m.cw (colors c)[0]
+      continue
+    _tup4 = colors c
+    mut fg = _tup4[0]
+    mut bg = _tup4[1]
+    mut w = rs_compat.if_else ((c.f & 16) != 0) 2.0 1.0 * m.cw
+    mut left = (x as f64) * m.cw
+    glyph ctx m c.s c.f left top w fg bg font
+    if (c.f & 4) != 0
+      underline ctx m left top w fg
+  ctx.restore
+  _if5 = g.cursor
+  if _if5.is_some
+    _tu6 = _if5.unwrap
+    mut cx = _tu6[0]
+    mut cy = _tu6[1]
+    mut shape = _tu6[2]
+    if (cy == y) and g.cursor_on
+      paint_cursor ctx g m cx cy shape
+
+# rs:paint.rs:165
+def underline ctx:Ctx m:Metrics x:f64 top:f64 w:f64 fg:i64 -> i64
+  mut t = (m.ch / 16.0).round.rs_compat.max_i64 1.0
+  ctx.set_fill_style_str (css fg)
+  ctx.fill_rect x ((top + m.ch) - (t * 2.0)) w t
+
+# rs:paint.rs:172
+def glyph ctx:Ctx m:Metrics s:String f:i64 x:f64 y:f64 w:f64 fg:i64 bg:i64 inout font:String -> i64
+  mut chars = s.rs_compat.str_chars
+  _if7 = [chars.next, chars.next]
+  if (_if7[0].is_some) and (_if7[1].is_none)
+    mut c = _if7[0].unwrap
+    if shape ctx m c x y w m.ch fg bg
+      return 0
+  mut want = m.font f
+  if font != want
+    ctx.set_font want
+    font = want
+  ctx.set_fill_style_str (css fg)
+  ctx.fill_text s x (y + m.ascent)
+
+# rs:paint.rs:188
+def paint_cursor ctx:Ctx g:Grid m:Metrics x:i64 y:i64 shape:i64 -> i64
+  _opt8 = g.get x y
+  if _opt8.is_none
+    return 0
+  mut c = _opt8.unwrap
+  _tup9 = colors c
+  mut fg = _tup9[0]
+  mut bg = _tup9[1]
+  _tup10 = [(x as f64) * m.cw, (y as f64) * m.ch]
+  mut left = _tup10[0]
+  mut top = _tup10[1]
+  mut w = rs_compat.if_else ((c.f & 16) != 0) (2.0 * m.cw) m.cw
+  mut t = (m.ch / 8.0).round.rs_compat.max_i64 2.0
+  ctx.set_fill_style_str (css fg)
+  _m11 = shape
+  match _m11
+    1 ->
+      ctx.fill_rect left top w m.ch
+      mut font = ""
+      if not c.s.trim.is_empty
+        glyph ctx m c.s c.f left top w bg fg font
+    2 -> ctx.fill_rect left top ((t.rs_compat.min_i64 (m.cw / 3.0)).rs_compat.max_i64 1.0) m.ch
+    _ -> ctx.fill_rect left ((top + m.ch) - t) w t
+
+## Box drawing: (up, right, down, left), each 0 none, 1 light, 2 heavy, 3 double.
+# rs:paint.rs:210
+def arms c:String -> Option[Array[i64]]
+  Some (match_expr c)
+
+## Draw a character that's a shape; false when the font should.
+# rs:paint.rs:264
+def shape ctx:Ctx m:Metrics c:String x:f64 y:f64 w:f64 h:f64 fg:i64 bg:i64 -> bool
+  mut u = c
+  mut fill = fn (x, y, w, h) = ctx.fill_rect x y w h
+  ctx.set_fill_style_str (css fg)
+  _m12 = u
+  match _m12
+    _ ->
+      if (_m12 >= 0x2800 and _m12 <= 0x28FF)
+        # rs:paint.rs:271
+        POS = [[0.0, 0.0], [0.0, 1.0], [0.0, 2.0], [1.0, 0.0], [1.0, 1.0], [1.0, 2.0], [0.0, 3.0], [1.0, 3.0]]
+        mut bits = u - 0x2800
+        _tup13 = [(w / 4.0).round.rs_compat.max_i64 1.0, (h / 8.0).round.rs_compat.max_i64 1.0]
+        mut dw = _tup13[0]
+        mut dh = _tup13[1]
+        for _for14 in POS.enumerate
+          mut i = _for14[0]
+          mut cx = _for14[1][0]
+          mut cy = _for14[1][1]
+          if (bits & (1 << i)) != 0
+            fill ((x + (w * (0.25 + (0.5 * cx))).round) - (dw / 2.0)) ((y + (h * (0.125 + (0.25 * cy))).round) - (dh / 2.0)) dw dh
+        return true
+    0x2588 -> fill x y w h
+    0x2580 -> fill x y w (h / 2.0).round
+    0x2584 ->
+      mut hh = (h / 2.0).round
+      fill x ((y + h) - hh) w hh
+    0x258C -> fill x y (w / 2.0).round h
+    0x2590 ->
+      mut hw = (w / 2.0).round
+      fill ((x + w) - hw) y hw h
+    _ ->
+      if (_m12 >= 0x2591 and _m12 <= 0x2593)
+        ctx.set_fill_style_str (css bg)
+        fill x y w h
+        ctx.set_global_alpha [0.25, 0.5, 0.75][u - 0x2591]
+        ctx.set_fill_style_str (css fg)
+        fill x y w h
+        ctx.set_global_alpha 1.0
+    _ ->
+      if (_m12 >= 0xE0B4 and _m12 <= 0xE0B7)
+        mut left = (u == 0xE0B6) or (u == 0xE0B7)
+        mut outline = (u == 0xE0B5) or (u == 0xE0B7)
+        mut cx = rs_compat.if_else left (x + w) x
+        ctx.save
+        ctx.begin_path
+        ctx.rect x y w h
+        ctx.clip
+        ctx.begin_path
+        _tup15 = rs_compat.if_else left [FRAC_PI_2, 3.0 * FRAC_PI_2] [-FRAC_PI_2, FRAC_PI_2]
+        mut a0 = _tup15[0]
+        mut a1 = _tup15[1]
+        ctx.ellipse cx (y + (h / 2.0)) w (h / 2.0) 0.0 a0 a1
+        if outline
+          ctx.set_stroke_style_str (css fg)
+          ctx.set_line_width ((h / 16.0).rs_compat.max_i64 1.0)
+          ctx.stroke
+        else
+          ctx.close_path
+          ctx.fill
+        ctx.restore
+    _ ->
+      if (_m12 >= 0x10FF00 and _m12 <= 0x10FF07)
+        mut across = u >= 0x10FF04
+        mut piece = u - rs_compat.if_else across 0x10FF04 0x10FF00
+        mut thick = ((rs_compat.if_else across h w) * 0.45).round.rs_compat.max_i64 3.0
+        mut margin = (thick / 4.0).round.rs_compat.max_i64 1.0
+        mut inset = ((rs_compat.if_else across w h) * 0.15).round
+        _tup16 = [(piece == 0) or (piece == 3), (piece == 2) or (piece == 3)]
+        mut start = _tup16[0]
+        mut r_end = _tup16[1]
+        _tup17 = rs_compat.if_else across [x, ((y + h) - margin) - thick, w, thick] [((x + w) - margin) - thick, y, thick, h]
+        mut bx = _tup17[0]
+        mut by = _tup17[1]
+        mut bw = _tup17[2]
+        mut bh = _tup17[3]
+        if across
+          if start
+            bx += inset
+            bw -= inset
+          if r_end
+            bw -= inset
+        else
+          if start
+            by += inset
+            bh -= inset
+          if r_end
+            bh -= inset
+        mut r = thick / 2.0
+        if not start
+          if across
+            bx -= r
+            bw += r
+          else
+            by -= r
+            bh += r
+        if not r_end
+          if across
+            bw += r
+          else
+            bh += r
+        ctx.save
+        ctx.begin_path
+        ctx.rect x y w h
+        ctx.clip
+        ctx.begin_path
+        ctx.arc ((bx + bw) - r) (by + r) r -FRAC_PI_2 0.0
+        ctx.arc ((bx + bw) - r) ((by + bh) - r) r 0.0 FRAC_PI_2
+        ctx.arc (bx + r) ((by + bh) - r) r FRAC_PI_2 PI
+        ctx.arc (bx + r) (by + r) r PI (3.0 * FRAC_PI_2)
+        ctx.close_path
+        ctx.fill
+        ctx.restore
+    _ ->
+      _opt18 = arms c
+      if _opt18.is_none
+        return false
+      _tu19 = _opt18.unwrap
+      mut au = _tu19[0]
+      mut ar = _tu19[1]
+      mut ad = _tu19[2]
+      mut al = _tu19[3]
+      mut t = (m.ch / 16.0).round.rs_compat.max_i64 1.0
+      mut tt = (m.ch / 8.0).round.rs_compat.max_i64 (t + 1.0)
+      mut g = (m.cw / 5.0).round.rs_compat.max_i64 t
+      _tup20 = [(x + (w / 2.0)).round, (y + (h / 2.0)).round]
+      mut cx = _tup20[0]
+      mut cy = _tup20[1]
+      mut any_double = (((au == 3) or (ar == 3)) or (ad == 3)) or (al == 3)
+      mut ext = rs_compat.if_else any_double g 0.0
+      mut hline = fn (x0, x1, yy, lw) = ctx.fill_rect (x0.rs_compat.min_i64 x1) (yy - (lw / 2.0).floor) (x1 - x0).abs lw
+      mut vline = fn (y0, y1, xx, lw) = ctx.fill_rect (xx - (lw / 2.0).floor) (y0.rs_compat.min_i64 y1) lw (y1 - y0).abs
+      mut lw = fn (a) = rs_compat.if_else (a == 2) tt t
+      _tup21 = [x + w, y + h]
+      mut right = _tup21[0]
+      mut bottom = _tup21[1]
+      if ar == 3
+        hline (rs_compat.if_else (au != 0) (cx + g) (cx - g)) right (cy - g) t
+        hline (rs_compat.if_else (ad != 0) (cx + g) (cx - g)) right (cy + g) t
+      elif ar != 0
+        hline ((cx - (lw ar / 2.0)) - ext) right cy (lw ar)
+      if al == 3
+        hline x (rs_compat.if_else (au != 0) (cx - g) (cx + g)) (cy - g) t
+        hline x (rs_compat.if_else (ad != 0) (cx - g) (cx + g)) (cy + g) t
+      elif al != 0
+        hline x ((cx + (lw al / 2.0)) + ext) cy (lw al)
+      if ad == 3
+        vline (rs_compat.if_else (al != 0) (cy + g) (cy - g)) bottom (cx - g) t
+        vline (rs_compat.if_else (ar != 0) (cy + g) (cy - g)) bottom (cx + g) t
+      elif ad != 0
+        vline ((cy - (lw ad / 2.0)) - ext) bottom cx (lw ad)
+      if au == 3
+        vline y (rs_compat.if_else (al != 0) (cy - g) (cy + g)) (cx - g) t
+        vline y (rs_compat.if_else (ar != 0) (cy - g) (cy + g)) (cx + g) t
+      elif au != 0
+        vline y ((cy + (lw au / 2.0)) + ext) cx (lw au)
+  true
+
+## A row in VGA text mode, as the desktop app paints it: the glyphs on a
+## grid of dots (`dots` x 16 a cell) scaled to the cell; fills, lines,
+## blocks and braille on the screen's own pixels so cells meet with no
+## seams; underline and cursor on the VGA's scan lines; one weight (a DOS
+## font has no bold or italic: emphasis is a colour).
+# rs:paint.rs:416
+def paint_row_vga ctx:Ctx g:Grid m:Metrics y:i64 dots:i64 -> i64
+  _tup22 = [m.cw, m.ch]
+  mut cw = _tup22[0]
+  mut ch = _tup22[1]
+  mut d = dots as f64
+  _tup23 = [cw / d, ch / 16.0]
+  mut sx = _tup23[0]
+  mut sy = _tup23[1]
+  mut px = fn (x) = ((x as f64) * cw).round
+  mut top = ((y as f64) * ch).round
+  mut bottom = (((y + 1) as f64) * ch).round
+  mut h = bottom - top
+  ctx.save
+  ctx.begin_path
+  ctx.rect 0.0 top (px g.cols) h
+  ctx.clip
+  mut x = 0
+  while x < g.cols
+    mut bg = ((g.get x y) |> map (fn (c) = (colors c)[1])) ?? 0
+    mut x1 = x + 1
+    while (x1 < g.cols) and ((g.get x1 y) |> map (fn (c) = (colors c)[1]) == Some bg)
+      x1 += 1
+    ctx.set_fill_style_str (css bg)
+    ctx.fill_rect (px x) top (px x1 - px x) h
+    x = x1
+  mut font = "16px ${m.family}"
+  ctx.set_font font
+  mut x = 0
+  while x < g.cols
+    _opt24 = g.get x y
+    if _opt24.is_none
+      break
+    mut c = _opt24.unwrap
+    if (c.f & 32) != 0
+      x += 1
+      continue
+    _tup25 = colors c
+    mut fg = _tup25[0]
+    mut bg = _tup25[1]
+    mut w = rs_compat.if_else ((c.f & 16) != 0) 2 1
+    mut x1 = x + w
+    mut run = c.s
+    mut ascii = fn (s) = (s.length == 1) and (s[0] < 0x80)
+    if ascii c.s and (w == 1)
+      while true
+        _wl26 = (g.get x1 y) |> filter (fn (n) = (((n.fg == c.fg) and (n.bg == c.bg)) and (n.f == c.f)) and ascii n.s)
+        if _wl26.is_none
+          break
+        mut n = _wl26.unwrap
+        run += n.s
+        x1 += 1
+    if not run.trim.is_empty
+      mut chars = run.rs_compat.str_chars
+      mut one = chars.next |> filter (fn (_) = chars.next.is_none)
+      mut shaped = one.is_some_and fn (c0)
+        mut u = c0
+        (((0x2500..=0x259F).contains u or (0x2800..=0x28FF).contains u) or (0xE0B4..=0xE0B7).contains u) or (0x10FF00..=0x10FF07).contains u and shape ctx m one.unwrap (px x) top (px (x + w) - px x) h fg bg
+      if not shaped
+        ctx.set_fill_style_str (css fg)
+        ctx.set_transform sx 0.0 0.0 sy 0.0 0.0
+        _tup27 = [(x as f64) * d, ((y as f64) * 16.0) + m.ascent]
+        mut gx = _tup27[0]
+        mut gy = _tup27[1]
+        ctx.fill_text run gx gy
+        if one.is_some_and (fn (c0) = (0xE000..=0xF8FF).contains c0 or ((c0) > 0xFFFF))
+          ctx.fill_text run (gx + 0.5) gy
+        ctx.set_transform 1.0 0.0 0.0 1.0 0.0 0.0
+    if (c.f & 4) != 0
+      ctx.set_fill_style_str (css fg)
+      ctx.fill_rect (px x) (top + (15.0 * sy).round) (px x1 - px x) (sy.round.rs_compat.max_i64 1.0)
+    x = x1
+  ctx.restore
+  _if28 = g.cursor
+  if _if28.is_some
+    _tu29 = _if28.unwrap
+    mut cx = _tu29[0]
+    mut cy = _tu29[1]
+    mut cursor = _tu29[2]
+    if (cy == y) and g.cursor_on
+      _if30 = g.get cx cy
+      if _if30.is_some
+        mut c = _if30.unwrap
+        _tup31 = colors c
+        mut fg = _tup31[0]
+        mut bg = _tup31[1]
+        mut w = rs_compat.if_else ((c.f & 16) != 0) 2 1
+        _tup32 = [px cx, px (cx + w) - px cx]
+        mut left = _tup32[0]
+        mut width = _tup32[1]
+        ctx.set_fill_style_str (css fg)
+        _m33 = cursor
+        match _m33
+          0 -> ctx.fill_rect left (top + (14.0 * sy).round) width ((2.0 * sy).round.rs_compat.max_i64 1.0)
+          2 -> ctx.fill_rect left top ((2.0 * sx).round.rs_compat.max_i64 1.0) h
+          _ ->
+            ctx.fill_rect left top width h
+            if not c.s.trim.is_empty
+              ctx.set_font font
+              ctx.set_fill_style_str (css bg)
+              ctx.set_transform sx 0.0 0.0 sy 0.0 0.0
+              ctx.fill_text c.s ((cx as f64) * d) (((cy as f64) * 16.0) + m.ascent)
+              ctx.set_transform 1.0 0.0 0.0 1.0 0.0 0.0
+

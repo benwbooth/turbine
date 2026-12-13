@@ -1,0 +1,2193 @@
+## Auto-ported from views.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import libc
+import text
+
+## The side bar and panel views: Explorer, Outline, Search, Source Control.
+## Anything that reads the disk or runs git does it on a worker thread and
+## hands the result back (`poll`), so the UI never waits on it.
+# use std::collections::{HashMap,HashSet}
+# use std::path::{Path,PathBuf}
+# use std::sync::mpsc::{Receiver,Sender,channel}
+# use std::time::{Duration,Instant}
+# use turbine_syntax::Symbol
+# use turbine_text::unicode::str_width
+# use turbine_ui::event::{Key,KeyEvent}
+# use turbine_ui::list::{ListView,Row}
+# use turbine_ui::theme::{Theme,vga}
+# use turbine_ui::{Canvas,CursorShape,Point,Rect}
+## Folders nobody wants to see or search.
+# rs:views.rs:17
+def skipped name:String -> bool
+  rs_compat.matches_pat name
+
+## Folders a search skips too (build output, dependencies).
+# rs:views.rs:22
+def bulky name:String -> bool
+  skipped name or rs_compat.matches_pat name
+
+# rs:views.rs:29
+struct LineInput
+  text: String
+  cursor: i64
+  anchor: Option[i64]
+
+def LineInput_default -> LineInput
+  LineInput
+    text: ""
+    cursor: 0
+    anchor: None
+
+## A text field's clipboard side: the workbench's Ctrl+C / X / V / A in
+## any field (one-line fields, the AI box).
+# trait TextEdit (rs:views.rs:39)
+## The byte range between `a` and `b`, whichever comes first.
+# rs:views.rs:49
+def ordered a:i64 b:i64 -> Array[i64]
+  [a.rs_compat.min_i64 b, a.rs_compat.max_i64 b]
+
+# --- impl LineInput (rs:views.rs:53) ---
+# rs:views.rs:54
+def LineInput_set inout self:LineInput t:String -> i64
+  self.text = t
+  self.cursor = self.text.length
+  self.anchor = None
+
+# rs:views.rs:61
+def LineInput_selection self:LineInput -> Option[Array[i64]]
+  (self.anchor |> filter (fn (a) = (a != self.cursor) and (a <= self.text.length))) |> map (fn (a) = ordered a self.cursor)
+
+# rs:views.rs:65
+def LineInput_delete_selection inout self:LineInput -> bool
+  _opt0 = self.selection
+  if _opt0.is_none
+    self.anchor = None
+    return false
+  _tu1 = _opt0.unwrap
+  mut a = _tu1[0]
+  mut b = _tu1[1]
+  self.text.replace_range (a..b) ""
+  self.cursor = a
+  self.anchor = None
+  true
+
+# rs:views.rs:78
+def LineInput_key inout self:LineInput k:KeyEvent -> bool
+  mut prev = fn (s, i) = s[0:i].char_indices.next_back.map_or 0 (fn (j, _) = j)
+  mut next = fn (s, i) = s[rs_compat.range_from i].rs_compat.str_chars.next.map_or i (fn (c) = i + c.len_utf8)
+  mut moving = rs_compat.matches_pat k.key
+  if moving
+    if k.mods.shift
+      self.anchor.get_or_insert self.cursor
+    else
+      _if2 = self.selection |> filter (fn (_) = rs_compat.matches_pat k.key)
+      if _if2.is_some
+        _tu3 = _if2.unwrap
+        mut a = _tu3[0]
+        mut b = _tu3[1]
+        self.anchor = None
+        self.cursor = rs_compat.if_else (k.key == Key.Left) a b
+        return true
+      else
+        self.anchor = None
+  _m4 = k.key
+  match _m4
+    Key.Char(c) ->
+      if not k.mods.ctrl and not k.mods.alt
+        self.delete_selection
+        self.text.insert self.cursor c
+        self.cursor += c.len_utf8
+    Key.Backspace ->
+      if self.selection.is_some
+        self.delete_selection
+    Key.Backspace ->
+      if self.cursor > 0
+        mut p = prev self.text self.cursor
+        self.text.replace_range (p..self.cursor) ""
+        self.cursor = p
+    Key.Delete ->
+      if self.cursor < self.text.length
+        mut n = next self.text self.cursor
+        self.text.replace_range (self.cursor..n) ""
+    Key.Left -> self.cursor = prev self.text self.cursor
+    Key.Right -> self.cursor = next self.text self.cursor
+    Key.Home -> self.cursor = 0
+    Key.End -> self.cursor = self.text.length
+    _ -> return false
+  true
+
+# rs:views.rs:122
+def LineInput_draw self:LineInput inout c:Canvas r:Rect theme:Theme focused:bool hint:String -> i64
+  mut s = theme.scheme
+  c.fill r " " s.input
+  mut fc = c.sub r
+  if self.text.is_empty and not hint.is_empty
+    fc.r_print (r.x + 1) r.y hint (turbine_ui_theme_Style_new s.editor_gutter.fg s.input.bg)
+  mut cursor = self.cursor.rs_compat.min_i64 self.text.length
+  mut before = str_width self.text[0:cursor]
+  mut skip = ((before - r.w) + 3).rs_compat.max_i64 0
+  _m5 = self.selection
+  match _m5
+    Some ->
+      _mb6 = _m5.unwrap
+      mut a = _mb6[0]
+      mut b = _mb6[1]
+      mut x = fc.r_print ((r.x + 1) - skip) r.y self.text[0:a] s.input
+      mut x = fc.r_print x r.y self.text[a:b] s.editor_selection
+      fc.r_print x r.y self.text[rs_compat.range_from b] s.input
+    None ->
+      fc.r_print ((r.x + 1) - skip) r.y self.text s.input
+  if focused
+    c.set_cursor (Point_new (((r.x + 1) + before) - skip) r.y) CursorShape.Bar
+
+# --- impl LineInput (rs:views.rs:149) ---
+# rs:views.rs:150
+def LineInput_select_all inout self:LineInput -> i64
+  self.anchor = Some 0
+  self.cursor = self.text.length
+
+# rs:views.rs:154
+def LineInput_selected_text self:LineInput -> Option[String]
+  self.selection |> map (fn (a, b) = self.text[a:b])
+
+# rs:views.rs:157
+def LineInput_take_selection inout self:LineInput -> Option[String]
+  mut t = self.selected_text?
+  self.delete_selection
+  Some t
+
+# rs:views.rs:162
+def LineInput_insert_text inout self:LineInput s:String -> i64
+  mut s = (s.replace ["\r\n", " "]).replace [["\n", "\r"], " "]
+  self.delete_selection
+  self.text.insert_str self.cursor s
+  self.cursor += s.length
+
+## The project's files as a tree: folders open and close in place, and the
+## folder listings are read in the background.
+# rs:views.rs:175
+struct Explorer
+  root: Path
+  extra: Array[Path]
+  names: Map[Path, String]
+  expanded: Array[Path]
+  unsaved: Array[Path]
+  closed_roots: Array[Path]
+  children: Map[Path, Array[Tuple[String, bool]]]
+  pending: Array[Path]
+  tx: Sender[Tuple[Path, Array[Tuple[String, bool]], Array[Tuple[Path, Meta]]]]
+  rx: Receiver[Tuple[Path, Array[Tuple[String, bool]], Array[Tuple[Path, Meta]]]]
+  meta: Map[Path, Meta]
+  sizes: Map[Path, Option[Array[i64]]]
+  size_tx: Sender[Tuple[Path, Array[i64]]]
+  size_rx: Receiver[Tuple[Path, Array[i64]]]
+  list: ListView
+  paths: Array[Tuple[Path, bool]]
+  refreshed: Instant
+  want: Option[Path]
+  show_hidden: bool
+  git: Map[Path, String]
+  git_rx: Option[Receiver[Tuple[Map[Path, String], Map[Path, String], Option[Map[Path, RepoInfo]]]]]
+  branches: Map[Path, String]
+  repos_changed: Array[Path]
+  repo_info: Map[Path, RepoInfo]
+  repos_checked: Option[Instant]
+
+def Explorer_default -> Explorer
+  Explorer
+    root: ""
+    extra: []
+    expanded: []
+    unsaved: []
+    closed_roots: []
+    pending: []
+    paths: []
+    want: None
+    show_hidden: false
+    git_rx: None
+    repos_changed: []
+    repos_checked: None
+
+## A repository's status in a few numbers (git status --porcelain=v2
+## --branch, and its last commit).
+# rs:views.rs:223
+struct RepoInfo
+  upstream: Option[String]
+  ahead: i64
+  behind: i64
+  staged: i64
+  changed: i64
+  untracked: i64
+  conflicts: i64
+  last: Option[Array[String]]
+
+def RepoInfo_default -> RepoInfo
+  RepoInfo
+    upstream: None
+    ahead: 0
+    behind: 0
+    staged: 0
+    changed: 0
+    untracked: 0
+    conflicts: 0
+    last: None
+
+# --- impl RepoInfo (rs:views.rs:235) ---
+# rs:views.rs:236
+def RepoInfo_dirty self:RepoInfo -> bool
+  (((self.staged + self.changed) + self.untracked) + self.conflicts) > 0
+
+# rs:views.rs:241
+def RepoInfo_parse status:String -> RepoInfo
+  mut r = RepoInfo_default
+  for l in status.lines
+    _if7 = l.rs_compat.str_strip_prefix "# branch.upstream "
+    if _if7.is_some
+      mut u = _if7.unwrap
+      r.upstream = Some u
+    else
+      _if8 = l.rs_compat.str_strip_prefix "# branch.ab "
+      if _if8.is_some
+        mut ab = _if8.unwrap
+        for w in ab.split_whitespace
+          _if9 = w.rs_compat.str_strip_prefix "+"
+          if _if9.is_some
+            mut n = _if9.unwrap
+            r.ahead = n.parse ?? 0
+          else
+            _if10 = w.rs_compat.str_strip_prefix "-"
+            if _if10.is_some
+              mut n = _if10.unwrap
+              r.behind = n.parse ?? 0
+      elif l.starts_with "1 " or l.starts_with "2 "
+        mut xy = l[rs_compat.range_from 2].rs_compat.str_chars.take 2
+        if xy.first.is_some_and (fn (c) = c != ".")
+          r.staged += 1
+        if (xy.get 1).is_some_and (fn (c) = c != ".")
+          r.changed += 1
+      elif l.starts_with "u "
+        r.conflicts += 1
+      elif l.starts_with "? "
+        r.untracked += 1
+  r
+
+# rs:views.rs:272
+def RepoInfo_describe self:RepoInfo branch:String -> Array[String]
+  mut lines = []
+  mut head = "Git branch $branch"
+  _m11 = self.upstream
+  match _m11
+    Some ->
+      mut u = _m11.unwrap
+      head += " → $u"
+      mut n = fn (k) = rs_compat.if_else (k == 1) "1 commit" "$k commits"
+      _m12 = [self.ahead, self.behind]
+      match _m12
+        _ ->
+          if (_m12[0] == 0) and (_m12[1] == 0)
+            head += ", up to date"
+        _ ->
+          mut a = _m12[0]
+          if (_m12[1] == 0)
+            head += ", ${n a} ahead (not pushed)"
+        _ ->
+          mut b = _m12[1]
+          if (_m12[0] == 0)
+            head += ", ${n b} behind (not pulled)"
+        _ ->
+          mut a = _m12[0]
+          mut b = _m12[1]
+          head += ", ${n a} ahead and $b behind"
+    None -> head += " (not pushed anywhere)"
+  lines.push head
+  if self.dirty
+    mut parts = []
+    for _for13 in [[self.conflicts, "in conflict"], [self.staged, "staged"], [self.changed, "changed"], [self.untracked, "new (untracked)"]]
+      mut k = _for13[0]
+      mut what = _for13[1]
+      if k > 0
+        parts.push "$k $what"
+    lines.push ("Not committed: " + (parts.join ", ") + "")
+  else
+    lines.push "Nothing to commit"
+  _if14 = self.last
+  if _if14.is_some
+    _tu15 = _if14.unwrap
+    mut subject = _tu15[0]
+    mut when = _tu15[1]
+    lines.push "Last commit $when: $subject"
+  lines
+
+## A listed file's details.
+# rs:views.rs:309
+struct Meta
+  size: i64
+  modified: Option[SystemTime]
+  mode: i64
+  link: Option[Path]
+
+def Meta_default -> Meta
+  Meta
+    size: 0
+    modified: None
+    mode: 0
+    link: None
+
+## A listed entry's details (where a link leads: read here only on this
+## machine).
+# rs:views.rs:319
+def meta_of e:Entry -> Meta
+  mut link = ((e.meta.is_symlink and turbine_host_fs_local).then (fn () = (read_link e.path).ok)).flatten
+  Meta
+    size: e.meta.len
+    modified: e.meta.modified
+    mode: (e.meta.mode ?? 0)
+    link: link
+
+## 1.2 KB, 3.4 MB (powers of 1024).
+# rs:views.rs:325
+def human_size n:i64 -> String
+  mut units = ["bytes", "KB", "MB", "GB", "TB"]
+  mut v = n as f64
+  mut u = 0
+  while (v >= 1024.0) and ((u + 1) < units.length)
+    v /= 1024.0
+    u += 1
+  if u == 0
+    "$n bytes"
+  elif v < 10.0
+    "$v ${units[u]}"
+  else
+    "$v ${units[u]}"
+
+## A time as the local date and time (2026-11-27 10:41).
+# rs:views.rs:337
+def local_time t:SystemTime -> String
+  mut secs = ((t.duration_since UNIX_EPOCH) |> map (fn (d) = d.as_secs)) ?? 0
+  mut tm: tm = rs_compat.zeroed
+  if (libc.localtime_r secs tm).is_null
+    return ""
+  "${tm.tm_year + 1900}-${tm.tm_mon + 1}-${tm.tm_mday} ${tm.tm_hour}:${tm.tm_min}"
+
+## rwxr-xr-x.
+# rs:views.rs:348
+def perms mode:i64 -> String
+  mut s = ""
+  for shift in [6, 3, 0]
+    mut b = (mode >> shift) & 7
+    s.push (rs_compat.if_else ((b & 4) != 0) "r" "-")
+    s.push (rs_compat.if_else ((b & 2) != 0) "w" "-")
+    s.push (rs_compat.if_else ((b & 1) != 0) "x" "-")
+  s
+
+# --- impl Explorer (rs:views.rs:359) ---
+# rs:views.rs:360
+def Explorer_new root:Path -> Explorer
+  _tup16 = channel
+  mut tx = _tup16[0]
+  mut rx = _tup16[1]
+  _tup17 = channel
+  mut size_tx = _tup17[0]
+  mut size_rx = _tup17[1]
+  mut e = Explorer
+    root: root
+    extra: []
+    names: (Dict {})
+    expanded: (HashSet_from [root])
+    unsaved: []
+    closed_roots: (Set {})
+    children: (Dict {})
+    pending: (Set {})
+    tx: tx
+    rx: rx
+    meta: (Dict {})
+    sizes: (Dict {})
+    size_tx: size_tx
+    size_rx: size_rx
+    list: ListView_new
+    paths: []
+    refreshed: rs_compat.now
+    want: None
+    show_hidden: false
+    git: (Dict {})
+    git_rx: None
+    branches: (Dict {})
+    repos_changed: (Set {})
+    repo_info: (Dict {})
+    repos_checked: None
+  e.request root
+  e.read_git
+  e.rebuild
+  e
+
+# rs:views.rs:402
+def Explorer_waiting root:Path -> Explorer
+  _tup18 = channel
+  mut tx = _tup18[0]
+  mut rx = _tup18[1]
+  _tup19 = channel
+  mut size_tx = _tup19[0]
+  mut size_rx = _tup19[1]
+  mut e = Explorer_new PathBuf_new
+  e.root = root
+  e.expanded = HashSet_from [root]
+  e.children.clear
+  e.pending.clear
+  e.git_rx = None
+  [e.tx, e.rx, e.size_tx, e.size_rx] = [tx, rx, size_tx, size_rx]
+  e.rebuild
+  e
+
+# rs:views.rs:417
+def Explorer_rebuild_now inout self:Explorer -> i64
+  self.rebuild
+
+# rs:views.rs:421
+def Explorer_set_root inout self:Explorer root:Path -> i64
+  if root != self.root
+    mut hidden = self.show_hidden
+    self = Explorer_new root
+    self.show_hidden = hidden
+
+# rs:views.rs:431
+def Explorer_count_size inout self:Explorer dir:Path -> i64
+  self.sizes.insert dir.to_path_buf None
+  self.rebuild
+  mut tx = self.size_tx
+  mut dir = dir.to_path_buf
+  spawn fn ()
+    if not turbine_host_fs_local
+      _tup20 = [0, 0]
+      mut bytes = _tup20[0]
+      mut files = _tup20[1]
+      mut stack = [dir]
+      while true
+        _wl21 = stack.pop
+        if _wl21.is_none
+          break
+        mut d = _wl21.unwrap
+        for e in (turbine_host_fs_read_dir d).unwrap_or_default
+          if e.meta.is_dir and not e.meta.is_symlink
+            stack.push e.path
+          else
+            bytes += e.meta.len
+            files += 1
+      tx.send [dir, [bytes, files]]
+      return 0
+    mut dev = ((symlink_metadata dir) |> map (fn (m) = m.dev)) ?? 0
+    _tup22 = [0, 0]
+    mut bytes = _tup22[0]
+    mut files = _tup22[1]
+    mut stack = [dir]
+    while true
+      _wl23 = stack.pop
+      if _wl23.is_none
+        break
+      mut d = _wl23.unwrap
+      _opt24 = read_dir d
+      if _opt24.is_none
+        continue
+      mut rd = _opt24.unwrap
+      for e in rd.flatten
+        _opt25 = e.metadata
+        if _opt25.is_none
+          continue
+        mut m = _opt25.unwrap
+        if m.is_dir
+          if m.dev == dev
+            stack.push e.path
+        else
+          bytes += m.blocks * 512
+          files += 1
+    tx.send [dir, [bytes, files]]
+
+# rs:views.rs:479
+def Explorer_describe self:Explorer i:i64 -> Option[String]
+  if self.is_up i
+    return Some "Up to ${self.root.parent?.display}"
+  _tup26 = self.paths.get i?
+  mut p = _tup26[0]
+  mut is_dir = _tup26[1]
+  mut lines = [p.display]
+  mut facts: Array[String] = []
+  _if27 = self.meta.get p
+  if _if27.is_some
+    mut m = _if27.unwrap
+    if is_dir
+      mut n = (self.children.get p) |> map (fn (k) = k.length)
+      facts.push (match_expr n)
+    else
+      mut kind = ((turbine_syntax_detect (Some p) "") |> map (fn (l) = "${turbine_syntax_label l} file")).unwrap_or_else (fn () = match_expr (crate_filekind_kind_by_name p))
+      facts.push kind
+      facts.push (human_size m.size)
+    _if28 = m.modified
+    if _if28.is_some
+      mut t = _if28.unwrap
+      facts.push "modified ${local_time t}"
+    facts.push (perms m.mode)
+    _if29 = m.link
+    if _if29.is_some
+      mut l = _if29.unwrap
+      lines.push "Link to ${l.display}"
+  elif is_dir
+    facts.push "Folder"
+  if not facts.is_empty
+    lines.push (facts.join "  ·  ")
+  if is_dir
+    _m30 = self.sizes.get p
+    match _m30
+      Some -> lines.push ("Size: ${human_size b} in $f file" + (rs_compat.if_else (f == 1) "" "s") + "")
+      Some ->
+        mut None = _m30.unwrap
+        lines.push "Size: counting…"
+      None -> lines.push "Right-click > Calculate Size for its whole size"
+  _if31 = self.branches.get p
+  if _if31.is_some
+    mut b = _if31.unwrap
+    _m32 = self.repo_info.get p
+    match _m32
+      Some ->
+        mut info = _m32.unwrap
+        lines.extend (info.describe b)
+      None -> lines.push "Git branch $b (status: looking…)"
+  _if33 = self.git.get p
+  if _if33.is_some
+    mut code = _if33.unwrap
+    lines.push "Git: ${match_expr code}"
+  Some (lines.join "\n")
+
+# rs:views.rs:548
+def Explorer_restore_expanded inout self:Explorer dirs:IntoIterator[Path] -> i64
+  for d in dirs
+    if (self.roots.any (fn (r) = d.starts_with r) and turbine_host_fs_is_dir d) and self.expanded.insert d
+      self.request d
+
+# rs:views.rs:556
+def Explorer_request inout self:Explorer dir:Path -> i64
+  if not (self.pending.insert dir.to_path_buf)
+    return 0
+  mut tx = self.tx
+  mut dir = dir.to_path_buf
+  spawn fn ()
+    mut entries = (turbine_host_fs_read_dir dir).unwrap_or_default |> filter (fn (e) = not (skipped e.name))
+    mut v: Array[Tuple[String, bool]] = entries |> map (fn (e) = [e.name, e.meta.is_dir])
+    v.sort_by (fn (a, b) = (b[1].cmp a[1]).then_with (fn () = a[0].to_lower.cmp b[0].to_lower))
+    mut metas = entries |> map (fn (e) = [e.path, meta_of e])
+    tx.send [dir, v, metas]
+
+# rs:views.rs:574
+def Explorer_repo_branch dir:Path -> Option[String]
+  mut git = dir.join ".git"
+  mut head_dir = rs_compat.if_else (turbine_host_fs_is_dir git) git (Path (((turbine_host_fs_read_to_string git).ok?).rs_compat.str_strip_prefix "gitdir:"?).trim)
+  mut head = (turbine_host_fs_read_to_string (head_dir.join "HEAD")).ok?
+  mut head = head.trim
+  Some (match_expr (head.rs_compat.str_strip_prefix "ref: refs/heads/"))
+
+# rs:views.rs:591
+def Explorer_read_git inout self:Explorer -> i64
+  if self.git_rx.is_some
+    return 0
+  _tup34 = channel
+  mut tx = _tup34[0]
+  mut rx = _tup34[1]
+  self.git_rx = Some rx
+  mut roots = self.roots
+  mut expanded = self.expanded
+  mut check_all = self.repos_checked.is_none_or (fn (t) = t.elapsed > rs_compat.Duration_from_secs 30)
+  if check_all
+    self.repos_checked = Some rs_compat.now
+  spawn fn ()
+    mut out = Dict {}
+    mut branches = Dict {}
+    mut repos: Array[Path] = []
+    mut tops: Array[Path] = []
+    for root in roots
+      mut top = (((((turbine_host_command "git").arg "-C").arg root.to_string_lossy).args ["rev-parse", "--show-toplevel"]).output.ok |> filter (fn (o) = o.status.success)) |> map (fn (o) = turbine_host_host_path (String_from_utf8_lossy o.stdout).trim)
+      _m35 = top
+      match _m35
+        Some ->
+          mut t = _m35.unwrap
+          tops.push t
+        None ->
+          for e in (turbine_host_fs_read_dir root).unwrap_or_default
+            if not e.meta.is_dir
+              continue
+            _opt36 = Explorer_repo_branch e.path
+            if _opt36.is_none
+              continue
+            mut b = _opt36.unwrap
+            branches.insert e.path b
+            repos.push e.path
+            if expanded.contains e.path
+              tops.push e.path
+    for top in tops
+      if true
+        _if37 = ((((turbine_host_command "git").arg "-C").arg top.to_string_lossy).args ["status", "--porcelain=v1", "-z", "--untracked-files=normal", "--ignored=matching"]).output
+        if _if37.is_some
+          mut o = _if37.unwrap
+          for _for38 in crate_filetypes_parse_git_status (String_from_utf8_lossy o.stdout)
+            mut path = _for38[0]
+            mut code = _for38[1]
+            mut p = top.join path
+            if code == "I"
+              out.insert p code
+              continue
+            mut d = p.parent
+            while true
+              _wl39 = d
+              if _wl39.is_none
+                break
+              mut x = _wl39.unwrap
+              if not (x.starts_with top)
+                break
+              (out.entry x.to_path_buf).or_insert "•"
+              d = x.parent
+            out.insert p code
+    mut changed = (check_all and not repos.is_empty).then fn ()
+      mut found = rs_compat.default_new (Dict {})
+      mut next = rs_compat.atomic_new 0
+      scope fn (s)
+        for _ in 0..4
+          s.spawn (fn () = loop)
+          if true
+            mut i = next.fetch_add 1 0
+            _opt40 = repos.get i
+            if _opt40.is_none
+              break
+            mut r = _opt40.unwrap
+            mut git = fn (args) = (((((turbine_host_command "git").arg "-C").arg r.to_string_lossy).args args).output.ok |> filter (fn (o) = o.status.success)) |> map (fn (o) = (String_from_utf8_lossy o.stdout).into_owned)
+            _opt41 = git ["status", "--porcelain=v2", "--branch", "--untracked-files=normal", "--ignore-submodules"]
+            if _opt41.is_none
+              continue
+            mut st = _opt41.unwrap
+            mut info = RepoInfo_parse st
+            info.last = (git ["log", "-1", "--format=%s%x00%cr"]).and_then (fn (l) = (l.trim_end.split_once "\0") |> map (fn (s, w) = [s, w]))
+            found.lock.unwrap.insert r info
+          )
+      found.into_inner.unwrap
+    tx.send [out, branches, changed]
+
+# rs:views.rs:679
+def Explorer_poll inout self:Explorer shown:bool -> bool
+  mut changed = false
+  while true
+    _wl42 = self.size_rx.try_recv
+    if _wl42.is_none
+      break
+    _wt43 = _wl42.unwrap
+    mut dir = _wt43[0]
+    mut size = _wt43[1]
+    self.sizes.insert dir (Some size)
+    changed = true
+  while true
+    _wl44 = self.rx.try_recv
+    if _wl44.is_none
+      break
+    _wt45 = _wl44.unwrap
+    mut dir = _wt45[0]
+    mut v = _wt45[1]
+    mut metas = _wt45[2]
+    self.pending.remove dir
+    self.meta.extend metas
+    if self.children.get dir != Some v
+      self.children.insert dir v
+      changed = true
+  _if46 = self.git_rx
+  if _if46.is_some
+    mut rx = _if46.unwrap
+    _if47 = rx.try_recv
+    if _if47.is_some
+      _tu48 = _if47.unwrap
+      mut g = _tu48[0]
+      mut b = _tu48[1]
+      mut c = _tu48[2]
+      self.git_rx = None
+      _if49 = c
+      if _if49.is_some
+        mut info = _if49.unwrap
+        mut c = (info |> filter (fn (_, i) = i.dirty)) |> map (fn (p, _) = p)
+        if c != self.repos_changed
+          self.repos_changed = c
+          changed = true
+        self.repo_info = info
+      if (g != self.git) or (b != self.branches)
+        self.git = g
+        self.branches = b
+        changed = true
+  if shown and (self.refreshed.elapsed > rs_compat.Duration_from_secs 3)
+    self.refreshed = rs_compat.now
+    for d in self.expanded
+      self.request d
+    self.read_git
+  if changed
+    self.rebuild
+  changed
+
+# rs:views.rs:724
+def Explorer_rebuild inout self:Explorer -> i64
+  mut rows = []
+  mut paths = []
+  _if50 = [self.root.parent, self.extra.is_empty]
+  if (_if50[0].is_some)
+    mut parent = _if50[0].unwrap
+    mut true = _if50[1]
+    rows.push (((Row_new "..").glyph (crate_filetypes_icon ".." true false)).fg turbine_ui_theme_vga_LIGHT_CYAN).bold
+    paths.push [parent.to_path_buf, true]
+  for root in self.roots
+    mut name = ((self.names.get root).or_else (fn () = root.file_name |> map (fn (n) = n.to_string_lossy.into_owned))).unwrap_or_else (fn () = root.display)
+    mut open = not (self.closed_roots.contains root)
+    rows.push ((Row_new name).heading.icon (rs_compat.if_else open "▾" "▸"))
+    paths.push [root, true]
+    if open
+      self.walk root 0 rows paths
+  self.paths = paths
+  self.list.set_rows rows
+  _if51 = self.want
+  if _if51.is_some
+    mut w = _if51.unwrap
+    _if52 = self.paths.position (fn (p, _) = p == w)
+    if _if52.is_some
+      mut i = _if52.unwrap
+      self.list.select i
+      self.want = None
+
+# rs:views.rs:756
+def Explorer_set_unsaved inout self:Explorer paths:Array[Path] -> i64
+  if paths != self.unsaved
+    self.unsaved = paths
+    self.rebuild
+
+# rs:views.rs:765
+def Explorer_unsaved_under self:Explorer dir:Path -> Array[Tuple[String, bool]]
+  mut out: Array[Tuple[String, bool]] = []
+  for u in self.unsaved
+    _opt53 = u.rs_compat.str_strip_prefix dir
+    if _opt53.is_none
+      continue
+    mut rest = _opt53.unwrap
+    mut parts = rest.components
+    _opt54 = parts.next
+    if _opt54.is_none
+      continue
+    mut first = _opt54.unwrap
+    mut name = first.as_os_str.to_string_lossy.into_owned
+    mut is_dir = parts.next.is_some
+    if not (out.any (fn (n, _) = n == name))
+      out.push [name, is_dir]
+  out
+
+# rs:views.rs:780
+def Explorer_walk self:Explorer dir:Path depth:i64 inout rows:Array[Row] inout paths:Array[Tuple[Path, bool]] -> i64
+  mut extra = self.unsaved_under dir
+  mut listed = self.children.get dir
+  if listed.is_none and extra.is_empty
+    if self.pending.contains dir
+      rows.push ((Row_new "…").indent (depth + 1))
+      paths.push [dir.to_path_buf, true]
+    return 0
+  mut kids: Array[Tuple[String, bool]] = listed.unwrap_or_default
+  mut on_disk = kids |> map (fn (n, _) = n)
+  for e in extra
+    if not (on_disk.contains e[0])
+      kids.push e
+  kids.sort_by (fn (a, b) = (b[1].cmp a[1]).then_with (fn () = a[0].to_lower.cmp b[0].to_lower))
+  for _for55 in kids
+    mut name = _for55[0]
+    mut is_dir = _for55[1]
+    mut unsaved = not (on_disk.contains name)
+    if not self.show_hidden and name.starts_with "."
+      continue
+    mut p = dir.join name
+    mut open = self.expanded.contains p
+    mut icon = rs_compat.if_else is_dir (rs_compat.if_else open "▾" "▸") " "
+    mut row = ((((Row_new name).indent depth).icon icon).glyph (crate_filetypes_icon name is_dir open)).fg (crate_filetypes_colour name is_dir)
+    if is_dir
+      row = row.bold
+    mut ignored = (p.ancestors.take_while (fn (a) = a.starts_with self.root or self.extra.any (fn (e) = a.starts_with e))).any (fn (a) = self.git.get a == Some "I")
+    if ignored
+      row = row.fg vga.DARK_GRAY
+    else
+      _if56 = self.git.get p
+      if _if56.is_some
+        mut code = _if56.unwrap
+        _tup57 = crate_filetypes_git_badge code
+        mut b = _tup57[0]
+        mut c = _tup57[1]
+        row = row.badge b c
+        if not is_dir
+          row = row.fg c
+    _if58 = self.branches.get p
+    if _if58.is_some
+      mut b = _if58.unwrap
+      row = row.detail "⎇ $b"
+      if self.repos_changed.contains p and not (self.git.contains_key p)
+        _tup59 = crate_filetypes_git_badge "•"
+        mut badge = _tup59[0]
+        mut c = _tup59[1]
+        row = row.badge badge c
+    _m60 = self.sizes.get p
+    match _m60
+      Some -> row = row.detail (human_size bytes)
+      Some ->
+        mut None = _m60.unwrap
+        row = row.detail "…"
+      None ->
+        0
+    if unsaved
+      row = (row.fg vga.DARK_GRAY).detail (rs_compat.if_else is_dir "new" "unsaved")
+    rows.push row
+    paths.push [p, is_dir]
+    if is_dir and (open or unsaved)
+      self.walk p (depth + 1) rows paths
+
+# rs:views.rs:853
+def Explorer_user_selected inout self:Explorer -> i64
+  self.want = None
+
+# rs:views.rs:857
+def Explorer_path_at self:Explorer i:i64 -> Option[Tuple[Path, bool]]
+  self.paths.get i
+
+# rs:views.rs:861
+def Explorer_set_show_hidden inout self:Explorer on:bool -> i64
+  self.show_hidden = on
+  self.rebuild
+
+# rs:views.rs:867
+def Explorer_refresh_all inout self:Explorer -> i64
+  self.refreshed = rs_compat.now
+  for d in self.expanded
+    self.request d
+  self.read_git
+
+# rs:views.rs:876
+def Explorer_collapse_all inout self:Explorer -> i64
+  self.expanded = HashSet_from [self.root]
+  self.rebuild
+  self.list.select 0
+
+# rs:views.rs:883
+def Explorer_toggle inout self:Explorer dir:Path -> i64
+  if self.roots.any (fn (r) = r == dir)
+    if not (self.closed_roots.remove dir)
+      self.closed_roots.insert dir.to_path_buf
+    self.rebuild
+    return 0
+  if not (self.expanded.remove dir)
+    self.expanded.insert dir.to_path_buf
+    self.request dir
+  self.rebuild
+
+# rs:views.rs:901
+def Explorer_file_at self:Explorer i:i64 -> Option[Path]
+  ((self.paths.get i) |> filter (fn (_, dir) = not dir)) |> map (fn (p, _) = p)
+
+# rs:views.rs:906
+def Explorer_is_up self:Explorer i:i64 -> bool
+  ((i == 0) and self.root.parent.is_some) and self.extra.is_empty
+
+# rs:views.rs:911
+def Explorer_root_row self:Explorer -> i64
+  usize_from (self.root.parent.is_some and self.extra.is_empty)
+
+# rs:views.rs:916
+def Explorer_roots self:Explorer -> Array[Path]
+  (once self.root).chain self.extra
+
+# rs:views.rs:921
+def Explorer_is_root_row self:Explorer i:i64 -> bool
+  (self.paths.get i).is_some_and (fn (p, _) = self.roots.contains p)
+
+# rs:views.rs:926
+def Explorer_add_root inout self:Explorer dir:Path -> i64
+  if (dir == self.root) or self.extra.contains dir
+    return 0
+  self.extra.push dir
+  self.expanded.insert dir
+  self.request dir
+  self.git_rx = None
+  self.read_git
+  self.rebuild
+
+# rs:views.rs:939
+def Explorer_remove_root inout self:Explorer dir:Path -> i64
+  self.extra.retain (fn (d) = d != dir)
+  self.rebuild
+
+# rs:views.rs:944
+def Explorer_activate inout self:Explorer i:i64 -> Option[Path]
+  if self.is_up i
+    return None
+  _tup61 = self.paths.get i?
+  mut p = _tup61[0]
+  mut dir = _tup61[1]
+  if dir
+    self.toggle p
+    None
+  else
+    Some p
+
+# rs:views.rs:958
+def Explorer_collapse inout self:Explorer i:i64 -> i64
+  _opt62 = self.paths.get i
+  if _opt62.is_none
+    return 0
+  _tu63 = _opt62.unwrap
+  mut p = _tu63[0]
+  mut dir = _tu63[1]
+  if self.is_root_row i
+    if not (self.closed_roots.contains p)
+      self.toggle p
+    return 0
+  if (dir and self.expanded.contains p) and (p != self.root)
+    self.toggle p
+  else
+    _if64 = p.parent
+    if _if64.is_some
+      mut parent = _if64.unwrap
+      _if65 = self.paths.position (fn (q, _) = q == parent)
+      if _if65.is_some
+        mut j = _if65.unwrap
+        self.list.select j
+
+# rs:views.rs:975
+def Explorer_expand inout self:Explorer i:i64 -> i64
+  if self.is_root_row i
+    mut p = self.paths[i][0]
+    if self.closed_roots.contains p
+      self.toggle p
+    return 0
+  _if66 = self.paths.get i
+  if _if66.is_some
+    _tu67 = _if66.unwrap
+    mut p = _tu67[0]
+    mut true = _tu67[1]
+    if not (self.expanded.contains p)
+      self.toggle p
+
+# rs:views.rs:991
+def Explorer_expand_path inout self:Explorer dir:Path -> i64
+  _opt68 = dir.rs_compat.str_strip_prefix self.root
+  if _opt68.is_none
+    return 0
+  mut rel = _opt68.unwrap
+  mut d = self.root
+  for c in rel.components
+    d.push c
+    if self.expanded.insert d
+      self.request d
+  self.want = Some dir.to_path_buf
+  self.rebuild
+
+# rs:views.rs:1005
+def Explorer_reveal inout self:Explorer file:Path -> i64
+  _if69 = self.roots.rs_compat.str_find (fn (r) = file.starts_with r)
+  if _if69.is_some
+    mut r = _if69.unwrap
+    if self.closed_roots.remove r
+      self.rebuild
+  _opt70 = file.rs_compat.str_strip_prefix self.root
+  if _opt70.is_none
+    return 0
+  mut rel = _opt70.unwrap
+  mut d = self.root
+  mut parts = rel.components
+  for c in parts[0:parts.length.rs_compat.saturating_sub 1]
+    d.push c
+    if self.expanded.insert d
+      self.request d
+  self.want = Some file.to_path_buf
+  self.rebuild
+
+## The active editor's definitions, worked out in the background.
+# rs:views.rs:1029
+struct Outline
+  list: ListView
+  lines: Array[i64]
+  shown: Option[Array[i64]]
+  asked: Option[Array[i64]]
+  asked_at: Option[Instant]
+  tx: Sender[Tuple[i64, i64, Option[Array[Symbol]]]]
+  rx: Receiver[Tuple[i64, i64, Option[Array[Symbol]]]]
+
+def Outline_default -> Outline
+  Outline
+    lines: []
+    shown: None
+    asked: None
+    asked_at: None
+
+# --- impl Outline (rs:views.rs:1042) ---
+# rs:views.rs:1043
+def Outline_default -> Outline
+  _tup71 = channel
+  mut tx = _tup71[0]
+  mut rx = _tup71[1]
+  Outline
+    list: ListView_new
+    lines: []
+    shown: None
+    asked: None
+    asked_at: None
+    tx: tx
+    rx: rx
+
+# rs:views.rs:1049
+def symbol_icon kind:String -> String
+  _m72 = kind
+  match _m72
+    "function" -> "ƒ"
+    "class" -> "■"
+    "enum" -> "≡"
+    "trait" -> "♦"
+    "impl" -> "◘"
+    "module" -> "§"
+    "type" -> "τ"
+    "constant" -> "π"
+    "heading" -> "#"
+    _ -> "∙"
+
+## A symbol's colour by kind, as the code's colours have them (functions
+## light cyan, types light red, constants magenta, modules yellow).
+# rs:views.rs:1066
+def symbol_colour kind:String -> Color
+  _m73 = kind
+  match _m73
+    "function" -> LIGHT_CYAN
+    "class" -> LIGHT_RED
+    "impl" -> YELLOW
+    "constant" -> LIGHT_MAGENTA
+    "heading" -> YELLOW
+    _ -> LIGHT_GREEN
+
+# --- impl Outline (rs:views.rs:1078) ---
+# rs:views.rs:1080
+def Outline_update inout self:Outline win:i64 version:i64 lang:Option[String] text:Any -> i64
+  mut version = version.wrapping_mul 2 + u64_from lang.is_some
+  mut key = Some [win, version]
+  if self.asked == key
+    return 0
+  mut same_file = self.asked.is_some_and (fn (w, _) = w == win)
+  if same_file and self.asked_at.is_some_and (fn (t) = t.elapsed < rs_compat.Duration_from_millis 300)
+    return 0
+  self.asked = key
+  self.asked_at = Some rs_compat.now
+  _opt74 = lang |> map str_to_string
+  if _opt74.is_none
+    self.lines.clear
+    self.list.set_rows [Row_new "No outline for this file"]
+    self.shown = key
+    return 0
+  mut lang = _opt74.unwrap
+  mut text = text
+  mut tx = self.tx
+  spawn fn ()
+    mut syms = turbine_syntax_symbols lang text (rs_compat.Duration_from_millis 500)
+    tx.send [win, version, syms]
+
+# rs:views.rs:1109
+def Outline_clear inout self:Outline -> i64
+  self.asked = None
+  self.shown = None
+  self.lines.clear
+  self.list.set_rows []
+
+# rs:views.rs:1116
+def Outline_poll inout self:Outline -> bool
+  mut changed = false
+  while true
+    _wl75 = self.rx.try_recv
+    if _wl75.is_none
+      break
+    _wt76 = _wl75.unwrap
+    mut win = _wt76[0]
+    mut version = _wt76[1]
+    mut syms = _wt76[2]
+    if self.asked != Some [win, version]
+      continue
+    self.shown = Some [win, version]
+    mut syms = syms.unwrap_or_default
+    self.lines = syms |> map (fn (s) = s.line)
+    mut rows = rs_compat.if_else syms.is_empty [Row_new "No symbols found"] (syms |> map (fn (s) = ((((Row_new s.name).indent s.depth).icon (symbol_icon s.kind)).fg (symbol_colour s.kind)).detail "${s.line + 1}"))
+    self.list.set_rows rows
+    changed = true
+  changed
+
+# rs:views.rs:1137
+def Outline_shows self:Outline win:i64 -> bool
+  self.shown.is_some_and (fn (w, _) = w == win)
+
+# rs:views.rs:1142
+def Outline_chain self:Outline line:i64 -> Array[Tuple[String, String, i64]]
+  mut stack: Array[Tuple[i64, String, String, i64]] = []
+  for _for77 in self.list.rows.zip self.lines
+    mut row = _for77[0]
+    mut l = _for77[1]
+    if l > line
+      break
+    (stack.retain (fn (d, ) = rs_compat.range_full) | d) < row.indent
+    )
+    stack.push [row.indent, row.icon, row.text, l]
+  stack |> map (fn (_, i, n, l) = [i, n, l])
+
+# rs:views.rs:1155
+def Outline_follow inout self:Outline line:i64 -> i64
+  _if78 = self.lines.rposition (fn (l) = l <= line)
+  if _if78.is_some
+    mut i = _if78.unwrap
+    if self.list.selected != i
+      self.list.select i
+
+## Find in Files, as VS Code's: the query (with Match Case, Whole Word
+## and Regular Expression toggles), Replace, files to include and to
+## exclude (globs, commas between), over the results grouped by file.
+# rs:views.rs:1169
+struct Search
+  query: LineInput
+  replace: LineInput
+  include: LineInput
+  exclude: LineInput
+  case: bool
+  word: bool
+  regex: bool
+  field: i64
+  list: ListView
+  hits: Array[Option[Tuple[Path, i64]]]
+  in_field: bool
+  status: String
+  rx: Option[Receiver[Array[Hit]]]
+  started: Option[Instant]
+
+def Search_default -> Search
+  Search
+    case: false
+    word: false
+    regex: false
+    field: 0
+    hits: []
+    in_field: false
+    status: ""
+    rx: None
+    started: None
+
+## A search result: the file, its line, the line's text, its syntax
+## colours and where the query is in it (byte ranges).
+# type Hit = Tuple[Path, i64, String, Array[Array[i64]], Array[Array[i64]]]
+## Results coloured as the editor colours code, and the query marked in
+## them (case-insensitively). Runs on the search's thread.
+# rs:views.rs:1196
+def colour_hits found:Array[Tuple[Path, i64, String]] query:Option[Regex] -> Array[Hit]
+  mut langs: Map[Path, Option[String]] = Dict {}
+  found.enumerate |> map fn (n, p, line, text)
+    mut lang = (langs.entry p).or_insert_with (fn () = turbine_syntax_detect (Some p) "")
+    mut syntax = match_expr lang
+    mut marks = (query |> map (fn (re) = ((re.find_iter text) |> filter (fn (m) = not m.is_empty)) |> map (fn (m) = [m.start, m.r_end]))).unwrap_or_default
+    # rs:views.rs:1211
+    KEEP = 10
+    _if79 = marks.first
+    if _if79.is_some
+      _tu80 = _if79.unwrap
+      mut first = _tu80[0]
+      mut first = first
+      if text[0:first].rs_compat.str_chars.count > (KEEP + 4)
+        mut cut = (text[0:first].char_indices.rev.nth (KEEP - 1)).map_or 0 (fn (i, _) = i)
+        mut shift = cut
+        mut ell = "…".len_utf8
+        mut text = "…${text[rs_compat.range_from cut]}"
+        mut syntax = (syntax |> filter (fn (x) = x[1] > shift)) |> map (fn (a, b, k) = [(a.rs_compat.max_i64 shift - shift) + ell, (b - shift) + ell, k])
+        mut marks = marks |> map (fn (a, b) = [(a - shift) + ell, (b - shift) + ell])
+        return [p, line, text, syntax, marks]
+    [p, line, text, syntax, marks]
+
+# --- impl Search (rs:views.rs:1229) ---
+# rs:views.rs:1230
+def Search_default -> Search
+  Search
+    query: LineInput_default
+    replace: LineInput_default
+    include: LineInput_default
+    exclude: LineInput_default
+    case: false
+    word: false
+    regex: false
+    field: 0
+    list: ListView_new
+    hits: []
+    in_field: true
+    status: ""
+    rx: None
+    started: None
+
+# rs:views.rs:1250
+def MAX_HITS -> i64
+  2000
+## A glob list ("*.rs, src/**, target") as patterns over a path relative
+## to the root: a pattern without a / matches any part of it, as VS Code's.
+# rs:views.rs:1254
+def globs list:String -> Array[Regex]
+  mut parts = []
+  _tup81 = [0, 0]
+  mut depth = _tup81[0]
+  mut start = _tup81[1]
+  for _for82 in list.char_indices
+    mut i = _for82[0]
+    mut c = _for82[1]
+    _m83 = c
+    match _m83
+      "{" -> depth += 1
+      "}" -> depth -= 1
+      "," ->
+        if depth == 0
+          parts.push list[start:i]
+          start = i + 1
+      _ ->
+        0
+  parts.push list[rs_compat.range_from start]
+  ((parts |> map str_trim) |> filter (fn (g) = not g.is_empty)) |> filter_map fn (g)
+    mut g = (g.trim_start_matches "./").trim_end_matches "/"
+    mut re = ""
+    mut chars = g.rs_compat.str_chars.peekable
+    while true
+      _wl84 = chars.next
+      if _wl84.is_none
+        break
+      mut c = _wl84.unwrap
+      _m85 = c
+      match _m85
+        "*" ->
+          if chars.peek == Some "*"
+            chars.next
+            if chars.peek == Some "/"
+              chars.next
+              re += "(?:.*/)?"
+            else
+              re += ".*"
+        "*" -> re += "[^/]*"
+        "?" -> re += "[^/]"
+        "{" -> re += "(?:"
+        "}" -> re.push ")"
+        "," -> re.push "|"
+        _ ->
+          mut c = _m85
+          re += regex_escape c
+    (regex_Regex_new "^(?:.*/)?$re(?:/.*)?\$").ok
+
+## A search run by ripgrep on the window's host: what a walk here would
+## find (hidden files too; build output, dependencies and binaries not),
+## None when rg couldn't run.
+# rs:views.rs:1305
+def rg_search roots:Array[Path] body:String case:bool include:Array[Regex] exclude:Array[Regex] -> Option[Array[Tuple[Path, i64, String]]]
+  mut c = (turbine_host_command "rg").args ["--no-heading", "--line-number", "--with-filename", "--null", "--color", "never", "--no-messages", "--hidden", "--no-ignore", "--max-filesize", "4M", "--max-columns", "400"]
+  for d in [".git", ".hg", ".svn", "target", "node_modules", ".direnv", "result", "__pycache__", ".venv", "dist", "build"]
+    c = (c.arg "-g").arg "!$d/"
+  if not case
+    c = c.arg "-i"
+  mut child = ((((((c.arg "-e").arg body).arg "--").args (roots |> map (fn (r) = r.display))).build.stdout piped).stderr null).spawn.ok?
+  mut out = child.stdout.take?
+  mut hits = []
+  for line in ((rs_compat.default_new out).split "\n").map_while Result_ok
+    _opt86 = line.position (fn (b) = b == 0)
+    if _opt86.is_none
+      continue
+    mut z = _opt86.unwrap
+    mut p = turbine_host_host_path (String_from_utf8_lossy line[0:z])
+    mut rest = (String_from_utf8_lossy line[rs_compat.range_from (z + 1)]).into_owned
+    _opt87 = rest.split_once ":"
+    if _opt87.is_none
+      continue
+    _tu88 = _opt87.unwrap
+    mut n = _tu88[0]
+    mut text = _tu88[1]
+    _opt89 = n.parse
+    if _opt89.is_none
+      continue
+    mut n = _opt89.unwrap
+    mut r = ((roots.find_map (fn (b) = (p.rs_compat.str_strip_prefix b).ok)) ?? p).to_string_lossy.into_owned
+    if exclude.any (fn (g) = g.is_match r) or (not include.is_empty and not (include.any (fn (g) = g.is_match r)))
+      continue
+    hits.push [p, n.rs_compat.saturating_sub 1, text.trim.rs_compat.str_chars.take 200]
+    if hits.length >= MAX_HITS
+      child.kill
+      break
+  mut st = child.wait.ok?
+  mut order = fn (p) = (roots.position (fn (r) = p.starts_with r)) ?? 9223372036854775807
+  hits.sort_by (fn (a, b) = [order a[0], a[0], a[1]].cmp [order b[0], b[0], b[1]])
+  ((st.code != Some 2) or not hits.is_empty).then_some hits
+
+# --- impl Search (rs:views.rs:1342) ---
+# rs:views.rs:1345
+def Search_pattern self:Search -> Result[Regex, String]
+  mut q = self.query.text.trim
+  if q.is_empty
+    return Err "Type something to search for"
+  mut body = rs_compat.if_else self.regex q (regex_escape q)
+  mut body = rs_compat.if_else self.word "\\b(?:$body)\\b" body
+  ((regex_RegexBuilder_new body).case_insensitive (not self.case)).build.map_err (fn (e) = "Bad regular expression: $e")
+
+# rs:views.rs:1356
+def Search_pattern_body self:Search -> String
+  mut q = self.query.text.trim
+  mut body = rs_compat.if_else self.regex q (regex_escape q)
+  if self.word
+    "\\b(?:$body)\\b"
+  else
+    body
+
+# rs:views.rs:1363
+def Search_run inout self:Search roots:Array[Path] -> i64
+  mut re = match_expr self.pattern
+  _tup90 = [globs self.include.text, globs self.exclude.text]
+  mut include = _tup90[0]
+  mut exclude = _tup90[1]
+  _tup91 = channel
+  mut tx = _tup91[0]
+  mut rx = _tup91[1]
+  self.rx = Some rx
+  self.started = Some rs_compat.now
+  self.status = "Searching…"
+  mut roots = roots.to_vec
+  _tup92 = [self.case, self.pattern_body]
+  mut case = _tup92[0]
+  mut body = _tup92[1]
+  spawn fn ()
+    if not turbine_host_fs_local and (turbine_host_current.which "rg" None true).is_some
+      _if93 = rg_search roots body case include exclude
+      if _if93.is_some
+        mut hits = _if93.unwrap
+        tx.send (colour_hits hits (Some re))
+        return 0
+    mut hits = []
+    mut bases = roots
+    mut rel = fn (p) = ((bases.find_map (fn (b) = (p.rs_compat.str_strip_prefix b).ok)) ?? p).to_string_lossy.into_owned
+    mut stack: Array[Path] = roots.rev
+    while true
+      _wl94 = stack.pop
+      if _wl94.is_none
+        break
+      mut dir = _wl94.unwrap
+      _opt95 = turbine_host_fs_read_dir dir
+      if _opt95.is_none
+        continue
+      mut entries = _opt95.unwrap
+      for e in entries.rev
+        mut name = e.name
+        mut p = e.path
+        mut r = rel p
+        if exclude.any (fn (g) = g.is_match r)
+          continue
+        if e.meta.is_dir
+          if e.meta.is_symlink
+            continue
+          if not (bulky name)
+            stack.push p
+          continue
+        if not include.is_empty and not (include.any (fn (g) = g.is_match r))
+          continue
+        if e.meta.len > (4 << 20)
+          continue
+        _opt96 = turbine_host_fs_read p
+        if _opt96.is_none
+          continue
+        mut bytes = _opt96.unwrap
+        if (bytes.take 8000).any (fn (b) = b == 0)
+          continue
+        mut text = String_from_utf8_lossy bytes
+        for _for97 in text.lines.enumerate
+          mut n = _for97[0]
+          mut line = _for97[1]
+          if re.is_match line
+            hits.push [p, n, line.trim.rs_compat.str_chars.take 200]
+            if hits.length >= MAX_HITS
+              tx.send (colour_hits hits (Some re))
+              return 0
+    tx.send (colour_hits hits (Some re))
+
+# rs:views.rs:1437
+def Search_poll inout self:Search roots:Array[Path] -> bool
+  _opt98 = self.rx
+  if _opt98.is_none
+    return false
+  mut rx = _opt98.unwrap
+  _opt99 = rx.try_recv
+  if _opt99.is_none
+    return false
+  mut found = _opt99.unwrap
+  self.rx = None
+  mut files = found |> map (fn (h) = h[0])
+  self.status = "" + (rs_compat.if_else (found.length >= MAX_HITS) "over " "") + "${found.length} results in ${files.length} files"
+  mut rows = []
+  mut hits = []
+  mut last: Option[Path] = None
+  mut counts: Map[Path, i64] = Dict {}
+  for h in found
+    (counts.entry h[0]).or_default += 1
+  for _for100 in found
+    mut p = _for100[0]
+    mut line = _for100[1]
+    mut text = _for100[2]
+    mut syntax = _for100[3]
+    mut marks = _for100[4]
+    if last != Some p
+      mut base = roots.rs_compat.str_find (fn (r) = p.starts_with r)
+      mut rel = (base.and_then (fn (b) = (p.rs_compat.str_strip_prefix b).ok)) ?? p
+      mut name = (rel.file_name |> map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_else (fn () = rel.display)
+      mut dir = (rel.parent |> map (fn (d) = d.display)).unwrap_or_default
+      mut dir = match_expr (base.and_then (fn (b) = b.file_name))
+      mut row = (((((Row_new name).heading.icon "▾").glyph (crate_filetypes_icon name false false)).fg (crate_filetypes_colour name false)).detail dir).badge counts[p] vga.LIGHT_GRAY
+      rows.push row
+      hits.push None
+      last = Some p
+    rows.push (((((Row_new text).indent 1).detail "${line + 1}").syntax syntax).marks marks)
+    hits.push (Some [p, line])
+  self.hits = hits
+  self.list.set_rows rows
+  self.list.select 1
+  true
+
+# rs:views.rs:1488
+def Search_busy self:Search -> bool
+  self.rx.is_some
+
+# rs:views.rs:1493
+def Search_field_mut inout self:Search -> LineInput
+  _m101 = self.field
+  match _m101
+    1 -> self.replace
+    2 -> self.include
+    3 -> self.exclude
+    _ -> self.query
+
+# rs:views.rs:1503
+def Search_files self:Search -> Array[Path]
+  mut v: Array[Path] = []
+  for _for102 in self.hits.flatten
+    mut p = _for102[0]
+    if (v.last != Some p) and not (v.contains p)
+      v.push p
+  v
+
+# rs:views.rs:1515
+def Search_replaced self:Search re:Regex text:String -> Tuple[String, i64]
+  mut n = ((re.find_iter text) |> filter (fn (m) = not m.is_empty)).count
+  mut with = self.replace.text
+  mut out = rs_compat.if_else self.regex (re.replace_all text with).into_owned (re.replace_all text (regex.NoExpand with)).into_owned
+  [out, n]
+
+# rs:views.rs:1524
+def Search_show_places inout self:Search title:String places:Array[Tuple[Path, i64]] -> i64
+  _tup103 = channel
+  mut tx = _tup103[0]
+  mut rx = _tup103[1]
+  self.rx = Some rx
+  self.query.set title
+  self.in_field = false
+  spawn fn ()
+    mut cache: Map[Path, Array[String]] = Dict {}
+    mut hits = []
+    for _for104 in places
+      mut p = _for104[0]
+      mut line = _for104[1]
+      mut lines = (cache.entry p).or_insert_with (fn () = ((turbine_host_fs_read_to_string p) |> map (fn (t) = t.lines |> map str_to_string)).unwrap_or_default)
+      mut text = ((lines.get line) |> map (fn (l) = l.trim.rs_compat.str_chars.take 200)).unwrap_or_default
+      hits.push [p, line, text]
+    tx.send (colour_hits hits None)
+
+## One workspace folder's repository, as last read.
+# rs:views.rs:1546
+struct Repo
+  folder: Path
+  top: Option[Path]
+  branch: String
+  upstream: Option[String]
+  ahead: i64
+  behind: i64
+  conflicts: Array[Array[String]]
+  staged: Array[Array[String]]
+  changes: Array[Array[String]]
+  error: Option[String]
+  busy: bool
+  refreshed: Option[Instant]
+
+def Repo_default -> Repo
+  Repo
+    folder: ""
+    top: None
+    branch: ""
+    upstream: None
+    ahead: 0
+    behind: 0
+    conflicts: []
+    staged: []
+    changes: []
+    error: None
+    busy: false
+    refreshed: None
+
+# --- impl Repo (rs:views.rs:1567) ---
+# rs:views.rs:1568
+def Repo_new folder:Path -> Repo
+  Repo { folder: folder }
+
+# rs:views.rs:1573
+def Repo_root self:Repo -> Path
+  self.top.unwrap_or_else (fn () = self.folder)
+
+# rs:views.rs:1577
+def Repo_has_changes self:Repo -> bool
+  not ((self.conflicts.is_empty and self.staged.is_empty) and self.changes.is_empty)
+
+# rs:views.rs:1581
+def Repo_changed_count self:Repo -> i64
+  (self.conflicts.length + self.staged.length) + self.changes.length
+
+# rs:views.rs:1586
+def Repo_push_args self:Repo -> Array[String]
+  if self.upstream.is_none and not self.branch.is_empty
+    ["push", "-u", "origin", self.branch]
+  else
+    ["push"]
+
+# rs:views.rs:1595
+def Repo_name self:Repo -> String
+  (self.folder.file_name |> map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_else (fn () = self.folder.display)
+
+# rs:views.rs:1600
+def Repo_read_status inout self:Repo out:String -> i64
+  self.conflicts.clear
+  self.staged.clear
+  self.changes.clear
+  self.error = None
+  for line in out.lines
+    _if105 = line.rs_compat.str_strip_prefix "## "
+    if _if105.is_some
+      mut b = _if105.unwrap
+      _tup106 = (b.split_once " ") ?? [b, ""]
+      mut head = _tup106[0]
+      mut rest = _tup106[1]
+      _tup107 = (head.split_once "...").map_or [head, None] (fn (a, u) = [a, Some u])
+      mut branch = _tup107[0]
+      mut up = _tup107[1]
+      self.branch = branch
+      self.upstream = up
+      mut num = fn (key) = ((((rest.split key).nth 1).and_then (fn (t) = (t.trim_start.split (fn (c) = not c.is_ascii_digit)).next)).and_then (fn (n) = n.parse.ok)) ?? 0
+      self.ahead = num "ahead"
+      self.behind = num "behind"
+      continue
+    if line.length < 4
+      continue
+    _tup108 = [line[0], line[1]]
+    mut x = _tup108[0]
+    mut y = _tup108[1]
+    mut path = ((line[rs_compat.range_from 3].rsplit " -> ").next ?? line[rs_compat.range_from 3]).trim_matches "\""
+    if rs_compat.matches_pat [x, y]
+      self.conflicts.push ["C", path]
+      continue
+    if (x != " ") and (x != "?")
+      self.staged.push [x, path]
+    if y != " "
+      self.changes.push [rs_compat.if_else (x == "?") "U" y, path]
+
+## Git: every workspace folder's repository stacked (one alone shows
+## without its heading), the changed files (staged and not), staging, and a
+## commit message. The toolbar and the message are the selected row's
+## repository's, as in VS Code's.
+# rs:views.rs:1641
+struct Scm
+  message: LineInput
+  list: ListView
+  repos: Array[Repo]
+  entries: Array[Option[Tuple[bool, Path]]]
+  codes: Array[String]
+  row_repo: Array[i64]
+  in_field: bool
+  status: String
+  done: Option[String]
+  tx: Sender[ScmMsg]
+  rx: Receiver[ScmMsg]
+
+def Scm_default -> Scm
+  Scm
+    repos: []
+    entries: []
+    codes: []
+    row_repo: []
+    in_field: false
+    status: ""
+    done: None
+
+# rs:views.rs:1659
+enum ScmMsg
+  Status(Path, Option[Path], Result[String, String])
+  Done(Result[String, String])
+
+## A folder's repository top and its status (with the branch line).
+# rs:views.rs:1666
+def scm_status folder:Path -> ScmMsg
+  mut top = (git folder ["rev-parse", "--show-toplevel"]).ok |> map (fn (t) = Path t.trim)
+  mut st = git folder ["status", "--porcelain=v1", "-b", "-uall"]
+  ScmMsg.Status folder.to_path_buf top st
+
+# rs:views.rs:1672
+def git root:Path args:Array[String] -> Result[String, String]
+  mut out = ((((turbine_host_command "git").arg "-C").arg root.to_string_lossy).args args).output.map_err (fn (e) = e)?
+  if out.status.success
+    Ok (String_from_utf8_lossy out.stdout).into_owned
+  else
+    Err (String_from_utf8_lossy out.stderr).trim
+
+# --- impl Scm (rs:views.rs:1681) ---
+# rs:views.rs:1682
+def Scm_default -> Scm
+  _tup109 = channel
+  mut tx = _tup109[0]
+  mut rx = _tup109[1]
+  Scm
+    message: LineInput_default
+    list: ListView_new
+    repos: []
+    entries: []
+    codes: []
+    row_repo: []
+    in_field: false
+    status: ""
+    done: None
+    tx: tx
+    rx: rx
+
+# --- impl Scm (rs:views.rs:1700) ---
+# rs:views.rs:1703
+def Scm_set_folders inout self:Scm folders:Array[Path] -> i64
+  if (self.repos.length == folders.length) and (self.repos.zip folders).all (fn (r, f) = r.folder == f)
+    return 0
+  mut active = self.active |> map (fn (r) = r.folder)
+  mut old: Array[Repo] = take self.repos
+  self.repos = folders |> map (fn (f) = ((old.position (fn (r) = r.folder == f)) |> map (fn (i) = old.remove i)).unwrap_or_else (fn () = Repo_new f))
+  self.rebuild
+  _if110 = active.and_then (fn (a) = self.repos.position (fn (r) = r.folder == a))
+  if _if110.is_some
+    mut i = _if110.unwrap
+    self.select_repo i
+
+# rs:views.rs:1717
+def Scm_active_index self:Scm -> i64
+  ((self.row_repo.get self.list.selected) ?? 0).rs_compat.min_i64 (self.repos.length.rs_compat.saturating_sub 1)
+
+# rs:views.rs:1722
+def Scm_active self:Scm -> Option[Repo]
+  self.repos.get self.active_index
+
+# rs:views.rs:1727
+def Scm_root self:Scm -> Option[Path]
+  self.active |> map Repo_root
+
+# rs:views.rs:1732
+def Scm_branch_of self:Scm file:Option[Path] -> String
+  mut r = file.and_then (fn (f) = (self.repos |> filter (fn (r) = f.starts_with r.root or f.starts_with r.folder)).max_by_key (fn (r) = r.root.as_os_str.length))
+  ((r.r_or self.active) |> map (fn (r) = r.branch)).unwrap_or_default
+
+# rs:views.rs:1738
+def Scm_select_repo inout self:Scm k:i64 -> i64
+  _if111 = self.row_repo.position (fn (r) = r == k)
+  if _if111.is_some
+    mut i = _if111.unwrap
+    self.list.select i
+
+# rs:views.rs:1745
+def Scm_refresh_all inout self:Scm -> i64
+  for k in 0..self.repos.length
+    self.refresh k
+
+# rs:views.rs:1751
+def Scm_refresh inout self:Scm k:i64 -> i64
+  _opt112 = self.repos.get_mut k
+  if _opt112.is_none
+    return 0
+  mut r = _opt112.unwrap
+  if r.busy
+    return 0
+  r.busy = true
+  r.refreshed = Some rs_compat.now
+  mut tx = self.tx
+  mut folder = r.folder
+  spawn (fn () = tx.send (scm_status folder))
+
+# rs:views.rs:1766
+def Scm_run inout self:Scm root:Path args:Array[String] -> i64
+  self.run_all root [args]
+
+# rs:views.rs:1771
+def Scm_run_all inout self:Scm root:Path cmds:Array[Array[String]] -> i64
+  self.run_with root fn (r)
+    mut last = Ok ""
+    for args in cmds
+      mut a = args |> map String_as_str
+      last = git r a
+      if last.is_none
+        break
+    last
+
+# rs:views.rs:1787
+def Scm_run_with inout self:Scm root:Path f:Any -> i64
+
+## Stage or unstage the file on row `i`.
+# rs:views.rs:1804
+def toggle_stage inout self:Any i:i64 -> i64
+  _opt113 = self.entry i
+  if _opt113.is_none
+    return 0
+  _tu114 = _opt113.unwrap
+  mut staged = _tu114[0]
+  mut p = _tu114[1]
+  _opt115 = self.row_root i
+  if _opt115.is_none
+    return 0
+  mut root = _opt115.unwrap
+  mut path = p.display
+  mut args = rs_compat.if_else staged ["restore", "--staged", "--", path] ["add", "--", path]
+  self.run root args
+
+## Where git runs for row `i`'s repository.
+# rs:views.rs:1813
+def row_root self:Any i:i64 -> Option[Path]
+  ((self.row_repo.get i).and_then (fn (k) = self.repos.get k)) |> map Repo_root
+
+## Commit in the selected repository (see commit_with).
+# rs:views.rs:1818
+def commit inout self:Any -> Result[i64, String]
+  _opt116 = self.root
+  if _opt116.is_none
+    return Err "No repository"
+  mut root = _opt116.unwrap
+  self.commit_with root []
+
+## Commit (nothing staged: every change, as VS Code's smart commit),
+## with more of git's arguments (--amend), the message from the box.
+# rs:views.rs:1825
+def commit_with inout self:Any root:Path extra:Array[String] -> Result[i64, String]
+  mut args = self.commit_args extra?
+  self.run root args
+  Ok 
+
+## git's arguments for a commit in the selected repository (see
+## commit_with); the box is emptied.
+# rs:views.rs:1833
+def commit_args inout self:Any extra:Array[String] -> Result[Array[String], String]
+  mut msg = self.message.text.trim
+  mut amend = extra.contains "--amend"
+  if msg.is_empty and not amend
+    return Err "Type a commit message first"
+  _tup117 = self.active.map_or [false, false] (fn (r) = [r.has_changes, not r.staged.is_empty])
+  mut any = _tup117[0]
+  mut any_staged = _tup117[1]
+  if not any and not amend
+    return Err "Nothing to commit"
+  self.message.set ""
+  mut args: Array[String] = ["commit"]
+  if not any_staged and not amend
+    args.push "--all"
+  args.extend (extra |> map (fn (s) = s))
+  if msg.is_empty
+    args.push "--no-edit"
+  else
+    args.push "-m"
+    args.push msg
+  Ok args
+
+## The selected repository's push arguments.
+# rs:views.rs:1859
+def push_args self:Any -> Array[String]
+  (self.active |> map Repo_push_args).unwrap_or_else (fn () = ["push"])
+
+## Whether the selected repository has changes.
+# rs:views.rs:1864
+def has_changes self:Any -> bool
+  self.active.is_some_and Repo_has_changes
+
+## The (staged, path) on a row.
+# rs:views.rs:1869
+def entry self:Any i:i64 -> Option[Tuple[bool, Path]]
+  (self.entries.get i).flatten
+
+# rs:views.rs:1873
+def poll inout self:Any shown:bool -> bool
+  mut changed = false
+  while true
+    _wl118 = self.rx.try_recv
+    if _wl118.is_none
+      break
+    mut m = _wl118.unwrap
+    _m119 = m
+    match _m119
+      ScmMsg.Done(r) ->
+        self.status = match_expr r
+        self.done = Some self.status
+      ScmMsg.Status(folder, top, r) ->
+        _opt120 = self.repos.iter_mut.rs_compat.str_find (fn (r) = r.folder == folder)
+        if _opt120.is_none
+          continue
+        mut repo = _opt120.unwrap
+        repo.busy = false
+        if top.is_some
+          repo.top = top
+        _m121 = r
+        match _m121
+          Ok ->
+            mut out = _m121.unwrap
+            repo.read_status out
+          Err ->
+            mut e = _m121.unwrap
+            repo = Repo { folder: repo.folder, refreshed: repo.refreshed }
+            repo.error = Some (rs_compat.if_else (e.contains "not a git repository") "Not a git repository" e)
+        self.rebuild
+    changed = true
+  mut every = rs_compat.Duration_from_secs (rs_compat.if_else shown 4 20)
+  for k in 0..self.repos.length
+    mut r = self.repos[k]
+    if not r.busy and r.refreshed.is_none_or (fn (t) = t.elapsed > every)
+      self.refresh k
+  changed
+
+## The rows from every repository's lists (the selection kept on its file).
+# rs:views.rs:1914
+def rebuild inout self:Any -> i64
+  mut keep = [self.row_repo.get self.list.selected, self.entry self.list.selected]
+  mut colour = fn (c) = match_expr c
+  mut stacked = self.repos.length > 1
+  mut rows = []
+  _tup122 = [[], [], []]
+  mut entries = _tup122[0]
+  mut codes = _tup122[1]
+  mut row_repo = _tup122[2]
+  mut push = fn (rows_in, row, e, c, k)
+    mut rows = rows_in
+    rows.push row
+    entries.push e
+    codes.push c
+    row_repo.push k
+  for _for123 in self.repos.enumerate
+    mut k = _for123[0]
+    mut repo = _for123[1]
+    mut ind = u16_from stacked
+    if stacked
+      mut detail = rs_compat.if_else repo.branch.is_empty "" "⎇ ${repo.branch}"
+      if (repo.ahead > 0) or (repo.behind > 0)
+        detail += " ${repo.behind}↓ ${repo.ahead}↑"
+      push rows (((Row_new repo.name).heading.bold.icon "▣").detail detail) None " " k
+    _if124 = repo.error
+    if _if124.is_some
+      mut e = _if124.unwrap
+      push rows ((Row_new e).indent ind) None " " k
+      continue
+    mut any = false
+    for _for125 in [["Merge Changes", repo.conflicts, false], ["Staged Changes", repo.staged, true], ["Changes", repo.changes, false]]
+      mut title = _for125[0]
+      mut list = _for125[1]
+      mut is_staged = _for125[2]
+      if list.is_empty
+        continue
+      any = true
+      mut h = (Row_new "$title (${list.length})").indent ind
+      if not stacked
+        h = h.heading
+      push rows h None " " k
+      for _for126 in list
+        mut c = _for126[0]
+        mut p = _for126[1]
+        mut name = ((Path_new p).file_name |> map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_else (fn () = p)
+        mut dir = ((Path_new p).parent |> map (fn (d) = d.display)).unwrap_or_default
+        push rows (((((Row_new name).indent (ind + 1)).icon c).detail dir).fg (colour c)) (Some [is_staged, Path p]) c k
+    if not any
+      push rows ((Row_new (rs_compat.if_else ((repo.refreshed.is_some and not repo.busy) or not repo.branch.is_empty) "No changes" "…")).indent ind) None " " k
+  if rows.is_empty
+    push rows (Row_new "No folder open") None " " 0
+  self.entries = entries
+  self.codes = codes
+  self.row_repo = row_repo
+  mut sel = self.list.selected
+  self.list.set_rows rows
+  mut found = (match_expr keep).or_else (fn () = (keep[0] |> filter (fn (k) = self.row_repo.get sel != Some k)).and_then (fn (k) = self.row_repo.position (fn (r) = r == k)))
+  self.list.select (found ?? sel.rs_compat.min_i64 (self.entries.length.rs_compat.saturating_sub 1))
+
+## What each language has: its language server and debugger (found on
+## PATH), and its highlighting (built in, or a grammar fetched on demand).
+## Turbine's WASI extensions will list here too.
+# rs:views.rs:1988
+struct Extensions
+  list: ListView
+  langs: Array[Option[String]]
+  rx: Option[Receiver[Tuple[Array[Row], Array[Option[String]]]]]
+  loaded: bool
+  installed: Array[Tuple[String, String, Option[String], bool]]
+  lang_rows: Tuple[Array[Row], Array[Option[String]]]
+
+def Extensions_default -> Extensions
+  Extensions
+    langs: []
+    rx: None
+    loaded: false
+    installed: []
+
+# --- impl Extensions (rs:views.rs:2000) ---
+# rs:views.rs:2001
+def Extensions_default -> Extensions
+  Extensions
+    list: ListView_new
+    langs: []
+    rx: None
+    loaded: false
+    installed: []
+    lang_rows: [[], []]
+
+# rs:views.rs:2006
+def LANGS -> Array[String]
+  ["bash", "c", "cpp", "c-sharp", "css", "dart", "elixir", "go", "haskell", "html", "java", "javascript", "json", "kotlin", "lua", "markdown", "nix", "ocaml", "php", "python", "qml", "ruby", "rust", "swift", "toml", "tsx", "typescript", "yaml", "zig"]
+# --- impl Extensions (rs:views.rs:2012) ---
+# rs:views.rs:2014
+def Extensions_load inout self:Extensions -> i64
+  self.loaded = true
+  _tup127 = channel
+  mut tx = _tup127[0]
+  mut rx = _tup127[1]
+  self.rx = Some rx
+  spawn fn ()
+    mut found = []
+    mut missing = []
+    for lang in LANGS
+      mut label = ((turbine_syntax.BUILTIN.rs_compat.str_find (fn (n, _) = n == lang)) |> map (fn (_, l) = l)).unwrap_or_else fn ()
+        mut c = lang.rs_compat.str_chars
+        (c.next |> map (fn (f) = f.to_upper.chain c)).unwrap_or_default
+      mut server = (turbine_services_lsp_server_for lang) |> map (fn (a) = a[0])
+      mut debugger = (turbine_services_dap_adapter_for lang) |> map (fn (a) = a[0])
+      mut grammar = rs_compat.if_else (turbine_syntax.BUILTIN.any (fn (n, _) = n == lang)) "built-in" "on demand"
+      mut detail = match_expr [server, debugger]
+      mut row = (Row_new label).detail detail
+      if server.is_some
+        found.push [(row.icon "✓").fg vga.LIGHT_GREEN, lang]
+      else
+        missing.push [row.icon "·", lang]
+    mut rows = [(Row_new "Language servers found (${found.length})").heading]
+    mut langs = [None]
+    for _for128 in found
+      mut r = _for128[0]
+      mut l = _for128[1]
+      rows.push (r.indent 1)
+      langs.push (Some l)
+    rows.push (Row_new "Not installed (${missing.length})").heading
+    langs.push None
+    for _for129 in missing
+      mut r = _for129[0]
+      mut l = _for129[1]
+      rows.push (r.indent 1)
+      langs.push (Some l)
+    tx.send [rows, langs]
+
+# rs:views.rs:2057
+def Extensions_poll inout self:Extensions shown:bool -> bool
+  if shown and not self.loaded
+    self.load
+  _opt130 = self.rx
+  if _opt130.is_none
+    return false
+  mut rx = _opt130.unwrap
+  _opt131 = rx.try_recv
+  if _opt131.is_none
+    return false
+  mut found = _opt131.unwrap
+  self.rx = None
+  self.lang_rows = found
+  self.rebuild
+  true
+
+# rs:views.rs:2070
+def Extensions_set_installed inout self:Extensions list:Array[Tuple[String, String, Option[String], bool]] -> i64
+  if list != self.installed
+    self.installed = list
+    self.rebuild
+
+# rs:views.rs:2078
+def Extensions_rebuild inout self:Extensions -> i64
+  mut rows = [(Row_new "Installed (${self.installed.length})").heading]
+  mut langs = [None]
+  if self.installed.is_empty
+    rows.push ((Row_new "None yet: see extensions/build.sh").indent 1)
+    langs.push None
+  for _for132 in self.installed
+    mut name = _for132[0]
+    mut desc = _for132[1]
+    mut err = _for132[2]
+    mut loaded = _for132[3]
+    mut row = (Row_new name).indent 1
+    rows.push (match_expr [loaded, err])
+    langs.push None
+  rows.extend self.lang_rows[0]
+  langs.extend self.lang_rows[1]
+  self.list.set_rows rows
+  self.langs = langs
+
+# rs:views.rs:2101
+def Extensions_describe self:Extensions i:i64 -> Option[String]
+  mut lang = (self.langs.get i?).as_ref?
+  mut row = self.list.rows.get i?
+  Some (rs_compat.if_else (row.icon == "✓") "${row.text}: completions, diagnostics, go to definition via ${row.detail}" "${row.text}: install $hint (on PATH) for completions and diagnostics")
+
+# --- mod tests (rs:views.rs:2114) ---
+# use super::*
+# rs:views.rs:2117
+def wait f_in:Any -> i64
+  mut f = f_in
+  mut t = rs_compat.now
+  while not f
+    assert_macro (t.elapsed < rs_compat.Duration_from_secs 5) "timed out"
+    sleep (rs_compat.Duration_from_millis 5)
+
+## (Runs rg, when it's installed.)
+# rs:views.rs:2127
+def ripgrep_search_finds_what_the_walk_would -> i64
+  if ((rs_compat.default_new "rg").arg "--version").output.is_none
+    return 0
+  mut dir = temp_dir.join "turbine-rg-$id"
+  remove_dir_all dir
+  (create_dir_all (dir.join "target")).unwrap
+  (create_dir_all (dir.join ".config")).unwrap
+  (write (dir.join "a.txt") "one\nNeedle here\nnone\n").unwrap
+  (write (dir.join "b.md") "a needle: with a colon\n").unwrap
+  (write (dir.join ".config/c.txt") "needle hidden\n").unwrap
+  (write (dir.join "target/d.txt") "needle in build output\n").unwrap
+  (write (dir.join "e.bin") "needle\0\x01binary").unwrap
+  mut rel = fn (h) = h |> map (fn (p, n, t) = [(p.rs_compat.str_strip_prefix dir).unwrap.display, n, t])
+  mut d = from_ref dir
+  mut hits = (rg_search d "needle" false [] []).unwrap
+  assert_eq_macro (rel hits) [[".config/c.txt", 0, "needle hidden"], ["a.txt", 1, "Needle here"], ["b.md", 0, "a needle: with a colon"]]
+  assert_eq_macro (rel (rg_search d "needle" true [] (globs "*.md")).unwrap).length 1
+  assert_eq_macro (rel (rg_search d "needle" false (globs "*.md") []).unwrap).length 1
+  remove_dir_all dir
+
+# rs:views.rs:2151
+def explorer_lists_opens_folders_and_reveals_files -> i64
+  mut dir = temp_dir.join "turbine-ex-$id"
+  (create_dir_all (dir.join "src/deep")).unwrap
+  (write (dir.join "src/deep/x.rs") "").unwrap
+  (write (dir.join "README.md") "").unwrap
+  mut e = Explorer_new dir
+  wait (fn () = e.poll true)
+  mut names = fn (e) = e.list.rows |> map (fn (r) = r.text)
+  assert_eq_macro (names e)[0] ".."
+  assert_eq_macro (names e)[rs_compat.range_from 2] ["src", "README.md"]
+  assert_eq_macro (e.activate 2) None
+  wait (fn () = e.poll true)
+  assert_eq_macro (names e)[rs_compat.range_from 2] ["src", "deep", "README.md"]
+  assert_eq_macro (e.activate 4) (Some (dir.join "README.md"))
+  e.reveal (dir.join "src/deep/x.rs")
+  wait fn ()
+    e.poll true
+    (e.list.rows.get e.list.selected).is_some_and (fn (r) = r.text == "x.rs")
+  (remove_dir_all dir).unwrap
+
+# rs:views.rs:2174
+def search_finds_lines_grouped_by_file -> i64
+  mut dir = temp_dir.join "turbine-se-$id"
+  (create_dir_all (dir.join "target")).unwrap
+  (write (dir.join "a.txt") "one\nNeedle here\nnone\n").unwrap
+  (write (dir.join "target/b.txt") "needle in build output\n").unwrap
+  mut s = Search_default
+  s.query.set "needle"
+  s.run (from_ref dir)
+  wait (fn () = s.poll (from_ref dir))
+  assert_eq_macro s.hits [None, Some [dir.join "a.txt", 1]]
+  assert_eq_macro s.list.rows[0].text "a.txt"
+  (remove_dir_all dir).unwrap
+
+# rs:views.rs:2189
+def search_results_are_coloured_and_marked -> i64
+  mut needle = (regex_Regex_new "(?i)needle").unwrap
+  mut hits = colour_hits [[Path "a.rs", 0, "let needle = Needle::new();"]] (Some needle)
+  _tup133 = hits[0]
+  mut syntax = _tup133[3]
+  mut marks = _tup133[4]
+  assert_eq_macro marks [[4, 10], [13, 19]]
+  assert_macro (syntax.any (fn (a, b, _) = (a == 0) and (b == 3))) "{syntax:?}"
+  mut hits = colour_hits [[Path "a.rs", 0, "let a_very_long_name_here = 1 + needle;"]] (Some needle)
+  _tup134 = hits[0]
+  mut text = _tup134[2]
+  mut marks = _tup134[4]
+  assert_eq_macro text "…ere = 1 + needle;"
+  _tup135 = marks[0]
+  mut a = _tup135[0]
+  mut b = _tup135[1]
+  assert_eq_macro text[a:b] "needle"
+
+# rs:views.rs:2205
+def search_toggles_globs_and_replace -> i64
+  mut s = Search_default
+  s.query.set "foo"
+  mut text = "foo Foo food foo.bar"
+  assert_eq_macro (s.pattern.unwrap.find_iter text).count 4 "any case"
+  s.case = true
+  assert_eq_macro (s.pattern.unwrap.find_iter text).count 3
+  s.word = true
+  assert_eq_macro (s.pattern.unwrap.find_iter text).count 2 "not food"
+  s.query.set "fo+\\.b"
+  s.word = false
+  assert_eq_macro (s.pattern.unwrap.find_iter text).count 0 "literal unless regex"
+  s.regex = true
+  assert_eq_macro (s.pattern.unwrap.find_iter text).count 1
+  s.query.set "("
+  assert_macro s.pattern.is_none
+  s.query.set "(\\w+)@"
+  s.replace.set "<\$1>"
+  mut re = s.pattern.unwrap
+  assert_eq_macro (s.replaced re "a@ b@") ["<a> <b>", 2]
+  s.regex = false
+  s.query.set "a."
+  s.replace.set "\$x"
+  mut re = s.pattern.unwrap
+  assert_eq_macro (s.replaced re "a.b ab") ["\$xb ab", 1]
+  mut m = fn (g, p) = (globs g).any (fn (r) = r.is_match p)
+  assert_macro (m "*.rs" "src/a/b.rs" and not (m "*.rs" "src/b.rsx"))
+  assert_macro ((m "target" "target/debug/x" and m "target" "a/target") and not (m "target" "targets"))
+  assert_macro ((m "src/**/*.c" "src/x/y/z.c" and m "src/**/*.c" "src/z.c") and not (m "src/**/*.c" "lib/z.c"))
+  assert_macro (m "*.{c,h}" "a.h" and m "docs, *.md" "x/README.md")
+
+# rs:views.rs:2240
+def scm_reads_git_status -> i64
+  mut s = Scm_default
+  s.set_folders [Path "/p"]
+  mut feed = fn (s_in, k, out)
+    mut s = s_in
+    s.repos[k].read_status out
+    s.rebuild
+  feed s 0 "## main...origin/main\nM  staged.rs\n M src/changed.rs\n?? new.txt\n"
+  assert_eq_macro s.repos[0].branch "main"
+  mut i = RepoInfo_parse "# branch.oid abc\n# branch.head main\n# branch.upstream origin/main\n# branch.ab +2 -0\n1 M. N... 100644 100644 100644 a b x.rs\n1 .M N... 100644 100644 100644 a b y.rs\n1 MM N... 100644 100644 100644 a b z.rs\n? new.txt\n"
+  assert_eq_macro [i.ahead, i.behind, i.staged, i.changed, i.untracked] [2, 0, 2, 2, 1]
+  mut d = i.describe "main"
+  assert_eq_macro d[0] "Git branch main → origin/main, 2 commits ahead (not pushed)"
+  assert_eq_macro d[1] "Not committed: 2 staged, 2 changed, 1 new (untracked)"
+  assert_eq_macro ((RepoInfo_parse "# branch.head x\n").describe "x")[1] "Nothing to commit"
+  mut rows = s.list.rows |> map (fn (r) = [r.icon, r.text])
+  assert_eq_macro rows [["", "Staged Changes (1)"], ["M", "staged.rs"], ["", "Changes (2)"], ["M", "changed.rs"], ["U", "new.txt"]]
+  assert_eq_macro s.entries[1] (Some [true, Path "staged.rs"])
+  mut r = s.repos[0]
+  assert_eq_macro [r.ahead, r.behind, r.upstream.as_deref] [0, 0, Some "origin/main"]
+  feed s 0 "## dev...origin/dev [ahead 2, behind 13]\nUU both.rs\n"
+  mut r = s.repos[0]
+  assert_eq_macro [r.branch, r.ahead, r.behind] ["dev", 2, 13]
+  assert_eq_macro s.list.rows[0].text "Merge Changes (1)"
+  assert_eq_macro s.codes[1] "C"
+  feed s 0 "## topic\n"
+  assert_eq_macro [s.repos[0].upstream.as_deref, s.push_args] [None, ["push", "-u", "origin", "topic"]]
+  s.set_folders [Path "/p", Path "/q"]
+  feed s 1 "## feature\n M a.txt\n"
+  mut rows = s.list.rows |> map (fn (r) = r.text)
+  assert_eq_macro rows ["p", "No changes", "q", "Changes (1)", "a.txt"]
+  assert_eq_macro s.row_repo [0, 0, 1, 1, 1]
+  assert_eq_macro s.active.unwrap.branch "topic"
+  s.select_repo 1
+  assert_eq_macro s.active.unwrap.branch "feature"
+  assert_eq_macro (s.branch_of (Some (Path_new "/q/a.txt"))) "feature"
+  assert_eq_macro (s.branch_of (Some (Path_new "/p/x"))) "topic"
+

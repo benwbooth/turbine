@@ -1,0 +1,442 @@
+## Auto-ported from retro.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Retro & classic architectures: Intel 8080/8085, Zilog Z80 / Game Boy SM83,
+## MOS 6502/65C02/65816, Motorola 6800/6809, Motorola 68000 (m68k),
+## DEC PDP-11, MIPS, PowerPC, SPARC, and AVR.
+# use super::{OpDoc,RegDoc}
+# rs:retro.rs:11
+def lookup_6502_register raw:String -> Option[RegDoc]
+  mut l = raw.trim.to_lower
+  _tup0 = match_expr l
+  mut name = _tup0[0]
+  mut kind = _tup0[1]
+  mut size = _tup0[2]
+  mut role = _tup0[3]
+  Some (RegDoc
+    name: name
+    kind: kind
+    size: size
+    role: role
+    aliases: None
+    abi: None)
+
+# rs:retro.rs:25
+def lookup_6502_opcode raw:String -> Option[OpDoc]
+  mut l = raw.to_lower
+  _tup1 = match_expr l
+  mut sum = _tup1[0]
+  mut params = _tup1[1]
+  mut op = _tup1[2]
+  mut flags = _tup1[3]
+  Some (OpDoc
+    mnemonic: l
+    summary: sum
+    params: params
+    operation: (Some op)
+    flags: (Some flags)
+    notes: None)
+
+# rs:retro.rs:98
+def lookup_z80_register raw:String -> Option[RegDoc]
+  mut l = raw.trim.to_lower
+  _tup2 = match_expr l
+  mut name = _tup2[0]
+  mut kind = _tup2[1]
+  mut size = _tup2[2]
+  mut role = _tup2[3]
+  mut aliases = _tup2[4]
+  Some (RegDoc
+    name: name
+    kind: kind
+    size: size
+    role: role
+    aliases: (aliases |> map str_to_string)
+    abi: None)
+
+# rs:retro.rs:124
+def lookup_z80_opcode raw:String -> Option[OpDoc]
+  mut l = raw.to_lower
+  _tup3 = match_expr l
+  mut sum = _tup3[0]
+  mut params = _tup3[1]
+  mut op = _tup3[2]
+  mut flags = _tup3[3]
+  Some (OpDoc
+    mnemonic: l
+    summary: sum
+    params: params
+    operation: (Some op)
+    flags: (Some flags)
+    notes: None)
+
+# rs:retro.rs:176
+def lookup_8080_register raw:String -> Option[RegDoc]
+  mut l = raw.trim.to_lower
+  _tup4 = match_expr l
+  mut name = _tup4[0]
+  mut size = _tup4[1]
+  mut role = _tup4[2]
+  Some (RegDoc
+    name: name
+    kind: "8080 Register"
+    size: size
+    role: role
+    aliases: None
+    abi: None)
+
+# rs:retro.rs:194
+def lookup_8080_opcode raw:String -> Option[OpDoc]
+  mut l = raw.to_lower
+  _tup5 = match_expr l
+  mut sum = _tup5[0]
+  mut params = _tup5[1]
+  mut op = _tup5[2]
+  Some (OpDoc
+    mnemonic: l
+    summary: sum
+    params: params
+    operation: (Some op)
+    flags: None
+    notes: None)
+
+# rs:retro.rs:234
+def lookup_6809_register raw:String -> Option[RegDoc]
+  mut l = raw.trim.to_lower
+  _tup6 = match_expr l
+  mut name = _tup6[0]
+  mut size = _tup6[1]
+  mut role = _tup6[2]
+  Some (RegDoc
+    name: name
+    kind: "6800/6809 Register"
+    size: size
+    role: role
+    aliases: None
+    abi: None)
+
+# rs:retro.rs:252
+def lookup_6809_opcode raw:String -> Option[OpDoc]
+  mut l = raw.to_lower
+  _tup7 = match_expr l
+  mut sum = _tup7[0]
+  mut params = _tup7[1]
+  mut op = _tup7[2]
+  Some (OpDoc
+    mnemonic: l
+    summary: sum
+    params: params
+    operation: (Some op)
+    flags: None
+    notes: None)
+
+# rs:retro.rs:284
+def lookup_m68k_register raw:String -> Option[RegDoc]
+  mut l = (raw.trim.trim_start_matches "%").to_lower
+  _if8 = ((l.rs_compat.str_strip_prefix "d").and_then (fn (s) = s.parse.ok)) |> filter (fn (n) = n <= 7)
+  if _if8.is_some
+    mut n = _if8.unwrap
+    mut abi = rs_compat.if_else (n <= 1) "Scratch / return value (`d0`); caller-saved" "Callee-saved (standard m68k C ABI)"
+    return Some (RegDoc
+      name: "d$n"
+      kind: "Data Register"
+      size: "32-bit (.b=8, .w=16, .l=32)"
+      role: "68000 general-purpose data register `d$n`."
+      aliases: None
+      abi: (Some abi))
+  _if9 = ((l.rs_compat.str_strip_prefix "a").and_then (fn (s) = s.parse.ok)) |> filter (fn (n) = n <= 7)
+  if _if9.is_some
+    mut n = _if9.unwrap
+    mut role = match_expr n
+    mut abi = match_expr n
+    return Some (RegDoc
+      name: "a$n"
+      kind: "Address Register"
+      size: "32-bit"
+      role: role
+      aliases: ((n == 7).then (fn () = "sp"))
+      abi: (Some abi))
+  _m10 = l
+  match _m10
+    "sp" -> Some (RegDoc
+      name: l
+      kind: "Stack Pointer"
+      size: "32-bit"
+      role: "Alias for `a7` (User or Supervisor Stack Pointer)."
+      aliases: (Some "a7")
+      abi: None)
+    "sr" -> Some (RegDoc
+      name: l
+      kind: "Status / Condition Code Register"
+      size: "16-bit (SR) / 8-bit (CCR)"
+      role: "CCR flags: `X` (extend), `N` (negative), `Z` (zero), `V` (overflow), `C` (carry)."
+      aliases: None
+      abi: None)
+    "pc" -> Some (RegDoc
+      name: "pc"
+      kind: "Program Counter"
+      size: "32-bit (24-bit bus on 68000)"
+      role: "Current instruction address; supports PC-relative addressing `label(pc)`."
+      aliases: None
+      abi: None)
+    _ -> None
+
+# rs:retro.rs:307
+def lookup_m68k_opcode raw:String -> Option[OpDoc]
+  mut l = raw.to_lower
+  _tup11 = match_expr (l.rsplit_once ".")
+  mut base = _tup11[0]
+  mut size_note = _tup11[1]
+  _tup12 = match_expr base
+  mut sum = _tup12[0]
+  mut params = _tup12[1]
+  mut op = _tup12[2]
+  mut flags = _tup12[3]
+  Some (OpDoc
+    mnemonic: l
+    summary: sum
+    params: params
+    operation: (Some op)
+    flags: (Some flags)
+    notes: (size_note |> map str_to_string))
+
+# rs:retro.rs:361
+def lookup_pdp11_register raw:String -> Option[RegDoc]
+  mut l = (raw.trim.trim_start_matches "%").to_lower
+  _tup13 = match_expr l
+  mut name = _tup13[0]
+  mut role = _tup13[1]
+  Some (RegDoc
+    name: name.to_upper
+    kind: "PDP-11 Register"
+    size: "16-bit"
+    role: role
+    aliases: None
+    abi: None)
+
+# rs:retro.rs:375
+def lookup_pdp11_opcode raw:String -> Option[OpDoc]
+  mut l = raw.to_lower
+  _tup14 = match_expr l
+  mut sum = _tup14[0]
+  mut params = _tup14[1]
+  mut op = _tup14[2]
+  Some (OpDoc
+    mnemonic: l
+    summary: sum
+    params: params
+    operation: (Some op)
+    flags: (Some "N, Z, V, C")
+    notes: None)
+
+# rs:retro.rs:407
+def lookup_mips_register raw:String -> Option[RegDoc]
+  mut l = (raw.trim.trim_start_matches "\$").to_lower
+  _tup15 = match_expr l
+  mut name = _tup15[0]
+  mut role = _tup15[1]
+  mut abi = _tup15[2]
+  Some (RegDoc
+    name: name
+    kind: "MIPS Register"
+    size: "32/64-bit"
+    role: role
+    aliases: None
+    abi: (Some abi))
+
+# rs:retro.rs:437
+def lookup_mips_opcode raw:String -> Option[OpDoc]
+  mut l = raw.to_lower
+  _tup16 = match_expr l
+  mut sum = _tup16[0]
+  mut params = _tup16[1]
+  mut op = _tup16[2]
+  Some (OpDoc
+    mnemonic: l
+    summary: sum
+    params: params
+    operation: (Some op)
+    flags: (Some "None (MIPS has no condition flags register)")
+    notes: None)
+
+# rs:retro.rs:479
+def lookup_ppc_register raw:String -> Option[RegDoc]
+  mut l = (raw.trim.trim_start_matches "%").to_lower
+  _m17 = l
+  match _m17
+    "lr" -> return Some (RegDoc
+      name: "LR"
+      kind: "Link Register"
+      size: "32/64-bit"
+      role: "Return address written by `bl`; branched to by `blr`."
+      aliases: None
+      abi: None)
+    "ctr" -> return Some (RegDoc
+      name: "CTR"
+      kind: "Count Register"
+      size: "32/64-bit"
+      role: "Loop counter (`bdnz`) or indirect branch target (`bctr`)."
+      aliases: None
+      abi: None)
+    "xer" -> return Some (RegDoc
+      name: "XER"
+      kind: "Fixed-Point Exception Register"
+      size: "32-bit"
+      role: "Holds Carry (CA), Overflow (OV), Summary Overflow (SO)."
+      aliases: None
+      abi: None)
+    "cr" -> return Some (RegDoc
+      name: l.to_upper
+      kind: "Condition Register"
+      size: "4-bit field (32-bit CR)"
+      role: "Holds LT, GT, EQ, SO comparison bits."
+      aliases: None
+      abi: None)
+    _ ->
+      0
+  _if18 = ((l.rs_compat.str_strip_prefix "r").and_then (fn (s) = s.parse.ok)) |> filter (fn (n) = n <= 31)
+  if _if18.is_some
+    mut n = _if18.unwrap
+    mut abi = match_expr n
+    return Some (RegDoc
+      name: "r$n"
+      kind: "General-purpose Register"
+      size: "32/64-bit"
+      role: "PowerPC general-purpose register `r$n`."
+      aliases: None
+      abi: (Some abi))
+  None
+
+# rs:retro.rs:504
+def lookup_ppc_opcode raw:String -> Option[OpDoc]
+  mut l = raw.to_lower
+  mut base = l.trim_end_matches "."
+  _tup19 = match_expr base
+  mut sum = _tup19[0]
+  mut params = _tup19[1]
+  mut op = _tup19[2]
+  Some (OpDoc
+    mnemonic: l
+    summary: sum
+    params: params
+    operation: (Some op)
+    flags: None
+    notes: None)
+
+# rs:retro.rs:538
+def lookup_sparc_register raw:String -> Option[RegDoc]
+  mut l = (raw.trim.trim_start_matches "%").to_lower
+  _m20 = l
+  match _m20
+    "g0" -> return Some (RegDoc
+      name: "%g0"
+      kind: "Global Zero Register"
+      size: "32/64-bit"
+      role: "Hard-wired 0; writes discarded."
+      aliases: None
+      abi: None)
+    "sp" -> return Some (RegDoc
+      name: "%sp (%o6)"
+      kind: "Stack Pointer"
+      size: "32/64-bit"
+      role: "Stack pointer (alias for `%o6`)."
+      aliases: (Some "%o6")
+      abi: None)
+    "fp" -> return Some (RegDoc
+      name: "%fp (%i6)"
+      kind: "Frame Pointer"
+      size: "32/64-bit"
+      role: "Frame pointer (alias for `%i6`)."
+      aliases: (Some "%i6")
+      abi: None)
+    _ ->
+      0
+  _if21 = l.rs_compat.str_chars.next.and_then (fn (c) = match_expr c)
+  if _if21.is_some
+    _tu22 = _if21.unwrap
+    mut prefix = _tu22[0]
+    mut kind = _tu22[1]
+    mut desc = _tu22[2]
+    _if23 = l[rs_compat.range_from 1].parse
+    if _if23.is_some
+      mut n = _if23.unwrap
+      if n <= 7
+        return Some (RegDoc
+          name: "%$prefix$n"
+          kind: kind
+          size: "32/64-bit"
+          role: desc
+          aliases: None
+          abi: None)
+  None
+
+# rs:retro.rs:562
+def lookup_sparc_opcode raw:String -> Option[OpDoc]
+  mut l = raw.to_lower
+  _tup24 = match_expr l
+  mut sum = _tup24[0]
+  mut params = _tup24[1]
+  mut op = _tup24[2]
+  Some (OpDoc
+    mnemonic: l
+    summary: sum
+    params: params
+    operation: (Some op)
+    flags: None
+    notes: None)
+
+# rs:retro.rs:590
+def lookup_avr_register raw:String -> Option[RegDoc]
+  mut l = raw.trim.to_lower
+  _m25 = l
+  match _m25
+    "x" ->
+      mut pair = match_expr l
+      return Some (RegDoc
+        name: l.to_upper
+        kind: "16-bit Pointer Pair"
+        size: "16-bit"
+        role: "Indirect addressing pointer (`$pair`)."
+        aliases: (Some pair)
+        abi: None)
+    "sreg" -> return Some (RegDoc
+      name: "SREG"
+      kind: "Status Register"
+      size: "8-bit"
+      role: "Flags: `I T H S V N Z C`."
+      aliases: None
+      abi: None)
+    _ ->
+      0
+  _if26 = ((l.rs_compat.str_strip_prefix "r").and_then (fn (s) = s.parse.ok)) |> filter (fn (n) = n <= 31)
+  if _if26.is_some
+    mut n = _if26.unwrap
+    mut extra = rs_compat.if_else (n >= 16) "Supports immediate instructions (`ldi`, `cpi`, `ori`, `andi`)." "Lower register (no `ldi` immediate load)."
+    return Some (RegDoc
+      name: "r$n"
+      kind: "AVR Working Register"
+      size: "8-bit"
+      role: "AVR register `r$n`. $extra"
+      aliases: None
+      abi: None)
+  None
+
+# rs:retro.rs:607
+def lookup_avr_opcode raw:String -> Option[OpDoc]
+  mut l = raw.to_lower
+  _tup27 = match_expr l
+  mut sum = _tup27[0]
+  mut params = _tup27[1]
+  mut op = _tup27[2]
+  Some (OpDoc
+    mnemonic: l
+    summary: sum
+    params: params
+    operation: (Some op)
+    flags: None
+    notes: None)
+

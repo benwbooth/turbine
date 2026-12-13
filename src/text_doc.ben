@@ -1,0 +1,364 @@
+## Text buffer Document, Unicode/cp437 encoding detection, cursor/edits & Outline symbols
+import fs
+import string
+import unicode_width
+import syntax
+
+struct OutlineSymbol
+  kind: String
+  name: String
+  line: i64
+
+struct Document
+  id: i64
+  path: String
+  title: String
+  lines: Array[String]
+  cursor_line: i64
+  cursor_col: i64
+  scroll_line: i64
+  scroll_col: i64
+  dirty: bool
+  encoding: String
+  eol: String
+  language: String
+  undo_buf: Array[String]
+  redo_buf: Array[String]
+  breakpoints: Array[i64]
+
+def str_width s:String -> i64
+  unicode_width.width s
+
+def detect_eol raw:String -> String
+  if raw.contains "\r\n"
+    return "CRLF"
+  "LF"
+
+def detect_encoding raw:String -> String
+  if raw.length >= 3
+    b0 = str_byte_at raw 0
+    b1 = str_byte_at raw 1
+    b2 = str_byte_at raw 2
+    if b0 == 239 and b1 == 187 and b2 == 191
+      return "UTF-8 BOM"
+  if raw.length >= 2
+    b0 = str_byte_at raw 0
+    b1 = str_byte_at raw 1
+    if (b0 == 255 and b1 == 254) or (b0 == 254 and b1 == 255)
+      return "UTF-16"
+  mut cp437_hits: i64 = 0
+  mut i: i64 = 0
+  mut lim = raw.length
+  if lim > 512
+    lim = 512
+  while i < lim
+    b = str_byte_at raw i
+    if b >= 128 and b <= 223
+      cp437_hits += 1
+    i += 1
+  if cp437_hits > 8 and (not (raw.contains "\xef\xbf\xbd"))
+    ## Heuristic check for non-UTF8 high bytes
+    mut valid_utf8 = true
+    mut k: i64 = 0
+    while k < lim
+      b = str_byte_at raw k
+      if b >= 128
+        if b >= 194 and b <= 223 and k + 1 < lim and (str_byte_at raw (k + 1)) >= 128
+          k += 2
+          continue
+        if b >= 224 and b <= 239 and k + 2 < lim and (str_byte_at raw (k + 1)) >= 128
+          k += 3
+          continue
+        if b >= 240 and b <= 244 and k + 3 < lim and (str_byte_at raw (k + 1)) >= 128
+          k += 4
+          continue
+        valid_utf8 = false
+        break
+      k += 1
+    if not valid_utf8
+      return "CP437"
+  "UTF-8"
+
+def _split_lines_keep raw:String -> Array[String]
+  mut out: Array[String] = []
+  mut norm = raw.replace "\r\n" "\n"
+  if norm.is_empty
+    out.push ""
+    return out
+  for l in string.split norm "\n"
+    out.push l
+  if out.length == 0
+    out.push ""
+  out
+
+def doc_new id:i64 title:String="" -> Document
+  mut t = title
+  if t.is_empty
+    t = "Untitled"
+  Document {
+    id: id,
+    path: "",
+    title: t,
+    lines: [""],
+    cursor_line: 0,
+    cursor_col: 0,
+    scroll_line: 0,
+    scroll_col: 0,
+    dirty: false,
+    encoding: "UTF-8",
+    eol: "LF",
+    language: "Plain Text",
+    undo_buf: [],
+    redo_buf: [],
+    breakpoints: []
+  }
+
+def doc_from_file id:i64 path:String -> Document
+  raw = (fs.read_text path) ?? ""
+  ls = _split_lines_keep raw
+  mut first = ""
+  if ls.length > 0
+    first = ls[0]
+  ttl = fs.basename path
+  lang = syntax.detect_language path first
+  Document {
+    id: id,
+    path: path,
+    title: ttl,
+    lines: ls,
+    cursor_line: 0,
+    cursor_col: 0,
+    scroll_line: 0,
+    scroll_col: 0,
+    dirty: false,
+    encoding: detect_encoding raw,
+    eol: detect_eol raw,
+    language: lang,
+    undo_buf: [],
+    redo_buf: [],
+    breakpoints: []
+  }
+
+def doc_text d:Document -> String
+  mut sep = "\n"
+  if d.eol == "CRLF"
+    sep = "\r\n"
+  d.lines.join sep
+
+def doc_save inout d:Document -> bool
+  if d.path.is_empty
+    return false
+  res = fs.write_text d.path (doc_text d)
+  if res.is_ok
+    d.dirty = false
+    return true
+  false
+
+def _push_undo inout d:Document -> ()
+  d.undo_buf.push (d.lines.join "\n")
+  if d.undo_buf.length > 64
+    mut trimmed: Array[String] = []
+    mut i: i64 = 1
+    while i < d.undo_buf.length
+      trimmed.push d.undo_buf[i]
+      i += 1
+    d.undo_buf = trimmed
+  d.redo_buf = []
+
+def doc_clamp_cursor inout d:Document -> ()
+  if d.lines.length == 0
+    d.lines.push ""
+  if d.cursor_line < 0
+    d.cursor_line = 0
+  if d.cursor_line >= d.lines.length
+    d.cursor_line = d.lines.length - 1
+  ln = d.lines[d.cursor_line]
+  if d.cursor_col < 0
+    d.cursor_col = 0
+  if d.cursor_col > ln.length
+    d.cursor_col = ln.length
+
+def doc_insert_char inout d:Document ch:String -> ()
+  _push_undo d
+  doc_clamp_cursor d
+  ln = d.lines[d.cursor_line]
+  left = ln[0:d.cursor_col]
+  right = ln[d.cursor_col:]
+  d.lines.set d.cursor_line "$left$ch$right"
+  d.cursor_col += ch.length
+  d.dirty = true
+
+def doc_insert_newline inout d:Document -> ()
+  _push_undo d
+  doc_clamp_cursor d
+  ln = d.lines[d.cursor_line]
+  left = ln[0:d.cursor_col]
+  right = ln[d.cursor_col:]
+  ## Auto-indent matching leading spaces
+  mut indent = ""
+  mut i: i64 = 0
+  while i < left.length and (str_byte_at left i) == 32
+    indent += " "
+    i += 1
+  d.lines.set d.cursor_line left
+  mut next_lines: Array[String] = []
+  mut k: i64 = 0
+  while k < d.lines.length
+    next_lines.push d.lines[k]
+    if k == d.cursor_line
+      next_lines.push "$indent$right"
+    k += 1
+  d.lines = next_lines
+  d.cursor_line += 1
+  d.cursor_col = indent.length
+  d.dirty = true
+
+def doc_backspace inout d:Document -> ()
+  doc_clamp_cursor d
+  if d.cursor_col == 0 and d.cursor_line == 0
+    return ()
+  _push_undo d
+  if d.cursor_col > 0
+    ln = d.lines[d.cursor_line]
+    left = ln[0:(d.cursor_col - 1)]
+    right = ln[d.cursor_col:]
+    d.lines.set d.cursor_line "$left$right"
+    d.cursor_col -= 1
+    d.dirty = true
+    return ()
+  prev = d.lines[d.cursor_line - 1]
+  cur = d.lines[d.cursor_line]
+  new_col = prev.length
+  d.lines.set (d.cursor_line - 1) "$prev$cur"
+  mut next_lines: Array[String] = []
+  mut k: i64 = 0
+  while k < d.lines.length
+    if k != d.cursor_line
+      next_lines.push d.lines[k]
+    k += 1
+  d.lines = next_lines
+  d.cursor_line -= 1
+  d.cursor_col = new_col
+  d.dirty = true
+
+def doc_delete_char inout d:Document -> ()
+  doc_clamp_cursor d
+  ln = d.lines[d.cursor_line]
+  if d.cursor_col < ln.length
+    _push_undo d
+    left = ln[0:d.cursor_col]
+    right = ln[(d.cursor_col + 1):]
+    d.lines.set d.cursor_line "$left$right"
+    d.dirty = true
+  elif d.cursor_line + 1 < d.lines.length
+    _push_undo d
+    nxt = d.lines[d.cursor_line + 1]
+    d.lines.set d.cursor_line "$ln$nxt"
+    mut next_lines: Array[String] = []
+    mut k: i64 = 0
+    while k < d.lines.length
+      if k != d.cursor_line + 1
+        next_lines.push d.lines[k]
+      k += 1
+    d.lines = next_lines
+    d.dirty = true
+
+def doc_undo inout d:Document -> bool
+  if d.undo_buf.length == 0
+    return false
+  d.redo_buf.push (d.lines.join "\n")
+  prev = d.undo_buf[d.undo_buf.length - 1]
+  mut next_u: Array[String] = []
+  mut i: i64 = 0
+  while i < d.undo_buf.length - 1
+    next_u.push d.undo_buf[i]
+    i += 1
+  d.undo_buf = next_u
+  d.lines = _split_lines_keep prev
+  doc_clamp_cursor d
+  d.dirty = true
+  true
+
+def doc_redo inout d:Document -> bool
+  if d.redo_buf.length == 0
+    return false
+  d.undo_buf.push (d.lines.join "\n")
+  nxt = d.redo_buf[d.redo_buf.length - 1]
+  mut next_r: Array[String] = []
+  mut i: i64 = 0
+  while i < d.redo_buf.length - 1
+    next_r.push d.redo_buf[i]
+    i += 1
+  d.redo_buf = next_r
+  d.lines = _split_lines_keep nxt
+  doc_clamp_cursor d
+  d.dirty = true
+  true
+
+def doc_move_cursor inout d:Document dl:i64 dc:i64 -> ()
+  d.cursor_line += dl
+  d.cursor_col += dc
+  doc_clamp_cursor d
+
+def doc_toggle_breakpoint inout d:Document line_idx:i64 -> ()
+  mut next_bp: Array[i64] = []
+  mut found = false
+  for b in d.breakpoints
+    if b == line_idx
+      found = true
+    else
+      next_bp.push b
+  if not found
+    next_bp.push line_idx
+  d.breakpoints = next_bp
+
+def doc_has_breakpoint d:Document line_idx:i64 -> bool
+  for b in d.breakpoints
+    if b == line_idx
+      return true
+  false
+
+def doc_extract_outline d:Document -> Array[OutlineSymbol]
+  mut syms: Array[OutlineSymbol] = []
+  mut i: i64 = 0
+  while i < d.lines.length
+    t = d.lines[i].trim
+    mut kind = ""
+    mut rest = ""
+    if t.starts_with "def "
+      kind = "f"
+      rest = t[4:]
+    elif t.starts_with "fn "
+      kind = "f"
+      rest = t[3:]
+    elif t.starts_with "pub fn "
+      kind = "f"
+      rest = t[7:]
+    elif t.starts_with "struct "
+      kind = "s"
+      rest = t[7:]
+    elif t.starts_with "pub struct "
+      kind = "s"
+      rest = t[11:]
+    elif t.starts_with "enum "
+      kind = "e"
+      rest = t[5:]
+    elif t.starts_with "impl "
+      kind = "m"
+      rest = t[5:]
+    elif t.starts_with "class "
+      kind = "c"
+      rest = t[6:]
+    if not kind.is_empty
+      mut name = ""
+      mut k: i64 = 0
+      while k < rest.length
+        b = str_byte_at rest k
+        if b == 32 or b == 40 or b == 58 or b == 123 or b == 60
+          break
+        name += str_from_byte b
+        k += 1
+      if not name.is_empty
+        syms.push (OutlineSymbol { kind: kind, name: name, line: i + 1 })
+    i += 1
+  syms

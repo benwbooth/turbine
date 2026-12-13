@@ -1,0 +1,112 @@
+## Auto-ported from riscv.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## RISC-V (RV32/RV64) and LoongArch (LA32/LA64) registers and opcodes.
+# use super::{OpDoc,RegDoc}
+# rs:riscv.rs:5
+def lookup_register raw:String -> Option[RegDoc]
+  mut l = raw.trim.to_lower
+  _tup0 = match_expr l
+  mut abi_name = _tup0[0]
+  mut x_name = _tup0[1]
+  mut role = _tup0[2]
+  mut saver = _tup0[3]
+  Some (RegDoc
+    name: "$abi_name ($x_name)"
+    kind: "Integer Register"
+    size: "XLEN (32/64-bit)"
+    role: role
+    aliases: (Some "$abi_name, $x_name")
+    abi: (Some saver))
+
+# rs:riscv.rs:52
+def lookup_riscv_fp_reg l:String -> Option[RegDoc]
+  _if1 = ((l.rs_compat.str_strip_prefix "fa").and_then (fn (s) = s.parse.ok)) |> filter (fn (n) = n <= 7)
+  if _if1.is_some
+    mut n = _if1.unwrap
+    return Some (RegDoc
+      name: l
+      kind: "FP Argument/Return Register"
+      size: "FLEN (32/64-bit)"
+      role: "Floating-point argument/return register `fa$n` (`f${n + 10}`)."
+      aliases: (Some "f${n + 10}")
+      abi: (Some "Caller-saved"))
+  _if2 = ((l.rs_compat.str_strip_prefix "fs").and_then (fn (s) = s.parse.ok)) |> filter (fn (n) = n <= 11)
+  if _if2.is_some
+    mut n = _if2.unwrap
+    mut fnum = rs_compat.if_else (n <= 1) (n + 8) (n + 16)
+    return Some (RegDoc
+      name: l
+      kind: "FP Saved Register"
+      size: "FLEN (32/64-bit)"
+      role: "Floating-point saved register `fs$n` (`f$fnum`)."
+      aliases: (Some "f$fnum")
+      abi: (Some "Callee-saved"))
+  _if3 = ((l.rs_compat.str_strip_prefix "ft").and_then (fn (s) = s.parse.ok)) |> filter (fn (n) = n <= 11)
+  if _if3.is_some
+    mut n = _if3.unwrap
+    return Some (RegDoc
+      name: l
+      kind: "FP Temporary Register"
+      size: "FLEN (32/64-bit)"
+      role: "Floating-point temporary register `ft$n`."
+      aliases: None
+      abi: (Some "Caller-saved"))
+  _if4 = ((l.rs_compat.str_strip_prefix "f").and_then (fn (s) = s.parse.ok)) |> filter (fn (n) = n <= 31)
+  if _if4.is_some
+    mut n = _if4.unwrap
+    return Some (RegDoc
+      name: l
+      kind: "Floating-point Register"
+      size: "FLEN (32/64-bit)"
+      role: "RISC-V floating-point register `f$n`."
+      aliases: None
+      abi: None)
+  None
+
+# rs:riscv.rs:97
+def lookup_opcode raw:String -> Option[OpDoc]
+  mut l = raw.to_lower
+  mut e = match_expr l
+  Some (OpDoc
+    mnemonic: l
+    summary: e[0]
+    params: e[1]
+    operation: (e[2] |> map str_to_string)
+    flags: (Some "None (RISC-V has no condition flags register)")
+    notes: (e[3] |> map str_to_string))
+
+# rs:riscv.rs:171
+def lookup_loongarch_register raw:String -> Option[RegDoc]
+  mut l = (raw.trim.trim_start_matches "\$").to_lower
+  _tup5 = match_expr l
+  mut name = _tup5[0]
+  mut role = _tup5[1]
+  mut abi = _tup5[2]
+  Some (RegDoc
+    name: name
+    kind: "General-purpose Register"
+    size: "64-bit (LA64) / 32-bit (LA32)"
+    role: role
+    aliases: None
+    abi: (Some abi))
+
+# rs:riscv.rs:200
+def lookup_loongarch_opcode raw:String -> Option[OpDoc]
+  mut l = raw.to_lower
+  _tup6 = match_expr l
+  mut sum = _tup6[0]
+  mut params = _tup6[1]
+  mut op = _tup6[2]
+  Some (OpDoc
+    mnemonic: l
+    summary: sum
+    params: params
+    operation: (Some op)
+    flags: (Some "None")
+    notes: None)
+

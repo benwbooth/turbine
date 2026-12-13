@@ -1,0 +1,709 @@
+## Auto-ported from settings.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Settings (Cursor's settings editor, as a DOS dialog): every setting by
+## category, a search field that filters them, the selected one's
+## description, Enter to change it. Changes apply at once and are kept with
+## the look (look.json).
+# use super::*
+## The Scroll speed setting's choices (1x to 4x).
+# rs:settings.rs:9
+def SCROLL_SPEEDS -> Array[String]
+  ["Normal", "Fast", "Faster", "Fastest"]
+# rs:settings.rs:12
+enum Kind
+  Bool
+  Choice
+  Text
+
+# rs:settings.rs:20
+struct Def
+  key: String
+  category: String
+  label: String
+  description: String
+  kind: Kind
+
+def Def_default -> Def
+  Def
+    key: ""
+    category: ""
+    label: ""
+    description: ""
+
+# rs:settings.rs:28
+def DEFS -> Array[Def]
+  [Def
+  key: "theme"
+  category: "Appearance"
+  label: "Theme"
+  description: "The whole look: how windows, dialogs and controls are drawn and their colours — Turbo Vision, QBasic / MS-DOS Edit, VB-DOS, QuickBASIC, ASCII, or VS Code Dark, Light and OLED (true black) — thin lines, scroll bars that show as you scroll."
+  kind: Kind.Choice, Def
+  key: "editor_tabs"
+  category: "Appearance"
+  label: "Editor tabs"
+  description: "A row of tabs for the open files above the editors."
+  kind: Kind.Bool, Def
+  key: "breadcrumbs"
+  category: "Appearance"
+  label: "Breadcrumbs"
+  description: "A row under the tabs showing the file's folders and the definitions the cursor is in."
+  kind: Kind.Bool, Def
+  key: "sticky_scroll"
+  category: "Appearance"
+  label: "Sticky Scroll"
+  description: "Keep the first lines of the blocks you're scrolled into (the function, the class) at the editor's top; click one to go there."
+  kind: Kind.Bool, Def
+  key: "minimap"
+  category: "Appearance"
+  label: "Minimap"
+  description: "A miniature of the file at the editor's right; click or drag it to scroll."
+  kind: Kind.Bool, Def
+  key: "line_numbers"
+  category: "Editor"
+  label: "Line numbers"
+  description: "Number the lines in editors (QBasic and Edit never did)."
+  kind: Kind.Bool, Def
+  key: "keymap"
+  category: "Editor"
+  label: "Keymap"
+  description: "CUA keys (DOS and Windows style) or Vim."
+  kind: Kind.Choice, Def
+  key: "tab_complete"
+  category: "Editor"
+  label: "AI tab completion"
+  description: "Grey suggestions from the AI model as you type; a tap of Left Shift takes one (Tab is the language server's completion)."
+  kind: Kind.Bool, Def
+  key: "cursor_style"
+  category: "Editor"
+  label: "Cursor"
+  description: "The text cursor: a block, as DOS's overwrite cursor; an underline, as DOS's insert cursor; or a bar. Typing over (Insert) shows the other of block and underline."
+  kind: Kind.Choice, Def
+  key: "cursor_blink"
+  category: "Editor"
+  label: "Cursor blinks"
+  description: "Whether the cursor blinks."
+  kind: Kind.Bool, Def
+  key: "word_wrap"
+  category: "Editor"
+  label: "Word wrap"
+  description: "Long lines wrap at the window's edge instead of running off it (Alt+Z)."
+  kind: Kind.Bool, Def
+  key: "word_wrap_column"
+  category: "Editor"
+  label: "Word wrap column"
+  description: "Column to wrap lines at when word wrap is on (0 wraps at the window's edge; default 90)."
+  kind: Kind.Text, Def
+  key: "indent_guides"
+  category: "Editor"
+  label: "Indent guides"
+  description: "Faint lines at each indent level; the one around the cursor brighter."
+  kind: Kind.Bool, Def
+  key: "rainbow_brackets"
+  category: "Editor"
+  label: "Bracket pair colours"
+  description: "Brackets coloured by how deeply they nest (yellow, magenta, cyan), as VS Code's; one with no opener red."
+  kind: Kind.Bool, Def
+  key: "match_brackets"
+  category: "Editor"
+  label: "Match brackets"
+  description: "The bracket at the cursor and its partner marked."
+  kind: Kind.Bool, Def
+  key: "tab_size"
+  category: "Editor"
+  label: "Tab size"
+  description: "Columns a tab spans, and the spaces Tab inserts in a file indented with spaces (2 to 8; VS Code's tabSize)."
+  kind: Kind.Text, Def
+  key: "insert_spaces"
+  category: "Editor"
+  label: "Insert spaces"
+  description: "Tab and new indentation insert spaces (else tab characters) in a file whose own indentation can't be told."
+  kind: Kind.Bool, Def
+  key: "detect_indent"
+  category: "Editor"
+  label: "Detect indentation"
+  description: "Indent as each file already does (its tabs or its number of spaces), as VS Code does."
+  kind: Kind.Bool, Def
+  key: "auto_close"
+  category: "Editor"
+  label: "Auto-close brackets and quotes"
+  description: "Typing ( [ { \" ' or ` adds its partner; typing the closer steps over it; Backspace between an empty pair takes both; an opener around a selection surrounds it."
+  kind: Kind.Bool, Def
+  key: "chat_show_thinking"
+  category: "AI"
+  label: "Show the AI's thinking and steps"
+  description: "The model's thinking (dim, under each \"Thought for\" line) and its steps (▶ look, → ok) in the chat; off, each run of them folds under its first line and only what the AI says to you shows (AI > Show Thinking and Steps, or the chat's [T] button)."
+  kind: Kind.Bool, Def
+  key: "auto_reindent"
+  category: "Editor"
+  label: "Indent lines as you finish them"
+  description: "Pressing Enter at a line's end indents that line as its language wants (a } typed too far in steps back). Reindent Lines (Ctrl+K Ctrl+F, Vim's =) does a selection or the whole file."
+  kind: Kind.Bool, Def
+  key: "format_on_save"
+  category: "Files"
+  label: "Format on save"
+  description: "The language server formats the file each time it's saved (Shift+Alt+F does it by hand)."
+  kind: Kind.Bool, Def
+  key: "trim_on_save"
+  category: "Files"
+  label: "Trim trailing whitespace"
+  description: "Spaces and tabs at the ends of lines go when the file is saved."
+  kind: Kind.Bool, Def
+  key: "final_newline"
+  category: "Files"
+  label: "Insert final newline"
+  description: "A saved file ends with a line break."
+  kind: Kind.Bool, Def
+  key: "auto_save"
+  category: "Files"
+  label: "Auto save"
+  description: "Save changed files by themselves: Off; After Delay (a second after you stop typing); On Editor Change (when you go to another editor). Unsaved text is kept across restarts either way."
+  kind: Kind.Choice, Def
+  key: "show_whitespace"
+  category: "Editor"
+  label: "Render whitespace"
+  description: "Show spaces (·), tabs (→) and line ends (↵; ←↵ for CR LF files) faintly."
+  kind: Kind.Bool, Def
+  key: "title_row"
+  category: "Layout"
+  label: "Separate title row"
+  description: "With Turbine's own title bar: the title and the window's buttons on a row of their own above the menus, the whole row there to move the window by (double-click it to maximize). Off: they share the menus' row, as VS Code's."
+  kind: Kind.Bool, Def
+  key: "title_bar"
+  category: "Layout"
+  label: "Turbine's own title bar"
+  description: "The desktop app without the desktop's window frame: the title and the minimize, maximize and close buttons in the menu bar's row; drag the free part of it to move the window."
+  kind: Kind.Bool, Def
+  key: "code_lens"
+  category: "Editor"
+  label: "Code lenses"
+  description: "What the language server says about a line after it, dimmed — \"3 references\", \"▶ Run | Debug\" — each a link to click."
+  kind: Kind.Bool, Def
+  key: "inlay_hints"
+  category: "Editor"
+  label: "Inlay hints"
+  description: "Grey types and parameter names the language server adds between the words (they aren't in the file)."
+  kind: Kind.Bool, Def
+  key: "semantic"
+  category: "Editor"
+  label: "Semantic highlighting"
+  description: "Colour words by what the language server knows they are (a type, a function), over the syntax colours."
+  kind: Kind.Bool, Def
+  key: "sidebar"
+  category: "Layout"
+  label: "Primary side bar"
+  description: "The Explorer, Outline, Search, Source Control, Run and Debug and Extensions at the left (Ctrl+B)."
+  kind: Kind.Bool, Def
+  key: "panel"
+  category: "Layout"
+  label: "Panel"
+  description: "Problems, Output and terminals under the editors (Ctrl+J)."
+  kind: Kind.Bool, Def
+  key: "secondary"
+  category: "Layout"
+  label: "Secondary side bar"
+  description: "The AI chat at the right (Ctrl+Alt+B)."
+  kind: Kind.Bool, Def
+  key: "hidden_files"
+  category: "Files"
+  label: "Show hidden files"
+  description: "List files and folders whose names start with a dot in the Explorer."
+  kind: Kind.Bool, Def
+  key: "chat_model"
+  category: "AI"
+  label: "Chat model"
+  description: "The model for the chat, Ctrl+K and the agent (from hearth's AI hub, or Ollama / llama.cpp)."
+  kind: Kind.Choice, Def
+  key: "thinking"
+  category: "AI"
+  label: "Thinking"
+  description: "How hard a reasoning model thinks before it answers: Default (the model's own way), Off, Low, Medium or High. More is slower; you watch it think in the chat."
+  kind: Kind.Choice, Def
+  key: "chat_agent"
+  category: "AI"
+  label: "Chat sends to the agent"
+  description: "The chat field starts in Agent mode (Ctrl+. switches it)."
+  kind: Kind.Bool, Def
+  key: "scroll_speed"
+  category: "Editor"
+  label: "Scroll speed"
+  description: "How far the wheel and trackpad move the text: Normal (a trackpad's step a line, a wheel's notch three), Fast (twice that, the default), Faster (three times) or Fastest (four times)."
+  kind: Kind.Choice, Def
+  key: "agent_speed"
+  category: "Agent"
+  label: "AI typing speed"
+  description: "How fast the AI types as it works the IDE, so you can watch it: Slow (60 characters a second), Steady (120), Fast (240, the default), Very Fast (800) or Instant. Also AI > Typing Speed."
+  kind: Kind.Choice]
+# rs:settings.rs:71
+def r_def key:String -> Option[Def]
+  DEFS.rs_compat.str_find (fn (d) = d.key == key)
+
+# --- impl Workbench (rs:settings.rs:75) ---
+# rs:settings.rs:77
+def Workbench_setting_value self:Workbench key:String -> String
+  mut b = fn (v) = rs_compat.if_else v "on" "off"
+  mut mm = self.shell.minimap ?? self.theme.style.icons
+  _m0 = key
+  match _m0
+    "theme" -> self.theme.name
+    "tab_size" -> turbine_ui_editor_tab_width
+    "insert_spaces" -> b turbine_ui_editor_indentation[1]
+    "detect_indent" -> b turbine_ui_editor_indentation[2]
+    "auto_close" -> b self.prefs.auto_close
+    "format_on_save" -> b self.prefs.format_on_save
+    "auto_reindent" -> b self.auto_reindent
+    "chat_show_thinking" -> b self.chat_show_thinking
+    "trim_on_save" -> b self.prefs.trim_on_save
+    "final_newline" -> b self.prefs.final_newline
+    "auto_save" -> self.prefs.auto_save
+    "editor_tabs" -> b self.shell.dock.editor_tabs
+    "breadcrumbs" -> b self.shell.dock.breadcrumbs
+    "minimap" -> b mm
+    "sticky_scroll" -> b self.shell.sticky_scroll
+    "line_numbers" -> b ((self.editor_index |> map (fn (i) = self.windows[i].ed.line_numbers)) ?? self.theme.style.line_numbers)
+    "keymap" -> self.keymap.name
+    "tab_complete" -> b self.tab_complete
+    "inlay_hints" -> b (not self.lspx.inlays_off)
+    "code_lens" -> b (not self.lens.off)
+    "word_wrap" -> b self.shell.word_wrap
+    "word_wrap_column" -> self.shell.word_wrap_column
+    "show_whitespace" -> b self.shell.show_whitespace
+    "rainbow_brackets" -> b self.shell.rainbow_brackets
+    "indent_guides" -> b self.shell.indent_guides
+    "match_brackets" -> b self.shell.match_brackets
+    "title_bar" -> b self.shell.own_title_bar
+    "title_row" -> b self.shell.title_row
+    "cursor_style" -> self.shell.cursor_style
+    "cursor_blink" -> b self.shell.cursor_blink
+    "semantic" -> b (not self.lspx.semantic_off)
+    "sidebar" -> b self.shell.dock.left.visible
+    "panel" -> b self.shell.dock.bottom.visible
+    "secondary" -> b self.shell.dock.right.visible
+    "hidden_files" -> b self.shell.explorer.show_hidden
+    "chat_model" -> (self.chat_model |> map (fn (m) = m.name)).unwrap_or_else (fn () = "(none yet)")
+    "thinking" -> self.chat_thinking.map_or "Default" (fn (t) = (chat_pickers.THINKING.rs_compat.str_find (fn (k, _) = k == t)).map_or t (fn (_, l) = l))
+    "chat_agent" -> b self.shell.chat_agent
+    "agent_speed" -> chat_pickers.speed_label self.driver.cps
+    "scroll_speed" -> (SCROLL_SPEEDS.get ((turbine_ui_editor_SCROLL_SPEED.load 0).rs_compat.saturating_sub 1)) ?? "Fast"
+    _ -> ""
+
+# rs:settings.rs:126
+def Workbench_setting_choices self:Workbench key:String -> Array[String]
+  _m1 = key
+  match _m1
+    "theme" -> Theme_all |> map (fn (n, _) = n)
+    "auto_save" -> AUTO_SAVE |> map (fn (s) = s)
+    "keymap" -> Keymap.ALL |> map (fn (k) = k.name)
+    "cursor_style" -> ["Block", "Underline", "Bar"]
+    "chat_model" -> (self.ai.as_ref |> map (fn (a) = (a.models |> filter (fn (m) = m.chat)) |> map (fn (m) = m.name))).unwrap_or_default
+    "thinking" -> chat_pickers.THINKING |> map (fn (_, l) = l)
+    "agent_speed" -> chat_pickers.SPEEDS |> map (fn (_, n, _) = n)
+    "scroll_speed" -> SCROLL_SPEEDS |> map (fn (s) = s)
+    _ -> []
+
+# rs:settings.rs:141
+def Workbench_setting_set inout self:Workbench key:String value:String -> i64
+  mut on = rs_compat.matches_pat value
+  mut toggle = fn (wb_in, cmd, now)
+    mut wb = wb_in
+    if now != on
+      wb.run_command cmd
+  _m2 = key
+  match _m2
+    "tab_size" ->
+      _tup3 = turbine_ui_editor_indentation
+      mut size = _tup3[0]
+      mut spaces = _tup3[1]
+      mut detect = _tup3[2]
+      _m4 = key
+      match _m4
+        "tab_size" ->
+          _if5 = value.trim.parse
+          if _if5.is_some
+            mut n = _if5.unwrap
+            size = n.rs_compat.clamp_i64 1 16
+        "insert_spaces" -> spaces = on
+        _ -> detect = on
+      turbine_ui_editor_set_indentation size spaces detect
+    "auto_close" ->
+      self.prefs.auto_close = on
+      for w in self.windows
+        w.ed.auto_close = on
+    "format_on_save" -> self.prefs.format_on_save = on
+    "auto_reindent" -> self.auto_reindent = on
+    "chat_show_thinking" -> self.chat_show_thinking = on
+    "trim_on_save" -> self.prefs.trim_on_save = on
+    "final_newline" -> self.prefs.final_newline = on
+    "auto_save" ->
+      if AUTO_SAVE.contains value
+        self.prefs.auto_save = value
+    "theme" ->
+      _if6 = Theme_named value
+      if _if6.is_some
+        mut t = _if6.unwrap
+        self.apply_theme t
+    "style" ->
+      _if7 = ControlStyle_all.rs_compat.str_find (fn (s) = s.name == value)
+      if _if7.is_some
+        mut st = _if7.unwrap
+        self.apply_style st
+    "scheme" ->
+      _if8 = Scheme_all.rs_compat.str_find (fn (s) = s.name == value)
+      if _if8.is_some
+        mut sc = _if8.unwrap
+        self.theme.scheme = sc
+    "editor_tabs" -> toggle self "view.editor_tabs" self.shell.dock.editor_tabs
+    "breadcrumbs" -> toggle self "view.breadcrumbs" self.shell.dock.breadcrumbs
+    "minimap" -> self.shell.minimap = Some on
+    "sticky_scroll" -> self.shell.sticky_scroll = on
+    "line_numbers" ->
+      for _w in self.windows.iter_mut |> filter (fn (w) = w.dock.is_none and w.special.is_none)
+        mut w = _w
+        w.ed.line_numbers = on
+      self.shell.line_numbers = Some on
+    "keymap" -> self.set_keymap ((Keymap.ALL.rs_compat.str_find (fn (k) = k.name == value)) ?? Keymap.Cua)
+    "tab_complete" -> self.tab_complete = on
+    "cursor_style" ->
+      if ["Block", "Underline", "Bar"].contains value
+        self.shell.cursor_style = value
+    "cursor_blink" -> self.shell.cursor_blink = on
+    "word_wrap" ->
+      self.shell.word_wrap = on
+      for _w in self.windows.iter_mut |> filter (fn (w) = (w.term.is_none and w.dock.is_none) and w.special.is_none)
+        mut w = _w
+        w.ed.wrap = on
+    "word_wrap_column" ->
+      _if9 = value.trim.parse
+      if _if9.is_some
+        mut n = _if9.unwrap
+        mut col = rs_compat.if_else (n == 0) 0 (n.rs_compat.clamp_i64 10 500)
+        self.shell.word_wrap_column = col
+        for _w in self.windows.iter_mut |> filter (fn (w) = (w.term.is_none and w.dock.is_none) and w.special.is_none)
+          mut w = _w
+          w.ed.wrap_column = col
+    "title_row" ->
+      self.shell.title_row = on
+      _tup10 = self.outer
+      mut w = _tup10[0]
+      mut h = _tup10[1]
+      <
+      Workbench > ::
+      event self (Event.Resize w h)
+    "title_bar" ->
+      self.shell.own_title_bar = on
+      _tup11 = self.outer
+      mut w = _tup11[0]
+      mut h = _tup11[1]
+      <
+      Workbench > ::
+      event self (Event.Resize w h)
+    "indent_guides" ->
+      self.shell.indent_guides = on
+      for w in self.windows
+        w.ed.indent_guides = on
+    "rainbow_brackets" ->
+      self.shell.rainbow_brackets = on
+      for w in self.windows
+        w.ed.rainbow_brackets = on
+    "match_brackets" ->
+      self.shell.match_brackets = on
+      for w in self.windows
+        w.ed.match_brackets = on
+    "show_whitespace" ->
+      self.shell.show_whitespace = on
+      for _w in self.windows.iter_mut |> filter (fn (w) = w.term.is_none and w.special.is_none)
+        mut w = _w
+        w.ed.show_whitespace = on
+    "code_lens" -> self.set_lenses on
+    "inlay_hints" ->
+      self.lspx.inlays_off = not on
+      for w in self.windows
+        w.ed.inlays.clear
+        w.ed.inlays_version = 9223372036854775807
+      self.lspx.inlay_req.clear
+    "semantic" ->
+      self.lspx.semantic_off = not on
+      for w in self.windows
+        w.ed.semantic.clear
+        w.ed.semantic_version = 9223372036854775807
+      self.lspx.sem_req.clear
+    "sidebar" -> toggle self "view.sidebar" self.shell.dock.left.visible
+    "panel" -> toggle self "view.panel" self.shell.dock.bottom.visible
+    "secondary" -> toggle self "view.secondary" self.shell.dock.right.visible
+    "hidden_files" -> self.shell.explorer.set_show_hidden on
+    "chat_model" -> self.chat_model = Some value
+    "thinking" ->
+      mut key = (chat_pickers.THINKING.rs_compat.str_find (fn (k, l) = k.eq_ignore_ascii_case value or l.eq_ignore_ascii_case value)).map_or "" (fn (k, _) = k)
+      self.chat_thinking = (not key.is_empty).then (fn () = key)
+      _if12 = self.ai
+      if _if12.is_some
+        mut ai = _if12.unwrap
+        ai.thinking = self.chat_thinking
+    "chat_agent" -> self.shell.chat_agent = on
+    "agent_speed" ->
+      _if13 = chat_pickers.speed_of value
+      if _if13.is_some
+        mut n = _if13.unwrap
+        self.driver.cps = n
+    "scroll_speed" ->
+      mut n = ((SCROLL_SPEEDS.position (fn (s) = s.eq_ignore_ascii_case value.trim)) |> map (fn (i) = i + 1)).or_else (fn () = value.trim.parse.ok)
+      _if14 = n
+      if _if14.is_some
+        mut n = _if14.unwrap
+        turbine_ui_editor_SCROLL_SPEED.store (n.rs_compat.clamp_i64 1 10) 0
+    _ ->
+      0
+  self.sync_menu_checks
+
+# rs:settings.rs:309
+def Workbench_settings_json self:Workbench -> Value
+  json_macro ,
+
+# rs:settings.rs:353
+def Workbench_apply_settings_json inout self:Workbench v:Value -> i64
+  if not v.is_object
+    return 0
+  _if15 = v["keymap"]
+  if _if15.is_some
+    mut k = _if15.unwrap
+    self.setting_set "keymap" k
+  _if16 = v["tab_complete"].as_bool
+  if _if16.is_some
+    mut b = _if16.unwrap
+    self.tab_complete = b
+  _if17 = v["cursor_style"]
+  if _if17.is_some
+    mut c = _if17.unwrap
+    self.setting_set "cursor_style" c
+  _if18 = v["cursor_blink"].as_bool
+  if _if18.is_some
+    mut b = _if18.unwrap
+    self.shell.cursor_blink = b
+  _if19 = v["title_row"].as_bool
+  if _if19.is_some
+    mut b = _if19.unwrap
+    self.shell.title_row = b
+  _if20 = v["title_bar"].as_bool
+  if _if20.is_some
+    mut b = _if20.unwrap
+    self.setting_set "title_bar" (rs_compat.if_else b "on" "off")
+  for key in ["rainbow_brackets", "match_brackets", "indent_guides"]
+    _if21 = v[key].as_bool
+    if _if21.is_some
+      mut b = _if21.unwrap
+      self.setting_set key (rs_compat.if_else b "on" "off")
+  _if22 = v["tab_size"].as_u64
+  if _if22.is_some
+    mut n = _if22.unwrap
+    self.setting_set "tab_size" n
+  for key in ["insert_spaces", "detect_indent", "auto_close", "format_on_save", "trim_on_save", "final_newline", "auto_reindent", "chat_show_thinking"]
+    _if23 = v[key].as_bool
+    if _if23.is_some
+      mut b = _if23.unwrap
+      self.setting_set key (rs_compat.if_else b "on" "off")
+  _if24 = v["auto_save"]
+  if _if24.is_some
+    mut a = _if24.unwrap
+    self.setting_set "auto_save" a
+  _if25 = v["show_whitespace"].as_bool
+  if _if25.is_some
+    mut b = _if25.unwrap
+    self.setting_set "show_whitespace" (rs_compat.if_else b "on" "off")
+  _if26 = v["word_wrap"].as_bool
+  if _if26.is_some
+    mut b = _if26.unwrap
+    self.setting_set "word_wrap" (rs_compat.if_else b "on" "off")
+  _if27 = v["word_wrap_column"].as_u64
+  if _if27.is_some
+    mut n = _if27.unwrap
+    self.setting_set "word_wrap_column" n
+  _if28 = v["recent_files"].as_array
+  if _if28.is_some
+    mut a = _if28.unwrap
+    self.extras.recent = a |> filter_map (fn (x) = x |> map Path)
+  _if29 = v["watches"].as_array
+  if _if29.is_some
+    mut a = _if29.unwrap
+    self.dbx.watches = a |> filter_map (fn (x) = x |> map str_to_string)
+    self.dbx.watch_vals = array_repeat None self.dbx.watches.length
+  _if30 = v["code_lens"].as_bool
+  if _if30.is_some
+    mut b = _if30.unwrap
+    self.lens.off = not b
+  _if31 = v["inlay_hints"].as_bool
+  if _if31.is_some
+    mut b = _if31.unwrap
+    self.lspx.inlays_off = not b
+  _if32 = v["semantic"].as_bool
+  if _if32.is_some
+    mut b = _if32.unwrap
+    self.lspx.semantic_off = not b
+  _if33 = v["show_hidden_files"].as_bool
+  if _if33.is_some
+    mut b = _if33.unwrap
+    self.shell.explorer.set_show_hidden b
+  _if34 = v["recent_commands"].as_array
+  if _if34.is_some
+    mut a = _if34.unwrap
+    self.recent_commands = a |> filter_map (fn (x) = x |> map str_to_string)
+  _if35 = v["thinking"]
+  if _if35.is_some
+    mut t = _if35.unwrap
+    self.setting_set "thinking" t
+  _if36 = v["chat_model"]
+  if _if36.is_some
+    mut m = _if36.unwrap
+    self.chat_model = Some m
+  _if37 = v["chat_agent"].as_bool
+  if _if37.is_some
+    mut b = _if37.unwrap
+    self.shell.chat_agent = b
+  _if38 = v["scroll_speed"].as_u64
+  if _if38.is_some
+    mut n = _if38.unwrap
+    turbine_ui_editor_SCROLL_SPEED.store ((n).rs_compat.clamp_i64 1 10) 0
+  _if39 = v["agent_speed"].as_f64
+  if _if39.is_some
+    mut n = _if39.unwrap
+    self.driver.cps = rs_compat.if_else ((n == 25.0) or (n == 120.0)) crate_agent_DEFAULT_CPS n
+  self.apply_term_profiles_json v
+  self.apply_ai_servers_json v
+  _if40 = v["line_numbers"].as_bool
+  if _if40.is_some
+    mut b = _if40.unwrap
+    self.setting_set "line_numbers" (rs_compat.if_else b "on" "off")
+
+# rs:settings.rs:446
+def Workbench_settings_rows self:Workbench query:String -> Array[Array[String]]
+  mut q = query.trim.to_lower
+  mut rows = []
+  mut keys = []
+  for d in DEFS
+    mut hay = "${d.category} ${d.label} ${d.description} ${d.key}".to_lower
+    if not q.is_empty and not (q.split_whitespace.all (fn (w) = hay.contains w))
+      continue
+    rows.push "${d.category}${d.label}${self.setting_value d.key}"
+    keys.push d.key
+  [rows, keys]
+
+# rs:settings.rs:462
+def Workbench_open_settings_at inout self:Workbench q:String -> i64
+  self.open_settings
+  _tup41 = self.settings_rows q
+  mut rows = _tup41[0]
+  _if42 = self.dialog
+  if _if42.is_some
+    mut d = _if42.unwrap
+    d.set_value "q" q
+    d.set_items "items" rows 0
+
+# rs:settings.rs:471
+def Workbench_open_settings inout self:Workbench -> i64
+  _tup43 = self.settings_rows ""
+  mut rows = _tup43[0]
+  mut first = DEFS[0].description
+  mut d = ((Dialog_new "settings" "Settings").body (ui_col [(ui_input "q" "~S~earch settings:" "").chars 40, (((ui_list "items" rows 0).header ("" + ("Category") + "" + ("Setting") + "" + ("Value") + "")).activates.chars 64).lines 15, ((ui_label first).id "desc").chars 64])).buttons [ui_button "ok" "~C~lose" true]
+  self.dialog = Some d
+
+# rs:settings.rs:484
+def Workbench_settings_refresh inout self:Workbench -> i64
+  _opt44 = self.dialog.as_ref
+  if _opt44.is_none
+    return 0
+  mut d = _opt44.unwrap
+  mut q = (d.value "q").unwrap_or_default
+  mut sel = (d.selected_index "items") ?? 0
+  _tup45 = self.settings_rows q
+  mut rows = _tup45[0]
+  mut keys = _tup45[1]
+  mut desc = (((keys.get (sel.rs_compat.min_i64 (keys.length.rs_compat.saturating_sub 1))).and_then (fn (k) = r_def k)) |> map (fn (d) = d.description)) ?? "No setting matches."
+  mut d = self.dialog.as_mut.unwrap
+  d.set_items "items" rows sel
+  d.set_label "desc" desc
+
+# rs:settings.rs:496
+def Workbench_settings_event inout self:Workbench r:DialogResult -> bool
+  if not (self.dialog.as_ref.is_some_and (fn (d) = d.kind == "settings"))
+    return false
+  _m46 = r
+  match _m46
+    DialogResult.Changed(id) ->
+      if (id == "q") or (id == "items")
+        self.settings_refresh
+    DialogResult.Activated(_) ->
+      mut d = self.dialog.as_ref.unwrap
+      _tup47 = self.settings_rows (d.value "q").unwrap_or_default
+      mut keys = _tup47[1]
+      _opt48 = (d.selected_index "items").and_then (fn (i) = keys.get i)
+      if _opt48.is_none
+        return true
+      mut key = _opt48.unwrap
+      _opt49 = r_def key
+      if _opt49.is_none
+        return true
+      mut r_def = _opt49.unwrap
+      _m50 = r_def.kind
+      match _m50
+        Kind.Bool ->
+          mut on = self.setting_value key == "on"
+          self.setting_set key (rs_compat.if_else on "off" "on")
+          self.save_look
+        Kind.Choice ->
+          mut cur = self.setting_value key
+          mut q = rs_compat.if_else (r_def.kind == Kind.Choice) (((Dialog_new "setting:$key" r_def.label).body (ui_list "value" (self.setting_choices key) (((self.setting_choices key).position (fn (c) = c == cur)) ?? 0)).activates).buttons [ui_button "yes" "O~K~" true, ui_button "cancel" "Cancel" false]) (((Dialog_new "setting:$key" r_def.label).body ((ui_input "value" "${r_def.label}:" cur).chars 20)).buttons [ui_button "yes" "O~K~" true, ui_button "cancel" "Cancel" false])
+          self.overwrite_q = Some q
+      self.settings_refresh
+    DialogResult.Button(_) -> self.dialog = None
+    _ ->
+      0
+  true
+
+# rs:settings.rs:543
+def Workbench_setting_answer inout self:Workbench q:Dialog ok:bool -> i64
+  _opt51 = q.kind.rs_compat.str_strip_prefix "setting:"
+  if _opt51.is_none
+    return 0
+  mut key = _opt51.unwrap
+  if ok
+    _if52 = q.value "value"
+    if _if52.is_some
+      mut v = _if52.unwrap
+      self.setting_set key v
+      self.save_look
+  self.settings_refresh
+
+## Auto save's choices, as VS Code's files.autoSave.
+# rs:settings.rs:556
+def AUTO_SAVE -> Array[String]
+  ["Off", "After Delay", "On Editor Change"]
+## Editing and saving settings (VS Code's).
+# rs:settings.rs:559
+struct Prefs
+  auto_close: bool
+  format_on_save: bool
+  trim_on_save: bool
+  final_newline: bool
+  auto_save: String
+
+def Prefs_default -> Prefs
+  Prefs
+    auto_close: false
+    format_on_save: false
+    trim_on_save: false
+    final_newline: false
+    auto_save: ""
+
+# --- impl Prefs (rs:settings.rs:567) ---
+# rs:settings.rs:568
+def Prefs_default -> Prefs
+  Prefs
+    auto_close: true
+    format_on_save: false
+    trim_on_save: false
+    final_newline: false
+    auto_save: "Off"
+

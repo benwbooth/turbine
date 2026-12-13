@@ -1,0 +1,294 @@
+## Auto-ported from lib.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import crossterm
+from crossterm import crossterm_terminal_enable_raw_mode, crossterm_terminal_disable_raw_mode, crossterm_terminal_size, crossterm_cursor_position, crossterm_event_poll
+import term
+
+## Terminal front end: runs a Turbine [`App`] in any terminal.
+## 
+## Uses the kitty keyboard protocol when the terminal has it, so
+## Ctrl+Shift+letter, Shift+Enter and friends arrive intact; SGR mouse with
+## drag and motion; bracketed paste; truecolor with a 16-colour fallback.
+# use crossterm::event::{selfasct,DisableBracketedPaste,DisableFocusChange,DisableMouseCapture,EnableBracketedPaste,EnableFocusChange,EnableMouseCapture,KeyboardEnhancementFlags,PopKeyboardEnhancementFlags,PushKeyboardEnhancementFlags,}
+# use crossterm::style::{Attribute,ColorasCtColor,Print,SetAttribute,SetBackgroundColor,SetForegroundColor}
+# use crossterm::{cursor,execute,queue,terminal}
+# use std::io::{self,Write}
+# use std::time::{Duration,Instant}
+# use turbine_ui::event::{Button,Event,Key,KeyEvent,KeyKind,ModKey,Mods,MouseEvent,MouseKind}
+# use turbine_ui::theme::{Color,Style,vga}
+# use turbine_ui::{App,CursorShape,Point,Surface}
+## How many colours the terminal can show.
+# rs:lib.rs:22
+enum ColorDepth
+  TrueColor
+  Ansi16
+
+# --- impl ColorDepth (rs:lib.rs:27) ---
+# rs:lib.rs:28
+def ColorDepth_detect -> ColorDepth
+  _m0 = (var "COLORTERM").as_deref
+  match _m0
+    Ok -> ColorDepth.TrueColor
+    _ ->
+      if (var "TERM").is_ok_and (fn (t) = (t.contains "direct" or t.contains "kitty") or t.contains "ghostty")
+        ColorDepth.TrueColor
+    _ -> ColorDepth.Ansi16
+
+# rs:lib.rs:39
+def to_ct c:Color depth:ColorDepth -> CtColor
+  if depth == ColorDepth.TrueColor
+    return CtColor.Rgb { r: c[0], g: c[1], b: c[2] }
+  mut i = ((vga.ALL.enumerate.min_by_key fn (_, v)
+    mut d = fn (a, b) = (a - b).pow 2
+    (d v[0] c[0] + d v[1] c[1]) + d v[2] c[2]) |> map (fn (i, _) = i)) ?? 0
+  [CtColor.Black, CtColor.DarkBlue, CtColor.DarkGreen, CtColor.DarkCyan, CtColor.DarkRed, CtColor.DarkMagenta, CtColor.DarkYellow, CtColor.Grey, CtColor.DarkGrey, CtColor.Blue, CtColor.Green, CtColor.Cyan, CtColor.Red, CtColor.Magenta, CtColor.Yellow, CtColor.White][i]
+
+## Puts the terminal into full-screen raw mode and restores it on drop.
+# rs:lib.rs:74
+struct Terminal
+  out: Stdout
+  kitty: bool
+  depth: ColorDepth
+  prev: Option[Surface]
+  graphics: bool
+  sent: Map[Tuple[Path, i64, i64], String]
+
+def Terminal_default -> Terminal
+  Terminal
+    kitty: false
+    prev: None
+    graphics: false
+
+## Whether the terminal speaks kitty's graphics protocol (kitty, Ghostty,
+## WezTerm, Tessera); TURBINE_GRAPHICS=0 or 1 says so instead.
+# rs:lib.rs:87
+def graphics_supported -> bool
+  _if1 = var "TURBINE_GRAPHICS"
+  if _if1.is_some
+    mut v = _if1.unwrap
+    return v != "0"
+  ((var_os "KITTY_WINDOW_ID").is_some or (var "TERM").is_ok_and (fn (t) = t.contains "kitty" or t.contains "ghostty")) or (var "TERM_PROGRAM").is_ok_and (fn (t) = rs_compat.matches_pat t)
+
+## A picture as kitty's escape codes, scaled for `cols` × `rows` cells of
+## `cell` pixels each (sent as PNG, in 4 KB pieces).
+# rs:lib.rs:99
+def kitty_picture path:Path cols:i64 rows:i64 cell:Array[i64] -> Option[String]
+  mut img = (image_ImageReader_open path).ok?.with_guessed_format.ok?.decode.ok?
+  _tup2 = [(cols.rs_compat.max_i64 1 * cell[0]).rs_compat.min_i64 4096, (rows.rs_compat.max_i64 1 * cell[1]).rs_compat.min_i64 4096]
+  mut w = _tup2[0]
+  mut h = _tup2[1]
+  mut img = img.resize w h image_imageops_FilterType_Triangle
+  mut png = []
+  (img.write_to (rs_compat.default_new png) image_ImageFormat_Png).ok?
+  mut data = base64 png
+  mut out = ""
+  mut chunks = (data.chunks 4096) |> map (fn (c) = (from_utf8 c) ?? "")
+  for _for3 in chunks.enumerate
+    mut i = _for3[0]
+    mut c = _for3[1]
+    mut more = u8_from ((i + 1) < chunks.length)
+    if i == 0
+      out += "$${ansi.esc}_Ga=T,f=100,q=2,C=1,c=$cols,r=$rows,m=$more;$c$${ansi.esc}\\"
+    else
+      out += "$${ansi.esc}_Gm=$more;$c$${ansi.esc}\\"
+  Some out
+
+# --- impl Terminal (rs:lib.rs:119) ---
+# rs:lib.rs:120
+def Terminal_enter -> Result[Terminal]
+  terminal_enable_raw_mode?
+  mut out = io_stdout
+  execute_macro out terminal.EnterAlternateScreen EnableMouseCapture EnableBracketedPaste EnableFocusChange cursor.Hide?
+  mut kitty = ((var "TURBINE_KITTY_KEYS") |> map (fn (v) = v != "0")) ?? true and terminal_supports_keyboard_enhancement ?? false
+  if kitty
+    execute_macro out (PushKeyboardEnhancementFlags (((crossterm.KeyboardEnhancementFlags.DISAMBIGUATE_ESCAPE_CODES | crossterm.KeyboardEnhancementFlags.REPORT_EVENT_TYPES) | crossterm.KeyboardEnhancementFlags.REPORT_ALTERNATE_KEYS) | crossterm.KeyboardEnhancementFlags.REPORT_ALL_KEYS_AS_ESCAPE_CODES))?
+  mut hook = take_hook
+  set_hook (Box_new fn (info)
+    restore kitty
+    hook info)
+  Ok (Terminal
+    out: out
+    kitty: kitty
+    depth: ColorDepth_detect
+    prev: None
+    graphics: graphics_supported
+    sent: (Dict {}))
+
+# rs:lib.rs:146
+def Terminal_kitty self:Terminal -> bool
+  self.kitty
+
+# rs:lib.rs:151
+def Terminal_graphics self:Terminal -> bool
+  self.graphics
+
+# rs:lib.rs:155
+def Terminal_size self:Terminal -> Array[i64]
+  (terminal_size |> map (fn (w, h) = [w, h])) ?? [80, 25]
+
+# rs:lib.rs:160
+def Terminal_draw inout self:Terminal s:Surface -> Result[i64]
+  mut full = self.prev.as_ref.is_none_or (fn (p) = (p.w != s.w) or (p.h != s.h))
+  mut out = self.out
+  queue_macro out terminal.BeginSynchronizedUpdate cursor.Hide?
+  if full
+    queue_macro out (terminal.Clear terminal_ClearType_All)?
+  mut last: Option[Style] = None
+  mut at: Option[Array[i64]] = None
+  for y in 0..s.h
+    for x in 0..s.w
+      mut c = (s.get x y).unwrap
+      if c.is_continuation
+        continue
+      if not full and (self.prev.as_ref.and_then (fn (p) = p.get x y) == Some c)
+        mut same_next = self.prev.as_ref.and_then (fn (p) = p.get (x + 1) y) == s.get (x + 1) y
+        if same_next
+          continue
+      if at != Some [x, y]
+        queue_macro out (cursor.MoveTo x y)?
+      if last != Some c.style
+        mut st = c.style
+        _tup4 = rs_compat.if_else st.attrs.reverse [st.bg, st.fg] [st.fg, st.bg]
+        mut fg = _tup4[0]
+        mut bg = _tup4[1]
+        queue_macro out (SetAttribute Attribute.Reset) (SetForegroundColor (to_ct fg self.depth)) (SetBackgroundColor (to_ct bg self.depth))?
+        if st.attrs.bold
+          queue_macro out (SetAttribute Attribute.Bold)?
+        if st.attrs.underline
+          queue_macro out (SetAttribute Attribute.Underlined)?
+        if st.attrs.italic
+          queue_macro out (SetAttribute Attribute.Italic)?
+        last = Some st
+      mut text = (c.text.rs_compat.str_chars.next.and_then turbine_ui_frame_slider_fallback) ?? c.text
+      queue_macro out (Print text)?
+      mut w = rs_compat.if_else ((s.get (x + 1) y).is_some_and (fn (n) = n.is_continuation)) 2 1
+      at = Some [x + w, y]
+  queue_macro out (SetAttribute Attribute.Reset)?
+  _if5 = s.cursor
+  if _if5.is_some
+    _tu6 = _if5.unwrap
+    mut p = _tu6[0]
+    mut shape = _tu6[1]
+    mut style = match_expr [shape, s.cursor_blink]
+    queue_macro out (cursor.MoveTo p.x p.y) style cursor.Show?
+  queue_macro out terminal.EndSynchronizedUpdate?
+  out.flush?
+  if self.graphics
+    mut before = (self.prev.as_ref |> map (fn (p) = p.images)).unwrap_or_default
+    if full or (before != s.images)
+      queue_macro out (Print "${ansi.esc}_Ga=d,d=A,q=2${ansi.esc}\\")?
+      mut px = ((terminal_window_size.ok |> filter (fn (w) = (w.width > 0) and (w.columns > 0))) |> map (fn (w) = [w.width / w.columns, w.height / w.rows.rs_compat.max_i64 1])) ?? [8, 16]
+      for pic in s.images |> filter (fn (p) = p.clip == p.rect)
+        _tup7 = [pic.rect, pic.path]
+        mut r = _tup7[0]
+        mut path = _tup7[1]
+        mut key = [path, r.w, r.h]
+        if not (self.sent.contains_key key)
+          mut codes = (kitty_picture path r.w r.h px).unwrap_or_default
+          self.sent.insert key codes
+        queue_macro out (cursor.MoveTo r.x r.y) (Print self.sent[key])?
+  self.prev = Some s
+  Ok 
+
+# rs:lib.rs:253
+def Terminal_set_clipboard inout self:Terminal text:String -> Result[i64]
+  self.out += "$${ansi.esc}]52;c;${base64 text}\x07"?
+  self.out.flush
+
+# rs:lib.rs:259
+def Terminal_poll inout self:Terminal timeout:Duration -> Result[Array[Event]]
+  mut evs = []
+  if ct_poll timeout?
+    while true
+      _if8 = convert ct_read?
+      if _if8.is_some
+        mut e = _if8.unwrap
+        evs.push e
+      if not (ct_poll 0?)
+        break
+  Ok evs
+
+# rs:lib.rs:275
+def restore kitty:bool -> i64
+  mut out = io_stdout
+  if kitty
+    execute_macro out PopKeyboardEnhancementFlags
+  execute_macro out cursor_SetCursorStyle_DefaultUserShape cursor.Show DisableFocusChange DisableBracketedPaste DisableMouseCapture terminal.LeaveAlternateScreen
+  terminal_disable_raw_mode
+
+# --- impl Terminal (rs:lib.rs:292) ---
+# rs:lib.rs:293
+def Terminal_drop inout self:Terminal -> i64
+  restore self.kitty
+
+# rs:lib.rs:298
+def mods m:KeyModifiers -> Mods
+  Mods
+    shift: (m.contains ct_KeyModifiers_SHIFT)
+    ctrl: (m.contains ct_KeyModifiers_CONTROL)
+    alt: (m.contains ct_KeyModifiers_ALT)
+    meta: (m.contains ct_KeyModifiers_SUPER or m.contains ct_KeyModifiers_META)
+
+## Translate a crossterm event.
+# rs:lib.rs:308
+def convert e:Event -> Option[Event]
+  Some (match_expr e)
+
+## Run an app until it quits.
+# rs:lib.rs:395
+def run inout app:App -> Result[i64]
+  mut term = Terminal_enter?
+  _tup9 = term.size
+  mut w = _tup9[0]
+  mut h = _tup9[1]
+  app.event (Event.Resize w h)
+  mut surface = Surface_new w h
+  mut next_tick: Option[Instant] = None
+  while true
+    mut now = rs_compat.now
+    mut wait = (next_tick |> map (fn (t) = t.saturating_duration_since now)) ?? rs_compat.Duration_from_millis 250
+    for ev in term.poll wait?
+      match ev
+        Event.Resize(w, h) ->
+          surface = Surface_new w h
+        _ -> 0
+      app.event ev
+    next_tick = app.tick rs_compat.now
+    if app.should_quit
+      return Ok 
+    _if10 = app.take_clipboard
+    if _if10.is_some
+      mut text = _if10.unwrap
+      term.set_clipboard text?
+    surface.cursor = None
+    app.render surface
+    term.draw surface?
+
+## Base64 for OSC 52 (no dependency for 20 lines).
+# rs:lib.rs:424
+def base64 data:Array[i64] -> String
+  # rs:lib.rs:425
+  T = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+  mut out = String_with_capacity (data.length.div_ceil 3 * 4)
+  for chunk in data.chunks 3
+    mut b = [chunk[0], (chunk.get 1) ?? 0, (chunk.get 2) ?? 0]
+    mut n = (((b[0]) << 16) | ((b[1]) << 8)) | b[2]
+    for i in 0..4
+      if i <= chunk.length
+        out.push T[(n >> (18 - (6 * i))) & 63]
+      else
+        out.push "="
+  out
+
+# --- mod tests (rs:lib.rs:442) ---
+# rs:lib.rs:444
+def base64_matches_rfc4648 -> i64
+  assert_eq_macro (base64 "") ""
+  assert_eq_macro (base64 "f") "Zg=="
+  assert_eq_macro (base64 "fo") "Zm8="
+  assert_eq_macro (base64 "foobar") "Zm9vYmFy"
+

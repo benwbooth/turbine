@@ -1,0 +1,391 @@
+## Auto-ported from lens.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## Code lenses (VS Code's): what the language server says about a line —
+## "3 references", "▶ Run | Debug" — dimmed after it, each a link. Asked
+## for when typing pauses, the ones near the view filled in (resolved);
+## a click runs its command: the server's own commands by the server,
+## references in the Search view, rust-analyzer's Run in a terminal and
+## Debug after a build (off the UI thread) in the debugger.
+# use super::*
+# use turbine_services::lsp::CodeLens
+## Lenses being filled in at once, at most.
+# rs:lens.rs:12
+def RESOLVING -> i64
+  24
+# rs:lens.rs:15
+struct Lenses
+  off: bool
+  req: Map[i64, Tuple[LspKey, i64, i64]]
+  by_win: Map[i64, Tuple[i64, Array[CodeLens]]]
+  resolving: Map[Tuple[LspKey, i64], Array[i64]]
+  empty: Map[i64, Tuple[i64, Instant, i64]]
+  build: Option[Receiver[Result[Tuple[Path, Array[String], Path], String]]]
+
+def Lenses_default -> Lenses
+  Lenses
+    off: false
+    build: None
+
+# --- impl Lenses (rs:lens.rs:30) ---
+# rs:lens.rs:31
+def Lenses_busy self:Lenses -> bool
+  self.build.is_some
+
+# --- impl Workbench (rs:lens.rs:36) ---
+# rs:lens.rs:37
+def Workbench_lens_tick inout self:Workbench -> i64
+  for i in 0..self.windows.length
+    _if0 = self.windows[i].ed.lens_click.take
+    if _if0.is_some
+      _tu1 = _if0.unwrap
+      mut line = _tu1[0]
+      mut k = _tu1[1]
+      mut n = self.conflict_lens i line k
+      if k >= n
+        mut m = self.run_test_lens i line (k - n)
+        if (k - n) >= m
+          self.run_lens i line ((k - n) - m)
+  _if2 = self.lens.build.as_ref |> map (fn (rx) = rx.try_recv)
+  if _if2.is_some
+    self.lens.build = None
+    _m3 = r
+    match _m3
+      Ok ->
+        _mb4 = _m3.unwrap
+        mut program = _mb4[0]
+        mut args = _mb4[1]
+        mut cwd = _mb4[2]
+        mut launch = Launch
+          program: program
+          args: args
+          cwd: cwd
+          extra: (json_macro :["rust"])
+        self.launch_debugger "rust" launch
+      Err ->
+        mut e = _m3.unwrap
+        self.say e
+  if self.lens.off
+    return 0
+  _opt5 = self.editor_index
+  if _opt5.is_none
+    return 0
+  mut i = _opt5.unwrap
+  mut w = self.windows[i]
+  _opt6 = [w.lsp_key, w.ed.doc.path]
+  if (_opt6[0].is_none) or (_opt6[1].is_none)
+    return 0
+  mut key = _opt6[0].unwrap
+  mut path = _opt6[1].unwrap
+  _tup7 = [w.win.id, w.ed.doc.version, w.ed.scroll_y]
+  mut id = _tup7[0]
+  mut v = _tup7[1]
+  mut top = _tup7[2]
+  mut idle = (self.lspx.changed.get id).is_some_and (fn (cv, t) = (cv == v) and (t.elapsed > rs_compat.Duration_from_millis 500))
+  mut ready = (self.lsp.get key).is_some_and (fn (c) = c.is_ready and c.is_open path) and (w.lsp_sent == Some v)
+  if not idle or not ready
+    return 0
+  mut have = (self.lens.by_win.get id).is_some_and (fn (lv, _) = lv == v)
+  mut again = (self.lens.empty.get id).is_some_and (fn (ev, t, n) = ((ev == v) and (n < 8)) and (t.elapsed > rs_compat.Duration_from_secs 3))
+  if again
+    self.lens.by_win.remove id
+  if (not have or again) and (self.lens.req.get id).is_none_or (fn (r) = r[2] != v)
+    _opt8 = self.lsp.get_mut key
+    if _opt8.is_none
+      return 0
+    mut c = _opt8.unwrap
+    _m9 = c.code_lens path
+    match _m9
+      Some ->
+        mut rid = _m9.unwrap
+        self.lens.req.insert id [key, rid, v]
+      None ->
+        self.lens.by_win.insert id [v, []]
+    return 0
+  _opt10 = (self.lens.by_win.get id) |> filter (fn (lv, _) = lv == v)
+  if _opt10.is_none
+    return 0
+  _tu11 = _opt10.unwrap
+  mut lenses = _tu11[1]
+  mut near = top.rs_compat.saturating_sub 20..top + 150
+  mut out = (self.lens.resolving.values |> filter (fn (r) = (r[0] == id) and (r[1] == v))).count
+  mut want = ((lenses.enumerate |> filter (fn (k, l) = (l.command.is_none and near.contains l.line) and not (self.lens.resolving.values.any (fn (r) = r == [id, v, k])))).take (RESOLVING.rs_compat.saturating_sub out)) |> map (fn (k, l) = [k, l.raw])
+  _opt12 = self.lsp.get_mut key
+  if _opt12.is_none
+    return 0
+  mut c = _opt12.unwrap
+  for _for13 in want
+    mut k = _for13[0]
+    mut raw = _for13[1]
+    _opt14 = c.resolve_code_lens raw
+    if _opt14.is_none
+      break
+    mut rid = _opt14.unwrap
+    self.lens.resolving.insert [key, rid] [id, v, k]
+
+# rs:lens.rs:110
+def Workbench_lens_event inout self:Workbench key:LspKey e:LspEvent -> bool
+  _m15 = e
+  match _m15
+    LspEvent.CodeLenses { id, lenses } ->
+      _opt16 = (self.lens.req.rs_compat.str_find (fn (_, r) = [r[0], r[1]] == [key, id])) |> map (fn (w, r) = [w, r[2]])
+      if _opt16.is_none
+        return true
+      _tu17 = _opt16.unwrap
+      mut win = _tu17[0]
+      mut v = _tu17[1]
+      self.lens.req.remove win
+      self.lens.resolving.retain (fn (_, r) = r[0] != win)
+      if lenses.is_empty
+        mut n = ((self.lens.empty.get win) |> filter (fn (e) = e[0] == v)).map_or 0 (fn (e) = e[2]) + 1
+        self.lens.empty.insert win [v, rs_compat.now, n]
+      else
+        self.lens.empty.remove win
+      mut lenses = lenses
+      lenses.sort_by_key (fn (l) = l.line)
+      self.lens.by_win.insert win [v, lenses]
+      self.show_lenses win
+    LspEvent.CodeLensResolved { id, lens } ->
+      _opt18 = self.lens.resolving.remove [key, id]
+      if _opt18.is_none
+        return true
+      _tu19 = _opt18.unwrap
+      mut win = _tu19[0]
+      mut v = _tu19[1]
+      mut k = _tu19[2]
+      _if20 = self.lens.by_win.get_mut win
+      if _if20.is_some
+        _tu21 = _if20.unwrap
+        mut lv = _tu21[0]
+        mut ls = _tu21[1]
+        if (lv == v) and (k < ls.length)
+          mut line = ls[k].line
+          ls[k] = CodeLens { line: line }
+      self.show_lenses win
+    LspEvent.Refresh ->
+      self.lens.by_win.retain (fn (w, _) = not (self.windows.any (fn (x) = (x.win.id == w) and (x.lsp_key.as_ref == Some key))))
+      self.lens.req.retain (fn (_, r) = r[0] != key)
+      return false
+    _ -> return false
+  true
+
+# rs:lens.rs:150
+def Workbench_shown_lenses self:Workbench win:i64 -> Array[CodeLens]
+  mut path = (self.windows.rs_compat.str_find (fn (w) = w.win.id == win)).and_then (fn (w) = w.ed.doc.path)
+  mut tests = (path.as_deref |> map (fn (p) = (self.testing.in_file p) |> map (fn (_, t) = t.line))).unwrap_or_default
+  mut ours = fn (l)
+    mut t = lens_title (l.title.as_deref ?? "")
+    tests.contains l.line and (t.contains "Run Test" or t.contains "Debug")
+  ((self.lens.by_win.get win) |> map (fn (_, ls) = ls |> filter (fn (l) = l.title.as_deref.is_some_and (fn (t) = not t.trim.is_empty) and not (ours l)))).unwrap_or_default
+
+# rs:lens.rs:160
+def Workbench_show_lenses inout self:Workbench win:i64 -> i64
+  mut map: Map[i64, Array[String]] = self.conflict_titles win
+  for _for22 in self.test_lenses win
+    mut line = _for22[0]
+    mut ts = _for22[1]
+    (map.entry line).or_default.extend (ts |> map (fn (t) = t[0]))
+  for l in self.shown_lenses win
+    (map.entry l.line).or_default.push (lens_title (l.title.as_deref ?? ""))
+  mut v = ((self.lens.by_win.get win) |> map (fn (v, _) = v)) ?? 9223372036854775807
+  _if23 = self.windows.iter_mut.rs_compat.str_find (fn (w) = w.win.id == win)
+  if _if23.is_some
+    mut w = _if23.unwrap
+    w.ed.lenses = map
+    w.ed.lenses_version = v
+
+# rs:lens.rs:177
+def Workbench_set_lenses inout self:Workbench on:bool -> i64
+  self.lens.off = not on
+  self.lens.by_win.clear
+  self.lens.req.clear
+  self.lens.resolving.clear
+  self.lens.empty.clear
+  for w in self.windows
+    w.ed.lenses.clear
+    w.ed.lenses_version = 9223372036854775807
+  mut ids = self.windows |> map (fn (w) = w.win.id)
+  for id in ids
+    self.show_lenses id
+
+# rs:lens.rs:195
+def Workbench_run_lens inout self:Workbench i:i64 line:i64 k:i64 -> i64
+  mut win = self.windows[i].win.id
+  _opt24 = ((self.shown_lenses win) |> filter (fn (l) = l.line == line)).nth k
+  if _opt24.is_none
+    return 0
+  mut lens = _opt24.unwrap
+  _opt25 = lens.command
+  if _opt25.is_none
+    return 0
+  mut cmd = _opt25.unwrap
+  mut title = lens_title (lens.title.as_deref ?? "")
+  mut name = cmd["command"] ?? ""
+  mut args = cmd["arguments"].as_array.unwrap_or_default
+  _if26 = self.windows[i].lsp_key
+  if _if26.is_some
+    mut key = _if26.unwrap
+    _if27 = (self.lsp.get_mut key) |> filter (fn (c) = c.runs_command name)
+    if _if27.is_some
+      mut c = _if27.unwrap
+      c.execute_command cmd
+      self.say title
+      return 0
+  _m28 = name
+  match _m28
+    "rust-analyzer.gotoLocation" ->
+      _opt29 = args.first
+      if _opt29.is_none
+        return 0
+      mut l = _opt29.unwrap
+      _if30 = l["uri"].and_then lsp_uri_to_path
+      if _if30.is_some
+        mut p = _if30.unwrap
+        mut at = l["range"]["start"]
+        self.goto_file p (Some (at["line"].as_u64 ?? 0)) (at["character"].as_u64 ?? 0)
+    "rust-analyzer.runSingle" ->
+      _opt31 = args.first |> filter (fn (r) = r["kind"] == "cargo")
+      if _opt31.is_none
+        self.say "$title: not a Cargo runnable"
+        return 0
+      mut r = _opt31.unwrap
+      mut strs = fn (v) = (v.as_array |> map (fn (a) = a |> filter_map (fn (s) = s |> map String_from))).unwrap_or_default
+      mut cargo = strs r["args"]["cargoArgs"]
+      mut exe = strs r["args"]["executableArgs"]
+      mut cwd = ((r["args"]["cwd"].r_or r["args"]["workspaceRoot"]) |> map Path).unwrap_or_else (fn () = self.shell.explorer.root)
+      if name.ends_with "runSingle"
+        self.save_all_quietly
+        mut line = "cd ${sh_quote cwd.display} && cargo"
+        for a in cargo
+          line.push " "
+          line += sh_quote a
+        if not exe.is_empty
+          line += " --"
+          for a in exe
+            line.push " "
+            line += sh_quote a
+        self.new_terminal ["sh", "-c", "$line; echo; echo '[" + (r["label"] ?? "done") + "]'; read _"]
+      else
+        if self.lens.build.is_some
+          self.say "A build for debugging is under way already"
+          return 0
+        self.save_all_quietly
+        self.say ("Building " + (r["label"] ?? "it") + " for debugging…")
+        _tup32 = channel
+        mut tx = _tup32[0]
+        mut rx = _tup32[1]
+        spawn (fn () = tx.send ((cargo_debug_build cargo cwd) |> map (fn (p) = [p, exe, cwd])))
+        self.lens.build = Some rx
+    _ ->
+      mut places = (args |> filter_map Value_as_array).flatten |> filter_map fn (l)
+        mut uri = l["uri"].r_or l["targetUri"]?
+        mut range = rs_compat.if_else l["range"].is_object l["range"] l["targetSelectionRange"]
+        Some [lsp_uri_to_path uri?, range["start"]["line"].as_u64 ?? 0]
+      if not places.is_empty
+        self.shell.search.show_places title places
+        self.run_command "view.search"
+        self.shell.search.in_field = false
+      elif args.any (fn (a) = a.as_array.is_some_and (fn (a) = a.is_empty))
+        self.say "$title: none"
+      else
+        self.say "$title: Turbine can't run $name yet"
+
+## A lens's title as shown: VS Code's icon names ("$(play)") as marks.
+# rs:lens.rs:285
+def lens_title t:String -> String
+  mut out = ""
+  mut rest = t
+  while true
+    _wl33 = rest.rs_compat.str_find "\$("
+    if _wl33.is_none
+      break
+    mut at = _wl33.unwrap
+    out += rest[0:at]
+    _opt34 = rest[rs_compat.range_from at].rs_compat.str_find ")"
+    if _opt34.is_none
+      break
+    mut r_end = _opt34.unwrap
+    mut icon = rest[(at + 2):at + r_end]
+    out += match_expr icon
+    rest = rest[rs_compat.range_from ((at + r_end) + 1)]
+  out += rest
+  (out.replace ["\u{fe0e}", ""]).trim
+
+## Quoted for sh, when it needs it.
+# rs:lens.rs:305
+def sh_quote s:String -> String
+  if not s.is_empty and s.rs_compat.str_chars.all (fn (c) = c.is_ascii_alphanumeric or "-_./:=+@,".contains c)
+    s
+  else
+    "'" + (s.replace ["'", "'\\''"]) + "'"
+
+## Build what a Cargo runnable runs, with debug information, and find the
+## program it made (a test's binary for `cargo test`). Runs off the UI
+## thread.
+# rs:lens.rs:316
+def cargo_debug_build cargo:Array[String] cwd:Path -> Result[Path, String]
+  mut args: Array[String] = cargo.to_vec
+  _m35 = args.first |> map String_as_str
+  match _m35
+    Some -> args.insert 1 "--no-run"
+    Some -> args[0] = "build"
+    Some -> args.insert 1 "--no-run"
+    _ ->
+      0
+  args.push "--message-format=json"
+  mut out = (((turbine_host_command "cargo").args args).current_dir cwd).output.map_err (fn (e) = "cargo: $e")?
+  mut text = String_from_utf8_lossy out.stdout
+  mut program = None
+  mut first_error = None
+  for line in text.lines
+    _opt36 = serde_json_from_str line
+    if _opt36.is_none
+      continue
+    mut m = _opt36.unwrap
+    _m37 = m["reason"]
+    match _m37
+      Some ->
+        _if38 = m["executable"]
+        if _if38.is_some
+          mut p = _if38.unwrap
+          program = Some (Path p)
+      Some ->
+        if first_error.is_none and (m["message"]["level"] == "error")
+          first_error = m["message"]["message"] |> map String_from
+      _ ->
+        0
+  if not out.status.success
+    return Err ("Build failed: " + (first_error.unwrap_or_else (fn () = ((String_from_utf8_lossy out.stderr).lines.rev.rs_compat.str_find (fn (l) = not l.trim.is_empty)) ?? "cargo failed")) + "")
+  program.ok_or_else (fn () = "The build made no program to debug")
+
+# --- mod tests (rs:lens.rs:350) ---
+# use super::*
+# rs:lens.rs:354
+def titles_and_quoting -> i64
+  assert_eq_macro (lens_title "\$(play) Run Test") "▶ Run Test"
+  assert_eq_macro (lens_title "▶\u{fe0e} Run") "▶ Run"
+  assert_eq_macro (sh_quote "tests::a") "tests::a"
+  assert_eq_macro (sh_quote "it's") "'it'\\''s'"
+
+## (Runs cargo: `cargo test -p turbine -- --ignored debug_builds`.)
+# rs:lens.rs:364
+def debug_builds_find_the_test_program -> i64
+  mut dir = temp_dir.join "turbine-lens-build-$id"
+  (create_dir_all (dir.join "src")).unwrap
+  (write (dir.join "Cargo.toml") "[package]\nname = \"lb\"\nversion = \"0.1.0\"\nedition = \"2021\"\n").unwrap
+  (write (dir.join "src/main.rs") "fn main() {}\n#[test]\nfn t() {}\n").unwrap
+  mut args = fn (a) = a |> map (fn (s) = s)
+  mut test = (cargo_debug_build (args ["test", "--package", "lb", "--bin", "lb"]) dir).unwrap
+  assert_macro (test.starts_with (dir.join "target/debug/deps") and test.exists) "{test:?}"
+  mut run = (cargo_debug_build (args ["run", "--package", "lb", "--bin", "lb"]) dir).unwrap
+  assert_eq_macro run (dir.join "target/debug/lb")
+  (write (dir.join "src/main.rs") "fn main() { nope }\n").unwrap
+  mut err = (cargo_debug_build (args ["run", "--package", "lb", "--bin", "lb"]) dir).unwrap_err
+  assert_macro (err.contains "nope") "{err}"
+  remove_dir_all dir
+

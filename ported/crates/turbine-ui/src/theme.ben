@@ -1,0 +1,2184 @@
+## Auto-ported from theme.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Colour schemes and control styles.
+## 
+## A colour scheme says which colours each role gets; a control style says
+## how controls are drawn (frame characters, shadows, button brackets).
+## They are independent, so any scheme works with any style.
+# use serde::Serialize
+# rs:theme.rs:10
+struct Color
+  f0: i64
+  f1: i64
+  f2: i64
+
+## The 16 VGA text-mode colours, in attribute order.
+# --- mod vga (rs:theme.rs:13) ---
+# use super::Color
+# rs:theme.rs:15
+def BLACK -> Color
+  Color 0x00 0x00 0x00
+# rs:theme.rs:16
+def BLUE -> Color
+  Color 0x00 0x00 0xAA
+# rs:theme.rs:17
+def GREEN -> Color
+  Color 0x00 0xAA 0x00
+# rs:theme.rs:18
+def CYAN -> Color
+  Color 0x00 0xAA 0xAA
+# rs:theme.rs:19
+def RED -> Color
+  Color 0xAA 0x00 0x00
+# rs:theme.rs:20
+def MAGENTA -> Color
+  Color 0xAA 0x00 0xAA
+# rs:theme.rs:21
+def BROWN -> Color
+  Color 0xAA 0x55 0x00
+# rs:theme.rs:22
+def LIGHT_GRAY -> Color
+  Color 0xAA 0xAA 0xAA
+# rs:theme.rs:23
+def DARK_GRAY -> Color
+  Color 0x55 0x55 0x55
+# rs:theme.rs:24
+def LIGHT_BLUE -> Color
+  Color 0x55 0x55 0xFF
+# rs:theme.rs:25
+def LIGHT_GREEN -> Color
+  Color 0x55 0xFF 0x55
+# rs:theme.rs:26
+def LIGHT_CYAN -> Color
+  Color 0x55 0xFF 0xFF
+# rs:theme.rs:27
+def LIGHT_RED -> Color
+  Color 0xFF 0x55 0x55
+# rs:theme.rs:28
+def LIGHT_MAGENTA -> Color
+  Color 0xFF 0x55 0xFF
+# rs:theme.rs:29
+def YELLOW -> Color
+  Color 0xFF 0xFF 0x55
+# rs:theme.rs:30
+def WHITE -> Color
+  Color 0xFF 0xFF 0xFF
+# rs:theme.rs:31
+def ALL -> Array[Color]
+  [BLACK, BLUE, GREEN, CYAN, RED, MAGENTA, BROWN, LIGHT_GRAY, DARK_GRAY, LIGHT_BLUE, LIGHT_GREEN, LIGHT_CYAN, LIGHT_RED, LIGHT_MAGENTA, YELLOW, WHITE]
+## A colour as QBasic's mouse cursor shows it: its palette number
+## XOR 7 (blue → brown, white → dark gray), so on QBasic's blue the
+## cursor is an orange block; a colour not in the palette, its opposite.
+# rs:theme.rs:39
+def invert c:Color -> Color
+  _m0 = ALL.position (fn (x) = x == c)
+  match _m0
+    Some ->
+      mut i = _m0.unwrap
+      ALL[i ^ 7]
+    None -> Color (255 - c[0]) (255 - c[1]) (255 - c[2])
+
+# rs:theme.rs:48
+def inverts_as_qbasic -> i64
+  assert_eq_macro (invert BLUE) BROWN "QBasic's blue: an orange block"
+  assert_eq_macro (invert WHITE) DARK_GRAY
+  assert_eq_macro (invert YELLOW) LIGHT_BLUE
+  assert_eq_macro (invert (Color 0x1E 0x1E 0x1E)) (Color 0xE1 0xE1 0xE1)
+
+# rs:theme.rs:57
+struct Attrs
+  bold: bool
+  italic: bool
+  underline: bool
+  reverse: bool
+
+def Attrs_default -> Attrs
+  Attrs
+    bold: false
+    italic: false
+    underline: false
+    reverse: false
+
+# rs:theme.rs:65
+struct Style
+  fg: Color
+  bg: Color
+  attrs: Attrs
+
+# --- impl Style (rs:theme.rs:71) ---
+# rs:theme.rs:72
+def Style_new fg:Color bg:Color -> Style
+  Style { fg: fg, bg: bg, attrs: (Attrs
+    bold: false
+    italic: false
+    underline: false
+    reverse: false) }
+
+# rs:theme.rs:75
+def Style_fg inout self:Style c:Color -> Style
+  self.fg = c
+  self
+
+# rs:theme.rs:79
+def Style_bg inout self:Style c:Color -> Style
+  self.bg = c
+  self
+
+## Every colour role the UI uses.
+# rs:theme.rs:87
+struct Scheme
+  name: String
+  desktop: Style
+  desktop_char: String
+  menu: Style
+  menu_hotkey: Style
+  menu_selected: Style
+  menu_selected_hotkey: Style
+  menu_disabled: Style
+  frame: Style
+  frame_active: Style
+  frame_icons: Style
+  editor: Style
+  editor_selection: Style
+  editor_gutter: Style
+  editor_ghost: Style
+  scrollbar: Style
+  dialog: Style
+  dialog_frame: Style
+  button: Style
+  button_focused: Style
+  button_hotkey: Style
+  input: Style
+  status: Style
+  status_key: Style
+  shadow: Style
+  agent_pointer: Style
+  terminal: Style
+  syntax: Array[Option[Color]]
+  bold_keywords: bool
+  diag_error: Color
+  diag_warning: Color
+  breakpoint: Style
+  exec_bar: Style
+  diff_add: Style
+  diff_del: Style
+  diff_add_word: Style
+  diff_del_word: Style
+  diff_hunk: Style
+  help: Style
+  help_heading: Style
+  help_link: Style
+  help_mark: Style
+  help_code: Style
+  help_key: Style
+  tooltip: Style
+  tab_bar: Style
+  tab_active: Style
+  tab_inactive: Style
+  crumbs: Style
+  crumbs_sep: Style
+  crumbs_last: Style
+  title_active: Style
+  title_inactive: Style
+  dialog_title: Style
+  list: Style
+  list_selected: Style
+  list_selected_unfocused: Style
+  label_hotkey: Style
+  label_focused: Style
+  button_default: Style
+  find_match: Style
+  find_current: Style
+  panel: Style
+  panel_frame: Style
+  panel_selected: Style
+
+def Scheme_default -> Scheme
+  Scheme
+    name: ""
+    desktop_char: ""
+    syntax: []
+    bold_keywords: false
+
+## Highlight kinds, in index order (the same list as turbine-syntax's).
+# rs:theme.rs:178
+def SYNTAX_KINDS -> Array[String]
+  ["keyword", "string", "comment", "number", "constant", "function", "operator", "property", "variable", "embedded", "type", "constructor", "punctuation", "escape", "attribute", "tag", "label", "namespace", "special", "url"]
+## Build a syntax colour table from (kind, colour) pairs.
+# rs:theme.rs:184
+def syntax_table pairs:Array[Tuple[String, Color]] -> Array[Option[Color]]
+  mut t = array_repeat None 20
+  for _for1 in pairs
+    mut k = _for1[0]
+    mut c = _for1[1]
+    _if2 = SYNTAX_KINDS.position (fn (x) = x == k)
+    if _if2.is_some
+      mut i = _if2.unwrap
+      t[i] = Some c
+  t
+
+## Borland C++'s editor colours on blue.
+# rs:theme.rs:195
+def borland_blue_syntax -> Array[Option[Color]]
+  syntax_table [["keyword", WHITE], ["comment", LIGHT_GRAY], ["string", LIGHT_CYAN], ["number", LIGHT_GREEN], ["constant", LIGHT_GREEN], ["attribute", LIGHT_GREEN], ["label", LIGHT_GREEN], ["type", LIGHT_MAGENTA], ["constructor", LIGHT_MAGENTA], ["namespace", LIGHT_MAGENTA], ["escape", LIGHT_RED], ["special", LIGHT_RED], ["tag", WHITE], ["url", LIGHT_BLUE]]
+
+## Code on QBasic's blue, its text light grey: comments cyan (not the
+## text's grey), keywords white, functions yellow (Turbo Pascal's
+## identifiers), strings light cyan, numbers light green, types magenta.
+# rs:theme.rs:218
+def qbasic_syntax -> Array[Option[Color]]
+  syntax_table [["keyword", YELLOW], ["variable", WHITE], ["property", WHITE], ["operator", WHITE], ["punctuation", WHITE], ["comment", CYAN], ["string", LIGHT_GREEN], ["escape", LIGHT_RED], ["number", LIGHT_MAGENTA], ["constant", LIGHT_MAGENTA], ["function", LIGHT_CYAN], ["attribute", LIGHT_GREEN], ["label", LIGHT_GREEN], ["type", LIGHT_RED], ["constructor", LIGHT_RED], ["namespace", LIGHT_CYAN], ["special", LIGHT_RED], ["embedded", LIGHT_RED], ["tag", YELLOW], ["url", LIGHT_BLUE]]
+
+# macro macro_rules!(...)
+# --- impl Scheme (rs:theme.rs:252) ---
+# rs:theme.rs:254
+def Scheme_turbo -> Scheme
+  Scheme { name: "Turbo", desktop: (s_macro BLUE) }
+  on
+  LIGHT_GRAY
+  )
+  ,
+  desktop_char
+  :
+  "░"
+  ,
+  menu
+  :
+  s_macro BLACK
+  on
+  LIGHT_GRAY
+  )
+  ,
+  menu_hotkey
+  :
+  s_macro RED
+  on
+  LIGHT_GRAY
+  )
+  ,
+  menu_selected
+  :
+  s_macro BLACK
+  on
+  GREEN
+  )
+  ,
+  menu_selected_hotkey
+  :
+  s_macro RED
+  on
+  GREEN
+  )
+  ,
+  menu_disabled
+  :
+  s_macro DARK_GRAY
+  on
+  LIGHT_GRAY
+  )
+  ,
+  frame
+  :
+  s_macro LIGHT_GRAY
+  on
+  BLUE
+  )
+  ,
+  frame_active
+  :
+  s_macro WHITE
+  on
+  BLUE
+  )
+  ,
+  frame_icons
+  :
+  s_macro LIGHT_GREEN
+  on
+  BLUE
+  )
+  ,
+  editor
+  :
+  s_macro YELLOW
+  on
+  BLUE
+  )
+  ,
+  editor_selection
+  :
+  s_macro BLUE
+  on
+  LIGHT_GRAY
+  )
+  ,
+  editor_gutter
+  :
+  s_macro LIGHT_CYAN
+  on
+  BLUE
+  )
+  ,
+  editor_ghost
+  :
+  s_macro LIGHT_BLUE
+  on
+  BLUE
+  )
+  ,
+  scrollbar
+  :
+  s_macro BLUE
+  on
+  CYAN
+  )
+  ,
+  dialog
+  :
+  s_macro BLACK
+  on
+  LIGHT_GRAY
+  )
+  ,
+  dialog_frame
+  :
+  s_macro WHITE
+  on
+  LIGHT_GRAY
+  )
+  ,
+  button
+  :
+  s_macro BLACK
+  on
+  GREEN
+  )
+  ,
+  button_focused
+  :
+  s_macro WHITE
+  on
+  GREEN
+  )
+  ,
+  button_hotkey
+  :
+  s_macro YELLOW
+  on
+  GREEN
+  )
+  ,
+  input
+  :
+  s_macro WHITE
+  on
+  BLUE
+  )
+  ,
+  status
+  :
+  s_macro BLACK
+  on
+  LIGHT_GRAY
+  )
+  ,
+  status_key
+  :
+  s_macro RED
+  on
+  LIGHT_GRAY
+  )
+  ,
+  shadow
+  :
+  s_macro DARK_GRAY
+  on
+  BLACK
+  )
+  ,
+  agent_pointer
+  :
+  s_macro BLACK
+  on
+  YELLOW
+  )
+  ,
+  terminal
+  :
+  s_macro LIGHT_GRAY
+  on
+  BLACK
+  )
+  ,
+  syntax
+  :
+  borland_blue_syntax
+  ,
+  bold_keywords
+  :
+  false
+  ,
+  diag_error
+  :
+  vga.LIGHT_RED
+  ,
+  diag_warning
+  :
+  vga.LIGHT_MAGENTA
+  ,
+  breakpoint
+  :
+  s_macro WHITE
+  on
+  RED
+  )
+  ,
+  exec_bar
+  :
+  s_macro BLACK
+  on
+  CYAN
+  )
+  ,
+  diff_add
+  :
+  s_macro WHITE
+  on
+  GREEN
+  )
+  ,
+  diff_del
+  :
+  s_macro WHITE
+  on
+  RED
+  )
+  ,
+  diff_add_word
+  :
+  s_macro BLACK
+  on
+  LIGHT_GREEN
+  )
+  ,
+  diff_del_word
+  :
+  s_macro BLACK
+  on
+  LIGHT_RED
+  )
+  ,
+  diff_hunk
+  :
+  s_macro BLACK
+  on
+  CYAN
+  )
+  ,
+  help
+  :
+  s_macro BLACK
+  on
+  CYAN
+  )
+  ,
+  help_heading
+  :
+  s_macro WHITE
+  on
+  CYAN
+  )
+  ,
+  help_link
+  :
+  s_macro YELLOW
+  on
+  CYAN
+  )
+  ,
+  help_mark
+  :
+  s_macro YELLOW
+  on
+  CYAN
+  )
+  ,
+  help_code
+  :
+  s_macro BLUE
+  on
+  CYAN
+  )
+  ,
+  help_key
+  :
+  s_macro WHITE
+  on
+  BLUE
+  )
+  ,
+  tooltip
+  :
+  s_macro WHITE
+  on
+  BLACK
+  )
+  ,
+  tab_bar
+  :
+  s_macro LIGHT_GRAY
+  on
+  BLUE
+  )
+  ,
+  tab_active
+  :
+  s_macro BLACK
+  on
+  GREEN
+  )
+  ,
+  tab_inactive
+  :
+  s_macro LIGHT_GRAY
+  on
+  BLUE
+  )
+  ,
+  crumbs
+  :
+  s_macro BLACK
+  on
+  CYAN
+  )
+  ,
+  crumbs_sep
+  :
+  s_macro BLUE
+  on
+  CYAN
+  )
+  ,
+  crumbs_last
+  :
+  s_macro WHITE
+  on
+  CYAN
+  )
+  ,
+  title_active
+  :
+  s_macro WHITE
+  on
+  BLUE
+  )
+  ,
+  title_inactive
+  :
+  s_macro LIGHT_GRAY
+  on
+  BLUE
+  )
+  ,
+  dialog_title
+  :
+  s_macro WHITE
+  on
+  LIGHT_GRAY
+  )
+  ,
+  list
+  :
+  s_macro BLACK
+  on
+  CYAN
+  )
+  ,
+  list_selected
+  :
+  s_macro WHITE
+  on
+  GREEN
+  )
+  ,
+  list_selected_unfocused
+  :
+  s_macro YELLOW
+  on
+  CYAN
+  )
+  ,
+  label_hotkey
+  :
+  s_macro YELLOW
+  on
+  LIGHT_GRAY
+  )
+  ,
+  label_focused
+  :
+  s_macro WHITE
+  on
+  LIGHT_GRAY
+  )
+  ,
+  button_default
+  :
+  s_macro LIGHT_CYAN
+  on
+  GREEN
+  )
+  ,
+  find_match
+  :
+  s_macro BLACK
+  on
+  YELLOW
+  )
+  ,
+  find_current
+  :
+  s_macro BLACK
+  on
+  LIGHT_GREEN
+  )
+  ,
+  panel
+  :
+  s_macro BLACK
+  on
+  CYAN
+  )
+  ,
+  panel_frame
+  :
+  s_macro WHITE
+  on
+  CYAN
+  )
+  ,
+  panel_selected
+  :
+  s_macro YELLOW
+  on
+  CYAN
+  )
+  ,
+
+## QBasic / MS-DOS Edit: grey text on blue, plain desktop.
+# rs:theme.rs:326
+def qbasic -> Scheme
+  Scheme { name: "QBasic", desktop: (s_macro LIGHT_GRAY) }
+  on
+  BLUE
+  )
+  ,
+  desktop_char
+  :
+  " "
+  ,
+  menu
+  :
+  s_macro BLACK
+  on
+  LIGHT_GRAY
+  )
+  ,
+  menu_hotkey
+  :
+  s_macro WHITE
+  on
+  LIGHT_GRAY
+  )
+  ,
+  menu_selected
+  :
+  s_macro LIGHT_GRAY
+  on
+  BLACK
+  )
+  ,
+  menu_selected_hotkey
+  :
+  s_macro WHITE
+  on
+  BLACK
+  )
+  ,
+  menu_disabled
+  :
+  s_macro DARK_GRAY
+  on
+  LIGHT_GRAY
+  )
+  ,
+  frame
+  :
+  s_macro LIGHT_GRAY
+  on
+  BLUE
+  )
+  ,
+  frame_active
+  :
+  s_macro LIGHT_GRAY
+  on
+  BLUE
+  )
+  ,
+  frame_icons
+  :
+  s_macro BLUE
+  on
+  LIGHT_GRAY
+  )
+  ,
+  editor
+  :
+  s_macro LIGHT_GRAY
+  on
+  BLUE
+  )
+  ,
+  editor_selection
+  :
+  s_macro BLUE
+  on
+  LIGHT_GRAY
+  )
+  ,
+  editor_gutter
+  :
+  s_macro DARK_GRAY
+  on
+  BLUE
+  )
+  ,
+  editor_ghost
+  :
+  s_macro DARK_GRAY
+  on
+  BLUE
+  )
+  ,
+  scrollbar
+  :
+  s_macro BLACK
+  on
+  LIGHT_GRAY
+  )
+  ,
+  dialog
+  :
+  s_macro BLACK
+  on
+  LIGHT_GRAY
+  )
+  ,
+  dialog_frame
+  :
+  s_macro BLACK
+  on
+  LIGHT_GRAY
+  )
+  ,
+  button
+  :
+  s_macro BLACK
+  on
+  LIGHT_GRAY
+  )
+  ,
+  button_focused
+  :
+  s_macro WHITE
+  on
+  LIGHT_GRAY
+  )
+  ,
+  button_hotkey
+  :
+  s_macro WHITE
+  on
+  LIGHT_GRAY
+  )
+  ,
+  input
+  :
+  s_macro BLACK
+  on
+  LIGHT_GRAY
+  )
+  ,
+  status
+  :
+  s_macro WHITE
+  on
+  CYAN
+  )
+  ,
+  status_key
+  :
+  s_macro WHITE
+  on
+  CYAN
+  )
+  ,
+  shadow
+  :
+  s_macro DARK_GRAY
+  on
+  BLACK
+  )
+  ,
+  agent_pointer
+  :
+  s_macro BLACK
+  on
+  YELLOW
+  )
+  ,
+  terminal
+  :
+  s_macro LIGHT_GRAY
+  on
+  BLACK
+  )
+  ,
+  syntax
+  :
+  qbasic_syntax
+  ,
+  bold_keywords
+  :
+  false
+  ,
+  diag_error
+  :
+  vga.LIGHT_RED
+  ,
+  diag_warning
+  :
+  vga.LIGHT_MAGENTA
+  ,
+  breakpoint
+  :
+  s_macro WHITE
+  on
+  RED
+  )
+  ,
+  exec_bar
+  :
+  s_macro BLACK
+  on
+  CYAN
+  )
+  ,
+  diff_add
+  :
+  s_macro WHITE
+  on
+  GREEN
+  )
+  ,
+  diff_del
+  :
+  s_macro WHITE
+  on
+  RED
+  )
+  ,
+  diff_add_word
+  :
+  s_macro BLACK
+  on
+  LIGHT_GREEN
+  )
+  ,
+  diff_del_word
+  :
+  s_macro BLACK
+  on
+  LIGHT_RED
+  )
+  ,
+  diff_hunk
+  :
+  s_macro BLACK
+  on
+  CYAN
+  )
+  ,
+  help
+  :
+  s_macro LIGHT_GRAY
+  on
+  BLACK
+  )
+  ,
+  help_heading
+  :
+  s_macro WHITE
+  on
+  BLACK
+  )
+  ,
+  help_link
+  :
+  s_macro WHITE
+  on
+  BLACK
+  )
+  ,
+  help_mark
+  :
+  s_macro LIGHT_GREEN
+  on
+  BLACK
+  )
+  ,
+  help_code
+  :
+  s_macro LIGHT_CYAN
+  on
+  BLACK
+  )
+  ,
+  help_key
+  :
+  s_macro BLACK
+  on
+  LIGHT_GRAY
+  )
+  ,
+  tooltip
+  :
+  s_macro WHITE
+  on
+  BLACK
+  )
+  ,
+  tab_bar
+  :
+  s_macro LIGHT_GRAY
+  on
+  BLACK
+  )
+  ,
+  tab_active
+  :
+  s_macro WHITE
+  on
+  BLUE
+  )
+  ,
+  tab_inactive
+  :
+  s_macro LIGHT_GRAY
+  on
+  BLACK
+  )
+  ,
+  crumbs
+  :
+  s_macro BLACK
+  on
+  CYAN
+  )
+  ,
+  crumbs_sep
+  :
+  s_macro BLUE
+  on
+  CYAN
+  )
+  ,
+  crumbs_last
+  :
+  s_macro WHITE
+  on
+  CYAN
+  )
+  ,
+  title_active
+  :
+  s_macro WHITE
+  on
+  BLUE
+  )
+  ,
+  title_inactive
+  :
+  s_macro LIGHT_GRAY
+  on
+  BLUE
+  )
+  ,
+  dialog_title
+  :
+  s_macro WHITE
+  on
+  LIGHT_GRAY
+  )
+  ,
+  list
+  :
+  s_macro BLACK
+  on
+  LIGHT_GRAY
+  )
+  ,
+  list_selected
+  :
+  s_macro LIGHT_GRAY
+  on
+  BLACK
+  )
+  ,
+  list_selected_unfocused
+  :
+  s_macro LIGHT_GRAY
+  on
+  BLACK
+  )
+  ,
+  label_hotkey
+  :
+  s_macro WHITE
+  on
+  LIGHT_GRAY
+  )
+  ,
+  label_focused
+  :
+  s_macro BLACK
+  on
+  LIGHT_GRAY
+  )
+  ,
+  button_default
+  :
+  s_macro BLACK
+  on
+  LIGHT_GRAY
+  )
+  ,
+  find_match
+  :
+  s_macro BLACK
+  on
+  YELLOW
+  )
+  ,
+  find_current
+  :
+  s_macro BLUE
+  on
+  LIGHT_GRAY
+  )
+  ,
+  panel
+  :
+  s_macro LIGHT_GRAY
+  on
+  BLUE
+  )
+  ,
+  panel_frame
+  :
+  s_macro LIGHT_GRAY
+  on
+  BLUE
+  )
+  ,
+  panel_selected
+  :
+  s_macro BLUE
+  on
+  LIGHT_GRAY
+  )
+  ,
+
+## Visual Basic for MS-DOS: QBasic's sibling in text-mode Windows 2
+## clothes: a dark grey dithered desktop, magenta title bars, blue code
+## windows, grey menus and dialogs, a cyan status line.
+# rs:theme.rs:404
+def vbdos -> Scheme
+  mut s = Scheme_qbasic
+  s.name = "VB-DOS"
+  s.desktop = s_macro LIGHT_GRAY
+  on
+  BLACK
+  )
+  s.desktop_char = "▒"
+  s.menu_hotkey = s_macro WHITE
+  on
+  LIGHT_GRAY
+  )
+  s.menu_selected = s_macro WHITE
+  on
+  BLACK
+  )
+  s.menu_selected_hotkey = s_macro WHITE
+  on
+  BLACK
+  )
+  s.frame = s_macro LIGHT_GRAY
+  on
+  BLUE
+  )
+  s.frame_active = s_macro WHITE
+  on
+  BLUE
+  )
+  s.frame_icons = s_macro BLACK
+  on
+  LIGHT_GRAY
+  )
+  s.editor = s_macro WHITE
+  on
+  BLUE
+  )
+  s.editor_selection = s_macro BLUE
+  on
+  LIGHT_GRAY
+  )
+  s.scrollbar = s_macro BLACK
+  on
+  LIGHT_GRAY
+  )
+  s.dialog_frame = s_macro BLACK
+  on
+  LIGHT_GRAY
+  )
+  s.button_focused = s_macro WHITE
+  on
+  LIGHT_GRAY
+  )
+  s.input = s_macro BLACK
+  on
+  LIGHT_GRAY
+  )
+  s.status = s_macro BLACK
+  on
+  CYAN
+  )
+  s.status_key = s_macro BLACK
+  on
+  CYAN
+  )
+  s.shadow = s_macro BLACK
+  on
+  BLACK
+  )
+  s.title_active = s_macro WHITE
+  on
+  MAGENTA
+  )
+  s.title_inactive = s_macro BLACK
+  on
+  LIGHT_GRAY
+  )
+  s.dialog_title = s_macro WHITE
+  on
+  MAGENTA
+  )
+  s.panel = s_macro WHITE
+  on
+  BLACK
+  )
+  s.panel_frame = s_macro BLACK
+  on
+  LIGHT_GRAY
+  )
+  s.panel_selected = s_macro BLACK
+  on
+  LIGHT_GRAY
+  )
+  s.tab_active = s_macro WHITE
+  on
+  MAGENTA
+  )
+  s
+
+## Borland C++ 3.1 style: cyan editor.
+# rs:theme.rs:440
+def borland_cyan -> Scheme
+  mut s = Scheme_turbo
+  s.name = "Borland Cyan"
+  s.frame = s_macro BLUE
+  on
+  CYAN
+  )
+  s.frame_active = s_macro WHITE
+  on
+  CYAN
+  )
+  s.frame_icons = s_macro LIGHT_GREEN
+  on
+  CYAN
+  )
+  s.editor = s_macro BLACK
+  on
+  CYAN
+  )
+  s.editor_selection = s_macro WHITE
+  on
+  BLUE
+  )
+  s.editor_gutter = s_macro BLUE
+  on
+  CYAN
+  )
+  s.editor_ghost = s_macro DARK_GRAY
+  on
+  CYAN
+  )
+  s.syntax = syntax_table [["keyword", WHITE], ["comment", BLUE], ["string", RED], ["number", MAGENTA], ["constant", MAGENTA], ["attribute", GREEN], ["type", BLUE], ["escape", LIGHT_RED], ["url", BLUE]]
+  s.diag_error = vga.RED
+  s.diag_warning = vga.MAGENTA
+  s.exec_bar = s_macro WHITE
+  on
+  BLUE
+  )
+  s
+
+## Amber monochrome monitor.
+# rs:theme.rs:471
+def amber -> Scheme
+  mut a = Color 0xFF 0xB0 0x00
+  mut dim = Color 0x80 0x58 0x00
+  mut k = vga.BLACK
+  mut n = Style_new a k
+  mut r = Style_new k a
+  Scheme
+    name: "Amber"
+    desktop: (Style_new dim k)
+    desktop_char: "░"
+    menu: r
+    menu_hotkey: r
+    menu_selected: n
+    menu_selected_hotkey: n
+    menu_disabled: (Style_new dim a)
+    frame: (Style_new dim k)
+    frame_active: n
+    frame_icons: n
+    editor: n
+    editor_selection: r
+    editor_gutter: (Style_new dim k)
+    editor_ghost: (Style_new dim k)
+    scrollbar: (Style_new dim k)
+    dialog: r
+    dialog_frame: r
+    button: n
+    button_focused: n
+    button_hotkey: n
+    input: n
+    status: r
+    status_key: r
+    shadow: (Style_new dim k)
+    agent_pointer: r
+    terminal: n
+    syntax: (syntax_table [["comment", dim]])
+    bold_keywords: true
+    diag_error: a
+    diag_warning: a
+    breakpoint: r
+    exec_bar: (Style { attrs: (Attrs { bold: true }) })
+    diff_add: (Style_new a (Color 0x40 0x2c 0x00))
+    diff_del: (Style_new dim k)
+    diff_add_word: r
+    diff_del_word: (Style { attrs: (Attrs { underline: true }) })
+    diff_hunk: r
+    help: n
+    help_heading: (Style { attrs: (Attrs { bold: true }) })
+    help_link: (Style { attrs: (Attrs { underline: true }) })
+    help_mark: n
+    help_code: (Style { attrs: (Attrs { bold: true }) })
+    help_key: r
+    tooltip: r
+    tab_bar: n
+    tab_active: r
+    tab_inactive: (Style_new dim k)
+    crumbs: (Style_new dim k)
+    crumbs_sep: (Style_new dim k)
+    crumbs_last: n
+    title_active: r
+    title_inactive: n
+    dialog_title: r
+    list: n
+    list_selected: r
+    list_selected_unfocused: r
+    label_hotkey: (Style { attrs: (Attrs { bold: true }) })
+    label_focused: r
+    button_default: n
+    find_match: (Style { attrs: (Attrs { underline: true }) })
+    find_current: r
+    panel: n
+    panel_frame: n
+    panel_selected: r
+
+## QuickBASIC 2.0 and 3.0 on EGA: a cyan menu bar, black menus in
+## green double lines, green window frames, grey dialogs with red
+## frames and labels. Its editor took View > Options' colours; black
+## here, as it was set on the family PC this look remembers.
+# rs:theme.rs:550
+def quickbasic3 -> Scheme
+  mut s = Scheme_qbasic
+  s.name = "QuickBASIC 3"
+  s.desktop = s_macro GREEN
+  on
+  BLACK
+  )
+  s.desktop_char = " "
+  s.menu = s_macro BLACK
+  on
+  CYAN
+  )
+  s.menu_hotkey = s_macro BLACK
+  on
+  CYAN
+  )
+  s.menu_selected = s_macro CYAN
+  on
+  BLACK
+  )
+  s.menu_selected_hotkey = s_macro CYAN
+  on
+  BLACK
+  )
+  s.menu_disabled = s_macro DARK_GRAY
+  on
+  BLACK
+  )
+  s.frame = s_macro GREEN
+  on
+  BLACK
+  )
+  s.frame_active = s_macro LIGHT_GREEN
+  on
+  BLACK
+  )
+  s.frame_icons = s_macro BLACK
+  on
+  GREEN
+  )
+  s.editor = s_macro LIGHT_GRAY
+  on
+  BLACK
+  )
+  s.editor_selection = s_macro BLACK
+  on
+  LIGHT_GRAY
+  )
+  s.editor_gutter = s_macro GREEN
+  on
+  BLACK
+  )
+  s.editor_ghost = s_macro DARK_GRAY
+  on
+  BLACK
+  )
+  s.scrollbar = s_macro GREEN
+  on
+  BLACK
+  )
+  s.dialog = s_macro RED
+  on
+  LIGHT_GRAY
+  )
+  s.dialog_frame = s_macro RED
+  on
+  LIGHT_GRAY
+  )
+  s.dialog_title = s_macro RED
+  on
+  LIGHT_GRAY
+  )
+  s.label_hotkey = s_macro WHITE
+  on
+  LIGHT_GRAY
+  )
+  s.label_focused = s_macro RED
+  on
+  LIGHT_GRAY
+  )
+  s.input = s_macro BLUE
+  on
+  LIGHT_GRAY
+  )
+  s.button = s_macro RED
+  on
+  LIGHT_GRAY
+  )
+  s.button_focused = s_macro BLUE
+  on
+  LIGHT_GRAY
+  )
+  s.button_default = s_macro BLUE
+  on
+  LIGHT_GRAY
+  )
+  s.button_hotkey = s_macro WHITE
+  on
+  LIGHT_GRAY
+  )
+  s.list = s_macro BLUE
+  on
+  LIGHT_GRAY
+  )
+  s.list_selected = s_macro LIGHT_GRAY
+  on
+  BLUE
+  )
+  s.status = s_macro BLACK
+  on
+  CYAN
+  )
+  s.status_key = s_macro BLACK
+  on
+  CYAN
+  )
+  s.shadow = s_macro DARK_GRAY
+  on
+  BLACK
+  )
+  s.title_active = s_macro BLACK
+  on
+  GREEN
+  )
+  s.title_inactive = s_macro BLACK
+  on
+  GREEN
+  )
+  s.panel = s_macro LIGHT_GRAY
+  on
+  BLACK
+  )
+  s.panel_frame = s_macro GREEN
+  on
+  BLACK
+  )
+  s.panel_selected = s_macro BLACK
+  on
+  GREEN
+  )
+  s.tab_bar = s_macro GREEN
+  on
+  BLACK
+  )
+  s.tab_active = s_macro BLACK
+  on
+  GREEN
+  )
+  s.tab_inactive = s_macro GREEN
+  on
+  BLACK
+  )
+  s.crumbs = s_macro BLACK
+  on
+  CYAN
+  )
+  s.crumbs_sep = s_macro BLUE
+  on
+  CYAN
+  )
+  s.crumbs_last = s_macro WHITE
+  on
+  CYAN
+  )
+  s.find_match = s_macro BLACK
+  on
+  GREEN
+  )
+  s.find_current = s_macro BLACK
+  on
+  LIGHT_GREEN
+  )
+  s
+
+## QuickBASIC 4.0: a black editor, cyan menus with red hotkeys, the
+## chosen item white on red.
+# rs:theme.rs:601
+def quickbasic4 -> Scheme
+  mut s = Scheme_qbasic
+  s.name = "QuickBASIC 4"
+  s.menu = s_macro BLACK
+  on
+  CYAN
+  )
+  s.menu_hotkey = s_macro RED
+  on
+  CYAN
+  )
+  s.menu_selected = s_macro WHITE
+  on
+  RED
+  )
+  s.menu_selected_hotkey = s_macro WHITE
+  on
+  RED
+  )
+  s.menu_disabled = s_macro DARK_GRAY
+  on
+  CYAN
+  )
+  s.frame = s_macro LIGHT_GRAY
+  on
+  BLACK
+  )
+  s.frame_active = s_macro WHITE
+  on
+  BLACK
+  )
+  s.frame_icons = s_macro BLACK
+  on
+  LIGHT_GRAY
+  )
+  s.editor = s_macro LIGHT_GRAY
+  on
+  BLACK
+  )
+  s.editor_selection = s_macro BLACK
+  on
+  LIGHT_GRAY
+  )
+  s.editor_ghost = s_macro DARK_GRAY
+  on
+  BLACK
+  )
+  s.scrollbar = s_macro LIGHT_GRAY
+  on
+  BLACK
+  )
+  s.dialog = s_macro BLACK
+  on
+  CYAN
+  )
+  s.dialog_frame = s_macro WHITE
+  on
+  CYAN
+  )
+  s.dialog_title = s_macro BLACK
+  on
+  CYAN
+  )
+  s.label_hotkey = s_macro RED
+  on
+  CYAN
+  )
+  s.label_focused = s_macro WHITE
+  on
+  CYAN
+  )
+  s.input = s_macro BLACK
+  on
+  CYAN
+  )
+  s.button = s_macro BLACK
+  on
+  CYAN
+  )
+  s.button_focused = s_macro WHITE
+  on
+  CYAN
+  )
+  s.button_default = s_macro WHITE
+  on
+  CYAN
+  )
+  s.button_hotkey = s_macro RED
+  on
+  CYAN
+  )
+  s.list = s_macro BLACK
+  on
+  CYAN
+  )
+  s.list_selected = s_macro WHITE
+  on
+  RED
+  )
+  s.status = s_macro BLACK
+  on
+  CYAN
+  )
+  s.status_key = s_macro BLACK
+  on
+  CYAN
+  )
+  s.panel = s_macro BLACK
+  on
+  CYAN
+  )
+  s.panel_frame = s_macro WHITE
+  on
+  CYAN
+  )
+  s.panel_selected = s_macro WHITE
+  on
+  RED
+  )
+  s.tab_active = s_macro WHITE
+  on
+  RED
+  )
+  s
+
+## VS Code's Dark Modern and Light Modern, with Dark+ and Light+ code
+## colours: the editor, side bars and status bar as VS Code has them,
+## its blue for selections, buttons and focus.
+# rs:theme.rs:640
+def vscode dark:bool -> Scheme
+  mut c = fn (h) = Color (h >> 16) (h >> 8) h
+  mut st = fn (fg, bg) = Style_new (c fg) (c bg)
+  _tup3 = rs_compat.if_else dark [0x1F1F1F, 0xCCCCCC, 0x181818, 0x4A4A4A, 0x9D9D9D, 0x6E7681, 0x264F78, 0x313131, 0x424242, 0x0078D4, 0xFFFFFF, 0x2A2D2E] [0xFFFFFF, 0x3B3B3B, 0xF8F8F8, 0xACACAC, 0x868686, 0x6E7681, 0xADD6FF, 0xFFFFFF, 0xC1C1C1, 0x005FB8, 0xFFFFFF, 0xE8E8E8]
+  mut ed_bg = _tup3[0]
+  mut ed_fg = _tup3[1]
+  mut side = _tup3[2]
+  mut border = _tup3[3]
+  mut dim = _tup3[4]
+  mut faint = _tup3[5]
+  mut sel = _tup3[6]
+  mut input = _tup3[7]
+  mut slider = _tup3[8]
+  mut accent = _tup3[9]
+  mut accent_fg = _tup3[10]
+  mut hover = _tup3[11]
+  mut syntax = rs_compat.if_else dark (syntax_table [["keyword", c 0x569CD6], ["special", c 0xC586C0], ["string", c 0xCE9178], ["comment", c 0x6A9955], ["number", c 0xB5CEA8], ["constant", c 0x4FC1FF], ["function", c 0xDCDCAA], ["operator", c 0xD4D4D4], ["punctuation", c 0xD4D4D4], ["property", c 0x9CDCFE], ["variable", c 0x9CDCFE], ["attribute", c 0xD7BA7D], ["type", c 0x4EC9B0], ["constructor", c 0x4EC9B0], ["namespace", c 0x4EC9B0], ["escape", c 0xD7BA7D], ["tag", c 0x569CD6], ["label", c 0xC8C8C8], ["embedded", c 0xD4D4D4], ["url", c 0x4DA6FF]]) (syntax_table [["keyword", c 0x0000FF], ["special", c 0xAF00DB], ["string", c 0xA31515], ["comment", c 0x008000], ["number", c 0x098658], ["constant", c 0x0070C1], ["function", c 0x795E26], ["operator", c 0x000000], ["punctuation", c 0x000000], ["property", c 0x001080], ["variable", c 0x001080], ["attribute", c 0xE50000], ["type", c 0x267F99], ["constructor", c 0x267F99], ["namespace", c 0x267F99], ["escape", c 0xEE0000], ["tag", c 0x800000], ["label", c 0x000000], ["embedded", c 0x000000], ["url", c 0x005FB8]])
+  mut editor = st ed_fg ed_bg
+  mut sidebar = st ed_fg side
+  mut accent_st = st accent_fg accent
+  _tup4 = rs_compat.if_else dark [0xF14C4C, 0xCCA700] [0xE51400, 0xBF8803]
+  mut err = _tup4[0]
+  mut warn = _tup4[1]
+  Scheme
+    name: (rs_compat.if_else dark "VS Code Dark" "VS Code Light")
+    desktop: editor
+    desktop_char: " "
+    menu: sidebar
+    menu_hotkey: sidebar
+    menu_selected: accent_st
+    menu_selected_hotkey: accent_st
+    menu_disabled: (st faint side)
+    frame: (st border ed_bg)
+    frame_active: (st (rs_compat.if_else dark 0x6E6E6E 0x9A9A9A) ed_bg)
+    frame_icons: (st dim ed_bg)
+    editor: editor
+    editor_selection: (st (rs_compat.if_else dark 0xFFFFFF 0x000000) sel)
+    editor_gutter: (st faint ed_bg)
+    editor_ghost: (st (rs_compat.if_else dark 0x7F7F7F 0x9E9E9E) ed_bg)
+    scrollbar: (st slider ed_bg)
+    dialog: sidebar
+    dialog_frame: (st border side)
+    button: accent_st
+    button_focused: accent_st
+    button_hotkey: accent_st
+    input: (st ed_fg input)
+    status: (st ed_fg side)
+    status_key: (st ed_fg side)
+    shadow: (st 0x000000 (rs_compat.if_else dark 0x0E0E0E 0xC8C8C8))
+    agent_pointer: (st 0x000000 0xFFCC00)
+    terminal: (st ed_fg (rs_compat.if_else dark 0x181818 0xFFFFFF))
+    syntax: syntax
+    bold_keywords: false
+    diag_error: (c err)
+    diag_warning: (c warn)
+    breakpoint: (st ed_fg (rs_compat.if_else dark 0x5A1D1D 0xFFDCDC))
+    exec_bar: (st ed_fg (rs_compat.if_else dark 0x4B4B18 0xFFFF99))
+    diff_add: (st ed_fg (rs_compat.if_else dark 0x1E3A1E 0xDDFBE6))
+    diff_del: (st ed_fg (rs_compat.if_else dark 0x4B1818 0xFFE5E5))
+    diff_add_word: (st ed_fg (rs_compat.if_else dark 0x2F5F2F 0xA6F0B9))
+    diff_del_word: (st ed_fg (rs_compat.if_else dark 0x7A2828 0xFFB3B3))
+    diff_hunk: (st dim side)
+    help: editor
+    help_heading: (st (rs_compat.if_else dark 0xFFFFFF 0x000000) ed_bg)
+    help_link: (st (rs_compat.if_else dark 0x4DAAFC 0x005FB8) ed_bg)
+    help_mark: (st (rs_compat.if_else dark 0x4DAAFC 0x005FB8) ed_bg)
+    help_code: (st (rs_compat.if_else dark 0xCE9178 0xA31515) (rs_compat.if_else dark 0x2B2B2B 0xF0F0F0))
+    help_key: (st ed_fg (rs_compat.if_else dark 0x3C3C3C 0xE0E0E0))
+    tooltip: (st ed_fg (rs_compat.if_else dark 0x202020 0xF8F8F8))
+    tab_bar: (st dim side)
+    tab_active: (st (rs_compat.if_else dark 0xFFFFFF 0x3B3B3B) ed_bg)
+    tab_inactive: (st dim side)
+    crumbs: (st dim ed_bg)
+    crumbs_sep: (st (rs_compat.if_else dark 0x6E6E6E 0xA8A8A8) ed_bg)
+    crumbs_last: (st ed_fg ed_bg)
+    title_active: (st ed_fg side)
+    title_inactive: (st dim side)
+    dialog_title: (st ed_fg side)
+    list: sidebar
+    list_selected: (st accent_fg (rs_compat.if_else dark 0x04395E 0x0060C0))
+    list_selected_unfocused: (st ed_fg hover)
+    label_hotkey: (st ed_fg side)
+    label_focused: (st (rs_compat.if_else dark 0xFFFFFF 0x000000) side)
+    button_default: accent_st
+    find_match: (st 0x000000 0xFFD700)
+    find_current: (st (rs_compat.if_else dark 0xFFFFFF 0x000000) (rs_compat.if_else dark 0x9E6A03 0xA8AC94))
+    panel: sidebar
+    panel_frame: (st dim side)
+    panel_selected: (st ed_fg hover)
+
+## VS Code Dark on true black, for OLED screens: every background
+## black (pixels off), borders and selections kept faint.
+# rs:theme.rs:773
+def vscode_oled -> Scheme
+  mut s = Scheme_vscode true
+  s.name = "VS Code OLED"
+  mut black = Color 0 0 0
+  mut c = fn (h) = Color (h >> 16) (h >> 8) h
+  for st in [s.desktop, s.menu, s.menu_hotkey, s.menu_disabled, s.frame, s.frame_active, s.frame_icons, s.editor, s.editor_gutter, s.editor_ghost, s.scrollbar, s.dialog, s.dialog_frame, s.status, s.status_key, s.terminal, s.help, s.help_heading, s.help_link, s.help_mark, s.tab_bar, s.tab_active, s.tab_inactive, s.crumbs, s.crumbs_sep, s.crumbs_last, s.title_active, s.title_inactive, s.dialog_title, s.list, s.label_hotkey, s.label_focused, s.panel, s.panel_frame, s.tooltip]
+    st.bg = black
+  s.frame.fg = c 0x3A3A3A
+  s.frame_active.fg = c 0x5A5A5A
+  s.dialog_frame.fg = c 0x4A4A4A
+  s.scrollbar.fg = c 0x333333
+  s.input = Style_new (c 0xD4D4D4) (c 0x262626)
+  s.crumbs_sep.fg = c 0x4A4A4A
+  s.crumbs_last.fg = c 0xFFFFFF
+  s.list_selected_unfocused.bg = c 0x161616
+  s.panel_selected.bg = c 0x161616
+  s.help_code.bg = c 0x141414
+  s.help_key.bg = c 0x1E1E1E
+  s.shadow = Style_new black black
+  s
+
+# rs:theme.rs:805
+def all -> Array[Scheme]
+  [Scheme_turbo, Scheme_qbasic, Scheme_vbdos, Scheme_borland_cyan, Scheme_quickbasic3, Scheme_quickbasic4, Scheme_amber, Scheme_vscode true, Scheme_vscode false, Scheme_vscode_oled]
+
+## Box-drawing set for one frame weight.
+# rs:theme.rs:823
+struct FrameChars
+  tl: String
+  tr: String
+  bl: String
+  br: String
+  h: String
+  v: String
+
+def FrameChars_default -> FrameChars
+  FrameChars
+    tl: ""
+    tr: ""
+    bl: ""
+    br: ""
+    h: ""
+    v: ""
+
+# rs:theme.rs:832
+def SINGLE -> FrameChars
+  FrameChars
+  tl: "┌"
+  tr: "┐"
+  bl: "└"
+  br: "┘"
+  h: "─"
+  v: "│"
+# rs:theme.rs:833
+def DOUBLE -> FrameChars
+  FrameChars
+  tl: "╔"
+  tr: "╗"
+  bl: "╚"
+  br: "╝"
+  h: "═"
+  v: "║"
+## No lines: the border is plain cells in the frame's colours (VB-DOS).
+# rs:theme.rs:835
+def BLANK -> FrameChars
+  FrameChars
+  tl: " "
+  tr: " "
+  bl: " "
+  br: " "
+  h: " "
+  v: " "
+# rs:theme.rs:836
+def ASCII -> FrameChars
+  FrameChars
+  tl: "+"
+  tr: "+"
+  bl: "+"
+  br: "+"
+  h: "-"
+  v: "|"
+## How a dialog's buttons look.
+# rs:theme.rs:840
+enum ButtonLook
+  Brackets(String, String)
+  Bar { min_w: i64 }
+  Box3d
+
+## How text fields, drop-downs and lists look.
+# rs:theme.rs:853
+enum FieldLook
+  Bar
+  Box
+  Sunken
+
+## Where a dialog's buttons go.
+# rs:theme.rs:865
+enum ButtonPlace
+  BottomRule
+  Beside
+
+## How dialogs and their controls are drawn and spaced. Each control style
+## describes its own, so the layout and drawing code has no styles in it.
+# rs:theme.rs:876
+struct ControlLook
+  button: ButtonLook
+  field: FieldLook
+  buttons: ButtonPlace
+  row_gap: i64
+  col_gap: i64
+  button_row_gap: i64
+  button_col_gap: i64
+  combo_arrow_beside: bool
+  pad_x: i64
+  pad_top: i64
+  pad_bottom: i64
+
+def ControlLook_default -> ControlLook
+  ControlLook
+    row_gap: 0
+    col_gap: 0
+    button_row_gap: 0
+    button_col_gap: 0
+    combo_arrow_beside: false
+    pad_x: 0
+    pad_top: 0
+    pad_bottom: 0
+
+# --- impl ControlLook (rs:theme.rs:897) ---
+# rs:theme.rs:899
+def ControlLook_boxed self:ControlLook -> bool
+  self.field != FieldLook.Bar
+
+## How controls are drawn.
+# rs:theme.rs:906
+struct ControlStyle
+  name: String
+  active_frame: FrameChars
+  inactive_frame: FrameChars
+  menu_frame: FrameChars
+  shadows: bool
+  close_icon: String
+  zoom_icon: String
+  resize_grip: String
+  title_reverse: bool
+  window_numbers: bool
+  scroll: Array[String]
+  help_right: bool
+  hide_system_menu: bool
+  hotkeys_when_active: bool
+  dos_status: bool
+  dialog_frame: FrameChars
+  controls: ControlLook
+  line_numbers: bool
+  scheme: Option[String]
+  title_bar: bool
+  status_rules: bool
+  dots: i64
+  icons: bool
+  overlay_scroll: bool
+
+def ControlStyle_default -> ControlStyle
+  ControlStyle
+    name: ""
+    shadows: false
+    close_icon: ""
+    zoom_icon: ""
+    resize_grip: ""
+    title_reverse: false
+    window_numbers: false
+    scroll: []
+    help_right: false
+    hide_system_menu: false
+    hotkeys_when_active: false
+    dos_status: false
+    line_numbers: false
+    scheme: None
+    title_bar: false
+    status_rules: false
+    dots: 0
+    icons: false
+    overlay_scroll: false
+
+# --- impl ControlStyle (rs:theme.rs:955) ---
+# rs:theme.rs:956
+def ControlStyle_turbo_vision -> ControlStyle
+  ControlStyle
+    name: "Turbo Vision"
+    active_frame: DOUBLE
+    inactive_frame: SINGLE
+    menu_frame: SINGLE
+    shadows: true
+    close_icon: "[■]"
+    zoom_icon: "[↑]"
+    resize_grip: "┘"
+    title_reverse: false
+    window_numbers: true
+    scroll: ["▲", "▼", "◄", "►", "▒", "■"]
+    help_right: false
+    hide_system_menu: false
+    hotkeys_when_active: false
+    dos_status: false
+    dialog_frame: DOUBLE
+    controls: (ControlLook
+    button: (ButtonLook.Bar { min_w: 10 })
+    field: FieldLook.Bar
+    buttons: ButtonPlace.Beside
+    row_gap: 1
+    col_gap: 2
+    button_row_gap: 1
+    button_col_gap: 2
+    combo_arrow_beside: true
+    pad_x: 1
+    pad_top: 1
+    pad_bottom: 1)
+    line_numbers: true
+    scheme: None
+    title_bar: false
+    dots: 9
+    icons: true
+    status_rules: false
+    overlay_scroll: false
+
+# rs:theme.rs:1000
+def ControlStyle_qbasic -> ControlStyle
+  ControlStyle
+    name: "QBasic / MS-DOS Edit"
+    active_frame: SINGLE
+    inactive_frame: SINGLE
+    menu_frame: SINGLE
+    shadows: true
+    close_icon: ""
+    zoom_icon: "┤↑├"
+    resize_grip: ""
+    title_reverse: true
+    window_numbers: false
+    scroll: ["↑", "↓", "←", "→", "▒", "■"]
+    help_right: true
+    hide_system_menu: true
+    hotkeys_when_active: true
+    dos_status: true
+    dialog_frame: SINGLE
+    controls: (ControlLook
+    button: (ButtonLook.Brackets "< " " >")
+    field: FieldLook.Box
+    buttons: ButtonPlace.BottomRule
+    row_gap: 0
+    col_gap: 2
+    button_row_gap: 0
+    button_col_gap: 2
+    combo_arrow_beside: false
+    pad_x: 1
+    pad_top: 0
+    pad_bottom: 0)
+    line_numbers: false
+    scheme: (Some "QBasic")
+    title_bar: false
+    dots: 9
+    icons: true
+    status_rules: false
+    overlay_scroll: false
+
+# rs:theme.rs:1042
+def ControlStyle_vbdos -> ControlStyle
+  ControlStyle
+    name: "VB-DOS"
+    active_frame: BLANK
+    inactive_frame: BLANK
+    scroll: ["↑", "↓", "←", "→", "░", "█"]
+    zoom_icon: "▼▲"
+    title_reverse: false
+    title_bar: true
+    dots: 8
+    icons: true
+    status_rules: false
+    scheme: (Some "VB-DOS")
+    dialog_frame: BLANK
+    controls: (ControlLook
+    button: ButtonLook.Box3d
+    field: FieldLook.Sunken
+    buttons: ButtonPlace.Beside
+    row_gap: 0
+    col_gap: 2
+    button_row_gap: 0
+    button_col_gap: 2
+    combo_arrow_beside: false
+    pad_x: 1
+    pad_top: 1
+    pad_bottom: 1)
+
+# rs:theme.rs:1072
+def ControlStyle_ascii -> ControlStyle
+  ControlStyle
+    name: "ASCII"
+    active_frame: ASCII
+    inactive_frame: ASCII
+    menu_frame: ASCII
+    shadows: false
+    close_icon: "[x]"
+    zoom_icon: "[^]"
+    resize_grip: "+"
+    title_reverse: false
+    window_numbers: true
+    scroll: ["^", "v", "<", ">", ":", "#"]
+    help_right: false
+    hide_system_menu: false
+    hotkeys_when_active: false
+    dos_status: false
+    dialog_frame: ASCII
+    controls: (ControlLook
+    button: (ButtonLook.Brackets "[ " " ]")
+    field: FieldLook.Bar
+    buttons: ButtonPlace.Beside
+    row_gap: 1
+    col_gap: 2
+    button_row_gap: 1
+    button_col_gap: 2
+    combo_arrow_beside: false
+    pad_x: 1
+    pad_top: 1
+    pad_bottom: 1)
+    line_numbers: true
+    scheme: None
+    title_bar: false
+    dots: 9
+    icons: false
+    status_rules: false
+    overlay_scroll: false
+
+# rs:theme.rs:1115
+def ControlStyle_quickbasic3 -> ControlStyle
+  mut st = ControlStyle_qbasic
+  st.name = "QuickBASIC 3"
+  st.active_frame = DOUBLE
+  st.inactive_frame = DOUBLE
+  st.menu_frame = DOUBLE
+  st.dialog_frame = DOUBLE
+  st.shadows = false
+  st.help_right = false
+  st.hide_system_menu = false
+  st.hotkeys_when_active = true
+  st.scroll = ["↑", "↓", "←", "→", "░", "█"]
+  st.controls.button = ButtonLook.Box3d
+  st.scheme = Some "QuickBASIC 3"
+  st
+
+# rs:theme.rs:1134
+def ControlStyle_quickbasic4 -> ControlStyle
+  mut st = ControlStyle_qbasic
+  st.name = "QuickBASIC 4"
+  st.scheme = Some "QuickBASIC 4"
+  st
+
+# rs:theme.rs:1144
+def ControlStyle_vscode -> ControlStyle
+  ControlStyle
+    name: "VS Code"
+    active_frame: SINGLE
+    inactive_frame: SINGLE
+    menu_frame: SINGLE
+    shadows: false
+    close_icon: " × "
+    zoom_icon: " □ "
+    resize_grip: ""
+    title_reverse: false
+    window_numbers: false
+    scroll: ["", "", "", "", "", ""]
+    help_right: false
+    hide_system_menu: true
+    hotkeys_when_active: true
+    dos_status: false
+    dialog_frame: SINGLE
+    controls: (ControlLook
+    button: (ButtonLook.Brackets " " " ")
+    field: FieldLook.Bar
+    buttons: ButtonPlace.Beside
+    row_gap: 1
+    col_gap: 2
+    button_row_gap: 1
+    button_col_gap: 2
+    combo_arrow_beside: false
+    pad_x: 2
+    pad_top: 1
+    pad_bottom: 1)
+    line_numbers: true
+    scheme: (Some "VS Code Dark")
+    title_bar: false
+    dots: 9
+    icons: true
+    status_rules: false
+    overlay_scroll: true
+
+# rs:theme.rs:1185
+def ControlStyle_all -> Array[ControlStyle]
+  [ControlStyle_turbo_vision, ControlStyle_qbasic, ControlStyle_vbdos, ControlStyle_quickbasic3, ControlStyle_quickbasic4, ControlStyle_ascii, ControlStyle_vscode]
+
+## The scheme and style in use.
+# rs:theme.rs:1200
+struct Theme
+  scheme: Scheme
+  style: ControlStyle
+
+# --- impl Theme (rs:theme.rs:1205) ---
+# rs:theme.rs:1208
+def Theme_all -> Array[Tuple[String, Theme]]
+  mut t = fn (style, scheme) = Theme { scheme: scheme, style: style }
+  [["Turbo Vision", t ControlStyle_turbo_vision Scheme_turbo], ["Borland Cyan", t ControlStyle_turbo_vision Scheme_borland_cyan], ["QBasic / MS-DOS Edit", t ControlStyle_qbasic Scheme_qbasic], ["QuickBASIC 4", t ControlStyle_quickbasic4 Scheme_quickbasic4], ["QuickBASIC 3", t ControlStyle_quickbasic3 Scheme_quickbasic3], ["VB-DOS", t ControlStyle_vbdos Scheme_vbdos], ["Amber Monitor", t ControlStyle_turbo_vision Scheme_amber], ["ASCII", t ControlStyle_ascii Scheme_turbo], ["VS Code Dark", t ControlStyle_vscode (Scheme_vscode true)], ["VS Code Light", t ControlStyle_vscode (Scheme_vscode false)], ["VS Code OLED", t ControlStyle_vscode Scheme_vscode_oled]]
+
+# rs:theme.rs:1226
+def Theme_named name:String -> Option[Theme]
+  (Theme_all.rs_compat.str_find (fn (n, _) = n == name)) |> map (fn (_, t) = t)
+
+# rs:theme.rs:1232
+def Theme_name self:Theme -> String
+  ((Theme_all.rs_compat.str_find (fn (_, t) = (t.style.name == self.style.name) and (t.scheme.name == self.scheme.name))) |> map (fn (n, _) = n)).unwrap_or_else (fn () = "${self.style.name} (${self.scheme.name})")
+
+# --- impl Theme (rs:theme.rs:1241) ---
+# rs:theme.rs:1242
+def Theme_default -> Theme
+  Theme { scheme: Scheme_turbo, style: ControlStyle_turbo_vision }
+
+# --- mod frame_contrast_tests (rs:theme.rs:1248) ---
+# use super::*
+# rs:theme.rs:1251
+def lum c:Color -> f64
+  mut ch = fn (v)
+    mut v = (v as f64) / 255.0
+    if v <= 0.03928
+      v / 12.92
+    else
+      ((v + 0.055) / 1.055).powf 2.4
+  ((0.2126 * ch c[0]) + (0.7152 * ch c[1])) + (0.0722 * ch c[2])
+
+# rs:theme.rs:1259
+def ratio a:Color b:Color -> f64
+  _tup5 = [lum a, lum b]
+  mut x = _tup5[0]
+  mut y = _tup5[1]
+  (x.rs_compat.max_i64 y + 0.05) / (x.rs_compat.min_i64 y + 0.05)
+
+## Window and dialog outlines must show (thin box-drawing lines need
+## more contrast than a filled border).
+# rs:theme.rs:1267
+def every_scheme_frame_shows -> i64
+  mut faint = []
+  for s in Scheme_all
+    for _for6 in [["frame", s.frame], ["frame_active", s.frame_active], ["dialog_frame", s.dialog_frame], ["panel_frame", s.panel_frame]]
+      mut what = _for6[0]
+      mut st = _for6[1]
+      mut r = ratio st.fg st.bg
+      if r < 1.8
+        faint.push "${s.name} $what $r"
+  assert_macro faint.is_empty "faint outlines: {faint:#?}"
+

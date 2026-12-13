@@ -1,0 +1,97 @@
+## Terminal frontend (`turbine_tui`) using `crossterm` raw mode, ColorDepth, EnterAlternateScreen & SGR mouse
+import ansi
+import crossterm
+from crossterm import Event, KeyCode
+import env
+import string
+import surface
+import workbench
+
+enum ColorDepth
+  TrueColor
+  Ansi16
+
+def detect_color_depth -> ColorDepth
+  ct = env.get_env_or "COLORTERM" ""
+  if ct == "truecolor" or ct == "24bit"
+    return ColorDepth.TrueColor
+  term = env.get_env_or "TERM" ""
+  if term.contains "direct" or term.contains "kitty" or term.contains "ghostty"
+    return ColorDepth.TrueColor
+  ColorDepth.Ansi16
+
+def _render_tui_frame surf:surface.Surface depth:ColorDepth -> String
+  mut out = "${ansi.esc}[H"
+  mut y: i64 = 0
+  while y < surf.rows
+    out += "${ansi.esc}[${y + 1};1H"
+    mut x: i64 = 0
+    while x < surf.cols
+      c = surf.cells[y * surf.cols + x]
+      if not c.ch.is_empty
+        out += "${ansi.esc}[38;2;${c.fg.r};${c.fg.g};${c.fg.b};48;2;${c.bg.r};${c.bg.g};${c.bg.b}m${c.ch}"
+      x += 1
+    y += 1
+  out += "${ansi.esc}[0m"
+  out
+
+def tui_run inout wb:workbench.Workbench -> i64
+  depth = detect_color_depth
+  _ = crossterm.enable_raw_mode
+  crossterm.enter_alternate_screen
+  crossterm.hide_cursor
+  _ = crossterm.set_mouse true
+  while not wb.should_quit
+    sz = crossterm.size
+    cols = sz[0]
+    rows = sz[1]
+    surf = workbench.wb_render_surface wb cols rows
+    os_write_stdout (_render_tui_frame surf depth)
+    ev_opt = crossterm.event_read
+    if ev_opt.is_some
+      ev = ev_opt.unwrap
+      match ev
+        Event.Key(ke) ->
+          match ke.code
+            KeyCode.Esc ->
+              if (ke.modifiers.bits & 4) != 0
+                wb.should_quit = true
+              else
+                workbench.wb_handle_key wb "Esc"
+            KeyCode.Enter -> workbench.wb_handle_key wb "Enter"
+            KeyCode.Backspace -> workbench.wb_handle_key wb "Backspace"
+            KeyCode.Delete -> workbench.wb_handle_key wb "Delete"
+            KeyCode.Tab -> workbench.wb_handle_key wb "Tab"
+            KeyCode.Up -> workbench.wb_handle_key wb "Up"
+            KeyCode.Down -> workbench.wb_handle_key wb "Down"
+            KeyCode.Left -> workbench.wb_handle_key wb "Left"
+            KeyCode.Right -> workbench.wb_handle_key wb "Right"
+            KeyCode.Home -> workbench.wb_handle_key wb "Home"
+            KeyCode.End -> workbench.wb_handle_key wb "End"
+            KeyCode.F(n) ->
+              if n == 1
+                workbench.wb_exec_command wb "help.guide"
+              elif n == 2
+                workbench.wb_exec_command wb "file.save"
+              elif n == 5
+                workbench.wb_exec_command wb "window.zoom"
+              elif n == 6
+                workbench.wb_exec_command wb "window.next"
+              elif n == 9
+                workbench.wb_exec_command wb "run.check"
+              elif n == 10
+                wb.should_quit = true
+            KeyCode.Char(ch) ->
+              if (ke.modifiers.bits & 2) != 0 and (ch == "q" or ch == "Q")
+                wb.should_quit = true
+              else
+                workbench.wb_handle_key wb ch
+            _ ->
+              mut _noop = 0
+        _ ->
+          mut _noop = 0
+  _ = crossterm.set_mouse false
+  crossterm.show_cursor
+  crossterm.leave_alternate_screen
+  _ = crossterm.disable_raw_mode
+  0

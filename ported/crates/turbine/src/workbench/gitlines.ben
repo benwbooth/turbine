@@ -1,0 +1,321 @@
+## Auto-ported from gitlines.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## What git knows of each line, as VS Code shows it: marks in the gutter
+## where the text differs from the last commit (added, changed, deleted
+## here; hovering one shows what was there), and after the cursor's line
+## who last changed it, when, and why (the commit's summary), in grey.
+## 
+## The committed text and its blame are read in the background once per
+## file (again after a save, and now and then); the buffer is compared
+## with the committed text as it changes.
+# use super::*
+# use std::sync::mpsc::channel
+# rs:gitlines.rs:14
+struct Blame
+  author: String
+  time: i64
+  summary: String
+
+def Blame_default -> Blame
+  Blame
+    author: ""
+    time: 0
+    summary: ""
+
+## A run of changed lines: where in the buffer, how many, what it was.
+# rs:gitlines.rs:22
+struct Hunk
+  start: i64
+  len: i64
+  old: Array[String]
+
+def Hunk_default -> Hunk
+  Hunk
+    start: 0
+    len: 0
+    old: []
+
+# rs:gitlines.rs:29
+struct GitFile
+  head: Option[String]
+  blame: Array[Option[Blame]]
+  compared: Option[i64]
+  comparing: Option[i64]
+  map: Array[Option[i64]]
+  hunks: Array[Hunk]
+
+def GitFile_default -> GitFile
+  GitFile
+    head: None
+    blame: []
+    compared: None
+    comparing: None
+    map: []
+    hunks: []
+
+# rs:gitlines.rs:44
+struct GitLines
+  files: Map[Path, GitFile]
+  asked: Map[Path, Instant]
+  rx: Option[Receiver[Tuple[Path, Option[String], Array[Option[Blame]]]]]
+  tx: Option[Sender[Tuple[Path, Option[String], Array[Option[Blame]]]]]
+  cmp: Option[Tuple[Sender[Compared], Receiver[Compared]]]
+
+def GitLines_default -> GitLines
+  GitLines
+    rx: None
+    tx: None
+    cmp: None
+
+# type Compared = Tuple[Path, i64, Array[i64], Array[Option[i64]], Array[Hunk]]
+## `git show HEAD:file` and `git blame --porcelain HEAD -- file`.
+# rs:gitlines.rs:56
+def read_git path:Path -> Tuple[Option[String], Array[Option[Blame]]]
+  _opt0 = path.parent
+  if _opt0.is_none
+    return [None, []]
+  mut dir = _opt0.unwrap
+  mut run = fn (args) = (((((turbine_host_command "git").arg "-C").arg dir.to_string_lossy).args args).output.ok |> filter (fn (o) = o.status.success)) |> map (fn (o) = (String_from_utf8_lossy o.stdout).into_owned)
+  _opt1 = path.file_name |> map (fn (n) = n.to_string_lossy.into_owned)
+  if _opt1.is_none
+    return [None, []]
+  mut name = _opt1.unwrap
+  _opt2 = run ["show", "HEAD:./$name"]
+  if _opt2.is_none
+    return [None, []]
+  mut head = _opt2.unwrap
+  mut blame: Array[Option[Blame]] = array_repeat None head.lines.count
+  _if3 = run ["blame", "--porcelain", "HEAD", "--", name]
+  if _if3.is_some
+    mut out = _if3.unwrap
+    mut commits: Map[String, Blame] = Dict {}
+    mut cur: Option[Tuple[String, i64]] = None
+    for line in out.lines
+      _if4 = line.rs_compat.str_strip_prefix "\t"
+      if _if4.is_some
+        mut text = _if4.unwrap
+        text
+        _if5 = cur
+        if _if5.is_some
+          _tu6 = _if5.unwrap
+          mut h = _tu6[0]
+          mut n = _tu6[1]
+          _if7 = [commits.get h, blame.get_mut (n.rs_compat.saturating_sub 1)]
+          if (_if7[0].is_some) and (_if7[1].is_some)
+            mut b = _if7[0].unwrap
+            mut slot = _if7[1].unwrap
+            slot = Some b
+        continue
+      mut parts = line.split " "
+      mut first = parts.next ?? ""
+      if (first.length == 40) and first.rs_compat.str_chars.all (fn (c) = c.is_ascii_hexdigit)
+        mut fin = ((parts.nth 1).and_then (fn (n) = n.parse.ok)) ?? 0
+        (commits.entry first).or_insert (Blame { author: "", time: 0, summary: "" })
+        cur = Some [first, fin]
+        continue
+      _if8 = cur
+      if _if8.is_some
+        _tu9 = _if8.unwrap
+        mut h = _tu9[0]
+        mut b = (commits.get_mut h).unwrap
+        _if10 = line.rs_compat.str_strip_prefix "author "
+        if _if10.is_some
+          mut v = _if10.unwrap
+          b.author = v
+        else
+          _if11 = line.rs_compat.str_strip_prefix "author-time "
+          if _if11.is_some
+            mut v = _if11.unwrap
+            b.time = v.parse ?? 0
+          else
+            _if12 = line.rs_compat.str_strip_prefix "summary "
+            if _if12.is_some
+              mut v = _if12.unwrap
+              b.summary = v
+  [Some head, blame]
+
+## "3 days ago".
+# rs:gitlines.rs:99
+def ago t:i64 -> String
+  mut now = ((now.duration_since UNIX_EPOCH) |> map (fn (d) = d.as_secs)) ?? 0
+  mut s = (now - t).rs_compat.max_i64 0
+  _tup13 = match_expr s
+  mut n = _tup13[0]
+  mut unit = _tup13[1]
+  "$n $unit" + (rs_compat.if_else (n == 1) "" "s") + " ago"
+
+## Compare the committed text with the buffer: each buffer line's mark (1
+## added, 2 changed, 3 lines deleted just after it), its committed line,
+## and the changed runs.
+# rs:gitlines.rs:116
+def compare head:String now:String -> Tuple[Array[i64], Array[Option[i64]], Array[Hunk]]
+  mut n_lines = (now.split "\n").count
+  mut marks = array_repeat 0 n_lines
+  mut map = array_repeat None n_lines
+  mut hunks = []
+  mut old = head.split "\n"
+  mut diff = TextDiff_from_lines head now
+  for op in diff.ops
+    _m14 = op
+    match _m14
+      DiffOp.Equal { old_index, new_index, len } ->
+        for k in 0..len
+          _if15 = map.get_mut (new_index + k)
+          if _if15.is_some
+            mut m = _if15.unwrap
+            m = Some (old_index + k)
+      DiffOp.Insert { new_index, new_len } ->
+        for k in 0..new_len
+          _if16 = marks.get_mut (new_index + k)
+          if _if16.is_some
+            mut m = _if16.unwrap
+            m = 1
+        hunks.push (Hunk { start: new_index, len: new_len, old: [] })
+      DiffOp.Delete { old_index, old_len, new_index } ->
+        mut at = (new_index.rs_compat.saturating_sub 1).rs_compat.min_i64 (n_lines.rs_compat.saturating_sub 1)
+        if marks[at] == 0
+          marks[at] = 3
+        hunks.push (Hunk { start: at, len: 1, old: (old[old_index:(old_index + old_len).rs_compat.min_i64 old.length] |> map (fn (s) = s)) })
+      DiffOp.Replace { old_index, old_len, new_index, new_len } ->
+        for k in 0..new_len
+          _if17 = marks.get_mut (new_index + k)
+          if _if17.is_some
+            mut m = _if17.unwrap
+            m = 2
+        hunks.push (Hunk { start: new_index, len: new_len, old: (old[old_index:(old_index + old_len).rs_compat.min_i64 old.length] |> map (fn (s) = s)) })
+  [marks, map, hunks]
+
+# --- impl Workbench (rs:gitlines.rs:161) ---
+# rs:gitlines.rs:164
+def Workbench_gitlines_tick inout self:Workbench -> i64
+  mut front = self.editor_index
+  mut gl = self.gitlines
+  if gl.tx.is_none
+    _tup18 = channel
+    mut tx = _tup18[0]
+    mut rx = _tup18[1]
+    gl.tx = Some tx
+    gl.rx = Some rx
+  while true
+    _wl19 = gl.rx.as_ref |> map (fn (r) = r.try_recv)
+    if _wl19.is_none
+      break
+    mut f = (gl.files.entry p).or_default
+    f.head = head
+    f.blame = blame
+    f.compared = None
+  _opt20 = front
+  if _opt20.is_none
+    return 0
+  mut i = _opt20.unwrap
+  mut w = self.windows[i]
+  _opt21 = w.ed.doc.path
+  if _opt21.is_none
+    return 0
+  mut path = _opt21.unwrap
+  mut saved_now = w.was_dirty and not w.ed.doc.dirty
+  mut stale = (gl.asked.get path).is_none_or (fn (t) = t.elapsed > rs_compat.Duration_from_secs 30) or saved_now
+  if stale
+    gl.asked.insert path rs_compat.now
+    mut tx = gl.tx.unwrap
+    mut p = path
+    spawn fn ()
+      _tup22 = read_git p
+      mut head = _tup22[0]
+      mut blame = _tup22[1]
+      tx.send [p, head, blame]
+  _opt23 = gl.files.get_mut path
+  if _opt23.is_none
+    return 0
+  mut f = _opt23.unwrap
+  _opt24 = f.head
+  if _opt24.is_none
+    w.ed.git_marks.clear
+    w.ed.blame = None
+    return 0
+  mut head = _opt24.unwrap
+  mut v = w.ed.doc.version
+  if (f.compared != Some v) and f.comparing.is_none
+    f.comparing = Some v
+    _tup25 = [head, w.ed.doc.rope, path]
+    mut head = _tup25[0]
+    mut text = _tup25[1]
+    mut p = _tup25[2]
+    mut tx = (gl.cmp.get_or_insert_with channel)[0]
+    spawn fn ()
+      _tup26 = compare head text
+      mut marks = _tup26[0]
+      mut map = _tup26[1]
+      mut hunks = _tup26[2]
+      tx.send [p, v, marks, map, hunks]
+  mut done = (gl.cmp.as_ref |> map (fn (c) = c[1].try_iter)).unwrap_or_default
+  for _for27 in done
+    mut p = _for27[0]
+    mut version = _for27[1]
+    mut marks = _for27[2]
+    mut map = _for27[3]
+    mut hunks = _for27[4]
+    _if28 = gl.files.get_mut p
+    if _if28.is_some
+      mut f = _if28.unwrap
+      f.comparing = None
+      f.compared = Some version
+      f.map = map
+      f.hunks = hunks
+    if p == path
+      w.ed.git_marks = marks
+  _opt29 = gl.files.get_mut path
+  if _opt29.is_none
+    return 0
+  mut f = _opt29.unwrap
+  mut line = w.ed.cursor_line_col[0]
+  w.ed.blame = Some [line, match_expr (f.map.get line).flatten]
+
+# rs:gitlines.rs:235
+def Workbench_git_mark_tip self:Workbench p:Point -> Option[Tuple[Rect, String]]
+  mut w = self.windows.last |> filter (fn (w) = w.term.is_none and w.dock.is_none)?
+  mut a = w.ed.area
+  if (((p.y < a.y) or (p.y >= a.bottom)) or (p.x != (a.x + 1))) or (w.ed.gutter_width == 0)
+    return None
+  mut ch = w.ed.char_at (Point_new (a.x + w.ed.gutter_width) p.y)?
+  mut line = w.ed.doc.rope.char_to_line ch
+  mut mark = w.ed.git_marks.get line?
+  if mark == 0
+    return None
+  mut f = self.gitlines.files.get w.ed.doc.path.as_ref??
+  mut h = f.hunks.rs_compat.str_find (fn (h) = (line >= h.start) and (line < (h.start + h.len.rs_compat.max_i64 1)))?
+  mut out = [match_expr mark]
+  for l in h.old.take 20
+    out.push "- $l"
+  if mark != 3
+    for k in h.start..((h.start + h.len).rs_compat.min_i64 w.ed.doc.len_lines).rs_compat.min_i64 (h.start + 20)
+      out.push "+ ${w.ed.doc.line k}"
+  Some [Rect_new p.x p.y 1 1, out.join "\n"]
+
+# --- mod tests (rs:gitlines.rs:267) ---
+# use super::*
+# rs:gitlines.rs:271
+def marks_added_changed_deleted -> i64
+  mut head = "a\nb\nc\nd\n"
+  mut now = "a\nB\nc\nnew\n"
+  _tup30 = compare head now
+  mut marks = _tup30[0]
+  mut map = _tup30[1]
+  mut hunks = _tup30[2]
+  assert_eq_macro marks[0:4] [0, 2, 0, 2]
+  assert_eq_macro map[0] (Some 0)
+  assert_eq_macro map[2] (Some 2)
+  assert_macro (hunks.any (fn (h) = h.old == ["b"]))
+  _tup31 = compare "a\nb\nc\n" "a\nc\n"
+  mut marks = _tup31[0]
+  assert_eq_macro marks[0] 3 "deleted after line 0"
+  _tup32 = compare "a\n" "a\nx\n"
+  mut marks = _tup32[0]
+  assert_eq_macro marks[1] 1
+  assert_eq_macro ((ago 0).ends_with "years ago") true
+

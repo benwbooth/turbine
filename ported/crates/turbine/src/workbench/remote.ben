@@ -1,0 +1,284 @@
+## Auto-ported from remote.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## A window on another machine, over SSH (VS Code's Remote - SSH): started
+## with `ssh://host/path` (or File > Connect to Host, which opens one). The
+## editor runs here; the project's files and programs are the host's (see
+## turbine_host). Connecting goes on in the background: until it's done the
+## Explorer waits, and the status bar says so.
+# use super::*
+# use std::sync::mpsc::channel
+## Programs looked for on a host as soon as it's connected (so asking
+## about them never waits): tools, and the common languages' servers.
+# rs:remote.rs:12
+def TOOLS -> Array[String]
+  ["git", "direnv", "nix", "rg", "cargo", "rustc", "go", "dlv", "python3", "python", "node", "npx", "make", "cmake", "gcc", "clang", "lldb-dap", "gdb", "jq", "sh", "bash"]
+# rs:remote.rs:13
+def LANGS -> Array[String]
+  ["rust", "python", "go", "javascript", "typescript", "c", "cpp", "bash", "nix", "json", "yaml", "toml", "markdown", "lua", "java", "ruby", "zig", "html", "css"]
+# rs:remote.rs:16
+struct Remote
+  pending: Option[Tuple[String, Option[Path], Receiver[Result[Host]]]]
+  host: Option[String]
+  failed: Option[String]
+  files: Array[Path]
+  container: Option[Path]
+  progress: Option[Receiver[String]]
+
+def Remote_default -> Remote
+  Remote
+    pending: None
+    host: None
+    failed: None
+    files: []
+    container: None
+    progress: None
+
+# --- impl Remote (rs:remote.rs:31) ---
+# rs:remote.rs:32
+def Remote_busy self:Remote -> bool
+  self.pending.is_some
+
+# rs:remote.rs:35
+def Remote_connecting self:Remote -> bool
+  self.pending.is_some
+
+# rs:remote.rs:39
+def Remote_queue inout self:Remote p:Path -> i64
+  self.files.push p.to_path_buf
+
+# rs:remote.rs:43
+def Remote_start_container inout self:Remote label:String root:Path files:Array[Path] rx:Receiver[Result[Host]] progress:Receiver[String] -> i64
+  self.host = Some label
+  self.failed = None
+  self.container = Some root
+  self.files = files
+  self.pending = Some [label, Some root, rx]
+  self.progress = Some progress
+
+# rs:remote.rs:52
+def Remote_container_root self:Remote -> Option[Path]
+  self.container
+
+# rs:remote.rs:56
+def Remote_kind self:Remote -> String
+  if self.container.is_some
+    "Dev Container"
+  else
+    "SSH"
+
+## `ssh://host/path` as its host and path ("ssh://host" alone: None, its home).
+# rs:remote.rs:62
+def parse arg:Path -> Option[Tuple[String, Option[Path]]]
+  mut s = arg.to_str?
+  mut rest = s.rs_compat.str_strip_prefix "ssh://"?
+  _tup0 = match_expr (rest.rs_compat.str_find "/")
+  mut host = _tup0[0]
+  mut path = _tup0[1]
+  mut path = path |> filter (fn (p) = p != Path_new "/")
+  (not host.is_empty).then (fn () = [host, path])
+
+## `devcontainer:///path/to/project`: the project to open in its container.
+# rs:remote.rs:75
+def parse_container arg:Path -> Option[Path]
+  mut p = arg.to_str?.rs_compat.str_strip_prefix "devcontainer://"?
+  (p.starts_with "/").then (fn () = Path p)
+
+## The arguments with a remote one taken out: (host, path, the rest).
+# rs:remote.rs:81
+def split_args files:Array[Path] -> Tuple[Option[Tuple[String, Option[Path]]], Array[Path]]
+  mut remote = None
+  mut rest = []
+  for f in files
+    _m1 = parse f
+    match _m1
+      Some ->
+        mut r = _m1.unwrap
+        if remote.is_none
+          remote = Some r
+      Some ->
+        _mb2 = _m1.unwrap
+        mut h = _mb2[0]
+        mut p = _mb2[1].unwrap
+        if remote.as_ref.is_some_and (fn (r) = r[0] == h)
+          rest.push p
+      _ -> rest.push f
+  [remote, rest]
+
+# --- impl Workbench (rs:remote.rs:95) ---
+# rs:remote.rs:97
+def Workbench_remote_connect inout self:Workbench host:String path:Option[Path] files:Array[Path] -> i64
+  turbine_host_set_current (turbine_host_Host_offline host)
+  _tup3 = channel
+  mut tx = _tup3[0]
+  mut rx = _tup3[1]
+  mut h = host
+  spawn (fn () = tx.send (turbine_host_Host_connect h))
+  self.remote.host = Some host
+  self.remote.files = files
+  self.remote.pending = Some [host, path, rx]
+  self.say "Connecting to $host…"
+
+# rs:remote.rs:111
+def Workbench_remote_tick inout self:Workbench -> i64
+  mut lines = (self.remote.progress.as_ref |> map (fn (p) = p.try_iter)).unwrap_or_default
+  self.container_progress lines
+  _opt4 = self.remote.pending
+  if _opt4.is_none
+    return 0
+  _tu5 = _opt4.unwrap
+  mut rx = _tu5[2]
+  _opt6 = rx.try_recv
+  if _opt6.is_none
+    return 0
+  mut r = _opt6.unwrap
+  _tup7 = self.remote.pending.take.unwrap
+  mut host = _tup7[0]
+  mut path = _tup7[1]
+  _m8 = r
+  match _m8
+    Ok ->
+      mut h = _m8.unwrap
+      mut root = (path |> map (fn (p) = turbine_host_host_path p.to_string_lossy)).unwrap_or_else (fn () = h.home)
+      mut system = match_expr h
+      turbine_host_set_current h
+      turbine_host_set_workspace [root]
+      match h
+        turbine_host.Host.Container(c) ->
+          self.remote.host = Some c.label
+        _ -> 0
+      spawn fn ()
+        mut names: Array[String] = TOOLS |> map (fn (s) = s)
+        for l in LANGS
+          names.extend ((turbine_services_lsp_server_names l) |> map String_from)
+        names.sort
+        names.dedup
+        h.prefetch_programs names None
+      mut hidden = self.shell.explorer.show_hidden
+      self.shell.explorer = crate_views_Explorer_new root
+      self.shell.explorer.show_hidden = hidden
+      self.shell.explicit_project = true
+      self.shell.revealed = None
+      for f in take self.remote.files
+        self.open_path f
+      if self.remote.container.is_some
+        self.remote.progress = None
+        self.say "The dev container for $host is up"
+      else
+        self.say "Connected to $host ($system)"
+      self.sync_menu_checks
+      self.session.restored = false
+      self.restore_session
+    Err ->
+      mut e = _m8.unwrap
+      self.remote.failed = Some e
+      self.remote.progress = None
+      mut what = rs_compat.if_else self.remote.container.is_some "Couldn't start the dev container for $host:\n$e" "Couldn't connect to $host:\n$e"
+      mut d = ((Dialog_new "remote_failed" (rs_compat.if_else self.remote.container.is_some "Reopen in Container" "Connect to Host")).body ((ui_label what).chars 60)).buttons [ui_button "retry" "~R~etry" true, ui_button "cancel" "Close" false]
+      self.dialog = Some d
+
+# rs:remote.rs:175
+def Workbench_remote_item self:Workbench -> Option[Array[String]]
+  mut host = self.remote.host.as_ref?
+  mut icon = rs_compat.if_else self.theme.style.icons "\u{eb39}" "⇄"
+  mut kind = self.remote.kind
+  Some (rs_compat.if_else (self.remote.connecting and self.remote.container.is_some) ["$icon Starting dev container…", "view.output", "Starting $host's dev container: Output has what docker says"] (rs_compat.if_else self.remote.connecting ["$icon Connecting to $host…", "", "Connecting to $host over SSH"] (rs_compat.if_else self.remote.failed.is_some ["$icon $host: not connected", "remote.retry", "Not connected: click to try again"] (rs_compat.if_else self.remote.container.is_some ["$icon $kind: $host", "remote.menu", "This window's programs run in $host's dev container: click for its menu"] ["$icon $kind: $host", "remote.menu", "This window's files and programs are on $host: click for its menu"]))))
+
+# rs:remote.rs:192
+def Workbench_remote_command inout self:Workbench cmd:String -> bool
+  _m9 = cmd
+  match _m9
+    "remote.connect" ->
+      mut hosts = turbine_host_config_hosts
+      mut d = ((Dialog_new "remote_connect" "Connect to Host").body (ui_col [(ui_input "host" "~H~ost:" ((hosts.first |> map String_as_str) ?? "")).chars 50, (ui_input "folder" "~F~older:" "").chars 50, (ui_label ("user@host, or a host from ~/.ssh/config" + (rs_compat.if_else hosts.is_empty "" (" (" + ((hosts.take 6).join ", ") + ")")) + ". Folder: empty for home. A new window opens on the host.")).chars 50])).buttons [ui_button "ok" "~C~onnect" true, ui_button "cancel" "Cancel" false]
+      self.dialog = Some d
+    "remote.menu" ->
+      if self.remote.container.is_some
+        mut host = self.remote.host.unwrap_or_default
+        mut d = ((Dialog_new "remote_menu" "Dev Container: $host").body ((ui_label "$host's programs run in its dev container (its terminals, language servers, debugger, tests and builds); its files are this machine's, mounted there.").chars 56)).buttons [ui_button "rebuild" "~R~ebuild Container" true, ui_button "locally" "Reopen ~L~ocally" false, ui_button "cancel" "Close" false]
+        self.dialog = Some d
+    "remote.menu" ->
+      mut host = self.remote.host.unwrap_or_default
+      mut d = ((Dialog_new "remote_menu" "SSH: $host").body ((ui_label "This window's project is on $host: its files, terminals, language servers, debugger, tests and git run there. Settings stay on this machine.").chars 56)).buttons ([ui_button "other" "~C~onnect to Another Host..." true, ui_button "local" "~L~ocal Window" false, ui_button "cancel" "Close" false])
+      self.dialog = Some d
+    "remote.retry" ->
+      if self.remote.container.is_some
+        mut root = self.remote.container.unwrap
+        self.container_connect root false []
+    "remote.retry" ->
+      _if10 = self.remote.host
+      if _if10.is_some
+        mut host = _if10.unwrap
+        self.remote.failed = None
+        mut root = (Some self.shell.explorer.root) |> filter (fn (p) = p.as_os_str.length > 1)
+        self.remote_connect host root []
+    "remote.local_window" -> self.open_window_with []
+    _ -> return false
+  true
+
+# rs:remote.rs:241
+def Workbench_remote_dialog inout self:Workbench d:Dialog b:String -> bool
+  _m11 = [d.kind, b]
+  match _m11
+    _ ->
+      if (_m11[0] == "remote_connect") and (_m11[1] == "ok")
+        mut host = (d.value "host").unwrap_or_default.trim
+        mut folder = (d.value "folder").unwrap_or_default.trim
+        if host.is_empty
+          self.say "No host given"
+          return true
+        mut folder = rs_compat.if_else (folder == "~") "" folder
+        mut arg = rs_compat.if_else folder.is_empty "ssh://$host" (rs_compat.if_else (folder.starts_with "/") "ssh://$host$folder" "ssh://$host/$folder")
+        self.open_window_with [arg]
+    _ ->
+      if (_m11[0] == "remote_failed") and (_m11[1] == "retry")
+        self.run_command "remote.retry"
+    _ ->
+      if (_m11[0] == "remote_menu") and (_m11[1] == "other")
+        self.run_command "remote.connect"
+    _ ->
+      if (_m11[0] == "remote_menu") and (_m11[1] == "local")
+        self.run_command "remote.local_window"
+    _ ->
+      if (_m11[0] == "remote_menu") and (_m11[1] == "rebuild")
+        self.run_command "remote.rebuild_container"
+    _ ->
+      if (_m11[0] == "remote_menu") and (_m11[1] == "locally")
+        self.run_command "remote.reopen_locally"
+    _ ->
+      if (_m11[0] == "remote_devcontainer_add") and (_m11[1] == "add")
+        self.devcontainer_add
+    _ ->
+      if (_m11[0] == "remote_connect")
+        0
+    _ -> return false
+  true
+
+# rs:remote.rs:267
+def Workbench_open_window_with inout self:Workbench args:Array[String] -> i64
+  mut me = current_exe
+  mut what = args.first.unwrap_or_else (fn () = "a new window")
+  _m12 = me.and_then (fn (exe) = (((((rs_compat.default_new exe).args args).stdin null).stdout null).stderr null).spawn)
+  match _m12
+    Ok -> self.say "Opening $what…"
+    Err ->
+      mut e = _m12.unwrap
+      self.say "Can't open $what: $e"
+
+# --- mod tests (rs:remote.rs:278) ---
+# use super::*
+# rs:remote.rs:282
+def remote_arguments -> i64
+  assert_eq_macro (parse (Path_new "ssh://box/home/me/p")) (Some ["box", Some (Path "/home/me/p")])
+  assert_eq_macro (parse (Path_new "ssh://me@box")) (Some ["me@box", None])
+  assert_eq_macro (parse (Path_new "/local/x")) None
+  _tup13 = split_args [Path "ssh://box/p", Path "ssh://box/p/a.rs", Path "ssh://other/x"]
+  mut r = _tup13[0]
+  mut rest = _tup13[1]
+  assert_eq_macro r (Some ["box", Some (Path "/p")])
+  assert_eq_macro rest [Path "/p/a.rs", Path "ssh://other/x"]
+

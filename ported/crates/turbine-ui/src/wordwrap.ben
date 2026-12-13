@@ -1,0 +1,82 @@
+## Auto-ported from wordwrap.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## Smart word wrap for any text drawn in a box (tooltips, dialogs, lists):
+## rows break after blanks (and after - or /), a word too long for a row is
+## split, blanks at a row's end hang off it, and later rows line up under
+## the line's indent and its list marker ("- ", "1. ", "> ").
+# use turbine_text::unicode::str_width
+## The rows of one line wrapped at `width` columns: each row's first byte
+## and the columns it's indented by.
+# rs:wordwrap.rs:10
+def rows text:String width:i64 -> Array[Array[i64]]
+  mut w = width.rs_compat.max_i64 4
+  mut rows = [[0, 0]]
+  if str_width text <= w
+    return rows
+  mut lead = ((text.rs_compat.str_chars.take_while (fn (c) = (c == " ") or (c == "\t"))) |> map (fn (c) = rs_compat.if_else (c == "\t") 4 1)).sum
+  mut rest = text.trim_start_matches [" ", "\t"]
+  mut marker = ((["- ", "* ", "+ ", "> ", "• "].rs_compat.str_find (fn (m) = rest.starts_with m)) |> map (fn (m) = str_width m)).or_else fn ()
+    mut digits = (rest.rs_compat.str_chars.take_while char_is_ascii_digit).count
+    ((digits > 0) and rest[rs_compat.range_from digits].starts_with ". ").then_some (digits + 2)
+  mut indent = (lead + marker ?? 0).rs_compat.min_i64 (w / 2)
+  mut col = 0
+  mut start_col = 0
+  mut room = w
+  mut brk: Option[Array[i64]] = None
+  for _for0 in text.char_indices
+    mut i = _for0[0]
+    mut ch = _for0[1]
+    mut cw = str_width (ch.encode_utf8 (array_repeat 0 4))
+    mut blank = (ch == " ") or (ch == "\t")
+    if (((col + cw) > (start_col + room)) and (col > start_col)) and not blank
+      _tup1 = (brk |> filter (fn (_, c) = c > start_col)) ?? [i, col]
+      mut b = _tup1[0]
+      mut c = _tup1[1]
+      rows.push [b, indent]
+      start_col = c
+      room = w - indent
+      brk = None
+    col += cw
+    if (blank or (ch == "-")) or (ch == "/")
+      brk = Some [i + ch.len_utf8, col]
+  rows
+
+## A line wrapped: its rows' text, indented, blanks at their ends dropped.
+# rs:wordwrap.rs:48
+def wrap_line text:String width:i64 -> Array[String]
+  mut r = rows text width
+  r.enumerate |> map fn (k, start, indent)
+    mut r_end = (r.get (k + 1)).map_or text.length (fn (n) = n[0])
+    mut part = text[start:r_end]
+    mut part = rs_compat.if_else ((k + 1) < r.length) part.trim_end part
+    "" + (" ".rs_compat.str_repeat indent) + "${rs_compat.if_else (k > 0) part.trim_start part}"
+
+## Text of several lines wrapped, joined with \n.
+# rs:wordwrap.rs:62
+def wrap text:String width:i64 -> String
+  (text.lines.flat_map (fn (l) = wrap_line l width)).join "\n"
+
+# --- mod tests (rs:wordwrap.rs:67) ---
+# use super::*
+# rs:wordwrap.rs:71
+def breaks_between_words -> i64
+  assert_eq_macro (wrap_line "the quick brown fox jumps over" 12) ["the quick", "brown fox", "jumps over"]
+
+# rs:wordwrap.rs:76
+def splits_a_word_too_long -> i64
+  assert_eq_macro (wrap_line "abcdefghijkl" 5) ["abcde", "fghij", "kl"]
+
+# rs:wordwrap.rs:81
+def hangs_under_a_list_marker -> i64
+  assert_eq_macro (wrap_line "- one two three four" 10) ["- one two", "  three", "  four"]
+
+# rs:wordwrap.rs:86
+def breaks_after_slashes_in_paths -> i64
+  assert_eq_macro (wrap_line "/home/ben/src/turbine/crates" 14) ["/home/ben/src/", "turbine/crates"]
+

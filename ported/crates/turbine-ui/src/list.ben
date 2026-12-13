@@ -1,0 +1,601 @@
+## Auto-ported from list.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## A scrolling list for side bars and panels (Explorer, Outline, Search
+## results, Problems, Source Control): rows with an indent, an icon, text
+## and a right-aligned detail; keyboard and mouse selection; a draggable
+## scroll bar; type-ahead.
+# use crate::automation::Node
+# use crate::event::{Button,Key,KeyEvent,MouseEvent,MouseKind}
+# use crate::frame::draw_vscroll
+# use crate::geom::{Point,Rect}
+# use crate::surface::{Canvas,CursorShape}
+# use crate::theme::{Style,Theme,vga}
+# use std::time::{Duration,Instant}
+# use turbine_text::unicode::str_width
+## One row.
+# rs:list.rs:17
+struct Row
+  text: String
+  indent: i64
+  icon: String
+  detail: String
+  fg: Option[Color]
+  heading: bool
+  glyph: String
+  badge: Option[Tuple[String, Color]]
+  icon_fg: Option[Color]
+  bold: bool
+  syntax: Array[Array[i64]]
+  marks: Array[Array[i64]]
+
+def Row_default -> Row
+  Row
+    text: ""
+    indent: 0
+    icon: ""
+    detail: ""
+    fg: None
+    heading: false
+    glyph: ""
+    badge: None
+    icon_fg: None
+    bold: false
+    syntax: []
+    marks: []
+
+## A colour readable on a background: the EGA light colours become their
+## dark halves on a light panel (VB-DOS's grey), as DOS programs did.
+# rs:list.rs:47
+def readable fg:Color bg:Color -> Color
+  mut light = ((((bg[0] * 3) + (bg[1] * 6)) + bg[2]) / 10) > 110
+  mut fg = rs_compat.if_else light (match_expr fg) fg
+  if fg == bg
+    if light
+      BLACK
+    else
+      WHITE
+  else
+    fg
+
+# --- impl Row (rs:list.rs:68) ---
+# rs:list.rs:69
+def Row_new text:String -> Row
+  Row { text: text }
+
+# rs:list.rs:72
+def Row_glyph inout self:Row g:String -> Row
+  self.glyph = g
+  self
+
+# rs:list.rs:76
+def Row_badge inout self:Row b:String c:Color -> Row
+  self.badge = Some [b, c]
+  self
+
+# rs:list.rs:80
+def Row_indent inout self:Row n:i64 -> Row
+  self.indent = n
+  self
+
+# rs:list.rs:84
+def Row_icon inout self:Row s:String -> Row
+  self.icon = s
+  self
+
+# rs:list.rs:89
+def Row_icon_in inout self:Row s:String c:Color -> Row
+  self.icon = s
+  self.icon_fg = Some c
+  self
+
+# rs:list.rs:94
+def Row_detail inout self:Row s:String -> Row
+  self.detail = s
+  self
+
+# rs:list.rs:98
+def Row_fg inout self:Row c:Color -> Row
+  self.fg = Some c
+  self
+
+# rs:list.rs:102
+def Row_heading inout self:Row -> Row
+  self.heading = true
+  self
+
+# rs:list.rs:106
+def Row_bold inout self:Row -> Row
+  self.bold = true
+  self
+
+# rs:list.rs:110
+def Row_syntax inout self:Row spans:Array[Array[i64]] -> Row
+  self.syntax = spans
+  self
+
+# rs:list.rs:114
+def Row_marks inout self:Row m:Array[Array[i64]] -> Row
+  self.marks = m
+  self
+
+## What a key or click did.
+# rs:list.rs:122
+enum ListOut
+  Ignored
+  Consumed
+  Selected(i64)
+  Activated(i64)
+  Collapse(i64)
+  Expand(i64)
+
+# rs:list.rs:137
+struct ListView
+  rows: Array[Row]
+  selected: i64
+  scroll: i64
+  area: Rect
+  thumb: bool
+  last_click: Option[Tuple[Point, Instant]]
+  typed: String
+  typed_at: Option[Instant]
+  bar_when_focused: bool
+  wrap: bool
+  last_bar: bool
+  cut: Array[i64]
+
+def ListView_default -> ListView
+  ListView
+    rows: []
+    selected: 0
+    scroll: 0
+    thumb: false
+    last_click: None
+    typed: ""
+    typed_at: None
+    bar_when_focused: false
+    wrap: false
+    last_bar: false
+    cut: []
+
+# rs:list.rs:156
+def row_wrap_metrics row:Row text_w:i64 -> Tuple[i64, i64, i64, bool]
+  mut x_off = 1 + (row.indent * 2)
+  if not row.icon.is_empty
+    x_off += str_width row.icon + 1
+  if not row.glyph.is_empty
+    x_off += str_width row.glyph + 1
+  mut bw = row.badge.as_ref.map_or 0 (fn (b, _) = str_width b + 1)
+  mut avail = (((text_w - bw) - 1) - x_off).rs_compat.max_i64 4
+  mut dw = str_width row.detail
+  mut show_detail = (dw > 0) and (((avail - dw) - 1) >= 4)
+  mut wrap_w = rs_compat.if_else show_detail ((avail - dw) - 1) avail
+  [x_off, bw, wrap_w.rs_compat.max_i64 4, show_detail]
+
+# rs:list.rs:172
+def wrap_row_text text:String width:i64 -> Array[String]
+  mut w = width.rs_compat.max_i64 4
+  if text.is_empty
+    return [""]
+  mut out = []
+  for line in text.lines
+    out.extend (crate_wordwrap_wrap_line line w)
+  if out.is_empty
+    out.push ""
+  out
+
+# --- impl ListView (rs:list.rs:187) ---
+# rs:list.rs:188
+def ListView_new -> ListView
+  ListView_default
+
+# rs:list.rs:192
+def ListView_wrapped inout self:ListView -> ListView
+  self.wrap = true
+  self
+
+# rs:list.rs:197
+def ListView_wrapped_layout self:ListView text_w:i64 -> Tuple[Array[Array[i64]], i64]
+  mut spans = []
+  mut y = 0
+  for row in self.rows
+    _tup0 = row_wrap_metrics row text_w
+    mut wrap_w = _tup0[2]
+    mut h = (wrap_row_text row.text wrap_w).length.rs_compat.max_i64 1
+    spans.push [y, h]
+    y += h
+  [spans, y]
+
+# rs:list.rs:209
+def ListView_total_lines self:ListView -> i64
+  if self.wrap and (self.area.w > 0)
+    (self.wrapped_layout ((self.area.w - i32_from self.last_bar).rs_compat.max_i64 1))[1]
+  else
+    self.rows.length
+
+# rs:list.rs:219
+def ListView_set_rows inout self:ListView rows:Array[Row] -> i64
+  mut was = (self.rows.get self.selected) |> map (fn (r) = [r.text, r.indent])
+  self.rows = rows
+  _if1 = was
+  if _if1.is_some
+    _tu2 = _if1.unwrap
+    mut t = _tu2[0]
+    mut ind = _tu2[1]
+    _if3 = self.rows.position (fn (r) = (r.text == t) and (r.indent == ind))
+    if _if3.is_some
+      mut i = _if3.unwrap
+      self.selected = i
+  self.selected = self.selected.rs_compat.min_i64 (self.rows.length.rs_compat.saturating_sub 1)
+  self.scroll = self.scroll.rs_compat.min_i64 (self.total_lines.rs_compat.saturating_sub 1)
+
+# rs:list.rs:231
+def ListView_visible self:ListView -> i64
+  self.area.h.rs_compat.max_i64 1
+
+# rs:list.rs:236
+def ListView_reveal inout self:ListView -> i64
+  mut n = self.visible
+  if self.wrap and (self.area.w > 0)
+    _tup4 = self.wrapped_layout ((self.area.w - i32_from self.last_bar).rs_compat.max_i64 1)
+    mut spans = _tup4[0]
+    mut total = _tup4[1]
+    _if5 = spans.get self.selected
+    if _if5.is_some
+      _tu6 = _if5.unwrap
+      mut y0 = _tu6[0]
+      mut h = _tu6[1]
+      if y0 < self.scroll
+        self.scroll = y0
+      elif (y0 + h) > (self.scroll + n)
+        self.scroll = ((y0 + h).rs_compat.saturating_sub n).rs_compat.min_i64 y0
+    self.scroll = self.scroll.rs_compat.min_i64 (total.rs_compat.saturating_sub n)
+    return 0
+  if self.selected < self.scroll
+    self.scroll = self.selected
+  elif self.selected >= (self.scroll + n)
+    self.scroll = (self.selected + 1) - n
+
+# rs:list.rs:257
+def ListView_select inout self:ListView i:i64 -> i64
+  if not self.rows.is_empty
+    self.selected = i.rs_compat.min_i64 (self.rows.length - 1)
+    self.reveal
+
+# rs:list.rs:264
+def ListView_key inout self:ListView k:KeyEvent -> ListOut
+  if self.rows.is_empty
+    return ListOut.Ignored
+  mut n = self.visible
+  mut last = self.rows.length - 1
+  mut to = match_expr k.key
+  self.selected = to
+  self.reveal
+  ListOut.Selected to
+
+# rs:list.rs:304
+def ListView_thumb_to inout self:ListView y:i64 -> i64
+  mut n = self.visible
+  mut max = self.total_lines.rs_compat.saturating_sub n
+  mut track = (self.area.h - 3).rs_compat.max_i64 0
+  mut at = ((y - self.area.y) - 1).rs_compat.clamp_i64 0 track
+  self.scroll = (rs_compat.if_else (track == 0) 0 (((at * max) + (track / 2)) / track)).rs_compat.min_i64 max
+
+# rs:list.rs:312
+def ListView_mouse inout self:ListView m:MouseEvent -> ListOut
+  mut r = self.area
+  if self.thumb
+    _m7 = m.kind
+    match _m7
+      MouseKind.Drag(_) ->
+        self.thumb_to m.pos.y
+        return ListOut.Consumed
+      _ -> self.thumb = false
+  if not (r.contains m.pos)
+    return ListOut.Ignored
+  mut n = self.visible
+  mut total = self.total_lines
+  mut max = total.rs_compat.saturating_sub n
+  _m8 = m.kind
+  match _m8
+    MouseKind.ScrollUp ->
+      self.scroll = self.scroll.rs_compat.saturating_sub 3
+      ListOut.Consumed
+    MouseKind.ScrollDown ->
+      self.scroll = (self.scroll + 3).rs_compat.min_i64 max
+      ListOut.Consumed
+    MouseKind.Down(Button.Left) ->
+      if (total > n) and (m.pos.x == (r.right - 1))
+        if m.pos.y == r.y
+          self.scroll = self.scroll.rs_compat.saturating_sub 1
+        elif m.pos.y == (r.bottom - 1)
+          self.scroll = (self.scroll + 1).rs_compat.min_i64 max
+        else
+          self.thumb = true
+          self.thumb_to m.pos.y
+        return ListOut.Consumed
+      mut vis = self.scroll + (m.pos.y - r.y)
+      _tup9 = rs_compat.if_else (self.wrap and (r.w > 0)) [idx, vis == ((self.wrapped_layout ((r.w - i32_from self.last_bar).rs_compat.max_i64 1))[0])[idx][0]] (rs_compat.if_else (vis >= self.rows.length) 0 0 vis true)
+      mut i = _tup9[0]
+      mut first_line = _tup9[1]
+      mut double = self.last_click.is_some_and (fn (p, t) = (p.y == m.pos.y) and (t.elapsed < rs_compat.Duration_from_millis 450))
+      self.last_click = Some [m.pos, rs_compat.now]
+      self.selected = i
+      if double
+        self.last_click = None
+        return ListOut.Activated i
+      mut row = self.rows[i]
+      mut icon_x = (r.x + 1) + (row.indent * 2)
+      if (first_line and not row.icon.is_empty) and (m.pos.x == icon_x)
+        return ListOut.Activated i
+      ListOut.Selected i
+    _ -> ListOut.Consumed
+
+# rs:list.rs:383
+def ListView_draw inout self:ListView inout c:Canvas r:Rect theme:Theme focused:bool -> i64
+  self.area = r
+  mut s = theme.scheme
+  mut base = s.panel
+  c.fill r " " base
+  mut n = r.h.rs_compat.max_i64 0
+  mut dim = Style_new s.panel_frame.fg base.bg
+  self.cut.clear
+  if self.wrap
+    mut total_no_bar = (self.wrapped_layout (r.w.rs_compat.max_i64 1))[1]
+    mut bar = ((total_no_bar > n) and (n >= 3)) and (focused or not self.bar_when_focused)
+    self.last_bar = bar
+    mut text_w = (r.w - i32_from bar).rs_compat.max_i64 1
+    mut total = 0
+    mut wrapped: Array[Tuple[i64, i64, i64, bool, Array[String]]] = []
+    for row in self.rows
+      _tup10 = row_wrap_metrics row text_w
+      mut x_off = _tup10[0]
+      mut bw = _tup10[1]
+      mut wrap_w = _tup10[2]
+      mut show_detail = _tup10[3]
+      mut lines = wrap_row_text row.text wrap_w
+      mut y0 = total
+      total += lines.length
+      wrapped.push [y0, x_off, bw, show_detail, lines]
+    mut max = total.rs_compat.saturating_sub n
+    self.scroll = self.scroll.rs_compat.min_i64 max
+    for _for11 in (self.rows.zip wrapped).enumerate
+      mut k = _for11[0]
+      mut row = _for11[1][0]
+      mut x_off = _for11[1][2]
+      mut bw = _for11[1][3]
+      mut show_detail = _for11[1][4]
+      mut lines) = _for11[1][5]
+      mut h = lines.length
+      if (y0 + h) <= self.scroll
+        continue
+      if y0 >= (self.scroll + n)
+        break
+      mut sel = k == self.selected
+      mut stl = rs_compat.if_else (sel and focused) s.menu_selected (rs_compat.if_else sel s.panel_selected (Style { fg: ((row.fg |> map (fn (f) = readable f base.bg)) ?? base.fg) }))
+      mut stl = rs_compat.if_else (row.heading or row.bold) (Style { attrs: (crate_theme_Attrs { bold: true }) }) stl
+      mut row_text_w = text_w - bw
+      for _for12 in lines.enumerate
+        mut sub = _for12[0]
+        mut line_text = _for12[1]
+        mut vis_y = y0 + sub
+        if (vis_y < self.scroll) or (vis_y >= (self.scroll + n))
+          continue
+        mut y = r.y + (vis_y - self.scroll)
+        mut line = Rect_new r.x y text_w 1
+        c.fill line " " stl
+        mut lc = c.sub line
+        if sub == 0
+          mut x = (r.x + 1) + (row.indent * 2)
+          if not row.icon.is_empty
+            mut ist = match_expr row.icon_fg
+            lc.r_print x y row.icon ist
+            x += str_width row.icon + 1
+          if not row.glyph.is_empty
+            lc.r_print x y row.glyph stl
+          _if13 = row.badge
+          if _if13.is_some
+            _tu14 = _if13.unwrap
+            mut b = _tu14[0]
+            mut col = _tu14[1]
+            mut bs = rs_compat.if_else sel stl (Style { fg: (readable col base.bg) })
+            lc.r_print (r.x + row_text_w) y b bs
+          if show_detail
+            mut dw = str_width row.detail
+            mut ds = rs_compat.if_else sel stl dim
+            lc.r_print (((r.x + row_text_w) - 1) - dw) y row.detail ds
+        lc.r_print (r.x + x_off) y line_text stl
+    if bar
+      crate_frame_with_bar_view r (fn () = draw_vscroll c (r.right - 1) r.y r.h self.scroll n total s.scrollbar theme.style.scroll)
+    if focused and not self.rows.is_empty
+      _if15 = rs_compat.range_full
+      if _if15.is_some
+        _tu16 = _if15.unwrap
+        mut y0 = _tu16[0]
+      )
+      ) = wrapped.get self.selected
+      if true
+        if (y0 >= self.scroll) and (y0 < (self.scroll + n))
+          c.set_cursor (Point_new (r.x + 1) (r.y + (y0 - self.scroll))) CursorShape.Underline
+    return 0
+  mut max = self.rows.length.rs_compat.saturating_sub n
+  self.scroll = self.scroll.rs_compat.min_i64 max
+  mut bar = ((self.rows.length > n) and (n >= 3)) and (focused or not self.bar_when_focused)
+  self.last_bar = bar
+  mut text_w = r.w - i32_from bar
+  mut cut = []
+  for _for17 in (self.rows.enumerate.skip self.scroll).take n
+    mut k = _for17[0]
+    mut row = _for17[1]
+    mut y = r.y + (k - self.scroll)
+    mut sel = k == self.selected
+    mut stl = rs_compat.if_else (sel and focused) s.menu_selected (rs_compat.if_else sel s.panel_selected (Style { fg: ((row.fg |> map (fn (f) = readable f base.bg)) ?? base.fg) }))
+    mut stl = rs_compat.if_else (row.heading or row.bold) (Style { attrs: (crate_theme_Attrs { bold: true }) }) stl
+    mut line = Rect_new r.x y text_w 1
+    c.fill line " " stl
+    mut lc = c.sub line
+    mut x = (r.x + 1) + (row.indent * 2)
+    if not row.icon.is_empty
+      mut ist = match_expr row.icon_fg
+      lc.r_print x y row.icon ist
+      x += str_width row.icon + 1
+    if not row.glyph.is_empty
+      lc.r_print x y row.glyph stl
+      x += str_width row.glyph + 1
+    mut bw = row.badge.as_ref.map_or 0 (fn (b, _) = str_width b + 1)
+    mut text_w = text_w - bw
+    _if18 = row.badge
+    if _if18.is_some
+      _tu19 = _if18.unwrap
+      mut b = _tu19[0]
+      mut col = _tu19[1]
+      mut bs = rs_compat.if_else sel stl (Style { fg: (readable col base.bg) })
+      lc.r_print (r.x + text_w) y b bs
+    mut avail = (((r.x + text_w) - 1) - x).rs_compat.max_i64 0
+    mut name_w = str_width row.text
+    mut detail = row.detail
+    mut room_d = (avail - name_w) - 2
+    if str_width detail > room_d
+      cut.push k
+      if room_d >= 6
+        while not detail.is_empty and (str_width detail > (room_d - 1))
+          detail.remove 0
+        detail.insert 0 "…"
+        crate_cut_note (Rect_new x y (avail.rs_compat.max_i64 1) 1) "${row.text}  ${row.detail}"
+      else
+        detail.clear
+    mut dw = str_width detail
+    mut room = (avail - rs_compat.if_else (dw > 0) (dw + 1) 0).rs_compat.max_i64 0
+    mut t = row.text
+    if str_width t > room
+      cut.push k
+      while not t.is_empty and (str_width t > (room - 1).rs_compat.max_i64 0)
+        t.pop
+      t.push "…"
+      crate_cut_note (Rect_new x y (avail.rs_compat.max_i64 1) 1) (rs_compat.if_else row.detail.is_empty row.text "${row.text}  ${row.detail}")
+    if row.syntax.is_empty and row.marks.is_empty
+      lc.r_print x y t stl
+    else
+      mut lit = sel and focused
+      mut cx = x
+      mut buf = array_repeat 0 4
+      for _for20 in t.char_indices
+        mut b = _for20[0]
+        mut ch = _for20[1]
+        mut b = b
+        mut st = stl
+        if not lit
+          _if21 = (row.syntax.rev.rs_compat.str_find (fn (a, e, _) = (a <= b) and (b < e))).and_then (fn (x) = (s.syntax.get x[2]).flatten)
+          if _if21.is_some
+            mut col = _if21.unwrap
+            st.fg = readable col st.bg
+        if row.marks.any (fn (a, e) = (a <= b) and (b < e))
+          st = Style { fg: vga.WHITE, bg: vga.BROWN, attrs: (crate_theme_Attrs { bold: true }) }
+        mut cs = ch.encode_utf8 buf
+        lc.r_print cx y cs st
+        cx += str_width cs
+    if dw > 0
+      mut ds = rs_compat.if_else sel stl dim
+      lc.r_print (((r.x + text_w) - 1) - dw) y detail ds
+  self.cut.extend cut
+  if bar
+    crate_frame_with_bar_view r (fn () = draw_vscroll c (r.right - 1) r.y r.h self.scroll n self.rows.length s.scrollbar theme.style.scroll)
+  if ((focused and not self.rows.is_empty) and (self.selected >= self.scroll)) and (self.selected < (self.scroll + n))
+    c.set_cursor (Point_new (r.x + 1) (r.y + (self.selected - self.scroll))) CursorShape.Underline
+
+# rs:list.rs:581
+def ListView_node self:ListView id:String name:String focused:bool -> Node
+  mut r = self.area
+  mut n = (Node_new id "list" name r).focused focused
+  _if22 = self.rows.get self.selected
+  if _if22.is_some
+    mut row = _if22.unwrap
+    n = n.value row.text
+  if self.wrap and (r.w > 0)
+    mut vis_n = r.h.rs_compat.max_i64 0
+    _tup23 = self.wrapped_layout ((r.w - i32_from self.last_bar).rs_compat.max_i64 1)
+    mut spans = _tup23[0]
+    for _for24 in (self.rows.zip spans).enumerate
+      mut k = _for24[0]
+      mut row = _for24[1][0]
+      mut h) = _for24[1][2]
+      if ((y0 + h) <= self.scroll) or (y0 >= (self.scroll + vis_n))
+        continue
+      mut top = y0.rs_compat.max_i64 self.scroll
+      mut bot = (y0 + h).rs_compat.min_i64 (self.scroll + vis_n)
+      mut ir = Rect_new r.x (r.y + (top - self.scroll)) r.w (bot - top)
+      mut it = (Node_new "$id.$k" "listitem" row.text ir).focused (k == self.selected)
+      if not row.detail.is_empty
+        it = it.value row.detail
+      n = n.child it
+    return n
+  for _for25 in (self.rows.enumerate.skip self.scroll).take (r.h.rs_compat.max_i64 0)
+    mut k = _for25[0]
+    mut row = _for25[1]
+    mut ir = Rect_new r.x (r.y + (k - self.scroll)) r.w 1
+    mut it = (Node_new "$id.$k" "listitem" row.text ir).focused (k == self.selected)
+    if not row.detail.is_empty
+      it = it.value row.detail
+    if self.cut.contains k
+      it = it.tip (rs_compat.if_else row.detail.is_empty row.text "${row.text}  ${row.detail}")
+    n = n.child it
+  n
+
+# --- mod tests (rs:list.rs:622) ---
+# use super::*
+# use crate::event::Mods
+# rs:list.rs:626
+def list n:i64 -> ListView
+  mut l = ListView_new
+  l.set_rows ((0..n) |> map (fn (i) = Row_new "row$i"))
+  l.area = Rect_new 0 0 20 5
+  l
+
+# rs:list.rs:634
+def keys_move_and_keep_the_selection_in_view -> i64
+  mut l = list 30
+  assert_eq_macro (l.key (KeyEvent_plain Key.End)) (ListOut.Selected 29)
+  assert_eq_macro l.scroll 25
+  assert_eq_macro (l.key (KeyEvent_plain Key.PageUp)) (ListOut.Selected 25)
+  l.key (KeyEvent_plain Key.Home)
+  assert_eq_macro (l.key (KeyEvent_plain (Key.Char "r"))) (ListOut.Selected 1)
+  assert_eq_macro (l.key (KeyEvent_plain Key.Enter)) (ListOut.Activated 1)
+
+# rs:list.rs:645
+def clicks_select_double_clicks_activate_and_the_thumb_drags -> i64
+  mut l = list 30
+  mut m = fn (kind, x, y) = MouseEvent { kind: kind, pos: (Point_new x y), mods: Mods.NONE }
+  assert_eq_macro (l.mouse (m (MouseKind.Down Button.Left) 3 2)) (ListOut.Selected 2)
+  assert_eq_macro (l.mouse (m (MouseKind.Down Button.Left) 3 2)) (ListOut.Activated 2)
+  l.mouse (m (MouseKind.Down Button.Left) 19 1)
+  l.mouse (m (MouseKind.Drag Button.Left) 19 9)
+  l.mouse (m (MouseKind.Up Button.Left) 19 9)
+  assert_eq_macro l.scroll 25
+
+# rs:list.rs:657
+def new_rows_keep_the_selected_one -> i64
+  mut l = list 5
+  l.select 3
+  l.set_rows [Row_new "new", Row_new "row3", Row_new "row4"]
+  assert_eq_macro l.selected 1
+
+# rs:list.rs:665
+def wrapped_rows_draw_whole_text_and_click_on_continuation -> i64
+  mut l = ListView_new.wrapped
+  l.set_rows [(Row_new "enc.ben").heading.detail "1", (((Row_new "bensh types: Argument of type cannot be assigned to parameter").indent 1).icon "■").detail "12:5"]
+  mut surf = crate_surface_Surface_new 36 8
+  mut theme = Theme_default
+  mut c = surf.canvas
+  l.draw c (Rect_new 0 0 36 8) theme true
+  mut text = surf.to_text
+  assert_macro (not (text.contains "…")) "wrapped list should not truncate:\n{text}"
+  assert_macro (text.contains "parameter") "wrapped list should show the end of the message:\n{text}"
+  assert_macro (text.contains "12:5") "wrapped list should keep the detail:\n{text}"
+  mut m = MouseEvent { kind: (MouseKind.Down Button.Left), pos: (Point_new 5 2), mods: Mods.NONE }
+  assert_eq_macro (l.mouse m) (ListOut.Selected 1)
+

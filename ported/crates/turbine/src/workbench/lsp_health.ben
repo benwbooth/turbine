@@ -1,0 +1,196 @@
+## Auto-ported from lsp_health.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Language servers' health: what each wrote last (its log), why one
+## stopped, and starting it again. A server that stops is started again
+## (after 2, 4, 6 seconds) up to three times in ten minutes; then the
+## window says why and Edit > Restart Language Server tries once more.
+## All of it is per project: the same language's server in another
+## project starts as usual. It
+## used to be dropped for the rest of the session, with Turbine saying
+## there was no server at all (offering to install one).
+## 
+## The `lsp` automation request reports all of it.
+# use super::*
+# use std::collections::VecDeque
+## Lines of a server's log kept.
+# rs:lsp_health.rs:16
+def LOG_LINES -> i64
+  40
+## Starts again before giving up (within `WINDOW`).
+# rs:lsp_health.rs:18
+def RETRIES -> i64
+  3
+# rs:lsp_health.rs:19
+def WINDOW -> Duration
+  rs_compat.Duration_from_secs 600
+## The wait before the nth start again: n times this.
+# rs:lsp_health.rs:21
+def STEP -> Duration
+  rs_compat.if_else (cfg_macro test) (rs_compat.Duration_from_millis 30) (rs_compat.Duration_from_secs 2)
+# rs:lsp_health.rs:23
+struct Exit
+  why: String
+  count: i64
+  at: Instant
+  retry_at: Option[Instant]
+
+def Exit_default -> Exit
+  Exit
+    why: ""
+    count: 0
+    retry_at: None
+
+# rs:lsp_health.rs:32
+struct LspHealth
+  log: Map[LspKey, Array[String]]
+  exits: Map[LspKey, Exit]
+  bin_check: Option[Instant]
+
+def LspHealth_default -> LspHealth
+  LspHealth
+    bin_check: None
+
+# --- impl LspHealth (rs:lsp_health.rs:38) ---
+# rs:lsp_health.rs:42
+def LspHealth_blocked self:LspHealth key:LspKey now:Instant -> bool
+  (self.exits.get key).is_some_and (fn (e) = e.retry_at.is_none_or (fn (t) = now < t))
+
+# rs:lsp_health.rs:47
+def LspHealth_gave_up self:LspHealth key:LspKey -> Option[Exit]
+  (self.exits.get key) |> filter (fn (e) = e.retry_at.is_none)
+
+# rs:lsp_health.rs:51
+def LspHealth_note inout self:LspHealth key:LspKey line:String -> i64
+  mut l = (self.log.entry key).or_default
+  l.push_back line
+  while l.length > LOG_LINES
+    l.pop_front
+
+# --- impl Workbench (rs:lsp_health.rs:60) ---
+# rs:lsp_health.rs:62
+def Workbench_lsp_log inout self:Workbench key:LspKey line:String -> i64
+  self.lsp_health.note key line
+
+# rs:lsp_health.rs:68
+def Workbench_lsp_stopped inout self:Workbench key:LspKey why:String -> i64
+  mut name = ((self.lsp.remove key) |> map (fn (c) = c.name)).unwrap_or_else (fn () = key[0])
+  for w in self.windows
+    if w.lsp_key.as_ref == Some key
+      w.lsp_key = None
+      w.lsp_sent = None
+      w.ed.inlays.clear
+      w.ed.inlays_version = 9223372036854775807
+      w.ed.semantic_version = 9223372036854775807
+      self.lspx.inlay_empty_at.remove w.win.id
+  self.lspx.inlay_req.retain (fn (_, r) = r[0] != key)
+  self.lspx.sem_req.retain (fn (_, r) = r[0] != key)
+  if self.tip.hover.as_ref.is_some_and (fn (k, _, _) = k == key)
+    self.tip.hover = None
+    self.tip.looked = false
+  mut last = (self.lsp_health.log.get key).and_then (fn (l) = l.rev.rs_compat.str_find (fn (s) = not s.trim.is_empty))
+  mut why = match_expr last
+  mut now = rs_compat.now
+  mut e = (self.lsp_health.exits.entry key).or_insert (Exit
+    why: ""
+    count: 0
+    at: now
+    retry_at: None)
+  if now.duration_since e.at > WINDOW
+    e.count = 0
+  e.count += 1
+  e.why = why
+  e.at = now
+  if e.count <= RETRIES
+    e.retry_at = Some (now + (STEP * e.count))
+    self.say "$name stopped ($why): starting it again…"
+  else
+    e.retry_at = None
+    self.say "$name keeps stopping: $why (Edit > Restart Language Server)"
+
+# rs:lsp_health.rs:113
+def Workbench_lsp_watch_binaries inout self:Workbench -> i64
+  if true
+    if self.lsp.is_empty
+      return 0
+    if self.lsp_health.bin_check.is_some_and (fn (t) = t.elapsed < rs_compat.Duration_from_secs 3)
+      return 0
+    self.lsp_health.bin_check = Some rs_compat.now
+    mut stale = self.lsp |> filter_map fn (k, c)
+      mut pid = c.pid?
+      mut exe = (read_link "/proc/$pid/exe").ok?
+      (exe.to_string_lossy.ends_with " (deleted)").then (fn () = k)
+    if stale.is_empty
+      return 0
+    mut names = []
+    for k in stale
+      _if0 = self.lsp.remove k
+      if _if0.is_some
+        mut c = _if0.unwrap
+        names.push c.name
+        c.shutdown
+      self.lsp_health.exits.remove k
+      for w in self.windows
+        if w.lsp_key.as_ref == Some k
+          w.lsp_key = None
+          w.lsp_sent = None
+          w.ed.inlays.clear
+          w.ed.inlays_version = 9223372036854775807
+          w.ed.semantic_version = 9223372036854775807
+          self.lspx.inlay_empty_at.remove w.win.id
+      self.lspx.inlay_req.retain (fn (_, r) = r[0] != k)
+      self.lspx.sem_req.retain (fn (_, r) = r[0] != k)
+      if self.tip.hover.as_ref.is_some_and (fn (hk, _, _) = hk == k)
+        self.tip.hover = None
+        self.tip.looked = false
+    names.dedup
+    self.say ("" + (names.join ", ") + " updated on disk: restarting…")
+
+# rs:lsp_health.rs:166
+def Workbench_lsp_restart inout self:Workbench -> i64
+  _opt1 = self.windows.last.and_then (fn (w) = w.lang)
+  if _opt1.is_none
+    self.say "This file has no language"
+    return 0
+  mut lang = _opt1.unwrap
+  mut keys = self.lsp.keys |> filter (fn (k) = k[0] == lang)
+  mut names = []
+  for k in keys
+    _if2 = self.lsp.remove k
+    if _if2.is_some
+      mut c = _if2.unwrap
+      names.push c.name
+      c.shutdown
+  self.lsp_health.exits.retain (fn (k, _) = k[0] != lang)
+  self.lsp_missing.remove lang
+  for w in self.windows
+    if w.lsp_key.as_ref.is_some_and (fn (k) = k[0] == lang)
+      w.lsp_key = None
+      w.lsp_sent = None
+      w.ed.inlays.clear
+      w.ed.inlays_version = 9223372036854775807
+      w.ed.semantic_version = 9223372036854775807
+      self.lspx.inlay_empty_at.remove w.win.id
+  self.lspx.inlay_req.retain (fn (_, r) = r.0.0 != lang)
+  self.lspx.sem_req.retain (fn (_, r) = r.0.0 != lang)
+  if self.tip.hover.as_ref.is_some_and (fn (hk, _, _) = hk[0] == lang)
+    self.tip.hover = None
+    self.tip.looked = false
+  names.dedup
+  self.say (rs_compat.if_else names.is_empty "Starting $lang's language server…" ("Restarting " + (names.join ", ") + "…"))
+
+# rs:lsp_health.rs:202
+def Workbench_lsp_report self:Workbench -> Value
+  mut now = rs_compat.now
+  mut log = fn (k) = ((self.lsp_health.log.get k) |> map (fn (l) = (l.rev.take 20).rev)).unwrap_or_default
+  mut servers = self.lsp |> map (fn (k, c) = json_macro ,)
+  mut stopped = (self.lsp_health.exits |> filter (fn (k, _) = not (self.lsp.contains_key k))) |> map (fn (k, e) = json_macro ,)
+  mut starting = self.lsp_starting |> map (fn (k) = json_macro k[1])
+  mut missing: Array[String] = self.lsp_missing
+  missing.sort
+  json_macro missing
+

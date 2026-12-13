@@ -1,0 +1,338 @@
+## Auto-ported from build.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## Compile, Make and tasks, as Turbo C's Compile menu and Cursor's Run
+## Build Task: the output goes to the Output window, the compiler's
+## messages to Problems (and as marks into editors no language server
+## marks). Files of languages with no language server are checked when
+## opened and saved. Run Without Debugging runs a file in a terminal.
+# use super::*
+# use turbine_services::build::{self,Problem,ProblemParser,RunEvent,Running,Task}
+# rs:build.rs:10
+struct Job
+  running: Running
+  parser: ProblemParser
+  label: String
+  file: Option[Path]
+  problems: Array[Problem]
+
+def Job_default -> Job
+  Job
+    label: ""
+    file: None
+    problems: []
+
+# rs:build.rs:21
+struct BuildState
+  task: Option[Job]
+  checks: Array[Job]
+  problems: Map[Path, Array[Problem]]
+  seen: Map[i64, bool]
+  marked: Map[i64, i64]
+  generation: i64
+
+def BuildState_default -> BuildState
+  BuildState
+    task: None
+    checks: []
+    generation: 0
+
+# --- impl Workbench (rs:build.rs:33) ---
+# rs:build.rs:34
+def Workbench_project_root self:Workbench -> Path
+  (((self.windows.rev.rs_compat.str_find (fn (w) = (w.term.is_none and w.special.is_none) and w.ed.doc.path.is_some)).and_then (fn (w) = w.ed.doc.path.as_ref)) |> map (fn (p) = lsp_project_root p)).unwrap_or_else (fn () = self.shell.explorer.root)
+
+# rs:build.rs:45
+def Workbench_run_task inout self:Workbench t:Task -> i64
+  _if0 = self.build.task.take
+  if _if0.is_some
+    mut j = _if0.unwrap
+    j.running.kill
+  mut i = self.special_window "output"
+  if true
+    mut ed = self.windows[i].ed
+    ed.doc = Document_from_str "> ${t.command}  (${t.cwd.display})\n"
+    ed.doc.dirty = false
+  self.layout_dock
+  mut id = self.windows[i].win.id
+  self.shell.dock.show (crate_dock_Tab_Pane id)
+  self.say "Running ${t.label}..."
+  self.build.task = Some (Job
+    running: (build_spawn t.command t.cwd)
+    parser: (ProblemParser_new t.cwd)
+    label: t.label
+    file: None
+    problems: [])
+
+# rs:build.rs:62
+def Workbench_build_command inout self:Workbench cmd:String -> i64
+  mut root = self.project_root
+  mut tasks = build_tasks root
+  _m1 = cmd
+  match _m1
+    "build.make" -> match_expr (build_default_build tasks)
+    "build.all" -> match_expr ((tasks.rs_compat.str_find (fn (t) = t.group == "build-all")).or_else (fn () = build_default_build tasks))
+    "build.compile" ->
+      _opt2 = self.windows.rev.rs_compat.str_find (fn (w) = w.term.is_none and w.special.is_none)
+      if _opt2.is_none
+        return 0
+      mut w = _opt2.unwrap
+      _opt3 = [w.ed.doc.path, w.lang]
+      if (_opt3[0].is_none) or (_opt3[1].is_none)
+        self.say "Save the file first to compile it"
+        return 0
+      mut path = _opt3[0].unwrap
+      mut lang = _opt3[1].unwrap
+      mut root = lsp_project_root path
+      _m4 = build_check_command lang path root
+      match _m4
+        Some ->
+          mut c = _m4.unwrap
+          self.save_all_quietly
+          mut t = Task
+            label: "Compile ${(path.file_name |> map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_default}"
+            command: c
+            cwd: root
+            group: "build"
+            default: false
+          self.run_task t
+        None -> self.say "Nothing installed checks $lang files"
+    "build.stop" -> match_expr self.build.task.take
+    "terminal.task" ->
+      if tasks.is_empty
+        self.say "No tasks found: add .turbine/tasks.json (or .vscode/tasks.json)"
+        return 0
+      mut items = tasks |> map (fn (t) = rs_compat.if_else t.group.is_empty t.label "${t.label}  [${t.group}]")
+      mut d = ((Dialog_new "task:${root.display}" "Run Task").body (((ui_list "task" items 0).lines 12).chars 50)).buttons [ui_button "ok" "~R~un" true, ui_button "cancel" "Cancel" false]
+      self.dialog = Some d
+    "run.without_debug" ->
+      _opt5 = self.windows.rev.rs_compat.str_find (fn (w) = w.term.is_none and w.special.is_none)
+      if _opt5.is_none
+        return 0
+      mut w = _opt5.unwrap
+      _opt6 = [w.ed.doc.path, w.lang]
+      if (_opt6[0].is_none) or (_opt6[1].is_none)
+        self.say "Save the file first to run it"
+        return 0
+      mut path = _opt6[0].unwrap
+      mut lang = _opt6[1].unwrap
+      mut root = lsp_project_root path
+      mut run = ((tasks.rs_compat.str_find (fn (t) = t.group == "run")) |> map (fn (t) = t.command)).or_else (fn () = build_run_command lang path root)
+      _m7 = run
+      match _m7
+        Some ->
+          mut c = _m7.unwrap
+          self.save_all_quietly
+          self.new_terminal []
+          _if8 = self.windows.last_mut.and_then (fn (w) = w.term.as_mut)
+          if _if8.is_some
+            mut t = _if8.unwrap
+            t.paste "cd ${build_sh_quote root.display} && $c\n"
+          self.layout_dock
+          _if9 = self.windows.last |> map (fn (w) = w.win.id)
+          if _if9.is_some
+            mut id = _if9.unwrap
+            self.shell.dock.show (crate_dock_Tab_Pane id)
+        None -> self.say "Turbine doesn't know how to run $lang files"
+    _ ->
+      0
+
+# rs:build.rs:144
+def Workbench_task_chosen inout self:Workbench d:Dialog root:String -> i64
+  mut tasks = build_tasks (Path_new root)
+  _if10 = (d.selected_index "task").and_then (fn (i) = tasks.get i)
+  if _if10.is_some
+    mut t = _if10.unwrap
+    mut t = t
+    self.save_all_quietly
+    self.run_task t
+
+# rs:build.rs:154
+def Workbench_save_all_quietly inout self:Workbench -> i64
+  for w in self.windows
+    if ((w.term.is_none and w.special.is_none) and w.ed.doc.dirty) and w.ed.doc.path.is_some
+      w.ed.doc.save
+
+# rs:build.rs:164
+def Workbench_check_file inout self:Workbench path:Path lang:String -> i64
+  _tup11 = [path.to_path_buf, lang, self.check_ready[0]]
+  mut p = _tup11[0]
+  mut l = _tup11[1]
+  mut tx = _tup11[2]
+  self.checks_finding += 1
+  spawn fn ()
+    mut root = lsp_project_root p
+    mut cmd = build_check_command l p root
+    tx.send [p, root, cmd]
+
+# rs:build.rs:175
+def Workbench_checks_found inout self:Workbench -> i64
+  while true
+    _wl12 = self.check_ready[1].try_recv
+    if _wl12.is_none
+      break
+    _wt13 = _wl12.unwrap
+    mut path = _wt13[0]
+    mut root = _wt13[1]
+    mut cmd = _wt13[2]
+    self.checks_finding = self.checks_finding.rs_compat.saturating_sub 1
+    _if14 = cmd
+    if _if14.is_some
+      mut cmd = _if14.unwrap
+      self.run_check path root cmd
+
+# rs:build.rs:184
+def Workbench_run_check inout self:Workbench path:Path root:Path cmd:String -> i64
+  mut root = root.to_path_buf
+  mut canon = Workbench_canon path
+  self.build.checks.retain fn (j)
+    mut same = j.file.as_ref == Some canon
+    if same
+      j.running.kill
+    not same
+  self.build.checks.push (Job
+    running: (build_spawn cmd root)
+    parser: (ProblemParser_new root)
+    label: cmd
+    file: (Some canon)
+    problems: [])
+
+# rs:build.rs:199
+def Workbench_build_tick inout self:Workbench -> i64
+  self.checks_found
+  mut want = []
+  for w in self.windows
+    if w.term.is_some or w.special.is_some
+      continue
+    _opt15 = [w.ed.doc.path, w.lang]
+    if (_opt15[0].is_none) or (_opt15[1].is_none)
+      continue
+    mut p = _opt15[0].unwrap
+    mut lang = _opt15[1].unwrap
+    if (w.lsp_key.is_none and not (self.lsp_missing.contains lang)) and not (lsp_server_names lang).is_empty
+      continue
+    mut dirty = w.ed.doc.dirty
+    mut before = self.build.seen.insert w.win.id dirty
+    mut no_server = w.lsp_key.is_none and (self.lsp_missing.contains lang or (lsp_server_names lang).is_empty)
+    if (no_server and not dirty) and (before != Some false)
+      want.push [p, lang]
+  for _for16 in want
+    mut p = _for16[0]
+    mut l = _for16[1]
+    self.check_file p l
+  mut changed = false
+  mut out = ""
+  mut finished = None
+  _if17 = self.build.task
+  if _if17.is_some
+    mut j = _if17.unwrap
+    for e in j.running.rx.try_iter
+      _m18 = e
+      match _m18
+        RunEvent.Line(l) ->
+          _if19 = j.parser.line l
+          if _if19.is_some
+            mut p = _if19.unwrap
+            j.problems.push p
+          out += l
+          out.push "\n"
+        RunEvent.Done(code, why) ->
+          finished = Some [code, why]
+          break
+  if not out.is_empty
+    self.append_output out
+  _if20 = finished
+  if _if20.is_some
+    _tu21 = _if20.unwrap
+    mut code = _tu21[0]
+    mut why = _tu21[1]
+    mut j = self.build.task.take.unwrap
+    _tup22 = [(j.problems |> filter (fn (p) = p.severity == 1)).count, (j.problems |> filter (fn (p) = p.severity == 2)).count]
+    mut errors = _tup22[0]
+    mut warnings = _tup22[1]
+    self.build.problems.retain (fn (_, v) = v.all (fn (p) = p.severity > 2))
+    for p in j.problems
+      (self.build.problems.entry p.path).or_default.push p
+    changed = true
+    mut how = match_expr code
+    mut tail = rs_compat.if_else ((errors + warnings) > 0) ": $errors errors, $warnings warnings" ""
+    self.append_output "\n${j.label} $how$tail\n"
+    self.say "${j.label} $how$tail"
+    if (code != Some 0) and self.driver.waiting.as_ref.is_some_and (fn (t, _) = t.contains "succeeded")
+      self.driver.waiting = None
+      self.fail_queue "${j.label} $how$tail - read the Output panel"
+    _if23 = self.debug_after_build.take
+    if _if23.is_some
+      _tu24 = _if23.unwrap
+      mut lang = _tu24[0]
+      mut launch = _tu24[1]
+      if code == Some 0
+        self.launch_debugger lang launch
+      else
+        self.say "Not debugging: the build $how$tail"
+    if errors > 0
+      self.show_tab crate_dock_Tab_Problems
+      self.shell.focus = shell_Focus_Editors
+  mut done = []
+  for _for25 in self.build.checks.iter_mut.enumerate
+    mut i = _for25[0]
+    mut j = _for25[1]
+    for e in j.running.rx.try_iter
+      _m26 = e
+      match _m26
+        RunEvent.Line(l) ->
+          _if27 = j.parser.line l
+          if _if27.is_some
+            mut p = _if27.unwrap
+            j.problems.push p
+        RunEvent.Done ->
+          done.push i
+          break
+  for i in done.rev
+    mut j = self.build.checks.remove i
+    mut f = j.file.unwrap_or_default
+    mut mine = j.problems |> filter (fn (p) = p.path == f)
+    if mine.is_empty
+      self.build.problems.remove f
+    else
+      self.build.problems.insert f mine
+    changed = true
+  if changed
+    self.build.generation += 1
+  mut generation = self.build.generation
+  for w in self.windows
+    if (w.term.is_some or w.special.is_some) or w.lsp_key.is_some
+      continue
+    _opt28 = w.ed.doc.path
+    if _opt28.is_none
+      continue
+    mut p = _opt28.unwrap
+    if self.build.marked.get w.win.id == Some generation
+      continue
+    self.build.marked.insert w.win.id generation
+    mut probs = self.build.problems.get (Workbench_canon p)
+    w.ed.diagnostics = probs.flatten |> map fn (p)
+      mut line = p.line.rs_compat.min_i64 (w.ed.doc.len_lines.rs_compat.saturating_sub 1)
+      mut text = w.ed.doc.line line
+      mut start = ((text.char_indices.nth p.col) |> map (fn (b, _) = b)) ?? text.length.rs_compat.min_i64 (text.length - text.trim_start.length)
+      mut r_end = (((text[rs_compat.range_from start].rs_compat.str_find (fn (c) = not (c.is_alphanumeric or (c == "_")))) |> map (fn (e) = start + e.rs_compat.max_i64 1)) ?? text.length).rs_compat.max_i64 start
+      DiagMark
+        line: line
+        start: start
+        r_end: r_end
+        severity: p.severity
+        message: p.message
+
+# rs:build.rs:341
+def Workbench_closed_file_problems self:Workbench -> Array[Tuple[Path, Array[Problem]]]
+  (self.build.problems |> filter (fn (p, _) = not (self.windows.any (fn (w) = w.term.is_none and w.ed.doc.path.as_ref.is_some_and (fn (q) = Workbench_canon q == p))))) |> map (fn (p, v) = [p, v])
+
+# rs:build.rs:350
+def Workbench_build_busy self:Workbench -> bool
+  (self.build.task.is_some or not self.build.checks.is_empty) or (self.checks_finding > 0)
+

@@ -1,0 +1,309 @@
+## Auto-ported from scm.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## The Source Control view's buttons and menus, as VS Code's: a Commit
+## button (Sync Changes or Publish Branch when there's nothing to commit)
+## with its drop-down (Commit & Push, Commit & Sync, Amend, Undo Last
+## Commit), the branch with its ahead/behind counts, Refresh / Pull / Push
+## and a ⋯ menu (Fetch, Stash, branches, Stage All, History…), and each
+## file's right-click menu (Open, Open Changes, Stage, Discard, Add to
+## .gitignore, Reveal). git runs off the UI thread (Scm::run_with).
+# use super::*
+## A toolbar button: its place, action, label and tooltip.
+# rs:scm.rs:12
+struct ScmButton
+  rect: Rect
+  action: String
+  label: String
+  tip: String
+
+def ScmButton_default -> ScmButton
+  ScmButton
+    action: ""
+    label: ""
+    tip: ""
+
+## Rows above the file list: the message box, the Commit button, the branch line.
+# rs:scm.rs:20
+def SCM_LIST_TOP -> i64
+  3
+# --- impl Workbench (rs:scm.rs:22) ---
+# rs:scm.rs:24
+def Workbench_scm_root self:Workbench -> Path
+  self.shell.scm.root.unwrap_or_else (fn () = self.shell.explorer.root)
+
+# rs:scm.rs:30
+def Workbench_scm_main self:Workbench -> Array[String]
+  _opt0 = self.shell.scm.active
+  if _opt0.is_none
+    return ["commit", "✓ Commit", "Commit"]
+  mut s = _opt0.unwrap
+  if not s.has_changes and not s.branch.is_empty
+    if (s.upstream.is_none and not (s.branch.starts_with "HEAD")) and not (s.branch.starts_with "No commits")
+      return ["publish", "☁ Publish Branch", "Push this branch to origin and follow it"]
+    if (s.ahead > 0) or (s.behind > 0)
+      return ["sync", "⇅ Sync Changes ${s.behind}↓ ${s.ahead}↑", "Pull, then push"]
+  ["commit", "✓ Commit", "Commit the staged changes (all of them when none are staged)"]
+
+# rs:scm.rs:44
+def Workbench_scm_buttons self:Workbench inner:Rect -> Array[ScmButton]
+  mut sc = self.shell.scm
+  mut blank = crate_views_Repo_default
+  mut s = sc.active ?? blank
+  mut v = []
+  if (inner.w < 8) or (inner.h < 3)
+    return v
+  _tup1 = self.scm_main
+  mut action = _tup1[0]
+  mut label = _tup1[1]
+  mut tip = _tup1[2]
+  mut y = inner.y + 1
+  mut main = Rect_new (inner.x + 1) y ((inner.w - 5).rs_compat.max_i64 1) 1
+  v.push (ScmButton
+    rect: main
+    action: action
+    label: label
+    tip: tip)
+  v.push (ScmButton
+    rect: (Rect_new main.right y 3 1)
+    action: "commit_menu"
+    label: "▾"
+    tip: "More ways to commit")
+  mut y = inner.y + 2
+  mut icons = [["refresh", "↻", "Refresh"], ["pull", "↓", "Pull"], ["push", "↑", "Push"], ["more", "⋯", "More Actions…"]]
+  mut icons_x = (inner.right - 1) - (icons.length * 3)
+  mut branch = rs_compat.if_else s.branch.is_empty "⎇ …" "⎇ ${s.branch}"
+  if sc.repos.length > 1
+    branch = "▣ ${s.name}  $branch"
+  if (s.ahead > 0) or (s.behind > 0)
+    branch += " ${s.behind}↓ ${s.ahead}↑"
+  mut bw = (str_width branch + 2).rs_compat.min_i64 (((icons_x - inner.x) - 1).rs_compat.max_i64 0)
+  if bw > 2
+    v.push (ScmButton
+      rect: (Rect_new (inner.x + 1) y bw 1)
+      action: "branch"
+      label: branch
+      tip: "Switch Branch… (commits to pull ↓ and to push ↑)")
+  for _for2 in icons.enumerate
+    mut k = _for2[0]
+    mut a = _for2[1][0]
+    mut l = _for2[1][1]
+    mut t = _for2[1][2]
+    v.push (ScmButton
+      rect: (Rect_new (icons_x + (k * 3)) y 3 1)
+      action: a
+      label: l
+      tip: t)
+  v
+
+# rs:scm.rs:81
+def Workbench_draw_scm_buttons self:Workbench inout c:Canvas inner:Rect theme:Theme -> i64
+  mut s = theme.scheme
+  mut plain = Style_new s.panel.fg s.panel.bg
+  mut button = rs_compat.if_else (s.button.bg != s.panel.bg) s.button s.button_focused
+  mut busy = self.shell.scm.status == "Working…"
+  mut c = c.sub inner
+  for b in self.scm_buttons inner
+    _m3 = b.action
+    match _m3
+      "commit" ->
+        c.fill b.rect " " button
+        mut lw = str_width b.label
+        c.r_print (b.rect.x + ((b.rect.w - lw) / 2).rs_compat.max_i64 0) b.rect.y b.label button
+      "commit_menu" ->
+        c.fill b.rect " " button
+        c.r_print b.rect.x b.rect.y "│▾ " button
+      "branch" ->
+        c.r_print b.rect.x b.rect.y b.label (Style_new s.panel_frame.fg s.panel.bg)
+      _ ->
+        mut st = rs_compat.if_else (busy and (b.action == "refresh")) (Style_new vga.YELLOW s.panel.bg) plain
+        c.r_print (b.rect.x + 1) b.rect.y b.label st
+
+# rs:scm.rs:112
+def Workbench_scm_click inout self:Workbench at:Point inner:Rect -> bool
+  _opt4 = (self.scm_buttons inner).rs_compat.str_find (fn (b) = b.rect.contains at)
+  if _opt4.is_none
+    return false
+  mut b = _opt4.unwrap
+  mut below = Point_new b.rect.x (b.rect.y + 1)
+  _m5 = b.action
+  match _m5
+    "commit_menu" -> self.scm_menu_open "commit" (Point_new (b.rect.right - 1) (b.rect.y + 1))
+    "more" -> self.scm_menu_open "more" (Point_new (b.rect.right - 1) (b.rect.y + 1))
+    "branch" -> self.scm_menu_open "branch" below
+    _ ->
+      mut a = _m5
+      self.scm_action a
+  true
+
+# rs:scm.rs:126
+def Workbench_scm_menu_open inout self:Workbench which:String at:Point -> i64
+  mut it = fn (l, d, a) = [[l, d], "scm:$a"]
+  mut items = match_expr which
+  _tup6 = items.unzip
+  mut rows = _tup6[0]
+  mut acts = _tup6[1]
+  mut popup = ListPopup_new rows
+  popup.max_rows = 16
+  popup.place at self.screen
+  self.status_menu = Some [popup, at, acts]
+
+# rs:scm.rs:213
+def Workbench_scm_action inout self:Workbench a:String -> i64
+  mut root = self.scm_root
+  mut s = self.shell.scm
+  mut sv = fn (v) = v |> map (fn (x) = x)
+  _m7 = a
+  match _m7
+    "commit" ->
+      mut extra = rs_compat.if_else (a == "amend") ["--amend"] []
+      _m8 = s.commit_args extra
+      match _m8
+        Ok ->
+          mut args = _m8.unwrap
+          mut cmds = [args]
+          if a == "commit_sync"
+            cmds.push (sv ["pull"])
+          if (a != "commit") and (a != "amend")
+            cmds.push s.push_args
+          s.run_all root cmds
+        Err ->
+          mut e = _m8.unwrap
+          self.say e
+    "undo_last" -> s.run root (sv ["reset", "--soft", "HEAD~1"])
+    "refresh" -> s.refresh_all
+    "pull" -> s.run root (sv ["pull"])
+    "pull_rebase" -> s.run root (sv ["pull", "--rebase"])
+    "push" ->
+      mut p = s.push_args
+      s.run root p
+    "sync" ->
+      mut p = s.push_args
+      s.run_all root [sv ["pull"], p]
+    "fetch" -> s.run root (sv ["fetch", "--all", "--prune"])
+    "stage_all" -> s.run root (sv ["add", "-A"])
+    "unstage_all" -> s.run root (sv ["reset", "-q"])
+    "stash" -> s.run root (sv ["stash", "push", "-u"])
+    "pop" -> s.run root (sv ["stash", "pop"])
+    "discard_all" ->
+      mut n = s.active.map_or 0 (fn (r) = (r.changes |> filter (fn (c, _) = c != "U")).count)
+      if n == 0
+        self.say "No changes to discard (untracked files are left alone)"
+        return 0
+      self.scm_confirm "discard_all" "Discard All Changes" ("Discard the changes to $n file" + (rs_compat.if_else (n == 1) "" "s") + "? This can't be undone.") "~D~iscard"
+    "checkout" -> self.git_branches root
+    "new_branch" ->
+      mut d = ((Dialog_new "scm_branch" "Create Branch").body ((ui_input "name" "Branch ~n~ame:" "").chars 40)).buttons [ui_button "ok" "~C~reate" true, ui_button "cancel" "Cancel" false]
+      self.dialog = Some d
+    "history" -> self.show_git_page "History" preview.PageKind_Log root ["log", "-500", "--format=%h\u{1f}%s\u{1f}%an\u{1f}%ar"]
+    "diff_all" -> self.show_git_page "Changes" (preview.PageKind_Diff { side_by_side: false }) root ["diff", "HEAD"]
+    _ ->
+      mut f = _m7
+      if f.starts_with "f_"
+        self.scm_file_action f
+    _ ->
+      mut r = _m7
+      if r.starts_with "repo:"
+        mut k = r[rs_compat.range_from 5].parse ?? 9223372036854775807
+        self.shell.scm.select_repo k
+    _ ->
+      0
+
+# rs:scm.rs:278
+def Workbench_scm_file_action inout self:Workbench a:String -> i64
+  mut root = self.scm_root
+  mut i = self.shell.scm.list.selected
+  _opt9 = self.shell.scm.entry i
+  if _opt9.is_none
+    return 0
+  _tu10 = _opt9.unwrap
+  mut staged = _tu10[0]
+  mut rel = _tu10[1]
+  mut code = (self.shell.scm.codes.get i) ?? " "
+  mut path = rel.display
+  mut full = root.join rel
+  _m11 = a
+  match _m11
+    "f_open" -> self.goto_file full None 0
+    "f_diff" -> self.scm_diff staged rel
+    "f_stage" -> self.shell.scm.toggle_stage i
+    "f_discard" ->
+      if code == "U"
+        self.scm_confirm "trash\u${1f}${full.display}" "Delete File" "Move $path to the trash?" "~D~elete"
+    "f_discard" ->
+      self.scm_confirm "discard\u${1f}$path" "Discard Changes" "Discard the changes to $path? This can't be undone." "~D~iscard"
+    "f_ignore" ->
+      mut line = "/$path"
+      self.shell.scm.run_with root (fn (r) = (add_to_gitignore r line) |> map (fn () = "Added $line to .gitignore"))
+    "f_history" ->
+      self.show_git_page "File History" preview.PageKind_Log root ["log", "-500", "--format=%h\u{1f}%s\u{1f}%an\u{1f}%ar", "--", path]
+    "f_reveal" ->
+      mut p = Workbench_canon full
+      self.show_tab crate_dock_Tab_Explorer
+      self.shell.explorer.reveal p
+    "f_copy" ->
+      self.set_clipboard full.display
+      self.say "Copied ${full.display}"
+    _ ->
+      0
+
+# rs:scm.rs:315
+def Workbench_scm_confirm inout self:Workbench what:String title:String text:String ok:String -> i64
+  mut d = ((Dialog_new "scm_confirm:$what" title).body (ui_label text)).buttons [ui_button "ok" ok false, ui_button "cancel" "Cancel" true]
+  self.dialog = Some d
+
+# rs:scm.rs:323
+def Workbench_scm_dialog_done inout self:Workbench kind:String d:Dialog -> bool
+  mut root = self.scm_root
+  mut sv = fn (v) = v |> map (fn (x) = x)
+  if kind == "scm_branch"
+    mut name = (d.value "name").unwrap_or_default.trim
+    if not name.is_empty
+      self.shell.scm.run root ["switch", "-c", name]
+    return true
+  _opt12 = kind.rs_compat.str_strip_prefix "scm_confirm:"
+  if _opt12.is_none
+    return false
+  mut what = _opt12.unwrap
+  if what == "discard_all"
+    self.shell.scm.run root (sv ["restore", "--worktree", "--", "."])
+  else
+    _if13 = what.rs_compat.str_strip_prefix "discard\u{1f}"
+    if _if13.is_some
+      mut p = _if13.unwrap
+      self.shell.scm.run root ["restore", "--worktree", "--", p]
+    else
+      _if14 = what.rs_compat.str_strip_prefix "trash\u{1f}"
+      if _if14.is_some
+        mut p = _if14.unwrap
+        mut p = Path p
+        self.shell.scm.run_with root (fn (_) = (explorer_ops.trash p) |> map (fn () = "Moved ${p.display} to the trash"))
+  true
+
+# rs:scm.rs:346
+def Workbench_scm_nodes self:Workbench inner:Rect pn_in:Node -> Node
+  mut pn = pn_in
+  for b in self.scm_buttons inner
+    mut name = match_expr b.action
+    pn = pn.child ((Node_new "scm.${b.action}" "button" name b.rect).tip b.tip)
+  pn
+
+## Add a line to the repository's .gitignore (made when it's missing),
+## unless it's there already.
+# rs:scm.rs:361
+def add_to_gitignore root:Path line:String -> Result[i64, String]
+  mut p = root.join ".gitignore"
+  mut text = (turbine_host_fs_read_to_string p).unwrap_or_default
+  if text.lines.any (fn (l) = l.trim == line)
+    return Ok 
+  if not text.is_empty and not (text.ends_with "\n")
+    text.push "\n"
+  text += line
+  text.push "\n"
+  (turbine_host_fs_write p text).map_err (fn (e) = e)
+

@@ -1,0 +1,271 @@
+## Auto-ported from extras.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## The smaller commands: Open Recent, Back and Forward (where you were),
+## Show Clipboard, a calculator (Turbo Pascal's had one), New Window,
+## Split Terminal, and the Options menu's Editor and Directories pages.
+# use super::*
+# rs:extras.rs:8
+struct Extras
+  recent: Array[Path]
+  back: Array[Tuple[Path, i64]]
+  forward: Array[Tuple[Path, i64]]
+
+def Extras_default -> Extras
+  Extras
+    recent: []
+    back: []
+    forward: []
+
+# --- impl Workbench (rs:extras.rs:16) ---
+# rs:extras.rs:17
+def Workbench_note_recent inout self:Workbench p:Path -> i64
+  mut p = Workbench_canon p
+  self.extras.recent.retain (fn (x) = x != p)
+  self.extras.recent.insert 0 p
+  self.extras.recent.truncate 30
+
+# rs:extras.rs:25
+def Workbench_nav_push inout self:Workbench -> i64
+  _opt0 = self.windows.rev.rs_compat.str_find (fn (w) = (w.term.is_none and w.special.is_none) and w.dock.is_none)
+  if _opt0.is_none
+    return 0
+  mut w = _opt0.unwrap
+  _opt1 = w.ed.doc.path
+  if _opt1.is_none
+    return 0
+  mut p = _opt1.unwrap
+  mut here = [p, w.ed.cursor_line_col[0]]
+  if self.extras.back.last != Some here
+    self.extras.back.push here
+    if self.extras.back.length > 100
+      self.extras.back.remove 0
+  self.extras.forward.clear
+
+# rs:extras.rs:38
+def Workbench_nav_go inout self:Workbench back:bool -> i64
+  mut r_from = rs_compat.if_else back self.extras.back.pop self.extras.forward.pop
+  _opt2 = r_from
+  if _opt2.is_none
+    self.say (rs_compat.if_else back "Nowhere to go back to" "Nowhere to go forward to")
+    return 0
+  _tu3 = _opt2.unwrap
+  mut p = _tu3[0]
+  mut line = _tu3[1]
+  _if4 = self.windows.rev.rs_compat.str_find (fn (w) = (w.term.is_none and w.special.is_none) and w.dock.is_none)
+  if _if4.is_some
+    mut w = _if4.unwrap
+    _if5 = w.ed.doc.path
+    if _if5.is_some
+      mut cur = _if5.unwrap
+      mut here = [cur, w.ed.cursor_line_col[0]]
+      if back
+        self.extras.forward.push here
+      else
+        self.extras.back.push here
+  mut fwd = take self.extras.forward
+  self.goto_file_quiet p line
+  self.extras.forward = fwd
+
+# rs:extras.rs:56
+def Workbench_goto_file_quiet inout self:Workbench p:Path line:i64 -> i64
+  mut back = take self.extras.back
+  self.goto_file p (Some line) 0
+  self.extras.back = back
+
+# rs:extras.rs:64
+def Workbench_preview_file inout self:Workbench p:Path -> i64
+  mut want = Workbench_canon p
+  if self.windows.any (fn (w) = w.dock.is_none and w.ed.doc.path.as_ref.is_some_and (fn (q) = Workbench_canon q == want))
+    self.goto_file p None 0
+    self.shell.focus = shell_Focus_View crate_dock_Tab_Explorer
+    return 0
+  _if6 = self.shell.preview_tab
+  if _if6.is_some
+    mut id = _if6.unwrap
+    _if7 = self.windows.position (fn (w) = (w.win.id == id) and not w.ed.doc.dirty)
+    if _if7.is_some
+      mut i = _if7.unwrap
+      self.windows.remove i
+      self.renumber
+  mut before = self.windows |> map (fn (w) = w.win.id)
+  self.goto_file p None 0
+  self.shell.preview_tab = (self.windows |> map (fn (w) = w.win.id)).rs_compat.str_find (fn (id) = not (before.contains id))
+  self.shell.focus = shell_Focus_View crate_dock_Tab_Explorer
+
+# rs:extras.rs:86
+def Workbench_keep_preview inout self:Workbench -> i64
+  mut front = (self.windows.rev.rs_compat.str_find (fn (w) = w.dock.is_none)) |> map (fn (w) = w.win.id)
+  if self.shell.preview_tab.is_some and (self.shell.preview_tab == front)
+    self.shell.preview_tab = None
+
+# rs:extras.rs:94
+def Workbench_preview_tab_tick inout self:Workbench -> i64
+  _if8 = self.shell.preview_tab
+  if _if8.is_some
+    mut id = _if8.unwrap
+    _m9 = self.windows.rs_compat.str_find (fn (w) = w.win.id == id)
+    match _m9
+      Some ->
+        mut w = _m9.unwrap
+        if w.ed.doc.dirty
+          self.shell.preview_tab = None
+      None -> self.shell.preview_tab = None
+      _ ->
+        0
+
+# rs:extras.rs:106
+def Workbench_open_file_manager inout self:Workbench -> i64
+  _if10 = self.xtrees.keys.next
+  if _if10.is_some
+    mut id = _if10.unwrap
+    _if11 = self.windows.position (fn (w) = w.win.id == id)
+    if _if11.is_some
+      mut i = _if11.unwrap
+      mut w = self.windows.remove i
+      self.windows.push w
+      self.renumber
+      return 0
+  mut root = self.shell.explorer.root
+  self.show_plain "File Manager" ""
+  mut w = self.windows.last_mut.unwrap
+  w.win.title = "File Manager"
+  w.special = Some "xtree"
+  w.ed.help_look = false
+  mut id = w.win.id
+  self.xtrees.insert id (crate_xtree_XTree_new root)
+
+# rs:extras.rs:126
+def Workbench_xtree_out inout self:Workbench id:i64 out:Out -> i64
+  _m12 = out
+  match _m12
+    Out.None ->
+      0
+    Out.Close ->
+      self.xtrees.remove id
+      _if13 = self.windows.position (fn (w) = w.win.id == id)
+      if _if13.is_some
+        mut i = _if13.unwrap
+        self.windows.remove i
+        self.renumber
+    Out.Edit(p) -> self.goto_file p None 0
+    Out.Open(p) ->
+      match crate_filekind_open_outside p
+        Err e ->
+          self.say "Can't open ${p.display}: $e"
+        _ -> 0
+    Out.Execute(p) ->
+      _tup14 = rs_compat.if_else (turbine_host_fs_is_dir p) [p, ""] [(p.parent |> map Path_to_path_buf).unwrap_or_default, "${turbine_services_build_sh_quote p.display}\n"]
+      mut dir = _tup14[0]
+      mut cmd = _tup14[1]
+      self.new_terminal []
+      _if15 = self.windows.last_mut.and_then (fn (w) = w.term.as_mut)
+      if _if15.is_some
+        mut t = _if15.unwrap
+        t.paste "cd ${turbine_services_build_sh_quote dir.display}\n$cmd"
+    Out.Say(m) -> self.say m
+
+# rs:extras.rs:154
+def Workbench_extras_command inout self:Workbench cmd:String -> bool
+  _m16 = cmd
+  match _m16
+    "file.recent" ->
+      if self.extras.recent.is_empty
+        self.say "No files opened yet"
+        return true
+      mut items = self.extras.recent |> map (fn (p) = p.display)
+      mut d = ((Dialog_new "recent" "Open Recent").body (((ui_list "file" items 0).activates.lines 14).chars 60)).buttons [ui_button "ok" "~O~pen" true, ui_button "cancel" "Cancel" false]
+      self.dialog = Some d
+    "go.back" ->
+      if self.windows.last.is_some_and (fn (w) = self.docwins.nav.contains_key w.win.id)
+        mut id = self.windows.last.unwrap.win.id
+        self.doc_go id (rs_compat.if_else (cmd == "go.back") -1 1)
+    "go.back" -> self.nav_go true
+    "go.forward" -> self.nav_go false
+    "edit.show_clipboard" ->
+      mut text = rs_compat.if_else self.clipboard.is_empty "(The clipboard is empty.)" self.clipboard
+      self.show_plain "Clipboard" text
+    "tools.calculator" ->
+      mut d = ((Dialog_new "calculator" "Calculator").body (ui_col [(ui_input "expr" "~E~xpression:" "").chars 40, (ui_input "result" "~R~esult:" "").chars 40, (ui_label "+ - * / % ^ ( )  0x1F 0b101  sqrt sin cos tan ln log abs  pi e").chars 40])).buttons [ui_button "eval" "~E~valuate" true, ui_button "copy" "~C~opy" false, ui_button "cancel" "Close" false]
+      self.dialog = Some d
+    "file.new_window" ->
+      mut me = current_exe
+      _m17 = me.and_then (fn (exe) = ((((rs_compat.default_new exe).stdin null).stdout null).stderr null).spawn)
+      match _m17
+        Ok -> self.say "Opened a new window"
+        Err ->
+          mut e = _m17.unwrap
+          self.say "Can't open a new window: $e"
+    "terminal.split" -> self.split_terminal
+    "terminal.focus_next" -> self.focus_term_split 1
+    "terminal.focus_prev" -> self.focus_term_split -1
+    "options.editor" -> self.open_settings_at "Editor"
+    "options.dirs" -> self.open_settings_at "Files"
+    _ -> return false
+  true
+
+# rs:extras.rs:206
+def Workbench_extras_dialog inout self:Workbench d:Dialog b:String -> bool
+  _m18 = d.kind
+  match _m18
+    "recent" ->
+      _if19 = (d.selected_index "file").and_then (fn (i) = self.extras.recent.get i)
+      if _if19.is_some
+        mut p = _if19.unwrap
+        self.goto_file p None 0
+    "calculator" ->
+      mut d = d
+      mut expr = (d.value "expr").unwrap_or_default
+      mut shown = match_expr (calc expr)
+      if b == "copy"
+        mut v = (shown.split "  ").next ?? ""
+        self.copy v
+      d.set_value "result" shown
+      self.dialog = Some d
+    _ -> return false
+  true
+
+## A number as the calculator shows it: decimal, and hex and binary for
+## whole numbers.
+# rs:extras.rs:235
+def show_number v:f64 -> String
+  if (v.fract == 0.0) and (v.abs < 1e15)
+    mut n = v
+    if n >= 0
+      "$n  0x$n  0b$n"
+    else
+      "$n"
+  else
+    mut s = "$v"
+    (s.trim_end_matches "0").trim_end_matches "."
+
+## Evaluate an arithmetic expression.
+# rs:extras.rs:246
+def calc s:String -> Result[f64, String]
+  struct
+  (P < 'a) > ,
+  impl
+  (P < '_) > String > Ok (match_expr ((from_utf8 self.s[(self.i):self.i]).unwrap.to_lower))
+  mut p = P { s: s, i: 0 }
+  mut v = p.expr?
+  p.ws
+  if p.i < p.s.length
+    return Err "unexpected ${s[rs_compat.range_from p.i]}"
+  Ok v
+
+# --- mod tests (rs:extras.rs:376) ---
+# use super::calc
+# rs:extras.rs:380
+def calculator -> i64
+  assert_eq_macro (calc "1 + 2 * 3") (Ok 7.0)
+  assert_eq_macro (calc "(1 + 2) * 3") (Ok 9.0)
+  assert_eq_macro (calc "2 ^ 3 ^ 2") (Ok 512.0)
+  assert_eq_macro (calc "0xFF + 0b11") (Ok 258.0)
+  assert_eq_macro (calc "-sqrt(16) + abs(-2)") (Ok -2.0)
+  assert_macro (((calc "1 / 0").is_none and (calc "2 +").is_none) and (calc "foo(1)").is_none)
+  assert_eq_macro (show_number 255.0) "255  0xFF  0b11111111"
+

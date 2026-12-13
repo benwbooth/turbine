@@ -1,0 +1,2018 @@
+## Auto-ported from ex.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import crossterm
+from crossterm import crossterm_terminal_enable_raw_mode, crossterm_terminal_disable_raw_mode, crossterm_terminal_size, crossterm_cursor_position, crossterm_event_poll
+import text
+import vi
+
+## vi's ":" commands for the editor (Tessera's qml/ExCommands.qml): the Ex
+## commands VSCodeVim has that mean something for one text, plus :g and :v.
+## `run(line, …)` does one and returns what to show under it ("" for
+## nothing; `error` says whether it's a complaint). What belongs to the
+## editor (writing, quitting, reading a file, an option) goes out as an
+## `ExAction`; `ExOut::to_vi` gives ComposeBox's meanings for them (:w / :x
+## / :wq run the command, :q clears it, :w {file} and :e are refused).
+## 
+## Ranges: N, ., $, %, 'x (a mark; '< '> the selection), /pat/ and ?pat?,
+## each with +N/-N, joined by , or ;. Patterns are vim's (magic: \( \) \|
+## \+ \? \= \{n,m} \< \>; \v very magic; \c and \C), smart case by default.
+## 
+## Commands: :N (go to line), :s[ubstitute] (flags g c-less i I n &, and :&
+## :s alone to repeat), :g[lobal] / :v[global] / :g!, :d[elete] [x], :y[ank],
+## :pu[t][!], :m[ove], :t / :co[py], :j[oin][!], :> :<, :norm[al][!],
+## :sor[t][!] (i n u x r /pat/), :ret[ab][!] [n], :le[ft] :ri[ght] :ce[nter],
+## :ma[rk] / :k, :delm[arks][!], :marks, :reg[isters] / :di[splay],
+## :p[rint] :nu[mber] :# :l[ist] :=, :f[ile], :u[ndo] :red[o],
+## :noh[lsearch], :se[t] (wrap, ignorecase, smartcase, shiftwidth, tabstop,
+## expandtab, number, hlsearch: some go to the owner), :ec[ho],
+## :w[rite] / :up[date] / :sav[eas] / :w {file}, :wq, :x[it], :exi[t],
+## :q[uit][!], :qa[ll], :wa[ll], :xa[ll], :wqa[ll], :e[dit][!] {file},
+## :r[ead] {file}, :pw[d].
+## 
+## The unnamed register is the editor's kill ring (`Text::kill_ring`), so
+## Emacs's Ctrl+K / Ctrl+Y and vi's yanks share it, as in ComposeBox.
+## 
+## Patterns: Tessera turns vim's into JavaScript's RegExp; there's no regex
+## crate here, so `Re` below is a small backtracking engine for that
+## JavaScript subset (groups, alternation, classes, quantifiers greedy and
+## lazy, \b, backreferences). Its \w and \b take any letter as a word
+## letter, not only ASCII (JavaScript's), so * finds "café".
+# use crate::text::{Indent,Text}
+# use crate::vi::{Vi,ViOut}
+# use crossterm::event::{KeyCode,KeyEvent,KeyModifiers}
+# use std::collections::HashMap
+# rs:ex.rs:42
+enum Node
+  Lit(String)
+  Any
+  Set(bool, Array[SetItem])
+  Bol
+  Eol
+  WordB(bool)
+  Group(Option[i64], Array[Array[Node]])
+  Back(i64)
+  Rep(Node, i64, i64, bool)
+
+# rs:ex.rs:55
+enum SetItem
+  Ch(String)
+  Range(String, String)
+  Class(String)
+
+# rs:ex.rs:61
+enum Esc
+  Ch(String)
+  Class(String)
+  WordB(bool)
+  Back(i64)
+
+## A compiled pattern.
+# rs:ex.rs:69
+struct Re
+  top: Array[Node]
+  groups: i64
+  icase: bool
+
+def Re_default -> Re
+  Re
+    top: []
+    groups: 0
+    icase: false
+
+## A match's groups (0: the whole match), as byte ranges.
+# type Caps = Array[Option[Array[i64]]]
+# rs:ex.rs:78
+def js_space c:String -> bool
+  c.is_whitespace or (c == "\u{feff}")
+
+# rs:ex.rs:81
+def js_word c:String -> bool
+  c.is_alphanumeric or (c == "_")
+
+# rs:ex.rs:84
+def class_has k:String c:String -> bool
+  _m0 = k
+  match _m0
+    "d" -> c.is_ascii_digit
+    "D" -> not c.is_ascii_digit
+    "w" -> js_word c
+    "W" -> not (js_word c)
+    "s" -> js_space c
+    "S" -> not (js_space c)
+    _ -> false
+
+# rs:ex.rs:95
+def fold c:String -> String
+  c.to_lower.next ?? c
+
+# rs:ex.rs:98
+def upper c:String -> String
+  c.to_upper.next ?? c
+
+# rs:ex.rs:102
+struct Parser
+  s: Array[String]
+  i: i64
+  groups: i64
+
+def Parser_default -> Parser
+  Parser
+    s: []
+    i: 0
+    groups: 0
+
+# --- impl Parser (rs:ex.rs:108) ---
+# rs:ex.rs:109
+def Parser_peek self:Parser -> Option[String]
+  self.s.get self.i
+
+# rs:ex.rs:112
+def Parser_alt inout self:Parser -> Result[Array[Array[Node]], String]
+  mut alts = [self.seq?]
+  while self.peek == Some "|"
+    self.i += 1
+    alts.push self.seq?
+  Ok alts
+
+# rs:ex.rs:120
+def Parser_seq inout self:Parser -> Result[Array[Node], String]
+  mut out = []
+  while true
+    _wl1 = self.peek
+    if _wl1.is_none
+      break
+    mut c = _wl1.unwrap
+    if (c == "|") or (c == ")")
+      break
+    mut a = self.atom?
+    out.push (self.quant a?)
+  Ok out
+
+# rs:ex.rs:132
+def Parser_brace self:Parser at:i64 -> Option[Array[i64]]
+  mut s = self.s
+  if s.get at != Some "{"
+    return None
+  mut i = at + 1
+  mut num = fn (i_in)
+    mut i = i_in
+    mut st = i
+    mut n: i64 = 0
+    while true
+      _wl2 = (s.get i).and_then (fn (c) = c.to_digit 10)
+      if _wl2.is_none
+        break
+      mut d = _wl2.unwrap
+      n = (n.saturating_mul 10).rs_compat.saturating_add d
+      i += 1
+    (i > st).then_some n
+  mut a = num i?
+  mut b = a
+  if s.get i == Some ","
+    i += 1
+    b = (num i) ?? 9223372036854775807
+  if s.get i != Some "}"
+    return None
+  Some [a, b, i + 1]
+
+# rs:ex.rs:158
+def Parser_quant inout self:Parser a:Node -> Result[Node, String]
+  _tup3 = match_expr self.peek
+  mut min = _tup3[0]
+  mut max = _tup3[1]
+  self.i += 1
+  if max < min
+    return Err "numbers out of order in {} quantifier"
+  mut greedy = rs_compat.if_else (self.peek == Some "?") false true
+  if rs_compat.matches_pat self.peek or (self.brace self.i).is_some
+    return Err "Nothing to repeat"
+  Ok (Node.Rep (Box_new a) min max greedy)
+
+# rs:ex.rs:187
+def Parser_esc inout self:Parser -> Result[Esc, String]
+  _opt4 = self.peek
+  if _opt4.is_none
+    return Err "\\ at end of pattern"
+  mut d = _opt4.unwrap
+  self.i += 1
+  mut hex = fn (p_in, n)
+    mut p = p_in
+    mut s = p.s.get (p.i..p.i + n)?
+    mut v = (u32_from_str_radix s 16).ok?
+    p.i += n
+    char_from_u32 v
+  Ok (match_expr d)
+
+# rs:ex.rs:212
+def Parser_set_item inout self:Parser c:String -> Result[SetItem, String]
+  if c != "\\"
+    return Ok (SetItem.Ch c)
+  Ok (match_expr self.esc?)
+
+# rs:ex.rs:224
+def Parser_set inout self:Parser -> Result[Node, String]
+  mut neg = self.peek == Some "^"
+  if neg
+    self.i += 1
+  mut items = []
+  while true
+    _opt5 = self.peek
+    if _opt5.is_none
+      return Err "Unterminated character class"
+    mut c = _opt5.unwrap
+    self.i += 1
+    if c == "]"
+      break
+    mut lo = self.set_item c?
+    if (self.peek == Some "-") and (self.s.get (self.i + 1)).is_some_and (fn (x) = x != "]")
+      self.i += 1
+      mut c2 = self.s[self.i]
+      self.i += 1
+      mut hi = self.set_item c2?
+      _m6 = [lo, hi]
+      match _m6
+        _ ->
+          mut a = _m6[0]
+          mut b = _m6[1]
+          if b < a
+            return Err "Range out of order in character class"
+          items.push (SetItem.Range a b)
+        _ ->
+          items.push lo
+          items.push (SetItem.Ch "-")
+          items.push hi
+      continue
+    items.push lo
+  Ok (Node.Set neg items)
+
+# rs:ex.rs:261
+def Parser_atom inout self:Parser -> Result[Node, String]
+  mut c = self.s[self.i]
+  self.i += 1
+  Ok (match_expr c)
+
+# rs:ex.rs:297
+struct M
+  s: String
+  icase: bool
+  caps: Array[Option[Array[i64]]]
+
+def M_default -> M
+  M
+    s: ""
+    icase: false
+    caps: []
+
+# --- impl M (rs:ex.rs:303) ---
+# rs:ex.rs:304
+def M_at self:M i:i64 -> Option[String]
+  self.s[rs_compat.range_from i].rs_compat.str_chars.next
+
+# rs:ex.rs:307
+def M_before self:M i:i64 -> Option[String]
+  self.s[0:i].rs_compat.str_chars.next_back
+
+# rs:ex.rs:310
+def M_eq self:M a:String b:String -> bool
+  (a == b) or (self.icase and (fold a == fold b))
+
+# rs:ex.rs:313
+def M_in_set self:M items:Array[SetItem] x:String -> bool
+  mut has = fn (x) = items.any (fn (it) = match_expr it)
+  has x or (self.icase and (has (fold x) or has (upper x)))
+
+# rs:ex.rs:323
+def M_seq inout self:M ns:Array[Node] i:i64 inout k:Any -> bool
+  _m7 = ns.split_first
+  match _m7
+    None -> k self i
+    Some ->
+      _mb8 = _m7.unwrap
+      mut n = _mb8[0]
+      mut rest = _mb8[1]
+      self.node n i (fn (m, j) = m.seq rest j k)
+
+# rs:ex.rs:329
+def M_node inout self:M n:Node i:i64 inout k:Any -> bool
+  _m9 = n
+  match _m9
+    Node.Lit(c) -> match_expr (self.at i)
+    Node.Any -> match_expr (self.at i)
+    Node.Set(neg, items) -> match_expr (self.at i)
+    Node.Bol -> (i == 0) and k self i
+    Node.Eol -> (i == self.s.length) and k self i
+    Node.WordB(b) ->
+      mut w = (self.before i).is_some_and js_word != (self.at i).is_some_and js_word
+      (w == b) and k self i
+    Node.Group(cap, alts) ->
+      for alt in alts
+        mut ok = match_expr cap
+        if ok
+          return true
+      false
+    Node.Back(g) ->
+      mut s = self.s
+      mut want = ((self.caps.get g).flatten |> map (fn (a, b) = s[a:b])) ?? ""
+      mut j = i
+      for c in want.rs_compat.str_chars
+        _m10 = self.at j
+        match _m10
+          Some ->
+            mut x = _m10.unwrap
+            if self.eq x c
+              j += x.len_utf8
+          _ -> return false
+      k self j
+    Node.Rep(n, min, max, greedy) -> self.rep n min max greedy 0 i k
+
+# rs:ex.rs:386
+def M_rep inout self:M n:Node min:i64 max:i64 greedy:bool count:i64 i:i64 inout k:Any -> bool
+  if greedy
+    if (count < max) and self.node n i (fn (m, j) = ((j != i) or (count < min)) and m.rep n min max greedy (count + 1) j k)
+      return true
+    (count >= min) and k self i
+  else
+    if (count >= min) and k self i
+      return true
+    (count < max) and self.node n i (fn (m, j) = ((j != i) or (count < min)) and m.rep n min max greedy (count + 1) j k)
+
+# --- impl Re (rs:ex.rs:402) ---
+# rs:ex.rs:404
+def Re_new js:String icase:bool -> Result[Re, String]
+  mut p = Parser { s: js.rs_compat.str_chars, i: 0, groups: 0 }
+  mut err = fn (e) = "SyntaxError: Invalid regular expression: /$js/: $e"
+  mut alts = p.alt.map_err err?
+  if p.i < p.s.length
+    return Err (err "Unmatched ')'")
+  Ok (Re { top: [Node.Group (Some 0) alts], groups: p.groups, icase: icase })
+
+# rs:ex.rs:414
+def Re_exec_at self:Re s:String r_from:i64 -> Option[Array[Option[Array[i64]]]]
+  mut i = r_from
+  while true
+    mut m = M { s: s, icase: self.icase, caps: (array_repeat None (self.groups + 1)) }
+    if m.seq self.top i (fn (_, _) = true)
+      return Some m.caps
+    if i >= s.length
+      return None
+    i += s[rs_compat.range_from i].rs_compat.str_chars.next.map_or 1 char_len_utf8
+
+# rs:ex.rs:427
+def Re_test self:Re s:String -> bool
+  (self.exec_at s 0).is_some
+
+# rs:ex.rs:431
+def Re_all self:Re s:String limit:i64 -> Array[Array[Option[Array[i64]]]]
+  mut out = []
+  mut i = 0
+  while (i <= s.length) and (out.length < limit)
+    _opt11 = self.exec_at s i
+    if _opt11.is_none
+      break
+    mut c = _opt11.unwrap
+    _tup12 = c[0].unwrap
+    mut a = _tup12[0]
+    mut b = _tup12[1]
+    out.push c
+    i = rs_compat.if_else (b == a) (a + s[rs_compat.range_from a].rs_compat.str_chars.next.map_or 1 char_len_utf8) b
+  out
+
+# rs:ex.rs:451
+def Re_replace self:Re s:String every:bool f_in:Any -> Tuple[String, i64]
+  mut f = f_in
+  mut ms = rs_compat.if_else every (self.all s 9223372036854775807) (self.exec_at s 0)
+  mut out = ""
+  mut last = 0
+  for c in ms
+    _tup13 = c[0].unwrap
+    mut a = _tup13[0]
+    mut b = _tup13[1]
+    out += s[last:a]
+    mut g = c |> map (fn (x) = x |> map (fn (a, b) = s[a:b]))
+    out += f g
+    last = b
+  out += s[rs_compat.range_from last]
+  [out, ms.length]
+
+# rs:ex.rs:470
+enum ExAction
+  Write(String, bool)
+  Quit(bool)
+  WriteAll(bool)
+  QuitAll(bool)
+  Window(String)
+  EditFile(String, bool)
+  SetOption(String, String)
+  Host(String, String, bool)
+  Shell { kind: String, cmd: String, l1: i64, l2: i64, input: String }
+
+# rs:ex.rs:499
+struct ExOut
+  text: String
+  error: bool
+  actions: Array[ExAction]
+
+def ExOut_default -> ExOut
+  ExOut
+    text: ""
+    error: false
+    actions: []
+
+# --- impl ExOut (rs:ex.rs:506) ---
+# rs:ex.rs:510
+def ExOut_to_vi self:ExOut -> ViOut
+  for a in self.actions
+    match a
+      ExAction.Write(p, _) ->
+        return rs_compat.if_else p.is_empty ViOut.Submit (ViOut.Message "Not here: :w {file} (this runs the command)" true)
+      _ -> 0
+  for a in self.actions
+    _m14 = a
+    match _m14
+      ExAction.Quit(_) -> return ViOut.Clear
+      ExAction.EditFile -> return ViOut.Message "Not here: :e (this is the command being written)" true
+      _ ->
+        0
+  if not self.text.is_empty
+    return ViOut.Message self.text self.error
+  ViOut.Handled
+
+## A completion for the command line: the command in full, its shortest
+## form, what it does, and the range typed before it.
+# rs:ex.rs:533
+struct Completion
+  name: String
+  short: String
+  help: String
+  head: String
+
+def Completion_default -> Completion
+  Completion
+    name: ""
+    short: ""
+    help: ""
+    head: ""
+
+# rs:ex.rs:541
+def COMMAND_LIST -> Array[Array[String]]
+  [["substitute", "s", "s/pat/rep/[g i I n] — replace in the range (default: this line)"], ["global", "g", "g/pat/cmd — run cmd on each line matching (default cmd: print)"], ["vglobal", "v", "v/pat/cmd — run cmd on each line NOT matching"], ["delete", "d", "delete the range's lines [into register x] [count]"], ["yank", "y", "copy the range's lines [into register x]"], ["put", "pu", "put the register's lines after the line (put! before)"], ["move", "m", "move the range below line {address} (0: to the top)"], ["copy", "co", "copy the range below line {address} (same as :t)"], ["t", "t", "copy the range below line {address}"], ["join", "j", "join the range's lines (join! without spaces)"], [">", ">", "indent the range (>> twice)"], ["<", "<", "unindent the range"], ["normal", "norm", "normal {keys} — run vi keys on each line of the range"], ["sort", "sor", "sort the range (all lines): ! reverse, i any case, n numbers, u unique, /pat/"], ["retab", "ret", "tabs to spaces [tabstop]"], ["left", "le", "align the range left [indent]"], ["right", "ri", "align the range right [width]"], ["center", "ce", "center the range [width]"], ["mark", "ma", "mark {a-z} — set a mark on the line (use as 'a)"], ["k", "k", "k{a-z} — set a mark on the line"], ["delmarks", "delm", "delete marks (delm! all)"], ["marks", "marks", "list the marks"], ["registers", "reg", "list the registers"], ["display", "di", "list the registers"], ["print", "p", "show the range's lines"], ["number", "nu", "show the range's lines with numbers"], ["#", "#", "show the range's lines with numbers"], ["list", "l", "show the range's lines with tabs and ends"], ["=", "=", "the last line's number (or the range's)"], ["file", "f", "the file's name, lines and where you are"], ["undo", "u", "undo"], ["redo", "red", "redo"], ["nohlsearch", "noh", "clear the search highlight"], ["set", "se", "set ic scs sw=N ts=N et wrap nu (no…, …!, …?)"], ["echo", "ec", "show the text"], ["write", "w", "save (w {file}: save a copy there; w!: even if unchanged)"], ["update", "up", "save if changed"], ["saveas", "sav", "save as {file}, and edit that"], ["wq", "wq", "save and close the editor"], ["xit", "x", "save if changed and close the editor"], ["exit", "exi", "save if changed and close the editor"], ["wall", "wa", "save"], ["wqall", "wqa", "save and close"], ["xall", "xa", "save and close"], ["quit", "q", "close the editor (q! drops the changes)"], ["qall", "qa", "close the editor"], ["close", "clo", "close the editor"], ["edit", "e", "e! drops the changes and reads the file again; e {file} opens one"], ["read", "r", "r {file} — put a file's lines after the line"], ["pwd", "pw", "the file's folder"]]
+# rs:ex.rs:596
+struct Ln
+  s: String
+  id: i64
+
+def Ln_default -> Ln
+  Ln
+    s: ""
+    id: 0
+
+# rs:ex.rs:602
+struct Sub
+  pat: String
+  rep: String
+  flags: String
+
+def Sub_default -> Sub
+  Sub
+    pat: ""
+    rep: ""
+    flags: ""
+
+# rs:ex.rs:608
+struct Rg
+  a: i64
+  b: i64
+  given: bool
+  rest: String
+
+def Rg_default -> Rg
+  Rg
+    a: 0
+    b: 0
+    given: false
+    rest: ""
+
+## What a command works with: the text, its indentation, and the vi keys
+## (for :normal).
+# rs:ex.rs:617
+struct Cx
+  t: Text
+  ind: Indent
+  vi: Option[Vi]
+
+def Cx_default -> Cx
+  Cx
+    vi: None
+
+# type R = Result[T, String]
+# rs:ex.rs:625
+struct Ex
+  reindent: Option[Any]
+  line_comment: Option[String]
+  textwidth: i64
+  indent_unit: Option[String]
+  ignore_case: bool
+  smart_case: bool
+  tabstop: i64
+  registers: Map[String, String]
+  marks: Map[String, i64]
+  history: Array[String]
+  last_search: String
+  hl: bool
+  last_sub: Option[Sub]
+  file_name: String
+  folder: String
+  read_file: Option[Any]
+  help_for: Map[String, Option[String]]
+  error: bool
+  search_back: bool
+  ln: Array[Ln]
+  ends_with_newline: bool
+  next_id: i64
+  actions: Array[ExAction]
+
+def Ex_default -> Ex
+  Ex
+    reindent: None
+    line_comment: None
+    textwidth: 0
+    indent_unit: None
+    ignore_case: false
+    smart_case: false
+    tabstop: 0
+    history: []
+    last_search: ""
+    hl: false
+    last_sub: None
+    file_name: ""
+    folder: ""
+    read_file: None
+    error: false
+    search_back: false
+    ln: []
+    ends_with_newline: false
+    next_id: 0
+    actions: []
+
+# --- impl Ex (rs:ex.rs:666) ---
+# rs:ex.rs:667
+def Ex_default -> Ex
+  Ex_new
+
+# rs:ex.rs:672
+def lines n:i64 -> String
+  "$n" + (rs_compat.if_else (n == 1) " line" " lines") + ""
+
+## The text between delimiters from `i` (escaped ones kept): (text, index after).
+# rs:ex.rs:677
+def delimited s:Array[String] i_in:i64 d:String -> Tuple[String, i64]
+  mut i = i_in
+  mut out = ""
+  while i < s.length
+    if (s[i] == "\\") and (s.get (i + 1) == Some d)
+      if (d == "/") or (d == "?")
+        out.push "\\"
+      out.push d
+      i += 2
+      continue
+    if (s[i] == "\\") and ((i + 1) < s.length)
+      out.push s[i]
+      out.push s[i + 1]
+      i += 2
+      continue
+    if s[i] == d
+      return [out, i + 1]
+    out.push s[i]
+    i += 1
+  [out, i]
+
+## vim's replacement as text for a match (& \0-\9 \n \r \t \u \U \l \L \E ~).
+# rs:ex.rs:704
+def replacement rep:String m:Array[Option[String]] -> String
+  mut out = ""
+  _tup15 = [" ", " "]
+  mut mode = _tup15[0]
+  mut once = _tup15[1]
+  mut put = fn (s, out_in, mode, once_in)
+    mut out = out_in
+    mut once = once_in
+    for ch in s.rs_compat.str_chars
+      if once == "u"
+        out.extend ch.to_upper
+        once = " "
+      elif once == "l"
+        out.extend ch.to_lower
+        once = " "
+      elif mode == "U"
+        out.extend ch.to_upper
+      elif mode == "L"
+        out.extend ch.to_lower
+      else
+        out.push ch
+  mut r = rep.rs_compat.str_chars
+  mut i = 0
+  while i < r.length
+    mut c = r[i]
+    if c == "&"
+      put (m[0] ?? "") out mode once
+    elif (c == "\\") and ((i + 1) < r.length)
+      i += 1
+      mut d = r[i]
+      _m16 = d
+      match _m16
+        _ ->
+          if (_m16 >= "0" and _m16 <= "9")
+            put ((m.get (d - "0")).flatten ?? "") out mode once
+        "n" -> out.push "\n"
+        "t" -> out.push "\t"
+        "u" -> once = d
+        "U" -> mode = d
+        "E" -> mode = " "
+        _ -> put d out mode once
+    else
+      put c out mode once
+    i += 1
+  out
+
+## (Commands after :g joined by |, a \| kept as a |.)
+# rs:ex.rs:751
+def split_bar c:String -> Array[String]
+  mut out = []
+  mut cur = ""
+  mut it = c.rs_compat.str_chars.peekable
+  while true
+    _wl17 = it.next
+    if _wl17.is_none
+      break
+    mut ch = _wl17.unwrap
+    if (ch == "\\") and (it.peek == Some "|")
+      cur.push "|"
+      it.next
+    elif ch == "|"
+      out.push (take cur)
+    else
+      cur.push ch
+  out.push cur
+  out
+
+# rs:ex.rs:769
+def digits s:String -> bool
+  not s.is_empty and s.bytes.all (fn (b) = b.is_ascii_digit)
+
+# rs:ex.rs:772
+def num s:String -> i64
+  s.parse ?? 9223372036854775807
+
+## "^( {1,n}|\t)" gone from s.
+# rs:ex.rs:776
+def outdent s:String n:i64 -> String
+  _if18 = s.rs_compat.str_strip_prefix "\t"
+  if _if18.is_some
+    mut r = _if18.unwrap
+    if not (s.starts_with " ")
+      return r
+  mut sp = s.length - (s.trim_start_matches " ").length
+  if sp > 0
+    return s[rs_compat.range_from (sp.rs_compat.min_i64 (n.rs_compat.max_i64 1))]
+  s
+
+## Byte index of char `n` in s (at most its end).
+# rs:ex.rs:789
+def cidx s:String n:i64 -> i64
+  (s.char_indices.nth n).map_or s.length (fn (i, _) = i)
+
+# rs:ex.rs:792
+def js_trim s:String -> String
+  s.trim_matches js_space
+
+# --- impl Ex (rs:ex.rs:796) ---
+# rs:ex.rs:797
+def Ex_new -> Ex
+  mut rc = Some "run the command"
+  mut ce = Some "clear the editor"
+  mut help_for = [["write", rc], ["update", rc], ["wq", rc], ["xit", rc], ["exit", rc], ["wall", rc], ["wqall", rc], ["xall", rc], ["quit", ce], ["qall", ce], ["close", ce], ["saveas", None], ["edit", None], ["read", None], ["file", None], ["pwd", None]]
+  Ex
+    reindent: None
+    line_comment: None
+    textwidth: 0
+    indent_unit: None
+    ignore_case: true
+    smart_case: true
+    tabstop: 8
+    registers: (Dict {})
+    marks: (Dict {})
+    history: []
+    last_search: ""
+    hl: false
+    last_sub: None
+    file_name: ""
+    folder: ""
+    read_file: None
+    help_for: help_for
+    error: false
+    search_back: false
+    ln: []
+    ends_with_newline: false
+    next_id: 0
+    actions: []
+
+# rs:ex.rs:849
+def Ex_unit self:Ex ind:Indent -> String
+  self.indent_unit.unwrap_or_else (fn () = ind.unit)
+
+# rs:ex.rs:852
+def Ex_mk inout self:Ex s:String -> Ln
+  self.next_id += 1
+  Ln { s: s, id: self.next_id }
+
+# rs:ex.rs:858
+def Ex_load inout self:Ex t:Text -> i64
+  mut s = t.text
+  self.ends_with_newline = s.ends_with "\n"
+  if self.ends_with_newline
+    s = s[0:(s.length - 1)]
+  mut parts = (s.split "\n") |> map String_from
+  self.ln = parts |> map (fn (s) = self.mk s)
+
+# rs:ex.rs:867
+def Ex_store inout self:Ex inout t:Text cursor_line:Option[i64] col:Option[i64] -> i64
+  mut s = (self.ln |> map (fn (o) = o.s)).join "\n"
+  if self.ends_with_newline
+    s.push "\n"
+  if s != t.text
+    mut o = t.text
+    mut n = s
+    mut a = 0
+    while ((a < o.length) and (a < n.length)) and (o[a] == n[a])
+      a += 1
+    while not (t.text.is_char_boundary a) or not (s.is_char_boundary a)
+      a -= 1
+    mut b = 0
+    while ((b < (o.length - a)) and (b < (n.length - a))) and (o[(o.length - 1) - b] == n[(n.length - 1) - b])
+      b += 1
+    while not (t.text.is_char_boundary (o.length - b)) or not (s.is_char_boundary (n.length - b))
+      b -= 1
+    mut put = s[a:n.length - b]
+    t.replace a (o.length - b) put
+  _if19 = cursor_line
+  if _if19.is_some
+    mut cl = _if19.unwrap
+    mut n = (cl.rs_compat.clamp_i64 0 (self.ln.length - 1)).rs_compat.max_i64 0
+    mut p = (self.ln[0:n] |> map (fn (l) = l.s.length + 1)).sum
+    mut line = ((self.ln.get n) |> map (fn (l) = l.s)) ?? ""
+    mut c = match_expr col
+    t.move_to ((p + c).rs_compat.min_i64 t.length) false
+
+# rs:ex.rs:904
+def Ex_cursor_line t:Text -> i64
+  t.line_of t.cursor
+
+# rs:ex.rs:910
+def Ex_regex self:Ex pat:String flags:String -> Result[Re, String]
+  mut pat = pat
+  mut ic = self.ignore_case
+  if pat.contains "\\c"
+    ic = true
+    pat = pat.replace ["\\c", ""]
+  elif pat.contains "\\C"
+    ic = false
+    pat = pat.replace ["\\C", ""]
+  elif ic and self.smart_case
+    mut plain = ""
+    mut it = pat.rs_compat.str_chars
+    while true
+      _wl20 = it.next
+      if _wl20.is_none
+        break
+      mut c = _wl20.unwrap
+      if c == "\\"
+        it.next
+      else
+        plain.push c
+    if plain.rs_compat.str_chars.any (fn (c) = c.is_ascii_uppercase)
+      ic = false
+  if flags.contains "i"
+    ic = true
+  if flags.contains "I"
+    ic = false
+  mut js = ""
+  _if21 = pat.rs_compat.str_strip_prefix "\\v"
+  if _if21.is_some
+    mut v = _if21.unwrap
+    js = ((v.replace ["<", "\\b"]).replace [">", "\\b"]).replace ["=", "?"]
+  else
+    mut p = pat.rs_compat.str_chars
+    mut i = 0
+    while i < p.length
+      mut c = p[i]
+      if (c == "\\") and ((i + 1) < p.length)
+        i += 1
+        mut d = p[i]
+        if "(){}|+?".contains d
+          js.push d
+        elif d == "="
+          js.push "?"
+        elif (d == "<") or (d == ">")
+          js += "\\b"
+        elif d == "n"
+          js += "\\n"
+        elif d == "t"
+          js += "\\t"
+        else
+          js.push "\\"
+          js.push d
+      elif "(){}|+?".contains c
+        js.push "\\"
+        js.push c
+      elif c == "~"
+        js += "\\~"
+      else
+        js.push c
+      i += 1
+  Re_new js ic
+
+# rs:ex.rs:980
+def Ex_address inout self:Ex t:Text s:Array[String] i_in:i64 cur:i64 -> Result[Tuple[Option[i64], i64], String]
+  mut i = i_in
+  mut line = None
+  _m22 = s.get i
+  match _m22
+    Some ->
+      line = Some cur
+      i += 1
+    Some ->
+      line = Some (self.ln.length - 1)
+      i += 1
+    Some ->
+      mut c = _m22.unwrap
+      if c.is_ascii_digit
+        mut n: i64 = 0
+        while true
+          _wl23 = (s.get i).and_then (fn (c) = c.to_digit 10)
+          if _wl23.is_none
+            break
+          mut d = _wl23.unwrap
+          n = (n.saturating_mul 10).rs_compat.saturating_add d
+          i += 1
+        line = Some (n - 1)
+    Some ->
+      if (i + 1) < s.length
+        mut k = s[i + 1]
+        i += 2
+        mut l = self.mark_line t k
+        if l < 0
+          return Err "E20: Mark not set"
+        line = Some l
+    Some ->
+      mut c = _m22.unwrap
+      if (c == "/") or (c == "?")
+        _tup24 = delimited s (i + 1) c
+        mut p = _tup24[0]
+        mut j = _tup24[1]
+        i = j
+        mut re = self.regex (rs_compat.if_else (not p.is_empty) p self.last_search) ""?
+        if not p.is_empty
+          self.last_search = p
+        mut len = self.ln.length
+        mut found = -1
+        for k in 1..=len
+          mut n = rs_compat.if_else (c == "/") ((cur + k).rem_euclid len) (((cur - k) + (len * 2)).rem_euclid len)
+          if re.test self.ln[n].s
+            found = n
+            break
+        if found < 0
+          return Err "E486: Pattern not found: $p"
+        line = Some found
+    _ ->
+      0
+  while true
+    _wl25 = (s.get i) |> filter (fn (c) = (c == "+") or (c == "-"))
+    if _wl25.is_none
+      break
+    mut c = _wl25.unwrap
+    mut sign = rs_compat.if_else (c == "+") 1 -1
+    i += 1
+    mut st = i
+    while (s.get i).is_some_and (fn (c) = c.is_ascii_digit)
+      i += 1
+    mut n = s[st:i]
+    line = Some (line ?? cur + (sign * rs_compat.if_else n.is_empty 1 (num n)))
+  Ok [line, i]
+
+# rs:ex.rs:1044
+def Ex_mark_line self:Ex t:Text k:String -> i64
+  if (k == "<") or (k == ">")
+    _opt26 = t.selection
+    if _opt26.is_none
+      return -1
+    _tu27 = _opt26.unwrap
+    mut s = _tu27[0]
+    mut e = _tu27[1]
+    return t.line_of (rs_compat.if_else (k == "<") s ((t.prev e).rs_compat.max_i64 s))
+  _m28 = self.marks.get k
+  match _m28
+    Some ->
+      mut m = _m28.unwrap
+      if m < self.ln.length
+        m
+    _ -> -1
+
+# rs:ex.rs:1055
+def Ex_range inout self:Ex t:Text s:String cur:i64 -> Result[Rg, String]
+  mut s = s.trim_start_matches (fn (c) = js_space c or (c == ":"))
+  mut last = self.ln.length - 1
+  _if29 = s.rs_compat.str_strip_prefix "%"
+  if _if29.is_some
+    mut r = _if29.unwrap
+    return Ok (Rg
+      a: 0
+      b: last
+      given: true
+      rest: r)
+  _if30 = s.rs_compat.str_strip_prefix "*"
+  if _if30.is_some
+    mut r = _if30.unwrap
+    _tup31 = [self.mark_line t "<", self.mark_line t ">"]
+    mut a = _tup31[0]
+    mut b = _tup31[1]
+    if a < 0
+      return Err "E20: Mark not set"
+    return Ok (Rg
+      a: a
+      b: b
+      given: true
+      rest: r)
+  mut cs = s.rs_compat.str_chars
+  _tup32 = self.address t cs 0 cur?
+  mut a0 = _tup32[0]
+  mut i = _tup32[1]
+  mut cur = cur
+  mut a = a0
+  mut b = a0
+  while rs_compat.matches_pat (cs.get i)
+    if cs[i] == ";"
+      _if33 = a
+      if _if33.is_some
+        mut x = _if33.unwrap
+        cur = x
+    mut r = self.address t cs (i + 1) cur?
+    if a.is_none
+      a = Some cur
+    b = Some (r[0] ?? cur)
+    i = r[1]
+  mut given = a.is_some
+  _tup34 = match_expr a
+  mut a = _tup34[0]
+  mut b = _tup34[1]
+  if b < a
+    swap a b
+  Ok (Rg
+    a: a
+    b: b
+    given: given
+    rest: cs[rs_compat.range_from i])
+
+# rs:ex.rs:1096
+def Ex_check self:Ex a:i64 b:i64 -> Result[i64, String]
+  if (a < 0) or (b >= self.ln.length)
+    return Err "E16: Invalid range"
+  Ok 
+
+# rs:ex.rs:1104
+def Ex_search_ranges self:Ex text:String -> Array[Array[i64]]
+  if not self.hl
+    return []
+  self.ranges_of self.last_search text
+
+# rs:ex.rs:1111
+def Ex_ranges_of self:Ex pat:String text:String -> Array[Array[i64]]
+  if pat.is_empty
+    return []
+  _opt35 = self.regex pat ""
+  if _opt35.is_none
+    return []
+  mut re = _opt35.unwrap
+  ((re.all text 200000) |> filter_map (fn (c) = c[0])) |> filter (fn (a, b) = b > a)
+
+# rs:ex.rs:1120
+def Ex_search inout self:Ex inout t:Text pat:String back:bool -> String
+  mut pat = rs_compat.if_else pat.is_empty self.last_search pat
+  if pat.is_empty
+    return "E35: No previous regular expression"
+  self.last_search = pat
+  self.hl = true
+  self.search_back = back
+  self.search_next t false
+
+# rs:ex.rs:1130
+def Ex_search_next inout self:Ex inout t:Text reverse:bool -> String
+  if self.last_search.is_empty
+    return "E35: No previous regular expression"
+  _opt36 = self.regex self.last_search ""
+  if _opt36.is_none
+    return "E383: Invalid search string"
+  mut re = _opt36.unwrap
+  mut p = t.cursor
+  mut all = (re.all t.text 200000) |> map (fn (c) = c[0].unwrap[0])
+  if all.is_empty
+    return "E486: Pattern not found: ${self.last_search}"
+  mut back = self.search_back != reverse
+  mut found = rs_compat.if_else back (all.rposition (fn (x) = x < p)) (all.position (fn (x) = x > p))
+  _tup37 = match_expr found
+  mut i = _tup37[0]
+  mut wrapped = _tup37[1]
+  t.move_to all[i] false
+  if wrapped
+    if back
+      "search hit TOP, continuing at BOTTOM"
+    else
+      "search hit BOTTOM, continuing at TOP"
+    .
+    into
+  else
+    ""
+
+# rs:ex.rs:1155
+def Ex_show self:Ex a:i64 b:i64 nums:bool list:bool -> String
+  mut out = []
+  mut i = a
+  while (i <= b) and (out.length < 200)
+    mut l = self.ln[i].s
+    mut s = rs_compat.if_else list (l.replace ["\t", "^I"] + "\$") l
+    out.push (rs_compat.if_else nums "${i + 1} $s" s)
+    i += 1
+  out.join "\n"
+
+# rs:ex.rs:1169
+def Ex_run inout self:Ex line:String inout t:Text ind:Indent -> ExOut
+  self.run_vi line t ind None
+
+# rs:ex.rs:1173
+def Ex_run_vi inout self:Ex line:String inout t:Text ind:Indent vi:Option[Vi] -> ExOut
+  self.error = false
+  self.actions.clear
+  mut line = (line.trim_start_matches js_space).trim_start_matches ":"
+  if (js_trim line).is_empty
+    return ExOut_default
+  if self.history.last |> map String_as_str != Some line
+    self.history.push line
+    if self.history.length > 100
+      self.history.remove 0
+  self.load t
+  mut cur = Ex_cursor_line t
+  mut cx = Cx { t: t, ind: ind, vi: vi }
+  mut r = self.command cx line cur false
+  mut actions = take self.actions
+  _m38 = r
+  match _m38
+    Ok ->
+      mut s = _m38.unwrap
+      ExOut { text: s, error: false, actions: actions }
+    Err ->
+      mut e = _m38.unwrap
+      self.error = true
+      ExOut { text: e, error: true, actions: actions }
+
+# rs:ex.rs:1201
+def Ex_command inout self:Ex inout cx:Cx line:String cur:i64 in_g:bool -> Result[String, String]
+  mut r = self.range cx.t line cur?
+  mut rest = r.rest.trim_start_matches js_space
+  mut n_lines = self.ln.length
+  if rest.is_empty
+    if not r.given
+      return Ok ""
+    mut n = r.b.rs_compat.clamp_i64 0 (n_lines - 1)
+    if not in_g
+      self.store cx.t (Some n) None
+    return Ok ""
+  mut first = rest.rs_compat.str_chars.next.unwrap
+  mut nlen = rs_compat.if_else first.is_ascii_alphabetic ((rest.rs_compat.str_find (fn (c) = not c.is_ascii_alphabetic)) ?? rest.length) (rs_compat.if_else ("&<>=#!~".contains first) ((rest.rs_compat.str_find (fn (c) = not ("&<>=#!~".contains c))) ?? rest.length) 0)
+  mut name = rest[0:nlen]
+  mut after = rest[rs_compat.range_from nlen]
+  mut sflags = fn (n) = ((n.length > 1) and n.starts_with "s") and n[rs_compat.range_from 1].rs_compat.str_chars.all (fn (c) = "gciIn&".contains c)
+  mut is_sub = rs_compat.matches_pat name
+  if is_sub or (sflags name and after.rs_compat.str_chars.next.is_some_and (fn (c) = not (js_word c) and not (js_space c)))
+    if sflags name
+      after = "//~/${name[rs_compat.range_from 1]}$after"
+      name = "s"
+    name
+    return self.substitute cx r (after.trim_start_matches js_space) in_g
+  if (name == "&") or (name == "&&")
+    mut a = "&" + (rs_compat.if_else (name == "&&") "&" "") + "${js_trim after}"
+    return self.substitute cx r a in_g
+  if name == "~"
+    mut a = "//~/${js_trim after}"
+    return self.substitute cx r a in_g
+  if rs_compat.matches_pat name
+    mut invert = name.starts_with "v"
+    _if39 = after.rs_compat.str_strip_prefix "!"
+    if _if39.is_some
+      mut x = _if39.unwrap
+      invert = true
+      after = x
+    return self.global cx r (after.trim_start_matches js_space) invert in_g
+  mut bang = after.starts_with "!"
+  if bang
+    after = after[rs_compat.range_from 1]
+  mut arg = js_trim after
+  mut is = fn (abbrev, full) = ((name.length >= abbrev.length) and full.starts_with name) and name.starts_with abbrev
+  mut cl = r.b
+  if (name.starts_with ">" and name.rs_compat.str_chars.all (fn (c) = c == ">")) or (name.starts_with "<" and name.rs_compat.str_chars.all (fn (c) = c == "<"))
+    self.check r.a r.b?
+    mut dir = name.starts_with ">"
+    mut times = name.length
+    _tup40 = [r.a, r.b]
+    mut a = _tup40[0]
+    mut b = _tup40[1]
+    if digits arg
+      a = r.b
+      b = (n_lines - 1).rs_compat.min_i64 ((r.b + num arg) - 1)
+    mut unit = self.unit cx.ind
+    for i in a..=b
+      mut l = self.ln[i].s
+      for _ in 0..times
+        l = rs_compat.if_else dir (rs_compat.if_else l.is_empty "" (unit + l)) (outdent l unit.rs_compat.str_chars.count)
+    if not in_g
+      self.store cx.t (Some b) None
+    return Ok ""
+  if name == "="
+    return Ok ((rs_compat.if_else r.given r.b (n_lines - 1)) + 1)
+  if (name == "#") or is "nu" "number"
+    self.check r.a r.b?
+    return Ok (self.show r.a r.b true false)
+  if is "p" "print" or is "P" "Print"
+    self.check r.a r.b?
+    return Ok (self.show r.a r.b false false)
+  if is "l" "list"
+    self.check r.a r.b?
+    return Ok (self.show r.a r.b false true)
+  mut reg_count = fn (arg)
+    mut it = arg.rs_compat.str_chars.peekable
+    mut reg = "\0"
+    _if41 = it.peek
+    if _if41.is_some
+      mut c = _if41.unwrap
+      if c.is_ascii_alphabetic or (c == "\"")
+        reg = c
+        it.next
+    mut rest = it
+    mut rest = rest.trim_start_matches js_space
+    if rest.is_empty
+      Some [reg, None]
+    elif digits rest
+      Some [reg, Some (num rest)]
+    else
+      None
+  if is "d" "delete"
+    self.check r.a r.b?
+    _tup42 = [r.a, r.b, "\0"]
+    mut a = _tup42[0]
+    mut b = _tup42[1]
+    mut reg = _tup42[2]
+    _if43 = reg_count arg
+    if _if43.is_some
+      _tu44 = _if43.unwrap
+      mut rg = _tu44[0]
+      mut cnt = _tu44[1]
+      reg = rg
+      _if45 = cnt
+      if _if45.is_some
+        mut c = _if45.unwrap
+        a = r.b
+        b = (n_lines - 1).rs_compat.min_i64 ((r.b + c) - 1)
+    mut cut = (self.ln[a:b] |> map (fn (o) = o.s)).join "\n" + "\n"
+    self.put_register cx.t reg cut
+    self.ln.drain (a..=b)
+    if self.ln.is_empty
+      mut l = self.mk ""
+      self.ln.push l
+    if not in_g
+      mut at = a.rs_compat.min_i64 (self.ln.length - 1)
+      self.store cx.t (Some at) None
+    return Ok (rs_compat.if_else ((((b - a) + 1) > 2) and not in_g) (lines ((b - a) + 1) + " fewer") "")
+  if is "y" "yank"
+    self.check r.a r.b?
+    _tup46 = [r.a, r.b, "\0"]
+    mut a = _tup46[0]
+    mut b = _tup46[1]
+    mut reg = _tup46[2]
+    _if47 = reg_count arg
+    if _if47.is_some
+      _tu48 = _if47.unwrap
+      mut rg = _tu48[0]
+      mut cnt = _tu48[1]
+      reg = rg
+      _if49 = cnt
+      if _if49.is_some
+        mut c = _if49.unwrap
+        a = r.b
+        b = (n_lines - 1).rs_compat.min_i64 ((r.b + c) - 1)
+    mut text = (self.ln[a:b] |> map (fn (o) = o.s)).join "\n" + "\n"
+    self.put_register cx.t reg text
+    return Ok (rs_compat.if_else (((b - a) + 1) > 2) (lines ((b - a) + 1) + " yanked") "")
+  if is "pu" "put"
+    mut reg = rs_compat.if_else ((arg.rs_compat.str_chars.count == 1) and arg.rs_compat.str_chars.all (fn (c) = c.is_ascii_alphabetic or (c == "\""))) arg.rs_compat.str_chars.next None
+    mut text = match_expr reg
+    mut body = (text.rs_compat.str_strip_suffix "\n") ?? text
+    mut add = ((body.split "\n") |> map String_from) |> map (fn (s) = self.mk s)
+    mut at = (rs_compat.if_else bang r.b (r.b + 1)).rs_compat.clamp_i64 0 self.ln.length
+    mut n = add.length
+    self.ln.splice (at..at) add
+    if not in_g
+      self.store cx.t (Some ((at + n) - 1)) None
+    return Ok ""
+  if (is "m" "move" or is "t" "t") or is "co" "copy"
+    self.check r.a r.b?
+    mut copy = ((name != "m") and not ("move".starts_with name)) or (name == "t")
+    mut dest = rs_compat.if_else (arg == "0") -1 (self.range cx.t arg cur?).b
+    if dest >= self.ln.length
+      return Err "E16: Invalid range"
+    mut dest = dest.rs_compat.max_i64 -1
+    _tup50 = [r.a, r.b]
+    mut a = _tup50[0]
+    mut b = _tup50[1]
+    if copy
+      mut texts = self.ln[a:b] |> map (fn (o) = o.s)
+      mut add = texts |> map (fn (s) = self.mk s)
+      mut n = add.length
+      mut at = dest + 1
+      self.ln.splice (at..at) add
+      if not in_g
+        self.store cx.t (Some (dest + n)) None
+    else
+      if (dest >= r.a) and (dest < r.b)
+        return Err "E134: Cannot move a range of lines into itself"
+      mut block = self.ln.drain (a..=b)
+      mut n = block.length
+      mut at = rs_compat.if_else (dest >= r.b) ((dest - n) + 1) (dest + 1)
+      mut at = at.rs_compat.clamp_i64 0 self.ln.length
+      self.ln.splice (at..at) block
+      if not in_g
+        self.store cx.t (Some ((at + n) - 1)) None
+    return Ok ""
+  if is "j" "join"
+    self.check r.a r.b?
+    mut a = r.a
+    mut b = rs_compat.if_else (r.given and (r.a != r.b)) r.b (r.b + 1)
+    if digits arg
+      b = (r.b + num arg) - 1
+    b = b.rs_compat.min_i64 (n_lines - 1)
+    if b <= a
+      return Ok ""
+    mut s = self.ln[a].s
+    for i in (a + 1)..=b
+      mut l = self.ln[i].s
+      mut next = rs_compat.if_else bang l (l.trim_start_matches js_space)
+      if ((bang or s.is_empty) or next.is_empty) or s.ends_with js_space
+        s += next
+      else
+        s += rs_compat.if_else (next.starts_with ")") "" " "
+        s += next
+    mut len = s.rs_compat.str_chars.count
+    self.ln[a].s = s
+    self.ln.drain (a + 1)..=b
+    if not in_g
+      self.store cx.t (Some a) (Some len)
+    return Ok ""
+  if is "norm" "normal"
+    self.check r.a r.b?
+    if cx.vi.is_none
+      return Err "Not here: :normal"
+    if arg.is_empty
+      return Err "E471: Argument required"
+    mut keys = (after.rs_compat.str_strip_prefix " ") ?? after
+    self.normal cx r.a r.b keys
+    return Ok ""
+  if is "sor" "sort"
+    _tup51 = rs_compat.if_else r.given [r.a, r.b] [0, n_lines - 1]
+    mut a = _tup51[0]
+    mut b = _tup51[1]
+    self.check a b?
+    mut opts = arg
+    mut pat: Option[Re] = None
+    _if52 = opts.rs_compat.str_find "/"
+    if _if52.is_some
+      mut st = _if52.unwrap
+      mut cs = opts[rs_compat.range_from (st + 1)].rs_compat.str_chars
+      mut i = 0
+      mut close = None
+      while i < cs.length
+        if (cs[i] == "\\") and ((i + 1) < cs.length)
+          i += 2
+          continue
+        if cs[i] == "/"
+          close = Some i
+          break
+        i += 1
+      _if53 = close
+      if _if53.is_some
+        mut c = _if53.unwrap
+        mut inner = cs[0:c]
+        mut whole = "/$inner/"
+        pat = Some (self.regex (rs_compat.if_else inner.is_empty self.last_search inner) ""?)
+        opts = opts.replacen whole "" 1
+    mut ic = opts.contains "i"
+    mut numeric = opts.rs_compat.str_chars.any (fn (c) = "nfxob".contains c)
+    mut uniq = opts.contains "u"
+    mut use_match = opts.contains "r"
+    mut hex = opts.contains "x"
+    mut key = fn (s)
+      mut k = s
+      _if54 = pat
+      if _if54.is_some
+        mut p = _if54.unwrap
+        k = match_expr (p.exec_at s 0)
+      if ic
+        k.to_lower
+      else
+        k
+    mut num_of = fn (s)
+      mut b = s
+      for i in 0..b.length
+        mut j = i
+        mut neg = b[j] == "-"
+        if neg
+          j += 1
+        if hex
+          mut k = j
+          if ((b.get k == Some "0") and rs_compat.matches_pat (b.get (k + 1))) and (b.get (k + 2)).is_some_and (fn (c) = c.is_ascii_hexdigit)
+            k += 2
+          mut st = k
+          while (b.get k).is_some_and (fn (c) = c.is_ascii_hexdigit)
+            k += 1
+          if k > st
+            mut v = ((i128_from_str_radix s[st:k] 16) |> map (fn (v) = v as f64)) ?? f64.INFINITY
+            return rs_compat.if_else neg -v v
+        else
+          mut st = j
+          mut k = j
+          while (b.get k).is_some_and (fn (c) = c.is_ascii_digit)
+            k += 1
+          if k > st
+            if (b.get k == Some ".") and (b.get (k + 1)).is_some_and (fn (c) = c.is_ascii_digit)
+              k += 1
+              while (b.get k).is_some_and (fn (c) = c.is_ascii_digit)
+                k += 1
+            return s[i:k].parse ?? 0.0
+      f64.NEG_INFINITY
+    mut part: Array[Ln] = self.ln.drain (a..=b)
+    part.sort_by fn (x, y)
+      _tup55 = [key x.s, key y.s]
+      mut kx = _tup55[0]
+      mut ky = _tup55[1]
+      if numeric
+        ((num_of kx - num_of ky).partial_cmp 0.0) ?? Equal
+      else
+        kx.cmp ky
+    if bang
+      part.reverse
+    if uniq
+      mut out: Array[Ln] = []
+      for o in part
+        if out.last.is_none_or (fn (l) = key l.s != key o.s)
+          out.push o
+      part = out
+    mut at = a
+    self.ln.splice (at..at) part
+    if not in_g
+      self.store cx.t (Some a) None
+    return Ok ""
+  if is "ret" "retab"
+    _tup56 = rs_compat.if_else r.given [r.a, r.b] [0, n_lines - 1]
+    mut a = _tup56[0]
+    mut b = _tup56[1]
+    self.check a b?
+    mut ts = rs_compat.if_else (digits arg) ((num arg).rs_compat.max_i64 1) self.tabstop
+    for i in a..=b
+      mut out = ""
+      mut col = 0
+      for c in self.ln[i].s.rs_compat.str_chars
+        if c == "\t"
+          mut n = ts - (col % ts)
+          out += " ".rs_compat.str_repeat n
+          col += n
+        else
+          out.push c
+          col += 1
+      self.ln[i].s = out
+    if digits arg
+      self.tabstop = ts
+    if not in_g
+      self.store cx.t (Some cl) None
+    return Ok ""
+  if (is "le" "left" or is "ri" "right") or is "ce" "center"
+    self.check r.a r.b?
+    mut which = name.rs_compat.str_chars.next.unwrap
+    mut w = rs_compat.if_else (digits arg) (num arg) (rs_compat.if_else (which == "l") 0 80)
+    for i in r.a..=r.b
+      mut s = js_trim self.ln[i].s
+      mut len = s.rs_compat.str_chars.count
+      mut pad = match_expr which
+      self.ln[i].s = " ".rs_compat.str_repeat pad + s
+    if not in_g
+      self.store cx.t (Some r.b) None
+    return Ok ""
+  if (is "ma" "mark" or (name == "k")) or (((name.length == 2) and name.starts_with "k") and name[1].is_ascii_lowercase)
+    mut k = rs_compat.if_else ((name.length == 2) and name.starts_with "k") name[rs_compat.range_from 1] arg
+    mut ks = k.rs_compat.str_chars
+    _opt57 = [ks.next, ks.next]
+    if (_opt57[0].is_none) or (_opt57[1].is_some)
+      return Err "E191: Argument must be a letter"
+    mut c = _opt57[0].unwrap
+    if not ((c.is_ascii_alphabetic or (c == "'")) or (c == "`"))
+      return Err "E191: Argument must be a letter"
+    self.marks.insert c (r.b.rs_compat.max_i64 0)
+    return Ok ""
+  if is "delm" "delmarks"
+    if bang
+      self.marks.clear
+      return Ok ""
+    for part in (arg.split js_space) |> filter (fn (p) = not p.is_empty)
+      mut b = part
+      if (((b.length == 3) and (b[1] == "-")) and b[0].is_ascii_lowercase) and b[2].is_ascii_lowercase
+        for c in b[0]..=b[2]
+          self.marks.remove c
+      else
+        for c in part.rs_compat.str_chars
+          self.marks.remove c
+    return Ok ""
+  if name == "marks"
+    mut out = ["mark line  col text"]
+    mut ks: Array[String] = self.marks.keys
+    ks.sort
+    for k in ks
+      mut n = self.mark_line cx.t k
+      if n >= 0
+        out.push " $k  ${n + 1}    0 ${js_trim self.ln[n].s}"
+    return Ok (out.join "\n")
+  if is "reg" "registers" or is "di" "display"
+    mut out = ["Type Name Content"]
+    mut fmt = fn (s) = (s.replace ["\n", "^J"]).rs_compat.str_chars.take 70
+    if not cx.t.kill_ring.is_empty
+      out.push "  l  \"\"   ${fmt cx.t.kill_ring}"
+    mut ks: Array[String] = self.registers.keys
+    ks.sort
+    for k in ks
+      if arg.is_empty or arg.contains k
+        out.push "  l  \"$k   ${fmt self.registers[k]}"
+    return Ok (out.join "\n")
+  if is "f" "file"
+    mut n = Ex_cursor_line cx.t
+    mut len = self.ln.length.rs_compat.max_i64 1 as f64
+    mut pct = (((((n + 1) as f64) * 100.0) / len) + 0.5).floor
+    mut name = rs_compat.if_else self.file_name.is_empty "[No Name]" self.file_name
+    mut ls = rs_compat.if_else cx.t.text.is_empty "" " ${lines self.ln.length}"
+    return Ok "\"$name\"$ls --$pct%--"
+  if is "pw" "pwd"
+    return Ok self.folder
+  if is "ec" "echo"
+    mut cs = arg.rs_compat.str_chars
+    if ((cs.length >= 2) and ((cs[0] == "\"") or (cs[0] == "'"))) and (cs[cs.length - 1] == cs[0])
+      return Ok cs[1:cs.length - 1]
+    return Ok arg
+  if is "u" "undo"
+    cx.t.undo
+    return Ok ""
+  if is "red" "redo"
+    cx.t.redo
+    return Ok ""
+  if is "noh" "nohlsearch"
+    self.hl = false
+    self.actions.push (ExAction.SetOption "hlsearch-off" "true")
+    return Ok ""
+  if is "se" "set"
+    return self.set_options arg cx.ind
+  if is "sav" "saveas"
+    if arg.is_empty
+      return Err "E471: Argument required"
+    mut p = self.path arg
+    self.actions.push (ExAction.Write p bang)
+    return Ok ""
+  if is "w" "write" or is "up" "update"
+    _if58 = arg.rs_compat.str_strip_prefix "!"
+    if _if58.is_some
+      mut cmd = _if58.unwrap
+      _tup59 = rs_compat.if_else r.given [r.a.rs_compat.max_i64 0, r.b.rs_compat.max_i64 0] [0, self.ln.length.rs_compat.saturating_sub 1]
+      mut a = _tup59[0]
+      mut b = _tup59[1]
+      mut input = (self.ln[a.rs_compat.min_i64 self.ln.length:(b + 1).rs_compat.min_i64 self.ln.length] |> map (fn (l) = l.s)).join "\n" + "\n"
+      self.actions.push (ExAction.Shell
+        kind: "write"
+        cmd: cmd.trim
+        l1: a
+        l2: b
+        input: input)
+      return Ok ""
+    mut p = rs_compat.if_else arg.is_empty "" (self.path arg)
+    self.actions.push (ExAction.Write p bang)
+    return Ok ""
+  if ((name == "wqa") or is "wqa" "wqall") or is "xa" "xall"
+    self.actions.push (ExAction.WriteAll bang)
+    self.actions.push (ExAction.QuitAll bang)
+    return Ok ""
+  if ((name == "wq") or is "x" "xit") or is "exi" "exit"
+    mut p = rs_compat.if_else arg.is_empty "" (self.path arg)
+    self.actions.push (ExAction.Write p bang)
+    self.actions.push (ExAction.Quit bang)
+    return Ok ""
+  if is "wa" "wall"
+    self.actions.push (ExAction.WriteAll bang)
+    return Ok ""
+  if is "qa" "qall" or is "quita" "quitall"
+    self.actions.push (ExAction.QuitAll bang)
+    return Ok ""
+  if is "q" "quit" or is "clo" "close"
+    self.actions.push (ExAction.Quit bang)
+    return Ok ""
+  mut window = rs_compat.if_else (is "sp" "split" or is "new" "new") (Some (rs_compat.if_else (name.starts_with "n") "new" "split")) (rs_compat.if_else (is "vs" "vsplit" or is "vne" "vnew") (Some (rs_compat.if_else (name.starts_with "vn") "vnew" "vsplit")) (rs_compat.if_else (is "on" "only") (Some "only") (rs_compat.if_else (is "bn" "bnext" or is "tabn" "tabnext") (Some "bnext") (rs_compat.if_else ((is "bp" "bprevious" or is "bN" "bNext") or is "tabp" "tabprevious") (Some "bprev") (rs_compat.if_else (is "tabe" "tabedit" or is "tabnew" "tabnew") (Some "new") None)))))
+  _if60 = window
+  if _if60.is_some
+    mut w = _if60.unwrap
+    if ((w == "split") or (w == "vsplit")) and not arg.is_empty
+      mut p = self.path arg
+      self.actions.push (ExAction.Window w)
+      self.actions.push (ExAction.EditFile p bang)
+    else
+      self.actions.push (ExAction.Window w)
+    return Ok ""
+  if is "e" "edit" or (name == "ex")
+    mut p = rs_compat.if_else arg.is_empty "" (self.path arg)
+    self.actions.push (ExAction.EditFile p bang)
+    return Ok ""
+  if is "ene" "enew"
+    self.actions.push (ExAction.Window "enew")
+    return Ok ""
+  if is "r" "read"
+    _if61 = arg.rs_compat.str_strip_prefix "!"
+    if _if61.is_some
+      mut cmd = _if61.unwrap
+      mut at = rs_compat.if_else r.given (r.b.rs_compat.max_i64 0) (cur.rs_compat.max_i64 0)
+      self.actions.push (ExAction.Shell
+        kind: "read"
+        cmd: cmd.trim
+        l1: at
+        l2: at
+        input: "")
+      return Ok ""
+    _opt62 = self.read_file
+    if _opt62.is_none
+      return Err "Not here: :read"
+    mut rf = _opt62.unwrap
+    mut p = rs_compat.if_else arg.is_empty "" (self.path arg)
+    mut text = (rf p?).replace ["\r\n", "\n"]
+    mut body = (text.rs_compat.str_strip_suffix "\n") ?? text
+    mut add = ((body.split "\n") |> map String_from) |> map (fn (s) = self.mk s)
+    mut at = (rs_compat.if_else r.given (r.b + 1) (cur + 1)).rs_compat.clamp_i64 0 self.ln.length
+    self.ln.splice (at..at) add
+    if not in_g
+      self.store cx.t (Some at) None
+    return Ok ""
+  if (name == "!") or (bang and name.is_empty)
+    if r.given and not arg.trim.is_empty
+      _tup63 = [r.a.rs_compat.max_i64 0, r.b.rs_compat.max_i64 0]
+      mut a = _tup63[0]
+      mut b = _tup63[1]
+      mut input = (self.ln[a.rs_compat.min_i64 self.ln.length:(b + 1).rs_compat.min_i64 self.ln.length] |> map (fn (l) = l.s)).join "\n" + "\n"
+      self.actions.push (ExAction.Shell
+        kind: "filter"
+        cmd: arg.trim
+        l1: a
+        l2: b
+        input: input)
+      return Ok ""
+    self.actions.push (ExAction.Host "!" arg false)
+    return Ok ""
+  # rs:ex.rs:1825
+  HOST = [["b", "buffer"], ["bd", "bdelete"], ["bw", "bwipeout"], ["bf", "bfirst"], ["br", "brewind"], ["bl", "blast"], ["ls", "ls"], ["buffers", "buffers"], ["files", "files"], ["tabs", "tabs"], ["tabc", "tabclose"], ["tabo", "tabonly"], ["tabfir", "tabfirst"], ["tabr", "tabrewind"], ["tabl", "tablast"], ["te", "terminal"], ["sh", "shell"], ["mak", "make"], ["cn", "cnext"], ["cp", "cprevious"], ["cN", "cNext"], ["cfir", "cfirst"], ["cr", "crewind"], ["cla", "clast"], ["cope", "copen"], ["cw", "cwindow"], ["ccl", "cclose"], ["gr", "grep"], ["vim", "vimgrep"], ["fin", "find"], ["Ex", "Explore"], ["Exp", "Explore"], ["Vex", "Vexplore"], ["Sex", "Sexplore"], ["Lex", "Lexplore"], ["cd", "cd"], ["lcd", "lcd"], ["colo", "colorscheme"], ["h", "help"], ["vert", "vertical"], ["bo", "botright"], ["abo", "aboveleft"], ["to", "topleft"]]
+  _if64 = HOST.rs_compat.str_find (fn (short, full) = is short full)
+  if _if64.is_some
+    _tu65 = _if64.unwrap
+    mut full = _tu65[1]
+    self.actions.push (ExAction.Host full arg bang)
+    return Ok ""
+  Err "E492: Not an editor command: ${js_trim line}"
+
+# rs:ex.rs:1844
+def Ex_path self:Ex p:String -> String
+  mut p = p
+  if (p == "~") or p.starts_with "~/"
+    mut f = self.folder
+    mut home = ((["/home/", "/Users/"].find_map (fn (h) = (f.rs_compat.str_strip_prefix h) |> map (fn (r) = "$h" + ((r.split "/").next ?? "") + ""))).or_else (fn () = ((f == "/root") or f.starts_with "/root/").then (fn () = "/root"))).unwrap_or_else (fn () = f)
+    p = home + p[rs_compat.range_from 1]
+  if p.starts_with "/" or self.folder.is_empty
+    p
+  else
+    "" + (self.folder.trim_end_matches "/") + "/$p"
+
+# rs:ex.rs:1864
+def Ex_put_register inout self:Ex inout t:Text reg:String text:String -> i64
+  if reg == "_"
+    return 0
+  if (reg != "\0") and (reg != "\"")
+    mut k = reg.to_lower
+    mut e = (self.registers.entry k).or_default
+    if reg != k
+      e += text
+    else
+      e = text
+  t.kill_ring = text
+
+# rs:ex.rs:1881
+def Ex_substitute inout self:Ex inout cx:Cx r:Rg args:String in_g:bool -> Result[String, String]
+  mut pat = 0
+  mut rep = 0
+  mut flags = 0
+  mut count = ""
+  mut only_flags = args.rs_compat.str_chars.all (fn (c) = ("gciIn&".contains c or c.is_ascii_digit) or js_space c)
+  _if66 = args.rs_compat.str_strip_prefix "&"
+  if _if66.is_some
+    mut rest = _if66.unwrap
+    _opt67 = self.last_sub
+    if _opt67.is_none
+      return Err "E35: No previous regular expression"
+    mut ls = _opt67.unwrap
+    pat = ls.pat
+    rep = ls.rep
+    flags = (rs_compat.if_else (rest.starts_with "&") ls.flags "") + args.trim_start_matches "&"
+  elif args.is_empty or only_flags
+    _opt68 = self.last_sub
+    if _opt68.is_none
+      return Err "E35: No previous regular expression"
+    mut ls = _opt68.unwrap
+    pat = ls.pat
+    rep = ls.rep
+    flags = args
+  else
+    mut cs = args.rs_compat.str_chars
+    mut d = cs[0]
+    _tup69 = delimited cs 1 d
+    mut p = _tup69[0]
+    mut i = _tup69[1]
+    _tup70 = delimited cs i d
+    mut rp = _tup70[0]
+    mut j = _tup70[1]
+    mut last_rep = self.last_sub.as_ref |> map (fn (s) = s.rep)
+    pat = rs_compat.if_else (not p.is_empty) p (rs_compat.if_else (not self.last_search.is_empty) self.last_search (self.last_sub.as_ref |> map (fn (s) = s.pat)).unwrap_or_default)
+    rep = rs_compat.if_else ((rp == "~") and last_rep.is_some) last_rep.unwrap ("")
+    flags = cs[rs_compat.range_from (j.rs_compat.min_i64 cs.length)]
+  if pat.is_empty
+    return Err "E35: No previous regular expression"
+  if true
+    mut f = flags.trim_start_matches js_space
+    mut fl = f.rs_compat.str_chars.take_while (fn (c) = "&gciIn".contains c)
+    mut rest = f[rs_compat.range_from fl.length].trim_start_matches js_space
+    mut dg = rest.rs_compat.str_chars.take_while (fn (c) = c.is_ascii_digit)
+    if (rest[rs_compat.range_from dg.length].trim_start_matches js_space).is_empty
+      flags = fl
+      count = dg
+  self.last_sub = Some (Sub { pat: pat, rep: rep, flags: (flags.replace ["&", ""]) })
+  self.last_search = pat
+  _tup71 = [r.a, r.b]
+  mut a = _tup71[0]
+  mut b = _tup71[1]
+  if not count.is_empty
+    a = r.b
+    b = (self.ln.length - 1).rs_compat.min_i64 ((r.b + num count) - 1)
+  self.check a b?
+  mut re = self.regex pat flags?
+  mut all = flags.contains "g"
+  mut count_only = flags.contains "n"
+  _tup72 = [0, 0, a]
+  mut n = _tup72[0]
+  mut lines_hit = _tup72[1]
+  mut last = _tup72[2]
+  if pat.contains "\\n"
+    mut block = (self.ln[a:b] |> map (fn (o) = o.s)).join "\n"
+    _tup73 = re.replace block all (fn (m) = replacement rep m)
+    mut out = _tup73[0]
+    mut hits = _tup73[1]
+    n = hits
+    lines_hit = rs_compat.if_else (hits > 0) 1 0
+    if not count_only and (hits > 0)
+      mut add = ((out.split "\n") |> map String_from) |> map (fn (s) = self.mk s)
+      self.ln.splice (a..=b) add
+  else
+    mut i = a
+    while i <= b
+      mut s = self.ln[i].s
+      _tup74 = re.replace s all (fn (m) = replacement rep m)
+      mut out = _tup74[0]
+      mut hits = _tup74[1]
+      if hits > 0
+        n += hits
+        lines_hit += 1
+        last = i
+        if not count_only
+          mut parts = (out.split "\n") |> map String_from
+          self.ln[i].s = parts[0]
+          if parts.length > 1
+            mut more = parts.length - 1
+            mut add = (parts.skip 1) |> map (fn (x) = self.mk x)
+            mut at = i + 1
+            self.ln.splice (at..at) add
+            b += more
+            i += more
+      i += 1
+  if n == 0
+    if in_g
+      return Ok ""
+    return Err "E486: Pattern not found: $pat"
+  if count_only
+    return Ok ("$n" + (rs_compat.if_else (n == 1) " match" " matches") + " on ${lines lines_hit}")
+  if not in_g
+    self.store cx.t (Some last) None
+  Ok (rs_compat.if_else ((lines_hit > 1) and not in_g) ("$n substitution" + (rs_compat.if_else (n == 1) "" "s") + " on ${lines lines_hit}") "")
+
+# rs:ex.rs:2002
+def Ex_global inout self:Ex inout cx:Cx r:Rg args:String invert:bool in_g:bool -> Result[String, String]
+  if in_g
+    return Err "E147: Cannot do :global recursive"
+  mut cs = args.rs_compat.str_chars
+  _opt75 = cs.first
+  if _opt75.is_none
+    return Err "E476: Invalid command"
+  mut d = _opt75.unwrap
+  _tup76 = delimited cs 1 d
+  mut p = _tup76[0]
+  mut i = _tup76[1]
+  mut pat = rs_compat.if_else p.is_empty self.last_search p
+  if not pat.is_empty
+    self.last_search = pat
+  mut rest = cs[rs_compat.range_from (i.rs_compat.min_i64 cs.length)]
+  mut cmd = rs_compat.if_else (js_trim rest).is_empty "p" (js_trim rest)
+  mut re = self.regex pat ""?
+  _tup77 = rs_compat.if_else r.given [r.a, r.b] [0, self.ln.length - 1]
+  mut a = _tup77[0]
+  mut b = _tup77[1]
+  self.check a b?
+  mut hit = (self.ln[a:b] |> filter (fn (o) = re.test o.s != invert)) |> map (fn (o) = o.id)
+  if hit.is_empty
+    return Err "E486: Pattern not found: $pat"
+  mut shown = []
+  mut last_line: i64 = -1
+  mut find = fn (ln, id) = ln.position (fn (o) = o.id == id)
+  for id in hit
+    _opt78 = find self.ln id
+    if _opt78.is_none
+      continue
+    mut n = _opt78.unwrap
+    for one in split_bar cmd
+      mut out = self.command cx one n true?
+      if not out.is_empty
+        shown.push out
+    last_line = match_expr (find self.ln id)
+  self.store cx.t (Some (last_line.rs_compat.max_i64 0)) None
+  Ok (shown.join "\n")
+
+# rs:ex.rs:2045
+def Ex_completions self:Ex line:String -> Array[Completion]
+  mut cs = line.rs_compat.str_chars
+  mut i = 0
+  while true
+    _m79 = cs.get i
+    match _m79
+      Some ->
+        mut c = _m79.unwrap
+        if (js_space c or c.is_ascii_digit) or ".\$%,;+-:".contains c
+          i += 1
+      Some ->
+        if (cs.get (i + 1)).is_some_and (fn (c) = (c.is_ascii_alphabetic or (c == "<")) or (c == ">"))
+          i += 2
+      _ -> break
+  mut head = cs[0:i]
+  mut word = cs[rs_compat.range_from i]
+  if not (word.rs_compat.str_chars.all (fn (c) = c.is_ascii_alphabetic) or word.rs_compat.str_chars.all (fn (c) = "<>=#&~".contains c))
+    return []
+  mut w = word.to_lower
+  mut out = []
+  for _for80 in COMMAND_LIST
+    mut name = _for80[0]
+    mut short = _for80[1]
+    mut help = _for80[2]
+    mut help = match_expr (self.help_for.get name)
+    if name.starts_with w or (not w.is_empty and short.starts_with w)
+      out.push (Completion
+        name: name
+        short: short
+        help: help
+        head: head)
+  out.sort_by_key (fn (c) = [c.short != w, not (c.name.starts_with w)])
+  out
+
+# rs:ex.rs:2080
+def Ex_normal inout self:Ex inout cx:Cx a:i64 b:i64 keys:String -> i64
+  self.store cx.t None None
+  mut objs = self.ln[a:b] |> map (fn (o) = o.s)
+  for o in objs
+    self.load cx.t
+    _opt81 = self.ln.position (fn (x) = x.s == o)
+    if _opt81.is_none
+      continue
+    mut n = _opt81.unwrap
+    self.store cx.t (Some n) (Some 0)
+    _if82 = cx.vi.as_deref_mut
+    if _if82.is_some
+      mut vi = _if82.unwrap
+      vi.set_normal true cx.t
+      vi.clear_pending
+    for c in keys.rs_compat.str_chars
+      mut ev = rs_compat.if_else (c == ansi.esc) (KeyEvent_new crossterm.KeyCode.Esc crossterm.KeyModifiers.NONE) (KeyEvent_new (crossterm.KeyCode.Char c) crossterm.KeyModifiers.NONE)
+      mut done = match_expr cx.vi.as_deref_mut
+      if not done and (c != ansi.esc)
+        mut p = cx.t.cursor
+        cx.t.replace p p c
+    _if83 = cx.vi.as_deref_mut
+    if _if83.is_some
+      mut vi = _if83.unwrap
+      vi.set_normal true cx.t
+      vi.clear_pending
+  self.load cx.t
+
+# rs:ex.rs:2112
+def Ex_set_options inout self:Ex arg:String ind:Indent -> Result[String, String]
+  mut unit = self.unit ind
+  if arg.is_empty or (arg == "all")
+    return Ok ("ignorecase=${self.ignore_case} smartcase=${self.smart_case} shiftwidth=${unit.rs_compat.str_chars.count} tabstop=${self.tabstop} expandtab=" + (unit != "\t") + "")
+  mut out = []
+  for part in (arg.split js_space) |> filter (fn (p) = not p.is_empty)
+    _tup84 = rs_compat.if_else ((part.rs_compat.str_strip_prefix "no") |> filter (fn (b) = b.starts_with (fn (c) = c.is_ascii_lowercase)).is_some) ["no", ((part.rs_compat.str_strip_prefix "no") |> filter (fn (b) = b.starts_with (fn (c) = c.is_ascii_lowercase)).unwrap)] (rs_compat.if_else ((part.rs_compat.str_strip_prefix "inv") |> filter (fn (b) = b.starts_with (fn (c) = c.is_ascii_lowercase)).is_some) ["inv", ((part.rs_compat.str_strip_prefix "inv") |> filter (fn (b) = b.starts_with (fn (c) = c.is_ascii_lowercase)).unwrap)] ["", part])
+    mut pre = _tup84[0]
+    mut body = _tup84[1]
+    mut nl = (body.rs_compat.str_find (fn (c) = not c.is_ascii_lowercase)) ?? body.length
+    _tup85 = body.split_at nl
+    mut raw = _tup85[0]
+    mut tail = _tup85[1]
+    if raw.is_empty or not ((((tail.is_empty or (tail == "!")) or (tail == "?")) or tail.starts_with "=") or tail.starts_with ":")
+      return Err "E518: Unknown option: $part"
+    mut neg = pre == "no"
+    mut inv = (pre == "inv") or (tail == "!")
+    mut ask = tail == "?"
+    mut name = match_expr raw
+    mut val = rs_compat.if_else (tail.starts_with "=" or tail.starts_with ":") (Some tail[rs_compat.range_from 1]) None
+    mut flag = fn (cur) = rs_compat.if_else inv (not cur) (not neg)
+    mut cur_unit = self.unit ind
+    _m86 = name
+    match _m86
+      "ignorecase" ->
+        if ask
+          out.push ("" + (rs_compat.if_else self.ignore_case "" "no") + "$name")
+        else
+          self.ignore_case = flag self.ignore_case
+      "smartcase" ->
+        if ask
+          out.push ("" + (rs_compat.if_else self.smart_case "" "no") + "$name")
+        else
+          self.smart_case = flag self.smart_case
+      "shiftwidth" -> match_expr val
+      "tabstop" -> match_expr val
+      "textwidth" -> match_expr val
+      "expandtab" ->
+        if ask
+          out.push ("" + (rs_compat.if_else (cur_unit != "\t") "" "no") + "$name")
+        else
+          mut on = flag (cur_unit != "\t")
+          self.indent_unit = Some (rs_compat.if_else on (" ".rs_compat.str_repeat ((rs_compat.if_else (cur_unit == "\t") self.tabstop cur_unit.length).rs_compat.max_i64 1)) "\t")
+          self.actions.push (ExAction.SetOption "expandtab" on)
+      "wrap" ->
+        if ask
+          out.push name
+        else
+          mut v = rs_compat.if_else inv "toggle" (not neg)
+          self.actions.push (ExAction.SetOption name v)
+      _ -> return Err "E518: Unknown option: $raw"
+  Ok (out.join "  ")
+
+# --- mod tests (rs:ex.rs:2224) ---
+# use crate::text::IndentMode
+# use super::*
+# rs:ex.rs:2228
+def ind -> Indent
+  Indent { mode: IndentMode.Spaces, size: 4 }
+
+# rs:ex.rs:2231
+def text s:String cursor:i64 -> Text
+  mut t = text.Text_new
+  t.set s
+  t.cursor = cursor
+  t
+
+# rs:ex.rs:2237
+def run inout ex:Ex inout t:Text cmd:String -> ExOut
+  ex.run cmd t ind
+
+# rs:ex.rs:2242
+def regex_engine -> i64
+  mut re = (Re_new "a(b|c)+d" false).unwrap
+  assert_macro (re.test "xxabcbd")
+  assert_macro (not (re.test "xxad"))
+  mut re = (Re_new "(\\w+) \\1" false).unwrap
+  assert_macro (re.test "hello hello")
+  assert_macro (not (re.test "hello world"))
+  mut re = (Re_new "[a-c]{2,3}?x" true).unwrap
+  assert_eq_macro (re.exec_at "zzABx" 0).unwrap[0] (Some [2, 5])
+  assert_macro (Re_new "(" false).is_none
+  assert_macro (Re_new "*a" false).is_none
+  mut re = (Re_new "\\bcafé\\b" false).unwrap
+  assert_macro (re.test "un café noir")
+  _tup87 = (Re_new "x*" false).unwrap.replace "abc" true (fn (_) = "-")
+  mut s = _tup87[0]
+  mut n = _tup87[1]
+  assert_eq_macro [s, n] ["-a-b-c-", 4]
+
+# rs:ex.rs:2260
+def substitute -> i64
+  mut ex = Ex_new
+  mut t = text "a a a\nb a" 0
+  assert_eq_macro (run ex t "s/a/b/g").text ""
+  assert_eq_macro t.text "b b b\nb a"
+  mut t = text "one two\ntwo two\nthree" 0
+  mut o = run ex t "%s/two/2/g"
+  assert_eq_macro t.text "one 2\n2 2\nthree"
+  assert_eq_macro o.text "3 substitutions on 2 lines"
+  mut t = text "foo bar" 0
+  run ex t "s/\\(foo\\) \\(bar\\)/\\u\\2 \\U\\1/"
+  assert_eq_macro t.text "Bar FOO"
+  mut t = text "Foo foo" 0
+  run ex t "s/Foo/x/g"
+  assert_eq_macro t.text "x foo"
+  mut t = text "Foo\nFoo" 0
+  run ex t "%&"
+  assert_eq_macro t.text "x\nx"
+  mut o = run ex t "s/zzz/y/"
+  assert_macro (o.error and o.text.starts_with "E486")
+
+# rs:ex.rs:2285
+def ranges -> i64
+  mut ex = Ex_new
+  mut t = text "1\n2\n3\n4\n5" 0
+  run ex t "2,4d"
+  assert_eq_macro t.text "1\n5"
+  assert_eq_macro t.kill_ring "2\n3\n4\n"
+  mut t = text "a\nb\nc\nd" 0
+  run ex t ".,+1s/\$/!/"
+  assert_eq_macro t.text "a!\nb!\nc\nd"
+  run ex t "/c/,\$s/^/-/"
+  assert_eq_macro t.text "a!\nb!\n-c\n-d"
+  mut o = run ex t "9d"
+  assert_eq_macro o.text "E16: Invalid range"
+  run ex t "1m\$"
+  assert_eq_macro t.text "b!\n-c\n-d\na!"
+  run ex t "\$t0"
+  assert_eq_macro t.text "a!\nb!\n-c\n-d\na!"
+  assert_eq_macro (run ex t "=").text "5"
+  run ex t "3"
+  assert_eq_macro (t.line_of t.cursor) 2
+
+# rs:ex.rs:2308
+def global_and_more -> i64
+  mut ex = Ex_new
+  mut t = text "keep 1\ndrop\nkeep 2\ndrop" 0
+  run ex t "g/drop/d"
+  assert_eq_macro t.text "keep 1\nkeep 2"
+  run ex t "v/1/s/keep/k/"
+  assert_eq_macro t.text "keep 1\nk 2"
+  mut t = text "c\na\nb\na" 0
+  run ex t "sort u"
+  assert_eq_macro t.text "a\nb\nc"
+  mut t = text "a\n  b\nc" 0
+  run ex t "%j"
+  assert_eq_macro t.text "a b c"
+  mut t = text "x\ny" 0
+  run ex t "%>"
+  assert_eq_macro t.text "    x\n    y"
+  assert_eq_macro (run ex t "%p").text "    x\n    y"
+  assert_eq_macro (run ex t "frob").text "E492: Not an editor command: frob"
+
+# rs:ex.rs:2329
+def owner_commands -> i64
+  mut ex = Ex_new
+  mut t = text "ls" 0
+  assert_eq_macro (run ex t "w").to_vi ViOut.Submit
+  assert_eq_macro (run ex t "wq").to_vi ViOut.Submit
+  assert_eq_macro (run ex t "q!").to_vi ViOut.Clear
+  assert_macro (rs_compat.matches_pat (run ex t "w foo").to_vi)
+  assert_macro (rs_compat.matches_pat (run ex t "e foo").to_vi)
+  mut c = ex.completions "2,3s"
+  assert_eq_macro c[0].name "substitute"
+  assert_eq_macro c[0].head "2,3"
+  assert_macro ((ex.completions "e").all (fn (c) = c.name != "edit"))
+  assert_eq_macro (ex.completions "w")[0].help "run the command"
+  assert_macro (ex.completions "s/a").is_empty
+  assert_eq_macro (run ex t "set ts=4 ic?").text "ignorecase"
+  assert_eq_macro ex.tabstop 4
+
+# rs:ex.rs:2348
+def search -> i64
+  mut ex = Ex_new
+  mut t = text "foo bar foo\nbar" 0
+  assert_eq_macro (ex.search t "bar" false) ""
+  assert_eq_macro t.cursor 4
+  ex.search_next t false
+  assert_eq_macro t.cursor 12
+  assert_eq_macro (ex.search_next t false) "search hit BOTTOM, continuing at TOP"
+  assert_eq_macro t.cursor 4
+

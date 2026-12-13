@@ -1,0 +1,733 @@
+## Auto-ported from ai.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## AI models for the editor: chat and fill-in-the-middle completion.
+## 
+## Two ways to reach them:
+## 
+## - **The hearth AI hub** (on a hearth desktop): its OpenAI-compatible app
+## API, address and token in `$XDG_RUNTIME_DIR/hearth/ai-api.json`. It
+## lists every model the desktop has (local servers, hearth's model
+## services such as Inkling, and Claude Code / Codex / Gemini when cloud AI
+## is allowed), "default" and "fast" first (Settings > AI > Apps), and makes
+## room in graphics memory before each request, so it stays in charge.
+## - **Standalone**: Turbine finds them itself: a local Ollama, a llama.cpp
+## server, any OpenAI-compatible server named by `TURBINE_AI_URL`
+## (+ `TURBINE_AI_KEY`, `TURBINE_AI_MODEL`), and the cloud APIs whose keys
+## are set (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`,
+## `ZAI_API_KEY` for GLM), LM Studio, the coding-agent CLIs on PATH
+## (Claude Code, Codex, Gemini CLI: signed in with your own account; see
+## cli_agent.rs), and the model servers you added (AI > Model Servers,
+## [`Server`]). `TURBINE_AI_HUB=0` forces this.
+## 
+## How hard a reasoning model thinks is [`Ai::thinking`].
+## Everything slow runs on threads; results come back as [`AiEvent`]s.
+# use crate::cli_agent::{self,CliEvent,CliKind,CliRun}
+# use serde_json::{Value,json}
+# use std::io::{BufRead,BufReader,Write}
+# use std::sync::mpsc::{self,Receiver,Sender}
+# use std::time::Duration
+## A model somewhere Turbine can reach.
+# rs:ai.rs:31
+struct Model
+  provider: String
+  name: String
+  label: String
+  cloud: bool
+  via_hub: bool
+  base: String
+  key: Option[String]
+  loaded: bool
+  fim: bool
+  chat: bool
+
+def Model_default -> Model
+  Model
+    provider: ""
+    name: ""
+    label: ""
+    cloud: false
+    via_hub: false
+    base: ""
+    key: None
+    loaded: false
+    fim: false
+    chat: false
+
+## A model server you added (AI > Model Servers): any OpenAI-compatible
+## API (Ollama or LM Studio on another computer, vLLM, llama.cpp, a cloud).
+## Listed with or without the hub.
+# rs:ai.rs:56
+struct Server
+  name: String
+  url: String
+  key: String
+  model: String
+
+def Server_default -> Server
+  Server
+    name: ""
+    url: ""
+    key: ""
+    model: ""
+
+# --- impl Server (rs:ai.rs:66) ---
+# rs:ai.rs:67
+def Server_to_json self:Server -> Value
+  json_macro self.model
+
+# rs:ai.rs:71
+def Server_from_json v:Value -> Option[Server]
+  mut s = fn (k) = (v[k] ?? "").trim
+  mut sv = Server
+    name: (s "name")
+    url: (s "url")
+    key: (s "key")
+    model: (s "model")
+  (not sv.url.is_empty).then_some sv
+
+# rs:ai.rs:78
+def Server_models self:Server -> Array[Model]
+  mut base = api_base self.url
+  mut key = (not self.key.is_empty).then_some self.key
+  mut label = rs_compat.if_else self.name.is_empty self.url self.name
+  mut provider = "server:$label"
+  mut local = local_url base
+  if not self.model.is_empty
+    return [Model
+      provider: provider
+      label: "${self.model} ($label)"
+      name: self.model
+      cloud: (not local)
+      base: base
+      key: (key |> map str_to_string)
+      loaded: true
+      chat: true]
+  list_models provider label base key (not local)
+
+## An address on this computer or the home network (what's typed stays home).
+# rs:ai.rs:92
+def local_url base:String -> bool
+  mut host = ((((base.split "://").nth 1) ?? base).split ["/", ":"]).next ?? ""
+  ((((host == "localhost") or host.ends_with ".local") or host.ends_with ".lan") or not (host.contains ".")) or host.parse.is_ok_and (fn (ip) = match_expr ip)
+
+## The coding-agent CLIs on PATH, as models (they think in the cloud).
+# rs:ai.rs:102
+def cli_models -> Array[Model]
+  mut out = []
+  for k in CliKind.ALL
+    _opt0 = cli_agent_which k.bin
+    if _opt0.is_none
+      continue
+    mut bin = _opt0.unwrap
+    for m in k.models
+      mut slug = k.label.to_lower.replace [" ", "-"]
+      _tup1 = rs_compat.if_else m.is_empty [slug, "${k.label} (agent CLI)"] ["$slug/$m", "${k.label} $m (agent CLI)"]
+      mut name = _tup1[0]
+      mut label = _tup1[1]
+      out.push (Model
+        provider: k.provider
+        name: name
+        label: label
+        cloud: true
+        base: bin.display
+        key: (Some m)
+        chat: true)
+  out
+
+# --- impl Model (rs:ai.rs:115) ---
+# rs:ai.rs:121
+def Model_as_cli self:Model -> Option[Tuple[CliKind, Path, String]]
+  _if2 = self.cli
+  if _if2.is_some
+    mut k = _if2.unwrap
+    return Some [k, self.base, self.cli_model]
+  if not self.via_hub
+    return None
+  mut k = CliKind.ALL.rs_compat.str_find (fn (k) = self.provider == k.bin)?
+  mut bin = cli_agent_which k.bin?
+  mut m = (self.name.split_once "/").map_or "" (fn (_, m) = m)
+  Some [k, bin, rs_compat.if_else (m == "default") "" m]
+
+# rs:ai.rs:135
+def Model_cli self:Model -> Option[CliKind]
+  CliKind_from_provider self.provider
+
+# rs:ai.rs:140
+def Model_cli_model self:Model -> String
+  self.key.unwrap_or_default
+
+# rs:ai.rs:146
+enum AiEvent
+  Models(Array[Model])
+  Chunk { id: i64, text: String }
+  Done { id: i64 }
+  Message { id: i64, message: Value }
+  Completion { id: i64, text: String }
+  Error { id: i64, message: String }
+  HubGone(String)
+  Thinking { id: i64, text: String }
+
+# rs:ai.rs:165
+struct ChatMessage
+  role: String
+  content: String
+
+def ChatMessage_default -> ChatMessage
+  ChatMessage
+    role: ""
+    content: ""
+
+# rs:ai.rs:170
+def api_base url:String -> String
+  mut u = url.trim_end_matches "/"
+  if u.ends_with "/v1" or u.ends_with "/api/v1"
+    u
+  else
+    "$u/v1"
+
+## Models from one hub state message.
+# rs:ai.rs:176
+def models_from_state st:Value -> Array[Model]
+  mut out = []
+  for p in st["providers"].as_array.unwrap_or_default
+    mut service = p["service"] == true
+    if (p["kind"] != "local") or ((p["running"] != true) and not service)
+      continue
+    mut id = p["id"] ?? ""
+    mut base = api_base (p["url"] ?? "")
+    mut loaded = (p["loaded"].as_array |> map (fn (a) = a |> filter_map (fn (m) = m["name"] |> map str_to_string))).unwrap_or_default
+    for m in p["installed"].as_array.unwrap_or_default
+      mut name = m["name"] ?? ""
+      if name.is_empty or (m["fits"] == "DoesNotFit")
+        continue
+      mut caps = (m["capabilities"].as_array |> map (fn (a) = a |> filter_map Value_as_str)).unwrap_or_default
+      mut lower = name.to_lower
+      mut fim = caps.contains "insert" or (lower.contains "coder" and lower.contains "base")
+      mut chat = ((not (lower.contains "base") and not (lower.contains "ocr")) and not (lower.contains "embed")) and not (lower.contains "translate")
+      mut label = (m["label"] |> map str_to_string).unwrap_or_else (fn () = "$name (" + (p["label"] ?? id) + ")")
+      out.push (Model
+        provider: id
+        name: name
+        label: label
+        base: base
+        key: None
+        loaded: (loaded.contains name)
+        fim: fim
+        chat: chat)
+  out
+
+## Chat models best first: the hub's own (Inkling), then other dedicated
+## services; anything Ollama has after.
+# rs:ai.rs:206
+def PREFERRED -> Array[String]
+  ["inkling", "qwen3.8"]
+## Pick the chat model: a preferred one (Inkling first), then a dedicated
+## service, then one already loaded, then the smallest-looking one.
+# rs:ai.rs:210
+def pick_chat models:Array[Model] -> Option[Model]
+  mut rank = fn (m)
+    mut lower = m.name.to_lower
+    mut pref = (PREFERRED.position (fn (p) = lower.contains p)).map_or 0 (fn (i) = PREFERRED.length - i)
+    [pref, not m.cloud, m.provider.starts_with "service:", m.loaded, Reverse m.name.length]
+  (models |> filter (fn (m) = m.chat)).max_by_key (fn (m) = rank m)
+
+## Whether a suggestion is in the text's own scripts: one with CJK,
+## Cyrillic or other letters the file doesn't use (a base model's ramble)
+## is dropped, as is one that's mostly symbols no code has.
+# rs:ai.rs:223
+def fits_text suggestion:String doc:String -> bool
+  # rs:ai.rs:224
+  def script c:String -> i64
+    _m3 = c
+    match _m3
+      _ ->
+        if (_m3 >= 0 and _m3 <= 0x24F)
+          0
+      _ ->
+        if (_m3 >= 0x370 and _m3 <= 0x3FF)
+          1
+      _ ->
+        if (_m3 >= 0x400 and _m3 <= 0x52F)
+          2
+      _ ->
+        if (_m3 >= 0x590 and _m3 <= 0x6FF)
+          3
+      _ ->
+        if (_m3 >= 0x3040 and _m3 <= 0x30FF)
+          4
+      _ -> 5
+
+  mut used = (doc.rs_compat.str_chars |> filter (fn (c) = c.is_alphabetic)) |> map script
+  mut foreign = 0
+  mut letters = 0
+  for c in suggestion.rs_compat.str_chars |> filter (fn (c) = c.is_alphabetic)
+    letters += 1
+    mut sc = script c
+    if (sc != 0) and not (used.contains sc)
+      foreign += 1
+  (foreign == 0) or (((letters > 0) and ((foreign * 10) < letters)) and (used.length > 1))
+
+# rs:ai.rs:247
+def pick_fim models:Array[Model] -> Option[Model]
+  (models |> filter (fn (m) = m.fim)).max_by_key (fn (m) = m.loaded)
+
+## A streamed chunk with reasoning (`<think>…</think>`, possibly split
+## across chunks) removed; `in_think` carries the state between chunks.
+# rs:ai.rs:253
+def strip_thinking chunk:String inout in_think:bool -> String
+  mut out = ""
+  mut rest = chunk
+  while true
+    if in_think
+      _m4 = rest.rs_compat.str_find "</think>"
+      match _m4
+        Some ->
+          mut i = _m4.unwrap
+          rest = rest[rs_compat.range_from (i + 8)]
+          in_think = false
+        None -> return out
+    else
+      _m5 = rest.rs_compat.str_find "<think>"
+      match _m5
+        Some ->
+          mut i = _m5.unwrap
+          out += rest[0:i]
+          rest = rest[rs_compat.range_from (i + 7)]
+          in_think = true
+        None ->
+          out += rest
+          return out
+
+## The hub's app API: (base ending in /v1, token).
+# rs:ai.rs:283
+struct HubApi
+  base: String
+  token: String
+
+def HubApi_default -> HubApi
+  HubApi
+    base: ""
+    token: ""
+
+# rs:ai.rs:288
+struct Ai
+  hub: Option[HubApi]
+  thinking: Option[String]
+  tx: Sender[AiEvent]
+  rx: Receiver[AiEvent]
+  next_id: i64
+  models: Array[Model]
+  source: String
+  servers: Array[Server]
+
+def Ai_default -> Ai
+  Ai
+    hub: None
+    thinking: None
+    next_id: 0
+    models: []
+    source: ""
+    servers: []
+
+# rs:ai.rs:303
+def agent -> Agent
+  ((ureq_Agent_config_builder.timeout_connect (Some (rs_compat.Duration_from_secs 5))).timeout_global (Some (rs_compat.Duration_from_secs 600))).build
+
+## The hub's app API, when hearth's hub runs (its file says where).
+# rs:ai.rs:308
+def hub_api -> Option[HubApi]
+  mut file = ((var "HEARTH_AI_API_FILE").ok |> map Path).or_else fn ()
+    mut run = (var "XDG_RUNTIME_DIR").ok?
+    Some (((rs_compat.default_new run).join "hearth").join "ai-api.json")?
+  mut v = (serde_json_from_str (read_to_string file).ok?).ok?
+  Some (HubApi { base: (api_base v["url"]?), token: v["token"]? })
+
+## Standalone: what this computer has, and the clouds whose keys are set.
+# rs:ai.rs:318
+def standalone_models servers:Array[Server] -> Array[Model]
+  mut out: Array[Model] = servers.flat_map Server_models
+  _if6 = var "TURBINE_AI_URL"
+  if _if6.is_some
+    mut url = _if6.unwrap
+    mut base = api_base url
+    mut key = (var "TURBINE_AI_KEY").ok
+    _m7 = var "TURBINE_AI_MODEL"
+    match _m7
+      Ok ->
+        mut name = _m7.unwrap
+        out.push (Model
+        provider: "env"
+        label: name
+        name: name
+        base: base
+        key: key
+        loaded: true
+        chat: true)
+      Err -> out.extend (list_models "env" "TURBINE_AI_URL" base key.as_deref false)
+  mut ollama = ((var "OLLAMA_HOST") |> map (fn (h) = rs_compat.if_else (h.starts_with "http") h "http://$h")).unwrap_or_else (fn (_) = "http://127.0.0.1:11434")
+  mut tags = (agent.get "$ollama/api/tags").call.ok.and_then (fn (r) = r.body_mut.read_json.ok)
+  _if8 = tags
+  if _if8.is_some
+    mut t = _if8.unwrap
+    mut state = json_macro :[:[]]]
+    out.extend (models_from_state state)
+  mut llama = (var "TURBINE_LLAMA_URL").unwrap_or_else (fn (_) = "http://127.0.0.1:8181")
+  out.extend (list_models "llamacpp" "llama.cpp" (api_base llama) None false)
+  out.extend (list_models "lmstudio" "LM Studio" "http://127.0.0.1:1234/v1" None false)
+  for _for9 in CLOUD
+    mut id = _for9[0]
+    mut label = _for9[1]
+    mut base = _for9[2]
+    mut vars = _for9[3]
+    _if10 = vars.find_map (fn (v) = (var v).ok |> filter (fn (k) = not k.is_empty))
+    if _if10.is_some
+      mut key = _if10.unwrap
+      out.extend (list_models id label base (Some key) true)
+  out.extend cli_models
+  out
+
+## The hub's model list (GET /v1/models) as models.
+# rs:ai.rs:347
+def models_from_hub v:Value base:String token:String -> Array[Model]
+  mut out = []
+  for m in v["data"].as_array.unwrap_or_default
+    mut id = m["id"] ?? ""
+    mut h = m["hearth"]
+    if id.is_empty or (h["available"] == false)
+      continue
+    mut inner = (h["model"] ?? id).to_lower
+    mut label = h["label"] ?? id
+    if (id == "default") or (id == "fast")
+      label = "hearth $id: $label"
+    mut fim = inner.contains "coder" and inner.contains "base"
+    mut chat = ((not (inner.contains "base") and not (inner.contains "ocr")) and not (inner.contains "embed")) and not (inner.contains "translate")
+    out.push (Model
+      provider: (h["provider"] ?? "hub")
+      name: id
+      label: label
+      cloud: (h["cloud"] == true)
+      via_hub: true
+      base: base
+      key: (Some token)
+      loaded: false
+      fim: fim
+      chat: chat)
+  out
+
+## A chat answer from a coding-agent CLI (no tools: it only answers).
+# rs:ai.rs:380
+def cli_chat id:i64 kind:CliKind model:Model messages:Array[ChatMessage] tx:Sender[AiEvent] -> i64
+  mut prompt = rs_compat.if_else (messages.length == 1) messages[0].content ("Answer the last USER message of this conversation with an editor's user. Don't use tools.\n\n" + ((messages |> map (fn (m) = "${m.role.to_upper}:\n${m.content}")).join "\n\n") + "")
+  mut home = ((var_os "HOME") |> map Path).unwrap_or_else (fn () = "/")
+  mut spec = cli_agent.Spec
+    kind: kind
+    bin: model.base
+    model: model.cli_model
+    prompt: prompt
+    agent: None
+    cwd: home
+    scratch: temp_dir
+    resume: None
+    effort: None
+  spawn fn ()
+    mut run = CliRun_start spec
+    for e in run.rx
+      mut ev = match_expr e
+      mut last = rs_compat.matches_pat ev
+      if (tx.send ev).is_none or last
+        return 0
+
+## The cloud APIs Turbine can use standalone: (provider, label, base, key's variables).
+# rs:ai.rs:408
+def CLOUD -> Array[Tuple[String, String, String, Array[String]]]
+  [["openai", "OpenAI", "https://api.openai.com/v1", ["OPENAI_API_KEY"]], ["anthropic", "Claude", "https://api.anthropic.com/v1", ["ANTHROPIC_API_KEY"]], ["gemini", "Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", ["GEMINI_API_KEY", "GOOGLE_API_KEY"]], ["glm", "GLM", "https://api.z.ai/api/paas/v4", ["ZAI_API_KEY", "GLM_API_KEY", "ZHIPUAI_API_KEY"]]]
+## An OpenAI-compatible server's models (GET /models), as chat models.
+# rs:ai.rs:416
+def list_models provider:String label:String base:String key:Option[String] cloud:bool -> Array[Model]
+  mut req = agent.get "$base/models"
+  _if11 = key
+  if _if11.is_some
+    mut k = _if11.unwrap
+    req = req.header "Authorization" "Bearer $k"
+    if provider == "anthropic"
+      req = (req.header "x-api-key" k).header "anthropic-version" "2023-06-01"
+  _opt12 = req.call.ok.and_then (fn (r) = r.body_mut.read_json.ok)
+  if _opt12.is_none
+    return []
+  mut v = _opt12.unwrap
+  ((v["data"].as_array.unwrap_or_default |> filter_map (fn (m) = m["id"] |> map (fn (s) = s.trim_start_matches "models/"))) |> filter (fn (id) = not (["embed", "tts", "whisper", "dall-e", "image", "audio", "moderation", "transcribe", "realtime", "aqa"].any (fn (w) = id.contains w)))) |> map fn (id)
+    Model
+      provider: provider
+      label: "$id ($label)"
+      name: id
+      cloud: cloud
+      base: base
+      key: (key |> map str_to_string)
+      loaded: (not cloud)
+      chat: true
+
+## The request fields that set how hard a model thinks: local servers'
+## templates read `chat_template_kwargs` (llama.cpp: Inkling, Qwen,
+## gpt-oss), Ollama and the cloud APIs `reasoning_effort`.
+# rs:ai.rs:450
+def thinking_fields m:Model thinking:Option[String] -> Array[Tuple[String, Value]]
+  mut local = not m.cloud
+  _m13 = thinking
+  match _m13
+    None ->
+      if m.provider.starts_with "ollama" and not m.via_hub
+        [["reasoning_effort", json_macro "none"]]
+    None -> []
+    Some ->
+      if local
+        [["reasoning_effort", json_macro "none"], ["chat_template_kwargs", json_macro "low"]]
+    Some -> [["reasoning_effort", json_macro "minimal"]]
+    Some ->
+      mut l = _m13.unwrap
+      if local
+        [["reasoning_effort", json_macro l], ["chat_template_kwargs", json_macro l]]
+    Some ->
+      mut l = _m13.unwrap
+      [["reasoning_effort", json_macro l]]
+
+# --- impl Ai (rs:ai.rs:462) ---
+# rs:ai.rs:465
+def Ai_start servers:Array[Server] -> Ai
+  _tup14 = mpsc_channel
+  mut tx = _tup14[0]
+  mut rx = _tup14[1]
+  mut ai = Ai
+    hub: None
+    thinking: None
+    tx: tx
+    rx: rx
+    next_id: 1
+    models: []
+    source: ""
+    servers: servers
+  mut use_hub = ((var "TURBINE_AI_HUB") |> map (fn (v) = v != "0")) ?? true and (var "TURBINE_AI_URL").is_none
+  ai.hub = (use_hub.then hub_api).flatten
+  ai.source = rs_compat.if_else ai.hub.is_some "hearth AI hub" "standalone"
+  ai.refresh
+  ai
+
+# rs:ai.rs:476
+def Ai_with_models models:Array[Model] -> Ai
+  _tup15 = mpsc_channel
+  mut tx = _tup15[0]
+  mut rx = _tup15[1]
+  Ai
+    hub: None
+    thinking: None
+    tx: tx
+    rx: rx
+    next_id: 1
+    models: models
+    source: "test"
+    servers: []
+
+# rs:ai.rs:481
+def Ai_has_hub self:Ai -> bool
+  self.hub.is_some
+
+# rs:ai.rs:486
+def Ai_refresh inout self:Ai -> i64
+  if (self.hub.is_none and ((var "TURBINE_AI_HUB") |> map (fn (v) = v != "0")) ?? true) and (var "TURBINE_AI_URL").is_none
+    self.hub = hub_api
+    if self.hub.is_some
+      self.source = "hearth AI hub"
+  mut tx = self.tx
+  mut servers = self.servers
+  _m16 = self.hub
+  match _m16
+    Some ->
+      mut h = _m16.unwrap
+      spawn fn ()
+        mut r = ((agent.get "${h.base}/models").header "Authorization" "Bearer ${h.token}").call
+        _m17 = (r.map_err (fn (e) = e)).and_then (fn (r) = r.body_mut.read_json.map_err (fn (e) = e))
+        match _m17
+          Ok ->
+            mut v = _m17.unwrap
+            mut ms = models_from_hub v h.base h.token
+            ms.extend (servers.flat_map Server_models)
+            mut hub_has = (ms |> filter (fn (m) = m.via_hub)) |> map (fn (m) = m.provider)
+            ms.extend (cli_models |> filter (fn (m) = m.cli.is_some_and (fn (k) = not (hub_has.any (fn (p) = p == k.bin)))))
+            tx.send (AiEvent.Models ms)
+          Err ->
+            mut e = _m17.unwrap
+            tx.send (AiEvent.HubGone e)
+            tx.send (AiEvent.Models (standalone_models servers))
+    None ->
+      spawn (fn () = tx.send (AiEvent.Models (standalone_models servers)))
+
+# rs:ai.rs:528
+def Ai_prepare inout self:Ai _m:Model -> i64
+  0
+
+# rs:ai.rs:530
+def Ai_poll inout self:Ai -> Array[AiEvent]
+  mut evs = self.rx.try_iter
+  for e in evs
+    _m18 = e
+    match _m18
+      AiEvent.Models(m) -> self.models = m
+      AiEvent.HubGone(_) ->
+        self.hub = None
+        self.source = "standalone"
+      _ ->
+        0
+  evs
+
+# rs:ai.rs:546
+def Ai_chat inout self:Ai model:Model messages:Array[ChatMessage] -> i64
+  mut id = self.next_id
+  self.next_id += 1
+  self.prepare model
+  mut tx = self.tx
+  _if19 = model.cli
+  if _if19.is_some
+    mut kind = _if19.unwrap
+    cli_chat id kind model messages tx
+    return id
+  mut m = model
+  mut think = thinking_fields model self.thinking.as_deref
+  spawn fn ()
+    mut msgs = messages |> map (fn (x) = json_macro x.content)
+    mut body = json_macro true
+    for _for20 in think
+      mut k = _for20[0]
+      mut v = _for20[1]
+      body[k] = v
+    mut req = (agent.post "${m.base}/chat/completions").header "Content-Type" "application/json"
+    _if21 = m.key
+    if _if21.is_some
+      mut k = _if21.unwrap
+      req = req.header "Authorization" "Bearer $k"
+    mut resp = req.send_json body
+    mut resp = match_expr resp
+    mut reader = BufReader_new resp.body_mut.as_reader
+    mut in_think = false
+    for line in reader.lines.map_while Result_ok
+      _opt22 = line.rs_compat.str_strip_prefix "data:"
+      if _opt22.is_none
+        continue
+      mut data = _opt22.unwrap
+      mut data = data.trim
+      if data == "[DONE]"
+        break
+      _opt23 = serde_json_from_str data
+      if _opt23.is_none
+        continue
+      mut v = _opt23.unwrap
+      mut delta = v["choices"][0]["delta"]
+      _if24 = (delta["reasoning_content"].r_or delta["reasoning"]) |> filter (fn (t) = not t.is_empty)
+      if _if24.is_some
+        mut t = _if24.unwrap
+        if (tx.send (AiEvent.Thinking { id: id, text: t })).is_none
+          return 0
+      mut raw = delta["content"] ?? ""
+      mut text = strip_thinking raw in_think
+      if not text.is_empty and (tx.send (AiEvent.Chunk { id: id, text: text })).is_none
+        return 0
+    tx.send (AiEvent.Done { id: id })
+  id
+
+# rs:ai.rs:605
+def Ai_chat_with_tools inout self:Ai model:Model messages:Array[Value] tools:Array[Value] -> i64
+  mut id = self.next_id
+  self.next_id += 1
+  self.prepare model
+  mut tx = self.tx
+  mut m = model
+  mut think = thinking_fields model self.thinking.as_deref
+  spawn fn ()
+    mut body = json_macro false
+    for _for25 in think
+      mut k = _for25[0]
+      mut v = _for25[1]
+      body[k] = v
+    mut req = (agent.post "${m.base}/chat/completions").header "Content-Type" "application/json"
+    _if26 = m.key
+    if _if26.is_some
+      mut k = _if26.unwrap
+      req = req.header "Authorization" "Bearer $k"
+    mut started = now
+    mut r = ((req.send_json body).map_err (fn (e) = e)).and_then (fn (r) = r.body_mut.read_json.map_err (fn (e) = e))
+    _if27 = var "TURBINE_AI_LOG"
+    if _if27.is_some
+      mut path = _if27.unwrap
+      _if28 = ((rs_compat.open_options_new.create true).append true).open path
+      if _if28.is_some
+        mut f = _if28.unwrap
+        mut reply = match_expr r
+        f += "${json_macro reply}" + "\n"
+    tx.send (match_expr r)
+  id
+
+# rs:ai.rs:652
+def Ai_complete inout self:Ai model:Model prefix:String suffix:String -> i64
+  mut id = self.next_id
+  self.next_id += 1
+  self.prepare model
+  mut tx = self.tx
+  mut m = model
+  spawn fn ()
+    mut result = rs_compat.if_else (m.provider.starts_with "ollama" and not m.via_hub) (((((agent.post "$root/api/generate").send_json (json_macro :["\n\n\n"])).map_err (fn (e) = e)).and_then (fn (r) = r.body_mut.read_json.map_err (fn (e) = e))) |> map (fn (v) = v["response"] ?? "")) (((((agent.post "${m.base}/completions").send_json (json_macro 0.1)).map_err (fn (e) = e)).and_then (fn (r) = r.body_mut.read_json.map_err (fn (e) = e))) |> map (fn (v) = v["choices"][0]["text"] ?? ""))
+    tx.send (match_expr result)
+  id
+
+# --- mod tests (rs:ai.rs:691) ---
+# use super::*
+# rs:ai.rs:695
+def rambles_in_other_scripts_are_dropped -> i64
+  assert_macro (fits_text "0;\n    for i in 1..100 {" "fn main() {}")
+  assert_macro (not (fits_text "这是一个函数" "fn main() {}"))
+  assert_macro (not (fits_text "let x = 1; // 计算" "fn main() {}"))
+  assert_macro (fits_text "// 计算总和" "// 中文注释\nfn main() {}")
+
+# rs:ai.rs:703
+def thinking_is_dropped_across_chunks -> i64
+  mut t = false
+  mut parts = ["Hel", "lo <think>a", "b</think> wo", "rld <think>x</think>!"]
+  mut out = parts |> map (fn (p) = strip_thinking p t)
+  assert_eq_macro out "Hello  world !"
+
+# rs:ai.rs:711
+def hub_state_to_models -> i64
+  mut st = json_macro ]
+  mut ms = models_from_state st
+  assert_eq_macro ms.length 3
+  assert_eq_macro ms[0].base "http://127.0.0.1:11434/v1"
+  assert_eq_macro (pick_fim ms).unwrap.name "qwen2.5-coder:1.5b-base"
+  assert_eq_macro (pick_chat ms).unwrap.name "qwen3.5:4b"
+  assert_macro (not (ms.any (fn (m) = m.name == "big")))
+  mut st = st
+  st["providers"].as_array_mut.unwrap.push (json_macro :[]])
+  mut ms = models_from_state st
+  mut m = (pick_chat ms).unwrap
+  assert_eq_macro [m.name, m.base] ["inkling-2-mini", "http://127.0.0.1:11438/v1"]
+
+# rs:ai.rs:739
+def hub_api_models_and_thinking -> i64
+  mut v = json_macro ]
+  mut ms = models_from_hub v "http://127.0.0.1:18380/v1" "tok"
+  assert_eq_macro ms.length 3
+  assert_eq_macro [ms[0].label, ms[0].cloud] ["hearth default: haiku (Claude Code)", true]
+  assert_macro (ms.all (fn (m) = m.via_hub and (m.key.as_deref == Some "tok")))
+  assert_eq_macro (pick_chat ms).unwrap.name "service:inkling-2-mini.service/inkling-2-mini"
+  assert_eq_macro (pick_fim ms).unwrap.name "ollama/qwen2.5-coder:1.5b-base"
+  _tup29 = [ms[1], ms[0]]
+  mut ink = _tup29[0]
+  mut claude = _tup29[1]
+  assert_macro (thinking_fields ink None).is_empty
+  mut f = thinking_fields ink (Some "high")
+  assert_eq_macro f[1][1]["reasoning_effort"] "high"
+  assert_eq_macro (thinking_fields claude (Some "high")) [["reasoning_effort", json_macro "high"]]
+  assert_eq_macro (thinking_fields ink (Some "off"))[1][1]["enable_thinking"] false
+

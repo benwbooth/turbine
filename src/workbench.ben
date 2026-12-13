@@ -1,0 +1,647 @@
+## Turbine Workbench: documents, explorer, outline, timeline, problems, terminal, AI, automation & Surface renderer
+import env
+import fs
+import json
+import string
+import surface
+import text_doc
+import syntax
+import vim
+import terminal
+import services
+import host_ext
+from host_ext import FileEntry
+import ai_agent
+
+struct Workbench
+  workspace_dir: String
+  docs: Array[text_doc.Document]
+  active_doc: i64
+  next_doc_id: i64
+  explorer_entries: Array[host_ext.FileEntry]
+  explorer_open_sec: bool
+  explorer_files_sec: bool
+  explorer_outline_sec: bool
+  explorer_timeline_sec: bool
+  outline: Array[text_doc.OutlineSymbol]
+  timeline: Array[services.GitCommit]
+  blame_line: String
+  lsp: services.LspClient
+  dap: services.DapClient
+  test_exp: services.TestExplorer
+  extensions: Array[host_ext.ExtensionInfo]
+  host: host_ext.HostLayer
+  term: terminal.TerminalView
+  ai: ai_agent.AiState
+  vim: vim.VimState
+  scheme: surface.ColorScheme
+  menus: Array[surface.MenuDef]
+  open_menu_idx: i64
+  open_popup: String
+  show_explorer: bool
+  show_panel: bool
+  show_ai: bool
+  zoomed: bool
+  panel_tab: String
+  problem_filter: String
+  output_lines: Array[String]
+  focus_target: String
+  status_msg: String
+  hover_action: String
+  editor_scroll_y: i64
+  sidebar_scroll_y: i64
+  ai_scroll_y: i64
+  panel_scroll_y: i64
+  should_quit: bool
+
+def _default_workspace_dir -> String
+  cwd = (env.current_dir) ?? "."
+  if fs.path_exists "$cwd/src/main.ben"
+    return cwd
+  if fs_is_dir "/home/ben/src/turbine-ben"
+    return "/home/ben/src/turbine-ben"
+  cwd
+
+def _pick_initial_file ws:String -> String
+  cands = [
+    "$ws/src/main.ben",
+    "$ws/src/workbench.ben",
+    "$ws/README.md",
+    "$ws/Build.toml"
+  ]
+  for c in cands
+    if fs.path_exists c
+      return c
+  ""
+
+def wb_refresh_outline inout wb:Workbench -> ()
+  if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
+    d = wb.docs[wb.active_doc]
+    wb.outline = text_doc.doc_extract_outline d
+    wb.blame_line = services.git_blame_line wb.workspace_dir d.path (d.cursor_line + 1)
+  else
+    wb.outline = []
+    wb.blame_line = ""
+
+def wb_new files:Array[String] keymap:String="cua" speed_cps:i64=0 -> Workbench
+  ws = _default_workspace_dir
+  mut docs: Array[text_doc.Document] = []
+  mut nid: i64 = 1
+  for fp in files
+    if not fp.is_empty
+      if fs.path_exists fp and not (fs_is_dir fp)
+        docs.push (text_doc.doc_from_file nid fp)
+      else
+        mut nd = text_doc.doc_new nid (fs.basename fp)
+        nd.path = fp
+        nd.language = syntax.detect_language fp ""
+        docs.push nd
+      nid += 1
+  if docs.length == 0
+    init_f = _pick_initial_file ws
+    if not init_f.is_empty
+      docs.push (text_doc.doc_from_file nid init_f)
+      nid += 1
+      ## Also load a couple sibling files if present so tabs look authentic
+      for extra in ["$ws/Build.toml", "$ws/src/ui_workbench.ben"]
+        if extra != init_f and fs.path_exists extra
+          docs.push (text_doc.doc_from_file nid extra)
+          nid += 1
+    else
+      docs.push (text_doc.doc_new nid "Untitled")
+      nid += 1
+
+  active0 = docs[0]
+  entries = host_ext.list_workspace_entries ws 0
+  mut lsp_c = services.lsp_new ws active0.language
+  _ = services.lsp_run_check lsp_c active0.path
+  timeline = services.git_log_commits ws
+  test_exp = services.test_explorer_discover ws
+  exts = host_ext.scan_extensions
+  term_v = terminal.term_new ws
+  mut wb = Workbench {
+    workspace_dir: ws,
+    docs: docs,
+    active_doc: 0,
+    next_doc_id: nid,
+    explorer_entries: entries,
+    explorer_open_sec: true,
+    explorer_files_sec: true,
+    explorer_outline_sec: true,
+    explorer_timeline_sec: false,
+    outline: [],
+    timeline: timeline,
+    blame_line: "",
+    lsp: lsp_c,
+    dap: services.dap_new,
+    test_exp: test_exp,
+    extensions: exts,
+    host: host_ext.host_local ws,
+    term: term_v,
+    ai: ai_agent.ai_new speed_cps,
+    vim: vim.vim_new keymap,
+    scheme: surface.scheme_by_name "Turbine Dark",
+    menus: surface.build_menus,
+    open_menu_idx: -1,
+    open_popup: "",
+    show_explorer: true,
+    show_panel: true,
+    show_ai: true,
+    zoomed: false,
+    panel_tab: "problems",
+    problem_filter: "",
+    output_lines: [
+      "Turbine BenLang IDE initialized in $ws",
+      syntax.tree_sitter_summary,
+      "Loaded ${entries.length} workspace entries, ${exts.length} WASI extension(s)"
+    ],
+    focus_target: "editor",
+    status_msg: lsp_c.status,
+    hover_action: "",
+    editor_scroll_y: 0,
+    sidebar_scroll_y: 0,
+    ai_scroll_y: 0,
+    panel_scroll_y: 0,
+    should_quit: false
+  }
+  wb_refresh_outline wb
+  ## Auto-expand src/ in Explorer so project files are visible immediately
+  if fs_is_dir "$ws/src"
+    wb_toggle_dir wb "$ws/src"
+  wb
+
+def wb_log_output inout wb:Workbench msg:String -> ()
+  wb.output_lines.push msg
+  if wb.output_lines.length > 200
+    mut trimmed: Array[String] = []
+    mut i = wb.output_lines.length - 200
+    while i < wb.output_lines.length
+      trimmed.push wb.output_lines[i]
+      i += 1
+    wb.output_lines = trimmed
+
+def wb_open_file inout wb:Workbench path:String -> ()
+  if path.is_empty
+    return ()
+  mut i: i64 = 0
+  while i < wb.docs.length
+    if wb.docs[i].path == path
+      wb.active_doc = i
+      wb.editor_scroll_y = 0
+      wb_refresh_outline wb
+      wb.status_msg = "Switched to ${wb.docs[i].title}"
+      return ()
+    i += 1
+  if fs.path_exists path and not (fs_is_dir path)
+    d = text_doc.doc_from_file wb.next_doc_id path
+    wb.next_doc_id += 1
+    wb.docs.push d
+    wb.active_doc = wb.docs.length - 1
+    wb.editor_scroll_y = 0
+    wb.lsp = services.lsp_new wb.workspace_dir d.language
+    _ = services.lsp_run_check wb.lsp d.path
+    wb_refresh_outline wb
+    wb.status_msg = "Opened ${d.title} (${d.encoding}, ${d.eol})"
+    wb_log_output wb "Opened $path"
+
+def wb_new_untitled inout wb:Workbench -> ()
+  d = text_doc.doc_new wb.next_doc_id "Untitled-${wb.next_doc_id}"
+  wb.next_doc_id += 1
+  wb.docs.push d
+  wb.active_doc = wb.docs.length - 1
+  wb.editor_scroll_y = 0
+  wb_refresh_outline wb
+  wb.status_msg = "Created ${d.title}"
+
+def wb_close_doc inout wb:Workbench idx:i64 -> ()
+  if idx < 0 or idx >= wb.docs.length
+    return ()
+  if wb.docs.length == 1
+    wb.docs.set 0 (text_doc.doc_new wb.next_doc_id "Untitled")
+    wb.next_doc_id += 1
+    wb.active_doc = 0
+    wb_refresh_outline wb
+    return ()
+  mut next_docs: Array[text_doc.Document] = []
+  mut i: i64 = 0
+  while i < wb.docs.length
+    if i != idx
+      next_docs.push wb.docs[i]
+    i += 1
+  wb.docs = next_docs
+  if wb.active_doc >= wb.docs.length
+    wb.active_doc = wb.docs.length - 1
+  wb_refresh_outline wb
+
+def wb_toggle_dir inout wb:Workbench path:String -> ()
+  mut next_entries: Array[host_ext.FileEntry] = []
+  mut i: i64 = 0
+  while i < wb.explorer_entries.length
+    e = wb.explorer_entries[i]
+    if e.path == path and e.is_dir
+      if e.expanded
+        next_entries.push (FileEntry { name: e.name, path: e.path, is_dir: true, depth: e.depth, expanded: false })
+        ## Skip descendants
+        mut j = i + 1
+        while j < wb.explorer_entries.length and wb.explorer_entries[j].depth > e.depth
+          j += 1
+        i = j
+        continue
+      else
+        next_entries.push (FileEntry { name: e.name, path: e.path, is_dir: true, depth: e.depth, expanded: true })
+        children = host_ext.list_workspace_entries e.path (e.depth + 1)
+        for ch in children
+          next_entries.push ch
+    else
+      next_entries.push e
+    i += 1
+  wb.explorer_entries = next_entries
+
+def wb_save_active inout wb:Workbench -> ()
+  if wb.active_doc < 0 or wb.active_doc >= wb.docs.length
+    return ()
+  mut d = wb.docs[wb.active_doc]
+  if d.path.is_empty
+    d.path = "${wb.workspace_dir}/untitled-${d.id}.txt"
+    d.title = fs.basename d.path
+  ok = text_doc.doc_save d
+  wb.docs.set wb.active_doc d
+  if ok
+    _ = services.lsp_run_check wb.lsp d.path
+    wb.status_msg = "Saved ${d.title}"
+    wb_log_output wb "Saved ${d.path}"
+  else
+    wb.status_msg = "Failed to save ${d.title}"
+
+def wb_exec_command inout wb:Workbench cmd:String -> ()
+  wb.open_menu_idx = -1
+  wb.open_popup = ""
+  if cmd == "file.new"
+    wb_new_untitled wb
+  elif cmd == "file.save"
+    wb_save_active wb
+  elif cmd == "file.close"
+    wb_close_doc wb wb.active_doc
+  elif cmd == "file.quit"
+    wb.should_quit = true
+  elif cmd == "edit.undo"
+    if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
+      mut d = wb.docs[wb.active_doc]
+      _ = text_doc.doc_undo d
+      wb.docs.set wb.active_doc d
+      wb_refresh_outline wb
+  elif cmd == "edit.redo"
+    if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
+      mut d = wb.docs[wb.active_doc]
+      _ = text_doc.doc_redo d
+      wb.docs.set wb.active_doc d
+      wb_refresh_outline wb
+  elif cmd == "view.explorer"
+    wb.show_explorer = not wb.show_explorer
+  elif cmd == "view.panel"
+    wb.show_panel = not wb.show_panel
+  elif cmd == "view.ai"
+    wb.show_ai = not wb.show_ai
+  elif cmd == "view.problems"
+    wb.show_panel = true
+    wb.panel_tab = "problems"
+  elif cmd == "view.output"
+    wb.show_panel = true
+    wb.panel_tab = "output"
+  elif cmd == "view.terminal" or cmd == "term.new" or cmd == "term.dos_shell"
+    wb.show_panel = true
+    wb.panel_tab = "terminal"
+    wb.focus_target = "terminal"
+    wb.status_msg = "DOS Shell ready"
+  elif cmd == "term.clear"
+    wb.term.lines = []
+  elif cmd == "run.check"
+    if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
+      d = wb.docs[wb.active_doc]
+      _ = services.lsp_run_check wb.lsp d.path
+      wb.show_panel = true
+      wb.panel_tab = "problems"
+      wb.status_msg = wb.lsp.status
+      wb_log_output wb wb.lsp.status
+  elif cmd == "run.debug"
+    if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
+      d = wb.docs[wb.active_doc]
+      services.dap_start wb.dap d.path (d.cursor_line + 1)
+      wb.show_panel = true
+      wb.panel_tab = "debug"
+      wb.status_msg = "DAP active (${wb.dap.adapter}) at line ${wb.dap.current_line}"
+  elif cmd == "run.step_over" or cmd == "run.step_into"
+    services.dap_step wb.dap
+    wb.status_msg = "DAP stepped to line ${wb.dap.current_line}"
+  elif cmd == "run.breakpoint"
+    if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
+      mut d = wb.docs[wb.active_doc]
+      text_doc.doc_toggle_breakpoint d d.cursor_line
+      wb.docs.set wb.active_doc d
+      wb.status_msg = "Toggled breakpoint at line ${d.cursor_line + 1}"
+  elif cmd == "run.tests"
+    wb.test_exp = services.test_explorer_discover wb.workspace_dir
+    wb.show_panel = true
+    wb.panel_tab = "output"
+    wb_log_output wb wb.test_exp.last_summary
+    wb.status_msg = wb.test_exp.last_summary
+  elif cmd == "ai.new_chat"
+    wb.show_ai = true
+    wb.ai = ai_agent.ai_new wb.ai.driver.speed_cps
+    wb.focus_target = "ai_input"
+    wb.status_msg = "Started new AI chat"
+  elif cmd == "ai.demo" or cmd == "agent.demo"
+    wb.show_ai = true
+    wb.ai.agent_running = true
+    _ = ai_agent.ai_submit_prompt wb.ai "Inspect workspace and summarize active file" (wb.docs[wb.active_doc].title)
+    wb.ai.agent_running = false
+    wb.status_msg = "Agent demo completed"
+  elif cmd == "ai.attach_file"
+    if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
+      d = wb.docs[wb.active_doc]
+      wb.ai.attached_context = "@${d.title}"
+      wb.show_ai = true
+      wb.focus_target = "ai_input"
+  elif cmd == "options.keymap"
+    if wb.vim.keymap == "cua"
+      wb.vim = vim.vim_new "vim"
+    elif wb.vim.keymap == "vim"
+      wb.vim = vim.vim_new "vscode"
+    else
+      wb.vim = vim.vim_new "cua"
+    wb.status_msg = "Keymap: ${wb.vim.keymap}"
+  elif cmd == "options.theme"
+    if wb.scheme.name == "Turbine Dark"
+      wb.scheme = surface.scheme_by_name "Turbo"
+    elif wb.scheme.name == "Turbo"
+      wb.scheme = surface.scheme_by_name "QBasic"
+    elif wb.scheme.name == "QBasic"
+      wb.scheme = surface.scheme_by_name "Amber"
+    else
+      wb.scheme = surface.scheme_by_name "Turbine Dark"
+    wb.status_msg = "Theme: ${wb.scheme.name}"
+  elif cmd == "window.zoom"
+    wb.zoomed = not wb.zoomed
+  elif cmd == "window.next"
+    if wb.docs.length > 0
+      wb.active_doc = (wb.active_doc + 1) % wb.docs.length
+      wb_refresh_outline wb
+  elif cmd == "help.about" or cmd == "help.guide" or cmd == "help.shortcuts"
+    wb.show_panel = true
+    wb.panel_tab = "output"
+    wb_log_output wb "Turbine IDE (Pure BenLang) — F1 Help | F2 Save | F3 Open | F5 Zoom | F6 Next | F9 Check | F10 Menu"
+    wb.status_msg = "Turbine Help shown in Output"
+
+def wb_handle_key inout wb:Workbench key:String -> ()
+  if key.is_empty
+    return ()
+  if wb.focus_target == "ai_input"
+    if key == "Esc"
+      wb.focus_target = "editor"
+      return ()
+    if key == "Enter"
+      mut ctx = ""
+      if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
+        ctx = wb.docs[wb.active_doc].lines.join "\n"
+        if ctx.length > 1500
+          ctx = ctx[0:1500]
+      _ = ai_agent.ai_submit_prompt wb.ai "" ctx
+      return ()
+    if key == "Backspace"
+      if wb.ai.input_buf.length > 0
+        wb.ai.input_buf = wb.ai.input_buf[0:(wb.ai.input_buf.length - 1)]
+      return ()
+    if key.length == 1
+      wb.ai.input_buf += key
+    return ()
+  if wb.focus_target == "terminal"
+    if key == "Esc"
+      wb.focus_target = "editor"
+      return ()
+    if key == "Enter"
+      cmd = wb.term.input_buf
+      wb.term.input_buf = ""
+      terminal.term_exec wb.term cmd
+      return ()
+    if key == "Backspace"
+      if wb.term.input_buf.length > 0
+        wb.term.input_buf = wb.term.input_buf[0:(wb.term.input_buf.length - 1)]
+      return ()
+    if key.length == 1
+      wb.term.input_buf += key
+    return ()
+  if wb.active_doc < 0 or wb.active_doc >= wb.docs.length
+    return ()
+  mut d = wb.docs[wb.active_doc]
+  ex = vim.vim_handle_key wb.vim d key
+  wb.docs.set wb.active_doc d
+  if ex.kind == "quit"
+    wb.should_quit = true
+  elif ex.kind == "save"
+    wb_save_active wb
+  elif ex.kind == "save_quit"
+    wb_save_active wb
+    wb.should_quit = true
+  elif ex.kind == "open"
+    wb_open_file wb ex.arg
+  elif ex.kind == "next_tab"
+    wb_exec_command wb "window.next"
+  elif ex.kind == "goto_line"
+    ln = string.parse_i64 ex.arg 1
+    mut d2 = wb.docs[wb.active_doc]
+    d2.cursor_line = ln - 1
+    text_doc.doc_clamp_cursor d2
+    wb.docs.set wb.active_doc d2
+  wb_refresh_outline wb
+
+def wb_render_surface wb:Workbench cols:i64 rows:i64 -> surface.Surface
+  mut s = surface.surface_new cols rows
+  sc = wb.scheme
+  surface.surface_clear s sc.text_fg sc.desktop_bg
+
+  ## Row 0: DOS Menu Bar
+  surface.surface_fill_rect s 0 0 cols 1 " " sc.bar_fg sc.bar_bg
+  surface.surface_put_str s 1 0 (cols - 12) "≡  File  Edit  Selection  View  Go  Run  Terminal  AI  Tools  Help" sc.bar_fg sc.bar_bg false
+  if cols >= 30
+    surface.surface_put_str s (cols - 10) 0 10 "[▌][▄][▐]" sc.muted_fg sc.bar_bg false
+
+  if rows < 4
+    return s
+
+  body_y: i64 = 1
+  body_h = rows - 2
+  mut left_w: i64 = 0
+  if wb.show_explorer and not wb.zoomed and cols >= 64
+    left_w = 28
+  mut right_w: i64 = 0
+  if wb.show_ai and not wb.zoomed and cols >= 96
+    right_w = 28
+  center_x = left_w
+  center_w = cols - left_w - right_w
+  mut panel_h: i64 = 0
+  if wb.show_panel and not wb.zoomed and body_h >= 14
+    panel_h = 6
+  editor_h = body_h - panel_h
+
+  ## Left Explorer Sidebar
+  if left_w > 0
+    surface.surface_draw_box s 0 body_y left_w body_h false sc.border_fg sc.desktop_bg
+    surface.surface_put_str s 2 body_y (left_w - 4) " Explorer " sc.active_border_fg sc.desktop_bg true
+    mut ry = body_y + 1
+    if ry < body_y + body_h - 1
+      surface.surface_put_str s 1 ry (left_w - 2) "▾ Open Editors" sc.text_fg sc.desktop_bg false
+      ry += 1
+    for d in wb.docs
+      if ry >= body_y + body_h - 4
+        break
+      surface.surface_put_str s 2 ry (left_w - 4) "  ${d.title}" sc.muted_fg sc.desktop_bg false
+      ry += 1
+    if ry < body_y + body_h - 1
+      ws_name = fs.basename wb.workspace_dir
+      surface.surface_put_str s 1 ry (left_w - 2) "▾ $ws_name" sc.text_fg sc.desktop_bg false
+      ry += 1
+    for e in wb.explorer_entries
+      if ry >= body_y + body_h - 3
+        break
+      mut pfx = "  "
+      if e.is_dir
+        pfx = "▸ "
+      surface.surface_put_str s 2 ry (left_w - 4) "$pfx${e.name}" sc.text_fg sc.desktop_bg false
+      ry += 1
+
+  ## Center Editor Window
+  if center_w >= 10 and editor_h >= 4
+    surface.surface_draw_box s center_x body_y center_w editor_h true sc.active_border_fg sc.desktop_bg
+    if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
+      doc = wb.docs[wb.active_doc]
+      surface.surface_put_str s (center_x + 2) body_y (center_w - 8) " ${doc.title} " sc.active_border_fg sc.desktop_bg true
+      surface.surface_put_str s (center_x + center_w - 5) body_y 4 "[↕]" sc.muted_fg sc.desktop_bg false
+      mut ly: i64 = 0
+      max_vis = editor_h - 2
+      while ly < max_vis
+        li = doc.scroll_line + ly
+        if li >= doc.lines.length
+          break
+        lnum = "${li + 1}"
+        surface.surface_put_str s (center_x + 1) (body_y + 1 + ly) 4 lnum sc.muted_fg sc.desktop_bg false
+        surface.surface_put_str s (center_x + 6) (body_y + 1 + ly) (center_w - 8) doc.lines[li] sc.text_fg sc.desktop_bg false
+        ly += 1
+      pos_lbl = " ${doc.cursor_line + 1}:${doc.cursor_col + 1} "
+      surface.surface_put_str s (center_x + 2) (body_y + editor_h - 1) (center_w - 4) pos_lbl sc.muted_fg sc.desktop_bg false
+
+  ## Bottom Panel
+  if panel_h > 0 and center_w >= 10
+    py = body_y + editor_h
+    surface.surface_draw_box s center_x py center_w panel_h false sc.border_fg sc.desktop_bg
+    surface.surface_put_str s (center_x + 2) py (center_w - 4) " Problems  Output  Debug  Terminal " sc.active_border_fg sc.desktop_bg true
+    if wb.panel_tab == "problems"
+      if wb.lsp.diagnostics.length == 0
+        surface.surface_put_str s (center_x + 2) (py + 1) (center_w - 4) "No problems have been detected." sc.muted_fg sc.desktop_bg false
+      else
+        mut pi: i64 = 0
+        while pi < wb.lsp.diagnostics.length and pi + 1 < panel_h - 1
+          surface.surface_put_str s (center_x + 2) (py + 1 + pi) (center_w - 4) wb.lsp.diagnostics[pi].message sc.text_fg sc.desktop_bg false
+          pi += 1
+    elif wb.panel_tab == "terminal"
+      mut ti: i64 = 0
+      while ti < wb.term.lines.length and ti + 1 < panel_h - 1
+        surface.surface_put_str s (center_x + 2) (py + 1 + ti) (center_w - 4) wb.term.lines[ti] sc.text_fg sc.desktop_bg false
+        ti += 1
+    else
+      mut oi: i64 = 0
+      while oi < wb.output_lines.length and oi + 1 < panel_h - 1
+        surface.surface_put_str s (center_x + 2) (py + 1 + oi) (center_w - 4) wb.output_lines[oi] sc.text_fg sc.desktop_bg false
+        oi += 1
+
+  ## Right AI Chat Panel
+  if right_w > 0
+    ax = cols - right_w
+    surface.surface_draw_box s ax body_y right_w body_h false sc.border_fg sc.desktop_bg
+    surface.surface_put_str s (ax + 2) body_y (right_w - 4) " New Chat ▾ " sc.accent_fg sc.accent_bg true
+    surface.surface_put_str s (ax + 2) (body_y + 1) (right_w - 4) "AI Chat" sc.text_fg sc.desktop_bg true
+    mut my = body_y + 3
+    for m in wb.ai.messages
+      if my >= body_y + body_h - 3
+        break
+      surface.surface_put_str s (ax + 2) my (right_w - 4) "${m.role}: ${m.text}" sc.muted_fg sc.desktop_bg false
+      my += 1
+    surface.surface_put_str s (ax + 2) (body_y + body_h - 2) (right_w - 4) "Ask, or tell it what to do..." sc.muted_fg sc.desktop_bg false
+
+  ## Bottom Status Bar
+  sy = rows - 1
+  surface.surface_fill_rect s 0 sy cols 1 " " sc.status_fg sc.status_bg
+  mut d_cur = text_doc.doc_new 0 "Untitled"
+  if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
+    d_cur = wb.docs[wb.active_doc]
+  left_s = " ■ ${wb.lsp.diagnostics.length} ▲ 0  ${wb.status_msg}"
+  right_s = "${vim.vim_mode_badge wb.vim}  Ln ${d_cur.cursor_line + 1}, Col ${d_cur.cursor_col + 1}  ${d_cur.encoding}  ${d_cur.eol}  ${d_cur.language}  INS "
+  surface.surface_put_str s 0 sy (cols / 2) left_s sc.status_fg sc.status_bg false
+  mut rx = cols - right_s.length
+  if rx < cols / 2
+    rx = cols / 2
+  surface.surface_put_str s rx sy (cols - rx) right_s sc.status_fg sc.status_bg false
+  s
+
+def wb_snapshot_json wb:Workbench cols:i64 rows:i64 include_screen:bool -> String
+  mut title = "Untitled"
+  if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
+    title = wb.docs[wb.active_doc].title
+  if include_screen
+    surf = wb_render_surface wb cols rows
+    scr = surface.surface_to_text surf
+    return "{\"ok\":true,\"title\":${json.quote title},\"keymap\":${json.quote wb.vim.keymap},\"screen\":${json.quote scr}}"
+  "{\"ok\":true,\"title\":${json.quote title},\"keymap\":${json.quote wb.vim.keymap}}"
+
+def wb_exec_script_line inout wb:Workbench line:String cols:i64 rows:i64 -> String
+  t = line.trim
+  if t.is_empty
+    return ""
+  j = json.parse t
+  cmd = (j.get "cmd").as_str ?? ""
+  if cmd == "snapshot"
+    scr_flag = ((j.get "screen").as_bool) ?? false
+    return wb_snapshot_json wb cols rows scr_flag
+  elif cmd == "menu"
+    path = ((j.get "path").as_str ?? "").to_lower
+    if path == "file/new"
+      wb_exec_command wb "file.new"
+    elif path == "file/save"
+      wb_exec_command wb "file.save"
+    elif path == "file/close"
+      wb_exec_command wb "file.close"
+    elif path == "ai/agent demo"
+      wb_exec_command wb "ai.demo"
+    elif path == "run/check"
+      wb_exec_command wb "run.check"
+    return "{\"ok\":true,\"menu\":${json.quote path}}"
+  elif cmd == "type"
+    txt = (j.get "text").as_str ?? ""
+    if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
+      mut d = wb.docs[wb.active_doc]
+      mut i: i64 = 0
+      while i < txt.length
+        ch = txt[i:(i + 1)]
+        if ch == "\n"
+          text_doc.doc_insert_newline d
+        else
+          text_doc.doc_insert_char d ch
+        i += 1
+      wb.docs.set wb.active_doc d
+      wb_refresh_outline wb
+    return "{\"ok\":true}"
+  elif cmd == "key"
+    k = (j.get "key").as_str ?? ""
+    wb_handle_key wb k
+    return "{\"ok\":true}"
+  elif cmd == "open"
+    p = (j.get "path").as_str ?? ""
+    wb_open_file wb p
+    return "{\"ok\":true}"
+  elif cmd == "command"
+    c = (j.get "id").as_str ?? ""
+    wb_exec_command wb c
+    return "{\"ok\":true}"
+  elif cmd == "stop"
+    wb.should_quit = true
+    return "{\"ok\":true}"
+  "{\"ok\":true}"

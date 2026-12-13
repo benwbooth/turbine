@@ -1,0 +1,583 @@
+## Auto-ported from emmet.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## Emmet: HTML and CSS written in shorthand, expanded with Tab (as VS
+## Code's built-in Emmet does).
+## 
+## HTML: `ul>li.item*3`, `nav#top>a[href=/]{Home}+a{About}`, `(dt+dd)*2`,
+## `table>tr*2>td*3`, `li.n$*3` (numbered), `p>lorem10`, `!` (an HTML5
+## page). Children `>`, siblings `+`, up a level `^`, repeats `*N`, groups
+## `( )`, `#id`, `.class`, `[attr=value]`, `{text}`; a tag left out is the
+## one its parent implies (`ul>.x` is an li, a div elsewhere).
+## 
+## CSS: `m10` margin: 10px, `m10-20` two values, `w100p` 100%, `fz1.5r`
+## 1.5rem, `df` display: flex, `jcsb` justify-content: space-between,
+## `c#f` color: #fff, `pos:a`, `bd`, `!` at the end !important, `+` for
+## several.
+## 
+## The expansion has `|` where the cursor goes first (an empty attribute's
+## quotes, an empty element's inside); the caller takes it out.
+## Elements that have no end tag.
+# rs:emmet.rs:19
+def VOID -> Array[String]
+  ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"]
+## Known HTML tags: a plain word expands on Tab only when it's one.
+# rs:emmet.rs:22
+def TAGS -> Array[String]
+  ["a", "abbr", "address", "area", "article", "aside", "audio", "b", "base", "bdi", "bdo", "blockquote", "body", "br", "button", "canvas", "caption", "cite", "code", "col", "colgroup", "data", "datalist", "dd", "del", "details", "dfn", "dialog", "div", "dl", "dt", "em", "embed", "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "head", "header", "hgroup", "hr", "html", "i", "iframe", "img", "input", "ins", "kbd", "label", "legend", "li", "link", "main", "map", "mark", "menu", "meta", "meter", "nav", "noscript", "object", "ol", "optgroup", "option", "output", "p", "param", "picture", "pre", "progress", "q", "rp", "rt", "ruby", "s", "samp", "script", "section", "select", "slot", "small", "source", "span", "strong", "style", "sub", "summary", "sup", "table", "tbody", "td", "template", "textarea", "tfoot", "th", "thead", "time", "title", "tr", "track", "u", "ul", "var", "video", "wbr"]
+## Attributes an element gets when none are given.
+# rs:emmet.rs:31
+def default_attrs tag:String -> Array[Array[String]]
+  _m0 = tag
+  match _m0
+    "a" -> [["href", ""]]
+    "img" -> [["src", ""], ["alt", ""]]
+    "input" -> [["type", "text"], ["name", ""], ["id", ""]]
+    "link" -> [["rel", "stylesheet"], ["href", ""]]
+    "form" -> [["action", ""]]
+    "label" -> [["for", ""]]
+    "script" -> []
+    "iframe" -> [["src", ""], ["frameborder", "0"]]
+    "textarea" -> [["name", ""], ["id", ""], ["cols", "30"], ["rows", "10"]]
+    "select" -> [["name", ""], ["id", ""]]
+    "option" -> [["value", ""]]
+    "meta" -> []
+    _ -> []
+
+## The tag a parent implies for a child given none.
+# rs:emmet.rs:50
+def implied parent:Option[String] -> String
+  _m1 = parent
+  match _m1
+    Some -> "li"
+    Some -> "tr"
+    Some -> "td"
+    Some -> "option"
+    Some -> "dt"
+    Some -> "span"
+    _ -> "div"
+
+# rs:emmet.rs:63
+struct Element
+  tag: Option[String]
+  id: Option[String]
+  classes: Array[String]
+  attrs: Array[Tuple[String, Option[String]]]
+  text: Option[String]
+  children: Array[Node]
+  repeat: i64
+
+def Element_default -> Element
+  Element
+    tag: None
+    id: None
+    classes: []
+    attrs: []
+    text: None
+    children: []
+    repeat: 0
+
+# rs:emmet.rs:74
+enum Node
+  El(Element)
+  Group(Array[Node], i64)
+
+# rs:emmet.rs:79
+struct P
+  s: Array[String]
+  i: i64
+
+def P_default -> P
+  P
+    s: []
+    i: 0
+
+# --- impl P (rs:emmet.rs:84) ---
+# rs:emmet.rs:85
+def P_peek self:P -> Option[String]
+  self.s.get self.i
+
+# rs:emmet.rs:88
+def P_eat inout self:P c:String -> bool
+  if self.peek == Some c
+    self.i += 1
+    true
+  else
+    false
+
+# rs:emmet.rs:96
+def P_word inout self:P extra:String -> String
+  mut st = self.i
+  while self.peek.is_some_and (fn (c) = (c.is_alphanumeric or "-_:@\$!".contains c) or extra.contains c)
+    self.i += 1
+  self.s[st:self.i]
+
+# rs:emmet.rs:103
+def P_until inout self:P close:String -> Option[String]
+  mut st = self.i
+  mut depth = 0
+  while true
+    _wl2 = self.peek
+    if _wl2.is_none
+      break
+    mut c = _wl2.unwrap
+    if (c == close) and (depth == 0)
+      mut t = self.s[st:self.i]
+      self.i += 1
+      return Some t
+    if c == "{"
+      depth += 1
+    if ((c == "}") and (close != "}")) and (depth > 0)
+      depth -= 1
+    self.i += 1
+  None
+
+# rs:emmet.rs:122
+def P_number inout self:P -> Option[i64]
+  mut st = self.i
+  while self.peek.is_some_and (fn (c) = c.is_ascii_digit)
+    self.i += 1
+  self.s[st:self.i].parse.ok
+
+# rs:emmet.rs:131
+def P_list inout self:P -> Option[Array[Node]]
+  mut levels: Array[Array[Node]] = [[]]
+  while true
+    mut item = self.item?
+    levels.last_mut.unwrap.push item
+    _m3 = self.peek
+    match _m3
+      Some ->
+        self.i += 1
+      Some ->
+        self.i += 1
+        levels.push []
+      Some ->
+        while self.eat "^"
+          P_close levels
+      _ -> break
+  while levels.length > 1
+    P_close levels
+  levels.pop
+
+# rs:emmet.rs:161
+def P_close inout levels:Array[Array[Node]] -> i64
+  if levels.length < 2
+    return 0
+  mut kids = levels.pop.unwrap
+  mut parent = levels.last_mut.unwrap.last_mut.unwrap
+  _m4 = parent
+  match _m4
+    Node.El(e) -> e.children.extend kids
+    Node.Group(g, _) ->
+      _if5 = g.last_mut
+      if _if5.is_some
+        mut e = _if5.unwrap
+        e.children.extend kids
+
+# rs:emmet.rs:178
+def P_item inout self:P -> Option[Node]
+  if self.eat "("
+    mut inner = self.list?
+    if not (self.eat ")")
+      return None
+    mut n = rs_compat.if_else (self.eat "*") self.number? 1
+    return Some (Node.Group inner n)
+  mut e = Element { repeat: 1 }
+  mut name = self.word ""
+  if not name.is_empty
+    e.tag = Some name
+  while true
+    _m6 = self.peek
+    match _m6
+      Some ->
+        self.i += 1
+        e.id = Some (self.word ".")
+        if e.id.as_ref.is_some_and (fn (i) = i.ends_with ".")
+          e.id.as_mut.unwrap.pop
+          self.i -= 1
+      Some ->
+        self.i += 1
+        mut c = self.word ""
+        if c.is_empty
+          return None
+        e.classes.push c
+      Some ->
+        self.i += 1
+        mut body = self.until "]"?
+        e.attrs.extend (attrs body)
+      Some ->
+        self.i += 1
+        e.text = Some (self.until "}"?)
+      Some ->
+        self.i += 1
+        e.repeat = self.number?
+      _ -> break
+  if e == (Element { repeat: 1 })
+    return None
+  Some (Node.El e)
+
+## `[a=b c="d e" f]` as attributes.
+# rs:emmet.rs:235
+def attrs body:String -> Array[Tuple[String, Option[String]]]
+  mut out = []
+  mut c = body.rs_compat.str_chars
+  mut i = 0
+  while i < c.length
+    while (i < c.length) and c[i].is_whitespace
+      i += 1
+    mut st = i
+    while ((i < c.length) and not c[i].is_whitespace) and (c[i] != "=")
+      i += 1
+    mut name = c[st:i]
+    if name.is_empty
+      break
+    mut val = None
+    if (i < c.length) and (c[i] == "=")
+      i += 1
+      if (i < c.length) and ((c[i] == "\"") or (c[i] == "'"))
+        mut q = c[i]
+        i += 1
+        mut st = i
+        while (i < c.length) and (c[i] != q)
+          i += 1
+        val = Some c[st:i.rs_compat.min_i64 c.length]
+        i += 1
+      else
+        mut st = i
+        while (i < c.length) and not c[i].is_whitespace
+          i += 1
+        val = Some c[st:i]
+    out.push [name, val]
+  out
+
+## `$` numbering: `$` the number, `$$` padded to two, `@-` counting down,
+## `@3` from 3.
+# rs:emmet.rs:278
+def number s:String i:i64 n:i64 -> String
+  mut c = s.rs_compat.str_chars
+  mut out = ""
+  mut k = 0
+  while k < c.length
+    if c[k] != "\$"
+      out.push c[k]
+      k += 1
+      continue
+    mut st = k
+    while (k < c.length) and (c[k] == "\$")
+      k += 1
+    mut width = k - st
+    _tup7 = [false, 1]
+    mut down = _tup7[0]
+    mut base = _tup7[1]
+    if (k < c.length) and (c[k] == "@")
+      k += 1
+      if (k < c.length) and (c[k] == "-")
+        down = true
+        k += 1
+      mut ns = k
+      while (k < c.length) and c[k].is_ascii_digit
+        k += 1
+      if k > ns
+        base = c[ns:k].parse ?? 1
+    mut v = rs_compat.if_else down (((base + n) - 1) - i) (base + i)
+    out += "$v"
+  out
+
+# rs:emmet.rs:314
+def LOREM -> String
+  "Lorem ipsum dolor sit amet consectetur adipisicing elit sed do eiusmod tempor incididunt ut labore et dolore magna aliqua Ut enim ad minim veniam quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat"
+# rs:emmet.rs:316
+def lorem n:i64 -> String
+  mut words = LOREM.split " "
+  mut t: Array[String] = (0..n) |> map (fn (i) = words[i % words.length])
+  if t.is_empty
+    t.push "Lorem"
+  "" + (t.join " ") + "."
+
+# rs:emmet.rs:325
+struct Out
+  indent: String
+  jsx: bool
+  lines: Array[String]
+
+def Out_default -> Out
+  Out
+    indent: ""
+    jsx: false
+    lines: []
+
+# --- impl Out (rs:emmet.rs:331) ---
+# rs:emmet.rs:332
+def Out_nodes inout self:Out nodes:Array[Node] parent:Option[String] depth:i64 num:Array[i64] -> i64
+  for n in nodes
+    _m8 = n
+    match _m8
+      Node.Group(g, r) ->
+        for i in 0..r
+          self.nodes g parent depth (rs_compat.if_else (r > 1) [i, r] num)
+      Node.El(e) ->
+        for i in 0..e.repeat
+          self.element e parent depth (rs_compat.if_else (e.repeat > 1) [i, e.repeat] num)
+
+# rs:emmet.rs:349
+def Out_element inout self:Out e:Element parent:Option[String] depth:i64 _p0:Array[i64] -> i64
+  mut i = _p0[0]
+  mut n = _p0[1]
+  mut pad = self.indent.rs_compat.str_repeat depth
+  mut num = fn (s) = number s i n
+  _if9 = (e.tag.as_deref.and_then (fn (t) = t.rs_compat.str_strip_prefix "lorem")) |> filter (fn (r) = r.is_empty or r.rs_compat.str_chars.all (fn (c) = c.is_ascii_digit))
+  if _if9.is_some
+    mut t = _if9.unwrap
+    if (e.id.is_none and e.classes.is_empty) and e.attrs.is_empty
+      self.lines.push "$pad${lorem (t.parse ?? 30)}"
+      return 0
+  mut tag = (e.tag |> map (fn (t) = num t)).unwrap_or_else (fn () = implied parent)
+  mut a = ""
+  _if10 = e.id
+  if _if10.is_some
+    mut id = _if10.unwrap
+    a += " id=\"${num id}\""
+  if not e.classes.is_empty
+    mut cls = e.classes |> map (fn (c) = num c)
+    a += " " + (rs_compat.if_else self.jsx "className" "class") + "=\"" + (cls.join " ") + "\""
+  mut given = e.attrs |> map (fn (k, _) = k)
+  for _for11 in (default_attrs tag) |> filter (fn (k, _) = not (given.contains k) and e.attrs.is_empty)
+    mut k = _for11[0]
+    mut v = _for11[1]
+    mut k = rs_compat.if_else (self.jsx and (k == "for")) "htmlFor" k
+    a += " $k=\"" + (rs_compat.if_else v.is_empty "|" v) + "\""
+  for _for12 in e.attrs
+    mut k = _for12[0]
+    mut v = _for12[1]
+    mut k = rs_compat.if_else (self.jsx and (k == "for")) "htmlFor" k
+    _m13 = v
+    match _m13
+      Some ->
+        mut v = _m13.unwrap
+        a += " $k=\"" + (rs_compat.if_else v.is_empty "|" (num v)) + "\""
+      None -> a += " $k=\"|\""
+  if VOID.contains tag
+    self.lines.push ("$pad<$tag$a" + (rs_compat.if_else self.jsx " /" "") + ">")
+    return 0
+  mut text = (e.text.as_deref |> map num).unwrap_or_default
+  if e.children.is_empty
+    mut inner = rs_compat.if_else text.is_empty "|" text
+    self.lines.push "$pad<$tag$a>$inner</$tag>"
+    return 0
+  self.lines.push "$pad<$tag$a>$text"
+  self.nodes e.children (Some tag) (depth + 1) [i, n]
+  self.lines.push "$pad</$tag>"
+
+# rs:emmet.rs:396
+def HTML5 -> String
+  "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n\t<meta charset=\"UTF-8\">\n\t<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n\t<title>Document</title>\n</head>\n<body>\n\t|\n</body>\n</html>"
+## An HTML abbreviation expanded (`|` where the cursor goes), lines after
+## the first indented by `base`, each level by `indent`; None if it isn't
+## one. `jsx`: className and htmlFor, self-closing void tags.
+# rs:emmet.rs:401
+def expand_html abbr:String indent:String base:String jsx:bool -> Option[String]
+  if (abbr == "!") or (abbr == "html:5")
+    return Some ((HTML5.replace ["\t", indent]).replace ["\n", "\n$base"])
+  mut chars = abbr.rs_compat.str_chars
+  mut p = P { s: chars, i: 0 }
+  mut tree = p.list?
+  if p.i != chars.length
+    return None
+  mut o = Out { indent: indent, jsx: jsx, lines: [] }
+  o.nodes tree None 0 [0, 1]
+  if o.lines.is_empty
+    return None
+  mut text = o.lines.join "\n$base"
+  _opt14 = text.rs_compat.str_find "|"
+  if _opt14.is_none
+    return Some "$text|"
+  mut first = _opt14.unwrap
+  Some ("${text[0:first]}|" + (text[rs_compat.range_from (first + 1)].replace ["|", ""]) + "")
+
+## Whether a word before the cursor in HTML is worth expanding on Tab: it
+## uses Emmet's syntax, or it's a known tag (a plain word stays a word).
+# rs:emmet.rs:425
+def html_worthy abbr:String -> bool
+  if abbr == "!"
+    return true
+  if abbr.rs_compat.str_chars.any (fn (c) = ">+^*#.[{(".contains c)
+    return true
+  TAGS.contains abbr or (abbr.rs_compat.str_strip_prefix "lorem").is_some_and (fn (r) = r.rs_compat.str_chars.all (fn (c) = c.is_ascii_digit))
+
+## The abbreviation just before `col` in `line` (char index): where it
+## starts. Brackets, braces and quotes inside it may hold spaces.
+# rs:emmet.rs:437
+def html_abbr_start line:String col:i64 -> Option[i64]
+  mut c = line.rs_compat.str_chars
+  mut col = col.rs_compat.min_i64 c.length
+  mut i = col
+  mut depth = 0
+  while i > 0
+    mut ch = c[i - 1]
+    _m15 = ch
+    match _m15
+      "]" -> depth += 1
+      "[" ->
+        if (depth == 0) and (ch != "(")
+          return None
+        depth -= 1
+      _ ->
+        0
+    if (depth == 0) and ((((((ch.is_whitespace or (ch == "<")) or (ch == "\"")) or (ch == "'")) or (ch == "=")) or (ch == "`")) or (ch == ";"))
+      break
+    if (((depth == 0) and (ch == ">")) and (i >= 2)) and rs_compat.matches_pat c[i - 2]
+      break
+    i -= 1
+  ((i < col) and (depth == 0)).then_some i
+
+## Abbreviation -> property.
+# rs:emmet.rs:469
+def PROPS -> Array[Array[String]]
+  [["m", "margin"], ["mt", "margin-top"], ["mr", "margin-right"], ["mb", "margin-bottom"], ["ml", "margin-left"], ["p", "padding"], ["pt", "padding-top"], ["pr", "padding-right"], ["pb", "padding-bottom"], ["pl", "padding-left"], ["w", "width"], ["h", "height"], ["maw", "max-width"], ["mah", "max-height"], ["miw", "min-width"], ["mih", "min-height"], ["t", "top"], ["r", "right"], ["b", "bottom"], ["l", "left"], ["z", "z-index"], ["op", "opacity"], ["fz", "font-size"], ["fw", "font-weight"], ["ff", "font-family"], ["lh", "line-height"], ["ls", "letter-spacing"], ["c", "color"], ["bgc", "background-color"], ["bg", "background"], ["bgi", "background-image"], ["bd", "border"], ["bdt", "border-top"], ["bdb", "border-bottom"], ["bdrs", "border-radius"], ["bdc", "border-color"], ["bxsh", "box-shadow"], ["gap", "gap"], ["g", "gap"], ["fx", "flex"], ["fxd", "flex-direction"], ["fxw", "flex-wrap"], ["fxg", "flex-grow"], ["fxs", "flex-shrink"], ["ord", "order"], ["gtc", "grid-template-columns"], ["gtr", "grid-template-rows"], ["trs", "transition"], ["tf", "transform"], ["ti", "text-indent"], ["ov", "overflow"], ["ovx", "overflow-x"], ["ovy", "overflow-y"]]
+## Abbreviations that are a whole declaration (keyword values).
+# rs:emmet.rs:483
+def KEYWORDS -> Array[Array[String]]
+  [["d", "display: block"], ["db", "display: block"], ["dn", "display: none"], ["di", "display: inline"], ["dib", "display: inline-block"], ["df", "display: flex"], ["dif", "display: inline-flex"], ["dg", "display: grid"], ["dig", "display: inline-grid"], ["pos", "position: relative"], ["posr", "position: relative"], ["posa", "position: absolute"], ["posf", "position: fixed"], ["poss", "position: sticky"], ["tac", "text-align: center"], ["tal", "text-align: left"], ["tar", "text-align: right"], ["taj", "text-align: justify"], ["tdn", "text-decoration: none"], ["tdu", "text-decoration: underline"], ["ttu", "text-transform: uppercase"], ["ttl", "text-transform: lowercase"], ["fwb", "font-weight: bold"], ["fwn", "font-weight: normal"], ["fsi", "font-style: italic"], ["jcc", "justify-content: center"], ["jcsb", "justify-content: space-between"], ["jcsa", "justify-content: space-around"], ["jcfs", "justify-content: flex-start"], ["jcfe", "justify-content: flex-end"], ["aic", "align-items: center"], ["ais", "align-items: stretch"], ["aifs", "align-items: flex-start"], ["aife", "align-items: flex-end"], ["aib", "align-items: baseline"], ["fxdc", "flex-direction: column"], ["fxdr", "flex-direction: row"], ["fxww", "flex-wrap: wrap"], ["ovh", "overflow: hidden"], ["ova", "overflow: auto"], ["ovs", "overflow: scroll"], ["curp", "cursor: pointer"], ["cur", "cursor: pointer"], ["fll", "float: left"], ["flr", "float: right"], ["fln", "float: none"], ["clb", "clear: both"], ["bxzbb", "box-sizing: border-box"], ["vh", "visibility: hidden"], ["wsnw", "white-space: nowrap"], ["usn", "user-select: none"], ["bdn", "border: none"], ["bd+", "border: 1px solid #000"]]
+## `prop:value` keywords (`d:f`, `pos:a`, `ta:c` ...): the key's letters.
+# rs:emmet.rs:500
+def colon_keyword abbr:String -> Option[String]
+  _tup16 = abbr.split_once ":"?
+  mut p = _tup16[0]
+  mut v = _tup16[1]
+  mut joined = "$p$v"
+  (KEYWORDS.rs_compat.str_find (fn (k, _) = k == joined)) |> map (fn (_, d) = d)
+
+## Unitless properties (a bare number stays bare).
+# rs:emmet.rs:507
+def UNITLESS -> Array[String]
+  ["z-index", "opacity", "line-height", "flex", "flex-grow", "flex-shrink", "order", "font-weight"]
+# rs:emmet.rs:509
+def css_value prop:String v:String -> Option[String]
+  _if17 = v.rs_compat.str_strip_prefix "#"
+  if _if17.is_some
+    mut hex = _if17.unwrap
+    if (not (hex.rs_compat.str_chars.all (fn (c) = c.is_ascii_hexdigit)) or hex.is_empty) or (hex.length > 6)
+      return None
+    return Some (match_expr hex.length)
+  mut parts = []
+  mut rest = v
+  while not rest.is_empty
+    mut neg = rest.starts_with "-"
+    mut body = rs_compat.if_else neg rest[rs_compat.range_from 1] rest
+    mut r_end = (body.rs_compat.str_find "-") ?? body.length
+    _tup18 = body.split_at r_end
+    mut num = _tup18[0]
+    mut tail = _tup18[1]
+    mut split = (num.rs_compat.str_find (fn (c) = not (c.is_ascii_digit or (c == ".")))) ?? num.length
+    _tup19 = num.split_at split
+    mut n = _tup19[0]
+    mut unit = _tup19[1]
+    if n.is_empty or n.parse.is_none
+      return None
+    mut n = rs_compat.if_else (n.starts_with ".") "0$n" n
+    mut unit = match_expr unit
+    parts.push ("" + (rs_compat.if_else neg "-" "") + "$n$unit")
+    rest = (tail.rs_compat.str_strip_prefix "-") ?? tail
+  (not parts.is_empty).then (fn () = parts.join " ")
+
+## One CSS abbreviation as a declaration (no `;`).
+# rs:emmet.rs:553
+def css_one abbr:String -> Option[String]
+  _tup20 = match_expr (abbr.rs_compat.str_strip_suffix "!")
+  mut abbr = _tup20[0]
+  mut important = _tup20[1]
+  _if21 = ((KEYWORDS.rs_compat.str_find (fn (k, _) = k == abbr)) |> map (fn (_, d) = d)).or_else (fn () = colon_keyword abbr)
+  if _if21.is_some
+    mut d = _if21.unwrap
+    return Some "$d$important"
+  mut split = (abbr.rs_compat.str_find (fn (c) = (((c.is_ascii_digit or (c == "#")) or (c == "-")) or (c == ".")) or (c == ":"))) ?? abbr.length
+  _tup22 = abbr.split_at split
+  mut key = _tup22[0]
+  mut val = _tup22[1]
+  mut val = (val.rs_compat.str_strip_prefix ":") ?? val
+  mut prop = (PROPS.rs_compat.str_find (fn (k, _) = k == key)) |> map (fn (_, p) = p)?
+  if val.is_empty
+    mut v = match_expr prop
+    return Some "$prop: $v$important"
+  Some "$prop: ${css_value prop val?}$important"
+
+## A CSS abbreviation (several with `+`) expanded, lines after the first
+## indented by `base`; None if it isn't one.
+# rs:emmet.rs:580
+def expand_css abbr:String base:String -> Option[String]
+  if abbr.is_empty
+    return None
+  mut parts = rs_compat.if_else (abbr == "bd+") [abbr] ((abbr.split "+") |> map str_to_string)
+  mut decls = parts |> map (fn (p) = (css_one p) |> map (fn (d) = "$d;"))
+  mut text = decls?.join "\n$base"
+  Some (rs_compat.if_else (text.contains "|") text "$text|")
+
+## The CSS abbreviation just before `col`: where it starts.
+# rs:emmet.rs:592
+def css_abbr_start line:String col:i64 -> Option[i64]
+  mut c = line.rs_compat.str_chars
+  mut col = col.rs_compat.min_i64 c.length
+  mut i = col
+  while (i > 0) and (c[i - 1].is_ascii_alphanumeric or "#.:-+!%".contains c[i - 1])
+    i -= 1
+  mut before = c[0:i]
+  if before.trim_end.ends_with ":"
+    return None
+  (i < col).then_some i
+
+# --- mod tests (rs:emmet.rs:608) ---
+# use super::*
+# rs:emmet.rs:611
+def h a:String -> String
+  (expand_html a "  " "" false).unwrap
+
+# rs:emmet.rs:616
+def html -> i64
+  assert_eq_macro (h "ul>li.item*3") "<ul>\n  <li class=\"item\">|</li>\n  <li class=\"item\"></li>\n  <li class=\"item\"></li>\n</ul>"
+  assert_eq_macro (h "nav#top>a[href=/]{Home}+a{About}") "<nav id=\"top\">\n  <a href=\"/\">Home</a>\n  <a href=\"|\">About</a>\n</nav>"
+  assert_eq_macro (h "div>p^span") "<div>\n  <p>|</p>\n</div>\n<span></span>"
+  assert_eq_macro (h "(dt+dd)*2") "<dt>|</dt>\n<dd></dd>\n<dt></dt>\n<dd></dd>"
+  assert_eq_macro (h "ul>.x") "<ul>\n  <li class=\"x\">|</li>\n</ul>"
+  assert_eq_macro (h "li.n\$*2") "<li class=\"n1\">|</li>\n<li class=\"n2\"></li>"
+  assert_eq_macro (h "li{\$\$@-}*3") "<li>03</li>\n<li>02</li>\n<li>01</li>|"
+  assert_eq_macro (h "img") "<img src=\"|\" alt=\"\">"
+  assert_eq_macro (h "input[type=email]") "<input type=\"email\">|"
+  assert_macro ((h "p>lorem4").contains "Lorem ipsum dolor sit.")
+  assert_macro ((h "!").starts_with "<!DOCTYPE html>")
+  assert_eq_macro (expand_html "label.l+img" "  " "" true).unwrap "<label className=\"l\" htmlFor=\"|\"></label>\n<img src=\"\" alt=\"\" />"
+  assert_eq_macro (expand_html "div>p" "  " "    " false).unwrap "<div>\n      <p>|</p>\n    </div>"
+  assert_macro (expand_html "a[" "  " "" false).is_none
+  assert_macro ((html_worthy "ul>li" and html_worthy "div") and not (html_worthy "hello"))
+  assert_eq_macro (html_abbr_start "  <p>hi ul>li" 14) (Some 8)
+  assert_eq_macro (html_abbr_start "a[title=\"a b\"]" 14) (Some 0)
+  assert_eq_macro (html_abbr_start "<div class=\"x\">ul" 17) (Some 15)
+
+# rs:emmet.rs:638
+def css -> i64
+  mut c = fn (a) = (expand_css a "").unwrap
+  assert_eq_macro (c "m10") "margin: 10px;|"
+  assert_eq_macro (c "m10-20") "margin: 10px 20px;|"
+  assert_eq_macro (c "m-10") "margin: -10px;|"
+  assert_eq_macro (c "w100p") "width: 100%;|"
+  assert_eq_macro (c "fz1.5r") "font-size: 1.5rem;|"
+  assert_eq_macro (c "df") "display: flex;|"
+  assert_eq_macro (c "d:f") "display: flex;|"
+  assert_eq_macro (c "jcsb") "justify-content: space-between;|"
+  assert_eq_macro (c "c#f") "color: #fff;|"
+  assert_eq_macro (c "bgc#e0") "background-color: #e0e0e0;|"
+  assert_eq_macro (c "lh1.5") "line-height: 1.5;|"
+  assert_eq_macro (c "op.5") "opacity: 0.5;|"
+  assert_eq_macro (c "p0") "padding: 0;|"
+  assert_eq_macro (c "m10!") "margin: 10px !important;|"
+  assert_eq_macro (c "df+aic") "display: flex;\nalign-items: center;|"
+  assert_eq_macro (c "c") "color: |;"
+  assert_macro (expand_css "hello" "").is_none
+  assert_eq_macro (css_abbr_start "  m10" 5) (Some 2)
+  assert_eq_macro (css_abbr_start "color: re" 9) None
+

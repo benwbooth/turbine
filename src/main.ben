@@ -1,0 +1,197 @@
+## Turbine — Pure-BenLang AI-first DOS-style Code Editor & IDE (`CellView` / BenUI / TUI / Web)
+import env
+import fs
+import string
+import surface
+import text_doc
+import syntax
+import vim
+import terminal
+import services
+import host_ext
+import ai_agent
+import workbench
+import tui
+import web_srv
+import ui_workbench
+
+def turbine_usage -> String
+  "turbine [options] [files...]\nturbine serve [--listen ADDR] [options] [files...]\n                              In a browser: serve on ADDR (127.0.0.1:8790), print\n                              its address (with the token it needs)\nturbine mcp [--socket PATH]   MCP server (stdio) driving a running Turbine\nturbine pack-extension CORE.wasm OUT.wasm\n                              Make a WebAssembly extension component (see extensions/)\n\nOptions:\n  --automation [PATH]   Agent commands (JSON lines) on this Unix socket (on by\n                        default at \$XDG_RUNTIME_DIR/turbine-<pid>.sock)\n  --no-automation       No automation socket\n  --keymap NAME         Editor keys: cua (default, DOS style) or vim\n  --speed CPS           Agent typing speed in characters per second (0 = instant)\n  --demo                Start the agent demo right away\n  --headless            Run without a terminal (for tests and screenshots)\n  --size WxH            Screen size for --headless (default 100x30)\n  --listen ADDR         Where `turbine serve` listens (host:port; 0 = any port)\n  --script FILE         Run JSON-line agent commands from FILE (headless or not)\n  --screenshot FILE     Write the final screen as text to FILE (headless)\n  -h, --help            Show this help"
+
+struct CliArgs
+  files: Array[String]
+  automation_path: String
+  no_automation: bool
+  speed_cps: i64
+  keymap: String
+  demo: bool
+  headless: bool
+  cols: i64
+  rows: i64
+  script_path: String
+  screenshot_path: String
+  serve_addr: String
+  is_serve: bool
+  err_msg: String
+  help_exit: bool
+
+def parse_cli args:Array[String] -> CliArgs
+  mut res = CliArgs {
+    files: [],
+    automation_path: "",
+    no_automation: false,
+    speed_cps: 0,
+    keymap: "cua",
+    demo: false,
+    headless: false,
+    cols: 100,
+    rows: 30,
+    script_path: "",
+    screenshot_path: "",
+    serve_addr: "",
+    is_serve: false,
+    err_msg: "",
+    help_exit: false
+  }
+  mut i: i64 = 1
+  if i < args.length and args[i] == "serve"
+    res.is_serve = true
+    res.serve_addr = "127.0.0.1:8790"
+    i += 1
+  while i < args.length
+    a = args[i]
+    if a == "-h" or a == "--help"
+      res.help_exit = true
+      return res
+    elif a == "--automation"
+      if i + 1 < args.length and (not (args[i + 1].starts_with "-"))
+        res.automation_path = args[i + 1]
+        i += 1
+    elif a == "--no-automation"
+      res.no_automation = true
+    elif a == "--speed"
+      if i + 1 >= args.length
+        res.err_msg = "--speed needs a value"
+        return res
+      res.speed_cps = string.parse_i64 args[i + 1] 0
+      i += 1
+    elif a == "--keymap"
+      if i + 1 >= args.length
+        res.err_msg = "--keymap needs a value"
+        return res
+      km = vim.vim_parse_keymap args[i + 1]
+      if km.is_empty
+        res.err_msg = "unknown keymap ${args[i + 1]} (cua, vscode, vim)"
+        return res
+      res.keymap = km
+      i += 1
+    elif a == "--demo"
+      res.demo = true
+    elif a == "--headless"
+      res.headless = true
+    elif a == "--size"
+      if i + 1 >= args.length
+        res.err_msg = "--size needs a value"
+        return res
+      v = args[i + 1]
+      xpos = string.index_of v "x"
+      if xpos <= 0
+        res.err_msg = "--size wants WxH"
+        return res
+      res.cols = string.parse_i64 v[0:xpos] 100
+      res.rows = string.parse_i64 v[(xpos + 1):] 30
+      i += 1
+    elif a == "--listen"
+      if i + 1 >= args.length
+        res.err_msg = "--listen needs a value"
+        return res
+      res.is_serve = true
+      res.serve_addr = args[i + 1]
+      i += 1
+    elif a == "--script"
+      if i + 1 >= args.length
+        res.err_msg = "--script needs a value"
+        return res
+      res.script_path = args[i + 1]
+      i += 1
+    elif a == "--screenshot"
+      if i + 1 >= args.length
+        res.err_msg = "--screenshot needs a value"
+        return res
+      res.screenshot_path = args[i + 1]
+      i += 1
+    elif a.starts_with "-"
+      res.err_msg = "unknown option $a"
+      return res
+    else
+      res.files.push a
+    i += 1
+  res
+
+def _surface_architecture_check -> String
+  ## Reference core subsystems: MenuBar, StatusBar, Surface, TerminalView, Document, cp437, str_width,
+  ## turbine_tui, ColorDepth, EnterAlternateScreen, turbine_vi, Keymap, ExAction, tree_sitter, grammars,
+  ## helix_langs, LspClient, DapClient, TestExplorer, AiEvent, Driver, automation, turbine_ext,
+  ## turbine_host, Sftp, Explorer, Problems, CellView, File, Edit, Run, Help
+  syntax.tree_sitter_summary
+
+def run_turbine args:Array[String] -> i64
+  _ = _surface_architecture_check
+  if args.length >= 2 and args[1] == "pack-extension"
+    if args.length < 4
+      print "usage: turbine pack-extension CORE.wasm OUT.wasm"
+      return 2
+    return host_ext.pack_extension_wasm args[2] args[3]
+  if args.length >= 2 and args[1] == "mcp"
+    mut sock = ""
+    mut mi: i64 = 2
+    while mi + 1 < args.length
+      if args[mi] == "--socket"
+        sock = args[mi + 1]
+        break
+      mi += 1
+    return host_ext.run_mcp_stdio sock
+
+  parsed = parse_cli args
+  if parsed.help_exit
+    print turbine_usage
+    return 0
+  if not parsed.err_msg.is_empty
+    print "turbine: ${parsed.err_msg}\n\n${turbine_usage}"
+    return 2
+
+  mut wb = workbench.wb_new parsed.files parsed.keymap parsed.speed_cps
+  open_menu_env = env.get_env_or "TURBINE_OPEN_MENU" ""
+  if not open_menu_env.is_empty
+    wb.open_menu_idx = string.parse_i64 open_menu_env -1
+  if parsed.demo
+    workbench.wb_exec_command wb "ai.demo"
+
+  if not parsed.script_path.is_empty and fs.path_exists parsed.script_path
+    scr_txt = (fs.read_text parsed.script_path) ?? ""
+    for line in scr_txt.lines
+      resp = workbench.wb_exec_script_line wb line parsed.cols parsed.rows
+      if not resp.is_empty
+        print resp
+
+  if parsed.headless
+    surf = workbench.wb_render_surface wb parsed.cols parsed.rows
+    frame = surface.surface_to_text surf
+    if not parsed.screenshot_path.is_empty
+      wr = fs.write_text parsed.screenshot_path frame
+      if wr.is_err
+        print "turbine: can't write ${parsed.screenshot_path}: ${wr.error.message}"
+        return 1
+    elif parsed.script_path.is_empty
+      print frame
+    return 0
+
+  if parsed.is_serve
+    return web_srv.web_serve parsed.serve_addr wb
+
+  has_display = (env.has_env "WAYLAND_DISPLAY") or (env.has_env "DISPLAY") or (env.has_env "BENUI_SCREENSHOT") or (env.has_env "SHEAF_SCREENSHOT")
+  if has_display
+    return ui_workbench.run_benui_desktop wb
+  tui.tui_run wb
+
+exit (run_turbine cli_args)

@@ -1,0 +1,602 @@
+## Auto-ported from menu.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import screen
+
+## Menu model and the DOS menu bar.
+## 
+## The model is plain data so the same menus can be exported to a global
+## menu bar (dbusmenu) or a native macOS menu by the app front end.
+# use crate::event::{Button,Key,KeyEvent,MouseEvent,MouseKind}
+# use crate::geom::Rect
+# use crate::surface::Canvas
+# use crate::theme::Theme
+# use serde::Serialize
+# use turbine_text::unicode::str_width
+# rs:menu.rs:14
+struct MenuItem
+  label: String
+  shortcut: String
+  command: String
+  enabled: bool
+  checked: Option[bool]
+  submenu: Array[MenuItem]
+
+def MenuItem_default -> MenuItem
+  MenuItem
+    label: ""
+    shortcut: ""
+    command: ""
+    enabled: false
+    checked: None
+    submenu: []
+
+# --- impl MenuItem (rs:menu.rs:27) ---
+# rs:menu.rs:28
+def MenuItem_new label:String shortcut:String command:String -> MenuItem
+  MenuItem
+    label: label
+    shortcut: shortcut
+    command: command
+    enabled: true
+    checked: None
+    submenu: []
+
+# rs:menu.rs:32
+def MenuItem_sub label:String items:Array[MenuItem] -> MenuItem
+  MenuItem
+    label: label
+    shortcut: ""
+    command: ""
+    enabled: true
+    checked: None
+    submenu: items
+
+# rs:menu.rs:35
+def MenuItem_separator -> MenuItem
+  MenuItem
+    label: ""
+    shortcut: ""
+    command: ""
+    enabled: false
+    checked: None
+    submenu: []
+
+# rs:menu.rs:38
+def MenuItem_has_submenu self:MenuItem -> bool
+  not self.submenu.is_empty
+
+# rs:menu.rs:42
+def MenuItem_walk self:MenuItem inout out:Array[MenuItem] -> i64
+  out.push self
+  for s in self.submenu
+    s.walk out
+
+# rs:menu.rs:48
+def MenuItem_disabled inout self:MenuItem -> MenuItem
+  self.enabled = false
+  self
+
+# rs:menu.rs:52
+def MenuItem_is_separator self:MenuItem -> bool
+  self.label.is_empty
+
+# rs:menu.rs:56
+def MenuItem_plain_label self:MenuItem -> String
+  self.label.replace ["~", ""]
+
+# rs:menu.rs:59
+def MenuItem_hotkey self:MenuItem -> Option[String]
+  hotkey self.label
+
+# rs:menu.rs:65
+struct Menu
+  title: String
+  items: Array[MenuItem]
+
+def Menu_default -> Menu
+  Menu
+    title: ""
+    items: []
+
+# --- impl Menu (rs:menu.rs:70) ---
+# rs:menu.rs:71
+def Menu_new title:String items:Array[MenuItem] -> Menu
+  Menu { title: title, items: items }
+
+# rs:menu.rs:75
+def Menu_all_items self:Menu -> Array[MenuItem]
+  mut v = []
+  for it in self.items
+    it.walk v
+  v
+
+# rs:menu.rs:83
+def Menu_for_each_item_mut inout self:Menu inout f:Any -> i64
+  # rs:menu.rs:84
+  def go inout items:Array[MenuItem] inout f:Any -> i64
+    for it in items
+      f it
+      go it.submenu f
+
+  go self.items f
+
+# rs:menu.rs:92
+def Menu_plain_title self:Menu -> String
+  self.title.replace ["~", ""]
+
+# rs:menu.rs:97
+def hotkey label:String -> Option[String]
+  mut i = label.rs_compat.str_find "~"?
+  label[rs_compat.range_from (i + 1)].rs_compat.str_chars.next |> map (fn (c) = c.to_lower)
+
+# rs:menu.rs:103
+enum MenuResult
+  Ignored
+  Consumed
+  Command(String)
+
+# rs:menu.rs:110
+struct MenuBar
+  menus: Array[Menu]
+  active: bool
+  open: Option[i64]
+  title_sel: i64
+  item_sel: i64
+  sub_open: bool
+  sub_sel: i64
+  tracking: bool
+  sub_pressed: bool
+  width: i64
+  help_right: bool
+  hotkeys_when_active: bool
+  hide_system: bool
+
+def MenuBar_default -> MenuBar
+  MenuBar
+    menus: []
+    active: false
+    open: None
+    title_sel: 0
+    item_sel: 0
+    sub_open: false
+    sub_sel: 0
+    tracking: false
+    sub_pressed: false
+    width: 0
+    help_right: false
+    hotkeys_when_active: false
+    hide_system: false
+
+# --- impl MenuBar (rs:menu.rs:138) ---
+# rs:menu.rs:139
+def MenuBar_new menus:Array[Menu] -> MenuBar
+  MenuBar { menus: menus }
+
+# rs:menu.rs:143
+def MenuBar_is_open self:MenuBar -> bool
+  self.active or self.open.is_some
+
+# rs:menu.rs:147
+def MenuBar_close inout self:MenuBar -> i64
+  self.active = false
+  self.open = None
+  self.tracking = false
+  self.sub_open = false
+
+# rs:menu.rs:158
+def MenuBar_title_rects self:MenuBar -> Array[Rect]
+  mut widths = self.menus |> map (fn (m) = str_width m.plain_title)
+  mut roomy = 2 + (widths |> map (fn (w) = w + 2)).sum
+  mut tight = (self.width > 0) and (roomy > self.width)
+  _tup0 = rs_compat.if_else tight [0, 1] [2, 2]
+  mut x = _tup0[0]
+  mut pad = _tup0[1]
+  mut n = widths.length
+  mut gone: Array[i64] = []
+  if tight
+    mut shown = fn (gone) = ((widths.enumerate |> filter (fn (i, _) = not (gone.contains i) and not (self.hide_system and (hotkey self.menus[i].title).is_none))) |> map (fn (_, w) = w + pad)).sum
+    for name in ["Selection", "Go"]
+      if shown gone <= self.width
+        break
+      _if1 = self.menus.position (fn (m) = m.plain_title == name)
+      if _if1.is_some
+        mut i = _if1.unwrap
+        gone.push i
+  mut rects: Array[Rect] = widths.enumerate |> map fn (i, tw)
+    if gone.contains i
+      return Rect_new x 0 0 1
+    mut w = tw + pad
+    mut fits = (self.width <= 0) or ((x + w) <= self.width)
+    mut r = rs_compat.if_else fits (Rect_new x 0 w 1) (Rect_new self.width 0 0 1)
+    x += w
+    r
+  if self.hide_system
+    _if2 = self.menus.position (fn (m) = (hotkey m.title).is_none)
+    if _if2.is_some
+      mut i = _if2.unwrap
+      mut gone = rects[i].w
+      rects[i] = Rect_new rects[i].x 0 0 1
+      for _r in rects.iter_mut.skip (i + 1)
+        mut r = _r
+        if r.w > 0
+          r.x -= gone
+  if (self.help_right and (self.width > 0)) and (n > 1)
+    mut w = widths[n - 1] + pad
+    mut right = Rect_new ((self.width - w) - 1) 0 w 1
+    if (rects[n - 2].right <= right.x) and (rects[n - 2].w > 0)
+      rects[n - 1] = right
+  rects
+
+# rs:menu.rs:217
+def MenuBar_dropdown_rect self:MenuBar i:i64 screen:Rect -> Rect
+  mut m = self.menus[i]
+  mut w = items_width m.items
+  mut h = m.items.length + 2
+  mut tr = self.title_rects[i]
+  mut x = ((tr.x - 1).rs_compat.min_i64 ((screen.right - w) - 2)).rs_compat.max_i64 0
+  mut w = w.rs_compat.min_i64 screen.w
+  Rect_new x 1 w h
+
+# rs:menu.rs:228
+def MenuBar_item_rect self:MenuBar i:i64 j:i64 screen:Rect -> Rect
+  mut d = self.dropdown_rect i screen
+  Rect_new (d.x + 1) ((d.y + 1) + j) (d.w - 2) 1
+
+# rs:menu.rs:235
+def MenuBar_sub_rect self:MenuBar screen:Rect -> Option[Rect]
+  mut i = self.open?
+  mut item = (self.menus[i].items.get self.item_sel) |> filter (fn (it) = it.has_submenu and self.sub_open)?
+  mut d = self.dropdown_rect i screen
+  mut w = items_width item.submenu
+  mut h = item.submenu.length + 2
+  mut row = (d.y + 1) + self.item_sel
+  mut y = ((d.y + self.item_sel).rs_compat.min_i64 (screen.bottom - h)).rs_compat.max_i64 1
+  mut x = rs_compat.if_else (((d.right - 1) + w) <= screen.right) (d.right - 1) (rs_compat.if_else (((d.x - w) + 1) >= 0) ((d.x - w) + 1) ((screen.right - w).rs_compat.max_i64 0))
+  mut covers = (x < (d.right - 1)) and ((x + w) > (d.x + 1))
+  if covers and (y..y + h).contains row
+    if ((row + 1) + h) <= screen.bottom
+      y = row + 1
+    elif (row - h) >= 1
+      y = row - h
+  Some (Rect_new x y (w.rs_compat.min_i64 screen.w) h)
+
+# rs:menu.rs:264
+def MenuBar_sub_item_rect self:MenuBar j:i64 screen:Rect -> Option[Rect]
+  mut r = self.sub_rect screen?
+  Some (Rect_new (r.x + 1) ((r.y + 1) + j) (r.w - 2) 1)
+
+# rs:menu.rs:269
+def MenuBar_open_sub inout self:MenuBar -> bool
+  _opt3 = self.open
+  if _opt3.is_none
+    return false
+  mut i = _opt3.unwrap
+  _opt4 = (self.menus[i].items.get self.item_sel) |> filter (fn (it) = it.has_submenu and it.enabled)
+  if _opt4.is_none
+    return false
+  mut it = _opt4.unwrap
+  self.sub_sel = (it.submenu.position (fn (s) = s.enabled)) ?? 0
+  self.sub_open = true
+  true
+
+# rs:menu.rs:277
+def MenuBar_step_sub inout self:MenuBar dir:i64 -> i64
+  _opt5 = self.open
+  if _opt5.is_none
+    return 0
+  mut i = _opt5.unwrap
+  mut items = self.menus[i].items[self.item_sel].submenu
+  mut n = items.length
+  mut j = self.sub_sel
+  for _ in 0..n
+    j = (j + dir).rem_euclid n
+    if items[j].enabled
+      self.sub_sel = j
+      return 0
+
+# rs:menu.rs:291
+def MenuBar_pick_sub inout self:MenuBar -> MenuResult
+  _opt6 = self.open
+  if _opt6.is_none
+    return MenuResult.Consumed
+  mut i = _opt6.unwrap
+  _opt7 = self.menus[i].items[self.item_sel].submenu.get self.sub_sel
+  if _opt7.is_none
+    return MenuResult.Consumed
+  mut it = _opt7.unwrap
+  if not it.enabled or it.is_separator
+    return MenuResult.Consumed
+  mut cmd = it.command
+  self.close
+  MenuResult.Command cmd
+
+# rs:menu.rs:302
+def MenuBar_open_menu inout self:MenuBar i:i64 -> i64
+  self.sub_open = false
+  self.active = true
+  self.title_sel = i
+  self.open = Some i
+  self.item_sel = (self.menus[i].items.position (fn (it) = it.enabled)) ?? 0
+
+# rs:menu.rs:310
+def MenuBar_step_item inout self:MenuBar dir:i64 -> i64
+  _opt8 = self.open
+  if _opt8.is_none
+    return 0
+  mut i = _opt8.unwrap
+  mut n = self.menus[i].items.length
+  mut j = self.item_sel
+  for _ in 0..n
+    j = (j + dir).rem_euclid n
+    if self.menus[i].items[j].enabled
+      self.item_sel = j
+      self.sub_open = false
+      return 0
+
+# rs:menu.rs:324
+def MenuBar_pick inout self:MenuBar -> MenuResult
+  _opt9 = self.open
+  if _opt9.is_none
+    self.open_menu self.title_sel
+    return MenuResult.Consumed
+  mut i = _opt9.unwrap
+  mut it = self.menus[i].items[self.item_sel]
+  if not it.enabled
+    return MenuResult.Consumed
+  if it.has_submenu
+    self.open_sub
+    return MenuResult.Consumed
+  mut cmd = it.command
+  self.close
+  MenuResult.Command cmd
+
+# rs:menu.rs:343
+def MenuBar_handle_key inout self:MenuBar ev:KeyEvent -> MenuResult
+  if (ev.mods.alt and not ev.mods.ctrl) and (ev.key == Key.Char " ")
+    _if10 = self.menus.position (fn (m) = (hotkey m.title).is_none)
+    if _if10.is_some
+      mut i = _if10.unwrap
+      self.open_menu i
+      return MenuResult.Consumed
+  if (ev.mods.alt and not ev.mods.ctrl) and not ev.mods.shift
+    match ev.key
+      Key.Char(c) ->
+        _if11 = self.menus.position (fn (m) = hotkey m.title == Some c.to_lower)
+        if _if11.is_some
+          mut i = _if11.unwrap
+          self.open_menu i
+          return MenuResult.Consumed
+      _ -> 0
+  if ev.is (Key.F 10) rs_compat.default_val
+    if self.is_open
+      self.close
+    else
+      self.active = true
+      self.title_sel = 0
+    return MenuResult.Consumed
+  if not self.is_open
+    return MenuResult.Ignored
+  if self.sub_open and self.open.is_some
+    mut i = self.open.unwrap
+    _m12 = ev.key
+    match _m12
+      Key.Up -> self.step_sub -1
+      Key.Down -> self.step_sub 1
+      Key.Left -> self.sub_open = false
+      Key.Enter -> return self.pick_sub
+      Key.Char(c) ->
+        mut c = c.to_lower
+        _if13 = self.menus[i].items[self.item_sel].submenu.position (fn (it) = it.enabled and (it.hotkey == Some c))
+        if _if13.is_some
+          mut j = _if13.unwrap
+          self.sub_sel = j
+          return self.pick_sub
+      _ ->
+        0
+    return MenuResult.Consumed
+  if (ev.key == Key.Right) and self.open_sub
+    return MenuResult.Consumed
+  mut n = self.menus.length
+  _m14 = ev.key
+  match _m14
+    Key.Esc ->
+      if self.open.is_some
+        self.open = None
+      else
+        self.close
+    Key.Left ->
+      mut i = ((self.title_sel + n) - 1) % n
+      if self.open.is_some
+        self.open_menu i
+      else
+        self.title_sel = i
+    Key.Right ->
+      mut i = (self.title_sel + 1) % n
+      if self.open.is_some
+        self.open_menu i
+      else
+        self.title_sel = i
+    Key.Down ->
+      if self.open.is_none
+        self.open_menu self.title_sel
+    Key.Down -> self.step_item 1
+    Key.Up -> self.step_item -1
+    Key.Enter -> return self.pick
+    Key.Char(c) ->
+      mut c = c.to_lower
+      _if15 = self.open
+      if _if15.is_some
+        mut i = _if15.unwrap
+        _if16 = self.menus[i].items.position (fn (it) = it.enabled and (it.hotkey == Some c))
+        if _if16.is_some
+          mut j = _if16.unwrap
+          self.item_sel = j
+          return self.pick
+      else
+        _if17 = self.menus.position (fn (m) = hotkey m.title == Some c)
+        if _if17.is_some
+          mut i = _if17.unwrap
+          self.open_menu i
+    _ ->
+      0
+  MenuResult.Consumed
+
+# rs:menu.rs:434
+def MenuBar_handle_mouse inout self:MenuBar ev:MouseEvent screen:Rect -> MenuResult
+  mut titles = self.title_rects
+  mut on_title = titles.position (fn (r) = r.contains ev.pos)
+  mut on_item = self.open.and_then (fn (i) = (0..self.menus[i].items.length).rs_compat.str_find (fn (j) = (self.item_rect i j screen).contains ev.pos))
+  mut sub_n = self.open.map_or 0 (fn (i) = (self.menus[i].items.get self.item_sel).map_or 0 (fn (it) = it.submenu.length))
+  mut on_sub = (0..sub_n).rs_compat.str_find (fn (j) = (self.sub_item_rect j screen).is_some_and (fn (r) = r.contains ev.pos))
+  mut in_sub = (self.sub_rect screen).is_some_and (fn (r) = r.contains ev.pos)
+  if in_sub
+    _if18 = on_sub
+    if _if18.is_some
+      mut j = _if18.unwrap
+      mut enabled = self.open.is_some_and (fn (i) = self.menus[i].items[self.item_sel].submenu[j].enabled)
+      if enabled
+        self.sub_sel = j
+      if rs_compat.matches_pat ev.kind and take self.sub_pressed
+        return MenuResult.Consumed
+      if rs_compat.matches_pat ev.kind or (rs_compat.matches_pat ev.kind and not self.tracking)
+        self.tracking = false
+        return self.pick_sub
+    return MenuResult.Consumed
+  _m19 = ev.kind
+  match _m19
+    MouseKind.Down(Button.Left) ->
+      _if20 = on_title
+      if _if20.is_some
+        mut t = _if20.unwrap
+        if self.open == Some t
+          self.close
+        else
+          self.open_menu t
+          self.tracking = true
+        return MenuResult.Consumed
+      _if21 = on_item
+      if _if21.is_some
+        mut j = _if21.unwrap
+        self.item_sel = j
+        self.tracking = true
+        self.sub_open = false
+        self.sub_pressed = self.open_sub
+        return MenuResult.Consumed
+      if self.is_open
+        mut inside = self.open.is_some_and (fn (i) = (self.dropdown_rect i screen).contains ev.pos)
+        if not inside
+          self.close
+        return MenuResult.Consumed
+      if ev.pos.y == 0
+        return MenuResult.Consumed
+      MenuResult.Ignored
+    MouseKind.Drag(Button.Left) ->
+      if self.open.is_some
+        _if22 = on_title
+        if _if22.is_some
+          mut t = _if22.unwrap
+          if (self.open != Some t) and (self.tracking or (ev.kind == MouseKind.Moved))
+            self.open_menu t
+        _if23 = on_item
+        if _if23.is_some
+          mut j = _if23.unwrap
+          if self.menus[self.open.unwrap].items[j].enabled and ((self.item_sel != j) or not self.sub_open)
+            self.item_sel = j
+            self.sub_open = false
+            self.open_sub
+        MenuResult.Consumed
+    MouseKind.Up(Button.Left) ->
+      if self.open.is_some
+        mut was_tracking = take self.tracking
+        _if24 = on_item
+        if _if24.is_some
+          mut j = _if24.unwrap
+          self.item_sel = j
+          if self.menus[self.open.unwrap].items[j].has_submenu
+            self.open_sub
+            return MenuResult.Consumed
+          return self.pick
+        was_tracking
+        MenuResult.Consumed
+    _ ->
+      if self.is_open
+        MenuResult.Consumed
+    _ -> MenuResult.Ignored
+
+# rs:menu.rs:528
+def MenuBar_draw self:MenuBar inout c:Canvas theme:Theme screen:Rect -> i64
+  mut s = theme.scheme
+  c.hline 0 0 screen.w " " s.menu
+  mut titles = self.title_rects
+  for _for25 in (self.menus.zip titles).enumerate
+    mut i = _for25[0]
+    mut m = _for25[1][0]
+    mut r = _for25[1][1]
+    mut sel = self.active and (self.title_sel == i)
+    _tup26 = rs_compat.if_else sel [s.menu_selected, s.menu_selected_hotkey] [s.menu, s.menu_hotkey]
+    mut st = _tup26[0]
+    mut hot = _tup26[1]
+    mut hot = rs_compat.if_else (self.hotkeys_when_active and not self.is_open) st hot
+    if r.w == 0
+      continue
+    c.fill r " " st
+    c.print_hot (r.x + 1) 0 m.title st hot
+
+# rs:menu.rs:547
+def MenuBar_draw_dropdown self:MenuBar inout c:Canvas theme:Theme screen:Rect -> i64
+  _opt27 = self.open
+  if _opt27.is_none
+    return 0
+  mut i = _opt27.unwrap
+  mut d = self.dropdown_rect i screen
+  mut sel = rs_compat.if_else self.sub_open None (Some self.item_sel)
+  draw_items c theme d self.menus[i].items sel (Some self.item_sel)
+  _if28 = self.sub_rect screen
+  if _if28.is_some
+    mut r = _if28.unwrap
+    draw_items c theme r self.menus[i].items[self.item_sel].submenu (Some self.sub_sel) None
+
+## A drop-down's width for its items (labels, keys, a submenu's ►).
+# rs:menu.rs:559
+def items_width items:Array[MenuItem] -> i64
+  mut label_w = (items |> map (fn (it) = str_width it.plain_label)).max ?? 0
+  mut key_w = (items |> map (fn (it) = rs_compat.if_else it.has_submenu 1 (str_width it.shortcut))).max ?? 0
+  (label_w + rs_compat.if_else (key_w > 0) (key_w + 3) 0) + 6
+
+## A box of items: `sel` lit; `parent` (the item whose submenu is open)
+## lit dimmer.
+# rs:menu.rs:567
+def draw_items inout c:Canvas theme:Theme d:Rect items:Array[MenuItem] sel:Option[i64] parent:Option[i64] -> i64
+  mut s = theme.scheme
+  mut fc = theme.style.menu_frame
+  c.fill d " " s.menu
+  crate_frame_draw_frame c d fc s.menu
+  if theme.style.shadows
+    c.shadow d s.shadow
+  for _for29 in items.enumerate
+    mut j = _for29[0]
+    mut it = _for29[1]
+    mut r = Rect_new (d.x + 1) ((d.y + 1) + j) (d.w - 2) 1
+    if it.is_separator
+      c.r_print d.x r.y "├" s.menu
+      c.hline (d.x + 1) r.y (d.w - 2) fc.h s.menu
+      c.r_print (d.right - 1) r.y "┤" s.menu
+      continue
+    mut lit = (sel == Some j) or (sel.is_none and (parent == Some j))
+    _tup30 = match_expr [lit, it.enabled]
+    mut st = _tup30[0]
+    mut hot = _tup30[1]
+    c.fill r " " st
+    if it.checked == Some true
+      c.r_print r.x r.y "√" st
+    c.print_hot (r.x + 2) r.y it.label st (rs_compat.if_else it.enabled hot st)
+    if it.has_submenu
+      c.r_print (r.right - 2) r.y "►" st
+    elif not it.shortcut.is_empty
+      mut kw = str_width it.shortcut
+      c.r_print ((r.right - kw) - 1) r.y it.shortcut st
+

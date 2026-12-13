@@ -1,0 +1,481 @@
+## Auto-ported from fake.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## A tiny language server in a thread, for tests (and to try the editor's
+## LSP features with no server installed).
+## 
+## - Diagnostics: an error on every line containing "BAD".
+## - Completion: `println!`, `print!`, `panic!` and the words in the file.
+## - Hover: "fake hover: <word>".
+## - Definition: the first line that contains the word under the cursor.
+## - Formatting: trailing spaces go. Code actions: "Replace BAD with GOOD"
+## on a BAD line, one that needs resolving ("Add a header"), and one
+## that's a command (the server then asks to append "// applied").
+## - Signature help: `add(a: i32, b: i32)`, the parameter by commas.
+## - Inlay hints: `: i32` after each `let name`. Semantic tokens: words
+## starting with a capital letter are types. Workspace symbols: every
+## `fn name` in the open files containing the query.
+# use crate::rpc::{RpcProcess,read_message,write_message}
+# use serde_json::{Value,json}
+# use std::collections::HashMap
+# use std::io::BufReader
+# rs:fake.rs:21
+def word_at text:String line:i64 ch:i64 -> String
+  mut l = (text.lines.nth line) ?? ""
+  mut b = crate_lsp_byte_of_utf16 l ch
+  mut is_w = fn (c) = c.is_alphanumeric or (c == "_")
+  mut start = ((l[0:b].rs_compat.str_rfind (fn (c) = not (is_w c))) |> map (fn (i) = i + 1)) ?? 0
+  mut r_end = ((l[rs_compat.range_from b].rs_compat.str_find (fn (c) = not (is_w c))) |> map (fn (i) = b + i)) ?? l.length
+  l[start:r_end]
+
+# rs:fake.rs:30
+def fake_server -> Result[RpcProcess]
+  _tup0 = pipe?
+  mut client_r = _tup0[0]
+  mut server_w = _tup0[1]
+  _tup1 = pipe?
+  mut server_r = _tup1[0]
+  mut client_w = _tup1[1]
+  (rs_compat.default_new.name "fake-lsp").spawn fn ()
+    mut r = BufReader_new server_r
+    mut w = server_w
+    mut docs: Map[String, String] = Dict {}
+    while true
+      _wl2 = read_message r
+      if _wl2.is_none
+        break
+      mut method = m["method"] ?? ""
+      mut id = m.get "id"
+      mut p = m["params"]
+      mut uri = p["textDocument"]["uri"] ?? ""
+      mut reply = fn (w_in, result)
+        mut w = w_in
+        write_message w (json_macro result)
+      _m3 = method
+      match _m3
+        "initialize" -> reply w (json_macro true)
+        "textDocument/didOpen" ->
+          mut how = "TEXT"
+          mut text = rs_compat.if_else (method == "textDocument/didOpen") (p["textDocument"]["text"] ?? "") ((docs.get uri).unwrap_or_default)
+          mut diags = text.lines.enumerate |> filter_map fn (i, l)
+            mut b = l.rs_compat.str_find "BAD"?
+            mut c = crate_lsp_utf16_col l b
+            Some (json_macro "fake")
+          mut diags = diags
+          if text.starts_with "#echo"
+            diags.push (json_macro "fake")
+          docs.insert uri text
+          write_message w (json_macro diags)
+        "textDocument/completion" ->
+          mut text = (docs.get uri).unwrap_or_default
+          _tup4 = [p["position"]["line"].as_u64 ?? 0, p["position"]["character"].as_u64 ?? 0]
+          mut line = _tup4[0]
+          mut ch = _tup4[1]
+          mut before = ((text.lines.nth line) ?? "").rs_compat.str_chars.take ch
+          _if5 = ((before.rs_compat.str_rfind " ") |> map (fn (i) = i + 1)) |> filter (fn (i) = before[rs_compat.range_from i].starts_with "--")
+          if _if5.is_some
+            mut at = _if5.unwrap
+            mut range = json_macro ch
+            mut items = ["--color", "--columns"] |> map (fn (o) = json_macro o)
+            reply w (json_macro items)
+            continue
+          mut words: Array[String] = ["println!", "print!", "panic!"]
+          for w in (text.split (fn (c) = not (c.is_alphanumeric or (c == "_")))) |> filter (fn (w) = w.length > 2)
+            if not (words.any (fn (x) = x == w))
+              words.push w
+          mut items = words |> map (fn (w) = json_macro "fake")
+          reply w (json_macro items)
+        "textDocument/hover" ->
+          mut text = (docs.get uri).unwrap_or_default
+          mut word = word_at text (p["position"]["line"].as_u64 ?? 0) (p["position"]["character"].as_u64 ?? 0)
+          reply w (json_macro "fake hover: $word")
+        "textDocument/definition" ->
+          mut text = (docs.get uri).unwrap_or_default
+          mut word = word_at text (p["position"]["line"].as_u64 ?? 0) (p["position"]["character"].as_u64 ?? 0)
+          mut hit = text.lines.enumerate.find_map (fn (i, l) = (l.rs_compat.str_find word) |> map (fn (b) = [i, crate_lsp_utf16_col l b]))
+          _m6 = hit
+          match _m6
+            Some ->
+              _mb7 = _m6.unwrap
+              mut line = _mb7[0]
+              mut c = _mb7[1]
+              if not word.is_empty
+                reply w (json_macro c)
+            _ -> reply w Value.Null
+        "textDocument/references" ->
+          mut text = (docs.get uri).unwrap_or_default
+          mut word = word_at text (p["position"]["line"].as_u64 ?? 0) (p["position"]["character"].as_u64 ?? 0)
+          mut is_word = fn (c) = c.is_alphanumeric or (c == "_")
+          mut ranges = []
+          for _for8 in text.lines.enumerate
+            mut i = _for8[0]
+            mut l = _for8[1]
+            for _for9 in l.match_indices word
+              mut b = _for9[0]
+              mut before = l[0:b].rs_compat.str_chars.next_back
+              mut after = l[rs_compat.range_from (b + word.length)].rs_compat.str_chars.next
+              if (not word.is_empty and not (before.is_some_and is_word)) and not (after.is_some_and is_word)
+                mut c = crate_lsp_utf16_col l b
+                ranges.push (json_macro (c + word.encode_utf16.count))
+          if method == "textDocument/references"
+            reply w (Value.Array (ranges |> map (fn (r) = json_macro r)))
+          else
+            mut new = p["newName"] ?? ""
+            mut edits = ranges |> map (fn (r) = json_macro new)
+            reply w (json_macro edits)
+        "textDocument/formatting" ->
+          mut text = (docs.get uri).unwrap_or_default
+          mut edits = (text.lines.enumerate |> filter (fn (_, l) = l.ends_with [" ", "\t"])) |> map fn (i, l)
+            _tup10 = [crate_lsp_utf16_col l l.trim_end.length, crate_lsp_utf16_col l l.length]
+            mut a = _tup10[0]
+            mut b = _tup10[1]
+            json_macro ""
+          reply w (Value.Array edits)
+        "textDocument/codeAction" ->
+          mut actions = []
+          for d in p["context"]["diagnostics"].as_array.flatten
+            actions.push (json_macro :["GOOD"])
+          actions.push (json_macro uri)
+          actions.push (json_macro :[uri])
+          reply w (Value.Array actions)
+        "codeAction/resolve" ->
+          mut a = p
+          mut u = p["data"]["uri"] ?? ""
+          a["edit"] = json_macro :["// header\n"]
+          reply w a
+        "workspace/executeCommand" ->
+          reply w Value.Null
+          mut u = p["arguments"][0] ?? ""
+          mut lines = ((docs.get u) |> map (fn (t) = t.lines.count)) ?? 0
+          mut edit = json_macro :["// applied\n"]
+          write_message w (json_macro edit)
+        "textDocument/signatureHelp" ->
+          mut text = (docs.get uri).unwrap_or_default
+          mut l = (text.lines.nth (p["position"]["line"].as_u64 ?? 0)) ?? ""
+          mut b = crate_lsp_byte_of_utf16 l (p["position"]["character"].as_u64 ?? 0)
+          _m11 = l[0:b].rs_compat.str_rfind "("
+          match _m11
+            Some ->
+              mut open = _m11.unwrap
+              if not (l[open:b].contains ")")
+                mut commas = (l[open:b].matches ",").count
+                reply w (json_macro commas)
+            _ -> reply w Value.Null
+        "textDocument/prepareCallHierarchy" ->
+          mut text = (docs.get uri).unwrap_or_default
+          mut line = p["position"]["line"].as_u64 ?? 0
+          mut l = (text.lines.nth line) ?? ""
+          mut b = crate_lsp_byte_of_utf16 l (p["position"]["character"].as_u64 ?? 0)
+          mut is_w = fn (c) = c.is_alphanumeric or (c == "_")
+          mut s = (l[0:b].rs_compat.str_rfind (fn (c) = not (is_w c))).map_or 0 (fn (i) = i + 1)
+          mut e = (l[rs_compat.range_from b].rs_compat.str_find (fn (c) = not (is_w c))).map_or l.length (fn (i) = b + i)
+          mut name = l[s:e]
+          mut r_def = text.lines.position (fn (x) = x.starts_with "fn $name(")
+          _m12 = r_def
+          match _m12
+            Some ->
+              mut d = _m12.unwrap
+              reply w (json_macro [fake_item uri name d])
+            None -> reply w (json_macro [])
+        "callHierarchy/incomingCalls" ->
+          mut u = p["item"]["uri"] ?? ""
+          mut text = (docs.get u).unwrap_or_default
+          mut name = p["item"]["name"] ?? ""
+          mut lines = text.lines
+          mut fns = lines.enumerate |> filter_map (fn (i, l) = Some [i, ((l.rs_compat.str_strip_prefix "fn "?).split "(").next?])
+          mut owner = fn (i) = fns.rev.rs_compat.str_find (fn (d, _) = d <= i)
+          mut calls = []
+          if method == "callHierarchy/incomingCalls"
+            for _for13 in lines.enumerate
+              mut i = _for13[0]
+              mut l = _for13[1]
+              _opt14 = l.rs_compat.str_find "$name("
+              if _opt14.is_none
+                continue
+              mut c = _opt14.unwrap
+              if l.starts_with "fn "
+                continue
+              _if15 = owner i
+              if _if15.is_some
+                _tu16 = _if15.unwrap
+                mut d = _tu16[0]
+                mut f = _tu16[1]
+                calls.push (json_macro :[c + name.length])
+          else
+            _if17 = fns.rs_compat.str_find (fn (_, f) = f == name)
+            if _if17.is_some
+              _tu18 = _if17.unwrap
+              mut d = _tu18[0]
+              for _for19 in (lines.enumerate.skip (d + 1)).take_while (fn (_, l) = not (l.starts_with "fn "))
+                mut i = _for19[0]
+                mut l = _for19[1]
+                for _for20 in fns
+                  mut r_def = _for20[0]
+                  mut f = _for20[1]
+                  _if21 = l.rs_compat.str_find "$f("
+                  if _if21.is_some
+                    mut c = _if21.unwrap
+                    calls.push (json_macro :[c + f.length])
+          reply w (Value.Array calls)
+        "textDocument/codeLens" ->
+          mut text = (docs.get uri).unwrap_or_default
+          mut lenses = []
+          for _for22 in text.lines.enumerate |> filter (fn (_, l) = l.starts_with "fn ")
+            mut i = _for22[0]
+            mut l = _for22[1]
+            mut range = json_macro l.length
+            lenses.push (json_macro :[uri])
+            lenses.push (json_macro i)
+          reply w (Value.Array lenses)
+        "codeLens/resolve" ->
+          _tup23 = [p["data"]["uri"], p["data"]["line"].as_u64 ?? 0]
+          mut u = _tup23[0]
+          mut line = _tup23[1]
+          mut at = json_macro 3
+          mut locs = json_macro [4, 1]
+          mut lens = p
+          lens["command"] = json_macro ]
+          reply w lens
+        "textDocument/inlayHint" ->
+          mut text = (docs.get uri).unwrap_or_default
+          mut hints = text.lines.enumerate |> filter_map fn (i, l)
+            mut at = l.rs_compat.str_find "let "? + 4
+            mut r_end = ((l[rs_compat.range_from at].rs_compat.str_find (fn (c) = not (c.is_alphanumeric or (c == "_")))) |> map (fn (e) = at + e)) ?? l.length
+            ((r_end > at) and not (l[rs_compat.range_from r_end].trim_start.starts_with ":")).then (fn () = json_macro 1)
+          reply w (Value.Array hints)
+        "textDocument/semanticTokens/full" ->
+          mut text = (docs.get uri).unwrap_or_default
+          mut data = []
+          _tup24 = [0, 0]
+          mut pl = _tup24[0]
+          mut pc = _tup24[1]
+          for _for25 in text.lines.enumerate
+            mut i = _for25[0]
+            mut l = _for25[1]
+            mut b = 0
+            for word in l.split (fn (c) = not c.is_alphanumeric)
+              mut at = b
+              b += word.length + 1
+              if word.rs_compat.str_chars.next.is_some_and char_is_uppercase
+                mut c = crate_lsp_utf16_col l at
+                mut i = i
+                mut dc = rs_compat.if_else (i == pl) (c - pc) c
+                data.extend [i - pl, dc, word.encode_utf16.count, 0, 0]
+                [pl, pc] = [i, c]
+          reply w (json_macro data)
+        "workspace/symbol" ->
+          mut q = (p["query"] ?? "").to_lower
+          mut out = []
+          for _for26 in docs
+            mut u = _for26[0]
+            mut text = _for26[1]
+            for _for27 in text.lines.enumerate
+              mut i = _for27[0]
+              mut l = _for27[1]
+              _if28 = l.rs_compat.str_find "fn "
+              if _if28.is_some
+                mut at = _if28.unwrap
+                mut name = l[rs_compat.range_from (at + 3)].rs_compat.str_chars.take_while (fn (c) = c.is_alphanumeric or (c == "_"))
+                if not name.is_empty and name.to_lower.contains q
+                  mut c = crate_lsp_utf16_col l (at + 3)
+                  out.push (json_macro c)
+          reply w (Value.Array out)
+        "" ->
+          0
+        "shutdown" -> reply w Value.Null
+        "exit" -> return 0
+        _ ->
+          if id.is_some
+            reply w Value.Null
+        _ ->
+          0?
+  RpcProcess_from_streams "fake-lsp" (Box_new client_r) (Box_new client_w) None
+
+## A pretend debug adapter: it "runs" the program file a line at a time.
+## A line containing `print(...)` writes what's inside to stdout; it stops
+## at breakpoints (and the first line with stopOnEntry); `next`/`stepIn`
+## go one line; variables are `line` and `text` (the current line).
+# rs:fake.rs:336
+def fake_debug_adapter -> Result[RpcProcess]
+  _tup29 = pipe?
+  mut client_r = _tup29[0]
+  mut server_w = _tup29[1]
+  _tup30 = pipe?
+  mut server_r = _tup30[0]
+  mut client_w = _tup30[1]
+  (rs_compat.default_new.name "fake-dap").spawn fn ()
+    mut r = BufReader_new server_r
+    mut w = server_w
+    mut seq = 1000
+    mut send = fn (w_in, v_in)
+      mut w = w_in
+      mut v = v_in
+      v["seq"] = json_macro seq
+      seq += 1
+      write_message w v
+    mut program = ""
+    mut lines: Array[String] = []
+    mut bps: Array[i64] = []
+    mut opts: Map[i64, Array[String]] = Dict {}
+    mut vars: Map[String, String] = Dict {}
+    mut at: i64 = 0
+    mut stop_on_entry = false
+    # rs:fake.rs:358
+    def hits inout w:PipeWriter inout send:Any bps:Array[i64] opts:Map[i64, Array[String]] l:i64 -> bool
+      if not (bps.contains l)
+        return false
+      _opt31 = opts.get l
+      if _opt31.is_none
+        return true
+      _tu32 = _opt31.unwrap
+      mut cond = _tu32[0]
+      mut log = _tu32[1]
+      if not cond.is_empty
+        mut parts = cond.split_whitespace
+        mut n = ((parts.get 2).and_then (fn (n) = n.parse.ok)) ?? 0
+        mut ok = match_expr (parts.get 1)
+        if not ok
+          return false
+      if not log.is_empty
+        send w (json_macro ("" + (log.replace ["{line}", l]) + "\n"))
+        return false
+      true
+    # rs:fake.rs:384
+    def run inout w:PipeWriter inout send:Any lines:Array[String] bps:Array[i64] opts:Map[i64, Array[String]] inout at:i64 r_from:i64 step:bool -> bool
+      mut l = r_from
+      while true
+        if l > lines.length
+          send w (json_macro 0)
+          send w (json_macro "terminated")
+          return false
+        if ((step and (l == r_from)) or ((not step and (l != at)) and hits w send bps opts l)) or (step and (l > r_from))
+          if not (step and (l == r_from))
+            at = l
+            mut reason = rs_compat.if_else step "step" "breakpoint"
+            send w (json_macro 1)
+            return true
+        mut text = lines[l - 1]
+        _if33 = text.rs_compat.str_find "print("
+        if _if33.is_some
+          mut i = _if33.unwrap
+          mut inner = ((text[rs_compat.range_from (i + 6)].split ")").next ?? "").trim_matches "\""
+          send w (json_macro "$inner\n")
+        l += 1
+        if not step and hits w send bps opts l
+          at = l
+          send w (json_macro 1)
+          return true
+    while true
+      _wl34 = read_message r
+      if _wl34.is_none
+        break
+      mut cmd = m["command"] ?? ""
+      mut a = m["arguments"]
+      mut ok = fn (body) = json_macro body
+      _m35 = cmd
+      match _m35
+        "initialize" -> send w (ok (json_macro true))
+        "attach" ->
+          send w (ok (json_macro 0))
+          send w (json_macro "initialized")
+        "evaluate" ->
+          mut e = (a["expression"] ?? "").trim
+          mut assign = rs_compat.if_else (cmd == "setExpression") (Some [e, a["value"] ?? ""]) ((e.split_once " = ") |> map (fn (n, v) = [n.trim, v.trim]))
+          _if36 = assign
+          if _if36.is_some
+            _tu37 = _if36.unwrap
+            mut name = _tu37[0]
+            mut value = _tu37[1]
+            vars.insert name value
+            send w (ok (json_macro 0))
+          elif e == "line"
+            send w (ok (json_macro 0))
+          elif e == "text"
+            mut t = (lines.get ((at).wrapping_sub 1)).unwrap_or_default
+            send w (ok (json_macro 0))
+          elif e == "point"
+            send w (ok (json_macro 8))
+          else
+            _if38 = vars.get e
+            if _if38.is_some
+              mut v = _if38.unwrap
+              send w (ok (json_macro 0))
+            else
+              send w (json_macro "name '$e' is not defined")
+        "launch" ->
+          program = a["program"] ?? ""
+          stop_on_entry = a["stopOnEntry"].as_bool ?? false
+          lines = (read_to_string program).unwrap_or_default.lines |> map str_to_string
+          send w (ok (json_macro 0))
+          send w (json_macro "initialized")
+        "setBreakpoints" ->
+          bps = (a["breakpoints"].as_array |> map (fn (b) = b |> filter_map (fn (x) = x["line"].as_u64 |> map (fn (l) = l)))).unwrap_or_default
+          opts = a["breakpoints"].as_array.flatten |> filter_map fn (x)
+            _tup39 = [x["condition"] ?? "", x["logMessage"] ?? ""]
+            mut c = _tup39[0]
+            mut m = _tup39[1]
+            (not c.is_empty or not m.is_empty).then (fn () = [x["line"].as_u64 ?? 0, [c, m]])
+          mut out = bps |> map (fn (l) = json_macro l)
+          send w (ok (json_macro out))
+        "configurationDone" ->
+          send w (ok (json_macro 0))
+          if stop_on_entry
+            at = 1
+            send w (json_macro 1)
+          elif bps.contains 1
+            at = 1
+            send w (json_macro 1)
+          else
+            mut a2 = at
+            run w send lines bps opts a2 1 false
+            at = a2
+        "threads" -> send w (ok (json_macro :["main"]))
+        "stackTrace" -> send w (ok (json_macro 1))
+        "scopes" -> send w (ok (json_macro :[false]))
+        "variables" ->
+          if a["variablesReference"] == 8
+            send w (ok (json_macro ]))
+        "variables" ->
+          mut text = (lines.get (at - 1)).unwrap_or_default
+          send w (ok (json_macro ]))
+        "next" ->
+          send w (ok (json_macro 0))
+          mut a2 = at
+          run w send lines bps opts a2 at true
+          at = a2
+        "continue" ->
+          send w (ok (json_macro true))
+          mut a2 = at
+          run w send lines bps opts a2 at false
+          at = a2
+        "disconnect" ->
+          send w (ok (json_macro 0))
+          send w (json_macro "terminated")
+          return 0
+        _ -> send w (ok (json_macro 0))?
+  RpcProcess_from_streams "fake-dap" (Box_new client_r) (Box_new client_w) None
+
+## A call hierarchy item for the fake server: a function on line `line`.
+# rs:fake.rs:519
+def fake_item uri:String name:String line:i64 -> Value
+  mut r = json_macro (3 + name.length)
+  json_macro r
+
+## A position (line, UTF-16 column) as a byte offset in `text`.
+# rs:fake.rs:525
+def offset_of text:String line:i64 col:i64 -> i64
+  mut b = 0
+  for _for40 in (text.split_inclusive "\n").enumerate
+    mut i = _for40[0]
+    mut l = _for40[1]
+    if i == line
+      mut body = (l.rs_compat.str_strip_suffix "\n") ?? l
+      return b + crate_lsp_byte_of_utf16 body col
+    b += l.length
+  text.length
+

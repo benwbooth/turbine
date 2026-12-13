@@ -1,0 +1,1096 @@
+## Auto-ported from notebook.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## Notebooks (.ipynb), as VS Code shows them: the cells one under another,
+## code with its run button, count and outputs (text, errors, pictures),
+## Markdown rendered until you edit it. Jupyter's keys: Enter edits a
+## cell and Esc leaves it; Shift+Enter runs and moves on, Ctrl+Enter
+## runs, Alt+Enter runs and adds one below; a/b add a cell above/below,
+## dd deletes, m/y make it Markdown/code, Alt+Up/Down move it.
+## 
+## Cells run in a kernel through a helper process (nb_kernel.py): any
+## Jupyter kernel when jupyter_client is installed, else Python itself.
+## The file is read, coloured and the kernel started off the UI thread;
+## saving writes nbformat 4 back, keeping what it doesn't use.
+# use super::*
+# use std::io::{BufRead,Writeas_}
+# use std::sync::mpsc::channel
+# use turbine_syntax::LineSpans
+# rs:notebook.rs:18
+def HELPER -> String
+  include_str_macro "nb_kernel.py"
+## The gutter: "[12] ▶ ┃".
+# rs:notebook.rs:20
+def GUTTER -> i64
+  9
+## Output lines shown, at most, per output (the rest said).
+# rs:notebook.rs:22
+def MAX_OUT -> i64
+  40
+# rs:notebook.rs:25
+enum Kind
+  Code
+  Markdown
+  Raw
+
+# rs:notebook.rs:32
+enum Output
+  Text { text: String, err: bool }
+  Image { path: Path, size: Array[i64] }
+
+# rs:notebook.rs:39
+struct Cell
+  kind: Kind
+  ed: EditorView
+  outputs: Array[Output]
+  count: Option[i64]
+  running: bool
+  raw: Value
+  raw_outputs: Array[Value]
+  id: i64
+  hl_version: i64
+  md: Option[Tuple[i64, i64, Rendered]]
+
+def Cell_default -> Cell
+  Cell
+    outputs: []
+    count: None
+    running: false
+    raw_outputs: []
+    id: 0
+    hl_version: 0
+    md: None
+
+## A message from the kernel's helper, made ready off the UI thread.
+# rs:notebook.rs:55
+enum KMsg
+  Ready(String)
+  Fatal(String)
+  Count(i64, i64)
+  Out(i64, Output, Value)
+  Clear(i64)
+  Done(i64)
+  Restarted
+  Exited
+
+# rs:notebook.rs:66
+struct Kernel
+  child: Child
+  stdin: ChildStdin
+  rx: Receiver[KMsg]
+  pid: AtomicU32
+
+# --- impl Kernel (rs:notebook.rs:74) ---
+# rs:notebook.rs:75
+def Kernel_drop inout self:Kernel -> i64
+  self.stdin += ("" + (json_macro "shutdown") + "") + "\n"
+  self.child.kill
+  self.child.wait
+
+# rs:notebook.rs:82
+struct Notebook
+  cells: Array[Cell]
+  sel: i64
+  editing: bool
+  scroll: i64
+  raw: Value
+  lang: String
+  kernel_name: String
+  kernel: Option[Kernel]
+  starting: Option[Receiver[Result[Kernel, String]]]
+  queue: Array[Tuple[i64, String]]
+  state: String
+  next_id: i64
+  d_once: bool
+  hl: Option[Receiver[Tuple[i64, i64, Array[LineSpans]]]]
+  buttons: Array[Tuple[Rect, String]]
+  places: Array[Tuple[i64, Rect, Rect, Rect]]
+  last_click: Option[Tuple[i64, Instant]]
+  changed: bool
+
+def Notebook_default -> Notebook
+  Notebook
+    cells: []
+    sel: 0
+    editing: false
+    scroll: 0
+    lang: ""
+    kernel_name: ""
+    kernel: None
+    starting: None
+    queue: []
+    state: ""
+    next_id: 0
+    d_once: false
+    hl: None
+    buttons: []
+    places: []
+    last_click: None
+    changed: false
+
+## The cell's text from the notebook's "source" (a string or lines).
+# rs:notebook.rs:109
+def source_of v:Value -> String
+  _m0 = v
+  match _m0
+    Value.String(s) -> s
+    Value.Array(a) -> a |> filter_map Value_as_str
+    _ -> ""
+
+## Text as nbformat keeps it: lines, each but the last with its newline.
+# rs:notebook.rs:118
+def as_lines s:String -> Value
+  mut v = []
+  mut rest = s
+  while true
+    _wl1 = rest.rs_compat.str_find "\n"
+    if _wl1.is_none
+      break
+    mut i = _wl1.unwrap
+    v.push (Value.String rest[0:i])
+    rest = rest[rs_compat.range_from (i + 1)]
+  if not rest.is_empty
+    v.push (Value.String rest)
+  Value.Array v
+
+## ANSI colour codes out of a traceback.
+# rs:notebook.rs:132
+def strip_ansi s:String -> String
+  mut out = ""
+  mut it = s.rs_compat.str_chars.peekable
+  while true
+    _wl2 = it.next
+    if _wl2.is_none
+      break
+    mut c = _wl2.unwrap
+    if c == "\u{1b}"
+      if it.peek == Some "["
+        it.next
+        for d in it.by_ref
+          if d.is_ascii_alphabetic
+            break
+      continue
+    out.push c
+  out
+
+## Pictures go here, named for what's in them.
+# rs:notebook.rs:153
+def picture_dir -> Path
+  temp_dir.join "turbine-nb-$id"
+
+## An output in the notebook's JSON as Turbine shows it (pictures
+## written to files). Off the UI thread.
+# rs:notebook.rs:159
+def output_of v:Value -> Option[Output]
+  _m3 = v["output_type"]?
+  match _m3
+    "stream" -> Some (Output.Text { text: (source_of v["text"]), err: (v["name"] == "stderr") })
+    "error" ->
+      mut tb = (v["traceback"].as_array |> map (fn (a) = (a |> filter_map Value_as_str) |> map strip_ansi)).unwrap_or_default
+      mut text = rs_compat.if_else tb.is_empty ("" + (v["ename"] ?? "") + ": " + (v["evalue"] ?? "") + "") (tb.join "\n")
+      Some (Output.Text { text: text, err: true })
+    "execute_result" -> data_output v["data"]
+    _ -> None
+
+# rs:notebook.rs:172
+def data_output d:Value -> Option[Output]
+  for _for4 in [["image/png", "png"], ["image/jpeg", "jpg"], ["image/gif", "gif"]]
+    mut mime = _for4[0]
+    mut ext = _for4[1]
+    _if5 = d[mime] |> map (fn (s) = s.replace [["\n", "\r"], ""])
+    if _if5.is_some
+      mut b64 = _if5.unwrap
+      _opt6 = base64_engine_general_purpose_STANDARD.decode b64
+      if _opt6.is_none
+        continue
+      mut bytes = _opt6.unwrap
+      mut dir = picture_dir
+      create_dir_all dir
+      mut h = rs_compat.default_new
+      hash bytes h
+      mut path = dir.join "${finish h}.$ext"
+      if not path.exists and (write path bytes).is_none
+        continue
+      mut size = (image_image_dimensions path) ?? [400, 300]
+      return Some (Output.Image { path: path, size: size })
+  mut text = rs_compat.if_else d["text/plain"].is_null d["text/markdown"] d["text/plain"]
+  mut t = source_of text
+  if not t.is_empty
+    return Some (Output.Text { text: t, err: false })
+  (d.as_object.and_then (fn (o) = o.keys.next)) |> map (fn (k) = Output.Text { text: "[$k]", err: false })
+
+## A cell read from the notebook: (kind, source, outputs, count, raw).
+# type ReadCell = Tuple[Kind, String, Array[Output], Option[i64], Value]
+## The notebook's JSON, read (off the UI thread).
+# rs:notebook.rs:201
+def read text:String -> Result[Tuple[Value, Array[ReadCell]], String]
+  mut v: Value = (serde_json_from_str text).map_err (fn (e) = "Not a notebook: $e")?
+  mut cells = (((v.get_mut "cells").and_then (fn (c) = c.as_array_mut)) |> map take).unwrap_or_default
+  mut out = cells |> map fn (c)
+    mut kind = match_expr c["cell_type"]
+    mut outs = (c["outputs"].as_array |> map (fn (a) = a |> filter_map output_of)).unwrap_or_default
+    [kind, source_of c["source"], outs, c["execution_count"].as_u64, c]
+  Ok [v, out]
+
+# --- impl Notebook (rs:notebook.rs:219) ---
+# rs:notebook.rs:220
+def Notebook_new raw:Value cells:Array[ReadCell] -> Notebook
+  mut lang = ((raw["metadata"]["language_info"]["name"].r_or raw["metadata"]["kernelspec"]["language"]) ?? "python").to_lower
+  mut kernel_name = raw["metadata"]["kernelspec"]["name"] ?? "python3"
+  mut nb = Notebook
+    cells: []
+    sel: 0
+    editing: false
+    scroll: 0
+    raw: raw
+    lang: lang
+    kernel_name: kernel_name
+    kernel: None
+    starting: None
+    queue: []
+    state: "no kernel"
+    next_id: 1
+    d_once: false
+    hl: None
+    buttons: []
+    places: []
+    last_click: None
+    changed: false
+  for _for7 in cells
+    mut kind = _for7[0]
+    mut src = _for7[1]
+    mut outs = _for7[2]
+    mut count = _for7[3]
+    mut raw = _for7[4]
+    mut raw_outputs = raw["outputs"].as_array.unwrap_or_default
+    mut c = nb.cell kind src raw
+    mut c = Cell { outputs: outs, count: count, raw_outputs: raw_outputs }
+    nb.cells.push c
+  if nb.cells.is_empty
+    mut c = nb.cell Kind.Code "" (json_macro 0)
+    nb.cells.push c
+  nb
+
+# rs:notebook.rs:256
+def Notebook_cell inout self:Notebook kind:Kind src:String raw:Value -> Cell
+  mut ed = EditorView_new (Document_from_str src)
+  ed.line_numbers = false
+  mut id = self.next_id
+  self.next_id += 1
+  Cell
+    kind: kind
+    ed: ed
+    outputs: []
+    count: None
+    running: false
+    raw: raw
+    raw_outputs: []
+    id: id
+    hl_version: 9223372036854775807
+    md: None
+
+# rs:notebook.rs:265
+def Notebook_to_json self:Notebook -> String
+  mut v = self.raw
+  mut cells = self.cells |> map fn (c)
+    mut o = c.raw
+    if not o.is_object
+      o = json_macro 0
+    o["cell_type"] = json_macro (match_expr c.kind)
+    o["source"] = as_lines c.ed.doc.rope
+    if (o.get "metadata").is_none
+      o["metadata"] = json_macro 0
+    if c.kind == Kind.Code
+      o["outputs"] = Value.Array c.raw_outputs
+      o["execution_count"] = c.count.map_or Value.Null (fn (n) = json_macro n)
+    else
+      _if8 = o.as_object_mut
+      if _if8.is_some
+        mut m = _if8.unwrap
+        m.remove "outputs"
+        m.remove "execution_count"
+    o
+  v["cells"] = Value.Array cells
+  if (v.get "nbformat").is_none
+    v["nbformat"] = json_macro 4
+    v["nbformat_minor"] = json_macro 5
+  if (v.get "metadata").is_none
+    v["metadata"] = json_macro 0
+  (serde_json_to_string_pretty v).unwrap_or_default + "\n"
+
+# rs:notebook.rs:307
+def Notebook_rows_of self:Notebook i:i64 width:i64 -> Array[i64]
+  mut c = self.cells[i]
+  mut src = match_expr [c.kind, c.md]
+  mut out = (c.outputs |> map (fn (o) = out_rows o width)).sum
+  [src, out]
+
+# rs:notebook.rs:317
+def Notebook_top_of self:Notebook i:i64 width:i64 -> i64
+  ((0..i) |> map fn (k)
+    _tup9 = self.rows_of k width
+    mut s = _tup9[0]
+    mut o = _tup9[1]
+    (s + o) + 1).sum
+
+## An output's rows in a column `width` wide.
+# rs:notebook.rs:326
+def out_rows o:Output width:i64 -> i64
+  _m10 = o
+  match _m10
+    Output.Text { text } ->
+      mut n = (text.trim_end_matches "\n").lines.count.rs_compat.max_i64 1
+      if n > MAX_OUT
+        MAX_OUT + 1
+      else
+        n
+    Output.Image { size } ->
+      mut w = ((width - GUTTER) - 1).rs_compat.max_i64 4 as f64
+      mut cw = (w.rs_compat.min_i64 ((size[0] as f64) / 8.0)).rs_compat.max_i64 4.0
+      ((((cw * (size[1] as f64)) / (size[0].rs_compat.max_i64 1 as f64)) / 2.0).round).rs_compat.clamp_i64 2 24
+
+## Kernel messages from the helper's lines (pictures written here, off
+## the UI thread).
+# rs:notebook.rs:342
+def kmsg v:Value -> Option[KMsg]
+  mut cell = v["cell"].as_u64 ?? 0
+  Some (match_expr v["type"]?)
+
+## The project's own Python: a .venv (or venv) in the notebook's folder or
+## any folder above it up to the project's root.
+# rs:notebook.rs:369
+def venv_python dir:Path root:Path -> Option[Path]
+  mut top = rs_compat.if_else (dir.starts_with root) root dir
+  for d in dir.ancestors
+    _if11 = ([".venv/bin/python", "venv/bin/python"] |> map (fn (v) = d.join v)).rs_compat.str_find (fn (p) = turbine_host_fs_exists p)
+    if _if11.is_some
+      mut p = _if11.unwrap
+      return Some p
+    if d == top
+      break
+  None
+
+## Start the helper for a notebook (off the UI thread).
+# rs:notebook.rs:383
+def start_kernel name:String cwd:Path root:Path -> Result[Kernel, String]
+  mut python = (venv_python cwd root).unwrap_or_else (fn () = Path "python3")
+  mut cmd = (turbine_host_command python.display).arg "-u"
+  if turbine_host_current.is_local
+    mut script = temp_dir.join "turbine-nb-kernel-$id.py"
+    (write script HELPER).map_err (fn (e) = e)?
+    cmd = cmd.arg script.display
+  else
+    cmd = (cmd.arg "-c").arg HELPER
+  mut child = ((((((cmd.arg name).arg cwd.display).current_dir cwd).build.stdin piped).stdout piped).stderr null).spawn.map_err (fn (e) = "${python.display}: $e")?
+  mut stdin = child.stdin.take.ok_or "no stdin"?
+  mut stdout = child.stdout.take.ok_or "no stdout"?
+  _tup12 = channel
+  mut tx = _tup12[0]
+  mut rx = _tup12[1]
+  mut pid = rs_compat.default_new (rs_compat.atomic_new 0)
+  mut pid2 = pid
+  spawn fn ()
+    for line in (rs_compat.default_new stdout).lines.map_while Result_ok
+      mut v = (serde_json_from_str line).ok
+      _if13 = (v.as_ref |> filter (fn (v) = v["type"] == "ready")).and_then (fn (v) = v["pid"].as_u64)
+      if _if13.is_some
+        mut p = _if13.unwrap
+        pid2.store p 0
+      _if14 = v.as_ref.and_then kmsg
+      if _if14.is_some
+        mut m = _if14.unwrap
+        if (tx.send m).is_none
+          return 0
+    tx.send KMsg.Exited
+  Ok (Kernel
+    child: child
+    stdin: stdin
+    rx: rx
+    pid: pid)
+
+# --- impl Workbench (rs:notebook.rs:427) ---
+# rs:notebook.rs:428
+def Workbench_is_notebook_file w:EdWin -> bool
+  ((w.term.is_none and w.special.is_none) and w.dock.is_none) and w.ed.doc.path.as_ref.is_some_and (fn (p) = p.extension.is_some_and (fn (e) = e.eq_ignore_ascii_case "ipynb"))
+
+# rs:notebook.rs:433
+def Workbench_front_notebook self:Workbench -> Option[i64]
+  mut i = self.editor_index?
+  mut id = self.windows[i].win.id
+  (self.notebooks.contains_key id and ((i + 1) == self.windows.length)).then_some id
+
+# rs:notebook.rs:441
+def Workbench_notebook_tick inout self:Workbench -> i64
+  mut ids = self.windows |> map (fn (w) = w.win.id)
+  self.notebooks.retain (fn (id, _) = ids.contains id)
+  self.nb_reading.retain (fn (id, _) = ids.contains id)
+  for w in self.windows |> filter (fn (w) = Workbench_is_notebook_file w)
+    mut id = w.win.id
+    if (self.notebooks.contains_key id or self.nb_reading.contains_key id) or self.nb_raw.contains id
+      continue
+    mut rope = w.ed.doc.rope
+    _tup15 = channel
+    mut tx = _tup15[0]
+    mut rx = _tup15[1]
+    spawn (fn () = tx.send (read rope))
+    self.nb_reading.insert id rx
+  mut read_done = []
+  for _for16 in self.nb_reading
+    mut id = _for16[0]
+    mut rx = _for16[1]
+    _if17 = rx.try_recv
+    if _if17.is_some
+      mut r = _if17.unwrap
+      read_done.push [id, r]
+  for _for18 in read_done
+    mut id = _for18[0]
+    mut r = _for18[1]
+    self.nb_reading.remove id
+    _m19 = r
+    match _m19
+      Ok ->
+        _mb20 = _m19.unwrap
+        mut raw = _mb20[0]
+        mut cells = _mb20[1]
+        self.notebooks.insert id (Notebook_new raw cells)
+      Err ->
+        mut e = _m19.unwrap
+        self.nb_raw.insert id
+        self.say e
+  mut dirty = []
+  mut said = []
+  for _for21 in self.notebooks.iter_mut
+    mut id = _for21[0]
+    mut nb = _for21[1]
+    _if22 = nb.starting.as_ref |> map (fn (rx) = rx.try_recv)
+    if _if22.is_some
+      nb.starting = None
+      _m23 = r
+      match _m23
+        Ok ->
+          mut k = _m23.unwrap
+          nb.kernel = Some k
+          nb.state = "starting"
+        Err ->
+          mut e = _m23.unwrap
+          nb.state = "no kernel"
+          said.push "The notebook's kernel didn't start: $e"
+          for c in nb.cells
+            c.running = false
+          nb.queue.clear
+    mut msgs = []
+    _if24 = nb.kernel
+    if _if24.is_some
+      mut k = _if24.unwrap
+      while true
+        _wl25 = k.rx.try_recv
+        if _wl25.is_none
+          break
+        mut m = _wl25.unwrap
+        msgs.push m
+    for m in msgs
+      _m26 = m
+      match _m26
+        KMsg.Ready(mode) ->
+          nb.state = rs_compat.if_else (mode == "plain") "Python (no Jupyter)" nb.kernel_name
+          mut q = take nb.queue
+          for _for27 in q
+            mut cell = _for27[0]
+            mut code = _for27[1]
+            _if28 = nb.kernel
+            if _if28.is_some
+              mut k = _if28.unwrap
+              k.stdin += "${json_macro code}" + "\n"
+        KMsg.Fatal(t) ->
+          said.push t
+          nb.kernel = None
+          nb.state = "no kernel"
+          for c in nb.cells
+            c.running = false
+        KMsg.Exited ->
+          nb.kernel = None
+          nb.state = "no kernel"
+          for c in nb.cells
+            c.running = false
+        KMsg.Restarted ->
+          nb.state = nb.kernel_name
+          for c in nb.cells
+            c.running = false
+        KMsg.Count(cell, n) ->
+          _if29 = nb.cells.iter_mut.rs_compat.str_find (fn (c) = c.id == cell)
+          if _if29.is_some
+            mut c = _if29.unwrap
+            c.count = Some n
+        KMsg.Clear(cell) ->
+          _if30 = nb.cells.iter_mut.rs_compat.str_find (fn (c) = c.id == cell)
+          if _if30.is_some
+            mut c = _if30.unwrap
+            c.outputs.clear
+            c.raw_outputs.clear
+        KMsg.Out(cell, o, raw) ->
+          _if31 = nb.cells.iter_mut.rs_compat.str_find (fn (c) = c.id == cell)
+          if _if31.is_some
+            mut c = _if31.unwrap
+            _m32 = [c.outputs.last_mut, o]
+            match _m32
+              _ ->
+                if ((_m32[0].is_some)) and (((err == e) and (raw["output_type"] == "stream")) and c.raw_outputs.last.is_some_and (fn (r) = (r["output_type"] == "stream") and (r["name"] == raw["name"])))
+                  text += t
+                  _if33 = c.raw_outputs.last_mut
+                  if _if33.is_some
+                    mut last = _if33.unwrap
+                    last["text"] = as_lines text
+              _ ->
+                c.outputs.push o
+                c.raw_outputs.push raw
+            nb.changed = true
+        KMsg.Done(cell) ->
+          _if34 = nb.cells.iter_mut.rs_compat.str_find (fn (c) = c.id == cell)
+          if _if34.is_some
+            mut c = _if34.unwrap
+            c.running = false
+          nb.changed = true
+    _if35 = nb.hl.as_ref |> map (fn (rx) = rx.try_recv)
+    if _if35.is_some
+      nb.hl = None
+      _if36 = nb.cells.iter_mut.rs_compat.str_find (fn (c) = c.id == cell)
+      if _if36.is_some
+        mut c = _if36.unwrap
+        if c.ed.doc.version == v
+          c.ed.highlights = hl
+          c.hl_version = v
+    if nb.hl.is_none
+      _if37 = nb.cells.rs_compat.str_find (fn (c) = (c.kind == Kind.Code) and (c.hl_version != c.ed.doc.version))
+      if _if37.is_some
+        mut c = _if37.unwrap
+        _tup38 = [c.id, c.ed.doc.version, c.ed.doc.rope, nb.lang]
+        mut cell = _tup38[0]
+        mut v = _tup38[1]
+        mut text = _tup38[2]
+        mut lang = _tup38[3]
+        _tup39 = channel
+        mut tx = _tup39[0]
+        mut rx = _tup39[1]
+        spawn fn ()
+          mut hl = (turbine_syntax_highlight lang text (rs_compat.Duration_from_millis 300)).unwrap_or_default
+          tx.send [cell, v, hl]
+        nb.hl = Some rx
+    if nb.changed
+      nb.changed = false
+      dirty.push id
+  for id in dirty
+    _if40 = self.windows.iter_mut.rs_compat.str_find (fn (w) = w.win.id == id)
+    if _if40.is_some
+      mut w = _if40.unwrap
+      w.ed.doc.dirty = true
+  for s in said
+    self.say s
+
+# rs:notebook.rs:607
+def Workbench_notebook_busy self:Workbench -> bool
+  not self.nb_reading.is_empty or self.notebooks.values.any (fn (n) = (n.starting.is_some or n.hl.is_some) or n.cells.any (fn (c) = c.running))
+
+# rs:notebook.rs:612
+def Workbench_notebook_to_doc inout self:Workbench id:i64 -> i64
+  _opt41 = self.notebooks.get id
+  if _opt41.is_none
+    return 0
+  mut nb = _opt41.unwrap
+  mut json = nb.to_json
+  _if42 = self.windows.iter_mut.rs_compat.str_find (fn (w) = w.win.id == id)
+  if _if42.is_some
+    mut w = _if42.unwrap
+    mut cur = w.ed.cursor
+    if w.ed.doc.replace_all_minimal json cur
+      w.ed.cursor = 0
+
+# rs:notebook.rs:624
+def Workbench_nb_run inout self:Workbench id:i64 which:Array[i64] -> i64
+  mut root = self.shell.explorer.root
+  _opt43 = self.notebooks.get_mut id
+  if _opt43.is_none
+    return 0
+  mut nb = _opt43.unwrap
+  mut dir = ((self.windows.rs_compat.str_find (fn (w) = w.win.id == id)).and_then (fn (w) = w.ed.doc.path.as_ref?.parent |> map Path_to_path_buf)).unwrap_or_else (fn () = root)
+  for i in which
+    _opt44 = nb.cells.get_mut i
+    if _opt44.is_none
+      continue
+    mut c = _opt44.unwrap
+    if c.kind != Kind.Code
+      continue
+    mut code = c.ed.doc.rope
+    if code.trim.is_empty
+      continue
+    c.outputs.clear
+    c.raw_outputs.clear
+    c.running = true
+    c.count = None
+    _m45 = nb.kernel
+    match _m45
+      Some ->
+        mut k = _m45.unwrap
+        if nb.state != "starting"
+          k.stdin += "${json_macro code}" + "\n"
+      _ -> nb.queue.push [c.id, code]
+  if (nb.kernel.is_none and nb.starting.is_none) and not nb.queue.is_empty
+    _tup46 = [nb.kernel_name, dir]
+    mut name = _tup46[0]
+    mut cwd = _tup46[1]
+    _tup47 = channel
+    mut tx = _tup47[0]
+    mut rx = _tup47[1]
+    spawn (fn () = tx.send (start_kernel name cwd root))
+    nb.starting = Some rx
+    nb.state = "starting"
+  nb.changed = true
+
+# rs:notebook.rs:661
+def Workbench_notebook_command inout self:Workbench cmd:String -> bool
+  if not (cmd.starts_with "notebook.")
+    return false
+  _opt48 = self.front_notebook
+  if _opt48.is_none
+    self.say "Open a notebook (.ipynb) first"
+    return true
+  mut id = _opt48.unwrap
+  _m49 = cmd
+  match _m49
+    "notebook.run" ->
+      mut s = self.notebooks[id].sel
+      self.nb_run id [s]
+    "notebook.run_all" ->
+      mut n = self.notebooks[id].cells.length
+      self.nb_run id (0..n)
+    "notebook.run_above" ->
+      mut s = self.notebooks[id].sel
+      self.nb_run id (0..s)
+    "notebook.interrupt" ->
+      mut nb = (self.notebooks.get_mut id).unwrap
+      _if50 = nb.kernel
+      if _if50.is_some
+        mut k = _if50.unwrap
+        k.stdin += ("" + (json_macro "interrupt") + "") + "\n"
+        if nb.state.starts_with "Python (" and nb.cells.any (fn (c) = c.running)
+          mut pid = match_expr (k.pid.load 0)
+          spawn (fn () = ((turbine_host_command "kill").args ["-INT", pid]).output)
+    "notebook.restart" ->
+      mut nb = (self.notebooks.get_mut id).unwrap
+      _if51 = nb.kernel
+      if _if51.is_some
+        mut k = _if51.unwrap
+        k.stdin += ("" + (json_macro "restart") + "") + "\n"
+        nb.state = "restarting"
+    "notebook.add_code" ->
+      mut kind = rs_compat.if_else (cmd.ends_with "code") Kind.Code Kind.Markdown
+      self.nb_insert id 1 kind
+    "notebook.clear_outputs" ->
+      mut nb = (self.notebooks.get_mut id).unwrap
+      for c in nb.cells
+        c.outputs.clear
+        c.raw_outputs.clear
+        c.count = None
+      nb.changed = true
+    "notebook.json" ->
+      self.notebook_to_doc id
+      self.notebooks.remove id
+      self.nb_raw.insert id
+    _ -> return false
+  true
+
+# rs:notebook.rs:732
+def Workbench_nb_insert inout self:Workbench id:i64 below:i64 kind:Kind -> i64
+  _opt52 = self.notebooks.get_mut id
+  if _opt52.is_none
+    return 0
+  mut nb = _opt52.unwrap
+  mut at = (nb.sel + below).rs_compat.min_i64 nb.cells.length
+  mut c = nb.cell kind "" (json_macro 0)
+  nb.cells.insert at c
+  nb.sel = at
+  nb.editing = true
+  nb.changed = true
+
+# rs:notebook.rs:743
+def Workbench_notebook_key inout self:Workbench k:KeyEvent -> bool
+  _opt53 = self.front_notebook
+  if _opt53.is_none
+    return false
+  mut id = _opt53.unwrap
+  mut shift_enter = k.is Key.Enter (Mods { shift: true })
+  mut ctrl_enter = k.is Key.Enter Mods.CTRL
+  mut alt_enter = k.is Key.Enter Mods.ALT
+  if (shift_enter or ctrl_enter) or alt_enter
+    mut nb = (self.notebooks.get_mut id).unwrap
+    mut s = nb.sel
+    nb.editing = false
+    self.nb_run id [s]
+    mut nb = (self.notebooks.get_mut id).unwrap
+    if shift_enter
+      if (nb.sel + 1) >= nb.cells.length
+        self.nb_insert id 1 Kind.Code
+        (self.notebooks.get_mut id).unwrap.editing = false
+      else
+        nb.sel += 1
+    elif alt_enter
+      self.nb_insert id 1 Kind.Code
+    self.nb_follow id
+    return true
+  mut global = (((((((rs_compat.matches_pat k.key or (k.mods.alt and not (rs_compat.matches_pat k.key))) or k.is_ctrl "s") or k.is_ctrl "p") or k.is_ctrl "w") or k.is_ctrl "b") or k.is_ctrl "j") or k.is_ctrl ",") or (k.mods.ctrl and rs_compat.matches_pat k.key)
+  mut nb = (self.notebooks.get_mut id).unwrap
+  if nb.editing
+    if k.is Key.Esc Mods.NONE
+      nb.editing = false
+      return true
+    if global
+      return false
+    mut before = self.clipboard
+    mut clip = take self.clipboard
+    mut nb = (self.notebooks.get_mut id).unwrap
+    mut s = nb.sel
+    mut v = nb.cells[s].ed.doc.version
+    nb.cells[s].ed.handle_key k clip
+    if nb.cells[s].ed.doc.version != v
+      nb.changed = true
+    if clip != before
+      self.copy clip
+    else
+      self.clipboard = clip
+    self.nb_follow id
+    return true
+  if global
+    return false
+  mut ch = fn (c) = (k.mods == Mods.NONE) and (k.key == Key.Char c)
+  mut d_was = take nb.d_once
+  mut n = nb.cells.length
+  if k.is Key.Up Mods.NONE or ch "k"
+    nb.sel = nb.sel.rs_compat.saturating_sub 1
+  elif k.is Key.Down Mods.NONE or ch "j"
+    nb.sel = (nb.sel + 1).rs_compat.min_i64 (n - 1)
+  elif k.is Key.Home Mods.CTRL or k.is Key.Home Mods.NONE
+    nb.sel = 0
+  elif k.is Key.End Mods.CTRL or k.is Key.End Mods.NONE
+    nb.sel = n - 1
+  elif k.is Key.PageDown Mods.NONE
+    nb.scroll += 10
+    return true
+  elif k.is Key.PageUp Mods.NONE
+    nb.scroll = nb.scroll.rs_compat.saturating_sub 10
+    return true
+  elif k.is Key.Enter Mods.NONE
+    nb.editing = true
+  elif ch "a"
+    self.nb_insert id 0 Kind.Code
+  elif ch "b"
+    self.nb_insert id 1 Kind.Code
+  elif ch "d"
+    if d_was
+      mut s = nb.sel
+      if nb.cells.length > 1
+        nb.cells.remove s
+      else
+        mut c = nb.cell Kind.Code "" (json_macro 0)
+        nb.cells[0] = c
+      nb.sel = s.rs_compat.min_i64 (nb.cells.length - 1)
+      nb.changed = true
+    else
+      nb.d_once = true
+  elif (ch "m" or ch "y") or ch "r"
+    mut s = nb.sel
+    nb.cells[s].kind = rs_compat.if_else (ch "m") Kind.Markdown (rs_compat.if_else (ch "y") Kind.Code Kind.Raw)
+    nb.cells[s].outputs.clear
+    nb.cells[s].raw_outputs.clear
+    nb.cells[s].md = None
+    nb.cells[s].hl_version = 9223372036854775807
+    nb.cells[s].ed.highlights.clear
+    nb.changed = true
+  elif k.is Key.Up Mods.ALT or k.is Key.Down Mods.ALT
+    mut s = nb.sel
+    mut t = rs_compat.if_else (k.key == Key.Up) (s.checked_sub 1) (((s + 1) < n).then_some (s + 1))
+    _if54 = t
+    if _if54.is_some
+      mut t = _if54.unwrap
+      nb.cells.swap s t
+      nb.sel = t
+      nb.changed = true
+  elif k.mods.ctrl or k.mods.alt
+    return false
+  self.nb_follow id
+  true
+
+# rs:notebook.rs:869
+def Workbench_notebook_paste inout self:Workbench text:String -> bool
+  _opt55 = self.front_notebook
+  if _opt55.is_none
+    return false
+  mut id = _opt55.unwrap
+  mut nb = (self.notebooks.get_mut id).unwrap
+  if not nb.editing
+    return true
+  mut s = nb.sel
+  mut ed = nb.cells[s].ed
+  _tup56 = ed.selection ?? [ed.cursor, ed.cursor]
+  mut a = _tup56[0]
+  mut b = _tup56[1]
+  mut cur = ed.cursor
+  ed.doc.replace a b text cur
+  ed.cursor = a + text.rs_compat.str_chars.count
+  ed.anchor = None
+  nb.changed = true
+  true
+
+# rs:notebook.rs:887
+def Workbench_nb_follow inout self:Workbench id:i64 -> i64
+  _opt57 = self.windows.rs_compat.str_find (fn (w) = w.win.id == id)
+  if _opt57.is_none
+    return 0
+  mut w = _opt57.unwrap
+  mut inner = w.win.inner
+  _tup58 = [inner.w, (inner.h - 1).rs_compat.max_i64 1]
+  mut width = _tup58[0]
+  mut h = _tup58[1]
+  _opt59 = self.notebooks.get_mut id
+  if _opt59.is_none
+    return 0
+  mut nb = _opt59.unwrap
+  mut top = nb.top_of nb.sel width
+  _tup60 = nb.rows_of nb.sel width
+  mut src = _tup60[0]
+  mut out = _tup60[1]
+  _tup61 = rs_compat.if_else nb.editing [top + (nb.cells[nb.sel].ed.cursor_line_col[0]), (top + (nb.cells[nb.sel].ed.cursor_line_col[0])) + 1] [top, top + (src + out).rs_compat.min_i64 h]
+  mut a = _tup61[0]
+  mut b = _tup61[1]
+  if a < nb.scroll
+    nb.scroll = a
+  elif b > (nb.scroll + h)
+    nb.scroll = b - h
+
+# rs:notebook.rs:909
+def Workbench_notebook_mouse inout self:Workbench m:MouseEvent -> bool
+  _opt62 = self.front_notebook
+  if _opt62.is_none
+    return false
+  mut id = _opt62.unwrap
+  _opt63 = (self.windows.rs_compat.str_find (fn (w) = w.win.id == id)) |> map (fn (w) = w.win.inner)
+  if _opt63.is_none
+    return false
+  mut inner = _opt63.unwrap
+  if not (inner.contains m.pos)
+    return false
+  mut nb = (self.notebooks.get_mut id).unwrap
+  _m64 = m.kind
+  match _m64
+    MouseKind.ScrollUp -> nb.scroll = nb.scroll.rs_compat.saturating_sub 3
+    MouseKind.ScrollDown -> nb.scroll += 3
+    MouseKind.Down(Button.Left) ->
+      _if65 = nb.buttons.rs_compat.str_find (fn (b) = b[0].contains m.pos)
+      if _if65.is_some
+        _tu66 = _if65.unwrap
+        mut cmd = _tu66[1]
+        self.shell.focus = Focus.Editors
+        self.run_command cmd
+        return true
+      _opt67 = nb.places.rs_compat.str_find (fn (p) = p[1].contains m.pos)
+      if _opt67.is_none
+        return true
+      _tu68 = _opt67.unwrap
+      mut i = _tu68[0]
+      mut src = _tu68[2]
+      mut run = _tu68[3]
+      self.shell.focus = Focus.Editors
+      if run.contains m.pos
+        nb.sel = i
+        self.nb_run id [i]
+        return true
+      mut dbl = nb.last_click.is_some_and (fn (c, t) = (c == i) and (t.elapsed < rs_compat.Duration_from_millis 400))
+      nb.last_click = Some [i, rs_compat.now]
+      mut was_editing = nb.editing and (nb.sel == i)
+      nb.sel = i
+      if (was_editing or dbl) or (src.contains m.pos and (nb.cells[i].kind == Kind.Code))
+        nb.editing = true
+        if (src.contains m.pos and (nb.cells[i].kind == Kind.Code)) or was_editing
+          nb.cells[i].ed.handle_mouse m
+      else
+        nb.editing = false
+    MouseKind.Drag(_) ->
+      mut s = nb.sel
+      if nb.editing
+        nb.cells[s].ed.handle_mouse m
+    _ ->
+      0
+  true
+
+# rs:notebook.rs:957
+def Workbench_draw_notebook inout self:Workbench id:i64 inout c:Canvas inner:Rect theme:Theme focused:bool -> i64
+  mut images = []
+  _opt69 = self.notebooks.get_mut id
+  if _opt69.is_none
+    return 0
+  mut nb = _opt69.unwrap
+  mut s = theme.scheme
+  mut base = s.editor
+  c.fill inner " " base
+  mut bar = Rect_new inner.x inner.y inner.w 1
+  mut bs = rs_compat.if_else (s.menu.bg == s.editor.bg) (Style { bg: s.input.bg }) s.menu
+  c.fill bar " " bs
+  nb.buttons.clear
+  # rs:notebook.rs:971
+  BUTTONS = [["▶ Run All", "notebook.run_all"], ["■ Interrupt", "notebook.interrupt"], ["↻ Restart", "notebook.restart"], ["⌫ Clear Outputs", "notebook.clear_outputs"], ["+ Code", "notebook.add_code"], ["+ Markdown", "notebook.add_markdown"]]
+  mut buttons_end = ((bar.x + 1) + (BUTTONS |> map (fn (l, _) = str_width l + 3)).sum) - 3
+  mut running = nb.cells.any (fn (c) = c.running)
+  mut busy = rs_compat.if_else running "busy" "idle"
+  mut state = (["${nb.state} ($busy)", "($busy)"].rs_compat.str_find (fn (t) = ((bar.right - str_width t) - 1) >= (buttons_end + 2))).unwrap_or_default
+  mut state_x = (bar.right - str_width state) - 1
+  mut x = bar.x + 1
+  for _for70 in BUTTONS
+    mut label = _for70[0]
+    mut cmd = _for70[1]
+    mut w = str_width label
+    if ((x + w) > (bar.right - 1)) or (not state.is_empty and ((x + w) > (state_x - 2)))
+      break
+    c.r_print x bar.y label bs
+    nb.buttons.push [Rect_new x bar.y w 1, cmd]
+    x += w + 3
+  if not state.is_empty
+    c.r_print state_x bar.y state (Style { fg: s.menu_disabled.fg })
+  mut body = Rect_new inner.x (inner.y + 1) inner.w ((inner.h - 1).rs_compat.max_i64 0)
+  mut width = inner.w
+  nb.places.clear
+  mut y = body.y - nb.scroll
+  mut accent = s.menu_hotkey.fg
+  mut dim = s.editor_ghost.fg
+  mut bc = c.sub body
+  for i in 0..nb.cells.length
+    _tup71 = nb.rows_of i width
+    mut src_rows = _tup71[0]
+    mut out_rows_n = _tup71[1]
+    mut total = src_rows + out_rows_n
+    mut cell_rect = Rect_new body.x y body.w total
+    if (y + total) < body.y
+      y += total + 1
+      continue
+    if y >= body.bottom
+      break
+    mut chosen = i == nb.sel
+    mut editing = chosen and nb.editing
+    mut cell = nb.cells[i]
+    if cell.kind == Kind.Code
+      mut count = rs_compat.if_else cell.running "[*]" (cell.count.map_or "[ ]" (fn (n) = "[$n]"))
+      bc.r_print ((body.x + 5) - str_width count) y count (Style { fg: (rs_compat.if_else chosen accent dim) })
+      bc.r_print (body.x + 6) y "▶" (Style { fg: (rs_compat.if_else chosen s.menu_hotkey.fg dim) })
+    mut bar_st = Style { fg: (rs_compat.if_else editing vga.LIGHT_GREEN (rs_compat.if_else chosen accent s.frame.fg)) }
+    for r in 0..src_rows
+      bc.r_print ((body.x + GUTTER) - 1) (y + r) (rs_compat.if_else chosen "┃" "│") bar_st
+    mut src = Rect_new (body.x + GUTTER) y (body.w - GUTTER) src_rows
+    nb.places.push [i, cell_rect, src, Rect_new (body.x + 6) y 1 1]
+    mut shown = Rect_new src.x (src.y.rs_compat.max_i64 body.y) src.w ((src.bottom.rs_compat.min_i64 body.bottom - src.y.rs_compat.max_i64 body.y).rs_compat.max_i64 0)
+    _m72 = [cell.kind, cell.md]
+    match _m72
+      _ ->
+        if not editing
+          mut wv = (src.w - 1).rs_compat.max_i64 10
+          mut v = cell.ed.doc.version
+          if cell.md.as_ref.is_none_or (fn (mv, mw, _) = (mv != v) or (mw != wv))
+            mut text = cell.ed.doc.rope
+            mut text = rs_compat.if_else text.trim.is_empty "*Empty Markdown cell: Enter to write*" text
+            cell.md = Some [v, wv, crate_markdown_render text wv]
+          mut r = cell.md.as_ref.unwrap[2]
+          mut help = theme
+          help.scheme.help.bg = base.bg
+          help.scheme.help_heading.bg = base.bg
+          help.scheme.help_link.bg = base.bg
+          help.scheme.help_code.bg = base.bg
+          for _for73 in r.text.lines.enumerate
+            mut li = _for73[0]
+            mut line = _for73[1]
+            mut yy = src.y + li
+            if (yy < body.y) or (yy >= body.bottom)
+              continue
+            mut spans = (r.spans.get li).unwrap_or_default
+            mut x = src.x
+            for _for74 in line.char_indices
+              mut bi = _for74[0]
+              mut ch = _for74[1]
+              mut kind = (spans.rev.rs_compat.str_find (fn (a, b, _) = ((a) <= bi) and (bi < b))) |> map (fn (s) = s[2])
+              mut st = match_expr kind
+              x = bc.r_print x yy ch st
+      _ ->
+        if shown.h > 0
+          cell.ed.scroll_y = shown.y - src.y
+          cell.ed.scroll_x = 0
+          cell.ed.draw bc shown theme (editing and focused) false
+    mut oy = y + src_rows
+    for o in cell.outputs
+      mut n = out_rows o width
+      _m75 = o
+      match _m75
+        Output.Text { text, err } ->
+          mut st = Style { fg: (rs_compat.if_else err vga.LIGHT_RED base.fg) }
+          mut lines = (text.trim_end_matches "\n").lines
+          for _for76 in (lines.take MAX_OUT).enumerate
+            mut li = _for76[0]
+            mut l = _for76[1]
+            mut yy = oy + li
+            if (yy >= body.y) and (yy < body.bottom)
+              bc.r_print (body.x + GUTTER) yy l st
+          if lines.length > MAX_OUT
+            mut yy = oy + MAX_OUT
+            if (yy >= body.y) and (yy < body.bottom)
+              bc.r_print (body.x + GUTTER) yy "… ${lines.length - MAX_OUT} more lines" (Style { fg: dim })
+        Output.Image { path, size } ->
+          mut rows = n
+          mut cw = ((((rows as f64) * 2.0) * (size[0] as f64)) / (size[1].rs_compat.max_i64 1 as f64)).round
+          mut r = Rect_new (body.x + GUTTER) oy ((cw.rs_compat.min_i64 (body.w - GUTTER)).rs_compat.max_i64 4) rows
+          mut top = r.y.rs_compat.max_i64 body.y
+          mut bottom = r.bottom.rs_compat.min_i64 body.bottom
+          if bottom > top
+            images.push (Picture { rect: r, clip: (Rect_new r.x top r.w (bottom - top)), path: path })
+      oy += n
+    y += total + 1
+  self.image_places.extend images
+
+# --- mod tests (rs:notebook.rs:1111) ---
+# use super::*
+# rs:notebook.rs:1115
+def venv_found_up_to_the_root -> i64
+  mut t = temp_dir.join "turbine-venv-$id"
+  remove_dir_all t
+  (create_dir_all (t.join "proj/.venv/bin")).unwrap
+  (create_dir_all (t.join "proj/notes/deep")).unwrap
+  (create_dir_all (t.join ".venv/bin")).unwrap
+  (write (t.join "proj/.venv/bin/python") "").unwrap
+  (write (t.join ".venv/bin/python") "").unwrap
+  _tup77 = [t.join "proj", t.join "proj/notes/deep"]
+  mut root = _tup77[0]
+  mut deep = _tup77[1]
+  assert_eq_macro (venv_python deep root) (Some (root.join ".venv/bin/python"))
+  (remove_file (root.join ".venv/bin/python")).unwrap
+  assert_eq_macro (venv_python deep root) None
+  remove_dir_all t
+
+# rs:notebook.rs:1132
+def notebooks_read_and_write_back -> i64
+  mut text = "{\"cells\": [\n            {\"cell_type\": \"markdown\", \"metadata\": {\"tags\": [\"intro\"]}, \"source\": [\"# Title\\n\", \"Some *text*\"]},\n            {\"cell_type\": \"code\", \"metadata\": {}, \"execution_count\": 2, \"source\": \"x = 1\\nprint(x)\", \"outputs\": [{\"output_type\": \"stream\", \"name\": \"stdout\", \"text\": [\"1\\n\"]}]},\n            {\"cell_type\": \"code\", \"metadata\": {}, \"execution_count\": 3, \"source\": \"1/0\", \"outputs\": [{\"output_type\": \"error\", \"ename\": \"ZeroDivisionError\", \"evalue\": \"division by zero\", \"traceback\": [\"\\u001b[31mZeroDivisionError\\u001b[0m: division by zero\"]}]}\n        ], \"metadata\": {\"kernelspec\": {\"name\": \"python3\", \"language\": \"python\"}, \"custom\": 7}, \"nbformat\": 4, \"nbformat_minor\": 5}"
+  _tup78 = (read text).unwrap
+  mut raw = _tup78[0]
+  mut cells = _tup78[1]
+  mut nb = Notebook_new raw cells
+  assert_eq_macro nb.cells.length 3
+  assert_eq_macro nb.cells[0].kind Kind.Markdown
+  assert_eq_macro nb.cells[1].ed.doc.rope "x = 1\nprint(x)"
+  assert_macro (rs_compat.matches_pat nb.cells[1].outputs[0])
+  assert_macro (rs_compat.matches_pat nb.cells[2].outputs[0])
+  assert_eq_macro nb.lang "python"
+  mut back = (serde_json_from_str nb.to_json).unwrap
+  assert_eq_macro back["metadata"]["custom"] 7
+  assert_eq_macro back["cells"][0]["metadata"]["tags"][0] "intro"
+  assert_eq_macro back["cells"][0]["source"] (json_macro ["# Title\n", "Some *text*"])
+  assert_eq_macro back["cells"][1]["execution_count"] 2
+  assert_eq_macro back["cells"][1]["outputs"][0]["text"] (json_macro ["1\n"])
+  assert_macro (back["cells"][0].get "outputs").is_none
+

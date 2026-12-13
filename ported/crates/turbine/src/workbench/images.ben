@@ -1,0 +1,131 @@
+## Auto-ported from images.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Pictures shown in Turbine: a viewer window fitting the image to it (its
+## shape kept). The Qt app draws it; in a terminal, kitty's graphics
+## protocol does where the terminal has it (else the desktop's app opens
+## it). O opens it in its app; Esc closes the window.
+# use super::*
+# rs:images.rs:8
+struct Viewer
+  path: Path
+  dims: Option[Array[i64]]
+  rx: Option[Receiver[Option[Array[i64]]]]
+
+def Viewer_default -> Viewer
+  Viewer
+    path: ""
+    dims: None
+    rx: None
+
+# --- impl Workbench (rs:images.rs:15) ---
+# rs:images.rs:18
+def Workbench_can_show_images self:Workbench -> bool
+  self.images_inline
+
+# rs:images.rs:22
+def Workbench_open_image inout self:Workbench p:Path -> i64
+  _if0 = self.viewers.rs_compat.str_find (fn (_, v) = v.path == p)
+  if _if0.is_some
+    _tu1 = _if0.unwrap
+    mut id = _tu1[0]
+    self.activate_window_id id
+    return 0
+  mut name = (p.file_name |> map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_default
+  self.show_plain name ""
+  mut w = self.windows.last_mut.unwrap
+  w.win.title = name
+  w.special = Some "image"
+  w.ed.help_look = false
+  mut id = w.win.id
+  _tup2 = channel
+  mut tx = _tup2[0]
+  mut rx = _tup2[1]
+  mut path = p.to_path_buf
+  spawn (fn () = tx.send (image_image_dimensions path).ok)
+  self.viewers.insert id (Viewer { path: p.to_path_buf, dims: None, rx: (Some rx) })
+
+# rs:images.rs:42
+def Workbench_activate_window_id inout self:Workbench id:i64 -> i64
+  _if3 = self.windows.position (fn (w) = w.win.id == id)
+  if _if3.is_some
+    mut i = _if3.unwrap
+    mut w = self.windows.remove i
+    self.windows.push w
+    self.renumber
+
+# rs:images.rs:50
+def Workbench_images_tick inout self:Workbench -> i64
+  mut ids = self.windows |> map (fn (w) = w.win.id)
+  self.viewers.retain (fn (id, _) = ids.contains id)
+  for v in self.viewers.values_mut
+    _if4 = v.rx
+    if _if4.is_some
+      mut rx = _if4.unwrap
+      _if5 = rx.try_recv
+      if _if5.is_some
+        mut d = _if5.unwrap
+        v.dims = d
+        v.rx = None
+
+# rs:images.rs:64
+def Workbench_image_key inout self:Workbench k:KeyEvent -> bool
+  _opt6 = (self.windows.last |> map (fn (w) = w.win.id)) |> filter (fn (id) = self.viewers.contains_key id)
+  if _opt6.is_none
+    return false
+  mut id = _opt6.unwrap
+  _m7 = k.key
+  match _m7
+    Key.Char("o" ->
+      if not k.mods.ctrl and not k.mods.alt
+        mut p = self.viewers[id].path
+        match crate_filekind_open_outside p
+          Err e ->
+            self.say "Can't open ${p.display}: $e"
+          _ -> 0
+        true
+    Key.Esc ->
+      self.run_command "window.close"
+      true
+    _ -> false
+
+# rs:images.rs:85
+def Workbench_draw_viewer inout self:Workbench inout c:Canvas id:i64 inner:Rect -> i64
+  _opt8 = self.viewers.get id
+  if _opt8.is_none
+    return 0
+  mut v = _opt8.unwrap
+  mut bg = Style_new vga.LIGHT_GRAY vga.BLACK
+  c.fill inner " " bg
+  mut name = (v.path.file_name |> map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_default
+  mut caption = match_expr v.dims
+  mut cap_y = inner.bottom - 1
+  c.r_print (inner.x + ((inner.w - str_width caption) / 2).rs_compat.max_i64 0) cap_y caption (Style_new vga.BLACK vga.LIGHT_GRAY)
+  _opt9 = v.dims
+  if _opt9.is_none
+    return 0
+  _tu10 = _opt9.unwrap
+  mut iw = _tu10[0]
+  mut ih = _tu10[1]
+  mut area = Rect_new inner.x inner.y inner.w ((inner.h - 1).rs_compat.max_i64 1)
+  if not self.can_show_images
+    c.r_print (area.x + 2) (area.y + 1) "This terminal can't show pictures (it has no kitty graphics): O opens it in its app." bg
+    return 0
+  _tup11 = [iw.rs_compat.max_i64 1 as f64, ih.rs_compat.max_i64 1 as f64]
+  mut iw = _tup11[0]
+  mut ih = _tup11[1]
+  mut cw = area.w as f64
+  mut ch = ((cw * ih) / iw) / 2.0
+  if ch > (area.h as f64)
+    ch = area.h as f64
+    cw = ((ch * 2.0) * iw) / ih
+  _tup12 = [cw.round.rs_compat.max_i64 1.0, ch.round.rs_compat.max_i64 1.0]
+  mut cw = _tup12[0]
+  mut ch = _tup12[1]
+  mut r = Rect_new (area.x + ((area.w - cw) / 2)) (area.y + ((area.h - ch) / 2)) cw ch
+  self.image_places.push (Picture_whole r v.path)
+

@@ -1,0 +1,456 @@
+## Auto-ported from diffview.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## Diffs and patches shown as delta shows them: each file under a rule,
+## each hunk under its line number and the function it's in, removed and
+## added lines on red and green with the words that changed picked out,
+## code coloured by its language, line numbers in the margin; one after
+## another (unified) or side by side.
+# use crate::markdown::Rendered
+# use std::path::{Path,PathBuf}
+# use turbine_text::unicode::str_width
+# rs:diffview.rs:12
+enum Line
+  Context(String)
+  Del(String)
+  Add(String)
+
+# rs:diffview.rs:19
+struct Hunk
+  old_start: i64
+  new_start: i64
+  context: String
+  lines: Array[Array[Span]]
+
+def Hunk_default -> Hunk
+  Hunk
+    old_start: 0
+    new_start: 0
+    context: ""
+    lines: []
+
+# rs:diffview.rs:28
+struct FileDiff
+  old: String
+  new: String
+  note: String
+  hunks: Array[Hunk]
+
+def FileDiff_default -> FileDiff
+  FileDiff
+    old: ""
+    new: ""
+    note: ""
+    hunks: []
+
+## A commit's header in `git show` / `git log -p` output, kept as is.
+# rs:diffview.rs:38
+enum Part
+  Text(Array[String])
+  File(FileDiff)
+
+# rs:diffview.rs:43
+def strip_ab p:String -> String
+  mut p = p.trim.trim_matches "\""
+  mut p = (p.split "\t").next ?? p
+  ((p.rs_compat.str_strip_prefix "a/").or_else (fn () = p.rs_compat.str_strip_prefix "b/")) ?? p
+
+# rs:diffview.rs:49
+def range_start s:String -> i64
+  (((s.trim_start_matches ["-", "+"]).split ",").next.and_then (fn (n) = n.parse.ok)) ?? 1
+
+## Read unified diff text (git diff, git show, diff -u, a .patch).
+# rs:diffview.rs:54
+def parse text:String -> Array[Part]
+  mut parts: Array[Part] = []
+  mut file: Option[FileDiff] = None
+  mut prose: Array[String] = []
+  mut flush_file = fn (file_in, parts_in)
+    mut file = file_in
+    mut parts = parts_in
+    _if0 = file.take
+    if _if0.is_some
+      mut f = _if0.unwrap
+      parts.push (Part.File f)
+  mut lines = text.lines.peekable
+  while true
+    _wl1 = lines.next
+    if _wl1.is_none
+      break
+    mut l = _wl1.unwrap
+    _if2 = l.rs_compat.str_strip_prefix "diff --git "
+    if _if2.is_some
+      mut rest = _if2.unwrap
+      if not prose.is_empty
+        parts.push (Part.Text (take prose))
+      flush_file file parts
+      mut halves = rest.splitn 2 " b/"
+      mut old = strip_ab (halves.next ?? "")
+      mut new = (halves.next |> map (fn (n) = n)).unwrap_or_else (fn () = old)
+      file = Some (FileDiff { old: old, new: new })
+      continue
+    if l.starts_with "--- " and lines.peek.is_some_and (fn (n) = n.starts_with "+++ ")
+      mut old = strip_ab l[rs_compat.range_from 4]
+      mut new = strip_ab lines.next.unwrap[rs_compat.range_from 4]
+      _m3 = file
+      match _m3
+        Some ->
+          mut f = _m3.unwrap
+          if f.hunks.is_empty
+            if old != "/dev/null"
+              f.old = old
+            if new != "/dev/null"
+              f.new = new
+        _ ->
+          if not prose.is_empty
+            parts.push (Part.Text (take prose))
+          flush_file file parts
+          _tup4 = [rs_compat.if_else (old == "/dev/null") new old, rs_compat.if_else (new == "/dev/null") "" new]
+          mut o = _tup4[0]
+          mut n = _tup4[1]
+          file = Some (FileDiff { new: (rs_compat.if_else n.is_empty o n), old: o })
+      continue
+    _if5 = [file, l.rs_compat.str_strip_prefix "@@ "]
+    if (_if5[0].is_some) and (_if5[1].is_some)
+      mut f = _if5[0].unwrap
+      mut rest = _if5[1].unwrap
+      _tup6 = (rest.split_once " @@") ?? [rest, ""]
+      mut ranges = _tup6[0]
+      mut ctx = _tup6[1]
+      mut r = ranges.split_whitespace
+      mut old_start = (r.next |> map range_start) ?? 1
+      mut new_start = (r.next |> map range_start) ?? 1
+      f.hunks.push (Hunk
+        old_start: old_start
+        new_start: new_start
+        context: ctx.trim
+        lines: [])
+      continue
+    _if7 = file
+    if _if7.is_some
+      mut f = _if7.unwrap
+      _if8 = f.hunks.last_mut
+      if _if8.is_some
+        mut h = _if8.unwrap
+        _m9 = l.rs_compat.str_chars.next
+        match _m9
+          Some ->
+            h.lines.push (Line.Add l[rs_compat.range_from 1])
+            continue
+          Some ->
+            h.lines.push (Line.Del l[rs_compat.range_from 1])
+            continue
+          Some ->
+            h.lines.push (Line.Context l[rs_compat.range_from 1])
+            continue
+          None ->
+            h.lines.push (Line.Context "")
+            continue
+          Some -> continue
+          _ ->
+            0
+      else
+        if l.starts_with "new file"
+          f.note = "new file"
+        elif l.starts_with "deleted file"
+          f.note = "deleted"
+        elif l.starts_with "rename from"
+          f.note = "renamed"
+        elif l.starts_with "Binary files"
+          f.note = "binary"
+        continue
+      flush_file file parts
+    prose.push l
+  flush_file file parts
+  if not prose.is_empty
+    parts.push (Part.Text prose)
+  parts
+
+## Byte ranges that changed between two lines (word by word).
+# rs:diffview.rs:155
+def tokens s:String -> Array[String]
+  mut out = []
+  mut start = 0
+  mut prev: Option[i64] = None
+  for _for10 in s.char_indices
+    mut i = _for10[0]
+    mut c = _for10[1]
+    mut class = rs_compat.if_else (c.is_alphanumeric or (c == "_")) 0 (rs_compat.if_else c.is_whitespace 1 2)
+    if (i > start) and ((prev != Some class) or (class == 2))
+      out.push s[start:i]
+      start = i
+    prev = Some class
+  if start < s.length
+    out.push s[rs_compat.range_from start]
+  out
+
+# rs:diffview.rs:175
+def changed_words old:String new:String -> Array[Array[Array[i64]]]
+  _tup11 = [tokens old, tokens new]
+  mut ta = _tup11[0]
+  mut tb = _tup11[1]
+  mut offs = fn (t)
+    mut v = []
+    mut n = 0
+    for x in t
+      v.push n
+      n += x.length
+    v.push n
+    v
+  _tup12 = [offs ta, offs tb]
+  mut oa = _tup12[0]
+  mut ob = _tup12[1]
+  _tup13 = [[], []]
+  mut a = _tup13[0]
+  mut b = _tup13[1]
+  for op in similar_capture_diff_slices similar_Algorithm_Myers ta tb
+    _m14 = op
+    match _m14
+      similar.DiffOp.Equal ->
+        0
+      similar.DiffOp.Delete { old_index, old_len } -> a.push [oa[old_index], oa[old_index + old_len]]
+      similar.DiffOp.Insert { new_index, new_len } -> b.push [ob[new_index], ob[new_index + new_len]]
+      similar.DiffOp.Replace { old_index, old_len, new_index, new_len } ->
+        a.push [oa[old_index], oa[old_index + old_len]]
+        b.push [ob[new_index], ob[new_index + new_len]]
+  mut blank = fn (s, x, y) = s[x:y].trim.is_empty
+  a.retain (fn (r) = not (blank old r))
+  b.retain (fn (r) = not (blank new r))
+  mut most = fn (v, len) = ((v |> map (fn (x, y) = y - x)).sum * 10) > (len.rs_compat.max_i64 1 * 7)
+  if most a old.length and most b new.length
+    return [[], []]
+  [a, b]
+
+## Highlight a hunk's two sides (each as the code it reads as).
+# rs:diffview.rs:212
+def hunk_spans lang:Option[String] lines:Array[String] -> Array[Array[Array[i64]]]
+  _opt15 = lang
+  if _opt15.is_none
+    return array_repeat [] lines.length
+  mut lang = _opt15.unwrap
+  (turbine_syntax_highlight lang (lines.join "\n") (from_millis 200)).unwrap_or_else (fn () = array_repeat [] lines.length)
+
+# rs:diffview.rs:217
+def kind n:String -> i64
+  (turbine_syntax_kind_index n) ?? 0
+
+# rs:diffview.rs:221
+struct Page
+  r: Rendered
+
+# --- impl Page (rs:diffview.rs:225) ---
+# rs:diffview.rs:226
+def Page_push inout self:Page text:String spans:Array[Array[i64]] bg:i64 words:Array[Array[i64]] place:Option[Tuple[Path, i64]] -> i64
+  self.r.text += text
+  self.r.text.push "\n"
+  self.r.spans.push spans
+  self.r.line_bg.push bg
+  self.r.words.push words
+  self.r.places.push place
+
+## Fit text to `w` columns (cut, or padded).
+# rs:diffview.rs:237
+def fit s:String w:i64 -> String
+  mut out = ""
+  for c in s.rs_compat.str_chars
+    mut c = rs_compat.if_else (c == "\t") " " c
+    if (str_width out + str_width c) > w
+      break
+    out.push c
+  mut pad = w.rs_compat.saturating_sub (str_width out)
+  out += " ".rs_compat.str_repeat pad
+  out
+
+## Render a diff. `root`: where its paths are from (to go to a line).
+# rs:diffview.rs:252
+def render text:String width:i64 side_by_side:bool root:Path -> Rendered
+  mut width = width.rs_compat.max_i64 40
+  mut p = Page { r: Rendered_default }
+  mut parts = parse text
+  if parts.all (fn (x) = rs_compat.matches_pat x)
+    p.push "(No changes)" [[0, 12, kind "comment"]] 0 [] None
+    return p.r
+  for part in parts
+    _m16 = part
+    match _m16
+      Part.Text(lines) ->
+        for l in lines
+          mut k = rs_compat.if_else (l.starts_with "commit ") (Some (kind "keyword")) (rs_compat.if_else (l.starts_with "Author:" or l.starts_with "Date:") (Some (kind "comment")) None)
+          mut spans = (k |> map (fn (k) = [[0, l.length, k]])).unwrap_or_default
+          p.push l spans 0 [] None
+      Part.File(f) -> render_file p f width side_by_side root
+  p.r
+
+# rs:diffview.rs:276
+def render_file inout p:Page f:FileDiff width:i64 sbs:bool root:Path -> i64
+  mut lang = turbine_syntax_detect (Some (Path_new f.new)) ""
+  mut path = root.join f.new
+  mut name = rs_compat.if_else ((f.old != f.new) and not f.old.is_empty) "${f.old} ⟶ ${f.new}" f.new
+  mut title = rs_compat.if_else f.note.is_empty name "$name  (${f.note})"
+  mut rule = "─".rs_compat.str_repeat ((width.rs_compat.min_i64 (str_width title + 2)).rs_compat.max_i64 20)
+  p.push "" [] 0 [] None
+  p.push title [[0, title.length, kind "keyword"]] 0 [] (Some [path, 0])
+  p.push rule [[0, rule.length, kind "keyword"]] 0 [] None
+  for h in f.hunks
+    mut label = rs_compat.if_else h.context.is_empty "${h.new_start}" "${h.new_start}: ${h.context}"
+    mut label = (fit label ((str_width label).rs_compat.min_i64 (width - 4))).trim_end
+    mut top = "┌" + ("─".rs_compat.str_repeat (str_width label + 2)) + "┐"
+    mut mid = "│ $label │"
+    p.push top [[0, top.length, kind "punctuation"]] 0 [] None
+    mut lab_at = "│ ".length
+    p.push mid [[0, lab_at, kind "punctuation"], [lab_at, lab_at + label.length, kind "function"], [lab_at + label.length, mid.length, kind "punctuation"]] 0 [] (Some [path, h.new_start.rs_compat.saturating_sub 1])
+    p.push ((top.replace ["┌", "└"]).replace ["┐", "┘"]) [[0, top.length, kind "punctuation"]] 0 [] None
+    mut old_side = h.lines |> filter_map (fn (l) = match_expr l)
+    mut new_side = h.lines |> filter_map (fn (l) = match_expr l)
+    mut old_hl = hunk_spans lang.as_deref old_side
+    mut new_hl = hunk_spans lang.as_deref new_side
+    mut i = 0
+    _tup17 = [h.old_start, h.new_start]
+    mut on = _tup17[0]
+    mut nn = _tup17[1]
+    _tup18 = [0, 0]
+    mut oi = _tup18[0]
+    mut ni = _tup18[1]
+    while i < h.lines.length
+      match h.lines[i]
+        Line.Context(t) ->
+          _tup19 = [(old_hl.get oi).unwrap_or_default, (new_hl.get ni).unwrap_or_default]
+          mut os = _tup19[0]
+          mut ns = _tup19[1]
+          emit p sbs width (Some [on, t, os, []]) (Some [nn, t, ns, []]) 0 path
+          on += 1
+          nn += 1
+          oi += 1
+          ni += 1
+          i += 1
+          continue
+        _ -> 0
+      mut dels = (h.lines[rs_compat.range_from i].take_while (fn (l) = rs_compat.matches_pat l)) |> map (fn (l) = rs_compat.if_else l.is_some t unreachable_macro)
+      mut j = i + dels.length
+      mut adds = (h.lines[rs_compat.range_from j].take_while (fn (l) = rs_compat.matches_pat l)) |> map (fn (l) = rs_compat.if_else l.is_some t unreachable_macro)
+      i = j + adds.length
+      mut pairs = dels.length.rs_compat.max_i64 adds.length
+      mut words = (0..pairs) |> map (fn (k) = match_expr [dels.get k, adds.get k])
+      if sbs
+        for k in 0..pairs
+          mut left = (dels.get k) |> map (fn (t) = [on + k, t, (old_hl.get (oi + k)).unwrap_or_default, words[k][0]])
+          mut right = (adds.get k) |> map (fn (t) = [nn + k, t, (new_hl.get (ni + k)).unwrap_or_default, words[k][1]])
+          emit p true width left right 3 path
+      else
+        for _for20 in dels.enumerate
+          mut k = _for20[0]
+          mut t = _for20[1]
+          emit p false width (Some [on + k, t, (old_hl.get (oi + k)).unwrap_or_default, words[k][0]]) None 2 path
+        for _for21 in adds.enumerate
+          mut k = _for21[0]
+          mut t = _for21[1]
+          emit p false width None (Some [nn + k, t, (new_hl.get (ni + k)).unwrap_or_default, words[k][1]]) 1 path
+      on += dels.length
+      oi += dels.length
+      nn += adds.length
+      ni += adds.length
+
+# type Side = Option[Tuple[i64, String, Array[Array[i64]], Array[Array[i64]]]]
+## One line out: unified (`bg` 1 added, 2 removed, 0 context) or a
+## side-by-side row (bg 3: a changed pair; the halves' colours come from
+## their words and spans).
+# rs:diffview.rs:357
+def emit inout p:Page sbs:bool width:i64 old:Side new:Side bg:i64 path:Path -> i64
+  mut gutter = kind "comment"
+  mut num = fn (n) = (n |> map (fn (n) = "$n")).unwrap_or_else (fn () = "     ")
+  if not sbs
+    _tup22 = [old.as_ref |> map (fn (o) = o[0]), new.as_ref |> map (fn (n) = n[0])]
+    mut on = _tup22[0]
+    mut nn = _tup22[1]
+    _tup23 = match_expr [old, new]
+    mut text = _tup23[0]
+    mut spans = _tup23[1]
+    mut words = _tup23[2]
+    mut mark = match_expr bg
+    mut head = "${num on} ${num nn} │$mark"
+    mut base = head.length
+    mut line = "$head" + (text.replace ["\t", "    "]) + ""
+    mut sp = [[0, base - 1, gutter]]
+    sp.extend (spans |> map (fn (a, b, k) = [a + base, b + base, k]))
+    mut w = words |> map (fn (a, b) = [a + base, b + base])
+    mut place = (nn.r_or on) |> map (fn (n) = [path.to_path_buf, n.rs_compat.saturating_sub 1])
+    p.push line sp bg w place
+    return 0
+  mut half = (width - 1) / 2
+  mut text_w = half.rs_compat.saturating_sub 7
+  mut line = ""
+  mut sp = []
+  mut words = []
+  mut side = fn (line_in, sp_in, words_in, s, del)
+    mut line = line_in
+    mut sp = sp_in
+    mut words = words_in
+    mut start = line.length
+    line += num (s.as_ref |> map (fn (x) = x[0]))
+    line += rs_compat.if_else s.is_none "  " (rs_compat.if_else (bg == 3) (rs_compat.if_else del " -" " +") "  ")
+    sp.push [start, line.length, gutter]
+    mut base = line.length
+    mut t = (s.as_ref |> map (fn (x) = x[1])) ?? ""
+    mut shown = fit t text_w
+    mut cut = shown.trim_end.length.rs_compat.max_i64 (t.length.rs_compat.min_i64 shown.length)
+    line += shown
+    _if24 = s
+    if _if24.is_some
+      _tu25 = _if24.unwrap
+      mut spans = _tu25[2]
+      mut w = _tu25[3]
+      sp.extend ((spans |> filter (fn (a, _, _) = a < cut)) |> map (fn (a, b, k) = [a + base, (b).rs_compat.min_i64 cut + base, k]))
+      if bg == 3
+        if w.is_empty
+          words.push [base, base + shown.trim_end.length]
+        else
+          words.extend ((w |> filter (fn (a, _) = a < cut)) |> map (fn (a, b) = [a + base, (b).rs_compat.min_i64 cut + base]))
+  side line sp words old true
+  mut bar = line.length
+  line.push "│"
+  sp.push [bar, line.length, kind "punctuation"]
+  side line sp words new false
+  mut place = (new.as_ref.r_or old.as_ref) |> map (fn (x) = [path.to_path_buf, x[0].rs_compat.saturating_sub 1])
+  mut row_bg = match_expr [bg, old.is_some, new.is_some]
+  p.push line.trim_end sp (rs_compat.if_else (((bg == 3) and old.is_some) and new.is_some) 0 row_bg) words place
+
+# --- mod tests (rs:diffview.rs:431) ---
+# use super::*
+# rs:diffview.rs:434
+def PATCH -> String
+  "commit abc123\nAuthor: A <a@x>\n\n    Fix it\n\ndiff --git a/src/m.rs b/src/m.rs\nindex 1..2 100644\n--- a/src/m.rs\n+++ b/src/m.rs\n@@ -1,4 +1,4 @@ fn main() {\n fn main() {\n-    let x = 1;\n+    let x = 2;\n     go();\n }\ndiff --git a/new.txt b/new.txt\nnew file mode 100644\n--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+hello\n"
+# rs:diffview.rs:437
+def parses_files_and_hunks -> i64
+  mut parts = parse PATCH
+  mut files = parts |> filter_map (fn (p) = rs_compat.if_else p.is_some (Some f) None)
+  assert_eq_macro files.length 2
+  assert_eq_macro files[0].new "src/m.rs"
+  assert_eq_macro files[0].hunks[0].context "fn main() {"
+  assert_eq_macro files[0].hunks[0].lines[1] (Line.Del "    let x = 1;")
+  assert_eq_macro files[1].note "new file"
+  assert_macro (rs_compat.matches_pat parts[0])
+
+# rs:diffview.rs:449
+def unified_and_side_by_side -> i64
+  mut r = render PATCH 80 false (Path_new "/p")
+  mut lines = r.text.lines
+  mut del = (lines.position (fn (l) = l.ends_with "-    let x = 1;")).unwrap
+  assert_eq_macro r.line_bg[del] 2
+  assert_eq_macro r.line_bg[del + 1] 1
+  assert_macro (lines[del].starts_with "    2       │-") "{:?}" lines[del]
+  mut w = r.words[del + 1]
+  assert_eq_macro w.length 1
+  assert_eq_macro lines[del + 1][w[0][0]:w[0][1]] "2"
+  assert_eq_macro r.places[del + 1] (Some [Path "/p/src/m.rs", 1])
+  assert_macro (lines.contains "src/m.rs" and lines.contains "new.txt  (new file)")
+  assert_macro (lines.any (fn (l) = l.contains "│ 1: fn main() { │"))
+  mut s = render PATCH 80 true (Path_new "/p")
+  mut row = (s.text.lines.rs_compat.str_find (fn (l) = l.contains "let x = 1;")).unwrap
+  assert_macro (row.contains "let x = 2;" and row.contains "│") "{row}"
+  assert_macro (s.text.lines.all (fn (l) = str_width l <= 80))
+

@@ -1,0 +1,589 @@
+## Auto-ported from asm.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## Assembly — retro (8080, Z80, 6502, 6809, m68k, PDP-11, 8086, MIPS, PPC,
+## SPARC, AVR) through modern (x86-64, ARM32/ARM64, RISC-V, LoongArch) across
+## NASM, YASM, GAS (AT&T & Intel), MASM, TASM, FASM, ca65, vasm, and RGBDS —
+## built-in syntax highlighting, outline symbols, folds, autoindent, and
+## live syntax checking without needing external tree-sitter grammars.
+# use crate::{LineSpans,Structure,Symbol,kind_index}
+# use std::collections::HashMap
+# rs:asm.rs:10
+def k name:String -> i64
+  (kind_index name) ?? 0
+
+# rs:asm.rs:14
+def DIRECTIVES -> Array[String]
+  ["section", "segment", "ends", "global", "extern", "extrn", "public", "org", "bits", "use16", "use32", "use64", "default", "format", "entry", "align", "even", "times", "equ", "proc", "endp", "macro", "endm", "struc", "endstruc", "struct", "assume", "include", "incbin", "db", "dw", "dd", "dq", "dt", "do", "dy", "dz", "resb", "resw", "resd", "resq", "rest", "rb", "rw", "rd", "rq", "dc.b", "dc.w", "dc.l", "ds.b", "ds.w", "ds.l", "dcb.b", "dcb.w", "dcb.l", "defb", "defw", "defm", "defs", "fcb", "fdb", "fcc", "rmb", "opt", "processor", "cpu", "device", "machine", "model", "end"]
+# rs:asm.rs:24
+def QUALIFIERS -> Array[String]
+  ["byte", "word", "dword", "qword", "tword", "oword", "xmmword", "ymmword", "zmmword", "ptr", "rel", "abs", "offset", "short", "near", "far", "noprefix"]
+# rs:asm.rs:29
+def DATA_DIRS -> Array[String]
+  ["db", "dw", "dd", "dq", "dt", "resb", "resw", "resd", "resq", "rb", "rw", "rd", "rq", ".byte", ".2byte", ".4byte", ".8byte", ".word", ".hword", ".short", ".int", ".long", ".quad", ".ascii", ".asciz", ".string", ".space", ".skip", ".zero", ".fill", ".float", ".double", "dc.b", "dc.w", "dc.l", "ds.b", "ds.w", "ds.l", "defb", "defw", "defm", "defs", "fcb", "fdb", "fcc"]
+# rs:asm.rs:36
+def is_register tok:String -> bool
+  _if0 = tok.rs_compat.str_strip_prefix "%"
+  if _if0.is_some
+    mut r = _if0.unwrap
+    return not r.is_empty and r.rs_compat.str_chars.next.is_some_and (fn (c) = c.is_ascii_alphabetic)
+  _if1 = tok.rs_compat.str_strip_prefix "\$"
+  if _if1.is_some
+    mut r = _if1.unwrap
+    mut rl = r.to_lower
+    if rs_compat.matches_pat rl
+      return true
+  mut l = tok.to_lower
+  if rs_compat.matches_pat l
+    return true
+  for _for2 in [["xmm", 31], ["ymm", 31], ["zmm", 31], ["mm", 7], ["st", 7], ["cr", 8], ["dr", 7], ["ft", 11], ["fs", 11], ["fa", 7]]
+    mut pre = _for2[0]
+    mut max = _for2[1]
+    _if3 = (l.rs_compat.str_strip_prefix pre).and_then (fn (s) = s.parse.ok)
+    if _if3.is_some
+      mut n = _if3.unwrap
+      if n <= max
+        return true
+  _if4 = l.rs_compat.str_strip_prefix "r"
+  if _if4.is_some
+    mut rest = _if4.unwrap
+    mut num = rest.trim_end_matches (fn (c) = rs_compat.matches_pat c)
+    _if5 = num.parse
+    if _if5.is_some
+      mut n = _if5.unwrap
+      if (n <= 31) and ((num.length == rest.length) or (8..=15).contains n)
+        return true
+  for _for6 in [["x", 30], ["w", 30], ["v", 31], ["q", 31], ["d", 31], ["s", 31], ["a", 7], ["t", 9], ["f", 31]]
+    mut pre = _for6[0]
+    mut max = _for6[1]
+    _if7 = (l.rs_compat.str_strip_prefix pre).and_then (fn (s) = s.parse.ok)
+    if _if7.is_some
+      mut n = _if7.unwrap
+      if n <= max
+        return true
+  false
+
+# rs:asm.rs:98
+def is_tok_byte b:i64 -> bool
+  b.is_ascii_alphanumeric or rs_compat.matches_pat b
+
+# rs:asm.rs:102
+def is_number_token tok:String -> bool
+  mut s = tok.trim_start_matches "#"
+  if s.is_empty
+    return false
+  _if8 = s.rs_compat.str_strip_prefix "\$"
+  if _if8.is_some
+    mut rest = _if8.unwrap
+    _if9 = (rest.rs_compat.str_strip_prefix "0x").or_else (fn () = rest.rs_compat.str_strip_prefix "0X")
+    if _if9.is_some
+      mut h = _if9.unwrap
+      return not h.is_empty and h.rs_compat.str_chars.all (fn (c) = c.is_ascii_hexdigit or (c == "_"))
+    _if10 = (rest.rs_compat.str_strip_prefix "0b").or_else (fn () = rest.rs_compat.str_strip_prefix "0B")
+    if _if10.is_some
+      mut b = _if10.unwrap
+      return not b.is_empty and b.rs_compat.str_chars.all (fn (c) = ((c == "0") or (c == "1")) or (c == "_"))
+    return not rest.is_empty and rest.rs_compat.str_chars.all (fn (c) = c.is_ascii_hexdigit or (c == "_"))
+  _if11 = (s.rs_compat.str_strip_prefix "0x").or_else (fn () = s.rs_compat.str_strip_prefix "0X")
+  if _if11.is_some
+    mut h = _if11.unwrap
+    return not h.is_empty and h.rs_compat.str_chars.all (fn (c) = c.is_ascii_hexdigit or (c == "_"))
+  _if12 = ((s.rs_compat.str_strip_prefix "0b").or_else (fn () = s.rs_compat.str_strip_prefix "0B")).or_else (fn () = s.rs_compat.str_strip_prefix "%")
+  if _if12.is_some
+    mut b = _if12.unwrap
+    return not b.is_empty and b.rs_compat.str_chars.all (fn (c) = ((c == "0") or (c == "1")) or (c == "_"))
+  _if13 = (s.rs_compat.str_strip_suffix "h").or_else (fn () = s.rs_compat.str_strip_suffix "H")
+  if _if13.is_some
+    mut h = _if13.unwrap
+    return h.starts_with (fn (c) = c.is_ascii_digit) and h.rs_compat.str_chars.all (fn (c) = c.is_ascii_hexdigit or (c == "_"))
+  _if14 = (s.rs_compat.str_strip_suffix "b").or_else (fn () = s.rs_compat.str_strip_suffix "B")
+  if _if14.is_some
+    mut b = _if14.unwrap
+    return (b.length >= 2) and b.rs_compat.str_chars.all (fn (c) = ((c == "0") or (c == "1")) or (c == "_"))
+  s.rs_compat.str_chars.next.is_some_and (fn (c) = c.is_ascii_digit) and s.rs_compat.str_chars.all (fn (c) = c.is_ascii_digit or (c == "_"))
+
+# rs:asm.rs:131
+def is_directive tok:String -> bool
+  if ((tok.starts_with "." and (tok.length > 1)) and not (tok.starts_with ".L")) and not (tok.starts_with ".l")
+    mut l = tok.to_lower
+    if rs_compat.matches_pat l
+      return true
+  if tok.starts_with "%" and (tok.length > 1)
+    mut l = tok.to_lower
+    if rs_compat.matches_pat l
+      return true
+  if tok.starts_with "#"
+    mut l = tok.to_lower
+    if rs_compat.matches_pat l
+      return true
+  DIRECTIVES.contains tok.to_lower
+
+## Highlight one line, updating `in_block_comment`, and collecting syntax errors.
+# rs:asm.rs:174
+def highlight_line line:String line_idx:i64 inout in_block_comment:bool inout errors:Array[Tuple[i64, i64, i64, String]] -> LineSpans
+  mut b = line
+  mut out: LineSpans = []
+  mut i = 0
+  if in_block_comment
+    _if15 = line.rs_compat.str_find "*/"
+    if _if15.is_some
+      mut r_end = _if15.unwrap
+      out.push [0, r_end + 2, k "comment"]
+      in_block_comment = false
+      i = r_end + 2
+    else
+      if not line.is_empty
+        out.push [0, line.length, k "comment"]
+      return out
+  mut seen_mnemonic = false
+  mut paren_stack: Array[Array[i64]] = []
+  mut last_comma: Option[i64] = None
+  mut prev_was_comma = false
+  while i < b.length
+    mut c = b[i]
+    if c.is_ascii_whitespace
+      i += 1
+      continue
+    if (c == "/") and (b.get (i + 1) == Some "*")
+      _if16 = line[rs_compat.range_from (i + 2)].rs_compat.str_find "*/"
+      if _if16.is_some
+        mut rel = _if16.unwrap
+        mut e = ((i + 2) + rel) + 2
+        out.push [i, e, k "comment"]
+        i = e
+        continue
+      else
+        out.push [i, line.length, k "comment"]
+        in_block_comment = true
+        break
+    if (c == ";") or ((c == "/") and (b.get (i + 1) == Some "/"))
+      out.push [i, line.trim_end.length, k "comment"]
+      break
+    if c == "#"
+      mut rest = line[rs_compat.range_from i]
+      mut is_preproc = not seen_mnemonic and ((((((rest.starts_with "#define" or rest.starts_with "#include") or rest.starts_with "#if") or rest.starts_with "#else") or rest.starts_with "#elif") or rest.starts_with "#endif") or rest.starts_with "#undef")
+      mut is_imm = seen_mnemonic and (b.get (i + 1)).is_some_and (fn (n) = n.is_ascii_digit or rs_compat.matches_pat n)
+      if is_preproc
+        mut e = i + 1
+        while (e < b.length) and b[e].is_ascii_alphabetic
+          e += 1
+        out.push [i, e, k "attribute"]
+        seen_mnemonic = true
+        i = e
+        continue
+      elif not is_imm
+        out.push [i, line.trim_end.length, k "comment"]
+        break
+      else
+        mut e = i + 1
+        if (e < b.length) and rs_compat.matches_pat b[e]
+          e += 1
+        while (e < b.length) and is_tok_byte b[e]
+          e += 1
+        mut tok = line[i:e]
+        mut kind = rs_compat.if_else (is_number_token tok) "number" "constant"
+        out.push [i, e, k kind]
+        prev_was_comma = false
+        last_comma = None
+        i = e
+        continue
+    if (c == "\"") or (c == "'")
+      mut j = i + 1
+      mut closed = false
+      while j < b.length
+        if (b[j] == "\\") and ((j + 1) < b.length)
+          j += 2
+          continue
+        if b[j] == c
+          j += 1
+          closed = true
+          break
+        j += 1
+      out.push [i, j, k "string"]
+      if not closed
+        errors.push [line_idx, i, j, "Unterminated string literal"]
+      prev_was_comma = false
+      last_comma = None
+      i = j
+      continue
+    if rs_compat.matches_pat c
+      paren_stack.push [c, i]
+      out.push [i, i + 1, k "punctuation"]
+      prev_was_comma = false
+      last_comma = None
+      i += 1
+      continue
+    if rs_compat.matches_pat c
+      mut want = match_expr c
+      if paren_stack.last.is_some_and (fn (o, _) = o == want)
+        paren_stack.pop
+      else
+        errors.push [line_idx, i, i + 1, "Unmatched `$c`"]
+      out.push [i, i + 1, k "punctuation"]
+      prev_was_comma = false
+      last_comma = None
+      i += 1
+      continue
+    if c == ","
+      if prev_was_comma
+        errors.push [line_idx, i, i + 1, "Empty operand before `,`"]
+      prev_was_comma = true
+      last_comma = Some i
+      out.push [i, i + 1, k "punctuation"]
+      i += 1
+      continue
+    if rs_compat.matches_pat c
+      out.push [i, i + 1, k "operator"]
+      if c != ":"
+        prev_was_comma = false
+        last_comma = None
+      i += 1
+      continue
+    if is_tok_byte c
+      mut e = i
+      while (e < b.length) and is_tok_byte b[e]
+        e += 1
+      mut tok = line[i:e]
+      if tok.ends_with "'" and not (tok.eq_ignore_ascii_case "af'")
+        tok = tok.trim_end_matches "'"
+        e = i + tok.length
+      prev_was_comma = false
+      last_comma = None
+      if (tok.eq_ignore_ascii_case "0x" or tok.eq_ignore_ascii_case "0b") and seen_mnemonic
+        errors.push [line_idx, i, e, "Incomplete numeric literal `$tok`"]
+        out.push [i, e, k "number"]
+        i = e
+        continue
+      _if17 = (tok.rs_compat.str_strip_prefix "0b").or_else (fn () = tok.rs_compat.str_strip_prefix "0B")
+      if _if17.is_some
+        mut bin = _if17.unwrap
+        if not bin.is_empty and not (bin.rs_compat.str_chars.all (fn (ch) = ((ch == "0") or (ch == "1")) or (ch == "_")))
+          errors.push [line_idx, i, e, "Invalid binary literal `$tok`"]
+      if not seen_mnemonic and (b.get e == Some ":")
+        mut kind = rs_compat.if_else ((tok.starts_with "." or tok.starts_with "@") or tok.rs_compat.str_chars.all (fn (c) = c.is_ascii_digit)) "label" "function"
+        out.push [i, e + 1, k kind]
+        i = e + 1
+        continue
+      if not seen_mnemonic
+        mut after = line[rs_compat.range_from e].trim_start
+        mut next_w = (after.split_whitespace.next ?? "").to_lower
+        if (after.starts_with "=" or rs_compat.matches_pat next_w) or DATA_DIRS.contains next_w
+          mut kind = rs_compat.if_else (rs_compat.matches_pat next_w) "function" (rs_compat.if_else (after.starts_with "=" or (next_w == "equ")) "constant" "variable")
+          out.push [i, e, k kind]
+          i = e
+          continue
+      mut kind = rs_compat.if_else (is_directive tok) "attribute" (rs_compat.if_else (not seen_mnemonic) "keyword" (rs_compat.if_else (is_register tok) "type" (rs_compat.if_else (is_number_token tok) "number" (rs_compat.if_else (QUALIFIERS.contains tok.to_lower) "keyword" "variable"))))
+      out.push [i, e, k kind]
+      i = e
+      continue
+    i += 1
+  for _for18 in paren_stack
+    mut open = _for18[0]
+    mut pos = _for18[1]
+    errors.push [line_idx, pos, pos + 1, "Unclosed `$open`"]
+  _if19 = last_comma
+  if _if19.is_some
+    mut pos = _if19.unwrap
+    if seen_mnemonic
+      errors.push [line_idx, pos, pos + 1, "Trailing `,` in operand list"]
+  out
+
+## Colours, folds, definitions, and live syntax checks for assembly source.
+# rs:asm.rs:432
+def analyze text:String -> Tuple[Array[LineSpans], Structure]
+  mut lines = text.split "\n"
+  mut st = Structure_default
+  mut in_block_comment = false
+  mut spans = []
+  mut block_stack: Array[Tuple[String, i64]] = []
+  mut cur_label: Option[i64] = None
+  mut seen_labels: Map[String, i64] = Dict {}
+  for _for20 in lines.enumerate
+    mut li = _for20[0]
+    mut l = _for20[1]
+    mut was_comment = in_block_comment
+    spans.push (highlight_line l li in_block_comment st.errors)
+    if was_comment
+      continue
+    mut code = (strip_comment_quick l).trim
+    if code.is_empty
+      continue
+    mut lower = code.to_lower
+    mut first = lower.split_whitespace.next ?? ""
+    mut second = (lower.split_whitespace.nth 1) ?? ""
+    if (second == "proc") or (first == ".proc")
+      st.defs.push li
+      block_stack.push ["proc", li]
+      continue
+    if ((first == "endp") or (second == "endp")) or (first == ".endproc")
+      _if21 = pop_matching block_stack "proc"
+      if _if21.is_some
+        _tu22 = _if21.unwrap
+        mut s = _tu22[1]
+        if li > s
+          st.folds.push [s, li]
+      continue
+    if ((first == "%macro") or (first == ".macro")) or (second == "macro")
+      st.defs.push li
+      block_stack.push ["macro", li]
+      continue
+    if ((first == "%endmacro") or (first == ".endm")) or (first == "endm")
+      _if23 = pop_matching block_stack "macro"
+      if _if23.is_some
+        _tu24 = _if23.unwrap
+        mut s = _tu24[1]
+        if li > s
+          st.folds.push [s, li]
+      continue
+    if ((first == "struc") or (second == "struc")) or (second == "struct")
+      st.defs.push li
+      block_stack.push ["struc", li]
+      continue
+    if ((first == "endstruc") or (first == "ends")) or (second == "ends")
+      _if25 = pop_matching block_stack "struc"
+      if _if25.is_some
+        _tu26 = _if25.unwrap
+        mut s = _tu26[1]
+        if li > s
+          st.folds.push [s, li]
+      continue
+    if rs_compat.matches_pat first
+      close_label_fold lines cur_label li st.folds
+      continue
+    _if27 = code.rs_compat.str_find ":"
+    if _if27.is_some
+      mut colon = _if27.unwrap
+      mut name = code[0:colon]
+      if ((not name.is_empty and not (name.contains char_is_whitespace)) and not (name.starts_with "\"")) and not (name.starts_with "'")
+        mut is_local = (name.starts_with "." or name.starts_with "@") or name.rs_compat.str_chars.all (fn (c) = c.is_ascii_digit)
+        if not is_local
+          close_label_fold lines cur_label li st.folds
+          st.defs.push li
+          cur_label = Some li
+          _if28 = seen_labels.get name
+          if _if28.is_some
+            mut prev = _if28.unwrap
+            mut start_b = (l.rs_compat.str_find name) ?? 0
+            st.errors.push [li, start_b, start_b + name.length, "Duplicate label `$name` (first defined on line ${prev + 1})"]
+          else
+            seen_labels.insert name li
+  close_label_fold lines cur_label lines.length st.folds
+  for _for29 in block_stack
+    mut kind = _for29[0]
+    mut start = _for29[1]
+    st.errors.push [start, 0, lines[start].length, "Unclosed `$kind` block"]
+  st.folds.sort
+  [spans, st]
+
+# rs:asm.rs:532
+def pop_matching inout stack:Array[Tuple[String, i64]] want:String -> Option[Tuple[String, i64]]
+  mut pos = stack.rposition (fn (k, _) = k == want)?
+  Some (stack.remove pos)
+
+# rs:asm.rs:537
+def close_label_fold lines:Array[String] inout cur:Option[i64] before:i64 inout folds:Array[Array[i64]] -> i64
+  _opt30 = cur.take
+  if _opt30.is_none
+    return 0
+  mut start = _opt30.unwrap
+  mut r_end = before.rs_compat.saturating_sub 1
+  while (r_end > start) and lines[r_end].trim.is_empty
+    r_end -= 1
+  if r_end > start
+    folds.push [start, r_end]
+
+## Outline symbols (functions, labels, variables, constants, macros, sections).
+# rs:asm.rs:549
+def symbols text:String -> Array[Symbol]
+  mut out = []
+  for _for31 in (text.split "\n").enumerate
+    mut li = _for31[0]
+    mut l = _for31[1]
+    mut code = (strip_comment_quick l).trim
+    if code.is_empty
+      continue
+    mut lower = code.to_lower
+    mut parts = code.split_whitespace
+    mut first = parts.next ?? ""
+    mut second = parts.next ?? ""
+    mut fl = first.to_lower
+    mut sl = second.to_lower
+    if rs_compat.matches_pat fl and not second.is_empty
+      out.push (Symbol
+        name: (second.trim_matches ",")
+        kind: "module"
+        line: li
+        depth: 0)
+      continue
+    if rs_compat.matches_pat fl
+      out.push (Symbol
+        name: first
+        kind: "module"
+        line: li
+        depth: 0)
+      continue
+    if rs_compat.matches_pat fl and not second.is_empty
+      out.push (Symbol
+        name: (second.trim_matches ",")
+        kind: "function"
+        line: li
+        depth: 0)
+      continue
+    if rs_compat.matches_pat fl and not second.is_empty
+      mut name = (second.split "(").next ?? second
+      out.push (Symbol
+        name: name
+        kind: "constant"
+        line: li
+        depth: 0)
+      continue
+    if rs_compat.matches_pat fl and not second.is_empty
+      out.push (Symbol
+        name: (second.trim_end_matches ",")
+        kind: "constant"
+        line: li
+        depth: 0)
+      continue
+    _if32 = code.rs_compat.str_find ":"
+    if _if32.is_some
+      mut colon = _if32.unwrap
+      mut name = code[0:colon]
+      if ((not name.is_empty and not (name.contains char_is_whitespace)) and not (name.starts_with "\"")) and not (name.starts_with "'")
+        mut after = code[rs_compat.range_from (colon + 1)].trim
+        mut after_first = (after.split_whitespace.next ?? "").to_lower
+        mut is_local = (name.starts_with "." or name.starts_with "@") or name.rs_compat.str_chars.all (fn (c) = c.is_ascii_digit)
+        mut kind = rs_compat.if_else (DATA_DIRS.contains after_first) "variable" "function"
+        out.push (Symbol
+          name: name
+          kind: kind
+          line: li
+          depth: (usize_from is_local))
+        continue
+    if (sl == "proc") or (sl == "macro")
+      out.push (Symbol
+        name: first
+        kind: "function"
+        line: li
+        depth: 0)
+    elif sl == "equ"
+      out.push (Symbol
+        name: first
+        kind: "constant"
+        line: li
+        depth: 0)
+    elif code.contains "=" and not (lower.contains "==")
+      mut name = ((code.split "=").next ?? "").trim
+      if not name.is_empty and not (name.contains char_is_whitespace)
+        out.push (Symbol
+          name: name
+          kind: "constant"
+          line: li
+          depth: 0)
+    elif DATA_DIRS.contains sl
+      out.push (Symbol
+        name: first
+        kind: "variable"
+        line: li
+        depth: 0)
+  out
+
+## Whether pressing Enter after `line` should indent the new line.
+# rs:asm.rs:616
+def opens_indent text:String line:i64 -> bool
+  _opt33 = (text.split "\n").nth line
+  if _opt33.is_none
+    return false
+  mut raw = _opt33.unwrap
+  mut code = (strip_comment_quick raw).trim
+  if code.is_empty
+    return false
+  _if34 = code.rs_compat.str_strip_suffix ":"
+  if _if34.is_some
+    mut name = _if34.unwrap
+    if not name.is_empty and not (name.contains char_is_whitespace)
+      return true
+  mut lower = code.to_lower
+  mut first = lower.split_whitespace.next ?? ""
+  mut second = (lower.split_whitespace.nth 1) ?? ""
+  rs_compat.matches_pat first or rs_compat.matches_pat second
+
+## Closing keywords that step back one indent level when typed on a line.
+# rs:asm.rs:639
+def outdent_words -> Array[String]
+  ["endp", ".endproc", "%endmacro", ".endm", "endm", "endstruc", "ends", "%endif", ".endif", "endif", "%else", "%elif", ".else", ".elseif", "%endrep"] |> map str_to_string
+
+# rs:asm.rs:649
+def strip_comment_quick line:String -> String
+  mut bytes = line
+  mut in_str: Option[i64] = None
+  mut i = 0
+  while i < bytes.length
+    mut b = bytes[i]
+    _if35 = in_str
+    if _if35.is_some
+      mut q = _if35.unwrap
+      if (b == "\\") and ((i + 1) < bytes.length)
+        i += 2
+        continue
+      if b == q
+        in_str = None
+      i += 1
+      continue
+    if (b == "\"") or (b == "'")
+      if ((b == "'") and (i >= 2)) and line[(i - 2):i].eq_ignore_ascii_case "af"
+        i += 1
+        continue
+      in_str = Some b
+      i += 1
+      continue
+    if (b == ";") or ((b == "/") and (bytes.get (i + 1) == Some "/"))
+      return line[0:i]
+    i += 1
+  line
+
+# --- mod tests (rs:asm.rs:684) ---
+# use super::*
+# rs:asm.rs:688
+def highlights_folds_outline_autoindent_and_checks_asm -> i64
+  mut src = "\\n; x86-64 NASM demo\nsection .data\nmsg db \"Hello\", 0\nLEN equ 5\n\nsection .text\nglobal _start\n_start:\n    mov rax, 1\n    mov rdi, 1\n    mov rsi, msg\n    mov rdx, LEN\n    syscall\n"
+  _tup36 = analyze src
+  mut spans = _tup36[0]
+  mut st = _tup36[1]
+  assert_macro st.errors.is_empty "clean asm should have no errors: {:?}" st.errors
+  mut kind = fn (line, text)
+    mut l = ((src.split "\n").nth line).unwrap
+    mut at = (l.rs_compat.str_find text).unwrap
+    (spans[line].rs_compat.str_find (fn (s) = s[0] == at)) |> map (fn (s) = crate.KINDS[s[2]])
+  assert_eq_macro (kind 0 ";") (Some "comment")
+  assert_eq_macro (kind 1 "section") (Some "attribute")
+  assert_eq_macro (kind 2 "msg") (Some "variable")
+  assert_eq_macro (kind 2 "db") (Some "attribute")
+  assert_eq_macro (kind 2 "\"Hello\"") (Some "string")
+  assert_eq_macro (kind 3 "LEN") (Some "constant")
+  assert_eq_macro (kind 7 "_start:") (Some "function")
+  assert_eq_macro (kind 8 "mov") (Some "keyword")
+  assert_eq_macro (kind 8 "rax") (Some "type")
+  assert_eq_macro (kind 8 "1") (Some "number")
+  assert_macro (st.folds.contains [7, 12]) "label fold: {:?}" st.folds
+  assert_macro (opens_indent src 7) "label opens indent"
+  assert_macro (not (opens_indent src 8)) "instruction does not open indent"
+  mut syms = (symbols src) |> map (fn (s) = [s.name, s.kind])
+  assert_macro (syms.contains ["_start", "function"]) "{syms:?}"
+  assert_macro (syms.contains ["msg", "variable"]) "{syms:?}"
+  assert_macro (syms.contains ["LEN", "constant"]) "{syms:?}"
+
+# rs:asm.rs:730
+def catches_syntax_errors -> i64
+  mut bad = "_start:\n    mov rax, [rbx\n    db \"unterminated\n_start:\n    add rax, \n"
+  _tup37 = analyze bad
+  mut st = _tup37[1]
+  assert_macro (st.errors.any (fn (e) = e[3].contains "Unclosed `[`")) "{:?}" st.errors
+  assert_macro (st.errors.any (fn (e) = e[3].contains "Unterminated string")) "{:?}" st.errors
+  assert_macro (st.errors.any (fn (e) = e[3].contains "Duplicate label `_start`")) "{:?}" st.errors
+  assert_macro (st.errors.any (fn (e) = e[3].contains "Trailing `,`")) "{:?}" st.errors
+

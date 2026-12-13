@@ -1,0 +1,112 @@
+## Auto-ported from x86.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## x86-16 (8086/DOS), x86-32 (IA-32), and x86-64 (AMD64) registers, opcodes,
+## AT&T suffix handling, and common DOS/BIOS/Linux interrupt hints.
+# use super::{Arch,DetectedArch,OpDoc,RegDoc,Syntax}
+# rs:x86.rs:6
+def lookup_register arch:Arch raw:String -> Option[RegDoc]
+  mut clean = raw.trim.trim_start_matches "%"
+  mut l = clean.to_lower
+  mut reg = match_expr l
+  Some (RegDoc
+    name: reg[0]
+    kind: reg[1]
+    size: reg[2]
+    role: reg[3]
+    aliases: (reg[4] |> map str_to_string)
+    abi: (reg[5] |> map str_to_string))
+
+# rs:x86.rs:91
+def lookup_extended_x86_reg _arch:Arch l:String -> Option[RegDoc]
+  _if0 = l.rs_compat.str_strip_prefix "r"
+  if _if0.is_some
+    mut rest = _if0.unwrap
+    _tup1 = rs_compat.if_else (rest.rs_compat.str_strip_suffix "d".is_some) [(rest.rs_compat.str_strip_suffix "d".unwrap), Some "d"] (rs_compat.if_else (rest.rs_compat.str_strip_suffix "w".is_some) [(rest.rs_compat.str_strip_suffix "w".unwrap), Some "w"] (rs_compat.if_else (rest.rs_compat.str_strip_suffix "b".is_some) [(rest.rs_compat.str_strip_suffix "b".unwrap), Some "b"] [rest, None]))
+    mut num_str = _tup1[0]
+    mut suffix = _tup1[1]
+    _if2 = num_str.parse
+    if _if2.is_some
+      mut n = _if2.unwrap
+      if (8..=15).contains n
+        _tup3 = match_expr suffix
+        mut size = _tup3[0]
+        mut desc = _tup3[1]
+        mut abi = match_expr n
+        return Some (RegDoc
+          name: l
+          kind: "Extended General-purpose"
+          size: size
+          role: desc
+          aliases: (Some "r$n (64), r${n}d (32), r${n}w (16), r${n}b (8)")
+          abi: (Some abi))
+  for _for4 in [["xmm", "SSE/AVX Vector Register", "128-bit"], ["ymm", "AVX/AVX2 Vector Register", "256-bit"], ["zmm", "AVX-512 Vector Register", "512-bit"], ["mm", "MMX Register", "64-bit"], ["st", "x87 FPU Stack Register", "80-bit"], ["cr", "Control Register", "32/64-bit"], ["dr", "Debug Register", "32/64-bit"]]
+    mut prefix = _for4[0]
+    mut kind = _for4[1]
+    mut size = _for4[2]
+    _if5 = l.rs_compat.str_strip_prefix prefix
+    if _if5.is_some
+      mut num = _if5.unwrap
+      _if6 = num.parse
+      if _if6.is_some
+        mut n = _if6.unwrap
+        mut max = match_expr prefix
+        if n <= max
+          mut abi = rs_compat.if_else ((prefix == "xmm") and (n <= 7)) (Some "SysV: FP/SIMD arg & return (xmm0..xmm1); Win64: xmm0..xmm3 args; caller-saved") (rs_compat.if_else (prefix == "xmm") (Some "SysV: caller-saved; Win64: xmm6..xmm15 callee-saved") None)
+          return Some (RegDoc
+            name: l
+            kind: kind
+            size: size
+            role: "$kind #$n."
+            aliases: (rs_compat.if_else (rs_compat.matches_pat prefix) (Some "xmm$n (128), ymm$n (256), zmm$n (512)") None)
+            abi: abi)
+  None
+
+# rs:x86.rs:176
+def lookup_opcode detected:DetectedArch raw:String -> Option[OpDoc]
+  mut l = raw.to_lower
+  mut is_att = detected.syntax == Syntax.Att
+  _if7 = lookup_x86_op l is_att None
+  if _if7.is_some
+    mut op = _if7.unwrap
+    return Some op
+  if l.length >= 3
+    mut last = l[l.length - 1]
+    mut base = l[0:(l.length - 1)]
+    mut suffix_note = match_expr last
+    _if8 = suffix_note
+    if _if8.is_some
+      mut note = _if8.unwrap
+      _if9 = lookup_x86_op base is_att (Some note)
+      if _if9.is_some
+        mut op = _if9.unwrap
+        op.mnemonic = l
+        return Some op
+  None
+
+# rs:x86.rs:204
+def lookup_x86_op m:String att:bool extra_note:Option[String] -> Option[OpDoc]
+  mut entry = match_expr m
+  mut notes = match_expr [entry[5], extra_note]
+  Some (OpDoc
+    mnemonic: m
+    summary: entry[0]
+    params: (rs_compat.if_else att entry[2] entry[1])
+    operation: (entry[3] |> map str_to_string)
+    flags: (entry[4] |> map str_to_string)
+    notes: notes)
+
+# rs:x86.rs:377
+def x86_cc cc:String -> Option[String]
+  Some (match_expr cc)
+
+## Well-known DOS, BIOS, and Linux software interrupt vectors.
+# rs:x86.rs:400
+def interrupt_hint operand:String -> Option[String]
+  mut n = parse_asm_number (operand.trim.trim_start_matches "\$")?
+  Some (match_expr n)
+

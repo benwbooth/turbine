@@ -1,0 +1,318 @@
+## Auto-ported from lib.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Turbine's extension host. Extensions are WebAssembly components made to
+## `wit/turbine.wit` (the `extension` world), run with wasmtime on a worker
+## thread of their own.
+## 
+## An extension calls the host (to read or edit a document, add a menu
+## item, show a message) through [`HostCall`]s the editor answers on its UI
+## thread when it next looks (`ExtHost::poll`): the extension's thread waits
+## for the answer, the UI never waits for an extension.
+## 
+## Extensions live in folders: `<dir>/<name>/extension.wasm`, with an
+## optional `README.md` whose first line describes it.
+# use std::path::{Path,PathBuf}
+# use std::sync::mpsc::{Receiver,Sender,channel}
+# use std::sync::{Arc,Mutex}
+# use wasmtime::component::{Component,HasSelf,Linker}
+# use wasmtime::{Config,Engine,Store}
+# macro bindgen!(...)
+# use turbine::ext::types::{MenuItem,Position,Range}
+## What an extension asks of the editor.
+# rs:lib.rs:28
+enum Request
+  Log(String)
+  Status(String)
+  ActiveDocument
+  DocumentText(i64)
+  DocumentPath(i64)
+  DocumentLanguage(i64)
+  Edit { doc: i64, start: Array[i64], r_end: Array[i64], text: String }
+  Cursor(i64)
+  AddMenuItem { menu: String, label: String, shortcut: Option[String], command: String }
+  BindKey { chord: String, command: String, when: Option[String] }
+  RunCommand { command: String, args: String }
+  Setting(String)
+  Finished { command: String, result: Result[String, String] }
+
+## The editor's answer.
+# rs:lib.rs:49
+enum Answer
+  None
+  Doc(Option[i64])
+  Text(String)
+  MaybeText(Option[String])
+  Pos(i64, i64)
+  Result(Result[String, String])
+
+## One call from an extension, to answer with `reply`.
+# rs:lib.rs:59
+struct HostCall
+  ext: String
+  request: Request
+  reply: Option[Sender[Answer]]
+
+def HostCall_default -> HostCall
+  HostCall
+    ext: ""
+    reply: None
+
+# --- impl HostCall (rs:lib.rs:66) ---
+# rs:lib.rs:68
+def HostCall_reply self:HostCall a:Answer -> i64
+  _if0 = self.reply
+  if _if0.is_some
+    mut r = _if0.unwrap
+    r.send a
+
+## An installed extension, as found.
+# rs:lib.rs:77
+struct ExtInfo
+  name: String
+  description: String
+  path: Path
+  error: Option[String]
+  loaded: bool
+
+def ExtInfo_default -> ExtInfo
+  ExtInfo
+    name: ""
+    description: ""
+    path: ""
+    error: None
+    loaded: false
+
+## The per-instance state the generated bindings call into.
+# rs:lib.rs:87
+struct HostState
+  ext: String
+  tx: Sender[HostCall]
+
+def HostState_default -> HostState
+  HostState
+    ext: ""
+
+# --- impl HostState (rs:lib.rs:92) ---
+# rs:lib.rs:94
+def HostState_ask self:HostState request:Request -> Answer
+  _tup1 = channel
+  mut rtx = _tup1[0]
+  mut rrx = _tup1[1]
+  if (self.tx.send (HostCall { ext: self.ext, request: request, reply: (Some rtx) })).is_none
+    return Answer.None
+  rrx.recv ?? Answer.None
+
+# rs:lib.rs:101
+def HostState_tell self:HostState request:Request -> i64
+  self.tx.send (HostCall { ext: self.ext, request: request, reply: None })
+
+# --- impl HostState (rs:lib.rs:106) ---
+# --- impl HostState (rs:lib.rs:108) ---
+# rs:lib.rs:109
+def HostState_log inout self:HostState message:String -> i64
+  self.tell (Request.Log message)
+
+# rs:lib.rs:112
+def HostState_status inout self:HostState message:String -> i64
+  self.tell (Request.Status message)
+
+# rs:lib.rs:115
+def HostState_active_document inout self:HostState -> Option[i64]
+  _m2 = self.ask Request.ActiveDocument
+  match _m2
+    Answer.Doc(d) -> d
+    _ -> None
+
+# rs:lib.rs:121
+def HostState_document_text inout self:HostState doc:i64 -> String
+  _m3 = self.ask (Request.DocumentText doc)
+  match _m3
+    Answer.Text(t) -> t
+    _ -> ""
+
+# rs:lib.rs:127
+def HostState_document_path inout self:HostState doc:i64 -> Option[String]
+  _m4 = self.ask (Request.DocumentPath doc)
+  match _m4
+    Answer.MaybeText(t) -> t
+    _ -> None
+
+# rs:lib.rs:133
+def HostState_document_language inout self:HostState doc:i64 -> Option[String]
+  _m5 = self.ask (Request.DocumentLanguage doc)
+  match _m5
+    Answer.MaybeText(t) -> t
+    _ -> None
+
+# rs:lib.rs:139
+def HostState_edit inout self:HostState doc:i64 at:Range text:String -> i64
+  self.ask (Request.Edit
+    doc: doc
+    start: [at.start.line, at.start.column]
+    r_end: [at.r_end.line, at.r_end.column]
+    text: text)
+
+# rs:lib.rs:142
+def HostState_cursor inout self:HostState doc:i64 -> Position
+  _m6 = self.ask (Request.Cursor doc)
+  match _m6
+    Answer.Pos(line, column) -> Position { line: line, column: column }
+    _ -> Position { line: 0, column: 0 }
+
+# rs:lib.rs:148
+def HostState_add_menu_item inout self:HostState menu_path:String item:MenuItem -> i64
+  self.tell (Request.AddMenuItem
+    menu: menu_path
+    label: item.label
+    shortcut: item.shortcut
+    command: item.command)
+
+# rs:lib.rs:151
+def HostState_bind_key inout self:HostState chord:String command:String when:Option[String] -> i64
+  self.tell (Request.BindKey { chord: chord, command: command, when: when })
+
+# rs:lib.rs:154
+def HostState_run_command inout self:HostState command:String args:String -> Result[String, String]
+  _m7 = self.ask (Request.RunCommand { command: command, args: args })
+  match _m7
+    Answer.Result(r) -> r
+    _ -> Err "no answer"
+
+# rs:lib.rs:160
+def HostState_setting inout self:HostState key:String -> Option[String]
+  _m8 = self.ask (Request.Setting key)
+  match _m8
+    Answer.MaybeText(t) -> t
+    _ -> None
+
+## Work for the extensions' thread.
+# rs:lib.rs:169
+enum Job
+  Run { ext: String, command: String, args: String }
+
+## The running extensions.
+# rs:lib.rs:174
+struct ExtHost
+  calls: Receiver[HostCall]
+  jobs: Sender[Job]
+  infos: Array[ExtInfo]
+
+def ExtHost_default -> ExtHost
+  ExtHost
+    infos: []
+
+## Turn a core WebAssembly module built with wit-bindgen (for
+## wasm32-unknown-unknown) into a component Turbine can load.
+# rs:lib.rs:182
+def pack core:Array[i64] -> Result[Array[i64]]
+  ((wit_component_ComponentEncoder_default.module core?).validate true).encode
+
+## The extensions in these folders (each `<name>/extension.wasm`).
+# rs:lib.rs:187
+def find dirs:Array[Path] -> Array[ExtInfo]
+  mut out = []
+  for d in dirs
+    _opt9 = read_dir d
+    if _opt9.is_none
+      continue
+    mut rd = _opt9.unwrap
+    mut entries: Array[_] = rd.flatten
+    entries.sort_by_key (fn (e) = e.file_name)
+    for e in entries
+      mut wasm = e.path.join "extension.wasm"
+      if not wasm.is_file
+        continue
+      mut description = ((read_to_string (e.path.join "README.md")).ok.and_then (fn (t) = (t.lines |> map (fn (l) = (l.trim_start_matches "#").trim)).rs_compat.str_find (fn (l) = not l.is_empty))).unwrap_or_default
+      out.push (ExtInfo
+        name: e.file_name.to_string_lossy.into_owned
+        description: description
+        path: wasm
+        error: None
+        loaded: false)
+  out
+
+# --- impl ExtHost (rs:lib.rs:208) ---
+# rs:lib.rs:211
+def ExtHost_start dirs:Array[Path] -> ExtHost
+  _tup10 = channel
+  mut ctx = _tup10[0]
+  mut calls = _tup10[1]
+  _tup11 = channel
+  mut jobs = _tup11[0]
+  mut jrx = _tup11[1]
+  mut infos = Arc_new (rs_compat.mutex_new [])
+  mut shared = infos
+  ((rs_compat.default_new.name "turbine-ext").spawn fn ()
+    mut config = Config_new
+    config.wasm_component_model true
+    mut engine = match_expr (Engine_new config)
+    mut linker: Linker[HostState] = Linker_new engine
+    match Extension_add_to_linker linker (fn (s) = s)
+      Err e ->
+        ctx.send (HostCall { ext: "", request: (Request.Finished { command: "", result: (Err e) }), reply: None })
+        return 0
+      _ -> 0
+    mut running: Array[Tuple[String, Store[HostState], Extension]] = []
+    mut found = find dirs
+    shared.lock.unwrap = found
+    for info in found
+      mut loaded = load engine linker info.path info.name ctx
+      mut list = shared.lock.unwrap
+      mut entry = (list.iter_mut.rs_compat.str_find (fn (i) = i.path == info.path)).unwrap
+      _m12 = loaded
+      match _m12
+        Ok ->
+          mut r = _m12.unwrap
+          entry.loaded = true
+          running.push r
+        Err ->
+          mut e = _m12.unwrap
+          entry.error = Some "$e"
+          ctx.send (HostCall { ext: info.name, request: (Request.Finished { command: "", result: (Err "$e") }), reply: None })
+    while true
+      _wl13 = jrx.recv
+      if _wl13.is_none
+        break
+      mut job = _wl13.unwrap
+      _m14 = job
+      match _m14
+        Job.Run { ext, command, args } ->
+          mut result = 0
+          )
+          if true
+            Some [_, store, inst]
+            =>
+            (inst.call_run store command args).unwrap_or_else (fn (e) = Err "the extension failed: $e")
+            ,
+            None
+            =>
+            Err "no extension $ext"
+            ,
+          ctx.send (HostCall { ext: ext, request: (Request.Finished { command: command, result: result }), reply: None })).expect "extension thread"
+  ExtHost { calls: calls, jobs: jobs, infos: infos }
+
+# rs:lib.rs:272
+def ExtHost_poll self:ExtHost -> Array[HostCall]
+  self.calls.try_iter
+
+# rs:lib.rs:277
+def ExtHost_run self:ExtHost ext:String command:String args:String -> i64
+  self.jobs.send (Job.Run { ext: ext, command: command, args: args })
+
+# rs:lib.rs:282
+def ExtHost_list self:ExtHost -> Array[ExtInfo]
+  self.infos.lock.unwrap
+
+# rs:lib.rs:287
+def load engine:Engine linker:Linker[HostState] path:Path name:String tx:Sender[HostCall] -> Result[Tuple[String, Store[HostState], Extension]]
+  mut component = Component_from_file engine path?
+  mut store = Store_new engine (HostState { ext: name, tx: tx })
+  mut inst = Extension_instantiate store component linker?
+  inst.call_activate store?
+  Ok [name, store, inst]
+

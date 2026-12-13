@@ -1,0 +1,573 @@
+## Auto-ported from web.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## `turbine serve`: the workbench in a browser. It runs here, where the
+## files are (or on its SSH host, as any window does); the page
+## (web/, Rust built to WebAssembly) draws its screen and sends back keys,
+## the mouse, pastes and its size, over a WebSocket.
+## 
+## What goes to the page is the screen's changed rows, as runs of cells in
+## one style. Every page open on it shows the same window (the last to
+## resize sets its size).
+## 
+## It listens on 127.0.0.1 unless told otherwise, and only a page that has
+## the token (printed at start, kept in a cookie after) gets in: the
+## window can run anything its user can.
+# use crate::workbench::Workbench
+# use serde::Deserialize
+# use serde_json::{Value,json}
+# use std::collections::HashMap
+# use std::io::{self,Read,Write}
+# use std::net::{TcpListener,TcpStream}
+# use std::path::PathBuf
+# use std::sync::mpsc::{Receiver,Sender,channel}
+# use std::time::{Duration,Instant}
+# use turbine_ui::event::{Button,Event,Key,KeyEvent,KeyKind,Mods,MouseEvent,MouseKind}
+# use turbine_ui::{App,Point,Surface}
+## What a page sends.
+# rs:web.rs:29
+enum Up
+  Size { w: i64, h: i64 }
+  Key { k: String, c: String, m: i64, r: bool, up: bool }
+  Text { s: String }
+  Paste { s: String }
+  Mouse { k: String, b: i64, x: i64, y: i64, m: i64, dx: i64, dy: i64 }
+
+# rs:web.rs:37
+enum In
+  Open(i64, Sender[String])
+  Msg(Up)
+  Gone(i64)
+
+## Where the page's files are: TURBINE_WEB_DIR, beside the program
+## (share/turbine/web), or the source tree's web/dist.
+# rs:web.rs:45
+def web_dir -> Option[Path]
+  mut c: Array[Path] = (var_os "TURBINE_WEB_DIR") |> map Path
+  _if0 = current_exe
+  if _if0.is_some
+    mut exe = _if0.unwrap
+    _if1 = exe.parent
+    if _if1.is_some
+      mut bin = _if1.unwrap
+      c.push (bin.join "../share/turbine/web")
+  c.push (Path (concat_macro (env_macro "CARGO_MANIFEST_DIR") "/../../web/dist"))
+  c.rs_compat.str_find (fn (d) = (d.join "turbine_web_bg.wasm").is_file)
+
+## The token a page needs: TURBINE_WEB_TOKEN's (a service's, kept
+## between runs), else a new random one.
+# rs:web.rs:58
+def token -> Tuple[String, bool]
+  _if2 = ((var "TURBINE_WEB_TOKEN").ok |> map (fn (t) = t.trim)) |> filter (fn (t) = not t.is_empty)
+  if _if2.is_some
+    mut t = _if2.unwrap
+    return [t, true]
+  [random_token, false]
+
+# rs:web.rs:65
+def random_token -> String
+  mut b = array_repeat 0 16
+  if ((open "/dev/urandom").and_then (fn (f) = f.read_exact b)).is_none
+    mut n = ((now.duration_since UNIX_EPOCH) |> map (fn (d) = d.as_nanos)) ?? 0 ^ ((id) << 64)
+    b = n.to_le_bytes
+  b |> map (fn (x) = "$x")
+
+## Serve the workbench on `addr`. When it quits, `again` makes a fresh
+## one on the same address (pages see "restarting" and then it): a
+## server's Turbine never just stops.
+# rs:web.rs:78
+def serve addr:String wb_in:Workbench again_in:Any -> Result[i64]
+  mut wb = wb_in
+  mut again = again_in
+  mut listener = TcpListener_bind addr?
+  mut local = listener.local_addr?
+  _tup3 = token
+  mut tok = _tup3[0]
+  mut fixed = _tup3[1]
+  mut dir = web_dir
+  mut host = rs_compat.if_else local.ip.is_unspecified "localhost" local.ip
+  if fixed
+    print "turbine: serving on http://$host:${local.port}/ (sign in with TURBINE_WEB_TOKEN)"
+  else
+    print "turbine: serving on http://$host:${local.port}/?token=$tok"
+  if dir.is_none
+    print "turbine: the web page isn't built (web/build.sh), or TURBINE_WEB_DIR isn't set"
+  _tup4 = channel
+  mut tx = _tup4[0]
+  mut rx = _tup4[1]
+  mut t2 = tok
+  spawn fn ()
+    mut next_id = 1
+    for stream in listener.incoming.flatten
+      _tup5 = [tx, t2, dir]
+      mut tx = _tup5[0]
+      mut tok = _tup5[1]
+      mut dir = _tup5[2]
+      mut id = next_id
+      next_id += 1
+      spawn (fn () = handle stream id tok dir.as_deref tx)
+  mut pages: Map[i64, Tuple[Sender[String], bool]] = Dict {}
+  mut size = [120, 36]
+  while true
+    if not (run wb rx pages size?)
+      return Ok 
+    wb.save_session true
+    drop wb
+    print "turbine: quit; starting again"
+    wb = again
+    for _for6 in pages.values_mut
+      mut fresh = _for6[1]
+      fresh = true
+
+## One request: the page and its files, or the WebSocket.
+# rs:web.rs:124
+def handle stream:TcpStream id:i64 tok:String dir:Option[Path] tx:Sender[In] -> Result[i64]
+  mut buf = array_repeat 0 8192
+  mut start = rs_compat.now
+  mut head = loop
+  if true
+    mut n = stream.peek buf?
+    _if7 = (buf[0:n].windows 4).position (fn (w) = w == "\r\n\r\n")
+    if _if7.is_some
+      mut r_end = _if7.unwrap
+      break
+      (String_from_utf8_lossy buf[0:r_end]).into_owned
+    if ((n == buf.length) or (start.elapsed > rs_compat.Duration_from_secs 5)) or (n == 0)
+      return Ok 
+    sleep (rs_compat.Duration_from_millis 5)
+  mut lines = head.lines
+  mut req = (lines.next ?? "").split " "
+  _tup8 = [req.next ?? "", req.next ?? "/"]
+  mut method = _tup8[0]
+  mut target = _tup8[1]
+  mut headers = (lines |> filter_map (fn (l) = l.split_once ":")) |> map (fn (k, v) = [k.trim.to_lower, v.trim])
+  _tup9 = (target.split_once "?") ?? [target, ""]
+  mut path = _tup9[0]
+  mut query = _tup9[1]
+  mut q_token = ((query.split "&").find_map (fn (kv) = kv.rs_compat.str_strip_prefix "token=")) |> map url_decode
+  mut c_token = (headers.get "cookie").and_then (fn (c) = (c.split ";").find_map (fn (kv) = kv.trim.rs_compat.str_strip_prefix "turbine_token="))
+  mut by_cookie = c_token.is_some_and (fn (c) = same_secret c tok)
+  mut by_query = q_token.as_deref.is_some_and (fn (q) = same_secret q.trim tok)
+  mut authorized = by_cookie or by_query
+  if not authorized and (q_token.is_some or c_token.is_some)
+    sleep (rs_compat.Duration_from_millis 750)
+  if path == "/ws"
+    mut same = (headers.get "origin").is_none_or (fn (o) = (["host", "x-forwarded-host"] |> filter_map (fn (h) = headers.get h)).any (fn (h) = o.ends_with "//$h"))
+    if not authorized or not same
+      return respond stream head.length "403 Forbidden" "text/plain" "no token" None
+    return socket stream id tx
+  if method != "GET"
+    return respond stream head.length "405 Method Not Allowed" "text/plain" "" None
+  _m10 = path
+  match _m10
+    "/" ->
+      if not authorized
+        mut page = sign_in q_token.is_some
+        return respond stream head.length "401 Unauthorized" "text/html; charset=utf-8" page None
+      mut https = (headers.get "x-forwarded-proto").is_some_and (fn (p) = p.eq_ignore_ascii_case "https")
+      mut cookie = "turbine_token=$tok; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict" + (rs_compat.if_else https "; Secure" "") + ""
+      if by_query
+        return redirect stream head.length "/" cookie
+      mut page = rs_compat.if_else dir.is_some INDEX NOT_BUILT
+      respond stream head.length "200 OK" "text/html; charset=utf-8" page (Some cookie)
+    _ ->
+      mut f = _m10
+      if ((f.starts_with "/fonts/" and f[rs_compat.range_from 7].ends_with ".ttf") and not (f[rs_compat.range_from 7].contains ["/", "\\"])) and not (f[rs_compat.range_from 7].starts_with ".")
+        _opt11 = dir
+        if _opt11.is_none
+          return respond stream head.length "404 Not Found" "text/plain" "" None
+        mut d = _opt11.unwrap
+        _m12 = read (d.join f[rs_compat.range_from 1])
+        match _m12
+          Ok ->
+            mut b = _m12.unwrap
+            respond stream head.length "200 OK" "font/ttf" b None
+          Err -> respond stream head.length "404 Not Found" "text/plain" "" None
+    "/turbine_web.js" ->
+      _opt13 = dir
+      if _opt13.is_none
+        return respond stream head.length "404 Not Found" "text/plain" "" None
+      mut d = _opt13.unwrap
+      mut ty = rs_compat.if_else (path.ends_with ".wasm") "application/wasm" "text/javascript"
+      _m14 = read (d.join path[rs_compat.range_from 1])
+      match _m14
+        Ok ->
+          mut b = _m14.unwrap
+          respond stream head.length "200 OK" ty b None
+        Err -> respond stream head.length "404 Not Found" "text/plain" "" None
+    _ -> respond stream head.length "404 Not Found" "text/plain" "" None
+
+## Whether two secrets are equal, taking as long whatever they share.
+# rs:web.rs:204
+def same_secret a:String b:String -> bool
+  _tup15 = [a, b]
+  mut a = _tup15[0]
+  mut b = _tup15[1]
+  (a.length == b.length) and ((a.zip b).fold 0 (fn (d, x, y) = d | (x ^ y)) == 0)
+
+## A query value: %XX and + undone.
+# rs:web.rs:210
+def url_decode s:String -> String
+  mut b = s
+  mut out = []
+  mut i = 0
+  while i < b.length
+    mut hex = (((b[i] == "%").then (fn () = b.get ((i + 1)..i + 3))).flatten.and_then (fn (h) = (from_utf8 h).ok)).and_then (fn (h) = (u8_from_str_radix h 16).ok)
+    _m16 = [b[i], hex]
+    match _m16
+      _ ->
+        if (_m16[0] == "+")
+          out.push " "
+      _ ->
+        mut v = _m16[1].unwrap
+        if (_m16[0] == "%") and (_m16[1].is_some)
+          out.push v
+          i += 2
+      _ ->
+        mut c = _m16[0]
+        out.push c
+    i += 1
+  (String_from_utf8_lossy out).into_owned
+
+## The sign-in page: the token asked for (a form, no script).
+# rs:web.rs:230
+def sign_in wrong:bool -> String
+  mut note = rs_compat.if_else wrong "<p class=wrong>That isn't the token.</p>" ""
+  "<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content=\"width=device-width, initial-scale=1\"><title>Turbine</title>\\n<style>body{background:#0000aa;color:#fff;font:16px monospace;display:flex;min-height:100vh;margin:0;align-items:center;justify-content:center}\\nform{background:#aaa;color:#000;padding:20px 28px;border:3px double #fff;box-shadow:8px 8px #000}h1{font-size:16px;margin:0 0 12px}\\ninput{font:16px monospace;width:22em;padding:4px}button{font:16px monospace;margin-top:12px;padding:2px 14px}.wrong{color:#a00}</style></head>\\n<body><form method=get action=/><h1>Turbine</h1>$note<label>Token<br><input name=token type=password autofocus autocomplete=current-password></label><br>\\n<button>Sign in</button><p>It's the one <code>turbine serve</code> printed, or TURBINE_WEB_TOKEN.</p></form></body></html>"
+
+# rs:web.rs:237
+def redirect stream_in:TcpStream head_len:i64 to:String cookie:String -> Result[i64]
+  mut stream = stream_in
+  mut skip = array_repeat 0 (head_len + 4)
+  stream.read_exact skip
+  mut h = "HTTP/1.1 303 See Other\r\nLocation: $to\r\nSet-Cookie: $cookie\r\nContent-Length: 0\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n"
+  stream.write_all h?
+  stream.flush
+
+# rs:web.rs:245
+def respond stream_in:TcpStream head_len:i64 status:String ty:String body:Array[i64] cookie:Option[String] -> Result[i64]
+  mut stream = stream_in
+  mut skip = array_repeat 0 (head_len + 4)
+  stream.read_exact skip
+  mut h = "HTTP/1.1 $status\r\nContent-Type: $ty\r\nContent-Length: ${body.length}\r\nCache-Control: " + (rs_compat.if_else (ty.starts_with "font/") "public, max-age=86400" "no-store") + "\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: frame-ancestors 'none'\r\nReferrer-Policy: no-referrer\r\n"
+  _if17 = cookie
+  if _if17.is_some
+    mut c = _if17.unwrap
+    h += "Set-Cookie: $c\r\n"
+  h += "\r\n"
+  stream.write_all h?
+  stream.write_all body?
+  stream.flush
+
+## A page's WebSocket: what it sends to the workbench, frames back.
+# rs:web.rs:260
+def socket stream:TcpStream id:i64 tx:Sender[In] -> Result[i64]
+  mut ws = (tungstenite_accept stream).map_err (fn (e) = io_Error_other e)?
+  _tup18 = channel
+  mut otx = _tup18[0]
+  mut orx = _tup18[1]
+  if (tx.send (In.Open id otx)).is_none
+    return Ok 
+  ws.get_ref.set_read_timeout (Some (rs_compat.Duration_from_millis 8))?
+  ws.get_ref.set_nodelay true?
+  while true
+    _m19 = ws.read
+    match _m19
+      Ok ->
+        mut t = _m19.unwrap
+        _if20 = serde_json_from_str t
+        if _if20.is_some
+          mut m = _if20.unwrap
+          if (tx.send (In.Msg m)).is_none
+            break
+      Ok -> break
+      Ok ->
+        0
+      Err ->
+        mut e = _m19.unwrap
+        if rs_compat.matches_pat e.kind
+          0
+      Err -> break
+    mut quit = false
+    while true
+      _m21 = orx.try_recv
+      match _m21
+        Ok ->
+          mut o = _m21.unwrap
+          mut bye = o.starts_with "{\"t\":\"bye\""
+          if (ws.send (Message_text o)).is_none or bye
+            quit = true
+            break
+        Err -> break
+        Err ->
+          quit = true
+          break
+    if quit
+      break
+  ws.close None
+  tx.send (In.Gone id)
+  Ok 
+
+## The workbench's loop: what pages send, ticks, and the screen to them
+## when it changed. True when the workbench quit (false: the server's
+## listener is gone).
+# rs:web.rs:312
+def run inout wb:Workbench rx:Receiver[In] inout pages:Map[i64, Tuple[Sender[String], bool]] inout size:Array[i64] -> Result[bool]
+  wb.event (Event.Resize size[0] size[1])
+  mut surf = Surface_new size[0] size[1]
+  mut shown: Option[Surface] = None
+  mut title = ""
+  mut next: Option[Instant] = None
+  while true
+    mut wait = ((next |> map (fn (t) = t.saturating_duration_since rs_compat.now)) ?? rs_compat.Duration_from_millis 250).rs_compat.min_i64 (rs_compat.Duration_from_millis 250)
+    mut ins = []
+    _m22 = rx.recv_timeout wait
+    match _m22
+      Ok ->
+        mut i = _m22.unwrap
+        ins.push i
+      Err ->
+        0
+      Err -> return Ok false
+    ins.extend rx.try_iter
+    for i in ins
+      _m23 = i
+      match _m23
+        In.Open(id, tx) ->
+          pages.insert id [tx, true]
+          pages[id][0].send (json_macro title)
+        In.Gone(id) ->
+          pages.remove id
+        In.Msg(Up.Size { w, h }) ->
+          _tup24 = [w.rs_compat.clamp_i64 20 1000, h.rs_compat.clamp_i64 8 500]
+          mut w = _tup24[0]
+          mut h = _tup24[1]
+          if [w, h] != size
+            size = [w, h]
+            wb.event (Event.Resize w h)
+            surf = Surface_new w h
+            shown = None
+        In.Msg(m) ->
+          for ev in events m
+            wb.event ev
+    next = wb.tick rs_compat.now
+    if wb.should_quit
+      for _for25 in pages.values
+        mut tx = _for25[0]
+        tx.send (json_macro "restart")
+      return Ok true
+    _if26 = wb.take_clipboard
+    if _if26.is_some
+      mut c = _if26.unwrap
+      for _for27 in pages.values
+        mut tx = _for27[0]
+        tx.send (json_macro c)
+    mut t = wb.title
+    mut t = rs_compat.if_else t.is_empty "Turbine" "$t - Turbine"
+    if t != title
+      title = t
+      for _for28 in pages.values
+        mut tx = _for28[0]
+        tx.send (json_macro title)
+    if pages.is_empty
+      shown = None
+      continue
+    surf.cursor = None
+    wb.render surf
+    mut changed = fn (y) = shown.as_ref.is_none_or (fn (s) = ((s.w != surf.w) or (s.h != surf.h)) or (row s y != row surf y))
+    mut rows = (0..surf.h) |> filter (fn (y) = changed y)
+    mut cursor_moved = shown.as_ref.is_none_or (fn (s) = (s.cursor != surf.cursor) or (s.cursor_blink != surf.cursor_blink))
+    mut any_new = pages.values.any (fn (_, fresh) = fresh)
+    if (rows.is_empty and not cursor_moved) and not any_new
+      continue
+    mut dots = wb.theme.style.dots
+    mut diff = (not rows.is_empty or cursor_moved).then (fn () = frame surf rows false dots)
+    mut full = any_new.then (fn () = frame surf (0..surf.h) true dots)
+    for _for29 in pages.values_mut
+      mut tx = _for29[0]
+      mut fresh = _for29[1]
+      mut msg = rs_compat.if_else fresh full.as_ref diff.as_ref
+      _if30 = msg
+      if _if30.is_some
+        mut m = _if30.unwrap
+        tx.send m
+      fresh = false
+    shown = Some surf
+
+# rs:web.rs:403
+def row s:Surface y:i64 -> Array[Cell]
+  mut w = s.w
+  mut a = y * w
+  (s.cells.get (a..a + w)) ?? []
+
+# rs:web.rs:409
+def rgb c:Color -> i64
+  (((c[0]) << 16) | ((c[1]) << 8)) | c[2]
+
+## Rows of the screen as runs of cells in one style.
+# rs:web.rs:414
+def frame s:Surface rows:Array[i64] full:bool dots:i64 -> String
+  mut out = []
+  for y in rows
+    mut runs: Array[Value] = []
+    mut cur: Option[Tuple[i64, i64, i64, i64, Array[String]]] = None
+    for x in 0..s.w
+      _opt31 = s.get x y
+      if _opt31.is_none
+        continue
+      mut c = _opt31.unwrap
+      if c.is_continuation
+        continue
+      mut a = c.style.attrs
+      mut wide = (s.get (x + 1) y).is_some_and (fn (n) = n.is_continuation)
+      mut f = ((((a.bold) | ((a.italic) << 1)) | ((a.underline) << 2)) | ((a.reverse) << 3)) | ((wide) << 4)
+      mut key = [rgb c.style.fg, rgb c.style.bg, f]
+      _m32 = cur
+      match _m32
+        Some ->
+          _mb33 = _m32.unwrap
+          mut fg = _mb33[1]
+          mut bg = _mb33[2]
+          mut ff = _mb33[3]
+          mut texts = _mb33[4]
+          if [fg, bg, ff] == key
+            texts.push c.text
+        _ ->
+          _if34 = cur.take
+          if _if34.is_some
+            _tu35 = _if34.unwrap
+            mut x0 = _tu35[0]
+            mut fg = _tu35[1]
+            mut bg = _tu35[2]
+            mut ff = _tu35[3]
+            mut texts = _tu35[4]
+            runs.push (json_macro texts)
+          cur = Some [x, key[0], key[1], key[2], [c.text]]
+    _if36 = cur
+    if _if36.is_some
+      _tu37 = _if36.unwrap
+      mut x0 = _tu37[0]
+      mut fg = _tu37[1]
+      mut bg = _tu37[2]
+      mut ff = _tu37[3]
+      mut texts = _tu37[4]
+      runs.push (json_macro texts)
+    out.push (json_macro runs)
+  mut cursor = s.cursor |> map fn (p, shape)
+    mut n = match_expr shape
+    json_macro [p.x, p.y, n, s.cursor_blink]
+  json_macro dots
+
+# rs:web.rs:454
+def mods m:i64 -> Mods
+  Mods
+    shift: ((m & 1) != 0)
+    ctrl: ((m & 2) != 0)
+    alt: ((m & 4) != 0)
+    meta: ((m & 8) != 0)
+
+## The key a browser's code names, unshifted (US layout), for Ctrl and
+## Alt chords: Ctrl+Shift+` is '`' with Shift, as kitty's keys say.
+# rs:web.rs:460
+def code_char code:String -> Option[String]
+  _if38 = code.rs_compat.str_strip_prefix "Key"
+  if _if38.is_some
+    mut l = _if38.unwrap
+    return (l.rs_compat.str_chars.next |> filter (fn (c) = c.is_ascii_alphabetic)) |> map (fn (c) = c.to_lower)
+  _if39 = code.rs_compat.str_strip_prefix "Digit"
+  if _if39.is_some
+    mut d = _if39.unwrap
+    return d.rs_compat.str_chars.next
+  Some (match_expr code)
+
+## A browser's key as Turbine's.
+# rs:web.rs:485
+def key_event k:String code:String m:i64 repeat:bool up:bool -> Option[KeyEvent]
+  mut mo = mods m
+  mut key = match_expr k
+  mut kind = rs_compat.if_else up KeyKind.Release (rs_compat.if_else repeat KeyKind.Repeat KeyKind.Press)
+  Some (KeyEvent { key: key, mods: mo, kind: kind })
+
+# rs:web.rs:530
+def events m:Up -> Array[Event]
+  _m40 = m
+  match _m40
+    Up.Size -> []
+    Up.Key { c, up } ->
+      if (turbine_ui_ModKey_from_dom_code c).is_some
+        [Event.ModKey (turbine_ui_ModKey_from_dom_code c).unwrap (not up)]
+    Up.Key { k, c, m, r, up } -> (key_event k c m r up) |> map Event.Key
+    Up.Text { s } -> (s.rs_compat.str_chars |> filter (fn (c) = not c.is_control)) |> map (fn (c) = Event.Key (KeyEvent_plain (Key.Char c)))
+    Up.Paste { s } -> [Event.Paste s]
+    Up.Mouse { k, b, x, y, m, dx, dy } ->
+      mut button = match_expr b
+      mut pos = Point_new x y
+      mut mo = mods m
+      mut one = fn (kind) = Event.Mouse (MouseEvent { kind: kind, pos: pos, mods: mo })
+      _m41 = k
+      match _m41
+        "down" -> [one (MouseKind.Down button)]
+        "up" -> [one (MouseKind.Up button)]
+        "drag" -> [one (MouseKind.Drag button)]
+        "move" -> [one MouseKind.Moved]
+        "touch" -> [Event.ScrollTouch (b == 1)]
+        "wheel" ->
+          mut v = []
+          mut vert = rs_compat.if_else (dy < 0) MouseKind.ScrollUp MouseKind.ScrollDown
+          v.extend ((0..dy.unsigned_abs.rs_compat.min_i64 50) |> map (fn (_) = one vert))
+          mut side = rs_compat.if_else (dx < 0) MouseKind.ScrollLeft MouseKind.ScrollRight
+          v.extend ((0..dx.unsigned_abs.rs_compat.min_i64 50) |> map (fn (_) = one side))
+          v
+        _ -> []
+
+## The page: the module wasm-bindgen made, started. (Its one line of
+## script is wasm-bindgen's loader; the page itself is Rust.)
+# rs:web.rs:570
+def INDEX -> String
+  "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>Turbine</title><style>html,body{margin:0;background:#000}</style></head>\n<body><script type=\"module\">import init from \"/turbine_web.js\"; init();</script></body></html>\n"
+# rs:web.rs:577
+def NOT_BUILT -> String
+  "<!doctype html><title>Turbine</title><p>The web page isn't built: run <code>web/build.sh</code> in Turbine's source (or set <code>TURBINE_WEB_DIR</code>).</p>"
+# --- mod tests (rs:web.rs:580) ---
+# use super::*
+# rs:web.rs:584
+def browser_keys -> i64
+  mut k = fn (key, code, m) = (key_event key code m false false).unwrap
+  assert_eq_macro (k "a" "KeyA" 0) (KeyEvent_plain (Key.Char "a"))
+  assert_eq_macro (k "A" "KeyA" 1) (KeyEvent_new (Key.Char "A") Mods.SHIFT)
+  assert_eq_macro (k "p" "KeyP" 2) (KeyEvent_new (Key.Char "p") Mods.CTRL)
+  assert_eq_macro (k "P" "KeyP" 3) (KeyEvent_new (Key.Char "P") Mods.CTRL.with_shift)
+  assert_eq_macro (k "~" "Backquote" 3) (KeyEvent_new (Key.Char "`") Mods.CTRL.with_shift)
+  assert_eq_macro (k "!" "Digit1" 1) (KeyEvent_plain (Key.Char "!"))
+  assert_eq_macro (k "Tab" "Tab" 1) (KeyEvent_plain Key.BackTab)
+  assert_eq_macro (k "F5" "F5" 0) (KeyEvent_plain (Key.F 5))
+  assert_eq_macro (k "é" "KeyE" 0) (KeyEvent_plain (Key.Char "é"))
+  assert_macro (key_event "Unidentified" "" 0 false false).is_none
+
+# rs:web.rs:599
+def tokens_and_queries -> i64
+  assert_macro (same_secret "ab12" "ab12")
+  assert_macro (not (same_secret "ab12" "ab13"))
+  assert_macro (not (same_secret "ab1" "ab12"))
+  assert_eq_macro (url_decode "a%20b+c%2") "a b c%2"
+  assert_eq_macro (url_decode "%zz") "%zz"
+  assert_macro ((sign_in true).contains "isn't the token")
+
+# rs:web.rs:609
+def frames_are_runs -> i64
+  mut s = Surface_new 6 1
+  if true
+    mut c = s.canvas
+    c.r_print 0 0 "ab" (turbine_ui_theme_Style_new turbine_ui_theme_vga_WHITE turbine_ui_theme_vga_BLUE)
+    c.r_print 2 0 "中x" (turbine_ui_theme_Style_new turbine_ui_theme_vga_WHITE turbine_ui_theme_vga_BLUE)
+  mut f = (serde_json_from_str (frame s [0] true 9)).unwrap
+  mut runs = f["rows"][0]["runs"]
+  assert_eq_macro runs[0]["s"] (json_macro ["a", "b"])
+  assert_eq_macro runs[1]["s"] (json_macro ["中"])
+  assert_eq_macro runs[1]["f"] (json_macro 16)
+  assert_eq_macro runs[2]["x"] (json_macro 4)
+

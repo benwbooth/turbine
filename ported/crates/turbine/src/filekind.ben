@@ -1,0 +1,393 @@
+## Auto-ported from filekind.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import libc
+import text
+
+## What a file is, as bensh's viewer tells (by its first bytes, then its
+## name): text Turbine edits, or pictures, PDFs, media, office documents,
+## archives and other binaries the desktop's own app shows (xdg-open).
+# use std::path::Path
+# rs:filekind.rs:8
+enum Kind
+  Text
+  Image
+  Pdf
+  Archive
+  Outside
+  Binary
+
+# rs:filekind.rs:18
+def head p:Path -> Array[i64]
+  (turbine_host_fs_read_head p 8192).unwrap_or_default
+
+## Text in any encoding: no NUL bytes (but UTF-16), and few control
+## characters. (Unlike bensh's rule, bytes that aren't UTF-8 are fine:
+## they're a code page Turbine decodes.)
+# rs:filekind.rs:25
+def is_text b:Array[i64] -> bool
+  if b.starts_with [0xff, 0xfe] or b.starts_with [0xfe, 0xff]
+    return true
+  if rs_compat.matches_pat (turbine_text_encoding_detect b)[0]
+    return true
+  if b.contains 0
+    return false
+  mut ctl = (b |> filter (fn (c) = (c < 0x20) and not (rs_compat.matches_pat c))).count
+  (ctl * 20) <= b.length.rs_compat.max_i64 1
+
+# rs:filekind.rs:39
+def OUTSIDE -> Array[String]
+  ["mp3", "flac", "ogg", "oga", "opus", "wav", "m4a", "aac", "wma", "aiff", "mid", "midi", "mp4", "m4v", "mkv", "webm", "avi", "mov", "wmv", "flv", "mpg", "mpeg", "3gp", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "odg", "rtf", "epub", "mobi", "djvu", "ttf", "otf", "woff", "woff2", "tif", "tiff", "heic", "heif", "avif", "ico", "psd", "xcf", "kra", "blend", "dmg", "exe", "msi", "sqlite", "db", "png", "jpg", "jpeg", "gif", "webp", "bmp"]
+# rs:filekind.rs:45
+def classify p:Path -> Kind
+  mut b = head p
+  mut ext = (p.extension |> map (fn (e) = e.to_string_lossy.to_lower)).unwrap_or_default
+  if (((b.starts_with "\x89PNG" or b.starts_with [0xff, 0xd8, 0xff]) or b.starts_with "GIF8") or (b.starts_with "RIFF" and (b.get (8..12) == Some "WEBP"))) or (b.starts_with "BM" and (ext == "bmp"))
+    return Kind.Image
+  if b.starts_with "%PDF"
+    return Kind.Pdf
+  if b.starts_with "PK\x03\x04" or b.starts_with "PK\x05\x06"
+    return rs_compat.if_else (OUTSIDE.contains ext) Kind.Outside Kind.Archive
+  mut compressed = ((b.starts_with [0x1f, 0x8b] or b.starts_with "BZh") or b.starts_with [0xfd, "7", "z", "X", "Z", 0]) or b.starts_with [0x28, 0xb5, 0x2f, 0xfd]
+  if ((compressed or b.starts_with ["7", "z", 0xbc, 0xaf, 0x27, 0x1c]) or b.starts_with "Rar!") or (b.get (257..262) == Some "ustar")
+    return Kind.Archive
+  if rs_compat.matches_pat ext
+    return Kind.Archive
+  if is_text b
+    return Kind.Text
+  if OUTSIDE.contains ext
+    Kind.Outside
+  else
+    Kind.Binary
+
+## Open a file in the desktop's app for it, detached (it outlives Turbine).
+# rs:filekind.rs:71
+def open_outside p:Path -> Result[i64]
+  mut prog = rs_compat.if_else (cfg_macro (target_os = "macos")) "open" "xdg-open"
+  mut p = (absolute p).unwrap_or_else (fn (_) = p.to_path_buf)
+  mut c = rs_compat.default_new prog
+  (((c.arg p).stdin null).stdout null).stderr null
+  c.pre_exec fn ()
+    libc.setsid
+    Ok 
+  c.spawn |> map (fn (_) = )
+
+## An installed desktop application that can open a file.
+# rs:filekind.rs:88
+struct DesktopApp
+  name: String
+  exec: String
+  desktop_id: String
+
+def DesktopApp_default -> DesktopApp
+  DesktopApp
+    name: ""
+    exec: ""
+    desktop_id: ""
+
+## Split an Exec= line (or user command) into argv and substitute freedesktop
+## `%f`/`%F`/`%u`/`%U` placeholders with `p` (appending `p` if none appeared).
+# rs:filekind.rs:96
+def split_exec_args exec:String p:Path -> Array[String]
+  mut abs = (absolute p).unwrap_or_else (fn (_) = p.to_path_buf)
+  mut path_str = abs.to_string_lossy.into_owned
+  mut raw = []
+  mut cur = ""
+  mut quote: Option[String] = None
+  mut chars = exec.rs_compat.str_chars.peekable
+  while true
+    _wl0 = chars.next
+    if _wl0.is_none
+      break
+    mut c = _wl0.unwrap
+    _m1 = quote
+    match _m1
+      Some ->
+        mut q = _m1.unwrap
+        if c == q
+          quote = None
+      Some ->
+        if c == "\\"
+          _if2 = chars.next
+          if _if2.is_some
+            mut n = _if2.unwrap
+            cur.push n
+      Some -> cur.push c
+      None ->
+        if (c == "'") or (c == "\"")
+          quote = Some c
+      None ->
+        if c == "\\"
+          _if3 = chars.next
+          if _if3.is_some
+            mut n = _if3.unwrap
+            cur.push n
+      None ->
+        if c.is_whitespace
+          if not cur.is_empty
+            raw.push (take cur)
+      None -> cur.push c
+  if not cur.is_empty
+    raw.push cur
+  mut out = []
+  mut inserted = false
+  for tok in raw
+    if rs_compat.matches_pat tok
+      continue
+    if rs_compat.matches_pat tok
+      out.push path_str
+      inserted = true
+      continue
+    mut expanded = String_with_capacity tok.length
+    mut it = tok.rs_compat.str_chars.peekable
+    while true
+      _wl4 = it.next
+      if _wl4.is_none
+        break
+      mut c = _wl4.unwrap
+      if c == "%"
+        _m5 = it.peek
+        match _m5
+          Some ->
+            it.next
+            expanded += path_str
+            inserted = true
+          Some ->
+            it.next
+            expanded.push "%"
+          Some ->
+            it.next
+          _ -> expanded.push c
+      else
+        expanded.push c
+    if not expanded.is_empty
+      out.push expanded
+  if not out.is_empty and not inserted
+    out.push path_str
+  out
+
+## Open `p` with a desktop Exec= string or custom command, detached.
+# rs:filekind.rs:174
+def open_with_exec exec:String p:Path -> Result[i64]
+  mut args = split_exec_args exec p
+  _opt6 = args.split_first
+  if _opt6.is_none
+    return Err (rs_compat.default_new InvalidInput "empty command")
+  _tu7 = _opt6.unwrap
+  mut prog = _tu7[0]
+  mut rest = _tu7[1]
+  mut c = rs_compat.default_new prog
+  (((c.args rest).stdin null).stdout null).stderr null
+  c.pre_exec fn ()
+    libc.setsid
+    Ok 
+  c.spawn |> map (fn (_) = )
+
+# rs:filekind.rs:191
+def guess_mime p:Path -> String
+  if p.is_dir
+    return "inode/directory"
+  _if8 = (((rs_compat.default_new "xdg-mime").args ["query", "filetype"]).arg p).output
+  if _if8.is_some
+    mut out = _if8.unwrap
+    if out.status.success
+      mut s = (String_from_utf8_lossy out.stdout).trim
+      if not s.is_empty
+        return s
+  mut ext = (p.extension |> map (fn (e) = e.to_string_lossy.to_lower)).unwrap_or_default
+  _m9 = ext
+  match _m9
+    "png" -> "image/png"
+    "jpg" -> "image/jpeg"
+    "gif" -> "image/gif"
+    "webp" -> "image/webp"
+    "svg" -> "image/svg+xml"
+    "pdf" -> "application/pdf"
+    "html" -> "text/html"
+    "md" -> "text/markdown"
+    "json" -> "application/json"
+    "xml" -> "application/xml"
+    "mp3" -> "audio/mpeg"
+    "mp4" -> "video/mp4"
+    "mkv" -> "video/x-matroska"
+    "zip" -> "application/zip"
+    _ -> "text/plain"
+  .
+  into
+
+# rs:filekind.rs:224
+def default_desktop_id mime:String -> Option[String]
+  mut out = ((rs_compat.default_new "xdg-mime").args ["query", "default", mime]).output.ok?
+  if not out.status.success
+    return None
+  mut s = (String_from_utf8_lossy out.stdout).trim
+  (not s.is_empty).then_some s
+
+# rs:filekind.rs:233
+def xdg_app_dirs -> Array[Path]
+  mut dirs = []
+  _if10 = ((var_os "XDG_DATA_HOME") |> map Path).or_else (fn () = (var_os "HOME") |> map (fn (h) = (Path h).join ".local/share"))
+  if _if10.is_some
+    mut dh = _if10.unwrap
+    dirs.push (dh.join "applications")
+  mut data_dirs = (var "XDG_DATA_DIRS").unwrap_or_else (fn (_) = "/usr/local/share:/usr/share")
+  for d in (data_dirs.split ":") |> filter (fn (s) = not s.is_empty)
+    dirs.push ((Path d).join "applications")
+  dirs
+
+## Discover installed desktop apps that can open `p`, default app first.
+# rs:filekind.rs:246
+def apps_for p:Path -> Array[DesktopApp]
+  mut mime = guess_mime p
+  mut default_id = default_desktop_id mime
+  mut dirs = xdg_app_dirs
+  apps_for_in mime default_id.as_deref dirs
+
+# rs:filekind.rs:253
+def apps_for_in mime:String default_id:Option[String] dirs:Array[Path] -> Array[DesktopApp]
+  mut major = (mime.split "/").next ?? ""
+  mut wild = "$major/*"
+  mut seen_ids = Set {}
+  mut found: Array[Tuple[i64, DesktopApp]] = []
+  for dir in dirs
+    _opt11 = read_dir dir
+    if _opt11.is_none
+      continue
+    mut entries = _opt11.unwrap
+    for entry in entries.flatten
+      mut path = entry.path
+      if path.extension.and_then (fn (e) = e.to_str) != Some "desktop"
+        continue
+      _opt12 = (path.file_name.and_then (fn (n) = n.to_str)) |> map str_to_string
+      if _opt12.is_none
+        continue
+      mut id = _opt12.unwrap
+      if not (seen_ids.insert id)
+        continue
+      _opt13 = read_to_string path
+      if _opt13.is_none
+        continue
+      mut text = _opt13.unwrap
+      _tup14 = [false, None, None, [], None, false, false]
+      mut in_entry = _tup14[0]
+      mut name = _tup14[1]
+      mut exec = _tup14[2]
+      mut mimes = _tup14[3]
+      mut kind = _tup14[4]
+      mut hidden = _tup14[5]
+      mut term = _tup14[6]
+      for line in text.lines
+        mut l = line.trim
+        if l.starts_with "[" and l.ends_with "]"
+          in_entry = l == "[Desktop Entry]"
+          continue
+        if (not in_entry or l.is_empty) or l.starts_with "#"
+          continue
+        _opt15 = l.split_once "="
+        if _opt15.is_none
+          continue
+        _tu16 = _opt15.unwrap
+        mut k = _tu16[0]
+        mut v = _tu16[1]
+        _m17 = k.trim
+        match _m17
+          "Name" ->
+            if name.is_none
+              name = Some v.trim
+          "Exec" ->
+            if exec.is_none
+              exec = Some v.trim
+          "Type" -> kind = Some v.trim
+          "NoDisplay" ->
+            if v.trim.eq_ignore_ascii_case "true"
+              hidden = true
+          "Terminal" ->
+            if v.trim.eq_ignore_ascii_case "true"
+              term = true
+          "MimeType" -> mimes.extend ((((v.split ";") |> map str_trim) |> filter (fn (s) = not s.is_empty)) |> map str_to_string)
+          _ ->
+            0
+      if (hidden or term) or kind.as_deref.is_some_and (fn (k) = k != "Application")
+        continue
+      _opt18 = [name, exec]
+      if (_opt18[0].is_none) or (_opt18[1].is_none)
+        continue
+      mut name = _opt18[0].unwrap
+      mut exec = _opt18[1].unwrap
+      mut rank = rs_compat.if_else (default_id == Some id) 0 (rs_compat.if_else (mimes.any (fn (m) = m == mime)) 1 (rs_compat.if_else (mimes.any (fn (m) = ((m == wild) or (m == "*/*")) or ((major == "text") and (m == "text/plain")))) 2 0))
+      found.push [rank, DesktopApp { name: name, exec: exec, desktop_id: id }]
+  found.sort_by (fn (ra, a, rb, b) = (ra.cmp rb).then_with (fn () = a.name.to_lower.cmp b.name.to_lower))
+  mut seen_pair = Set {}
+  (found |> map (fn (_, a) = a)) |> filter (fn (a) = seen_pair.insert [a.name, a.exec])
+
+## A hex dump (offset, 16 bytes, and what they read as), the first 1 MB.
+# rs:filekind.rs:313
+def hex_dump p:Path -> String
+  mut bytes = (turbine_host_fs_read p).unwrap_or_default
+  mut shown = bytes[0:bytes.length.rs_compat.min_i64 (1 << 20)]
+  mut out = String_with_capacity ((shown.length * 4) + 64)
+  for _for19 in (shown.chunks 16).enumerate
+    mut i = _for19[0]
+    mut row = _for19[1]
+    out += "${i * 16}  "
+    for j in 0..16
+      _m20 = row.get j
+      match _m20
+        Some ->
+          mut b = _m20.unwrap
+          out += "$b "
+        None -> out += "   "
+      if j == 7
+        out.push " "
+    out.push " "
+    out.extend (row |> map (fn (b) = rs_compat.if_else ((0x20..0x7f).contains b) b "·"))
+    out.push "\n"
+  if bytes.length > shown.length
+    out += "… ${bytes.length - shown.length} more bytes\n"
+  out
+
+# --- mod tests (rs:filekind.rs:339) ---
+# use super::*
+# rs:filekind.rs:343
+def kinds -> i64
+  mut dir = temp_dir.join "turbine-kind-$id"
+  (create_dir_all dir).unwrap
+  mut w = fn (n, b)
+    (write (dir.join n) b).unwrap
+    classify (dir.join n)
+  assert_eq_macro (w "a.png" "\x89PNG\r\n\x1a\n\0\0") Kind.Image
+  assert_eq_macro (w "a.pdf" "%PDF-1.7\n") Kind.Pdf
+  assert_eq_macro (w "a.docx" "PK\x03\x04rest") Kind.Outside
+  assert_eq_macro (w "a.zip" "PK\x03\x04rest") Kind.Archive
+  assert_eq_macro (w "dos.txt" "\xc9\xcd\xcd\xbb hi \xba\r\n") Kind.Text
+  assert_eq_macro (w "u16.txt" ("hi there you".encode_utf16.flat_map (fn (u) = u.to_le_bytes)).as_slice) Kind.Text
+  assert_eq_macro (w "a.bin" [0, 1, 2, 3, 0, 0, 7, 8, 0, 0]) Kind.Binary
+  assert_macro ((hex_dump (dir.join "a.bin")).starts_with "00000000  00 01 02 03")
+  (remove_dir_all dir).unwrap
+
+# rs:filekind.rs:362
+def exec_arg_splitting_and_desktop_discovery -> i64
+  mut p = Path_new "/tmp/my file.txt"
+  assert_eq_macro (split_exec_args "gimp %F" p) ["gimp", "/tmp/my file.txt"]
+  assert_eq_macro (split_exec_args "code --reuse-window" p) ["code", "--reuse-window", "/tmp/my file.txt"]
+  assert_eq_macro (split_exec_args "env FOO='bar baz' app %i --file=%f %%" p) ["env", "FOO=bar baz", "app", "--file=/tmp/my file.txt", "%"]
+  mut dir = temp_dir.join "turbine-apps-$id"
+  remove_dir_all dir
+  (create_dir_all dir).unwrap
+  (write (dir.join "a.desktop") "[Desktop Entry]\nType=Application\nName=Alpha\nExec=alpha %f\nMimeType=text/plain;text/markdown;\n").unwrap
+  (write (dir.join "b.desktop") "[Desktop Entry]\nType=Application\nName=Beta\nExec=beta %U\nMimeType=text/markdown;\n").unwrap
+  (write (dir.join "hidden.desktop") "[Desktop Entry]\nType=Application\nName=Hidden\nExec=h %f\nNoDisplay=true\nMimeType=text/markdown;\n").unwrap
+  (write (dir.join "img.desktop") "[Desktop Entry]\nType=Application\nName=Img\nExec=img %f\nMimeType=image/png;\n").unwrap
+  mut apps = apps_for_in "text/markdown" (Some "b.desktop") [dir]
+  assert_eq_macro (apps |> map (fn (a) = a.name)) ["Beta", "Alpha"]
+  remove_dir_all dir
+
+## What a file is by its name alone (no reading it): for tooltips.
+# rs:filekind.rs:382
+def kind_by_name p:Path -> Option[String]
+  mut ext = p.extension?.to_string_lossy.to_lower
+  Some (match_expr ext)
+

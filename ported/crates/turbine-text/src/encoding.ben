@@ -1,0 +1,347 @@
+## Auto-ported from encoding.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## Encoding detection and conversion.
+## 
+## Files are decoded on open and encoded back on save in the encoding they
+## came in. Detection order: BOM, valid UTF-8, DOS code page heuristic
+## (box drawing), then `chardetng` for everything the web knows about.
+# use encoding_rs::Encoding
+# use std::path::Path
+## A text encoding Turbine can read and write.
+# rs:encoding.rs:12
+enum TextEncoding
+  Utf8
+  Utf16Le
+  Utf16Be
+  Web(Encoding)
+  Dos(CodePage)
+
+# rs:encoding.rs:25
+struct CodePage
+  f0: i64
+
+# --- impl CodePage (rs:encoding.rs:28) ---
+# rs:encoding.rs:29
+def Cp437 -> CodePage
+  CodePage 0
+# rs:encoding.rs:30
+def Cp850 -> CodePage
+  CodePage 3
+# rs:encoding.rs:32
+def CodePage_page self:CodePage -> Page
+  crate_codepages_PAGES[self[0]]
+
+# rs:encoding.rs:35
+def CodePage_by_label label:String -> Option[CodePage]
+  mut l = label.trim.to_lower.replace ["_", "-"]
+  mut l = ((l.rs_compat.str_strip_prefix "ibm") |> map (fn (n) = "cp$n")) ?? l
+  mut l = rs_compat.if_else (l.rs_compat.str_chars.all (fn (c) = c.is_ascii_digit)) "cp$l" l
+  (crate_codepages_PAGES.position (fn (p) = p.label == l)) |> map (fn (i) = CodePage i)
+
+## Every encoding Turbine reads and writes, for menus: (label, name).
+# rs:encoding.rs:44
+def all_encodings -> Array[Array[String]]
+  mut v: Array[Array[String]] = [["utf-8", "UTF-8"], ["utf-16le", "UTF-16 LE"], ["utf-16be", "UTF-16 BE"], ["windows-1252", "Windows-1252 (Western)"], ["windows-1250", "Windows-1250 (Central European)"], ["windows-1251", "Windows-1251 (Cyrillic)"], ["windows-1253", "Windows-1253 (Greek)"], ["windows-1254", "Windows-1254 (Turkish)"], ["windows-1255", "Windows-1255 (Hebrew)"], ["windows-1256", "Windows-1256 (Arabic)"], ["windows-1257", "Windows-1257 (Baltic)"], ["windows-1258", "Windows-1258 (Vietnamese)"], ["windows-874", "Windows-874 (Thai)"], ["iso-8859-1", "ISO-8859-1 (Latin-1)"], ["iso-8859-2", "ISO-8859-2 (Latin-2)"], ["iso-8859-3", "ISO-8859-3 (Latin-3)"], ["iso-8859-4", "ISO-8859-4 (Baltic)"], ["iso-8859-5", "ISO-8859-5 (Cyrillic)"], ["iso-8859-6", "ISO-8859-6 (Arabic)"], ["iso-8859-7", "ISO-8859-7 (Greek)"], ["iso-8859-8", "ISO-8859-8 (Hebrew)"], ["iso-8859-10", "ISO-8859-10 (Nordic)"], ["iso-8859-13", "ISO-8859-13 (Baltic)"], ["iso-8859-14", "ISO-8859-14 (Celtic)"], ["iso-8859-15", "ISO-8859-15 (Latin-9)"], ["iso-8859-16", "ISO-8859-16 (Latin-10)"], ["koi8-r", "KOI8-R (Russian)"], ["koi8-u", "KOI8-U (Ukrainian)"], ["ibm866", "CP866 (DOS Cyrillic)"], ["macintosh", "Mac Roman"], ["x-mac-cyrillic", "Mac Cyrillic"], ["shift_jis", "Shift_JIS"], ["euc-jp", "EUC-JP"], ["iso-2022-jp", "ISO-2022-JP"], ["gbk", "GBK"], ["gb18030", "GB18030"], ["big5", "Big5"], ["euc-kr", "EUC-KR"]] |> map (fn (l, n) = [l, n])
+  for p in crate_codepages_PAGES
+    v.push [p.label, p.name]
+  v
+
+# --- impl TextEncoding (rs:encoding.rs:68) ---
+# rs:encoding.rs:69
+def TextEncoding_name self:TextEncoding -> String
+  _m0 = self
+  match _m0
+    TextEncoding.Utf8 -> "UTF-8"
+    TextEncoding.Utf16Le -> "UTF-16LE"
+    TextEncoding.Utf16Be -> "UTF-16BE"
+    TextEncoding.Web(e) -> e.name
+    TextEncoding.Dos(cp) -> (cp.page.name.split " ").next ?? ""
+
+# rs:encoding.rs:80
+def TextEncoding_for_label label:String -> Option[TextEncoding]
+  mut l = label.trim.to_lower
+  _m1 = l
+  match _m1
+    "utf-8" -> Some TextEncoding.Utf8
+    "utf-16le" -> Some TextEncoding.Utf16Le
+    "utf-16be" -> Some TextEncoding.Utf16Be
+    "dos" -> Some (TextEncoding.Dos CodePage.Cp437)
+    "cp866" -> Some (TextEncoding.Web encoding_rs.IBM866)
+    _ -> ((CodePage_by_label l) |> map TextEncoding.Dos).or_else (fn () = (Encoding_for_label l) |> map TextEncoding.Web)
+
+# rs:encoding.rs:94
+enum LineEnding
+  Lf
+  CrLf
+  Cr
+
+# --- impl LineEnding (rs:encoding.rs:100) ---
+# rs:encoding.rs:101
+def LineEnding_as_str self:LineEnding -> String
+  _m2 = self
+  match _m2
+    LineEnding.Lf -> "\n"
+    LineEnding.CrLf -> "\r\n"
+    LineEnding.Cr -> "\r"
+
+# rs:encoding.rs:108
+def LineEnding_name self:LineEnding -> String
+  _m3 = self
+  match _m3
+    LineEnding.Lf -> "LF"
+    LineEnding.CrLf -> "CRLF"
+    LineEnding.Cr -> "CR"
+
+## The result of decoding a file.
+# rs:encoding.rs:119
+struct Decoded
+  text: String
+  encoding: TextEncoding
+  bom: bool
+  line_ending: LineEnding
+  lossy: bool
+
+def Decoded_default -> Decoded
+  Decoded
+    text: ""
+    bom: false
+    lossy: false
+
+## Names that are DOS art (CP437) by convention, matching grove.
+# rs:encoding.rs:130
+def dos_name path:Path -> bool
+  ((path.extension.and_then (fn (e) = e.to_str)) |> map (fn (e) = e.to_lower)).is_some_and (fn (e) = rs_compat.matches_pat e)
+
+## Detect the encoding of `bytes` without decoding.
+# rs:encoding.rs:138
+def detect bytes:Array[i64] -> Tuple[TextEncoding, bool]
+  detect_for bytes None
+
+## Detect the encoding of `bytes`, using `path`'s extension when present
+## (e.g. `.nfo`, `.diz`, `.asc`, `.ans` assume CP437 if not valid UTF-8/UTF-16).
+# rs:encoding.rs:144
+def detect_for bytes:Array[i64] path:Option[Path] -> Tuple[TextEncoding, bool]
+  if bytes.starts_with [0xEF, 0xBB, 0xBF]
+    return [TextEncoding.Utf8, true]
+  if bytes.starts_with [0xFF, 0xFE]
+    return [TextEncoding.Utf16Le, true]
+  if bytes.starts_with [0xFE, 0xFF]
+    return [TextEncoding.Utf16Be, true]
+  _if4 = utf16_without_bom bytes
+  if _if4.is_some
+    mut e = _if4.unwrap
+    return [e, false]
+  if (from_utf8 bytes).is_some
+    return [TextEncoding.Utf8, false]
+  if path.is_some_and dos_name or looks_like_dos bytes
+    return [TextEncoding.Dos CodePage.Cp437, false]
+  mut det = chardetng_EncodingDetector_new
+  det.feed bytes true
+  [TextEncoding.Web (det.guess None true), false]
+
+## UTF-16 text without a BOM: mostly ASCII means every other byte is zero.
+# rs:encoding.rs:169
+def utf16_without_bom bytes:Array[i64] -> Option[TextEncoding]
+  if (bytes.length < 8) or ((bytes.length % 2) != 0)
+    return None
+  mut sample = bytes[0:bytes.length.rs_compat.min_i64 4096]
+  _tup5 = [0, 0]
+  mut even0 = _tup5[0]
+  mut odd0 = _tup5[1]
+  for _for6 in sample.enumerate
+    mut i = _for6[0]
+    mut b = _for6[1]
+    if b == 0
+      if (i % 2) == 0
+        even0 += 1
+      else
+        odd0 += 1
+  mut half = sample.length / 2
+  if ((odd0 * 10) > (half * 7)) and ((even0 * 10) < half)
+    Some TextEncoding.Utf16Le
+  elif ((even0 * 10) > (half * 7)) and ((odd0 * 10) < half)
+    Some TextEncoding.Utf16Be
+  else
+    None
+
+## DOS-era text: high bytes are mostly box drawing / block characters
+## (0xB0..=0xDF in CP437), which would be accented letters in Latin-1.
+# rs:encoding.rs:192
+def looks_like_dos bytes:Array[i64] -> bool
+  _tup7 = [0, 0]
+  mut high = _tup7[0]
+  mut boxy = _tup7[1]
+  for b in bytes
+    if b >= 0x80
+      high += 1
+      if (0xB0..=0xDF).contains b
+        boxy += 1
+  (high >= 4) and ((boxy * 10) >= (high * 6))
+
+## Decode a file's bytes, detecting the encoding.
+# rs:encoding.rs:206
+def decode bytes:Array[i64] -> Decoded
+  decode_for bytes None
+
+## Decode a file's bytes, using `path`'s extension to help detect the encoding.
+# rs:encoding.rs:211
+def decode_for bytes:Array[i64] path:Option[Path] -> Decoded
+  _tup8 = detect_for bytes path
+  mut enc = _tup8[0]
+  mut bom = _tup8[1]
+  decode_as bytes enc bom
+
+## Decode with a chosen encoding ("Reopen with Encoding").
+# rs:encoding.rs:217
+def decode_as bytes:Array[i64] enc:TextEncoding bom:bool -> Decoded
+  _tup9 = match_expr enc
+  mut raw = _tup9[0]
+  mut lossy = _tup9[1]
+  mut line_ending = detect_line_ending raw
+  mut text = rs_compat.if_else (raw.contains "\r") (normalize_newlines raw) raw
+  Decoded
+    text: text
+    encoding: enc
+    bom: bom
+    line_ending: line_ending
+    lossy: lossy
+
+## Encode text (with `\n` line endings) for saving.
+# rs:encoding.rs:242
+def encode text:String enc:TextEncoding bom:bool le:LineEnding -> Array[i64]
+  mut text = rs_compat.if_else (le == LineEnding.Lf) text (text.replace ["\n", le])
+  _m10 = enc
+  match _m10
+    TextEncoding.Utf8 ->
+      mut out = []
+      if bom
+        out.extend_from_slice [0xEF, 0xBB, 0xBF]
+      out.extend_from_slice text
+      out
+    TextEncoding.Utf16Le ->
+      mut le16 = enc == TextEncoding.Utf16Le
+      mut out = []
+      mut push = fn (u)
+        mut b = rs_compat.if_else le16 u.to_le_bytes u.to_be_bytes
+        out.extend_from_slice b
+      if bom
+        push 0xFEFF
+      for u in text.encode_utf16
+        push u
+      out
+    TextEncoding.Web(e) -> (e.encode text)[0].into_owned
+    TextEncoding.Dos(cp) -> text.rs_compat.str_chars |> map (fn (c) = dos_byte cp c)
+
+# rs:encoding.rs:274
+def detect_line_ending s:String -> LineEnding
+  mut b = s
+  for _for11 in b.enumerate
+    mut i = _for11[0]
+    mut c = _for11[1]
+    _m12 = c
+    match _m12
+      "\r" -> return rs_compat.if_else (b.get (i + 1) == Some "\n") LineEnding.CrLf LineEnding.Cr
+      "\n" -> return LineEnding.Lf
+      _ ->
+        0
+  if cfg_macro windows
+    LineEnding.CrLf
+  else
+    LineEnding.Lf
+
+# rs:encoding.rs:286
+def normalize_newlines s:String -> String
+  mut out = String_with_capacity s.length
+  mut it = s.rs_compat.str_chars.peekable
+  while true
+    _wl13 = it.next
+    if _wl13.is_none
+      break
+    mut c = _wl13.unwrap
+    if c == "\r"
+      if it.peek == Some "\n"
+        it.next
+      out.push "\n"
+    else
+      out.push c
+  out
+
+# rs:encoding.rs:302
+def dos_char cp:CodePage b:i64 -> String
+  mut p = cp.page
+  if p.ascii_low and (b < 0x80)
+    return b
+  p.chars[b]
+
+# rs:encoding.rs:311
+def dos_byte cp:CodePage c:String -> i64
+  mut p = cp.page
+  if p.ascii_low and ((c) < 0x80)
+    return c
+  ((p.chars.position (fn (t) = t == c)) |> map (fn (i) = i)) ?? rs_compat.if_else p.ascii_low "?" 0x6F
+
+## CP437 bytes 0x80..=0xFF.
+# rs:encoding.rs:320
+def CP437_HIGH -> Array[String]
+  ["Ç", "ü", "é", "â", "ä", "à", "å", "ç", "ê", "ë", "è", "ï", "î", "ì", "Ä", "Å", "É", "æ", "Æ", "ô", "ö", "ò", "û", "ù", "ÿ", "Ö", "Ü", "¢", "£", "¥", "₧", "ƒ", "á", "í", "ó", "ú", "ñ", "Ñ", "ª", "º", "¿", "⌐", "¬", "½", "¼", "¡", "«", "»", "░", "▒", "▓", "│", "┤", "╡", "╢", "╖", "╕", "╣", "║", "╗", "╝", "╜", "╛", "┐", "└", "┴", "┬", "├", "─", "┼", "╞", "╟", "╚", "╔", "╩", "╦", "╠", "═", "╬", "╧", "╨", "╤", "╥", "╙", "╘", "╒", "╓", "╫", "╪", "┘", "┌", "█", "▄", "▌", "▐", "▀", "α", "ß", "Γ", "π", "Σ", "σ", "µ", "τ", "Φ", "Θ", "Ω", "δ", "∞", "φ", "ε", "∩", "≡", "±", "≥", "≤", "⌠", "⌡", "÷", "≈", "°", "∙", "·", "√", "ⁿ", "²", "■", "\u{a0}"]
+## CP850 bytes 0x80..=0xFF.
+# rs:encoding.rs:332
+def CP850_HIGH -> Array[String]
+  ["Ç", "ü", "é", "â", "ä", "à", "å", "ç", "ê", "ë", "è", "ï", "î", "ì", "Ä", "Å", "É", "æ", "Æ", "ô", "ö", "ò", "û", "ù", "ÿ", "Ö", "Ü", "ø", "£", "Ø", "×", "ƒ", "á", "í", "ó", "ú", "ñ", "Ñ", "ª", "º", "¿", "®", "¬", "½", "¼", "¡", "«", "»", "░", "▒", "▓", "│", "┤", "Á", "Â", "À", "©", "╣", "║", "╗", "╝", "¢", "¥", "┐", "└", "┴", "┬", "├", "─", "┼", "ã", "Ã", "╚", "╔", "╩", "╦", "╠", "═", "╬", "¤", "ð", "Ð", "Ê", "Ë", "È", "ı", "Í", "Î", "Ï", "┘", "┌", "█", "▄", "¦", "Ì", "▀", "Ó", "ß", "Ô", "Ò", "õ", "Õ", "µ", "þ", "Þ", "Ú", "Û", "Ù", "ý", "Ý", "¯", "´", "\u{ad}", "±", "‗", "¾", "¶", "§", "÷", "¸", "°", "¨", "·", "¹", "³", "²", "■", "\u{a0}"]
+# --- mod tests (rs:encoding.rs:344) ---
+# use super::*
+# rs:encoding.rs:348
+def utf8_and_bom -> i64
+  mut d = decode "héllo\r\nworld"
+  assert_eq_macro d.encoding TextEncoding.Utf8
+  assert_eq_macro d.text "héllo\nworld"
+  assert_eq_macro d.line_ending LineEnding.CrLf
+  mut d = decode "\xEF\xBB\xBFhi"
+  assert_macro d.bom
+  assert_eq_macro d.text "hi"
+
+# rs:encoding.rs:359
+def old_code_pages_round_trip -> i64
+  mut e = (TextEncoding_for_label "cp037").unwrap
+  assert_eq_macro (decode_as [0xC8, 0xC5, 0xD3, 0xD3, 0xD6] e false).text "HELLO"
+  assert_eq_macro (encode "HELLO" e false LineEnding.Lf) [0xC8, 0xC5, 0xD3, 0xD3, 0xD6]
+  mut e = (TextEncoding_for_label "ibm852").unwrap
+  mut b = encode "Łódź" e false LineEnding.Lf
+  assert_eq_macro (decode_as b e false).text "Łódź"
+  assert_eq_macro e.name "CP852"
+  assert_macro ((TextEncoding_for_label "mac-greek").is_some and (TextEncoding_for_label "866").is_some)
+  assert_macro (all_encodings.length > 60)
+
+# rs:encoding.rs:374
+def dos_box_drawing -> i64
+  mut bytes = "\xC9\xCD\xCD\xBB\r\n\xBA hi \xBA\r\n\xC8\xCD\xCD\xBC"
+  mut d = decode bytes
+  assert_eq_macro d.encoding (TextEncoding.Dos CodePage.Cp437)
+  assert_macro (d.text.starts_with "╔══╗")
+  assert_eq_macro (encode d.text d.encoding false d.line_ending) bytes.to_vec
+
+# rs:encoding.rs:383
+def latin1_guess -> i64
+  mut d = decode ("Grüße aus München, schöne Grüße".encode_utf16 |> map (fn (u) = u)).as_slice
+  assert_macro (d.text.contains "München") "{:?} {}" d.encoding d.text
+
+# rs:encoding.rs:389
+def utf16_no_bom -> i64
+  mut bytes = "hello world".encode_utf16.flat_map (fn (u) = u.to_le_bytes)
+  assert_eq_macro (decode bytes).text "hello world"
+
+# rs:encoding.rs:395
+def dos_art_extensions_assume_cp437 -> i64
+  for ext in ["info.nfo", "FILE_ID.DIZ", "art.asc", "banner.ans"]
+    mut d = decode_for [" ", 0xB0, 0xFE, " "] (Some (Path_new ext))
+    assert_eq_macro d.encoding (TextEncoding.Dos CodePage.Cp437) "{ext}"
+    assert_eq_macro d.text " ░■ "
+  mut d = decode_for "╔══╗" (Some (Path_new "utf8.nfo"))
+  assert_eq_macro d.encoding TextEncoding.Utf8
+

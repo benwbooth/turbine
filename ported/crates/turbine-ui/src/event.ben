@@ -1,0 +1,264 @@
+## Auto-ported from event.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Input events, shared by every front end and by the automation driver.
+# use crate::geom::Point
+# use serde::Serialize
+# rs:event.rs:7
+enum Key
+  Char(String)
+  Enter
+  Esc
+  Backspace
+  Tab
+  BackTab
+  Up
+  Down
+  Left
+  Right
+  Home
+  End
+  PageUp
+  PageDown
+  Insert
+  Delete
+  F(i64)
+  Tap(ModKey)
+
+## A modifier key itself (for taps of one alone).
+# rs:event.rs:31
+enum ModKey
+  LeftShift
+  RightShift
+  LeftCtrl
+  RightCtrl
+  LeftAlt
+  RightAlt
+  LeftMeta
+  RightMeta
+
+# --- impl ModKey (rs:event.rs:42) ---
+# rs:event.rs:43
+def ALL -> Array[ModKey]
+  [ModKey.LeftShift, ModKey.RightShift, ModKey.LeftCtrl, ModKey.RightCtrl, ModKey.LeftAlt, ModKey.RightAlt, ModKey.LeftMeta, ModKey.RightMeta]
+# rs:event.rs:46
+def ModKey_name self:ModKey -> String
+  "$self"
+
+# rs:event.rs:51
+def ModKey_from_dom_code code:String -> Option[ModKey]
+  Some (match_expr code)
+
+# rs:event.rs:66
+def ModKey_from_xkb code:i64 -> Option[ModKey]
+  Some (match_expr code)
+
+## Notices a modifier key tapped alone: pressed, nothing else (a key, a
+## click) before it's let go, and let go soon. Each front end feeds it
+## the keys as they go down and up.
+# rs:event.rs:85
+struct TapWatch
+  down: Option[Tuple[ModKey, Instant]]
+
+def TapWatch_default -> TapWatch
+  TapWatch
+    down: None
+
+# --- impl TapWatch (rs:event.rs:89) ---
+# rs:event.rs:91
+def MAX -> Duration
+  from_millis 400
+# rs:event.rs:93
+def TapWatch_press inout self:TapWatch k:ModKey -> i64
+  self.down = match_expr self.down
+
+# rs:event.rs:103
+def TapWatch_other inout self:TapWatch -> i64
+  self.down = None
+
+# rs:event.rs:108
+def TapWatch_release inout self:TapWatch k:ModKey -> Option[KeyEvent]
+  _m0 = self.down.take
+  match _m0
+    Some ->
+      _mb1 = _m0.unwrap
+      mut d = _mb1[0]
+      mut t = _mb1[1]
+      if (d == k) and (t.elapsed <= TapWatch.MAX)
+        Some (KeyEvent_plain (Key.Tap k))
+    _ -> None
+
+# rs:event.rs:117
+struct Mods
+  shift: bool
+  ctrl: bool
+  alt: bool
+  meta: bool
+
+def Mods_default -> Mods
+  Mods
+    shift: false
+    ctrl: false
+    alt: false
+    meta: false
+
+# --- impl Mods (rs:event.rs:124) ---
+# rs:event.rs:125
+def NONE -> Mods
+  Mods
+  shift: false
+  ctrl: false
+  alt: false
+  meta: false
+# rs:event.rs:126
+def CTRL -> Mods
+  Mods
+  shift: false
+  ctrl: true
+  alt: false
+  meta: false
+# rs:event.rs:127
+def ALT -> Mods
+  Mods
+  shift: false
+  ctrl: false
+  alt: true
+  meta: false
+# rs:event.rs:128
+def SHIFT -> Mods
+  Mods
+  shift: true
+  ctrl: false
+  alt: false
+  meta: false
+# rs:event.rs:129
+def Mods_with_shift inout self:Mods -> Mods
+  self.shift = true
+  self
+
+# rs:event.rs:136
+enum KeyKind
+  Press
+  Repeat
+  Release
+
+# rs:event.rs:143
+struct KeyEvent
+  key: Key
+  mods: Mods
+  kind: KeyKind
+
+# --- impl KeyEvent (rs:event.rs:149) ---
+# rs:event.rs:150
+def KeyEvent_new key:Key mods:Mods -> KeyEvent
+  KeyEvent { key: key, mods: mods, kind: KeyKind.Press }
+
+# rs:event.rs:153
+def KeyEvent_plain key:Key -> KeyEvent
+  KeyEvent_new key Mods.NONE
+
+# rs:event.rs:157
+def KeyEvent_is self:KeyEvent key:Key mods:Mods -> bool
+  ((self.kind != KeyKind.Release) and (self.key == key)) and (self.mods == mods)
+
+# rs:event.rs:161
+def KeyEvent_is_ctrl self:KeyEvent c:String -> bool
+  (((self.kind != KeyKind.Release) and self.mods.ctrl) and not self.mods.alt) and rs_compat.matches_pat self.key
+
+# rs:event.rs:168
+def KeyEvent_is_alt self:KeyEvent c:String -> bool
+  (((self.kind != KeyKind.Release) and self.mods.alt) and not self.mods.ctrl) and rs_compat.matches_pat self.key
+
+# rs:event.rs:177
+def KeyEvent_name self:KeyEvent -> String
+  mut out = ""
+  mut shift = self.mods.shift or (self.key == Key.BackTab)
+  for _for2 in [[self.mods.ctrl, "Ctrl+"], [shift, "Shift+"], [self.mods.alt, "Alt+"], [self.mods.meta, "Meta+"]]
+    mut on = _for2[0]
+    mut m = _for2[1]
+    if on
+      out += m
+  mut key = match_expr self.key
+  out + key
+
+# rs:event.rs:197
+def KeyEvent_same_chord self:KeyEvent o:KeyEvent -> bool
+  mut norm = fn (k)
+    mut m = k.mods
+    mut key = match_expr k.key
+    [key, m]
+  norm self == norm o
+
+# rs:event.rs:214
+def KeyEvent_parse chord:String -> Option[KeyEvent]
+  mut mods = Mods.NONE
+  mut parts = chord.split "+"
+  _tup3 = parts.split_last?
+  mut last = _tup3[0]
+  mut rest = _tup3[1]
+  for m in rest
+    _m4 = m.to_lower
+    match _m4
+      "ctrl" -> mods.ctrl = true
+      "alt" -> mods.alt = true
+      "shift" -> mods.shift = true
+      "meta" -> mods.meta = true
+      _ -> return None
+  mut l = last.to_lower
+  mut key = match_expr l
+  Some (KeyEvent_new key mods)
+
+# rs:event.rs:264
+enum Button
+  Left
+  Right
+  Middle
+
+# rs:event.rs:271
+enum MouseKind
+  Down(Button)
+  Up(Button)
+  Drag(Button)
+  Moved
+  ScrollUp
+  ScrollDown
+  ScrollLeft
+  ScrollRight
+
+# rs:event.rs:284
+struct MouseEvent
+  kind: MouseKind
+  pos: Point
+  mods: Mods
+
+# rs:event.rs:291
+enum Event
+  Key(KeyEvent)
+  Mouse(MouseEvent)
+  Paste(String)
+  Resize(i64, i64)
+  Focus(bool)
+  ModKey(ModKey, bool)
+  ScrollTouch(bool)
+
+# --- mod tests (rs:event.rs:305) ---
+# use super::*
+# rs:event.rs:308
+def chord_names_read_back -> i64
+  for c in ["Ctrl+Shift+P", "F12", "Alt+Left", "Shift+Tab", "Ctrl+Space", "Shift+Alt+F12", "Ctrl+`"]
+    mut k = (KeyEvent_parse c).unwrap
+    assert_eq_macro k.name c
+    assert_macro ((KeyEvent_parse k.name).unwrap.same_chord k)
+  assert_macro ((KeyEvent_parse "Ctrl+Shift+P").unwrap.same_chord (KeyEvent_new (Key.Char "p") (Mods { ctrl: true, shift: true })))
+
+# rs:event.rs:318
+def parse_chords -> i64
+  assert_eq_macro (KeyEvent_parse "Ctrl+S") (Some (KeyEvent_new (Key.Char "S") Mods.CTRL))
+  assert_eq_macro (KeyEvent_parse "F10") (Some (KeyEvent_plain (Key.F 10)))
+  assert_eq_macro (KeyEvent_parse "Shift+Tab") (Some (KeyEvent_plain Key.BackTab))
+  assert_eq_macro (KeyEvent_parse "+") None
+

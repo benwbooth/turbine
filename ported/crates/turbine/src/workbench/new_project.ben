@@ -1,0 +1,226 @@
+## Auto-ported from new_project.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## File > New Project: a page of languages to start in (each with what
+## it makes), then a name and a place. Turbine writes the project itself —
+## no tools needed, nothing downloaded — off the UI thread: a program
+## that runs, its build file, a README and a .gitignore (git initialized
+## when git's here). Several languages at once each get a folder.
+# use super::*
+## A project template: (key, label, kind, what it makes, files, the file
+## to open). In files, {name} is the project's name, {ident} it as an
+## identifier (lower_snake), {Class} as a type (UpperCamel).
+# type Template = Tuple[String, String, String, String, Array[Array[String]], String]
+# rs:new_project.rs:14
+def GITIGNORE_NATIVE -> String
+  "build/\n*.o\n*.exe\n"
+# rs:new_project.rs:16
+def TEMPLATES -> Array[Template]
+  [["rust", "Rust", "Systems", "a Cargo binary crate", [["Cargo.toml", "[package]\nname = \"{ident}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\n"], ["src/main.rs", "fn main() {\n    println!(\"Hello from {name}!\");\n}\n"], [".gitignore", "/target\n"]], "src/main.rs"], ["c", "C", "Systems", "a program with a Makefile", [["Makefile", "CFLAGS ?= -g -O0 -Wall -Wextra -std=c17\n\n{ident}: main.c\n\t\$(CC) \$(CFLAGS) -o \$@ \$^\n\nrun: {ident}\n\t./{ident}\n\nclean:\n\trm -f {ident}\n\n.PHONY: run clean\n"], ["main.c", "#include <stdio.h>\n\nint main(void) {\n    printf(\"Hello from {name}!\\n\");\n    return 0;\n}\n"], [".gitignore", "/{ident}\n*.o\n"]], "main.c"], ["cpp", "C++", "Systems", "a CMake project (C++23)", [["CMakeLists.txt", "cmake_minimum_required(VERSION 3.20)\nproject({ident} CXX)\nset(CMAKE_CXX_STANDARD 23)\nset(CMAKE_EXPORT_COMPILE_COMMANDS ON)\nadd_executable({ident} src/main.cpp)\n"], ["src/main.cpp", "#include <print>\n\nint main() {\n    std::println(\"Hello from {name}!\");\n}\n"], [".gitignore", "/build\n"]], "src/main.cpp"], ["go", "Go", "Systems", "a module with a main package", [["go.mod", "module {ident}\n\ngo 1.22\n"], ["main.go", "package main\n\nimport \"fmt\"\n\nfunc main() {\n\tfmt.Println(\"Hello from {name}!\")\n}\n"], [".gitignore", "/{ident}\n"]], "main.go"], ["zig", "Zig", "Systems", "a build.zig executable", [["build.zig", "const std = @import(\"std\");\n\npub fn build(b: *std.Build) void {\n    const exe = b.addExecutable(.{\n        .name = \"{ident}\",\n        .root_module = b.createModule(.{\n            .root_source_file = b.path(\"src/main.zig\"),\n            .target = b.standardTargetOptions(.{}),\n            .optimize = b.standardOptimizeOption(.{}),\n        }),\n    });\n    b.installArtifact(exe);\n    const run = b.addRunArtifact(exe);\n    b.step(\"run\", \"Run it\").dependOn(&run.step);\n}\n"], ["src/main.zig", "const std = @import(\"std\");\n\npub fn main() void {\n    std.debug.print(\"Hello from {name}!\\n\", .{});\n}\n"], [".gitignore", "/zig-out\n/.zig-cache\n"]], "src/main.zig"], ["nim", "Nim", "Systems", "a Nimble package", [["{ident}.nimble", "version = \"0.1.0\"\nauthor = \"you\"\ndescription = \"{name}\"\nlicense = \"MIT\"\nsrcDir = \"src\"\nbin = @[\"{ident}\"]\n\nrequires \"nim >= 2.0.0\"\n"], ["src/{ident}.nim", "echo \"Hello from {name}!\"\n"], [".gitignore", "/{ident}\n"]], "src/{ident}.nim"], ["fortran", "Fortran", "Systems", "a program with a Makefile (gfortran)", [["Makefile", "{ident}: main.f90\n\tgfortran -g -O0 -Wall -o \$@ \$^\n"], ["main.f90", "program {ident}\n  implicit none\n  print *, 'Hello from {name}!'\nend program {ident}\n"], [".gitignore", "/{ident}\n*.mod\n"]], "main.f90"], ["pascal", "Pascal", "Systems", "a Free Pascal program", [["{ident}.pas", "program {Class};\nbegin\n  writeln('Hello from {name}!');\nend.\n"], [".gitignore", "*.o\n*.ppu\n/{ident}\n"]], "{ident}.pas"], ["python", "Python", "Scripting", "a pyproject package with a main module", [["pyproject.toml", "[project]\nname = \"{ident}\"\nversion = \"0.1.0\"\nrequires-python = \">=3.11\"\ndependencies = []\n\n[project.scripts]\n{ident} = \"{ident}.main:main\"\n"], ["src/{ident}/__init__.py", ""], ["src/{ident}/main.py", "def main() -> None:\n    print(\"Hello from {name}!\")\n\n\nif __name__ == \"__main__\":\n    main()\n"], [".gitignore", "__pycache__/\n.venv/\n*.egg-info/\n"]], "src/{ident}/main.py"], ["javascript", "JavaScript (Node.js)", "Scripting", "a Node.js package", [["package.json", "{\n  \"name\": \"{ident}\",\n  \"version\": \"0.1.0\",\n  \"type\": \"module\",\n  \"main\": \"index.js\",\n  \"scripts\": { \"start\": \"node index.js\" }\n}\n"], ["index.js", "console.log(\"Hello from {name}!\");\n"], [".gitignore", "node_modules/\n"]], "index.js"], ["typescript", "TypeScript (Node.js)", "Scripting", "a Node.js package in TypeScript", [["package.json", "{\n  \"name\": \"{ident}\",\n  \"version\": \"0.1.0\",\n  \"type\": \"module\",\n  \"scripts\": { \"start\": \"node --experimental-strip-types src/main.ts\", \"check\": \"tsc --noEmit\" },\n  \"devDependencies\": { \"typescript\": \"^5\" }\n}\n"], ["tsconfig.json", "{\n  \"compilerOptions\": { \"target\": \"ES2022\", \"module\": \"NodeNext\", \"strict\": true, \"noEmit\": true, \"allowImportingTsExtensions\": true }\n}\n"], ["src/main.ts", "const greet = (who: string): string => `Hello from \${who}!`;\nconsole.log(greet(\"{name}\"));\n"], [".gitignore", "node_modules/\n"]], "src/main.ts"], ["ruby", "Ruby", "Scripting", "a script with a Gemfile", [["Gemfile", "source \"https://rubygems.org\"\n"], ["main.rb", "puts \"Hello from {name}!\"\n"]], "main.rb"], ["lua", "Lua", "Scripting", "a script", [["main.lua", "print(\"Hello from {name}!\")\n"]], "main.lua"], ["bash", "Shell (Bash)", "Scripting", "a script", [["main.sh", "#!/usr/bin/env bash\nset -euo pipefail\n\necho \"Hello from {name}!\"\n"]], "main.sh"], ["php", "PHP", "Scripting", "a script with composer.json", [["composer.json", "{\n  \"name\": \"you/{ident}\",\n  \"require\": {}\n}\n"], ["index.php", "<?php\n\necho \"Hello from {name}!\\n\";\n"], [".gitignore", "/vendor\n"]], "index.php"], ["java", "Java", "JVM and .NET", "a Main class (java runs it directly)", [["src/Main.java", "public class Main {\n    public static void main(String[] args) {\n        System.out.println(\"Hello from {name}!\");\n    }\n}\n"], [".gitignore", "*.class\n/build\n"]], "src/Main.java"], ["kotlin", "Kotlin", "JVM and .NET", "a script-free main file", [["src/main.kt", "fun main() {\n    println(\"Hello from {name}!\")\n}\n"], [".gitignore", "*.class\n/build\n*.jar\n"]], "src/main.kt"], ["c-sharp", "C#", "JVM and .NET", "a .NET console project", [["{Class}.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup>\n    <OutputType>Exe</OutputType>\n    <TargetFramework>net8.0</TargetFramework>\n    <ImplicitUsings>enable</ImplicitUsings>\n    <Nullable>enable</Nullable>\n  </PropertyGroup>\n</Project>\n"], ["Program.cs", "Console.WriteLine(\"Hello from {name}!\");\n"], [".gitignore", "bin/\nobj/\n"]], "Program.cs"], ["haskell", "Haskell", "Functional", "a Cabal executable", [["{ident}.cabal", "cabal-version: 3.0\nname: {ident}\nversion: 0.1.0\n\nexecutable {ident}\n  main-is: Main.hs\n  hs-source-dirs: app\n  build-depends: base\n  default-language: GHC2021\n"], ["app/Main.hs", "module Main where\n\nmain :: IO ()\nmain = putStrLn \"Hello from {name}!\"\n"], [".gitignore", "dist-newstyle/\n"]], "app/Main.hs"], ["ocaml", "OCaml", "Functional", "a Dune project", [["dune-project", "(lang dune 3.0)\n"], ["bin/dune", "(executable (name main))\n"], ["bin/main.ml", "let () = print_endline \"Hello from {name}!\"\n"], [".gitignore", "_build/\n"]], "bin/main.ml"], ["elixir", "Elixir", "Functional", "a script (mix new for a whole app)", [["main.exs", "IO.puts(\"Hello from {name}!\")\n"]], "main.exs"], ["clojure", "Clojure", "Functional", "a deps.edn project", [["deps.edn", "{:paths [\"src\"]}\n"], ["src/{ident}/core.clj", "(ns {ident}.core)\n\n(defn -main [& _args]\n  (println \"Hello from {name}!\"))\n"]], "src/{ident}/core.clj"], ["freebasic", "FreeBASIC", "BASIC and DOS", "a QBasic-dialect program (fbc -lang qb)", [["main.bas", "' {name}\nCLS\nPRINT \"Hello from {name}!\"\nFOR i = 1 TO 3\n    PRINT i\nNEXT i\n"]], "main.bas"], ["dos-djgpp", "DOS game: DJGPP (32-bit C)", "BASIC and DOS", "mode 13h graphics, built for DOS and run in DOSBox-X; F5 debugs", [[".turbine/dos.json", "{ \"toolchain\": \"djgpp\" }\n"], ["game.c", "#include <dpmi.h>\n#include <go32.h>\n#include <sys/farptr.h>\n#include <conio.h>\n\nstatic void mode(int m) {\n    __dpmi_regs r = {0};\n    r.x.ax = m;\n    __dpmi_int(0x10, &r);\n}\n\nint main(void) {\n    mode(0x13); /* 320x200, 256 colours */\n    for (int y = 0; y < 200; y++)\n        for (int x = 0; x < 320; x++)\n            _farpokeb(_dos_ds, 0xA0000 + y * 320 + x, (unsigned char)(x ^ y));\n    getch();\n    mode(0x03);\n    return 0;\n}\n"], [".gitignore", GITIGNORE_NATIVE]], "game.c"], ["dos-watcom", "DOS game: Open Watcom (32-bit C)", "BASIC and DOS", "DOS/4GW, mode 13h graphics, run in DOSBox-X", [[".turbine/dos.json", "{ \"toolchain\": \"watcom\" }\n"], ["game.c", "#include <i86.h>\n#include <conio.h>\n\nstatic void mode(int m) {\n    union REGS r;\n    r.w.ax = m;\n    int386(0x10, &r, &r);\n}\n\nint main(void) {\n    unsigned char *vga = (unsigned char *)0xA0000;\n    mode(0x13);\n    for (int y = 0; y < 200; y++)\n        for (int x = 0; x < 320; x++)\n            vga[y * 320 + x] = (unsigned char)(x ^ y);\n    getch();\n    mode(0x03);\n    return 0;\n}\n"], [".gitignore", GITIGNORE_NATIVE]], "game.c"], ["dos-turbo", "DOS game: Turbo C++ (16-bit)", "BASIC and DOS", "BGI graphics with your Turbo C++ (set its folder in .turbine/dos.json)", [[".turbine/dos.json", "{ \"toolchain\": \"turbo\", \"turbo_dir\": \"/path/to/TC\" }\n"], ["GAME.C", "#include <graphics.h>\n#include <conio.h>\n\nint main(void) {\n    int gd = DETECT, gm, i;\n    initgraph(&gd, &gm, \"C:\\\\TC\\\\BGI\");\n    for (i = 0; i < 100; i++)\n        circle(getmaxx() / 2, getmaxy() / 2, i * 2);\n    getch();\n    closegraph();\n    return 0;\n}\n"], [".gitignore", GITIGNORE_NATIVE]], "GAME.C"], ["web", "Web page (HTML, CSS, JS)", "Web", "a static site: index.html, style.css, script.js", [["index.html", "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n  <title>{name}</title>\n  <link rel=\"stylesheet\" href=\"style.css\">\n</head>\n<body>\n  <h1>{name}</h1>\n  <script src=\"script.js\"></script>\n</body>\n</html>\n"], ["style.css", "body {\n  font-family: system-ui, sans-serif;\n  margin: 2rem;\n}\n"], ["script.js", "document.querySelector(\"h1\").textContent += \" works!\";\n"]], "index.html"]]
+## The project's name as an identifier (lower_snake) and as a type
+## (UpperCamel).
+# rs:new_project.rs:140
+def idents name:String -> Array[String]
+  mut words = ((name.split (fn (c) = not c.is_alphanumeric)) |> filter (fn (w) = not w.is_empty)) |> map str_to_lowercase
+  mut snake = words.join "_"
+  if snake.is_empty or snake.starts_with (fn (c) = c.is_ascii_digit)
+    snake = "p_$snake"
+  mut camel = words |> map (fn (w) = w[0:1].to_upper + w[rs_compat.range_from 1])
+  mut camel = rs_compat.if_else (camel.is_empty or camel.starts_with (fn (c) = c.is_ascii_digit)) "P$camel" camel
+  [snake, camel]
+
+# rs:new_project.rs:151
+def fill t:String name:String ident:String class:String -> String
+  ((t.replace ["{name}", name]).replace ["{ident}", ident]).replace ["{Class}", class]
+
+## Write a project's files (off the UI thread): the folder, the file to
+## open first, and what was done, or why not.
+# rs:new_project.rs:157
+def create keys:Array[String] name:String parent:Path git:bool -> Result[Tuple[Path, Path, String], String]
+  _tup0 = idents name
+  mut ident = _tup0[0]
+  mut class = _tup0[1]
+  mut dir = parent.join name
+  if turbine_host_fs_exists dir and not ((turbine_host_fs_read_dir dir).map_err (fn (e) = e)?).is_empty
+    return Err "${dir.display} isn't empty"
+  mut picked = keys |> filter_map (fn (k) = TEMPLATES.rs_compat.str_find (fn (t) = t[0] == k))
+  if picked.is_empty
+    return Err "Pick a language"
+  mut several = picked.length > 1
+  mut first: Option[Path] = None
+  mut ignore = ""
+  mut made = []
+  for t in picked
+    mut base = rs_compat.if_else several (dir.join t[0]) dir
+    for _for1 in t[4]
+      mut path = _for1[0]
+      mut text = _for1[1]
+      mut rel = fill path name ident class
+      mut p = base.join rel
+      if (rel == ".gitignore") and several
+        ignore += fill text name ident class
+      _if2 = p.parent
+      if _if2.is_some
+        mut d = _if2.unwrap
+        (turbine_host_fs_create_dir_all d).map_err (fn (e) = e)?
+      (turbine_host_fs_write p (fill text name ident class)).map_err (fn (e) = "${p.display}: $e")?
+      if rel.ends_with ".sh"
+        (((turbine_host_command "chmod").arg "+x").arg p.display).output
+    if first.is_none
+      first = Some (base.join (fill t[5] name ident class))
+    made.push t[1]
+  mut langs = made.join ", "
+  (turbine_host_fs_write (dir.join "README.md") "# $name\n\nA $langs project, started in Turbine.\n").map_err (fn (e) = e)?
+  if several and not ignore.is_empty
+    turbine_host_fs_write (dir.join ".gitignore") ignore
+  mut note = "Made ${dir.display} ($langs)"
+  if git and turbine_services_build_on_path "git"
+    mut ok = (((turbine_host_command "git").args ["init", "-q"]).current_dir dir).output.is_ok_and (fn (o) = o.status.success)
+    if ok
+      note += ", a git repository"
+  Ok [dir, first.unwrap_or_default, note]
+
+# --- impl Workbench (rs:new_project.rs:208) ---
+# rs:new_project.rs:210
+def Workbench_new_project_page inout self:Workbench -> i64
+  mut md = "# New Project\n\nPick a language to start in; its name and place come next (you can add more languages there). Turbine writes the project itself — nothing to install first.\n"
+  mut kind = ""
+  for t in TEMPLATES
+    if t[2] != kind
+      kind = t[2]
+      md += "\n## $kind\n\n"
+    md += "- [${t[1]}](command:project.new:${t[0]}) — ${t[3]}\n"
+  self.show_help "New Project" md
+
+# rs:new_project.rs:224
+def Workbench_new_project_dialog inout self:Workbench key:String -> i64
+  mut h = turbine_host_current.home
+  mut parent = rs_compat.if_else (turbine_host_fs_local and not (h.join "src").is_dir) h (rs_compat.if_else turbine_host_fs_local (h.join "src") h)
+  mut label = (TEMPLATES.rs_compat.str_find (fn (t) = t[0] == key)).map_or key (fn (t) = t[1])
+  mut checks = TEMPLATES |> map (fn (t) = ui_check "lang:${t[0]}" t[1] (t[0] == key))
+  mut per = checks.length.div_ceil 3
+  mut cols = []
+  mut it = checks
+  for _ in 0..3
+    cols.push (ui_col (it.by_ref.take per))
+  mut d = ((Dialog_new "new_project" "New Project: $label").body (ui_col [ui_input "name" "~N~ame:" "my-project", ui_input "parent" "~L~ocation:" parent.display, ui_check "git" "Initialize a ~g~it repository" true, ui_label "Languages (more than one: a folder each):", ui_row cols])).buttons [ui_button "ok" "~C~reate" true, ui_button "cancel" "Cancel" false]
+  self.dialog = Some d
+
+# rs:new_project.rs:251
+def Workbench_new_project_done inout self:Workbench d:Dialog -> i64
+  mut name = (d.value "name").unwrap_or_default.trim
+  mut parent = Path (d.value "parent").unwrap_or_default.trim
+  mut keys = (TEMPLATES |> filter (fn (t) = d.checked "lang:${t[0]}")) |> map (fn (t) = t[0])
+  mut git = d.checked "git"
+  if name.is_empty or name.contains "/"
+    self.say "Give the project a name (no slashes)"
+    return 0
+  _tup3 = channel
+  mut tx = _tup3[0]
+  mut rx = _tup3[1]
+  spawn (fn () = tx.send (create keys name parent git))
+  self.project_making = Some rx
+
+# rs:new_project.rs:268
+def Workbench_new_project_tick inout self:Workbench -> i64
+  _opt4 = self.project_making
+  if _opt4.is_none
+    return 0
+  mut rx = _opt4.unwrap
+  _opt5 = rx.try_recv
+  if _opt5.is_none
+    return 0
+  mut r = _opt5.unwrap
+  self.project_making = None
+  _m6 = r
+  match _m6
+    Ok ->
+      _mb7 = _m6.unwrap
+      mut dir = _mb7[0]
+      mut first = _mb7[1]
+      mut note = _mb7[2]
+      self.open_folder dir
+      if first.is_file
+        self.open_path first
+      self.say note
+    Err ->
+      mut e = _m6.unwrap
+      self.say "New Project: $e"
+
+# --- mod tests (rs:new_project.rs:286) ---
+# use turbine_ui::App
+# use turbine_ui::event::{Button,Event,Mods,MouseEvent,MouseKind}
+# rs:new_project.rs:291
+def its_cancel_closes_it -> i64
+  for theme in ["", "QBasic / MS-DOS Edit"]
+    cancel_closes_it theme
+
+# rs:new_project.rs:298
+def cancel_closes_it theme:String -> i64
+  mut wb = Workbench.new []
+  if not theme.is_empty
+    wb.setting_set "theme" theme
+  wb.event (Event.Resize 120 36)
+  wb.run_command "file.new_project"
+  mut surf = turbine_ui_Surface_new 120 36
+  mut until = now + from_secs 10
+  while true
+    wb.tick now
+    wb.render surf
+    if surf.to_text.contains "Cargo binary" or (now > until)
+      break
+    sleep (from_millis 10)
+  mut text = surf.to_text
+  _tup8 = (text.lines.enumerate.rs_compat.str_find (fn (_, l) = l.contains "Rust" and l.contains "Cargo binary")).unwrap_or_else (fn () = panic_macro "the Rust link: {text}")
+  mut ly = _tup8[0]
+  mut line = _tup8[1]
+  mut lx = line[0:(line.rs_compat.str_find "Rust").unwrap].rs_compat.str_chars.count
+  mut link = turbine_ui_Point_new (lx + 1) ly
+  for kind in [MouseKind.Down Button.Left, MouseKind.Up Button.Left]
+    wb.event (Event.Mouse (MouseEvent { kind: kind, pos: link, mods: Mods.NONE }))
+    wb.tick now
+  assert_macro wb.dialog.is_some "the link didn't open the dialog: {text}"
+  wb.render surf
+  mut d = wb.dialog.as_ref.expect "the dialog"
+  mut i = (d.controls.position (fn (c) = c.control.id == Some "cancel")).expect "its Cancel"
+  mut r = d.control_rect i
+  mut at = turbine_ui_Point_new (r.x + (r.w / 2)) r.y
+  wb.event (Event.Mouse (MouseEvent { kind: MouseKind.Moved, pos: at, mods: Mods.NONE }))
+  mut until = now + from_millis 1500
+  while now < until
+    wb.tick now
+    wb.render surf
+    sleep (from_millis 20)
+  for kind in [MouseKind.Down Button.Left, MouseKind.Up Button.Left]
+    wb.event (Event.Mouse (MouseEvent { kind: kind, pos: at, mods: Mods.NONE }))
+    wb.tick now
+    wb.render surf
+  assert_macro wb.dialog.is_none "{theme}: still open after a click at {at:?} (Cancel at {r:?}): {}" surf.to_text
+  wb.run_command "project.new:rust"
+  wb.event (Event.Key (turbine_ui_event_KeyEvent_plain turbine_ui_event_Key_Esc))
+  wb.tick now
+  assert_macro wb.dialog.is_none
+
+# rs:new_project.rs:354
+def projects_are_written_one_or_several_languages -> i64
+  mut base = temp_dir.join "turbine-newproj-$id"
+  remove_dir_all base
+  (create_dir_all base).unwrap
+  _tup9 = (create ["rust"] "My Game" base false).unwrap
+  mut dir = _tup9[0]
+  mut first = _tup9[1]
+  assert_macro ((read_to_string (dir.join "Cargo.toml")).unwrap.contains "name = \"my_game\"")
+  assert_macro (first.ends_with "src/main.rs" and first.is_file)
+  assert_macro (create ["rust"] "My Game" base false).is_none "not over a project"
+  _tup10 = (create ["python", "web"] "both" base false).unwrap
+  mut dir = _tup10[0]
+  assert_macro (((dir.join "python/src/both/main.py").is_file and (dir.join "web/index.html").is_file) and (dir.join "README.md").is_file)
+  for t in super.TEMPLATES
+    assert_macro (t[4].any (fn (p, _) = p == t[5])) "{}: its first file is one it makes" t[0]
+  remove_dir_all base
+

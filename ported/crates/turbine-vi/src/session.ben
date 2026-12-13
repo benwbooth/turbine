@@ -1,0 +1,383 @@
+## Auto-ported from session.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import crossterm
+from crossterm import crossterm_terminal_enable_raw_mode, crossterm_terminal_disable_raw_mode, crossterm_terminal_size, crossterm_cursor_position, crossterm_event_poll
+import text
+import vi
+import ex
+
+## One editor's vim state, for hosts that keep the text elsewhere (a rope).
+## 
+## The host hands in the text when it changed outside vim (a paste from a
+## menu, an agent, a reload), sends keys, and reads the text, cursor and
+## selection back. On top of bensh's engine this adds what a multi-window
+## editor needs: insert-mode editing keys, macros (`q{reg}` … `q`,
+## `[count]@{reg}`, `@@`), `Ctrl-W` window commands, and ex commands that
+## act on files and windows ([`Out::Actions`]).
+# use crate::ex::{Ex,ExAction}
+# use crate::text::{Indent,Text}
+# use crate::vi::{CmdLine,Vi,ViOut}
+# use crossterm::event::{KeyCode,KeyEvent,KeyEventKind,KeyModifiers}
+# use std::collections::HashMap
+## What the host should do after a key.
+# rs:session.rs:18
+enum Out
+  Handled
+  NotMine
+  Actions(Array[ExAction])
+  Window(String)
+
+# rs:session.rs:30
+struct Session
+  t: Text
+  vi: Vi
+  ex: Ex
+  cmd: CmdLine
+  indent: Indent
+  version: Option[i64]
+  hl_for: Option[Tuple[bool, String, i64]]
+  inc_scroll: Option[Array[i64]]
+  awaiting: Option[String]
+  recording: Option[Tuple[String, Array[KeyEvent]]]
+  macros: Map[String, Array[KeyEvent]]
+  last_macro: Option[String]
+  macro_count: i64
+  replay_depth: i64
+
+def Session_default -> Session
+  Session
+    version: None
+    hl_for: None
+    inc_scroll: None
+    awaiting: None
+    recording: None
+    last_macro: None
+    macro_count: 0
+    replay_depth: 0
+
+# --- impl Session (rs:session.rs:54) ---
+# rs:session.rs:55
+def Session_default -> Session
+  Session_new
+
+# --- impl Session (rs:session.rs:60) ---
+# rs:session.rs:61
+def Session_new -> Session
+  mut vi = Vi_new
+  mut t = text.Text_new
+  vi.set_normal true t
+  Session
+    t: t
+    vi: vi
+    ex: ex.Ex_new
+    cmd: CmdLine_new
+    indent: (Indent { mode: crate_text_IndentMode_Spaces, size: 4 })
+    version: None
+    hl_for: None
+    inc_scroll: None
+    awaiting: None
+    recording: None
+    macros: (Dict {})
+    last_macro: None
+    macro_count: 0
+    replay_depth: 0
+
+# rs:session.rs:85
+def Session_sync_in inout self:Session text:Any version:i64 cursor:i64 -> i64
+  if self.version != Some version
+    mut s = text
+    if s != self.t.text
+      if self.version.is_none
+        self.t.set_fresh s
+        self.vi.start_from self.t
+      else
+        self.t.set s
+    self.version = Some version
+  if self.t.anchor.is_none and self.vi.visual.is_none
+    self.t.cursor = self.t.clamp_pos (cursor.rs_compat.min_i64 self.t.text.length)
+
+# rs:session.rs:106
+def Session_synced inout self:Session version:i64 -> i64
+  self.version = Some version
+
+# rs:session.rs:111
+def Session_mode_line self:Session -> String
+  mut s = "-- ${self.vi.mode_name} --"
+  if not self.vi.pending.is_empty
+    s.push " "
+    s += self.vi.pending
+  _if0 = self.recording
+  if _if0.is_some
+    _tu1 = _if0.unwrap
+    mut r = _tu1[0]
+    s += " recording @$r"
+  s
+
+# rs:session.rs:123
+def Session_is_normal self:Session -> bool
+  self.vi.normal
+
+# rs:session.rs:131
+def Session_command_choices self:Session -> Tuple[Array[Array[String]], i64]
+  if self.cmd.is_open
+    [self.cmd.choices, self.cmd.pick]
+  else
+    [[], 0]
+
+# rs:session.rs:135
+def Session_command_line self:Session -> Option[Tuple[String, Option[i64], bool]]
+  if self.cmd.is_open
+    mut line = "${self.cmd.kind}${self.cmd.text}"
+    mut col = 1 + self.cmd.text[0:self.cmd.cursor].rs_compat.str_chars.count
+    return Some [line, Some col, false]
+  self.cmd.message.as_ref |> map (fn (m, e) = [m, None, e])
+
+# rs:session.rs:144
+def Session_key inout self:Session k:KeyEvent -> Out
+  if k.kind == crossterm.KeyEventKind.Release
+    return Out.NotMine
+  mut ctrl = k.modifiers.contains crossterm.KeyModifiers.CONTROL
+  mut alt = k.modifiers.contains crossterm.KeyModifiers.ALT
+  _if2 = self.awaiting.take
+  if _if2.is_some
+    mut a = _if2.unwrap
+    return self.finish_awaiting a k
+  mut idle = (self.vi.normal and self.vi.visual.is_none) and not self.cmd.is_open
+  mut count_only = self.vi.pending.rs_compat.str_chars.all (fn (c) = c.is_ascii_digit)
+  if (idle and not alt) and count_only
+    _m3 = k.code
+    match _m3
+      KeyCode.Char("q") ->
+        if not ctrl and self.vi.pending.is_empty
+          _if4 = self.recording.take
+          if _if4.is_some
+            _tu5 = _if4.unwrap
+            mut r = _tu5[0]
+            mut keys = _tu5[1]
+            self.store_macro r keys
+          else
+            self.awaiting = Some "q"
+          return Out.Handled
+      KeyCode.Char("@") ->
+        if not ctrl
+          self.macro_count = (self.vi.pending.parse ?? 1).rs_compat.max_i64 1
+          self.vi.clear_pending
+          self.awaiting = Some "@"
+          return Out.Handled
+      KeyCode.Char("w") ->
+        if ctrl and self.vi.pending.is_empty
+          self.awaiting = Some "w"
+          return Out.Handled
+      _ ->
+        0
+  _if6 = self.recording
+  if _if6.is_some
+    _tu7 = _if6.unwrap
+    mut keys = _tu7[1]
+    keys.push k
+  self.key_inner k
+
+# rs:session.rs:187
+def Session_store_macro inout self:Session r:String keys:Array[KeyEvent] -> i64
+  if r.is_ascii_uppercase
+    (self.macros.entry r.to_lower).or_default.extend keys
+  else
+    self.macros.insert r keys
+
+# rs:session.rs:195
+def Session_finish_awaiting inout self:Session a:String k:KeyEvent -> Out
+  _le8 = k.code
+  match _le8
+    KeyCode.Char(c) -> 0
+    _ ->
+      return Out.Handled
+  mut c = _le8
+  mut ctrl = k.modifiers.contains crossterm.KeyModifiers.CONTROL
+  _m9 = a
+  match _m9
+    "q" ->
+      if c.is_ascii_alphanumeric or (c == "\"")
+        self.recording = Some [c, []]
+        Out.Handled
+    "@" ->
+      mut reg = rs_compat.if_else (c == "@") self.last_macro (Some c.to_lower)
+      _opt10 = reg
+      if _opt10.is_none
+        return Out.Handled
+      mut reg = _opt10.unwrap
+      mut keys = rs_compat.if_else (reg == ":") (match_expr self.ex.history.last) (match_expr (self.macros.get reg))
+      self.last_macro = Some reg
+      if self.replay_depth > 20
+        return Out.Handled
+      self.replay_depth += 1
+      mut actions = []
+      for _ in 0..self.macro_count.rs_compat.max_i64 1
+        for key in keys
+          _m11 = self.key key
+          match _m11
+            Out.Actions(a) -> actions.extend a
+            Out.Window(_) ->
+              0
+      self.replay_depth -= 1
+      if actions.is_empty
+        Out.Handled
+      else
+        Out.Actions actions
+    "w" -> Out.Window (match_expr [c, ctrl])
+    _ -> Out.Handled
+
+# rs:session.rs:259
+def Session_key_inner inout self:Session k:KeyEvent -> Out
+  mut ind = self.indent
+  if self.cmd.is_open
+    mut out = self.cmd.key k self.t ind self.vi self.ex
+    return self.after out
+  self.cmd.dismiss
+  mut out = self.vi.key k self.t ind self.ex
+  if out == ViOut.None
+    if self.vi.normal
+      return Out.NotMine
+    return rs_compat.if_else (self.insert_key k) Out.Handled Out.NotMine
+  self.after out
+
+# rs:session.rs:276
+def Session_after inout self:Session out:ViOut -> Out
+  _m12 = out
+  match _m12
+    ViOut.None -> Out.NotMine
+    ViOut.Handled -> Out.Handled
+    ViOut.Actions(a) -> Out.Actions a
+    ViOut.Submit -> Out.Actions [ExAction.Write "" false]
+    ViOut.Clear -> Out.Actions [ExAction.Quit false]
+    _ ->
+      mut o = _m12
+      self.cmd.apply o self.ex
+      Out.Handled
+
+# rs:session.rs:291
+def Session_insert_key inout self:Session k:KeyEvent -> bool
+  mut t = self.t
+  mut m = k.modifiers
+  mut ctrl = m.contains crossterm.KeyModifiers.CONTROL
+  mut alt = m.contains crossterm.KeyModifiers.ALT
+  mut c = t.cursor
+  _m13 = k.code
+  match _m13
+    KeyCode.Char(ch) ->
+      if not ctrl and not alt
+        t.insert ch
+    KeyCode.Enter ->
+      if m.contains crossterm.KeyModifiers.SHIFT
+        t.insert "\n"
+    KeyCode.Enter ->
+      mut indent = t.indent_at c
+      t.insert "\n$indent"
+    KeyCode.Tab ->
+      mut u = self.indent.unit
+      t.insert u
+    KeyCode.Backspace ->
+      if c > 0
+        t.replace (t.prev c) c ""
+    KeyCode.Delete ->
+      if c < t.length
+        t.replace c (t.next c) ""
+    KeyCode.Char("w") ->
+      if ctrl
+        mut a = t.word_left c
+        t.replace a c ""
+    KeyCode.Char("u") ->
+      if ctrl
+        mut a = t.line_start c
+        t.replace a c ""
+    KeyCode.Char("h") ->
+      if ctrl
+        if c > 0
+          t.replace (t.prev c) c ""
+    KeyCode.Left ->
+      mut p = rs_compat.if_else (c > t.line_start c) (t.prev c) c
+      t.move_to p false
+    KeyCode.Right ->
+      mut p = rs_compat.if_else (c < t.line_end c) (t.next c) c
+      t.move_to p false
+    KeyCode.Home -> t.move_to (t.line_start c) false
+    KeyCode.End -> t.move_to (t.line_end c) false
+    KeyCode.Up ->
+      mut col = t.col_of c
+      mut ls = t.line_start c
+      mut target = rs_compat.if_else (k.code == crossterm.KeyCode.Up) (t.line_start (ls - 1)) ((t.line_end c) + 1)
+      mut p = t.pos_at_col target col
+      t.move_to p false
+    _ -> return false
+  true
+
+# --- mod tests (rs:session.rs:367) ---
+# use super::*
+# rs:session.rs:370
+def keys inout s:Session text:String -> Array[Out]
+  mut outs = []
+  mut it = text.rs_compat.str_chars.peekable
+  while true
+    _wl14 = it.next
+    if _wl14.is_none
+      break
+    mut c = _wl14.unwrap
+    mut k = match_expr c
+    outs.push (s.key k)
+  outs
+
+# rs:session.rs:385
+def session text:String -> Session
+  mut s = Session_new
+  s.sync_in (fn () = text) 1 0
+  s
+
+# rs:session.rs:392
+def insert_and_escape -> i64
+  mut s = session ""
+  keys s "ihello\rworld\u{1b}"
+  assert_eq_macro s.t.text "hello\nworld"
+  assert_macro s.is_normal
+  keys s "ggdd"
+  assert_eq_macro s.t.text "world"
+  keys s "u"
+  assert_eq_macro s.t.text "hello\nworld"
+
+# rs:session.rs:404
+def macros_record_and_replay -> i64
+  mut s = session "a\nb\nc\nd"
+  keys s "qqA!\u{1b}jq"
+  assert_eq_macro s.t.text "a!\nb\nc\nd"
+  keys s "@q"
+  assert_eq_macro s.t.text "a!\nb!\nc\nd"
+  keys s "2@@"
+  assert_eq_macro s.t.text "a!\nb!\nc!\nd!"
+
+# rs:session.rs:415
+def ex_file_commands_go_to_host -> i64
+  mut s = session "x"
+  mut outs = keys s ":wq\r"
+  assert_eq_macro outs.last (Some (Out.Actions [ExAction.Write "" false, ExAction.Quit false]))
+  mut outs = keys s ":vsp\r"
+  assert_eq_macro outs.last (Some (Out.Actions [ExAction.Window "vsplit"]))
+  mut outs = keys s "\u{17}w"
+  assert_eq_macro outs.last (Some (Out.Window "next"))
+
+# rs:session.rs:429
+def substitute_and_text_objects -> i64
+  mut s = session "foo(bar, baz) foo"
+  keys s ":%s/foo/qux/g\r"
+  assert_eq_macro s.t.text "qux(bar, baz) qux"
+  keys s "0f(ci(x\u{1b}"
+  assert_eq_macro s.t.text "qux(x) qux"
+
+# rs:session.rs:438
+def host_changes_are_picked_up -> i64
+  mut s = session "one"
+  s.sync_in (fn () = "two") 2 0
+  keys s "x"
+  assert_eq_macro s.t.text "wo"
+

@@ -1,0 +1,233 @@
+## Vim modal editing engine, Keymap (CUA/Vim/VSCode), Ex commands & registers (`turbine_vi`)
+import string
+import text_doc
+
+struct ExAction
+  kind: String
+  arg: String
+
+struct VimState
+  keymap: String
+  mode: String
+  cmd_line: String
+  count_buf: String
+  pending_op: String
+  yank_reg: String
+  status_note: String
+
+def vim_new keymap:String="cua" -> VimState
+  mut km = keymap.to_lower
+  if km != "vim" and km != "vscode"
+    km = "cua"
+  mut md = "CUA"
+  if km == "vim"
+    md = "NORMAL"
+  VimState {
+    keymap: km,
+    mode: md,
+    cmd_line: "",
+    count_buf: "",
+    pending_op: "",
+    yank_reg: "",
+    status_note: ""
+  }
+
+def vim_parse_keymap name:String -> String
+  low = name.trim.to_lower
+  if low == "vim" or low == "vi"
+    return "vim"
+  if low == "vscode" or low == "vs"
+    return "vscode"
+  if low == "cua" or low == "dos"
+    return "cua"
+  ""
+
+def vim_mode_badge v:VimState -> String
+  if v.keymap != "vim"
+    if v.keymap == "vscode"
+      return "VSCode"
+    return "CUA"
+  if v.mode == "INSERT"
+    return "-- INSERT --"
+  if v.mode == "VISUAL"
+    return "-- VISUAL --"
+  if v.mode == "COMMAND"
+    return ":${v.cmd_line}"
+  "-- NORMAL --"
+
+def vim_eval_ex cmd:String -> ExAction
+  t = cmd.trim
+  if t == "q" or t == "quit"
+    return ExAction { kind: "quit", arg: "" }
+  if t == "w" or t == "write"
+    return ExAction { kind: "save", arg: "" }
+  if t == "wq" or t == "x"
+    return ExAction { kind: "save_quit", arg: "" }
+  if t.starts_with "e "
+    return ExAction { kind: "open", arg: t[2:].trim }
+  if t == "bn" or t == "bnext"
+    return ExAction { kind: "next_tab", arg: "" }
+  if t == "bp" or t == "bprev"
+    return ExAction { kind: "prev_tab", arg: "" }
+  if t == "sp" or t == "split"
+    return ExAction { kind: "split", arg: "" }
+  ln = string.parse_i64 t -1
+  if ln > 0
+    return ExAction { kind: "goto_line", arg: "$ln" }
+  ExAction { kind: "unknown", arg: t }
+
+def vim_handle_key inout v:VimState inout doc:text_doc.Document key:String -> ExAction
+  if v.keymap != "vim"
+    if key == "Up"
+      text_doc.doc_move_cursor doc -1 0
+    elif key == "Down"
+      text_doc.doc_move_cursor doc 1 0
+    elif key == "Left"
+      text_doc.doc_move_cursor doc 0 -1
+    elif key == "Right"
+      text_doc.doc_move_cursor doc 0 1
+    elif key == "Home"
+      doc.cursor_col = 0
+    elif key == "End"
+      doc.cursor_col = doc.lines[doc.cursor_line].length
+    elif key == "PageUp"
+      text_doc.doc_move_cursor doc -20 0
+    elif key == "PageDown"
+      text_doc.doc_move_cursor doc 20 0
+    elif key == "Enter"
+      text_doc.doc_insert_newline doc
+    elif key == "Backspace"
+      text_doc.doc_backspace doc
+    elif key == "Delete"
+      text_doc.doc_delete_char doc
+    elif key == "Tab"
+      text_doc.doc_insert_char doc "  "
+    elif key.length == 1
+      text_doc.doc_insert_char doc key
+    return ExAction { kind: "none", arg: "" }
+
+  ## Vim mode handling
+  if key == "Esc"
+    v.mode = "NORMAL"
+    v.cmd_line = ""
+    v.pending_op = ""
+    v.count_buf = ""
+    return ExAction { kind: "none", arg: "" }
+
+  if v.mode == "COMMAND"
+    if key == "Enter"
+      act = vim_eval_ex v.cmd_line
+      v.mode = "NORMAL"
+      v.cmd_line = ""
+      return act
+    elif key == "Backspace"
+      if v.cmd_line.length > 0
+        v.cmd_line = v.cmd_line[0:(v.cmd_line.length - 1)]
+      else
+        v.mode = "NORMAL"
+    elif key.length == 1
+      v.cmd_line += key
+    return ExAction { kind: "none", arg: "" }
+
+  if v.mode == "INSERT"
+    if key == "Enter"
+      text_doc.doc_insert_newline doc
+    elif key == "Backspace"
+      text_doc.doc_backspace doc
+    elif key == "Delete"
+      text_doc.doc_delete_char doc
+    elif key == "Up"
+      text_doc.doc_move_cursor doc -1 0
+    elif key == "Down"
+      text_doc.doc_move_cursor doc 1 0
+    elif key == "Left"
+      text_doc.doc_move_cursor doc 0 -1
+    elif key == "Right"
+      text_doc.doc_move_cursor doc 0 1
+    elif key == "Tab"
+      text_doc.doc_insert_char doc "  "
+    elif key.length == 1
+      text_doc.doc_insert_char doc key
+    return ExAction { kind: "none", arg: "" }
+
+  ## NORMAL / VISUAL mode
+  if key == ":"
+    v.mode = "COMMAND"
+    v.cmd_line = ""
+    return ExAction { kind: "none", arg: "" }
+  if key == "i"
+    v.mode = "INSERT"
+    return ExAction { kind: "none", arg: "" }
+  if key == "a"
+    text_doc.doc_move_cursor doc 0 1
+    v.mode = "INSERT"
+    return ExAction { kind: "none", arg: "" }
+  if key == "A"
+    doc.cursor_col = doc.lines[doc.cursor_line].length
+    v.mode = "INSERT"
+    return ExAction { kind: "none", arg: "" }
+  if key == "I"
+    doc.cursor_col = 0
+    v.mode = "INSERT"
+    return ExAction { kind: "none", arg: "" }
+  if key == "o"
+    doc.cursor_col = doc.lines[doc.cursor_line].length
+    text_doc.doc_insert_newline doc
+    v.mode = "INSERT"
+    return ExAction { kind: "none", arg: "" }
+  if key == "v"
+    v.mode = "VISUAL"
+    return ExAction { kind: "none", arg: "" }
+  if key == "h" or key == "Left"
+    text_doc.doc_move_cursor doc 0 -1
+  elif key == "j" or key == "Down"
+    text_doc.doc_move_cursor doc 1 0
+  elif key == "k" or key == "Up"
+    text_doc.doc_move_cursor doc -1 0
+  elif key == "l" or key == "Right"
+    text_doc.doc_move_cursor doc 0 1
+  elif key == "0" or key == "Home"
+    doc.cursor_col = 0
+  elif key == "$" or key == "End"
+    doc.cursor_col = doc.lines[doc.cursor_line].length
+  elif key == "g"
+    if v.pending_op == "g"
+      doc.cursor_line = 0
+      doc.cursor_col = 0
+      v.pending_op = ""
+    else
+      v.pending_op = "g"
+    return ExAction { kind: "none", arg: "" }
+  elif key == "G"
+    doc.cursor_line = doc.lines.length - 1
+    text_doc.doc_clamp_cursor doc
+  elif key == "x"
+    text_doc.doc_delete_char doc
+  elif key == "u"
+    _ = text_doc.doc_undo doc
+  elif key == "d"
+    if v.pending_op == "d"
+      v.yank_reg = doc.lines[doc.cursor_line]
+      doc.lines.set doc.cursor_line ""
+      doc.cursor_col = 0
+      doc.dirty = true
+      v.pending_op = ""
+    else
+      v.pending_op = "d"
+    return ExAction { kind: "none", arg: "" }
+  elif key == "y"
+    if v.pending_op == "y"
+      v.yank_reg = doc.lines[doc.cursor_line]
+      v.status_note = "Yanked line"
+      v.pending_op = ""
+    else
+      v.pending_op = "y"
+    return ExAction { kind: "none", arg: "" }
+  elif key == "p"
+    if not v.yank_reg.is_empty
+      doc.cursor_col = doc.lines[doc.cursor_line].length
+      text_doc.doc_insert_newline doc
+      doc.lines.set doc.cursor_line v.yank_reg
+      doc.dirty = true
+  v.pending_op = ""
+  ExAction { kind: "none", arg: "" }

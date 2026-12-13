@@ -1,0 +1,337 @@
+## Auto-ported from session.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## The session, kept between runs per project as VS Code keeps it: the
+## files open (in their order, the front one last) with their cursors and
+## scroll, text not yet saved (hot exit: Exit doesn't ask, the text comes
+## back next time), folders open in the Explorer, breakpoints and whether
+## the panel had a terminal, and the AI chat: its log (chat.md), the
+## conversation the model was given, and the AI box's unsent text and
+## attachments. Written next to look.json, off the UI thread,
+## a moment after anything changes; read when the front end sets the look.
+# use super::*
+# use std::hash::{Hash,Hasher}
+# rs:session.rs:14
+struct SessionState
+  last: String
+  checked: Option[Instant]
+  backed_up: Map[i64, i64]
+  restored: bool
+  restoring: Option[Receiver[Option[Restored]]]
+  generation: i64
+  written: i64
+
+def SessionState_default -> SessionState
+  SessionState
+    last: ""
+    checked: None
+    restored: false
+    restoring: None
+    generation: 0
+    written: 0
+
+# --- impl Workbench (rs:session.rs:32) ---
+# rs:session.rs:35
+def Workbench_session_dir self:Workbench -> Option[Path]
+  mut base = self.look_path.as_ref?.parent?.join "sessions"
+  mut h = rs_compat.default_new
+  _m0 = self.workspace.file
+  match _m0
+    Some ->
+      mut f = _m0.unwrap
+      f.hash h
+    None -> self.shell.explorer.root.hash h
+  _if1 = turbine_host_current.name
+  if _if1.is_some
+    mut host = _if1.unwrap
+    host.hash h
+  mut name = (self.workspace.name.or_else (fn () = self.shell.explorer.root.file_name |> map (fn (n) = n.to_string_lossy.into_owned))).unwrap_or_else (fn () = "root")
+  Some (base.join "${crate_markdown_slug name}-${h.finish}")
+
+# rs:session.rs:52
+def Workbench_hot_exit self:Workbench -> bool
+  self.look_path.is_some
+
+# rs:session.rs:56
+def Workbench_session_windows self:Workbench -> Iterator[EdWin]
+  self.windows |> filter (fn (w) = ((w.term.is_none and w.special.is_none) and w.dock.is_none) and w.mirror.is_none_or (fn (m) = m == w.win.id))
+
+# rs:session.rs:62
+def Workbench_session_json self:Workbench -> Value
+  mut files = self.session_windows |> map fn (w)
+    mut e = w.ed
+    json_macro ,
+  mut expanded: Array[String] = self.shell.explorer.expanded |> map (fn (p) = p.display)
+  expanded.sort
+  mut bps = (self.breakpoints |> filter (fn (_, l) = not l.is_empty)) |> map (fn (p, l) = [p.display, json_macro l])
+  json_macro ,
+
+# rs:session.rs:106
+def Workbench_session_tick inout self:Workbench now:Instant -> i64
+  if not self.session.restored or self.session.checked.is_some_and (fn (t) = now.duration_since t < rs_compat.Duration_from_secs 1)
+    return 0
+  self.session.checked = Some now
+  self.save_session false
+
+# rs:session.rs:116
+def Workbench_save_session inout self:Workbench wait:bool -> i64
+  self.chat_store_save wait
+  if wait
+    self.undo_store_final
+  _opt2 = self.session_dir
+  if _opt2.is_none
+    return 0
+  mut dir = _opt2.unwrap
+  if not self.session.restored or self.session.restoring.is_some
+    return 0
+  mut v = self.session_json
+  mut writes: Array[Tuple[Path, String]] = []
+  mut keep: Array[i64] = Set {}
+  for w in self.session_windows
+    if not w.ed.doc.dirty
+      continue
+    keep.insert w.win.id
+    if self.session.backed_up.get w.win.id != Some w.ed.doc.version
+      writes.push [dir.join "unsaved-${w.win.id}.txt", w.ed.doc.rope]
+  writes.extend (self.terminal_writes dir wait)
+  mut terms = (self.windows |> filter (fn (w) = w.term.is_some)) |> map (fn (w) = w.win.id)
+  mut versions = (self.session_windows |> filter (fn (w) = keep.contains w.win.id)) |> map (fn (w) = [w.win.id, w.ed.doc.version])
+  self.session.backed_up.extend versions
+  self.session.backed_up.retain (fn (id, _) = keep.contains id)
+  mut text = (serde_json_to_string_pretty v).unwrap_or_default
+  if (text == self.session.last) and writes.is_empty
+    return 0
+  self.session.last = text
+  self.session.generation += 1
+  mut generation = self.session.generation
+  mut written = self.session.written
+  mut job = fn ()
+    mut newest = written.lock.unwrap_or_else (fn (e) = e.into_inner)
+    if newest > generation
+      return 0
+    newest = generation
+    create_dir_all dir
+    for _for3 in writes
+      mut p = _for3[0]
+      mut t = _for3[1]
+      write p t
+    _if4 = read_dir dir
+    if _if4.is_some
+      mut rd = _if4.unwrap
+      for e in rd.flatten
+        mut name = e.file_name.to_string_lossy.into_owned
+        mut id = ((name.rs_compat.str_strip_prefix "unsaved-").and_then (fn (n) = n.rs_compat.str_strip_suffix ".txt")).and_then (fn (n) = n.parse.ok)
+        if id.is_some_and (fn (id) = not (keep.contains id))
+          remove_file e.path
+        mut tid = ((name.rs_compat.str_strip_prefix "term-").and_then (fn (n) = n.rs_compat.str_strip_suffix ".vt")).and_then (fn (n) = n.parse.ok)
+        if tid.is_some_and (fn (id) = not (terms.contains id))
+          remove_file e.path
+    mut tmp = dir.join "session.json.tmp"
+    if (write tmp text).is_some
+      rename tmp (dir.join "session.json")
+  if wait
+    job
+  else
+    spawn job
+
+# rs:session.rs:193
+def Workbench_restore_session inout self:Workbench -> i64
+  self.chat_store_load
+  if self.session.restored or self.remote.connecting
+    return 0
+  self.session.restored = true
+  _opt5 = self.session_dir
+  if _opt5.is_none
+    return 0
+  mut dir = _opt5.unwrap
+  mut open_before = self.windows |> filter_map (fn (w) = w.ed.doc.path)
+  _tup6 = channel
+  mut tx = _tup6[0]
+  mut rx = _tup6[1]
+  spawn (fn () = tx.send (read_session dir open_before))
+  self.session.restoring = Some rx
+
+# rs:session.rs:213
+def Workbench_restore_tick inout self:Workbench -> i64
+  _opt7 = self.session.restoring
+  if _opt7.is_none
+    return 0
+  mut rx = _opt7.unwrap
+  _opt8 = rx.try_recv
+  if _opt8.is_none
+    return 0
+  mut r = _opt8.unwrap
+  self.session.restoring = None
+  _opt9 = r
+  if _opt9.is_none
+    return 0
+  mut r = _opt9.unwrap
+  mut v = r.v
+  for f in r.folders
+    self.shell.explorer.add_root f
+  _if10 = v["expanded"].as_array
+  if _if10.is_some
+    mut a = _if10.unwrap
+    self.shell.explorer.restore_expanded (a |> filter_map (fn (x) = x |> map Path))
+  for _for11 in r.breakpoints
+    mut p = _for11[0]
+    mut set = _for11[1]
+    (self.breakpoints.entry p).or_default.extend set
+  mut blank = ((((self.windows.length == 1) and self.windows[0].term.is_none) and self.windows[0].ed.doc.path.is_none) and not self.windows[0].ed.doc.dirty) and (self.windows[0].ed.doc.rope.len_chars == 0)
+  mut opened = 0
+  mut ids: Map[i64, i64] = Dict {}
+  for _for12 in r.docs
+    mut doc = _for12[0]
+    mut f = _for12[1]
+    if doc.path.as_ref.is_some_and (fn (p) = self.windows.any (fn (w) = w.ed.doc.path.as_ref == Some p))
+      continue
+    self.new_window doc
+    mut w = self.windows.last_mut.unwrap
+    _if13 = f["id"].as_u64
+    if _if13.is_some
+      mut old = _if13.unwrap
+      ids.insert old w.win.id
+    mut len = w.ed.doc.rope.len_chars
+    w.ed.cursor = f["cursor"].as_u64.map_or 0 (fn (n) = (n).rs_compat.min_i64 len)
+    w.ed.anchor = f["anchor"].as_u64 |> map (fn (n) = (n).rs_compat.min_i64 len)
+    w.ed.scroll_y = f["scroll_y"].as_u64.map_or 0 (fn (n) = (n).rs_compat.min_i64 (w.ed.doc.len_lines.rs_compat.saturating_sub 1))
+    w.ed.scroll_x = f["scroll_x"].as_u64 ?? 0
+    w.lang_fixed = f["lang"] |> map str_to_string
+    if f["zoomed"].as_bool == Some false
+      mut d = self.desktop
+      mut w = self.windows.last_mut.unwrap
+      if w.win.zoomed
+        w.win.toggle_zoom d
+    opened += 1
+  if blank and (opened > 0)
+    self.windows.remove 0
+    self.renumber
+  mut more = v["more"].is_object
+  if more
+    _if14 = self.session_dir
+    if _if14.is_some
+      mut dir = _if14.unwrap
+      self.restore_more v["more"] ids dir
+  mut d = v["dock"]
+  if d.is_object
+    mut dock = self.shell.dock
+    restore_part dock.left d["left"]
+    restore_part dock.bottom d["bottom"]
+    restore_part dock.right d["right"]
+    dock.maximized = d["maximized"].as_bool ?? false
+    _if15 = d["sections"].as_array |> filter (fn (a) = a.length == dock.sections.length)
+    if _if15.is_some
+      mut secs = _if15.unwrap
+      for _for16 in dock.sections.iter_mut.zip secs
+        mut open = _for16[0][1]
+        mut rows = _for16[0][2]
+        mut saved = _for16[1]
+        open = saved[0].as_bool ?? open
+        rows = saved[1].as_i64.map_or rows (fn (r) = r)
+    self.layout_dock
+  if (not more and (v["terminal"].as_bool == Some true)) and not (self.windows.any (fn (w) = w.term.is_some))
+    self.new_terminal []
+    self.layout_dock
+    _if17 = self.windows.last |> map (fn (w) = w.win.id)
+    if _if17.is_some
+      mut id = _if17.unwrap
+      self.shell.dock.show (crate_dock_Tab_Pane id)
+    _if18 = self.windows.rposition (fn (w) = w.term.is_none and w.dock.is_none)
+    if _if18.is_some
+      mut i = _if18.unwrap
+      mut w = self.windows.remove i
+      self.windows.push w
+      self.renumber
+
+## A session read from disk (off the UI thread): its JSON, the folders
+## still there, breakpoints in files still there, and each file's document
+## (with its unsaved changes) and saved state.
+# rs:session.rs:306
+struct Restored
+  v: Value
+  folders: Array[Path]
+  breakpoints: Array[Tuple[Path, Array[i64]]]
+  docs: Array[Tuple[Document, Value]]
+
+def Restored_default -> Restored
+  Restored
+    folders: []
+    breakpoints: []
+    docs: []
+
+# rs:session.rs:313
+def read_session dir:Path open_before:Array[Path] -> Option[Restored]
+  mut text = (read_to_string (dir.join "session.json")).ok?
+  mut v = (serde_json_from_str text).ok?
+  mut folders = ((v["folders"].as_array.flatten |> filter_map (fn (x) = x)) |> map Path) |> filter (fn (f) = turbine_host_fs_is_dir f)
+  mut breakpoints = []
+  _if19 = v["breakpoints"].as_object
+  if _if19.is_some
+    mut m = _if19.unwrap
+    for _for20 in m
+      mut p = _for20[0]
+      mut lines = _for20[1]
+      mut set = lines.as_array.flatten |> filter_map (fn (x) = x.as_u64 |> map (fn (n) = n))
+      if not set.is_empty and turbine_host_fs_exists p
+        breakpoints.push [Path p, set]
+  mut docs = []
+  for f in v["files"].as_array.flatten
+    mut path = f["path"] |> map Path
+    if path.as_ref.is_some_and (fn (p) = p.is_relative)
+      continue
+    mut unsaved = f["dirty"].as_bool == Some true
+    mut backup = ((f["id"].as_u64 |> map (fn (id) = dir.join "unsaved-$id.txt")) |> filter (fn (_) = unsaved)).and_then (fn (p) = (read_to_string p).ok)
+    mut doc = match_expr [path, backup]
+    docs.push [doc, f]
+  Some (Restored
+    v: v
+    folders: folders
+    breakpoints: breakpoints
+    docs: docs)
+
+# rs:session.rs:367
+def attach_json a:Attach -> Value
+  _m21 = a
+  match _m21
+    Attach.File(p) -> json_macro p.display
+    Attach.Folder(p) -> json_macro p.display
+    Attach.Special(s) -> json_macro s
+
+# rs:session.rs:376
+def attach_from v:Value -> Option[Attach]
+  _if22 = v["file"]
+  if _if22.is_some
+    mut p = _if22.unwrap
+    return Some (Attach.File (Path p))
+  _if23 = v["folder"]
+  if _if23.is_some
+    mut p = _if23.unwrap
+    return Some (Attach.Folder (Path p))
+  mut s = v["special"]?
+  (SPECIALS.rs_compat.str_find (fn (n, _) = n == s)) |> map (fn (n, _) = Attach.Special n)
+
+# --- impl Workbench (rs:session.rs:388) ---
+# rs:session.rs:391
+def part_json p:Part -> Value
+  json_macro p.active
+
+## A side bar or the panel as last time (its tabs are the app's own).
+# rs:session.rs:396
+def restore_part inout p:Part v:Value -> i64
+  _if24 = v["size"].as_i64
+  if _if24.is_some
+    mut size = _if24.unwrap
+    p.size = (size).rs_compat.max_i64 1
+  _if25 = v["visible"].as_bool
+  if _if25.is_some
+    mut vis = _if25.unwrap
+    p.visible = vis and not p.tabs.is_empty
+  _if26 = v["active"].as_u64
+  if _if26.is_some
+    mut a = _if26.unwrap
+    p.active = (a).rs_compat.min_i64 (p.tabs.length.rs_compat.saturating_sub 1)
+

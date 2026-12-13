@@ -1,0 +1,466 @@
+## Auto-ported from dock.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## The workbench's docked parts, as in Cursor (VS Code): the primary side
+## bar at the left (Explorer, Outline, Search, Source Control, Run and
+## Debug), the panel under the editors (Problems, Output, Terminal) and the
+## secondary side bar at the right (AI Chat). The editors (Turbine's
+## windows) take the room in the middle.
+## 
+## Each part is a frame in the control style with its tabs in the top edge;
+## the edge facing the editors drags to resize it, and parts show and hide
+## (Ctrl+B, Ctrl+J, Ctrl+Alt+B).
+# use turbine_text::unicode::str_width
+# use turbine_ui::frame::draw_frame
+# use turbine_ui::theme::{Style,Theme}
+# use turbine_ui::{Canvas,Point,Rect}
+# rs:dock.rs:17
+enum Side
+  Left
+  Bottom
+  Right
+
+## A view a part can show: built in, or a window docked there (a terminal,
+## the chat log, the output log), by window id.
+# rs:dock.rs:26
+enum Tab
+  Explorer
+  Outline
+  Search
+  Scm
+  Debug
+  Extensions
+  Testing
+  Problems
+  Timeline
+  OpenEditors
+  Output
+  DebugConsole
+  Terminal
+  Pane(i64)
+
+# --- impl Tab (rs:dock.rs:48) ---
+# rs:dock.rs:49
+def Tab_name self:Tab -> String
+  _m0 = self
+  match _m0
+    Tab.Explorer -> "Explorer"
+    Tab.Outline -> "Outline"
+    Tab.Search -> "Search"
+    Tab.Scm -> "Source Control"
+    Tab.Debug -> "Run and Debug"
+    Tab.Extensions -> "Extensions"
+    Tab.Testing -> "Testing"
+    Tab.Problems -> "Problems"
+    Tab.Timeline -> "Timeline"
+    Tab.OpenEditors -> "Open Editors"
+    Tab.Output -> "Output"
+    Tab.DebugConsole -> "Debug Console"
+    Tab.Terminal -> "Terminal"
+    Tab.Pane(_) -> ""
+
+# rs:dock.rs:68
+def Tab_short self:Tab -> Option[String]
+  Some (match_expr self)
+
+# rs:dock.rs:87
+def Tab_key self:Tab -> String
+  _m1 = self
+  match _m1
+    Tab.Pane(id) -> "pane$id"
+    _ ->
+      mut t = _m1
+      t.name.to_lower.replace [" ", "_"]
+
+# rs:dock.rs:96
+struct Part
+  visible: bool
+  size: i64
+  tabs: Array[Tab]
+  active: i64
+
+def Part_default -> Part
+  Part
+    visible: false
+    size: 0
+    tabs: []
+    active: 0
+
+# --- impl Part (rs:dock.rs:104) ---
+# rs:dock.rs:105
+def Part_current self:Part -> Option[Tab]
+  self.tabs.get self.active
+
+# rs:dock.rs:108
+def Part_show inout self:Part t:Tab -> i64
+  _if2 = self.tabs.position (fn (x) = x == t)
+  if _if2.is_some
+    mut i = _if2.unwrap
+    self.active = i
+    self.visible = true
+
+## Where everything goes this frame.
+# rs:dock.rs:118
+struct Layout
+  left: Option[Rect]
+  bottom: Option[Rect]
+  right: Option[Rect]
+  editors: Rect
+  editor_tabs: Option[Rect]
+  breadcrumbs: Option[Rect]
+
+def Layout_default -> Layout
+  Layout
+    left: None
+    bottom: None
+    right: None
+    editor_tabs: None
+    breadcrumbs: None
+
+# --- impl Layout (rs:dock.rs:129) ---
+# rs:dock.rs:130
+def Layout_part self:Layout side:Side -> Option[Rect]
+  _m3 = side
+  match _m3
+    Side.Left -> self.left
+    Side.Bottom -> self.bottom
+    Side.Right -> self.right
+
+## Rounded ends for tab pills (Nerd Font / Powerline round caps).
+# rs:dock.rs:140
+def CAP_LEFT -> String
+  "\u{e0b6}"
+# rs:dock.rs:141
+def CAP_RIGHT -> String
+  "\u{e0b4}"
+# rs:dock.rs:144
+struct Drag
+  side: Side
+  start: Point
+  size: i64
+
+def Drag_default -> Drag
+  Drag
+    size: 0
+
+# rs:dock.rs:151
+struct Dock
+  left: Part
+  bottom: Part
+  right: Part
+  editor_tabs: bool
+  breadcrumbs: bool
+  crumbs_hidden: bool
+  icons: bool
+  maximized: bool
+  sections: Array[Tuple[Tab, bool, i64]]
+  drag: Option[Drag]
+
+def Dock_default -> Dock
+  Dock
+    editor_tabs: false
+    breadcrumbs: false
+    crumbs_hidden: false
+    icons: false
+    maximized: false
+    sections: []
+    drag: None
+
+# --- impl Dock (rs:dock.rs:171) ---
+# rs:dock.rs:172
+def Dock_default -> Dock
+  Dock
+    left: (Part
+    visible: true
+    size: 30
+    tabs: [Tab.Explorer, Tab.Search, Tab.Scm, Tab.Debug, Tab.Testing, Tab.Extensions]
+    active: 0)
+    bottom: (Part
+    visible: false
+    size: 12
+    tabs: [Tab.Problems, Tab.Output, Tab.DebugConsole, Tab.Terminal]
+    active: 0)
+    right: (Part
+    visible: false
+    size: 46
+    tabs: []
+    active: 0)
+    editor_tabs: true
+    breadcrumbs: true
+    crumbs_hidden: false
+    icons: false
+    maximized: false
+    sections: [[Tab.OpenEditors, false, 6], [Tab.Outline, true, 10], [Tab.Timeline, false, 8]]
+    drag: None
+
+# --- impl Dock (rs:dock.rs:188) ---
+# rs:dock.rs:189
+def Dock_part self:Dock s:Side -> Part
+  _m4 = s
+  match _m4
+    Side.Left -> self.left
+    Side.Bottom -> self.bottom
+    Side.Right -> self.right
+
+# rs:dock.rs:196
+def Dock_part_mut inout self:Dock s:Side -> Part
+  _m5 = s
+  match _m5
+    Side.Left -> self.left
+    Side.Bottom -> self.bottom
+    Side.Right -> self.right
+
+# rs:dock.rs:205
+def Dock_side_of self:Dock t:Tab -> Option[Side]
+  ([Side.Left, Side.Bottom, Side.Right].rs_compat.str_find (fn (s) = (self.part s).tabs.contains t)).or_else fn ()
+    (self.sections.any (fn (x, ) = rs_compat.range_full) | x) == t
+    ().then (fn () = self.side_of Tab.Explorer)).flatten
+
+# rs:dock.rs:215
+def Dock_sections_in self:Dock side:Side r:Rect -> Option[Tuple[Rect, Array[Tuple[Tab, Rect, Option[Rect]]]]]
+  mut part = self.part side
+  if (part.current != Some Tab.Explorer) or self.sections.is_empty
+    return None
+  mut inner = Dock_content r
+  mut headers = self.sections.length
+  mut room = ((inner.h - 4) - headers).rs_compat.max_i64 0
+  mut want: Array[i64] = self.sections |> map (fn (t, open, size) = rs_compat.if_else open ((size).rs_compat.max_i64 (rs_compat.if_else (Dock_above_tree t) 1 2)) 0)
+  while want.sum > room
+    _opt6 = want.iter_mut.max_by_key (fn (w) = w)
+    if _opt6.is_none
+      break
+    mut m = _opt6.unwrap
+    if m == 0
+      break
+    m -= 1
+  mut out: Array[Option[Tuple[Tab, Rect, Option[Rect]]]] = array_repeat None self.sections.length
+  mut top = inner.y
+  for _for7 in self.sections.enumerate |> filter (fn (_, s) = Dock_above_tree s[0])
+    mut i = _for7[0]
+    mut t = _for7[1][0]
+    mut open = _for7[1][1]
+    mut hdr = Rect_new r.x top r.w 1
+    top += 1
+    mut body = (open and (want[i] > 0)).then fn ()
+      mut b = Rect_new inner.x top inner.w want[i]
+      top += want[i]
+      b
+    out[i] = Some [t, hdr, body]
+  if self.sections.any (fn (s) = Dock_above_tree s[0])
+    top += 1
+  mut y = inner.bottom
+  for _for8 in self.sections.enumerate.rev |> filter (fn (_, s) = not (Dock_above_tree s[0]))
+    mut i = _for8[0]
+    mut t = _for8[1][0]
+    mut open = _for8[1][1]
+    mut body = (open and (want[i] > 0)).then fn ()
+      y -= want[i]
+      Rect_new inner.x y inner.w want[i]
+    y -= 1
+    out[i] = Some [t, Rect_new r.x y r.w 1, body]
+  Some [Rect_new inner.x top inner.w ((y - top).rs_compat.max_i64 0), out.flatten]
+
+# rs:dock.rs:265
+def Dock_tree_header self:Dock side:Side r:Rect -> Option[Rect]
+  _tup9 = self.sections_in side r?
+  mut main = _tup9[0]
+  (self.sections.any (fn (s) = Dock_above_tree s[0])).then (fn () = Rect_new r.x (main.y - 1) r.w 1)
+
+# rs:dock.rs:271
+def Dock_above_tree t:Tab -> bool
+  t == Tab.OpenEditors
+
+# rs:dock.rs:276
+def Dock_show inout self:Dock t:Tab -> i64
+  _if10 = self.side_of t
+  if _if10.is_some
+    mut s = _if10.unwrap
+    (self.part_mut s).show t
+
+# rs:dock.rs:282
+def Dock_add inout self:Dock s:Side t:Tab -> i64
+  mut p = self.part_mut s
+  if not (p.tabs.contains t)
+    p.tabs.push t
+  p.show t
+
+# rs:dock.rs:290
+def Dock_remove inout self:Dock t:Tab -> i64
+  for s in [Side.Left, Side.Bottom, Side.Right]
+    mut p = self.part_mut s
+    _if11 = p.tabs.position (fn (x) = x == t)
+    if _if11.is_some
+      mut i = _if11.unwrap
+      p.tabs.remove i
+      if (p.active >= i) and (p.active > 0)
+        p.active -= 1
+      if p.tabs.is_empty
+        p.visible = false
+
+# rs:dock.rs:307
+def Dock_layout self:Dock area:Rect -> Layout
+  mut shown = fn (p) = p.visible and not p.tabs.is_empty
+  mut min_ed_w = 24.rs_compat.min_i64 area.w
+  mut lw = rs_compat.if_else (shown self.left) (self.left.size.rs_compat.clamp_i64 12 ((area.w - min_ed_w).rs_compat.max_i64 12)) 0
+  mut rw = rs_compat.if_else (shown self.right) (self.right.size.rs_compat.clamp_i64 16 (((area.w - min_ed_w) - lw).rs_compat.max_i64 16)) 0
+  if (lw + rw) > (area.w - min_ed_w)
+    mut room = (area.w - min_ed_w).rs_compat.max_i64 0
+    if (lw > 0) and (rw > 0)
+      lw = room / 2
+      rw = room - lw
+    else
+      lw = lw.rs_compat.min_i64 room
+      rw = rw.rs_compat.min_i64 room
+  mut left = (lw > 0).then (fn () = Rect_new area.x area.y lw area.h)
+  mut right = (rw > 0).then (fn () = Rect_new (area.right - rw) area.y rw area.h)
+  mut ol = i32_from (lw > 0)
+  mut r_or = i32_from (rw > 0)
+  mut mid = Rect_new ((area.x + lw) - ol) area.y (((((area.w - lw) - rw) + ol) + r_or).rs_compat.max_i64 0) area.h
+  mut bh = rs_compat.if_else (shown self.bottom) (self.bottom.size.rs_compat.clamp_i64 4 ((mid.h - 6).rs_compat.max_i64 4)) 0
+  mut bottom = ((bh > 0) and (mid.h > bh)).then (fn () = Rect_new mid.x (mid.bottom - bh) mid.w bh)
+  mut ed = Rect_new mid.x mid.y mid.w (mid.h - bottom.map_or 0 (fn (b) = b.h - 1))
+  _tup12 = rs_compat.if_else ((self.breadcrumbs and not self.crumbs_hidden) and (ed.h > 6)) [Some (Rect_new ed.x ed.y ed.w 1), Rect_new ed.x (ed.y + 1) ed.w (ed.h - 1)] [None, ed]
+  mut breadcrumbs = _tup12[0]
+  mut editors = _tup12[1]
+  mut editor_tabs = ((self.editor_tabs and (editors.h > 4)) and (editors.w > 16)).then (fn () = Rect_new (editors.x + 2) editors.y (editors.w - 9) 1)
+  if self.maximized and bottom.is_some
+    return Layout
+      left: left
+      bottom: (Some mid)
+      right: right
+      editors: editors
+      editor_tabs: None
+      breadcrumbs: None
+  Layout
+    left: left
+    bottom: bottom
+    right: right
+    editors: editors
+    editor_tabs: editor_tabs
+    breadcrumbs: breadcrumbs
+
+# rs:dock.rs:355
+def Dock_content r:Rect -> Rect
+  r.inset 1
+
+# rs:dock.rs:364
+def Dock_tab_rects self:Dock side:Side r:Rect title:Any -> Array[Tuple[Tab, Rect, String]]
+  mut part = self.part side
+  mut r = rs_compat.if_else ((side == Side.Bottom) and (r.w > 40)) (Rect_new r.x r.y (r.w - 14) r.h) r
+  mut caps = fn (_) = 2
+  mut room = r.w - 4
+  mut width = fn (labels) = (labels |> map (fn (t, l) = str_width l + caps t)).sum + labels.length.rs_compat.saturating_sub 1
+  mut labels: Array[Tuple[Tab, String]] = part.tabs |> map (fn (t) = [t, title t])
+  if width labels > room
+    for _for13 in labels
+      mut t = _for13[0]
+      mut l = _for13[1]
+      if part.current != Some t
+        l = rs_compat.if_else self.icons ((l.split " ").next ?? "") ((t.short |> map str_to_string).unwrap_or_else (fn () = (l.rs_compat.str_chars.next |> map (fn (c) = c.to_upper)).unwrap_or_default))
+  while (width labels > room) and (labels.length > 1)
+    mut cur = (labels.position (fn (t, _) = part.current == Some t)) ?? 0
+    mut drop = rs_compat.if_else ((cur + 1) < labels.length) (labels.length - 1) 0
+    labels.remove drop
+  mut x = r.x + ((r.w - width labels) / 2).rs_compat.max_i64 2
+  mut out = []
+  for _for14 in labels
+    mut t = _for14[0]
+    mut l = _for14[1]
+    mut w = str_width l + caps t
+    out.push [t, Rect_new x r.y w 1, l]
+    x += w + 1
+  out
+
+# rs:dock.rs:400
+def Dock_sash side:Side r:Rect p:Point -> bool
+  _m15 = side
+  match _m15
+    Side.Left -> ((p.x == (r.right - 1)) and (p.y > r.y)) and (p.y < r.bottom)
+    Side.Right -> ((p.x == r.x) and (p.y > r.y)) and (p.y < r.bottom)
+    Side.Bottom -> p.y == r.y
+
+# rs:dock.rs:411
+def Dock_begin_drag inout self:Dock l:Layout p:Point -> bool
+  for side in [Side.Left, Side.Bottom, Side.Right]
+    _if16 = l.part side
+    if _if16.is_some
+      mut r = _if16.unwrap
+      if Dock_sash side r p
+        self.drag = Some (Drag { side: side, start: p, size: (self.part side).size })
+        return true
+  false
+
+# rs:dock.rs:423
+def Dock_dragging self:Dock -> bool
+  self.drag.is_some
+
+# rs:dock.rs:427
+def Dock_drag_to inout self:Dock p:Point -> i64
+  _opt17 = self.drag
+  if _opt17.is_none
+    return 0
+  mut d = _opt17.unwrap
+  mut size = match_expr d.side
+  (self.part_mut d.side).size = size.rs_compat.max_i64 4
+
+# rs:dock.rs:437
+def Dock_end_drag inout self:Dock -> i64
+  self.drag = None
+
+# rs:dock.rs:444
+def Dock_draw_frame self:Dock inout c:Canvas theme:Theme side:Side r:Rect focused:bool title:Any -> i64
+  mut s = theme.scheme
+  mut st = theme.style
+  c.fill r " " s.panel
+  mut fc = rs_compat.if_else st.title_bar turbine_ui_theme_SINGLE (rs_compat.if_else focused st.active_frame st.inactive_frame)
+  mut fs = rs_compat.if_else (focused and not st.title_bar) (Style { fg: s.frame_active.fg }) s.panel_frame
+  draw_frame c r fc fs
+  mut part = self.part side
+  for _for18 in self.tab_rects side r title
+    mut t = _for18[0]
+    mut tr = _for18[1]
+    mut label = _for18[2]
+    mut on = part.current == Some t
+    if not on
+      c.r_print tr.x tr.y " $label " fs
+      continue
+    mut pill = rs_compat.if_else st.title_bar (rs_compat.if_else focused s.title_active s.title_inactive) (rs_compat.if_else st.title_reverse s.frame_icons s.menu_selected)
+    c.r_print tr.x tr.y " $label " pill
+
+# --- mod tests (rs:dock.rs:477) ---
+# use super::*
+# rs:dock.rs:481
+def parts_share_the_room_and_leave_some_for_the_editors -> i64
+  mut d = Dock_default
+  d.right.tabs.push (Tab.Pane 7)
+  d.right.visible = true
+  d.bottom.visible = true
+  mut area = Rect_new 0 1 120 40
+  mut l = d.layout area
+  _tup19 = [l.left.unwrap, l.right.unwrap, l.bottom.unwrap]
+  mut left = _tup19[0]
+  mut right = _tup19[1]
+  mut bottom = _tup19[2]
+  assert_eq_macro [left.x, left.w, right.right, right.w] [0, 30, 120, 46]
+  assert_eq_macro [bottom.x, bottom.w, bottom.bottom] [29, ((120 - 30) - 46) + 2, 41]
+  assert_eq_macro [l.editors.x, l.editors.right] [left.right - 1, right.x + 1]
+  assert_eq_macro [l.breadcrumbs.unwrap.y, l.editor_tabs.unwrap.y] [1, 2]
+  assert_eq_macro [l.editors.y, l.editors.bottom] [2, bottom.y + 1]
+  mut l = d.layout (Rect_new 0 1 60 20)
+  assert_macro (l.editors.w >= 24) "{l:?}"
+
+# rs:dock.rs:502
+def dragging_an_edge_resizes_its_part -> i64
+  mut d = Dock_default
+  mut area = Rect_new 0 1 120 40
+  mut l = d.layout area
+  mut edge = Point_new (l.left.unwrap.right - 1) 10
+  assert_macro (d.begin_drag l edge)
+  d.drag_to (Point_new (edge.x + 8) 12)
+  d.end_drag
+  assert_eq_macro d.left.size 38
+

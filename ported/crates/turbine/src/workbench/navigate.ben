@@ -1,0 +1,81 @@
+## Auto-ported from navigate.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## More of VS Code's Go menu: Next and Previous Change (the gutter's
+## changed blocks since the last commit) and Last Edit Location.
+# use super::*
+# --- impl Workbench (rs:navigate.rs:6) ---
+# rs:navigate.rs:9
+def Workbench_note_edit inout self:Workbench -> i64
+  _opt0 = self.editor_index
+  if _opt0.is_none
+    return 0
+  mut i = _opt0.unwrap
+  mut w = self.windows[i]
+  _opt1 = w.ed.doc.path
+  if _opt1.is_none
+    return 0
+  mut p = _opt1.unwrap
+  mut v = [w.win.id, w.ed.doc.version]
+  _if2 = self.edit_seen |> filter (fn (prev, _) = prev != v[0])
+  if _if2.is_some
+    _tu3 = _if2.unwrap
+    mut prev = _tu3[0]
+    if self.prefs.auto_save == "On Editor Change"
+      self.save_window prev
+  mut w = self.windows[i]
+  _m4 = self.edit_seen
+  match _m4
+    Some ->
+      _mb5 = _m4.unwrap
+      mut id = _mb5[0]
+      mut ver = _mb5[1]
+      if (id == v[0]) and (ver != v[1])
+        self.edit_place = Some [p, w.ed.cursor]
+    _ ->
+      0
+  self.edit_seen = Some v
+
+# rs:navigate.rs:29
+def Workbench_go_command inout self:Workbench cmd:String -> bool
+  _m6 = cmd
+  match _m6
+    "go.next_change" ->
+      _opt7 = self.editor_index
+      if _opt7.is_none
+        return true
+      mut i = _opt7.unwrap
+      mut ed = self.windows[i].ed
+      mut marks = ed.git_marks
+      mut starts = (0..marks.length) |> filter (fn (l) = (marks[l] != 0) and ((l == 0) or (marks[l - 1] != marks[l])))
+      if starts.is_empty
+        self.say "No changes in this file"
+        return true
+      mut line = ed.cursor_line_col[0]
+      mut to = rs_compat.if_else (cmd == "go.next_change") ((starts.rs_compat.str_find (fn (l) = l > line)) ?? starts[0]) ((starts.rev.rs_compat.str_find (fn (l) = l < line)) ?? starts.last.unwrap)
+      mut to = to.rs_compat.min_i64 (ed.doc.len_lines.rs_compat.saturating_sub 1)
+      ed.cursor = ed.doc.rope.line_to_char to
+      ed.anchor = None
+    "go.last_edit" ->
+      _opt8 = self.edit_place
+      if _opt8.is_none
+        self.say "No edit yet"
+        return true
+      _tu9 = _opt8.unwrap
+      mut p = _tu9[0]
+      mut at = _tu9[1]
+      self.nav_push
+      self.goto_file p None 0
+      _if10 = self.editor_index
+      if _if10.is_some
+        mut i = _if10.unwrap
+        mut ed = self.windows[i].ed
+        ed.cursor = at.rs_compat.min_i64 ed.doc.rope.len_chars
+        ed.anchor = None
+    _ -> return false
+  true
+
