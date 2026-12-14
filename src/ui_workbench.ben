@@ -1,4 +1,6 @@
-## Pure-BenLang BenUI Desktop Workbench (`CellView` + Hearth Liquid Glass menus, modals, shortcuts & hit-testing)
+## Pure-BenLang Authentic MS-DOS / Turbo Vision `CellView` Desktop Workbench
+## Renders a strict character-cell `Surface` grid with pixel-aligned box-drawing glyphs,
+## VGA 16-color Borland Turbo Vision palette, drop shadows, hotkeys, and cell-mapped mouse input.
 from ui import *
 import wayland
 import fs
@@ -18,9 +20,32 @@ struct HitBox
   h: i64
   action: String
 
+def _cell_w -> i64
+  9
+
+def _cell_h -> i64
+  18
+
+def _grid_cols win_w:i64 -> i64
+  mut c = win_w / _cell_w
+  if c < 20
+    c = 20
+  c
+
+def _grid_rows win_h:i64 -> i64
+  mut r = win_h / _cell_h
+  if r < 8
+    r = 8
+  r
+
 def _add_hit inout hits:Array[HitBox] x:i64 y:i64 w:i64 h:i64 action:String -> ()
   if w > 0 and h > 0 and not action.is_empty
     hits.push (HitBox { x: x, y: y, w: w, h: h, action: action })
+
+def _add_cell_hit inout hits:Array[HitBox] col:i64 row:i64 wc:i64 hr:i64 action:String -> ()
+  cw = _cell_w
+  ch = _cell_h
+  _add_hit hits (col * cw) (row * ch) (wc * cw) (hr * ch) action
 
 def ui_hit_find hits:Array[HitBox] mx:i64 my:i64 -> String
   mut i = hits.length - 1
@@ -40,1156 +65,1392 @@ def ui_hit_center hits:Array[HitBox] action:String -> Array[i64]
     i -= 1
   [-1, -1]
 
-def _clamp_u8 v:i64 -> i64
-  if v < 0
-    return 0
-  if v > 255
-    return 255
-  v
+def _rgb_eq a:surface.Rgb b:surface.Rgb -> bool
+  a.r == b.r and a.g == b.g and a.b == b.b
 
-def _draw_mono c:i64 x:i64 y:i64 txt:String px:i64 bold:bool r:i64 g:i64 b:i64 a:i64=255 -> ()
-  if not txt.is_empty
-    ui_draw_text_mono c x y txt px bold r g b a
+def _layout_cells wb:workbench.Workbench cols:i64 rows:i64 -> Array[i64]
+  ## Returns [left_c, right_c, center_x, center_c, body_y, body_r, panel_r, editor_r, code_y_row, code_rows]
+  body_y: i64 = 1
+  mut body_r = rows - 2
+  if body_r < 4
+    body_r = 4
+  mut left_c: i64 = 0
+  if wb.show_explorer and not wb.zoomed and cols >= 76
+    left_c = 26
+    if cols < 110
+      left_c = 22
+  mut right_c: i64 = 0
+  if wb.show_ai and not wb.zoomed and cols >= 100
+    right_c = 30
+    if cols < 124
+      right_c = 25
+  center_x = left_c
+  mut center_c = cols - left_c - right_c
+  if center_c < 16
+    center_c = 16
+  mut panel_r: i64 = 0
+  if wb.show_panel and not wb.zoomed and body_r >= 14
+    panel_r = 10
+    if body_r < 26
+      panel_r = 7
+  editor_r = body_r - panel_r
+  ## Inside center editor:
+  ## row body_y     : top double border ╔═[■]══ title ══1═[↑]═╗
+  ## row body_y + 1 : tab bar
+  ## row body_y + 2 : breadcrumbs bar
+  ## row body_y + 3 : first code row
+  ## row body_y + editor_r - 1 : bottom double border
+  code_y_row = body_y + 3
+  mut code_rows = editor_r - 4
+  if code_rows < 1
+    code_rows = 1
+  [left_c, right_c, center_x, center_c, body_y, body_r, panel_r, editor_r, code_y_row, code_rows]
 
-def _draw_ui c:i64 x:i64 y:i64 txt:String px:i64 bold:bool r:i64 g:i64 b:i64 a:i64=255 -> ()
-  if not txt.is_empty
-    ui_draw_text c x y txt px bold r g b a
+def _pad_right s:String w:i64 -> String
+  mut out = s
+  if out.length > w
+    return out[0:w]
+  while out.length < w
+    out += " "
+  out
 
-def _draw_pill c:i64 x:i64 y:i64 w:i64 h:i64 rad:i64 br:i64 bg:i64 bb:i64 ba:i64 sr:i64 sg:i64 sb:i64 sa:i64 hovered:bool -> ()
-  mut fill_a = ba
-  if hovered
-    fill_a = ba + 35
-    if fill_a > 255
-      fill_a = 255
-  if fill_a > 0
-    ui_fill_rect c x y w h rad br bg bb fill_a
-  if sa > 0
-    ui_stroke_rect c x y w h rad sr sg sb sa
+def _pad_left s:String w:i64 -> String
+  mut out = s
+  if out.length > w
+    return out[(out.length - w):]
+  while out.length < w
+    out = " " + out
+  out
 
-def _draw_token_line c:i64 x:i64 y:i64 max_x:i64 line:String lang:String px:i64 base_fg:surface.Rgb -> ()
+def _trunc_str s:String max_w:i64 -> String
+  if max_w <= 0
+    return ""
+  if s.length <= max_w
+    return s
+  if max_w <= 1
+    return s[0:1]
+  s[0:(max_w - 1)] + "…"
+
+def _draw_cell_title inout s:surface.Surface x:i64 y:i64 w:i64 title:String fg:surface.Rgb bg:surface.Rgb -> ()
+  if w < 6
+    return ()
+  mut t = title
+  max_t = w - 6
+  if t.length > max_t
+    t = _trunc_str t max_t
+  lbl = " $t "
+  tx = x + (w - lbl.length) / 2
+  surface.surface_put_str s tx y lbl.length lbl fg bg true
+
+def _draw_dos_button inout s:surface.Surface inout hits:Array[HitBox] x:i64 y:i64 label:String hot_idx:i64 sc:surface.ColorScheme action:String focused:bool -> i64
+  ## Classic Turbo Vision green button with yellow hotkey + 1-cell black drop shadow
+  txt = "  $label  "
+  bw = txt.length
+  mut fg = sc.button_fg
+  if focused
+    fg = sc.active_border_fg
+  surface.surface_fill_rect s x y bw 1 " " fg sc.button_bg
+  surface.surface_put_hotkey_str s (x + 2) y label.length label hot_idx fg sc.button_hotkey_fg sc.button_bg focused
+  ## 1-cell right & bottom shadow on dialog background
+  surface.surface_set s (x + bw) y "▄" sc.shadow_bg sc.dialog_bg false false
+  mut sx = x + 1
+  while sx <= x + bw
+    surface.surface_set s sx (y + 1) "▀" sc.shadow_bg sc.dialog_bg false false
+    sx += 1
+  _add_cell_hit hits x y bw 1 action
+  bw + 1
+
+def _syntax_fg kind:String sc:surface.ColorScheme -> surface.Rgb
+  if kind == "keyword"
+    return sc.syn_kw
+  if kind == "type"
+    return sc.syn_type
+  if kind == "string"
+    return sc.syn_str
+  if kind == "comment"
+    return sc.syn_cmt
+  if kind == "number"
+    return sc.syn_num
+  if kind == "fn"
+    return sc.syn_fn
+  if kind == "op"
+    return sc.syn_op
+  sc.text_fg
+
+def _draw_code_line_cells inout s:surface.Surface col0:i64 row:i64 max_c:i64 line:String lang:String sc:surface.ColorScheme is_selected:bool find_q:String -> ()
+  if max_c <= 0
+    return ()
+  mut base_bg = sc.desktop_bg
+  mut base_fg = sc.text_fg
+  if is_selected
+    base_bg = sc.sel_bg
+    base_fg = sc.desktop_bg
+  surface.surface_fill_rect s col0 row max_c 1 " " base_fg base_bg
+  if line.is_empty
+    return ()
+  if is_selected
+    surface.surface_put_str s col0 row max_c line base_fg base_bg false
+    return ()
   spans = syntax.highlight_line lang line
-  mut cx = x
   for sp in spans
-    if cx >= max_x
+    if sp.start_col >= max_c
       break
-    mut end_c = sp.end_col
-    if end_c > line.length
-      end_c = line.length
-    if sp.start_col >= end_c
+    mut ec = sp.end_col
+    if ec > line.length
+      ec = line.length
+    if sp.start_col >= ec
       continue
-    seg = line[sp.start_col:end_c]
-    seg_w = ui_measure_text_mono seg px
-    mut rr = base_fg.r
-    mut gg = base_fg.g
-    mut bb = base_fg.b
-    mut is_bold = false
-    if sp.kind == "keyword"
-      rr = 86
-      gg = 156
-      bb = 214
-      is_bold = true
-    elif sp.kind == "type"
-      rr = 78
-      gg = 201
-      bb = 176
-    elif sp.kind == "string"
-      rr = 206
-      gg = 145
-      bb = 120
-    elif sp.kind == "comment"
-      rr = 106
-      gg = 153
-      bb = 85
-    elif sp.kind == "number"
-      rr = 181
-      gg = 206
-      bb = 168
-    elif sp.kind == "fn"
-      rr = 220
-      gg = 220
-      bb = 170
-    elif sp.kind == "op"
-      rr = 168
-      gg = 176
-      bb = 192
-    if sp.kind != "ws"
-      shown = ui_elide_text seg px is_bold (max_x - cx) true
-      _draw_mono c cx y shown px is_bold rr gg bb 255
-    cx += seg_w
+    seg = line[sp.start_col:ec]
+    fg = _syntax_fg sp.kind sc
+    avail = max_c - sp.start_col
+    if avail > 0
+      surface.surface_put_str s (col0 + sp.start_col) row avail seg fg base_bg (sp.kind == "keyword")
+  ## Highlight find matches in classic black-on-yellow
+  if not find_q.is_empty
+    ql = find_q.to_lower
+    ll = line.to_lower
+    qlen = ql.length
+    mut pos: i64 = 0
+    while pos + qlen <= ll.length and pos < max_c
+      sub = ll[pos:]
+      idx = string.index_of sub ql
+      if idx < 0
+        break
+      mstart = pos + idx
+      if mstart >= max_c
+        break
+      mut mend = mstart + qlen
+      if mend > line.length
+        mend = line.length
+      if mend > max_c
+        mend = max_c
+      if mend > mstart
+        surface.surface_put_str s (col0 + mstart) row (mend - mstart) line[mstart:mend] (surface.rgb 0 0 0) (surface.rgb 255 255 85) false
+      pos = mstart + qlen
 
-def _editor_geometry wb:workbench.Workbench win_w:i64 win_h:i64 -> Array[i64]
-  top_h: i64 = 32
-  status_h: i64 = 24
-  body_y = top_h + 2
-  body_h = win_h - body_y - status_h - 2
-  mut left_w: i64 = 0
-  if wb.show_explorer and not wb.zoomed and win_w >= 720
-    left_w = 248
-    if win_w < 1050
-      left_w = 216
-  mut right_w: i64 = 0
-  if wb.show_ai and not wb.zoomed and win_w >= 900
-    right_w = 286
-    if win_w < 1100
-      right_w = 252
-  mut panel_h: i64 = 0
-  if wb.show_panel and not wb.zoomed and body_h >= 300
-    panel_h = 186
-    if body_h < 480
-      panel_h = 148
-  editor_h = body_h - panel_h - 2
-  code_y = body_y + 4 + 25 + 20
-  mut code_h = editor_h - 62
-  if code_h < 40
-    code_h = 40
-  [left_w, right_w, panel_h, editor_h, code_y, code_h]
-
-def _render_glass_menu c:i64 inout hits:Array[HitBox] m:surface.MenuDef mx:i64 my:i64 win_w:i64 win_h:i64 hover_act:String sel_idx:i64 -> ()
-  pw: i64 = 264
-  mut px = mx
-  if px + pw > win_w - 8
-    px = win_w - pw - 8
-  if px < 8
-    px = 8
-  mut ph: i64 = 16
+def _draw_menu_dropdown inout s:surface.Surface inout hits:Array[HitBox] m:surface.MenuDef mx_col:i64 cols:i64 rows:i64 sc:surface.ColorScheme hov:String sel_idx:i64 -> ()
+  ## Compute dropdown box width in cells
+  mut max_lbl: i64 = 12
+  mut max_sc: i64 = 0
   for it in m.items
-    if it.separator
-      ph += 9
-    else
-      ph += 28
-  if my + ph > win_h - 8
-    ph = win_h - my - 8
-  ## Dismiss layer starts BELOW top menu bar (y=32) so top menu bar buttons remain clickable/hoverable!
-  _add_hit hits 0 32 win_w (win_h - 32) "menu:close"
-  ## Hearth/Arbor Liquid Glass surface: shadow + translucent glass + top specular sheen + rim
-  ui_fill_shadow c px my pw ph 14 20 130
-  ui_fill_rect c px my pw ph 14 26 28 36 238
-  ui_fill_rect c (px + 14) (my + 1) (pw - 28) 1 0 255 255 255 44
-  ui_stroke_rect c px my pw ph 14 255 255 255 38
-  _add_hit hits px my pw ph "menu:noop"
+    if not it.separator
+      if it.label.length > max_lbl
+        max_lbl = it.label.length
+      if it.shortcut.length > max_sc
+        max_sc = it.shortcut.length
+  mut box_w = max_lbl + max_sc + 6
+  if max_sc == 0
+    box_w = max_lbl + 4
+  if box_w < 20
+    box_w = 20
+  if box_w > cols - 4
+    box_w = cols - 4
+  mut box_h = m.items.length + 2
+  if box_h > rows - 3
+    box_h = rows - 3
+  mut bx = mx_col
+  if bx + box_w > cols - 2
+    bx = cols - box_w - 2
+  if bx < 0
+    bx = 0
+  by: i64 = 1
 
-  mut cy = my + 8
+  ## Dismiss layer covers rows 1..rows-1 so Row 0 menu bar remains directly clickable!
+  _add_cell_hit hits 0 1 cols (rows - 1) "menu:close"
+
+  ## Draw single-line box + classic DOS drop shadow
+  surface.surface_fill_rect s bx by box_w box_h " " sc.bar_fg sc.bar_bg
+  surface.surface_draw_box s bx by box_w box_h false sc.bar_fg sc.bar_bg
+  surface.surface_draw_shadow s bx by box_w box_h sc.shadow_fg sc.shadow_bg
+  _add_cell_hit hits bx by box_w box_h "menu:noop"
+
+  mut ry = by + 1
   mut idx: i64 = 0
   for it in m.items
-    if cy + 26 > my + ph
+    if ry >= by + box_h - 1
       break
     if it.separator
-      ui_fill_rect c (px + 12) (cy + 4) (pw - 24) 1 0 255 255 255 24
-      cy += 9
+      surface.surface_set s bx ry "├" sc.bar_fg sc.bar_bg false false
+      mut cx = bx + 1
+      while cx < bx + box_w - 1
+        surface.surface_set s cx ry "─" sc.bar_fg sc.bar_bg false false
+        cx += 1
+      surface.surface_set s (bx + box_w - 1) ry "┤" sc.bar_fg sc.bar_bg false false
+      ry += 1
       idx += 1
       continue
     act = "cmd:${it.id}"
-    is_hov = hover_act == act or idx == sel_idx
-    if is_hov
-      ui_fill_rect c (px + 6) cy (pw - 12) 26 8 10 132 255 190
-    else
-      ui_fill_rect c (px + 6) cy (pw - 12) 26 8 255 255 255 6
-    _draw_ui c (px + 16) (cy + 6) it.label 13 false 242 244 248 255
+    is_sel = hov == act or idx == sel_idx
+    mut fg = sc.bar_fg
+    mut hfg = sc.menu_hotkey_fg
+    mut bg = sc.bar_bg
+    if is_sel
+      fg = sc.menu_sel_fg
+      hfg = sc.menu_sel_hotkey_fg
+      bg = sc.menu_sel_bg
+    surface.surface_fill_rect s (bx + 1) ry (box_w - 2) 1 " " fg bg
+    surface.surface_put_hotkey_str s (bx + 2) ry (box_w - 4) it.label 0 fg hfg bg false
     if not it.shortcut.is_empty
-      sw = ui_measure_text it.shortcut 11
-      _draw_ui c (px + pw - sw - 16) (cy + 7) it.shortcut 11 false 156 164 178 220
-    _add_hit hits (px + 6) cy (pw - 12) 26 act
-    cy += 28
+      sx = bx + box_w - 2 - it.shortcut.length
+      if sx > bx + 2 + it.label.length
+        surface.surface_put_str s sx ry it.shortcut.length it.shortcut fg bg false
+    _add_cell_hit hits (bx + 1) ry (box_w - 2) 1 act
+    ry += 1
     idx += 1
 
-def _render_overflow_menu c:i64 inout hits:Array[HitBox] wb:workbench.Workbench hidden_idxs:Array[i64] ox:i64 my:i64 win_w:i64 win_h:i64 hover_act:String -> ()
+def _draw_overflow_dropdown inout s:surface.Surface inout hits:Array[HitBox] wb:workbench.Workbench hidden_idxs:Array[i64] ox_col:i64 cols:i64 rows:i64 sc:surface.ColorScheme hov:String -> ()
   if hidden_idxs.length == 0
     return ()
-  pw: i64 = 176
-  mut px = ox - pw + 26
-  if px + pw > win_w - 8
-    px = win_w - pw - 8
-  if px < 8
-    px = 8
-  ph = 16 + hidden_idxs.length * 28
-  _add_hit hits 0 32 win_w (win_h - 32) "menu:close"
-  ui_fill_shadow c px my pw ph 14 20 130
-  ui_fill_rect c px my pw ph 14 26 28 36 238
-  ui_fill_rect c (px + 14) (my + 1) (pw - 28) 1 0 255 255 255 44
-  ui_stroke_rect c px my pw ph 14 255 255 255 38
-  _add_hit hits px my pw ph "menu:noop"
-  mut cy = my + 8
+  box_w: i64 = 18
+  box_h = hidden_idxs.length + 2
+  mut bx = ox_col - box_w + 3
+  if bx + box_w > cols - 2
+    bx = cols - box_w - 2
+  if bx < 0
+    bx = 0
+  by: i64 = 1
+  _add_cell_hit hits 0 1 cols (rows - 1) "menu:close"
+  surface.surface_fill_rect s bx by box_w box_h " " sc.bar_fg sc.bar_bg
+  surface.surface_draw_box s bx by box_w box_h false sc.bar_fg sc.bar_bg
+  surface.surface_draw_shadow s bx by box_w box_h sc.shadow_fg sc.shadow_bg
+  _add_cell_hit hits bx by box_w box_h "menu:noop"
+  mut ry = by + 1
   for mi in hidden_idxs
     m = wb.menus[mi]
     act = "menu:open:$mi"
-    is_hov = hover_act == act
-    if is_hov
-      ui_fill_rect c (px + 6) cy (pw - 12) 26 8 10 132 255 190
-    else
-      ui_fill_rect c (px + 6) cy (pw - 12) 26 8 255 255 255 6
-    _draw_ui c (px + 16) (cy + 6) m.label 13 false 242 244 248 255
-    _draw_ui c (px + pw - 22) (cy + 6) "▸" 12 false 160 170 190 230
-    _add_hit hits (px + 6) cy (pw - 12) 26 act
-    cy += 28
+    is_sel = hov == act
+    mut fg = sc.bar_fg
+    mut hfg = sc.menu_hotkey_fg
+    mut bg = sc.bar_bg
+    if is_sel
+      fg = sc.menu_sel_fg
+      hfg = sc.menu_sel_hotkey_fg
+      bg = sc.menu_sel_bg
+    surface.surface_fill_rect s (bx + 1) ry (box_w - 2) 1 " " fg bg
+    surface.surface_put_hotkey_str s (bx + 2) ry (box_w - 5) m.label 0 fg hfg bg false
+    surface.surface_set s (bx + box_w - 3) ry "►" fg bg false false
+    _add_cell_hit hits (bx + 1) ry (box_w - 2) 1 act
+    ry += 1
 
-def _render_popup_modal c:i64 inout hits:Array[HitBox] wb:workbench.Workbench win_w:i64 win_h:i64 hov:String -> ()
+def _draw_modal_dialog inout s:surface.Surface inout hits:Array[HitBox] wb:workbench.Workbench cols:i64 rows:i64 sc:surface.ColorScheme hov:String -> Array[i64]
+  ## Returns [cursor_col, cursor_row, cursor_active]
   pop = wb.open_popup
   if pop.is_empty
-    return ()
+    return [-1, -1, 0]
+
+  ## Dismiss layer below menu bar
+  _add_cell_hit hits 0 1 cols (rows - 1) "popup:close"
+
   if pop == "find"
-    ## Floating Find bar in upper-right of center editor
-    mut fw: i64 = 380
-    if fw > win_w - 40
-      fw = win_w - 40
-    fx = (win_w - fw) / 2
-    fy: i64 = 44
-    fh: i64 = 44
-    ui_fill_shadow c fx fy fw fh 10 14 120
-    ui_fill_rect c fx fy fw fh 10 24 28 38 244
-    ui_stroke_rect c fx fy fw fh 10 86 156 235 190
-    _add_hit hits fx fy fw fh "menu:noop"
+    mut dw: i64 = 56
+    if dw > cols - 6
+      dw = cols - 6
+    dh: i64 = 7
+    dx = (cols - dw) / 2
+    dy: i64 = 4
+    surface.surface_fill_rect s dx dy dw dh " " sc.dialog_fg sc.dialog_bg
+    surface.surface_draw_box s dx dy dw dh true sc.dialog_frame_fg sc.dialog_bg
+    surface.surface_draw_shadow s dx dy dw dh sc.shadow_fg sc.shadow_bg
+    _draw_cell_title s dx dy dw "Find" sc.dialog_frame_fg sc.dialog_bg
+    surface.surface_put_str s (dx + 2) dy 3 "[■]" sc.button_bg sc.dialog_bg false
+    _add_cell_hit hits dx dy dw dh "menu:noop"
+    _add_cell_hit hits (dx + 2) dy 3 1 "popup:close"
 
-    ui_fill_rect c (fx + 10) (fy + 8) (fw - 156) 28 6 12 14 20 255
-    ui_stroke_rect c (fx + 10) (fy + 8) (fw - 156) 28 6 68 128 210 200
-    if wb.popup_input.is_empty
-      _draw_mono c (fx + 18) (fy + 15) "Find in file..." 11 false 126 134 150 255
-    else
-      shown = ui_elide_text wb.popup_input 11 false (fw - 172) true
-      _draw_mono c (fx + 18) (fy + 15) shown 11 false 238 242 248 255
-      if ui_caret_visible
-        cw = ui_measure_text_mono shown 11
-        ui_fill_rect c (fx + 18 + cw) (fy + 13) 2 16 1 88 166 255 240
+    surface.surface_put_str s (dx + 2) (dy + 2) 12 "Text to find:" sc.dialog_fg sc.dialog_bg false
+    in_x = dx + 16
+    in_w = dw - 28
+    surface.surface_fill_rect s in_x (dy + 2) in_w 1 " " sc.input_fg sc.input_bg
+    shown = _trunc_str wb.popup_input (in_w - 1)
+    surface.surface_put_str s in_x (dy + 2) in_w shown sc.input_fg sc.input_bg false
+    mtxt = "${wb.find_match_idx}/${wb.find_match_total}"
+    surface.surface_put_str s (in_x + in_w + 1) (dy + 2) 9 mtxt sc.dialog_fg sc.dialog_bg false
 
-    cnt_s = "${wb.find_match_idx}/${wb.find_match_total}"
-    _draw_mono c (fx + fw - 138) (fy + 15) cnt_s 11 false 176 186 204 255
+    mut bx = dx + 12
+    bx += _draw_dos_button s hits bx (dy + 4) "Next" 0 sc "find:next" true
+    bx += 2
+    bx += _draw_dos_button s hits bx (dy + 4) "Prev" 0 sc "find:prev" false
+    bx += 2
+    _ = _draw_dos_button s hits bx (dy + 4) "Cancel" 0 sc "popup:close" false
+    return [in_x + shown.length, dy + 2, 1]
 
-    _draw_pill c (fx + fw - 88) (fy + 10) 24 24 6 38 44 58 210 86 98 124 140 (hov == "find:prev")
-    _draw_mono c (fx + fw - 81) (fy + 15) "▲" 10 false 220 228 242 255
-    _add_hit hits (fx + fw - 88) (fy + 10) 24 24 "find:prev"
-
-    _draw_pill c (fx + fw - 60) (fy + 10) 24 24 6 38 44 58 210 86 98 124 140 (hov == "find:next")
-    _draw_mono c (fx + fw - 53) (fy + 15) "▼" 10 false 220 228 242 255
-    _add_hit hits (fx + fw - 60) (fy + 10) 24 24 "find:next"
-
-    _draw_pill c (fx + fw - 32) (fy + 10) 24 24 6 48 50 60 210 92 98 116 140 (hov == "popup:close")
-    _draw_mono c (fx + fw - 24) (fy + 14) "×" 12 false 220 226 238 255
-    _add_hit hits (fx + fw - 32) (fy + 10) 24 24 "popup:close"
-    return ()
-
-  ## Centered glass dialog for palette / open_file / goto_line / goto_symbol / extensions
-  _add_hit hits 0 0 win_w win_h "popup:close"
-  mut mw: i64 = 520
-  if mw > win_w - 48
-    mw = win_w - 48
-  mut mh: i64 = 340
+  ## General Turbo Vision Modal Dialog (Palette, Open File, Go to Line, Go to Symbol, Extensions)
+  mut dw: i64 = 68
+  if dw > cols - 6
+    dw = cols - 6
+  mut dh: i64 = 18
   if pop == "goto_line"
-    mh = 104
-  elif pop == "extensions"
-    mh = 260
-  if mh > win_h - 80
-    mh = win_h - 80
-  mx = (win_w - mw) / 2
-  my: i64 = 56
-  ui_fill_shadow c mx my mw mh 14 22 150
-  ui_fill_rect c mx my mw mh 14 24 27 36 244
-  ui_fill_rect c (mx + 14) (my + 1) (mw - 28) 1 0 255 255 255 44
-  ui_stroke_rect c mx my mw mh 14 96 148 228 160
-  _add_hit hits mx my mw mh "menu:noop"
+    dh = 8
+  if dh > rows - 4
+    dh = rows - 4
+  dx = (cols - dw) / 2
+  mut dy = (rows - dh) / 2
+  if dy < 2
+    dy = 2
 
   mut title = "Command Palette"
-  mut placeholder = "Type a command..."
+  mut prompt = "Command:"
   if pop == "open_file"
-    title = "Open File"
-    placeholder = "Type filename or path..."
+    title = "Open a File"
+    prompt = "Name:"
   elif pop == "goto_line"
-    title = "Go to Line"
-    placeholder = "Enter line number (e.g. 42) and press Enter"
+    title = "Go to Line Number"
+    prompt = "Line:"
   elif pop == "goto_symbol"
     title = "Go to Symbol"
-    placeholder = "Filter outline symbols..."
+    prompt = "Symbol:"
   elif pop == "extensions"
     title = "Extensions (WASI)"
-    placeholder = ""
+    prompt = "Filter:"
 
-  _draw_ui c (mx + 16) (my + 12) title 13 true 232 238 248 255
-  _draw_pill c (mx + mw - 34) (my + 8) 24 22 6 44 48 58 200 84 92 110 120 (hov == "popup:close")
-  _draw_mono c (mx + mw - 26) (my + 12) "×" 12 false 216 222 234 255
-  _add_hit hits (mx + mw - 34) (my + 8) 24 22 "popup:close"
+  surface.surface_fill_rect s dx dy dw dh " " sc.dialog_fg sc.dialog_bg
+  surface.surface_draw_box s dx dy dw dh true sc.dialog_frame_fg sc.dialog_bg
+  surface.surface_draw_shadow s dx dy dw dh sc.shadow_fg sc.shadow_bg
+  _draw_cell_title s dx dy dw title sc.dialog_frame_fg sc.dialog_bg
+  surface.surface_put_str s (dx + 2) dy 3 "[■]" sc.frame_icon_fg sc.dialog_bg false
+  _add_cell_hit hits dx dy dw dh "menu:noop"
+  _add_cell_hit hits (dx + 2) dy 3 1 "popup:close"
 
-  if pop == "extensions"
-    mut ey = my + 44
-    _draw_mono c (mx + 16) ey "Directory: ~/.local/share/turbine/extensions" 11 false 148 158 176 255
-    ey += 24
-    if wb.extensions.length == 0
-      _draw_mono c (mx + 16) ey "No .wasm extensions installed yet." 12 false 186 194 210 255
-      _draw_mono c (mx + 16) (ey + 22) "Use 'turbine pack-extension CORE.wasm OUT.wasm' to package one." 11 false 136 146 164 255
-    else
-      for ext in wb.extensions
-        if ey + 24 > my + mh - 12
-          break
-        ui_fill_rect c (mx + 12) ey (mw - 24) 24 6 32 38 50 220
-        _draw_mono c (mx + 22) (ey + 5) "${ext.name}  [enabled=${ext.enabled}]" 11 false 216 226 240 255
-        ey += 28
-    return ()
-
-  ## Search / input field
-  ui_fill_rect c (mx + 14) (my + 38) (mw - 28) 30 7 12 14 20 255
-  ui_stroke_rect c (mx + 14) (my + 38) (mw - 28) 30 7 72 138 228 210
-  if wb.popup_input.is_empty
-    _draw_mono c (mx + 22) (my + 46) placeholder 11 false 126 134 150 255
-  else
-    shown = ui_elide_text wb.popup_input 11 false (mw - 48) true
-    _draw_mono c (mx + 22) (my + 46) shown 11 false 240 244 250 255
-    if ui_caret_visible
-      cw = ui_measure_text_mono shown 11
-      ui_fill_rect c (mx + 22 + cw) (my + 44) 2 16 1 88 166 255 240
+  ## Input row
+  surface.surface_put_str s (dx + 2) (dy + 2) prompt.length prompt sc.dialog_fg sc.dialog_bg false
+  in_x = dx + 3 + prompt.length
+  in_w = dw - 5 - prompt.length
+  surface.surface_fill_rect s in_x (dy + 2) in_w 1 " " sc.input_fg sc.input_bg
+  shown_in = _trunc_str wb.popup_input (in_w - 1)
+  surface.surface_put_str s in_x (dy + 2) in_w shown_in sc.input_fg sc.input_bg false
 
   if pop == "goto_line"
-    mut max_ln: i64 = 1
-    if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
-      max_ln = wb.docs[wb.active_doc].lines.length
-    _draw_ui c (mx + 16) (my + 76) "Current document has $max_ln line(s). Press Enter to jump, Esc to cancel." 11 false 150 160 178 255
-    return ()
+    mut bx = dx + (dw - 22) / 2
+    bx += _draw_dos_button s hits bx (dy + 5) "OK" 0 sc "menu:noop" true
+    bx += 2
+    _ = _draw_dos_button s hits bx (dy + 5) "Cancel" 0 sc "popup:close" false
+    return [in_x + shown_in.length, dy + 2, 1]
 
-  mut ly = my + 78
-  max_ly = my + mh - 12
-  if pop == "palette"
-    items = workbench.wb_palette_items wb wb.popup_input
-    mut idx: i64 = 0
-    while idx < items.length and ly + 26 <= max_ly
-      it = items[idx]
-      act = "cmd:${it[0]}"
-      is_sel = idx == wb.popup_sel_idx or hov == act
-      if is_sel
-        ui_fill_rect c (mx + 10) ly (mw - 20) 24 6 18 112 225 190
-      _draw_ui c (mx + 20) (ly + 5) it[1] 12 false 236 240 248 255
-      if not it[2].is_empty
-        sw = ui_measure_text it[2] 10
-        _draw_ui c (mx + mw - sw - 20) (ly + 6) it[2] 10 false 170 182 204 230
-      _add_hit hits (mx + 10) ly (mw - 20) 24 act
-      ly += 26
-      idx += 1
-  elif pop == "open_file"
-    files = workbench.wb_open_file_items wb wb.popup_input
-    mut idx: i64 = 0
-    while idx < files.length and ly + 24 <= max_ly
-      fp = files[idx]
-      act = "popup:open:$idx"
-      is_sel = idx == wb.popup_sel_idx or hov == act
-      if is_sel
-        ui_fill_rect c (mx + 10) ly (mw - 20) 22 6 18 112 225 190
-      mut rel = fp
-      if fp.starts_with "${wb.workspace_dir}/"
-        rel = fp[(wb.workspace_dir.length + 1):]
-      shown = ui_elide_text rel 11 false (mw - 40) true
-      _draw_mono c (mx + 20) (ly + 4) shown 11 false 228 234 244 255
-      _add_hit hits (mx + 10) ly (mw - 20) 22 act
-      ly += 24
-      idx += 1
-  elif pop == "goto_symbol"
-    syms = workbench.wb_symbol_items wb wb.popup_input
-    mut idx: i64 = 0
-    while idx < syms.length and ly + 24 <= max_ly
-      sym = syms[idx]
-      act = "outline:goto:${sym.line}"
-      is_sel = idx == wb.popup_sel_idx or hov == act
-      if is_sel
-        ui_fill_rect c (mx + 10) ly (mw - 20) 22 6 18 112 225 190
-      _draw_mono c (mx + 20) (ly + 4) "${sym.kind}  ${sym.name}" 11 false 228 234 244 255
-      ln_s = "Ln ${sym.line}"
-      lw = ui_measure_text_mono ln_s 11
-      _draw_mono c (mx + mw - lw - 20) (ly + 4) ln_s 11 false 156 168 190 230
-      _add_hit hits (mx + 10) ly (mw - 20) 22 act
-      ly += 24
-      idx += 1
+  ## List box in classic Borland Cyan
+  list_x = dx + 2
+  list_y = dy + 4
+  list_w = dw - 4
+  list_h = dh - 8
+  if list_h >= 2
+    surface.surface_fill_rect s list_x list_y list_w list_h " " sc.panel_fg sc.panel_bg
+    if pop == "palette"
+      items = workbench.wb_palette_items wb wb.popup_input
+      mut ri: i64 = 0
+      while ri < items.length and ri < list_h
+        it = items[ri]
+        act = "cmd:${it[0]}"
+        is_sel = ri == wb.popup_sel_idx or hov == act
+        mut rfg = sc.panel_fg
+        mut rbg = sc.panel_bg
+        if is_sel
+          rfg = sc.active_border_fg
+          rbg = sc.button_bg
+        surface.surface_fill_rect s list_x (list_y + ri) list_w 1 " " rfg rbg
+        surface.surface_put_str s (list_x + 1) (list_y + ri) (list_w - 14) it[1] rfg rbg false
+        if not it[2].is_empty
+          sx = list_x + list_w - 1 - it[2].length
+          surface.surface_put_str s sx (list_y + ri) it[2].length it[2] rfg rbg false
+        _add_cell_hit hits list_x (list_y + ri) list_w 1 act
+        ri += 1
+    elif pop == "open_file"
+      files = workbench.wb_open_file_items wb wb.popup_input
+      mut ri: i64 = 0
+      while ri < files.length and ri < list_h
+        fp = files[ri]
+        act = "popup:open:$ri"
+        is_sel = ri == wb.popup_sel_idx or hov == act
+        mut rfg = sc.panel_fg
+        mut rbg = sc.panel_bg
+        if is_sel
+          rfg = sc.active_border_fg
+          rbg = sc.button_bg
+        surface.surface_fill_rect s list_x (list_y + ri) list_w 1 " " rfg rbg
+        surface.surface_put_str s (list_x + 1) (list_y + ri) (list_w - 2) fp rfg rbg false
+        _add_cell_hit hits list_x (list_y + ri) list_w 1 act
+        ri += 1
+    elif pop == "goto_symbol"
+      syms = workbench.wb_symbol_items wb wb.popup_input
+      mut ri: i64 = 0
+      while ri < syms.length and ri < list_h
+        sym = syms[ri]
+        act = "outline:goto:${sym.line}"
+        is_sel = ri == wb.popup_sel_idx or hov == act
+        mut rfg = sc.panel_fg
+        mut rbg = sc.panel_bg
+        if is_sel
+          rfg = sc.active_border_fg
+          rbg = sc.button_bg
+        surface.surface_fill_rect s list_x (list_y + ri) list_w 1 " " rfg rbg
+        surface.surface_put_str s (list_x + 1) (list_y + ri) (list_w - 10) "${sym.kind} ${sym.name}" rfg rbg false
+        ln_s = ":${sym.line}"
+        surface.surface_put_str s (list_x + list_w - 1 - ln_s.length) (list_y + ri) ln_s.length ln_s rfg rbg false
+        _add_cell_hit hits list_x (list_y + ri) list_w 1 act
+        ri += 1
+    elif pop == "extensions"
+      if wb.extensions.length == 0
+        surface.surface_put_str s (list_x + 1) list_y (list_w - 2) "No WASI extensions installed." sc.panel_fg sc.panel_bg false
+      else
+        mut ri: i64 = 0
+        while ri < wb.extensions.length and ri < list_h
+          ext = wb.extensions[ri]
+          mut est = "disabled"
+          if ext.enabled
+            est = "enabled"
+          surface.surface_put_str s (list_x + 1) (list_y + ri) (list_w - 2) "${ext.name}  [$est]  ${ext.path}" sc.panel_fg sc.panel_bg false
+          ri += 1
 
+  ## Bottom Cancel button
+  _ = _draw_dos_button s hits (dx + dw - 14) (dy + dh - 3) "Cancel" 0 sc "popup:close" false
+  [in_x + shown_in.length, dy + 2, 1]
+
+## ============================================================================
+## Pixel-Aligned Box-Drawing, Shade & Block Glyph Rasterizer (CellView parity)
+## ============================================================================
+def _draw_special_cell c:i64 ch:String px:i64 py:i64 cw:i64 ch_h:i64 fg:surface.Rgb bg:surface.Rgb -> bool
+  mx = px + cw / 2
+  my = py + ch_h / 2
+  r = fg.r
+  g = fg.g
+  b = fg.b
+
+  ## Single-line box drawing (1px crisp pixel-aligned strokes, zero gaps across cells)
+  if ch == "─"
+    ui_fill_rect c px my cw 1 0 r g b 255
+    return true
+  if ch == "│"
+    ui_fill_rect c mx py 1 ch_h 0 r g b 255
+    return true
+  if ch == "┌"
+    ui_fill_rect c mx my (cw - (mx - px)) 1 0 r g b 255
+    ui_fill_rect c mx my 1 (ch_h - (my - py)) 0 r g b 255
+    return true
+  if ch == "┐"
+    ui_fill_rect c px my (mx - px + 1) 1 0 r g b 255
+    ui_fill_rect c mx my 1 (ch_h - (my - py)) 0 r g b 255
+    return true
+  if ch == "└"
+    ui_fill_rect c mx py 1 (my - py + 1) 0 r g b 255
+    ui_fill_rect c mx my (cw - (mx - px)) 1 0 r g b 255
+    return true
+  if ch == "┘"
+    ui_fill_rect c mx py 1 (my - py + 1) 0 r g b 255
+    ui_fill_rect c px my (mx - px + 1) 1 0 r g b 255
+    return true
+  if ch == "├"
+    ui_fill_rect c mx py 1 ch_h 0 r g b 255
+    ui_fill_rect c mx my (cw - (mx - px)) 1 0 r g b 255
+    return true
+  if ch == "┤"
+    ui_fill_rect c mx py 1 ch_h 0 r g b 255
+    ui_fill_rect c px my (mx - px + 1) 1 0 r g b 255
+    return true
+  if ch == "┬"
+    ui_fill_rect c px my cw 1 0 r g b 255
+    ui_fill_rect c mx my 1 (ch_h - (my - py)) 0 r g b 255
+    return true
+  if ch == "┴"
+    ui_fill_rect c px my cw 1 0 r g b 255
+    ui_fill_rect c mx py 1 (my - py + 1) 0 r g b 255
+    return true
+  if ch == "┼"
+    ui_fill_rect c px my cw 1 0 r g b 255
+    ui_fill_rect c mx py 1 ch_h 0 r g b 255
+    return true
+
+  ## Double-line box drawing (Turbo Vision active window & dialog frames!)
+  lx = mx - 1
+  rx = mx + 1
+  ty = my - 1
+  by = my + 1
+  if ch == "═"
+    ui_fill_rect c px ty cw 1 0 r g b 255
+    ui_fill_rect c px by cw 1 0 r g b 255
+    return true
+  if ch == "║"
+    ui_fill_rect c lx py 1 ch_h 0 r g b 255
+    ui_fill_rect c rx py 1 ch_h 0 r g b 255
+    return true
+  if ch == "╔"
+    ui_fill_rect c lx ty (px + cw - lx) 1 0 r g b 255
+    ui_fill_rect c lx ty 1 (py + ch_h - ty) 0 r g b 255
+    ui_fill_rect c rx by (px + cw - rx) 1 0 r g b 255
+    ui_fill_rect c rx by 1 (py + ch_h - by) 0 r g b 255
+    return true
+  if ch == "╗"
+    ui_fill_rect c px ty (rx - px + 1) 1 0 r g b 255
+    ui_fill_rect c rx ty 1 (py + ch_h - ty) 0 r g b 255
+    ui_fill_rect c px by (lx - px + 1) 1 0 r g b 255
+    ui_fill_rect c lx by 1 (py + ch_h - by) 0 r g b 255
+    return true
+  if ch == "╚"
+    ui_fill_rect c lx py 1 (by - py + 1) 0 r g b 255
+    ui_fill_rect c lx by (px + cw - lx) 1 0 r g b 255
+    ui_fill_rect c rx py 1 (ty - py + 1) 0 r g b 255
+    ui_fill_rect c rx ty (px + cw - rx) 1 0 r g b 255
+    return true
+  if ch == "╝"
+    ui_fill_rect c rx py 1 (by - py + 1) 0 r g b 255
+    ui_fill_rect c px by (rx - px + 1) 1 0 r g b 255
+    ui_fill_rect c lx py 1 (ty - py + 1) 0 r g b 255
+    ui_fill_rect c px ty (lx - px + 1) 1 0 r g b 255
+    return true
+  if ch == "╠"
+    ui_fill_rect c lx py 1 ch_h 0 r g b 255
+    ui_fill_rect c rx py 1 (ty - py + 1) 0 r g b 255
+    ui_fill_rect c rx by 1 (py + ch_h - by) 0 r g b 255
+    ui_fill_rect c rx ty (px + cw - rx) 1 0 r g b 255
+    ui_fill_rect c rx by (px + cw - rx) 1 0 r g b 255
+    return true
+  if ch == "╣"
+    ui_fill_rect c rx py 1 ch_h 0 r g b 255
+    ui_fill_rect c lx py 1 (ty - py + 1) 0 r g b 255
+    ui_fill_rect c lx by 1 (py + ch_h - by) 0 r g b 255
+    ui_fill_rect c px ty (lx - px + 1) 1 0 r g b 255
+    ui_fill_rect c px by (lx - px + 1) 1 0 r g b 255
+    return true
+
+  ## Classic DOS Shade & Block glyphs (desktop pattern ░, scrollbar track ▒, thumb ■, button shadow ▄▀)
+  if ch == "░"
+    ## Crisp 25% VGA light shade (4 rects per cell)
+    ui_fill_rect c (px + 1) (py + 2) 2 2 0 r g b 255
+    ui_fill_rect c (px + 5) (py + 6) 2 2 0 r g b 255
+    ui_fill_rect c (px + 1) (py + 10) 2 2 0 r g b 255
+    ui_fill_rect c (px + 5) (py + 14) 2 2 0 r g b 255
+    return true
+  if ch == "▒"
+    ## Crisp 50% VGA checkerboard dither (6 rects per cell — authentic DOS scrollbar track)
+    ui_fill_rect c (px + 1) (py + 1) 3 3 0 r g b 255
+    ui_fill_rect c (px + 5) (py + 4) 3 3 0 r g b 255
+    ui_fill_rect c (px + 1) (py + 7) 3 3 0 r g b 255
+    ui_fill_rect c (px + 5) (py + 10) 3 3 0 r g b 255
+    ui_fill_rect c (px + 1) (py + 13) 3 3 0 r g b 255
+    ui_fill_rect c (px + 5) (py + 16) 3 2 0 r g b 255
+    return true
+  if ch == "█"
+    ui_fill_rect c px py cw ch_h 0 r g b 255
+    return true
+  if ch == "▄"
+    ui_fill_rect c px my cw (ch_h - (my - py)) 0 r g b 255
+    return true
+  if ch == "▀"
+    ui_fill_rect c px py cw (my - py) 0 r g b 255
+    return true
+  if ch == "▌"
+    ui_fill_rect c px (py + 2) (cw / 2) (ch_h - 4) 0 r g b 255
+    return true
+  if ch == "▐"
+    ui_fill_rect c mx (py + 2) (cw - (mx - px)) (ch_h - 4) 0 r g b 255
+    return true
+  if ch == "■"
+    ui_fill_rect c (px + 2) (py + 5) (cw - 4) (ch_h - 10) 0 r g b 255
+    return true
+  if ch == "▲"
+    ## Crisp pixel triangle pointing up
+    ui_fill_rect c mx (py + 5) 1 2 0 r g b 255
+    ui_fill_rect c (mx - 1) (py + 7) 3 2 0 r g b 255
+    ui_fill_rect c (mx - 2) (py + 9) 5 2 0 r g b 255
+    ui_fill_rect c (mx - 3) (py + 11) 7 2 0 r g b 255
+    return true
+  if ch == "▼"
+    ## Crisp pixel triangle pointing down
+    ui_fill_rect c (mx - 3) (py + 5) 7 2 0 r g b 255
+    ui_fill_rect c (mx - 2) (py + 7) 5 2 0 r g b 255
+    ui_fill_rect c (mx - 1) (py + 9) 3 2 0 r g b 255
+    ui_fill_rect c mx (py + 11) 1 2 0 r g b 255
+    return true
+  if ch == "◄"
+    ui_fill_rect c (px + 2) (my - 1) 2 2 0 r g b 255
+    ui_fill_rect c (px + 4) (my - 2) 2 4 0 r g b 255
+    ui_fill_rect c (px + 6) (my - 3) 2 6 0 r g b 255
+    return true
+  if ch == "►"
+    ui_fill_rect c (px + 2) (my - 3) 2 6 0 r g b 255
+    ui_fill_rect c (px + 4) (my - 2) 2 4 0 r g b 255
+    ui_fill_rect c (px + 6) (my - 1) 2 2 0 r g b 255
+    return true
+  if ch == "●"
+    ui_fill_rect c (mx - 2) (my - 3) 5 6 0 r g b 255
+    ui_fill_rect c (mx - 3) (my - 2) 7 4 0 r g b 255
+    return true
+  false
+
+def _paint_surface_to_canvas c:i64 s:surface.Surface win_w:i64 win_h:i64 cur_col:i64 cur_row:i64 cur_active:bool -> ()
+  cw = _cell_w
+  ch_h = _cell_h
+  cols = s.cols
+  rows = s.rows
+
+  ## Fill entire canvas with bottom-right/edge cell background so no black fringe shows
+  if s.cells.length > 0
+    bg0 = s.cells[0].bg
+    ui_fill_rect c 0 0 win_w win_h 0 bg0.r bg0.g bg0.b 255
+  else
+    ui_fill_rect c 0 0 win_w win_h 0 0 0 0 255
+
+  ## Pass 1: Run-length coalesced cell backgrounds (fast!)
+  mut y: i64 = 0
+  while y < rows
+    py = y * ch_h
+    mut x: i64 = 0
+    while x < cols
+      cell = s.cells[y * cols + x]
+      bg = cell.bg
+      mut x1 = x + 1
+      while x1 < cols
+        nc = s.cells[y * cols + x1]
+        if not (_rgb_eq nc.bg bg)
+          break
+        x1 += 1
+      mut rw = (x1 - x) * cw
+      if x1 == cols and x * cw + rw < win_w
+        rw = win_w - x * cw
+      mut rh = ch_h
+      if y == rows - 1 and py + rh < win_h
+        rh = win_h - py
+      ui_fill_rect c (x * cw) py rw rh 0 bg.r bg.g bg.b 255
+      x = x1
+    y += 1
+
+  ## Pass 2: Box-drawing shapes, shades, and monospace text strictly aligned to cell grid
+  mut ry: i64 = 0
+  while ry < rows
+    py = ry * ch_h
+    mut rx: i64 = 0
+    while rx < cols
+      cell = s.cells[ry * cols + rx]
+      if cell.ch.is_empty or cell.ch == " "
+        rx += 1
+        continue
+      ## Coalesce horizontal box-drawing runs (─ and ═) into 1-2 rects for crisp speed
+      if cell.ch == "─" or cell.ch == "═"
+        bch = cell.ch
+        mut rx1 = rx + 1
+        while rx1 < cols
+          nc = s.cells[ry * cols + rx1]
+          if nc.ch != bch or not (_rgb_eq nc.fg cell.fg)
+            break
+          rx1 += 1
+        span_w = (rx1 - rx) * cw
+        my = py + ch_h / 2
+        if bch == "─"
+          ui_fill_rect c (rx * cw) my span_w 1 0 cell.fg.r cell.fg.g cell.fg.b 255
+        else
+          ui_fill_rect c (rx * cw) (my - 1) span_w 1 0 cell.fg.r cell.fg.g cell.fg.b 255
+          ui_fill_rect c (rx * cw) (my + 1) span_w 1 0 cell.fg.r cell.fg.g cell.fg.b 255
+        rx = rx1
+        continue
+      if _draw_special_cell c cell.ch (rx * cw) py cw ch_h cell.fg cell.bg
+        rx += 1
+        continue
+      ## Coalesce adjacent ASCII cells of identical (fg, bold) into one draw call if monospace advance matches,
+      ## OR draw per-cell strictly on the cell grid so columns NEVER drift!
+      ui_draw_text_mono c (rx * cw + 1) (py + 2) cell.ch 13 cell.bold cell.fg.r cell.fg.g cell.fg.b 255
+      if cell.underline
+        ui_fill_rect c (rx * cw) (py + ch_h - 2) cw 1 0 cell.fg.r cell.fg.g cell.fg.b 255
+      rx += 1
+    ry += 1
+
+  ## Pass 3: Classic DOS cursor (bright block/underline on active cell)
+  if cur_active and cur_col >= 0 and cur_col < cols and cur_row >= 0 and cur_row < rows and ui_caret_visible
+    cc = s.cells[cur_row * cols + cur_col]
+    cx = cur_col * cw
+    cy = cur_row * ch_h
+    ## Classic DOS 2-pixel bottom bar cursor (or bright white block)
+    ui_fill_rect c cx (cy + ch_h - 3) cw 3 0 255 255 255 255
+    _ = cc
+
+## ============================================================================
+## Main Workbench Surface Builder & Renderer
+## ============================================================================
 def render_workbench_canvas c:i64 wb:workbench.Workbench win_w:i64 win_h:i64 -> Array[HitBox]
-  mut hits: Array[HitBox] = []
+  cols = _grid_cols win_w
+  rows = _grid_rows win_h
   sc = wb.scheme
   hov = wb.hover_action
 
-  ## Derive theme-aware pane backgrounds so Turbine Dark / Turbo / QBasic / Amber all transform cleanly
-  pane_r = _clamp_u8 (sc.desktop_bg.r + 6)
-  pane_g = _clamp_u8 (sc.desktop_bg.g + 7)
-  pane_b = _clamp_u8 (sc.desktop_bg.b + 10)
-  ed_r = _clamp_u8 (sc.desktop_bg.r + 4)
-  ed_g = _clamp_u8 (sc.desktop_bg.g + 5)
-  ed_b = _clamp_u8 (sc.desktop_bg.b + 8)
-  hdr_r = _clamp_u8 (sc.desktop_bg.r + 14)
-  hdr_g = _clamp_u8 (sc.desktop_bg.g + 17)
-  hdr_b = _clamp_u8 (sc.desktop_bg.b + 24)
+  mut s = surface.surface_new cols rows
+  mut hits: Array[HitBox] = []
+  mut cur_col: i64 = -1
+  mut cur_row: i64 = -1
+  mut cur_active = false
 
-  ## 1. Clear desktop background
-  ui_clip_clear c
-  ui_fill_rect c 0 0 win_w win_h 0 sc.desktop_bg.r sc.desktop_bg.g sc.desktop_bg.b 255
+  ## Fill entire desktop with classic Turbo Vision ░ pattern
+  surface.surface_fill_rect s 0 0 cols rows "░" sc.desktop_fg sc.desktop_pat_bg
 
-  ## 2. Top Menu Bar (32px)
-  top_h: i64 = 32
-  ui_fill_rect c 0 0 win_w top_h 0 sc.bar_bg.r sc.bar_bg.g sc.bar_bg.b 255
-  ui_fill_rect c 0 (top_h - 1) win_w 1 0 42 46 56 255
+  ## --------------------------------------------------------------------------
+  ## Row 0: Classic Turbo Vision Menu Bar (BLACK on LIGHT_GRAY, RED hotkeys)
+  ## --------------------------------------------------------------------------
+  surface.surface_fill_rect s 0 0 cols 1 " " sc.bar_fg sc.bar_bg
 
-  ## Always reserve space for right layout pills + window chrome on HiDPI/narrow screens
-  rx = win_w - 196
-  mut menu_limit = rx - 6
-  if menu_limit < 120
-    menu_limit = 120
-  ## Reserve 30px for overflow chevron '»' if total menu width exceeds menu_limit
-  mut total_mw: i64 = 8
-  for m0 in wb.menus
-    total_mw += (ui_measure_text m0.label 13) + 16
-  mut has_overflow = total_mw > menu_limit
-  mut eff_limit = menu_limit
-  if has_overflow
-    eff_limit = menu_limit - 30
+  ## Right-side controls: layout toggles [▌][▄][▐] + window chrome [−][□][×] (18 cells)
+  right_ctrl_w: i64 = 19
+  right_x = cols - right_ctrl_w
+  mut menu_limit_c = right_x - 4
+  if menu_limit_c < 10
+    menu_limit_c = 10
 
-  mut mx: i64 = 8
-  mut menu_xs: Array[i64] = []
+  mut mx_c: i64 = 1
+  mut open_menu_x_col: i64 = 1
   mut hidden_menus: Array[i64] = []
+  mut overflow_x_col: i64 = -1
   mut mi: i64 = 0
   while mi < wb.menus.length
     m = wb.menus[mi]
-    tw = ui_measure_text m.label 13
-    bw = tw + 14
-    if mx + bw <= eff_limit
-      menu_xs.push mx
-      act = "menu:open:$mi"
-      is_open = wb.open_menu_idx == mi
-      is_hov = hov == act
-      if is_open
-        _draw_pill c mx 4 bw 24 7 10 132 255 155 120 185 255 180 is_hov
-      elif is_hov
-        _draw_pill c mx 4 bw 24 7 255 255 255 22 255 255 255 30 true
-      _draw_ui c (mx + 7) 9 m.label 13 (m.id == "sys") sc.bar_fg.r sc.bar_fg.g sc.bar_fg.b 255
-      _add_hit hits mx 4 bw 24 act
-      mx += bw + 2
-    else
-      menu_xs.push eff_limit
+    item_w = m.label.length + 2
+    if mx_c + item_w > menu_limit_c and mi > 1
+      if overflow_x_col < 0
+        overflow_x_col = mx_c
       hidden_menus.push mi
+      mi += 1
+      continue
+    act = "menu:open:$mi"
+    is_active = wb.open_menu_idx == mi or hov == act
+    mut fg = sc.bar_fg
+    mut hfg = sc.menu_hotkey_fg
+    mut bg = sc.bar_bg
+    if is_active
+      fg = sc.menu_sel_fg
+      hfg = sc.menu_sel_hotkey_fg
+      bg = sc.menu_sel_bg
+    surface.surface_fill_rect s mx_c 0 item_w 1 " " fg bg
+    if mi == 0
+      surface.surface_put_str s (mx_c + 1) 0 m.label.length m.label fg bg false
+    else
+      surface.surface_put_hotkey_str s (mx_c + 1) 0 m.label.length m.label 0 fg hfg bg false
+    _add_cell_hit hits mx_c 0 item_w 1 act
+    if wb.open_menu_idx == mi
+      open_menu_x_col = mx_c
+    mx_c += item_w
     mi += 1
 
-  mut overflow_x = mx
-  if hidden_menus.length > 0
-    ov_hov = hov == "menu:overflow"
-    if wb.open_overflow_menu
-      _draw_pill c overflow_x 4 26 24 7 10 132 255 155 120 185 255 180 ov_hov
-    elif ov_hov
-      _draw_pill c overflow_x 4 26 24 7 255 255 255 22 255 255 255 30 true
-    else
-      _draw_pill c overflow_x 4 26 24 7 255 255 255 12 255 255 255 20 false
-    _draw_ui c (overflow_x + 8) 8 "»" 13 true sc.bar_fg.r sc.bar_fg.g sc.bar_fg.b 255
-    _add_hit hits overflow_x 4 26 24 "menu:overflow"
-    mx = overflow_x + 28
+  ## Overflow chevron » when narrow (e.g. 640x500)
+  if hidden_menus.length > 0 and overflow_x_col >= 0
+    is_ov = wb.open_overflow_menu or hov == "menu:overflow"
+    mut ofg = sc.bar_fg
+    mut obg = sc.bar_bg
+    if is_ov
+      ofg = sc.menu_sel_fg
+      obg = sc.menu_sel_bg
+    surface.surface_put_str s overflow_x_col 0 3 " » " ofg obg false
+    _add_cell_hit hits overflow_x_col 0 3 1 "menu:overflow"
+    mx_c = overflow_x_col + 3
 
-  ## Centered window title
-  mut active_title = "Turbine"
-  if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
-    d = wb.docs[wb.active_doc]
-    mut dirty_m = ""
-    if d.dirty
-      dirty_m = "*"
-    active_title = "${d.title}${dirty_m} — Turbine"
-  ttl_w = ui_measure_text active_title 12
-  ttl_x = (win_w - ttl_w) / 2
-  if ttl_x > mx + 8 and ttl_x + ttl_w < rx - 8
-    _draw_ui c ttl_x 9 active_title 12 false sc.bar_fg.r sc.bar_fg.g sc.bar_fg.b 210
+  ## Drag gap between menus and right controls
+  if right_x > mx_c
+    _add_cell_hit hits mx_c 0 (right_x - mx_c) 1 "window:drag"
 
-  ## Drag region between menus and controls
-  if rx > mx + 4
-    _add_hit hits mx 0 (rx - mx) top_h "window:drag"
-
-  ## Right layout toggle pills [Explorer][Panel][AI] + Window Chrome (always visible!)
-  if rx >= 100
-    mut ex_bg = 38
-    mut ex_g = 42
-    mut ex_b = 50
+  ## Layout toggles [▌][▄][▐] + window chrome [−][□][×]
+  mut rx = right_x
+  if rx >= 0 and rx + 18 <= cols
+    mut exp_fg = sc.bar_fg
+    mut exp_bg = sc.bar_bg
     if wb.show_explorer
-      ex_bg = 10
-      ex_g = 122
-      ex_b = 235
-    _draw_pill c rx 5 26 22 6 ex_bg ex_g ex_b 150 90 120 170 110 (hov == "cmd:view.explorer")
-    ui_stroke_rect c (rx + 6) 10 14 12 2 228 234 244 235
-    ui_fill_rect c (rx + 7) 11 4 10 1 228 234 244 220
-    _add_hit hits rx 5 26 22 "cmd:view.explorer"
+      exp_fg = sc.active_border_fg
+      exp_bg = sc.menu_sel_bg
+    surface.surface_put_str s rx 0 3 "[▌]" exp_fg exp_bg false
+    _add_cell_hit hits rx 0 3 1 "cmd:view.explorer"
+    rx += 3
 
-    mut pn_r = 38
-    mut pn_g = 42
-    mut pn_b = 50
+    mut pan_fg = sc.bar_fg
+    mut pan_bg = sc.bar_bg
     if wb.show_panel
-      pn_r = 10
-      pn_g = 122
-      pn_b = 235
-    _draw_pill c (rx + 30) 5 26 22 6 pn_r pn_g pn_b 150 90 120 170 110 (hov == "cmd:view.panel")
-    ui_stroke_rect c (rx + 36) 10 14 12 2 228 234 244 235
-    ui_fill_rect c (rx + 37) 17 12 4 1 228 234 244 220
-    _add_hit hits (rx + 30) 5 26 22 "cmd:view.panel"
+      pan_fg = sc.active_border_fg
+      pan_bg = sc.menu_sel_bg
+    surface.surface_put_str s rx 0 3 "[▄]" pan_fg pan_bg false
+    _add_cell_hit hits rx 0 3 1 "cmd:view.panel"
+    rx += 3
 
-    mut ai_r = 38
-    mut ai_g = 42
-    mut ai_b = 50
+    mut ai_fg = sc.bar_fg
+    mut ai_bg = sc.bar_bg
     if wb.show_ai
-      ai_r = 10
-      ai_g = 122
-      ai_b = 235
-    _draw_pill c (rx + 60) 5 26 22 6 ai_r ai_g ai_b 150 90 120 170 110 (hov == "cmd:view.ai")
-    ui_stroke_rect c (rx + 66) 10 14 12 2 228 234 244 235
-    ui_fill_rect c (rx + 75) 11 4 10 1 228 234 244 220
-    _add_hit hits (rx + 60) 5 26 22 "cmd:view.ai"
+      ai_fg = sc.active_border_fg
+      ai_bg = sc.menu_sel_bg
+    surface.surface_put_str s rx 0 3 "[▐]" ai_fg ai_bg false
+    _add_cell_hit hits rx 0 3 1 "cmd:view.ai"
+    rx += 4
 
-  ## Chrome buttons: Minimize, Maximize, Close (always rendered)
-  cx0 = win_w - 96
-  _draw_pill c cx0 5 26 22 11 46 50 58 175 255 255 255 24 (hov == "window:minimize")
-  _draw_ui c (cx0 + 9) 8 "─" 12 false 210 216 226 235
-  _add_hit hits cx0 5 26 22 "window:minimize"
+    surface.surface_put_str s rx 0 3 "[_]" sc.bar_fg sc.bar_bg false
+    _add_cell_hit hits rx 0 3 1 "window:minimize"
+    rx += 3
+    surface.surface_put_str s rx 0 3 "[□]" sc.bar_fg sc.bar_bg false
+    _add_cell_hit hits rx 0 3 1 "window:maximize"
+    rx += 3
+    surface.surface_put_str s rx 0 3 "[×]" sc.menu_hotkey_fg sc.bar_bg true
+    _add_cell_hit hits rx 0 3 1 "window:close"
 
-  _draw_pill c (cx0 + 30) 5 26 22 11 46 50 58 175 255 255 255 24 (hov == "window:maximize")
-  _draw_ui c (cx0 + 39) 8 "□" 12 false 210 216 226 235
-  _add_hit hits (cx0 + 30) 5 26 22 "window:maximize"
+  ## Compute cell layout for body panes
+  lay = _layout_cells wb cols rows
+  left_c = lay[0]
+  right_c = lay[1]
+  center_x = lay[2]
+  center_c = lay[3]
+  body_y = lay[4]
+  body_r = lay[5]
+  panel_r = lay[6]
+  editor_r = lay[7]
+  code_y_row = lay[8]
+  code_rows = lay[9]
 
-  mut cl_r = 56
-  mut cl_g = 58
-  mut cl_b = 66
-  mut cl_a = 185
-  if hov == "window:close"
-    cl_r = 218
-    cl_g = 68
-    cl_b = 83
-    cl_a = 240
-  _draw_pill c (cx0 + 60) 5 26 22 11 cl_r cl_g cl_b cl_a 255 255 255 28 (hov == "window:close")
-  _draw_ui c (cx0 + 69) 8 "×" 13 true 242 244 248 255
-  _add_hit hits (cx0 + 60) 5 26 22 "window:close"
+  ## --------------------------------------------------------------------------
+  ## Left Sidebar: Explorer Tool Window (Borland Cyan, Single-Line Frame)
+  ## --------------------------------------------------------------------------
+  if left_c > 0
+    surface.surface_fill_rect s 0 body_y left_c body_r " " sc.panel_fg sc.panel_bg
+    surface.surface_draw_box s 0 body_y left_c body_r false sc.panel_frame_fg sc.panel_bg
+    _draw_cell_title s 0 body_y left_c "Explorer" sc.panel_frame_fg sc.panel_bg
+    surface.surface_put_str s 2 body_y 3 "[■]" sc.frame_icon_fg sc.panel_bg false
+    _add_cell_hit hits 2 body_y 3 1 "cmd:view.explorer"
 
-  ## 3. Body Region Geometry (shared with click/drag/scroll handlers)
-  status_h: i64 = 24
-  body_y = top_h + 2
-  body_h = win_h - body_y - status_h - 2
-  geom = _editor_geometry wb win_w win_h
-  left_w = geom[0]
-  right_w = geom[1]
-  panel_h = geom[2]
-  editor_h = geom[3]
-  center_x = left_w + 2
-  center_w = win_w - left_w - right_w - 4
+    mut ey = body_y + 1
+    end_ey = body_y + body_r - 1
+    iw = left_c - 2
 
-  ## 4. Left Explorer Sidebar
-  if left_w > 0
-    sx: i64 = 2
-    sw = left_w - 2
-    ui_fill_rect c sx body_y sw body_h 4 pane_r pane_g pane_b 255
-    ui_stroke_rect c sx body_y sw body_h 4 sc.border_fg.r sc.border_fg.g sc.border_fg.b 210
-    ui_clip_set c (sx + 2) (body_y + 2) (sw - 4) (body_h - 4)
-
-    ## Explorer Header
-    ui_fill_rect c (sx + 1) (body_y + 1) (sw - 2) 24 2 hdr_r hdr_g hdr_b 255
-    _draw_ui c (sx + 10) (body_y + 6) "Explorer" 12 true 220 226 238 255
-    _draw_pill c (sx + sw - 54) (body_y + 3) 22 18 5 40 46 58 170 90 100 120 90 (hov == "cmd:run.check")
-    _draw_mono c (sx + sw - 47) (body_y + 5) "✓" 11 true 125 215 160 255
-    _add_hit hits (sx + sw - 54) (body_y + 3) 22 18 "cmd:run.check"
-
-    _draw_pill c (sx + sw - 28) (body_y + 3) 22 18 5 40 46 58 170 90 100 120 90 (hov == "cmd:file.new")
-    _draw_mono c (sx + sw - 21) (body_y + 5) "+" 12 true 160 205 255 255
-    _add_hit hits (sx + sw - 28) (body_y + 3) 22 18 "cmd:file.new"
-
-    mut ey = body_y + 28
-    ## Open Editors section
-    mut oe_arr = "▸"
-    if wb.explorer_open_sec
-      oe_arr = "▾"
-    ui_fill_rect c (sx + 2) ey (sw - 4) 20 3 hdr_r hdr_g hdr_b 220
-    _draw_ui c (sx + 8) (ey + 3) "$oe_arr Open Editors" 11 true 172 180 198 255
-    _add_hit hits (sx + 2) ey (sw - 4) 20 "sec:open_editors"
-    ey += 22
-    if wb.explorer_open_sec
-      mut di: i64 = 0
-      while di < wb.docs.length and ey < body_y + 146
-        doc_i = wb.docs[di]
-        is_act = di == wb.active_doc
-        dact = "tab:select:$di"
-        if is_act
-          ui_fill_rect c (sx + 4) ey (sw - 8) 20 4 24 44 74 235
-        elif hov == dact
-          ui_fill_rect c (sx + 4) ey (sw - 8) 20 4 255 255 255 14
-        _draw_mono c (sx + 10) (ey + 3) "×" 11 false 140 148 164 220
-        _add_hit hits (sx + 8) ey 16 20 "tab:close:$di"
-        mut dttl = doc_i.title
-        if doc_i.dirty
-          dttl = "$dttl*"
-        dttl = ui_elide_text dttl 11 is_act (sw - 34) true
-        _draw_mono c (sx + 24) (ey + 3) dttl 11 is_act 225 230 240 255
-        _add_hit hits (sx + 24) ey (sw - 30) 20 dact
-        ey += 20
-        di += 1
-
-    ## Reserve space at bottom for Outline + Timeline
-    mut timeline_h: i64 = 24
+    ## Reserve 1 row at bottom for TIMELINE header so it's always reachable
+    mut timeline_reserve: i64 = 1
     if wb.explorer_timeline_sec
-      timeline_h = 120
-    mut outline_h: i64 = 24
-    if wb.explorer_outline_sec
-      outline_h = 128
-    if timeline_h + outline_h > body_h - 140
-      outline_h = (body_h - 140) / 2
-      timeline_h = outline_h
-    tree_max_y = body_y + body_h - outline_h - timeline_h - 6
+      timeline_reserve = 6
+      if timeline_reserve > body_r / 2
+        timeline_reserve = body_r / 2
+    files_limit_y = end_ey - timeline_reserve
 
-    ## Workspace File Tree section
-    ws_name = fs.basename wb.workspace_dir
-    mut wf_arr = "▸"
-    if wb.explorer_files_sec
-      wf_arr = "▾"
-    ui_fill_rect c (sx + 2) ey (sw - 4) 20 3 hdr_r hdr_g hdr_b 220
-    _draw_ui c (sx + 8) (ey + 3) "$wf_arr $ws_name" 11 true 172 180 198 255
-    _add_hit hits (sx + 2) ey (sw - 4) 20 "sec:files"
-    ey += 22
-    if wb.explorer_files_sec
-      mut ei = wb.sidebar_scroll_y
-      if ei < 0
-        ei = 0
-      while ei < wb.explorer_entries.length and ey + 19 <= tree_max_y
-        ent = wb.explorer_entries[ei]
-        eact = "exp:entry:$ei"
-        indent = 10 + ent.depth * 12
-        mut is_cur_f = false
-        if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
-          is_cur_f = wb.docs[wb.active_doc].path == ent.path
-        if is_cur_f
-          ui_fill_rect c (sx + 4) ey (sw - 8) 18 4 28 36 52 240
-        elif hov == eact
-          ui_fill_rect c (sx + 4) ey (sw - 8) 18 4 255 255 255 14
-        if ent.is_dir
-          mut da = "▸"
-          if ent.expanded
-            da = "▾"
-          dlbl = ui_elide_text "$da ${ent.name}" 11 true (sw - indent - 8) true
-          _draw_mono c (sx + indent) (ey + 2) dlbl 11 true 135 178 248 255
-        else
-          mut fg_r: i64 = 202
-          mut fg_g: i64 = 148
-          mut fg_b: i64 = 216
-          if not (ent.name.ends_with ".ben")
-            fg_r = 165
-            fg_g = 195
-            fg_b = 225
-          flbl = ui_elide_text "  ${ent.name}" 11 false (sw - indent - 8) true
-          _draw_mono c (sx + indent) (ey + 2) flbl 11 false fg_r fg_g fg_b 255
-        _add_hit hits (sx + 4) ey (sw - 8) 18 eact
-        ey += 19
-        ei += 1
+    ## Section 1: Open Editors
+    if ey < files_limit_y
+      mut ic = "▸"
+      if wb.explorer_open_sec
+        ic = "▾"
+      surface.surface_put_str s 1 ey iw "$ic OPEN EDITORS (${wb.docs.length})" sc.panel_frame_fg sc.panel_bg true
+      _add_cell_hit hits 1 ey iw 1 "sec:open_editors"
+      ey += 1
+      if wb.explorer_open_sec
+        mut di: i64 = 0
+        while di < wb.docs.length and ey < files_limit_y
+          doc = wb.docs[di]
+          act = "tab:select:$di"
+          is_act = di == wb.active_doc
+          mut rfg = sc.panel_fg
+          mut rbg = sc.panel_bg
+          if is_act
+            rfg = sc.active_border_fg
+            rbg = sc.button_bg
+          elif hov == act
+            rfg = sc.panel_sel_fg
+          surface.surface_fill_rect s 1 ey iw 1 " " rfg rbg
+          mut mod_m = " "
+          if doc.dirty
+            mod_m = "*"
+          surface.surface_put_str s 2 ey (iw - 2) "$mod_m${_trunc_str doc.title (iw - 3)}" rfg rbg false
+          _add_cell_hit hits 1 ey iw 1 act
+          ey += 1
+          di += 1
 
-    ## Outline section
-    mut oy = tree_max_y + 2
-    mut ol_arr = "▸"
-    if wb.explorer_outline_sec
-      ol_arr = "▾"
-    ui_fill_rect c (sx + 2) oy (sw - 4) 20 3 hdr_r hdr_g hdr_b 220
-    _draw_ui c (sx + 8) (oy + 3) "$ol_arr Outline (${wb.outline.length})" 11 true 172 180 198 255
-    _add_hit hits (sx + 2) oy (sw - 4) 20 "sec:outline"
-    oy += 22
-    ty_start = body_y + body_h - timeline_h - 2
-    if wb.explorer_outline_sec
-      mut oi: i64 = 0
-      while oi < wb.outline.length and oy + 18 <= ty_start
-        sym = wb.outline[oi]
-        oact = "outline:goto:${sym.line}"
-        if hov == oact
-          ui_fill_rect c (sx + 4) oy (sw - 8) 18 4 255 255 255 16
-        mut sr: i64 = 79
-        mut sg: i64 = 193
-        mut sb: i64 = 255
-        if sym.kind == "s"
-          sr = 78
-          sg = 201
-          sb = 176
-        _draw_mono c (sx + 10) (oy + 2) sym.kind 11 true sr sg sb 255
-        ln_s = "${sym.line}"
-        ln_w = ui_measure_text_mono ln_s 11
-        sname = ui_elide_text sym.name 11 false (sw - 44 - ln_w) true
-        _draw_mono c (sx + 24) (oy + 2) sname 11 false 216 222 232 255
-        _draw_mono c (sx + sw - 12 - ln_w) (oy + 2) ln_s 11 false 126 134 148 255
-        _add_hit hits (sx + 4) oy (sw - 8) 18 oact
-        oy += 18
-        oi += 1
+    ## Section 2: Workspace Files
+    if ey < files_limit_y
+      mut ic = "▸"
+      if wb.explorer_files_sec
+        ic = "▾"
+      ws_n = fs.basename wb.workspace_dir
+      surface.surface_put_str s 1 ey iw "$ic ${_trunc_str ws_n (iw - 2)}" sc.panel_frame_fg sc.panel_bg true
+      _add_cell_hit hits 1 ey iw 1 "sec:files"
+      ey += 1
+      if wb.explorer_files_sec
+        mut ei = wb.sidebar_scroll_y
+        if ei < 0
+          ei = 0
+        mut outline_reserve: i64 = 1
+        if wb.explorer_outline_sec and wb.outline.length > 0
+          outline_reserve = 5
+        mut file_stop = files_limit_y - outline_reserve
+        if file_stop < ey + 3
+          file_stop = files_limit_y
+        while ei < wb.explorer_entries.length and ey < file_stop
+          ent = wb.explorer_entries[ei]
+          act = "exp:entry:$ei"
+          mut rfg = sc.panel_fg
+          mut rbg = sc.panel_bg
+          if hov == act
+            rfg = sc.active_border_fg
+            rbg = sc.button_bg
+          surface.surface_fill_rect s 1 ey iw 1 " " rfg rbg
+          mut ind = ""
+          mut d_i: i64 = 0
+          while d_i < ent.depth and d_i < 3
+            ind += " "
+            d_i += 1
+          mut pfx = " "
+          if ent.is_dir
+            pfx = "▸"
+            if ent.expanded
+              pfx = "▾"
+          lbl = "${ind}${pfx} ${ent.name}"
+          surface.surface_put_str s 2 ey (iw - 1) (_trunc_str lbl (iw - 1)) rfg rbg false
+          _add_cell_hit hits 1 ey iw 1 act
+          ey += 1
+          ei += 1
 
-    ## Timeline section (collapsible + renders real git commits!)
-    mut ty = ty_start
-    mut tl_arr = "▸"
-    if wb.explorer_timeline_sec
-      tl_arr = "▾"
-    ui_fill_rect c (sx + 2) ty (sw - 4) 20 3 hdr_r hdr_g hdr_b 220
-    _draw_ui c (sx + 8) (ty + 3) "$tl_arr Timeline (${wb.timeline.length})" 11 true 172 180 198 255
-    _add_hit hits (sx + 2) ty (sw - 4) 20 "sec:timeline"
-    ty += 22
-    if wb.explorer_timeline_sec
-      mut tli: i64 = 0
-      while tli < wb.timeline.length and ty + 18 <= body_y + body_h - 4
-        cm = wb.timeline[tli]
-        cact = "timeline:show:${cm.hash}"
-        if hov == cact
-          ui_fill_rect c (sx + 4) ty (sw - 8) 18 4 255 255 255 16
-        clbl = ui_elide_text "${cm.hash} ${cm.summary}" 10 false (sw - 16) true
-        _draw_mono c (sx + 10) (ty + 3) clbl 10 false 174 196 222 255
-        _add_hit hits (sx + 4) ty (sw - 8) 18 cact
-        ty += 18
-        tli += 1
-    ui_clip_clear c
+    ## Section 3: Outline
+    if ey < files_limit_y
+      mut ic = "▸"
+      if wb.explorer_outline_sec
+        ic = "▾"
+      surface.surface_put_str s 1 ey iw "$ic OUTLINE" sc.panel_frame_fg sc.panel_bg true
+      _add_cell_hit hits 1 ey iw 1 "sec:outline"
+      ey += 1
+      if wb.explorer_outline_sec
+        mut oi: i64 = 0
+        while oi < wb.outline.length and ey < files_limit_y
+          sym = wb.outline[oi]
+          act = "outline:goto:${sym.line}"
+          mut rfg = sc.panel_fg
+          mut rbg = sc.panel_bg
+          if hov == act
+            rfg = sc.active_border_fg
+            rbg = sc.button_bg
+          surface.surface_fill_rect s 1 ey iw 1 " " rfg rbg
+          surface.surface_put_str s 2 ey (iw - 1) (_trunc_str "${sym.name}:${sym.line}" (iw - 1)) rfg rbg false
+          _add_cell_hit hits 1 ey iw 1 act
+          ey += 1
+          oi += 1
 
-  ## 5. Center Editor Pane
-  if center_w >= 200 and editor_h >= 120
-    ui_fill_rect c center_x body_y center_w editor_h 4 ed_r ed_g ed_b 255
-    ui_stroke_rect c center_x body_y center_w editor_h 4 sc.active_border_fg.r sc.active_border_fg.g sc.active_border_fg.b 225
-    ui_stroke_rect c (center_x + 2) (body_y + 2) (center_w - 4) (editor_h - 4) 3 sc.border_fg.r sc.border_fg.g sc.border_fg.b 140
-    ui_clip_set c (center_x + 3) (body_y + 3) (center_w - 6) (editor_h - 6)
+    ## Section 4: Timeline (always pinned near bottom of Explorer)
+    mut ty = end_ey - timeline_reserve
+    if ty < ey
+      ty = ey
+    if ty < end_ey
+      mut ic = "▸"
+      if wb.explorer_timeline_sec
+        ic = "▾"
+      surface.surface_put_str s 1 ty iw "$ic TIMELINE" sc.panel_frame_fg sc.panel_bg true
+      _add_cell_hit hits 1 ty iw 1 "sec:timeline"
+      ty += 1
+      if wb.explorer_timeline_sec
+        mut ci: i64 = 0
+        while ci < wb.timeline.length and ty < end_ey
+          cm = wb.timeline[ci]
+          act = "timeline:show:${cm.hash}"
+          mut rfg = sc.panel_fg
+          mut rbg = sc.panel_bg
+          if hov == act
+            rfg = sc.active_border_fg
+            rbg = sc.button_bg
+          surface.surface_fill_rect s 1 ty iw 1 " " rfg rbg
+          surface.surface_put_str s 2 ty (iw - 1) (_trunc_str "${cm.hash} ${cm.summary}" (iw - 1)) rfg rbg false
+          _add_cell_hit hits 1 ty iw 1 act
+          ty += 1
+          ci += 1
 
-    ## Editor Tab Strip
-    tab_y = body_y + 4
-    ui_fill_rect c (center_x + 3) tab_y (center_w - 6) 24 0 hdr_r hdr_g hdr_b 255
-    mut tx = center_x + 8
+  ## --------------------------------------------------------------------------
+  ## Center Editor Window (Classic Borland Blue, DOUBLE-LINE Active Frame!)
+  ## --------------------------------------------------------------------------
+  if center_c >= 10 and editor_r >= 4
+    surface.surface_fill_rect s center_x body_y center_c editor_r " " sc.text_fg sc.desktop_bg
+    surface.surface_draw_box s center_x body_y center_c editor_r true sc.active_border_fg sc.desktop_bg
+
+    ## Top border controls: [■] close, centered title, window #1, [↑] zoom
+    surface.surface_put_str s (center_x + 2) body_y 3 "[■]" sc.frame_icon_fg sc.desktop_bg false
+    _add_cell_hit hits (center_x + 2) body_y 3 1 "cmd:file.close"
+
+    mut doc_title = "Untitled"
+    mut doc_idx = wb.active_doc
+    if doc_idx >= 0 and doc_idx < wb.docs.length
+      d0 = wb.docs[doc_idx]
+      doc_title = d0.title
+      if d0.dirty
+        doc_title = "*${doc_title}"
+    _draw_cell_title s center_x body_y center_c doc_title sc.active_border_fg sc.desktop_bg
+
+    surface.surface_put_str s (center_x + center_c - 7) body_y 2 "1 " sc.active_border_fg sc.desktop_bg false
+    surface.surface_put_str s (center_x + center_c - 5) body_y 3 "[↑]" sc.frame_icon_fg sc.desktop_bg false
+    _add_cell_hit hits (center_x + center_c - 5) body_y 3 1 "cmd:window.zoom"
+
+    ## Row body_y + 1: Classic DOS Editor Tab Bar
+    tab_y = body_y + 1
+    surface.surface_fill_rect s (center_x + 1) tab_y (center_c - 2) 1 " " sc.border_fg sc.desktop_bg
+    mut tx = center_x + 1
     mut ti: i64 = 0
-    while ti < wb.docs.length and tx < center_x + center_w - 70
-      td = wb.docs[ti]
-      is_act = ti == wb.active_doc
-      mut ttl = td.title
-      if td.dirty
-        ttl = "$ttl*"
-      ttl_px = ui_measure_text_mono ttl 11
-      tw = ttl_px + 28
-      tact = "tab:select:$ti"
-      if is_act
-        _draw_pill c tx (tab_y + 1) tw 21 6 24 34 52 245 72 132 215 190 (hov == tact)
-        ui_fill_rect c (tx + 6) (tab_y + 1) (tw - 12) 2 1 56 152 255 255
-      else
-        _draw_pill c tx (tab_y + 1) tw 21 6 20 22 30 160 56 62 76 110 (hov == tact)
-      _draw_mono c (tx + 8) (tab_y + 5) ttl 11 is_act 232 236 244 255
-      _add_hit hits tx (tab_y + 1) (tw - 16) 21 tact
-      _draw_mono c (tx + tw - 14) (tab_y + 4) "×" 11 false 156 164 180 230
-      _add_hit hits (tx + tw - 16) (tab_y + 1) 16 21 "tab:close:$ti"
-      tx += tw + 4
+    while ti < wb.docs.length and tx < center_x + center_c - 4
+      d = wb.docs[ti]
+      is_cur = ti == wb.active_doc
+      mut tfg = sc.border_fg
+      mut tbg = sc.desktop_bg
+      if is_cur
+        tfg = sc.tab_active_fg
+        tbg = sc.tab_active_bg
+      mut lbl = " ${d.title} "
+      if d.dirty
+        lbl = " *${d.title} "
+      if tx + lbl.length + 2 >= center_x + center_c - 1
+        break
+      surface.surface_put_str s tx tab_y lbl.length lbl tfg tbg is_cur
+      _add_cell_hit hits tx tab_y lbl.length 1 "tab:select:$ti"
+      surface.surface_put_str s (tx + lbl.length) tab_y 2 "× " tfg tbg false
+      _add_cell_hit hits (tx + lbl.length) tab_y 2 1 "tab:close:$ti"
+      tx += lbl.length + 2
+      if tx < center_x + center_c - 2
+        surface.surface_set s tx tab_y "│" sc.border_fg sc.desktop_bg false false
+        tx += 1
       ti += 1
 
-    ## Zoom button [↕]
-    zx = center_x + center_w - 36
-    _draw_pill c zx (tab_y + 1) 28 21 6 38 42 52 180 96 112 140 130 (hov == "cmd:window.zoom")
-    _draw_mono c (zx + 5) (tab_y + 4) "[↕]" 11 false 200 210 228 255
-    _add_hit hits zx (tab_y + 1) 28 21 "cmd:window.zoom"
+    ## Row body_y + 2: Breadcrumbs Bar (Borland Cyan)
+    crumb_y = body_y + 2
+    surface.surface_fill_rect s (center_x + 1) crumb_y (center_c - 2) 1 " " sc.crumbs_fg sc.crumbs_bg
+    if doc_idx >= 0 and doc_idx < wb.docs.length
+      d = wb.docs[doc_idx]
+      ws_b = fs.basename wb.workspace_dir
+      crumb_s = " $ws_b › ${d.title} "
+      surface.surface_put_str s (center_x + 1) crumb_y (center_c - 3) crumb_s sc.crumbs_last_fg sc.crumbs_bg false
+      if not wb.blame_line.is_empty and center_c > crumb_s.length + 14
+        bl = _trunc_str wb.blame_line (center_c - crumb_s.length - 4)
+        surface.surface_put_str s (center_x + center_c - 2 - bl.length) crumb_y bl.length bl sc.crumbs_fg sc.crumbs_bg false
 
-    ## Breadcrumbs + Code Area
-    if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
-      doc = wb.docs[wb.active_doc]
-      bc_y = tab_y + 25
-      ui_fill_rect c (center_x + 3) bc_y (center_w - 6) 18 0 pane_r pane_g pane_b 255
-      mut bc_txt = "${fs.basename wb.workspace_dir}  ›  ${doc.title}"
-      if wb.outline.length > 0
-        bc_txt = "$bc_txt  ›  ${wb.outline[0].kind} ${wb.outline[0].name}"
-      _draw_mono c (center_x + 12) (bc_y + 2) (ui_elide_text bc_txt 11 false (center_w - 24) true) 11 false 138 148 166 255
-
-      code_y = bc_y + 20
-      code_h = editor_h - 62
-      mut minimap_w: i64 = 64
-      if center_w < 460
-        minimap_w = 0
-      sb_w: i64 = 12
-      code_right = center_x + center_w - minimap_w - sb_w - 6
-      gutter_w: i64 = 48
-      text_x = center_x + gutter_w + 4
-      line_h: i64 = 17
-      char_w: i64 = 7
-      vis_lines = code_h / line_h
-
-      ## 80-col vertical guide
-      guide_x = text_x + 80 * char_w
-      if guide_x < code_right
-        ui_fill_rect c guide_x code_y 1 code_h 0 255 255 255 20
-
-      sel_b = text_doc.doc_sel_bounds doc
+    ## Code lines + gutter + classic Turbo Vision scrollbar (▲ ▒ ■ ▒ ▼)
+    if doc_idx >= 0 and doc_idx < wb.docs.length
+      doc = wb.docs[doc_idx]
+      gutter_w: i64 = 6
+      code_x = center_x + 1 + gutter_w
+      code_w = center_c - 2 - gutter_w
       mut ly: i64 = 0
-      while ly < vis_lines
+      while ly < code_rows
+        row = code_y_row + ly
         li = wb.editor_scroll_y + ly
-        if li >= doc.lines.length
-          break
-        ry = code_y + ly * line_h
-        is_cur = li == doc.cursor_line
-        if is_cur
-          ui_fill_rect c (center_x + 4) ry (code_right - center_x - 4) line_h 2 255 255 255 16
-        ## Selection highlight
-        if doc.sel_active and li >= sel_b[0] and li <= sel_b[2]
-          ln_str = doc.lines[li]
-          mut sc0: i64 = 0
-          mut ec0 = ln_str.length
-          if li == sel_b[0]
-            sc0 = sel_b[1]
-          if li == sel_b[2]
-            ec0 = sel_b[3]
-          if sc0 > ln_str.length
-            sc0 = ln_str.length
-          if ec0 > ln_str.length
-            ec0 = ln_str.length
-          if ec0 > sc0 or li < sel_b[2]
-            sx0 = text_x + (ui_measure_text_mono ln_str[0:sc0] 12)
-            mut sw0 = (ui_measure_text_mono ln_str[sc0:ec0] 12)
-            if sw0 < 8
-              sw0 = 8
-            if sx0 + sw0 > code_right
-              sw0 = code_right - sx0
-            if sw0 > 0
-              ui_fill_rect c sx0 ry sw0 line_h 2 sc.sel_bg.r sc.sel_bg.g sc.sel_bg.b 210
-        ## Breakpoint indicator & gutter click target
-        if text_doc.doc_has_breakpoint doc li
-          ui_fill_rect c (center_x + 8) (ry + 4) 7 7 3 228 72 82 255
-        _add_hit hits (center_x + 4) ry gutter_w line_h "editor:bp:$li"
+        if li < doc.lines.length
+          ## Breakpoint + Line number gutter
+          has_bp = text_doc.doc_has_breakpoint doc li
+          if has_bp
+            surface.surface_set s (center_x + 1) row "●" (surface.rgb 255 255 255) (surface.rgb 170 0 0) false false
+          else
+            surface.surface_set s (center_x + 1) row " " sc.gutter_fg sc.desktop_bg false false
+          lnum = _pad_left "${li + 1}" 4
+          surface.surface_put_str s (center_x + 2) row 4 lnum sc.gutter_fg sc.desktop_bg false
+          surface.surface_set s (center_x + 6) row " " sc.gutter_fg sc.desktop_bg false false
+          _add_cell_hit hits (center_x + 1) row gutter_w 1 "editor:bp:$li"
 
-        lnum = "${li + 1}"
-        mut nr: i64 = 96
-        mut ng: i64 = 104
-        mut nb: i64 = 120
-        if is_cur
-          nr = 228
-          ng = 232
-          nb = 242
-        _draw_mono c (center_x + gutter_w - (ui_measure_text_mono lnum 12) - 6) (ry + 2) lnum 12 is_cur nr ng nb 255
-        _draw_token_line c text_x (ry + 2) code_right doc.lines[li] doc.language 12 sc.text_fg
-        if is_cur
-          ## Cursor caret + inline git blame
-          before_cur = doc.lines[li][0:doc.cursor_col]
-          caret_x = text_x + (ui_measure_text_mono before_cur 12)
-          if caret_x < code_right and (wb.focus_target != "editor" or ui_caret_visible)
-            ui_fill_rect c caret_x (ry + 1) 2 (line_h - 2) 1 88 166 255 245
-          if not wb.blame_line.is_empty
-            line_px = ui_measure_text_mono doc.lines[li] 12
-            blame_x = text_x + line_px + 20
-            if blame_x + 80 < code_right
-              _draw_mono c blame_x (ry + 2) (ui_elide_text wb.blame_line 11 false (code_right - blame_x - 6) true) 11 false 92 100 116 220
-        _add_hit hits text_x ry (code_right - text_x) line_h "editor:line:$li"
+          ## Code text
+          mut is_sel_line = false
+          if doc.sel_active
+            mut s0 = doc.sel_anchor_line
+            mut s1 = doc.cursor_line
+            if s0 > s1
+              tmp = s0
+              s0 = s1
+              s1 = tmp
+            if li >= s0 and li <= s1
+              is_sel_line = true
+          _draw_code_line_cells s code_x row code_w doc.lines[li] doc.language sc is_sel_line wb.find_query
+          _add_cell_hit hits code_x row code_w 1 "editor:line:$li"
+
+          ## Track active editor cursor
+          if wb.focus_target == "editor" and wb.open_popup.is_empty and wb.open_menu_idx < 0 and li == doc.cursor_line
+            cur_col = code_x + doc.cursor_col
+            if cur_col >= code_x + code_w
+              cur_col = code_x + code_w - 1
+            cur_row = row
+            cur_active = true
+        else
+          surface.surface_put_str s (center_x + 2) row 4 "   ~" sc.gutter_fg sc.desktop_bg false
         ly += 1
 
-      ## Minimap on right of editor (clickable to jump!)
-      mut total_l = doc.lines.length
-      if total_l < 1
-        total_l = 1
-      if minimap_w > 0
-        mm_x = code_right + 2
-        ui_fill_rect c mm_x code_y minimap_w code_h 0 10 12 16 255
-        mut mmi: i64 = 0
-        max_mm = code_h / 3
-        while mmi < max_mm and mmi < doc.lines.length
-          ml = doc.lines[mmi]
-          mut mw = ml.length / 2
-          if mw > minimap_w - 8
-            mw = minimap_w - 8
-          if mw > 0
-            ui_fill_rect c (mm_x + 4) (code_y + mmi * 3) mw 2 0 120 146 185 170
-          mmi += 1
-        vp_y = code_y + (wb.editor_scroll_y * 3)
-        mut vp_h = vis_lines * 3
-        if vp_y + vp_h > code_y + code_h
-          vp_h = (code_y + code_h) - vp_y
-        if vp_h > 4
-          ui_fill_rect c mm_x vp_y minimap_w vp_h 2 255 255 255 20
-        _add_hit hits mm_x code_y minimap_w code_h "editor:minimap"
+      ## Classic Turbo Vision Vertical Scrollbar embedded in right frame edge (▲ ▒ ■ ▒ ▼)
+      sb_x = center_x + center_c - 1
+      if code_rows >= 3
+        surface.surface_set s sb_x code_y_row "▲" sc.scroll_fg sc.scroll_bg false false
+        _add_cell_hit hits sb_x code_y_row 1 1 "editor:scroll_up"
+        track_top = code_y_row + 1
+        track_len = code_rows - 2
+        mut thumb_off: i64 = 0
+        if doc.lines.length > 1 and track_len > 1
+          thumb_off = (wb.editor_scroll_y * (track_len - 1)) / (doc.lines.length - 1)
+          if thumb_off >= track_len
+            thumb_off = track_len - 1
+        mut sy_i: i64 = 0
+        while sy_i < track_len
+          mut sch = "▒"
+          if sy_i == thumb_off
+            sch = "■"
+          surface.surface_set s sb_x (track_top + sy_i) sch sc.scroll_fg sc.scroll_bg false false
+          sy_i += 1
+        _add_cell_hit hits sb_x track_top 1 track_len "editor:scroll_track"
+        surface.surface_set s sb_x (code_y_row + code_rows - 1) "▼" sc.scroll_fg sc.scroll_bg false false
+        _add_cell_hit hits sb_x (code_y_row + code_rows - 1) 1 1 "editor:scroll_down"
 
-      ## Vertical scrollbar (clickable arrows + track!)
-      sbx = center_x + center_w - sb_w - 4
-      ui_fill_rect c sbx code_y sb_w code_h 3 16 18 24 255
-      _draw_mono c (sbx + 2) code_y "▲" 9 false 140 148 164 255
-      _add_hit hits sbx code_y sb_w 14 "editor:scroll_up"
-      _draw_mono c (sbx + 2) (code_y + code_h - 12) "▼" 9 false 140 148 164 255
-      _add_hit hits sbx (code_y + code_h - 14) sb_w 14 "editor:scroll_down"
-      track_h = code_h - 28
-      if track_h > 10
-        _add_hit hits sbx (code_y + 14) sb_w track_h "editor:scroll_track"
-      mut thumb_y = code_y + 14 + (wb.editor_scroll_y * (code_h - 52)) / total_l
-      if thumb_y > code_y + code_h - 38
-        thumb_y = code_y + code_h - 38
-      ui_fill_rect c (sbx + 2) thumb_y (sb_w - 4) 24 3 92 108 134 235
+      ## Bottom border: cursor position + classic horizontal scrollbar ◄▒▒■▒▒►
+      bot_y = body_y + editor_r - 1
+      pos_s = " ${doc.cursor_line + 1}:${doc.cursor_col + 1} "
+      surface.surface_put_str s (center_x + 3) bot_y pos_s.length pos_s sc.active_border_fg sc.desktop_bg false
+      if center_c >= 26
+        hb_x = center_x + 14
+        hb_w = center_c - 17
+        surface.surface_set s hb_x bot_y "◄" sc.scroll_fg sc.scroll_bg false false
+        mut hi: i64 = 1
+        while hi < hb_w - 1
+          mut hch = "▒"
+          if hi == 1
+            hch = "■"
+          surface.surface_set s (hb_x + hi) bot_y hch sc.scroll_fg sc.scroll_bg false false
+          hi += 1
+        surface.surface_set s (hb_x + hb_w - 1) bot_y "►" sc.scroll_fg sc.scroll_bg false false
 
-      ## Editor bottom border scrollbar & cursor indicator
-      eb_y = body_y + editor_h - 16
-      ui_fill_rect c (center_x + 4) eb_y (center_w - 8) 12 2 14 16 22 255
-      _draw_mono c (center_x + 12) eb_y "${doc.cursor_line + 1}:${doc.cursor_col + 1}" 10 false 156 164 180 255
-      ui_fill_rect c (center_x + 70) (eb_y + 3) (center_w - 110) 6 3 44 50 64 220
+  ## --------------------------------------------------------------------------
+  ## Bottom Panel Tool Window (Problems / Output / Debug / Terminal)
+  ## --------------------------------------------------------------------------
+  if panel_r > 0 and center_c >= 16
+    py = body_y + editor_r
+    mut p_bg = sc.panel_bg
+    mut p_fg = sc.panel_fg
+    mut p_frame = sc.panel_frame_fg
+    if wb.panel_tab == "terminal"
+      p_bg = surface.rgb 0 0 0
+      p_fg = surface.rgb 170 170 170
+      p_frame = surface.rgb 255 255 255
+    surface.surface_fill_rect s center_x py center_c panel_r " " p_fg p_bg
+    surface.surface_draw_box s center_x py center_c panel_r false p_frame p_bg
+    surface.surface_put_str s (center_x + 2) py 3 "[■]" sc.frame_icon_fg p_bg false
+    _add_cell_hit hits (center_x + 2) py 3 1 "cmd:view.panel"
 
-    ui_clip_clear c
+    ## Panel tabs in top border
+    mut ptx = center_x + 6
+    ptabs = [
+      ["problems", " Problems(${wb.lsp.diagnostics.length}) "],
+      ["output", " Output "],
+      ["debug", " Debug "],
+      ["terminal", " Terminal "]
+    ]
+    for pt in ptabs
+      tid = pt[0]
+      tlbl = pt[1]
+      if ptx + tlbl.length >= center_x + center_c - 1
+        break
+      is_t = wb.panel_tab == tid
+      mut tfg = p_frame
+      mut tbg = p_bg
+      if is_t
+        tfg = sc.tab_active_fg
+        tbg = sc.tab_active_bg
+      surface.surface_put_str s ptx py tlbl.length tlbl tfg tbg is_t
+      _add_cell_hit hits ptx py tlbl.length 1 "panel:tab:$tid"
+      ptx += tlbl.length + 1
 
-  ## 6. Bottom Panel (Problems / Output / Debug / Terminal)
-  if panel_h > 0 and center_w >= 200
-    py = body_y + editor_h + 2
-    ui_fill_rect c center_x py center_w panel_h 4 pane_r pane_g pane_b 255
-    ui_stroke_rect c center_x py center_w panel_h 4 sc.border_fg.r sc.border_fg.g sc.border_fg.b 210
-    ui_clip_set c (center_x + 2) (py + 2) (center_w - 4) (panel_h - 4)
-
-    ## Panel Header Tabs
-    ui_fill_rect c (center_x + 1) (py + 1) (center_w - 2) 26 0 hdr_r hdr_g hdr_b 255
-    ptabs = ["problems", "output", "debug", "terminal"]
-    plabels = ["Problems", "Output", "Debug Console", "Terminal"]
-    mut ptx = center_x + 10
-    mut pti: i64 = 0
-    while pti < ptabs.length
-      tid = ptabs[pti]
-      tlb = plabels[pti]
-      pact = "panel:tab:$tid"
-      is_p_act = wb.panel_tab == tid
-      pw_t = (ui_measure_text tlb 11) + 22
-      if is_p_act
-        _draw_pill c ptx (py + 3) pw_t 21 6 24 44 74 235 66 130 220 190 (hov == pact)
-      else
-        _draw_pill c ptx (py + 3) pw_t 21 6 22 26 34 150 56 62 76 90 (hov == pact)
-      _draw_ui c (ptx + 11) (py + 7) tlb 11 is_p_act 226 232 242 255
-      _add_hit hits ptx (py + 3) pw_t 21 pact
-      ptx += pw_t + 6
-      pti += 1
-
-    ## Panel right buttons [Check] [Close]
-    _draw_pill c (center_x + center_w - 92) (py + 3) 54 21 6 38 46 62 185 88 112 148 120 (hov == "cmd:run.check")
-    _draw_ui c (center_x + center_w - 83) (py + 7) "Check" 11 false 175 215 255 255
-    _add_hit hits (center_x + center_w - 92) (py + 3) 54 21 "cmd:run.check"
-
-    _draw_pill c (center_x + center_w - 32) (py + 3) 24 21 6 44 46 54 185 90 96 112 110 (hov == "cmd:view.panel")
-    _draw_ui c (center_x + center_w - 23) (py + 6) "×" 12 false 200 206 218 255
-    _add_hit hits (center_x + center_w - 32) (py + 3) 24 21 "cmd:view.panel"
-
-    body_py = py + 30
+    piw = center_c - 2
     if wb.panel_tab == "problems"
-      fdiags = workbench.wb_filtered_diagnostics wb
-      diag_txt = "■ ${fdiags.length}  ▲ 0  i 0"
-      diag_w = ui_measure_text_mono diag_txt 11
-      fw_box = center_w - diag_w - 36
-      ui_fill_rect c (center_x + 10) body_py fw_box 22 5 18 20 28 240
-      mut pf_a: i64 = 160
+      ## Filter input row
+      surface.surface_put_str s (center_x + 2) (py + 1) 8 "Filter: " p_fg p_bg false
+      fx = center_x + 10
+      fw = piw - 10
+      surface.surface_fill_rect s fx (py + 1) fw 1 " " sc.input_fg sc.input_bg
+      mut fdisp = wb.problem_filter
+      if fdisp.is_empty
+        fdisp = "type to filter (!exclude)"
+      surface.surface_put_str s fx (py + 1) fw (_trunc_str fdisp fw) sc.input_fg sc.input_bg false
+      _add_cell_hit hits fx (py + 1) fw 1 "focus:problems_filter"
       if wb.focus_target == "problems_filter"
-        pf_a = 240
-      ui_stroke_rect c (center_x + 10) body_py fw_box 22 5 64 132 220 pf_a
-      if wb.problem_filter.is_empty
-        _draw_mono c (center_x + 18) (body_py + 4) "Filter (text, !exclude)" 11 false 116 124 140 255
+        cur_col = fx + wb.problem_filter.length
+        cur_row = py + 1
+        cur_active = true
+
+      diags = workbench.wb_filtered_diagnostics wb
+      if diags.length == 0
+        surface.surface_put_str s (center_x + 2) (py + 2) (piw - 2) "No problems detected." p_fg p_bg false
       else
-        _draw_mono c (center_x + 18) (body_py + 4) wb.problem_filter 11 false 232 238 248 255
-        if wb.focus_target == "problems_filter" and ui_caret_visible
-          cw = ui_measure_text_mono wb.problem_filter 11
-          ui_fill_rect c (center_x + 18 + cw) (body_py + 3) 2 15 1 88 166 255 240
-      _add_hit hits (center_x + 10) body_py fw_box 22 "focus:problems_filter"
-      _draw_mono c (center_x + center_w - diag_w - 14) (body_py + 4) diag_txt 11 false 186 194 210 255
-      if fdiags.length == 0
-        _draw_mono c (center_x + 12) (body_py + 30) "No problems have been detected." 12 false 176 184 198 255
-      else
-        mut dli: i64 = 0
-        while dli < fdiags.length and (body_py + 28 + dli * 17 + 16) < py + panel_h
-          diag = fdiags[dli]
-          dact = "diag:goto:${diag.line}"
-          if hov == dact
-            ui_fill_rect c (center_x + 8) (body_py + 26 + dli * 17) (center_w - 16) 17 3 255 255 255 14
-          dmsg = ui_elide_text "■ ${diag.file}:${diag.line}: ${diag.message}" 11 false (center_w - 28) true
-          _draw_mono c (center_x + 12) (body_py + 28 + dli * 17) dmsg 11 false 244 114 114 255
-          _add_hit hits (center_x + 8) (body_py + 26 + dli * 17) (center_w - 16) 17 dact
-          dli += 1
-    elif wb.panel_tab == "terminal"
-      max_tl = (panel_h - 62) / 17
-      mut t_start = wb.term.lines.length - max_tl - wb.panel_scroll_y
-      if t_start < 0
-        t_start = 0
-      mut tli: i64 = 0
-      while t_start + tli < wb.term.lines.length and tli < max_tl
-        tl_s = ui_elide_text wb.term.lines[t_start + tli] 11 false (center_w - 24) true
-        _draw_mono c (center_x + 10) (body_py + tli * 17) tl_s 11 false 198 214 232 255
-        tli += 1
-      in_y = py + panel_h - 28
-      ui_fill_rect c (center_x + 10) in_y (center_w - 20) 22 6 16 20 28 245
-      mut t_bd_a: i64 = 120
-      if wb.focus_target == "terminal"
-        t_bd_a = 230
-      ui_stroke_rect c (center_x + 10) in_y (center_w - 20) 22 6 64 136 225 t_bd_a
-      prompt_s = "$ ${wb.term.input_buf}"
-      _draw_mono c (center_x + 18) (in_y + 4) prompt_s 11 false 232 238 248 255
-      if wb.focus_target == "terminal" and ui_caret_visible
-        cw = ui_measure_text_mono prompt_s 11
-        ui_fill_rect c (center_x + 18 + cw) (in_y + 3) 2 15 1 88 166 255 240
-      _add_hit hits (center_x + 10) in_y (center_w - 20) 22 "focus:terminal"
+        mut di: i64 = 0
+        while di < diags.length and (py + 2 + di) < (py + panel_r - 1)
+          dg = diags[di]
+          act = "diag:goto:${dg.line}"
+          mut rfg = p_fg
+          mut rbg = p_bg
+          if hov == act
+            rfg = sc.active_border_fg
+            rbg = sc.button_bg
+          surface.surface_fill_rect s (center_x + 1) (py + 2 + di) piw 1 " " rfg rbg
+          mut mark = "■"
+          mut mfg = surface.rgb 255 85 85
+          if dg.severity != "error"
+            mark = "▲"
+            mfg = surface.rgb 255 255 85
+          surface.surface_set s (center_x + 2) (py + 2 + di) mark mfg rbg false false
+          row_txt = "${dg.file}:${dg.line}  ${dg.message}"
+          surface.surface_put_str s (center_x + 4) (py + 2 + di) (piw - 4) (_trunc_str row_txt (piw - 4)) rfg rbg false
+          _add_cell_hit hits (center_x + 1) (py + 2 + di) piw 1 act
+          di += 1
     elif wb.panel_tab == "debug"
-      _draw_mono c (center_x + 12) body_py "DAP Adapter: ${wb.dap.adapter} (active=${wb.dap.active})" 11 false 130 205 245 255
-      mut sf0 = "(none)"
-      if wb.dap.stack_frames.length > 0
-        sf0 = wb.dap.stack_frames[0]
-      _draw_mono c (center_x + 12) (body_py + 20) "Stack: $sf0" 11 false 210 218 232 255
-      _draw_mono c (center_x + 12) (body_py + 38) "Locals: ${wb.dap.variables.join ", "}" 11 false 176 184 198 255
-      _draw_pill c (center_x + 12) (body_py + 64) 96 24 7 18 110 210 210 100 180 255 180 (hov == "cmd:run.debug")
-      _draw_ui c (center_x + 24) (body_py + 69) "Start Debug" 11 true 242 246 252 255
-      _add_hit hits (center_x + 12) (body_py + 64) 96 24 "cmd:run.debug"
+      ## Classic DOS Debug toolbar buttons
+      mut bx = center_x + 2
+      surface.surface_put_str s bx (py + 1) 9 "[ Start ]" sc.button_fg sc.button_bg false
+      _add_cell_hit hits bx (py + 1) 9 1 "cmd:run.debug"
+      bx += 11
+      surface.surface_put_str s bx (py + 1) 13 "[ Step Over ]" sc.button_fg sc.button_bg false
+      _add_cell_hit hits bx (py + 1) 13 1 "cmd:run.step_over"
+      bx += 15
+      surface.surface_put_str s bx (py + 1) 13 "[ Step Into ]" sc.button_fg sc.button_bg false
+      _add_cell_hit hits bx (py + 1) 13 1 "cmd:run.step_into"
 
-      _draw_pill c (center_x + 116) (body_py + 64) 84 24 7 38 44 58 200 90 108 140 140 (hov == "cmd:run.step_over")
-      _draw_ui c (center_x + 128) (body_py + 69) "Step Over" 11 false 222 228 240 255
-      _add_hit hits (center_x + 116) (body_py + 64) 84 24 "cmd:run.step_over"
-
-      _draw_pill c (center_x + 208) (body_py + 64) 84 24 7 38 44 58 200 90 108 140 140 (hov == "cmd:run.step_into")
-      _draw_ui c (center_x + 220) (body_py + 69) "Step Into" 11 false 222 228 240 255
-      _add_hit hits (center_x + 208) (body_py + 64) 84 24 "cmd:run.step_into"
+      mut drow = py + 3
+      mut dap_st = "Idle"
+      if wb.dap.active
+        dap_st = "Running"
+        if wb.dap.paused
+          dap_st = "Paused"
+      surface.surface_put_str s (center_x + 2) (py + 2) (piw - 2) "DAP (${wb.dap.adapter}): $dap_st  Line: ${wb.dap.current_line}" p_fg p_bg false
+      mut vi: i64 = 0
+      while vi < wb.dap.variables.length and drow < py + panel_r - 1
+        surface.surface_put_str s (center_x + 2) drow (piw - 2) (_trunc_str wb.dap.variables[vi] (piw - 2)) p_fg p_bg false
+        drow += 1
+        vi += 1
+    elif wb.panel_tab == "terminal"
+      ## Authentic DOS prompt terminal (LIGHT_GRAY on BLACK)
+      mut max_t = panel_r - 3
+      if max_t < 1
+        max_t = 1
+      mut start_i = wb.term.lines.length - max_t
+      if start_i < 0
+        start_i = 0
+      mut try_y = py + 1
+      mut ti = start_i
+      while ti < wb.term.lines.length and try_y < py + panel_r - 2
+        surface.surface_put_str s (center_x + 2) try_y (piw - 2) (_trunc_str wb.term.lines[ti] (piw - 2)) p_fg p_bg false
+        try_y += 1
+        ti += 1
+      prompt_y = py + panel_r - 2
+      prompt_s = "C:\\turbine> ${wb.term.input_buf}"
+      surface.surface_put_str s (center_x + 2) prompt_y (piw - 2) (_trunc_str prompt_s (piw - 2)) (surface.rgb 255 255 255) p_bg false
+      _add_cell_hit hits (center_x + 1) (py + 1) piw (panel_r - 2) "focus:terminal"
+      if wb.focus_target == "terminal"
+        cur_col = center_x + 2 + prompt_s.length
+        if cur_col >= center_x + center_c - 1
+          cur_col = center_x + center_c - 2
+        cur_row = prompt_y
+        cur_active = true
     else
-      max_ol = (panel_h - 36) / 17
-      mut o_start = wb.output_lines.length - max_ol - wb.panel_scroll_y
-      if o_start < 0
-        o_start = 0
-      mut oli: i64 = 0
-      while o_start + oli < wb.output_lines.length and oli < max_ol
-        ol_s = ui_elide_text wb.output_lines[o_start + oli] 11 false (center_w - 24) true
-        _draw_mono c (center_x + 10) (body_py + oli * 17) ol_s 11 false 198 206 220 255
-        oli += 1
+      ## Output tab
+      mut max_o = panel_r - 2
+      mut start_o = wb.output_lines.length - max_o
+      if start_o < 0
+        start_o = 0
+      mut oy = py + 1
+      mut oi = start_o
+      while oi < wb.output_lines.length and oy < py + panel_r - 1
+        surface.surface_put_str s (center_x + 2) oy (piw - 2) (_trunc_str wb.output_lines[oi] (piw - 2)) p_fg p_bg false
+        oy += 1
+        oi += 1
 
-    ui_clip_clear c
+  ## --------------------------------------------------------------------------
+  ## Right Sidebar: AI Agent Tool Window (Borland Cyan, Single-Line Frame)
+  ## --------------------------------------------------------------------------
+  if right_c > 0
+    ax = cols - right_c
+    surface.surface_fill_rect s ax body_y right_c body_r " " sc.panel_fg sc.panel_bg
+    surface.surface_draw_box s ax body_y right_c body_r false sc.panel_frame_fg sc.panel_bg
+    _draw_cell_title s ax body_y right_c "AI Agent" sc.panel_frame_fg sc.panel_bg
+    surface.surface_put_str s (ax + 2) body_y 3 "[■]" sc.frame_icon_fg sc.panel_bg false
+    _add_cell_hit hits (ax + 2) body_y 3 1 "cmd:view.ai"
 
-  ## 7. Right AI Chat Sidebar
-  if right_w > 0
-    ax = win_w - right_w
-    aw = right_w - 2
-    ui_fill_rect c ax body_y aw body_h 4 pane_r pane_g pane_b 255
-    ui_stroke_rect c ax body_y aw body_h 4 sc.border_fg.r sc.border_fg.g sc.border_fg.b 210
-    ui_clip_set c (ax + 2) (body_y + 2) (aw - 4) (body_h - 4)
-
-    ## Header with rounded New Chat pill + toggles
-    ui_fill_rect c (ax + 1) (body_y + 1) (aw - 2) 30 0 hdr_r hdr_g hdr_b 255
-    nc_lbl = "+ New Chat ▾"
-    nc_w = (ui_measure_text nc_lbl 11) + 22
-    _draw_pill c (ax + 10) (body_y + 4) nc_w 23 8 24 120 224 235 90 175 255 180 (hov == "cmd:ai.new_chat")
-    _draw_ui c (ax + 21) (body_y + 9) nc_lbl 11 true 248 250 255 255
-    _add_hit hits (ax + 10) (body_y + 4) nc_w 23 "cmd:ai.new_chat"
-
-    _draw_pill c (ax + aw - 76) (body_y + 4) 22 22 6 38 42 52 175 80 90 108 110 (hov == "cmd:ai.demo")
-    _draw_mono c (ax + aw - 69) (body_y + 8) "▶" 10 false 160 215 170 255
-    _add_hit hits (ax + aw - 76) (body_y + 4) 22 22 "cmd:ai.demo"
-
-    _draw_pill c (ax + aw - 50) (body_y + 4) 22 22 6 38 42 52 175 80 90 108 110 (hov == "cmd:ai.attach_file")
-    _draw_mono c (ax + aw - 43) (body_y + 8) "@" 11 false 175 205 245 255
-    _add_hit hits (ax + aw - 50) (body_y + 4) 22 22 "cmd:ai.attach_file"
-
-    _draw_pill c (ax + aw - 24) (body_y + 4) 18 22 6 38 42 52 175 80 90 108 110 (hov == "cmd:view.ai")
-    _draw_mono c (ax + aw - 19) (body_y + 7) "×" 11 false 195 202 216 255
-    _add_hit hits (ax + aw - 24) (body_y + 4) 18 22 "cmd:view.ai"
-
-    mut ai_hdr = "AI Chat"
+    aiw = right_c - 2
+    ## Model / Thinking / Agent controls on row body_y + 1
+    mdl = _trunc_str wb.ai.model (aiw - 11)
+    surface.surface_put_str s (ax + 1) (body_y + 1) (mdl.length + 2) "[$mdl]" sc.button_fg sc.button_bg false
+    _add_cell_hit hits (ax + 1) (body_y + 1) (mdl.length + 2) 1 "ai:cycle_model"
+    mut agent_lbl = "Ask"
     if wb.ai_agent_mode
-      ai_hdr = "AI Agent Mode"
-    _draw_ui c (ax + 12) (body_y + 38) ai_hdr 13 true 230 234 242 255
+      agent_lbl = "Agt"
+    surface.surface_put_str s (ax + right_c - 7) (body_y + 1) 5 "[$agent_lbl]" sc.button_fg sc.button_bg false
+    _add_cell_hit hits (ax + right_c - 7) (body_y + 1) 5 1 "cmd:ai.agent"
 
-    ## Chat message cards (auto-pinned to newest messages + supports ai_scroll_y)
-    comp_h: i64 = 96
-    top_cy = body_y + 62
-    max_cy = body_y + body_h - comp_h - 10
-    avail_h = max_cy - top_cy
-    mut msg_hs: Array[i64] = []
-    mut total_msg_h: i64 = 0
-    for msg in wb.ai.messages
-      ls = ui_wrap_lines msg.text 11 false (aw - 34)
-      bh = 16 + ls.length * 16
-      msg_hs.push bh
-      total_msg_h += bh + 8
-    mut start_y = top_cy
-    if total_msg_h > avail_h
-      start_y = top_cy - (total_msg_h - avail_h) + wb.ai_scroll_y
-      if start_y > top_cy
-        start_y = top_cy
+    ## Message history
+    mut ay = body_y + 3
+    max_ay = body_y + body_r - 4
+    for m in wb.ai.messages
+      if ay >= max_ay
+        break
+      role_s = "[${m.role}]"
+      surface.surface_put_str s (ax + 2) ay (aiw - 2) role_s sc.panel_frame_fg sc.panel_bg true
+      ay += 1
+      ## Wrap message text into cell rows
+      mut rem = m.text
+      while not rem.is_empty and ay < max_ay
+        mut take = aiw - 2
+        if take > rem.length
+          take = rem.length
+        surface.surface_put_str s (ax + 2) ay (aiw - 2) rem[0:take] sc.panel_fg sc.panel_bg false
+        rem = rem[take:]
+        ay += 1
+      ay += 1
 
-    ui_clip_set c (ax + 4) top_cy (aw - 8) avail_h
-    mut cy = start_y
-    mut m_idx: i64 = 0
-    while m_idx < wb.ai.messages.length
-      msg = wb.ai.messages[m_idx]
-      bh = msg_hs[m_idx]
-      if cy + bh >= top_cy and cy <= max_cy
-        lines = ui_wrap_lines msg.text 11 false (aw - 34)
-        if msg.role == "user"
-          ui_fill_rect c (ax + 10) cy (aw - 20) bh 10 26 52 88 220
-          ui_stroke_rect c (ax + 10) cy (aw - 20) bh 10 68 128 210 140
-        else
-          ui_fill_rect c (ax + 10) cy (aw - 20) bh 10 20 24 32 220
-          ui_stroke_rect c (ax + 10) cy (aw - 20) bh 10 56 64 80 140
-        mut mly = cy + 8
-        for wl in lines
-          if mly + 14 >= top_cy and mly <= max_cy
-            _draw_ui c (ax + 18) mly wl 11 false 222 228 238 255
-          mly += 16
-      cy += bh + 8
-      m_idx += 1
-    ui_clip_set c (ax + 2) (body_y + 2) (aw - 4) (body_h - 4)
-
-    ## Bottom Composer Card
-    comp_y = body_y + body_h - comp_h - 6
-    ui_fill_rect c (ax + 8) comp_y (aw - 16) comp_h 10 16 18 24 245
-    mut comp_bd_a: i64 = 150
+    ## Bottom input field (WHITE on BLUE) + [Send] button
+    in_y = body_y + body_r - 3
+    surface.surface_fill_rect s (ax + 1) in_y (aiw - 7) 1 " " sc.input_fg sc.input_bg
+    mut ai_disp = wb.ai.input_buf
+    if ai_disp.is_empty
+      ai_disp = "Ask AI..."
+    surface.surface_put_str s (ax + 1) in_y (aiw - 7) (_trunc_str ai_disp (aiw - 7)) sc.input_fg sc.input_bg false
+    _add_cell_hit hits (ax + 1) in_y (aiw - 7) 1 "focus:ai_input"
+    surface.surface_put_str s (ax + right_c - 7) in_y 6 "[Send]" sc.button_fg sc.button_bg false
+    _add_cell_hit hits (ax + right_c - 7) in_y 6 1 "ai:send"
     if wb.focus_target == "ai_input"
-      comp_bd_a = 240
-    ui_stroke_rect c (ax + 8) comp_y (aw - 16) comp_h 10 66 132 225 comp_bd_a
+      cur_col = ax + 1 + wb.ai.input_buf.length
+      if cur_col >= ax + right_c - 8
+        cur_col = ax + right_c - 9
+      cur_row = in_y
+      cur_active = true
 
-    ## Model + Think selector pills
-    mut mod_lbl = "hearth: Qwen3"
-    if wb.ai.model.contains "llama"
-      mod_lbl = "ollama: llama3.2"
-    elif wb.ai.model.contains "claude"
-      mod_lbl = "claude-cli"
-    elif wb.ai.model.contains "gemini"
-      mod_lbl = "gemini-cli"
-    mod_txt = "◆ $mod_lbl ▾"
-    mod_w = (ui_measure_text mod_txt 10) + 14
-    _draw_pill c (ax + 14) (comp_y + 8) mod_w 22 7 32 36 46 220 76 86 106 130 (hov == "ai:cycle_model")
-    _draw_ui c (ax + 21) (comp_y + 13) mod_txt 10 false 200 212 232 255
-    _add_hit hits (ax + 14) (comp_y + 8) mod_w 22 "ai:cycle_model"
-
-    thk_txt = "Think: ${wb.ai.thinking} ▾"
-    thk_w = (ui_measure_text thk_txt 10) + 14
-    _draw_pill c (ax + 14 + mod_w + 6) (comp_y + 8) thk_w 22 7 32 36 46 220 76 86 106 130 (hov == "ai:cycle_think")
-    _draw_ui c (ax + 21 + mod_w + 6) (comp_y + 13) thk_txt 10 false 186 202 224 255
-    _add_hit hits (ax + 14 + mod_w + 6) (comp_y + 8) thk_w 22 "ai:cycle_think"
-
-    ## Input text box
-    ui_fill_rect c (ax + 14) (comp_y + 36) (aw - 28) 28 7 10 12 16 255
-    ui_stroke_rect c (ax + 14) (comp_y + 36) (aw - 28) 28 7 52 58 72 180
-    if wb.ai.input_buf.is_empty
-      _draw_ui c (ax + 22) (comp_y + 43) "Ask, or tell it what to do... (Enter)" 11 false 126 134 150 255
-      if wb.focus_target == "ai_input" and ui_caret_visible
-        ui_fill_rect c (ax + 20) (comp_y + 42) 2 15 1 88 166 255 240
+  ## --------------------------------------------------------------------------
+  ## Row rows - 1: Classic Turbo Vision Bottom Status Bar (RED F-keys on LIGHT_GRAY)
+  ## --------------------------------------------------------------------------
+  sy = rows - 1
+  surface.surface_fill_rect s 0 sy cols 1 " " sc.status_fg sc.status_bg
+  fkeys = [
+    ["F1", "Help", "help.guide"],
+    ["F2", "Save", "file.save"],
+    ["F3", "Open", "file.open"],
+    ["F5", "Zoom", "window.zoom"],
+    ["F9", "Check", "run.check"],
+    ["F10", "Menu", "menu:toggle"]
+  ]
+  mut sx: i64 = 1
+  for fk in fkeys
+    k_txt = fk[0]
+    l_txt = fk[1]
+    cid = fk[2]
+    seg_w = k_txt.length + 1 + l_txt.length
+    if sx + seg_w >= cols - 26
+      break
+    surface.surface_put_str s sx sy k_txt.length k_txt sc.status_key_fg sc.status_bg false
+    surface.surface_put_str s (sx + k_txt.length + 1) sy l_txt.length l_txt sc.status_fg sc.status_bg false
+    if cid == "menu:toggle"
+      _add_cell_hit hits sx sy seg_w 1 "menu:open:1"
     else
-      ai_in = ui_elide_text wb.ai.input_buf 11 false (aw - 44) false
-      _draw_ui c (ax + 22) (comp_y + 43) ai_in 11 false 236 240 248 255
-      if wb.focus_target == "ai_input" and ui_caret_visible
-        cw = ui_measure_text ai_in 11
-        ui_fill_rect c (ax + 22 + cw) (comp_y + 42) 2 15 1 88 166 255 240
-    _add_hit hits (ax + 14) (comp_y + 36) (aw - 28) 28 "focus:ai_input"
+      _add_cell_hit hits sx sy seg_w 1 "cmd:$cid"
+    sx += seg_w + 2
 
-    ## Bottom row: @ attach pill + Send pill
-    _draw_pill c (ax + 14) (comp_y + 70) 114 20 6 30 34 44 210 68 78 96 110 (hov == "cmd:ai.attach_file")
-    mut ctx_lbl = "@ adds context"
-    if not wb.ai.attached_context.is_empty
-      ctx_lbl = ui_elide_text wb.ai.attached_context 10 false 102 false
-    _draw_ui c (ax + 20) (comp_y + 74) ctx_lbl 10 false 162 174 194 255
-    _add_hit hits (ax + 14) (comp_y + 70) 114 20 "cmd:ai.attach_file"
-
-    _draw_pill c (ax + aw - 74) (comp_y + 70) 60 20 8 24 120 224 235 90 175 255 180 (hov == "ai:send")
-    _draw_ui c (ax + aw - 60) (comp_y + 74) "Send ↵" 10 true 248 250 255 255
-    _add_hit hits (ax + aw - 74) (comp_y + 70) 60 20 "ai:send"
-
-    ui_clip_clear c
-
-  ## 8. Bottom Status Bar
-  st_y = win_h - status_h
-  ui_fill_rect c 0 st_y win_w status_h 0 sc.status_bg.r sc.status_bg.g sc.status_bg.b 255
-  ui_fill_rect c 0 st_y win_w 1 0 42 46 56 255
-  _draw_mono c 10 (st_y + 5) (ui_elide_text wb.status_msg 11 false (win_w / 2) true) 11 false sc.status_fg.r sc.status_fg.g sc.status_fg.b 255
-
-  mut cur_line: i64 = 1
-  mut cur_col: i64 = 1
-  mut cur_enc = "UTF-8"
-  mut cur_eol = "LF"
-  mut cur_lang = "Plain Text"
+  ## Right-aligned classic status info
+  mut d_cur = text_doc.doc_new 0 "Untitled"
   if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
-    cd = wb.docs[wb.active_doc]
-    cur_line = cd.cursor_line + 1
-    cur_col = cd.cursor_col + 1
-    cur_enc = cd.encoding
-    cur_eol = cd.eol
-    cur_lang = cd.language
+    d_cur = wb.docs[wb.active_doc]
+  right_info = "│ ${vim.vim_mode_badge wb.vim}  Ln ${d_cur.cursor_line + 1}, Col ${d_cur.cursor_col + 1}  ${d_cur.encoding}  ${d_cur.eol}  INS "
+  mut info_x = cols - right_info.length
+  if info_x < sx
+    info_x = sx
+  if info_x < cols
+    surface.surface_put_str s info_x sy (cols - info_x) right_info sc.status_fg sc.status_bg false
 
-  mode_b = vim.vim_mode_badge wb.vim
-  right_txt = "$mode_b   Ln $cur_line, Col $cur_col   $cur_enc   $cur_eol   $cur_lang   INS"
-  rw = (ui_measure_text_mono right_txt 11) + 20
-  _draw_pill c (win_w - rw - 6) (st_y + 2) rw 20 6 24 28 38 190 56 64 80 120 (hov == "cmd:options.keymap")
-  _draw_mono c (win_w - rw + 4) (st_y + 5) right_txt 11 false 216 224 238 255
-  _add_hit hits (win_w - rw - 6) (st_y + 2) rw 20 "cmd:options.keymap"
-
-  ## 9. Liquid Glass Open Menu Popup or Overflow Menu (if open)
+  ## --------------------------------------------------------------------------
+  ## Overlays: Classic DOS Drop-Down Menu & Modal Dialogs (with drop shadows!)
+  ## --------------------------------------------------------------------------
   if wb.open_overflow_menu and hidden_menus.length > 0
-    _render_overflow_menu c hits wb hidden_menus overflow_x (top_h + 2) win_w win_h hov
+    _draw_overflow_dropdown s hits wb hidden_menus overflow_x_col cols rows sc hov
   elif wb.open_menu_idx >= 0 and wb.open_menu_idx < wb.menus.length
-    _render_glass_menu c hits wb.menus[wb.open_menu_idx] menu_xs[wb.open_menu_idx] (top_h + 2) win_w win_h hov wb.open_menu_item_idx
+    _draw_menu_dropdown s hits wb.menus[wb.open_menu_idx] open_menu_x_col cols rows sc hov wb.open_menu_item_idx
 
-  ## 10. Active Interactive Modal Overlay (Palette, Open File, Find, Go to Line/Symbol, Extensions)
   if not wb.open_popup.is_empty
-    _render_popup_modal c hits wb win_w win_h hov
+    mcur = _draw_modal_dialog s hits wb cols rows sc hov
+    if mcur[2] == 1
+      cur_col = mcur[0]
+      cur_row = mcur[1]
+      cur_active = true
 
+  ## Rasterize the character-cell Surface onto the BenUI pixel canvas
+  _paint_surface_to_canvas c s win_w win_h cur_col cur_row cur_active
   hits
 
+## ============================================================================
+## Interactive Action Dispatch, Scroll, Keyboard & Wayland Event Loop
+## ============================================================================
 def dispatch_ui_action inout wb:workbench.Workbench act:String mx:i64=0 my:i64=0 win_w:i64=1280 win_h:i64=800 -> ()
   if act.is_empty or act == "menu:noop"
     return ()
@@ -1298,15 +1559,13 @@ def dispatch_ui_action inout wb:workbench.Workbench act:String mx:i64=0 my:i64=0
       mut d = wb.docs[wb.active_doc]
       d.cursor_line = li
       d.sel_active = false
-      ## Compute approximate character column from click X
-      mut left_w: i64 = 0
-      if wb.show_explorer and not wb.zoomed and win_w >= 720
-        left_w = 248
-        if win_w < 1050
-          left_w = 216
-      text_x = left_w + 2 + 52
-      if mx > text_x
-        d.cursor_col = (mx - text_x + 3) / 7
+      cols = _grid_cols win_w
+      rows = _grid_rows win_h
+      lay = _layout_cells wb cols rows
+      code_start_col = lay[2] + 1 + 6
+      click_col = mx / _cell_w
+      if click_col > code_start_col
+        d.cursor_col = click_col - code_start_col
       else
         d.cursor_col = 0
       text_doc.doc_clamp_cursor d
@@ -1333,20 +1592,21 @@ def dispatch_ui_action inout wb:workbench.Workbench act:String mx:i64=0 my:i64=0
   elif act == "editor:scroll_track" or act == "editor:minimap"
     if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
       mut d = wb.docs[wb.active_doc]
-      geom = _editor_geometry wb win_w win_h
-      code_y = geom[4]
-      code_h = geom[5]
+      cols = _grid_cols win_w
+      rows = _grid_rows win_h
+      lay = _layout_cells wb cols rows
+      code_y_px = lay[8] * _cell_h
+      code_h_px = lay[9] * _cell_h
       if act == "editor:minimap"
-        mut rel_y = my - code_y
+        mut rel_y = my - code_y_px
         if rel_y < 0
           rel_y = 0
         wb.editor_scroll_y = rel_y / 3
       else
-        ## Account for 14px top/bottom scrollbar arrow buttons
-        track_y = code_y + 14
-        mut track_h = code_h - 28
-        if track_h < 10
-          track_h = 10
+        track_y = code_y_px + _cell_h
+        mut track_h = code_h_px - 2 * _cell_h
+        if track_h < _cell_h
+          track_h = _cell_h
         mut rel_y = my - track_y
         if rel_y < 0
           rel_y = 0
@@ -1387,25 +1647,14 @@ def handle_desktop_scroll inout wb:workbench.Workbench mx:i64 my:i64 dy_px:i64 w
     return ()
   wb.scroll_accum_px -= steps * 17
 
-  mut left_w: i64 = 0
-  if wb.show_explorer and not wb.zoomed and win_w >= 720
-    left_w = 248
-    if win_w < 1050
-      left_w = 216
-  mut right_w: i64 = 0
-  if wb.show_ai and not wb.zoomed and win_w >= 900
-    right_w = 286
-    if win_w < 1100
-      right_w = 252
-  mut panel_h: i64 = 0
-  body_h = win_h - 60
-  if wb.show_panel and not wb.zoomed and body_h >= 300
-    panel_h = 186
-    if body_h < 480
-      panel_h = 148
-  panel_y = 34 + (body_h - panel_h - 2)
+  cols = _grid_cols win_w
+  rows = _grid_rows win_h
+  lay = _layout_cells wb cols rows
+  left_px = lay[0] * _cell_w
+  right_px = lay[1] * _cell_w
+  panel_y_px = (lay[4] + lay[7]) * _cell_h
 
-  if left_w > 0 and mx < left_w
+  if left_px > 0 and mx < left_px
     wb.sidebar_scroll_y += steps
     if wb.sidebar_scroll_y < 0
       wb.sidebar_scroll_y = 0
@@ -1413,11 +1662,11 @@ def handle_desktop_scroll inout wb:workbench.Workbench mx:i64 my:i64 dy_px:i64 w
       wb.sidebar_scroll_y = wb.explorer_entries.length - 1
       if wb.sidebar_scroll_y < 0
         wb.sidebar_scroll_y = 0
-  elif right_w > 0 and mx >= win_w - right_w
+  elif right_px > 0 and mx >= win_w - right_px
     wb.ai_scroll_y -= steps * 17
     if wb.ai_scroll_y < 0
       wb.ai_scroll_y = 0
-  elif panel_h > 0 and my >= panel_y
+  elif lay[6] > 0 and my >= panel_y_px
     wb.panel_scroll_y -= steps
     if wb.panel_scroll_y < 0
       wb.panel_scroll_y = 0
@@ -1624,7 +1873,7 @@ def run_benui_desktop inout wb:workbench.Workbench -> i64
   mut hits: Array[HitBox] = []
   mut drag_mode = ""
   while not wb.should_quit
-    _ = workbench.wb_poll_automation wb 120 34
+    _ = workbench.wb_poll_automation wb (_grid_cols win_w) (_grid_rows win_h)
     hits = render_workbench_canvas canvas wb win_w win_h
     _ = ui_window_present canvas
     mut ev: i64 = 0
@@ -1668,7 +1917,6 @@ def run_benui_desktop inout wb:workbench.Workbench -> i64
       else
         hov = ui_hit_find hits mx my
         wb.hover_action = hov
-        ## Seamless menu bar switching when a menu is already open
         if wb.open_menu_idx >= 0 and hov.starts_with "menu:open:"
           nidx = string.parse_i64 hov[10:] -1
           if nidx >= 0 and nidx < wb.menus.length

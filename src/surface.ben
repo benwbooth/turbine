@@ -128,6 +128,62 @@ def surface_draw_box inout s:Surface x:i64 y:i64 w:i64 h:i64 double_line:bool fg
     surface_set s (x + w - 1) cy vt fg bg false false
     cy += 1
 
+def surface_draw_shadow inout s:Surface x:i64 y:i64 w:i64 h:i64 fg:Rgb bg:Rgb -> ()
+  ## Classic DOS/Turbo Vision drop shadow: 2 cells right, 1 cell down
+  mut ry = y + 1
+  while ry <= y + h
+    mut rx = x + w
+    while rx < x + w + 2
+      if rx >= 0 and rx < s.cols and ry >= 0 and ry < s.rows
+        idx = ry * s.cols + rx
+        old = s.cells[idx]
+        s.cells.set idx (Cell { ch: old.ch, fg: fg, bg: bg, bold: false, dim: true, underline: false })
+      rx += 1
+    ry += 1
+  by = y + h
+  if by >= 0 and by < s.rows
+    mut rx = x + 2
+    while rx < x + w
+      if rx >= 0 and rx < s.cols
+        idx = by * s.cols + rx
+        old = s.cells[idx]
+        s.cells.set idx (Cell { ch: old.ch, fg: fg, bg: bg, bold: false, dim: true, underline: false })
+      rx += 1
+
+def surface_put_hotkey_str inout s:Surface x:i64 y:i64 max_w:i64 txt:String hot_idx:i64 fg:Rgb hot_fg:Rgb bg:Rgb bold:bool=false -> ()
+  if y < 0 or y >= s.rows or max_w <= 0
+    return ()
+  n = txt.length
+  mut i: i64 = 0
+  mut col = x
+  mut char_idx: i64 = 0
+  limit = x + max_w
+  while i < n and col < limit
+    d = unicode_width.decode_cp txt i
+    cp = d[0]
+    blen = d[1]
+    if blen <= 0
+      break
+    mut slice_end = i + blen
+    if slice_end > n
+      slice_end = n
+    ch = txt[i:slice_end]
+    cw = unicode_width.cp_width cp
+    if cw <= 0
+      i += blen
+      continue
+    mut use_fg = fg
+    if char_idx == hot_idx
+      use_fg = hot_fg
+    if col >= 0 and col < s.cols
+      surface_set s col y ch use_fg bg bold false
+    if cw == 2 and col + 1 < limit and col + 1 < s.cols
+      if col + 1 >= 0
+        surface_set s (col + 1) y "" use_fg bg bold false
+    col += cw
+    char_idx += 1
+    i += blen
+
 def surface_to_text s:Surface -> String
   mut lines: Array[String] = []
   mut y: i64 = 0
@@ -305,9 +361,47 @@ struct ColorScheme
   sel_bg: Rgb
   status_bg: Rgb
   status_fg: Rgb
+  desktop_fg: Rgb
+  desktop_pat_bg: Rgb
+  menu_hotkey_fg: Rgb
+  menu_sel_bg: Rgb
+  menu_sel_fg: Rgb
+  menu_sel_hotkey_fg: Rgb
+  frame_icon_fg: Rgb
+  gutter_fg: Rgb
+  scroll_fg: Rgb
+  scroll_bg: Rgb
+  panel_bg: Rgb
+  panel_fg: Rgb
+  panel_frame_fg: Rgb
+  panel_sel_fg: Rgb
+  dialog_bg: Rgb
+  dialog_fg: Rgb
+  dialog_frame_fg: Rgb
+  button_bg: Rgb
+  button_fg: Rgb
+  button_hotkey_fg: Rgb
+  input_bg: Rgb
+  input_fg: Rgb
+  status_key_fg: Rgb
+  shadow_fg: Rgb
+  shadow_bg: Rgb
+  tab_active_bg: Rgb
+  tab_active_fg: Rgb
+  crumbs_bg: Rgb
+  crumbs_fg: Rgb
+  crumbs_last_fg: Rgb
+  syn_kw: Rgb
+  syn_str: Rgb
+  syn_cmt: Rgb
+  syn_num: Rgb
+  syn_type: Rgb
+  syn_fn: Rgb
+  syn_op: Rgb
 
 def scheme_by_name name:String -> ColorScheme
   if name == "Turbo"
+    ## Exact VGA 16-color Turbo Vision / Borland DOS palette (main:theme.rs Scheme::turbo)
     return ColorScheme {
       name: "Turbo",
       desktop_bg: rgb 0 0 170,
@@ -317,48 +411,159 @@ def scheme_by_name name:String -> ColorScheme
       active_border_fg: rgb 255 255 255,
       text_fg: rgb 255 255 85,
       muted_fg: rgb 170 170 170,
-      accent_bg: rgb 0 170 170,
+      accent_bg: rgb 0 170 0,
       accent_fg: rgb 0 0 0,
-      sel_bg: rgb 0 170 170,
+      sel_bg: rgb 170 170 170,
       status_bg: rgb 170 170 170,
-      status_fg: rgb 0 0 0
+      status_fg: rgb 0 0 0,
+      desktop_fg: rgb 0 0 170,
+      desktop_pat_bg: rgb 170 170 170,
+      menu_hotkey_fg: rgb 170 0 0,
+      menu_sel_bg: rgb 0 170 0,
+      menu_sel_fg: rgb 0 0 0,
+      menu_sel_hotkey_fg: rgb 170 0 0,
+      frame_icon_fg: rgb 85 255 85,
+      gutter_fg: rgb 85 255 255,
+      scroll_fg: rgb 0 0 170,
+      scroll_bg: rgb 0 170 170,
+      panel_bg: rgb 0 170 170,
+      panel_fg: rgb 0 0 0,
+      panel_frame_fg: rgb 255 255 255,
+      panel_sel_fg: rgb 255 255 85,
+      dialog_bg: rgb 170 170 170,
+      dialog_fg: rgb 0 0 0,
+      dialog_frame_fg: rgb 255 255 255,
+      button_bg: rgb 0 170 0,
+      button_fg: rgb 0 0 0,
+      button_hotkey_fg: rgb 255 255 85,
+      input_bg: rgb 0 0 170,
+      input_fg: rgb 255 255 255,
+      status_key_fg: rgb 170 0 0,
+      shadow_fg: rgb 85 85 85,
+      shadow_bg: rgb 0 0 0,
+      tab_active_bg: rgb 0 170 0,
+      tab_active_fg: rgb 0 0 0,
+      crumbs_bg: rgb 0 170 170,
+      crumbs_fg: rgb 0 0 0,
+      crumbs_last_fg: rgb 255 255 255,
+      syn_kw: rgb 255 255 255,
+      syn_str: rgb 85 255 255,
+      syn_cmt: rgb 170 170 170,
+      syn_num: rgb 85 255 85,
+      syn_type: rgb 255 85 255,
+      syn_fn: rgb 255 255 85,
+      syn_op: rgb 255 255 255
     }
   elif name == "QBasic"
     return ColorScheme {
       name: "QBasic",
-      desktop_bg: rgb 0 0 136,
-      bar_bg: rgb 180 180 180,
+      desktop_bg: rgb 0 0 170,
+      bar_bg: rgb 170 170 170,
       bar_fg: rgb 0 0 0,
-      border_fg: rgb 220 220 220,
+      border_fg: rgb 170 170 170,
       active_border_fg: rgb 255 255 255,
-      text_fg: rgb 245 245 245,
-      muted_fg: rgb 165 180 205,
-      accent_bg: rgb 0 130 180,
-      accent_fg: rgb 255 255 255,
-      sel_bg: rgb 0 120 170,
-      status_bg: rgb 0 150 160,
-      status_fg: rgb 255 255 255
+      text_fg: rgb 170 170 170,
+      muted_fg: rgb 85 85 85,
+      accent_bg: rgb 0 0 0,
+      accent_fg: rgb 170 170 170,
+      sel_bg: rgb 170 170 170,
+      status_bg: rgb 0 170 170,
+      status_fg: rgb 255 255 255,
+      desktop_fg: rgb 170 170 170,
+      desktop_pat_bg: rgb 0 0 170,
+      menu_hotkey_fg: rgb 255 255 255,
+      menu_sel_bg: rgb 0 0 0,
+      menu_sel_fg: rgb 170 170 170,
+      menu_sel_hotkey_fg: rgb 255 255 255,
+      frame_icon_fg: rgb 255 255 255,
+      gutter_fg: rgb 0 170 170,
+      scroll_fg: rgb 0 0 0,
+      scroll_bg: rgb 170 170 170,
+      panel_bg: rgb 0 0 170,
+      panel_fg: rgb 170 170 170,
+      panel_frame_fg: rgb 170 170 170,
+      panel_sel_fg: rgb 255 255 255,
+      dialog_bg: rgb 170 170 170,
+      dialog_fg: rgb 0 0 0,
+      dialog_frame_fg: rgb 0 0 0,
+      button_bg: rgb 170 170 170,
+      button_fg: rgb 0 0 0,
+      button_hotkey_fg: rgb 255 255 255,
+      input_bg: rgb 170 170 170,
+      input_fg: rgb 0 0 0,
+      status_key_fg: rgb 255 255 255,
+      shadow_fg: rgb 85 85 85,
+      shadow_bg: rgb 0 0 0,
+      tab_active_bg: rgb 170 170 170,
+      tab_active_fg: rgb 0 0 170,
+      crumbs_bg: rgb 0 170 170,
+      crumbs_fg: rgb 0 0 0,
+      crumbs_last_fg: rgb 255 255 255,
+      syn_kw: rgb 255 255 85,
+      syn_str: rgb 85 255 85,
+      syn_cmt: rgb 0 170 170,
+      syn_num: rgb 255 85 255,
+      syn_type: rgb 255 85 85,
+      syn_fn: rgb 85 255 255,
+      syn_op: rgb 255 255 255
     }
   elif name == "Amber"
     return ColorScheme {
       name: "Amber",
       desktop_bg: rgb 14 10 4,
-      bar_bg: rgb 36 24 8,
+      bar_bg: rgb 42 26 6,
       bar_fg: rgb 255 190 70,
-      border_fg: rgb 140 90 20,
-      active_border_fg: rgb 255 185 55,
-      text_fg: rgb 255 196 80,
-      muted_fg: rgb 175 120 40,
-      accent_bg: rgb 180 105 15,
-      accent_fg: rgb 16 10 2,
-      sel_bg: rgb 85 52 12,
-      status_bg: rgb 28 18 6,
-      status_fg: rgb 245 180 65
+      border_fg: rgb 160 105 25,
+      active_border_fg: rgb 255 205 90,
+      text_fg: rgb 255 190 70,
+      muted_fg: rgb 175 115 35,
+      accent_bg: rgb 210 130 20,
+      accent_fg: rgb 14 10 4,
+      sel_bg: rgb 180 110 20,
+      status_bg: rgb 42 26 6,
+      status_fg: rgb 255 190 70,
+      desktop_fg: rgb 100 62 12,
+      desktop_pat_bg: rgb 14 10 4,
+      menu_hotkey_fg: rgb 255 235 160,
+      menu_sel_bg: rgb 210 130 20,
+      menu_sel_fg: rgb 14 10 4,
+      menu_sel_hotkey_fg: rgb 255 255 200,
+      frame_icon_fg: rgb 255 220 120,
+      gutter_fg: rgb 175 115 35,
+      scroll_fg: rgb 255 190 70,
+      scroll_bg: rgb 52 32 8,
+      panel_bg: rgb 24 16 5,
+      panel_fg: rgb 245 180 65,
+      panel_frame_fg: rgb 210 140 40,
+      panel_sel_fg: rgb 255 230 140,
+      dialog_bg: rgb 42 26 6,
+      dialog_fg: rgb 255 190 70,
+      dialog_frame_fg: rgb 255 220 120,
+      button_bg: rgb 190 120 20,
+      button_fg: rgb 14 10 4,
+      button_hotkey_fg: rgb 255 245 190,
+      input_bg: rgb 14 10 4,
+      input_fg: rgb 255 215 110,
+      status_key_fg: rgb 255 235 160,
+      shadow_fg: rgb 60 36 8,
+      shadow_bg: rgb 0 0 0,
+      tab_active_bg: rgb 210 130 20,
+      tab_active_fg: rgb 14 10 4,
+      crumbs_bg: rgb 36 22 6,
+      crumbs_fg: rgb 210 145 45,
+      crumbs_last_fg: rgb 255 225 130,
+      syn_kw: rgb 255 235 160,
+      syn_str: rgb 255 165 55,
+      syn_cmt: rgb 140 90 25,
+      syn_num: rgb 255 210 100,
+      syn_type: rgb 255 225 130,
+      syn_fn: rgb 255 195 80,
+      syn_op: rgb 255 220 120
     }
   ColorScheme {
     name: "Turbine Dark",
-    desktop_bg: rgb 0 0 0,
-    bar_bg: rgb 0 0 0,
+    desktop_bg: rgb 16 18 24,
+    bar_bg: rgb 28 31 40,
     bar_fg: rgb 216 220 228,
     border_fg: rgb 92 98 112,
     active_border_fg: rgb 148 164 196,
@@ -366,9 +571,46 @@ def scheme_by_name name:String -> ColorScheme
     muted_fg: rgb 128 134 148,
     accent_bg: rgb 24 118 220,
     accent_fg: rgb 255 255 255,
-    sel_bg: rgb 32 54 88,
-    status_bg: rgb 0 0 0,
-    status_fg: rgb 195 202 214
+    sel_bg: rgb 38 79 120,
+    status_bg: rgb 0 122 204,
+    status_fg: rgb 255 255 255,
+    desktop_fg: rgb 44 48 60,
+    desktop_pat_bg: rgb 16 18 24,
+    menu_hotkey_fg: rgb 110 185 255,
+    menu_sel_bg: rgb 24 118 220,
+    menu_sel_fg: rgb 255 255 255,
+    menu_sel_hotkey_fg: rgb 255 230 120,
+    frame_icon_fg: rgb 130 210 140,
+    gutter_fg: rgb 110 118 134,
+    scroll_fg: rgb 130 140 160,
+    scroll_bg: rgb 28 31 40,
+    panel_bg: rgb 22 25 32,
+    panel_fg: rgb 210 215 224,
+    panel_frame_fg: rgb 110 120 140,
+    panel_sel_fg: rgb 255 255 255,
+    dialog_bg: rgb 32 36 46,
+    dialog_fg: rgb 230 234 240,
+    dialog_frame_fg: rgb 120 175 245,
+    button_bg: rgb 24 118 220,
+    button_fg: rgb 255 255 255,
+    button_hotkey_fg: rgb 255 235 130,
+    input_bg: rgb 14 16 22,
+    input_fg: rgb 238 242 248,
+    status_key_fg: rgb 255 235 130,
+    shadow_fg: rgb 50 54 64,
+    shadow_bg: rgb 0 0 0,
+    tab_active_bg: rgb 24 118 220,
+    tab_active_fg: rgb 255 255 255,
+    crumbs_bg: rgb 26 29 38,
+    crumbs_fg: rgb 165 172 186,
+    crumbs_last_fg: rgb 240 244 250,
+    syn_kw: rgb 86 156 214,
+    syn_str: rgb 206 145 120,
+    syn_cmt: rgb 106 153 85,
+    syn_num: rgb 181 206 168,
+    syn_type: rgb 78 201 176,
+    syn_fn: rgb 220 220 170,
+    syn_op: rgb 180 188 204
   }
 
 struct MenuBar
