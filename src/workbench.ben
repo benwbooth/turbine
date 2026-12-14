@@ -1095,7 +1095,8 @@ def wb_exec_script_line inout wb:Workbench line:String cols:i64 rows:i64 -> Stri
             break
     if not matched_cmd.is_empty
       wb_exec_command wb matched_cmd
-    return "{\"ok\":true,\"menu\":${json.quote path},\"command\":${json.quote matched_cmd}}"
+      return "{\"ok\":true,\"menu\":${json.quote path},\"command\":${json.quote matched_cmd}}"
+    return "{\"ok\":false,\"error\":${json.quote "no menu item matching $path"},\"menu\":${json.quote path}}"
   elif cmd == "type" or cmd == "paste"
     txt = (j.get "text").as_str ?? ""
     if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
@@ -1122,6 +1123,27 @@ def wb_exec_script_line inout wb:Workbench line:String cols:i64 rows:i64 -> Stri
     p = (j.get "path").as_str ?? ""
     wb_open_file wb p
     return "{\"ok\":true}"
+  elif cmd == "click"
+    tgt = (j.get "target").as_str ?? ""
+    if not tgt.is_empty
+      if tgt.starts_with "cmd:"
+        wb_exec_command wb tgt[4:]
+      else
+        wb_exec_command wb tgt
+    return "{\"ok\":true}"
+  elif cmd == "wait"
+    want = (j.get "text").as_str ?? ""
+    mut found = want.is_empty
+    if not found and wb.active_doc >= 0 and wb.active_doc < wb.docs.length
+      if (text_doc.doc_text wb.docs[wb.active_doc]).contains want
+        found = true
+    if not found
+      surf = wb_render_surface wb cols rows
+      if (surface.surface_to_text surf).contains want
+        found = true
+    if found
+      return "{\"ok\":true}"
+    return "{\"ok\":false,\"error\":${json.quote "text not found: $want"}}"
   elif cmd == "command"
     c = (j.get "id").as_str ?? ""
     wb_exec_command wb c
@@ -1129,7 +1151,7 @@ def wb_exec_script_line inout wb:Workbench line:String cols:i64 rows:i64 -> Stri
   elif cmd == "stop"
     wb.should_quit = true
     return "{\"ok\":true}"
-  "{\"ok\":true}"
+  "{\"ok\":false,\"error\":${json.quote "unknown command: $cmd"}}"
 
 def wb_start_automation inout wb:Workbench explicit_path:String -> ()
   mut p = explicit_path

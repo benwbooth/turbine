@@ -186,6 +186,55 @@ def auto_socket_close lfd:i64 path:String -> ()
   if not path.is_empty
     _ = fs.remove_file path
 
+## Polls up to two file descriptors for POLLIN using POSIX poll(2).
+## Returns bitmask: bit 0 (1) = fd1 readable, bit 1 (2) = fd2 readable, bit 2 (4) = fd1 HUP/ERR.
+def poll_two_fds fd1:i64 fd2:i64 timeout_ms:i64 -> i64
+  if fd1 < 0 and fd2 < 0
+    return 0
+  unsafe
+    h = ffi.dlopen ""
+    fn_poll = ffi.dlsym h "poll"
+    if fn_poll == 0
+      return 0
+    p = ffi.alloc 16
+    ffi.memset p 0 16
+    mut res: i64 = 0
+    if fd1 >= 0 and fd2 >= 0
+      ffi.write_i32 p 0 fd1
+      ffi.write_u8 p 4 1
+      ffi.write_i32 p 8 fd2
+      ffi.write_u8 p 12 1
+      n = _i32_sext (ffi.call3 fn_poll p 2 timeout_ms)
+      if n > 0
+        rev1 = ffi.read_u8 p 6
+        rev2 = ffi.read_u8 p 14
+        if (rev1 & 1) != 0
+          res = res | 1
+        if (rev1 & 24) != 0
+          res = res | 4
+        if (rev2 & 1) != 0
+          res = res | 2
+    elif fd1 >= 0
+      ffi.write_i32 p 0 fd1
+      ffi.write_u8 p 4 1
+      n = _i32_sext (ffi.call3 fn_poll p 1 timeout_ms)
+      if n > 0
+        rev1 = ffi.read_u8 p 6
+        if (rev1 & 1) != 0
+          res = res | 1
+        if (rev1 & 24) != 0
+          res = res | 4
+    else
+      ffi.write_i32 p 0 fd2
+      ffi.write_u8 p 4 1
+      n = _i32_sext (ffi.call3 fn_poll p 1 timeout_ms)
+      if n > 0
+        rev2 = ffi.read_u8 p 6
+        if (rev2 & 1) != 0
+          res = res | 2
+    ffi.free p
+    res
+
 def resolve_mcp_socket explicit_sock:String -> String
   if not explicit_sock.is_empty
     return explicit_sock
@@ -193,13 +242,30 @@ def resolve_mcp_socket explicit_sock:String -> String
   if not env_sock.is_empty
     return env_sock
   xdg = env.get_env_or "XDG_RUNTIME_DIR" "/tmp"
+  mut fallback = ""
   for name in fs.list_dir xdg
     if name.starts_with "turbine-" and name.ends_with ".sock"
-      return "$xdg/$name"
+      cand = "$xdg/$name"
+      if fallback.is_empty
+        fallback = cand
+      tfd = net.unix_connect cand 200
+      if tfd >= 0
+        net.net_close tfd
+        return cand
+  if not fallback.is_empty
+    return fallback
   "$xdg/turbine.sock"
 
-def _read_stdin_line -> String
+def _fflush_stdout -> ()
+  unsafe
+    h = ffi.dlopen ""
+    fn_fflush = ffi.dlsym h "fflush"
+    if fn_fflush != 0
+      _ = ffi.call1 fn_fflush 0
+
+def _read_stdin_line -> Option[String]
   mut line = ""
+  mut got_any = false
   unsafe
     h = ffi.dlopen ""
     fn_read = ffi.dlsym h "read"
@@ -208,12 +274,241 @@ def _read_stdin_line -> String
       n = ffi.call3 fn_read 0 buf 1
       if n <= 0
         break
+      got_any = true
       b = ffi.read_u8 buf 0
       if b == 10
         break
-      line += str_from_byte b
+      if b != 13
+        line += str_from_byte b
     ffi.free buf
-  line
+  if not got_any
+    return None
+  Some line
+
+## Extracts the exact raw JSON value token for a top-level key in a JSON object.
+## Preserves numeric (42), string ("abc"), null, object ({...}), and array ([...]) encodings.
+## Returns "" if the key is not present at depth 1.
+def _json_top_raw_value raw:String key:String -> String
+  n = raw.length
+  mut i: i64 = 0
+  mut depth: i64 = 0
+  while i < n
+    b = str_byte_at raw i
+    if b == 32 or b == 9 or b == 10 or b == 13
+      i += 1
+      continue
+    if b == 123 or b == 91
+      depth += 1
+      i += 1
+      continue
+    if b == 125 or b == 93
+      depth -= 1
+      i += 1
+      continue
+    if b == 34
+      i += 1
+      mut unesc = ""
+      while i < n
+        c = str_byte_at raw i
+        if c == 92 and (i + 1) < n
+          i += 1
+          nc = str_byte_at raw i
+          unesc += str_from_byte nc
+          i += 1
+          continue
+        if c == 34
+          i += 1
+          break
+        unesc += str_from_byte c
+        i += 1
+      if depth == 1
+        mut j = i
+        while j < n
+          ws = str_byte_at raw j
+          if ws == 32 or ws == 9 or ws == 10 or ws == 13
+            j += 1
+          else
+            break
+        if j < n and (str_byte_at raw j) == 58
+          j += 1
+          while j < n
+            ws = str_byte_at raw j
+            if ws == 32 or ws == 9 or ws == 10 or ws == 13
+              j += 1
+            else
+              break
+          if unesc == key
+            if j >= n
+              return ""
+            vs = j
+            vb = str_byte_at raw j
+            if vb == 34
+              j += 1
+              while j < n
+                vc = str_byte_at raw j
+                if vc == 92 and (j + 1) < n
+                  j += 2
+                  continue
+                if vc == 34
+                  j += 1
+                  break
+                j += 1
+              return raw[vs:j]
+            elif vb == 123 or vb == 91
+              mut vdepth: i64 = 0
+              mut in_s = false
+              while j < n
+                vc = str_byte_at raw j
+                if in_s
+                  if vc == 92 and (j + 1) < n
+                    j += 2
+                    continue
+                  if vc == 34
+                    in_s = false
+                else
+                  if vc == 34
+                    in_s = true
+                  elif vc == 123 or vc == 91
+                    vdepth += 1
+                  elif vc == 125 or vc == 93
+                    vdepth -= 1
+                    if vdepth == 0
+                      j += 1
+                      break
+                j += 1
+              return raw[vs:j]
+            else
+              while j < n
+                vc = str_byte_at raw j
+                if vc == 44 or vc == 125 or vc == 93 or vc == 32 or vc == 9 or vc == 10 or vc == 13
+                  break
+                j += 1
+              return raw[vs:j]
+      continue
+    i += 1
+  ""
+
+def mcp_tool_to_command name:String args_raw:String -> Array[String]
+  args = json.parse args_raw
+  if name == "look"
+    return ["", "{\"cmd\":\"snapshot\",\"screen\":true}"]
+  elif name == "snapshot"
+    scr = (args.get "screen").as_bool ?? true
+    return ["", "{\"cmd\":\"snapshot\",\"screen\":$scr}"]
+  elif name == "menu"
+    p_opt = (args.get "path").as_str
+    if p_opt.is_none
+      return ["menu needs a path", ""]
+    return ["", "{\"cmd\":\"menu\",\"path\":${json.quote p_opt.unwrap}}"]
+  elif name == "type"
+    t_opt = (args.get "text").as_str
+    if t_opt.is_none
+      return ["type needs text", ""]
+    return ["", "{\"cmd\":\"type\",\"text\":${json.quote t_opt.unwrap}}"]
+  elif name == "key"
+    k_opt = (args.get "key").as_str
+    if k_opt.is_none
+      return ["key needs a key", ""]
+    return ["", "{\"cmd\":\"key\",\"key\":${json.quote k_opt.unwrap}}"]
+  elif name == "read" or name == "text"
+    return ["", "{\"cmd\":\"text\"}"]
+  elif name == "open"
+    p_opt = (args.get "path").as_str
+    if p_opt.is_none
+      return ["open needs a path", ""]
+    return ["", "{\"cmd\":\"open\",\"path\":${json.quote p_opt.unwrap}}"]
+  elif name == "click"
+    tgt_opt = (args.get "target").as_str
+    if tgt_opt.is_some
+      return ["", "{\"cmd\":\"click\",\"target\":${json.quote tgt_opt.unwrap}}"]
+    x_opt = (args.get "x").as_i64
+    y_opt = (args.get "y").as_i64
+    if x_opt.is_some and y_opt.is_some
+      return ["", "{\"cmd\":\"click\",\"x\":${x_opt.unwrap},\"y\":${y_opt.unwrap}}"]
+    return ["click needs a target or x and y", ""]
+  elif name == "wait"
+    t_opt = (args.get "text").as_str
+    if t_opt.is_none
+      return ["wait needs text", ""]
+    ms = (args.get "timeout_ms").as_i64 ?? 10000
+    return ["", "{\"cmd\":\"wait\",\"text\":${json.quote t_opt.unwrap},\"timeout_ms\":$ms}"]
+  elif name == "command"
+    id_opt = (args.get "id").as_str
+    if id_opt.is_none
+      return ["command needs an id", ""]
+    return ["", "{\"cmd\":\"command\",\"id\":${json.quote id_opt.unwrap}}"]
+  ["no tool named $name", ""]
+
+def _mcp_tools_list_json -> String
+  mut items: Array[String] = []
+  items.push "{\"name\":\"look\",\"description\":\"See the screen: title, keymap, and screen as text. Call it first, and after anything that changes the screen.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{},\"required\":[]}}"
+  items.push "{\"name\":\"snapshot\",\"description\":\"Get screen text and workbench state snapshot\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"screen\":{\"type\":\"boolean\"}},\"required\":[]}}"
+  items.push "{\"name\":\"menu\",\"description\":\"Open a menu item by its path, e.g. File/Save or Options/Theme\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}}"
+  items.push "{\"name\":\"click\",\"description\":\"Click a widget by target or x,y coordinates\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\"},\"x\":{\"type\":\"integer\"},\"y\":{\"type\":\"integer\"}},\"required\":[]}}"
+  items.push "{\"name\":\"type\",\"description\":\"Type text into the focused editor or input\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}},\"required\":[\"text\"]}}"
+  items.push "{\"name\":\"key\",\"description\":\"Press a key or chord (Enter, Esc, Tab, Backspace, etc.)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"}},\"required\":[\"key\"]}}"
+  items.push "{\"name\":\"read\",\"description\":\"Read the full text of the active editor document\",\"inputSchema\":{\"type\":\"object\",\"properties\":{},\"required\":[]}}"
+  items.push "{\"name\":\"wait\",\"description\":\"Wait until the active window shows some text\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"},\"timeout_ms\":{\"type\":\"integer\"}},\"required\":[\"text\"]}}"
+  items.push "{\"name\":\"open\",\"description\":\"Open a file in a new editor tab\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}}"
+  "[${items.join ","}]"
+
+def mcp_handle_request raw:String sock_path:String -> String
+  trimmed = raw.trim
+  if trimmed.is_empty
+    return ""
+  id_tok = _json_top_raw_value trimmed "id"
+  if id_tok.is_empty
+    ## JSON-RPC 2.0 notification (e.g. notifications/initialized): no reply
+    return ""
+  req = json.parse trimmed
+  method = (req.get "method").as_str ?? ""
+  if method == "initialize"
+    params_raw = _json_top_raw_value trimmed "params"
+    mut proto = "2025-06-18"
+    if not params_raw.is_empty
+      pj = json.parse params_raw
+      pv = (pj.get "protocolVersion").as_str ?? ""
+      if not pv.is_empty
+        proto = pv
+    return "{\"jsonrpc\":\"2.0\",\"id\":$id_tok,\"result\":{\"protocolVersion\":${json.quote proto},\"serverInfo\":{\"name\":\"turbine\",\"version\":\"0.1.0\"},\"capabilities\":{\"tools\":{}},\"instructions\":\"Drive the Turbine editor the way a person does; call look first and after each change.\"}}"
+  elif method == "ping"
+    return "{\"jsonrpc\":\"2.0\",\"id\":$id_tok,\"result\":{}}"
+  elif method == "tools/list"
+    return "{\"jsonrpc\":\"2.0\",\"id\":$id_tok,\"result\":{\"tools\":${_mcp_tools_list_json}}}"
+  elif method == "tools/call"
+    params_raw = _json_top_raw_value trimmed "params"
+    pj = json.parse params_raw
+    tool_name = (pj.get "name").as_str ?? ""
+    mut args_raw = _json_top_raw_value params_raw "arguments"
+    if args_raw.is_empty
+      args_raw = "{}"
+    conv = mcp_tool_to_command tool_name args_raw
+    if not conv[0].is_empty
+      return "{\"jsonrpc\":\"2.0\",\"id\":$id_tok,\"result\":{\"content\":[{\"type\":\"text\",\"text\":${json.quote conv[0]}}],\"isError\":true}}"
+    cmd_json = conv[1]
+    cfd = net.unix_connect sock_path 1500
+    if cfd < 0
+      return "{\"jsonrpc\":\"2.0\",\"id\":$id_tok,\"error\":{\"code\":-32000,\"message\":\"socket disconnected\"}}"
+    _ = net.unix_write cfd "$cmd_json\n"
+    resp = (net.net_read cfd 65536).trim
+    net.net_close cfd
+    if resp.is_empty
+      return "{\"jsonrpc\":\"2.0\",\"id\":$id_tok,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"error: Turbine closed connection\"}],\"isError\":true}}"
+    rj = json.parse resp
+    ok = (rj.get "ok").as_bool ?? false
+    is_err = not ok
+    mut text_out = resp
+    if not ok
+      err_s = (rj.get "error").as_str ?? "failed"
+      text_out = "error: $err_s"
+    elif tool_name == "look"
+      title = (rj.get "title").as_str ?? ""
+      scr = (rj.get "screen").as_str ?? ""
+      text_out = "Title: $title\n\nScreen:\n$scr"
+    elif tool_name == "read" or tool_name == "text"
+      text_out = (rj.get "text").as_str ?? resp
+    return "{\"jsonrpc\":\"2.0\",\"id\":$id_tok,\"result\":{\"content\":[{\"type\":\"text\",\"text\":${json.quote text_out}}],\"isError\":$is_err}}"
+  "{\"jsonrpc\":\"2.0\",\"id\":$id_tok,\"error\":{\"code\":-32601,\"message\":${json.quote "no method $method"}}}"
 
 def run_mcp_stdio explicit_sock:String -> i64
   sock_path = resolve_mcp_socket explicit_sock
@@ -225,29 +520,14 @@ def run_mcp_stdio explicit_sock:String -> i64
     print "turbine mcp: could not connect to socket $sock_path"
     return 1
   net.net_close fd
-  ## Stdio JSON-RPC 2.0 loop forwarding to Turbine automation socket
-  mut running = true
-  while running
-    raw = _read_stdin_line
-    if raw.is_empty
-      running = false
+  ## Stdio JSON-RPC 2.0 loop forwarding MCP tools/call to Turbine automation socket
+  while true
+    line_opt = _read_stdin_line
+    if line_opt.is_none
       break
-    req = json.parse raw
-    id_tok = (req.get "id").as_str ?? "1"
-    method = (req.get "method").as_str ?? ""
-    if method == "initialize"
-      print "{\"jsonrpc\":\"2.0\",\"id\":$id_tok,\"result\":{\"protocolVersion\":\"2024-11-05\",\"serverInfo\":{\"name\":\"turbine-mcp\",\"version\":\"0.1.0\"},\"capabilities\":{\"tools\":{}}}}"
-    elif method == "tools/list"
-      print "{\"jsonrpc\":\"2.0\",\"id\":$id_tok,\"result\":{\"tools\":[{\"name\":\"snapshot\",\"description\":\"Get screen text and widget tree\"},{\"name\":\"menu\",\"description\":\"Trigger a menu item\"},{\"name\":\"type\",\"description\":\"Type text into editor\"},{\"name\":\"key\",\"description\":\"Press key\"}]}}"
-    elif method == "tools/call"
-      cfd = net.unix_connect sock_path 1500
-      if cfd < 0
-        print "{\"jsonrpc\":\"2.0\",\"id\":$id_tok,\"error\":{\"code\":-32000,\"message\":\"socket disconnected\"}}"
-      else
-        _ = net.unix_write cfd "$raw\n"
-        resp = net.net_read cfd 65536
-        net.net_close cfd
-        print "{\"jsonrpc\":\"2.0\",\"id\":$id_tok,\"result\":{\"content\":[{\"type\":\"text\",\"text\":${json.quote resp}}]}}"
-    else
-      print "{\"jsonrpc\":\"2.0\",\"id\":$id_tok,\"result\":{}}"
+    raw = line_opt.unwrap
+    reply = mcp_handle_request raw sock_path
+    if not reply.is_empty
+      print reply
+      _fflush_stdout
   0

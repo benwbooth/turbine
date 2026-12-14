@@ -3,6 +3,7 @@ import ansi
 import crossterm
 from crossterm import Event, KeyCode
 import env
+import host_ext
 import string
 import surface
 import workbench
@@ -41,13 +42,48 @@ def tui_run inout wb:workbench.Workbench -> i64
   crossterm.enter_alternate_screen
   crossterm.hide_cursor
   _ = crossterm.set_mouse true
+  mut dirty = true
+  mut last_cols: i64 = 0
+  mut last_rows: i64 = 0
+  mut stdin_eof = false
+  mut empty_reads: i64 = 0
   while not wb.should_quit
     sz = crossterm.size
     cols = sz[0]
     rows = sz[1]
-    surf = workbench.wb_render_surface wb cols rows
-    os_write_stdout (_render_tui_frame surf depth)
+    if cols != last_cols or rows != last_rows
+      dirty = true
+      last_cols = cols
+      last_rows = rows
+    if (workbench.wb_poll_automation wb cols rows) > 0
+      dirty = true
+    if wb.should_quit
+      break
+    if dirty
+      surf = workbench.wb_render_surface wb cols rows
+      os_write_stdout (_render_tui_frame surf depth)
+      dirty = false
+    mut in_fd: i64 = 0
+    if stdin_eof
+      in_fd = -1
+    ready = host_ext.poll_two_fds in_fd wb.auto_fd 50
+    if (ready & 2) != 0
+      if (workbench.wb_poll_automation wb cols rows) > 0
+        dirty = true
+    if wb.should_quit
+      break
+    if (ready & 1) == 0
+      if (ready & 4) != 0
+        stdin_eof = true
+      continue
     ev_opt = crossterm.event_read
+    if ev_opt.is_none
+      empty_reads += 1
+      if (ready & 4) != 0 or empty_reads >= 2
+        stdin_eof = true
+      continue
+    empty_reads = 0
+    dirty = true
     if ev_opt.is_some
       ev = ev_opt.unwrap
       match ev

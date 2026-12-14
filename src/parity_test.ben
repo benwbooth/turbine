@@ -1,6 +1,7 @@
 ## Pure-BenLang Interactive UI, Input Event Dispatch, HiDPI & Parity Verification Suite for Turbine
 from ui import *
 import fs
+import host_ext
 import net
 import string
 import surface
@@ -278,6 +279,30 @@ def run_parity_suite -> i64
   check_cond st (help_pt[0] >= 0) "auditor7/overflow_dropdown_exposes_help_menu"
   ui_workbench.dispatch_ui_action wb "menu:open:10" help_pt[0] help_pt[1] 640 500
   check_cond st (wb.open_menu_idx == 10 and (not wb.open_overflow_menu)) "auditor7/clicking_overflow_item_opens_help_menu"
+
+  ## 17. Wave 2 Auditor Fixes: MCP JSON-RPC id preservation, notifications, tools/call translation & wb_exec_script_line errors
+  r_init = host_ext.mcp_handle_request "{\"jsonrpc\":\"2.0\",\"id\":42,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\"}}" ""
+  check_cond st ((r_init.contains "\"id\":42,") and (r_init.contains "\"name\":\"turbine\"")) "mcp/numeric_id_preserved_on_initialize"
+  r_notif = host_ext.mcp_handle_request "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}" ""
+  check_cond st r_notif.is_empty "mcp/notification_without_id_produces_no_reply"
+  r_str_id = host_ext.mcp_handle_request "{\"jsonrpc\":\"2.0\",\"params\":{\"id\":\"inner\"},\"id\":\"abc-1\",\"method\":\"ping\"}" ""
+  check_cond st ((r_str_id.contains "\"id\":\"abc-1\",") and (not (r_str_id.contains "\"id\":abc"))) "mcp/string_id_quoted_and_top_level"
+  r_list = host_ext.mcp_handle_request "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/list\"}" ""
+  check_cond st ((r_list.contains "\"id\":7,") and (r_list.contains "\"inputSchema\"") and (r_list.contains "\"look\"")) "mcp/tools_list_has_input_schema_and_look"
+  r_unk = host_ext.mcp_handle_request "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"no/such\"}" ""
+  check_cond st ((r_unk.contains "\"id\":9,") and (r_unk.contains "-32601")) "mcp/unknown_method_returns_32601"
+  c_menu = host_ext.mcp_tool_to_command "menu" "{\"path\":\"File/Save\"}"
+  check_cond st (c_menu[0].is_empty and (c_menu[1].contains "\"cmd\":\"menu\"") and (c_menu[1].contains "\"path\":\"File/Save\"")) "mcp/tool_to_command_menu"
+  c_type = host_ext.mcp_tool_to_command "type" "{\"text\":\"hello\"}"
+  check_cond st (c_type[0].is_empty and (c_type[1].contains "\"cmd\":\"type\"") and (c_type[1].contains "\"text\":\"hello\"")) "mcp/tool_to_command_type"
+  c_key = host_ext.mcp_tool_to_command "key" "{\"key\":\"Enter\"}"
+  check_cond st (c_key[0].is_empty and (c_key[1].contains "\"cmd\":\"key\"") and (c_key[1].contains "\"key\":\"Enter\"")) "mcp/tool_to_command_key"
+  c_snap = host_ext.mcp_tool_to_command "snapshot" "{}"
+  check_cond st (c_snap[0].is_empty and (c_snap[1].contains "\"cmd\":\"snapshot\"")) "mcp/tool_to_command_snapshot"
+  c_bad = host_ext.mcp_tool_to_command "bogus" "{}"
+  check_cond st (not c_bad[0].is_empty) "mcp/tool_to_command_rejects_unknown_tool"
+  unk_cmd_r = workbench.wb_exec_script_line wb "{\"cmd\":\"totally_unknown\"}" 100 30
+  check_cond st (unk_cmd_r.contains "\"ok\":false") "automation/unknown_cmd_returns_ok_false"
 
   print "=== Parity Suite Summary: passed=${st[0]} failed=${st[1]} ==="
   if st[1] > 0
