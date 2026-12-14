@@ -1,4 +1,5 @@
 ## Language Services: LspClient, DapClient, TestExplorer & Git integration
+import env
 import ffi
 import fs
 import process
@@ -139,18 +140,15 @@ def lsp_run_check inout lsp:LspClient file_path:String -> Array[Diagnostic]
 
 def _detect_dap_adapter -> Array[String]
   cands = ["lldb-dap", "gdb", "codelldb", "debugpy", "dlv"]
+  path_env = env.get_env_or "PATH" ""
+  dirs = path_env.split ":"
   for name in cands
-    r = proc_exec "/bin/sh" ["-c", "command -v $name 2>/dev/null || true"]
-    if r.is_ok
-      p = (r.value_or "").trim
-      if not p.is_empty
-        vr = proc_exec "/bin/sh" ["-c", "'$p' --version 2>&1 | head -n 1"]
-        mut ver = "installed"
-        if vr.is_ok
-          vt = (vr.value_or "").trim
-          if not vt.is_empty
-            ver = vt
-        return [name, p, ver]
+    for d in dirs
+      if d.is_empty
+        continue
+      cand = "${d}/${name}"
+      if fs_exists cand
+        return [name, cand, "installed"]
   ["none", "", "no DAP binary found on PATH"]
 
 def dap_new -> DapClient
