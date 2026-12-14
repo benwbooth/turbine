@@ -235,6 +235,30 @@ def poll_two_fds fd1:i64 fd2:i64 timeout_ms:i64 -> i64
     ffi.free p
     res
 
+def monotonic_ms -> i64
+  unsafe
+    h = ffi.dlopen ""
+    fn_clk = ffi.dlsym h "clock_gettime"
+    if fn_clk == 0
+      return 0
+    ts = ffi.alloc 16
+    ffi.memset ts 0 16
+    ## CLOCK_MONOTONIC = 1 on Linux
+    _ = ffi.call2 fn_clk 1 ts
+    sec = ffi.read_i64 ts 0
+    nsec = ffi.read_i64 ts 8
+    ffi.free ts
+    sec * 1000 + (nsec / 1000000)
+
+def sleep_ms ms:i64 -> ()
+  if ms <= 0
+    return ()
+  unsafe
+    h = ffi.dlopen ""
+    fn_poll = ffi.dlsym h "poll"
+    if fn_poll != 0
+      _ = ffi.call3 fn_poll 0 0 ms
+
 def resolve_mcp_socket explicit_sock:String -> String
   if not explicit_sock.is_empty
     return explicit_sock

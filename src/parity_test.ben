@@ -304,6 +304,27 @@ def run_parity_suite -> i64
   unk_cmd_r = workbench.wb_exec_script_line wb "{\"cmd\":\"totally_unknown\"}" 100 30
   check_cond st (unk_cmd_r.contains "\"ok\":false") "automation/unknown_cmd_returns_ok_false"
 
+  ## 18. Wave 2 Auditor Fixes (Round 2): click coords/validation, wait timeout polling, native clipboard
+  clk_bad = workbench.wb_exec_script_line wb "{\"cmd\":\"click\",\"target\":\"nonexistent_widget\"}" 100 30
+  check_cond st (clk_bad.contains "\"ok\":false") "automation/click_rejects_unknown_target"
+  clk_empty = workbench.wb_exec_script_line wb "{\"cmd\":\"click\"}" 100 30
+  check_cond st (clk_empty.contains "\"ok\":false") "automation/click_rejects_missing_target_and_coords"
+  clk_oob = workbench.wb_exec_script_line wb "{\"cmd\":\"click\",\"x\":999,\"y\":999}" 100 30
+  check_cond st (clk_oob.contains "\"ok\":false") "automation/click_rejects_out_of_bounds_coords"
+  clk_menu = workbench.wb_exec_script_line wb "{\"cmd\":\"click\",\"x\":4,\"y\":0}" 100 30
+  check_cond st ((clk_menu.contains "\"ok\":true") and wb.open_menu_idx == 1) "automation/click_coords_opens_file_menu"
+  wb.open_menu_idx = -1
+  clk_tgt = workbench.wb_exec_script_line wb "{\"cmd\":\"click\",\"target\":\"terminal\"}" 100 30
+  check_cond st ((clk_tgt.contains "\"ok\":true") and wb.panel_tab == "terminal") "automation/click_valid_target_focuses_terminal"
+  w_hit = workbench.wb_exec_script_line wb "{\"cmd\":\"wait\",\"text\":\"Terminal\",\"timeout_ms\":50}" 100 30
+  check_cond st (w_hit.contains "\"ok\":true") "automation/wait_finds_present_text"
+  t0_ms = host_ext.monotonic_ms
+  w_miss = workbench.wb_exec_script_line wb "{\"cmd\":\"wait\",\"text\":\"__NEVER_PRESENT_XYZ__\",\"timeout_ms\":80}" 100 30
+  dt_ms = host_ext.monotonic_ms - t0_ms
+  check_cond st ((w_miss.contains "\"ok\":false") and dt_ms >= 65) "automation/wait_polls_until_timeout_ms (${dt_ms}ms)"
+  services.clipboard_copy "native_clip_ok"
+  check_cond st ((services.clipboard_paste "native_clip_ok") == "native_clip_ok") "clipboard/native_copy_paste_no_shell_out"
+
   print "=== Parity Suite Summary: passed=${st[0]} failed=${st[1]} ==="
   if st[1] > 0
     return 1

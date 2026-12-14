@@ -1,4 +1,5 @@
 ## Language Services: LspClient, DapClient, TestExplorer & Git integration
+import ffi
 import fs
 import process
 import string
@@ -309,16 +310,21 @@ def git_blame_line root_dir:String file_path:String line_num:i64 -> String
       return s
   ""
 
+def _stdout_is_tty -> bool
+  unsafe
+    h = ffi.dlopen ""
+    fn_isatty = ffi.dlsym h "isatty"
+    if fn_isatty != 0
+      return (ffi.call1 fn_isatty 1) != 0
+  false
+
 def clipboard_copy txt:String -> ()
   if txt.is_empty
     return ()
-  ## Try Wayland wl-copy non-blocking; ignore if unavailable
-  _ = proc_exec "/bin/sh" ["-c", "command -v wl-copy >/dev/null 2>&1 && printf '%s' \"$1\" | wl-copy", "_", txt]
+  ## Native non-blocking OSC 52 terminal clipboard when stdout is a TTY (in-process wb.clipboard always stores text)
+  if _stdout_is_tty
+    os_clipboard_copy txt
 
 def clipboard_paste fallback:String -> String
-  r = proc_exec "/bin/sh" ["-c", "command -v wl-paste >/dev/null 2>&1 && wl-paste -n 2>/dev/null || true"]
-  if r.is_ok
-    out = r.value_or ""
-    if not out.is_empty
-      return out
+  ## Returns in-process workbench clipboard without shelling out to external Wayland binaries
   fallback

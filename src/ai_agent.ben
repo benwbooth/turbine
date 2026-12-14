@@ -1,7 +1,7 @@
 ## AI Chat, FIM ghost text, Agent Driver & JSON-line automation
 import env
+import ffi
 import json
-import process
 import string
 
 struct ChatMessage
@@ -26,6 +26,127 @@ struct AiState
   messages: Array[ChatMessage]
   agent_running: bool
   driver: Driver
+
+def _ai_i32_sext v:i64 -> i64
+  u = v & 4294967295
+  if u >= 2147483648
+    return u - 4294967296
+  u
+
+def _ai_parse_http_url url:String -> Array[String]
+  ## Returns [host, port, path] for http:// URLs; empty array for unsupported schemes
+  if not (url.starts_with "http://")
+    return []
+  rest = url[7:]
+  slash = string.index_of rest "/"
+  mut authority = rest
+  mut path = "/"
+  if slash >= 0
+    authority = rest[0:slash]
+    path = rest[slash:]
+  colon = str_rfind authority ":"
+  mut host = authority
+  mut port = "80"
+  if colon > 0
+    host = authority[0:colon]
+    port = authority[(colon + 1):]
+  if host.is_empty
+    return []
+  [host, port, path]
+
+def _ai_http_post_native url:String body:String timeout_ms:i64=2000 -> String
+  parts = _ai_parse_http_url url
+  if parts.length < 3
+    return ""
+  host = parts[0]
+  port_s = parts[1]
+  path = parts[2]
+  req = "POST $path HTTP/1.1\r\nHost: $host:$port_s\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n$body"
+  mut raw_resp = ""
+  unsafe
+    h = ffi.dlopen ""
+    fn_getaddrinfo = ffi.dlsym h "getaddrinfo"
+    fn_freeaddrinfo = ffi.dlsym h "freeaddrinfo"
+    fn_socket = ffi.dlsym h "socket"
+    fn_setsockopt = ffi.dlsym h "setsockopt"
+    fn_connect = ffi.dlsym h "connect"
+    fn_write = ffi.dlsym h "write"
+    fn_read = ffi.dlsym h "read"
+    fn_close = ffi.dlsym h "close"
+    if fn_getaddrinfo == 0 or fn_socket == 0 or fn_connect == 0
+      return ""
+    ## struct addrinfo hints (48 bytes on Linux 64-bit)
+    hints = ffi.alloc 48
+    ffi.memset hints 0 48
+    ffi.write_i32 hints 4 2   ## ai_family = AF_INET
+    ffi.write_i32 hints 8 1   ## ai_socktype = SOCK_STREAM
+    res_ptr = ffi.alloc 8
+    ffi.memset res_ptr 0 8
+    rc = _ai_i32_sext (ffi.call4 fn_getaddrinfo (ffi.cstr host) (ffi.cstr port_s) hints res_ptr)
+    ffi.free hints
+    if rc != 0
+      ffi.free res_ptr
+      return ""
+    ai = ffi.read_i64 res_ptr 0
+    ffi.free res_ptr
+    if ai == 0
+      return ""
+    fam = _ai_i32_sext (ffi.read_i32 ai 4)
+    styp = _ai_i32_sext (ffi.read_i32 ai 8)
+    proto = _ai_i32_sext (ffi.read_i32 ai 12)
+    addrlen = ffi.read_i32 ai 16
+    addr = ffi.read_i64 ai 24
+    fd = _ai_i32_sext (ffi.call3 fn_socket fam styp proto)
+    if fd < 0
+      _ = ffi.call1 fn_freeaddrinfo ai
+      return ""
+    if timeout_ms > 0 and fn_setsockopt != 0
+      tv = ffi.alloc 16
+      ffi.write_i64 tv 0 (timeout_ms / 1000)
+      ffi.write_i64 tv 8 ((timeout_ms % 1000) * 1000)
+      ## SOL_SOCKET=1, SO_RCVTIMEO=20, SO_SNDTIMEO=21
+      _ = ffi.call5 fn_setsockopt fd 1 20 tv 16
+      _ = ffi.call5 fn_setsockopt fd 1 21 tv 16
+      ffi.free tv
+    cr = _ai_i32_sext (ffi.call3 fn_connect fd addr addrlen)
+    _ = ffi.call1 fn_freeaddrinfo ai
+    if cr != 0
+      _ = ffi.call1 fn_close fd
+      return ""
+    ## Write full HTTP request
+    rn = req.length
+    wbuf = ffi.alloc (rn + 1)
+    mut wi: i64 = 0
+    while wi < rn
+      ffi.write_u8 wbuf wi (str_byte_at req wi)
+      wi += 1
+    mut sent: i64 = 0
+    mut write_ok = true
+    while sent < rn
+      w = ffi.call3 fn_write fd (wbuf + sent) (rn - sent)
+      if w <= 0
+        write_ok = false
+        break
+      sent += w
+    ffi.free wbuf
+    if write_ok
+      rbuf = ffi.alloc 4096
+      mut total: i64 = 0
+      while total < 131072
+        n = ffi.call3 fn_read fd rbuf 4096
+        if n <= 0
+          break
+        mut ri: i64 = 0
+        while ri < n
+          raw_resp += str_from_byte (ffi.read_u8 rbuf ri)
+          ri += 1
+        total += n
+      ffi.free rbuf
+    _ = ffi.call1 fn_close fd
+  sep = string.index_of raw_resp "\r\n\r\n"
+  if sep < 0
+    return ""
+  raw_resp[(sep + 4):].trim
 
 def ai_new speed_cps:i64=0 -> AiState
   AiState {
@@ -74,21 +195,19 @@ def ai_submit_prompt inout st:AiState prompt_override:String="" file_context:Str
     return ""
   st.input_buf = ""
   st.messages.push (ChatMessage { role: "user", text: q })
-  ## Try local Ollama / TURBINE_AI_URL if running, else provide workspace response
+  ## Try local Ollama / TURBINE_AI_URL via native POSIX TCP HTTP/1.1 client (no external curl CLI)
   ai_url = env.get_env_or "TURBINE_AI_URL" "http://127.0.0.1:11434"
   mut ctx_q = q
   if not file_context.is_empty
     ctx_q = "Context:\n$file_context\n\nQuestion: $q"
   body = "{\"model\":\"llama3.2\",\"prompt\":${json.quote ctx_q},\"stream\":false}"
-  r = proc_exec "curl" ["-s", "--max-time", "2", "-X", "POST", "$ai_url/api/generate", "-d", body]
+  raw = _ai_http_post_native "$ai_url/api/generate" body 2000
   mut reply = ""
-  if r.is_ok
-    raw = (r.value_or "").trim
-    if not raw.is_empty
-      j = json.parse raw
-      resp = (j.get "response").as_str ?? ""
-      if not resp.is_empty
-        reply = resp
+  if not raw.is_empty
+    j = json.parse raw
+    resp = (j.get "response").as_str ?? ""
+    if not resp.is_empty
+      reply = resp
   if reply.is_empty
     reply = "[${st.model} | Think: ${st.thinking}] Analyzed prompt '$q'. Connect Ollama at $ai_url or set TURBINE_AI_URL for live streaming."
   st.messages.push (ChatMessage { role: "assistant", text: reply })

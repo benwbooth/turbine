@@ -1066,6 +1066,187 @@ def wb_snapshot_json wb:Workbench cols:i64 rows:i64 include_screen:bool -> Strin
     return "{\"ok\":true,\"title\":${json.quote title},\"keymap\":${json.quote wb.vim.keymap},\"screen\":${json.quote scr}}"
   "{\"ok\":true,\"title\":${json.quote title},\"keymap\":${json.quote wb.vim.keymap}}"
 
+def wb_is_known_command wb:Workbench cmd_id:String -> bool
+  if cmd_id.is_empty
+    return false
+  for m in wb.menus
+    for it in m.items
+      if not it.separator and it.id == cmd_id
+        return true
+  if cmd_id == "ai.demo" or cmd_id == "options.theme" or cmd_id == "options.keymap" or cmd_id == "window.zoom" or cmd_id == "window.next" or cmd_id == "view.explorer" or cmd_id == "view.panel" or cmd_id == "view.ai" or cmd_id == "view.terminal" or cmd_id == "view.problems" or cmd_id == "view.output" or cmd_id == "view.debug"
+    return true
+  false
+
+def _wb_click_target inout wb:Workbench tgt:String -> String
+  raw = tgt.trim
+  if raw.is_empty
+    return "{\"ok\":false,\"error\":\"click target is empty\"}"
+  mut cid = raw
+  if cid.starts_with "cmd:"
+    cid = cid[4:]
+  if wb_is_known_command wb cid
+    wb_exec_command wb cid
+    return "{\"ok\":true,\"clicked\":${json.quote cid}}"
+  low = raw.to_lower
+  if low.starts_with "menu:"
+    want = low[5:].trim
+    mut mi: i64 = 0
+    while mi < wb.menus.length
+      m = wb.menus[mi]
+      if m.label.to_lower == want or m.id.to_lower == want
+        wb.open_menu_idx = mi
+        wb.open_menu_item_idx = 0
+        return "{\"ok\":true,\"clicked\":${json.quote "menu:${m.label}"}}"
+      mi += 1
+    return "{\"ok\":false,\"error\":${json.quote "unknown menu target: $raw"}}"
+  if low.starts_with "tab:"
+    idx = string.parse_i64 low[4:].trim -1
+    if idx >= 0 and idx < wb.docs.length
+      wb.active_doc = idx
+      wb.editor_scroll_y = 0
+      wb.focus_target = "editor"
+      wb_refresh_outline wb
+      return "{\"ok\":true,\"clicked\":${json.quote "tab:$idx"}}"
+    return "{\"ok\":false,\"error\":${json.quote "tab index out of range: $raw"}}"
+  if low == "editor"
+    wb.focus_target = "editor"
+    return "{\"ok\":true,\"clicked\":\"editor\"}"
+  elif low == "explorer"
+    wb.show_explorer = true
+    wb.focus_target = "explorer"
+    return "{\"ok\":true,\"clicked\":\"explorer\"}"
+  elif low == "ai" or low == "ai_input"
+    wb.show_ai = true
+    wb.focus_target = "ai_input"
+    return "{\"ok\":true,\"clicked\":\"ai_input\"}"
+  elif low == "panel"
+    wb.show_panel = true
+    wb.focus_target = "panel"
+    return "{\"ok\":true,\"clicked\":\"panel\"}"
+  elif low == "problems" or low == "output" or low == "debug" or low == "terminal"
+    wb.show_panel = true
+    wb.panel_tab = low
+    if low == "terminal"
+      wb.focus_target = "terminal"
+    else
+      wb.focus_target = "panel"
+    return "{\"ok\":true,\"clicked\":${json.quote "panel:$low"}}"
+  "{\"ok\":false,\"error\":${json.quote "unknown click target: $raw"}}"
+
+def _wb_click_coords inout wb:Workbench x:i64 y:i64 cols:i64 rows:i64 -> String
+  if x < 0 or x >= cols or y < 0 or y >= rows
+    return "{\"ok\":false,\"error\":${json.quote "click coordinates ($x,$y) out of bounds for ${cols}x${rows}"}}"
+  if y == 0
+    if cols >= 30 and x >= cols - 10
+      if x < cols - 7
+        wb_exec_command wb "view.explorer"
+        return "{\"ok\":true,\"clicked\":\"toggle:explorer\"}"
+      elif x < cols - 4
+        wb_exec_command wb "view.panel"
+        return "{\"ok\":true,\"clicked\":\"toggle:panel\"}"
+      else
+        wb_exec_command wb "view.ai"
+        return "{\"ok\":true,\"clicked\":\"toggle:ai\"}"
+    mut mx: i64 = 1
+    mut mi: i64 = 0
+    while mi < wb.menus.length
+      m = wb.menus[mi]
+      mut w = m.label.length
+      if mi == 0
+        w = 1
+      if x >= mx and x < mx + w + 1
+        wb.open_menu_idx = mi
+        wb.open_menu_item_idx = 0
+        return "{\"ok\":true,\"clicked\":${json.quote "menu:${m.label}"}}"
+      mx += w + 2
+      mi += 1
+    wb.open_menu_idx = -1
+    return "{\"ok\":true,\"clicked\":\"menubar\"}"
+  if y == rows - 1
+    if x < cols / 2
+      wb.show_panel = true
+      wb.panel_tab = "problems"
+      return "{\"ok\":true,\"clicked\":\"statusbar:problems\"}"
+    wb_exec_command wb "options.keymap"
+    return "{\"ok\":true,\"clicked\":\"statusbar:keymap\"}"
+  body_y: i64 = 1
+  body_h = rows - 2
+  mut left_w: i64 = 0
+  if wb.show_explorer and not wb.zoomed and cols >= 64
+    left_w = 28
+  mut right_w: i64 = 0
+  if wb.show_ai and not wb.zoomed and cols >= 96
+    right_w = 28
+  center_x = left_w
+  center_w = cols - left_w - right_w
+  mut panel_h: i64 = 0
+  if wb.show_panel and not wb.zoomed and body_h >= 14
+    panel_h = 6
+  editor_h = body_h - panel_h
+  if left_w > 0 and x < left_w
+    doc_idx = y - (body_y + 2)
+    if doc_idx >= 0 and doc_idx < wb.docs.length
+      wb.active_doc = doc_idx
+      wb.editor_scroll_y = 0
+      wb.focus_target = "editor"
+      wb_refresh_outline wb
+      return "{\"ok\":true,\"clicked\":${json.quote "explorer:doc:$doc_idx"}}"
+    wb.focus_target = "explorer"
+    return "{\"ok\":true,\"clicked\":\"explorer\"}"
+  if right_w > 0 and x >= cols - right_w
+    wb.focus_target = "ai_input"
+    return "{\"ok\":true,\"clicked\":\"ai_input\"}"
+  if panel_h > 0 and y >= body_y + editor_h
+    if y == body_y + editor_h
+      rx = x - center_x
+      if rx < 12
+        wb.panel_tab = "problems"
+      elif rx < 20
+        wb.panel_tab = "output"
+      elif rx < 27
+        wb.panel_tab = "debug"
+      else
+        wb.panel_tab = "terminal"
+      return "{\"ok\":true,\"clicked\":${json.quote "panel:${wb.panel_tab}"}}"
+    if wb.panel_tab == "terminal"
+      wb.focus_target = "terminal"
+    else
+      wb.focus_target = "panel"
+    return "{\"ok\":true,\"clicked\":\"panel\"}"
+  wb.focus_target = "editor"
+  if wb.active_doc >= 0 and wb.active_doc < wb.docs.length and y > body_y and y < body_y + editor_h - 1
+    mut d = wb.docs[wb.active_doc]
+    mut li = d.scroll_line + (y - (body_y + 1))
+    if li < 0
+      li = 0
+    if li >= d.lines.length
+      li = d.lines.length - 1
+    mut ci = x - (center_x + 6)
+    if ci < 0
+      ci = 0
+    if ci > d.lines[li].length
+      ci = d.lines[li].length
+    d.cursor_line = li
+    d.cursor_col = ci
+    wb.docs.set wb.active_doc d
+    return "{\"ok\":true,\"clicked\":\"editor\",\"line\":${li + 1},\"col\":${ci + 1}}"
+  "{\"ok\":true,\"clicked\":\"editor\"}"
+
+def _wb_text_visible wb:Workbench want:String cols:i64 rows:i64 -> bool
+  if want.is_empty
+    return true
+  if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
+    if (text_doc.doc_text wb.docs[wb.active_doc]).contains want
+      return true
+  for tl in wb.term.lines
+    if tl.contains want
+      return true
+  for ol in wb.output_lines
+    if ol.contains want
+      return true
+  surf = wb_render_surface wb cols rows
+  (surface.surface_to_text surf).contains want
+
 def wb_exec_script_line inout wb:Workbench line:String cols:i64 rows:i64 -> String
   t = line.trim
   if t.is_empty
@@ -1124,26 +1305,31 @@ def wb_exec_script_line inout wb:Workbench line:String cols:i64 rows:i64 -> Stri
     wb_open_file wb p
     return "{\"ok\":true}"
   elif cmd == "click"
-    tgt = (j.get "target").as_str ?? ""
-    if not tgt.is_empty
-      if tgt.starts_with "cmd:"
-        wb_exec_command wb tgt[4:]
-      else
-        wb_exec_command wb tgt
-    return "{\"ok\":true}"
+    tgt_opt = (j.get "target").as_str
+    if tgt_opt.is_some
+      return _wb_click_target wb tgt_opt.unwrap
+    x_opt = (j.get "x").as_i64
+    y_opt = (j.get "y").as_i64
+    if x_opt.is_some and y_opt.is_some
+      return _wb_click_coords wb x_opt.unwrap y_opt.unwrap cols rows
+    return "{\"ok\":false,\"error\":\"click needs a target or x and y\"}"
   elif cmd == "wait"
     want = (j.get "text").as_str ?? ""
-    mut found = want.is_empty
-    if not found and wb.active_doc >= 0 and wb.active_doc < wb.docs.length
-      if (text_doc.doc_text wb.docs[wb.active_doc]).contains want
-        found = true
-    if not found
-      surf = wb_render_surface wb cols rows
-      if (surface.surface_to_text surf).contains want
-        found = true
-    if found
-      return "{\"ok\":true}"
-    return "{\"ok\":false,\"error\":${json.quote "text not found: $want"}}"
+    mut timeout_ms = (j.get "timeout_ms").as_i64 ?? 10000
+    if timeout_ms < 0
+      timeout_ms = 0
+    start_ms = host_ext.monotonic_ms
+    while true
+      if _wb_text_visible wb want cols rows
+        return "{\"ok\":true}"
+      elapsed = host_ext.monotonic_ms - start_ms
+      if elapsed >= timeout_ms
+        break
+      mut step = timeout_ms - elapsed
+      if step > 25
+        step = 25
+      host_ext.sleep_ms step
+    return "{\"ok\":false,\"error\":${json.quote "timed out waiting for: $want"}}"
   elif cmd == "command"
     c = (j.get "id").as_str ?? ""
     wb_exec_command wb c
