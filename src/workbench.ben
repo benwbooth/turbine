@@ -493,15 +493,10 @@ def wb_exec_command inout wb:Workbench cmd:String -> ()
       services.clipboard_copy txt
       wb.status_msg = "Copied ${txt.length} char(s)"
   elif cmd == "edit.paste"
-    if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
-      txt = services.clipboard_paste wb.clipboard
-      if not txt.is_empty
-        mut d = wb.docs[wb.active_doc]
-        text_doc.doc_insert_text d txt
-        wb.docs.set wb.active_doc d
-        wb_sync_scroll wb 24
-        wb_refresh_outline wb
-        wb.status_msg = "Pasted ${txt.length} char(s)"
+    txt = services.clipboard_paste wb.clipboard
+    if not txt.is_empty
+      wb_insert_text wb txt true
+      wb.status_msg = "Pasted ${txt.length} char(s)"
   elif cmd == "edit.find"
     wb.open_popup = "find"
     wb.popup_input = wb.find_query
@@ -726,9 +721,315 @@ def wb_exec_command inout wb:Workbench cmd:String -> ()
     wb_log_output wb "Turbine IDE (Pure BenLang) — F1 Help | F2 Save | F3 Open | F5 Zoom | F6 Next | F8 Next Prob | F9 Check | F10 Menu | F12 Def"
     wb.status_msg = "Turbine Help shown in Output"
 
-def wb_handle_key inout wb:Workbench key:String -> ()
-  if key.is_empty
+def _wb_dispatch_key_chord inout wb:Workbench raw_key:String -> bool
+  mut rest = raw_key.trim
+  if rest.is_empty
+    return false
+  mut ctrl = false
+  mut shift = false
+  mut alt = false
+  while true
+    low_r = rest.to_lower
+    if low_r.starts_with "ctrl+" or low_r.starts_with "ctrl-"
+      ctrl = true
+      rest = rest[5:]
+    elif low_r.starts_with "control+" or low_r.starts_with "control-"
+      ctrl = true
+      rest = rest[8:]
+    elif low_r.starts_with "shift+" or low_r.starts_with "shift-"
+      shift = true
+      rest = rest[6:]
+    elif low_r.starts_with "alt+" or low_r.starts_with "alt-"
+      alt = true
+      rest = rest[4:]
+    elif low_r.starts_with "meta+" or low_r.starts_with "meta-"
+      alt = true
+      rest = rest[5:]
+    else
+      break
+  low = rest.to_lower
+
+  ## Function keys F1-F12 (with or without modifiers), matching ui_workbench.ben:1439-1490
+  if low == "f1"
+    wb_exec_command wb "help.guide"
+    return true
+  if low == "f2"
+    wb_exec_command wb "file.save"
+    return true
+  if low == "f3"
+    if alt
+      wb_exec_command wb "file.close"
+    else
+      wb_exec_command wb "file.open"
+    return true
+  if low == "f4"
+    if alt
+      wb_exec_command wb "file.quit"
+    return true
+  if low == "f5"
+    wb_exec_command wb "window.zoom"
+    return true
+  if low == "f6"
+    wb_exec_command wb "window.next"
+    return true
+  if low == "f7"
+    if alt
+      wb_exec_command wb "go.prev_prob"
+    else
+      wb_exec_command wb "run.step_into"
+    return true
+  if low == "f8"
+    if ctrl
+      wb_exec_command wb "run.breakpoint"
+    elif alt
+      wb_exec_command wb "go.next_prob"
+    elif shift
+      wb_exec_command wb "go.prev_prob"
+    elif wb.dap.active
+      wb_exec_command wb "run.step_over"
+    else
+      wb_exec_command wb "go.next_prob"
+    return true
+  if low == "f9"
+    if ctrl
+      wb_exec_command wb "run.debug"
+    else
+      wb_exec_command wb "run.check"
+    return true
+  if low == "f10"
+    if wb.open_menu_idx >= 0
+      wb.open_menu_idx = -1
+    else
+      wb.open_menu_idx = 1
+    return true
+  if low == "f11"
+    return true
+  if low == "f12"
+    wb_exec_command wb "go.def"
+    return true
+
+  if not ctrl and not alt and not shift
+    return false
+
+  ## Alt+X quits (matching ui_workbench.ben:1493-1496)
+  if alt and (not ctrl) and (not shift) and low == "x"
+    wb_exec_command wb "file.quit"
+    return true
+
+  ## Shift+Alt+Down duplicates line (matching ui_workbench.ben:1573-1576)
+  if shift and alt and (not ctrl) and low == "down"
+    wb_exec_command wb "sel.dup"
+    return true
+
+  ## Ctrl / Ctrl+Shift / Ctrl+Alt shortcuts (matching ui_workbench.ben:1499-1571)
+  if ctrl
+    if shift and low == "p"
+      wb_exec_command wb "view.palette"
+      return true
+    if shift and low == "o"
+      wb_exec_command wb "go.symbol"
+      return true
+    if shift and low == "m"
+      wb_exec_command wb "view.problems"
+      return true
+    if shift and low == "x"
+      wb_exec_command wb "tools.extensions"
+      return true
+    if shift and low == "k"
+      wb_exec_command wb "edit.delete_line"
+      return true
+    if shift and low == "l"
+      wb_exec_command wb "sel.line"
+      return true
+    if alt and low == "b"
+      wb_exec_command wb "view.ai"
+      return true
+    if low == "n"
+      wb_exec_command wb "file.new"
+      return true
+    if low == "s"
+      wb_exec_command wb "file.save"
+      return true
+    if low == "p"
+      wb_exec_command wb "file.open"
+      return true
+    if low == "z"
+      wb_exec_command wb "edit.undo"
+      return true
+    if low == "y"
+      wb_exec_command wb "edit.redo"
+      return true
+    if low == "x"
+      wb_exec_command wb "edit.cut"
+      return true
+    if low == "c"
+      wb_exec_command wb "edit.copy"
+      return true
+    if low == "v"
+      if not wb.open_popup.is_empty
+        clip = services.clipboard_paste wb.clipboard
+        if not clip.is_empty
+          wb_insert_text wb clip true
+      else
+        wb_exec_command wb "edit.paste"
+      return true
+    if low == "f"
+      wb_exec_command wb "edit.find"
+      return true
+    if low == "g"
+      wb_exec_command wb "go.line"
+      return true
+    if low == "a"
+      wb_exec_command wb "sel.all"
+      return true
+    if low == "b"
+      wb_exec_command wb "view.explorer"
+      return true
+    if low == "j"
+      wb_exec_command wb "view.panel"
+      return true
+    if low == "l"
+      wb_exec_command wb "ai.new_chat"
+      return true
+    if low == "i"
+      wb_exec_command wb "ai.agent"
+      return true
+    if low == "q"
+      wb_exec_command wb "file.quit"
+      return true
+    if rest == "/" or low == "slash"
+      wb_exec_command wb "edit.comment"
+      return true
+    if rest == "`" or low == "backtick" or low == "grave"
+      wb_exec_command wb "view.terminal"
+      return true
+    return true
+
+  if alt
+    return true
+
+  false
+
+def wb_insert_text inout wb:Workbench txt:String is_paste:bool -> ()
+  if txt.is_empty
     return ()
+  ## 1. Active modal popup takes priority
+  if not wb.open_popup.is_empty
+    if wb.open_popup == "extensions"
+      return ()
+    norm = (txt.replace "\r\n" "\n").replace "\r" "\n"
+    if is_paste or (not (norm.contains "\n"))
+      clean = norm.replace "\n" ""
+      if not clean.is_empty
+        wb.popup_input += clean
+        wb.popup_sel_idx = 0
+        if wb.open_popup == "find"
+          wb.find_query = wb.popup_input
+          wb_find_jump wb true true
+      return ()
+    parts = norm.split "\n"
+    mut pi: i64 = 0
+    while pi < parts.length
+      if not parts[pi].is_empty
+        if wb.open_popup.is_empty
+          break
+        wb.popup_input += parts[pi]
+        wb.popup_sel_idx = 0
+        if wb.open_popup == "find"
+          wb.find_query = wb.popup_input
+          wb_find_jump wb true true
+      if pi + 1 < parts.length and (not wb.open_popup.is_empty)
+        wb_handle_key wb "Enter"
+      pi += 1
+    return ()
+
+  ## 2. Open menu bar dropdown / overflow menu consumes text
+  if wb.open_overflow_menu or (wb.open_menu_idx >= 0 and wb.open_menu_idx < wb.menus.length)
+    return ()
+
+  ## 3. Focused non-editor panel inputs
+  if wb.focus_target == "problems_filter"
+    clean = ((txt.replace "\r\n" "").replace "\r" "").replace "\n" ""
+    wb.problem_filter += clean
+    return ()
+  if wb.focus_target == "ai_input"
+    norm = (txt.replace "\r\n" "\n").replace "\r" "\n"
+    if is_paste or (not (norm.contains "\n"))
+      wb.ai.input_buf += norm.replace "\n" " "
+      return ()
+    parts = norm.split "\n"
+    mut pi: i64 = 0
+    while pi < parts.length
+      if not parts[pi].is_empty
+        wb.ai.input_buf += parts[pi]
+      if pi + 1 < parts.length
+        wb_handle_key wb "Enter"
+      pi += 1
+    return ()
+  if wb.focus_target == "terminal"
+    norm = (txt.replace "\r\n" "\n").replace "\r" "\n"
+    if is_paste or (not (norm.contains "\n"))
+      wb.term.input_buf += norm.replace "\n" ""
+      return ()
+    parts = norm.split "\n"
+    mut pi: i64 = 0
+    while pi < parts.length
+      if not parts[pi].is_empty
+        wb.term.input_buf += parts[pi]
+      if pi + 1 < parts.length
+        wb_handle_key wb "Enter"
+      pi += 1
+    return ()
+  if wb.focus_target != "editor"
+    return ()
+
+  ## 4. Active editor document
+  if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
+    mut d = wb.docs[wb.active_doc]
+    text_doc.doc_insert_text d txt
+    wb.docs.set wb.active_doc d
+    wb_sync_scroll wb 24
+    wb_refresh_outline wb
+
+def wb_handle_key inout wb:Workbench raw_key:String -> ()
+  if raw_key.is_empty
+    return ()
+  ## 0. Modifier chords & function keys (F1-F12, Ctrl+*, Ctrl+Shift+*, Ctrl+Alt+*, Alt+*, Shift+Alt+Down)
+  if _wb_dispatch_key_chord wb raw_key
+    return ()
+  mut key = raw_key
+  if key.length > 1
+    kl = key.to_lower
+    if kl == "escape" or kl == "esc"
+      key = "Esc"
+    elif kl == "return" or kl == "enter"
+      key = "Enter"
+    elif kl == "backspace" or kl == "bs"
+      key = "Backspace"
+    elif kl == "delete" or kl == "del"
+      key = "Delete"
+    elif kl == "tab"
+      key = "Tab"
+    elif kl == "space"
+      key = " "
+    elif kl == "up"
+      key = "Up"
+    elif kl == "down"
+      key = "Down"
+    elif kl == "left"
+      key = "Left"
+    elif kl == "right"
+      key = "Right"
+    elif kl == "home"
+      key = "Home"
+    elif kl == "end"
+      key = "End"
+    elif kl == "pageup" or kl == "pgup"
+      key = "PageUp"
+    elif kl == "pagedown" or kl == "pgdn"
+      key = "PageDown"
+    elif (kl.starts_with "shift+" or kl.starts_with "shift-") and key.length == 7
+      key = key[6:].to_upper
   ## 1. Active modal popup takes priority
   if not wb.open_popup.is_empty
     if key == "Esc"
@@ -1280,12 +1581,7 @@ def wb_exec_script_line inout wb:Workbench line:String cols:i64 rows:i64 -> Stri
     return "{\"ok\":false,\"error\":${json.quote "no menu item matching $path"},\"menu\":${json.quote path}}"
   elif cmd == "type" or cmd == "paste"
     txt = (j.get "text").as_str ?? ""
-    if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
-      mut d = wb.docs[wb.active_doc]
-      text_doc.doc_insert_text d txt
-      wb.docs.set wb.active_doc d
-      wb_sync_scroll wb 24
-      wb_refresh_outline wb
+    wb_insert_text wb txt (cmd == "paste")
     return "{\"ok\":true}"
   elif cmd == "text"
     mut body = ""
@@ -1298,6 +1594,8 @@ def wb_exec_script_line inout wb:Workbench line:String cols:i64 rows:i64 -> Stri
     return "{\"ok\":true,\"speed\":$cps}"
   elif cmd == "key"
     k = (j.get "key").as_str ?? ""
+    if k.is_empty
+      return "{\"ok\":false,\"error\":\"key is empty\"}"
     wb_handle_key wb k
     return "{\"ok\":true}"
   elif cmd == "open"

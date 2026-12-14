@@ -325,6 +325,108 @@ def run_parity_suite -> i64
   services.clipboard_copy "native_clip_ok"
   check_cond st ((services.clipboard_paste "native_clip_ok") == "native_clip_ok") "clipboard/native_copy_paste_no_shell_out"
 
+  ## 19. Wave 2 Auditor Fixes (Round 3): Automation type/paste popup & focus routing + key chord/F-key dispatch
+  ## Reset to clean editor state on main.ben
+  wb.open_popup = ""
+  wb.popup_input = ""
+  wb.find_query = ""
+  wb.open_menu_idx = -1
+  wb.focus_target = "editor"
+  wb.should_quit = false
+  doc_snap = text_doc.doc_text wb.docs[wb.active_doc]
+
+  ## Key chord: Ctrl+Shift+P opens command palette; type routes to popup_input, NOT active doc
+  _ = workbench.wb_exec_script_line wb "{\"cmd\":\"key\",\"key\":\"Ctrl+Shift+P\"}" 100 30
+  check_cond st (wb.open_popup == "palette") "auditor_r3/key_ctrl_shift_p_opens_palette"
+  _ = workbench.wb_exec_script_line wb "{\"cmd\":\"type\",\"text\":\"theme\"}" 100 30
+  check_cond st (wb.popup_input == "theme" and (text_doc.doc_text wb.docs[wb.active_doc]) == doc_snap) "auditor_r3/type_routes_to_palette_not_doc"
+  _ = workbench.wb_exec_script_line wb "{\"cmd\":\"key\",\"key\":\"Esc\"}" 100 30
+
+  ## Key chord: Ctrl+F opens find; type updates find_query and live matches without editing doc
+  _ = workbench.wb_exec_script_line wb "{\"cmd\":\"key\",\"key\":\"Ctrl+F\"}" 100 30
+  check_cond st (wb.open_popup == "find") "auditor_r3/key_ctrl_f_opens_find"
+  _ = workbench.wb_exec_script_line wb "{\"cmd\":\"type\",\"text\":\"turbine\"}" 100 30
+  check_cond st (wb.popup_input == "turbine" and wb.find_query == "turbine" and wb.find_match_total > 0 and (text_doc.doc_text wb.docs[wb.active_doc]) == doc_snap) "auditor_r3/type_routes_to_find_popup"
+  _ = workbench.wb_exec_script_line wb "{\"cmd\":\"key\",\"key\":\"Escape\"}" 100 30
+
+  ## Key chord: Ctrl+G opens goto_line; type + Enter jumps to line 15 without editing doc
+  _ = workbench.wb_exec_script_line wb "{\"cmd\":\"key\",\"key\":\"Ctrl+G\"}" 100 30
+  check_cond st (wb.open_popup == "goto_line") "auditor_r3/key_ctrl_g_opens_goto_line"
+  _ = workbench.wb_exec_script_line wb "{\"cmd\":\"type\",\"text\":\"15\"}" 100 30
+  check_cond st (wb.popup_input == "15" and (text_doc.doc_text wb.docs[wb.active_doc]) == doc_snap) "auditor_r3/type_routes_to_goto_line_popup"
+  _ = workbench.wb_exec_script_line wb "{\"cmd\":\"key\",\"key\":\"Enter\"}" 100 30
+  check_cond st (wb.open_popup.is_empty and wb.docs[wb.active_doc].cursor_line == 14) "auditor_r3/goto_line_enter_jumps_to_15"
+
+  ## Key chord: Ctrl+Shift+O opens goto_symbol; paste routes to popup_input
+  _ = workbench.wb_exec_script_line wb "{\"cmd\":\"key\",\"key\":\"Ctrl+Shift+O\"}" 100 30
+  check_cond st (wb.open_popup == "goto_symbol") "auditor_r3/key_ctrl_shift_o_opens_goto_symbol"
+  _ = workbench.wb_exec_script_line wb "{\"cmd\":\"paste\",\"text\":\"parse_cli\"}" 100 30
+  check_cond st (wb.popup_input == "parse_cli" and (text_doc.doc_text wb.docs[wb.active_doc]) == doc_snap) "auditor_r3/paste_routes_to_goto_symbol_popup"
+  _ = workbench.wb_exec_script_line wb "{\"cmd\":\"key\",\"key\":\"Esc\"}" 100 30
+
+  ## Function key: F3 opens open_file; paste routes to popup_input
+  _ = workbench.wb_exec_script_line wb "{\"cmd\":\"key\",\"key\":\"F3\"}" 100 30
+  check_cond st (wb.open_popup == "open_file") "auditor_r3/key_f3_opens_open_file"
+  _ = workbench.wb_exec_script_line wb "{\"cmd\":\"paste\",\"text\":\"main.ben\"}" 100 30
+  check_cond st (wb.popup_input == "main.ben" and (text_doc.doc_text wb.docs[wb.active_doc]) == doc_snap) "auditor_r3/paste_routes_to_open_file_popup"
+  _ = workbench.wb_exec_script_line wb "{\"cmd\":\"key\",\"key\":\"Esc\"}" 100 30
+
+  ## Focused panel inputs: ai_input, terminal, problems_filter
+  _ = workbench.wb_exec_script_line wb "{\"cmd\":\"click\",\"target\":\"ai_input\"}" 100 30
+  wb.ai.input_buf = ""
+  _ = workbench.wb_exec_script_line wb "{\"cmd\":\"type\",\"text\":\"hello ai\"}" 100 30
+  check_cond st (wb.ai.input_buf == "hello ai" and (text_doc.doc_text wb.docs[wb.active_doc]) == doc_snap) "auditor_r3/type_routes_to_ai_input"
+  _ = workbench.wb_exec_script_line wb "{\"cmd\":\"paste\",\"text\":\"!\"}" 100 30
+  check_cond st (wb.ai.input_buf == "hello ai!" and (text_doc.doc_text wb.docs[wb.active_doc]) == doc_snap) "auditor_r3/paste_routes_to_ai_input"
+
+  _ = workbench.wb_exec_script_line wb "{\"cmd\":\"click\",\"target\":\"terminal\"}" 100 30
+  wb.term.input_buf = ""
+  _ = workbench.wb_exec_script_line wb "{\"cmd\":\"type\",\"text\":\"echo ok\"}" 100 30
+  check_cond st (wb.term.input_buf == "echo ok" and (text_doc.doc_text wb.docs[wb.active_doc]) == doc_snap) "auditor_r3/type_routes_to_terminal"
+
+  wb.focus_target = "problems_filter"
+  wb.problem_filter = ""
+  _ = workbench.wb_exec_script_line wb "{\"cmd\":\"paste\",\"text\":\"!warn\"}" 100 30
+  check_cond st (wb.problem_filter == "!warn" and (text_doc.doc_text wb.docs[wb.active_doc]) == doc_snap) "auditor_r3/paste_routes_to_problems_filter"
+  wb.problem_filter = ""
+  wb.focus_target = "editor"
+
+  ## Additional chord & function key dispatch checks
+  exp_before = wb.show_explorer
+  _ = workbench.wb_exec_script_line wb "{\"cmd\":\"key\",\"key\":\"Ctrl+B\"}" 100 30
+  check_cond st (wb.show_explorer != exp_before) "auditor_r3/key_ctrl_b_toggles_explorer"
+  _ = workbench.wb_exec_script_line wb "{\"cmd\":\"key\",\"key\":\"Ctrl+B\"}" 100 30
+
+  zoom_before = wb.zoomed
+  _ = workbench.wb_exec_script_line wb "{\"cmd\":\"key\",\"key\":\"F5\"}" 100 30
+  check_cond st (wb.zoomed != zoom_before) "auditor_r3/key_f5_toggles_zoom"
+  _ = workbench.wb_exec_script_line wb "{\"cmd\":\"key\",\"key\":\"F5\"}" 100 30
+
+  _ = workbench.wb_exec_script_line wb "{\"cmd\":\"key\",\"key\":\"F10\"}" 100 30
+  check_cond st (wb.open_menu_idx == 1) "auditor_r3/key_f10_opens_menu_bar"
+  _ = workbench.wb_exec_script_line wb "{\"cmd\":\"key\",\"key\":\"F10\"}" 100 30
+  check_cond st (wb.open_menu_idx == -1) "auditor_r3/key_f10_closes_menu_bar"
+
+  _ = workbench.wb_exec_script_line wb "{\"cmd\":\"key\",\"key\":\"Ctrl+`\"}" 100 30
+  check_cond st (wb.panel_tab == "terminal" and wb.focus_target == "terminal") "auditor_r3/key_ctrl_backtick_focuses_terminal"
+  wb.focus_target = "editor"
+
+  _ = workbench.wb_exec_script_line wb "{\"cmd\":\"key\",\"key\":\"Ctrl+Shift+M\"}" 100 30
+  check_cond st (wb.panel_tab == "problems" and wb.show_panel) "auditor_r3/key_ctrl_shift_m_opens_problems"
+
+  _ = workbench.wb_exec_script_line wb "{\"cmd\":\"key\",\"key\":\"Ctrl+F8\"}" 100 30
+  check_cond st (text_doc.doc_has_breakpoint wb.docs[wb.active_doc] wb.docs[wb.active_doc].cursor_line) "auditor_r3/key_ctrl_f8_toggles_breakpoint"
+
+  _ = workbench.wb_exec_script_line wb "{\"cmd\":\"key\",\"key\":\"F1\"}" 100 30
+  check_cond st (wb.panel_tab == "output" and (wb.status_msg.contains "Help")) "auditor_r3/key_f1_opens_help_output"
+
+  _ = workbench.wb_exec_script_line wb "{\"cmd\":\"key\",\"key\":\"Alt+X\"}" 100 30
+  check_cond st wb.should_quit "auditor_r3/key_alt_x_quits"
+  wb.should_quit = false
+
+  empty_k = workbench.wb_exec_script_line wb "{\"cmd\":\"key\",\"key\":\"\"}" 100 30
+  check_cond st (empty_k.contains "\"ok\":false") "auditor_r3/empty_key_returns_ok_false"
+
   print "=== Parity Suite Summary: passed=${st[0]} failed=${st[1]} ==="
   if st[1] > 0
     return 1
