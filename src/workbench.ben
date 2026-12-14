@@ -52,14 +52,26 @@ struct Workbench
   sidebar_scroll_y: i64
   ai_scroll_y: i64
   panel_scroll_y: i64
+  scroll_accum_px: i64
+  clipboard: String
+  find_query: String
+  find_match_idx: i64
+  find_match_total: i64
+  popup_input: String
+  popup_sel_idx: i64
+  workspace_files: Array[String]
+  prob_idx: i64
+  ai_agent_mode: bool
+  blame_cache_doc: i64
+  blame_cache_line: i64
   should_quit: bool
 
 def _default_workspace_dir -> String
   cwd = (env.current_dir) ?? "."
   if fs.path_exists "$cwd/src/main.ben"
     return cwd
-  if fs_is_dir "/home/ben/src/turbine-ben"
-    return "/home/ben/src/turbine-ben"
+  if fs_is_dir "/home/ben/src/turbine"
+    return "/home/ben/src/turbine"
   cwd
 
 def _pick_initial_file ws:String -> String
@@ -78,10 +90,88 @@ def wb_refresh_outline inout wb:Workbench -> ()
   if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
     d = wb.docs[wb.active_doc]
     wb.outline = text_doc.doc_extract_outline d
-    wb.blame_line = services.git_blame_line wb.workspace_dir d.path (d.cursor_line + 1)
+    if wb.blame_cache_doc != d.id or wb.blame_cache_line != d.cursor_line
+      wb.blame_line = services.git_blame_line wb.workspace_dir d.path (d.cursor_line + 1)
+      wb.blame_cache_doc = d.id
+      wb.blame_cache_line = d.cursor_line
   else
     wb.outline = []
     wb.blame_line = ""
+
+def wb_sync_scroll inout wb:Workbench vis_lines:i64=24 -> ()
+  if wb.active_doc < 0 or wb.active_doc >= wb.docs.length
+    return ()
+  mut d = wb.docs[wb.active_doc]
+  mut v = vis_lines
+  if v < 4
+    v = 4
+  if d.cursor_line < wb.editor_scroll_y
+    wb.editor_scroll_y = d.cursor_line
+  elif d.cursor_line >= wb.editor_scroll_y + v
+    wb.editor_scroll_y = d.cursor_line - v + 1
+  mut max_sc = d.lines.length - 1
+  if max_sc < 0
+    max_sc = 0
+  if wb.editor_scroll_y > max_sc
+    wb.editor_scroll_y = max_sc
+  if wb.editor_scroll_y < 0
+    wb.editor_scroll_y = 0
+  d.scroll_line = wb.editor_scroll_y
+  wb.docs.set wb.active_doc d
+
+def wb_palette_items wb:Workbench query:String -> Array[Array[String]]
+  mut items: Array[Array[String]] = []
+  q = query.trim.to_lower
+  for m in wb.menus
+    for it in m.items
+      if it.separator
+        continue
+      full = "${m.label}: ${it.label}"
+      if q.is_empty or (full.to_lower.contains q) or (it.id.to_lower.contains q)
+        items.push [it.id, full, it.shortcut]
+  items
+
+def wb_open_file_items wb:Workbench query:String -> Array[String]
+  mut items: Array[String] = []
+  q = query.trim.to_lower
+  for fp in wb.workspace_files
+    if q.is_empty or (fp.to_lower.contains q)
+      items.push fp
+  items
+
+def wb_symbol_items wb:Workbench query:String -> Array[text_doc.OutlineSymbol]
+  mut items: Array[text_doc.OutlineSymbol] = []
+  q = query.trim.to_lower
+  for sym in wb.outline
+    if q.is_empty or (sym.name.to_lower.contains q)
+      items.push sym
+  items
+
+def wb_filtered_diagnostics wb:Workbench -> Array[services.Diagnostic]
+  f = wb.problem_filter.trim.to_lower
+  if f.is_empty
+    return wb.lsp.diagnostics
+  terms = string.split f ","
+  mut out: Array[services.Diagnostic] = []
+  for diag in wb.lsp.diagnostics
+    hay = "${diag.file}:${diag.line} ${diag.message} ${diag.severity}".to_lower
+    mut ok = true
+    for raw_t in terms
+      t = raw_t.trim
+      if t.is_empty
+        continue
+      if t.starts_with "!"
+        ex = t[1:].trim
+        if not ex.is_empty and (hay.contains ex)
+          ok = false
+          break
+      else
+        if not (hay.contains t)
+          ok = false
+          break
+    if ok
+      out.push diag
+  out
 
 def wb_new files:Array[String] keymap:String="cua" speed_cps:i64=0 -> Workbench
   ws = _default_workspace_dir
@@ -162,6 +252,18 @@ def wb_new files:Array[String] keymap:String="cua" speed_cps:i64=0 -> Workbench
     sidebar_scroll_y: 0,
     ai_scroll_y: 0,
     panel_scroll_y: 0,
+    scroll_accum_px: 0,
+    clipboard: "",
+    find_query: "",
+    find_match_idx: 0,
+    find_match_total: 0,
+    popup_input: "",
+    popup_sel_idx: 0,
+    workspace_files: host_ext.list_all_workspace_files ws 120,
+    prob_idx: 0,
+    ai_agent_mode: false,
+    blame_cache_doc: -1,
+    blame_cache_line: -1,
     should_quit: false
   }
   wb_refresh_outline wb
@@ -273,11 +375,69 @@ def wb_save_active inout wb:Workbench -> ()
   else
     wb.status_msg = "Failed to save ${d.title}"
 
+def wb_goto_line inout wb:Workbench line_1based:i64 col_0based:i64=0 -> ()
+  if wb.active_doc < 0 or wb.active_doc >= wb.docs.length
+    return ()
+  mut d = wb.docs[wb.active_doc]
+  d.cursor_line = line_1based - 1
+  d.cursor_col = col_0based
+  text_doc.doc_clamp_cursor d
+  wb.docs.set wb.active_doc d
+  wb_sync_scroll wb 24
+  wb_refresh_outline wb
+
+def wb_find_jump inout wb:Workbench forward:bool incremental:bool=false -> ()
+  if wb.active_doc < 0 or wb.active_doc >= wb.docs.length
+    return ()
+  q = wb.find_query
+  if q.is_empty
+    wb.find_match_idx = 0
+    wb.find_match_total = 0
+    return ()
+  mut d = wb.docs[wb.active_doc]
+  mut from_l = d.cursor_line
+  mut from_c = d.cursor_col
+  if incremental and d.sel_active
+    b = text_doc.doc_sel_bounds d
+    from_l = b[0]
+    from_c = b[1] - 1
+  mut res: Array[i64] = [-1, -1, 0, 0]
+  if forward
+    res = text_doc.doc_find_next d q from_l from_c
+  else
+    res = text_doc.doc_find_prev d q from_l from_c
+  if res[0] >= 0
+    d.cursor_line = res[0]
+    d.cursor_col = res[1]
+    d.sel_active = true
+    d.sel_anchor_line = res[0]
+    d.sel_anchor_col = res[1]
+    d.cursor_col = res[1] + q.length
+    text_doc.doc_clamp_cursor d
+    wb.docs.set wb.active_doc d
+    wb.find_match_idx = res[2]
+    wb.find_match_total = res[3]
+    wb_sync_scroll wb 24
+    wb_refresh_outline wb
+    wb.status_msg = "Find '$q': match ${res[2]}/${res[3]} (Ln ${res[0] + 1})"
+  else
+    wb.find_match_idx = 0
+    wb.find_match_total = 0
+    wb.status_msg = "Find '$q': 0 matches"
+
 def wb_exec_command inout wb:Workbench cmd:String -> ()
   wb.open_menu_idx = -1
   wb.open_popup = ""
+  wb.popup_input = ""
+  wb.popup_sel_idx = 0
   if cmd == "file.new"
     wb_new_untitled wb
+  elif cmd == "file.open"
+    wb.workspace_files = host_ext.list_all_workspace_files wb.workspace_dir 120
+    wb.open_popup = "open_file"
+    wb.popup_input = ""
+    wb.popup_sel_idx = 0
+    wb.status_msg = "Open File: type to filter, Enter to open"
   elif cmd == "file.save"
     wb_save_active wb
   elif cmd == "file.close"
@@ -289,13 +449,89 @@ def wb_exec_command inout wb:Workbench cmd:String -> ()
       mut d = wb.docs[wb.active_doc]
       _ = text_doc.doc_undo d
       wb.docs.set wb.active_doc d
+      wb_sync_scroll wb 24
       wb_refresh_outline wb
   elif cmd == "edit.redo"
     if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
       mut d = wb.docs[wb.active_doc]
       _ = text_doc.doc_redo d
       wb.docs.set wb.active_doc d
+      wb_sync_scroll wb 24
       wb_refresh_outline wb
+  elif cmd == "edit.cut"
+    if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
+      mut d = wb.docs[wb.active_doc]
+      mut txt = text_doc.doc_selected_text d
+      if not txt.is_empty
+        _ = text_doc.doc_delete_selection d
+      else
+        txt = d.lines[d.cursor_line]
+        text_doc.doc_delete_line d
+      wb.clipboard = txt
+      services.clipboard_copy txt
+      wb.docs.set wb.active_doc d
+      wb_refresh_outline wb
+      wb.status_msg = "Cut ${txt.length} char(s)"
+  elif cmd == "edit.copy"
+    if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
+      d = wb.docs[wb.active_doc]
+      mut txt = text_doc.doc_selected_text d
+      if txt.is_empty
+        txt = d.lines[d.cursor_line]
+      wb.clipboard = txt
+      services.clipboard_copy txt
+      wb.status_msg = "Copied ${txt.length} char(s)"
+  elif cmd == "edit.paste"
+    if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
+      txt = services.clipboard_paste wb.clipboard
+      if not txt.is_empty
+        mut d = wb.docs[wb.active_doc]
+        text_doc.doc_insert_text d txt
+        wb.docs.set wb.active_doc d
+        wb_sync_scroll wb 24
+        wb_refresh_outline wb
+        wb.status_msg = "Pasted ${txt.length} char(s)"
+  elif cmd == "edit.find"
+    wb.open_popup = "find"
+    wb.popup_input = wb.find_query
+    wb.status_msg = "Find in file: type query, Enter for next"
+  elif cmd == "edit.comment"
+    if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
+      mut d = wb.docs[wb.active_doc]
+      text_doc.doc_toggle_comment d
+      wb.docs.set wb.active_doc d
+      wb_refresh_outline wb
+  elif cmd == "edit.delete_line"
+    if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
+      mut d = wb.docs[wb.active_doc]
+      text_doc.doc_delete_line d
+      wb.docs.set wb.active_doc d
+      wb_refresh_outline wb
+  elif cmd == "sel.all"
+    if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
+      mut d = wb.docs[wb.active_doc]
+      text_doc.doc_select_all d
+      wb.docs.set wb.active_doc d
+      wb.status_msg = "Selected all (${d.lines.length} lines)"
+  elif cmd == "sel.line"
+    if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
+      mut d = wb.docs[wb.active_doc]
+      text_doc.doc_select_line d
+      wb.docs.set wb.active_doc d
+      wb.status_msg = "Selected line ${d.cursor_line + 1}"
+  elif cmd == "sel.dup"
+    if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
+      mut d = wb.docs[wb.active_doc]
+      text_doc.doc_duplicate_line d
+      wb.docs.set wb.active_doc d
+      wb_sync_scroll wb 24
+      wb_refresh_outline wb
+      wb.status_msg = "Duplicated line ${d.cursor_line}"
+  elif cmd == "view.palette"
+    wb.open_popup = "palette"
+    wb.popup_input = ""
+    wb.popup_sel_idx = 0
+    wb.status_msg = "Command Palette"
   elif cmd == "view.explorer"
     wb.show_explorer = not wb.show_explorer
   elif cmd == "view.panel"
@@ -315,6 +551,66 @@ def wb_exec_command inout wb:Workbench cmd:String -> ()
     wb.status_msg = "DOS Shell ready"
   elif cmd == "term.clear"
     wb.term.lines = []
+  elif cmd == "go.line"
+    wb.open_popup = "goto_line"
+    wb.popup_input = ""
+    wb.status_msg = "Go to Line: enter line number"
+  elif cmd == "go.symbol"
+    wb.open_popup = "goto_symbol"
+    wb.popup_input = ""
+    wb.popup_sel_idx = 0
+    wb.status_msg = "Go to Symbol (${wb.outline.length} symbols)"
+  elif cmd == "go.def"
+    if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
+      word = text_doc.doc_word_under_cursor wb.docs[wb.active_doc]
+      if not word.is_empty
+        mut found = false
+        for sym in wb.outline
+          if sym.name == word
+            wb_goto_line wb sym.line 0
+            wb.status_msg = "Definition: ${sym.name} (Ln ${sym.line})"
+            found = true
+            break
+        if not found
+          ## Search other open documents
+          mut di: i64 = 0
+          while di < wb.docs.length and not found
+            syms = text_doc.doc_extract_outline wb.docs[di]
+            for sym in syms
+              if sym.name == word
+                wb.active_doc = di
+                wb_goto_line wb sym.line 0
+                wb.status_msg = "Definition: ${sym.name} in ${wb.docs[di].title}:${sym.line}"
+                found = true
+                break
+            di += 1
+        if not found
+          wb.status_msg = "No definition found for '$word'"
+  elif cmd == "go.next_prob"
+    diags = wb_filtered_diagnostics wb
+    if diags.length > 0
+      wb.prob_idx = wb.prob_idx % diags.length
+      diag = diags[wb.prob_idx]
+      wb.prob_idx = (wb.prob_idx + 1) % diags.length
+      wb.show_panel = true
+      wb.panel_tab = "problems"
+      wb_goto_line wb diag.line (diag.col - 1)
+      wb.status_msg = "Problem: ${diag.file}:${diag.line}: ${diag.message}"
+    else
+      wb.status_msg = "No problems"
+  elif cmd == "go.prev_prob"
+    diags = wb_filtered_diagnostics wb
+    if diags.length > 0
+      wb.prob_idx = wb.prob_idx - 1
+      if wb.prob_idx < 0
+        wb.prob_idx = diags.length - 1
+      diag = diags[wb.prob_idx]
+      wb.show_panel = true
+      wb.panel_tab = "problems"
+      wb_goto_line wb diag.line (diag.col - 1)
+      wb.status_msg = "Problem: ${diag.file}:${diag.line}: ${diag.message}"
+    else
+      wb.status_msg = "No problems"
   elif cmd == "run.check"
     if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
       d = wb.docs[wb.active_doc]
@@ -350,6 +646,14 @@ def wb_exec_command inout wb:Workbench cmd:String -> ()
     wb.ai = ai_agent.ai_new wb.ai.driver.speed_cps
     wb.focus_target = "ai_input"
     wb.status_msg = "Started new AI chat"
+  elif cmd == "ai.agent"
+    wb.ai_agent_mode = not wb.ai_agent_mode
+    wb.show_ai = true
+    wb.focus_target = "ai_input"
+    if wb.ai_agent_mode
+      wb.status_msg = "AI Agent Mode enabled"
+    else
+      wb.status_msg = "AI Chat Mode"
   elif cmd == "ai.demo" or cmd == "agent.demo"
     wb.show_ai = true
     wb.ai.agent_running = true
@@ -380,20 +684,123 @@ def wb_exec_command inout wb:Workbench cmd:String -> ()
     else
       wb.scheme = surface.scheme_by_name "Turbine Dark"
     wb.status_msg = "Theme: ${wb.scheme.name}"
+  elif cmd == "tools.extensions"
+    wb.extensions = host_ext.scan_extensions
+    wb.open_popup = "extensions"
+    wb.status_msg = "${wb.extensions.length} WASI extension(s)"
   elif cmd == "window.zoom"
     wb.zoomed = not wb.zoomed
   elif cmd == "window.next"
     if wb.docs.length > 0
       wb.active_doc = (wb.active_doc + 1) % wb.docs.length
+      wb.editor_scroll_y = wb.docs[wb.active_doc].scroll_line
       wb_refresh_outline wb
   elif cmd == "help.about" or cmd == "help.guide" or cmd == "help.shortcuts"
     wb.show_panel = true
     wb.panel_tab = "output"
-    wb_log_output wb "Turbine IDE (Pure BenLang) — F1 Help | F2 Save | F3 Open | F5 Zoom | F6 Next | F9 Check | F10 Menu"
+    wb_log_output wb "Turbine IDE (Pure BenLang) — F1 Help | F2 Save | F3 Open | F5 Zoom | F6 Next | F8 Next Prob | F9 Check | F10 Menu | F12 Def"
     wb.status_msg = "Turbine Help shown in Output"
 
 def wb_handle_key inout wb:Workbench key:String -> ()
   if key.is_empty
+    return ()
+  ## 1. Active modal popup takes priority
+  if not wb.open_popup.is_empty
+    if key == "Esc"
+      wb.open_popup = ""
+      wb.popup_input = ""
+      wb.popup_sel_idx = 0
+      wb.focus_target = "editor"
+      return ()
+    if wb.open_popup == "extensions"
+      return ()
+    if key == "Up"
+      if wb.popup_sel_idx > 0
+        wb.popup_sel_idx -= 1
+      return ()
+    if key == "Down"
+      wb.popup_sel_idx += 1
+      return ()
+    if key == "Backspace"
+      if wb.popup_input.length > 0
+        wb.popup_input = wb.popup_input[0:(wb.popup_input.length - 1)]
+        wb.popup_sel_idx = 0
+      if wb.open_popup == "find"
+        wb.find_query = wb.popup_input
+        wb_find_jump wb true true
+      return ()
+    if key == "Enter"
+      pop = wb.open_popup
+      inp = wb.popup_input
+      sel = wb.popup_sel_idx
+      if pop == "find"
+        wb.find_query = inp
+        wb_find_jump wb true
+        return ()
+      wb.open_popup = ""
+      wb.popup_input = ""
+      wb.popup_sel_idx = 0
+      if pop == "palette"
+        items = wb_palette_items wb inp
+        if items.length > 0
+          mut idx = sel
+          if idx >= items.length
+            idx = items.length - 1
+          wb_exec_command wb items[idx][0]
+      elif pop == "open_file"
+        files = wb_open_file_items wb inp
+        if files.length > 0
+          mut idx = sel
+          if idx >= files.length
+            idx = files.length - 1
+          wb_open_file wb files[idx]
+        elif not inp.is_empty and fs.path_exists inp
+          wb_open_file wb inp
+      elif pop == "goto_line"
+        ln = string.parse_i64 inp.trim -1
+        if ln > 0
+          wb_goto_line wb ln 0
+          wb.status_msg = "Jumped to line $ln"
+      elif pop == "goto_symbol"
+        syms = wb_symbol_items wb inp
+        if syms.length > 0
+          mut idx = sel
+          if idx >= syms.length
+            idx = syms.length - 1
+          wb_goto_line wb syms[idx].line 0
+          wb.status_msg = "Symbol: ${syms[idx].name} (Ln ${syms[idx].line})"
+      return ()
+    if key.length == 1
+      wb.popup_input += key
+      wb.popup_sel_idx = 0
+      if wb.open_popup == "find"
+        wb.find_query = wb.popup_input
+        wb_find_jump wb true true
+    return ()
+
+  ## 2. Open menu bar dropdown keyboard navigation
+  if wb.open_menu_idx >= 0
+    if key == "Esc"
+      wb.open_menu_idx = -1
+      return ()
+    if key == "Left"
+      wb.open_menu_idx = (wb.open_menu_idx + wb.menus.length - 1) % wb.menus.length
+      return ()
+    if key == "Right"
+      wb.open_menu_idx = (wb.open_menu_idx + 1) % wb.menus.length
+      return ()
+
+  ## 3. Focused panel inputs
+  if wb.focus_target == "problems_filter"
+    if key == "Esc"
+      wb.focus_target = "editor"
+      return ()
+    if key == "Backspace"
+      if wb.problem_filter.length > 0
+        wb.problem_filter = wb.problem_filter[0:(wb.problem_filter.length - 1)]
+      return ()
+    if key.length == 1
+      wb.problem_filter += key
     return ()
   if wb.focus_target == "ai_input"
     if key == "Esc"
@@ -430,6 +837,8 @@ def wb_handle_key inout wb:Workbench key:String -> ()
     if key.length == 1
       wb.term.input_buf += key
     return ()
+
+  ## 4. Active editor document
   if wb.active_doc < 0 or wb.active_doc >= wb.docs.length
     return ()
   mut d = wb.docs[wb.active_doc]
@@ -448,10 +857,8 @@ def wb_handle_key inout wb:Workbench key:String -> ()
     wb_exec_command wb "window.next"
   elif ex.kind == "goto_line"
     ln = string.parse_i64 ex.arg 1
-    mut d2 = wb.docs[wb.active_doc]
-    d2.cursor_line = ln - 1
-    text_doc.doc_clamp_cursor d2
-    wb.docs.set wb.active_doc d2
+    wb_goto_line wb ln 0
+  wb_sync_scroll wb 24
   wb_refresh_outline wb
 
 def wb_render_surface wb:Workbench cols:i64 rows:i64 -> surface.Surface
@@ -603,32 +1010,43 @@ def wb_exec_script_line inout wb:Workbench line:String cols:i64 rows:i64 -> Stri
     return wb_snapshot_json wb cols rows scr_flag
   elif cmd == "menu"
     path = ((j.get "path").as_str ?? "").to_lower
-    if path == "file/new"
-      wb_exec_command wb "file.new"
-    elif path == "file/save"
-      wb_exec_command wb "file.save"
-    elif path == "file/close"
-      wb_exec_command wb "file.close"
-    elif path == "ai/agent demo"
-      wb_exec_command wb "ai.demo"
-    elif path == "run/check"
-      wb_exec_command wb "run.check"
-    return "{\"ok\":true,\"menu\":${json.quote path}}"
-  elif cmd == "type"
+    mut matched_cmd = ""
+    spos = string.index_of path "/"
+    if spos > 0
+      m_want = path[0:spos].trim
+      i_want = path[(spos + 1):].trim
+      for m in wb.menus
+        if m.label.to_lower == m_want or m.id.to_lower == m_want
+          for it in m.items
+            if it.separator
+              continue
+            lbl_l = it.label.to_lower
+            if lbl_l == i_want or (lbl_l.starts_with i_want) or it.id.to_lower == i_want
+              matched_cmd = it.id
+              break
+          if not matched_cmd.is_empty
+            break
+    if not matched_cmd.is_empty
+      wb_exec_command wb matched_cmd
+    return "{\"ok\":true,\"menu\":${json.quote path},\"command\":${json.quote matched_cmd}}"
+  elif cmd == "type" or cmd == "paste"
     txt = (j.get "text").as_str ?? ""
     if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
       mut d = wb.docs[wb.active_doc]
-      mut i: i64 = 0
-      while i < txt.length
-        ch = txt[i:(i + 1)]
-        if ch == "\n"
-          text_doc.doc_insert_newline d
-        else
-          text_doc.doc_insert_char d ch
-        i += 1
+      text_doc.doc_insert_text d txt
       wb.docs.set wb.active_doc d
+      wb_sync_scroll wb 24
       wb_refresh_outline wb
     return "{\"ok\":true}"
+  elif cmd == "text"
+    mut body = ""
+    if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
+      body = text_doc.doc_text wb.docs[wb.active_doc]
+    return "{\"ok\":true,\"text\":${json.quote body}}"
+  elif cmd == "speed"
+    cps = ((j.get "cps").as_i64) ?? 0
+    wb.ai.driver.speed_cps = cps
+    return "{\"ok\":true,\"speed\":$cps}"
   elif cmd == "key"
     k = (j.get "key").as_str ?? ""
     wb_handle_key wb k

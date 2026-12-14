@@ -62,31 +62,70 @@ def lsp_new root_dir:String lang:String -> LspClient
     diagnostics: []
   }
 
+def _find_ben_bin -> String
+  if fs.path_exists "/home/ben/src/benos/out/ben"
+    return "/home/ben/src/benos/out/ben"
+  if fs.path_exists "/home/ben/.local/bin/ben"
+    return "/home/ben/.local/bin/ben"
+  "ben"
+
+def _parse_diag_line_col line:String -> Array[i64]
+  ## Parse patterns like "path/file.ben:42:10: error:" or "line 42"
+  mut ln: i64 = 1
+  mut col: i64 = 1
+  parts = string.split line ":"
+  if parts.length >= 3
+    p1 = string.parse_i64 parts[1].trim -1
+    if p1 > 0
+      ln = p1
+      p2 = string.parse_i64 parts[2].trim -1
+      if p2 > 0
+        col = p2
+      return [ln, col]
+  lpos = string.index_of line "line "
+  if lpos >= 0
+    rest = line[(lpos + 5):]
+    mut digits = ""
+    mut i: i64 = 0
+    while i < rest.length
+      b = str_byte_at rest i
+      if b >= 48 and b <= 57
+        digits += str_from_byte b
+      else
+        break
+      i += 1
+    if not digits.is_empty
+      ln = string.parse_i64 digits 1
+  [ln, col]
+
 def lsp_run_check inout lsp:LspClient file_path:String -> Array[Diagnostic]
   mut diags: Array[Diagnostic] = []
   if file_path.is_empty or not (fs.path_exists file_path)
     lsp.diagnostics = diags
     return diags
   if file_path.ends_with ".ben"
-    r = proc_exec "/home/ben/.local/bin/ben" ["lang", "check", file_path]
+    bbin = _find_ben_bin
+    r = proc_exec bbin ["lang", "check", file_path]
     out = r.value_or ""
     for line in out.lines
       t = line.trim
       if t.contains "error[" or t.contains "error:"
+        lc = _parse_diag_line_col t
         diags.push (Diagnostic {
           severity: "error",
           file: fs.basename file_path,
-          line: 1,
-          col: 1,
+          line: lc[0],
+          col: lc[1],
           message: t,
           source: "ben-lsp"
         })
       elif t.contains "warning:"
+        lc = _parse_diag_line_col t
         diags.push (Diagnostic {
           severity: "warning",
           file: fs.basename file_path,
-          line: 1,
-          col: 1,
+          line: lc[0],
+          col: lc[1],
           message: t,
           source: "ben-lsp"
         })
@@ -156,9 +195,37 @@ def git_log_commits root_dir:String -> Array[GitCommit]
     out.push (GitCommit { hash: "HEAD", summary: "Working tree (local)" })
   out
 
+def git_show_commit root_dir:String hash:String -> Array[String]
+  mut lines: Array[String] = []
+  if hash.is_empty or not (fs_is_dir "$root_dir/.git")
+    return lines
+  r = proc_exec "git" ["-C", root_dir, "show", "--stat", "--oneline", hash]
+  if r.is_ok
+    for l in (r.value_or "").lines
+      if not l.trim.is_empty
+        lines.push l
+  lines
+
 def git_blame_line root_dir:String file_path:String line_num:i64 -> String
   if file_path.is_empty or line_num <= 0 or not (fs_is_dir "$root_dir/.git")
     return ""
+  br = proc_exec "git" ["-C", root_dir, "blame", "-L", "$line_num,$line_num", "--porcelain", "--", file_path]
+  if br.is_ok
+    raw = br.value_or ""
+    mut author = ""
+    mut summary = ""
+    for bl in raw.lines
+      if bl.starts_with "author "
+        author = bl[7:].trim
+      elif bl.starts_with "summary "
+        summary = bl[8:].trim
+    if not author.is_empty
+      mut s = author
+      if not summary.is_empty
+        s = "$author • $summary"
+      if s.length > 56
+        return s[0:56]
+      return s
   r = proc_exec "git" ["-C", root_dir, "log", "-n", "1", "--format=%an, %ar • %s", "--", file_path]
   if r.is_ok
     s = (r.value_or "").trim
@@ -167,3 +234,17 @@ def git_blame_line root_dir:String file_path:String line_num:i64 -> String
         return s[0:56]
       return s
   ""
+
+def clipboard_copy txt:String -> ()
+  if txt.is_empty
+    return ()
+  ## Try Wayland wl-copy non-blocking; ignore if unavailable
+  _ = proc_exec "/bin/sh" ["-c", "command -v wl-copy >/dev/null 2>&1 && printf '%s' \"$1\" | wl-copy", "_", txt]
+
+def clipboard_paste fallback:String -> String
+  r = proc_exec "/bin/sh" ["-c", "command -v wl-paste >/dev/null 2>&1 && wl-paste -n 2>/dev/null || true"]
+  if r.is_ok
+    out = r.value_or ""
+    if not out.is_empty
+      return out
+  fallback

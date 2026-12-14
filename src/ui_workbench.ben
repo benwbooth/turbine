@@ -1,5 +1,6 @@
-## Pure-BenLang BenUI Desktop Workbench (`CellView` + Hearth Liquid Glass menus & hit-testing)
+## Pure-BenLang BenUI Desktop Workbench (`CellView` + Hearth Liquid Glass menus, modals, shortcuts & hit-testing)
 from ui import *
+import wayland
 import fs
 import string
 import surface
@@ -30,6 +31,22 @@ def ui_hit_find hits:Array[HitBox] mx:i64 my:i64 -> String
     i -= 1
   ""
 
+def ui_hit_center hits:Array[HitBox] action:String -> Array[i64]
+  mut i = hits.length - 1
+  while i >= 0
+    hb = hits[i]
+    if hb.action == action
+      return [hb.x + hb.w / 2, hb.y + hb.h / 2]
+    i -= 1
+  [-1, -1]
+
+def _clamp_u8 v:i64 -> i64
+  if v < 0
+    return 0
+  if v > 255
+    return 255
+  v
+
 def _draw_mono c:i64 x:i64 y:i64 txt:String px:i64 bold:bool r:i64 g:i64 b:i64 a:i64=255 -> ()
   if not txt.is_empty
     ui_draw_text_mono c x y txt px bold r g b a
@@ -49,7 +66,7 @@ def _draw_pill c:i64 x:i64 y:i64 w:i64 h:i64 rad:i64 br:i64 bg:i64 bb:i64 ba:i64
   if sa > 0
     ui_stroke_rect c x y w h rad sr sg sb sa
 
-def _draw_token_line c:i64 x:i64 y:i64 max_x:i64 line:String lang:String px:i64 -> ()
+def _draw_token_line c:i64 x:i64 y:i64 max_x:i64 line:String lang:String px:i64 base_fg:surface.Rgb -> ()
   spans = syntax.highlight_line lang line
   mut cx = x
   for sp in spans
@@ -62,9 +79,9 @@ def _draw_token_line c:i64 x:i64 y:i64 max_x:i64 line:String lang:String px:i64 
       continue
     seg = line[sp.start_col:end_c]
     seg_w = ui_measure_text_mono seg px
-    mut rr: i64 = 216
-    mut gg: i64 = 220
-    mut bb: i64 = 228
+    mut rr = base_fg.r
+    mut gg = base_fg.g
+    mut bb = base_fg.b
     mut is_bold = false
     if sp.kind == "keyword"
       rr = 86
@@ -101,7 +118,7 @@ def _draw_token_line c:i64 x:i64 y:i64 max_x:i64 line:String lang:String px:i64 
     cx += seg_w
 
 def _render_glass_menu c:i64 inout hits:Array[HitBox] m:surface.MenuDef mx:i64 my:i64 win_w:i64 win_h:i64 hover_act:String -> ()
-  pw: i64 = 256
+  pw: i64 = 264
   mut px = mx
   if px + pw > win_w - 8
     px = win_w - pw - 8
@@ -119,13 +136,15 @@ def _render_glass_menu c:i64 inout hits:Array[HitBox] m:surface.MenuDef mx:i64 m
   _add_hit hits 0 0 win_w win_h "menu:close"
   ## Hearth/Arbor Liquid Glass surface: shadow + translucent glass + top specular sheen + rim
   ui_fill_shadow c px my pw ph 14 20 130
-  ui_fill_rect c px my pw ph 14 26 28 36 236
+  ui_fill_rect c px my pw ph 14 26 28 36 238
   ui_fill_rect c (px + 14) (my + 1) (pw - 28) 1 0 255 255 255 44
   ui_stroke_rect c px my pw ph 14 255 255 255 38
   _add_hit hits px my pw ph "menu:noop"
 
   mut cy = my + 8
   for it in m.items
+    if cy + 26 > my + ph
+      break
     if it.separator
       ui_fill_rect c (px + 12) (cy + 4) (pw - 24) 1 0 255 255 255 24
       cy += 9
@@ -133,7 +152,7 @@ def _render_glass_menu c:i64 inout hits:Array[HitBox] m:surface.MenuDef mx:i64 m
     act = "cmd:${it.id}"
     is_hov = hover_act == act
     if is_hov
-      ui_fill_rect c (px + 6) cy (pw - 12) 26 8 10 132 255 185
+      ui_fill_rect c (px + 6) cy (pw - 12) 26 8 10 132 255 190
     else
       ui_fill_rect c (px + 6) cy (pw - 12) 26 8 255 255 255 6
     _draw_ui c (px + 16) (cy + 6) it.label 13 false 242 244 248 255
@@ -143,10 +162,192 @@ def _render_glass_menu c:i64 inout hits:Array[HitBox] m:surface.MenuDef mx:i64 m
     _add_hit hits (px + 6) cy (pw - 12) 26 act
     cy += 28
 
+def _render_popup_modal c:i64 inout hits:Array[HitBox] wb:workbench.Workbench win_w:i64 win_h:i64 hov:String -> ()
+  pop = wb.open_popup
+  if pop.is_empty
+    return ()
+  if pop == "find"
+    ## Floating Find bar in upper-right of center editor
+    mut fw: i64 = 380
+    if fw > win_w - 40
+      fw = win_w - 40
+    fx = (win_w - fw) / 2
+    fy: i64 = 44
+    fh: i64 = 44
+    ui_fill_shadow c fx fy fw fh 10 14 120
+    ui_fill_rect c fx fy fw fh 10 24 28 38 244
+    ui_stroke_rect c fx fy fw fh 10 86 156 235 190
+    _add_hit hits fx fy fw fh "menu:noop"
+
+    ui_fill_rect c (fx + 10) (fy + 8) (fw - 156) 28 6 12 14 20 255
+    ui_stroke_rect c (fx + 10) (fy + 8) (fw - 156) 28 6 68 128 210 200
+    if wb.popup_input.is_empty
+      _draw_mono c (fx + 18) (fy + 15) "Find in file..." 11 false 126 134 150 255
+    else
+      shown = ui_elide_text wb.popup_input 11 false (fw - 172) true
+      _draw_mono c (fx + 18) (fy + 15) shown 11 false 238 242 248 255
+      if ui_caret_visible
+        cw = ui_measure_text_mono shown 11
+        ui_fill_rect c (fx + 18 + cw) (fy + 13) 2 16 1 88 166 255 240
+
+    cnt_s = "${wb.find_match_idx}/${wb.find_match_total}"
+    _draw_mono c (fx + fw - 138) (fy + 15) cnt_s 11 false 176 186 204 255
+
+    _draw_pill c (fx + fw - 88) (fy + 10) 24 24 6 38 44 58 210 86 98 124 140 (hov == "find:prev")
+    _draw_mono c (fx + fw - 81) (fy + 15) "▲" 10 false 220 228 242 255
+    _add_hit hits (fx + fw - 88) (fy + 10) 24 24 "find:prev"
+
+    _draw_pill c (fx + fw - 60) (fy + 10) 24 24 6 38 44 58 210 86 98 124 140 (hov == "find:next")
+    _draw_mono c (fx + fw - 53) (fy + 15) "▼" 10 false 220 228 242 255
+    _add_hit hits (fx + fw - 60) (fy + 10) 24 24 "find:next"
+
+    _draw_pill c (fx + fw - 32) (fy + 10) 24 24 6 48 50 60 210 92 98 116 140 (hov == "popup:close")
+    _draw_mono c (fx + fw - 24) (fy + 14) "×" 12 false 220 226 238 255
+    _add_hit hits (fx + fw - 32) (fy + 10) 24 24 "popup:close"
+    return ()
+
+  ## Centered glass dialog for palette / open_file / goto_line / goto_symbol / extensions
+  _add_hit hits 0 0 win_w win_h "popup:close"
+  mut mw: i64 = 520
+  if mw > win_w - 48
+    mw = win_w - 48
+  mut mh: i64 = 340
+  if pop == "goto_line"
+    mh = 104
+  elif pop == "extensions"
+    mh = 260
+  if mh > win_h - 80
+    mh = win_h - 80
+  mx = (win_w - mw) / 2
+  my: i64 = 56
+  ui_fill_shadow c mx my mw mh 14 22 150
+  ui_fill_rect c mx my mw mh 14 24 27 36 244
+  ui_fill_rect c (mx + 14) (my + 1) (mw - 28) 1 0 255 255 255 44
+  ui_stroke_rect c mx my mw mh 14 96 148 228 160
+  _add_hit hits mx my mw mh "menu:noop"
+
+  mut title = "Command Palette"
+  mut placeholder = "Type a command..."
+  if pop == "open_file"
+    title = "Open File"
+    placeholder = "Type filename or path..."
+  elif pop == "goto_line"
+    title = "Go to Line"
+    placeholder = "Enter line number (e.g. 42) and press Enter"
+  elif pop == "goto_symbol"
+    title = "Go to Symbol"
+    placeholder = "Filter outline symbols..."
+  elif pop == "extensions"
+    title = "Extensions (WASI)"
+    placeholder = ""
+
+  _draw_ui c (mx + 16) (my + 12) title 13 true 232 238 248 255
+  _draw_pill c (mx + mw - 34) (my + 8) 24 22 6 44 48 58 200 84 92 110 120 (hov == "popup:close")
+  _draw_mono c (mx + mw - 26) (my + 12) "×" 12 false 216 222 234 255
+  _add_hit hits (mx + mw - 34) (my + 8) 24 22 "popup:close"
+
+  if pop == "extensions"
+    mut ey = my + 44
+    _draw_mono c (mx + 16) ey "Directory: ~/.local/share/turbine/extensions" 11 false 148 158 176 255
+    ey += 24
+    if wb.extensions.length == 0
+      _draw_mono c (mx + 16) ey "No .wasm extensions installed yet." 12 false 186 194 210 255
+      _draw_mono c (mx + 16) (ey + 22) "Use 'turbine pack-extension CORE.wasm OUT.wasm' to package one." 11 false 136 146 164 255
+    else
+      for ext in wb.extensions
+        if ey + 24 > my + mh - 12
+          break
+        ui_fill_rect c (mx + 12) ey (mw - 24) 24 6 32 38 50 220
+        _draw_mono c (mx + 22) (ey + 5) "${ext.name}  [enabled=${ext.enabled}]" 11 false 216 226 240 255
+        ey += 28
+    return ()
+
+  ## Search / input field
+  ui_fill_rect c (mx + 14) (my + 38) (mw - 28) 30 7 12 14 20 255
+  ui_stroke_rect c (mx + 14) (my + 38) (mw - 28) 30 7 72 138 228 210
+  if wb.popup_input.is_empty
+    _draw_mono c (mx + 22) (my + 46) placeholder 11 false 126 134 150 255
+  else
+    shown = ui_elide_text wb.popup_input 11 false (mw - 48) true
+    _draw_mono c (mx + 22) (my + 46) shown 11 false 240 244 250 255
+    if ui_caret_visible
+      cw = ui_measure_text_mono shown 11
+      ui_fill_rect c (mx + 22 + cw) (my + 44) 2 16 1 88 166 255 240
+
+  if pop == "goto_line"
+    mut max_ln: i64 = 1
+    if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
+      max_ln = wb.docs[wb.active_doc].lines.length
+    _draw_ui c (mx + 16) (my + 76) "Current document has $max_ln line(s). Press Enter to jump, Esc to cancel." 11 false 150 160 178 255
+    return ()
+
+  mut ly = my + 78
+  max_ly = my + mh - 12
+  if pop == "palette"
+    items = workbench.wb_palette_items wb wb.popup_input
+    mut idx: i64 = 0
+    while idx < items.length and ly + 26 <= max_ly
+      it = items[idx]
+      act = "cmd:${it[0]}"
+      is_sel = idx == wb.popup_sel_idx or hov == act
+      if is_sel
+        ui_fill_rect c (mx + 10) ly (mw - 20) 24 6 18 112 225 190
+      _draw_ui c (mx + 20) (ly + 5) it[1] 12 false 236 240 248 255
+      if not it[2].is_empty
+        sw = ui_measure_text it[2] 10
+        _draw_ui c (mx + mw - sw - 20) (ly + 6) it[2] 10 false 170 182 204 230
+      _add_hit hits (mx + 10) ly (mw - 20) 24 act
+      ly += 26
+      idx += 1
+  elif pop == "open_file"
+    files = workbench.wb_open_file_items wb wb.popup_input
+    mut idx: i64 = 0
+    while idx < files.length and ly + 24 <= max_ly
+      fp = files[idx]
+      act = "popup:open:$idx"
+      is_sel = idx == wb.popup_sel_idx or hov == act
+      if is_sel
+        ui_fill_rect c (mx + 10) ly (mw - 20) 22 6 18 112 225 190
+      mut rel = fp
+      if fp.starts_with "${wb.workspace_dir}/"
+        rel = fp[(wb.workspace_dir.length + 1):]
+      shown = ui_elide_text rel 11 false (mw - 40) true
+      _draw_mono c (mx + 20) (ly + 4) shown 11 false 228 234 244 255
+      _add_hit hits (mx + 10) ly (mw - 20) 22 act
+      ly += 24
+      idx += 1
+  elif pop == "goto_symbol"
+    syms = workbench.wb_symbol_items wb wb.popup_input
+    mut idx: i64 = 0
+    while idx < syms.length and ly + 24 <= max_ly
+      sym = syms[idx]
+      act = "outline:goto:${sym.line}"
+      is_sel = idx == wb.popup_sel_idx or hov == act
+      if is_sel
+        ui_fill_rect c (mx + 10) ly (mw - 20) 22 6 18 112 225 190
+      _draw_mono c (mx + 20) (ly + 4) "${sym.kind}  ${sym.name}" 11 false 228 234 244 255
+      ln_s = "Ln ${sym.line}"
+      lw = ui_measure_text_mono ln_s 11
+      _draw_mono c (mx + mw - lw - 20) (ly + 4) ln_s 11 false 156 168 190 230
+      _add_hit hits (mx + 10) ly (mw - 20) 22 act
+      ly += 24
+      idx += 1
+
 def render_workbench_canvas c:i64 wb:workbench.Workbench win_w:i64 win_h:i64 -> Array[HitBox]
   mut hits: Array[HitBox] = []
   sc = wb.scheme
   hov = wb.hover_action
+
+  ## Derive theme-aware pane backgrounds so Turbine Dark / Turbo / QBasic / Amber all transform cleanly
+  pane_r = _clamp_u8 (sc.desktop_bg.r + 6)
+  pane_g = _clamp_u8 (sc.desktop_bg.g + 7)
+  pane_b = _clamp_u8 (sc.desktop_bg.b + 10)
+  ed_r = _clamp_u8 (sc.desktop_bg.r + 4)
+  ed_g = _clamp_u8 (sc.desktop_bg.g + 5)
+  ed_b = _clamp_u8 (sc.desktop_bg.b + 8)
+  hdr_r = _clamp_u8 (sc.desktop_bg.r + 14)
+  hdr_g = _clamp_u8 (sc.desktop_bg.g + 17)
+  hdr_b = _clamp_u8 (sc.desktop_bg.b + 24)
 
   ## 1. Clear desktop background
   ui_clip_clear c
@@ -157,6 +358,12 @@ def render_workbench_canvas c:i64 wb:workbench.Workbench win_w:i64 win_h:i64 -> 
   ui_fill_rect c 0 0 win_w top_h 0 sc.bar_bg.r sc.bar_bg.g sc.bar_bg.b 255
   ui_fill_rect c 0 (top_h - 1) win_w 1 0 42 46 56 255
 
+  ## Always reserve space for right layout pills + window chrome on HiDPI/narrow screens
+  rx = win_w - 196
+  mut menu_limit = rx - 6
+  if menu_limit < 120
+    menu_limit = 120
+
   mut mx: i64 = 8
   mut menu_xs: Array[i64] = []
   mut mi: i64 = 0
@@ -165,15 +372,16 @@ def render_workbench_canvas c:i64 wb:workbench.Workbench win_w:i64 win_h:i64 -> 
     menu_xs.push mx
     tw = ui_measure_text m.label 13
     bw = tw + 14
-    act = "menu:open:$mi"
-    is_open = wb.open_menu_idx == mi
-    is_hov = hov == act
-    if is_open
-      _draw_pill c mx 4 bw 24 7 10 132 255 155 120 185 255 180 is_hov
-    elif is_hov
-      _draw_pill c mx 4 bw 24 7 255 255 255 22 255 255 255 30 true
-    _draw_ui c (mx + 7) 9 m.label 13 (m.id == "sys") sc.bar_fg.r sc.bar_fg.g sc.bar_fg.b 255
-    _add_hit hits mx 4 bw 24 act
+    if mx + bw <= menu_limit
+      act = "menu:open:$mi"
+      is_open = wb.open_menu_idx == mi
+      is_hov = hov == act
+      if is_open
+        _draw_pill c mx 4 bw 24 7 10 132 255 155 120 185 255 180 is_hov
+      elif is_hov
+        _draw_pill c mx 4 bw 24 7 255 255 255 22 255 255 255 30 true
+      _draw_ui c (mx + 7) 9 m.label 13 (m.id == "sys") sc.bar_fg.r sc.bar_fg.g sc.bar_fg.b 255
+      _add_hit hits mx 4 bw 24 act
     mx += bw + 2
     mi += 1
 
@@ -187,15 +395,15 @@ def render_workbench_canvas c:i64 wb:workbench.Workbench win_w:i64 win_h:i64 -> 
     active_title = "${d.title}${dirty_m} — Turbine"
   ttl_w = ui_measure_text active_title 12
   ttl_x = (win_w - ttl_w) / 2
-  if ttl_x > mx + 8 and ttl_x + ttl_w < win_w - 200
-    _draw_ui c ttl_x 9 active_title 12 false 176 184 198 220
+  if ttl_x > mx + 8 and ttl_x + ttl_w < rx - 8
+    _draw_ui c ttl_x 9 active_title 12 false sc.bar_fg.r sc.bar_fg.g sc.bar_fg.b 210
 
-  ## Right layout toggle pills [Explorer][Panel][AI] + Window Chrome
-  mut rx = win_w - 196
+  ## Drag region between menus and controls
   if rx > mx + 4
-    ## Drag region between menus and controls
     _add_hit hits mx 0 (rx - mx) top_h "window:drag"
-    ## Explorer toggle pill (vector icon)
+
+  ## Right layout toggle pills [Explorer][Panel][AI] + Window Chrome (always visible!)
+  if rx >= 100
     mut ex_bg = 38
     mut ex_g = 42
     mut ex_b = 50
@@ -232,28 +440,28 @@ def render_workbench_canvas c:i64 wb:workbench.Workbench win_w:i64 win_h:i64 -> 
     ui_fill_rect c (rx + 75) 11 4 10 1 228 234 244 220
     _add_hit hits (rx + 60) 5 26 22 "cmd:view.ai"
 
-    ## Chrome buttons: Minimize, Maximize, Close
-    cx0 = win_w - 96
-    _draw_pill c cx0 5 26 22 11 46 50 58 175 255 255 255 24 (hov == "window:minimize")
-    _draw_ui c (cx0 + 9) 8 "─" 12 false 210 216 226 235
-    _add_hit hits cx0 5 26 22 "window:minimize"
+  ## Chrome buttons: Minimize, Maximize, Close (always rendered)
+  cx0 = win_w - 96
+  _draw_pill c cx0 5 26 22 11 46 50 58 175 255 255 255 24 (hov == "window:minimize")
+  _draw_ui c (cx0 + 9) 8 "─" 12 false 210 216 226 235
+  _add_hit hits cx0 5 26 22 "window:minimize"
 
-    _draw_pill c (cx0 + 30) 5 26 22 11 46 50 58 175 255 255 255 24 (hov == "window:maximize")
-    _draw_ui c (cx0 + 39) 8 "□" 12 false 210 216 226 235
-    _add_hit hits (cx0 + 30) 5 26 22 "window:maximize"
+  _draw_pill c (cx0 + 30) 5 26 22 11 46 50 58 175 255 255 255 24 (hov == "window:maximize")
+  _draw_ui c (cx0 + 39) 8 "□" 12 false 210 216 226 235
+  _add_hit hits (cx0 + 30) 5 26 22 "window:maximize"
 
-    mut cl_r = 56
-    mut cl_g = 58
-    mut cl_b = 66
-    mut cl_a = 185
-    if hov == "window:close"
-      cl_r = 218
-      cl_g = 68
-      cl_b = 83
-      cl_a = 240
-    _draw_pill c (cx0 + 60) 5 26 22 11 cl_r cl_g cl_b cl_a 255 255 255 28 (hov == "window:close")
-    _draw_ui c (cx0 + 69) 8 "×" 13 true 242 244 248 255
-    _add_hit hits (cx0 + 60) 5 26 22 "window:close"
+  mut cl_r = 56
+  mut cl_g = 58
+  mut cl_b = 66
+  mut cl_a = 185
+  if hov == "window:close"
+    cl_r = 218
+    cl_g = 68
+    cl_b = 83
+    cl_a = 240
+  _draw_pill c (cx0 + 60) 5 26 22 11 cl_r cl_g cl_b cl_a 255 255 255 28 (hov == "window:close")
+  _draw_ui c (cx0 + 69) 8 "×" 13 true 242 244 248 255
+  _add_hit hits (cx0 + 60) 5 26 22 "window:close"
 
   ## 3. Body Region Geometry
   status_h: i64 = 24
@@ -262,26 +470,32 @@ def render_workbench_canvas c:i64 wb:workbench.Workbench win_w:i64 win_h:i64 -> 
   mut left_w: i64 = 0
   if wb.show_explorer and not wb.zoomed and win_w >= 720
     left_w = 248
+    if win_w < 1050
+      left_w = 216
   mut right_w: i64 = 0
-  if wb.show_ai and not wb.zoomed and win_w >= 960
+  if wb.show_ai and not wb.zoomed and win_w >= 900
     right_w = 286
+    if win_w < 1100
+      right_w = 252
   center_x = left_w + 2
   center_w = win_w - left_w - right_w - 4
   mut panel_h: i64 = 0
-  if wb.show_panel and not wb.zoomed and body_h >= 340
+  if wb.show_panel and not wb.zoomed and body_h >= 300
     panel_h = 186
+    if body_h < 480
+      panel_h = 148
   editor_h = body_h - panel_h - 2
 
   ## 4. Left Explorer Sidebar
   if left_w > 0
     sx: i64 = 2
     sw = left_w - 2
-    ui_fill_rect c sx body_y sw body_h 4 6 7 10 255
+    ui_fill_rect c sx body_y sw body_h 4 pane_r pane_g pane_b 255
     ui_stroke_rect c sx body_y sw body_h 4 sc.border_fg.r sc.border_fg.g sc.border_fg.b 210
     ui_clip_set c (sx + 2) (body_y + 2) (sw - 4) (body_h - 4)
 
     ## Explorer Header
-    ui_fill_rect c (sx + 1) (body_y + 1) (sw - 2) 24 2 14 17 24 255
+    ui_fill_rect c (sx + 1) (body_y + 1) (sw - 2) 24 2 hdr_r hdr_g hdr_b 255
     _draw_ui c (sx + 10) (body_y + 6) "Explorer" 12 true 220 226 238 255
     _draw_pill c (sx + sw - 54) (body_y + 3) 22 18 5 40 46 58 170 90 100 120 90 (hov == "cmd:run.check")
     _draw_mono c (sx + sw - 47) (body_y + 5) "✓" 11 true 125 215 160 255
@@ -296,13 +510,13 @@ def render_workbench_canvas c:i64 wb:workbench.Workbench win_w:i64 win_h:i64 -> 
     mut oe_arr = "▸"
     if wb.explorer_open_sec
       oe_arr = "▾"
-    ui_fill_rect c (sx + 2) ey (sw - 4) 20 3 18 22 30 220
+    ui_fill_rect c (sx + 2) ey (sw - 4) 20 3 hdr_r hdr_g hdr_b 220
     _draw_ui c (sx + 8) (ey + 3) "$oe_arr Open Editors" 11 true 172 180 198 255
     _add_hit hits (sx + 2) ey (sw - 4) 20 "sec:open_editors"
     ey += 22
     if wb.explorer_open_sec
       mut di: i64 = 0
-      while di < wb.docs.length and ey < body_y + 150
+      while di < wb.docs.length and ey < body_y + 146
         doc_i = wb.docs[di]
         is_act = di == wb.active_doc
         dact = "tab:select:$di"
@@ -313,28 +527,39 @@ def render_workbench_canvas c:i64 wb:workbench.Workbench win_w:i64 win_h:i64 -> 
         _draw_mono c (sx + 10) (ey + 3) "×" 11 false 140 148 164 220
         _add_hit hits (sx + 8) ey 16 20 "tab:close:$di"
         mut dttl = doc_i.title
-        if dttl.length > 22
-          dttl = dttl[0:22]
+        if doc_i.dirty
+          dttl = "$dttl*"
+        dttl = ui_elide_text dttl 11 is_act (sw - 34) true
         _draw_mono c (sx + 24) (ey + 3) dttl 11 is_act 225 230 240 255
         _add_hit hits (sx + 24) ey (sw - 30) 20 dact
         ey += 20
         di += 1
+
+    ## Reserve space at bottom for Outline + Timeline
+    mut timeline_h: i64 = 24
+    if wb.explorer_timeline_sec
+      timeline_h = 120
+    mut outline_h: i64 = 24
+    if wb.explorer_outline_sec
+      outline_h = 128
+    if timeline_h + outline_h > body_h - 140
+      outline_h = (body_h - 140) / 2
+      timeline_h = outline_h
+    tree_max_y = body_y + body_h - outline_h - timeline_h - 6
 
     ## Workspace File Tree section
     ws_name = fs.basename wb.workspace_dir
     mut wf_arr = "▸"
     if wb.explorer_files_sec
       wf_arr = "▾"
-    ui_fill_rect c (sx + 2) ey (sw - 4) 20 3 18 22 30 220
+    ui_fill_rect c (sx + 2) ey (sw - 4) 20 3 hdr_r hdr_g hdr_b 220
     _draw_ui c (sx + 8) (ey + 3) "$wf_arr $ws_name" 11 true 172 180 198 255
     _add_hit hits (sx + 2) ey (sw - 4) 20 "sec:files"
     ey += 22
-    mut outline_reserve: i64 = 150
-    if not wb.explorer_outline_sec
-      outline_reserve = 54
-    tree_max_y = body_y + body_h - outline_reserve
     if wb.explorer_files_sec
-      mut ei: i64 = 0
+      mut ei = wb.sidebar_scroll_y
+      if ei < 0
+        ei = 0
       while ei < wb.explorer_entries.length and ey + 19 <= tree_max_y
         ent = wb.explorer_entries[ei]
         eact = "exp:entry:$ei"
@@ -350,7 +575,8 @@ def render_workbench_canvas c:i64 wb:workbench.Workbench win_w:i64 win_h:i64 -> 
           mut da = "▸"
           if ent.expanded
             da = "▾"
-          _draw_mono c (sx + indent) (ey + 2) "$da ${ent.name}" 11 true 135 178 248 255
+          dlbl = ui_elide_text "$da ${ent.name}" 11 true (sw - indent - 8) true
+          _draw_mono c (sx + indent) (ey + 2) dlbl 11 true 135 178 248 255
         else
           mut fg_r: i64 = 202
           mut fg_g: i64 = 148
@@ -359,7 +585,8 @@ def render_workbench_canvas c:i64 wb:workbench.Workbench win_w:i64 win_h:i64 -> 
             fg_r = 165
             fg_g = 195
             fg_b = 225
-          _draw_mono c (sx + indent) (ey + 2) "  ${ent.name}" 11 false fg_r fg_g fg_b 255
+          flbl = ui_elide_text "  ${ent.name}" 11 false (sw - indent - 8) true
+          _draw_mono c (sx + indent) (ey + 2) flbl 11 false fg_r fg_g fg_b 255
         _add_hit hits (sx + 4) ey (sw - 8) 18 eact
         ey += 19
         ei += 1
@@ -369,13 +596,14 @@ def render_workbench_canvas c:i64 wb:workbench.Workbench win_w:i64 win_h:i64 -> 
     mut ol_arr = "▸"
     if wb.explorer_outline_sec
       ol_arr = "▾"
-    ui_fill_rect c (sx + 2) oy (sw - 4) 20 3 18 22 30 220
+    ui_fill_rect c (sx + 2) oy (sw - 4) 20 3 hdr_r hdr_g hdr_b 220
     _draw_ui c (sx + 8) (oy + 3) "$ol_arr Outline (${wb.outline.length})" 11 true 172 180 198 255
     _add_hit hits (sx + 2) oy (sw - 4) 20 "sec:outline"
     oy += 22
+    ty_start = body_y + body_h - timeline_h - 2
     if wb.explorer_outline_sec
       mut oi: i64 = 0
-      while oi < wb.outline.length and oy + 18 <= body_y + body_h - 28
+      while oi < wb.outline.length and oy + 18 <= ty_start
         sym = wb.outline[oi]
         oact = "outline:goto:${sym.line}"
         if hov == oact
@@ -397,26 +625,39 @@ def render_workbench_canvas c:i64 wb:workbench.Workbench win_w:i64 win_h:i64 -> 
         oy += 18
         oi += 1
 
-    ## Timeline toggle footer
-    ty = body_y + body_h - 24
+    ## Timeline section (collapsible + renders real git commits!)
+    mut ty = ty_start
     mut tl_arr = "▸"
     if wb.explorer_timeline_sec
       tl_arr = "▾"
-    ui_fill_rect c (sx + 2) ty (sw - 4) 20 3 18 22 30 220
+    ui_fill_rect c (sx + 2) ty (sw - 4) 20 3 hdr_r hdr_g hdr_b 220
     _draw_ui c (sx + 8) (ty + 3) "$tl_arr Timeline (${wb.timeline.length})" 11 true 172 180 198 255
     _add_hit hits (sx + 2) ty (sw - 4) 20 "sec:timeline"
+    ty += 22
+    if wb.explorer_timeline_sec
+      mut tli: i64 = 0
+      while tli < wb.timeline.length and ty + 18 <= body_y + body_h - 4
+        cm = wb.timeline[tli]
+        cact = "timeline:show:${cm.hash}"
+        if hov == cact
+          ui_fill_rect c (sx + 4) ty (sw - 8) 18 4 255 255 255 16
+        clbl = ui_elide_text "${cm.hash} ${cm.summary}" 10 false (sw - 16) true
+        _draw_mono c (sx + 10) (ty + 3) clbl 10 false 174 196 222 255
+        _add_hit hits (sx + 4) ty (sw - 8) 18 cact
+        ty += 18
+        tli += 1
     ui_clip_clear c
 
   ## 5. Center Editor Pane
   if center_w >= 200 and editor_h >= 120
-    ui_fill_rect c center_x body_y center_w editor_h 4 4 5 8 255
+    ui_fill_rect c center_x body_y center_w editor_h 4 ed_r ed_g ed_b 255
     ui_stroke_rect c center_x body_y center_w editor_h 4 sc.active_border_fg.r sc.active_border_fg.g sc.active_border_fg.b 225
     ui_stroke_rect c (center_x + 2) (body_y + 2) (center_w - 4) (editor_h - 4) 3 sc.border_fg.r sc.border_fg.g sc.border_fg.b 140
     ui_clip_set c (center_x + 3) (body_y + 3) (center_w - 6) (editor_h - 6)
 
     ## Editor Tab Strip
     tab_y = body_y + 4
-    ui_fill_rect c (center_x + 3) tab_y (center_w - 6) 24 0 12 14 20 255
+    ui_fill_rect c (center_x + 3) tab_y (center_w - 6) 24 0 hdr_r hdr_g hdr_b 255
     mut tx = center_x + 8
     mut ti: i64 = 0
     while ti < wb.docs.length and tx < center_x + center_w - 70
@@ -450,15 +691,17 @@ def render_workbench_canvas c:i64 wb:workbench.Workbench win_w:i64 win_h:i64 -> 
     if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
       doc = wb.docs[wb.active_doc]
       bc_y = tab_y + 25
-      ui_fill_rect c (center_x + 3) bc_y (center_w - 6) 18 0 8 10 14 255
+      ui_fill_rect c (center_x + 3) bc_y (center_w - 6) 18 0 pane_r pane_g pane_b 255
       mut bc_txt = "${fs.basename wb.workspace_dir}  ›  ${doc.title}"
       if wb.outline.length > 0
         bc_txt = "$bc_txt  ›  ${wb.outline[0].kind} ${wb.outline[0].name}"
-      _draw_mono c (center_x + 12) (bc_y + 2) bc_txt 11 false 138 148 166 255
+      _draw_mono c (center_x + 12) (bc_y + 2) (ui_elide_text bc_txt 11 false (center_w - 24) true) 11 false 138 148 166 255
 
       code_y = bc_y + 20
       code_h = editor_h - 62
-      minimap_w: i64 = 64
+      mut minimap_w: i64 = 64
+      if center_w < 460
+        minimap_w = 0
       sb_w: i64 = 12
       code_right = center_x + center_w - minimap_w - sb_w - 6
       gutter_w: i64 = 48
@@ -472,6 +715,7 @@ def render_workbench_canvas c:i64 wb:workbench.Workbench win_w:i64 win_h:i64 -> 
       if guide_x < code_right
         ui_fill_rect c guide_x code_y 1 code_h 0 255 255 255 20
 
+      sel_b = text_doc.doc_sel_bounds doc
       mut ly: i64 = 0
       while ly < vis_lines
         li = wb.editor_scroll_y + ly
@@ -481,9 +725,33 @@ def render_workbench_canvas c:i64 wb:workbench.Workbench win_w:i64 win_h:i64 -> 
         is_cur = li == doc.cursor_line
         if is_cur
           ui_fill_rect c (center_x + 4) ry (code_right - center_x - 4) line_h 2 255 255 255 16
-        ## Breakpoint indicator
+        ## Selection highlight
+        if doc.sel_active and li >= sel_b[0] and li <= sel_b[2]
+          ln_str = doc.lines[li]
+          mut sc0: i64 = 0
+          mut ec0 = ln_str.length
+          if li == sel_b[0]
+            sc0 = sel_b[1]
+          if li == sel_b[2]
+            ec0 = sel_b[3]
+          if sc0 > ln_str.length
+            sc0 = ln_str.length
+          if ec0 > ln_str.length
+            ec0 = ln_str.length
+          if ec0 > sc0 or li < sel_b[2]
+            sx0 = text_x + (ui_measure_text_mono ln_str[0:sc0] 12)
+            mut sw0 = (ui_measure_text_mono ln_str[sc0:ec0] 12)
+            if sw0 < 8
+              sw0 = 8
+            if sx0 + sw0 > code_right
+              sw0 = code_right - sx0
+            if sw0 > 0
+              ui_fill_rect c sx0 ry sw0 line_h 2 sc.sel_bg.r sc.sel_bg.g sc.sel_bg.b 210
+        ## Breakpoint indicator & gutter click target
         if text_doc.doc_has_breakpoint doc li
           ui_fill_rect c (center_x + 8) (ry + 4) 7 7 3 228 72 82 255
+        _add_hit hits (center_x + 4) ry gutter_w line_h "editor:bp:$li"
+
         lnum = "${li + 1}"
         mut nr: i64 = 96
         mut ng: i64 = 104
@@ -493,51 +761,59 @@ def render_workbench_canvas c:i64 wb:workbench.Workbench win_w:i64 win_h:i64 -> 
           ng = 232
           nb = 242
         _draw_mono c (center_x + gutter_w - (ui_measure_text_mono lnum 12) - 6) (ry + 2) lnum 12 is_cur nr ng nb 255
-        _draw_token_line c text_x (ry + 2) code_right doc.lines[li] doc.language 12
+        _draw_token_line c text_x (ry + 2) code_right doc.lines[li] doc.language 12 sc.text_fg
         if is_cur
           ## Cursor caret + inline git blame
           before_cur = doc.lines[li][0:doc.cursor_col]
           caret_x = text_x + (ui_measure_text_mono before_cur 12)
-          if caret_x < code_right
+          if caret_x < code_right and (wb.focus_target != "editor" or ui_caret_visible)
             ui_fill_rect c caret_x (ry + 1) 2 (line_h - 2) 1 88 166 255 245
           if not wb.blame_line.is_empty
             line_px = ui_measure_text_mono doc.lines[li] 12
             blame_x = text_x + line_px + 20
             if blame_x + 80 < code_right
-              _draw_mono c blame_x (ry + 2) wb.blame_line 11 false 92 100 116 220
-        _add_hit hits (center_x + 4) ry (code_right - center_x - 4) line_h "editor:line:$li"
+              _draw_mono c blame_x (ry + 2) (ui_elide_text wb.blame_line 11 false (code_right - blame_x - 6) true) 11 false 92 100 116 220
+        _add_hit hits text_x ry (code_right - text_x) line_h "editor:line:$li"
         ly += 1
 
-      ## Minimap on right of editor
-      mm_x = code_right + 2
-      ui_fill_rect c mm_x code_y minimap_w code_h 0 10 12 16 255
+      ## Minimap on right of editor (clickable to jump!)
       mut total_l = doc.lines.length
       if total_l < 1
         total_l = 1
-      mut mmi: i64 = 0
-      max_mm = code_h / 3
-      while mmi < max_mm and mmi < doc.lines.length
-        ml = doc.lines[mmi]
-        mut mw = ml.length / 2
-        if mw > minimap_w - 8
-          mw = minimap_w - 8
-        if mw > 0
-          ui_fill_rect c (mm_x + 4) (code_y + mmi * 3) mw 2 0 120 146 185 170
-        mmi += 1
-      ## Minimap viewport box
-      vp_y = code_y + (wb.editor_scroll_y * 3)
-      mut vp_h = vis_lines * 3
-      if vp_y + vp_h > code_y + code_h
-        vp_h = (code_y + code_h) - vp_y
-      if vp_h > 4
-        ui_fill_rect c mm_x vp_y minimap_w vp_h 2 255 255 255 18
+      if minimap_w > 0
+        mm_x = code_right + 2
+        ui_fill_rect c mm_x code_y minimap_w code_h 0 10 12 16 255
+        mut mmi: i64 = 0
+        max_mm = code_h / 3
+        while mmi < max_mm and mmi < doc.lines.length
+          ml = doc.lines[mmi]
+          mut mw = ml.length / 2
+          if mw > minimap_w - 8
+            mw = minimap_w - 8
+          if mw > 0
+            ui_fill_rect c (mm_x + 4) (code_y + mmi * 3) mw 2 0 120 146 185 170
+          mmi += 1
+        vp_y = code_y + (wb.editor_scroll_y * 3)
+        mut vp_h = vis_lines * 3
+        if vp_y + vp_h > code_y + code_h
+          vp_h = (code_y + code_h) - vp_y
+        if vp_h > 4
+          ui_fill_rect c mm_x vp_y minimap_w vp_h 2 255 255 255 20
+        _add_hit hits mm_x code_y minimap_w code_h "editor:minimap"
 
-      ## Vertical scrollbar
+      ## Vertical scrollbar (clickable arrows + track!)
       sbx = center_x + center_w - sb_w - 4
       ui_fill_rect c sbx code_y sb_w code_h 3 16 18 24 255
       _draw_mono c (sbx + 2) code_y "▲" 9 false 140 148 164 255
+      _add_hit hits sbx code_y sb_w 14 "editor:scroll_up"
       _draw_mono c (sbx + 2) (code_y + code_h - 12) "▼" 9 false 140 148 164 255
-      mut thumb_y = code_y + 14 + (wb.editor_scroll_y * (code_h - 36)) / total_l
+      _add_hit hits sbx (code_y + code_h - 14) sb_w 14 "editor:scroll_down"
+      track_h = code_h - 28
+      if track_h > 10
+        _add_hit hits sbx (code_y + 14) sb_w track_h "editor:scroll_track"
+      mut thumb_y = code_y + 14 + (wb.editor_scroll_y * (code_h - 52)) / total_l
+      if thumb_y > code_y + code_h - 38
+        thumb_y = code_y + code_h - 38
       ui_fill_rect c (sbx + 2) thumb_y (sb_w - 4) 24 3 92 108 134 235
 
       ## Editor bottom border scrollbar & cursor indicator
@@ -551,12 +827,12 @@ def render_workbench_canvas c:i64 wb:workbench.Workbench win_w:i64 win_h:i64 -> 
   ## 6. Bottom Panel (Problems / Output / Debug / Terminal)
   if panel_h > 0 and center_w >= 200
     py = body_y + editor_h + 2
-    ui_fill_rect c center_x py center_w panel_h 4 6 7 10 255
+    ui_fill_rect c center_x py center_w panel_h 4 pane_r pane_g pane_b 255
     ui_stroke_rect c center_x py center_w panel_h 4 sc.border_fg.r sc.border_fg.g sc.border_fg.b 210
     ui_clip_set c (center_x + 2) (py + 2) (center_w - 4) (panel_h - 4)
 
     ## Panel Header Tabs
-    ui_fill_rect c (center_x + 1) (py + 1) (center_w - 2) 26 0 12 14 20 255
+    ui_fill_rect c (center_x + 1) (py + 1) (center_w - 2) 26 0 hdr_r hdr_g hdr_b 255
     ptabs = ["problems", "output", "debug", "terminal"]
     plabels = ["Problems", "Output", "Debug Console", "Terminal"]
     mut ptx = center_x + 10
@@ -576,7 +852,7 @@ def render_workbench_canvas c:i64 wb:workbench.Workbench win_w:i64 win_h:i64 -> 
       ptx += pw_t + 6
       pti += 1
 
-    ## Panel right buttons [Run Check] [Close]
+    ## Panel right buttons [Check] [Close]
     _draw_pill c (center_x + center_w - 92) (py + 3) 54 21 6 38 46 62 185 88 112 148 120 (hov == "cmd:run.check")
     _draw_ui c (center_x + center_w - 83) (py + 7) "Check" 11 false 175 215 255 255
     _add_hit hits (center_x + center_w - 92) (py + 3) 54 21 "cmd:run.check"
@@ -587,27 +863,46 @@ def render_workbench_canvas c:i64 wb:workbench.Workbench win_w:i64 win_h:i64 -> 
 
     body_py = py + 30
     if wb.panel_tab == "problems"
-      diag_txt = "■ ${wb.lsp.diagnostics.length}  ▲ 0  i 0"
+      fdiags = workbench.wb_filtered_diagnostics wb
+      diag_txt = "■ ${fdiags.length}  ▲ 0  i 0"
       diag_w = ui_measure_text_mono diag_txt 11
-      ui_fill_rect c (center_x + 10) body_py (center_w - diag_w - 36) 22 5 18 20 28 240
-      ui_stroke_rect c (center_x + 10) body_py (center_w - diag_w - 36) 22 5 54 60 76 160
-      _draw_mono c (center_x + 18) (body_py + 4) "Filter (text, !exclude)" 11 false 116 124 140 255
+      fw_box = center_w - diag_w - 36
+      ui_fill_rect c (center_x + 10) body_py fw_box 22 5 18 20 28 240
+      mut pf_a: i64 = 160
+      if wb.focus_target == "problems_filter"
+        pf_a = 240
+      ui_stroke_rect c (center_x + 10) body_py fw_box 22 5 64 132 220 pf_a
+      if wb.problem_filter.is_empty
+        _draw_mono c (center_x + 18) (body_py + 4) "Filter (text, !exclude)" 11 false 116 124 140 255
+      else
+        _draw_mono c (center_x + 18) (body_py + 4) wb.problem_filter 11 false 232 238 248 255
+        if wb.focus_target == "problems_filter" and ui_caret_visible
+          cw = ui_measure_text_mono wb.problem_filter 11
+          ui_fill_rect c (center_x + 18 + cw) (body_py + 3) 2 15 1 88 166 255 240
+      _add_hit hits (center_x + 10) body_py fw_box 22 "focus:problems_filter"
       _draw_mono c (center_x + center_w - diag_w - 14) (body_py + 4) diag_txt 11 false 186 194 210 255
-      if wb.lsp.diagnostics.length == 0
+      if fdiags.length == 0
         _draw_mono c (center_x + 12) (body_py + 30) "No problems have been detected." 12 false 176 184 198 255
       else
         mut dli: i64 = 0
-        while dli < wb.lsp.diagnostics.length and dli < 6
-          diag = wb.lsp.diagnostics[dli]
-          _draw_mono c (center_x + 12) (body_py + 28 + dli * 17) "■ ${diag.file}:${diag.line}: ${diag.message}" 11 false 244 114 114 255
+        while dli < fdiags.length and (body_py + 28 + dli * 17 + 16) < py + panel_h
+          diag = fdiags[dli]
+          dact = "diag:goto:${diag.line}"
+          if hov == dact
+            ui_fill_rect c (center_x + 8) (body_py + 26 + dli * 17) (center_w - 16) 17 3 255 255 255 14
+          dmsg = ui_elide_text "■ ${diag.file}:${diag.line}: ${diag.message}" 11 false (center_w - 28) true
+          _draw_mono c (center_x + 12) (body_py + 28 + dli * 17) dmsg 11 false 244 114 114 255
+          _add_hit hits (center_x + 8) (body_py + 26 + dli * 17) (center_w - 16) 17 dact
           dli += 1
     elif wb.panel_tab == "terminal"
-      mut t_start: i64 = 0
-      if wb.term.lines.length > 6
-        t_start = wb.term.lines.length - 6
+      max_tl = (panel_h - 62) / 17
+      mut t_start = wb.term.lines.length - max_tl - wb.panel_scroll_y
+      if t_start < 0
+        t_start = 0
       mut tli: i64 = 0
-      while t_start + tli < wb.term.lines.length
-        _draw_mono c (center_x + 10) (body_py + tli * 17) wb.term.lines[t_start + tli] 11 false 198 214 232 255
+      while t_start + tli < wb.term.lines.length and tli < max_tl
+        tl_s = ui_elide_text wb.term.lines[t_start + tli] 11 false (center_w - 24) true
+        _draw_mono c (center_x + 10) (body_py + tli * 17) tl_s 11 false 198 214 232 255
         tli += 1
       in_y = py + panel_h - 28
       ui_fill_rect c (center_x + 10) in_y (center_w - 20) 22 6 16 20 28 245
@@ -615,22 +910,39 @@ def render_workbench_canvas c:i64 wb:workbench.Workbench win_w:i64 win_h:i64 -> 
       if wb.focus_target == "terminal"
         t_bd_a = 230
       ui_stroke_rect c (center_x + 10) in_y (center_w - 20) 22 6 64 136 225 t_bd_a
-      _draw_mono c (center_x + 18) (in_y + 4) "$ ${wb.term.input_buf}" 11 false 232 238 248 255
+      prompt_s = "$ ${wb.term.input_buf}"
+      _draw_mono c (center_x + 18) (in_y + 4) prompt_s 11 false 232 238 248 255
+      if wb.focus_target == "terminal" and ui_caret_visible
+        cw = ui_measure_text_mono prompt_s 11
+        ui_fill_rect c (center_x + 18 + cw) (in_y + 3) 2 15 1 88 166 255 240
       _add_hit hits (center_x + 10) in_y (center_w - 20) 22 "focus:terminal"
     elif wb.panel_tab == "debug"
       _draw_mono c (center_x + 12) body_py "DAP Adapter: ${wb.dap.adapter} (active=${wb.dap.active})" 11 false 130 205 245 255
-      _draw_mono c (center_x + 12) (body_py + 20) "Stack: ${wb.dap.stack_frames[0]}" 11 false 210 218 232 255
+      mut sf0 = "(none)"
+      if wb.dap.stack_frames.length > 0
+        sf0 = wb.dap.stack_frames[0]
+      _draw_mono c (center_x + 12) (body_py + 20) "Stack: $sf0" 11 false 210 218 232 255
       _draw_mono c (center_x + 12) (body_py + 38) "Locals: ${wb.dap.variables.join ", "}" 11 false 176 184 198 255
       _draw_pill c (center_x + 12) (body_py + 64) 96 24 7 18 110 210 210 100 180 255 180 (hov == "cmd:run.debug")
       _draw_ui c (center_x + 24) (body_py + 69) "Start Debug" 11 true 242 246 252 255
       _add_hit hits (center_x + 12) (body_py + 64) 96 24 "cmd:run.debug"
+
+      _draw_pill c (center_x + 116) (body_py + 64) 84 24 7 38 44 58 200 90 108 140 140 (hov == "cmd:run.step_over")
+      _draw_ui c (center_x + 128) (body_py + 69) "Step Over" 11 false 222 228 240 255
+      _add_hit hits (center_x + 116) (body_py + 64) 84 24 "cmd:run.step_over"
+
+      _draw_pill c (center_x + 208) (body_py + 64) 84 24 7 38 44 58 200 90 108 140 140 (hov == "cmd:run.step_into")
+      _draw_ui c (center_x + 220) (body_py + 69) "Step Into" 11 false 222 228 240 255
+      _add_hit hits (center_x + 208) (body_py + 64) 84 24 "cmd:run.step_into"
     else
-      mut o_start: i64 = 0
-      if wb.output_lines.length > 7
-        o_start = wb.output_lines.length - 7
+      max_ol = (panel_h - 36) / 17
+      mut o_start = wb.output_lines.length - max_ol - wb.panel_scroll_y
+      if o_start < 0
+        o_start = 0
       mut oli: i64 = 0
-      while o_start + oli < wb.output_lines.length
-        _draw_mono c (center_x + 10) (body_py + oli * 17) wb.output_lines[o_start + oli] 11 false 198 206 220 255
+      while o_start + oli < wb.output_lines.length and oli < max_ol
+        ol_s = ui_elide_text wb.output_lines[o_start + oli] 11 false (center_w - 24) true
+        _draw_mono c (center_x + 10) (body_py + oli * 17) ol_s 11 false 198 206 220 255
         oli += 1
 
     ui_clip_clear c
@@ -639,12 +951,12 @@ def render_workbench_canvas c:i64 wb:workbench.Workbench win_w:i64 win_h:i64 -> 
   if right_w > 0
     ax = win_w - right_w
     aw = right_w - 2
-    ui_fill_rect c ax body_y aw body_h 4 6 7 10 255
+    ui_fill_rect c ax body_y aw body_h 4 pane_r pane_g pane_b 255
     ui_stroke_rect c ax body_y aw body_h 4 sc.border_fg.r sc.border_fg.g sc.border_fg.b 210
     ui_clip_set c (ax + 2) (body_y + 2) (aw - 4) (body_h - 4)
 
     ## Header with rounded New Chat pill + toggles
-    ui_fill_rect c (ax + 1) (body_y + 1) (aw - 2) 30 0 12 14 20 255
+    ui_fill_rect c (ax + 1) (body_y + 1) (aw - 2) 30 0 hdr_r hdr_g hdr_b 255
     nc_lbl = "+ New Chat ▾"
     nc_w = (ui_measure_text nc_lbl 11) + 22
     _draw_pill c (ax + 10) (body_y + 4) nc_w 23 8 24 120 224 235 90 175 255 180 (hov == "cmd:ai.new_chat")
@@ -663,30 +975,51 @@ def render_workbench_canvas c:i64 wb:workbench.Workbench win_w:i64 win_h:i64 -> 
     _draw_mono c (ax + aw - 19) (body_y + 7) "×" 11 false 195 202 216 255
     _add_hit hits (ax + aw - 24) (body_y + 4) 18 22 "cmd:view.ai"
 
-    _draw_ui c (ax + 12) (body_y + 38) "AI Chat" 13 true 230 234 242 255
+    mut ai_hdr = "AI Chat"
+    if wb.ai_agent_mode
+      ai_hdr = "AI Agent Mode"
+    _draw_ui c (ax + 12) (body_y + 38) ai_hdr 13 true 230 234 242 255
 
-    ## Chat message cards
-    mut cy = body_y + 62
+    ## Chat message cards (auto-pinned to newest messages + supports ai_scroll_y)
     comp_h: i64 = 96
+    top_cy = body_y + 62
     max_cy = body_y + body_h - comp_h - 10
+    avail_h = max_cy - top_cy
+    mut msg_hs: Array[i64] = []
+    mut total_msg_h: i64 = 0
     for msg in wb.ai.messages
-      if cy + 36 > max_cy
-        break
-      lines = ui_wrap_lines msg.text 11 false (aw - 34)
-      bh = 16 + lines.length * 16
-      if msg.role == "user"
-        ui_fill_rect c (ax + 10) cy (aw - 20) bh 10 26 52 88 220
-        ui_stroke_rect c (ax + 10) cy (aw - 20) bh 10 68 128 210 140
-      else
-        ui_fill_rect c (ax + 10) cy (aw - 20) bh 10 20 24 32 220
-        ui_stroke_rect c (ax + 10) cy (aw - 20) bh 10 56 64 80 140
-      mut mly = cy + 8
-      for wl in lines
-        if mly + 14 > max_cy
-          break
-        _draw_ui c (ax + 18) mly wl 11 false 222 228 238 255
-        mly += 16
+      ls = ui_wrap_lines msg.text 11 false (aw - 34)
+      bh = 16 + ls.length * 16
+      msg_hs.push bh
+      total_msg_h += bh + 8
+    mut start_y = top_cy
+    if total_msg_h > avail_h
+      start_y = top_cy - (total_msg_h - avail_h) + wb.ai_scroll_y
+      if start_y > top_cy
+        start_y = top_cy
+
+    ui_clip_set c (ax + 4) top_cy (aw - 8) avail_h
+    mut cy = start_y
+    mut m_idx: i64 = 0
+    while m_idx < wb.ai.messages.length
+      msg = wb.ai.messages[m_idx]
+      bh = msg_hs[m_idx]
+      if cy + bh >= top_cy and cy <= max_cy
+        lines = ui_wrap_lines msg.text 11 false (aw - 34)
+        if msg.role == "user"
+          ui_fill_rect c (ax + 10) cy (aw - 20) bh 10 26 52 88 220
+          ui_stroke_rect c (ax + 10) cy (aw - 20) bh 10 68 128 210 140
+        else
+          ui_fill_rect c (ax + 10) cy (aw - 20) bh 10 20 24 32 220
+          ui_stroke_rect c (ax + 10) cy (aw - 20) bh 10 56 64 80 140
+        mut mly = cy + 8
+        for wl in lines
+          if mly + 14 >= top_cy and mly <= max_cy
+            _draw_ui c (ax + 18) mly wl 11 false 222 228 238 255
+          mly += 16
       cy += bh + 8
+      m_idx += 1
+    ui_clip_set c (ax + 2) (body_y + 2) (aw - 4) (body_h - 4)
 
     ## Bottom Composer Card
     comp_y = body_y + body_h - comp_h - 6
@@ -705,15 +1038,15 @@ def render_workbench_canvas c:i64 wb:workbench.Workbench win_w:i64 win_h:i64 -> 
     elif wb.ai.model.contains "gemini"
       mod_lbl = "gemini-cli"
     mod_txt = "◆ $mod_lbl ▾"
-    mod_w = (ui_measure_text mod_txt 10) + 16
+    mod_w = (ui_measure_text mod_txt 10) + 14
     _draw_pill c (ax + 14) (comp_y + 8) mod_w 22 7 32 36 46 220 76 86 106 130 (hov == "ai:cycle_model")
-    _draw_ui c (ax + 22) (comp_y + 13) mod_txt 10 false 200 212 232 255
+    _draw_ui c (ax + 21) (comp_y + 13) mod_txt 10 false 200 212 232 255
     _add_hit hits (ax + 14) (comp_y + 8) mod_w 22 "ai:cycle_model"
 
     thk_txt = "Think: ${wb.ai.thinking} ▾"
-    thk_w = (ui_measure_text thk_txt 10) + 16
+    thk_w = (ui_measure_text thk_txt 10) + 14
     _draw_pill c (ax + 14 + mod_w + 6) (comp_y + 8) thk_w 22 7 32 36 46 220 76 86 106 130 (hov == "ai:cycle_think")
-    _draw_ui c (ax + 22 + mod_w + 6) (comp_y + 13) thk_txt 10 false 186 202 224 255
+    _draw_ui c (ax + 21 + mod_w + 6) (comp_y + 13) thk_txt 10 false 186 202 224 255
     _add_hit hits (ax + 14 + mod_w + 6) (comp_y + 8) thk_w 22 "ai:cycle_think"
 
     ## Input text box
@@ -721,15 +1054,21 @@ def render_workbench_canvas c:i64 wb:workbench.Workbench win_w:i64 win_h:i64 -> 
     ui_stroke_rect c (ax + 14) (comp_y + 36) (aw - 28) 28 7 52 58 72 180
     if wb.ai.input_buf.is_empty
       _draw_ui c (ax + 22) (comp_y + 43) "Ask, or tell it what to do... (Enter)" 11 false 126 134 150 255
+      if wb.focus_target == "ai_input" and ui_caret_visible
+        ui_fill_rect c (ax + 20) (comp_y + 42) 2 15 1 88 166 255 240
     else
-      _draw_ui c (ax + 22) (comp_y + 43) wb.ai.input_buf 11 false 236 240 248 255
+      ai_in = ui_elide_text wb.ai.input_buf 11 false (aw - 44) false
+      _draw_ui c (ax + 22) (comp_y + 43) ai_in 11 false 236 240 248 255
+      if wb.focus_target == "ai_input" and ui_caret_visible
+        cw = ui_measure_text ai_in 11
+        ui_fill_rect c (ax + 22 + cw) (comp_y + 42) 2 15 1 88 166 255 240
     _add_hit hits (ax + 14) (comp_y + 36) (aw - 28) 28 "focus:ai_input"
 
     ## Bottom row: @ attach pill + Send pill
     _draw_pill c (ax + 14) (comp_y + 70) 114 20 6 30 34 44 210 68 78 96 110 (hov == "cmd:ai.attach_file")
     mut ctx_lbl = "@ adds context"
     if not wb.ai.attached_context.is_empty
-      ctx_lbl = wb.ai.attached_context
+      ctx_lbl = ui_elide_text wb.ai.attached_context 10 false 102 false
     _draw_ui c (ax + 20) (comp_y + 74) ctx_lbl 10 false 162 174 194 255
     _add_hit hits (ax + 14) (comp_y + 70) 114 20 "cmd:ai.attach_file"
 
@@ -743,7 +1082,7 @@ def render_workbench_canvas c:i64 wb:workbench.Workbench win_w:i64 win_h:i64 -> 
   st_y = win_h - status_h
   ui_fill_rect c 0 st_y win_w status_h 0 sc.status_bg.r sc.status_bg.g sc.status_bg.b 255
   ui_fill_rect c 0 st_y win_w 1 0 42 46 56 255
-  _draw_mono c 10 (st_y + 5) wb.status_msg 11 false 176 186 204 255
+  _draw_mono c 10 (st_y + 5) (ui_elide_text wb.status_msg 11 false (win_w / 2) true) 11 false sc.status_fg.r sc.status_fg.g sc.status_fg.b 255
 
   mut cur_line: i64 = 1
   mut cur_col: i64 = 1
@@ -769,16 +1108,27 @@ def render_workbench_canvas c:i64 wb:workbench.Workbench win_w:i64 win_h:i64 -> 
   if wb.open_menu_idx >= 0 and wb.open_menu_idx < wb.menus.length
     _render_glass_menu c hits wb.menus[wb.open_menu_idx] menu_xs[wb.open_menu_idx] (top_h + 2) win_w win_h hov
 
+  ## 10. Active Interactive Modal Overlay (Palette, Open File, Find, Go to Line/Symbol, Extensions)
+  if not wb.open_popup.is_empty
+    _render_popup_modal c hits wb win_w win_h hov
+
   hits
 
-def dispatch_ui_action inout wb:workbench.Workbench act:String -> ()
+def dispatch_ui_action inout wb:workbench.Workbench act:String mx:i64=0 my:i64=0 win_w:i64=1280 win_h:i64=800 -> ()
   if act.is_empty or act == "menu:noop"
     return ()
   if act == "menu:close"
     wb.open_menu_idx = -1
     return ()
+  if act == "popup:close"
+    wb.open_popup = ""
+    wb.popup_input = ""
+    wb.popup_sel_idx = 0
+    wb.focus_target = "editor"
+    return ()
   if act.starts_with "menu:open:"
     idx = string.parse_i64 act[10:] -1
+    wb.open_popup = ""
     if wb.open_menu_idx == idx
       wb.open_menu_idx = -1
     else
@@ -786,6 +1136,22 @@ def dispatch_ui_action inout wb:workbench.Workbench act:String -> ()
     return ()
   if act.starts_with "cmd:"
     workbench.wb_exec_command wb act[4:]
+    return ()
+  if act == "find:next"
+    wb.find_query = wb.popup_input
+    workbench.wb_find_jump wb true
+    return ()
+  if act == "find:prev"
+    wb.find_query = wb.popup_input
+    workbench.wb_find_jump wb false
+    return ()
+  if act.starts_with "popup:open:"
+    idx = string.parse_i64 act[11:] -1
+    files = workbench.wb_open_file_items wb wb.popup_input
+    if idx >= 0 and idx < files.length
+      wb.open_popup = ""
+      wb.popup_input = ""
+      workbench.wb_open_file wb files[idx]
     return ()
   if act == "sec:open_editors"
     wb.explorer_open_sec = not wb.explorer_open_sec
@@ -795,11 +1161,19 @@ def dispatch_ui_action inout wb:workbench.Workbench act:String -> ()
     wb.explorer_outline_sec = not wb.explorer_outline_sec
   elif act == "sec:timeline"
     wb.explorer_timeline_sec = not wb.explorer_timeline_sec
+  elif act.starts_with "timeline:show:"
+    hash = act[14:]
+    info = services.git_show_commit wb.workspace_dir hash
+    wb.show_panel = true
+    wb.panel_tab = "output"
+    for l in info
+      workbench.wb_log_output wb l
+    wb.status_msg = "Git commit $hash shown in Output"
   elif act.starts_with "tab:select:"
     idx = string.parse_i64 act[11:] 0
     if idx >= 0 and idx < wb.docs.length
       wb.active_doc = idx
-      wb.editor_scroll_y = 0
+      wb.editor_scroll_y = wb.docs[idx].scroll_line
       workbench.wb_refresh_outline wb
   elif act.starts_with "tab:close:"
     idx = string.parse_i64 act[10:] -1
@@ -814,30 +1188,91 @@ def dispatch_ui_action inout wb:workbench.Workbench act:String -> ()
         workbench.wb_open_file wb ent.path
   elif act.starts_with "outline:goto:"
     ln = string.parse_i64 act[13:] 1
-    if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
-      mut d = wb.docs[wb.active_doc]
-      d.cursor_line = ln - 1
-      text_doc.doc_clamp_cursor d
-      wb.docs.set wb.active_doc d
-      if d.cursor_line < wb.editor_scroll_y
-        wb.editor_scroll_y = d.cursor_line
-      workbench.wb_refresh_outline wb
+    wb.open_popup = ""
+    wb.popup_input = ""
+    workbench.wb_goto_line wb ln 0
+  elif act.starts_with "diag:goto:"
+    ln = string.parse_i64 act[10:] 1
+    workbench.wb_goto_line wb ln 0
   elif act.starts_with "panel:tab:"
     wb.panel_tab = act[10:]
     wb.show_panel = true
+    wb.panel_scroll_y = 0
+  elif act.starts_with "editor:bp:"
+    li = string.parse_i64 act[10:] 0
+    if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
+      mut d = wb.docs[wb.active_doc]
+      text_doc.doc_toggle_breakpoint d li
+      wb.docs.set wb.active_doc d
+      wb.status_msg = "Toggled breakpoint at line ${li + 1}"
   elif act.starts_with "editor:line:"
     li = string.parse_i64 act[12:] 0
     wb.focus_target = "editor"
     if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
       mut d = wb.docs[wb.active_doc]
       d.cursor_line = li
+      d.sel_active = false
+      ## Compute approximate character column from click X
+      mut left_w: i64 = 0
+      if wb.show_explorer and not wb.zoomed and win_w >= 720
+        left_w = 248
+        if win_w < 1050
+          left_w = 216
+      text_x = left_w + 2 + 52
+      if mx > text_x
+        d.cursor_col = (mx - text_x + 3) / 7
+      else
+        d.cursor_col = 0
       text_doc.doc_clamp_cursor d
       wb.docs.set wb.active_doc d
       workbench.wb_refresh_outline wb
+  elif act == "editor:scroll_up"
+    wb.editor_scroll_y -= 3
+    if wb.editor_scroll_y < 0
+      wb.editor_scroll_y = 0
+    if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
+      mut d = wb.docs[wb.active_doc]
+      d.scroll_line = wb.editor_scroll_y
+      wb.docs.set wb.active_doc d
+  elif act == "editor:scroll_down"
+    if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
+      mut d = wb.docs[wb.active_doc]
+      wb.editor_scroll_y += 3
+      if wb.editor_scroll_y >= d.lines.length
+        wb.editor_scroll_y = d.lines.length - 1
+      if wb.editor_scroll_y < 0
+        wb.editor_scroll_y = 0
+      d.scroll_line = wb.editor_scroll_y
+      wb.docs.set wb.active_doc d
+  elif act == "editor:scroll_track" or act == "editor:minimap"
+    if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
+      mut d = wb.docs[wb.active_doc]
+      code_y: i64 = 83
+      mut rel_y = my - code_y
+      if rel_y < 0
+        rel_y = 0
+      if act == "editor:minimap"
+        wb.editor_scroll_y = rel_y / 3
+      else
+        mut body_h = win_h - 60
+        if wb.show_panel and not wb.zoomed and body_h >= 300
+          body_h -= 186
+        mut code_h = body_h - 62
+        if code_h < 40
+          code_h = 40
+        wb.editor_scroll_y = (rel_y * d.lines.length) / code_h
+      if wb.editor_scroll_y >= d.lines.length
+        wb.editor_scroll_y = d.lines.length - 1
+      if wb.editor_scroll_y < 0
+        wb.editor_scroll_y = 0
+      d.scroll_line = wb.editor_scroll_y
+      wb.docs.set wb.active_doc d
   elif act == "focus:ai_input"
     wb.focus_target = "ai_input"
   elif act == "focus:terminal"
     wb.focus_target = "terminal"
+  elif act == "focus:problems_filter"
+    wb.focus_target = "problems_filter"
   elif act == "ai:cycle_model"
     ai_agent.ai_cycle_model wb.ai
   elif act == "ai:cycle_think"
@@ -849,6 +1284,224 @@ def dispatch_ui_action inout wb:workbench.Workbench act:String -> ()
       if ctx.length > 1500
         ctx = ctx[0:1500]
     _ = ai_agent.ai_submit_prompt wb.ai "" ctx
+    wb.ai_scroll_y = 0
+
+def handle_desktop_scroll inout wb:workbench.Workbench mx:i64 my:i64 dy_px:i64 win_w:i64 win_h:i64 -> ()
+  if dy_px == 0
+    return ()
+  wb.scroll_accum_px += dy_px
+  steps = wb.scroll_accum_px / 17
+  if steps == 0
+    return ()
+  wb.scroll_accum_px -= steps * 17
+
+  mut left_w: i64 = 0
+  if wb.show_explorer and not wb.zoomed and win_w >= 720
+    left_w = 248
+    if win_w < 1050
+      left_w = 216
+  mut right_w: i64 = 0
+  if wb.show_ai and not wb.zoomed and win_w >= 900
+    right_w = 286
+    if win_w < 1100
+      right_w = 252
+  mut panel_h: i64 = 0
+  body_h = win_h - 60
+  if wb.show_panel and not wb.zoomed and body_h >= 300
+    panel_h = 186
+    if body_h < 480
+      panel_h = 148
+  panel_y = 34 + (body_h - panel_h - 2)
+
+  if left_w > 0 and mx < left_w
+    wb.sidebar_scroll_y += steps
+    if wb.sidebar_scroll_y < 0
+      wb.sidebar_scroll_y = 0
+    if wb.sidebar_scroll_y >= wb.explorer_entries.length
+      wb.sidebar_scroll_y = wb.explorer_entries.length - 1
+      if wb.sidebar_scroll_y < 0
+        wb.sidebar_scroll_y = 0
+  elif right_w > 0 and mx >= win_w - right_w
+    wb.ai_scroll_y -= steps * 17
+    if wb.ai_scroll_y < 0
+      wb.ai_scroll_y = 0
+  elif panel_h > 0 and my >= panel_y
+    wb.panel_scroll_y -= steps
+    if wb.panel_scroll_y < 0
+      wb.panel_scroll_y = 0
+  else
+    wb.editor_scroll_y += steps
+    if wb.editor_scroll_y < 0
+      wb.editor_scroll_y = 0
+    if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
+      mut d = wb.docs[wb.active_doc]
+      if wb.editor_scroll_y >= d.lines.length
+        wb.editor_scroll_y = d.lines.length - 1
+      if wb.editor_scroll_y < 0
+        wb.editor_scroll_y = 0
+      d.scroll_line = wb.editor_scroll_y
+      wb.docs.set wb.active_doc d
+
+def handle_desktop_key inout wb:workbench.Workbench kc:i64 ch:String ctrl:bool shift:bool alt:bool -> ()
+  ui_caret_reset
+  ## Function keys (evdev codes: F1=59..F10=68, F11=87, F12=88)
+  if kc == 59
+    workbench.wb_exec_command wb "help.guide"
+    return ()
+  if kc == 60
+    workbench.wb_exec_command wb "file.save"
+    return ()
+  if kc == 61
+    if alt
+      workbench.wb_exec_command wb "file.close"
+    else
+      workbench.wb_exec_command wb "file.open"
+    return ()
+  if kc == 63
+    workbench.wb_exec_command wb "window.zoom"
+    return ()
+  if kc == 64
+    workbench.wb_exec_command wb "window.next"
+    return ()
+  if kc == 65
+    workbench.wb_exec_command wb "run.step_into"
+    return ()
+  if kc == 66
+    if ctrl
+      workbench.wb_exec_command wb "run.breakpoint"
+    elif shift
+      workbench.wb_exec_command wb "go.prev_prob"
+    else
+      workbench.wb_exec_command wb "go.next_prob"
+    return ()
+  if kc == 67
+    if ctrl
+      workbench.wb_exec_command wb "run.debug"
+    else
+      workbench.wb_exec_command wb "run.check"
+    return ()
+  if kc == 68
+    if wb.open_menu_idx >= 0
+      wb.open_menu_idx = -1
+    else
+      wb.open_menu_idx = 1
+    return ()
+  if kc == 88
+    workbench.wb_exec_command wb "go.def"
+    return ()
+
+  ## Alt+X quits
+  low = ch.to_lower
+  if alt and low == "x"
+    workbench.wb_exec_command wb "file.quit"
+    return ()
+
+  ## Ctrl / Ctrl+Shift / Ctrl+Alt shortcuts
+  if ctrl
+    if shift and low == "p"
+      workbench.wb_exec_command wb "view.palette"
+      return ()
+    if shift and low == "o"
+      workbench.wb_exec_command wb "go.symbol"
+      return ()
+    if shift and low == "m"
+      workbench.wb_exec_command wb "view.problems"
+      return ()
+    if shift and low == "x"
+      workbench.wb_exec_command wb "tools.extensions"
+      return ()
+    if shift and low == "k"
+      workbench.wb_exec_command wb "edit.delete_line"
+      return ()
+    if alt and low == "b"
+      workbench.wb_exec_command wb "view.ai"
+      return ()
+    if low == "n"
+      workbench.wb_exec_command wb "file.new"
+      return ()
+    if low == "s"
+      workbench.wb_exec_command wb "file.save"
+      return ()
+    if low == "p"
+      workbench.wb_exec_command wb "file.open"
+      return ()
+    if low == "z"
+      workbench.wb_exec_command wb "edit.undo"
+      return ()
+    if low == "y"
+      workbench.wb_exec_command wb "edit.redo"
+      return ()
+    if low == "x"
+      workbench.wb_exec_command wb "edit.cut"
+      return ()
+    if low == "c"
+      workbench.wb_exec_command wb "edit.copy"
+      return ()
+    if low == "v"
+      workbench.wb_exec_command wb "edit.paste"
+      return ()
+    if low == "f"
+      workbench.wb_exec_command wb "edit.find"
+      return ()
+    if low == "g"
+      workbench.wb_exec_command wb "go.line"
+      return ()
+    if low == "a"
+      workbench.wb_exec_command wb "sel.all"
+      return ()
+    if low == "b"
+      workbench.wb_exec_command wb "view.explorer"
+      return ()
+    if low == "j"
+      workbench.wb_exec_command wb "view.panel"
+      return ()
+    if low == "l"
+      workbench.wb_exec_command wb "ai.new_chat"
+      return ()
+    if low == "i"
+      workbench.wb_exec_command wb "ai.agent"
+      return ()
+    if ch == "/" or kc == 53
+      workbench.wb_exec_command wb "edit.comment"
+      return ()
+    if ch == "`" or kc == 41
+      workbench.wb_exec_command wb "view.terminal"
+      return ()
+
+  ## Shift+Alt+Down duplicates line
+  if shift and alt and kc == 108
+    workbench.wb_exec_command wb "sel.dup"
+    return ()
+
+  ## Standard navigation & text keys
+  if kc == 1
+    workbench.wb_handle_key wb "Esc"
+  elif kc == 14
+    workbench.wb_handle_key wb "Backspace"
+  elif kc == 28
+    workbench.wb_handle_key wb "Enter"
+  elif kc == 15
+    workbench.wb_handle_key wb "Tab"
+  elif kc == 103
+    workbench.wb_handle_key wb "Up"
+  elif kc == 108
+    workbench.wb_handle_key wb "Down"
+  elif kc == 105
+    workbench.wb_handle_key wb "Left"
+  elif kc == 106
+    workbench.wb_handle_key wb "Right"
+  elif kc == 102
+    workbench.wb_handle_key wb "Home"
+  elif kc == 107
+    workbench.wb_handle_key wb "End"
+  elif kc == 104
+    workbench.wb_handle_key wb "PageUp"
+  elif kc == 109
+    workbench.wb_handle_key wb "PageDown"
+  elif kc == 111
+    workbench.wb_handle_key wb "Delete"
+  elif not ch.is_empty
+    workbench.wb_handle_key wb ch
 
 def run_benui_desktop inout wb:workbench.Workbench -> i64
   mut win_w: i64 = 1280
@@ -862,6 +1515,7 @@ def run_benui_desktop inout wb:workbench.Workbench -> i64
     win_h = init_h
   canvas = ui_canvas_new win_w win_h
   mut hits: Array[HitBox] = []
+  mut dragging_sb = false
   while not wb.should_quit
     hits = render_workbench_canvas canvas wb win_w win_h
     _ = ui_window_present canvas
@@ -869,7 +1523,9 @@ def run_benui_desktop inout wb:workbench.Workbench -> i64
     if ev < 0
       wb.should_quit = true
     elif ev == 1
-      act = ui_hit_find hits ui_mouse_x ui_mouse_y
+      mx = ui_mouse_x
+      my = ui_mouse_y
+      act = ui_hit_find hits mx my
       if act == "window:drag"
         ui_window_start_move
       elif act == "window:minimize"
@@ -879,9 +1535,26 @@ def run_benui_desktop inout wb:workbench.Workbench -> i64
       elif act == "window:close"
         wb.should_quit = true
       else
-        dispatch_ui_action wb act
+        if act == "editor:scroll_track" or act == "editor:minimap"
+          dragging_sb = true
+          ui_set_scrollbar_dragging true
+        dispatch_ui_action wb act mx my win_w win_h
+    elif ev == 9
+      dragging_sb = false
+      ui_set_scrollbar_dragging false
     elif ev == 5
-      wb.hover_action = ui_hit_find hits ui_mouse_x ui_mouse_y
+      mx = ui_mouse_x
+      my = ui_mouse_y
+      if dragging_sb and ui_mouse_down
+        dispatch_ui_action wb "editor:scroll_track" mx my win_w win_h
+      else
+        hov = ui_hit_find hits mx my
+        wb.hover_action = hov
+        ## Seamless menu bar switching when a menu is already open
+        if wb.open_menu_idx >= 0 and hov.starts_with "menu:open:"
+          nidx = string.parse_i64 hov[10:] -1
+          if nidx >= 0 and nidx < wb.menus.length
+            wb.open_menu_idx = nidx
     elif ev == 2
       nw = ui_window_width
       nh = ui_window_height
@@ -890,35 +1563,11 @@ def run_benui_desktop inout wb:workbench.Workbench -> i64
         win_h = nh
         ui_canvas_resize canvas win_w win_h
     elif ev == 3
-      dy = ui_scroll_dy
-      wb.editor_scroll_y += dy
-      if wb.editor_scroll_y < 0
-        wb.editor_scroll_y = 0
+      handle_desktop_scroll wb ui_mouse_x ui_mouse_y ui_scroll_dy win_w win_h
     elif ev == 4
-      kc = ui_key_code
-      ch = ui_key_char
-      if kc == 1
-        workbench.wb_handle_key wb "Esc"
-      elif kc == 14
-        workbench.wb_handle_key wb "Backspace"
-      elif kc == 28
-        workbench.wb_handle_key wb "Enter"
-      elif kc == 15
-        workbench.wb_handle_key wb "Tab"
-      elif kc == 103
-        workbench.wb_handle_key wb "Up"
-      elif kc == 108
-        workbench.wb_handle_key wb "Down"
-      elif kc == 105
-        workbench.wb_handle_key wb "Left"
-      elif kc == 106
-        workbench.wb_handle_key wb "Right"
-      elif kc == 102
-        workbench.wb_handle_key wb "Home"
-      elif kc == 107
-        workbench.wb_handle_key wb "End"
-      elif kc == 111
-        workbench.wb_handle_key wb "Delete"
-      elif not ch.is_empty
-        workbench.wb_handle_key wb ch
+      mods = wayland.sget wayland.wl_state 36
+      shift = (mods & 1) != 0
+      ctrl = (mods & 4) != 0
+      alt = (mods & 8) != 0
+      handle_desktop_key wb ui_key_code ui_key_char ctrl shift alt
   0

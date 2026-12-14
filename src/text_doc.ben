@@ -25,6 +25,9 @@ struct Document
   undo_buf: Array[String]
   redo_buf: Array[String]
   breakpoints: Array[i64]
+  sel_active: bool
+  sel_anchor_line: i64
+  sel_anchor_col: i64
 
 def str_width s:String -> i64
   unicode_width.width s
@@ -110,7 +113,10 @@ def doc_new id:i64 title:String="" -> Document
     language: "Plain Text",
     undo_buf: [],
     redo_buf: [],
-    breakpoints: []
+    breakpoints: [],
+    sel_active: false,
+    sel_anchor_line: 0,
+    sel_anchor_col: 0
   }
 
 def doc_from_file id:i64 path:String -> Document
@@ -136,7 +142,10 @@ def doc_from_file id:i64 path:String -> Document
     language: lang,
     undo_buf: [],
     redo_buf: [],
-    breakpoints: []
+    breakpoints: [],
+    sel_active: false,
+    sel_anchor_line: 0,
+    sel_anchor_col: 0
   }
 
 def doc_text d:Document -> String
@@ -178,7 +187,279 @@ def doc_clamp_cursor inout d:Document -> ()
   if d.cursor_col > ln.length
     d.cursor_col = ln.length
 
+def doc_clear_selection inout d:Document -> ()
+  d.sel_active = false
+  d.sel_anchor_line = d.cursor_line
+  d.sel_anchor_col = d.cursor_col
+
+def doc_select_all inout d:Document -> ()
+  doc_clamp_cursor d
+  d.sel_active = true
+  d.sel_anchor_line = 0
+  d.sel_anchor_col = 0
+  d.cursor_line = d.lines.length - 1
+  d.cursor_col = d.lines[d.cursor_line].length
+
+def doc_select_line inout d:Document -> ()
+  doc_clamp_cursor d
+  d.sel_active = true
+  d.sel_anchor_line = d.cursor_line
+  d.sel_anchor_col = 0
+  d.cursor_col = d.lines[d.cursor_line].length
+
+def doc_sel_bounds d:Document -> Array[i64]
+  if not d.sel_active
+    return [d.cursor_line, d.cursor_col, d.cursor_line, d.cursor_col]
+  if d.sel_anchor_line < d.cursor_line or (d.sel_anchor_line == d.cursor_line and d.sel_anchor_col <= d.cursor_col)
+    return [d.sel_anchor_line, d.sel_anchor_col, d.cursor_line, d.cursor_col]
+  [d.cursor_line, d.cursor_col, d.sel_anchor_line, d.sel_anchor_col]
+
+def doc_selected_text d:Document -> String
+  if not d.sel_active
+    return ""
+  b = doc_sel_bounds d
+  sl = b[0]
+  sc = b[1]
+  el = b[2]
+  ec = b[3]
+  if sl == el
+    ln = d.lines[sl]
+    mut c1 = sc
+    mut c2 = ec
+    if c1 < 0
+      c1 = 0
+    if c2 > ln.length
+      c2 = ln.length
+    if c1 >= c2
+      return ""
+    return ln[c1:c2]
+  mut parts: Array[String] = []
+  mut i = sl
+  while i <= el and i < d.lines.length
+    ln = d.lines[i]
+    if i == sl
+      if sc <= ln.length
+        parts.push ln[sc:]
+      else
+        parts.push ""
+    elif i == el
+      if ec <= ln.length
+        parts.push ln[0:ec]
+      else
+        parts.push ln
+    else
+      parts.push ln
+    i += 1
+  parts.join "\n"
+
+def doc_delete_selection inout d:Document -> bool
+  if not d.sel_active
+    return false
+  b = doc_sel_bounds d
+  sl = b[0]
+  sc = b[1]
+  el = b[2]
+  ec = b[3]
+  d.sel_active = false
+  if sl == el and sc == ec
+    return false
+  _push_undo d
+  first_ln = d.lines[sl]
+  last_ln = d.lines[el]
+  mut pref = first_ln
+  if sc < first_ln.length
+    pref = first_ln[0:sc]
+  mut suff = ""
+  if ec < last_ln.length
+    suff = last_ln[ec:]
+  mut next_lines: Array[String] = []
+  mut i: i64 = 0
+  while i < d.lines.length
+    if i < sl or i > el
+      next_lines.push d.lines[i]
+    elif i == sl
+      next_lines.push "$pref$suff"
+    i += 1
+  if next_lines.length == 0
+    next_lines.push ""
+  d.lines = next_lines
+  d.cursor_line = sl
+  d.cursor_col = sc
+  doc_clamp_cursor d
+  d.dirty = true
+  true
+
+def doc_insert_text inout d:Document txt:String -> ()
+  if txt.is_empty
+    return ()
+  _ = doc_delete_selection d
+  _push_undo d
+  doc_clamp_cursor d
+  norm = txt.replace "\r\n" "\n"
+  parts = string.split norm "\n"
+  ln = d.lines[d.cursor_line]
+  left = ln[0:d.cursor_col]
+  right = ln[d.cursor_col:]
+  if parts.length <= 1
+    d.lines.set d.cursor_line "$left$norm$right"
+    d.cursor_col += norm.length
+    d.dirty = true
+    return ()
+  mut next_lines: Array[String] = []
+  mut k: i64 = 0
+  while k < d.lines.length
+    if k == d.cursor_line
+      next_lines.push "$left${parts[0]}"
+      mut pi: i64 = 1
+      while pi < parts.length - 1
+        next_lines.push parts[pi]
+        pi += 1
+      next_lines.push "${parts[parts.length - 1]}$right"
+    else
+      next_lines.push d.lines[k]
+    k += 1
+  d.lines = next_lines
+  d.cursor_line += parts.length - 1
+  d.cursor_col = parts[parts.length - 1].length
+  d.dirty = true
+
+def doc_duplicate_line inout d:Document -> ()
+  _push_undo d
+  doc_clamp_cursor d
+  cur = d.lines[d.cursor_line]
+  mut next_lines: Array[String] = []
+  mut k: i64 = 0
+  while k < d.lines.length
+    next_lines.push d.lines[k]
+    if k == d.cursor_line
+      next_lines.push cur
+    k += 1
+  d.lines = next_lines
+  d.cursor_line += 1
+  doc_clear_selection d
+  d.dirty = true
+
+def doc_delete_line inout d:Document -> ()
+  _push_undo d
+  doc_clamp_cursor d
+  if d.lines.length <= 1
+    d.lines.set 0 ""
+    d.cursor_line = 0
+    d.cursor_col = 0
+    doc_clear_selection d
+    d.dirty = true
+    return ()
+  mut next_lines: Array[String] = []
+  mut k: i64 = 0
+  while k < d.lines.length
+    if k != d.cursor_line
+      next_lines.push d.lines[k]
+    k += 1
+  d.lines = next_lines
+  doc_clamp_cursor d
+  doc_clear_selection d
+  d.dirty = true
+
+def doc_toggle_comment inout d:Document -> ()
+  _push_undo d
+  doc_clamp_cursor d
+  mut pfx = "// "
+  if d.language == "BenLang"
+    pfx = "## "
+  elif d.language == "Python" or d.language == "Shell" or d.language == "TOML" or d.language == "Nix" or d.language == "YAML"
+    pfx = "# "
+  ln = d.lines[d.cursor_line]
+  mut lead: i64 = 0
+  while lead < ln.length and (str_byte_at ln lead) == 32
+    lead += 1
+  indent = ln[0:lead]
+  rest = ln[lead:]
+  if rest.starts_with pfx
+    d.lines.set d.cursor_line "$indent${rest[pfx.length:]}"
+  elif rest.starts_with pfx.trim
+    tp = pfx.trim
+    d.lines.set d.cursor_line "$indent${rest[tp.length:]}"
+  else
+    d.lines.set d.cursor_line "$indent$pfx$rest"
+  doc_clamp_cursor d
+  d.dirty = true
+
+def doc_word_under_cursor d:Document -> String
+  if d.cursor_line < 0 or d.cursor_line >= d.lines.length
+    return ""
+  ln = d.lines[d.cursor_line]
+  if ln.is_empty
+    return ""
+  mut c = d.cursor_col
+  if c >= ln.length
+    c = ln.length - 1
+  if c < 0
+    return ""
+  mut st = c
+  while st > 0
+    b = str_byte_at ln (st - 1)
+    if (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or (b >= 48 and b <= 57) or b == 95
+      st -= 1
+    else
+      break
+  mut en = c
+  while en < ln.length
+    b = str_byte_at ln en
+    if (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or (b >= 48 and b <= 57) or b == 95
+      en += 1
+    else
+      break
+  if en <= st
+    return ""
+  ln[st:en]
+
+def doc_find_matches d:Document query:String -> Array[Array[i64]]
+  mut matches: Array[Array[i64]] = []
+  q = query.to_lower
+  if q.is_empty
+    return matches
+  mut li: i64 = 0
+  while li < d.lines.length
+    low = d.lines[li].to_lower
+    mut pos: i64 = 0
+    while pos + q.length <= low.length
+      sub = low[pos:]
+      idx = string.index_of sub q
+      if idx < 0
+        break
+      matches.push [li, pos + idx]
+      pos = pos + idx + q.length
+    li += 1
+  matches
+
+def doc_find_next d:Document query:String from_line:i64 from_col:i64 -> Array[i64]
+  ms = doc_find_matches d query
+  if ms.length == 0
+    return [-1, -1, 0, 0]
+  mut i: i64 = 0
+  while i < ms.length
+    m = ms[i]
+    if m[0] > from_line or (m[0] == from_line and m[1] > from_col)
+      return [m[0], m[1], i + 1, ms.length]
+    i += 1
+  m0 = ms[0]
+  [m0[0], m0[1], 1, ms.length]
+
+def doc_find_prev d:Document query:String from_line:i64 from_col:i64 -> Array[i64]
+  ms = doc_find_matches d query
+  if ms.length == 0
+    return [-1, -1, 0, 0]
+  mut i = ms.length - 1
+  while i >= 0
+    m = ms[i]
+    if m[0] < from_line or (m[0] == from_line and m[1] < from_col)
+      return [m[0], m[1], i + 1, ms.length]
+    i -= 1
+  ml = ms[ms.length - 1]
+  [ml[0], ml[1], ms.length, ms.length]
+
 def doc_insert_char inout d:Document ch:String -> ()
+  _ = doc_delete_selection d
   _push_undo d
   doc_clamp_cursor d
   ln = d.lines[d.cursor_line]
@@ -189,6 +470,7 @@ def doc_insert_char inout d:Document ch:String -> ()
   d.dirty = true
 
 def doc_insert_newline inout d:Document -> ()
+  _ = doc_delete_selection d
   _push_undo d
   doc_clamp_cursor d
   ln = d.lines[d.cursor_line]
@@ -214,6 +496,8 @@ def doc_insert_newline inout d:Document -> ()
   d.dirty = true
 
 def doc_backspace inout d:Document -> ()
+  if doc_delete_selection d
+    return ()
   doc_clamp_cursor d
   if d.cursor_col == 0 and d.cursor_line == 0
     return ()
@@ -242,6 +526,8 @@ def doc_backspace inout d:Document -> ()
   d.dirty = true
 
 def doc_delete_char inout d:Document -> ()
+  if doc_delete_selection d
+    return ()
   doc_clamp_cursor d
   ln = d.lines[d.cursor_line]
   if d.cursor_col < ln.length
@@ -296,6 +582,7 @@ def doc_redo inout d:Document -> bool
   true
 
 def doc_move_cursor inout d:Document dl:i64 dc:i64 -> ()
+  d.sel_active = false
   d.cursor_line += dl
   d.cursor_col += dc
   doc_clamp_cursor d
