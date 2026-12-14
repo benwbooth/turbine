@@ -117,7 +117,34 @@ def _draw_token_line c:i64 x:i64 y:i64 max_x:i64 line:String lang:String px:i64 
       _draw_mono c cx y shown px is_bold rr gg bb 255
     cx += seg_w
 
-def _render_glass_menu c:i64 inout hits:Array[HitBox] m:surface.MenuDef mx:i64 my:i64 win_w:i64 win_h:i64 hover_act:String -> ()
+def _editor_geometry wb:workbench.Workbench win_w:i64 win_h:i64 -> Array[i64]
+  top_h: i64 = 32
+  status_h: i64 = 24
+  body_y = top_h + 2
+  body_h = win_h - body_y - status_h - 2
+  mut left_w: i64 = 0
+  if wb.show_explorer and not wb.zoomed and win_w >= 720
+    left_w = 248
+    if win_w < 1050
+      left_w = 216
+  mut right_w: i64 = 0
+  if wb.show_ai and not wb.zoomed and win_w >= 900
+    right_w = 286
+    if win_w < 1100
+      right_w = 252
+  mut panel_h: i64 = 0
+  if wb.show_panel and not wb.zoomed and body_h >= 300
+    panel_h = 186
+    if body_h < 480
+      panel_h = 148
+  editor_h = body_h - panel_h - 2
+  code_y = body_y + 4 + 25 + 20
+  mut code_h = editor_h - 62
+  if code_h < 40
+    code_h = 40
+  [left_w, right_w, panel_h, editor_h, code_y, code_h]
+
+def _render_glass_menu c:i64 inout hits:Array[HitBox] m:surface.MenuDef mx:i64 my:i64 win_w:i64 win_h:i64 hover_act:String sel_idx:i64 -> ()
   pw: i64 = 264
   mut px = mx
   if px + pw > win_w - 8
@@ -132,8 +159,8 @@ def _render_glass_menu c:i64 inout hits:Array[HitBox] m:surface.MenuDef mx:i64 m
       ph += 28
   if my + ph > win_h - 8
     ph = win_h - my - 8
-  ## Full-screen dismiss layer
-  _add_hit hits 0 0 win_w win_h "menu:close"
+  ## Dismiss layer starts BELOW top menu bar (y=32) so top menu bar buttons remain clickable/hoverable!
+  _add_hit hits 0 32 win_w (win_h - 32) "menu:close"
   ## Hearth/Arbor Liquid Glass surface: shadow + translucent glass + top specular sheen + rim
   ui_fill_shadow c px my pw ph 14 20 130
   ui_fill_rect c px my pw ph 14 26 28 36 238
@@ -142,15 +169,17 @@ def _render_glass_menu c:i64 inout hits:Array[HitBox] m:surface.MenuDef mx:i64 m
   _add_hit hits px my pw ph "menu:noop"
 
   mut cy = my + 8
+  mut idx: i64 = 0
   for it in m.items
     if cy + 26 > my + ph
       break
     if it.separator
       ui_fill_rect c (px + 12) (cy + 4) (pw - 24) 1 0 255 255 255 24
       cy += 9
+      idx += 1
       continue
     act = "cmd:${it.id}"
-    is_hov = hover_act == act
+    is_hov = hover_act == act or idx == sel_idx
     if is_hov
       ui_fill_rect c (px + 6) cy (pw - 12) 26 8 10 132 255 190
     else
@@ -159,6 +188,37 @@ def _render_glass_menu c:i64 inout hits:Array[HitBox] m:surface.MenuDef mx:i64 m
     if not it.shortcut.is_empty
       sw = ui_measure_text it.shortcut 11
       _draw_ui c (px + pw - sw - 16) (cy + 7) it.shortcut 11 false 156 164 178 220
+    _add_hit hits (px + 6) cy (pw - 12) 26 act
+    cy += 28
+    idx += 1
+
+def _render_overflow_menu c:i64 inout hits:Array[HitBox] wb:workbench.Workbench hidden_idxs:Array[i64] ox:i64 my:i64 win_w:i64 win_h:i64 hover_act:String -> ()
+  if hidden_idxs.length == 0
+    return ()
+  pw: i64 = 176
+  mut px = ox - pw + 26
+  if px + pw > win_w - 8
+    px = win_w - pw - 8
+  if px < 8
+    px = 8
+  ph = 16 + hidden_idxs.length * 28
+  _add_hit hits 0 32 win_w (win_h - 32) "menu:close"
+  ui_fill_shadow c px my pw ph 14 20 130
+  ui_fill_rect c px my pw ph 14 26 28 36 238
+  ui_fill_rect c (px + 14) (my + 1) (pw - 28) 1 0 255 255 255 44
+  ui_stroke_rect c px my pw ph 14 255 255 255 38
+  _add_hit hits px my pw ph "menu:noop"
+  mut cy = my + 8
+  for mi in hidden_idxs
+    m = wb.menus[mi]
+    act = "menu:open:$mi"
+    is_hov = hover_act == act
+    if is_hov
+      ui_fill_rect c (px + 6) cy (pw - 12) 26 8 10 132 255 190
+    else
+      ui_fill_rect c (px + 6) cy (pw - 12) 26 8 255 255 255 6
+    _draw_ui c (px + 16) (cy + 6) m.label 13 false 242 244 248 255
+    _draw_ui c (px + pw - 22) (cy + 6) "▸" 12 false 160 170 190 230
     _add_hit hits (px + 6) cy (pw - 12) 26 act
     cy += 28
 
@@ -363,16 +423,25 @@ def render_workbench_canvas c:i64 wb:workbench.Workbench win_w:i64 win_h:i64 -> 
   mut menu_limit = rx - 6
   if menu_limit < 120
     menu_limit = 120
+  ## Reserve 30px for overflow chevron '»' if total menu width exceeds menu_limit
+  mut total_mw: i64 = 8
+  for m0 in wb.menus
+    total_mw += (ui_measure_text m0.label 13) + 16
+  mut has_overflow = total_mw > menu_limit
+  mut eff_limit = menu_limit
+  if has_overflow
+    eff_limit = menu_limit - 30
 
   mut mx: i64 = 8
   mut menu_xs: Array[i64] = []
+  mut hidden_menus: Array[i64] = []
   mut mi: i64 = 0
   while mi < wb.menus.length
     m = wb.menus[mi]
-    menu_xs.push mx
     tw = ui_measure_text m.label 13
     bw = tw + 14
-    if mx + bw <= menu_limit
+    if mx + bw <= eff_limit
+      menu_xs.push mx
       act = "menu:open:$mi"
       is_open = wb.open_menu_idx == mi
       is_hov = hov == act
@@ -382,8 +451,24 @@ def render_workbench_canvas c:i64 wb:workbench.Workbench win_w:i64 win_h:i64 -> 
         _draw_pill c mx 4 bw 24 7 255 255 255 22 255 255 255 30 true
       _draw_ui c (mx + 7) 9 m.label 13 (m.id == "sys") sc.bar_fg.r sc.bar_fg.g sc.bar_fg.b 255
       _add_hit hits mx 4 bw 24 act
-    mx += bw + 2
+      mx += bw + 2
+    else
+      menu_xs.push eff_limit
+      hidden_menus.push mi
     mi += 1
+
+  mut overflow_x = mx
+  if hidden_menus.length > 0
+    ov_hov = hov == "menu:overflow"
+    if wb.open_overflow_menu
+      _draw_pill c overflow_x 4 26 24 7 10 132 255 155 120 185 255 180 ov_hov
+    elif ov_hov
+      _draw_pill c overflow_x 4 26 24 7 255 255 255 22 255 255 255 30 true
+    else
+      _draw_pill c overflow_x 4 26 24 7 255 255 255 12 255 255 255 20 false
+    _draw_ui c (overflow_x + 8) 8 "»" 13 true sc.bar_fg.r sc.bar_fg.g sc.bar_fg.b 255
+    _add_hit hits overflow_x 4 26 24 "menu:overflow"
+    mx = overflow_x + 28
 
   ## Centered window title
   mut active_title = "Turbine"
@@ -463,28 +548,17 @@ def render_workbench_canvas c:i64 wb:workbench.Workbench win_w:i64 win_h:i64 -> 
   _draw_ui c (cx0 + 69) 8 "×" 13 true 242 244 248 255
   _add_hit hits (cx0 + 60) 5 26 22 "window:close"
 
-  ## 3. Body Region Geometry
+  ## 3. Body Region Geometry (shared with click/drag/scroll handlers)
   status_h: i64 = 24
   body_y = top_h + 2
   body_h = win_h - body_y - status_h - 2
-  mut left_w: i64 = 0
-  if wb.show_explorer and not wb.zoomed and win_w >= 720
-    left_w = 248
-    if win_w < 1050
-      left_w = 216
-  mut right_w: i64 = 0
-  if wb.show_ai and not wb.zoomed and win_w >= 900
-    right_w = 286
-    if win_w < 1100
-      right_w = 252
+  geom = _editor_geometry wb win_w win_h
+  left_w = geom[0]
+  right_w = geom[1]
+  panel_h = geom[2]
+  editor_h = geom[3]
   center_x = left_w + 2
   center_w = win_w - left_w - right_w - 4
-  mut panel_h: i64 = 0
-  if wb.show_panel and not wb.zoomed and body_h >= 300
-    panel_h = 186
-    if body_h < 480
-      panel_h = 148
-  editor_h = body_h - panel_h - 2
 
   ## 4. Left Explorer Sidebar
   if left_w > 0
@@ -1104,9 +1178,11 @@ def render_workbench_canvas c:i64 wb:workbench.Workbench win_w:i64 win_h:i64 -> 
   _draw_mono c (win_w - rw + 4) (st_y + 5) right_txt 11 false 216 224 238 255
   _add_hit hits (win_w - rw - 6) (st_y + 2) rw 20 "cmd:options.keymap"
 
-  ## 9. Liquid Glass Open Menu Popup (if open)
-  if wb.open_menu_idx >= 0 and wb.open_menu_idx < wb.menus.length
-    _render_glass_menu c hits wb.menus[wb.open_menu_idx] menu_xs[wb.open_menu_idx] (top_h + 2) win_w win_h hov
+  ## 9. Liquid Glass Open Menu Popup or Overflow Menu (if open)
+  if wb.open_overflow_menu and hidden_menus.length > 0
+    _render_overflow_menu c hits wb hidden_menus overflow_x (top_h + 2) win_w win_h hov
+  elif wb.open_menu_idx >= 0 and wb.open_menu_idx < wb.menus.length
+    _render_glass_menu c hits wb.menus[wb.open_menu_idx] menu_xs[wb.open_menu_idx] (top_h + 2) win_w win_h hov wb.open_menu_item_idx
 
   ## 10. Active Interactive Modal Overlay (Palette, Open File, Find, Go to Line/Symbol, Extensions)
   if not wb.open_popup.is_empty
@@ -1119,6 +1195,13 @@ def dispatch_ui_action inout wb:workbench.Workbench act:String mx:i64=0 my:i64=0
     return ()
   if act == "menu:close"
     wb.open_menu_idx = -1
+    wb.open_menu_item_idx = 0
+    wb.open_overflow_menu = false
+    return ()
+  if act == "menu:overflow"
+    wb.open_popup = ""
+    wb.open_menu_idx = -1
+    wb.open_overflow_menu = not wb.open_overflow_menu
     return ()
   if act == "popup:close"
     wb.open_popup = ""
@@ -1129,10 +1212,13 @@ def dispatch_ui_action inout wb:workbench.Workbench act:String mx:i64=0 my:i64=0
   if act.starts_with "menu:open:"
     idx = string.parse_i64 act[10:] -1
     wb.open_popup = ""
+    wb.open_overflow_menu = false
     if wb.open_menu_idx == idx
       wb.open_menu_idx = -1
+      wb.open_menu_item_idx = 0
     else
       wb.open_menu_idx = idx
+      wb.open_menu_item_idx = 0
     return ()
   if act.starts_with "cmd:"
     workbench.wb_exec_command wb act[4:]
@@ -1247,20 +1333,26 @@ def dispatch_ui_action inout wb:workbench.Workbench act:String mx:i64=0 my:i64=0
   elif act == "editor:scroll_track" or act == "editor:minimap"
     if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
       mut d = wb.docs[wb.active_doc]
-      code_y: i64 = 83
-      mut rel_y = my - code_y
-      if rel_y < 0
-        rel_y = 0
+      geom = _editor_geometry wb win_w win_h
+      code_y = geom[4]
+      code_h = geom[5]
       if act == "editor:minimap"
+        mut rel_y = my - code_y
+        if rel_y < 0
+          rel_y = 0
         wb.editor_scroll_y = rel_y / 3
       else
-        mut body_h = win_h - 60
-        if wb.show_panel and not wb.zoomed and body_h >= 300
-          body_h -= 186
-        mut code_h = body_h - 62
-        if code_h < 40
-          code_h = 40
-        wb.editor_scroll_y = (rel_y * d.lines.length) / code_h
+        ## Account for 14px top/bottom scrollbar arrow buttons
+        track_y = code_y + 14
+        mut track_h = code_h - 28
+        if track_h < 10
+          track_h = 10
+        mut rel_y = my - track_y
+        if rel_y < 0
+          rel_y = 0
+        if rel_y > track_h
+          rel_y = track_h
+        wb.editor_scroll_y = (rel_y * d.lines.length) / track_h
       if wb.editor_scroll_y >= d.lines.length
         wb.editor_scroll_y = d.lines.length - 1
       if wb.editor_scroll_y < 0
@@ -1364,13 +1456,20 @@ def handle_desktop_key inout wb:workbench.Workbench kc:i64 ch:String ctrl:bool s
     workbench.wb_exec_command wb "window.next"
     return ()
   if kc == 65
-    workbench.wb_exec_command wb "run.step_into"
+    if alt
+      workbench.wb_exec_command wb "go.prev_prob"
+    else
+      workbench.wb_exec_command wb "run.step_into"
     return ()
   if kc == 66
     if ctrl
       workbench.wb_exec_command wb "run.breakpoint"
+    elif alt
+      workbench.wb_exec_command wb "go.next_prob"
     elif shift
       workbench.wb_exec_command wb "go.prev_prob"
+    elif wb.dap.active
+      workbench.wb_exec_command wb "run.step_over"
     else
       workbench.wb_exec_command wb "go.next_prob"
     return ()
@@ -1412,6 +1511,9 @@ def handle_desktop_key inout wb:workbench.Workbench kc:i64 ch:String ctrl:bool s
       return ()
     if shift and low == "k"
       workbench.wb_exec_command wb "edit.delete_line"
+      return ()
+    if shift and low == "l"
+      workbench.wb_exec_command wb "sel.line"
       return ()
     if alt and low == "b"
       workbench.wb_exec_command wb "view.ai"
@@ -1515,11 +1617,16 @@ def run_benui_desktop inout wb:workbench.Workbench -> i64
     win_h = init_h
   canvas = ui_canvas_new win_w win_h
   mut hits: Array[HitBox] = []
-  mut dragging_sb = false
+  mut drag_mode = ""
   while not wb.should_quit
+    _ = workbench.wb_poll_automation wb 120 34
     hits = render_workbench_canvas canvas wb win_w win_h
     _ = ui_window_present canvas
-    ev = ui_window_wait_event
+    mut ev: i64 = 0
+    if wb.auto_fd >= 0
+      ev = ui_window_wait_event_timeout 50
+    else
+      ev = ui_window_wait_event
     if ev < 0
       wb.should_quit = true
     elif ev == 1
@@ -1535,18 +1642,24 @@ def run_benui_desktop inout wb:workbench.Workbench -> i64
       elif act == "window:close"
         wb.should_quit = true
       else
-        if act == "editor:scroll_track" or act == "editor:minimap"
-          dragging_sb = true
+        if act == "editor:scroll_track"
+          drag_mode = "scrollbar"
+          ui_set_scrollbar_dragging true
+        elif act == "editor:minimap"
+          drag_mode = "minimap"
           ui_set_scrollbar_dragging true
         dispatch_ui_action wb act mx my win_w win_h
     elif ev == 9
-      dragging_sb = false
+      drag_mode = ""
       ui_set_scrollbar_dragging false
     elif ev == 5
       mx = ui_mouse_x
       my = ui_mouse_y
-      if dragging_sb and ui_mouse_down
-        dispatch_ui_action wb "editor:scroll_track" mx my win_w win_h
+      if not drag_mode.is_empty and ui_mouse_down
+        if drag_mode == "minimap"
+          dispatch_ui_action wb "editor:minimap" mx my win_w win_h
+        else
+          dispatch_ui_action wb "editor:scroll_track" mx my win_w win_h
       else
         hov = ui_hit_find hits mx my
         wb.hover_action = hov
@@ -1555,6 +1668,7 @@ def run_benui_desktop inout wb:workbench.Workbench -> i64
           nidx = string.parse_i64 hov[10:] -1
           if nidx >= 0 and nidx < wb.menus.length
             wb.open_menu_idx = nidx
+            wb.open_menu_item_idx = 0
     elif ev == 2
       nw = ui_window_width
       nh = ui_window_height

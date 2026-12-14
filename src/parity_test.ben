@@ -1,6 +1,7 @@
 ## Pure-BenLang Interactive UI, Input Event Dispatch, HiDPI & Parity Verification Suite for Turbine
 from ui import *
 import fs
+import net
 import string
 import surface
 import text_doc
@@ -200,6 +201,83 @@ def run_parity_suite -> i64
   _ = ui_workbench.render_workbench_canvas canvas wb 1280 800
   _ = ui_save_ppm canvas "/tmp/turbine_turbo.ppm"
   check_cond st (fs.path_exists "/tmp/turbine_turbo.ppm") "render/saved_turbine_turbo_ppm"
+
+  ## 10. Auditor Fix #1: Menu dismiss hitbox starts at y=32 so top menu bar remains hover/click-switchable
+  ui_workbench.dispatch_ui_action wb "menu:open:1" 60 16 1280 800
+  hits = ui_workbench.render_workbench_canvas canvas wb 1280 800
+  m2_pt = ui_workbench.ui_hit_center hits "menu:open:2"
+  check_cond st (m2_pt[0] >= 0 and (ui_workbench.ui_hit_find hits m2_pt[0] m2_pt[1]) == "menu:open:2") "auditor1/menu_bar_not_occluded_by_dismiss_layer"
+  ui_workbench.dispatch_ui_action wb "menu:open:2" m2_pt[0] m2_pt[1] 1280 800
+  check_cond st (wb.open_menu_idx == 2) "auditor1/direct_click_switches_menu"
+
+  ## 11. Auditor Fix #2: Open menu dropdown consumes ALL keys (Up/Down/Enter/printable) without editing doc
+  doc_before = text_doc.doc_text wb.docs[wb.active_doc]
+  workbench.wb_handle_key wb "z"
+  check_cond st ((text_doc.doc_text wb.docs[wb.active_doc]) == doc_before) "auditor2/printable_key_does_not_edit_doc_behind_menu"
+  idx0 = wb.open_menu_item_idx
+  workbench.wb_handle_key wb "Down"
+  check_cond st (wb.open_menu_item_idx > idx0) "auditor2/down_advances_menu_item"
+  workbench.wb_handle_key wb "Up"
+  check_cond st (wb.open_menu_item_idx == idx0) "auditor2/up_returns_menu_item"
+  workbench.wb_handle_key wb "Esc"
+  check_cond st (wb.open_menu_idx == -1) "auditor2/esc_closes_menu"
+
+  ## 12. Auditor Fix #3: No shortcut conflicts (Ctrl+Shift+L vs Ctrl+L, F8 DAP vs Alt+F8 Problems)
+  ui_workbench.handle_desktop_key wb 38 "l" true true false
+  check_cond st wb.docs[wb.active_doc].sel_active "auditor3/ctrl_shift_l_selects_line"
+  ui_workbench.handle_desktop_key wb 38 "l" true false false
+  check_cond st (wb.focus_target == "ai_input") "auditor3/ctrl_l_opens_new_ai_chat"
+  wb.focus_target = "editor"
+  workbench.wb_exec_command wb "run.debug"
+  dap_l0 = wb.dap.current_line
+  ui_workbench.handle_desktop_key wb 66 "" false false false
+  check_cond st (wb.dap.current_line > dap_l0) "auditor3/f8_steps_dap_when_active"
+  wb.lsp.diagnostics = [Diagnostic { severity: "error", file: "main.ben", line: 7, col: 1, message: "test err", source: "ben-lsp" }]
+  ui_workbench.handle_desktop_key wb 66 "" false false true
+  check_cond st (wb.docs[wb.active_doc].cursor_line == 6) "auditor3/alt_f8_jumps_to_next_problem"
+
+  ## 13. Auditor Fix #4: Real DAP adapter info (no fake locals) + real Test Explorer execution
+  mut has_fake_locals = false
+  for v in wb.dap.variables
+    if v.contains "win_w: 1280"
+      has_fake_locals = true
+  check_cond st (not has_fake_locals) "auditor4/dap_has_no_hardcoded_fake_locals"
+  workbench.wb_exec_command wb "run.tests"
+  check_cond st (wb.test_exp.last_summary.contains "passed") "auditor4/test_explorer_executes_real_checks"
+
+  ## 14. Auditor Fix #5: Real Unix automation socket listen, accept, execute, and cleanup
+  auto_p = "/tmp/turbine_auditor5_test.sock"
+  workbench.wb_start_automation wb auto_p
+  check_cond st (wb.auto_fd >= 0 and (fs.path_exists auto_p)) "auditor5/automation_socket_created"
+  cfd = net.unix_connect auto_p 1000
+  check_cond st (cfd >= 0) "auditor5/client_connects_to_automation_socket"
+  if cfd >= 0
+    _ = net.unix_write cfd "{\"cmd\":\"snapshot\",\"screen\":false}\n"
+    n_h = workbench.wb_poll_automation wb 100 30
+    resp = net.net_read cfd 4096
+    net.net_close cfd
+    check_cond st (n_h >= 1 and (resp.contains "\"ok\":true")) "auditor5/automation_socket_replies_to_snapshot"
+  workbench.wb_stop_automation wb
+  check_cond st (wb.auto_fd < 0 and (not (fs.path_exists auto_p))) "auditor5/automation_socket_cleaned_up"
+
+  ## 15. Auditor Fix #6: Minimap scale vs Scrollbar track 14px offset & narrow panel_h=148
+  ui_workbench.dispatch_ui_action wb "editor:minimap" 900 (83 + 30) 1280 800
+  check_cond st (wb.editor_scroll_y == 10) "auditor6/minimap_uses_3px_per_line_scale"
+  ui_workbench.dispatch_ui_action wb "editor:scroll_track" 980 (83 + 14) 1280 800
+  check_cond st (wb.editor_scroll_y == 0) "auditor6/scrollbar_track_accounts_for_14px_top_arrow"
+
+  ## 16. Auditor Fix #7: Narrow/HiDPI 640x500 menu bar overflow chevron '»' makes hidden menus reachable
+  c_ov = ui_canvas_new 640 500
+  hits_nar2 = ui_workbench.render_workbench_canvas c_ov wb 640 500
+  ov_pt = ui_workbench.ui_hit_center hits_nar2 "menu:overflow"
+  check_cond st (ov_pt[0] >= 0) "auditor7/narrow_640x500_shows_overflow_button"
+  check_cond st ((ui_workbench.ui_hit_center hits_nar2 "menu:open:10")[0] < 0) "auditor7/help_menu_hidden_before_overflow"
+  ui_workbench.dispatch_ui_action wb "menu:overflow" ov_pt[0] ov_pt[1] 640 500
+  hits_ov = ui_workbench.render_workbench_canvas c_ov wb 640 500
+  help_pt = ui_workbench.ui_hit_center hits_ov "menu:open:10"
+  check_cond st (help_pt[0] >= 0) "auditor7/overflow_dropdown_exposes_help_menu"
+  ui_workbench.dispatch_ui_action wb "menu:open:10" help_pt[0] help_pt[1] 640 500
+  check_cond st (wb.open_menu_idx == 10 and (not wb.open_overflow_menu)) "auditor7/clicking_overflow_item_opens_help_menu"
 
   print "=== Parity Suite Summary: passed=${st[0]} failed=${st[1]} ==="
   if st[1] > 0

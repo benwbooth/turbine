@@ -161,6 +161,10 @@ def run_turbine args:Array[String] -> i64
     return 2
 
   mut wb = workbench.wb_new parsed.files parsed.keymap parsed.speed_cps
+  if not parsed.no_automation and not parsed.headless
+    workbench.wb_start_automation wb parsed.automation_path
+  elif not parsed.automation_path.is_empty
+    workbench.wb_start_automation wb parsed.automation_path
   open_menu_env = env.get_env_or "TURBINE_OPEN_MENU" ""
   if not open_menu_env.is_empty
     wb.open_menu_idx = string.parse_i64 open_menu_env -1
@@ -177,21 +181,29 @@ def run_turbine args:Array[String] -> i64
   if parsed.headless
     surf = workbench.wb_render_surface wb parsed.cols parsed.rows
     frame = surface.surface_to_text surf
+    mut rc_h: i64 = 0
     if not parsed.screenshot_path.is_empty
       wr = fs.write_text parsed.screenshot_path frame
       if wr.is_err
         print "turbine: can't write ${parsed.screenshot_path}: ${wr.error.message}"
-        return 1
+        rc_h = 1
     elif parsed.script_path.is_empty
       print frame
-    return 0
+    workbench.wb_stop_automation wb
+    return rc_h
 
   if parsed.is_serve
-    return web_srv.web_serve parsed.serve_addr wb
+    rc_s = web_srv.web_serve parsed.serve_addr wb
+    workbench.wb_stop_automation wb
+    return rc_s
 
   has_display = (env.has_env "WAYLAND_DISPLAY") or (env.has_env "DISPLAY") or (env.has_env "BENUI_SCREENSHOT") or (env.has_env "SHEAF_SCREENSHOT")
+  mut rc: i64 = 0
   if has_display
-    return ui_workbench.run_benui_desktop wb
-  tui.tui_run wb
+    rc = ui_workbench.run_benui_desktop wb
+  else
+    rc = tui.tui_run wb
+  workbench.wb_stop_automation wb
+  rc
 
 exit (run_turbine cli_args)

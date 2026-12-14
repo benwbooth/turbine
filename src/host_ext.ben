@@ -120,6 +120,72 @@ def pack_extension_wasm input_path:String output_path:String -> i64
     return 1
   0
 
+def _i32_sext v:i64 -> i64
+  u = v & 4294967295
+  if u >= 2147483648
+    return u - 4294967296
+  u
+
+def auto_socket_default_path -> String
+  xdg = env.get_env_or "XDG_RUNTIME_DIR" "/tmp"
+  mut pid: i64 = 0
+  unsafe
+    h = ffi.dlopen ""
+    fn_pid = ffi.dlsym h "getpid"
+    if fn_pid != 0
+      pid = _i32_sext (ffi.call0 fn_pid)
+  "$xdg/turbine-$pid.sock"
+
+def auto_socket_listen path:String -> i64
+  if path.is_empty
+    return -1
+  _ = fs.remove_file path
+  unsafe
+    h = ffi.dlopen ""
+    fn_socket = ffi.dlsym h "socket"
+    fn_bind = ffi.dlsym h "bind"
+    fn_listen = ffi.dlsym h "listen"
+    fn_close = ffi.dlsym h "close"
+    ## AF_UNIX=1, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC = 1 | 0x800 | 0x80000 = 526337
+    fd = _i32_sext (ffi.call3 fn_socket 1 526337 0)
+    if fd < 0
+      return -1
+    addr = ffi.alloc 110
+    ffi.memset addr 0 110
+    ffi.write_u8 addr 0 1
+    ffi.write_u8 addr 1 0
+    mut plen = path.length
+    if plen > 107
+      plen = 107
+    mut i: i64 = 0
+    while i < plen
+      ffi.write_u8 addr (2 + i) (str_byte_at path i)
+      i += 1
+    br = _i32_sext (ffi.call3 fn_bind fd addr 110)
+    ffi.free addr
+    if br != 0
+      _ = ffi.call1 fn_close fd
+      return -1
+    lr = _i32_sext (ffi.call2 fn_listen fd 16)
+    if lr != 0
+      _ = ffi.call1 fn_close fd
+      return -1
+    fd
+
+def auto_socket_accept lfd:i64 -> i64
+  if lfd < 0
+    return -1
+  unsafe
+    h = ffi.dlopen ""
+    fn_accept = ffi.dlsym h "accept"
+    _i32_sext (ffi.call3 fn_accept lfd 0 0)
+
+def auto_socket_close lfd:i64 path:String -> ()
+  if lfd >= 0
+    net.net_close lfd
+  if not path.is_empty
+    _ = fs.remove_file path
+
 def resolve_mcp_socket explicit_sock:String -> String
   if not explicit_sock.is_empty
     return explicit_sock

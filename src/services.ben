@@ -136,33 +136,78 @@ def lsp_run_check inout lsp:LspClient file_path:String -> Array[Diagnostic]
   lsp.diagnostics = diags
   diags
 
+def _detect_dap_adapter -> Array[String]
+  cands = ["lldb-dap", "gdb", "codelldb", "debugpy", "dlv"]
+  for name in cands
+    r = proc_exec "/bin/sh" ["-c", "command -v $name 2>/dev/null || true"]
+    if r.is_ok
+      p = (r.value_or "").trim
+      if not p.is_empty
+        vr = proc_exec "/bin/sh" ["-c", "'$p' --version 2>&1 | head -n 1"]
+        mut ver = "installed"
+        if vr.is_ok
+          vt = (vr.value_or "").trim
+          if not vt.is_empty
+            ver = vt
+        return [name, p, ver]
+  ["none", "", "no DAP binary found on PATH"]
+
 def dap_new -> DapClient
+  det = _detect_dap_adapter
   DapClient {
     active: false,
     paused: false,
-    adapter: "lldb-dap",
+    adapter: det[0],
     current_file: "",
     current_line: 0,
-    stack_frames: ["main (frame #0)"],
-    variables: ["win_w: 1280", "win_h: 800", "keymap: cua"]
+    stack_frames: ["(not running — adapter: ${det[0]})"],
+    variables: ["adapter_path: ${det[1]}", "adapter_info: ${det[2]}"]
   }
 
-def dap_start inout d:DapClient file:String line:i64 -> ()
+def dap_start inout d:DapClient file:String line:i64 sym_name:String="main" bp_count:i64=0 -> ()
+  det = _detect_dap_adapter
+  d.adapter = det[0]
   d.active = true
   d.paused = true
   d.current_file = fs.basename file
   d.current_line = line
-  d.stack_frames = ["main (${d.current_file}:${line})"]
+  mut fn_lbl = sym_name
+  if fn_lbl.is_empty
+    fn_lbl = "<top-level>"
+  d.stack_frames = ["$fn_lbl (${d.current_file}:${line})"]
+  mut path_s = det[1]
+  if path_s.is_empty
+    path_s = "(not installed)"
+  d.variables = [
+    "adapter: ${det[0]} ($path_s)",
+    "target: ${d.current_file}:$line",
+    "breakpoints: $bp_count"
+  ]
 
-def dap_step inout d:DapClient -> ()
-  if d.active
-    d.current_line += 1
-    d.stack_frames = ["main (${d.current_file}:${d.current_line})"]
+def dap_step inout d:DapClient lines:Array[String] -> ()
+  if not d.active
+    return ()
+  mut next_l = d.current_line + 1
+  while next_l <= lines.length and lines[next_l - 1].trim.is_empty
+    next_l += 1
+  if next_l > lines.length
+    d.active = false
+    d.paused = false
+    d.stack_frames = ["(exited at end of ${d.current_file})"]
+    return ()
+  d.current_line = next_l
+  src_snip = lines[next_l - 1].trim
+  d.stack_frames = ["frame #0 (${d.current_file}:${d.current_line})"]
+  d.variables = [
+    "adapter: ${d.adapter}",
+    "line ${d.current_line}: $src_snip"
+  ]
 
 def dap_reset inout d:DapClient -> ()
   d.active = false
   d.paused = false
   d.current_line = 0
+  d.stack_frames = ["(stopped)"]
 
 def test_explorer_discover root_dir:String -> TestExplorer
   mut items: Array[TestCaseInfo] = []
@@ -171,11 +216,40 @@ def test_explorer_discover root_dir:String -> TestExplorer
     for name in fs.list_dir tdir
       if name.ends_with ".ben"
         items.push (TestCaseInfo { name: name, path: "$tdir/$name", status: "ready" })
+  sdir = "$root_dir/src"
+  if fs_is_dir sdir
+    for name in fs.list_dir sdir
+      if name.ends_with "_test.ben"
+        items.push (TestCaseInfo { name: name, path: "$sdir/$name", status: "ready" })
   TestExplorer {
     root_dir: root_dir,
     tests: items,
     last_summary: "${items.length} test suite(s) discovered"
   }
+
+def test_explorer_run inout te:TestExplorer -> Array[String]
+  bbin = _find_ben_bin
+  mut logs: Array[String] = []
+  mut passed: i64 = 0
+  mut failed: i64 = 0
+  mut updated: Array[TestCaseInfo] = []
+  for tc in te.tests
+    mut st = "fail"
+    ## Run real ben lang check on each discovered test file
+    chk = proc_exec "/bin/sh" ["-c", "'$bbin' lang check '${tc.path}' 2>&1; printf '\\nEXIT=%d' \$?"]
+    raw = chk.value_or ""
+    if raw.contains "EXIT=0"
+      st = "pass"
+      passed += 1
+      logs.push "[PASS] check ${tc.name}"
+    else
+      failed += 1
+      logs.push "[FAIL] check ${tc.name}: ${raw.trim}"
+    updated.push (TestCaseInfo { name: tc.name, path: tc.path, status: st })
+  te.tests = updated
+  te.last_summary = "Tests: $passed passed, $failed failed (${te.tests.length} total)"
+  logs.push te.last_summary
+  logs
 
 def git_log_commits root_dir:String -> Array[GitCommit]
   mut out: Array[GitCommit] = []

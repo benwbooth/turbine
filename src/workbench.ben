@@ -2,6 +2,7 @@
 import env
 import fs
 import json
+import net
 import string
 import surface
 import text_doc
@@ -37,6 +38,8 @@ struct Workbench
   scheme: surface.ColorScheme
   menus: Array[surface.MenuDef]
   open_menu_idx: i64
+  open_menu_item_idx: i64
+  open_overflow_menu: bool
   open_popup: String
   show_explorer: bool
   show_panel: bool
@@ -64,6 +67,8 @@ struct Workbench
   ai_agent_mode: bool
   blame_cache_doc: i64
   blame_cache_line: i64
+  auto_fd: i64
+  auto_sock_path: String
   should_quit: bool
 
 def _default_workspace_dir -> String
@@ -233,6 +238,8 @@ def wb_new files:Array[String] keymap:String="cua" speed_cps:i64=0 -> Workbench
     scheme: surface.scheme_by_name "Turbine Dark",
     menus: surface.build_menus,
     open_menu_idx: -1,
+    open_menu_item_idx: 0,
+    open_overflow_menu: false,
     open_popup: "",
     show_explorer: true,
     show_panel: true,
@@ -264,6 +271,8 @@ def wb_new files:Array[String] keymap:String="cua" speed_cps:i64=0 -> Workbench
     ai_agent_mode: false,
     blame_cache_doc: -1,
     blame_cache_line: -1,
+    auto_fd: -1,
+    auto_sock_path: "",
     should_quit: false
   }
   wb_refresh_outline wb
@@ -427,6 +436,8 @@ def wb_find_jump inout wb:Workbench forward:bool incremental:bool=false -> ()
 
 def wb_exec_command inout wb:Workbench cmd:String -> ()
   wb.open_menu_idx = -1
+  wb.open_menu_item_idx = 0
+  wb.open_overflow_menu = false
   wb.open_popup = ""
   wb.popup_input = ""
   wb.popup_sel_idx = 0
@@ -622,13 +633,25 @@ def wb_exec_command inout wb:Workbench cmd:String -> ()
   elif cmd == "run.debug"
     if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
       d = wb.docs[wb.active_doc]
-      services.dap_start wb.dap d.path (d.cursor_line + 1)
+      mut sym_n = "main"
+      if wb.outline.length > 0
+        sym_n = wb.outline[0].name
+      services.dap_start wb.dap d.path (d.cursor_line + 1) sym_n d.breakpoints.length
       wb.show_panel = true
       wb.panel_tab = "debug"
-      wb.status_msg = "DAP active (${wb.dap.adapter}) at line ${wb.dap.current_line}"
+      wb.status_msg = "DAP active (${wb.dap.adapter}) at ${d.title}:${wb.dap.current_line}"
   elif cmd == "run.step_over" or cmd == "run.step_into"
-    services.dap_step wb.dap
-    wb.status_msg = "DAP stepped to line ${wb.dap.current_line}"
+    if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
+      mut d = wb.docs[wb.active_doc]
+      services.dap_step wb.dap d.lines
+      if wb.dap.active and wb.dap.current_line > 0
+        d.cursor_line = wb.dap.current_line - 1
+        text_doc.doc_clamp_cursor d
+        wb.docs.set wb.active_doc d
+        wb_sync_scroll wb 24
+        wb.status_msg = "DAP stepped to line ${wb.dap.current_line}"
+      else
+        wb.status_msg = "DAP session ended"
   elif cmd == "run.breakpoint"
     if wb.active_doc >= 0 and wb.active_doc < wb.docs.length
       mut d = wb.docs[wb.active_doc]
@@ -637,9 +660,11 @@ def wb_exec_command inout wb:Workbench cmd:String -> ()
       wb.status_msg = "Toggled breakpoint at line ${d.cursor_line + 1}"
   elif cmd == "run.tests"
     wb.test_exp = services.test_explorer_discover wb.workspace_dir
+    logs = services.test_explorer_run wb.test_exp
     wb.show_panel = true
     wb.panel_tab = "output"
-    wb_log_output wb wb.test_exp.last_summary
+    for l in logs
+      wb_log_output wb l
     wb.status_msg = wb.test_exp.last_summary
   elif cmd == "ai.new_chat"
     wb.show_ai = true
@@ -778,17 +803,59 @@ def wb_handle_key inout wb:Workbench key:String -> ()
         wb_find_jump wb true true
     return ()
 
-  ## 2. Open menu bar dropdown keyboard navigation
-  if wb.open_menu_idx >= 0
+  ## 2. Open menu bar dropdown keyboard navigation (consumes ALL keys so editor is never modified behind an open menu)
+  if wb.open_overflow_menu
+    if key == "Esc"
+      wb.open_overflow_menu = false
+    return ()
+  if wb.open_menu_idx >= 0 and wb.open_menu_idx < wb.menus.length
     if key == "Esc"
       wb.open_menu_idx = -1
+      wb.open_menu_item_idx = 0
       return ()
     if key == "Left"
       wb.open_menu_idx = (wb.open_menu_idx + wb.menus.length - 1) % wb.menus.length
+      wb.open_menu_item_idx = 0
       return ()
     if key == "Right"
       wb.open_menu_idx = (wb.open_menu_idx + 1) % wb.menus.length
+      wb.open_menu_item_idx = 0
       return ()
+    m = wb.menus[wb.open_menu_idx]
+    mut valid_idxs: Array[i64] = []
+    mut ii: i64 = 0
+    while ii < m.items.length
+      if not m.items[ii].separator
+        valid_idxs.push ii
+      ii += 1
+    if valid_idxs.length > 0
+      if key == "Down"
+        mut pos: i64 = 0
+        mut vi: i64 = 0
+        while vi < valid_idxs.length
+          if valid_idxs[vi] == wb.open_menu_item_idx
+            pos = (vi + 1) % valid_idxs.length
+            break
+          vi += 1
+        wb.open_menu_item_idx = valid_idxs[pos]
+        return ()
+      if key == "Up"
+        mut pos = valid_idxs.length - 1
+        mut vi: i64 = 0
+        while vi < valid_idxs.length
+          if valid_idxs[vi] == wb.open_menu_item_idx
+            pos = (vi + valid_idxs.length - 1) % valid_idxs.length
+            break
+          vi += 1
+        wb.open_menu_item_idx = valid_idxs[pos]
+        return ()
+      if key == "Enter"
+        mut pick = wb.open_menu_item_idx
+        if pick < 0 or pick >= m.items.length or m.items[pick].separator
+          pick = valid_idxs[0]
+        wb_exec_command wb m.items[pick].id
+        return ()
+    return ()
 
   ## 3. Focused panel inputs
   if wb.focus_target == "problems_filter"
@@ -1063,3 +1130,40 @@ def wb_exec_script_line inout wb:Workbench line:String cols:i64 rows:i64 -> Stri
     wb.should_quit = true
     return "{\"ok\":true}"
   "{\"ok\":true}"
+
+def wb_start_automation inout wb:Workbench explicit_path:String -> ()
+  mut p = explicit_path
+  if p.is_empty
+    p = host_ext.auto_socket_default_path
+  fd = host_ext.auto_socket_listen p
+  if fd >= 0
+    wb.auto_fd = fd
+    wb.auto_sock_path = p
+    wb_log_output wb "Automation socket listening at $p"
+
+def wb_stop_automation inout wb:Workbench -> ()
+  if wb.auto_fd >= 0 or not wb.auto_sock_path.is_empty
+    host_ext.auto_socket_close wb.auto_fd wb.auto_sock_path
+    wb.auto_fd = -1
+    wb.auto_sock_path = ""
+
+def wb_poll_automation inout wb:Workbench cols:i64=120 rows:i64=34 -> i64
+  if wb.auto_fd < 0
+    return 0
+  mut handled: i64 = 0
+  while true
+    cfd = host_ext.auto_socket_accept wb.auto_fd
+    if cfd < 0
+      break
+    raw = net.net_read cfd 65536
+    if not raw.is_empty
+      mut resps: Array[String] = []
+      for line in raw.lines
+        r = wb_exec_script_line wb line cols rows
+        if not r.is_empty
+          resps.push r
+      if resps.length > 0
+        _ = net.unix_write cfd "${resps.join "\n"}\n"
+    net.net_close cfd
+    handled += 1
+  handled
