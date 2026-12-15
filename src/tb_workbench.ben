@@ -1,6 +1,39 @@
 ## Auto-ported from workbench.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
 import rs_compat
-from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import ui_geom
+from ui_geom import *
+import term_terminal
+from term_terminal import *
+import wb_tooltip as tooltip
+import wb_term_profiles as term_profiles
+import wb_cli_run as cli_run
+import wb_snippets
+from wb_testing import *
+import wb_testing
+from vi_text import *
+import vi_text
+import ui_cut
+import ui_frame
+import svc_guides as guides
+import svc_guides
+import svc_dos
+import wb_docview
+from wb_docview import *
+import wb_preview as preview
+import wb_inline_ai as inline_ai
+import svc_ai as ai
+import svc_lsp as lsp
+import tb_tools
+import tb_chat_box
+import tb_filekind
+import text_document
+from text_document import *
+import ui_surface
+from ui_surface import *
+import syntax_lib
+import tb_compat
+from tb_compat import *
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro, char_to_uppercase, u32_to_string, Value_as_f64, mpsc_channel, Value_as_str, Value_as_bool, Value_as_i64, Value_as_u64, Path_to_path_buf, Path_new, BufReader_new, Break, match_expr, json_macro, serde_json_from_str, serde_json_to_string_pretty, var_os, Duration_from_millis, Duration_from_secs, Duration_from_micros
 import tb_agent
 from tb_agent import *
 import tb_dock
@@ -13,6 +46,12 @@ import text_unicode
 from text_unicode import *
 import ui_list
 from ui_list import *
+import host_lib
+import host_fs
+from wb_shell import *
+import wb_shell
+from ui_event import *
+import ui_theme as vga
 import ui_theme
 from ui_theme import *
 import svc_ai
@@ -129,7 +168,7 @@ import view
 /// Turbine's manual (Help > Contents).
 # rs:workbench.rs:83
 def MANUAL -> String
-  @embed_str("../../../docs/manual.md")
+  @embed_str("../docs/manual.md")
 /// A language server is keyed by language and project folder.
 # type LspKey = (String, Path)
 enum LspReq
@@ -148,7 +187,7 @@ def sync_doc inout c:LspClient borrow path:Path borrow doc:Document -> ()
   mut edits = fn (since:i64)
     mut v = (u64_try_from since).ok?
     Some ((doc.changes_since v)?.map (fn (c) = lsp.TextChange { start: c.start, r_end: c.r_end, text: c.text }))
-  c.sync path (doc.version as i64) doc.uid edits (fn () = doc.rope)
+  c.sync path doc.version doc.uid edits (fn () = doc.rope)
 
 /// What a file on another host turned out to be.
 enum RemoteOpen
@@ -166,7 +205,7 @@ enum RemoteOpen
 /// A copy here of a file on the window's host (for this machine's apps and
 /// picture viewer), in the cache, under its own name.
 def fetch_copy borrow p:Path -> Result[Path, String]
-  mut host = turbine_host_current
+  mut host = host_lib.current
   if host.files_local
     return Ok p.to_path_buf
   mut bytes = ((host.read p).map_err (fn (e) = e))?
@@ -267,7 +306,7 @@ struct Completion
 /// Starts a debug adapter for a language: None when there is none.
 /// It runs off the UI thread (finding an adapter may run a program — is
 /// debugpy there? — and starting one spawns it).
-# type DapSpawner = dyn Fn
+# type DapSpawner = Any
 /// `TURBINE_DAP_<LANG>` ("fake" = the built-in test adapter), else the
 /// first installed adapter for the language.
 def default_dap_spawner -> DapSpawner
@@ -367,7 +406,7 @@ struct Debug
 /// is none for the language.
 /// It runs off the UI thread (finding a server walks PATH and the
 /// project; starting it spawns a process).
-# type LspSpawner = dyn Fn
+# type LspSpawner = Any
 /// The default: `TURBINE_LSP_<LANG>` ("fake" = the built-in test server),
 /// else the first installed server for the language.
 def default_lsp_spawner -> LspSpawner
@@ -768,10 +807,7 @@ pub struct Workbench
 /// > Preferences, Window's under View > Editor Layout and Windows. Items
 /// whose feature isn't built yet are shown disabled.
 def menus -> Array[Menu]
-  mut it = MenuItem_new
-  mut sep = MenuItem_separator
-  mut sub = MenuItem_sub
-  [Menu_new "≡" ([it "~A~bout Turbine..." "" "help.about", sep, it "~R~epaint Desktop" "" "app.repaint"]), Menu_new "~F~ile" ([it "~N~ew Text File" "Ctrl+N" "file.new", it "New Pro~j~ect..." "" "file.new_project", it "New ~W~indow" "Ctrl+Shift+N" "file.new_window", it "Connect to ~H~ost..." "" "remote.connect", it "Reopen in ~C~ontainer" "" "remote.reopen_in_container", it "Rebuild Container" "" "remote.rebuild_container", it "Reopen Locally" "" "remote.reopen_locally", sep, it "~O~pen File..." "F3" "file.open", it "Open ~F~older..." "" "file.open_folder", it "Add Folder to Wor~k~space..." "" "file.add_folder", it "Open Wor~k~space from File..." "" "file.open_workspace", it "Save Workspace As..." "" "file.save_workspace_as", it "Close Workspace" "" "file.close_workspace", it "Open ~R~ecent" "" "file.recent", sep, it "~S~ave" "F2" "file.save", it "Save ~A~s..." "" "file.save_as", it "Save A~l~l" "Ctrl+Alt+S" "file.save_all", sep, it "Re~v~ert File" "" "file.revert", sub "~E~ncoding" ([it "~R~eopen with Encoding..." "" "file.reopen_encoding", it "~S~ave with Encoding..." "" "file.save_encoding"]), it "~C~lose Editor" "Ctrl+Shift+W" "window.close", it "Close A~l~l" "Ctrl+K Ctrl+W" "window.close_all", sep, sub "~P~references" ([it "~S~ettings..." "Ctrl+," "options.settings", it "~K~eymap..." "" "options.keymap", it "~T~heme..." "" "options.theme", sep, it "~E~ditor..." "" "options.editor", it "~D~irectories..." "" "options.dirs", it "Keyboard S~h~ortcuts" "" "options.keyboard_shortcuts", it "User S~n~ippets" "" "options.snippets"]), sep, it "DOS S~h~ell" "" "view.terminal", it "E~x~it" "Alt+X" "app.quit"]), Menu_new "~E~dit" ([it "~U~ndo" "Ctrl+Z" "edit.undo", it "~R~edo" "Ctrl+Y" "edit.redo", sep, it "Cu~t~" "Ctrl+X" "edit.cut", it "~C~opy" "Ctrl+C" "edit.copy", it "~P~aste" "Ctrl+V" "edit.paste", sep, it "~F~ind..." "Ctrl+F" "search.find", it "R~e~place..." "Ctrl+H" "search.replace", it "Search A~g~ain" "Enter" "search.again", it "Search ~P~revious" "" "search.prev", it "Find in F~i~les..." "Ctrl+Shift+F" "search.files", it "Repl~a~ce in Files..." "Ctrl+Shift+H" "search.replace_files", sep, it "Toggle Line C~o~mment" "Ctrl+/" "edit.comment", it "Toggle ~B~lock Comment" "Shift+Alt+A" "edit.block_comment", it "Format ~D~ocument" "Ctrl+Shift+I" "edit.format", it "Rei~n~dent Lines" "" "edit.reindent", it "Trim Trailing ~W~hitespace" "" "edit.trim", sep, it "Trigger ~S~uggest" "Ctrl+Space" "lsp.complete", it "Parameter ~H~ints" "Ctrl+Shift+Space" "lsp.signature", it "~Q~uick Fix..." "Ctrl+." "edit.quick_fix", it "Emmet: E~x~pand Abbreviation" "" "edit.emmet", it "Re~n~ame Symbol..." "Shift+F2" "edit.rename", it "Change ~L~anguage Mode..." "" "edit.language", it "Install Language Ser~v~er..." "" "lsp.install", it "Restart Language Server" "" "lsp.restart"]), Menu_new "Se~l~ection" [it "Select ~A~ll" "Ctrl+A" "edit.select_all", it "~E~xpand Selection" "Shift+Alt+Right" "selection.expand", it "~S~hrink Selection" "Shift+Alt+Left" "selection.shrink", sep, it "Copy Line ~U~p" "Shift+Alt+Up" "selection.copy_up", it "Copy Line ~D~own" "Shift+Alt+Down" "selection.copy_down", it "Delete Line" "Ctrl+Shift+K" "edit.delete_line", it "Insert Line Below" "" "edit.insert_line_below", it "Insert Line Above" "" "edit.insert_line_above", it "Indent Line" "" "edit.indent", it "Outdent Line" "" "edit.outdent", it "Mo~v~e Line Up" "Alt+Up" "selection.move_up", it "Move Line Do~w~n" "Alt+Down" "selection.move_down", sep, it "Add Cursor A~b~ove" "Ctrl+Alt+Up" "selection.cursor_above", it "Add Cursor Be~l~ow" "Ctrl+Alt+Down" "selection.cursor_below", it "Add ~N~ext Match" "Ctrl+D" "selection.add_next", it "Select All ~O~ccurrences" "Ctrl+Shift+L" "selection.all_matches", it "Add Cursors to L~i~ne Ends" "Shift+Alt+I" "selection.line_ends", it "Duplica~t~e Selection" "" "selection.duplicate", it "~C~olumn Selection Mode" "" "selection.column"], Menu_new "~V~iew" ([it "~C~ommand Palette..." "Ctrl+Shift+P" "view.palette", sep, it "~E~xplorer" "Ctrl+Shift+E" "view.files", it "O~u~tline" "" "view.outline", it "Searc~h~" "Ctrl+Shift+F" "view.search", it "~S~ource Control" "Ctrl+Shift+G" "view.scm", it "~R~un and Debug" "Ctrl+Shift+D" "view.debug", it "Tes~t~ing" "" "view.testing", it "E~x~tensions" "Ctrl+Shift+X" "view.extensions", sep, it "~P~roblems" "Ctrl+Shift+M" "view.problems", it "~O~utput" "Ctrl+Shift+U" "view.output", it "~T~erminal" "Ctrl+`" "view.terminal", it "AI Ch~a~t" "Ctrl+L" "ai.chat", sep, sub "Appeara~n~ce" [it "~F~ull Screen" "F11" "view.full_screen", it "~Z~en Mode" "" "view.zen", sep, it "Primary Side ~B~ar" "Ctrl+B" "view.sidebar", it "~P~anel" "Ctrl+J" "view.panel", it "Secondar~y~ Side Bar" "Ctrl+Alt+B" "view.secondary", it "~S~tatus Bar" "" "view.status_bar", sep, it "Editor ~T~abs" "" "view.editor_tabs", it "Brea~d~crumbs" "" "view.breadcrumbs", it "~M~inimap" "" "view.minimap", it "Stic~k~y Scroll" "" "view.sticky_scroll", it "~L~ine Numbers" "" "view.line_numbers", it "Render ~W~hitespace" "" "view.whitespace", it "~R~ight to Left" "" "view.rtl", sep, it "Reset La~y~out" "" "view.reset_layout"], sub "Editor ~L~ayout" [it "Split ~R~ight" "Ctrl+\\" "view.split_right", it "Split ~D~own" "" "view.split_down", it "Split ~L~eft" "" "view.split_left", it "Split ~U~p" "" "view.split_up", sep, it "~S~ingle" "" "view.single_group", it "Two C~o~lumns" "" "view.two_columns", it "T~h~ree Columns" "" "view.three_columns", it "Two Ro~w~s" "" "view.two_rows", it "~G~rid (2×2)" "" "view.grid", sep, it "Move to Ne~x~t Group" "Ctrl+Alt+Right" "view.next_group_editor", it "Move to ~P~revious Group" "Ctrl+Alt+Left" "view.prev_group_editor", it "~C~lose Group" "" "view.close_group", sep, it "~T~ile" "" "window.tile", it "C~a~scade" "" "window.cascade", it "~M~aximize All" "" "window.maximize_all"], sub "~W~indows" ([it "~Z~oom" "F5" "window.zoom", it "~N~ext" "F6" "window.next", it "~P~revious" "Shift+F6" "window.prev", it "~C~lose" "Alt+F3" "window.close", it "C~l~ose All" "Ctrl+K Ctrl+W" "window.close_all", sep, it "L~i~st..." "Alt+0" "window.list"]), sep, it "Word Wr~a~p" "Alt+Z" "view.wrap", it "Markdown Pre~v~iew" "Ctrl+Shift+V" "view.preview", sep, it "~F~old" "Ctrl+Shift+[" "view.fold", it "Unfol~d~" "Ctrl+Shift+]" "view.unfold", it "Fold A~l~l" "" "view.fold_all", it "Unfold All" "" "view.unfold_all"]), Menu_new "~G~o" ([it "~B~ack" "Alt+Left" "go.back", it "~F~orward" "Alt+Right" "go.forward", sep, it "Go to F~i~le..." "Ctrl+P" "go.file", it "Go to ~S~ymbol..." "Ctrl+Shift+O" "go.symbol", it "Go to Symbol in ~W~orkspace..." "Ctrl+T" "go.workspace_symbol", it "Go to ~D~efinition" "F12" "go.definition", it "Go to Decl~a~ration" "" "go.declaration", it "Go to ~T~ype Definition" "" "go.type_definition", it "Go to I~m~plementations" "Ctrl+F12" "go.implementation", it "Go to ~R~eferences" "Shift+F12" "go.references", sub "P~e~ek" [it "Peek ~D~efinition" "Alt+F12" "go.peek_definition", it "Peek Decl~a~ration" "" "go.peek_declaration", it "Peek ~T~ype Definition" "" "go.peek_type_definition", it "Peek ~I~mplementations" "Ctrl+Shift+F12" "go.peek_implementation", it "Peek ~R~eferences" "" "go.peek_references", it "~F~ind All References" "Shift+Alt+F12" "go.find_all_references", sep, it "Show ~C~allers (Call Hierarchy)" "Shift+Alt+H" "go.calls_in", it "Show Calls ~O~ut" "" "go.calls_out"], it "Go to ~L~ine..." "Ctrl+G" "search.goto", it "Go to Brac~k~et" "Ctrl+Shift+\\" "go.bracket", it "~N~ext Definition" "Alt+PgDn" "go.next_def", it "~P~revious Definition" "Alt+PgUp" "go.prev_def", sep, it "Next C~h~ange" "Alt+F5" "go.next_change", it "Previo~u~s Change" "Shift+Alt+F5" "go.prev_change", it "Last Edit Lo~c~ation" "" "go.last_edit", sep, it "Ne~x~t Problem" "Alt+F8" "go.next_problem", it "Previous Pr~o~blem" "Alt+F7" "go.prev_problem", sep, sub "Switch ~E~ditor" [it "~N~ext Editor" "Ctrl+PgDn" "editor.next", it "~P~revious Editor" "Ctrl+PgUp" "editor.prev", it "~L~ast Used Editor" "Ctrl+Tab" "editor.recent"], sub "Switch ~G~roup" [it "Group ~1~" "Ctrl+1" "view.focus_group_1", it "Group ~2~" "Ctrl+2" "view.focus_group_2", it "Group ~3~" "Ctrl+3" "view.focus_group_3", it "Group ~4~" "Ctrl+4" "view.focus_group_4"]]), Menu_new "~R~un" ([it "~R~un" "Ctrl+F9" "run.run", it "Start ~D~ebugging" "" "run.debug", it "Run ~W~ithout Debugging" "Ctrl+F5" "run.without_debug", it "Program R~e~set" "Ctrl+F2" "run.reset", it "Restart Debugging" "Ctrl+Shift+F5" "run.restart", it "~G~o to Cursor" "F4" "run.to_cursor", it "~T~race Into" "F7" "run.step_into", it "~S~tep Over" "F8" "run.step_over", it "Step O~u~t" "" "run.step_out", it "~P~ause" "" "run.pause", it "~A~rguments..." "" "run.arguments", sep, it "Toggle ~B~reakpoint" "Ctrl+F8" "run.breakpoint", it "Breakpoint Con~d~ition..." "Ctrl+Shift+F8" "run.bp_condition", sub "All Brea~k~points" [it "~E~nable All Breakpoints" "" "run.enable_breakpoints", it "~D~isable All Breakpoints" "" "run.disable_breakpoints", it "~R~emove All Breakpoints" "" "run.remove_breakpoints"], it "Add ~W~atch..." "Ctrl+F7" "run.watch", it "Break When Value ~C~hanges..." "" "run.watchpoint", it "E~v~aluate/Modify..." "Ctrl+F4" "run.evaluate", it "~I~mmediate Window" "Ctrl+Shift+Y" "run.immediate", sub "Debugger Setup" ([it "Debug ~C~onfigurations..." "" "run.configurations", it "~I~nstall Debugger..." "" "run.install_debugger", it "Setup ~G~uide" "" "run.debugger_guide"]), it "~C~all Stack" "Ctrl+F3" "run.stack", sep, sub "Te~s~ts" [it "Run ~A~ll Tests" "Ctrl+; A" "testing.run_all", it "Run Test at ~C~ursor" "Ctrl+; C" "testing.run_at_cursor", it "~D~ebug Test at Cursor" "Ctrl+; Ctrl+C" "testing.debug_at_cursor", it "Run Tests in Current ~F~ile" "Ctrl+; Ctrl+F" "testing.run_file", it "Rerun F~a~iled Tests" "Ctrl+; F" "testing.run_failed", it "Rerun ~L~ast Run" "Ctrl+; L" "testing.run_last", it "~S~top Tests" "" "testing.stop", sep, it "Show Test ~O~utput" "Ctrl+; Ctrl+O" "testing.show_output", it "~R~efresh Tests" "" "testing.refresh", it "~T~esting View" "" "view.testing"], sep, it "C~o~mpile" "Alt+F9" "build.compile", it "~M~ake" "F9" "build.make", it "Bui~l~d All" "" "build.all", it "Stop B~u~ild" "" "build.stop"]), Menu_new "Ter~m~inal" ([it "~N~ew Terminal" "Ctrl+Shift+`" "terminal.new", it "New Terminal With ~P~rofile..." "" "terminal.new_with_profile", it "~S~plit Terminal" "" "terminal.split", it "~K~ill Terminal" "" "terminal.kill", sep, it "Select ~D~efault Profile..." "" "terminal.select_default_profile", it "~C~reate Terminal Profile..." "" "terminal.create_profile", it "D~e~lete Terminal Profile..." "" "terminal.delete_profile", sep, it "~F~ind..." "Ctrl+Shift+F" "terminal.find", it "~P~revious Command" "Ctrl+Up" "terminal.prev_command", it "Ne~x~t Command" "Ctrl+Down" "terminal.next_command", sep, it "~R~un Task..." "" "terminal.task", it "Run ~B~uild Task..." "Ctrl+Shift+B" "terminal.build"]), Menu_new "~A~I" ([it "~C~hat..." "Ctrl+L" "ai.chat", it "~I~nline Edit" "Ctrl+K" "ai.inline", it "~A~gent..." "Ctrl+I" "ai.agent", it "~T~ab Completion" "" "ai.tab", it "~M~odels..." "" "ai.models", it "Model Se~r~vers..." "" "ai.servers", sep, it "Show Thin~k~ing and Steps" "" "chat.thinking", it "Typing Spee~d~..." "" "ai.speed", it "~N~ew Chat" "" "chat.new", it "New Tem~p~orary Chat" "" "chat.temp", it "C~h~ats..." "" "chat.list", it "D~e~lete Chat" "" "chat.delete", sep, it "Agent ~D~emo" "" "agent.demo", it "Res~u~me Agent" "" "agent.resume", it "~S~top Agent" "Esc" "agent.stop"]), Menu_new "~T~ools" ([it "~F~ile Manager" "Ctrl+Alt+F" "tools.file_manager", it "~C~alculator" "" "tools.calculator", it "Show C~l~ipboard" "" "edit.show_clipboard", sep, sub "G~i~t" ([it "Open ~C~hanges" "" "git.diff_file", it "~A~ll Changes" "" "git.diff_all", it "~S~taged Changes" "" "git.diff_staged", sep, it "~H~istory" "" "git.log", it "~F~ile History" "" "git.log_file", it "~W~ho Changed This Line" "" "git.blame", sep, it "Switch ~B~ranch..." "" "git.checkout", it "~P~ull" "" "git.pull", it "P~u~sh" "" "git.push", it "F~e~tch" "" "git.fetch", it "S~t~ash" "" "git.stash", it "P~o~p Stash" "" "git.stash_pop"]), sep, it "~G~rep (Find in Files)..." "Ctrl+Shift+F" "search.files", it "New ~T~erminal" "Ctrl+Shift+`" "terminal.new", it "Command ~P~alette..." "Ctrl+Shift+P" "view.palette"]), Menu_new "~H~elp" ([it "~W~elcome" "" "help.welcome", it "Show All ~C~ommands" "Ctrl+Shift+P" "view.palette", sep, it "C~o~ntents" "F1" "help.contents", it "~I~ndex" "Shift+F1" "help.index", it "~T~opic Search" "Ctrl+F1" "help.topic", sep, it "~L~anguage Guide" "" "help.language", it "Language ~G~uides..." "" "help.guides", it "Download ~A~ll Guides" "" "help.download_all", sep, it "~K~eyboard..." "" "help.keys", it "~V~im Keys..." "" "help.vim", sep, it "~R~eport Issue" "" "help.report_issue", it "A~b~out..." "" "help.about"])]
+  [Menu_new "≡" ([MenuItem_new "~A~bout Turbine..." "" "help.about", MenuItem_separator, MenuItem_new "~R~epaint Desktop" "" "app.repaint"]), Menu_new "~F~ile" ([MenuItem_new "~N~ew Text File" "Ctrl+N" "file.new", MenuItem_new "New Pro~j~ect..." "" "file.new_project", MenuItem_new "New ~W~indow" "Ctrl+Shift+N" "file.new_window", MenuItem_new "Connect to ~H~ost..." "" "remote.connect", MenuItem_new "Reopen in ~C~ontainer" "" "remote.reopen_in_container", MenuItem_new "Rebuild Container" "" "remote.rebuild_container", MenuItem_new "Reopen Locally" "" "remote.reopen_locally", MenuItem_separator, MenuItem_new "~O~pen File..." "F3" "file.open", MenuItem_new "Open ~F~older..." "" "file.open_folder", MenuItem_new "Add Folder to Wor~k~space..." "" "file.add_folder", MenuItem_new "Open Wor~k~space from File..." "" "file.open_workspace", MenuItem_new "Save Workspace As..." "" "file.save_workspace_as", MenuItem_new "Close Workspace" "" "file.close_workspace", MenuItem_new "Open ~R~ecent" "" "file.recent", MenuItem_separator, MenuItem_new "~S~ave" "F2" "file.save", MenuItem_new "Save ~A~s..." "" "file.save_as", MenuItem_new "Save A~l~l" "Ctrl+Alt+S" "file.save_all", MenuItem_separator, MenuItem_new "Re~v~ert File" "" "file.revert", MenuItem_sub "~E~ncoding" ([MenuItem_new "~R~eopen with Encoding..." "" "file.reopen_encoding", MenuItem_new "~S~ave with Encoding..." "" "file.save_encoding"]), MenuItem_new "~C~lose Editor" "Ctrl+Shift+W" "window.close", MenuItem_new "Close A~l~l" "Ctrl+K Ctrl+W" "window.close_all", MenuItem_separator, MenuItem_sub "~P~references" ([MenuItem_new "~S~ettings..." "Ctrl+," "options.settings", MenuItem_new "~K~eymap..." "" "options.keymap", MenuItem_new "~T~heme..." "" "options.theme", MenuItem_separator, MenuItem_new "~E~ditor..." "" "options.editor", MenuItem_new "~D~irectories..." "" "options.dirs", MenuItem_new "Keyboard S~h~ortcuts" "" "options.keyboard_shortcuts", MenuItem_new "User S~n~ippets" "" "options.snippets"]), MenuItem_separator, MenuItem_new "DOS S~h~ell" "" "view.terminal", MenuItem_new "E~x~it" "Alt+X" "app.quit"]), Menu_new "~E~dit" ([MenuItem_new "~U~ndo" "Ctrl+Z" "edit.undo", MenuItem_new "~R~edo" "Ctrl+Y" "edit.redo", MenuItem_separator, MenuItem_new "Cu~t~" "Ctrl+X" "edit.cut", MenuItem_new "~C~opy" "Ctrl+C" "edit.copy", MenuItem_new "~P~aste" "Ctrl+V" "edit.paste", MenuItem_separator, MenuItem_new "~F~ind..." "Ctrl+F" "search.find", MenuItem_new "R~e~place..." "Ctrl+H" "search.replace", MenuItem_new "Search A~g~ain" "Enter" "search.again", MenuItem_new "Search ~P~revious" "" "search.prev", MenuItem_new "Find in F~i~les..." "Ctrl+Shift+F" "search.files", MenuItem_new "Repl~a~ce in Files..." "Ctrl+Shift+H" "search.replace_files", MenuItem_separator, MenuItem_new "Toggle Line C~o~mment" "Ctrl+/" "edit.comment", MenuItem_new "Toggle ~B~lock Comment" "Shift+Alt+A" "edit.block_comment", MenuItem_new "Format ~D~ocument" "Ctrl+Shift+I" "edit.format", MenuItem_new "Rei~n~dent Lines" "" "edit.reindent", MenuItem_new "Trim Trailing ~W~hitespace" "" "edit.trim", MenuItem_separator, MenuItem_new "Trigger ~S~uggest" "Ctrl+Space" "lsp.complete", MenuItem_new "Parameter ~H~ints" "Ctrl+Shift+Space" "lsp.signature", MenuItem_new "~Q~uick Fix..." "Ctrl+." "edit.quick_fix", MenuItem_new "Emmet: E~x~pand Abbreviation" "" "edit.emmet", MenuItem_new "Re~n~ame Symbol..." "Shift+F2" "edit.rename", MenuItem_new "Change ~L~anguage Mode..." "" "edit.language", MenuItem_new "Install Language Ser~v~er..." "" "lsp.install", MenuItem_new "Restart Language Server" "" "lsp.restart"]), Menu_new "Se~l~ection" [MenuItem_new "Select ~A~ll" "Ctrl+A" "edit.select_all", MenuItem_new "~E~xpand Selection" "Shift+Alt+Right" "selection.expand", MenuItem_new "~S~hrink Selection" "Shift+Alt+Left" "selection.shrink", MenuItem_separator, MenuItem_new "Copy Line ~U~p" "Shift+Alt+Up" "selection.copy_up", MenuItem_new "Copy Line ~D~own" "Shift+Alt+Down" "selection.copy_down", MenuItem_new "Delete Line" "Ctrl+Shift+K" "edit.delete_line", MenuItem_new "Insert Line Below" "" "edit.insert_line_below", MenuItem_new "Insert Line Above" "" "edit.insert_line_above", MenuItem_new "Indent Line" "" "edit.indent", MenuItem_new "Outdent Line" "" "edit.outdent", MenuItem_new "Mo~v~e Line Up" "Alt+Up" "selection.move_up", MenuItem_new "Move Line Do~w~n" "Alt+Down" "selection.move_down", MenuItem_separator, MenuItem_new "Add Cursor A~b~ove" "Ctrl+Alt+Up" "selection.cursor_above", MenuItem_new "Add Cursor Be~l~ow" "Ctrl+Alt+Down" "selection.cursor_below", MenuItem_new "Add ~N~ext Match" "Ctrl+D" "selection.add_next", MenuItem_new "Select All ~O~ccurrences" "Ctrl+Shift+L" "selection.all_matches", MenuItem_new "Add Cursors to L~i~ne Ends" "Shift+Alt+I" "selection.line_ends", MenuItem_new "Duplica~t~e Selection" "" "selection.duplicate", MenuItem_new "~C~olumn Selection Mode" "" "selection.column"], Menu_new "~V~iew" ([MenuItem_new "~C~ommand Palette..." "Ctrl+Shift+P" "view.palette", MenuItem_separator, MenuItem_new "~E~xplorer" "Ctrl+Shift+E" "view.files", MenuItem_new "O~u~tline" "" "view.outline", MenuItem_new "Searc~h~" "Ctrl+Shift+F" "view.search", MenuItem_new "~S~ource Control" "Ctrl+Shift+G" "view.scm", MenuItem_new "~R~un and Debug" "Ctrl+Shift+D" "view.debug", MenuItem_new "Tes~t~ing" "" "view.testing", MenuItem_new "E~x~tensions" "Ctrl+Shift+X" "view.extensions", MenuItem_separator, MenuItem_new "~P~roblems" "Ctrl+Shift+M" "view.problems", MenuItem_new "~O~utput" "Ctrl+Shift+U" "view.output", MenuItem_new "~T~erminal" "Ctrl+`" "view.terminal", MenuItem_new "AI Ch~a~t" "Ctrl+L" "ai.chat", MenuItem_separator, MenuItem_sub "Appeara~n~ce" [MenuItem_new "~F~ull Screen" "F11" "view.full_screen", MenuItem_new "~Z~en Mode" "" "view.zen", MenuItem_separator, MenuItem_new "Primary Side ~B~ar" "Ctrl+B" "view.sidebar", MenuItem_new "~P~anel" "Ctrl+J" "view.panel", MenuItem_new "Secondar~y~ Side Bar" "Ctrl+Alt+B" "view.secondary", MenuItem_new "~S~tatus Bar" "" "view.status_bar", MenuItem_separator, MenuItem_new "Editor ~T~abs" "" "view.editor_tabs", MenuItem_new "Brea~d~crumbs" "" "view.breadcrumbs", MenuItem_new "~M~inimap" "" "view.minimap", MenuItem_new "Stic~k~y Scroll" "" "view.sticky_scroll", MenuItem_new "~L~ine Numbers" "" "view.line_numbers", MenuItem_new "Render ~W~hitespace" "" "view.whitespace", MenuItem_new "~R~ight to Left" "" "view.rtl", MenuItem_separator, MenuItem_new "Reset La~y~out" "" "view.reset_layout"], MenuItem_sub "Editor ~L~ayout" [MenuItem_new "Split ~R~ight" "Ctrl+\\" "view.split_right", MenuItem_new "Split ~D~own" "" "view.split_down", MenuItem_new "Split ~L~eft" "" "view.split_left", MenuItem_new "Split ~U~p" "" "view.split_up", MenuItem_separator, MenuItem_new "~S~ingle" "" "view.single_group", MenuItem_new "Two C~o~lumns" "" "view.two_columns", MenuItem_new "T~h~ree Columns" "" "view.three_columns", MenuItem_new "Two Ro~w~s" "" "view.two_rows", MenuItem_new "~G~rid (2×2)" "" "view.grid", MenuItem_separator, MenuItem_new "Move to Ne~x~t Group" "Ctrl+Alt+Right" "view.next_group_editor", MenuItem_new "Move to ~P~revious Group" "Ctrl+Alt+Left" "view.prev_group_editor", MenuItem_new "~C~lose Group" "" "view.close_group", MenuItem_separator, MenuItem_new "~T~ile" "" "window.tile", MenuItem_new "C~a~scade" "" "window.cascade", MenuItem_new "~M~aximize All" "" "window.maximize_all"], MenuItem_sub "~W~indows" ([MenuItem_new "~Z~oom" "F5" "window.zoom", MenuItem_new "~N~ext" "F6" "window.next", MenuItem_new "~P~revious" "Shift+F6" "window.prev", MenuItem_new "~C~lose" "Alt+F3" "window.close", MenuItem_new "C~l~ose All" "Ctrl+K Ctrl+W" "window.close_all", MenuItem_separator, MenuItem_new "L~i~st..." "Alt+0" "window.list"]), MenuItem_separator, MenuItem_new "Word Wr~a~p" "Alt+Z" "view.wrap", MenuItem_new "Markdown Pre~v~iew" "Ctrl+Shift+V" "view.preview", MenuItem_separator, MenuItem_new "~F~old" "Ctrl+Shift+[" "view.fold", MenuItem_new "Unfol~d~" "Ctrl+Shift+]" "view.unfold", MenuItem_new "Fold A~l~l" "" "view.fold_all", MenuItem_new "Unfold All" "" "view.unfold_all"]), Menu_new "~G~o" ([MenuItem_new "~B~ack" "Alt+Left" "go.back", MenuItem_new "~F~orward" "Alt+Right" "go.forward", MenuItem_separator, MenuItem_new "Go to F~i~le..." "Ctrl+P" "go.file", MenuItem_new "Go to ~S~ymbol..." "Ctrl+Shift+O" "go.symbol", MenuItem_new "Go to Symbol in ~W~orkspace..." "Ctrl+T" "go.workspace_symbol", MenuItem_new "Go to ~D~efinition" "F12" "go.definition", MenuItem_new "Go to Decl~a~ration" "" "go.declaration", MenuItem_new "Go to ~T~ype Definition" "" "go.type_definition", MenuItem_new "Go to I~m~plementations" "Ctrl+F12" "go.implementation", MenuItem_new "Go to ~R~eferences" "Shift+F12" "go.references", MenuItem_sub "P~e~ek" [MenuItem_new "Peek ~D~efinition" "Alt+F12" "go.peek_definition", MenuItem_new "Peek Decl~a~ration" "" "go.peek_declaration", MenuItem_new "Peek ~T~ype Definition" "" "go.peek_type_definition", MenuItem_new "Peek ~I~mplementations" "Ctrl+Shift+F12" "go.peek_implementation", MenuItem_new "Peek ~R~eferences" "" "go.peek_references", MenuItem_new "~F~ind All References" "Shift+Alt+F12" "go.find_all_references", MenuItem_separator, MenuItem_new "Show ~C~allers (Call Hierarchy)" "Shift+Alt+H" "go.calls_in", MenuItem_new "Show Calls ~O~ut" "" "go.calls_out"], MenuItem_new "Go to ~L~ine..." "Ctrl+G" "search.goto", MenuItem_new "Go to Brac~k~et" "Ctrl+Shift+\\" "go.bracket", MenuItem_new "~N~ext Definition" "Alt+PgDn" "go.next_def", MenuItem_new "~P~revious Definition" "Alt+PgUp" "go.prev_def", MenuItem_separator, MenuItem_new "Next C~h~ange" "Alt+F5" "go.next_change", MenuItem_new "Previo~u~s Change" "Shift+Alt+F5" "go.prev_change", MenuItem_new "Last Edit Lo~c~ation" "" "go.last_edit", MenuItem_separator, MenuItem_new "Ne~x~t Problem" "Alt+F8" "go.next_problem", MenuItem_new "Previous Pr~o~blem" "Alt+F7" "go.prev_problem", MenuItem_separator, MenuItem_sub "Switch ~E~ditor" [MenuItem_new "~N~ext Editor" "Ctrl+PgDn" "editor.next", MenuItem_new "~P~revious Editor" "Ctrl+PgUp" "editor.prev", MenuItem_new "~L~ast Used Editor" "Ctrl+Tab" "editor.recent"], MenuItem_sub "Switch ~G~roup" [MenuItem_new "Group ~1~" "Ctrl+1" "view.focus_group_1", MenuItem_new "Group ~2~" "Ctrl+2" "view.focus_group_2", MenuItem_new "Group ~3~" "Ctrl+3" "view.focus_group_3", MenuItem_new "Group ~4~" "Ctrl+4" "view.focus_group_4"]]), Menu_new "~R~un" ([MenuItem_new "~R~un" "Ctrl+F9" "run.run", MenuItem_new "Start ~D~ebugging" "" "run.debug", MenuItem_new "Run ~W~ithout Debugging" "Ctrl+F5" "run.without_debug", MenuItem_new "Program R~e~set" "Ctrl+F2" "run.reset", MenuItem_new "Restart Debugging" "Ctrl+Shift+F5" "run.restart", MenuItem_new "~G~o to Cursor" "F4" "run.to_cursor", MenuItem_new "~T~race Into" "F7" "run.step_into", MenuItem_new "~S~tep Over" "F8" "run.step_over", MenuItem_new "Step O~u~t" "" "run.step_out", MenuItem_new "~P~ause" "" "run.pause", MenuItem_new "~A~rguments..." "" "run.arguments", MenuItem_separator, MenuItem_new "Toggle ~B~reakpoint" "Ctrl+F8" "run.breakpoint", MenuItem_new "Breakpoint Con~d~ition..." "Ctrl+Shift+F8" "run.bp_condition", MenuItem_sub "All Brea~k~points" [MenuItem_new "~E~nable All Breakpoints" "" "run.enable_breakpoints", MenuItem_new "~D~isable All Breakpoints" "" "run.disable_breakpoints", MenuItem_new "~R~emove All Breakpoints" "" "run.remove_breakpoints"], MenuItem_new "Add ~W~atch..." "Ctrl+F7" "run.watch", MenuItem_new "Break When Value ~C~hanges..." "" "run.watchpoint", MenuItem_new "E~v~aluate/Modify..." "Ctrl+F4" "run.evaluate", MenuItem_new "~I~mmediate Window" "Ctrl+Shift+Y" "run.immediate", MenuItem_sub "Debugger Setup" ([MenuItem_new "Debug ~C~onfigurations..." "" "run.configurations", MenuItem_new "~I~nstall Debugger..." "" "run.install_debugger", MenuItem_new "Setup ~G~uide" "" "run.debugger_guide"]), MenuItem_new "~C~all Stack" "Ctrl+F3" "run.stack", MenuItem_separator, MenuItem_sub "Te~s~ts" [MenuItem_new "Run ~A~ll Tests" "Ctrl+; A" "testing.run_all", MenuItem_new "Run Test at ~C~ursor" "Ctrl+; C" "testing.run_at_cursor", MenuItem_new "~D~ebug Test at Cursor" "Ctrl+; Ctrl+C" "testing.debug_at_cursor", MenuItem_new "Run Tests in Current ~F~ile" "Ctrl+; Ctrl+F" "testing.run_file", MenuItem_new "Rerun F~a~iled Tests" "Ctrl+; F" "testing.run_failed", MenuItem_new "Rerun ~L~ast Run" "Ctrl+; L" "testing.run_last", MenuItem_new "~S~top Tests" "" "testing.stop", MenuItem_separator, MenuItem_new "Show Test ~O~utput" "Ctrl+; Ctrl+O" "testing.show_output", MenuItem_new "~R~efresh Tests" "" "testing.refresh", MenuItem_new "~T~esting View" "" "view.testing"], MenuItem_separator, MenuItem_new "C~o~mpile" "Alt+F9" "build.compile", MenuItem_new "~M~ake" "F9" "build.make", MenuItem_new "Bui~l~d All" "" "build.all", MenuItem_new "Stop B~u~ild" "" "build.stop"]), Menu_new "Ter~m~inal" ([MenuItem_new "~N~ew Terminal" "Ctrl+Shift+`" "terminal.new", MenuItem_new "New Terminal With ~P~rofile..." "" "terminal.new_with_profile", MenuItem_new "~S~plit Terminal" "" "terminal.split", MenuItem_new "~K~ill Terminal" "" "terminal.kill", MenuItem_separator, MenuItem_new "Select ~D~efault Profile..." "" "terminal.select_default_profile", MenuItem_new "~C~reate Terminal Profile..." "" "terminal.create_profile", MenuItem_new "D~e~lete Terminal Profile..." "" "terminal.delete_profile", MenuItem_separator, MenuItem_new "~F~ind..." "Ctrl+Shift+F" "terminal.find", MenuItem_new "~P~revious Command" "Ctrl+Up" "terminal.prev_command", MenuItem_new "Ne~x~t Command" "Ctrl+Down" "terminal.next_command", MenuItem_separator, MenuItem_new "~R~un Task..." "" "terminal.task", MenuItem_new "Run ~B~uild Task..." "Ctrl+Shift+B" "terminal.build"]), Menu_new "~A~I" ([MenuItem_new "~C~hat..." "Ctrl+L" "ai.chat", MenuItem_new "~I~nline Edit" "Ctrl+K" "ai.inline", MenuItem_new "~A~gent..." "Ctrl+I" "ai.agent", MenuItem_new "~T~ab Completion" "" "ai.tab", MenuItem_new "~M~odels..." "" "ai.models", MenuItem_new "Model Se~r~vers..." "" "ai.servers", MenuItem_separator, MenuItem_new "Show Thin~k~ing and Steps" "" "chat.thinking", MenuItem_new "Typing Spee~d~..." "" "ai.speed", MenuItem_new "~N~ew Chat" "" "chat.new", MenuItem_new "New Tem~p~orary Chat" "" "chat.temp", MenuItem_new "C~h~ats..." "" "chat.list", MenuItem_new "D~e~lete Chat" "" "chat.delete", MenuItem_separator, MenuItem_new "Agent ~D~emo" "" "agent.demo", MenuItem_new "Res~u~me Agent" "" "agent.resume", MenuItem_new "~S~top Agent" "Esc" "agent.stop"]), Menu_new "~T~ools" ([MenuItem_new "~F~ile Manager" "Ctrl+Alt+F" "tools.file_manager", MenuItem_new "~C~alculator" "" "tools.calculator", MenuItem_new "Show C~l~ipboard" "" "edit.show_clipboard", MenuItem_separator, MenuItem_sub "G~i~t" ([MenuItem_new "Open ~C~hanges" "" "git.diff_file", MenuItem_new "~A~ll Changes" "" "git.diff_all", MenuItem_new "~S~taged Changes" "" "git.diff_staged", MenuItem_separator, MenuItem_new "~H~istory" "" "git.log", MenuItem_new "~F~ile History" "" "git.log_file", MenuItem_new "~W~ho Changed This Line" "" "git.blame", MenuItem_separator, MenuItem_new "Switch ~B~ranch..." "" "git.checkout", MenuItem_new "~P~ull" "" "git.pull", MenuItem_new "P~u~sh" "" "git.push", MenuItem_new "F~e~tch" "" "git.fetch", MenuItem_new "S~t~ash" "" "git.stash", MenuItem_new "P~o~p Stash" "" "git.stash_pop"]), MenuItem_separator, MenuItem_new "~G~rep (Find in Files)..." "Ctrl+Shift+F" "search.files", MenuItem_new "New ~T~erminal" "Ctrl+Shift+`" "terminal.new", MenuItem_new "Command ~P~alette..." "Ctrl+Shift+P" "view.palette"]), Menu_new "~H~elp" ([MenuItem_new "~W~elcome" "" "help.welcome", MenuItem_new "Show All ~C~ommands" "Ctrl+Shift+P" "view.palette", MenuItem_separator, MenuItem_new "C~o~ntents" "F1" "help.contents", MenuItem_new "~I~ndex" "Shift+F1" "help.index", MenuItem_new "~T~opic Search" "Ctrl+F1" "help.topic", MenuItem_separator, MenuItem_new "~L~anguage Guide" "" "help.language", MenuItem_new "Language ~G~uides..." "" "help.guides", MenuItem_new "Download ~A~ll Guides" "" "help.download_all", MenuItem_separator, MenuItem_new "~K~eyboard..." "" "help.keys", MenuItem_new "~V~im Keys..." "" "help.vim", MenuItem_separator, MenuItem_new "~R~eport Issue" "" "help.report_issue", MenuItem_new "A~b~out..." "" "help.about"])]
 
 /// A file this big (or bigger) is read off the UI thread.
 # rs:workbench.rs:1242
@@ -781,11 +817,10 @@ def BIG_FILE -> u64
 def DEMO_CODE -> String
   "fn main() {\n    let name = \"Turbine\";\n    for i in 1..=3 {\n        println!(\"{i}: hello from {name}!\");\n    }\n}\n"
 # --- impl Workbench (rs:workbench.rs:1246) ---
-def Workbench_new borrow files:Array[Path] -> Workbench
-  mut container_arg = files.find_map (fn (f) = remote_parse_container f)
-  mut files: Array[Path] = files.filter (fn (f) = (remote_parse_container f).is_none)
-  (remote_arg, files) = remote_split_args files
-  mut files = files[rs_compat.range_full]
+def Workbench_new borrow files_in:Array[Path] -> Workbench
+  mut container_arg: Option[Path] = None
+  mut remote_arg: Option[(String, Option[Path])] = None
+  mut files: Array[Path] = files_in
   (guide_tx, guide_rx) = channel
   mut wb = Workbench
     theme: Theme_default
@@ -797,7 +832,7 @@ def Workbench_new borrow files:Array[Path] -> Workbench
     overwrite_q: None
     recent_dirs: []
     clipboard: ""
-    size: (80, 25)
+    size: (trunc_i32 80, trunc_i32 25)
     quit: false
     next_id: 1
     message: None
@@ -811,7 +846,7 @@ def Workbench_new borrow files:Array[Path] -> Workbench
     keymap: Keymap.Cua
     from_agent: false
     clipboard_out: None
-    highlighter: turbine_syntax_Highlighter_new
+    highlighter: syntax_lib.Highlighter_new
     hl_pending: 0
     lsp: (Dict {})
     lsp_missing: (Set {})
@@ -887,9 +922,9 @@ def Workbench_new borrow files:Array[Path] -> Workbench
     saves: channel
     saves_pending: 0
     save_failed: (Dict {})
-    asks: asks_Asker_default
+    asks: rs_compat.default_val
     snippet_cache: (Dict {})
-    prefs: settings_Prefs_default
+    prefs: rs_compat.default_val
     save_after_format: None
     theme_before: None
     slider_wake: None
@@ -901,7 +936,7 @@ def Workbench_new borrow files:Array[Path] -> Workbench
     tab_target: None
     open_files: []
     closed_files: []
-    groups: groups_Groups_default
+    groups: rs_compat.default_val
     chat_thinking: None
     chat_wait: None
     chat_thought: ("", None)
@@ -945,22 +980,22 @@ def Workbench_new borrow files:Array[Path] -> Workbench
     socket_path: None
     look_path: None
     shell: (Shell_new (shell_project_of files) (not files.is_empty))
-    find: FindBar_default
-    ex: explorer_ops_ExOps_default
+    find: rs_compat.default_val
+    ex: rs_compat.default_val
     inline: None
-    exts: extensions_ExtState_default
-    session: session_SessionState_default
-    tip: tooltip_TipState_default
+    exts: rs_compat.default_val
+    session: rs_compat.default_val
+    tip: rs_compat.default_val
     docviews: (Dict {})
     ed_menu: None
     window_op: 0
-    gitlines: gitlines_GitLines_default
+    gitlines: rs_compat.default_val
     env_note: (Set {})
     status_menu: None
-    outer: (80, 25)
+    outer: (trunc_i32 80, trunc_i32 25)
     last_input: None
   if let Some(root) = container_arg
-    wb.shell.explorer = crate_views_Explorer_new root
+    wb.shell.explorer = tb_views.Explorer_new root
     wb.shell.explicit_project = true
     wb.container_connect root false files.to_vec
   else
@@ -969,7 +1004,7 @@ def Workbench_new borrow files:Array[Path] -> Workbench
       _tu3 = _if2.unwrap
       mut host = _tu3.0
       mut path = _tu3.1
-      wb.shell.explorer = crate_views_Explorer_waiting (path.unwrap_or_else (fn () = Path "~"))
+      wb.shell.explorer = tb_views.Explorer_waiting (path.unwrap_or_else (fn () = Path "~"))
       wb.shell.explicit_project = true
       wb.remote_connect host path files.to_vec
     else
@@ -977,13 +1012,13 @@ def Workbench_new borrow files:Array[Path] -> Workbench
         if not f.is_dir
           wb.open_path f
   if wb.windows.is_empty
-    wb.new_window Document_new
+    wb.new_window Document_from_str ""
   wb.sync_menu_checks
   wb.term_profiles_look
   wb.note_dos_keys
   wb.apply_user_keys
   spawn fn ()
-    for pid in turbine_services_dos_orphan_debuggers
+    for pid in svc_dos.orphan_debuggers
       libc.kill pid libc.SIGTERM
   wb
 
@@ -999,6 +1034,7 @@ def Workbench_set_keymap inout self:Workbench k:Keymap -> ()
             vim_key w.ed v (KeyEvent_plain (Key.Char "G"))
             vim_key w.ed v (KeyEvent_plain (Key.Char "A"))
           w.vim = Some v
+      _ -> 0
       Keymap.Cua ->
         w.vim = None
         vim_detach w.ed
@@ -1010,7 +1046,7 @@ def Workbench_set_clipboard inout self:Workbench text:String -> ()
 
 def Workbench_bar_at[T] inout self:Workbench i:usize f:Any -> T
   mut id = self.windows[i].win.id
-  mut page = (self.doc_mode id == docview_Mode_Preview) and self.docviews.contains_key id
+  mut page = (self.doc_mode id == Mode.Preview) and self.docviews.contains_key id
   if page
     swap self.windows[i].ed (self.docviews.get_mut id).unwrap.alt
   mut out = f self.windows[i]
@@ -1023,7 +1059,7 @@ def Workbench_ed_menu_open inout self:Workbench p:Point -> bool
   if _opt5.is_none
     return false
   mut w = _opt5.unwrap
-  if (self.docviews.get w.win.id).is_some_and (fn (d) = d.mode != docview_Mode_Source)
+  if (self.docviews.get w.win.id).is_some_and (fn (d) = d.mode != Mode.Source)
     return false
   _opt6 = w.ed.char_at p
   if _opt6.is_none
@@ -1133,7 +1169,7 @@ def Workbench_status_choice inout self:Workbench borrow a:String -> ()
     w.lang_fixed = (not lang.is_empty).then (fn () = lang)
     w.lang_for = None
   elif let Some(e) = a.rs_compat.str_strip_prefix "enc:"
-    mut list = crate_file_dialog_encodings
+    mut list = tb_file_dialog.encodings
     mut enc = (e.parse.ok.and_then (fn (i) = list.get i)).and_then (fn (_, l, _) = turbine_text_encoding_TextEncoding_for_label l)
     mut r = w.ed.doc.reopen_as enc
     w.ed.cursor = w.ed.cursor.rs_compat.min_i64 w.ed.doc.rope.len_chars
@@ -1294,7 +1330,7 @@ def Workbench_desktop borrow self:Workbench -> Rect
   self.layout.editors
 
 def Workbench_status_rows borrow self:Workbench -> i32
-  i32_from self.shell.status_bar
+  rs_compat.if_else self.shell.status_bar 1 0
 
 def Workbench_toggle_zen inout self:Workbench -> ()
   mut d = self.shell.dock
@@ -1372,7 +1408,9 @@ def Workbench_new_window inout self:Workbench doc:Document -> ()
   mut n = trunc_i32 self.windows.length
   mut off = (n * 2) % (d.h / 2).rs_compat.max_i64 1
   mut rect = Rect_new (d.x + off) (d.y + (off / 2)) ((d.w - off).rs_compat.max_i64 20) ((d.h - (off / 2)).rs_compat.max_i64 6)
-  mut title = (doc.path.as_ref.map (fn (p) = p.display)).unwrap_or_else (fn () = doc.title)
+  mut title = doc.title
+  if doc.path.is_some
+    title = doc.path.unwrap
   mut win = Window_new self.next_id title rect
   win.toggle_zoom d
   self.next_id += 1
@@ -1402,11 +1440,10 @@ def Workbench_set_dap_spawner inout self:Workbench f:DapSpawner -> ()
   self.dap_spawn = f
 
 def Workbench_canon borrow p:Path -> Path
-  thread_local_macro static
-  mut MEMO: Map[PathBuf, (PathBuf, Instant)] = Dict {}
+  p
 
 /// The window that shows a special pane ("output", "debug"), made if needed.
-def special_window inout self:Any borrow kind:String -> usize
+def Workbench_special_window inout self:Workbench borrow kind:String -> usize
   if let Some(i) = self.windows.position (fn (w) = w.special == Some kind)
     return i
   mut d = self.desktop
@@ -1414,7 +1451,7 @@ def special_window inout self:Any borrow kind:String -> usize
   mut win = Window_new self.next_id title rect
   win.min_h = 4
   self.next_id += 1
-  mut ed = EditorView_new Document_new
+  mut ed = EditorView_new Document_from_str ""
   ed.line_numbers = false
   mut w = EdWin
     win: win
@@ -1438,7 +1475,7 @@ def special_window inout self:Any borrow kind:String -> usize
   self.renumber
   at
 
-def append_output inout self:Any borrow text:String -> ()
+def Workbench_append_output inout self:Workbench borrow text:String -> ()
   mut i = self.special_window "output"
   mut ed = self.windows[i].ed
   mut r_end = ed.doc.rope.len_chars
@@ -1446,7 +1483,7 @@ def append_output inout self:Any borrow text:String -> ()
   ed.doc.dirty = false
   ed.cursor = ed.doc.rope.len_chars
 
-def show_debug_info inout self:Any -> ()
+def Workbench_show_debug_info inout self:Workbench -> ()
   _opt18 = self.debug
   if _opt18.is_none
     return 0
@@ -1479,11 +1516,11 @@ def show_debug_info inout self:Any -> ()
 /// front file when its language can be debugged; else the editor last
 /// in front that can be (a Makefile in front: the program's source,
 /// not the Makefile); else, in a DOS project, its main source.
-def program_source borrow self:Any -> Option[(Path, String)]
+def Workbench_program_source borrow self:Workbench -> Option[(Path, String)]
   mut debuggable = fn (l:String) = not (rs_compat.matches_pat l)
   mut hdr = fn (p:Path) = (p.extension.and_then (fn (e) = e.to_str)).is_some_and (fn (e) = rs_compat.matches_pat e.to_lower)
-  mut project = ((Some self.shell.explorer.root).filter (fn (r) = r.is_dir and not (Workbench_not_a_project r))).map (fn (r) = Self_canon r)
-  mut in_project = fn (p:Path) = project.as_ref.is_none_or (fn (r) = (Self_canon p).starts_with r)
+  mut project = ((Some self.shell.explorer.root).filter (fn (r) = r.is_dir and not (Workbench_not_a_project r))).map (fn (r) = Workbench_canon r)
+  mut in_project = fn (p:Path) = project.as_ref.is_none_or (fn (r) = (Workbench_canon p).starts_with r)
   mut files: Array[(Path, String)] = (self.windows.rev.filter (fn (w) = w.term.is_none and w.special.is_none)) |> filter_map (fn (w) = Some (w.ed.doc.path?, w.lang.unwrap_or_default))
   mut front = files.first.map (fn (f) = f.0)
   if let Some(f) = files.rs_compat.str_find (fn (p, l) = (debuggable l and not (hdr p)) and in_project p)
@@ -1493,9 +1530,9 @@ def program_source borrow self:Any -> Option[(Path, String)]
   mut lang = rs_compat.if_else (main.extension.is_some_and (fn (e) = (e == "c") or (e == "C"))) "c" "cpp"
   Some (main, lang)
 
-def guess_program borrow self:Any -> Option[(Path, Path, String)]
+def Workbench_guess_program borrow self:Workbench -> Option[(Path, Path, String)]
   (path, lang) = self.program_source?
-  mut root = lsp_project_root path
+  mut root = lsp.project_root path
   _if20 = self.run_config.get root
   if _if20.is_some
     _tu21 = _if20.unwrap
@@ -1504,7 +1541,7 @@ def guess_program borrow self:Any -> Option[(Path, Path, String)]
   mut program = match_expr lang
   Some (root, program, lang)
 
-def arguments_dialog inout self:Any -> ()
+def Workbench_arguments_dialog inout self:Workbench -> ()
   _opt22 = self.guess_program
   if _opt22.is_none
     self.say "Open a file of the program first"
@@ -1516,7 +1553,7 @@ def arguments_dialog inout self:Any -> ()
   mut d = ((Dialog_new "arguments:${root.display}" "Program and Arguments").body (ui_col [(ui_input "program" "~P~rogram to run:" program.display).chars 50, (ui_input "args" "~A~rguments:" args).chars 50])).buttons [ui_button "ok" "O~K~" true, ui_button "cancel" "Cancel" false]
   self.dialog = Some d
 
-def start_debugging inout self:Any stop_on_entry:bool -> ()
+def Workbench_start_debugging inout self:Workbench stop_on_entry:bool -> ()
   if self.start_with_config stop_on_entry
     return 0
   _opt24 = self.guess_program
@@ -1560,14 +1597,14 @@ def start_debugging inout self:Any stop_on_entry:bool -> ()
   self.launch_debugger lang launch
 
 /// Start the language's adapter on a program (built if it had to be).
-def launch_debugger inout self:Any lang:String launch:Launch -> ()
+def Workbench_launch_debugger inout self:Workbench lang:String launch:Launch -> ()
   mut what = launch.program.display
   self.spawn_debugger lang launch what None
 
 /// Find and start the adapter on a thread of its own; `dap_tick` takes
 /// it. `kind`: a launch.json configuration's type (said if there's no
 /// adapter for it).
-def spawn_debugger inout self:Any lang:String launch:Launch what:String kind:Option[String] -> ()
+def Workbench_spawn_debugger inout self:Workbench lang:String launch:Launch what:String kind:Option[String] -> ()
   if self.dap_starting.is_some
     self.say "The debugger is starting already"
     return 0
@@ -1582,7 +1619,7 @@ def spawn_debugger inout self:Any lang:String launch:Launch what:String kind:Opt
   self.dap_starting = Some (lang, what, kind, rx)
 
 /// Each tick: a debugger started in the background, taken.
-def dap_tick inout self:Any -> ()
+def Workbench_dap_tick inout self:Workbench -> ()
   _opt27 = self.dap_starting
   if _opt27.is_none
     return 0
@@ -1605,7 +1642,7 @@ def dap_tick inout self:Any -> ()
       self.say "Debugging $what with ${c.name}"
       self.debug_started c
 
-def debug_started inout self:Any c:DapClient -> ()
+def Workbench_debug_started inout self:Workbench c:DapClient -> ()
   mut c = c
   c.watchpoints = self.dbx.watchpoints
   self.debug = Some (Debug
@@ -1613,11 +1650,12 @@ def debug_started inout self:Any c:DapClient -> ()
     frames: []
     scopes: []
     temp: None)
-  for v in self.dbx.watch_vals
+  for v_in in self.dbx.watch_vals
+    mut v = v_in
     v = None
   self.debug_layout
 
-def debug_command inout self:Any borrow cmd:String -> ()
+def Workbench_debug_command inout self:Workbench borrow cmd:String -> ()
   mut paused = self.debug.as_ref.is_some_and (fn (d) = not d.client.running)
   _m31 = cmd
   match _m31
@@ -1655,7 +1693,7 @@ def debug_command inout self:Any borrow cmd:String -> ()
       if _opt32.is_none
         return 0
       mut w = _opt32.unwrap
-      _opt33 = w.ed.doc.path.map (fn (p) = Self_canon p)
+      _opt33 = w.ed.doc.path.map (fn (p) = Workbench_canon p)
       if _opt33.is_none
         return 0
       mut path = _opt33.unwrap
@@ -1683,7 +1721,7 @@ def debug_command inout self:Any borrow cmd:String -> ()
       if _opt36.is_none
         return 0
       mut w = _opt36.unwrap
-      _opt37 = w.ed.doc.path.map (fn (p) = Self_canon p)
+      _opt37 = w.ed.doc.path.map (fn (p) = Workbench_canon p)
       if _opt37.is_none
         self.say "Save the file first to set breakpoints in it"
         return 0
@@ -1728,7 +1766,7 @@ def debug_command inout self:Any borrow cmd:String -> ()
 
 /// Open a language's guide in a Help window (fetched in the background
 /// the first time, then kept for offline reading).
-def open_guide inout self:Any borrow key:String -> ()
+def Workbench_open_guide inout self:Workbench borrow key:String -> ()
   _opt41 = guides_find key
   if _opt41.is_none
     self.say "No guide for $key"
@@ -1751,11 +1789,11 @@ def open_guide inout self:Any borrow key:String -> ()
 
 /// Show Markdown in a read-only Help window (one per title).
 /// A read-only window of Markdown, rendered.
-def show_help inout self:Any borrow title:String borrow md:String -> ()
+def Workbench_show_help inout self:Workbench borrow title:String borrow md:String -> ()
   self.show_rendered title md None
 
 /// A read-only window of plain text.
-def show_plain inout self:Any borrow title:String borrow md:String -> ()
+def Workbench_show_plain inout self:Workbench borrow title:String borrow md:String -> ()
   mut name = "HELP: $title"
   mut i = match_expr (self.windows.position (fn (w) = (w.special == Some "help") and (w.win.title == name)))
   mut w = self.windows.remove i
@@ -1773,7 +1811,7 @@ def show_plain inout self:Any borrow title:String borrow md:String -> ()
   mut id = w.win.id
   self.preview.previews.remove id
 
-def guides_index inout self:Any -> ()
+def Workbench_guides_index inout self:Workbench -> ()
   mut seen = Set {}
   mut items = []
   mut keys = []
@@ -1784,7 +1822,7 @@ def guides_index inout self:Any -> ()
   mut d = ((Dialog_new ("guides:" + (keys.join "\u{1f}") + "") "Language Guides (√ = kept offline)").body ((ui_list "guides" items 0).activates.lines 18)).buttons [ui_button "ok" "~O~pen" true, ui_button "cancel" "Cancel" false]
   self.dialog = Some d
 
-def update_guides inout self:Any -> ()
+def Workbench_update_guides inout self:Workbench -> ()
   mut done: Array[_] = self.guide_rx.try_iter
   for _for42 in done
     mut key = _for42.0
@@ -1803,23 +1841,23 @@ def update_guides inout self:Any -> ()
         self.show_help title "# $title\n\nThis guide couldn't be fetched:\n\n    $e\n"
 
 /// Connect to the AI models (hearth's hub when it's there).
-pub def start_ai inout self:Any -> ()
+pub def Workbench_start_ai inout self:Workbench -> ()
   if self.ai.is_none
     mut ai = Ai_start self.ai_servers
     ai.thinking = self.chat_thinking
     self.ai = Some ai
 
-pub def set_ai inout self:Any ai:Ai -> ()
+pub def Workbench_set_ai inout self:Workbench ai:Ai -> ()
   self.ai = Some ai
 
-def chat_model borrow self:Any -> Option[Model]
+def Workbench_chat_model borrow self:Workbench -> Option[Model]
   mut models = self.ai.as_ref?.models
   if let Some(name) = self.chat_model
     if let Some(m) = models.rs_compat.str_find (fn (m) = m.name == name)
       return Some m
   ai_pick_chat models
 
-def ask_dialog inout self:Any -> ()
+def Workbench_ask_dialog inout self:Workbench -> ()
   if self.ai.is_none
     self.start_ai
   mut has_sel = self.windows.last.is_some_and (fn (w) = w.ed.selection.is_some)
@@ -1828,7 +1866,7 @@ def ask_dialog inout self:Any -> ()
   self.dialog = Some d
 
 /// The code the question is about: the selection, else lines around the cursor.
-def chat_context borrow self:Any -> String
+def Workbench_chat_context borrow self:Workbench -> String
   _opt44 = self.windows.rev.rs_compat.str_find (fn (w) = w.special.is_none and w.term.is_none)
   if _opt44.is_none
     return ""
@@ -1838,12 +1876,12 @@ def chat_context borrow self:Any -> String
   mut code = match_expr w.ed.selected_text
   "File: $name\n```$lang\n$code\n```"
 
-def ask inout self:Any borrow q:String -> ()
+def Workbench_ask inout self:Workbench borrow q:String -> ()
   self.ask_with q ""
 
 /// Ask, with context the person attached (else the code around the
 /// cursor).
-def ask_with inout self:Any borrow q:String borrow attached:String -> ()
+def Workbench_ask_with inout self:Workbench borrow q:String borrow attached:String -> ()
   mut ctx = rs_compat.if_else attached.trim.is_empty self.chat_context attached
   mut for_model = rs_compat.if_else ctx.trim.is_empty q "$q\n\n$ctx"
   self.chat_turn q for_model
@@ -1851,7 +1889,7 @@ def ask_with inout self:Any borrow q:String borrow attached:String -> ()
 /// Change the chat's log (`f` edits its end): it follows to the new end
 /// only when you aren't selecting and were at the end (its end in view,
 /// or the cursor there); else your cursor, selection and scroll stay.
-def chat_log_edit inout self:Any f:Any -> ()
+def Workbench_chat_log_edit inout self:Workbench f:Any -> ()
   _opt45 = self.windows.iter_mut.rs_compat.str_find (fn (w) = w.special == Some "chat")
   if _opt45.is_none
     return 0
@@ -1873,7 +1911,7 @@ def chat_log_edit inout self:Any f:Any -> ()
   self.chat_present
 
 /// Take the chat's "thinking…" away (its answer is coming, or failed).
-def clear_chat_wait inout self:Any -> ()
+def Workbench_clear_chat_wait inout self:Workbench -> ()
   self.chat_wait_since = None
   _opt46 = self.chat_wait.take
   if _opt46.is_none
@@ -1895,7 +1933,7 @@ def clear_chat_wait inout self:Any -> ()
 /// the setting says: each run of them (its "Thought…" lines and their
 /// quotes, its "▶ look" and "→ ok" lines) folds under its first line,
 /// and what the AI says to you stays.
-def chat_fold_thinking inout self:Any -> ()
+def Workbench_chat_fold_thinking inout self:Workbench -> ()
   mut show = self.chat_show_thinking
   _opt48 = self.windows.iter_mut.rs_compat.str_find (fn (w) = w.special == Some "chat")
   if _opt48.is_none
@@ -1907,20 +1945,21 @@ def chat_fold_thinking inout self:Any -> ()
 
 /// The model's thinking so far, live where the answer will go: its last
 /// few lines in a quote (a stream to watch, not to read back).
-def show_chat_thinking inout self:Any borrow text:String -> ()
+def Workbench_show_chat_thinking inout self:Workbench borrow text:String -> ()
   _opt49 = self.chat_wait
   if _opt49.is_none
     return 0
   mut at = _opt49.unwrap
   at
-  (thought, since) = self.chat_thought
+  mut thought = self.chat_thought.0
+  mut since = self.chat_thought.1
   since.get_or_insert_with rs_compat.now
   thought += text
   self.chat_wait_draw true
 
 /// "thinking" in the chat while the model works, from now on (until
 /// its words or its next step come).
-def chat_wait_start inout self:Any -> ()
+def Workbench_chat_wait_start inout self:Workbench -> ()
   if self.chat_wait.is_some
     return 0
   self.chat_wait = Some ((self.windows.rs_compat.str_find (fn (w) = w.special == Some "chat")).map_or 0 (fn (w) = w.ed.doc.rope.len_chars))
@@ -1930,7 +1969,7 @@ def chat_wait_start inout self:Any -> ()
 /// The "thinking" line, animated: a spinner, dots, the seconds so far,
 /// and the model's thinking (its last lines) under it. Drawn again when
 /// it changes (`force`: now).
-def chat_wait_draw inout self:Any force:bool -> ()
+def Workbench_chat_wait_draw inout self:Workbench force:bool -> ()
   _opt50 = self.chat_wait
   if _opt50.is_none
     return 0
@@ -1957,54 +1996,54 @@ def chat_wait_draw inout self:Any force:bool -> ()
     if at <= r_end
       d.replace at r_end shown r_end
 
-def append_chat inout self:Any borrow text:String -> ()
+def Workbench_append_chat inout self:Workbench borrow text:String -> ()
   mut i = match_expr (self.windows.position (fn (w) = w.special == Some "chat"))
   i
   self.chat_log_edit fn (d)
     mut r_end = d.rope.len_chars
     d.insert r_end text r_end
 
-def agent_dialog inout self:Any -> ()
+def Workbench_agent_dialog inout self:Workbench -> ()
   self.start_ai
   mut d = ((Dialog_new "agent" "Agent: what should I do?").body ((ui_input "task" "~T~ask:" "").chars 60)).buttons [ui_button "ok" "~S~tart" true, ui_button "cancel" "Cancel" false]
   self.dialog = Some d
 
 /// The agent dialog's task (Ctrl+I), or a task from elsewhere: a turn
 /// of the chat.
-def start_agent inout self:Any borrow task:String -> ()
+def Workbench_start_agent inout self:Workbench borrow task:String -> ()
   self.chat_turn task task
 
 /// One message to the AI (`shown` in the log; `for_model` with any
 /// context): it answers, and does what's asked with the IDE's tools,
 /// on screen. One conversation: it remembers earlier messages (a CLI's
 /// session, else the history sent again).
-def chat_turn inout self:Any borrow shown:String borrow for_model:String -> ()
+def Workbench_chat_turn inout self:Workbench borrow shown:String borrow for_model:String -> ()
   self.chat_turn_as shown for_model false
 
 /// The person's message of the turn going on (kept, to go on after a restart).
-def chat_running_user borrow self:Any -> String
+def Workbench_chat_running_user borrow self:Workbench -> String
   ((self.agent.as_ref.map (fn (a) = a.user)).or_else (fn () = self.cli_agent.as_ref.map (fn (r) = r.user))).unwrap_or_default
 
 /// A turn Turbine's restart interrupted goes on: the same conversation
 /// (its CLI session), told to look and carry on.
-def chat_resume_turn inout self:Any user:String -> ()
+def Workbench_chat_resume_turn inout self:Workbench user:String -> ()
   if self.chat_model.is_none
     self.pending_resume = Some user
     return 0
   mut prompt = "Turbine restarted while you were working on this (the person's message: $user). Look at the screen and carry on where you left off; don't redo what's done."
   self.chat_turn_as user prompt true
 
-def chat_turn_as inout self:Any borrow shown:String borrow for_model:String resumed:bool -> ()
+def Workbench_chat_turn_as inout self:Workbench borrow shown:String borrow for_model:String resumed:bool -> ()
   self.chat_turn_start shown for_model (rs_compat.if_else resumed TurnStart.Resumed TurnStart.New)
 
 /// Messages sent while the AI worked go to it once it's done (together).
-def chat_queue_tick inout self:Any -> ()
+def Workbench_chat_queue_tick inout self:Workbench -> ()
   if ((((self.chat_queue.is_empty or self.agent.is_some) or self.cli_agent.is_some) or self.chat.sending.is_some) or self.driver.busy) or self.pending_question.is_some
     return 0
   mut q = (take self.chat_queue).join "\n\n"
   self.chat_turn_start q q TurnStart.Queued
 
-def chat_turn_start inout self:Any borrow shown:String borrow for_model:String how:TurnStart -> ()
+def Workbench_chat_turn_start inout self:Workbench borrow shown:String borrow for_model:String how:TurnStart -> ()
   mut resumed = how == TurnStart.Resumed
   _opt53 = self.chat_model
   if _opt53.is_none
@@ -2041,7 +2080,7 @@ def chat_turn_start inout self:Any borrow shown:String borrow for_model:String h
   mut messages = [json_macro AGENT_PROMPT]
   messages.extend ((self.chat_history.filter (fn (m) = m.role != "system")).map (fn (m) = json_macro m.content))
   messages.push (json_macro for_model)
-  mut id = self.ai.as_mut.unwrap.chat_with_tools model messages crate_tools_openai_tools
+  mut id = self.ai.as_mut.unwrap.chat_with_tools model messages tb_tools.openai_tools
   self.driver.agent_name = "AI (${model.name})"
   self.agent = Some (AgentRun
     model: model
@@ -2055,7 +2094,7 @@ def chat_turn_start inout self:Any borrow shown:String borrow for_model:String h
     user: shown
     answer: "")
 
-def stop_agent inout self:Any borrow why:String -> ()
+def Workbench_stop_agent inout self:Workbench borrow why:String -> ()
   if self.stop_cli_agent why
     return 0
   if self.agent.take.is_some
@@ -2063,7 +2102,7 @@ def stop_agent inout self:Any borrow why:String -> ()
     self.append_chat "\n*(Agent stopped: $why)*\n"
 
 /// The model answered a turn: run its tool calls, or it's done.
-def agent_message inout self:Any id:u64 message:Value -> ()
+def Workbench_agent_message inout self:Workbench id:u64 message:Value -> ()
   _opt54 = self.agent
   if _opt54.is_none
     return 0
@@ -2104,7 +2143,7 @@ def agent_message inout self:Any id:u64 message:Value -> ()
     self.stop_agent "too many steps"
 
 /// Run the next tool call, collect results, and ask the model again.
-def agent_step inout self:Any -> ()
+def Workbench_agent_step inout self:Workbench -> ()
   _opt56 = self.agent
   if _opt56.is_none
     return 0
@@ -2121,7 +2160,7 @@ def agent_step inout self:Any -> ()
     if _opt59.is_none
       return 0
     mut reply = _opt59.unwrap
-    mut text = crate_tools_result_text name reply
+    mut text = tb_tools.result_text name reply
     mut short = rs_compat.if_else (reply["ok"] == true) (rs_compat.if_else ((name == "look") or (name == "read")) "seen" "ok") text
     a.messages.push (json_macro text)
     a.current = None
@@ -2144,7 +2183,7 @@ def agent_step inout self:Any -> ()
     self.agent_run_call call_id name args
     return 0
   (model, msgs) = (a.model, a.messages)
-  mut id = self.ai.as_mut.map (fn (ai) = ai.chat_with_tools model msgs crate_tools_openai_tools)
+  mut id = self.ai.as_mut.map (fn (ai) = ai.chat_with_tools model msgs tb_tools.openai_tools)
   _if62 = (self.agent, id)
   if (_if62[0].is_some) and (_if62[1].is_some)
     mut a = _if62[0].unwrap
@@ -2152,10 +2191,10 @@ def agent_step inout self:Any -> ()
     a.waiting = Some id
   self.chat_wait_start
 
-def agent_run_call inout self:Any call_id:String name:String args:Value -> ()
+def Workbench_agent_run_call inout self:Workbench call_id:String name:String args:Value -> ()
   self.append_chat (cli_run_shown_call name args)
   (tx, rx) = channel
-  _m63 = crate_tools_to_command name args
+  _m63 = tb_tools.to_command name args
   match _m63
     Ok ->
       mut cmd = _m63.unwrap
@@ -2166,7 +2205,7 @@ def agent_run_call inout self:Any call_id:String name:String args:Value -> ()
   if let Some(a) = self.agent
     a.current = Some (call_id, name, rx)
 
-def models_dialog inout self:Any -> ()
+def Workbench_models_dialog inout self:Workbench -> ()
   self.start_ai
   if let Some(a) = self.ai
     a.refresh
@@ -2187,7 +2226,7 @@ def models_dialog inout self:Any -> ()
   self.dialog = Some d
 
 /// Ghost-text completion after typing pauses, and AI answers.
-def update_ai inout self:Any now:Instant -> ()
+def Workbench_update_ai inout self:Workbench now:Instant -> ()
   _opt65 = self.ai
   if _opt65.is_none
     return 0
@@ -2245,23 +2284,23 @@ def update_ai inout self:Any now:Instant -> ()
           self.fim_pending = Some (rid, win, version, cursor)
           continue
         if let Some(w) = self.windows.last_mut
-        if ((w.win.id == win) and (w.ed.doc.version == version)) and (w.ed.cursor == cursor)
-          mut ghost: String = (((text.trim_end.split "\n\n").next ?? "").lines.take 3).join "\n"
-          mut doc = w.ed.doc.rope.slice (0..w.ed.doc.rope.len_chars.rs_compat.min_i64 20000)
-          if not ghost.trim.is_empty and ai_fits_text ghost doc
-            w.ed.ghost = Some ghost
+          if ((w.win.id == win) and (w.ed.doc.version == version)) and (w.ed.cursor == cursor)
+            mut ghost: String = (((text.trim_end.split "\n\n").next ?? "").lines.take 3).join "\n"
+            mut doc = w.ed.doc.rope.slice (0..w.ed.doc.rope.len_chars.rs_compat.min_i64 20000)
+            if not ghost.trim.is_empty and ai_fits_text ghost doc
+              w.ed.ghost = Some ghost
 
 /// Output and Debug along the bottom, code windows above them.
-def debug_layout inout self:Any -> ()
+def Workbench_debug_layout inout self:Workbench -> ()
   mut o = self.special_window "output"
   mut id = self.windows[o].win.id
   self.special_window "debug"
   self.layout_dock
-  self.shell.dock.show (crate_dock_Tab_Pane id)
-  self.shell.dock.show crate_dock_Tab_Debug
+  self.shell.dock.show (Tab.Pane id)
+  self.shell.dock.show Tab.Debug
 
 /// A breakpoint on or off at a line (1-based).
-def toggle_breakpoint inout self:Any path:Path line:u32 -> ()
+def Workbench_toggle_breakpoint inout self:Workbench path:Path line:u32 -> ()
   mut set = (self.breakpoints.entry path).or_default
   if not (set.remove line)
     set.insert line
@@ -2271,12 +2310,12 @@ def toggle_breakpoint inout self:Any path:Path line:u32 -> ()
   if let Some(d) = self.debug
     d.client.set_breakpoints path lines
 
-def clear_exec_line inout self:Any -> ()
+def Workbench_clear_exec_line inout self:Workbench -> ()
   for w in self.windows
     w.ed.exec_line = None
 
 /// Breakpoint marks into editors, and the debugger's events.
-def update_debug inout self:Any -> ()
+def Workbench_update_debug inout self:Workbench -> ()
   for i in 0..self.windows.length
     _opt71 = self.windows[i].ed.breakpoint_click.take
     if _opt71.is_none
@@ -2286,12 +2325,12 @@ def update_debug inout self:Any -> ()
     match _m72
       Some ->
         mut p = _m72.unwrap
-        self.toggle_breakpoint (Self_canon p) ((trunc_u32 line) + 1)
+        self.toggle_breakpoint (Workbench_canon p) ((trunc_u32 line) + 1)
       None -> self.say "Save the file first to set breakpoints in it"
   for w in self.windows
     if w.term.is_some or w.special.is_some
       continue
-    mut path = w.ed.doc.path.as_ref.map (fn (p) = Self_canon p)
+    mut path = w.ed.doc.path.as_ref.map (fn (p) = Workbench_canon p)
     mut want = path.as_ref.and_then (fn (p) = self.breakpoints.get p)
     w.ed.breakpoints = (want.map (fn (s) = s.map (fn (l) = (l as i64) - 1))).unwrap_or_default
     mut opts = path.as_ref.and_then (fn (p) = self.dbx.bp_opts.get p)
@@ -2325,8 +2364,8 @@ def update_debug inout self:Any -> ()
         self.clear_exec_line
         if let Some(f) = top
           if let Some(p) = f.path
-            mut target = Self_canon p
-            _m77 = self.windows.position (fn (w) = w.ed.doc.path.as_ref.is_some_and (fn (q) = Self_canon q == target))
+            mut target = Workbench_canon p
+            _m77 = self.windows.position (fn (w) = w.ed.doc.path.as_ref.is_some_and (fn (q) = Workbench_canon q == target))
             match _m77
               Some ->
                 mut i = _m77.unwrap
@@ -2367,12 +2406,12 @@ def update_debug inout self:Any -> ()
         self.say "Program finished"
         break
 
-pub def set_lsp_spawner inout self:Any f:LspSpawner -> ()
+pub def Workbench_set_lsp_spawner inout self:Workbench f:LspSpawner -> ()
   self.lsp_spawn = f
 
 /// Start servers for open files, keep them in sync, and act on what
 /// they send.
-def update_lsp inout self:Any -> ()
+def Workbench_update_lsp inout self:Workbench -> ()
   mut started = []
   while true
     _wl78 = self.lsp_started.1.try_recv
@@ -2405,14 +2444,14 @@ def update_lsp inout self:Any -> ()
       continue
     mut path = _opt81[0].unwrap
     mut lang = _opt81[1].unwrap
-    key: LspKey = (lang, lsp_project_root path)
+    key: LspKey = (lang, lsp.project_root path)
     if not (self.lsp.contains_key key) and not (self.lsp_missing.contains lang)
       if self.lsp_health.blocked key rs_compat.now
         continue
       if (self.env_checked.get key.1).is_some_and (fn (t) = t.elapsed < rs_compat.Duration_from_millis 500)
         continue
       self.env_checked.insert key.1 rs_compat.now
-      if turbine_services_env_project_env key.1 == turbine_services.env.Env.Loading
+      if turbine_services_env_project_env key.1 == lsp.env.Env.Loading
         if self.env_note.insert key.1
           started.push "Loading ${key.1.display}'s environment (direnv)…"
         continue
@@ -2432,7 +2471,7 @@ def update_lsp inout self:Any -> ()
     mut c = _opt82.unwrap
     mut v = w.ed.doc.version
     if not (c.is_open path)
-      c.did_open path (v as i64) w.ed.doc.rope
+      c.did_open path (v) w.ed.doc.rope
       c.opened_as path w.ed.doc.uid
     elif w.lsp_sent != Some v
       sync_doc c path w.ed.doc
@@ -2455,7 +2494,7 @@ def update_lsp inout self:Any -> ()
     mut e = _for84.1
     self.lsp_event key e
 
-def lsp_event inout self:Any key:LspKey e:LspEvent -> ()
+def Workbench_lsp_event inout self:Workbench key:LspKey e:LspEvent -> ()
   if self.lsp_more_event key e
     return 0
   _m85 = e
@@ -2525,7 +2564,8 @@ def lsp_event inout self:Any key:LspKey e:LspEvent -> ()
       mut lines: Array[String] = (text.lines.filter (fn (l) = not (l.starts_with "```"))).map str_to_string
       mut d = ((Dialog_new "hover" "Topic").body ((ui_list "text" lines 0).lines 20)).buttons [ui_button "ok" "O~K~" true]
       self.dialog = Some d
-    LspEvent.Definition(id, locations) ->
+    LspEvent.Definition(id, locations_in) ->
+      mut locations = locations_in
       _opt89 = self.lsp_requests.remove (key, id)
       if _opt89.is_none
         return 0
@@ -2567,7 +2607,7 @@ def lsp_event inout self:Any key:LspKey e:LspEvent -> ()
       0
 
 /// The active editor's server and the cursor's position for it.
-def lsp_here inout self:Any -> Option[(LspKey, Path, Pos)]
+def Workbench_lsp_here inout self:Workbench -> Option[(LspKey, Path, Pos)]
   mut w = self.windows.last_mut?
   mut key = w.lsp_key?
   mut path = w.ed.doc.path?
@@ -2581,7 +2621,7 @@ def lsp_here inout self:Any -> Option[(LspKey, Path, Pos)]
   mut text = w.ed.doc.line line
   Some (key, path, Pos { line: (trunc_u32 line), character: (lsp_utf16_col text byte) })
 
-def lsp_request inout self:Any what:LspReq -> ()
+def Workbench_lsp_request inout self:Workbench what:LspReq -> ()
   if what == LspReq.Hover
     if let Some(w) = self.windows.last.filter (fn (w) = (w.term.is_none and w.dock.is_none) and w.special.is_none)
       if turbine_services_asm_is_asm w.lang.as_deref w.ed.doc.path.as_deref
@@ -2616,7 +2656,7 @@ def lsp_request inout self:Any what:LspReq -> ()
   self.lsp_requests.insert (key, id) (what, win)
 
 /// Rename the symbol at the cursor everywhere (the language server's edits).
-def lsp_rename inout self:Any borrow new_name:String -> ()
+def Workbench_lsp_rename inout self:Workbench borrow new_name:String -> ()
   _opt96 = self.lsp_here
   if _opt96.is_none
     self.no_server
@@ -2637,7 +2677,7 @@ def lsp_rename inout self:Any borrow new_name:String -> ()
 /// the selection; else it asks) looked up in the language's guide and
 /// Turbine's manual, every section it's in on one page; the language
 /// server's hover too, when there's one.
-def topic_search inout self:Any topic:Option[String] -> ()
+def Workbench_topic_search inout self:Workbench topic:Option[String] -> ()
   mut sel = (self.windows.last.and_then (fn (w) = w.ed.selected_text)).filter (fn (t) = not (t.contains "\n") and (t.length < 80))
   mut topic = ((topic.r_or sel).unwrap_or_else (fn () = self.word_at_cursor)).trim
   if topic.is_empty
@@ -2654,14 +2694,14 @@ def topic_search inout self:Any topic:Option[String] -> ()
   self.guides_fetching += 1
   spawn fn ()
     mut sources: Array[(String, String)] = []
-    if let Some(g) = lang.as_deref.and_then turbine_services_guides_find
+    if let Some(g) = lang.as_deref.and_then svc_guides.find
       if let Ok(md) = turbine_services_guides_guide_markdown g.key false
         sources.push (g.title, md)
     sources.push ("Turbine", MANUAL)
     tx.send ("topic", title, Ok (topic_page title topic sources))
 
 /// The word at the cursor (for Rename's field).
-def word_at_cursor borrow self:Any -> String
+def Workbench_word_at_cursor borrow self:Workbench -> String
   _opt99 = self.windows.last
   if _opt99.is_none
     return ""
@@ -2675,7 +2715,7 @@ def word_at_cursor borrow self:Any -> String
     b += 1
   rope.slice (a..b)
 
-def apply_definition_locations inout self:Any what:LspReq locations:Array[Location] -> ()
+def Workbench_apply_definition_locations inout self:Workbench what:LspReq locations:Array[Location] -> ()
   match what
     LspReq.Peek(m) ->
       mut word = self.word_at_cursor
@@ -2710,7 +2750,7 @@ def apply_definition_locations inout self:Any what:LspReq locations:Array[Locati
 /// Workspace-wide definition fallback when the language server returns
 /// nothing (or isn't running): scans the file's project root for explicit
 /// definitions of the word at the cursor.
-def fallback_definitions borrow self:Any all_tiers:bool -> Array[Location]
+def Workbench_fallback_definitions borrow self:Workbench all_tiers:bool -> Array[Location]
   _opt101 = self.windows.last.filter (fn (w) = (w.term.is_none and w.dock.is_none) and w.special.is_none)
   if _opt101.is_none
     return []
@@ -2719,7 +2759,7 @@ def fallback_definitions borrow self:Any all_tiers:bool -> Array[Location]
   if word.is_empty
     return []
   mut cur_path = w.ed.doc.path
-  mut cur_canon = cur_path.as_deref.map Self_canon
+  mut cur_canon = cur_path.as_deref.map Workbench_canon
   (cur_line, cur_byte) = w.ed.doc.char_to_line_byte w.ed.cursor
   if let Some(line_str) = (w.ed.doc.rope.get_line cur_line).map (fn (l) = l)
     mut is_path_ch = fn (b:u8) = b.is_ascii_alphanumeric or rs_compat.matches_pat b
@@ -2733,7 +2773,7 @@ def fallback_definitions borrow self:Any all_tiers:bool -> Array[Location]
       e += 1
     mut tok = line_str[s:e]
     if tok.contains "/" or tok.contains "."
-      mut root = (cur_path.as_deref.map lsp_project_root).unwrap_or_else (fn () = self.shell.explorer.root)
+      mut root = (cur_path.as_deref.map lsp.project_root).unwrap_or_else (fn () = self.shell.explorer.root)
       mut candidates = []
       if let Some(parent) = cur_path.as_deref.and_then Path_parent
         candidates.push (parent.join tok)
@@ -2761,8 +2801,8 @@ def fallback_definitions borrow self:Any all_tiers:bool -> Array[Location]
         mut col = _tu104.1
         mut start = Pos { line: (trunc_u32 li), character: (lsp_utf16_col line col) }
         hits.push (tier + stub_pen, lsp.Location { path: p, start: start })
-  if turbine_host_fs_local
-    mut root = (cur_path.as_deref.map lsp_project_root).unwrap_or_else (fn () = self.shell.explorer.root)
+  if host_fs.local
+    mut root = (cur_path.as_deref.map lsp.project_root).unwrap_or_else (fn () = self.shell.explorer.root)
     mut stack = [root]
     mut scanned = 0
     while let Some(dir) = stack.pop
@@ -2788,7 +2828,7 @@ def fallback_definitions borrow self:Any all_tiers:bool -> Array[Location]
           continue
         if not ft.is_file
           continue
-        if cur_canon.as_ref.is_some_and (fn (c) = c == Self_canon p)
+        if cur_canon.as_ref.is_some_and (fn (c) = c == Workbench_canon p)
           continue
         if entry.metadata.is_ok_and (fn (m) = m.length > (2 << 20))
           continue
@@ -2824,15 +2864,15 @@ def fallback_definitions borrow self:Any all_tiers:bool -> Array[Location]
 
 /// Apply a rename's edits: open files get them, others open (in the
 /// background) with them, all left unsaved to look over.
-def apply_rename inout self:Any edits:Array[(Path, Array[(Pos, Pos, String)])] -> ()
+def Workbench_apply_rename inout self:Workbench edits:Array[(Path, Array[(Pos, Pos, String)])] -> ()
   mut front = self.windows.last.map (fn (w) = w.win.id)
   mut files = 0
   mut n = 0
   for _for112 in edits
     mut path = _for112.0
     mut list = _for112.1
-    mut want = Self_canon path
-    mut i = match_expr (self.windows.position (fn (w) = w.dock.is_none and w.ed.doc.path.as_ref.is_some_and (fn (q) = Self_canon q == want)))
+    mut want = Workbench_canon path
+    mut i = match_expr (self.windows.position (fn (w) = w.dock.is_none and w.ed.doc.path.as_ref.is_some_and (fn (q) = Workbench_canon q == want)))
     mut ed = self.windows[i].ed
     list.sort_by (fn (a, b) = (b.0.line, b.0.character).cmp (a.0.line, a.0.character))
     mut to_char = fn (ed:EditorView, p:Pos)
@@ -2857,7 +2897,7 @@ def apply_rename inout self:Any edits:Array[(Path, Array[(Pos, Pos, String)])] -
   self.renumber
   self.say (rs_compat.if_else (n == 0) "Nothing to rename here" "Renamed $n places in $files files (save to keep them)")
 
-def start_completion inout self:Any -> ()
+def Workbench_start_completion inout self:Workbench -> ()
   mut snippets = ((self.windows.last.and_then (fn (w) = w.lang)).and_then (fn (l) = self.snippet_cache.get l)).unwrap_or_default
   mut here = self.lsp_here
   if here.is_none and snippets.is_empty
@@ -2890,7 +2930,7 @@ def start_completion inout self:Any -> ()
 
 /// Match the list to what's typed since it opened; close it when the
 /// cursor leaves the word.
-def refilter_completion inout self:Any -> ()
+def Workbench_refilter_completion inout self:Workbench -> ()
   _opt114 = self.completion
   if _opt114.is_none
     return 0
@@ -2923,7 +2963,7 @@ def refilter_completion inout self:Any -> ()
   comp.popup.sel = (sel_label.and_then (fn (l) = shown.position (fn (i) = comp.items[i].label == l))) ?? 0
   comp.shown = shown
 
-def accept_completion inout self:Any i:usize -> ()
+def Workbench_accept_completion inout self:Workbench i:usize -> ()
   _opt116 = self.completion.take
   if _opt116.is_none
     return 0
@@ -2952,8 +2992,8 @@ def accept_completion inout self:Any i:usize -> ()
   w.ed.anchor = None
 
 def apply_lang inout w:EdWin lang:Option[String] auto_close:bool inout learn:Array[String] -> ()
-  w.ed.line_comment = (lang.as_deref.and_then turbine_syntax_line_comment).map str_to_string
-  w.ed.block_comment = (lang.as_deref.and_then turbine_syntax_block_comment).map (fn (a, b) = (a, b))
+  w.ed.line_comment = (lang.as_deref.and_then syntax_lib.line_comment).map str_to_string
+  w.ed.block_comment = (lang.as_deref.and_then syntax_lib.block_comment).map (fn (a, b) = (a, b))
   w.ed.pairs = (turbine_syntax_auto_pairs (lang.as_deref ?? "text")).to_vec
   w.ed.auto_close = auto_close
   w.ed.colon_indents = rs_compat.matches_pat lang.as_deref
@@ -2983,7 +3023,7 @@ def apply_analysis inout w:EdWin version:u64 lines:Option[Array[LineSpans]] stru
 
 /// Detect languages, send changed documents to the highlighter, and
 /// take its answers.
-def update_highlights inout self:Any -> ()
+def Workbench_update_highlights inout self:Workbench -> ()
   mut learn: Array[String] = []
   mut auto_close = self.prefs.auto_close
   for w in self.windows
@@ -3037,20 +3077,20 @@ def update_highlights inout self:Any -> ()
   self.poll_asks
 
 /// Put text on Turbine's clipboard and the system's.
-def copy inout self:Any text:String -> ()
+def Workbench_copy inout self:Workbench text:String -> ()
   if text.is_empty
     return 0
   self.clipboard_out = Some text
   self.clipboard = text
 
 /// A terminal window running the user's shell (or `argv`).
-def new_terminal inout self:Any argv:Array[String] -> ()
+def Workbench_new_terminal inout self:Workbench argv:Array[String] -> ()
   self.new_terminal_with argv [] None false
 
 /// A terminal running `argv` (empty: the login shell), with these
 /// variables, in `cwd` (else the project's folder); `shell`: argv is a
 /// shell, to get Turbine's integration.
-def new_terminal_with inout self:Any argv:Array[String] extra_env:Array[(String, String)] cwd:Option[Path] shell:bool -> ()
+def Workbench_new_terminal_with inout self:Workbench argv:Array[String] extra_env:Array[(String, String)] cwd:Option[Path] shell:bool -> ()
   mut closes = argv.is_empty or shell
   mut d = self.desktop
   mut h = (((d.h * 2) / 5).rs_compat.max_i64 8).rs_compat.min_i64 d.h
@@ -3067,7 +3107,7 @@ def new_terminal_with inout self:Any argv:Array[String] extra_env:Array[(String,
     _ -> 0
   env.extend extra_env
   mut root = cwd ?? root
-  mut host = turbine_host_current
+  mut host = host_lib.current
   mut view = rs_compat.if_else host.is_local (TerminalView_new (Spawn
     argv: argv
     env: env
@@ -3082,7 +3122,7 @@ def new_terminal_with inout self:Any argv:Array[String] extra_env:Array[(String,
   mut id = win.id
   self.windows.push (EdWin
     win: win
-    ed: (EditorView_new Document_new)
+    ed: (EditorView_new Document_from_str "")
     vim: None
     term: (Some view)
     term_text: ""
@@ -3100,24 +3140,24 @@ def new_terminal_with inout self:Any argv:Array[String] extra_env:Array[(String,
     self.term_profiles.close_on_exit.insert id rs_compat.now
   self.renumber
 
-def open_path inout self:Any borrow p:Path -> ()
+def Workbench_open_path inout self:Workbench borrow p:Path -> ()
   mut whole = 0
-  mut p = rs_compat.if_else (p.is_relative and turbine_host_current.is_local) whole.as_path p
+  mut p = rs_compat.if_else (p.is_relative and host_lib.current.is_local) whole.as_path p
   if self.remote.connecting
     return self.remote.queue p
   if workspace_is_workspace_file p
     return self.open_workspace p
-  if not turbine_host_fs_local
+  if not host_fs.local
     return self.open_remote p
-  if (not turbine_host_current.is_local and not p.exists) and turbine_host_fs_exists p
+  if (not host_lib.current.is_local and not p.exists) and turbine_host_fs_exists p
     return self.open_remote p
   if not p.exists
-    mut d = Document_new
+    mut d = Document_from_str ""
     d.path = Some p.to_path_buf
     self.new_window d
     self.say "New file ${p.display}"
     return 0
-  _m122 = crate_filekind_classify p
+  _m122 = tb_filekind.classify p
   match _m122
     Kind.Text ->
       0
@@ -3130,7 +3170,7 @@ def open_path inout self:Any borrow p:Path -> ()
         self.open_image p
         return 0
     _ ->
-      _m123 = crate_filekind_open_outside p
+      _m123 = tb_filekind.open_outside p
       match _m123
         Ok ->
           _mb124 = _m123.unwrap
@@ -3143,7 +3183,7 @@ def open_path inout self:Any borrow p:Path -> ()
 
 /// Open a file as text, whatever it is. A big one is read off the UI
 /// thread: its window says it's loading (read-only) until it's in.
-def open_text inout self:Any borrow p:Path -> ()
+def Workbench_open_text inout self:Workbench borrow p:Path -> ()
   mut size = ((metadata p).map (fn (m) = m.length)) ?? 0
   if size >= BIG_FILE
     mut name = (p.file_name.map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_default
@@ -3176,7 +3216,7 @@ def open_text inout self:Any borrow p:Path -> ()
 
 /// Open a file on another host: a window that says it's loading, then
 /// what the file turns out to be (read in the background).
-def open_remote inout self:Any borrow p:Path -> ()
+def Workbench_open_remote inout self:Workbench borrow p:Path -> ()
   mut name = (p.file_name.map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_default
   if ((((self.windows.length == 1) and self.windows[0].ed.doc.path.is_none) and not self.windows[0].ed.doc.dirty) and self.windows[0].special.is_none) and self.windows[0].term.is_none
     self.windows.clear
@@ -3193,7 +3233,7 @@ def open_remote inout self:Any borrow p:Path -> ()
 
 /// Each tick: big files read in the background, put in their windows
 /// (at the line asked for meanwhile).
-def loading_tick inout self:Any -> ()
+def Workbench_loading_tick inout self:Workbench -> ()
   while true
     _wl126 = self.remote_opened.1.try_recv
     if _wl126.is_none
@@ -3252,27 +3292,23 @@ def loading_tick inout self:Any -> ()
         self.renumber
         self.say "Can't open ${path.display}: $e"
 
-def sync_menu_checks inout self:Any -> ()
+def Workbench_sync_menu_checks inout self:Workbench -> ()
   (ln, rtl) = (self.windows.last.map (fn (w) = (w.ed.line_numbers, w.ed.base_rtl == Some true))) ?? (true, false)
   mut tab = self.tab_complete
   mut d = self.shell.dock
   mut on = [("view.line_numbers", ln), ("view.rtl", rtl), ("ai.tab", tab), ("view.sidebar", d.left.visible), ("view.panel", d.bottom.visible), ("view.secondary", d.right.visible), ("view.editor_tabs", d.editor_tabs), ("view.breadcrumbs", d.breadcrumbs), ("view.minimap", self.shell.minimap ?? self.theme.style.icons), ("view.sticky_scroll", self.shell.sticky_scroll), ("selection.column", self.windows.last.is_some_and (fn (w) = w.ed.column_mode)), ("view.wrap", self.shell.word_wrap), ("view.whitespace", self.shell.show_whitespace), ("view.status_bar", self.shell.status_bar), ("view.full_screen", self.shell.full_screen), ("view.zen", self.shell.zen.is_some)]
-  mut host = turbine_host_current
+  mut host = host_lib.current
   mut usable = [("remote.reopen_in_container", host.is_local), ("remote.rebuild_container", rs_compat.matches_pat host), ("remote.reopen_locally", not host.is_local)]
   for m in self.menubar.menus
-    m.for_each_item_mut fn (it)
-      _if133 = on.rs_compat.str_find (fn (c, _) = c == it.command)
-      if _if133.is_some
-        _tu134 = _if133.unwrap
-        mut v = _tu134.1
-        it.checked = Some v
-      _if135 = usable.rs_compat.str_find (fn (c, _) = c == it.command)
-      if _if135.is_some
-        _tu136 = _if135.unwrap
-        mut v = _tu136.1
-        it.enabled = v
+    for it in m.items
+      for pair in on
+        if pair.0 == it.command
+          it.checked = Some pair.1
+      for pair in usable
+        if pair.0 == it.command
+          it.enabled = pair.1
 
-pub def run_command inout self:Any borrow cmd:String -> ()
+pub def Workbench_run_command inout self:Workbench borrow cmd:String -> ()
   if (cmd.starts_with "terminal." or cmd.starts_with "view.panel") or cmd.starts_with "view.terminal"
     self.editor_area_keys = false
   if self.shell_command cmd
@@ -3283,7 +3319,7 @@ pub def run_command inout self:Any borrow cmd:String -> ()
   mut desk = self.desktop
   _m137 = cmd
   match _m137
-    "file.new" -> self.new_window Document_new
+    "file.new" -> self.new_window Document_from_str ""
     "options.keyboard_shortcuts" -> self.open_keys_editor
     "terminal.copy" ->
       mut clip = self.clipboard
@@ -3408,8 +3444,8 @@ pub def run_command inout self:Any borrow cmd:String -> ()
         mut n = w.ed.doc.line_ending.name
         self.say "Line ends: $n (saved as such)"
     "edit.language" ->
-      mut names: Array[String] = turbine_syntax.BUILTIN.map (fn (b) = b.0)
-      for n in turbine_syntax_grammars_known
+      mut names: Array[String] = syntax_lib.BUILTIN.map (fn (b) = b.0)
+      for n in syntax_grammars.known
         if not (names.contains n)
           names.push n
       names.sort
@@ -3431,8 +3467,8 @@ pub def run_command inout self:Any borrow cmd:String -> ()
         self.say "Save or undo the changes first: reopening reads the file again"
         return 0
       mut cur = w.ed.doc.encoding
-      mut items: Array[String] = crate_file_dialog_encodings.map (fn (n, _, _) = n)
-      mut sel = (crate_file_dialog_encodings.position (fn (_, l, b) = (TextEncoding_for_label l == Some cur) and (b == w.ed.doc.bom))) ?? 0
+      mut items: Array[String] = tb_file_dialog.encodings.map (fn (n, _, _) = n)
+      mut sel = (tb_file_dialog.encodings.position (fn (_, l, b) = (TextEncoding_for_label l == Some cur) and (b == w.ed.doc.bom))) ?? 0
       if not save
         items.insert 0 "Detect it"
         sel += 1
@@ -3445,7 +3481,7 @@ pub def run_command inout self:Any borrow cmd:String -> ()
       self.dialog = Some d
     "help.language" ->
       mut lang = (self.windows.rev.rs_compat.str_find (fn (w) = w.special.is_none and w.term.is_none)).and_then (fn (w) = w.lang)
-      _m143 = lang.filter (fn (l) = (turbine_services_guides_find l).is_some)
+      _m143 = lang.filter (fn (l) = (svc_guides.find l).is_some)
       match _m143
         Some ->
           mut l = _m143.unwrap
@@ -3520,7 +3556,7 @@ pub def run_command inout self:Any borrow cmd:String -> ()
       if cmd == "run.install_debugger"
         self.offer_debugger lang
       else
-        mut label = turbine_syntax_label lang
+        mut label = syntax_lib.label lang
         self.show_help "Debugging $label" (turbine_services_debuggers_guide lang)
     "file.new_project" -> self.new_project_page
     _ ->
@@ -3613,7 +3649,7 @@ pub def run_command inout self:Any borrow cmd:String -> ()
         if not w.win.zoomed
           w.win.toggle_zoom desk
     "window.cascade" ->
-      for _for149 in self.windows.iter_mut.enumerate
+      for _for149 in self.windows.enumerate
         mut i = _for149.0
         mut w = _for149.1
         mut o = trunc_i32 i
@@ -3690,14 +3726,14 @@ pub def run_command inout self:Any borrow cmd:String -> ()
       self.say "$other: not available yet"
   self.sync_menu_checks
 
-def tile inout self:Any -> ()
+def Workbench_tile inout self:Workbench -> ()
   mut d = self.desktop
   mut n = trunc_i32 self.windows.length
   if n == 0
     return 0
   mut cols = trunc_i32 (n as f64).sqrt.ceil
   mut rows = ((n + cols) - 1) / cols
-  for _for150 in self.windows.iter_mut.enumerate
+  for _for150 in self.windows.enumerate
     mut i = _for150.0
     mut w = _for150.1
     mut i = trunc_i32 i
@@ -3709,7 +3745,7 @@ def tile inout self:Any -> ()
     w.win.zoomed = false
     w.win.rect = Rect_new x0 y0 (x1 - x0) (y1 - y0)
 
-def save inout self:Any ask:bool -> ()
+def Workbench_save inout self:Workbench ask:bool -> ()
   _opt151 = self.windows.last
   if _opt151.is_none
     return 0
@@ -3732,14 +3768,14 @@ def save inout self:Any ask:bool -> ()
   (trim, newline) = (self.prefs.trim_on_save, self.prefs.final_newline)
   mut w = self.windows.last_mut.unwrap
   prepare_save w.ed trim newline
-  if w.ed.doc.path.as_ref.is_some_and (fn (p) = p.extension.is_some_and (fn (e) = e == "code-snippets") or p.starts_with snippets_user_dir)
+  if w.ed.doc.path.as_ref.is_some_and (fn (p) = p.extension.is_some_and (fn (e) = e == "code-snippets") or p.starts_with wb_snippets.user_dir)
     self.snippet_cache.clear
   mut id = w.win.id
   self.write_off_thread id true
 
 /// Save one window's file, quietly (trimmed and ended as the settings
 /// say), without asking for a name; written off the UI thread.
-def save_window inout self:Any id:u32 -> ()
+def Workbench_save_window inout self:Workbench id:u32 -> ()
   if self.save_after_format.is_some_and (fn (w, _) = w == id)
     self.save_after_format = None
   (trim, newline) = (self.prefs.trim_on_save, self.prefs.final_newline)
@@ -3749,7 +3785,7 @@ def save_window inout self:Any id:u32 -> ()
 
 /// Write a window's document in the background; `say`: tell how it
 /// went when it's done (an explicit save), else only a failure.
-def write_off_thread inout self:Any id:u32 say:bool -> ()
+def Workbench_write_off_thread inout self:Workbench id:u32 say:bool -> ()
   self.notebook_to_doc id
   _opt152 = self.windows.rs_compat.str_find (fn (w) = w.win.id == id)
   if _opt152.is_none
@@ -3766,12 +3802,12 @@ def write_off_thread inout self:Any id:u32 say:bool -> ()
   mut tx = self.saves.0
   self.saves_pending += 1
   spawn fn ()
-    mut r = (((path.parent.filter (fn (d) = not d.as_os_str.is_empty)).map_or (Ok ) turbine_host_fs_create_dir_all).and_then (fn (_) = turbine_host_fs_write path bytes)).map_err (fn (e) = e)
+    mut r = (((path.parent.filter (fn (d) = not d.as_os_str.is_empty)).map_or (Ok ) host_fs.create_dir_all).and_then (fn (_) = turbine_host_fs_write path bytes)).map_err (fn (e) = e)
     tx.send (id, mark, version, say, r)
 
 /// Writes that finished: their text counts as saved; a failure is told,
 /// and auto save leaves that text be until it changes.
-def poll_saves inout self:Any -> ()
+def Workbench_poll_saves inout self:Workbench -> ()
   while true
     _wl155 = self.saves.1.try_recv
     if _wl155.is_none
@@ -3805,19 +3841,19 @@ def poll_saves inout self:Any -> ()
         mut msg = "Save failed: $e"
         self.say msg
 
-def open_dialog inout self:Any dir:Path -> ()
+def Workbench_open_dialog inout self:Workbench dir:Path -> ()
   self.file_dialog false (Some dir) "" (None, LineEnding.Lf)
 
 /// Open the Open (`save` false) or Save As dialog.
-def file_dialog inout self:Any save:bool dir:Option[Path] borrow name:String fmt:(Option[(TextEncoding, bool)], LineEnding) -> ()
+def Workbench_file_dialog inout self:Workbench save:bool dir:Option[Path] borrow name:String fmt:(Option[(TextEncoding, bool)], LineEnding) -> ()
   mut cur = self.windows.last.and_then (fn (w) = w.ed.doc.path)
   mut dir = (((dir.or_else (fn () = cur.as_ref.and_then (fn (p) = p.parent.map Path_to_path_buf))).or_else (fn () = self.recent_dirs.first)).or_else (fn () = current_dir.ok)).unwrap_or_else (fn () = Path "/")
-  mut project = (cur.as_deref.map turbine_services_lsp_project_root).or_else (fn () = current_dir.ok)
+  mut project = (cur.as_deref.map lsp.project_root).or_else (fn () = current_dir.ok)
   (f, d) = FileDialog_new save dir name project self.recent_dirs fmt.0 fmt.1
   self.file_dlg = Some f
   self.dialog = Some d
 
-def remember_dir inout self:Any borrow p:Path -> ()
+def Workbench_remember_dir inout self:Workbench borrow p:Path -> ()
   if let Some(d) = p.parent
     self.recent_dirs.retain (fn (x) = x != d)
     self.recent_dirs.insert 0 d.to_path_buf
@@ -3825,7 +3861,7 @@ def remember_dir inout self:Any borrow p:Path -> ()
 
 /// The file dialog reacting to its controls changing or a row picked.
 /// Returns true when the dialog should close and `finish` with OK.
-def file_dialog_event inout self:Any borrow r:DialogResult -> bool
+def Workbench_file_dialog_event inout self:Workbench borrow r:DialogResult -> bool
   _opt160 = (self.file_dlg, self.dialog)
   if (_opt160[0].is_none) or (_opt160[1].is_none)
     return false
@@ -3864,7 +3900,7 @@ def file_dialog_event inout self:Any borrow r:DialogResult -> bool
   false
 
 /// OK in the file dialog: open, or save (asking before replacing).
-def finish_file_dialog inout self:Any overwrite_ok:bool -> ()
+def Workbench_finish_file_dialog inout self:Workbench overwrite_ok:bool -> ()
   _opt164 = (self.file_dlg.as_ref, self.dialog.as_ref)
   if (_opt164[0].is_none) or (_opt164[1].is_none)
     return 0
@@ -3921,7 +3957,7 @@ def finish_file_dialog inout self:Any overwrite_ok:bool -> ()
     self.say msg
 
 /// What a dialog's key, click or paste did.
-def dialog_result inout self:Any r:DialogResult -> ()
+def Workbench_dialog_result inout self:Workbench r:DialogResult -> ()
   if self.overwrite_q.as_ref.is_some_and (fn (q) = q.kind.starts_with "setting:")
     _m168 = r
     match _m168
@@ -3995,20 +4031,21 @@ def dialog_result inout self:Any r:DialogResult -> ()
       mut d = self.dialog.take.unwrap
       mut ok = d.controls.find_map (fn (p) = match_expr p.control)
       self.finish_dialog d (Some (ok.unwrap_or_else (fn () = "ok")))
+    _ -> 0
 
 /// The dialog on top: the overwrite question, else the dialog.
-def top_dialog inout self:Any -> Option[Dialog]
+def Workbench_top_dialog inout self:Workbench -> Option[Dialog]
   if self.overwrite_q.is_some
     self.overwrite_q.as_mut
   else
     self.dialog.as_mut
 
-def unsaved_dialog inout self:Any borrow then:String -> ()
+def Workbench_unsaved_dialog inout self:Workbench borrow then:String -> ()
   mut name = ((self.windows.rev.rs_compat.str_find (fn (w) = w.ed.doc.dirty)).map (fn (w) = w.ed.doc.title)).unwrap_or_default
   mut d = ((Dialog_new "unsaved:$then" "Unsaved Changes").body (ui_label "$name has unsaved changes.")).buttons [ui_button "save" "~S~ave" true, ui_button "discard" "~D~on't Save" false, ui_button "cancel" "Cancel" false]
   self.dialog = Some d
 
-def unsaved_many_dialog inout self:Any borrow ids:Array[u32] -> ()
+def Workbench_unsaved_many_dialog inout self:Workbench borrow ids:Array[u32] -> ()
   mut names: Array[String] = (ids |> filter_map (fn (id) = self.windows.rs_compat.str_find (fn (w) = (w.win.id == id) and w.ed.doc.dirty))).map (fn (w) = w.ed.doc.title)
   if names.is_empty
     return 0
@@ -4018,7 +4055,7 @@ def unsaved_many_dialog inout self:Any borrow ids:Array[u32] -> ()
   mut d = ((Dialog_new "unsaved_many:$csv" "Unsaved Changes").body (ui_label body)).buttons [ui_button "save_all" save_label true, ui_button "discard" "~D~on't Save" false, ui_button "cancel" "Cancel" false]
   self.dialog = Some d
 
-def finish_dialog inout self:Any d:Dialog button:Option[String] -> ()
+def Workbench_finish_dialog inout self:Workbench d:Dialog button:Option[String] -> ()
   _opt175 = button
   if _opt175.is_none
     return 0
@@ -4048,11 +4085,11 @@ def finish_dialog inout self:Any d:Dialog button:Option[String] -> ()
     _m178 = b
     match _m178
       "app" ->
-        if let Err(e) = crate_filekind_open_outside p
+        if let Err(e) = tb_filekind.open_outside p
           self.say "Can't open ${p.display}: $e"
       "hex" ->
         mut name = (p.file_name.map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_default
-        self.show_plain "$name (hex)" (crate_filekind_hex_dump p)
+        self.show_plain "$name (hex)" (tb_filekind.hex_dump p)
       "text" -> self.open_text p
       _ ->
         0
@@ -4060,7 +4097,7 @@ def finish_dialog inout self:Any d:Dialog button:Option[String] -> ()
   if let Some(rest) = kind.rs_compat.str_strip_prefix "encoding:"
     mut save = rest == "save"
     mut i = (d.selected_index "enc") ?? 0
-    mut list = crate_file_dialog_encodings
+    mut list = tb_file_dialog.encodings
     _opt179 = self.windows.iter_mut.rev.rs_compat.str_find (fn (w) = w.term.is_none and w.special.is_none)
     if _opt179.is_none
       return 0
@@ -4289,7 +4326,7 @@ def finish_dialog inout self:Any d:Dialog button:Option[String] -> ()
 /// or any other key or click pauses it. True when the input was used
 /// for that (not to go on to the app). Once paused, the keys are the
 /// person's again (AI > Resume Agent lets it go on).
-def human_input inout self:Any borrow ev:Event -> bool
+def Workbench_human_input inout self:Workbench borrow ev:Event -> bool
   if not self.ai_working
     return false
   mut paused = self.driver.paused
@@ -4366,7 +4403,7 @@ def human_input inout self:Any borrow ev:Event -> bool
       if self.debug_view_shown and self.shell.debug_view.area.contains m.pos
         false
     Event.Key(k) ->
-      if (self.shell.focus == Focus.View crate_dock_Tab_Debug) and rs_compat.matches_pat k.key
+      if (self.shell.focus == Focus.View Tab.Debug) and rs_compat.matches_pat k.key
         false
     Event.Key(_) ->
       if not (rs_compat.matches_pat ev) and not (rs_compat.matches_pat ev)
@@ -4375,16 +4412,16 @@ def human_input inout self:Any borrow ev:Event -> bool
     _ -> false
 
 /// The Run and Debug view is shown (in a side bar or the panel).
-def debug_view_shown borrow self:Any -> bool
-  [Side.Left, Side.Bottom, Side.Right].any (fn (s) = (self.shell.dock.part s).current == Some crate_dock_Tab_Debug)
+def Workbench_debug_view_shown borrow self:Workbench -> bool
+  [Side.Left, Side.Bottom, Side.Right].any (fn (s) = (self.shell.dock.part s).current == Some Tab.Debug)
 
 /// The AI is at work in this chat (thinking, or driving the IDE).
-def ai_working borrow self:Any -> bool
+def Workbench_ai_working borrow self:Workbench -> bool
   (self.agent.is_some or self.cli_agent.is_some) or self.driver.busy
 
 /// The person takes the IDE back: the AI waits (its next action doesn't
 /// run) until the lock is clicked again.
-def agent_pause inout self:Any -> ()
+def Workbench_agent_pause inout self:Workbench -> ()
   self.agent_hold = Some (AgentHold
     last: rs_compat.now
     held: true
@@ -4394,35 +4431,35 @@ def agent_pause inout self:Any -> ()
   self.say "${self.driver.agent_name} paused: the IDE is yours - click the lock to let it go on"
 
 /// The lock's text, while the AI works (its tooltip says more).
-def lock_label borrow self:Any icons:bool -> Option[String]
+def Workbench_lock_label borrow self:Workbench icons:bool -> Option[String]
   if not self.ai_working
     return None
   (icon, text) = match_expr (self.driver.paused, icons)
   Some "$icon $text"
 
 /// The lock's tooltip.
-def lock_tip borrow self:Any -> String
+def Workbench_lock_tip borrow self:Workbench -> String
   if self.driver.paused
     "The AI is paused: the IDE is yours to use.\nClick to let the AI go on. Esc stops it."
   else
     "The AI is working the IDE: keys and clicks outside the AI chat are locked (the chat is always yours).\nClick to pause the AI and use the IDE; click again to let it go on. Esc stops it."
 
 /// The lock: a button at the editors' lower right.
-def lock_rect borrow self:Any -> Option[Rect]
+def Workbench_lock_rect borrow self:Workbench -> Option[Rect]
   mut label = (self.lock_label false)?
   mut d = self.desktop
   mut w = ((trunc_i32 (str_width label)) + 4).rs_compat.min_i64 d.w
   Some (Rect_new (((d.right - 2) - w).rs_compat.max_i64 d.x) (d.bottom - 4) w 3)
 
 /// Stop, left of the lock.
-def ai_stop_rect borrow self:Any -> Option[Rect]
+def Workbench_ai_stop_rect borrow self:Workbench -> Option[Rect]
   mut lock = self.lock_rect?
   mut d = self.desktop
   mut w = (trunc_i32 (str_width AI_STOP)) + 4
   (((lock.x - 1) - w) >= d.x).then (fn () = Rect_new ((lock.x - 1) - w) lock.y w 3)
 
 /// "Back to AI", above the lock, once the person has looked away.
-def ai_back_rect borrow self:Any -> Option[Rect]
+def Workbench_ai_back_rect borrow self:Workbench -> Option[Rect]
   if not self.ai_view_left
     return None
   mut lock = self.lock_rect?
@@ -4431,7 +4468,7 @@ def ai_back_rect borrow self:Any -> Option[Rect]
   Some (Rect_new ((lock.right - w).rs_compat.max_i64 d.x) ((lock.y - 3).rs_compat.max_i64 d.y) w 3)
 
 /// The view goes back to where the AI works, and follows it again.
-def ai_view_back inout self:Any -> ()
+def Workbench_ai_view_back inout self:Workbench -> ()
   self.ai_view_left = false
   if let Some(id) = self.ai_window
     self.activate_window_id id
@@ -4439,16 +4476,16 @@ def ai_view_back inout self:Any -> ()
     w.ed.ensure_cursor_visible
 
 /// After the AI's action: where it works now, its typing marked.
-def ai_note_window inout self:Any -> ()
+def Workbench_ai_note_window inout self:Workbench -> ()
   if let Some(w) = self.windows.rev.rs_compat.str_find (fn (w) = (w.special != Some "chat") and w.dock.is_none)
     self.ai_window = Some w.win.id
 
 /// The AI reading the front window: its view sweeps through it.
-def ai_read_start inout self:Any -> ()
+def Workbench_ai_read_start inout self:Workbench -> ()
   if let Some(w) = self.windows.rev.rs_compat.str_find (fn (w) = (w.special != Some "chat") and w.term.is_none)
     self.ai_reading = Some (w.win.id, rs_compat.now)
 
-def ai_read_tick inout self:Any now:Instant -> ()
+def Workbench_ai_read_tick inout self:Workbench now:Instant -> ()
   _opt192 = self.ai_reading
   if _opt192.is_none
     return 0
@@ -4476,7 +4513,7 @@ def ai_read_tick inout self:Any now:Instant -> ()
     if not left
       ed.ensure_cursor_visible
 
-def draw_lock borrow self:Any inout c:Canvas borrow theme:Theme -> ()
+def Workbench_draw_lock borrow self:Workbench inout c:Canvas borrow theme:Theme -> ()
   _opt195 = (self.lock_rect, self.lock_label theme.style.icons)
   if (_opt195[0].is_none) or (_opt195[1].is_none)
     return 0
@@ -4488,24 +4525,24 @@ def draw_lock borrow self:Any inout c:Canvas borrow theme:Theme -> ()
   mut st = Style_new fg bg
   st.attrs.bold = true
   c.fill r " " st
-  turbine_ui_frame_draw_frame c r turbine_ui_theme_DOUBLE st
+  turbine_ui_frame_draw_frame c r DOUBLE st
   mut x = r.x + ((r.w - (trunc_i32 (str_width label))) / 2)
   c.r_print (x.rs_compat.max_i64 (r.x + 1)) (r.y + 1) label st
   if let Some(b) = self.ai_stop_rect
     mut ss = Style_new vga.WHITE vga.RED
     ss.attrs.bold = true
     c.fill b " " ss
-    turbine_ui_frame_draw_frame c b turbine_ui_theme_SINGLE ss
+    turbine_ui_frame_draw_frame c b SINGLE ss
     c.r_print (b.x + 2) (b.y + 1) AI_STOP ss
   if let Some(b) = self.ai_back_rect
     mut bs = Style_new vga.BLACK vga.LIGHT_CYAN
     bs.attrs.bold = true
     c.fill b " " bs
-    turbine_ui_frame_draw_frame c b turbine_ui_theme_SINGLE bs
+    turbine_ui_frame_draw_frame c b SINGLE bs
     c.r_print (b.x + 2) (b.y + 1) AI_BACK bs
 
 /// A paused agent goes on: where it was working comes back to the front.
-def agent_go_on inout self:Any -> ()
+def Workbench_agent_go_on inout self:Workbench -> ()
   self.driver.paused = false
   if let Some(h) = self.agent_hold.take
     if let Some(id) = h.front
@@ -4517,7 +4554,7 @@ def agent_go_on inout self:Any -> ()
 
 /// The person quiet a moment (and nothing of theirs open, a dialog or
 /// menu): the agent they paused by typing or clicking goes on.
-def agent_hold_tick inout self:Any now:Instant -> ()
+def Workbench_agent_hold_tick inout self:Workbench now:Instant -> ()
   if not self.ai_working
     self.ai_view_left = false
   if not self.driver.busy or not self.driver.paused
@@ -4533,13 +4570,13 @@ def agent_hold_tick inout self:Any now:Instant -> ()
   self.agent_go_on
   self.say "${self.driver.agent_name} goes on"
 
-def dispatch inout self:Any ev:Event -> ()
+def Workbench_dispatch inout self:Workbench ev:Event -> ()
   self.tip_event ev
   _m197 = ev
   match _m197
     Event.Resize(w, h) ->
       mut old = self.desktop
-      self.size = (w, h)
+      self.size = (trunc_i32 w, trunc_i32 h)
       self.menubar.width = self.menus_width
       mut d = self.desktop
       for win in self.windows
@@ -4573,8 +4610,11 @@ def dispatch inout self:Any ev:Event -> ()
           None -> w.ed.insert_text s
     Event.Focus(_) ->
       0
+    Event.ScrollTouch(_, _) ->
+      0
+      0
 
-def key inout self:Any k:KeyEvent -> ()
+def Workbench_key inout self:Workbench k:KeyEvent -> ()
   if k.kind == KeyKind.Release
     if self.dialog.is_none and not self.menubar.is_open
       if let Some(t) = self.windows.last_mut.and_then (fn (w) = w.term.as_mut)
@@ -4669,7 +4709,7 @@ def key inout self:Any k:KeyEvent -> ()
 
 /// A window you can see: on the desktop, or docked in a part that's
 /// shown with its tab current.
-def window_showing borrow self:Any borrow w:EdWin -> bool
+def Workbench_window_showing borrow self:Workbench borrow w:EdWin -> bool
   _opt209 = w.dock
   if _opt209.is_none
     return true
@@ -4678,12 +4718,12 @@ def window_showing borrow self:Any borrow w:EdWin -> bool
     return false
   mut id = (self.term_split.get w.win.id) ?? w.win.id
   mut p = self.shell.dock.part side
-  p.visible and (p.current == Some (crate_dock_Tab_Pane id))
+  p.visible and (p.current == Some (Tab.Pane id))
 
 /// The text field that has the keys, when one does: the palette's, the
 /// shortcuts editor's, the AI box, Find's, the inline AI prompt,
 /// Search's, the commit message, the Problems filter.
-def focused_text_field inout self:Any -> Option[dyn TextEdit]
+def Workbench_focused_text_field inout self:Workbench -> Option[dyn TextEdit]
   if self.shell.palette.is_some
     return self.shell.palette.as_mut.map (fn (p) = p.input as dyn TextEdit)
   if self.keys_ed.is_some
@@ -4707,7 +4747,7 @@ def focused_text_field inout self:Any -> Option[dyn TextEdit]
 /// paste into a dialog's field. True when it was one of those.
 /// Reindent Lines (Vim's `=` for any keymap): the selected lines, else
 /// the whole file, indented as the language wants, as one edit.
-def reindent_lines inout self:Any -> ()
+def Workbench_reindent_lines inout self:Workbench -> ()
   _opt211 = self.windows.last.filter (fn (w) = w.term.is_none and w.special.is_none)
   if _opt211.is_none
     return 0
@@ -4717,7 +4757,7 @@ def reindent_lines inout self:Any -> ()
   mut changed = self.reindent_range l1 l2 true
   self.say (rs_compat.if_else (changed == 0) "Already indented as it should be" ("Reindented $changed line" + (rs_compat.if_else (changed == 1) "" "s") + ""))
 
-def auto_close_off_for_test inout self:Any -> ()
+def Workbench_auto_close_off_for_test inout self:Workbench -> ()
   self.prefs.auto_close = false
 
 /// The indent to reindent with: the file's own when it's indented
@@ -4725,7 +4765,7 @@ def auto_close_off_for_test inout self:Any -> ()
 /// lines stepping in a level at a time), else the settings' (Tab Size,
 /// Insert Spaces). A messy file (as an AI typed it) doesn't decide.
 def reindent_unit borrow text:String -> String
-  (size, spaces, _) = turbine_ui_editor_indentation
+  (size, spaces, _) = (4, true, true)
   mut default = rs_compat.if_else spaces (" ".rs_compat.str_repeat size) "\t"
   mut lines: Array[String] = (text.lines.filter (fn (l) = not l.trim.is_empty)).take 2000
   mut tabs = (lines.filter (fn (l) = l.starts_with "\t")).count
@@ -4747,7 +4787,7 @@ def reindent_unit borrow text:String -> String
 
 /// Lines l1..=l2 of the front editor indented as its language wants, as
 /// one edit (`drop_selection`: the selection goes). How many changed.
-def reindent_range inout self:Any l1:usize l2:usize drop_selection:bool -> usize
+def Workbench_reindent_range inout self:Workbench l1:usize l2:usize drop_selection:bool -> usize
   _opt213 = self.windows.last_mut.filter (fn (w) = w.term.is_none and w.special.is_none)
   if _opt213.is_none
     return 0
@@ -4788,7 +4828,7 @@ def reindent_range inout self:Any l1:usize l2:usize drop_selection:bool -> usize
 
 /// Enter at the end of a line you were writing: that line indented as
 /// the language wants first (a `}` typed at the wrong level steps back).
-def reindent_on_enter inout self:Any borrow k:KeyEvent -> ()
+def Workbench_reindent_on_enter inout self:Workbench borrow k:KeyEvent -> ()
   if ((((not self.auto_reindent or not (k.is Key.Enter Mods.NONE)) or self.top_dialog.is_some) or self.menubar.is_open) or self.completion.is_some) or (self.shell.focus != Focus.Editors)
     return 0
   _opt215 = self.windows.last.filter (fn (w) = (w.term.is_none and w.special.is_none) and (w.lang.as_deref != Some "make"))
@@ -4813,10 +4853,10 @@ def reindent_on_enter inout self:Any borrow k:KeyEvent -> ()
   self.reindent_range line line false
 
 /// Ctrl+`c` in the text field with the keys (the field menu's).
-def run_field_key inout self:Any c:String -> ()
+def Workbench_run_field_key inout self:Workbench c:String -> ()
   self.field_clipboard_key (KeyEvent_new (Key.Char c) Mods.CTRL)
 
-def field_clipboard_key inout self:Any borrow k:KeyEvent -> bool
+def Workbench_field_clipboard_key inout self:Workbench borrow k:KeyEvent -> bool
   mut ch = fn (c:String) = (k.mods.ctrl and not k.mods.alt) and rs_compat.matches_pat k.key
   mut copy = ch "c" or k.is Key.Insert Mods.CTRL
   mut cut = ch "x" or k.is Key.Delete Mods.SHIFT
@@ -4853,7 +4893,7 @@ def field_clipboard_key inout self:Any borrow k:KeyEvent -> bool
     self.chat_after_edit
   true
 
-def key_inner inout self:Any k:KeyEvent -> ()
+def Workbench_key_inner inout self:Workbench k:KeyEvent -> ()
   if ((((k.key == Key.Esc) and (k.kind != KeyKind.Release)) and self.dialog.is_none) and (self.shell.focus == Focus.Editors)) and self.windows.last.is_some_and (fn (w) = self.is_tip_window w.win.id)
     mut id = self.windows.last.map (fn (w) = w.win.id)
     self.close_tip_windows None
@@ -4943,8 +4983,8 @@ def key_inner inout self:Any k:KeyEvent -> ()
     session.vi.clip_get = Some (fn () = Some have)
     mut lang = w.lang.unwrap_or_default
     mut unit = Self_reindent_unit w.ed.doc.rope
-    session.indent = rs_compat.if_else (unit == "\t") (turbine_vi_text_Indent { mode: turbine_vi_text_IndentMode_Tabs, size: turbine_ui_editor_tab_width }) (turbine_vi_text_Indent { mode: turbine_vi_text_IndentMode_Spaces, size: unit.length })
-    session.ex.line_comment = w.ed.line_comment.or_else (fn () = (turbine_syntax_line_comment lang).map str_to_string)
+    session.indent = rs_compat.if_else (unit == "\t") (turbine_vi_text_Indent { mode: IndentMode.Tabs, size: 4 }) (turbine_vi_text_Indent { mode: IndentMode.Spaces, size: unit.length })
+    session.ex.line_comment = w.ed.line_comment.or_else (fn () = (syntax_lib.line_comment lang).map str_to_string)
     session.ex.reindent = Some (rs_compat.default_new (fn (t:String, a:usize, b:usize) = turbine_syntax_reindent_levels lang t a b (rs_compat.Duration_from_millis 800)))
     mut out = vim_key w.ed session k
     session.vi.clip_set = None
@@ -4969,7 +5009,7 @@ def key_inner inout self:Any k:KeyEvent -> ()
   if k.mods.alt and not k.mods.ctrl
     match k.key
       Key.Char(c @ "1"..="9") ->
-        mut n = (c as i64) - ("1" as i64)
+        mut n = (rs_compat.u8_byte c 0) - 49
         if n < self.windows.length
           mut w = self.windows.remove n
           self.windows.push w
@@ -5002,7 +5042,7 @@ def key_inner inout self:Any k:KeyEvent -> ()
     self.clipboard = clip
 
 /// What vim's ex commands ask of Turbine: files and windows.
-def vim_actions inout self:Any actions:Array[ExAction] -> ()
+def Workbench_vim_actions inout self:Workbench actions:Array[ExAction] -> ()
   mut split: Option[bool] = None
   for a in actions
     _m219 = a
@@ -5055,7 +5095,7 @@ def vim_actions inout self:Any actions:Array[ExAction] -> ()
           self.say "E32: No file name"
           return 0
         mut path = _opt222.unwrap
-        mut doc = rs_compat.if_else (turbine_host_fs_exists path) (match_expr (Document_open path)) (Document_new)
+        mut doc = rs_compat.if_else (turbine_host_fs_exists path) (match_expr (Document_open path)) (Document_from_str "")
         mut msg = "\"${path.display}\" ${doc.len_lines} lines, ${doc.encoding.name}"
         w.win.title = path.display
         w.ed = EditorView_new doc
@@ -5083,7 +5123,7 @@ def vim_actions inout self:Any actions:Array[ExAction] -> ()
   self.sync_menu_checks
 
 /// Ctrl-W commands.
-def vim_window inout self:Any borrow c:String -> ()
+def Workbench_vim_window inout self:Workbench borrow c:String -> ()
   _m224 = c
   match _m224
     "next" -> self.run_command "window.next"
@@ -5098,7 +5138,7 @@ def vim_window inout self:Any borrow c:String -> ()
       self.focus_direction dir
 
 /// Focus the nearest window to the left/right/above/below.
-def focus_direction inout self:Any borrow dir:String -> ()
+def Workbench_focus_direction inout self:Workbench borrow dir:String -> ()
   _opt225 = self.windows.last.map (fn (w) = w.win.rect.center)
   if _opt225.is_none
     return 0
@@ -5118,7 +5158,7 @@ def focus_direction inout self:Any borrow dir:String -> ()
     self.renumber
 
 /// Put the two top windows side by side (vertical) or stacked.
-def arrange_split inout self:Any vertical:bool -> ()
+def Workbench_arrange_split inout self:Workbench vertical:bool -> ()
   mut n = self.windows.length
   if n < 2
     return 0
@@ -5129,7 +5169,7 @@ def arrange_split inout self:Any vertical:bool -> ()
   self.windows[n - 1].win.zoomed = false
   self.windows[n - 1].win.rect = b
 
-def mouse inout self:Any m:MouseEvent -> ()
+def Workbench_mouse inout self:Workbench m:MouseEvent -> ()
   turbine_ui_frame_set_pointer (Some (m.pos.x, m.pos.y))
   if self.dialog.is_none and (self.chat_popup_mouse m or self.chat_box_mouse m)
     return 0
@@ -5143,7 +5183,7 @@ def mouse inout self:Any m:MouseEvent -> ()
   if click and self.windows.last.is_some_and (fn (w) = rs_compat.matches_pat w.special and w.ed.selection.is_none)
     self.follow_link
 
-def mouse_inner inout self:Any m:MouseEvent -> ()
+def Workbench_mouse_inner inout self:Workbench m:MouseEvent -> ()
   mut screen = self.screen
   mut desk = self.desktop
   if (self.keys_editor_mouse m or self.notes_mouse m) or (self.dialog.is_none and self.merge_mouse m)
@@ -5370,7 +5410,7 @@ def mouse_inner inout self:Any m:MouseEvent -> ()
     _ ->
       0
 
-pub def tree borrow self:Any -> Node
+pub def Workbench_tree borrow self:Workbench -> Node
   mut screen = self.screen
   mut root = Node_new "workbench" "application" "Turbine" screen
   mut bar = Node_new "menubar" "menubar" "Menu" (Rect_new 0 0 screen.w 1)
@@ -5472,7 +5512,7 @@ pub def tree borrow self:Any -> Node
   root.child sb
 
 /// One line on what has focus: for agents after each action.
-def focus_summary borrow self:Any -> String
+def Workbench_focus_summary borrow self:Workbench -> String
   if let Some(d) = self.dialog
     mut f = ((d.controls.get d.focus).map (fn (c) = "${c.control.role} " + (c.control.id ?? "") + "")).unwrap_or_default
     return "dialog \"${d.title}\" is open (focus: $f)"
@@ -5492,12 +5532,12 @@ def focus_summary borrow self:Any -> String
       "$kind \"${w.win.title}\" has focus, cursor at line ${l + 1} col ${c + 1} of ${w.ed.doc.len_lines} lines" + (rs_compat.if_else w.ed.doc.dirty ", unsaved changes" "") + ""
 
 /// Queue the steps that click a widget like a person would.
-def queue_click inout self:Any borrow target:String -> ()
+def Workbench_queue_click inout self:Workbench borrow target:String -> ()
   self.driver.queue.push_back (Step.MoveToTarget target)
   self.driver.queue.push_back (Step.Press Button.Left)
   self.driver.queue.push_back (Step.Release Button.Left)
 
-def queue_menu inout self:Any borrow path:String -> ()
+def Workbench_queue_menu inout self:Workbench borrow path:String -> ()
   mut parts: Array[String] = ((path.split "/").map str_trim).filter (fn (s) = not s.is_empty)
   _if256 = parts.split_first
   if _if256.is_some
@@ -5508,17 +5548,17 @@ def queue_menu inout self:Any borrow path:String -> ()
     for p in rest
       self.queue_click "menuitem:$p"
 
-def queue_type inout self:Any borrow text:String -> ()
+def Workbench_queue_type inout self:Workbench borrow text:String -> ()
   mut lines = text.contains "\n"
   if lines
     self.driver.queue.push_back (Step.Command "edit.typing_from_here")
   mut editor = ((self.dialog.is_none and (self.keymap != Keymap.Vim)) and (self.shell.focus != Focus.Chat)) and self.windows.last.is_some_and (fn (w) = ((w.term.is_none and w.special.is_none) and w.vim.is_none) and w.dock.is_none)
-  mut steps = rs_compat.if_else editor (crate_agent_human_steps text) (crate_agent_plain_steps text)
+  mut steps = rs_compat.if_else editor (tb_agent.human_steps text) (tb_agent.plain_steps text)
   self.driver.queue.extend steps
   if lines
     self.driver.queue.push_back (Step.Command "edit.reindent_typed")
 
-def queue_demo inout self:Any -> ()
+def Workbench_queue_demo inout self:Workbench -> ()
   self.driver.agent_name = "Demo agent"
   self.queue_menu "File/New Text File"
   self.driver.queue.push_back (Step.Pause (rs_compat.Duration_from_millis 300))
@@ -5530,7 +5570,7 @@ def queue_demo inout self:Any -> ()
   self.queue_click "button:OK"
 
 /// Handle one automation request. Actions reply when they finish.
-pub def request inout self:Any cmd:Value reply:Sender[Value] -> ()
+pub def Workbench_request inout self:Workbench cmd:Value reply:Sender[Value] -> ()
   mut name = ((cmd.get "cmd").and_then Value_as_str) ?? ""
   if self.hold_socket_command name cmd reply
     return 0
@@ -5637,12 +5677,12 @@ def as_agent[R] inout self:Any f:Any -> R
 
 /// Where the person scrolled the windows to, while they look away from
 /// the AI: its typing doesn't pull them back.
-def ai_view_kept borrow self:Any -> Array[(u32, usize, usize)]
+def Workbench_ai_view_kept borrow self:Workbench -> Array[(u32, usize, usize)]
   if not self.ai_view_left
     return []
   (self.windows.filter (fn (w) = w.term.is_none)).map (fn (w) = (w.win.id, w.ed.scroll_y, w.ed.scroll_x))
 
-def ai_view_keep inout self:Any kept:Array[(u32, usize, usize)] -> ()
+def Workbench_ai_view_keep inout self:Workbench kept:Array[(u32, usize, usize)] -> ()
   for _for262 in kept
     mut id = _for262.0
     mut y = _for262.1
@@ -5652,7 +5692,7 @@ def ai_view_keep inout self:Any kept:Array[(u32, usize, usize)] -> ()
       w.ed.scroll_x = x
 
 /// The lines the AI's typing went over, marked (in an AI's turn).
-def ai_mark_typing inout self:Any before:Option[(u32, usize)] -> ()
+def Workbench_ai_mark_typing inout self:Workbench before:Option[(u32, usize)] -> ()
   if self.agent.is_none and self.cli_agent.is_none
     return 0
   _opt263 = before
@@ -5670,10 +5710,10 @@ def ai_mark_typing inout self:Any before:Option[(u32, usize)] -> ()
   for l in r_from.rs_compat.min_i64 to..=r_from.rs_compat.max_i64 to
     w.ed.agent_marks.insert l now
 
-def apply_driver inout self:Any outs:Array[Output] -> ()
+def Workbench_apply_driver inout self:Workbench outs:Array[Output] -> ()
   self.as_agent (fn (wb) = wb.apply_driver_now outs)
 
-def apply_driver_now inout self:Any outs:Array[Output] -> ()
+def Workbench_apply_driver_now inout self:Workbench outs:Array[Output] -> ()
   for o in outs
     _m266 = o
     match _m266
@@ -5713,7 +5753,7 @@ def apply_driver_now inout self:Any outs:Array[Output] -> ()
         tx.send v
 
 /// Drop the rest of the current action and report the error.
-def fail_queue inout self:Any err:String -> ()
+def Workbench_fail_queue inout self:Workbench err:String -> ()
   while let Some(s) = self.driver.queue.pop_front
     match s
       Step.Reply(tx, _) ->
@@ -5731,11 +5771,18 @@ def Workbench_client_area borrow self:Workbench -> Rect
 
 def Workbench_frame_event inout self:Workbench ev:Event -> ()
   mut tr = self.title_rows
-  mut ev = match_expr ev
-  self.event_inner ev
+  if tr == 0
+    self.event_inner ev
+    return 0
+  match ev
+    Event.Resize(w, h) ->
+      self.outer = (w, h)
+      self.event_inner (Event.Resize w (h - tr))
+    _ ->
+      self.event_inner ev
 
 def Workbench_title_rows borrow self:Workbench -> i32
-  i32_from (self.decorated and self.shell.title_row)
+  rs_compat.if_else (self.decorated and self.shell.title_row) 1 0
 
 def Workbench_decorated borrow self:Workbench -> bool
   self.shell.own_title_bar and self.app_window
@@ -5781,9 +5828,6 @@ def Workbench_event_inner inout self:Workbench ev:Event -> ()
       if self.tip_mouse m
         return 0
     _ -> 0
-  if rs_compat.matches_pat ev
-    self.tip_event ev
-    return 0
   if self.human_input ev
     return 0
   mut working = (self.agent.is_some or self.cli_agent.is_some) or self.driver.busy
@@ -5989,7 +6033,7 @@ impl App for Workbench
       surf.cursor_blink = inner.cursor_blink
       surf.images = inner.images.map (fn (im) = Picture { rect: (Rect_new im.rect.x (im.rect.y + tr) im.rect.w im.rect.h), clip: (Rect_new im.clip.x (im.clip.y + tr) im.clip.w im.clip.h), path: im.path })
       self.draw_title_row surf
-    self.slider_wake = turbine_ui_frame_take_slider_wake
+    self.slider_wake = ui_frame.take_slider_wake
   def should_quit borrow self -> bool
     self.quit
   def take_clipboard inout self -> Option[String]
@@ -5997,7 +6041,7 @@ impl App for Workbench
 
 # --- impl Workbench (rs:workbench.rs:8010) ---
 def Workbench_render_client inout self:Workbench inout surf:Surface -> ()
-  turbine_ui_cut_clear
+  ui_cut.clear
   mut shape = match_expr self.shell.cursor_style
   for w in self.windows
     w.ed.insert_shape = shape
@@ -6028,7 +6072,7 @@ def Workbench_render_client inout self:Workbench inout surf:Surface -> ()
   mut ai_follow = self.ai_working and not self.ai_view_left
   mut looked_away = self.ai_working and self.ai_view_left
   mut ai_cursor = (self.ai_working and (self.shell.focus != Focus.Editors)).then_some theme.scheme.agent_pointer
-  for _for279 in self.windows.iter_mut.enumerate
+  for _for279 in self.windows.enumerate
     mut i = _for279.0
     mut w = _for279.1
     if w.dock.is_some
@@ -6114,7 +6158,7 @@ def Workbench_render_client inout self:Workbench inout surf:Surface -> ()
     if let Some(t) = w.term
       return match_expr t.error
     (l, col) = w.ed.cursor_line_col
-    mut lang = (w.lang.as_deref.map (fn (l) = ((turbine_syntax.BUILTIN.rs_compat.str_find (fn (n, _) = n == l)).map (fn (_, label) = label)).unwrap_or_else (fn () = l))).unwrap_or_else (fn () = "Text")
+    mut lang = (w.lang.as_deref.map (fn (l) = ((syntax_lib.BUILTIN.rs_compat.str_find (fn (n, _) = n == l)).map (fn (_, label) = label)).unwrap_or_else (fn () = l))).unwrap_or_else (fn () = "Text")
     if self.theme.style.dos_status
       return "${l + 1}:${col + 1}"
     mut file = self.windows.last.and_then (fn (w) = w.ed.doc.path.as_deref)
@@ -6127,42 +6171,43 @@ def Workbench_render_client inout self:Workbench inout surf:Surface -> ()
   self.status.width_hint = self.size.0
   self.status.left.clear
   self.status.right.clear
-  if let Some(r) = self.remote_item
-    self.status.left.push r
-  if let Some(w) = self.windows.last.filter (fn (w) = w.term.is_none)
-    mut icons = self.theme.style.icons
-    mut branch = self.shell.scm.branch_of w.ed.doc.path.as_deref
-    if not branch.is_empty
-      self.status.left.push ("" + (rs_compat.if_else icons "\u{e725}" "⎇") + " $branch", "view.scm", "Branch $branch: Source Control")
-    (e, wn) = self.shell.problem_count
-    self.status.left.push ("■ $e ▲ $wn", "view.problems", "Errors and warnings: the Problems panel")
-    _if284 = vim_line
-    if _if284.is_some
-      _tu285 = _if284.unwrap
-      mut mode = _tu285.0
-      self.status.right.push (mode, "", "Vim's mode")
-    (l, col) = w.ed.cursor_line_col
-    self.status.right.push ("Ln ${l + 1}, Col ${col + 1}", "search.goto", "Go to Line (Ctrl+G)")
-    _if286 = w.ed.selection
-    if _if286.is_some
-      _tu287 = _if286.unwrap
-      mut a = _tu287.0
-      mut b = _tu287.1
-      self.status.right.push ("(${b - a} selected)", "", "Characters selected")
-    self.status.right.push (w.ed.doc.encoding.name, "file.reopen_encoding", "Reopen with Encoding")
-    self.status.right.push (w.ed.doc.line_ending.name, "file.line_ending", "Change the line ends (LF or CRLF)")
-    mut lang = (w.lang.as_deref.map turbine_syntax_label).unwrap_or_else (fn () = "Plain Text")
-    self.status.right.push (lang, "edit.language", "Change Language Mode")
-    if w.vim.is_none
-      self.status.right.push (rs_compat.if_else w.ed.overwrite "OVR" "INS", "", "Typing inserts (Insert switches to typing over)")
+  if not self.theme.style.dos_status
+    if let Some(r) = self.remote_item
+      self.status.left.push r
+    if let Some(w) = self.windows.last.filter (fn (w) = w.term.is_none)
+      mut icons = self.theme.style.icons
+      mut branch = self.shell.scm.branch_of w.ed.doc.path.as_deref
+      if not branch.is_empty
+        self.status.left.push ("" + (rs_compat.if_else icons "\u{e725}" "⎇") + " $branch", "view.scm", "Branch $branch: Source Control")
+      (e, wn) = self.shell.problem_count
+      self.status.left.push ("■ $e ▲ $wn", "view.problems", "Errors and warnings: the Problems panel")
+      _if284 = vim_line
+      if _if284.is_some
+        _tu285 = _if284.unwrap
+        mut mode = _tu285.0
+        self.status.right.push (mode, "", "Vim's mode")
+      (l, col) = w.ed.cursor_line_col
+      self.status.right.push ("Ln ${l + 1}, Col ${col + 1}", "search.goto", "Go to Line (Ctrl+G)")
+      _if286 = w.ed.selection
+      if _if286.is_some
+        _tu287 = _if286.unwrap
+        mut a = _tu287.0
+        mut b = _tu287.1
+        self.status.right.push ("(${b - a} selected)", "", "Characters selected")
+      self.status.right.push (w.ed.doc.encoding.name, "file.reopen_encoding", "Reopen with Encoding")
+      self.status.right.push (w.ed.doc.line_ending.name, "file.line_ending", "Change the line ends (LF or CRLF)")
+      mut lang = (w.lang.as_deref.map syntax_lib.label).unwrap_or_else (fn () = "Plain Text")
+      self.status.right.push (lang, "edit.language", "Change Language Mode")
+      if w.vim.is_none
+        self.status.right.push (rs_compat.if_else w.ed.overwrite "OVR" "INS", "", "Typing inserts (Insert switches to typing over)")
+    if let Some(t) = self.testing_item
+      self.status.left.push t
+    mut bell = self.bell_item
+    self.status.right.push bell
   mut cmdline = vim_line.and_then (fn (_, c) = c)
-  self.status.message = rs_compat.if_else self.ai_working (Some (rs_compat.if_else self.driver.paused "⏸ ${self.driver.agent_name} paused - click the lock to go on, Esc stops" "🔒 ${self.driver.agent_name} works - click the lock to pause, Esc stops")) (rs_compat.if_else cmdline.is_some (Some line) (rs_compat.if_else self.message.is_some (Some m) (((self.windows.last.filter (fn (w) = w.term.is_none)).and_then (fn (w) = w.ed.diagnostic_at_cursor)).map (fn (d) = "" + (rs_compat.if_else (d.severity == 1) "■ Error:" (rs_compat.if_else (d.severity == 2) "■ Warning:" "■")) + " ${d.message}"))))
-  if let Some(t) = self.testing_item
-    self.status.left.push t
-  mut bell = self.bell_item
-  self.status.right.push bell
+  self.status.message = rs_compat.if_else self.ai_working (Some (rs_compat.if_else self.driver.paused "⏸ ${self.driver.agent_name} paused - click the lock to go on, Esc stops" "🔒 ${self.driver.agent_name} works - click the lock to pause, Esc stops")) (rs_compat.if_else cmdline.is_some cmdline (rs_compat.if_else self.message.is_some (self.message.map (fn (x) = x.0)) (((self.windows.last.filter (fn (w) = w.term.is_none)).and_then (fn (w) = w.ed.diagnostic_at_cursor)).map (fn (d) = "" + (rs_compat.if_else (d.severity == 1) "■ Error:" (rs_compat.if_else (d.severity == 2) "■ Warning:" "■")) + " ${d.message}"))))
   if (self.status_rows > 0) or cmdline.is_some
-    self.status.draw c theme (Rect_new 0 (self.size.1 - 1) self.size.0 1)
+    self.status.draw c theme.scheme (Rect_new 0 (self.size.1 - 1) self.size.0 1)
   self.draw_notes c theme
   if let Some(v) = (self.windows.last.and_then (fn (w) = w.vim.as_ref)).filter (fn (_) = self.dialog.is_none)
     (choices, pick) = v.command_choices
@@ -6193,7 +6238,7 @@ def Workbench_render_client inout self:Workbench inout surf:Surface -> ()
     _tu290 = _if289.unwrap
     mut col = _tu290.1.unwrap
     if self.dialog.is_none and not self.driver.busy
-      c.set_cursor (Point_new (1 + (trunc_i32 col)) (self.size.1 - 1)) turbine_ui_CursorShape_Bar
+      c.set_cursor (Point_new (1 + (trunc_i32 col)) (self.size.1 - 1)) CursorShape.Bar
   self.menubar.width = self.menus_width
   self.menubar.draw c theme screen
   self.draw_top_items c theme
@@ -6408,7 +6453,7 @@ def vim_help_md -> String
       mut k = _for301.0
       mut what = _for301.1
       md += "| ${md_key k} | " + (what.replace ["|", "\\|"]) + " |\n"
-  for _for302 in turbine_vi_vi_Vi_help
+  for _for302 in vi_vi.Vi_help
     mut section = _for302.0
     mut keys = _for302.1
     mut title = (section.rs_compat.str_strip_prefix "vi: ") ?? section
@@ -6615,8 +6660,8 @@ test "the_welcome_page_starts_things"
 /// language_coverage --nocapture).
 test "language_coverage"
   mut index = (((read_dir ((var "HOME").unwrap + "/.cache/turbine")).ok.and_then (fn (rd) = (rd.flatten.map (fn (e) = e.path)).rs_compat.str_find (fn (p) = p.extension.is_some_and (fn (e) = e == "index")))).and_then (fn (p) = (read_to_string p).ok)).unwrap_or_default
-  mut langs = turbine_syntax_grammars_known
-  for _for306 in turbine_syntax.BUILTIN
+  mut langs = syntax_grammars.known
+  for _for306 in syntax_lib.BUILTIN
     mut l = _for306.0
     if not (langs.any (fn (x) = x == l))
       langs.push l
@@ -6695,7 +6740,8 @@ test "file_dialog_opens_and_saves_as"
   d.set_value "fname" (dir.join "out.txt").display
   for p in d.controls
     match p.control
-      Control.Combo(id, selected) ->
+      Control.Combo(id, selected_m) ->
+        mut selected = selected_m
         selected = rs_compat.if_else (id == "encoding") 4 1
       _ -> 0
   keys wb ["Enter"]
@@ -6970,7 +7016,7 @@ test "explorer_opens_files_from_the_keyboard_and_the_agent"
   mut (dir, wb) = project "explorer"
   wait_until wb "the explorer listing" (fn (wb) = wb.shell.explorer.list.rows.length >= 4)
   keys wb ["Ctrl+Shift+E"]
-  assert_eq wb.shell.focus (Focus.View crate_dock_Tab_Explorer)
+  assert_eq wb.shell.focus (Focus.View Tab.Explorer)
   keys wb ["s", "Enter"]
   wait_until wb "src listed" (fn (wb) = wb.shell.explorer.list.rows.any (fn (r) = r.text == "main.rs"))
   keys wb ["Down", "Enter"]
@@ -7124,10 +7170,10 @@ test "a_server_refused_in_one_folder_still_starts_in_another"
       mut argv = ["sh", "-c", "echo 'not a project' >&2; exit 1"]
       Some ((turbine_services_rpc_RpcProcess_spawn argv (Some root)).map (fn (rpc) = LspClient_with_rpc rpc root lang))
     else
-      Some (turbine_services_fake_fake_server.map (fn (rpc) = LspClient_with_rpc rpc root lang))
+      Some (rs_compat.default_val.map (fn (rpc) = LspClient_with_rpc rpc root lang))
   wb.set_lsp_spawner (rs_compat.default_new _cl5)
   wb.open_path (bad.join "src/lib.rs")
-  bad_key: LspKey = ("rust", lsp_project_root (bad.join "src/lib.rs"))
+  bad_key: LspKey = ("rust", lsp.project_root (bad.join "src/lib.rs"))
   wait_until wb "giving up on the bad folder" (fn (wb) = (wb.lsp_health.gave_up bad_key).is_some)
   wb.open_path (dir.join "src/main.rs")
   wait_until wb "the good folder's server" (fn (wb) = wb.lsp.keys.any (fn (k) = (k.0 == "rust") and not (k.1.to_string_lossy.contains "lspbad")))
@@ -7144,7 +7190,7 @@ test "a_server_that_stops_starts_again_then_says_why"
     Some ((turbine_services_rpc_RpcProcess_spawn argv (Some root)).map (fn (rpc) = LspClient_with_rpc rpc root lang))
   wb.set_lsp_spawner (rs_compat.default_new _cl6)
   wb.open_path (dir.join "src/main.rs")
-  key: LspKey = ("rust", lsp_project_root (dir.join "src/main.rs"))
+  key: LspKey = ("rust", lsp.project_root (dir.join "src/main.rs"))
   wait_until wb "giving up" (fn (wb) = (wb.lsp_health.gave_up key).is_some)
   for _ in 0..20
     wb.tick rs_compat.now
@@ -7166,7 +7212,7 @@ test "a_server_that_stops_starts_again_then_says_why"
 
 test "problems_list_diagnostics_and_jump_to_them"
   mut (dir, wb) = project "problems"
-  wb.set_lsp_spawner (rs_compat.default_new (fn (lang, root) = Some (turbine_services_fake_fake_server.map (fn (rpc) = LspClient_with_rpc rpc root lang))))
+  wb.set_lsp_spawner (rs_compat.default_new (fn (lang, root) = Some (rs_compat.default_val.map (fn (rpc) = LspClient_with_rpc rpc root lang))))
   wb.open_path (dir.join "src/main.rs")
   wait_until wb "the server" (fn (wb) = wb.windows.last.is_some_and (fn (w) = w.lsp_key.is_some) and wb.lsp.values.all (fn (c) = c.is_ready))
   for _ in 0..5
@@ -7190,7 +7236,7 @@ test "problems_list_diagnostics_and_jump_to_them"
 
 test "problems_filter_by_text_and_severity"
   mut (dir, wb) = project "pfilter"
-  wb.set_lsp_spawner (rs_compat.default_new (fn (lang, root) = Some (turbine_services_fake_fake_server.map (fn (rpc) = LspClient_with_rpc rpc root lang))))
+  wb.set_lsp_spawner (rs_compat.default_new (fn (lang, root) = Some (rs_compat.default_val.map (fn (rpc) = LspClient_with_rpc rpc root lang))))
   wb.open_path (dir.join "src/main.rs")
   wait_until wb "the server" (fn (wb) = wb.windows.last.is_some_and (fn (w) = w.lsp_key.is_some) and wb.lsp.values.all (fn (c) = c.is_ready))
   for _ in 0..5
@@ -7244,7 +7290,7 @@ test "open_editors_lists_and_switches_and_closes"
   mut rows = fn (wb:Workbench) = wb.shell.open_editors.rows.map (fn (r) = "${r.icon} ${r.text}")
   assert ((rows wb).any (fn (r) = r.ends_with "main.rs") and (rows wb).any (fn (r) = r.ends_with "notes.md"))
   mut main = (wb.shell.open_editors.rows.position (fn (r) = r.text == "main.rs")).unwrap
-  wb.shell.focus = Focus.View crate_dock_Tab_OpenEditors
+  wb.shell.focus = Focus.View Tab.OpenEditors
   wb.shell.open_editors.select main
   keys wb ["Enter"]
   assert_eq wb.windows.last.unwrap.ed.doc.title "main.rs"
@@ -7253,7 +7299,7 @@ test "open_editors_lists_and_switches_and_closes"
   wb.tick rs_compat.now
   assert ((rows wb).contains "● main.rs")
   mut toml = (wb.shell.open_editors.rows.position (fn (r) = r.text == "notes.md")).unwrap
-  wb.shell.focus = Focus.View crate_dock_Tab_OpenEditors
+  wb.shell.focus = Focus.View Tab.OpenEditors
   wb.shell.open_editors.select toml
   keys wb ["Delete"]
   wb.tick rs_compat.now
@@ -7414,7 +7460,7 @@ test "language_servers_get_just_the_edits"
   mut (dir, wb) = project "incsync"
   mut f = dir.join "src/main.rs"
   (write f "#echo\nfn main() {\n}\n").unwrap
-  wb.set_lsp_spawner (rs_compat.default_new (fn (lang, root) = Some (turbine_services_fake_fake_server.map (fn (rpc) = LspClient_with_rpc rpc root lang))))
+  wb.set_lsp_spawner (rs_compat.default_new (fn (lang, root) = Some (rs_compat.default_val.map (fn (rpc) = LspClient_with_rpc rpc root lang))))
   wb.open_path f
   mut echoed = fn (wb:Workbench) = wb.windows.last.unwrap.ed.diagnostics.find_map (fn (d) = ((d.message.rs_compat.str_strip_prefix "fake: ")?.split_once ":").map (fn (h, t) = (h, t)))
   wait_until wb "the server" (fn (wb) = (echoed wb).is_some_and (fn (h, _) = h == "OPEN"))
@@ -7667,7 +7713,7 @@ test "testing_view_runs_go_tests"
     assert (start.elapsed < rs_compat.Duration_from_secs 120)
     sleep (rs_compat.Duration_from_millis 10)
   mut st: Array[Status] = wb.testing.tests.map (fn (t) = t.status)
-  assert_eq st [testing_Status_Passed, testing_Status_Failed]
+  assert_eq st [Status.Passed, Status.Failed]
   mut broken = wb.testing.tests[1]
   assert_eq broken.at (Some (test, 12))
   assert_eq broken.message.as_deref (Some "got 3, want 4")
@@ -7683,7 +7729,7 @@ test "testing_view_runs_go_tests"
   assert ((((t.contains "▶ All" and t.contains "calc_test.go") and t.contains "✓ TestAdd") and t.contains "✗ TestBroken") and t.contains "✓1 ✗1")
   keys wb ["Ctrl+;", "F"]
   assert wb.testing.running
-  mut run_names: Array[String] = (wb.testing.tests.filter (fn (t) = t.status == testing_Status_Queued)).map (fn (t) = t.name)
+  mut run_names: Array[String] = (wb.testing.tests.filter (fn (t) = t.status == Status.Queued)).map (fn (t) = t.name)
   assert_eq run_names ["TestBroken"]
   wb.run_command "testing.stop"
   mut start = rs_compat.now
@@ -7863,7 +7909,7 @@ test "split_terminals_share_a_tab_side_by_side"
   wb.tick rs_compat.now
   assert (not (wb.windows.any (fn (w) = w.win.id == first)))
   assert_eq (wb.term_lead third) second
-  assert_eq wb.shell.dock.bottom.current (Some (crate_dock_Tab_Pane second))
+  assert_eq wb.shell.dock.bottom.current (Some (Tab.Pane second))
   assert (((rect wb second).x < (rect wb third).x) and ((rect wb second).w > 10))
   remove_dir_all dir
 
@@ -7914,7 +7960,7 @@ test "markdown_and_data_files_have_a_toolbar"
   mut v = ((wb.tree.find_target "docview.treeview").and_then (fn (n) = n.value)).unwrap_or_default
   assert (v.contains "1 found")
   keys wb ["Enter", "Enter"]
-  assert_eq (wb.doc_mode wb.windows.last.unwrap.win.id) docview_Mode_Source
+  assert_eq (wb.doc_mode wb.windows.last.unwrap.win.id) Mode.Source
   assert_eq wb.windows.last.unwrap.ed.cursor_line_col.0 3
   mut before = wb.windows.last.unwrap.ed.wrap
   run wb (json_macro "docview.wrap")
@@ -7932,7 +7978,7 @@ test "markdown_and_data_files_have_a_toolbar"
   wrapped_lines
   keys wb ["x", "Esc"]
   assert_eq wb.windows.last.unwrap.ed.doc.rope "# Notes\n"
-  assert_eq (wb.doc_mode id) docview_Mode_Source
+  assert_eq (wb.doc_mode id) Mode.Source
   remove_dir_all dir
 
 test "outline_and_timeline_sit_under_the_explorer"
@@ -7993,7 +8039,7 @@ test "outline_and_timeline_sit_under_the_explorer"
   wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: (Point_new at.x (at.y - 2)), mods: Mods.NONE }))
   (_, secs) = (wb.shell.dock.sections_in Side.Left wb.layout.left.unwrap).unwrap
   assert_eq secs[1].2.unwrap.h (oh + 2)
-  wb.shell.focus = shell_Focus_View crate_dock_Tab_Outline
+  wb.shell.focus = shell_Focus_View Tab.Outline
   mut h = secs[1].1
   mut at = Point_new (h.right - 3) h.y
   wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: at, mods: Mods.NONE }))
@@ -8048,7 +8094,7 @@ test "markdown_outline_jumps"
   wb.outline_goto_pub i true
   assert_eq wb.windows.last.unwrap.ed.cursor_line_col.0 8
   mut id = wb.windows.last.unwrap.win.id
-  wb.set_doc_mode id docview_Mode_Preview
+  wb.set_doc_mode id Mode.Preview
   wait_until wb "the page" (fn (wb) = wb.docviews[id].alt.doc.rope.contains "Three")
   wb.outline_goto_pub i true
   mut alt = wb.docviews[id].alt
@@ -8061,7 +8107,7 @@ test "the_data_tree_edits_values_and_has_a_menu"
   wb.goto_file (dir.join "d.json") (Some 0) 0
   wait_until wb "json" (fn (wb) = wb.windows.last.unwrap.lang.as_deref == Some "json")
   mut id = wb.windows.last.unwrap.win.id
-  wb.set_doc_mode id docview_Mode_Tree
+  wb.set_doc_mode id Mode.Tree
   wait_until wb "the tree" (fn (wb) = wb.docviews[id].tree.as_ref.is_some_and (fn (t) = t.rows >= 2))
   mut surf = Surface_new 120 36
   wb.render surf
@@ -8216,7 +8262,7 @@ test "the_status_line_has_vs_codes_items"
   (p, _, acts) = wb.status_menu.as_ref.expect "the drop-up"
   assert ((p.rect.bottom <= 35) and (acts.length == 2))
   keys wb ["Down", "Enter"]
-  assert_eq wb.windows.last.unwrap.ed.doc.line_ending turbine_text_encoding_LineEnding_CrLf
+  assert_eq wb.windows.last.unwrap.ed.doc.line_ending LineEnding.CrLf
   remove_dir_all dir
 
 test "terminals_have_a_right_click_menu"
@@ -8327,13 +8373,13 @@ test "the_ai_box_takes_lines_mentions_and_attachments"
     wb.key (KeyEvent_plain (Key.Char c))
   wb.key (KeyEvent_new Key.Enter Mods.SHIFT)
   wb.key (KeyEvent_plain (Key.Char "2"))
-  wb.event (Event.ModKey turbine_ui_ModKey_RightShift true)
-  wb.event (Event.ModKey turbine_ui_ModKey_RightShift false)
+  wb.event (Event.ModKey ModKey.RightShift true)
+  wb.event (Event.ModKey ModKey.RightShift false)
   wb.key (KeyEvent_plain (Key.Char "3"))
   assert_eq wb.shell.chat_box.text "one\n2\n3"
-  wb.event (Event.ModKey turbine_ui_ModKey_RightShift true)
+  wb.event (Event.ModKey ModKey.RightShift true)
   wb.event (Event.Key (KeyEvent_new (Key.Char "X") Mods.SHIFT))
-  wb.event (Event.ModKey turbine_ui_ModKey_RightShift false)
+  wb.event (Event.ModKey ModKey.RightShift false)
   assert_eq wb.shell.chat_box.text "one\n2\n3X"
   wb.key (KeyEvent_plain (Key.Char " "))
   for c in "@notes.t".rs_compat.str_chars
@@ -8341,7 +8387,7 @@ test "the_ai_box_takes_lines_mentions_and_attachments"
   wait_until wb "the @ list" (fn (wb) = wb.chat.popup.as_ref.is_some_and (fn (p, _) = p.items.any (fn (i) = i.0 == "notes.txt")))
   wb.key (KeyEvent_plain Key.Enter)
   assert (wb.shell.chat_box.text.ends_with "@notes.txt ")
-  assert_eq wb.shell.chat_box.attached [crate_chat_box_Attach_File (dir.join "notes.txt")]
+  assert_eq wb.shell.chat_box.attached [tb_chat_box.Attach_File (dir.join "notes.txt")]
   mut surf = Surface_new 140 44
   wb.render surf
   assert (surf.to_text.contains "notes.txt ×")
@@ -8358,7 +8404,7 @@ test "ctrl_n_makes_a_file_with_none_open"
     wb.new_terminal ["sh"]
     wb.layout_dock
     if let Some(id) = (wb.windows.rs_compat.str_find (fn (w) = w.term.is_some)).map (fn (w) = w.win.id)
-      wb.shell.dock.show (crate_dock_Tab_Pane id)
+      wb.shell.dock.show (Tab.Pane id)
     wb.open_path (dir.join "notes.md")
     for _ in 0..6
       if not (wb.windows.any (fn (w) = (w.special.is_none and w.term.is_none) and w.dock.is_none))
@@ -8383,13 +8429,13 @@ test "the_at_list_takes_keys_and_clicks"
   wb.event (Event.Key (KeyEvent_plain Key.Down))
   wb.event (Event.Key (KeyEvent_plain Key.Down))
   wb.event (Event.Key (KeyEvent_plain Key.Enter))
-  assert_eq wb.shell.chat_box.attached [crate_chat_box_Attach_Special "problems"]
+  assert_eq wb.shell.chat_box.attached [tb_chat_box.Attach_Special "problems"]
   wb.event (Event.Key (KeyEvent_plain (Key.Char "@")))
   wb.render surf
   mut r = (wb.chat.popup.as_ref.unwrap.0.item_rect 0).expect "drawn"
   wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (Point_new (r.x + 2) r.y), mods: Mods.NONE }))
   wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: (Point_new (r.x + 2) r.y), mods: Mods.NONE }))
-  assert (wb.shell.chat_box.attached.contains (crate_chat_box_Attach_Special "file"))
+  assert (wb.shell.chat_box.attached.contains (tb_chat_box.Attach_Special "file"))
   remove_dir_all dir
 
 test "several_chats_new_switch_delete_temporary_and_kept"
@@ -8510,7 +8556,7 @@ test "the_person_types_in_the_chat_while_the_agent_types_in_its_file"
   mut (dir, wb) = project "agentchat"
   wb.open_path (dir.join "notes.md")
   wb.driver.cps = 0.0
-  wb.driver.queue.push_back (crate_agent_Step_WaitText "never shows" (rs_compat.Duration_from_secs 300))
+  wb.driver.queue.push_back (tb_agent.Step_WaitText "never shows" (rs_compat.Duration_from_secs 300))
   wb.tick rs_compat.now
   wb.shell.focus = Focus.Chat
   for c in "hey".rs_compat.str_chars
@@ -8531,8 +8577,8 @@ test "the_person_types_in_the_chat_while_the_agent_types_in_its_file"
     answer: "")
   wb.driver.cancel
   for c in "ok".rs_compat.str_chars
-    wb.driver.queue.push_back (crate_agent_Step_Char c)
-  wb.driver.queue.push_back (crate_agent_Step_WaitText "never shows" (rs_compat.Duration_from_secs 300))
+    wb.driver.queue.push_back (tb_agent.Step_Char c)
+  wb.driver.queue.push_back (tb_agent.Step_WaitText "never shows" (rs_compat.Duration_from_secs 300))
   wb.tick rs_compat.now
   mut text = (wb.windows.rev.rs_compat.str_find (fn (w) = w.special.is_none)).unwrap.ed.doc.rope
   assert (text.contains "ok")
@@ -8566,10 +8612,10 @@ test "what_the_ai_does_shows_and_the_person_can_look_away_and_back"
   wb.shell.focus = Focus.Chat
   wb.agent_focus = Focus.Editors
   wb.driver.cps = 0.0
-  wb.driver.queue.push_back (crate_agent_Step_Key (KeyEvent_new Key.End Mods.CTRL))
+  wb.driver.queue.push_back (tb_agent.Step_Key (KeyEvent_new Key.End Mods.CTRL))
   for c in "THE END".rs_compat.str_chars
-    wb.driver.queue.push_back (crate_agent_Step_Char c)
-  wb.driver.queue.push_back (crate_agent_Step_WaitText "never shows" (rs_compat.Duration_from_secs 300))
+    wb.driver.queue.push_back (tb_agent.Step_Char c)
+  wb.driver.queue.push_back (tb_agent.Step_WaitText "never shows" (rs_compat.Duration_from_secs 300))
   wb.tick rs_compat.now
   mut surf = draw wb
   mut ed = (wb.windows.rev.rs_compat.str_find (fn (w) = w.special.is_none)).unwrap.ed
@@ -8584,12 +8630,12 @@ test "what_the_ai_does_shows_and_the_person_can_look_away_and_back"
   mut after = (wb.windows.rev.rs_compat.str_find (fn (w) = w.special.is_none)).unwrap.ed.scroll_y
   assert (after < before)
   for c in "MORE".rs_compat.str_chars
-    wb.driver.queue.push_front (crate_agent_Step_Char c)
+    wb.driver.queue.push_front (tb_agent.Step_Char c)
   wb.tick rs_compat.now
   draw wb
   assert_eq (wb.windows.rev.rs_compat.str_find (fn (w) = w.special.is_none)).unwrap.ed.scroll_y after
   mut back = wb.ai_back_rect.expect "Back to AI shows"
-  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down turbine_ui_event_Button_Left), pos: (Point_new (back.x + 2) (back.y + 1)), mods: Mods.NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (Point_new (back.x + 2) (back.y + 1)), mods: Mods.NONE }))
   draw wb
   assert (not wb.ai_view_left and wb.ai_back_rect.is_none)
   assert ((wb.windows.rev.rs_compat.str_find (fn (w) = w.special.is_none)).unwrap.ed.scroll_y > 100)
@@ -8723,7 +8769,7 @@ test "a_file_changed_on_disk_is_reloaded_unless_edited"
   look wb
   (write f "# Notes\n\nwritten by the AI\n").unwrap
   mut later = now + rs_compat.Duration_from_secs 5
-  (((options.write true).open f).unwrap.set_modified later).unwrap
+  (((rs_compat.open_options_new.write true).open f).unwrap.set_modified later).unwrap
   look wb
   mut text = fn (wb:Workbench) = (wb.windows.rs_compat.str_find (fn (w) = w.ed.doc.path.as_deref == Some f.as_path)).unwrap.ed.doc.rope
   assert_eq (text wb) "# Notes\n\nwritten by the AI\n"
@@ -8732,7 +8778,7 @@ test "a_file_changed_on_disk_is_reloaded_unless_edited"
   mut r_end = w.ed.doc.rope.len_chars
   w.ed.doc.insert r_end "mine\n" r_end
   (write f "other\n").unwrap
-  (((options.write true).open f).unwrap.set_modified (later + rs_compat.Duration_from_secs 5)).unwrap
+  (((rs_compat.open_options_new.write true).open f).unwrap.set_modified (later + rs_compat.Duration_from_secs 5)).unwrap
   wb.message = None
   look wb
   assert ((text wb).ends_with "mine\n")
@@ -8764,12 +8810,12 @@ test "config_changes_on_disk_are_picked_up_automatically"
     wait_until wb "the disk's answer" (fn (wb) = not wb.disk_pending)
   mut later = now + rs_compat.Duration_from_secs 5
   (write look_path (json_macro true)).unwrap
-  (((options.write true).open look_path).unwrap.set_modified later).unwrap
+  (((rs_compat.open_options_new.write true).open look_path).unwrap.set_modified later).unwrap
   poll wb
   assert wb.shell.word_wrap
   assert (wb.windows.rs_compat.str_find (fn (w) = w.ed.doc.path.as_deref == Some f.as_path)).unwrap.ed.wrap
   (write look_path "{ not valid json").unwrap
-  (((options.write true).open look_path).unwrap.set_modified (later + rs_compat.Duration_from_secs 5)).unwrap
+  (((rs_compat.open_options_new.write true).open look_path).unwrap.set_modified (later + rs_compat.Duration_from_secs 5)).unwrap
   poll wb
   assert wb.shell.word_wrap
   mut keys_path = cfg_dir.join "keybindings.json"
@@ -8842,7 +8888,7 @@ test "the_lock_keeps_the_ide_from_the_person_until_they_click_it"
   mut (dir, wb) = project "agentkeys"
   wb.open_path (dir.join "notes.md")
   wb.driver.cps = 0.0
-  wb.driver.queue.push_back (crate_agent_Step_WaitText "never shows" (rs_compat.Duration_from_secs 300))
+  wb.driver.queue.push_back (tb_agent.Step_WaitText "never shows" (rs_compat.Duration_from_secs 300))
   wb.tick rs_compat.now
   mut lock = wb.lock_rect.expect "the lock shows"
   wb.event (Event.Key (KeyEvent_plain (Key.Char "x")))
@@ -8851,8 +8897,8 @@ test "the_lock_keeps_the_ide_from_the_person_until_they_click_it"
   assert (not (text.contains "x"))
   mut click = fn (wb_in:Workbench, p:Point)
     mut wb = wb_in
-    wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down turbine_ui_event_Button_Left), pos: p, mods: Mods.NONE }))
-    wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up turbine_ui_event_Button_Left), pos: p, mods: Mods.NONE }))
+    wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: p, mods: Mods.NONE }))
+    wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: p, mods: Mods.NONE }))
   click wb (Point_new (lock.x + 2) (lock.y + 1))
   assert wb.driver.paused
   for c in "hi".rs_compat.str_chars
@@ -8868,7 +8914,7 @@ test "the_lock_keeps_the_ide_from_the_person_until_they_click_it"
   assert (not wb.driver.busy and wb.lock_rect.is_none)
   wb.event (Event.Key (KeyEvent_plain (Key.Char "z")))
   assert (wb.windows.last.unwrap.ed.doc.rope.contains "z")
-  wb.driver.queue.push_back (crate_agent_Step_WaitText "never shows" (rs_compat.Duration_from_secs 300))
+  wb.driver.queue.push_back (tb_agent.Step_WaitText "never shows" (rs_compat.Duration_from_secs 300))
   wb.tick rs_compat.now
   mut stop = wb.ai_stop_rect.expect "Stop shows beside the lock"
   assert (stop.right < (wb.lock_rect.unwrap.x + 1))
@@ -9341,7 +9387,7 @@ test "the_chat_and_ai_box_come_back_next_time"
   wb.append_chat "\n## You\n\nwhat is 2+2?\n\n## Model\n\n4\n"
   wb.chat_history.push (ChatMessage { role: "user", content: "what is 2+2?" })
   wb.shell.chat_box.insert "and 3+3?"
-  wb.shell.chat_box.attach (crate_chat_box_Attach_Special "problems")
+  wb.shell.chat_box.attach (tb_chat_box.Attach_Special "problems")
   wb.shell.dock.right.visible = true
   wb.save_session true
   mut wb2 = bench
@@ -9353,7 +9399,7 @@ test "the_chat_and_ai_box_come_back_next_time"
   assert (log.contains "what is 2+2?" and log.contains "\n4\n")
   assert_eq wb2.chat_history.length 1
   assert_eq wb2.shell.chat_box.text "and 3+3?"
-  assert_eq wb2.shell.chat_box.attached [crate_chat_box_Attach_Special "problems"]
+  assert_eq wb2.shell.chat_box.attached [tb_chat_box.Attach_Special "problems"]
   remove_dir_all dir
 
 test "typing_exit_closes_any_shell"
@@ -9570,7 +9616,7 @@ test "searches_highlight_every_match_until_noh"
   assert_eq (found wb) 1
   keys wb [":", "n", "o", "h", "Enter", "g", "g", "#"]
   assert_eq (found wb) 3
-  assert_eq wb.theme.scheme.find_match.bg turbine_ui_theme_vga_YELLOW
+  assert_eq wb.theme.scheme.find_match.bg vga.YELLOW
   remove_dir_all dir
 
 /// The Run and Debug view and margin dots as drawn (cargo test -- --ignored debug_view_looks --nocapture).
@@ -9580,7 +9626,7 @@ test "debug_view_looks"
   mut f = Workbench_canon (dir.join "src/main.rs")
   wb.toggle_breakpoint f 2
   wb.add_watchpoint "game.lives"
-  wb.show_tab crate_dock_Tab_Debug
+  wb.show_tab Tab.Debug
   mut surf = Surface_new 120 20
   wb.tick rs_compat.now
   wb.render surf
@@ -9612,12 +9658,12 @@ test "typing_in_the_ai_box_shows"
       answer: "")
     wb.agent_focus = Focus.Editors
     wb.driver.cps = 0.0
-    wb.driver.queue.push_back (crate_agent_Step_WaitText "never shows" (rs_compat.Duration_from_secs 300))
+    wb.driver.queue.push_back (tb_agent.Step_WaitText "never shows" (rs_compat.Duration_from_secs 300))
     wb.tick rs_compat.now
     mut f = (wb.chat_part_rect.map (fn (r) = (wb.chat_layout r).field)).unwrap
     mut p = Point_new (f.x + 2) f.y
-    wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down turbine_ui_event_Button_Left), pos: p, mods: Mods.NONE }))
-    wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up turbine_ui_event_Button_Left), pos: p, mods: Mods.NONE }))
+    wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: p, mods: Mods.NONE }))
+    wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: p, mods: Mods.NONE }))
     for c in "hello there".rs_compat.str_chars
       wb.event (Event.Key (KeyEvent_plain (Key.Char c)))
       wb.tick rs_compat.now
@@ -9630,17 +9676,17 @@ test "the_debugger_can_be_looked_at_but_not_changed_while_the_ai_works"
   mut (dir, wb) = project "dbglook2"
   wb.add_watchpoint "game.lives"
   wb.add_watchpoint "music.row"
-  wb.show_tab crate_dock_Tab_Debug
+  wb.show_tab Tab.Debug
   mut surf = Surface_new 120 36
   wb.render surf
   wb.driver.cps = 0.0
-  wb.driver.queue.push_back (crate_agent_Step_WaitText "never shows" (rs_compat.Duration_from_secs 300))
+  wb.driver.queue.push_back (tb_agent.Step_WaitText "never shows" (rs_compat.Duration_from_secs 300))
   wb.tick rs_compat.now
   assert wb.ai_working
   mut click = fn (wb_in:Workbench, p:Point)
     mut wb = wb_in
-    wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down turbine_ui_event_Button_Left), pos: p, mods: Mods.NONE }))
-    wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up turbine_ui_event_Button_Left), pos: p, mods: Mods.NONE }))
+    wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: p, mods: Mods.NONE }))
+    wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: p, mods: Mods.NONE }))
   mut a = wb.shell.debug_view.area
   mut row = (wb.shell.debug_view.rows.position (fn (r) = r.text == "music.row")).unwrap
   mut y = (a.y + (trunc_i32 row)) - (trunc_i32 wb.shell.debug_view.scroll)
@@ -9662,7 +9708,7 @@ test "a_failed_build_ends_a_wait_for_succeeded"
   mut (dir, wb) = project "waitfail"
   (tx, rx) = channel
   wb.driver.waiting = Some ("succeeded", rs_compat.now + rs_compat.Duration_from_secs 300)
-  wb.driver.queue.push_back (crate_agent_Step_Reply tx (json_macro true))
+  wb.driver.queue.push_back (tb_agent.Step_Reply tx (json_macro true))
   mut t = turbine_services_build_Task
     label: "Build for debugging"
     command: "echo oops; exit 1"
@@ -9707,17 +9753,17 @@ test "watchpoints_show_as_cyan_dots_and_delete"
   mut i = (wb.shell.debug_view.rows.position (fn (r) = r.text == "game.lives")).expect "listed"
   mut r = wb.shell.debug_view.rows[i]
   assert_eq (r.icon, r.icon_fg, r.detail) ("●", Some vga.LIGHT_CYAN, "when it changes")
-  wb.show_tab crate_dock_Tab_Debug
+  wb.show_tab Tab.Debug
   mut surf = Surface_new 120 36
   wb.render surf
   mut a = wb.shell.debug_view.area
   for row in 0..4
     mut p = Point_new (a.x + 4) (a.y + row)
-    wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down turbine_ui_event_Button_Left), pos: p, mods: Mods.NONE }))
-    wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up turbine_ui_event_Button_Left), pos: p, mods: Mods.NONE }))
+    wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: p, mods: Mods.NONE }))
+    wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: p, mods: Mods.NONE }))
     wb.tick rs_compat.now
     wb.render surf
-  wb.shell.focus = Focus.View crate_dock_Tab_Debug
+  wb.shell.focus = Focus.View Tab.Debug
   wb.shell.debug_view.select i
   keys wb ["Delete"]
   assert wb.dbx.watchpoints.is_empty
@@ -9735,8 +9781,8 @@ test "clicking_the_margin_dot_column_toggles_a_breakpoint"
   mut a = wb.windows.last.unwrap.ed.area
   mut click = fn (wb_in:Workbench, p:Point)
     mut wb = wb_in
-    wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down turbine_ui_event_Button_Left), pos: p, mods: Mods.NONE }))
-    wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up turbine_ui_event_Button_Left), pos: p, mods: Mods.NONE }))
+    wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: p, mods: Mods.NONE }))
+    wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: p, mods: Mods.NONE }))
     wb.tick rs_compat.now
   click wb (Point_new a.x (a.y + 1))
   mut f = Workbench_canon (dir.join "m.c")
@@ -9913,7 +9959,7 @@ test "source_control_commits_ignores_and_switches_repositories"
   wb.shell.scm.message.set "second"
   assert_eq (run wb (json_macro "button:✓ Commit"))["ok"] true
   wait_until wb "the commit" (fn (wb) = not wb.shell.scm.has_changes and (wb.shell.scm.status != "Working…"))
-  mut log = (crate_views_git dir ["log", "--format=%s"]).unwrap
+  mut log = (tb_views.git dir ["log", "--format=%s"]).unwrap
   assert_eq log.lines ["second", "first"]
   wb.render surf
   mut inner = Rect_new 0 0 40 20
@@ -10203,7 +10249,7 @@ test "breadcrumbs_show_folders_file_and_symbol_and_click_through"
   assert (n[2].ends_with "main.rs")
   mut r = run wb (json_macro "button:src")
   assert_eq r["ok"] true
-  assert_eq wb.shell.focus (Focus.View crate_dock_Tab_Explorer)
+  assert_eq wb.shell.focus (Focus.View Tab.Explorer)
   assert (wb.shell.explorer.expanded.contains (dir.join "src"))
   remove_dir_all dir
 
@@ -10237,7 +10283,7 @@ test "the_wheel_and_the_minimap_scroll_without_jumping_back"
 test "extensions_list_each_languages_support"
   mut wb = bench
   keys wb ["Ctrl+Shift+X"]
-  assert_eq wb.shell.focus (Focus.View crate_dock_Tab_Extensions)
+  assert_eq wb.shell.focus (Focus.View Tab.Extensions)
   wait_until wb "the list" (fn (wb) = wb.shell.extensions.list.rows.any (fn (r) = r.text == "Rust"))
   mut rows = wb.shell.extensions.list.rows
   assert (rows[0].heading and rows[0].text.starts_with "Installed")
@@ -10316,7 +10362,7 @@ test "completion_replaces_from_the_servers_start"
   mut f = dir.join "main.rs"
   (write f "ls --co\n").unwrap
   mut wb = Workbench_new [f]
-  wb.set_lsp_spawner (rs_compat.default_new (fn (lang, root) = Some (turbine_services_fake_fake_server.map (fn (rpc) = LspClient_with_rpc rpc root lang))))
+  wb.set_lsp_spawner (rs_compat.default_new (fn (lang, root) = Some (rs_compat.default_val.map (fn (rpc) = LspClient_with_rpc rpc root lang))))
   wb.driver.cps = 0.0
   wb.dispatch (Event.Resize 100 30)
   wait_until wb "the server" (fn (wb) = wb.windows[0].lsp_key.is_some and wb.lsp.values.all (fn (c) = c.is_ready))
@@ -10337,7 +10383,7 @@ test "peek_shows_places_and_the_call_hierarchy"
   mut f = dir.join "main.rs"
   (write f "fn helper() {\n}\nfn main() {\n    helper();\n    other();\n}\nfn other() {\n    helper();\n}\n").unwrap
   mut wb = Workbench_new [f]
-  wb.set_lsp_spawner (rs_compat.default_new (fn (lang, root) = Some (turbine_services_fake_fake_server.map (fn (rpc) = LspClient_with_rpc rpc root lang))))
+  wb.set_lsp_spawner (rs_compat.default_new (fn (lang, root) = Some (rs_compat.default_val.map (fn (rpc) = LspClient_with_rpc rpc root lang))))
   wb.shell.explorer.set_root dir
   wb.driver.cps = 0.0
   wb.dispatch (Event.Resize 120 36)
@@ -10378,7 +10424,7 @@ test "code_lenses_show_after_their_lines_and_run"
   mut f = dir.join "main.rs"
   (write f "// top\nfn main() {\n}\n").unwrap
   mut wb = Workbench_new [f]
-  wb.set_lsp_spawner (rs_compat.default_new (fn (lang, root) = Some (turbine_services_fake_fake_server.map (fn (rpc) = LspClient_with_rpc rpc root lang))))
+  wb.set_lsp_spawner (rs_compat.default_new (fn (lang, root) = Some (rs_compat.default_val.map (fn (rpc) = LspClient_with_rpc rpc root lang))))
   wb.driver.cps = 0.0
   wb.dispatch (Event.Resize 100 30)
   wait_until wb "the server" (fn (wb) = wb.windows[0].lsp_key.is_some and wb.lsp.values.all (fn (c) = c.is_ready))
@@ -10470,7 +10516,7 @@ test "language_server_diagnostics_completion_definition_hover"
   mut f = dir.join "main.rs"
   (write f "fn main() {\n    BAD;\n    pr\n}\n").unwrap
   mut wb = Workbench_new [f]
-  wb.set_lsp_spawner (rs_compat.default_new (fn (lang, root) = Some (turbine_services_fake_fake_server.map (fn (rpc) = LspClient_with_rpc rpc root lang))))
+  wb.set_lsp_spawner (rs_compat.default_new (fn (lang, root) = Some (rs_compat.default_val.map (fn (rpc) = LspClient_with_rpc rpc root lang))))
   wb.driver.cps = 0.0
   wb.dispatch (Event.Resize 100 30)
   wait_until wb "diagnostics" (fn (wb) = not wb.windows[0].ed.diagnostics.is_empty)
@@ -10544,7 +10590,7 @@ test "language_server_format_fixes_signatures_hints_symbols"
   mut f = dir.join "main.rs"
   (write f "fn main() {   \n    let x = Foo;\n    BAD;\n    add(\n}\n").unwrap
   mut wb = Workbench_new [f]
-  wb.set_lsp_spawner (rs_compat.default_new (fn (lang, root) = Some (turbine_services_fake_fake_server.map (fn (rpc) = LspClient_with_rpc rpc root lang))))
+  wb.set_lsp_spawner (rs_compat.default_new (fn (lang, root) = Some (rs_compat.default_val.map (fn (rpc) = LspClient_with_rpc rpc root lang))))
   wb.driver.cps = 0.0
   wb.dispatch (Event.Resize 100 30)
   mut ed = fn (wb:Workbench) = (wb.windows.rs_compat.str_find (fn (w) = w.ed.doc.path.as_ref == Some f)).unwrap.ed.doc.rope
@@ -10593,7 +10639,7 @@ test "language_server_format_fixes_signatures_hints_symbols"
   assert wb.lspx.signature.is_none
   keys wb ["Ctrl+T"]
   run wb (json_macro "mai")
-  wait_until wb "workspace symbols" (fn (wb) = wb.shell.palette.as_ref.is_some_and (fn (p) = (p.pick 0).is_some_and (fn (p) = p == crate.palette.Pick.Place)))
+  wait_until wb "workspace symbols" (fn (wb) = wb.shell.palette.as_ref.is_some_and (fn (p) = (p.pick 0).is_some_and (fn (p) = p == tb_palette.Pick.Place)))
   keys wb ["Enter"]
   mut w = wb.windows.last.unwrap
   assert_eq w.ed.doc.path.as_ref (Some f)
@@ -10625,7 +10671,7 @@ test "debugger_watches_evaluate_conditions_immediate"
   (write f "print(a)\nx = 1\nprint(b)\nprint(c)\nprint(d)\n").unwrap
   mut wb = Workbench_new [f]
   wb.set_lsp_spawner (rs_compat.default_new (fn (_, _) = None))
-  wb.set_dap_spawner (rs_compat.default_new (fn (_, launch, bps) = Some (turbine_services_fake_fake_debug_adapter.map (fn (rpc) = DapClient_with_rpc rpc launch bps))))
+  wb.set_dap_spawner (rs_compat.default_new (fn (_, launch, bps) = Some (rs_compat.default_val.map (fn (rpc) = DapClient_with_rpc rpc launch bps))))
   wb.driver.cps = 0.0
   wb.dispatch (Event.Resize 100 30)
   mut special = fn (wb:Workbench, k:String) = ((wb.windows.rs_compat.str_find (fn (w) = w.special == Some k)).map (fn (w) = w.ed.doc.rope)).unwrap_or_default
@@ -10672,8 +10718,8 @@ test "debugger_watches_evaluate_conditions_immediate"
   run wb (json_macro "x")
   keys wb ["Enter"]
   wait_until wb "the answer" (fn (wb) = special wb "immediate" == "x\n42\n")
-  wb.show_tab crate_dock_Tab_Debug
-  wb.shell.focus = Focus.View crate_dock_Tab_Debug
+  wb.show_tab Tab.Debug
+  wb.shell.focus = Focus.View Tab.Debug
   wb.shell.debug_view.select 2
   keys wb ["Delete"]
   assert_eq wb.dbx.watches ["text"]
@@ -10695,7 +10741,7 @@ test "debugger_launch_configurations"
   mut seen = langs
   _cl7 = fn (lang, launch, bps)
     seen.lock.unwrap.push lang
-    Some (turbine_services_fake_fake_debug_adapter.map (fn (rpc) = DapClient_with_rpc rpc launch bps))
+    Some (rs_compat.default_val.map (fn (rpc) = DapClient_with_rpc rpc launch bps))
   wb.set_dap_spawner (rs_compat.default_new _cl7)
   wb.driver.cps = 0.0
   wb.dispatch (Event.Resize 100 30)
@@ -10800,7 +10846,8 @@ test "reopen_with_encoding_and_binary_files"
   mut d = wb.dialog.take.unwrap
   for p in d.controls
     match p.control
-      Control.List(selected) ->
+      Control.List(selected_m) ->
+        mut selected = selected_m
         selected = i
       _ -> 0
   wb.finish_dialog d (Some "ok")
@@ -10823,7 +10870,8 @@ test "untitled_text_guesses_its_language"
   mut i = (items.position (fn (t) = t == "bensh")).unwrap
   for p in d.controls
     match p.control
-      Control.List(selected) ->
+      Control.List(selected_m) ->
+        mut selected = selected_m
         selected = i
       _ -> 0
   wb.finish_dialog d (Some "ok")
@@ -11010,18 +11058,18 @@ test "explorer_arrow_keys_preview_files_and_keep_focus"
   wb.dispatch (Event.Resize 120 36)
   wait_until wb "files listed" (fn (wb) = wb.shell.explorer.list.rows.any (fn (r) = r.text.ends_with "c.txt"))
   keys wb ["Ctrl+Shift+E"]
-  assert_eq wb.shell.focus (Focus.View crate_dock_Tab_Explorer)
+  assert_eq wb.shell.focus (Focus.View Tab.Explorer)
   mut a_row = (wb.shell.explorer.list.rows.position (fn (r) = r.text.ends_with "a.txt")).unwrap
   wb.shell.explorer.list.selected = a_row.rs_compat.saturating_sub 1
   keys wb ["Down"]
   assert_eq (title wb) "a.txt"
   assert wb.shell.preview_tab.is_some
-  assert_eq wb.shell.focus (Focus.View crate_dock_Tab_Explorer)
+  assert_eq wb.shell.focus (Focus.View Tab.Explorer)
   mut pv = wb.shell.preview_tab.unwrap
   keys wb ["Down"]
   assert_eq (title wb) "b.txt"
   assert (wb.windows.all (fn (w) = w.win.id != pv))
-  assert_eq wb.shell.focus (Focus.View crate_dock_Tab_Explorer)
+  assert_eq wb.shell.focus (Focus.View Tab.Explorer)
   keys wb ["Enter"]
   assert_eq (title wb) "b.txt"
   assert wb.shell.preview_tab.is_none
@@ -11029,10 +11077,10 @@ test "explorer_arrow_keys_preview_files_and_keep_focus"
   keys wb ["Ctrl+Shift+E"]
   keys wb ["Down"]
   assert_eq (title wb) "c.txt"
-  assert_eq wb.shell.focus (Focus.View crate_dock_Tab_Explorer)
+  assert_eq wb.shell.focus (Focus.View Tab.Explorer)
   keys wb ["Up"]
   assert_eq (title wb) "b.txt"
-  assert_eq wb.shell.focus (Focus.View crate_dock_Tab_Explorer)
+  assert_eq wb.shell.focus (Focus.View Tab.Explorer)
   remove_dir_all dir
 
 test "explorer_menu_has_open_and_open_with_runs_command"
@@ -11252,7 +11300,7 @@ test "debugger_breakpoint_step_continue_output"
   (write f "print(a)\nx = 1\nprint(b)\nprint(c)\n").unwrap
   mut wb = Workbench_new [f]
   wb.set_lsp_spawner (rs_compat.default_new (fn (_, _) = None))
-  wb.set_dap_spawner (rs_compat.default_new (fn (_, launch, bps) = Some (turbine_services_fake_fake_debug_adapter.map (fn (rpc) = DapClient_with_rpc rpc launch bps))))
+  wb.set_dap_spawner (rs_compat.default_new (fn (_, launch, bps) = Some (rs_compat.default_val.map (fn (rpc) = DapClient_with_rpc rpc launch bps))))
   wb.driver.cps = 0.0
   wb.dispatch (Event.Resize 100 30)
   mut code = fn (wb:Workbench) = (wb.windows.position (fn (w) = w.special.is_none)).unwrap
@@ -11355,8 +11403,8 @@ test "ai_chat_streams_and_tab_completion_ghosts"
     wb.key (KeyEvent_plain (Key.Char c))
   wait_until wb "ghost text" (fn (wb) = wb.windows.last.unwrap.ed.ghost.is_some)
   assert_eq wb.windows.last.unwrap.ed.ghost.as_deref (Some "println!(\"hi\");")
-  wb.event (Event.ModKey turbine_ui_ModKey_LeftShift true)
-  wb.event (Event.ModKey turbine_ui_ModKey_LeftShift false)
+  wb.event (Event.ModKey ModKey.LeftShift true)
+  wb.event (Event.ModKey ModKey.LeftShift false)
   assert_eq (wb.windows.last.unwrap.ed.doc.line 0) "fn greet(name: &str) { let n = 1; println!(\"hi\");}"
 
 test "ctrl_k_rewrites_the_line_and_esc_puts_it_back"
@@ -11486,7 +11534,7 @@ test "qbasic_style_looks_like_qbasic"
   assert (lines[24].contains "│ Ln 1, Col 1" and lines[24].contains "│ UTF-8")
   assert (text.contains "↓" and text.contains "→")
   mut x = (trunc_i32 ((lines[1].rs_compat.str_find " Untitled ").map (fn (b) = lines[1][0:b].rs_compat.str_chars.count)).unwrap) + 1
-  assert_eq (surf.get x 1).unwrap.style.bg turbine_ui_theme_vga_LIGHT_GRAY
+  assert_eq (surf.get x 1).unwrap.style.bg vga.LIGHT_GRAY
 
 test "vbdos_style_has_title_bars"
   mut wb = bench
@@ -11494,17 +11542,17 @@ test "vbdos_style_has_title_bars"
   wb.run_command "view.editor_tabs"
   wb.run_command "view.breadcrumbs"
   wb.dispatch (Event.Resize 80 25)
-  wb.apply_style turbine_ui_theme_ControlStyle_vbdos
+  wb.apply_style ControlStyle_vbdos
   assert_eq wb.theme.scheme.name "VB-DOS"
   mut surf = Surface_new 80 25
   wb.render surf
   mut text = surf.to_text
   mut lines: Array[String] = text.lines
   assert ((lines[1].contains "[1] Untitled" and lines[1].contains "▼") and lines[1].contains "▲")
-  assert_eq (surf.get 3 1).unwrap.style.bg turbine_ui_theme_vga_MAGENTA
+  assert_eq (surf.get 3 1).unwrap.style.bg vga.MAGENTA
   assert (lines[24].contains "Ln 1, Col 1" and lines[24].contains "Plain Text")
   assert_eq lines[1].rs_compat.str_chars.next (Some "■")
-  assert_eq (surf.get 0 5).unwrap.style.bg turbine_ui_theme_vga_BLUE
+  assert_eq (surf.get 0 5).unwrap.style.bg vga.BLUE
 
 test "window_drag_resizes"
   mut wb = bench

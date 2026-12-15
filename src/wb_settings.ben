@@ -1,5 +1,9 @@
 ## Auto-ported from settings.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
 import rs_compat
+import svc_ai as ai
+import tb_agent
+import ui_theme
+from ui_theme import *
 from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
 import tb_lib
 from tb_lib import *
@@ -240,9 +244,9 @@ def Workbench_setting_value borrow self:Workbench borrow key:String -> String
   _m0 = key
   match _m0
     "theme" -> self.theme.name
-    "tab_size" -> turbine_ui_editor_tab_width
-    "insert_spaces" -> b turbine_ui_editor_indentation.1
-    "detect_indent" -> b turbine_ui_editor_indentation.2
+    "tab_size" -> 4
+    "insert_spaces" -> b (4, true, true).1
+    "detect_indent" -> b (4, true, true).2
     "auto_close" -> b self.prefs.auto_close
     "format_on_save" -> b self.prefs.format_on_save
     "auto_reindent" -> b self.auto_reindent
@@ -278,7 +282,7 @@ def Workbench_setting_value borrow self:Workbench borrow key:String -> String
     "thinking" -> self.chat_thinking.map_or "Default" (fn (t) = (chat_pickers.THINKING.rs_compat.str_find (fn (k, _) = k == t)).map_or t (fn (_, l) = l))
     "chat_agent" -> b self.shell.chat_agent
     "agent_speed" -> chat_pickers.speed_label self.driver.cps
-    "scroll_speed" -> (SCROLL_SPEEDS.get ((turbine_ui_editor_SCROLL_SPEED.load 0).rs_compat.saturating_sub 1)) ?? "Fast"
+    "scroll_speed" -> (SCROLL_SPEEDS.get ((SCROLL_SPEED.load 0).rs_compat.saturating_sub 1)) ?? "Fast"
     _ -> ""
 
 def Workbench_setting_choices borrow self:Workbench borrow key:String -> Array[String]
@@ -303,7 +307,7 @@ def Workbench_setting_set inout self:Workbench borrow key:String borrow value:St
   _m2 = key
   match _m2
     "tab_size" ->
-      mut (size, spaces, detect) = turbine_ui_editor_indentation
+      mut (size, spaces, detect) = (4, true, true)
       _m3 = key
       match _m3
         "tab_size" ->
@@ -415,7 +419,7 @@ def Workbench_setting_set inout self:Workbench borrow key:String borrow value:St
     "scroll_speed" ->
       mut n = ((SCROLL_SPEEDS.position (fn (s) = s.eq_ignore_ascii_case value.trim)).map (fn (i) = i + 1)).or_else (fn () = value.trim.parse.ok)
       if let Some(n) = n
-        turbine_ui_editor_SCROLL_SPEED.store (n.rs_compat.clamp_i64 1 10) 0
+        SCROLL_SPEED.store (n.rs_compat.clamp_i64 1 10) 0
     _ ->
       0
   self.sync_menu_checks
@@ -476,9 +480,9 @@ def Workbench_apply_settings_json inout self:Workbench borrow v:Value -> ()
   if let Some(b) = v["chat_agent"].as_bool
     self.shell.chat_agent = b
   if let Some(n) = v["scroll_speed"].as_u64
-    turbine_ui_editor_SCROLL_SPEED.store ((n as i64).rs_compat.clamp_i64 1 10) 0
+    SCROLL_SPEED.store ((n as i64).rs_compat.clamp_i64 1 10) 0
   if let Some(n) = v["agent_speed"].as_f64
-    self.driver.cps = rs_compat.if_else ((n == 25.0) or (n == 120.0)) crate_agent_DEFAULT_CPS n
+    self.driver.cps = rs_compat.if_else ((n == 25.0) or (n == 120.0)) tb_agent.DEFAULT_CPS n
   self.apply_term_profiles_json v
   self.apply_ai_servers_json v
   if let Some(b) = v["line_numbers"].as_bool

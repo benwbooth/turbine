@@ -1,10 +1,18 @@
 ## Auto-ported from chat_attach.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
 import rs_compat
-from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import ui_geom
+from ui_geom import *
+import tb_dock
+from tb_dock import *
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro, match_expr, Duration_from_millis
 import tb_lib
 from tb_lib import *
 import tb_chat_box
 from tb_chat_box import *
+import ui_event
+from ui_event import *
+import wb_shell
+from wb_shell import *
 
 /// The AI box's workings (chat_box.rs is the field itself): its place under
 /// the chat log (it grows with its text), keys (Enter sends, Shift+Enter
@@ -61,7 +69,7 @@ def Workbench_chat_extra_rows borrow self:Workbench r:Rect -> i32
   mut l = self.chat_layout r
   (r.bottom - 3) - l.divider
 
-def Workbench_draw_chat_box borrow self:Workbench inout c:Canvas r:Rect borrow theme:Theme focused:bool -> ()
+def Workbench_draw_chat_box inout self:Workbench inout c:Canvas r:Rect borrow theme:Theme focused:bool -> ()
   mut s = theme.scheme
   mut l = self.chat_layout r
   c.fill (Rect_new (r.x + 1) (l.divider + 1) (r.w - 2) ((r.bottom - 2) - l.divider)) " " s.panel
@@ -87,7 +95,7 @@ def Workbench_chat_part_rect borrow self:Workbench -> Option[Rect]
   mut l = self.layout
   for side in [Side.Right, Side.Left, Side.Bottom]
     mut part = self.shell.dock.part side
-    if part.visible and (part.current == Some (crate_dock_Tab_Pane id))
+    if part.visible and (part.current == Some (Tab.Pane id))
       return l.part side
   None
 
@@ -287,11 +295,12 @@ def Workbench_chat_special borrow self:Workbench borrow s:String -> String
         for d in probs
           out += "  ${p.display}:${d.line + 1}:${d.col + 1}: " + (d.message.lines.next ?? "") + "\n"
       out + "\n"
+    "terminal" ->
       _cl100 = fn (w)
         mut lines: Array[String] = w.term_text.lines
         mut tail = lines[rs_compat.range_from (lines.length.rs_compat.saturating_sub 200)].join "\n"
-      "The terminal's last output:\n```\n${tail.trim_end}\n```\n\n"
-    "terminal" -> ((self.windows.rev.rs_compat.str_find (fn (w) = w.term.is_some)).map _cl100).unwrap_or_default
+        "The terminal's last output:\n```\n${tail.trim_end}\n```\n\n"
+      ((self.windows.rev.rs_compat.str_find (fn (w) = w.term.is_some)).map _cl100).unwrap_or_default
     _ -> ""
 
 def Workbench_chat_box_click inout self:Workbench _r:Rect at:Point -> bool
@@ -301,7 +310,7 @@ def Workbench_chat_box_click inout self:Workbench _r:Rect at:Point -> bool
     mut p = _tu16.0
     mut items = _tu16.1
     if p.rect.contains at
-      match p.handle_mouse (MouseEvent { kind: (MouseKind.Down turbine_ui_event_Button_Left), pos: at, mods: Mods.NONE })
+      match p.handle_mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: at, mods: Mods.NONE })
         PopupResult.Accept(i) ->
           mut a = items.get i
           self.chat.popup = None

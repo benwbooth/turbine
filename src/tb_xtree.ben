@@ -1,6 +1,11 @@
 ## Auto-ported from xtree.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
 import rs_compat
-from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import ui_geom
+from ui_geom import *
+import tb_views
+import ui_surface
+from ui_surface import *
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro, match_expr
 import text_unicode
 from text_unicode import *
 import ui_event
@@ -11,6 +16,8 @@ import tb_lib
 from tb_lib import *
 import libc
 import text
+import ui_theme as vga
+import host_fs
 
 /// A file manager as XTree Gold shows one (Tools > File Manager, Ctrl+Alt+F): the path
 /// and the time across the top, the directory tree with the files of the
@@ -303,7 +310,7 @@ def XTree_poll inout self:XTree -> bool
         self.message = msg
       Done.Finished(msg, dirs) ->
         self.message = msg
-        self.tagged.retain (fn (t) = not turbine_host_fs_local or t.exists)
+        self.tagged.retain (fn (t) = not host_fs.local or t.exists)
         for d in dirs
           if self.dirs.contains_key d
             self.list d
@@ -342,7 +349,7 @@ def XTree_rebuild inout self:XTree -> ()
 def XTree_current_dir borrow self:XTree -> Path
   ((self.tree.get self.tree_sel).map (fn (t) = t.0)).unwrap_or_else (fn () = self.root)
 
-def XTree_files borrow self:XTree -> Array[(Path, Entry)]
+def XTree_files inout self:XTree -> Array[(Path, Entry)]
   mut dir = self.current_dir
   mut out: Array[(Path, Entry)] = []
   for _for6 in self.dirs
@@ -463,17 +470,17 @@ def XTree_mv inout self:XTree k:Key -> ()
     mut n = self.files.length
     if n == 0
       return 0
-    mut rows = (self.files_rect.h.rs_compat.max_i64 1) as i64
+    mut rows = (self.files_rect.h.rs_compat.max_i64 1)
     mut cols = self.file_cols.rs_compat.max_i64 1
-    mut i = self.file_sel as i64
+    mut i = self.file_sel
     mut to = match_expr k
-    self.file_sel = (to.rs_compat.clamp_i64 0 ((n as i64) - 1)) as i64
+    self.file_sel = (to.rs_compat.clamp_i64 0 ((n) - 1))
   else
     mut n = self.tree.length
-    mut page = (self.tree_rect.h.rs_compat.max_i64 1) as i64
-    mut i = self.tree_sel as i64
+    mut page = (self.tree_rect.h.rs_compat.max_i64 1)
+    mut i = self.tree_sel
     mut to = match_expr k
-    self.select_dir ((to.rs_compat.clamp_i64 0 ((n.rs_compat.saturating_sub 1) as i64)) as i64)
+    self.select_dir ((to.rs_compat.clamp_i64 0 ((n.rs_compat.saturating_sub 1))))
 
 def XTree_command inout self:XTree c:String -> Out
   mut dir = self.current_dir
@@ -666,17 +673,17 @@ def XTree_mouse inout self:XTree borrow m:MouseEvent -> Out
     return Out.None
   if self.tree_rect.contains m.pos and not self.files_full
     self.in_files = false
-    mut i = self.tree_top + ((m.pos.y - self.tree_rect.y) as i64)
+    mut i = self.tree_top + ((m.pos.y - self.tree_rect.y))
     if i < self.tree.length
       self.select_dir i
       if double
         self.in_files = true
   elif self.files_rect.contains m.pos
     self.in_files = true
-    mut rows = (self.files_rect.h.rs_compat.max_i64 1) as i64
-    mut colw = ((self.files_rect.w as i64) / self.file_cols.rs_compat.max_i64 1).rs_compat.max_i64 1
-    mut col = ((m.pos.x - self.files_rect.x) as i64) / colw
-    mut i = (self.file_top + (col * rows)) + ((m.pos.y - self.files_rect.y) as i64)
+    mut rows = (self.files_rect.h.rs_compat.max_i64 1)
+    mut colw = ((self.files_rect.w) / self.file_cols.rs_compat.max_i64 1).rs_compat.max_i64 1
+    mut col = ((m.pos.x - self.files_rect.x)) / colw
+    mut i = (self.file_top + (col * rows)) + ((m.pos.y - self.files_rect.y))
     if i < self.files.length
       self.file_sel = i
       if double
@@ -697,28 +704,28 @@ def XTree_tip_at borrow self:XTree p:Point -> Option[(Rect, String)]
     mut t = _tu19.1
     return Some (r, t)
   if self.tree_rect.contains p
-    mut i = self.tree_top + ((p.y - self.tree_rect.y) as i64)
+    mut i = self.tree_top + ((p.y - self.tree_rect.y))
     (d, _, _) = (self.tree.get i)?
     mut n = (self.dirs.get d).map (fn (v) = (v.filter (fn (e) = not e.dir)).count)
     mut what = match_expr n
     return Some (Rect_new self.tree_rect.x p.y self.tree_rect.w 1, "${d.display}\n$what")
   if self.files_rect.contains p
-    mut rows = (self.files_rect.h.rs_compat.max_i64 1) as i64
-    mut colw = ((self.files_rect.w as i64) / self.file_cols.rs_compat.max_i64 1).rs_compat.max_i64 1
-    mut col = ((p.x - self.files_rect.x) as i64) / colw
-    mut i = (self.file_top + (col * rows)) + ((p.y - self.files_rect.y) as i64)
+    mut rows = (self.files_rect.h.rs_compat.max_i64 1)
+    mut colw = ((self.files_rect.w) / self.file_cols.rs_compat.max_i64 1).rs_compat.max_i64 1
+    mut col = ((p.x - self.files_rect.x)) / colw
+    mut i = (self.file_top + (col * rows)) + ((p.y - self.files_rect.y))
     (path, e) = (self.files.nth i)?
     mut kind = ((turbine_syntax_detect (Some path) "").map (fn (l) = "${turbine_syntax_label l} file")).unwrap_or_else (fn () = "File")
     mut facts = [kind, "${commas e.size} bytes"]
     if let Some(t) = e.modified
-      facts.push "modified ${crate_views_local_time t}"
+      facts.push "modified ${tb_views.local_time t}"
     facts.push (crate_views_perms e.mode)
     return Some (Rect_new (self.files_rect.x + (trunc_i32 (col * colw))) p.y (trunc_i32 colw) 1, "${path.display}\n" + (facts.join "  ·  ") + "")
   None
 
 def XTree_draw inout self:XTree inout c:Canvas r:Rect focused:bool -> ()
-  mut b = colour_base
-  mut f = colour_frame
+  mut b = base
+  mut f = frame
   c.fill r " " b
   if (r.w < 40) or (r.h < 12)
     c.r_print (r.x + 1) r.y "Too small for the file manager" b
@@ -735,7 +742,7 @@ def XTree_draw inout self:XTree inout c:Canvas r:Rect focused:bool -> ()
   mut tl = fn (c_in:Canvas, x, y, s:String)
     mut c = c_in
     c.r_print x y s f
-  turbine_ui_frame_draw_frame c (Rect_new main.x main.y (main.w + stats_w) main.h) turbine_ui_theme_SINGLE f
+  turbine_ui_frame_draw_frame c (Rect_new main.x main.y (main.w + stats_w) main.h) SINGLE f
   for y in (main.y + 1)..main.bottom - 1
     tl c side.x y "│"
   tl c side.x main.y "┬"
@@ -746,7 +753,7 @@ def XTree_draw inout self:XTree inout c:Canvas r:Rect focused:bool -> ()
     tl c side.x split "┤"
   self.tree_rect = rs_compat.if_else self.files_full Rect_default (Rect_new (main.x + 1) (main.y + 1) ((side.x - main.x) - 1) ((split - main.y) - 1))
   if not self.files_full
-    mut h = (self.tree_rect.h.rs_compat.max_i64 1) as i64
+    mut h = (self.tree_rect.h.rs_compat.max_i64 1)
     if self.tree_sel < self.tree_top
       self.tree_top = self.tree_sel
     elif self.tree_sel >= (self.tree_top + h)
@@ -764,14 +771,14 @@ def XTree_draw inout self:XTree inout c:Canvas r:Rect focused:bool -> ()
         prefix += rs_compat.if_else last "└──" "├──"
       mut name = rs_compat.if_else (depth == 0) p.display (p.file_name.map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_default
       mut x = c.r_print (self.tree_rect.x + 1) y prefix f
-      mut x = c.r_print x y "${crate_filetypes_icon name true (self.expanded.contains p)} " colour_tagged
-      mut st = rs_compat.if_else (i == self.tree_sel) (rs_compat.if_else (focused and not self.in_files) colour_bar colour_bar_off) colour_text
+      mut x = c.r_print x y "${crate_filetypes_icon name true (self.expanded.contains p)} " tagged
+      mut st = rs_compat.if_else (i == self.tree_sel) (rs_compat.if_else (focused and not self.in_files) bar bar_off) text
       c.r_print x y name st
   self.files_rect = rs_compat.if_else self.files_full (Rect_new (main.x + 1) (main.y + 1) ((side.x - main.x) - 1) (main.h - 2)) (Rect_new (main.x + 1) (split + 1) ((side.x - main.x) - 1) ((main.bottom - split) - 2))
   mut files = self.files
-  mut colw = rs_compat.if_else self.details ((self.files_rect.w.rs_compat.max_i64 30) as i64) 26
-  self.file_cols = ((self.files_rect.w as i64) / colw).rs_compat.max_i64 1
-  mut rows = (self.files_rect.h.rs_compat.max_i64 1) as i64
+  mut colw = rs_compat.if_else self.details ((self.files_rect.w.rs_compat.max_i64 30)) 26
+  self.file_cols = ((self.files_rect.w) / colw).rs_compat.max_i64 1
+  mut rows = (self.files_rect.h.rs_compat.max_i64 1)
   mut page = rows * self.file_cols
   if self.file_sel < self.file_top
     self.file_top = (self.file_sel / rows) * rows
@@ -779,7 +786,7 @@ def XTree_draw inout self:XTree inout c:Canvas r:Rect focused:bool -> ()
     self.file_top = ((self.file_sel + 1).rs_compat.saturating_sub page).div_ceil rows * rows
   if files.is_empty
     mut note = rs_compat.if_else (self.dirs.contains_key dir) " No files match" " Dir Not Logged"
-    c.r_print (self.files_rect.x + 1) self.files_rect.y note colour_text
+    c.r_print (self.files_rect.x + 1) self.files_rect.y note text
   for _for21 in (files.enumerate.skip self.file_top).take page
     mut k = _for21.0
     mut p = _for21.1.0
@@ -794,13 +801,13 @@ def XTree_draw inout self:XTree inout c:Canvas r:Rect focused:bool -> ()
     mut name: String = shown.rs_compat.str_chars.take (colw - 3)
     if str_width name < (colw - 3)
       name += " ".rs_compat.str_repeat ((colw - 3) - str_width name)
-    mut st = rs_compat.if_else ((k == self.file_sel) and (self.in_files or self.files_full)) (rs_compat.if_else focused colour_bar colour_bar_off) (rs_compat.if_else tagged colour_tagged (Style_new (crate_filetypes_colour e.name false) vga.BLUE))
+    mut st = rs_compat.if_else ((k == self.file_sel) and (self.in_files or self.files_full)) (rs_compat.if_else focused bar bar_off) (rs_compat.if_else tagged tagged (Style_new (crate_filetypes_colour e.name false) vga.BLUE))
     c.r_print x y name st
-    c.r_print ((x + (trunc_i32 colw)) - 3) y mark colour_tagged
+    c.r_print ((x + (trunc_i32 colw)) - 3) y mark tagged
     if self.details and (colw >= 60)
-      mut when = (e.modified.map crate_views_local_time).unwrap_or_default
+      mut when = (e.modified.map tb_views.local_time).unwrap_or_default
       mut facts = "${crate_views_human_size e.size}  $when  ${crate_views_perms e.mode}"
-      c.r_print (((x + (trunc_i32 colw)) - 4) - (trunc_i32 (str_width facts))) y facts colour_text
+      c.r_print (((x + (trunc_i32 colw)) - 4) - (trunc_i32 (str_width facts))) y facts text
   mut sx = side.x + 2
   mut y = side.y + 1
   mut stats: Array[(Rect, String)] = []
@@ -809,13 +816,13 @@ def XTree_draw inout self:XTree inout c:Canvas r:Rect focused:bool -> ()
     mut y = y_in
     c.r_print (sx + indent) y label b
     if not value.is_empty
-      c.r_print ((side.right - 2) - (trunc_i32 (str_width value))) y value colour_text
+      c.r_print ((side.right - 2) - (trunc_i32 (str_width value))) y value text
     if let Some(e) = exact
       stats.push (Rect_new (side.x + 1) y (stats_w - 1) 1, e)
     y += 1
   mut bytes = fn (n:u64) = (rs_compat.if_else (n < 1024) n (crate_views_human_size n), Some "${commas n} bytes")
   mut all = (self.dirs.get dir).unwrap_or_default
-  mut total_files = (all.filter (fn (e) = not e.dir)).count as i64
+  mut total_files = (all.filter (fn (e) = not e.dir)).count
   mut total_bytes: u64 = ((all.filter (fn (e) = not e.dir)).map (fn (e) = e.size)).sum
   mut match_bytes: u64 = (files.map (fn (e) = e.1.size)).sum
   mut tagged_here: Array[Entry] = (files.filter (fn (e) = self.tagged.contains e.0)).map (fn (e) = e.1)
@@ -845,13 +852,13 @@ def XTree_draw inout self:XTree inout c:Canvas r:Rect focused:bool -> ()
   line c y (rs_compat.if_else self.in_files "Current File" "Current Directory") "" 1 None
   mut cur_path = rs_compat.if_else self.in_files self.current_file (Some dir)
   mut cur = (cur_path.as_ref.and_then (fn (p) = p.file_name.map (fn (n) = n.to_string_lossy.into_owned))).r_or (Some "/")
-  line c y (cur.unwrap_or_default.rs_compat.str_chars.take ((stats_w as i64) - 4)) "" 2 (cur_path.map (fn (p) = p.display))
+  line c y (cur.unwrap_or_default.rs_compat.str_chars.take ((stats_w) - 4)) "" 2 (cur_path.map (fn (p) = p.display))
   mut cur_bytes = rs_compat.if_else self.in_files (((self.files.get self.file_sel).map (fn (e) = e.1.size)) ?? 0) total_bytes
   (v, e) = bytes cur_bytes
   line c y "Bytes" v 2 e
   self.stat_rects = stats
   mut cy = r.bottom - cmd_h
-  mut k = colour_key
+  mut k = key
   _if22 = self.ask
   if _if22.is_some
     _tu23 = _if22.unwrap
@@ -859,10 +866,10 @@ def XTree_draw inout self:XTree inout c:Canvas r:Rect focused:bool -> ()
     mut text = _tu23.1
     mut t = self.targets
     mut what_s = match_expr what
-    c.r_print r.x cy what_s colour_prompt
+    c.r_print r.x cy what_s prompt
     mut x = c.r_print r.x (cy + 1) " " b
-    mut x = c.r_print x (cy + 1) text colour_text
-    c.set_cursor (Point_new x (cy + 1)) turbine_ui_CursorShape_Underline
+    mut x = c.r_print x (cy + 1) text text
+    c.set_cursor (Point_new x (cy + 1)) CursorShape.Underline
     c.r_print r.x (cy + 2) "◄┘ ok  ESC cancel" b
     return 0
   self.cmd_rects.clear
@@ -884,10 +891,10 @@ def XTree_draw inout self:XTree inout c:Canvas r:Rect focused:bool -> ()
     else
       mut x1 = c.r_print x cy hot k
       x = c.r_print x1 cy rest b
-    mut key = KeyEvent_new (Key.Char (hot.to_lower.rs_compat.str_chars.next ?? " ")) turbine_ui_event_Mods_NONE
+    mut key = KeyEvent_new (Key.Char (hot.to_lower.rs_compat.str_chars.next ?? " ")) Mods_NONE
     self.cmd_rects.push (Rect_new x0 cy (x - x0) 1, key, tip)
     x += 1
-  mut alts: Array[(String, String, KeyEvent, String)] = [("Alt+S", " sort", KeyEvent_new (Key.Char "s") turbine_ui_event_Mods_ALT, "Sort by name, extension, date or size (again: reversed)"), ("Alt+F", " details", KeyEvent_new (Key.Char "f") turbine_ui_event_Mods_ALT, "Show sizes, dates and permissions"), ("Alt+C", " compare", KeyEvent_new (Key.Char "c") turbine_ui_event_Mods_ALT, "Tag files that differ from another directory's"), ("Alt+G", " graft", KeyEvent_new (Key.Char "g") turbine_ui_event_Mods_ALT, "Move this directory elsewhere"), ("+-*", " branches", KeyEvent_new (Key.Char "*") turbine_ui_event_Mods_NONE, "+ opens a branch, - closes it, * opens all below"), ("Tab", " tree/files", KeyEvent_new Key.Tab turbine_ui_event_Mods_NONE, "Switch between the tree and the files"), ("Ctrl+T", " tag all", KeyEvent_new (Key.Char "t") turbine_ui_event_Mods_CTRL, "Tag every file shown"), ("Ctrl+U", " untag all", KeyEvent_new (Key.Char "u") turbine_ui_event_Mods_CTRL, "Untag every file shown")]
+  mut alts: Array[(String, String, KeyEvent, String)] = [("Alt+S", " sort", KeyEvent_new (Key.Char "s") Mods_ALT, "Sort by name, extension, date or size (again: reversed)"), ("Alt+F", " details", KeyEvent_new (Key.Char "f") Mods_ALT, "Show sizes, dates and permissions"), ("Alt+C", " compare", KeyEvent_new (Key.Char "c") Mods_ALT, "Tag files that differ from another directory's"), ("Alt+G", " graft", KeyEvent_new (Key.Char "g") Mods_ALT, "Move this directory elsewhere"), ("+-*", " branches", KeyEvent_new (Key.Char "*") Mods_NONE, "+ opens a branch, - closes it, * opens all below"), ("Tab", " tree/files", KeyEvent_new Key.Tab Mods_NONE, "Switch between the tree and the files"), ("Ctrl+T", " tag all", KeyEvent_new (Key.Char "t") Mods_CTRL, "Tag every file shown"), ("Ctrl+U", " untag all", KeyEvent_new (Key.Char "u") Mods_CTRL, "Untag every file shown")]
   mut x = c.r_print r.x (cy + 1) "COMMANDS" k + 2
   for _for25 in alts
     mut key_s = _for25.0
@@ -903,7 +910,7 @@ def XTree_draw inout self:XTree inout c:Canvas r:Rect focused:bool -> ()
     self.cmd_rects.push (Rect_new x0 (cy + 1) (x - x0) 1, ev, tip)
     x += 2
   mut msg = rs_compat.if_else self.message.is_empty (rs_compat.if_else self.in_files "◄┘ more   F1 help   ESC cancel" "◄┘ file   F1 help   ESC quit") self.message
-  c.r_print r.x (cy + 2) msg (rs_compat.if_else self.message.is_empty b colour_text)
+  c.r_print r.x (cy + 2) msg (rs_compat.if_else self.message.is_empty b text)
 
 def describe borrow t:Array[Path] -> String
   _m26 = t
@@ -918,17 +925,17 @@ def describe borrow t:Array[Path] -> String
 def disk_space borrow p:Path -> Option[(u64, u64)]
   mut c = (rs_compat.default_new p.as_os_str).ok?
   mut s: statvfs = rs_compat.zeroed
-  (libc.statvfs c.as_ptr s == 0).then (fn () = ((s.f_bavail as i64) * (s.f_frsize as i64), (s.f_blocks as i64) * (s.f_frsize as i64)))
+  (libc.statvfs c.as_ptr s == 0).then (fn () = ((s.f_bavail) * (s.f_frsize), (s.f_blocks) * (s.f_frsize)))
 
 /// The free space where a folder is (statvfs).
 def disk_free borrow p:Path -> Option[u64]
   mut c = (rs_compat.default_new p.as_os_str).ok?
   mut s: statvfs = rs_compat.zeroed
-  (libc.statvfs c.as_ptr s == 0).then (fn () = (s.f_bavail as i64) * (s.f_frsize as i64))
+  (libc.statvfs c.as_ptr s == 0).then (fn () = (s.f_bavail) * (s.f_frsize))
 
 /// The date and time as XTree shows them: 11-27-26  9:17:15 am.
 def chrono_like -> String
-  mut secs = ((now.duration_since UNIX_EPOCH).map (fn (d) = d.as_secs as i64)) ?? 0
+  mut secs = ((now.duration_since UNIX_EPOCH).map (fn (d) = d.as_secs)) ?? 0
   mut tm: tm = rs_compat.zeroed
   mut t = secs
   libc.localtime_r t tm
@@ -961,7 +968,7 @@ test "commands_click_and_tell_what_they_do"
   mut draw = fn (x_in:XTree, surf_in:Surface) = x.draw surf.canvas (Rect_new 0 0 120 40) true
   draw x surf
   mut g = ((x.cmd_rects.rs_compat.str_find (fn (c) = c.2.contains "every file of every")).map (fn (c) = c.0)).unwrap
-  x.mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (Point_new g.x g.y), mods: turbine_ui_event_Mods_NONE })
+  x.mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (Point_new g.x g.y), mods: Mods_NONE })
   assert_eq x.show Show.Global
   wait x
   assert_eq x.files.length 2

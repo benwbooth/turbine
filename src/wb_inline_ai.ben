@@ -1,8 +1,13 @@
 ## Auto-ported from inline_ai.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
 import rs_compat
-from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import ui_geom
+from ui_geom import *
+import svc_ai as ai
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro, match_expr
 import tb_lib
 from tb_lib import *
+import wb_shell
+from wb_shell import *
 
 /// Ctrl+K: Cursor's inline edit. A prompt box at the code (the selection,
 /// else the cursor's line); Enter asks the chat model to rewrite it; the
@@ -93,10 +98,16 @@ def Workbench_inline_chunk inout self:Workbench id:u64 borrow text:String -> boo
   _m5 = self.inline
   match _m5
     Some ->
-      mut phase = _m5.unwrap
-      if i == id
-        answer += text
-        true
+      mut ie = _m5.unwrap
+      match ie.phase
+        Phase.Waiting(i, answer_in) ->
+          mut answer = answer_in
+          if i == id
+            answer += text
+            true
+          else
+            false
+        _ -> false
     _ -> false
 
 def Workbench_inline_done inout self:Workbench id:u64 -> bool
@@ -104,9 +115,13 @@ def Workbench_inline_done inout self:Workbench id:u64 -> bool
   if _opt6.is_none
     return false
   mut ie = _opt6.unwrap
+  mut i: u64 = 0
+  mut answer = ""
   _le7 = ie.phase
   match _le7
-    Phase.Waiting(i, answer) -> 0
+    Phase.Waiting(i_m, ans_m) ->
+      i = i_m
+      answer = ans_m
     _ ->
       return false
   if i != id

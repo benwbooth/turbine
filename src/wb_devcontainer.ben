@@ -1,10 +1,11 @@
 ## Auto-ported from devcontainer.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
 import rs_compat
-from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro, Path_new, match_expr, serde_json_from_str
 import tb_lib
 from tb_lib import *
 import host_container
 from host_container import *
+import host_lib
 
 /// Dev Containers (VS Code's): a project with .devcontainer/devcontainer.json
 /// reopened in its container (File > Reopen in Container, or
@@ -31,7 +32,7 @@ def read_config borrow file:Path borrow text:String -> Result[(DevContainer, Arr
     _m0 = x
     match _m0
       Value.String(c) -> Some c
-      Value.Array(a) -> Some (((a |> filter_map (fn (w) = w)).map turbine_host_quote).join " ")
+      Value.Array(a) -> Some (((a |> filter_map (fn (w) = w)).map host_lib.quote).join " ")
       Value.Object(o) -> Some ((o.values |> filter_map (fn (c) = c)).join " && ")
       _ -> None
   mut build = v["build"]
@@ -104,14 +105,14 @@ def Workbench_devcontainer_command inout self:Workbench borrow cmd:String -> boo
   match _m1
     "remote.reopen_in_container" ->
       mut root = self.shell.explorer.root
-      if not turbine_host_current.is_local
+      if not host_lib.current.is_local
         self.say "This window isn't on this machine: Reopen Locally first"
       elif (config_file root).is_some
         self.open_window_with ["devcontainer://${root.display}"]
       else
         mut d = ((Dialog_new "remote_devcontainer_add" "Reopen in Container").body ((ui_label "${root.display} has no dev container yet. Add .devcontainer/devcontainer.json (a Debian image to start from; change it to suit)?").chars 60)).buttons [ui_button "add" "~A~dd and Open It" true, ui_button "cancel" "Cancel" false]
         self.dialog = Some d
-    "remote.rebuild_container" -> match_expr (turbine_host_current, self.remote.container_root)
+    "remote.rebuild_container" -> match_expr (host_lib.current, self.remote.container_root)
     "remote.reopen_locally" ->
       mut root = self.shell.explorer.root
       self.open_window_with [root.display]

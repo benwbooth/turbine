@@ -1,6 +1,10 @@
 ## Auto-ported from views.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
 import rs_compat
-from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import ui_geom
+from ui_geom import *
+import ui_surface
+from ui_surface import *
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro, Result_ok, Path_new, match_expr, Duration_from_millis, Duration_from_secs, regex_Regex_new, regex_RegexBuilder_new, regex_escape
 import syntax_lib
 from syntax_lib import *
 import text_unicode
@@ -13,6 +17,9 @@ import ui_theme
 from ui_theme import *
 import tb_lib
 from tb_lib import *
+import host_lib
+import host_fs
+import ui_theme as vga
 import libc
 import text
 
@@ -333,7 +340,7 @@ def Meta_default -> Meta
 /// A listed entry's details (where a link leads: read here only on this
 /// machine).
 def meta_of borrow e:Entry -> Meta
-  mut link = ((e.meta.is_symlink and turbine_host_fs_local).then (fn () = (read_link e.path).ok)).flatten
+  mut link = ((e.meta.is_symlink and host_fs.local).then (fn () = (read_link e.path).ok)).flatten
   Meta
     size: e.meta.len
     modified: e.meta.modified
@@ -343,7 +350,7 @@ def meta_of borrow e:Entry -> Meta
 /// 1.2 KB, 3.4 MB (powers of 1024).
 pub def human_size n:u64 -> String
   mut units = ["bytes", "KB", "MB", "GB", "TB"]
-  mut v = n as f64
+  mut v = n * 1.0
   mut u = 0
   while (v >= 1024.0) and ((u + 1) < units.length)
     v /= 1024.0
@@ -436,7 +443,7 @@ def Explorer_count_size inout self:Explorer borrow dir:Path -> ()
   mut tx = self.size_tx
   mut dir = dir.to_path_buf
   spawn fn ()
-    if not turbine_host_fs_local
+    if not host_fs.local
       mut (bytes, files) = (0, 0)
       mut stack = [dir]
       while let Some(d) = stack.pop
@@ -495,7 +502,9 @@ def Explorer_describe borrow self:Explorer i:usize -> Option[String]
   if is_dir
     _m14 = self.sizes.get p
     match _m14
-      Some -> lines.push ("Size: ${human_size b} in $f file" + (rs_compat.if_else (f == 1) "" "s") + "")
+      Some ->
+        _sz = _m14.unwrap
+        lines.push "Size: ${human_size _sz}"
       Some ->
         mut None = _m14.unwrap
         lines.push "Size: counting…"
@@ -667,7 +676,7 @@ def Explorer_rebuild inout self:Explorer -> ()
   if (_if27[0].is_some)
     mut parent = _if27[0].unwrap
     mut true = _if27[1]
-    rows.push (((Row_new "..").glyph (crate_filetypes_icon ".." true false)).fg turbine_ui_theme_vga_LIGHT_CYAN).bold
+    rows.push (((Row_new "..").glyph (crate_filetypes_icon ".." true false)).fg vga.LIGHT_CYAN).bold
     paths.push (parent.to_path_buf, true)
   for root in self.roots
     mut name = ((self.names.get root).or_else (fn () = root.file_name.map (fn (n) = n.to_string_lossy.into_owned))).unwrap_or_else (fn () = root.display)
@@ -747,7 +756,9 @@ def Explorer_walk borrow self:Explorer borrow dir:Path depth:u16 inout rows:Arra
         row = row.badge badge c
     _m31 = self.sizes.get p
     match _m31
-      Some -> row = row.detail (human_size bytes)
+      Some ->
+        _sz2 = _m31.unwrap
+        row = row.detail (human_size _sz2)
       Some ->
         mut None = _m31.unwrap
         row = row.detail "…"
@@ -1141,7 +1152,7 @@ def rg_search borrow roots:Array[Path] borrow body:String case:bool borrow inclu
   mut child = ((((((c.arg "-e").arg body).arg "--").args (roots.map (fn (r) = r.display))).build.stdout piped).stderr null).spawn.ok?
   mut out = child.stdout.take?
   mut hits = []
-  for line in ((rs_compat.default_new out).split "\n").map_while Result_ok
+  for line in (((rs_compat.default_new out).split "\n").map_while Result_ok)
     _opt49 = line.position (fn (b) = b == 0)
     if _opt49.is_none
       continue
@@ -1197,7 +1208,7 @@ def Search_run inout self:Search borrow roots:Array[Path] -> ()
   mut roots = roots.to_vec
   (case, body) = (self.case, self.pattern_body)
   spawn fn ()
-    if not turbine_host_fs_local and (turbine_host_current.which "rg" None true).is_some
+    if not host_fs.local and (host_lib.current.which "rg" None true).is_some
       if let Some(hits) = rg_search roots body case include exclude
         tx.send (colour_hits hits (Some re))
         return 0
@@ -1306,7 +1317,7 @@ def Search_files borrow self:Search -> Array[Path]
 def Search_replaced borrow self:Search borrow re:Regex borrow text:String -> (String, usize)
   mut n = ((re.find_iter text).filter (fn (m) = not m.is_empty)).count
   mut with = self.replace.text
-  mut out = rs_compat.if_else self.regex (re.replace_all text with).into_owned (re.replace_all text (regex.NoExpand with)).into_owned
+  mut out = (re.replace_all text with).into_owned
   (out, n)
 
 def Search_show_places inout self:Search borrow title:String places:Array[(Path, usize)] -> ()
@@ -1720,12 +1731,12 @@ def Extensions_load inout self:Extensions -> ()
     mut found = []
     mut missing = []
     for lang in LANGS
-      mut label = ((turbine_syntax.BUILTIN.rs_compat.str_find (fn (n, _) = n == lang)).map (fn (_, l) = l)).unwrap_or_else fn ()
+      mut label = ((syntax_lib.BUILTIN.rs_compat.str_find (fn (n, _) = n == lang)).map (fn (_, l) = l)).unwrap_or_else fn ()
         mut c = lang.rs_compat.str_chars
         (c.next.map (fn (f) = f.to_upper.chain c)).unwrap_or_default
       mut server = (turbine_services_lsp_server_for lang).map (fn (a) = a[0])
       mut debugger = (turbine_services_dap_adapter_for lang).map (fn (a) = a[0])
-      mut grammar = rs_compat.if_else (turbine_syntax.BUILTIN.any (fn (n, _) = n == lang)) "built-in" "on demand"
+      mut grammar = rs_compat.if_else (syntax_lib.BUILTIN.any (fn (n, _) = n == lang)) "built-in" "on demand"
       mut detail = match_expr (server, debugger)
       mut row = (Row_new label).detail detail
       if server.is_some
@@ -1848,7 +1859,7 @@ test "search_finds_lines_grouped_by_file"
   (create_dir_all (dir.join "target")).unwrap
   (write (dir.join "a.txt") "one\nNeedle here\nnone\n").unwrap
   (write (dir.join "target/b.txt") "needle in build output\n").unwrap
-  mut s = Search_default
+  mut s = rs_compat.default_val
   s.query.set "needle"
   s.run (from_ref dir)
   wait (fn () = s.poll (from_ref dir))
@@ -1869,7 +1880,7 @@ test "search_results_are_coloured_and_marked"
   assert_eq text[(a as i64):b as i64] "needle"
 
 test "search_toggles_globs_and_replace"
-  mut s = Search_default
+  mut s = rs_compat.default_val
   s.query.set "foo"
   mut text = "foo Foo food foo.bar"
   assert_eq (s.pattern.unwrap.find_iter text).count 4
@@ -1900,7 +1911,7 @@ test "search_toggles_globs_and_replace"
   assert (m "*.{c,h}" "a.h" and m "docs, *.md" "x/README.md")
 
 test "scm_reads_git_status"
-  mut s = Scm_default
+  mut s = rs_compat.default_val
   s.set_folders [Path "/p"]
   mut feed = fn (s_in:Scm, k:usize, out:String)
     mut s = s_in

@@ -1,10 +1,13 @@
 ## Auto-ported from lsp.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
 import rs_compat
-from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro, Value_as_str, Value_as_i64, Value_as_u64, OnceLock_new, Path_new, match_expr, json_macro, Duration_from_millis, Duration_from_secs
 import svc_rpc
 from svc_rpc import *
 import svc_lib
 from svc_lib import *
+import host_fs
+import host_lib
+import svc_env
 
 /// A language server client that never blocks: requests return an id at
 /// once, and answers, diagnostics and the server's death come back as
@@ -58,7 +61,7 @@ pub def server_in borrow lang:String borrow env:Map[String, String] -> Option[(A
   mut cands = all_candidates lang
   if let Some(c) = cands.rs_compat.str_find (fn (c) = (crate_env_find_program c[0] env).is_some)
     return Some (c.map (fn (s) = s), false)
-  if crate_env_has_nix
+  if svc_env.has_nix
     mut argv: Array[String] = cands.first?.map (fn (s) = s)
     mut pkg = match_expr (install_table lang)
     return Some (crate_env_nix_shell pkg argv, true)
@@ -78,13 +81,13 @@ pub def install_command borrow lang:String -> Option[(String, String)]
   _opt1 = install_table lang
   if _opt1.is_none
     mut first = ((all_candidates lang).first.map (fn (c) = c[0]))?
-    mut has_nix = crate_env_has_nix
+    mut has_nix = svc_env.has_nix
     return has_nix.then (fn () = (first, "nix profile install nixpkgs#${nix_attr_for first}"))
   _tu2 = _opt1.unwrap
   mut server = _tu2[0]
   mut nixpkg = _tu2[1]
   mut other = _tu2[2]
-  mut has_nix = crate_env_has_nix
+  mut has_nix = svc_env.has_nix
   if has_nix
     if nixpkg.starts_with "expr:"
       return (not other.is_empty).then (fn () = (server, other))
@@ -134,9 +137,9 @@ pub def project_root borrow file:Path -> Path
   r
 
 def project_root_uncached borrow file:Path -> Path
-  if not turbine_host_fs_local
+  if not host_fs.local
     mut start = file.parent ?? Path_new "/"
-    return ((turbine_host_workspace.filter (fn (r) = file.starts_with r)).max_by_key (fn (r) = r.as_os_str.length)).unwrap_or_else (fn () = start.to_path_buf)
+    return ((host_lib.workspace.filter (fn (r) = file.starts_with r)).max_by_key (fn (r) = r.as_os_str.length)).unwrap_or_else (fn () = start.to_path_buf)
   # rs:lsp.rs:324
   MARKERS = [".git", "Cargo.toml", "package.json", "go.mod", "pyproject.toml", "setup.py", "flake.nix", "CMakeLists.txt", "Makefile", "build.gradle", "pom.xml", "Gemfile", "mix.exs", "deno.json", ".hg"]
   mut start = file.parent ?? Path_new "."
@@ -163,7 +166,7 @@ pub struct TextChange
   text: String
 
 pub def path_to_uri borrow p:Path -> String
-  mut abs = rs_compat.if_else turbine_host_fs_local ((canonicalize p).unwrap_or_else (fn (_) = p.to_path_buf)) p.to_path_buf
+  mut abs = rs_compat.if_else host_fs.local ((canonicalize p).unwrap_or_else (fn (_) = p.to_path_buf)) p.to_path_buf
   mut s = abs.to_string_lossy.replace ["\\", "/"]
   mut out = "file://"
   if not (s.starts_with "/")

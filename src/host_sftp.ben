@@ -1,6 +1,6 @@
 ## Auto-ported from sftp.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
 import rs_compat
-from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro, match_expr, Duration_from_secs, io_ErrorKind_InvalidData, io_ErrorKind_BrokenPipe, io_Error_new, Arc_default
 
 /// An SFTP (version 3) client over a child's stdin and stdout: `ssh -s host
 /// sftp`, so OpenSSH does the connecting (your ~/.ssh/config, agent and
@@ -317,7 +317,7 @@ def Sftp_start child_in:Child -> Result[Sftp]
 def Sftp_alive borrow self:Sftp -> bool
   self.child.lock.is_ok_and (fn (c) = c.try_wait == Ok None)
 
-def Sftp_send borrow self:Sftp kind:u8 f:Any -> Result[Receiver[Packet]]
+def Sftp_send inout self:Sftp kind:u8 f:Any -> Result[Receiver[Packet]]
   mut id = self.next.fetch_add 1 0
   (tx, rx) = channel
   self.pending.lock.unwrap.insert id tx
@@ -442,10 +442,11 @@ def Sftp_read_all borrow self:Sftp borrow p:Path borrow h:Array[u8] -> Result[Ar
           continue
         mut data = (Rd a.body[rs_compat.range_from 4]).bytes?
         out.extend_from_slice data
-        if data.length < CHUNK
+        mut chunk_sz = CHUNK
+        if data.length < chunk_sz
           eof = true
-          mut rest = (self.read_from p h (out.length as i64))?
-          out.extend rest
+          mut rest = (self.read_from p h out.length)?
+          out.extend_from_slice rest
       STATUS -> match_expr (status a.body[rs_compat.range_from 4] p)
       _ -> return Err (bad "unexpected answer")
   Ok out
@@ -499,7 +500,7 @@ def Sftp_rmdir borrow self:Sftp borrow p:Path -> Result[()]
 def Sftp_remove borrow self:Sftp borrow p:Path -> Result[()]
   self.ok p REMOVE (fn (b) = b.path p)
 
-def Sftp_rename borrow self:Sftp borrow r_from:Path borrow to:Path -> Result[()]
+def Sftp_rename inout self:Sftp borrow r_from:Path borrow to:Path -> Result[()]
   if self.extensions.any (fn (e) = e == "posix-rename@openssh.com")
     self.ok r_from EXTENDED (fn (b) = ((b.bytes "posix-rename@openssh.com").path r_from).path to)
   else

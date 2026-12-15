@@ -1,6 +1,11 @@
 ## Auto-ported from web.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
 import rs_compat
-from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import ui_geom
+from ui_geom import *
+import ui_theme as vga
+import tb_compat
+from tb_compat import *
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro, match_expr, json_macro, serde_json_from_str, var_os, Duration_from_millis, Duration_from_secs
 import ui_event
 from ui_event import *
 import tb_lib
@@ -62,7 +67,7 @@ def token -> (String, bool)
 def random_token -> String
   mut b = [0; 16]
   if ((open "/dev/urandom").and_then (fn (f) = f.read_exact b)).is_err
-    mut n = ((now.duration_since UNIX_EPOCH).map (fn (d) = d.as_nanos)) ?? 0 ^ ((id as i64) << 64)
+    mut n = ((now.duration_since UNIX_EPOCH).map (fn (d) = d.as_nanos)) ?? 0
     b = n.to_le_bytes
   b.map (fn (x) = "$x")
 
@@ -302,8 +307,9 @@ def run inout wb:Workbench borrow rx:Receiver[In] inout pages:Map[u64, (Sender[S
           pages[id].0.send (json_macro title)
         In.Gone(id) ->
           pages.remove id
-        In.Msg(Up.Sizew, h) ->
-          (w, h) = (w.rs_compat.clamp_i64 20 1000, h.rs_compat.clamp_i64 8 500)
+        In.Msg(w_in, h_in) ->
+          mut w = w_in.rs_compat.clamp_i64 20 1000
+          mut h = h_in.rs_compat.clamp_i64 8 500
           if (w, h) != size
             size = (w, h)
             wb.event (Event.Resize w h)
@@ -502,8 +508,8 @@ test "frames_are_runs"
   mut s = Surface_new 6 1
   if true
     mut c = s.canvas
-    c.r_print 0 0 "ab" (turbine_ui_theme_Style_new turbine_ui_theme_vga_WHITE turbine_ui_theme_vga_BLUE)
-    c.r_print 2 0 "中x" (turbine_ui_theme_Style_new turbine_ui_theme_vga_WHITE turbine_ui_theme_vga_BLUE)
+    c.r_print 0 0 "ab" (turbine_ui_theme_Style_new vga.WHITE vga.BLUE)
+    c.r_print 2 0 "中x" (turbine_ui_theme_Style_new vga.WHITE vga.BLUE)
   f: Value = (serde_json_from_str (frame s [0] true 9)).unwrap
   mut runs = f["rows"][0]["runs"]
   assert_eq runs[0]["s"] (json_macro ["a", "b"])

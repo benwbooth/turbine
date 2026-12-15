@@ -1,6 +1,8 @@
 ## Auto-ported from guides.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
 import rs_compat
-from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import tb_compat
+from tb_compat import *
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro, IpFamily, ureq, serde_json_Map_new, OnceLock_new, match_expr, serde_json_from_str, serde_json_to_string, var_os, regex_Regex_new
 import svc_lib
 from svc_lib import *
 import http_client
@@ -215,8 +217,9 @@ def bensh_guide borrow topic:String -> Result[String, String]
     cmd.arg "--guide"
     if not topic.is_empty
       cmd.arg topic
-    if let Ok(o) = (((cmd.env "NO_COLOR" "1").stdin null).output and o.status.success) and (o.stdout.length > 100)
-      return Ok (clean (String_from_utf8_lossy o.stdout))
+    if let Ok(o) = ((cmd.env "NO_COLOR" "1").stdin null).output
+      if o.status.success and (o.stdout.length > 100)
+        return Ok (clean (String_from_utf8_lossy o.stdout))
   if topic.is_empty
     mut url = "https://raw.githubusercontent.com/benwbooth/bensh/main/doc/guide.md"
     (((ureq_get url).call.map_err (fn (e) = "bensh isn't installed, and $url: $e"))?.body_mut.read_to_string.map (fn (t) = clean t)).map_err (fn (e) = e)
@@ -372,6 +375,7 @@ def get_or_archived borrow urls:String -> Result[(String, Option[String]), Strin
       Some ->
         _mb6 = _m4.unwrap
         mut from_archive = _mb6[0]
+        mut e = _mb6[1]
         pending -= 1
         errs.push (rs_compat.if_else from_archive "Internet Archive: $e" e)
         if not archive_asked
@@ -1119,7 +1123,7 @@ test "all"
 /// (`cargo test sweep -- --ignored --nocapture`; $SWEEP_ONLY=a,b).
 test "sweep"
   mut only = (var "SWEEP_ONLY").unwrap_or_default
-  mut list: Array[Guide] = super.GUIDES.filter (fn (g) = only.is_empty or (only.split ",").any (fn (o) = (o == g.key) or g.langs.contains o))
+  mut list: Array[Guide] = GUIDES.filter (fn (g) = only.is_empty or (only.split ",").any (fn (o) = (o == g.key) or g.langs.contains o))
   mut next = rs_compat.atomic_new 0
   scope fn (sc)
     for _ in 0..4

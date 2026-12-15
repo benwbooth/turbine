@@ -1,6 +1,6 @@
 ## Auto-ported from vi_expanded.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
 import rs_compat
-from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro, match_expr, Duration_from_secs
 import vi_ex
 from vi_ex import *
 import vi_text
@@ -265,8 +265,8 @@ pub struct Vi
   # (j or k past the first or last line: the input editor goes through its history.)
   history_edges: bool
   # "+ and "*: the system clipboard (None: kept here).
-  clip_set: Option[dyn FnMut]
-  clip_get: Option[dyn FnMut]
+  clip_set: Option[Any]
+  clip_get: Option[Any]
   # The unnamed register is the system clipboard too (Vim's
   # `clipboard=unnamedplus`): y, d and p reach the desktop's.
   unnamed_clip: bool
@@ -1563,9 +1563,9 @@ def Vi_motion_target inout self:Vi borrow mo:Motion p:usize count:usize in_op:bo
       Some (Target { pos: (t.pos_at_col a col), linewise: true, col: (Some col) })
     "+" ->
       mut dest = match_expr mo.m
-      if (dest < 0) or (dest >= (lc as i64))
+      if (dest < 0) or (dest >= lc)
         return None
-      Some (Target { pos: (t.first_non_blank (t.pos_of_line (dest as i64))), linewise: true })
+      Some (Target { pos: (t.first_non_blank (t.pos_of_line dest)), linewise: true })
     "G" ->
       mut dest = rs_compat.if_else (count > 0) (lc.rs_compat.min_i64 count - 1) (rs_compat.if_else (mo.m == "G") (lc - 1) 0)
       Some (Target { pos: (t.first_non_blank (t.pos_of_line dest)), linewise: true, jump: true })
@@ -2240,7 +2240,7 @@ def Vi_block_op inout self:Vi borrow r:Cmd b:Blk n:usize inout t:Text borrow ind
     (x, y) = seg l
     lines[l][x:y]
   mut at = t.pos_of_line b.l1 + cidx lines[b.l1] b.c1
-  mut each = fn (t_in:Text, f:Any) = replace_lines t b.l1 b.l2 out
+  mut each = fn (t_in:Text, f:Any) = replace_lines t b.l1 b.l2 []
   mut joined = parts.join "\n"
   mut blk = fn ()
     Some (InsBlock
@@ -2595,6 +2595,7 @@ def increment inout t:Text p:usize delta:i64 -> ()
           break
         i = j
       None -> i += 1
+      _ -> i += 1
   _opt66 = found
   if _opt66.is_none
     return 0

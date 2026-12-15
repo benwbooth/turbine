@@ -1,10 +1,18 @@
 ## Auto-ported from debug_more.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
 import rs_compat
-from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import svc_lsp as lsp
+import tb_vim
+import tb_dock
+from tb_dock import *
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro, Break, match_expr
 import tb_lib
 from tb_lib import *
 import svc_dap
 from svc_dap import *
+import ui_event
+from ui_event import *
+import wb_debug_panel
+from wb_debug_panel import *
 
 /// More of the debugger, Turbo C and Cursor style: watches (Ctrl+F7),
 /// Evaluate/Modify (Ctrl+F4), breakpoint conditions and log points, the
@@ -59,7 +67,7 @@ def launch_template borrow lang:String -> String
 # --- impl Workbench (rs:debug_more.rs:113) ---
 def Workbench_launch_configs borrow self:Workbench -> (Path, Array[LaunchConfig])
   mut file = (self.windows.rev.rs_compat.str_find (fn (w) = (w.term.is_none and w.special.is_none) and w.ed.doc.path.is_some)).and_then (fn (w) = w.ed.doc.path)
-  mut root = (file.as_ref.map (fn (f) = lsp_project_root f)).unwrap_or_else (fn () = self.shell.explorer.root)
+  mut root = (file.as_ref.map (fn (f) = lsp.project_root f)).unwrap_or_else (fn () = self.shell.explorer.root)
   mut configs = dap_launch_configs root file.as_deref
   (root, configs)
 
@@ -88,7 +96,7 @@ def Workbench_start_config inout self:Workbench c:LaunchConfig stop_on_entry:boo
 
 def Workbench_edit_launch_json inout self:Workbench -> ()
   mut file = (self.windows.rev.rs_compat.str_find (fn (w) = (w.term.is_none and w.special.is_none) and w.ed.doc.path.is_some)).and_then (fn (w) = w.ed.doc.path)
-  mut root = (file.as_ref.map (fn (f) = lsp_project_root f)).unwrap_or_else (fn () = self.shell.explorer.root)
+  mut root = (file.as_ref.map (fn (f) = lsp.project_root f)).unwrap_or_else (fn () = self.shell.explorer.root)
   mut existing = ([".turbine/launch.json", ".vscode/launch.json"].map (fn (f) = root.join f)).rs_compat.str_find (fn (p) = turbine_host_fs_is_file p)
   mut path = match_expr existing
   self.goto_file path None 0
@@ -126,7 +134,7 @@ def Workbench_add_watchpoint inout self:Workbench borrow expr:String -> ()
   self.send_watchpoints
   self.say "Stops when $expr changes"
   self.layout_dock
-  self.shell.dock.show crate_dock_Tab_Debug
+  self.shell.dock.show Tab.Debug
 
 def Workbench_remove_watchpoint inout self:Workbench i:usize -> ()
   if i < self.dbx.watchpoints.length
@@ -149,7 +157,7 @@ def Workbench_add_watch inout self:Workbench borrow expr:String -> ()
   self.eval_watch i
   self.show_debug_info
   self.layout_dock
-  self.shell.dock.show crate_dock_Tab_Debug
+  self.shell.dock.show Tab.Debug
 
 def Workbench_remove_watch inout self:Workbench i:usize -> ()
   if i < self.dbx.watches.length
@@ -283,11 +291,11 @@ def Workbench_open_immediate inout self:Workbench -> ()
     self.windows[i].ed.doc.dirty = false
   mut w = self.windows[i]
   if let Some(v) = w.vim.as_mut.filter (fn (v) = v.is_normal)
-    crate_vim_key w.ed v (KeyEvent_plain (Key.Char "G"))
-    crate_vim_key w.ed v (KeyEvent_plain (Key.Char "A"))
+    tb_vim.key w.ed v (KeyEvent_plain (Key.Char "G"))
+    tb_vim.key w.ed v (KeyEvent_plain (Key.Char "A"))
   mut id = self.windows[i].win.id
   self.layout_dock
-  self.shell.dock.show (crate_dock_Tab_Pane id)
+  self.shell.dock.show (Tab.Pane id)
   self.activate_window id
   self.shell.focus = shell_Focus_Editors
 

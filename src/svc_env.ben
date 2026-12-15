@@ -1,8 +1,9 @@
 ## Auto-ported from env.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
 import rs_compat
-from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro, serde_json_Value_Null, OnceLock_new, Path_new
 import svc_lib
 from svc_lib import *
+import host_lib
 
 /// A project's own environment, as its tools should see it: direnv's (and
 /// so nix-direnv's: `use flake`, `use nix`) when the project has an
@@ -43,8 +44,8 @@ pub def envrc_for borrow root:Path -> Option[Path]
 /// The environment for a project's tools. Never waits: the first ask
 /// starts direnv in the background and says Loading.
 pub def project_env borrow root:Path -> Env
-  if not turbine_host_current.is_local
-    if not turbine_host_current.is_connected
+  if not host_lib.current.is_local
+    if not host_lib.current.is_connected
       return Env.Loading
     mut c = cache.lock.unwrap_or_else (fn (e) = e.into_inner)
     _m0 = c.get root
@@ -62,7 +63,7 @@ pub def project_env borrow root:Path -> Env
     drop c
     mut root = root.to_path_buf
     spawn fn ()
-      mut r = rs_compat.if_else ((envrc_for root).is_some and (turbine_host_current.which "direnv" None true).is_some) (direnv_export root) (Some (Dict {}), None)
+      mut r = rs_compat.if_else ((envrc_for root).is_some and (host_lib.current.which "direnv" None true).is_some) (direnv_export root) (Some (Dict {}), None)
       (cache.lock.unwrap_or_else (fn (e) = e.into_inner)).insert root (State.Ready r.0 r.1, None)
     return Env.Loading
   _opt3 = envrc_for root
@@ -127,8 +128,8 @@ def direnv_export borrow root:Path -> (Option[Map[String, String]], Option[Strin
 
 /// A program found on the project's PATH (direnv's, else the process's).
 pub def find_program borrow name:String borrow env:Map[String, String] -> Option[Path]
-  if not turbine_host_current.is_local
-    return turbine_host_current.which name ((env.get "PATH").map String_as_str) true
+  if not host_lib.current.is_local
+    return host_lib.current.which name ((env.get "PATH").map String_as_str) true
   if (Path_new name).is_absolute
     return (Path_new name).is_file.then (fn () = Path name)
   mut path = ((env.get "PATH").or_else (fn () = (var "PATH").ok))?

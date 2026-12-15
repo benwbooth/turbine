@@ -1,6 +1,7 @@
 ## Auto-ported from lib.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
 import rs_compat
-from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import ui_frame
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro, take_hook, io_stdout, match_expr, var_os, Duration_from_millis
 import ui_event
 from ui_event import *
 import ui_theme
@@ -8,8 +9,11 @@ from ui_theme import *
 import crossterm
 from crossterm import crossterm_terminal_enable_raw_mode, crossterm_terminal_disable_raw_mode, crossterm_terminal_size, crossterm_cursor_position, crossterm_event_poll
 import term
+import ui_theme as vga
+import tb_compat
+from tb_compat import *
 
-/// Terminal front end: runs a Turbine [`App`] in any terminal.
+/// TuiTerminal front end: runs a Turbine [`App`] in any terminal.
 /// 
 /// Uses the kitty keyboard protocol when the terminal has it, so
 /// Ctrl+Shift+letter, Shift+Enter and friends arrive intact; SGR mouse with
@@ -57,7 +61,7 @@ def to_ct c:Color depth:ColorDepth -> CtColor
   [CtColor.Black, CtColor.DarkBlue, CtColor.DarkGreen, CtColor.DarkCyan, CtColor.DarkRed, CtColor.DarkMagenta, CtColor.DarkYellow, CtColor.Grey, CtColor.DarkGrey, CtColor.Blue, CtColor.Green, CtColor.Cyan, CtColor.Red, CtColor.Magenta, CtColor.Yellow, CtColor.White][i]
 
 /// Puts the terminal into full-screen raw mode and restores it on drop.
-pub struct Terminal
+pub struct TuiTerminal
   out: Stdout
   kitty: bool
   depth: ColorDepth
@@ -95,8 +99,8 @@ def kitty_picture borrow path:Path cols:i32 rows:i32 cell:(u32, u32) -> Option[S
       out += "\x1b_Gm=$more;$c\x1b\\"
   Some out
 
-# --- impl Terminal (rs:lib.rs:119) ---
-def Terminal_enter -> Result[Terminal]
+# --- impl TuiTerminal (rs:lib.rs:119) ---
+def Terminal_enter -> Result[TuiTerminal]
   terminal_enable_raw_mode?
   mut out = io_stdout
   (execute_macro out terminal.EnterAlternateScreen EnableMouseCapture EnableBracketedPaste EnableFocusChange cursor.Hide)?
@@ -107,7 +111,7 @@ def Terminal_enter -> Result[Terminal]
   set_hook fn (info)
     restore kitty
     hook info
-  Ok (Terminal
+  Ok (TuiTerminal
     out: out
     kitty: kitty
     depth: ColorDepth_detect
@@ -115,16 +119,16 @@ def Terminal_enter -> Result[Terminal]
     graphics: graphics_supported
     sent: (Dict {}))
 
-def Terminal_kitty borrow self:Terminal -> bool
+def Terminal_kitty borrow self:TuiTerminal -> bool
   self.kitty
 
-def Terminal_graphics borrow self:Terminal -> bool
+def Terminal_graphics borrow self:TuiTerminal -> bool
   self.graphics
 
-def Terminal_size borrow self:Terminal -> (i32, i32)
+def Terminal_size borrow self:TuiTerminal -> (i32, i32)
   (terminal_size.map (fn (w, h) = (trunc_i32 w, trunc_i32 h))) ?? (80, 25)
 
-def Terminal_draw inout self:Terminal borrow s:Surface -> Result[()]
+def Terminal_draw inout self:TuiTerminal borrow s:Surface -> Result[()]
   mut full = self.prev.as_ref.is_none_or (fn (p) = (p.w != s.w) or (p.h != s.h))
   mut out = self.out
   (queue_macro out terminal.BeginSynchronizedUpdate cursor.Hide)?
@@ -154,7 +158,7 @@ def Terminal_draw inout self:Terminal borrow s:Surface -> Result[()]
         if st.attrs.italic
           (queue_macro out (SetAttribute Attribute.Italic))?
         last = Some st
-      mut text = (c.text.rs_compat.str_chars.next.and_then turbine_ui_frame_slider_fallback) ?? c.text
+      mut text = (c.text.rs_compat.str_chars.next.and_then ui_frame.slider_fallback) ?? c.text
       (queue_macro out (Print text))?
       mut w = rs_compat.if_else ((s.get (x + 1) y).is_some_and (fn (n) = n.is_continuation)) 2 1
       at = Some (x + w, y)
@@ -183,11 +187,11 @@ def Terminal_draw inout self:Terminal borrow s:Surface -> Result[()]
   self.prev = Some s
   Ok 
 
-def Terminal_set_clipboard inout self:Terminal borrow text:String -> Result[()]
+def Terminal_set_clipboard inout self:TuiTerminal borrow text:String -> Result[()]
   self.out += "\x1b]52;c;${base64 text}\x07"
   self.out.flush
 
-def Terminal_poll inout self:Terminal timeout:Duration -> Result[Array[Event]]
+def Terminal_poll inout self:TuiTerminal timeout:Duration -> Result[Array[Event]]
   mut evs = []
   if (ct_poll timeout)?
     while true
@@ -204,7 +208,7 @@ def restore kitty:bool -> ()
   execute_macro out cursor_SetCursorStyle_DefaultUserShape cursor.Show DisableFocusChange DisableBracketedPaste DisableMouseCapture terminal.LeaveAlternateScreen
   terminal_disable_raw_mode
 
-impl Drop for Terminal
+impl Drop for TuiTerminal
   def drop inout self -> ()
     restore self.kitty
 
@@ -220,7 +224,7 @@ pub def convert e:Event -> Option[Event]
   Some (match_expr e)
 
 /// Run an app until it quits.
-pub def run inout app:dyn App -> Result[()]
+pub def run inout app:Any -> Result[()]
   mut term = Terminal_enter?
   (w, h) = term.size
   app.event (Event.Resize w h)

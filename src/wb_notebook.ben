@@ -1,10 +1,21 @@
 ## Auto-ported from notebook.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
 import rs_compat
-from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import ui_geom
+from ui_geom import *
+import tb_markdown
+import text_document
+from text_document import *
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro, Result_ok, Value_as_str, Path_to_path_buf, match_expr, json_macro, serde_json_from_str, serde_json_to_string_pretty, Duration_from_millis
 import tb_lib
 from tb_lib import *
 import syntax_lib
 from syntax_lib import *
+import ui_theme as vga
+import ui_event
+from ui_event import *
+import wb_shell
+from wb_shell import *
+import host_lib
 
 /// Notebooks (.ipynb), as VS Code shows them: the cells one under another,
 /// code with its run button, count and outputs (text, errors, pictures),
@@ -320,7 +331,7 @@ def venv_python borrow dir:Path borrow root:Path -> Option[Path]
 def start_kernel name:String cwd:Path root:Path -> Result[Kernel, String]
   mut python = (venv_python cwd root).unwrap_or_else (fn () = Path "python3")
   mut cmd = (turbine_host_command python.display).arg "-u"
-  if turbine_host_current.is_local
+  if host_lib.current.is_local
     mut script = temp_dir.join "turbine-nb-kernel-$id.py"
     ((write script HELPER).map_err (fn (e) = e))?
     cmd = cmd.arg script.display
@@ -863,7 +874,7 @@ def Workbench_draw_notebook inout self:Workbench id:u32 inout c:Canvas inner:Rec
           if cell.md.as_ref.is_none_or (fn (mv, mw, _) = (mv != v) or (mw != wv))
             mut text = cell.ed.doc.rope
             mut text = rs_compat.if_else text.trim.is_empty "*Empty Markdown cell: Enter to write*" text
-            cell.md = Some (v, wv, crate_markdown_render text wv)
+            cell.md = Some (v, wv, tb_markdown.render text wv)
           mut r = cell.md.as_ref.unwrap.2
           mut help = theme
           help.scheme.help.bg = base.bg
@@ -882,7 +893,7 @@ def Workbench_draw_notebook inout self:Workbench id:u32 inout c:Canvas inner:Rec
               mut bi = _for39.0
               mut ch = _for39.1
               mut kind = (spans.rev.rs_compat.str_find (fn (a, b, _) = ((a as i64) <= bi) and (bi < (b as i64)))).map (fn (s) = s.2 as i64)
-              mut st = match_expr (kind.and_then (fn (k) = turbine_ui_theme_SYNTAX_KINDS.get k))
+              mut st = match_expr (kind.and_then (fn (k) = SYNTAX_KINDS.get k))
               x = bc.r_print x yy ch st
       _ ->
         if shown.h > 0

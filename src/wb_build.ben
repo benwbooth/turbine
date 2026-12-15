@@ -1,6 +1,11 @@
 ## Auto-ported from build.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
 import rs_compat
-from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import svc_lsp as lsp
+import text_document
+from text_document import *
+import tb_dock
+from tb_dock import *
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro, Path_new, match_expr
 import tb_lib
 from tb_lib import *
 import svc_build
@@ -35,7 +40,7 @@ struct BuildState
 
 # --- impl Workbench (rs:build.rs:33) ---
 def Workbench_project_root borrow self:Workbench -> Path
-  (((self.windows.rev.rs_compat.str_find (fn (w) = (w.term.is_none and w.special.is_none) and w.ed.doc.path.is_some)).and_then (fn (w) = w.ed.doc.path.as_ref)).map (fn (p) = lsp_project_root p)).unwrap_or_else (fn () = self.shell.explorer.root)
+  (((self.windows.rev.rs_compat.str_find (fn (w) = (w.term.is_none and w.special.is_none) and w.ed.doc.path.is_some)).and_then (fn (w) = w.ed.doc.path.as_ref)).map (fn (p) = lsp.project_root p)).unwrap_or_else (fn () = self.shell.explorer.root)
 
 def Workbench_run_task inout self:Workbench borrow t:Task -> ()
   if let Some(j) = self.build.task.take
@@ -47,7 +52,7 @@ def Workbench_run_task inout self:Workbench borrow t:Task -> ()
     ed.doc.dirty = false
   self.layout_dock
   mut id = self.windows[i].win.id
-  self.shell.dock.show (crate_dock_Tab_Pane id)
+  self.shell.dock.show (Tab.Pane id)
   self.say "Running ${t.label}..."
   self.build.task = Some (Job
     running: (build_spawn t.command t.cwd)
@@ -74,7 +79,7 @@ def Workbench_build_command inout self:Workbench borrow cmd:String -> ()
         return 0
       mut path = _opt2[0].unwrap
       mut lang = _opt2[1].unwrap
-      mut root = lsp_project_root path
+      mut root = lsp.project_root path
       _m3 = build_check_command lang path root
       match _m3
         Some ->
@@ -107,7 +112,7 @@ def Workbench_build_command inout self:Workbench borrow cmd:String -> ()
         return 0
       mut path = _opt5[0].unwrap
       mut lang = _opt5[1].unwrap
-      mut root = lsp_project_root path
+      mut root = lsp.project_root path
       mut run = ((tasks.rs_compat.str_find (fn (t) = t.group == "run")).map (fn (t) = t.command)).or_else (fn () = build_run_command lang path root)
       _m6 = run
       match _m6
@@ -119,7 +124,7 @@ def Workbench_build_command inout self:Workbench borrow cmd:String -> ()
             t.paste "cd ${build_sh_quote root.display} && $c\n"
           self.layout_dock
           if let Some(id) = self.windows.last.map (fn (w) = w.win.id)
-            self.shell.dock.show (crate_dock_Tab_Pane id)
+            self.shell.dock.show (Tab.Pane id)
         None -> self.say "Turbine doesn't know how to run $lang files"
     _ ->
       0
@@ -140,7 +145,7 @@ def Workbench_check_file inout self:Workbench borrow path:Path borrow lang:Strin
   (p, l, tx) = (path.to_path_buf, lang, self.check_ready.0)
   self.checks_finding += 1
   spawn fn ()
-    mut root = lsp_project_root p
+    mut root = lsp.project_root p
     mut cmd = build_check_command l p root
     tx.send (p, root, cmd)
 
@@ -239,7 +244,7 @@ def Workbench_build_tick inout self:Workbench -> ()
       else
         self.say "Not debugging: the build $how$tail"
     if errors > 0
-      self.show_tab crate_dock_Tab_Problems
+      self.show_tab Tab.Problems
       self.shell.focus = shell_Focus_Editors
   mut done = []
   for _for16 in self.build.checks.iter_mut.enumerate

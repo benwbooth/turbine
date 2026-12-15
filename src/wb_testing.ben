@@ -1,10 +1,13 @@
 ## Auto-ported from testing.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
 import rs_compat
-from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro, Stdio_null, Stdio_piped, Path_new, match_expr, serde_json_from_str, regex_Regex_new
 import tb_lib
 from tb_lib import *
 import ui_list
 from ui_list import *
+import ui_theme as vga
+import host_fs
+import host_lib
 
 /// The Testing view (VS Code's Test Explorer). The project's tests are
 /// found by reading its files: Rust's #[test]s, pytest's test_ functions,
@@ -68,7 +71,7 @@ def Status_colour self:Status -> Option[Color]
     Status.Passed -> Some vga.LIGHT_GREEN
     Status.Failed -> Some vga.LIGHT_RED
     Status.Running -> Some vga.YELLOW
-    Status.NotRun -> None
+    _ -> None
 
 def Status_combine a:Status b:Status -> Status
   mut rank = fn (s) = match_expr s
@@ -562,7 +565,7 @@ def js_scan borrow text:String -> Array[(usize, String, String)]
 
 /// The commands that run these tests (indexes into `tests`), a group at a
 /// time; a whole group's run without naming its tests.
-def jobs_for borrow tests:Array[Test] borrow which:Array[usize] borrow python:dyn Fn -> ()
+def jobs_for borrow tests:Array[Test] borrow which:Array[usize] borrow python:Any -> ()
 
 # macro vec!(...)
 # macro if!(...)
@@ -589,7 +592,7 @@ def run_jobs jobs:Array[Job] tx:Sender[Ev] cancel:AtomicBool pid:AtomicU32 -> ()
       cmd.process_group 0
     mut child = match_expr cmd.spawn
     pid.store child.id 0
-    mut streams: Array[dyn Read] = [child.stdout.take.map (fn (s) = s as dyn Read), child.stderr.take.map (fn (s) = s as dyn Read)].flatten
+    mut streams: Array[Any] = [child.stdout.take, child.stderr.take].flatten
     mut readers: Array[_] = streams.map fn (r)
       mut tx = tx
       spawn fn ()
@@ -819,7 +822,7 @@ def apply inout t:Test v:Verdict borrow cwd:Path -> ()
     mut p = _tu31.0
     mut l = _tu31.1
     mut pb = Path p
-    mut full = rs_compat.if_else pb.is_absolute pb (rs_compat.if_else (not turbine_host_fs_local) (rs_compat.if_else (t.file.ends_with pb) t.file ((turbine_host_workspace.first.map (fn (w) = w.join pb)).unwrap_or_else (fn () = cwd.join pb))) ((((once (t.file.parent.map (fn (d) = d.join p)).unwrap_or_default).chain (cwd.ancestors.map (fn (a) = a.join p))).rs_compat.str_find (fn (x) = x.is_file)).unwrap_or_else (fn () = cwd.join p)))
+    mut full = rs_compat.if_else pb.is_absolute pb (rs_compat.if_else (not host_fs.local) (rs_compat.if_else (t.file.ends_with pb) t.file ((host_lib.workspace.first.map (fn (w) = w.join pb)).unwrap_or_else (fn () = cwd.join pb))) ((((once (t.file.parent.map (fn (d) = d.join p)).unwrap_or_default).chain (cwd.ancestors.map (fn (a) = a.join p))).rs_compat.str_find (fn (x) = x.is_file)).unwrap_or_else (fn () = cwd.join p)))
     t.at = Some (full, l.rs_compat.saturating_sub 1)
   if let Some(o) = v.output.filter (fn (o) = not o.is_empty)
     t.output = o

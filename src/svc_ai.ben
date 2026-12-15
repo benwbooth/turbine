@@ -1,6 +1,6 @@
 ## Auto-ported from ai.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
 import rs_compat
-from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro, ureq, mpsc_channel, Result_ok, Value_as_str, BufReader_new, match_expr, json_macro, serde_json_from_str, var_os, Duration_from_secs
 import svc_cli_agent
 from svc_cli_agent import *
 import svc_lib
@@ -576,7 +576,7 @@ def Ai_chat inout self:Ai borrow model:Model messages:Array[ChatMessage] -> u64
     mut resp = match_expr resp
     mut reader = BufReader_new resp.body_mut.as_reader
     mut in_think = false
-    for line in reader.lines.map_while Result_ok
+    for line in (reader.lines.map_while Result_ok)
       _opt12 = line.rs_compat.str_strip_prefix "data:"
       if _opt12.is_none
         continue
@@ -620,7 +620,8 @@ def Ai_chat_with_tools inout self:Ai borrow model:Model messages:Array[Value] to
     mut started = now
     mut r = ((req.send_json body).map_err (fn (e) = e)).and_then (fn (r) = r.body_mut.read_json.map_err (fn (e) = e))
     if let Ok(path) = var "TURBINE_AI_LOG"
-      if let Ok(f) = ((rs_compat.open_options_new.create true).append true).open path
+      if let Ok(f_in) = ((rs_compat.open_options_new.create true).append true).open path
+        mut f = f_in
         mut reply = match_expr r
         f += "${json_macro reply}" + "\n"
     tx.send (match_expr r)

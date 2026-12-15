@@ -1,8 +1,19 @@
 ## Auto-ported from tooltip.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
 import rs_compat
-from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import ui_geom
+from ui_geom import *
+import ui_event
+from ui_event import *
+import wb_docwin as docwin
+import svc_lsp as lsp
+import tb_filetypes
+import tb_markdown
+import tb_dock
+from tb_dock import *
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro, Path_new, match_expr, Duration_from_millis
 import tb_lib
 from tb_lib import *
+import ui_theme as vga
 
 /// Tooltips: the mouse resting on a control for a moment shows what it is
 /// in a hint box under it, as VS Code shows them: an icon's meaning, a cut
@@ -68,7 +79,7 @@ def Workbench_tip_event inout self:Workbench borrow ev:Event -> ()
     Event.Mouse(m) ->
       if m.kind == MouseKind.Moved
         if (m.pos.x < 0) or (m.pos.y < 0)
-          self.tip = TipState_default
+          self.tip = rs_compat.default_val
           return 0
         if self.tip.at.is_some_and (fn (p, _) = p == m.pos)
           return 0
@@ -84,11 +95,11 @@ def Workbench_tip_event inout self:Workbench borrow ev:Event -> ()
         self.tip.at = Some (m.pos, rs_compat.now)
         self.tip.looked = false
     Event.Mouse(_) ->
-      self.tip = TipState_default
+      self.tip = rs_compat.default_val
     _ ->
       0
 
-def Workbench_tip_scroll_to_y borrow self:Workbench r:Rect y:i32 -> ()
+def Workbench_tip_scroll_to_y inout self:Workbench r:Rect y:i32 -> ()
   mut max = self.tip.max_scroll.get
   if max == 0
     return 0
@@ -146,7 +157,7 @@ def Workbench_tip_mouse inout self:Workbench borrow m:MouseEvent -> bool
               self.doc_link id t
         Some ->
           mut t = _m6.unwrap
-          self.tip = TipState_default
+          self.tip = rs_compat.default_val
           self.open_link_target t
         None -> self.tip_to_window r
     MouseKind.ScrollDown ->
@@ -166,7 +177,7 @@ def Workbench_tip_to_window inout self:Workbench r:Rect -> ()
   _tu8 = _opt7.unwrap
   mut text = _tu8[1]
   mut md = self.tip.md
-  self.tip = TipState_default
+  self.tip = rs_compat.default_val
   if let Some(md) = md
     mut title = docwin.hover_title md
     return self.open_doc_window title md r
@@ -330,7 +341,7 @@ def Workbench_hover_answer inout self:Workbench borrow key:(String, Path) id:i64
   true
 
 def Workbench_ai_explain inout self:Workbench borrow name:String -> ()
-  self.tip = TipState_default
+  self.tip = rs_compat.default_val
   self.close_tip_windows None
   mut file = (self.windows.rev.rs_compat.str_find (fn (w) = (w.special.is_none and w.term.is_none) and w.dock.is_none)).and_then (fn (w) = w.ed.doc.path)
   mut place = (file.map (fn (f) = " in ${f.display}")).unwrap_or_default
@@ -422,9 +433,9 @@ def system_symbol borrow md:String -> Option[String]
 
 def render_tip borrow md:String width:usize lang:Option[String] -> Rendered
   if true
-    mut r = crate_markdown_render md width
+    mut r = tb_markdown.render md width
     if let Some(lang) = lang
-      mut string = trunc_u8 ((turbine_ui_theme_SYNTAX_KINDS.position (fn (k) = k == "string")) ?? 1)
+      mut string = trunc_u8 ((SYNTAX_KINDS.position (fn (k) = k == "string")) ?? 1)
       mut lines: Array[String] = r.text.lines.map str_to_string
       for _for19 in lines.enumerate
         mut i = _for19.0
@@ -469,7 +480,7 @@ def Workbench_style_rich borrow self:Workbench borrow r:Rendered -> Array[Array[
       mut b = _for25.0
       mut ch = _for25.1
       mut kind = (spans.and_then (fn (sp) = sp.rev.rs_compat.str_find (fn (a, e, _) = ((a as i64) <= b) and (b < (e as i64))))).map (fn (x) = x.2 as i64)
-      mut st = match_expr (kind.and_then (fn (k) = turbine_ui_theme_SYNTAX_KINDS.get k))
+      mut st = match_expr (kind.and_then (fn (k) = SYNTAX_KINDS.get k))
       if (st != cur_st) and not cur.is_empty
         pieces.push (take cur, cur_st)
       cur_st = st
@@ -515,7 +526,7 @@ def Workbench_tip_at borrow self:Workbench p:Point -> Option[(Rect, String)]
   mut text = match_expr n.tip
   (not text.trim.is_empty).then (fn () = (n.rect, text))
 
-def Workbench_draw_tip borrow self:Workbench inout c:Canvas borrow theme:Theme -> ()
+def Workbench_draw_tip inout self:Workbench inout c:Canvas borrow theme:Theme -> ()
   _opt26 = (self.tip.shown, self.tip.at)
   if (_opt26[0].is_none) or (_opt26[2].is_none)
     return 0
@@ -617,7 +628,7 @@ def Workbench_draw_tip borrow self:Workbench inout c:Canvas borrow theme:Theme -
 # --- impl Workbench (rs:tooltip.rs:763) ---
 def Workbench_outline_rich_at borrow self:Workbench p:Point -> Option[Array[Array[(String, Style)]]]
   mut list = self.shell.outline.list
-  if not (list.area.contains p) or (not (self.section_shown crate_dock_Tab_Outline) and (self.shell.dock.side_of crate_dock_Tab_Outline).is_none)
+  if not (list.area.contains p) or (not (self.section_shown Tab.Outline) and (self.shell.dock.side_of Tab.Outline).is_none)
     return None
   mut i = list.scroll + ((p.y - list.area.y) as i64)
   mut name = (list.rows.get i)?.text
@@ -663,7 +674,7 @@ def colour_line borrow line:String is_dir:bool base:Style -> Array[(String, Styl
       if i > 0
         out.push ("/", fg vga.YELLOW)
       mut last = (i + 1) == parts.length
-      mut st = rs_compat.if_else last (fg (crate_filetypes_colour part is_dir)) (fg vga.LIGHT_CYAN)
+      mut st = rs_compat.if_else last (fg (tb_filetypes.colour part is_dir)) (fg vga.LIGHT_CYAN)
       out.push (part, st)
     return out
   if let Some(v) = line.rs_compat.str_strip_prefix "- "

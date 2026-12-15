@@ -1,6 +1,6 @@
 ## Auto-ported from diffview.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
 import rs_compat
-from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro, unreachable_macro, Path_new, match_expr
 import tb_markdown
 from tb_markdown import *
 import text_unicode
@@ -293,9 +293,9 @@ def render_file inout p:Page borrow f:FileDiff width:usize sbs:bool borrow root:
           i += 1
           continue
         _ -> 0
-      mut dels: Array[String] = (h.lines[rs_compat.range_from i].take_while (fn (l) = rs_compat.matches_pat l)).map (fn (l) = rs_compat.if_else l.is_some t unreachable_macro)
+      mut dels: Array[String] = (h.lines[rs_compat.range_from i].take_while (fn (l) = rs_compat.matches_pat l)).map (fn (l) = l.unwrap)
       mut j = i + dels.length
-      mut adds: Array[String] = (h.lines[rs_compat.range_from j].take_while (fn (l) = rs_compat.matches_pat l)).map (fn (l) = rs_compat.if_else l.is_some t unreachable_macro)
+      mut adds: Array[String] = (h.lines[rs_compat.range_from j].take_while (fn (l) = rs_compat.matches_pat l)).map (fn (l) = l.unwrap)
       i = j + adds.length
       mut pairs = dels.length.rs_compat.max_i64 adds.length
       mut words: Array[(Array[(u32, u32)], Array[(u32, u32)])] = (0..pairs).map (fn (k) = match_expr (dels.get k, adds.get k))
@@ -383,7 +383,7 @@ def PATCH -> String
   "commit abc123\nAuthor: A <a@x>\n\n    Fix it\n\ndiff --git a/src/m.rs b/src/m.rs\nindex 1..2 100644\n--- a/src/m.rs\n+++ b/src/m.rs\n@@ -1,4 +1,4 @@ fn main() {\n fn main() {\n-    let x = 1;\n+    let x = 2;\n     go();\n }\ndiff --git a/new.txt b/new.txt\nnew file mode 100644\n--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+hello\n"
 test "parses_files_and_hunks"
   mut parts = parse PATCH
-  mut files: Array[FileDiff] = parts |> filter_map (fn (p) = rs_compat.if_else p.is_some (Some f) None)
+  mut files: Array[FileDiff] = parts |> filter_map (fn (p) = rs_compat.if_else p.is_some (Some p.unwrap) None)
   assert_eq files.length 2
   assert_eq files[0].new "src/m.rs"
   assert_eq files[0].hunks[0].context "fn main() {"

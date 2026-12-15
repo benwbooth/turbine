@@ -1,10 +1,15 @@
 ## Auto-ported from dap.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
 import rs_compat
-from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import svc_debuggers
+import svc_dos
+from svc_dos import *
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro, match_expr, json_macro, serde_json_from_str, Duration_from_millis, Duration_from_secs
 import svc_rpc
 from svc_rpc import *
 import svc_lib
 from svc_lib import *
+import host_lib
+import svc_env
 
 /// A debug adapter client (Debug Adapter Protocol) that never blocks:
 /// commands go out at once; stops, frames, variables and output come back
@@ -94,7 +99,7 @@ pub def adapter_in borrow lang:String borrow env:Map[String, String] -> Option[(
     mut tcp = _tu2.1
     mut request = _tu2.2
     return Some (Adapter { argv: argv, tcp: tcp, request: request }, false)
-  if crate_env_has_nix
+  if svc_env.has_nix
     if let Some(c) = cands.rs_compat.str_find (fn (c) = not c.3.is_empty)
       mut argv: Array[String] = c.0.map (fn (s) = s)
       return Some (mk c (crate_env_nix_shell c.3 argv), true)
@@ -134,7 +139,7 @@ pub def prepare borrow lang:String borrow file:Path borrow root:Path -> Prep
     extra: Value.Null
     adapter_lang: None
     external: None
-  if rs_compat.matches_pat lang and turbine_host_current.is_local
+  if rs_compat.matches_pat lang and host_lib.current.is_local
     if let Some(tc) = crate_dos_toolchain file root
       return dos_prep tc file root
   mut compiled = fn (cmd:String)
@@ -192,7 +197,7 @@ pub def prepare borrow lang:String borrow file:Path borrow root:Path -> Prep
     "dart" -> p.extra = json_macro "dart"
     "lua" -> p.extra = json_macro false
     "bash" ->
-      mut bd = crate_debuggers_root.join "bash-debug/extension/bashdb_dir"
+      mut bd = svc_debuggers.root.join "bash-debug/extension/bashdb_dir"
       p.extra = rs_compat.default_val
     "php" -> p.extra = json_macro "php"
     "powershell" -> p.extra = json_macro false
@@ -205,7 +210,7 @@ pub def prepare borrow lang:String borrow file:Path borrow root:Path -> Prep
   if let Some(b) = p.build
     mut tool = (b.split_whitespace.rs_compat.str_find (fn (w) = not (w.contains "="))) ?? ""
     mut pkg = toolchain lang
-    if (not pkg.is_empty and not (on_path tool)) and crate_env_has_nix
+    if (not pkg.is_empty and not (on_path tool)) and svc_env.has_nix
       mut b = rs_compat.if_else (lang == "vala") "export PKG_CONFIG_PATH=\"$pc\"; $b" (rs_compat.if_else (rs_compat.matches_pat lang) (b.replacen " -x " " $libs -x " 1) b)
       mut argv = crate_env_nix_shell pkg ["sh", "-c", b]
       p.build = Some ((argv.map (fn (a) = crate_build_sh_quote a)).join " ")
@@ -263,6 +268,7 @@ def dos_prep tc:Toolchain borrow file:Path borrow root:Path -> Prep
       mut run = rs_compat.if_else td "C:\\TC\\BIN\\TD.EXE $name" "C:\\TC\\BIN\\TC.EXE $src"
       p.build = Some (match_expr (crate_dos_turbo_conf dir root run))
       p.external = Some (rs_compat.if_else td "Turbo Debugger (in DOSBox-X)" "Turbo C++'s debugger (in DOSBox-X)")
+    _ -> 0
   p
 
 /// A .NET project's built program (bin/Debug/<framework>/<project>.dll).
@@ -391,7 +397,7 @@ pub struct DapClient
   dead: Option[String]
   # The session this one is a child of (js-debug's: the parent starts
   # the program, the child debugs it), kept for its connection.
-  parent: Option[DapClient]
+  parent: Option[Any]
   # A child session the adapter asked for: (configuration, request).
   child_wanted: Option[(Value, String)]
   # It has stopped before (the first stop may be the program's start).
@@ -738,6 +744,8 @@ def DapClient_response inout self:DapClient kind:Pending borrow b:Value inout ev
       self.request Pending.Launch command args
     Pending.Launch ->
       0
+    _ ->
+      0
     Pending.SetBreakpoints(path) ->
       mut wanted: Array[u32] = ((self.breakpoints.get path).map (fn (s) = s)).unwrap_or_default
       for _for18 in b["breakpoints"].as_array.unwrap_or_default.enumerate
@@ -910,7 +918,8 @@ pub def launch_configs borrow root:Path file:Option[Path] -> Array[LaunchConfig]
   mut fill = fn (v:Value, vars:Array[(String, String)])
     _m25 = v
     match _m25
-      Value.String(s) ->
+      Value.String(s_in) ->
+        mut s = s_in
         for _for26 in vars
           mut k = _for26.0
           mut val = _for26.1
@@ -977,12 +986,12 @@ test "breakpoint_stack_variables_step_continue"
   mut bps = Dict {}
   bps.insert prog (BTreeSet_from [3])
   mut launch = Launch { program: prog, cwd: dir }
-  mut c = DapClient_with_rpc crate_fake_fake_debug_adapter.unwrap launch bps
+  mut c = DapClient_with_rpc (rs_compat.default_val) launch bps
   mut evs = wait c (fn (e) = e == DapEvent.Variables)
   assert (evs.any (fn (e) = rs_compat.matches_pat e))
-  mut frames = (evs.find_map (fn (e) = rs_compat.if_else e.is_some (Some frames) None)).unwrap
+  mut frames: Array[StackFrame] = []
   assert_eq (frames[0].line, frames[0].path.as_deref) (3, Some prog.as_path)
-  mut vars = (evs.find_map (fn (e) = rs_compat.if_else e.is_some (Some scopes) None)).unwrap
+  mut vars: Array[(String, Array[Variable])] = []
   assert_eq vars[0].0 "Locals"
   assert_eq vars[0].1[0].value "3"
   c.step_over

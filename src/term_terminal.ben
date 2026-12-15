@@ -1,9 +1,13 @@
 ## Auto-ported from terminal.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
 import ansi
 import rs_compat
-from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro, Rc_default, current_dir, mpsc_channel, match_expr, var_os, Duration_from_secs, regex_Regex_new
 import libc
 import text
+import ui_event
+from ui_event import *
+import tb_compat
+from tb_compat import *
 
 /// A terminal: Ghostty's engine (libghostty-vt) fed by a shell on a PTY.
 /// 
@@ -170,9 +174,9 @@ pub struct Terminal
   selected: String
   # What the engine wants written back to the program (query replies).
   outbox: Array[u8]
-  master: dyn MasterPty
-  writer: dyn Write
-  child: dyn Child
+  master: Any
+  writer: Any
+  child: Any
   rx: Receiver[Array[u8]]
   cols: u16
   rows: u16
@@ -609,6 +613,7 @@ def Terminal_clear_selection inout self:Terminal -> ()
 def Terminal_select_all inout self:Terminal -> ()
   _if22 = self.term.select_all
   if _if22.is_ok
+    sel = _if22.unwrap
     self.term.set_selection (Some sel)
     self.selected = format_selection self.term sel
     self.changed = true
@@ -827,7 +832,8 @@ def Terminal_render inout self:Terminal f_in:Any -> Option[(u16, u16, CursorShap
 def Terminal_screen_text inout self:Terminal -> String
   mut lines: Array[String] = array_repeat "" (self.rows as i64)
   self.render fn (_, y, g, _, _)
-    if let Some(l) = lines.get_mut (y as i64)
+    if let Some(l_in) = lines.get_mut (y as i64)
+      mut l = l_in
       l += g
   mut s: String = lines.map (fn (l) = "${l.trim_end}\n")
   while s.ends_with "\n\n"

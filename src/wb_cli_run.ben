@@ -1,10 +1,15 @@
 ## Auto-ported from cli_run.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
 import rs_compat
-from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import svc_ai as ai
+import wb_chat_attach
+from wb_chat_attach import *
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro, Value_as_str, match_expr, json_macro, var_os
 import tb_lib
 from tb_lib import *
 import svc_cli_agent
 from svc_cli_agent import *
+import ui_event
+from ui_event import *
 
 /// The agent run by a coding-agent CLI (Claude Code, Codex, Gemini CLI),
 /// for when hearth's AI hub isn't there: the CLI gets Turbine's tools over
@@ -45,7 +50,7 @@ def STEP_TEXT -> String
 def short_arg borrow s:String -> String
   mut lines: Array[String] = s.lines.filter (fn (l) = not l.trim.is_empty)
   mut first = (lines.first.map (fn (l) = l.trim)) ?? ""
-  mut first: String = rs_compat.if_else (first.rs_compat.str_chars.count > 40) ((first.rs_compat.str_chars.take 40) + "…") first
+  mut first = rs_compat.if_else (first.rs_compat.str_chars.count > 40) ((first.rs_compat.str_chars.take 40) + "…") first
   _m0 = lines.length
   match _m0
     0 ->
@@ -95,7 +100,7 @@ def Workbench_start_cli_agent inout self:Workbench borrow model:Model borrow sho
     bin: bin
     model: cli_model
     prompt: for_model
-    agent: (Some (AgentSetup { system: AGENT_PROMPT, mcp: [exe, "mcp", "--socket", sock.display] }))
+    agent: (Some (AgentSetup { system: "", mcp: [exe, "mcp", "--socket", sock.display] }))
     cwd: cwd
     scratch: scratch
     resume: resume
@@ -265,9 +270,9 @@ def Workbench_ai_servers_changed inout self:Workbench -> ()
     a.refresh
 
 def Workbench_ai_servers_json borrow self:Workbench -> Value
-  Value.Array (self.ai_servers.map ai_Server_to_json)
+  Value.Array (self.ai_servers.map ai.Server_to_json)
 
 def Workbench_apply_ai_servers_json inout self:Workbench borrow v:Value -> ()
   if let Some(a) = v["ai_servers"].as_array
-    self.ai_servers = a |> filter_map ai_Server_from_json
+    self.ai_servers = a |> filter_map ai.Server_from_json
 

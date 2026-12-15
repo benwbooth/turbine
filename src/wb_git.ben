@@ -1,8 +1,11 @@
 ## Auto-ported from git.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
 import rs_compat
-from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import tb_views
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro, match_expr
 import tb_lib
 from tb_lib import *
+import host_fs
+import host_lib
 
 /// Git, beyond the Source Control view: a file's changes, the working
 /// tree's and the staged diff (as delta shows them), the history and a
@@ -27,8 +30,8 @@ impl Default for GitState
 
 /// The repository a path is in (the folder holding .git).
 def repo_root borrow p:Path -> Option[Path]
-  if not turbine_host_fs_local
-    return turbine_host_workspace.rs_compat.str_find (fn (r) = p.starts_with r)
+  if not host_fs.local
+    return host_lib.workspace.rs_compat.str_find (fn (r) = p.starts_with r)
   mut d = rs_compat.if_else p.is_dir (Some p) p.parent
   while let Some(x) = d
     if (x.join ".git").exists
@@ -81,14 +84,14 @@ def Workbench_git_command inout self:Workbench borrow cmd:String -> ()
       mut line = w.ed.cursor_line_col.0 + 1
       mut tx = self.git.tx
       spawn fn ()
-        mut out = crate_views_git root ["blame", "--porcelain", "-L", "$line,$line", "--", r]
+        mut out = tb_views.git root ["blame", "--porcelain", "-L", "$line,$line", "--", r]
         tx.send (GitAnswer.Blame out)
     _ ->
       0
 
 def Workbench_git_branches inout self:Workbench root:Path -> ()
   mut tx = self.git.tx
-  spawn (fn () = tx.send (GitAnswer.Branches root (crate_views_git root ["branch", "--all", "--format=%(HEAD) %(refname:short)"])))
+  spawn (fn () = tx.send (GitAnswer.Branches root (tb_views.git root ["branch", "--all", "--format=%(HEAD) %(refname:short)"])))
 
 def Workbench_git_tick inout self:Workbench -> ()
   mut answers: Array[GitAnswer] = self.git.rx.try_iter
@@ -141,7 +144,7 @@ def Workbench_scm_diff inout self:Workbench staged:bool borrow rel:Path -> ()
   mut name = (rel.file_name.map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_default
   mut root2 = root
   self.show_page_from "Changes: $name" (PageKind.Diff { side_by_side: false }) root fn ()
-    mut tracked = (crate_views_git root2 ["ls-files", "--error-unmatch", "--", r]).is_ok
+    mut tracked = (tb_views.git root2 ["ls-files", "--error-unmatch", "--", r]).is_ok
     mut args: Array[String] = match_expr (tracked, staged)
     mut out = (((((turbine_host_command "git").arg "-C").arg root2.to_string_lossy).args args).output.map_err (fn (e) = e))?
     if out.status.success or (out.status.code == Some 1)

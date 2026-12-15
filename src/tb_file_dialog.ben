@@ -1,12 +1,16 @@
 ## Auto-ported from file_dialog.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
 import rs_compat
-from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text_encoding
+from text_encoding import *
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro, Path_to_path_buf, Path_new, match_expr
 import text_encoding
 from text_encoding import *
 import ui_dialog
 from ui_dialog import *
 import tb_lib
 from tb_lib import *
+import host_fs
+import host_lib
 
 /// The File Open / Save As dialog.
 /// 
@@ -169,7 +173,7 @@ def details_of borrow p:Path git:String -> String
 
 pub def encodings -> Array[(String, String, bool)]
   mut v: Array[(String, String, bool)] = ([("UTF-8", "utf-8", false), ("UTF-8 with BOM", "utf-8", true), ("UTF-16 LE", "utf-16le", true), ("UTF-16 BE", "utf-16be", true), ("CP437 (DOS US)", "cp437", false), ("CP850 (DOS Western)", "cp850", false)].map (fn (a, b, c) = (a, b, c)))
-  for _for4 in turbine_text_encoding_all_encodings
+  for _for4 in all_encodings
     mut label = _for4.0
     mut name = _for4.1
     if not (v.any (fn (_, l, _) = l == label))
@@ -215,7 +219,7 @@ def FileDialog_default -> FileDialog
 def human_size n:u64 -> String
   # rs:file_dialog.rs:222
   U = ["B", "KB", "MB", "GB", "TB"]
-  mut v = n as f64
+  mut v = n * 1.0
   mut i = 0
   while (v >= 1024.0) and (i < 4)
     v /= 1024.0
@@ -229,7 +233,7 @@ def human_size n:u64 -> String
 
 /// "2026-11-26 17:05" in UTC (no time zone data needed).
 def date t:SystemTime -> String
-  mut secs = ((t.duration_since SystemTime.UNIX_EPOCH).map (fn (d) = d.as_secs as i64)) ?? 0
+  mut secs = ((t.duration_since UNIX_EPOCH).map (fn (d) = d.as_secs)) ?? 0
   mut days = secs.div_euclid 86400
   mut rem = secs.rem_euclid 86400
   mut z = days + 719468
@@ -245,12 +249,12 @@ def date t:SystemTime -> String
 
 /// Home on the window's host.
 def home -> Option[Path]
-  Some turbine_host_current.home
+  Some host_lib.current.home
 
 # --- impl FileDialog (rs:file_dialog.rs:254) ---
 def FileDialog_new save:bool dir:Path borrow name:String project:Option[Path] borrow recent:Array[Path] encoding:Option[(TextEncoding, bool)] line_ending:LineEnding -> (FileDialog, Dialog)
   mut places: Array[(String, Path)] = []
-  mut local = turbine_host_fs_local
+  mut local = host_fs.local
   if let Some(h) = home
     places.push ("Home", h)
     for _for5 in [("Documents", "Documents"), ("Downloads", "Downloads"), ("Desktop", "Desktop"), ("Projects", "src")]
@@ -411,7 +415,7 @@ def FileDialog_fit inout self:FileDialog inout d:Dialog -> ()
       selected = sel.rs_compat.min_i64 (self.shown.length.rs_compat.saturating_sub 1)
 
 def FileDialog_go inout self:FileDialog dir:Path inout d:Dialog -> ()
-  self.dir = rs_compat.if_else turbine_host_fs_local ((canonicalize dir) ?? dir) dir
+  self.dir = rs_compat.if_else host_fs.local ((canonicalize dir) ?? dir) dir
   self.read_dir
   if not self.save
     d.set_value "fname" ""
@@ -443,9 +447,10 @@ def FileDialog_target borrow self:FileDialog borrow d:Dialog -> Option[Path]
   if typed.is_empty
     return match_expr (self.selected d)?
   mut p = rs_compat.if_else (typed.rs_compat.str_strip_prefix "~/".is_some) ((home.map (fn (h) = h.join (typed.rs_compat.str_strip_prefix "~/".unwrap))).unwrap_or_else (fn () = Path typed)) (rs_compat.if_else (Path_new typed).is_absolute (Path typed) (self.dir.join typed))
-  if not self.save and not (rs_compat.if_else turbine_host_fs_local p.exists (self.entries.any (fn (e) = self.dir.join e.name == p)))
+  if not self.save and not (rs_compat.if_else host_fs.local p.exists (self.entries.any (fn (e) = self.dir.join e.name == p)))
     _if13 = self.selected d
     if _if13.is_some
+      sel = _if13.unwrap
       return Some sel
   Some p
 
@@ -465,7 +470,7 @@ test "lists_filters_and_targets"
   (write (dir.join "notes.txt") "hi").unwrap
   (write (dir.join ".hidden") "").unwrap
   mut (f, d) = FileDialog_new false dir "" None [] None LineEnding.Lf
-  d.layout (turbine_ui_Rect_new 0 0 120 40) turbine_ui_Theme_default
+  d.layout (turbine_ui_Rect_new 0 0 120 40) Theme_default
   wait f d
   f.fit d
   mut names = fn (d:Dialog) = (d.automation_node.find_target "dialog.files").unwrap.children.map (fn (c) = c.name)
@@ -479,7 +484,8 @@ test "lists_filters_and_targets"
   d.set_value "fname" ""
   for p in d.controls
     match p.control
-      Control.Check(checked) ->
+      Control.Check(checked_m) ->
+        mut checked = checked_m
         checked = true
       _ -> 0
   f.refresh d
@@ -516,7 +522,8 @@ test "save_as_chooses_encoding_and_line_endings"
   assert_eq (f.format d) (Some (TextEncoding.Utf8, false, LineEnding.Lf))
   for p in d.controls
     match p.control
-      Control.Combo(id, selected) ->
+      Control.Combo(id, selected_m) ->
+        mut selected = selected_m
         selected = rs_compat.if_else (id == "encoding") 4 1
       _ -> 0
   assert_eq (f.format d) (Some (TextEncoding.Dos CodePage.Cp437, false, LineEnding.CrLf))

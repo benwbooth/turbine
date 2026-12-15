@@ -1,8 +1,11 @@
 ## Auto-ported from build.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
 import rs_compat
-from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro, Stdio_null, Stdio_piped, Result_ok, OnceLock_new, Path_new, BufReader_new, match_expr, serde_json_from_str
 import svc_lib
 from svc_lib import *
+import host_fs
+import host_lib
+import svc_env
 
 /// Building, checking and running: the project's tasks (from
 /// `.turbine/tasks.json` or `.vscode/tasks.json`, else what its files say:
@@ -74,7 +77,7 @@ pub def tasks borrow root:Path -> Array[Task]
         cwd: cwd
         group: group
         default: default)
-  if turbine_host_fs_local and not (out.any (fn (t) = t.group == "build"))
+  if host_fs.local and not (out.any (fn (t) = t.group == "build"))
     _if1 = (crate_dos_project_toolchain root, crate_dos_main_source root)
     if (_if1[0].is_some) and (_if1[1].is_some)
       mut tc = _if1[0].unwrap
@@ -172,7 +175,7 @@ pub def check_command borrow lang:String borrow file:Path borrow root:Path -> Op
     _tu4 = _if3.unwrap
     mut c = _tu4.1
     return Some c
-  if crate_env_has_nix
+  if svc_env.has_nix
     for _for5 in cands
       mut tool = _for5.0
       mut c = _for5.1
@@ -269,7 +272,7 @@ def ProblemParser_new borrow cwd:Path -> ProblemParser
 def ProblemParser_path borrow self:ProblemParser borrow p:String -> Option[Path]
   mut p = turbine_host_host_path p.trim
   mut full = rs_compat.if_else p.is_absolute p (self.cwd.join p)
-  if not turbine_host_fs_local
+  if not host_fs.local
     return full.extension.is_some.then_some full
   mut full = rs_compat.if_else full.is_file full (((read_dir (((full.parent?.to_path_buf, full.file_name?.to_string_lossy.to_lower))[0])).ok?.flatten.map (fn (e) = e.path)).rs_compat.str_find (fn (p) = p.file_name.is_some_and (fn (n) = n.to_string_lossy.to_lower == (((full.parent?.to_path_buf, full.file_name?.to_string_lossy.to_lower))[1]))))?
   full.is_file.then (fn () = (canonicalize full) ?? full)
@@ -382,7 +385,7 @@ def Running_kill borrow self:Running -> ()
 pub def spawn borrow command:String borrow cwd:Path -> Running
   (tx, rx) = channel
   mut env = match_expr (crate_env_project_env cwd)
-  mut sh = (((turbine_host_current.shell command).current_dir cwd).env "CARGO_TERM_COLOR" "never").env "NO_COLOR" "1"
+  mut sh = (((host_lib.current.shell command).current_dir cwd).env "CARGO_TERM_COLOR" "never").env "NO_COLOR" "1"
   for _for9 in env
     mut k = _for9.0
     mut v = _for9.1
@@ -397,7 +400,7 @@ pub def spawn borrow command:String borrow cwd:Path -> Running
       for l in (BufReader_new r).lines.map_while Result_ok
         if (tx.send (RunEvent.Line l)).is_err
           break
-  mut readers: Array[_] = ([out.map (fn (o) = o as dyn Read), err.map (fn (e) = e as dyn Read)].flatten.map _cl100)
+  mut readers: Array[Any] = ([out, err].flatten.map _cl100)
   mut waiter = child
   spawn fn ()
     for r in readers

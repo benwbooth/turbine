@@ -1,6 +1,8 @@
 ## Auto-ported from dock.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
 import rs_compat
-from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import ui_geom
+from ui_geom import *
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro, match_expr
 import text_unicode
 from text_unicode import *
 import ui_frame
@@ -289,13 +291,17 @@ def Dock_layout borrow self:Dock area:Rect -> Layout
       rw = rw.rs_compat.min_i64 room
   mut left = (lw > 0).then (fn () = Rect_new area.x area.y lw area.h)
   mut right = (rw > 0).then (fn () = Rect_new (area.right - rw) area.y rw area.h)
-  mut ol = i32_from (lw > 0)
-  mut r_or = i32_from (rw > 0)
+  mut ol = rs_compat.if_else (lw > 0) 1 0
+  mut r_or = rs_compat.if_else (rw > 0) 1 0
   mut mid = Rect_new ((area.x + lw) - ol) area.y (((((area.w - lw) - rw) + ol) + r_or).rs_compat.max_i64 0) area.h
   mut bh = rs_compat.if_else (shown self.bottom) (self.bottom.size.rs_compat.clamp_i64 4 ((mid.h - 6).rs_compat.max_i64 4)) 0
   mut bottom = ((bh > 0) and (mid.h > bh)).then (fn () = Rect_new mid.x (mid.bottom - bh) mid.w bh)
   mut ed = Rect_new mid.x mid.y mid.w (mid.h - bottom.map_or 0 (fn (b) = b.h - 1))
-  (breadcrumbs, editors) = rs_compat.if_else ((self.breadcrumbs and not self.crumbs_hidden) and (ed.h > 6)) (Some (Rect_new ed.x ed.y ed.w 1), Rect_new ed.x (ed.y + 1) ed.w (ed.h - 1)) (None, ed)
+  mut breadcrumbs: Option[Rect] = None
+  mut editors = ed
+  if (self.breadcrumbs and not self.crumbs_hidden) and (ed.h > 6)
+    breadcrumbs = Some (Rect_new ed.x ed.y ed.w 1)
+    editors = Rect_new ed.x (ed.y + 1) ed.w (ed.h - 1)
   mut editor_tabs = ((self.editor_tabs and (editors.h > 4)) and (editors.w > 16)).then (fn () = Rect_new (editors.x + 2) editors.y (editors.w - 9) 1)
   if self.maximized and bottom.is_some
     return Layout
@@ -316,7 +322,7 @@ def Dock_layout borrow self:Dock area:Rect -> Layout
 def Dock_content r:Rect -> Rect
   r.inset 1
 
-def Dock_tab_rects borrow self:Dock side:Side r:Rect borrow title:dyn Fn -> ()
+def Dock_tab_rects borrow self:Dock side:Side r:Rect borrow title:Any -> ()
 
 /// The edge of a part that drags to resize it (facing the editors).
 def sash side:Side r:Rect p:Point -> bool
@@ -352,7 +358,7 @@ pub def end_drag inout self:Any -> ()
 /// The part's frame and its tabs (the current one lit), drawn like
 /// the style's own tool windows: Borland's cyan Help and Watches
 /// windows, QBasic's Immediate window, VB-DOS's grey Project window.
-pub def draw_frame borrow self:Any inout c:Canvas borrow theme:Theme side:Side r:Rect focused:bool borrow title:dyn Fn -> ()
+pub def draw_frame borrow self:Any inout c:Canvas borrow theme:Theme side:Side r:Rect focused:bool borrow title:Any -> ()
 
 # macro if!(...)
 # macro format!(...)
@@ -360,7 +366,7 @@ pub def draw_frame borrow self:Any inout c:Canvas borrow theme:Theme side:Side r
 # --- mod tests (rs:dock.rs:477) ---
 # use super::*
 test "parts_share_the_room_and_leave_some_for_the_editors"
-  mut d = Dock_default
+  mut d = rs_compat.default_val
   d.right.tabs.push (Tab.Pane 7)
   d.right.visible = true
   d.bottom.visible = true
@@ -376,7 +382,7 @@ test "parts_share_the_room_and_leave_some_for_the_editors"
   assert (l.editors.w >= 24)
 
 test "dragging_an_edge_resizes_its_part"
-  mut d = Dock_default
+  mut d = rs_compat.default_val
   mut area = Rect_new 0 1 120 40
   mut l = d.layout area
   mut edge = Point_new (l.left.unwrap.right - 1) 10

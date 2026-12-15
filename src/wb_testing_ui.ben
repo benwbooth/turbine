@@ -1,6 +1,10 @@
 ## Auto-ported from ui.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
 import rs_compat
-from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import ui_geom
+from ui_geom import *
+import text_document
+from text_document import *
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro, match_expr, json_macro, Duration_from_millis, Duration_from_secs
 import tb_lib
 from tb_lib import *
 import tb_dock
@@ -8,6 +12,13 @@ from tb_dock import *
 import ui_list
 from ui_list import *
 import libc
+import ui_theme as vga
+import ui_event
+from ui_event import *
+import wb_shell
+from wb_shell import *
+import host_lib
+import host_fs
 
 /// The Testing view's workbench side: the view and its toolbar, the
 /// commands, a run's progress, debugging one test, and the lenses in the
@@ -31,7 +42,7 @@ def Workbench_testing_tick inout self:Workbench -> ()
     t.stale = Some (rs_compat.now - rs_compat.Duration_from_secs 5)
     t.cancel.store true 0
     t.finding = None
-  if (t.finding.is_none and t.stale.is_some_and (fn (s) = s.elapsed > rs_compat.Duration_from_millis 800)) and turbine_host_current.is_connected
+  if (t.finding.is_none and t.stale.is_some_and (fn (s) = s.elapsed > rs_compat.Duration_from_millis 800)) and host_lib.current.is_connected
     t.stale = None
     (tx, rx) = channel
     t.cancel = rs_compat.atomic_new false
@@ -302,7 +313,7 @@ def Workbench_testing_activate inout self:Workbench row:usize -> ()
     Some ->
       mut i = _m17.unwrap
       mut t = self.testing.tests[i]
-      (p, line) = (t.at.filter (fn (p, _) = not turbine_host_fs_local or p.is_file)) ?? (t.file, t.line)
+      (p, line) = (t.at.filter (fn (p, _) = not host_fs.local or p.is_file)) ?? (t.file, t.line)
       self.goto_file p (Some line) 0
     None ->
       0

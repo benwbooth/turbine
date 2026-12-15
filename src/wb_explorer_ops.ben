@@ -1,6 +1,9 @@
 ## Auto-ported from explorer_ops.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
 import rs_compat
-from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import ui_geom
+from ui_geom import *
+import tb_filekind
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro, Path_to_path_buf, Path_new, match_expr, var_os
 import tb_lib
 from tb_lib import *
 import tb_dock
@@ -8,6 +11,12 @@ from tb_dock import *
 import ui_popup
 from ui_popup import *
 import libc
+import ui_event
+from ui_event import *
+import wb_shell
+from wb_shell import *
+import host_fs
+import host_lib
 
 /// The Explorer's file operations, as in Cursor: New File, New Folder,
 /// Rename, Delete (to the desktop's trash, never for good), Copy Path; from
@@ -51,7 +60,7 @@ def ExOps_default -> ExOps
 def trash_dir -> Option[Path]
   if let Some(t) = var_os "TURBINE_TRASH"
     return Some (Path t)
-  mut host = turbine_host_current
+  mut host = host_lib.current
   if not host.files_local
     return Some (host.home.join ".local/share/Trash")
   mut data = (((var_os "XDG_DATA_HOME").map Path).or_else (fn () = (var_os "HOME").map (fn (h) = (Path h).join ".local/share")))?
@@ -60,8 +69,8 @@ def trash_dir -> Option[Path]
 /// Move a file or folder into the trash (with its .trashinfo), so it can
 /// be restored. Never deletes: a move across drives fails instead.
 def trash borrow p:Path -> Result[(), String]
-  if turbine_host_current.is_windows and (var_os "TURBINE_TRASH").is_none
-    return (turbine_host_current.recycle p).map_err (fn (e) = e)
+  if host_lib.current.is_windows and (var_os "TURBINE_TRASH").is_none
+    return (host_lib.current.recycle p).map_err (fn (e) = e)
   mut dir = (trash_dir.ok_or "no trash folder")?
   (files, info) = (dir.join "files", dir.join "info")
   ((turbine_host_fs_create_dir_all files).map_err (fn (e) = e))?
@@ -219,7 +228,7 @@ def ex_dialog_done inout self:Any borrow kind:String borrow d:Dialog -> bool
     mut apps = take self.ex.open_with_apps
     mut name = (p.file_name.map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_else (fn () = p.display)
     if not cmd.is_empty
-      _m8 = crate_filekind_open_with_exec cmd p
+      _m8 = tb_filekind.open_with_exec cmd p
       match _m8
         Ok ->
           _mb9 = _m8.unwrap
@@ -231,7 +240,7 @@ def ex_dialog_done inout self:Any borrow kind:String borrow d:Dialog -> bool
       if app.exec.is_empty
         self.open_external p
       else
-        _m10 = crate_filekind_open_with_exec app.exec p
+        _m10 = tb_filekind.open_with_exec app.exec p
         match _m10
           Ok ->
             _mb11 = _m10.unwrap
@@ -272,11 +281,11 @@ def ex_poll inout self:Any -> ()
 
 /// Open a local file or folder in the desktop's default app (xdg-open / open).
 def open_external inout self:Any borrow p:Path -> ()
-  if not turbine_host_fs_local
+  if not host_fs.local
     self.say "Open externally is only available for local files"
     return 0
   mut name = (p.file_name.map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_else (fn () = p.display)
-  _m13 = crate_filekind_open_outside p
+  _m13 = tb_filekind.open_outside p
   match _m13
     Ok ->
       _mb14 = _m13.unwrap
@@ -287,12 +296,12 @@ def open_external inout self:Any borrow p:Path -> ()
 
 /// Show the Open With... dialog for a local file or folder.
 def open_with_dialog inout self:Any borrow p:Path -> ()
-  if not turbine_host_fs_local
+  if not host_fs.local
     self.say "Open With is only available for local files"
     return 0
   mut name = (p.file_name.map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_else (fn () = p.display)
-  mut apps = crate_filekind_apps_for p
-  apps.insert 0 (crate_filekind_DesktopApp { name: "Default application", exec: "", desktop_id: "" })
+  mut apps = tb_filekind.apps_for p
+  apps.insert 0 (tb_filekind.DesktopApp { name: "Default application", exec: "", desktop_id: "" })
   mut rows: Array[String] = apps.map fn (a)
     mut detail = rs_compat.if_else a.exec.is_empty (rs_compat.if_else false "open" "xdg-open") a.exec
     "${a.name} $detail"

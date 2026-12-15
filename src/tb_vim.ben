@@ -1,6 +1,11 @@
 ## Auto-ported from vim.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
 import rs_compat
-from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import vi_session
+from vi_session import *
+import ui_surface
+from ui_surface import *
+import vi_vi
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro, match_expr
 import ui_editor
 from ui_editor import *
 import ui_event
@@ -59,10 +64,10 @@ pub def to_crossterm borrow k:KeyEvent -> Option[CtKey]
 
 /// Send a key to the editor's vim session and bring the result back into
 /// the document and view.
-pub def key inout ed:EditorView inout vim:Session borrow k:KeyEvent -> Out
+pub def key inout ed:EditorView inout vim:Session borrow k:KeyEvent -> ViOut
   _opt2 = to_crossterm k
   if _opt2.is_none
-    return Out.NotMine
+    return ViOut.NotMine
   mut ck = _opt2.unwrap
   mut cursor_byte = ed.doc.rope.char_to_byte (ed.cursor.rs_compat.min_i64 ed.doc.rope.len_chars)
   mut version = ed.doc.version
@@ -81,7 +86,7 @@ pub def sync_out inout ed:EditorView inout vim:Session -> ()
   mut to_char = fn (b:usize) = rope.byte_to_char (b.rs_compat.min_i64 rope.len_bytes)
   ed.cursor = to_char vim.t.cursor
   ed.anchor = vim.t.anchor.map to_char
-  ed.block = rs_compat.if_else (vim.vi.visual == Some turbine_vi_vi_BLOCK) ((vim.vi.block_ranges vim.t).map (fn (a, b) = (to_char a, to_char (b.rs_compat.max_i64 (a + 1))))) []
+  ed.block = rs_compat.if_else (vim.vi.visual == Some vi_vi.BLOCK) ((vim.vi.block_ranges vim.t).map (fn (a, b) = (to_char a, to_char (b.rs_compat.max_i64 (a + 1))))) []
   _if3 = (ed.anchor, vim.vi.visual)
   if (_if3[0].is_some) and (_if3[1].is_some)
     mut a = _if3[0].unwrap
@@ -129,7 +134,7 @@ pub def sync_out inout ed:EditorView inout vim:Session -> ()
 
 /// Start vim on an editor: load its text, show the block cursor.
 pub def attach inout ed:EditorView -> Session
-  mut s = Session_new
+  mut s = rs_compat.default_val
   mut cursor_byte = ed.doc.rope.char_to_byte (ed.cursor.rs_compat.min_i64 ed.doc.rope.len_chars)
   mut doc = ed.doc
   s.sync_in (fn () = doc.rope) doc.version cursor_byte

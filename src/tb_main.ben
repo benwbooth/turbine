@@ -1,6 +1,11 @@
 ## Auto-ported from main.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
 import rs_compat
-from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import tb_server
+import ui_editor
+import tb_workbench
+import syntax_grammars
+import tui_lib
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro, mpsc_channel, match_expr, var_os, Duration_from_millis, Duration_from_secs
 import tb_lib
 from tb_lib import *
 
@@ -77,7 +82,7 @@ def parse_args -> Result[Args, String]
   Ok a
 
 def main -> ()
-  turbine_grammars_check_from_args
+  syntax_grammars.check_from_args
   mut argv: Array[String] = args
   if (argv.get 1).map String_as_str == Some "pack-extension"
     _opt1 = (argv.get 2, argv.get 3)
@@ -103,7 +108,7 @@ def main -> ()
   mut (wb, socket_path) = make_workbench args true
   if args.headless
     wb.event (Event.Resize args.size.0 args.size.1)
-    mut script_done = server_script_done
+    mut script_done = tb_server.script_done
     mut start = rs_compat.now
     while true
       mut next = wb.tick rs_compat.now
@@ -145,15 +150,15 @@ def main -> ()
 def make_workbench borrow args:Args first:bool -> (Workbench, Option[Path])
   mut wb = Workbench_new args.files
   if not args.headless
-    turbine_ui_editor_SCROLL_SPEED.store 2 0
+    ui_editor.SCROLL_SPEED.store 2 0
   if args.serve.is_none and not args.headless
     wb.set_wheel_momentum false
   if not args.headless
     if let Some(dir) = ((var_os "XDG_CONFIG_HOME").map Path).or_else (fn () = (var_os "HOME").map (fn (h) = (Path h).join ".config"))
       wb.set_look_path (dir.join "turbine/look.json")
   if not args.headless
-    wb.start_extensions turbine_workbench_extension_dirs
-  wb.set_images_inline ((not args.headless and args.serve.is_none) and turbine_tui_graphics_supported)
+    wb.start_extensions tb_workbench.extension_dirs
+  wb.set_images_inline ((not args.headless and args.serve.is_none) and tui_lib.graphics_supported)
   if let Some(k) = args.keymap
     wb.set_keymap k
   if let Some(s) = args.speed

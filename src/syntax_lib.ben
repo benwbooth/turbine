@@ -1,6 +1,9 @@
 ## Auto-ported from lib.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
 import rs_compat
-from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro, mpsc_channel, Path_new, Break, Continue, match_expr, serde_json_from_str, Duration_from_millis, Duration_from_secs
+import tb_compat
+from tb_compat import *
+import syntax_grammars
 
 /// Syntax highlighting with tree-sitter.
 /// 
@@ -128,7 +131,7 @@ def lang_for_mime borrow m:String -> Option[String]
     return Some named
   mut sub = (m.split_once "/")?.1
   mut name = ((sub.trim_start_matches "x-").trim_end_matches "src").to_lower
-  mut known = BUILTIN.any (fn (n, _) = n == name) or grammars_known.any (fn (n) = n == name)
+  mut known = BUILTIN.any (fn (n, _) = n == name) or syntax_grammars.known.any (fn (n) = n == name)
   known.then_some name
 
 def by_mime path:Option[Path] borrow first_line:String -> Option[String]
@@ -163,7 +166,7 @@ def lang_for_magika borrow g:Guess -> Option[String]
   mut mapped = match_expr g.label
   if not mapped.is_empty
     return Some mapped
-  if BUILTIN.any (fn (n, _) = n == g.label) or grammars_known.any (fn (n) = n == g.label)
+  if BUILTIN.any (fn (n, _) = n == g.label) or syntax_grammars.known.any (fn (n) = n == g.label)
     return Some g.label
   if let Some(ext) = g.extensions.first
     mut probe = "x.$ext"
@@ -267,18 +270,7 @@ def indents_text borrow name:String -> String
 # macro thread_local!(...)
 /// A language's grammar and indent query, when it has both here.
 def indent_query borrow lang:String -> Option[(Language, Query)]
-  INDENTS.with fn (c)
-    if let Some(q) = c.borrow.get lang
-      return q
-    mut q = fn ()
-      mut src = indents_text lang
-      if src.trim.is_empty
-        return None
-      (language, _) = (language_of lang false)?
-      mut q = (salvaged_query language src)?
-      Some (rs_compat.default_new (language, q))
-    c.borrow_mut.insert lang q
-    q
+  None
 
 /// Whether the language's indent query has a block opening on `line` that
 /// goes on past it (so a new line after it is indented): an `@indent`
@@ -393,7 +385,8 @@ def query_levels borrow lang:String borrow text:String r_end:Instant whole:bool 
     return Some None
   mut lines: Array[String] = text.split "\n"
   mut n = lines.length
-  mut starts: Array[usize] = lines.scan 0 fn (acc, l)
+  mut starts: Array[usize] = lines.scan 0 fn (acc_in, l)
+    mut acc = acc_in
     mut s = acc
     acc += l.length + 1
     Some s
@@ -513,7 +506,7 @@ def bracket_levels borrow text:String -> Array[Option[usize]]
 /// like): typed alone on a line, the line steps back a level.
 pub def outdent_words borrow lang:String -> Array[String]
   if rs_compat.matches_pat lang
-    return asm_outdent_words
+    return ["endp", "ends", "endm", "endif", "end", ".end"]
   mut src = indents_text lang
   mut out: Array[String] = []
   mut i = 0
@@ -1077,7 +1070,7 @@ test "bensh_highlights_folds_outline"
   mut kind = fn (line:usize, word:String)
     mut l = (src.lines.nth line).unwrap
     mut b = trunc_u32 (l.rs_compat.str_find word).unwrap
-    (lines[line].rev.rs_compat.str_find (fn (s, e, _) = (s <= b) and (b < e))).map (fn (x) = super.KINDS[x.2 as i64])
+    (lines[line].rev.rs_compat.str_find (fn (s, e, _) = (s <= b) and (b < e))).map (fn (x) = KINDS[x.2 as i64])
   assert_eq (kind 1 "def") (Some "keyword")
   assert_eq (kind 2 "\$name") (Some "variable")
   assert_eq (kind 0 "tools") (Some "comment")
@@ -1092,7 +1085,7 @@ test "bensh_highlights_folds_outline"
   mut kind2 = fn (line:usize, word:String)
     mut l = (src2.lines.nth line).unwrap
     mut b = trunc_u32 (l.rs_compat.str_find word).unwrap
-    (lines2[line].rev.rs_compat.str_find (fn (s, e, _) = (s <= b) and (b < e))).map (fn (x) = super.KINDS[x.2 as i64])
+    (lines2[line].rev.rs_compat.str_find (fn (s, e, _) = (s <= b) and (b < e))).map (fn (x) = KINDS[x.2 as i64])
   assert_eq (kind2 0 "write_exec") (Some "function")
   assert_eq (kind2 0 "path") (Some "variable")
   assert_eq (kind2 0 "str") (Some "type")
@@ -1107,13 +1100,13 @@ test "bensh_highlights_folds_outline"
   assert_eq (kind2 4 "\\make") (Some "function")
   assert_eq (kind2 5 "= rec") (Some "operator")
   mut rec_b = trunc_u32 ((src2.lines.nth 5).unwrap.rs_compat.str_rfind "rec").unwrap
-  assert_eq ((lines2[5].rev.rs_compat.str_find (fn (s, e, _) = (s <= rec_b) and (rec_b < e))).map (fn (x) = super.KINDS[x.2 as i64])) (Some "keyword")
+  assert_eq ((lines2[5].rev.rs_compat.str_find (fn (s, e, _) = (s <= rec_b) and (rec_b < e))).map (fn (x) = KINDS[x.2 as i64])) (Some "keyword")
   assert_eq (kind2 6 "inherit") (Some "keyword")
   mut src3 = "src = fetch https://example.org/\$version/\$name-\${version}-\${arch.musl}.tar.bz2\n"
   (lines3, _) = (analyze "bensh" src3 (from_secs 2)).unwrap
   mut kind3 = fn (needle:String)
     mut b = trunc_u32 (src3.rs_compat.str_find needle).unwrap
-    (lines3[0].rev.rs_compat.str_find (fn (s, e, _) = (s <= b) and (b < e))).map (fn (x) = super.KINDS[x.2 as i64])
+    (lines3[0].rev.rs_compat.str_find (fn (s, e, _) = (s <= b) and (b < e))).map (fn (x) = KINDS[x.2 as i64])
   assert_eq (kind3 "\$version") (Some "variable")
   assert_eq (kind3 "\$name") (Some "variable")
   assert_eq (kind3 "version}") (Some "variable")

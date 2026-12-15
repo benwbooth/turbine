@@ -1,6 +1,6 @@
 ## Auto-ported from lib.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
 import rs_compat
-from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro, Stdio_null, Stdio_piped, Path_new, match_expr, var_os, Duration_from_millis, Duration_from_secs, Command_new, io_ErrorKind_InvalidData, io_ErrorKind_InvalidInput, io_ErrorKind_NotConnected, io_ErrorKind_TimedOut, io_ErrorKind_NotFound, io_Error_new, Mutex_default, PermissionsExt, r_from
 import libc
 
 /// Where a Turbine window's project lives: this machine, or another one
@@ -137,7 +137,7 @@ def Host_is_connected borrow self:Host -> bool
 def Host_files_local borrow self:Host -> bool
   not (rs_compat.matches_pat self)
 
-def Host_start_container borrow workspace:Path borrow cfg:DevContainer rebuild:bool borrow progress:dyn Fn -> ()
+def Host_start_container borrow workspace:Path borrow cfg:DevContainer rebuild:bool borrow progress:Any -> ()
 
 /// A dev container being started: its files are here, nothing runs.
 pub def container_offline borrow workspace:Path borrow label:String -> Host
@@ -192,13 +192,10 @@ pub def read_head borrow self:Any borrow p:Path n:usize -> Result[Array[u8]]
   match _m6
     Host.Container(c) ->
       if c.owns p
-        (c.read_inside p).map fn (b_in)
-          mut b = b_in
-      b.truncate n
-      b
+        (c.read_inside p).map (fn (b_in) = b_in)
     Host.Local ->
       mut buf = []
-      (((open p)?.take (n as i64)).read_to_end buf)?
+      (((open p)?.take n).read_to_end buf)?
       Ok buf
     Host.Ssh(s) -> s.sftp?.read_head p n
 
@@ -486,7 +483,8 @@ pub def current -> Host
 
 /// Make `h` the window's host.
 pub def set_current h:Host -> ()
-  if let Ok(c) = CURRENT.write
+  if let Ok(c_in) = CURRENT.write
+    mut c = c_in
     c = Some h
 
 /// The window's workspace folders (on its host): the project roots a
@@ -495,7 +493,8 @@ pub def set_current h:Host -> ()
 def WORKSPACE -> RwLock[Array[Path]]
   rs_compat.default_new []
 pub def set_workspace roots:Array[Path] -> ()
-  if let Ok(w) = WORKSPACE.write
+  if let Ok(w_in) = WORKSPACE.write
+    mut w = w_in
     w = roots
 
 pub def workspace -> Array[Path]
@@ -523,7 +522,11 @@ def Cmd_arg self_in:Cmd a:String -> Cmd
   self.args.push a
   self
 
-def Cmd_args[I: IntoIterator, S: self + args + self + pub + fn + self + cwd] d:Any -> ()
+def Cmd_args self_in:Cmd items:Array[String] -> Cmd
+  mut self = self_in
+  for a in items
+    self.args.push a
+  self
 
 pub def env self_in:Any k:String v:String -> Cmd
   mut self = self_in
@@ -643,7 +646,7 @@ def Ssh_connect borrow host:String -> Result[Ssh]
   s.system = (lines.next ?? "").trim
   if ((not out.status.success or s.system.is_empty) or (s.system == "unknown")) or s.system.starts_with "exec "
     mut probe = "${win.PRELUDE}[Console]::Out.WriteLine('Windows ' + \$env:PROCESSOR_ARCHITECTURE); [Console]::Out.WriteLine(\$HOME); [Console]::Out.WriteLine(\$env:PATH)\n"
-    for shell in [win_WinShell_PowerShell, win_WinShell_Cmd]
+    for shell in [0, 1]
       _opt29 = ((s.ssh (win_remote_command shell probe)).stdin Stdio_null).output
       if _opt29.is_none
         continue

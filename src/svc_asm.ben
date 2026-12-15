@@ -1,6 +1,6 @@
 ## Auto-ported from asm.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
 import rs_compat
-from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro, Path_new, match_expr
 import svc_lib
 from svc_lib import *
 
@@ -41,23 +41,23 @@ pub enum Arch
 def Arch_name self:Arch -> String
   _m0 = self
   match _m0
-    Self.X86_64 -> "x86-64"
-    Self.X86_32 -> "x86-32"
-    Self.X86_16 -> "x86-16"
-    Self.Arm64 -> "ARM64"
-    Self.Arm32 -> "ARM32"
-    Self.RiscV -> "RISC-V"
-    Self.LoongArch -> "LoongArch"
-    Self.Mips -> "MIPS"
-    Self.PowerPc -> "PowerPC"
-    Self.Sparc -> "SPARC"
-    Self.Avr -> "AVR"
-    Self.Mos6502 -> "6502"
-    Self.Z80 -> "Z80"
-    Self.I8080 -> "8080/8085"
-    Self.M6809 -> "6800/6809"
-    Self.M68k -> "m68k"
-    Self.Pdp11 -> "PDP-11"
+    Arch.X86_64 -> "x86-64"
+    Arch.X86_32 -> "x86-32"
+    Arch.X86_16 -> "x86-16"
+    Arch.Arm64 -> "ARM64"
+    Arch.Arm32 -> "ARM32"
+    Arch.RiscV -> "RISC-V"
+    Arch.LoongArch -> "LoongArch"
+    Arch.Mips -> "MIPS"
+    Arch.PowerPc -> "PowerPC"
+    Arch.Sparc -> "SPARC"
+    Arch.Avr -> "AVR"
+    Arch.Mos6502 -> "6502"
+    Arch.Z80 -> "Z80"
+    Arch.I8080 -> "8080/8085"
+    Arch.M6809 -> "6800/6809"
+    Arch.M68k -> "m68k"
+    Arch.Pdp11 -> "PDP-11"
 
 def Arch_is_x86 self:Arch -> bool
   rs_compat.matches_pat self
@@ -373,12 +373,12 @@ pub enum SymKind
 def SymKind_label self:SymKind -> String
   _m4 = self
   match _m4
-    Self.Label -> "Label"
-    Self.Function -> "Function"
-    Self.Variable -> "Variable"
-    Self.Constant -> "Constant"
-    Self.Macro -> "Macro"
-    Self.Extern -> "Extern"
+    SymKind.Label -> "Label"
+    SymKind.Function -> "Function"
+    SymKind.Variable -> "Variable"
+    SymKind.Constant -> "Constant"
+    SymKind.Macro -> "Macro"
+    SymKind.Extern -> "Extern"
 
 @derive(Debug)
 pub struct SymInfo
@@ -417,7 +417,7 @@ def DATA_DIRECTIVES -> Array[String]
   ["db", "dw", "dd", "dq", "dt", "do", "dy", "dz", "resb", "resw", "resd", "resq", "rest", ".byte", ".2byte", ".4byte", ".8byte", ".word", ".hword", ".short", ".int", ".long", ".quad", ".float", ".double", ".ascii", ".asciz", ".string", ".space", ".skip", ".zero", ".fill", "dc.b", "dc.w", "dc.l", "ds.b", "ds.w", "ds.l", "dcb.b", "dcb.w", "dcb.l", "fcb", "fdb", "fcc", "rmb", "defb", "defw", "defm", "defs", "byte", "word", "dword", "qword"]
 def index_file borrow source:String arch:Arch -> FileIndex
   mut lines: Array[String] = source.lines
-  mut idx = FileIndex_default
+  mut idx = FileIndex { defs: Dict {}, refs: Dict {}, macros: Dict {} }
   mut section: Option[String] = None
   mut globals: Map[String, String] = Dict {}
   mut func_types: Map[String, bool] = Dict {}
@@ -934,6 +934,7 @@ pub def lookup_register arch:Arch borrow tok:String -> Option[RegDoc]
     Arch.M6809 -> retro_lookup_6809_register tok
     Arch.M68k -> retro_lookup_m68k_register tok
     Arch.Pdp11 -> retro_lookup_pdp11_register tok
+    _ -> x86_lookup_register arch tok
 
 pub def lookup_opcode detected:DetectedArch borrow tok:String -> Option[OpDoc]
   _m21 = detected.arch
@@ -953,6 +954,7 @@ pub def lookup_opcode detected:DetectedArch borrow tok:String -> Option[OpDoc]
     Arch.M6809 -> retro_lookup_6809_opcode tok
     Arch.M68k -> retro_lookup_m68k_opcode tok
     Arch.Pdp11 -> retro_lookup_pdp11_opcode tok
+    _ -> x86_lookup_opcode detected tok
 
 def format_register borrow r:RegDoc detected:DetectedArch -> String
   mut out = "### register `${r.name}`  \n*${detected.label} · ${r.kind} · ${r.size}*"

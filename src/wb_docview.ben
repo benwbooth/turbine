@@ -1,12 +1,19 @@
 ## Auto-ported from docview.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
 import rs_compat
-from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import ui_geom
+from ui_geom import *
+import wb_preview as preview
+import text_document
+from text_document import *
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro, Path_to_path_buf, serde_json_from_str, serde_json_to_string
 import tb_lib
 from tb_lib import *
 import tb_structview
 from tb_structview import *
 import ui_popup
 from ui_popup import *
+import ui_event
+from ui_event import *
 
 /// A toolbar under an editor's tabs for files that read two ways, as
 /// VS Code and grove offer: Markdown as Source or Preview (rendered in
@@ -49,7 +56,7 @@ def Workbench_doc_kind borrow w:EdWin -> Option[String]
     "markdown" -> Some "markdown"
     _ ->
       mut l = _m0
-      structview_format_of l
+      tb_structview.format_of l
 
 def Workbench_doc_mode borrow self:Workbench id:u32 -> Mode
   (self.docviews.get id).map_or Mode.Source (fn (d) = d.mode)
@@ -99,7 +106,7 @@ def Workbench_doc_action inout self:Workbench id:u32 borrow action:String -> ()
 
 def Workbench_set_doc_mode inout self:Workbench id:u32 mode:Mode -> ()
   mut dv = (self.docviews.entry id).or_insert_with fn ()
-    mut alt = EditorView_new Document_new
+    mut alt = EditorView_new Document_from_str ""
     alt.line_numbers = false
     alt.wrap = false
     alt.help_look = true
@@ -129,7 +136,7 @@ def Workbench_docview_tick inout self:Workbench -> ()
     mut dv = _opt3.unwrap
     if (dv.mode != Mode.Tree) or (dv.tree_version == w.ed.doc.version)
       continue
-    _opt4 = w.lang.as_deref.and_then structview_format_of
+    _opt4 = w.lang.as_deref.and_then tb_structview.format_of
     if _opt4.is_none
       continue
     mut fmt = _opt4.unwrap
@@ -226,7 +233,7 @@ def Workbench_open_tree_menu inout self:Workbench id:u32 at:Point -> ()
     return 0
   mut n = _opt15.unwrap
   mut items: Array[(String, String, String)] = []
-  mut json = ((self.windows.rs_compat.str_find (fn (w) = w.win.id == id)).and_then (fn (w) = w.lang.as_deref)).and_then structview_format_of == Some "json"
+  mut json = ((self.windows.rs_compat.str_find (fn (w) = w.win.id == id)).and_then (fn (w) = w.lang.as_deref)).and_then tb_structview.format_of == Some "json"
   if n.span.is_some and n.value.is_some
     items.push ("Edit Value...", "F2", "edit")
   if json
@@ -337,7 +344,7 @@ def Workbench_tree_struct_action inout self:Workbench id:u32 borrow action:Strin
       mut d = ((Dialog_new "tree_key:$id:$ka:$kb" "Rename Key").body ((ui_input "key" "~K~ey:" key).chars 40)).buttons [ui_button "ok" "O~K~" true, ui_button "cancel" "Cancel" false]
       self.dialog = Some d
     "add_child" ->
-      mut into_object = rs_compat.if_else (action == "add_child") (n.kind == structview_Kind_Object) (parent.as_ref.is_some_and (fn (p) = p.kind == structview_Kind_Object))
+      mut into_object = rs_compat.if_else (action == "add_child") (n.kind == Kind.Object) (parent.as_ref.is_some_and (fn (p) = p.kind == Kind.Object))
       if (action == "add_after") and path.is_empty
         return 0
       mut kind = rs_compat.if_else (action == "add_child") "in" "after"

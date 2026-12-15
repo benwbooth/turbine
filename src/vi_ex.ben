@@ -1,7 +1,7 @@
 ## Auto-ported from ex.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
 import ansi
 import rs_compat
-from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro, match_expr
 import vi_text
 from vi_text import *
 import vi_vi
@@ -253,13 +253,13 @@ def M_in_set borrow self:M borrow items:Array[SetItem] x:String -> bool
   mut has = fn (x:String) = items.any (fn (it) = match_expr it)
   has x or (self.icase and (has (fold x) or has (upper x)))
 
-def M_seq inout self:M borrow ns:Array[Node] i:usize inout k:dyn FnMut -> ()
+def M_seq inout self:M borrow ns:Array[Node] i:usize inout k:Any -> ()
 
-def node inout self:Any borrow n:Node i:usize inout k:dyn FnMut -> ()
+def node inout self:Any borrow n:Node i:usize inout k:Any -> ()
 
 # macro if!(...)
 # macro matches!(...)
-def rep inout self:Any borrow n:Node min:usize max:usize greedy:bool count:usize i:usize inout k:dyn FnMut -> ()
+def rep inout self:Any borrow n:Node min:usize max:usize greedy:bool count:usize i:usize inout k:Any -> ()
 
 # --- impl Re (rs:ex.rs:402) ---
 def Re_new borrow js:String icase:bool -> Result[Re, String]
@@ -431,7 +431,7 @@ struct Cx
 pub struct Ex
   # The host's reindenter for `=`: given the text and lines l1..=l2,
   # each line's indent level (None: leave the line).
-  reindent: Option[dyn Fn]
+  reindent: Option[Any]
   # The language's line comment ("//", "#"...) for `gc`.
   line_comment: Option[String]
   # gq's line width (:set textwidth; 0: 79).
@@ -455,7 +455,7 @@ pub struct Ex
   file_name: String
   folder: String
   # (How to read a file, for :r: its text or why not.)
-  read_file: Option[dyn Fn]
+  read_file: Option[Any]
   # An owner's own meanings: name -> its help, or None to leave it out.
   help_for: Map[String, Option[String]]
   error: bool
@@ -527,7 +527,7 @@ def replacement borrow rep:String borrow m:Array[Option[String]] -> String
       match _m6
         _ ->
           if (_m6 >= "0" and _m6 <= "9")
-            put ((m.get ((d as i64) - ("0" as i64))).flatten ?? "") out mode once
+            put ((m.get ((rs_compat.u8_byte d 0) - 48)).flatten ?? "") out mode once
         "n" -> out.push "\n"
         "t" -> out.push "\t"
         "u" -> once = d
@@ -1011,16 +1011,16 @@ def Ex_command inout self:Ex inout cx:Cx borrow line:String cur:i64 in_g:bool ->
       if let Some(c) = cnt
         a = r.b
         b = (n_lines - 1).rs_compat.min_i64 ((r.b + c) - 1)
-    mut cut = (self.ln[(a as i64):b as i64].map (fn (o) = o.s)).join "\n" + "\n"
+    mut cut = (self.ln[(a):b].map (fn (o) = o.s)).join "\n" + "\n"
     self.put_register cx.t reg cut
-    self.ln.drain ((a as i64)..=b as i64)
+    self.ln.drain ((a)..=b)
     if self.ln.is_empty
       mut l = self.mk ""
       self.ln.push l
     if not in_g
-      mut at = a.rs_compat.min_i64 ((self.ln.length as i64) - 1)
+      mut at = a.rs_compat.min_i64 ((self.ln.length) - 1)
       self.store cx.t (Some at) None
-    return Ok (rs_compat.if_else ((((b - a) + 1) > 2) and not in_g) (lines (((b - a) + 1) as i64) + " fewer") "")
+    return Ok (rs_compat.if_else ((((b - a) + 1) > 2) and not in_g) (lines (((b - a) + 1)) + " fewer") "")
   if is "y" "yank"
     (self.check r.a r.b)?
     mut (a, b, reg) = (r.a, r.b, "\0")
@@ -1033,19 +1033,19 @@ def Ex_command inout self:Ex inout cx:Cx borrow line:String cur:i64 in_g:bool ->
       if let Some(c) = cnt
         a = r.b
         b = (n_lines - 1).rs_compat.min_i64 ((r.b + c) - 1)
-    mut text = (self.ln[(a as i64):b as i64].map (fn (o) = o.s)).join "\n" + "\n"
+    mut text = (self.ln[(a):b].map (fn (o) = o.s)).join "\n" + "\n"
     self.put_register cx.t reg text
-    return Ok (rs_compat.if_else (((b - a) + 1) > 2) (lines (((b - a) + 1) as i64) + " yanked") "")
+    return Ok (rs_compat.if_else (((b - a) + 1) > 2) (lines (((b - a) + 1)) + " yanked") "")
   if is "pu" "put"
     mut reg = rs_compat.if_else ((arg.rs_compat.str_chars.count == 1) and arg.rs_compat.str_chars.all (fn (c) = c.is_ascii_alphabetic or (c == "\""))) arg.rs_compat.str_chars.next None
     mut text = match_expr reg
     mut body = (text.rs_compat.str_strip_suffix "\n") ?? text
     mut add: Array[Ln] = ((body.split "\n").map String_from).map (fn (s) = self.mk s)
-    mut at = ((rs_compat.if_else bang r.b (r.b + 1)).rs_compat.clamp_i64 0 (self.ln.length as i64)) as i64
+    mut at = ((rs_compat.if_else bang r.b (r.b + 1)).rs_compat.clamp_i64 0 (self.ln.length))
     mut n = add.length
     self.ln.splice (at..at) add
     if not in_g
-      self.store cx.t (Some (((at + n) as i64) - 1)) None
+      self.store cx.t (Some (((at + n)) - 1)) None
     return Ok ""
   if (is "m" "move" or is "t" "t") or is "co" "copy"
     (self.check r.a r.b)?
@@ -1217,10 +1217,10 @@ def Ex_command inout self:Ex inout cx:Cx borrow line:String cur:i64 in_g:bool ->
     mut which = name.rs_compat.str_chars.next.unwrap
     mut w = rs_compat.if_else (digits arg) (num arg) (rs_compat.if_else (which == "l") 0 80)
     for i in r.a..=r.b
-      mut s = js_trim self.ln[i as i64].s
-      mut len = s.rs_compat.str_chars.count as i64
-      mut pad = (match_expr which) as i64
-      self.ln[i as i64].s = " ".rs_compat.str_repeat pad + s
+      mut s = js_trim self.ln[i].s
+      mut len = s.rs_compat.str_chars.count
+      mut pad = (match_expr which)
+      self.ln[i].s = " ".rs_compat.str_repeat pad + s
     if not in_g
       self.store cx.t (Some r.b) None
     return Ok ""

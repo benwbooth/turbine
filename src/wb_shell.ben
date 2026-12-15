@@ -1,6 +1,18 @@
 ## Auto-ported from shell.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
 import rs_compat
-from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import ui_geom
+from ui_geom import *
+import svc_ai as ai
+import svc_lsp as lsp
+import tb_palette as palette
+import wb_scm as scm
+import wb_keymap
+from wb_keymap import *
+import wb_docview
+from wb_docview import *
+import ui_surface
+from ui_surface import *
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro, Path_to_path_buf, match_expr, json_macro, Duration_from_millis, Duration_from_secs
 import tb_lib
 from tb_lib import *
 import tb_dock
@@ -10,6 +22,11 @@ from tb_palette import *
 import ui_list
 from ui_list import *
 import view
+import ui_theme as vga
+import ui_event
+from ui_event import *
+from wb_debug_panel import *
+import wb_debug_panel
 
 /// The workbench's Cursor-style shell: the docked parts (side bars and the
 /// panel) and their views, the editor tabs, and the keys, clicks and
@@ -22,7 +39,7 @@ import view
 # use std::collections::HashMap
 # use turbine_ui::list::{ListOut,Row}
 /// Where typing goes, besides dialogs and menus.
-enum Focus
+pub enum Focus
   # The active window (an editor, or a docked terminal or log).
   Editors
   # A side bar or panel view.
@@ -133,14 +150,14 @@ enum Crumb
 # --- impl Shell (rs:shell.rs:127) ---
 def Shell_new root:Path explicit_project:bool -> Shell
   Shell
-    dock: Dock_default
+    dock: rs_compat.default_val
     focus: Focus.Editors
     explorer: (Explorer_new root)
-    outline: Outline_default
-    timeline: sections_Timeline_default
+    outline: rs_compat.default_val
+    timeline: rs_compat.default_val
     section_drag: None
-    search: Search_default
-    scm: Scm_default
+    search: rs_compat.default_val
+    scm: rs_compat.default_val
     problems: ListView_new
     pfilter: rs_compat.default_val
     open_editors: ListView_new
@@ -148,7 +165,7 @@ def Shell_new root:Path explicit_project:bool -> Shell
     problem_at: []
     problem_count: (0, 0)
     debug_view: ListView_new
-    extensions: Extensions_default
+    extensions: rs_compat.default_val
     chat_box: rs_compat.default_val
     revealed: None
     editor_tab_rects: []
@@ -216,7 +233,7 @@ def editor_tab_name borrow w:EdWin icons:bool -> String
 /// The project a file belongs to (its repository or build root), else the
 /// current folder.
 def project_of borrow files:Array[Path] -> Path
-  (((files.first.and_then (fn (f) = (canonicalize f).ok)).map (fn (f) = rs_compat.if_else f.is_dir f (rs_compat.if_else (workspace.is_workspace_file f) ((f.parent.map Path_to_path_buf) ?? f) (turbine_services_lsp_project_root f)))).or_else (fn () = current_dir.ok)).unwrap_or_else (fn () = Path "/")
+  (((files.first.and_then (fn (f) = (canonicalize f).ok)).map (fn (f) = rs_compat.if_else f.is_dir f (rs_compat.if_else (workspace.is_workspace_file f) ((f.parent.map Path_to_path_buf) ?? f) (lsp.project_root f)))).or_else (fn () = current_dir.ok)).unwrap_or_else (fn () = Path "/")
 
 # --- impl Workbench (rs:shell.rs:227) ---
 def Workbench_layout borrow self:Workbench -> Layout
@@ -270,7 +287,7 @@ def Workbench_panel_button inout self:Workbench borrow action:String -> ()
   self.layout_dock
 
 def Workbench_panel_order inout self:Workbench -> ()
-  mut in_panel = fn (w:Any) = (EdWin | w.dock) == Some Side.Bottom
+  mut in_panel = fn (w:Any) = w.dock == Some Side.Bottom
   mut pane_of = fn (kind:String) = ((self.windows.filter in_panel).rs_compat.str_find (fn (w) = w.special == Some (rs_compat.if_else (kind == "output") "output" "immediate"))).map (fn (w) = Tab.Pane w.win.id)
   mut output = (pane_of "output") ?? Tab.Output
   mut console = (pane_of "immediate") ?? Tab.DebugConsole
@@ -485,6 +502,7 @@ def Workbench_focused_side borrow self:Workbench -> Option[Side]
     Focus.Chat -> Some Side.Right
     Focus.Find -> None
     Focus.Editors -> self.windows.last.and_then (fn (w) = w.dock)
+    _ -> None
 
 def Workbench_tab_title borrow self:Workbench t:Tab -> String
   mut name = match_expr t
@@ -778,7 +796,8 @@ def Workbench_goto_file inout self:Workbench borrow p:Path line:Option[usize] co
       self.renumber
     None -> self.open_path p
   if let Some(w) = self.windows.last.filter (fn (w) = w.special == Some "loading")
-    if let Some(slot) = self.loading.get_mut w.win.id
+    if let Some(slot_in) = self.loading.get_mut w.win.id
+      mut slot = slot_in
       slot = line
     self.shell.focus = Focus.Editors
     return 0
@@ -797,8 +816,8 @@ def Workbench_open_folder inout self:Workbench borrow p:Path -> ()
   mut p = Workbench_canon p
   self.shell.explorer.set_root p
   self.shell.revealed = None
-  self.shell.scm = Scm_default
-  self.shell.search = Search_default
+  self.shell.scm = rs_compat.default_val
+  self.shell.search = rs_compat.default_val
   self.show_tab Tab.Explorer
   self.say "Opened folder ${p.display}"
   if not (Workbench_not_a_project p)
@@ -870,7 +889,7 @@ def Workbench_mirror_window inout self:Workbench i:usize -> u32
   self.next_id += 1
   mut id = win.id
   self.windows[i].mirror = Some group
-  mut vim = (self.keymap == Keymap.Vim).then Session_new
+  mut vim = (self.keymap == Keymap.Vim).then (fn () = rs_compat.default_val)
   self.windows.push (EdWin
     win: win
     ed: ed
@@ -951,9 +970,7 @@ def Workbench_apply_layout_json inout self:Workbench borrow v:Value -> ()
   if let Some(b) = v["editor_tabs"].as_bool
     self.shell.dock.editor_tabs = b
   for sv in v["sections"].as_array.flatten
-    if let Some(s) = (self.shell.dock.sections.iter_mut.rs_compat.str_find (fn (t) = Some t.key) == sv["view"]
-    )
-    if true
+    if let Some(s) = self.shell.dock.sections.iter_mut.rs_compat.str_find (fn (t) = Some t.key == sv["view"])
       s.1 = sv["open"].as_bool ?? s.1
       s.2 = sv["size"].as_i64.map_or s.2 (fn (n) = (trunc_i32 n).rs_compat.clamp_i64 2 200)
   mut cur = self.shell.dock.left.current
@@ -1033,7 +1050,7 @@ def Workbench_shell_command inout self:Workbench borrow cmd:String -> bool
           self.focus_group (n.rs_compat.saturating_sub 1)
     "view.reset_layout" ->
       mut tabs = (self.shell.dock.bottom.tabs, self.shell.dock.right.tabs)
-      self.shell.dock = Dock_default
+      self.shell.dock = rs_compat.default_val
       self.shell.dock.bottom.tabs = tabs.0
       self.shell.dock.right.tabs = tabs.1
     "view.palette" -> self.open_palette ">"
@@ -1152,6 +1169,9 @@ def Workbench_view_key inout self:Workbench t:Tab borrow k:KeyEvent -> ()
               ListOut.Activated(i) ->
                 _if48 = s.hits.get i
                 if _if48.is_some
+                  _hit48 = _if48.unwrap
+                  p = _hit48.0
+                  line = _hit48.1
                   self.goto_file p (Some line) 0
               _ -> 0
     Tab.Scm ->
@@ -1183,12 +1203,17 @@ def Workbench_view_key inout self:Workbench t:Tab borrow k:KeyEvent -> ()
           Key.Char("o") ->
             _if51 = s.entries.get s.list.selected
             if _if51.is_some
+              _ent51 = _if51.unwrap
+              p = _ent51.0
               self.goto_file (root.join p) None 0
           _ ->
             match s.list.key k
               ListOut.Activated(i) ->
                 _if52 = s.entries.get i
                 if _if52.is_some
+                  _ent52 = _if52.unwrap
+                  p = _ent52.0
+                  staged = _ent52.1
                   self.scm_diff staged p
               _ -> 0
     Tab.Problems -> self.problems_key k
@@ -1230,6 +1255,8 @@ def Workbench_view_key inout self:Workbench t:Tab borrow k:KeyEvent -> ()
     Tab.Timeline -> self.timeline_key k
     Tab.Pane(_) ->
       0
+    _ ->
+      0
 
 def Workbench_outline_tip borrow self:Workbench i:usize -> Option[String]
   mut name = (self.shell.outline.list.rows.get i)?.text
@@ -1252,7 +1279,7 @@ def Workbench_outline_goto inout self:Workbench i:usize focus:bool -> ()
   mut line = _opt56.unwrap
   if let Some(ei) = self.editor_index
     mut id = self.windows[ei].win.id
-    if self.doc_mode id == docview_Mode_Preview
+    if self.doc_mode id == Mode.Preview
       mut heading = ((self.windows[ei].ed.doc.line line).trim.trim_start_matches "#").trim
       self.preview_to_heading id heading
     mut name = ((self.shell.outline.list.rows.get i).map (fn (r) = r.text)).unwrap_or_default
@@ -1269,6 +1296,10 @@ def Workbench_outline_goto inout self:Workbench i:usize focus:bool -> ()
 def Workbench_problem_goto inout self:Workbench i:usize -> ()
   _if57 = self.shell.problem_at.get i
   if _if57.is_some
+    _pr57 = _if57.unwrap
+    p = _pr57.0
+    line = _pr57.1
+    col = _pr57.2
     if p.as_os_str.is_empty
       return 0
     self.goto_file p (Some line) col
@@ -1592,12 +1623,17 @@ def Workbench_view_mouse inout self:Workbench t:Tab borrow m:MouseEvent content:
       mut i = _m84[1]
       _if85 = self.shell.search.hits.get i
       if _if85.is_some
+        _hit85 = _if85.unwrap
+        p = _hit85.0
+        line = _hit85.1
         self.goto_file p (Some line) 0
     _ ->
       mut i = _m84[1]
       mut root = self.scm_root
       _if86 = self.shell.scm.entries.get i
       if _if86.is_some
+        _ent86 = _if86.unwrap
+        p = _ent86.0
         self.goto_file (root.join p) None 0
     _ ->
       mut i = _m84[1]
@@ -1620,7 +1656,7 @@ def Workbench_draw_palette inout self:Workbench inout c:Canvas borrow theme:Them
   p.input.draw c (Rect_new (r.x + 1) (r.y + 1) (r.w - 2) 1) theme true ""
   p.list.draw c (Rect_new (r.x + 1) (r.y + 2) (r.w - 2) (r.h - 3)) theme true
   mut before = trunc_i32 (str_width p.input.text[0:p.input.cursor])
-  c.set_cursor (Point_new ((r.x + 2) + before) (r.y + 1)) turbine_ui_CursorShape_Bar
+  c.set_cursor (Point_new ((r.x + 2) + before) (r.y + 1)) CursorShape.Bar
 
 def Workbench_draw_shell inout self:Workbench inout c:Canvas borrow theme:Theme -> ()
   mut l = self.layout
@@ -1927,6 +1963,7 @@ def Workbench_shell_nodes borrow self:Workbench root_in:Node -> Node
               pn = pn.child (Node_new "chat.attached.$i.remove" "button" "Remove $name" x)
       _ ->
         if ((_m112 == Tab.Search) or (_m112 == Tab.Scm))
+          mut t = _m112
           mut focus = self.shell.focus == Focus.View t
           if t == Tab.Search
             mut sr = self.shell.search
@@ -2076,7 +2113,7 @@ def search_buttons inner:Rect -> Array[(Rect, String, String)]
 
 /// A syntax colour's index, by its kind's name.
 def syn_kind borrow k:String -> u8
-  trunc_u8 ((turbine_ui_theme_SYNTAX_KINDS.position (fn (x) = x == k)) ?? 0)
+  trunc_u8 ((SYNTAX_KINDS.position (fn (x) = x == k)) ?? 0)
 
 /// Where a qualified name's own part starts: after its last `::` outside
 /// brackets ("(anonymous namespace)::f" -> 23).

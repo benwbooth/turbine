@@ -1,8 +1,9 @@
 ## Auto-ported from rpc.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
 import rs_compat
-from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro, Stdio_null, Stdio_piped, mpsc_channel, Result_ok, Path_new, BufReader_new, json_macro, var_os
 import svc_lib
 from svc_lib import *
+import host_lib
 
 /// A program spoken to with JSON-RPC over its stdin/stdout, framed with
 /// `Content-Length` headers (language servers and debug adapters both).
@@ -32,8 +33,8 @@ pub struct RpcProcess
 
 /// Is a program on PATH?
 pub def on_path borrow name:String -> bool
-  if not turbine_host_current.is_local
-    return (turbine_host_current.which name None false).is_some
+  if not host_lib.current.is_local
+    return (host_lib.current.which name None false).is_some
   if (Path_new name).is_absolute
     return (Path_new name).is_file
   (var_os "PATH").is_some_and (fn (p) = (split_paths p).any (fn (d) = (d.join name).is_file or (d.join "$name.exe").is_file))
@@ -96,7 +97,7 @@ def RpcProcess_spawn_tcp borrow argv:Array[String] cwd:Option[Path] borrow env:M
   mut cmd = host_command argv cwd env
   ((cmd.stdin Stdio_null).stdout Stdio_piped).stderr Stdio_piped
   mut child = cmd.spawn?
-  mut host = turbine_host_current
+  mut host = host_lib.current
   if not host.is_local
     mut h = host
     spawn fn ()
@@ -107,7 +108,7 @@ def RpcProcess_spawn_tcp borrow argv:Array[String] cwd:Option[Path] borrow env:M
   mut name = (argv[0].rsplit ["/", "\\"]).next ?? argv[0]
   (out, out_rx) = mpsc_channel
   (inc_tx, inc) = mpsc_channel
-  for _for1 in [("o", child.stdout.take.map (fn (s) = s as dyn Read)), ("e", child.stderr.take.map (fn (s) = s as dyn Read))]
+  for _for1 in [("o", child.stdout.take), ("e", child.stderr.take)]
     mut k = _for1.0
     mut stream = _for1.1
     _opt2 = stream
@@ -142,7 +143,7 @@ def RpcProcess_connect_tcp port:u16 borrow name:String -> Result[RpcProcess]
 def RpcProcess_port borrow self:RpcProcess -> Option[u16]
   self.port
 
-def RpcProcess_from_streams borrow name:String stdout:dyn Read stdin_in:dyn Write stderr:Option[dyn Read] -> Result[RpcProcess]
+def RpcProcess_from_streams borrow name:String stdout:Any stdin_in:Any stderr:Option[Any] -> Result[RpcProcess]
   mut stdin = stdin_in
   mut name = name
   (out, out_rx) = mpsc_channel
