@@ -1,0 +1,289 @@
+## Auto-ported from event.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
+import rs_compat
+import string
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+/// Input events, shared by every front end and by the automation driver.
+# use crate::geom::Point
+# use serde::Serialize
+pub enum Key
+  Char(String)
+  Enter
+  Esc
+  Backspace
+  Tab
+  BackTab
+  Up
+  Down
+  Left
+  Right
+  Home
+  End
+  PageUp
+  PageDown
+  Insert
+  Delete
+  F(u8)
+  # A modifier key pressed and let go alone ("RightShift" as a chord).
+  Tap(ModKey)
+
+/// A modifier key itself (for taps of one alone).
+pub enum ModKey
+  LeftShift
+  RightShift
+  LeftCtrl
+  RightCtrl
+  LeftAlt
+  RightAlt
+  LeftMeta
+  RightMeta
+
+# --- impl ModKey (rs:event.rs:42) ---
+# rs:event.rs:43
+def ALL -> [ModKey; 8]
+  [ModKey.LeftShift, ModKey.RightShift, ModKey.LeftCtrl, ModKey.RightCtrl, ModKey.LeftAlt, ModKey.RightAlt, ModKey.LeftMeta, ModKey.RightMeta]
+def ModKey_name self:ModKey -> String
+  "$self"
+
+def ModKey_from_dom_code borrow code:String -> Option[ModKey]
+  Some (match_expr code)
+
+def ModKey_from_xkb code:u32 -> Option[ModKey]
+  Some (match_expr code)
+
+/// Notices a modifier key tapped alone: pressed, nothing else (a key, a
+/// click) before it's let go, and let go soon. Each front end feeds it
+/// the keys as they go down and up.
+@derive(Debug)
+pub struct TapWatch
+  down: Option[(ModKey, Instant)]
+
+def TapWatch_default -> TapWatch
+  TapWatch
+    down: None
+
+# --- impl TapWatch (rs:event.rs:89) ---
+# rs:event.rs:91
+def MAX -> Duration
+  from_millis 400
+def TapWatch_press inout self:TapWatch k:ModKey -> ()
+  self.down = match_expr self.down
+
+def TapWatch_other inout self:TapWatch -> ()
+  self.down = None
+
+def TapWatch_release inout self:TapWatch k:ModKey -> Option[KeyEvent]
+  _m0 = self.down
+  self.down = None
+  if _m0.is_some
+    _mb1 = _m0.unwrap
+    d = _mb1.0
+    t = _mb1.1
+    if d == k
+      return Some (KeyEvent_plain (Key.Tap k))
+  None
+
+@derive(Json, Eq, Debug)
+pub struct Mods
+  shift: bool
+  ctrl: bool
+  alt: bool
+  meta: bool
+
+def Mods_default -> Mods
+  Mods
+    shift: false
+    ctrl: false
+    alt: false
+    meta: false
+
+# --- impl Mods (rs:event.rs:124) ---
+# rs:event.rs:125
+def NONE -> Mods
+  Mods
+    shift: false
+    ctrl: false
+    alt: false
+    meta: false
+# rs:event.rs:126
+def CTRL -> Mods
+  Mods
+    shift: false
+    ctrl: true
+    alt: false
+    meta: false
+# rs:event.rs:127
+def ALT -> Mods
+  Mods
+    shift: false
+    ctrl: false
+    alt: true
+    meta: false
+# rs:event.rs:128
+def SHIFT -> Mods
+  Mods
+    shift: true
+    ctrl: false
+    alt: false
+    meta: false
+const def Mods_with_shift self_in:Mods -> Mods
+  mut self = self_in
+  self.shift = true
+  self
+
+pub enum KeyKind
+  Press
+  Repeat
+  Release
+
+@derive(Json, Eq, Debug)
+pub struct KeyEvent
+  key: Key
+  mods: Mods
+  kind: KeyKind
+
+# --- impl KeyEvent (rs:event.rs:149) ---
+def KeyEvent_new key:Key mods:Mods -> KeyEvent
+  KeyEvent { key: key, mods: mods, kind: KeyKind.Press }
+
+def KeyEvent_plain key:Key -> KeyEvent
+  KeyEvent_new key Mods.NONE
+
+def KeyEvent_is borrow self:KeyEvent key:Key mods:Mods -> bool
+  ((self.kind != KeyKind.Release) and (self.key == key)) and (self.mods == mods)
+
+def KeyEvent_is_ctrl borrow self:KeyEvent c:String -> bool
+  (((self.kind != KeyKind.Release) and self.mods.ctrl) and not self.mods.alt) and rs_compat.matches_pat self.key
+
+def KeyEvent_is_alt borrow self:KeyEvent c:String -> bool
+  (((self.kind != KeyKind.Release) and self.mods.alt) and not self.mods.ctrl) and rs_compat.matches_pat self.key
+
+def KeyEvent_name borrow self:KeyEvent -> String
+  mut out = ""
+  mut shift = self.mods.shift or (self.key == Key.BackTab)
+  for _for2 in [(self.mods.ctrl, "Ctrl+"), (shift, "Shift+"), (self.mods.alt, "Alt+"), (self.mods.meta, "Meta+")]
+    mut on = _for2.0
+    mut m = _for2.1
+    if on
+      out += m
+  mut key = match_expr self.key
+  out + key
+
+def KeyEvent_same_chord borrow self:KeyEvent borrow o:KeyEvent -> bool
+  mut norm = fn (k:KeyEvent)
+    mut m = k.mods
+    mut key = match_expr k.key
+    (key, m)
+  norm self == norm o
+
+def KeyEvent_parse borrow chord:String -> Option[KeyEvent]
+  mut mods = NONE
+  mut parts: Array[String] = chord.split "+"
+  if parts.is_empty
+    return None
+  last = parts[parts.length - 1]
+  mut i: i64 = 0
+  while i + 1 < parts.length
+    m = parts[i].to_lower
+    if m == "ctrl"
+      mods.ctrl = true
+    elif m == "alt"
+      mods.alt = true
+    elif m == "shift"
+      mods.shift = true
+    elif m == "meta"
+      mods.meta = true
+    else
+      return None
+    i += 1
+  l = last.to_lower
+  mut key = Key.Enter
+  if l == "enter" or l == "return"
+    key = Key.Enter
+  elif l == "esc" or l == "escape"
+    key = Key.Esc
+  elif l == "tab"
+    key = Key.Tab
+  elif l == "backspace"
+    key = Key.Backspace
+  elif l == "delete" or l == "del"
+    key = Key.Delete
+  elif l == "up"
+    key = Key.Up
+  elif l == "down"
+    key = Key.Down
+  elif l == "left"
+    key = Key.Left
+  elif l == "right"
+    key = Key.Right
+  elif l == "home"
+    key = Key.Home
+  elif l == "end"
+    key = Key.End
+  elif l == "pageup" or l == "pgup"
+    key = Key.PageUp
+  elif l == "pagedown" or l == "pgdn"
+    key = Key.PageDown
+  elif l == "space"
+    key = Key.Char " "
+  elif l.starts_with "f" and l.length >= 2
+    n = string.parse_i64 (l.substr 1 l.length) 0
+    if n >= 1 and n <= 12
+      key = Key.F (trunc_u8 n)
+    else
+      return None
+  elif l.length == 1
+    key = Key.Char l
+  else
+    return None
+  Some (KeyEvent_new key mods)
+
+pub enum Button
+  Left
+  Right
+  Middle
+
+pub enum MouseKind
+  Down(Button)
+  Up(Button)
+  Drag(Button)
+  Moved
+  ScrollUp
+  ScrollDown
+  # A trackpad's (or tilting wheel's) sideways scroll.
+  ScrollLeft
+  ScrollRight
+
+@derive(Json, Eq, Debug)
+pub struct MouseEvent
+  kind: MouseKind
+  pos: Point
+  mods: Mods
+
+pub enum Event
+  Key(KeyEvent)
+  Mouse(MouseEvent)
+  Paste(String)
+  Resize(i32, i32)
+  Focus(bool)
+  # A modifier key itself went down (true) or up: for taps of one alone.
+  ModKey(ModKey, bool)
+  # Fingers on a trackpad scrolling (true) or lifted: the scroll follows
+  # them line by line while they're down, and glides on once they lift.
+  ScrollTouch(bool)
+
+# --- mod tests (rs:event.rs:305) ---
+# use super::*
+test "chord_names_read_back"
+  for c in ["Ctrl+Shift+P", "F12", "Alt+Left", "Shift+Tab", "Ctrl+Space", "Shift+Alt+F12", "Ctrl+`"]
+    mut k = (KeyEvent_parse c).unwrap
+    assert_eq k.name c
+    assert ((KeyEvent_parse k.name).unwrap.same_chord k)
+  assert ((KeyEvent_parse "Ctrl+Shift+P").unwrap.same_chord (KeyEvent_new (Key.Char "p") (Mods { ctrl: true, shift: true })))
+
+test "parse_chords"
+  assert_eq (KeyEvent_parse "Ctrl+S") (Some (KeyEvent_new (Key.Char "S") Mods.CTRL))
+  assert_eq (KeyEvent_parse "F10") (Some (KeyEvent_plain (Key.F 10)))
+  assert_eq (KeyEvent_parse "Shift+Tab") (Some (KeyEvent_plain Key.BackTab))
+  assert_eq (KeyEvent_parse "+") None
+

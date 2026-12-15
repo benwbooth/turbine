@@ -1,0 +1,98 @@
+## Auto-ported from mcp.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
+import rs_compat
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+/// `turbine mcp`: a Model Context Protocol server on stdin/stdout that lets
+/// outside agents (Claude Code, Codex, hearth's assistant) drive a running
+/// Turbine with the same tools Turbine's own agent has. Each tool call is
+/// sent to Turbine's automation socket and acted out visibly on screen.
+# use crate::tools
+# use serde_json::{Value,json}
+# use std::io::{BufRead,BufReader,Write}
+# use std::path::PathBuf
+/// The socket of a running Turbine: `--socket`, `TURBINE_SOCKET`, else the
+/// newest `turbine-*.sock` in the runtime folder.
+pub def find_socket arg:Option[Path] -> Option[Path]
+  if let Some(p) = arg.or_else (fn () = (var_os "TURBINE_SOCKET").map Path)
+    return Some p
+  mut dir = ((var_os "XDG_RUNTIME_DIR").map Path).unwrap_or_else temp_dir
+  mut socks: Array[(SystemTime, Path)] = ((read_dir dir).ok?.flatten.filter (fn (e) = e.file_name.to_string_lossy.starts_with "turbine-" and e.file_name.to_string_lossy.ends_with ".sock")) |> filter_map (fn (e) = Some (e.metadata.ok?.modified.ok?, e.path))
+  socks.sort
+  (socks.rev.map (fn (_, p) = p)).rs_compat.str_find (fn (p) = connects p)
+
+def connects borrow p:Path -> bool
+  (connect p).is_ok
+
+def connects borrow _p:Path -> bool
+  false
+
+/// The protocol, independent of where commands go (`send` returns
+/// Turbine's reply to one automation command).
+pub struct Server[F]
+  send: F
+  client: String
+
+# --- impl Server[F] (rs:mcp.rs:44) ---
+def Server[F]_new send:F -> Server[F]
+  Server { send: send, client: "MCP agent" }
+
+def Server[F]_handle inout self:Server[F] borrow msg:Value -> Option[Value]
+  mut id = (msg.get "id")?
+  mut method = msg["method"] ?? ""
+  mut result = match_expr method
+  Some (json_macro result)
+
+/// Run on stdin/stdout until stdin closes.
+pub def run socket:Option[Path] -> i32
+  _opt0 = find_socket socket
+  if _opt0.is_none
+    print "turbine mcp: no running Turbine found (start turbine, or give --socket / TURBINE_SOCKET)"
+    return 1
+  mut path = _opt0.unwrap
+  mut stream = match_expr (UnixStream_connect path)
+  mut writer = stream.try_clone.expect "socket clone"
+  mut reader = BufReader_new stream
+  mut server = Server_new fn (cmd:Value)
+    writer += "$cmd\n"
+    mut line = ""
+    _m1 = reader.read_line line
+    match _m1
+      Ok ->
+        mut n = _m1.unwrap
+        if n > 0
+          (serde_json_from_str line) ?? "bad reply"
+      _ -> "Turbine closed"
+  mut stdin = stdin
+  mut out = stdout
+  for line in stdin.lock.lines.map_while Result_ok
+    _opt2 = serde_json_from_str line
+    if _opt2.is_none
+      continue
+    mut msg = _opt2.unwrap
+    if let Some(reply) = server.handle msg
+      out += "$reply\n"
+      _ = out.flush
+  0
+
+pub def run _socket:Option[Path] -> i32
+  print "turbine mcp: needs Unix sockets for now"
+  1
+
+# --- mod tests (rs:mcp.rs:134) ---
+# use super::*
+test "initialize_list_and_call"
+  mut sent = []
+  mut s = Server_new fn (cmd:Value)
+    sent.push cmd
+    json_macro true
+  mut r = (s.handle (json_macro "claude-code")).unwrap
+  assert_eq r["result"]["serverInfo"]["name"] "turbine"
+  assert (s.handle (json_macro "notifications/initialized")).is_none
+  mut r = (s.handle (json_macro "tools/list")).unwrap
+  assert (r["result"]["tools"].as_array.unwrap.any (fn (t) = t["name"] == "menu"))
+  mut r = (s.handle (json_macro "File/Save")).unwrap
+  assert_eq r["result"]["isError"] false
+  drop s
+  assert_eq sent[0]["cmd"] "menu"
+  assert_eq sent[0]["agent"] "claude-code"
+

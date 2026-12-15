@@ -1,0 +1,439 @@
+## Auto-ported from chat_attach.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
+import rs_compat
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+/// The AI box's workings (chat_box.rs is the field itself): its place under
+/// the chat log (it grows with its text), keys (Enter sends, Shift+Enter
+/// or a tap of Right Shift a new line), `@` suggestions, the attachments'
+/// chips and 📎, and sending: what's attached read off the UI thread and
+/// put with the question (or the agent's task).
+/// 
+/// Also the taps of a modifier alone (Key::Tap): Right Shift a new line in
+/// the AI box, Left Shift takes the editor's grey AI suggestion.
+# use super::*
+# use crate::chat_box::{self,Attach}
+# use turbine_ui::ModKey
+struct ChatAttach
+  # The project's files and folders for `@` (listed when first needed).
+  files: Option[Array[(Path, bool)]]
+  files_rx: Option[Receiver[Array[(Path, bool)]]]
+  # The `@` list shown, and what each item attaches.
+  popup: Option[(ListPopup, Array[Attach])]
+  # Going back through the messages sent (Up / Down): how far back, and
+  # the text the box had before.
+  recall: Option[(usize, String)]
+  # The mouse selecting in the box (a drag from a press there).
+  dragging: bool
+  # The last press in the box: when and where (double-click: the word).
+  last_press: Option[(Instant, usize)]
+  # Presses in a row there: 1 characters, 2 words, 3 lines, 4
+  # paragraphs - what a drag then selects by, from the first one's.
+  clicks: u8
+  sel_origin: (usize, usize)
+  # A question whose attachments are being read: (question, shown
+  # question, agent), its context when ready.
+  sending: Option[(String, bool, Receiver[String])]
+
+/// Where the box's parts are, in the chat's dock part `r`.
+struct ChatLayout
+  # The line with the model and thinking pickers.
+  divider: i32
+  chips: Option[Rect]
+  field: Rect
+
+# --- impl Workbench (rs:chat_attach.rs:45) ---
+def Workbench_chat_layout borrow self:Workbench r:Rect -> ChatLayout
+  mut pill_w = 0
+  mut fx = (r.x + 2) + pill_w
+  mut fw = ((r.right - 1) - fx).rs_compat.max_i64 8
+  mut rows = trunc_i32 (self.shell.chat_box.height (((fw - 4).rs_compat.max_i64 4) as i64))
+  mut rows = rows.rs_compat.min_i64 (((r.h - 4) / 2).rs_compat.max_i64 1)
+  mut chips = self.shell.chat_box.chip_rows
+  mut bottom = r.bottom - 2
+  mut top = (bottom - rows) + 1
+  ChatLayout { divider: ((top - 1) - chips), chips: ((chips > 0).then (fn () = Rect_new (r.x + 1) (top - 1) (r.w - 2) 1)), field: (Rect_new fx top fw rows) }
+
+def Workbench_chat_extra_rows borrow self:Workbench r:Rect -> i32
+  mut l = self.chat_layout r
+  (r.bottom - 3) - l.divider
+
+def Workbench_draw_chat_box borrow self:Workbench inout c:Canvas r:Rect borrow theme:Theme focused:bool -> ()
+  mut s = theme.scheme
+  mut l = self.chat_layout r
+  c.fill (Rect_new (r.x + 1) (l.divider + 1) (r.w - 2) ((r.bottom - 2) - l.divider)) " " s.panel
+  mut hint = rs_compat.if_else self.shell.chat_box.attached.is_empty "Ask, or tell it what to do… (Enter)" "Ask about what's attached… (Enter)"
+  mut hint = "$hint  @ adds context"
+  self.shell.chat_box.draw c l.chips l.field theme focused hint self.shell.explorer.root
+
+def Workbench_draw_chat_popup inout self:Workbench inout c:Canvas borrow theme:Theme -> ()
+  _opt0 = self.chat_part_rect
+  if _opt0.is_none
+    return 0
+  mut r = _opt0.unwrap
+  mut l = self.chat_layout r
+  mut screen = self.desktop
+  _if1 = self.chat.popup
+  if _if1.is_some
+    _tu2 = _if1.unwrap
+    mut p = _tu2.0
+    p.draw c (Point_new (l.field.x + 1) l.field.y) screen theme
+
+def Workbench_chat_part_rect borrow self:Workbench -> Option[Rect]
+  mut id = (self.windows.rs_compat.str_find (fn (w) = w.special == Some "chat"))?.win.id
+  mut l = self.layout
+  for side in [Side.Right, Side.Left, Side.Bottom]
+    mut part = self.shell.dock.part side
+    if part.visible and (part.current == Some (crate_dock_Tab_Pane id))
+      return l.part side
+  None
+
+def Workbench_chat_box_key inout self:Workbench borrow k:KeyEvent -> ()
+  _if3 = self.chat.popup
+  if _if3.is_some
+    _tu4 = _if3.unwrap
+    mut p = _tu4.0
+    mut items = _tu4.1
+    _m5 = k.key
+    match _m5
+      Key.Up ->
+        p.handle_key k
+        return 0
+      Key.Enter ->
+        if k.mods == Mods.NONE
+          mut a = items.get p.sel
+          self.chat.popup = None
+          if let Some(a) = a
+            self.chat_attach_pick a
+          return 0
+      Key.Esc ->
+        self.chat.popup = None
+        return 0
+      _ ->
+        0
+  _m6 = k.key
+  match _m6
+    Key.Esc -> self.focus_editor
+    Key.Enter ->
+      if (k.mods.shift and not k.mods.ctrl) and not k.mods.alt
+        self.shell.chat_box.insert "\n"
+    Key.Enter -> self.chat_send
+    Key.PageUp ->
+      if let Some(w) = self.windows.iter_mut.rs_compat.str_find (fn (w) = w.special == Some "chat")
+        w.ed.scroll_page (k.key == Key.PageDown)
+    Key.Home ->
+      if k.mods.ctrl
+        if let Some(w) = self.windows.iter_mut.rs_compat.str_find (fn (w) = w.special == Some "chat")
+          w.ed.scroll_to (k.key == Key.End)
+    Key.Up ->
+      if ((k.mods == Mods.NONE) and self.shell.chat_box.on_first_row self.chat_box_width) and self.chat_recall 1
+        0
+    Key.Down ->
+      if (((k.mods == Mods.NONE) and self.chat.recall.is_some) and self.shell.chat_box.on_last_row self.chat_box_width) and self.chat_recall -1
+        0
+    _ ->
+      mut w = (self.chat_part_rect.map (fn (r) = ((self.chat_layout r).field.w - 4).rs_compat.max_i64 4)) ?? 40
+      if rs_compat.matches_pat k.key
+        self.chat.recall = None
+      self.shell.chat_box.key k (w as i64)
+  self.chat_mention_update
+
+def Workbench_chat_after_edit inout self:Workbench -> ()
+  self.chat_mention_update
+
+def Workbench_chat_box_width borrow self:Workbench -> usize
+  self.chat_part_rect.map_or 40 (fn (r) = (((self.chat_layout r).field.w - 4).rs_compat.max_i64 4) as i64)
+
+def Workbench_chat_sent borrow self:Workbench -> Array[String]
+  mut out: Array[String] = (self.chat_history.filter (fn (m) = m.role == "user")).map (fn (m) = m.content)
+  out.reverse
+  out.dedup
+  out
+
+def Workbench_chat_recall inout self:Workbench by:isize -> bool
+  mut sent = self.chat_sent
+  (at, draft) = match_expr self.chat.recall.take
+  mut to = (at as i64) + by
+  mut b = self.shell.chat_box
+  if to <= 0
+    b.text = draft
+    b.cursor = b.text.length
+    b.anchor = None
+    return true
+  _opt7 = sent.get ((to as i64) - 1)
+  if _opt7.is_none
+    self.chat.recall = Some (at, draft)
+    return false
+  mut msg = _opt7.unwrap
+  b.text = msg
+  b.cursor = rs_compat.if_else (by > 0) 0 b.text.length
+  b.anchor = None
+  self.chat.recall = Some (to as i64, draft)
+  true
+
+def Workbench_chat_box_paste inout self:Workbench borrow s:String -> ()
+  self.shell.chat_box.insert s
+  self.chat_mention_update
+
+def Workbench_chat_attach_pick inout self:Workbench a:Attach -> ()
+  mut label = a.label self.shell.explorer.root
+  mut word = label.trim_start_matches "@"
+  if self.shell.chat_box.mention.is_some
+    self.shell.chat_box.finish_mention word
+  self.shell.chat_box.attach a
+
+def Workbench_chat_mention_update inout self:Workbench -> ()
+  _opt8 = self.shell.chat_box.mention
+  if _opt8.is_none
+    self.chat.popup = None
+    return 0
+  _tu9 = _opt8.unwrap
+  mut q = _tu9[1]
+  self.chat_files_wanted
+  mut files = self.chat.files.as_deref ?? []
+  mut s = chat_box_suggestions q files self.shell.explorer.root
+  if s.is_empty
+    self.chat.popup = None
+    return 0
+  mut items: Array[(String, String)] = s.map (fn (l, d, _) = (l, d))
+  mut what: Array[Attach] = s.map (fn (_, _, a) = a)
+  mut sel = (self.chat.popup.as_ref.map_or 0 (fn (p, _) = p.sel)).rs_compat.min_i64 (items.length - 1)
+  mut p = ListPopup_new items
+  p.sel = sel
+  self.chat.popup = Some (p, what)
+
+def Workbench_chat_files_wanted inout self:Workbench -> ()
+  if self.chat.files.is_some or self.chat.files_rx.is_some
+    return 0
+  mut roots = [self.shell.explorer.root]
+  roots.extend self.shell.explorer.extra
+  (tx, rx) = channel
+  spawn (fn () = tx.send (chat_box_list_project roots))
+  self.chat.files_rx = Some rx
+
+def Workbench_chat_box_tick inout self:Workbench -> ()
+  if let Some(rx) = self.chat.files_rx
+    if let Ok(f) = rx.try_recv
+      self.chat.files = Some f
+      self.chat.files_rx = None
+      if self.shell.focus == Focus.Chat
+        self.chat_mention_update
+  _if10 = self.chat.sending
+  if _if10.is_some
+    _tu11 = _if10.unwrap
+    mut rx = _tu11.2
+    if let Ok(ctx) = rx.try_recv
+      (q, _, _) = self.chat.sending.take.unwrap
+      mut ctx = rs_compat.if_else ctx.trim.is_empty ctx "Context the person attached:\n\n$ctx"
+      self.ask_with q ctx
+
+def Workbench_chat_send inout self:Workbench -> ()
+  self.chat.recall = None
+  mut b = self.shell.chat_box
+  mut q = b.text.trim
+  if q.is_empty and b.attached.is_empty
+    return 0
+  mut attached = take b.attached
+  b.clear
+  self.chat.popup = None
+  mut ctx = ""
+  mut disk = []
+  mut changes = false
+  for a in attached
+    _m12 = a
+    match _m12
+      Attach.Special(s) -> match_expr s
+      _ ->
+        mut a = _m12
+        disk.push a
+  mut shown: Array[String] = attached.map (fn (a) = a.label self.shell.explorer.root)
+  mut q = rs_compat.if_else shown.is_empty q ("$q\n\n*Attached: " + (shown.join ", ") + "*")
+  mut root = self.shell.explorer.root
+  (tx, rx) = channel
+  spawn fn ()
+    mut out = ctx
+    out += chat_box_read_attached disk root
+    if changes
+      mut diff = ((((turbine_host_command "git").arg "-C").arg root.display).args ["diff", "HEAD", "--stat", "-p"]).output
+      if let Ok(o) = diff
+        mut d = String_from_utf8_lossy o.stdout
+        mut d = rs_compat.if_else (d.length > (128 * 1024)) d[0:d.floor_char_boundary (128 * 1024)] d[rs_compat.range_full]
+        out += "Uncommitted changes (git diff HEAD):\n```diff\n$d\n```\n\n"
+    tx.send out
+  self.chat.sending = Some (q, true, rx)
+
+def Workbench_chat_special borrow self:Workbench borrow s:String -> String
+  mut front = self.windows.rev.rs_compat.str_find (fn (w) = w.special.is_none and w.term.is_none)
+  mut name = fn (w:EdWin) = (w.ed.doc.path.as_ref.map (fn (p) = p.display)).unwrap_or_else (fn () = w.ed.doc.title)
+  _m13 = s
+  match _m13
+    "file" -> front.map_or "" fn (w)
+      mut t = w.ed.doc.rope
+      mut t = rs_compat.if_else (t.length > (64 * 1024)) t[0:t.floor_char_boundary (64 * 1024)] t
+      "File: ${name w}\n```${w.lang.unwrap_or_default}\n$t\n```\n\n"
+    "selection" -> (front.and_then (fn (w) = w.ed.selected_text.map (fn (t) = "Selected in ${name w}:\n```${w.lang.unwrap_or_default}\n$t\n```\n\n"))).unwrap_or_default
+    "problems" ->
+      mut out = "Problems:\n"
+      for w in self.windows.filter (fn (w) = w.term.is_none)
+        for d in w.ed.diagnostics
+          mut sev = match_expr d.severity
+          out += "  ${name w}:${d.line + 1}:${d.start + 1}: $sev: " + (d.message.lines.next ?? "") + "\n"
+      for _for14 in self.closed_file_problems
+        mut p = _for14.0
+        mut probs = _for14.1
+        for d in probs
+          out += "  ${p.display}:${d.line + 1}:${d.col + 1}: " + (d.message.lines.next ?? "") + "\n"
+      out + "\n"
+    _cl100 = fn (w)
+      mut lines: Array[String] = w.term_text.lines
+      mut tail = lines[rs_compat.range_from (lines.length.rs_compat.saturating_sub 200)].join "\n"
+      "The terminal's last output:\n```\n${tail.trim_end}\n```\n\n"
+    "terminal" -> ((self.windows.rev.rs_compat.str_find (fn (w) = w.term.is_some)).map _cl100).unwrap_or_default
+    _ -> ""
+
+def Workbench_chat_box_click inout self:Workbench _r:Rect at:Point -> bool
+  _if15 = self.chat.popup
+  if _if15.is_some
+    _tu16 = _if15.unwrap
+    mut p = _tu16.0
+    mut items = _tu16.1
+    if p.rect.contains at
+      match p.handle_mouse (MouseEvent { kind: (MouseKind.Down turbine_ui_event_Button_Left), pos: at, mods: Mods.NONE })
+        PopupResult.Accept(i) ->
+          mut a = items.get i
+          self.chat.popup = None
+          if let Some(a) = a
+            self.chat_attach_pick a
+        _ -> 0
+      return true
+  self.shell.focus = Focus.Chat
+  mut hit = self.shell.chat_box.chip_rects.borrow.position (fn (_, x) = x.contains at)
+  if let Some(i) = hit
+    if i < self.shell.chat_box.attached.length
+      self.shell.chat_box.attached.remove i
+    return true
+  if self.shell.chat_box.clip_rect.get.contains at
+    mut b = self.shell.chat_box
+    if b.mention.is_none
+      if (b.cursor > 0) and not (b.text[0:b.cursor].ends_with char_is_whitespace)
+        b.insert " "
+      b.insert "@"
+    self.chat_mention_update
+    return true
+  true
+
+def Workbench_chat_box_mouse inout self:Workbench borrow m:MouseEvent -> bool
+  mut r = self.shell.chat_box.text_rect.get
+  mut r = Rect_new (r.x - 1) r.y (r.w + 2) r.h
+  mut inside = (r.w > 2) and r.contains m.pos
+  _m17 = m.kind
+  match _m17
+    MouseKind.Down(turbine_ui.event.Button.Left) ->
+      if inside
+        self.shell.focus = Focus.Chat
+        self.chat.popup = None
+        mut at = self.shell.chat_box.offset_at m.pos
+        mut b = self.shell.chat_box
+        mut again = self.chat.last_press.is_some_and (fn (t, o) = (t.elapsed < rs_compat.Duration_from_millis 450) and (o.abs_diff at <= 1))
+        self.chat.clicks = rs_compat.if_else again ((self.chat.clicks % 4) + 1) 1
+        if self.chat.clicks == 1
+          if m.mods.shift
+            b.anchor.get_or_insert b.cursor
+          else
+            b.anchor = Some at
+          b.cursor = at
+        else
+          (s, e) = b.unit_at at self.chat.clicks
+          b.anchor = Some s
+          b.cursor = e
+          self.chat.sel_origin = (s, e)
+        self.chat.dragging = true
+        self.chat.last_press = Some (rs_compat.now, at)
+        true
+    MouseKind.Drag(turbine_ui.event.Button.Left) ->
+      if self.chat.dragging
+        mut at = self.shell.chat_box.offset_at m.pos
+        mut b = self.shell.chat_box
+        if self.chat.clicks <= 1
+          b.cursor = at
+        else
+          (s, e) = b.unit_at at self.chat.clicks
+          (os, oe) = self.chat.sel_origin
+          if s < os
+            b.anchor = Some oe
+            b.cursor = s
+          else
+            b.anchor = Some os
+            b.cursor = e.rs_compat.max_i64 oe
+        true
+    MouseKind.Up(_) ->
+      if self.chat.dragging
+        self.chat.dragging = false
+        mut b = self.shell.chat_box
+        if b.anchor == Some b.cursor
+          b.anchor = None
+        true
+    MouseKind.Down(turbine_ui.event.Button.Right) ->
+      if inside
+        self.shell.focus = Focus.Chat
+        self.text_field_menu m.pos
+        true
+    _ -> false
+
+def Workbench_text_field_menu inout self:Workbench at:Point -> ()
+  mut items = [("Cut", "Ctrl+X"), ("Copy", "Ctrl+C"), ("Paste", "Ctrl+V"), ("Select All", "Ctrl+A")]
+  mut acts = ["field:cut", "field:copy", "field:paste", "field:all"]
+  mut popup = ListPopup_new items
+  popup.place at self.screen
+  self.status_menu = Some (popup, at, acts)
+
+def Workbench_text_field_choice inout self:Workbench borrow a:String -> bool
+  mut c = match_expr a
+  self.run_field_key c
+  true
+
+def Workbench_chat_popup_mouse inout self:Workbench borrow m:MouseEvent -> bool
+  _opt18 = self.chat.popup
+  if _opt18.is_none
+    return false
+  _tu19 = _opt18.unwrap
+  mut p = _tu19[0]
+  mut items = _tu19[1]
+  _m20 = p.handle_mouse m
+  match _m20
+    PopupResult.Accept(i) ->
+      mut a = items.get i
+      self.chat.popup = None
+      self.shell.focus = Focus.Chat
+      if let Some(a) = a
+        self.chat_attach_pick a
+      true
+    PopupResult.Close ->
+      self.chat.popup = None
+      false
+    PopupResult.Ignored -> false
+    PopupResult.Consumed -> true
+
+def Workbench_chat_popup_rect borrow self:Workbench -> Option[Rect]
+  self.chat.popup.as_ref.map (fn (p, _) = p.rect)
+
+def Workbench_tap_key inout self:Workbench m:ModKey -> bool
+  _m21 = m
+  match _m21
+    ModKey.RightShift ->
+      if self.dialog.is_none and (self.shell.focus == Focus.Chat)
+        self.chat_box_key (KeyEvent_new Key.Enter Mods.SHIFT)
+        true
+    ModKey.LeftShift ->
+      if self.dialog.is_none and (self.shell.focus == Focus.Editors)
+        _opt22 = self.windows.last_mut.filter (fn (w) = w.term.is_none)
+        if _opt22.is_none
+          return false
+        mut w = _opt22.unwrap
+        _opt23 = w.ed.ghost.take
+        if _opt23.is_none
+          return false
+        mut g = _opt23.unwrap
+        w.ed.insert_text g
+        true
+    _ -> false
+

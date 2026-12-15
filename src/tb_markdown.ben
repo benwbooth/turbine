@@ -1,0 +1,608 @@
+## Auto-ported from markdown.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
+import rs_compat
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+/// Markdown rendered for a text screen, as Tessera's guide viewer shows a
+/// guide: headings set off, paragraphs wrapped, lists with bullets, code
+/// blocks highlighted in a box, tables drawn with box characters, quotes
+/// with a bar, links marked (and kept, to follow).
+/// 
+/// The result is plain text plus highlight spans (Turbine's highlight
+/// kinds), so a read-only editor shows it: scrolling, Find, selecting and
+/// copying all work. It can take a while for a big guide: render it off
+/// the UI thread.
+# use pulldown_cmark::{Alignment,CodeBlockKind,Event,HeadingLevel,Options,Parser,Tag,TagEnd}
+# use turbine_text::unicode::str_width
+/// A link in the rendered text: (line, start byte, end byte, target).
+# type Link = (usize, usize, usize, String)
+@derive(Debug)
+pub struct Rendered
+  text: String
+  # Spans per line: (start byte, end byte, kind index).
+  spans: Array[Array[(u32, u32, u8)]]
+  links: Array[Link]
+  # Headings: (line, level, text), for the contents.
+  headings: Array[(usize, u8, String)]
+  # Anchors ("#some-heading" targets): (slug, line).
+  anchors: Array[(String, usize)]
+  # A diff's: each line's background (1 added, 2 removed, 3 hunk), the
+  # words changed in it, and the place in its file each line stands for.
+  line_bg: Array[u8]
+  words: Array[Array[(u32, u32)]]
+  places: Array[Option[(Path, usize)]]
+
+def Rendered_default -> Rendered
+  Rendered
+    text: ""
+    spans: []
+    links: []
+    headings: []
+    anchors: []
+    line_bg: []
+    words: []
+    places: []
+
+def kind borrow name:String -> u8
+  (turbine_syntax_kind_index name) ?? 0
+
+/// A heading's anchor, GitHub's way.
+pub def slug borrow s:String -> String
+  s.trim.to_lower.rs_compat.str_chars |> filter_map (fn (c) = rs_compat.if_else ((c.is_alphanumeric or (c == "-")) or (c == "_")) (Some c) (rs_compat.if_else (c == " ") (Some "-") None))
+
+struct Out
+  r: Rendered
+  width: usize
+  # The line being built: its text, spans and links.
+  line: String
+  spans: Array[(u32, u32, u8)]
+  links: Array[(usize, usize, String)]
+  # What every line of this block starts with (quote bars, list
+  # indents), and the first line's own (a bullet).
+  prefix: Array[(String, Option[u8])]
+  first_prefix: Option[(String, Option[u8])]
+  # The next word sticks to what's before it (after a link's ◄).
+  line_nospace: bool
+
+# --- impl Out (rs:markdown.rs:62) ---
+def Out_new width:usize -> Out
+  Out
+    r: Rendered_default
+    width: (width.rs_compat.max_i64 20)
+    line: ""
+    spans: []
+    links: []
+    prefix: []
+    first_prefix: None
+    line_nospace: false
+
+def Out_lines borrow self:Out -> usize
+  self.r.spans.length
+
+def Out_begin inout self:Out -> ()
+  if not self.line.is_empty
+    return 0
+  mut parts: Array[(String, Option[u8])] = match_expr self.first_prefix.take
+  for _for0 in parts
+    mut t = _for0.0
+    mut k = _for0.1
+    mut a = self.line.length
+    self.line += t
+    if let Some(k) = k
+      self.spans.push (trunc_u32 a, trunc_u32 self.line.length, k)
+
+def Out_prefix_width borrow self:Out -> usize
+  (self.prefix.map (fn (t, _) = str_width t)).sum
+
+def Out_end_line inout self:Out -> ()
+  mut n = self.lines
+  for _for1 in self.links.drain rs_compat.range_full
+    mut a = _for1.0
+    mut b = _for1.1
+    mut t = _for1.2
+    self.r.links.push (n, a, b, t)
+  self.r.text += self.line.trim_end
+  self.r.text.push "\n"
+  mut len = trunc_u32 self.line.trim_end.length
+  mut spans = ((take self.spans).map (fn (a, b, k) = (a.rs_compat.min_i64 len, b.rs_compat.min_i64 len, k))).filter (fn (a, b, _) = b > a)
+  self.r.spans.push spans
+  self.line.clear
+
+def Out_blank inout self:Out -> ()
+  if not self.line.is_empty
+    self.end_line
+  if not self.r.text.is_empty and not (self.r.text.ends_with "\n\n")
+    mut bars: String = self.prefix.map (fn (t, _) = rs_compat.if_else (t.contains "▌") t (" ".rs_compat.str_repeat (str_width t)))
+    self.line = bars.trim_end
+    if not self.line.is_empty
+      self.spans.push (0, trunc_u32 self.line.length, kind "comment")
+    self.end_line
+
+def Out_words inout self:Out borrow text:String k:Option[u8] link:Option[String] -> ()
+  mut glue = take self.line_nospace
+  for _for2 in (text.split " ").enumerate
+    mut i = _for2.0
+    mut word = _for2.1
+    if i > 0
+      self.space
+    mut glued = glue and (i == 0)
+    if word.is_empty
+      continue
+    self.begin
+    mut w = str_width word
+    if (not glued and ((str_width self.line + w) > self.width)) and (str_width self.line > self.prefix_width)
+      self.end_line
+      self.begin
+    mut a = self.line.length
+    self.line += word
+    if let Some(k) = k
+      mut r_end = trunc_u32 self.line.length
+      _m3 = self.spans.last_mut
+      match _m3
+        Some ->
+          _mb4 = _m3.unwrap
+          mut e = _mb4[1]
+          mut lk = _mb4[2]
+          if ((link.is_some and (lk == k)) and ((e as i64) <= a)) and self.line[(e as i64):a].rs_compat.str_chars.all (fn (c) = c == " ")
+            e = r_end
+        _ -> self.spans.push (trunc_u32 a, r_end, k)
+    if link.is_none and k.is_none_or (fn (k) = (k == kind "string") or (k == kind "constant"))
+      _if5 = key_combo word
+      if _if5.is_some
+        _tu6 = _if5.unwrap
+        mut ka = _tu6.0
+        mut kb = _tu6.1
+        self.spans.push (trunc_u32 (a + ka), trunc_u32 (a + kb), kind "escape")
+    if let Some(t) = link
+      mut r_end = self.line.length
+      _m7 = self.links.last_mut
+      match _m7
+        Some ->
+          _mb8 = _m7.unwrap
+          mut e = _mb8[1]
+          mut lt = _mb8[2]
+          if (lt == t) and self.line[e:a].rs_compat.str_chars.all (fn (c) = c == " ")
+            e = r_end
+        _ -> self.links.push (a, r_end, t)
+
+def Out_attach inout self:Out borrow text:String k:u8 -> ()
+  self.begin
+  mut a = self.line.length
+  self.line += text
+  self.spans.push (trunc_u32 a, trunc_u32 self.line.length, k)
+
+def Out_space inout self:Out -> ()
+  if (not self.line.is_empty and not (self.line.ends_with " ")) and (str_width self.line < self.width)
+    self.line.push " "
+
+def Out_raw_line inout self:Out borrow text:String spans:Array[(u32, u32, u8)] -> ()
+  self.begin
+  mut base = trunc_u32 self.line.length
+  self.line += text
+  self.spans.extend (spans.map (fn (a, b, k) = (a + base, b + base, k)))
+  self.end_line
+
+/// Render Markdown for a screen `width` columns wide.
+/// Where in a word a key combination is (punctuation around it left out):
+/// modifiers joined by + to a key (Ctrl+Shift+P, Alt+F1, Ctrl+`), or a
+/// key alone that's never a word (F1-F12, Esc, PgUp, PgDn).
+def key_combo borrow word:String -> Option[(usize, usize)]
+  mut start = (word.rs_compat.str_find (fn (c:String) = not (rs_compat.matches_pat c)))?
+  mut r_end = word.length
+  while r_end > start
+    mut c = word[0:r_end].rs_compat.str_chars.next_back?
+    if rs_compat.matches_pat c and ((r_end - c.len_utf8) > start)
+      r_end -= c.len_utf8
+    else
+      break
+  mut w = word[start:r_end]
+  mut lone = fn (k:String)
+    mut lower = k.to_lower
+    rs_compat.matches_pat lower or (((lower.length >= 2) and lower.starts_with "f") and lower[rs_compat.range_from 1].parse.is_ok_and (fn (n) = (1..=12).contains n))
+  mut key = fn (k:String) = (lone k or (k.rs_compat.str_chars.count == 1)) or rs_compat.matches_pat k.to_lower
+  mut modifier = fn (m:String) = rs_compat.matches_pat m.to_lower
+  mut ok = match_expr (w.rsplit_once "+")
+  ok.then_some (start, r_end)
+
+pub def render borrow md:String width:usize -> Rendered
+  mut o = Out_new width
+  mut opts = ((Options.ENABLE_TABLES | Options.ENABLE_STRIKETHROUGH) | Options.ENABLE_TASKLISTS) | Options.ENABLE_HEADING_ATTRIBUTES
+  mut style: Array[u8] = []
+  mut link: Array[String] = []
+  mut lists: Array[Option[u64]] = []
+  mut heading: Option[(u8, String, usize)] = None
+  mut code: Option[(String, String)] = None
+  mut table: Option[(Array[Alignment], Array[Array[String]], Array[String], String)] = None
+  mut image: Option[String] = None
+  mut link_open = false
+  for ev in Parser_new_ext md opts
+    _if9 = table
+    if _if9.is_some
+      _tu10 = _if9.unwrap
+      mut rows = _tu10.1
+      mut row = _tu10.2
+      mut cell = _tu10.3
+      _m11 = ev
+      match _m11
+        Event.Text(t) ->
+          cell += t
+          continue
+        Event.SoftBreak ->
+          cell.push " "
+          continue
+        Event.End(TagEnd.TableCell) ->
+          row.push (take cell).trim
+          continue
+        Event.End(TagEnd.TableHead) ->
+          rows.push (take row)
+          continue
+        Event.End(TagEnd.Table) ->
+          0
+        _ -> continue
+    _if12 = code
+    if _if12.is_some
+      _tu13 = _if12.unwrap
+      mut text = _tu13.1
+      _m14 = ev
+      match _m14
+        Event.Text(t) ->
+          text += t
+          continue
+        Event.End(TagEnd.CodeBlock) ->
+          0
+        _ -> continue
+    _m15 = ev
+    match _m15
+      Event.Start(Tag.Headinglevel) ->
+        o.blank
+        mut n = match_expr level
+        heading = Some (n, "", o.lines)
+        style.push (kind (rs_compat.if_else (n <= 2) "keyword" "type"))
+      Event.End(TagEnd.Heading_) ->
+        style.pop
+        _if16 = heading.take
+        if _if16.is_some
+          _tu17 = _if16.unwrap
+          mut n = _tu17.0
+          mut text = _tu17.1
+          mut line = _tu17.2
+          mut w = (str_width text.trim).rs_compat.min_i64 o.width
+          if not o.line.is_empty
+            o.end_line
+          w
+          o.r.headings.push (line, n, text.trim)
+          o.r.anchors.push (slug text, line)
+          o.blank
+      Event.Start(Tag.Paragraph) ->
+        if lists.is_empty or o.first_prefix.is_none
+          if o.line.trim.is_empty
+            o.line.clear
+          if lists.is_empty
+            o.blank
+      Event.End(TagEnd.Paragraph) ->
+        if not o.line.is_empty
+          o.end_line
+      Event.Start(Tag.BlockQuote_) ->
+        o.blank
+        o.prefix.push ("▌ ", Some (kind "comment"))
+        style.push (kind "comment")
+      Event.End(TagEnd.BlockQuote_) ->
+        if not o.line.is_empty
+          o.end_line
+        o.prefix.pop
+        style.pop
+      Event.Start(Tag.Liststart) ->
+        if lists.is_empty
+          o.blank
+        elif not o.line.is_empty
+          o.end_line
+        lists.push start
+      Event.End(TagEnd.List_) ->
+        lists.pop
+        if not o.line.is_empty
+          o.end_line
+      Event.Start(Tag.Item) ->
+        if not o.line.is_empty
+          o.end_line
+        mut depth = lists.length
+        mut bullet = match_expr lists.last_mut
+        mut w = str_width bullet
+        o.prefix.push (" ".rs_compat.str_repeat w, None)
+        o.first_prefix = Some (bullet, Some (kind "punctuation"))
+      Event.End(TagEnd.Item) ->
+        if not o.line.is_empty
+          o.end_line
+        o.prefix.pop
+        o.first_prefix = None
+      Event.TaskListMarker(done) ->
+        _if18 = o.first_prefix
+        if _if18.is_some
+          _tu19 = _if18.unwrap
+          mut b = _tu19.0
+          b = rs_compat.if_else done "☑ " "☐ "
+      Event.Start(Tag.CodeBlockk) ->
+        mut lang = match_expr k
+        code = Some (lang, "")
+      Event.End(TagEnd.CodeBlock) ->
+        (lang, text) = code.take.unwrap_or_default
+        o.blank
+        code_block o lang text
+        o.blank
+      Event.Start(Tag.Tableal) ->
+        o.blank
+        table = Some (al, [], [], "")
+      Event.End(TagEnd.Table) ->
+        _if20 = table.take
+        if _if20.is_some
+          _tu21 = _if20.unwrap
+          mut al = _tu21.0
+          mut rows = _tu21.1
+          draw_table o al rows
+      Event.Start(Tag.Emphasis) -> style.push (kind "attribute")
+      Event.Start(Tag.Strong) -> style.push (kind "constant")
+      Event.Start(Tag.Strikethrough) -> style.push (kind "comment")
+      Event.End(TagEnd.Emphasis) ->
+        style.pop
+      Event.Start(Tag.Linkdest_url) ->
+        link.push dest_url
+        style.push (kind "function")
+        o.space
+        link_open = true
+      Event.End(TagEnd.Link) ->
+        link.pop
+        style.pop
+        o.attach "►" (kind "label")
+      Event.Start(Tag.Imagedest_url) ->
+        image = Some dest_url
+        style.push (kind "special")
+        o.words "[picture:" style.last (Some dest_url)
+        o.space
+      Event.End(TagEnd.Image) ->
+        mut t = image.take.unwrap_or_default
+        o.words "]" style.last (Some t)
+        style.pop
+      Event.Text(t) ->
+        _if22 = heading
+        if _if22.is_some
+          _tu23 = _if22.unwrap
+          mut h = _tu23.1
+          h += t
+        mut l = link.last
+        if take link_open
+          mut first = (t.split " ").next ?? ""
+          if not o.line.is_empty and (((str_width o.line + 1) + str_width first) > o.width)
+            o.end_line
+          o.attach "◄" (kind "label")
+          o.line_nospace = true
+        for _for24 in (t.split "\n").enumerate
+          mut i = _for24.0
+          mut part = _for24.1
+          if i > 0
+            o.space
+          o.words part style.last l.as_deref
+      Event.Code(t) ->
+        _if25 = heading
+        if _if25.is_some
+          _tu26 = _if25.unwrap
+          mut h = _tu26.1
+          h += t
+        mut l = link.last
+        if take link_open
+          o.attach "◄" (kind "label")
+          o.line_nospace = true
+        o.words t (Some (kind "string")) l.as_deref
+      Event.SoftBreak -> o.space
+      Event.HardBreak ->
+        o.end_line
+      Event.Rule ->
+        o.blank
+        mut w = (o.width.rs_compat.saturating_sub o.prefix_width).rs_compat.min_i64 72
+        mut rule = "─".rs_compat.str_repeat w
+        o.raw_line rule [(0, trunc_u32 rule.length, kind "punctuation")]
+        o.blank
+      Event.Html(h) ->
+        mut t = h.trim
+        if let Some(id) = html_id t
+          o.r.anchors.push (id, o.lines)
+        if (t.eq_ignore_ascii_case "<br>" or t.eq_ignore_ascii_case "<br/>") or t.eq_ignore_ascii_case "<br />"
+          o.end_line
+      Event.FootnoteReference(n) -> o.words "[$n]" (Some (kind "label")) None
+      _ ->
+        0
+  if not o.line.is_empty
+    o.end_line
+  while o.r.text.ends_with "\n\n"
+    o.r.text.pop
+    o.r.spans.pop
+  o.r
+
+/// A help page's first line, as QBasic's and VB-DOS's help have it:
+/// ◄Contents► ◄Index► ◄Back► at the right (links to `help:contents`,
+/// `help:index` and `help:back`), then a blank line.
+pub def with_nav r:Rendered width:usize -> Rendered
+  with_nav_items r width [("Contents", "help:contents"), ("Index", "help:index"), ("Back", "help:back")]
+
+/// A page's first line of links at the right (◄Name► each), then a blank line.
+pub def with_nav_items r_in:Rendered width:usize borrow items:Array[(String, String)] -> Rendered
+  mut r = r_in
+  if items.is_empty
+    return r
+  mut row_w: usize = (items.map (fn (t, _) = str_width t + 2)).sum + (2 * (items.length - 1))
+  mut line = " ".rs_compat.str_repeat (width.rs_compat.saturating_sub (row_w + 1))
+  mut spans = []
+  mut links = []
+  for _for27 in items.enumerate
+    mut i = _for27.0
+    mut t = _for27.1.0
+    mut target = _for27.1.1
+    if i > 0
+      line += "  "
+    mut a = line.length
+    line.push "◄"
+    mut b = line.length
+    line += t
+    mut c = line.length
+    line.push "►"
+    spans.push (trunc_u32 a, trunc_u32 b, kind "label")
+    spans.push (trunc_u32 b, trunc_u32 c, kind "function")
+    spans.push (trunc_u32 c, trunc_u32 line.length, kind "label")
+    links.push (0, a, line.length, target)
+  r.text = "$line\n\n${r.text}"
+  r.spans.insert 0 []
+  r.spans.insert 0 spans
+  for l in r.links
+    l.0 += 2
+  r.links.splice (0..0) links
+  for h in r.headings
+    h.0 += 2
+  for a in r.anchors
+    a.1 += 2
+  r
+
+/// A code block: in a box, highlighted when its language is known.
+def code_block inout o:Out borrow lang:String borrow text:String -> ()
+  mut text = (text.rs_compat.str_strip_suffix "\n") ?? text
+  mut lang_name = (turbine_syntax_detect (Some (rs_compat.default_new "x.$lang")) "").or_else (fn () = (not lang.is_empty).then (fn () = lang))
+  mut spans = lang_name.as_deref.and_then (fn (l) = turbine_syntax_highlight l text (from_millis 300))
+  mut frame = kind "punctuation"
+  mut inner = (o.width.rs_compat.saturating_sub (o.prefix_width + 4)).rs_compat.max_i64 10
+  mut longest = (((text.lines.map str_width).max ?? 0).rs_compat.min_i64 inner).rs_compat.max_i64 (lang.rs_compat.str_chars.count + 2)
+  mut label = rs_compat.if_else lang.is_empty "" " $lang "
+  mut top = "┌$label" + ("─".rs_compat.str_repeat ((longest + 2).rs_compat.saturating_sub (str_width label))) + "┐"
+  o.raw_line top [(0, trunc_u32 top.length, frame)]
+  for _for28 in (text.split "\n").enumerate
+    mut i = _for28.0
+    mut line = _for28.1
+    mut shown = ""
+    for ch in line.rs_compat.str_chars
+      if (str_width shown + str_width ch) > longest
+        break
+      shown.push ch
+    mut pad = longest - str_width shown
+    mut row = "│ $shown" + (" ".rs_compat.str_repeat pad) + " │"
+    mut sp = [(0, trunc_u32 "│ ".length, frame), (trunc_u32 (row.length - "│".length), trunc_u32 row.length, frame)]
+    mut base = trunc_u32 "│ ".length
+    _m29 = spans.as_ref.and_then (fn (s) = s.get i)
+    match _m29
+      Some ->
+        mut line_spans = _m29.unwrap
+        sp.extend ((line_spans.filter (fn (a, _, _) = (a as i64) < shown.length)).map (fn (a, b, k) = (a + base, (b).rs_compat.min_i64 (trunc_u32 shown.length) + base, k)))
+      None -> sp.push (base, base + (trunc_u32 shown.length), kind "string")
+    o.raw_line row sp
+  mut bottom = "└" + ("─".rs_compat.str_repeat (longest + 2)) + "┘"
+  o.raw_line bottom [(0, trunc_u32 bottom.length, frame)]
+
+/// A table, in box characters, its columns fitted to the width.
+def draw_table inout o:Out borrow al:Array[Alignment] borrow rows:Array[Array[String]] -> ()
+  mut cols = (rows.map (fn (r) = r.length)).max ?? 0
+  if cols == 0
+    return 0
+  mut w: Array[usize] = (0..cols).map (fn (c) = ((rows.map (fn (r) = (r.get c).map_or 0 (fn (s) = str_width s))).max ?? 0).rs_compat.max_i64 1)
+  mut room = (o.width.rs_compat.saturating_sub ((o.prefix_width + (3 * cols)) + 1)).rs_compat.max_i64 (cols * 3)
+  while w.sum > room
+    mut i = ((0..cols).max_by_key (fn (i) = w[i])).unwrap
+    w[i] -= 1
+  mut frame = kind "punctuation"
+  mut rule = fn (l:String, m:String, r:String) = "$l" + ((w.map (fn (n) = "─".rs_compat.str_repeat (n + 2))).join m) + "$r"
+  mut fit = fn (s:String, n:usize, a:Alignment)
+    mut t = ""
+    for ch in s.rs_compat.str_chars
+      if (str_width t + str_width ch) > n
+        break
+      t.push ch
+    mut pad = n - str_width t
+    _m30 = a
+    match _m30
+      Alignment.Right -> "" + (" ".rs_compat.str_repeat pad) + "$t"
+      Alignment.Center -> "" + (" ".rs_compat.str_repeat (pad / 2)) + "$t" + (" ".rs_compat.str_repeat (pad - (pad / 2))) + ""
+      _ -> "$t" + (" ".rs_compat.str_repeat pad) + ""
+  mut top = rule "┌" "┬" "┐"
+  o.raw_line top [(0, trunc_u32 top.length, frame)]
+  for _for31 in rows.enumerate
+    mut ri = _for31.0
+    mut r = _for31.1
+    mut line = "│"
+    mut sp = [(0, trunc_u32 line.length, frame)]
+    for c in 0..cols
+      line.push " "
+      mut a = trunc_u32 line.length
+      line += fit (((r.get c).map String_as_str) ?? "") w[c] ((al.get c) ?? Alignment.None)
+      if ri == 0
+        sp.push (a, trunc_u32 line.length, kind "keyword")
+      line.push " "
+      mut b = trunc_u32 line.length
+      line.push "│"
+      sp.push (b, trunc_u32 line.length, frame)
+    o.raw_line line sp
+    if (ri == 0) and (rows.length > 1)
+      mut mid = rule "├" "┼" "┤"
+      o.raw_line mid [(0, trunc_u32 mid.length, frame)]
+  mut bottom = rule "└" "┴" "┘"
+  o.raw_line bottom [(0, trunc_u32 bottom.length, frame)]
+
+# --- mod tests (rs:markdown.rs:636) ---
+test "html_ids_are_anchors"
+  mut r = render "Intro.\n\n<a id=\"method.push\"></a>\n\n#### fn push\n\nText.\n" 60
+  (_, l) = (r.anchors.rs_compat.str_find (fn (a, _) = a == "method.push")).expect "anchor"
+  assert ((r.text.lines.nth l).is_some_and (fn (t) = t.is_empty or t.contains "push"))
+
+# use super::*
+test "renders_blocks"
+  mut md = "# Title\n\nSome *em* and `code` with a [link](https://x.org).\n\n## Lists\n\n- one\n- two\n  1. a\n  2. b\n- [x] done\n\n> quoted\n> text\n\n```rust\nfn main() {}\n```\n\n| A | Bee |\n|---|----:|\n| 1 | 22 |\n"
+  mut r = render md 40
+  mut lines: Array[String] = r.text.lines
+  assert_eq lines[0] "Title"
+  assert_eq lines[1] ""
+  assert (lines.contains "Some em and code with a ◄link►.")
+  assert ((lines.contains "■ one" and lines.contains "  1. a") and lines.contains "☑ done")
+  assert (lines.contains "▌ quoted text")
+  assert (lines.any (fn (l) = l.starts_with "┌ rust ") and lines.contains "│ fn main() {} │")
+  assert (lines.contains "│ A │ Bee │" and lines.contains "│ 1 │  22 │")
+  (line, a, b, t) = r.links[0]
+  assert_eq (lines[line][a:b], t) ("link", "https://x.org")
+  assert_eq r.headings[1].2 "Lists"
+  assert_eq r.anchors[1].0 "lists"
+  mut li = (lines.position (fn (l) = l.starts_with "│ fn")).unwrap
+  assert (r.spans[li].any (fn (a, _, k) = (a == (trunc_u32 "│ ".length)) and (k == kind "keyword")))
+
+test "key_combinations"
+  assert_eq (key_combo "Ctrl+Shift+P") (Some (0, 12))
+  assert_eq (key_combo "(F5),") (Some (1, 3))
+  assert_eq (key_combo "Ctrl+`.") (Some (0, 6))
+  assert_eq (key_combo "Ctrl++") (Some (0, 6))
+  assert_eq (key_combo "Enter") None
+  assert_eq (key_combo "C++") None
+  assert_eq (key_combo "a+b") None
+  mut r = render "Press **Ctrl+S** or F2 to save, `x+1` stays code." 80
+  mut line = r.text.lines.next.unwrap
+  mut at = fn (w:String) = trunc_u32 (line.rs_compat.str_find w).unwrap
+  mut esc = kind "escape"
+  assert (r.spans[0].any (fn (s) = (s.0 == at "Ctrl+S") and (s.2 == esc)))
+  assert (r.spans[0].any (fn (s) = (s.0 == at "F2") and (s.2 == esc)))
+  assert (not (r.spans[0].any (fn (s) = (s.0 == at "x+1") and (s.2 == esc))))
+
+test "a_links_spaces_click_too"
+  mut r = render "See [Explain with AI](ai:explain:f) now." 70
+  mut l: Array[_] = r.links.filter (fn (l) = l.3 == "ai:explain:f")
+  assert_eq l.length 1
+  mut line = (r.text.lines.nth l[0].0).unwrap
+  assert_eq line[l[0].1:l[0].2] "Explain with AI"
+
+test "wraps_at_the_width"
+  mut r = render ("word ".rs_compat.str_repeat 30) 30
+  assert (r.text.lines.all (fn (l) = str_width l <= 30))
+  assert (r.text.lines.count >= 5)
+
+/// The id (or name) an HTML tag gives its element, if any.
+def html_id borrow tag:String -> Option[String]
+  if (not (tag.starts_with "<") or tag.starts_with "</") or tag.starts_with "<!"
+    return None
+  for attr in [" id=", " name="]
+    if let Some(i) = tag.rs_compat.str_find attr
+      mut rest = tag[rs_compat.range_from (i + attr.length)]
+      mut q = rest.rs_compat.str_chars.next?
+      mut v: String = rs_compat.if_else ((q == "\"") or (q == "'")) (rest[rs_compat.range_from 1].rs_compat.str_chars.take_while (fn (c) = c != q)) (rest.rs_compat.str_chars.take_while (fn (c) = not c.is_whitespace and (c != ">")))
+      if not v.is_empty
+        return Some v
+  None
+

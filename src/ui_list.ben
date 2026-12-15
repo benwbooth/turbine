@@ -1,0 +1,417 @@
+## Auto-ported from list.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
+import rs_compat
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+/// A scrolling list for side bars and panels (Explorer, Outline, Search
+/// results, Problems, Source Control): rows with an indent, an icon, text
+/// and a right-aligned detail; keyboard and mouse selection; a draggable
+/// scroll bar; type-ahead.
+import ui_geom
+from ui_geom import *
+import ui_event
+from ui_event import *
+import ui_theme
+from ui_theme import *
+import ui_theme as vga
+import ui_surface
+from ui_surface import *
+import ui_frame
+from ui_frame import *
+import ui_automation
+from ui_automation import *
+import unicode_width
+from unicode_width import str_width
+/// One row.
+@derive(Eq, Debug)
+pub struct Row
+  text: String
+  # Levels of nesting (two cells each).
+  indent: u16
+  # A one-cell mark before the text (▸ ▾ for folders, a status letter).
+  icon: String
+  # Shown dimmed at the right (a size, a line number, a path).
+  detail: String
+  # Text colour instead of the list's (errors red, untracked green, ...).
+  fg: Option[Color]
+  # A heading row (bold, not selectable by type-ahead).
+  heading: bool
+  # The item's type icon after the mark (a monochrome glyph in the
+  # row's colour).
+  glyph: String
+  # A status at the right in its own colour (git's M, U, A, D).
+  badge: Option[(String, Color)]
+  # The mark's own colour (a breakpoint's red dot).
+  icon_fg: Option[Color]
+  # Drawn bold (folders, to stand out).
+  bold: bool
+  # Syntax colours in the text: (byte from, byte to, kind), the kinds
+  # the theme's syntax colours (code in search results).
+  syntax: Array[(u32, u32, u8)]
+  # Parts of the text marked (a search's matches): byte ranges.
+  marks: Array[(u32, u32)]
+
+def Row_default -> Row
+  Row
+    text: ""
+    indent: 0
+    icon: ""
+    detail: ""
+    fg: None
+    heading: false
+    glyph: ""
+    badge: None
+    icon_fg: None
+    bold: false
+    syntax: []
+    marks: []
+
+/// A colour readable on a background: the EGA light colours become their
+/// dark halves on a light panel (VB-DOS's grey), as DOS programs did.
+pub def readable fg:Color bg:Color -> Color
+  mut light = (((((bg.0 as u32) * 3) + ((bg.1 as u32) * 6)) + (bg.2 as u32)) / 10) > 110
+  mut fg = rs_compat.if_else light (match_expr fg) fg
+  if fg == bg
+    if light
+      BLACK
+    else
+      WHITE
+  else
+    fg
+
+# --- impl Row (rs:list.rs:68) ---
+def Row_new text:String -> Row
+  Row { text: text }
+
+def Row_glyph self_in:Row g:String -> Row
+  mut self = self_in
+  self.glyph = g
+  self
+
+def Row_badge self_in:Row b:String c:Color -> Row
+  mut self = self_in
+  self.badge = Some (b, c)
+  self
+
+def Row_indent self_in:Row n:u16 -> Row
+  mut self = self_in
+  self.indent = n
+  self
+
+def Row_icon self_in:Row s:String -> Row
+  mut self = self_in
+  self.icon = s
+  self
+
+def Row_icon_in self_in:Row s:String c:Color -> Row
+  mut self = self_in
+  self.icon = s
+  self.icon_fg = Some c
+  self
+
+def Row_detail self_in:Row s:String -> Row
+  mut self = self_in
+  self.detail = s
+  self
+
+def Row_fg self_in:Row c:Color -> Row
+  mut self = self_in
+  self.fg = Some c
+  self
+
+def Row_heading self_in:Row -> Row
+  mut self = self_in
+  self.heading = true
+  self
+
+def Row_bold self_in:Row -> Row
+  mut self = self_in
+  self.bold = true
+  self
+
+def Row_syntax self_in:Row spans:Array[(u32, u32, u8)] -> Row
+  mut self = self_in
+  self.syntax = spans
+  self
+
+def Row_marks self_in:Row m:Array[(u32, u32)] -> Row
+  mut self = self_in
+  self.marks = m
+  self
+
+/// What a key or click did.
+pub enum ListOut
+  # Not for the list.
+  Ignored
+  # Used (scrolled, nothing else).
+  Consumed
+  # The selection moved to this row.
+  Selected(usize)
+  # Enter or a double-click on this row.
+  Activated(usize)
+  # Left / Right on this row (collapse / expand a tree).
+  Collapse(usize)
+  Expand(usize)
+
+@derive(Debug)
+pub struct ListView
+  rows: Array[Row]
+  selected: usize
+  scroll: usize
+  # Where it was drawn last (clicks use it).
+  area: Rect
+  thumb: bool
+  last_click: Option[(Point, Instant)]
+  typed: String
+  typed_at: Option[Instant]
+  # Show the scroll bar only while the list has the keys.
+  bar_when_focused: bool
+  # Rows cut short when last drawn (their tooltips show them whole).
+  cut: Array[usize]
+
+# --- impl ListView (rs:list.rs:153) ---
+def ListView_new -> ListView
+  ListView
+    rows: []
+    selected: 0
+    scroll: 0
+    area: (Rect_new 0 0 0 0)
+    thumb: false
+    last_click: None
+    typed: ""
+    typed_at: None
+    bar_when_focused: false
+    cut: []
+
+def ListView_set_rows inout self:ListView rows:Array[Row] -> ()
+  mut was = (self.rows.get self.selected).map (fn (r) = (r.text, r.indent))
+  self.rows = rows
+  _if0 = was
+  if _if0.is_some
+    _tu1 = _if0.unwrap
+    mut t = _tu1.0
+    mut ind = _tu1.1
+    if let Some(i) = self.rows.position (fn (r) = (r.text == t) and (r.indent == ind))
+      self.selected = i
+  self.selected = self.selected.rs_compat.min_i64 (self.rows.length.rs_compat.saturating_sub 1)
+  self.scroll = self.scroll.rs_compat.min_i64 (self.rows.length.rs_compat.saturating_sub 1)
+
+def ListView_visible borrow self:ListView -> usize
+  self.area.h.rs_compat.max_i64 1 as usize
+
+def ListView_reveal inout self:ListView -> ()
+  mut n = self.visible
+  if self.selected < self.scroll
+    self.scroll = self.selected
+  elif self.selected >= (self.scroll + n)
+    self.scroll = (self.selected + 1) - n
+
+def ListView_select inout self:ListView i:usize -> ()
+  if not self.rows.is_empty
+    self.selected = i.rs_compat.min_i64 (self.rows.length - 1)
+    self.reveal
+
+def ListView_key inout self:ListView borrow k:KeyEvent -> ListOut
+  if self.rows.is_empty
+    return ListOut.Ignored
+  mut n = self.visible
+  mut last = self.rows.length - 1
+  mut to = match_expr k.key
+  self.selected = to
+  self.reveal
+  ListOut.Selected to
+
+def ListView_thumb_to inout self:ListView y:i32 -> ()
+  mut n = self.visible
+  mut max = self.rows.length.rs_compat.saturating_sub n
+  mut track = (self.area.h - 3).rs_compat.max_i64 0
+  mut at = ((y - self.area.y) - 1).rs_compat.clamp_i64 0 track
+  self.scroll = (rs_compat.if_else (track == 0) 0 ((((at as usize) * max) + ((track as usize) / 2)) / (track as usize))).rs_compat.min_i64 max
+
+def ListView_mouse inout self:ListView borrow m:MouseEvent -> ListOut
+  mut r = self.area
+  if self.thumb
+    _m2 = m.kind
+    match _m2
+      MouseKind.Drag(_) ->
+        self.thumb_to m.pos.y
+        return ListOut.Consumed
+      _ -> self.thumb = false
+  if not (r.contains m.pos)
+    return ListOut.Ignored
+  mut n = self.visible
+  mut max = self.rows.length.rs_compat.saturating_sub n
+  _m3 = m.kind
+  match _m3
+    MouseKind.ScrollUp ->
+      self.scroll = self.scroll.rs_compat.saturating_sub 3
+      ListOut.Consumed
+    MouseKind.ScrollDown ->
+      self.scroll = (self.scroll + 3).rs_compat.min_i64 max
+      ListOut.Consumed
+    MouseKind.Down(Button.Left) ->
+      if (self.rows.length > n) and (m.pos.x == (r.right - 1))
+        if m.pos.y == r.y
+          self.scroll = self.scroll.rs_compat.saturating_sub 1
+        elif m.pos.y == (r.bottom - 1)
+          self.scroll = (self.scroll + 1).rs_compat.min_i64 max
+        else
+          self.thumb = true
+          self.thumb_to m.pos.y
+        return ListOut.Consumed
+      mut i = self.scroll + ((m.pos.y - r.y) as i64)
+      if i >= self.rows.length
+        return ListOut.Consumed
+      mut double = self.last_click.is_some_and (fn (p, t) = (p.y == m.pos.y) and (t.elapsed < rs_compat.Duration_from_millis 450))
+      self.last_click = Some (m.pos, rs_compat.now)
+      self.selected = i
+      if double
+        self.last_click = None
+        return ListOut.Activated i
+      mut row = self.rows[i]
+      mut icon_x = (r.x + 1) + ((row.indent as i32) * 2)
+      if not row.icon.is_empty and (m.pos.x == icon_x)
+        return ListOut.Activated i
+      ListOut.Selected i
+    _ -> ListOut.Consumed
+
+def ListView_draw inout self:ListView inout c:Canvas r:Rect borrow theme:Theme focused:bool -> ()
+  self.area = r
+  mut s = theme.scheme
+  mut base = s.panel
+  c.fill r " " base
+  mut n = r.h.rs_compat.max_i64 0 as usize
+  mut max = self.rows.length.rs_compat.saturating_sub n
+  self.scroll = self.scroll.rs_compat.min_i64 max
+  mut bar = ((self.rows.length > n) and (n >= 3)) and (focused or not self.bar_when_focused)
+  mut text_w = r.w - i32_from bar
+  mut dim = Style_new s.panel_frame.fg base.bg
+  self.cut.clear
+  mut cut = []
+  for _for4 in (self.rows.enumerate.skip self.scroll).take n
+    mut k = _for4.0
+    mut row = _for4.1
+    mut y = r.y + ((k - self.scroll) as i32)
+    mut sel = k == self.selected
+    mut stl = rs_compat.if_else (sel and focused) s.menu_selected (rs_compat.if_else sel s.panel_selected (Style { fg: ((row.fg.map (fn (f) = readable f base.bg)) ?? base.fg) }))
+    mut stl = rs_compat.if_else (row.heading or row.bold) (Style { attrs: (crate_theme_Attrs { bold: true }) }) stl
+    mut line = Rect_new r.x y text_w 1
+    c.fill line " " stl
+    mut lc = c.sub line
+    mut x = (r.x + 1) + ((row.indent as i32) * 2)
+    if not row.icon.is_empty
+      mut ist = match_expr row.icon_fg
+      lc.r_print x y row.icon ist
+      x += (str_width row.icon as i32) + 1
+    if not row.glyph.is_empty
+      lc.r_print x y row.glyph stl
+      x += (str_width row.glyph as i32) + 1
+    mut bw = row.badge.as_ref.map_or 0 (fn (b, _) = (str_width b as i32) + 1)
+    mut text_w = text_w - bw
+    _if5 = row.badge
+    if _if5.is_some
+      _tu6 = _if5.unwrap
+      mut b = _tu6.0
+      mut col = _tu6.1
+      mut bs = rs_compat.if_else sel stl (Style { fg: (readable col base.bg) })
+      lc.r_print (r.x + text_w) y b bs
+    mut avail = (((r.x + text_w) - 1) - x).rs_compat.max_i64 0
+    mut name_w = str_width row.text as i32
+    mut detail = row.detail
+    mut room_d = (avail - name_w) - 2
+    if (str_width detail as i32) > room_d
+      cut.push k
+      if room_d >= 6
+        while not detail.is_empty and ((str_width detail as i32) > (room_d - 1))
+          detail.remove 0
+        detail.insert 0 "…"
+        crate_cut_note (Rect_new x y (avail.rs_compat.max_i64 1) 1) "${row.text}  ${row.detail}"
+      else
+        detail.clear
+    mut dw = str_width detail as i32
+    mut room = (avail - rs_compat.if_else (dw > 0) (dw + 1) 0).rs_compat.max_i64 0
+    mut t = row.text
+    if (str_width t as i32) > room
+      cut.push k
+      while not t.is_empty and ((str_width t as i32) > (room - 1).rs_compat.max_i64 0)
+        t.pop
+      t.push "…"
+      crate_cut_note (Rect_new x y (avail.rs_compat.max_i64 1) 1) (rs_compat.if_else row.detail.is_empty row.text "${row.text}  ${row.detail}")
+    if row.syntax.is_empty and row.marks.is_empty
+      lc.r_print x y t stl
+    else
+      mut lit = sel and focused
+      mut cx = x
+      mut buf = [0; 4]
+      for _for7 in t.char_indices
+        mut b = _for7.0
+        mut ch = _for7.1
+        mut b = b as u32
+        mut st = stl
+        if not lit
+          if let Some(col) = (row.syntax.rev.rs_compat.str_find (fn (a, e, _) = (a <= b) and (b < e))).and_then (fn (x) = (s.syntax.get (x.2 as usize)).flatten)
+            st.fg = readable col st.bg
+        if row.marks.any (fn (a, e) = (a <= b) and (b < e))
+          st = Style { fg: vga.WHITE, bg: vga.BROWN, attrs: (crate_theme_Attrs { bold: true }) }
+        mut cs = ch.encode_utf8 buf
+        lc.r_print cx y cs st
+        cx += str_width cs as i32
+    if dw > 0
+      mut ds = rs_compat.if_else sel stl dim
+      lc.r_print (((r.x + text_w) - 1) - dw) y detail ds
+  self.cut.extend cut
+  if bar
+    crate_frame_with_bar_view r (fn () = draw_vscroll c (r.right - 1) r.y r.h self.scroll n self.rows.length s.scrollbar theme.style.scroll)
+  if ((focused and not self.rows.is_empty) and (self.selected >= self.scroll)) and (self.selected < (self.scroll + n))
+    c.set_cursor (Point_new (r.x + 1) (r.y + (trunc_i32 (self.selected - self.scroll)))) CursorShape.Underline
+
+def ListView_node borrow self:ListView borrow id:String borrow name:String focused:bool -> Node
+  mut r = self.area
+  mut n = (Node_new id "list" name r).focused focused
+  if let Some(row) = self.rows.get self.selected
+    n = n.value row.text
+  for _for8 in (self.rows.enumerate.skip self.scroll).take (r.h.rs_compat.max_i64 0 as usize)
+    mut k = _for8.0
+    mut row = _for8.1
+    mut ir = Rect_new r.x (r.y + ((k - self.scroll) as i32)) r.w 1
+    mut it = (Node_new "$id.$k" "listitem" row.text ir).focused (k == self.selected)
+    if not row.detail.is_empty
+      it = it.value row.detail
+    if self.cut.contains k
+      it = it.tip (rs_compat.if_else row.detail.is_empty row.text "${row.text}  ${row.detail}")
+    n = n.child it
+  n
+
+# --- mod tests (rs:list.rs:441) ---
+# use super::*
+# use crate::event::Mods
+def list n:usize -> ListView
+  mut l = ListView_new
+  l.set_rows ((0..n).map (fn (i) = Row_new "row$i"))
+  l.area = Rect_new 0 0 20 5
+  l
+
+test "keys_move_and_keep_the_selection_in_view"
+  mut l = list 30
+  assert_eq (l.key (KeyEvent_plain Key.End)) (ListOut.Selected 29)
+  assert_eq l.scroll 25
+  assert_eq (l.key (KeyEvent_plain Key.PageUp)) (ListOut.Selected 25)
+  l.key (KeyEvent_plain Key.Home)
+  assert_eq (l.key (KeyEvent_plain (Key.Char "r"))) (ListOut.Selected 1)
+  assert_eq (l.key (KeyEvent_plain Key.Enter)) (ListOut.Activated 1)
+
+test "clicks_select_double_clicks_activate_and_the_thumb_drags"
+  mut l = list 30
+  mut m = fn (kind, x, y) = MouseEvent { kind: kind, pos: (Point_new x y), mods: Mods.NONE }
+  assert_eq (l.mouse (m (MouseKind.Down Button.Left) 3 2)) (ListOut.Selected 2)
+  assert_eq (l.mouse (m (MouseKind.Down Button.Left) 3 2)) (ListOut.Activated 2)
+  l.mouse (m (MouseKind.Down Button.Left) 19 1)
+  l.mouse (m (MouseKind.Drag Button.Left) 19 9)
+  l.mouse (m (MouseKind.Up Button.Left) 19 9)
+  assert_eq l.scroll 25
+
+test "new_rows_keep_the_selected_one"
+  mut l = list 5
+  l.select 3
+  l.set_rows [Row_new "new", Row_new "row3", Row_new "row4"]
+  assert_eq l.selected 1
+

@@ -1,0 +1,74 @@
+## Auto-ported from server.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
+import rs_compat
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+/// The automation endpoint: JSON lines over a Unix socket, and scripts.
+/// 
+/// Each line is a command such as `{"cmd":"menu","path":"File/Open..."}`;
+/// each gets one JSON reply line when its action has finished on screen.
+# use crate::workbench::Request
+# use serde_json::{Value,json}
+# use std::io::{BufRead,BufReader,Write}
+# use std::path::PathBuf
+# use std::sync::atomic::{AtomicBool,Ordering}
+# use std::sync::mpsc::{self,Sender}
+# use std::sync::{Arc,OnceLock}
+def send borrow tx:Sender[Request] borrow line:String -> Value
+  cmd: Value = match_expr (serde_json_from_str line)
+  (rtx, rrx) = mpsc_channel
+  if (tx.send (Request { cmd: cmd, reply: rtx })).is_err
+    return json_macro "turbine is closing"
+  rrx.recv.unwrap_or_else (fn (_) = json_macro "no reply")
+
+pub def listen path:Option[Path] tx:Sender[Request] -> Result[Path]
+  mut path = path.unwrap_or_else fn ()
+    mut dir = ((var_os "XDG_RUNTIME_DIR").map Path).unwrap_or_else temp_dir
+    dir.join "turbine-$id.sock"
+  remove_file path
+  mut listener = (UnixListener_bind path)?
+  spawn fn ()
+    for conn in listener.incoming.flatten
+      mut tx = tx
+      spawn fn ()
+        _opt0 = conn.try_clone
+        if _opt0.is_none
+          return 0
+        mut w = _opt0.unwrap
+        for line in (BufReader_new conn).lines
+          _opt1 = line
+          if _opt1.is_none
+            break
+          mut line = _opt1.unwrap
+          if line.trim.is_empty
+            continue
+          mut reply = send tx line
+          if (w += "$reply" + "\n").is_err
+            break
+  Ok path
+
+pub def listen _path:Option[Path] _tx:Sender[Request] -> Result[Path]
+  Err (other "the automation socket needs Unix sockets (TCP coming)")
+
+# rs:server.rs:61
+def DONE -> OnceLock[AtomicBool]
+  OnceLock_new
+pub def script_done -> AtomicBool
+  DONE.get_or_init (fn () = rs_compat.atomic_new false)
+
+/// Run each line of a script in order, waiting for each to finish.
+pub def run_script path:Path tx:Sender[Request] -> ()
+  mut done = script_done
+  spawn fn ()
+    _m2 = read_to_string path
+    match _m2
+      Ok ->
+        mut text = _m2.unwrap
+        for line in (text.lines.map str_trim).filter (fn (l) = not l.is_empty and not (l.starts_with "//"))
+          mut r = send tx line
+          if r["ok"] != true
+            print "turbine: script: $line: $r"
+      Err ->
+        mut e = _m2.unwrap
+        print "turbine: script ${path.display}: $e"
+    done.store true 0
+

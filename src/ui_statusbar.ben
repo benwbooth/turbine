@@ -1,0 +1,169 @@
+## Auto-ported from statusbar.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
+import rs_compat
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+/// The bottom status line: key hints on the left, info on the right.
+import ui_geom
+from ui_geom import *
+import ui_theme
+from ui_theme import *
+import ui_theme as vga
+import ui_surface
+from ui_surface import *
+import unicode_width
+from unicode_width import str_width
+@derive(Debug)
+pub struct StatusItem
+  key: String
+  label: String
+  command: String
+
+def StatusItem_default -> StatusItem
+  StatusItem
+    key: ""
+    label: ""
+    command: ""
+
+# --- impl StatusItem (rs:statusbar.rs:15) ---
+def StatusItem_new borrow key:String borrow label:String borrow command:String -> StatusItem
+  StatusItem { key: key, label: label, command: command }
+
+@derive(Debug)
+pub struct StatusBar
+  items: Array[StatusItem]
+  # Shown on the right (cursor position, encoding, ...).
+  info: String
+  # When set, replaces the key hints (messages, agent activity).
+  message: Option[String]
+  # QBasic/Edit form: hints as `<F1=Help>`, the info after a `│`.
+  dos: bool
+  # VB-DOS form: `F1=Help │ F2=Save │ …`.
+  rules: bool
+  # The bar's width (for hits).
+  width_hint: i32
+  # VS Code's status items instead of the key hints: (text, command,
+  # tooltip) at the left (branch, problems) and right (position, file).
+  left: Array[(String, String, String)]
+  right: Array[(String, String, String)]
+
+def StatusBar_default -> StatusBar
+  StatusBar
+    items: []
+    info: ""
+    message: None
+    dos: false
+    rules: false
+    width_hint: 0
+    left: []
+    right: []
+
+# --- impl StatusBar (rs:statusbar.rs:40) ---
+def StatusBar_item_rects borrow self:StatusBar y:i32 -> Array[Rect]
+  mut out: Array[Rect] = []
+  mut x: i32 = 1
+  for it in self.items
+    mut extra: i32 = 0
+    if self.dos and (not self.rules)
+      extra = 2
+    w = (trunc_i32 (unicode_width.width it.key)) + 1 + (trunc_i32 (unicode_width.width it.label)) + extra
+    out.push (Rect_new x y w 1)
+    mut gap: i32 = 2
+    if self.rules
+      gap = 3
+    elif self.dos
+      gap = 1
+    x += w + gap
+  out
+
+def StatusBar_segment_rects borrow self:StatusBar r:Rect -> Array[(Rect, String, String, String)]
+  mut out: Array[(Rect, String, String, String)] = []
+  if self.message.is_none
+    mut x = r.x + 1
+    for seg in self.left
+      w = (trunc_i32 (unicode_width.width seg.0)) + 2
+      out.push (Rect_new x r.y w 1, seg.1, seg.2, seg.0)
+      x += w + 1
+  mut x = (Rect_right r) - 1
+  mut ri = self.right.length - 1
+  while ri >= 0
+    seg = self.right[ri]
+    w = (trunc_i32 (unicode_width.width seg.0)) + 2
+    x -= w
+    out.push (Rect_new x r.y w 1, seg.1, seg.2, seg.0)
+    x -= 1
+    ri -= 1
+  out
+
+def StatusBar_hit borrow self:StatusBar p:Point y:i32 -> Option[String]
+  if not self.left.is_empty or not self.right.is_empty
+    mut w_lim: i32 = self.width_hint
+    if w_lim <= 0 or w_lim > 10000
+      w_lim = 10000
+    segs = StatusBar_segment_rects self (Rect_new 0 y w_lim 1)
+    for seg in segs
+      if (Rect_contains seg.0 p) and (not seg.1.is_empty)
+        return Some seg.1
+    return None
+  if self.message.is_some
+    return None
+  rects = StatusBar_item_rects self y
+  mut i: i64 = 0
+  while i < rects.length and i < self.items.length
+    if Rect_contains rects[i] p
+      return Some self.items[i].command
+    i += 1
+  None
+
+def StatusBar_draw borrow self:StatusBar inout c:Canvas s:Scheme r:Rect -> ()
+  Canvas_fill c r " " s.status
+  if not self.left.is_empty or not self.right.is_empty
+    if self.message.is_some
+      _ = Canvas_print c (r.x + 1) r.y self.message.unwrap s.status
+    segs = StatusBar_segment_rects self r
+    mut n_left: i64 = 0
+    if self.message.is_none
+      n_left = self.left.length
+    mut si: i64 = 0
+    while si < segs.length
+      sr = segs[si].0
+      t = segs[si].3
+      _ = Canvas_print c (sr.x + 1) sr.y t s.status
+      if self.dos and (si >= n_left)
+        _ = Canvas_print c (sr.x - 1) sr.y "│" (Style_fg s.status vga.BLACK)
+      si += 1
+    return ()
+  mut extra_w: i32 = 0
+  if self.dos
+    extra_w = 2
+  w = (trunc_i32 (unicode_width.width self.info)) + extra_w
+  mut lw = r.w - w - 2
+  if lw < 0
+    lw = 0
+  left_r = Rect_new r.x r.y lw 1
+  if self.message.is_some
+    _ = Canvas_print c (r.x + 1) r.y self.message.unwrap s.status
+  else
+    rects = StatusBar_item_rects self r.y
+    mut ii: i64 = 0
+    while ii < self.items.length and ii < rects.length
+      it = self.items[ii]
+      ir = rects[ii]
+      if (Rect_right ir) > (Rect_right left_r)
+        break
+      if self.rules
+        nx = Canvas_print c ir.x ir.y "${it.key}=${it.label}" s.status
+        _ = Canvas_print c (nx + 1) ir.y "│" s.status
+      elif self.dos
+        _ = Canvas_print c ir.x ir.y "<${it.key}=${it.label}>" s.status
+      else
+        nx = Canvas_print c ir.x ir.y it.key s.status_key
+        _ = Canvas_print c (nx + 1) ir.y it.label s.status
+      ii += 1
+  if w > 0
+    if self.dos
+      ix = (Rect_right r) - w - 1
+      _ = Canvas_print c ix r.y "│" (Style_fg s.status vga.BLACK)
+      _ = Canvas_print c (ix + 2) r.y self.info s.status
+    else
+      _ = Canvas_print c ((Rect_right r) - w - 1) r.y self.info s.status
+

@@ -1,0 +1,376 @@
+## Auto-ported from cli_agent.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
+import rs_compat
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+/// Coding-agent CLIs (Claude Code, Codex, Gemini CLI) as Turbine's AI when
+/// hearth's AI hub isn't there: signed in with the person's own account, no
+/// API key needed.
+/// 
+/// Two uses:
+/// 
+/// - **Agent**: the CLI runs the whole task itself, with Turbine's tools
+/// from `turbine mcp` (look, menu, click, type, key, read, wait...) and
+/// none of its own, so everything it does happens on screen through the
+/// same paced driver a person watches. Its words and tool calls come back
+/// as [`CliEvent`]s for the AI Chat log.
+/// - **Chat**: one answer, no tools (`--tools ""`, a read-only sandbox, plan
+/// mode), the conversation folded into one prompt.
+# use serde_json::{Value,json}
+# use std::io::{BufRead,BufReader}
+# use std::path::{Path,PathBuf}
+# use std::process::{Child,Command,Stdio}
+# use std::sync::mpsc::{self,Receiver,Sender}
+# use std::sync::{Arc,Mutex}
+pub enum CliKind
+  Claude
+  Codex
+  Gemini
+
+# --- impl CliKind (rs:cli_agent.rs:29) ---
+# rs:cli_agent.rs:30
+def ALL -> Array[CliKind]
+  [CliKind.Claude, CliKind.Codex, CliKind.Gemini]
+def CliKind_bin self:CliKind -> String
+  _m0 = self
+  match _m0
+    CliKind.Claude -> "claude"
+    CliKind.Codex -> "codex"
+    CliKind.Gemini -> "gemini"
+
+def CliKind_label self:CliKind -> String
+  _m1 = self
+  match _m1
+    CliKind.Claude -> "Claude Code"
+    CliKind.Codex -> "Codex"
+    CliKind.Gemini -> "Gemini CLI"
+
+def CliKind_provider self:CliKind -> String
+  "cli:${self.bin}"
+
+def CliKind_from_provider borrow p:String -> Option[CliKind]
+  mut b = (p.rs_compat.str_strip_prefix "cli:")?
+  CliKind.ALL.rs_compat.str_find (fn (k) = k.bin == b)
+
+def CliKind_models self:CliKind -> Array[String]
+  _m2 = self
+  match _m2
+    CliKind.Claude -> ["", "opus", "sonnet", "haiku"]
+    CliKind.Codex -> [""]
+    CliKind.Gemini -> ["", "gemini-2.5-pro", "gemini-2.5-flash"]
+
+/// A program on PATH.
+pub def which borrow bin:String -> Option[Path]
+  mut path = (var_os "PATH")?
+  ((split_paths path).map (fn (d) = d.join bin)).rs_compat.str_find (fn (p) = p.is_file)
+
+/// What one run is.
+@derive(Debug)
+pub struct Spec
+  kind: CliKind
+  bin: Path
+  # "" for the CLI's default.
+  model: String
+  # The task (agent) or the whole conversation (chat).
+  prompt: String
+  # Agent: Turbine's own instructions, and the command that serves its
+  # tools over MCP (`turbine mcp --socket …`). None: a plain chat.
+  agent: Option[AgentSetup]
+  cwd: Path
+  # Where a run may write its config (Gemini's settings file).
+  scratch: Path
+  # The conversation to go on with (its session id, from an earlier
+  # run's CliEvent::Session): it remembers what was said and done.
+  resume: Option[String]
+  # How hard it thinks (the chat's Think picker: "low", "medium",
+  # "high"; "off" or None: its own default).
+  effort: Option[String]
+
+@derive(Debug)
+pub struct AgentSetup
+  system: String
+  mcp: Array[String]
+
+def AgentSetup_default -> AgentSetup
+  AgentSetup
+    system: ""
+    mcp: []
+
+/// The command line and environment for a run (no process yet: tests read it).
+pub def command borrow spec:Spec -> (Array[String], Array[(String, String)])
+  mut v = [spec.bin.display]
+  mut env = []
+  mut model = spec.model.trim
+  mut mcp = spec.agent.as_ref.map (fn (a) = json_macro a.mcp[rs_compat.range_from 1])
+  _m3 = spec.kind
+  match _m3
+    CliKind.Claude ->
+      v.extend (["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--strict-mcp-config"].map String_from)
+      v.extend ["--tools", ""]
+      _if4 = (spec.agent, mcp)
+      if (_if4[0].is_some) and (_if4[1].is_some)
+        mut a = _if4[0].unwrap
+        mut m = _if4[1].unwrap
+        v.extend ["--mcp-config", json_macro m]
+        v.extend ["--allowedTools", "mcp__turbine"]
+        v.extend ["--append-system-prompt", a.system]
+      if not model.is_empty
+        v.extend ["--model", model]
+      if let Some(id) = spec.resume
+        v.extend ["--resume", id]
+      if let Some(e) = spec.effort.as_deref.filter (fn (e) = e != "off")
+        v.extend ["--effort", e]
+      v.push spec.prompt
+    CliKind.Codex ->
+      v.extend (["exec", "--json", "--skip-git-repo-check", "--sandbox", "read-only"].map String_from)
+      for f in ["shell_tool", "unified_exec", "multi_agent", "apps", "plugins", "browser_use", "computer_use"]
+        v.extend ["-c", "features.$f=false"]
+      if let Some(a) = spec.agent
+        v.extend ["-c", "mcp_servers.turbine.command=${toml_str a.mcp[0]}"]
+        mut args: Array[String] = a.mcp[rs_compat.range_from 1].map (fn (s) = toml_str s)
+        v.extend ["-c", "mcp_servers.turbine.args=[" + (args.join ",") + "]"]
+        v.extend ["-c", "mcp_servers.turbine.default_tools_approval_mode=\"approve\""]
+        v.extend ["-c", "approval_policy=\"never\""]
+      if not model.is_empty
+        v.extend ["-m", model]
+      if let Some(e) = spec.effort.as_deref
+        mut e = rs_compat.if_else (e == "off") "minimal" e
+        v.extend ["-c", "model_reasoning_effort=${toml_str e}"]
+      _m5 = spec.resume
+      match _m5
+        Some ->
+          mut id = _m5.unwrap
+          v.extend ["resume", id, spec.prompt]
+        None -> v.push (with_system spec)
+    CliKind.Gemini ->
+      v.extend (["-o", "stream-json"].map String_from)
+      if let Some(m) = mcp
+        mut file = spec.scratch.join "gemini-settings.json"
+        mut m = m
+        m["trust"] = json_macro true
+        mut settings = rs_compat.default_val
+        create_dir_all spec.scratch
+        write file settings
+        env.push ("GEMINI_CLI_SYSTEM_SETTINGS_PATH", file.display)
+        v.extend ["--allowed-mcp-server-names", "turbine"]
+      else
+        v.extend ["--approval-mode", "plan"]
+      if not model.is_empty
+        v.extend ["-m", model]
+      _m6 = spec.resume
+      match _m6
+        Some -> v.extend ["--resume", "latest", "-p", spec.prompt]
+        None -> v.extend ["-p", with_system spec]
+  (v, env)
+
+/// The prompt with Turbine's instructions ahead of it (CLIs with no
+/// system-prompt option).
+def with_system borrow spec:Spec -> String
+  _m7 = spec.agent
+  match _m7
+    Some ->
+      mut a = _m7.unwrap
+      "${a.system}\n\nUse only the turbine tools (they work the editor the person is watching).\n\nTask: ${spec.prompt}"
+    None -> spec.prompt
+
+def toml_str borrow s:String -> String
+  (serde_json_to_string s).unwrap_or_default
+
+/// Variables that make Claude Code use something other than your account.
+# rs:cli_agent.rs:202
+def CLAUDE_NOT_ACCOUNT -> Array[String]
+  ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"]
+pub enum CliEvent
+  # Words for the person (streamed: parts of one answer).
+  Text(String)
+  # Its thinking, where it shows it.
+  Thinking(String)
+  # It called one of Turbine's tools (the tool's own name, no prefix).
+  Tool { name: String, args: Value }
+  # A tool's answer came back.
+  ToolDone { ok: bool, text: String }
+  # The conversation's id, to go on with it next time (Spec::resume).
+  Session(String)
+  # It finished (an error when it failed).
+  Finished { error: Option[String] }
+
+/// Turbine's name for a CLI's tool name (mcp__turbine__look, turbine.look,
+/// mcp_turbine_look, look).
+def tool_name borrow n:String -> String
+  for p in ["mcp__turbine__", "turbine__", "mcp_turbine_", "turbine."]
+    if let Some(r) = n.rs_compat.str_strip_prefix p
+      return r
+  n
+
+/// What one line of the CLI's JSON output says. `streamed`: Claude's text
+/// already arrived in parts (its whole message repeats it).
+pub def parse_line kind:CliKind borrow line:String inout streamed:bool -> Array[CliEvent]
+  _opt8 = serde_json_from_str line.trim
+  if _opt8.is_none
+    return []
+  mut v = _opt8.unwrap
+  mut s = fn (v:Value) = v ?? ""
+  mut out = []
+  _m9 = kind
+  match _m9
+    CliKind.Claude -> match_expr (v["type"] ?? "")
+    CliKind.Codex ->
+      mut item = v["item"]
+      _m10 = (v["type"] ?? "", item["type"] ?? "")
+      match _m10
+        _ ->
+          if (_m10[0] == "thread.started")
+            out.push (CliEvent.Session (s v["thread_id"]))
+        _ ->
+          if (_m10[0] == "item.completed") and (_m10[1] == "agent_message")
+            out.push (CliEvent.Text ("" + (s item["text"]) + "\n"))
+        _ ->
+          if (_m10[0] == "item.completed") and (_m10[1] == "reasoning")
+            out.push (CliEvent.Thinking ("" + (s item["text"]) + "\n"))
+        _ ->
+          if (_m10[0] == "item.started") and (_m10[1] == "mcp_tool_call")
+            out.push (CliEvent.Tool { name: (tool_name (item["tool"] ?? "")), args: item["arguments"] })
+        _ ->
+          if (_m10[0] == "item.completed") and (_m10[1] == "mcp_tool_call")
+            mut r = item["result"]
+            mut text = (r["content"].as_array.map (fn (a) = (a |> filter_map (fn (x) = x["text"])).join "\n")).unwrap_or_else (fn () = s item["error"]["message"])
+            out.push (CliEvent.ToolDone { ok: ((item["status"] != "failed") and item["error"].is_null), text: text })
+        _ ->
+          if (_m10[0] == "turn.completed")
+            out.push (CliEvent.Finished { error: None })
+        _ ->
+          if (_m10[0] == "turn.failed")
+            out.push (CliEvent.Finished { error: (Some (s v["error"]["message"])) })
+        _ ->
+          if (_m10[0] == "error")
+            out.push (CliEvent.Finished { error: (Some (s v["message"])) })
+        _ ->
+          0
+    CliKind.Gemini -> match_expr (v["type"] ?? "")
+  out.retain (fn (e) = not (rs_compat.matches_pat e))
+  out
+
+/// A running CLI. Dropping it (or [`CliRun::stop`]) ends the process.
+pub struct CliRun
+  rx: Receiver[CliEvent]
+  child: Option[Child]
+
+# --- impl CliRun (rs:cli_agent.rs:336) ---
+def CliRun_start spec:Spec -> CliRun
+  (tx, rx) = mpsc_channel
+  mut child = rs_compat.mutex_new None
+  mut c = child
+  spawn (fn () = run spec tx c)
+  CliRun { rx: rx, child: child }
+
+def CliRun_poll borrow self:CliRun -> Array[CliEvent]
+  self.rx.try_iter
+
+def CliRun_stop borrow self:CliRun -> ()
+  if let Some(c) = self.child.lock.unwrap.take
+    c.kill
+    c.wait
+
+impl Drop for CliRun
+  def drop inout self -> ()
+    self.stop
+
+def run spec:Spec tx:Sender[CliEvent] slot:Option[Child] -> ()
+  (argv, env) = command spec
+  mut cmd = Command_new argv[0]
+  (((((cmd.args argv[rs_compat.range_from 1]).envs env).current_dir (existing spec.cwd)).stdin Stdio_null).stdout Stdio_piped).stderr Stdio_piped
+  if spec.kind == CliKind.Claude
+    for v in CLAUDE_NOT_ACCOUNT
+      cmd.env_remove v
+  mut child = match_expr cmd.spawn
+  mut out = child.stdout.take.unwrap
+  mut err = child.stderr.take.unwrap
+  slot.lock.unwrap = Some child
+  mut errs = spawn fn ()
+    mut s = ""
+    for l in (BufReader_new err).lines.map_while Result_ok
+      if s.length < 4000
+        s += l
+        s.push "\n"
+    s
+  mut finished = false
+  mut streamed = false
+  for line in (BufReader_new out).lines.map_while Result_ok
+    for e in parse_line spec.kind line streamed
+      finished = finished | (e == CliEvent.Finished)
+      if (tx.send e).is_err
+        return 0
+  mut status = slot.lock.unwrap.take.map (fn (c) = c.wait)
+  mut stderr = errs.join.unwrap_or_default
+  if not finished
+    mut error = match_expr status
+    tx.send (CliEvent.Finished { error: error })
+
+def existing borrow p:Path -> Path
+  if p.is_dir
+    p.to_path_buf
+  else
+    ((var_os "HOME").map Path).unwrap_or_else (fn () = "/")
+
+def last_lines borrow s:String -> Option[String]
+  mut lines: Array[String] = (s.lines.map str_trim).filter (fn (l) = not l.is_empty)
+  (not lines.is_empty).then (fn () = lines[rs_compat.range_from (lines.length.rs_compat.saturating_sub 3)].join " ")
+
+# --- mod tests (rs:cli_agent.rs:429) ---
+# use super::*
+def spec kind:CliKind agent:bool -> Spec
+  Spec
+    kind: kind
+    bin: (Path "/bin/${kind.bin}")
+    model: ""
+    prompt: "do it"
+    agent: (agent.then (fn () = AgentSetup { system: "SYS", mcp: ["/bin/turbine", "mcp", "--socket", "/run/t.sock"] }))
+    cwd: "/"
+    scratch: (temp_dir.join "turbine-cli-agent-test")
+    resume: None
+    effort: None
+
+test "command_lines"
+  (c, _) = command (spec CliKind.Claude true)
+  assert ((c.windows 2).any (fn (w) = (w[0] == "--tools") and w[1].is_empty))
+  assert ((c.windows 2).any (fn (w) = (w[0] == "--allowedTools") and (w[1] == "mcp__turbine")))
+  mut cfg = c[(c.position (fn (a) = a == "--mcp-config")).unwrap + 1]
+  assert_eq (serde_json_from_str cfg).unwrap["mcpServers"]["turbine"]["args"][1] "--socket"
+  assert_eq c.last.unwrap "do it"
+  (c, _) = command (spec CliKind.Claude false)
+  assert (not (c.any (fn (a) = a == "--mcp-config")))
+  (c, _) = command (spec CliKind.Codex true)
+  assert (c.any (fn (a) = a == "mcp_servers.turbine.args=[\"mcp\",\"--socket\",\"/run/t.sock\"]"))
+  assert (c.any (fn (a) = a == "features.shell_tool=false"))
+  assert (c.last.unwrap.starts_with "SYS")
+  (c, env) = command (spec CliKind.Gemini true)
+  assert_eq env[0].0 "GEMINI_CLI_SYSTEM_SETTINGS_PATH"
+  s: Value = (serde_json_from_str (read_to_string env[0].1).unwrap).unwrap
+  assert_eq s["mcpServers"]["turbine"]["trust"] true
+  assert (c.any (fn (a) = a == "--allowed-mcp-server-names"))
+
+test "claude_stream"
+  mut st = false
+  mut p = fn (l:String, st_in:bool) = parse_line CliKind.Claude l st
+  assert (p "{\"type\":\"system\",\"subtype\":\"init\",\"apiKeySource\":\"none\"}" st).is_empty
+  assert (rs_compat.matches_pat (p "{\"type\":\"system\",\"subtype\":\"init\",\"apiKeySource\":\"ANTHROPIC_API_KEY\"}" st)[0])
+  assert (p "{\"type\":\"stream_event\",\"event\":{\"type\":\"message_start\"}}" st).is_empty
+  assert_eq (p "{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Hi\"}}}" st) [CliEvent.Text "Hi"]
+  mut whole = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Hi\"},{\"type\":\"tool_use\",\"name\":\"mcp__turbine__menu\",\"input\":{\"path\":\"File/New\"}}]}}"
+  assert_eq (p whole st) [CliEvent.Tool { name: "menu", args: (json_macro "File/New") }]
+  mut fresh = false
+  assert_eq (p whole fresh)[0] (CliEvent.Text "Hi")
+  assert_eq (p "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}]}}" st) [CliEvent.ToolDone { ok: true, text: "ok" }]
+  assert_eq (p "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"Done\"}" st) [CliEvent.Finished { error: None }]
+
+test "codex_and_gemini_streams"
+  mut st = false
+  mut c = fn (l:String) = parse_line CliKind.Codex l false
+  assert_eq (c "{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"Hi\"}}") [CliEvent.Text "Hi\n"]
+  assert_eq (c "{\"type\":\"item.started\",\"item\":{\"type\":\"mcp_tool_call\",\"server\":\"turbine\",\"tool\":\"look\",\"arguments\":{}}}") [CliEvent.Tool { name: "look", args: (json_macro 0) }]
+  assert_eq (c "{\"type\":\"turn.completed\",\"usage\":{}}") [CliEvent.Finished { error: None }]
+  mut g = fn (l:String, st_in:bool) = parse_line CliKind.Gemini l st
+  assert_eq (g "{\"type\":\"message\",\"role\":\"assistant\",\"content\":\"Hi\",\"delta\":true}" st) [CliEvent.Text "Hi"]
+  assert (g "{\"type\":\"message\",\"role\":\"user\",\"content\":\"task\"}" st).is_empty
+  assert_eq (g "{\"type\":\"tool_use\",\"tool_name\":\"mcp_turbine_type\",\"tool_id\":\"1\",\"parameters\":{\"text\":\"x\"}}" st) [CliEvent.Tool { name: "type", args: (json_macro "x") }]
+  assert_eq (g "{\"type\":\"result\",\"status\":\"success\"}" st) [CliEvent.Finished { error: None }]
+

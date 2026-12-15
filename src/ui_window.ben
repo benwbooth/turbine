@@ -1,0 +1,242 @@
+## Auto-ported from window.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
+import rs_compat
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import ui_geom
+from ui_geom import *
+import ui_theme
+from ui_theme import *
+import ui_surface
+from ui_surface import *
+import ui_frame
+from ui_frame import *
+import unicode_width
+from unicode_width import str_width
+/// What part of a window a point is on.
+pub enum Hit
+  None
+  Inside
+  Title
+  Close
+  Zoom
+  Left
+  Right
+  Bottom
+  BottomLeft
+  BottomRight
+  VScroll
+  HScroll
+
+pub struct Drag
+  is_move: bool
+  grab: Point
+  hit: Hit
+  start: Point
+  orig: Rect
+
+@derive(Debug)
+pub struct Window
+  id: u32
+  title: String
+  rect: Rect
+  number: Option[u32]
+  zoomed: bool
+  saved: Rect
+  drag: Option[Drag]
+  min_w: i32
+  min_h: i32
+  # A [×] close box in its frame whatever the theme (a tooltip made a
+  # window: it floats, with no tab to close it by).
+  closable: bool
+
+# --- impl Window (rs:window.rs:47) ---
+def Window_new id:u32 borrow title:String rect:Rect -> Window
+  Window
+    id: id
+    title: title
+    rect: rect
+    number: None
+    zoomed: false
+    saved: rect
+    drag: None
+    min_w: 16
+    min_h: 5
+    closable: false
+
+def Window_inner borrow self:Window -> Rect
+  self.rect.inset 1
+
+def Window_close_rect borrow self:Window -> Rect
+  Rect_new (self.rect.x + 2) self.rect.y 3 1
+
+def Window_zoom_rect borrow self:Window -> Rect
+  Rect_new (self.rect.right - 5) self.rect.y 4 1
+
+def Window_hit borrow self:Window p:Point -> Hit
+  mut r = self.rect
+  if not (r.contains p)
+    return Hit.None
+  (l, rt, t, b) = (r.x, r.right - 1, r.y, r.bottom - 1)
+  if p.y == t
+    if self.close_rect.contains p
+      return Hit.Close
+    if self.zoom_rect.contains p
+      return Hit.Zoom
+    return Hit.Title
+  if (p.y == b) and (p.x == rt)
+    return Hit.BottomRight
+  if (p.y == b) and (p.x == l)
+    return Hit.BottomLeft
+  if p.x == rt
+    return rs_compat.if_else ((p.y > t) and (p.y < (b - 1))) Hit.VScroll Hit.Right
+  if p.y == b
+    return rs_compat.if_else ((p.x > (l + 2)) and (p.x < (rt - 2))) Hit.HScroll Hit.Bottom
+  if p.x == l
+    return Hit.Left
+  Hit.Inside
+
+def Window_begin_drag inout self:Window hit:Hit p:Point -> bool
+  _m0 = hit
+  match _m0
+    Hit.Title ->
+      self.drag = Some (Drag { is_move: true, grab: (Point_new (p.x - self.rect.x) (p.y - self.rect.y)), hit: hit, start: p, orig: self.rect })
+      true
+    Hit.Left ->
+      self.drag = Some (Drag { is_move: false, grab: (Point_new 0 0), hit: hit, start: p, orig: self.rect })
+      true
+    Hit.Right ->
+      self.drag = Some (Drag { is_move: false, grab: (Point_new 0 0), hit: hit, start: p, orig: self.rect })
+      true
+    Hit.Bottom ->
+      self.drag = Some (Drag { is_move: false, grab: (Point_new 0 0), hit: hit, start: p, orig: self.rect })
+      true
+    Hit.BottomLeft ->
+      self.drag = Some (Drag { is_move: false, grab: (Point_new 0 0), hit: hit, start: p, orig: self.rect })
+      true
+    Hit.BottomRight ->
+      self.drag = Some (Drag { is_move: false, grab: (Point_new 0 0), hit: hit, start: p, orig: self.rect })
+      true
+    _ -> false
+
+def Window_is_dragging borrow self:Window -> bool
+  self.drag.is_some
+
+def Window_drag_to inout self:Window p:Point bounds:Rect -> ()
+  _opt1 = self.drag
+  if _opt1.is_none
+    return ()
+  d = _opt1.unwrap
+  if self.zoomed
+    self.zoomed = false
+  if d.is_move
+    mut x = (p.x - d.grab.x).rs_compat.clamp_i64 ((bounds.x - self.rect.w) + 4) (bounds.right - 4)
+    mut y = (p.y - d.grab.y).rs_compat.clamp_i64 bounds.y (bounds.bottom - 1)
+    self.rect.x = x
+    self.rect.y = y
+  else
+    mut dx = p.x - d.start.x
+    mut dy = p.y - d.start.y
+    mut r = d.orig
+    h = d.hit
+    if h == Hit.Right or h == Hit.BottomRight
+      r.w = (d.orig.w + dx).rs_compat.max_i64 self.min_w
+    if h == Hit.Left or h == Hit.BottomLeft
+      mut w = (d.orig.w - dx).rs_compat.max_i64 self.min_w
+      r.x = (Rect_right d.orig) - w
+      r.w = w
+    if h == Hit.Bottom or h == Hit.BottomLeft or h == Hit.BottomRight
+      r.h = ((d.orig.h + dy).rs_compat.max_i64 self.min_h).rs_compat.min_i64 ((Rect_bottom bounds) - r.y)
+    self.rect = r
+
+def Window_end_drag inout self:Window -> ()
+  self.drag = None
+
+def Window_toggle_zoom inout self:Window bounds:Rect -> ()
+  if self.zoomed
+    self.rect = self.saved
+    self.zoomed = false
+  else
+    self.saved = self.rect
+    self.rect = bounds
+    self.zoomed = true
+
+def Window_fit inout self:Window bounds:Rect -> ()
+  if self.zoomed
+    self.rect = bounds
+    return 0
+  self.rect.w = (self.rect.w.rs_compat.min_i64 bounds.w).rs_compat.max_i64 (self.min_w.rs_compat.min_i64 bounds.w)
+  self.rect.h = (self.rect.h.rs_compat.min_i64 bounds.h).rs_compat.max_i64 (self.min_h.rs_compat.min_i64 bounds.h)
+  self.rect.x = self.rect.x.rs_compat.clamp_i64 bounds.x ((bounds.right - self.rect.w).rs_compat.max_i64 bounds.x)
+  self.rect.y = self.rect.y.rs_compat.clamp_i64 bounds.y ((bounds.bottom - self.rect.h).rs_compat.max_i64 bounds.y)
+
+def Window_draw_frame borrow self:Window inout c:Canvas s:Scheme st:ControlStyle active:bool -> ()
+  mut fc = st.inactive_frame
+  mut style = s.frame
+  if active
+    fc = st.active_frame
+    style = s.frame_active
+  draw_frame c self.rect fc style
+  if st.title_bar
+    mut bar = s.title_inactive
+    if active
+      bar = s.title_active
+    top = Rect_new self.rect.x self.rect.y self.rect.w 1
+    Canvas_fill c top " " bar
+    _ = Canvas_print c self.rect.x self.rect.y "■" s.frame_icons
+    tw = trunc_i32 (unicode_width.width self.title)
+    mut tx = self.rect.x + ((self.rect.w - tw) / 2)
+    if tx < self.rect.x + 2
+      tx = self.rect.x + 2
+    _ = Canvas_print c tx self.rect.y self.title bar
+    rx = (Rect_right self.rect) - 4
+    _ = Canvas_print c rx self.rect.y "▼" s.frame_icons
+    _ = Canvas_print c (rx + 2) self.rect.y "▲" s.frame_icons
+    _ = Canvas_print c (rx + 1) self.rect.y " " bar
+    return ()
+  mut title_style = style
+  if st.title_reverse
+    title_style = s.frame_icons
+  mut right_room: i32 = 6
+  if st.window_numbers
+    right_room = 10
+  draw_title_in c self.rect self.title title_style right_room
+  if self.closable
+    mut icon = st.close_icon
+    if icon.is_empty
+      icon = "[×]"
+    _ = Canvas_print c (self.rect.x + 2) self.rect.y icon s.frame_icons
+  if active or st.title_reverse
+    if (not st.close_icon.is_empty and active) and not self.closable
+      _ = Canvas_print c (self.rect.x + 2) self.rect.y st.close_icon s.frame_icons
+    zx = (Window_zoom_rect self).x
+    if st.zoom_icon.starts_with "┤"
+      _ = Canvas_print c zx self.rect.y "┤" style
+      _ = Canvas_print c (zx + 1) self.rect.y "↑" s.frame_icons
+      _ = Canvas_print c (zx + 2) self.rect.y "├" style
+    elif active
+      mut zicon = st.zoom_icon
+      if self.zoomed
+        zicon = "[↕]"
+      _ = Canvas_print c zx self.rect.y zicon s.frame_icons
+    if not st.resize_grip.is_empty and active
+      _ = Canvas_print c ((Rect_right self.rect) - 1) ((Rect_bottom self.rect) - 1) st.resize_grip s.frame_icons
+  if self.number.is_some and st.window_numbers
+    n = self.number.unwrap
+    t = "$n"
+    _ = Canvas_print c ((Rect_right self.rect) - 7 - (trunc_i32 t.length)) self.rect.y t style
+
+# --- mod tests (rs:window.rs:241) ---
+# use super::*
+test "move_and_resize"
+  mut bounds = Rect_new 0 1 80 23
+  mut w = Window_new 1 "t" (Rect_new 10 5 30 10)
+  assert_eq (w.hit (Point_new 20 5)) Hit.Title
+  assert (w.begin_drag Hit.Title (Point_new 20 5))
+  w.drag_to (Point_new 25 7) bounds
+  w.end_drag
+  assert_eq (w.rect.x, w.rect.y) (15, 7)
+  mut corner = Point_new (w.rect.right - 1) (w.rect.bottom - 1)
+  assert_eq (w.hit corner) Hit.BottomRight
+  w.begin_drag Hit.BottomRight corner
+  w.drag_to (Point_new (corner.x + 5) (corner.y + 2)) bounds
+  assert_eq (w.rect.w, w.rect.h) (35, 12)
+

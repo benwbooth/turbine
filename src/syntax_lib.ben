@@ -1,0 +1,1211 @@
+## Auto-ported from lib.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
+import rs_compat
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+/// Syntax highlighting with tree-sitter.
+/// 
+/// Seventeen grammars are built in; any other language Helix has (~250) is
+/// loaded from Helix's runtime, or fetched once from Helix's release and
+/// unpacked when first needed (`grammars`, from Tessera). Parsing runs on a
+/// worker thread: the editor asks with [`Highlighter::request`] and picks up
+/// results on its ticks, so a big file never stalls typing.
+# mod asm
+# mod basic
+# mod grammars
+# mod helix_langs
+# mod magika
+# mod plain
+# use std::collections::HashMap
+# use std::path::Path
+# use std::sync::mpsc::{self,Receiver,Sender}
+# use std::time::{Duration,Instant}
+# use streaming_iterator::StreamingIterator
+# use tree_sitter::{Language,Parser,Query,QueryCursor}
+/// Highlight kinds, in the order their indexes are used everywhere.
+# rs:lib.rs:24
+def KINDS -> Array[String]
+  ["keyword", "string", "comment", "number", "constant", "function", "operator", "property", "variable", "embedded", "type", "constructor", "punctuation", "escape", "attribute", "tag", "label", "namespace", "special", "url"]
+/// A language's line comment, if it has one.
+pub def line_comment borrow lang:String -> Option[String]
+  Some (match_expr lang)
+
+/// A language's block comment, if it has one.
+pub def block_comment borrow lang:String -> Option[(String, String)]
+  Some (match_expr lang)
+
+/// The brackets and quotes that close themselves in a language: Rust's
+/// and OCaml's ' starts lifetimes and type variables; Lisps quote with
+/// it; prose leaves quotes alone.
+pub def auto_pairs borrow lang:String -> Array[(String, String)]
+  # rs:lib.rs:74
+  ALL = [("(", ")"), ("[", "]"), ("{", "}"), ("\"", "\""), ("'", "'"), ("`", "`")]
+  # rs:lib.rs:75
+  NO_SINGLE = [("(", ")"), ("[", "]"), ("{", "}"), ("\"", "\""), ("`", "`")]
+  # rs:lib.rs:76
+  BRACKETS = [("(", ")"), ("[", "]"), ("{", "}")]
+  _m0 = lang
+  match _m0
+    "rust" -> NO_SINGLE
+    "markdown" -> BRACKETS
+    "c" -> ALL
+    _ ->
+      mut other = _m0
+      (helix_langs_pairs other) ?? ALL
+
+pub def kind_index borrow name:String -> Option[u8]
+  (KINDS.position (fn (k) = k == name)).map (fn (i) = trunc_u8 i)
+
+/// Built-in languages: (name, label).
+# rs:lib.rs:91
+def BUILTIN -> Array[(String, String)]
+  [("bash", "Shell"), ("c", "C"), ("cpp", "C++"), ("css", "CSS"), ("go", "Go"), ("html", "HTML"), ("java", "Java"), ("javascript", "JavaScript"), ("json", "JSON"), ("lua", "Lua"), ("markdown", "Markdown"), ("python", "Python"), ("ruby", "Ruby"), ("rust", "Rust"), ("sql", "SQL"), ("bensh", "bensh"), ("tessh", "bensh"), ("toml", "TOML"), ("typescript", "TypeScript"), ("tsx", "TSX"), ("yaml", "YAML")]
+/// A language's name for people: Rust, Shell, TOML (Helix's name,
+/// capitalized, when it's not one of the built-in ones).
+pub def label borrow lang:String -> String
+  _if1 = BUILTIN.rs_compat.str_find (fn (n, _) = n == lang)
+  if _if1.is_some
+    _tu2 = _if1.unwrap
+    mut l = _tu2.1
+    return l
+  _m3 = lang
+  match _m3
+    "nix" -> "Nix"
+    "make" -> "Makefile"
+    "dockerfile" -> "Dockerfile"
+    "c-sharp" -> "C#"
+    "xml" -> "XML"
+    "ini" -> "INI"
+    "diff" -> "Diff"
+    "latex" -> "LaTeX"
+    "php" -> "PHP"
+    "sql" -> "SQL"
+    _ ->
+      mut c = lang.rs_compat.str_chars
+      (c.next.map (fn (f) = f.to_upper.chain c)).unwrap_or_default
+
+/// The language of a file, from its name, extension or first line (the
+/// names Tessera and Helix use).
+pub def detect path:Option[Path] borrow first_line:String -> Option[String]
+  if let Some(p) = path
+    mut name = (p.file_name.map (fn (n) = n.to_string_lossy.to_lower)).unwrap_or_default
+    mut by_name = match_expr name
+    if let Some(l) = by_name
+      return Some l
+    mut ext = (p.extension.map (fn (e) = e.to_string_lossy.to_lower)).unwrap_or_default
+    mut by_ext = match_expr ext
+    if not by_ext.is_empty
+      return Some by_ext
+  mut l = (first_line.trim_start_matches "\u{feff}").trim
+  if let Some(shebang) = l.rs_compat.str_strip_prefix "#!"
+    mut words = shebang.split_whitespace.map (fn (w) = (w.rsplit "/").next ?? w)
+    mut prog = words.next?
+    if prog == "env"
+      prog = (words.rs_compat.str_find (fn (w) = not (w.starts_with "-")))?
+    mut prog = prog.trim_end_matches (fn (c:String) = c.is_ascii_digit or (c == "."))
+    mut lang = match_expr prog
+    return Some lang
+  if l.starts_with "<?xml"
+    return Some "xml"
+  if l.to_lower.starts_with "<!doctype html" or l.starts_with "<html"
+    return Some "html"
+  path?
+  by_mime path first_line
+
+def mime_db -> SharedMimeInfo
+  # rs:lib.rs:361
+  DB = rs_compat.default_new
+  DB.get_or_init (fn () = rs_compat.default_new xdg_mime_SharedMimeInfo_new)
+
+/// Load the MIME database ahead (off the UI thread) so the first look is quick.
+pub def warm_mime_db -> ()
+  spawn (fn () = mime_db)
+
+/// A language for a MIME type: the names that differ, else the type's
+/// own name when a grammar goes by it (text/x-toml: toml).
+def lang_for_mime borrow m:String -> Option[String]
+  mut named = match_expr m
+  if not named.is_empty
+    return Some named
+  mut sub = (m.split_once "/")?.1
+  mut name = ((sub.trim_start_matches "x-").trim_end_matches "src").to_lower
+  mut known = BUILTIN.any (fn (n, _) = n == name) or grammars_known.any (fn (n) = n == name)
+  known.then_some name
+
+def by_mime path:Option[Path] borrow first_line:String -> Option[String]
+  mut db = mime_db.lock.ok?
+  mut g = db.guess_mime_type
+  if let Some(name) = (path.and_then (fn (p) = p.file_name)).map (fn (n) = n.to_string_lossy.into_owned)
+    g.file_name name
+  if not first_line.is_empty
+    g.data first_line
+  mut guess = g.guess
+  mut todo = [guess.mime_type]
+  mut seen = 0
+  while let Some(m) = todo.pop
+    mut s = m.essence_str
+    if (s == "text/plain") or (s == "application/octet-stream")
+      continue
+    if let Some(l) = lang_for_mime s
+      return Some l
+    seen += 1
+    if seen > 12
+      break
+    if let Some(ps) = db.get_parents m
+      todo.extend ps
+  None
+
+def says_plain borrow path:Path -> bool
+  ((path.extension.and_then (fn (e) = e.to_str)).map (fn (e) = e.to_lower)).is_some_and (fn (e) = rs_compat.matches_pat e)
+
+def lang_for_magika borrow g:Guess -> Option[String]
+  if not g.is_text or rs_compat.matches_pat g.label
+    return None
+  mut mapped = match_expr g.label
+  if not mapped.is_empty
+    return Some mapped
+  if BUILTIN.any (fn (n, _) = n == g.label) or grammars_known.any (fn (n) = n == g.label)
+    return Some g.label
+  if let Some(ext) = g.extensions.first
+    mut probe = "x.$ext"
+    if let Some(l) = detect (Some (Path_new probe)) ""
+      return Some l
+  lang_for_mime g.mime
+
+/// Content-based language detection via Magika (run off the UI thread when
+/// name, extension, shebang, and MIME didn't identify the file).
+pub def detect_content path:Option[Path] borrow text:String -> Option[String]
+  if path.is_some_and says_plain or text.trim.is_empty
+    return None
+  mut g = (magika_identify_bytes text)?
+  lang_for_magika g
+
+/// What an untitled text is written in, when it says so clearly (a
+/// shebang, JSON, a doctype, or lines with unmistakable marks): Tessera's
+/// input's guess, a few more languages added.
+pub def guess borrow text:String -> Option[String]
+  mut t = (text.trim_start_matches "\u{feff}").trim_start
+  if let Some(l) = t.lines.next.filter (fn (l) = l.starts_with "#!")
+    return (detect None l).and_then (fn (l) = ((BUILTIN.map (fn (b) = b.0)).chain ["fish", "nu", "perl", "php", "powershell", "r", "julia", "elixir", "erlang", "haskell", "awk", "make"]).rs_compat.str_find (fn (b) = b == l))
+  if (t.starts_with "{" or t.starts_with "[") and (serde_json_from_str t.trim).is_ok
+    return Some "json"
+  mut low = ((t.get (0..t.length.rs_compat.min_i64 64)) ?? "").to_lower
+  if low.starts_with "<!doctype html" or low.starts_with "<html"
+    return Some "html"
+  if low.starts_with "<?xml"
+    return Some "xml"
+  mut lines: Array[String] = (t.lines.filter (fn (l) = not l.trim.is_empty)).take 200
+  if lines.length < 2
+    mut l = t.trim
+    for _for4 in [(["print(", "import ", "from ", "def ", "lambda "][rs_compat.range_full], "python"), (["console.log(", "const ", "function "][rs_compat.range_full], "javascript"), (["println!(", "let mut ", "fn main", "use std::"][rs_compat.range_full], "rust"), (["fmt.Print", "package main"][rs_compat.range_full], "go"), (["System.out.print", "public cls "][rs_compat.range_full], "java"), (["printf(\""][rs_compat.range_full], "c"), (["std::cout", "#include", "using namespace std", "auto main("][rs_compat.range_full], "cpp"), (["SELECT ", "select ", "CREATE TABLE ", "INSERT INTO "][rs_compat.range_full], "sql")]
+      mut marks = _for4.0
+      mut lang = _for4.1
+      if marks.any (fn (m) = l.starts_with m)
+        return Some lang
+    return None
+  mut has = fn (pats:Array[String]) = (lines.filter (fn (l) = pats.any (fn (p) = l.trim_start.starts_with p))).count
+  is_sql = fn (l:String)
+    u = l.trim_start.to_upper
+    ["SELECT ", "INSERT ", "UPDATE ", "DELETE ", "CREATE ", "FROM ", "WHERE ", "JOIN ", "ALTER "].any (fn (k) = u.starts_with k)
+  is_css = fn (l:String)
+    x = l.trim
+    (x.ends_with "{" and not (x.contains "(")) or ((x.contains ": " and x.ends_with ";") and not (x.contains "("))
+  is_yaml = fn (l:String)
+    x = l.trim_start
+    ((((x.starts_with "- " or x.contains ": ") and not (x.contains "=")) and not (x.contains "|")) and not (x.ends_with ";")) and not (x.ends_with "{")
+  is_toml = fn (l:String)
+    x = l.trim
+    (x.starts_with "[" and x.ends_with "]") or x.contains " = \""
+  mut score = [
+    ("python", (has ["def ", "import ", "from ", "cls ", "elif ", "print(", "if __name__"] * 2) + (lines.filter (fn (l) = l.trim_end.ends_with ":")).count),
+    ("rust", (has ["fn ", "let mut ", "use ", "impl ", "pub fn ", "struct ", "#[derive", "mod ", "pub struct "] * 2)),
+    ("go", (has ["func ", "package ", "import (", "type "] * 2) + (lines.filter (fn (l) = l.contains " := ")).count),
+    ("javascript", (has ["const ", "function ", "console.log", "export ", "import {", "let "] * 2) + (lines.filter (fn (l) = l.contains "=> ")).count),
+    ("typescript", (has ["interface ", "type ", "export interface ", "export type "] * 2) + ((lines.filter (fn (l) = l.contains ": string" or l.contains ": number")).count * 2)),
+    ("sql", (lines.filter is_sql).count * 2),
+    ("c", (has ["#include <stdio", "#include <stdlib", "int main", "printf(", "#define ", "typedef "] * 2)),
+    ("cpp", (has ["#include <iostream", "#include <vector", "std::", "namespace ", "template<", "template <", "cls "] * 2)),
+    ("java", (has ["public cls ", "import java.", "public static void", "private ", "package "] * 2)),
+    ("html", (has ["<!doctype", "<html", "<div", "<p>", "<body", "<head"] * 2)),
+    ("css", (lines.filter is_css).count),
+    ("markdown", (has ["# ", "## ", "### ", "- [ ] ", "```"] * 2) + (lines.filter (fn (l) = l.trim_start.starts_with "* " or l.contains "](")).count),
+    ("bash", (has ["echo ", "if [", "fi", "then", "done", "export ", "for ", "while "] + (lines.filter (fn (l) = l.contains "\$(" or l.contains "\${")).count)),
+    ("yaml", (lines.filter is_yaml).count),
+    ("toml", (lines.filter is_toml).count),
+    ("lua", (has ["local ", "function ", "end", "require("] + (lines.filter (fn (l) = l.contains " then")).count)),
+    ("ruby", (has ["def ", "end", "require '", "puts ", "cls "] + has ["end"]))
+  ]
+  mut best = (score.max_by_key (fn (_, s) = s)).unwrap
+  if (best.1 >= 3) and ((best.1 * 2) >= lines.length)
+    Some best.0
+  else
+    None
+
+struct Lang
+  language: Language
+  query: Query
+
+def make_with borrow name:String fetch:bool -> Option[Lang]
+  (language, query) = (language_of name fetch)?
+  mut query = ((salvaged_query language query).or_else (fn () = (Query_new language "").ok))?
+  Some (Lang { language: language, query: query })
+
+/// A language's grammar and its highlights query's text; `fetch`: from
+/// Helix's archive when it isn't here yet (never on the UI thread).
+def language_of borrow name:String fetch:bool -> Option[(Language, String)]
+  if name == "text"
+    return None
+  Some (match_expr name)
+
+/// Turbine's copies of Helix's indent queries for its built-in grammars.
+def own_indents borrow name:String -> Option[String]
+  Some (match_expr name)
+
+/// A language's indent query's text (with what it inherits).
+def indents_text borrow name:String -> String
+  grammars_query name "indents.scm" own_indents
+
+# macro thread_local!(...)
+/// A language's grammar and indent query, when it has both here.
+def indent_query borrow lang:String -> Option[(Language, Query)]
+  INDENTS.with fn (c)
+    if let Some(q) = c.borrow.get lang
+      return q
+    mut q = fn ()
+      mut src = indents_text lang
+      if src.trim.is_empty
+        return None
+      (language, _) = (language_of lang false)?
+      mut q = (salvaged_query language src)?
+      Some (rs_compat.default_new (language, q))
+    c.borrow_mut.insert lang q
+    q
+
+/// Whether the language's indent query has a block opening on `line` that
+/// goes on past it (so a new line after it is indented): an `@indent`
+/// node starting on the line and ending after it. None: the language has
+/// no indent query here, or the parse ran out of time.
+pub def opens_indent borrow lang:String borrow text:String line:usize deadline:Duration -> Option[bool]
+  if rs_compat.matches_pat lang
+    return Some (asm_opens_indent text line)
+  mut r_end = rs_compat.now + deadline
+  if (opens_indent_in lang text line r_end)?
+    return Some true
+  mut line_end = ((((text.split "\n").take (line + 1)).map (fn (l) = l.length + 1)).sum.rs_compat.saturating_sub 1).rs_compat.min_i64 text.length
+  mut words = outdent_words lang
+  mut own: String = (((text.split "\n").nth line) ?? "").rs_compat.str_chars.take_while (fn (c) = (c == " ") or (c == "\t"))
+  mut tails: Array[String] = []
+  for k in 1..=3
+    for w in words.take 4
+      tails.push ("\n$own    x" + ("\n$w".rs_compat.str_repeat k) + "")
+  tails.push "\n$own    pass"
+  for tail in tails
+    if rs_compat.now > r_end
+      break
+    mut t = "${text[0:line_end]}$tail${text[rs_compat.range_from line_end]}"
+    if opens_indent_in lang t line r_end == Some true
+      return Some true
+  Some false
+
+def opens_indent_in borrow lang:String borrow text:String line:usize r_end:Instant -> Option[bool]
+  mut iq = (indent_query lang)?
+  (language, query) = iq
+  mut p = Parser_new
+  (p.set_language language).ok?
+  mut over = fn (_:ParseState) = rs_compat.if_else (rs_compat.now > r_end) (Break ) (Continue )
+  mut bytes = text
+  mut read = fn (i:usize, _:Point)
+    if i < bytes.length
+      bytes[rs_compat.range_from i]
+    else
+      ""
+  mut tree = (p.parse_with_options read None (Some (tree_sitter_ParseOptions_new.progress_callback over)))?
+  mut names = query.capture_names
+  mut cursor = QueryCursor_new
+  mut line_start = (((text.split "\n").take line).map (fn (l) = l.length + 1)).sum
+  mut line_end = line_start + ((text.split "\n").nth line).map_or 0 str_len
+  cursor.set_byte_range (line_start..(line_end.rs_compat.max_i64 (line_start + 1)).rs_compat.min_i64 (bytes.length.rs_compat.max_i64 1))
+  mut caps = cursor.captures query tree.root_node bytes
+  while true
+    _wl5 = caps.next
+    if _wl5.is_none
+      break
+    _wt6 = _wl5.unwrap
+    mut m = _wt6.0
+    mut i = _wt6.1
+    mut c = m.captures[i]
+    mut name = names[c.index as i64]
+    if (name != "indent") and (name != "indent.always")
+      continue
+    (a, b) = (c.node.start_position, c.node.end_position)
+    if (a.row == line) and ((b.row > (line + 1)) or ((b.row == (line + 1)) and (b.column > 0)))
+      return Some true
+  Some false
+
+/// Each line's indent level for reindenting (Vim's `=`, Reindent Lines):
+/// from the language's indent query (as Helix reads it: a line inside an
+/// `@indent` node that starts on an earlier line is a level in, once per
+/// line such nodes start on; a line starting with an `@outdent` node is a
+/// level out), else from brackets. None for a line to leave as it is
+/// (inside a string or comment that began earlier). Lines `l1..=l2`.
+pub def reindent_levels borrow lang:String borrow text:String l1:usize l2:usize deadline:Duration -> Array[Option[usize]]
+  (reindent_levels_if lang text l1 l2 deadline false).unwrap_or_default
+
+/// The same, only when the text is whole (it parses without errors; for
+/// brackets, they balance): None while code is still being written, which
+/// can't be placed yet (a line finished with Enter is left then).
+pub def reindent_levels_whole borrow lang:String borrow text:String l1:usize l2:usize deadline:Duration -> Option[Array[Option[usize]]]
+  reindent_levels_if lang text l1 l2 deadline true
+
+def reindent_levels_if borrow lang:String borrow text:String l1:usize l2:usize deadline:Duration whole:bool -> Option[Array[Option[usize]]]
+  mut r_end = rs_compat.now + deadline
+  mut n = (text.split "\n").count
+  (l1, l2) = (l1.rs_compat.min_i64 (n.rs_compat.saturating_sub 1), l2.rs_compat.min_i64 (n.rs_compat.saturating_sub 1))
+  mut levels = match_expr (query_levels lang text r_end whole)
+  Some ((l1..=l2).map (fn (l) = (levels.get l).flatten))
+
+def brackets_balance borrow text:String -> bool
+  mut d: i64 = 0
+  for c in text.rs_compat.str_chars
+    _m7 = c
+    match _m7
+      "(") -> d += 1
+      ")" -> d -= 1
+      _ ->
+        0
+  d == 0
+
+/// None: no indent query here; Some(None): it parsed with errors and
+/// `whole` was asked for.
+def query_levels borrow lang:String borrow text:String r_end:Instant whole:bool -> Option[Option[Array[Option[usize]]]]
+  mut iq = (indent_query lang)?
+  (language, query) = iq
+  mut p = Parser_new
+  (p.set_language language).ok?
+  mut over = fn (_:ParseState) = rs_compat.if_else (rs_compat.now > r_end) (Break ) (Continue )
+  mut bytes = text
+  mut read = fn (i:usize, _:Point)
+    if i < bytes.length
+      bytes[rs_compat.range_from i]
+    else
+      ""
+  mut tree = (p.parse_with_options read None (Some (tree_sitter_ParseOptions_new.progress_callback over)))?
+  if whole and tree.root_node.has_error
+    return Some None
+  mut lines: Array[String] = text.split "\n"
+  mut n = lines.length
+  mut starts: Array[usize] = lines.scan 0 fn (acc, l)
+    mut s = acc
+    acc += l.length + 1
+    Some s
+  mut first_col = fn (l:usize) = lines[l].length - lines[l].trim_start.length
+  mut furthest: Map[usize, usize] = Dict {}
+  mut out = array_repeat false n
+  mut whole_lines: Array[(usize, usize)] = []
+  mut names = query.capture_names
+  mut cursor = QueryCursor_new
+  mut caps = cursor.captures query tree.root_node bytes
+  while true
+    _wl8 = caps.next
+    if _wl8.is_none
+      break
+    _wt9 = _wl8.unwrap
+    mut m = _wt9.0
+    mut i = _wt9.1
+    mut c = m.captures[i]
+    mut name = names[c.index as i64]
+    (a, b) = (c.node.start_position, c.node.end_position)
+    _m10 = name
+    match _m10
+      "indent" ->
+        mut last = rs_compat.if_else (b.column == 0) (b.row.rs_compat.saturating_sub 1) b.row
+        if (query.general_predicates m.pattern_index).any (fn (p) = (p.operator.as_ref == "not-kind-eq?") and p.args.any (fn (a) = rs_compat.matches_pat a))
+          continue
+        mut all = (query.property_settings m.pattern_index).any (fn (p) = (p.key.as_ref == "scope") and (p.value.as_deref == Some "all"))
+        if all
+          if ((a.row < n) and (a.column == first_col a.row)) and c.node.parent.is_some_and (fn (pa) = pa.start_position.row < a.row)
+            whole_lines.push (a.row, last.rs_compat.min_i64 (n - 1))
+          continue
+        if last > a.row
+          mut e = (furthest.entry a.row).or_insert last
+          e = (e).rs_compat.max_i64 last
+      "outdent" ->
+        if (a.row < n) and (a.column == first_col a.row)
+          out[a.row] = true
+      _ ->
+        0
+  mut diff = array_repeat 0 (n + 1)
+  for _for11 in whole_lines
+    mut s = _for11.0
+    mut e = _for11.1
+    diff[s] += 1
+    diff[(e + 1).rs_compat.min_i64 n] -= 1
+  for _for12 in furthest
+    mut s = _for12.0
+    mut e = _for12.1
+    if (s + 1) <= e.rs_compat.min_i64 (n - 1)
+      diff[s + 1] += 1
+      diff[e.rs_compat.min_i64 (n - 1) + 1] -= 1
+  mut level = 0
+  mut res = []
+  for l in 0..n
+    level += diff[l]
+    mut blank = lines[l].trim.is_empty
+    mut at = starts[l] + first_col l
+    mut node = tree.root_node.descendant_for_byte_range at at
+    mut inside = false
+    while let Some(nd) = node
+      mut k = nd.kind
+      if (((k.contains "string" or k.contains "comment") or k.contains "heredoc") and (nd.start_position.row < l)) and not blank
+        inside = true
+        break
+      node = nd.parent
+    res.push (rs_compat.if_else inside None (rs_compat.if_else blank (Some 0) (Some (((level - i64_from out[l]).rs_compat.max_i64 0) as i64))))
+  Some (Some res)
+
+/// Levels by brackets: ( [ { open, ) ] } close; strings and comments
+/// (// # /* */ and quotes) skipped. A line starting with a closer is a
+/// level out.
+def bracket_levels borrow text:String -> Array[Option[usize]]
+  mut res = []
+  mut depth: i64 = 0
+  mut in_block = false
+  for line in text.split "\n"
+    mut t = line.trim_start
+    if in_block
+      res.push None
+    elif t.is_empty
+      res.push (Some 0)
+    else
+      mut closer = t.starts_with [")", "]", "}"]
+      res.push (Some (((depth - i64_from closer).rs_compat.max_i64 0) as i64))
+    mut chars = line.rs_compat.str_chars.peekable
+    mut quote: Option[String] = None
+    while let Some(c) = chars.next
+      if in_block
+        if (c == "*") and (chars.peek == Some "/")
+          chars.next
+          in_block = false
+        continue
+      if let Some(q) = quote
+        if c == "\\"
+          chars.next
+        elif c == q
+          quote = None
+        continue
+      _m13 = c
+      match _m13
+        "\"" -> quote = Some c
+        "/" ->
+          if chars.peek == Some "/"
+            break
+        "/" ->
+          if chars.peek == Some "*"
+            chars.next
+            in_block = true
+        "#" -> break
+        "(") -> depth += 1
+        ")" -> depth = (depth - 1).rs_compat.max_i64 0
+        _ ->
+          0
+  res
+
+/// Words that close a block (an indent query's `"end" @outdent` and the
+/// like): typed alone on a line, the line steps back a level.
+pub def outdent_words borrow lang:String -> Array[String]
+  if rs_compat.matches_pat lang
+    return asm_outdent_words
+  mut src = indents_text lang
+  mut out: Array[String] = []
+  mut i = 0
+  while let Some(at) = src[rs_compat.range_from i].rs_compat.str_find "@outdent"
+    mut at = i + at
+    mut before = src[0:at].trim_end
+    mut group = rs_compat.if_else (before.ends_with "]") ((before.rs_compat.str_rfind "[").map (fn (s) = before[rs_compat.range_from s])) (((before.rs_compat.str_rfind char_is_whitespace).map (fn (s) = before[rs_compat.range_from s])).r_or (Some before))
+    if let Some(g) = group
+      for w in ((g.split "\"").skip 1).step_by 2
+        if (w.rs_compat.str_chars.all (fn (c) = c.is_alphanumeric or (c == "_")) and not w.is_empty) and not (out.any (fn (x) = x == w))
+          out.push w
+    i = at + 8
+  out
+
+/// A highlights query, less the rules this tree-sitter can't read (Helix's
+/// are written for its own tree-sitter version).
+def salvaged_query borrow language:Language borrow src:String -> Option[Query]
+  mut src = src
+  for _ in 0..40
+    _m14 = Query_new language src
+    match _m14
+      Ok ->
+        mut q = _m14.unwrap
+        return Some q
+      Err ->
+        mut e = _m14.unwrap
+        (start, r_end) = (top_level_form src e.offset)?
+        src.replace_range (start..r_end) ""
+  None
+
+def top_level_form borrow src:String at:usize -> Option[(usize, usize)]
+  mut b = src
+  mut (depth, start, i, in_str) = (0, None, 0, false)
+  mut forms: Array[(usize, usize)] = []
+  while i < b.length
+    mut c = b[i]
+    if in_str
+      if c == "\\"
+        i += 1
+      elif c == "\""
+        in_str = false
+    elif c == ";"
+      while (i < b.length) and (b[i] != "\n")
+        i += 1
+    elif c == "\""
+      in_str = true
+    elif (c == "(") or (c == "[")
+      if (depth == 0) and start.is_none
+        start = Some i
+      depth += 1
+    elif (c == ")") or (c == "]")
+      depth -= 1
+      if depth == 0
+        mut j = i + 1
+        while ((((j < b.length) and (b[j] != "(")) and (b[j] != "[")) and (b[j] != ";")) and (b[j] != "\n")
+          j += 1
+        if let Some(s) = start.take
+          forms.push (s, j)
+    i += 1
+  ((forms.rs_compat.str_find (fn (s, e) = (s <= at) and (at < e.rs_compat.max_i64 (s + 1)))).or_else (fn () = (forms.filter (fn (s, _) = s <= at)).last)).r_or forms.first
+
+/// A capture's kind: its first part ("keyword.control" is a keyword), with
+/// prose markup read as the code kind it looks like.
+def kind_of borrow name:String -> String
+  _m15 = name
+  match _m15
+    "text.title" -> "keyword"
+    "text.literal" -> "string"
+    "text.uri" -> "url"
+    "text.reference" -> "function"
+    "text.emphasis" -> "attribute"
+    "markup.list" -> "punctuation"
+    _ -> (name.split ".").next ?? ""
+
+/// Spans for one line: (start byte, end byte, kind index), later over earlier.
+# type LineSpans = Array[(u32, u32, u8)]
+/// Highlight a whole text: spans per line. None when there's no grammar.
+/// A language's grammar and query, made once per thread.
+def cached borrow lang:String -> Option[Lang]
+  cached_with lang true
+
+def cached_with borrow lang:String fetch:bool -> Option[Lang]
+  thread_local_macro static
+  CACHE
+  :
+  (RefCell < HashMap) < String
+  ,
+  ((Option < Rc) < (Lang >> >>)) = rs_compat.default_val
+
+/// A text's shape, from its syntax tree: what folds, what selections grow
+/// through, and where definitions start.
+@derive(Eq, Debug)
+pub struct Structure
+  # Foldable regions: (first line, last line hidden), by first line.
+  folds: Array[(usize, usize)]
+  # Named nodes' byte ranges (selection grows through them), sorted by
+  # start, the outer one first.
+  nodes: Array[(u32, u32)]
+  # Lines where definitions (functions, types, ...) start.
+  defs: Array[usize]
+  # Syntax errors the parse found: (line, start byte, end byte in the
+  # line, message).
+  errors: Array[(usize, usize, usize, String)]
+
+def Structure_default -> Structure
+  Structure
+    folds: []
+    nodes: []
+    defs: []
+    errors: []
+
+pub def highlight borrow lang:String borrow text:String deadline:Duration -> Option[Array[LineSpans]]
+  (analyze lang text deadline).map (fn (h, _) = h)
+
+/// The structure of a parsed tree.
+def structure borrow tree:Tree borrow text:String r_end:Instant -> Structure
+  mut bytes = text
+  mut st = Structure_default
+  mut folds: Map[usize, usize] = Dict {}
+  mut cursor = tree.walk
+  mut root = tree.root_node.id
+  while true
+    mut node = cursor.node
+    if (node.is_error or node.is_missing) and (st.errors.length < 100)
+      (a, b) = (node.start_position, node.end_position)
+      mut r_end = rs_compat.if_else (b.row == a.row) (b.column.rs_compat.max_i64 (a.column + 1)) (a.column + 1)
+      mut msg = rs_compat.if_else node.is_missing ("missing " + (rs_compat.if_else (node.kind.rs_compat.str_chars.all (fn (c) = c.is_alphanumeric or (c == "_"))) node.kind "`${node.kind}`") + "") (rs_compat.if_else ((not (((text.get (node.start_byte..node.end_byte)) ?? "").trim).is_empty and ((((text.get (node.start_byte..node.end_byte)) ?? "").trim).length <= 24)) and not ((((text.get (node.start_byte..node.end_byte)) ?? "").trim).contains "\n")) "syntax error: unexpected `$t`" "syntax error")
+      st.errors.push (a.row, a.column, r_end, msg)
+    if node.is_named and (node.id != root)
+      if st.nodes.length < 200000
+        st.nodes.push (trunc_u32 node.start_byte, trunc_u32 node.end_byte)
+      (a, b) = (node.start_position, node.end_position)
+      mut body_below = ((node.kind == "block") or node.kind.contains "body") and node.parent.is_some_and (fn (p) = p.start_position.row < a.row)
+      if (b.row > a.row) and not body_below
+        mut line_start = ((bytes[0:node.end_byte.rs_compat.min_i64 bytes.length].rposition (fn (c) = c == "\n")).map (fn (i) = i + 1)) ?? 0
+        mut before = text[line_start:node.end_byte.rs_compat.min_i64 text.length]
+        mut last = rs_compat.if_else ((not before.trim.is_empty and before.trim.rs_compat.str_chars.all (fn (c) = rs_compat.matches_pat c)) or (before.trim.starts_with "end" and (before.trim.length <= 4))) (b.row - 1) (rs_compat.if_else before.trim.is_empty (b.row - 1) b.row)
+        if last > a.row
+          mut e = (folds.entry a.row).or_insert last
+          e = (e).rs_compat.max_i64 last
+      if (symbol_kind node.kind).is_some and (st.defs.last != Some a.row)
+        st.defs.push a.row
+    if cursor.goto_first_child
+      continue
+    if rs_compat.now > r_end
+      break
+    while true
+      if cursor.goto_next_sibling
+        continue
+      if not cursor.goto_parent
+        break
+  st.folds = folds
+  st.folds.sort
+  st.nodes.sort_by (fn (a, b) = (a.0.cmp b.0).then (b.1.cmp a.1))
+  st.nodes.dedup
+  st.defs.sort
+  st.defs.dedup
+  st
+
+/// Blocks by indentation (a hdr line, then lines indented under it):
+/// folds, and tessh's definitions (def, cls, defmacro, defop).
+def indent_blocks borrow text:String -> (Array[(usize, usize)], Array[Symbol])
+  mut lines: Array[String] = text.lines
+  mut indent = fn (l:String) = l.length - l.trim_start.length
+  mut folds = []
+  mut defs = []
+  mut open: Array[(usize, usize)] = []
+  for _for16 in lines.enumerate
+    mut i = _for16.0
+    mut l = _for16.1
+    if l.trim.is_empty or l.trim_start.starts_with "#"
+      continue
+    mut ind = indent l
+    while true
+      _wl17 = open.last
+      if _wl17.is_none
+        break
+      _wt18 = _wl17.unwrap
+      mut h = _wt18.0
+      mut hi = _wt18.1
+      if ind > hi
+        break
+      open.pop
+      mut last = i - 1
+      while (last > h) and lines[last].trim.is_empty
+        last -= 1
+      if last > h
+        folds.push (h, last)
+    mut depth = open.length
+    mut w = l.split_whitespace
+    mut kind = match_expr w.next
+    _if19 = (kind, w.next)
+    if (_if19[0].is_some) and (_if19[1].is_some)
+      mut kind = _if19[0].unwrap
+      mut name = _if19[1].unwrap
+      mut name: String = name.rs_compat.str_chars.take_while (fn (c) = not (rs_compat.matches_pat c))
+      defs.push (Symbol
+        name: name
+        kind: kind
+        line: i
+        depth: depth)
+    if ((lines.get (rs_compat.range_from (i + 1))).and_then (fn (r) = r.rs_compat.str_find (fn (x) = not x.trim.is_empty))).is_some_and (fn (n) = indent n > ind)
+      open.push (i, ind)
+  mut n = lines.length
+  while true
+    _wl20 = open.pop
+    if _wl20.is_none
+      break
+    _wt21 = _wl20.unwrap
+    mut h = _wt21.0
+    mut last = n.rs_compat.saturating_sub 1
+    while (last > h) and lines[last].trim.is_empty
+      last -= 1
+    if last > h
+      folds.push (h, last)
+  folds.sort
+  (folds, defs)
+
+/// Highlight spans per line, and the text's structure. None when there's
+/// no grammar.
+pub def analyze borrow lang:String borrow text:String deadline:Duration -> Option[(Array[LineSpans], Structure)]
+  analyze_impl lang text deadline true
+
+/// Like [`analyze`], but never downloads or unpacks missing grammars: safe
+/// to call on the UI thread with a short deadline so freshly opened files
+/// render highlighted on their very first frame.
+pub def analyze_local borrow lang:String borrow text:String deadline:Duration -> Option[(Array[LineSpans], Structure)]
+  analyze_impl lang text deadline false
+
+def analyze_impl borrow lang:String borrow text:String deadline:Duration fetch:bool -> Option[(Array[LineSpans], Structure)]
+  if lang == "basic"
+    return Some (basic_analyze text)
+  if rs_compat.matches_pat lang
+    return Some (asm_analyze text)
+  mut l = (cached_with lang fetch)?
+  mut r_end = rs_compat.now + deadline
+  mut p = Parser_new
+  (p.set_language l.language).ok?
+  mut over = fn (_:ParseState)
+    if rs_compat.now > r_end
+      Break 
+    else
+      Continue 
+  mut bytes = text
+  mut read = fn (i:usize, _:Point)
+    if i < bytes.length
+      bytes[rs_compat.range_from i]
+    else
+      ""
+  mut tree = (p.parse_with_options read None (Some (tree_sitter_ParseOptions_new.progress_callback over)))?
+  mut line_starts: Array[usize] = (once 0).chain ((text.match_indices "\n").map (fn (i, _) = i + 1))
+  mut lines: Array[LineSpans] = array_repeat [] line_starts.length
+  mut names = l.query.capture_names
+  mut cursor = QueryCursor_new
+  mut caps = cursor.captures l.query tree.root_node bytes
+  mut n = 0
+  while true
+    _wl22 = caps.next
+    if _wl22.is_none
+      break
+    _wt23 = _wl22.unwrap
+    mut m = _wt23.0
+    mut i = _wt23.1
+    n += 1
+    if ((n % 4096) == 0) and (rs_compat.now > r_end)
+      break
+    mut c = m.captures[i]
+    _opt24 = kind_index (kind_of names[c.index as i64])
+    if _opt24.is_none
+      continue
+    mut kind = _opt24.unwrap
+    (s, e) = (c.node.start_byte, c.node.end_byte.rs_compat.min_i64 text.length)
+    if e <= s
+      continue
+    mut li = (line_starts.partition_point (fn (x) = x <= s)).rs_compat.saturating_sub 1
+    while (li < line_starts.length) and (line_starts[li] < e)
+      mut ls = line_starts[li]
+      mut le = ((line_starts.get (li + 1)).map (fn (x) = x - 1)) ?? text.length
+      mut a = s.rs_compat.max_i64 ls - ls
+      mut b = (e.rs_compat.min_i64 le).rs_compat.saturating_sub ls
+      if b > a
+        lines[li].push (trunc_u32 a, trunc_u32 b, kind)
+      li += 1
+  mut st = structure tree text (r_end + rs_compat.Duration_from_millis 500)
+  if (lang == "bensh") or (lang == "tessh")
+    lines = array_repeat [] line_starts.length
+    for _for25 in (tree_sitter_bensh_highlight_spans text).rev
+      mut s0 = _for25.0
+      mut e0 = _for25.1
+      mut k = _for25.2
+      _opt26 = kind_index (kind_of k)
+      if _opt26.is_none
+        continue
+      mut kind = _opt26.unwrap
+      mut li = (line_starts.partition_point (fn (x) = x <= s0)).rs_compat.saturating_sub 1
+      while (li < line_starts.length) and (line_starts[li] < e0)
+        mut ls = line_starts[li]
+        mut le = ((line_starts.get (li + 1)).map (fn (x) = x - 1)) ?? text.length
+        (a, b) = (s0.rs_compat.max_i64 ls - ls, (e0.rs_compat.min_i64 le).rs_compat.saturating_sub ls)
+        if b > a
+          lines[li].push (trunc_u32 a, trunc_u32 b, kind)
+        li += 1
+    (folds, defs) = indent_blocks text
+    st.folds = folds
+    st.defs = defs.map (fn (d) = d.line)
+  Some (lines, st)
+
+/// A named definition in a file (the Outline): functions, types, classes,
+/// modules, ... `depth` is how many other symbols it sits inside.
+@derive(Eq, Debug)
+pub struct Symbol
+  name: String
+  # "function", "method", "cls", "struct", "enum", "trait", "interface",
+  # "impl", "module", "type", "constant", "heading".
+  kind: String
+  # 0-based line of the definition.
+  line: usize
+  depth: usize
+
+def Symbol_default -> Symbol
+  Symbol
+    name: ""
+    kind: ""
+    line: 0
+    depth: 0
+
+/// What kind of symbol a tree-sitter node is, from its node type (grammars
+/// name their definitions alike: function_item, function_definition,
+/// class_declaration, ...).
+def symbol_kind borrow node_kind:String -> Option[String]
+  mut k = node_kind
+  if ((k.ends_with "_call" or k.contains "call_expression") or k.ends_with "_reference") or k.ends_with "_identifier"
+    return None
+  mut r_def = (((k.ends_with "_item" or k.ends_with "_definition") or k.ends_with "_declaration") or k.ends_with "_specifier") or k.ends_with "_statement"
+  if not r_def and not (rs_compat.matches_pat k)
+    return None
+  Some (match_expr )
+
+/// The definitions in a text, in order (the editor's Outline). None when
+/// there's no grammar for the language.
+pub def symbols borrow lang:String borrow text:String deadline:Duration -> Option[Array[Symbol]]
+  if (lang == "bensh") or (lang == "tessh")
+    return Some (indent_blocks text).1
+  if lang == "basic"
+    return Some (basic_symbols text)
+  if rs_compat.matches_pat lang
+    return Some (asm_symbols text)
+  mut l = (cached lang)?
+  mut r_end = rs_compat.now + deadline
+  mut p = Parser_new
+  (p.set_language l.language).ok?
+  mut over = fn (_:ParseState)
+    if rs_compat.now > r_end
+      Break 
+    else
+      Continue 
+  mut bytes = text
+  mut read = fn (i:usize, _:Point)
+    if i < bytes.length
+      bytes[rs_compat.range_from i]
+    else
+      ""
+  mut tree = (p.parse_with_options read None (Some (tree_sitter_ParseOptions_new.progress_callback over)))?
+  mut out = []
+  mut cursor = tree.walk
+  mut stack: Array[bool] = []
+  mut depth = 0
+  while true
+    mut node = cursor.node
+    mut is_sym = false
+    if let Some(kind) = symbol_kind node.kind
+      mut declared = (node.child_by_field_name "declarator").map fn (d_in)
+        mut d = d_in
+        while let Some(inner) = d.child_by_field_name "declarator"
+          d = inner
+        d
+      mut name = (((((node.child_by_field_name "name").r_or declared).or_else (fn () = node.child_by_field_name "type")).and_then (fn (n) = (n.utf8_text bytes).ok)).map (fn (s) = (s.lines.next ?? "").trim)).or_else (fn () = ((kind == "heading").then (fn () = (node.utf8_text bytes).ok)).flatten.map (fn (s) = ((s.lines.next ?? "").trim_start_matches "#").trim))
+      if let Some(name) = name.filter (fn (n) = not n.is_empty)
+        out.push (Symbol
+          name: name
+          kind: kind
+          line: node.start_position.row
+          depth: depth)
+        is_sym = true
+    if cursor.goto_first_child
+      stack.push is_sym
+      if is_sym
+        depth += 1
+      continue
+    if rs_compat.now > r_end
+      break
+    while true
+      if cursor.goto_next_sibling
+        continue
+      if not cursor.goto_parent
+        break
+      if stack.pop == Some true
+        depth -= 1
+  Some out
+
+/// The result for one request.
+@derive(Debug)
+pub struct Highlights
+  id: u64
+  version: u64
+  # None: no grammar for that language here.
+  lines: Option[Array[LineSpans]]
+  structure: Option[Structure]
+  # Set when the worker thread identified the language from content (Magika).
+  detected_lang: Option[String]
+
+def Highlights_default -> Highlights
+  Highlights
+    id: 0
+    version: 0
+    lines: None
+    structure: None
+    detected_lang: None
+
+struct Job
+  id: u64
+  version: u64
+  lang: String
+  path: Option[Path]
+  detect: bool
+  text: String
+
+def Job_default -> Job
+  Job
+    id: 0
+    version: 0
+    lang: ""
+    path: None
+    detect: false
+    text: ""
+
+/// A worker thread that highlights; only the newest request per document
+/// is done.
+pub struct Highlighter
+  tx: Sender[Job]
+  rx: Receiver[Highlights]
+
+impl Default for Highlighter
+  def default -> Highlighter
+    Highlighter_new
+
+# --- impl Highlighter (rs:lib.rs:1474) ---
+def Highlighter_new -> Highlighter
+  (tx, jobs) = mpsc_channel
+  (done, rx) = mpsc_channel
+  _cl100 = fn ()
+    mut waited: Array[String] = Set {}
+    while let Ok(first) = jobs.recv
+      mut latest: Map[u64, Job] = Dict {}
+      latest.insert first.id first
+      for j in jobs.try_iter
+        latest.insert j.id j
+      for _for27 in latest
+        mut j = _for27.1
+        mut lang = j.lang
+        mut detected_lang = None
+        if j.detect
+          if let Some(l) = (catch_unwind (AssertUnwindSafe (fn () = detect_content j.path.as_deref j.text))).ok.flatten
+            detected_lang = Some l
+            lang = l
+        mut got = (catch_unwind (AssertUnwindSafe (fn () = analyze lang j.text (rs_compat.Duration_from_secs 2)))).ok.flatten
+        if ((got.is_none and (lang != "text")) and grammars_is_known lang) and waited.insert lang
+          mut done = done
+          (id, version, lang, text) = (j.id, j.version, lang, j.text)
+          spawn fn ()
+            if (grammars_ensure lang).is_ok
+              _if28 = analyze lang text (rs_compat.Duration_from_secs 2)
+              if _if28.is_some
+                _tu29 = _if28.unwrap
+                mut l = _tu29.0
+                mut s = _tu29.1
+                done.send (Highlights
+                  id: id
+                  version: version
+                  lines: (Some l)
+                  structure: (Some s)
+                  detected_lang: None)
+        (lines, structure) = match_expr got
+        if (done.send (Highlights
+          id: j.id
+          version: j.version
+          lines: lines
+          structure: structure
+          detected_lang: detected_lang)).is_err
+          return 0
+  ((rs_compat.default_new.name "turbine-syntax").spawn _cl100).expect "syntax thread"
+  Highlighter { tx: tx, rx: rx }
+
+def Highlighter_request borrow self:Highlighter id:u64 version:u64 borrow lang:String text:String -> ()
+  self.tx.send (Job
+    id: id
+    version: version
+    lang: lang
+    path: None
+    detect: false
+    text: text)
+
+def Highlighter_request_detect borrow self:Highlighter id:u64 version:u64 path:Option[Path] text:String -> ()
+  self.tx.send (Job
+    id: id
+    version: version
+    lang: "text"
+    path: path
+    detect: true
+    text: text)
+
+def Highlighter_results borrow self:Highlighter -> Array[Highlights]
+  self.rx.try_iter
+
+# --- mod tests (rs:lib.rs:1560) ---
+test "the_parse_finds_syntax_errors"
+  (_, st) = (analyze "json" "{\n  \"a\": 1,\n  \"b\": \n}\n" (rs_compat.Duration_from_secs 2)).unwrap
+  assert (not st.errors.is_empty)
+  (_, st) = (analyze "rust" "fn main() {\n    let x = 1 +;\n}\n" (rs_compat.Duration_from_secs 2)).unwrap
+  assert (st.errors.any (fn (e) = e.0 == 1))
+  (_, st) = (analyze "rust" "fn main() {\n    let x = 1;\n}\n" (rs_compat.Duration_from_secs 2)).unwrap
+  assert st.errors.is_empty
+
+test "indent_queries_find_the_lines_that_open_blocks"
+  mut d = rs_compat.Duration_from_millis 200
+  mut cases: Array[(String, String, usize, bool)] = [("lua", "function f()\n", 0, true), ("lua", "if x then\nend\n", 0, true), ("lua", "local y = 1\n", 0, false), ("python", "def f():\n", 0, true), ("python", "x = 1\n", 0, false), ("ruby", "def foo\n", 0, true), ("ruby", "def foo\nend\n", 0, true), ("bash", "if true; then\nfi\n", 0, true), ("rust", "fn main() {\n}\n", 0, true), ("rust", "let x = 1;\n", 0, false), ("go", "func main() {\n}\n", 0, true), ("c", "int main(void) {\n}\n", 0, true), ("yaml", "key:\n  a: 1\n", 0, true), ("ruby", "cls A\n  def foo\n", 1, true), ("bash", "f() {\n  for x in a b; do\n", 1, true), ("bash", "while true; do\n", 0, true), ("python", "cls A:\n    def f(self):\n", 1, true), ("lua", "function f()\n    while x do\n", 1, true)]
+  mut wrong = []
+  for _for30 in cases
+    mut lang = _for30.0
+    mut text = _for30.1
+    mut line = _for30.2
+    mut want = _for30.3
+    mut got = opens_indent lang text line d
+    if got != Some want
+      wrong.push "$lang $text: $got"
+  assert wrong.is_empty
+  assert ((outdent_words "lua").contains "end")
+  assert ((outdent_words "ruby").contains "end")
+
+test "guesses_untitled_text"
+  assert_eq (guess "#!/usr/bin/env python3\nx = 1\n") (Some "python")
+  assert_eq (guess "{\"a\": [1, 2]}") (Some "json")
+  assert_eq (guess "def f(x):\n    return x\n\nimport os\n") (Some "python")
+  assert_eq (guess "fn main() {\n    let mut x = 1;\n}\nuse std::fmt;\n") (Some "rust")
+  assert_eq (guess "SELECT a\nFROM t\nWHERE b = 1\n") (Some "sql")
+  assert_eq (guess "# Title\n\nSome text with a [link](x).\n## More\n") (Some "markdown")
+  assert_eq (guess "hello there\nhow are you\n") None
+  assert_eq (guess "#!/usr/bin/env bensh\nls\n") (Some "bensh")
+  assert_eq (guess "#!/usr/bin/env tessh\nls\n") (Some "bensh")
+
+test "c_functions_go_by_their_names"
+  mut src = "static const char *name_of(int x) { return 0; }\nbool ready(void) { return 1; }\nstruct point { int x; };\n"
+  mut syms = (symbols "c" src (from_secs 1)).unwrap
+  mut names: Array[String] = syms.map (fn (s) = s.name)
+  assert ((names.contains "name_of" and names.contains "ready") and names.contains "point")
+  assert (not (names.contains "bool") and not (names.contains "char"))
+  mut r = (symbols "rust" "struct S;\nimpl S { fn f() {} }\n" (from_secs 1)).unwrap
+  assert (r.any (fn (s) = (s.name == "S") and (s.kind == "impl")))
+
+test "bensh_highlights_folds_outline"
+  mut src = "# tools\ndef greet name\n    print \"hi \$name\"\n    if name\n        echo yes\n\nclass Box\n    def size self\n        return 1\nls -la | grep x\n"
+  assert_eq (detect (Some (rs_compat.default_new "a.ben")) "") (Some "bensh")
+  assert_eq (detect (Some (rs_compat.default_new "a.tsh")) "") (Some "bensh")
+  assert_eq (detect None "#!/usr/bin/env bensh") (Some "bensh")
+  (lines, st) = (analyze "bensh" src (from_secs 2)).unwrap
+  mut kind = fn (line:usize, word:String)
+    mut l = (src.lines.nth line).unwrap
+    mut b = trunc_u32 (l.rs_compat.str_find word).unwrap
+    (lines[line].rev.rs_compat.str_find (fn (s, e, _) = (s <= b) and (b < e))).map (fn (x) = super.KINDS[x.2 as i64])
+  assert_eq (kind 1 "def") (Some "keyword")
+  assert_eq (kind 2 "\$name") (Some "variable")
+  assert_eq (kind 0 "tools") (Some "comment")
+  assert_eq (kind 9 "-la") (Some "attribute")
+  assert_eq st.folds [(1, 4), (3, 4), (6, 8), (7, 8)]
+  assert_eq st.defs [1, 6, 7]
+  mut syms = (symbols "bensh" src (from_secs 1)).unwrap
+  mut got: Array[_] = syms.map (fn (s) = (s.name, s.kind, s.depth))
+  assert_eq got [("greet", "function", 0), ("Box", "cls", 0), ("size", "function", 1)]
+  mut src2 = "def write_exec [path:str body:str] -> None\n  real_bin = \$raw/bin/x86_64-\$src\n  if (os.path.exists \$real_bin)\n    os.makedirs \$out/bin/\$dst exist_ok=True\n    \\make -j4\ndef recipe [{fetch}] = rec\n  inherit build\n"
+  (lines2, _) = (analyze "bensh" src2 (from_secs 2)).unwrap
+  mut kind2 = fn (line:usize, word:String)
+    mut l = (src2.lines.nth line).unwrap
+    mut b = trunc_u32 (l.rs_compat.str_find word).unwrap
+    (lines2[line].rev.rs_compat.str_find (fn (s, e, _) = (s <= b) and (b < e))).map (fn (x) = super.KINDS[x.2 as i64])
+  assert_eq (kind2 0 "write_exec") (Some "function")
+  assert_eq (kind2 0 "path") (Some "variable")
+  assert_eq (kind2 0 "str") (Some "type")
+  assert_eq (kind2 0 "None") (Some "constant")
+  assert_eq (kind2 1 "real_bin") (Some "variable")
+  assert_eq (kind2 1 "\$raw") (Some "variable")
+  assert_eq (kind2 1 "\$src") (Some "variable")
+  assert_eq (kind2 2 "os.path.exists") (Some "function")
+  assert_eq (kind2 3 "\$dst") (Some "variable")
+  assert_eq (kind2 3 "exist_ok") (Some "property")
+  assert_eq (kind2 3 "True") (Some "constant")
+  assert_eq (kind2 4 "\\make") (Some "function")
+  assert_eq (kind2 5 "= rec") (Some "operator")
+  mut rec_b = trunc_u32 ((src2.lines.nth 5).unwrap.rs_compat.str_rfind "rec").unwrap
+  assert_eq ((lines2[5].rev.rs_compat.str_find (fn (s, e, _) = (s <= rec_b) and (rec_b < e))).map (fn (x) = super.KINDS[x.2 as i64])) (Some "keyword")
+  assert_eq (kind2 6 "inherit") (Some "keyword")
+  mut src3 = "src = fetch https://example.org/\$version/\$name-\${version}-\${arch.musl}.tar.bz2\n"
+  (lines3, _) = (analyze "bensh" src3 (from_secs 2)).unwrap
+  mut kind3 = fn (needle:String)
+    mut b = trunc_u32 (src3.rs_compat.str_find needle).unwrap
+    (lines3[0].rev.rs_compat.str_find (fn (s, e, _) = (s <= b) and (b < e))).map (fn (x) = super.KINDS[x.2 as i64])
+  assert_eq (kind3 "\$version") (Some "variable")
+  assert_eq (kind3 "\$name") (Some "variable")
+  assert_eq (kind3 "version}") (Some "variable")
+  assert_eq (kind3 "arch.musl") (Some "variable")
+
+test "structure_folds_nodes_defs"
+  mut src = "fn main() {\n    let x = 1;\n    if x > 0 {\n        go();\n    }\n}\n\nfn go() {}\n"
+  (_, st) = (analyze "rust" src (from_secs 2)).unwrap
+  assert (st.folds.contains (0, 4))
+  assert (st.folds.contains (2, 3))
+  assert_eq st.defs [0, 7]
+  mut one = trunc_u32 (src.rs_compat.str_find "1").unwrap
+  mut around: Array[_] = st.nodes.filter (fn (a, b) = (a <= one) and (b > one))
+  assert (around.length >= 4)
+  mut py = "def f(a):\n    if a:\n        return 1\n    return 2\n"
+  (_, st) = (analyze "python" py (from_secs 2)).unwrap
+  assert (st.folds.contains (0, 3) and st.folds.contains (1, 2))
+
+test "rust_symbols_nest"
+  mut src = "mod m {\n    pub struct S;\n    impl S {\n        fn go(&self) {}\n    }\n}\nfn main() {}\nconst N: u8 = 1;\n"
+  mut syms = (symbols "rust" src (from_secs 1)).unwrap
+  mut got: Array[(String, String, usize, usize)] = syms.map (fn (s) = (s.name, s.kind, s.line, s.depth))
+  assert_eq got [("m", "module", 0, 0), ("S", "struct", 1, 1), ("S", "impl", 2, 1), ("go", "function", 3, 2), ("main", "function", 6, 0), ("N", "constant", 7, 0)]
+
+test "python_symbols"
+  mut src = "cls A:\n    def f(self):\n        pass\n\ndef g():\n    pass\n"
+  mut syms = (symbols "python" src (from_secs 1)).unwrap
+  mut got: Array[(String, String, usize)] = syms.map (fn (s) = (s.name, s.kind, s.depth))
+  assert_eq got [("A", "cls", 0), ("f", "function", 1), ("g", "function", 0)]
+
+# use super::*
+test "rust_keywords_strings_comments"
+  mut text = "fn main() {\n    // hi\n    let s = \"x\";\n}\n"
+  mut lines = (highlight "rust" text (rs_compat.Duration_from_secs 2)).unwrap
+  mut kinds = fn (li:usize) = lines[li].map (fn (s) = KINDS[s.2 as i64])
+  assert ((kinds 0).contains "keyword")
+  assert ((kinds 1).contains "comment")
+  assert ((kinds 2).contains "string")
+
+test "detects_languages"
+  assert_eq (detect None "def f(x):") None
+  assert_eq (guess "def f(x):\n    return x\nimport os\n") (Some "python")
+  assert_eq (detect (Some (Path_new "a/b.rs")) "").as_deref (Some "rust")
+  assert_eq (detect None "#!/usr/bin/env python3").as_deref (Some "python")
+  assert_eq (detect (Some (Path_new "Makefile")) "").as_deref (Some "make")
+  assert_eq (detect (Some (Path_new "Makefile.nes")) "").as_deref (Some "make")
+  assert_eq (detect (Some (Path_new "GNUmakefile.linux")) "").as_deref (Some "make")
+  assert_eq (detect (Some (Path_new "rules.mak")) "").as_deref (Some "make")
+  assert_eq (detect None "hello") None
+
+test "magika_detects_makefile_content"
+  mut mk = "\\n# Separate NES build\nCL65 = cl65\nCA65 = ca65\nLD65 = ld65\n\n.PHONY: all clean run\nall: dragonfall.nes\n\ndmain_nes.o: dmain_nes.c\n\t\$(CL65) -t nes -Oirs -g -c \$< -o \$@\n\nclean:\n\trm -f dmain_nes.o dragonfall.nes\n"
+  assert_eq (detect_content (Some (Path_new "build.nes")) mk).as_deref (Some "make")
+  assert_eq (detect_content (Some (Path_new "notes.txt")) mk) None
+
+test "worker_answers"
+  mut h = Highlighter_new
+  h.request 7 1 "json" "{\"a\": 1}"
+  mut start = rs_compat.now
+  while true
+    mut r = h.results
+    if let Some(r) = r.next
+      assert_eq (r.id, r.version) (7, 1)
+      assert r.lines.is_some
+      break
+    assert (start.elapsed < rs_compat.Duration_from_secs 5)
+    sleep (rs_compat.Duration_from_millis 5)
+
+# --- mod reindent_tests (rs:lib.rs:1804) ---
+# use super::*
+def re borrow lang:String borrow text:String -> String
+  mut n = (text.split "\n").count
+  mut lv = reindent_levels lang text 0 (n - 1) (rs_compat.Duration_from_secs 5)
+  (((text.split "\n").zip lv).map (fn (l, v) = match_expr v)).join "\n"
+
+test "c_reindents_by_its_blocks"
+  mut messy = "int main(void) {\nint x = 1;\n        if (x) {\nx++;\n  }\nreturn 0;\n}\n"
+  assert_eq (re "c" messy) "int main(void) {\n    int x = 1;\n    if (x) {\n        x++;\n    }\n    return 0;\n}\n"
+
+test "bodies_without_braces_step_in"
+  mut flat = "void f(void) {\nfor (int r = 0; r < 8; ++r)\nfor (int c = 0; c < 8; ++c)\nif (g[r] & c)\nput(r, c);\nif (x) return;\nwhile (y)\ny--;\n}\n"
+  assert_eq (re "c" flat) "void f(void) {\n    for (int r = 0; r < 8; ++r)\n        for (int c = 0; c < 8; ++c)\n            if (g[r] & c)\n                put(r, c);\n    if (x) return;\n    while (y)\n        y--;\n}\n"
+  mut cpp = "void f() {\nfor (char ch : s)\ndraw(ch);\nfor (auto& p : ps) {\np.go();\n}\n}\n"
+  assert_eq (re "cpp" cpp) "void f() {\n    for (char ch : s)\n        draw(ch);\n    for (auto& p : ps) {\n        p.go();\n    }\n}\n"
+
+test "rust_python_and_brackets"
+  assert_eq (re "rust" "fn f() {\nlet v = vec![\n1,\n];\n}") "fn f() {\n    let v = vec![\n        1,\n    ];\n}"
+  assert_eq (re "python" "def f():\n  if x:\n        y()\n  return 1") "def f():\n    if x:\n        y()\n    return 1"
+  assert_eq (bracket_levels "a {\nb(\nc)\n}") [Some 0, Some 1, Some 2, Some 0]
+

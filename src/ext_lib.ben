@@ -1,0 +1,256 @@
+## Auto-ported from lib.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
+import rs_compat
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+/// Turbine's extension host. Extensions are WebAssembly components made to
+/// `wit/turbine.wit` (the `extension` world), run with wasmtime on a worker
+/// thread of their own.
+/// 
+/// An extension calls the host (to read or edit a document, add a menu
+/// item, show a message) through [`HostCall`]s the editor answers on its UI
+/// thread when it next looks (`ExtHost::poll`): the extension's thread waits
+/// for the answer, the UI never waits for an extension.
+/// 
+/// Extensions live in folders: `<dir>/<name>/extension.wasm`, with an
+/// optional `README.md` whose first line describes it.
+# use std::path::{Path,PathBuf}
+# use std::sync::mpsc::{Receiver,Sender,channel}
+# use std::sync::{Arc,Mutex}
+# use wasmtime::component::{Component,HasSelf,Linker}
+# use wasmtime::{Config,Engine,Store}
+# macro bindgen!(...)
+# use turbine::ext::types::{MenuItem,Position,Range}
+/// What an extension asks of the editor.
+pub enum Request
+  Log(String)
+  Status(String)
+  ActiveDocument
+  DocumentText(u32)
+  DocumentPath(u32)
+  DocumentLanguage(u32)
+  # Replace a range (lines and columns in chars) with text.
+  Edit { doc: u32, start: (u32, u32), r_end: (u32, u32), text: String }
+  Cursor(u32)
+  AddMenuItem { menu: String, label: String, shortcut: Option[String], command: String }
+  BindKey { chord: String, command: String, when: Option[String] }
+  RunCommand { command: String, args: String }
+  Setting(String)
+  # Not a request: a command the editor asked the extension to run has
+  # finished (or the extension failed to load: `command` empty).
+  Finished { command: String, result: Result[String, String] }
+
+/// The editor's answer.
+pub enum Answer
+  None
+  Doc(Option[u32])
+  Text(String)
+  MaybeText(Option[String])
+  Pos(u32, u32)
+  Result(Result[String, String])
+
+/// One call from an extension, to answer with `reply`.
+pub struct HostCall
+  # The extension's name.
+  ext: String
+  request: Request
+  reply: Option[Sender[Answer]]
+
+# --- impl HostCall (rs:lib.rs:66) ---
+def HostCall_reply self:HostCall a:Answer -> ()
+  if let Some(r) = self.reply
+    r.send a
+
+/// An installed extension, as found.
+@derive(Eq, Debug)
+pub struct ExtInfo
+  name: String
+  description: String
+  path: Path
+  # Why it didn't load.
+  error: Option[String]
+  loaded: bool
+
+def ExtInfo_default -> ExtInfo
+  ExtInfo
+    name: ""
+    description: ""
+    path: ""
+    error: None
+    loaded: false
+
+/// The per-instance state the generated bindings call into.
+struct HostState
+  ext: String
+  tx: Sender[HostCall]
+
+# --- impl HostState (rs:lib.rs:92) ---
+def HostState_ask borrow self:HostState request:Request -> Answer
+  (rtx, rrx) = channel
+  if (self.tx.send (HostCall { ext: self.ext, request: request, reply: (Some rtx) })).is_err
+    return Answer.None
+  rrx.recv ?? Answer.None
+
+def HostState_tell borrow self:HostState request:Request -> ()
+  self.tx.send (HostCall { ext: self.ext, request: request, reply: None })
+
+impl Host for HostState
+
+impl Host for HostState
+  def log inout self message:String -> ()
+    self.tell (Request.Log message)
+  def status inout self message:String -> ()
+    self.tell (Request.Status message)
+  def active_document inout self -> Option[u32]
+    _m0 = self.ask Request.ActiveDocument
+    match _m0
+      Answer.Doc(d) -> d
+      _ -> None
+  def document_text inout self doc:u32 -> String
+    _m1 = self.ask (Request.DocumentText doc)
+    match _m1
+      Answer.Text(t) -> t
+      _ -> ""
+  def document_path inout self doc:u32 -> Option[String]
+    _m2 = self.ask (Request.DocumentPath doc)
+    match _m2
+      Answer.MaybeText(t) -> t
+      _ -> None
+  def document_language inout self doc:u32 -> Option[String]
+    _m3 = self.ask (Request.DocumentLanguage doc)
+    match _m3
+      Answer.MaybeText(t) -> t
+      _ -> None
+  def edit inout self doc:u32 at:Range text:String -> ()
+    self.ask (Request.Edit
+      doc: doc
+      start: (at.start.line, at.start.column)
+      r_end: (at.r_end.line, at.r_end.column)
+      text: text)
+  def cursor inout self doc:u32 -> Position
+    _m4 = self.ask (Request.Cursor doc)
+    match _m4
+      Answer.Pos(line, column) -> Position { line: line, column: column }
+      _ -> Position { line: 0, column: 0 }
+  def add_menu_item inout self menu_path:String item:MenuItem -> ()
+    self.tell (Request.AddMenuItem
+      menu: menu_path
+      label: item.label
+      shortcut: item.shortcut
+      command: item.command)
+  def bind_key inout self chord:String command:String when:Option[String] -> ()
+    self.tell (Request.BindKey { chord: chord, command: command, when: when })
+  def run_command inout self command:String args:String -> Result[String, String]
+    _m5 = self.ask (Request.RunCommand { command: command, args: args })
+    match _m5
+      Answer.Result(r) -> r
+      _ -> Err "no answer"
+  def setting inout self key:String -> Option[String]
+    _m6 = self.ask (Request.Setting key)
+    match _m6
+      Answer.MaybeText(t) -> t
+      _ -> None
+
+/// Work for the extensions' thread.
+enum Job
+  Run { ext: String, command: String, args: String }
+
+/// The running extensions.
+pub struct ExtHost
+  calls: Receiver[HostCall]
+  jobs: Sender[Job]
+  infos: Array[ExtInfo]
+
+/// Turn a core WebAssembly module built with wit-bindgen (for
+/// wasm32-unknown-unknown) into a component Turbine can load.
+pub def pack borrow core:Array[u8] -> Result[Array[u8]]
+  ((wit_component_ComponentEncoder_default.module core)?.validate true).encode
+
+/// The extensions in these folders (each `<name>/extension.wasm`).
+pub def find borrow dirs:Array[Path] -> Array[ExtInfo]
+  mut out = []
+  for d in dirs
+    _opt7 = read_dir d
+    if _opt7.is_none
+      continue
+    mut rd = _opt7.unwrap
+    mut entries: Array[_] = rd.flatten
+    entries.sort_by_key (fn (e) = e.file_name)
+    for e in entries
+      mut wasm = e.path.join "extension.wasm"
+      if not wasm.is_file
+        continue
+      mut description = ((read_to_string (e.path.join "README.md")).ok.and_then (fn (t) = (t.lines.map (fn (l) = (l.trim_start_matches "#").trim)).rs_compat.str_find (fn (l) = not l.is_empty))).unwrap_or_default
+      out.push (ExtInfo
+        name: e.file_name.to_string_lossy.into_owned
+        description: description
+        path: wasm
+        error: None
+        loaded: false)
+  out
+
+# --- impl ExtHost (rs:lib.rs:208) ---
+def ExtHost_start dirs:Array[Path] -> ExtHost
+  (ctx, calls) = channel
+  (jobs, jrx) = channel
+  mut infos = rs_compat.mutex_new []
+  mut shared = infos
+  _cl100 = fn ()
+    mut config = Config_new
+    config.wasm_component_model true
+    mut engine = match_expr (Engine_new config)
+    mut linker: Linker[HostState] = Linker_new engine
+    if let Err(e) = Extension_add_to_linker linker (fn (s) = s)
+      ctx.send (HostCall { ext: "", request: (Request.Finished { command: "", result: (Err e) }), reply: None })
+      return 0
+    mut running: Array[(String, Store[HostState], Extension)] = []
+    mut found = find dirs
+    shared.lock.unwrap = found
+    for info in found
+      mut loaded = load engine linker info.path info.name ctx
+      mut list = shared.lock.unwrap
+      mut entry = (list.iter_mut.rs_compat.str_find (fn (i) = i.path == info.path)).unwrap
+      _m8 = loaded
+      match _m8
+        Ok ->
+          mut r = _m8.unwrap
+          entry.loaded = true
+          running.push r
+        Err ->
+          mut e = _m8.unwrap
+          entry.error = Some "$e"
+          ctx.send (HostCall { ext: info.name, request: (Request.Finished { command: "", result: (Err "$e") }), reply: None })
+    while let Ok(job) = jrx.recv
+      _m9 = job
+      match _m9
+        Job.Run(ext, command, args) ->
+          mut result = 0
+          )
+          if true
+            Some (_, store, inst)
+            =>
+            (inst.call_run store command args).unwrap_or_else (fn (e) = Err "the extension failed: $e")
+            ,
+            None
+            =>
+            Err "no extension $ext"
+            ,
+          ctx.send (HostCall { ext: ext, request: (Request.Finished { command: command, result: result }), reply: None })
+  ((rs_compat.default_new.name "turbine-ext").spawn _cl100).expect "extension thread"
+  ExtHost { calls: calls, jobs: jobs, infos: infos }
+
+def ExtHost_poll borrow self:ExtHost -> Array[HostCall]
+  self.calls.try_iter
+
+def ExtHost_run borrow self:ExtHost borrow ext:String borrow command:String borrow args:String -> ()
+  self.jobs.send (Job.Run { ext: ext, command: command, args: args })
+
+def ExtHost_list borrow self:ExtHost -> Array[ExtInfo]
+  self.infos.lock.unwrap
+
+def load borrow engine:Engine borrow linker:Linker[HostState] borrow path:Path borrow name:String tx:Sender[HostCall] -> Result[(String, Store[HostState], Extension)]
+  mut component = (Component_from_file engine path)?
+  mut store = Store_new engine (HostState { ext: name, tx: tx })
+  mut inst = (Extension_instantiate store component linker)?
+  (inst.call_activate store)?
+  Ok (name, store, inst)
+

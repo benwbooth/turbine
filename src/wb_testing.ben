@@ -1,0 +1,911 @@
+## Auto-ported from testing.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
+import rs_compat
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+/// The Testing view (VS Code's Test Explorer). The project's tests are
+/// found by reading its files: Rust's #[test]s, pytest's test_ functions,
+/// Go's TestXxx and Jest/Vitest's test() and it(). They're shown file by
+/// file with how each last went.
+/// 
+/// Tests run all together, one file's, one test, only the failed ones, or
+/// the last run again; one can be debugged. Runs go off the UI thread and
+/// their output is read line by line as it comes, into the Output window.
+/// Each test in an editor gets "▶ Run Test | ⚙ Debug Test" above it, and
+/// a failure's message shows as a lens over the line that failed.
+/// 
+/// Keys (VS Code's): Ctrl+; then A (all), C (at the cursor), Ctrl+C (debug
+/// at the cursor), F (failed), L (last run again), Ctrl+O (output). In the
+/// view: Enter goes to a test, R runs, D debugs, O shows the output.
+/// 
+/// This file finds tests, runs them and reads what the runners say; ui.rs
+/// is the view and the editors' side.
+# use super::*
+# use std::process::Stdio
+# use std::sync::atomic::{AtomicBool,AtomicU32,Ordering}
+# use std::sync::mpsc::Sender
+# use std::sync::{Arc,LazyLock}
+# use turbine_ui::list::Row
+# mod ui
+/// Files read looking for tests, and folders looked in, at most.
+# rs:testing.rs:29
+def MAX_FILES -> usize
+  20000
+# rs:testing.rs:30
+def MAX_DIRS -> usize
+  20000
+enum Lang
+  Rust
+  Python
+  Go
+  Js
+
+enum Status
+  NotRun
+  Queued
+  Running
+  Passed
+  Failed
+  Skipped
+
+# --- impl Status (rs:testing.rs:50) ---
+def Status_mark self:Status -> String
+  _m0 = self
+  match _m0
+    Status.NotRun -> "○"
+    Status.Queued -> "◌"
+    Status.Running -> "⟳"
+    Status.Passed -> "✓"
+    Status.Failed -> "✗"
+    Status.Skipped -> "–"
+
+def Status_colour self:Status -> Option[Color]
+  _m1 = self
+  match _m1
+    Status.Passed -> Some vga.LIGHT_GREEN
+    Status.Failed -> Some vga.LIGHT_RED
+    Status.Running -> Some vga.YELLOW
+    Status.NotRun -> None
+
+def Status_combine a:Status b:Status -> Status
+  mut rank = fn (s) = match_expr s
+  if rank a >= rank b
+    a
+  else
+    b
+
+/// How a test is run: the tests of one group run with one command.
+enum Group
+  # A Cargo package's target: the package's folder and name, and which
+  # target (--lib, --test x, --bin x).
+  Cargo { dir: Path, pkg: String, sel: Array[String] }
+  # pytest, from its root folder.
+  Pytest { root: Path }
+  # A Go package: the module's folder, the package ("./x"), and its
+  # import path (as `go test -json` names it).
+  Go { root: Path, pkg: String, r_import: String }
+  # Jest or Vitest, one file, from its package's folder.
+  Js { dir: Path, runner: String, file: Path }
+
+# --- impl Group (rs:testing.rs:98) ---
+def Group_cwd borrow self:Group -> Path
+  _m2 = self
+  match _m2
+    Group.Cargo(dir) -> dir
+    Group.Pytest(root) -> root
+    Group.Go(root, pkg) -> root.join pkg
+    Group.Js(dir) -> dir
+
+@derive(Debug)
+struct Test
+  lang: Lang
+  group: Group
+  file: Path
+  # The line it's on (from 0).
+  line: usize
+  # Its name as shown.
+  name: String
+  # Its name as the runner knows it: a Rust path, a pytest node id,
+  # Go's TestXxx, Jest's full title.
+  full: String
+  status: Status
+  # Why it failed, and where (a line from 0).
+  message: Option[String]
+  at: Option[(Path, usize)]
+  output: String
+
+# --- impl Test (rs:testing.rs:129) ---
+def Test_new lang:Lang group:Group borrow file:Path line:usize name:String full:String -> Test
+  Test
+    lang: lang
+    group: group
+    file: file.to_path_buf
+    line: line
+    name: name
+    full: full
+    status: Status.NotRun
+    message: None
+    at: None
+    output: ""
+
+def Test_same borrow self:Test borrow o:Test -> bool
+  (self.file == o.file) and (self.full == o.full)
+
+/// A command that runs some tests.
+@derive(Debug)
+struct Job
+  group: Group
+  cmd: Array[String]
+  cwd: Path
+  # Jest/Vitest's report, written here.
+  report: Option[Path]
+  # The tests it runs (their runner's names).
+  tests: Array[String]
+
+enum Ev
+  Start(usize)
+  Line(usize, String)
+  Report(usize, String)
+  Done(usize, Result[bool, String])
+
+/// What's being read from a job's output just now.
+struct Parse
+  # A failure's section (Rust's "---- x stdout ----", pytest's "___ x ___").
+  section: Option[String]
+  buf: String
+  # Output not about any one test (a build failing).
+  loose: String
+
+def Parse_default -> Parse
+  Parse
+    section: None
+    buf: ""
+    loose: ""
+
+struct Run
+  jobs: Array[Job]
+  rx: Receiver[Ev]
+  cancel: AtomicBool
+  pid: AtomicU32
+  parse: Parse
+  started: Instant
+
+enum RowRef
+  File(Path)
+  Test(usize)
+
+struct Testing
+  tests: Array[Test]
+  list: ListView
+  rows: Array[RowRef]
+  folded: Array[Path]
+  # The folder the tests were looked for in, and a look under way.
+  root: Option[Array[Path]]
+  finding: Option[Receiver[Array[Test]]]
+  # Stops the look under way (the folders changed).
+  cancel: AtomicBool
+  # A file saved (or Refresh): look again, a moment on.
+  stale: Option[Instant]
+  run: Option[Run]
+  # The last run's tests, for Run Last again.
+  last: Array[(Path, String)]
+  # The list as last shown (not set again for nothing).
+  shown: Array[Row]
+  # What each editor's test lenses were made from, as last shown.
+  lens_sig: Map[u32, u64]
+
+# --- impl Testing (rs:testing.rs:204) ---
+def Testing_busy borrow self:Testing -> bool
+  (self.finding.is_some or self.run.is_some) or self.stale.is_some
+
+def Testing_running borrow self:Testing -> bool
+  self.run.is_some
+
+def Testing_counts borrow self:Testing -> (usize, usize, usize)
+  mut n = fn (s:Status) = (self.tests.filter (fn (t) = t.status == s)).count
+  (n Status.Passed, n Status.Failed, n Status.NotRun)
+
+def Testing_file_saved inout self:Testing borrow p:Path -> ()
+  mut could = rs_compat.matches_pat (p.extension.and_then (fn (e) = e.to_str))
+  if could and self.root.as_ref.is_some_and (fn (rs) = rs.any (fn (r) = p.starts_with r))
+    self.stale = Some rs_compat.now
+
+def Testing_in_file borrow self:Testing borrow p:Path -> Iterator[(usize, Test)]
+
+/// Folders never looked in.
+def skip_dir borrow name:String -> bool
+  name.starts_with "." or rs_compat.matches_pat name
+
+/// Every test under a folder.
+/// Every test in the workspace's folders, folder by folder.
+def discover borrow roots:Array[Path] borrow cancel:AtomicBool -> Array[Test]
+  roots.flat_map (fn (r) = discover_in r cancel)
+
+def discover_in borrow root:Path borrow cancel:AtomicBool -> Array[Test]
+  mut files = []
+  mut dirs = [root.to_path_buf]
+  mut seen = 0
+  while let Some(d) = dirs.pop
+    seen += 1
+    if (seen > MAX_DIRS) or cancel.load 0
+      break
+    _opt3 = turbine_host_fs_read_dir d
+    if _opt3.is_none
+      continue
+    mut rd = _opt3.unwrap
+    for e in rd
+      mut name = e.name
+      if e.meta.is_dir
+        if not (skip_dir name) and not e.meta.is_symlink
+          dirs.push e.path
+      elif e.meta.is_file and wanted name
+        files.push e.path
+        if files.length >= MAX_FILES
+          break
+  files.sort
+  mut ctx = Ctx { root: root.to_path_buf }
+  mut out = []
+  for f in files
+    _opt4 = turbine_host_fs_read_to_string f
+    if _opt4.is_none
+      continue
+    mut text = _opt4.unwrap
+    out.extend (tests_in f text ctx)
+  out
+
+def wanted borrow name:String -> bool
+  ((name.ends_with ".rs" or (name.ends_with ".py" and (name.starts_with "test_" or name.ends_with "_test.py"))) or name.ends_with "_test.go") or js_test_file name
+
+def js_test_file borrow name:String -> bool
+  # rs:testing.rs:282
+  RE = LazyLock_new (fn () = (regex_Regex_new r"\.(test|spec)\.(m?[jt]sx?|cjs)$").unwrap)
+  RE.is_match name
+
+/// What's been learned about folders (their Cargo.toml, go.mod, ...).
+struct Ctx
+  root: Path
+  cargo: Map[Path, Option[(Path, String)]]
+  gomod: Map[Path, Option[(Path, String)]]
+  pkgjson: Map[Path, Option[(Path, Option[String])]]
+  pyroot: Map[Path, Path]
+
+/// The nearest folder (up to the root) with a file `name` that `read`
+/// makes something of; remembered for each folder asked about.
+def nearest[T] inout cache:Map[Path, Option[(Path, T)]] borrow root:Path borrow dir:Path borrow name:String read:Any -> Option[(Path, T)]
+  if let Some(v) = cache.get dir
+    return v
+  mut found = None
+  for d in dir.ancestors
+    if let Some(v) = (turbine_host_fs_read_to_string (d.join name)).ok.and_then (fn (t) = read t)
+      found = Some (d.to_path_buf, v)
+      break
+    if (d == root) or not (d.starts_with root)
+      break
+  cache.insert dir.to_path_buf found
+  found
+
+/// The tests in one file.
+def tests_in borrow f:Path borrow text:String inout ctx:Ctx -> Array[Test]
+  mut name = (f.file_name.and_then (fn (n) = n.to_str)) ?? ""
+  mut dir = (f.parent ?? Path_new ".").to_path_buf
+  mut root = ctx.root
+  if name.ends_with ".rs"
+    if not (text.contains "test")
+      return []
+    _opt5 = nearest ctx.cargo root dir "Cargo.toml" fn (t)
+      v: Table = t.parse.ok?
+      ((v.get "package")?.get "name")?.map String_from
+    if _opt5.is_none
+      return []
+    _tu6 = _opt5.unwrap
+    mut pdir = _tu6[0]
+    mut pkg = _tu6[1]
+    _opt7 = rust_target pdir pkg f
+    if _opt7.is_none
+      return []
+    _tu8 = _opt7.unwrap
+    mut mods = _tu8[0]
+    mut sel = _tu8[1]
+    return (rust_scan text).map fn (line, inner, n)
+      mut full = ((mods.chain inner).chain (once n)).join "::"
+      Test_new Lang.Rust (Group.Cargo { dir: pdir, pkg: pkg, sel: sel }) f line n full
+  if name.ends_with ".py"
+    _cl100 = fn ()
+      for d in dir.ancestors
+        if ["pytest.ini", "pyproject.toml", "setup.cfg", "tox.ini", "setup.py"].any (fn (n) = turbine_host_fs_exists (d.join n))
+          return d.to_path_buf
+        if (d == root) or not (d.starts_with root)
+          break
+      root
+    mut proot = ((ctx.pyroot.entry dir).or_insert_with _cl100)
+    mut rel = ((f.rs_compat.str_strip_prefix proot) ?? f).to_string_lossy.replace ["\\", "/"]
+    return (py_scan text).map fn (line, cls, n)
+      (full, shown) = match_expr cls
+      Test_new Lang.Python (Group.Pytest { root: proot }) f line shown full
+  if name.ends_with "_test.go"
+    _opt9 = nearest ctx.gomod root dir "go.mod" (fn (t) = t.lines.find_map (fn (l) = (l.trim.rs_compat.str_strip_prefix "module ").map (fn (m) = m.trim.trim_matches "\"")))
+    if _opt9.is_none
+      return []
+    _tu10 = _opt9.unwrap
+    mut mroot = _tu10[0]
+    mut module = _tu10[1]
+    mut rel = ((dir.rs_compat.str_strip_prefix mroot) ?? Path_new "").to_string_lossy.replace ["\\", "/"]
+    (pkg, r_import) = rs_compat.if_else rel.is_empty (".", module) ("./$rel", "$module/$rel")
+    return (go_scan text).map (fn (line, n) = Test_new Lang.Go (Group.Go { root: mroot, pkg: pkg, r_import: r_import }) f line n n)
+  if js_test_file name
+    mut runner = fn (t:String) = Some (rs_compat.if_else (t.contains "vitest") (Some "vitest") (rs_compat.if_else (t.contains "jest") (Some "jest") None))
+    _opt11 = nearest ctx.pkgjson root dir "package.json" runner
+    if _opt11.is_none
+      return []
+    _tu12 = _opt11.unwrap
+    mut pdir = _tu12[0]
+    return (js_scan text).map (fn (line, n, full) = Test_new Lang.Js (Group.Js { dir: pdir, runner: runner, file: f.to_path_buf }) f line n full)
+  []
+
+/// A Rust file's module path in its crate, and the Cargo target it's in.
+def rust_target borrow pdir:Path borrow pkg:String borrow f:Path -> Option[(Array[String], Array[String])]
+  mut rel = (f.rs_compat.str_strip_prefix pdir).ok?
+  mut parts: Array[String] = rel.map (fn (s) = s.to_string_lossy.into_owned)
+  mut stem = fn (s:String) = s.trim_end_matches ".rs"
+  _m13 = parts.first.map String_as_str
+  match _m13
+    Some ->
+      if parts.length == 2
+        Some ([], ["--test", stem parts[1]])
+    Some ->
+      if (parts.length == 3) and (parts[2] == "main.rs")
+        Some ([], ["--test", parts[1]])
+    Some ->
+      if (parts.length >= 3) and (parts[1] == "bin")
+        mut bin = rs_compat.if_else (parts.length == 3) (stem parts[2]) parts[2]
+        Some ([], ["--bin", bin])
+    Some ->
+      mut n = parts.length
+      mut mods: Array[String] = (parts[rs_compat.range_from 1].enumerate.filter (fn (k, p) = not (((k + 2) == n) and rs_compat.matches_pat p))).map (fn (_, p) = stem p)
+      mut lib = turbine_host_fs_exists (pdir.join "src/lib.rs")
+      mut sel = rs_compat.if_else (lib and (rel != Path_new "src/main.rs")) ["--lib"] ["--bin", pkg]
+      Some (mods, sel)
+    _ -> None
+
+/// Rust source with comments and the insides of strings and characters
+/// blanked (lines kept), so braces and words in them don't count.
+def rust_clean borrow text:String -> String
+  mut c: Array[String] = text.rs_compat.str_chars
+  mut out = String_with_capacity text.length
+  mut blank = fn (out_in:String, ch:String) = out.push (rs_compat.if_else (ch == "\n") "\n" " ")
+  mut i = 0
+  while i < c.length
+    mut ch = c[i]
+    mut next = c.get (i + 1)
+    if (ch == "/") and (next == Some "/")
+      while (i < c.length) and (c[i] != "\n")
+        out.push " "
+        i += 1
+      continue
+    if (ch == "/") and (next == Some "*")
+      mut depth = 0
+      while i < c.length
+        if (c[i] == "/") and (c.get (i + 1) == Some "*")
+          depth += 1
+          out += "  "
+          i += 2
+        elif (c[i] == "*") and (c.get (i + 1) == Some "/")
+          depth -= 1
+          out += "  "
+          i += 2
+          if depth == 0
+            break
+        else
+          blank out c[i]
+          i += 1
+      continue
+    if ((ch == "r") or ((ch == "b") and (next == Some "r"))) and ((i == 0) or not (c[i - 1].is_alphanumeric or (c[i - 1] == "_")))
+      mut j = i + rs_compat.if_else (ch == "b") 2 1
+      mut hashes = 0
+      while c.get j == Some "#"
+        hashes += 1
+        j += 1
+      if c.get j == Some "\""
+        out += " ".rs_compat.str_repeat ((j - i) + 1)
+        i = j + 1
+        while i < c.length
+          if (c[i] == "\"") and (0..hashes).all (fn (h) = c.get ((i + 1) + h) == Some "#")
+            out += " ".rs_compat.str_repeat (hashes + 1)
+            i += hashes + 1
+            break
+          blank out c[i]
+          i += 1
+        continue
+    if ch == "\""
+      out.push " "
+      i += 1
+      while i < c.length
+        if c[i] == "\\"
+          out.push " "
+          if let Some(n) = c.get (i + 1)
+            blank out n
+          i += 2
+          continue
+        if c[i] == "\""
+          out.push " "
+          i += 1
+          break
+        blank out c[i]
+        i += 1
+      continue
+    if ch == "'"
+      mut len = rs_compat.if_else (next == Some "\\") (((c.get (rs_compat.range_from (i + 2))).and_then (fn (r) = (r.skip 1).position (fn (x) = x == "'"))).map (fn (p) = p + 4)) (rs_compat.if_else (c.get (i + 2) == Some "'") (Some 3) None)
+      if let Some(n) = len.filter (fn (n) = (n <= 12) and ((i + n) <= c.length))
+        out += " ".rs_compat.str_repeat n
+        i += n
+        continue
+    out.push ch
+    i += 1
+  out
+
+/// A Rust file's tests: (line, the modules they're in inside the file, name).
+def rust_scan borrow text:String -> Array[(usize, Array[String], String)]
+  # rs:testing.rs:526
+  FN = LazyLock_new (fn () = (regex_Regex_new r"(?:^|\s)fn\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap)
+  # rs:testing.rs:527
+  MOD = LazyLock_new (fn () = (regex_Regex_new r"^(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{").unwrap)
+  mut clean = rust_clean text
+  mut out = []
+  mut depth = 0
+  mut mods: Array[(String, i32)] = []
+  mut pending = false
+  for _for14 in clean.lines.enumerate
+    mut i = _for14.0
+    mut line = _for14.1
+    mut t = line.trim
+    mut rest = t
+    while let Some(a) = rest.rs_compat.str_strip_prefix "#["
+      mut r_end = (a.rs_compat.str_find "]") ?? a.length
+      mut path = ((a[0:r_end].split "(").next ?? "").trim
+      if path.ends_with "test" or (path == "test_case")
+        pending = true
+      rest = ((a.get (rs_compat.range_from (r_end + 1))) ?? "").trim_start
+    if pending
+      if let Some(m) = FN.captures rest
+        out.push (i, mods.map (fn (m) = m.0), m[1])
+        pending = false
+      elif not rest.is_empty
+        pending = false
+    if let Some(m) = MOD.captures t
+      mods.push (m[1], depth)
+    for ch in line.rs_compat.str_chars
+      if ch == "{"
+        depth += 1
+      elif ch == "}"
+        depth -= 1
+        while mods.last.is_some_and (fn (_, d) = depth <= d)
+          mods.pop
+  out
+
+/// A Python file's tests: (line, cls, name).
+def py_scan borrow text:String -> Array[(usize, Option[String], String)]
+  # rs:testing.rs:572
+  DEF = LazyLock_new (fn () = (regex_Regex_new r"^(\s*)(?:async\s+)?def\s+(test\w*)\s*\(").unwrap)
+  # rs:testing.rs:573
+  ANYDEF = LazyLock_new (fn () = (regex_Regex_new r"^(\s*)(?:async\s+)?def\s").unwrap)
+  # rs:testing.rs:574
+  CLASS = LazyLock_new (fn () = (regex_Regex_new r"^cls\s+(\w+)").unwrap)
+  mut out = []
+  mut cls: Option[String] = None
+  mut method_indent: Option[usize] = None
+  for _for15 in text.lines.enumerate
+    mut i = _for15.0
+    mut line = _for15.1
+    mut t = line.trim
+    if t.is_empty or t.starts_with "#"
+      continue
+    mut indent = line.length - line.trim_start.length
+    if indent == 0
+      if let Some(m) = CLASS.captures line
+        cls = (m[1].starts_with "Test").then (fn () = m[1])
+        method_indent = None
+        continue
+      if not (t.starts_with "@") and not (t.starts_with ")")
+        cls = None
+    _opt16 = ANYDEF.captures line
+    if _opt16.is_none
+      continue
+    mut d = _opt16.unwrap
+    mut ind = d[1].length
+    if (cls.is_some and (ind > 0)) and method_indent.is_none
+      method_indent = Some ind
+    _opt17 = DEF.captures line
+    if _opt17.is_none
+      continue
+    mut m = _opt17.unwrap
+    if ind == 0
+      out.push (i, None, m[2])
+    elif let Some(c) = cls
+      if Some ind == method_indent
+        out.push (i, Some c, m[2])
+  out
+
+/// A Go file's tests: (line, name).
+def go_scan borrow text:String -> Array[(usize, String)]
+  # rs:testing.rs:613
+  RE = LazyLock_new (fn () = (regex_Regex_new r"^func\s+(Test\w*)\s*\(\s*\w+\s+\*testing\.T\s*\)").unwrap)
+  text.lines.enumerate |> filter_map fn (i, l)
+    mut n = (RE.captures l)?[1]
+    (n[rs_compat.range_from 4].rs_compat.str_chars.next.is_none_or (fn (c) = not c.is_lowercase)).then_some (i, n)
+
+/// A Jest/Vitest file's tests: (line, title, full title with its describes).
+def js_scan borrow text:String -> Array[(usize, String, String)]
+  # rs:testing.rs:626
+  RE = LazyLock_new (fn () = (regex_Regex_new "^(\\s*)(describe|test|it)(?:\\.(?:only|skip|concurrent|todo))?\\s*\\(\\s*(?:'((?:\\\\.|[^'\\\\])*)'|\"((?:\\\\.|[^\"\\\\])*)\"|`((?:\\\\.|[^`\\\\])*)`)").unwrap)
+  mut out = []
+  mut stack: Array[(usize, String)] = []
+  for _for18 in text.lines.enumerate
+    mut i = _for18.0
+    mut line = _for18.1
+    _opt19 = RE.captures line
+    if _opt19.is_none
+      continue
+    mut m = _opt19.unwrap
+    mut indent = m[1].length
+    mut title = ((((m.get 3).r_or (m.get 4)).r_or (m.get 5)).map (fn (x) = (x.replace ["\\'", "'"]).replace ["\\\"", "\""])).unwrap_or_default
+    while stack.last.is_some_and (fn (d, _) = d >= indent)
+      stack.pop
+    if m[2] == "describe"
+      stack.push (indent, title)
+    else
+      mut full = ((stack.map (fn (s) = s.1)).chain (once title)).join " "
+      out.push (i, title, full)
+  out
+
+/// The commands that run these tests (indexes into `tests`), a group at a
+/// time; a whole group's run without naming its tests.
+def jobs_for borrow tests:Array[Test] borrow which:Array[usize] borrow python:dyn Fn -> ()
+
+# macro vec!(...)
+# macro if!(...)
+# macro vec!(...)
+# macro if!(...)
+# macro if!(...)
+# macro format!(...)
+# macro format!(...)
+# macro if!(...)
+# macro format!(...)
+/// Run the jobs one after another (on a thread of their own), telling how
+/// they go: each line of output as it comes.
+def run_jobs jobs:Array[Job] tx:Sender[Ev] cancel:AtomicBool pid:AtomicU32 -> ()
+  for _for20 in jobs.enumerate
+    mut k = _for20.0
+    mut j = _for20.1
+    if cancel.load 0
+      tx.send (Ev.Done k (Ok false))
+      continue
+    tx.send (Ev.Start k)
+    mut cmd = ((((((turbine_host_command j.cmd[0]).args j.cmd[rs_compat.range_from 1]).current_dir j.cwd).env "CARGO_TERM_COLOR" "never").env "NO_COLOR" "1").env "FORCE_COLOR" "0").build
+    ((cmd.stdin Stdio_null).stdout Stdio_piped).stderr Stdio_piped
+    if true
+      cmd.process_group 0
+    mut child = match_expr cmd.spawn
+    pid.store child.id 0
+    mut streams: Array[dyn Read] = [child.stdout.take.map (fn (s) = s as dyn Read), child.stderr.take.map (fn (s) = s as dyn Read)].flatten
+    mut readers: Array[_] = streams.map fn (r)
+      mut tx = tx
+      spawn fn ()
+        for line in (rs_compat.default_new r).lines
+          _opt21 = line
+          if _opt21.is_none
+            break
+          mut l = _opt21.unwrap
+          tx.send (Ev.Line k l)
+    for r in readers
+      r.join
+    mut status = child.wait
+    pid.store 0 0
+    if let Some(p) = j.report
+      if let Ok(t) = turbine_host_fs_read_to_string p
+        tx.send (Ev.Report k t)
+      turbine_host_fs_remove_file p
+    tx.send (Ev.Done k ((status.map (fn (s) = s.success)).map_err (fn (e) = e)))
+
+/// A runner's verdict on one test, from its output.
+@derive(Eq, Debug)
+struct Verdict
+  full: String
+  status: Status
+  message: Option[String]
+  # Where it failed: a path as the runner wrote it, and a line (from 1).
+  at: Option[(String, usize)]
+  output: Option[String]
+
+# --- impl Verdict (rs:testing.rs:782) ---
+def Verdict_new borrow full:String status:Status -> Verdict
+  Verdict
+    full: full
+    status: status
+    message: None
+    at: None
+    output: None
+
+/// A failure's place in Rust's panic line ("panicked at src/a.rs:3:5:",
+/// or the older "panicked at 'msg', src/a.rs:3:5"), and the message.
+def rust_panic borrow text:String -> (Option[String], Option[(String, usize)])
+  # rs:testing.rs:791
+  NEW = LazyLock_new (fn () = (regex_Regex_new r"panicked at ([^\s:]+):(\d+):\d+:?\s*$").unwrap)
+  # rs:testing.rs:792
+  OLD = LazyLock_new (fn () = (regex_Regex_new r"panicked at '(.*)', ([^\s:]+):(\d+):\d+").unwrap)
+  mut lines: Array[String] = text.lines
+  for _for22 in lines.enumerate
+    mut k = _for22.0
+    mut l = _for22.1
+    if let Some(m) = NEW.captures l
+      mut msg: Array[String] = lines[rs_compat.range_from (k + 1)].take_while (fn (x) = not (x.starts_with "note:") and not x.trim.is_empty)
+      return ((Some (msg.join "\n")).filter (fn (s) = not s.is_empty), Some (m[1], m[2].parse ?? 1))
+    if let Some(m) = OLD.captures l
+      return (Some m[1], Some (m[2], m[3].parse ?? 1))
+  (None, None)
+
+/// One line of libtest's output.
+def parse_rust inout p:Parse borrow line:String inout out:Array[Verdict] -> ()
+  # rs:testing.rs:808
+  RES = LazyLock_new (fn () = (regex_Regex_new r"^test (\S+)(?: - should panic)? \.\.\. (ok|FAILED|ignored(?:, .*)?)$").unwrap)
+  # rs:testing.rs:809
+  SEC = LazyLock_new (fn () = (regex_Regex_new r"^---- (\S+) std(?:out|err) ----$").unwrap)
+  if let Some(m) = SEC.captures line
+    flush_rust p out
+    p.section = Some m[1]
+    return 0
+  if p.section.is_some
+    if (line == "failures:") or line.starts_with "test result:"
+      flush_rust p out
+    else
+      p.buf += line
+      p.buf.push "\n"
+      return 0
+  if let Some(m) = RES.captures line
+    mut st = match_expr m[2]
+    out.push (Verdict_new m[1] st)
+    return 0
+  if (not (line.starts_with "test ") and not (line.starts_with "running ")) and not line.trim.is_empty
+    p.loose += line
+    p.loose.push "\n"
+
+def flush_rust inout p:Parse inout out:Array[Verdict] -> ()
+  _opt23 = p.section.take
+  if _opt23.is_none
+    return 0
+  mut name = _opt23.unwrap
+  mut text = take p.buf
+  (message, at) = rust_panic text
+  out.push (Verdict
+    full: name
+    status: Status.Failed
+    message: message
+    at: at
+    output: (Some text.trim))
+
+/// One line of pytest's (-rA --tb=short -q) output.
+def parse_pytest inout p:Parse borrow line:String inout out:Array[Verdict] -> ()
+  # rs:testing.rs:848
+  SEC = LazyLock_new (fn () = (regex_Regex_new r"^_{3,} (\S.*?) _{3,}$").unwrap)
+  # rs:testing.rs:849
+  RES = LazyLock_new (fn () = (regex_Regex_new r"^(PASSED|FAILED|ERROR|XFAIL|XPASS) (\S+?)(?:\[[^\]]*\])?(?: - (.*))?$").unwrap)
+  # rs:testing.rs:850
+  SKIP = LazyLock_new (fn () = (regex_Regex_new r"^SKIPPED \[\d+\] ([^:]+):(\d+): ?(.*)$").unwrap)
+  if let Some(m) = SEC.captures line
+    flush_pytest p out
+    p.section = Some m[1]
+    return 0
+  if line.starts_with "===="
+    flush_pytest p out
+    return 0
+  if p.section.is_some
+    p.buf += line
+    p.buf.push "\n"
+    return 0
+  if let Some(m) = RES.captures line
+    mut st = rs_compat.if_else (rs_compat.matches_pat m[1]) Status.Passed Status.Failed
+    mut v = Verdict_new m[2] st
+    v.message = (m.get 3).map (fn (x) = x)
+    out.push v
+    return 0
+  if let Some(m) = SKIP.captures line
+    mut v = Verdict_new "@${m[1]}:${m[2]}" Status.Skipped
+    v.message = Some m[3]
+    out.push v
+
+def flush_pytest inout p:Parse inout out:Array[Verdict] -> ()
+  # rs:testing.rs:882
+  AT = LazyLock_new (fn () = (regex_Regex_new r"^(\S+\.py):(\d+): ").unwrap)
+  _opt24 = p.section.take
+  if _opt24.is_none
+    return 0
+  mut name = _opt24.unwrap
+  mut text = take p.buf
+  mut base = ((name.split "[").next ?? name).replace [".", "::"]
+  mut at = (text.lines |> filter_map (fn (l) = AT.captures l)).last.map (fn (m) = (m[1], m[2].parse ?? 1))
+  mut message = (text.lines.rs_compat.str_find (fn (l) = l.starts_with "E ")).map (fn (l) = l[rs_compat.range_from 1].trim)
+  out.push (Verdict
+    full: "::$base"
+    status: Status.Failed
+    message: message
+    at: at
+    output: (Some text.trim))
+
+/// One line of `go test -json`.
+def parse_go inout p:Parse borrow line:String borrow r_import:String inout out:Array[Verdict] -> ()
+  # rs:testing.rs:894
+  AT = LazyLock_new (fn () = (regex_Regex_new r"^\s+(\w[\w.-]*\.go):(\d+): (.*)$").unwrap)
+  _opt25 = serde_json_from_str line
+  if _opt25.is_none
+    p.loose += line
+    p.loose.push "\n"
+    return 0
+  mut v = _opt25.unwrap
+  if v["Package"].is_some_and (fn (x) = x != r_import)
+    return 0
+  mut action = v["Action"] ?? ""
+  _opt26 = v["Test"]
+  if _opt26.is_none
+    if action == "output"
+      p.loose += v["Output"] ?? ""
+    return 0
+  mut test = _opt26.unwrap
+  mut top = (test.split "/").next ?? test
+  _m27 = action
+  match _m27
+    "output" ->
+      mut o = v["Output"] ?? ""
+      p.buf += o
+      if let Some(m) = AT.captures o.trim_end
+        mut v = Verdict_new top Status.Running
+        v.at = Some (m[1], m[2].parse ?? 1)
+        v.message = Some m[3]
+        out.push v
+    "run" -> out.push (Verdict_new top Status.Running)
+    "pass" ->
+      if test == top
+        mut st = match_expr action
+        mut v = Verdict_new top st
+        v.output = Some (take p.buf)
+        out.push v
+    _ ->
+      0
+
+/// Jest's or Vitest's JSON report: each test's file and verdict.
+def parse_js_report borrow text:String -> Array[(Path, Verdict)]
+  _opt28 = serde_json_from_str text
+  if _opt28.is_none
+    return []
+  mut v = _opt28.unwrap
+  mut out = []
+  for f in v["testResults"].as_array.flatten
+    mut file = Path (f["name"] ?? "")
+    mut fname = (file.file_name.and_then (fn (n) = n.to_str)) ?? ""
+    for a in f["assertionResults"].as_array.flatten
+      mut st = match_expr a["status"]
+      mut text = (a["failureMessages"].as_array.flatten |> filter_map (fn (m) = m)).join "\n"
+      mut at = text.lines.find_map fn (l)
+        mut i = (l.rs_compat.str_find fname)?
+        (((l[rs_compat.range_from (i + fname.length)].trim_start_matches ":").split ":").next?.trim_end_matches ")").parse.ok.map (fn (n) = (file.display, n))
+      mut vd = Verdict_new (a["fullName"] ?? "") st
+      vd.message = (text.lines.rs_compat.str_find (fn (l) = not l.trim.is_empty)).map (fn (l) = l.trim)
+      vd.at = at
+      vd.output = (not text.is_empty).then_some text
+      out.push (file, vd)
+  out
+
+/// Files the runner couldn't run at all (a syntax error, an import that
+/// fails): each file and why.
+def js_file_errors borrow text:String -> Array[(Path, String)]
+  _opt29 = serde_json_from_str text
+  if _opt29.is_none
+    return []
+  mut v = _opt29.unwrap
+  (v["testResults"].as_array.flatten.filter (fn (f) = (f["status"] == "failed") and f["assertionResults"].as_array.is_none_or (fn (a) = a.is_empty))).map (fn (f) = (Path (f["name"] ?? ""), (f["message"].r_or f["failureMessage"]) ?? "The file couldn't be run"))
+
+/// A verdict on a test: its status (a running one's place only adds to
+/// it; once failed in a run, a parametrized test stays failed), message,
+/// place and output. `cwd`: where the runner names places from.
+def apply inout t:Test v:Verdict borrow cwd:Path -> ()
+  if (v.status != Status.Running) and not ((t.status == Status.Failed) and (v.status != Status.Failed))
+    t.status = v.status
+  if v.message.is_some
+    t.message = v.message
+  _if30 = v.at
+  if _if30.is_some
+    _tu31 = _if30.unwrap
+    mut p = _tu31.0
+    mut l = _tu31.1
+    mut pb = Path p
+    mut full = rs_compat.if_else pb.is_absolute pb (rs_compat.if_else (not turbine_host_fs_local) (rs_compat.if_else (t.file.ends_with pb) t.file ((turbine_host_workspace.first.map (fn (w) = w.join pb)).unwrap_or_else (fn () = cwd.join pb))) ((((once (t.file.parent.map (fn (d) = d.join p)).unwrap_or_default).chain (cwd.ancestors.map (fn (a) = a.join p))).rs_compat.str_find (fn (x) = x.is_file)).unwrap_or_else (fn () = cwd.join p)))
+    t.at = Some (full, l.rs_compat.saturating_sub 1)
+  if let Some(o) = v.output.filter (fn (o) = not o.is_empty)
+    t.output = o
+
+# --- mod tests (rs:testing.rs:1009) ---
+# use super::*
+test "rust_tests_with_their_modules"
+  mut src = "\nfn helper() { let s = \"{ not a brace\"; let c = '{'; let e = '\\''; }\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn adds() { assert_eq!(1, 1); }\n    #[tokio::test]\n    async fn waits() {}\n    mod inner {\n        #[test]\n        #[should_panic]\n        fn panics() { let r = r#\"}}\"#; }\n    }\n    #[test] fn same_line() {}\n}\n#[test]\nfn top() {}\n"
+  mut got: Array[(Array[String], String)] = (rust_scan src).map (fn (_, m, n) = (m, n))
+  mut s = fn (v:Array[String]) = v.map (fn (x) = x)
+  assert_eq got [(s ["tests"], "adds"), (s ["tests"], "waits"), (s ["tests", "inner"], "panics"), (s ["tests"], "same_line"), ([], "top")]
+
+test "python_found_in_several_folders"
+  mut d = temp_dir.join "turbine-tdisc-$id"
+  remove_dir_all d
+  (create_dir_all (d.join "api")).unwrap
+  (create_dir_all (d.join "web")).unwrap
+  (write (d.join "api/test_api.py") "def test_api():\n    needle = 1\n").unwrap
+  (write (d.join "web/test_web.py") "def test_web():\n    pass\n").unwrap
+  mut found = discover [d.join "api", d.join "web"] (rs_compat.atomic_new false)
+  assert_eq (found.map (fn (t) = t.full)) ["test_api.py::test_api", "test_web.py::test_web"]
+  remove_dir_all d
+
+test "rust_targets"
+  mut d = temp_dir.join "turbine-tt-$id"
+  (create_dir_all (d.join "src/a")).unwrap
+  (write (d.join "src/lib.rs") "").unwrap
+  mut s = fn (v:Array[String]) = v.map (fn (x) = x)
+  assert_eq (rust_target d "p" (d.join "src/a/b.rs")) (Some (s ["a", "b"], s ["--lib"]))
+  assert_eq (rust_target d "p" (d.join "src/a/mod.rs")) (Some (s ["a"], s ["--lib"]))
+  assert_eq (rust_target d "p" (d.join "src/lib.rs")) (Some ([], s ["--lib"]))
+  assert_eq (rust_target d "p" (d.join "src/main.rs")) (Some ([], s ["--bin", "p"]))
+  assert_eq (rust_target d "p" (d.join "tests/it.rs")) (Some ([], s ["--test", "it"]))
+  assert_eq (rust_target d "p" (d.join "src/bin/tool.rs")) (Some ([], s ["--bin", "tool"]))
+  remove_dir_all d
+
+test "python_go_and_js_tests"
+  mut py = "import x\n\ndef test_a():\n    def test_nested(): pass\n\nclass TestThing:\n    def setup(self): pass\n    def test_b(self):\n        pass\n\nclass Helper:\n    def test_no(self): pass\n\nasync def test_c(): pass\n"
+  assert_eq (py_scan py) [(2, None, "test_a"), (7, Some "TestThing", "test_b"), (13, None, "test_c")]
+  mut go = "package a\nfunc TestAdd(t *testing.T) {}\nfunc Testable(t *testing.T) {}\nfunc helper() {}\nfunc Test_x(t *testing.T) {}\n"
+  assert_eq (go_scan go) [(1, "TestAdd"), (4, "Test_x")]
+  mut js = "describe('math', () => {\n  it('adds', () => {});\n  describe(\"deep\", () => {\n    test(`more`, () => {});\n  });\n  it.skip('later', () => {});\n});\ntest('alone', () => {});\n"
+  assert_eq (js_scan js) [(1, "adds", "math adds"), (3, "more", "math deep more"), (5, "later", "math later"), (7, "alone", "alone")]
+
+test "rust_output_read"
+  mut out = "running 3 tests\ntest tests::a ... ok\ntest tests::b ... FAILED\ntest tests::c ... ignored\n\nfailures:\n\n---- tests::b stdout ----\n\nthread 'tests::b' panicked at src/lib.rs:12:9:\nassertion `left == right` failed\n  left: 1\n right: 2\nnote: run with `RUST_BACKTRACE=1`\n\n\nfailures:\n    tests::b\n\ntest result: FAILED. 1 passed; 1 failed; 1 ignored\n"
+  mut p = Parse_default
+  mut v = []
+  for l in out.lines
+    parse_rust p l v
+  flush_rust p v
+  mut st: Array[(String, Status)] = v.map (fn (v) = (v.full, v.status))
+  assert_eq st [("tests::a", Status.Passed), ("tests::b", Status.Failed), ("tests::c", Status.Skipped), ("tests::b", Status.Failed)]
+  assert_eq v[3].at (Some ("src/lib.rs", 12))
+  assert (v[3].message.as_deref.unwrap.starts_with "assertion `left == right` failed")
+
+test "pytest_output_read"
+  mut out = "..F.s                                                  [100%]\n=================================== FAILURES ===================================\n__________________________________ test_bad ___________________________________\ntests/test_m.py:9: in test_bad\n    assert add(1, 1) == 3\nE   assert 2 == 3\n=========================== short test summary info ============================\nPASSED tests/test_m.py::test_ok\nPASSED tests/test_m.py::TestK::test_k[1]\nFAILED tests/test_m.py::test_bad - assert 2 == 3\nSKIPPED [1] tests/test_m.py:14: not today\n"
+  mut p = Parse_default
+  mut v = []
+  for l in out.lines
+    parse_pytest p l v
+  assert_eq v[0].full "::test_bad"
+  assert_eq v[0].at (Some ("tests/test_m.py", 9))
+  assert_eq v[0].message.as_deref (Some "assert 2 == 3")
+  mut st: Array[(String, Status)] = v[rs_compat.range_from 1].map (fn (v) = (v.full, v.status))
+  assert_eq st [("tests/test_m.py::test_ok", Status.Passed), ("tests/test_m.py::TestK::test_k", Status.Passed), ("tests/test_m.py::test_bad", Status.Failed), ("@tests/test_m.py:14", Status.Skipped)]
+
+test "go_and_jest_output_read"
+  mut lines = ["{\"Action\":\"run\",\"Package\":\"m/a\",\"Test\":\"TestAdd\"}", "{\"Action\":\"output\",\"Package\":\"m/a\",\"Test\":\"TestAdd\",\"Output\":\"    a_test.go:7: got 2, want 3\\n\"}", "{\"Action\":\"fail\",\"Package\":\"m/a\",\"Test\":\"TestAdd\",\"Elapsed\":0}", "{\"Action\":\"pass\",\"Package\":\"m/a\",\"Test\":\"TestSub/neg\",\"Elapsed\":0}", "{\"Action\":\"pass\",\"Package\":\"m/a\",\"Test\":\"TestSub\",\"Elapsed\":0}", "{\"Action\":\"pass\",\"Package\":\"m/b\",\"Test\":\"TestOther\",\"Elapsed\":0}"]
+  mut p = Parse_default
+  mut v = []
+  for l in lines
+    parse_go p l "m/a" v
+  mut st: Array[(String, Status)] = v.map (fn (v) = (v.full, v.status))
+  assert_eq st [("TestAdd", Status.Running), ("TestAdd", Status.Running), ("TestAdd", Status.Failed), ("TestSub", Status.Passed)]
+  assert_eq v[1].at (Some ("a_test.go", 7))
+  mut report = "{\"testResults\":[{\"name\":\"/p/sum.test.js\",\"assertionResults\":[{\"fullName\":\"math adds\",\"status\":\"passed\",\"failureMessages\":[]},{\"fullName\":\"math breaks\",\"status\":\"failed\",\"failureMessages\":[\"Error: expect(received).toBe(expected)\\n\\n    at Object.<anonymous> (/p/sum.test.js:9:17)\"]}]}]}"
+  mut r = parse_js_report report
+  mut broken = "{\"testResults\":[{\"name\":\"/p/x.test.js\",\"status\":\"failed\",\"assertionResults\":[],\"message\":\"Vitest cannot be imported in a CommonJS module\"}]}"
+  assert_eq (js_file_errors broken) [(Path "/p/x.test.js", "Vitest cannot be imported in a CommonJS module")]
+  assert (js_file_errors report).is_empty
+  assert_eq r[0].1.status Status.Passed
+  assert_eq r[1].1.status Status.Failed
+  assert_eq r[1].1.at (Some ("/p/sum.test.js", 9))
+
+test "jobs_group_and_name_their_tests"
+  mut g = Group.Go { root: "/m", pkg: "./a", r_import: "m/a" }
+  mut tests = [Test_new Lang.Go g (Path_new "/m/a/a_test.go") 1 "TestA" "TestA", Test_new Lang.Go g (Path_new "/m/a/a_test.go") 5 "TestB" "TestB"]
+  mut py = fn (_:Path) = "python3"
+  assert_eq (jobs_for tests [1] py)[0].cmd ["go", "test", "-json", "-count=1", "-run", "^(TestB)\$", "./a"]
+  assert_eq (jobs_for tests [0, 1] py)[0].cmd ["go", "test", "-json", "-count=1", "./a"]
+

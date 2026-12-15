@@ -1,0 +1,556 @@
+## Auto-ported from ui.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
+import rs_compat
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import libc
+
+/// The Testing view's workbench side: the view and its toolbar, the
+/// commands, a run's progress, debugging one test, and the lenses in the
+/// editors.
+# use super::*
+# use std::sync::mpsc::channel
+# use crate::dock::Tab
+# use turbine_ui::list::ListOut
+/// What a test lens in an editor does.
+enum TestLens
+  Run(usize)
+  Debug(usize)
+  Output(usize)
+
+# --- impl Workbench (rs:ui.rs:18) ---
+def Workbench_testing_tick inout self:Workbench -> ()
+  mut root = self.shell.explorer.roots
+  mut t = self.testing
+  if t.root.as_ref != Some root
+    t.root = Some root
+    t.stale = Some (rs_compat.now - rs_compat.Duration_from_secs 5)
+    t.cancel.store true 0
+    t.finding = None
+  if (t.finding.is_none and t.stale.is_some_and (fn (s) = s.elapsed > rs_compat.Duration_from_millis 800)) and turbine_host_current.is_connected
+    t.stale = None
+    (tx, rx) = channel
+    t.cancel = rs_compat.atomic_new false
+    mut cancel = t.cancel
+    spawn (fn () = tx.send (discover root cancel))
+    t.finding = Some rx
+  _if0 = t.finding.as_ref.map (fn (rx) = rx.try_recv)
+  if _if0.is_some
+    t.finding = None
+    for n in found
+      if let Some(o) = t.tests.rs_compat.str_find (fn (o) = o.same n)
+        n.status = o.status
+        n.message = o.message
+        n.at = o.at
+        n.output = o.output
+    t.tests = found
+  self.testing_poll_run
+  self.update_testing_view
+  self.testing_lenses
+
+def Workbench_testing_poll_run inout self:Workbench -> ()
+  _opt1 = self.testing.run
+  if _opt1.is_none
+    return 0
+  mut run = _opt1.unwrap
+  mut evs: Array[Ev] = run.rx.try_iter
+  mut text = ""
+  mut finished = false
+  for e in evs
+    _opt2 = self.testing.run
+    if _opt2.is_none
+      break
+    mut run = _opt2.unwrap
+    _m3 = e
+    match _m3
+      Ev.Start(k) ->
+        run.parse = Parse_default
+        mut j = run.jobs[k]
+        text += "> " + (j.cmd.join " ") + "  (${j.cwd.display})\n"
+        for _t in self.testing.tests.iter_mut.filter (fn (t) = (t.group == j.group) and j.tests.contains t.full)
+          mut t = _t
+          t.status = Status.Running
+      Ev.Line(k, l) ->
+        text += l
+        text.push "\n"
+        mut out = []
+        mut g = run.jobs[k].group
+        _m4 = g
+        match _m4
+          Group.Cargo -> parse_rust run.parse l out
+          Group.Pytest -> parse_pytest run.parse l out
+          Group.Go(r_import) -> parse_go run.parse l r_import out
+          Group.Js ->
+            0
+        self.testing_verdicts g out
+      Ev.Report(k, json) ->
+        mut g = run.jobs[k].group
+        mut cwd = g.cwd
+        for _for5 in parse_js_report json
+          mut file = _for5.0
+          mut v = _for5.1
+          if let Some(t) = self.testing.tests.iter_mut.rs_compat.str_find (fn (t) = ((t.group == g) and (t.full == v.full)) and (file.as_os_str.is_empty or (t.file == file)))
+            apply t v cwd
+        for _for6 in js_file_errors json
+          mut file = _for6.0
+          mut why = _for6.1
+          for _t in self.testing.tests.iter_mut.filter (fn (t) = (t.group == g) and (t.file == file))
+            mut t = _t
+            t.status = Status.Failed
+            t.message = why.lines.next.map str_to_string
+            t.output = why
+      Ev.Done(k, r) ->
+        mut out = []
+        flush_rust run.parse out
+        flush_pytest run.parse out
+        mut j = run.jobs[k]
+        mut loose = take run.parse.loose
+        mut stopped = run.cancel.load 0
+        finished = (k + 1) >= run.jobs.length
+        self.testing_verdicts j.group out
+        mut why = match_expr r
+        for _t in self.testing.tests.iter_mut.filter (fn (t) = ((t.group == j.group) and j.tests.contains t.full) and rs_compat.matches_pat t.status)
+          mut t = _t
+          if stopped
+            t.status = Status.NotRun
+          else
+            t.status = Status.Failed
+            t.message = Some why
+            t.output = loose
+            t.at = None
+        if let Err(e) = r
+          text += "$e\n"
+  if not text.is_empty
+    self.append_output text
+  if not finished
+    return 0
+  mut run = self.testing.run.take.unwrap
+  for _t in self.testing.tests.iter_mut.filter (fn (t) = rs_compat.matches_pat t.status)
+    mut t = _t
+    t.status = Status.NotRun
+  mut ran: Array[(Group, String)] = run.jobs.flat_map (fn (j) = j.tests.map (fn (n) = (j.group, n)))
+  mut of_run = fn (s:Status) = (self.testing.tests.filter (fn (t) = (t.status == s) and ran.contains (t.group, t.full))).count
+  (p, f) = (of_run Status.Passed, of_run Status.Failed)
+  mut secs = run.started.elapsed.as_secs_f64
+  mut msg = rs_compat.if_else (run.cancel.load 0) "Tests stopped" (rs_compat.if_else (f > 0) "Tests: $f failed, $p passed ($secs s)" "Tests: $p passed ($secs s)")
+  self.say msg
+
+def Workbench_testing_verdicts inout self:Workbench borrow g:Group out:Array[Verdict] -> ()
+  mut cwd = g.cwd
+  for v in out
+    mut tests = self.testing.tests
+    mut hit: Array[usize] = rs_compat.if_else (v.full.rs_compat.str_strip_prefix "@".is_some) (((tests.enumerate.filter (fn (_, t) = ((t.group == g) and (t.file == (cwd.join ((((v.full.rs_compat.str_strip_prefix "@".unwrap).rsplit_once ":") ?? ((v.full.rs_compat.str_strip_prefix "@".unwrap), "1"))[0])))) and (t.line <= (((((((v.full.rs_compat.str_strip_prefix "@".unwrap).rsplit_once ":") ?? ((v.full.rs_compat.str_strip_prefix "@".unwrap), "1"))[1]).parse ?? 1).rs_compat.saturating_sub 1) + 2)))).max_by_key (fn (_, t) = t.line)).map (fn (i, _) = i)) (rs_compat.if_else (v.full.starts_with "::") ((tests.enumerate.filter (fn (_, t) = (t.group == g) and t.full.ends_with v.full)).map (fn (i, _) = i)) ((tests.enumerate.filter (fn (_, t) = (t.group == g) and (t.full == v.full))).map (fn (i, _) = i)))
+    for i in hit
+      mut v2 = Verdict
+        full: v.full
+        status: v.status
+        message: v.message
+        at: v.at
+        output: v.output
+      apply tests[i] v2 cwd
+
+def Workbench_update_testing_view inout self:Workbench -> ()
+  mut t = self.testing
+  mut roots = t.root.unwrap_or_default
+  mut rows = []
+  mut refs = []
+  mut k = 0
+  while k < t.tests.length
+    mut file = t.tests[k].file
+    mut r_end = k + (t.tests[rs_compat.range_from k].take_while (fn (x) = x.file == file)).count
+    mut st = t.tests[k:r_end].fold Status.NotRun (fn (a, x) = Status_combine a x.status)
+    mut folded = t.folded.contains file
+    mut base = roots.rs_compat.str_find (fn (r) = file.starts_with r)
+    mut rel = ((base.and_then (fn (b) = (file.rs_compat.str_strip_prefix b).ok)) ?? file).display
+    mut rel = match_expr (base.and_then (fn (b) = b.file_name))
+    mut failed = (t.tests[k:r_end].filter (fn (x) = x.status == Status.Failed)).count
+    mut detail = rs_compat.if_else (failed > 0) "$failed/${r_end - k}" "${r_end - k}"
+    mut r = (((Row_new rel).icon (rs_compat.if_else folded "▸" "▾")).detail detail).bold
+    if let Some(c) = st.colour
+      r = r.badge st.mark c
+    rows.push r
+    refs.push (RowRef.File file)
+    if not folded
+      for _for7 in (t.tests.enumerate.take r_end).skip k
+        mut i = _for7.0
+        mut x = _for7.1
+        mut r = (((Row_new x.name).indent 1).icon x.status.mark).detail "${x.line + 1}"
+        if let Some(c) = x.status.colour
+          r = r.fg c
+        rows.push r
+        refs.push (RowRef.Test i)
+    k = r_end
+  if rows.is_empty
+    mut msg = rs_compat.if_else (t.finding.is_some or t.stale.is_some) "Looking for tests…" "No tests found (Rust, pytest, Go, Jest, Vitest)"
+    rows.push (Row_new msg)
+    refs.push (RowRef.File PathBuf_new)
+  if rows != t.shown
+    mut sel = t.list.selected
+    t.list.set_rows rows
+    t.list.selected = sel.rs_compat.min_i64 (rows.length - 1)
+    t.shown = rows
+  t.rows = refs
+
+def Workbench_testing_buttons borrow self:Workbench row:Rect -> Array[(Rect, String, String)]
+  mut all: Array[(String, String)] = rs_compat.if_else self.testing.running [("■ Stop", "testing.stop")] [("▶ All", "testing.run_all"), ("▶ Failed", "testing.run_failed"), ("↻", "testing.refresh")]
+  mut x = row.x + 1
+  mut out = []
+  for _for8 in all
+    mut label = _for8.0
+    mut cmd = _for8.1
+    mut w = trunc_i32 (str_width label)
+    if (x + w) > row.right
+      break
+    out.push (Rect_new x row.y w 1, cmd, label)
+    x += w + 2
+  out
+
+def Workbench_draw_testing inout self:Workbench inout c:Canvas inner:Rect borrow theme:Theme focused:bool -> ()
+  mut s = theme.scheme
+  mut row = Rect_new inner.x inner.y inner.w 1
+  c.fill row " " s.panel
+  mut r_end = row.x
+  for _for9 in self.testing_buttons row
+    mut r = _for9.0
+    mut label = _for9.2
+    c.r_print r.x r.y label (Style { fg: (turbine_ui_list_readable s.menu_hotkey.fg s.panel.bg) })
+    r_end = r.right
+  (p, f, n) = self.testing.counts
+  mut parts: Array[(String, Color)] = rs_compat.if_else self.testing.running [("running…", vga.YELLOW)] ([("✓$p", vga.LIGHT_GREEN), ("✗$f", vga.LIGHT_RED)])
+  mut w: i32 = (parts.map (fn (t, _) = (trunc_i32 (str_width t)) + 1)).sum
+  mut x = row.right - w
+  if x > (r_end + 1)
+    for _for10 in parts
+      mut t = _for10.0
+      mut colour = _for10.1
+      c.r_print x row.y t (Style { fg: (turbine_ui_list_readable colour s.panel.bg) })
+      x += (trunc_i32 (str_width t)) + 1
+  self.testing.list.draw c (Rect_new inner.x (inner.y + 1) inner.w ((inner.h - 1).rs_compat.max_i64 0)) theme focused
+
+def Workbench_testing_mouse inout self:Workbench borrow m:MouseEvent content:Rect -> ()
+  if m.pos.y == content.y
+    if rs_compat.matches_pat m.kind
+      _if11 = (self.testing_buttons (Rect_new content.x content.y content.w 1)).rs_compat.str_find (fn (b) = b.0.contains m.pos)
+      if _if11.is_some
+        _tu12 = _if11.unwrap
+        mut cmd = _tu12.1
+        self.run_command cmd
+    return 0
+  mut area = self.testing.list.area
+  _m13 = self.testing.list.mouse m
+  match _m13
+    ListOut.Activated(i) -> self.testing_activate i
+    ListOut.Selected(i) ->
+      if rs_compat.matches_pat m.kind and (m.pos.x <= (area.x + 2))
+        _if14 = self.testing.rows.get i
+        if _if14.is_some
+          self.testing_fold i None
+    _ ->
+      0
+
+def Workbench_testing_key inout self:Workbench borrow k:KeyEvent -> ()
+  mut sel = self.testing.list.selected
+  mut ch = fn (c:String) = (((k.key == Key.Char c) or (k.key == Key.Char c.to_upper)) and not k.mods.ctrl) and not k.mods.alt
+  if ch "r"
+    return self.testing_run_row sel false
+  if ch "d"
+    return self.testing_run_row sel true
+  if ch "o"
+    return self.run_command "testing.show_output"
+  _m15 = (k.key, self.testing.rows.get sel)
+  match _m15
+    _ ->
+      if ((_m15[1].is_some)) and (k.mods == Mods.NONE)
+        return self.testing_fold sel (Some false)
+    _ ->
+      if ((_m15[1].is_some)) and (k.mods == Mods.NONE)
+        return self.testing_fold sel (Some true)
+    _ ->
+      if ((_m15[1].is_some)) and (k.mods == Mods.NONE)
+        mut f = RowRef.File self.testing.tests[i].file
+        if let Some(r) = self.testing.rows.position (fn (x) = x == f)
+          self.testing.list.select r
+        return 0
+    _ ->
+      0
+  match self.testing.list.key k
+    ListOut.Activated(i) ->
+      self.testing_activate i
+    _ -> 0
+
+def Workbench_testing_fold inout self:Workbench row:usize fold:Option[bool] -> ()
+  _opt16 = self.testing.rows.get row
+  if _opt16.is_none
+    return 0
+  if f.as_os_str.is_empty
+    return 0
+  mut want = fold ?? not (self.testing.folded.contains f)
+  if want
+    self.testing.folded.insert f
+  else
+    self.testing.folded.remove f
+  self.update_testing_view
+
+def Workbench_testing_activate inout self:Workbench row:usize -> ()
+  _m17 = self.testing.rows.get row
+  match _m17
+    Some -> self.testing_fold row None
+    Some ->
+      mut i = _m17.unwrap
+      mut t = self.testing.tests[i]
+      (p, line) = (t.at.filter (fn (p, _) = not turbine_host_fs_local or p.is_file)) ?? (t.file, t.line)
+      self.goto_file p (Some line) 0
+    None ->
+      0
+
+def Workbench_testing_run_row inout self:Workbench row:usize debug:bool -> ()
+  _m18 = self.testing.rows.get row
+  match _m18
+    Some ->
+      mut f = _m18.unwrap
+      if not debug and not f.as_os_str.is_empty
+        mut which = (self.testing.in_file f).map (fn (i, _) = i)
+        self.testing_run which
+    Some ->
+      mut i = _m18.unwrap
+      if debug
+        self.testing_debug i
+    Some ->
+      mut i = _m18.unwrap
+      self.testing_run [i]
+    _ ->
+      0
+
+def Workbench_testing_run inout self:Workbench which:Array[usize] -> ()
+  if which.is_empty
+    return self.say "No tests to run"
+  if self.testing.run.is_some
+    return self.say "Tests are running already (Stop first)"
+  self.save_all_quietly
+  mut root = self.shell.explorer.root
+  mut python = fn (dir:Path) = ((notebook_venv_python dir root).map (fn (p) = p.display)).unwrap_or_else (fn () = "python3")
+  mut jobs = jobs_for self.testing.tests which python
+  self.testing.last = which.map (fn (i) = (self.testing.tests[i].file, self.testing.tests[i].full))
+  for i in which
+    mut t = self.testing.tests[i]
+    t.status = Status.Queued
+    t.message = None
+    t.at = None
+    t.output.clear
+  mut o = self.special_window "output"
+  self.windows[o].ed.doc = Document_from_str ""
+  (tx, rx) = channel
+  mut cancel = rs_compat.atomic_new false
+  mut pid = rs_compat.atomic_new 0
+  (c2, p2, j2) = (cancel, pid, jobs)
+  spawn (fn () = run_jobs j2 tx c2 p2)
+  self.say ("Running ${which.length} test" + (rs_compat.if_else (which.length == 1) "" "s") + "…")
+  self.testing.run = Some (Run
+    jobs: jobs
+    rx: rx
+    cancel: cancel
+    pid: pid
+    parse: Parse_default
+    started: rs_compat.now)
+
+def Workbench_testing_stop inout self:Workbench -> ()
+  _opt19 = self.testing.run
+  if _opt19.is_none
+    return self.say "No tests are running"
+  mut run = _opt19.unwrap
+  run.cancel.store true 0
+  mut pid = run.pid.load 0
+  if pid != 0
+    libc.kill -(trunc_i32 pid) libc.SIGTERM
+  pid
+
+def Workbench_testing_debug inout self:Workbench i:usize -> ()
+  mut t = self.testing.tests[i]
+  self.save_all_quietly
+  _m20 = t.group
+  match _m20
+    Group.Cargo(dir, pkg, sel) ->
+      if self.lens.build.is_some
+        return self.say "A build for debugging is under way already"
+      mut cargo = ["test", "-p", pkg]
+      cargo.extend sel
+      (dir, full) = (dir, t.full)
+      self.say "Building ${t.name} for debugging…"
+      (tx, rx) = channel
+      spawn (fn () = tx.send ((lens_cargo_debug_build cargo dir).map (fn (p) = (p, [full, "--exact", "--nocapture"], dir))))
+      self.lens.build = Some rx
+    Group.Pytest(root) ->
+      mut extra = json_macro true
+      if let Some(p) = notebook_venv_python root self.shell.explorer.root
+        extra["python"] = json_macro p
+      mut launch = Launch
+        cwd: root
+        name: t.name
+        extra: extra
+        exact: true
+      self.spawn_debugger "python" launch t.name None
+    Group.Go(root, pkg) ->
+      mut dir = root.join pkg
+      mut extra = json_macro dir
+      mut launch = Launch
+        cwd: dir
+        name: t.name
+        extra: extra
+        exact: true
+      self.spawn_debugger "go" launch t.name None
+    Group.Js -> self.say "Debugging JavaScript tests isn't supported yet: run it instead"
+
+def Workbench_test_at_cursor borrow self:Workbench -> Option[usize]
+  mut w = self.windows[self.editor_index?]
+  mut p = w.ed.doc.path.as_ref?
+  mut line = w.ed.cursor_line_col.0
+  (((self.testing.in_file p).filter (fn (_, t) = t.line <= line)).max_by_key (fn (_, t) = t.line)).map (fn (i, _) = i)
+
+def Workbench_test_chosen borrow self:Workbench -> Option[usize]
+  if self.shell.focus == Focus.View Tab.Testing
+    _if21 = self.testing.rows.get self.testing.list.selected
+    if _if21.is_some
+      mut i = _if21.unwrap
+      return Some i
+  self.test_at_cursor
+
+def Workbench_testing_command inout self:Workbench borrow cmd:String -> bool
+  _m22 = cmd
+  match _m22
+    "view.testing" ->
+      if (self.shell.dock.side_of Tab.Testing).is_none
+        self.shell.dock.add Side.Left Tab.Testing
+      self.show_tab Tab.Testing
+    "testing.run_all" ->
+      mut all = 0..self.testing.tests.length
+      self.testing_run all
+    "testing.run_failed" ->
+      mut f: Array[usize] = (self.testing.tests.enumerate.filter (fn (_, t) = t.status == Status.Failed)).map (fn (i, _) = i)
+      if f.is_empty
+        self.say "No failed tests"
+      else
+        self.testing_run f
+    "testing.run_last" ->
+      mut last = self.testing.last
+      mut which: Array[usize] = (self.testing.tests.enumerate.filter (fn (_, t) = last.any (fn (f, n) = (f == t.file) and (n == t.full)))).map (fn (i, _) = i)
+      if which.is_empty
+        self.say "No test run yet"
+      else
+        self.testing_run which
+    "testing.run_file" ->
+      _opt23 = self.editor_index.and_then (fn (i) = self.windows[i].ed.doc.path)
+      if _opt23.is_none
+        return true
+      mut p = _opt23.unwrap
+      mut which: Array[usize] = (self.testing.in_file p).map (fn (i, _) = i)
+      if which.is_empty
+        self.say "No tests in this file"
+      else
+        self.testing_run which
+    "testing.run_at_cursor" -> match_expr self.test_chosen
+    "testing.stop" -> self.testing_stop
+    "testing.refresh" ->
+      self.testing.stale = Some (rs_compat.now - rs_compat.Duration_from_secs 5)
+      self.say "Looking for tests…"
+    "testing.show_output" ->
+      mut text = ((self.test_chosen.map (fn (i) = self.testing.tests[i])).filter (fn (t) = not t.output.is_empty or t.message.is_some)).map fn (t)
+        mut s = "${t.status.mark} ${t.full}  (${t.file.display}:${t.line + 1})\n"
+        if let Some(m) = t.message
+          s += "\n$m\n"
+        _if24 = t.at
+        if _if24.is_some
+          _tu25 = _if24.unwrap
+          mut p = _tu25.0
+          mut l = _tu25.1
+          s += "  at ${p.display}:${l + 1}\n"
+        if not t.output.is_empty
+          s.push "\n"
+          s += t.output
+          s.push "\n"
+        s
+      mut i = self.special_window "output"
+      if let Some(text) = text
+        mut ed = self.windows[i].ed
+        ed.doc = Document_from_str text
+        ed.cursor = 0
+        ed.scroll_y = 0
+      self.windows[i].ed.doc.dirty = false
+      self.layout_dock
+      mut id = self.windows[i].win.id
+      self.shell.dock.show (Tab.Pane id)
+    _ -> return false
+  true
+
+def Workbench_testing_lenses inout self:Workbench -> ()
+  mut ids: Array[(u32, Option[Path])] = (self.windows.filter (fn (w) = w.term.is_none and w.special.is_none)).map (fn (w) = (w.win.id, w.ed.doc.path))
+  for _for26 in ids
+    mut id = _for26.0
+    mut p = _for26.1
+    mut h = rs_compat.default_new
+    if let Some(p) = p
+      for _for27 in self.testing.in_file p
+        mut t = _for27.1
+        (t.line, t.status, t.full).hash h
+      for t in self.testing.tests.filter (fn (t) = (t.status == Status.Failed) and t.at.as_ref.is_some_and (fn (a) = a.0 == p))
+        (t.at, t.message).hash h
+    mut sig = h.finish
+    if self.testing.lens_sig.get id != Some sig
+      self.testing.lens_sig.insert id sig
+      self.show_lenses id
+  mut live: Array[u32] = self.windows.map (fn (w) = w.win.id)
+  self.testing.lens_sig.retain (fn (id, _) = live.contains id)
+
+def Workbench_test_lenses borrow self:Workbench win:u32 -> Map[usize, Array[(String, TestLens)]]
+  mut map: Map[usize, Array[(String, TestLens)]] = Dict {}
+  _opt28 = (self.windows.rs_compat.str_find (fn (w) = w.win.id == win)).and_then (fn (w) = w.ed.doc.path)
+  if _opt28.is_none
+    return map
+  mut p = _opt28.unwrap
+  for _for29 in self.testing.in_file p
+    mut i = _for29.0
+    mut t = _for29.1
+    mut mark = rs_compat.if_else (t.status == Status.NotRun) "" "${t.status.mark} "
+    mut e = (map.entry t.line).or_default
+    e.push ("$mark▶ Run Test", TestLens.Run i)
+    if t.lang != Lang.Js
+      e.push ("⚙ Debug Test", TestLens.Debug i)
+  for _for30 in self.testing.tests.enumerate
+    mut i = _for30.0
+    mut t = _for30.1
+    _if31 = (t.status, t.at)
+    if (_if31[1].is_some)
+      _sv32 = _if31[1].unwrap
+      mut ap = _sv32[0]
+      mut line = _sv32[1]
+      if ap == p
+        mut msg: String = ((t.message.as_deref.and_then (fn (m) = m.lines.next)) ?? "failed").rs_compat.str_chars.take 100
+        (map.entry line).or_default.push ("✗ ${t.name}: $msg", TestLens.Output i)
+  map
+
+def Workbench_run_test_lens inout self:Workbench i:usize line:usize k:usize -> usize
+  mut win = self.windows[i].win.id
+  mut lenses = ((self.test_lenses win).remove line).unwrap_or_default
+  _m33 = (lenses.get k).map (fn (l) = l.1)
+  match _m33
+    Some ->
+      mut t = _m33.unwrap
+      self.testing_run [t]
+    Some ->
+      mut t = _m33.unwrap
+      self.testing_debug t
+    Some ->
+      mut t = _m33.unwrap
+      if let Some(r) = self.testing.rows.position (fn (r) = r == RowRef.Test t)
+        self.testing.list.select r
+      mut f = self.shell.focus
+      self.shell.focus = Focus.View Tab.Testing
+      self.run_command "testing.show_output"
+      self.shell.focus = f
+    None ->
+      0
+  lenses.length
+
+def Workbench_testing_item borrow self:Workbench -> Option[(String, String, String)]
+  if self.testing.running
+    return Some ("⟳ Testing…", "view.testing", "Tests are running: the Testing view")
+  (p, f, _) = self.testing.counts
+  ((p + f) > 0).then (fn () = ("✓ $p ✗ $f", "view.testing", "Tests passed and failed: the Testing view"))
+

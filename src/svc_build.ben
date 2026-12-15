@@ -1,0 +1,519 @@
+## Auto-ported from build.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
+import rs_compat
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+/// Building, checking and running: the project's tasks (from
+/// `.turbine/tasks.json` or `.vscode/tasks.json`, else what its files say:
+/// Cargo, make, npm, go, CMake, ...), a per-language check of one file,
+/// running a program, and reading compilers' messages as problems.
+/// 
+/// Commands run on threads of their own; their output comes back line by
+/// line through a channel the UI polls.
+# use regex::Regex
+# use serde_json::Value
+# use std::io::{BufRead,BufReader}
+# use std::path::{Path,PathBuf}
+# use std::process::Stdio
+# use std::sync::OnceLock
+# use std::sync::mpsc::{Receiver,channel}
+/// A task: a shell command run in a folder.
+@derive(Eq, Debug)
+pub struct Task
+  label: String
+  command: String
+  cwd: Path
+  # "build", "test", "run" or "".
+  group: String
+  # The project's default build task.
+  default: bool
+
+def Task_default -> Task
+  Task
+    label: ""
+    command: ""
+    cwd: ""
+    group: ""
+    default: false
+
+def task borrow label:String borrow command:String borrow cwd:Path borrow group:String -> Task
+  Task
+    label: label
+    command: command
+    cwd: cwd.to_path_buf
+    group: group
+    default: false
+
+/// Quote a word for `sh -c`.
+pub def sh_quote borrow s:String -> String
+  if not s.is_empty and s.rs_compat.str_chars.all (fn (c) = c.is_alphanumeric or "-_./=:+,@%".contains c)
+    s
+  else
+    "'" + (s.replace ["'", "'\\''"]) + "'"
+
+/// The project's tasks: its own file's first, then detected ones.
+pub def tasks borrow root:Path -> Array[Task]
+  mut out = []
+  mut file = [".turbine/tasks.json", ".vscode/tasks.json"].find_map (fn (f) = (turbine_host_fs_read_to_string (root.join f)).ok)
+  if let Some(v) = file.and_then (fn (t) = (serde_json_from_str (crate_dap_strip_jsonc t)).ok)
+    for t in v["tasks"].as_array.flatten
+      _opt0 = t["command"]
+      if _opt0.is_none
+        continue
+      mut cmd = _opt0.unwrap
+      mut args: Array[String] = t["args"].as_array.flatten |> filter_map (fn (a) = a.map sh_quote)
+      mut command = rs_compat.if_else args.is_empty cmd ("$cmd " + (args.join " ") + "")
+      mut command = command.replace ["\${workspaceFolder}", root.display]
+      (group, default) = match_expr t["group"]
+      mut cwd = (t["options"]["cwd"].map (fn (c) = Path (c.replace ["\${workspaceFolder}", root.display]))).unwrap_or_else (fn () = root.to_path_buf)
+      mut label = t["label"] ?? cmd
+      out.push (Task
+        label: label
+        command: command
+        cwd: cwd
+        group: group
+        default: default)
+  if turbine_host_fs_local and not (out.any (fn (t) = t.group == "build"))
+    _if1 = (crate_dos_project_toolchain root, crate_dos_main_source root)
+    if (_if1[0].is_some) and (_if1[1].is_some)
+      mut tc = _if1[0].unwrap
+      mut main = _if1[1].unwrap
+      mut name = (main.file_name.map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_default
+      mut b = task "Build $name (${tc.name})" (crate_dos_build_command tc main root false) root "build"
+      b.default = true
+      out.push b
+      out.push (task "Run $name in DOSBox-X" (crate_dos_run_command tc main root) root "run")
+  mut listing: Array[String] = ((turbine_host_fs_read_dir root).map (fn (v) = v.map (fn (e) = e.name))).unwrap_or_default
+  mut has = fn (f:String) = rs_compat.if_else (f.contains "/") (turbine_host_fs_exists (root.join f)) (listing.any (fn (n) = n == f))
+  if has "Cargo.toml"
+    out.push (task "cargo build" "cargo build" root "build")
+    out.push (task "cargo build --workspace --all-targets" "cargo build --workspace --all-targets" root "build-all")
+    out.push (task "cargo test" "cargo test" root "test")
+    out.push (task "cargo clippy" "cargo clippy" root "check")
+    out.push (task "cargo run" "cargo run" root "run")
+  if (has "Makefile" or has "makefile") or has "GNUmakefile"
+    out.push (task "make" "make" root "build")
+    out.push (task "make -B (all)" "make -B" root "build-all")
+    out.push (task "make test" "make test" root "test")
+    out.push (task "make clean" "make clean" root "")
+  if has "CMakeLists.txt"
+    out.push (task "cmake --build build" "cmake -S . -B build && cmake --build build" root "build")
+    out.push (task "cmake --build build --clean-first" "cmake -S . -B build && cmake --build build --clean-first" root "build-all")
+    out.push (task "ctest" "ctest --test-dir build" root "test")
+  if has "meson.build"
+    out.push (task "meson compile" "meson setup build 2>/dev/null; meson compile -C build" root "build")
+    out.push (task "meson test" "meson test -C build" root "test")
+  if has "build.zig"
+    out.push (task "zig build" "zig build" root "build")
+    out.push (task "zig build test" "zig build test" root "test")
+    out.push (task "zig build run" "zig build run" root "run")
+  if has "go.mod"
+    out.push (task "go build ./..." "go build ./..." root "build")
+    out.push (task "go vet ./..." "go vet ./..." root "check")
+    out.push (task "go test ./..." "go test ./..." root "test")
+    out.push (task "go run ." "go run ." root "run")
+  if let Some(pkg) = ((has "package.json").then (fn () = (turbine_host_fs_read_to_string (root.join "package.json")).ok)).flatten.and_then (fn (t) = (serde_json_from_str t).ok)
+    mut runner = rs_compat.if_else (has "pnpm-lock.yaml") "pnpm" (rs_compat.if_else (has "yarn.lock") "yarn" (rs_compat.if_else (has "bun.lockb" or has "bun.lock") "bun run" "npm run"))
+    for _for2 in pkg["scripts"].as_object.flatten
+      mut name = _for2.0
+      mut group = match_expr name
+      out.push (task "$runner $name" "$runner $name" root group)
+  if has "pyproject.toml" or has "setup.py"
+    out.push (task "python -m compileall" "python3 -m compileall -q ." root "build")
+    out.push (task "pytest" "python3 -m pytest" root "test")
+  if has "flake.nix"
+    out.push (task "nix build" "nix build -L" root (rs_compat.if_else (out.any (fn (t) = t.group == "build")) "" "build"))
+    out.push (task "nix flake check" "nix flake check -L" root "check")
+  if listing.any (fn (n) = (n.ends_with ".sln" or n.ends_with ".csproj") or n.ends_with ".fsproj")
+    out.push (task "dotnet build" "dotnet build" root "build")
+    out.push (task "dotnet test" "dotnet test" root "test")
+    out.push (task "dotnet run" "dotnet run" root "run")
+  if has "gradlew"
+    out.push (task "gradle build" "./gradlew build" root "build")
+    out.push (task "gradle test" "./gradlew test" root "test")
+  elif has "build.gradle" or has "build.gradle.kts"
+    out.push (task "gradle build" "gradle build" root "build")
+  if has "pom.xml"
+    out.push (task "mvn compile" "mvn -q compile" root "build")
+    out.push (task "mvn test" "mvn -q test" root "test")
+  if has "mix.exs"
+    out.push (task "mix compile" "mix compile" root "build")
+    out.push (task "mix test" "mix test" root "test")
+  if has "stack.yaml"
+    out.push (task "stack build" "stack build" root "build")
+  elif listing.any (fn (n) = n.ends_with ".cabal")
+    out.push (task "cabal build" "cabal build" root "build")
+  if has "dune-project"
+    out.push (task "dune build" "dune build" root "build")
+  if has "Package.swift"
+    out.push (task "swift build" "swift build" root "build")
+  if has "pubspec.yaml"
+    out.push (task "dart analyze" "dart analyze" root "check")
+  out
+
+/// The default build task: one marked default, else the first "build".
+pub def default_build borrow tasks:Array[Task] -> Option[Task]
+  (tasks.rs_compat.str_find (fn (t) = t.default and (t.group == "build"))).or_else (fn () = tasks.rs_compat.str_find (fn (t) = t.group == "build"))
+
+/// A tool on the PATH?
+pub def on_path borrow cmd:String -> bool
+  crate_rpc_on_path cmd
+
+/// A command that checks one file for errors without running it (the
+/// first whose tool is installed). `root`: its project.
+pub def check_command borrow lang:String borrow file:Path borrow root:Path -> Option[String]
+  if rs_compat.matches_pat lang
+    if let Some(tc) = crate_dos_toolchain file root
+      return crate_dos_check_command tc file
+  mut cands = check_candidates lang file root
+  _if3 = cands.rs_compat.str_find (fn (tool, _) = on_path tool)
+  if _if3.is_some
+    _tu4 = _if3.unwrap
+    mut c = _tu4.1
+    return Some c
+  if crate_env_has_nix
+    for _for5 in cands
+      mut tool = _for5.0
+      mut c = _for5.1
+      if let Some(pkg) = light_checker tool
+        mut argv = crate_env_nix_shell pkg ["sh", "-c", c]
+        return Some ((argv.map (fn (a) = sh_quote a)).join " ")
+  None
+
+/// A checker small enough to fetch from nixpkgs unasked, and its package.
+def light_checker borrow tool:String -> Option[String]
+  Some (match_expr tool)
+
+/// The tools that can check a language's files, best first.
+pub def check_tools borrow lang:String -> Array[String]
+  (check_candidates lang (Path_new "/x") (Path_new "/")).map (fn (t, _) = t)
+
+/// Each tool that can check a file, with its command.
+def check_candidates borrow lang:String borrow file:Path borrow root:Path -> Array[(String, String)]
+  mut f = sh_quote file.display
+  mut in_cargo = (root != Path_new "/") and turbine_host_fs_exists (root.join "Cargo.toml")
+  mut candidates: Array[(String, String)] = match_expr lang
+  candidates
+
+/// A command that runs a file (or its project) as a program: the first
+/// whose tool is installed (Tessera's runners, a file at a time).
+pub def run_command borrow lang:String borrow file:Path borrow root:Path -> Option[String]
+  if rs_compat.matches_pat lang
+    if let Some(tc) = crate_dos_toolchain file root
+      return Some (crate_dos_run_command tc file root)
+  mut f = sh_quote file.display
+  mut d = sh_quote (file.parent ?? root).display
+  mut stem = sh_quote (file.with_extension "").display
+  mut tmp = "/tmp/turbine-run-${(file.file_stem.map (fn (s) = s.to_string_lossy.into_owned)).unwrap_or_default}"
+  mut c: Array[(String, String)] = match_expr lang
+  (c.rs_compat.str_find (fn (tool, _) = on_path tool)).map (fn (_, c) = c)
+
+/// A problem a tool reported.
+@derive(Eq, Debug)
+pub struct Problem
+  path: Path
+  # 0-based.
+  line: usize
+  col: usize
+  # 1 error, 2 warning, 3 info.
+  severity: u8
+  message: String
+
+def Problem_default -> Problem
+  Problem
+    path: ""
+    line: 0
+    col: 0
+    severity: 0
+    message: ""
+
+def severity borrow word:String -> u8
+  _m6 = word.to_lower
+  match _m6
+    _ ->
+      mut w = _m6
+      if (w.starts_with "err" or (w == "fatal")) or (w == "fatal error")
+        1
+    _ ->
+      mut w = _m6
+      if w.starts_with "warn"
+        2
+    _ -> 3
+
+/// Reads compiler, linter and interpreter output a line at a time:
+/// `file:line:col: error: msg` (gcc, clang, go, zig, swift, shellcheck -f
+/// gcc, ruff), rustc's `error: msg` then `--> file:line:col`, tsc's
+/// `file(line,col): error TS…`, Python's `File "x", line N` tracebacks, and
+/// plain `file:line: msg`.
+pub struct ProblemParser
+  cwd: Path
+  pending: Option[(u8, String)]
+  py_at: Option[(Path, usize)]
+
+def ProblemParser_default -> ProblemParser
+  ProblemParser
+    cwd: ""
+    pending: None
+    py_at: None
+
+def res -> Array[Regex]
+  # rs:build.rs:432
+  R = OnceLock_new
+  R.get_or_init (fn () = [(Regex_new r"^\s*([^\s:][^:]*?):(\d+):(\d+):\s*(fatal error|error|warning|note|info|hint|[EWCF]\d+)?:?\s*(.*)$").unwrap, (Regex_new r"^(error|warning)(\[\w+\])?: (.*)$").unwrap, (Regex_new r"^\s*--> ([^:]+):(\d+):(\d+)").unwrap, (Regex_new r"^\s*([^\s(][^(]*)\((\d+),(\d+)\):?\s*(?i:(error|warning|info|fatal|note|hint))\s*\w*:?\s*(.*)$").unwrap, (Regex_new "^\\s*File \"([^\"]+)\", line (\\d+)").unwrap, (Regex_new r"^\s*([^\s:][^:]*?):(\d+):\s*(.+)$").unwrap, (Regex_new r"^([^:\s][^:]*): line (\d+): (.+)$").unwrap, (Regex_new r"^(Error|Warning|Fatal) (\S+) (\d+): (.+)$").unwrap, (Regex_new r"^(\S[^(]*)\((\d+)\): (Error|Warning|Note)! (\w+: )?(.+)$").unwrap])
+
+# --- impl ProblemParser (rs:build.rs:458) ---
+def ProblemParser_new borrow cwd:Path -> ProblemParser
+  ProblemParser { cwd: cwd.to_path_buf, pending: None, py_at: None }
+
+def ProblemParser_path borrow self:ProblemParser borrow p:String -> Option[Path]
+  mut p = turbine_host_host_path p.trim
+  mut full = rs_compat.if_else p.is_absolute p (self.cwd.join p)
+  if not turbine_host_fs_local
+    return full.extension.is_some.then_some full
+  mut full = rs_compat.if_else full.is_file full (((read_dir (((full.parent?.to_path_buf, full.file_name?.to_string_lossy.to_lower))[0])).ok?.flatten.map (fn (e) = e.path)).rs_compat.str_find (fn (p) = p.file_name.is_some_and (fn (n) = n.to_string_lossy.to_lower == (((full.parent?.to_path_buf, full.file_name?.to_string_lossy.to_lower))[1]))))?
+  full.is_file.then (fn () = (canonicalize full) ?? full)
+
+def ProblemParser_line inout self:ProblemParser borrow l:String -> Option[Problem]
+  mut r = res
+  mut num = fn (s:String) = (s.parse ?? 1).rs_compat.saturating_sub 1
+  if let Some(c) = r[1].captures l
+    self.pending = Some (severity c[1], c[3])
+    return None
+  if let Some(c) = r[2].captures l
+    (sev, msg) = self.pending.take?
+    return Some (Problem
+      path: (self.path c[1])?
+      line: (num c[2])
+      col: (num c[3])
+      severity: sev
+      message: msg)
+  if let Some(c) = r[4].captures l
+    self.py_at = (self.path c[1]).map (fn (p) = (p, num c[2]))
+    return None
+  _if7 = self.py_at
+  if _if7.is_some
+    _tu8 = _if7.unwrap
+    mut p = _tu8.0
+    mut line = _tu8.1
+    mut t = l.trim
+    if (not t.is_empty and not (l.starts_with " ")) and (t.contains "Error" or t.contains "Exception")
+      self.py_at = None
+      return Some (Problem
+        path: p
+        line: line
+        col: 0
+        severity: 1
+        message: t)
+  if let Some(c) = r[7].captures l
+    mut sev = rs_compat.if_else (c[1] == "Warning") 2 1
+    return Some (Problem
+      path: (self.path c[2])?
+      line: (num c[3])
+      col: 0
+      severity: sev
+      message: c[4].trim)
+  if let Some(c) = r[8].captures l
+    mut sev = match_expr c[3]
+    mut msg = "" + ((c.get 4).map_or "" (fn (m) = m)) + "${c[5]}"
+    return Some (Problem
+      path: (self.path c[1])?
+      line: (num c[2])
+      col: 0
+      severity: sev
+      message: msg)
+  if let Some(c) = r[0].captures l
+    mut path = (self.path c[1])?
+    mut word = ((c.get 4).map (fn (m) = m)) ?? "error"
+    mut sev = rs_compat.if_else ((word.length > 1) and word[rs_compat.range_from 1].rs_compat.str_chars.all (fn (ch) = ch.is_ascii_digit)) (rs_compat.if_else (word.starts_with "W" or word.starts_with "C") 2 1) (severity word)
+    mut msg = rs_compat.if_else ((word.length > 1) and word[rs_compat.range_from 1].rs_compat.str_chars.all (fn (ch) = ch.is_ascii_digit)) "$word ${c[5]}" c[5]
+    return Some (Problem
+      path: path
+      line: (num c[2])
+      col: (num c[3])
+      severity: sev
+      message: msg)
+  if let Some(c) = r[3].captures l
+    return Some (Problem
+      path: (self.path c[1])?
+      line: (num c[2])
+      col: (num c[3])
+      severity: (severity c[4])
+      message: c[5])
+  if let Some(c) = r[6].captures l
+    if let Some(path) = self.path c[1]
+      return Some (Problem
+        path: path
+        line: (num c[2])
+        col: 0
+        severity: 1
+        message: c[3].trim)
+  if let Some(c) = r[5].captures l
+    mut path = (self.path c[1])?
+    mut msg = c[3].trim
+    mut sev = rs_compat.if_else (msg.to_lower.starts_with "warning") 2 1
+    return Some (Problem
+      path: path
+      line: (num c[2])
+      col: 0
+      severity: sev
+      message: msg)
+  None
+
+/// What a running command sends.
+pub enum RunEvent
+  Line(String)
+  # It finished: its exit code (None: killed or didn't start).
+  Done(Option[i32], String)
+
+/// A command running on its own threads.
+pub struct Running
+  rx: Receiver[RunEvent]
+  child: Option[Child]
+
+# --- impl Running (rs:build.rs:558) ---
+def Running_kill borrow self:Running -> ()
+  if let Some(c) = self.child
+    if let Ok(c) = c.lock
+      c.kill
+
+/// Run `sh -c command` in `cwd`; its output (both streams) comes back by
+/// lines.
+pub def spawn borrow command:String borrow cwd:Path -> Running
+  (tx, rx) = channel
+  mut env = match_expr (crate_env_project_env cwd)
+  mut sh = (((turbine_host_current.shell command).current_dir cwd).env "CARGO_TERM_COLOR" "never").env "NO_COLOR" "1"
+  for _for9 in env
+    mut k = _for9.0
+    mut v = _for9.1
+    sh = sh.env k v
+  mut child = (((sh.build.stdin Stdio_null).stdout Stdio_piped).stderr Stdio_piped).spawn
+  mut child = match_expr child
+  (out, err) = (child.stdout.take, child.stderr.take)
+  mut child = rs_compat.default_new (rs_compat.default_new child)
+  _cl100 = fn (r)
+    mut tx = tx
+    spawn fn ()
+      for l in (BufReader_new r).lines.map_while Result_ok
+        if (tx.send (RunEvent.Line l)).is_err
+          break
+  mut readers: Array[_] = ([out.map (fn (o) = o as dyn Read), err.map (fn (e) = e as dyn Read)].flatten.map _cl100)
+  mut waiter = child
+  spawn fn ()
+    for r in readers
+      r.join
+    mut code = loop
+    if true
+      _m10 = waiter.lock.map (fn (c) = c.try_wait)
+      match _m10
+        Ok -> break
+        _ ->
+          mut s = _m10
+          .
+        _ ->
+          mut code = _m10
+          ,
+        Ok ->
+          mut None = _m10.unwrap
+          0
+        _ -> break
+        None -> ,
+      sleep (from_millis 20)
+    tx.send (RunEvent.Done code "")
+  Running { rx: rx, child: (Some child) }
+
+# --- mod tests (rs:build.rs:629) ---
+# use super::*
+test "reads_compiler_messages"
+  mut dir = temp_dir.join "turbine-build-$id"
+  (create_dir_all (dir.join "src")).unwrap
+  for f in ["src/main.rs", "a.c", "b.ts", "c.py"]
+    (write (dir.join f) "x\n").unwrap
+  mut canon = fn (f:String) = (canonicalize (dir.join f)).unwrap
+  mut p = ProblemParser_new dir
+  assert_eq (p.line "error[E0308]: mismatched types") None
+  mut e = (p.line "  --> src/main.rs:3:9").unwrap
+  assert_eq (e.path, e.line, e.col, e.severity, e.message) (canon "src/main.rs", 2, 8, 1, "mismatched types")
+  mut e = (p.line "a.c:10:5: warning: unused variable 'x' [-Wunused-variable]").unwrap
+  assert_eq (e.line, e.severity) (9, 2)
+  mut e = (p.line "b.ts(4,2): error TS2322: Type 'string' is not assignable").unwrap
+  assert_eq (e.path, e.line, e.col, e.severity) (canon "b.ts", 3, 1, 1)
+  assert_eq (p.line ("  File \"" + ((dir.join "c.py").display) + "\", line 7, in <module>")) None
+  assert_eq (p.line "    foo()") None
+  mut e = (p.line "NameError: name 'foo' is not defined").unwrap
+  assert_eq (e.line, e.message) (6, "NameError: name 'foo' is not defined")
+  mut e = (p.line "c.py:2:1: F821 undefined name 'y'").unwrap
+  assert_eq (e.severity, e.message) (1, "F821 undefined name 'y'")
+  mut e = (p.line "Error A.C 3: Undefined symbol 'x' in function main").unwrap
+  assert_eq (e.path, e.line, e.severity, e.message) (canon "a.c", 2, 1, "Undefined symbol 'x' in function main")
+  mut e = (p.line "Warning a.c 5: 'i' is assigned a value that is never used in function main").unwrap
+  assert_eq (e.line, e.severity) (4, 2)
+  mut e = (p.line "a.c(7): Error! E1011: Symbol 'x' has not been declared").unwrap
+  assert_eq (e.path, e.line, e.severity, e.message) (canon "a.c", 6, 1, "E1011: Symbol 'x' has not been declared")
+  mut e = (p.line "a.c(4,7) Error: Illegal expression").unwrap
+  assert_eq (e.path, e.line, e.col, e.severity, e.message) (canon "a.c", 3, 6, 1, "Illegal expression")
+  mut e = (p.line "a.c(2,1) Note: Local variable \"x\" not used").unwrap
+  assert_eq e.severity 3
+  assert_eq (p.line "note: some note about nothing") None
+  assert_eq (p.line "nowhere.rs:1:1: error: no such file") None
+  (remove_dir_all dir).unwrap
+
+test "tasks_from_files_and_projects"
+  mut dir = temp_dir.join "turbine-tasks-$id"
+  (create_dir_all (dir.join ".vscode")).unwrap
+  (write (dir.join "Makefile") "all:\n\ttrue\n").unwrap
+  (write (dir.join ".vscode/tasks.json") "{ // tasks\n \"tasks\": [{\"label\": \"mine\", \"type\": \"shell\", \"command\": \"echo\", \"args\": [\"hi there\"], \"group\": {\"kind\": \"build\", \"isDefault\": true}},]}").unwrap
+  mut t = tasks dir
+  assert_eq t[0].command "echo 'hi there'"
+  assert_eq (default_build t).unwrap.label "mine"
+  assert (t.any (fn (t) = (t.label == "make") and (t.group == "build")))
+  mut r = spawn "echo one; echo two >&2; exit 3" dir
+  mut got = []
+  while let Ok(e) = r.rx.recv
+    mut done = e == RunEvent.Done
+    got.push e
+    if done
+      break
+  assert (got.contains (RunEvent.Line "one") and got.contains (RunEvent.Line "two"))
+  assert_eq got.last (Some (RunEvent.Done (Some 3) ""))
+  (remove_dir_all dir).unwrap
+
+# --- mod tessh_tests (rs:build.rs:701) ---
+# use super::*
+/// tessh's checker and guides, when tessh is installed.
+test "bensh_check_and_guides"
+  if not (on_path "bensh")
+    return 0
+  mut dir = temp_dir.join "turbine-bensh-$id"
+  (create_dir_all dir).unwrap
+  mut f = dir.join "bad.ben"
+  (write f "def f x\n    print (1 +\n").unwrap
+  mut cmd = (check_command "bensh" f dir).unwrap
+  assert (cmd.starts_with "bensh --check")
+  mut r = spawn cmd dir
+  mut p = ProblemParser_new dir
+  mut probs = []
+  while let Ok(e) = r.rx.recv
+    _m11 = e
+    match _m11
+      RunEvent.Line(l) -> probs.extend (p.line l)
+      RunEvent.Done -> break
+  assert (not probs.is_empty)
+  assert_eq probs[0].path (canonicalize f).unwrap
+  mut md = (crate_guides_guide_markdown "bensh" false).unwrap
+  assert (md.starts_with "# bensh guide")
+  mut adv = (crate_guides_guide_markdown "bensh-advanced" false).unwrap
+  assert (adv.contains "Advanced bensh Scripting Guide")
+  (remove_dir_all dir).unwrap
+
+# --- mod dos_task_tests (rs:build.rs:736) ---
+# use super::*
+test "a_dos_project_has_make_and_run"
+  mut dir = temp_dir.join "turbine-dos-tasks-$id"
+  (create_dir_all (dir.join ".turbine")).unwrap
+  (write (dir.join ".turbine/dos.json") "{ \"toolchain\": \"djgpp\" }").unwrap
+  (write (dir.join "game.c") "#include <conio.h>\nint main(void) { getch(); return 0; }\n").unwrap
+  mut t = tasks dir
+  mut b = (default_build t).expect "a build task"
+  assert (b.label.contains "game.c" and b.label.contains "DJGPP")
+  assert (t.any (fn (t) = (t.group == "run") and t.command.contains "-conf"))
+  remove_dir_all dir
+

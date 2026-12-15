@@ -1,0 +1,212 @@
+## Auto-ported from disk_watch.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
+import rs_compat
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+/// Open files and config files (look.json, keybindings.json) changed on disk
+/// by something else (a terminal, the AI, git):
+/// as VS Code does, an open file with no unsaved edits shows the disk's text
+/// (one edit, so Undo goes back; the cursor's line kept), one with edits keeps
+/// them and says the file changed. Config changes (settings, theme, layout,
+/// keybindings) are applied automatically. Looked at every two seconds, off
+/// the UI thread; a file Turbine itself saved matches and is just noted. A
+/// file deleted: its window closes (with no unsaved edits; else it stays, said).
+# use super::*
+# use std::time::SystemTime
+/// A file's state on disk: when it changed (None: it's gone), and its text
+/// if that's new.
+# type Seen = (u32, Path, Option[SystemTime], Option[String])
+# type Stamp = (SystemTime, u64)
+struct DiskPoll
+  files: Array[Seen]
+  look: Option[(Stamp, Option[String])]
+  keys: Option[(Option[Stamp], Option[String])]
+
+def DiskPoll_default -> DiskPoll
+  DiskPoll
+    files: []
+    look: None
+    keys: None
+
+struct DiskWatch
+  # Each window's file as last seen: (its path, when it changed).
+  seen: Map[u32, (Path, SystemTime)]
+  # look.json as last seen / saved.
+  look_seen: Option[Stamp]
+  look_text: Option[String]
+  look_json: Option[Value]
+  # keybindings.json as last seen / saved.
+  keys_seen: Option[Stamp]
+  keys_text: Option[String]
+  rx: Option[Receiver[DiskPoll]]
+  at: Option[Instant]
+
+# --- impl Workbench (rs:disk_watch.rs:39) ---
+def Workbench_disk_pending borrow self:Workbench -> bool
+  self.disk.rx.is_some
+
+def Workbench_disk_watch_tick inout self:Workbench -> ()
+  if let Some(rx) = self.disk.rx
+    _opt0 = rx.try_recv
+    if _opt0.is_none
+      return 0
+    mut found = _opt0.unwrap
+    self.disk.rx = None
+    for _for1 in found.files
+      mut id = _for1.0
+      mut path = _for1.1
+      mut when = _for1.2
+      mut text = _for1.3
+      self.disk_seen id path when text
+    _if2 = found.look
+    if _if2.is_some
+      _tu3 = _if2.unwrap
+      mut stamp = _tu3.0
+      mut text = _tu3.1
+      self.disk.look_seen = Some stamp
+      if let Some(text) = text
+        if self.disk.look_text.as_deref != Some text
+          if let Ok(v) = serde_json_from_str text
+            self.reload_look v text
+    _if4 = found.keys
+    if _if4.is_some
+      _tu5 = _if4.unwrap
+      mut stamp = _tu5.0
+      mut text = _tu5.1
+      self.disk.keys_seen = stamp
+      _m6 = text
+      match _m6
+        Some ->
+          mut text = _m6.unwrap
+          if self.disk.keys_text.as_deref != Some text
+            if self.apply_user_keys_text text
+              self.disk.keys_text = Some text
+        None ->
+          if stamp.is_none
+            self.disk.keys_text = None
+            self.user_keys.clear
+            self.apply_user_keys
+        _ ->
+          0
+    return 0
+  if self.disk.at.is_some_and (fn (t) = t.elapsed < rs_compat.Duration_from_secs 2)
+    return 0
+  _cl100 = fn (id, p)
+    mut known = ((self.disk.seen.get id).filter (fn (sp, _) = sp == p)).map (fn (_, t) = t)
+    (id, p, known)
+  mut files: Array[(u32, Path, Option[SystemTime])] = rs_compat.if_else turbine_host_fs_local (((self.windows.filter (fn (w) = w.term.is_none and w.special.is_none)) |> filter_map (fn (w) = w.ed.doc.path.map (fn (p) = (w.win.id, p)))).map _cl100) []
+  mut ids: Array[u32] = files.map (fn (f) = f.0)
+  self.disk.seen.retain (fn (id, _) = ids.contains id)
+  mut look_check = self.look_path.map (fn (p) = (p, self.disk.look_seen))
+  mut keys_check = (self.look_path.as_ref.and_then (fn (p) = p.parent)).map (fn (d) = (d.join "keybindings.json", self.disk.keys_seen))
+  if files.is_empty and look_check.is_none
+    return 0
+  self.disk.at = Some rs_compat.now
+  (tx, rx) = channel
+  self.disk.rx = Some rx
+  spawn fn ()
+    mut out = []
+    for _for7 in files
+      mut id = _for7.0
+      mut path = _for7.1
+      mut known = _for7.2
+      mut when = match_expr ((metadata path).and_then (fn (m) = m.modified))
+      _m8 = known
+      match _m8
+        None -> out.push (id, path, Some when, None)
+        Some ->
+          mut k = _m8.unwrap
+          if k == when
+            0
+        Some ->
+          mut text = ((read path).ok.filter (fn (b) = b.length < (16 << 20))).map (fn (b) = (turbine_text_encoding_decode_for b (Some path)).text)
+          out.push (id, path, Some when, text)
+    mut look = look_check.and_then fn (path, known)
+      mut meta = (metadata path).ok?
+      mut stamp = (meta.modified.ok?, meta.length)
+      if known == Some stamp
+        return None
+      mut text = (read_to_string path).ok
+      Some (stamp, text)
+    mut keys = keys_check.and_then (fn (path, known) = match_expr (metadata path))
+    tx.send (DiskPoll { files: out, look: look, keys: keys })
+
+def Workbench_apply_look_appearance inout self:Workbench borrow v:Value -> ()
+  if let Some(t) = v["theme"].and_then Theme_named
+    self.apply_theme t
+  else
+    if let Some(st) = v["style"].and_then (fn (n) = ControlStyle_all.rs_compat.str_find (fn (s) = s.name == n))
+      self.apply_style st
+    if let Some(sc) = v["scheme"].and_then (fn (n) = Scheme_all.rs_compat.str_find (fn (s) = s.name == n))
+      self.theme.scheme = sc
+
+def Workbench_reload_look inout self:Workbench v:Value text:String -> ()
+  mut prev = self.disk.look_json.take
+  mut prev = prev.as_ref
+  if prev.is_none_or (fn (p) = ((p["theme"] != v["theme"]) or (p["style"] != v["style"])) or (p["scheme"] != v["scheme"]))
+    self.apply_look_appearance v
+  if v["layout"].is_object and prev.is_none_or (fn (p) = p["layout"] != v["layout"])
+    self.apply_layout_json v["layout"]
+  if let Some(obj) = v["settings"].as_object
+    mut diff: Map[String, Value] = match_expr (prev.and_then (fn (p) = p["settings"].as_object))
+    if not diff.is_empty
+      mut changed = Value.Object diff
+      if self.workspace.overrides.is_object
+        mut overrides = replace self.workspace.overrides Value.Null
+        mut user = replace self.workspace.user Value.Null
+        if user.is_object
+          self.apply_settings_json user
+        self.apply_settings_json changed
+        self.workspace_settings overrides
+      else
+        self.apply_settings_json changed
+  self.disk.look_text = Some text
+  self.disk.look_json = Some v
+  self.sync_menu_checks
+
+def Workbench_disk_gone inout self:Workbench id:u32 borrow path:Path -> ()
+  self.disk.seen.remove id
+  _opt9 = self.windows.rs_compat.str_find (fn (w) = (w.win.id == id) and (w.ed.doc.path.as_deref == Some path))
+  if _opt9.is_none
+    return 0
+  mut w = _opt9.unwrap
+  mut name = (path.file_name.map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_default
+  if w.ed.doc.dirty
+    self.say "$name was deleted on disk - your unsaved copy is kept (save it to keep it)"
+    return 0
+  self.close_windows [id]
+  self.say "$name was deleted on disk: closed"
+
+def Workbench_disk_seen inout self:Workbench id:u32 path:Path when:Option[SystemTime] text:Option[String] -> ()
+  _opt10 = when
+  if _opt10.is_none
+    return self.disk_gone id path
+  mut when = _opt10.unwrap
+  self.disk.seen.insert id (path, when)
+  _opt11 = text
+  if _opt11.is_none
+    return 0
+  mut text = _opt11.unwrap
+  _opt12 = self.windows.iter_mut.rs_compat.str_find (fn (w) = (w.win.id == id) and (w.ed.doc.path.as_deref == Some path.as_path))
+  if _opt12.is_none
+    return 0
+  mut w = _opt12.unwrap
+  if w.ed.doc.rope == text
+    return 0
+  mut name = (path.file_name.map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_default
+  if w.ed.doc.dirty
+    self.say "$name changed on disk - your unsaved edits are kept (File > Revert takes the disk's)"
+    return 0
+  (line, col) = w.ed.cursor_line_col
+  mut scroll = w.ed.scroll_y
+  mut cursor = w.ed.cursor
+  w.ed.doc.replace_all_minimal text cursor
+  w.ed.doc.mark_saved
+  w.was_dirty = true
+  mut last = w.ed.doc.len_lines.rs_compat.saturating_sub 1
+  mut l = line.rs_compat.min_i64 last
+  mut t = w.ed.doc.line l
+  w.ed.cursor = w.ed.doc.line_byte_to_char l ((t.char_indices.nth col).map_or (t.trim_end_matches "\n").length (fn (b, _) = b))
+  w.ed.anchor = None
+  w.ed.scroll_y = scroll.rs_compat.min_i64 last
+  self.say "$name changed on disk: reloaded"
+

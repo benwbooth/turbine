@@ -1,0 +1,164 @@
+## Auto-ported from brackets.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
+import rs_compat
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+/// Brackets as VS Code shows them: the pair at the cursor marked, and each
+/// bracket coloured by how deep it is (rainbow: yellow, magenta, cyan, as
+/// VS Code's gold, orchid and blue), a closer with no opener in red.
+/// Brackets in strings and comments (by the highlighting) don't count.
+/// The depths at each line's start are worked out once per version.
+# use super::*
+# use crate::theme::vga
+# rs:brackets.rs:10
+def OPEN -> Array[String]
+  ["(", "[", "{"]
+# rs:brackets.rs:11
+def CLOSE -> Array[String]
+  [")", "]", "}"]
+/// The depth colours, in turn.
+# rs:brackets.rs:14
+def RAINBOW -> Array[Color]
+  [vga.YELLOW, vga.LIGHT_MAGENTA, vga.LIGHT_CYAN]
+/// How far the pair is looked for (characters), so a huge file stays quick.
+# rs:brackets.rs:17
+def PAIR_REACH -> usize
+  100000
+@derive(Debug)
+pub struct BracketCache
+  # (document version, highlighted lines) the depths are for.
+  key: Option[(u64, usize)]
+  # The depth at each line's start.
+  depths: Array[u32]
+  # (cursor, version) → the pair at the cursor.
+  pair_key: Option[(usize, u64, usize)]
+  pair: Option[(usize, usize)]
+
+def BracketCache_default -> BracketCache
+  BracketCache
+    key: None
+    depths: []
+    pair_key: None
+    pair: None
+
+# --- impl EditorView (rs:brackets.rs:30) ---
+def EditorView_is_code borrow self:EditorView li:usize byte:usize -> bool
+  _opt0 = self.highlights.get li
+  if _opt0.is_none
+    return true
+  mut spans = _opt0.unwrap
+  not (spans.any (fn (a, b, k) = (((a as i64) <= byte) and (byte < (b as i64))) and rs_compat.matches_pat k))
+
+def EditorView_refresh_depths inout self:EditorView -> ()
+  mut key = (self.doc.version, self.highlights.length)
+  if self.brackets.key == Some key
+    return 0
+  mut n = self.doc.len_lines
+  mut depths = []
+  mut d: u32 = 0
+  for li in 0..n
+    depths.push d
+    mut text = self.doc.line li
+    for _for1 in text.char_indices
+      mut b = _for1.0
+      mut ch = _for1.1
+      if OPEN.contains ch and self.is_code li b
+        d += 1
+      elif CLOSE.contains ch and self.is_code li b
+        d = d.rs_compat.saturating_sub 1
+  self.brackets.depths = depths
+  self.brackets.key = Some key
+
+def EditorView_line_brackets inout self:EditorView li:usize borrow text:String -> Array[(usize, Option[Color])]
+  if not self.rainbow_brackets
+    return []
+  self.refresh_depths
+  mut d = ((self.brackets.depths.get li) ?? 0) as i64
+  mut out = []
+  for _for2 in text.char_indices
+    mut b = _for2.0
+    mut ch = _for2.1
+    if OPEN.contains ch and self.is_code li b
+      out.push (b, Some RAINBOW[d % RAINBOW.length])
+      d += 1
+    elif CLOSE.contains ch and self.is_code li b
+      if d == 0
+        out.push (b, None)
+      else
+        d -= 1
+        out.push (b, Some RAINBOW[d % RAINBOW.length])
+  out
+
+def EditorView_code_bracket borrow self:EditorView i:usize -> Option[(usize, bool)]
+  mut r = self.doc.rope
+  mut c = r.char i
+  (k, open) = match_expr (OPEN.position (fn (o) = o == c))
+  mut li = r.char_to_line i
+  mut byte = r.char_to_byte i - r.line_to_byte li
+  (self.is_code li byte).then_some (k, open)
+
+def EditorView_bracket_pair inout self:EditorView -> Option[(usize, usize)]
+  if not self.match_brackets
+    return None
+  mut key = (self.cursor, self.doc.version, self.highlights.length)
+  if self.brackets.pair_key == Some key
+    return self.brackets.pair
+  mut pair = self.find_pair
+  self.brackets.pair_key = Some key
+  self.brackets.pair = pair
+  pair
+
+def EditorView_find_pair borrow self:EditorView -> Option[(usize, usize)]
+  mut n = self.doc.rope.len_chars
+  _tup3 = (([self.cursor, self.cursor.wrapping_sub 1].filter (fn (i) = i < n)).find_map (fn (i) = (self.code_bracket i).map (fn (b) = (i, b))))?
+  mut i = _tup3.0
+  mut k = _tup3.1.0
+  mut open = _tup3.1.1
+  mut depth = 0
+  mut j = i
+  for _ in 0..PAIR_REACH
+    _if4 = (self.code_bracket j).filter (fn (kk, _) = kk == k)
+    if _if4.is_some
+      _tu5 = _if4.unwrap
+      mut kk = _tu5.0
+      mut o = _tu5.1
+      kk
+      depth += rs_compat.if_else (o == open) 1 -1
+      if depth == 0
+        return Some (i, j)
+    if open
+      j += 1
+      if j >= n
+        return None
+    else
+      j = (j.checked_sub 1)?
+  None
+
+# --- mod tests (rs:brackets.rs:141) ---
+# use super::*
+# use turbine_text::document::Document
+test "rainbow_depths_and_the_cursors_pair"
+  mut ed = EditorView_new (Document_from_str "f(a[b]{c})\n  x)\n")
+  mut line = ed.doc.line 0
+  mut cols: Array[_] = (ed.line_brackets 0 line).map (fn (_, c) = c.unwrap)
+  (y, m) = (RAINBOW[0], RAINBOW[1])
+  assert_eq cols [y, m, m, m, m, y]
+  mut line = ed.doc.line 1
+  assert_eq (ed.line_brackets 1 line) [(3, None)]
+  ed.cursor = 1
+  assert_eq ed.bracket_pair (Some (1, 9))
+  ed.cursor = 6
+  assert_eq ed.bracket_pair (Some (6, 8))
+  ed.cursor = 10
+  assert_eq ed.bracket_pair (Some (9, 1))
+  ed.cursor = 2
+  assert_eq ed.bracket_pair (Some (1, 9))
+
+test "brackets_in_strings_do_not_count"
+  mut ed = EditorView_new (Document_from_str "f(\"(\", x)\n")
+  ed.highlights = [[(2, 5, 1)]]
+  mut line = ed.doc.line 0
+  assert_eq ((ed.line_brackets 0 line).map (fn (b) = b.0)) [1, 8]
+  ed.cursor = 1
+  assert_eq ed.bracket_pair (Some (1, 8))
+

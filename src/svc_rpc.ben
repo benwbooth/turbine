@@ -1,0 +1,281 @@
+## Auto-ported from rpc.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
+import rs_compat
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+/// A program spoken to with JSON-RPC over its stdin/stdout, framed with
+/// `Content-Length` headers (language servers and debug adapters both).
+/// 
+/// A writer thread and a reader thread do the I/O; the UI thread only
+/// touches channels, so nothing here ever blocks it.
+# use serde_json::Value
+# use std::io::{BufRead,BufReader,Read,Write}
+# use std::path::Path
+# use std::process::{Child,Command,Stdio}
+# use std::sync::mpsc::{self,Receiver,Sender}
+pub enum Incoming
+  Message(Value)
+  # A line the program wrote to stderr (its log).
+  Log(String)
+  # The program is gone (and why).
+  Exited(String)
+
+pub struct RpcProcess
+  # None when talking over in-process pipes (tests, built-in servers).
+  child: Option[Child]
+  # The TCP port, for an adapter that listens on one.
+  port: Option[u16]
+  out: Sender[Value]
+  inc: Receiver[Incoming]
+  name: String
+
+/// Is a program on PATH?
+pub def on_path borrow name:String -> bool
+  if not turbine_host_current.is_local
+    return (turbine_host_current.which name None false).is_some
+  if (Path_new name).is_absolute
+    return (Path_new name).is_file
+  (var_os "PATH").is_some_and (fn (p) = (split_paths p).any (fn (d) = (d.join name).is_file or (d.join "$name.exe").is_file))
+
+/// Read one Content-Length framed message.
+pub def read_message inout r:BufRead -> Result[Option[Value]]
+  mut len: Option[usize] = None
+  while true
+    mut line = ""
+    if (r.read_line line)? == 0
+      return Ok None
+    mut line = line.trim_end
+    if line.is_empty
+      if len.is_some
+        break
+      continue
+    if let Some(v) = (line.split_once ":").filter (fn (k, _) = k.eq_ignore_ascii_case "content-length")
+      len = v.1.trim.parse.ok
+  mut buf = array_repeat 0 (len ?? 0)
+  (r.read_exact buf)?
+  Ok (Some ((serde_json_from_slice buf) ?? Value.Null))
+
+pub def write_message inout w:Write borrow v:Value -> Result[()]
+  mut body = (serde_json_to_vec v).unwrap_or_default
+  w += "Content-Length: ${body.length}\r\n\r\n"
+  (w.write_all body)?
+  w.flush
+
+/// A program on the window's host (this machine, or over SSH), with these
+/// variables over its own.
+def host_command borrow argv:Array[String] cwd:Option[Path] borrow env:Map[String, String] -> Command
+  mut c = (turbine_host_command argv[0]).args argv[rs_compat.range_from 1]
+  if let Some(d) = cwd
+    c = c.current_dir d
+  for _for0 in env
+    mut k = _for0.0
+    mut v = _for0.1
+    c = c.env k v
+  c.build
+
+# --- impl RpcProcess (rs:rpc.rs:91) ---
+def RpcProcess_spawn borrow argv:Array[String] cwd:Option[Path] -> Result[RpcProcess]
+  RpcProcess_spawn_env argv cwd (Dict {})
+
+def RpcProcess_spawn_env borrow argv:Array[String] cwd:Option[Path] borrow env:Map[String, String] -> Result[RpcProcess]
+  mut cmd = host_command argv cwd env
+  ((cmd.stdin Stdio_piped).stdout Stdio_piped).stderr Stdio_piped
+  mut child = cmd.spawn?
+  mut stdin = child.stdin.take.unwrap
+  mut stdout = child.stdout.take.unwrap
+  mut stderr = child.stderr.take.unwrap
+  mut name = (argv[0].rsplit ["/", "\\"]).next ?? argv[0]
+  mut p = (RpcProcess_from_streams name stdout stdin (Some stderr))?
+  p.child = Some child
+  Ok p
+
+def RpcProcess_spawn_tcp borrow argv:Array[String] cwd:Option[Path] borrow env:Map[String, String] -> Result[RpcProcess]
+  mut port = (bind "127.0.0.1:0")?.local_addr?.port
+  mut argv: Array[String] = argv.map (fn (a) = a.replace ["{port}", port])
+  mut cmd = host_command argv cwd env
+  ((cmd.stdin Stdio_null).stdout Stdio_piped).stderr Stdio_piped
+  mut child = cmd.spawn?
+  mut host = turbine_host_current
+  if not host.is_local
+    mut h = host
+    spawn fn ()
+      for _ in 0..20
+        sleep (from_millis 300)
+        if (h.forward_port port).is_ok
+          break
+  mut name = (argv[0].rsplit ["/", "\\"]).next ?? argv[0]
+  (out, out_rx) = mpsc_channel
+  (inc_tx, inc) = mpsc_channel
+  for _for1 in [("o", child.stdout.take.map (fn (s) = s as dyn Read)), ("e", child.stderr.take.map (fn (s) = s as dyn Read))]
+    mut k = _for1.0
+    mut stream = _for1.1
+    _opt2 = stream
+    if _opt2.is_none
+      continue
+    mut stream = _opt2.unwrap
+    mut tx = inc_tx
+    _cl100 = fn ()
+      for line in (BufReader_new stream).lines.map_while Result_ok
+        if (tx.send (Incoming.Log line)).is_err
+          return 0
+    ((rs_compat.default_new.name "rpc-$k-$name").spawn _cl100)?
+  (connect_thread port name out_rx inc_tx)?
+  Ok (RpcProcess
+    child: (Some child)
+    out: out
+    inc: inc
+    name: name
+    port: (Some port))
+
+def RpcProcess_connect_tcp port:u16 borrow name:String -> Result[RpcProcess]
+  (out, out_rx) = mpsc_channel
+  (inc_tx, inc) = mpsc_channel
+  (connect_thread port name out_rx inc_tx)?
+  Ok (RpcProcess
+    child: None
+    out: out
+    inc: inc
+    name: name
+    port: (Some port))
+
+def RpcProcess_port borrow self:RpcProcess -> Option[u16]
+  self.port
+
+def RpcProcess_from_streams borrow name:String stdout:dyn Read stdin_in:dyn Write stderr:Option[dyn Read] -> Result[RpcProcess]
+  mut stdin = stdin_in
+  mut name = name
+  (out, out_rx) = mpsc_channel
+  (inc_tx, inc) = mpsc_channel
+  _cl101 = fn ()
+    for v in out_rx
+      if (write_message stdin v).is_err
+        break
+  ((rs_compat.default_new.name "rpc-w-$name").spawn _cl101)?
+  mut tx = inc_tx
+  _cl102 = fn ()
+    mut r = BufReader_new stdout
+    while true
+      _m3 = read_message r
+      match _m3
+        Ok ->
+          mut v = _m3.unwrap
+          if trace
+            print "lsp <- ${v.rs_compat.str_chars.take 20000}"
+          if (tx.send (Incoming.Message v)).is_err
+            return 0
+        Ok ->
+          mut None = _m3.unwrap
+          if trace
+            print "lsp: closed its output"
+          tx.send (Incoming.Exited "closed its output")
+          return 0
+        Err ->
+          mut e = _m3.unwrap
+          tx.send (Incoming.Exited e)
+          return 0
+  ((rs_compat.default_new.name "rpc-r-$name").spawn _cl102)?
+  if let Some(stderr) = stderr
+    _cl103 = fn ()
+      for line in (BufReader_new stderr).lines.map_while Result_ok
+        if trace
+          print "lsp log: $line"
+        if (inc_tx.send (Incoming.Log line)).is_err
+          return 0
+    ((rs_compat.default_new.name "rpc-e-$name").spawn _cl103)?
+  Ok (RpcProcess
+    child: None
+    out: out
+    inc: inc
+    name: name
+    port: None)
+
+def RpcProcess_send borrow self:RpcProcess v:Value -> ()
+  if trace
+    print "lsp -> ${v.rs_compat.str_chars.take 20000}"
+  self.out.send v
+
+def RpcProcess_incoming borrow self:RpcProcess -> Array[Incoming]
+  self.inc.try_iter
+
+# --- impl RpcProcess (rs:rpc.rs:238) ---
+def RpcProcess_pid borrow self:RpcProcess -> Option[u32]
+  self.child.as_ref.map (fn (c) = c.id)
+
+impl Drop for RpcProcess
+  def drop inout self -> ()
+    if let Some(c) = self.child
+      c.kill
+      c.wait
+
+# --- mod tests (rs:rpc.rs:255) ---
+# use super::*
+# use serde_json::json
+test "framing_round_trips"
+  mut buf = []
+  (write_message buf (json_macro "é")).unwrap
+  (write_message buf (json_macro [1, 2])).unwrap
+  mut r = rs_compat.default_new buf
+  assert_eq (read_message r).unwrap (Some (json_macro "é"))
+  assert_eq (read_message r).unwrap (Some (json_macro [1, 2]))
+  assert_eq (read_message r).unwrap None
+
+/// TURBINE_LSP_TRACE=1: every message to and from servers on stderr.
+def trace -> bool
+  # rs:rpc.rs:273
+  T = rs_compat.default_new
+  T.get_or_init (fn () = (var_os "TURBINE_LSP_TRACE").is_some_and (fn (v) = not v.is_empty))
+
+/// Connect to 127.0.0.1:`port` off the caller's thread (retrying while the
+/// adapter starts, up to five minutes), then pump messages both ways.
+def connect_thread port:u16 borrow name:String out_rx:Receiver[Value] inc_tx:Sender[Incoming] -> Result[()]
+  mut name = name
+  mut tx = inc_tx
+  mut tname = name
+  _cl104 = fn ()
+    mut start = now
+    mut stream = loop
+    if true
+      _m4 = connect ("127.0.0.1", port)
+      match _m4
+        Ok ->
+          mut s = _m4.unwrap
+          break
+        _ ->
+          mut s = _m4
+          ,
+        Err ->
+          if start.elapsed < from_secs 300
+            sleep (from_millis 100)
+        Err ->
+          mut e = _m4.unwrap
+          tx.send (Incoming.Exited "never listened on port $port: $e")
+          return 0
+    stream.set_nodelay true
+    _opt5 = stream.try_clone
+    if _opt5.is_none
+      return 0
+    mut reader = _opt5.unwrap
+    mut rtx = tx
+    (rs_compat.default_new.name "rpc-r-$tname").spawn fn ()
+      mut r = BufReader_new reader
+      while true
+        _m6 = read_message r
+        match _m6
+          Ok ->
+            mut v = _m6.unwrap
+            if (rtx.send (Incoming.Message v)).is_err
+              return 0
+          Ok ->
+            mut None = _m6.unwrap
+            rtx.send (Incoming.Exited "closed the connection")
+            return 0
+          Err ->
+            mut e = _m6.unwrap
+            rtx.send (Incoming.Exited e)
+            return 0
+    mut w = stream
+    for v in out_rx
+      if (write_message w v).is_err
+        break
+  ((rs_compat.default_new.name "rpc-c-$name").spawn _cl104)?
+  Ok 
+

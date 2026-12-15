@@ -1,0 +1,1024 @@
+## Auto-ported from lsp.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
+import rs_compat
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+/// A language server client that never blocks: requests return an id at
+/// once, and answers, diagnostics and the server's death come back as
+/// [`LspEvent`]s from [`LspClient::poll`] on the UI's ticks.
+# use crate::rpc::{Incoming,RpcProcess,on_path}
+# use serde_json::{Value,json}
+# use std::collections::HashMap
+# use std::path::{Path,PathBuf}
+/// Which server to run for a language: the first one installed.
+pub def server_for borrow lang:String -> Option[Array[String]]
+  ((all_candidates lang).rs_compat.str_find (fn (c) = on_path c[0])).map (fn (c) = c.map (fn (s) = s))
+
+/// A language's servers: Turbine's own list, else Helix's for it.
+def all_candidates borrow lang:String -> Array[Array[String]]
+  mut own = candidates lang
+  if not own.is_empty
+    return own.map (fn (c) = c.to_vec)
+  turbine_syntax_helix_langs_servers lang
+
+/// The nixpkgs attribute holding a program Helix names (most are the
+/// program's own name).
+def nix_attr_for borrow program:String -> String
+  _m0 = program
+  match _m0
+    "haskell-language-server-wrapper" -> "haskell-language-server"
+    "vscode-json-language-server" -> "vscode-langservers-extracted"
+    "docker-langserver" -> "dockerfile-language-server"
+    "ada_language_server" -> "ada-language-server"
+    "elixir-ls" -> "elixir-ls"
+    "erlang_ls" -> "erlang-ls"
+    "nimlangserver" -> "nimlangserver"
+    "OmniSharp" -> "omnisharp-roslyn"
+    "pylsp" -> "python3Packages.python-lsp-server"
+    "ruff" -> "ruff"
+    "tailwindcss-language-server" -> "tailwindcss-language-server"
+    "vscode-langservers-extracted" -> "vscode-langservers-extracted"
+    "ocamllsp" -> "ocamlPackages.ocaml-lsp"
+    "teal-language-server" -> "luaPackages.teal-language-server"
+    "gdscript" -> "godot"
+    _ ->
+      mut p = _m0
+      p
+  .
+  to_string
+
+/// Which server to run in a project: the first one on its PATH (direnv's,
+/// else the process's); none installed, its nixpkgs package through
+/// `nix shell` when there's nix (nothing installed for it). The bool:
+/// it comes from nixpkgs (its first start downloads it).
+pub def server_in borrow lang:String borrow env:Map[String, String] -> Option[(Array[String], bool)]
+  mut cands = all_candidates lang
+  if let Some(c) = cands.rs_compat.str_find (fn (c) = (crate_env_find_program c[0] env).is_some)
+    return Some (c.map (fn (s) = s), false)
+  if crate_env_has_nix
+    mut argv: Array[String] = cands.first?.map (fn (s) = s)
+    mut pkg = match_expr (install_table lang)
+    return Some (crate_env_nix_shell pkg argv, true)
+  None
+
+/// The language servers Turbine knows for a language (their programs).
+pub def server_names borrow lang:String -> Array[String]
+  (all_candidates lang).map (fn (c) = c[0])
+
+def candidates borrow lang:String -> Array[Array[String]]
+  mut candidates: Array[Array[String]] = match_expr lang
+  candidates
+
+/// How to install a language's server: (server, shell command). With Nix
+/// on the PATH it's a `nix profile install`, else the server's own way.
+pub def install_command borrow lang:String -> Option[(String, String)]
+  _opt1 = install_table lang
+  if _opt1.is_none
+    mut first = ((all_candidates lang).first.map (fn (c) = c[0]))?
+    mut has_nix = crate_env_has_nix
+    return has_nix.then (fn () = (first, "nix profile install nixpkgs#${nix_attr_for first}"))
+  _tu2 = _opt1.unwrap
+  mut server = _tu2[0]
+  mut nixpkg = _tu2[1]
+  mut other = _tu2[2]
+  mut has_nix = crate_env_has_nix
+  if has_nix
+    if nixpkg.starts_with "expr:"
+      return (not other.is_empty).then (fn () = (server, other))
+    Some (server, "nix profile install " + ((nixpkg.split_whitespace.map (fn (p) = "nixpkgs#$p")).join " ") + "")
+  elif not other.is_empty
+    Some (server, other)
+  else
+    None
+
+/// (server, nixpkgs attribute(s) holding the first candidate's program,
+/// the other way to install it).
+def install_table borrow lang:String -> Option[(String, String, String)]
+  Some (match_expr lang)
+
+/// The LSP language id for one of Turbine's language names.
+pub def language_id borrow lang:String -> String
+  _m3 = lang
+  match _m3
+    "bash" -> "shellscript"
+    "tsx" -> "typescriptreact"
+    "c-sharp" -> "csharp"
+    "hcl" -> "terraform"
+    "make" -> "makefile"
+    "protobuf" -> "proto"
+    _ ->
+      mut l = _m3
+      l
+
+/// The project folder a file belongs to: the nearest folder up from it with
+/// a version-control or build marker, else the file's own folder.
+pub def project_root borrow file:Path -> Path
+  # rs:lsp.rs:300
+  MEMO = OnceLock_new
+  mut memo = MEMO.get_or_init rs_compat.default_val
+  _if4 = memo.lock.ok.and_then (fn (m) = m.get file)
+  if _if4.is_some
+    _tu5 = _if4.unwrap
+    mut r = _tu5.0
+    mut t = _tu5.1
+    if t.elapsed < rs_compat.Duration_from_secs 10
+      return r
+  mut r = project_root_uncached file
+  if let Ok(m) = memo.lock
+    if m.length > 4096
+      m.clear
+    m.insert file.to_path_buf (r, rs_compat.now)
+  r
+
+def project_root_uncached borrow file:Path -> Path
+  if not turbine_host_fs_local
+    mut start = file.parent ?? Path_new "/"
+    return ((turbine_host_workspace.filter (fn (r) = file.starts_with r)).max_by_key (fn (r) = r.as_os_str.length)).unwrap_or_else (fn () = start.to_path_buf)
+  # rs:lsp.rs:324
+  MARKERS = [".git", "Cargo.toml", "package.json", "go.mod", "pyproject.toml", "setup.py", "flake.nix", "CMakeLists.txt", "Makefile", "build.gradle", "pom.xml", "Gemfile", "mix.exs", "deno.json", ".hg"]
+  mut start = file.parent ?? Path_new "."
+  mut dir = Some start
+  mut found: Option[Path] = None
+  while let Some(d) = dir
+    mut counts = match_expr found
+    if counts
+      mut is_git = (d.join ".git").exists
+      found = Some d.to_path_buf
+      if is_git
+        break
+    elif found.is_some and (d.join ".git").exists
+      break
+    dir = d.parent
+  found.unwrap_or_else (fn () = start.to_path_buf)
+
+/// An edit for incremental sync: the range it replaced, (line, UTF-16
+/// column), in the text before it; its text.
+@derive(Eq, Debug)
+pub struct TextChange
+  start: (u32, u32)
+  r_end: (u32, u32)
+  text: String
+
+pub def path_to_uri borrow p:Path -> String
+  mut abs = rs_compat.if_else turbine_host_fs_local ((canonicalize p).unwrap_or_else (fn (_) = p.to_path_buf)) p.to_path_buf
+  mut s = abs.to_string_lossy.replace ["\\", "/"]
+  mut out = "file://"
+  if not (s.starts_with "/")
+    out.push "/"
+  for b in s.bytes
+    _m6 = b
+    match _m6
+      _ ->
+        if (_m6 >= "A" and _m6 <= "Z")
+          out.push b
+      _ -> out += "%$b"
+  out
+
+pub def uri_to_path borrow uri:String -> Option[Path]
+  mut rest = (uri.rs_compat.str_strip_prefix "file://")?
+  mut bytes = rest
+  mut out = []
+  mut i = 0
+  while i < bytes.length
+    if (bytes[i] == "%") and ((i + 2) < bytes.length)
+      if let Ok(v) = u8_from_str_radix rest[(i + 1):i + 3] 16
+        out.push v
+        i += 3
+        continue
+    out.push bytes[i]
+    i += 1
+  mut s = (String_from_utf8_lossy out).into_owned
+  if (cfg_macro windows and (s.length > 2)) and (s[2] == ":")
+    return Some (Path s[rs_compat.range_from 1])
+  Some (turbine_host_host_path s)
+
+/// UTF-16 column of a byte offset in a line (what LSP counts).
+pub def utf16_col borrow line:String byte:usize -> u32
+  trunc_u32 line[0:byte.rs_compat.min_i64 line.length].encode_utf16.count
+
+/// Byte offset in a line of a UTF-16 column.
+pub def byte_of_utf16 borrow line:String col:u32 -> usize
+  mut n = 0
+  for _for7 in line.char_indices
+    mut i = _for7.0
+    mut c = _for7.1
+    if n >= col
+      return i
+    n += trunc_u32 c.len_utf16
+  line.length
+
+@derive(Eq, Debug)
+pub struct Pos
+  line: u32
+  # UTF-16 units.
+  character: u32
+
+def Pos_default -> Pos
+  Pos
+    line: 0
+    character: 0
+
+@derive(Eq, Debug)
+pub struct Diagnostic
+  start: Pos
+  r_end: Pos
+  # 1 error, 2 warning, 3 information, 4 hint.
+  severity: u8
+  message: String
+  source: String
+  # As the server sent it (code actions get it back as context).
+  raw: Value
+
+@derive(Eq, Debug)
+pub struct CompletionItem
+  label: String
+  # Text to insert (replacing the word before the cursor).
+  insert: String
+  detail: String
+  kind: u8
+  # Where the server says the insert goes from (its textEdit's start),
+  # when it says: a shell's `--col` or `src/fo` is more than a word.
+  start: Option[Pos]
+  # What to match what's typed against (filterText), when not the label.
+  filter: Option[String]
+  # `insert` is snippet syntax ($1, ${2:name}): Tab goes through it.
+  snippet: bool
+
+def CompletionItem_default -> CompletionItem
+  CompletionItem
+    label: ""
+    insert: ""
+    detail: ""
+    kind: 0
+    start: None
+    filter: None
+    snippet: false
+
+@derive(Eq, Debug)
+pub struct Location
+  path: Path
+  start: Pos
+
+/// Edits to one file: (start, end, new text).
+# type TextEdits = Array[(Pos, Pos, String)]
+/// Edits to several files.
+# type WorkspaceEdit = Array[(Path, TextEdits)]
+/// A quick fix or refactoring the server offers.
+@derive(Eq, Debug)
+pub struct CodeAction
+  title: String
+  kind: String
+  preferred: bool
+  edit: Option[WorkspaceEdit]
+  # A command to run on the server (after the edit, if any).
+  command: Option[Value]
+  # The action as sent (to resolve it when it came without its edit).
+  raw: Value
+
+/// Signature help: the call's signature, and the active parameter's byte
+/// range in it.
+@derive(Eq, Debug)
+pub struct Signature
+  label: String
+  active: Option[(usize, usize)]
+  doc: String
+
+def Signature_default -> Signature
+  Signature
+    label: ""
+    active: None
+    doc: ""
+
+/// A symbol anywhere in the project.
+@derive(Eq, Debug)
+pub struct WorkspaceSymbol
+  name: String
+  kind: u8
+  container: String
+  path: Path
+  start: Pos
+
+pub enum LspEvent
+  Ready
+  Diagnostics { path: Path, items: Array[Diagnostic] }
+  Completion { id: i64, items: Array[CompletionItem] }
+  Hover { id: i64, text: String }
+  Definition { id: i64, locations: Array[Location] }
+  References { id: i64, locations: Array[Location] }
+  # A rename's edits: per file, (start, end, new text), in the order given.
+  Rename { id: i64, edits: Array[(Path, Array[(Pos, Pos, String)])] }
+  Formatting { id: i64, edits: TextEdits }
+  CodeActions { id: i64, actions: Array[CodeAction] }
+  CodeActionResolved { id: i64, action: CodeAction }
+  Signature { id: i64, sig: Option[Signature] }
+  # Inlay hints: (where, text, padding before, padding after).
+  InlayHints { id: i64, hints: Array[(Pos, String, bool, bool)] }
+  # Call hierarchy: the items at a place (prepare), and the calls into
+  # or out of one: (the other item, where the calls are).
+  CallItems { id: i64, items: Array[CallItem] }
+  Calls { id: i64, calls: Array[(CallItem, Array[Pos])] }
+  # Code lenses (a line's "3 references", "▶ Run | Debug").
+  CodeLenses { id: i64, lenses: Array[CodeLens] }
+  CodeLensResolved { id: i64, lens: CodeLens }
+  # Semantic tokens: (line, start, length in UTF-16 units, token type).
+  SemanticTokens { id: i64, tokens: Array[(u32, u32, u32, String)] }
+  WorkspaceSymbols { id: i64, symbols: Array[WorkspaceSymbol] }
+  # The server asks to apply edits (after a command it ran).
+  ApplyEdit { edits: WorkspaceEdit }
+  # The server asks for its hints and colours to be fetched again.
+  Refresh
+  # A request failed (or got an error back).
+  Failed { id: i64, message: String }
+  Log(String)
+  Exited(String)
+
+/// A function (or method...) in a call hierarchy: its name, detail, kind
+/// (LSP's SymbolKind), where its name is, and the item as the server sent
+/// it (to ask for its calls).
+@derive(Eq, Debug)
+pub struct CallItem
+  name: String
+  detail: String
+  kind: u32
+  path: Path
+  at: Pos
+  raw: Value
+
+def call_item borrow v:Value -> Option[CallItem]
+  mut range = rs_compat.if_else v["selectionRange"].is_object v["selectionRange"] v["range"]
+  Some (CallItem
+    name: v["name"]?
+    detail: (v["detail"] ?? "")
+    kind: (trunc_u32 (v["kind"].as_u64 ?? 12))
+    path: (uri_to_path v["uri"]?)?
+    at: (pos range["start"])
+    raw: v)
+
+/// A code lens: its line, its title and command (once resolved), and the
+/// lens as the server sent it (to resolve).
+@derive(Eq, Debug)
+pub struct CodeLens
+  line: u32
+  title: Option[String]
+  command: Option[Value]
+  raw: Value
+
+def code_lens borrow v:Value -> CodeLens
+  mut command = (v.get "command").filter (fn (c) = c.is_object)
+  CodeLens
+    line: (trunc_u32 (v["range"]["start"]["line"].as_u64 ?? 0))
+    title: ((command.as_ref.and_then (fn (c) = c["title"])).map String_from)
+    command: command
+    raw: v
+
+enum Kind
+  Initialize
+  Completion
+  Hover
+  Definition
+  References
+  Rename
+  Formatting
+  CodeAction
+  CodeActionResolve
+  SignatureHelp
+  InlayHint
+  CallPrepare
+  Calls
+  CodeLens
+  CodeLensResolve
+  SemanticTokens
+  WorkspaceSymbol
+  Other
+
+pub struct LspClient
+  rpc: RpcProcess
+  root: Path
+  lang: String
+  next_id: i64
+  pending: Map[i64, Kind]
+  ready: bool
+  # Notifications waiting for `initialized`.
+  queued: Array[Value]
+  open: Map[String, i64]
+  # Which document each open file's text came from (its uid).
+  sent_uid: Map[String, u64]
+  dead: Option[String]
+  # The semantic token types the server uses (from its capabilities).
+  legend: Array[String]
+  # What the server said it can do.
+  capabilities: Value
+  # Its settings (lsp_settings): sent once it's up, and asked for by section.
+  settings: Value
+
+# --- impl LspClient (rs:lsp.rs:617) ---
+def LspClient_start borrow argv:Array[String] borrow root:Path borrow lang:String -> Result[LspClient]
+  mut argv = crate_lsp_settings_fill_data argv root
+  (init, settings) = crate_lsp_settings_for_server (crate_lsp_settings_program argv) root
+  Ok (LspClient_with_rpc_settings (RpcProcess_spawn argv (Some root))? root lang init settings)
+
+def LspClient_start_env borrow argv:Array[String] borrow root:Path borrow lang:String borrow env:Map[String, String] -> Result[LspClient]
+  mut argv = crate_lsp_settings_fill_data argv root
+  (init, settings) = crate_lsp_settings_for_server (crate_lsp_settings_program argv) root
+  Ok (LspClient_with_rpc_settings (RpcProcess_spawn_env argv (Some root) env)? root lang init settings)
+
+def LspClient_with_rpc rpc:RpcProcess borrow root:Path borrow lang:String -> LspClient
+  LspClient_with_rpc_settings rpc root lang Value.Null Value.Null
+
+def LspClient_with_rpc_settings rpc:RpcProcess borrow root:Path borrow lang:String init:Value settings:Value -> LspClient
+  mut c = LspClient
+    rpc: rpc
+    root: root.to_path_buf
+    lang: lang
+    next_id: 1
+    pending: (Dict {})
+    ready: false
+    queued: []
+    sent_uid: (Dict {})
+    open: (Dict {})
+    dead: None
+    legend: []
+    capabilities: Value.Null
+    settings: settings
+  mut root_uri = path_to_uri root
+  mut name = (root.file_name.map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_default
+  c.request_kind Kind.Initialize "initialize" (rs_compat.default_val)
+  c
+
+def LspClient_name borrow self:LspClient -> String
+  self.rpc.name
+
+def LspClient_pid borrow self:LspClient -> Option[u32]
+  self.rpc.pid
+
+def LspClient_is_ready borrow self:LspClient -> bool
+  self.ready
+
+def LspClient_dead borrow self:LspClient -> Option[String]
+  self.dead.as_deref
+
+def LspClient_is_open borrow self:LspClient borrow path:Path -> bool
+  self.open.contains_key (path_to_uri path)
+
+def LspClient_request_kind inout self:LspClient kind:Kind borrow method:String params:Value -> i64
+  mut id = self.next_id
+  self.next_id += 1
+  self.pending.insert id kind
+  self.rpc.send (json_macro params)
+  id
+
+def LspClient_notify inout self:LspClient borrow method:String params:Value -> ()
+  mut msg = json_macro params
+  if self.ready
+    self.rpc.send msg
+  else
+    self.queued.push msg
+
+def LspClient_did_open inout self:LspClient borrow path:Path version:i64 borrow text:String -> ()
+  mut uri = path_to_uri path
+  self.open.insert uri version
+  mut lang = language_id self.lang
+  self.notify "textDocument/didOpen" (json_macro text)
+
+def LspClient_sync_kind borrow self:LspClient -> u64
+  mut s = self.capabilities["textDocumentSync"]
+  (s.as_u64.or_else (fn () = s["change"].as_u64)) ?? 1
+
+def LspClient_sync inout self:LspClient borrow path:Path version:i64 uid:u64 edits:Any full:Any -> ()
+  mut uri = path_to_uri path
+  mut last = self.open.get uri
+  mut same = self.sent_uid.get uri == Some uid
+  if (last == Some version) and same
+    return 0
+  mut changes = match_expr ((last.filter (fn (_) = same and (self.sync_kind == 2))).and_then edits)
+  self.open.insert uri version
+  self.sent_uid.insert uri uid
+  self.notify "textDocument/didChange" (json_macro changes)
+
+def LspClient_opened_as inout self:LspClient borrow path:Path uid:u64 -> ()
+  self.sent_uid.insert (path_to_uri path) uid
+
+def LspClient_did_change inout self:LspClient borrow path:Path version:i64 borrow text:String -> ()
+  mut uri = path_to_uri path
+  if self.open.get uri == Some version
+    return 0
+  self.open.insert uri version
+  self.notify "textDocument/didChange" (rs_compat.default_val)
+
+def LspClient_did_save inout self:LspClient borrow path:Path -> ()
+  self.notify "textDocument/didSave" (json_macro (path_to_uri path))
+
+def LspClient_did_close inout self:LspClient borrow path:Path -> ()
+  mut uri = path_to_uri path
+  if (self.open.remove uri).is_some
+    self.notify "textDocument/didClose" (json_macro uri)
+
+def LspClient_at borrow path:Path pos:Pos -> Value
+  json_macro pos.character
+
+def LspClient_completion inout self:LspClient borrow path:Path pos:Pos -> i64
+  self.request_kind Kind.Completion "textDocument/completion" (LspClient_at path pos)
+
+def LspClient_hover inout self:LspClient borrow path:Path pos:Pos -> i64
+  self.request_kind Kind.Hover "textDocument/hover" (LspClient_at path pos)
+
+def LspClient_definition inout self:LspClient borrow path:Path pos:Pos -> i64
+  self.request_kind Kind.Definition "textDocument/definition" (LspClient_at path pos)
+
+def LspClient_locations inout self:LspClient borrow method:String borrow path:Path pos:Pos -> i64
+  self.request_kind Kind.Definition "textDocument/$method" (LspClient_at path pos)
+
+def LspClient_references inout self:LspClient borrow path:Path pos:Pos -> i64
+  mut p = LspClient_at path pos
+  p["context"] = json_macro true
+  self.request_kind Kind.References "textDocument/references" p
+
+def LspClient_rename inout self:LspClient borrow path:Path pos:Pos borrow new_name:String -> i64
+  mut p = LspClient_at path pos
+  p["newName"] = json_macro new_name
+  self.request_kind Kind.Rename "textDocument/rename" p
+
+def LspClient_formatting inout self:LspClient borrow path:Path tab_size:u32 spaces:bool -> i64
+  mut p = json_macro spaces
+  self.request_kind Kind.Formatting "textDocument/formatting" p
+
+def LspClient_code_actions inout self:LspClient borrow path:Path start:Pos r_end:Pos diagnostics:Array[Value] -> i64
+  mut p = json_macro diagnostics
+  self.request_kind Kind.CodeAction "textDocument/codeAction" p
+
+def LspClient_resolve_code_action inout self:LspClient borrow raw:Value -> i64
+  self.request_kind Kind.CodeActionResolve "codeAction/resolve" raw
+
+def LspClient_execute_command inout self:LspClient borrow command:Value -> ()
+  mut p = json_macro ((command.get "arguments") ?? json_macro [])
+  self.request_kind Kind.Other "workspace/executeCommand" p
+
+def LspClient_signature_help inout self:LspClient borrow path:Path pos:Pos -> i64
+  self.request_kind Kind.SignatureHelp "textDocument/signatureHelp" (LspClient_at path pos)
+
+def LspClient_inlay_hints inout self:LspClient borrow path:Path from_line:u32 to_line:u32 to_col:u32 -> i64
+  mut p = json_macro to_col
+  self.request_kind Kind.InlayHint "textDocument/inlayHint" p
+
+def LspClient_prepare_call_hierarchy inout self:LspClient borrow path:Path pos:Pos -> Option[i64]
+  if self.capabilities["callHierarchyProvider"].is_null or (self.capabilities["callHierarchyProvider"] == false)
+    return None
+  Some (self.request_kind Kind.CallPrepare "textDocument/prepareCallHierarchy" (LspClient_at path pos))
+
+def LspClient_calls inout self:LspClient borrow item:Value incoming:bool -> i64
+  mut method = rs_compat.if_else incoming "callHierarchy/incomingCalls" "callHierarchy/outgoingCalls"
+  self.request_kind Kind.Calls method (json_macro item)
+
+def LspClient_code_lens inout self:LspClient borrow path:Path -> Option[i64]
+  if self.capabilities["codeLensProvider"].is_null
+    return None
+  Some (self.request_kind Kind.CodeLens "textDocument/codeLens" (json_macro (path_to_uri path)))
+
+def LspClient_resolve_code_lens inout self:LspClient borrow raw:Value -> Option[i64]
+  if self.capabilities["codeLensProvider"]["resolveProvider"].as_bool != Some true
+    return None
+  Some (self.request_kind Kind.CodeLensResolve "codeLens/resolve" raw)
+
+def LspClient_runs_command borrow self:LspClient borrow name:String -> bool
+  self.capabilities["executeCommandProvider"]["commands"].as_array.is_some_and (fn (a) = a.any (fn (c) = c == Some name))
+
+def LspClient_semantic_tokens inout self:LspClient borrow path:Path -> Option[i64]
+  if self.legend.is_empty
+    return None
+  Some (self.request_kind Kind.SemanticTokens "textDocument/semanticTokens/full" (json_macro (path_to_uri path)))
+
+def LspClient_workspace_symbols inout self:LspClient borrow query:String -> i64
+  self.request_kind Kind.WorkspaceSymbol "workspace/symbol" (json_macro query)
+
+def LspClient_waiting borrow self:LspClient -> usize
+  self.pending.length
+
+def LspClient_shutdown inout self:LspClient -> ()
+  self.request_kind Kind.Other "shutdown" Value.Null
+  self.rpc.send (json_macro "exit")
+
+def LspClient_poll inout self:LspClient -> Array[LspEvent]
+  mut evs = []
+  for inc in self.rpc.incoming
+    _m8 = inc
+    match _m8
+      Incoming.Log(l) -> evs.push (LspEvent.Log l)
+      Incoming.Exited(why) ->
+        self.dead = Some why
+        for _for9 in self.pending.drain
+          mut id = _for9.0
+          evs.push (LspEvent.Failed { id: id, message: "${self.rpc.name} exited" })
+        evs.push (LspEvent.Exited why)
+      Incoming.Message(m) -> self.message m evs
+  evs
+
+def LspClient_message inout self:LspClient m:Value inout evs:Array[LspEvent] -> ()
+  _if10 = ((m.get "method").and_then Value_as_str, m.get "id")
+  if (_if10[0].is_some) and (_if10[1].is_some)
+    mut method = _if10[0].unwrap
+    mut id = _if10[1].unwrap
+    mut result = match_expr method
+    self.rpc.send (json_macro result)
+    return 0
+  if let Some(method) = (m.get "method").and_then Value_as_str
+    _m11 = method
+    match _m11
+      "textDocument/publishDiagnostics" ->
+        mut p = m["params"]
+        _opt12 = p["uri"].and_then uri_to_path
+        if _opt12.is_none
+          return 0
+        mut path = _opt12.unwrap
+        mut items = (p["diagnostics"].as_array.map (fn (a) = a.map diagnostic)).unwrap_or_default
+        evs.push (LspEvent.Diagnostics { path: path, items: items })
+      "window/logMessage" ->
+        if let Some(t) = m["params"]["message"]
+          evs.push (LspEvent.Log t)
+      _ ->
+        0
+    return 0
+  _opt13 = (m.get "id").and_then Value_as_i64
+  if _opt13.is_none
+    return 0
+  mut id = _opt13.unwrap
+  _opt14 = self.pending.remove id
+  if _opt14.is_none
+    return 0
+  mut kind = _opt14.unwrap
+  if let Some(e) = m.get "error"
+    if kind == Kind.Initialize
+      self.dead = Some "initialize failed: $e"
+    evs.push (LspEvent.Failed { id: id, message: (e["message"] ?? "error") })
+    return 0
+  mut r = m["result"]
+  _m15 = kind
+  match _m15
+    Kind.Initialize ->
+      self.ready = true
+      self.capabilities = r["capabilities"]
+      self.legend = (r["capabilities"]["semanticTokensProvider"]["legend"]["tokenTypes"].as_array.map (fn (a) = a.map (fn (t) = t ?? ""))).unwrap_or_default
+      self.rpc.send (json_macro 0)
+      if not self.settings.is_null
+        self.rpc.send (json_macro self.settings)
+      for q in take self.queued
+        self.rpc.send q
+      evs.push LspEvent.Ready
+    Kind.Completion ->
+      mut list = (r.get "items") ?? r
+      _cl0 = fn (a)
+        a.map fn (it)
+          mut label = it["label"] ?? ""
+          mut insert = (it["textEdit"]["newText"].or_else (fn () = it["insertText"])) ?? label
+          mut sort = it["sortText"] ?? label
+          mut item = CompletionItem
+            label: label
+            insert: insert
+            detail: (it["detail"] ?? "")
+            kind: (trunc_u8 (it["kind"].as_u64 ?? 0))
+            start: (((it["textEdit"].get "range").or_else (fn () = it["textEdit"].get "insert")).map (fn (r) = pos r["start"]))
+            filter: (it["filterText"].map str_to_string)
+            snippet: (it["insertTextFormat"].as_u64 == Some 2)
+          (sort, item)
+      mut items: Array[(String, CompletionItem)] = (list.as_array.map _cl0).unwrap_or_default
+      items.sort_by (fn (a, b) = a.0.cmp b.0)
+      evs.push (LspEvent.Completion { id: id, items: (items.map (fn (_, i) = i)) })
+    Kind.Hover -> evs.push (LspEvent.Hover { id: id, text: (hover_text r["contents"]) })
+    Kind.Definition ->
+      mut arr = rs_compat.if_else r.is_array r.as_array.unwrap_or_default (rs_compat.if_else r.is_null [] [r])
+      mut locations = arr |> filter_map fn (l)
+        mut uri = (l["uri"].or_else (fn () = l["targetUri"]))?
+        mut range = rs_compat.if_else (l.get "range").is_some l["range"] l["targetSelectionRange"]
+        Some (Location { path: (uri_to_path uri)?, start: (pos range["start"]) })
+      evs.push (LspEvent.Definition { id: id, locations: locations })
+    Kind.References ->
+      mut locations = (r.as_array.map (fn (a) = a |> filter_map (fn (l) = Some (Location { path: (uri_to_path l["uri"]?)?, start: (pos l["range"]["start"]) })))).unwrap_or_default
+      evs.push (LspEvent.References { id: id, locations: locations })
+    Kind.Rename -> evs.push (LspEvent.Rename { id: id, edits: (workspace_edit r) })
+    Kind.Formatting -> evs.push (LspEvent.Formatting { id: id, edits: (text_edits r) })
+    Kind.CodeAction ->
+      mut actions = (r.as_array.map (fn (a) = a.map code_action)).unwrap_or_default
+      evs.push (LspEvent.CodeActions { id: id, actions: actions })
+    Kind.CodeActionResolve -> evs.push (LspEvent.CodeActionResolved { id: id, action: (code_action r) })
+    Kind.SignatureHelp -> evs.push (LspEvent.Signature { id: id, sig: (signature r) })
+    Kind.InlayHint ->
+      _cl1 = fn (a)
+        a.map fn (h)
+          mut label = match_expr h["label"]
+          (pos h["position"], label, h["paddingLeft"].as_bool ?? false, h["paddingRight"].as_bool ?? false)
+      mut hints = (r.as_array.map _cl1).unwrap_or_default
+      evs.push (LspEvent.InlayHints { id: id, hints: hints })
+    Kind.CallPrepare ->
+      mut items = (r.as_array.map (fn (a) = a |> filter_map call_item)).unwrap_or_default
+      evs.push (LspEvent.CallItems { id: id, items: items })
+    Kind.Calls ->
+      _cl2 = fn (a)
+        a |> filter_map fn (c)
+          mut item = (call_item (rs_compat.if_else c["from"].is_object c["from"] c["to"]))?
+          mut at = (c["fromRanges"].as_array.map (fn (rs) = rs.map (fn (r) = pos r["start"]))).unwrap_or_default
+          Some (item, at)
+      mut calls = (r.as_array.map _cl2).unwrap_or_default
+      evs.push (LspEvent.Calls { id: id, calls: calls })
+    Kind.CodeLens ->
+      mut lenses = (r.as_array.map (fn (a) = a.map code_lens)).unwrap_or_default
+      evs.push (LspEvent.CodeLenses { id: id, lenses: lenses })
+    Kind.CodeLensResolve -> evs.push (LspEvent.CodeLensResolved { id: id, lens: (code_lens r) })
+    Kind.SemanticTokens ->
+      mut data: Array[u64] = (r["data"].as_array.map (fn (a) = a |> filter_map Value_as_u64)).unwrap_or_default
+      mut (line, start) = (0, 0)
+      mut tokens = []
+      for t in data.chunks_exact 5
+        if t[0] > 0
+          line += trunc_u32 t[0]
+          start = trunc_u32 t[1]
+        else
+          start += trunc_u32 t[1]
+        if let Some(ty) = self.legend.get (t[3] as i64)
+          tokens.push (line, start, trunc_u32 t[2], ty)
+      evs.push (LspEvent.SemanticTokens { id: id, tokens: tokens })
+    Kind.WorkspaceSymbol ->
+      _cl3 = fn (a)
+        a |> filter_map fn (s)
+          mut loc = s["location"]
+          Some (WorkspaceSymbol
+            name: s["name"]?
+            kind: (trunc_u8 (s["kind"].as_u64 ?? 0))
+            container: (s["containerName"] ?? "")
+            path: (uri_to_path loc["uri"]?)?
+            start: (pos loc["range"]["start"])
+      mut symbols = (r.as_array.map _cl3)).unwrap_or_default
+      evs.push (LspEvent.WorkspaceSymbols { id: id, symbols: symbols })
+    Kind.Other ->
+      0
+
+impl Drop for LspClient
+  def drop inout self -> ()
+    if self.dead.is_none
+      self.shutdown
+
+def text_edits borrow a:Value -> TextEdits
+  (a.as_array.map (fn (v) = v.map (fn (e) = (pos e["range"]["start"], pos e["range"]["end"], e["newText"] ?? "")))).unwrap_or_default
+
+/// A WorkspaceEdit: `changes` {uri: [TextEdit]}, or `documentChanges`.
+def workspace_edit borrow r:Value -> WorkspaceEdit
+  mut edits = []
+  if let Some(ch) = r["changes"].as_object
+    for _for16 in ch
+      mut uri = _for16.0
+      mut a = _for16.1
+      if let Some(p) = uri_to_path uri
+        edits.push (p, text_edits a)
+  if let Some(dc) = r["documentChanges"].as_array
+    for d in dc
+      if let Some(p) = d["textDocument"]["uri"].and_then uri_to_path
+        edits.push (p, text_edits d["edits"])
+  edits
+
+def code_action borrow a:Value -> CodeAction
+  mut is_command = a["command"].is_string
+  CodeAction
+    title: (a["title"] ?? "")
+    kind: (a["kind"] ?? "")
+    preferred: (a["isPreferred"].as_bool ?? false)
+    edit: (((a.get "edit").filter (fn (e) = not e.is_null)).map workspace_edit)
+    command: (rs_compat.if_else is_command (Some a) ((a.get "command").filter (fn (c) = not c.is_null)))
+    raw: a
+
+def signature borrow r:Value -> Option[Signature]
+  mut sigs = r["signatures"].as_array?
+  mut i = (r["activeSignature"].as_u64 ?? 0) as i64
+  mut s = ((sigs.get i).r_or sigs.first)?
+  mut label = s["label"]?
+  mut ap = ((s["activeParameter"].as_u64.r_or r["activeParameter"].as_u64) ?? 0) as i64
+  mut active = (s["parameters"].as_array.and_then (fn (ps) = ps.get ap)).and_then (fn (p) = match_expr p["label"])
+  mut doc = match_expr s["documentation"]
+  Some (Signature { label: label, active: active, doc: doc })
+
+def pos borrow v:Value -> Pos
+  Pos { line: (trunc_u32 (v["line"].as_u64 ?? 0)), character: (trunc_u32 (v["character"].as_u64 ?? 0)) }
+
+def diagnostic borrow d:Value -> Diagnostic
+  Diagnostic
+    start: (pos d["range"]["start"])
+    r_end: (pos d["range"]["end"])
+    severity: (trunc_u8 (d["severity"].as_u64 ?? 1))
+    message: (d["message"] ?? "")
+    source: (d["source"] ?? "")
+    raw: d
+
+def hover_text borrow c:Value -> String
+  _m17 = c
+  match _m17
+    Value.String(s) -> s
+    Value.Array(a) -> ((a.map hover_text).filter (fn (s) = not s.is_empty)).join "\n\n"
+    Value.Object(o) ->
+      mut v = ((o.get "value").and_then Value_as_str) ?? ""
+      _m18 = (o.get "language").and_then Value_as_str
+      match _m18
+        Some ->
+          mut lang = _m18.unwrap
+          "```$lang\n$v\n```"
+        None -> v
+    _ -> ""
+
+# --- mod tests (rs:lsp.rs:1278) ---
+# use super::*
+test "uris_round_trip"
+  mut p = temp_dir.join "a b%é.rs"
+  mut u = path_to_uri p
+  assert (u.starts_with "file:///" and u.contains "a%20b%25%C3%A9.rs")
+  assert_eq (uri_to_path u).unwrap.file_name p.file_name
+
+test "utf16_columns"
+  mut l = "a😀b"
+  assert_eq (utf16_col l 5) 3
+  assert_eq (byte_of_utf16 l 3) 5
+  assert_eq (byte_of_utf16 l 99) l.length
+
+/// tessh's own server (`tessh --lsp`), when the tessh installed has it
+/// (TURBINE_TEST_TESSH: another tessh): a problem and a hover.
+test "tessh_server_diagnostics_and_hover"
+  mut tessh = (var "TURBINE_TEST_TESSH").unwrap_or_else (fn (_) = "tessh")
+  mut has_lsp = ((rs_compat.default_new tessh).arg "--help").output.is_ok_and (fn (o) = (String_from_utf8_lossy o.stdout).contains "--lsp")
+  if not has_lsp
+    print "skipped: no tessh with --lsp"
+    return 0
+  assert_eq ((server_for "tessh").map (fn (a) = a[rs_compat.range_from 1].to_vec)) ((on_path "tessh").then (fn () = ["--lsp"]))
+  mut dir = temp_dir.join "turbine-tessh-lsp-$id"
+  (create_dir_all dir).unwrap
+  mut f = dir.join "demo.tsh"
+  mut text = "# Say hello.\ndef greet who\n  \"hi \$who\"\nprint (greet (1 + )\n"
+  (write f text).unwrap
+  mut c = (LspClient_start [tessh, "--lsp"] dir "tessh").unwrap
+  mut deadline = now + from_secs 20
+  mut opened = false
+  mut hover = None
+  mut diags = None
+  while hover.is_none or diags.is_none
+    assert (now < deadline)
+    if c.is_ready and not opened
+      c.did_open f 1 text
+      c.hover f (Pos { line: 3, character: 8 })
+      opened = true
+    for e in c.poll
+      _m19 = e
+      match _m19
+        LspEvent.Diagnostics(items) -> diags = Some items
+        LspEvent.Hover(text) -> hover = Some text
+        _ ->
+          0
+    sleep (from_millis 10)
+  mut diags = diags.unwrap
+  assert_eq diags.length 1
+  assert_eq diags[0].start.line 3
+  mut hover = hover.unwrap
+  assert (hover.contains "def greet who" and hover.contains "Say hello.")
+  remove_dir_all dir
+
+test "hover_markup"
+  assert_eq (hover_text (json_macro "**x**")) "**x**"
+  assert_eq (hover_text (json_macro ["fn f()", "doc"])) "```rust\nfn f()\n```\n\ndoc"
+
+/// Real servers on real files, a language at a time (they download
+/// through nix): `cargo test -p turbine-services lsp::live -- --ignored
+/// --test-threads=1`.
+# --- mod live (rs:lsp.rs:1353) ---
+# use super::*
+# use std::time::{Duration,Instant}
+/// Open `files[0]` (the rest beside it, a project's) in `lang`'s
+/// server: a hover at `at` (0-based line, column) says `want`; with
+/// `inlays`, inlay hints come back for the file too.
+def check borrow lang:String borrow files:Array[(String, String)] at:(u32, u32) borrow want:String inlays:bool -> ()
+  check_in lang files at want inlays (fn (a, _) = a)
+
+/// As `check`, the server's command changed by `wrap` (a DOS project's
+/// clangd) once the files are written.
+def check_in borrow lang:String borrow files:Array[(String, String)] at:(u32, u32) borrow want:String inlays:bool wrap:Any -> ()
+  mut dir = temp_dir.join "turbine-lsp-$lang-$id"
+  remove_dir_all dir
+  (create_dir_all dir).unwrap
+  for _for20 in files
+    mut name = _for20.0
+    mut text = _for20.1
+    mut p = dir.join name
+    (create_dir_all p.parent.unwrap).unwrap
+    (write p text).unwrap
+  mut file = dir.join files[0].0
+  (argv, nix) = (server_in lang (Dict {})).unwrap_or_else (fn () = panic_macro "no server for {lang}")
+  mut argv = wrap argv dir
+  print "$lang: $argv (nix: $nix)"
+  mut c = (LspClient_start argv dir lang).unwrap
+  c.did_open file 1 files[0].1
+  mut start = rs_compat.now
+  mut log: Array[String] = []
+  mut hover: Option[String] = None
+  mut asked: Option[(i64, Instant)] = None
+  mut inlay: Option[i64] = None
+  mut got_inlays = not inlays
+  while (start.elapsed < rs_compat.Duration_from_secs 900) and not (hover.is_some and got_inlays)
+    if (c.is_ready and hover.is_none) and asked.is_none_or (fn (_, t) = t.elapsed > rs_compat.Duration_from_secs 3)
+      asked = Some (c.hover file (Pos { line: at.0, character: at.1 }), rs_compat.now)
+    if (c.is_ready and not got_inlays) and c.capabilities["inlayHintProvider"].is_null
+      print "$lang: the server has no inlay hints"
+      got_inlays = true
+    if ((c.is_ready and hover.is_some) and not got_inlays) and inlay.is_none
+      mut lines: Array[String] = files[0].1.lines
+      mut last = lines.length.rs_compat.saturating_sub 1
+      inlay = Some (c.inlay_hints file 0 (trunc_u32 last) (trunc_u32 ((lines.get last).map_or 0 (fn (l) = l.encode_utf16.count))))
+    for e in c.poll
+      _m21 = e
+      match _m21
+        LspEvent.Hover(id, text) ->
+          if asked.is_some_and (fn (a, _) = a == id) and text.contains want
+            hover = Some text
+        LspEvent.InlayHints(id, hints) ->
+          if inlay == Some id
+            if hints.is_empty
+              inlay = None
+            else
+              got_inlays = true
+        LspEvent.Failed(id) ->
+          if inlay == Some id
+            inlay = None
+        LspEvent.Exited(w) -> panic_macro "{lang}: server exited: {w}\n{}" (log.join "\n")
+        _ ->
+          0
+      if log.length < 400
+        log.push ("$e".rs_compat.str_chars.take 300)
+    sleep (rs_compat.Duration_from_millis 20)
+  assert hover.is_some
+  assert got_inlays
+  c.shutdown
+  remove_dir_all dir
+
+test "live_rust"
+  check "rust" [("src/main.rs", "fn twice(n: i32) -> i32 {\n    n * 2\n}\n\nfn main() {\n    let x = twice(4);\n    println!(\"{x}\");\n}\n"), ("Cargo.toml", "[package]\nname = \"p\"\nversion = \"0.1.0\"\nedition = \"2021\"\n")] (5, 13) "fn twice" true
+
+test "live_go"
+  check "go" [("main.go", "package main\n\nimport \"fmt\"\n\nfunc twice(n int) int { return n * 2 }\n\nfunc main() {\n\tx := twice(4)\n\tfmt.Println(x)\n}\n"), ("go.mod", "module p\n\ngo 1.21\n")] (7, 7) "func twice" true
+
+/// clangd on a DJGPP program: DJGPP's own headers (dpmi.h) known.
+test "live_dos_djgpp"
+  mut src = "#include <dpmi.h>\n#include <stdio.h>\nint main(void) {\n    __dpmi_regs r;\n    r.x.ax = 0x13;\n    __dpmi_int(0x10, &r);\n    return 0;\n}\n"
+  check_in "c" [("game.c", src)] (5, 6) "__dpmi_int" false (fn (a, root) = (crate_dos_clangd root a).expect "a DOS project")
+
+/// clangd on a Turbo C++ program (your copy: TURBINE_TURBO_DIR):
+/// graphics.h known, its far keywords taken.
+test "live_dos_turbo"
+  mut tc = (var "TURBINE_TURBO_DIR").expect "TURBINE_TURBO_DIR: a Turbo C++ folder"
+  mut src = "#include <graphics.h>\nint main(void) {\n    int gd = DETECT, gm;\n    initgraph(&gd, &gm, \"\");\n    closegraph();\n    return 0;\n}\n"
+  mut cfg = json_macro tc
+  check_in "c" [("game.c", src), (".turbine/dos.json", cfg)] (3, 6) "initgraph" false (fn (a, root) = (crate_dos_clangd root a).expect "a DOS project")
+
+test "live_python"
+  check "python" [("p.py", "def twice(n: int) -> int:\n    return n * 2\n\nx = twice(4)\nprint(x)\n")] (3, 5) "twice" true
+
+test "live_typescript"
+  check "typescript" [("p.ts", "function twice(n: number) {\n  return n * 2;\n}\nconst x = twice(4);\nconsole.log(x);\n")] (3, 11) "twice" true
+
+test "live_c"
+  check "c" [("p.c", "#include <stdio.h>\nstatic int twice(int n) { return n * 2; }\nint main(void) {\n    int x = twice(4);\n    printf(\"%d\\n\", x);\n    return 0;\n}\n")] (3, 13) "twice" true
+
+test "live_lua"
+  check "lua" [("p.lua", "local function twice(n)\n  return n * 2\nend\nlocal x = twice(4)\nprint(x)\n")] (3, 11) "twice" false
+
+test "live_nix"
+  mut dir = temp_dir.join "turbine-lsp-nix-$id"
+  remove_dir_all dir
+  (create_dir_all dir).unwrap
+  mut file = dir.join "p.nix"
+  mut text = "let\n  twice = n: n * 2;\nin\nbuiltins.toString (twice 4)\n"
+  (write file text).unwrap
+  (argv, _) = (server_in "nix" (Dict {})).expect "a Nix server"
+  mut c = (LspClient_start argv dir "nix").unwrap
+  c.did_open file 1 text
+  mut start = rs_compat.now
+  mut asked: Option[(i64, Instant)] = None
+  mut found = None
+  while (start.elapsed < rs_compat.Duration_from_secs 600) and found.is_none
+    if c.is_ready and asked.is_none_or (fn (_, t) = t.elapsed > rs_compat.Duration_from_secs 3)
+      asked = Some (c.definition file (Pos { line: 3, character: 19 }), rs_compat.now)
+    for e in c.poll
+      match e
+        LspEvent.Definition(id, locations) ->
+          if asked.is_some_and (fn (a, _) = a == id) and not locations.is_empty
+            found = Some locations[0].start.line
+        _ -> 0
+    sleep (rs_compat.Duration_from_millis 20)
+  assert_eq found (Some 1)
+  c.shutdown
+  remove_dir_all dir
+
+test "live_yaml"
+  check "yaml" [(".github/workflows/ci.yml", "name: ci\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n")] (4, 6) "machine to run the job" false
+
+test "live_zig"
+  check "zig" [("p.zig", "fn twice(n: u32) u32 {\n    return n * 2;\n}\npub fn main() void {\n    const x = twice(4);\n    _ = x;\n}\n")] (4, 15) "twice" true
+
+test "live_bash"
+  check "bash" [("p.sh", "#!/bin/bash\ntwice() {\n  echo \$((\$1 * 2))\n}\ntwice 4\n")] (4, 1) "twice" false
+
+test "live_haskell"
+  check "haskell" [("Main.hs", "module Main where\n\ntwice :: Int -> Int\ntwice n = n * 2\n\nmain :: IO ()\nmain = print (twice 4)\n")] (6, 15) "twice" false
+
+test "live_java"
+  check "java" [("Main.java", "public cls Main {\n    static int twice(int n) { return n * 2; }\n    public static void main(String[] a) {\n        System.out.println(twice(4));\n    }\n}\n")] (3, 29) "twice" false
+

@@ -1,0 +1,518 @@
+## Auto-ported from file_dialog.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
+import rs_compat
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+/// The File Open / Save As dialog.
+/// 
+/// ```text
+/// ┌──────────────────────────── Open ────────────────────────────┐
+/// │ File name:                                                    │
+/// │ [main.rs                                        ]   < Open >  │
+/// │ /home/ben/src/turbine/crates                       < Cancel > │
+/// │ ┌Places──────┐┌Files──────────────────────────────┐           │
+/// │ │Home        ││ Name                 Size  Modified│  Encoding │
+/// │ │Documents   ││ ../                               │  [UTF-8 ↓]│
+/// │ │Projects    ││ src/                  DIR  …       │           │
+/// │ │This project││ Cargo.toml          1 KB  …        │           │
+/// │ └────────────┘└────────────────────────────────────┘          │
+/// │ Files of type: [All files (*) ↓]   [ ] Hidden files           │
+/// └───────────────────────────────────────────────────────────────┘
+/// ```
+/// 
+/// Resizable like every dialog (the lists stretch). Typing a name filters
+/// the files (Open); Enter or a double-click goes into a folder or picks a
+/// file; Backspace in an empty name goes up; Places jump to common folders
+/// and recent ones. Save As also chooses the encoding and line endings.
+/// 
+/// As Grove's chooser: folders are read off the UI thread (with git's
+/// status: M, A, ? beside a file); the selected file's details — its kind,
+/// size, dates, permissions, git status and first lines — show beside the
+/// list (read in the background too); every row's tooltip says the same;
+/// Up and New Folder buttons.
+# use std::path::{Path,PathBuf}
+# use std::time::SystemTime
+# use turbine_text::encoding::{LineEnding,TextEncoding}
+# use turbine_ui::dialog::{selfasui,Dialog}
+pub struct Entry
+  name: String
+  dir: bool
+  size: u64
+  modified: Option[SystemTime]
+  # Unix permission bits.
+  mode: u32
+  # Git's status letter (M, A, ?, D, R), or ' '.
+  git: String
+
+def Entry_default -> Entry
+  Entry
+    name: ""
+    dir: false
+    size: 0
+    modified: None
+    mode: 0
+    git: ""
+
+/// A folder read in the background: (folder, its entries).
+# type Listing = (Path, Array[Entry])
+# rs:file_dialog.rs:48
+def TYPES -> Array[(String, Array[String])]
+  [("All files (*)", []), ("Source code", ["rs", "py", "c", "h", "cc", "cpp", "hpp", "js", "ts", "tsx", "go", "java", "rb", "lua", "sh", "zig", "nix", "bas", "pas", "cs", "kt", "swift", "php", "ml", "hs", "ex", "qml"]), ("Text (*.txt *.md *.rst)", ["txt", "md", "rst", "text", "log"]), ("Config (*.toml *.json *.yaml *.ini)", ["toml", "json", "yaml", "yml", "ini", "cfg", "conf"]), ("BASIC (*.bas *.bi *.bm)", ["bas", "bi", "bm"]), ("Rust (*.rs)", ["rs"]), ("Python (*.py)", ["py", "pyi"])]
+/// The encodings to choose from: (shown, label, BOM). The Unicode ones
+/// and the two common DOS pages first, then every other.
+/// A folder's entries, sorted folders first (with git's status letters).
+def list_dir borrow dir:Path -> Array[Entry]
+  mut git = git_status dir
+  _cl100 = fn (rd)
+    rd.map fn (e)
+      Entry
+        git: ((git.get e.name) ?? " ")
+        dir: e.meta.is_dir
+        size: e.meta.len
+        mode: (e.meta.mode ?? 0)
+        modified: e.meta.modified
+        name: e.name
+  mut entries: Array[Entry] = ((turbine_host_fs_read_dir dir).map _cl100).unwrap_or_default
+  entries.sort_by (fn (a, b) = (b.dir.cmp a.dir).then_with (fn () = a.name.to_lower.cmp b.name.to_lower))
+  entries
+
+/// Git's status of a folder's entries (a folder with changes in it gets
+/// the first one's letter): name → letter.
+def git_status borrow dir:Path -> Map[String, String]
+  mut out = Dict {}
+  mut run = fn (args:Array[String]) = ((((turbine_host_command "git").arg "-C").arg dir.to_string_lossy).args args).output.ok.filter (fn (o) = o.status.success)
+  _opt0 = run ["status", "--porcelain=v1", "-z", "--", "."]
+  if _opt0.is_none
+    return out
+  mut o = _opt0.unwrap
+  mut prefix = ((run ["rev-parse", "--show-prefix"]).map (fn (o) = (String_from_utf8_lossy o.stdout).trim)).unwrap_or_default
+  for rec in o.stdout.split (fn (b) = b == 0)
+    if rec.length < 4
+      continue
+    mut code = String_from_utf8_lossy rec[0:2]
+    mut path = String_from_utf8_lossy rec[rs_compat.range_from 3]
+    _opt1 = path.rs_compat.str_strip_prefix prefix
+    if _opt1.is_none
+      continue
+    mut rest = _opt1.unwrap
+    mut first = (rest.split "/").next ?? rest
+    mut letter = (code.rs_compat.str_chars.rs_compat.str_find (fn (c) = c != " ")) ?? " "
+    (out.entry first).or_insert letter
+  out
+
+def git_word c:String -> String
+  _m2 = c
+  match _m2
+    "M" -> "changed since the last commit"
+    "A" -> "added (staged)"
+    "?" -> "new (not in git yet)"
+    "D" -> "deleted"
+    "R" -> "renamed"
+    _ -> ""
+
+/// A row's tooltip: the path, what it is, size, date, permissions, git.
+def entry_tip borrow dir:Path borrow e:Entry -> String
+  mut p = dir.join e.name
+  mut t = rs_compat.if_else e.dir "Folder ${p.display}" "${p.display}\n${kind_of e.name}"
+  if not e.dir
+    t += "\nSize: ${human_size e.size}"
+  if let Some(m) = e.modified
+    t += "\nModified: ${crate_views_local_time m}"
+  t += "\nPermissions: ${crate_views_perms e.mode}"
+  if e.git != " "
+    t += "\nGit: ${git_word e.git}"
+  t
+
+/// What a file is: its language's name, else its extension.
+def kind_of borrow name:String -> String
+  _m3 = turbine_syntax_detect (Some (Path_new name)) ""
+  match _m3
+    Some ->
+      mut l = _m3.unwrap
+      "${turbine_syntax_label l} file"
+    None -> match_expr (Path_new name).extension
+
+/// The details pane's text (read in the background): what it is, its
+/// size, date and permissions, git, and a text file's first lines.
+def details_of borrow p:Path git:String -> String
+  mut name = (p.file_name.map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_default
+  mut md = (turbine_host_fs_metadata p).ok
+  mut t = ""
+  if md.as_ref.is_some_and (fn (m) = m.is_dir)
+    mut n = ((turbine_host_fs_read_dir p).map (fn (rd) = rd.length)) ?? 0
+    t += "$name/\nFolder, $n item" + (rs_compat.if_else (n == 1) "" "s") + "\n"
+  else
+    t += "$name\n${kind_of name}\n"
+    if let Some(m) = md
+      t += "${human_size m.len}\n"
+  if let Some(m) = md
+    if let Some(x) = m.modified
+      t += "Modified ${crate_views_local_time x}\n"
+    t += "${crate_views_perms (m.mode ?? 0)}\n"
+  if git != " "
+    t += "Git: ${git_word git}\n"
+  if md.as_ref.is_some_and (fn (m) = m.is_file)
+    if let Ok(head) = turbine_host_fs_read_head p 4096
+      if head.contains 0
+        t += "\n(binary)\n"
+      else
+        t.push "\n"
+        for l in (String_from_utf8_lossy head).lines.take 12
+          t += l.rs_compat.str_chars.take 28
+          t.push "\n"
+  t
+
+pub def encodings -> Array[(String, String, bool)]
+  mut v: Array[(String, String, bool)] = ([("UTF-8", "utf-8", false), ("UTF-8 with BOM", "utf-8", true), ("UTF-16 LE", "utf-16le", true), ("UTF-16 BE", "utf-16be", true), ("CP437 (DOS US)", "cp437", false), ("CP850 (DOS Western)", "cp850", false)].map (fn (a, b, c) = (a, b, c)))
+  for _for4 in turbine_text_encoding_all_encodings
+    mut label = _for4.0
+    mut name = _for4.1
+    if not (v.any (fn (_, l, _) = l == label))
+      v.push (name, label, false)
+  v
+
+# rs:file_dialog.rs:198
+def LINE_ENDINGS -> Array[(String, LineEnding)]
+  [("LF (Unix)", LineEnding.Lf), ("CRLF (DOS)", LineEnding.CrLf), ("CR (classic Mac)", LineEnding.Cr)]
+/// The file dialog's state beside its `Dialog` (kind "files").
+pub struct FileDialog
+  save: bool
+  # Open Folder: only folders listed; OK picks the folder shown.
+  folder: bool
+  # Add Folder to Workspace (a folder picked to go beside the project).
+  add_to_workspace: bool
+  dir: Path
+  entries: Array[Entry]
+  # Indexes into `entries` of the rows shown (the first may be "..").
+  shown: Array[Option[usize]]
+  places: Array[(String, Path)]
+  # The files list's width the rows were laid out for.
+  width: i32
+  # A folder being read, and the selected file's details being read.
+  listing: Option[Receiver[Listing]]
+  details: Option[Receiver[(Path, String)]]
+  details_for: Option[Path]
+
+def FileDialog_default -> FileDialog
+  FileDialog
+    save: false
+    folder: false
+    add_to_workspace: false
+    dir: ""
+    entries: []
+    shown: []
+    places: []
+    width: 0
+    listing: None
+    details: None
+    details_for: None
+
+def human_size n:u64 -> String
+  # rs:file_dialog.rs:222
+  U = ["B", "KB", "MB", "GB", "TB"]
+  mut v = n as f64
+  mut i = 0
+  while (v >= 1024.0) and (i < 4)
+    v /= 1024.0
+    i += 1
+  if i == 0
+    "$n B"
+  elif v < 10.0
+    "$v ${U[i]}"
+  else
+    "$v ${U[i]}"
+
+/// "2026-11-26 17:05" in UTC (no time zone data needed).
+def date t:SystemTime -> String
+  mut secs = ((t.duration_since SystemTime.UNIX_EPOCH).map (fn (d) = d.as_secs as i64)) ?? 0
+  mut days = secs.div_euclid 86400
+  mut rem = secs.rem_euclid 86400
+  mut z = days + 719468
+  mut era = z.div_euclid 146097
+  mut doe = z - (era * 146097)
+  mut yoe = (((doe - (doe / 1460)) + (doe / 36524)) - (doe / 146096)) / 365
+  mut doy = doe - (((365 * yoe) + (yoe / 4)) - (yoe / 100))
+  mut mp = ((5 * doy) + 2) / 153
+  mut d = (doy - (((153 * mp) + 2) / 5)) + 1
+  mut m = rs_compat.if_else (mp < 10) (mp + 3) (mp - 9)
+  mut y = (yoe + (era * 400)) + rs_compat.if_else (m <= 2) 1 0
+  "$y-$m-$d ${rem / 3600}:${(rem % 3600) / 60}"
+
+/// Home on the window's host.
+def home -> Option[Path]
+  Some turbine_host_current.home
+
+# --- impl FileDialog (rs:file_dialog.rs:254) ---
+def FileDialog_new save:bool dir:Path borrow name:String project:Option[Path] borrow recent:Array[Path] encoding:Option[(TextEncoding, bool)] line_ending:LineEnding -> (FileDialog, Dialog)
+  mut places: Array[(String, Path)] = []
+  mut local = turbine_host_fs_local
+  if let Some(h) = home
+    places.push ("Home", h)
+    for _for5 in [("Documents", "Documents"), ("Downloads", "Downloads"), ("Desktop", "Desktop"), ("Projects", "src")]
+      mut label = _for5.0
+      mut sub = _for5.1
+      if local and (h.join sub).is_dir
+        places.push (label, h.join sub)
+  if let Some(p) = project.filter (fn (p) = not local or p.is_dir)
+    places.push ("This project", p)
+  places.push ("/ (Root)", Path "/")
+  for r in (recent.take 6).filter (fn (_) = local)
+    if r.is_dir and not (places.any (fn (_, p) = p == r))
+      mut name = (r.file_name.map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_else (fn () = r.display)
+      places.push ("↻ $name", r)
+  mut title = rs_compat.if_else save "Save As" "Open"
+  mut places_list = ((ui_list "places" (places.map (fn (l, _) = l)) 0).grow_x false).lines 12
+  mut files_list = (((ui_list "files" [] 0).activates.hdr "").chars 62).lines 12
+  mut details = ((((ui_label "").id "details").chars 30).lines 14).grow_x false
+  mut rows = [(ui_input "fname" "File ~n~ame:" name).chars 40, ui_row [((ui_label dir.display).id "path").chars 40, ui_button "up" "~U~p" false, ui_button "newdir" "New Fol~d~er" false], (ui_row [ui_group "~P~laces" places_list, ui_group "~F~iles" files_list, ui_group "Details" details]).grow_y true, ui_row [ui_combo "type" "Files of ~t~ype:" (TYPES.map (fn (l, _) = l)) 0, ui_check "hidden" "~H~idden files" false]]
+  if save
+    _cl0 = fn (e, bom)
+      mut is = fn (label:String) = TextEncoding_for_label label == Some e
+      mut all = encodings
+      (all.position (fn (_, l, b) = is l and (b == bom))).or_else (fn () = all.position (fn (_, l, _) = is l))
+    mut enc = (encoding.and_then _cl0) ?? 0
+    mut le = (LINE_ENDINGS.position (fn (_, l) = l == line_ending)) ?? 0
+    rows.push (ui_row [ui_combo "encoding" "~E~ncoding:" (encodings.map (fn (l, _, _) = l)) enc, ui_combo "eol" "~L~ine endings:" (LINE_ENDINGS.map (fn (l, _) = l)) le])
+  mut d = ((Dialog_new "filedlg" title).body (ui_col rows)).buttons [ui_button "ok" (rs_compat.if_else save "~S~ave" "~O~pen") true, ui_button "cancel" "Cancel" false]
+  d.focus_id "fname"
+  mut d = ((((d.tip "up" "The folder this one is in (Backspace in an empty name does it too)").tip "newdir" "Make a folder here: named as typed in the name field, else \"New Folder\"").tip "places" "Folders to jump to: home, the project, recent ones").tip "hidden" "List files whose names start with a dot").tip "type" "Only files of a kind"
+  mut f = FileDialog
+    save: save
+    folder: false
+    add_to_workspace: false
+    dir: dir
+    entries: []
+    shown: []
+    places: places
+    width: 62
+    listing: None
+    details: None
+    details_for: None
+  f.read_dir
+  f.refresh d
+  (f, d)
+
+def FileDialog_read_dir inout self:FileDialog -> ()
+  (tx, rx) = channel
+  mut dir = self.dir
+  spawn fn ()
+    mut entries = list_dir dir
+    tx.send (dir, entries)
+  self.entries.clear
+  self.listing = Some rx
+
+def FileDialog_poll inout self:FileDialog inout d:Dialog -> bool
+  mut changed = false
+  if let Some(rx) = self.listing
+    _if6 = rx.try_recv
+    if _if6.is_ok
+      _tu7 = _if6.unwrap
+      mut dir = _tu7.0
+      mut entries = _tu7.1
+      self.listing = None
+      if dir == self.dir
+        self.entries = entries
+        self.refresh d
+        self.show_details d
+        changed = true
+  if let Some(rx) = self.details
+    _if8 = rx.try_recv
+    if _if8.is_ok
+      _tu9 = _if8.unwrap
+      mut p = _tu9.0
+      mut text = _tu9.1
+      self.details = None
+      if self.details_for.as_ref == Some p
+        d.set_label "details" text
+        changed = true
+  changed
+
+def FileDialog_busy borrow self:FileDialog -> bool
+  self.listing.is_some or self.details.is_some
+
+def FileDialog_show_details inout self:FileDialog inout d:Dialog -> ()
+  mut p = match_expr (self.selected d)
+  if self.details_for.as_ref == Some p
+    return 0
+  self.details_for = Some p
+  mut git = (self.entries.rs_compat.str_find (fn (e) = self.dir.join e.name == p)).map_or " " (fn (e) = e.git)
+  (tx, rx) = channel
+  spawn fn ()
+    mut text = details_of p git
+    tx.send (p, text)
+  self.details = Some rx
+
+def FileDialog_new_folder inout self:FileDialog inout d:Dialog -> Result[String, String]
+  mut typed = (d.value "fname").unwrap_or_default.trim
+  mut taken = fn (n:String) = self.entries.any (fn (e) = e.name == n)
+  mut name = rs_compat.if_else ((not typed.is_empty and not (typed.contains "/")) and not (taken typed)) typed ((((1..100).map (fn (n) = rs_compat.if_else (n == 1) "New Folder" "New Folder $n")).rs_compat.str_find (fn (n) = not (taken n))).unwrap_or_else (fn () = "New Folder"))
+  ((turbine_host_fs_create_dir (self.dir.join name)).map_err (fn (e) = e))?
+  d.set_value "fname" ""
+  self.read_dir
+  self.refresh d
+  Ok name
+
+def FileDialog_refresh inout self:FileDialog inout d:Dialog -> ()
+  mut hidden = d.checked "hidden"
+  mut types = ((TYPES.get ((d.selected_index "type") ?? 0)).map (fn (_, e) = e)) ?? []
+  mut typed = (d.value "fname").unwrap_or_default
+  mut filter = rs_compat.if_else (self.save or typed.contains "/") "" typed.to_lower
+  mut shown: Array[Option[usize]] = []
+  if self.dir.parent.is_some
+    shown.push None
+  for _for10 in self.entries.enumerate
+    mut i = _for10.0
+    mut e = _for10.1
+    if not hidden and e.name.starts_with "."
+      continue
+    if self.folder and not e.dir
+      continue
+    if not e.dir and not types.is_empty
+      mut ext = ((Path_new e.name).extension.map (fn (x) = x.to_string_lossy.to_lower)).unwrap_or_default
+      if not (types.contains ext)
+        continue
+    if not filter.is_empty and not (e.name.to_lower.contains filter)
+      continue
+    shown.push (Some i)
+  mut text_w = ((self.width - 2).rs_compat.max_i64 8) as i64
+  mut show_date = text_w >= ((((14 + 1) + 9) + 2) + 16)
+  mut show_size = text_w >= ((14 + 1) + 9)
+  mut name_w = text_w - rs_compat.if_else show_date (((1 + 9) + 2) + 16) (rs_compat.if_else show_size (1 + 9) 0)
+  mut rows: Array[String] = shown.map (fn (s) = match_expr s)
+  mut sel = rs_compat.if_else filter.is_empty 0 ((shown.position (fn (s) = s.is_some)) ?? 0)
+  mut rows = rs_compat.if_else (self.listing.is_some and self.entries.is_empty) ["Reading…"] rows
+  mut tips: Array[String] = shown.map (fn (s) = match_expr s)
+  d.row_tips.insert "files" tips
+  d.set_items "files" rows sel
+  _if11 = d.controls.iter_mut.rs_compat.str_find (fn (p) = p.control.id == Some "files")
+  if _if11.is_some
+    mut control = _if11.unwrap
+    hdr = Some (match_expr (show_size, show_date))
+  d.set_label "path" self.dir.display
+  self.shown = shown
+
+def FileDialog_list_width borrow self:FileDialog borrow d:Dialog -> i32
+  ((d.controls.position (fn (p) = p.control.id == Some "files")).map (fn (i) = (d.content_rect i).w)) ?? 36
+
+def FileDialog_fit inout self:FileDialog inout d:Dialog -> ()
+  mut w = self.list_width d
+  if w != self.width
+    self.width = w
+    mut sel = (d.selected_index "files") ?? 0
+    self.refresh d
+    _if12 = d.controls.iter_mut.rs_compat.str_find (fn (p) = p.control.id == Some "files")
+    if _if12.is_some
+      mut control = _if12.unwrap
+      selected = sel.rs_compat.min_i64 (self.shown.length.rs_compat.saturating_sub 1)
+
+def FileDialog_go inout self:FileDialog dir:Path inout d:Dialog -> ()
+  self.dir = rs_compat.if_else turbine_host_fs_local ((canonicalize dir) ?? dir) dir
+  self.read_dir
+  if not self.save
+    d.set_value "fname" ""
+  self.refresh d
+
+def FileDialog_up inout self:FileDialog inout d:Dialog -> ()
+  if let Some(p) = self.dir.parent.map Path_to_path_buf
+    self.go p d
+
+def FileDialog_selected borrow self:FileDialog borrow d:Dialog -> Option[Option[(Path, bool)]]
+  mut i = (d.selected_index "files")?
+  mut s = (self.shown.get i)?
+  Some (s.map (fn (j) = (self.dir.join self.entries[j].name, self.entries[j].dir)))
+
+def FileDialog_folder dir:Path project:Option[Path] borrow recent:Array[Path] -> (FileDialog, Dialog)
+  mut (f, d) = FileDialog_new false dir "" project recent None LineEnding.Lf
+  f.folder = true
+  d.title = "Open Folder"
+  d.set_caption "ok" "~S~elect Folder"
+  d.set_caption "fname" "~F~older:"
+  f.refresh d
+  (f, d)
+
+def FileDialog_target borrow self:FileDialog borrow d:Dialog -> Option[Path]
+  mut typed = (d.value "fname").unwrap_or_default
+  mut typed = typed.trim
+  if self.folder
+    return Some (rs_compat.if_else typed.is_empty self.dir (rs_compat.if_else (typed.rs_compat.str_strip_prefix "~/".is_some) ((home.map (fn (h) = h.join (typed.rs_compat.str_strip_prefix "~/".unwrap))).unwrap_or_else (fn () = Path typed)) (rs_compat.if_else (Path_new typed).is_absolute (Path typed) (self.dir.join typed))))
+  if typed.is_empty
+    return match_expr (self.selected d)?
+  mut p = rs_compat.if_else (typed.rs_compat.str_strip_prefix "~/".is_some) ((home.map (fn (h) = h.join (typed.rs_compat.str_strip_prefix "~/".unwrap))).unwrap_or_else (fn () = Path typed)) (rs_compat.if_else (Path_new typed).is_absolute (Path typed) (self.dir.join typed))
+  if not self.save and not (rs_compat.if_else turbine_host_fs_local p.exists (self.entries.any (fn (e) = self.dir.join e.name == p)))
+    _if13 = self.selected d
+    if _if13.is_some
+      return Some sel
+  Some p
+
+def FileDialog_format borrow self:FileDialog borrow d:Dialog -> Option[(TextEncoding, bool, LineEnding)]
+  (_, label, bom) = (encodings.get (d.selected_index "encoding")?)?
+  mut enc = (TextEncoding_for_label label) ?? TextEncoding.Utf8
+  (_, le) = (LINE_ENDINGS.get (d.selected_index "eol")?)?
+  Some (enc, bom, le)
+
+# --- mod tests (rs:file_dialog.rs:600) ---
+# use super::*
+# use turbine_text::encoding::CodePage
+test "lists_filters_and_targets"
+  mut dir = temp_dir.join "turbine-fd-$id"
+  (create_dir_all (dir.join "sub")).unwrap
+  (write (dir.join "main.rs") "fn main() {}").unwrap
+  (write (dir.join "notes.txt") "hi").unwrap
+  (write (dir.join ".hidden") "").unwrap
+  mut (f, d) = FileDialog_new false dir "" None [] None LineEnding.Lf
+  d.layout (turbine_ui_Rect_new 0 0 120 40) turbine_ui_Theme_default
+  wait f d
+  f.fit d
+  mut names = fn (d:Dialog) = (d.automation_node.find_target "dialog.files").unwrap.children.map (fn (c) = c.name)
+  mut n = names d
+  assert (((n[0] == "../") and n[1].starts_with "sub/") and n.any (fn (x) = x.starts_with "main.rs"))
+  assert (not (n.any (fn (x) = x.starts_with ".hidden")))
+  d.set_value "fname" "mai"
+  f.refresh d
+  assert_eq (names d).length 2
+  assert_eq (f.target d) (Some (dir.join "main.rs"))
+  d.set_value "fname" ""
+  for p in d.controls
+    match p.control
+      Control.Check(checked) ->
+        checked = true
+      _ -> 0
+  f.refresh d
+  assert ((names d).any (fn (x) = x.starts_with ".hidden"))
+  f.go (dir.join "sub") d
+  assert (f.dir.ends_with "sub")
+  f.up d
+  assert_eq f.dir (canonicalize dir).unwrap
+  wait f d
+  mut i = (f.shown.position (fn (s) = s.is_some_and (fn (j) = f.entries[j].name == "main.rs"))).unwrap
+  mut tip = d.row_tips["files"][i]
+  assert ((tip.contains "main.rs" and tip.contains "Rust file") and tip.contains "Permissions")
+  d.set_items "files" ((d.automation_node.find_target "dialog.files").unwrap.children.map (fn (c) = c.name)) i
+  f.show_details d
+  wait f d
+  mut details = ((d.automation_node.find_target "dialog.details").map (fn (n) = n.name)).unwrap_or_default
+  assert (details.contains "Rust file" and details.contains "fn main() {}")
+  d.set_value "fname" "made"
+  assert_eq (f.new_folder d).as_deref (Ok "made")
+  wait f d
+  assert ((dir.join "made").is_dir and f.entries.any (fn (e) = (e.name == "made") and e.dir))
+  remove_dir_all dir
+
+/// The background reads done.
+def wait inout f:FileDialog inout d:Dialog -> ()
+  mut t = now
+  while f.busy and (t.elapsed < from_secs 10)
+    f.poll d
+    sleep (from_millis 5)
+  f.poll d
+
+test "save_as_chooses_encoding_and_line_endings"
+  mut (f, d) = FileDialog_new true temp_dir "x.bas" None [] (Some (TextEncoding.Utf8, false)) LineEnding.Lf
+  assert_eq (f.format d) (Some (TextEncoding.Utf8, false, LineEnding.Lf))
+  for p in d.controls
+    match p.control
+      Control.Combo(id, selected) ->
+        selected = rs_compat.if_else (id == "encoding") 4 1
+      _ -> 0
+  assert_eq (f.format d) (Some (TextEncoding.Dos CodePage.Cp437, false, LineEnding.CrLf))
+  assert_eq (d.value "fname").as_deref (Some "x.bas")
+

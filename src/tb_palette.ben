@@ -1,0 +1,258 @@
+## Auto-ported from palette.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
+import rs_compat
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+/// The command palette and quick open (Cursor's Ctrl+Shift+P and Ctrl+P):
+/// one field over a list, filtered fuzzily as you type. What's typed first
+/// picks the mode, as in VS Code: `>` commands, `:` a line, `@` a symbol in
+/// the file, `#` a symbol in the project, `?` the modes, anything else a
+/// file in the project. As VS Code's: what was used lately first (commands
+/// and files), and the letters that matched lit.
+# use crate::views::LineInput
+# use std::path::PathBuf
+# use std::sync::mpsc::{Receiver,channel}
+# use turbine_ui::list::{ListView,Row}
+/// What choosing an item does.
+pub enum Pick
+  Command(String)
+  Open(Path)
+  Line(usize)
+  # A place in a file: (path, line, UTF-16 column).
+  Place(Path, usize, usize)
+  # Another mode: what goes in the field (`?`'s list).
+  Mode(String)
+
+@derive(Debug)
+pub struct Item
+  label: String
+  detail: String
+  pick: Pick
+
+pub struct Palette
+  input: LineInput
+  list: ListView
+  commands: Array[Item]
+  symbols: Array[Item]
+  # The project's symbols matching what's typed after `#` (from the
+  # language server), and what to say when there are none.
+  workspace: Array[Item]
+  workspace_empty: String
+  files: Array[Item]
+  files_rx: Option[Receiver[Array[Path]]]
+  roots: Array[Path]
+  # The items behind the list's rows.
+  shown: Array[Item]
+  # Commands and files used lately, latest first (they lead the list).
+  recent_commands: Array[String]
+  recent_files: Array[Path]
+
+/// Where `query`'s letters matched in `text` (byte ranges, for marking),
+/// as `fuzzy` finds them.
+pub def fuzzy_marks borrow query:String borrow text:String -> Array[(u32, u32)]
+  mut out: Array[(u32, u32)] = []
+  mut it = text.char_indices
+  for qc in query.rs_compat.str_chars.flat_map char_to_lowercase
+    for _for0 in it.by_ref
+      mut b = _for0.0
+      mut c = _for0.1
+      if c.to_lower.eq (once qc)
+        mut e = trunc_u32 (b + c.len_utf8)
+        _m1 = out.last_mut
+        match _m1
+          Some ->
+            mut last = _m1.unwrap
+            if last.1 == (trunc_u32 b)
+              last.1 = e
+          _ -> out.push (trunc_u32 b, e)
+        break
+  out
+
+/// How well `query` matches `text` as a subsequence: None when it doesn't;
+/// higher for runs of letters and letters at the start of words.
+pub def fuzzy borrow query:String borrow text:String -> Option[i32]
+  if query.is_empty
+    return Some 0
+  mut t: Array[String] = text.rs_compat.str_chars
+  mut score = 0
+  mut ti = 0
+  mut prev: Option[usize] = None
+  for qc in query.rs_compat.str_chars.flat_map char_to_lowercase
+    mut found = None
+    while ti < t.length
+      if t[ti].to_lower.eq (once qc)
+        found = Some ti
+        break
+      ti += 1
+    mut i = found?
+    mut word_start = (i == 0) or rs_compat.matches_pat t[i - 1]
+    score += (1 + rs_compat.if_else (prev == Some (i.wrapping_sub 1)) 5 0) + rs_compat.if_else word_start 3 0
+    prev = Some i
+    ti = i + 1
+  Some ((score * 100) - (trunc_i32 t.length))
+
+# --- impl Palette (rs:palette.rs:100) ---
+def Palette_new borrow start:String commands:Array[Item] symbols:Array[Item] borrow roots:Array[Path] -> Palette
+  mut p = Palette
+    input: LineInput_default
+    list: ListView_new
+    commands: commands
+    symbols: symbols
+    workspace: []
+    workspace_empty: "Searching…"
+    files: []
+    files_rx: None
+    roots: roots.to_vec
+    shown: []
+    recent_commands: []
+    recent_files: []
+  p.input.set start
+  (tx, rx) = channel
+  mut roots = roots.to_vec
+  spawn fn ()
+    mut out = []
+    mut stack: Array[Path] = roots.rev
+    while let Some(d) = stack.pop
+      _opt2 = turbine_host_fs_read_dir d
+      if _opt2.is_none
+        continue
+      mut rd = _opt2.unwrap
+      for e in rd
+        if e.meta.is_dir
+          if not e.meta.is_symlink and not (rs_compat.matches_pat e.name)
+            stack.push e.path
+        elif out.length < 50000
+          out.push e.path
+    tx.send out
+  p.files_rx = Some rx
+  p.refilter
+  p
+
+def Palette_file_count borrow self:Palette -> usize
+  self.files.length
+
+def Palette_poll inout self:Palette -> bool
+  _opt3 = self.files_rx
+  if _opt3.is_none
+    return false
+  mut rx = _opt3.unwrap
+  _opt4 = rx.try_recv
+  if _opt4.is_none
+    return false
+  mut files = _opt4.unwrap
+  self.files_rx = None
+  _cl0 = fn (p)
+    mut base = self.roots.rs_compat.str_find (fn (r) = p.starts_with r)
+    mut rel = ((base.and_then (fn (b) = (p.rs_compat.str_strip_prefix b).ok)) ?? p).to_path_buf
+    mut name = (rel.file_name.map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_default
+    mut dir = (rel.parent.map (fn (d) = d.display)).unwrap_or_default
+    mut dir = match_expr (base.and_then (fn (b) = b.file_name))
+    Item { label: name, detail: dir, pick: (Pick.Open p) }
+  self.files = (files.map _cl0)
+  self.refilter
+  true
+
+def Palette_set_recent inout self:Palette commands:Array[String] files:Array[Path] -> ()
+  self.recent_commands = commands
+  self.recent_files = files
+  self.refilter
+
+def Palette_title borrow self:Palette -> String
+  _m5 = self.input.text.rs_compat.str_chars.next
+  match _m5
+    Some -> "Help: what the palette can do"
+    Some -> "Command Palette"
+    Some -> "Go to Line"
+    Some -> "Go to Symbol in Editor"
+    Some -> "Go to Symbol in Workspace"
+    _ -> "Go to File"
+
+def Palette_refilter inout self:Palette -> ()
+  mut text = self.input.text
+  if text.starts_with "?"
+    mut modes = [("", "… Go to File"), (">", "> Show and Run Commands"), ("@", "@ Go to Symbol in Editor"), ("#", "# Go to Symbol in Workspace"), (":", ": Go to Line"), ("?", "? Help")]
+    self.shown = modes.map (fn (k, l) = Item { label: l, detail: "", pick: (Pick.Mode k) })
+    self.list.set_rows (self.shown.map (fn (i) = Row_new i.label))
+    self.list.select 0
+    return 0
+  (pool, q) = match_expr text.rs_compat.str_chars.next
+  mut recency = fn (it:Item)
+    _m6 = it.pick
+    match _m6
+      Pick.Command(c) -> self.recent_commands.position (fn (r) = r == c)
+      Pick.Open(p) -> self.recent_files.position (fn (r) = r == p)
+      _ -> None
+  mut scored: Array[(i32, Option[usize], Item)] = pool |> filter_map fn (it)
+    mut s = ((fuzzy q it.label).map (fn (s) = s + 1000)).or_else (fn () = fuzzy q "${it.detail}/${it.label}")
+    s.map (fn (s) = (s, recency it, it))
+  if q.is_empty
+    scored.sort_by_key (fn (_, r, _) = r ?? 9223372036854775807)
+  else
+    scored.sort_by (fn (a, b) = (b.0 + b.1.map_or 0 (fn (r) = 50 - (trunc_i32 (r.rs_compat.min_i64 50)))).cmp (a.0 + a.1.map_or 0 (fn (r) = 50 - (trunc_i32 (r.rs_compat.min_i64 50)))))
+  mut lately: Array[bool] = (scored.take 500).map (fn (_, r, _) = r.is_some)
+  self.shown = (scored.take 500).map (fn (_, _, it) = it)
+  _cl100 = fn (i, recent)
+    mut detail = match_expr (recent and q.is_empty, i.detail.is_empty)
+    ((Row_new i.label).detail detail).marks (fuzzy_marks q i.label)
+  mut rows: Array[Row] = rs_compat.if_else self.shown.is_empty [Row_new (rs_compat.if_else (self.files_rx.is_some and not (text.starts_with [">", "@"])) "Listing files…" "No matching results")] ((self.shown.zip lately).map _cl100)
+  self.list.set_rows rows
+  self.list.select 0
+
+def Palette_set_symbols inout self:Palette syms:Array[Item] -> ()
+  self.symbols = syms
+  if self.input.text.starts_with "@"
+    self.refilter
+
+def Palette_set_workspace_symbols inout self:Palette items:Array[Item] borrow empty:String -> ()
+  self.workspace = items
+  self.workspace_empty = empty
+  if self.input.text.starts_with "#"
+    self.refilter
+
+def Palette_pick borrow self:Palette i:usize -> Option[Pick]
+  (self.shown.get i).map (fn (it) = it.pick)
+
+# --- mod tests (rs:palette.rs:299) ---
+# use super::*
+test "fuzzy_prefers_runs_and_word_starts"
+  assert (fuzzy "wb" "workbench.rs").is_some
+  assert (fuzzy "xyz" "workbench.rs").is_none
+  assert (fuzzy "work" "workbench.rs" > fuzzy "work" "w_o_r_k.rs")
+  assert (fuzzy "tog" "Toggle Panel" > fuzzy "tog" "Go to Bracket")
+
+test "modes_follow_the_first_character"
+  mut cmds = [Item { label: "View: Toggle Panel", detail: "Ctrl+J", pick: (Pick.Command "view.panel") }, Item { label: "File: Save", detail: "F2", pick: (Pick.Command "file.save") }]
+  mut syms = [Item { label: "main", detail: "3", pick: (Pick.Line 2) }]
+  mut dir = temp_dir.join "turbine-pal-$id"
+  (create_dir_all (dir.join "src")).unwrap
+  (write (dir.join "src/lib.rs") "").unwrap
+  mut p = Palette_new ">" cmds syms (from_ref dir)
+  p.input.set ">panel"
+  p.refilter
+  assert_eq (p.pick 0) (Some (Pick.Command "view.panel"))
+  p.input.set ":12"
+  p.refilter
+  assert_eq (p.pick 0) (Some (Pick.Line 11))
+  p.input.set "@ma"
+  p.refilter
+  assert_eq (p.pick 0) (Some (Pick.Line 2))
+  mut t = now
+  while not p.poll
+    assert (t.elapsed.as_secs < 5)
+    sleep (from_millis 5)
+  p.input.set "lib"
+  p.refilter
+  assert_eq (p.pick 0) (Some (Pick.Open (dir.join "src/lib.rs")))
+  assert_eq p.title "Go to File"
+  p.set_recent ["file.save"] []
+  p.input.set ">"
+  p.refilter
+  assert_eq (p.pick 0) (Some (Pick.Command "file.save"))
+  assert (p.list.rows[0].detail.contains "recently used")
+  p.input.set ">tp"
+  p.refilter
+  assert_eq p.list.rows[0].marks [(6, 7), (13, 14)]
+  p.input.set "?"
+  p.refilter
+  assert_eq (p.pick 1) (Some (Pick.Mode ">"))
+  (remove_dir_all dir).unwrap
+

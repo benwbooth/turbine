@@ -1,0 +1,269 @@
+## Auto-ported from docwin.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
+import rs_compat
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+/// Tooltips made windows: a click on a tip (or the wheel over it) makes it
+/// a window where it was, with a [×] close box, the maximize / restore box,
+/// and ◄Back► ◄Forward► ◄Browser► along its top. Its links open in it: a
+/// web page (a hover's link to the docs) is fetched and shown as Markdown
+/// there, a file opens at its line; Back and Forward (Alt+Left, Alt+Right)
+/// go through the pages it has shown; Browser opens the page in the web
+/// browser.
+# use super::*
+# use std::sync::mpsc::Receiver
+struct DocPage
+  # Where it came from (None: the hover itself).
+  url: Option[String]
+  md: String
+  title: String
+  # The line it was scrolled to when left.
+  line: usize
+
+def DocPage_default -> DocPage
+  DocPage
+    url: None
+    md: ""
+    title: ""
+    line: 0
+
+struct DocNav
+  pages: Array[DocPage]
+  at: usize
+
+def DocNav_default -> DocNav
+  DocNav
+    pages: []
+    at: 0
+
+struct DocWins
+  nav: Map[u32, DocNav]
+  # A page being fetched: (window, address, the answer).
+  loading: Option[(u32, String, Receiver[Result[String, String]])]
+
+# --- impl DocWins (rs:docwin.rs:34) ---
+def DocWins_busy borrow self:DocWins -> bool
+  self.loading.is_some
+
+/// A hover's name for its window: the item it's about (from its code:
+/// `pub struct PathBuf {` is PathBuf), else its first line.
+def hover_title borrow md:String -> String
+  if let Some(name) = ((md.lines.next.filter (fn (l) = l.starts_with "### ")).and_then (fn (l) = (l.split "`").nth 1)).filter (fn (n) = not n.is_empty)
+    return name
+  # rs:docwin.rs:47
+  KEYWORDS = ["fn", "struct", "enum", "trait", "type", "union", "mod", "let", "static", "const", "macro_rules!", "cls", "def", "interface", "function", "var", "func", "impl"]
+  mut in_code = false
+  mut first_code: Option[String] = None
+  for l in md.lines
+    mut t = l.trim
+    if t.starts_with "```"
+      in_code = not in_code
+      continue
+    if not in_code or t.is_empty
+      continue
+    first_code.get_or_insert_with (fn () = t)
+    mut words = (t.split (fn (c:String) = ((((c.is_whitespace or (c == "(")) or (c == "<")) or (c == ":")) or (c == "{")) or (c == "="))).filter (fn (w) = not w.is_empty)
+    while let Some(w) = words.next
+      if w.starts_with "pub" or rs_compat.matches_pat w
+        continue
+      if KEYWORDS.contains w
+        if let Some(name) = words.next
+          return name.trim_matches (fn (c:String) = not c.is_alphanumeric and (c != "_"))
+      break
+  ((first_code.or_else (fn () = ((md.lines.map str_trim).rs_compat.str_find (fn (l) = not l.is_empty)).map str_to_string)).map (fn (s) = s.rs_compat.str_chars.take 40)).unwrap_or_else (fn () = "Hover")
+
+/// A fetched page's title: its first heading, else its address's last part.
+def page_title borrow md:String borrow url:String -> String
+  (((md.lines.find_map (fn (l) = l.rs_compat.str_strip_prefix "# ")).map (fn (t) = t.trim)).unwrap_or_else (fn () = ((((url.split "#").next ?? url).trim_end_matches "/").rsplit "/").next ?? url)).rs_compat.str_chars.take 40
+
+# --- impl Workbench (rs:docwin.rs:90) ---
+def Workbench_open_doc_window inout self:Workbench borrow title:String borrow md:String near:Rect -> ()
+  mut lang = (self.windows.last.filter (fn (w) = w.special.is_none)).and_then (fn (w) = w.lang)
+  self.show_rendered title md None
+  mut d = self.desktop
+  _opt0 = self.windows.last_mut
+  if _opt0.is_none
+    return 0
+  mut w = _opt0.unwrap
+  mut id = w.win.id
+  w.win.title = title
+  w.win.closable = true
+  (ww, hh) = (((near.w + 4).rs_compat.max_i64 60).rs_compat.min_i64 d.w, ((near.h + 6).rs_compat.max_i64 16).rs_compat.min_i64 d.h)
+  mut x = (near.x - 1).rs_compat.clamp_i64 d.x ((d.right - ww).rs_compat.max_i64 d.x)
+  mut y = (near.y - 1).rs_compat.clamp_i64 d.y ((d.bottom - hh).rs_compat.max_i64 d.y)
+  if w.win.zoomed
+    w.win.toggle_zoom d
+  w.win.rect = Rect_new x y ww hh
+  self.docwins.nav.insert id (DocNav { pages: [DocPage
+    url: None
+    md: md
+    title: title
+    line: 0], at: 0 })
+  mut kind = self.docwin_kind id
+  if let Some(p) = self.preview.previews.get_mut id
+    p.kind = kind
+    p.lang = lang
+  if let Some(w) = self.windows.iter_mut.rs_compat.str_find (fn (w) = w.win.id == id)
+    w.ed.help_look = false
+    w.ed.tip_look = true
+
+def Workbench_is_tip_window borrow self:Workbench id:u32 -> bool
+  self.docwins.nav.contains_key id
+
+def Workbench_close_tip_windows inout self:Workbench keep:Option[u32] -> ()
+  mut ids: Array[u32] = (self.windows.map (fn (w) = w.win.id)).filter (fn (id) = self.is_tip_window id and (Some id != keep))
+  if ids.is_empty
+    return 0
+  self.windows.retain (fn (w) = not (ids.contains w.win.id))
+  for id in ids
+    self.docwins.nav.remove id
+    self.preview.previews.remove id
+  self.renumber
+
+def Workbench_docwin_kind borrow self:Workbench id:u32 -> PageKind
+  mut n = self.docwins.nav.get id
+  mut at = n.map_or 0 (fn (n) = n.at)
+  mut len = n.map_or 0 (fn (n) = n.pages.length)
+  mut url = (n.and_then (fn (n) = n.pages.get n.at)).is_some_and (fn (p) = p.url.is_some)
+  preview_PageKind_Doc { back: (at > 0), forward: ((at + 1) < len), browser: url }
+
+def Workbench_doc_show inout self:Workbench id:u32 jump:Option[String] -> ()
+  _opt1 = (self.docwins.nav.get id).and_then (fn (n) = n.pages.get n.at)
+  if _opt1.is_none
+    return 0
+  mut page = _opt1.unwrap
+  (md, title, line) = (page.md, page.title, page.line)
+  mut kind = self.docwin_kind id
+  if let Some(p) = self.preview.previews.get_mut id
+    p.kind = kind
+    p.source = preview_Source_Text md
+    p.asked = None
+    p.rendered = None
+    p.back.clear
+    p.jump = Some (jump.unwrap_or_else (fn () = "@$line"))
+  if let Some(w) = self.windows.iter_mut.rs_compat.str_find (fn (w) = w.win.id == id)
+    w.win.title = title
+
+def Workbench_doc_remember inout self:Workbench id:u32 -> ()
+  mut line = ((self.windows.rs_compat.str_find (fn (w) = w.win.id == id)).map (fn (w) = w.ed.scroll_y)) ?? 0
+  if let Some(n) = self.docwins.nav.get_mut id
+    if let Some(p) = n.pages.get_mut n.at
+      p.line = line
+
+def Workbench_doc_go inout self:Workbench id:u32 by:isize -> ()
+  _opt2 = self.docwins.nav.get id
+  if _opt2.is_none
+    return 0
+  mut n = _opt2.unwrap
+  mut to = (n.at as i64) + by
+  if (to < 0) or ((to as i64) >= n.pages.length)
+    self.say (rs_compat.if_else (by < 0) "Nowhere to go back to" "Nowhere to go forward to")
+    return 0
+  self.doc_remember id
+  (self.docwins.nav.get_mut id).unwrap.at = to as i64
+  self.doc_show id None
+
+def Workbench_doc_link inout self:Workbench id:u32 borrow target:String -> bool
+  if let Some(name) = target.rs_compat.str_strip_prefix "ai:explain:"
+    self.ai_explain name
+    return true
+  if not (self.docwins.nav.contains_key id)
+    return false
+  _m3 = target
+  match _m3
+    "doc:back" -> self.doc_go id -1
+    "doc:forward" -> self.doc_go id 1
+    "doc:browser" ->
+      mut n = self.docwins.nav[id]
+      _m4 = n.pages[n.at].url
+      match _m4
+        Some ->
+          mut u = _m4.unwrap
+          self.open_in_browser u
+        None -> self.say "This page is the hover itself: its links open in the browser with ◄Browser› once followed"
+    _ ->
+      mut t = _m3
+      if t.starts_with "cref:"
+        mut name = t[rs_compat.range_from "cref:".length]
+        mut file = (self.windows.rev.rs_compat.str_find (fn (w) = (w.special.is_none and w.term.is_none) and w.dock.is_none)).and_then (fn (w) = w.ed.doc.path)
+        mut root = self.shell.explorer.root
+        (tx, rx) = channel
+        mut n = name
+        spawn fn ()
+          mut toolchain = file.and_then (fn (f) = turbine_services_dos_toolchain f root)
+          tx.send ((turbine_services_mandoc_summary_from n (turbine_services_mandoc_sources_for toolchain)).ok_or_else (fn () = "no reference has $n"))
+        self.docwins.loading = Some (id, t, rx)
+        self.say "Looking up $name…"
+    _ ->
+      mut t = _m3
+      if t.starts_with "http://" or t.starts_with "https://"
+        (page, frag) = ((t.split_once "#").map (fn (p, f) = (p, Some f))) ?? (t, None)
+        mut here = (self.docwins.nav.get id).and_then (fn (n) = n.pages[n.at].url)
+        _if5 = (here, frag)
+        if (_if5[0].is_some) and (_if5[1].is_some)
+          mut h = _if5[0].unwrap
+          mut f = _if5[1].unwrap
+          if (h.split "#").next == Some page
+            if let Some(p) = self.preview.previews.get_mut id
+              p.jump = Some "#$f"
+              p.asked = None
+            return true
+        (tx, rx) = channel
+        mut u = t
+        spawn (fn () = tx.send (turbine_services_guides_page_markdown u))
+        self.docwins.loading = Some (id, t, rx)
+        self.say "Loading $t…"
+    _ -> return false
+  true
+
+def Workbench_open_in_browser inout self:Workbench borrow url:String -> ()
+  mut r = (((((rs_compat.default_new "xdg-open").arg url).stdin null).stdout null).stderr null).spawn
+  self.say (match_expr r)
+
+def Workbench_doc_tick inout self:Workbench -> ()
+  mut ids: Array[u32] = self.windows.map (fn (w) = w.win.id)
+  self.docwins.nav.retain (fn (id, _) = ids.contains id)
+  _opt6 = self.docwins.loading
+  if _opt6.is_none
+    return 0
+  _tu7 = _opt6.unwrap
+  mut rx = _tu7[2]
+  _opt8 = rx.try_recv
+  if _opt8.is_none
+    return 0
+  mut r = _opt8.unwrap
+  (id, url, _) = self.docwins.loading.take.unwrap
+  if not (self.docwins.nav.contains_key id)
+    return 0
+  _m9 = r
+  match _m9
+    Ok ->
+      mut md = _m9.unwrap
+      if not md.trim.is_empty
+        self.doc_remember id
+        (title, page_url) = match_expr (url.rs_compat.str_strip_prefix "cref:")
+        mut n = (self.docwins.nav.get_mut id).unwrap
+        n.pages.truncate (n.at + 1)
+        n.pages.push (DocPage
+          title: title
+          url: page_url
+          md: md
+          line: 0)
+        n.at += 1
+        mut jump = (((url.split_once "#").filter (fn (_) = not (url.starts_with "cref:"))).map (fn (_, f) = "#$f")).unwrap_or_else (fn () = "@0")
+        self.doc_show id (Some jump)
+        self.message = None
+    Ok -> self.say "$url has nothing to show here: ◄Browser› opens it in the browser"
+    Err ->
+      mut e = _m9.unwrap
+      self.say "Can't show $url here ($e)"
+
+# --- mod tests (rs:docwin.rs:295) ---
+# use super::*
+test "hover_titles"
+  assert_eq (hover_title "```rust\nstd::path\n```\n\n```rust\npub struct PathBuf {\n    inner: OsString,\n}\n```\nAn owned path.") "PathBuf"
+  assert_eq (hover_title "```rust\npub fn list_dir(dir: &Path) -> Vec<Entry>\n```") "list_dir"
+  assert_eq (hover_title "```python\ndef go(x)\n```") "go"
+  assert_eq (hover_title "Just words") "Just words"
+  assert_eq (page_title "# struct PathBuf\n\ntext" "https://x/y/struct.PathBuf.html") "struct PathBuf"
+  assert_eq (page_title "text" "https://x/y/struct.PathBuf.html#method.push") "struct.PathBuf.html"
+

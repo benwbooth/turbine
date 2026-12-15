@@ -1,0 +1,48 @@
+## Auto-ported from emmet_keys.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
+import rs_compat
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+/// Emmet in the editors (crate::emmet does the expanding): Tab after an
+/// abbreviation in HTML, JSX/TSX, Vue, Svelte, CSS, SCSS and Less expands
+/// it; Edit > Emmet: Expand Abbreviation does so for any word. Tab still
+/// indents, takes an AI suggestion and moves through a selection as before.
+# use super::*
+# use crate::emmet
+enum Mode
+  Html { jsx: bool }
+  Css
+
+# --- impl Workbench (rs:emmet_keys.rs:14) ---
+def Workbench_emmet_expand inout self:Workbench force:bool -> bool
+  _opt0 = self.editor_index
+  if _opt0.is_none
+    return false
+  mut i = _opt0.unwrap
+  mut w = self.windows[i]
+  if (((w.special.is_some or w.term.is_some) or w.ed.selection.is_some) or w.ed.ghost.is_some) or not w.ed.cursors.is_empty
+    return false
+  mut ext = ((w.ed.doc.path.as_ref.and_then (fn (p) = p.extension)).map (fn (e) = e.to_string_lossy.to_lower)).unwrap_or_default
+  mut mode = match_expr w.lang.as_deref
+  mut ed = w.ed
+  mut line = ed.doc.rope.char_to_line ed.cursor
+  mut start_of_line = ed.doc.rope.line_to_char line
+  mut col = ed.cursor - start_of_line
+  mut text = ed.doc.line line
+  if (text.rs_compat.str_chars.nth col).is_some_and (fn (c) = c.is_alphanumeric or (c == "_"))
+    return false
+  mut base: String = text.rs_compat.str_chars.take_while (fn (c) = c.is_whitespace)
+  (width, spaces, _) = turbine_ui_editor_indentation
+  mut unit = rs_compat.if_else spaces (" ".rs_compat.str_repeat width) "\t"
+  (start, out) = match_expr mode
+  mut at = (out.rs_compat.str_find "|") ?? out.length
+  mut caret = out[0:at].rs_compat.str_chars.count
+  mut ins = out.replacen "|" "" 1
+  mut r_from = start_of_line + start
+  mut cur = ed.cursor
+  ed.doc.break_undo_group
+  ed.doc.replace r_from cur ins cur
+  ed.doc.break_undo_group
+  ed.cursor = r_from + caret
+  ed.anchor = None
+  true
+
