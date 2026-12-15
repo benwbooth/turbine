@@ -1,6 +1,8 @@
 ## Auto-ported from guides.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
 import rs_compat
 from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import svc_lib
+from svc_lib import *
 import http_client
 
 /// Guides for the editor's languages: each language's own documentation
@@ -511,8 +513,8 @@ pub def fetch_markdown borrow g:Guide -> Result[String, String]
     mut slots: Array[Option[Result[String, String]]] = (0..n).map (fn (_) = rs_compat.default_new None)
     scope fn (sc)
       for _ in 0..n.rs_compat.min_i64 8
-        sc.spawn (fn () = loop)
-        if true
+        sc.spawn fn ()
+          while true
           mut i = next.fetch_add 1 0
           if i >= n
             break
@@ -525,7 +527,6 @@ pub def fetch_markdown borrow g:Guide -> Result[String, String]
           slots[i].lock.unwrap = Some r
           mut k = done.fetch_add 1 0 + 1
           set_progress key ("Fetched $k of $n page" + (rs_compat.if_else (n == 1) "" "s") + "…")
-        )
     for _for10 in parts.iter_mut.zip slots
       mut o = _for10.0
       mut s = _for10.1
@@ -565,7 +566,9 @@ pub def fetch_markdown borrow g:Guide -> Result[String, String]
 def expand_includes borrow md:String borrow page:String -> String
   # rs:guides.rs:1917
   RES = OnceLock_new
-  mut [bang, colons] = RES.get_or_init (fn () = [(Regex_new r"(?m)^[ \t>]*\[!code-([A-Za-z0-9#+-]+)\[[^\]]*\]\(([^)#\s]+)(?:#([^)\s]+))?\)\]\s*$").unwrap, (Regex_new r"(?m)^[ \t>]*:::code\s+([^\n]*?):::\s*$").unwrap])
+  mut _res = RES.get_or_init (fn () = [])
+  mut bang = _res[0]
+  mut colons = _res[1]
   mut md = liquid_data md page
   mut md = snippets md page
   if not (md.contains "[!code-") and not (md.contains ":::code")
@@ -1120,8 +1123,8 @@ test "sweep"
   mut next = rs_compat.atomic_new 0
   scope fn (sc)
     for _ in 0..4
-      sc.spawn (fn () = loop)
-      if true
+      sc.spawn fn ()
+        while true
         mut i = next.fetch_add 1 0
         _opt33 = list.get i
         if _opt33.is_none
@@ -1135,18 +1138,16 @@ test "sweep"
           tx.send r
         mut line = match_expr (rx.recv_timeout (from_secs 240))
         print "$line"
-      )
 
 # --- mod stall_probe (rs:guides.rs:2685) ---
 /// A kept guide drawn ($PROBE_LANG, from $XDG_STATE_HOME/tessera/guides), with what it's doing each second.
 test "probe"
   mut lang = (var "PROBE_LANG").unwrap
   mut l2 = lang
-  spawn (fn () = loop)
-  if true
-    sleep (from_secs 1)
-    print "  … ${progress l2}"
-  )
+  spawn fn ()
+    while true
+      sleep (from_secs 1)
+      print "  … ${progress l2}"
   mut t = now
   mut r = guide_markdown lang false
   print "done in ${t.elapsed.as_secs_f32}s: ${(r.map (fn (h) = h.length)).unwrap_or_else (fn (e) = e)}"

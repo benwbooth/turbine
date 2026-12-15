@@ -1,6 +1,10 @@
 ## Auto-ported from ai.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
 import rs_compat
 from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import svc_cli_agent
+from svc_cli_agent import *
+import svc_lib
+from svc_lib import *
 import http_client
 
 /// AI models for the editor: chat and fill-in-the-middle completion.
@@ -357,7 +361,7 @@ def standalone_models borrow servers:Array[Server] -> Array[Model]
   mut ollama = ((var "OLLAMA_HOST").map (fn (h) = rs_compat.if_else (h.starts_with "http") h "http://$h")).unwrap_or_else (fn (_) = "http://127.0.0.1:11434")
   mut tags: Option[Value] = (agent.get "$ollama/api/tags").call.ok.and_then (fn (r) = r.body_mut.read_json.ok)
   if let Some(t) = tags
-    mut state = rs_compat.default_val]
+    mut state = rs_compat.default_val
     out.extend (models_from_state state)
   mut llama = (var "TURBINE_LLAMA_URL").unwrap_or_else (fn (_) = "http://127.0.0.1:8181")
   out.extend (list_models "llamacpp" "llama.cpp" (api_base llama) None false)
@@ -585,7 +589,9 @@ def Ai_chat inout self:Ai borrow model:Model messages:Array[ChatMessage] -> u64
         continue
       mut v = _opt13.unwrap
       mut delta = v["choices"][0]["delta"]
-      if let Some(t) = (delta["reasoning_content"].r_or delta["reasoning"]).filter (fn (t) = not t.is_empty)
+      _t_opt = (delta["reasoning_content"].r_or delta["reasoning"]).filter (fn (t) = not t.is_empty)
+      if _t_opt.is_some
+        t = _t_opt.unwrap
         if (tx.send (AiEvent.Thinking { id: id, text: t })).is_err
           return 0
       mut raw = delta["content"] ?? ""

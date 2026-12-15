@@ -1,6 +1,10 @@
 ## Auto-ported from testing.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
 import rs_compat
 from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import tb_lib
+from tb_lib import *
+import ui_list
+from ui_list import *
 
 /// The Testing view (VS Code's Test Explorer). The project's tests are
 /// found by reading its files: Rust's #[test]s, pytest's test_ functions,
@@ -80,7 +84,7 @@ enum Group
   Cargo { dir: Path, pkg: String, sel: Array[String] }
   # pytest, from its root folder.
   Pytest { root: Path }
-  # A Go package: the module's folder, the package ("./x"), and its
+  # A Go package: the mod_name's folder, the package ("./x"), and its
   # import path (as `go test -json` names it).
   Go { root: Path, pkg: String, r_import: String }
   # Jest or Vitest, one file, from its package's folder.
@@ -322,14 +326,14 @@ def tests_in borrow f:Path borrow text:String inout ctx:Ctx -> Array[Test]
       (full, shown) = match_expr cls
       Test_new Lang.Python (Group.Pytest { root: proot }) f line shown full
   if name.ends_with "_test.go"
-    _opt9 = nearest ctx.gomod root dir "go.mod" (fn (t) = t.lines.find_map (fn (l) = (l.trim.rs_compat.str_strip_prefix "module ").map (fn (m) = m.trim.trim_matches "\"")))
+    _opt9 = nearest ctx.gomod root dir "go.mod" (fn (t) = t.lines.find_map (fn (l) = (l.trim.rs_compat.str_strip_prefix "mod_name ").map (fn (m) = m.trim.trim_matches "\"")))
     if _opt9.is_none
       return []
     _tu10 = _opt9.unwrap
     mut mroot = _tu10[0]
-    mut module = _tu10[1]
+    mut mod_name = _tu10[1]
     mut rel = ((dir.rs_compat.str_strip_prefix mroot) ?? Path_new "").to_string_lossy.replace ["\\", "/"]
-    (pkg, r_import) = rs_compat.if_else rel.is_empty (".", module) ("./$rel", "$module/$rel")
+    (pkg, r_import) = rs_compat.if_else rel.is_empty (".", mod_name) ("./$rel", "$mod_name/$rel")
     return (go_scan text).map (fn (line, n) = Test_new Lang.Go (Group.Go { root: mroot, pkg: pkg, r_import: r_import }) f line n n)
   if js_test_file name
     mut runner = fn (t:String) = Some (rs_compat.if_else (t.contains "vitest") (Some "vitest") (rs_compat.if_else (t.contains "jest") (Some "jest") None))
@@ -341,7 +345,7 @@ def tests_in borrow f:Path borrow text:String inout ctx:Ctx -> Array[Test]
     return (js_scan text).map (fn (line, n, full) = Test_new Lang.Js (Group.Js { dir: pdir, runner: runner, file: f.to_path_buf }) f line n full)
   []
 
-/// A Rust file's module path in its crate, and the Cargo target it's in.
+/// A Rust file's mod_name path in its crate, and the Cargo target it's in.
 def rust_target borrow pdir:Path borrow pkg:String borrow f:Path -> Option[(Array[String], Array[String])]
   mut rel = (f.rs_compat.str_strip_prefix pdir).ok?
   mut parts: Array[String] = rel.map (fn (s) = s.to_string_lossy.into_owned)
@@ -895,8 +899,8 @@ test "go_and_jest_output_read"
   assert_eq v[1].at (Some ("a_test.go", 7))
   mut report = "{\"testResults\":[{\"name\":\"/p/sum.test.js\",\"assertionResults\":[{\"fullName\":\"math adds\",\"status\":\"passed\",\"failureMessages\":[]},{\"fullName\":\"math breaks\",\"status\":\"failed\",\"failureMessages\":[\"Error: expect(received).toBe(expected)\\n\\n    at Object.<anonymous> (/p/sum.test.js:9:17)\"]}]}]}"
   mut r = parse_js_report report
-  mut broken = "{\"testResults\":[{\"name\":\"/p/x.test.js\",\"status\":\"failed\",\"assertionResults\":[],\"message\":\"Vitest cannot be imported in a CommonJS module\"}]}"
-  assert_eq (js_file_errors broken) [(Path "/p/x.test.js", "Vitest cannot be imported in a CommonJS module")]
+  mut broken = "{\"testResults\":[{\"name\":\"/p/x.test.js\",\"status\":\"failed\",\"assertionResults\":[],\"message\":\"Vitest cannot be imported in a CommonJS mod_name\"}]}"
+  assert_eq (js_file_errors broken) [(Path "/p/x.test.js", "Vitest cannot be imported in a CommonJS mod_name")]
   assert (js_file_errors report).is_empty
   assert_eq r[0].1.status Status.Passed
   assert_eq r[1].1.status Status.Failed

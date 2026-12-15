@@ -1,6 +1,14 @@
 ## Auto-ported from shell.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
 import rs_compat
 from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import tb_lib
+from tb_lib import *
+import tb_dock
+from tb_dock import *
+import tb_palette
+from tb_palette import *
+import ui_list
+from ui_list import *
 import view
 
 /// The workbench's Cursor-style shell: the docked parts (side bars and the
@@ -298,7 +306,7 @@ def Workbench_layout_dock inout self:Workbench -> ()
   self.panel_order
   match self.shell.focus
     Focus.View(t) ->
-      mut section = (self.shell.dock.sections.any (fn (x, ) = rs_compat.range_full) | x) == t
+      mut section = (self.shell.dock.sections.any (fn (x) = x) == t
       )
       if (section and not (self.section_shown t)) or (self.shell.dock.side_of t).is_none_or (fn (s) = not (self.shell.dock.part s).visible)
         self.shell.focus = Focus.Editors
@@ -380,7 +388,7 @@ def Workbench_layout_editor_tabs inout self:Workbench borrow l:Layout -> ()
     mut more_w = 6
     mut front_now = self.group_front g
     mut scrolled = (self.shell.tab_scroll.filter (fn (_, f) = f == front_now)).map (fn (s, _) = s)
-    (shown, overflow) = rs_compat.if_else (total <= tr.w) (eds, 0) (rs_compat.if_else scrolled.is_some (([]), (eds.length - ([]).length)) ((0) += 1))
+    (shown, overflow) = rs_compat.if_else (total <= tr.w) (eds, 0) (eds, 0)
     mut x = tr.x
     mut rects = []
     for w in shown
@@ -943,7 +951,7 @@ def Workbench_apply_layout_json inout self:Workbench borrow v:Value -> ()
   if let Some(b) = v["editor_tabs"].as_bool
     self.shell.dock.editor_tabs = b
   for sv in v["sections"].as_array.flatten
-    if let Some(s) = (self.shell.dock.sections.iter_mut.rs_compat.str_find (fn (t, ) = rs_compat.range_full) | Some t.key) == sv["view"]
+    if let Some(s) = (self.shell.dock.sections.iter_mut.rs_compat.str_find (fn (t) = Some t.key) == sv["view"]
     )
     if true
       s.1 = sv["open"].as_bool ?? s.1
@@ -1369,8 +1377,7 @@ def Workbench_shell_mouse inout self:Workbench borrow m:MouseEvent -> bool
   if let Some(br) = l.breadcrumbs
     if br.contains m.pos
       if press
-        mut hit = self.shell.crumbs.rs_compat.str_find (fn (r, ) = rs_compat.range_full) | r.contains m.pos
-        ).map (fn (_, _, c) = c)
+        mut hit = (self.shell.crumbs.rs_compat.str_find (fn (r) = r.0.contains m.pos)).map (fn (_, _, c) = c)
         _m67 = hit
         match _m67
           Some ->
@@ -1698,11 +1705,11 @@ def Workbench_draw_shell inout self:Workbench inout c:Canvas borrow theme:Theme 
           if st.bg != row.bg
             bc.r_print (r.right + 1) r.y solid (Style { fg: st.bg, bg: row.bg })
         None -> 0
-    if (self.shell.crumbs.first.is_some_and (fn (r, ) = rs_compat.range_full) | r.x) < (br.x + 1)
+    if (self.shell.crumbs.first.is_some_and (fn (r) = r.x) < (br.x + 1)
     )
     if true
       bc.r_print br.x br.y "…" row
-    if (self.shell.crumbs.last.is_some_and (fn (r, ) = rs_compat.range_full) | r.right) > br.right
+    if (self.shell.crumbs.last.is_some_and (fn (r) = r.right) > br.right
     )
     if true
       bc.r_print (br.right - 1) br.y "…" row
@@ -2080,7 +2087,7 @@ def scope_prefix borrow name:String -> usize
   for i in 0..b.length
     _m129 = b[i]
     match _m129
-      "(") -> depth += 1
+      "(" -> depth += 1
       ")" -> depth -= 1
       ":" ->
         if (depth == 0) and (b.get (i + 1) == Some ":")

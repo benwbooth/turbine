@@ -1,6 +1,18 @@
 ## Auto-ported from views.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
 import rs_compat
 from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import syntax_lib
+from syntax_lib import *
+import text_unicode
+from text_unicode import *
+import ui_event
+from ui_event import *
+import ui_list
+from ui_list import *
+import ui_theme
+from ui_theme import *
+import tb_lib
+from tb_lib import *
 import libc
 import text
 
@@ -579,8 +591,8 @@ def Explorer_read_git inout self:Explorer -> ()
       mut next = rs_compat.atomic_new 0
       scope fn (s)
         for _ in 0..4
-          s.spawn (fn () = loop)
-          if true
+          s.spawn fn ()
+            while true
             mut i = next.fetch_add 1 0
             _opt19 = repos.get i
             if _opt19.is_none
@@ -594,7 +606,6 @@ def Explorer_read_git inout self:Explorer -> ()
             mut info = RepoInfo_parse st
             info.last = (git ["log", "-1", "--format=%s%x00%cr"]).and_then (fn (l) = (l.trim_end.split_once "\0").map (fn (s, w) = (s, w)))
             found.lock.unwrap.insert r info
-          )
       found.into_inner.unwrap
     tx.send (out, branches, changed)
 
@@ -992,7 +1003,7 @@ def Outline_chain borrow self:Outline line:usize -> Array[(String, String, usize
     mut l = _for43.1
     if l > line
       break
-    (stack.retain (fn (d, ) = rs_compat.range_full) | d) < row.indent
+    (stack.retain (fn (d) = d) < row.indent
     )
     stack.push (row.indent, row.icon, row.text, l)
   stack.map (fn (_, i, n, l) = (i, n, l))
@@ -1154,7 +1165,7 @@ def rg_search borrow roots:Array[Path] borrow body:String case:bool borrow inclu
     if hits.length >= MAX_HITS
       child.kill
       break
-  mut st = child.wait.ok?
+  mut st = child.wait.ok.unwrap
   mut order = fn (p:Path) = (roots.position (fn (r) = p.starts_with r)) ?? 9223372036854775807
   hits.sort_by (fn (a, b) = (order a.0, a.0, a.1).cmp (order b.0, b.0, b.1))
   ((st.code != Some 2) or not hits.is_empty).then_some hits

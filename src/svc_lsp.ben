@@ -1,6 +1,10 @@
 ## Auto-ported from lsp.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
 import rs_compat
 from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import svc_rpc
+from svc_rpc import *
+import svc_lib
+from svc_lib import *
 
 /// A language server client that never blocks: requests return an id at
 /// once, and answers, diagnostics and the server's death come back as
@@ -619,22 +623,20 @@ def LspClient_message inout self:LspClient m:Value inout evs:Array[LspEvent] -> 
     mut result = match_expr method
     self.rpc.send (json_macro result)
     return 0
-  if let Some(method) = (m.get "method").and_then Value_as_str
-    _m11 = method
-    match _m11
-      "textDocument/publishDiagnostics" ->
-        mut p = m["params"]
-        _opt12 = p["uri"].and_then uri_to_path
-        if _opt12.is_none
-          return 0
-        mut path = _opt12.unwrap
-        mut items = (p["diagnostics"].as_array.map (fn (a) = a.map diagnostic)).unwrap_or_default
-        evs.push (LspEvent.Diagnostics { path: path, items: items })
-      "window/logMessage" ->
-        if let Some(t) = m["params"]["message"]
-          evs.push (LspEvent.Log t)
-      _ ->
-        0
+  _m_opt = (m.get "method").and_then Value_as_str
+  if _m_opt.is_some
+    _m11 = _m_opt.unwrap
+    if _m11 == "textDocument/publishDiagnostics"
+      mut p = m["params"]
+      _opt12 = p["uri"].and_then uri_to_path
+      if _opt12.is_none
+        return 0
+      mut path = _opt12.unwrap
+      mut items = (p["diagnostics"].as_array.map (fn (a) = a.map diagnostic)).unwrap_or_default
+      evs.push (LspEvent.Diagnostics path items)
+    elif _m11 == "window/logMessage"
+      if let Some(t) = m["params"]["message"]
+        evs.push (LspEvent.Log t)
     return 0
   _opt13 = (m.get "id").and_then Value_as_i64
   if _opt13.is_none
@@ -743,8 +745,8 @@ def LspClient_message inout self:LspClient m:Value inout evs:Array[LspEvent] -> 
             kind: (trunc_u8 (s["kind"].as_u64 ?? 0))
             container: (s["containerName"] ?? "")
             path: (uri_to_path loc["uri"]?)?
-            start: (pos loc["range"]["start"])
-      mut symbols = (r.as_array.map _cl3)).unwrap_or_default
+            start: (pos loc["range"]["start"]))
+      mut symbols = (r.as_array.map _cl3).unwrap_or_default
       evs.push (LspEvent.WorkspaceSymbols { id: id, symbols: symbols })
     Kind.Other ->
       0

@@ -1,6 +1,10 @@
 ## Auto-ported from mcp.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
 import rs_compat
 from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import tb_tools
+from tb_tools import *
+import tb_lib
+from tb_lib import *
 
 /// `turbine mcp`: a Model Context Protocol server on stdin/stdout that lets
 /// outside agents (Claude Code, Codex, hearth's assistant) drive a running
@@ -36,7 +40,7 @@ pub struct Server[F]
 def Server[F]_new send:F -> Server[F]
   Server { send: send, client: "MCP agent" }
 
-def Server[F]_handle inout self:Server[F] borrow msg:Value -> Option[Value]
+def Server_handle[F] inout self:Server[F] borrow msg:Value -> Option[Value]
   mut id = (msg.get "id")?
   mut method = msg["method"] ?? ""
   mut result = match_expr method
@@ -52,7 +56,7 @@ pub def run socket:Option[Path] -> i32
   mut stream = match_expr (UnixStream_connect path)
   mut writer = stream.try_clone.expect "socket clone"
   mut reader = BufReader_new stream
-  mut server = Server_new fn (cmd:Value)
+  _srv_fn = fn (cmd:Value)
     writer += "$cmd\n"
     mut line = ""
     _m1 = reader.read_line line
@@ -62,6 +66,7 @@ pub def run socket:Option[Path] -> i32
         if n > 0
           (serde_json_from_str line) ?? "bad reply"
       _ -> "Turbine closed"
+  mut server = Server_new _srv_fn
   mut stdin = stdin
   mut out = stdout
   for line in stdin.lock.lines.map_while Result_ok
@@ -69,7 +74,9 @@ pub def run socket:Option[Path] -> i32
     if _opt2.is_none
       continue
     mut msg = _opt2.unwrap
-    if let Some(reply) = server.handle msg
+    _r_opt = server.handle msg
+    if _r_opt.is_some
+      reply = _r_opt.unwrap
       out += "$reply\n"
       _ = out.flush
   0
