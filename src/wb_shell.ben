@@ -233,7 +233,20 @@ def editor_tab_name borrow w:EdWin icons:bool -> String
 /// The project a file belongs to (its repository or build root), else the
 /// current folder.
 def project_of borrow files:Array[Path] -> Path
-  (((files.first.and_then (fn (f) = (canonicalize f).ok)).map (fn (f) = rs_compat.if_else f.is_dir f (rs_compat.if_else (workspace.is_workspace_file f) ((f.parent.map Path_to_path_buf) ?? f) (lsp.project_root f)))).or_else (fn () = current_dir.ok)).unwrap_or_else (fn () = Path "/")
+  if not files.is_empty
+    f0 = files[0]
+    if not f0.is_empty
+      sl = rs_compat.str_rfind f0 "/"
+      if sl.is_some and sl.unwrap > 0
+        return f0[0:sl.unwrap]
+      return f0
+  cw = rs_compat.current_dir ()
+  if not cw.is_empty
+    return cw
+  pwd = (env_get "PWD") ?? ""
+  if not pwd.is_empty
+    return pwd
+  "/"
 
 # --- impl Workbench (rs:shell.rs:227) ---
 def Workbench_layout borrow self:Workbench -> Layout
@@ -242,7 +255,13 @@ def Workbench_layout borrow self:Workbench -> Layout
   dock.layout (Rect_new 0 1 self.size.0 (((self.size.1 - 1) - self.status_rows).rs_compat.max_i64 1))
 
 def Workbench_editor_index borrow self:Workbench -> Option[usize]
-  self.windows.rposition (fn (w) = w.dock.is_none and not (self.is_tip_window w.win.id))
+  mut wi: i64 = self.windows.length - 1
+  while wi >= 0
+    w = self.windows[wi]
+    if w.dock.is_none and not (self.is_tip_window w.win.id)
+      return Some wi
+    wi -= 1
+  None
 
 def Workbench_panel_buttons borrow self:Workbench -> Array[(Rect, String, String, String)]
   _opt1 = self.layout.bottom
@@ -310,7 +329,13 @@ def Workbench_layout_dock inout self:Workbench -> ()
   mut ids: Array[u32] = self.windows.map (fn (w) = w.win.id)
   self.tidy_term_splits ids
   for side in [Side.Left, Side.Bottom, Side.Right]
-    mut gone: Array[Tab] = (self.shell.dock.part side).tabs.filter (fn (t) = rs_compat.matches_pat t)
+    mut gone: Array[Tab] = []
+    for t in (self.shell.dock.part side).tabs
+      match t
+        Tab.Pane(pid) ->
+          if not (ids.contains pid)
+            gone.push t
+        _ -> ()
     for t in gone
       self.shell.dock.remove t
   for w in self.windows
@@ -505,10 +530,32 @@ def Workbench_focused_side borrow self:Workbench -> Option[Side]
     _ -> None
 
 def Workbench_tab_title borrow self:Workbench t:Tab -> String
-  mut name = match_expr t
+  mut name = Tab_name t
+  match t
+    Tab.Pane(id) ->
+      for w in self.windows
+        if w.win.id == id
+          name = w.win.title
+          break
+    _ -> ()
   if not self.theme.style.icons
     return name
-  mut icon = match_expr t
+  mut icon = "\u{ea7b}"
+  match t
+    Tab.Explorer -> icon = "\u{eaf0}"
+    Tab.Search -> icon = "\u{ea6d}"
+    Tab.Scm -> icon = "\u{ea68}"
+    Tab.Debug -> icon = "\u{ead8}"
+    Tab.Testing -> icon = "\u{ea79}"
+    Tab.Extensions -> icon = "\u{eb91}"
+    Tab.Problems -> icon = "\u{ea6c}"
+    Tab.Output -> icon = "\u{eb95}"
+    Tab.DebugConsole -> icon = "\u{ea85}"
+    Tab.Terminal -> icon = "\u{ea85}"
+    Tab.OpenEditors -> icon = "\u{ea7b}"
+    Tab.Outline -> icon = "\u{eb51}"
+    Tab.Timeline -> icon = "\u{ea82}"
+    Tab.Pane(_) -> icon = "\u{ea85}"
   "$icon $name"
 
 def Workbench_update_views inout self:Workbench -> ()
@@ -1757,9 +1804,10 @@ def Workbench_draw_shell inout self:Workbench inout c:Canvas borrow theme:Theme 
       continue
     mut r = _opt94.unwrap
     mut focused = focused_side == Some side
-    mut titles: Array[(Tab, String)] = (self.shell.dock.part side).tabs.map (fn (t) = (t, self.tab_title t))
-    mut title = fn (t:Tab) = ((titles.rs_compat.str_find (fn (x, _) = x == t)).map (fn (_, s) = s)).unwrap_or_default
-    self.shell.dock.draw_frame c theme side r focused title
+    mut titles: Array[(Tab, String)] = []
+    for _t in (self.shell.dock.part side).tabs
+      titles.push (_t, self.tab_title _t)
+    self.shell.dock.draw_frame c theme side r focused titles
     mut chat_id = (self.windows.rs_compat.str_find (fn (w) = w.special == Some "chat")).map (fn (w) = w.win.id)
     if chat_id.is_some_and (fn (id) = (self.shell.dock.part side).current == Some (Tab.Pane id))
       self.draw_chat_border c r theme focused
@@ -1770,11 +1818,12 @@ def Workbench_draw_shell inout self:Workbench inout c:Canvas borrow theme:Theme 
         mut label = _for95.3
         c.r_print br.x br.y label fs
     mut inner = Dock_content r
-    mut view_focus = fn (t:Tab) = (focused and not modal) and (self.shell.focus == Focus.View t)
     _m96 = (self.shell.dock.part side).current
-    match _m96
-      Some ->
-        mut id = _m96.unwrap
+    if _m96.is_none
+      continue
+    _tab96 = _m96.unwrap
+    match _tab96
+      Tab.Pane(id) ->
         mut front = (self.windows.last.is_some_and (fn (w) = w.win.id == id) and (self.shell.focus == Focus.Editors)) and not modal
         mut chat_focus = (self.shell.focus == Focus.Chat) and not modal
         _opt97 = self.windows.iter_mut.rs_compat.str_find (fn (w) = w.win.id == id)
@@ -1830,8 +1879,8 @@ def Workbench_draw_shell inout self:Workbench inout c:Canvas borrow theme:Theme 
             mut len = _tu103.2
             if total > len
               turbine_ui_frame_draw_vscroll c (wr.right - 1) (wr.y + 1) (wr.h - 2) (offset.rs_compat.min_i64 (total - len)) len total s.scrollbar theme.style.scroll
-      Some ->
-        mut f = view_focus Tab.Search
+      Tab.Search ->
+        mut f = (focused and not modal) and (self.shell.focus == Focus.View Tab.Search)
         mut buttons = search_buttons inner
         mut sr = self.shell.search
         mut fw = (inner.w - SEARCH_BUTTONS_W).rs_compat.max_i64 4
@@ -1852,35 +1901,33 @@ def Workbench_draw_shell inout self:Workbench inout c:Canvas borrow theme:Theme 
         (c.sub inner).r_print (inner.x + 1) (inner.y + 4) status (Style_new s.panel_frame.fg s.panel.bg)
         mut top = SEARCH_LIST_TOP
         sr.list.draw c (Rect_new inner.x (inner.y + top) inner.w ((inner.h - top).rs_compat.max_i64 0)) theme (f and not sr.in_field)
-      Some ->
-        mut f = view_focus Tab.Debug
+      Tab.Debug ->
+        mut f = (focused and not modal) and (self.shell.focus == Focus.View Tab.Debug)
         self.draw_debug_bar c (Rect_new inner.x inner.y inner.w 1) theme
         self.shell.debug_view.draw c (Rect_new inner.x (inner.y + 1) inner.w ((inner.h - 1).rs_compat.max_i64 0)) theme f
-      Some ->
-        mut f = view_focus Tab.Problems
+      Tab.Problems ->
+        mut f = (focused and not modal) and (self.shell.focus == Focus.View Tab.Problems)
         self.draw_problems_filter c (Rect_new inner.x inner.y inner.w 1) theme f
         mut in_field = self.shell.pfilter.in_field
         self.shell.problems.draw c (Rect_new inner.x (inner.y + 1) inner.w ((inner.h - 1).rs_compat.max_i64 0)) theme (f and not in_field)
-      Some ->
-        mut f = view_focus Tab.Testing
+      Tab.Testing ->
+        mut f = (focused and not modal) and (self.shell.focus == Focus.View Tab.Testing)
         self.draw_testing c inner theme f
-      Some ->
-        mut f = view_focus Tab.Scm
+      Tab.Scm ->
+        mut f = (focused and not modal) and (self.shell.focus == Focus.View Tab.Scm)
         mut sc = self.shell.scm
         sc.message.draw c (Rect_new inner.x inner.y inner.w 1) theme (f and sc.in_field) "Message (Enter commits)"
         mut top = scm.SCM_LIST_TOP
         mut list_r = Rect_new inner.x (inner.y + top) inner.w ((inner.h - top).rs_compat.max_i64 0)
         sc.list.draw c list_r theme (f and not sc.in_field)
         self.draw_scm_buttons c inner theme
-      Some ->
-        mut t = _m96.unwrap
-        mut f = view_focus t
+      _ ->
+        mut t = _tab96
+        mut f = (focused and not modal) and (self.shell.focus == Focus.View t)
         mut area = (self.shell.dock.sections_in side r).map_or inner (fn (main, _) = main)
         if let Some(list) = self.view_list t
           list.draw c area theme f
         self.draw_sections c theme side r focused
-      None ->
-        0
 
 def Workbench_shell_nodes borrow self:Workbench root_in:Node -> Node
   mut root = root_in

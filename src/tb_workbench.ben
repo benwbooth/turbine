@@ -979,7 +979,7 @@ def Workbench_new borrow files_in:Array[Path] -> Workbench
     pending_task: None
     socket_path: None
     look_path: None
-    shell: (Shell_new (shell_project_of files) (not files.is_empty))
+    shell: (Shell_new (wb_shell.project_of files) (not files.is_empty))
     find: rs_compat.default_val
     ex: rs_compat.default_val
     inline: None
@@ -4579,14 +4579,21 @@ def Workbench_dispatch inout self:Workbench ev:Event -> ()
       self.size = (trunc_i32 w, trunc_i32 h)
       self.menubar.width = self.menus_width
       mut d = self.desktop
-      for win in self.windows
-        mut r = win.win.rect
-        if ((old.w > 0) and (old.h > 0)) and not win.win.zoomed
-          mut sx = fn (v:i32) = d.x + (trunc_i32 ((((v - old.x) as i64) * (d.w as i64)) / (old.w as i64)))
-          mut sy = fn (v:i32) = d.y + (trunc_i32 ((((v - old.y) as i64) * (d.h as i64)) / (old.h as i64)))
-          (x0, y0, x1, y1) = (sx r.x, sy r.y, sx r.right, sy r.bottom)
-          win.win.rect = Rect_new x0 y0 ((x1 - x0).rs_compat.max_i64 win.win.min_w) ((y1 - y0).rs_compat.max_i64 win.win.min_h)
-        win.win.fit d
+      mut wi: i64 = 0
+      while wi < self.windows.length
+        mut ew = self.windows[wi]
+        mut r = ew.win.rect
+        if ew.win.zoomed
+          ew.win.rect = d
+        elif (old.w > 0) and (old.h > 0)
+          x0 = d.x + (trunc_i32 ((((r.x - old.x) as i64) * (d.w as i64)) / (old.w as i64)))
+          y0 = d.y + (trunc_i32 ((((r.y - old.y) as i64) * (d.h as i64)) / (old.h as i64)))
+          x1 = d.x + (trunc_i32 ((((r.right - old.x) as i64) * (d.w as i64)) / (old.w as i64)))
+          y1 = d.y + (trunc_i32 ((((r.bottom - old.y) as i64) * (d.h as i64)) / (old.h as i64)))
+          ew.win.rect = Rect_new x0 y0 (trunc_i32 ((x1 - x0).rs_compat.max_i64 ew.win.min_w)) (trunc_i32 ((y1 - y0).rs_compat.max_i64 ew.win.min_h))
+        ew.win.fit d
+        self.windows[wi] = ew
+        wi += 1
     Event.Key(k) -> self.key k
     Event.Mouse(m) -> self.mouse m
     Event.ModKey ->
@@ -6196,7 +6203,7 @@ def Workbench_render_client inout self:Workbench inout surf:Surface -> ()
         self.status.right.push ("(${b - a} selected)", "", "Characters selected")
       self.status.right.push (w.ed.doc.encoding.name, "file.reopen_encoding", "Reopen with Encoding")
       self.status.right.push (w.ed.doc.line_ending.name, "file.line_ending", "Change the line ends (LF or CRLF)")
-      mut lang = (w.lang.as_deref.map syntax_lib.label).unwrap_or_else (fn () = "Plain Text")
+      mut lang = (w.lang.as_deref.map (fn (l) = syntax_lib.label l)).unwrap_or_else (fn () = "Plain Text")
       self.status.right.push (lang, "edit.language", "Change Language Mode")
       if w.vim.is_none
         self.status.right.push (rs_compat.if_else w.ed.overwrite "OVR" "INS", "", "Typing inserts (Insert switches to typing over)")

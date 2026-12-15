@@ -6,8 +6,103 @@ from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_
 import text_encoding
 from text_encoding import *
 
-def Rope_new -> String
-  ""
+pub struct Rope
+  text: String
+
+def Rope_new -> Rope
+  Rope { text: "" }
+
+def Rope_from_str borrow s:String -> Rope
+  Rope { text: s }
+
+def Rope_len_bytes borrow self:Rope -> usize
+  self.text.length
+
+def Rope_len_chars borrow self:Rope -> usize
+  self.text.length
+
+def Rope_len_lines borrow self:Rope -> usize
+  mut count: usize = 1
+  mut i: i64 = 0
+  while i < self.text.length
+    if (rs_compat.u8_byte self.text i) == 10
+      count += 1
+    i += 1
+  count
+
+def Rope_line_to_char borrow self:Rope line:usize -> usize
+  if line == 0
+    return 0
+  mut cur: usize = 0
+  mut i: i64 = 0
+  while i < self.text.length
+    if (rs_compat.u8_byte self.text i) == 10
+      cur += 1
+      if cur == line
+        return i + 1
+    i += 1
+  self.text.length
+
+def Rope_char_to_line borrow self:Rope ch:usize -> usize
+  mut lim = ch
+  if lim > self.text.length
+    lim = self.text.length
+  mut cur: usize = 0
+  mut i: i64 = 0
+  while i < lim
+    if (rs_compat.u8_byte self.text i) == 10
+      cur += 1
+    i += 1
+  cur
+
+def Rope_line borrow self:Rope line:usize -> String
+  start = Rope_line_to_char self line
+  if start >= self.text.length
+    return ""
+  mut e = start
+  while e < self.text.length
+    if (rs_compat.u8_byte self.text e) == 10
+      e += 1
+      break
+    e += 1
+  self.text[start:e]
+
+def Rope_slice borrow self:Rope start:usize end_i:usize -> String
+  mut s = start
+  mut e = end_i
+  if s > self.text.length
+    s = self.text.length
+  if e > self.text.length
+    e = self.text.length
+  if e < s
+    e = s
+  self.text[s:e]
+
+def Rope_insert inout self:Rope at:usize borrow s:String -> ()
+  mut pos = at
+  if pos > self.text.length
+    pos = self.text.length
+  self.text = self.text[0:pos] + s + self.text[pos:]
+
+def Rope_insert_char inout self:Rope at:usize borrow ch:String -> ()
+  Rope_insert self at ch
+
+def Rope_remove inout self:Rope start:usize end_i:usize -> ()
+  mut s = start
+  mut e = end_i
+  if s > self.text.length
+    s = self.text.length
+  if e > self.text.length
+    e = self.text.length
+  if e < s
+    e = s
+  self.text = self.text[0:s] + self.text[e:]
+
+def Rope_to_string borrow self:Rope -> String
+  self.text
+
+def Rope_contains borrow self:Rope borrow needle:String -> bool
+  self.text.contains needle
 
 def char_len_utf16 c:String -> usize
   if c.length >= 4
@@ -229,7 +324,14 @@ def Document_save_as inout self:Document borrow path:Path -> Result[()]
   self.save
 
 def Document_title borrow self:Document -> String
-  ((self.path.as_ref.and_then (fn (p) = p.file_name)).map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_else (fn () = "Untitled")
+  if self.path.is_some
+    p = self.path.unwrap
+    sl = rs_compat.str_rfind p "/"
+    if sl.is_some and (sl.unwrap + 1) < p.length
+      return p[(sl.unwrap + 1):]
+    if not p.is_empty
+      return p
+  "Untitled"
 
 def Document_len_lines borrow self:Document -> usize
   self.rope.len_lines

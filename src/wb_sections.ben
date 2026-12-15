@@ -38,11 +38,14 @@ def Workbench_section_shown borrow self:Workbench t:Tab -> bool
 
 def Workbench_show_section inout self:Workbench t:Tab -> ()
   self.show_tab Tab.Explorer
-  if let Some(s) = (self.shell.dock.sections.iter_mut.rs_compat.str_find (fn (x) = x) == t
-  )
-  if true
-    s.1 = true
-  self.shell.focus = shell_Focus_View t
+  mut si: i64 = 0
+  while si < self.shell.dock.sections.length
+    sec = self.shell.dock.sections[si]
+    if sec.0 == t
+      self.shell.dock.sections[si] = (sec.0, true, sec.2)
+      break
+    si += 1
+  self.shell.focus = Focus.View t
 
 def Workbench_timeline_tick inout self:Workbench -> ()
   if let Some(rx) = self.shell.timeline.rx
@@ -188,16 +191,16 @@ def Workbench_section_mouse inout self:Workbench borrow m:MouseEvent -> bool
 def Workbench_draw_sections inout self:Workbench inout c:Canvas borrow theme:Theme side:Side r:Rect focused_part:bool -> ()
   _opt14 = self.shell.dock.sections_in side r
   if _opt14.is_none
-    return 0
+    return ()
   _tu15 = _opt14.unwrap
-  mut secs = _tu15[1]
+  mut secs = _tu15.1
   mut s = theme.scheme
   mut modal = self.dialog.is_some or self.menubar.is_open
   for _for16 in secs
     mut t = _for16.0
     mut hdr = _for16.1
     mut body = _for16.2
-    mut has_keys = (focused_part and not modal) and (self.shell.focus == shell_Focus_View t)
+    mut has_keys = (focused_part and not modal) and (self.shell.focus == Focus.View t)
     mut line = s.panel_frame
     c.r_print hdr.x hdr.y "├" line
     for x in (hdr.x + 1)..hdr.right - 1
@@ -205,11 +208,14 @@ def Workbench_draw_sections inout self:Workbench inout c:Canvas borrow theme:The
     c.r_print (hdr.right - 1) hdr.y "┤" line
     mut open = body.is_some
     mut title = " " + (rs_compat.if_else open "▾" "▸") + " ${t.name} "
-    mut st = rs_compat.if_else has_keys s.menu_selected (Style { fg: s.frame_active.fg })
+    mut st = rs_compat.if_else has_keys s.menu_selected (Style_new s.frame_active.fg s.panel_frame.bg)
     c.r_print (hdr.x + 1) hdr.y title st
     if let Some(b) = body
-      mut list = match_expr t
-      list.draw c b theme has_keys
+      match t
+        Tab.OpenEditors -> self.shell.open_editors.draw c b theme has_keys
+        Tab.Outline -> self.shell.outline.list.draw c b theme has_keys
+        Tab.Timeline -> self.shell.timeline.list.draw c b theme has_keys
+        _ -> ()
   if let Some(h) = self.shell.dock.tree_header side r
     mut line = s.panel_frame
     c.r_print h.x h.y "├" line
@@ -217,9 +223,13 @@ def Workbench_draw_sections inout self:Workbench inout c:Canvas borrow theme:The
       c.r_print x h.y "─" line
     c.r_print (h.right - 1) h.y "┤" line
     mut root = self.shell.explorer.root
-    mut name = (root.file_name.map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_else (fn () = root.display)
-    mut has_keys = (focused_part and not modal) and (self.shell.focus == shell_Focus_View Tab.Explorer)
-    mut st = rs_compat.if_else has_keys s.menu_selected (Style { fg: s.frame_active.fg })
+    mut name = root
+    sl_pos = rs_compat.str_rfind root "/"
+    if sl_pos.is_some and (sl_pos.unwrap + 1) < root.length
+      name = root[(sl_pos.unwrap + 1):]
+    mut has_keys = (focused_part and not modal) and (self.shell.focus == Focus.View Tab.Explorer)
+    mut st = rs_compat.if_else has_keys s.menu_selected (Style_new s.frame_active.fg s.panel_frame.bg)
+    c.r_print (h.x + 1) h.y " ▾ $name " st
     mut title: String = " ▾ $name ".rs_compat.str_chars.take (((h.w - 3).rs_compat.max_i64 0) as i64)
     c.r_print (h.x + 1) h.y title st
 

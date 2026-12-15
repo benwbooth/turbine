@@ -212,42 +212,69 @@ def Dock_sections_in borrow self:Dock side:Side r:Rect -> Option[(Rect, Array[(T
     return None
   mut inner = Dock_content r
   mut headers = trunc_i32 self.sections.length
-  mut room = ((inner.h - 4) - headers).rs_compat.max_i64 0
-  mut want: Array[i32] = self.sections.map (fn (t, open, size) = rs_compat.if_else open ((size).rs_compat.max_i64 (rs_compat.if_else (Dock_above_tree t) 1 2)) 0)
+  mut room = trunc_i32 (((inner.h - 4) - headers).rs_compat.max_i64 0)
+  mut want: Array[i32] = []
+  for sec in self.sections
+    if sec.1
+      mut mn: i32 = 2
+      if Dock_above_tree sec.0
+        mn = 1
+      mut wv = sec.2
+      if wv < mn
+        wv = mn
+      want.push wv
+    else
+      want.push 0
   while want.sum > room
-    _opt5 = want.iter_mut.max_by_key (fn (w) = w)
-    if _opt5.is_none
+    mut best_i: i64 = -1
+    mut best_v: i32 = 0
+    mut wi: i64 = 0
+    while wi < want.length
+      if want[wi] > best_v
+        best_v = want[wi]
+        best_i = wi
+      wi += 1
+    if best_i < 0 or best_v <= 0
       break
-    mut m = _opt5.unwrap
-    if m == 0
-      break
-    m -= 1
-  mut out: Array[Option[(Tab, Rect, Option[Rect])]] = array_repeat None self.sections.length
+    want[best_i] = best_v - 1
+  mut out: Array[Option[(Tab, Rect, Option[Rect])]] = []
+  mut oi: i64 = 0
+  while oi < self.sections.length
+    out.push None
+    oi += 1
   mut top = inner.y
-  for _for6 in self.sections.enumerate.filter (fn (_, s) = Dock_above_tree s.0)
-    mut i = _for6.0
-    mut t = _for6.1.0
-    mut open = _for6.1.1
-    mut hdr = Rect_new r.x top r.w 1
-    top += 1
-    mut body = (open and (want[i] > 0)).then fn ()
-      mut b = Rect_new inner.x top inner.w want[i]
-      top += want[i]
-      b
-    out[i] = Some (t, hdr, body)
-  if self.sections.any (fn (s) = Dock_above_tree s.0)
+  mut has_above = false
+  mut ai: i64 = 0
+  while ai < self.sections.length
+    sec = self.sections[ai]
+    if Dock_above_tree sec.0
+      has_above = true
+      mut hdr = Rect_new r.x top r.w 1
+      top += 1
+      mut body: Option[Rect] = None
+      if sec.1 and want[ai] > 0
+        body = Some (Rect_new inner.x top inner.w want[ai])
+        top += want[ai]
+      out[ai] = Some (sec.0, hdr, body)
+    ai += 1
+  if has_above
     top += 1
   mut y = inner.bottom
-  for _for7 in self.sections.enumerate.rev.filter (fn (_, s) = not (Dock_above_tree s.0))
-    mut i = _for7.0
-    mut t = _for7.1.0
-    mut open = _for7.1.1
-    mut body = (open and (want[i] > 0)).then fn ()
-      y -= want[i]
-      Rect_new inner.x y inner.w want[i]
-    y -= 1
-    out[i] = Some (t, Rect_new r.x y r.w 1, body)
-  Some (Rect_new inner.x top inner.w ((y - top).rs_compat.max_i64 0), out.flatten)
+  mut bi: i64 = self.sections.length - 1
+  while bi >= 0
+    sec = self.sections[bi]
+    if not (Dock_above_tree sec.0)
+      mut body: Option[Rect] = None
+      if sec.1 and want[bi] > 0
+        y -= want[bi]
+        body = Some (Rect_new inner.x y inner.w want[bi])
+      y -= 1
+      out[bi] = Some (sec.0, Rect_new r.x y r.w 1, body)
+    bi -= 1
+  mut main_h = y - top
+  if main_h < 0
+    main_h = 0
+  Some (Rect_new inner.x top inner.w main_h, out.flatten)
 
 def Dock_tree_header borrow self:Dock side:Side r:Rect -> Option[Rect]
   (main, _) = (self.sections_in side r)?
@@ -276,11 +303,13 @@ def Dock_remove inout self:Dock t:Tab -> ()
       if p.tabs.is_empty
         p.visible = false
 
+def dock_part_shown borrow p:Part -> bool
+  p.visible and not p.tabs.is_empty
+
 def Dock_layout borrow self:Dock area:Rect -> Layout
-  mut shown = fn (p:Part) = p.visible and not p.tabs.is_empty
   mut min_ed_w = 24.rs_compat.min_i64 area.w
-  mut lw = rs_compat.if_else (shown self.left) (self.left.size.rs_compat.clamp_i64 12 ((area.w - min_ed_w).rs_compat.max_i64 12)) 0
-  mut rw = rs_compat.if_else (shown self.right) (self.right.size.rs_compat.clamp_i64 16 (((area.w - min_ed_w) - lw).rs_compat.max_i64 16)) 0
+  mut lw = rs_compat.if_else (dock_part_shown self.left) (self.left.size.rs_compat.clamp_i64 12 ((area.w - min_ed_w).rs_compat.max_i64 12)) 0
+  mut rw = rs_compat.if_else (dock_part_shown self.right) (self.right.size.rs_compat.clamp_i64 16 (((area.w - min_ed_w) - lw).rs_compat.max_i64 16)) 0
   if (lw + rw) > (area.w - min_ed_w)
     mut room = (area.w - min_ed_w).rs_compat.max_i64 0
     if (lw > 0) and (rw > 0)
@@ -294,7 +323,7 @@ def Dock_layout borrow self:Dock area:Rect -> Layout
   mut ol = rs_compat.if_else (lw > 0) 1 0
   mut r_or = rs_compat.if_else (rw > 0) 1 0
   mut mid = Rect_new ((area.x + lw) - ol) area.y (((((area.w - lw) - rw) + ol) + r_or).rs_compat.max_i64 0) area.h
-  mut bh = rs_compat.if_else (shown self.bottom) (self.bottom.size.rs_compat.clamp_i64 4 ((mid.h - 6).rs_compat.max_i64 4)) 0
+  mut bh = rs_compat.if_else (dock_part_shown self.bottom) (self.bottom.size.rs_compat.clamp_i64 4 ((mid.h - 6).rs_compat.max_i64 4)) 0
   mut bottom = ((bh > 0) and (mid.h > bh)).then (fn () = Rect_new mid.x (mid.bottom - bh) mid.w bh)
   mut ed = Rect_new mid.x mid.y mid.w (mid.h - bottom.map_or 0 (fn (b) = b.h - 1))
   mut breadcrumbs: Option[Rect] = None
@@ -322,7 +351,71 @@ def Dock_layout borrow self:Dock area:Rect -> Layout
 def Dock_content r:Rect -> Rect
   r.inset 1
 
+def dock_labels_width borrow labels:Array[(Tab, String)] -> i32
+  mut total: i32 = 0
+  for item in labels
+    total += (trunc_i32 (str_width item.1)) + 2
+  if labels.length > 1
+    total += trunc_i32 (labels.length - 1)
+  total
+
+def dock_find_title borrow titles:Array[(Tab, String)] t:Tab -> String
+  for item in titles
+    if item.0 == t
+      return item.1
+  Tab_name t
+
+def Dock_tab_rects_from borrow self:Dock side:Side r_in:Rect borrow titles:Array[(Tab, String)] -> Array[(Tab, Rect, String)]
+  part = Dock_part self side
+  mut r = r_in
+  if side == Side.Bottom and r.w > 40
+    r = Rect_new r.x r.y (r.w - 14) r.h
+  room = r.w - 4
+  mut labels: Array[(Tab, String)] = []
+  for t in part.tabs
+    labels.push (t, dock_find_title titles t)
+  cur_tab = Part_current part
+  if (dock_labels_width labels) > room
+    mut li: i64 = 0
+    while li < labels.length
+      lt = labels[li].0
+      ll = labels[li].1
+      if li != part.active
+        mut nl = ""
+        if self.icons
+          parts = ll.split " "
+          if not parts.is_empty
+            nl = parts[0]
+        else
+          sh = Tab_short lt
+          if sh.is_some
+            nl = sh.unwrap
+          elif not ll.is_empty
+            nl = ll[0:1].to_upper
+        labels[li] = (lt, nl)
+      li += 1
+  mut cur_i: i64 = part.active
+  while (dock_labels_width labels) > room and labels.length > 1
+    mut drop_i: i64 = 0
+    if cur_i + 1 < labels.length
+      drop_i = labels.length - 1
+    else
+      cur_i -= 1
+    _ = labels.remove drop_i
+  lw = dock_labels_width labels
+  mut pad = (r.w - lw) / 2
+  if pad < 2
+    pad = 2
+  mut x = r.x + pad
+  mut out: Array[(Tab, Rect, String)] = []
+  for item in labels
+    w = (trunc_i32 (str_width item.1)) + 2
+    out.push (item.0, Rect_new x r.y w 1, item.1)
+    x += w + 1
+  out
+
 def Dock_tab_rects borrow self:Dock side:Side r:Rect borrow title:Any -> ()
+  ()
 
 /// The edge of a part that drags to resize it (facing the editors).
 def sash side:Side r:Rect p:Point -> bool
@@ -333,32 +426,66 @@ def sash side:Side r:Rect p:Point -> bool
     Side.Bottom -> p.y == r.y
 
 /// A press: start resizing when it's on a part's inner edge.
-pub def begin_drag inout self:Any borrow l:Layout p:Point -> bool
+pub def Dock_begin_drag inout self:Dock borrow l:Layout p:Point -> bool
   for side in [Side.Left, Side.Bottom, Side.Right]
     if let Some(r) = l.part side
-      if Self_sash side r p
+      if sash side r p
         self.drag = Some (Drag { side: side, start: p, size: (self.part side).size })
         return true
   false
 
-pub def dragging borrow self:Any -> bool
+pub def Dock_dragging borrow self:Dock -> bool
   self.drag.is_some
 
-pub def drag_to inout self:Any p:Point -> ()
+pub def Dock_drag_to inout self:Dock p:Point -> ()
   _opt9 = self.drag
   if _opt9.is_none
-    return 0
+    return ()
   mut d = _opt9.unwrap
-  mut size = match_expr d.side
+  mut size = d.size
+  match d.side
+    Side.Left -> size = d.size + (p.x - d.start.x)
+    Side.Right -> size = d.size - (p.x - d.start.x)
+    Side.Bottom -> size = d.size - (p.y - d.start.y)
   (self.part_mut d.side).size = size.rs_compat.max_i64 4
 
-pub def end_drag inout self:Any -> ()
+pub def Dock_end_drag inout self:Dock -> ()
   self.drag = None
 
 /// The part's frame and its tabs (the current one lit), drawn like
 /// the style's own tool windows: Borland's cyan Help and Watches
 /// windows, QBasic's Immediate window, VB-DOS's grey Project window.
-pub def draw_frame borrow self:Any inout c:Canvas borrow theme:Theme side:Side r:Rect focused:bool borrow title:Any -> ()
+pub def Dock_draw_frame borrow self:Dock inout c:Canvas borrow theme:Theme side:Side r:Rect focused:bool borrow titles:Array[(Tab, String)] -> ()
+  s = theme.scheme
+  st = theme.style
+  c.fill r " " s.panel
+  mut fc = st.inactive_frame
+  if st.title_bar
+    fc = SINGLE
+  elif focused
+    fc = st.active_frame
+  mut fs = s.panel_frame
+  if focused and not st.title_bar
+    fs = Style_new s.frame_active.fg s.panel_frame.bg
+  draw_frame c r fc fs
+  part = Dock_part self side
+  cur_tab = Part_current part
+  mut pill = s.menu_selected
+  if st.title_bar
+    if focused
+      pill = s.title_active
+    else
+      pill = s.title_inactive
+  elif st.title_reverse
+    pill = s.frame_icons
+  for item in Dock_tab_rects_from self side r titles
+    t = item.0
+    tr = item.1
+    label = item.2
+    if cur_tab == Some t
+      c.r_print tr.x tr.y " $label " pill
+    else
+      c.r_print tr.x tr.y " $label " fs
 
 # macro if!(...)
 # macro format!(...)
