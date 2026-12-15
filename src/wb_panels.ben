@@ -14,6 +14,10 @@ import ui_event
 from ui_event import *
 import wb_shell
 from wb_shell import *
+import tb_vim
+from tb_vim import Keymap
+import tb_workbench
+from tb_workbench import *
 
 /// Two of VS Code's views: the Problems view's filter (a text field and
 /// the errors / warnings / infos toggles on its first row), and Open
@@ -45,45 +49,66 @@ def ProblemsFilter_keeps borrow self:ProblemsFilter severity:u8 borrow message:S
 
 /// The toggles on the filter's row: (place, which, label).
 def toggles row:Rect counts:Array[usize] -> Array[(Rect, usize, String)]
-  mut labels = ["■ ${counts[0]}", "▲ ${counts[1]}", "i ${counts[2]}"]
-  mut x = row.right
-  mut out = []
-  for _for0 in labels.enumerate.rev
-    mut k = _for0.0
-    mut l = _for0.1
-    mut w = (trunc_i32 (str_width l)) + 2
+  mut c0: usize = 0
+  mut c1: usize = 0
+  mut c2: usize = 0
+  if counts.length >= 3
+    c0 = counts[0]
+    c1 = counts[1]
+    c2 = counts[2]
+  mut labels: Array[String] = ["■ $c0", "▲ $c1", "i $c2"]
+  mut x: i32 = row.right
+  mut out: Array[(Rect, usize, String)] = []
+  mut k: i64 = 2
+  while k >= 0
+    l = labels[k]
+    mut w: i32 = (trunc_i32 (str_width l)) + 2
     x -= w + 1
-    out.push (Rect_new x row.y w 1, k, l)
-  out.reverse
-  out
+    out.push (Rect_new x row.y w 1, k as usize, l)
+    k -= 1
+  mut rev: Array[(Rect, usize, String)] = []
+  mut ri: i64 = out.length - 1
+  while ri >= 0
+    rev.push out[ri]
+    ri -= 1
+  rev
 
 # --- impl Workbench (rs:panels.rs:61) ---
 def Workbench_problem_counts borrow self:Workbench -> Array[usize]
-  mut n = [0; 3]
-  mut add = fn (s:u8)
-    n[match_expr s] += 1
-  for w in self.windows.filter (fn (w) = w.term.is_none)
-    for d in w.ed.diagnostics
-      add d.severity
-  for _for1 in self.closed_file_problems
-    mut probs = _for1.1
-    for p in probs
-      add p.severity
+  mut n: Array[usize] = [0, 0, 0]
+  for w in self.windows
+    if w.term.is_none
+      for d in w.ed.diagnostics
+        if d.severity == 1
+          n[0] += 1
+        elif d.severity == 2
+          n[1] += 1
+        else
+          n[2] += 1
   n
 
 def Workbench_draw_problems_filter inout self:Workbench inout c:Canvas row:Rect borrow theme:Theme focused:bool -> ()
   mut s = theme.scheme
   mut counts = self.problem_counts
   mut tg = toggles row counts
-  mut field_w = (tg.first.map_or row.w (fn (t) = (t.0.x - row.x) - 1)).rs_compat.max_i64 8
+  mut field_w: i32 = row.w
+  if not tg.is_empty
+    field_w = trunc_i32 (((tg[0].0.x - row.x) - 1).rs_compat.max_i64 8)
   mut f = self.shell.pfilter
   f.input.draw c (Rect_new row.x row.y field_w 1) theme (focused and f.in_field) "Filter (text, !exclude)"
   for _for2 in tg
     mut r = _for2.0
     mut k = _for2.1
     mut l = _for2.2
-    mut colour = [vga.LIGHT_RED, vga.YELLOW, vga.LIGHT_CYAN][k]
-    mut st = rs_compat.if_else f.show[k] (Style { fg: colour }) (Style { fg: s.menu_disabled.fg })
+    mut colour = vga.LIGHT_CYAN
+    if k == 0
+      colour = vga.LIGHT_RED
+    elif k == 1
+      colour = vga.YELLOW
+    mut fg_c = s.menu_disabled.fg
+    if k < f.show.length and f.show[k]
+      fg_c = colour
+    mut st = Style_new fg_c s.panel.bg
     c.r_print r.x r.y " $l " st
 
 def Workbench_problems_filter_click inout self:Workbench borrow m:MouseEvent row:Rect -> ()
@@ -124,51 +149,75 @@ def Workbench_problems_key inout self:Workbench borrow k:KeyEvent -> ()
     _ -> 0
 
 def Workbench_update_open_editors inout self:Workbench -> ()
-  mut rows = []
-  mut ids = []
-  mut groups = []
-  self.groups.tree.leaves groups
-  mut several = groups.length > 1
-  mut front = self.editor_index.map (fn (i) = self.windows[i].win.id)
-  mut sel = None
-  for _for5 in groups.enumerate
-    mut n = _for5.0
-    mut g = _for5.1
-    if several
-      rows.push (Row_new "Group ${n + 1}").heading
-      ids.push None
-    for id in self.group_windows g
-      _opt6 = self.windows.rs_compat.str_find (fn (w) = ((w.win.id == id) and w.dock.is_none) and w.term.is_none)
-      if _opt6.is_none
-        continue
-      mut w = _opt6.unwrap
-      mut dir = ((w.ed.doc.path.as_ref.and_then (fn (p) = p.parent)).map (fn (d) = ((d.rs_compat.str_strip_prefix self.shell.explorer.root) ?? d).display)).unwrap_or_default
-      mut mark = rs_compat.if_else w.ed.doc.dirty "●" "×"
-      mut row = ((Row_new w.name).icon mark).detail dir
-      if several
-        row = row.indent 1
-      if Some id == front
-        sel = Some rows.length
-        row = row.bold
-      rows.push row
-      ids.push (Some id)
+  mut rows: Array[Row] = []
+  mut ids: Array[Option[u32]] = []
+  mut front: Option[u32] = None
+  if self.editor_index.is_some
+    fi = self.editor_index.unwrap
+    if fi < self.windows.length
+      front = Some self.windows[fi].win.id
+  mut sel: Option[usize] = None
+  mut wi: i64 = 0
+  while wi < self.windows.length
+    w = self.windows[wi]
+    if w.dock.is_none and w.term.is_none
+      mut mark = "×"
+      if w.ed.doc.dirty
+        mark = "●"
+      mut is_front = front.is_some and front.unwrap == w.win.id
+      if is_front
+        sel = Some (rows.length as usize)
+      mut dir = ""
+      if w.ed.doc.path.is_some
+        pp = w.ed.doc.path.unwrap
+        sl = rs_compat.str_rfind pp "/"
+        if sl.is_some and sl.unwrap > 0
+          dir = pp[0:sl.unwrap]
+          if dir.starts_with self.shell.explorer.root and dir.length > self.shell.explorer.root.length
+            dir = dir[(self.shell.explorer.root.length + 1):]
+      r0 = Row
+        text: w.name
+        detail: dir
+        indent: 0
+        icon: mark
+        icon_fg: None
+        fg: None
+        bold: is_front
+        heading: false
+        syntax: []
+      rows.push r0
+      ids.push (Some w.win.id)
+    wi += 1
   if rows.is_empty
     rows.push (Row_new "No open editors")
     ids.push None
-  if let Some(s) = self.shell.dock.sections.iter_mut.rs_compat.str_find (fn (s) = s.0 == Tab.OpenEditors)
-    s.2 = trunc_i32 (rows.length.rs_compat.clamp_i64 1 10)
-  mut changed = ((ids != self.shell.open_editor_ids) or (rows.length != self.shell.open_editors.rows.length)) or (rows.zip self.shell.open_editors.rows).any (fn (a, b) = ((a.text != b.text) or (a.icon != b.icon)) or (a.bold != b.bold))
-  if changed
-    self.shell.open_editors.set_rows rows
-    self.shell.open_editor_ids = ids
-  if let Some(s) = sel
-    if (self.shell.focus != Focus.View Tab.OpenEditors) and (self.shell.open_editors.selected != s)
-      self.shell.open_editors.select s
+  mut si: i64 = 0
+  while si < self.shell.dock.sections.length
+    sec = self.shell.dock.sections[si]
+    if sec.0 == Tab.OpenEditors
+      mut want_sz: i64 = rows.length
+      if want_sz < 1
+        want_sz = 1
+      if want_sz > 10
+        want_sz = 10
+      self.shell.dock.sections[si] = (sec.0, sec.1, trunc_i32 want_sz)
+      break
+    si += 1
+  self.shell.open_editors.set_rows rows
+  self.shell.open_editor_ids = ids
+  if sel.is_some
+    s_idx = sel.unwrap
+    if self.shell.focus != Focus.View Tab.OpenEditors and self.shell.open_editors.selected != s_idx
+      self.shell.open_editors.select s_idx
 
 def Workbench_open_editor_show inout self:Workbench i:usize focus:bool -> ()
   _opt7 = self.shell.open_editor_ids.get i
   if _opt7.is_none
-    return 0
+    return ()
+  _id7 = _opt7.unwrap
+  if _id7.is_none
+    return ()
+  mut id = _id7.unwrap
   self.activate_pane id
   if not focus
     self.shell.focus = Focus.View Tab.OpenEditors
@@ -176,7 +225,11 @@ def Workbench_open_editor_show inout self:Workbench i:usize focus:bool -> ()
 def Workbench_open_editor_close inout self:Workbench i:usize -> ()
   _opt8 = self.shell.open_editor_ids.get i
   if _opt8.is_none
-    return 0
+    return ()
+  _id8 = _opt8.unwrap
+  if _id8.is_none
+    return ()
+  mut id = _id8.unwrap
   self.tab_target = Some id
   self.run_command "tab.close"
 
@@ -258,7 +311,11 @@ def Workbench_split_terminal inout self:Workbench -> ()
 def Workbench_focus_term_split inout self:Workbench by:isize -> ()
   _opt13 = self.shell.dock.bottom.current
   if _opt13.is_none
-    return 0
+    return ()
+  mut lead: u32 = 0
+  match _opt13.unwrap
+    Tab.Pane(pid) -> lead = pid
+    _ -> return ()
   mut all = [lead]
   all.extend (self.term_members lead)
   mut now = self.windows.last.map (fn (w) = w.win.id)

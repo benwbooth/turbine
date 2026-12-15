@@ -24,6 +24,17 @@ import tb_workbench
 from tb_workbench import *
 import wb_top_row
 import wb_sections
+import wb_panels
+import wb_explorer_ops
+import wb_find
+import wb_groups
+import wb_settings
+import wb_welcome
+import wb_extras
+import wb_keymap
+import wb_scm
+import wb_workspace
+import wb_session
 import wb_tabs
 import wb_remote
 import wb_docwin
@@ -130,6 +141,8 @@ def paint_surface cid:i64 borrow surf:Surface win_w:i64 win_h:i64 cell_w:i64 cel
       vulkan.batch_fill_rect cid (x * cell_w) py rw_px rh_px 0 br bg_g bb 255
       x = x + run
     ## Pass 2: draw foreground glyphs (run-length merged by fg + bold)
+    ## Intercept Private Use Area thin scrollbar slider glyphs (\u{10FF00}..\u{10FF07})
+    ## and draw them as crisp 3px rounded pill bars matching Qt CellView.
     mut tx: i64 = 0
     while tx < cols
       c0 = surf.cells[y * cols + tx]
@@ -142,12 +155,24 @@ def paint_surface cid:i64 borrow surf:Surface win_w:i64 win_h:i64 cell_w:i64 cel
       fr = fg.f0 as i64
       fg_g = fg.f1 as i64
       fb = fg.f2 as i64
+      if c0.text == "\u{10FF00}" or c0.text == "\u{10FF01}" or c0.text == "\u{10FF02}" or c0.text == "\u{10FF03}"
+        sx = tx * cell_w + (cell_w - 4)
+        vulkan.batch_fill_rect cid sx py 3 cell_h 1 fr fg_g fb 220
+        tx = tx + 1
+        continue
+      if c0.text == "\u{10FF04}" or c0.text == "\u{10FF05}" or c0.text == "\u{10FF06}" or c0.text == "\u{10FF07}"
+        sy = py + (cell_h - 5)
+        vulkan.batch_fill_rect cid (tx * cell_w) sy cell_w 3 1 fr fg_g fb 220
+        tx = tx + 1
+        continue
       bold = c0.style.attrs.bold
       mut txt = c0.text
       mut run: i64 = 1
       while (tx + run) < cols
         cn = surf.cells[y * cols + tx + run]
         if cn.text.is_empty
+          break
+        if cn.text == "\u{10FF00}" or cn.text == "\u{10FF01}" or cn.text == "\u{10FF02}" or cn.text == "\u{10FF03}" or cn.text == "\u{10FF04}" or cn.text == "\u{10FF05}" or cn.text == "\u{10FF06}" or cn.text == "\u{10FF07}"
           break
         mut nfg = cn.style.fg
         if cn.style.attrs.reverse
@@ -192,6 +217,9 @@ def main -> ()
   mut head_cols: i64 = 100
   mut head_rows: i64 = 30
   mut shot_txt = ""
+  mut click_x: i64 = -1
+  mut click_y: i64 = -1
+  mut type_str = ""
   mut i: i64 = 1
   while i < argv.length
     a = argv[i]
@@ -210,6 +238,16 @@ def main -> ()
     elif a == "--screenshot" and (i + 1) < argv.length
       i = i + 1
       shot_txt = argv[i]
+    elif a == "--click" and (i + 1) < argv.length
+      i = i + 1
+      cp = argv[i]
+      cpos = rs_compat.str_find cp ","
+      if cpos.is_some
+        click_x = (cp.substr 0 cpos.unwrap).string.parse_i64 -1
+        click_y = (cp.substr (cpos.unwrap + 1) cp.length).string.parse_i64 -1
+    elif a == "--type" and (i + 1) < argv.length
+      i = i + 1
+      type_str = argv[i]
     elif not (a.starts_with "-")
       files.push a
     i = i + 1
@@ -221,6 +259,22 @@ def main -> ()
     _ = wb.tick rs_compat.now
     mut surf = Surface_new (trunc_i32 head_cols) (trunc_i32 head_rows)
     wb.render surf
+    if click_x >= 0 and click_y >= 0
+      wb.mouse (MouseEvent { kind: MouseKind.Down Button.Left, pos: Point_new (trunc_i32 click_x) (trunc_i32 click_y), mods: Mods_NONE })
+      wb.mouse (MouseEvent { kind: MouseKind.Up Button.Left, pos: Point_new (trunc_i32 click_x) (trunc_i32 click_y), mods: Mods_NONE })
+      _ = wb.tick rs_compat.now
+      wb.render surf
+    if not type_str.is_empty
+      mut ti: i64 = 0
+      while ti < type_str.length
+        ch = type_str[ti:(ti + 1)]
+        if ch == "\n"
+          wb.key (KeyEvent { key: Key.Enter, mods: Mods_NONE, kind: KeyKind.Press })
+        else
+          wb.key (KeyEvent { key: Key.Char ch, mods: Mods_NONE, kind: KeyKind.Press })
+        ti += 1
+      _ = wb.tick rs_compat.now
+      wb.render surf
     txt = surface_to_text surf
     if not shot_txt.is_empty
       file_write shot_txt txt
@@ -229,6 +283,8 @@ def main -> ()
     return ()
 
   shot_env = (env_get "BENUI_SCREENSHOT") ?? ""
+  wb.set_app_window
+  wb.default_own_title_bar true
   home_dir = (env_get "HOME") ?? ""
   if not home_dir.is_empty
     wb.set_look_path "$home_dir/.config/turbine/look.json"
@@ -238,6 +294,7 @@ def main -> ()
   else
     _ = ui_canvas.set_mono_font "PxPlus IBM VGA 9x16"
   _ = ui_canvas.set_fallback_font "UbuntuMono Nerd Font Mono"
+  _ = ui_canvas.set_fallback_font2 "DejaVu Sans Mono"
   cell_w: i64 = 8
   cell_h: i64 = 19
   mut win_w: i64 = 1280
@@ -263,6 +320,24 @@ def main -> ()
   while true
     _ = wb.tick rs_compat.now
     wb.render surf
+    if not shot_env.is_empty and (click_x >= 0 or not type_str.is_empty)
+      tr_off = wb.title_rows as i64
+      if click_x >= 0 and click_y >= 0
+        cy = click_y - tr_off
+        if cy >= 0
+          wb.mouse (MouseEvent { kind: MouseKind.Down Button.Left, pos: Point_new (trunc_i32 click_x) (trunc_i32 cy), mods: Mods_NONE })
+          wb.mouse (MouseEvent { kind: MouseKind.Up Button.Left, pos: Point_new (trunc_i32 click_x) (trunc_i32 cy), mods: Mods_NONE })
+      if not type_str.is_empty
+        mut ti: i64 = 0
+        while ti < type_str.length
+          ch = type_str[ti:(ti + 1)]
+          if ch == "\n"
+            wb.key (KeyEvent { key: Key.Enter, mods: Mods_NONE, kind: KeyKind.Press })
+          else
+            wb.key (KeyEvent { key: Key.Char ch, mods: Mods_NONE, kind: KeyKind.Press })
+          ti += 1
+      _ = wb.tick rs_compat.now
+      wb.render surf
     paint_surface cid surf win_w win_h cell_w cell_h
     _ = present_canvas cid shot_env
     if not shot_env.is_empty
@@ -291,27 +366,31 @@ def main -> ()
       kc = wayland.key_code
       ch = wayland.key_char
       k = evdev_to_key kc ch
-      wb.event (Event.Key (KeyEvent { key: k, mods: Mods_NONE, kind: KeyKind.Press }))
+      wb.key (KeyEvent { key: k, mods: Mods_NONE, kind: KeyKind.Press })
     elif ev == 1
       mx = wayland.mouse_x / cell_w
-      my = wayland.mouse_y / cell_h
-      wb.event (Event.Mouse (MouseEvent { kind: MouseKind.Down Button.Left, pos: Point_new (trunc_i32 mx) (trunc_i32 my), mods: Mods_NONE }))
+      my = (wayland.mouse_y / cell_h) - (wb.title_rows as i64)
+      if my >= 0
+        wb.mouse (MouseEvent { kind: MouseKind.Down Button.Left, pos: Point_new (trunc_i32 mx) (trunc_i32 my), mods: Mods_NONE })
     elif ev == 2
       mx = wayland.mouse_x / cell_w
-      my = wayland.mouse_y / cell_h
-      wb.event (Event.Mouse (MouseEvent { kind: MouseKind.Up Button.Left, pos: Point_new (trunc_i32 mx) (trunc_i32 my), mods: Mods_NONE }))
+      my = (wayland.mouse_y / cell_h) - (wb.title_rows as i64)
+      if my >= 0
+        wb.mouse (MouseEvent { kind: MouseKind.Up Button.Left, pos: Point_new (trunc_i32 mx) (trunc_i32 my), mods: Mods_NONE })
     elif ev == 5
       mx = wayland.mouse_x / cell_w
-      my = wayland.mouse_y / cell_h
-      if wayland.mouse_down
-        wb.event (Event.Mouse (MouseEvent { kind: MouseKind.Drag Button.Left, pos: Point_new (trunc_i32 mx) (trunc_i32 my), mods: Mods_NONE }))
-      else
-        wb.event (Event.Mouse (MouseEvent { kind: MouseKind.Moved, pos: Point_new (trunc_i32 mx) (trunc_i32 my), mods: Mods_NONE }))
+      my = (wayland.mouse_y / cell_h) - (wb.title_rows as i64)
+      if my >= 0
+        if wayland.mouse_down
+          wb.mouse (MouseEvent { kind: MouseKind.Drag Button.Left, pos: Point_new (trunc_i32 mx) (trunc_i32 my), mods: Mods_NONE })
+        else
+          wb.mouse (MouseEvent { kind: MouseKind.Moved, pos: Point_new (trunc_i32 mx) (trunc_i32 my), mods: Mods_NONE })
     elif ev == 3
       dy = wayland.scroll_dy
       mx = wayland.mouse_x / cell_w
-      my = wayland.mouse_y / cell_h
-      if dy < 0
-        wb.event (Event.Mouse (MouseEvent { kind: MouseKind.ScrollUp, pos: Point_new (trunc_i32 mx) (trunc_i32 my), mods: Mods_NONE }))
-      elif dy > 0
-        wb.event (Event.Mouse (MouseEvent { kind: MouseKind.ScrollDown, pos: Point_new (trunc_i32 mx) (trunc_i32 my), mods: Mods_NONE }))
+      my = (wayland.mouse_y / cell_h) - (wb.title_rows as i64)
+      if my >= 0
+        if dy < 0
+          wb.mouse (MouseEvent { kind: MouseKind.ScrollUp, pos: Point_new (trunc_i32 mx) (trunc_i32 my), mods: Mods_NONE })
+        elif dy > 0
+          wb.mouse (MouseEvent { kind: MouseKind.ScrollDown, pos: Point_new (trunc_i32 mx) (trunc_i32 my), mods: Mods_NONE })

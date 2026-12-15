@@ -1271,6 +1271,32 @@ def look_json_str borrow text:String borrow key:String -> String
       i += 1
   text[start:i]
 
+def look_json_int borrow text:String borrow key:String fallback:i64 -> i64
+  needle = "\"$key\":"
+  pos = rs_compat.str_find text needle
+  if pos.is_none
+    return fallback
+  mut i = pos.unwrap + needle.length
+  while i < text.length
+    b = rs_compat.u8_byte text i
+    if b == 32 or b == 9 or b == 10 or b == 13
+      i += 1
+    else
+      break
+  mut val: i64 = 0
+  mut any = false
+  while i < text.length
+    b = rs_compat.u8_byte text i
+    if b >= 48 and b <= 57
+      val = val * 10 + (b - 48)
+      any = true
+      i += 1
+    else
+      break
+  if not any
+    return fallback
+  val
+
 def Workbench_set_look_path inout self:Workbench p:Path -> ()
   r = fs.read_text p
   if r.is_ok
@@ -1291,6 +1317,77 @@ def Workbench_set_look_path inout self:Workbench p:Path -> ()
     proj = look_json_str text "project"
     if not self.shell.explicit_project and not proj.is_empty and fs_is_dir proj
       self.shell.explorer.set_root proj
+    ## Apply saved layout visibility & sizes from look.json
+    lp = rs_compat.str_find text "\"left\":"
+    if lp.is_some
+      lsub = text[lp.unwrap:(rs_compat.min_i64 (lp.unwrap + 120) text.length)]
+      if lsub.contains "\"visible\": false"
+        self.shell.dock.left.visible = false
+      elif lsub.contains "\"visible\": true"
+        self.shell.dock.left.visible = true
+      lsz = look_json_int lsub "size" 0
+      if lsz >= 16 and lsz <= 60
+        self.shell.dock.left.size = trunc_i32 lsz
+    bp = rs_compat.str_find text "\"bottom\":"
+    if bp.is_some
+      bsub = text[bp.unwrap:(rs_compat.min_i64 (bp.unwrap + 120) text.length)]
+      if bsub.contains "\"visible\": true"
+        self.shell.dock.bottom.visible = true
+      elif bsub.contains "\"visible\": false"
+        self.shell.dock.bottom.visible = false
+      bsz = look_json_int bsub "size" 0
+      if bsz >= 5 and bsz <= 30
+        self.shell.dock.bottom.size = trunc_i32 bsz
+    rp = rs_compat.str_find text "\"right\":"
+    if rp.is_some
+      rsub = text[rp.unwrap:(rs_compat.min_i64 (rp.unwrap + 120) text.length)]
+      if rsub.contains "\"visible\": true"
+        self.shell.dock.right.visible = true
+      elif rsub.contains "\"visible\": false"
+        self.shell.dock.right.visible = false
+      rsz = look_json_int rsub "size" 0
+      if rsz >= 20 and rsz <= 70
+        self.shell.dock.right.size = trunc_i32 rsz
+    ## Apply saved Explorer sections (open_editors, outline, timeline)
+    sp = rs_compat.str_find text "\"sections\":"
+    if sp.is_some
+      ssub = text[sp.unwrap:(rs_compat.min_i64 (sp.unwrap + 450) text.length)]
+      mut si: i64 = 0
+      while si < self.shell.dock.sections.length
+        sec = self.shell.dock.sections[si]
+        mut key = "outline"
+        if sec.0 == Tab.OpenEditors
+          key = "open_editors"
+        elif sec.0 == Tab.Timeline
+          key = "timeline"
+        kp = rs_compat.str_find ssub "\"$key\""
+        if kp.is_some
+          ks0 = (kp.unwrap - 80).rs_compat.max_i64 0
+          kchunk = ssub[ks0:(rs_compat.min_i64 (kp.unwrap + 20) ssub.length)]
+          mut is_open = sec.1
+          if kchunk.contains "\"open\": true"
+            is_open = true
+          elif kchunk.contains "\"open\": false"
+            is_open = false
+          mut sz_v = sec.2
+          ksz = look_json_int kchunk "size" 0
+          if ksz >= 2 and ksz <= 40
+            sz_v = trunc_i32 ksz
+          self.shell.dock.sections[si] = (sec.0, is_open, sz_v)
+        si += 1
+    if text.contains "\"show_whitespace\": true"
+      self.shell.show_whitespace = true
+    if text.contains "\"title_row\": true"
+      self.shell.title_row = true
+    elif text.contains "\"title_row\": false"
+      self.shell.title_row = false
+    km = look_json_str text "keymap"
+    if km == "Vim"
+      self.set_keymap Keymap.Vim
+    elif km == "Emacs"
+      self.set_keymap Keymap.Emacs
+    elif km == "Classic"
+      self.set_keymap Keymap.Classic
     self.sync_menu_checks
   self.look_path = Some p
 
@@ -3412,7 +3509,7 @@ pub def Workbench_run_command inout self:Workbench borrow cmd:String -> ()
       mut before = self.clipboard
       mut clip = take self.clipboard
       if let Some(w) = self.active
-        w.ed.handle_key (KeyEvent_new (Key.Char k) Mods.CTRL) clip
+        w.ed.handle_key (KeyEvent_new (Key.Char k) Mods_CTRL) clip
       if clip != before
         self.copy clip
       else
@@ -4858,7 +4955,7 @@ def Workbench_reindent_range inout self:Workbench l1:usize l2:usize drop_selecti
 /// Enter at the end of a line you were writing: that line indented as
 /// the language wants first (a `}` typed at the wrong level steps back).
 def Workbench_reindent_on_enter inout self:Workbench borrow k:KeyEvent -> ()
-  if ((((not self.auto_reindent or not (k.is Key.Enter Mods.NONE)) or self.top_dialog.is_some) or self.menubar.is_open) or self.completion.is_some) or (self.shell.focus != Focus.Editors)
+  if ((((not self.auto_reindent or not (k.is Key.Enter Mods_NONE)) or self.top_dialog.is_some) or self.menubar.is_open) or self.completion.is_some) or (self.shell.focus != Focus.Editors)
     return 0
   _opt215 = self.windows.last.filter (fn (w) = (w.term.is_none and w.special.is_none) and (w.lang.as_deref != Some "make"))
   if _opt215.is_none
@@ -4883,13 +4980,13 @@ def Workbench_reindent_on_enter inout self:Workbench borrow k:KeyEvent -> ()
 
 /// Ctrl+`c` in the text field with the keys (the field menu's).
 def Workbench_run_field_key inout self:Workbench c:String -> ()
-  self.field_clipboard_key (KeyEvent_new (Key.Char c) Mods.CTRL)
+  self.field_clipboard_key (KeyEvent_new (Key.Char c) Mods_CTRL)
 
 def Workbench_field_clipboard_key inout self:Workbench borrow k:KeyEvent -> bool
   mut ch = fn (c:String) = (k.mods.ctrl and not k.mods.alt) and rs_compat.matches_pat k.key
-  mut copy = ch "c" or k.is Key.Insert Mods.CTRL
-  mut cut = ch "x" or k.is Key.Delete Mods.SHIFT
-  mut paste = ch "v" or k.is Key.Insert Mods.SHIFT
+  mut copy = ch "c" or k.is Key.Insert Mods_CTRL
+  mut cut = ch "x" or k.is Key.Delete Mods_SHIFT
+  mut paste = ch "v" or k.is Key.Insert Mods_SHIFT
   mut all = ch "a"
   if not (((copy or cut) or paste) or all)
     return false
@@ -4932,7 +5029,7 @@ def Workbench_key_inner inout self:Workbench k:KeyEvent -> ()
     return 0
   self.reindent_on_enter k
   if (self.top_dialog.is_none and not self.menubar.is_open) and (self.shell.focus == Focus.Editors)
-    mut copy = (k.is_ctrl "c" and not k.mods.shift) or k.is Key.Insert Mods.CTRL
+    mut copy = (k.is_ctrl "c" and not k.mods.shift) or k.is Key.Insert Mods_CTRL
     if let Some(w) = self.windows.last_mut.filter (fn (w) = w.term.is_none)
       if copy
         if let Some(t) = w.ed.selected_text.filter (fn (t) = not t.is_empty)
@@ -4957,7 +5054,7 @@ def Workbench_key_inner inout self:Workbench k:KeyEvent -> ()
     return 0
   if not self.menubar.is_open and self.shell_key k
     return 0
-  mut reserved = (k.is (Key.F 10) Mods.NONE or k.is (Key.F 3) Mods.ALT) or ((k.mods.alt and not k.mods.ctrl) and rs_compat.matches_pat k.key)
+  mut reserved = (k.is (Key.F 10) Mods_NONE or k.is (Key.F 3) Mods_ALT) or ((k.mods.alt and not k.mods.ctrl) and rs_compat.matches_pat k.key)
   if (not self.menubar.is_open and not reserved) and not k.mods.alt
     if let Some(id) = (self.windows.last.map (fn (w) = w.win.id)).filter (fn (id) = self.xtrees.contains_key id)
       mut out = (self.xtrees.get_mut id).unwrap.key k
@@ -4968,11 +5065,11 @@ def Workbench_key_inner inout self:Workbench k:KeyEvent -> ()
     mut w = self.windows.last_mut.unwrap
     mut k = k
     if from_agent and (k.key == Key.Enter)
-      k.mods = Mods.NONE
+      k.mods = Mods_NONE
     mut t = w.term.as_mut.unwrap
     mut ch = fn (c:String) = rs_compat.matches_pat k.key
-    mut copy = ((k.mods.ctrl and k.mods.shift) and ch "c") or k.is Key.Insert Mods.CTRL
-    mut paste = ((k.mods.ctrl and k.mods.shift) and ch "v") or k.is Key.Insert Mods.SHIFT
+    mut copy = ((k.mods.ctrl and k.mods.shift) and ch "c") or k.is Key.Insert Mods_CTRL
+    mut paste = ((k.mods.ctrl and k.mods.shift) and ch "v") or k.is Key.Insert Mods_SHIFT
     if copy
       if let Some(s) = t.selected_text
         self.copy s
@@ -5032,7 +5129,7 @@ def Workbench_key_inner inout self:Workbench k:KeyEvent -> ()
       if not c.is_empty
         self.run_command c
       return 0
-  mut shortcut = rs_compat.if_else (((k.mods.ctrl and k.mods.shift) and not k.mods.alt) and rs_compat.matches_pat k.key) (Some "view.preview") (rs_compat.if_else ((((k.mods.ctrl and k.mods.shift) and not k.mods.alt) and rs_compat.matches_pat k.key) or (((k.mods.shift and k.mods.alt) and not k.mods.ctrl) and rs_compat.matches_pat k.key)) (Some "edit.format") (rs_compat.if_else (k.is_ctrl "i" and (k.key != Key.Tab)) (Some "ai.agent") (rs_compat.if_else (k.is_ctrl "l") (Some "ai.chat") (rs_compat.if_else (k.is (Key.Char " ") Mods.CTRL) (Some "lsp.complete") (rs_compat.if_else (k.is (Key.Char " ") (Mods { ctrl: true, shift: true })) (Some "lsp.signature") (rs_compat.if_else (k.is_ctrl ".") (Some "edit.quick_fix") (rs_compat.if_else (k.is_alt "z") (Some "view.wrap") (rs_compat.if_else (((k.mods.ctrl and k.mods.alt) and not k.mods.shift) and rs_compat.matches_pat k.key) (Some "tools.file_manager") (rs_compat.if_else (k.is Key.Left Mods.ALT and self.windows.last.is_some_and (fn (w) = w.term.is_none)) (Some "go.back") (rs_compat.if_else (k.is Key.Right Mods.ALT and self.windows.last.is_some_and (fn (w) = w.term.is_none)) (Some "go.forward") (rs_compat.if_else (k.is Key.PageDown Mods.ALT) (Some "go.next_def") (rs_compat.if_else (k.is Key.PageUp Mods.ALT) (Some "go.prev_def") (rs_compat.if_else (k.is (Key.F 12) Mods.ALT) (Some "go.peek_definition") (rs_compat.if_else (k.is (Key.F 12) (Mods { shift: true, alt: true })) (Some "go.find_all_references") (rs_compat.if_else (k.is (Key.F 12) (Mods { ctrl: true, shift: true })) (Some "go.peek_implementation") (rs_compat.if_else ((((k.mods.shift and k.mods.alt) and not k.mods.ctrl) and (k.kind != KeyKind.Release)) and rs_compat.matches_pat k.key) (Some "go.calls_in") (rs_compat.if_else (k.is (Key.F 12) Mods.NONE) (Some "go.definition") (rs_compat.if_else (k.is (Key.F 12) Mods.SHIFT) (Some "go.references") (rs_compat.if_else (k.is (Key.F 12) Mods.CTRL) (Some "go.implementation") (rs_compat.if_else (k.is (Key.F 11) Mods.NONE) (Some "view.full_screen") (rs_compat.if_else (k.is (Key.F 5) (Mods { ctrl: true, shift: true })) (Some "run.restart") (rs_compat.if_else (k.is (Key.F 5) Mods.ALT) (Some "go.next_change") (rs_compat.if_else (k.is (Key.F 5) (Mods { shift: true, alt: true })) (Some "go.prev_change") (rs_compat.if_else (k.is (Key.F 2) Mods.SHIFT) (Some "edit.rename") (rs_compat.if_else (k.is (Key.F 1) Mods.CTRL) (Some "help.topic") (rs_compat.if_else (k.is (Key.F 9) Mods.CTRL) (Some "run.run") (rs_compat.if_else (k.is (Key.F 9) Mods.NONE) (Some "build.make") (rs_compat.if_else (k.is (Key.F 9) Mods.ALT) (Some "build.compile") (rs_compat.if_else (k.is (Key.F 5) Mods.CTRL) (Some "run.without_debug") (rs_compat.if_else (((k.mods.ctrl and k.mods.shift) and not k.mods.alt) and rs_compat.matches_pat k.key) (Some "terminal.build") (rs_compat.if_else (k.is (Key.F 7) Mods.CTRL) (Some "run.watch") (rs_compat.if_else (k.is (Key.F 4) Mods.CTRL) (Some "run.evaluate") (rs_compat.if_else (k.is (Key.F 8) (Mods { ctrl: true, shift: true })) (Some "run.bp_condition") (rs_compat.if_else (((k.mods.ctrl and k.mods.shift) and not k.mods.alt) and rs_compat.matches_pat k.key) (Some "run.immediate") (rs_compat.if_else (k.is (Key.F 7) Mods.NONE) (Some "run.step_into") (rs_compat.if_else (k.is (Key.F 8) Mods.NONE and self.debug.is_some) (Some "run.step_over") (rs_compat.if_else (k.is (Key.F 4) Mods.NONE) (Some "run.to_cursor") (rs_compat.if_else (k.is (Key.F 2) Mods.CTRL) (Some "run.reset") (rs_compat.if_else (k.is (Key.F 8) Mods.CTRL) (Some "run.breakpoint") (rs_compat.if_else (k.is (Key.F 3) Mods.CTRL) (Some "run.stack") (rs_compat.if_else (k.is (Key.F 8) Mods.NONE or k.is (Key.F 8) Mods.ALT) (Some "go.next_problem") (rs_compat.if_else (k.is (Key.F 8) Mods.SHIFT or k.is (Key.F 7) Mods.ALT) (Some "go.prev_problem") (rs_compat.if_else (k.is (Key.Char "`") Mods.CTRL) (Some "view.terminal") (rs_compat.if_else (k.is (Key.Char "`") Mods.CTRL.with_shift or k.is (Key.Char "~") Mods.CTRL.with_shift) (Some "terminal.new") (rs_compat.if_else (k.is (Key.F 6) Mods.SHIFT) (Some "window.prev") (rs_compat.if_else (k.is_alt "0") (Some "window.list") (rs_compat.if_else (k.is_ctrl "n") (Some "file.new") (rs_compat.if_else (k.is (Key.F 3) Mods.NONE or k.is_ctrl "o") (Some "file.open") (rs_compat.if_else (k.is (Key.F 2) Mods.NONE or k.is_ctrl "s") (Some "file.save") (rs_compat.if_else (k.is_alt "x" or k.is_ctrl "q") (Some "app.quit") (rs_compat.if_else (k.is (Key.F 6) Mods.NONE) (Some "window.next") (rs_compat.if_else (k.is (Key.F 5) Mods.NONE) (Some "window.zoom") (rs_compat.if_else (k.is (Key.F 3) Mods.ALT or k.is_ctrl "w") (Some "window.close") (rs_compat.if_else (k.is (Key.F 1) Mods.ALT and self.windows.last.is_some_and (fn (w) = rs_compat.matches_pat w.special)) (Some "help.back") (rs_compat.if_else (k.is (Key.F 1) Mods.NONE) (Some "help.contents") (rs_compat.if_else (k.is (Key.F 1) Mods.SHIFT) (Some "help.index") (rs_compat.if_else (k.is_ctrl "g") (Some "search.goto") None)))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+  mut shortcut = rs_compat.if_else (((k.mods.ctrl and k.mods.shift) and not k.mods.alt) and rs_compat.matches_pat k.key) (Some "view.preview") (rs_compat.if_else ((((k.mods.ctrl and k.mods.shift) and not k.mods.alt) and rs_compat.matches_pat k.key) or (((k.mods.shift and k.mods.alt) and not k.mods.ctrl) and rs_compat.matches_pat k.key)) (Some "edit.format") (rs_compat.if_else (k.is_ctrl "i" and (k.key != Key.Tab)) (Some "ai.agent") (rs_compat.if_else (k.is_ctrl "l") (Some "ai.chat") (rs_compat.if_else (k.is (Key.Char " ") Mods_CTRL) (Some "lsp.complete") (rs_compat.if_else (k.is (Key.Char " ") (Mods { ctrl: true, shift: true })) (Some "lsp.signature") (rs_compat.if_else (k.is_ctrl ".") (Some "edit.quick_fix") (rs_compat.if_else (k.is_alt "z") (Some "view.wrap") (rs_compat.if_else (((k.mods.ctrl and k.mods.alt) and not k.mods.shift) and rs_compat.matches_pat k.key) (Some "tools.file_manager") (rs_compat.if_else (k.is Key.Left Mods_ALT and self.windows.last.is_some_and (fn (w) = w.term.is_none)) (Some "go.back") (rs_compat.if_else (k.is Key.Right Mods_ALT and self.windows.last.is_some_and (fn (w) = w.term.is_none)) (Some "go.forward") (rs_compat.if_else (k.is Key.PageDown Mods_ALT) (Some "go.next_def") (rs_compat.if_else (k.is Key.PageUp Mods_ALT) (Some "go.prev_def") (rs_compat.if_else (k.is (Key.F 12) Mods_ALT) (Some "go.peek_definition") (rs_compat.if_else (k.is (Key.F 12) (Mods { shift: true, alt: true })) (Some "go.find_all_references") (rs_compat.if_else (k.is (Key.F 12) (Mods { ctrl: true, shift: true })) (Some "go.peek_implementation") (rs_compat.if_else ((((k.mods.shift and k.mods.alt) and not k.mods.ctrl) and (k.kind != KeyKind.Release)) and rs_compat.matches_pat k.key) (Some "go.calls_in") (rs_compat.if_else (k.is (Key.F 12) Mods_NONE) (Some "go.definition") (rs_compat.if_else (k.is (Key.F 12) Mods_SHIFT) (Some "go.references") (rs_compat.if_else (k.is (Key.F 12) Mods_CTRL) (Some "go.implementation") (rs_compat.if_else (k.is (Key.F 11) Mods_NONE) (Some "view.full_screen") (rs_compat.if_else (k.is (Key.F 5) (Mods { ctrl: true, shift: true })) (Some "run.restart") (rs_compat.if_else (k.is (Key.F 5) Mods_ALT) (Some "go.next_change") (rs_compat.if_else (k.is (Key.F 5) (Mods { shift: true, alt: true })) (Some "go.prev_change") (rs_compat.if_else (k.is (Key.F 2) Mods_SHIFT) (Some "edit.rename") (rs_compat.if_else (k.is (Key.F 1) Mods_CTRL) (Some "help.topic") (rs_compat.if_else (k.is (Key.F 9) Mods_CTRL) (Some "run.run") (rs_compat.if_else (k.is (Key.F 9) Mods_NONE) (Some "build.make") (rs_compat.if_else (k.is (Key.F 9) Mods_ALT) (Some "build.compile") (rs_compat.if_else (k.is (Key.F 5) Mods_CTRL) (Some "run.without_debug") (rs_compat.if_else (((k.mods.ctrl and k.mods.shift) and not k.mods.alt) and rs_compat.matches_pat k.key) (Some "terminal.build") (rs_compat.if_else (k.is (Key.F 7) Mods_CTRL) (Some "run.watch") (rs_compat.if_else (k.is (Key.F 4) Mods_CTRL) (Some "run.evaluate") (rs_compat.if_else (k.is (Key.F 8) (Mods { ctrl: true, shift: true })) (Some "run.bp_condition") (rs_compat.if_else (((k.mods.ctrl and k.mods.shift) and not k.mods.alt) and rs_compat.matches_pat k.key) (Some "run.immediate") (rs_compat.if_else (k.is (Key.F 7) Mods_NONE) (Some "run.step_into") (rs_compat.if_else (k.is (Key.F 8) Mods_NONE and self.debug.is_some) (Some "run.step_over") (rs_compat.if_else (k.is (Key.F 4) Mods_NONE) (Some "run.to_cursor") (rs_compat.if_else (k.is (Key.F 2) Mods_CTRL) (Some "run.reset") (rs_compat.if_else (k.is (Key.F 8) Mods_CTRL) (Some "run.breakpoint") (rs_compat.if_else (k.is (Key.F 3) Mods_CTRL) (Some "run.stack") (rs_compat.if_else (k.is (Key.F 8) Mods_NONE or k.is (Key.F 8) Mods_ALT) (Some "go.next_problem") (rs_compat.if_else (k.is (Key.F 8) Mods_SHIFT or k.is (Key.F 7) Mods_ALT) (Some "go.prev_problem") (rs_compat.if_else (k.is (Key.Char "`") Mods_CTRL) (Some "view.terminal") (rs_compat.if_else (k.is (Key.Char "`") Mods_CTRL.with_shift or k.is (Key.Char "~") Mods_CTRL.with_shift) (Some "terminal.new") (rs_compat.if_else (k.is (Key.F 6) Mods_SHIFT) (Some "window.prev") (rs_compat.if_else (k.is_alt "0") (Some "window.list") (rs_compat.if_else (k.is_ctrl "n") (Some "file.new") (rs_compat.if_else (k.is (Key.F 3) Mods_NONE or k.is_ctrl "o") (Some "file.open") (rs_compat.if_else (k.is (Key.F 2) Mods_NONE or k.is_ctrl "s") (Some "file.save") (rs_compat.if_else (k.is_alt "x" or k.is_ctrl "q") (Some "app.quit") (rs_compat.if_else (k.is (Key.F 6) Mods_NONE) (Some "window.next") (rs_compat.if_else (k.is (Key.F 5) Mods_NONE) (Some "window.zoom") (rs_compat.if_else (k.is (Key.F 3) Mods_ALT or k.is_ctrl "w") (Some "window.close") (rs_compat.if_else (k.is (Key.F 1) Mods_ALT and self.windows.last.is_some_and (fn (w) = rs_compat.matches_pat w.special)) (Some "help.back") (rs_compat.if_else (k.is (Key.F 1) Mods_NONE) (Some "help.contents") (rs_compat.if_else (k.is (Key.F 1) Mods_SHIFT) (Some "help.index") (rs_compat.if_else (k.is_ctrl "g") (Some "search.goto") None)))))))))))))))))))))))))))))))))))))))))))))))))))))))))
   if let Some(c) = shortcut
     return self.run_command c
   if k.mods.alt and not k.mods.ctrl
@@ -5049,7 +5146,7 @@ def Workbench_key_inner inout self:Workbench k:KeyEvent -> ()
     return 0
   if self.immediate_key k
     return 0
-  if (((k.key == Key.Enter) and (k.mods == Mods.NONE)) and self.windows.last.is_some_and (fn (w) = rs_compat.matches_pat w.special)) and self.follow_link
+  if (((k.key == Key.Enter) and (k.mods == Mods_NONE)) and self.windows.last.is_some_and (fn (w) = rs_compat.matches_pat w.special)) and self.follow_link
     return 0
   if self.windows.last.is_some_and (fn (w) = rs_compat.matches_pat w.special) and self.page_key k
     return 0
@@ -5057,14 +5154,15 @@ def Workbench_key_inner inout self:Workbench k:KeyEvent -> ()
     mut editing = rs_compat.matches_pat k.key and not (k.mods.ctrl and rs_compat.matches_pat k.key)
     if editing
       return 0
-  if vim_on and not (rs_compat.matches_pat k.key)
-    return 0
-  if (k.is Key.Tab Mods.NONE and (self.shell.focus == Focus.Editors)) and self.emmet_expand false
+  if (k.is Key.Tab Mods_NONE and (self.shell.focus == Focus.Editors)) and self.emmet_expand false
     return 0
   mut before = self.clipboard
   mut clip = take self.clipboard
-  if let Some(w) = self.windows.last_mut
+  if not self.windows.is_empty
+    last_i = self.windows.length - 1
+    mut w = self.windows[last_i]
     w.ed.handle_key k clip
+    self.windows[last_i] = w
   if clip != before
     self.copy clip
   else
@@ -5748,11 +5846,11 @@ def Workbench_apply_driver_now inout self:Workbench outs:Array[Output] -> ()
     match _m266
       Output.Pointer(p, held) ->
         mut kind = (held.map MouseKind.Drag) ?? MouseKind.Moved
-        self.dispatch (Event.Mouse (MouseEvent { kind: kind, pos: p, mods: Mods.NONE }))
+        self.dispatch (Event.Mouse (MouseEvent { kind: kind, pos: p, mods: Mods_NONE }))
       Output.Press(p, b) ->
-        self.dispatch (Event.Mouse (MouseEvent { kind: (MouseKind.Down b), pos: p, mods: Mods.NONE }))
+        self.dispatch (Event.Mouse (MouseEvent { kind: (MouseKind.Down b), pos: p, mods: Mods_NONE }))
       Output.Release(p, b) ->
-        self.dispatch (Event.Mouse (MouseEvent { kind: (MouseKind.Up b), pos: p, mods: Mods.NONE }))
+        self.dispatch (Event.Mouse (MouseEvent { kind: (MouseKind.Up b), pos: p, mods: Mods_NONE }))
       Output.Key(k) ->
         self.from_agent = true
         mut closing: Array[bool] = self.windows.map (fn (w) = w.ed.auto_close)
@@ -5837,17 +5935,18 @@ def Workbench_draw_title_row borrow self:Workbench inout surf:Surface -> ()
   mut s = self.theme.scheme
   mut w = self.outer.0
   mut c = surf.canvas
-  mut st = Style { fg: s.title_inactive.fg, bg: s.menu.bg }
+  mut st = Style_new s.title_inactive.fg s.menu.bg
   c.fill (Rect_new 0 0 w 1) " " st
-  mut title = match_expr self.title
+  mut title = "Turbine"
+  opt_t = self.title
+  if opt_t.is_some and not opt_t.unwrap.is_empty
+    title = "${opt_t.unwrap} — Turbine"
   mut tw = trunc_i32 (str_width title)
   c.r_print (((w - tw) / 2).rs_compat.max_i64 0) 0 title st
   for _for270 in self.title_row_buttons
     mut r = _for270.0
-    mut op = _for270.1
     mut label = _for270.2
-    op
-    c.r_print r.x r.y label (Style { fg: s.menu.fg })
+    c.r_print r.x r.y label (Style_new s.menu.fg s.menu.bg)
 
 # --- impl Workbench (rs:workbench.rs:7684) ---
 def Workbench_event_inner inout self:Workbench ev:Event -> ()
@@ -6047,20 +6146,34 @@ impl App for Workbench
     if tr == 0
       self.render_client surf
     else
-      (w, h) = self.outer
-      if (surf.w != w) or (surf.h != h)
-        surf = Surface_new w h
-      mut inner = Surface_new self.size.0 self.size.1
+      mut ow = self.outer.0
+      mut oh = self.outer.1
+      if ow <= 0 or oh <= 0
+        ow = surf.w
+        oh = surf.h
+        self.outer = (ow, oh)
+      if (surf.w != ow) or (surf.h != oh)
+        surf = Surface_new ow oh
+      mut iw = self.size.0
+      mut ih = self.size.1
+      if iw <= 0 or ih <= 0
+        iw = ow
+        ih = oh - tr
+      mut inner = Surface_new iw ih
       self.render_client inner
-      if true
-        mut c = surf.canvas
-        for y in 0..inner.h
-          for x in 0..inner.w
-            if let Some(cell) = inner.get x y
-              c.put_cell x (y + tr) cell
-      surf.cursor = inner.cursor.map (fn (p, shape) = (Point_new p.x (p.y + tr), shape))
+      mut cy: i64 = 0
+      while cy < (ih as i64) and (cy + (tr as i64)) < (surf.h as i64)
+        mut cx: i64 = 0
+        while cx < (iw as i64) and cx < (surf.w as i64)
+          surf.cells[(cy + (tr as i64)) * (surf.w as i64) + cx] = inner.cells[cy * (iw as i64) + cx]
+          cx += 1
+        cy += 1
+      if inner.cursor.is_some
+        cur = inner.cursor.unwrap
+        surf.cursor = Some (Point_new cur.x (cur.y + tr))
+      else
+        surf.cursor = None
       surf.cursor_blink = inner.cursor_blink
-      surf.images = inner.images.map (fn (im) = Picture { rect: (Rect_new im.rect.x (im.rect.y + tr) im.rect.w im.rect.h), clip: (Rect_new im.clip.x (im.clip.y + tr) im.clip.w im.clip.h), path: im.path })
       self.draw_title_row surf
     self.slider_wake = ui_frame.take_slider_wake
   def should_quit borrow self -> bool
@@ -6787,7 +6900,7 @@ test "window_scroll_bar_drags_to_the_end"
   run wb (json_macro text)
   keys wb ["Ctrl+Home"]
   mut r = wb.windows.last.unwrap.win.rect
-  mut m = fn (kind, y) = Event.Mouse (MouseEvent { kind: kind, pos: (Point_new (r.right - 1) y), mods: Mods.NONE })
+  mut m = fn (kind, y) = Event.Mouse (MouseEvent { kind: kind, pos: (Point_new (r.right - 1) y), mods: Mods_NONE })
   mut line = fn (wb:Workbench) = wb.windows.last.unwrap.ed.scroll_y
   wb.dispatch (m (MouseKind.Down Button.Left) (r.y + 2))
   assert_eq (line wb) 0
@@ -6893,15 +7006,15 @@ test "terminal_programs_get_the_mouse_and_kitty_keys"
   mut pump = fn (wb_in:Workbench, what:String, f:Any) = sleep (rs_compat.Duration_from_millis 10)
   pump wb "a prompt" (fn (s) = not s.trim.is_empty)
   for c in "printf '\\033[?1000h\\033[?1006h\\033[>1u'; echo READY; cat -v\n".rs_compat.str_chars
-    wb.event (Event.Key (KeyEvent_new (rs_compat.if_else (c == "\n") Key.Enter (Key.Char c)) Mods.NONE))
+    wb.event (Event.Key (KeyEvent_new (rs_compat.if_else (c == "\n") Key.Enter (Key.Char c)) Mods_NONE))
   pump wb "ready" (fn (s) = s.lines.any (fn (l) = l.trim == "READY"))
   mut inner = (wb.windows.rs_compat.str_find (fn (w) = w.win.id == tid)).unwrap.win.inner
   mut at = Point_new (inner.x + 3) (inner.y + 2)
-  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: at, mods: Mods.NONE }))
-  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: at, mods: Mods.NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: at, mods: Mods_NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: at, mods: Mods_NONE }))
   pump wb "the click reported" (fn (s) = s.contains "^[[<0;4;3M")
-  wb.event (Event.Key (KeyEvent_new Key.Esc Mods.NONE))
-  wb.event (Event.Key (KeyEvent_new Key.Enter Mods.NONE))
+  wb.event (Event.Key (KeyEvent_new Key.Esc Mods_NONE))
+  wb.event (Event.Key (KeyEvent_new Key.Enter Mods_NONE))
   pump wb "kitty's Esc" (fn (s) = s.contains "^[[27u")
   remove_dir_all dir
 
@@ -7087,14 +7200,14 @@ test "the_chat_side_bar_shares_the_editors_border"
   assert (["▒", "░", "█", "▓"].contains (col (right.x - 1)))
   assert (not (["│", "║"].contains (col (right.x + 1))) and not (["│", "║"].contains (col (right.x - 2))))
   mut w0 = right.w
-  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (Point_new right.x y), mods: Mods.NONE }))
-  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Drag Button.Left), pos: (Point_new (right.x - 6) y), mods: Mods.NONE }))
-  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: (Point_new (right.x - 6) y), mods: Mods.NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (Point_new right.x y), mods: Mods_NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Drag Button.Left), pos: (Point_new (right.x - 6) y), mods: Mods_NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: (Point_new (right.x - 6) y), mods: Mods_NONE }))
   assert_eq wb.layout.right.unwrap.w (w0 + 6)
   wb.render surf
   mut ed = (wb.windows.rev.rs_compat.str_find (fn (w) = w.dock.is_none)).unwrap.win.rect
-  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (Point_new (ed.right - 2) (ed.bottom - 4)), mods: Mods.NONE }))
-  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: (Point_new (ed.right - 2) (ed.bottom - 4)), mods: Mods.NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (Point_new (ed.right - 2) (ed.bottom - 4)), mods: Mods_NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: (Point_new (ed.right - 2) (ed.bottom - 4)), mods: Mods_NONE }))
   assert ((wb.windows.rev.rs_compat.str_find (fn (w) = w.dock.is_none)).unwrap.ed.scroll_y > 100)
   remove_dir_all dir
 
@@ -7120,13 +7233,13 @@ test "the_chat_picks_its_model_and_how_hard_it_thinks"
   mut pickers = wb.chat_pickers r
   assert (pickers[0].2.contains "Inkling 2 Mini" and pickers[1].2.contains "Default")
   mut at = Point_new (pickers[0].0.x + 1) pickers[0].0.y
-  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: at, mods: Mods.NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: at, mods: Mods_NONE }))
   (popup, _, acts) = wb.status_menu.take.expect "the model list"
   assert_eq popup.items[1].0 "☁ Claude Code sonnet"
   wb.status_choice acts[1]
   assert_eq wb.chat_model.unwrap.name "claude/sonnet"
   mut at = Point_new ((wb.chat_pickers r)[1].0.x + 1) (r.bottom - 3)
-  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: at, mods: Mods.NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: at, mods: Mods_NONE }))
   (_, _, acts) = wb.status_menu.take.expect "the thinking list"
   wb.status_choice (acts.rs_compat.str_find (fn (a) = a.ends_with ":high")).unwrap
   assert_eq wb.ai.as_ref.unwrap.thinking.as_deref (Some "high")
@@ -7305,7 +7418,7 @@ test "problems_filter_by_text_and_severity"
   mut t = surf.to_text
   (y, line) = (t.lines.enumerate.rs_compat.str_find (fn (_, l) = l.contains "Filter (text")).expect "the filter row"
   mut x = trunc_i32 ((line.rs_compat.str_chars.windows 3).position (fn (w) = w == "■ 2")).unwrap
-  wb.dispatch (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (Point_new x (trunc_i32 y)), mods: Mods.NONE }))
+  wb.dispatch (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (Point_new x (trunc_i32 y)), mods: Mods_NONE }))
   wb.tick rs_compat.now
   assert_eq (rows wb) ["main.rs", "unused import y"]
   remove_dir_all dir
@@ -7471,7 +7584,7 @@ test "merge_conflicts_resolve_inline_and_in_the_merge_editor"
   (y, line) = (t.lines.enumerate.rs_compat.str_find (fn (_, l) = l.contains "[ ] Accept Current")).unwrap
   mut x = ((line.rs_compat.str_chars.windows 3).position (fn (w) = w == "[ ]")).unwrap
   mut x = trunc_i32 ((((line.rs_compat.str_chars.windows 14).position (fn (w) = w == "Accept Current")).map (fn (p) = p - 3)) ?? x)
-  wb.dispatch (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (Point_new x (trunc_i32 y)), mods: Mods.NONE }))
+  wb.dispatch (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (Point_new x (trunc_i32 y)), mods: Mods_NONE }))
   assert_eq (text wb) "fn a() {}\nlet x = 2;\nend\nA\n"
   wb.render surf
   assert (surf.to_text.contains "[X] Accept Current")
@@ -7929,8 +8042,8 @@ test "split_terminals_share_a_tab_side_by_side"
   wb.run_command "terminal.focus_prev"
   assert_eq wb.windows.last.unwrap.win.id third
   mut mid = rect wb second
-  wb.dispatch (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (Point_new (mid.x + 3) (mid.y + 2)), mods: Mods.NONE }))
-  wb.dispatch (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: (Point_new (mid.x + 3) (mid.y + 2)), mods: Mods.NONE }))
+  wb.dispatch (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (Point_new (mid.x + 3) (mid.y + 2)), mods: Mods_NONE }))
+  wb.dispatch (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: (Point_new (mid.x + 3) (mid.y + 2)), mods: Mods_NONE }))
   assert_eq wb.windows.last.unwrap.win.id second
   wb.run_command "terminal.focus_prev"
   assert_eq wb.windows.last.unwrap.win.id first
@@ -7962,9 +8075,9 @@ test "the_panel_has_vs_codes_tabs_and_resizes"
   assert_eq wb.layout.bottom.unwrap.h h
   mut b = wb.layout.bottom.unwrap
   mut x = b.x + 1
-  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (Point_new x b.y), mods: Mods.NONE }))
-  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Drag Button.Left), pos: (Point_new x (b.y - 4)), mods: Mods.NONE }))
-  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: (Point_new x (b.y - 4)), mods: Mods.NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (Point_new x b.y), mods: Mods_NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Drag Button.Left), pos: (Point_new x (b.y - 4)), mods: Mods_NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: (Point_new x (b.y - 4)), mods: Mods_NONE }))
   assert_eq wb.layout.bottom.unwrap.h (b.h + 4)
   run wb (json_macro "panel.close")
   assert (not wb.shell.dock.bottom.visible)
@@ -8045,8 +8158,8 @@ test "outline_and_timeline_sit_under_the_explorer"
   mut ob = secs[1].2.unwrap
   mut row = (wb.shell.outline.list.rows.position (fn (r) = r.text.contains "main")).unwrap
   mut at = Point_new (ob.x + 3) (ob.y + (trunc_i32 (row - wb.shell.outline.list.scroll)))
-  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: at, mods: Mods.NONE }))
-  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: at, mods: Mods.NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: at, mods: Mods_NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: at, mods: Mods_NONE }))
   mut ed = (wb.windows.rev.rs_compat.str_find (fn (w) = w.ed.doc.path.as_deref == Some (dir.join "src/main.rs").as_path)).unwrap.ed
   assert_eq ed.cursor_line_col.0 wb.shell.outline.lines[row]
   if true
@@ -8058,29 +8171,29 @@ test "outline_and_timeline_sit_under_the_explorer"
     assert (wb.shell.outline.list.rows.any (fn (r) = r.text.contains "main"))
     wb.close_tip_windows None
   mut th = secs[2].1
-  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (Point_new (th.x + 3) th.y), mods: Mods.NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (Point_new (th.x + 3) th.y), mods: Mods_NONE }))
   wait_until wb "the timeline" (fn (wb) = wb.shell.timeline.list.rows.any (fn (r) = r.text == "First commit"))
   (_, secs) = (wb.shell.dock.sections_in Side.Left wb.layout.left.unwrap).unwrap
   (h, oh) = (secs[1].1, secs[1].2.unwrap.h)
   mut at = Point_new (h.right - 3) h.y
-  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: at, mods: Mods.NONE }))
-  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Drag Button.Left), pos: (Point_new at.x (at.y - 2)), mods: Mods.NONE }))
-  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: (Point_new at.x (at.y - 2)), mods: Mods.NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: at, mods: Mods_NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Drag Button.Left), pos: (Point_new at.x (at.y - 2)), mods: Mods_NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: (Point_new at.x (at.y - 2)), mods: Mods_NONE }))
   (_, secs) = (wb.shell.dock.sections_in Side.Left wb.layout.left.unwrap).unwrap
   assert_eq secs[1].2.unwrap.h (oh + 2)
   wb.shell.focus = shell_Focus_View Tab.Outline
   mut h = secs[1].1
   mut at = Point_new (h.right - 3) h.y
-  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: at, mods: Mods.NONE }))
-  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Drag Button.Left), pos: (Point_new at.x (at.y + 3)), mods: Mods.NONE }))
-  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: (Point_new at.x (at.y + 3)), mods: Mods.NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: at, mods: Mods_NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Drag Button.Left), pos: (Point_new at.x (at.y + 3)), mods: Mods_NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: (Point_new at.x (at.y + 3)), mods: Mods_NONE }))
   (_, secs) = (wb.shell.dock.sections_in Side.Left wb.layout.left.unwrap).unwrap
   assert_eq secs[1].2.unwrap.h (oh - 1)
   (_, secs) = (wb.shell.dock.sections_in Side.Left wb.layout.left.unwrap).unwrap
   mut b = secs[2].2.unwrap
   for _ in 0..2
-    wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (Point_new (b.x + 3) b.y), mods: Mods.NONE }))
-    wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: (Point_new (b.x + 3) b.y), mods: Mods.NONE }))
+    wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (Point_new (b.x + 3) b.y), mods: Mods_NONE }))
+    wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: (Point_new (b.x + 3) b.y), mods: Mods_NONE }))
   wait_until wb "the diff" (fn (wb) = wb.windows.last.is_some_and (fn (w) = w.win.title.contains "main.rs @"))
   remove_dir_all dir
 
@@ -8092,7 +8205,7 @@ test "scroll_bars_scroll_the_view_not_the_cursor"
   mut surf = Surface_new 120 36
   wb.render surf
   mut r = wb.windows.last.unwrap.win.rect
-  mut press = fn (wb_in:Workbench, kind:MouseKind, p:Point) = wb.event (Event.Mouse (MouseEvent { kind: kind, pos: p, mods: Mods.NONE }))
+  mut press = fn (wb_in:Workbench, kind:MouseKind, p:Point) = wb.event (Event.Mouse (MouseEvent { kind: kind, pos: p, mods: Mods_NONE }))
   mut mid = Point_new (r.right - 1) (r.y + (r.h / 2))
   press wb (MouseKind.Down Button.Left) mid
   mut y1 = wb.windows.last.unwrap.ed.scroll_y
@@ -8147,7 +8260,7 @@ test "the_data_tree_edits_values_and_has_a_menu"
   assert (wb.tree.find_target "docview.expand").is_some
   wb.render surf
   mut a = wb.docviews[id].tree.as_ref.unwrap.area
-  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Right), pos: (Point_new (a.x + 4) (a.y + 1)), mods: Mods.NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Right), pos: (Point_new (a.x + 4) (a.y + 1)), mods: Mods_NONE }))
   assert wb.docviews[id].menu.is_some
   mut r = run wb (json_macro "menuitem:Copy Path")
   if r["ok"] != true
@@ -8180,12 +8293,12 @@ test "the_editor_has_a_right_click_menu"
   wb.render surf
   mut a = wb.windows.last.unwrap.ed.area
   mut at = Point_new (a.x + (a.w / 2)) a.y
-  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Right), pos: at, mods: Mods.NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Right), pos: at, mods: Mods_NONE }))
   assert wb.ed_menu.is_some
   wb.render surf
   mut i = (wb.ed_menu.as_ref.unwrap.2.position (fn (c) = c == "edit.select_all")).unwrap
   mut r = (wb.ed_menu.as_ref.unwrap.0.item_rect i).unwrap
-  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (Point_new (r.x + 1) r.y), mods: Mods.NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (Point_new (r.x + 1) r.y), mods: Mods_NONE }))
   assert wb.ed_menu.is_none
   assert_eq wb.windows.last.unwrap.ed.selected_text.as_deref (Some "# Notes\n")
   remove_dir_all dir
@@ -8214,12 +8327,12 @@ test "its_own_title_bar_is_the_menu_row_as_vs_codes"
   mut last_menu = (titles.rev.rs_compat.str_find (fn (r) = (r.w > 0) and (r.right < center.x))).unwrap
   assert ((((last_menu.right < back.x) and (back.right <= center.x)) and (center.right < sidebar.x)) and (sidebar.right <= close.x))
   assert_eq close.right 120
-  mut at = fn (r:Rect) = Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (Point_new (r.x + 1) 0), mods: Mods.NONE })
+  mut at = fn (r:Rect) = Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (Point_new (r.x + 1) 0), mods: Mods_NONE })
   wb.event (at (find "win:1"))
   assert_eq wb.take_window_op 1
   wb.event (at close)
   assert_eq wb.take_window_op 3
-  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (Point_new (back.x - 1) 0), mods: Mods.NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (Point_new (back.x - 1) 0), mods: Mods_NONE }))
   assert_eq wb.take_window_op 4
   wb.event (at center)
   assert wb.shell.palette.is_some
@@ -8229,7 +8342,7 @@ test "its_own_title_bar_is_the_menu_row_as_vs_codes"
   mut t = surf.to_text
   mut row = t.lines.next.unwrap
   assert (((row.contains "File  Edit" and row.contains " ← ") and row.contains "[▌]") and row.trim_end.ends_with "[▼][▲][■]")
-  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (Point_new 3 0), mods: Mods.NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (Point_new 3 0), mods: Mods_NONE }))
   assert wb.menubar.is_open
 
 test "a_title_row_above_the_menus_moves_the_window"
@@ -8247,7 +8360,7 @@ test "a_title_row_above_the_menus_moves_the_window"
   mut title = rows.next.unwrap
   assert (title.contains "Turbine" and title.trim_end.ends_with "×")
   assert (rows.next.unwrap.contains "File  Edit")
-  mut down = fn (x:i32, y:i32) = Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (Point_new x y), mods: Mods.NONE })
+  mut down = fn (x:i32, y:i32) = Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (Point_new x y), mods: Mods_NONE })
   wb.event (down 30 0)
   assert_eq wb.take_window_op 4
   wb.event (down 31 0)
@@ -8300,7 +8413,7 @@ test "terminals_have_a_right_click_menu"
   mut surf = Surface_new 120 36
   wb.render surf
   mut inner = wb.windows.last.unwrap.win.inner
-  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Right), pos: (Point_new (inner.x + 5) (inner.y + 2)), mods: Mods.NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Right), pos: (Point_new (inner.x + 5) (inner.y + 2)), mods: Mods_NONE }))
   mut cmds = (wb.ed_menu.as_ref.map (fn (m) = m.2)).unwrap_or_default
   assert (cmds.contains "terminal.paste" and cmds.contains "terminal.kill")
   remove_dir_all dir
@@ -8351,13 +8464,13 @@ test "the_wheel_scrolls_tabs_and_breadcrumbs_sideways"
   assert (not wb.shell.tab_more.is_empty)
   mut first = fn (wb:Workbench) = wb.shell.editor_tab_rects.first.map (fn (t) = t.0)
   mut before = first wb
-  wb.event (Event.Mouse (MouseEvent { kind: MouseKind.ScrollUp, pos: (Point_new (tr.x + 2) tr.y), mods: Mods.NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: MouseKind.ScrollUp, pos: (Point_new (tr.x + 2) tr.y), mods: Mods_NONE }))
   wb.render surf
   assert_ne (first wb) before
   mut br = wb.layout.breadcrumbs.unwrap
   mut x0 = (wb.shell.crumbs.first.map (fn (c) = c.0.x)).unwrap
   for _ in 0..30
-    wb.event (Event.Mouse (MouseEvent { kind: MouseKind.ScrollUp, pos: (Point_new (br.x + 3) br.y), mods: Mods.NONE }))
+    wb.event (Event.Mouse (MouseEvent { kind: MouseKind.ScrollUp, pos: (Point_new (br.x + 3) br.y), mods: Mods_NONE }))
   wb.render surf
   assert ((wb.shell.crumbs.first.map (fn (c) = c.0.x)).unwrap > x0)
   remove_dir_all (temp_dir.join "turbine-tabscroll-$id")
@@ -8373,17 +8486,17 @@ test "a_long_tooltip_scrolls_without_shrinking"
   mut r = wb.tip.drawn.get.unwrap
   assert_eq r.h 20
   mut n = wb.windows.length
-  wb.event (Event.Mouse (MouseEvent { kind: MouseKind.ScrollDown, pos: (Point_new (r.x + 1) (r.y + 1)), mods: Mods.NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: MouseKind.ScrollDown, pos: (Point_new (r.x + 1) (r.y + 1)), mods: Mods_NONE }))
   assert wb.tip.shown.is_some
   assert_eq wb.windows.length n
   assert_eq wb.tip.scroll.get 1
   wb.render surf
   mut r2 = wb.tip.drawn.get.unwrap
   assert_eq r2.h r.h
-  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (Point_new (r2.right - 1) (r2.bottom - 2)), mods: Mods.NONE }))
-  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: (Point_new (r2.right - 1) (r2.bottom - 2)), mods: Mods.NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (Point_new (r2.right - 1) (r2.bottom - 2)), mods: Mods_NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: (Point_new (r2.right - 1) (r2.bottom - 2)), mods: Mods_NONE }))
   assert_eq wb.tip.scroll.get wb.tip.max_scroll.get
-  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (Point_new (r2.x + 1) (r2.y + 1)), mods: Mods.NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (Point_new (r2.x + 1) (r2.y + 1)), mods: Mods_NONE }))
   assert wb.tip.shown.is_none
   assert_eq wb.windows.length (n + 1)
   mut w = wb.windows.last.unwrap
@@ -8400,14 +8513,14 @@ test "the_ai_box_takes_lines_mentions_and_attachments"
   wb.shell.focus = Focus.Chat
   for c in "one".rs_compat.str_chars
     wb.key (KeyEvent_plain (Key.Char c))
-  wb.key (KeyEvent_new Key.Enter Mods.SHIFT)
+  wb.key (KeyEvent_new Key.Enter Mods_SHIFT)
   wb.key (KeyEvent_plain (Key.Char "2"))
   wb.event (Event.ModKey ModKey.RightShift true)
   wb.event (Event.ModKey ModKey.RightShift false)
   wb.key (KeyEvent_plain (Key.Char "3"))
   assert_eq wb.shell.chat_box.text "one\n2\n3"
   wb.event (Event.ModKey ModKey.RightShift true)
-  wb.event (Event.Key (KeyEvent_new (Key.Char "X") Mods.SHIFT))
+  wb.event (Event.Key (KeyEvent_new (Key.Char "X") Mods_SHIFT))
   wb.event (Event.ModKey ModKey.RightShift false)
   assert_eq wb.shell.chat_box.text "one\n2\n3X"
   wb.key (KeyEvent_plain (Key.Char " "))
@@ -8462,8 +8575,8 @@ test "the_at_list_takes_keys_and_clicks"
   wb.event (Event.Key (KeyEvent_plain (Key.Char "@")))
   wb.render surf
   mut r = (wb.chat.popup.as_ref.unwrap.0.item_rect 0).expect "drawn"
-  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (Point_new (r.x + 2) r.y), mods: Mods.NONE }))
-  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: (Point_new (r.x + 2) r.y), mods: Mods.NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (Point_new (r.x + 2) r.y), mods: Mods_NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: (Point_new (r.x + 2) r.y), mods: Mods_NONE }))
   assert (wb.shell.chat_box.attached.contains (tb_chat_box.Attach_Special "file"))
   remove_dir_all dir
 
@@ -8517,18 +8630,18 @@ test "copy_and_paste_in_the_ai_pane"
   wb.append_chat "\n## You\n\nhello there\n\n## Model\n\nthe answer text\n"
   wb.shell.focus = Focus.Chat
   wb.set_clipboard "pasted words"
-  wb.event (Event.Key (KeyEvent_new (Key.Char "v") Mods.CTRL))
+  wb.event (Event.Key (KeyEvent_new (Key.Char "v") Mods_CTRL))
   assert_eq wb.shell.chat_box.text "pasted words"
-  wb.event (Event.Key (KeyEvent_new (Key.Char "a") Mods.CTRL))
-  wb.event (Event.Key (KeyEvent_new (Key.Char "c") Mods.CTRL))
+  wb.event (Event.Key (KeyEvent_new (Key.Char "a") Mods_CTRL))
+  wb.event (Event.Key (KeyEvent_new (Key.Char "c") Mods_CTRL))
   assert_eq wb.clipboard "pasted words"
-  wb.event (Event.Key (KeyEvent_new (Key.Char "x") Mods.CTRL))
+  wb.event (Event.Key (KeyEvent_new (Key.Char "x") Mods_CTRL))
   assert wb.shell.chat_box.text.is_empty
   for c in "abcdef".rs_compat.str_chars
     wb.event (Event.Key (KeyEvent_plain (Key.Char c)))
-  wb.event (Event.Key (KeyEvent_new Key.Left Mods.SHIFT))
-  wb.event (Event.Key (KeyEvent_new Key.Left Mods.SHIFT))
-  wb.event (Event.Key (KeyEvent_new (Key.Char "c") Mods.CTRL))
+  wb.event (Event.Key (KeyEvent_new Key.Left Mods_SHIFT))
+  wb.event (Event.Key (KeyEvent_new Key.Left Mods_SHIFT))
+  wb.event (Event.Key (KeyEvent_new (Key.Char "c") Mods_CTRL))
   assert_eq wb.clipboard "ef"
   wb.event (Event.Key (KeyEvent_plain (Key.Char "Z")))
   assert_eq wb.shell.chat_box.text "abcdZ"
@@ -8538,11 +8651,11 @@ test "copy_and_paste_in_the_ai_pane"
   mut row = trunc_i32 ((text.lines.position (fn (l) = l.contains "the answer text")).expect "drawn")
   mut col = ((text.lines.nth (row as i64)).unwrap.rs_compat.str_chars.rs_compat.str_find "the answer").unwrap
   mut col = trunc_i32 (text.lines.nth (row as i64)).unwrap[0:col].rs_compat.str_chars.count
-  mut m = fn (kind, x) = Event.Mouse (MouseEvent { kind: kind, pos: (Point_new x row), mods: Mods.NONE })
+  mut m = fn (kind, x) = Event.Mouse (MouseEvent { kind: kind, pos: (Point_new x row), mods: Mods_NONE })
   wb.event (m (MouseKind.Down Button.Left) col)
   wb.event (m (MouseKind.Drag Button.Left) (col + 10))
   wb.event (m (MouseKind.Up Button.Left) (col + 10))
-  wb.event (Event.Key (KeyEvent_new (Key.Char "c") Mods.CTRL))
+  wb.event (Event.Key (KeyEvent_new (Key.Char "c") Mods_CTRL))
   assert_eq wb.clipboard "the answer"
   remove_dir_all dir
 
@@ -8556,21 +8669,21 @@ test "the_ai_box_selects_with_the_mouse_and_has_a_menu"
   wb.render surf
   mut r = wb.shell.chat_box.text_rect.get
   mut m = fn (wb_in:Workbench, kind, x:i32, mods) = wb.event (Event.Mouse (MouseEvent { kind: kind, pos: (Point_new (r.x + x) r.y), mods: mods }))
-  m wb (MouseKind.Down Button.Left) 6 Mods.NONE
+  m wb (MouseKind.Down Button.Left) 6 Mods_NONE
   assert_eq wb.shell.chat_box.cursor 6
-  m wb (MouseKind.Drag Button.Left) 10 Mods.NONE
-  m wb (MouseKind.Up Button.Left) 10 Mods.NONE
+  m wb (MouseKind.Drag Button.Left) 10 Mods_NONE
+  m wb (MouseKind.Up Button.Left) 10 Mods_NONE
   assert_eq wb.shell.chat_box.selection (Some (6, 10))
-  m wb (MouseKind.Down Button.Left) 16 Mods.SHIFT
-  m wb (MouseKind.Up Button.Left) 16 Mods.SHIFT
+  m wb (MouseKind.Down Button.Left) 16 Mods_SHIFT
+  m wb (MouseKind.Up Button.Left) 16 Mods_SHIFT
   assert_eq wb.shell.chat_box.selection (Some (6, 16))
   sleep (rs_compat.Duration_from_millis 450)
-  m wb (MouseKind.Down Button.Left) 1 Mods.NONE
-  m wb (MouseKind.Up Button.Left) 1 Mods.NONE
-  m wb (MouseKind.Down Button.Left) 1 Mods.NONE
-  m wb (MouseKind.Up Button.Left) 1 Mods.NONE
+  m wb (MouseKind.Down Button.Left) 1 Mods_NONE
+  m wb (MouseKind.Up Button.Left) 1 Mods_NONE
+  m wb (MouseKind.Down Button.Left) 1 Mods_NONE
+  m wb (MouseKind.Up Button.Left) 1 Mods_NONE
   assert_eq wb.shell.chat_box.selection (Some (0, 5))
-  m wb (MouseKind.Down Button.Right) 2 Mods.NONE
+  m wb (MouseKind.Down Button.Right) 2 Mods_NONE
   mut acts = (wb.status_menu.as_ref.map (fn (_, _, a) = a)).expect "a menu"
   assert_eq acts ["field:cut", "field:copy", "field:paste", "field:all"]
   wb.status_menu = None
@@ -8641,7 +8754,7 @@ test "what_the_ai_does_shows_and_the_person_can_look_away_and_back"
   wb.shell.focus = Focus.Chat
   wb.agent_focus = Focus.Editors
   wb.driver.cps = 0.0
-  wb.driver.queue.push_back (tb_agent.Step_Key (KeyEvent_new Key.End Mods.CTRL))
+  wb.driver.queue.push_back (tb_agent.Step_Key (KeyEvent_new Key.End Mods_CTRL))
   for c in "THE END".rs_compat.str_chars
     wb.driver.queue.push_back (tb_agent.Step_Char c)
   wb.driver.queue.push_back (tb_agent.Step_WaitText "never shows" (rs_compat.Duration_from_secs 300))
@@ -8654,7 +8767,7 @@ test "what_the_ai_does_shows_and_the_person_can_look_away_and_back"
   mut at = (wb.windows.rev.rs_compat.str_find (fn (w) = w.special.is_none)).unwrap.win.inner
   mut before = (wb.windows.rev.rs_compat.str_find (fn (w) = w.special.is_none)).unwrap.ed.scroll_y
   for _ in 0..10
-    wb.event (Event.Mouse (MouseEvent { kind: MouseKind.ScrollUp, pos: (Point_new (at.x + 5) (at.y + 3)), mods: Mods.NONE }))
+    wb.event (Event.Mouse (MouseEvent { kind: MouseKind.ScrollUp, pos: (Point_new (at.x + 5) (at.y + 3)), mods: Mods_NONE }))
   draw wb
   mut after = (wb.windows.rev.rs_compat.str_find (fn (w) = w.special.is_none)).unwrap.ed.scroll_y
   assert (after < before)
@@ -8664,7 +8777,7 @@ test "what_the_ai_does_shows_and_the_person_can_look_away_and_back"
   draw wb
   assert_eq (wb.windows.rev.rs_compat.str_find (fn (w) = w.special.is_none)).unwrap.ed.scroll_y after
   mut back = wb.ai_back_rect.expect "Back to AI shows"
-  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (Point_new (back.x + 2) (back.y + 1)), mods: Mods.NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (Point_new (back.x + 2) (back.y + 1)), mods: Mods_NONE }))
   draw wb
   assert (not wb.ai_view_left and wb.ai_back_rect.is_none)
   assert ((wb.windows.rev.rs_compat.str_find (fn (w) = w.special.is_none)).unwrap.ed.scroll_y > 100)
@@ -8700,21 +8813,21 @@ test "a_trackpad_scroll_follows_the_fingers_and_glides_once_they_lift"
   mut y = fn (wb:Workbench) = wb.windows.last.unwrap.ed.scroll_y
   wb.event (Event.ScrollTouch true)
   for _ in 0..12
-    wb.event (Event.Mouse (MouseEvent { kind: MouseKind.ScrollDown, pos: p, mods: Mods.NONE }))
+    wb.event (Event.Mouse (MouseEvent { kind: MouseKind.ScrollDown, pos: p, mods: Mods_NONE }))
   assert_eq (y wb) 12
   mut t0 = rs_compat.now
   for k in 1..=40
     wb.tick (t0 + rs_compat.Duration_from_millis (16 * k))
   assert_eq (y wb) 12
-  wb.event (Event.Mouse (MouseEvent { kind: MouseKind.ScrollDown, pos: p, mods: Mods.NONE }))
-  wb.event (Event.Mouse (MouseEvent { kind: MouseKind.ScrollDown, pos: p, mods: Mods.NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: MouseKind.ScrollDown, pos: p, mods: Mods_NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: MouseKind.ScrollDown, pos: p, mods: Mods_NONE }))
   wb.event (Event.ScrollTouch false)
   mut t0 = rs_compat.now
   for k in 1..=300
     wb.tick (t0 + rs_compat.Duration_from_millis (16 * k))
   assert (y wb > 20)
   assert (not wb.windows.last.unwrap.ed.gliding)
-  wb.event (Event.Mouse (MouseEvent { kind: MouseKind.ScrollDown, pos: p, mods: Mods.NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: MouseKind.ScrollDown, pos: p, mods: Mods_NONE }))
   remove_dir_all dir
 
 test "the_ai_box_edits_by_words_lines_and_undoes"
@@ -8762,14 +8875,14 @@ test "the_ai_box_selects_words_lines_paragraphs_and_drags_by_them"
   mut at = fn (col:i32, row:i32) = Point_new (r.x + col) (r.y + row)
   mut click = fn (wb_in:Workbench, p:Point)
     mut wb = wb_in
-    wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: p, mods: Mods.NONE }))
-    wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: p, mods: Mods.NONE }))
+    wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: p, mods: Mods_NONE }))
+    wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: p, mods: Mods_NONE }))
   mut sel = fn (wb:Workbench) = (wb.shell.chat_box.selection.map (fn (a, b) = wb.shell.chat_box.text[a:b])).unwrap_or_default
   click wb (at 7 0)
-  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (at 7 0), mods: Mods.NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (at 7 0), mods: Mods_NONE }))
   assert_eq (sel wb) "game"
-  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Drag Button.Left), pos: (at 1 1), mods: Mods.NONE }))
-  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: (at 1 1), mods: Mods.NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Drag Button.Left), pos: (at 1 1), mods: Mods_NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: (at 1 1), mods: Mods_NONE }))
   assert_eq (sel wb) "game\nwith"
   wb.chat.last_press = None
   click wb (at 2 1)
@@ -8782,7 +8895,7 @@ test "the_ai_box_selects_words_lines_paragraphs_and_drags_by_them"
   mut cell = (surf.get (r.x + 2) (r.y + 1)).unwrap.style
   mut plain = (surf.get (r.x + 2) (r.y + 3)).unwrap.style
   assert_eq (cell.fg, cell.bg) (plain.bg, plain.fg)
-  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Right), pos: (Point_new r.right r.y), mods: Mods.NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Right), pos: (Point_new r.right r.y), mods: Mods_NONE }))
   assert wb.status_menu.is_some
   remove_dir_all dir
 
@@ -8900,7 +9013,7 @@ test "the_wheel_glides_on_more_in_a_long_file"
     mut at = wb.windows.last.unwrap.win.inner
     mut p = Point_new (at.x + 10) (at.y + 5)
     for _ in 0..5
-      wb.event (Event.Mouse (MouseEvent { kind: MouseKind.ScrollDown, pos: p, mods: Mods.NONE }))
+      wb.event (Event.Mouse (MouseEvent { kind: MouseKind.ScrollDown, pos: p, mods: Mods_NONE }))
     mut turned = wb.windows.last.unwrap.ed.scroll_y
     mut t0 = rs_compat.now
     for k in 1..=300
@@ -8926,8 +9039,8 @@ test "the_lock_keeps_the_ide_from_the_person_until_they_click_it"
   assert (not (text.contains "x"))
   mut click = fn (wb_in:Workbench, p:Point)
     mut wb = wb_in
-    wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: p, mods: Mods.NONE }))
-    wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: p, mods: Mods.NONE }))
+    wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: p, mods: Mods_NONE }))
+    wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: p, mods: Mods_NONE }))
   click wb (Point_new (lock.x + 2) (lock.y + 1))
   assert wb.driver.paused
   for c in "hi".rs_compat.str_chars
@@ -8970,7 +9083,7 @@ test "selecting_in_the_chat_log_stays_where_the_mouse_is"
     mut i = (l.rs_compat.str_find s).unwrap
     Point_new (trunc_i32 l[0:i].rs_compat.str_chars.count) (trunc_i32 y)
   (a, b) = (find "alpha", find "epsilon")
-  mut m = fn (wb_in:Workbench, kind, p:Point) = wb.event (Event.Mouse (MouseEvent { kind: kind, pos: p, mods: Mods.NONE }))
+  mut m = fn (wb_in:Workbench, kind, p:Point) = wb.event (Event.Mouse (MouseEvent { kind: kind, pos: p, mods: Mods_NONE }))
   m wb (MouseKind.Down Button.Left) a
   m wb (MouseKind.Drag Button.Left) (Point_new (a.x + 3) a.y)
   m wb (MouseKind.Drag Button.Left) (Point_new (b.x + 7) b.y)
@@ -9025,25 +9138,25 @@ test "up_down_and_pages_through_the_conversation"
   wb.render surf
   wb.shell.chat_box.insert "draft"
   mut key = fn (wb_in:Workbench, k:Key, m:Mods) = wb.event (Event.Key (KeyEvent_new k m))
-  key wb Key.Up Mods.NONE
+  key wb Key.Up Mods_NONE
   assert_eq wb.shell.chat_box.text "second question"
-  key wb Key.Up Mods.NONE
+  key wb Key.Up Mods_NONE
   assert_eq wb.shell.chat_box.text "first question"
-  key wb Key.Down Mods.NONE
+  key wb Key.Down Mods_NONE
   assert_eq wb.shell.chat_box.text "second question"
-  key wb Key.Down Mods.NONE
+  key wb Key.Down Mods_NONE
   assert_eq wb.shell.chat_box.text "draft"
   mut scroll = fn (wb:Workbench) = (wb.windows.rs_compat.str_find (fn (w) = w.special == Some "chat")).unwrap.ed.scroll_y
-  key wb Key.End Mods.CTRL
+  key wb Key.End Mods_CTRL
   mut at_end = scroll wb
   assert (at_end > 0)
-  key wb Key.PageUp Mods.NONE
+  key wb Key.PageUp Mods_NONE
   assert (scroll wb < at_end)
-  key wb Key.PageDown Mods.NONE
+  key wb Key.PageDown Mods_NONE
   assert_eq (scroll wb) at_end
-  key wb Key.Home Mods.CTRL
+  key wb Key.Home Mods_CTRL
   assert_eq (scroll wb) 0
-  key wb Key.End Mods.CTRL
+  key wb Key.End Mods_CTRL
   assert_eq (scroll wb) at_end
   remove_dir_all dir
 
@@ -9249,14 +9362,14 @@ test "the_chat_follows_the_ai_until_the_person_scrolls_up"
     assert_eq y last
   mut r = wb.chat_part_rect.unwrap
   for _ in 0..5
-    wb.event (Event.Mouse (MouseEvent { kind: MouseKind.ScrollUp, pos: (Point_new (r.x + 5) (r.y + 5)), mods: Mods.NONE }))
+    wb.event (Event.Mouse (MouseEvent { kind: MouseKind.ScrollUp, pos: (Point_new (r.x + 5) (r.y + 5)), mods: Mods_NONE }))
   wb.render surf
   (kept, _) = chat wb
   answer wb 5
   (y, last) = chat wb
   assert ((y == kept) and (y < last))
   for _ in 0..40
-    wb.event (Event.Mouse (MouseEvent { kind: MouseKind.ScrollDown, pos: (Point_new (r.x + 5) (r.y + 5)), mods: Mods.NONE }))
+    wb.event (Event.Mouse (MouseEvent { kind: MouseKind.ScrollDown, pos: (Point_new (r.x + 5) (r.y + 5)), mods: Mods_NONE }))
   wb.render surf
   answer wb 6
   (y, last) = chat wb
@@ -9551,7 +9664,7 @@ test "a_tooltip_made_a_window_keeps_its_colours"
   mut tip: Array[String] = lines.map (fn (l) = dump surf l)
   mut tr = wb.tip.drawn.get.unwrap
   mut at = Point_new (tr.x + 2) (tr.bottom - 1)
-  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: at, mods: Mods.NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: at, mods: Mods_NONE }))
   wait_until wb "the page" (fn (wb) = not wb.preview_busy)
   wb.render surf
   assert wb.windows.last.unwrap.ed.tip_look
@@ -9570,7 +9683,7 @@ test "a_hover_tip_becomes_a_window_that_goes_back_and_forward"
   wb.render surf
   mut tr = wb.tip.drawn.get.unwrap
   mut at = Point_new (tr.x + 2) (tr.bottom - 1)
-  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: at, mods: Mods.NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: at, mods: Mods_NONE }))
   mut w = wb.windows.last.unwrap
   assert_eq w.win.title "PathBuf"
   assert (w.win.closable and not w.win.zoomed)
@@ -9610,12 +9723,12 @@ test "a_hover_tip_becomes_a_window_that_goes_back_and_forward"
   mut x = line.rs_compat.str_chars.take_while (fn (_) = true)
   mut col = trunc_i32 ((x.rs_compat.str_find "Back►").map (fn (b) = line[0:b].rs_compat.str_chars.count)).unwrap
   mut at = Point_new (col + 1) (trunc_i32 y)
-  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: at, mods: Mods.NONE }))
-  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: at, mods: Mods.NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: at, mods: Mods_NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: at, mods: Mods_NONE }))
   assert_eq wb.windows.last.unwrap.win.title "PathBuf"
   mut r = wb.windows.last.unwrap.win.rect
-  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (Point_new (r.x + 3) r.y), mods: Mods.NONE }))
-  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: (Point_new (r.x + 3) r.y), mods: Mods.NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (Point_new (r.x + 3) r.y), mods: Mods_NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: (Point_new (r.x + 3) r.y), mods: Mods_NONE }))
   wb.tick rs_compat.now
   assert (not (wb.windows.any (fn (w) = w.win.id == id)))
   assert (not (wb.docwins.nav.contains_key id))
@@ -9624,7 +9737,7 @@ test "a_hover_tip_becomes_a_window_that_goes_back_and_forward"
   mut r = wb.windows.last.unwrap.win.rect
   mut away = Point_new (rs_compat.if_else (r.x > (d.x + 2)) (d.x + 1) (r.right + 1)) (d.bottom - 2)
   assert (not (r.contains away))
-  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: away, mods: Mods.NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: away, mods: Mods_NONE }))
   assert (not (wb.windows.any (fn (w) = w.win.title == "Again")))
   wb.open_doc_window "Again" "# Again\n\nwords\n" (Rect_new (d.x + 40) (d.y + 2) 10 1)
   wb.shell.focus = Focus.Editors
@@ -9691,8 +9804,8 @@ test "typing_in_the_ai_box_shows"
     wb.tick rs_compat.now
     mut f = (wb.chat_part_rect.map (fn (r) = (wb.chat_layout r).field)).unwrap
     mut p = Point_new (f.x + 2) f.y
-    wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: p, mods: Mods.NONE }))
-    wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: p, mods: Mods.NONE }))
+    wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: p, mods: Mods_NONE }))
+    wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: p, mods: Mods_NONE }))
     for c in "hello there".rs_compat.str_chars
       wb.event (Event.Key (KeyEvent_plain (Key.Char c)))
       wb.tick rs_compat.now
@@ -9714,8 +9827,8 @@ test "the_debugger_can_be_looked_at_but_not_changed_while_the_ai_works"
   assert wb.ai_working
   mut click = fn (wb_in:Workbench, p:Point)
     mut wb = wb_in
-    wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: p, mods: Mods.NONE }))
-    wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: p, mods: Mods.NONE }))
+    wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: p, mods: Mods_NONE }))
+    wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: p, mods: Mods_NONE }))
   mut a = wb.shell.debug_view.area
   mut row = (wb.shell.debug_view.rows.position (fn (r) = r.text == "music.row")).unwrap
   mut y = (a.y + (trunc_i32 row)) - (trunc_i32 wb.shell.debug_view.scroll)
@@ -9788,8 +9901,8 @@ test "watchpoints_show_as_cyan_dots_and_delete"
   mut a = wb.shell.debug_view.area
   for row in 0..4
     mut p = Point_new (a.x + 4) (a.y + row)
-    wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: p, mods: Mods.NONE }))
-    wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: p, mods: Mods.NONE }))
+    wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: p, mods: Mods_NONE }))
+    wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: p, mods: Mods_NONE }))
     wb.tick rs_compat.now
     wb.render surf
   wb.shell.focus = Focus.View Tab.Debug
@@ -9810,8 +9923,8 @@ test "clicking_the_margin_dot_column_toggles_a_breakpoint"
   mut a = wb.windows.last.unwrap.ed.area
   mut click = fn (wb_in:Workbench, p:Point)
     mut wb = wb_in
-    wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: p, mods: Mods.NONE }))
-    wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: p, mods: Mods.NONE }))
+    wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: p, mods: Mods_NONE }))
+    wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: p, mods: Mods_NONE }))
     wb.tick rs_compat.now
   click wb (Point_new a.x (a.y + 1))
   mut f = Workbench_canon (dir.join "m.c")
@@ -9885,7 +9998,7 @@ test "a_tooltip_stays_where_it_showed"
   wb.render surf
   mut first = wb.tip.drawn.get.unwrap
   for x in [12, 20, 30]
-    wb.event (Event.Mouse (MouseEvent { kind: MouseKind.Moved, pos: (Point_new x 9), mods: Mods.NONE }))
+    wb.event (Event.Mouse (MouseEvent { kind: MouseKind.Moved, pos: (Point_new x 9), mods: Mods_NONE }))
     wb.render surf
     if wb.tip.shown.is_some
       assert_eq wb.tip.drawn.get.unwrap first
@@ -9933,7 +10046,7 @@ test "tooltips_linger_and_their_links_work"
   wb.tip.links = [[(8, 13, "https://example.invalid/guide")]]
   mut surf = Surface_new 100 40
   wb.render surf
-  wb.event (Event.Mouse (MouseEvent { kind: MouseKind.Moved, pos: (Point_new 40 20), mods: Mods.NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: MouseKind.Moved, pos: (Point_new 40 20), mods: Mods_NONE }))
   wb.tick (rs_compat.now + rs_compat.Duration_from_millis 200)
   assert wb.tip.shown.is_some
   wb.tick (rs_compat.now + rs_compat.Duration_from_millis 700)
@@ -10035,11 +10148,11 @@ test "scrolling_sideways"
   wb.render surf
   mut inner = wb.windows.last.unwrap.win.inner
   mut at = Point_new (inner.x + 10) (inner.y + 1)
-  wb.event (Event.Mouse (MouseEvent { kind: MouseKind.ScrollRight, pos: at, mods: Mods.NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: MouseKind.ScrollRight, pos: at, mods: Mods_NONE }))
   assert_eq wb.windows.last.unwrap.ed.scroll_x 3
-  wb.event (Event.Mouse (MouseEvent { kind: MouseKind.ScrollDown, pos: at, mods: Mods.SHIFT }))
+  wb.event (Event.Mouse (MouseEvent { kind: MouseKind.ScrollDown, pos: at, mods: Mods_SHIFT }))
   assert_eq wb.windows.last.unwrap.ed.scroll_x 9
-  wb.event (Event.Mouse (MouseEvent { kind: MouseKind.ScrollLeft, pos: at, mods: Mods.NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: MouseKind.ScrollLeft, pos: at, mods: Mods_NONE }))
   assert_eq wb.windows.last.unwrap.ed.scroll_x 6
   wb.render surf
   assert_eq wb.windows.last.unwrap.ed.scroll_x 6
@@ -10052,7 +10165,7 @@ test "hovering_a_right_click_menu_moves_its_highlight"
   mut surf = Surface_new 120 36
   wb.render surf
   mut r = (wb.ex.menu.as_ref.and_then (fn (m) = m.popup.item_rect 2)).expect "the menu"
-  wb.event (Event.Mouse (MouseEvent { kind: MouseKind.Moved, pos: (Point_new (r.x + 2) r.y), mods: Mods.NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: MouseKind.Moved, pos: (Point_new (r.x + 2) r.y), mods: Mods_NONE }))
   assert_eq (wb.ex.menu.as_ref.map (fn (m) = m.popup.sel)) (Some 2)
   remove_dir_all dir
 
@@ -10064,7 +10177,7 @@ test "tooltips_name_icons_and_show_cut_names_whole"
   wb.render surf
   mut rest = fn (wb_in:Workbench, p:Point)
     mut wb = wb_in
-    wb.event (Event.Mouse (MouseEvent { kind: MouseKind.Moved, pos: p, mods: Mods.NONE }))
+    wb.event (Event.Mouse (MouseEvent { kind: MouseKind.Moved, pos: p, mods: Mods_NONE }))
     wb.tick (rs_compat.now + rs_compat.Duration_from_millis 700)
     wb.tip.shown.as_ref.map (fn (_, t) = t)
   mut b = ((wb.tree.find_target "explorer.new_file").map (fn (n) = n.rect)).expect "the button"
@@ -10078,7 +10191,7 @@ test "tooltips_name_icons_and_show_cut_names_whole"
   wb.render surf
   assert (surf.to_text.contains "rw-r--r--")
   mut tr = wb.tip.drawn.get.expect "drawn"
-  wb.event (Event.Mouse (MouseEvent { kind: MouseKind.Moved, pos: (Point_new (tr.x + 1) tr.y), mods: Mods.NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: MouseKind.Moved, pos: (Point_new (tr.x + 1) tr.y), mods: Mods_NONE }))
   wb.tick (rs_compat.now + rs_compat.Duration_from_millis 900)
   assert wb.tip.shown.is_some
   keys wb ["Down"]
@@ -10186,7 +10299,7 @@ test "split_editor_shows_one_file_twice_or_two_side_by_side"
   mut (dir, wb) = project "split"
   wb.goto_file (dir.join "src/main.rs") None 0
   wb.windows.retain (fn (w) = w.dock.is_some or w.ed.doc.path.is_some)
-  wb.key (KeyEvent_new (Key.Char "\\") Mods.CTRL)
+  wb.key (KeyEvent_new (Key.Char "\\") Mods_CTRL)
   wb.tick rs_compat.now
   mut views: Array[usize] = (0..wb.windows.length).filter (fn (i) = wb.windows[i].ed.doc.title == "main.rs")
   assert_eq views.length 2
@@ -10238,19 +10351,19 @@ test "editor_groups_split_resize_take_tabs_and_close"
   mut tabs_in = fn (wb:Workbench, row:Rect) = (wb.shell.editor_tab_rects.filter (fn (t) = t.1.y == row.y)).count
   assert_eq (tabs_in wb rows[0].1, tabs_in wb rows[1].1) (2, 1)
   mut edge = Point_new (rs[0].x + 20) (rs[0].bottom - 1)
-  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: edge, mods: Mods.NONE }))
-  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Drag Button.Left), pos: (Point_new edge.x (edge.y + 4)), mods: Mods.NONE }))
-  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: (Point_new edge.x (edge.y + 4)), mods: Mods.NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: edge, mods: Mods_NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Drag Button.Left), pos: (Point_new edge.x (edge.y + 4)), mods: Mods_NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: (Point_new edge.x (edge.y + 4)), mods: Mods_NONE }))
   assert_eq wb.groups.rects[0].1.h (rs[0].h + 4)
   wb.render surf
   mut main_id = (wb.windows.rs_compat.str_find (fn (w) = w.ed.doc.title == "main.rs")).unwrap.win.id
   mut tab = (wb.shell.editor_tab_rects.rs_compat.str_find (fn (t) = t.0 == main_id)).unwrap.1
   mut lower = wb.groups.rects[1]
   mut into = Point_new (lower.1.x + (lower.1.w / 2)) (lower.1.y + 2)
-  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (Point_new (tab.x + 1) tab.y), mods: Mods.NONE }))
-  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Drag Button.Left), pos: into, mods: Mods.NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (Point_new (tab.x + 1) tab.y), mods: Mods_NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Drag Button.Left), pos: into, mods: Mods_NONE }))
   wb.render surf
-  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: into, mods: Mods.NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: into, mods: Mods_NONE }))
   assert_eq (wb.groups.of.get main_id) (Some lower.0)
   keys wb ["Ctrl+1"]
   assert_eq wb.groups.active wb.groups.rects[0].0
@@ -10293,12 +10406,12 @@ test "the_wheel_and_the_minimap_scroll_without_jumping_back"
   mut i = wb.editor_index.unwrap
   mut mr = wb.windows[i].ed.minimap_rect.expect "a minimap in a wide editor"
   mut inner = wb.windows[i].win.inner
-  mut wheel = MouseEvent { kind: MouseKind.ScrollDown, pos: (Point_new (inner.x + 5) (inner.y + 5)), mods: Mods.NONE }
+  mut wheel = MouseEvent { kind: MouseKind.ScrollDown, pos: (Point_new (inner.x + 5) (inner.y + 5)), mods: Mods_NONE }
   wb.dispatch (Event.Mouse wheel)
   wb.render surf
   mut i = wb.editor_index.unwrap
   assert_eq wb.windows[i].ed.scroll_y 3
-  mut click = fn (kind) = Event.Mouse (MouseEvent { kind: kind, pos: (Point_new (mr.x + 2) (mr.bottom - 1)), mods: Mods.NONE })
+  mut click = fn (kind) = Event.Mouse (MouseEvent { kind: kind, pos: (Point_new (mr.x + 2) (mr.bottom - 1)), mods: Mods_NONE })
   wb.dispatch (click (MouseKind.Down Button.Left))
   wb.dispatch (click (MouseKind.Up Button.Left))
   wb.render surf
@@ -10466,8 +10579,8 @@ test "code_lenses_show_after_their_lines_and_run"
   assert (row.contains "▶ Run | 2 references")
   mut y = trunc_i32 (t.lines.position (fn (l) = l.contains "fn main() {")).unwrap
   mut x = trunc_i32 ((row.rs_compat.str_chars.windows 4).position (fn (w) = w == "2 re")).unwrap
-  wb.dispatch (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (Point_new (x + 1) y), mods: Mods.NONE }))
-  wb.dispatch (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: (Point_new (x + 1) y), mods: Mods.NONE }))
+  wb.dispatch (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (Point_new (x + 1) y), mods: Mods_NONE }))
+  wb.dispatch (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: (Point_new (x + 1) y), mods: Mods_NONE }))
   wait_until wb "the references" (fn (wb) = wb.shell.search.query.text.contains "2 references")
   wb.windows[0].ed.lens_click = Some (1, 0)
   wait_until wb "the command's edit" (fn (wb) = wb.windows.any (fn (w) = w.ed.doc.rope.contains "// applied"))
@@ -10589,7 +10702,7 @@ test "language_server_diagnostics_completion_definition_hover"
   mut ed = wb.windows.last.unwrap.ed
   mut x = ((area.x..area.right).rs_compat.str_find (fn (x) = (ed.char_at (Point_new x (area.y + 2))).map (fn (c) = ed.doc.char_to_line_byte c) == Some (2, (col as i64) + 1))).unwrap
   mut at = Point_new x (area.y + 2)
-  wb.event (Event.Mouse (MouseEvent { kind: MouseKind.Moved, pos: at, mods: Mods.NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: MouseKind.Moved, pos: at, mods: Mods_NONE }))
   wb.tick (rs_compat.now + rs_compat.Duration_from_millis 700)
   mut start = rs_compat.now
   while not (wb.tip.shown.as_ref.is_some_and (fn (_, t) = t.contains "fake hover"))
@@ -11052,8 +11165,8 @@ test "explorer_clicks_preview_files_like_vscode"
     mut a = wb.shell.explorer.list.area
     mut y = a.y + (trunc_i32 (i - wb.shell.explorer.list.scroll))
     mut p = Point_new (a.x + 3) y
-    wb.dispatch (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: p, mods: Mods.NONE }))
-    wb.dispatch (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: p, mods: Mods.NONE }))
+    wb.dispatch (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: p, mods: Mods_NONE }))
+    wb.dispatch (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: p, mods: Mods_NONE }))
   wait_until wb "files listed" (fn (wb) = wb.shell.explorer.list.rows.any (fn (r) = r.text.ends_with "notes.md"))
   mut i = rows wb "notes.md"
   click wb i
@@ -11181,12 +11294,12 @@ test "resizing_keeps_the_explorer_still"
   mut edge = l.left.unwrap.right - 1
   mut y = 10
   mut seen = []
-  wb.dispatch (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (Point_new edge y), mods: Mods.NONE }))
+  wb.dispatch (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (Point_new edge y), mods: Mods_NONE }))
   for dx in 1..12
-    wb.dispatch (Event.Mouse (MouseEvent { kind: (MouseKind.Drag Button.Left), pos: (Point_new (edge + dx) y), mods: Mods.NONE }))
+    wb.dispatch (Event.Mouse (MouseEvent { kind: (MouseKind.Drag Button.Left), pos: (Point_new (edge + dx) y), mods: Mods_NONE }))
     wb.render surf
     seen.push (wb.layout.left.unwrap.w, first wb, ((surf.to_text.lines.nth 3) ?? "").rs_compat.str_chars.take 40)
-  wb.dispatch (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: (Point_new (edge + 11) y), mods: Mods.NONE }))
+  wb.dispatch (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: (Point_new (edge + 11) y), mods: Mods_NONE }))
   for w in (90..120).rev.step_by 3
     wb.dispatch (Event.Resize w 36)
     wb.render surf
@@ -11219,13 +11332,13 @@ test "tab_menu_closes_others_pins_and_reopens"
   wb.tab_target = Some f0
   wb.run_command "tab.pin"
   (_, r1) = tab wb "f1.txt"
-  wb.dispatch (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Right), pos: (Point_new (r1.x + 1) r1.y), mods: Mods.NONE }))
+  wb.dispatch (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Right), pos: (Point_new (r1.x + 1) r1.y), mods: Mods_NONE }))
   mut cmds = (wb.ed_menu.as_ref.map (fn (m) = m.2)).expect "the tab's menu"
   assert (cmds.contains "tab.close_others" and cmds.contains "tab.pin")
   mut i = (cmds.position (fn (c) = c == "tab.close_others")).unwrap
   mut r = (wb.ed_menu.as_ref.unwrap.0.item_rect i).unwrap
-  wb.dispatch (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (Point_new (r.x + 1) r.y), mods: Mods.NONE }))
-  wb.dispatch (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: (Point_new (r.x + 1) r.y), mods: Mods.NONE }))
+  wb.dispatch (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (Point_new (r.x + 1) r.y), mods: Mods_NONE }))
+  wb.dispatch (Event.Mouse (MouseEvent { kind: (MouseKind.Up Button.Left), pos: (Point_new (r.x + 1) r.y), mods: Mods_NONE }))
   assert_eq (open wb) ["f0.txt", "f1.txt"]
   wb.render surf
   assert_eq (wb.group_windows wb.groups.active)[0] f0
@@ -11233,7 +11346,7 @@ test "tab_menu_closes_others_pins_and_reopens"
   assert_eq (open wb).length 3
   wb.render surf
   (_, r1) = tab wb "f1.txt"
-  wb.dispatch (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Middle), pos: (Point_new (r1.x + 1) r1.y), mods: Mods.NONE }))
+  wb.dispatch (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Middle), pos: (Point_new (r1.x + 1) r1.y), mods: Mods_NONE }))
   assert (not ((open wb).contains "f1.txt"))
   mut before = wb.windows[wb.editor_index.unwrap].win.id
   keys wb ["Ctrl+PgDn"]
@@ -11291,7 +11404,7 @@ test "too_many_tabs_overflow_into_a_list"
   mut front = wb.windows[wb.editor_index.unwrap].win.id
   assert (wb.shell.editor_tab_rects.any (fn (t) = t.0 == front))
   assert (surf.to_text.contains "▼ $n")
-  wb.dispatch (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (Point_new r.x r.y), mods: Mods.NONE }))
+  wb.dispatch (Event.Mouse (MouseEvent { kind: (MouseKind.Down Button.Left), pos: (Point_new r.x r.y), mods: Mods_NONE }))
   assert wb.shell.tab_menu.is_some
   assert_eq wb.shell.tab_menu.as_ref.unwrap.1.length n
   keys wb ["Home", "Enter"]

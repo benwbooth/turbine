@@ -473,21 +473,36 @@ def Workbench_layout_crumbs inout self:Workbench borrow l:Layout -> ()
     Some ->
       mut p = _m16.unwrap
       mut root = self.shell.explorer.root
-      mut p = Workbench_canon p
-      mut rel = (p.rs_compat.str_strip_prefix root).ok
-      mut dir = rs_compat.if_else rel.is_some root (Path "/")
-      if rel.is_some
-        items.push ((root.file_name.map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_else (fn () = "/"), Crumb.Folder root)
-      mut parts: Array[String] = ((rel ?? p).map (fn (c) = c.to_string_lossy.into_owned)).filter (fn (c) = c != "/")
-      for _for17 in parts.enumerate
-        mut k = _for17.0
-        mut part = _for17.1
-        dir.push part
-        if (k + 1) == parts.length
+      mut rel_s = p
+      mut dir = ""
+      if not root.is_empty and (p.starts_with root) and p.length > root.length
+        rel_s = p[root.length:]
+        if rel_s.starts_with "/"
+          rel_s = rel_s[1:]
+        dir = root
+        mut rbase = root
+        sl = rs_compat.str_rfind root "/"
+        if sl.is_some and (sl.unwrap + 1) < root.length
+          rbase = root[(sl.unwrap + 1):]
+        items.push (rbase, Crumb.Folder root)
+      raw_parts = rel_s.split "/"
+      mut parts: Array[String] = []
+      for rp in raw_parts
+        if not rp.is_empty
+          parts.push rp
+      mut pk: i64 = 0
+      while pk < parts.length
+        part = parts[pk]
+        if dir.is_empty
+          dir = "/$part"
+        else
+          dir = "$dir/$part"
+        if (pk + 1) == parts.length
           mut icon = rs_compat.if_else icons "${file_icon part} " ""
           items.push ("$icon$part", Crumb.File)
         else
           items.push (part, Crumb.Folder dir)
+        pk += 1
     None ->
       if w.special.is_some
         items.push (w.win.title, Crumb.File)
@@ -708,8 +723,8 @@ def Workbench_palette_key inout self:Workbench borrow k:KeyEvent -> ()
         p.refilter
 
 def Workbench_update_problems inout self:Workbench -> ()
-  mut rows = []
-  mut at = []
+  mut rows: Array[Row] = []
+  mut at: Array[Option[(Path, usize, usize)]] = []
   mut (errors, warnings) = (0, 0)
   mut icon = fn (sev:u8) = match_expr sev
   mut files: Array[(String, Path, Array[(u8, String, usize, usize)])] = []

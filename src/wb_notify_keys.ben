@@ -366,6 +366,8 @@ def Workbench_default_chords_apply borrow self:Workbench -> bool
 def Workbench_chord_key inout self:Workbench borrow k:KeyEvent -> bool
   if self.chord_off
     return false
+  if self.chord_wait.is_none and not k.mods.ctrl and not k.mods.alt and not k.mods.meta
+    return false
   mut defaults = self.default_chords_apply
   if (self.user_keys.is_empty and not defaults) and self.chord_wait.is_none
     return false
@@ -373,8 +375,17 @@ def Workbench_chord_key inout self:Workbench borrow k:KeyEvent -> bool
   mut seq = (self.chord_wait.take.map (fn (w) = w.0)).unwrap_or_default
   mut waiting = not seq.is_empty
   seq.push k
-  mut longer = table.any (fn (s, _) = (s.length > seq.length) and starts s seq)
-  mut exact = (table.rev.rs_compat.str_find (fn (s, _) = (s.length == seq.length) and starts s seq)).map (fn (_, c) = c)
+  mut longer = false
+  mut exact: Option[String] = None
+  mut ti: i64 = table.length - 1
+  while ti >= 0
+    row = table[ti]
+    if starts row.0 seq
+      if row.0.length > seq.length
+        longer = true
+      elif row.0.length == seq.length and exact.is_none
+        exact = Some row.1
+    ti -= 1
   if longer
     self.chord_wait = Some (seq, rs_compat.now)
     self.message = Some ("(${seq_name seq}) was pressed. Waiting for the next key of the chord…", rs_compat.now)

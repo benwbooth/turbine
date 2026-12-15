@@ -1,6 +1,7 @@
 ## Auto-ported from extras.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
 import rs_compat
 import tb_xtree
+from tb_xtree import XTreeOut
 import tb_filekind
 import tb_dock
 from tb_dock import *
@@ -123,26 +124,28 @@ def Workbench_open_file_manager inout self:Workbench -> ()
   mut id = w.win.id
   self.xtrees.insert id (tb_xtree.XTree_new root)
 
-def Workbench_xtree_out inout self:Workbench id:u32 out:Out -> ()
+def Workbench_xtree_out inout self:Workbench id:u32 out:XTreeOut -> ()
   _m5 = out
   match _m5
-    Out.None ->
-      0
-    Out.Close ->
+    XTreeOut.None ->
+      ()
+    XTreeOut.Close ->
       self.xtrees.remove id
       if let Some(i) = self.windows.position (fn (w) = w.win.id == id)
         self.windows.remove i
         self.renumber
-    Out.Edit(p) -> self.goto_file p None 0
-    Out.Open(p) ->
+    XTreeOut.Edit(p) ->
+      self.goto_file p None 0
+    XTreeOut.Open(p) ->
       if let Err(e) = tb_filekind.open_outside p
         self.say "Can't open ${p.display}: $e"
-    Out.Execute(p) ->
+    XTreeOut.Execute(p) ->
       (dir, cmd) = rs_compat.if_else (turbine_host_fs_is_dir p) (p, "") ((p.parent.map Path_to_path_buf).unwrap_or_default, "${turbine_services_build_sh_quote p.display}\n")
       self.new_terminal []
       if let Some(t) = self.windows.last_mut.and_then (fn (w) = w.term.as_mut)
         t.paste "cd ${turbine_services_build_sh_quote dir.display}\n$cmd"
-    Out.Say(m) -> self.say m
+    XTreeOut.Say(m) -> self.say m
+    _ -> ()
 
 def Workbench_extras_command inout self:Workbench borrow cmd:String -> bool
   _m6 = cmd
@@ -203,8 +206,8 @@ def Workbench_extras_dialog inout self:Workbench d:Dialog borrow b:String -> boo
 /// A number as the calculator shows it: decimal, and hex and binary for
 /// whole numbers.
 def show_number v:f64 -> String
-  if (v.fract == 0.0) and (v.abs < 1e15)
-    mut n = v as i64
+  if (v.fract == 0.0) and (v.abs < 1.0e15)
+    mut n = trunc_i64 v
     if n >= 0
       "$n  0x$n  0b$n"
     else

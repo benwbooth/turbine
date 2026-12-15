@@ -127,7 +127,7 @@ pub enum Sort
   Size
 
 /// What the file manager wants the editor to do.
-pub enum Out
+pub enum XTreeOut
   None
   Edit(Path)
   View(Path)
@@ -392,7 +392,7 @@ def XTree_select_dir inout self:XTree i:usize -> ()
   if (self.show != Show.Dir) and not self.in_files
     self.show = Show.Dir
 
-def XTree_key inout self:XTree borrow k:KeyEvent -> Out
+def XTree_key inout self:XTree borrow k:KeyEvent -> XTreeOut
   if self.ask.is_some
     return self.ask_key k
   self.message.clear
@@ -406,10 +406,10 @@ def XTree_key inout self:XTree borrow k:KeyEvent -> Out
     Key.Esc ->
       if self.in_files
         self.in_files = false
-    Key.Esc -> return Out.Close
+    Key.Esc -> return XTreeOut.Close
     Key.Char("q") ->
       if plain
-        return Out.Close
+        return XTreeOut.Close
     Key.Enter ->
       if not self.in_files
         self.in_files = true
@@ -450,7 +450,7 @@ def XTree_key inout self:XTree borrow k:KeyEvent -> Out
         match_expr k.key
     _ ->
       0
-  Out.None
+  XTreeOut.None
 
 def XTree_expand_all inout self:XTree borrow d:Path depth:usize -> ()
   self.expanded.insert d.to_path_buf
@@ -482,7 +482,7 @@ def XTree_mv inout self:XTree k:Key -> ()
     mut to = match_expr k
     self.select_dir ((to.rs_compat.clamp_i64 0 ((n.rs_compat.saturating_sub 1))))
 
-def XTree_command inout self:XTree c:String -> Out
+def XTree_command inout self:XTree c:String -> XTreeOut
   mut dir = self.current_dir
   _m8 = (self.in_files, c)
   match _m8
@@ -537,19 +537,19 @@ def XTree_command inout self:XTree c:String -> Out
         self.ask = Some (Ask.Prune, "")
     _ ->
       if (_m8[0] == true) and (_m8[1] == "e")
-        return (self.current_file.map Out.Edit) ?? Out.None
+        return (self.current_file.map XTreeOut.Edit) ?? XTreeOut.None
     _ ->
       if (_m8[0] == true) and (_m8[1] == "v")
-        return (self.current_file.map Out.View) ?? Out.None
+        return (self.current_file.map XTreeOut.View) ?? XTreeOut.None
     _ ->
       if (_m8[0] == true) and (_m8[1] == "o")
-        return (self.current_file.map Out.Open) ?? Out.None
+        return (self.current_file.map XTreeOut.Open) ?? XTreeOut.None
     _ ->
       if (_m8[0] == true) and (_m8[1] == "x")
-        return (self.current_file.map Out.Execute) ?? Out.None
+        return (self.current_file.map XTreeOut.Execute) ?? XTreeOut.None
     _ ->
       if (_m8[0] == false) and (_m8[1] == "x")
-        return Out.Execute dir
+        return XTreeOut.Execute dir
     _ ->
       if (_m8[1] == "c")
         self.ask = Some (Ask.Copy, dir.display + "/")
@@ -581,12 +581,12 @@ def XTree_command inout self:XTree c:String -> Out
         self.file_sel = 0
     _ ->
       0
-  Out.None
+  XTreeOut.None
 
-def XTree_ask_key inout self:XTree borrow k:KeyEvent -> Out
+def XTree_ask_key inout self:XTree borrow k:KeyEvent -> XTreeOut
   _opt9 = self.ask
   if _opt9.is_none
-    return Out.None
+    return XTreeOut.None
   _tu10 = _opt9.unwrap
   mut what = _tu10[0]
   mut text = _tu10[1]
@@ -605,7 +605,7 @@ def XTree_ask_key inout self:XTree borrow k:KeyEvent -> Out
             mut t = rs_compat.if_else prune [self.current_dir] self.targets
             self.message = "" + (rs_compat.if_else prune "Pruning" "Deleting") + " ${describe t}…"
             self.jobs.send (Job.Delete t)
-          return Out.None
+          return XTreeOut.None
         text.push c
     Key.Enter ->
       (what, text) = self.ask.take.unwrap
@@ -621,7 +621,7 @@ def XTree_ask_key inout self:XTree borrow k:KeyEvent -> Out
         Ask.Rename ->
           _opt13 = rs_compat.if_else self.in_files self.current_file (Some dir)
           if _opt13.is_none
-            return Out.None
+            return XTreeOut.None
           mut r_from = _opt13.unwrap
           mut to = r_from.with_file_name text.trim
           _m14 = turbine_host_fs_rename r_from to
@@ -656,9 +656,9 @@ def XTree_ask_key inout self:XTree borrow k:KeyEvent -> Out
           0
     _ ->
       0
-  Out.None
+  XTreeOut.None
 
-def XTree_mouse inout self:XTree borrow m:MouseEvent -> Out
+def XTree_mouse inout self:XTree borrow m:MouseEvent -> XTreeOut
   if rs_compat.matches_pat m.kind and self.ask.is_none
     if let Some(k) = (self.cmd_rects.rs_compat.str_find (fn (c) = c.0.contains m.pos)).map (fn (c) = c.1)
       return self.key k
@@ -670,7 +670,7 @@ def XTree_mouse inout self:XTree borrow m:MouseEvent -> Out
       mut k = rs_compat.if_else (m.kind == MouseKind.ScrollUp) Key.Up Key.Down
       for _ in 0..3
         self.mv k
-    return Out.None
+    return XTreeOut.None
   if self.tree_rect.contains m.pos and not self.files_full
     self.in_files = false
     mut i = self.tree_top + ((m.pos.y - self.tree_rect.y))
@@ -687,8 +687,8 @@ def XTree_mouse inout self:XTree borrow m:MouseEvent -> Out
     if i < self.files.length
       self.file_sel = i
       if double
-        return (self.current_file.map Out.Edit) ?? Out.None
-  Out.None
+        return (self.current_file.map XTreeOut.Edit) ?? XTreeOut.None
+  XTreeOut.None
 
 def XTree_tip_at borrow self:XTree p:Point -> Option[(Rect, String)]
   _if16 = self.cmd_rects.rs_compat.str_find (fn (c) = c.0.contains p)
@@ -954,7 +954,7 @@ def wait inout x:XTree -> ()
     assert (t.elapsed.as_secs < 5)
     sleep (from_millis 5)
 
-def key inout x:XTree k:Key -> Out
+def key inout x:XTree k:Key -> XTreeOut
   x.key (KeyEvent_new k Mods.NONE)
 
 test "commands_click_and_tell_what_they_do"
@@ -1040,7 +1040,7 @@ test "tree_files_tags_and_commands"
   key x Key.Enter
   wait x
   assert (x.tree.any (fn (t) = t.0.ends_with "new"))
-  assert_eq (key x Key.Esc) Out.Close
+  assert_eq (key x Key.Esc) XTreeOut.Close
   mut surf = turbine_ui_Surface_new 80 25
   x.draw surf.canvas (Rect_new 0 0 80 25) true
   mut t = surf.to_text
