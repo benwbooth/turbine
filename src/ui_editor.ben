@@ -72,25 +72,34 @@ def Placed_default -> Placed
     char_off: 0
 
 def layout borrow line:String base_rtl:Option[bool] -> (Array[Placed], usize)
-  mut vis = visual_line line (Some (base_rtl ?? false))
-  mut char_at = with_capacity vis.length
-  mut n = 0
-  for _for0 in line.char_indices
-    mut i = _for0.0
-    char_at.insert i n
-    n += 1
-  mut col = 0
-  mut out = []
-  for g in vis
-    mut s = line[g.offset:g.offset + g.len]
-    mut width = rs_compat.if_else (s == "\t") (tab_width - (col % tab_width)) (grapheme_width s)
+  mut out: Array[Placed] = []
+  mut col: usize = 0
+  mut ch_off: usize = 0
+  mut bi: i64 = 0
+  n = line.length
+  while bi < n
+    b0 = rs_compat.u8_byte line bi
+    mut clen: i64 = 1
+    if b0 >= 0xF0
+      clen = 4
+    elif b0 >= 0xE0
+      clen = 3
+    elif b0 >= 0xC0
+      clen = 2
+    if bi + clen > n
+      clen = n - bi
+    mut w: usize = 1
+    if b0 == 9
+      w = tab_width - (col % tab_width)
     out.push (Placed
-      offset: g.offset
-      len: g.len
+      offset: bi
+      len: clen
       col: col
-      width: width
-      char_off: char_at[g.offset])
-    col += width
+      width: w
+      char_off: ch_off)
+    col += w
+    ch_off += 1
+    bi += clen
   (out, col)
 
 /// A problem a language server found, placed in the document.
@@ -812,50 +821,69 @@ def EditorView_minimap_scroll_to inout self:EditorView y:i32 -> ()
   mut max = self.doc.len_lines.rs_compat.saturating_sub h
   self.scroll_y = (line.rs_compat.saturating_sub (h / 2)).rs_compat.min_i64 max
 
+def braille_glyph bits:i64 -> String
+  b0: i64 = 0xE2
+  b1: i64 = 0xA0 + ((bits / 64) % 4)
+  b2: i64 = 0x80 + (bits % 64)
+  (str_from_byte b0) + (str_from_byte b1) + (str_from_byte b2)
+
 def EditorView_draw_minimap borrow self:EditorView inout c:Canvas borrow theme:Theme -> ()
   _opt10 = self.minimap_rect
   if _opt10.is_none
-    return 0
+    return ()
   mut mr = _opt10.unwrap
-  mut s = theme.scheme
-  mut top = self.minimap_top mr.h
-  (vis_a, vis_b) = (self.scroll_y, self.scroll_y + (self.area.h.rs_compat.max_i64 1 as usize))
-  # rs:editor.rs:866
-  BITS = [[0x01, 0x02, 0x04, 0x40], [0x08, 0x10, 0x20, 0x80]]
-  mut total = self.doc.len_lines
-  for row in 0..mr.h
-    mut first = top + ((row as usize) * MINIMAP_LINES)
-    mut lines: Array[Option[(Array[String], usize)]] = (0..MINIMAP_LINES).map fn (d)
-      mut li = first + d
-      (li < total).then (fn () = ((self.doc.line li).rs_compat.str_chars, li))
-    mut in_view = (first..first + MINIMAP_LINES).any (fn (l) = ((l >= vis_a) and (l < vis_b)) and (l < total.rs_compat.max_i64 1))
-    mut bg = s.editor.bg
-    for k in 0..mr.w as usize
-      mut bits = 0
-      mut colour = None
-      for _for11 in lines.enumerate
-        mut dy = _for11.0
-        mut line = _for11.1
-        _opt12 = line
-        if _opt12.is_none
-          continue
-        _tu13 = _opt12.unwrap
-        mut chars = _tu13[0]
-        mut li = _tu13[1]
-        for dx in 0..2
-          mut r_from = ((k * 2) + dx) * 4
-          _opt14 = (r_from..r_from + 4).rs_compat.str_find (fn (i) = (chars.get i).is_some_and (fn (c) = not c.is_whitespace))
-          if _opt14.is_none
-            continue
-          mut off = _opt14.unwrap
-          bits = bits | BITS[dx][dy]
-          if colour.is_none
-            mut byte: usize = (chars[0:off].map (fn (c) = c.len_utf8)).sum
-            mut kind = ((self.highlights.get li).and_then (fn (spans) = spans.rev.rs_compat.str_find (fn (a, b, _) = ((a as usize) <= byte) and (byte < (b as usize))))).map (fn (_, _, k) = k as usize)
-            colour = Some ((kind.and_then (fn (k) = (s.syntax.get k).flatten)) ?? s.editor.fg)
-      mut glyph = (char_from_u32 (0x2800 + bits)) ?? " "
-      mut fg = rs_compat.if_else in_view (colour ?? s.editor.fg) s.editor_ghost.fg
-      c.r_print (mr.x + (trunc_i32 k)) (mr.y + row) glyph (Style_new fg bg)
+  EditorView_draw_minimap_body self c mr theme
+
+def EditorView_draw_minimap_body borrow self:EditorView inout c:Canvas mr:Rect borrow theme:Theme -> ()
+  s = theme.scheme
+  top = self.minimap_top mr.h
+  vis_a = self.scroll_y
+  vis_b = self.scroll_y + (self.area.h.rs_compat.max_i64 1 as usize)
+  total = self.doc.len_lines
+  bg = s.editor.bg
+  mut row: i32 = 0
+  while row < mr.h
+    first = top + ((row as i64) * 4)
+    in_view = first < vis_b and (first + 4) > vis_a and first < total
+    mut fg = s.editor_ghost.fg
+    if in_view
+      fg = s.editor.fg
+    mut l0 = ""
+    mut l1 = ""
+    mut l2 = ""
+    mut l3 = ""
+    if first < total
+      l0 = self.doc.line first
+    if (first + 1) < total
+      l1 = self.doc.line (first + 1)
+    if (first + 2) < total
+      l2 = self.doc.line (first + 2)
+    if (first + 3) < total
+      l3 = self.doc.line (first + 3)
+    mut k: i32 = 0
+    while k < mr.w
+      mut bits: i64 = 0
+      c0 = (k as i64) * 8
+      c1 = c0 + 4
+      if c0 < l0.length
+        bits = bits | 0x01
+      if c1 < l0.length
+        bits = bits | 0x08
+      if c0 < l1.length
+        bits = bits | 0x02
+      if c1 < l1.length
+        bits = bits | 0x10
+      if c0 < l2.length
+        bits = bits | 0x04
+      if c1 < l2.length
+        bits = bits | 0x20
+      if c0 < l3.length
+        bits = bits | 0x40
+      if c1 < l3.length
+        bits = bits | 0x80
+      c.r_print (mr.x + k) (mr.y + row) (braille_glyph bits) (Style_new fg bg)
+      k += 1
+    row += 1
 
 def EditorView_handle_mouse inout self:EditorView borrow ev:MouseEvent -> bool
   if rs_compat.matches_pat ev.kind
@@ -1406,7 +1434,7 @@ def EditorView_draw_hscroll_inside borrow self:EditorView inout c:Canvas frame:R
   crate_frame_with_bar_view frame (fn () = draw_hscroll c x (self.area.bottom - 1) (r_end - x) self.scroll_x w (longest.rs_compat.max_i64 (self.scroll_x + w)) theme.scheme.scrollbar theme.style.scroll)
 
 def EditorView_draw_scrollbars borrow self:EditorView inout c:Canvas frame:Rect borrow theme:Theme -> ()
-  crate_frame_with_bar_view frame (fn () = self.draw_scrollbars_in c frame theme)
+  self.draw_scrollbars_in c frame theme
 
 def EditorView_draw_scrollbars_in borrow self:EditorView inout c:Canvas frame:Rect borrow theme:Theme -> ()
   mut ch = theme.style.scroll

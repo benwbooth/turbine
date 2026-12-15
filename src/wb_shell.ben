@@ -226,7 +226,11 @@ def file_icon borrow name:String -> String
 
 /// An editor tab's text: the file's icon and name, * when changed.
 def editor_tab_name borrow w:EdWin icons:bool -> String
-  mut name = ((w.ed.doc.path.as_ref.and_then (fn (p) = p.file_name)).map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_else (fn () = w.win.title)
+  mut name = w.ed.doc.title
+  if name.is_empty
+    name = w.win.title
+  if name.is_empty
+    name = "Untitled"
   mut icon = rs_compat.if_else icons "${file_icon name} " ""
   " $icon$name" + (rs_compat.if_else w.ed.doc.dirty "*" "") + " "
 
@@ -419,27 +423,18 @@ def Workbench_tab_rows borrow self:Workbench borrow l:Layout -> Array[(u32, Rect
 def Workbench_layout_editor_tabs inout self:Workbench borrow l:Layout -> ()
   self.shell.editor_tab_rects.clear
   self.shell.tab_more.clear
-  for _for11 in self.tab_rows l
-    mut g = _for11.0
-    mut tr = _for11.1
-    mut ids = self.group_windows g
-    mut eds: Array[EdWin] = ids |> filter_map (fn (id) = self.windows.rs_compat.str_find (fn (w) = w.win.id == id))
-    mut icons = self.theme.style.icons
-    mut width = fn (w:EdWin) = (trunc_i32 (str_width (editor_tab_name w icons))) + 2
-    mut total: i32 = (eds.map (fn (w) = width w)).sum
-    mut more_w = 6
-    mut front_now = self.group_front g
-    mut scrolled = (self.shell.tab_scroll.filter (fn (_, f) = f == front_now)).map (fn (s, _) = s)
-    (shown, overflow) = rs_compat.if_else (total <= tr.w) (eds, 0) (eds, 0)
-    mut x = tr.x
-    mut rects = []
-    for w in shown
-      mut wdt = width w
-      rects.push (w.win.id, Rect_new x tr.y (wdt - 1) 1, Rect_new ((x + wdt) - 2) tr.y 1 1)
+  if l.editor_tabs.is_none
+    return ()
+  tr = l.editor_tabs.unwrap
+  mut icons = self.theme.style.icons
+  mut x = tr.x
+  for w in self.windows
+    if w.dock.is_some
+      continue
+    wdt = (trunc_i32 (str_width (editor_tab_name w icons))) + 2
+    if (x + wdt) <= tr.right
+      self.shell.editor_tab_rects.push (w.win.id, Rect_new x tr.y (wdt - 1) 1, Rect_new ((x + wdt) - 2) tr.y 1 1)
       x += wdt
-    self.shell.editor_tab_rects.extend rects
-    if overflow > 0
-      self.shell.tab_more.push (Rect_new ((tr.right - more_w) + 1) tr.y (more_w - 1) 1, overflow, g)
 
 def Workbench_open_tab_menu inout self:Workbench at:Point -> ()
   _opt12 = (self.shell.tab_more.rs_compat.str_find (fn (m) = m.0.contains at)).r_or self.shell.tab_more.first
@@ -1581,7 +1576,17 @@ def Workbench_shell_mouse inout self:Workbench borrow m:MouseEvent -> bool
   false
 
 def Workbench_view_list inout self:Workbench t:Tab -> Option[ListView]
-  Some (match_expr t)
+  match t
+    Tab.Explorer -> Some self.shell.explorer.list
+    Tab.Outline -> Some self.shell.outline.list
+    Tab.Timeline -> Some self.shell.timeline.list
+    Tab.OpenEditors -> Some self.shell.open_editors
+    Tab.Search -> Some self.shell.search.list
+    Tab.Scm -> Some self.shell.scm.list
+    Tab.Problems -> Some self.shell.problems
+    Tab.Debug -> Some self.shell.debug_view
+    Tab.Extensions -> Some self.shell.extensions.list
+    _ -> None
 
 def Workbench_view_mouse inout self:Workbench t:Tab borrow m:MouseEvent content:Rect -> ()
   if (t == Tab.Search) and ((m.pos.y - content.y) < SEARCH_LIST_TOP)
@@ -1709,53 +1714,38 @@ def Workbench_draw_shell inout self:Workbench inout c:Canvas borrow theme:Theme 
   mut l = self.layout
   mut s = theme.scheme
   mut grouped = self.group_count > 1
-  for _for87 in self.tab_rows l
-    mut g = _for87.0
-    mut tr = _for87.1
-    mut in_use = not grouped or (g == self.groups.active)
-    mut gfront = self.group_front g
-    mut fw = gfront.and_then (fn (id) = self.windows.rs_compat.str_find (fn (w) = w.win.id == id))
-    mut editors_focused = ((self.shell.focus == Focus.Editors) and self.dialog.is_none) and in_use
-    mut line_style = rs_compat.if_else (fw.is_some_and (fn (w) = w.ed.help_look)) (Style_new s.help.fg s.help.bg) (rs_compat.if_else theme.style.title_bar (rs_compat.if_else editors_focused s.title_active s.title_inactive) (rs_compat.if_else in_use s.frame_active s.frame))
-    mut h = rs_compat.if_else theme.style.title_bar " " (rs_compat.if_else in_use theme.style.active_frame.h theme.style.inactive_frame.h)
-    mut right = (self.groups.rects.rs_compat.str_find (fn (x, _) = (x == g) and grouped)).map_or l.editors.right (fn (_, r) = r.right)
-    if theme.style.title_bar
-      mut bar = Rect_new (tr.x - 1) tr.y ((right - 5) - (tr.x - 1)) 1
-      c.fill bar " " line_style
-      c.r_print (tr.x - 1) tr.y "■" s.frame_icons
-      c.r_print tr.right tr.y " " line_style
-    if fw.is_none
-      continue
-    c.fill tr h line_style
-    mut tc = c.sub tr
-    mut icons = theme.style.icons
-    mut active = rs_compat.if_else theme.style.title_reverse s.frame_icons s.menu
-    mut mine = self.group_windows g
-    mut row_tabs: Array[(u32, Rect, Rect)] = self.shell.editor_tab_rects.filter (fn (t) = mine.contains t.0)
-    mut gaps: Array[(i32, i32)] = (row_tabs.take (row_tabs.length.rs_compat.saturating_sub 1)).map (fn (t) = (t.1.right, t.1.y))
-    for _for88 in row_tabs
-      mut id = _for88.0
-      mut r = _for88.1
-      mut x = _for88.2
-      _opt89 = self.windows.rs_compat.str_find (fn (w) = w.win.id == id)
-      if _opt89.is_none
-        continue
-      mut w = _opt89.unwrap
-      mut on = Some id == gfront
-      mut stl = rs_compat.if_else on active line_style
-      mut stl = rs_compat.if_else (self.shell.preview_tab == Some id) (Style { attrs: (turbine_ui_theme_Attrs { italic: true }) }) stl
-      tc.r_print r.x r.y (editor_tab_name w icons) stl
-      mut close = rs_compat.if_else (self.pinned.contains id) (rs_compat.if_else icons "\u{f435}" "¤") "×"
-      tc.r_print x.x x.y close stl
-      tc.r_print (x.x + 1) x.y " " stl
-    for _for90 in gaps
-      mut gx = _for90.0
-      mut gy = _for90.1
-      tc.r_print gx gy "│" line_style
-    for _for91 in self.shell.tab_more.filter (fn (t) = t.2 == g)
-      mut mr = _for91.0
-      mut n = _for91.1
-      tc.r_print mr.x mr.y "▼ $n" active
+  if let Some(tr) = l.editor_tabs
+    if not self.shell.editor_tab_rects.is_empty
+      mut editors_focused = (self.shell.focus == Focus.Editors) and self.dialog.is_none
+      mut line_style = rs_compat.if_else theme.style.title_bar (rs_compat.if_else editors_focused s.title_active s.title_inactive) s.frame_active
+      mut h = rs_compat.if_else theme.style.title_bar " " theme.style.active_frame.h
+      c.fill tr h line_style
+      mut tc = c.sub tr
+      mut icons = theme.style.icons
+      mut active = rs_compat.if_else theme.style.title_reverse s.frame_icons s.menu
+      mut front_id: u32 = 0
+      if let Some(ei) = self.editor_index
+        front_id = self.windows[ei].win.id
+      mut ti_t: i64 = 0
+      while ti_t < self.shell.editor_tab_rects.length
+        trec = self.shell.editor_tab_rects[ti_t]
+        id = trec.0
+        r = trec.1
+        x = trec.2
+        mut found_w = false
+        for w in self.windows
+          if w.win.id == id
+            on = id == front_id
+            stl = rs_compat.if_else on active line_style
+            tc.r_print r.x r.y (editor_tab_name w icons) stl
+            close = rs_compat.if_else (self.pinned.contains id) (rs_compat.if_else icons "\u{f435}" "¤") "×"
+            tc.r_print x.x x.y close stl
+            tc.r_print (x.x + 1) x.y " " stl
+            found_w = true
+            break
+        if found_w and (ti_t + 1) < self.shell.editor_tab_rects.length
+          tc.r_print r.right r.y "│" line_style
+        ti_t += 1
   if let Some(br) = l.breadcrumbs
     mut row = s.crumbs
     c.fill br " " row
@@ -1924,7 +1914,9 @@ def Workbench_draw_shell inout self:Workbench inout c:Canvas borrow theme:Theme 
       _ ->
         mut t = _tab96
         mut f = (focused and not modal) and (self.shell.focus == Focus.View t)
-        mut area = (self.shell.dock.sections_in side r).map_or inner (fn (main, _) = main)
+        mut area = inner
+        if let Some(sec_lay) = self.shell.dock.sections_in side r
+          area = sec_lay.0
         if let Some(list) = self.view_list t
           list.draw c area theme f
         self.draw_sections c theme side r focused

@@ -5,6 +5,7 @@ from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_
 /// A document: rope text plus where it came from and how to save it.
 import text_encoding
 from text_encoding import *
+import fs
 
 pub struct Rope
   text: String
@@ -270,15 +271,21 @@ def Document_update_dirty inout self:Document -> ()
   self.dirty = not ((self.rope.len_bytes == self.saved.0) and (text_hash self.rope == self.saved.1))
 
 def Document_open borrow path:Path -> Result[Document]
-  mut bytes = (turbine_host_fs_read path)?
-  mut dec = encoding_decode_for bytes (Some path)
+  r = fs.read_text path
+  if r.is_err
+    return Err "cannot read file"
+  mut raw = r.unwrap
+  mut le = LineEnding.Lf
+  if raw.contains "\r\n"
+    le = LineEnding.CrLf
+    raw = raw.replace "\r\n" "\n"
   mut d = Document_new
-  d.rope = Rope_from_str dec.text
+  d.rope = Rope_from_str raw
   d.path = Some path.to_path_buf
-  d.encoding = dec.encoding
-  d.bom = dec.bom
-  d.line_ending = dec.line_ending
-  d.lossy = dec.lossy
+  d.encoding = TextEncoding.Utf8
+  d.bom = false
+  d.line_ending = le
+  d.lossy = false
   d.mark_saved
   Ok d
 

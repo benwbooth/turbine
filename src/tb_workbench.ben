@@ -1,5 +1,6 @@
 ## Auto-ported from workbench.rs via ben-port v3 (Rust -> BenLang LLVM 21 + Ownership/borrow/inout + C++ importer).
 import rs_compat
+import fs
 import ui_geom
 from ui_geom import *
 import term_terminal
@@ -1247,26 +1248,51 @@ def Workbench_layout_dialogs inout self:Workbench -> ()
 def Workbench_theme borrow self:Workbench -> Theme
   self.theme
 
+def look_json_str borrow text:String borrow key:String -> String
+  needle = "\"$key\":"
+  pos = rs_compat.str_find text needle
+  if pos.is_none
+    return ""
+  mut i = pos.unwrap + needle.length
+  while i < text.length
+    b = rs_compat.u8_byte text i
+    if b == 32 or b == 9 or b == 10 or b == 13
+      i += 1
+    else
+      break
+  if i >= text.length or (rs_compat.u8_byte text i) != 34
+    return ""
+  i += 1
+  start = i
+  while i < text.length and (rs_compat.u8_byte text i) != 34
+    if (rs_compat.u8_byte text i) == 92 and (i + 1) < text.length
+      i += 2
+    else
+      i += 1
+  text[start:i]
+
 def Workbench_set_look_path inout self:Workbench p:Path -> ()
-  self.disk.look_seen = (metadata p).ok.and_then (fn (m) = Some (m.modified.ok?, m.length))
-  if let Ok(text) = read_to_string p
+  r = fs.read_text p
+  if r.is_ok
+    text = r.unwrap
     self.disk.look_text = Some text
-    if let Ok(v) = serde_json_from_str text
-      self.disk.look_json = Some v
-      self.apply_look_appearance v
-      self.apply_layout_json v["layout"]
-      self.apply_settings_json v["settings"]
-      mut saved = (v["project"].map Path).filter (fn (p) = p.is_dir and not (Workbench_not_a_project p))
-      mut project = saved.or_else (fn () = p.parent.and_then (fn (d) = Workbench_last_session_project (d.join "sessions")))
-      self.look_project = (project.as_ref.map_or v["project"] (fn (p) = json_macro p.display), v["workspace"])
-      if not self.shell.explicit_project
-        if let Some(w) = (v["workspace"].map Path).filter (fn (w) = w.is_file)
-          self.open_workspace w
-        elif let Some(p) = project
-          self.shell.explorer.set_root p
+    tname = look_json_str text "theme"
+    if not tname.is_empty
+      for sc in Scheme_all
+        if sc.name == tname
+          self.theme.scheme = sc
+          break
+    sname = look_json_str text "style"
+    if not sname.is_empty
+      for st in ControlStyle_all
+        if st.name == sname
+          self.theme.style = st
+          break
+    proj = look_json_str text "project"
+    if not self.shell.explicit_project and not proj.is_empty and fs_is_dir proj
+      self.shell.explorer.set_root proj
+    self.sync_menu_checks
   self.look_path = Some p
-  self.load_user_keys
-  self.restore_session
 
 def Workbench_last_session_project borrow sessions:Path -> Option[Path]
   mut best: Option[(SystemTime, Path)] = None
@@ -3141,22 +3167,18 @@ def Workbench_new_terminal_with inout self:Workbench argv:Array[String] extra_en
   self.renumber
 
 def Workbench_open_path inout self:Workbench borrow p:Path -> ()
-  mut whole = 0
-  mut p = rs_compat.if_else (p.is_relative and host_lib.current.is_local) whole.as_path p
   if self.remote.connecting
     return self.remote.queue p
   if workspace_is_workspace_file p
     return self.open_workspace p
-  if not host_fs.local
-    return self.open_remote p
-  if (not host_lib.current.is_local and not p.exists) and turbine_host_fs_exists p
-    return self.open_remote p
   if not p.exists
     mut d = Document_from_str ""
     d.path = Some p.to_path_buf
     self.new_window d
     self.say "New file ${p.display}"
-    return 0
+    return ()
+  self.open_text p
+  return ()
   _m122 = tb_filekind.classify p
   match _m122
     Kind.Text ->

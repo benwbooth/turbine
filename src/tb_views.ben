@@ -22,6 +22,7 @@ import host_fs
 import ui_theme as vga
 import libc
 import text
+import fs
 
 /// The side bar and panel views: Explorer, Outline, Search, Source Control.
 /// Anything that reads the disk or runs git does it on a worker thread and
@@ -669,22 +670,63 @@ def Explorer_poll inout self:Explorer shown:bool -> bool
     self.rebuild
   changed
 
+def explorer_icon borrow name:String is_dir:bool -> String
+  if is_dir
+    return "\u{ea83}"
+  if name.ends_with ".ben" or name.ends_with ".rs"
+    return "\u{e7a8}"
+  if name.ends_with ".py"
+    return "\u{e73c}"
+  if name.ends_with ".md"
+    return "\u{e73e}"
+  if name.ends_with ".toml" or name.ends_with ".json" or name.ends_with ".yaml"
+    return "\u{e615}"
+  if name.ends_with ".sh"
+    return "\u{e795}"
+  "\u{ea7b}"
+
+def make_explorer_row text:String indent:u16 icon:String glyph:String fg:Option[Color] heading:bool bold:bool -> Row
+  mut r = Row_default
+  r.text = text
+  r.indent = indent
+  r.icon = icon
+  r.glyph = glyph
+  r.fg = fg
+  r.heading = heading
+  r.bold = bold
+  r
+
 def Explorer_rebuild inout self:Explorer -> ()
-  mut rows = []
-  mut paths = []
-  _if27 = (self.root.parent, self.extra.is_empty)
-  if (_if27[0].is_some)
-    mut parent = _if27[0].unwrap
-    mut true = _if27[1]
-    rows.push (((Row_new "..").glyph (crate_filetypes_icon ".." true false)).fg vga.LIGHT_CYAN).bold
-    paths.push (parent.to_path_buf, true)
-  for root in self.roots
-    mut name = ((self.names.get root).or_else (fn () = root.file_name.map (fn (n) = n.to_string_lossy.into_owned))).unwrap_or_else (fn () = root.display)
-    mut open = not (self.closed_roots.contains root)
-    rows.push ((Row_new name).heading.icon (rs_compat.if_else open "▾" "▸"))
-    paths.push (root, true)
-    if open
-      self.walk root 0 rows paths
+  mut rows: Array[Row] = []
+  mut paths: Array[(Path, bool)] = []
+  parent = fs.parent_dir self.root
+  if not parent.is_empty and parent != self.root and self.extra.is_empty
+    rows.push (make_explorer_row ".." 0 "" "\u{ea83}" (Some vga.LIGHT_CYAN) false true)
+    paths.push (parent, true)
+  mut rname = fs.basename self.root
+  if rname.is_empty
+    rname = self.root
+  rows.push (make_explorer_row rname 0 "▾" "" None true true)
+  paths.push (self.root, true)
+  entries = fs.list_dir self.root
+  mut dirs: Array[String] = []
+  mut files: Array[String] = []
+  for ename in entries
+    if not self.show_hidden and (ename.starts_with ".")
+      continue
+    full = self.root.join ename
+    if fs_is_dir full
+      dirs.push ename
+    else
+      files.push ename
+  for dname in dirs
+    full = self.root.join dname
+    rows.push (make_explorer_row dname 1 "▸" "\u{ea83}" (Some vga.LIGHT_CYAN) false false)
+    paths.push (full, true)
+  for fname in files
+    full = self.root.join fname
+    rows.push (make_explorer_row fname 1 "" (explorer_icon fname false) None false false)
+    paths.push (full, false)
   self.paths = paths
   self.list.set_rows rows
   if let Some(w) = self.want
@@ -919,8 +961,10 @@ pub struct Outline
 impl Default for Outline
   def default -> Outline
     (tx, rx) = channel
+    mut lv = ListView_new
+    lv.set_rows [Row_new "No outline for this file"]
     Outline
-      list: ListView_new
+      list: lv
       lines: []
       shown: None
       asked: None

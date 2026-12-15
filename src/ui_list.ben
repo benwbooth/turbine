@@ -19,8 +19,8 @@ import ui_frame
 from ui_frame import *
 import ui_automation
 from ui_automation import *
-import unicode_width
-from unicode_width import str_width
+import text_unicode
+from text_unicode import str_width
 /// One row.
 @derive(Eq, Debug)
 pub struct Row
@@ -68,15 +68,12 @@ def Row_default -> Row
 /// A colour readable on a background: the EGA light colours become their
 /// dark halves on a light panel (VB-DOS's grey), as DOS programs did.
 pub def readable fg:Color bg:Color -> Color
-  mut light = (((((bg.0 as u32) * 3) + ((bg.1 as u32) * 6)) + (bg.2 as u32)) / 10) > 110
-  mut fg = rs_compat.if_else light (match_expr fg) fg
+  mut light = (((((bg.f0 as u32) * 3) + ((bg.f1 as u32) * 6)) + (bg.f2 as u32)) / 10) > 110
   if fg == bg
     if light
-      BLACK
-    else
-      WHITE
-  else
-    fg
+      return BLACK
+    return WHITE
+  fg
 
 # --- impl Row (rs:list.rs:68) ---
 def Row_new text:String -> Row
@@ -286,81 +283,58 @@ def ListView_draw inout self:ListView inout c:Canvas r:Rect borrow theme:Theme f
   mut text_w = r.w - i32_from bar
   mut dim = Style_new s.panel_frame.fg base.bg
   self.cut.clear
-  mut cut = []
-  for _for4 in (self.rows.enumerate.skip self.scroll).take n
-    mut k = _for4.0
-    mut row = _for4.1
-    mut y = r.y + ((k - self.scroll) as i32)
-    mut sel = k == self.selected
-    mut stl = rs_compat.if_else (sel and focused) s.menu_selected (rs_compat.if_else sel s.panel_selected (Style { fg: ((row.fg.map (fn (f) = readable f base.bg)) ?? base.fg) }))
-    mut stl = rs_compat.if_else (row.heading or row.bold) (Style { attrs: (crate_theme_Attrs { bold: true }) }) stl
-    mut line = Rect_new r.x y text_w 1
+  mut k: usize = self.scroll
+  mut limit = self.scroll + n
+  if limit > self.rows.length
+    limit = self.rows.length
+  while k < limit
+    row = self.rows[k]
+    y = r.y + (trunc_i32 (k - self.scroll))
+    sel = k == self.selected
+    mut stl = base
+    if sel and focused
+      stl = s.menu_selected
+    elif sel
+      stl = s.panel_selected
+    elif row.fg.is_some
+      stl = Style_new (readable row.fg.unwrap base.bg) base.bg
+    if row.heading or row.bold
+      stl.attrs.bold = true
+    line = Rect_new r.x y text_w 1
     c.fill line " " stl
     mut lc = c.sub line
-    mut x = (r.x + 1) + ((row.indent as i32) * 2)
+    mut x = (r.x + 1) + ((trunc_i32 row.indent) * 2)
     if not row.icon.is_empty
-      mut ist = match_expr row.icon_fg
+      mut ist = stl
+      if row.icon_fg.is_some and not (sel and focused)
+        ist = Style_new (readable row.icon_fg.unwrap stl.bg) stl.bg
       lc.r_print x y row.icon ist
-      x += (str_width row.icon as i32) + 1
+      x += (trunc_i32 (str_width row.icon)) + 1
     if not row.glyph.is_empty
       lc.r_print x y row.glyph stl
-      x += (str_width row.glyph as i32) + 1
-    mut bw = row.badge.as_ref.map_or 0 (fn (b, _) = (str_width b as i32) + 1)
-    mut text_w = text_w - bw
-    _if5 = row.badge
-    if _if5.is_some
-      _tu6 = _if5.unwrap
-      mut b = _tu6.0
-      mut col = _tu6.1
-      mut bs = rs_compat.if_else sel stl (Style { fg: (readable col base.bg) })
-      lc.r_print (r.x + text_w) y b bs
-    mut avail = (((r.x + text_w) - 1) - x).rs_compat.max_i64 0
-    mut name_w = str_width row.text as i32
+      x += (trunc_i32 (str_width row.glyph)) + 1
+    mut row_w = text_w
+    if let Some(bd) = row.badge
+      bw = (trunc_i32 (str_width bd.0)) + 1
+      row_w = row_w - bw
+      mut bs = stl
+      if not sel
+        bs = Style_new (readable bd.1 base.bg) base.bg
+      lc.r_print (r.x + row_w) y bd.0 bs
+    avail = (((r.x + row_w) - 1) - x).rs_compat.max_i64 0
     mut detail = row.detail
-    mut room_d = (avail - name_w) - 2
-    if (str_width detail as i32) > room_d
-      cut.push k
-      if room_d >= 6
-        while not detail.is_empty and ((str_width detail as i32) > (room_d - 1))
-          detail.remove 0
-        detail.insert 0 "…"
-        crate_cut_note (Rect_new x y (avail.rs_compat.max_i64 1) 1) "${row.text}  ${row.detail}"
-      else
-        detail.clear
-    mut dw = str_width detail as i32
-    mut room = (avail - rs_compat.if_else (dw > 0) (dw + 1) 0).rs_compat.max_i64 0
+    dw = trunc_i32 (str_width detail)
+    mut room = (avail - (rs_compat.if_else (dw > 0) (dw + 1) 0)).rs_compat.max_i64 0
     mut t = row.text
-    if (str_width t as i32) > room
-      cut.push k
-      while not t.is_empty and ((str_width t as i32) > (room - 1).rs_compat.max_i64 0)
-        t.pop
-      t.push "…"
-      crate_cut_note (Rect_new x y (avail.rs_compat.max_i64 1) 1) (rs_compat.if_else row.detail.is_empty row.text "${row.text}  ${row.detail}")
-    if row.syntax.is_empty and row.marks.is_empty
-      lc.r_print x y t stl
-    else
-      mut lit = sel and focused
-      mut cx = x
-      mut buf = [0; 4]
-      for _for7 in t.char_indices
-        mut b = _for7.0
-        mut ch = _for7.1
-        mut b = b as u32
-        mut st = stl
-        if not lit
-          if let Some(col) = (row.syntax.rev.rs_compat.str_find (fn (a, e, _) = (a <= b) and (b < e))).and_then (fn (x) = (s.syntax.get (x.2 as usize)).flatten)
-            st.fg = readable col st.bg
-        if row.marks.any (fn (a, e) = (a <= b) and (b < e))
-          st = Style { fg: vga.WHITE, bg: vga.BROWN, attrs: (crate_theme_Attrs { bold: true }) }
-        mut cs = ch.encode_utf8 buf
-        lc.r_print cx y cs st
-        cx += str_width cs as i32
-    if dw > 0
+    if (str_width t) > room and room > 1
+      t = t[0:(room - 1)] + "…"
+    lc.r_print x y t stl
+    if dw > 0 and (dw + 2) < avail
       mut ds = rs_compat.if_else sel stl dim
-      lc.r_print (((r.x + text_w) - 1) - dw) y detail ds
-  self.cut.extend cut
+      lc.r_print (((r.x + row_w) - 1) - dw) y detail ds
+    k += 1
   if bar
-    crate_frame_with_bar_view r (fn () = draw_vscroll c (r.right - 1) r.y r.h self.scroll n self.rows.length s.scrollbar theme.style.scroll)
+    draw_vscroll c (r.right - 1) r.y r.h self.scroll n self.rows.length s.scrollbar theme.style.scroll
   if ((focused and not self.rows.is_empty) and (self.selected >= self.scroll)) and (self.selected < (self.scroll + n))
     c.set_cursor (Point_new (r.x + 1) (r.y + (trunc_i32 (self.selected - self.scroll)))) CursorShape.Underline
 
