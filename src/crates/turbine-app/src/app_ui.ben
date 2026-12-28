@@ -11,6 +11,7 @@ import qml_bridge
 import turbine
 import turbine.mcp
 import turbine_ui
+import ui
 import ui_canvas
 import ui_controls_basic
 import ui_core
@@ -69,6 +70,14 @@ pub def run_app -> i32
   ui_core.write_raw pump_timer "running" (ui_js.bool true)
   _ = ui_core.connect pump_timer "triggered" _on_pump false
   qml_bridge.pump ()
+
+  ## Pre-warm Vulkan batch pipeline once before the first UI frame so cold-start
+  ## GPU/shader initialization does not spike frame-1 paint latency.
+  warm_cid = ui_canvas.canvas_new 16 16
+  ui.ui_batch_begin warm_cid
+  ui.ui_fill_rect warm_cid 0 0 16 16 0 0 0 0 255
+  ui.ui_batch_flush warm_cid
+  ui_canvas.canvas_free warm_cid
 
   ui_scene.run win
 
