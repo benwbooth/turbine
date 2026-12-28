@@ -1,0 +1,48 @@
+## Auto-ported from lens.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import json
+import fs
+import env
+import path
+import process
+import pty
+import turbine_host
+from turbine_services.lsp import CodeLens
+import turbine.workbench.lens
+
+@test
+def test_titles_and_quoting -> ()
+  assert_eq (lens_title "\$(play) Run Test") "▶ Run Test"
+  assert_eq (lens_title "▶\u{fe0e} Run") "▶ Run"
+  assert_eq (sh_quote "tests::a") "tests::a"
+  assert_eq (sh_quote "it's") "'it'\\''s'"
+
+test "titles_and_quoting"
+  test_titles_and_quoting
+
+@test
+def test_debug_builds_find_the_test_program -> ()
+  mut dir = env.temp_dir.join "turbine-lens-build-${process.id}"
+  (fs.mkdir_p (dir.join "src")).unwrap
+  (fs.write_text (dir.join "Cargo.toml") "[package]\nname = \"lb\"\nversion = \"0.1.0\"\nedition = \"2021\"\n").unwrap
+  (fs.write_text (dir.join "src/main.rs") "fn main() {}\n#[test]\nfn t() {}\n").unwrap
+  _ca85 = do
+    mut a: Array[String] = ["test", "--package", "lb", "--bin", "lb"]
+    a.map (fn (s:String) = s)
+  mut test = (cargo_debug_build _ca85 dir).unwrap
+  assert ((test.starts_with (dir.join "target/debug/deps")) and test.exists)
+  _ca86 = do
+    mut a: Array[String] = ["run", "--package", "lb", "--bin", "lb"]
+    a.map (fn (s:String) = s)
+  mut run = (cargo_debug_build _ca86 dir).unwrap
+  assert_eq run (dir.join "target/debug/lb")
+  (fs.write_text (dir.join "src/main.rs") "fn main() { nope }\n").unwrap
+  _ca87 = do
+    mut a: Array[String] = ["run", "--package", "lb", "--bin", "lb"]
+    a.map (fn (s:String) = s)
+  mut err = (cargo_debug_build _ca87 dir).unwrap_err
+  assert (err.contains "nope")
+  fs.remove_dir_all dir
+
+test "debug_builds_find_the_test_program"
+  test_debug_builds_find_the_test_program
+

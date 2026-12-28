@@ -1,0 +1,1330 @@
+## Auto-ported from lsp.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import json
+import fs
+import env
+import path
+import sync
+import process
+import log
+import turbine_syntax.helix_langs
+import app_env
+import turbine_host.app_fs
+import turbine_host
+import lsp_settings
+import dos
+from rpc import Incoming
+from rpc import RpcProcess
+from rpc import on_path
+from turbine_text.compat import _ben_arr_take_str, _ben_encode_utf16, _ben_fmt_hex, _ben_from_str_radix_u8, _ben_utf8_chars
+
+
+
+## Which server to run for a language: the first one installed.
+pub def server_for lang:String -> Option[Array[String]]
+  ((all_candidates lang).find (fn (c:Array[String]) = on_path c[0])).map fn (c:Array[String])
+    c
+
+## A language's servers: Turbine's own list, else Helix's for it.
+def all_candidates lang:String -> Array[Array[String]]
+  mut own = candidates lang
+  if not own.is_empty
+    return own.map (fn (c:Array[String]) = c.to_vec)
+  turbine_syntax.helix_langs.servers lang
+
+## The nixpkgs attribute holding a program Helix names (most are the
+## program's own name).
+def nix_attr_for program:String -> String
+  _mv0 = do
+    match program
+      "haskell-language-server-wrapper" -> "haskell-language-server"
+      "vscode-json-language-server" -> "vscode-langservers-extracted"
+      "vscode-css-language-server" -> "vscode-langservers-extracted"
+      "vscode-html-language-server" -> "vscode-langservers-extracted"
+      "vscode-eslint-language-server" -> "vscode-langservers-extracted"
+      "docker-langserver" -> "dockerfile-language-server"
+      "ada_language_server" -> "ada-language-server"
+      "elixir-ls" -> "elixir-ls"
+      "language_server.sh" -> "elixir-ls"
+      "erlang_ls" -> "erlang-ls"
+      "nimlangserver" -> "nimlangserver"
+      "OmniSharp" -> "omnisharp-roslyn"
+      "omnisharp" -> "omnisharp-roslyn"
+      "pylsp" -> "python3Packages.python-lsp-server"
+      "ruff" -> "ruff"
+      "tailwindcss-language-server" -> "tailwindcss-language-server"
+      "vscode-langservers-extracted" -> "vscode-langservers-extracted"
+      "ocamllsp" -> "ocamlPackages.ocaml-lsp"
+      "teal-language-server" -> "luaPackages.teal-language-server"
+      "gdscript" -> "godot"
+      _ ->
+        mut p = program
+        p
+  _mv0
+
+## Which server to run in a project: the first one on its PATH (direnv's,
+## else the process's); none installed, its nixpkgs package through
+## `nix shell` when there's nix (nothing installed for it). The bool:
+## it comes from nixpkgs (its first start downloads it).
+pub def server_in lang:String env:Dict[String, String] -> Option[(Array[String], bool)]
+  mut cands = all_candidates lang
+  if let Some(_ifb1) = cands.find (fn (c:Array[String]) = (app_env.find_program c[0] env).is_some)
+    mut c = _ifb1
+    return Some (c, false)
+  if app_env.has_nix
+    mut argv: Array[String] = (cands.first?)
+    _mv5 = do
+      _ms2 = install_table lang
+      mut _mf3 = false
+      mut _mres4: Option[String] = None
+      if not _mf3
+        if (_ms2.is_some)
+          mut pkg = ((_ms2.unwrap)).1
+          _mf3 = true
+          _mres4 = Some (pkg)
+      if not _mf3
+        if (_ms2.is_none)
+          _mf3 = true
+          _mres4 = Some (nix_attr_for argv[0])
+      _mres4.unwrap
+    mut pkg = _mv5
+    return Some (app_env.nix_shell pkg argv, true)
+  None
+
+## The language servers Turbine knows for a language (their programs).
+pub def server_names lang:String -> Array[String]
+  (all_candidates lang).map (fn (c:Array[String]) = c[0])
+
+def candidates lang:String -> Array[Array[String]]
+  _mv6 = do
+    match lang
+      "bash" -> [["bash-language-server", "start"]]
+      "python" -> [["basedpyright-langserver", "--stdio"], ["pyright-langserver", "--stdio"], ["pylsp"], ["ruff", "server"]]
+      "javascript" -> [["typescript-language-server", "--stdio"]]
+      "typescript" -> [["typescript-language-server", "--stdio"]]
+      "tsx" -> [["typescript-language-server", "--stdio"]]
+      "rust" -> [["rust-analyzer"]]
+      "go" -> [["gopls"]]
+      "c" -> [["clangd", "--background-index", "--clang-tidy", "--header-insertion=iwyu", "--completion-style=detailed", "--function-arg-placeholders=false"]]
+      "cpp" -> [["clangd", "--background-index", "--clang-tidy", "--header-insertion=iwyu", "--completion-style=detailed", "--function-arg-placeholders=false"]]
+      "java" -> [["jdtls", "-data", "{data}"]]
+      "ruby" -> [["ruby-lsp"], ["solargraph", "stdio"]]
+      "lua" -> [["lua-language-server"]]
+      "json" -> [["vscode-json-language-server", "--stdio"], ["vscode-json-languageserver", "--stdio"]]
+      "yaml" -> [["yaml-language-server", "--stdio"]]
+      "toml" -> [["taplo", "lsp", "stdio"]]
+      "html" -> [["vscode-html-language-server", "--stdio"], ["superhtml", "lsp"]]
+      "css" -> [["vscode-css-language-server", "--stdio"]]
+      "scss" -> [["vscode-css-language-server", "--stdio"]]
+      "less" -> [["vscode-css-language-server", "--stdio"]]
+      "markdown" -> [["marksman", "server"], ["markdown-oxide"]]
+      "nix" -> [["nixd"], ["nil"]]
+      "zig" -> [["zls"]]
+      "haskell" -> [["haskell-language-server-wrapper", "--lsp"]]
+      "ocaml" -> [["ocamllsp"]]
+      "elixir" -> [["elixir-ls"], ["lexical"], ["nextls", "--stdio"]]
+      "kotlin" -> [["kotlin-language-server"]]
+      "c-sharp" -> [["csharp-ls"], ["OmniSharp", "-lsp"]]
+      "php" -> [["intelephense", "--stdio"], ["phpactor", "language-server"]]
+      "swift" -> [["sourcekit-lsp"]]
+      "dart" -> [["dart", "language-server", "--protocol=lsp"]]
+      "qml" -> [["qmlls"]]
+      "qmljs" -> [["qmlls"]]
+      "sql" -> [["sqls"]]
+      "fish" -> [["fish-lsp", "start"]]
+      "nu" -> [["nu", "--lsp"]]
+      "svelte" -> [["svelteserver", "--stdio"]]
+      "vue" -> [["vue-language-server", "--stdio"]]
+      "astro" -> [["astro-ls", "--stdio"]]
+      "gleam" -> [["gleam", "lsp"]]
+      "elm" -> [["elm-language-server"]]
+      "typst" -> [["tinymist"]]
+      "latex" -> [["texlab"]]
+      "bibtex" -> [["texlab"]]
+      "cmake" -> [["neocmakelsp", "--stdio"], ["cmake-language-server"]]
+      "dockerfile" -> [["docker-langserver", "--stdio"]]
+      "hcl" -> [["terraform-ls", "serve"]]
+      "graphql" -> [["graphql-lsp", "server", "-m", "stream"]]
+      "scala" -> [["metals"]]
+      "clojure" -> [["clojure-lsp"]]
+      "erlang" -> [["elp", "server"], ["erlang_ls"]]
+      "fsharp" -> [["fsautocomplete", "--adaptive-lsp-server-enabled"]]
+      "d" -> [["serve-d"]]
+      "crystal" -> [["crystalline"]]
+      "nim" -> [["nimlangserver"]]
+      "odin" -> [["ols"]]
+      "v" -> [["v-analyzer"]]
+      "purescript" -> [["purescript-language-server", "--stdio"]]
+      "perl" -> [["perlnavigator", "--stdio"]]
+      "r" -> [["R", "--slave", "-e", "languageserver::run()"]]
+      "julia" -> [["julia", "--startup-file=no", "-e", "using LanguageServer; runserver()"]]
+      "glsl" -> [["glsl_analyzer"]]
+      "wgsl" -> [["wgsl-analyzer"]]
+      "solidity" -> [["solc", "--lsp"]]
+      "verilog" -> [["verible-verilog-ls"]]
+      "vhdl" -> [["vhdl_ls"]]
+      "lean" -> [["lake", "serve"]]
+      "gdscript" -> []
+      "just" -> [["just-lsp"]]
+      "bensh" -> [["bensh", "--lsp"], ["tessh", "--lsp"]]
+      "tessh" -> [["bensh", "--lsp"], ["tessh", "--lsp"]]
+      "awk" -> [["awk-language-server"]]
+      "hare" -> []
+      "jsonnet" -> [["jsonnet-language-server"]]
+      "nickel" -> [["nls"]]
+      "dhall" -> [["dhall-lsp-server"]]
+      "prisma" -> [["prisma-language-server", "--stdio"]]
+      "powershell" -> []
+      "groovy" -> [["groovy-language-server"]]
+      "ada" -> [["ada_language_server"]]
+      "fortran" -> [["fortls"]]
+      "pascal" -> [["pasls"]]
+      "racket" -> [["racket", "-l", "racket-langserver"]]
+      "tcl" -> []
+      "xml" -> [["lemminx"]]
+      "proto" -> [["protols"], ["buf", "lsp", "serve"]]
+      "protobuf" -> [["protols"], ["buf", "lsp", "serve"]]
+      "rego" -> [["regal", "language-server"]]
+      "meson" -> [["mesonlsp", "--lsp"]]
+      "hyprlang" -> [["hyprls"]]
+      "nasm" -> [["asm-lsp"]]
+      "gas" -> [["asm-lsp"]]
+      "asm" -> [["asm-lsp"]]
+      "beancount" -> [["beancount-language-server"]]
+      "slint" -> [["slint-lsp"]]
+      "templ" -> [["templ", "lsp"]]
+      "starlark" -> [["starpls"]]
+      "bzl" -> [["starpls"]]
+      "helm" -> [["helm_ls", "serve"]]
+      "vim" -> [["vim-language-server", "--stdio"]]
+      "make" -> [["autotools-language-server"]]
+      "autoconf" -> [["autotools-language-server"]]
+      _ -> []
+  mut candidates: Array[Array[String]] = _mv6
+  candidates
+
+## How to install a language's server: (server, shell command). With Nix
+## on the PATH it's a `nix profile install`, else the server's own way.
+pub def install_command lang:String -> Option[(String, String)]
+  _le7 = install_table lang
+  if _le7.is_none
+    mut first = ((all_candidates lang).first.map (fn (c:Array[String]) = c[0]))?
+    mut has_nix = app_env.has_nix
+    return if (has_nix) == true then Some (first, "nix profile install nixpkgs#${nix_attr_for first}") else None
+  mut server = ((_le7.unwrap)).0
+  mut nixpkg = ((_le7.unwrap)).1
+  mut other = ((_le7.unwrap)).2
+  mut has_nix = app_env.has_nix
+  if (has_nix and true)
+    if nixpkg.starts_with "expr:"
+      return if ((not other.is_empty)) == true then Some (server, other) else None
+    _fmt8 = (nixpkg.split_whitespace.map (fn (p) = "nixpkgs#$p")).join " "
+    Some (server, "nix profile install $_fmt8")
+  elif not other.is_empty
+    Some (server, other)
+  else
+    None
+
+## (server, nixpkgs attribute(s) holding the first candidate's program,
+## the other way to install it).
+def install_table lang:String -> Option[(String, String, String)]
+  _mv9 = do
+    match lang
+      "bash" -> ("bash-language-server", "bash-language-server", "npm install -g bash-language-server")
+      "python" -> ("basedpyright", "basedpyright", "pip install --user basedpyright")
+      "javascript" -> ("typescript-language-server", "typescript-language-server", "npm install -g typescript-language-server typescript")
+      "typescript" -> ("typescript-language-server", "typescript-language-server", "npm install -g typescript-language-server typescript")
+      "tsx" -> ("typescript-language-server", "typescript-language-server", "npm install -g typescript-language-server typescript")
+      "rust" -> ("rust-analyzer", "rust-analyzer", "rustup component add rust-analyzer")
+      "go" -> ("gopls", "gopls", "go install golang.org/x/tools/gopls@latest")
+      "c" -> ("clangd", "clang-tools", "sudo apt install clangd")
+      "cpp" -> ("clangd", "clang-tools", "sudo apt install clangd")
+      "java" -> ("jdtls", "jdt-language-server", "")
+      "ruby" -> ("ruby-lsp", "ruby-lsp", "gem install ruby-lsp")
+      "lua" -> ("lua-language-server", "lua-language-server", "")
+      "json" -> ("vscode-langservers-extracted", "vscode-langservers-extracted", "npm install -g vscode-langservers-extracted")
+      "html" -> ("vscode-langservers-extracted", "vscode-langservers-extracted", "npm install -g vscode-langservers-extracted")
+      "css" -> ("vscode-langservers-extracted", "vscode-langservers-extracted", "npm install -g vscode-langservers-extracted")
+      "scss" -> ("vscode-langservers-extracted", "vscode-langservers-extracted", "npm install -g vscode-langservers-extracted")
+      "less" -> ("vscode-langservers-extracted", "vscode-langservers-extracted", "npm install -g vscode-langservers-extracted")
+      "yaml" -> ("yaml-language-server", "yaml-language-server", "npm install -g yaml-language-server")
+      "toml" -> ("taplo", "taplo", "cargo install taplo-cli --locked --features lsp")
+      "markdown" -> ("marksman", "marksman", "")
+      "nix" -> ("nixd", "nixd nixfmt", "")
+      "zig" -> ("zls", "zls", "")
+      "haskell" -> ("haskell-language-server", "haskell-language-server", "ghcup install hls")
+      "ocaml" -> ("ocaml-lsp", "ocamlPackages.ocaml-lsp", "opam install ocaml-lsp-server")
+      "elixir" -> ("elixir-ls", "elixir-ls", "")
+      "kotlin" -> ("kotlin-language-server", "kotlin-language-server", "")
+      "c-sharp" -> ("csharp-ls", "csharp-ls", "dotnet tool install --global csharp-ls")
+      "php" -> ("intelephense", "intelephense", "npm install -g intelephense")
+      "swift" -> ("sourcekit-lsp", "sourcekit-lsp", "")
+      "dart" -> ("dart", "dart", "")
+      "qml" -> ("qmlls", "kdePackages.qtdeclarative", "")
+      "qmljs" -> ("qmlls", "kdePackages.qtdeclarative", "")
+      "sql" -> ("sqls", "sqls", "go install github.com/sqls-server/sqls@latest")
+      "fish" -> ("fish-lsp", "fish-lsp", "npm install -g fish-lsp")
+      "nu" -> ("nushell", "nushell", "")
+      "svelte" -> ("svelte-language-server", "svelte-language-server", "npm install -g svelte-language-server")
+      "vue" -> ("vue-language-server", "vue-language-server", "npm install -g @vue/language-server")
+      "astro" -> ("astro-language-server", "astro-language-server", "npm install -g @astrojs/language-server")
+      "gleam" -> ("gleam", "gleam", "")
+      "elm" -> ("elm-language-server", "elmPackages.elm-language-server", "npm install -g @elm-tooling/elm-language-server")
+      "typst" -> ("tinymist", "tinymist", "cargo install tinymist")
+      "latex" -> ("texlab", "texlab", "cargo install texlab")
+      "bibtex" -> ("texlab", "texlab", "cargo install texlab")
+      "cmake" -> ("neocmakelsp", "neocmakelsp", "cargo install neocmakelsp")
+      "dockerfile" -> ("docker-langserver", "dockerfile-language-server", "npm install -g dockerfile-language-server-nodejs")
+      "hcl" -> ("terraform-ls", "terraform-ls", "")
+      "scala" -> ("metals", "metals", "cs install metals")
+      "clojure" -> ("clojure-lsp", "clojure-lsp", "")
+      "erlang" -> ("elp", "erlang-language-platform", "")
+      "fsharp" -> ("fsautocomplete", "fsautocomplete", "dotnet tool install --global fsautocomplete")
+      "d" -> ("serve-d", "serve-d", "")
+      "crystal" -> ("crystalline", "crystalline", "")
+      "nim" -> ("nimlangserver", "nimlangserver", "nimble install nimlangserver")
+      "odin" -> ("ols", "ols", "")
+      "perl" -> ("perlnavigator", "perlnavigator", "npm install -g perlnavigator-server")
+      "r" -> ("languageserver", "expr:rWrapper.override { packages = [ rPackages.languageserver ]; }", "")
+      "glsl" -> ("glsl_analyzer", "glsl_analyzer", "")
+      "wgsl" -> ("wgsl-analyzer", "wgsl-analyzer", "")
+      "solidity" -> ("solc", "solc", "")
+      "vhdl" -> ("vhdl_ls", "vhdl-ls", "cargo install vhdl_ls")
+      "verilog" -> ("verible", "verible", "")
+      "lean" -> ("lean", "lean4", "")
+      "jsonnet" -> ("jsonnet-language-server", "jsonnet-language-server", "")
+      "nickel" -> ("nls", "nls", "")
+      "dhall" -> ("dhall-lsp-server", "haskellPackages.dhall-lsp-server", "")
+      "prisma" -> ("prisma-language-server", "prisma-language-server", "")
+      "groovy" -> ("groovy-language-server", "groovy-language-server", "")
+      "fortran" -> ("fortls", "fortls", "pip install --user fortls")
+      "racket" -> ("racket-langserver", "racket", "raco pkg install racket-langserver")
+      "just" -> ("just-lsp", "just-lsp", "cargo install just-lsp")
+      "awk" -> ("awk-language-server", "awk-language-server", "")
+      "xml" -> ("lemminx", "lemminx", "")
+      "proto" -> ("protols", "protols", "cargo install protols")
+      "protobuf" -> ("protols", "protols", "cargo install protols")
+      "rego" -> ("regal", "regal", "")
+      "meson" -> ("mesonlsp", "mesonlsp", "")
+      "hyprlang" -> ("hyprls", "hyprls", "")
+      "nasm" -> ("asm-lsp", "asm-lsp", "cargo install asm-lsp")
+      "gas" -> ("asm-lsp", "asm-lsp", "cargo install asm-lsp")
+      "asm" -> ("asm-lsp", "asm-lsp", "cargo install asm-lsp")
+      "beancount" -> ("beancount-language-server", "beancount-language-server", "")
+      "slint" -> ("slint-lsp", "slint-lsp", "")
+      "templ" -> ("templ", "templ", "")
+      "starlark" -> ("starpls", "starpls", "")
+      "bzl" -> ("starpls", "starpls", "")
+      "helm" -> ("helm_ls", "helm-ls", "")
+      "vim" -> ("vim-language-server", "vim-language-server", "")
+      "make" -> ("autotools-language-server", "autotools-language-server", "")
+      "autoconf" -> ("autotools-language-server", "autotools-language-server", "")
+      _ -> return None
+  Some _mv9
+
+## The LSP language id for one of Turbine's language names.
+pub def language_id lang:String -> String
+  match lang
+    "bash" ->
+      "shellscript"
+    "tsx" ->
+      "typescriptreact"
+    "c-sharp" ->
+      "csharp"
+    "hcl" ->
+      "terraform"
+    "make" ->
+      "makefile"
+    "protobuf" ->
+      "proto"
+    _ ->
+      mut l = lang
+      l
+
+static mut LSP_ROOT_MEMO: Mutex[Dict[Path, (Path, i64)]] = Mutex.new (Dict {})
+
+## The project folder a file belongs to: the nearest folder up from it with
+## a version-control or build marker, else the file's own folder.
+pub def project_root file:Path -> Path
+  _ifl11 = LSP_ROOT_MEMO.with_lock (fn (_mg10) = _mg10.get file)
+  if (_ifl11.is_some)
+    mut r = ((_ifl11.unwrap)).0
+    mut t = ((_ifl11.unwrap)).1
+    if ((os_monotonic_ms ()) - t) < (10 * 1000)
+      return r
+  mut r = project_root_uncached file
+  LSP_ROOT_MEMO.with_lock fn (inout m)
+    if m.length > 4096
+      m.clear
+    m.insert file.to_path_buf (r, os_monotonic_ms ())
+  r
+
+def project_root_uncached file:Path -> Path
+  if not turbine_host.app_fs.local
+    mut start = (Some (file.parent)) ?? (Path "/")
+    _opt13 = (turbine_host.workspace.filter (fn (r) = file.starts_with r)).max_by_key (fn (r) = r.as_os_str.length)
+    return _opt13 ?? start.to_path_buf
+  mut MARKERS: Array[String] = [".git", "Cargo.toml", "package.json", "go.mod", "pyproject.toml", "setup.py", "flake.nix", "CMakeLists.txt", "Makefile", "build.gradle", "pom.xml", "Gemfile", "mix.exs", "deno.json", ".hg"]
+  mut start = (Some (file.parent)) ?? (Path ".")
+  mut dir = Some start
+  mut found: Option[Path] = None
+  while let Some(d) = dir
+    _mv14 = do
+      match found
+        None -> MARKERS.any (fn (m) = (d.join m).exists)
+        Some(_) -> (d.join "Cargo.toml").exists and ((fs.read_text (d.join "Cargo.toml")).is_ok_and (fn (t) = t.contains "[workspace]"))
+    mut counts = _mv14
+    if (counts and true)
+      mut is_git = (d.join ".git").exists
+      found = Some d.to_path_buf
+      if (is_git and true)
+        break
+    elif found.is_some and (d.join ".git").exists
+      break
+    mut nd = d.parent
+    dir = if (nd == d) or nd.str.is_empty then None else Some nd
+  found ?? start.to_path_buf
+
+## An edit for incremental sync: the range it replaced, (line, UTF-16
+## column), in the text before it; its text.
+@derive(Debug, Eq)
+pub struct TextChange
+  start: (u32, u32)
+  r_end: (u32, u32)
+  text: String
+
+pub def path_to_uri p:Path -> String
+  _ifv16 = do
+    if turbine_host.app_fs.local
+      _opt15 = fs.canonicalize p
+      _opt15 ?? p.to_path_buf
+    else
+      p.to_path_buf
+  mut abs = _ifv16
+  mut s = abs.replace "\\" "/"
+  mut out = "file://"
+  if not (s.starts_with "/")
+    out += "/"
+  for b in s.bytes
+    mut _mf17 = false
+    if not _mf17
+      if ((b >= 65) and (b <= 90))
+        _mf17 = true
+        out += str_from_byte (b as i64)
+    if not _mf17
+      if ((b >= 97) and (b <= 122))
+        _mf17 = true
+        out += str_from_byte (b as i64)
+    if not _mf17
+      if ((b >= 48) and (b <= 57))
+        _mf17 = true
+        out += str_from_byte (b as i64)
+    if not _mf17
+      if (b == 47)
+        _mf17 = true
+        out += str_from_byte (b as i64)
+    if not _mf17
+      if (b == 45)
+        _mf17 = true
+        out += str_from_byte (b as i64)
+    if not _mf17
+      if (b == 95)
+        _mf17 = true
+        out += str_from_byte (b as i64)
+    if not _mf17
+      if (b == 46)
+        _mf17 = true
+        out += str_from_byte (b as i64)
+    if not _mf17
+      if (b == 126)
+        _mf17 = true
+        out += str_from_byte (b as i64)
+    if not _mf17
+      if (b == 58)
+        _mf17 = true
+        out += str_from_byte (b as i64)
+    if not _mf17
+      _mf17 = true
+      out += "%${_ben_fmt_hex (b as i64) 2 true}"
+  out
+
+pub def uri_to_path uri:String -> Option[Path]
+  _sp18 = uri
+  _pfx19 = "file://"
+  mut rest = (if (_sp18.starts_with _pfx19) == true then Some _sp18[_pfx19.length:] else None)?
+  mut bytes = rest.bytes
+  mut out: Array[u8] = []
+  mut i = 0
+  while i < bytes.length
+    if (bytes[i] == 37) and ((i + 2) < bytes.length)
+      if let Ok(_ifb20) = _ben_from_str_radix_u8 rest[i + 1:i + 3] (16 as i64)
+        mut v = _ifb20
+        out.push v
+        i += 3
+        continue
+    out.push bytes[i]
+    i += 1
+  mut s = out
+  if (false and (s.length > 2)) and ((str_byte_at s 2) == 58)
+    return Some (Path s[1:])
+  Some (turbine_host.host_path s)
+
+## UTF-16 column of a byte offset in a line (what LSP counts).
+pub def utf16_col line:String byte:i64 -> u32
+  _mn21 = line.length
+  trunc_u32 (_ben_encode_utf16 line[:if (byte < _mn21) == true then byte else _mn21]).length
+
+## Byte offset in a line of a UTF-16 column.
+pub def byte_of_utf16 line:String col:u32 -> i64
+  mut n = 0
+  for _for22 in line.char_indices
+    mut i = _for22.0
+    mut c = _for22.1
+    if n >= col
+      return i
+    n += trunc_u32 c.len_utf16
+  line.length
+
+@derive(Debug, Eq)
+pub struct Pos
+  line: u32
+  ## UTF-16 units.
+  character: u32
+
+@derive(Debug, Eq)
+pub struct Diagnostic
+  start: Pos
+  r_end: Pos
+  ## 1 error, 2 warning, 3 information, 4 hint.
+  severity: u8
+  message: String
+  source: String
+  ## As the server sent it (code actions get it back as context).
+  raw: json.Json
+
+@derive(Debug, Eq)
+pub struct CompletionItem
+  label: String
+  ## Text to insert (replacing the word before the cursor).
+  insert: String
+  detail: String
+  kind: u8
+  ## Where the server says the insert goes from (its textEdit's start),
+  ## when it says: a shell's `--col` or `src/fo` is more than a word.
+  start: Option[Pos]
+  ## What to match what's typed against (filterText), when not the label.
+  filter: Option[String]
+  ## `insert` is snippet syntax ($1, ${2:name}): Tab goes through it.
+  snippet: bool
+
+@derive(Debug, Eq)
+pub struct Location
+  path: Path
+  start: Pos
+
+## Edits to one file: (start, end, new text).
+pub type TextEdits = Array[(Pos, Pos, String)]
+## Edits to several files.
+pub type WorkspaceEdit = Array[(Path, TextEdits)]
+## A quick fix or refactoring the server offers.
+@derive(Debug, Eq)
+pub struct CodeAction
+  title: String
+  kind: String
+  preferred: bool
+  edit: Option[WorkspaceEdit]
+  ## A command to run on the server (after the edit, if any).
+  command: Option[json.Json]
+  ## The action as sent (to resolve it when it came without its edit).
+  raw: json.Json
+
+## Signature help: the call's signature, and the active parameter's byte
+## range in it.
+@derive(Debug, Eq)
+pub struct Signature
+  label: String
+  active: Option[(i64, i64)]
+  doc: String
+
+## A symbol anywhere in the project.
+@derive(Debug, Eq)
+pub struct WorkspaceSymbol
+  name: String
+  kind: u8
+  container: String
+  path: Path
+  start: Pos
+
+@derive(Debug)
+pub enum LspEvent
+  Ready
+  Diagnostics(path: Path, items: Array[Diagnostic])
+  Completion(id: i64, items: Array[CompletionItem])
+  Hover(id: i64, text: String)
+  Definition(id: i64, locations: Array[Location])
+  References(id: i64, locations: Array[Location])
+  ## A rename's edits: per file, (start, end, new text), in the order given.
+  Rename(id: i64, edits: Array[(Path, Array[(Pos, Pos, String)])])
+  Formatting(id: i64, edits: TextEdits)
+  CodeActions(id: i64, actions: Array[CodeAction])
+  CodeActionResolved(id: i64, action: CodeAction)
+  Signature(id: i64, sig: Option[Signature])
+  ## Inlay hints: (where, text, padding before, padding after).
+  InlayHints(id: i64, hints: Array[(Pos, String, bool, bool)])
+  ## Call hierarchy: the items at a place (prepare), and the calls into
+  ## or out of one: (the other item, where the calls are).
+  CallItems(id: i64, items: Array[CallItem])
+  Calls(id: i64, calls: Array[(CallItem, Array[Pos])])
+  ## Code lenses (a line's "3 references", "▶ Run | Debug").
+  CodeLenses(id: i64, lenses: Array[CodeLens])
+  CodeLensResolved(id: i64, lens: CodeLens)
+  ## Semantic tokens: (line, start, length in UTF-16 units, token type).
+  SemanticTokens(id: i64, tokens: Array[(u32, u32, u32, String)])
+  WorkspaceSymbols(id: i64, symbols: Array[WorkspaceSymbol])
+  ## The server asks to apply edits (after a command it ran).
+  ApplyEdit(edits: WorkspaceEdit)
+  ## The server asks for its hints and colours to be fetched again.
+  Refresh
+  ## A request failed (or got an error back).
+  Failed(id: i64, message: String)
+  Log(String)
+  Exited(String)
+
+## A function (or method...) in a call hierarchy: its name, detail, kind
+## (LSP's SymbolKind), where its name is, and the item as the server sent
+## it (to ask for its calls).
+@derive(Debug, Eq)
+pub struct CallItem
+  name: String
+  detail: String
+  kind: u32
+  path: Path
+  at: Pos
+  raw: json.Json
+
+def call_item v:json.Json -> Option[CallItem]
+  mut range = if (v["selectionRange"].is_object) == true then v["selectionRange"] else v["range"]
+  Some (CallItem { name: v["name"].as_str?, detail: v["detail"].as_str ?? "", kind: trunc_u32 (v["kind"].as_u64 ?? 12), path: (uri_to_path (v["uri"].as_str?))?, at: pos range["start"], raw: v })
+
+## A code lens: its line, its title and command (once resolved), and the
+## lens as the server sent it (to resolve).
+@derive(Debug, Eq)
+pub struct CodeLens
+  line: u32
+  title: Option[String]
+  command: Option[json.Json]
+  raw: json.Json
+
+def code_lens v:json.Json -> CodeLens
+  mut command = (v.get_opt "command").filter (fn (c:json.Json) = c.is_object)
+  CodeLens
+
+@derive(Debug, Eq)
+enum Kind
+  Initialize
+  Completion
+  Hover
+  Definition
+  References
+  Rename
+  Formatting
+  CodeAction
+  CodeActionResolve
+  SignatureHelp
+  InlayHint
+  CallPrepare
+  Calls
+  CodeLens
+  CodeLensResolve
+  SemanticTokens
+  WorkspaceSymbol
+  Other
+
+pub struct LspClient
+  rpc: RpcProcess
+  root: Path
+  lang: String
+  next_id: i64
+  pending: Dict[i64, Kind]
+  ready: bool
+  ## Notifications waiting for `initialized`.
+  queued: Array[json.Json]
+  open: Dict[String, i64]
+  ## Which document each open file's text came from (its uid).
+  sent_uid: Dict[String, u64]
+  dead: Option[String]
+  ## The semantic token types the server uses (from its capabilities).
+  legend: Array[String]
+  ## What the server said it can do.
+  capabilities: json.Json
+  ## Its settings (lsp_settings): sent once it's up, and asked for by section.
+  settings: json.Json
+
+impl LspClient
+  pub def start argv:Array[String] root:Path lang:String -> Result[LspClient, String]
+    mut argv = lsp_settings.fill_data argv root
+    mut (init, settings) = lsp_settings.for_server (lsp_settings.program argv) root
+    Ok (LspClient.with_rpc_settings ((RpcProcess.spawn argv (Some root))?) root lang init settings)
+
+  ## Started in the project's environment (direnv's variables).
+  pub def start_env argv:Array[String] root:Path lang:String env:Dict[String, String] -> Result[LspClient, String]
+    mut argv = lsp_settings.fill_data argv root
+    mut (init, settings) = lsp_settings.for_server (lsp_settings.program argv) root
+    Ok (LspClient.with_rpc_settings ((RpcProcess.spawn_env argv (Some root) env)?) root lang init settings)
+
+  ## A client over an already connected server.
+  pub def with_rpc rpc:RpcProcess root:Path lang:String -> LspClient
+    LspClient.with_rpc_settings rpc root lang json.null_val json.null_val
+
+  ## The same, with the server's initializationOptions and settings.
+  pub def with_rpc_settings rpc:RpcProcess root:Path lang:String init:json.Json settings:json.Json -> LspClient
+    mut c = LspClient { rpc: rpc, root: root.to_path_buf, lang: lang, next_id: 1, pending: Dict {}, ready: false, queued: [], sent_uid: Dict {}, open: Dict {}, dead: None, legend: [], capabilities: json.null_val, settings: settings }
+    mut root_uri = path_to_uri root
+    mut name = (root.file_name) ?? ""
+    c.request_kind Kind.Initialize "initialize" (Dict { "processId": process.id, "clientInfo": Dict { "name": "Turbine", "version": env.get "CARGO_PKG_VERSION" ?? "0.1.0" }, "rootUri": root_uri, "workspaceFolders": [Dict { "uri": root_uri, "name": name }], "initializationOptions": init, "capabilities": Dict { "general": Dict { "positionEncodings": ["utf-16"] }, "textDocument": Dict { "synchronization": Dict { "didSave": true, "dynamicRegistration": false }, "publishDiagnostics": Dict { "relatedInformation": false }, "completion": Dict { "completionItem": Dict { "snippetSupport": true, "documentationFormat": ["markdown", "plaintext"] } }, "hover": Dict { "contentFormat": ["markdown", "plaintext"] }, "definition": Dict { "linkSupport": false }, "declaration": Dict { "linkSupport": false }, "typeDefinition": Dict { "linkSupport": false }, "implementation": Dict { "linkSupport": false }, "references": Dict {}, "rename": Dict { "prepareSupport": false }, "formatting": Dict {}, "codeAction": Dict { "codeActionLiteralSupport": Dict { "codeActionKind": Dict { "valueSet": ["", "quickfix", "refactor", "refactor.extract", "refactor.inline", "refactor.rewrite", "source", "source.organizeImports"] } }, "resolveSupport": Dict { "properties": ["edit"] }, "dataSupport": true, "isPreferredSupport": true }, "signatureHelp": Dict { "signatureInformation": Dict { "documentationFormat": ["markdown", "plaintext"], "parameterInformation": Dict { "labelOffsetSupport": true } } }, "inlayHint": Dict {}, "codeLens": Dict {}, "callHierarchy": Dict {}, "semanticTokens": Dict { "requests": Dict { "full": true }, "tokenTypes": ["namespace", "type", "class", "enum", "interface", "struct", "typeParameter", "parameter", "variable", "property", "enumMember", "event", "function", "method", "macro", "keyword", "modifier", "comment", "string", "number", "regexp", "operator", "decorator"], "tokenModifiers": [], "formats": ["relative"] } }, "workspace": Dict { "workspaceFolders": true, "configuration": true, "didChangeConfiguration": Dict { "dynamicRegistration": false }, "applyEdit": true, "symbol": Dict {}, "workspaceEdit": Dict { "documentChanges": true }, "inlayHint": Dict { "refreshSupport": true }, "semanticTokens": Dict { "refreshSupport": true }, "codeLens": Dict { "refreshSupport": true } }, "experimental": Dict { "commands": Dict { "commands": ["rust-analyzer.runSingle", "rust-analyzer.debugSingle", "rust-analyzer.showReferences", "rust-analyzer.gotoLocation"] } } } })
+    c
+
+  pub def name self -> String
+    self.rpc.name
+
+  ## Its process id (None: in-process, or over TCP elsewhere).
+  pub def pid self -> Option[u32]
+    self.rpc.pid
+
+  pub def is_ready self -> bool
+    self.ready
+
+  pub def dead self -> Option[String]
+    self.dead
+
+  pub def is_open self path:Path -> bool
+    self.open.contains_key (path_to_uri path)
+
+  def request_kind inout self kind:Kind method:String params:json.Json -> i64
+    mut id = self.next_id
+    self.next_id += 1
+    self.pending.insert id kind
+    self.rpc.send (Dict { "jsonrpc": "2.0", "id": id, "method": method, "params": params })
+    id
+
+  def notify inout self method:String params:json.Json -> ()
+    mut msg = Dict { "jsonrpc": "2.0", "method": method, "params": params }
+    if self.ready
+      self.rpc.send msg
+    else
+      self.queued.push msg
+
+  pub def did_open inout self path:Path version:i64 text:String -> ()
+    mut uri = path_to_uri path
+    self.open.insert uri version
+    mut lang = language_id self.lang
+    self.notify "textDocument/didOpen" (Dict { "textDocument": Dict { "uri": uri, "languageId": lang, "version": version, "text": text } })
+
+  ## How the server takes changes: 2 the edits (incremental), else the
+  ## whole text.
+  def sync_kind self -> u64
+    mut s = self.capabilities["textDocumentSync"]
+    (s.as_u64.or_else (fn () = s["change"].as_u64)) ?? 1
+
+  ## A document's changes to the server: just its edits since the last
+  ## version sent when the server takes them and `edits` knows them all
+  ## (the same document, `uid`, as sent before), else its whole text.
+  pub def sync inout self path:Path version:i64 uid:u64 edits:fn (i64) -> Option[Array[TextChange]] full:fn () -> String -> ()
+    mut uri = path_to_uri path
+    mut last = self.open.get uri
+    mut same = (self.sent_uid.get uri) == (Some uid)
+    if (last == (Some version)) and same
+      return ()
+    _mv26 = do
+      _ms23 = (last.filter (fn (_) = same and (self.sync_kind == 2))).and_then edits
+      mut _mf24 = false
+      mut _mres25: Option[Array] = None
+      if not _mf24
+        if (_ms23.is_some)
+          mut cs = (_ms23.unwrap)
+          if (cs.is_empty)
+            _mf24 = true
+            return ()
+      if not _mf24
+        if (_ms23.is_some)
+          mut cs = (_ms23.unwrap)
+          _mf24 = true
+          _mres25 = Some (cs.map (fn (c) = Dict { "range": Dict { "start": Dict { "line": c.start.0, "character": c.start.1 }, "end": Dict { "line": c.r_end.0, "character": c.r_end.1 } }, "text": c.text }))
+      if not _mf24
+        if (_ms23.is_none)
+          _mf24 = true
+          _mres25 = Some ([Dict { "text": full }])
+      _mres25.unwrap
+    mut changes = _mv26
+    self.open.insert uri version
+    self.sent_uid.insert uri uid
+    self.notify "textDocument/didChange" (Dict { "textDocument": Dict { "uri": uri, "version": version }, "contentChanges": changes })
+
+  ## Which document (its uid) was opened at a path, for `sync`.
+  pub def opened_as inout self path:Path uid:u64 -> ()
+    self.sent_uid.insert (path_to_uri path) uid
+
+  pub def did_change inout self path:Path version:i64 text:String -> ()
+    mut uri = path_to_uri path
+    if (self.open.get uri) == (Some version)
+      return ()
+    self.open.insert uri version
+    self.notify "textDocument/didChange" (Dict { "textDocument": Dict { "uri": uri, "version": version }, "contentChanges": [Dict { "text": text }] })
+
+  pub def did_save inout self path:Path -> ()
+    self.notify "textDocument/didSave" (Dict { "textDocument": Dict { "uri": path_to_uri path } })
+
+  pub def did_close inout self path:Path -> ()
+    mut uri = path_to_uri path
+    _rmk27 = uri
+    _rmv28 = self.open.get _rmk27
+    _ = self.open.remove _rmk27
+    if _rmv28.is_some
+      self.notify "textDocument/didClose" (Dict { "textDocument": Dict { "uri": uri } })
+
+  def at path:Path pos:Pos -> json.Json
+    Dict { "textDocument": Dict { "uri": path_to_uri path }, "position": Dict { "line": pos.line, "character": pos.character } }
+
+  pub def completion inout self path:Path pos:Pos -> i64
+    self.request_kind Kind.Completion "textDocument/completion" (LspClient.at path pos)
+
+  pub def hover inout self path:Path pos:Pos -> i64
+    self.request_kind Kind.Hover "textDocument/hover" (LspClient.at path pos)
+
+  pub def definition inout self path:Path pos:Pos -> i64
+    self.request_kind Kind.Definition "textDocument/definition" (LspClient.at path pos)
+
+  ## Declaration, type definition or implementations ("declaration",
+  ## "typeDefinition", "implementation"): places, as Definition's.
+  pub def locations inout self method:String path:Path pos:Pos -> i64
+    self.request_kind Kind.Definition "textDocument/$method" (LspClient.at path pos)
+
+  ## Requests sent and not answered yet.
+  pub def references inout self path:Path pos:Pos -> i64
+    mut p = LspClient.at path pos
+    p["context"] = Dict { "includeDeclaration": true }
+    self.request_kind Kind.References "textDocument/references" p
+
+  pub def rename inout self path:Path pos:Pos new_name:String -> i64
+    mut p = LspClient.at path pos
+    p["newName"] = new_name
+    self.request_kind Kind.Rename "textDocument/rename" p
+
+  pub def formatting inout self path:Path tab_size:u32 spaces:bool -> i64
+    mut p = Dict { "textDocument": Dict { "uri": path_to_uri path }, "options": Dict { "tabSize": tab_size, "insertSpaces": spaces } }
+    self.request_kind Kind.Formatting "textDocument/formatting" p
+
+  ## Actions for a range, with the diagnostics there as context.
+  pub def code_actions inout self path:Path start:Pos r_end:Pos diagnostics:Array[json.Json] -> i64
+    mut p = Dict { "textDocument": Dict { "uri": path_to_uri path }, "range": Dict { "start": Dict { "line": start.line, "character": start.character }, "end": Dict { "line": r_end.line, "character": r_end.character } }, "context": Dict { "diagnostics": diagnostics } }
+    self.request_kind Kind.CodeAction "textDocument/codeAction" p
+
+  pub def resolve_code_action inout self raw:json.Json -> i64
+    self.request_kind Kind.CodeActionResolve "codeAction/resolve" raw
+
+  ## Run a command on the server (it may answer with workspace/applyEdit).
+  pub def execute_command inout self command:json.Json -> ()
+    mut p = Dict { "command": command["command"], "arguments": (command.get_opt "arguments") ?? [] }
+    self.request_kind Kind.Other "workspace/executeCommand" p
+
+  pub def signature_help inout self path:Path pos:Pos -> i64
+    self.request_kind Kind.SignatureHelp "textDocument/signatureHelp" (LspClient.at path pos)
+
+  ## Inlay hints from the start of `from_line` to `to_col` (UTF-16, at
+  ## most the line's length: gopls refuses a column past its end) on
+  ## `to_line`.
+  pub def inlay_hints inout self path:Path from_line:u32 to_line:u32 to_col:u32 -> i64
+    mut p = Dict { "textDocument": Dict { "uri": path_to_uri path }, "range": Dict { "start": Dict { "line": from_line, "character": 0 }, "end": Dict { "line": to_line, "character": to_col } } }
+    self.request_kind Kind.InlayHint "textDocument/inlayHint" p
+
+  ## The call hierarchy items at a place, when the server has them.
+  pub def prepare_call_hierarchy inout self path:Path pos:Pos -> Option[i64]
+    if self.capabilities["callHierarchyProvider"].is_null or (self.capabilities["callHierarchyProvider"] == false)
+      return None
+    Some (self.request_kind Kind.CallPrepare "textDocument/prepareCallHierarchy" (LspClient.at path pos))
+
+  ## The calls into an item (incoming), or the ones it makes.
+  pub def calls inout self item:json.Json incoming:bool -> i64
+    mut method = if (incoming) == true then "callHierarchy/incomingCalls" else "callHierarchy/outgoingCalls"
+    self.request_kind Kind.Calls method (Dict { "item": item })
+
+  ## The file's code lenses, when the server has them.
+  pub def code_lens inout self path:Path -> Option[i64]
+    if self.capabilities["codeLensProvider"].is_null
+      return None
+    Some (self.request_kind Kind.CodeLens "textDocument/codeLens" (Dict { "textDocument": Dict { "uri": path_to_uri path } }))
+
+  ## A lens's command, filled in (servers that send them bare at first).
+  pub def resolve_code_lens inout self raw:json.Json -> Option[i64]
+    if self.capabilities["codeLensProvider"]["resolveProvider"].as_bool != (Some true)
+      return None
+    Some (self.request_kind Kind.CodeLensResolve "codeLens/resolve" raw)
+
+  ## Whether the server runs a command itself (workspace/executeCommand).
+  pub def runs_command self name:String -> bool
+    self.capabilities["executeCommandProvider"]["commands"].as_array.is_some_and fn (a:Array[json.Json])
+      a.any (fn (c:json.Json) = c.as_str == (Some name))
+
+  ## Semantic tokens, when the server has them.
+  pub def semantic_tokens inout self path:Path -> Option[i64]
+    if self.legend.is_empty
+      return None
+    Some (self.request_kind Kind.SemanticTokens "textDocument/semanticTokens/full" (Dict { "textDocument": Dict { "uri": path_to_uri path } }))
+
+  pub def workspace_symbols inout self query:String -> i64
+    self.request_kind Kind.WorkspaceSymbol "workspace/symbol" (Dict { "query": query })
+
+  pub def waiting self -> i64
+    self.pending.length
+
+  pub def shutdown inout self -> ()
+    self.request_kind Kind.Other "shutdown" json.null_val
+    self.rpc.send (Dict { "jsonrpc": "2.0", "method": "exit" })
+
+  pub def poll inout self -> Array[LspEvent]
+    mut evs: Array[LspEvent.Failed] = []
+    for inc in self.rpc.incoming
+      match inc
+        Incoming.Log(l) ->
+          mut l = l
+          evs.push (LspEvent.Log l)
+        Incoming.Exited(why) ->
+          mut why = why
+          self.dead = Some why
+          for _for29 in self.pending.drain
+            mut id = _for29.0
+            evs.push (LspEvent.Failed id "${self.rpc.name} exited")
+          evs.push (LspEvent.Exited why)
+        Incoming.Message(m) ->
+          mut m = m
+          self.message m evs
+    evs
+
+  def message inout self m:json.Json inout evs:Array[LspEvent] -> ()
+    _ifl30 = ((m.get_opt "method").and_then (fn (_jv:json.Json) = _jv.as_str), m.get_opt "id")
+    if ((_ifl30.0.is_some) and (_ifl30.1.is_some))
+      mut method = (_ifl30.0.unwrap)
+      mut id = (_ifl30.1.unwrap)
+      _mv31 = do
+        match method
+          "workspace/configuration" ->
+            mut items = m["params"]["items"].as_array ?? []
+            json.from_array (items.map (fn (it:json.Json) = lsp_settings.section self.settings it["section"].as_str))
+          "window/workDoneProgress/create" -> json.null_val
+          "client/registerCapability" -> json.null_val
+          "client/unregisterCapability" -> json.null_val
+          "workspace/inlayHint/refresh" ->
+            evs.push LspEvent.Refresh
+            json.null_val
+          "workspace/semanticTokens/refresh" ->
+            evs.push LspEvent.Refresh
+            json.null_val
+          "workspace/codeLens/refresh" ->
+            evs.push LspEvent.Refresh
+            json.null_val
+          "workspace/diagnostic/refresh" ->
+            evs.push LspEvent.Refresh
+            json.null_val
+          "workspace/applyEdit" ->
+            evs.push (LspEvent.ApplyEdit (workspace_edit m["params"]["edit"]))
+            Dict { "applied": true }
+          "workspace/workspaceFolders" ->
+            [Dict { "uri": path_to_uri self.root, "name": (self.root.file_name) ?? "" }]
+          _ ->
+            self.rpc.send (Dict { "jsonrpc": "2.0", "id": id, "error": Dict { "code": -32601, "message": "not supported" } })
+            return ()
+            ()
+      mut result = _mv31
+      self.rpc.send (Dict { "jsonrpc": "2.0", "id": id, "result": result })
+      return ()
+    if let Some(_ifb32) = (m.get_opt "method").and_then (fn (_jv:json.Json) = _jv.as_str)
+      mut method = _ifb32
+      match method
+        "textDocument/publishDiagnostics" ->
+          mut p = m["params"]
+          _le33 = p["uri"].as_str.and_then uri_to_path
+          if _le33.is_none
+            return ()
+          mut path = (_le33.unwrap)
+          mut items = (p["diagnostics"].as_array.map (fn (a:Array[json.Json]) = a.map diagnostic)) ?? []
+          evs.push (LspEvent.Diagnostics path items)
+        "window/logMessage" ->
+          if let Some(_ifb34) = m["params"]["message"].as_str
+            mut t = _ifb34
+            evs.push (LspEvent.Log t)
+        "window/showMessage" ->
+          if let Some(_ifb35) = m["params"]["message"].as_str
+            mut t = _ifb35
+            evs.push (LspEvent.Log t)
+        _ ->
+          ()
+      return ()
+    _le36 = (m.get_opt "id").and_then (fn (_jv:json.Json) = _jv.as_i64)
+    if _le36.is_none
+      return ()
+    mut id = (_le36.unwrap)
+    _rmk37 = id
+    _rmv38 = self.pending.get _rmk37
+    _ = self.pending.remove _rmk37
+    _le39 = _rmv38
+    if _le39.is_none
+      return ()
+    mut kind = (_le39.unwrap)
+    if let Some(_ifb40) = m.get_opt "error"
+      mut e = _ifb40
+      if kind == Kind.Initialize
+        self.dead = Some "initialize failed: $e"
+      evs.push (LspEvent.Failed id (e["message"].as_str ?? "error"))
+      return ()
+    mut r = m["result"]
+    match kind
+      Kind.Initialize ->
+        self.ready = true
+        self.capabilities = r["capabilities"]
+        _call41 = r["capabilities"]["semanticTokensProvider"]["legend"]["tokenTypes"].as_array.map fn (a:Array[json.Json])
+          a.map (fn (t:json.Json) = t.as_str ?? "")
+        self.legend = _call41 ?? []
+        self.rpc.send (Dict { "jsonrpc": "2.0", "method": "initialized", "params": Dict {} })
+        if not self.settings.is_null
+          self.rpc.send (Dict { "jsonrpc": "2.0", "method": "workspace/didChangeConfiguration", "params": Dict { "settings": self.settings } })
+        for q in self.queued
+          self.rpc.send q
+        evs.push LspEvent.Ready
+      Kind.Completion ->
+        mut list = (r.get_opt "items") ?? r
+        _call43 = list.as_array.map fn (a:Array[json.Json])
+          _call42 = a.map fn (it:json.Json)
+            mut label = it["label"].as_str ?? ""
+            mut insert = (it["textEdit"]["newText"].as_str.or_else (fn () = it["insertText"].as_str)) ?? label
+            mut sort = it["sortText"].as_str ?? label
+            mut item = CompletionItem { label: label, insert: insert, detail: it["detail"].as_str ?? "", kind: trunc_u8 (it["kind"].as_u64 ?? 0), start: ((it["textEdit"].get_opt "range").or_else (fn () = it["textEdit"].get_opt "insert")).map (fn (r:json.Json) = pos r["start"]), filter: it["filterText"].as_str, snippet: it["insertTextFormat"].as_u64 == (Some 2) }
+            (sort, item)
+          _call42
+        mut items: Array[(String, CompletionItem)] = _call43 ?? []
+        items.sort_by (fn (a, b) = if (a.0 < b.0) == true then -1 else (if (a.0 > b.0) == true then 1 else 0))
+        evs.push (LspEvent.Completion id (items.map (fn (_cp0) = _cp0.1)))
+      Kind.Hover ->
+        evs.push (LspEvent.Hover id (hover_text r["contents"]))
+      Kind.Definition ->
+        _ifv44 = do
+          if r.is_array
+            r.as_array ?? []
+          elif r.is_null
+            []
+          else
+            [r]
+        mut arr = _ifv44
+        _call45 = arr.filter_map fn (l:json.Json)
+          mut uri = (l["uri"].as_str.or_else (fn () = l["targetUri"].as_str))?
+          mut range = if ((l.get_opt "range").is_some) == true then l["range"] else l["targetSelectionRange"]
+          Some (Location { path: (uri_to_path uri)?, start: pos range["start"] })
+        mut locations = _call45
+        evs.push (LspEvent.Definition id locations)
+      Kind.References ->
+        _call46 = r.as_array.map fn (a:Array[json.Json])
+          a.filter_map (fn (l:json.Json) = Some (Location { path: (uri_to_path (l["uri"].as_str?))?, start: pos l["range"]["start"] }))
+        mut locations = _call46 ?? []
+        evs.push (LspEvent.References id locations)
+      Kind.Rename ->
+        evs.push (LspEvent.Rename id (workspace_edit r))
+      Kind.Formatting ->
+        evs.push (LspEvent.Formatting id (text_edits r))
+      Kind.CodeAction ->
+        mut actions = (r.as_array.map (fn (a:Array[json.Json]) = a.map code_action)) ?? []
+        evs.push (LspEvent.CodeActions id actions)
+      Kind.CodeActionResolve ->
+        evs.push (LspEvent.CodeActionResolved id (code_action r))
+      Kind.SignatureHelp ->
+        evs.push (LspEvent.Signature id (signature r))
+      Kind.InlayHint ->
+        _call52 = r.as_array.map fn (a:Array[json.Json])
+          _call51 = a.map fn (h:json.Json)
+            _mv50 = do
+              _ms47 = h["label"]
+              mut _mf48 = false
+              mut _mres49: Option[Array[String]] = None
+              if not _mf48
+                if (_ms47.as_str.is_some)
+                  mut s = (_ms47.as_str.unwrap)
+                  _mf48 = true
+                  _mres49 = Some (s)
+              if not _mf48
+                if (_ms47.as_array.is_some)
+                  mut parts = (_ms47.as_array.unwrap)
+                  _mf48 = true
+                  _mres49 = Some ((parts.filter_map (fn (p) = p["value"].as_str)).string.join "")
+              if not _mf48
+                _mf48 = true
+                _mres49 = Some ("")
+              _mres49.unwrap
+            mut label = _mv50
+            (pos h["position"], label, h["paddingLeft"].as_bool ?? false, h["paddingRight"].as_bool ?? false)
+          _call51
+        mut hints = _call52 ?? []
+        evs.push (LspEvent.InlayHints id hints)
+      Kind.CallPrepare ->
+        mut items = (r.as_array.map (fn (a:Array[json.Json]) = a.filter_map call_item)) ?? []
+        evs.push (LspEvent.CallItems id items)
+      Kind.Calls ->
+        _call55 = r.as_array.map fn (a:Array[json.Json])
+          _call54 = a.filter_map fn (c:json.Json)
+            mut item = (call_item (if (c["from"].is_object) == true then c["from"] else c["to"]))?
+            _call53 = c["fromRanges"].as_array.map fn (rs:Array[json.Json])
+              rs.map (fn (r:json.Json) = pos r["start"])
+            mut at = _call53 ?? []
+            Some (item, at)
+          _call54
+        mut calls = _call55 ?? ""
+        evs.push (LspEvent.Calls id calls)
+      Kind.CodeLens ->
+        mut lenses = (r.as_array.map (fn (a:Array[json.Json]) = a.map code_lens)) ?? []
+        evs.push (LspEvent.CodeLenses id lenses)
+      Kind.CodeLensResolve ->
+        evs.push (LspEvent.CodeLensResolved id (code_lens r))
+      Kind.SemanticTokens ->
+        _call56 = r["data"].as_array.map fn (a:Array[json.Json])
+          a.filter_map (fn (_jv:json.Json) = _jv.as_u64)
+        mut data: Array[u64] = _call56 ?? []
+        mut (line, start) = (0, 0)
+        mut tokens = []
+        for t in data.chunks_exact 5
+          if t[0] > 0
+            line += trunc_u32 t[0]
+            start = trunc_u32 t[1]
+          else
+            start += trunc_u32 t[1]
+          if let Some(_ifb57) = self.legend.get (trunc_i64 t[3])
+            mut ty = _ifb57
+            tokens.push (line, start, trunc_u32 t[2], ty)
+        evs.push (LspEvent.SemanticTokens id tokens)
+      Kind.WorkspaceSymbol ->
+        _call59 = r.as_array.map fn (a:Array[json.Json])
+          _call58 = a.filter_map fn (s:json.Json)
+            mut loc = s["location"]
+            Some WorkspaceSymbol
+          _call58
+        mut symbols = _call59 ?? []
+        evs.push (LspEvent.WorkspaceSymbols id symbols)
+      Kind.Other ->
+        ()
+
+
+impl LspClient
+  def drop inout self -> ()
+    if self.dead.is_none
+      self.shutdown
+
+def text_edits a:json.Json -> TextEdits
+  _call60 = a.as_array.map fn (v:Array[json.Json])
+    v.map (fn (e:json.Json) = (pos e["range"]["start"], pos e["range"]["end"], e["newText"].as_str ?? ""))
+  _call60 ?? []
+
+## A WorkspaceEdit: `changes` {uri: [TextEdit]}, or `documentChanges`.
+def workspace_edit r:json.Json -> WorkspaceEdit
+  mut edits = []
+  if let Some(_ifb61) = r["changes"].as_object
+    mut ch = _ifb61
+    _dmap62 = ch
+    for _dk63 in _dmap62.keys
+      mut uri = _dk63
+      mut a = _dmap62[_dk63]
+      if let Some(_ifb64) = uri_to_path uri
+        mut p = _ifb64
+        edits.push (p, text_edits a)
+  if let Some(_ifb65) = r["documentChanges"].as_array
+    mut dc = _ifb65
+    for d in dc
+      if let Some(_ifb66) = d["textDocument"]["uri"].as_str.and_then uri_to_path
+        mut p = _ifb66
+        edits.push (p, text_edits d["edits"])
+  edits
+
+def code_action a:json.Json -> CodeAction
+  mut is_command = a["command"].is_string
+  CodeAction
+
+def signature r:json.Json -> Option[Signature]
+  mut sigs = r["signatures"].as_array?
+  mut i = trunc_i64 (r["activeSignature"].as_u64 ?? 0)
+  mut s = ((sigs.get i).or_else (fn () = sigs.first))?
+  mut label = s["label"].as_str?
+  mut ap = trunc_i64 ((s["activeParameter"].as_u64.or_else (fn () = r["activeParameter"].as_u64)) ?? 0)
+  _call71 = (s["parameters"].as_array.and_then (fn (ps:Array[json.Json]) = ps.get ap)).and_then fn (p:json.Json)
+    _mv70 = do
+      _ms67 = p["label"]
+      mut _mf68 = false
+      mut _mres69: Option[Option[(i64, i64)]] = None
+      if not _mf68
+        if (_ms67.as_array.is_some)
+          mut o = (_ms67.as_array.unwrap)
+          if (o.length == 2)
+            _mf68 = true
+            mut (a, b) = (trunc_u32 (o[0].as_u64?), trunc_u32 (o[1].as_u64?))
+            _mres69 = Some (Some (byte_of_utf16 label a, byte_of_utf16 label b))
+      if not _mf68
+        if (_ms67.as_str.is_some)
+          mut t = (_ms67.as_str.unwrap)
+          _mf68 = true
+          _mres69 = Some ((label.find t).map (fn (i) = (i, i + t.length)))
+      if not _mf68
+        _mf68 = true
+        _mres69 = Some (None)
+      _mres69.unwrap
+    _mv70
+  mut active = _call71
+  _mv75 = do
+    _ms72 = s["documentation"]
+    mut _mf73 = false
+    mut _mres74: Option[String] = None
+    if not _mf73
+      if (_ms72.as_str.is_some)
+        mut d = (_ms72.as_str.unwrap)
+        _mf73 = true
+        _mres74 = Some (d)
+    if not _mf73
+      if (_ms72.as_object.is_some)
+        mut o = (_ms72.as_object.unwrap)
+        _mf73 = true
+        _mres74 = Some (((o.get "value").and_then (fn (_jv:json.Json) = _jv.as_str)) ?? "")
+    if not _mf73
+      _mf73 = true
+      _mres74 = Some ("")
+    _mres74.unwrap
+  mut doc = _mv75
+  Some (Signature 0 None)
+
+def pos v:json.Json -> Pos
+  Pos { line: trunc_u32 (v["line"].as_u64 ?? 0), character: trunc_u32 (v["character"].as_u64 ?? 0) }
+
+def diagnostic d:json.Json -> Diagnostic
+  Diagnostic { start: pos d["range"]["start"], r_end: pos d["range"]["end"], severity: trunc_u8 (d["severity"].as_u64 ?? 1), message: d["message"].as_str ?? "", source: d["source"].as_str ?? "", raw: d }
+
+def hover_text c:json.Json -> String
+  _mv81 = do
+    _ms76 = c
+    mut _mf77 = false
+    mut _mres78: Option[String] = None
+    if not _mf77
+      if (_ms76.as_str.is_some)
+        mut s = (_ms76.as_str.unwrap)
+        _mf77 = true
+        _mres78 = Some (s)
+    if not _mf77
+      if (_ms76.as_array.is_some)
+        mut a = (_ms76.as_array.unwrap)
+        _mf77 = true
+        _mres78 = Some (((a.map hover_text).filter (fn (s) = not s.is_empty)).join "\n\n")
+    if not _mf77
+      if (_ms76.as_object.is_some)
+        mut o = (_ms76.as_object.unwrap)
+        _mf77 = true
+        mut v = ((o.get "value").and_then (fn (_jv:json.Json) = _jv.as_str)) ?? ""
+        _mv80 = do
+          _m79 = (o.get "language").and_then (fn (_jv:json.Json) = _jv.as_str)
+          match _m79
+            Some(lang) ->
+              mut lang = lang
+              "```$lang\n$v\n```"
+            None -> v
+        _mres78 = Some (_mv80)
+    if not _mf77
+      _mf77 = true
+      _mres78 = Some ("")
+    _mres78.unwrap
+  _mv81
+
+## tessh's own server (`tessh --lsp`), when the tessh installed has it
+## (TURBINE_TEST_TESSH: another tessh): a problem and a hover.
+## Real servers on real files, a language at a time (they download
+## through nix): `cargo test -p turbine-services lsp::live -- --ignored
+## --test-threads=1`.
+## Open `files[0]` (the rest beside it, a project's) in `lang`'s
+## server: a hover at `at` (0-based line, column) says `want`; with
+## `inlays`, inlay hints come back for the file too.
+def check lang:String files:Array[(String, String)] at:(u32, u32) want:String inlays:bool -> ()
+  check_in lang files at want inlays (fn (a, _) = a)
+
+## As `check`, the server's command changed by `wrap` (a DOS project's
+## clangd) once the files are written.
+def check_in lang:String files:Array[(String, String)] at:(u32, u32) want:String inlays:bool wrap:fn (Array[String], Path) -> Array[String] -> ()
+  mut dir = env.temp_dir.join "turbine-lsp-$lang-${process.id}"
+  fs.remove_dir_all dir
+  (fs.mkdir_p dir).unwrap
+  for _for83 in files
+    mut name = _for83.0
+    mut text = _for83.1
+    mut p = dir.join name
+    (fs.mkdir_p (Some (p.parent)).unwrap).unwrap
+    (fs.write_text p text).unwrap
+  mut file = dir.join files[0].0
+  _opt85 = server_in lang (Dict {})
+  mut (argv, nix) = _opt85 ?? (panic "no server for $lang")
+  mut argv = wrap argv dir
+  eprint "$lang: $argv (nix: $nix)"
+  mut c = (LspClient.start argv dir lang).unwrap
+  c.did_open file 1 files[0].1
+  mut start = os_monotonic_ms ()
+  mut log: Array[String] = []
+  mut hover: Option[String] = None
+  mut asked: Option[(i64, i64)] = None
+  mut inlay: Option[i64] = None
+  mut got_inlays = not inlays
+  while (((os_monotonic_ms ()) - start) < (900 * 1000)) and (not (hover.is_some and got_inlays))
+    if (c.is_ready and hover.is_none) and (asked.is_none_or (fn (_cp0) = ((os_monotonic_ms ()) - _cp0.1) > (3 * 1000)))
+      asked = Some (c.hover file (Pos { line: at.0, character: at.1 }), os_monotonic_ms ())
+    if (c.is_ready and (not got_inlays)) and c.capabilities["inlayHintProvider"].is_null
+      eprint "$lang: the server has no inlay hints"
+      got_inlays = true
+    if ((c.is_ready and hover.is_some) and (not got_inlays)) and inlay.is_none
+      mut lines: Array[String] = str_lines files[0].1
+      _ss86 = lines.length
+      _ss87 = 1
+      mut last = if (_ss86 > _ss87) == true then (_ss86 - _ss87) else 0
+      inlay = Some (c.inlay_hints file 0 (trunc_u32 last) (trunc_u32 ((lines.get last).map_or 0 (fn (l) = (_ben_encode_utf16 l).length))))
+    for e in c.poll
+      mut _mf88 = false
+      if not _mf88
+        match e
+          LspEvent.Hover(id, text) ->
+            if ((asked.is_some_and (fn (_cp0) = _cp0.0 == id)) and (text.contains want))
+              _mf88 = true
+              hover = Some text
+          _ -> ()
+      if not _mf88
+        match e
+          LspEvent.InlayHints(id, hints) ->
+            if (inlay == (Some id))
+              _mf88 = true
+              if hints.is_empty
+                inlay = None
+              else
+                got_inlays = true
+          _ -> ()
+      if not _mf88
+        match e
+          LspEvent.Failed(id, _) ->
+            if (inlay == (Some id))
+              _mf88 = true
+              inlay = None
+          _ -> ()
+      if not _mf88
+        match e
+          LspEvent.Exited(w) ->
+            _mf88 = true
+            _fmt89 = log.join "\n"
+            panic "$lang: server exited: $w\n$_fmt89"
+          _ -> ()
+      if not _mf88
+        _mf88 = true
+        ()
+      if log.length < 400
+        log.push ((_ben_arr_take_str (_ben_utf8_chars "$e") (300 as i64)).string.join "")
+    sync.sleep_ms 20
+  assert hover.is_some
+  assert got_inlays
+  c.shutdown
+  fs.remove_dir_all dir
+
+## clangd on a DJGPP program: DJGPP's own headers (dpmi.h) known.
+## clangd on a Turbo C++ program (your copy: TURBINE_TURBO_DIR):
+## graphics.h known, its far keywords taken.

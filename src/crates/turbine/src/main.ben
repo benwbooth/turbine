@@ -1,0 +1,283 @@
+## Auto-ported from main.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import fs
+import env
+import path
+import sync
+import process
+import turbine.mcp as mcp
+import turbine.server as server
+import turbine.vim as vim
+import turbine.workbench as workbench
+import turbine
+import turbine_ext
+import turbine.app_web
+import turbine_tui
+import turbine_ui.editor
+import turbine.workbench
+from turbine_ui import App
+from turbine_ui import Event
+from turbine_ui import Surface
+from workbench import Request
+from workbench import Workbench
+
+const USAGE: String = "turbine [options] [files...]\nturbine serve [--listen ADDR] [options] [files...]\n                              In a browser: serve on ADDR (127.0.0.1:8790), print\n                              its address (with the token it needs)\nturbine mcp [--socket PATH]   MCP server (stdio) driving a running Turbine\nturbine pack-extension CORE.wasm OUT.wasm\n                              Make a WebAssembly extension component (see extensions/)\n\nOptions:\n  --automation [PATH]   Agent commands (JSON lines) on this Unix socket (on by\n                        default at \$XDG_RUNTIME_DIR/turbine-<pid>.sock)\n  --no-automation       No automation socket\n  --keymap NAME         Editor keys: cua (default, DOS style) or vim\n  --speed CPS           Agent typing speed in characters per second (0 = instant)\n  --demo                Start the agent demo right away\n  --headless            Run without a terminal (for tests and screenshots)\n  --size WxH            Screen size for --headless (default 100x30)\n  --listen ADDR         Where `turbine serve` listens (host:port; 0 = any port)\n  --script FILE         Run JSON-line agent commands from FILE (headless or not)\n  --screenshot FILE     Write the final screen as text to FILE (headless)\n  -h, --help            Show this help\n"
+struct Args
+  files: Array[Path]
+  automation: Option[Option[Path]]
+  no_automation: bool
+  speed: Option[f64]
+  keymap: Option[vim.Keymap]
+  demo: bool
+  headless: bool
+  size: (i32, i32)
+  script: Option[Path]
+  screenshot: Option[Path]
+  ## `turbine serve`: in a browser, listening here.
+  serve: Option[String]
+
+def parse_args -> Result[Args, String]
+  mut a = Args { files: [], automation: None, no_automation: false, speed: None, keymap: None, demo: false, headless: false, size: (100, 30), script: None, screenshot: None, serve: None }
+  mut argv: Array[String] = env.args
+  mut arg_i: i64 = 1
+  if arg_i < argv.length and argv[arg_i] == "serve"
+    arg_i += 1
+    a.serve = Some "127.0.0.1:8790"
+  while arg_i < argv.length
+    mut arg = argv[arg_i]
+    arg_i += 1
+    mut _mf2 = false
+    if not _mf2
+      if (arg == "-h")
+        _mf2 = true
+        print "$USAGE"
+        process.exit 0
+    if not _mf2
+      if (arg == "--help")
+        _mf2 = true
+        print "$USAGE"
+        process.exit 0
+    if not _mf2
+      if (arg == "--automation")
+        _mf2 = true
+        mut path: Option[Path] = None
+        if arg_i < argv.length and (not (argv[arg_i].starts_with "-"))
+          path = Some (Path argv[arg_i])
+          arg_i += 1
+        a.automation = Some path
+    if not _mf2
+      if (arg == "--no-automation")
+        _mf2 = true
+        a.no_automation = true
+    if not _mf2
+      if (arg == "--speed")
+        _mf2 = true
+        if arg_i >= argv.length
+          return Err "--speed needs a value"
+        mut s_val = argv[arg_i]
+        arg_i += 1
+        _prs5 = s_val.parse[f64]
+        a.speed = Some (((if (_prs5.is_some) == true then Ok (_prs5.unwrap) else Err "parse error").map_err (fn (_) = "bad --speed"))?)
+    if not _mf2
+      if (arg == "--keymap")
+        _mf2 = true
+        if arg_i >= argv.length
+          return Err "--keymap needs a value"
+        mut v = argv[arg_i]
+        arg_i += 1
+        _opt8 = vim.Keymap.parse v
+        a.keymap = Some ((if (_opt8.is_some) == true then Ok (_opt8.unwrap) else Err "unknown keymap $v (cua, vscode, vim)")?)
+    if not _mf2
+      if (arg == "--demo")
+        _mf2 = true
+        a.demo = true
+    if not _mf2
+      if (arg == "--headless")
+        _mf2 = true
+        a.headless = true
+    if not _mf2
+      if (arg == "--size")
+        _mf2 = true
+        if arg_i >= argv.length
+          return Err "--size needs a value"
+        mut v = argv[arg_i]
+        arg_i += 1
+        _so11 = v
+        _dlm12 = "x"
+        _soi13 = str_index_of _so11 _dlm12
+        _opt14 = if _soi13 >= 0 then Some (_so11[0:_soi13], _so11[(_soi13 + _dlm12.length):]) else None
+        mut (w, h) = (if (_opt14.is_some) == true then Ok (_opt14.unwrap) else Err "--size wants WxH")?
+        _prs15 = w.parse[i32]
+        _prs16 = h.parse[i32]
+        a.size = (((if (_prs15.is_some) == true then Ok (_prs15.unwrap) else Err "parse error").map_err (fn (_) = "bad width"))?, ((if (_prs16.is_some) == true then Ok (_prs16.unwrap) else Err "parse error").map_err (fn (_) = "bad height"))?)
+    if not _mf2
+      if (arg == "--listen")
+        _mf2 = true
+        if arg_i >= argv.length
+          return Err "--listen needs a value"
+        a.serve = Some argv[arg_i]
+        arg_i += 1
+    if not _mf2
+      if (arg == "--script")
+        _mf2 = true
+        if arg_i >= argv.length
+          return Err "--script needs a value"
+        a.script = Some (Path argv[arg_i])
+        arg_i += 1
+    if not _mf2
+      if (arg == "--screenshot")
+        _mf2 = true
+        if arg_i >= argv.length
+          return Err "--screenshot needs a value"
+        a.screenshot = Some (Path argv[arg_i])
+        arg_i += 1
+    if not _mf2
+      mut s = arg
+      if (s.starts_with "-")
+        _mf2 = true
+        return Err "unknown option $s"
+    if not _mf2
+      _mf2 = true
+      a.files.push (Path arg)
+  Ok a
+
+def main -> ()
+  turbine.grammars_check_from_args
+  mut argv: Array[String] = env.args
+  if ((argv.get 1)) == (Some "pack-extension")
+    _le23 = (argv.get 2, argv.get 3)
+    if not (((_le23.0.is_some) and (_le23.1.is_some)))
+      eprint "usage: turbine pack-extension CORE.wasm OUT.wasm"
+      process.exit 2
+    mut input = (_le23.0.unwrap)
+    mut output = (_le23.1.unwrap)
+    _call24 = ((fs.read_bytes input)).and_then fn (b:Array[u8])
+      (turbine_ext.pack b).map_err (fn (e) = "$e")
+    mut packed = _call24
+    _call25 = packed.and_then fn (c)
+      (fs.write_text output c)
+    mut _mf26 = false
+    if not _mf26
+      if ((_call25.is_ok) and ((_call25.unwrap) == ()))
+        _mf26 = true
+        process.exit 0
+    if not _mf26
+      match _call25
+        Err(e) ->
+          _mf26 = true
+          eprint "turbine: $e"
+          process.exit 1
+        _ -> ()
+  if ((argv.get 1)) == (Some "mcp")
+    mut socket = ((argv.position (fn (a) = a == "--socket")).and_then (fn (i) = argv.get (i + 1))).map (fn (_p) = Path _p)
+    process.exit (mcp.run socket)
+  _mv27 = do
+    match parse_args
+      Ok(a) ->
+        mut a = a
+        a
+      Err(e) ->
+        mut e = e
+        eprint "turbine: $e\n\n$USAGE"
+        process.exit 2
+        ()
+  mut args = _mv27
+  mut (wb, socket_path) = make_workbench args true
+  if args.headless
+    wb.event (Event.Resize args.size.0 args.size.1)
+    mut script_done = server.script_done
+    mut start = os_monotonic_ms ()
+    while true
+      mut next = wb.tick (os_monotonic_ms ())
+      mut script_idle = args.script.is_none or (script_done.load 0)
+      mut idle = (script_idle and (not wb.driver_mut.busy)) and (not wb.agent_running)
+      if (wb.should_quit or idle) or (((os_monotonic_ms ()) - start) > (600 * 1000))
+        break
+      mut wait = (next.map (fn (t) = if (t > (os_monotonic_ms ())) == true then (t - (os_monotonic_ms ())) else 0)) ?? 5
+      _mn28 = 20
+      sync.sleep_ms (if (wait < _mn28) == true then wait else _mn28)
+    wb.tick (os_monotonic_ms ())
+    mut surf = Surface.new args.size.0 args.size.1
+    wb.render surf
+    mut text = surf.to_text
+    _m29 = args.screenshot
+    match _m29
+      Some(p) ->
+        mut p = p
+        if let Err(_ifb30) = fs.write_text p text
+          mut e = _ifb30
+          eprint "turbine: can't write ${p.display}: $e"
+          process.exit 1
+      None ->
+        print "$text"
+    return ()
+  if let Some(_ifb31) = args.serve
+    mut addr = _ifb31
+    if let Err(_ifb32) = turbine.app_web.serve addr wb (fn () = (make_workbench args false).0)
+      mut e = _ifb32
+      eprint "turbine: $e"
+      process.exit 1
+    return ()
+  mut r = turbine_tui.run wb
+  wb.save_session true
+  if let Some(_ifb33) = socket_path
+    mut p = _ifb33
+    fs.remove_file p
+  if let Err(_ifb34) = r
+    mut e = _ifb34
+    eprint "turbine: $e"
+    process.exit 1
+
+## A workbench as the options say: settings, extensions, keys, the
+## automation socket (its path returned), AI. `first`: the process's first
+## (a script and the demo run in that one only).
+def make_workbench args:Args first:bool -> (Workbench, Option[Path])
+  mut wb = Workbench.new args.files
+  if not args.headless
+    turbine_ui.editor.SCROLL_SPEED.store 2 0
+  if args.serve.is_none and (not args.headless)
+    wb.set_wheel_momentum false
+  if not args.headless
+    _call35 = ((env.get "XDG_CONFIG_HOME").map (fn (_p) = Path _p)).or_else fn ()
+      (env.get "HOME").map (fn (h) = (Path h).join ".config")
+    _ifl36 = _call35
+    if (_ifl36.is_some)
+      mut dir = (_ifl36.unwrap)
+      wb.set_look_path (dir.join "turbine/look.json")
+  if not args.headless
+    wb.start_extensions turbine.workbench.extensions.extension_dirs
+  wb.set_images_inline (((not args.headless) and args.serve.is_none) and turbine_tui.graphics_supported)
+  if let Some(_ifb37) = args.keymap
+    mut k = _ifb37
+    wb.set_keymap k
+  if let Some(_ifb38) = args.speed
+    mut s = _ifb38
+    wb.driver_mut.cps = s
+  elif args.headless
+    wb.driver_mut.cps = 0.0
+  _ch39 = make_chan[Request] 0
+  mut (tx, rx) = (_ch39, _ch39)
+  wb.set_requests rx
+  mut socket_path = None
+  mut explicit = args.automation.is_some
+  if (not args.no_automation) and (explicit or (not args.headless))
+    _m40 = server.listen args.automation.flatten tx
+    match _m40
+      Ok(p) ->
+        mut p = p
+        if (explicit and true)
+          eprint "turbine: automation socket ${p.display}"
+        wb.set_socket_path p
+        socket_path = Some p
+      Err(e) ->
+        mut e = e
+        eprint "turbine: automation socket failed: $e"
+  if (first and true)
+    if let Some(_ifb41) = args.script
+      mut script = _ifb41
+      server.run_script script tx
+    if args.demo
+      wb.run_command "agent.demo"
+  if (not args.headless) or (env.var "TURBINE_AI").is_ok
+    wb.start_ai
+  (wb, socket_path)
+

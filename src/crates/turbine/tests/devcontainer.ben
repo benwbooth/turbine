@@ -1,0 +1,94 @@
+## Auto-ported from devcontainer.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import json
+import fs
+import env
+import path
+import sync
+import process
+import turbine_host.container
+import turbine_host
+import turbine_host.app_fs
+import turbine.workbench
+from turbine.workbench import Workbench
+from turbine_ui import App
+from turbine_ui import Event
+from turbine_ui import Surface
+
+const IMAGE: String = "debian:stable-slim"
+def docker_ok -> bool
+  ((((process.Command.new "docker").args ["image", "inspect", IMAGE]).stdout 2).stderr 2).status.is_ok_and (fn (s) = s.success)
+
+def screen inout wb:Workbench -> String
+  mut s = Surface.new 120 36
+  wb.render s
+  s.to_text
+
+def wait inout wb:Workbench what:String secs:u64 f_in:fn (inout Workbench) -> bool -> ()
+  mut f = f_in
+  mut start = os_monotonic_ms ()
+  while not (f wb)
+    wb.tick (os_monotonic_ms ())
+    sync.sleep_ms 10
+    assert (((os_monotonic_ms ()) - start) < (secs * 1000))
+
+def req inout wb:Workbench cmd:json.Json -> ()
+  _ch0 = make_chan[i64] 0
+  mut (tx, rx) = (_ch0, _ch0)
+  wb.request cmd tx
+  mut start = os_monotonic_ms ()
+  while true
+    _trv1 = rx.try_recv
+    if (if (_trv1.is_some) == true then Ok (_trv1.unwrap) else Err "empty").is_ok
+      return ()
+    wb.tick (os_monotonic_ms ())
+    sync.sleep_ms 5
+    assert (((os_monotonic_ms ()) - start) < (30 * 1000))
+
+@test
+def test_a_window_in_a_dev_container -> ()
+  if not docker_ok
+    eprint "no docker, or no $IMAGE image: skipped"
+    return ()
+  mut dir = env.temp_dir.join "turbine-devcontainer-${process.id}"
+  fs.remove_dir_all dir
+  (fs.mkdir_p (dir.join ".devcontainer")).unwrap
+  mut dir = (fs.canonicalize dir).unwrap
+  (fs.write_text (dir.join ".devcontainer/devcontainer.json") "// test\n{\"name\": \"Test\", \"image\": \"$IMAGE\", \"containerEnv\": {\"WHERE\": \"inside\"}, \"postCreateCommand\": \"touch /tmp/created\"}\n").unwrap
+  (fs.write_text (dir.join "notes.txt") "a needle here\n").unwrap
+  mut id = turbine_host.container.container_name dir
+  ((process.Command.new "docker").args ["rm", "-f", id]).output
+  mut wb = Workbench.new [Path "devcontainer://${dir.display}"]
+  wb.set_lsp_spawner (fn (_, _) = None)
+  wb.driver_mut.cps = 0.0
+  wb.event (Event.Resize 120 36)
+  wait wb "the Explorer" 10 (fn (wb) = (screen wb).contains "notes.txt")
+  wait wb "the container" 120 (fn (wb) = (screen wb).contains "Dev Container: Test")
+  mut o = ((turbine_host.current.shell "cat /etc/debian_version; echo \$WHERE; ls /tmp/created; pwd").current_dir dir).output.unwrap
+  mut out = o.stdout
+  assert (((out.contains "inside") and (out.contains "/tmp/created")) and (out.contains "${dir.display}"))
+  assert (turbine_host.app_fs.read_to_string (Path "/etc/debian_version")).is_ok
+  assert (turbine_host.app_fs.is_file (Path "/etc/debian_version"))
+  mut f = dir.join "notes.txt"
+  req wb (Dict { "cmd": "open", "path": "${f.display}" })
+  wait wb "the file" 30 (fn (wb) = (screen wb).contains "a needle here")
+  req wb (Dict { "cmd": "key", "key": "End" })
+  req wb (Dict { "cmd": "type", "text": " and more" })
+  req wb (Dict { "cmd": "key", "key": "Ctrl+S" })
+  wait wb "the save" 30 fn (_)
+    (fs.read_text f).is_ok_and (fn (t) = t == "a needle here and more\n")
+  wb.run_command "terminal.new"
+  sync.sleep_ms 500
+  req wb (Dict { "cmd": "type", "text": "echo where-\$WHERE" })
+  req wb (Dict { "cmd": "key", "key": "Enter" })
+  wait wb "the terminal" 30 (fn (wb) = (screen wb).contains "where-inside")
+  mut o = ((process.Command.new "docker").args ["exec", id, "sh", "-c", "rm /tmp/created"]).output.unwrap
+  assert o.status.success
+  mut cfg = (turbine.workbench.read_devcontainer dir).unwrap
+  mut again = (turbine_host.Host.start_container dir cfg false (fn (_) = ())).unwrap
+  assert (not (again.shell "test -e /tmp/created").output.unwrap.status.success)
+  ((process.Command.new "docker").args ["rm", "-f", id]).output
+  fs.remove_dir_all dir
+
+test "a_window_in_a_dev_container"
+  test_a_window_in_a_dev_container
+

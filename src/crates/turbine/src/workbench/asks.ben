@@ -1,0 +1,147 @@
+## Auto-ported from asks.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import sync
+import turbine_syntax
+import tooltip
+import snippets
+from turbine_services.lsp import CompletionItem
+from turbine_text.compat import _ben_utf8_chars
+
+pub enum Ask
+  ## Does `line` open a block (its text then `line_text`)?
+  Indent(win: u32, lang: String, text: String, line: i64, line_text: String)
+  ## A language's closing words and snippets.
+  Language(lang: String, root: Path)
+  ## A hover's Markdown, rendered (its code parsed for colour).
+  Tip(anchor: Rect, md: String, width: i64, lang: Option[String])
+
+pub enum Answer
+  Indent(win: u32, line: i64, line_text: String, opens: bool)
+  Language(lang: String, outdent: Array[String], snippets: Array[CompletionItem])
+  Tip(anchor: Rect, rendered: Rendered, md: String)
+
+pub struct Asker
+  tx: Channel[Ask]
+  rx: Channel[Answer]
+  pending: i64
+
+def _answer_ask a:Ask -> Answer
+  match a
+    Ask.Indent(win_id, lang_s, text_s, line_i, line_s) ->
+      mut opens = (turbine_syntax.opens_indent lang_s text_s line_i 300) == (Some true)
+      Answer.Indent win_id line_i line_s opens
+    Ask.Tip(anchor_r, md_s, width_i, lang_o) ->
+      Answer.Tip anchor_r (tooltip.render_tip md_s width_i lang_o) md_s
+    Ask.Language(lang_s, root_p) ->
+      Answer.Language lang_s (turbine_syntax.outdent_words lang_s) (snippets.for_language lang_s root_p)
+
+impl Asker
+  pub def default -> Asker
+    _ch_ask = make_chan[Ask] 0
+    tx = _ch_ask
+    asks = _ch_ask
+    _ch_ans = make_chan[Answer] 0
+    done = _ch_ans
+    rx = _ch_ans
+    _call4 = (sync.ThreadBuilder.new.name "turbine-asks").spawn fn ()
+      while true
+        _rcv0 = asks.recv
+        _wl1 = if (_rcv0.is_some) == true then Ok (_rcv0.unwrap) else Err "closed"
+        if not ((_wl1.is_ok))
+          break
+        mut a = (_wl1.unwrap)
+        mut answer = _answer_ask a
+        if (done.send answer).is_err
+          return ()
+      ()
+    _call4
+    Asker { tx: tx, rx: rx, pending: 0 }
+
+  pub def default_val -> Asker = Asker.default
+
+impl Asker
+  pub def ask inout self a:Ask -> ()
+    if (if (self.tx.send a) == true then Ok () else Err "closed").is_ok
+      self.pending += 1
+
+  pub def answers inout self -> Array[Answer]
+    mut v: Array[Answer] = self.rx.try_drain
+    _ss5 = self.pending
+    _ss6 = v.length
+    self.pending = if (_ss5 > _ss6) == true then (_ss5 - _ss6) else 0
+    v
+
+
+impl Workbench
+  ## Send what the editors want to know; take what's been answered.
+  pub def poll_asks inout self -> ()
+    for i in 0..self.windows.length
+      _le7 = self.windows[i].ed.asked_indent.take
+      if _le7.is_none
+        continue
+      mut line = (_le7.unwrap)
+      mut w = self.windows[i]
+      _le8 = w.lang
+      if _le8.is_none
+        continue
+      mut lang = (_le8.unwrap)
+      mut ask = Ask.Indent w.win.id lang "${w.ed.doc.rope}" line (w.ed.doc.line line)
+      self.asks.ask ask
+    for a in self.asks.answers
+      match a
+        Answer.Indent(win, line, line_text, opens) ->
+          mut win = win
+          mut line = line
+          mut line_text = line_text
+          mut opens = opens
+          _le9 = self.windows.find (fn (w) = w.win.id == win)
+          if _le9.is_none
+            continue
+          mut w = (_le9.unwrap)
+          mut ed = w.ed
+          mut now = ed.doc.line line
+          if ((not opens) or ((line + 1) >= ed.doc.len_lines)) or (now.trim != line_text.trim)
+            continue
+          mut opener: String = (_ben_utf8_chars now).take_while (fn (c) = (c == " ") or (c == "\t"))
+          mut next = ed.doc.line (line + 1)
+          mut has: String = (_ben_utf8_chars next).take_while (fn (c) = (c == " ") or (c == "\t"))
+          if (_ben_utf8_chars has).length > (_ben_utf8_chars opener).length
+            continue
+          mut unit = ed.indent_unit
+          mut want = "$opener$unit"
+          mut at = ed.doc.rope.line_to_char (line + 1)
+          mut (n_has, n_want) = ((_ben_utf8_chars has).length, (_ben_utf8_chars want).length)
+          mut c = ed.cursor
+          ed.doc.replace at (at + n_has) want c
+          if c >= (at + n_has)
+            ed.cursor = (c + n_want) - n_has
+          elif c > at
+            ed.cursor = at + n_want
+        Answer.Tip(anchor, rendered, md) ->
+          mut anchor = anchor
+          mut rendered = rendered
+          mut md = md
+          self.tip_rendered anchor rendered md
+        Answer.Language(lang, outdent, snippets) ->
+          mut lang = lang
+          mut outdent = outdent
+          mut snippets = snippets
+          for _w in self.windows.filter (fn (w) = w.lang == (Some lang))
+            mut w = _w
+            w.ed.outdent_words = outdent
+          self.snippet_cache.insert lang snippets
+
+  ## A language's snippets and closing words, asked for once it's seen
+  ## (again after your snippets change).
+  pub def learn_language inout self lang:String -> ()
+    if self.snippet_cache.contains_key lang
+      if let Some(_ifb10) = (self.windows.find (fn (w) = (w.lang == (Some lang)) and (not w.ed.outdent_words.is_empty))).map (fn (w) = w.ed.outdent_words)
+        mut words = _ifb10
+        for _w in self.windows.filter (fn (w) = w.lang == (Some lang))
+          mut w = _w
+          w.ed.outdent_words = words
+      return ()
+    self.snippet_cache.insert lang []
+    mut root = self.shell.explorer.root
+    self.asks.ask (Ask.Language lang root)
+
+

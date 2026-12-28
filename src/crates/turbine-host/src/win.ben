@@ -1,0 +1,143 @@
+## Auto-ported from win.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import path
+import string
+from turbine_text.compat import _ben_encode_utf16, _ben_utf8_chars
+
+def _u16_le_bytes u:u16 -> Array[u8]
+  v = trunc_i64 u
+  [trunc_u8 (v & 255), trunc_u8 ((v >> 8) & 255)]
+
+## The default shell sshd runs commands with there.
+@derive(Debug, Eq)
+pub enum WinShell
+  PowerShell
+  Cmd
+
+## A path a Windows program wrote (`C:\x\y`, `C:/x/y`, `/c:/x`) as Turbine
+## keeps it: `/C:/x/y`. Any other path as it is.
+pub def host_path s:String -> Path
+  mut s = s
+  while (s.ends_with "\r") or (s.ends_with "\n")
+    s = s[0:(s.length - 1)]
+  mut b = s.bytes
+  if b.length > 1 and (((b[0] >= 65 and b[0] <= 90) or (b[0] >= 97 and b[0] <= 122)) and b[1] == 58 and (b.length == 2 or b[2] == 92 or b[2] == 47))
+    mut rest = s[2:].replace "\\" "/"
+    _fmt6 = if (rest.is_empty) == true then "/" else rest
+    return Path "/${(str_from_byte (trunc_i64 b[0])).to_upper}:$_fmt6"
+  if b.first == (Some 47) and b.length > 2 and (((b[1] >= 65 and b[1] <= 90) or (b[1] >= 97 and b[1] <= 122)) and b[2] == 58 and (b.length == 3 or b[3] == 92 or b[3] == 47))
+    _fmt11 = s[2:].replace "\\" "/"
+    return Path "/${(str_from_byte (trunc_i64 b[1])).to_upper}$_fmt11"
+  Path s
+
+## `/C:/x/y` as Windows writes it (`C:\x\y`); None for anything else.
+pub def win_path s:String -> Option[String]
+  mut b = s.bytes
+  if (b.length >= 3) and (b[0] == 47) and (((b[1] >= 65 and b[1] <= 90) or (b[1] >= 97 and b[1] <= 122)) and b[2] == 58 and (b.length == 3 or b[3] == 47))
+    mut rest = s[3:].replace "/" "\\"
+    _fmt14 = if (rest.is_empty) == true then "\\" else rest
+    return Some "${(str_from_byte (trunc_i64 b[1])).to_upper}:$_fmt14"
+  None
+
+## An argument for a Windows program: a path of Turbine's as Windows
+## writes it (alone, or after `--opt=`).
+pub def win_arg a:String -> String
+  if let Some(_ifb15) = win_path a
+    mut w = _ifb15
+    return w
+  _so16 = a
+  _dlm17 = "="
+  _soi18 = str_index_of _so16 _dlm17
+  _ifl19 = if _soi18 >= 0 then Some (_so16[0:_soi18], _so16[(_soi18 + _dlm17.length):]) else None
+  if (_ifl19.is_some)
+    mut k = ((_ifl19.unwrap)).0
+    mut v = ((_ifl19.unwrap)).1
+    if let Some(_ifb20) = win_path v
+      mut w = _ifb20
+      return "$k=$w"
+  a
+
+pub def win_path_of p:Path -> String
+  mut s = p.str
+  _opt21 = win_path s
+  _opt21 ?? (s.replace "/" "\\")
+
+## Quoted for PowerShell (single quotes; its curly ones count too).
+pub def ps_quote s:String -> String
+  mut o = "'"
+  for c in _ben_utf8_chars s
+    if (c == "'") or (c == "\u{2018}") or (c == "\u{2019}") or (c == "\u{201A}") or (c == "\u{201B}")
+      o += c
+    o += c
+  o += "'"
+  o
+
+## One argument of a Windows command line (as the C runtime splits it).
+pub def cmdline_arg a:String -> String
+  if (not a.is_empty) and (not (a.contains " ")) and (not (a.contains "\t")) and (not (a.contains "\n")) and (not (a.contains "\x0b")) and (not (a.contains "\""))
+    return a
+  mut o = "\""
+  mut slashes = 0
+  for c in _ben_utf8_chars a
+    match c
+      "\\" ->
+        slashes += 1
+      "\"" ->
+        o += string.repeat "\\" ((slashes * 2) + 1)
+        o += "\""
+        slashes = 0
+      _ ->
+        o += string.repeat "\\" slashes
+        o += c
+        slashes = 0
+  o += string.repeat "\\" (slashes * 2)
+  o += "\""
+  o
+
+## Every script starts so: no progress noise on stderr, UTF-8 out.
+pub const PRELUDE: String = "\$ProgressPreference='SilentlyContinue'; try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding \$false } catch {}\n"
+## A script's lines to go to `cwd` and set variables.
+pub def setup cwd:Option[Path] env:Array[(String, String)] -> String
+  mut s = PRELUDE
+  if let Some(_ifb22) = cwd
+    mut d = _ifb22
+    s += "try { Set-Location -LiteralPath ${ps_quote (win_path_of d)} -ErrorAction Stop } catch { [Console]::Error.WriteLine(\$_.ToString()); exit 127 }\n[Environment]::CurrentDirectory = (Get-Location).ProviderPath\n"
+  for _for23 in env
+    mut k = _for23.0
+    mut v = _for23.1
+    _fmt24 = ps_quote "env:$k"
+    s += "Set-Item -LiteralPath $_fmt24 -Value ${ps_quote (win_arg v)}\n"
+  s
+
+## A script that runs a program (found on PATH, or a path) with these
+## arguments exactly, its input and output the connection's, and ends
+## with its exit code.
+pub def run_program program:String args:Array[String] -> String
+  mut prog = win_arg program
+  mut line = (args.map (fn (a:String) = cmdline_arg (win_arg a))).join " "
+  "\$f = ${ps_quote prog}\nif (-not (\$f -match '[\\\\/:]')) { \$c = Get-Command -CommandType Application -Name \$f -ErrorAction SilentlyContinue | Select-Object -First 1; if (-not \$c) { [Console]::Error.WriteLine(\"\$f`: not found\"); exit 127 }; \$f = \$c.Source }\n\$a = ${ps_quote line}\n\$si = New-Object Diagnostics.ProcessStartInfo\n\$si.UseShellExecute = \$false\n\$si.WorkingDirectory = (Get-Location).ProviderPath\nif (\$f -match '\\.(cmd|bat)\$') { \$si.FileName = \$env:ComSpec; \$si.Arguments = '/d /s /c \"\"' + \$f + '\" ' + \$a + '\"' } else { \$si.FileName = \$f; \$si.Arguments = \$a }\ntry { \$p = [Diagnostics.Process]::Start(\$si) } catch { [Console]::Error.WriteLine(\$_.ToString()); exit 126 }\n\$p.WaitForExit()\nexit \$p.ExitCode\n"
+
+## A script that runs a line of PowerShell, ending with its result.
+pub def run_line line:String -> String
+  "$line\n\$ok = \$?\nif (-not \$ok -and \$LASTEXITCODE) { exit \$LASTEXITCODE }\nif (-not \$ok) { exit 1 }\nexit 0\n"
+
+## The command line for sshd that runs a script under its default shell.
+pub def remote_command shell:WinShell script:String -> String
+  _call26 = (_ben_encode_utf16 script).flat_map _u16_le_bytes
+  mut b64 = base64 _call26
+  match shell
+    WinShell.PowerShell ->
+      "& ([scriptblock]::Create([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('$b64'))))"
+    WinShell.Cmd ->
+      "powershell -NoProfile -NonInteractive -EncodedCommand $b64"
+
+pub def base64 data:Array[u8] -> String
+  mut T: Array[u8] = [65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 43, 47]
+  mut o = String.with_capacity ((data.length.div_ceil 3) * 4)
+  for c in data.chunks 3
+    mut n = (((trunc_u32 c[0]) << 16) | ((trunc_u32 ((c.get 1) ?? 0)) << 8)) | (trunc_u32 ((c.get 2) ?? 0))
+    o += str_from_byte (trunc_i64 T[(trunc_i64 (n >> 18)) & 63])
+    o += str_from_byte (trunc_i64 T[(trunc_i64 (n >> 12)) & 63])
+    o += if (c.length > 1) == true then (str_from_byte (trunc_i64 T[(trunc_i64 (n >> 6)) & 63])) else "="
+    o += if (c.length > 2) == true then (str_from_byte (trunc_i64 T[(trunc_i64 n) & 63])) else "="
+  o
+

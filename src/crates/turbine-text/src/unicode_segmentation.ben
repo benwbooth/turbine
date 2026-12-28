@@ -1,0 +1,107 @@
+## Pure-BenLang UAX #29 Grapheme Cluster Segmentation (`unicode-segmentation` equivalent).
+import unicode_width
+
+def _is_combining_or_extend cp:i64 -> bool
+  # Combining Diacritical Marks, Extensions, Supplement, Half Marks, Variation Selectors, Emoji Modifiers
+  if (cp >= 0x0300 and cp <= 0x036F) or (cp >= 0x1AB0 and cp <= 0x1AFF) or (cp >= 0x1DC0 and cp <= 0x1DFF) or (cp >= 0x20D0 and cp <= 0x20FF) or (cp >= 0xFE20 and cp <= 0xFE2F)
+    return true
+  if (cp >= 0xFE00 and cp <= 0xFE0F) or (cp >= 0xE0100 and cp <= 0xE01EF)
+    return true
+  # Arabic/Hebrew/Indic/Hangul/Devanagari non-spacing & vowel signs
+  if (cp >= 0x0591 and cp <= 0x05BD) or cp == 0x05BF or (cp >= 0x05C1 and cp <= 0x05C2) or (cp >= 0x05C4 and cp <= 0x05C5) or cp == 0x05C7
+    return true
+  if (cp >= 0x064B and cp <= 0x065F) or cp == 0x0670 or (cp >= 0x0900 and cp <= 0x0903) or (cp >= 0x093A and cp <= 0x094F)
+    return true
+  # Emoji Fitzpatrick skin tone modifiers (U+1F3FB..U+1F3FF)
+  if cp >= 0x1F3FB and cp <= 0x1F3FF
+    return true
+  false
+
+def _is_regional_indicator cp:i64 -> bool
+  cp >= 0x1F1E6 and cp <= 0x1F1FF
+
+## Returns `(byte_offset, grapheme_slice)` pairs for `s`.
+pub def grapheme_indices s:String _extended:bool -> Array[(i64, String)]
+  mut out: Array[(i64, String)] = []
+  n = s.length
+  mut i: i64 = 0
+  while i < n
+    start = i
+    d0 = unicode_width.decode_cp s i
+    cp0 = d0[0]
+    i += d0[1]
+    # GB3: CR + LF stay together
+    if cp0 == 13 and i < n
+      d1 = unicode_width.decode_cp s i
+      if d1[0] == 10
+        i += d1[1]
+        out.push (start, s[start:i])
+        continue
+    # GB12/13: Regional indicator pairs
+    if _is_regional_indicator cp0 and i < n
+      d1 = unicode_width.decode_cp s i
+      if _is_regional_indicator d1[0]
+        i += d1[1]
+    # Consume extenders, variation selectors, combining marks, and ZWJ sequences (GB9/GB11)
+    while i < n
+      dn = unicode_width.decode_cp s i
+      cpn = dn[0]
+      if _is_combining_or_extend cpn
+        i += dn[1]
+        continue
+      if cpn == 0x200D
+        # ZWJ: consume ZWJ and the joined codepoint if present
+        i += dn[1]
+        if i < n
+          dj = unicode_width.decode_cp s i
+          i += dj[1]
+          continue
+      break
+    out.push (start, s[start:i])
+  out
+
+## Returns grapheme clusters of `s`.
+pub def graphemes s:String _extended:bool -> Array[String]
+  mut out: Array[String] = []
+  n = s.length
+  mut i: i64 = 0
+  while i < n
+    start = i
+    d0 = unicode_width.decode_cp s i
+    cp0 = d0[0]
+    i += d0[1]
+    if cp0 == 13 and i < n
+      d1 = unicode_width.decode_cp s i
+      if d1[0] == 10
+        i += d1[1]
+        out.push s[start:i]
+        continue
+    if _is_regional_indicator cp0 and i < n
+      d1 = unicode_width.decode_cp s i
+      if _is_regional_indicator d1[0]
+        i += d1[1]
+    while i < n
+      dn = unicode_width.decode_cp s i
+      cpn = dn[0]
+      if _is_combining_or_extend cpn
+        i += dn[1]
+        continue
+      if cpn == 0x200D
+        i += dn[1]
+        if i < n
+          dj = unicode_width.decode_cp s i
+          i += dj[1]
+          continue
+      break
+    out.push s[start:i]
+  out
+
+pub struct UnicodeSegmentation
+  _unused: i64
+
+impl UnicodeSegmentation
+  pub def grapheme_indices s:String extended:bool -> Array[(i64, String)]
+    grapheme_indices s extended
+
+  pub def graphemes s:String extended:bool -> Array[String]
+    graphemes s extended

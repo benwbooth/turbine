@@ -1,0 +1,71 @@
+## Auto-ported from ai.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import json
+import fs
+import env
+import path
+import ureq
+import net
+import cli_agent
+from cli_agent import CliEvent
+from cli_agent import CliKind
+from cli_agent import CliRun
+from net import IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UnixStream, UnixListener, TcpStream, TcpListener
+import turbine_services.ai
+
+@test
+def test_rambles_in_other_scripts_are_dropped -> ()
+  assert (fits_text "0;\n    for i in 1..100 {" "fn main() {}")
+  assert (not (fits_text "这是一个函数" "fn main() {}"))
+  assert (not (fits_text "let x = 1; // 计算" "fn main() {}"))
+  assert (fits_text "// 计算总和" "// 中文注释\nfn main() {}")
+
+test "rambles_in_other_scripts_are_dropped"
+  test_rambles_in_other_scripts_are_dropped
+
+@test
+def test_thinking_is_dropped_across_chunks -> ()
+  mut t = false
+  mut parts = ["Hel", "lo <think>a", "b</think> wo", "rld <think>x</think>!"]
+  mut out: String = parts.map (fn (p) = strip_thinking p t)
+  assert_eq out "Hello  world !"
+
+test "thinking_is_dropped_across_chunks"
+  test_thinking_is_dropped_across_chunks
+
+@test
+def test_hub_state_to_models -> ()
+  mut st = Dict { "type": "state", "providers": [Dict { "id": "ollama", "kind": "local", "url": "http://127.0.0.1:11434", "running": true, "installed": [Dict { "name": "qwen2.5-coder:1.5b-base", "capabilities": ["completion", "insert"] }, Dict { "name": "qwen3.5:4b", "capabilities": ["completion", "tools"] }, Dict { "name": "glm-ocr:latest", "capabilities": ["completion"] }], "loaded": [Dict { "name": "qwen3.5:4b" }] }, Dict { "id": "llamacpp", "kind": "local", "url": "http://127.0.0.1:8181", "running": false, "installed": [], "loaded": [] }, Dict { "id": "magnitude", "kind": "local", "url": "http://127.0.0.1:10100/api/v1", "running": true, "installed": [Dict { "name": "big", "fits": "DoesNotFit" }], "loaded": [] }] }
+  mut ms = models_from_state st
+  assert_eq ms.length 3
+  assert_eq ms[0].base "http://127.0.0.1:11434/v1"
+  assert_eq (pick_fim ms).unwrap.name "qwen2.5-coder:1.5b-base"
+  assert_eq (pick_chat ms).unwrap.name "qwen3.5:4b"
+  assert (not (ms.any (fn (m:Model) = m.name == "big")))
+  mut st = st
+  st["providers"].as_array_mut.unwrap.push (Dict { "id": "service:inkling-2-mini.service", "kind": "local", "url": "http://127.0.0.1:11438", "running": false, "service": true, "installed": [Dict { "name": "inkling-2-mini", "label": "Inkling 2 Mini" }], "loaded": [] })
+  mut ms = models_from_state st
+  mut m = (pick_chat ms).unwrap
+  assert_eq (m.name, m.base) ("inkling-2-mini", "http://127.0.0.1:11438/v1")
+
+test "hub_state_to_models"
+  test_hub_state_to_models
+
+@test
+def test_hub_api_models_and_thinking -> ()
+  mut v = Dict { "object": "list", "data": [Dict { "id": "default", "hearth": Dict { "provider": "claude", "model": "haiku", "label": "haiku (Claude Code)", "available": true, "cloud": true } }, Dict { "id": "service:inkling-2-mini.service/inkling-2-mini", "hearth": Dict { "provider": "service:inkling-2-mini.service", "model": "inkling-2-mini", "label": "Inkling 2 Mini", "available": true } }, Dict { "id": "ollama/qwen2.5-coder:1.5b-base", "hearth": Dict { "provider": "ollama", "model": "qwen2.5-coder:1.5b-base", "label": "qwen2.5-coder:1.5b-base (Ollama)", "available": true } }, Dict { "id": "gone/x", "hearth": Dict { "provider": "gone", "model": "x", "available": false } }] }
+  mut ms = models_from_hub v "http://127.0.0.1:18380/v1" "tok"
+  assert_eq ms.length 3
+  assert_eq (ms[0].label, ms[0].cloud) ("hearth default: haiku (Claude Code)", true)
+  assert (ms.all (fn (m:Model) = m.via_hub and (m.key == (Some "tok"))))
+  assert_eq (pick_chat ms).unwrap.name "service:inkling-2-mini.service/inkling-2-mini"
+  assert_eq (pick_fim ms).unwrap.name "ollama/qwen2.5-coder:1.5b-base"
+  mut (ink, claude) = (ms[1], ms[0])
+  assert (thinking_fields ink None).is_empty
+  mut f = thinking_fields ink (Some "high")
+  assert_eq f[1].1["reasoning_effort"] "high"
+  assert_eq (thinking_fields claude (Some "high")) [("reasoning_effort", "high")]
+  assert_eq (thinking_fields ink (Some "off"))[1].1["enable_thinking"] false
+
+test "hub_api_models_and_thinking"
+  test_hub_api_models_and_thinking
+

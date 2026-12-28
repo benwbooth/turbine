@@ -1,0 +1,61 @@
+## Auto-ported from wordwrap.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+from turbine_text.unicode import str_width
+from turbine_text.compat import _ben_trim_start_chars, _ben_utf8_chars
+
+## The rows of one line wrapped at `width` columns: each row's first byte
+## and the columns it's indented by.
+pub def rows text:String width:i64 -> Array[(i64, i64)]
+  _mx0 = 4
+  mut w = if (width > _mx0) == true then width else _mx0
+  mut rows = [(0, 0)]
+  if (str_width text) <= w
+    return rows
+  mut lead: i64 = (((_ben_utf8_chars text).take_while (fn (c) = (c == " ") or (c == "\t"))).map (fn (c) = if (c == "\t") == true then 4 else 1)).sum
+  mut rest = (_ben_trim_start_chars text [" ", "\t"])
+  _call2 = ((["- ", "* ", "+ ", "> ", "• "].find (fn (m) = rest.starts_with m)).map (fn (m) = str_width m)).or_else fn ()
+    mut digits = ((_ben_utf8_chars rest).take_while (fn (c:String) = (c.length == 1) and ((str_byte_at c 0) >= 48) and ((str_byte_at c 0) <= 57))).length
+    _tv1 = if (((digits > 0) and (rest[digits:].starts_with ". "))) == true then Some (digits + 2) else None
+    _tv1
+  mut marker = _call2
+  _mn3 = lead + (marker ?? 0)
+  _mn4 = w / 2
+  mut indent = if (_mn3 < _mn4) == true then _mn3 else _mn4
+  mut col = 0
+  mut start_col = 0
+  mut room = w
+  mut brk: Option[(i64, i64)] = None
+  for _for5 in text.char_indices
+    mut i = _for5.0
+    mut ch = _for5.1
+    mut cw = str_width ch
+    mut blank = (ch == " ") or (ch == "\t")
+    if (((col + cw) > (start_col + room)) and (col > start_col)) and (not blank)
+      mut (b, c) = (brk.filter (fn (_cp0) = _cp0.1 > start_col)) ?? (i, col)
+      rows.push (b, indent)
+      start_col = c
+      room = w - indent
+      brk = None
+    col += cw
+    if (blank or (ch == "-")) or (ch == "/")
+      brk = Some (i + ch.length, col)
+  rows
+
+## A line wrapped: its rows' text, indented, blanks at their ends dropped.
+pub def wrap_line text:String width:i64 -> Array[String]
+  mut r = rows text width
+  _call7 = r.enumerate.map fn (_cp0)
+    mut k = _cp0.0
+    mut start = (_cp0.1).0
+    mut indent = (_cp0.1).1
+    mut r_end = (r.get (k + 1)).map_or text.length (fn (n) = n.0)
+    mut part = text[start:r_end]
+    mut part = if ((k + 1) < r.length) == true then part.trim_end else part
+    _fmt6 = " ".string.repeat indent
+    "$_fmt6${if (k > 0) == true then part.trim_start else part}"
+  _call7
+
+## Text of several lines wrapped, joined with \n.
+pub def wrap text:String width:i64 -> String
+  ((str_lines text).flat_map (fn (l:String) = wrap_line l width)).join "\n"
+

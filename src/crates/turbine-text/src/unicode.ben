@@ -1,0 +1,79 @@
+## Auto-ported from unicode.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import unicode_width
+import unicode_segmentation
+from unicode_bidi import BidiInfo
+from unicode_bidi import Level
+from compat import _ben_utf8_chars, _ben_is_ctrl
+
+## Columns a grapheme cluster takes on a cell grid (0, 1 or 2).
+pub def grapheme_width g:String -> i64
+  if g == "\t"
+    return 1
+  if g.contains "\u{200D}"
+    return 2
+  _ms0 = unicode_width.char_width_opt g
+  match _ms0
+    None ->
+      if (_ben_utf8_chars g).first.is_some_and (fn (c:String) = _ben_is_ctrl c)
+        1
+      else
+        0
+    Some(w) ->
+      if w < 2 then w else 2
+
+## Display width of a string.
+pub def str_width s:String -> i64
+  ((s.unicode_segmentation.graphemes true).map grapheme_width).sum
+
+## Byte offsets of each grapheme boundary in `s`, including 0 and `s.len()`.
+pub def grapheme_boundaries s:String -> Array[i64]
+  mut v: Array[i64] = (s.unicode_segmentation.grapheme_indices true).map (fn (_cp0) = _cp0.0)
+  v.push s.length
+  v
+
+## True when the text has characters of a right-to-left script.
+pub def has_rtl s:String -> bool
+  (_ben_utf8_chars s).any fn (c:String)
+    d = unicode_width.decode_cp c 0
+    u = d[0]
+    ((((((u >= 0x0590) and (u <= 0x08FF)) or ((u >= 0xFB1D) and (u <= 0xFDFF))) or ((u >= 0xFE70) and (u <= 0xFEFF))) or ((u >= 0x10800) and (u <= 0x10FFF))) or ((u >= 0x1E800) and (u <= 0x1EFFF))) or ((u == 0x200F) or (u == 0x202B) or (u == 0x202E) or (u == 0x2067))
+
+## One grapheme placed on screen.
+@derive(Debug, Eq)
+pub struct VisualGrapheme
+  ## Byte offset of the grapheme in the logical line.
+  offset: i64
+  len: i64
+  ## True if it sits in a right-to-left run.
+  rtl: bool
+
+## Lay out one line in visual (left to right on screen) order using the
+## Unicode Bidirectional Algorithm. `base_rtl` forces an RTL paragraph;
+## `None` picks the direction from the first strong character.
+pub def visual_line line:String base_rtl:Option[bool] -> Array[VisualGrapheme]
+  if line.is_empty
+    return []
+  if (base_rtl != (Some true)) and (not (has_rtl line))
+    _ca6 = do
+      mut rtl: bool = false
+      (line.unicode_segmentation.grapheme_indices true).map (fn (_cp0) = VisualGrapheme { offset: _cp0.0, len: _cp0.1.length, rtl: rtl })
+    return _ca6
+  mut level = base_rtl.map (fn (r:bool) = if (r) == true then Level.rtl else Level.ltr)
+  mut info = BidiInfo.new line level
+  _le7 = info.paragraphs.first
+  if _le7.is_none
+    _ca8 = do
+      mut rtl: bool = false
+      (line.unicode_segmentation.grapheme_indices true).map (fn (_cp0) = VisualGrapheme { offset: _cp0.0, len: _cp0.1.length, rtl: rtl })
+    return _ca8
+  mut para = (_le7.unwrap)
+  mut (levels, runs) = info.visual_runs para para.range
+  mut out = []
+  for run in runs
+    mut rtl = levels[run.start].is_rtl
+    mut gs: Array[VisualGrapheme] = (line[run.start:run.r_end].unicode_segmentation.grapheme_indices true).map (fn (_cp0) = VisualGrapheme { offset: run.start + _cp0.0, len: _cp0.1.length, rtl: rtl })
+    if (rtl and true)
+      gs.reverse
+    out.extend gs
+  out
+

@@ -1,0 +1,117 @@
+## Auto-ported from guides.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+from turbine_text.document import Document
+from turbine_text.compat import _ben_utf8_chars
+
+## How far a blank line looks for its neighbours' indent (lines).
+const REACH: i64 = 200
+impl EditorView
+  ## The indent step in columns (the file's: a tab, or its spaces), kept
+  ## per version as it looks over the file's first lines.
+  pub def indent_step inout self -> i64
+    if (self.guide_step.0 != self.doc.version) or (self.guide_step.1 == 0)
+      mut u = self.indent_unit
+      _ifv5 = do
+        if u == "\t"
+          tab_width
+        else
+          _mx2 = (_ben_utf8_chars u).length
+          _mx3 = 1
+          _tv4 = if (_mx2 > _mx3) == true then _mx2 else _mx3
+          _tv4
+      mut w = _ifv5
+      self.guide_step = (self.doc.version, w)
+    self.guide_step.1
+
+  ## A line's indent in columns, None for a blank line.
+  pub def line_indent self li:i64 -> Option[i64]
+    mut text = self.doc.line li
+    mut col = 0
+    for c in _ben_utf8_chars text
+      match c
+        " " ->
+          col += 1
+        "\t" ->
+          col += tab_width - (col % tab_width)
+        "\n" ->
+          return None
+        "\r" ->
+          return None
+        _ ->
+          return Some col
+    None
+
+  ## The columns guides go at on line `li`: each step's start inside its
+  ## indent (a blank line takes the smaller of its neighbours').
+  pub def guide_cols inout self li:i64 -> Array[i64]
+    if not self.indent_guides
+      return []
+    mut step = self.indent_step
+    _mv8 = do
+      _m6 = self.line_indent li
+      match _m6
+        Some(i) ->
+          mut i = i
+          i
+        None ->
+          mut n = self.doc.len_lines
+          mut up = ((1..=(if (REACH < li) == true then REACH else li)).find_map (fn (d) = self.line_indent (li - d))) ?? 0
+          mut max_down = if (n > li) == true then (n - li) else 0
+          mut down_lim = if (REACH < max_down) == true then REACH else max_down
+          mut down = ((1..down_lim).find_map (fn (d) = self.line_indent (li + d))) ?? 0
+          _tv7 = if (up < down) == true then up else down
+          _tv7
+    mut indent = _mv8
+    mut cols: Array[i64] = []
+    mut c = step
+    while c < indent and step > 0
+      cols.push c
+      c += step
+    cols
+
+  ## The cursor's block's guide: (column, first line, last line) — the
+  ## level the cursor's line is inside, over the lines that keep it.
+  pub def active_guide inout self -> Option[(i64, i64, i64)]
+    if not self.indent_guides
+      return None
+    mut step = self.indent_step
+    mut (line, _) = self.cursor_line_col
+    mut ind = (self.line_indent line) ?? 0
+    mut next = (if (((line + 1) < self.doc.len_lines)) == true then Some (self.line_indent (line + 1)) else None).flatten ?? 0
+    mut level_ind = if (next > ind) == true then next else ind
+    if level_ind < step
+      return None
+    mut col = ((level_ind - 1) / step) * step
+    if col == 0
+      return None
+    mut start = if (next > ind) == true then (line + 1) else line
+    mut first = start
+    while true
+      mut _sc11 = (first > 0)
+      if _sc11
+        _ca10 = do
+          mut ed: EditorView = self
+          mut l: i64 = first - 1
+          (ed.line_indent l).is_none_or (fn (i) = i > col)
+        _sc11 = _ca10
+      mut diff1 = if line > first then (line - first) else (first - line)
+      if not (_sc11 and (diff1 < 2000))
+        break
+      first -= 1
+    mut last = start
+    while true
+      mut _sc13 = ((last + 1) < self.doc.len_lines)
+      if _sc13
+        _ca12 = do
+          mut ed: EditorView = self
+          mut l: i64 = last + 1
+          (ed.line_indent l).is_none_or (fn (i) = i > col)
+        _sc13 = _ca12
+      mut diff2 = if last > line then (last - line) else (line - last)
+      if not (_sc13 and (diff2 < 2000))
+        break
+      last += 1
+    while (last > first) and (self.line_indent last).is_none
+      last -= 1
+    Some (col, first, last)
+
+

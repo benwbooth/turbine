@@ -1,0 +1,379 @@
+## Auto-ported from lib.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import json
+import fs
+import path
+import env
+import ffi
+import libc
+import sync
+import tree_sitter
+from tree_sitter import TsNode
+import asm
+import basic
+import grammars
+import helix_langs
+import magika
+import plain
+from tree_sitter import Language
+from tree_sitter import Parser
+from tree_sitter import Query
+from tree_sitter import QueryCursor
+import turbine_syntax
+from turbine_syntax import *
+
+@test
+def test_the_parse_finds_syntax_errors -> ()
+  mut (_, st) = (analyze "json" "{\n  \"a\": 1,\n  \"b\": \n}\n" (2 * 1000)).unwrap
+  assert (not st.errors.is_empty)
+  mut (_, st) = (analyze "rust" "fn main() {\n    let x = 1 +;\n}\n" (2 * 1000)).unwrap
+  assert (st.errors.any (fn (e:(i64, i64, i64, String)) = e.0 == 1))
+  mut (_, st) = (analyze "rust" "fn main() {\n    let x = 1;\n}\n" (2 * 1000)).unwrap
+  assert st.errors.is_empty
+
+test "the_parse_finds_syntax_errors"
+  test_the_parse_finds_syntax_errors
+
+@test
+def test_indent_queries_find_the_lines_that_open_blocks -> ()
+  mut d = 200
+  mut cases: Array[(String, String, i64, bool)] = [("lua", "function f()\n", 0, true), ("lua", "if x then\nend\n", 0, true), ("lua", "local y = 1\n", 0, false), ("python", "def f():\n", 0, true), ("python", "x = 1\n", 0, false), ("ruby", "def foo\n", 0, true), ("ruby", "def foo\nend\n", 0, true), ("bash", "if true; then\nfi\n", 0, true), ("rust", "fn main() {\n}\n", 0, true), ("rust", "let x = 1;\n", 0, false), ("go", "func main() {\n}\n", 0, true), ("c", "int main(void) {\n}\n", 0, true), ("yaml", "key:\n  a: 1\n", 0, true), ("ruby", "class A\n  def foo\n", 1, true), ("bash", "f() {\n  for x in a b; do\n", 1, true), ("bash", "while true; do\n", 0, true), ("python", "class A:\n    def f(self):\n", 1, true), ("lua", "function f()\n    while x do\n", 1, true)]
+  mut wrong: Array[String] = []
+  for _for242 in cases
+    mut lang = _for242.0
+    mut text = _for242.1
+    mut line = _for242.2
+    mut want = _for242.3
+    mut got = opens_indent lang text line d
+    if got != (Some want)
+      wrong.push "$lang $text: $got"
+  assert wrong.is_empty
+  assert ((outdent_words "lua").contains "end")
+  assert ((outdent_words "ruby").contains "end")
+
+test "indent_queries_find_the_lines_that_open_blocks"
+  test_indent_queries_find_the_lines_that_open_blocks
+
+@test
+def test_guesses_untitled_text -> ()
+  assert_eq (guess "#!/usr/bin/env python3\nx = 1\n") (Some "python")
+  assert_eq (guess "{\"a\": [1, 2]}") (Some "json")
+  assert_eq (guess "def f(x):\n    return x\n\nimport os\n") (Some "python")
+  assert_eq (guess "fn main() {\n    let mut x = 1;\n}\nuse std::fmt;\n") (Some "rust")
+  assert_eq (guess "SELECT a\nFROM t\nWHERE b = 1\n") (Some "sql")
+  assert_eq (guess "# Title\n\nSome text with a [link](x).\n## More\n") (Some "markdown")
+  assert_eq (guess "hello there\nhow are you\n") None
+  assert_eq (guess "#!/usr/bin/env bensh\nls\n") (Some "bensh")
+  assert_eq (guess "#!/usr/bin/env tessh\nls\n") (Some "bensh")
+
+test "guesses_untitled_text"
+  test_guesses_untitled_text
+
+@test
+def test_c_functions_go_by_their_names -> ()
+  mut src = "static const char *name_of(int x) { return 0; }\nbool ready(void) { return 1; }\nstruct point { int x; };\n"
+  mut syms = (symbols "c" src (1 * 1000)).unwrap
+  mut names: Array[String] = syms.map (fn (s:Symbol) = s.name)
+  assert (((names.contains "name_of") and (names.contains "ready")) and (names.contains "point"))
+  assert ((not (names.contains "bool")) and (not (names.contains "char")))
+  mut r = (symbols "rust" "struct S;\nimpl S { fn f() {} }\n" (1 * 1000)).unwrap
+  assert (r.any (fn (s:Symbol) = (s.name == "S") and (s.kind == "impl")))
+
+test "c_functions_go_by_their_names"
+  test_c_functions_go_by_their_names
+
+@test
+def test_bensh_highlights_folds_outline -> ()
+  mut src = "# tools\ndef greet name\n    print \"hi \$name\"\n    if name\n        echo yes\n\nclass Box\n    def size self\n        return 1\nls -la | grep x\n"
+  assert_eq (detect (Some (Path "a.ben")) "") (Some "bensh")
+  assert_eq (detect (Some (Path "a.tsh")) "") (Some "bensh")
+  assert_eq (detect None "#!/usr/bin/env bensh") (Some "bensh")
+  mut (lines, st) = (analyze "bensh" src (2 * 1000)).unwrap
+  _ca244 = do
+    mut line: i64 = 1
+    mut word: String = "def"
+    mut l = ((str_lines src).nth line).unwrap
+    mut b = trunc_u32 (l.find word).unwrap
+    (lines[line].rev.find (fn (_cp0) = (_cp0.0 <= b) and (b < _cp0.1))).map (fn (x) = KINDS[trunc_i64 x.2])
+  assert_eq _ca244 (Some "keyword")
+  _ca245 = do
+    mut line: i64 = 2
+    mut word: String = "\$name"
+    mut l = ((str_lines src).nth line).unwrap
+    mut b = trunc_u32 (l.find word).unwrap
+    (lines[line].rev.find (fn (_cp0) = (_cp0.0 <= b) and (b < _cp0.1))).map (fn (x) = KINDS[trunc_i64 x.2])
+  assert_eq _ca245 (Some "variable")
+  _ca246 = do
+    mut line: i64 = 0
+    mut word: String = "tools"
+    mut l = ((str_lines src).nth line).unwrap
+    mut b = trunc_u32 (l.find word).unwrap
+    (lines[line].rev.find (fn (_cp0) = (_cp0.0 <= b) and (b < _cp0.1))).map (fn (x) = KINDS[trunc_i64 x.2])
+  assert_eq _ca246 (Some "comment")
+  _ca247 = do
+    mut line: i64 = 9
+    mut word: String = "-la"
+    mut l = ((str_lines src).nth line).unwrap
+    mut b = trunc_u32 (l.find word).unwrap
+    (lines[line].rev.find (fn (_cp0) = (_cp0.0 <= b) and (b < _cp0.1))).map (fn (x) = KINDS[trunc_i64 x.2])
+  assert_eq _ca247 (Some "attribute")
+  assert_eq st.folds [(1, 4), (3, 4), (6, 8), (7, 8)]
+  assert_eq st.defs [1, 6, 7]
+  mut syms = (symbols "bensh" src (1 * 1000)).unwrap
+  mut got = syms.map (fn (s:Symbol) = (s.name, s.kind, s.depth))
+  assert_eq got [("greet", "function", 0), ("Box", "class", 0), ("size", "function", 1)]
+  mut src2 = "def write_exec [path:str body:str] -> None\n  real_bin = \$raw/bin/x86_64-\$src\n  if (os.path.exists \$real_bin)\n    os.makedirs \$out/bin/\$dst exist_ok=True\n    \\make -j4\ndef recipe [{fetch}] = rec\n  inherit build\n"
+  mut (lines2, _) = (analyze "bensh" src2 (2 * 1000)).unwrap
+  _ca249 = do
+    mut line: i64 = 0
+    mut word: String = "write_exec"
+    mut l = ((str_lines src2).nth line).unwrap
+    mut b = trunc_u32 (l.find word).unwrap
+    (lines2[line].rev.find (fn (_cp0) = (_cp0.0 <= b) and (b < _cp0.1))).map (fn (x) = KINDS[trunc_i64 x.2])
+  assert_eq _ca249 (Some "function")
+  _ca250 = do
+    mut line: i64 = 0
+    mut word: String = "path"
+    mut l = ((str_lines src2).nth line).unwrap
+    mut b = trunc_u32 (l.find word).unwrap
+    (lines2[line].rev.find (fn (_cp0) = (_cp0.0 <= b) and (b < _cp0.1))).map (fn (x) = KINDS[trunc_i64 x.2])
+  assert_eq _ca250 (Some "variable")
+  _ca251 = do
+    mut line: i64 = 0
+    mut word: String = "str"
+    mut l = ((str_lines src2).nth line).unwrap
+    mut b = trunc_u32 (l.find word).unwrap
+    (lines2[line].rev.find (fn (_cp0) = (_cp0.0 <= b) and (b < _cp0.1))).map (fn (x) = KINDS[trunc_i64 x.2])
+  assert_eq _ca251 (Some "type")
+  _ca252 = do
+    mut line: i64 = 0
+    mut word: String = "None"
+    mut l = ((str_lines src2).nth line).unwrap
+    mut b = trunc_u32 (l.find word).unwrap
+    (lines2[line].rev.find (fn (_cp0) = (_cp0.0 <= b) and (b < _cp0.1))).map (fn (x) = KINDS[trunc_i64 x.2])
+  assert_eq _ca252 (Some "constant")
+  _ca253 = do
+    mut line: i64 = 1
+    mut word: String = "real_bin"
+    mut l = ((str_lines src2).nth line).unwrap
+    mut b = trunc_u32 (l.find word).unwrap
+    (lines2[line].rev.find (fn (_cp0) = (_cp0.0 <= b) and (b < _cp0.1))).map (fn (x) = KINDS[trunc_i64 x.2])
+  assert_eq _ca253 (Some "variable")
+  _ca254 = do
+    mut line: i64 = 1
+    mut word: String = "\$raw"
+    mut l = ((str_lines src2).nth line).unwrap
+    mut b = trunc_u32 (l.find word).unwrap
+    (lines2[line].rev.find (fn (_cp0) = (_cp0.0 <= b) and (b < _cp0.1))).map (fn (x) = KINDS[trunc_i64 x.2])
+  assert_eq _ca254 (Some "variable")
+  _ca255 = do
+    mut line: i64 = 1
+    mut word: String = "\$src"
+    mut l = ((str_lines src2).nth line).unwrap
+    mut b = trunc_u32 (l.find word).unwrap
+    (lines2[line].rev.find (fn (_cp0) = (_cp0.0 <= b) and (b < _cp0.1))).map (fn (x) = KINDS[trunc_i64 x.2])
+  assert_eq _ca255 (Some "variable")
+  _ca256 = do
+    mut line: i64 = 2
+    mut word: String = "os.path.exists"
+    mut l = ((str_lines src2).nth line).unwrap
+    mut b = trunc_u32 (l.find word).unwrap
+    (lines2[line].rev.find (fn (_cp0) = (_cp0.0 <= b) and (b < _cp0.1))).map (fn (x) = KINDS[trunc_i64 x.2])
+  assert_eq _ca256 (Some "function")
+  _ca257 = do
+    mut line: i64 = 3
+    mut word: String = "\$dst"
+    mut l = ((str_lines src2).nth line).unwrap
+    mut b = trunc_u32 (l.find word).unwrap
+    (lines2[line].rev.find (fn (_cp0) = (_cp0.0 <= b) and (b < _cp0.1))).map (fn (x) = KINDS[trunc_i64 x.2])
+  assert_eq _ca257 (Some "variable")
+  _ca258 = do
+    mut line: i64 = 3
+    mut word: String = "exist_ok"
+    mut l = ((str_lines src2).nth line).unwrap
+    mut b = trunc_u32 (l.find word).unwrap
+    (lines2[line].rev.find (fn (_cp0) = (_cp0.0 <= b) and (b < _cp0.1))).map (fn (x) = KINDS[trunc_i64 x.2])
+  assert_eq _ca258 (Some "property")
+  _ca259 = do
+    mut line: i64 = 3
+    mut word: String = "True"
+    mut l = ((str_lines src2).nth line).unwrap
+    mut b = trunc_u32 (l.find word).unwrap
+    (lines2[line].rev.find (fn (_cp0) = (_cp0.0 <= b) and (b < _cp0.1))).map (fn (x) = KINDS[trunc_i64 x.2])
+  assert_eq _ca259 (Some "constant")
+  _ca260 = do
+    mut line: i64 = 4
+    mut word: String = "\\make"
+    mut l = ((str_lines src2).nth line).unwrap
+    mut b = trunc_u32 (l.find word).unwrap
+    (lines2[line].rev.find (fn (_cp0) = (_cp0.0 <= b) and (b < _cp0.1))).map (fn (x) = KINDS[trunc_i64 x.2])
+  assert_eq _ca260 (Some "function")
+  _ca261 = do
+    mut line: i64 = 5
+    mut word: String = "= rec"
+    mut l = ((str_lines src2).nth line).unwrap
+    mut b = trunc_u32 (l.find word).unwrap
+    (lines2[line].rev.find (fn (_cp0) = (_cp0.0 <= b) and (b < _cp0.1))).map (fn (x) = KINDS[trunc_i64 x.2])
+  assert_eq _ca261 (Some "operator")
+  _rfi262 = str_rfind ((str_lines src2).nth 5).unwrap "rec"
+  mut rec_b = trunc_u32 (if _rfi262 >= 0 then Some _rfi262 else None).unwrap
+  assert_eq ((lines2[5].rev.find (fn (_cp0) = (_cp0.0 <= rec_b) and (rec_b < _cp0.1))).map (fn (x) = KINDS[trunc_i64 x.2])) (Some "keyword")
+  _ca263 = do
+    mut line: i64 = 6
+    mut word: String = "inherit"
+    mut l = ((str_lines src2).nth line).unwrap
+    mut b = trunc_u32 (l.find word).unwrap
+    (lines2[line].rev.find (fn (_cp0) = (_cp0.0 <= b) and (b < _cp0.1))).map (fn (x) = KINDS[trunc_i64 x.2])
+  assert_eq _ca263 (Some "keyword")
+  mut src3 = "src = fetch https://example.org/\$version/\$name-\${version}-\${arch.musl}.tar.bz2\n"
+  mut (lines3, _) = (analyze "bensh" src3 (2 * 1000)).unwrap
+  _ca265 = do
+    mut needle: String = "\$version"
+    mut b = trunc_u32 (src3.find needle).unwrap
+    (lines3[0].rev.find (fn (_cp0) = (_cp0.0 <= b) and (b < _cp0.1))).map (fn (x) = KINDS[trunc_i64 x.2])
+  assert_eq _ca265 (Some "variable")
+  _ca266 = do
+    mut needle: String = "\$name"
+    mut b = trunc_u32 (src3.find needle).unwrap
+    (lines3[0].rev.find (fn (_cp0) = (_cp0.0 <= b) and (b < _cp0.1))).map (fn (x) = KINDS[trunc_i64 x.2])
+  assert_eq _ca266 (Some "variable")
+  _ca267 = do
+    mut needle: String = "version}"
+    mut b = trunc_u32 (src3.find needle).unwrap
+    (lines3[0].rev.find (fn (_cp0) = (_cp0.0 <= b) and (b < _cp0.1))).map (fn (x) = KINDS[trunc_i64 x.2])
+  assert_eq _ca267 (Some "variable")
+  _ca268 = do
+    mut needle: String = "arch.musl"
+    mut b = trunc_u32 (src3.find needle).unwrap
+    (lines3[0].rev.find (fn (_cp0) = (_cp0.0 <= b) and (b < _cp0.1))).map (fn (x) = KINDS[trunc_i64 x.2])
+  assert_eq _ca268 (Some "variable")
+
+test "bensh_highlights_folds_outline"
+  test_bensh_highlights_folds_outline
+
+@test
+def test_structure_folds_nodes_defs -> ()
+  mut src = "fn main() {\n    let x = 1;\n    if x > 0 {\n        go();\n    }\n}\n\nfn go() {}\n"
+  mut (_, st) = (analyze "rust" src (2 * 1000)).unwrap
+  assert (st.folds.contains (0, 4))
+  assert (st.folds.contains (2, 3))
+  assert_eq st.defs [0, 7]
+  mut one = trunc_u32 (src.find "1").unwrap
+  mut around = st.nodes.filter (fn (_cp0) = (_cp0.0 <= one) and (_cp0.1 > one))
+  assert (around.length >= 4)
+  mut py = "def f(a):\n    if a:\n        return 1\n    return 2\n"
+  mut (_, st) = (analyze "python" py (2 * 1000)).unwrap
+  assert ((st.folds.contains (0, 3)) and (st.folds.contains (1, 2)))
+
+test "structure_folds_nodes_defs"
+  test_structure_folds_nodes_defs
+
+@test
+def test_rust_symbols_nest -> ()
+  mut src = "mod m {\n    pub struct S;\n    impl S {\n        fn go(&self) {}\n    }\n}\nfn main() {}\nconst N: u8 = 1;\n"
+  mut syms = (symbols "rust" src (1 * 1000)).unwrap
+  mut got: Array[(String, String, i64, i64)] = syms.map (fn (s:Symbol) = (s.name, s.kind, s.line, s.depth))
+  assert_eq got [("m", "module", 0, 0), ("S", "struct", 1, 1), ("S", "impl", 2, 1), ("go", "function", 3, 2), ("main", "function", 6, 0), ("N", "constant", 7, 0)]
+
+test "rust_symbols_nest"
+  test_rust_symbols_nest
+
+@test
+def test_python_symbols -> ()
+  mut src = "class A:\n    def f(self):\n        pass\n\ndef g():\n    pass\n"
+  mut syms = (symbols "python" src (1 * 1000)).unwrap
+  mut got: Array[(String, String, i64)] = syms.map (fn (s:Symbol) = (s.name, s.kind, s.depth))
+  assert_eq got [("A", "class", 0), ("f", "function", 1), ("g", "function", 0)]
+
+test "python_symbols"
+  test_python_symbols
+
+@test
+def test_rust_keywords_strings_comments -> ()
+  mut text = "fn main() {\n    // hi\n    let s = \"x\";\n}\n"
+  mut lines = (highlight "rust" text (2 * 1000)).unwrap
+  _ca270 = do
+    mut li: i64 = 0
+    lines[li].map (fn (s) = KINDS[trunc_i64 s.2])
+  assert (_ca270.contains "keyword")
+  _ca271 = do
+    mut li: i64 = 1
+    lines[li].map (fn (s) = KINDS[trunc_i64 s.2])
+  assert (_ca271.contains "comment")
+  _ca272 = do
+    mut li: i64 = 2
+    lines[li].map (fn (s) = KINDS[trunc_i64 s.2])
+  assert (_ca272.contains "string")
+
+test "rust_keywords_strings_comments"
+  test_rust_keywords_strings_comments
+
+@test
+def test_detects_languages -> ()
+  assert_eq (detect None "def f(x):") None
+  assert_eq (guess "def f(x):\n    return x\nimport os\n") (Some "python")
+  assert_eq (detect (Some (Path "a/b.rs")) "") (Some "rust")
+  assert_eq (detect None "#!/usr/bin/env python3") (Some "python")
+  assert_eq (detect (Some (Path "Makefile")) "") (Some "make")
+  assert_eq (detect (Some (Path "Makefile.nes")) "") (Some "make")
+  assert_eq (detect (Some (Path "GNUmakefile.linux")) "") (Some "make")
+  assert_eq (detect (Some (Path "rules.mak")) "") (Some "make")
+  assert_eq (detect None "hello") None
+
+test "detects_languages"
+  test_detects_languages
+
+@test
+def test_magika_detects_makefile_content -> ()
+  mut mk = "# Separate NES build\nCL65 = cl65\nCA65 = ca65\nLD65 = ld65\n\n.PHONY: all clean run\nall: dragonfall.nes\n\ndmain_nes.o: dmain_nes.c\n\t\$(CL65) -t nes -Oirs -g -c \$< -o \$@\n\nclean:\n\trm -f dmain_nes.o dragonfall.nes\n"
+  assert_eq (detect_content (Some (Path "build.nes")) mk) (Some "make")
+  assert_eq (detect_content (Some (Path "notes.txt")) mk) None
+
+test "magika_detects_makefile_content"
+  test_magika_detects_makefile_content
+
+@test
+def test_worker_answers -> ()
+  mut h = Highlighter.new
+  h.request 7 1 "json" "{\"a\": 1}"
+  mut start = os_monotonic_ms ()
+  while true
+    mut r = h.results
+    if let Some(_ifb273) = r.next
+      mut r = _ifb273
+      assert_eq (r.id, r.version) (7, 1)
+      assert r.lines.is_some
+      break
+    assert (((os_monotonic_ms ()) - start) < (5 * 1000))
+    sync.sleep_ms 5
+
+test "worker_answers"
+  test_worker_answers
+
+@test
+def test_c_reindents_by_its_blocks -> ()
+  mut messy = "int main(void) {\nint x = 1;\n        if (x) {\nx++;\n  }\nreturn 0;\n}\n"
+  assert_eq (re "c" messy) "int main(void) {\n    int x = 1;\n    if (x) {\n        x++;\n    }\n    return 0;\n}\n"
+
+test "c_reindents_by_its_blocks"
+  test_c_reindents_by_its_blocks
+
+@test
+def test_bodies_without_braces_step_in -> ()
+  mut flat = "void f(void) {\nfor (int r = 0; r < 8; ++r)\nfor (int c = 0; c < 8; ++c)\nif (g[r] & c)\nput(r, c);\nif (x) return;\nwhile (y)\ny--;\n}\n"
+  assert_eq (re "c" flat) "void f(void) {\n    for (int r = 0; r < 8; ++r)\n        for (int c = 0; c < 8; ++c)\n            if (g[r] & c)\n                put(r, c);\n    if (x) return;\n    while (y)\n        y--;\n}\n"
+  mut cpp = "void f() {\nfor (char ch : s)\ndraw(ch);\nfor (auto& p : ps) {\np.go();\n}\n}\n"
+  assert_eq (re "cpp" cpp) "void f() {\n    for (char ch : s)\n        draw(ch);\n    for (auto& p : ps) {\n        p.go();\n    }\n}\n"
+
+test "bodies_without_braces_step_in"
+  test_bodies_without_braces_step_in
+
+@test
+def test_rust_python_and_brackets -> ()
+  assert_eq (re "rust" "fn f() {\nlet v = vec![\n1,\n];\n}") "fn f() {\n    let v = vec![\n        1,\n    ];\n}"
+  assert_eq (re "python" "def f():\n  if x:\n        y()\n  return 1") "def f():\n    if x:\n        y()\n    return 1"
+  assert_eq (bracket_levels "a {\nb(\nc)\n}") [Some 0, Some 1, Some 2, Some 0]
+
+test "rust_python_and_brackets"
+  test_rust_python_and_brackets
+

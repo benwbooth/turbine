@@ -1,0 +1,598 @@
+## Auto-ported from sftp.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import path
+import sync
+import process
+import libc
+import ffi
+from sync import Ordering
+
+def _u32_be_bytes v:u32 -> Array[u8]
+  n = trunc_i64 v
+  [trunc_u8 ((n >> 24) & 255), trunc_u8 ((n >> 16) & 255), trunc_u8 ((n >> 8) & 255), trunc_u8 (n & 255)]
+
+def _u64_be_bytes v:u64 -> Array[u8]
+  n = trunc_i64 v
+  [
+    trunc_u8 ((n >> 56) & 255)
+    trunc_u8 ((n >> 48) & 255)
+    trunc_u8 ((n >> 40) & 255)
+    trunc_u8 ((n >> 32) & 255)
+    trunc_u8 ((n >> 24) & 255)
+    trunc_u8 ((n >> 16) & 255)
+    trunc_u8 ((n >> 8) & 255)
+    trunc_u8 (n & 255)
+  ]
+
+def _be_u32 b:Array[u8] -> u32
+  v = ((trunc_i64 b[0]) << 24) | ((trunc_i64 b[1]) << 16) | ((trunc_i64 b[2]) << 8) | (trunc_i64 b[3])
+  trunc_u32 v
+
+def _pipe_write_all p:process.ChildPipe data:Array[u8] -> Result[(), String]
+  if p.fd < 0
+    return Err "closed pipe"
+  n = data.length
+  if n == 0
+    return Ok ()
+  mut ok = true
+  unsafe
+    h = ffi.dlopen ""
+    fn_wr = ffi.dlsym h "write"
+    buf = ffi.alloc n
+    if fn_wr != 0 and buf != 0
+      mut i: i64 = 0
+      while i < n
+        ffi.write_u8 buf i (trunc_i64 data[i])
+        i += 1
+      mut off: i64 = 0
+      while off < n
+        w = ffi.call3 fn_wr p.fd (buf + off) (n - off)
+        if w <= 0
+          ok = false
+          break
+        off += w
+    else
+      ok = false
+    if buf != 0
+      ffi.free buf
+  if not ok
+    return Err "pipe write failed"
+  Ok ()
+
+const INIT: u8 = 1
+const VERSION: u8 = 2
+const OPEN: u8 = 3
+const CLOSE: u8 = 4
+const READ: u8 = 5
+const WRITE: u8 = 6
+const LSTAT: u8 = 7
+const FSETSTAT: u8 = 10
+const OPENDIR: u8 = 11
+const READDIR: u8 = 12
+const REMOVE: u8 = 13
+const MKDIR: u8 = 14
+const RMDIR: u8 = 15
+const REALPATH: u8 = 16
+const STAT: u8 = 17
+const RENAME: u8 = 18
+const EXTENDED: u8 = 200
+const STATUS: u8 = 101
+const HANDLE: u8 = 102
+const DATA: u8 = 103
+const NAME: u8 = 104
+const ATTRS: u8 = 105
+const FX_OK: u32 = 0
+const FX_EOF: u32 = 1
+const FX_NO_SUCH_FILE: u32 = 2
+const FX_PERMISSION_DENIED: u32 = 3
+const READ_FLAG: u32 = 1
+const WRITE_FLAG: u32 = 2
+const CREAT: u32 = 8
+const TRUNC: u32 = 0x10
+const EXCL: u32 = 0x20
+## Bytes a read or write asks for at once, and how many are out at once.
+const CHUNK: i64 = 32 * 1024
+const WINDOW: i64 = 32
+## A file's attributes as SFTP gives them (what it has of them).
+@derive(Debug, Default, Eq)
+pub struct Attrs
+  size: Option[u64]
+  perm: Option[u32]
+  mtime: Option[u32]
+
+impl Attrs
+  pub def default -> Attrs
+    Attrs
+      size: None
+      perm: None
+      mtime: None
+  pub def default_val -> Attrs = Attrs.default
+
+impl Attrs
+  pub def is_dir self -> bool
+    self.perm.is_some_and (fn (p:u32) = (p & 0o170000) == 0o040000)
+
+  pub def is_symlink self -> bool
+    self.perm.is_some_and (fn (p:u32) = (p & 0o170000) == 0o120000)
+
+  pub def is_file self -> bool
+    self.perm.is_some_and (fn (p:u32) = (p & 0o170000) == 0o100000)
+
+  pub def modified self -> Option[i64]
+    self.mtime.map (fn (t:u32) = (trunc_i64 t) * 1000)
+
+
+struct Packet
+  kind: u8
+  body: Array[u8]
+
+pub struct Sftp
+  stdin: Mutex[process.ChildPipe]
+  pending: Mutex[Dict[u32, Channel[Packet]]]
+  next: sync.AtomicUsize
+  ## The server's extensions (posix-rename@openssh.com, ...).
+  extensions: Array[String]
+  child: Mutex[process.Child]
+
+impl Sftp
+  def drop inout self -> ()
+    _ifl0 = Ok (self.child.get)
+    if (_ifl0.is_ok)
+      mut c = (_ifl0.unwrap)
+      c.kill
+      c.wait
+
+struct Buf
+  _0: Array[u8]
+
+def Buf _0:Array[u8] -> Buf
+  Buf { _0 }
+
+impl Buf
+  def new kind:u8 -> Buf
+    Buf [0, 0, 0, 0, kind]
+
+  def u32 self_in:Buf v:u32 -> Buf
+    mut self = self_in
+    self._0.extend_from_slice (_u32_be_bytes v)
+    self
+
+  def u64 self_in:Buf v:u64 -> Buf
+    mut self = self_in
+    self._0.extend_from_slice (_u64_be_bytes v)
+    self
+
+  def bytes self_in:Buf b:Array[u8] -> Buf
+    mut self = self_in
+    self = self.u32 (trunc_u32 b.length)
+    self._0.extend_from_slice b
+    self
+
+  def path self p:Path -> Buf
+    self.bytes (path_bytes p)
+
+  def attrs self a:Attrs -> Buf
+    mut flags = if (a.perm.is_some) == true then 4 else 0
+    mut b = self.u32 (trunc_u32 flags)
+    if let Some(_ifb1) = a.perm
+      mut p = _ifb1
+      b = b.u32 p
+    b
+
+  def done self_in:Buf -> Array[u8]
+    mut self = self_in
+    mut n = trunc_u32 (self._0.length - 4)
+    nb = _u32_be_bytes n
+    mut i: i64 = 0
+    while i < 4
+      self._0[i] = nb[i]
+      i += 1
+    self._0
+
+
+def path_bytes p:Path -> Array[u8]
+  p.str.bytes
+
+def bytes_path b:Array[u8] -> Path
+  Path (libc.bytes_to_string b)
+
+struct Rd
+  _0: Array[u8]
+
+def Rd _0:Array[u8] -> Rd
+  Rd { _0 }
+
+impl Rd
+  def u32 inout self -> Result[u32, String]
+    if self._0.length < 4
+      return Err (bad "short packet")
+    mut v = _be_u32 self._0[0:4]
+    self._0 = self._0[4:]
+    Ok v
+
+  def u64 inout self -> Result[u64, String]
+    Ok (((trunc_u64 (self.u32?)) << 32) | (trunc_u64 (self.u32?)))
+
+  def bytes inout self -> Result[Array[u8], String]
+    mut n = trunc_i64 (self.u32?)
+    if self._0.length < n
+      return Err (bad "short packet")
+    a = self._0[0:n]
+    b = self._0[n:]
+    self._0 = b
+    Ok a
+
+  def attrs inout self -> Result[Attrs, String]
+    mut flags = self.u32?
+    mut a = Attrs.default_val
+    if (flags & 1) != 0
+      a.size = Some (self.u64?)
+    if (flags & 2) != 0
+      self.u32?
+      self.u32?
+    if (flags & 4) != 0
+      a.perm = Some (self.u32?)
+    if (flags & 8) != 0
+      self.u32?
+      a.mtime = Some (self.u32?)
+    if (flags & 0x80000000) != 0
+      for _ in 0..(self.u32?)
+        self.bytes?
+        self.bytes?
+    Ok a
+
+
+def bad what:String -> String
+  "sftp: $what"
+
+def read_packet inout r:process.ChildPipe -> Result[Packet, String]
+  mut len: Array[u8] = [0, 0, 0, 0]
+  (r.read_exact len)?
+  mut n = trunc_i64 (_be_u32 len)
+  if (n == 0) or (n > (64 << 20))
+    return Err (bad "bad packet length")
+  mut body: Array[u8] = []
+  mut bi: i64 = 0
+  while bi < n
+    body.push 0
+    bi += 1
+  (r.read_exact body)?
+  mut kind = body[0]
+  body.remove 0
+  Ok (Packet { kind: kind, body: body })
+
+## A STATUS answer as an error (or Ok for FX_OK).
+def status body:Array[u8] what:Path -> Result[(), String]
+  mut r = Rd body
+  mut code = r.u32?
+  mut msg = (r.bytes.map (fn (b) = libc.bytes_to_string b)) ?? ""
+  _mv2 = do
+    match code
+      FX_OK -> return Ok ()
+      FX_EOF -> "UnexpectedEof"
+      FX_NO_SUCH_FILE -> "NotFound"
+      FX_PERMISSION_DENIED -> "PermissionDenied"
+      _ -> "Other"
+  mut kind = _mv2
+  _fmt3 = if (msg.is_empty) == true then "failed" else msg
+  Err "$kind:${what.str}: $_fmt3"
+
+impl Sftp
+  ## Talk SFTP to a child that serves it (`ssh -s host sftp`).
+  pub def start child_in:process.Child -> Result[Sftp, String]
+    mut child = child_in
+    _opt4 = child.stdin.take
+    mut stdin = (if (_opt4.is_some) == true then Ok (_opt4.unwrap) else Err (bad "no stdin"))?
+    _opt5 = child.stdout.take
+    mut stdout = (if (_opt5.is_some) == true then Ok (_opt5.unwrap) else Err (bad "no stdout"))?
+    (_pipe_write_all stdin (((Buf.new INIT).u32 3).done))?
+    stdin.flush?
+    mut v = ((read_packet stdout).map_err (fn (e) = "SFTP didn't start: $e"))?
+    if v.kind != VERSION
+      return Err (bad "no VERSION")
+    mut r = Rd v.body
+    r.u32?
+    mut extensions: Array[String] = []
+    while let Ok(name) = r.bytes
+      extensions.push (libc.bytes_to_string name)
+      _ = r.bytes
+    pending: Mutex[Dict[u32, Channel[Packet]]] = Mutex.new (Dict {})
+    p2 = pending
+    stdout_c = stdout
+    _sp9 = fn ()
+      mut s_out = stdout_c
+      while let Ok(p) = read_packet s_out
+        mut id = (Rd p.body).u32 ?? 0
+        mut _mtx_p = p2
+        mut _dict_p = _mtx_p.raw_lock
+        mut opt_tx = _dict_p.get id
+        if opt_tx.is_some
+          _ = _dict_p.remove id
+        _mtx_p.raw_store _dict_p
+        _mtx_p.unlock
+        if let Some(tx) = opt_tx
+          _ = tx.send p
+      p2.with_lock (fn (_mg8) = _mg8.clear)
+      ()
+    _ = spawn _sp9
+    Ok (Sftp { stdin: Mutex.new stdin, pending: pending, next: sync.AtomicUsize.new 1, extensions: extensions, child: Mutex.new child })
+
+  ## Whether the server is still there.
+  pub def alive self -> bool
+    mut mtx_c = self.child
+    mut c = mtx_c.raw_lock
+    tw = c.try_wait
+    mtx_c.raw_store c
+    mtx_c.unlock
+    match tw
+      Ok(opt) -> opt.is_none
+      Err(_) -> false
+
+  ## Send a request (made by `f` with its id); its answer comes on the receiver.
+  def send self kind:u8 f:fn (Buf) -> Buf -> Result[Channel[Packet], String]
+    mut id = trunc_u32 (self.next.fetch_add 1 0)
+    _ch_sftp = make_chan[Packet] 0
+    tx = _ch_sftp
+    rx = _ch_sftp
+    self.pending.with_lock (fn (_mg13) = _mg13.insert id tx)
+    mut pkt = (f ((Buf.new kind).u32 id)).done
+    _mtx14 = self.stdin
+    mut s = _mtx14.raw_lock
+    mut _held15 = true
+    defer
+      if _held15
+        _mtx14.raw_store s
+        _mtx14.unlock
+    wr = (_pipe_write_all s pkt).and_then (fn (_) = s.flush)
+    if wr.is_err
+      _ = self.pending.with_lock (fn (_mg16) = _mg16.remove id)
+    wr?
+    Ok rx
+
+  def wait rx:Channel[Packet] -> Result[Packet, String]
+    _rto18 = rx.recv_timeout (120 * 1000)
+    _tv19 = (if (_rto18.is_some) == true then Ok (_rto18.unwrap) else Err "timeout").map_err (fn (_) = "the SSH connection closed")
+    _tv19
+
+  def call self kind:u8 f:fn (Buf) -> Buf -> Result[Packet, String]
+    Sftp.wait ((self.send kind f)?)
+
+  ## A request answered with a STATUS.
+  def ok self p:Path kind:u8 f:fn (Buf) -> Buf -> Result[(), String]
+    mut a = (self.call kind f)?
+    _m20 = a.kind
+    match _m20
+      STATUS ->
+        status a.body[4:] p
+      _ ->
+        Err (bad "unexpected answer")
+
+  def handle self p:Path a:Packet -> Result[Array[u8], String]
+    _m21 = a.kind
+    match _m21
+      HANDLE ->
+        Ok ((Rd a.body[4:]).bytes?)
+      STATUS ->
+        match status a.body[4:] p
+          Ok(_) -> Err (bad "no handle")
+          Err(e) -> Err e
+      _ ->
+        Err (bad "unexpected answer")
+
+  def close self h:Array[u8] -> ()
+    if let Ok(_ifb22) = self.send CLOSE (fn (b) = b.bytes h)
+      mut rx = _ifb22
+      _ = Sftp.wait rx
+
+  def attrs_of self kind:u8 p:Path -> Result[Attrs, String]
+    mut a = (self.call kind (fn (b) = b.path p))?
+    _m23 = a.kind
+    match _m23
+      ATTRS ->
+        (Rd a.body[4:]).attrs
+      STATUS ->
+        match status a.body[4:] p
+          Ok(_) -> Err (bad "no attributes")
+          Err(e) -> Err e
+      _ ->
+        Err (bad "unexpected answer")
+
+  pub def stat self p:Path -> Result[Attrs, String]
+    self.attrs_of STAT p
+
+  pub def lstat self p:Path -> Result[Attrs, String]
+    self.attrs_of LSTAT p
+
+  pub def realpath self p:Path -> Result[Path, String]
+    mut a = (self.call REALPATH (fn (b) = b.path p))?
+    _m24 = a.kind
+    match _m24
+      NAME ->
+        mut r = Rd a.body[4:]
+        _ = r.u32?
+        Ok (bytes_path (r.bytes?))
+      STATUS ->
+        match status a.body[4:] p
+          Ok(_) -> Err (bad "no name")
+          Err(e) -> Err e
+      _ ->
+        Err (bad "unexpected answer")
+
+  def _read_dir_body self p:Path h:Array[u8] inout out:Array[(String, Attrs)] -> Result[(), String]
+    while true
+      mut a = (self.call READDIR (fn (b) = b.bytes h))?
+      _m26 = a.kind
+      match _m26
+        NAME ->
+          mut r = Rd a.body[4:]
+          for _ in 0..(r.u32?)
+            mut name = libc.bytes_to_string (r.bytes?)
+            _ = r.bytes?
+            mut at = r.attrs?
+            if (name != ".") and (name != "..")
+              out.push (name, at)
+        STATUS ->
+          match status a.body[4:] p
+            Err(e) ->
+              if e.starts_with "UnexpectedEof:"
+                return Ok ()
+              return Err e
+            Ok(_) ->
+              return Ok ()
+        _ ->
+          return Err (bad "unexpected answer")
+    Ok ()
+
+  ## A folder's entries (not . and ..): name and attributes.
+  pub def read_dir self p:Path -> Result[Array[(String, Attrs)], String]
+    mut h = (self.handle p ((self.call OPENDIR (fn (b) = b.path p))?))?
+    mut out: Array[(String, Attrs)] = []
+    mut r = self._read_dir_body p h out
+    self.close h
+    r.map (fn (_) = out)
+
+  ## A whole file, its chunks asked for several at a time.
+  pub def read self p:Path -> Result[Array[u8], String]
+    mut h = (self.handle p ((self.call OPEN (fn (b) = ((b.path p).u32 READ_FLAG).u32 0))?))?
+    mut r = self.read_all p h
+    self.close h
+    r
+
+  ## A file's first `n` bytes (at most a chunk), for telling what it is.
+  pub def read_head self p:Path n:i64 -> Result[Array[u8], String]
+    mut h = (self.handle p ((self.call OPEN (fn (b) = ((b.path p).u32 READ_FLAG).u32 0))?))?
+    mut a = self.call READ (fn (b) = ((b.bytes h).u64 0).u32 (trunc_u32 (if (n < CHUNK) == true then n else CHUNK)))
+    self.close h
+    mut a = a?
+    _m32 = a.kind
+    match _m32
+      DATA ->
+        Ok ((Rd a.body[4:]).bytes?)
+      STATUS ->
+        match status a.body[4:] p
+          Err(e) ->
+            if e.starts_with "UnexpectedEof:"
+              Ok []
+            else
+              Err e
+          Ok(_) ->
+            Ok []
+      _ ->
+        Err (bad "unexpected answer")
+
+  def read_all self p:Path h:Array[u8] -> Result[Array[u8], String]
+    mut out = []
+    mut asked: Array[(u64, Channel[Packet])] = []
+    mut next_off = 0
+    mut eof = false
+    while true
+      while (not eof) and (asked.length < WINDOW)
+        mut off = next_off
+        asked.push_back (off, (self.send READ (fn (b) = ((b.bytes h).u64 off).u32 (trunc_u32 CHUNK)))?)
+        next_off += trunc_u64 CHUNK
+      _le37 = asked.pop_front
+      if _le37.is_none
+        break
+      mut off = ((_le37.unwrap)).0
+      mut rx = ((_le37.unwrap)).1
+      mut a = (Sftp.wait rx)?
+      _m38 = a.kind
+      match _m38
+        DATA ->
+          if eof or (off != (trunc_u64 out.length))
+            eof = true
+            continue
+          mut data = (Rd a.body[4:]).bytes?
+          out.extend_from_slice data
+          if data.length < CHUNK
+            eof = true
+            mut rest = (self.read_from p h (trunc_u64 out.length))?
+            out.extend rest
+        STATUS ->
+          match status a.body[4:] p
+            Err(e) ->
+              if e.starts_with "UnexpectedEof:"
+                eof = true
+              else
+                return Err e
+            Ok(_) ->
+              return Err (bad "unexpected status")
+        _ ->
+          return Err (bad "unexpected answer")
+    Ok out
+
+  ## The rest of a file from `off`, a chunk at a time (after a short read).
+  def read_from self p:Path h:Array[u8] off_in:u64 -> Result[Array[u8], String]
+    mut off = off_in
+    mut out = []
+    while true
+      mut a = (self.call READ (fn (b) = ((b.bytes h).u64 off).u32 (trunc_u32 CHUNK)))?
+      _m41 = a.kind
+      match _m41
+        DATA ->
+          mut d = (Rd a.body[4:]).bytes?
+          if d.is_empty
+            return Ok out
+          off += trunc_u64 d.length
+          out.extend_from_slice d
+        STATUS ->
+          match status a.body[4:] p
+            Err(e) ->
+              if e.starts_with "UnexpectedEof:"
+                return Ok out
+              else
+                return Err e
+            Ok(_) ->
+              return Ok out
+        _ ->
+          return Err (bad "unexpected answer")
+    Err (bad "unreachable")
+
+  def _write_body self p:Path h:Array[u8] data:Array[u8] perm:Option[u32] -> Result[(), String]
+    mut asked: Array[Channel[Packet]] = []
+    for _for46 in (data.chunks CHUNK).enumerate
+      mut k = _for46.0
+      mut chunk = _for46.1
+      if asked.length >= WINDOW
+        rx0 = asked[0]
+        asked.remove 0
+        mut a = (Sftp.wait rx0)?
+        (status a.body[4:] p)?
+      mut off = trunc_u64 (k * CHUNK)
+      asked.push_back ((self.send WRITE (fn (b) = ((b.bytes h).u64 off).bytes chunk))?)
+    for rx in asked
+      mut a = (Sftp.wait rx)?
+      (status a.body[4:] p)?
+    if let Some(_ifb47) = perm
+      mut perm = _ifb47
+      _ = self.call FSETSTAT (fn (b) = (b.bytes h).attrs (Attrs { size: None, perm: Some perm, mtime: None }))
+    Ok ()
+
+  ## Write a whole file (made, or emptied first), with these permissions
+  ## when it's made. `excl`: only if it isn't there yet.
+  pub def write self p:Path data:Array[u8] perm:Option[u32] excl:bool -> Result[(), String]
+    mut flags = (WRITE_FLAG | CREAT) | (if (excl) == true then EXCL else TRUNC)
+    mut at = Attrs { size: None, perm: perm, mtime: None }
+    mut h = (self.handle p ((self.call OPEN (fn (b) = ((b.path p).u32 flags).attrs at))?))?
+    mut r = self._write_body p h data perm
+    self.close h
+    r
+
+  pub def mkdir self p:Path -> Result[(), String]
+    self.ok p MKDIR (fn (b) = (b.path p).u32 0)
+
+  pub def rmdir self p:Path -> Result[(), String]
+    self.ok p RMDIR (fn (b) = b.path p)
+
+  pub def remove self p:Path -> Result[(), String]
+    self.ok p REMOVE (fn (b) = b.path p)
+
+  ## Rename, replacing what's at `to` (OpenSSH's posix-rename where the
+  ## server has it; plain SFTP's rename won't replace).
+  pub def rename self r_from:Path to:Path -> Result[(), String]
+    if self.extensions.any (fn (e:String) = e == "posix-rename@openssh.com")
+      self.ok r_from EXTENDED (fn (b) = ((b.bytes [112, 111, 115, 105, 120, 45, 114, 101, 110, 97, 109, 101, 64, 111, 112, 101, 110, 115, 115, 104, 46, 99, 111, 109]).path r_from).path to)
+    else
+      self.remove to
+      self.ok r_from RENAME (fn (b) = (b.path r_from).path to)
+
+

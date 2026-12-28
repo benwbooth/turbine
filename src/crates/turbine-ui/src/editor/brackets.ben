@@ -1,0 +1,144 @@
+## Auto-ported from brackets.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+from theme import vga
+from turbine_text.document import Document
+
+const OPEN: Array[String] = ["(", "[", "{"]
+const CLOSE: Array[String] = [")", "]", "}"]
+## The depth colours, in turn.
+pub const RAINBOW: Array[Color] = [vga.YELLOW, vga.LIGHT_MAGENTA, vga.LIGHT_CYAN]
+## How far the pair is looked for (characters), so a huge file stays quick.
+const PAIR_REACH: i64 = 100000
+@derive(Default, Debug)
+pub struct BracketCache
+  ## (document version, highlighted lines) the depths are for.
+  key: Option[(u64, i64)]
+  ## The depth at each line's start.
+  depths: Array[u32]
+  ## (cursor, version) → the pair at the cursor.
+  pair_key: Option[(i64, u64, i64)]
+  pair: Option[(i64, i64)]
+
+impl BracketCache
+  pub def default -> BracketCache
+    BracketCache
+      key: None
+      depths: []
+      pair_key: None
+      pair: None
+  pub def default_val -> BracketCache = BracketCache.default
+
+impl EditorView
+  ## Whether the byte at `li`:`byte` is code (not in a string or comment).
+  def is_code self li:i64 byte:i64 -> bool
+    _le0 = self.highlights.get li
+    if _le0.is_none
+      return true
+    mut spans = (_le0.unwrap)
+    _call1 = spans.any fn (_cp0)
+      mut a = _cp0.0
+      mut b = _cp0.1
+      mut k = _cp0.2
+      (((trunc_i64 a) <= byte) and (byte < (trunc_i64 b))) and ((k == 1) or (k == 2))
+    not _call1
+
+  def refresh_depths inout self -> ()
+    mut key = (self.doc.version, self.highlights.length)
+    if self.brackets.key == (Some key)
+      return ()
+    mut n = self.doc.len_lines
+    mut depths = []
+    mut d: u32 = 0
+    for li in 0..n
+      depths.push d
+      mut text = self.doc.line li
+      for _for2 in text.char_indices
+        mut b = _for2.0
+        mut ch = _for2.1
+        if (OPEN.contains ch) and (self.is_code li b)
+          d += 1
+        elif (CLOSE.contains ch) and (self.is_code li b)
+          _ss3 = 1
+          d = if (d > _ss3) == true then (d - _ss3) else 0
+    self.brackets.depths = depths
+    self.brackets.key = Some key
+
+  ## A line's brackets for drawing: (byte, colour); None as the colour
+  ## for a closer with nothing open.
+  pub def line_brackets inout self li:i64 text:String -> Array[(i64, Option[Color])]
+    if not self.rainbow_brackets
+      return []
+    self.refresh_depths
+    mut d = trunc_i64 ((self.brackets.depths.get li) ?? 0)
+    mut out = []
+    for _for4 in text.char_indices
+      mut b = _for4.0
+      mut ch = _for4.1
+      if (OPEN.contains ch) and (self.is_code li b)
+        out.push (b, Some RAINBOW[d % RAINBOW.length])
+        d += 1
+      elif (CLOSE.contains ch) and (self.is_code li b)
+        if d == 0
+          out.push (b, None)
+        else
+          d -= 1
+          out.push (b, Some RAINBOW[d % RAINBOW.length])
+    out
+
+  ## Whether the character at `i` is a bracket in code: (its kind, opener).
+  def code_bracket self i:i64 -> Option[(i64, bool)]
+    mut r = self.doc.rope
+    mut c = r.char i
+    _mv6 = do
+      _m5 = OPEN.position (fn (o) = o == c)
+      match _m5
+        Some(k) ->
+          mut k = k
+          (k, true)
+        None -> ((CLOSE.position (fn (x) = x == c))?, false)
+    mut (k, open) = _mv6
+    mut li = r.char_to_line i
+    mut byte = (r.char_to_byte i) - (r.line_to_byte li)
+    _tv7 = if ((self.is_code li byte)) == true then Some (k, open) else None
+    _tv7
+
+  ## The bracket at (or just before) the cursor and its partner, as
+  ## character positions.
+  pub def bracket_pair inout self -> Option[(i64, i64)]
+    if not self.match_brackets
+      return None
+    mut key = (self.cursor, self.doc.version, self.highlights.length)
+    if self.brackets.pair_key == (Some key)
+      return self.brackets.pair
+    mut pair = self.find_pair
+    self.brackets.pair_key = Some key
+    self.brackets.pair = pair
+    pair
+
+  def find_pair self -> Option[(i64, i64)]
+    mut n = self.doc.rope.len_chars
+    _call8 = ([self.cursor, self.cursor - 1].filter (fn (i) = i < n)).find_map fn (i)
+      (self.code_bracket i).map (fn (b) = (i, b))
+    _let9 = _call8?
+    mut i = _let9.0
+    mut k = (_let9.1).0
+    mut open = (_let9.1).1
+    mut depth = 0
+    mut j = i
+    for _ in 0..PAIR_REACH
+      _ifl10 = (self.code_bracket j).filter (fn (_cp0) = _cp0.0 == k)
+      if (_ifl10.is_some)
+        mut kk = ((_ifl10.unwrap)).0
+        mut o = ((_ifl10.unwrap)).1
+        kk
+        depth += if (o == open) == true then 1 else -1
+        if depth == 0
+          return Some (i, j)
+      if (open and true)
+        j += 1
+        if j >= n
+          return None
+      else
+        j = (j.checked_sub 1)?
+    None
+
+

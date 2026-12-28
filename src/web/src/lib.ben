@@ -1,0 +1,589 @@
+## Auto-ported from lib.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import ui
+import json
+import js_sys
+import web_sys
+import leptos
+import paint
+import proto
+import wasm_bindgen
+from leptos import RwSignal, ReadSignal, WriteSignal, Signal, Memo, StoredValue, Effect, NodeRef, DomEvent, on_cleanup, set_timeout, set_interval_with_handle, window_event_listener, window_event_listener_untyped, provide_context, expect_context, use_context, event_target_value, event_target_checked, ev_click, ev_input, ev_change, ev_submit, ev_resize, ev_keydown, ev_focus, ev_blur, ev_toggle, ev_wheel, ev_ended, ev_timeupdate, ev_loadedmetadata, ev_canplay, ev_waiting, ev_seeking, ev_seeked, ev_volumechange, ev_ratechange, ev_error, into_any
+from paint import Grid
+from paint import Metrics
+from proto import Down
+from proto import Up
+
+## Turbine in a browser: the page `turbine serve` serves. The workbench
+## runs on the server (where the files are); this draws its screen on a
+## canvas, a cell at a time, and sends back keys, the mouse, pastes and
+## the window's size. Rust throughout (Leptos for the page, web-sys for the
+## canvas and events), built to WebAssembly by web/build.sh.
+## The font stack: a Nerd Font for Turbine's icons where there is one.
+const FAMILY: String = "TurbineIcons, TurbineSymbols, \"UbuntuMono Nerd Font Mono\", \"DejaVu Sans Mono\", monospace"
+const BASE_PX: f64 = 16.0
+## The zoom the desktop app starts at (its VGA cell is 9 x 21.6 at 1.0).
+const ZOOM: f64 = 0.85
+## The desktop app's fonts, served beside the page (the same files it
+## bundles): the VGA ROM's glyphs (9 and 8 dots wide), a Nerd Font for
+## Turbine's icons, DejaVu Sans Mono for the symbols those haven't (▶) -
+## not the browser's own monospace, which differs from one to the next.
+const FONTS: Array[(String, String)] = [("TurbineVGA9", "PxPlus_IBM_VGA_9x16.ttf"), ("TurbineVGA8", "PxPlus_IBM_VGA_8x16.ttf"), ("TurbineIcons", "UbuntuMonoNerdFontMono-Regular.ttf"), ("TurbineSymbols", "DejaVuSansMono.ttf")]
+struct State
+  canvas: HtmlCanvasElement
+  ctx: CanvasRenderingContext2d
+  input: HtmlTextAreaElement
+  ws: Option[WebSocket]
+  grid: Grid
+  m: Metrics
+  zoom: f64
+  ## The cell under the pointer last told (moves within one aren't).
+  last_cell: (i32, i32)
+  ## Wheel movement not yet a whole line.
+  wheel: (f64, f64)
+  ## A trackpad's fingers taken as down (its pixel steps coming), and the
+  ## timer that takes them as lifted once the steps stop.
+  touch: bool
+  touch_timer: i32
+  status: RwSignal[String]
+  ## The VGA fonts are in: drawn as the desktop app draws.
+  vga: bool
+  ## The style's character width in dots (9, or 8 for VB-DOS).
+  dots: u8
+
+static mut ST: Option[State] = None
+def with[R] f:fn (inout State) -> R -> Option[R]
+  ST.with (fn (s) = s.map f)
+
+pub def start -> ()
+  leptos.mount_to_body App
+
+def App -> ui.El
+  mut _nref0: leptos.NodeRef[Canvas] = leptos.NodeRef.new
+  mut canvas = _nref0
+  mut _nref1: leptos.NodeRef[Textarea] = leptos.NodeRef.new
+  mut input = _nref1
+  mut status = leptos.RwSignal.new "Connecting…"
+  leptos.Effect.new fn (_)
+    _ifl2 = (canvas.get, input.get)
+    if ((_ifl2.0.is_some) and (_ifl2.1.is_some))
+      mut c = (_ifl2.0.unwrap)
+      mut i = (_ifl2.1.unwrap)
+      setup c i status
+      ()
+    else
+      ()
+  _lv3 = status.get
+  ui.Column children=[ui.Column children=[ui.Label text="$STYLE"], ui.Column children=[], (ui.TextArea), ui.Column children=[ui.Label text="$_lv3"]]
+
+const STYLE: String = "\nhtml, body { margin: 0; height: 100%; overflow: hidden; background: #000; }\n.screen { position: fixed; inset: 0; display: block; cursor: default; }\n.keys { position: fixed; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; resize: none; }\n.status { position: fixed; right: 12px; bottom: 12px; padding: 6px 10px; background: #00a; color: #ff5; font: 14px monospace;\n          border: 2px solid #aaa; display: none; }\n.status.shown { display: block; }\n"
+def setup canvas:HtmlCanvasElement input:HtmlTextAreaElement status:RwSignal[String] -> ()
+  if ST.with (fn (s) = s.is_some)
+    return ()
+  _le4 = (canvas.get_context "2d").ok.flatten.and_then (fn (c) = c.dyn_into.ok)
+  if _le4.is_none
+    status.set "This browser can't draw on a canvas"
+    return ()
+  mut ctx = (_le4.unwrap)
+  _call6 = (storage.and_then (fn (s:Storage) = (s.get_item "turbine.zoom2").ok.flatten)).and_then fn (z)
+    _prs5 = z.parse[i64]
+    (if (_prs5.is_some) == true then Ok (_prs5.unwrap) else Err "parse error").ok
+  _cl7 = _call6 ?? ZOOM
+  mut zoom = if (_cl7 < 0.5) == true then 0.5 else (if (_cl7 > 3.0) == true then 3.0 else _cl7)
+  mut m = Metrics.measure ctx FAMILY (math_round (((BASE_PX * zoom) / ZOOM) * dpr))
+  ST.with fn (s)
+    s = Some (State { canvas: canvas, ctx: ctx, input: input, ws: None, grid: Grid.new, m: m, zoom: zoom, last_cell: (-1, -1), wheel: (0.0, 0.0), touch: false, touch_timer: 0, status: status, vga: false, dots: 9 })
+  load_fonts
+  listen_input input
+  listen_canvas
+  listen_window
+  if let Ok(_ifb8) = document.fonts.ready
+    mut p = _ifb8
+    mut f = Closure.once (fn (_) = refit)
+    _ord9 = p
+    if (_ord9 != 0) == true then _ord9 else f
+    f.forget
+  refit
+  connect
+  _call11 = Closure.new fn ()
+    with fn (st_in)
+      mut st = st_in
+      _ifl10 = st.grid.cursor
+      if ((_ifl10.is_some) and ((((_ifl10.unwrap)).3 == true)))
+        mut y = ((_ifl10.unwrap)).1
+        st.grid.cursor_on = not st.grid.cursor_on
+        paint.paint_row st.ctx st.grid st.m y
+        ()
+      else
+        ()
+    ()
+  mut blink = _call11
+  window.set_interval_with_callback_and_timeout_and_arguments_0 blink.unchecked_ref 530
+  blink.forget
+  input.focus
+
+## The desktop app's fonts as web fonts; once they're in, the screen is
+## drawn in VGA text mode. (Without them: the browser's monospace.)
+def load_fonts -> ()
+  mut set = document.fonts
+  mut loads = js_sys.JsArray.new
+  for _for12 in FONTS
+    mut family = _for12.0
+    mut file = _for12.1
+    _le13 = web_sys.FontFace.new_with_str family "url(/fonts/$file)"
+    if _le13.is_err
+      return ()
+    mut face = (_le13.unwrap)
+    set.add face
+    _m14 = face.load
+    match _m14
+      Ok(p) ->
+        mut p = p
+        loads.push p
+      Err(_) ->
+        return ()
+  _call15 = Closure.once fn (_)
+    with fn (st_in)
+      mut st = st_in
+      st.vga = true
+    refit
+    ()
+  mut ok = _call15
+  mut failed = Closure.once (fn (_) = ())
+  (js_sys.Promise.all loads).then2 ok failed
+  ok.forget
+  failed.forget
+  loads
+
+def window -> Window
+  web_sys.window.expect "a window"
+
+def document -> Document
+  window.document.expect "a document"
+
+def storage -> Option[Storage]
+  window.local_storage.ok.flatten
+
+def dpr -> f64
+  _mx16 = window.device_pixel_ratio
+  _mx17 = 0.5
+  _tv18 = if (_mx16 > _mx17) == true then _mx16 else _mx17
+  _tv18
+
+def send msg:Up -> ()
+  with fn (st)
+    if let Some(_ifb19) = st.ws
+      mut ws = _ifb19
+      if ws.ready_state == WebSocket.OPEN
+        if let Ok(_ifb20) = Ok (msg.to_json)
+          mut t = _ifb20
+          ws.send_with_str t
+          ()
+        else
+          ()
+      else
+        ()
+    else
+      ()
+
+## The canvas to the window (in device pixels, so cells are whole pixels),
+## the grid to what fits, the server told.
+def refit -> ()
+  _call25 = with fn (st_in)
+    mut st = st_in
+    mut d = dpr
+    st.m = if (st.vga) == true then (Metrics.vga st.zoom d st.dots) else (Metrics.measure st.ctx FAMILY (math_round (((BASE_PX * st.zoom) / ZOOM) * d)))
+    mut (w, h) = ((window.inner_width.ok.and_then (fn (v) = v.as_f64)) ?? 800.0, (window.inner_height.ok.and_then (fn (v) = v.as_f64)) ?? 600.0)
+    st.canvas.set_width (trunc_u32 (math_round (w * d)))
+    st.canvas.set_height (trunc_u32 (math_round (h * d)))
+    mut style = web_sys.HtmlElement.style st.canvas
+    style.set_property "width" "${w}px"
+    style.set_property "height" "${h}px"
+    _mx21 = math_floor ((w * d) / st.m.cw)
+    _mx22 = 20.0
+    mut cols = trunc_i32 (if (_mx21 > _mx22) == true then _mx21 else _mx22)
+    _mx23 = math_floor ((h * d) / st.m.ch)
+    _mx24 = 8.0
+    mut rows = trunc_i32 (if (_mx23 > _mx24) == true then _mx23 else _mx24)
+    st.ctx.set_fill_style_str "#000"
+    st.ctx.fill_rect 0.0 0.0 (w * d) (h * d)
+    for y in 0..st.grid.rows
+      paint.paint_row st.ctx st.grid st.m y
+    (cols, rows)
+  mut size = _call25
+  _ifl26 = size
+  if (_ifl26.is_some)
+    mut w = ((_ifl26.unwrap)).0
+    mut h = ((_ifl26.unwrap)).1
+    send (Up.Size { w: w, h: h })
+
+def connect -> ()
+  mut loc = window.location
+  mut proto = if (loc.r_protocol.is_ok_and (fn (p) = p == "https:")) == true then "wss" else "ws"
+  _fmt27 = loc.host ?? ""
+  mut url = "$proto://$_fmt27/ws"
+  _le28 = WebSocket.new url
+  if _le28.is_err
+    retry
+    return ()
+  mut ws = (_le28.unwrap)
+  _call29 = Closure.new fn ()
+    with fn (st_in)
+      mut st = st_in
+      st.status.set ""
+    refit
+    ()
+  mut on_open = _call29
+  ws.set_onopen (Some on_open.unchecked_ref)
+  on_open.forget
+  _call32 = Closure.new fn (e:MessageEvent)
+    if let Some(_ifb30) = e.data.as_string
+      mut t = _ifb30
+      if let Ok(_ifb31) = json.try_parse t
+        mut d = _ifb31
+        received d
+        ()
+      else
+        ()
+    else
+      ()
+  mut on_msg = _call32
+  ws.set_onmessage (Some on_msg.unchecked_ref)
+  on_msg.forget
+  _call34 = Closure.new fn (_)
+    _call33 = with fn (st_in)
+      mut st = st_in
+      st.ws = None
+      st.status.get_untracked == "Turbine has quit"
+    mut gone = _call33
+    if gone != (Some true)
+      with fn (st_in)
+        mut st = st_in
+        st.status.set "Disconnected: trying again…"
+      retry
+      ()
+    else
+      ()
+  mut on_close = _call34
+  ws.set_onclose (Some on_close.unchecked_ref)
+  on_close.forget
+  with fn (st_in)
+    mut st = st_in
+    st.ws = Some ws
+
+def retry -> ()
+  mut f = Closure.once connect
+  window.set_timeout_with_callback_and_timeout_and_arguments_0 f.unchecked_ref 1000
+  f.forget
+
+def received d:Down -> ()
+  mut _mf35 = false
+  if not _mf35
+    match d
+      Down.Frame(w, h, full, rows, cursor, dots) ->
+        _mf35 = true
+        mut dots = if (dots == 8) == true then 8 else 9
+        _call37 = with fn (st)
+          _mrp36 = st.dots
+          st.dots = dots
+          (_mrp36 != dots) and st.vga
+        if _call37 == (Some true)
+          refit
+        with fn (st_in)
+          mut st = st_in
+          if st.status.get_untracked.starts_with "Restarting"
+            st.status.set ""
+          if (full or (w != st.grid.cols)) or (h != st.grid.rows)
+            st.grid.resize w h
+          mut dirty: Array[i32] = rows.map (fn (r) = r.y)
+          for r in rows
+            st.grid.set_row r.y r.runs
+          if st.grid.cursor != cursor
+            dirty.extend (st.grid.cursor.map (fn (c) = c.1))
+            dirty.extend (cursor.map (fn (c) = c.1))
+            st.grid.cursor_on = true
+          st.grid.cursor = cursor
+          if (full and true)
+            mut (cw, ch) = ((trunc_i64 st.canvas.width) as f64, (trunc_i64 st.canvas.height) as f64)
+            st.ctx.set_fill_style_str (paint.css (((st.grid.get 0 0).map (fn (c) = c.bg)) ?? 0))
+            st.ctx.fill_rect 0.0 0.0 cw ch
+            dirty = 0..st.grid.rows
+          dirty.sort_unstable
+          dirty.dedup
+          for y in dirty
+            paint.paint_row st.ctx st.grid st.m y
+          ()
+      _ -> ()
+  if not _mf35
+    match d
+      Down.Title(s) ->
+        _mf35 = true
+        document.set_title s
+      _ -> ()
+  if not _mf35
+    match d
+      Down.Clip(s) ->
+        _mf35 = true
+        window.navigator.clipboard.write_text s
+      _ -> ()
+  if not _mf35
+    if (d == Down.Restart)
+      _mf35 = true
+      with fn (st_in)
+        mut st = st_in
+        st.status.set "Restarting Turbine…"
+  if not _mf35
+    if (d == Down.Bye)
+      _mf35 = true
+      with fn (st_in)
+        mut st = st_in
+        st.status.set "Turbine has quit"
+
+def mods_of shift:bool ctrl:bool alt:bool meta:bool -> u8
+  (((trunc_u8 shift) | ((trunc_u8 ctrl) << 1)) | ((trunc_u8 alt) << 2)) | ((trunc_u8 meta) << 3)
+
+def listen_input input:HtmlTextAreaElement -> ()
+  mut keydown = Closure.new (fn (e:KeyboardEvent) = key e false)
+  input.add_event_listener_with_callback "keydown" keydown.unchecked_ref
+  keydown.forget
+  mut keyup = Closure.new (fn (e:KeyboardEvent) = key e true)
+  input.add_event_listener_with_callback "keyup" keyup.unchecked_ref
+  keyup.forget
+  _call39 = Closure.new fn (e:CompositionEvent)
+    if let Some(_ifb38) = e.data.filter (fn (t) = not t.is_empty)
+      mut t = _ifb38
+      send (Up.Text { s: t })
+    clear_input
+    ()
+  mut composed = _call39
+  input.add_event_listener_with_callback "compositionend" composed.unchecked_ref
+  composed.forget
+  _call41 = Closure.new fn (e:InputEvent)
+    if e.is_composing
+      return ()
+    if let Some(_ifb40) = e.data.filter (fn (t) = not t.is_empty)
+      mut t = _ifb40
+      send (Up.Text { s: t })
+    clear_input
+    ()
+  mut typed = _call41
+  input.add_event_listener_with_callback "input" typed.unchecked_ref
+  typed.forget
+  _call43 = Closure.new fn (e:ClipboardEvent)
+    e.prevent_default
+    if let Some(_ifb42) = e.clipboard_data.and_then (fn (d) = (d.get_data "text/plain").ok)
+      mut t = _ifb42
+      send (Up.Paste { s: t })
+      ()
+    else
+      ()
+  mut paste = _call43
+  input.add_event_listener_with_callback "paste" paste.unchecked_ref
+  paste.forget
+
+def clear_input -> ()
+  with (fn (st) = st.input.set_value "")
+
+def key e:KeyboardEvent up:bool -> ()
+  if e.is_composing or (e.key_code == 229)
+    return ()
+  mut k = e.key
+  if (k == "Shift") or (k == "Control") or (k == "Alt") or (k == "Meta")
+    if not e.repeat
+      send (Up.Key { k: k, c: e.code, m: 0, r: false, up: up })
+    return ()
+  if (k == "AltGraph") or (k == "CapsLock") or (k == "NumLock") or (k == "ScrollLock") or (k == "Dead") or (k == "Process") or (k == "Unidentified") or (k == "Compose")
+    return ()
+  mut (ctrl, meta, shift, alt) = (e.ctrl_key, e.meta_key, e.shift_key, e.alt_key)
+  mut paste_key = (((ctrl or meta) and (not alt)) and (k.eq_ignore_ascii_case "v")) or (shift and (k == "Insert"))
+  if (paste_key and true)
+    return ()
+  if (((ctrl and (not alt)) and (not meta)) and (not up)) and ((k == "=") or (k == "+") or (k == "-") or (k == "_") or (k == "0"))
+    e.prevent_default
+    with fn (st_in)
+      mut st = st_in
+      _ifv46 = do
+        if k == "0"
+          ZOOM
+        else
+          _cl44 = st.zoom * (if ((k == "-") or (k == "_")) == true then (1.0 / 1.1) else 1.1)
+          _tv45 = if (_cl44 < 0.5) == true then 0.5 else (if (_cl44 > 3.0) == true then 3.0 else _cl44)
+          _tv45
+      st.zoom = _ifv46
+      if let Some(_ifb47) = storage
+        mut s = _ifb47
+        s.set_item "turbine.zoom2" "${st.zoom}"
+        ()
+      else
+        ()
+    refit
+    return ()
+  e.prevent_default
+  if not up
+    with fn (st_in)
+      mut st = st_in
+      st.grid.cursor_on = true
+  send (Up.Key { k: k, c: e.code, m: mods_of shift ctrl alt meta, r: e.repeat, up: up })
+
+def cell_of e:MouseEvent -> (i32, i32)
+  _call48 = with fn (st)
+    mut d = dpr
+    (trunc_i32 (math_floor ((((trunc_i64 e.offset_x) as f64) * d) / st.m.cw)), trunc_i32 (math_floor ((((trunc_i64 e.offset_y) as f64) * d) / st.m.ch)))
+  _call48 ?? (0, 0)
+
+def listen_canvas -> ()
+  _le49 = with (fn (st) = st.canvas)
+  if _le49.is_none
+    return ()
+  mut canvas = (_le49.unwrap)
+  _tmp53 = fn (kind:String)
+    Closure.new fn (e:MouseEvent)
+      mut (x, y) = cell_of e
+      mut m = mods_of e.shift_key e.ctrl_key e.alt_key e.meta_key
+      mut k = kind
+      if kind == "move"
+        _call51 = with fn (st)
+          _mrp50 = st.last_cell
+          st.last_cell = (x, y)
+          _mrp50
+        if _call51 == (Some (x, y))
+          return ()
+        if e.buttons != 0
+          k = "drag"
+      else
+        with fn (st_in)
+          mut st = st_in
+          st.last_cell = (x, y)
+        e.prevent_default
+        with fn (st)
+          st.input.focus
+          ()
+      _ifv52 = do
+        if k == "drag"
+          if (e.buttons & 1) != 0
+            0
+          elif (e.buttons & 2) != 0
+            2
+          else
+            1
+        else
+          e.button
+      mut b = _ifv52
+      send (Up.Mouse { k: k, b: b, x: x, y: y, m: m, dx: 0, dy: 0 })
+      ()
+  for _for54 in [("mousedown", "down"), ("mouseup", "up"), ("mousemove", "move")]
+    mut ev = _for54.0
+    mut kind = _for54.1
+    _ca58 = do
+      mut kind: String = kind
+      Closure.new fn (e:MouseEvent)
+        mut (x, y) = cell_of e
+        mut m = mods_of e.shift_key e.ctrl_key e.alt_key e.meta_key
+        mut k = kind
+        if kind == "move"
+          _call56 = with fn (st)
+            _mrp55 = st.last_cell
+            st.last_cell = (x, y)
+            _mrp55
+          if _call56 == (Some (x, y))
+            return ()
+          if e.buttons != 0
+            k = "drag"
+        else
+          with fn (st_in)
+            mut st = st_in
+            st.last_cell = (x, y)
+          e.prevent_default
+          with fn (st)
+            st.input.focus
+            ()
+        _ifv57 = do
+          if k == "drag"
+            if (e.buttons & 1) != 0
+              0
+            elif (e.buttons & 2) != 0
+              2
+            else
+              1
+          else
+            e.button
+        mut b = _ifv57
+        send (Up.Mouse { k: k, b: b, x: x, y: y, m: m, dx: 0, dy: 0 })
+        ()
+    mut f = _ca58
+    canvas.add_event_listener_with_callback ev f.unchecked_ref
+    f.forget
+  mut no_menu = Closure.new (fn (e:MouseEvent) = e.prevent_default)
+  canvas.add_event_listener_with_callback "contextmenu" no_menu.unchecked_ref
+  no_menu.forget
+  _call66 = Closure.new fn (e:WheelEvent)
+    e.prevent_default
+    mut (x, y) = cell_of e
+    mut m = mods_of e.shift_key e.ctrl_key e.alt_key e.meta_key
+    _mv60 = do
+      _m59 = e.delta_mode
+      match _m59
+        1 -> 1.0 / 3.0
+        2 -> 1.0 / 30.0
+        _ -> 40.0 / 3.0
+    mut per = _mv60
+    mut trackpad = e.delta_mode == 0
+    if (trackpad and true)
+      _call62 = with fn (st)
+        _mrp61 = st.touch
+        st.touch = true
+        not _mrp61
+      mut first = _call62 ?? false
+      if (first and true)
+        send (Up.Mouse { k: "touch", b: 1, x: x, y: y, m: m, dx: 0, dy: 0 })
+      _call63 = Closure.once_into_js fn ()
+        with fn (st_in)
+          mut st = st_in
+          st.touch = false
+        send (Up.Mouse { k: "touch", b: 0, x: x, y: y, m: 0, dx: 0, dy: 0 })
+        ()
+      mut lift = _call63
+      with fn (st_in)
+        mut st = st_in
+        window.clear_timeout_with_handle st.touch_timer
+        st.touch_timer = (window.set_timeout_with_callback_and_timeout_and_arguments_0 lift.unchecked_ref 120) ?? 0
+        ()
+    mut per_step = if (trackpad) == true then 1.0 else 3.0
+    _call64 = with fn (st_in)
+      mut st = st_in
+      st.wheel.0 += (e.delta_x / per) / per_step
+      st.wheel.1 += (e.delta_y / per) / per_step
+      mut (dx, dy) = (st.wheel.0.trunc, st.wheel.1.trunc)
+      st.wheel.0 -= dx
+      st.wheel.1 -= dy
+      (trunc_i32 dx, trunc_i32 dy)
+    mut steps = _call64
+    _ifl65 = steps
+    if (_ifl65.is_some)
+      mut dx = ((_ifl65.unwrap)).0
+      mut dy = ((_ifl65.unwrap)).1
+      if (dx != 0) or (dy != 0)
+        send (Up.Mouse { k: "wheel", b: 0, x: x, y: y, m: m, dx: dx, dy: dy })
+        ()
+      else
+        ()
+    else
+      ()
+  mut wheel = _call66
+  mut opts = web_sys.AddEventListenerOptions.new
+  opts.set_passive false
+  canvas.add_event_listener_with_callback_and_add_event_listener_options "wheel" wheel.unchecked_ref opts
+  wheel.forget
+
+def listen_window -> ()
+  mut resize = Closure.new refit
+  window.add_event_listener_with_callback "resize" resize.unchecked_ref
+  resize.forget
+  _call67 = Closure.new fn ()
+    with fn (st)
+      st.input.focus
+      ()
+    ()
+  mut focus = _call67
+  window.add_event_listener_with_callback "focus" focus.unchecked_ref
+  focus.forget
+

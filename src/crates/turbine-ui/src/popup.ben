@@ -1,0 +1,261 @@
+## Auto-ported from popup.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import frame
+import event
+from event import Button
+from event import Key
+from event import KeyEvent
+from event import MouseEvent
+from event import MouseKind
+from frame import draw_frame
+from geom import Point
+from geom import Rect
+from surface import Canvas
+from theme import Theme
+from turbine_text.unicode import str_width
+from event import Mods
+
+@derive(Debug, Eq)
+pub enum PopupResult
+  ## Not the popup's key.
+  Ignored
+  Consumed
+  Accept(i64)
+  Close
+
+@derive(Debug, Default)
+pub struct ListPopup
+  ## (label, detail)
+  items: Array[(String, String)]
+  sel: i64
+  scroll: i64
+  rect: Rect
+  max_rows: i64
+
+impl ListPopup
+  pub def default -> ListPopup
+    ListPopup
+      items: []
+      sel: 0
+      scroll: 0
+      rect: Rect.default_val
+      max_rows: 0
+  pub def default_val -> ListPopup = ListPopup.default
+
+impl ListPopup
+  pub def new items:Array[(String, String)] -> ListPopup
+    ListPopup { items: items, sel: 0, scroll: 0, rect: Rect.default_val, max_rows: 8 }
+
+  pub def rect self -> Rect
+    self.rect
+
+  ## Item `i`'s row on screen (for agents), if shown.
+  pub def item_rect self i:i64 -> Option[Rect]
+    mut rows = self.rect.h - 2
+    mut _sc1 = (i >= self.scroll)
+    if _sc1
+      _mx0 = 0
+      _sc1 = (i < (self.scroll + (trunc_i64 (if (rows > _mx0) == true then rows else _mx0))))
+    _tv2 = if (_sc1) == true then Some (Rect.new (self.rect.x + 1) ((self.rect.y + 1) + (trunc_i32 (i - self.scroll))) (self.rect.w - 2) 1) else None
+    _tv2
+
+  pub def handle_key inout self ev:KeyEvent -> PopupResult
+    mut n = self.items.length
+    if n == 0
+      return PopupResult.Close
+    _mx3 = self.max_rows
+    _mx4 = 1
+    mut page = if (_mx3 > _mx4) == true then _mx3 else _mx4
+    _m5 = ev.key
+    match _m5
+      Key.Up ->
+        self.sel = ((self.sel + n) - 1) % n
+      Key.Down ->
+        self.sel = (self.sel + 1) % n
+      Key.PageUp ->
+        _ss6 = self.sel
+        self.sel = if (_ss6 > page) == true then (_ss6 - page) else 0
+      Key.PageDown ->
+        _mn7 = self.sel + page
+        _mn8 = n - 1
+        self.sel = if (_mn7 < _mn8) == true then _mn7 else _mn8
+      Key.Enter ->
+        return PopupResult.Accept self.sel
+      Key.Tab ->
+        return PopupResult.Accept self.sel
+      Key.Esc ->
+        return PopupResult.Close
+      _ ->
+        return PopupResult.Ignored
+    PopupResult.Consumed
+
+  pub def handle_mouse inout self ev:MouseEvent -> PopupResult
+    if not (self.rect.contains ev.pos)
+      _ms9 = ev.kind
+      mut _mm11 = false
+      match _ms9
+        MouseKind.Down(_) -> _mm11 = true
+        _ -> ()
+      return if _mm11 == true then PopupResult.Close else PopupResult.Ignored
+    _mv26 = do
+      _ms12 = ev.kind
+      mut _mf13 = false
+      mut _mres14: Option[PopupResult] = None
+      if not _mf13
+        match _ms12
+          MouseKind.Down(_vp15) ->
+            if (_vp15 == Button.Left)
+              _mf13 = true
+              for i in 0..self.items.length
+                if (self.item_rect i).is_some_and (fn (r) = r.contains ev.pos)
+                  return PopupResult.Accept i
+              _mres14 = Some (PopupResult.Consumed)
+          _ -> ()
+      if not _mf13
+        if (_ms12 == MouseKind.Moved)
+          _mf13 = true
+          _call16 = (0..self.items.length).find fn (i)
+            (self.item_rect i).is_some_and (fn (r) = r.contains ev.pos)
+          _ifl17 = _call16
+          if (_ifl17.is_some)
+            mut i = (_ifl17.unwrap)
+            self.sel = i
+          _mres14 = Some (PopupResult.Consumed)
+      if not _mf13
+        match _ms12
+          MouseKind.Drag(_) ->
+            _mf13 = true
+            _call18 = (0..self.items.length).find fn (i)
+              (self.item_rect i).is_some_and (fn (r) = r.contains ev.pos)
+            _ifl19 = _call18
+            if (_ifl19.is_some)
+              mut i = (_ifl19.unwrap)
+              self.sel = i
+            _mres14 = Some (PopupResult.Consumed)
+          _ -> ()
+      if not _mf13
+        if (_ms12 == MouseKind.ScrollUp)
+          _mf13 = true
+          _ss20 = self.sel
+          _ss21 = 1
+          self.sel = if (_ss20 > _ss21) == true then (_ss20 - _ss21) else 0
+          _mres14 = Some (PopupResult.Consumed)
+      if not _mf13
+        if (_ms12 == MouseKind.ScrollDown)
+          _mf13 = true
+          _ss22 = self.items.length
+          _ss23 = 1
+          _mn24 = self.sel + 1
+          _mn25 = if (_ss22 > _ss23) == true then (_ss22 - _ss23) else 0
+          self.sel = if (_mn24 < _mn25) == true then _mn24 else _mn25
+          _mres14 = Some (PopupResult.Consumed)
+      if not _mf13
+        _mf13 = true
+        _mres14 = Some (PopupResult.Consumed)
+      _mres14.unwrap
+    _mv26
+
+  ## Where it goes: below `at` (or above when there's no room), inside
+  ## `screen`. (Draw does this too; call it first when clicks or agents
+  ## need the place before a draw.)
+  pub def place inout self at:Point screen:Rect -> i64
+    mut room_below = (screen.bottom - (at.y + 1)) - 2
+    mut room_above = (at.y - screen.y) - 2
+    _mn27 = self.items.length
+    _mn28 = self.max_rows
+    mut below = (room_below >= (trunc_i32 (if (_mn27 < _mn28) == true then _mn27 else _mn28))) or (room_below >= room_above)
+    _mx29 = if (below) == true then room_below else room_above
+    _mx30 = 1
+    mut room = if (_mx29 > _mx30) == true then _mx29 else _mx30
+    _mn31 = self.items.length
+    _mn32 = self.max_rows
+    _mn33 = trunc_i32 (if (_mn31 < _mn32) == true then _mn31 else _mn32)
+    mut rows = if (_mn33 < room) == true then _mn33 else room
+    mut label_w = trunc_i32 ((self.items.map (fn (_cp0) = str_width _cp0.0)).max ?? 0)
+    _mn34 = (self.items.map (fn (_cp0) = str_width _cp0.1)).max ?? 0
+    _mn35 = 30
+    mut detail_w = trunc_i32 (if (_mn34 < _mn35) == true then _mn34 else _mn35)
+    _cl36 = (label_w + (if (detail_w > 0) == true then (detail_w + 2) else 0)) + 4
+    mut w = if (_cl36 < 12) == true then 12 else (if (_cl36 > (screen.w - 2)) == true then (screen.w - 2) else _cl36)
+    mut h = rows + 2
+    _ifv42 = do
+      if (below and true)
+        at.y + 1
+      else
+        _mx39 = at.y - h
+        _mx40 = screen.y
+        _tv41 = if (_mx39 > _mx40) == true then _mx39 else _mx40
+        _tv41
+    mut y = _ifv42
+    _mn43 = at.x - 1
+    _mn44 = (screen.right - w) - 2
+    _mx45 = if (_mn43 < _mn44) == true then _mn43 else _mn44
+    _mx46 = screen.x
+    mut x = if (_mx45 > _mx46) == true then _mx45 else _mx46
+    self.rect = Rect.new x y w h
+    trunc_i64 rows
+
+  ## Draw below `at` (or above it when there's no room), inside `screen`.
+  pub def draw inout self inout c:Canvas at:Point screen:Rect theme:Theme -> ()
+    mut s = theme.scheme
+    self.place at screen
+    mut room_below = (screen.bottom - (at.y + 1)) - 2
+    mut room_above = (at.y - screen.y) - 2
+    _mn47 = self.items.length
+    _mn48 = self.max_rows
+    mut below = (room_below >= (trunc_i32 (if (_mn47 < _mn48) == true then _mn47 else _mn48))) or (room_below >= room_above)
+    _mx49 = if (below) == true then room_below else room_above
+    _mx50 = 1
+    mut room = if (_mx49 > _mx50) == true then _mx49 else _mx50
+    _mn51 = self.items.length
+    _mn52 = self.max_rows
+    _mn53 = trunc_i32 (if (_mn51 < _mn52) == true then _mn51 else _mn52)
+    mut rows = if (_mn53 < room) == true then _mn53 else room
+    mut label_w = trunc_i32 ((self.items.map (fn (_cp0) = str_width _cp0.0)).max ?? 0)
+    _mn54 = (self.items.map (fn (_cp0) = str_width _cp0.1)).max ?? 0
+    _mn55 = 30
+    mut detail_w = trunc_i32 (if (_mn54 < _mn55) == true then _mn54 else _mn55)
+    _cl56 = (label_w + (if (detail_w > 0) == true then (detail_w + 2) else 0)) + 4
+    mut w = if (_cl56 < 12) == true then 12 else (if (_cl56 > (screen.w - 2)) == true then (screen.w - 2) else _cl56)
+    mut h = rows + 2
+    _ifv62 = do
+      if (below and true)
+        at.y + 1
+      else
+        _mx59 = at.y - h
+        _mx60 = screen.y
+        _tv61 = if (_mx59 > _mx60) == true then _mx59 else _mx60
+        _tv61
+    mut y = _ifv62
+    _mn63 = at.x - 1
+    _mn64 = (screen.right - w) - 2
+    _mx65 = if (_mn63 < _mn64) == true then _mn63 else _mn64
+    _mx66 = screen.x
+    mut x = if (_mx65 > _mx66) == true then _mx65 else _mx66
+    self.rect = Rect.new x y w h
+    if self.sel < self.scroll
+      self.scroll = self.sel
+    elif self.sel >= (self.scroll + (trunc_i64 rows))
+      self.scroll = (self.sel + 1) - (trunc_i64 rows)
+    c.fill self.rect " " s.menu
+    draw_frame c self.rect theme.style.menu_frame s.menu
+    if theme.style.shadows
+      c.shadow self.rect s.shadow
+    for _for67 in (self.items.enumerate.skip self.scroll).take (trunc_i64 rows)
+      mut i = _for67.0
+      mut label = (_for67.1).0
+      mut detail = (_for67.1).1
+      mut r = Rect.new (x + 1) ((y + 1) + (trunc_i32 (i - self.scroll))) (w - 2) 1
+      mut st = if (i == self.sel) == true then s.menu_selected else s.menu
+      mut sub = c.sub r
+      sub.fill r " " st
+      sub.r_print (r.x + 1) r.y label st
+      if not detail.is_empty
+        mut dw = trunc_i32 (str_width detail)
+        _mx68 = (r.right - dw) - 1
+        _mx69 = (r.x + label_w) + 3
+        mut dx = if (_mx68 > _mx69) == true then _mx68 else _mx69
+        sub.r_print dx r.y detail (if (i == self.sel) == true then st else s.menu_disabled)
+    if self.items.length > (trunc_i64 rows)
+      frame.draw_vscroll c (self.rect.right - 1) (y + 1) rows self.scroll (trunc_i64 rows) self.items.length s.menu theme.style.scroll
+
+

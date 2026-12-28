@@ -1,0 +1,82 @@
+## Auto-ported from notebook.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import json
+import fs
+import env
+import path
+import sync
+import process
+import encoding
+import image
+import turbine_host.app_fs
+import turbine_host
+import turbine_syntax
+import markdown
+import workbench.images
+import turbine_ui.theme
+from turbine_syntax import LineSpans
+from turbine_ui.event import Event, Key, KeyEvent, ModKey, Mods, MouseEvent
+import turbine.workbench.notebook
+
+@test
+def test_venv_found_up_to_the_root -> ()
+  mut t = env.temp_dir.join "turbine-venv-${process.id}"
+  fs.remove_dir_all t
+  (fs.mkdir_p (t.join "proj/.venv/bin")).unwrap
+  (fs.mkdir_p (t.join "proj/notes/deep")).unwrap
+  (fs.mkdir_p (t.join ".venv/bin")).unwrap
+  (fs.write_text (t.join "proj/.venv/bin/python") "").unwrap
+  (fs.write_text (t.join ".venv/bin/python") "").unwrap
+  mut (root, deep) = (t.join "proj", t.join "proj/notes/deep")
+  assert_eq (venv_python deep root) (Some (root.join ".venv/bin/python"))
+  (fs.remove_file (root.join ".venv/bin/python")).unwrap
+  assert_eq (venv_python deep root) None
+  fs.remove_dir_all t
+
+test "venv_found_up_to_the_root"
+  test_venv_found_up_to_the_root
+
+@test
+def test_notebooks_read_and_write_back -> ()
+  mut text = "{\"cells\": [\n            {\"cell_type\": \"markdown\", \"metadata\": {\"tags\": [\"intro\"]}, \"source\": [\"# Title\\n\", \"Some *text*\"]},\n            {\"cell_type\": \"code\", \"metadata\": {}, \"execution_count\": 2, \"source\": \"x = 1\\nprint(x)\", \"outputs\": [{\"output_type\": \"stream\", \"name\": \"stdout\", \"text\": [\"1\\n\"]}]},\n            {\"cell_type\": \"code\", \"metadata\": {}, \"execution_count\": 3, \"source\": \"1/0\", \"outputs\": [{\"output_type\": \"error\", \"ename\": \"ZeroDivisionError\", \"evalue\": \"division by zero\", \"traceback\": [\"\\u001b[31mZeroDivisionError\\u001b[0m: division by zero\"]}]}\n        ], \"metadata\": {\"kernelspec\": {\"name\": \"python3\", \"language\": \"python\"}, \"custom\": 7}, \"nbformat\": 4, \"nbformat_minor\": 5}"
+  mut (raw, cells) = (read text).unwrap
+  mut nb = Notebook.new raw cells
+  assert_eq nb.cells.length 3
+  assert_eq nb.cells[0].kind Kind.Markdown
+  assert_eq "${nb.cells[1].ed.doc.rope}" "x = 1\nprint(x)"
+  _ms212 = nb.cells[1].outputs[0]
+  mut _mr213: Option[bool] = Some false
+  mut _mm214 = false
+  if not _mm214
+    match _ms212
+      Output.Text(text, _vf215) ->
+        if (_vf215 == false)
+          if (text == "1\n")
+            _mm214 = true
+            _mr213 = Some (true)
+      _ -> ()
+  assert (_mr213 ?? false)
+  _ms216 = nb.cells[2].outputs[0]
+  mut _mr217: Option[bool] = Some false
+  mut _mm218 = false
+  if not _mm218
+    match _ms216
+      Output.Text(text, _vf219) ->
+        if (_vf219 == true)
+          if (text == "ZeroDivisionError: division by zero")
+            _mm218 = true
+            _mr217 = Some (true)
+      _ -> ()
+  assert (_mr217 ?? false)
+  assert_eq nb.lang "python"
+  mut back: json.Json = (json.try_parse nb.to_json).unwrap
+  assert_eq back["metadata"]["custom"] 7
+  assert_eq back["cells"][0]["metadata"]["tags"][0] "intro"
+  assert_eq back["cells"][0]["source"] ["# Title\n", "Some *text*"]
+  assert_eq back["cells"][1]["execution_count"] 2
+  assert_eq back["cells"][1]["outputs"][0]["text"] ["1\n"]
+  assert (back["cells"][0].get_opt "outputs").is_none
+
+test "notebooks_read_and_write_back"
+  test_notebooks_read_and_write_back
+

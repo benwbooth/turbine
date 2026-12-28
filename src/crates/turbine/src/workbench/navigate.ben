@@ -1,0 +1,108 @@
+## Auto-ported from navigate.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import fs
+
+impl Workbench
+  ## The front editor's place, when its text changed since the last
+  ## look: Last Edit Location goes back to it.
+  pub def note_edit inout self -> ()
+    _le0 = self.editor_index
+    if _le0.is_none
+      return ()
+    mut i = (_le0.unwrap)
+    mut w = self.windows[i]
+    _le1 = w.ed.doc.path
+    if _le1.is_none
+      return ()
+    mut p = (_le1.unwrap)
+    mut v = (w.win.id, w.ed.doc.version)
+    _ifl2 = self.edit_seen.filter (fn (_cp0) = _cp0.0 != v.0)
+    if (_ifl2.is_some)
+      mut prev = ((_ifl2.unwrap)).0
+      if self.prefs.auto_save == "On Editor Change"
+        self.save_window prev
+    mut w = self.windows[i]
+    _m3 = self.edit_seen
+    mut _mf4 = false
+    if not _mf4
+      if (_m3.is_some)
+        mut id = ((_m3.unwrap)).0
+        mut ver = ((_m3.unwrap)).1
+        if ((id == v.0) and (ver != v.1))
+          _mf4 = true
+          self.edit_place = Some (p, w.ed.cursor)
+    if not _mf4
+      _mf4 = true
+      ()
+    self.edit_seen = Some v
+
+  ## Go commands of this file's (true: it was one).
+  pub def go_command inout self cmd:String -> bool
+    match cmd
+      "go.next_change" ->
+        _le5 = self.editor_index
+        if _le5.is_none
+          return true
+        mut i = (_le5.unwrap)
+        mut ed = self.windows[i].ed
+        mut marks = ed.git_marks
+        mut starts: Array[i64] = (0..marks.length).filter (fn (l) = (marks[l] != 0) and ((l == 0) or (marks[l - 1] != marks[l])))
+        if starts.is_empty
+          self.say "No changes in this file"
+          return true
+        mut line = ed.cursor_line_col.0
+        _ifv6 = do
+          if cmd == "go.next_change"
+            (starts.find (fn (l) = l > line)) ?? starts[0]
+          else
+            (starts.rev.find (fn (l) = l < line)) ?? starts.last.unwrap
+        mut to = _ifv6
+        _ss7 = ed.doc.len_lines
+        _ss8 = 1
+        _mn9 = if (_ss7 > _ss8) == true then (_ss7 - _ss8) else 0
+        mut to = if (to < _mn9) == true then to else _mn9
+        ed.cursor = ed.doc.rope.line_to_char to
+        ed.anchor = None
+      "go.prev_change" ->
+        _le10 = self.editor_index
+        if _le10.is_none
+          return true
+        mut i = (_le10.unwrap)
+        mut ed = self.windows[i].ed
+        mut marks = ed.git_marks
+        mut starts: Array[i64] = (0..marks.length).filter (fn (l) = (marks[l] != 0) and ((l == 0) or (marks[l - 1] != marks[l])))
+        if starts.is_empty
+          self.say "No changes in this file"
+          return true
+        mut line = ed.cursor_line_col.0
+        _ifv11 = do
+          if cmd == "go.next_change"
+            (starts.find (fn (l) = l > line)) ?? starts[0]
+          else
+            (starts.rev.find (fn (l) = l < line)) ?? starts.last.unwrap
+        mut to = _ifv11
+        _ss12 = ed.doc.len_lines
+        _ss13 = 1
+        _mn14 = if (_ss12 > _ss13) == true then (_ss12 - _ss13) else 0
+        mut to = if (to < _mn14) == true then to else _mn14
+        ed.cursor = ed.doc.rope.line_to_char to
+        ed.anchor = None
+      "go.last_edit" ->
+        _le15 = self.edit_place
+        if _le15.is_none
+          self.say "No edit yet"
+          return true
+        mut p = ((_le15.unwrap)).0
+        mut at = ((_le15.unwrap)).1
+        self.nav_push
+        self.goto_file p None 0
+        if let Some(_ifb16) = self.editor_index
+          mut i = _ifb16
+          mut ed = self.windows[i].ed
+          _mn17 = ed.doc.rope.len_chars
+          ed.cursor = if (at < _mn17) == true then at else _mn17
+          ed.anchor = None
+      _ ->
+        return false
+    true
+
+

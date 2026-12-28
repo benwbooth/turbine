@@ -1,0 +1,103 @@
+## Auto-ported from dbg_install.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import log
+import turbine_services.debuggers as debuggers
+import turbine_syntax
+import turbine_ui as ui
+
+impl Workbench
+  ## No debugger for a language: the offer, or the guide when there's
+  ## nothing Turbine can install.
+  pub def offer_debugger inout self lang:String -> ()
+    mut label = turbine_syntax.label lang
+    _le0 = debuggers.recipe lang
+    if _le0.is_none
+      self.show_help "Debugging $label" (debuggers.guide lang)
+      return ()
+    mut r = (_le0.unwrap)
+    mut missing = debuggers.missing_needs r
+    mut text = "No debugger for $label is installed.\n\nTurbine can install ${r.name}: from ${r.source}\n(${r.size}), into ${(debuggers.root.join r.key).display}."
+    if not missing.is_empty
+      _fmt1 = missing.join ", "
+      text += "\n\nIt needs $_fmt1 first (see the guide)."
+    mut buttons = []
+    if missing.is_empty
+      buttons.push (ui.button "install" "~I~nstall" true)
+    buttons.push (ui.button "guide" "Setup ~G~uide" ((if (missing.is_empty) == true then Some false else None) ?? true))
+    buttons.push (ui.button "cancel" "Cancel" false)
+    mut d = ((Dialog.new "install_debugger:$lang" "Install a Debugger").body (ui.label text)).buttons buttons
+    self.dialog = Some d
+
+  ## The offer's answer.
+  pub def debugger_dialog_done inout self kind:String button:String -> bool
+    _sp2 = kind
+    _pfx3 = "install_debugger:"
+    _le4 = if (_sp2.starts_with _pfx3) == true then Some _sp2[_pfx3.length:] else None
+    if _le4.is_none
+      return false
+    mut lang = (_le4.unwrap)
+    mut lang = "$lang"
+    match button
+      "install" ->
+        self.install_debugger lang
+      "guide" ->
+        mut label = turbine_syntax.label lang
+        self.show_help "Debugging $label" (debuggers.guide lang)
+      _ ->
+        ()
+    true
+
+  ## Install off the UI thread; then debug, as was asked.
+  pub def install_debugger inout self lang:String -> ()
+    if self.dbg_install.is_some
+      self.say "A debugger is being installed already"
+      return ()
+    _ch5 = make_chan[String] 0
+    tx_c = _ch5
+    rx = _ch5
+    _ch6 = make_chan[Result[(), String]] 0
+    done_tx_c = _ch6
+    done_rx = _ch6
+    l_c = lang
+    _sp7 = fn ()
+      mut r = debuggers.install l_c tx_c
+      _ = done_tx_c.send r
+      ()
+    spawn _sp7
+    self.special_window "output"
+    self.append_output "Installing the ${turbine_syntax.label lang} debugger…\n"
+    self.dbg_install = Some (lang, rx, done_rx)
+
+  ## Each tick: an installation's progress, and its end.
+  pub def dbg_install_tick inout self -> ()
+    _le8 = self.dbg_install
+    if _le8.is_none
+      return ()
+    mut lang = ((_le8.unwrap)).0
+    mut rx = ((_le8.unwrap)).1
+    mut done = ((_le8.unwrap)).2
+    mut lines: Array[String] = rx.try_drain
+    _trv9 = done.try_recv
+    mut finished = (if (_trv9.is_some) == true then Ok (_trv9.unwrap) else Err "empty").ok
+    mut lang = lang
+    for l in lines
+      self.append_output "$l\n"
+    _le10 = finished
+    if _le10.is_none
+      return ()
+    mut r = (_le10.unwrap)
+    self.dbg_install = None
+    mut _mf11 = false
+    if not _mf11
+      if ((r.is_ok) and ((r.unwrap) == ()))
+        _mf11 = true
+        self.say "Debugger for ${turbine_syntax.label lang} installed: debugging"
+        self.start_debugging false
+    if not _mf11
+      match r
+        Err(e) ->
+          _mf11 = true
+          self.append_output "Failed: $e\n"
+          self.say "Couldn't install the debugger: $e (Run > Debugger Setup Guide)"
+        _ -> ()
+
+

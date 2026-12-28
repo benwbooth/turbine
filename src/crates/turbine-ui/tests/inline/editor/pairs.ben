@@ -1,0 +1,65 @@
+## Auto-ported from pairs.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+from turbine_ui.editor import _is_word_ch
+from turbine_ui.editor import _is_ws_ch
+from event import Key
+import string
+from turbine_ui.editor import _is_word_ch
+from turbine_ui.editor import _is_ws_ch
+from event import KeyEvent
+from event import Mods
+import turbine_ui.editor.pairs
+
+@test
+def test_pairs_close_step_over_and_go_together -> ()
+  mut ed = EditorView.new Document.new
+  typed ed "f("
+  assert_eq "${ed.doc.rope}" "f()"
+  typed ed "x)"
+  assert_eq ("${ed.doc.rope}", ed.cursor) ("f(x)", 4)
+  typed ed " ["
+  key ed Key.Backspace Mods.NONE
+  assert_eq "${ed.doc.rope}" "f(x) "
+  mut ed = EditorView.new (Document.from_str "word")
+  typed ed "("
+  assert_eq "${ed.doc.rope}" "(word"
+  mut ed = EditorView.new Document.new
+  typed ed "don't"
+  assert_eq "${ed.doc.rope}" "don't"
+  typed ed " \"hi\""
+  assert_eq "${ed.doc.rope}" "don't \"hi\""
+  mut ed = EditorView.new (Document.from_str "a + b")
+  ed.anchor = Some 0
+  ed.cursor = 5
+  typed ed "("
+  assert_eq ("${ed.doc.rope}", ed.selection) ("(a + b)", Some (1, 6))
+
+test "pairs_close_step_over_and_go_together"
+  test_pairs_close_step_over_and_go_together
+
+@test
+def test_block_comments_occurrences_and_line_ends -> ()
+  mut ed = EditorView.new (Document.from_str "  int x = 1;\nint y;")
+  ed.block_comment = Some ("/*", "*/")
+  ed.toggle_block_comment
+  assert_eq "${ed.doc.rope}" "  /* int x = 1; */\nint y;"
+  ed.toggle_block_comment
+  assert_eq "${ed.doc.rope}" "  int x = 1;\nint y;"
+  mut ed = EditorView.new (Document.from_str "ab x ab y ab")
+  ed.select_all_occurrences
+  assert_eq ed.all_cursors.length 3
+  typed ed "z"
+  assert_eq "${ed.doc.rope}" "z x z y z"
+  mut ed = EditorView.new (Document.from_str "one\ntwo\nthree")
+  ed.anchor = Some 0
+  ed.cursor = 9
+  ed.cursors_at_line_ends
+  typed ed ";"
+  assert_eq "${ed.doc.rope}" "one;\ntwo;\nthree;"
+  mut ed = EditorView.new (Document.from_str "a  \nb\t\n")
+  ed.trim_trailing_whitespace
+  assert_eq "${ed.doc.rope}" "a\nb\n"
+
+test "block_comments_occurrences_and_line_ends"
+  test_block_comments_occurrences_and_line_ends
+

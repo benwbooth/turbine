@@ -1,0 +1,63 @@
+## Auto-ported from palette.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import fs
+import env
+import path
+import sync
+import process
+import turbine_host.app_fs
+from views import LineInput
+from turbine_ui.list import ListView
+from turbine_ui.list import Row
+import turbine.palette
+
+@test
+def test_fuzzy_prefers_runs_and_word_starts -> ()
+  assert (fuzzy "wb" "workbench.rs").is_some
+  assert (fuzzy "xyz" "workbench.rs").is_none
+  assert ((fuzzy "work" "workbench.rs") > (fuzzy "work" "w_o_r_k.rs"))
+  assert ((fuzzy "tog" "Toggle Panel") > (fuzzy "tog" "Go to Bracket"))
+
+test "fuzzy_prefers_runs_and_word_starts"
+  test_fuzzy_prefers_runs_and_word_starts
+
+@test
+def test_modes_follow_the_first_character -> ()
+  mut cmds = [Item { label: "View: Toggle Panel", detail: "Ctrl+J", pick: Pick.Command "view.panel" }, Item { label: "File: Save", detail: "F2", pick: Pick.Command "file.save" }]
+  mut syms = [Item { label: "main", detail: "3", pick: Pick.Line 2 }]
+  mut dir = env.temp_dir.join "turbine-pal-${process.id}"
+  (fs.mkdir_p (dir.join "src")).unwrap
+  (fs.write_text (dir.join "src/lib.rs") "").unwrap
+  mut p = Palette.new ">" cmds syms ((fn (_x) = [_x]) dir)
+  p.input.set ">panel"
+  p.refilter
+  assert_eq (p.pick 0) (Some (Pick.Command "view.panel"))
+  p.input.set ":12"
+  p.refilter
+  assert_eq (p.pick 0) (Some (Pick.Line 11))
+  p.input.set "@ma"
+  p.refilter
+  assert_eq (p.pick 0) (Some (Pick.Line 2))
+  mut t = os_monotonic_ms ()
+  while not p.poll
+    assert ((((os_monotonic_ms ()) - t) / 1000) < 5)
+    sync.sleep_ms 5
+  p.input.set "lib"
+  p.refilter
+  assert_eq (p.pick 0) (Some (Pick.Open (dir.join "src/lib.rs")))
+  assert_eq p.title "Go to File"
+  p.set_recent ["file.save"] []
+  p.input.set ">"
+  p.refilter
+  assert_eq (p.pick 0) (Some (Pick.Command "file.save"))
+  assert (p.list.rows[0].detail.contains "recently used")
+  p.input.set ">tp"
+  p.refilter
+  assert_eq p.list.rows[0].marks [(6, 7), (13, 14)]
+  p.input.set "?"
+  p.refilter
+  assert_eq (p.pick 1) (Some (Pick.Mode ">"))
+  (fs.remove_dir_all dir).unwrap
+
+test "modes_follow_the_first_character"
+  test_modes_follow_the_first_character
+

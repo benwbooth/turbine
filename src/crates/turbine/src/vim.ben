@@ -1,0 +1,222 @@
+## Auto-ported from vim.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import crossterm
+import turbine_vi.vi
+from crossterm import KeyCode
+from crossterm import KeyModifiers
+from turbine_ui.editor import EditorView
+from turbine_ui.event import Key
+from turbine_ui.event import KeyEvent
+from turbine_ui import CursorShape
+from turbine_vi import Out
+from turbine_vi import Session
+
+## Which keys the editors use.
+@derive(Debug, Eq)
+pub enum Keymap
+  ## DOS/CUA: Shift+arrows, Ctrl+X/C/V, Borland's F-keys.
+  Cua
+  Vim
+  ## VS Code's keys (Cursor's: its AI keys too): F5 debugs, F2 renames,
+  ## F9 a breakpoint, F10/F11 step...
+  VsCode
+  ## Emacs's: C-f/C-b/C-n/C-p, the mark, C-k/C-w/C-y, C-x and M-g keys.
+  Emacs
+
+impl Keymap
+  pub def parse s:String -> Option[Keymap]
+    _m0 = s.to_lower
+    match _m0
+      "cua" ->
+        Some Keymap.Cua
+      "dos" ->
+        Some Keymap.Cua
+      "default" ->
+        Some Keymap.Cua
+      "vim" ->
+        Some Keymap.Vim
+      "vi" ->
+        Some Keymap.Vim
+      "vscode" ->
+        Some Keymap.VsCode
+      "vs code" ->
+        Some Keymap.VsCode
+      "code" ->
+        Some Keymap.VsCode
+      "cursor" ->
+        Some Keymap.VsCode
+      "emacs" ->
+        Some Keymap.Emacs
+      _ ->
+        None
+
+  pub def name self -> String
+    match self
+      Keymap.Cua ->
+        "CUA (DOS)"
+      Keymap.Vim ->
+        "Vim"
+      Keymap.VsCode ->
+        "VS Code"
+      Keymap.Emacs ->
+        "Emacs"
+
+  pub def ALL -> Array[Keymap] = [Keymap.Cua, Keymap.VsCode, Keymap.Emacs, Keymap.Vim]
+
+pub def to_crossterm k:KeyEvent -> Option[crossterm.KeyEvent]
+  mut m = KeyModifiers.NONE
+  if k.mods.shift
+    m = (m | KeyModifiers.SHIFT)
+  if k.mods.ctrl
+    m = (m | KeyModifiers.CONTROL)
+  if k.mods.alt
+    m = (m | KeyModifiers.ALT)
+  _mv2 = do
+    _m1 = k.key
+    match _m1
+      Key.Char(c) ->
+        mut c = c
+        if (not k.mods.ctrl) and (not k.mods.alt)
+          m = KeyModifiers { bits: m.bits & (~KeyModifiers.SHIFT.bits) }
+        KeyCode.Char (if (k.mods.ctrl) == true then c.to_lower else c)
+      Key.Enter -> KeyCode.Enter
+      Key.Esc -> KeyCode.Esc
+      Key.Backspace -> KeyCode.Backspace
+      Key.Tab -> KeyCode.Tab
+      Key.BackTab -> KeyCode.BackTab
+      Key.Up -> KeyCode.Up
+      Key.Down -> KeyCode.Down
+      Key.Left -> KeyCode.Left
+      Key.Right -> KeyCode.Right
+      Key.Home -> KeyCode.Home
+      Key.End -> KeyCode.End
+      Key.PageUp -> KeyCode.PageUp
+      Key.PageDown -> KeyCode.PageDown
+      Key.Insert -> KeyCode.Insert
+      Key.Delete -> KeyCode.Delete
+      Key.F(n) ->
+        mut n = n
+        KeyCode.F n
+      Key.Tap(_) -> return None
+  mut code = _mv2
+  Some (crossterm.key_event_new code m)
+
+## Send a key to the editor's vim session and bring the result back into
+## the document and view.
+pub def key inout ed:EditorView inout vim:Session k:KeyEvent -> Out
+  _le3 = to_crossterm k
+  if _le3.is_none
+    return Out.NotMine
+  mut ck = (_le3.unwrap)
+  _mn4 = ed.cursor
+  _mn5 = ed.doc.rope.len_chars
+  mut cursor_byte = ed.doc.rope.char_to_byte (if (_mn4 < _mn5) == true then _mn4 else _mn5)
+  mut version = ed.doc.version
+  mut doc = ed.doc
+  vim.sync_in (fn () = "${doc.rope}") version cursor_byte
+  mut out = vim.key ck
+  sync_out ed vim
+  out
+
+## Copy vim's text, cursor and selection into the view.
+pub def sync_out inout ed:EditorView inout vim:Session -> ()
+  mut before = ed.cursor
+  if ed.doc.replace_all_minimal vim.t.text before
+    vim.synced ed.doc.version
+  mut rope = ed.doc.rope
+  _tmp7 = fn (b:i64)
+    _mn6 = rope.len_bytes
+    rope.byte_to_char (if (b < _mn6) == true then b else _mn6)
+  mut to_char = _tmp7
+  _ca9 = do
+    mut b: i64 = vim.t.cursor
+    _mn8 = rope.len_bytes
+    rope.byte_to_char (if (b < _mn8) == true then b else _mn8)
+  ed.cursor = _ca9
+  ed.anchor = vim.t.anchor.map to_char
+  mut blk_out: Array[(i64, i64)] = []
+  if vim.vi.visual == (Some turbine_vi.vi.BLOCK)
+    for _cp0 in (vim.vi.block_ranges vim.t)
+      mut a = _cp0.0
+      mut b = _cp0.1
+      _ca11 = do
+        mut b: i64 = a
+        _mn10 = rope.len_bytes
+        rope.byte_to_char (if (b < _mn10) == true then b else _mn10)
+      _mx12 = a + 1
+      _ca14 = do
+        mut b: i64 = if (b > _mx12) == true then b else _mx12
+        _mn13 = rope.len_bytes
+        rope.byte_to_char (if (b < _mn13) == true then b else _mn13)
+      blk_out.push (_ca11, _ca14)
+  ed.block = blk_out
+  _ifl17 = (ed.anchor, vim.vi.visual)
+  if ((_ifl17.0.is_some) and (_ifl17.1.is_some))
+    mut a = (_ifl17.0.unwrap)
+    mut v = (_ifl17.1.unwrap)
+    if (v == "v") and (ed.cursor >= a)
+      _mn18 = ed.cursor + 1
+      _mn19 = ed.doc.rope.len_chars
+      ed.block = [(ed.cursor, if (_mn18 < _mn19) == true then _mn18 else _mn19)]
+  ed.cursor_shape = Some (if (vim.is_normal) == true then CursorShape.Block else CursorShape.Bar)
+  _ms20 = vim.cmd.kind
+  mut typing = ((_ms20 == "/") or (_ms20 == "?")) and (not vim.cmd.text.is_empty)
+  _ms21 = vim.cmd.kind
+  if (_ms21 == "/") or (_ms21 == "?")
+    vim.inc_scroll.get_or_insert (ed.scroll_y, ed.scroll_x)
+  else
+    _ifl22 = vim.inc_scroll.take
+    if (_ifl22.is_some)
+      mut y = ((_ifl22.unwrap)).0
+      mut x = ((_ifl22.unwrap)).1
+      (ed.scroll_y, ed.scroll_x) = (y, x)
+      ed.ensure_cursor_visible
+  mut (shown, pat) = if (typing) == true then (true, vim.cmd.text) else (vim.ex.hl, vim.ex.last_search)
+  mut key = (shown, pat, ed.doc.version)
+  if vim.hl_for != (Some key)
+    mut was_shown = vim.hl_for.is_some_and (fn (k) = k.0)
+    mut changed_pat = vim.hl_for.is_none_or (fn (k) = k.1 != key.1)
+    vim.hl_for = Some key
+    if shown or was_shown
+      mut rope = ed.doc.rope
+      mut ranges = if (shown) == true then (vim.ex.ranges_of key.1 vim.t.text) else []
+      ed.found = ranges.map (fn (_cp0) = (rope.byte_to_char _cp0.0, rope.byte_to_char _cp0.1))
+    if typing and changed_pat
+      mut n = ed.found.length
+      _ifv26 = do
+        if vim.cmd.kind == "/"
+          _mx23 = 1
+          (ed.found.partition_point (fn (_cp0) = _cp0.0 <= ed.cursor)) % (if (n > _mx23) == true then n else _mx23)
+        else
+          _mx24 = 1
+          _mx25 = 1
+          (((ed.found.partition_point (fn (_cp0) = _cp0.0 < ed.cursor)) + (if (n > _mx24) == true then n else _mx24)) - 1) % (if (n > _mx25) == true then n else _mx25)
+      mut k = _ifv26
+      mut (y, x) = vim.inc_scroll ?? (ed.scroll_y, ed.scroll_x)
+      (ed.scroll_y, ed.scroll_x) = (y, x)
+      _ifl27 = ed.found.get k
+      if (_ifl27.is_some)
+        mut a = ((_ifl27.unwrap)).0
+        mut cursor = ed.cursor
+        ed.cursor = a
+        ed.ensure_cursor_visible
+        ed.cursor = cursor
+      ed.found_current = if ((n > 0)) == true then Some k else None
+  if (not typing) and vim.ex.hl
+    ed.found_current = ed.found.position (fn (_cp0) = (_cp0.0 <= ed.cursor) and (ed.cursor < _cp0.1))
+
+## Start vim on an editor: load its text, show the block cursor.
+pub def attach inout ed:EditorView -> Session
+  mut s = Session.new
+  _mn28 = ed.cursor
+  _mn29 = ed.doc.rope.len_chars
+  mut cursor_byte = ed.doc.rope.char_to_byte (if (_mn28 < _mn29) == true then _mn28 else _mn29)
+  mut doc = ed.doc
+  s.sync_in (fn () = "${doc.rope}") doc.version cursor_byte
+  sync_out ed s
+  s
+
+## Leave vim: the view goes back to its own cursor style.
+pub def detach inout ed:EditorView -> ()
+  ed.cursor_shape = None
+  ed.block.clear
+

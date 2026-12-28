@@ -1,0 +1,659 @@
+## Auto-ported from list.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import theme
+import cut
+import frame
+from automation import Node
+from event import Button
+from event import Key
+from event import KeyEvent
+from event import MouseEvent
+from event import MouseKind
+from frame import draw_vscroll
+from geom import Point
+from geom import Rect
+from surface import Canvas
+from surface import CursorShape
+from theme import Style
+from theme import Theme
+from theme import vga
+from turbine_text.unicode import str_width
+from turbine_text.compat import _ben_is_ctrl
+from event import Mods
+
+## One row.
+@derive(Debug, Default, Eq)
+pub struct Row
+  text: String
+  ## Levels of nesting (two cells each).
+  indent: u16
+  ## A one-cell mark before the text (▸ ▾ for folders, a status letter).
+  icon: String
+  ## Shown dimmed at the right (a size, a line number, a path).
+  detail: String
+  ## Text colour instead of the list's (errors red, untracked green, ...).
+  fg: Option[Color]
+  ## A heading row (bold, not selectable by type-ahead).
+  heading: bool
+  ## The item's type icon after the mark (a monochrome glyph in the
+  ## row's colour).
+  glyph: String
+  ## A status at the right in its own colour (git's M, U, A, D).
+  badge: Option[(String, Color)]
+  ## The mark's own colour (a breakpoint's red dot).
+  icon_fg: Option[Color]
+  ## Drawn bold (folders, to stand out).
+  bold: bool
+  ## Syntax colours in the text: (byte from, byte to, kind), the kinds
+  ## the theme's syntax colours (code in search results).
+  syntax: Array[(u32, u32, u8)]
+  ## Parts of the text marked (a search's matches): byte ranges.
+  marks: Array[(u32, u32)]
+
+impl Row
+  pub def default -> Row
+    Row
+      text: ""
+      indent: 0
+      icon: ""
+      detail: ""
+      fg: None
+      heading: false
+      glyph: ""
+      badge: None
+      icon_fg: None
+      bold: false
+      syntax: []
+      marks: []
+  pub def default_val -> Row = Row.default
+
+## A colour readable on a background: the EGA light colours become their
+## dark halves on a light panel (VB-DOS's grey), as DOS programs did.
+pub def readable fg:Color bg:Color -> Color
+  mut light = (((((trunc_u32 bg.0) * 3) + ((trunc_u32 bg.1) * 6)) + (trunc_u32 bg.2)) / 10) > 110
+  _ifv4 = do
+    if (light and true)
+      _mv3 = do
+        _ms0 = fg
+        mut _mf1 = false
+        mut _mres2 = None
+        if not _mf1
+          mut c = _ms0
+          if (c == LIGHT_RED)
+            _mf1 = true
+            _mres2 = Some (RED)
+        if not _mf1
+          mut c = _ms0
+          if (c == LIGHT_GREEN)
+            _mf1 = true
+            _mres2 = Some (GREEN)
+        if not _mf1
+          mut c = _ms0
+          if (c == LIGHT_BLUE)
+            _mf1 = true
+            _mres2 = Some (BLUE)
+        if not _mf1
+          mut c = _ms0
+          if (c == LIGHT_CYAN)
+            _mf1 = true
+            _mres2 = Some (BLUE)
+        if not _mf1
+          mut c = _ms0
+          if (c == LIGHT_MAGENTA)
+            _mf1 = true
+            _mres2 = Some (MAGENTA)
+        if not _mf1
+          mut c = _ms0
+          if (c == YELLOW)
+            _mf1 = true
+            _mres2 = Some (BROWN)
+        if not _mf1
+          mut c = _ms0
+          if (c == WHITE)
+            _mf1 = true
+            _mres2 = Some (BLACK)
+        if not _mf1
+          mut c = _ms0
+          if (c == LIGHT_GRAY)
+            _mf1 = true
+            _mres2 = Some (DARK_GRAY)
+        if not _mf1
+          mut c = _ms0
+          _mf1 = true
+          _mres2 = Some (c)
+        _mres2.unwrap
+      _mv3
+    else
+      fg
+  mut fg = _ifv4
+  if fg == bg
+    if (light and true)
+      BLACK
+    else
+      WHITE
+  else
+    fg
+
+impl Row
+  pub def new text:String -> Row
+    Row { text: text, indent: 0, icon: "", detail: "", fg: None, heading: false, glyph: "", badge: None, icon_fg: None, bold: false, syntax: [], marks: [] }
+
+  pub def glyph self_in:Row g:String -> Row
+    mut self = self_in
+    self.glyph = g
+    self
+
+  pub def badge self_in:Row b:String c:Color -> Row
+    mut self = self_in
+    self.badge = Some (b, c)
+    self
+
+  pub def indent self_in:Row n:u16 -> Row
+    mut self = self_in
+    self.indent = n
+    self
+
+  pub def icon self_in:Row s:String -> Row
+    mut self = self_in
+    self.icon = s
+    self
+
+  ## A mark in a colour of its own.
+  pub def icon_in self_in:Row s:String c:Color -> Row
+    mut self = self_in
+    self.icon = s
+    self.icon_fg = Some c
+    self
+
+  pub def detail self_in:Row s:String -> Row
+    mut self = self_in
+    self.detail = s
+    self
+
+  pub def fg self_in:Row c:Color -> Row
+    mut self = self_in
+    self.fg = Some c
+    self
+
+  pub def heading self_in:Row -> Row
+    mut self = self_in
+    self.heading = true
+    self
+
+  pub def with_heading self_in:Row -> Row
+    mut self = self_in
+    self.heading = true
+    self
+
+  pub def bold self_in:Row -> Row
+    mut self = self_in
+    self.bold = true
+    self
+
+  pub def with_bold self_in:Row -> Row
+    mut self = self_in
+    self.bold = true
+    self
+
+  pub def syntax self_in:Row spans:Array[(u32, u32, u8)] -> Row
+    mut self = self_in
+    self.syntax = spans
+    self
+
+  pub def marks self_in:Row m:Array[(u32, u32)] -> Row
+    mut self = self_in
+    self.marks = m
+    self
+
+
+## What a key or click did.
+@derive(Debug, Eq)
+pub enum ListOut
+  ## Not for the list.
+  Ignored
+  ## Used (scrolled, nothing else).
+  Consumed
+  ## The selection moved to this row.
+  Selected(i64)
+  ## Enter or a double-click on this row.
+  Activated(i64)
+  ## Left / Right on this row (collapse / expand a tree).
+  Collapse(i64)
+  Expand(i64)
+
+@derive(Debug, Default)
+pub struct ListView
+  rows: Array[Row]
+  selected: i64
+  scroll: i64
+  ## Where it was drawn last (clicks use it).
+  area: Rect
+  thumb: bool
+  last_click: Option[(Point, i64)]
+  typed: String
+  typed_at: Option[i64]
+  ## Show the scroll bar only while the list has the keys.
+  bar_when_focused: bool
+  ## Rows cut short when last drawn (their tooltips show them whole).
+  cut: Array[i64]
+
+impl ListView
+  pub def default -> ListView
+    ListView
+      rows: []
+      selected: 0
+      scroll: 0
+      area: Rect.default_val
+      thumb: false
+      last_click: None
+      typed: ""
+      typed_at: None
+      bar_when_focused: false
+      cut: []
+  pub def default_val -> ListView = ListView.default
+
+impl ListView
+  pub def new -> ListView
+    ListView.default_val
+
+  ## Replace the rows, keeping the selection where it was (by text when
+  ## it's still there, else by position).
+  pub def set_rows inout self rows:Array[Row] -> ()
+    mut was = (self.rows.get self.selected).map (fn (r:Row) = (r.text, r.indent))
+    self.rows = rows
+    _ifl5 = was
+    if (_ifl5.is_some)
+      mut t = ((_ifl5.unwrap)).0
+      mut ind = ((_ifl5.unwrap)).1
+      if let Some(_ifb6) = self.rows.position (fn (r) = (r.text == t) and (r.indent == ind))
+        mut i = _ifb6
+        self.selected = i
+    _ss7 = self.rows.length
+    _ss8 = 1
+    _mn9 = self.selected
+    _mn10 = if (_ss7 > _ss8) == true then (_ss7 - _ss8) else 0
+    self.selected = if (_mn9 < _mn10) == true then _mn9 else _mn10
+    _ss11 = self.rows.length
+    _ss12 = 1
+    _mn13 = self.scroll
+    _mn14 = if (_ss11 > _ss12) == true then (_ss11 - _ss12) else 0
+    self.scroll = if (_mn13 < _mn14) == true then _mn13 else _mn14
+
+  def visible self -> i64
+    _mx15 = self.area.h
+    _mx16 = 1
+    trunc_i64 (if (_mx15 > _mx16) == true then _mx15 else _mx16)
+
+  ## Keep the selected row in view.
+  pub def reveal inout self -> ()
+    mut n = self.visible
+    if self.selected < self.scroll
+      self.scroll = self.selected
+    elif self.selected >= (self.scroll + n)
+      self.scroll = (self.selected + 1) - n
+
+  pub def select inout self i:i64 -> ()
+    if not self.rows.is_empty
+      _mn17 = self.rows.length - 1
+      self.selected = if (i < _mn17) == true then i else _mn17
+      self.reveal
+
+  pub def key inout self k:KeyEvent -> ListOut
+    if self.rows.is_empty
+      return ListOut.Ignored
+    mut n = self.visible
+    mut last = self.rows.length - 1
+    _mv34 = do
+      _ms18 = k.key
+      mut _mf19 = false
+      mut _mres20: Option[i64] = None
+      if not _mf19
+        if (_ms18 == Key.Up)
+          _mf19 = true
+          _ss21 = self.selected
+          _ss22 = 1
+          _mres20 = Some (if (_ss21 > _ss22) == true then (_ss21 - _ss22) else 0)
+      if not _mf19
+        if (_ms18 == Key.Down)
+          _mf19 = true
+          _mn23 = self.selected + 1
+          _mres20 = Some (if (_mn23 < last) == true then _mn23 else last)
+      if not _mf19
+        if (_ms18 == Key.PageUp)
+          _mf19 = true
+          _ss24 = 1
+          _mx25 = if (n > _ss24) == true then (n - _ss24) else 0
+          _mx26 = 1
+          _ss27 = self.selected
+          _ss28 = if (_mx25 > _mx26) == true then _mx25 else _mx26
+          _mres20 = Some (if (_ss27 > _ss28) == true then (_ss27 - _ss28) else 0)
+      if not _mf19
+        if (_ms18 == Key.PageDown)
+          _mf19 = true
+          _ss29 = 1
+          _mx30 = if (n > _ss29) == true then (n - _ss29) else 0
+          _mx31 = 1
+          _mn32 = self.selected + (if (_mx30 > _mx31) == true then _mx30 else _mx31)
+          _mres20 = Some (if (_mn32 < last) == true then _mn32 else last)
+      if not _mf19
+        if (_ms18 == Key.Home)
+          _mf19 = true
+          _mres20 = Some (0)
+      if not _mf19
+        if (_ms18 == Key.End)
+          _mf19 = true
+          _mres20 = Some (last)
+      if not _mf19
+        if (_ms18 == Key.Enter)
+          _mf19 = true
+          return ListOut.Activated self.selected
+      if not _mf19
+        if (_ms18 == Key.Left)
+          _mf19 = true
+          return ListOut.Collapse self.selected
+      if not _mf19
+        if (_ms18 == Key.Right)
+          _mf19 = true
+          return ListOut.Expand self.selected
+      if not _mf19
+        match _ms18
+          Key.Char(c) ->
+            if (((not k.mods.ctrl) and (not k.mods.alt)) and (not (_ben_is_ctrl c)))
+              _mf19 = true
+              if self.typed_at.is_none_or (fn (t) = ((os_monotonic_ms ()) - t) > 900)
+                self.typed = ""
+              self.typed += c.to_lower
+              self.typed_at = Some (os_monotonic_ms ())
+              mut start = if (self.typed.length == 1) == true then (self.selected + 1) else self.selected
+              mut hit = ((0..self.rows.length).map (fn (o) = (start + o) % self.rows.length)).find (fn (i) = (not self.rows[i].heading) and (self.rows[i].text.to_lower.starts_with self.typed))
+              _mv33 = do
+                match hit
+                  Some(i) ->
+                    mut i = i
+                    i
+                  None -> return ListOut.Consumed
+              _mres20 = Some (_mv33)
+          _ -> ()
+      if not _mf19
+        _mf19 = true
+        return ListOut.Ignored
+      _mres20.unwrap
+    mut to = _mv34
+    self.selected = to
+    self.reveal
+    ListOut.Selected to
+
+  ## Scroll so the thumb sits at screen row `y`.
+  def thumb_to inout self y:i32 -> ()
+    mut n = self.visible
+    _ss35 = self.rows.length
+    mut max = if (_ss35 > n) == true then (_ss35 - n) else 0
+    _mx36 = self.area.h - 3
+    _mx37 = 0
+    mut track = if (_mx36 > _mx37) == true then _mx36 else _mx37
+    _cl38 = (y - self.area.y) - 1
+    mut at = if (_cl38 < 0) == true then 0 else (if (_cl38 > track) == true then track else _cl38)
+    _mn39 = if (track == 0) == true then 0 else ((((trunc_i64 at) * max) + ((trunc_i64 track) / 2)) / (trunc_i64 track))
+    self.scroll = if (_mn39 < max) == true then _mn39 else max
+
+  pub def mouse inout self m:MouseEvent -> ListOut
+    mut r = self.area
+    if self.thumb
+      _m40 = m.kind
+      match _m40
+        MouseKind.Drag(_) ->
+          self.thumb_to m.pos.y
+          return ListOut.Consumed
+        _ ->
+          self.thumb = false
+    if not (r.contains m.pos)
+      return ListOut.Ignored
+    mut n = self.visible
+    _ss41 = self.rows.length
+    mut max = if (_ss41 > n) == true then (_ss41 - n) else 0
+    _mv52 = do
+      _ms42 = m.kind
+      mut _mf43 = false
+      mut _mres44: Option[ListOut] = None
+      if not _mf43
+        if (_ms42 == MouseKind.ScrollUp)
+          _mf43 = true
+          _ss45 = self.scroll
+          _ss46 = 3
+          self.scroll = if (_ss45 > _ss46) == true then (_ss45 - _ss46) else 0
+          _mres44 = Some (ListOut.Consumed)
+      if not _mf43
+        if (_ms42 == MouseKind.ScrollDown)
+          _mf43 = true
+          _mn47 = self.scroll + 3
+          self.scroll = if (_mn47 < max) == true then _mn47 else max
+          _mres44 = Some (ListOut.Consumed)
+      if not _mf43
+        match _ms42
+          MouseKind.Down(_vp48) ->
+            if (_vp48 == Button.Left)
+              _mf43 = true
+              if (self.rows.length > n) and (m.pos.x == (r.right - 1))
+                if m.pos.y == r.y
+                  _ss49 = self.scroll
+                  _ss50 = 1
+                  self.scroll = if (_ss49 > _ss50) == true then (_ss49 - _ss50) else 0
+                elif m.pos.y == (r.bottom - 1)
+                  _mn51 = self.scroll + 1
+                  self.scroll = if (_mn51 < max) == true then _mn51 else max
+                else
+                  self.thumb = true
+                  self.thumb_to m.pos.y
+                return ListOut.Consumed
+              mut i = self.scroll + (trunc_i64 (m.pos.y - r.y))
+              if i >= self.rows.length
+                return ListOut.Consumed
+              mut double = self.last_click.is_some_and (fn (_cp0) = (_cp0.0.y == m.pos.y) and (((os_monotonic_ms ()) - _cp0.1) < 450))
+              self.last_click = Some (m.pos, os_monotonic_ms ())
+              self.selected = i
+              if (double and true)
+                self.last_click = None
+                return ListOut.Activated i
+              mut row = self.rows[i]
+              mut icon_x = (r.x + 1) + ((trunc_i32 row.indent) * 2)
+              if (not row.icon.is_empty) and (m.pos.x == icon_x)
+                return ListOut.Activated i
+              _mres44 = Some (ListOut.Selected i)
+          _ -> ()
+      if not _mf43
+        _mf43 = true
+        _mres44 = Some (ListOut.Consumed)
+      _mres44.unwrap
+    _mv52
+
+  pub def draw inout self inout c:Canvas r:Rect theme:Theme focused:bool -> ()
+    self.area = r
+    mut s = theme.scheme
+    mut base = s.panel
+    c.fill r " " base
+    _mx53 = r.h
+    _mx54 = 0
+    mut n = trunc_i64 (if (_mx53 > _mx54) == true then _mx53 else _mx54)
+    _ss55 = self.rows.length
+    mut max = if (_ss55 > n) == true then (_ss55 - n) else 0
+    _mn56 = self.scroll
+    self.scroll = if (_mn56 < max) == true then _mn56 else max
+    mut bar = ((self.rows.length > n) and (n >= 3)) and (focused or (not self.bar_when_focused))
+    mut text_w = r.w - (i32.r_from bar)
+    mut dim = Style.new s.panel_frame.fg base.bg
+    self.cut.clear
+    mut cut = []
+    for _for57 in (self.rows.enumerate.skip self.scroll).take n
+      mut k = _for57.0
+      mut row = _for57.1
+      mut y = r.y + (trunc_i32 (k - self.scroll))
+      mut sel = k == self.selected
+      _ifv59 = do
+        if sel and focused
+          s.menu_selected
+        elif (sel and true)
+          s.panel_selected
+        else
+          mut _su58 = base
+          _su58.fg = (row.fg.map (fn (f) = readable f base.bg)) ?? base.fg
+          _su58
+      mut stl = _ifv59
+      _ifv66 = do
+        if row.heading or row.bold
+          mut _su63 = stl
+          _base64 = stl.attrs
+          mut _su65 = _base64
+          _su65.bold = true
+          _su63.attrs = _su65
+          _su63
+        else
+          stl
+      mut stl = _ifv66
+      mut line = Rect.new r.x y text_w 1
+      c.fill line " " stl
+      mut lc = c.sub line
+      mut x = (r.x + 1) + ((trunc_i32 row.indent) * 2)
+      if not row.icon.is_empty
+        _mv71 = do
+          _ms67 = row.icon_fg
+          mut _mf68 = false
+          mut _mres69: Option[Style] = None
+          if not _mf68
+            if (_ms67.is_some)
+              mut c = (_ms67.unwrap)
+              if (not sel)
+                _mf68 = true
+                mut _su70 = stl
+                _su70.fg = c
+                _mres69 = Some (_su70)
+          if not _mf68
+            _mf68 = true
+            _mres69 = Some (stl)
+          _mres69.unwrap
+        mut ist = _mv71
+        lc.r_print x y row.icon ist
+        x += (trunc_i32 (str_width row.icon)) + 1
+      if not row.glyph.is_empty
+        lc.r_print x y row.glyph stl
+        x += (trunc_i32 (str_width row.glyph)) + 1
+      mut bw = row.badge.map_or 0 (fn (_cp0) = (trunc_i32 (str_width _cp0.0)) + 1)
+      mut text_w = text_w - bw
+      _ifl72 = row.badge
+      if (_ifl72.is_some)
+        mut b = ((_ifl72.unwrap)).0
+        mut col = ((_ifl72.unwrap)).1
+        _ifv75 = do
+          if (sel and true)
+            stl
+          else
+            mut _su74 = base
+            _su74.fg = readable col base.bg
+            _su74
+        mut bs = _ifv75
+        lc.r_print (r.x + text_w) y b bs
+      _mx76 = ((r.x + text_w) - 1) - x
+      _mx77 = 0
+      mut avail = if (_mx76 > _mx77) == true then _mx76 else _mx77
+      mut name_w = trunc_i32 (str_width row.text)
+      mut detail = row.detail
+      mut room_d = (avail - name_w) - 2
+      if (trunc_i32 (str_width detail)) > room_d
+        cut.push k
+        if room_d >= 6
+          while (not detail.is_empty) and ((trunc_i32 (str_width detail)) > (room_d - 1))
+            _b0 = str_byte_at detail 0
+            mut _step: i64 = 1
+            if (_b0 & 248) == 240
+              _step = 4
+            elif (_b0 & 240) == 224
+              _step = 3
+            elif (_b0 & 224) == 192
+              _step = 2
+            if _step > detail.length
+              _step = detail.length
+            detail = detail[_step:]
+          detail = "…$detail"
+          _mx78 = 1
+          cut.note (Rect.new x y (if (avail > _mx78) == true then avail else _mx78) 1) "${row.text}  ${row.detail}"
+        else
+          detail = ""
+      mut dw = trunc_i32 (str_width detail)
+      _mx79 = avail - (if (dw > 0) == true then (dw + 1) else 0)
+      _mx80 = 0
+      mut room = if (_mx79 > _mx80) == true then _mx79 else _mx80
+      mut t = row.text
+      if (trunc_i32 (str_width t)) > room
+        cut.push k
+        while true
+          mut _sc83 = (not t.is_empty)
+          if _sc83
+            _mx81 = room - 1
+            _mx82 = 0
+            _sc83 = ((trunc_i32 (str_width t)) > (if (_mx81 > _mx82) == true then _mx81 else _mx82))
+          if not (_sc83)
+            break
+          mut _end = t.length - 1
+          while (_end > 0) and (((str_byte_at t _end) & 192) == 128)
+            _end -= 1
+          t = t[:_end]
+        t = "$t…"
+        _mx84 = 1
+        cut.note (Rect.new x y (if (avail > _mx84) == true then avail else _mx84) 1) (if (row.detail.is_empty) == true then row.text else "${row.text}  ${row.detail}")
+      if row.syntax.is_empty and row.marks.is_empty
+        lc.r_print x y t stl
+      else
+        mut lit = sel and focused
+        mut cx = x
+        for _for85 in t.char_indices
+          mut b = _for85.0
+          mut ch = _for85.1
+          mut b = trunc_u32 b
+          mut st = stl
+          if not lit
+            if let Some(x) = row.syntax.rev.find (fn (_cp0) = (_cp0.0 <= b) and (b < _cp0.1))
+              if let Some(opt_col) = s.syntax.get (trunc_i64 x.2)
+                if let Some(col) = opt_col
+                  st.fg = readable col st.bg
+          if row.marks.any (fn (_cp0) = (_cp0.0 <= b) and (b < _cp0.1))
+            _base87 = st.attrs
+            mut _su88 = _base87
+            _su88.bold = true
+            st = Style { fg: vga.WHITE, bg: vga.BROWN, attrs: _su88 }
+          lc.r_print cx y ch st
+          cx += trunc_i32 (str_width ch)
+      if dw > 0
+        mut ds = if (sel) == true then stl else dim
+        lc.r_print (((r.x + text_w) - 1) - dw) y detail ds
+    self.cut.extend cut
+    if (bar and true)
+      frame.with_bar_view r (fn () = draw_vscroll c (r.right - 1) r.y r.h self.scroll n self.rows.length s.scrollbar theme.style.scroll)
+    if ((focused and (not self.rows.is_empty)) and (self.selected >= self.scroll)) and (self.selected < (self.scroll + n))
+      c.set_cursor (Point.new (r.x + 1) (r.y + (trunc_i32 (self.selected - self.scroll)))) CursorShape.Underline
+
+  ## The rows as automation nodes (the ones in view, with their places).
+  pub def node self id:String name:String focused:bool -> Node
+    mut r = self.area
+    mut n = (Node.new id "list" name r).focused focused
+    if let Some(_ifb89) = self.rows.get self.selected
+      mut row = _ifb89
+      n = n.value row.text
+    _mx90 = r.h
+    _mx91 = 0
+    for _for92 in (self.rows.enumerate.skip self.scroll).take (trunc_i64 (if (_mx90 > _mx91) == true then _mx90 else _mx91))
+      mut k = _for92.0
+      mut row = _for92.1
+      mut ir = Rect.new r.x (r.y + (trunc_i32 (k - self.scroll))) r.w 1
+      mut it = (Node.new "$id.$k" "listitem" row.text ir).focused (k == self.selected)
+      if not row.detail.is_empty
+        it = it.value row.detail
+      if self.cut.contains k
+        it = it.tip (if (row.detail.is_empty) == true then row.text else "${row.text}  ${row.detail}")
+      n = n.child it
+    n
+
+
+def list n:i64 -> ListView
+  mut l = ListView.new
+  l.set_rows ((0..n).map (fn (i) = Row.new "row$i"))
+  l.area = Rect.new 0 0 20 5
+  l
+

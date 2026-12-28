@@ -1,0 +1,92 @@
+## Auto-ported from markdown.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import path
+import pulldown_cmark
+import turbine_syntax
+import turbine.markdown
+
+@test
+def test_html_ids_are_anchors -> ()
+  mut r = render "Intro.\n\n<a id=\"method.push\"></a>\n\n#### fn push\n\nText.\n" 60
+  mut (_, l) = (r.anchors.find (fn (_cp0) = _cp0.0 == "method.push")).expect "anchor"
+  assert (((str_lines r.text).nth l).is_some_and (fn (t) = t.is_empty or (t.contains "push")))
+
+test "html_ids_are_anchors"
+  test_html_ids_are_anchors
+
+@test
+def test_renders_blocks -> ()
+  mut md = "# Title\n\nSome *em* and `code` with a [link](https://x.org).\n\n## Lists\n\n- one\n- two\n  1. a\n  2. b\n- [x] done\n\n> quoted\n> text\n\n```rust\nfn main() {}\n```\n\n| A | Bee |\n|---|----:|\n| 1 | 22 |\n"
+  mut r = render md 40
+  mut lines: Array[String] = str_lines r.text
+  assert_eq lines[0] "Title"
+  assert_eq lines[1] ""
+  assert (lines.contains "Some em and code with a ◄link►.")
+  assert (((lines.contains "■ one") and (lines.contains "  1. a")) and (lines.contains "☑ done"))
+  assert (lines.contains "▌ quoted text")
+  assert ((lines.any (fn (l:String) = l.starts_with "┌ rust ")) and (lines.contains "│ fn main() {} │"))
+  assert ((lines.contains "│ A │ Bee │") and (lines.contains "│ 1 │  22 │"))
+  mut (line, a, b, t) = r.links[0]
+  assert_eq (lines[line][a:b], t) ("link", "https://x.org")
+  assert_eq r.headings[1].2 "Lists"
+  assert_eq r.anchors[1].0 "lists"
+  mut li = (lines.position (fn (l) = l.starts_with "│ fn")).unwrap
+  assert (r.spans[li].any (fn (_cp0) = (_cp0.0 == (trunc_u32 "│ ".length)) and (_cp0.2 == (kind "keyword"))))
+
+test "renders_blocks"
+  test_renders_blocks
+
+@test
+def test_key_combinations -> ()
+  assert_eq (key_combo "Ctrl+Shift+P") (Some (0, 12))
+  assert_eq (key_combo "(F5),") (Some (1, 3))
+  assert_eq (key_combo "Ctrl+`.") (Some (0, 6))
+  assert_eq (key_combo "Ctrl++") (Some (0, 6))
+  assert_eq (key_combo "Enter") None
+  assert_eq (key_combo "C++") None
+  assert_eq (key_combo "a+b") None
+  mut r = render "Press **Ctrl+S** or F2 to save, `x+1` stays code." 80
+  mut line = (str_lines r.text).next.unwrap
+  mut esc = kind "escape"
+  _call154 = r.spans[0].any fn (s:(u32, u32, u8))
+    _ca153 = do
+      mut w: String = "Ctrl+S"
+      trunc_u32 (line.find w).unwrap
+    (s.0 == _ca153) and (s.2 == esc)
+  assert _call154
+  _call156 = r.spans[0].any fn (s:(u32, u32, u8))
+    _ca155 = do
+      mut w: String = "F2"
+      trunc_u32 (line.find w).unwrap
+    (s.0 == _ca155) and (s.2 == esc)
+  assert _call156
+  _call158 = r.spans[0].any fn (s:(u32, u32, u8))
+    _ca157 = do
+      mut w: String = "x+1"
+      trunc_u32 (line.find w).unwrap
+    (s.0 == _ca157) and (s.2 == esc)
+  assert (not _call158)
+
+test "key_combinations"
+  test_key_combinations
+
+@test
+def test_a_links_spaces_click_too -> ()
+  mut r = render "See [Explain with AI](ai:explain:f) now." 70
+  mut l = r.links.filter (fn (l:Link) = l.3 == "ai:explain:f")
+  assert_eq l.length 1
+  mut line = ((str_lines r.text).nth l[0].0).unwrap
+  assert_eq line[l[0].1:l[0].2] "Explain with AI"
+
+test "a_links_spaces_click_too"
+  test_a_links_spaces_click_too
+
+@test
+def test_wraps_at_the_width -> ()
+  mut r = render ("word ".string.repeat 30) 30
+  assert ((str_lines r.text).all (fn (l:String) = (str_width l) <= 30))
+  assert ((str_lines r.text).length >= 5)
+
+test "wraps_at_the_width"
+  test_wraps_at_the_width
+

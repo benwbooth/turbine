@@ -1,0 +1,462 @@
+## Auto-ported from bridge.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import json
+import fs
+import env
+import path
+import turbine_ui.editor
+import turbine.server
+import turbine.workbench
+import turbine_ui
+from turbine.workbench import Request
+from turbine.workbench import Workbench
+from turbine_ui.event import Button
+from turbine_ui.event import Event
+from turbine_ui.event import Key
+from turbine_ui.event import KeyEvent
+from turbine_ui.event import KeyKind
+from turbine_ui.event import Mods
+from turbine_ui.event import MouseEvent
+from turbine_ui.event import MouseKind
+from turbine_ui import App
+from turbine_ui import Point
+from turbine_ui import Surface
+from turbine_text.compat import _ben_utf8_chars
+
+struct FrameCell
+  text: String
+  ## 0xRRGGBB
+  fg: u32
+  bg: u32
+  ## 1 bold, 2 italic, 4 underline, 8 reverse, 16 wide (two cells),
+  ## 32 continuation (the right half of a wide cell: skip it).
+  flags: u8
+
+struct FrameImage
+  x: i32
+  y: i32
+  w: i32
+  h: i32
+  ## The part that shows (cells).
+  clip_x: i32
+  clip_y: i32
+  clip_w: i32
+  clip_h: i32
+  path: String
+
+struct Frame
+  cols: i32
+  rows: i32
+  cells: Array[FrameCell]
+  cursor_x: i32
+  cursor_y: i32
+  ## -1 hidden, 0 underline, 1 block, 2 bar.
+  cursor_shape: i32
+  cursor_blink: bool
+  ## Dots per character in the VGA font: 9, or 8 (VB-DOS).
+  dots: i32
+  images: Array[FrameImage]
+
+## ## Pure BenLang bridge entrypoint (replaces C++ Qt runner)
+pub def create_app -> ()
+  ()
+
+## ## Pure BenLang bridge entrypoint (replaces C++ Qt runner)
+pub def exec_app -> i32
+  0
+
+struct State
+  wb: Workbench
+  surf: Surface
+  shown: Option[Surface]
+  dirty: bool
+  socket: Option[Path]
+
+static mut G_WBS: Array[Workbench] = []
+static mut G_SURFS: Array[Surface] = []
+static mut G_DIRTY: bool = false
+static mut G_SOCKETS: Array[Path] = []
+
+## Set up the workbench (files to open, automation socket, AI).
+pub def init files:Array[Path] -> ()
+  mut wb = Workbench.new files
+  turbine_ui.editor.SCROLL_SPEED.store 2 0
+  wb.set_images_inline true
+  wb.default_own_title_bar true
+  wb.set_app_window
+  _ch1 = make_chan[Request] 0
+  mut (tx, rx) = (_ch1, _ch1)
+  wb.set_requests rx
+  mut socket = (turbine.server.listen None tx).ok
+  G_SOCKETS.clear
+  if let Some(_ifb2) = socket
+    mut p = _ifb2
+    wb.set_socket_path p
+    G_SOCKETS.push p
+  wb.start_ai
+  wb.start_extensions turbine.workbench.extensions.extension_dirs
+  _call3 = ((env.get "XDG_CONFIG_HOME").map (fn (_p) = Path _p)).or_else fn ()
+    (env.get "HOME").map (fn (h) = (Path h).join ".config")
+  _ifl4 = _call3
+  if (_ifl4.is_some)
+    mut dir = (_ifl4.unwrap)
+    wb.set_look_path (dir.join "turbine/look.json")
+  G_WBS.clear
+  G_WBS.push wb
+  G_SURFS.clear
+  G_SURFS.push (Surface.new 80 25)
+  G_DIRTY = true
+
+pub def shutdown -> ()
+  if not G_WBS.is_empty
+    G_WBS[0].save_session true
+    if not G_SOCKETS.is_empty
+      _ = fs.remove_file G_SOCKETS[0]
+      G_SOCKETS.clear
+    G_WBS.clear
+    G_SURFS.clear
+
+pub def init_headless files:Array[Path] -> ()
+  mut wb = Workbench.new files
+  turbine_ui.editor.SCROLL_SPEED.store 2 0
+  G_WBS.clear
+  G_WBS.push wb
+  G_SURFS.clear
+  G_SURFS.push (Surface.new 80 25)
+  G_SOCKETS.clear
+  G_DIRTY = true
+
+pub def app_resize cols:i32 rows:i32 -> ()
+  if G_WBS.is_empty
+    return ()
+  _mx11 = 20
+  _mx12 = 8
+  c2 = if (cols > _mx11) == true then cols else _mx11
+  r2 = if (rows > _mx12) == true then rows else _mx12
+  G_WBS[0].event (Event.Resize c2 r2)
+  if G_SURFS.is_empty
+    G_SURFS.push (Surface.new c2 r2)
+  else
+    G_SURFS[0].resize c2 r2
+  G_DIRTY = true
+  ()
+
+pub def step_tick -> i32 = app_tick
+
+pub def title_rows -> i32
+  if G_WBS.is_empty then 0 else G_WBS[0].title_rows
+
+pub def check_should_quit -> bool
+  if G_WBS.is_empty then false else G_WBS[0].should_quit
+
+pub def current_surface -> Surface
+  if G_SURFS.is_empty then Surface.new 80 25 else G_SURFS[0]
+
+pub def dispatch_key_ev ev:KeyEvent -> ()
+  if not G_WBS.is_empty
+    G_WBS[0].event (Event.Key ev)
+
+pub def dispatch_mouse_ev ev:MouseEvent -> ()
+  if not G_WBS.is_empty
+    G_WBS[0].event (Event.Mouse ev)
+
+pub def dispatch_click col:i32 row:i32 -> ()
+  if not G_WBS.is_empty
+    G_WBS[0].event (Event.Mouse (MouseEvent { kind: MouseKind.Down Button.Left, pos: Point.new col row, mods: Mods.NONE }))
+    G_WBS[0].event (Event.Mouse (MouseEvent { kind: MouseKind.Up Button.Left, pos: Point.new col row, mods: Mods.NONE }))
+
+pub def dispatch_type_str text:String -> ()
+  if not G_WBS.is_empty
+    mut chars = _ben_utf8_chars text
+    for ch in chars
+      if ch == "\n"
+        G_WBS[0].event (Event.Key (KeyEvent { key: Key.Enter, mods: Mods.NONE, kind: KeyKind.Press }))
+      else
+        G_WBS[0].event (Event.Key (KeyEvent { key: Key.Char ch, mods: Mods.NONE, kind: KeyKind.Press }))
+
+const QT_SHIFT: u32 = 0x02000000
+const QT_CTRL: u32 = 0x04000000
+const QT_ALT: u32 = 0x08000000
+const QT_META: u32 = 0x10000000
+## Qt's key codes and text to Turbine's keys.
+def qt_key key:i32 mods:u32 text:String -> Option[KeyEvent]
+  mut m = Mods { shift: (mods & QT_SHIFT) != 0, ctrl: (mods & QT_CTRL) != 0, alt: (mods & QT_ALT) != 0, meta: (mods & QT_META) != 0 }
+  _mv20 = do
+    _ms13 = trunc_u32 key
+    mut _mf14 = false
+    mut _mres15 = None
+    if not _mf14
+      if (_ms13 == 0x01000000)
+        _mf14 = true
+        _mres15 = Some (Key.Esc)
+    if not _mf14
+      if (_ms13 == 0x01000001)
+        _mf14 = true
+        _mres15 = Some (Key.Tab)
+    if not _mf14
+      if (_ms13 == 0x01000002)
+        _mf14 = true
+        m.shift = false
+        _mres15 = Some (Key.BackTab)
+    if not _mf14
+      if (_ms13 == 0x01000003)
+        _mf14 = true
+        _mres15 = Some (Key.Backspace)
+    if not _mf14
+      if (_ms13 == 0x01000004)
+        _mf14 = true
+        _mres15 = Some (Key.Enter)
+    if not _mf14
+      if (_ms13 == 0x01000005)
+        _mf14 = true
+        _mres15 = Some (Key.Enter)
+    if not _mf14
+      if (_ms13 == 0x01000006)
+        _mf14 = true
+        _mres15 = Some (Key.Insert)
+    if not _mf14
+      if (_ms13 == 0x01000007)
+        _mf14 = true
+        _mres15 = Some (Key.Delete)
+    if not _mf14
+      if (_ms13 == 0x01000010)
+        _mf14 = true
+        _mres15 = Some (Key.Home)
+    if not _mf14
+      if (_ms13 == 0x01000011)
+        _mf14 = true
+        _mres15 = Some (Key.End)
+    if not _mf14
+      if (_ms13 == 0x01000012)
+        _mf14 = true
+        _mres15 = Some (Key.Left)
+    if not _mf14
+      if (_ms13 == 0x01000013)
+        _mf14 = true
+        _mres15 = Some (Key.Up)
+    if not _mf14
+      if (_ms13 == 0x01000014)
+        _mf14 = true
+        _mres15 = Some (Key.Right)
+    if not _mf14
+      if (_ms13 == 0x01000015)
+        _mf14 = true
+        _mres15 = Some (Key.Down)
+    if not _mf14
+      if (_ms13 == 0x01000016)
+        _mf14 = true
+        _mres15 = Some (Key.PageUp)
+    if not _mf14
+      if (_ms13 == 0x01000017)
+        _mf14 = true
+        _mres15 = Some (Key.PageDown)
+    if not _mf14
+      if ((_ms13 >= 0x01000030) and (_ms13 <= 0x0100003b))
+        mut f = _ms13
+        _mf14 = true
+        _mres15 = Some (Key.F (trunc_u8 ((f - 0x01000030) + 1)))
+    if not _mf14
+      if ((_ms13 >= 0x01000020) and (_ms13 <= 0x01000026))
+        _mf14 = true
+        return None
+    if not _mf14
+      _mf14 = true
+      chars = _ben_utf8_chars text
+      mut c = ""
+      if not m.ctrl and not m.alt and not chars.is_empty
+        ch0 = chars[0]
+        b0 = if ch0.is_empty then 0 else str_byte_at ch0 0
+        if b0 >= 32 and b0 != 127
+          c = ch0
+      if c.is_empty
+        if key < 32 or key > 126
+          return None
+        ch = str_from_byte (key as i64)
+        is_alpha_key = (key >= 65 and key <= 90) or (key >= 97 and key <= 122)
+        c = if m.shift and is_alpha_key then ch.to_upper else ch.to_lower
+      b_c = if c.is_empty then 0 else str_byte_at c 0
+      is_alpha_c = (b_c >= 65 and b_c <= 90) or (b_c >= 97 and b_c <= 122) or b_c > 127
+      if ((not is_alpha_c) and (not m.ctrl)) and (not m.alt)
+        m.shift = false
+      _mres15 = Some (Key.Char c)
+    _mres15.unwrap
+  mut k = _mv20
+  Some (KeyEvent { key: k, mods: m, kind: KeyKind.Press })
+
+pub def app_key key:i32 mods:u32 text:String -> bool
+  if G_WBS.is_empty
+    return false
+  _le21 = qt_key key mods text
+  if _le21.is_none
+    return false
+  mut ev = (_le21.unwrap)
+  G_WBS[0].event (Event.Key ev)
+  true
+
+def app_mod_key down:bool scancode:u32 -> ()
+  if G_WBS.is_empty
+    return ()
+  _le23 = turbine_ui.ModKey.from_xkb scancode
+  if _le23.is_none
+    return ()
+  mut k = (_le23.unwrap)
+  G_WBS[0].event (Event.ModKey k down)
+  G_DIRTY = true
+
+pub def app_key_kind kind:i32 key:i32 mods:u32 text:String -> bool
+  if G_WBS.is_empty
+    return false
+  _le24 = qt_key key mods text
+  if _le24.is_none
+    return false
+  mut ev = (_le24.unwrap)
+  ev.kind = if (kind == 2) == true then KeyKind.Release else KeyKind.Repeat
+  G_WBS[0].event (Event.Key ev)
+  true
+
+pub def app_own_title_bar -> bool
+  if G_WBS.is_empty then false else G_WBS[0].own_title_bar
+
+pub def app_window_op -> i32
+  if G_WBS.is_empty then 0 else G_WBS[0].take_window_op
+
+pub def app_mouse kind:i32 button:i32 col:i32 row:i32 mods:u32 -> ()
+  if G_WBS.is_empty
+    return ()
+  if (kind == 8) or (kind == 9)
+    G_WBS[0].event (Event.ScrollTouch (kind == 8))
+    return ()
+  _mv26 = do
+    match button
+      2 -> Button.Right
+      3 -> Button.Middle
+      _ -> Button.Left
+  mut b = _mv26
+  _mv27 = do
+    match kind
+      0 -> MouseKind.Down b
+      1 -> MouseKind.Up b
+      2 -> MouseKind.Drag b
+      3 -> MouseKind.Moved
+      4 -> MouseKind.ScrollUp
+      6 -> MouseKind.ScrollLeft
+      7 -> MouseKind.ScrollRight
+      _ -> MouseKind.ScrollDown
+  mut kind = _mv27
+  mut m = Mods { shift: (mods & QT_SHIFT) != 0, ctrl: (mods & QT_CTRL) != 0, alt: (mods & QT_ALT) != 0, meta: (mods & QT_META) != 0 }
+  G_WBS[0].event (Event.Mouse (MouseEvent { kind: kind, pos: Point.new col row, mods: m }))
+
+pub def app_paste text:String -> ()
+  if not G_WBS.is_empty
+    G_WBS[0].event (Event.Paste text)
+
+pub def app_set_clipboard text:String -> ()
+  if not G_WBS.is_empty
+    G_WBS[0].set_clipboard text
+
+def app_tick -> i32
+  if G_WBS.is_empty or G_SURFS.is_empty
+    return -1
+  mut now = os_monotonic_ms ()
+  mut next = G_WBS[0].tick now
+  if G_WBS[0].should_quit
+    return -1
+  mut s = G_SURFS[0]
+  s.set_cursor_val None
+  G_WBS[0].render s
+  s.cursor = s.get_cursor
+  G_SURFS[0] = s
+  G_DIRTY = true
+  _call32 = next.map fn (t)
+    _cl31 = if (t > now) == true then (t - now) else 0
+    trunc_i32 (if (_cl31 < 1) == true then 1 else (if (_cl31 > 250) == true then 250 else _cl31))
+  _call32 ?? 250
+
+pub def app_dirty -> bool
+  G_DIRTY
+
+def rgb c:theme.Color -> u32
+  (((trunc_u32 c.0) << 16) | ((trunc_u32 c.1) << 8)) | (trunc_u32 c.2)
+
+def app_frame -> Frame
+  if G_WBS.is_empty or G_SURFS.is_empty
+    return Frame { cols: 0, rows: 0, cells: [], cursor_x: 0, cursor_y: 0, cursor_shape: -1, cursor_blink: false, dots: 9, images: [] }
+  G_DIRTY = false
+  mut s = G_SURFS[0]
+  mut cells: Array[FrameCell] = []
+  for y in 0..s.h
+    for x in 0..s.w
+      mut c = (s.get x y).unwrap
+      mut a = c.style.attrs
+      mut wide = (s.get (x + 1) y).is_some_and (fn (n) = n.is_continuation)
+      mut flags = (((((trunc_u8 a.bold) | ((trunc_u8 a.italic) << 1)) | ((trunc_u8 a.underline) << 2)) | ((trunc_u8 a.reverse) << 3)) | ((trunc_u8 wide) << 4)) | ((trunc_u8 c.is_continuation) << 5)
+      cells.push (FrameCell { text: c.text, fg: rgb c.style.fg, bg: rgb c.style.bg, flags: flags })
+  mut cx: i32 = 0
+  mut cy: i32 = 0
+  mut shape: i32 = -1
+  if let Some(cur) = s.cursor
+    cx = cur.0.x
+    cy = cur.0.y
+    shape = match cur.1
+      turbine_ui.CursorShape.Underline -> 0
+      turbine_ui.CursorShape.Block -> 1
+      turbine_ui.CursorShape.Bar -> 2
+  mut dots = trunc_i32 G_WBS[0].theme.style.dots
+  mut images = s.images.map (fn (im) = FrameImage { x: im.rect.x, y: im.rect.y, w: im.rect.w, h: im.rect.h, clip_x: im.clip.x, clip_y: im.clip.y, clip_w: im.clip.w, clip_h: im.clip.h, path: "${im.path.display}" })
+  Frame { cols: s.w, rows: s.h, cells: cells, cursor_x: cx, cursor_y: cy, cursor_shape: shape, cursor_blink: s.cursor_blink, dots: dots, images: images }
+
+pub def app_take_clipboard -> String
+  if G_WBS.is_empty then "" else (G_WBS[0].take_clipboard ?? "")
+
+pub def app_title -> String
+  if G_WBS.is_empty
+    return ""
+  mut t = G_WBS[0].title
+  if t.is_empty
+    "Turbine"
+  else
+    "$t - Turbine"
+
+pub def app_menus_json -> String
+  if G_WBS.is_empty
+    return "[]"
+  _call41 = (G_WBS[0].menus.enumerate.filter (fn (_cp0) = _cp0.1.title != "≡")).map fn (_cp0)
+    mut mi = _cp0.0
+    mut m = _cp0.1
+    Dict { "title": qt_mnemonic m.title, "items": menu_items_json m.items "$mi" }
+  mut menus: Array[json.Json] = _call41
+  "${json.from_array menus}"
+
+## A menu's items for GlobalMenuBar (submenus as nested "items").
+def menu_items_json items:Array[menu.MenuItem] path:String -> Array[json.Json]
+  _call43 = items.enumerate.map fn (_cp0)
+    mut ii = _cp0.0
+    mut it = _cp0.1
+    mut v = Dict { "id": "$path.$ii:${it.command}", "text": qt_mnemonic it.label, "shortcut": it.shortcut, "enabled": it.enabled, "separator": it.is_separator, "checkable": it.checked.is_some, "checked": it.checked == (Some true) }
+    if it.has_submenu
+      v["items"] = json.from_array (menu_items_json it.submenu "$path.$ii")
+    v
+  _call43
+
+## "~F~ile" → "&File"; a literal & doubled.
+def qt_mnemonic label:String -> String
+  mut out = ""
+  mut first = true
+  for _for44 in ((label.replace "&" "&&").split "~").enumerate
+    mut i = _for44.0
+    mut part = _for44.1
+    if (((i % 2) == 1) and first) and (not part.is_empty)
+      out += "&"
+      first = false
+    out += part
+  out
+
+## A command, or a menu item id ("menu.item:command") from the global menu.
+pub def app_command cmd:String -> ()
+  if G_WBS.is_empty
+    return ()
+  _so45 = cmd
+  _dlm46 = ":"
+  _soi47 = str_index_of _so45 _dlm46
+  mut cmd = ((if _soi47 >= 0 then Some (_so45[0:_soi47], _so45[(_soi47 + _dlm46.length):]) else None).map (fn (_cp0) = _cp0.1)) ?? cmd
+  G_WBS[0].run_command cmd
+

@@ -1,0 +1,151 @@
+## Auto-ported from statusbar.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import theme
+from geom import Point
+from geom import Rect
+from surface import Canvas
+from theme import Theme
+from theme import vga
+from turbine_text.unicode import str_width
+
+@derive(Debug)
+pub struct StatusItem
+  key: String
+  label: String
+  command: String
+
+impl StatusItem
+  pub def new key:String label:String command:String -> StatusItem
+    StatusItem { key: key, label: label, command: command }
+
+
+@derive(Debug, Default)
+pub struct StatusBar
+  items: Array[StatusItem]
+  ## Shown on the right (cursor position, encoding, ...).
+  info: String
+  ## When set, replaces the key hints (messages, agent activity).
+  message: Option[String]
+  ## QBasic/Edit form: hints as `<F1=Help>`, the info after a `│`.
+  dos: bool
+  ## VB-DOS form: `F1=Help │ F2=Save │ …`.
+  rules: bool
+  ## The bar's width (for hits).
+  width_hint: i32
+  ## VS Code's status items instead of the key hints: (text, command,
+  ## tooltip) at the left (branch, problems) and right (position, file).
+  left: Array[(String, String, String)]
+  right: Array[(String, String, String)]
+
+impl StatusBar
+  pub def default -> StatusBar
+    StatusBar
+      items: []
+      info: ""
+      message: None
+      dos: false
+      rules: false
+      width_hint: 0
+      left: []
+      right: []
+  pub def default_val -> StatusBar = StatusBar.default
+
+impl StatusBar
+  pub def item_rects self y:i32 -> Array[Rect]
+    mut x = 1
+    _call1 = self.items.map fn (it:StatusItem)
+      mut w = (((trunc_i32 (str_width it.key)) + 1) + (trunc_i32 (str_width it.label))) + (if (self.dos and (not self.rules)) == true then 2 else 0)
+      mut r = Rect.new x y w 1
+      _ifv0 = do
+        if self.rules
+          3
+        elif self.dos
+          1
+        else
+          2
+      x += w + _ifv0
+      r
+    _call1
+
+  ## Where VS Code's items are: (place, command, tooltip, text).
+  pub def segment_rects self r:Rect -> Array[(Rect, String, String, String)]
+    mut out = []
+    if self.message.is_none
+      mut x = r.x + 1
+      for _for2 in self.left
+        mut t = _for2.0
+        mut c = _for2.1
+        mut tip = _for2.2
+        mut w = (trunc_i32 (str_width t)) + 2
+        out.push (Rect.new x r.y w 1, c, tip, t)
+        x += w + 1
+    mut x = r.right - 1
+    for _for3 in self.right.rev
+      mut t = _for3.0
+      mut c = _for3.1
+      mut tip = _for3.2
+      mut w = (trunc_i32 (str_width t)) + 2
+      x -= w
+      out.push (Rect.new x r.y w 1, c, tip, t)
+      x -= 1
+    out
+
+  pub def hit self p:Point y:i32 -> Option[String]
+    if (not self.left.is_empty) or (not self.right.is_empty)
+      _mn4 = 10000
+      _mn5 = self.width_hint
+      return ((self.segment_rects (Rect.new 0 y (if (_mn4 < _mn5) == true then _mn4 else _mn5) 1)).find (fn (s) = (s.0.contains p) and (not s.1.is_empty))).map (fn (s) = s.1)
+    if self.message.is_some
+      return None
+    (((self.item_rects y).zip self.items).find (fn (_cp0) = _cp0.0.contains p)).map (fn (_cp0) = _cp0.1.command)
+
+  pub def draw self inout c:Canvas theme:Theme r:Rect -> ()
+    mut s = theme.scheme
+    c.fill r " " s.status
+    if (not self.left.is_empty) or (not self.right.is_empty)
+      if let Some(_ifb6) = self.message
+        mut m = _ifb6
+        mut right_w: i32 = (self.right.map (fn (x:(String, String, String)) = (trunc_i32 (str_width x.0)) + 3)).sum
+        _mx7 = (r.w - right_w) - 1
+        _mx8 = 0
+        (c.sub (Rect.new r.x r.y (if (_mx7 > _mx8) == true then _mx7 else _mx8) 1)).r_print (r.x + 1) r.y m s.status
+      mut segs = self.segment_rects r
+      mut n_left = if (self.message.is_none) == true then self.left.length else 0
+      for _for9 in segs.enumerate
+        mut i = _for9.0
+        mut sr = (_for9.1).0
+        mut t = (_for9.1).3
+        c.r_print (sr.x + 1) sr.y t s.status
+        if self.dos and (i >= n_left)
+          c.r_print (sr.x - 1) sr.y "│" (s.status.fg vga.BLACK)
+      return ()
+    mut w = (trunc_i32 (str_width self.info)) + (if (self.dos) == true then 2 else 0)
+    _mx10 = (r.w - w) - 2
+    _mx11 = 0
+    mut left = Rect.new r.x r.y (if (_mx10 > _mx11) == true then _mx10 else _mx11) 1
+    mut lc = c.sub left
+    if let Some(_ifb12) = self.message
+      mut m = _ifb12
+      lc.r_print (r.x + 1) r.y m s.status
+    else
+      for _for13 in self.items.zip (self.item_rects r.y)
+        mut it = _for13.0
+        mut ir = _for13.1
+        if ir.right > left.right
+          break
+        if self.rules
+          mut x = lc.r_print ir.x ir.y "${it.key}=${it.label}" s.status
+          lc.r_print (x + 1) ir.y "│" s.status
+        elif self.dos
+          lc.r_print ir.x ir.y "<${it.key}=${it.label}>" s.status
+        else
+          mut x = lc.r_print ir.x ir.y it.key s.status_key
+          lc.r_print (x + 1) ir.y it.label s.status
+    if w > 0
+      if self.dos
+        mut x = (r.right - w) - 1
+        c.r_print x r.y "│" (s.status.fg vga.BLACK)
+        c.r_print (x + 2) r.y self.info s.status
+      else
+        c.r_print ((r.right - w) - 1) r.y self.info s.status
+
+

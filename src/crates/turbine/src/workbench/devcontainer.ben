@@ -1,0 +1,188 @@
+## Auto-ported from devcontainer.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import json
+import fs
+import env
+import path
+import log
+import turbine_services.dap
+import turbine_host
+from turbine_host.container import DevContainer
+import turbine_ui as ui
+from turbine_text.compat import _ben_arr_take_str, _ben_utf8_chars
+
+## The project's devcontainer.json, if it has one.
+pub def config_file root:Path -> Option[Path]
+  [root.join ".devcontainer/devcontainer.json", root.join ".devcontainer.json"].find (fn (p) = p.is_file)
+
+def _str_pairs x:json.Json -> Array[(String, String)]
+  mut out: Array[(String, String)] = []
+  if let Some(o) = x.as_object
+    for k in o.keys
+      v = o[k]
+      out.push (k, v.as_str ?? "$v")
+  out
+
+def _cmd_str x:json.Json -> Option[String]
+  if let Some(c) = x.as_str
+    return Some c
+  if let Some(a) = x.as_array
+    return Some (((a.filter_map (fn (w:json.Json) = w.as_str)).map turbine_host.quote).join " ")
+  if let Some(o) = x.as_object
+    return Some ((o.values.filter_map (fn (c:json.Json) = c.as_str)).join " && ")
+  None
+
+## devcontainer.json read (JSON with comments): what Turbine follows of it,
+## and what it leaves out (said, not failed on).
+pub def read_config file:Path text:String -> Result[(DevContainer, Array[String]), String]
+  mut v: json.Json = ((json.try_parse (turbine_services.dap.strip_jsonc text)).map_err (fn (e) = "${file.display}: $e"))?
+  mut dir = (Some (file.parent)) ?? (Path "/")
+  mut build = v["build"]
+  mut dockerfile = (build["dockerfile"].as_str.or_else (fn () = v["dockerFile"].as_str)).map (fn (d:String) = dir.join d)
+  mut context = ((build["context"].as_str.or_else (fn () = v["context"].as_str)).map (fn (c:String) = dir.join c)).or_else (fn () = dockerfile.map (fn (_) = dir.to_path_buf))
+  mut mounts: Array[String] = []
+  for m in v["mounts"].as_array.flatten
+    if let Some(ms) = m.as_str
+      mounts.push ms
+    elif let Some(o) = m.as_object
+      mut kvs: Array[String] = []
+      for k in o.keys
+        mv = o[k]
+        kvs.push "$k=${mv.as_str ?? ""}"
+      mounts.push (kvs.join ",")
+  mut env: Array[(String, String)] = _str_pairs v["containerEnv"]
+  env.extend (_str_pairs v["remoteEnv"])
+  mut cfg = DevContainer
+    name: v["name"].as_str ?? ""
+    image: v["image"].as_str
+    dockerfile: dockerfile
+    context: context
+    build_args: _str_pairs build["args"]
+    run_args: v["runArgs"].as_array.flatten.filter_map (fn (a:json.Json) = a.as_str)
+    env: env
+    mounts: mounts
+    user: v["remoteUser"].as_str.or_else (fn () = v["containerUser"].as_str)
+    post_create: (_cmd_str v["postCreateCommand"]).or_else (fn () = _cmd_str v["onCreateCommand"])
+    post_start: _cmd_str v["postStartCommand"]
+  if cfg.image.is_none and cfg.dockerfile.is_none
+    return Err (if (v["dockerComposeFile"].is_null) == true then "it gives no image or Dockerfile" else "Docker Compose dev containers aren't supported yet")
+  mut left_out: Array[String] = []
+  if v["features"].as_object.is_some_and (fn (f:Map[String, json.Json]) = not f.is_empty)
+    left_out.push "features"
+  if not v["forwardPorts"].is_null
+    left_out.push "forwardPorts (the container shares this machine's network)"
+  Ok (cfg, left_out)
+
+## A project's dev container, as Turbine reads it.
+pub def read_devcontainer root:Path -> Result[DevContainer, String]
+  _opt51 = config_file root
+  mut file = (if (_opt51.is_some) == true then Ok (_opt51.unwrap) else Err "${root.display} has no .devcontainer/devcontainer.json")?
+  mut text = ((fs.read_text file))?
+  (read_config file text).map (fn (_cp0) = _cp0.0)
+
+## A starting point for a project without one.
+const TEMPLATE: String = "// The project's dev container (VS Code's format): Turbine's File > Reopen\n// in Container opens the project in it. https://containers.dev\n{\n    \"name\": \"{name}\",\n    \"image\": \"mcr.microsoft.com/devcontainers/base:debian\",\n    // Or build your own: \"build\": { \"dockerfile\": \"Dockerfile\" },\n    // \"postCreateCommand\": \"sudo apt-get update && sudo apt-get install -y ripgrep\",\n    \"remoteUser\": \"vscode\"\n}\n"
+
+def _container_start_worker r:Path ptx:Channel[String] rebuild:bool -> Result[turbine_host.Host, String]
+  _opt52 = config_file r
+  mut file = (if (_opt52.is_some) == true then Ok (_opt52.unwrap) else Err "${r.display} has no .devcontainer/devcontainer.json")?
+  mut text = (fs.read_text file)?
+  mut (cfg, left_out) = ((read_config file text).map_err (fn (_e) = "$_e"))?
+  if not left_out.is_empty
+    _fmt53 = left_out.join ", "
+    _ = ptx.send "(Not followed yet: $_fmt53.)"
+  p = ptx
+  turbine_host.Host.start_container r cfg rebuild fn (l)
+    _ = p.send "$l"
+    ()
+impl Workbench
+  ## Start a dev container for a project (a window's argument), in the
+  ## background; the window waits on it as on a host.
+  pub def container_connect inout self root:Path rebuild:bool files:Array[Path] -> ()
+    mut label = (root.file_name) ?? ""
+    turbine_host.set_current (turbine_host.Host.container_offline root label)
+    _ch_dc1 = make_chan[Result[turbine_host.Host, String]] 0
+    tx = _ch_dc1
+    rx = _ch_dc1
+    _ch_dc2 = make_chan[String] 0
+    ptx = _ch_dc2
+    prx = _ch_dc2
+    r = root
+    rebuild_c = rebuild
+    _sp55 = fn ()
+      res = _container_start_worker r ptx rebuild_c
+      _ = tx.send res
+      ()
+    spawn _sp55
+    self.remote.start_container label root files rx prx
+    self.say "Starting the dev container for $label…"
+
+  ## Docker's words while the container starts: in Output, the last in
+  ## the status bar.
+  pub def container_progress inout self lines:Array[String] -> ()
+    if lines.is_empty
+      return ()
+    mut text: String = (lines.map (fn (l:String) = "$l\n")).string.join ""
+    self.append_output text
+    if let Some(_ifb56) = lines.last
+      mut l = _ifb56
+      _fmt57 = (_ben_arr_take_str (_ben_utf8_chars l) (100 as i64)).string.join ""
+      self.message = Some ("Dev container: $_fmt57", os_monotonic_ms ())
+
+  pub def devcontainer_command inout self cmd:String -> bool
+    match cmd
+      "remote.reopen_in_container" ->
+        mut root = self.shell.explorer.root
+        if not turbine_host.current.is_local
+          self.say "This window isn't on this machine: Reopen Locally first"
+        elif (config_file root).is_some
+          self.open_window_with ["devcontainer://${root.display}"]
+        else
+          mut d = ((Dialog.new "remote_devcontainer_add" "Reopen in Container").body ((ui.label "${root.display} has no dev container yet. Add .devcontainer/devcontainer.json (a Debian image to start from; change it to suit)?").chars 60)).buttons [ui.button "add" "~A~dd and Open It" true, ui.button "cancel" "Cancel" false]
+          self.dialog = Some d
+      "remote.rebuild_container" ->
+        _m58 = (turbine_host.current, self.remote.container_root)
+        mut _mf59 = false
+        if not _mf59
+          match _m58.0
+            turbine_host.Host.Container(_) ->
+              if (_m58.1.is_some)
+                mut root = (_m58.1.unwrap)
+                _mf59 = true
+                self.lsp.clear
+                for _w in self.windows
+                  mut w = _w
+                  w.lsp_key = None
+                  w.lsp_sent = None
+                self.container_connect root true []
+            _ -> ()
+        if not _mf59
+          _mf59 = true
+          self.say "This window isn't in a dev container"
+      "remote.reopen_locally" ->
+        mut root = self.shell.explorer.root
+        self.open_window_with ["${root.display}"]
+      _ ->
+        return false
+    true
+
+  ## Add a dev container to the project and open it to edit.
+  pub def devcontainer_add inout self -> ()
+    mut root = self.shell.explorer.root
+    mut f = root.join ".devcontainer/devcontainer.json"
+    mut name = (root.file_name) ?? ""
+    mut r = (fs.mkdir_p (Some (f.parent)).unwrap).and_then (fn (_) = fs.write_text f (TEMPLATE.replace "{name}" name))
+    mut _mf60 = false
+    if not _mf60
+      if ((r.is_ok) and ((r.unwrap) == ()))
+        _mf60 = true
+        self.open_path f
+        self.say "Added .devcontainer/devcontainer.json: edit it, then File > Reopen in Container"
+    if not _mf60
+      match r
+        Err(e) ->
+          _mf60 = true
+          self.say "Can't add it: $e"
+        _ -> ()
+
+

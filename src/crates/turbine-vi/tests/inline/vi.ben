@@ -1,0 +1,157 @@
+## Auto-ported from vi.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import crossterm
+import ex
+from ex import Completion
+from ex import Ex
+from text import Indent
+from text import Text
+from crossterm import KeyCode
+from crossterm import KeyEvent
+from crossterm import KeyEventKind
+from crossterm import KeyModifiers
+from text import IndentMode
+from ex import ExAction
+import turbine_vi.vi
+
+@test
+def test_delete_word_and_change -> ()
+  ((ed "|foo bar baz").k "dw").is "|bar baz"
+  ((ed "foo b|ar baz").k "ciwX<esc>").is "foo |X baz"
+  ((ed "one two |three").k "db").is "one |three"
+  ((ed "a(b|, c)d").k "da(").is "a|d"
+  ((ed "x = \"he|llo\" y").k "ci\"bye<esc>").is "x = \"by|e\" y"
+  ((ed "foo |bar").k "cwqux<esc>").is "foo qu|x"
+
+test "delete_word_and_change"
+  test_delete_word_and_change
+
+@test
+def test_lines_and_registers -> ()
+  ((ed "1\n|2\n3\n4").k "d2j").is "|1"
+  ((ed "|a\nb").k "yyp").is "a\n|a\nb"
+  ((ed "|a\nb").k "\"xyyj\"xP").is "a\n|a\nb"
+  ((ed "|ab").k "xp").is "b|a"
+  ((ed "a\n|b\nc").k "ddP").is "a\n|b\nc"
+
+test "lines_and_registers"
+  test_lines_and_registers
+
+@test
+def test_counts_and_dot -> ()
+  ((ed "|a b c d e").k "2dw").is "|c d e"
+  ((ed "|a b c d e").k "dw..").is "|d e"
+  ((ed "|x\ny\nz").k "Ahi<esc>j.").is "xhi\nyh|i\nz"
+  ((ed "|ab").k "3ix<esc>").is "xx|xab"
+  ((ed "|aaa").k "3rb").is "bb|b"
+
+test "counts_and_dot"
+  test_counts_and_dot
+
+@test
+def test_visual -> ()
+  mut e = ed "|a\nb\nc"
+  e.k "Vj>"
+  e.is "    |a\n    b\nc"
+  assert_eq e.vi.visual None
+  ((ed "|hello world").k "vey").is "|hello world"
+  mut e = ed "|hello world"
+  e.k "ve"
+  assert_eq e.vi.mode_name "VISUAL"
+  assert_eq e.t.selection (Some (0, 5))
+  (e.k "d").is "| world"
+  mut e = ed "|abc\ndef\nghi"
+  e.k "<C-v>jl"
+  assert_eq (e.vi.block_ranges e.t) [(0, 2), (4, 6)]
+  (e.k "d").is "|c\nf\nghi"
+  ((ed "|ab\ncd").k "<C-v>jIX<esc>").is "|Xab\nXcd"
+
+test "visual"
+  test_visual
+
+@test
+def test_undo_redo -> ()
+  mut e = ed "|one two"
+  (e.k "dwdw").is "|"
+  (e.k "u").is "|two"
+  (e.k "u").is "|one two"
+  (e.k "<C-r>").is "|two"
+  mut e = ed "|x"
+  (e.k "ofoo<esc>u").is "|x"
+  e.k "u"
+  assert_eq e.last (ViOut.Message "Already at oldest change" false)
+
+test "undo_redo"
+  test_undo_redo
+
+@test
+def test_history_edges_and_motions -> ()
+  mut e = ed "a\n|b"
+  e.k "j"
+  assert_eq e.last (ViOut.HistoryStep 1)
+  e.k "kk"
+  assert_eq e.last (ViOut.HistoryStep -1)
+  ((ed "ab|cdef").k "\$").is "abcde|f"
+  ((ed "abc d|ef").k "0").is "|abc def"
+  ((ed "|a(b)c").k "%").is "a(b|)c"
+  ((ed "|abcabc").k "2fc").is "abcab|c"
+  ((ed "|a1 a2 a1").k "*").is "a1 a2 |a1"
+  ((ed "|x 9 y").k "<C-a>").is "x 1|0 y"
+  mut e = ed "|x"
+  e.k "3:"
+  assert_eq e.last (ViOut.OpenCmdLine ":" ".,.+2")
+  mut e = ed "|x"
+  e.k "i"
+  mut ev = KeyEvent { code: KeyCode.Char "k", modifiers: KeyModifiers.CONTROL, kind: KeyEventKind.Press }
+  assert_eq (e.vi.key ev e.t e.ind e.ex) ViOut.None
+
+test "history_edges_and_motions"
+  test_history_edges_and_motions
+
+@test
+def test_surround_and_text_objects -> ()
+  ((ed "|word here").k "ysiw)").is "|(word) here"
+  ((ed "'a|b'").k "cs'\"").is "|\"ab\""
+  ((ed "(a|b)").k "ds(").is "|ab"
+  ((ed "<b>x|y</b>").k "dit").is "<b>|</b>"
+  ((ed "a |b c").k "daw").is "a |c"
+
+test "surround_and_text_objects"
+  test_surround_and_text_objects
+
+@test
+def test_command_line -> ()
+  mut e = ed "|a a\na"
+  mut cmd = CmdLine.new
+  e.k ":"
+  assert (cmd.apply e.last e.ex)
+  for c in _ben_utf8_chars "%s/a/b/g"
+    cmd.key (KeyEvent { code: KeyCode.Char c, modifiers: KeyModifiers.NONE, kind: KeyEventKind.Press }) e.t e.ind e.vi e.ex
+  mut o = cmd.key (KeyEvent { code: KeyCode.Enter, modifiers: KeyModifiers.NONE, kind: KeyEventKind.Press }) e.t e.ind e.vi e.ex
+  assert_eq o ViOut.Handled
+  assert_eq e.t.text "b b\nb"
+  assert (not cmd.is_open)
+  e.k "u"
+  assert_eq e.t.text "a a\na"
+  cmd.open ":" "" e.ex
+  cmd.key (KeyEvent { code: KeyCode.Char "n", modifiers: KeyModifiers.NONE, kind: KeyEventKind.Press }) e.t e.ind e.vi e.ex
+  assert (cmd.choices.any (fn (c:(String, String)) = c.0.starts_with "normal"))
+  cmd.open ":" "%norm Ax" e.ex
+  cmd.key (KeyEvent { code: KeyCode.Enter, modifiers: KeyModifiers.NONE, kind: KeyEventKind.Press }) e.t e.ind e.vi e.ex
+  assert_eq e.t.text "a ax\nax"
+  assert e.vi.normal
+  cmd.open ":" "w" e.ex
+  mut o = cmd.key (KeyEvent { code: KeyCode.Enter, modifiers: KeyModifiers.NONE, kind: KeyEventKind.Press }) e.t e.ind e.vi e.ex
+  assert_eq o (ViOut.Actions [ExAction.Write "" false])
+  mut e = ed "|x\ny\nz"
+  e.k "Vj:"
+  assert_eq e.last (ViOut.OpenCmdLine ":" "'<,'>")
+  cmd.apply e.last e.ex
+  for c in _ben_utf8_chars "s/\$/!/"
+    cmd.key (KeyEvent { code: KeyCode.Char c, modifiers: KeyModifiers.NONE, kind: KeyEventKind.Press }) e.t e.ind e.vi e.ex
+  cmd.key (KeyEvent { code: KeyCode.Enter, modifiers: KeyModifiers.NONE, kind: KeyEventKind.Press }) e.t e.ind e.vi e.ex
+  assert_eq e.t.text "x!\ny!\nz"
+
+test "command_line"
+  test_command_line
+

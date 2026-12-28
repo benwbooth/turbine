@@ -1,0 +1,229 @@
+## Auto-ported from multi.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+from event import Key
+from event import KeyEvent
+from event import Mods
+from turbine_ui.editor import _is_word_ch
+from turbine_text.compat import _ben_utf8_chars
+
+impl EditorView
+  ## Every cursor, the main one first: (cursor, anchor).
+  pub def all_cursors self -> Array[(i64, Option[i64])]
+    mut v = [(self.cursor, self.anchor)]
+    v.extend self.cursors
+    v
+
+  ## Keys, at every cursor when there are several.
+  pub def handle_key inout self ev:KeyEvent inout clipboard:String -> bool
+    self.stop_glide
+    if ev.kind == KeyKind.Release
+      return false
+    mut m = ev.mods
+    if self.snippet_key ev
+      return true
+    mut _sc1 = ((m.ctrl and m.alt) and (not m.shift))
+    if _sc1
+      _ms0 = ev.key
+      _sc1 = ((_ms0 == Key.Up) or (_ms0 == Key.Down))
+    if (_sc1 and true)
+      self.add_cursor_line (ev.key == Key.Down)
+      return true
+    mut _sc6 = ((m.ctrl and m.shift) and (not m.alt))
+    if _sc6
+      _ms2 = ev.key
+      mut _mm4 = false
+      if not _mm4
+        match _ms2
+          Key.Char(_vp5) ->
+            if ((_vp5 == "l") or (_vp5 == "L"))
+              _mm4 = true
+          _ -> ()
+      _sc6 = _mm4
+    if (_sc6 and true)
+      return self.select_all_occurrences
+    if ((ev.is_ctrl "d") and (not m.shift)) and (not m.alt)
+      self.add_next_match
+      return true
+    mut _sc8 = (((self.column_mode and m.shift) and (not m.ctrl)) and (not m.alt))
+    if _sc8
+      _ms7 = ev.key
+      _sc8 = ((_ms7 == Key.Up) or (_ms7 == Key.Down))
+    if (_sc8 and true)
+      self.add_cursor_line (ev.key == Key.Down)
+      mut col = ((self.anchor.map (fn (a) = self.doc.rope.char_to_line a)).map (fn (l) = self.anchor.unwrap - (self.doc.rope.line_to_char l))) ?? 0
+      for _ci in 0..self.cursors.length
+        mut c = self.cursors[_ci]
+        if c.1.is_none
+          mut l = self.doc.rope.char_to_line c.0
+          mut start = self.doc.rope.line_to_char l
+          mut len = (_ben_utf8_chars (self.doc.line l)).length
+          c.1 = Some (start + (if (col < len) == true then col else len))
+          self.cursors[_ci] = c
+      return true
+    if self.cursors.is_empty
+      return self.handle_key_one ev clipboard
+    if ev.key == Key.Esc
+      self.cursors.clear
+      return true
+    if (ev.is_ctrl "c") or (ev.is_ctrl "x")
+      mut all = self.all_cursors
+      all.sort_by_key (fn (c) = c.0)
+      _call9 = all.map fn (_cp0)
+        mut c = _cp0.0
+        mut a = _cp0.1
+        _lo = (a.map (fn (av) = if av < c then av else c)) ?? 0
+        _hi = (a.map (fn (av) = if av > c then av else c)) ?? 0
+        (a.map (fn (_av) = "${self.doc.rope.slice_range _lo _hi}")) ?? ""
+      mut texts: Array[String] = _call9
+      if texts.any (fn (t:String) = not t.is_empty)
+        clipboard = texts.join "\n"
+      if ev.is_ctrl "c"
+        return true
+    if ((ev.is_ctrl "a") or (ev.is_ctrl "z")) or (ev.is_ctrl "y")
+      self.cursors.clear
+      return self.handle_key_one ev clipboard
+    mut paste_lines: Option[Array[String]] = if (((ev.is_ctrl "v") and ((str_lines clipboard).length == (self.cursors.length + 1)))) == true then Some ((str_lines clipboard)) else None
+    mut all = self.all_cursors
+    mut main = all[0]
+    all.sort_by_key (fn (c) = -c.0)
+    mut done: Array[(i64, Option[i64], bool)] = []
+    mut used = false
+    self.doc.break_undo_group
+    for _for11 in all.enumerate
+      mut k = _for11.0
+      mut c = (_for11.1).0
+      mut a = (_for11.1).1
+      self.cursor = c
+      self.anchor = a
+      mut before = self.doc.rope.len_chars
+      mut edit_at = a.map_or c (fn (a) = if (a < c) == true then a else c)
+      _mv12 = do
+        match paste_lines
+          Some(lines) ->
+            mut lines = lines
+            lines[(all.length - 1) - k]
+          None -> clipboard
+      mut clip = _mv12
+      used = (used | (self.handle_key_one ev clip))
+      mut delta = (trunc_i64 self.doc.rope.len_chars) - (trunc_i64 before)
+      if delta != 0
+        for _di in 0..done.length
+          mut d = done[_di]
+          _tmp17 = fn (x:i64)
+            if x >= edit_at
+              _mx15 = (trunc_i64 x) + delta
+              _mx16 = 0
+              trunc_i64 (if (_mx15 > _mx16) == true then _mx15 else _mx16)
+            else
+              x
+          mut shift = _tmp17
+          _ca22 = do
+            mut x: i64 = d.0
+            if x >= edit_at
+              _mx20 = (trunc_i64 x) + delta
+              _mx21 = 0
+              trunc_i64 (if (_mx20 > _mx21) == true then _mx20 else _mx21)
+            else
+              x
+          d.0 = _ca22
+          d.1 = d.1.map shift
+          done[_di] = d
+      done.push (self.cursor, self.anchor, (c, a) == main)
+    self.doc.break_undo_group
+    mut i = (done.position (fn (d) = d.2)) ?? 0
+    mut (c, a, _) = done.remove i
+    self.cursor = c
+    self.anchor = a
+    mut rest: Array[(i64, Option[i64])] = (done.map (fn (_cp0) = (_cp0.0, _cp0.1))).filter (fn (_cp0) = _cp0.0 != c)
+    rest.sort_by_key (fn (r) = r.0)
+    mut uniq: Array[(i64, Option[i64])] = []
+    for r in rest
+      if uniq.is_empty or (uniq[-1].0 != r.0)
+        uniq.push r
+    self.cursors = uniq
+    used
+
+  ## A cursor on the line above the topmost (or below the bottommost),
+  ## in the same column.
+  pub def add_cursor_line inout self down:bool -> ()
+    mut all = self.all_cursors
+    _ifv23 = do
+      if (down and true)
+        (all.map (fn (c) = c.0)).max
+      else
+        (all.map (fn (c) = c.0)).min
+    mut edge = _ifv23 ?? self.cursor
+    mut line = self.doc.rope.char_to_line edge
+    mut col = self.cursor_line_col.1
+    mut to = if (down) == true then (line + 1) else (line - 1)
+    if to >= self.doc.len_lines
+      return ()
+    mut byte = self.byte_at_col to col
+    mut ch = self.doc.line_byte_to_char to byte
+    if not (all.any (fn (c) = c.0 == ch))
+      self.cursors.push (ch, None)
+
+  ## Ctrl+D: the word at the cursor selected; again, its next match
+  ## gets a cursor (and selection) of its own.
+  pub def add_next_match inout self -> ()
+    _le24 = self.selection
+    if _le24.is_none
+      mut r = self.doc.rope
+      mut (s, e) = (self.cursor, self.cursor)
+      while true
+        mut _sc26 = (s > 0)
+        if _sc26
+          _ca25 = do
+            mut c: String = r.char (s - 1)
+            _is_word_ch c
+          _sc26 = _ca25
+        if not (_sc26)
+          break
+        s -= 1
+      while true
+        mut _sc28 = (e < r.len_chars)
+        if _sc28
+          _ca27 = do
+            mut c: String = r.char e
+            _is_word_ch c
+          _sc28 = _ca27
+        if not (_sc28)
+          break
+        e += 1
+      if e > s
+        self.anchor = Some s
+        self.cursor = e
+      return ()
+    mut a = ((_le24.unwrap)).0
+    mut b = ((_le24.unwrap)).1
+    mut needle: String = "${self.doc.rope.slice_range a b}"
+    mut text = "${self.doc.rope}"
+    mut last = (self.all_cursors.map (fn (c) = c.0)).max ?? b
+    mut r_from = self.doc.rope.char_to_byte last
+    mut taken: Array[i64] = self.all_cursors.map (fn (c) = c.0)
+    mut hit: Option[i64] = None
+    _h1 = string.index_of text[r_from:] needle
+    if _h1 >= 0
+      hit = Some (_h1 + r_from)
+    else
+      _h2 = string.index_of text[:r_from] needle
+      if _h2 >= 0
+        hit = Some _h2
+    if let Some(_ifb29) = hit
+      mut byte = _ifb29
+      mut s = self.doc.rope.byte_to_char byte
+      mut e = s + (_ben_utf8_chars needle).length
+      if not (taken.contains e)
+        self.cursors.push (e, Some s)
+
+  ## Whether a char is in one of the other cursors' selections.
+  pub def in_extra_selection self ch:i64 -> bool
+    self.cursors.any fn (_cp0)
+      mut c = _cp0.0
+      mut a = _cp0.1
+      a.is_some_and (fn (a) = (ch >= (if (a < c) == true then a else c)) and (ch < (if (a > c) == true then a else c)))
+
+
+def key inout ed:EditorView k:Key m:Mods -> ()
+  mut clip = ""
+  ed.handle_key (KeyEvent.new k m) clip
+

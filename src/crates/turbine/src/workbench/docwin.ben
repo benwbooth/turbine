@@ -1,0 +1,361 @@
+## Auto-ported from docwin.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import process
+import preview
+import turbine_services.dos
+import turbine_services.mandoc
+import turbine_services.guides
+from turbine_text.compat import _ben_arr_take_str, _ben_is_alnum, _ben_trim_end_matches, _ben_trim_start_matches, _ben_utf8_chars
+
+pub struct DocPage
+  ## Where it came from (None: the hover itself).
+  url: Option[String]
+  md: String
+  title: String
+  ## The line it was scrolled to when left.
+  line: i64
+
+@derive(Default)
+pub struct DocNav
+  pages: Array[DocPage]
+  at: i64
+
+impl DocNav
+  pub def default -> DocNav
+    DocNav
+      pages: []
+      at: 0
+  pub def default_val -> DocNav = DocNav.default
+
+@derive(Default)
+pub struct DocWins
+  nav: Dict[u32, DocNav]
+  ## A page being fetched: (window, address, the answer).
+  loading: Option[(u32, String, Channel[Result[String, String]])]
+
+impl DocWins
+  pub def default -> DocWins
+    DocWins
+      nav: Dict {}
+      loading: None
+  pub def default_val -> DocWins = DocWins.default
+
+impl DocWins
+  pub def busy self -> bool
+    self.loading.is_some
+
+
+## A hover's name for its window: the item it's about (from its code:
+## `pub struct PathBuf {` is PathBuf), else its first line.
+pub def hover_title md:String -> String
+  if let Some(_ifb0) = (((str_lines md).next.filter (fn (l:String) = l.starts_with "### ")).and_then (fn (l:String) = (l.split "`").nth 1)).filter (fn (n) = not n.is_empty)
+    mut name = _ifb0
+    return "$name"
+  mut KEYWORDS: Array[String] = ["fn", "struct", "enum", "trait", "type", "union", "mod", "let", "static", "const", "macro_rules!", "class", "def", "interface", "function", "var", "func", "impl"]
+  mut in_code = false
+  mut first_code: Option[String] = None
+  for l in str_lines md
+    mut t = l.trim
+    if t.starts_with "```"
+      in_code = not in_code
+      continue
+    if (not in_code) or t.is_empty
+      continue
+    first_code.get_or_insert_with (fn () = t)
+    mut words = (t.split (fn (c:String) = ((((c.is_whitespace or (c == "(")) or (c == "<")) or (c == ":")) or (c == "{")) or (c == "="))).filter (fn (w) = not w.is_empty)
+    while let Some(w) = words.next
+      if (w.starts_with "pub") or ((w == "async") or (w == "unsafe") or (w == "extern") or (w == "export") or (w == "default") or (w == "mut"))
+        continue
+      if KEYWORDS.contains w
+        if let Some(_ifb1) = words.next
+          mut name = _ifb1
+          mut cs = _ben_utf8_chars name
+          mut s_i: i64 = 0
+          while s_i < cs.length and (not (_ben_is_alnum cs[s_i])) and (cs[s_i] != "_")
+            s_i += 1
+          mut e_i: i64 = cs.length
+          while e_i > s_i and (not (_ben_is_alnum cs[e_i - 1])) and (cs[e_i - 1] != "_")
+            e_i -= 1
+          return cs[s_i:e_i].string.join ""
+      break
+  _call3 = first_code.or_else fn ()
+    (((str_lines md).map (fn (_s) = _s.trim)).find (fn (l) = not l.is_empty))
+  _opt4 = _call3.map (fn (s:String) = (_ben_arr_take_str (_ben_utf8_chars s) (40 as i64)).string.join "")
+  _opt4 ?? "Hover"
+
+## A fetched page's title: its first heading, else its address's last part.
+def page_title md:String url:String -> String
+  _call7 = (str_lines md).find_map fn (l:String)
+    _sp5 = l
+    _pfx6 = "# "
+    if (_sp5.starts_with _pfx6) == true then Some _sp5[_pfx6.length:] else None
+  _opt8 = _call7.map (fn (t) = t.trim)
+  (_ben_arr_take_str (_ben_utf8_chars (_opt8 ?? (((_ben_trim_end_matches ((url.split "#").next ?? url) "/").rsplit "/").next ?? url))) (40 as i64)).string.join ""
+
+impl Workbench
+  ## A tip as a window near where it was (`near`): its page, the box's
+  ## buttons, room to read.
+  pub def open_doc_window inout self title:String md:String near:Rect -> ()
+    mut lang = (self.windows.last.filter (fn (w) = w.special.is_none)).and_then (fn (w) = w.lang)
+    self.show_rendered title md None
+    mut d = self.desktop
+    _le9 = self.windows.last_mut
+    if _le9.is_none
+      return ()
+    mut w = (_le9.unwrap)
+    mut id = w.win.id
+    w.win.title = title
+    w.win.closable = true
+    _mx10 = near.w + 4
+    _mx11 = 60
+    _mn12 = if (_mx10 > _mx11) == true then _mx10 else _mx11
+    _mn13 = d.w
+    _mx14 = near.h + 6
+    _mx15 = 16
+    _mn16 = if (_mx14 > _mx15) == true then _mx14 else _mx15
+    _mn17 = d.h
+    mut (ww, hh) = (if (_mn12 < _mn13) == true then _mn12 else _mn13, if (_mn16 < _mn17) == true then _mn16 else _mn17)
+    _mx18 = d.right - ww
+    _mx19 = d.x
+    _cl20 = near.x - 1
+    mut x = if (_cl20 < d.x) == true then d.x else (if (_cl20 > (if (_mx18 > _mx19) == true then _mx18 else _mx19)) == true then (if (_mx18 > _mx19) == true then _mx18 else _mx19) else _cl20)
+    _mx21 = d.bottom - hh
+    _mx22 = d.y
+    _cl23 = near.y - 1
+    mut y = if (_cl23 < d.y) == true then d.y else (if (_cl23 > (if (_mx21 > _mx22) == true then _mx21 else _mx22)) == true then (if (_mx21 > _mx22) == true then _mx21 else _mx22) else _cl23)
+    if w.win.zoomed
+      w.win.toggle_zoom d
+    w.win.rect = Rect.new x y ww hh
+    self.docwins.nav.insert id (DocNav { pages: [DocPage { url: None, md: md, title: title, line: 0 }], at: 0 })
+    mut kind = self.docwin_kind id
+    if let Some(_ifb24) = self.preview.previews.get_mut id
+      mut p = _ifb24
+      p.kind = kind
+      p.lang = lang
+    if let Some(_ifb25) = self.windows.find (fn (w) = w.win.id == id)
+      mut w = _ifb25
+      w.ed.help_look = false
+      w.ed.tip_look = true
+
+  ## A tooltip made a window: a popup as Eclipse's focused hover, not an
+  ## editor - no tab, not in Open Editors or the session; Esc or a click
+  ## anywhere else closes it.
+  pub def is_tip_window self id:u32 -> bool
+    self.docwins.nav.contains_key id
+
+  ## Close the tooltips' popups (but `keep`).
+  pub def close_tip_windows inout self keep:Option[u32] -> ()
+    mut ids: Array[u32] = (self.windows.map (fn (w) = w.win.id)).filter (fn (id) = (self.is_tip_window id) and ((Some id) != keep))
+    if ids.is_empty
+      return ()
+    self.windows.retain (fn (w) = not (ids.contains w.win.id))
+    for id in ids
+      self.docwins.nav.remove id
+      self.preview.previews.remove id
+    self.renumber
+
+  ## The page's kind: Back, Forward and Browser shown only when they
+  ## can go somewhere.
+  def docwin_kind self id:u32 -> preview.PageKind
+    mut n = self.docwins.nav.get id
+    mut at = n.map_or 0 (fn (n) = n.at)
+    mut len = n.map_or 0 (fn (n) = n.pages.length)
+    mut url = (n.and_then (fn (n) = n.pages.get n.at)).is_some_and (fn (p) = p.url.is_some)
+    preview.PageKind.Doc { back: at > 0, forward: (at + 1) < len, browser: url }
+
+  ## Show the window's current page (at the line it was left at, or `jump`).
+  def doc_show inout self id:u32 jump:Option[String] -> ()
+    _le26 = (self.docwins.nav.get id).and_then (fn (n) = n.pages.get n.at)
+    if _le26.is_none
+      return ()
+    mut page = (_le26.unwrap)
+    mut (md, title, line) = (page.md, page.title, page.line)
+    mut kind = self.docwin_kind id
+    if let Some(_ifb27) = self.preview.previews.get_mut id
+      mut p = _ifb27
+      p.kind = kind
+      p.source = preview.Source.Text md
+      p.asked = None
+      p.rendered = None
+      p.back.clear
+      p.jump = Some (jump ?? "@$line")
+    if let Some(_ifb28) = self.windows.find (fn (w) = w.win.id == id)
+      mut w = _ifb28
+      w.win.title = title
+
+  ## Note where the window's page is scrolled to, for coming back.
+  def doc_remember inout self id:u32 -> ()
+    mut line = ((self.windows.find (fn (w) = w.win.id == id)).map (fn (w) = w.ed.scroll_y)) ?? 0
+    if let Some(_ifb29) = self.docwins.nav.get_mut id
+      mut n = _ifb29
+      if let Some(_ifb30) = n.pages.get_mut n.at
+        mut p = _ifb30
+        p.line = line
+
+  ## Back (-1) or Forward (1) through the window's pages.
+  pub def doc_go inout self id:u32 by:i64 -> ()
+    _le31 = self.docwins.nav.get id
+    if _le31.is_none
+      return ()
+    mut n = (_le31.unwrap)
+    mut to = (trunc_i64 n.at) + by
+    if (to < 0) or ((trunc_i64 to) >= n.pages.length)
+      self.say (if (by < 0) == true then "Nowhere to go back to" else "Nowhere to go forward to")
+      return ()
+    self.doc_remember id
+    (self.docwins.nav.get_mut id).unwrap.at = trunc_i64 to
+    self.doc_show id None
+
+  ## A link followed in a tip's window. True when it was dealt with here.
+  pub def doc_link inout self id:u32 target:String -> bool
+    _sp32 = target
+    _pfx33 = "ai:explain:"
+    _ifl34 = if (_sp32.starts_with _pfx33) == true then Some _sp32[_pfx33.length:] else None
+    if (_ifl34.is_some)
+      mut name = (_ifl34.unwrap)
+      self.ai_explain name
+      return true
+    if not (self.docwins.nav.contains_key id)
+      return false
+    mut _mf35 = false
+    if not _mf35
+      if (target == "doc:back")
+        _mf35 = true
+        self.doc_go id -1
+    if not _mf35
+      if (target == "doc:forward")
+        _mf35 = true
+        self.doc_go id 1
+    if not _mf35
+      if (target == "doc:browser")
+        _mf35 = true
+        mut n = self.docwins.nav[id]
+        _m36 = n.pages[n.at].url
+        match _m36
+          Some(u) ->
+            mut u = u
+            self.open_in_browser u
+          None ->
+            self.say "This page is the hover itself: its links open in the browser with ◄Browser› once followed"
+    if not _mf35
+      mut t = target
+      if (t.starts_with "cref:")
+        _mf35 = true
+        _ts37 = t["cref:".length:]
+        mut name = "$_ts37"
+        file_c = (self.windows.rev.find (fn (w) = (w.special.is_none and w.term.is_none) and w.dock.is_none)).and_then (fn (w) = w.ed.doc.path)
+        root_c = self.shell.explorer.root
+        _ch38 = make_chan[Result[String, String]] 0
+        tx = _ch38
+        rx = _ch38
+        n_c = name
+        _sp40 = fn ()
+          mut toolchain = file_c.and_then (fn (f) = turbine_services.dos.toolchain f root_c)
+          _opt39 = turbine_services.mandoc.summary_from n_c (turbine_services.mandoc.sources_for toolchain)
+          _ = tx.send (if (_opt39.is_some) == true then Ok (_opt39.unwrap) else Err "no reference has $n_c")
+          ()
+        spawn _sp40
+        self.docwins.loading = Some (id, "$t", rx)
+        self.say "Looking up $name…"
+    if not _mf35
+      mut t = target
+      if ((t.starts_with "http://") or (t.starts_with "https://"))
+        _mf35 = true
+        _so41 = t
+        _dlm42 = "#"
+        _soi43 = str_index_of _so41 _dlm42
+        mut (page, frag) = ((if _soi43 >= 0 then Some (_so41[0:_soi43], _so41[(_soi43 + _dlm42.length):]) else None).map (fn (_cp0) = (_cp0.0, Some _cp0.1))) ?? (t, None)
+        mut here = (self.docwins.nav.get id).and_then (fn (n) = n.pages[n.at].url)
+        _ifl44 = (here, frag)
+        if ((_ifl44.0.is_some) and (_ifl44.1.is_some))
+          mut h = (_ifl44.0.unwrap)
+          mut f = (_ifl44.1.unwrap)
+          if (h.split "#").next == (Some page)
+            if let Some(_ifb45) = self.preview.previews.get_mut id
+              mut p = _ifb45
+              p.jump = Some "#$f"
+              p.asked = None
+            return true
+        _ch46 = make_chan[Result[(String, String), String]] 0
+        tx2 = _ch46
+        rx = _ch46
+        u_c = "$t"
+        _sp47 = fn ()
+          _ = tx2.send (turbine_services.guides.page_markdown u_c)
+          ()
+        spawn _sp47
+        self.docwins.loading = Some (id, "$t", rx)
+        self.say "Loading $t…"
+    if not _mf35
+      _mf35 = true
+      return false
+    true
+
+  pub def open_in_browser inout self url:String -> ()
+    mut r = (((((process.Command.new "xdg-open").arg url).stdin 2).stdout 2).stderr 2).spawn
+    _mv48 = do
+      match r
+        Ok(_) -> "Opening $url"
+        Err(e) ->
+          mut e = e
+          "Can't open $url: $e"
+    self.say _mv48
+
+  ## Each tick: a page fetched for a window shown in it; closed windows' pages go.
+  pub def doc_tick inout self -> ()
+    mut ids: Set[u32] = Set.new
+    for _set_el_306 in (self.windows.map (fn (w) = w.win.id))
+      _ = ids.insert _set_el_306
+    self.docwins.nav.retain (fn (id, _) = ids.contains id)
+    _le49 = self.docwins.loading
+    if _le49.is_none
+      return ()
+    mut rx = ((_le49.unwrap)).2
+    _trv50 = rx.try_recv
+    _le51 = if (_trv50.is_some) == true then Ok (_trv50.unwrap) else Err "empty"
+    if _le51.is_err
+      return ()
+    mut r = (_le51.unwrap)
+    mut (id, url, _) = self.docwins.loading.take.unwrap
+    if not (self.docwins.nav.contains_key id)
+      return ()
+    mut _mf52 = false
+    if not _mf52
+      if (r.is_ok)
+        mut md = (r.unwrap)
+        if (not md.trim.is_empty)
+          _mf52 = true
+          self.doc_remember id
+          _mv56 = do
+            _sp53 = url
+            _pfx54 = "cref:"
+            _m55 = if (_sp53.starts_with _pfx54) == true then Some _sp53[_pfx54.length:] else None
+            match _m55
+              Some(name) ->
+                mut name = name
+                ("$name", (((md.rsplit "](").next.and_then (fn (r) = (r.split ")").next)).filter (fn (u) = u.starts_with "http")))
+              None -> (page_title md url, Some url)
+          mut (title, page_url) = _mv56
+          mut n = (self.docwins.nav.get_mut id).unwrap
+          n.pages.truncate (n.at + 1)
+          n.pages.push (DocPage { title: title, url: page_url, md: md, line: 0 })
+          n.at += 1
+          _so57 = url
+          _dlm58 = "#"
+          _soi59 = str_index_of _so57 _dlm58
+          _opt60 = ((if _soi59 >= 0 then Some (_so57[0:_soi59], _so57[(_soi59 + _dlm58.length):]) else None).filter (fn (_) = not (url.starts_with "cref:"))).map (fn (_cp0) = "#${_cp0.1}")
+          mut jump = _opt60 ?? "@0"
+          self.doc_show id (Some jump)
+          self.message = None
+    if not _mf52
+      if (r.is_ok)
+        _mf52 = true
+        self.say "$url has nothing to show here: ◄Browser› opens it in the browser"
+    if not _mf52
+      match r
+        Err(e) ->
+          _mf52 = true
+          self.say "Can't show $url here ($e)"
+        _ -> ()
+
+

@@ -1,0 +1,102 @@
+## Auto-ported from file_dialog.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import fs
+import env
+import path
+import sync
+import process
+import log
+import encoding
+import turbine_ui as ui
+import turbine_host.app_fs
+import turbine_host
+import views
+import turbine_syntax
+import turbine_text.app_encoding
+import turbine_text.unicode
+import turbine_ui
+from turbine_text.app_encoding import LineEnding
+from turbine_text.app_encoding import TextEncoding
+from turbine_ui.dialog import Dialog
+from turbine_text.app_encoding import CodePage
+import turbine.file_dialog
+
+@test
+def test_lists_filters_and_targets -> ()
+  mut dir = env.temp_dir.join "turbine-fd-${process.id}"
+  (fs.mkdir_p (dir.join "sub")).unwrap
+  (fs.write_text (dir.join "main.rs") "fn main() {}").unwrap
+  (fs.write_text (dir.join "notes.txt") "hi").unwrap
+  (fs.write_text (dir.join ".hidden") "").unwrap
+  mut (f, d) = FileDialog.new false dir "" None [] None LineEnding.Lf
+  d.layout (turbine_ui.Rect.new 0 0 120 40) turbine_ui.Theme.default_val
+  wait f d
+  f.fit d
+  _ca106 = do
+    mut d: Dialog = d
+    (d.automation_node.find_target "dialog.files").unwrap.children.map (fn (c) = c.name)
+  mut n = _ca106
+  assert (((n[0] == "../") and (n[1].starts_with "sub/")) and (n.any (fn (x) = x.starts_with "main.rs")))
+  assert (not (n.any (fn (x) = x.starts_with ".hidden")))
+  d.set_value "fname" "mai"
+  f.refresh d
+  _ca107 = do
+    mut d: Dialog = d
+    (d.automation_node.find_target "dialog.files").unwrap.children.map (fn (c) = c.name)
+  assert_eq _ca107.length 2
+  assert_eq (f.target d) (Some (dir.join "main.rs"))
+  d.set_value "fname" ""
+  for p in d.controls
+    _ifl108 = p.control
+    mut _ifm109 = false
+    if not _ifm109
+      mut checked = _ifl108.checked
+      _ifm109 = true
+      checked = true
+  f.refresh d
+  _ca110 = do
+    mut d: Dialog = d
+    (d.automation_node.find_target "dialog.files").unwrap.children.map (fn (c) = c.name)
+  assert (_ca110.any (fn (x) = x.starts_with ".hidden"))
+  f.go (dir.join "sub") d
+  assert (f.dir.ends_with "sub")
+  f.up d
+  assert_eq f.dir (fs.canonicalize dir).unwrap
+  wait f d
+  _call112 = f.shown.position fn (s)
+    s.is_some_and (fn (j) = f.entries[j].name == "main.rs")
+  mut i = _call112.unwrap
+  mut tip = d.row_tips["files"][i]
+  assert (((tip.contains "main.rs") and (tip.contains "Rust file")) and (tip.contains "Permissions"))
+  d.set_items "files" ((d.automation_node.find_target "dialog.files").unwrap.children.map (fn (c) = c.name)) i
+  f.show_details d
+  wait f d
+  mut details = ((d.automation_node.find_target "dialog.details").map (fn (n) = n.name)) ?? ""
+  assert ((details.contains "Rust file") and (details.contains "fn main() {}"))
+  d.set_value "fname" "made"
+  assert_eq (f.new_folder d) (Ok "made")
+  wait f d
+  assert ((dir.join "made").is_dir and (f.entries.any (fn (e) = (e.name == "made") and e.dir)))
+  fs.remove_dir_all dir
+
+test "lists_filters_and_targets"
+  test_lists_filters_and_targets
+
+@test
+def test_save_as_chooses_encoding_and_line_endings -> ()
+  mut (f, d) = FileDialog.new true env.temp_dir "x.bas" None [] (Some (TextEncoding.Utf8, false)) LineEnding.Lf
+  assert_eq (f.format d) (Some (TextEncoding.Utf8, false, LineEnding.Lf))
+  for p in d.controls
+    _ifl113 = p.control
+    mut _ifm114 = false
+    if not _ifm114
+      mut id = _ifl113.id
+      mut selected = _ifl113.selected
+      _ifm114 = true
+      selected = if (id == "encoding") == true then 4 else 1
+  assert_eq (f.format d) (Some (TextEncoding.Dos CodePage.Cp437, false, LineEnding.CrLf))
+  assert_eq (d.value "fname") (Some "x.bas")
+
+test "save_as_chooses_encoding_and_line_endings"
+  test_save_as_chooses_encoding_and_line_endings
+

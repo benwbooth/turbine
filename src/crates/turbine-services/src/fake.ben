@@ -1,0 +1,1011 @@
+## Auto-ported from fake.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import libc
+import string
+import json
+import fs
+import sync
+import log
+import lsp
+from rpc import RpcProcess
+from rpc import read_message
+from rpc import write_message
+from turbine_text.compat import _ben_arr_take_str, _ben_encode_utf16, _ben_is_alnum, _ben_trim_end_matches, _ben_trim_start_matches, _ben_utf8_chars
+
+def _split_lines_keep s:String -> Array[String]
+  mut out: Array[String] = []
+  mut start: i64 = 0
+  mut i: i64 = 0
+  while i < s.length
+    if (str_byte_at s i) == 10
+      out.push s[start:(i + 1)]
+      start = i + 1
+    i += 1
+  if start < s.length
+    out.push s[start:]
+  out
+
+def _split_ident_words s:String -> Array[String]
+  mut out: Array[String] = []
+  mut start: i64 = -1
+  mut i: i64 = 0
+  while i < s.length
+    b = str_byte_at s i
+    ok = (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b == 95
+    if ok and start < 0
+      start = i
+    elif not ok and start >= 0
+      out.push s[start:i]
+      start = -1
+    i += 1
+  if start >= 0
+    out.push s[start:]
+  out
+
+type PipeWriter = i64
+
+def hits inout w:PipeWriter inout send:fn (inout PipeWriter, json.Json) -> () bps:Array[u32] opts:Dict[u32, (String, String)] l:u32 -> bool
+  if not (bps.contains l)
+    return false
+  _le38 = opts.get l
+  if _le38.is_none
+    return true
+  mut cond = ((_le38.unwrap)).0
+  mut log = ((_le38.unwrap)).1
+  if not cond.is_empty
+    mut parts: Array[String] = cond.split_whitespace
+    _call40 = (parts.get 2).and_then fn (n:String)
+      _prs39 = n.parse[u32]
+      (if (_prs39.is_some) == true then Ok (_prs39.unwrap) else Err "parse error").ok
+    mut n: u32 = _call40 ?? 0
+    _mv44 = do
+      _ms41 = parts.get 1
+      mut _mf42 = false
+      mut _mres43: Option[bool] = None
+      if not _mf42
+        if ((_ms41.is_some) and ((_ms41.unwrap) == "=="))
+          _mf42 = true
+          _mres43 = Some (l == n)
+      if not _mf42
+        if ((_ms41.is_some) and ((_ms41.unwrap) == ">"))
+          _mf42 = true
+          _mres43 = Some (l > n)
+      if not _mf42
+        if ((_ms41.is_some) and ((_ms41.unwrap) == "<"))
+          _mf42 = true
+          _mres43 = Some (l < n)
+      if not _mf42
+        _mf42 = true
+        _mres43 = Some (true)
+      _mres43.unwrap
+    mut ok = _mv44
+    if not ok
+      return false
+  if not log.is_empty
+    _fmt45 = log.replace "{line}" "$l"
+    send w (Dict { "type": "event", "event": "output", "body": Dict { "category": "console", "output": "$_fmt45\n" } })
+    return false
+  true
+
+
+def run inout w:PipeWriter inout send:fn (inout PipeWriter, json.Json) -> () lines:Array[String] bps:Array[u32] opts:Dict[u32, (String, String)] inout at:u32 r_from:u32 step:bool -> bool
+  mut l = r_from
+  while true
+    if (trunc_i64 l) > lines.length
+      send w (Dict { "type": "event", "event": "exited", "body": Dict { "exitCode": 0 } })
+      send w (Dict { "type": "event", "event": "terminated" })
+      return false
+    if ((step and (l == r_from)) or (((not step) and (l != at)) and (hits w send bps opts l))) or (step and (l > r_from))
+      if not (step and (l == r_from))
+        at = l
+        mut reason = if (step) == true then "step" else "breakpoint"
+        send w (Dict { "type": "event", "event": "stopped", "body": Dict { "reason": reason, "threadId": 1 } })
+        return true
+    mut text = lines[(trunc_i64 l) - 1]
+    if let Some(_ifb46) = text.find "print("
+      mut i = _ifb46
+      mut inner = _ben_trim_end_matches (_ben_trim_start_matches ((text[i + 6:].split ")").next ?? "") "\"") "\""
+      send w (Dict { "type": "event", "event": "output", "body": Dict { "category": "stdout", "output": "$inner\n" } })
+    l += 1
+    if (not step) and (hits w send bps opts l)
+      at = l
+      send w (Dict { "type": "event", "event": "stopped", "body": Dict { "reason": "breakpoint", "threadId": 1 } })
+      return true
+  ()
+
+
+def _is_word_byte b:i64 -> bool
+  (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or (b == 95)
+
+def word_at text:String line:u32 ch:u32 -> String
+  mut l = ((str_lines text).nth (trunc_i64 line)) ?? ""
+  mut b = lsp.byte_of_utf16 l ch
+  mut start: i64 = 0
+  mut bi = b
+  while bi > 0
+    if not (_is_word_byte (str_byte_at l (bi - 1)))
+      start = bi
+      break
+    bi -= 1
+  mut r_end: i64 = l.length
+  mut ei = b
+  while ei < l.length
+    if not (_is_word_byte (str_byte_at l ei))
+      r_end = ei
+      break
+    ei += 1
+  "${l[start:r_end]}"
+
+pub def fake_server -> Result[RpcProcess, String]
+  p1 = libc.pipe
+  client_r = p1[0]
+  server_w = p1[1]
+  p2 = libc.pipe
+  server_r = p2[0]
+  client_w = p2[1]
+  (sync.ThreadBuilder.new.name "fake-lsp").spawn fn ()
+    mut r = server_r
+    mut w = server_w
+    mut docs: Dict[String, String] = Dict {}
+    while true
+      _wl4 = read_message r
+      if not (((_wl4.is_ok) and ((_wl4.unwrap).is_some)))
+        break
+      mut m = ((_wl4.unwrap).unwrap)
+      mut method = m["method"].as_str ?? ""
+      mut id = m["id"]
+      mut p = m["params"]
+      mut uri = p["textDocument"]["uri"].as_str ?? ""
+      match method
+        "initialize" ->
+          _ca6 = do
+            mut w: PipeWriter = w
+            mut result: json.Json = Dict { "capabilities": Dict { "textDocumentSync": 2, "completionProvider": Dict {}, "hoverProvider": true, "definitionProvider": true, "documentFormattingProvider": true, "codeActionProvider": Dict { "resolveProvider": true }, "signatureHelpProvider": Dict { "triggerCharacters": ["(", ","] }, "inlayHintProvider": true, "semanticTokensProvider": Dict { "legend": Dict { "tokenTypes": ["type", "function"], "tokenModifiers": [] }, "full": true }, "workspaceSymbolProvider": true, "executeCommandProvider": Dict { "commands": ["fake.apply"] }, "codeLensProvider": Dict { "resolveProvider": true }, "callHierarchyProvider": true } }
+            write_message w (Dict { "jsonrpc": "2.0", "id": id, "result": result })
+            ()
+          _ca6
+        "textDocument/didOpen" ->
+          mut how = "TEXT"
+          _ifv9 = do
+            if method == "textDocument/didOpen"
+              how = "OPEN"
+              p["textDocument"]["text"].as_str ?? ""
+            else
+              mut t = (docs.get uri) ?? ""
+              for c in p["contentChanges"].as_array.flatten
+                mut new = c["text"].as_str ?? ""
+                if c["range"].is_null
+                  how = "FULL"
+                  t = new
+                  continue
+                mut at = fn (pos:json.Json) = offset_of t (trunc_i64 (pos["line"].as_u64 ?? 0)) (trunc_u32 (pos["character"].as_u64 ?? 0))
+                _ca7 = do
+                  mut pos: json.Json = c["range"]["start"]
+                  offset_of t (trunc_i64 (pos["line"].as_u64 ?? 0)) (trunc_u32 (pos["character"].as_u64 ?? 0))
+                _ca8 = do
+                  mut pos: json.Json = c["range"]["end"]
+                  offset_of t (trunc_i64 (pos["line"].as_u64 ?? 0)) (trunc_u32 (pos["character"].as_u64 ?? 0))
+                mut (a, z) = (_ca7, _ca8)
+                lo = if a < z then a else z
+                hi = if z > a then z else a
+                t = t[:lo] + new + t[hi:]
+              t
+          mut text = _ifv9
+          _call10 = (str_lines text).enumerate.filter_map fn (_cp0)
+            mut i = _cp0.0
+            mut l = _cp0.1
+            mut b = (l.find "BAD")?
+            mut c = lsp.utf16_col l b
+            Some (Dict { "range": Dict { "start": Dict { "line": i, "character": c }, "end": Dict { "line": i, "character": c + 3 } }, "severity": 1, "message": "BAD is not allowed", "source": "fake" })
+          mut diags: Array[json.Json] = _call10
+          mut diags = diags
+          if text.starts_with "#echo"
+            diags.push (Dict { "range": Dict { "start": Dict { "line": 0, "character": 0 }, "end": Dict { "line": 0, "character": 1 } }, "severity": 3, "message": "$how:$text", "source": "fake" })
+          docs.insert uri text
+          write_message w (Dict { "jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": Dict { "uri": uri, "diagnostics": diags } })
+        "textDocument/didChange" ->
+          mut how = "TEXT"
+          _ifv13 = do
+            if method == "textDocument/didOpen"
+              how = "OPEN"
+              p["textDocument"]["text"].as_str ?? ""
+            else
+              mut t = (docs.get uri) ?? ""
+              for c in p["contentChanges"].as_array.flatten
+                mut new = c["text"].as_str ?? ""
+                if c["range"].is_null
+                  how = "FULL"
+                  t = new
+                  continue
+                mut at = fn (pos:json.Json) = offset_of t (trunc_i64 (pos["line"].as_u64 ?? 0)) (trunc_u32 (pos["character"].as_u64 ?? 0))
+                _ca11 = do
+                  mut pos: json.Json = c["range"]["start"]
+                  offset_of t (trunc_i64 (pos["line"].as_u64 ?? 0)) (trunc_u32 (pos["character"].as_u64 ?? 0))
+                _ca12 = do
+                  mut pos: json.Json = c["range"]["end"]
+                  offset_of t (trunc_i64 (pos["line"].as_u64 ?? 0)) (trunc_u32 (pos["character"].as_u64 ?? 0))
+                mut (a, z) = (_ca11, _ca12)
+                lo = if a < z then a else z
+                hi = if z > a then z else a
+                t = t[:lo] + new + t[hi:]
+              t
+          mut text = _ifv13
+          _call14 = (str_lines text).enumerate.filter_map fn (_cp0)
+            mut i = _cp0.0
+            mut l = _cp0.1
+            mut b = (l.find "BAD")?
+            mut c = lsp.utf16_col l b
+            Some (Dict { "range": Dict { "start": Dict { "line": i, "character": c }, "end": Dict { "line": i, "character": c + 3 } }, "severity": 1, "message": "BAD is not allowed", "source": "fake" })
+          mut diags: Array[json.Json] = _call14
+          mut diags = diags
+          if text.starts_with "#echo"
+            diags.push (Dict { "range": Dict { "start": Dict { "line": 0, "character": 0 }, "end": Dict { "line": 0, "character": 1 } }, "severity": 3, "message": "$how:$text", "source": "fake" })
+          docs.insert uri text
+          write_message w (Dict { "jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": Dict { "uri": uri, "diagnostics": diags } })
+        "textDocument/completion" ->
+          mut text = (docs.get uri) ?? ""
+          mut (line, ch) = (p["position"]["line"].as_u64 ?? 0, p["position"]["character"].as_u64 ?? 0)
+          mut before: String = (_ben_arr_take_str (_ben_utf8_chars (((str_lines text).nth (trunc_i64 line)) ?? "")) ((trunc_i64 ch) as i64)).string.join ""
+          _rfi15 = str_rfind before " "
+          _ifl16 = ((if _rfi15 >= 0 then Some _rfi15 else None).map (fn (i) = i + 1)).filter (fn (i) = before[i:].starts_with "--")
+          if (_ifl16.is_some)
+            mut at = (_ifl16.unwrap)
+            mut range = Dict { "start": Dict { "line": line, "character": at }, "end": Dict { "line": line, "character": ch } }
+            mut items: Array[json.Json] = (["--color", "--columns"].map (fn (o) = Dict { "label": o, "detail": "option", "filterText": o, "textEdit": Dict { "range": range, "newText": o } }))
+            _ca17 = do
+              mut w: PipeWriter = w
+              mut result: json.Json = Dict { "isIncomplete": false, "items": items }
+              write_message w (Dict { "jsonrpc": "2.0", "id": id, "result": result })
+              ()
+            _ca17
+            continue
+          mut words: Array[String] = ["println!", "print!", "panic!"]
+          for w in (_split_ident_words text).filter (fn (w:String) = w.length > 2)
+            if not (words.any (fn (x:String) = x == w))
+              words.push "$w"
+          mut items: Array[json.Json] = words.map (fn (w:String) = Dict { "label": w, "detail": "fake" })
+          _ca18 = do
+            mut w: PipeWriter = w
+            mut result: json.Json = Dict { "isIncomplete": false, "items": items }
+            write_message w (Dict { "jsonrpc": "2.0", "id": id, "result": result })
+            ()
+          _ca18
+        "textDocument/hover" ->
+          mut text = (docs.get uri) ?? ""
+          mut word = word_at text (trunc_u32 (p["position"]["line"].as_u64 ?? 0)) (trunc_u32 (p["position"]["character"].as_u64 ?? 0))
+          _ca19 = do
+            mut w: PipeWriter = w
+            mut result: json.Json = Dict { "contents": Dict { "kind": "plaintext", "value": "fake hover: $word" } }
+            write_message w (Dict { "jsonrpc": "2.0", "id": id, "result": result })
+            ()
+          _ca19
+        "textDocument/definition" ->
+          mut text = (docs.get uri) ?? ""
+          mut word = word_at text (trunc_u32 (p["position"]["line"].as_u64 ?? 0)) (trunc_u32 (p["position"]["character"].as_u64 ?? 0))
+          _call20 = (str_lines text).enumerate.find_map fn (_cp0)
+            mut i = _cp0.0
+            mut l = _cp0.1
+            (l.find word).map (fn (b) = (i, lsp.utf16_col l b))
+          mut hit = _call20
+          mut _mf21 = false
+          if not _mf21
+            if (hit.is_some)
+              mut line = ((hit.unwrap)).0
+              mut c = ((hit.unwrap)).1
+              if (not word.is_empty)
+                _mf21 = true
+                _ca22 = do
+                  mut w: PipeWriter = w
+                  mut result: json.Json = Dict { "uri": uri, "range": Dict { "start": Dict { "line": line, "character": c }, "end": Dict { "line": line, "character": c } } }
+                  write_message w (Dict { "jsonrpc": "2.0", "id": id, "result": result })
+                  ()
+                _ca22
+          if not _mf21
+            _mf21 = true
+            _ca23 = do
+              mut w: PipeWriter = w
+              mut result: json.Json = json.null_val
+              write_message w (Dict { "jsonrpc": "2.0", "id": id, "result": result })
+              ()
+            _ca23
+        "textDocument/references" ->
+          mut text = (docs.get uri) ?? ""
+          mut word = word_at text (trunc_u32 (p["position"]["line"].as_u64 ?? 0)) (trunc_u32 (p["position"]["character"].as_u64 ?? 0))
+          mut is_word = fn (c:String) = (_ben_is_alnum c) or (c == "_")
+          mut ranges = []
+          if not word.is_empty
+            for _for24 in (str_lines text).enumerate
+              mut i = _for24.0
+              mut l = _for24.1
+              mut _off = 0
+              while _off <= l.length - word.length
+                mut _idx = str_index_of l[_off:] word
+                if _idx < 0
+                  break
+                mut b = _off + _idx
+                mut before = (_ben_utf8_chars l[:b]).next_back
+                mut after = (_ben_utf8_chars l[b + word.length:]).next
+                if (not (before.is_some_and is_word)) and (not (after.is_some_and is_word))
+                  mut c = lsp.utf16_col l b
+                  ranges.push (Dict { "start": Dict { "line": i, "character": c }, "end": Dict { "line": i, "character": c + (trunc_u32 (_ben_encode_utf16 word).length) } })
+                _off = b + word.length
+          if method == "textDocument/references"
+            mut result: json.Json = json.from_array (ranges.map (fn (r) = Dict { "uri": uri, "range": r }))
+            write_message w (Dict { "jsonrpc": "2.0", "id": id, "result": result })
+          else
+            mut new = p["newName"].as_str ?? ""
+            mut edits: Array[json.Json] = ranges.map (fn (r) = Dict { "range": r, "newText": new })
+            mut changes_obj = Dict {}
+            changes_obj[uri] = json.from_array edits
+            mut result: json.Json = Dict { "changes": changes_obj }
+            write_message w (Dict { "jsonrpc": "2.0", "id": id, "result": result })
+        "textDocument/rename" ->
+          mut text = (docs.get uri) ?? ""
+          mut word = word_at text (trunc_u32 (p["position"]["line"].as_u64 ?? 0)) (trunc_u32 (p["position"]["character"].as_u64 ?? 0))
+          mut is_word = fn (c:String) = (_ben_is_alnum c) or (c == "_")
+          mut ranges = []
+          if not word.is_empty
+            for _for28 in (str_lines text).enumerate
+              mut i = _for28.0
+              mut l = _for28.1
+              mut _off = 0
+              while _off <= l.length - word.length
+                mut _idx = str_index_of l[_off:] word
+                if _idx < 0
+                  break
+                mut b = _off + _idx
+                mut before = (_ben_utf8_chars l[:b]).next_back
+                mut after = (_ben_utf8_chars l[b + word.length:]).next
+                if (not (before.is_some_and is_word)) and (not (after.is_some_and is_word))
+                  mut c = lsp.utf16_col l b
+                  ranges.push (Dict { "start": Dict { "line": i, "character": c }, "end": Dict { "line": i, "character": c + (trunc_u32 (_ben_encode_utf16 word).length) } })
+                _off = b + word.length
+          mut new = p["newName"].as_str ?? ""
+          mut edits: Array[json.Json] = ranges.map (fn (r) = Dict { "range": r, "newText": new })
+          mut changes_obj = Dict {}
+          changes_obj[uri] = json.from_array edits
+          mut result: json.Json = Dict { "changes": changes_obj }
+          write_message w (Dict { "jsonrpc": "2.0", "id": id, "result": result })
+        "textDocument/formatting" ->
+          mut text = (docs.get uri) ?? ""
+          _call32 = ((str_lines text).enumerate.filter (fn (_cp0) = _cp0.1.ends_with [" ", "\t"])).map fn (_cp0)
+            mut i = _cp0.0
+            mut l = _cp0.1
+            mut (a, b) = (lsp.utf16_col l l.trim_end.length, lsp.utf16_col l l.length)
+            Dict { "range": Dict { "start": Dict { "line": i, "character": a }, "end": Dict { "line": i, "character": b } }, "newText": "" }
+          mut edits: Array[json.Json] = _call32
+          mut result: json.Json = json.from_array edits
+          write_message w (Dict { "jsonrpc": "2.0", "id": id, "result": result })
+        "textDocument/codeAction" ->
+          mut actions: Array[json.Json] = []
+          for d in p["context"]["diagnostics"].as_array.flatten
+            mut ch_obj = Dict {}
+            ch_obj[uri] = json.from_array [Dict { "range": d["range"], "newText": "GOOD" }]
+            actions.push (Dict { "title": "Replace BAD with GOOD", "kind": "quickfix", "isPreferred": true, "diagnostics": [d], "edit": Dict { "changes": ch_obj } })
+          actions.push (Dict { "title": "Add a header", "kind": "refactor", "data": Dict { "uri": uri } })
+          actions.push (Dict { "title": "Apply from the server", "command": "fake.apply", "arguments": [uri] })
+          mut result: json.Json = json.from_array actions
+          write_message w (Dict { "jsonrpc": "2.0", "id": id, "result": result })
+        "codeAction/resolve" ->
+          mut a = p
+          u = p["data"]["uri"].as_str ?? ""
+          mut ch_obj = Dict {}
+          ch_obj[u] = json.from_array [Dict { "range": Dict { "start": Dict { "line": 0, "character": 0 }, "end": Dict { "line": 0, "character": 0 } }, "newText": "// header\n" }]
+          a["edit"] = Dict { "changes": ch_obj }
+          write_message w (Dict { "jsonrpc": "2.0", "id": id, "result": a })
+        "workspace/executeCommand" ->
+          write_message w (Dict { "jsonrpc": "2.0", "id": id, "result": json.null_val })
+          u = p["arguments"][0].as_str ?? ""
+          nlines = (str_lines ((docs.get u) ?? "")).length
+          mut ch_obj = Dict {}
+          ch_obj[u] = json.from_array [Dict { "range": Dict { "start": Dict { "line": nlines, "character": 0 }, "end": Dict { "line": nlines, "character": 0 } }, "newText": "// applied\n" }]
+          write_message w (Dict { "jsonrpc": "2.0", "id": 9001, "method": "workspace/applyEdit", "params": Dict { "edit": Dict { "changes": ch_obj } } })
+        "textDocument/signatureHelp" ->
+          text = (docs.get uri) ?? ""
+          l = ((str_lines text).nth (trunc_i64 (p["position"]["line"].as_u64 ?? 0))) ?? ""
+          b = lsp.byte_of_utf16 l (trunc_u32 (p["position"]["character"].as_u64 ?? 0))
+          rfi = str_rfind l[:b] "("
+          if rfi >= 0 and (not (l[rfi:b].contains ")"))
+            commas = (l[rfi:b].matches ",").length
+            write_message w (Dict { "jsonrpc": "2.0", "id": id, "result": Dict { "signatures": [Dict { "label": "add(a: i32, b: i32) -> i32", "documentation": "Adds two numbers.", "parameters": [Dict { "label": [4, 10] }, Dict { "label": "b: i32" }] }], "activeSignature": 0, "activeParameter": commas } })
+          else
+            write_message w (Dict { "jsonrpc": "2.0", "id": id, "result": json.null_val })
+        "textDocument/codeLens" ->
+          text = (docs.get uri) ?? ""
+          mut lenses: Array[json.Json] = []
+          for _cl in (str_lines text).enumerate
+            if _cl.1.starts_with "fn "
+              rng = Dict { "start": Dict { "line": _cl.0, "character": 0 }, "end": Dict { "line": _cl.0, "character": _cl.1.length } }
+              lenses.push (Dict { "range": rng, "command": Dict { "title": "▶ Run", "command": "fake.apply", "arguments": [uri] } })
+              lenses.push (Dict { "range": rng, "data": Dict { "uri": uri, "line": _cl.0 } })
+          write_message w (Dict { "jsonrpc": "2.0", "id": id, "result": json.from_array lenses })
+        "codeLens/resolve" ->
+          u = p["data"]["uri"]
+          line = p["data"]["line"].as_u64 ?? 0
+          at = Dict { "line": line, "character": 3 }
+          locs = [Dict { "uri": u, "range": Dict { "start": Dict { "line": line, "character": 3 }, "end": Dict { "line": line, "character": 4 } } }, Dict { "uri": u, "range": Dict { "start": Dict { "line": 0, "character": 0 }, "end": Dict { "line": 0, "character": 1 } } }]
+          mut lens = p
+          lens["command"] = Dict { "title": "2 references", "command": "editor.action.showReferences", "arguments": [u, at, locs] }
+          write_message w (Dict { "jsonrpc": "2.0", "id": id, "result": lens })
+        "textDocument/inlayHint" ->
+          text = (docs.get uri) ?? ""
+          mut hints: Array[json.Json] = []
+          for _ih in (str_lines text).enumerate
+            if let Some(lat) = _ih.1.find "let "
+              at = lat + 4
+              mut end_i = _ih.1.length
+              mut k = at
+              while k < _ih.1.length
+                if not (_is_word_byte (str_byte_at _ih.1 k))
+                  end_i = k
+                  break
+                k += 1
+              if end_i > at and (not (_ih.1[end_i:].trim_start.starts_with ":"))
+                hints.push (Dict { "position": Dict { "line": _ih.0, "character": lsp.utf16_col _ih.1 end_i }, "label": ": i32", "kind": 1 })
+          write_message w (Dict { "jsonrpc": "2.0", "id": id, "result": json.from_array hints })
+        "workspace/symbol" ->
+          q = (p["query"].as_str ?? "").to_lower
+          mut out: Array[json.Json] = []
+          for _kv in docs
+            u = _kv.0
+            text = _kv.1
+            for _ln in (str_lines text).enumerate
+              if let Some(at) = _ln.1.find "fn "
+                mut name = ""
+                mut k = at + 3
+                while k < _ln.1.length and (_is_word_byte (str_byte_at _ln.1 k))
+                  name += _ln.1[k:(k + 1)]
+                  k += 1
+                if (not name.is_empty) and name.to_lower.contains q
+                  c = lsp.utf16_col _ln.1 (at + 3)
+                  out.push (Dict { "name": name, "kind": 12, "location": Dict { "uri": u, "range": Dict { "start": Dict { "line": _ln.0, "character": c }, "end": Dict { "line": _ln.0, "character": c } } } })
+          write_message w (Dict { "jsonrpc": "2.0", "id": id, "result": json.from_array out })
+        "" ->
+          ()
+        "shutdown" ->
+          write_message w (Dict { "jsonrpc": "2.0", "id": id, "result": json.null_val })
+        "exit" ->
+          return ()
+        _ ->
+          if not id.is_null
+            write_message w (Dict { "jsonrpc": "2.0", "id": id, "result": json.null_val })
+    ()
+  RpcProcess.from_streams "fake-lsp" client_r client_w None
+
+## A pretend debug adapter: it "runs" the program file a line at a time.
+## A line containing `print(...)` writes what's inside to stdout; it stops
+## at breakpoints (and the first line with stopOnEntry); `next`/`stepIn`
+## go one line; variables are `line` and `text` (the current line).
+pub def fake_debug_adapter -> Result[RpcProcess, String]
+  p1 = libc.pipe
+  client_r = p1[0]
+  server_w = p1[1]
+  p2 = libc.pipe
+  server_r = p2[0]
+  client_w = p2[1]
+  _call127 = (sync.ThreadBuilder.new.name "fake-dap").spawn fn ()
+    mut r = server_r
+    mut w = server_w
+    mut seq = 1000
+    _tmp37 = fn (w:PipeWriter, v_in:json.Json)
+      mut v = v_in
+      v["seq"] = seq
+      seq += 1
+      write_message w v
+      ()
+    mut send = _tmp37
+    mut program = ""
+    mut lines: Array[String] = []
+    mut bps: Array[u32] = []
+    mut opts: Dict[u32, (String, String)] = Dict {}
+    mut vars: Dict[String, String] = Dict {}
+    mut at: u32 = 0
+    mut stop_on_entry = false
+    while true
+      _wl47 = read_message r
+      if not (((_wl47.is_ok) and ((_wl47.unwrap).is_some)))
+        break
+      mut m = ((_wl47.unwrap).unwrap)
+      mut cmd = m["command"].as_str ?? ""
+      mut a = m["arguments"]
+      mut _mf48 = false
+      if not _mf48
+        if (cmd == "initialize")
+          _mf48 = true
+          _ca49 = do
+            mut body: json.Json = Dict { "supportsConfigurationDoneRequest": true, "supportsConditionalBreakpoints": true, "supportsLogPoints": true, "supportsSetExpression": true }
+            Dict { "type": "response", "request_seq": m["seq"], "success": true, "command": cmd, "body": body }
+          _ca50 = do
+            mut w: PipeWriter = w
+            mut v: json.Json = _ca49
+            v["seq"] = seq
+            seq += 1
+            write_message w v
+            ()
+          _ca50
+      if not _mf48
+        if (cmd == "attach")
+          _mf48 = true
+          _ca51 = do
+            mut body: json.Json = Dict {}
+            Dict { "type": "response", "request_seq": m["seq"], "success": true, "command": cmd, "body": body }
+          _ca52 = do
+            mut w: PipeWriter = w
+            mut v: json.Json = _ca51
+            v["seq"] = seq
+            seq += 1
+            write_message w v
+            ()
+          _ca52
+          _ca53 = do
+            mut w: PipeWriter = w
+            mut v: json.Json = Dict { "type": "event", "event": "initialized" }
+            v["seq"] = seq
+            seq += 1
+            write_message w v
+            ()
+          _ca53
+      if not _mf48
+        if (cmd == "evaluate")
+          _mf48 = true
+          mut e = (a["expression"].as_str ?? "").trim
+          _ifv58 = do
+            if cmd == "setExpression"
+              Some (e, a["value"].as_str ?? "")
+            else
+              _so54 = e
+              _dlm55 = " = "
+              _soi56 = str_index_of _so54 _dlm55
+              _tv57 = (if _soi56 >= 0 then Some (_so54[0:_soi56], _so54[(_soi56 + _dlm55.length):]) else None).map (fn (_cp0) = (_cp0.0.trim, _cp0.1.trim))
+              _tv57
+          mut assign = _ifv58
+          _ifl59 = assign
+          if (_ifl59.is_some)
+            mut name = ((_ifl59.unwrap)).0
+            mut value = ((_ifl59.unwrap)).1
+            vars.insert name value
+            _ca60 = do
+              mut body: json.Json = Dict { "result": value, "value": value, "type": "int", "variablesReference": 0 }
+              Dict { "type": "response", "request_seq": m["seq"], "success": true, "command": cmd, "body": body }
+            _ca61 = do
+              mut w: PipeWriter = w
+              mut v: json.Json = _ca60
+              v["seq"] = seq
+              seq += 1
+              write_message w v
+              ()
+            _ca61
+          elif e == "line"
+            _ca62 = do
+              mut body: json.Json = Dict { "result": "$at", "type": "int", "variablesReference": 0 }
+              Dict { "type": "response", "request_seq": m["seq"], "success": true, "command": cmd, "body": body }
+            _ca63 = do
+              mut w: PipeWriter = w
+              mut v: json.Json = _ca62
+              v["seq"] = seq
+              seq += 1
+              write_message w v
+              ()
+            _ca63
+          elif e == "text"
+            mut t = (lines.get ((trunc_i64 at) - 1)) ?? ""
+            _ca64 = do
+              mut body: json.Json = Dict { "result": "$t", "type": "str", "variablesReference": 0 }
+              Dict { "type": "response", "request_seq": m["seq"], "success": true, "command": cmd, "body": body }
+            _ca65 = do
+              mut w: PipeWriter = w
+              mut v: json.Json = _ca64
+              v["seq"] = seq
+              seq += 1
+              write_message w v
+              ()
+            _ca65
+          elif e == "point"
+            _ca66 = do
+              mut body: json.Json = Dict { "result": "Point(x=1, y=2)", "type": "Point", "variablesReference": 8 }
+              Dict { "type": "response", "request_seq": m["seq"], "success": true, "command": cmd, "body": body }
+            _ca67 = do
+              mut w: PipeWriter = w
+              mut v: json.Json = _ca66
+              v["seq"] = seq
+              seq += 1
+              write_message w v
+              ()
+            _ca67
+          elif let Some(_ifb68) = vars.get e
+            mut v = _ifb68
+            _ca69 = do
+              mut body: json.Json = Dict { "result": v, "type": "int", "variablesReference": 0 }
+              Dict { "type": "response", "request_seq": m["seq"], "success": true, "command": cmd, "body": body }
+            _ca70 = do
+              mut w: PipeWriter = w
+              mut v: json.Json = _ca69
+              v["seq"] = seq
+              seq += 1
+              write_message w v
+              ()
+            _ca70
+          else
+            _ca71 = do
+              mut w: PipeWriter = w
+              mut v: json.Json = Dict { "type": "response", "request_seq": m["seq"], "success": false, "command": cmd, "message": "name '$e' is not defined" }
+              v["seq"] = seq
+              seq += 1
+              write_message w v
+              ()
+            _ca71
+      if not _mf48
+        if (cmd == "setExpression")
+          _mf48 = true
+          mut e = (a["expression"].as_str ?? "").trim
+          _ifv76 = do
+            if cmd == "setExpression"
+              Some (e, a["value"].as_str ?? "")
+            else
+              _so72 = e
+              _dlm73 = " = "
+              _soi74 = str_index_of _so72 _dlm73
+              _tv75 = (if _soi74 >= 0 then Some (_so72[0:_soi74], _so72[(_soi74 + _dlm73.length):]) else None).map (fn (_cp0) = (_cp0.0.trim, _cp0.1.trim))
+              _tv75
+          mut assign = _ifv76
+          _ifl77 = assign
+          if (_ifl77.is_some)
+            mut name = ((_ifl77.unwrap)).0
+            mut value = ((_ifl77.unwrap)).1
+            vars.insert name value
+            _ca78 = do
+              mut body: json.Json = Dict { "result": value, "value": value, "type": "int", "variablesReference": 0 }
+              Dict { "type": "response", "request_seq": m["seq"], "success": true, "command": cmd, "body": body }
+            _ca79 = do
+              mut w: PipeWriter = w
+              mut v: json.Json = _ca78
+              v["seq"] = seq
+              seq += 1
+              write_message w v
+              ()
+            _ca79
+          elif e == "line"
+            _ca80 = do
+              mut body: json.Json = Dict { "result": "$at", "type": "int", "variablesReference": 0 }
+              Dict { "type": "response", "request_seq": m["seq"], "success": true, "command": cmd, "body": body }
+            _ca81 = do
+              mut w: PipeWriter = w
+              mut v: json.Json = _ca80
+              v["seq"] = seq
+              seq += 1
+              write_message w v
+              ()
+            _ca81
+          elif e == "text"
+            mut t = (lines.get ((trunc_i64 at) - 1)) ?? ""
+            _ca82 = do
+              mut body: json.Json = Dict { "result": "$t", "type": "str", "variablesReference": 0 }
+              Dict { "type": "response", "request_seq": m["seq"], "success": true, "command": cmd, "body": body }
+            _ca83 = do
+              mut w: PipeWriter = w
+              mut v: json.Json = _ca82
+              v["seq"] = seq
+              seq += 1
+              write_message w v
+              ()
+            _ca83
+          elif e == "point"
+            _ca84 = do
+              mut body: json.Json = Dict { "result": "Point(x=1, y=2)", "type": "Point", "variablesReference": 8 }
+              Dict { "type": "response", "request_seq": m["seq"], "success": true, "command": cmd, "body": body }
+            _ca85 = do
+              mut w: PipeWriter = w
+              mut v: json.Json = _ca84
+              v["seq"] = seq
+              seq += 1
+              write_message w v
+              ()
+            _ca85
+          elif let Some(_ifb86) = vars.get e
+            mut v = _ifb86
+            _ca87 = do
+              mut body: json.Json = Dict { "result": v, "type": "int", "variablesReference": 0 }
+              Dict { "type": "response", "request_seq": m["seq"], "success": true, "command": cmd, "body": body }
+            _ca88 = do
+              mut w: PipeWriter = w
+              mut v: json.Json = _ca87
+              v["seq"] = seq
+              seq += 1
+              write_message w v
+              ()
+            _ca88
+          else
+            _ca89 = do
+              mut w: PipeWriter = w
+              mut v: json.Json = Dict { "type": "response", "request_seq": m["seq"], "success": false, "command": cmd, "message": "name '$e' is not defined" }
+              v["seq"] = seq
+              seq += 1
+              write_message w v
+              ()
+            _ca89
+      if not _mf48
+        if (cmd == "launch")
+          _mf48 = true
+          program = a["program"].as_str ?? ""
+          stop_on_entry = a["stopOnEntry"].as_bool ?? false
+          lines = (str_lines ((fs.read_text program) ?? ""))
+          _ca90 = do
+            mut body: json.Json = Dict {}
+            Dict { "type": "response", "request_seq": m["seq"], "success": true, "command": cmd, "body": body }
+          _ca91 = do
+            mut w: PipeWriter = w
+            mut v: json.Json = _ca90
+            v["seq"] = seq
+            seq += 1
+            write_message w v
+            ()
+          _ca91
+          _ca92 = do
+            mut w: PipeWriter = w
+            mut v: json.Json = Dict { "type": "event", "event": "initialized" }
+            v["seq"] = seq
+            seq += 1
+            write_message w v
+            ()
+          _ca92
+      if not _mf48
+        if (cmd == "setBreakpoints")
+          _mf48 = true
+          _call94 = a["breakpoints"].as_array.map fn (b:Array[json.Json])
+            _call93 = b.filter_map fn (x:json.Json)
+              x["line"].as_u64.map (fn (l) = trunc_u32 l)
+            _call93
+          bps = _call94 ?? []
+          _call96 = a["breakpoints"].as_array.flatten.filter_map fn (x:json.Json)
+            mut (c, m) = (x["condition"].as_str ?? "", x["logMessage"].as_str ?? "")
+            _tv95 = if (((not c.is_empty) or (not m.is_empty))) == true then Some (trunc_u32 (x["line"].as_u64 ?? 0), (c, m)) else None
+            _tv95
+          opts = _call96
+          mut out: Array[json.Json] = bps.map (fn (l:u32) = Dict { "verified": true, "line": l })
+          _ca97 = do
+            mut body: json.Json = Dict { "breakpoints": out }
+            Dict { "type": "response", "request_seq": m["seq"], "success": true, "command": cmd, "body": body }
+          _ca98 = do
+            mut w: PipeWriter = w
+            mut v: json.Json = _ca97
+            v["seq"] = seq
+            seq += 1
+            write_message w v
+            ()
+          _ca98
+      if not _mf48
+        if (cmd == "configurationDone")
+          _mf48 = true
+          _ca99 = do
+            mut body: json.Json = Dict {}
+            Dict { "type": "response", "request_seq": m["seq"], "success": true, "command": cmd, "body": body }
+          _ca100 = do
+            mut w: PipeWriter = w
+            mut v: json.Json = _ca99
+            v["seq"] = seq
+            seq += 1
+            write_message w v
+            ()
+          _ca100
+          if (stop_on_entry and true)
+            at = 1
+            _ca101 = do
+              mut w: PipeWriter = w
+              mut v: json.Json = Dict { "type": "event", "event": "stopped", "body": Dict { "reason": "entry", "threadId": 1 } }
+              v["seq"] = seq
+              seq += 1
+              write_message w v
+              ()
+            _ca101
+          elif bps.contains 1
+            at = 1
+            _ca102 = do
+              mut w: PipeWriter = w
+              mut v: json.Json = Dict { "type": "event", "event": "stopped", "body": Dict { "reason": "breakpoint", "threadId": 1 } }
+              v["seq"] = seq
+              seq += 1
+              write_message w v
+              ()
+            _ca102
+          else
+            mut a2 = at
+            run w send lines bps opts a2 1 false
+            at = a2
+      if not _mf48
+        if (cmd == "threads")
+          _mf48 = true
+          _ca103 = do
+            mut body: json.Json = Dict { "threads": [Dict { "id": 1, "name": "main" }] }
+            Dict { "type": "response", "request_seq": m["seq"], "success": true, "command": cmd, "body": body }
+          _ca104 = do
+            mut w: PipeWriter = w
+            mut v: json.Json = _ca103
+            v["seq"] = seq
+            seq += 1
+            write_message w v
+            ()
+          _ca104
+      if not _mf48
+        if (cmd == "stackTrace")
+          _mf48 = true
+          _ca105 = do
+            mut body: json.Json = Dict { "stackFrames": [Dict { "id": 1, "name": "main", "line": at, "column": 1, "source": Dict { "path": program } }], "totalFrames": 1 }
+            Dict { "type": "response", "request_seq": m["seq"], "success": true, "command": cmd, "body": body }
+          _ca106 = do
+            mut w: PipeWriter = w
+            mut v: json.Json = _ca105
+            v["seq"] = seq
+            seq += 1
+            write_message w v
+            ()
+          _ca106
+      if not _mf48
+        if (cmd == "scopes")
+          _mf48 = true
+          _ca107 = do
+            mut body: json.Json = Dict { "scopes": [Dict { "name": "Locals", "variablesReference": 7, "expensive": false }] }
+            Dict { "type": "response", "request_seq": m["seq"], "success": true, "command": cmd, "body": body }
+          _ca108 = do
+            mut w: PipeWriter = w
+            mut v: json.Json = _ca107
+            v["seq"] = seq
+            seq += 1
+            write_message w v
+            ()
+          _ca108
+      if not _mf48
+        if (cmd == "variables")
+          if (a["variablesReference"] == 8)
+            _mf48 = true
+            _ca109 = do
+              mut body: json.Json = Dict { "variables": [Dict { "name": "x", "value": "1", "type": "int", "variablesReference": 0 }, Dict { "name": "y", "value": "2", "type": "int", "variablesReference": 0 }] }
+              Dict { "type": "response", "request_seq": m["seq"], "success": true, "command": cmd, "body": body }
+            _ca110 = do
+              mut w: PipeWriter = w
+              mut v: json.Json = _ca109
+              v["seq"] = seq
+              seq += 1
+              write_message w v
+              ()
+            _ca110
+      if not _mf48
+        if (cmd == "variables")
+          _mf48 = true
+          mut text = (lines.get ((trunc_i64 at) - 1)) ?? ""
+          _ca111 = do
+            mut body: json.Json = Dict { "variables": [Dict { "name": "line", "value": "$at", "type": "int", "variablesReference": 0 }, Dict { "name": "text", "value": "$text", "type": "str", "variablesReference": 0 }] }
+            Dict { "type": "response", "request_seq": m["seq"], "success": true, "command": cmd, "body": body }
+          _ca112 = do
+            mut w: PipeWriter = w
+            mut v: json.Json = _ca111
+            v["seq"] = seq
+            seq += 1
+            write_message w v
+            ()
+          _ca112
+      if not _mf48
+        if (cmd == "next")
+          _mf48 = true
+          _ca113 = do
+            mut body: json.Json = Dict {}
+            Dict { "type": "response", "request_seq": m["seq"], "success": true, "command": cmd, "body": body }
+          _ca114 = do
+            mut w: PipeWriter = w
+            mut v: json.Json = _ca113
+            v["seq"] = seq
+            seq += 1
+            write_message w v
+            ()
+          _ca114
+          mut a2 = at
+          run w send lines bps opts a2 at true
+          at = a2
+      if not _mf48
+        if (cmd == "stepIn")
+          _mf48 = true
+          _ca115 = do
+            mut body: json.Json = Dict {}
+            Dict { "type": "response", "request_seq": m["seq"], "success": true, "command": cmd, "body": body }
+          _ca116 = do
+            mut w: PipeWriter = w
+            mut v: json.Json = _ca115
+            v["seq"] = seq
+            seq += 1
+            write_message w v
+            ()
+          _ca116
+          mut a2 = at
+          run w send lines bps opts a2 at true
+          at = a2
+      if not _mf48
+        if (cmd == "stepOut")
+          _mf48 = true
+          _ca117 = do
+            mut body: json.Json = Dict {}
+            Dict { "type": "response", "request_seq": m["seq"], "success": true, "command": cmd, "body": body }
+          _ca118 = do
+            mut w: PipeWriter = w
+            mut v: json.Json = _ca117
+            v["seq"] = seq
+            seq += 1
+            write_message w v
+            ()
+          _ca118
+          mut a2 = at
+          run w send lines bps opts a2 at true
+          at = a2
+      if not _mf48
+        if (cmd == "continue")
+          _mf48 = true
+          _ca119 = do
+            mut body: json.Json = Dict { "allThreadsContinued": true }
+            Dict { "type": "response", "request_seq": m["seq"], "success": true, "command": cmd, "body": body }
+          _ca120 = do
+            mut w: PipeWriter = w
+            mut v: json.Json = _ca119
+            v["seq"] = seq
+            seq += 1
+            write_message w v
+            ()
+          _ca120
+          mut a2 = at
+          run w send lines bps opts a2 at false
+          at = a2
+      if not _mf48
+        if (cmd == "disconnect")
+          _mf48 = true
+          _ca121 = do
+            mut body: json.Json = Dict {}
+            Dict { "type": "response", "request_seq": m["seq"], "success": true, "command": cmd, "body": body }
+          _ca122 = do
+            mut w: PipeWriter = w
+            mut v: json.Json = _ca121
+            v["seq"] = seq
+            seq += 1
+            write_message w v
+            ()
+          _ca122
+          _ca123 = do
+            mut w: PipeWriter = w
+            mut v: json.Json = Dict { "type": "event", "event": "terminated" }
+            v["seq"] = seq
+            seq += 1
+            write_message w v
+            ()
+          _ca123
+          return ()
+      if not _mf48
+        _mf48 = true
+        _ca124 = do
+          mut body: json.Json = Dict {}
+          Dict { "type": "response", "request_seq": m["seq"], "success": true, "command": cmd, "body": body }
+        _ca125 = do
+          mut w: PipeWriter = w
+          mut v: json.Json = _ca124
+          v["seq"] = seq
+          seq += 1
+          write_message w v
+          ()
+        _ca125
+    ()
+  _call127?
+  RpcProcess.from_streams "fake-dap" client_r client_w None
+
+## A call hierarchy item for the fake server: a function on line `line`.
+def fake_item uri:String name:String line:i64 -> json.Json
+  mut r = Dict { "start": Dict { "line": line, "character": 3 }, "end": Dict { "line": line, "character": 3 + name.length } }
+  Dict { "name": name, "kind": 12, "detail": "fn", "uri": uri, "range": r, "selectionRange": r }
+
+## A position (line, UTF-16 column) as a byte offset in `text`.
+def offset_of text:String line:i64 col:u32 -> i64
+  mut b = 0
+  for _for128 in (_split_lines_keep text).enumerate
+    mut i = _for128.0
+    mut l = _for128.1
+    if i == line
+      _ss129 = l
+      _sfx130 = "\n"
+      mut body = (if (_ss129.ends_with _sfx130) == true then Some _ss129[0:(_ss129.length - _sfx130.length)] else None) ?? l
+      return b + (lsp.byte_of_utf16 body col)
+    b += l.length
+  text.length
+

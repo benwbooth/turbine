@@ -1,0 +1,65 @@
+## Auto-ported from multi.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+from event import Key
+from event import KeyEvent
+from event import Mods
+from turbine_ui.editor import _is_word_ch
+import turbine_ui.editor.multi
+
+@test
+def test_typing_at_every_cursor -> ()
+  mut ed = EditorView.new (Document.from_str "one\ntwo\nthree\n")
+  _base30 = Mods.NONE
+  mut _su31 = _base30
+  _su31.ctrl = true
+  _su31.alt = true
+  mut ca = _su31
+  key ed Key.Down ca
+  key ed Key.Down ca
+  assert_eq ed.cursors.length 2
+  for c in _ben_utf8_chars "> "
+    key ed (Key.Char c) Mods.NONE
+  assert_eq "${ed.doc.rope}" "> one\n> two\n> three\n"
+  key ed Key.End Mods.NONE
+  key ed (Key.Char ";") Mods.NONE
+  key ed Key.Backspace Mods.NONE
+  key ed (Key.Char "!") Mods.NONE
+  assert_eq "${ed.doc.rope}" "> one!\n> two!\n> three!\n"
+  ed.doc.undo
+  assert_eq "${ed.doc.rope}" ("> one;\n> two;\n> three;\n".replace ";" "")
+  key ed Key.Esc Mods.NONE
+  assert ed.cursors.is_empty
+
+test "typing_at_every_cursor"
+  test_typing_at_every_cursor
+
+@test
+def test_ctrl_d_selects_the_next_match -> ()
+  mut ed = EditorView.new (Document.from_str "let x = x + x;\n")
+  ed.cursor = 4
+  key ed (Key.Char "d") Mods.CTRL
+  assert_eq ed.selected_text (Some "x")
+  key ed (Key.Char "d") Mods.CTRL
+  key ed (Key.Char "d") Mods.CTRL
+  assert_eq ed.cursors.length 2
+  key ed (Key.Char "y") Mods.NONE
+  assert_eq "${ed.doc.rope}" "let y = y + y;\n"
+
+test "ctrl_d_selects_the_next_match"
+  test_ctrl_d_selects_the_next_match
+
+@test
+def test_column_selection -> ()
+  mut ed = EditorView.new (Document.from_str "abcd\nefgh\nijkl\n")
+  ed.column_mode = true
+  ed.cursor = 1
+  key ed Key.Right Mods.SHIFT
+  key ed Key.Down Mods.SHIFT
+  key ed Key.Down Mods.SHIFT
+  mut clip = ""
+  ed.handle_key (KeyEvent.new Key.Right Mods.SHIFT) clip
+  ed.handle_key (KeyEvent.new (Key.Char "c") Mods.CTRL) clip
+  assert_eq clip "bc\nfg\njk"
+
+test "column_selection"
+  test_column_selection
+

@@ -1,0 +1,231 @@
+## Auto-ported from top_row.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import dock
+from turbine_text.compat import _ben_arr_concat_str, _ben_arr_take_str, _ben_utf8_chars
+
+## What's on the row besides the menus: (place, action, name, label).
+## Actions: a command, "win:1" … "win:3" (minimize, maximize, close),
+## "center" (the command center).
+@derive(Debug)
+pub struct TopItem
+  rect: Rect
+  action: String
+  name: String
+  label: String
+  ## Lit (a toggle whose part shows).
+  on: bool
+
+impl Workbench
+  ## Where the menus may go: up to the toggles (and the window buttons).
+  ## (QBasic's style keeps Help at the right end: the toggles go before it.)
+  pub def menus_width self -> i32
+    mut w = self.size.0
+    mut buttons = if (self.decorated and (not self.shell.title_row)) == true then 9 else 0
+    mut toggles = if (self.menubar.help_right) == true then 0 else 10
+    _mx0 = (w - buttons) - toggles
+    _mx1 = 10
+    _tv2 = if (_mx0 > _mx1) == true then _mx0 else _mx1
+    _tv2
+
+  ## The row's items, laid out for the window's width.
+  pub def top_items self -> Array[TopItem]
+    mut w = self.size.0
+    mut out: Array[TopItem] = []
+    mut right = w
+    if self.decorated and (not self.shell.title_row)
+      right -= 9
+      mut qbasic = (self.theme.style.name.contains "QBasic") or (self.theme.style.name.contains "QuickBASIC")
+      mut (min, max, close) = if (qbasic) == true then ("[↓]", "[↑]", "[×]") else ("[▼]", "[▲]", "[■]")
+      for _for3 in [("win:1", "Minimize", min), ("win:2", "Maximize or Restore", max), ("win:3", "Close", close)].enumerate
+        mut k = _for3.0
+        mut a = (_for3.1).0
+        mut n = (_for3.1).1
+        mut l = (_for3.1).2
+        out.push (TopItem { rect: Rect.new (right + ((trunc_i32 k) * 3)) 0 3 1, action: a, name: n, label: l, on: false })
+    mut titles = self.menubar.title_rects
+    mut n = titles.length
+    mut help_right = (((n > 1) and (titles[n - 1].w > 0)) and (titles[n - 2].w > 0)) and (titles[n - 1].x > (titles[n - 2].right + 1))
+    if (help_right and true)
+      right = titles[n - 1].x
+    right -= 10
+    mut toggles = [("view.sidebar", "Toggle Primary Side Bar (Ctrl+B)", "▌", self.shell.dock.left.visible), ("view.panel", "Toggle Panel (Ctrl+J)", "▄", self.shell.dock.bottom.visible), ("view.secondary", "Toggle Secondary Side Bar (Ctrl+Alt+B)", "▐", self.shell.dock.right.visible)]
+    if right > 20
+      for _for4 in toggles.enumerate
+        mut k = _for4.0
+        mut a = (_for4.1).0
+        mut n = (_for4.1).1
+        mut g = (_for4.1).2
+        mut on = (_for4.1).3
+        out.push (TopItem { rect: Rect.new ((right + 1) + ((trunc_i32 k) * 3)) 0 3 1, action: a, name: n, label: "[$g]", on: on })
+    mut left_end = (((titles.take (if (help_right) == true then (n - 1) else n)).filter (fn (r) = r.w > 0)).map (fn (r) = r.right)).max ?? 0
+    mut region_end = right
+    mut room = (region_end - left_end) - 2
+    _cl5 = (w * 2) / 5
+    _mn6 = if (_cl5 < 24) == true then 24 else (if (_cl5 > 64) == true then 64 else _cl5)
+    _mn7 = room - 6
+    mut bw = if (_mn6 < _mn7) == true then _mn6 else _mn7
+    if bw >= 18
+      _cl8 = (w - bw) / 2
+      mut x = if (_cl8 < (left_end + 7)) == true then (left_end + 7) else (if (_cl8 > ((region_end - 1) - bw)) == true then ((region_end - 1) - bw) else _cl8)
+      out.push (TopItem { rect: Rect.new (x - 6) 0 3 1, action: "go.back", name: "Go Back (Alt+Left)", label: " ← ", on: false })
+      out.push (TopItem { rect: Rect.new (x - 3) 0 3 1, action: "go.forward", name: "Go Forward (Alt+Right)", label: " → ", on: false })
+      out.push (TopItem { rect: Rect.new x 0 bw 1, action: "center", name: "Search files by name (Ctrl+P); > for commands (Ctrl+Shift+P)", label: self.center_text (trunc_i64 bw), on: false })
+    out
+
+  ## The command center's words: the file and the project, cut to fit.
+  def center_text self width:i64 -> String
+    mut project = self.project_name
+    mut file = (self.editor_index.map (fn (i) = self.windows[i].name)) ?? ""
+    _mv12 = do
+      _ms9 = (file.is_empty, project.is_empty)
+      mut _mf10 = false
+      mut _mres11: Option[String] = None
+      if not _mf10
+        if ((_ms9.0 == false) and (_ms9.1 == false))
+          _mf10 = true
+          _mres11 = Some ("$file - $project")
+      if not _mf10
+        if ((_ms9.0 == false) and (_ms9.1 == true))
+          _mf10 = true
+          _mres11 = Some (file)
+      if not _mf10
+        if ((_ms9.0 == true) and (_ms9.1 == false))
+          _mf10 = true
+          _mres11 = Some (project)
+      if not _mf10
+        if ((_ms9.0 == true) and (_ms9.1 == true))
+          _mf10 = true
+          _mres11 = Some ("Turbine")
+      _mres11.unwrap
+    mut t = _mv12
+    _ss13 = 4
+    mut inner = if (width > _ss13) == true then (width - _ss13) else 0
+    _ifv16 = do
+      if (str_width t) > inner
+        _ss15 = 1
+        (_ben_arr_concat_str (_ben_arr_take_str (_ben_utf8_chars t) ((if (inner > _ss15) == true then (inner - _ss15) else 0) as i64)) ["…"]).string.join ""
+      else
+        t
+    mut t = _ifv16
+    _ss17 = str_width t
+    mut pad = if (inner > _ss17) == true then (inner - _ss17) else 0
+    _fmt18 = " ".string.repeat (pad / 2)
+    _fmt19 = " ".string.repeat (pad - (pad / 2))
+    "  $_fmt18$t$_fmt19  "
+
+  pub def draw_top_items self inout c:Canvas theme:Theme -> ()
+    mut s = theme.scheme
+    mut base = s.menu
+    for it in self.top_items
+      _mv25 = do
+        _ms20 = it.action
+        mut _mf21 = false
+        mut _mres22: Option[Style] = None
+        if not _mf21
+          if (_ms20 == "center")
+            if (s.editor.bg == base.bg)
+              _mf21 = true
+              _mres22 = Some (s.input)
+        if not _mf21
+          if (_ms20 == "center")
+            _mf21 = true
+            _mres22 = Some (s.editor)
+        if not _mf21
+          mut a = _ms20
+          if (a.starts_with "win:")
+            _mf21 = true
+            _mres22 = Some (s.frame_icons)
+        if not _mf21
+          if (_ms20 == "go.back")
+            _mf21 = true
+            _mres22 = Some (base)
+        if not _mf21
+          if (_ms20 == "go.forward")
+            _mf21 = true
+            _mres22 = Some (base)
+        if not _mf21
+          if (it.on)
+            _mf21 = true
+            mut _su23 = base
+            _su23.fg = s.menu_hotkey.fg
+            _mres22 = Some (_su23)
+        if not _mf21
+          _mf21 = true
+          mut _su24 = base
+          _su24.fg = s.menu_disabled.fg
+          _mres22 = Some (_su24)
+        _mres22.unwrap
+      mut st = _mv25
+      c.r_print it.rect.x it.rect.y it.label st
+      if ((it.action == "center") and theme.style.icons) and (it.rect.w > 4)
+        mut _su26 = base
+        _su26.fg = st.bg
+        _su26.bg = base.bg
+        mut cap = _su26
+        c.r_print it.rect.x it.rect.y dock.CAP_LEFT cap
+        c.r_print (it.rect.right - 1) it.rect.y dock.CAP_RIGHT cap
+
+  ## A click on the row (not on a menu's title): its item, else (with
+  ## Turbine's own title bar) a move, or a maximize when double.
+  ## True when it took the click.
+  pub def top_mouse inout self m:MouseEvent -> bool
+    if (m.pos.y != 0) or self.menubar.is_open
+      return false
+    mut item = self.top_items.find (fn (t) = t.rect.contains m.pos)
+    _ms27 = m.kind
+    mut _mm29 = false
+    if not _mm29
+      match _ms27
+        MouseKind.Down(_vp30) ->
+          if (_vp30 == Button.Left)
+            _mm29 = true
+        _ -> ()
+    mut press = _mm29
+    _mv38 = do
+      _ms31 = item
+      mut _mf32 = false
+      mut _mres33: Option[bool] = None
+      if not _mf32
+        if (_ms31.is_some)
+          mut t = (_ms31.unwrap)
+          _mf32 = true
+          if (press and true)
+            _m34 = t.action
+            match _m34
+              "win:1" ->
+                self.window_op = 1
+              "win:2" ->
+                self.window_op = 2
+              "win:3" ->
+                self.window_op = 3
+              "center" ->
+                self.run_command "go.file"
+              _ ->
+                mut a = _m34
+                self.run_command a
+          _mres33 = Some (true)
+      if not _mf32
+        if (_ms31.is_none)
+          if ((self.decorated and (not self.shell.title_row)) and (not (self.menubar.title_rects.any (fn (r) = r.contains m.pos))))
+            _mf32 = true
+            if (press and true)
+              _call37 = self.last_click.is_some_and fn (_cp0)
+                mut p = _cp0.0
+                mut t = _cp0.1
+                mut _sc36 = (p.y == -1)
+                if _sc36
+                  _abs35 = p.x - m.pos.x
+                  _sc36 = ((if (_abs35 < 0) == true then -_abs35 else _abs35) < 2)
+                _sc36 and (((os_monotonic_ms ()) - t) < 400)
+              mut double = _call37
+              self.last_click = Some (Point.new m.pos.x -1, os_monotonic_ms ())
+              self.window_op = if (double) == true then 2 else 4
+            _mres33 = Some (true)
+      if not _mf32
+        if (_ms31.is_none)
+          _mf32 = true
+          _mres33 = Some (false)
+      _mres33.unwrap
+    _mv38
+
+

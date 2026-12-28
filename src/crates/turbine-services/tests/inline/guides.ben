@@ -1,0 +1,262 @@
+## Auto-ported from guides.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import json
+import fs
+import env
+import path
+import sync
+import datetime
+import sqlite
+import process
+import log
+import scraper
+import regex
+import ureq
+from regex import Regex
+import turbine_services.guides
+
+@test
+def test_rst_converted -> ()
+  mut md = rst_to_markdown "=====\nTitle\n=====\n\nSome ``code`` and `a link <https://x.org>`_.\n\nSection\n-------\n\n.. code-block:: python\n\n   x = 1\n\nA literal::\n\n   raw\n\n.. note:: Mind this.\n\n.. toctree::\n   a\n"
+  assert ((md.contains "# Title\n") and (md.contains "## Section\n"))
+  assert (md.contains "Some `code` and [a link](https://x.org).")
+  assert ((md.contains "```python\nx = 1\n```") and (md.contains "A literal:\n\n```\nraw\n```"))
+  assert ((md.contains "> **note** Mind this.") and (not (md.contains "toctree")))
+
+test "rst_converted"
+  test_rst_converted
+
+@test
+def test_gemtext_converted -> ()
+  mut md = gemtext_to_markdown "# Gemtext\n=> https://x.org The link\n```\n=> not a link\n```\n* item\n"
+  assert (((md.contains "# Gemtext") and (md.contains "[The link](https://x.org)")) and (md.contains "=> not a link"))
+
+test "gemtext_converted"
+  test_gemtext_converted
+
+@test
+def test_cpp_has_two_guides -> ()
+  mut c: Array[Array[String]] = (json.try_parse (choices_json "cpp")).unwrap
+  assert_eq (c.map (fn (x:Array[String]) = x[0])) ["learncpp", "cppreference"]
+  assert_eq (choices_json "c++") (choices_json "cppreference")
+  assert_eq (find "cpp").unwrap.key "learncpp"
+  assert_eq (find "cppreference").unwrap.key "cppreference"
+  assert_eq (json.try_parse (choices_json "python")).unwrap.length 1
+
+test "cpp_has_two_guides"
+  test_cpp_has_two_guides
+
+@test
+def test_joins -> ()
+  assert_eq (join "https://a.org/x/y/z.html" "w.html") "https://a.org/x/y/w.html"
+  assert_eq (join "https://a.org/x/y/z.html" "../w.html#f") "https://a.org/x/w.html#f"
+  assert_eq (join "https://a.org/x/y/" "w/") "https://a.org/x/y/w/"
+  assert_eq (join "https://a.org/x/y/z.html" "/r") "https://a.org/r"
+  assert_eq (join "https://a.org/x/y/z.html" "//b.org/q") "https://b.org/q"
+  assert_eq (join "https://a.org/x/y/z.html" "#f") "https://a.org/x/y/z.html#f"
+  assert_eq (join "https://a.org" "w.html") "https://a.org/w.html"
+
+test "joins"
+  test_joins
+
+@test
+def test_pre_gets_code -> ()
+  mut h = code_in_pre "<div class=\"highlight-python3\"><pre>x = 1</pre></div><pre><code>y</code></pre>"
+  assert_eq h "<div class=\"highlight-python3\"><pre><code class=\"language-python3\">x = 1</code></pre></div><pre><code>y</code></pre>"
+
+test "pre_gets_code"
+  test_pre_gets_code
+
+@test
+def test_relinks -> ()
+  mut pages = [("https://a.org/t/one.html", 0), ("https://a.org/t/two.html", 1)]
+  mut md = relink "[a](two.html) [b](two.html#sec) [c](https://x.org/) [d](../img.png \"t\") [e](#here)" "https://a.org/t/one.html" pages
+  assert_eq md "[a](#page-1) [b](#sec) [c](https://x.org/) [d](https://a.org/img.png \"t\") [e](#here)"
+  mut raw = "https://raw.githubusercontent.com/github/docs/main/content/a/b.md"
+  assert_eq (relink "![x](/assets/images/y.png)" raw []) "![x](https://raw.githubusercontent.com/github/docs/main/assets/images/y.png)"
+
+test "relinks"
+  test_relinks
+
+@test
+def test_markdown_cleaned -> ()
+  mut md = clean_markdown "---\ntitle: Grammar and types\nslug: x\n---\n\n{{jsSidebar}}\nUse {{Glossary(\"Hoisting\", \"hoisted\")}} vars.\n"
+  assert (md.starts_with "# Grammar and types\n")
+  assert ((md.contains "Use hoisted vars.") and (not (md.contains "{{")))
+
+test "markdown_cleaned"
+  test_markdown_cleaned
+
+@test
+def test_fetch_all -> ()
+  _opt371 = env.var "TESSERA_GUIDES_OUT"
+  mut out = Path (_opt371 ?? "/tmp/tessera-guides")
+  (fs.mkdir_p out).unwrap
+  mut only = (env.var "TESSERA_GUIDES_ONLY") ?? ""
+  mut bad = []
+  for g in GUIDES
+    if (not only.is_empty) and (not ((only.split ",").any (fn (o) = g.langs.contains o)))
+      continue
+    _m372 = fetch_markdown g
+    match _m372
+      Ok(md) ->
+        mut md = md
+        mut heads = ((str_lines md).filter (fn (l:String) = l.starts_with "#")).length
+        mut code = (md.matches "\n```").length / 2
+        _fmt373 = _ben_fmt_pad "${md.length}" 8 " " 1
+        _fmt374 = _ben_fmt_pad "$heads" 4 " " 1
+        _fmt375 = _ben_fmt_pad "$code" 4 " " 1
+        eprint "${g.langs[0]} $_fmt373 bytes $_fmt374 headings $_fmt375 code"
+        (fs.write_text (out.join "${g.langs[0]}.md") md).unwrap
+      Err(e) ->
+        mut e = e
+        eprint "${g.langs[0]} FAILED $e"
+        bad.push g.langs[0]
+  eprint "failed: $bad"
+
+test "fetch_all"
+  test_fetch_all
+
+@test
+def test_all -> ()
+  mut dir = cache_dir
+  (fs.mkdir_p dir).unwrap
+  (fs.write_text (dir.join "cpp.md") "old").unwrap
+  (fs.write_text (dir.join "gone-language.md") "old").unwrap
+  mut t = os_monotonic_ms ()
+  _call376 = download_all fn (d, n, bad)
+    if ((d % 20) == 0) or (d == n)
+      eprint "$d of $n ($bad failed)"
+    else
+      ()
+  mut (got, failed) = _call376
+  eprint "fetched $got, failed $failed, in ${_ben_fmt_float ((((os_monotonic_ms ()) - t) as f64) / 1000.0) 0}s"
+  assert ((not (dir.join "cpp.md").exists) and (not (dir.join "gone-language.md").exists))
+  mut (again, _) = download_all (fn (_, _, _) = ())
+  eprint "second run fetched $again"
+  assert_eq again 0
+
+test "all"
+  test_all
+
+@test
+def test_sweep -> ()
+  only = (env.var "SWEEP_ONLY") ?? ""
+  list: Array[Guide] = GUIDES.filter (fn (g) = only.is_empty or ((only.split ",").any (fn (o) = (o == g.key) or (g.langs.contains o))))
+  next = sync.AtomicUsize.new 0
+  mut _stasks403: Array[Task[()]] = []
+  for _ in 0..4
+    _sp453 = fn ()
+      while true
+        mut i = next.fetch_add 1 0
+        _le430 = list.get i
+        if _le430.is_none
+          break
+        g = (_le430.unwrap)
+        key = g.key
+        _ch431 = make_chan[Result[String, String]] 0
+        tx = _ch431
+        rx = _ch431
+        mut t = os_monotonic_ms ()
+        _sp436 = fn ()
+          r = guide_markdown key true
+          _ = tx.send r
+          ()
+        spawn _sp436
+        _mv452 = do
+          _rto437 = rx.recv_timeout (240 * 1000)
+          _ms438 = if (_rto437.is_some) == true then Ok (_rto437.unwrap) else Err "timeout"
+          mut _mf439 = false
+          mut _mres440: Option[String] = None
+          if not _mf439
+            match _ms438
+              Err(_) ->
+                _mf439 = true
+                _mres440 = Some ("FLAG $key still running after 240 s: ${progress key}")
+              _ -> ()
+          if not _mf439
+            match _ms438
+              Ok(_vp441) ->
+                match _vp441
+                  Err(e) ->
+                    _mf439 = true
+                    _fmt442 = (_ben_arr_take_str (_ben_utf8_chars e) (300 as i64)).join ""
+                    _mres440 = Some ("FLAG $key ${_ben_fmt_float ((((os_monotonic_ms ()) - t) as f64) / 1000.0) 1}s failed: $_fmt442")
+                  _ -> ()
+              _ -> ()
+          if not _mf439
+            if ((_ms438.is_ok) and ((_ms438.unwrap).is_ok))
+              mut h = ((_ms438.unwrap).unwrap)
+              _mf439 = true
+              mut secs = (((os_monotonic_ms ()) - t) as f64) / 1000.0
+              mut parts = (h.matches "<a class='part'").length
+              mut topics = ((((h.split "<nav>").nth 1).and_then (fn (n) = (n.split "</nav>").next)).map (fn (n) = (n.matches "<a href=").length)) ?? 0
+              mut blocks = (h.matches "<pre").length
+              mut lit = (h.matches "<pre class='code'>").length
+              mut spans = (h.matches "<span class=\"t-").length
+              mut md = ((fs.metadata (cache_path g)).map (fn (m) = m.length)) ?? 0
+              mut archived = ((fs.read_text (cache_path g)).map (fn (t) = (t.matches "Internet Archive's copy").length)) ?? 0
+              mut failed = ((fs.read_text (cache_path g)).map (fn (t) = t.contains "couldn't be fetched")) ?? false
+              mut why: Array[String] = []
+              if secs > 60.0
+                why.push "slow"
+              if (parts + topics) < 2
+                why.push "no contents"
+              if blocks == 0
+                why.push "no code"
+              elif spans == 0
+                why.push "no highlighting"
+              if (failed and true)
+                why.push "pages missing"
+              _ifv445 = do
+                if why.is_empty
+                  ""
+                else
+                  _fmt444 = why.join ", "
+                  "  <- $_fmt444"
+              _fmt446 = if (why.is_empty) == true then "ok  " else "FLAG"
+              _fmt447 = _ben_fmt_pad "${md / 1024}" 5 " " 1
+              _fmt448 = _ben_fmt_pad "$parts" 3 " " 1
+              _fmt449 = _ben_fmt_pad "$topics" 4 " " 1
+              _fmt450 = _ben_fmt_pad "$blocks" 4 " " 1
+              _fmt451 = if (archived > 0) == true then "  archive pages $archived" else ""
+              _mres440 = Some ("$_fmt446 $key ${_ben_fmt_float secs 1}s md $_fmt447 KB  parts $_fmt448 topics $_fmt449  code $_fmt450 ($lit drawn, $spans spans)$_fmt451$_ifv445")
+          _mres440.unwrap
+        mut line = _mv452
+        eprint "$line"
+      ()
+    _stasks403.push (spawn _sp453)
+  for _sth454 in _stasks403
+    _ = _sth454.join
+
+test "sweep"
+  test_sweep
+
+@test
+def test_probe -> ()
+  mut lang = (env.var "PROBE_LANG").unwrap
+  mut l2 = lang
+  _sp456 = fn ()
+    mut _lres455 = None
+    while true
+      sync.sleep_ms (1 * 1000)
+      eprint "  … ${progress l2}"
+    _lres455.unwrap
+  spawn _sp456
+  mut t = os_monotonic_ms ()
+  mut r = guide_markdown lang false
+  _opt457 = r.map (fn (h:String) = "${h.length}")
+  eprint "done in ${_ben_fmt_float ((((os_monotonic_ms ()) - t) as f64) / 1000.0) 1}s: ${_opt457 ?? ""}"
+
+test "probe"
+  test_probe
+
+@test
+def test_page_markdown_real -> ()
+  mut md = (page_markdown "https://doc.rust-lang.org/stable/std/path/struct.PathBuf.html").unwrap
+  (fs.write_text (env.temp_dir.join "turbine-page.md") md).unwrap
+  assert (md.contains "method.push")
+
+test "page_markdown_real"
+  test_page_markdown_real
+

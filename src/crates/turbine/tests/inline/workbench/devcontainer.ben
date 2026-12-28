@@ -1,0 +1,35 @@
+## Auto-ported from devcontainer.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import json
+import fs
+import env
+import path
+import log
+import turbine_services.dap
+import turbine_host
+from turbine_host.container import DevContainer
+import turbine_ui as ui
+import turbine.workbench.devcontainer
+
+@test
+def test_devcontainer_json_read -> ()
+  mut f = Path "/p/.devcontainer/devcontainer.json"
+  mut text = "{\n            // a comment\n            \"name\": \"Dev\",\n            \"build\": {\"dockerfile\": \"Dockerfile\", \"context\": \"..\", \"args\": {\"V\": \"1\"}},\n            \"runArgs\": [\"--cap-add=SYS_PTRACE\"],\n            \"containerEnv\": {\"A\": \"1\"},\n            \"mounts\": [\"source=x,target=/x,type=volume\", {\"source\": \"y\", \"target\": \"/y\", \"type\": \"bind\"}],\n            \"remoteUser\": \"dev\",\n            \"postCreateCommand\": [\"make\", \"deps\"],\n            \"features\": {\"ghcr.io/devcontainers/features/go:1\": {}}\n        }"
+  mut (c, left) = (read_config f text).unwrap
+  assert_eq c.name "Dev"
+  assert_eq c.dockerfile (Some (Path "/p/.devcontainer/Dockerfile"))
+  assert_eq c.context (Some (Path "/p/.devcontainer/.."))
+  assert_eq c.build_args [("V", "1")]
+  assert_eq c.env [("A", "1")]
+  assert_eq c.mounts.length 2
+  assert (c.mounts[1].contains "target=/y")
+  assert_eq c.user (Some "dev")
+  assert_eq c.post_create (Some "make deps")
+  assert_eq left ["features"]
+  assert (read_config f "{\"name\": \"x\"}").is_err
+  mut (c, _) = (read_config f "{\"image\": \"debian:stable-slim\"}").unwrap
+  assert_eq c.image (Some "debian:stable-slim")
+
+test "devcontainer_json_read"
+  test_devcontainer_json_read
+

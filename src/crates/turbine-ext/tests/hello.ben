@@ -1,0 +1,154 @@
+## Auto-ported from hello.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import fs
+import env
+import path
+import sync
+import process
+import turbine_ext
+from turbine_ext import Answer
+from turbine_ext import ExtHost
+from turbine_ext import HostCall
+from turbine_ext import Request
+
+def build_hello -> Array[u8]
+  mut root = (Path (env.get "CARGO_MANIFEST_DIR" ?? "")).join "../../extensions/hello"
+  mut st = (((process.Command.new (env.get "CARGO" ?? "")).args ["build", "--quiet", "--release", "--target", "wasm32-unknown-unknown", "--manifest-path"]).arg (root.join "Cargo.toml")).status.expect "cargo"
+  assert st.success
+  (fs.read_bytes (root.join "target/wasm32-unknown-unknown/release/turbine_hello.wasm")).unwrap
+
+## Answer the extension's calls (as the editor would) until `done` says so.
+def serve host:ExtHost answer_in:fn (HostCall) -> bool -> ()
+  mut answer = answer_in
+  mut t = os_monotonic_ms ()
+  while true
+    for c in host.poll
+      if answer c
+        return ()
+    assert (((os_monotonic_ms ()) - t) < (60 * 1000))
+    sync.sleep_ms 5
+
+@test
+def test_hello_adds_menu_items_and_edits_a_line -> ()
+  mut component = (turbine_ext.pack build_hello).expect "pack"
+  mut dir = env.temp_dir.join "turbine-ext-${process.id}"
+  (fs.mkdir_p (dir.join "hello")).unwrap
+  (fs.write_text (dir.join "hello/extension.wasm") component).unwrap
+  (fs.write_text (dir.join "hello/README.md") "# Says hello\n").unwrap
+  mut host = ExtHost.start [dir]
+  mut items = []
+  mut keys = []
+  serve host fn (c)
+    _ms0 = c.request
+    mut _mr1: Option[bool] = Some false
+    mut _mm2 = false
+    if not _mm2
+      match _ms0
+        Request.Log(m) ->
+          if (m == "hello: ready")
+            _mm2 = true
+            _mr1 = Some (true)
+        _ -> ()
+    mut done = _mr1 ?? false
+    _m3 = c.request
+    mut _mf4 = false
+    if not _mf4
+      match _m3
+        Request.AddMenuItem(menu, label, _, command) ->
+          _mf4 = true
+          items.push (menu, label, command)
+        _ -> ()
+    if not _mf4
+      match _m3
+        Request.BindKey(chord, command, _) ->
+          _mf4 = true
+          keys.push (chord, command)
+        _ -> ()
+    if not _mf4
+      match _m3
+        Request.Finished(_, _vf5) ->
+          match _vf5
+            Err(e) ->
+              _mf4 = true
+              panic "$e"
+            _ -> ()
+        _ -> ()
+    if not _mf4
+      _mf4 = true
+      ()
+    c.reply Answer.None
+    done
+  assert_eq items[0] ("Tools", "~H~ello from WASI", "hello.greet")
+  assert_eq keys [("Ctrl+Alt+U", "hello.upper")]
+  mut list = host.list
+  assert (list[0].loaded and (list[0].description == "Says hello"))
+  host.run "hello" "hello.upper" ""
+  mut edit = None
+  serve host fn (c)
+    _mv12 = do
+      _ms6 = c.request
+      mut _mf7 = false
+      mut _mres8: Option[bool] = None
+      if not _mf7
+        if (_ms6 == Request.ActiveDocument)
+          _mf7 = true
+          c.reply (Answer.Doc (Some 7))
+          _mres8 = Some (false)
+      if not _mf7
+        match _ms6
+          Request.Cursor(_vp9) ->
+            if (_vp9 == 7)
+              _mf7 = true
+              c.reply (Answer.Pos 1 2)
+              _mres8 = Some (false)
+          _ -> ()
+      if not _mf7
+        match _ms6
+          Request.DocumentText(_vp10) ->
+            if (_vp10 == 7)
+              _mf7 = true
+              c.reply (Answer.Text "first\nsecond line\n")
+              _mres8 = Some (false)
+          _ -> ()
+      if not _mf7
+        match _ms6
+          Request.Edit(_vf11, start, _, text) ->
+            if (_vf11 == 7)
+              _mf7 = true
+              edit = Some (start, r_end, text)
+              c.reply Answer.None
+              _mres8 = Some (false)
+          _ -> ()
+      if not _mf7
+        match _ms6
+          Request.Finished(command, result) ->
+            _mf7 = true
+            assert_eq (command, result) ("hello.upper", Ok "")
+            _mres8 = Some (true)
+          _ -> ()
+      if not _mf7
+        mut other = _ms6
+        _mf7 = true
+        panic "$other"
+      _mres8.unwrap
+    _mv12
+  assert_eq edit (Some ((1, 0), (1, 11), "SECOND LINE"))
+  host.run "hello" "hello.greet" ""
+  serve host fn (c)
+    _ms13 = c.request
+    mut _mr14: Option[bool] = Some false
+    mut _mm15 = false
+    if not _mm15
+      match _ms13
+        Request.Finished(_, _vf16) ->
+          if (_vf16.is_ok)
+            mut m = (_vf16.unwrap)
+            if (m.contains "Hello")
+              _mm15 = true
+              _mr14 = Some (true)
+        _ -> ()
+    _mr14 ?? false
+  (fs.remove_dir_all dir).unwrap
+
+test "hello_adds_menu_items_and_edits_a_line"
+  test_hello_adds_menu_items_and_edits_a_line
+

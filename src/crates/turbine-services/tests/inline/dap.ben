@@ -1,0 +1,261 @@
+## Auto-ported from dap.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import json
+import fs
+import env
+import path
+import sync
+import process
+import log
+import net
+import debuggers
+import app_env
+import turbine_host
+import build
+import turbine_host.app_fs
+import dos
+import fake
+from rpc import Incoming
+from rpc import RpcProcess
+from rpc import on_path
+from dos import Toolchain
+from dos import build_command
+from dos import dosbox
+from dos import dosbox_conf
+from dos import exe
+from dos import turbo_dir
+from net import IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UnixStream, UnixListener, TcpStream, TcpListener
+import turbine_services.dap
+
+@test
+def test_breakpoint_stack_variables_step_continue -> ()
+  mut dir = env.temp_dir.join "turbine-dap-${process.id}"
+  (fs.mkdir_p dir).unwrap
+  mut prog = dir.join "prog.txt"
+  (fs.write_text prog "print(one)\nx = 1\nprint(two)\nprint(three)\n").unwrap
+  mut bps = Dict {}
+  bps.insert prog [3]
+  mut launch = Launch
+  mut c = DapClient.with_rpc fake.fake_debug_adapter.unwrap launch bps
+  _call138 = wait c fn (e)
+    mut _mr136: Option[bool] = Some false
+    mut _mm137 = false
+    if not _mm137
+      match e
+        DapEvent.Variables(_) ->
+          _mm137 = true
+          _mr136 = Some (true)
+        _ -> ()
+    _mr136 ?? false
+  mut evs = _call138
+  _call141 = evs.any fn (e:DapEvent)
+    mut _mr139: Option[bool] = Some false
+    mut _mm140 = false
+    if not _mm140
+      match e
+        DapEvent.Output(_, text) ->
+          if (text == "one\n")
+            _mm140 = true
+            _mr139 = Some (true)
+        _ -> ()
+    _mr139 ?? false
+  assert _call141
+  _call145 = evs.find_map fn (e:DapEvent)
+    _ifl142 = e
+    mut _ifm143 = false
+    mut _ifr144: Option[i64] = None
+    if not _ifm143
+      match _ifl142
+        DapEvent.Stopped(_, _, frames) ->
+          _ifm143 = true
+          _ifr144 = Some (Some frames)
+        _ -> ()
+    if not _ifm143
+      _ifr144 = Some (None)
+    _ifr144.unwrap
+  mut frames = _call145.unwrap
+  assert_eq (frames[0].line, frames[0].path) (3, Some prog.as_path)
+  _call149 = evs.find_map fn (e:DapEvent)
+    _ifl146 = e
+    mut _ifm147 = false
+    mut _ifr148: Option[i64] = None
+    if not _ifm147
+      match _ifl146
+        DapEvent.Variables(scopes) ->
+          _ifm147 = true
+          _ifr148 = Some (Some scopes)
+        _ -> ()
+    if not _ifm147
+      _ifr148 = Some (None)
+    _ifr148.unwrap
+  mut vars = _call149.unwrap
+  assert_eq vars[0].0 "Locals"
+  assert_eq vars[0].1[0].value "3"
+  c.step_over
+  _call152 = wait c fn (e)
+    mut _mr150: Option[bool] = Some false
+    mut _mm151 = false
+    if not _mm151
+      match e
+        DapEvent.Stopped(_, _, _) ->
+          _mm151 = true
+          _mr150 = Some (true)
+        _ -> ()
+    _mr150 ?? false
+  mut evs = _call152
+  _call155 = evs.any fn (e:DapEvent)
+    mut _mr153: Option[bool] = Some false
+    mut _mm154 = false
+    if not _mm154
+      match e
+        DapEvent.Output(_, text) ->
+          if (text == "two\n")
+            _mm154 = true
+            _mr153 = Some (true)
+        _ -> ()
+    _mr153 ?? false
+  assert _call155
+  c.continue_
+  mut evs = wait c (fn (e) = e == DapEvent.Terminated)
+  _call158 = evs.any fn (e:DapEvent)
+    mut _mr156: Option[bool] = Some false
+    mut _mm157 = false
+    if not _mm157
+      match e
+        DapEvent.Output(_, text) ->
+          if (text == "three\n")
+            _mm157 = true
+            _mr156 = Some (true)
+        _ -> ()
+    _mr156 ?? false
+  assert _call158
+  (fs.remove_dir_all dir).unwrap
+
+test "breakpoint_stack_variables_step_continue"
+  test_breakpoint_stack_variables_step_continue
+
+@test
+def test_live_c -> ()
+  debug "c" [("prog.c", "#include <stdio.h>\nint main(void) {\n    int total = 0;\n    for (int i = 0; i < 3; i++) total += i;\n    printf(\"%d\\n\", total);\n    return 0;\n}\n")] 5 "total"
+
+test "live_c"
+  test_live_c
+
+@test
+def test_live_cpp -> ()
+  debug "cpp" [("prog.cpp", "#include <iostream>\nint main() {\n    int total = 0;\n    for (int i = 0; i < 3; i++) total += i;\n    std::cout << total << std::endl;\n    return 0;\n}\n")] 5 "total"
+
+test "live_cpp"
+  test_live_cpp
+
+@test
+def test_live_rust -> ()
+  debug "rust" [("prog.rs", "fn main() {\n    let mut total = 0;\n    for i in 0..3 {\n        total += i;\n    }\n    println!(\"{total}\");\n}\n")] 6 "total"
+
+test "live_rust"
+  test_live_rust
+
+@test
+def test_live_go -> ()
+  debug "go" [("main.go", "package main\n\nimport \"fmt\"\n\nfunc main() {\n\ttotal := 0\n\tfor i := 0; i < 3; i++ {\n\t\ttotal += i\n\t}\n\tfmt.Println(total)\n}\n"), ("go.mod", "module prog\n\ngo 1.21\n")] 10 "total"
+
+test "live_go"
+  test_live_go
+
+@test
+def test_live_python -> ()
+  debug "python" [("prog.py", "total = 0\nfor i in range(3):\n    total += i\nprint(total)\n")] 4 "total"
+
+test "live_python"
+  test_live_python
+
+@test
+def test_live_zig -> ()
+  debug "zig" [("prog.zig", "const std = @import(\"std\");\npub fn main() void {\n    var total: u32 = 0;\n    for (0..3) |i| total += @intCast(i);\n    std.debug.print(\"{d}\\n\", .{total});\n}\n")] 5 "total"
+
+test "live_zig"
+  test_live_zig
+
+@test
+def test_live_fortran -> ()
+  debug "fortran" [("prog.f90", "program prog\n  integer :: total, i\n  total = 0\n  do i = 0, 2\n    total = total + i\n  end do\n  print *, total\nend program prog\n")] 7 "total"
+
+test "live_fortran"
+  test_live_fortran
+
+@test
+def test_live_basic -> ()
+  debug "basic" [("prog.bas", "DIM total AS INTEGER\ntotal = 0\nFOR i = 0 TO 2\n    total = total + i\nNEXT i\nPRINT total\n")] 6 "total"
+
+test "live_basic"
+  test_live_basic
+
+@test
+def test_live_vala -> ()
+  debug "vala" [("prog.vala", "void main () {\n    int total = 0;\n    for (int i = 0; i < 3; i++) total += i;\n    print (\"%d\\n\", total);\n}\n")] 4 "total"
+
+test "live_vala"
+  test_live_vala
+
+@test
+def test_live_pascal -> ()
+  debug "pascal" [("prog.pas", "program prog;\nvar total, i: integer;\nbegin\n  total := 0;\n  for i := 0 to 2 do\n    total := total + i;\n  writeln(total);\nend.\n")] 7 "total"
+
+test "live_pascal"
+  test_live_pascal
+
+@test
+def test_live_nim -> ()
+  debug "nim" [("prog.nim", "proc main() =\n  var total = 0\n  for i in 0..2:\n    total += i\n  echo total\n\nmain()\n")] 5 "total"
+
+test "live_nim"
+  test_live_nim
+
+@test
+def test_live_d -> ()
+  debug "d" [("prog.d", "import std.stdio;\nvoid main() {\n    int total = 0;\n    foreach (i; 0 .. 3) total += i;\n    writeln(total);\n}\n")] 5 "total"
+
+test "live_d"
+  test_live_d
+
+@test
+def test_live_csharp -> ()
+  debug "c-sharp" [("Program.cs", "int total = 0;\nfor (int i = 0; i < 3; i++) total += i;\nSystem.Console.WriteLine(total);\n"), ("prog.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>\n")] 3 "total"
+
+test "live_csharp"
+  test_live_csharp
+
+@test
+def test_live_javascript -> ()
+  debug "javascript" [("prog.js", "let total = 0;\nfor (let i = 0; i < 3; i++) total += i;\nconsole.log(total);\n")] 3 "total"
+
+test "live_javascript"
+  test_live_javascript
+
+@test
+def test_live_typescript -> ()
+  debug "typescript" [("prog.ts", "let total: number = 0;\nfor (let i = 0; i < 3; i++) total += i;\nconsole.log(total);\n")] 3 "total"
+
+test "live_typescript"
+  test_live_typescript
+
+@test
+def test_live_dos_djgpp -> ()
+  debug "c" [("hello.c", "#include <stdio.h>\n#include <dos.h>\nint main(void) {\n    int total = 0;\n    for (int i = 0; i < 3; i++) total += i;\n    printf(\"total %d\\n\", total);\n    return 0;\n}\n")] 6 "total"
+
+test "live_dos_djgpp"
+  test_live_dos_djgpp
+
+@test
+def test_live_ruby -> ()
+  debug "ruby" [("prog.rb", "total = 0\n3.times { |i| total += i }\nputs total\n")] 3 "total"
+
+test "live_ruby"
+  test_live_ruby
+
+@test
+def test_live_ocaml -> ()
+  debug "ocaml" [("prog.ml", "let () =\n  let total = ref 0 in\n  for i = 0 to 2 do total := !total + i done;\n  print_int !total\n")] 4 "total"
+
+test "live_ocaml"
+  test_live_ocaml
+

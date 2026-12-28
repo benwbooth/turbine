@@ -1,0 +1,153 @@
+## Pure-BenLang Unicode Bidirectional Layout (`unicode-bidi` crate equivalent).
+## Resolves LTR/RTL paragraph levels and visual runs for mixed-script text.
+import unicode_width
+
+@derive(Debug, Eq)
+pub struct Level
+  lvl: i64
+
+impl Level
+  pub def ltr -> Level
+    Level
+      lvl: 0
+
+  pub def rtl -> Level
+    Level
+      lvl: 1
+
+  pub def is_rtl self -> bool
+    (self.lvl % 2) == 1
+
+  pub def is_ltr self -> bool
+    (self.lvl % 2) == 0
+
+@derive(Debug, Eq)
+pub struct BidiRange
+  start: i64
+  r_end: i64
+
+@derive(Debug)
+pub struct ParagraphInfo
+  range: BidiRange
+  level: Level
+
+def _is_rtl_cp cp:i64 -> bool
+  # Hebrew, Arabic, Syriac, Thaana, NKo, Samaritan, Mandaic, Presentation Forms, Adlam
+  if (cp >= 0x0590 and cp <= 0x08FF) or (cp >= 0xFB1D and cp <= 0xFDFF) or (cp >= 0xFE70 and cp <= 0xFEFF)
+    return true
+  if (cp >= 0x10800 and cp <= 0x10FFF) or (cp >= 0x1E800 and cp <= 0x1EFFF)
+    return true
+  false
+
+def _is_ltr_cp cp:i64 -> bool
+  if (cp >= 0x41 and cp <= 0x5A) or (cp >= 0x61 and cp <= 0x7A)
+    return true
+  if (cp >= 0xC0 and cp <= 0x02AF) or (cp >= 0x0370 and cp <= 0x058F) or (cp >= 0x0900 and cp <= 0x1FFF)
+    return true
+  if cp >= 0x2C00 and cp <= 0xFB1C and not (_is_rtl_cp cp)
+    return true
+  false
+
+def _is_digit_cp cp:i64 -> bool
+  (cp >= 0x30 and cp <= 0x39) or (cp >= 0x0660 and cp <= 0x0669) or (cp >= 0x06F0 and cp <= 0x06F9)
+
+def _detect_base_level line:String -> Level
+  mut i: i64 = 0
+  n = line.length
+  while i < n
+    d = unicode_width.decode_cp line i
+    cp = d[0]
+    if _is_rtl_cp cp
+      return Level.rtl
+    if _is_ltr_cp cp
+      return Level.ltr
+    i += d[1]
+  Level.ltr
+
+@derive(Debug)
+pub struct BidiInfo
+  text: String
+  base_level: Level
+  levels: Array[Level]
+  paragraphs: Array[ParagraphInfo]
+
+impl BidiInfo
+  pub def new text:String level:Option[Level] -> BidiInfo
+    base = level ?? (_detect_base_level text)
+    n = text.length
+    mut levels: Array[Level] = []
+    mut i: i64 = 0
+    while i < n
+      levels.push base
+      i += 1
+    # Assign strong directional levels per codepoint byte span
+    mut pos: i64 = 0
+    while pos < n
+      d = unicode_width.decode_cp text pos
+      cp = d[0]
+      step = d[1]
+      mut cl = base
+      if _is_rtl_cp cp
+        cl = if base.is_rtl then base else Level { lvl: base.lvl + 1 }
+      elif _is_ltr_cp cp
+        cl = if base.is_ltr then base else Level { lvl: base.lvl + 1 }
+      elif _is_digit_cp cp
+        cl = if base.is_rtl then Level { lvl: base.lvl + 1 } else base
+      mut k: i64 = 0
+      while k < step and pos + k < n
+        levels[pos + k] = cl
+        k += 1
+      pos += step
+    # Bridge neutrals between same-direction runs (N1/N2)
+    mut last_strong = base
+    pos = 0
+    while pos < n
+      d = unicode_width.decode_cp text pos
+      cp = d[0]
+      step = d[1]
+      if _is_rtl_cp cp or _is_ltr_cp cp or _is_digit_cp cp
+        last_strong = levels[pos]
+      else
+        # Look ahead for next strong
+        mut la = pos + step
+        mut next_strong = base
+        while la < n
+          dl = unicode_width.decode_cp text la
+          cp2 = dl[0]
+          if _is_rtl_cp cp2 or _is_ltr_cp cp2 or _is_digit_cp cp2
+            next_strong = levels[la]
+            break
+          la += dl[1]
+        resolved = if last_strong.lvl == next_strong.lvl then last_strong else base
+        mut k: i64 = 0
+        while k < step and pos + k < n
+          levels[pos + k] = resolved
+          k += 1
+      pos += step
+    p = ParagraphInfo
+      range: BidiRange { start: 0, r_end: n }
+      level: base
+    BidiInfo
+      text
+      base_level: base
+      levels
+      paragraphs: if n == 0 then [] else [p]
+
+  pub def visual_runs self para:ParagraphInfo range:BidiRange -> (Array[Level], Array[BidiRange])
+    mut runs: Array[BidiRange] = []
+    if range.start >= range.r_end or self.levels.is_empty
+      return (self.levels, runs)
+    mut run_start = range.start
+    mut cur_lvl = self.levels[range.start].lvl
+    mut i = range.start + 1
+    while i < range.r_end
+      if self.levels[i].lvl != cur_lvl
+        runs.push (BidiRange { start: run_start, r_end: i })
+        run_start = i
+        cur_lvl = self.levels[i].lvl
+      i += 1
+    runs.push (BidiRange { start: run_start, r_end: range.r_end })
+    # If base paragraph is RTL, reverse the run sequence; L2 run reversal for higher levels
+    if para.level.is_rtl
+      runs.reverse
+    (self.levels, runs)

@@ -1,0 +1,286 @@
+## Auto-ported from debuggers.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import json
+import fs
+import env
+import path
+import process
+import ureq
+import turbine_host
+import rpc
+import archive
+import libc
+import turbine_syntax
+from turbine_text.compat import _ben_arr_concat_str, _ben_trim_end_matches
+
+## Where Turbine's debuggers live.
+pub def root -> Path
+  _call0 = ((env.get "XDG_DATA_HOME").map (fn (_p) = Path _p)).or_else fn ()
+    (env.get "HOME").map (fn (h) = (Path h).join ".local/share")
+  _tv1 = (if (_call0.is_some) == true then _call0.unwrap else (env.temp_dir ())).join "turbine/debuggers"
+  _tv1
+
+## A step of an installation.
+@derive(Debug)
+enum Step
+  ## A VS Code extension from Open VSX (namespace, name; for this
+  ## machine's platform or universal), unpacked into the folder.
+  OpenVsx(String, String, bool)
+  ## A GitHub release's asset (repository; the asset's name has all of
+  ## these, `{arch}` this machine's as the project names it), unpacked.
+  Github(String, Array[String])
+  ## A shell command (`{dir}`: the debugger's folder).
+  Shell(String)
+
+## How a debugger is had and run.
+pub struct Recipe
+  ## Its folder's name, and what it's called.
+  key: String
+  name: String
+  ## Where it comes from (said before anything is downloaded), and
+  ## about how much.
+  source: String
+  size: String
+  ## Programs it needs that it doesn't bring (node is fetched if missing;
+  ## the rest are named in the question).
+  needs: Array[String]
+  steps: Array[Step]
+  ## Its command, relative to its folder (`{dir}`, `{node}`, `{port}`).
+  argv: Array[String]
+  tcp: bool
+  request: String
+
+const NATIVE: Array[String] = ["rust", "c", "cpp", "zig", "swift", "objc", "d", "odin", "nim", "crystal", "v", "hare", "fortran", "pascal", "ada", "cobol", "vala", "nasm", "gas", "basic", "freebasic"]
+const RECIPES: Array[(Array[String], Recipe)] = [(NATIVE, Recipe { key: "codelldb", name: "CodeLLDB (LLDB)", source: "github.com/vadimcn/codelldb's latest release (LLDB included)", size: "about 70 MB", needs: [], steps: [Step.Github "vadimcn/codelldb" ["codelldb-", "linux-{arch}", ".vsix"]], argv: ["{dir}/extension/adapter/codelldb", "--port", "{port}"], tcp: true, request: "launch" }), (["javascript", "typescript", "tsx"], Recipe { key: "js-debug", name: "VS Code's JavaScript debugger", source: "github.com/microsoft/vscode-js-debug's latest release", size: "about 10 MB (and Node.js, if it isn't installed)", needs: ["node"], steps: [Step.Github "microsoft/vscode-js-debug" ["js-debug-dap", ".tar.gz"]], argv: ["{node}", "{dir}/js-debug/src/dapDebugServer.js", "{port}", "127.0.0.1"], tcp: true, request: "launch" }), (["c-sharp", "fsharp"], Recipe { key: "netcoredbg", name: "netcoredbg", source: "github.com/Samsung/netcoredbg's latest release", size: "about 25 MB", needs: ["dotnet"], steps: [Step.Github "Samsung/netcoredbg" ["linux-{arch}", ".tar.gz"]], argv: ["{dir}/netcoredbg/netcoredbg", "--interpreter=vscode"], tcp: false, request: "launch" }), (["python"], Recipe { key: "debugpy", name: "debugpy", source: "PyPI (pip, into a virtual environment of its own)", size: "about 20 MB", needs: ["python3"], steps: [Step.Shell "python3 -m venv '{dir}/venv' && '{dir}/venv/bin/python' -m pip install --quiet --upgrade debugpy"], argv: ["{dir}/venv/bin/python", "-m", "debugpy.adapter"], tcp: false, request: "launch" }), (["go"], Recipe { key: "delve", name: "Delve", source: "github.com/go-delve/delve, built with go install", size: "about 30 MB", needs: ["go"], steps: [Step.Shell "GOBIN='{dir}/bin' go install github.com/go-delve/delve/cmd/dlv@latest"], argv: ["{dir}/bin/dlv", "dap", "--listen=127.0.0.1:{port}"], tcp: true, request: "launch" }), (["ruby"], Recipe { key: "rdbg", name: "Ruby's debug gem (rdbg)", source: "rubygems.org (gem install, into a folder of its own)", size: "about 2 MB", needs: ["ruby", "gem"], steps: [Step.Shell "gem install --no-document --install-dir '{dir}/gems' debug && printf '#!/bin/sh\\nGEM_PATH=\"{dir}/gems:\$GEM_PATH\" exec \"{dir}/gems/bin/rdbg\" \"\$@\"\\n' > '{dir}/rdbg' && chmod +x '{dir}/rdbg'"], argv: ["{dir}/rdbg", "--open", "--host=127.0.0.1", "--port={port}", "{program}"], tcp: true, request: "attach" }), (["lua"], Recipe { key: "local-lua-debugger", name: "Local Lua Debugger", source: "the tomblind.local-lua-debugger-vscode extension on open-vsx.org", size: "about 1 MB (and Node.js, if it isn't installed)", needs: ["node", "lua"], steps: [Step.OpenVsx "tomblind" "local-lua-debugger-vscode" false], argv: ["{node}", "{dir}/extension/extension/debugAdapter.js"], tcp: false, request: "launch" }), (["bash"], Recipe { key: "bash-debug", name: "Bash Debug (bashdb)", source: "the rogalmic.bash-debug extension on open-vsx.org", size: "about 2 MB (and Node.js, if it isn't installed)", needs: ["node", "bash"], steps: [Step.OpenVsx "rogalmic" "bash-debug" false], argv: ["{node}", "{dir}/extension/out/bashDebug.js"], tcp: false, request: "launch" }), (["php"], Recipe { key: "php-debug", name: "PHP Debug (Xdebug)", source: "the xdebug.php-debug extension on open-vsx.org", size: "about 3 MB (and Node.js, if it isn't installed)", needs: ["node", "php"], steps: [Step.OpenVsx "xdebug" "php-debug" false], argv: ["{node}", "{dir}/extension/out/phpDebug.js"], tcp: false, request: "launch" }), (["powershell"], Recipe { key: "powershell", name: "PowerShell and its Editor Services", source: "github.com/PowerShell's latest releases (pwsh and PowerShellEditorServices)", size: "about 80 MB", needs: [], steps: [Step.Github "PowerShell/PowerShell" ["linux-{arch}.tar.gz"], Step.Github "PowerShell/PowerShellEditorServices" ["PowerShellEditorServices.zip"], Step.Shell "chmod +x '{dir}/pwsh'"], argv: ["{dir}/pwsh", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "Import-Module '{dir}/PowerShellEditorServices/PowerShellEditorServices.psd1'; Start-EditorServices -BundledModulesPath '{dir}' -LogPath '{dir}/pses.log' -SessionDetailsPath '{dir}/session.json' -FeatureFlags @() -AdditionalModules @() -HostName Turbine -HostProfileId Turbine -HostVersion 1.0.0 -Stdio -DebugServiceOnly"], tcp: false, request: "launch" }), (["kotlin"], Recipe { key: "kotlin-debug-adapter", name: "Kotlin Debug Adapter", source: "github.com/fwcd/kotlin-debug-adapter's latest release", size: "about 50 MB", needs: ["java"], steps: [Step.Github "fwcd/kotlin-debug-adapter" ["adapter.zip"]], argv: ["{dir}/adapter/bin/kotlin-debug-adapter"], tcp: false, request: "launch" }), (["elixir"], Recipe { key: "elixir-ls", name: "ElixirLS's debug adapter", source: "the JakeBecker.elixir-ls extension on open-vsx.org", size: "about 15 MB", needs: ["elixir"], steps: [Step.OpenVsx "JakeBecker" "elixir-ls" false], argv: ["{dir}/extension/elixir-ls-release/debug_adapter.sh"], tcp: false, request: "launch" })]
+## A language's recipe, when Turbine can install its debugger.
+pub def recipe lang:String -> Option[Recipe]
+  (RECIPES.find (fn (_cp0) = _cp0.0.contains lang)).map (fn (_cp0) = _cp0.1)
+
+## The debugger installed for a language, when it is: its command (with
+## `{port}`, `{program}` left for the caller), TCP, request.
+pub def installed lang:String -> Option[(Array[String], bool, String)]
+  if not turbine_host.current.is_local
+    return None
+  mut r = (recipe lang)?
+  mut dir = root.join r.key
+  if not (dir.join ".installed").exists
+    return None
+  mut node = node_path ?? "node"
+  _call2 = r.argv.map fn (a_in:String)
+    mut a = a_in
+    (a.replace "{dir}" "${dir.display}").replace "{node}" node
+  mut argv = _call2
+  Some (argv, r.tcp, r.request)
+
+## Node.js: installed, else Turbine's own copy.
+def node_path -> Option[String]
+  if rpc.on_path "node"
+    return Some "node"
+  mut own = root.join "node/bin/node"
+  _tv3 = if (own.exists) == true then Some "${own.display}" else None
+  _tv3
+
+## The programs a recipe needs that aren't here (node isn't listed: it's
+## fetched).
+pub def missing_needs r:Recipe -> Array[String]
+  r.needs.filter (fn (n:String) = (n != "node") and (not (rpc.on_path n)))
+
+def arch style:String -> String
+  mut arm = false
+  _mv7 = do
+    _ms4 = (style, arm)
+    mut _mf5 = false
+    mut _mres6: Option[String] = None
+    if not _mf5
+      if ((_ms4.0 == "vsx") and (_ms4.1 == false))
+        _mf5 = true
+        _mres6 = Some ("linux-x64")
+    if not _mf5
+      if ((_ms4.0 == "vsx") and (_ms4.1 == true))
+        _mf5 = true
+        _mres6 = Some ("linux-arm64")
+    if not _mf5
+      if ((_ms4.1 == false))
+        _mf5 = true
+        _mres6 = Some ("x64")
+    if not _mf5
+      if ((_ms4.1 == true))
+        _mf5 = true
+        _mres6 = Some ("arm64")
+    _mres6.unwrap
+  _mv7
+
+def agent -> ureq.Agent
+  (ureq.builder.timeout_read (900 * 1000)).build
+
+def get_json url:String -> Result[json.Json, String]
+  r = (((agent.get url).set "User-Agent" "turbine").call.map_err (fn (e) = "$url: $e"))?
+  (json.try_parse r.body_text).map_err (fn (e) = "$url: $e")
+
+def download url:String say:Channel[String] -> Result[Array[u8], String]
+  if (say.send "Downloading $url") == true then Ok () else Err "closed"
+  r = (((agent.get url).set "User-Agent" "turbine").call.map_err (fn (e) = "$url: $e"))?
+  mut bytes = r.body_bytes_val
+  if (say.send "  ${bytes.length / (1 << 20)} MB") == true then Ok () else Err "closed"
+  Ok bytes
+
+## Unpack a .zip (a .vsix too) or .tar.gz into a folder using in-process libarchive.
+def unpack bytes:Array[u8] name:String into:Path -> Result[(), String]
+  ((fs.mkdir_p into.raw))?
+  mut tmp_arc = into.join ".download-${process.id}-$name"
+  ((fs.write_bytes tmp_arc.raw bytes).map_err (fn (e) = "$name: $e"))?
+  mut res = (archive.extract_tar tmp_arc.raw into.raw).map_err (fn (e) = "$name: ${e.message}")
+  _ = fs.remove_file tmp_arc.raw
+  res?
+  if not ((name.ends_with ".tar.gz") or (name.ends_with ".tgz"))
+    mark_runnable into
+  Ok ()
+
+def mark_runnable dir:Path -> ()
+  mut stack = [dir.to_path_buf]
+  while let Some(d) = stack.pop
+    _le8 = fs.read_dir d.raw
+    if _le8.is_err
+      continue
+    mut rd = (_le8.unwrap)
+    for e in rd.flatten
+      mut p = Path (e.path)
+      if p.is_dir
+        stack.push p
+        continue
+      _pext9 = (p.extension) ?? ""
+      mut runnable = (_pext9.is_empty or _pext9 == "sh") and ((fs.read_bytes p.raw).ok.is_some_and (fn (b:Array[u8]) = (b.starts_with [35, 33]) or (b.starts_with [127, 69, 76, 70])))
+      if runnable
+        _ = d.join("")
+        _ = fs.chmod p.raw 0o755
+
+## Node.js's standalone build (the newest LTS) into Turbine's folder.
+def install_node say:Channel[String] -> Result[(), String]
+  if node_path.is_some
+    return Ok ()
+  mut index = (get_json "https://nodejs.org/dist/index.json")?
+  _call10 = index.as_array.and_then fn (a:Array[json.Json])
+    (a.find (fn (r:json.Json) = not r["lts"].is_boolean)).and_then (fn (r:json.Json) = r["version"].as_str)
+  mut v = (if (_call10.is_some) == true then Ok (_call10.unwrap) else Err "no Node.js LTS release found")?
+  _fmt11 = arch "node"
+  mut name = "node-$v-linux-$_fmt11.tar.gz"
+  mut bytes = (download "https://nodejs.org/dist/$v/$name" say)?
+  mut tmp = root.join "node.tmp"
+  fs.remove_dir_all tmp
+  (unpack bytes name tmp)?
+  mut inner = tmp.join (_ben_trim_end_matches name ".tar.gz")
+  mut dest = root.join "node"
+  fs.remove_dir_all dest
+  ((fs.rename inner dest))?
+  fs.remove_dir_all tmp
+  Ok ()
+
+## Install a language's debugger (blocking: run it on a thread of its
+## own), telling how it goes line by line.
+pub def install lang:String say:Channel[String] -> Result[(), String]
+  _opt12 = recipe lang
+  mut r = (if (_opt12.is_some) == true then Ok (_opt12.unwrap) else Err "Turbine can't install a debugger for $lang")?
+  mut missing = missing_needs r
+  if not missing.is_empty
+    _fmt13 = missing.join ", "
+    return Err "${r.name} needs $_fmt13 first"
+  if r.needs.contains "node"
+    (install_node say)?
+  mut dir = root.join r.key
+  fs.remove_dir_all dir
+  ((fs.mkdir_p dir))?
+  for step in r.steps
+    match step
+      Step.OpenVsx(ns, name, platform) ->
+        mut ns = ns
+        mut name = name
+        mut platform = platform
+        _ifv16 = do
+          if (platform and true)
+            _fmt15 = arch "vsx"
+            "https://open-vsx.org/api/$ns/$name/$_fmt15"
+          else
+            "https://open-vsx.org/api/$ns/$name"
+        mut url = _ifv16
+        mut meta = (get_json url)?
+        _opt17 = meta["files"]["download"].as_str
+        mut dl = (if (_opt17.is_some) == true then Ok (_opt17.unwrap) else Err "$ns.$name: no download on open-vsx.org")?
+        mut bytes = (download dl say)?
+        (unpack bytes "x.vsix" dir)?
+      Step.Github(repo, parts) ->
+        mut repo = repo
+        mut parts = parts
+        mut rel = (get_json "https://api.github.com/repos/$repo/releases/latest")?
+        _call19 = parts.map fn (p_in)
+          mut p = p_in
+          _ifv18 = do
+            if repo == "Samsung/netcoredbg"
+              if (false and true)
+                "arm64"
+              else
+                "amd64"
+            else
+              arch "gh"
+          p.replace "{arch}" _ifv18
+        mut parts: Array[String] = _call19
+        _call20 = rel["assets"].as_array.and_then fn (a:Array[json.Json])
+          a.find fn (x:json.Json)
+            x["name"].as_str.is_some_and fn (n:String)
+              parts.all (fn (p:String) = n.contains p)
+        _fmt23 = parts.join " and "
+        mut asset = (if (_call20.is_some) == true then Ok (_call20.unwrap) else Err "$repo: no release asset with $_fmt23")?
+        mut (name, url) = (asset["name"].as_str ?? "x.zip", asset["browser_download_url"].as_str ?? "")
+        mut bytes = (download url say)?
+        (unpack bytes name dir)?
+      Step.Shell(cmd) ->
+        mut cmd = cmd
+        mut cmd = cmd.replace "{dir}" "${dir.display}"
+        if (say.send "\$ $cmd") == true then Ok () else Err "closed"
+        mut out = (((((process.Command.new "sh").arg "-c").arg cmd).stdin 2).output)?
+        for l in _ben_arr_concat_str (str_lines out.stdout) (str_lines out.stderr)
+          if (say.send "  $l") == true then Ok () else Err "closed"
+        if not out.status.success
+          _fmt24 = cmd.split_whitespace.next ?? "it"
+          return Err "$_fmt24 failed"
+  fs.write_text (dir.join ".installed") r.name
+  if (say.send "${r.name} installed in ${dir.display}") == true then Ok () else Err "closed"
+  Ok ()
+
+## How to set a language's debugger up by hand, when Turbine can't (or
+## as well as it can): Markdown.
+pub def guide lang:String -> String
+  mut label = turbine_syntax.label lang
+  _mv25 = do
+    match lang
+      "java" -> "Java is debugged through its language server, Eclipse JDT LS, with Microsoft's java-debug plugin loaded into it.\n\n1. Have a JDK (17 or newer): your distribution's `openjdk` package, or Adoptium's from https://adoptium.net.\n2. Turbine starts JDT LS by itself (from nixpkgs, or install `jdtls`). The java-debug plugin's jar comes in the `vscjava.vscode-java-debug` extension on https://open-vsx.org — unzip it and put `extension/server/com.microsoft.java.debug.plugin-*.jar` in `~/.local/share/turbine/debuggers/java-debug/`.\n3. Open the project's folder (with its `pom.xml` or `build.gradle`) and press F5 on a class with `main`."
+      "scala" -> "Scala is debugged through Metals, its language server, which starts the debugger itself.\n\n1. Install Coursier (https://get-coursier.io: one static binary), then `cs install metals`.\n2. Open the project's folder (with its `build.sbt`); Metals imports the build the first time (it takes a while).\n3. Press F5 on an object with `main`."
+      "julia" -> "Julia's debugger is a Julia package.\n\n1. Install Julia from https://julialang.org/downloads (juliaup: `curl -fsSL https://install.julialang.org | sh`).\n2. In Julia: `using Pkg; Pkg.add([\"DebugAdapter\", \"JSONRPC\"])`.\n3. Press F5 in a `.jl` file."
+      "r" -> "R's debugger is an R package.\n\n1. Install R (your distribution's `r-base` or `R` package, or https://cran.r-project.org).\n2. In R: `install.packages(\"remotes\"); remotes::install_github(\"ManuelHentschel/vscDebugger\")`.\n3. Press F5 in a `.R` file."
+      "haskell" -> "Haskell's debugger runs GHCi underneath.\n\n1. Install GHC and Cabal with GHCup (https://www.haskell.org/ghcup: `curl --proto '=https' --tlsv1.2 -sSf https://get-ghcup.haskell.org | sh`).\n2. `cabal install haskell-debug-adapter ghci-dap`.\n3. Press F5 in the file with `main`."
+      "ocaml" -> "OCaml's debugger is earlybird.\n\n1. Install opam (https://opam.ocaml.org/doc/Install.html), then `opam install earlybird`.\n2. Press F5 in the file to debug (Turbine builds its bytecode)."
+      "dart" -> "Dart's debugger comes with the Dart SDK (`dart debug_adapter`).\n\n1. Install the SDK from https://dart.dev/get-dart (or Flutter's, which includes it).\n2. Press F5 in a file with `main`."
+      "perl" -> "Perl is debugged by Perl::LanguageServer.\n\n1. `cpanm Perl::LanguageServer` (cpanminus: your distribution's `cpanminus` package, or `curl -L https://cpanmin.us | perl - App::cpanminus`).\n2. Press F5 in a `.pl` file."
+      "php" -> "PHP Debug talks to Xdebug, which has to be loaded into PHP.\n\n1. Install Xdebug (your distribution's `php-xdebug` package, or `pecl install xdebug`).\n2. Turn on step debugging in php.ini: `zend_extension=xdebug` and `xdebug.mode=debug`, `xdebug.start_with_request=yes`.\n3. Press F5: Turbine listens for Xdebug (port 9003) and runs the script."
+      "lua" -> "The Local Lua Debugger runs your script with `lua` (5.1 to 5.4, or LuaJIT): install it from your distribution (`lua5.4`, `lua`, `luajit`)."
+      "c-sharp" -> "netcoredbg debugs .NET programs: the .NET SDK has to be installed (https://dot.net, or `dotnet-sdk` from your distribution)."
+      "fsharp" -> "netcoredbg debugs .NET programs: the .NET SDK has to be installed (https://dot.net, or `dotnet-sdk` from your distribution)."
+      "elixir" -> "ElixirLS's debugger needs Elixir and Erlang/OTP installed (https://elixir-lang.org/install.html)."
+      "kotlin" -> "The Kotlin debug adapter needs a Java runtime (17 or newer) and a Gradle or Maven project."
+      _ -> ""
+  mut body = _mv25
+  mut md = "# Debugging $label\n\n"
+  if let Some(_ifb26) = recipe lang
+    mut r = _ifb26
+    md += "Turbine can install **${r.name}** for you: it comes from ${r.source} (${r.size}), into `${(root.join r.key).display}`. Use **Run > Install Debugger**, or say yes when you start debugging.\n\n"
+    mut missing = missing_needs r
+    if not missing.is_empty
+      _fmt27 = missing.join ", "
+      md += "It needs **$_fmt27**, which isn't installed yet.\n\n"
+  if not body.is_empty
+    md += body
+    md += "\n"
+  elif (recipe lang).is_none
+    md += "Turbine doesn't know a debugger for $label yet. A debug adapter (VS Code's kind) named in `.vscode/launch.json` works: Run > Debug Configurations.\n"
+  md
+
+## Installs a real debugger (network): cargo test -- --ignored
+## install_debugpy --nocapture, in a scratch XDG_DATA_HOME.

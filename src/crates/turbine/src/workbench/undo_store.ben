@@ -1,0 +1,160 @@
+## Auto-ported from undo_store.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import json
+import fs
+import path
+import turbine_host
+from turbine_text.document import HistoryEdit
+from turbine_text.compat import _ben_fmt_hex
+
+## Undo steps kept for a file, at most (the newest).
+const KEEP_STEPS: i64 = 500
+type Stacks = (Array[Array[HistoryEdit]], Array[Array[HistoryEdit]])
+@derive(Default)
+pub struct UndoStore
+  ## Each window's document looked for: (its uid, version then).
+  asked: Dict[u32, (u64, u64)]
+  ## Documents whose kept history has been read (so it can be written).
+  read: Set[u64]
+  ## The version last written, by document.
+  written: Dict[u64, u64]
+  found: Option[(Channel[(u32, u64, u64, Option[Stacks])], Channel[(u32, u64, u64, Option[Stacks])])]
+  checked: Option[i64]
+
+impl UndoStore
+  pub def default -> UndoStore
+    UndoStore
+      asked: Dict {}
+      read: Set.new
+      written: Dict {}
+      found: None
+      checked: None
+  pub def default_val -> UndoStore = UndoStore.default
+
+## The history as kept: the text it's for (its hash), undo and redo.
+def to_json path:Path hash:u64 _arg2:Stacks -> json.Json
+  mut undo = _arg2.0
+  mut redo = _arg2.1
+  _ss2 = undo.length
+  mut undo = undo[if (_ss2 > KEEP_STEPS) == true then (_ss2 - KEEP_STEPS) else 0:]
+  _ca4 = do
+    mut v: Array[Array[HistoryEdit]] = undo
+    _call3 = v.map fn (s:Array[HistoryEdit])
+      s.map (fn (_cp0) = [_cp0.0, _cp0.1, _cp0.2, _cp0.3])
+    _call3
+  _ca6 = do
+    mut v: Array[Array[HistoryEdit]] = redo
+    _call5 = v.map fn (s:Array[HistoryEdit])
+      s.map (fn (_cp0) = [_cp0.0, _cp0.1, _cp0.2, _cp0.3])
+    _call5
+  Dict { "path": "${path.display}", "hash": "${_ben_fmt_hex (hash as i64) 16 false}", "undo": _ca4, "redo": _ca6 }
+
+def from_json v:json.Json hash:u64 -> Option[Stacks]
+  if (v["hash"].as_str?) != "${_ben_fmt_hex (hash as i64) 16 false}"
+    return None
+  _tmp8 = fn (x:json.Json) -> Option[Array[Array[HistoryEdit]]]
+    _call7 = (x.as_array?).map fn (s:json.Json)
+      (s.as_array?).map (fn (e:json.Json) = Some (trunc_i64 (e[0].as_u64?), e[1].as_str?, e[2].as_str?, trunc_i64 (e[3].as_u64?)))
+    _call7
+  mut steps = _tmp8
+  Some ((steps v["undo"])?, (steps v["redo"])?)
+
+impl Workbench
+  ## Where a file's history is kept (None without a place for sessions:
+  ## tests keep nothing). By host and path.
+  def undo_file self path:Path -> Option[Path]
+    mut dir = ((Some ((self.look_path?).parent))?).join "undo"
+    mut h: u64 = -3750763034362895579
+    for hb in "${turbine_host.current.name}\x00${path.display}".bytes
+      h = (h ^ (hb as u64)) * 0x100000001b3
+    Some (dir.join "${_ben_fmt_hex (h as i64) 16 false}.json")
+
+  pub def undo_store_tick inout self now:i64 -> ()
+    if self.look_path.is_none
+      return ()
+    mut (tx, _) = self.undo_store.found.get_or_insert_with channel
+    mut tx = tx
+    mut found = (self.undo_store.found.map (fn (_cp0) = _cp0.1.try_drain)) ?? []
+    for _for9 in found
+      mut win = _for9.0
+      mut uid = _for9.1
+      mut version = _for9.2
+      mut stacks = _for9.3
+      self.undo_store.read.insert uid
+      _le10 = self.windows.find (fn (w) = w.win.id == win)
+      if _le10.is_none
+        continue
+      mut w = (_le10.unwrap)
+      _ifl11 = stacks.filter (fn (_) = (w.ed.doc.uid == uid) and (w.ed.doc.version == version))
+      if (_ifl11.is_some)
+        mut u = ((_ifl11.unwrap)).0
+        mut r = ((_ifl11.unwrap)).1
+        w.ed.doc.set_history u r
+        self.undo_store.written.insert uid version
+    if self.undo_store.checked.is_some_and (fn (t) = (Ok (now - t)) < (1 * 1000))
+      return ()
+    self.undo_store.checked = Some now
+    self.undo_store_flush false tx
+
+  ## Look for each new document's history; write the ones that changed
+  ## (`wait`: before returning, the app's last moment).
+  pub def undo_store_flush inout self wait:bool tx:Channel[(u32, u64, u64, Option[Stacks])] -> ()
+    mut writes = []
+    mut asks = []
+    for w in self.windows.filter (fn (w) = (w.term.is_none and w.special.is_none) and w.mirror.is_none)
+      _le12 = w.ed.doc.path
+      if _le12.is_none
+        continue
+      mut path = (_le12.unwrap)
+      _le13 = self.undo_file path
+      if _le13.is_none
+        continue
+      mut file = (_le13.unwrap)
+      mut (uid, v) = (w.ed.doc.uid, w.ed.doc.version)
+      if ((self.undo_store.asked.get w.win.id).map (fn (a) = a.0)) != (Some uid)
+        asks.push (w.win.id, uid, v, file, w.ed.doc.text_hash)
+        continue
+      if (not (self.undo_store.read.contains uid)) or ((self.undo_store.written.get uid) == (Some v))
+        continue
+      mut stacks = w.ed.doc.history
+      if stacks.0.is_empty and stacks.1.is_empty
+        continue
+      writes.push (uid, v, file, to_json path w.ed.doc.text_hash stacks)
+    for _for14 in asks
+      win_c = _for14.0
+      uid_c = _for14.1
+      v_c = _for14.2
+      file_c = _for14.3
+      hash_c = _for14.4
+      self.undo_store.asked.insert win_c (uid_c, v_c)
+      tx_c = tx
+      _sp15 = fn ()
+        mut kept = ((fs.read_text file_c).ok.and_then (fn (t) = (json.try_parse t).ok)).and_then (fn (j) = from_json j hash_c)
+        _ = tx_c.send (win_c, uid_c, v_c, kept)
+        ()
+      spawn _sp15
+    for _for16 in writes
+      uid_w = _for16.0
+      v_w = _for16.1
+      file_w = _for16.2
+      j_w = _for16.3
+      self.undo_store.written.insert uid_w v_w
+      text_w = (Ok (j_w.to_json)) ?? ""
+      if (wait and true)
+        write_whole file_w text_w
+      else
+        spawn (fn () = write_whole file_w text_w)
+    mut live: Set[u32] = Set.new
+    for _set_el_147 in (self.windows.map (fn (w) = w.win.id))
+      _ = live.insert _set_el_147
+    self.undo_store.asked.retain (fn (w, _) = live.contains w)
+
+  ## At exit: every changed history written before the app goes.
+  pub def undo_store_final inout self -> ()
+    _ifl19 = self.undo_store.found
+    if (_ifl19.is_some)
+      mut tx = ((_ifl19.unwrap)).0
+      mut tx = tx
+      self.undo_store_flush true tx
+
+

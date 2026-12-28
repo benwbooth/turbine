@@ -1,0 +1,35 @@
+## Auto-ported from workspace.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import json
+import fs
+import path
+import log
+import turbine_services.dap
+import turbine_host.app_fs
+import turbine_host
+import views
+from views import Explorer
+import turbine_ui as ui
+import turbine.workbench.workspace
+
+@test
+def test_workspace_files_read_and_written -> ()
+  mut f = Path "/home/me/work/all.code-workspace"
+  mut text = "{\n            // comments, as VS Code allows\n            \"folders\": [\n                {\"path\": \"api\"},\n                {\"path\": \"../shared\", \"name\": \"Shared code\"},\n                {\"path\": \"/opt/tools\"},\n                {\"path\": \".\"},\n            ],\n            \"settings\": {\"editor.tabSize\": 2}\n        }"
+  mut folders = (parse f text).unwrap
+  assert_eq folders [(Path "/home/me/work/api", None), (Path "/home/me/shared", Some "Shared code"), (Path "/opt/tools", None), (Path "/home/me/work", None)]
+  mut out = with_folders f (Some text) folders
+  mut v: json.Json = (json.try_parse out).unwrap
+  assert_eq v["folders"][0]["path"] "api"
+  assert_eq v["folders"][1]["path"] "../shared"
+  assert_eq v["folders"][1]["name"] "Shared code"
+  assert_eq v["folders"][2]["path"] "/opt/tools"
+  assert_eq v["folders"][3]["path"] "."
+  assert_eq v["settings"]["editor.tabSize"] 2
+  assert (parse f "{\"folders\": []}").is_err
+  mut s = settings_of "{\"folders\": [], \"settings\": {\"editor.tabSize\": 2, \"files.trimTrailingWhitespace\": true, \"editor.renderWhitespace\": \"all\", \"files.autoSave\": \"afterDelay\", \"editor.lineNumbers\": \"off\", \"turbine.minimap\": false, \"python.analysis.x\": 1}}"
+  assert_eq s (Dict { "tab_size": 2, "trim_on_save": true, "show_whitespace": true, "auto_save": "After Delay", "line_numbers": false, "minimap": false })
+
+test "workspace_files_read_and_written"
+  test_workspace_files_read_and_written
+

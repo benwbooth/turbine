@@ -1,0 +1,373 @@
+## Auto-ported from term_profiles.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import json
+import fs
+import env
+import path
+import log
+import turbine_host
+import dock
+import cli_run
+from dock import Tab
+import turbine_ui as ui
+from turbine_text.compat import _ben_utf8_chars
+
+@derive(Debug, Default, Eq, Json, FromJson)
+pub struct Profile
+  name: String
+  ## The program, and its arguments.
+  path: String
+  @serde(default, skip_serializing_if = "Vec::is_empty")
+  args: Array[String]
+  ## The folder it starts in (empty: the project's).
+  @serde(default, skip_serializing_if = "String::is_empty")
+  cwd: String
+  @serde(default, skip_serializing_if = "Vec::is_empty")
+  env: Array[(String, String)]
+
+impl Profile
+  pub def default -> Profile
+    Profile
+      name: ""
+      path: ""
+      args: []
+      cwd: ""
+      env: []
+  pub def default_val -> Profile = Profile.default
+
+impl Profile
+  ## A shell started as one (no arguments but a login flag): Turbine's
+  ## shell integration (command marks) applies.
+  def is_plain_shell self -> bool
+    self.args.all (fn (a:String) = ((a == "-l") or (a == "--login")) or (a == "-i"))
+
+
+@derive(Default)
+pub struct TermProfiles
+  user: Array[Profile]
+  ## The default's name (None: the login shell).
+  default: Option[String]
+  ## Shells found here, looked for in the background.
+  found: Option[Array[Profile]]
+  looking: bool
+  ## Terminals that close when their program exits without an error.
+  close_on_exit: Dict[u32, i64]
+
+impl TermProfiles
+  pub def default -> TermProfiles
+    TermProfiles
+      user: []
+      default: None
+      found: None
+      looking: false
+      close_on_exit: Dict {}
+  pub def default_val -> TermProfiles = TermProfiles.default
+
+## Shells worth offering, looked for on PATH as well as in /etc/shells.
+const SHELLS: Array[String] = ["bash", "zsh", "fish", "nu", "bensh", "tessh", "pwsh", "xonsh", "elvish", "ksh", "dash", "sh"]
+## The shells on this machine, one per name, in SHELLS' order.
+def detect -> Array[Profile]
+  mut paths: Array[Path] = ((((str_lines ((fs.read_text "/etc/shells") ?? "")).map (fn (_s) = _s.trim)).filter (fn (l) = l.starts_with "/")).map (fn (_p) = Path _p)).filter (fn (p) = p.is_file)
+  if let Some(_ifb0) = env.get "PATH"
+    mut path = _ifb0
+    for name in SHELLS
+      if let Some(_ifb1) = ((env.split_paths path).map (fn (d) = d.join name)).find (fn (p) = p.is_file)
+        mut p = _ifb1
+        paths.push p
+  mut out: Array[Profile] = []
+  for name in SHELLS
+    _call2 = paths.find fn (p:Path)
+      p.file_name.is_some_and (fn (n) = n == name)
+    _ifl3 = _call2
+    if (_ifl3.is_some)
+      mut p = (_ifl3.unwrap)
+      out.push (Profile { name: "$name", path: "${p.display}", args: [], cwd: "", env: [] })
+  out
+
+## A command line split into words (quotes and backslashes as sh has them).
+pub def split_words s:String -> Array[String]
+  mut out = []
+  mut cur = ""
+  mut any = false
+  mut q: Option[String] = None
+  mut chars = _ben_utf8_chars s
+  while let Some(c) = chars.next
+    _m4 = (q, c)
+    mut _mf5 = false
+    if not _mf5
+      if ((_m4.0.is_some))
+        mut x = (_m4.0.unwrap)
+        mut c = _m4.1
+        if (c == x)
+          _mf5 = true
+          q = None
+    if not _mf5
+      if (((_m4.0.is_some) and ((_m4.0.unwrap) == "\"")) and (_m4.1 == "\\"))
+        _mf5 = true
+        if let Some(_ifb6) = chars.next
+          mut n = _ifb6
+          cur += n
+        any = true
+    if not _mf5
+      if ((_m4.0.is_none) and (_m4.1 == "\\"))
+        _mf5 = true
+        if let Some(_ifb7) = chars.next
+          mut n = _ifb7
+          cur += n
+        any = true
+    if not _mf5
+      if ((_m4.0.is_some))
+        mut c = _m4.1
+        _mf5 = true
+        cur += c
+    if not _mf5
+      if ((_m4.0.is_none) and ((_m4.1 == "'") or (_m4.1 == "\"")))
+        _mf5 = true
+        q = Some c
+        any = true
+    if not _mf5
+      if ((_m4.0.is_none))
+        mut c = _m4.1
+        if (c.is_whitespace)
+          _mf5 = true
+          if any or (not cur.is_empty)
+            out.push cur
+          any = false
+    if not _mf5
+      if ((_m4.0.is_none))
+        mut c = _m4.1
+        _mf5 = true
+        cur += c
+  if any or (not cur.is_empty)
+    out.push cur
+  out
+
+impl Workbench
+  ## Look for the shells here (once, off the UI thread).
+  pub def term_profiles_look inout self -> ()
+    if self.term_profiles.looking
+      return ()
+    self.term_profiles.looking = true
+    mut found = self.term_profiles.found
+    _sp8 = fn ()
+      found = detect
+      ()
+    spawn _sp8
+
+  ## Every profile: your own first, then the shells found (on another
+  ## host only your own: its shells are its own).
+  pub def term_profile_list self -> Array[Profile]
+    mut v = self.term_profiles.user
+    if turbine_host.current.is_local
+      for p in self.term_profiles.found.get.flatten
+        if not (v.any (fn (u) = u.name == p.name))
+          v.push p
+    v
+
+  def term_profile self name:String -> Option[Profile]
+    self.term_profile_list.find (fn (p) = p.name == name)
+
+  ## New Terminal: the default profile, else the login shell.
+  pub def new_shell_terminal inout self -> ()
+    mut p = self.term_profiles.default.and_then (fn (n) = self.term_profile n)
+    match p
+      Some(p) ->
+        mut p = p
+        self.new_profile_terminal p
+      None ->
+        self.new_terminal []
+        self.shell_terminal_shown
+
+  ## A terminal running a profile, shown in the panel.
+  pub def new_profile_terminal inout self p:Profile -> ()
+    mut argv = [p.path]
+    argv.extend p.args
+    mut cwd = if ((not p.cwd.is_empty)) == true then Some (Path p.cwd) else None
+    self.new_terminal_with argv p.env cwd p.is_plain_shell
+    if let Some(_ifb9) = self.windows.last_mut
+      mut w = _ifb9
+      w.win.title = p.name
+    self.shell_terminal_shown
+
+  ## The terminal just made: closes when its shell exits, shown in the panel.
+  def shell_terminal_shown inout self -> ()
+    if let Some(_ifb10) = (self.windows.last.filter (fn (w) = w.term.is_some)).map (fn (w) = w.win.id)
+      mut id = _ifb10
+      (self.term_profiles.close_on_exit.entry id).or_insert_with (os_monotonic_ms ())
+      self.layout_dock
+      self.shell.dock.show (Tab.Pane id)
+
+  ## Shells that exited without an error: their terminals close.
+  pub def close_exited_shells inout self -> ()
+    _call16 = self.windows.filter fn (w)
+      _le11 = self.term_profiles.close_on_exit.get w.win.id
+      if _le11.is_none
+        return false
+      mut started = (_le11.unwrap)
+      _mv15 = do
+        _ms12 = w.term.and_then (fn (t) = t.exited)
+        mut _mf13 = false
+        mut _mres14: Option[bool] = None
+        if not _mf13
+          if ((_ms12.is_some) and ((_ms12.unwrap) == "exited"))
+            _mf13 = true
+            _mres14 = Some (true)
+        if not _mf13
+          if (_ms12.is_some)
+            mut e = (_ms12.unwrap)
+            _mf13 = true
+            _mres14 = Some ((e.starts_with "exited with code") and (((os_monotonic_ms ()) - started) >= (2 * 1000)))
+        if not _mf13
+          if (_ms12.is_none)
+            _mf13 = true
+            _mres14 = Some (false)
+        _mres14.unwrap
+      _mv15
+    mut done: Array[u32] = _call16.map (fn (w) = w.win.id)
+    if done.is_empty
+      return ()
+    for id in done
+      self.term_profiles.close_on_exit.remove id
+    self.windows.retain (fn (w) = not (done.contains w.win.id))
+    self.renumber
+    self.layout_dock
+
+  ## A list of the profiles to pick from, at `at`: each's action is
+  ## `prefix` and its name (the default marked).
+  def term_profile_picker inout self at:Point prefix:String with_new:bool -> ()
+    self.term_profiles_look
+    mut list = self.term_profile_list
+    mut default = self.term_profiles.default
+    mut items: Array[(String, String)] = []
+    mut acts: Array[String] = []
+    if prefix == "tprof:default:"
+      items.push ("Login shell", if (default.is_none) == true then "default" else "your account's")
+      acts.push "tprof:default:"
+    for p in list
+      mut note = if (default == (Some p.name)) == true then "default" else p.path
+      items.push (p.name, note)
+      acts.push "$prefix${p.name}"
+    if (with_new and true)
+      items.push ("Create Terminal Profile...", "")
+      acts.push "tprof:create"
+    if items.is_empty
+      self.say "No terminal profiles of your own yet: Terminal > Create Terminal Profile"
+      return ()
+    mut popup = ListPopup.new items
+    popup.max_rows = 16
+    popup.place at self.screen
+    self.status_menu = Some (popup, at, acts)
+
+  ## Where a picker opened from the menu or the palette goes.
+  def picker_point self -> Point
+    _opt18 = (self.panel_buttons.find (fn (b) = b.1 == "profiles")).map (fn (b) = Point.new b.0.x (b.0.y + 1))
+    _blk19 = do
+      mut s = self.screen
+      Point.new (s.w / 3) (s.h / 4)
+    _opt18 ?? _blk19
+
+  ## The panel's ▾: profiles to start.
+  pub def term_profiles_menu inout self at:Point -> ()
+    self.term_profile_picker at "tprof:new:" true
+
+  pub def term_profile_command inout self cmd:String -> bool
+    match cmd
+      "terminal.new_with_profile" ->
+        mut p = self.picker_point
+        self.term_profile_picker p "tprof:new:" true
+      "terminal.select_default_profile" ->
+        mut p = self.picker_point
+        self.term_profile_picker p "tprof:default:" false
+      "terminal.delete_profile" ->
+        if self.term_profiles.user.is_empty
+          self.say "No terminal profiles of your own to delete"
+          return true
+        mut items: Array[(String, String)] = self.term_profiles.user.map (fn (p) = (p.name, p.path))
+        mut acts = self.term_profiles.user.map (fn (p) = "tprof:delete:${p.name}")
+        mut at = self.picker_point
+        mut popup = ListPopup.new items
+        popup.place at self.screen
+        self.status_menu = Some (popup, at, acts)
+      "terminal.create_profile" ->
+        self.term_profile_dialog
+      _ ->
+        return false
+    true
+
+  def term_profile_dialog inout self -> ()
+    mut d = ((Dialog.new "tprof_create" "Create Terminal Profile").body (ui.col [(ui.input "name" "~N~ame:" "").chars 50, (ui.input "command" "~C~ommand:" "").chars 50, (ui.input "cwd" "~F~older:" "").chars 50, ui.label (cli_run.wrap "The command with its arguments, as a shell would split them (\"zsh -l\", \"ssh build-box\", \"python3 -q\"). Folder: empty for the project's." 56)])).buttons [ui.button "ok" "C~r~eate" true, ui.button "cancel" "Cancel" false]
+    self.dialog = Some d
+
+  ## The Create dialog's answer. True when it was its.
+  pub def term_profile_dialog_answer inout self d:Dialog b:String -> bool
+    if d.kind != "tprof_create"
+      return false
+    if b != "ok"
+      return true
+    mut name = ((d.value "name") ?? "").trim
+    mut words = split_words ((d.value "command") ?? "")
+    mut cwd = ((d.value "cwd") ?? "").trim
+    _le20 = (words.first, name.is_empty)
+    if not (((_le20.0.is_some) and (_le20.1 == false)))
+      self.say "A profile needs a name and a command"
+      return true
+    mut path = (_le20.0.unwrap)
+    mut p = Profile { name: name, path: path, args: words[1:].to_vec, cwd: cwd, env: [] }
+    self.term_profiles.user.retain (fn (u) = u.name != name)
+    self.term_profiles.user.push p
+    self.save_look
+    self.say "Terminal profile $name made: start it from the panel's ▾ or Terminal > New Terminal With Profile"
+    true
+
+  ## A profile picker's choice. True when it was one.
+  pub def term_profile_choice inout self a:String -> bool
+    _sp21 = a
+    _pfx22 = "tprof:new:"
+    _ifl23 = if (_sp21.starts_with _pfx22) == true then Some _sp21[_pfx22.length:] else None
+    if (_ifl23.is_some)
+      mut name = (_ifl23.unwrap)
+      _m24 = self.term_profile name
+      match _m24
+        Some(p) ->
+          mut p = p
+          self.new_profile_terminal p
+        None ->
+          self.say "No terminal profile $name"
+    else
+      _sp25 = a
+      _pfx26 = "tprof:default:"
+      _ifl27 = if (_sp25.starts_with _pfx26) == true then Some _sp25[_pfx26.length:] else None
+      if (_ifl27.is_some)
+        mut name = (_ifl27.unwrap)
+        self.term_profiles.default = if ((not name.is_empty)) == true then Some "$name" else None
+        self.save_look
+        _fmt28 = if (name.is_empty) == true then "your login shell" else name
+        self.say "New terminals start $_fmt28"
+      else
+        _sp29 = a
+        _pfx30 = "tprof:delete:"
+        _ifl31 = if (_sp29.starts_with _pfx30) == true then Some _sp29[_pfx30.length:] else None
+        if (_ifl31.is_some)
+          mut name = (_ifl31.unwrap)
+          self.term_profiles.user.retain (fn (p) = p.name != name)
+          if self.term_profiles.default == (Some name)
+            self.term_profiles.default = None
+          self.save_look
+          self.say "Terminal profile $name deleted"
+        elif a == "tprof:create"
+          self.term_profile_dialog
+        else
+          return false
+    true
+
+  pub def term_profiles_json self -> (json.Json, json.Json)
+    ((json.try_parse (self.term_profiles.user.to_json)) ?? json.null_val, self.term_profiles.default)
+
+  pub def apply_term_profiles_json inout self v:json.Json -> ()
+    if let Ok(_ifb32) = Ok v["terminal_profiles"]
+      mut list = _ifb32
+      self.term_profiles.user = list
+    if let Some(_ifb33) = v.get_opt "terminal_default"
+      mut d = _ifb33
+      self.term_profiles.default = d.as_str
+
+

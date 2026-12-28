@@ -1,0 +1,281 @@
+## Auto-ported from git.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import fs
+import path
+import datetime
+import log
+import turbine_host.app_fs
+import turbine_host
+import turbine_services.build
+import views
+from preview import PageKind
+import turbine_ui as ui
+from turbine_text.compat import _ben_arr_take_str, _ben_utf8_chars
+
+pub enum GitAnswer
+  Branches(Path, Result[String, String])
+  Blame(Result[String, String])
+
+pub struct GitState
+  tx: Channel[GitAnswer]
+  rx: Channel[GitAnswer]
+
+impl GitState
+  pub def default -> GitState
+    _ch_git = make_chan[GitAnswer] 0
+    tx = _ch_git
+    rx = _ch_git
+    GitState { tx: tx, rx: rx }
+
+  pub def default_val -> GitState = GitState.default
+
+## The repository a path is in (the folder holding .git).
+pub def repo_root p:Path -> Option[Path]
+  if not turbine_host.app_fs.local
+    return turbine_host.workspace.find (fn (r) = p.starts_with r)
+  mut d = if (p.is_dir) == true then (Some p) else (Some (p.parent))
+  while let Some(x) = d
+    if (x.join ".git").exists
+      return Some x.to_path_buf
+    mut nx = x.parent
+    d = if (nx == x) or nx.str.is_empty then None else Some nx
+  None
+
+impl Workbench
+  ## The front file and its repository: (root, path from the root).
+  def git_here self -> Option[(Path, Option[String])]
+    mut file = (self.windows.rev.find (fn (w) = w.term.is_none and w.special.is_none)).and_then (fn (w) = w.ed.doc.path)
+    mut root = ((file.and_then repo_root).or_else (fn () = repo_root self.shell.explorer.root))?
+    _call2 = file.and_then fn (f)
+      _sp0 = Workbench.canon f
+      _pfx1 = Workbench.canon root
+      (if (_sp0.starts_with _pfx1) == true then Some _sp0[_pfx1.length:] else None).ok.map (fn (r) = "${r.display}")
+    mut rel = _call2
+    Some (root, rel)
+
+  pub def git_command inout self cmd:String -> ()
+    _le3 = self.git_here
+    if _le3.is_none
+      self.say "Not in a git repository"
+      return ()
+    mut root = ((_le3.unwrap)).0
+    mut rel = ((_le3.unwrap)).1
+    mut diff = PageKind.Diff { side_by_side: false }
+    match cmd
+      "git.diff_file" ->
+        match rel
+          Some(r) ->
+            mut r = r
+            mut name = ((Path r).file_name) ?? ""
+            self.show_git_page "Changes: $name" diff root ["diff", "HEAD", "--", r]
+          None ->
+            self.say "Open a file in the repository first"
+      "git.diff_all" ->
+        self.show_git_page "Changes" diff root ["diff", "HEAD"]
+      "git.diff_staged" ->
+        self.show_git_page "Staged Changes" diff root ["diff", "--cached"]
+      "git.log" ->
+        self.show_git_page "History" PageKind.Log root ["log", "-500", "--format=%h\u{1f}%s\u{1f}%an\u{1f}%ar"]
+      "git.log_file" ->
+        match rel
+          Some(r) ->
+            mut r = r
+            self.show_git_page "File History" PageKind.Log root ["log", "-500", "--format=%h\u{1f}%s\u{1f}%an\u{1f}%ar", "--", r]
+          None ->
+            self.say "Open a file in the repository first"
+      "git.pull" ->
+        _ca4 = do
+          mut label: String = "git pull"
+          mut command: String = "git pull"
+          turbine_services.build.BuildTask { label: label, command: command, cwd: root, group: "", default: false }
+        self.run_task _ca4
+      "git.push" ->
+        _ca5 = do
+          mut label: String = "git push"
+          mut command: String = "git push"
+          turbine_services.build.BuildTask { label: label, command: command, cwd: root, group: "", default: false }
+        self.run_task _ca5
+      "git.fetch" ->
+        _ca6 = do
+          mut label: String = "git fetch"
+          mut command: String = "git fetch --all --prune"
+          turbine_services.build.BuildTask { label: label, command: command, cwd: root, group: "", default: false }
+        self.run_task _ca6
+      "git.stash" ->
+        _ca7 = do
+          mut label: String = "git stash"
+          mut command: String = "git stash push"
+          turbine_services.build.BuildTask { label: label, command: command, cwd: root, group: "", default: false }
+        self.run_task _ca7
+      "git.stash_pop" ->
+        _ca8 = do
+          mut label: String = "git stash pop"
+          mut command: String = "git stash pop"
+          turbine_services.build.BuildTask { label: label, command: command, cwd: root, group: "", default: false }
+        self.run_task _ca8
+      "git.checkout" ->
+        self.git_branches root
+      "git.blame" ->
+        _le9 = (rel, self.windows.rev.find (fn (w) = w.term.is_none and w.special.is_none))
+        if not (((_le9.0.is_some) and (_le9.1.is_some)))
+          return ()
+        r_c = (_le9.0.unwrap)
+        mut w = (_le9.1.unwrap)
+        line_c = w.ed.cursor_line_col.0 + 1
+        root_c = root
+        tx = self.git.tx
+        _sp10 = fn ()
+          mut out = views.git root_c ["blame", "--porcelain", "-L", "$line_c,$line_c", "--", r_c]
+          _ = tx.send (GitAnswer.Blame out)
+          ()
+        spawn _sp10
+      _ ->
+        ()
+
+  ## Switch Branch… for a repository: its branches, read off the UI thread.
+  pub def git_branches inout self root:Path -> ()
+    mut tx = self.git.tx
+    _sp11 = fn ()
+      tx.send (GitAnswer.Branches root (views.git root ["branch", "--all", "--format=%(HEAD) %(refname:short)"]))
+      ()
+    spawn _sp11
+
+  pub def git_tick inout self -> ()
+    mut answers: Array[GitAnswer] = self.git.rx.try_drain
+    for a in answers
+      mut _mf12 = false
+      if not _mf12
+        match a
+          GitAnswer.Branches(root, _vp13) ->
+            if (_vp13.is_ok)
+              mut out = (_vp13.unwrap)
+              _mf12 = true
+              mut current = 0
+              _call14 = (str_lines out).enumerate.map fn (_cp0)
+                mut i = _cp0.0
+                mut l = _cp0.1
+                if l.starts_with "*"
+                  current = i
+                l[1:].trim
+              mut names: Array[String] = _call14.filter (fn (n) = (not n.is_empty) and (not (n.ends_with "/HEAD")))
+              mut d = ((Dialog.new "checkout:${root.display}" "Switch Branch").body (((ui.list "branch" names current).activates.lines 14).chars 40)).buttons [ui.button "ok" "~S~witch" true, ui.button "cancel" "Cancel" false]
+              self.dialog = Some d
+          _ -> ()
+      if not _mf12
+        match a
+          GitAnswer.Branches(_, _vp15) ->
+            match _vp15
+              Err(e) ->
+                _mf12 = true
+                self.say "git: $e"
+              _ -> ()
+          _ -> ()
+      if not _mf12
+        match a
+          GitAnswer.Blame(_vp16) ->
+            if (_vp16.is_ok)
+              mut out = (_vp16.unwrap)
+              _mf12 = true
+              mut hash: String = (_ben_arr_take_str (_ben_utf8_chars (out.split_whitespace.next ?? "")) (8 as i64)).string.join ""
+              _ca24 = do
+                mut k: String = "author-time "
+                _call23 = (str_lines out).find_map fn (l:String)
+                  _sp21 = l
+                  _pfx22 = k
+                  if (_sp21.starts_with _pfx22) == true then Some _sp21[_pfx22.length:] else None
+                (_call23 ?? "").trim
+              _prs25 = _ca24.parse[i64]
+              _call26 = (if (_prs25.is_some) == true then Ok (_prs25.unwrap) else Err "parse error").ok.map fn (t)
+                mut days = ((((Ok (datetime.now_utc.timestamp_millis - 0)).map (fn (d) = trunc_i64 (d / 1000))) ?? t) - t) / 86400
+                if days == 0
+                  "today"
+                else
+                  "$days days ago"
+              mut when = _call26
+              if (_ben_utf8_chars hash).all (fn (c:String) = c == "0")
+                self.say "Not committed yet"
+              else
+                _ca30 = do
+                  mut k: String = "author "
+                  _call29 = (str_lines out).find_map fn (l:String)
+                    _sp27 = l
+                    _pfx28 = k
+                    if (_sp27.starts_with _pfx28) == true then Some _sp27[_pfx28.length:] else None
+                  (_call29 ?? "").trim
+                _ca34 = do
+                  mut k: String = "summary "
+                  _call33 = (str_lines out).find_map fn (l:String)
+                    _sp31 = l
+                    _pfx32 = k
+                    if (_sp31.starts_with _pfx32) == true then Some _sp31[_pfx32.length:] else None
+                  (_call33 ?? "").trim
+                _fmt35 = when ?? ""
+                self.say "$hash $_ca30, $_fmt35: $_ca34"
+          _ -> ()
+      if not _mf12
+        match a
+          GitAnswer.Blame(_vp36) ->
+            match _vp36
+              Err(e) ->
+                _mf12 = true
+                self.say "git blame: $e"
+              _ -> ()
+          _ -> ()
+
+  ## Switch Branch's choice.
+  pub def checkout_chosen inout self d:Dialog root:String -> ()
+    _le37 = d.value "branch"
+    if _le37.is_none
+      return ()
+    mut b = (_le37.unwrap)
+    _so38 = b
+    _dlm39 = "/"
+    _soi40 = str_index_of _so38 _dlm39
+    mut local = ((if _soi40 >= 0 then Some (_so38[0:_soi40], _so38[(_soi40 + _dlm39.length):]) else None).filter (fn (_cp0) = _cp0.0 == "origin")).map (fn (_cp0) = "${_cp0.1}")
+    _mv41 = do
+      match local
+        Some(n) ->
+          mut n = n
+          "git switch ${build_quote n} || git switch -c ${build_quote n} --track ${build_quote b}"
+        None -> "git switch ${build_quote b}"
+    mut cmd = _mv41
+    mut t = turbine_services.build.BuildTask { label: "git switch $b", command: cmd, cwd: Path root, group: "", default: false }
+    self.run_task t
+
+  ## The Source Control view's Enter: the file's diff (its staged one
+  ## when it's staged).
+  pub def scm_diff inout self staged:bool rel:Path -> ()
+    mut root = self.scm_root
+    mut r = "${rel.display}"
+    mut name = (rel.file_name) ?? ""
+    mut root2 = root
+    self.show_page_from "Changes: $name" (PageKind.Diff { side_by_side: false }) root fn ()
+      mut tracked = (views.git root2 ["ls-files", "--error-unmatch", "--", r]).is_ok
+      _mv45 = do
+        _ms42 = (tracked, staged)
+        mut _mf43 = false
+        mut _mres44: Option[Array[String]] = None
+        if not _mf43
+          if ((_ms42.0 == false))
+            _mf43 = true
+            _mres44 = Some (["diff", "--no-index", "--", "/dev/null", r])
+        if not _mf43
+          if ((_ms42.0 == true) and (_ms42.1 == true))
+            _mf43 = true
+            _mres44 = Some (["diff", "--cached", "--", r])
+        if not _mf43
+          if ((_ms42.0 == true) and (_ms42.1 == false))
+            _mf43 = true
+            _mres44 = Some (["diff", "--", r])
+        _mres44.unwrap
+      mut args: Array[String] = _mv45
+      mut out = (((((turbine_host.command "git").arg "-C").arg root2).args args).output)?
+      if out.status.success or (out.status.code == (Some 1))
+        Ok out.stdout
+      else
+        Err out.stderr.trim
+
+
+def build_quote s:String -> String
+  turbine_services.build.sh_quote s
+

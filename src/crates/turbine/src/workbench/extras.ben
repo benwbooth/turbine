@@ -1,0 +1,477 @@
+## Auto-ported from extras.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import fs
+import env
+import path
+import process
+import log
+import pty
+import dock
+import shell
+import xtree
+import filekind
+import turbine_host.app_fs
+import turbine_services.build
+from dock import Tab
+from xtree import XTree
+from xtree import Out
+import turbine_ui as ui
+from turbine_text.compat import _ben_fmt_float, _ben_fmt_hex, _ben_from_str_radix_i64, _ben_trim_end_matches
+
+
+
+def _is_digit_radix b:u8 radix:i64 -> bool
+  mut d: i64 = -1
+  bi = b as i64
+  if bi >= 48 and bi <= 57
+    d = bi - 48
+  elif bi >= 97 and bi <= 122
+    d = (bi - 97) + 10
+  elif bi >= 65 and bi <= 90
+    d = (bi - 65) + 10
+  d >= 0 and d < radix
+
+struct P
+  s: Array[u8]
+  i: i64
+
+
+impl P
+  def ws inout self -> ()
+    while true
+      mut _sc27 = (self.i < self.s.length)
+      if _sc27
+        _asc26 = self.s[self.i]
+        _sc27 = ((_asc26 == 32) or (_asc26 == 9) or (_asc26 == 10) or (_asc26 == 13) or (_asc26 == 12))
+      if not (_sc27)
+        break
+      self.i += 1
+
+  def eat inout self c:u8 -> bool
+    self.ws
+    if (self.s.get self.i) == (Some c)
+      self.i += 1
+      true
+    else
+      false
+
+  def expr inout self -> Result[f64, String]
+    mut v = self.term?
+    while true
+      if self.eat 43
+        v += self.term?
+      elif self.eat 45
+        v -= self.term?
+      else
+        return Ok v
+    ()
+
+  def term inout self -> Result[f64, String]
+    mut v = self.power?
+    while true
+      if self.eat 42
+        v *= self.power?
+      elif self.eat 47
+        mut d = self.power?
+        if d == 0.0
+          return Err "division by zero"
+        v /= d
+      elif self.eat 37
+        v = (v % (self.power?))
+      else
+        return Ok v
+    ()
+
+  def power inout self -> Result[f64, String]
+    mut b = self.unary?
+    if self.eat 94
+      return Ok (math_exp ((math_log b) * (self.power?)))
+    Ok b
+
+  def unary inout self -> Result[f64, String]
+    if self.eat 45
+      return Ok (-(self.unary?))
+    if self.eat 43
+      return self.unary
+    self.atom
+
+  def atom inout self -> Result[f64, String]
+    self.ws
+    if self.eat 40
+      mut v = self.expr?
+      if not (self.eat 41)
+        return Err "missing )"
+      return Ok v
+    mut start = self.i
+    if (self.s[self.i:].starts_with [48, 120]) or (self.s[self.i:].starts_with [48, 98])
+      mut radix = if (self.s[self.i + 1] == 120) == true then 16 else 2
+      self.i += 2
+      mut a = self.i
+      while (self.i < self.s.length) and (_is_digit_radix self.s[self.i] radix)
+        self.i += 1
+      mut t = (Ok self.s[a:self.i]).unwrap
+      return ((_ben_from_str_radix_i64 t (radix as i64)).map (fn (n) = (trunc_i64 n) as f64)).map_err (fn (_) = "bad number")
+    while true
+      mut _sc32 = (self.i < self.s.length)
+      if _sc32
+        _asc28 = self.s[self.i]
+        mut _sc31 = (((_asc28 >= 48) and (_asc28 <= 57)) or (self.s[self.i] == 46))
+        if not _sc31
+          mut _sc30 = (((self.s[self.i] == 101) or (self.s[self.i] == 69)) and (self.i > start))
+          if _sc30
+            _asc29 = self.s[start]
+            _sc30 = ((_asc29 >= 48) and (_asc29 <= 57))
+          _sc31 = _sc30
+        _sc32 = _sc31
+      if not (_sc32)
+        break
+      self.i += 1
+    if self.i > start
+      mut t = (Ok self.s[start:self.i]).unwrap
+      _prs33 = t.parse[i64]
+      return (if (_prs33.is_some) == true then Ok (_prs33.unwrap) else Err "parse error").map_err (fn (_) = "bad number $t")
+    while true
+      mut _sc35 = (self.i < self.s.length)
+      if _sc35
+        _asc34 = self.s[self.i]
+        _sc35 = (((_asc34 >= 65) and (_asc34 <= 90)) or ((_asc34 >= 97) and (_asc34 <= 122)))
+      if not (_sc35)
+        break
+      self.i += 1
+    mut name = (Ok self.s[start:self.i]).unwrap.to_lower
+    match name
+      "pi" ->
+        return Ok 3.141592653589793
+      "e" ->
+        return Ok 2.718281828459045
+      "" ->
+        return Err "expected a number"
+      _ ->
+        ()
+    mut arg = self.atom?
+    _mv36 = do
+      match name
+        "sqrt" -> math_sqrt arg
+        "sin" -> math_sin arg
+        "cos" -> math_cos arg
+        "tan" -> math_tan arg
+        "ln" -> math_log arg
+        "log" -> arg.log10
+        "abs" -> if (arg < 0) == true then -arg else arg
+        "exp" -> math_exp arg
+        "floor" -> math_floor arg
+        "ceil" -> math_ceil arg
+        "round" -> math_round arg
+        _ -> return Err "no function $name"
+    Ok _mv36
+
+
+
+@derive(Default)
+pub struct Extras
+  ## Files opened, newest first.
+  recent: Array[Path]
+  ## Places jumped from (Back) and back from (Forward): (file, line).
+  back: Array[(Path, i64)]
+  forward: Array[(Path, i64)]
+
+impl Extras
+  pub def default -> Extras
+    Extras
+      recent: []
+      back: []
+      forward: []
+  pub def default_val -> Extras = Extras.default
+
+impl Workbench
+  pub def note_recent inout self p:Path -> ()
+    mut p = Workbench.canon p
+    self.extras.recent.retain (fn (x) = x != p)
+    self.extras.recent.insert 0 p
+    self.extras.recent.truncate 30
+
+  ## Before a jump: where the cursor is now, for Back.
+  pub def nav_push inout self -> ()
+    _le0 = self.windows.rev.find (fn (w) = (w.term.is_none and w.special.is_none) and w.dock.is_none)
+    if _le0.is_none
+      return ()
+    mut w = (_le0.unwrap)
+    _le1 = w.ed.doc.path
+    if _le1.is_none
+      return ()
+    mut p = (_le1.unwrap)
+    mut here = (p, w.ed.cursor_line_col.0)
+    if self.extras.back.last != (Some here)
+      self.extras.back.push here
+      if self.extras.back.length > 100
+        self.extras.back.remove 0
+    self.extras.forward.clear
+
+  def nav_go inout self back:bool -> ()
+    mut r_from = if (back) == true then self.extras.back.pop_opt else self.extras.forward.pop_opt
+    _le2 = r_from
+    if _le2.is_none
+      self.say (if (back) == true then "Nowhere to go back to" else "Nowhere to go forward to")
+      return ()
+    mut p = ((_le2.unwrap)).0
+    mut line = ((_le2.unwrap)).1
+    if let Some(_ifb3) = self.windows.rev.find (fn (w) = (w.term.is_none and w.special.is_none) and w.dock.is_none)
+      mut w = _ifb3
+      if let Some(_ifb4) = w.ed.doc.path
+        mut cur = _ifb4
+        mut here = (cur, w.ed.cursor_line_col.0)
+        if (back and true)
+          self.extras.forward.push here
+        else
+          self.extras.back.push here
+    mut fwd = self.extras.forward
+    self.goto_file_quiet p line
+    self.extras.forward = fwd
+
+  ## Go to a place without noting it for Back.
+  def goto_file_quiet inout self p:Path line:i64 -> ()
+    mut back = self.extras.back
+    self.goto_file p (Some line) 0
+    self.extras.back = back
+
+  ## A file clicked once in the Explorer: shown in the preview tab,
+  ## replacing the file there (unless that one was kept or changed).
+  pub def preview_file inout self p:Path -> ()
+    mut want = Workbench.canon p
+    _call5 = self.windows.any fn (w)
+      w.dock.is_none and (w.ed.doc.path.is_some_and (fn (q) = (Workbench.canon q) == want))
+    if (_call5 and true)
+      self.goto_file p None 0
+      self.shell.focus = shell.Focus.View Tab.Explorer
+      return ()
+    if let Some(_ifb6) = self.shell.preview_tab
+      mut id = _ifb6
+      if let Some(_ifb7) = self.windows.position (fn (w) = (w.win.id == id) and (not w.ed.doc.dirty))
+        mut i = _ifb7
+        self.windows.remove i
+        self.renumber
+    mut before: Array[u32] = self.windows.map (fn (w) = w.win.id)
+    self.goto_file p None 0
+    self.shell.preview_tab = (self.windows.map (fn (w) = w.win.id)).find (fn (id) = not (before.contains id))
+    self.shell.focus = shell.Focus.View Tab.Explorer
+
+  ## The preview tab becomes an ordinary one.
+  pub def keep_preview inout self -> ()
+    mut front = (self.windows.rev.find (fn (w) = w.dock.is_none)).map (fn (w) = w.win.id)
+    if self.shell.preview_tab.is_some and (self.shell.preview_tab == front)
+      self.shell.preview_tab = None
+
+  ## Each tick: a preview that's been edited is kept.
+  pub def preview_tab_tick inout self -> ()
+    if let Some(_ifb8) = self.shell.preview_tab
+      mut id = _ifb8
+      _m9 = self.windows.find (fn (w) = w.win.id == id)
+      mut _mf10 = false
+      if not _mf10
+        if (_m9.is_some)
+          mut w = (_m9.unwrap)
+          if (w.ed.doc.dirty)
+            _mf10 = true
+            self.shell.preview_tab = None
+      if not _mf10
+        if (_m9.is_none)
+          _mf10 = true
+          self.shell.preview_tab = None
+      if not _mf10
+        _mf10 = true
+        ()
+
+  ## Tools > File Manager: XTree's screen in a window of its own, at the
+  ## project (or the front file's folder).
+  pub def open_file_manager inout self -> ()
+    if let Some(_ifb11) = self.xtrees.keys.next
+      mut id = _ifb11
+      if let Some(_ifb12) = self.windows.position (fn (w) = w.win.id == id)
+        mut i = _ifb12
+        mut w = self.windows.remove i
+        self.windows.push w
+        self.renumber
+        return ()
+    mut root = self.shell.explorer.root
+    self.show_plain "File Manager" ""
+    mut w = self.windows.last_mut.unwrap
+    w.win.title = "File Manager"
+    w.special = Some "xtree"
+    w.ed.help_look = false
+    mut id = w.win.id
+    self.xtrees.insert id (XTree.new root)
+
+  ## What the file manager asked for.
+  pub def xtree_out inout self id:u32 out:Out -> ()
+    match out
+      Out.None ->
+        ()
+      Out.Close ->
+        self.xtrees.remove id
+        if let Some(_ifb13) = self.windows.position (fn (w) = w.win.id == id)
+          mut i = _ifb13
+          self.windows.remove i
+          self.renumber
+      Out.Edit(p) ->
+        mut p = p
+        self.goto_file p None 0
+      Out.View(p) ->
+        mut p = p
+        self.goto_file p None 0
+      Out.Open(p) ->
+        mut p = p
+        if let Err(_ifb14) = filekind.open_outside p
+          mut e = _ifb14
+          self.say "Can't open ${p.display}: $e"
+      Out.Execute(p) ->
+        mut p = p
+        _ifv17 = do
+          if turbine_host.app_fs.is_dir p
+            (p, "")
+          else
+            _fmt16 = turbine_services.build.sh_quote "${p.display}"
+            (((Some (p.parent)).map Path.to_path_buf) ?? "", "$_fmt16\n")
+        mut (dir, cmd) = _ifv17
+        self.new_terminal []
+        if not self.windows.is_empty
+          if let Some(_ifb18) = self.windows[-1].term
+            mut t = _ifb18
+            _fmt19 = turbine_services.build.sh_quote "${dir.display}"
+            t.paste "cd $_fmt19\n$cmd"
+            self.windows[-1].term = Some t
+      Out.Say(m) ->
+        mut m = m
+        self.say m
+      _ -> ()
+
+  pub def extras_command inout self cmd:String -> bool
+    mut _mf20 = false
+    if not _mf20
+      if (cmd == "file.recent")
+        _mf20 = true
+        if self.extras.recent.is_empty
+          self.say "No files opened yet"
+          return true
+        mut items: Array[String] = self.extras.recent.map (fn (p) = "${p.display}")
+        mut d = ((Dialog.new "recent" "Open Recent").body (((ui.list "file" items 0).activates.lines 14).chars 60)).buttons [ui.button "ok" "~O~pen" true, ui.button "cancel" "Cancel" false]
+        self.dialog = Some d
+    if not _mf20
+      if (cmd == "go.back")
+        if (self.windows.last.is_some_and (fn (w) = self.docwins.nav.contains_key w.win.id))
+          _mf20 = true
+          mut id = self.windows.last.unwrap.win.id
+          self.doc_go id (if (cmd == "go.back") == true then -1 else 1)
+    if not _mf20
+      if (cmd == "go.forward")
+        if (self.windows.last.is_some_and (fn (w) = self.docwins.nav.contains_key w.win.id))
+          _mf20 = true
+          mut id = self.windows.last.unwrap.win.id
+          self.doc_go id (if (cmd == "go.back") == true then -1 else 1)
+    if not _mf20
+      if (cmd == "go.back")
+        _mf20 = true
+        self.nav_go true
+    if not _mf20
+      if (cmd == "go.forward")
+        _mf20 = true
+        self.nav_go false
+    if not _mf20
+      if (cmd == "edit.show_clipboard")
+        _mf20 = true
+        mut text = if (self.clipboard.is_empty) == true then "(The clipboard is empty.)" else self.clipboard
+        self.show_plain "Clipboard" text
+    if not _mf20
+      if (cmd == "tools.calculator")
+        _mf20 = true
+        mut d = ((Dialog.new "calculator" "Calculator").body (ui.col [(ui.input "expr" "~E~xpression:" "").chars 40, (ui.input "result" "~R~esult:" "").chars 40, (ui.label "+ - * / % ^ ( )  0x1F 0b101  sqrt sin cos tan ln log abs  pi e").chars 40])).buttons [ui.button "eval" "~E~valuate" true, ui.button "copy" "~C~opy" false, ui.button "cancel" "Close" false]
+        self.dialog = Some d
+    if not _mf20
+      if (cmd == "file.new_window")
+        _mf20 = true
+        mut me = env.current_exe
+        _m21 = me.and_then (fn (exe) = ((((process.Command.new exe).stdin 2).stdout 2).stderr 2).spawn)
+        match _m21
+          Ok(_) ->
+            self.say "Opened a new window"
+          Err(e) ->
+            mut e = e
+            self.say "Can't open a new window: $e"
+    if not _mf20
+      if (cmd == "terminal.split")
+        _mf20 = true
+        self.split_terminal
+    if not _mf20
+      if (cmd == "terminal.focus_next")
+        _mf20 = true
+        self.focus_term_split 1
+    if not _mf20
+      if (cmd == "terminal.focus_prev")
+        _mf20 = true
+        self.focus_term_split -1
+    if not _mf20
+      if (cmd == "options.editor")
+        _mf20 = true
+        self.open_settings_at "Editor"
+    if not _mf20
+      if (cmd == "options.dirs")
+        _mf20 = true
+        self.open_settings_at "Files"
+    if not _mf20
+      _mf20 = true
+      return false
+    true
+
+  ## The extras' dialogs. True when it was one.
+  pub def extras_dialog inout self d:Dialog b:String -> bool
+    _m22 = d.kind
+    match _m22
+      "recent" ->
+        if let Some(_ri) = d.selected_index "file"
+          if _ri >= 0 and _ri < self.extras.recent.length
+            mut p = self.extras.recent[_ri]
+            self.goto_file p None 0
+      "calculator" ->
+        mut d = d
+        mut expr = (d.value "expr") ?? ""
+        _mv25 = do
+          _m24 = calc expr
+          match _m24
+            Ok(v) ->
+              mut v = v
+              show_number v
+            Err(e) ->
+              mut e = e
+              "Error: $e"
+        mut shown = _mv25
+        if b == "copy"
+          mut v = (shown.split "  ").next ?? ""
+          self.copy v
+        d.set_value "result" shown
+        self.dialog = Some d
+      _ ->
+        return false
+    true
+
+
+## A number as the calculator shows it: decimal, and hex and binary for
+## whole numbers.
+def show_number v:f64 -> String
+  if (v.fract == 0.0) and ((math_fabs v) < 1.0e15)
+    mut n = (trunc_i32 v) as i64
+    if n >= 0
+      "$n  0x${_ben_fmt_hex (n as i64) 0 true}  0b$n"
+    else
+      "$n"
+  else
+    mut s = "${_ben_fmt_float v 12}"
+    _ben_trim_end_matches (_ben_trim_end_matches s "0") "."
+
+## Evaluate an arithmetic expression.
+pub def calc s:String -> Result[f64, String]
+  mut p = P { s: s.bytes, i: 0 }
+  mut v = p.expr?
+  p.ws
+  if p.i < p.s.length
+    return Err "unexpected ${s[p.i:]}"
+  Ok v
+

@@ -1,0 +1,796 @@
+## Auto-ported from peek.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import fs
+import path
+import turbine_host.app_fs
+import turbine_syntax
+import turbine_ui.frame
+import turbine_ui.cut
+import turbine_ui.theme
+from turbine_services.lsp import CallItem
+from turbine_services.lsp import Location
+from turbine_syntax import LineSpans
+from turbine_ui.event import Event, Key, KeyEvent, ModKey, Mods, MouseEvent
+from turbine_text.compat import _ben_arr_take_str, _ben_is_alnum, _ben_utf8_chars
+
+pub enum PeekKind
+  Places
+  ## The call hierarchy: its server, which way, and the item it's of.
+  Calls(key: LspKey, incoming: bool, root: CallItem)
+
+pub struct PeekItem
+  label: String
+  ## The file and line, dimmed after the label.
+  detail: String
+  path: Path
+  line: i64
+  ## UTF-16 column (as the server gave it).
+  col: u32
+  depth: i64
+  ## In the call hierarchy: the item (to ask for its calls), whether its
+  ## calls show and whether they've been asked for.
+  call: Option[CallItem]
+  open: bool
+  loaded: bool
+
+## A file read for the preview: its text as a document, its colours.
+type Read = (Path, Document, Array[LineSpans])
+pub struct Peek
+  win: u32
+  line: i64
+  title: String
+  kind: PeekKind
+  items: Array[PeekItem]
+  sel: i64
+  list_top: i64
+  preview: EditorView
+  ## The file and line the preview shows (or is being read for).
+  shown: Option[(Path, i64)]
+  reading: Option[Channel[Option[String]]]
+  rect: Rect
+  list_rect: Rect
+  preview_rect: Rect
+  title_rect: Rect
+  ## Calls asked for: (server, id) -> the item they're of.
+  asking: Dict[(LspKey, i64), i64]
+  last_click: Option[(i32, i64)]
+
+impl Peek
+  def new win:u32 line:i64 title:String kind:PeekKind items:Array[PeekItem] -> Peek
+    mut preview = EditorView.new Document.new
+    preview.line_numbers = true
+    Peek { win: win, line: line, title: title, kind: kind, items: items, sel: 0, list_top: 0, preview: preview, shown: None, reading: None, rect: Rect.default_val, list_rect: Rect.default_val, preview_rect: Rect.default_val, title_rect: Rect.default_val, asking: Dict {}, last_click: None }
+
+  ## The list's rows: the items whose parents are open.
+  def visible self -> Array[i64]
+    mut out = []
+    mut hide_below: Option[i64] = None
+    for _for0 in self.items.enumerate
+      mut i = _for0.0
+      mut it = _for0.1
+      if let Some(_ifb1) = hide_below
+        mut d = _ifb1
+        if it.depth > d
+          continue
+        hide_below = None
+      out.push i
+      if it.call.is_some and (not it.open)
+        hide_below = Some it.depth
+    out
+
+
+## "file.rs:12", the folder too when it's not the project's top.
+def place_label path:Path line:i64 root:Path -> String
+  _sp2 = path
+  _pfx3 = root
+  mut rel = (if (_sp2.starts_with _pfx3) == true then Some _sp2[_pfx3.length:] else None) ?? path
+  "${rel.display}:${line + 1}"
+
+impl Workbench
+  ## Open a peek under the cursor's line with these items.
+  def open_peek inout self title:String kind:PeekKind items:Array[PeekItem] -> ()
+    _le4 = self.editor_index
+    if _le4.is_none
+      return ()
+    mut i = (_le4.unwrap)
+    mut w = self.windows[i]
+    mut line = w.ed.cursor_line_col.0
+    mut area = w.ed.area
+    mut h = peek_height area.h
+    mut row = (w.ed.screen_place line 0).0
+    if ((row + 1) + h) > area.h
+      _mx5 = ((row + 1) + h) - area.h
+      _mx6 = 0
+      mut up = trunc_i64 (if (_mx5 > _mx6) == true then _mx5 else _mx6)
+      w.ed.scroll_y = w.ed.step_visible w.ed.scroll_y up
+      self.windows[i] = w
+    self.peek = Some (Peek.new w.win.id line title kind items)
+    self.peek_show
+
+  ## Places found (definitions, references...) in a peek.
+  pub def peek_places inout self title:String locations:Array[Location] -> ()
+    if locations.is_empty
+      self.say "Nothing found"
+      return ()
+    mut root = self.shell.explorer.root
+    mut locations = locations
+    locations.sort_by (fn (a, b) = if ((a.path, a.start.line, a.start.character) < (b.path, b.start.line, b.start.character)) == true then -1 else (if ((a.path, a.start.line, a.start.character) > (b.path, b.start.line, b.start.character)) == true then 1 else 0))
+    locations.dedup_by (fn (a, b) = (a.path == b.path) and (a.start.line == b.start.line))
+    _call7 = locations.map fn (l:Location)
+      mut line = trunc_i64 l.start.line
+      PeekItem { label: "", detail: place_label l.path line root, path: l.path, line: line, col: l.start.character, depth: 0, call: None, open: false, loaded: true }
+    mut items = _call7
+    self.open_peek title PeekKind.Places items
+    self.peek_label_places
+
+  ## The places' labels: each line's text (open files' from their
+  ## windows; the rest read off the UI thread).
+  def peek_label_places inout self -> ()
+    _le8 = self.peek
+    if _le8.is_none
+      return ()
+    mut p = (_le8.unwrap)
+    mut missing: Array[(i64, Path, i64)] = []
+    for _for9 in p.items.enumerate
+      mut k = _for9.0
+      mut it = _for9.1
+      _call10 = self.windows.find fn (w)
+        w.ed.doc.path.is_some_and (fn (q) = (Workbench.canon q) == (Workbench.canon it.path))
+      mut open = _call10
+      mut _mf11 = false
+      if not _mf11
+        if (open.is_some)
+          mut w = (open.unwrap)
+          if (it.line < w.ed.doc.len_lines)
+            _mf11 = true
+            it.label = (w.ed.doc.line it.line).trim
+      if not _mf11
+        _mf11 = true
+        missing.push (k, it.path, it.line)
+    if missing.is_empty
+      return ()
+    missing_c = missing
+    _ch12 = make_chan[Array[(i64, String)]] 0
+    tx = _ch12
+    rx = _ch12
+    _sp17 = fn ()
+      mut cache: Dict[Path, Array[String]] = Dict {}
+      _call16 = missing_c.map fn (_cp0)
+        mut k = _cp0.0
+        mut path = _cp0.1
+        mut line = _cp0.2
+        _call15 = (cache.entry path).or_insert_with fn ()
+          _call13 = (turbine_host.app_fs.read_to_string path).map fn (t)
+            (str_lines t)
+          _call13 ?? []
+        mut lines = _call15
+        (k, ((lines.get line).map (fn (l) = (_ben_arr_take_str (_ben_utf8_chars l.trim) (200 as i64)).string.join "")) ?? "")
+      mut out: Array[(i64, String)] = _call16
+      _ = tx.send out
+      ()
+    spawn _sp17
+    self.peek_labels = Some rx
+
+  ## Show the chosen item's file in the preview (read in the background
+  ## unless it's open).
+  def peek_show inout self -> ()
+    _le18 = self.peek
+    if _le18.is_none
+      return ()
+    mut p = (_le18.unwrap)
+    _le19 = p.items.get p.sel
+    if _le19.is_none
+      return ()
+    mut it = (_le19.unwrap)
+    mut want = (it.path, it.line)
+    if p.shown == (Some want)
+      return ()
+    mut col = it.col
+    mut same_file = (p.shown.is_some_and (fn (_cp0) = _cp0.0 == want.0)) and p.reading.is_none
+    p.shown = Some want
+    if (same_file and true)
+      place_preview p.preview want.1 col
+      return ()
+    _call20 = self.windows.find fn (w)
+      w.term.is_none and (w.ed.doc.path.is_some_and (fn (q) = (Workbench.canon q) == (Workbench.canon want.0)))
+    mut open = _call20
+    if let Some(_ifb21) = open
+      mut w = _ifb21
+      mut doc = Document.from_str "${w.ed.doc.rope}"
+      mut hl = w.ed.highlights
+      mut p = self.peek.unwrap
+      p.reading = None
+      set_preview p.preview doc hl want.1 col
+      return ()
+    _ch22 = make_chan[Option[(Path, Document, String)]] 0
+    tx = _ch22
+    rx = _ch22
+    path_c = want.0
+    _sp24 = fn ()
+      _call23 = ((turbine_host.app_fs.read_to_string path_c).ok.filter (fn (t) = t.length < (8 << 20))).map fn (text)
+        mut first = (str_lines text).next ?? ""
+        mut lang = (turbine_syntax.detect (Some path_c) first).or_else (fn () = turbine_syntax.detect_content (Some path_c) text)
+        mut hl = (lang.and_then (fn (l) = turbine_syntax.highlight l text 400)) ?? ""
+        (path_c, Document.from_str text, hl)
+      mut r = _call23
+      _ = tx.send r
+      ()
+    spawn _sp24
+    mut p = self.peek.unwrap
+    p.reading = Some rx
+
+  ## Each tick: a file read for the preview, labels read, taken.
+  pub def peek_tick inout self -> ()
+    _call26 = self.peek_labels.map fn (rx)
+      _trv25 = rx.try_recv
+      if (_trv25.is_some) == true then Ok (_trv25.unwrap) else Err "empty"
+    _ifl27 = _call26
+    if ((_ifl27.is_some) and ((_ifl27.unwrap).is_ok))
+      mut labels = ((_ifl27.unwrap).unwrap)
+      self.peek_labels = None
+      if let Some(_ifb28) = self.peek
+        mut p = _ifb28
+        for _for29 in labels
+          mut k = _for29.0
+          mut l = _for29.1
+          if let Some(_ifb30) = p.items.get_mut k
+            mut it = _ifb30
+            it.label = l
+    _le31 = self.peek
+    if _le31.is_none
+      return ()
+    mut p = (_le31.unwrap)
+    if not (self.windows.any (fn (w) = w.win.id == p.win))
+      self.peek = None
+      return ()
+    _call33 = p.reading.map fn (rx)
+      _trv32 = rx.try_recv
+      if (_trv32.is_some) == true then Ok (_trv32.unwrap) else Err "empty"
+    _le34 = _call33
+    if not (((_le34.is_some) and ((_le34.unwrap).is_ok)))
+      return ()
+    mut r = ((_le34.unwrap).unwrap)
+    p.reading = None
+    _le35 = r
+    if _le35.is_none
+      p.preview = EditorView.new (Document.from_str "(couldn't read the file)")
+      return ()
+    mut path = ((_le35.unwrap)).0
+    mut doc = ((_le35.unwrap)).1
+    mut hl = ((_le35.unwrap)).2
+    _le36 = p.shown
+    if _le36.is_none
+      return ()
+    mut want = ((_le36.unwrap)).0
+    mut line = ((_le36.unwrap)).1
+    if want != path
+      return ()
+    mut col = (p.items.get p.sel).map_or 0 (fn (it) = it.col)
+    set_preview p.preview doc hl line col
+
+  pub def peek_busy self -> bool
+    ((self.peek.is_some_and (fn (p) = p.reading.is_some or (not p.asking.is_empty))) or self.peek_labels.is_some) or self.calls_req.is_some
+
+  ## Go to the chosen item, closing the peek.
+  def peek_open_selected inout self line:Option[(i64, u32)] -> ()
+    _le37 = self.peek.take
+    if _le37.is_none
+      return ()
+    mut p = (_le37.unwrap)
+    _le38 = p.items.get p.sel
+    if _le38.is_none
+      return ()
+    mut it = (_le38.unwrap)
+    mut (l, col) = line ?? (it.line, it.col)
+    mut path = it.path
+    self.nav_push
+    self.goto_file path (Some l) (trunc_i64 col)
+
+  def peek_select inout self sel:i64 -> ()
+    _le39 = self.peek
+    if _le39.is_none
+      return ()
+    mut p = (_le39.unwrap)
+    if sel < p.items.length
+      p.sel = sel
+    self.peek_show
+
+  ## Move the choice by `by` rows of the list.
+  def peek_move inout self by:i64 -> ()
+    _le40 = self.peek
+    if _le40.is_none
+      return ()
+    mut p = (_le40.unwrap)
+    mut vis = p.visible
+    mut at = trunc_i64 ((vis.position (fn (i) = i == p.sel)) ?? 0)
+    _cl41 = at + by
+    _mx42 = if (_cl41 < 0) == true then 0 else (if (_cl41 > ((trunc_i64 vis.length) - 1)) == true then ((trunc_i64 vis.length) - 1) else _cl41)
+    _mx43 = 0
+    mut to = trunc_i64 (if (_mx42 > _mx43) == true then _mx42 else _mx43)
+    if let Some(_ifb44) = vis.get to
+      mut i = _ifb44
+      self.peek_select i
+
+  pub def peek_key inout self k:KeyEvent -> bool
+    if self.peek.is_none
+      return false
+    _call47 = self.peek.map_or 10 fn (p)
+      _mx45 = p.list_rect.h
+      _mx46 = 2
+      (trunc_i64 (if (_mx45 > _mx46) == true then _mx45 else _mx46)) - 1
+    mut rows = _call47
+    if k.is Key.Esc Mods.NONE
+      self.peek = None
+    elif k.is Key.Up Mods.NONE
+      self.peek_move -1
+    elif k.is Key.Down Mods.NONE
+      self.peek_move 1
+    elif k.is Key.PageUp Mods.NONE
+      self.peek_move (-rows)
+    elif k.is Key.PageDown Mods.NONE
+      self.peek_move rows
+    elif k.is Key.Home Mods.NONE
+      self.peek_move -100000
+    elif k.is Key.End Mods.NONE
+      self.peek_move 100000
+    elif k.is Key.Enter Mods.NONE
+      self.peek_open_selected None
+    elif k.is Key.Right Mods.NONE
+      self.peek_expand true
+    elif k.is Key.Left Mods.NONE
+      self.peek_expand false
+    else
+      return false
+    true
+
+  pub def peek_mouse inout self m:MouseEvent -> bool
+    _le48 = self.peek
+    if _le48.is_none
+      return false
+    mut p = (_le48.unwrap)
+    if not (p.rect.contains m.pos)
+      return false
+    _m50 = m.kind
+    mut _mf51 = false
+    if not _mf51
+      match _m50
+        MouseKind.Down(_vp52) ->
+          if (_vp52 == Button.Left)
+            if (p.title_rect.contains m.pos)
+              _mf51 = true
+              self.calls_flip
+        _ -> ()
+    if not _mf51
+      match _m50
+        MouseKind.Down(_vp53) ->
+          if (_vp53 == Button.Left)
+            if (p.list_rect.contains m.pos)
+              _mf51 = true
+              mut vis = p.visible
+              mut row = (trunc_i64 (m.pos.y - p.list_rect.y)) + p.list_top
+              _le54 = vis.get row
+              if _le54.is_none
+                return true
+              mut i = (_le54.unwrap)
+              _ca55 = do
+                mut p: Peek = p
+                mut y: i32 = m.pos.y
+                mut d = p.last_click.is_some_and (fn (_cp0) = (_cp0.0 == y) and (((os_monotonic_ms ()) - _cp0.1) < 400))
+                p.last_click = Some (y, os_monotonic_ms ())
+                d
+              mut dbl = _ca55
+              mut arrow = p.items[i].call.is_some and (m.pos.x < (((p.list_rect.x + 1) + (2 * (trunc_i32 p.items[i].depth))) + 2))
+              if (arrow and true)
+                p.sel = i
+                mut open = p.items[i].open
+                self.peek_expand (not open)
+              elif (dbl and true)
+                p.sel = i
+                self.peek_open_selected None
+              else
+                self.peek_select i
+        _ -> ()
+    if not _mf51
+      if (_m50 == MouseKind.ScrollUp)
+        if (p.list_rect.contains m.pos)
+          _mf51 = true
+          mut by = if (m.kind == MouseKind.ScrollUp) == true then -3 else 3
+          mut n = p.visible.length
+          _ss56 = trunc_i64 p.list_rect.h
+          _cl57 = (trunc_i64 p.list_top) + by
+          p.list_top = trunc_i64 (if (_cl57 < 0) == true then 0 else (if (_cl57 > (trunc_i64 (if (n > _ss56) == true then (n - _ss56) else 0))) == true then (trunc_i64 (if (n > _ss56) == true then (n - _ss56) else 0)) else _cl57))
+    if not _mf51
+      if (_m50 == MouseKind.ScrollDown)
+        if (p.list_rect.contains m.pos)
+          _mf51 = true
+          mut by = if (m.kind == MouseKind.ScrollUp) == true then -3 else 3
+          mut n = p.visible.length
+          _ss58 = trunc_i64 p.list_rect.h
+          _cl59 = (trunc_i64 p.list_top) + by
+          p.list_top = trunc_i64 (if (_cl59 < 0) == true then 0 else (if (_cl59 > (trunc_i64 (if (n > _ss58) == true then (n - _ss58) else 0))) == true then (trunc_i64 (if (n > _ss58) == true then (n - _ss58) else 0)) else _cl59))
+    if not _mf51
+      if (p.preview_rect.contains m.pos)
+        _mf51 = true
+        _ms60 = m.kind
+        mut _mm62 = false
+        if not _mm62
+          match _ms60
+            MouseKind.Down(_vp63) ->
+              if (_vp63 == Button.Left)
+                _mm62 = true
+            _ -> ()
+        mut down = _mm62
+        mut _sc65 = down
+        if _sc65
+          _ca64 = do
+            mut p: Peek = p
+            mut y: i32 = m.pos.y
+            mut d = p.last_click.is_some_and (fn (_cp0) = (_cp0.0 == y) and (((os_monotonic_ms ()) - _cp0.1) < 400))
+            p.last_click = Some (y, os_monotonic_ms ())
+            d
+          _sc65 = _ca64
+        mut dbl = _sc65
+        p.preview.handle_mouse m
+        if (dbl and true)
+          mut (line, byte) = p.preview.doc.char_to_line_byte p.preview.cursor
+          mut col = lsp.utf16_col (p.preview.doc.line line) byte
+          self.peek_open_selected (Some (line, col))
+    if not _mf51
+      _mf51 = true
+      ()
+    true
+
+  ## Draw the peek under its line in its editor.
+  pub def draw_peek inout self inout c:Canvas theme:Theme -> ()
+    _le66 = self.peek
+    if _le66.is_none
+      return ()
+    mut p = (_le66.unwrap)
+    _le67 = self.windows.find (fn (w) = w.win.id == p.win)
+    if _le67.is_none
+      return ()
+    mut w = (_le67.unwrap)
+    mut area = w.ed.area
+    mut inner = w.win.inner
+    mut h = peek_height area.h
+    mut row = if ((w.ed.hidden p.line) or (p.line < w.ed.scroll_y)) == true then -1 else (w.ed.screen_place p.line 0).0
+    _mx68 = area.bottom - h
+    _mx69 = area.y
+    _cl70 = (area.y + row) + 1
+    mut y = if (_cl70 < area.y) == true then area.y else (if (_cl70 > (if (_mx68 > _mx69) == true then _mx68 else _mx69)) == true then (if (_mx68 > _mx69) == true then _mx68 else _mx69) else _cl70)
+    _mn71 = area.h
+    mut r = Rect.new inner.x y inner.w (if (h < _mn71) == true then h else _mn71)
+    p.rect = r
+    mut s = theme.scheme
+    _base72 = s.editor
+    mut _su73 = _base72
+    _su73.fg = s.menu_hotkey.fg
+    mut frame = _su73
+    c.fill r " " s.editor
+    turbine_ui.frame.draw_frame c r theme.style.menu_frame frame
+    mut n = (p.items.filter (fn (i) = (i.depth == 0) or p.call_kind)).length
+    _mv76 = do
+      _m74 = p.kind
+      match _m74
+        PeekKind.Places ->
+          _fmt75 = if (n == 1) == true then "1 place" else "$n places"
+          " ${p.title} — $_fmt75 "
+        PeekKind.Calls(_, _, _) -> " ${p.title}  ⇄ "
+    mut title = _mv76
+    if (trunc_i32 (str_width title)) > (r.w - 6)
+      _mx77 = r.w - 6
+      _mx78 = 1
+      turbine_ui.cut.note (Rect.new (r.x + 2) r.y (if (_mx77 > _mx78) == true then _mx77 else _mx78) 1) title.trim
+      _mx79 = r.w - 7
+      _mx80 = 0
+      title = ((_ben_arr_take_str (_ben_utf8_chars title) ((trunc_i64 (if (_mx79 > _mx80) == true then _mx79 else _mx80)) as i64)).string.join "") + "…"
+    mut tx = r.x + 2
+    mut _su81 = frame
+    _base82 = frame.attrs
+    mut _su83 = _base82
+    _su83.bold = true
+    _su81.attrs = _su83
+    c.r_print tx r.y title _su81
+    _ms84 = p.kind
+    mut _mm86 = false
+    match _ms84
+      PeekKind.Calls(_, _, _) -> _mm86 = true
+      _ -> ()
+    p.title_rect = if _mm86 == true then (Rect.new ((tx + (trunc_i32 (str_width title))) - 3) r.y 3 1) else Rect.default_val
+    mut body = r.inset 1
+    _mn87 = 20
+    _mn88 = body.w
+    _cl89 = body.w / 3
+    mut lw = if (_cl89 < (if (_mn87 < _mn88) == true then _mn87 else _mn88)) == true then (if (_mn87 < _mn88) == true then _mn87 else _mn88) else (if (_cl89 > 56) == true then 56 else _cl89)
+    mut list = Rect.new (body.right - lw) body.y lw body.h
+    _mx90 = (body.w - lw) - 1
+    _mx91 = 0
+    mut prev = Rect.new body.x body.y (if (_mx90 > _mx91) == true then _mx90 else _mx91) body.h
+    c.vline (list.x - 1) body.y body.h theme.style.menu_frame.v frame
+    p.list_rect = list
+    p.preview_rect = prev
+    mut vis = p.visible
+    if let Some(_ifb92) = vis.position (fn (i) = i == p.sel)
+      mut at = _ifb92
+      if at < p.list_top
+        p.list_top = at
+      elif at >= (p.list_top + (trunc_i64 list.h))
+        p.list_top = (at + 1) - (trunc_i64 list.h)
+    mut lc = c.sub list
+    for _for93 in ((vis.skip p.list_top).take (trunc_i64 list.h)).enumerate
+      mut k = _for93.0
+      mut i = _for93.1
+      mut it = p.items[i]
+      mut yy = list.y + (trunc_i32 k)
+      mut st = if (i == p.sel) == true then s.list_selected else s.list
+      lc.fill (Rect.new list.x yy list.w 1) " " st
+      mut x = (list.x + 1) + (2 * (trunc_i32 it.depth))
+      if it.call.is_some
+        x = lc.r_print x yy (if (it.open) == true then "▾ " else "▸ ") st
+      _ifv94 = do
+        if it.label.is_empty
+          (it.path.file_name) ?? ""
+        else
+          it.label
+      mut label = _ifv94
+      mut dw = trunc_i32 (str_width it.detail)
+      _mx95 = (((list.right - 1) - dw) - 2) - x
+      _mx96 = 4
+      mut room = if (_mx95 > _mx96) == true then _mx95 else _mx96
+      mut label = turbine_ui.cut.fit_end label room x yy
+      lc.r_print x yy label st
+      _ifv99 = do
+        if i == p.sel
+          st
+        else
+          mut _su98 = st
+          _su98.fg = s.editor_ghost.fg
+          _su98
+      mut dim = _ifv99
+      _mx100 = (list.right - 1) - dw
+      _mx101 = x + 2
+      lc.r_print (if (_mx100 > _mx101) == true then _mx100 else _mx101) yy it.detail dim
+    if p.reading.is_some and (p.preview.doc.len_lines <= 1)
+      c.r_print (prev.x + 1) prev.y "Reading…" s.editor_ghost
+    else
+      p.preview.draw c prev theme false false
+
+  ## Show the calls into (or out of) the function at the cursor.
+  pub def show_calls inout self incoming:bool -> ()
+    _le102 = self.lsp_here
+    if _le102.is_none
+      self.no_server
+      return ()
+    mut key = ((_le102.unwrap)).0
+    mut path = ((_le102.unwrap)).1
+    mut pos = ((_le102.unwrap)).2
+    _le103 = self.lsp.get_mut key
+    if _le103.is_none
+      return ()
+    mut c = (_le103.unwrap)
+    mut name = "${c.name}"
+    _m104 = c.prepare_call_hierarchy path pos
+    match _m104
+      Some(id) ->
+        mut id = id
+        self.calls_req = Some (key, id, incoming)
+      None ->
+        self.say "$name has no call hierarchy"
+
+  ## The other way: callers ⇄ callees of the same function.
+  def calls_flip inout self -> ()
+    _le105 = self.peek
+    if _le105.is_none
+      return ()
+    mut p = (_le105.unwrap)
+    _le106 = p.kind
+    mut key_opt = None
+    mut incoming_opt = None
+    mut root_opt = None
+    mut _lem107 = false
+    if not _lem107
+      match _le106
+        PeekKind.Calls(key, incoming, root) ->
+          _lem107 = true
+          key_opt = Some key
+          incoming_opt = Some incoming
+          root_opt = Some root
+        _ -> ()
+    if not _lem107
+      return ()
+    mut key = key_opt.unwrap
+    mut incoming = incoming_opt.unwrap
+    mut root = root_opt.unwrap
+    incoming = not incoming
+    mut (key, incoming, root) = (key, incoming, root)
+    p.title = calls_title root.name incoming
+    p.items = [call_entry root None 0 self.shell.explorer.root]
+    p.sel = 0
+    p.list_top = 0
+    p.asking.clear
+    p.shown = None
+    key
+    self.peek_expand true
+    self.peek_show
+
+  ## Open (ask for) or close the chosen item's calls.
+  def peek_expand inout self open:bool -> ()
+    _le108 = self.peek
+    if _le108.is_none
+      return ()
+    mut p = (_le108.unwrap)
+    _le109 = p.kind
+    mut key_opt = None
+    mut incoming_opt = None
+    mut _lem110 = false
+    if not _lem110
+      match _le109
+        PeekKind.Calls(key, incoming, _) ->
+          _lem110 = true
+          key_opt = Some key
+          incoming_opt = Some incoming
+        _ -> ()
+    if not _lem110
+      return ()
+    mut key = key_opt.unwrap
+    mut incoming = incoming_opt.unwrap
+    mut (key, incoming) = (key, incoming)
+    mut i = p.sel
+    _le111 = p.items.get_mut i
+    if _le111.is_none
+      return ()
+    mut it = (_le111.unwrap)
+    if it.call.is_none
+      return ()
+    if not open
+      if not it.open
+        mut d = it.depth
+        if let Some(_ifb112) = (0..i).rev.find (fn (j) = (p.items[j].depth + 1) == d)
+          mut parent = _ifb112
+          self.peek_select parent
+        return ()
+      it.open = false
+      return ()
+    it.open = true
+    if it.loaded
+      return ()
+    it.loaded = true
+    mut raw = it.call.unwrap.raw
+    if let Some(_ifb113) = self.lsp.get_mut key
+      mut c = _ifb113
+      mut id = c.calls raw incoming
+      p.asking.insert (key, id) i
+
+  ## The call hierarchy's answers. True when it was one.
+  pub def peek_event inout self key:LspKey e:LspEvent -> bool
+    mut _mf114 = false
+    if not _mf114
+      match e
+        LspEvent.CallItems(id, items) ->
+          _mf114 = true
+          _le115 = self.calls_req
+          if _le115.is_none
+            return true
+          mut k = ((_le115.unwrap)).0
+          mut rid = ((_le115.unwrap)).1
+          mut incoming = ((_le115.unwrap)).2
+          if (k, rid) != (key, id)
+            return true
+          self.calls_req = None
+          _le116 = items.first
+          if _le116.is_none
+            self.say "No function here to show the calls of"
+            return true
+          mut root = (_le116.unwrap)
+          mut items = [call_entry root None 0 self.shell.explorer.root]
+          self.open_peek (calls_title root.name incoming) (PeekKind.Calls key incoming root) items
+          self.peek_expand true
+        _ -> ()
+    if not _mf114
+      match e
+        LspEvent.Calls(id, calls) ->
+          _mf114 = true
+          mut root = self.shell.explorer.root
+          _le117 = self.peek
+          if _le117.is_none
+            return true
+          mut p = (_le117.unwrap)
+          _le118 = p.asking.remove (key, id)
+          if _le118.is_none
+            return true
+          mut i = (_le118.unwrap)
+          _le119 = p.kind
+          mut incoming_opt = None
+          mut _lem120 = false
+          if not _lem120
+            match _le119
+              PeekKind.Calls(_, incoming, _) ->
+                _lem120 = true
+                incoming_opt = Some incoming
+              _ -> ()
+          if not _lem120
+            return true
+          mut incoming = incoming_opt.unwrap
+          mut incoming = incoming
+          _le121 = p.items.get i
+          if _le121.is_none
+            return true
+          mut parent = (_le121.unwrap)
+          mut (depth, parent_path) = (parent.depth + 1, parent.path)
+          _call122 = calls.map fn (_cp0)
+            mut item = _cp0.0
+            mut at = _cp0.1
+            mut site = at.first.map (fn (p) = (if (incoming) == true then item.path else parent_path, trunc_i64 p.line, p.character))
+            call_entry item site depth root
+          mut kids: Array[PeekItem] = _call122
+          if kids.is_empty
+            _fmt123 = if (incoming) == true then "callers" else "calls"
+            p.items[i].detail = "${p.items[i].detail} · no $_fmt123"
+          mut n = kids.length
+          for _v in p.asking.values_mut
+            mut v = _v
+            if v > i
+              v += n
+          if p.sel > i
+            p.sel += n
+          p.items = p.items[:(i + 1)] + kids + p.items[(i + 1):]
+        _ -> ()
+    if not _mf114
+      _mf114 = true
+      return false
+    true
+
+
+impl Peek
+  def call_kind self -> bool
+    _ms124 = self.kind
+    mut _mm126 = false
+    match _ms124
+      PeekKind.Calls(_, _, _) -> _mm126 = true
+      _ -> ()
+    _mm126
+
+
+def calls_title name:String incoming:bool -> String
+  if (incoming and true)
+    "Callers of $name"
+  else
+    "Calls from $name"
+
+## A call hierarchy row: the function, shown at `site` (where a call is)
+## or else where it's defined.
+def call_entry item:CallItem site:Option[(Path, i64, u32)] depth:i64 root:Path -> PeekItem
+  mut (path, line, col) = site ?? (item.path, trunc_i64 item.at.line, item.at.character)
+  PeekItem { label: item.name, detail: place_label path line root, path: path, line: line, col: col, depth: depth, call: Some item, open: false, loaded: false }
+
+## The box's height in an editor `h` rows high.
+def peek_height h:i32 -> i32
+  _mn127 = 6
+  _cl128 = (h * 3) / 5
+  _tv129 = if (_cl128 < (if (_mn127 < h) == true then _mn127 else h)) == true then (if (_mn127 < h) == true then _mn127 else h) else (if (_cl128 > 20) == true then 20 else _cl128)
+  _tv129
+
+## The preview's text: the place selected (the word there) and in view.
+def set_preview inout ed:EditorView doc:Document hl:Array[LineSpans] line:i64 col:u32 -> ()
+  mut v = EditorView.new doc
+  v.line_numbers = true
+  v.highlights = hl
+  ed = v
+  place_preview ed line col
+
+def place_preview inout ed:EditorView line:i64 col:u32 -> ()
+  _ss130 = ed.doc.len_lines
+  _ss131 = 1
+  _mn132 = if (_ss130 > _ss131) == true then (_ss130 - _ss131) else 0
+  mut line = if (line < _mn132) == true then line else _mn132
+  mut text = ed.doc.line line
+  mut byte = lsp.byte_of_utf16 text col
+  mut start = ed.doc.line_byte_to_char line byte
+  _mn133 = text.length
+  mut word = ((_ben_utf8_chars text[if (byte < _mn133) == true then byte else _mn133:]).take_while (fn (c) = (_ben_is_alnum c) or (c == "_"))).length
+  ed.anchor = Some (start + word)
+  ed.cursor = start
+  _ss134 = 3
+  ed.scroll_y = if (line > _ss134) == true then (line - _ss134) else 0
+  ed.scroll_x = 0
+

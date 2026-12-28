@@ -1,0 +1,691 @@
+## Auto-ported from menu.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import frame
+from event import Button
+from event import Key
+from event import KeyEvent
+from event import MouseEvent
+from event import MouseKind
+from geom import Rect
+from surface import Canvas
+from theme import Theme
+from turbine_text.unicode import str_width
+from turbine_text.compat import _ben_utf8_chars
+
+def go inout items:Array[MenuItem] inout f:fn (inout MenuItem) -> () -> ()
+  for it in items
+    f it
+    go it.submenu f
+
+
+@derive(Debug, Json)
+pub struct MenuItem
+  ## Label with `~` around the hotkey letter, e.g. "~S~ave". Empty for a separator.
+  label: String
+  shortcut: String
+  command: String
+  enabled: bool
+  checked: Option[bool]
+  ## A submenu's items (it opens at the side, ►), as VS Code's
+  ## Preferences and Editor Layout.
+  @serde(skip_serializing_if = "Vec::is_empty")
+  submenu: Array[MenuItem]
+
+impl MenuItem
+  pub def new label:String shortcut:String command:String -> MenuItem
+    MenuItem { label: label, shortcut: shortcut, command: command, enabled: true, checked: None, submenu: [] }
+
+  ## An item that opens a submenu.
+  pub def sub label:String items:Array[MenuItem] -> MenuItem
+    MenuItem { label: label, shortcut: "", command: "", enabled: true, checked: None, submenu: items }
+
+  pub def separator -> MenuItem
+    MenuItem { label: "", shortcut: "", command: "", enabled: false, checked: None, submenu: [] }
+
+  pub def has_submenu self -> bool
+    not self.submenu.is_empty
+
+  ## It, and every item in its submenus (to find one by its command).
+  pub def walk self inout out:Array[MenuItem] -> ()
+    out.push self
+    for s in self.submenu
+      s.walk out
+
+  pub def disabled self_in:MenuItem -> MenuItem
+    mut self = self_in
+    self.enabled = false
+    self
+
+  pub def is_separator self -> bool
+    self.label.is_empty
+
+  ## Label without the `~` markers.
+  pub def plain_label self -> String
+    self.label.replace "~" ""
+
+  pub def hotkey self -> Option[String]
+    hotkey self.label
+
+
+@derive(Debug, Json)
+pub struct Menu
+  title: String
+  items: Array[MenuItem]
+
+impl Menu
+  pub def new title:String items:Array[MenuItem] -> Menu
+    Menu { title: title, items: items }
+
+  ## Every item, those in submenus too.
+  pub def all_items self -> Array[MenuItem]
+    mut v = []
+    for it in self.items
+      it.walk v
+    v
+
+  ## Every item, mutable, those in submenus too.
+  pub def for_each_item_mut inout self inout f:fn (inout MenuItem) -> () -> ()
+    go self.items f
+
+  pub def plain_title self -> String
+    self.title.replace "~" ""
+
+
+pub def hotkey label:String -> Option[String]
+  mut i = (label.find "~")?
+  (_ben_utf8_chars label[i + 1:]).next.map (fn (c:String) = c.to_lower)
+
+@derive(Debug)
+pub enum MenuResult
+  Ignored
+  Consumed
+  Command(String)
+
+@derive(Debug, Default)
+pub struct MenuBar
+  menus: Array[Menu]
+  ## Menu bar has keyboard focus (F10 or Alt pressed).
+  active: bool
+  ## Index of the open drop-down, if any.
+  open: Option[i64]
+  ## Highlighted title (when active) .
+  title_sel: i64
+  ## Highlighted item in the open drop-down.
+  item_sel: i64
+  ## The highlighted item's submenu is open, and its highlighted item.
+  sub_open: bool
+  sub_sel: i64
+  ## Mouse button held since opening (release on an item picks it).
+  tracking: bool
+  ## The button that opened a submenu is still down (its release picks
+  ## nothing).
+  sub_pressed: bool
+  ## Screen width, for laying the titles out (0 = unlimited).
+  width: i32
+  ## The last menu (Help) at the right end of the bar (QBasic, Edit).
+  help_right: bool
+  ## Hotkey letters shown only while the bar is active.
+  hotkeys_when_active: bool
+  ## No ≡ system menu (QBasic and Edit had none; Alt+Space still opens it).
+  hide_system: bool
+
+impl MenuBar
+  pub def default -> MenuBar
+    MenuBar
+      menus: []
+      active: false
+      open: None
+      title_sel: 0
+      item_sel: 0
+      sub_open: false
+      sub_sel: 0
+      tracking: false
+      sub_pressed: false
+      width: 0
+      help_right: false
+      hotkeys_when_active: false
+      hide_system: false
+  pub def default_val -> MenuBar = MenuBar.default
+
+impl MenuBar
+  pub def new menus:Array[Menu] -> MenuBar
+    MenuBar { menus: menus, active: false, open: None, title_sel: 0, item_sel: 0, sub_open: false, sub_sel: 0, tracking: false, sub_pressed: false, width: 0, help_right: false, hotkeys_when_active: false, hide_system: false }
+
+  pub def is_open self -> bool
+    self.active or self.open.is_some
+
+  pub def close inout self -> ()
+    self.active = false
+    self.open = None
+    self.tracking = false
+    self.sub_open = false
+
+  ## Rectangle of each title in the bar.
+  ## Rectangle of each title in the bar. When they don't fit, the bar
+  ## tightens (one space between titles); titles past the right edge get
+  ## an empty rect and stay reachable from the keyboard.
+  pub def title_rects self -> Array[Rect]
+    mut widths: Array[i32] = self.menus.map (fn (m:Menu) = trunc_i32 (str_width m.plain_title))
+    mut roomy: i32 = trunc_i32 (2 + (widths.map (fn (w:i32) = w + 2)).sum)
+    mut tight = (self.width > 0) and (roomy > self.width)
+    mut (x, pad) = if (tight) == true then (0, 1) else (2, 2)
+    mut n = widths.length
+    mut gone: Array[i64] = []
+    if (tight and true)
+      for name in ["Selection", "Go"]
+        _ca1 = do
+          mut gone: Array[i64] = gone
+          ((widths.enumerate.filter (fn (_cp0) = (not (gone.contains _cp0.0)) and (not (self.hide_system and (hotkey self.menus[_cp0.0].title).is_none)))).map (fn (_cp0) = _cp0.1 + pad)).sum
+        if _ca1 <= self.width
+          break
+        if let Some(_ifb2) = self.menus.position (fn (m) = m.plain_title == name)
+          mut i = _ifb2
+          gone.push i
+    _call3 = widths.enumerate.map fn (_cp0)
+      mut i = _cp0.0
+      mut tw = _cp0.1
+      if gone.contains i
+        return Rect.new x 0 0 1
+      mut w = tw + pad
+      mut fits = (self.width <= 0) or ((x + w) <= self.width)
+      mut r = if (fits) == true then (Rect.new x 0 w 1) else (Rect.new self.width 0 0 1)
+      x += w
+      r
+    mut rects: Array[Rect] = _call3
+    if self.hide_system
+      if let Some(_ifb4) = self.menus.position (fn (m) = (hotkey m.title).is_none)
+        mut i = _ifb4
+        mut gone = rects[i].w
+        rects[i] = Rect.new rects[i].x 0 0 1
+        for _r in rects.skip (i + 1)
+          mut r = _r
+          if r.w > 0
+            r.x -= gone
+    if (self.help_right and (self.width > 0)) and (n > 1)
+      mut w = widths[n - 1] + pad
+      mut right = Rect.new ((self.width - w) - 1) 0 w 1
+      if (rects[n - 2].right <= right.x) and (rects[n - 2].w > 0)
+        rects[n - 1] = right
+    rects
+
+  ## Rectangle of the drop-down for menu `i` (frame included).
+  pub def dropdown_rect self i:i64 screen:Rect -> Rect
+    mut m = self.menus[i]
+    mut w = items_width m.items
+    mut h = (trunc_i32 m.items.length) + 2
+    mut tr = self.title_rects[i]
+    _mn5 = tr.x - 1
+    _mn6 = (screen.right - w) - 2
+    _mx7 = if (_mn5 < _mn6) == true then _mn5 else _mn6
+    _mx8 = 0
+    mut x = if (_mx7 > _mx8) == true then _mx7 else _mx8
+    _mn9 = screen.w
+    mut w = if (w < _mn9) == true then w else _mn9
+    Rect.new x 1 w h
+
+  ## Rectangle of item `j` in menu `i`'s drop-down.
+  pub def item_rect self i:i64 j:i64 screen:Rect -> Rect
+    mut d = self.dropdown_rect i screen
+    Rect.new (d.x + 1) ((d.y + 1) + (trunc_i32 j)) (d.w - 2) 1
+
+  ## The open submenu's box: beside its item (at the left when there's
+  ## no room at the right).
+  pub def sub_rect self screen:Rect -> Option[Rect]
+    mut i = self.open?
+    mut item = ((self.menus[i].items.get self.item_sel).filter (fn (it:MenuItem) = it.has_submenu and self.sub_open))?
+    mut d = self.dropdown_rect i screen
+    mut w = items_width item.submenu
+    mut h = (trunc_i32 item.submenu.length) + 2
+    mut row = (d.y + 1) + (trunc_i32 self.item_sel)
+    _mn10 = d.y + (trunc_i32 self.item_sel)
+    _mn11 = screen.bottom - h
+    _mx12 = if (_mn10 < _mn11) == true then _mn10 else _mn11
+    _mx13 = 1
+    mut y = if (_mx12 > _mx13) == true then _mx12 else _mx13
+    _ifv17 = do
+      if ((d.right - 1) + w) <= screen.right
+        d.right - 1
+      elif ((d.x - w) + 1) >= 0
+        (d.x - w) + 1
+      else
+        _mx14 = screen.right - w
+        _mx15 = 0
+        _tv16 = if (_mx14 > _mx15) == true then _mx14 else _mx15
+        _tv16
+    mut x = _ifv17
+    mut covers = (x < (d.right - 1)) and ((x + w) > (d.x + 1))
+    if covers and ((row >= y) and (row < (y + h)))
+      if ((row + 1) + h) <= screen.bottom
+        y = row + 1
+      elif (row - h) >= 1
+        y = row - h
+    _mn18 = screen.w
+    Some (Rect.new x y (if (w < _mn18) == true then w else _mn18) h)
+
+  pub def sub_item_rect self j:i64 screen:Rect -> Option[Rect]
+    mut r = (self.sub_rect screen)?
+    Some (Rect.new (r.x + 1) ((r.y + 1) + (trunc_i32 j)) (r.w - 2) 1)
+
+  def open_sub inout self -> bool
+    _le19 = self.open
+    if _le19.is_none
+      return false
+    mut i = (_le19.unwrap)
+    _le20 = (self.menus[i].items.get self.item_sel).filter (fn (it:MenuItem) = it.has_submenu and it.enabled)
+    if _le20.is_none
+      return false
+    mut it = (_le20.unwrap)
+    self.sub_sel = (it.submenu.position (fn (s) = s.enabled)) ?? 0
+    self.sub_open = true
+    true
+
+  def step_sub inout self dir:i32 -> ()
+    _le21 = self.open
+    if _le21.is_none
+      return ()
+    mut i = (_le21.unwrap)
+    mut items = self.menus[i].items[self.item_sel].submenu
+    mut n = trunc_i32 items.length
+    mut j = trunc_i32 self.sub_sel
+    for _ in 0..n
+      j = (((j + dir) % n) + n) % n
+      if items[trunc_i64 j].enabled
+        self.sub_sel = trunc_i64 j
+        return ()
+
+  def pick_sub inout self -> MenuResult
+    _le22 = self.open
+    if _le22.is_none
+      return MenuResult.Consumed
+    mut i = (_le22.unwrap)
+    _le23 = self.menus[i].items[self.item_sel].submenu.get self.sub_sel
+    if _le23.is_none
+      return MenuResult.Consumed
+    mut it = (_le23.unwrap)
+    if (not it.enabled) or it.is_separator
+      return MenuResult.Consumed
+    mut cmd = it.command
+    self.close
+    MenuResult.Command cmd
+
+  def open_menu inout self i:i64 -> ()
+    self.sub_open = false
+    self.active = true
+    self.title_sel = i
+    self.open = Some i
+    self.item_sel = (self.menus[i].items.position (fn (it) = it.enabled)) ?? 0
+
+  def step_item inout self dir:i32 -> ()
+    _le24 = self.open
+    if _le24.is_none
+      return ()
+    mut i = (_le24.unwrap)
+    mut n = trunc_i32 self.menus[i].items.length
+    mut j = trunc_i32 self.item_sel
+    for _ in 0..n
+      j = (((j + dir) % n) + n) % n
+      if self.menus[i].items[trunc_i64 j].enabled
+        self.item_sel = trunc_i64 j
+        self.sub_open = false
+        return ()
+
+  def pick inout self -> MenuResult
+    _le25 = self.open
+    if _le25.is_none
+      self.open_menu self.title_sel
+      return MenuResult.Consumed
+    mut i = (_le25.unwrap)
+    mut it = self.menus[i].items[self.item_sel]
+    if not it.enabled
+      return MenuResult.Consumed
+    if it.has_submenu
+      self.open_sub
+      return MenuResult.Consumed
+    mut cmd = it.command
+    self.close
+    MenuResult.Command cmd
+
+  pub def handle_key inout self ev:KeyEvent -> MenuResult
+    if (ev.mods.alt and (not ev.mods.ctrl)) and (ev.key == (Key.Char " "))
+      if let Some(_ifb26) = self.menus.position (fn (m) = (hotkey m.title).is_none)
+        mut i = _ifb26
+        self.open_menu i
+        return MenuResult.Consumed
+    if (ev.mods.alt and (not ev.mods.ctrl)) and (not ev.mods.shift)
+      _ifl27 = ev.key
+      mut _ifm28 = false
+      if not _ifm28
+        match _ifl27
+          Key.Char(c) ->
+            _ifm28 = true
+            if let Some(_ifb29) = self.menus.position (fn (m) = (hotkey m.title) == (Some c.to_lower))
+              mut i = _ifb29
+              self.open_menu i
+              return MenuResult.Consumed
+          _ -> ()
+    if ev.is (Key.F 10) ()
+      if self.is_open
+        self.close
+      else
+        self.active = true
+        self.title_sel = 0
+      return MenuResult.Consumed
+    if not self.is_open
+      return MenuResult.Ignored
+    if self.sub_open and self.open.is_some
+      mut i = self.open.unwrap
+      _m30 = ev.key
+      match _m30
+        Key.Up ->
+          self.step_sub -1
+        Key.Down ->
+          self.step_sub 1
+        Key.Left ->
+          self.sub_open = false
+        Key.Esc ->
+          self.sub_open = false
+        Key.Enter ->
+          return self.pick_sub
+        Key.Char(c) ->
+          mut c = c
+          mut c = c.to_lower
+          if let Some(_ifb31) = self.menus[i].items[self.item_sel].submenu.position (fn (it) = it.enabled and (it.hotkey == (Some c)))
+            mut j = _ifb31
+            self.sub_sel = j
+            return self.pick_sub
+        _ ->
+          ()
+      return MenuResult.Consumed
+    if (ev.key == Key.Right) and self.open_sub
+      return MenuResult.Consumed
+    mut n = self.menus.length
+    _m32 = ev.key
+    mut _mf33 = false
+    if not _mf33
+      if (_m32 == Key.Esc)
+        _mf33 = true
+        if self.open.is_some
+          self.open = None
+        else
+          self.close
+    if not _mf33
+      if (_m32 == Key.Left)
+        _mf33 = true
+        mut i = ((self.title_sel + n) - 1) % n
+        if self.open.is_some
+          self.open_menu i
+        else
+          self.title_sel = i
+    if not _mf33
+      if (_m32 == Key.Right)
+        _mf33 = true
+        mut i = (self.title_sel + 1) % n
+        if self.open.is_some
+          self.open_menu i
+        else
+          self.title_sel = i
+    if not _mf33
+      if (_m32 == Key.Down)
+        if (self.open.is_none)
+          _mf33 = true
+          self.open_menu self.title_sel
+    if not _mf33
+      if (_m32 == Key.Down)
+        _mf33 = true
+        self.step_item 1
+    if not _mf33
+      if (_m32 == Key.Up)
+        _mf33 = true
+        self.step_item -1
+    if not _mf33
+      if (_m32 == Key.Enter)
+        _mf33 = true
+        return self.pick
+    if not _mf33
+      match _m32
+        Key.Char(c) ->
+          _mf33 = true
+          mut c = c.to_lower
+          if let Some(_ifb34) = self.open
+            mut i = _ifb34
+            if let Some(_ifb35) = self.menus[i].items.position (fn (it) = it.enabled and (it.hotkey == (Some c)))
+              mut j = _ifb35
+              self.item_sel = j
+              return self.pick
+          elif let Some(_ifb36) = self.menus.position (fn (m) = (hotkey m.title) == (Some c))
+            mut i = _ifb36
+            self.open_menu i
+        _ -> ()
+    if not _mf33
+      _mf33 = true
+      ()
+    MenuResult.Consumed
+
+  pub def handle_mouse inout self ev:MouseEvent screen:Rect -> MenuResult
+    mut titles = self.title_rects
+    mut on_title = titles.position (fn (r) = r.contains ev.pos)
+    _call37 = self.open.and_then fn (i)
+      (0..self.menus[i].items.length).find (fn (j) = (self.item_rect i j screen).contains ev.pos)
+    mut on_item = _call37
+    _call38 = self.open.map_or 0 fn (i)
+      (self.menus[i].items.get self.item_sel).map_or 0 (fn (it) = it.submenu.length)
+    mut sub_n = _call38
+    _call39 = (0..sub_n).find fn (j)
+      (self.sub_item_rect j screen).is_some_and (fn (r) = r.contains ev.pos)
+    mut on_sub = _call39
+    mut in_sub = (self.sub_rect screen).is_some_and (fn (r) = r.contains ev.pos)
+    if (in_sub and true)
+      if let Some(_ifb40) = on_sub
+        mut j = _ifb40
+        mut enabled = self.open.is_some_and (fn (i) = self.menus[i].items[self.item_sel].submenu[j].enabled)
+        if (enabled and true)
+          self.sub_sel = j
+        _ms41 = ev.kind
+        mut _mm43 = false
+        if not _mm43
+          match _ms41
+            MouseKind.Up(_vp44) ->
+              if (_vp44 == Button.Left)
+                _mm43 = true
+            _ -> ()
+        if _mm43 and self.sub_pressed
+          return MenuResult.Consumed
+        _ms45 = ev.kind
+        mut _mm47 = false
+        if not _mm47
+          match _ms45
+            MouseKind.Up(_vp48) ->
+              if (_vp48 == Button.Left)
+                _mm47 = true
+            _ -> ()
+        mut _sc53 = _mm47
+        if not _sc53
+          _ms49 = ev.kind
+          mut _mm51 = false
+          if not _mm51
+            match _ms49
+              MouseKind.Down(_vp52) ->
+                if (_vp52 == Button.Left)
+                  _mm51 = true
+              _ -> ()
+          _sc53 = (_mm51 and (not self.tracking))
+        if (_sc53 and true)
+          self.tracking = false
+          return self.pick_sub
+      return MenuResult.Consumed
+    _mv67 = do
+      _ms54 = ev.kind
+      mut _mf55 = false
+      mut _mres56: Option[MenuResult] = None
+      if not _mf55
+        match _ms54
+          MouseKind.Down(_vp57) ->
+            if (_vp57 == Button.Left)
+              _mf55 = true
+              if let Some(_ifb58) = on_title
+                mut t = _ifb58
+                if self.open == (Some t)
+                  self.close
+                else
+                  self.open_menu t
+                  self.tracking = true
+                return MenuResult.Consumed
+              if let Some(_ifb59) = on_item
+                mut j = _ifb59
+                self.item_sel = j
+                self.tracking = true
+                self.sub_open = false
+                self.sub_pressed = self.open_sub
+                return MenuResult.Consumed
+              if self.is_open
+                mut inside = self.open.is_some_and (fn (i) = (self.dropdown_rect i screen).contains ev.pos)
+                if not inside
+                  self.close
+                return MenuResult.Consumed
+              if ev.pos.y == 0
+                return MenuResult.Consumed
+              _mres56 = Some (MenuResult.Ignored)
+          _ -> ()
+      if not _mf55
+        match _ms54
+          MouseKind.Drag(_vp60) ->
+            if (_vp60 == Button.Left)
+              if (self.open.is_some)
+                _mf55 = true
+                if let Some(_ifb61) = on_title
+                  mut t = _ifb61
+                  if (self.open != (Some t)) and (self.tracking or (ev.kind == MouseKind.Moved))
+                    self.open_menu t
+                if let Some(_ifb62) = on_item
+                  mut j = _ifb62
+                  if self.menus[self.open.unwrap].items[j].enabled and ((self.item_sel != j) or (not self.sub_open))
+                    self.item_sel = j
+                    self.sub_open = false
+                    self.open_sub
+                _mres56 = Some (MenuResult.Consumed)
+          _ -> ()
+      if not _mf55
+        if (_ms54 == MouseKind.Moved)
+          if (self.open.is_some)
+            _mf55 = true
+            if let Some(_ifb63) = on_title
+              mut t = _ifb63
+              if (self.open != (Some t)) and (self.tracking or (ev.kind == MouseKind.Moved))
+                self.open_menu t
+            if let Some(_ifb64) = on_item
+              mut j = _ifb64
+              if self.menus[self.open.unwrap].items[j].enabled and ((self.item_sel != j) or (not self.sub_open))
+                self.item_sel = j
+                self.sub_open = false
+                self.open_sub
+            _mres56 = Some (MenuResult.Consumed)
+      if not _mf55
+        match _ms54
+          MouseKind.Up(_vp65) ->
+            if (_vp65 == Button.Left)
+              if (self.open.is_some)
+                _mf55 = true
+                mut was_tracking = self.tracking
+                if let Some(_ifb66) = on_item
+                  mut j = _ifb66
+                  self.item_sel = j
+                  if self.menus[self.open.unwrap].items[j].has_submenu
+                    self.open_sub
+                    return MenuResult.Consumed
+                  return self.pick
+                was_tracking
+                _mres56 = Some (MenuResult.Consumed)
+          _ -> ()
+      if not _mf55
+        if (self.is_open)
+          _mf55 = true
+          _mres56 = Some (MenuResult.Consumed)
+      if not _mf55
+        _mf55 = true
+        _mres56 = Some (MenuResult.Ignored)
+      _mres56.unwrap
+    _mv67
+
+  pub def draw self inout c:Canvas theme:Theme screen:Rect -> ()
+    mut s = theme.scheme
+    c.hline 0 0 screen.w " " s.menu
+    mut titles = self.title_rects
+    for _for68 in (self.menus.zip titles).enumerate
+      mut i = _for68.0
+      mut m = (_for68.1).0
+      mut r = (_for68.1).1
+      mut sel = self.active and (self.title_sel == i)
+      mut (st, hot) = if (sel) == true then (s.menu_selected, s.menu_selected_hotkey) else (s.menu, s.menu_hotkey)
+      mut hot = if (self.hotkeys_when_active and (not self.is_open)) == true then st else hot
+      if r.w == 0
+        continue
+      c.fill r " " st
+      c.print_hot (r.x + 1) 0 m.title st hot
+
+  ## Draw the open drop-down (call after everything else so it's on top),
+  ## and its open submenu beside it.
+  pub def draw_dropdown self inout c:Canvas theme:Theme screen:Rect -> ()
+    _le69 = self.open
+    if _le69.is_none
+      return ()
+    mut i = (_le69.unwrap)
+    mut d = self.dropdown_rect i screen
+    mut sel = if (self.sub_open) == true then None else (Some self.item_sel)
+    draw_items c theme d self.menus[i].items sel (Some self.item_sel)
+    if let Some(_ifb70) = self.sub_rect screen
+      mut r = _ifb70
+      draw_items c theme r self.menus[i].items[self.item_sel].submenu (Some self.sub_sel) None
+
+
+## A drop-down's width for its items (labels, keys, a submenu's ►).
+def items_width items:Array[MenuItem] -> i32
+  mut label_w = trunc_i32 ((items.map (fn (it:MenuItem) = str_width it.plain_label)).max ?? 0)
+  mut key_w = trunc_i32 ((items.map (fn (it:MenuItem) = if (it.has_submenu) == true then 1 else (str_width it.shortcut))).max ?? 0)
+  (label_w + (if (key_w > 0) == true then (key_w + 3) else 0)) + 6
+
+## A box of items: `sel` lit; `parent` (the item whose submenu is open)
+## lit dimmer.
+def draw_items inout c:Canvas theme:Theme d:Rect items:Array[MenuItem] sel:Option[i64] parent:Option[i64] -> ()
+  mut s = theme.scheme
+  mut fc = theme.style.menu_frame
+  c.fill d " " s.menu
+  frame.draw_frame c d fc s.menu
+  if theme.style.shadows
+    c.shadow d s.shadow
+  for _for71 in items.enumerate
+    mut j = _for71.0
+    mut it = _for71.1
+    mut r = Rect.new (d.x + 1) ((d.y + 1) + (trunc_i32 j)) (d.w - 2) 1
+    if it.is_separator
+      c.r_print d.x r.y "├" s.menu
+      c.hline (d.x + 1) r.y (d.w - 2) fc.h s.menu
+      c.r_print (d.right - 1) r.y "┤" s.menu
+      continue
+    mut lit = (sel == (Some j)) or (sel.is_none and (parent == (Some j)))
+    _mv75 = do
+      _ms72 = (lit, it.enabled)
+      mut _mf73 = false
+      mut _mres74 = None
+      if not _mf73
+        if ((_ms72.0 == true))
+          _mf73 = true
+          _mres74 = Some ((s.menu_selected, s.menu_selected_hotkey))
+      if not _mf73
+        if ((_ms72.0 == false) and (_ms72.1 == true))
+          _mf73 = true
+          _mres74 = Some ((s.menu, s.menu_hotkey))
+      if not _mf73
+        if ((_ms72.0 == false) and (_ms72.1 == false))
+          _mf73 = true
+          _mres74 = Some ((s.menu_disabled, s.menu_disabled))
+      _mres74.unwrap
+    mut (st, hot) = _mv75
+    c.fill r " " st
+    if it.checked == (Some true)
+      c.r_print r.x r.y "√" st
+    c.print_hot (r.x + 2) r.y it.label st (if (it.enabled) == true then hot else st)
+    if it.has_submenu
+      c.r_print (r.right - 2) r.y "►" st
+    elif not it.shortcut.is_empty
+      mut kw = trunc_i32 (str_width it.shortcut)
+      c.r_print ((r.right - kw) - 1) r.y it.shortcut st
+

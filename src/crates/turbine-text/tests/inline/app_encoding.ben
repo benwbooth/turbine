@@ -1,0 +1,78 @@
+## Auto-ported from encoding.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import path
+import encoding
+import codepages
+import turbine_text.app_encoding
+from turbine_text import LineEnding, TextEncoding
+from turbine_text.app_encoding import decode, decode_as, decode_for, encode, all_encodings, CodePage, _u16_le_bytes
+from turbine_text.compat import _ben_encode_utf16
+
+@test
+def test_utf8_and_bom -> ()
+  mut d = decode "héllo\r\nworld".bytes
+  assert_eq d.encoding TextEncoding.Utf8
+  assert_eq d.text "héllo\nworld"
+  assert_eq d.line_ending LineEnding.CrLf
+  mut d = decode [239, 187, 191, 104, 105]
+  assert d.bom
+  assert_eq d.text "hi"
+
+test "utf8_and_bom"
+  test_utf8_and_bom
+
+@test
+def test_old_code_pages_round_trip -> ()
+  mut e = (TextEncoding.for_label "cp037").unwrap
+  assert_eq (decode_as [0xC8, 0xC5, 0xD3, 0xD3, 0xD6] e false).text "HELLO"
+  assert_eq (encode "HELLO" e false LineEnding.Lf) [0xC8, 0xC5, 0xD3, 0xD3, 0xD6]
+  mut e = (TextEncoding.for_label "ibm852").unwrap
+  mut b = encode "Łódź" e false LineEnding.Lf
+  assert_eq (decode_as b e false).text "Łódź"
+  assert_eq e.name "CP852"
+  assert ((TextEncoding.for_label "mac-greek").is_some and (TextEncoding.for_label "866").is_some)
+  assert (all_encodings.length > 60)
+
+test "old_code_pages_round_trip"
+  test_old_code_pages_round_trip
+
+@test
+def test_dos_box_drawing -> ()
+  mut bytes = [201, 205, 205, 187, 13, 10, 186, 32, 104, 105, 32, 186, 13, 10, 200, 205, 205, 188]
+  mut d = decode bytes
+  assert_eq d.encoding (TextEncoding.Dos CodePage.Cp437)
+  assert (d.text.starts_with "╔══╗")
+  assert_eq (encode d.text d.encoding false d.line_ending) bytes.to_vec
+
+test "dos_box_drawing"
+  test_dos_box_drawing
+
+@test
+def test_latin1_guess -> ()
+  mut d = decode ((_ben_encode_utf16 "Grüße aus München, schöne Grüße").map (fn (u:u16) = trunc_u8 u)).as_slice
+  assert (d.text.contains "München")
+
+test "latin1_guess"
+  test_latin1_guess
+
+@test
+def test_utf16_no_bom -> ()
+  _call38 = (_ben_encode_utf16 "hello world").flat_map _u16_le_bytes
+  mut bytes: Array[u8] = _call38
+  assert_eq (decode bytes).text "hello world"
+
+test "utf16_no_bom"
+  test_utf16_no_bom
+
+@test
+def test_dos_art_extensions_assume_cp437 -> ()
+  for ext in ["info.nfo", "FILE_ID.DIZ", "art.asc", "banner.ans"]
+    mut d = decode_for [32, 0xB0, 0xFE, 32] (Some (Path ext))
+    assert_eq d.encoding (TextEncoding.Dos CodePage.Cp437)
+    assert_eq d.text " ░■ "
+  mut d = decode_for "╔══╗".bytes (Some (Path "utf8.nfo"))
+  assert_eq d.encoding TextEncoding.Utf8
+
+test "dos_art_extensions_assume_cp437"
+  test_dos_art_extensions_assume_cp437
+

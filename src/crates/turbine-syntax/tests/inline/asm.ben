@@ -1,0 +1,104 @@
+## Auto-ported from asm.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import fs
+import lib
+from lib import kind_index, Structure, LineSpans
+import turbine_syntax.asm
+
+@test
+def test_highlights_folds_outline_autoindent_and_checks_asm -> ()
+  mut src = "; x86-64 NASM demo\nsection .data\nmsg db \"Hello\", 0\nLEN equ 5\n\nsection .text\nglobal _start\n_start:\n    mov rax, 1\n    mov rdi, 1\n    mov rsi, msg\n    mov rdx, LEN\n    syscall\n"
+  mut (spans, st) = analyze src
+  assert st.errors.is_empty
+  _ca133 = do
+    mut line: i64 = 0
+    mut text: String = ";"
+    mut l = ((src.split "\n").nth line).unwrap
+    mut at = trunc_u32 (l.find text).unwrap
+    (spans[line].find (fn (s) = s.0 == at)).map (fn (s) = lib.KINDS[trunc_i64 s.2])
+  assert_eq _ca133 (Some "comment")
+  _ca134 = do
+    mut line: i64 = 1
+    mut text: String = "section"
+    mut l = ((src.split "\n").nth line).unwrap
+    mut at = trunc_u32 (l.find text).unwrap
+    (spans[line].find (fn (s) = s.0 == at)).map (fn (s) = lib.KINDS[trunc_i64 s.2])
+  assert_eq _ca134 (Some "attribute")
+  _ca135 = do
+    mut line: i64 = 2
+    mut text: String = "msg"
+    mut l = ((src.split "\n").nth line).unwrap
+    mut at = trunc_u32 (l.find text).unwrap
+    (spans[line].find (fn (s) = s.0 == at)).map (fn (s) = lib.KINDS[trunc_i64 s.2])
+  assert_eq _ca135 (Some "variable")
+  _ca136 = do
+    mut line: i64 = 2
+    mut text: String = "db"
+    mut l = ((src.split "\n").nth line).unwrap
+    mut at = trunc_u32 (l.find text).unwrap
+    (spans[line].find (fn (s) = s.0 == at)).map (fn (s) = lib.KINDS[trunc_i64 s.2])
+  assert_eq _ca136 (Some "attribute")
+  _ca137 = do
+    mut line: i64 = 2
+    mut text: String = "\"Hello\""
+    mut l = ((src.split "\n").nth line).unwrap
+    mut at = trunc_u32 (l.find text).unwrap
+    (spans[line].find (fn (s) = s.0 == at)).map (fn (s) = lib.KINDS[trunc_i64 s.2])
+  assert_eq _ca137 (Some "string")
+  _ca138 = do
+    mut line: i64 = 3
+    mut text: String = "LEN"
+    mut l = ((src.split "\n").nth line).unwrap
+    mut at = trunc_u32 (l.find text).unwrap
+    (spans[line].find (fn (s) = s.0 == at)).map (fn (s) = lib.KINDS[trunc_i64 s.2])
+  assert_eq _ca138 (Some "constant")
+  _ca139 = do
+    mut line: i64 = 7
+    mut text: String = "_start:"
+    mut l = ((src.split "\n").nth line).unwrap
+    mut at = trunc_u32 (l.find text).unwrap
+    (spans[line].find (fn (s) = s.0 == at)).map (fn (s) = lib.KINDS[trunc_i64 s.2])
+  assert_eq _ca139 (Some "function")
+  _ca140 = do
+    mut line: i64 = 8
+    mut text: String = "mov"
+    mut l = ((src.split "\n").nth line).unwrap
+    mut at = trunc_u32 (l.find text).unwrap
+    (spans[line].find (fn (s) = s.0 == at)).map (fn (s) = lib.KINDS[trunc_i64 s.2])
+  assert_eq _ca140 (Some "keyword")
+  _ca141 = do
+    mut line: i64 = 8
+    mut text: String = "rax"
+    mut l = ((src.split "\n").nth line).unwrap
+    mut at = trunc_u32 (l.find text).unwrap
+    (spans[line].find (fn (s) = s.0 == at)).map (fn (s) = lib.KINDS[trunc_i64 s.2])
+  assert_eq _ca141 (Some "type")
+  _ca142 = do
+    mut line: i64 = 8
+    mut text: String = "1"
+    mut l = ((src.split "\n").nth line).unwrap
+    mut at = trunc_u32 (l.find text).unwrap
+    (spans[line].find (fn (s) = s.0 == at)).map (fn (s) = lib.KINDS[trunc_i64 s.2])
+  assert_eq _ca142 (Some "number")
+  assert (st.folds.contains (7, 12))
+  assert (opens_indent src 7)
+  assert (not (opens_indent src 8))
+  mut syms: Array[(String, String)] = (symbols src).map (fn (s:Symbol) = (s.name, s.kind))
+  assert (syms.contains ("_start", "function"))
+  assert (syms.contains ("msg", "variable"))
+  assert (syms.contains ("LEN", "constant"))
+
+test "highlights_folds_outline_autoindent_and_checks_asm"
+  test_highlights_folds_outline_autoindent_and_checks_asm
+
+@test
+def test_catches_syntax_errors -> ()
+  mut bad = "_start:\n    mov rax, [rbx\n    db \"unterminated\n_start:\n    add rax, \n"
+  mut (_, st) = analyze bad
+  assert (st.errors.any (fn (e) = e.3.contains "Unclosed `[`"))
+  assert (st.errors.any (fn (e) = e.3.contains "Unterminated string"))
+  assert (st.errors.any (fn (e) = e.3.contains "Duplicate label `_start`"))
+  assert (st.errors.any (fn (e) = e.3.contains "Trailing `,`"))
+
+test "catches_syntax_errors"
+  test_catches_syntax_errors
+

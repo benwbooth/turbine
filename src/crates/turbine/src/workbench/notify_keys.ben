@@ -1,0 +1,820 @@
+## Auto-ported from notify_keys.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import json
+import fs
+import turbine_ui.frame
+import turbine_ui.theme
+import turbine_ui.cut
+from palette import Pick
+from turbine_ui.list import Row
+from turbine_ui.event import Event, Key, KeyEvent, ModKey, Mods, MouseEvent
+from turbine_text.compat import _ben_arr_take_str, _ben_fmt_pad, _ben_utf8_chars
+
+def walk_defaults items:Array[menu.MenuItem] inout out:Dict[String, String] -> ()
+  for it in items
+    if (not it.command.is_empty) and (not it.shortcut.is_empty)
+      (out.entry it.command).or_insert_with (fn () = it.shortcut)
+    walk_defaults it.submenu out
+
+
+def walk_apply items_in:Array[menu.MenuItem] keys:Dict[String, String] users:Dict[String, String] -> Array[menu.MenuItem]
+  mut items = items_in
+  mut i: i64 = 0
+  while i < items.length
+    mut it = items[i]
+    if let Some(_ifb67) = (users.get it.command).or_else (fn () = keys.get it.command)
+      it.shortcut = _ifb67
+    it.submenu = walk_apply it.submenu keys users
+    items[i] = it
+    i += 1
+  items
+
+
+## VS Code's two-step keys, for the commands Turbine has. (Only those
+## whose second key has Ctrl: Ctrl+K and then typing is Inline AI's.)
+pub const DEFAULT_CHORDS: Array[(String, String)] = [("Ctrl+K Ctrl+S", "options.keyboard_shortcuts"), ("Ctrl+K Ctrl+R", "help.keys"), ("Ctrl+K Ctrl+O", "file.open_folder"), ("Ctrl+K Ctrl+T", "options.theme"), ("Ctrl+K Ctrl+X", "edit.trim"), ("Ctrl+K Ctrl+F", "edit.reindent"), ("Ctrl+K Ctrl+I", "lsp.hover"), ("Ctrl+K Ctrl+W", "window.close_all"), ("Ctrl+Alt+S", "file.save_all"), ("Ctrl+K Ctrl+0", "view.fold_all"), ("Ctrl+K Ctrl+J", "view.unfold_all"), ("Ctrl+K Ctrl+[", "view.fold"), ("Ctrl+K Ctrl+]", "view.unfold"), ("Ctrl+K Ctrl+Q", "go.last_edit"), ("Ctrl+; A", "testing.run_all"), ("Ctrl+; C", "testing.run_at_cursor"), ("Ctrl+; Ctrl+C", "testing.debug_at_cursor"), ("Ctrl+; Ctrl+F", "testing.run_file"), ("Ctrl+; F", "testing.run_failed"), ("Ctrl+; L", "testing.run_last"), ("Ctrl+; Ctrl+O", "testing.show_output")]
+## "Ctrl+K Ctrl+S" as its keys, each step a chord.
+pub def parse_seq s:String -> Option[Array[KeyEvent]]
+  mut v: Option[Array[KeyEvent]] = s.split_whitespace.map KeyEvent.parse
+  v.filter (fn (v:Array[KeyEvent]) = not v.is_empty)
+
+pub def seq_name v:Array[KeyEvent] -> String
+  (v.map (fn (k:KeyEvent) = k.name)).join " "
+
+## `seq` starts `of` (the same chords, step by step).
+def starts of:Array[KeyEvent] seq:Array[KeyEvent] -> bool
+  (of.length >= seq.length) and ((of.zip seq).all (fn (_cp0) = _cp0.0.same_chord _cp0.1))
+
+## How long a first key with a command of its own (Ctrl+K: Inline AI)
+## waits for a second before it's that command.
+const CHORD_PAUSE: i64 = 800
+pub struct Note
+  text: String
+  at: i64
+  ## Said again (within a few seconds): counted, not repeated.
+  count: u32
+
+@derive(Default)
+pub struct Notes
+  ## Oldest first.
+  list: Array[Note]
+  unread: i64
+  open: bool
+  dnd: bool
+  ## The chosen row (0: the newest).
+  sel: i64
+  top: i64
+  rect: Rect
+  buttons: Array[(Rect, String)]
+  rows: Array[(Rect, Rect, i64)]
+
+impl Notes
+  pub def default -> Notes
+    Notes
+      list: []
+      unread: 0
+      open: false
+      dnd: false
+      sel: 0
+      top: 0
+      rect: Rect.default_val
+      buttons: []
+      rows: []
+  pub def default_val -> Notes = Notes.default
+
+const KEEP: i64 = 200
+impl Notes
+  pub def add inout self text:String -> ()
+    if text.trim.is_empty
+      return ()
+    if let Some(_ifb0) = self.list.last_mut.filter (fn (n) = (n.text == text) and (((os_monotonic_ms ()) - n.at) < (10 * 1000)))
+      mut last = _ifb0
+      last.count += 1
+      last.at = os_monotonic_ms ()
+      return ()
+    self.list.push (Note { text: text, at: os_monotonic_ms (), count: 1 })
+    if self.list.length > KEEP
+      self.list.remove 0
+    if not self.open
+      self.unread += 1
+
+  ## The `k`th newest.
+  def newest self k:i64 -> Option[Note]
+    (self.list.length.checked_sub (k + 1)).and_then (fn (i) = self.list.get i)
+
+  def remove_newest inout self k:i64 -> ()
+    if let Some(_ifb1) = self.list.length.checked_sub (k + 1)
+      mut i = _ifb1
+      self.list.remove i
+    _ss2 = self.list.length
+    _ss3 = 1
+    _mn4 = self.sel
+    _mn5 = if (_ss2 > _ss3) == true then (_ss2 - _ss3) else 0
+    self.sel = if (_mn4 < _mn5) == true then _mn4 else _mn5
+
+
+## "now", "12s", "5m", "3h", "2d".
+def ago t:i64 -> String
+  mut s = ((os_monotonic_ms ()) - t) / 1000
+  _mv9 = do
+    _ms6 = s
+    mut _mf7 = false
+    mut _mres8: Option[String] = None
+    if not _mf7
+      if ((_ms6 >= 0) and (_ms6 < 5))
+        _mf7 = true
+        _mres8 = Some ("now")
+    if not _mf7
+      if ((_ms6 >= 5) and (_ms6 < 60))
+        _mf7 = true
+        _mres8 = Some ("${s}s")
+    if not _mf7
+      if ((_ms6 >= 60) and (_ms6 < 3600))
+        _mf7 = true
+        _mres8 = Some ("${s / 60}m")
+    if not _mf7
+      if ((_ms6 >= 3600) and (_ms6 < 86400))
+        _mf7 = true
+        _mres8 = Some ("${s / 3600}h")
+    if not _mf7
+      _mf7 = true
+      _mres8 = Some ("${s / 86400}d")
+    _mres8.unwrap
+  _mv9
+
+impl Workbench
+  ## The status bar's bell: the unread count; Do Not Disturb's mark.
+  pub def bell_item self -> (String, String, String)
+    mut bell = if (self.theme.style.icons) == true then "\u{eaa2}" else "✉"
+    _ifv10 = do
+      if self.notes.dnd
+        "$bell DND"
+      elif self.notes.unread > 0
+        "$bell ${self.notes.unread}"
+      else
+        bell
+    mut label = _ifv10
+    mut tip = if (self.notes.dnd) == true then "Notifications (Do Not Disturb)" else "Notifications: ${self.notes.unread} unread"
+    (label, "notifications.toggle", tip)
+
+  pub def notes_command inout self cmd:String -> bool
+    match cmd
+      "notifications.toggle" ->
+        self.notes.open = not self.notes.open
+        self.notes.unread = 0
+        self.notes.sel = 0
+        self.notes.top = 0
+      "notifications.show" ->
+        self.notes.open = true
+        self.notes.unread = 0
+      "notifications.clear" ->
+        self.notes.list.clear
+        self.notes.unread = 0
+        self.notes.sel = 0
+      "notifications.dnd" ->
+        self.notes.dnd = not self.notes.dnd
+        if self.notes.dnd
+          self.message = None
+      _ ->
+        return false
+    true
+
+  ## The centre's keys while it's open: Up/Down choose, Delete clears
+  ## one, Enter copies one, Esc closes. False: not its key.
+  pub def notes_key inout self k:KeyEvent -> bool
+    if not self.notes.open
+      return false
+    mut n = self.notes.list.length
+    if k.is Key.Esc Mods.NONE
+      self.notes.open = false
+    elif k.is Key.Down Mods.NONE
+      _ss11 = 1
+      _mn12 = self.notes.sel + 1
+      _mn13 = if (n > _ss11) == true then (n - _ss11) else 0
+      self.notes.sel = if (_mn12 < _mn13) == true then _mn12 else _mn13
+    elif k.is Key.Up Mods.NONE
+      _ss14 = self.notes.sel
+      _ss15 = 1
+      self.notes.sel = if (_ss14 > _ss15) == true then (_ss14 - _ss15) else 0
+    elif k.is Key.Delete Mods.NONE
+      mut s = self.notes.sel
+      self.notes.remove_newest s
+    elif (k.is Key.Enter Mods.NONE) or (k.is_ctrl "c")
+      if let Some(_ifb16) = (self.notes.newest self.notes.sel).map (fn (n) = n.text)
+        mut t = _ifb16
+        self.copy t
+        self.message = Some ("Copied", os_monotonic_ms ())
+    else
+      return false
+    true
+
+  ## A click while it's open: its buttons and rows; outside closes it
+  ## (and goes on to whatever's there: false).
+  pub def notes_mouse inout self m:MouseEvent -> bool
+    if not self.notes.open
+      return false
+    if not (self.notes.rect.contains m.pos)
+      _ms17 = m.kind
+      mut _mm19 = false
+      match _ms17
+        MouseKind.Down(_) -> _mm19 = true
+        _ -> ()
+      if _mm19 and (m.pos.y < (self.size.1 - 1))
+        self.notes.open = false
+      return false
+    _m20 = m.kind
+    mut _mf21 = false
+    if not _mf21
+      match _m20
+        MouseKind.Down(_vp22) ->
+          if (_vp22 == Button.Left)
+            _mf21 = true
+            _ifl23 = self.notes.buttons.find (fn (b) = b.0.contains m.pos)
+            if (_ifl23.is_some)
+              mut cmd = ((_ifl23.unwrap)).1
+              match cmd
+                "close" ->
+                  self.notes.open = false
+                _ ->
+                  mut c = cmd
+                  self.notes_command c
+            else
+              _ifl24 = self.notes.rows.find (fn (r) = r.0.contains m.pos)
+              if (_ifl24.is_some)
+                mut x = ((_ifl24.unwrap)).1
+                mut k = ((_ifl24.unwrap)).2
+                if x.contains m.pos
+                  self.notes.remove_newest k
+                else
+                  self.notes.sel = k
+        _ -> ()
+    if not _mf21
+      if (_m20 == MouseKind.ScrollUp)
+        _mf21 = true
+        _ss25 = self.notes.top
+        _ss26 = 3
+        self.notes.top = if (_ss25 > _ss26) == true then (_ss25 - _ss26) else 0
+    if not _mf21
+      if (_m20 == MouseKind.ScrollDown)
+        _mf21 = true
+        _ss27 = self.notes.list.length
+        _ss28 = 1
+        _mn29 = self.notes.top + 3
+        _mn30 = if (_ss27 > _ss28) == true then (_ss27 - _ss28) else 0
+        self.notes.top = if (_mn29 < _mn30) == true then _mn29 else _mn30
+    if not _mf21
+      _mf21 = true
+      ()
+    true
+
+  ## The centre: a box over the bottom right, the newest at the top.
+  pub def draw_notes inout self inout c:Canvas theme:Theme -> ()
+    if not self.notes.open
+      return ()
+    mut s = theme.scheme
+    mut (sw, sh) = self.size
+    _mn31 = sw - 4
+    _mn32 = 72
+    _mx33 = if (_mn31 < _mn32) == true then _mn31 else _mn32
+    _mx34 = 20
+    mut w = if (_mx33 > _mx34) == true then _mx33 else _mx34
+    _mn35 = 6
+    _mn36 = sh - 2
+    _cl37 = sh / 2
+    mut h = if (_cl37 < (if (_mn35 < _mn36) == true then _mn35 else _mn36)) == true then (if (_mn35 < _mn36) == true then _mn35 else _mn36) else (if (_cl37 > 18) == true then 18 else _cl37)
+    mut r = Rect.new ((sw - w) - 1) ((sh - 1) - h) w h
+    mut notes = self.notes
+    notes.rect = r
+    c.fill r " " s.menu
+    turbine_ui.frame.draw_frame c r theme.style.menu_frame s.menu
+    _base38 = s.menu
+    mut _su39 = _base38
+    _base40 = s.menu.attrs
+    mut _su41 = _base40
+    _su41.bold = true
+    _su39.attrs = _su41
+    c.r_print (r.x + 2) r.y " NOTIFICATIONS " _su39
+    notes.buttons.clear
+    mut x = r.right - 2
+    for _for42 in [("×", "close", false), ("Clear All", "notifications.clear", false), ("Do Not Disturb", "notifications.dnd", notes.dnd)]
+      mut label = _for42.0
+      mut cmd = _for42.1
+      mut on = _for42.2
+      mut t = "[$label]"
+      x -= trunc_i32 (str_width t)
+      _ifv47 = do
+        if (on and true)
+          s.menu_selected
+        else
+          _base45 = s.menu
+          mut _su46 = _base45
+          _su46.fg = s.menu_hotkey.fg
+          _su46
+      mut st = _ifv47
+      c.r_print x r.y t st
+      notes.buttons.push (Rect.new x r.y (trunc_i32 (str_width t)) 1, cmd)
+      x -= 1
+    mut body = r.inset 1
+    notes.rows.clear
+    if notes.list.is_empty
+      c.r_print (body.x + 1) body.y "No new notifications" s.menu_disabled
+      return ()
+    mut n = notes.list.length
+    if notes.sel < notes.top
+      notes.top = notes.sel
+    elif notes.sel >= (notes.top + (trunc_i64 body.h))
+      notes.top = (notes.sel + 1) - (trunc_i64 body.h)
+    mut lc = c.sub body
+    _mn48 = notes.top + (trunc_i64 body.h)
+    for k in notes.top..(if (n < _mn48) == true then n else _mn48)
+      _le49 = notes.newest k
+      if _le49.is_none
+        break
+      mut note = (_le49.unwrap)
+      mut y = body.y + (trunc_i32 (k - notes.top))
+      mut st = if (k == notes.sel) == true then s.menu_selected else s.menu
+      mut row = Rect.new body.x y body.w 1
+      lc.fill row " " st
+      mut when = ago note.at
+      mut text = (str_lines note.text).next ?? ""
+      if note.count > 1
+        text = "$text (×${note.count})"
+      _mx50 = body.w - 9
+      _mx51 = 4
+      mut room = trunc_i64 (if (_mx50 > _mx51) == true then _mx50 else _mx51)
+      if (str_width text) > room
+        turbine_ui.cut.note (Rect.new (body.x + 1) y (trunc_i32 room) 1) note.text
+        _ss52 = 1
+        text = ((_ben_arr_take_str (_ben_utf8_chars text) ((if (room > _ss52) == true then (room - _ss52) else 0) as i64)).string.join "") + "…"
+      lc.r_print (body.x + 1) y text st
+      mut dim = if (k == notes.sel) == true then st else s.menu_disabled
+      _fmt53 = _ben_fmt_pad "$when" 4 " " 1
+      lc.r_print (body.right - 7) y "$_fmt53" dim
+      mut xr = Rect.new (body.right - 2) y 1 1
+      lc.r_print xr.x y "×" dim
+      notes.rows.push (row, xr, k)
+
+  ## keybindings.json beside look.json (VS Code's list of {key, command};
+  ## "-command" takes a default key away).
+  pub def load_user_keys inout self -> ()
+    self.apply_user_keys
+    _le54 = (self.look_path.and_then (fn (p) = Some (p.parent))).map (fn (d) = d.join "keybindings.json")
+    if _le54.is_none
+      return ()
+    mut p = (_le54.unwrap)
+    self.disk.keys_seen = (fs.metadata p).ok.and_then (fn (m) = Some (m.modified.ok?, m.length))
+    _le55 = fs.read_text p
+    if _le55.is_err
+      return ()
+    mut text = (_le55.unwrap)
+    self.disk.keys_text = Some text
+    self.apply_user_keys_text text
+
+  pub def apply_user_keys_text inout self text:String -> bool
+    mut stripped: String = ((str_lines text).filter (fn (l:String) = not (l.trim_start.starts_with "//"))).join "\n"
+    _le56 = json.try_parse stripped
+    if not (((_le56.is_ok) and ((_le56.unwrap).as_array.is_some)))
+      return false
+    mut a = ((_le56.unwrap).as_array.unwrap)
+    self.user_keys = a.filter_map (fn (v) = Some (v["key"].as_str?, v["command"].as_str?))
+    self.apply_user_keys
+    true
+
+  def save_user_keys inout self -> ()
+    _le57 = (self.look_path.and_then (fn (p) = Some (p.parent))).map (fn (d) = d.join "keybindings.json")
+    if _le57.is_none
+      return ()
+    p_c = (_le57.unwrap)
+    mut v: Array[json.Json] = self.user_keys.map (fn (_cp0) = Dict { "key": _cp0.0, "command": _cp0.1 })
+    _fmt58 = (Ok (v.to_json)) ?? ""
+    text_c = "// Turbine's keys you've changed (Options > Preferences > Keyboard Shortcuts)\n$_fmt58\n"
+    self.disk.keys_text = Some text_c
+    spawn (fn () = write_whole p_c text_c)
+
+  ## Each command's default key (the menus' and the palette's), noted
+  ## the first time.
+  def default_keys inout self -> Dict[String, String]
+    if self.key_defaults.is_empty
+      mut m: Dict[String, String] = Dict {}
+      for menu in self.menubar.menus
+        walk_defaults menu.items m
+      for _for59 in shell.PALETTE_ONLY
+        mut keys = _for59.1
+        mut cmd = _for59.2
+        if not keys.is_empty
+          (m.entry "$cmd").or_insert_with (fn () = "$keys")
+      for _for60 in DEFAULT_CHORDS
+        mut keys = _for60.0
+        mut cmd = _for60.1
+        (m.entry "$cmd").or_insert_with (fn () = "$keys")
+      m.insert "" ""
+      self.key_defaults = m
+    self.key_defaults
+
+  ## A command's key now: yours, else its default unless you took it away.
+  pub def key_for inout self cmd:String -> (String, String)
+    _ifl61 = self.user_keys.rev.find (fn (_cp0) = _cp0.1 == cmd)
+    if (_ifl61.is_some)
+      mut k = ((_ifl61.unwrap)).0
+      return (k, "User")
+    mut d = (self.default_keys.get cmd) ?? ""
+    mut _sc65 = (not d.is_empty)
+    if _sc65
+      _call64 = self.user_keys.any fn (_cp0)
+        mut k = _cp0.0
+        mut c = _cp0.1
+        _sp62 = c
+        _pfx63 = "-"
+        ((if (_sp62.starts_with _pfx63) == true then Some _sp62[_pfx63.length:] else None) == (Some cmd)) and (k == d)
+      _sc65 = _call64
+    if (_sc65 and true)
+      return ("", "Removed")
+    (d, if (d.is_empty) == true then "" else "Default")
+
+  ## The menus show the keys as they are now.
+  pub def apply_user_keys inout self -> ()
+    self.default_keys
+    mut keys: Dict[String, String] = Dict.new ()
+    for c in self.key_defaults.keys
+      mut k = (self.key_for c).0
+      keys[c] = k
+    mut users: Dict[String, String] = Dict.new ()
+    for entry in self.user_keys
+      if not (entry.1.starts_with "-")
+        users[entry.1] = entry.0
+    mut mi: i64 = 0
+    while mi < self.menubar.menus.length
+      mut m = self.menubar.menus[mi]
+      m.items = walk_apply m.items keys users
+      self.menubar.menus[mi] = m
+      mi += 1
+
+  ## The keys that run commands through the chord matcher: yours (any
+  ## length), and the default chords (not for a terminal's or vim's
+  ## keys) unless you took them away.
+  def chord_table inout self defaults:bool -> Array[(Array[KeyEvent], String)]
+    mut t = []
+    if (defaults and true)
+      for _for68 in DEFAULT_CHORDS
+        mut keys = _for68.0
+        mut cmd = _for68.1
+        _call71 = self.user_keys.any fn (_cp0)
+          mut k = _cp0.0
+          mut c = _cp0.1
+          _sp69 = c
+          _pfx70 = "-"
+          ((if (_sp69.starts_with _pfx70) == true then Some _sp69[_pfx70.length:] else None) == (Some cmd)) and (k == keys)
+        mut removed = _call71
+        if not removed
+          if let Some(_ifb72) = parse_seq keys
+            mut s = _ifb72
+            t.push (s, "$cmd")
+    for _for73 in self.user_keys
+      mut k = _for73.0
+      mut c = _for73.1
+      if not (c.starts_with "-")
+        if let Some(_ifb74) = parse_seq k
+          mut s = _ifb74
+          t.push (s, c)
+    t
+
+  ## Whether the default chords apply: not while a terminal or a vim
+  ## editor has the keys (Ctrl+K is theirs there).
+  def default_chords_apply self -> bool
+    mut w = self.windows.last
+    mut term = (self.shell.focus == shell.Focus.Editors) and (w.is_some_and (fn (w) = w.is_terminal))
+    mut vim = (self.shell.focus == shell.Focus.Editors) and (w.is_some_and (fn (w) = w.vim.is_some and w.dock.is_none))
+    mut emacs = self.keymap == Keymap.Emacs
+    not ((term or vim) or emacs)
+
+  ## A key through the chords: a step of one (waiting for the next), the
+  ## last step of one (its command), or one you bound or took away.
+  ## True: it was taken.
+  pub def chord_key inout self k:KeyEvent -> bool
+    if self.chord_off
+      return false
+    mut defaults = self.default_chords_apply
+    if (self.user_keys.is_empty and (not defaults)) and self.chord_wait.is_none
+      return false
+    mut table = self.chord_table defaults
+    mut seq = (self.chord_wait.take.map (fn (w) = w.0)) ?? ""
+    mut waiting = not seq.is_empty
+    seq.push k
+    mut longer = table.any (fn (_cp0) = (_cp0.0.length > seq.length) and (starts _cp0.0 seq))
+    mut exact = (table.rev.find (fn (_cp0) = (_cp0.0.length == seq.length) and (starts _cp0.0 seq))).map (fn (_cp0) = _cp0.1)
+    if (longer and true)
+      self.chord_wait = Some (seq, os_monotonic_ms ())
+      self.message = Some ("(${seq_name seq}) was pressed. Waiting for the next key of the chord…", os_monotonic_ms ())
+      return true
+    if let Some(_ifb75) = exact
+      mut cmd = _ifb75
+      if (waiting and true)
+        self.message = None
+      self.run_command cmd
+      return true
+    if (waiting and true)
+      if k.is Key.Esc Mods.NONE
+        self.message = None
+        return true
+      self.chord_fallback seq
+      return true
+    self.user_keys.any fn (_cp0)
+      mut key = _cp0.0
+      mut c = _cp0.1
+      (c.starts_with "-") and ((parse_seq key).is_some_and (fn (s:Array[KeyEvent]) = (s.length == 1) and (s[0].same_chord k)))
+
+  ## The command a first key has of its own (Ctrl+K: Inline AI) — only
+  ## for a key that starts a default chord: a chord of yours that turns
+  ## out a typo is just said, never its first key's command (Ctrl+Q's).
+  def own_command inout self k:KeyEvent -> Option[String]
+    _call76 = DEFAULT_CHORDS.any fn (_cp0)
+      mut keys = _cp0.0
+      (parse_seq keys).is_some_and (fn (s:Array[KeyEvent]) = s[0].same_chord k)
+    if not _call76
+      return None
+    self.default_keys
+    _call77 = self.key_defaults.find fn (_cp0)
+      mut keys = _cp0.1
+      (parse_seq keys).is_some_and (fn (s:Array[KeyEvent]) = (s.length == 1) and (s[0].same_chord k))
+    _call77.map (fn (_cp0) = _cp0.0)
+
+  ## Keys that turned out no chord: the first's own command and the rest
+  ## typed on (Ctrl+K then typing: Inline AI with the text); else said.
+  def chord_fallback inout self seq:Array[KeyEvent] -> ()
+    self.message = None
+    _le78 = self.own_command seq[0]
+    if _le78.is_none
+      self.say "The key combination (${seq_name seq}) is not a command."
+      return ()
+    mut cmd = (_le78.unwrap)
+    self.run_command cmd
+    self.chord_off = true
+    for k in seq[1:]
+      self.event (Event.Key k)
+    self.chord_off = false
+
+  ## Each tick: a first key with a command of its own, left waiting a
+  ## moment, is that command.
+  pub def chord_tick inout self -> ()
+    _le79 = self.chord_wait
+    if _le79.is_none
+      return ()
+    mut seq = ((_le79.unwrap)).0
+    mut at = ((_le79.unwrap)).1
+    if (seq.length != 1) or (((os_monotonic_ms ()) - at) < CHORD_PAUSE)
+      return ()
+    mut first = seq[0]
+    if (self.own_command first).is_some
+      self.chord_wait = None
+      self.chord_fallback [first]
+
+  ## Bind `cmd` to `key` ("" takes its key away; None: back to the default).
+  pub def set_user_key inout self cmd:String key:Option[String] -> ()
+    mut d = (self.default_keys.get cmd) ?? ""
+    self.user_keys.retain fn (_cp0)
+      mut c = _cp0.1
+      mut _sc82 = (c != cmd)
+      if _sc82
+        _sp80 = c
+        _pfx81 = "-"
+        _sc82 = ((if (_sp80.starts_with _pfx81) == true then Some _sp80[_pfx81.length:] else None) != (Some cmd))
+      _sc82
+    if let Some(_ifb83) = key
+      mut key = _ifb83
+      if key != d
+        if not d.is_empty
+          self.user_keys.push (d, "-$cmd")
+        if not key.is_empty
+          self.user_keys.push (key, cmd)
+    self.apply_user_keys
+    self.save_user_keys
+    self.refresh_keys_editor
+
+  pub def open_keys_editor inout self -> ()
+    mut ed = KeysEditor { input: LineInput.default_val, list: ListView.new, rows: [], shown: [], capture: None, rect: Rect.default_val }
+    mut seen: Set[String] = Set.new
+    for it in self.palette_commands
+      _le84 = it.pick
+      mut cmd_opt = None
+      mut _lem85 = false
+      if not _lem85
+        match _le84
+          Pick.Command(cmd) ->
+            _lem85 = true
+            cmd_opt = Some cmd
+          _ -> ()
+      if not _lem85
+        continue
+      mut cmd = cmd_opt.unwrap
+      if cmd.is_empty or (not (seen.insert cmd))
+        continue
+      ed.rows.push (KRow { label: it.label, cmd: cmd, key: "", source: "" })
+    ed.rows.sort_by (fn (a, b) = if (a.label < b.label) == true then -1 else (if (a.label > b.label) == true then 1 else 0))
+    self.keys_ed = Some ed
+    self.refresh_keys_editor
+
+  ## The rows' keys as they are, filtered by the search.
+  def refresh_keys_editor inout self -> ()
+    _le86 = self.keys_ed.take
+    if _le86.is_none
+      return ()
+    mut ed = (_le86.unwrap)
+    for _r in ed.rows
+      mut r = _r
+      mut (k, src) = self.key_for r.cmd
+      r.key = k
+      r.source = src
+    mut q = ed.input.text.to_lower
+    mut words: Array[String] = q.split_whitespace
+    _call87 = (0..ed.rows.length).filter fn (i)
+      mut r = ed.rows[i]
+      mut hay = "${r.label.to_lower} ${r.cmd.to_lower} ${r.key.to_lower}"
+      words.all (fn (w:String) = hay.contains w)
+    ed.shown = _call87
+    _mn88 = (ed.shown.map (fn (i) = str_width ed.rows[i].label)).max ?? 10
+    _mn89 = 56
+    mut lw = if (_mn88 < _mn89) == true then _mn88 else _mn89
+    _call93 = ed.shown.map fn (i)
+      mut r = ed.rows[i]
+      _ss90 = str_width r.label
+      mut pad = if (lw > _ss90) == true then (lw - _ss90) else 0
+      _fmt91 = " ".string.repeat pad
+      _fmt92 = if (r.key.is_empty) == true then "—" else r.key
+      (Row.new "${r.label}$_fmt91  $_fmt92").detail "${r.source}"
+    mut rows: Array[Row] = _call93
+    mut sel = ed.list.selected
+    ed.list.set_rows rows
+    _ss94 = ed.shown.length
+    _ss95 = 1
+    _mn96 = if (_ss94 > _ss95) == true then (_ss94 - _ss95) else 0
+    ed.list.select (if (sel < _mn96) == true then sel else _mn96)
+    self.keys_ed = Some ed
+
+  ## The editor's keys (all of them while it's open).
+  pub def keys_editor_key inout self k:KeyEvent -> bool
+    _le97 = self.keys_ed
+    if _le97.is_none
+      return false
+    mut ed = (_le97.unwrap)
+    _ifl98 = ed.capture
+    if (_ifl98.is_some)
+      mut row = ((_ifl98.unwrap)).0
+      mut got = ((_ifl98.unwrap)).1
+      if k.is Key.Esc Mods.NONE
+        ed.capture = None
+      elif k.is Key.Enter Mods.NONE
+        mut (row, got) = (row, got)
+        ed.capture = None
+        _ifl99 = (got.is_empty, ed.rows.get row)
+        if ((_ifl99.0 == false) and (_ifl99.1.is_some))
+          mut r = (_ifl99.1.unwrap)
+          mut cmd = r.cmd
+          self.set_user_key cmd (Some (seq_name got))
+      else
+        got.push k
+      return true
+    mut sel_i = ed.list.selected
+    mut chosen: Option[i64] = if sel_i >= 0 and sel_i < ed.shown.length then Some ed.shown[sel_i] else None
+    if k.is Key.Esc Mods.NONE
+      if ed.input.text.is_empty
+        self.keys_ed = None
+      else
+        ed.input.set ""
+        self.refresh_keys_editor
+    elif k.is Key.Enter Mods.NONE
+      if let Some(_ifb100) = chosen
+        mut i = _ifb100
+        ed.capture = Some (i, [])
+    elif k.is Key.Delete Mods.NONE
+      if let Some(_ifb101) = chosen.map (fn (i) = ed.rows[i].cmd)
+        mut cmd = _ifb101
+        self.set_user_key cmd (Some "")
+    elif k.is_ctrl "r"
+      if let Some(_ifb102) = chosen.map (fn (i) = ed.rows[i].cmd)
+        mut cmd = _ifb102
+        self.set_user_key cmd None
+    else
+      _ms103 = k.key
+      mut _sc106 = ((_ms103 == Key.Up) or (_ms103 == Key.Down) or (_ms103 == Key.PageUp) or (_ms103 == Key.PageDown))
+      if not _sc106
+        mut _sc105 = (k.mods == Mods.CTRL)
+        if _sc105
+          _ms104 = k.key
+          _sc105 = ((_ms104 == Key.Home) or (_ms104 == Key.End))
+        _sc106 = _sc105
+      if (_sc106 and true)
+        ed.list.key k
+      elif ed.input.key k
+        ed.list.select 0
+        self.refresh_keys_editor
+    true
+
+  pub def keys_editor_mouse inout self m:MouseEvent -> bool
+    _le107 = self.keys_ed
+    if _le107.is_none
+      return false
+    mut ed = (_le107.unwrap)
+    if ed.capture.is_some
+      return true
+    if not (ed.rect.contains m.pos)
+      _ms108 = m.kind
+      mut _mm110 = false
+      match _ms108
+        MouseKind.Down(_) -> _mm110 = true
+        _ -> ()
+      if _mm110
+        self.keys_ed = None
+      return true
+    _ifl111 = ed.list.mouse m
+    mut _ifm112 = false
+    if not _ifm112
+      match _ifl111
+        turbine_ui.list.ListOut.Activated(i) ->
+          _ifm112 = true
+          if let Some(_ifb113) = ed.shown.get i
+            mut row = _ifb113
+            ed.capture = Some (row, [])
+        _ -> ()
+    true
+
+  ## The editor: a big box over the middle; the recording box over it.
+  pub def draw_keys_editor inout self inout c:Canvas theme:Theme -> ()
+    mut (sw, sh) = self.size
+    _le114 = self.keys_ed
+    if _le114.is_none
+      return ()
+    mut ed = (_le114.unwrap)
+    mut s = theme.scheme
+    _mn115 = 20
+    _cl116 = sw - 6
+    mut w = if (_cl116 < (if (_mn115 < sw) == true then _mn115 else sw)) == true then (if (_mn115 < sw) == true then _mn115 else sw) else (if (_cl116 > 110) == true then 110 else _cl116)
+    _mn117 = 8
+    _cl118 = sh - 4
+    mut h = if (_cl118 < (if (_mn117 < sh) == true then _mn117 else sh)) == true then (if (_mn117 < sh) == true then _mn117 else sh) else (if (_cl118 > 40) == true then 40 else _cl118)
+    mut r = Rect.new ((sw - w) / 2) ((sh - h) / 2) w h
+    ed.rect = r
+    if theme.style.shadows
+      c.shadow r s.shadow
+    c.fill r " " s.dialog
+    turbine_ui.frame.draw_frame c r theme.style.dialog_frame s.dialog_frame
+    turbine_ui.frame.draw_title c r "Keyboard Shortcuts" s.dialog_title
+    mut inner = r.inset 1
+    ed.input.draw c (Rect.new (inner.x + 1) inner.y (inner.w - 2) 1) theme ed.capture.is_none "Search keybindings (command, name or key)"
+    mut help = "Enter: change   Del: remove   Ctrl+R: reset   Esc: close"
+    _base119 = s.dialog
+    mut _su120 = _base119
+    _su120.fg = s.menu_disabled.fg
+    c.r_print (inner.x + 1) (inner.bottom - 1) help _su120
+    _mx121 = inner.h - 3
+    _mx122 = 1
+    mut lr = Rect.new inner.x (inner.y + 2) inner.w (if (_mx121 > _mx122) == true then _mx121 else _mx122)
+    ed.list.draw c lr theme ed.capture.is_none
+    _ifl123 = ed.capture
+    if (_ifl123.is_some)
+      mut row = ((_ifl123.unwrap)).0
+      mut got = ((_ifl123.unwrap)).1
+      mut label = ((ed.rows.get row).map (fn (r) = r.label)) ?? ""
+      mut chord = seq_name got
+      _call126 = ed.rows.find fn (x)
+        ((not x.key.is_empty) and (x.label != label)) and ((parse_seq x.key).is_some_and (fn (s:Array[KeyEvent]) = (starts s got) or (starts got s)))
+      mut also = (if ((not got.is_empty)) == true then Some (_call126.map (fn (x) = "${x.label} (${x.key})")) else None).flatten
+      _mn127 = 20
+      _cl128 = w - 10
+      mut bw = if (_cl128 < (if (_mn127 < w) == true then _mn127 else w)) == true then (if (_mn127 < w) == true then _mn127 else w) else (if (_cl128 > 70) == true then 70 else _cl128)
+      mut br = Rect.new ((sw - bw) / 2) ((sh / 2) - 3) bw 7
+      c.fill br " " s.menu
+      turbine_ui.frame.draw_frame c br theme.style.menu_frame s.menu
+      _base129 = s.menu
+      mut _su130 = _base129
+      _base131 = s.menu.attrs
+      mut _su132 = _base131
+      _su132.bold = true
+      _su130.attrs = _su132
+      c.r_print (br.x + 2) (br.y + 1) label _su130
+      c.r_print (br.x + 2) (br.y + 2) "Press the keys you want, one step or several, then Enter (Esc: cancel)" s.menu_disabled
+      mut shown = if (chord.is_empty) == true then "…" else chord
+      c.r_print (br.x + 2) (br.y + 4) shown s.input
+      if let Some(_ifb133) = also
+        mut a = _ifb133
+        _base134 = s.menu
+        mut _su135 = _base134
+        _su135.fg = vga.YELLOW
+        c.r_print (br.x + 2) (br.y + 5) "Also: $a" _su135
+
+
+pub struct KRow
+  label: String
+  cmd: String
+  key: String
+  source: String
+
+pub struct KeysEditor
+  input: LineInput
+  list: ListView
+  rows: Array[KRow]
+  ## The rows the search keeps (indices into `rows`).
+  shown: Array[i64]
+  ## Recording a key for a row: what's been pressed.
+  capture: Option[(i64, Array[KeyEvent])]
+  rect: Rect
+

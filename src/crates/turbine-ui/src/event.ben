@@ -1,0 +1,556 @@
+## Auto-ported from event.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+from geom import Point
+from turbine_text.compat import _ben_utf8_chars
+
+@derive(Debug, Eq, Hash, Json)
+pub enum Key
+  Char(String)
+  Enter
+  Esc
+  Backspace
+  Tab
+  BackTab
+  Up
+  Down
+  Left
+  Right
+  Home
+  End
+  PageUp
+  PageDown
+  Insert
+  Delete
+  F(u8)
+  ## A modifier key pressed and let go alone ("RightShift" as a chord).
+  Tap(ModKey)
+
+## A modifier key itself (for taps of one alone).
+@derive(Debug, Eq, Hash, Json)
+pub enum ModKey
+  LeftShift
+  RightShift
+  LeftCtrl
+  RightCtrl
+  LeftAlt
+  RightAlt
+  LeftMeta
+  RightMeta
+
+impl ModKey
+  pub def ALL -> Array[ModKey] = [ModKey.LeftShift, ModKey.RightShift, ModKey.LeftCtrl, ModKey.RightCtrl, ModKey.LeftAlt, ModKey.RightAlt, ModKey.LeftMeta, ModKey.RightMeta]
+  ## Its name as a chord ("RightShift").
+  pub def name self -> String
+    "$self"
+
+  ## The browser's KeyboardEvent.code for it ("ShiftRight").
+  pub def from_dom_code code:String -> Option[ModKey]
+    _mv0 = do
+      match code
+        "ShiftLeft" -> ModKey.LeftShift
+        "ShiftRight" -> ModKey.RightShift
+        "ControlLeft" -> ModKey.LeftCtrl
+        "ControlRight" -> ModKey.RightCtrl
+        "AltLeft" -> ModKey.LeftAlt
+        "AltRight" -> ModKey.RightAlt
+        "MetaLeft" -> ModKey.LeftMeta
+        "OSLeft" -> ModKey.LeftMeta
+        "MetaRight" -> ModKey.RightMeta
+        "OSRight" -> ModKey.RightMeta
+        _ -> return None
+    Some _mv0
+
+  ## An X/xkb keycode (what Qt's nativeScanCode is on Linux).
+  pub def from_xkb code:u32 -> Option[ModKey]
+    _mv1 = do
+      match code
+        50 -> ModKey.LeftShift
+        62 -> ModKey.RightShift
+        37 -> ModKey.LeftCtrl
+        105 -> ModKey.RightCtrl
+        64 -> ModKey.LeftAlt
+        108 -> ModKey.RightAlt
+        133 -> ModKey.LeftMeta
+        134 -> ModKey.RightMeta
+        _ -> return None
+    Some _mv1
+
+
+## Notices a modifier key tapped alone: pressed, nothing else (a key, a
+## click) before it's let go, and let go soon. Each front end feeds it
+## the keys as they go down and up.
+@derive(Default, Debug)
+pub struct TapWatch
+  down: Option[(ModKey, i64)]
+
+impl TapWatch
+  pub def default -> TapWatch
+    TapWatch
+      down: None
+  pub def default_val -> TapWatch = TapWatch.default
+
+impl TapWatch
+  pub def MAX -> i64 = 400
+  pub def press inout self k:ModKey -> ()
+    _mv5 = do
+      _ms2 = self.down
+      mut _mf3 = false
+      mut _mres4: Option[Option[(ModKey, i64)]] = None
+      if not _mf3
+        if (_ms2.is_none)
+          _mf3 = true
+          _mres4 = Some (Some (k, os_monotonic_ms ()))
+      if not _mf3
+        if (_ms2.is_some)
+          mut d = ((_ms2.unwrap)).0
+          mut t = ((_ms2.unwrap)).1
+          if (d == k)
+            _mf3 = true
+            _mres4 = Some (Some (d, t))
+      if not _mf3
+        if (_ms2.is_some)
+          _mf3 = true
+          _mres4 = Some (None)
+      _mres4.unwrap
+    self.down = _mv5
+
+  ## Any other key or button: whatever modifier is down isn't a tap.
+  pub def other inout self -> ()
+    self.down = None
+
+  ## Let go: the tap's event, if it was one.
+  pub def release inout self k:ModKey -> Option[KeyEvent]
+    _mv9 = do
+      _ms6 = self.down.take
+      mut _mf7 = false
+      mut _mres8: Option[Option[KeyEvent]] = None
+      if not _mf7
+        if (_ms6.is_some)
+          mut d = ((_ms6.unwrap)).0
+          mut t = ((_ms6.unwrap)).1
+          if ((d == k) and (((os_monotonic_ms ()) - t) <= TapWatch.MAX))
+            _mf7 = true
+            _mres8 = Some (Some (KeyEvent.plain (Key.Tap k)))
+      if not _mf7
+        _mf7 = true
+        _mres8 = Some (None)
+      _mres8.unwrap
+    _mv9
+
+
+@derive(Debug, Default, Eq, Hash, Json)
+pub struct Mods
+  shift: bool
+  ctrl: bool
+  alt: bool
+  meta: bool
+
+impl Mods
+  pub def default -> Mods
+    Mods
+      shift: false
+      ctrl: false
+      alt: false
+      meta: false
+  pub def default_val -> Mods = Mods.default
+
+impl Mods
+  pub def NONE -> Mods = Mods { shift: false, ctrl: false, alt: false, meta: false }
+  pub def CTRL -> Mods = Mods { shift: false, ctrl: true, alt: false, meta: false }
+  pub def ALT -> Mods = Mods { shift: false, ctrl: false, alt: true, meta: false }
+  pub def SHIFT -> Mods = Mods { shift: true, ctrl: false, alt: false, meta: false }
+  pub def with_shift self_in:Mods -> Mods
+    mut self = self_in
+    self.shift = true
+    self
+
+
+@derive(Debug, Eq, Json)
+pub enum KeyKind
+  Press
+  Repeat
+  Release
+
+@derive(Debug, Eq, Json)
+pub struct KeyEvent
+  key: Key
+  mods: Mods
+  kind: KeyKind
+
+impl KeyEvent
+  pub def new key:Key mods:Mods -> KeyEvent
+    KeyEvent { key: key, mods: mods, kind: KeyKind.Press }
+
+  pub def plain key:Key -> KeyEvent
+    KeyEvent.new key Mods.NONE
+
+  ## True for a press of `key` with exactly `mods`.
+  pub def is self key:Key mods:Mods -> bool
+    ((self.kind != KeyKind.Release) and (self.key == key)) and (self.mods == mods)
+
+  ## Ctrl+letter, case-insensitive.
+  pub def is_ctrl self c:String -> bool
+    mut _sc13 = (((self.kind != KeyKind.Release) and self.mods.ctrl) and (not self.mods.alt))
+    if _sc13
+      _ms10 = self.key
+      mut _mm12 = false
+      if not _mm12
+        match _ms10
+          Key.Char(k) ->
+            if (k.eq_ignore_ascii_case c)
+              _mm12 = true
+          _ -> ()
+      _sc13 = _mm12
+    _sc13
+
+  ## Alt+letter, case-insensitive.
+  pub def is_alt self c:String -> bool
+    mut _sc17 = (((self.kind != KeyKind.Release) and self.mods.alt) and (not self.mods.ctrl))
+    if _sc17
+      _ms14 = self.key
+      mut _mm16 = false
+      if not _mm16
+        match _ms14
+          Key.Char(k) ->
+            if (k.eq_ignore_ascii_case c)
+              _mm16 = true
+          _ -> ()
+      _sc17 = _mm16
+    _sc17
+
+  ## The chord as written ("Ctrl+Shift+P", "F12", "Alt+Left"): what
+  ## `parse` reads back.
+  pub def name self -> String
+    mut out = ""
+    mut shift = self.mods.shift or (self.key == Key.BackTab)
+    for _for18 in [(self.mods.ctrl, "Ctrl+"), (shift, "Shift+"), (self.mods.alt, "Alt+"), (self.mods.meta, "Meta+")]
+      mut on = _for18.0
+      mut m = _for18.1
+      if (on and true)
+        out += m
+    _mv23 = do
+      _ms19 = self.key
+      mut _mf20 = false
+      mut _mres21: Option[String] = None
+      if not _mf20
+        match _ms19
+          Key.Char(_vp22) ->
+            if (_vp22 == " ")
+              _mf20 = true
+              _mres21 = Some ("Space")
+          _ -> ()
+      if not _mf20
+        match _ms19
+          Key.Char(c) ->
+            _mf20 = true
+            _mres21 = Some (c.to_upper)
+          _ -> ()
+      if not _mf20
+        match _ms19
+          Key.F(n) ->
+            _mf20 = true
+            _mres21 = Some ("F$n")
+          _ -> ()
+      if not _mf20
+        if (_ms19 == Key.BackTab)
+          _mf20 = true
+          _mres21 = Some ("Tab")
+      if not _mf20
+        if (_ms19 == Key.Tab)
+          _mf20 = true
+          _mres21 = Some ("Tab")
+      if not _mf20
+        match _ms19
+          Key.Tap(m) ->
+            _mf20 = true
+            _mres21 = Some (m.name)
+          _ -> ()
+      if not _mf20
+        match _ms19
+          Key.Enter ->
+            _mf20 = true
+            _mres21 = Some "Enter"
+          Key.Esc ->
+            _mf20 = true
+            _mres21 = Some "Esc"
+          Key.Backspace ->
+            _mf20 = true
+            _mres21 = Some "Backspace"
+          Key.Up ->
+            _mf20 = true
+            _mres21 = Some "Up"
+          Key.Down ->
+            _mf20 = true
+            _mres21 = Some "Down"
+          Key.Left ->
+            _mf20 = true
+            _mres21 = Some "Left"
+          Key.Right ->
+            _mf20 = true
+            _mres21 = Some "Right"
+          Key.Home ->
+            _mf20 = true
+            _mres21 = Some "Home"
+          Key.End ->
+            _mf20 = true
+            _mres21 = Some "End"
+          Key.PageUp ->
+            _mf20 = true
+            _mres21 = Some "PageUp"
+          Key.PageDown ->
+            _mf20 = true
+            _mres21 = Some "PageDown"
+          Key.Insert ->
+            _mf20 = true
+            _mres21 = Some "Insert"
+          Key.Delete ->
+            _mf20 = true
+            _mres21 = Some "Delete"
+          _ -> ()
+      if not _mf20
+        mut k = _ms19
+        _mf20 = true
+        _mres21 = Some ("$k")
+      _mres21.unwrap
+    mut key = _mv23
+    out + key
+
+  ## The same chord (letters either case; Shift+Tab either way).
+  pub def same_chord self o:KeyEvent -> bool
+    _ca29 = do
+      mut k: KeyEvent = self
+      mut m = k.mods
+      _mv28 = do
+        _m27 = k.key
+        match _m27
+          Key.BackTab ->
+            m.shift = true
+            Key.Tab
+          Key.Char(c) ->
+            mut c = c
+            Key.Char c.to_lower
+          _ ->
+            mut k = _m27
+            k
+      mut key = _mv28
+      (key, m)
+    _ca32 = do
+      mut k: KeyEvent = o
+      mut m = k.mods
+      _mv31 = do
+        _m30 = k.key
+        match _m30
+          Key.BackTab ->
+            m.shift = true
+            Key.Tab
+          Key.Char(c) ->
+            mut c = c
+            Key.Char c.to_lower
+          _ ->
+            mut k = _m30
+            k
+      mut key = _mv31
+      (key, m)
+    _ca29 == _ca32
+
+  ## Parse a chord such as "Ctrl+S", "Alt+F", "F10", "Shift+Tab", "a".
+  pub def parse chord:String -> Option[KeyEvent]
+    mut mods = Mods.NONE
+    mut parts: Array[String] = chord.split "+"
+    if parts.is_empty
+      return None
+    mut last = parts[-1]
+    mut rest: Array[String] = []
+    for _pi in 0..(parts.length - 1)
+      rest.push parts[_pi]
+    for m in rest
+      _m33 = m.to_lower
+      match _m33
+        "ctrl" ->
+          mods.ctrl = true
+        "control" ->
+          mods.ctrl = true
+        "c" ->
+          mods.ctrl = true
+        "alt" ->
+          mods.alt = true
+        "a" ->
+          mods.alt = true
+        "option" ->
+          mods.alt = true
+        "shift" ->
+          mods.shift = true
+        "s" ->
+          mods.shift = true
+        "meta" ->
+          mods.meta = true
+        "super" ->
+          mods.meta = true
+        "cmd" ->
+          mods.meta = true
+        "win" ->
+          mods.meta = true
+        _ ->
+          return None
+    mut l = last.to_lower
+    _mv40 = do
+      _ms34 = l
+      mut _mf35 = false
+      mut _mres36 = None
+      if not _mf35
+        if (_ms34 == "enter")
+          _mf35 = true
+          _mres36 = Some (Key.Enter)
+      if not _mf35
+        if (_ms34 == "return")
+          _mf35 = true
+          _mres36 = Some (Key.Enter)
+      if not _mf35
+        mut t = _ms34
+        if (rest.is_empty and (ModKey.ALL.any (fn (m) = m.name.eq_ignore_ascii_case t)))
+          _mf35 = true
+          _mres36 = Some (Key.Tap (ModKey.ALL.find (fn (m) = m.name.eq_ignore_ascii_case t)).unwrap)
+      if not _mf35
+        if (_ms34 == "esc")
+          _mf35 = true
+          _mres36 = Some (Key.Esc)
+      if not _mf35
+        if (_ms34 == "escape")
+          _mf35 = true
+          _mres36 = Some (Key.Esc)
+      if not _mf35
+        if (_ms34 == "backspace")
+          _mf35 = true
+          _mres36 = Some (Key.Backspace)
+      if not _mf35
+        if (_ms34 == "bs")
+          _mf35 = true
+          _mres36 = Some (Key.Backspace)
+      if not _mf35
+        if (_ms34 == "tab")
+          if (mods.shift)
+            _mf35 = true
+            mods.shift = false
+            _mres36 = Some (Key.BackTab)
+      if not _mf35
+        if (_ms34 == "tab")
+          _mf35 = true
+          _mres36 = Some (Key.Tab)
+      if not _mf35
+        if (_ms34 == "up")
+          _mf35 = true
+          _mres36 = Some (Key.Up)
+      if not _mf35
+        if (_ms34 == "down")
+          _mf35 = true
+          _mres36 = Some (Key.Down)
+      if not _mf35
+        if (_ms34 == "left")
+          _mf35 = true
+          _mres36 = Some (Key.Left)
+      if not _mf35
+        if (_ms34 == "right")
+          _mf35 = true
+          _mres36 = Some (Key.Right)
+      if not _mf35
+        if (_ms34 == "home")
+          _mf35 = true
+          _mres36 = Some (Key.Home)
+      if not _mf35
+        if (_ms34 == "end")
+          _mf35 = true
+          _mres36 = Some (Key.End)
+      if not _mf35
+        if (_ms34 == "pageup")
+          _mf35 = true
+          _mres36 = Some (Key.PageUp)
+      if not _mf35
+        if (_ms34 == "pgup")
+          _mf35 = true
+          _mres36 = Some (Key.PageUp)
+      if not _mf35
+        if (_ms34 == "pagedown")
+          _mf35 = true
+          _mres36 = Some (Key.PageDown)
+      if not _mf35
+        if (_ms34 == "pgdn")
+          _mf35 = true
+          _mres36 = Some (Key.PageDown)
+      if not _mf35
+        if (_ms34 == "insert")
+          _mf35 = true
+          _mres36 = Some (Key.Insert)
+      if not _mf35
+        if (_ms34 == "ins")
+          _mf35 = true
+          _mres36 = Some (Key.Insert)
+      if not _mf35
+        if (_ms34 == "delete")
+          _mf35 = true
+          _mres36 = Some (Key.Delete)
+      if not _mf35
+        if (_ms34 == "del")
+          _mf35 = true
+          _mres36 = Some (Key.Delete)
+      if not _mf35
+        if (_ms34 == "space")
+          _mf35 = true
+          _mres36 = Some (Key.Char " ")
+      if not _mf35
+        mut f = _ms34
+        mut _sc38 = ((f.starts_with "f") and (f.length > 1))
+        if _sc38
+          _prs37 = f[1:].parse[u8]
+          _sc38 = (if (_prs37.is_some) == true then Ok (_prs37.unwrap) else Err "parse error").is_ok
+        if (_sc38)
+          _mf35 = true
+          _prs39 = f[1:].parse[i64]
+          _mres36 = Some (Key.F ((if (_prs39.is_some) == true then Ok (_prs39.unwrap) else Err "parse error").ok?))
+      if not _mf35
+        _mf35 = true
+        mut cs = _ben_utf8_chars last
+        if cs.length != 1
+          return None
+        mut c = cs[0]
+        _mres36 = Some (Key.Char c)
+      _mres36.unwrap
+    mut key = _mv40
+    Some (KeyEvent.new key mods)
+
+
+@derive(Debug, Eq, Json)
+pub enum Button
+  Left
+  Right
+  Middle
+
+@derive(Debug, Eq, Json)
+pub enum MouseKind
+  Down(Button)
+  Up(Button)
+  Drag(Button)
+  Moved
+  ScrollUp
+  ScrollDown
+  ## A trackpad's (or tilting wheel's) sideways scroll.
+  ScrollLeft
+  ScrollRight
+
+@derive(Debug, Eq, Json)
+pub struct MouseEvent
+  kind: MouseKind
+  pos: Point
+  mods: Mods
+
+@derive(Debug, Eq)
+pub enum Event
+  Key(KeyEvent)
+  Mouse(MouseEvent)
+  Paste(String)
+  Resize(i32, i32)
+  Focus(bool)
+  ## A modifier key itself went down (true) or up: for taps of one alone.
+  ModKey(ModKey, bool)
+  ## Fingers on a trackpad scrolling (true) or lifted: the scroll follows
+  ## them line by line while they're down, and glides on once they lift.
+  ScrollTouch(bool)
+

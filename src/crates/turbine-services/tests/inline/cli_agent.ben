@@ -1,0 +1,129 @@
+## Auto-ported from cli_agent.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import json
+import fs
+import env
+import path
+import process
+import turbine_services.cli_agent
+
+@test
+def test_command_lines -> ()
+  mut (c, _) = command (spec CliKind.Claude true)
+  assert ((c.windows 2).any (fn (w) = (w[0] == "--tools") and w[1].is_empty))
+  assert ((c.windows 2).any (fn (w) = (w[0] == "--allowedTools") and (w[1] == "mcp__turbine")))
+  mut cfg = c[(c.position (fn (a) = a == "--mcp-config")).unwrap + 1]
+  assert_eq (json.try_parse cfg).unwrap["mcpServers"]["turbine"]["args"][1] "--socket"
+  assert_eq c.last.unwrap "do it"
+  mut (c, _) = command (spec CliKind.Claude false)
+  assert (not (c.any (fn (a:String) = a == "--mcp-config")))
+  mut (c, _) = command (spec CliKind.Codex true)
+  assert (c.any (fn (a:String) = a == "mcp_servers.turbine.args=[\"mcp\",\"--socket\",\"/run/t.sock\"]"))
+  assert (c.any (fn (a:String) = a == "features.shell_tool=false"))
+  assert (c.last.unwrap.starts_with "SYS")
+  mut (c, env) = command (spec CliKind.Gemini true)
+  assert_eq env[0].0 "GEMINI_CLI_SYSTEM_SETTINGS_PATH"
+  mut s: json.Json = (json.try_parse (fs.read_text env[0].1).unwrap).unwrap
+  assert_eq s["mcpServers"]["turbine"]["trust"] true
+  assert (c.any (fn (a:String) = a == "--allowed-mcp-server-names"))
+
+test "command_lines"
+  test_command_lines
+
+@test
+def test_claude_stream -> ()
+  mut st = false
+  _ca81 = do
+    mut l: String = "{\"type\":\"system\",\"subtype\":\"init\",\"apiKeySource\":\"none\"}"
+    mut st: bool = st
+    parse_line CliKind.Claude l st
+  assert _ca81.is_empty
+  _ca82 = do
+    mut l: String = "{\"type\":\"system\",\"subtype\":\"init\",\"apiKeySource\":\"ANTHROPIC_API_KEY\"}"
+    mut st: bool = st
+    parse_line CliKind.Claude l st
+  _ms83 = _ca82[0]
+  mut _mr84: Option[bool] = Some false
+  mut _mm85 = false
+  if not _mm85
+    match _ms83
+      CliEvent.Text(t) ->
+        if (t.contains "not your account")
+          _mm85 = true
+          _mr84 = Some (true)
+      _ -> ()
+  assert (_mr84 ?? false)
+  _ca86 = do
+    mut l: String = "{\"type\":\"stream_event\",\"event\":{\"type\":\"message_start\"}}"
+    mut st: bool = st
+    parse_line CliKind.Claude l st
+  assert _ca86.is_empty
+  _ca87 = do
+    mut l: String = "{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Hi\"}}}"
+    mut st: bool = st
+    parse_line CliKind.Claude l st
+  assert_eq _ca87 [CliEvent.Text "Hi"]
+  mut whole = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Hi\"},{\"type\":\"tool_use\",\"name\":\"mcp__turbine__menu\",\"input\":{\"path\":\"File/New\"}}]}}"
+  _ca88 = do
+    mut l: String = whole
+    mut st: bool = st
+    parse_line CliKind.Claude l st
+  assert_eq _ca88 [CliEvent.Tool "menu" (Dict { "path": "File/New" })]
+  mut fresh = false
+  _ca89 = do
+    mut l: String = whole
+    mut st: bool = fresh
+    parse_line CliKind.Claude l st
+  assert_eq _ca89[0] (CliEvent.Text "Hi")
+  _ca90 = do
+    mut l: String = "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}]}}"
+    mut st: bool = st
+    parse_line CliKind.Claude l st
+  assert_eq _ca90 [CliEvent.ToolDone true "ok"]
+  _ca91 = do
+    mut l: String = "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"Done\"}"
+    mut st: bool = st
+    parse_line CliKind.Claude l st
+  assert_eq _ca91 [CliEvent.Finished None]
+
+test "claude_stream"
+  test_claude_stream
+
+@test
+def test_codex_and_gemini_streams -> ()
+  mut st = false
+  _ca92 = do
+    mut l: String = "{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"Hi\"}}"
+    parse_line CliKind.Codex l false
+  assert_eq _ca92 [CliEvent.Text "Hi\n"]
+  _ca93 = do
+    mut l: String = "{\"type\":\"item.started\",\"item\":{\"type\":\"mcp_tool_call\",\"server\":\"turbine\",\"tool\":\"look\",\"arguments\":{}}}"
+    parse_line CliKind.Codex l false
+  assert_eq _ca93 [CliEvent.Tool "look" (Dict {})]
+  _ca94 = do
+    mut l: String = "{\"type\":\"turn.completed\",\"usage\":{}}"
+    parse_line CliKind.Codex l false
+  assert_eq _ca94 [CliEvent.Finished None]
+  _ca95 = do
+    mut l: String = "{\"type\":\"message\",\"role\":\"assistant\",\"content\":\"Hi\",\"delta\":true}"
+    mut st: bool = st
+    parse_line CliKind.Gemini l st
+  assert_eq _ca95 [CliEvent.Text "Hi"]
+  _ca96 = do
+    mut l: String = "{\"type\":\"message\",\"role\":\"user\",\"content\":\"task\"}"
+    mut st: bool = st
+    parse_line CliKind.Gemini l st
+  assert _ca96.is_empty
+  _ca97 = do
+    mut l: String = "{\"type\":\"tool_use\",\"tool_name\":\"mcp_turbine_type\",\"tool_id\":\"1\",\"parameters\":{\"text\":\"x\"}}"
+    mut st: bool = st
+    parse_line CliKind.Gemini l st
+  assert_eq _ca97 [CliEvent.Tool "type" (Dict { "text": "x" })]
+  _ca98 = do
+    mut l: String = "{\"type\":\"result\",\"status\":\"success\"}"
+    mut st: bool = st
+    parse_line CliKind.Gemini l st
+  assert_eq _ca98 [CliEvent.Finished None]
+
+test "codex_and_gemini_streams"
+  test_codex_and_gemini_streams
+

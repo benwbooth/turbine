@@ -1,0 +1,42 @@
+## Auto-ported from snippet.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+from event import Key
+from event import KeyEvent
+from event import Mods
+import turbine_ui.editor.snippet
+
+@test
+def test_parses_stops_defaults_choices_variables_and_escapes -> ()
+  mut s = parse "for \${1:i} in \${2:0..n} {\n\t\$0\n}" no_vars
+  assert_eq s.text "for i in 0..n {\n\t\n}"
+  assert_eq s.stops [(1, 4, 5), (2, 9, 13), (0, 17, 17)]
+  mut s = parse "\${1|let,const|} \${2:\${3:x}: T} \\\$5 \$TM_FILENAME \${UNKNOWN:dflt}" (fn (v) = if ((v == "TM_FILENAME")) == true then Some "a.rs" else None)
+  assert_eq s.text "let x: T \$5 a.rs dflt"
+  assert_eq s.stops [(1, 0, 3), (2, 4, 8), (3, 4, 5)]
+
+test "parses_stops_defaults_choices_variables_and_escapes"
+  test_parses_stops_defaults_choices_variables_and_escapes
+
+@test
+def test_tab_goes_stop_to_stop_and_mirrors_type_together -> ()
+  mut ed = EditorView.new (Document.from_str "    x\n")
+  ed.cursor = 4
+  mut s = parse "fn \${1:name}() -> \${2:T} {\n    let r: \$2 = \$1;\n    \$0\n}" no_vars
+  ed.insert_snippet 4 5 s
+  assert_eq ed.selected_text (Some "name")
+  mut clip = ""
+  for c in _ben_utf8_chars "go"
+    ed.handle_key (KeyEvent.new (Key.Char c) Mods.NONE) clip
+  ed.handle_key (KeyEvent.new Key.Tab Mods.NONE) clip
+  assert_eq ed.selected_text (Some "T")
+  assert_eq ed.all_cursors.length 2
+  for c in _ben_utf8_chars "u8"
+    ed.handle_key (KeyEvent.new (Key.Char c) Mods.NONE) clip
+  ed.handle_key (KeyEvent.new Key.Tab Mods.NONE) clip
+  assert_eq "${ed.doc.rope}" "    fn go() -> u8 {\n        let r: u8 = go;\n        \n    }\n"
+  assert ed.snippet.is_none
+  assert_eq ed.cursor_line_col (2, 8)
+
+test "tab_goes_stop_to_stop_and_mirrors_type_together"
+  test_tab_goes_stop_to_stop_and_mirrors_type_together
+

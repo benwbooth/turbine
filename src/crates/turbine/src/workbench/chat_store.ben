@@ -1,0 +1,341 @@
+## Auto-ported from chat_store.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import json
+import fs
+import path
+import log
+from chat_threads import ChatMeta
+from chat_threads import ChatThread
+from session import attach_from
+from session import attach_json
+from turbine_text.compat import _ben_trim_start_matches
+
+@derive(Default)
+pub struct ChatStore
+  ## Read already (nothing is written before: an empty store would go
+  ## over the real one).
+  loaded: bool
+  loading: Option[Channel[Loaded]]
+  ## The index last written.
+  last: String
+  ## The shown chat's log as last written: (chat, length, version).
+  written: Option[(u64, i64, u64)]
+  checked: Option[i64]
+  ## Each write's number, and the newest written: a slow write of older
+  ## chats never lands after a newer one.
+  generation: u64
+  newest: Mutex[u64]
+
+impl ChatStore
+  pub def default -> ChatStore
+    ChatStore
+      loaded: false
+      loading: None
+      last: ""
+      written: None
+      checked: None
+      generation: 0
+      newest: Mutex.new (0)
+  pub def default_val -> ChatStore = ChatStore.default
+
+## The store as read: the index, and each chat's log.
+struct Loaded
+  index: json.Json
+  logs: Dict[u64, String]
+  ## Gathered from the projects' sessions (not read from the store): to
+  ## be written.
+  gathered: bool
+
+def msgs_json h:Array[ChatMessage] -> json.Json
+  json.from_array (h.map (fn (m:ChatMessage) = Dict { "role": m.role, "content": m.content }))
+
+def msgs_from v:json.Json -> Array[ChatMessage]
+  v.as_array.flatten.filter_map (fn (m:json.Json) = Some (ChatMessage { role: m["role"].as_str?, content: m["content"].as_str? }))
+
+def session_from v:json.Json -> Option[(String, String)]
+  Some (v[0].as_str?, v[1].as_str?)
+
+def mtime_ms p:Path -> u64
+  (((fs.metadata p).and_then (fn (m) = m.modified)).ok.and_then (fn (t) = (Ok (t - 0)).ok)).map_or 0 (fn (d) = trunc_u64 d)
+
+## Read the store (or, the first time, gather the projects' chats).
+def load dir:Path -> Loaded
+  mut logs: Dict[u64, String] = Dict {}
+  if let Ok(_ifb0) = fs.read_text (dir.join "index.json")
+    mut t = _ifb0
+    if let Ok(_ifb1) = json.try_parse t
+      mut index = _ifb1
+      for c in index["chats"].as_array.flatten
+        if let Some(_ifb2) = c["id"].as_u64
+          mut id = _ifb2
+          logs.insert id ((fs.read_text (dir.join "$id.md")) ?? "")
+      if (logs.values.any (fn (l) = not l.trim.is_empty)) or (index["chats"].as_array.is_some_and (fn (c:Array[json.Json]) = c.is_empty))
+        return Loaded { index: index, logs: logs, gathered: false }
+      logs.clear
+  mut sessions = ((Some (dir.parent)).map (fn (p) = p.join "sessions")) ?? ""
+  mut chats: Array[(u64, json.Json)] = []
+  mut parts: Array[(u64, u64, String, json.Json)] = []
+  for e in (fs.read_dir sessions).flatten.flatten
+    mut s = e.path
+    _call3 = (fs.read_text (s.join "session.json")).and_then fn (t)
+      (json.try_parse t).map_err (fn (_e) = "$_e")
+    _le4 = _call3
+    if _le4.is_err
+      continue
+    mut v = (_le4.unwrap)
+    mut c = v["chat"]
+    _mx5 = mtime_ms (s.join "chat.md")
+    _mx6 = mtime_ms (s.join "session.json")
+    mut when = if (_mx5 > _mx6) == true then _mx5 else _mx6
+    mut log = (fs.read_text (s.join "chat.md")) ?? ""
+    if (not (_ben_trim_start_matches log.trim "# AI Chat").trim.is_empty) or (c["history"].as_array.is_some_and (fn (h:Array[json.Json]) = not h.is_empty))
+      mut id = c["threads"]["id"].as_u64 ?? when
+      mut title = c["threads"]["title"].as_str ?? ""
+      parts.push (when, id, log, Dict { "id": id, "title": title, "history": c["history"], "cli_session": c["cli_session"] })
+    for o in c["threads"]["others"].as_array.flatten
+      _le7 = o["id"].as_u64
+      if _le7.is_none
+        continue
+      mut id = (_le7.unwrap)
+      logs.insert id ((fs.read_text ((s.join "chats").join "$id.md")) ?? "")
+      chats.push (if (when < id) == true then when else id, o)
+  parts.sort_by_key (fn (p) = p.0)
+  for _for8 in parts
+    mut when = _for8.0
+    mut id = _for8.1
+    mut log = _for8.2
+    mut v = _for8.3
+    _m9 = chats.find (fn (_cp0) = _cp0.1["id"].as_u64 == (Some id))
+    mut _mf10 = false
+    if not _mf10
+      if (_m9.is_some)
+        mut w = ((_m9.unwrap)).0
+        mut c = ((_m9.unwrap)).1
+        _mf10 = true
+        _fmt11 = (((logs.get id)) ?? "").trim_end
+        _fmt12 = _ben_trim_start_matches log "# AI Chat\n"
+        mut joined = "$_fmt11\n$_fmt12"
+        logs.insert id joined
+        mut h = c["history"].as_array ?? []
+        h.extend (v["history"].as_array ?? [])
+        c["history"] = json.from_array h
+        if v["cli_session"].is_array
+          c["cli_session"] = v["cli_session"]
+        w = when
+    if not _mf10
+      if (_m9.is_none)
+        _mf10 = true
+        logs.insert id log
+        chats.push (when, v)
+  chats.sort_by_key (fn (_cp0) = _cp0.0)
+  mut current = chats.last.and_then (fn (_cp0) = _cp0.1["id"].as_u64)
+  mut index = Dict { "current": current, "chats": chats.map (fn (_cp0) = _cp0.1) }
+  Loaded { index: index, logs: logs, gathered: true }
+
+impl Workbench
+  def chat_store_dir self -> Option[Path]
+    Some (((Some ((self.look_path?).parent))?).join "chats")
+
+  ## Read the chats (once, when the look is set).
+  pub def chat_store_load inout self -> ()
+    if self.chat_store.loaded or self.chat_store.loading.is_some
+      return ()
+    _le13 = self.chat_store_dir
+    if _le13.is_none
+      return ()
+    dir_c = (_le13.unwrap)
+    _ch14 = make_chan[Loaded] 0
+    tx_c = _ch14
+    rx = _ch14
+    _sp15 = fn ()
+      _ = tx_c.send (load dir_c)
+      ()
+    spawn _sp15
+    self.chat_store.loading = Some rx
+
+  ## Each tick: the chats, once read, back; then written when they change.
+  pub def chat_store_tick inout self now:i64 -> ()
+    if let Some(_ifb16) = self.chat_store.loading
+      mut rx = _ifb16
+      _trv17 = rx.try_recv
+      _le18 = if (_trv17.is_some) == true then Ok (_trv17.unwrap) else Err "empty"
+      if _le18.is_err
+        return ()
+      mut l = (_le18.unwrap)
+      self.chat_store.loading = None
+      self.chat_store.loaded = true
+      self.chat_store_apply l
+      return ()
+    if (not self.chat_store.loaded) or (self.chat_store.checked.is_some_and (fn (t) = (Ok (now - t)) < (1 * 1000)))
+      return ()
+    self.chat_store.checked = Some now
+    self.chat_store_save false
+
+  def chat_store_apply inout self l:Loaded -> ()
+    mut v = l.index
+    mut current = v["current"].as_u64
+    mut shown: Option[ChatThread] = None
+    for c in v["chats"].as_array.flatten
+      _le19 = c["id"].as_u64
+      if _le19.is_none
+        continue
+      mut id = (_le19.unwrap)
+      if (self.chats.any (fn (t) = t.id == id)) or (self.chat_meta.id == id)
+        continue
+      mut t = ChatThread { id: id, title: c["title"].as_str ?? "", log: (l.logs.get id) ?? "", history: msgs_from c["history"], cli_session: session_from c["cli_session"], saved: true }
+      if (Some id) == current
+        shown = Some t
+      else
+        self.chats.push t
+    mut busy = ((not self.chat_history.is_empty) or self.agent.is_some) or self.cli_agent.is_some
+    if let Some(_ifb20) = shown
+      mut t = _ifb20
+      if (busy and true)
+        self.chats.push t
+      else
+        self.chat_show_restored t
+    mut b = self.shell.chat_box
+    if b.text.is_empty and b.attached.is_empty
+      b.text = v["draft"].as_str ?? ""
+      _call23 = v["cursor"].as_u64.map_or b.text.length fn (c)
+        _mn21 = trunc_i64 c
+        _mn22 = b.text.length
+        if (_mn21 < _mn22) == true then _mn21 else _mn22
+      b.cursor = _call23
+      while (b.cursor > 0) and (b.cursor < b.text.length) and (((str_byte_at b.text b.cursor) & 192) == 128)
+        b.cursor -= 1
+      b.attached = v["attached"].as_array.flatten.filter_map attach_from
+    if let Some(_ifb24) = v["running"].as_object
+      mut r = _ifb24
+      if current == (Some self.chat_meta.id)
+        self.chat_resume_turn (((r.get "user").and_then (fn (_jv:json.Json) = _jv.as_str)) ?? "")
+    self.chat_store.last = if (l.gathered) == true then "" else "${self.chat_index_json}"
+    if l.gathered
+      for _t in self.chats
+        mut t = _t
+        t.saved = false
+    _ifv25 = do
+      if l.gathered
+        None
+      else
+        (self.windows.find (fn (w) = w.special == (Some "chat"))).map (fn (w) = (self.chat_meta.id, w.ed.doc.rope.len_chars, w.ed.doc.version))
+    self.chat_store.written = _ifv25
+
+  ## The index as it is now.
+  def chat_index_json self -> json.Json
+    _call26 = self.chats.map fn (t)
+      Dict { "id": t.id, "title": t.title, "history": msgs_json t.history, "cli_session": t.cli_session.map (fn (_cp0) = [_cp0.0, _cp0.1]) }
+    mut chats: Array[json.Json] = _call26
+    if not self.chat_meta.temporary
+      chats.push (Dict { "id": self.chat_meta.id, "title": self.chat_meta.title, "history": msgs_json self.chat_history, "cli_session": self.chat_cli_session.map (fn (_cp0) = [_cp0.0, _cp0.1]) })
+    mut running = if ((self.agent.is_some or self.cli_agent.is_some)) == true then Some (Dict { "user": self.chat_running_user }) else None
+    Dict { "current": if ((not self.chat_meta.temporary)) == true then Some self.chat_meta.id else None, "chats": chats, "draft": self.shell.chat_box.text, "cursor": self.shell.chat_box.cursor, "attached": self.shell.chat_box.attached.map attach_json, "running": running }
+
+  ## Write what changed (`wait`: before returning, the app's last moment).
+  pub def chat_store_save inout self wait:bool -> ()
+    if not self.chat_store.loaded
+      return ()
+    _le27 = self.chat_store_dir
+    if _le27.is_none
+      return ()
+    mut dir = (_le27.unwrap)
+    mut index = "${self.chat_index_json}"
+    mut writes: Array[(Path, String)] = []
+    if not self.chat_meta.temporary
+      if let Some(_ifb28) = self.windows.find (fn (w) = w.special == (Some "chat"))
+        mut w = _ifb28
+        mut ver = (self.chat_meta.id, w.ed.doc.rope.len_chars, w.ed.doc.version)
+        if self.chat_store.written != (Some ver)
+          self.chat_store.written = Some ver
+          writes.push (dir.join "${self.chat_meta.id}.md", "${w.ed.doc.rope}")
+    for _t in self.chats
+      mut t = _t
+      if not t.saved
+        t.saved = true
+        writes.push (dir.join "${t.id}.md", t.log)
+    if ((index == self.chat_store.last) and writes.is_empty) and (not wait)
+      return ()
+    if (wait and true)
+      if let Some(_ifb29) = (self.windows.find (fn (w) = w.special == (Some "chat"))).filter (fn (_) = not self.chat_meta.temporary)
+        mut w = _ifb29
+        if not (writes.any (fn (_cp0) = _cp0.0.ends_with "${self.chat_meta.id}.md"))
+          writes.push (dir.join "${self.chat_meta.id}.md", "${w.ed.doc.rope}")
+      for t in self.chats
+        if not (writes.any (fn (_cp0) = _cp0.0.ends_with "${t.id}.md"))
+          writes.push (dir.join "${t.id}.md", t.log)
+    self.chat_store.last = index
+    mut keep: Set[u64] = Set.new
+    for _set_el_266 in (self.chats.map (fn (t) = t.id))
+      _ = keep.insert _set_el_266
+    if not self.chat_meta.temporary
+      keep.insert self.chat_meta.id
+    self.chat_store.generation += 1
+    generation_c = self.chat_store.generation
+    newest_c = self.chat_store.newest
+    dir_c2 = dir
+    writes_c = writes
+    keep_c = keep
+    index_c = index
+    job = fn ()
+      mut n = newest_c.get
+      if n > generation_c
+        return ()
+      newest_c.set generation_c
+      fs.mkdir_p dir_c2
+      for _for31 in writes_c
+        mut p = _for31.0
+        mut t = _for31.1
+        fs.write_text p t
+      for e in (fs.read_dir dir_c2).flatten.flatten
+        _ss32 = e.file_name
+        _sfx33 = ".md"
+        _call35 = (if (_ss32.ends_with _sfx33) == true then Some _ss32[0:(_ss32.length - _sfx33.length)] else None).and_then fn (n)
+          _prs34 = n.parse[u64]
+          (if (_prs34.is_some) == true then Ok (_prs34.unwrap) else Err "parse error").ok
+        mut id = _call35
+        if id.is_some_and (fn (id) = not (keep_c.contains id))
+          fs.remove_file e.path
+      mut tmp = dir_c2.join "index.json.tmp"
+      if (fs.write_text tmp index_c).is_ok
+        fs.rename tmp (dir_c2.join "index.json")
+        ()
+      else
+        ()
+    if (wait and true)
+      job ()
+    else
+      spawn (fn () = job ())
+
+  ## The chat shown changed whole (another chat): its log written again.
+  pub def session_chat_changed inout self -> ()
+    self.chat_store.written = None
+
+  ## A chat read from the store, shown (its meta, log, conversation).
+  pub def chat_show_restored inout self t:ChatThread -> ()
+    self.chat_history = t.history
+    self.chat_cli_session = t.cli_session
+    self.chat_meta = ChatMeta { id: t.id, title: t.title, temporary: false }
+    if self.chat_meta.title.is_empty
+      if let Some(_ifb38) = self.chat_history.find (fn (m) = m.role == "user")
+        mut q = _ifb38
+        self.chat_meta.title = chat_threads.title_of q.content
+      elif let Some(_ifb39) = (t.log.split "## You").nth 1
+        mut after = _ifb39
+        self.chat_meta.title = chat_threads.title_of after
+    if t.log.trim.is_empty
+      return ()
+    if not (self.windows.any (fn (w) = w.special == (Some "chat")))
+      self.append_chat ""
+    if let Some(_ci) = self.windows.position (fn (w) = w.special == (Some "chat"))
+      self.windows[_ci].ed.doc = Document.from_str (chat_threads.log_cleaned t.log)
+      self.windows[_ci].ed.folds.clear
+      self.windows[_ci].ed.doc.dirty = false
+      self.windows[_ci].ed.cursor = self.windows[_ci].ed.doc.rope.len_chars
+      self.windows[_ci].ed.line_bg = chat_line_colours self.windows[_ci].ed.doc
+      if self.windows[_ci].ed.area.h > 0
+        self.windows[_ci].ed.ensure_cursor_visible
+    if not self.chat_show_thinking
+      self.chat_fold_thinking
+    self.chat_present
+    self.layout_dock
+
+

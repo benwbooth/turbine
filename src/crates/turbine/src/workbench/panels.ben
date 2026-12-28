@@ -1,0 +1,396 @@
+## Auto-ported from panels.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+from dock import Tab
+from shell import Focus
+from turbine_ui.list import ListOut
+from turbine_ui.list import Row
+from turbine_ui.event import Event, Key, KeyEvent, ModKey, Mods, MouseEvent
+
+## The Problems view's filter.
+pub struct ProblemsFilter
+  input: LineInput
+  in_field: bool
+  ## Errors, warnings, the rest (infos and hints) shown.
+  show: Array[bool]
+
+impl ProblemsFilter
+  pub def default -> ProblemsFilter
+    ProblemsFilter { input: LineInput.default_val, in_field: false, show: [true; 3] }
+
+  pub def default_val -> ProblemsFilter = ProblemsFilter.default
+
+impl ProblemsFilter
+  ## Whether a problem shows: its severity's toggle on, and the text's
+  ## words all in its message or file (a word starting with ! must not
+  ## be), ignoring case.
+  pub def keeps self severity:u8 message:String file:String -> bool
+    _mv0 = do
+      match severity
+        1 -> 0
+        2 -> 1
+        _ -> 2
+    mut k = _mv0
+    if not self.show[k]
+      return false
+    mut hay = "${message.to_lower} ${file.to_lower}"
+    self.input.text.split_whitespace.all fn (w)
+      _mv6 = do
+        _sp1 = w
+        _pfx2 = "!"
+        _ms3 = if (_sp1.starts_with _pfx2) == true then Some _sp1[_pfx2.length:] else None
+        mut _mf4 = false
+        mut _mres5: Option[bool] = None
+        if not _mf4
+          if (_ms3.is_some)
+            mut r_not = (_ms3.unwrap)
+            if (not r_not.is_empty)
+              _mf4 = true
+              _mres5 = Some (not (hay.contains r_not.to_lower))
+        if not _mf4
+          _mf4 = true
+          _mres5 = Some (hay.contains w.to_lower)
+        _mres5.unwrap
+      _mv6
+
+
+## The toggles on the filter's row: (place, which, label).
+def toggles row:Rect counts:Array[i64] -> Array[(Rect, i64, String)]
+  mut labels = ["■ ${counts[0]}", "▲ ${counts[1]}", "i ${counts[2]}"]
+  mut x = row.right
+  mut out = []
+  for _for7 in labels.enumerate.rev
+    mut k = _for7.0
+    mut l = _for7.1
+    mut w = (trunc_i32 (str_width l)) + 2
+    x -= w + 1
+    out.push (Rect.new x row.y w 1, k, l)
+  out.reverse
+  out
+
+impl Workbench
+  ## Every problem's severity count, filtered or not.
+  def problem_counts self -> Array[i64]
+    mut n = [0; 3]
+    for w in self.windows.filter (fn (w) = w.term.is_none)
+      for d in w.ed.diagnostics
+        _ca11 = do
+          mut s: u8 = d.severity
+          _mv10 = do
+            match s
+              1 -> 0
+              2 -> 1
+              _ -> 2
+          n[_mv10] += 1
+        _ca11
+    for _for12 in self.closed_file_problems
+      mut probs = _for12.1
+      for p in probs
+        _ca14 = do
+          mut s: u8 = p.severity
+          _mv13 = do
+            match s
+              1 -> 0
+              2 -> 1
+              _ -> 2
+          n[_mv13] += 1
+        _ca14
+    n
+
+  ## The filter's row: the field, then the toggles at the right.
+  pub def draw_problems_filter inout self inout c:Canvas row:Rect theme:Theme focused:bool -> ()
+    mut s = theme.scheme
+    mut counts = self.problem_counts
+    mut tg = toggles row counts
+    _mx15 = tg.first.map_or row.w (fn (t) = (t.0.x - row.x) - 1)
+    _mx16 = 8
+    mut field_w = if (_mx15 > _mx16) == true then _mx15 else _mx16
+    mut f = self.shell.pfilter
+    f.input.draw c (Rect.new row.x row.y field_w 1) theme (focused and f.in_field) "Filter (text, !exclude)"
+    for _for17 in tg
+      mut r = _for17.0
+      mut k = _for17.1
+      mut l = _for17.2
+      mut colour = [vga.LIGHT_RED, vga.YELLOW, vga.LIGHT_CYAN][k]
+      _ifv26 = do
+        if f.show[k]
+          _base22 = s.input
+          mut _su23 = _base22
+          _su23.fg = colour
+          _su23
+        else
+          _base24 = s.panel
+          mut _su25 = _base24
+          _su25.fg = s.menu_disabled.fg
+          _su25
+      mut st = _ifv26
+      c.r_print r.x r.y " $l " st
+
+  ## A click on the filter's row: a toggle, else the field.
+  pub def problems_filter_click inout self m:MouseEvent row:Rect -> ()
+    _ms27 = m.kind
+    mut _mm29 = false
+    if not _mm29
+      match _ms27
+        MouseKind.Down(_vp30) ->
+          if (_vp30 == Button.Left)
+            _mm29 = true
+        _ -> ()
+    if not _mm29
+      return ()
+    mut counts = self.problem_counts
+    _ifl31 = (toggles row counts).find (fn (t:(Rect, i64, String)) = t.0.contains m.pos)
+    if (_ifl31.is_some)
+      mut k = ((_ifl31.unwrap)).1
+      self.shell.pfilter.show[k] = not self.shell.pfilter.show[k]
+    else
+      self.shell.pfilter.in_field = true
+    self.shell.focus = Focus.View Tab.Problems
+
+  ## Keys for the Problems view: its field's while it has them (Esc
+  ## clears it, Down or Enter goes to the list); Ctrl+F to the field.
+  pub def problems_key inout self k:KeyEvent -> ()
+    mut f = self.shell.pfilter
+    if f.in_field
+      if k.is Key.Esc Mods.NONE
+        if f.input.text.is_empty
+          f.in_field = false
+        else
+          f.input.set ""
+      elif ((k.is Key.Down Mods.NONE) or (k.is Key.Enter Mods.NONE)) or (k.is Key.Tab Mods.NONE)
+        f.in_field = false
+      else
+        f.input.key k
+      return ()
+    if k.is_ctrl "f"
+      f.in_field = true
+      return ()
+    if (k.is Key.Up Mods.NONE) and (self.shell.problems.selected == 0)
+      self.shell.pfilter.in_field = true
+      return ()
+    _ifl32 = self.shell.problems.key k
+    mut _ifm33 = false
+    if not _ifm33
+      match _ifl32
+        ListOut.Activated(i) ->
+          _ifm33 = true
+          self.problem_goto i
+        _ -> ()
+
+  ## The open editors, by group (a heading each when there are several).
+  pub def update_open_editors inout self -> ()
+    mut rows: Array[Row] = []
+    mut ids: Array[Option[u32]] = []
+    mut groups: Array[u32] = []
+    self.groups.tree.leaves groups
+    mut several = groups.length > 1
+    mut front = self.editor_index.map (fn (i) = self.windows[i].win.id)
+    mut sel = None
+    for _for34 in groups.enumerate
+      mut n = _for34.0
+      mut g = _for34.1
+      if (several and true)
+        rows.push (Row.new "Group ${n + 1}").with_heading
+        ids.push None
+      for id in self.group_windows g
+        _le35 = self.windows.find (fn (w) = ((w.win.id == id) and w.dock.is_none) and w.term.is_none)
+        if _le35.is_none
+          continue
+        mut w = (_le35.unwrap)
+        _call38 = (w.ed.doc.path.and_then (fn (p) = Some (p.parent))).map fn (d)
+          _sp36 = d
+          _pfx37 = self.shell.explorer.root
+          "${((if (_sp36.starts_with _pfx37) == true then Some _sp36[_pfx37.length:] else None) ?? d).display}"
+        mut dir = _call38 ?? ""
+        mut mark = if (w.ed.doc.dirty) == true then "●" else "×"
+        mut row = ((Row.new w.name).icon mark).detail dir
+        if (several and true)
+          row = row.indent 1
+        if (Some id) == front
+          sel = Some rows.length
+          row = row.with_bold
+        rows.push row
+        ids.push (Some id)
+    if rows.is_empty
+      rows.push (Row.new "No open editors")
+      ids.push None
+    if let Some(_ifb39) = self.shell.dock.sections.find (fn (s) = s.0 == Tab.OpenEditors)
+      mut s = _ifb39
+      _cl40 = rows.length
+      s.2 = trunc_i32 (if (_cl40 < 1) == true then 1 else (if (_cl40 > 10) == true then 10 else _cl40))
+    mut changed = ((ids != self.shell.open_editor_ids) or (rows.length != self.shell.open_editors.rows.length)) or ((rows.zip self.shell.open_editors.rows).any (fn (_cp0) = ((_cp0.0.text != _cp0.1.text) or (_cp0.0.icon != _cp0.1.icon)) or (_cp0.0.bold != _cp0.1.bold)))
+    if (changed and true)
+      self.shell.open_editors.set_rows rows
+      self.shell.open_editor_ids = ids
+    if let Some(_ifb41) = sel
+      mut s = _ifb41
+      if (self.shell.focus != (Focus.View Tab.OpenEditors)) and (self.shell.open_editors.selected != s)
+        self.shell.open_editors.select s
+
+  ## Bring an Open Editors row's editor to the front.
+  def open_editor_show inout self i:i64 focus:bool -> ()
+    _le42 = self.shell.open_editor_ids.get i
+    if not (((_le42.is_some) and ((_le42.unwrap).is_some)))
+      return ()
+    mut id = ((_le42.unwrap).unwrap)
+    self.activate_pane id
+    if not focus
+      self.shell.focus = Focus.View Tab.OpenEditors
+
+  def open_editor_close inout self i:i64 -> ()
+    _le43 = self.shell.open_editor_ids.get i
+    if not (((_le43.is_some) and ((_le43.unwrap).is_some)))
+      return ()
+    mut id = ((_le43.unwrap).unwrap)
+    self.tab_target = Some id
+    self.run_command "tab.close"
+
+  pub def open_editors_key inout self k:KeyEvent -> ()
+    if k.is Key.Delete Mods.NONE
+      mut i = self.shell.open_editors.selected
+      self.open_editor_close i
+      return ()
+    _m44 = self.shell.open_editors.key k
+    match _m44
+      ListOut.Selected(i) ->
+        mut i = i
+        self.open_editor_show i false
+      ListOut.Activated(i) ->
+        mut i = i
+        self.open_editor_show i true
+      _ ->
+        ()
+
+  ## A click in Open Editors: its × (or ●) closes, elsewhere shows.
+  pub def open_editors_mouse inout self m:MouseEvent -> ()
+    mut l = self.shell.open_editors
+    _mx45 = m.pos.y - l.area.y
+    _mx46 = 0
+    mut row = l.scroll + (trunc_i64 (if (_mx45 > _mx46) == true then _mx45 else _mx46))
+    mut indent = (l.rows.get row).map_or 0 (fn (r) = (trunc_i32 r.indent) * 2)
+    _ms47 = m.kind
+    mut _mm49 = false
+    if not _mm49
+      match _ms47
+        MouseKind.Down(_vp50) ->
+          if (_vp50 == Button.Left)
+            _mm49 = true
+        _ -> ()
+    mut on_mark = (_mm49 and (m.pos.x <= ((l.area.x + 2) + indent))) and ((self.shell.open_editor_ids.get row).is_some_and (fn (i) = i.is_some))
+    if (on_mark and true)
+      self.open_editor_close row
+      return ()
+    _m51 = self.shell.open_editors.mouse m
+    match _m51
+      ListOut.Selected(i) ->
+        mut i = i
+        self.open_editor_show i false
+      ListOut.Activated(i) ->
+        mut i = i
+        self.open_editor_show i true
+      _ ->
+        ()
+
+
+impl Workbench
+  ## The terminal whose tab `id` shares (itself when it has its own).
+  pub def term_lead self id:u32 -> u32
+    (self.term_split.get id) ?? id
+
+  ## The splits beside a tab's terminal, in the order they were made.
+  pub def term_members self lead:u32 -> Array[u32]
+    mut v: Array[u32] = (self.term_split.filter (fn (_cp0) = _cp0.1 == lead)).map (fn (_cp0) = _cp0.0)
+    v.sort
+    v
+
+  ## Each split terminal's (tab's terminal, place, how many share it),
+  ## the tab's own terminal included.
+  pub def term_split_places self -> Dict[u32, (u32, i64, i64)]
+    mut out: Dict[u32, (u32, i64, i64)] = Dict {}
+    mut leads: Set[u32] = Set.new
+    for _set_el_308 in (self.term_split.values)
+      _ = leads.insert _set_el_308
+    for lead in leads
+      mut ms = self.term_members lead
+      mut n = ms.length + 1
+      out.insert lead (lead, 0, n)
+      for _for52 in ms.enumerate
+        mut k = _for52.0
+        mut m = _for52.1
+        out.insert m (lead, k + 1, n)
+    out
+
+  ## Closed terminals leave their groups; a group whose tab's terminal
+  ## closed is led by its next one (which takes the tab).
+  pub def tidy_term_splits inout self alive:Set[u32] -> ()
+    self.term_split.retain (fn (m, _) = alive.contains m)
+    mut gone: Set[u32] = Set.new
+    for _set_el_323 in (self.term_split.values.filter (fn (l) = not (alive.contains l)))
+      _ = gone.insert _set_el_323
+    for lead in gone
+      mut ms = self.term_members lead
+      mut new = ms.remove 0
+      self.term_split.remove new
+      for m in ms
+        self.term_split.insert m new
+      if (self.shell.dock.bottom.current == (Some (Tab.Pane lead))) or self.shell.dock.bottom.current.is_none
+        self.shell.dock.add Side.Bottom (Tab.Pane new)
+
+  ## Terminal > Split Terminal: another terminal beside the one in the
+  ## panel (sharing its tab); a new one when there's none there.
+  pub def split_terminal inout self -> ()
+    _mv57 = do
+      _ms53 = self.shell.dock.bottom.current
+      mut _mf54 = false
+      mut _mres55 = None
+      if not _mf54
+        match _ms53
+          Some(_vp56) ->
+            match _vp56
+              Tab.Pane(id) ->
+                if (self.windows.any (fn (w) = (w.win.id == id) and w.term.is_some))
+                  _mf54 = true
+                  _mres55 = Some (Some (self.term_lead id))
+              _ -> ()
+          _ -> ()
+      if not _mf54
+        _mf54 = true
+        _mres55 = Some ((self.windows.rev.find (fn (w) = w.term.is_some and (w.dock == (Some Side.Bottom)))).map (fn (w) = self.term_lead w.win.id))
+      _mres55.unwrap
+    mut lead = _mv57
+    self.new_terminal []
+    _le58 = self.windows.last.map (fn (w) = w.win.id)
+    if _le58.is_none
+      return ()
+    mut id = (_le58.unwrap)
+    if let Some(_ifb59) = lead
+      mut lead = _ifb59
+      self.term_split.insert id lead
+    self.layout_dock
+    self.shell.dock.show (Tab.Pane (lead ?? id))
+    self.activate_pane id
+    self.layout_dock
+
+  ## The keys to the next (or previous) terminal in the group shown.
+  pub def focus_term_split inout self by:i64 -> ()
+    _le60 = self.shell.dock.bottom.current
+    mut lead_opt = None
+    mut _lem61 = false
+    if not _lem61
+      match _le60
+        Some(_vp62) ->
+          match _vp62
+            Tab.Pane(lead) ->
+              _lem61 = true
+              lead_opt = Some lead
+            _ -> ()
+        _ -> ()
+    if not _lem61
+      return ()
+    mut lead = lead_opt.unwrap
+    mut all = [lead]
+    all.extend (self.term_members lead)
+    mut now = self.windows.last.map (fn (w) = w.win.id)
+    mut at = trunc_i64 ((all.position (fn (id) = (Some id) == now)) ?? 0)
+    mut to = trunc_i64 ((((at + by) % (trunc_i64 all.length)) + (trunc_i64 all.length)) % (trunc_i64 all.length))
+    self.activate_pane all[to]
+
+

@@ -1,0 +1,1261 @@
+## Auto-ported from terminal.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import ffi
+import string
+import fs
+import env
+import path
+import libc
+import sync
+import process
+import regex
+import pty
+import ghostty_vt
+import turbine_text.unicode
+from ghostty_vt import Format
+from ghostty_vt import Formatter
+from ghostty_vt import FormatterOptions
+from ghostty_vt import CellIterator
+from ghostty_vt import CursorVisualStyle
+from ghostty_vt import RenderState
+from ghostty_vt import RowIterator
+from ghostty_vt import CellWide
+from ghostty_vt import RowSemanticPrompt
+from ghostty_vt import Screen
+from ghostty_vt import Behavior
+from ghostty_vt import Behaviors
+from ghostty_vt import DragEvent
+from ghostty_vt import Geometry
+from ghostty_vt import Gesture
+from ghostty_vt import PressEvent
+from ghostty_vt import ReleaseEvent
+from ghostty_vt import Selection
+from ghostty_vt import RgbColor
+from ghostty_vt import Underline
+from ghostty_vt import Mode
+from ghostty_vt import TerminalOptions as Options
+from ghostty_vt import Point
+from ghostty_vt import PointCoordinate
+from ghostty_vt import PointSpace
+from ghostty_vt import ScrollViewport
+from ghostty_vt import Terminal as VtTerminal
+from pty import native_pty_system
+from pty import Child
+from pty import CommandBuilder
+from pty import MasterPty
+from pty import PtySize
+from turbine_text.compat import _ben_fmt_hex, _ben_trim_end_matches, _ben_utf8_chars
+
+def _bytes_to_str bs:Array[u8] -> String
+  n = bs.length
+  if n == 0
+    return ""
+  unsafe
+    p = ffi.alloc n
+    if p == 0
+      return ""
+    mut i: i64 = 0
+    while i < n
+      ffi.write_u8 p i (bs[i] as i64)
+      i += 1
+    s = ffi.read_bytes p n
+    ffi.free p
+    s
+
+def _str_to_bytes s:String -> Array[u8]
+  mut out: Array[u8] = []
+  mut i: i64 = 0
+  while i < s.length
+    out.push (trunc_u8 (str_byte_at s i))
+    i += 1
+  out
+
+def _first_cp s:String -> i64
+  if s.is_empty
+    return 0
+  b0 = str_byte_at s 0
+  if b0 >= 240 and s.length >= 4
+    return ((b0 & 7) << 18) | (((str_byte_at s 1) & 63) << 12) | (((str_byte_at s 2) & 63) << 6) | ((str_byte_at s 3) & 63)
+  elif b0 >= 224 and s.length >= 3
+    return ((b0 & 15) << 12) | (((str_byte_at s 1) & 63) << 6) | ((str_byte_at s 2) & 63)
+  elif b0 >= 192 and s.length >= 2
+    return ((b0 & 31) << 6) | ((str_byte_at s 1) & 63)
+  b0
+
+def _gvt_track_sym name:String -> i64
+  unsafe
+    mut h = ffi.dlopen "/home/ben/src/benos/out/lib/libghostty-vt.so"
+    if h == 0
+      h = ffi.dlopen "/home/ben/.local/lib/libghostty-vt.so"
+    if h == 0
+      h = ffi.dlopen "libghostty-vt.so"
+    if h == 0
+      return 0
+    ffi.dlsym h name
+
+def _pt_pack pt:Point -> (i64, i64, i64)
+  mut tag: i64 = 0
+  mut cx: i64 = 0
+  mut cy: i64 = 0
+  match pt
+    Point.Active(c) ->
+      tag = 0
+      cx = c.x
+      cy = c.y
+    Point.Viewport(c) ->
+      tag = 1
+      cx = c.x
+      cy = c.y
+    Point.Screen(c) ->
+      tag = 2
+      cx = c.x
+      cy = c.y
+    Point.History(c) ->
+      tag = 3
+      cx = c.x
+      cy = c.y
+    _ -> ()
+  q1 = (cx & 65535) | ((cy & 4294967295) << 32)
+  (tag, q1, 0)
+
+struct TrackedGridRef
+  handle: i64
+
+impl TrackedGridRef
+  def track term:VtTerminal pt:Point -> Result[TrackedGridRef, String]
+    fn_tr = _gvt_track_sym "ghostty_terminal_grid_ref_track"
+    if term.handle == 0 or fn_tr == 0
+      return Err "grid_ref_track unavailable"
+    (p0, p1, p2) = _pt_pack pt
+    mut rc: i64 = -1
+    mut h: i64 = 0
+    unsafe
+      ob = ffi.alloc 8
+      if ob != 0
+        ffi.write_i64 ob 0 0
+        rc = libc.c_i32 (ffi.call9 fn_tr term.handle ob 0 0 0 0 p0 p1 p2)
+        h = ffi.read_i64 ob 0
+        ffi.free ob
+    if rc != 0 or h == 0
+      return Err "track_grid_ref failed ($rc)"
+    Ok (TrackedGridRef { handle: h })
+
+  def point self space:PointSpace -> Result[Option[PointCoordinate], String]
+    fn_pt = _gvt_track_sym "ghostty_tracked_grid_ref_point"
+    if self.handle == 0 or fn_pt == 0
+      return Err "tracked_grid_ref_point unavailable"
+    mut rc: i64 = -1
+    mut pc = PointCoordinate { x: 0, y: 0 }
+    unsafe
+      ob = ffi.alloc 8
+      if ob != 0
+        ffi.memset ob 0 8
+        rc = libc.c_i32 (ffi.call3 fn_pt self.handle space.to_c ob)
+        if rc == 0
+          pc = PointCoordinate { x: ffi.read_u16 ob 0, y: ffi.read_u32 ob 4 }
+        ffi.free ob
+    if rc == -4 or rc == -2
+      return Ok None
+    if rc != 0
+      return Err "tracked_grid_ref_point failed ($rc)"
+    Ok (Some pc)
+
+pub type Rgb = (u8, u8, u8)
+## How one cell is drawn. `None` colours mean "the terminal's default",
+## which the view takes from the colour scheme.
+@derive(Debug, Default, Eq)
+pub struct CellStyle
+  fg: Option[Rgb]
+  bg: Option[Rgb]
+  bold: bool
+  italic: bool
+  underline: bool
+  inverse: bool
+  faint: bool
+  ## Inside the mouse selection.
+  selected: bool
+  ## A find's match (1), the current one (2).
+  found: u8
+
+impl CellStyle
+  pub def default -> CellStyle
+    CellStyle
+      fg: None
+      bg: None
+      bold: false
+      italic: false
+      underline: false
+      inverse: false
+      faint: false
+      selected: false
+      found: 0
+  pub def default_val -> CellStyle = CellStyle.default
+
+## A command the shell marked (OSC 133): where its prompt is in the
+## scrollback (row 0 the oldest), and how it ended (None: running, or the
+## shell didn't say).
+@derive(Debug, Eq)
+pub struct Mark
+  row: i64
+  exit: Option[i32]
+  finished: bool
+
+## A find's match: its row in the scrollback (0 the oldest) and columns.
+@derive(Debug, Eq)
+pub struct Found
+  row: i64
+  x0: u16
+  x1: u16
+
+struct MarkRef
+  at: TrackedGridRef
+  exit: Option[i32]
+  finished: bool
+
+## A mouse action on the terminal, in cells.
+@derive(Debug, Eq)
+pub enum MouseAct
+  ## Button 1 left, 2 right, 3 middle.
+  Press(u8)
+  Release(u8)
+  ## Pointer moved (with or without buttons held).
+  Motion
+  Wheel(up: bool)
+
+## What a mouse action did.
+@derive(Debug, Eq)
+pub enum MouseOutcome
+  ## Sent to the program (it asked for mouse reports).
+  Reported
+  ## Started, extended or finished a selection.
+  Selection
+  ## Scrolled the scrollback (or sent arrows to a full-screen program).
+  Scrolled
+  ## Middle click: the host should paste its clipboard.
+  PasteRequest
+  Ignored
+
+## Cells are given to the engine as 8×16 "pixels", so pixel-based mouse
+## reports and click-distance thresholds still make sense on a cell grid.
+const CW: u32 = 8
+const CH: u32 = 16
+@derive(Debug, Eq)
+pub enum CursorShape
+  Block
+  Bar
+  Underline
+  Hollow
+
+## A key for the terminal, already split into what the encoder needs.
+@derive(Debug)
+pub struct KeyInput
+  key: ghostty_vt.Key
+  mods: ghostty_vt.Mods
+  ## The character the key types (None for Ctrl chords and special keys).
+  text: Option[String]
+  ## The key's character without Shift (US layout), for the kitty protocol.
+  unshifted: Option[String]
+
+## What to run in the terminal.
+@derive(Debug, Default)
+pub struct Spawn
+  ## Program and arguments; empty = the user's shell.
+  argv: Array[String]
+  cwd: Option[Path]
+  env: Array[(String, String)]
+  ## `argv` is a shell (a profile's): Turbine's shell integration too.
+  shell: bool
+
+impl Spawn
+  pub def default -> Spawn
+    Spawn
+      argv: []
+      cwd: None
+      env: []
+      shell: false
+  pub def default_val -> Spawn = Spawn.default
+
+## The 16 colours as a DOS text screen shows them (CGA/VGA), so programs
+## in the terminal look like they're running on the same machine as the IDE.
+pub const VGA_PALETTE: Array[Rgb] = [(0x00, 0x00, 0x00), (0xAA, 0x00, 0x00), (0x00, 0xAA, 0x00), (0xAA, 0x55, 0x00), (0x00, 0x00, 0xAA), (0xAA, 0x00, 0xAA), (0x00, 0xAA, 0xAA), (0xAA, 0xAA, 0xAA), (0x55, 0x55, 0x55), (0xFF, 0x55, 0x55), (0x55, 0xFF, 0x55), (0xFF, 0xFF, 0x55), (0x55, 0x55, 0xFF), (0xFF, 0x55, 0xFF), (0x55, 0xFF, 0xFF), (0xFF, 0xFF, 0xFF)]
+pub struct Terminal
+  term: VtTerminal
+  rs: RenderState
+  rows_it: RowIterator
+  cells_it: CellIterator
+  key_enc: ghostty_vt.KeyEncoder
+  key_ev: ghostty_vt.KeyEvent
+  mouse_enc: ghostty_vt.MouseEncoder
+  mouse_ev: ghostty_vt.MouseEvent
+  gesture: Gesture
+  press: PressEvent
+  release: ReleaseEvent
+  drag: DragEvent
+  t0: i64
+  ## Buttons held (bit 1 left, 2 right, 3 middle).
+  buttons: u8
+  selecting: bool
+  ## Where the selection started (col, row), to know the drag direction.
+  press_at: (u16, u32)
+  last_motion: Array[u8]
+  selected: String
+  ## What the engine wants written back to the program (query replies).
+  outbox: Array[u8]
+  master: MasterPty
+  child: Child
+  rx: Channel[Array[u8]]
+  cols: u16
+  rows: u16
+  exit: Option[String]
+  ## Engine replies are flushed after each pump; this is set when the
+  ## screen changed since the last render.
+  changed: bool
+  ## The shell's command marks (OSC 133), oldest first.
+  mark_refs: Array[MarkRef]
+  ## Output held back: an OSC 133 sequence not yet ended.
+  carry: Array[u8]
+  ## A find's matches, and which is current.
+  found_matches: Array[Found]
+  found_cur: Option[i64]
+
+## A row's text without its escape sequences.
+def strip_vt s:String -> String
+  mut out = ""
+  mut it = (_ben_utf8_chars s).peekable
+  while let Some(c) = it.next
+    if c == "\x1b"
+      if it.peek == (Some "[")
+        it.next
+        for d in it.by_ref
+          _db = if d.is_empty then 0 else str_byte_at d 0
+          if ((_db >= 65) and (_db <= 90)) or ((_db >= 97) and (_db <= 122))
+            break
+      else
+        it.next
+    else
+      out += c
+  out
+
+def rgb c:RgbColor -> Rgb
+  (c.r, c.g, c.b)
+
+def err e:String -> String
+  "$e"
+
+## The user's shell.
+pub def default_shell -> Array[String]
+  if (false and true)
+    _opt0 = env.var "COMSPEC"
+    mut comspec = _opt0 ?? "cmd.exe"
+    return [comspec]
+  if let Some(_ifb1) = login_shell
+    mut sh = _ifb1
+    return [sh, "-l"]
+  _opt2 = (env.var "SHELL").ok.filter (fn (s:String) = not s.is_empty)
+  [_opt2 ?? "/bin/sh"]
+
+## The shell started with Turbine's integration (OSC 133 marks): bash with
+## its own init file (reading the user's first, as a login shell would),
+## zsh through a ZDOTDIR of Turbine's (reading the user's files). fish 4+
+## and bensh mark their prompts themselves; others are left as they are.
+## TURBINE_SHELL_INTEGRATION=0 turns it off.
+pub def shell_integration argv:Array[String] -> (Array[String], Array[(String, String)])
+  if false or ((env.var "TURBINE_SHELL_INTEGRATION").is_ok_and (fn (v) = v == "0"))
+    return (argv, [])
+  mut name = ((Path argv[0]).file_name) ?? ""
+  mut login = (argv.skip 1).any (fn (a) = (a == "-l") or (a == "--login"))
+  _le3 = integration_dir
+  if _le3.is_none
+    return (argv, [])
+  mut dir = (_le3.unwrap)
+  match name
+    "bash" ->
+      mut f = dir.join "bash-init.sh"
+      if (write_if_changed f @embed_str("../shell/bash-init.sh")).is_err
+        return (argv, [])
+      ([argv[0], "--init-file", "${f.display}", "-i"], [("TURBINE_LOGIN", if (login) == true then "1" else "0")])
+    "zsh" ->
+      mut z = dir.join "zsh"
+      fs.mkdir_p z.raw
+      mut ok = (write_if_changed (z.join ".zshrc") @embed_str("../shell/zshrc.zsh")).is_ok
+      for f in [".zshenv", ".zprofile", ".zlogin"]
+        mut wf = (write_if_changed (z.join f) (@embed_str("../shell/zfile.zsh").replace "__FILE__" f)).is_ok
+        ok = ok and wf
+      if not ok
+        return (argv, [])
+      mut user = (((env.var "ZDOTDIR").ok.filter (fn (d:String) = not d.is_empty)).or_else (fn () = (env.var "HOME").ok)) ?? ""
+      (argv, [("ZDOTDIR", "${z.display}"), ("TURBINE_USER_ZDOTDIR", user)])
+    _ ->
+      (argv, [])
+
+## Where the integration's scripts are written (private to the user).
+def integration_dir -> Option[Path]
+  _opt4 = (env.get "XDG_RUNTIME_DIR").map (fn (_p) = Path _p)
+  mut base = if (_opt4.is_some) == true then _opt4.unwrap else (env.temp_dir ())
+  mut d = base.join "turbine-shell-${libc.getuid}"
+  (fs.mkdir_p d.raw).ok?
+  (d.chmod 0o700).ok?
+  Some d
+
+def write_if_changed p:Path text:String -> Result[(), String]
+  if (fs.read_text p.raw).is_ok_and (fn (t) = t == text)
+    return Ok ()
+  fs.write_text p.raw text
+
+def login_shell -> Option[String]
+  mut sh = ""
+  unsafe
+    h = ffi.dlopen ""
+    fn_pw = ffi.dlsym h "getpwuid"
+    if fn_pw != 0
+      pw = ffi.call1 fn_pw libc.getuid
+      if pw != 0
+        sp = ffi.read_i64 pw 40
+        if sp != 0
+          sh = ffi.read_cstr sp
+  if (not sh.is_empty) and ((Path sh).exists)
+    return Some sh
+  None
+
+impl Terminal
+  pub def spawn spawn:Spawn cols:u16 rows:u16 -> Result[Terminal, String]
+    _mx7 = 2
+    mut cols = if (cols > _mx7) == true then cols else _mx7
+    _mx8 = 1
+    mut rows = if (rows > _mx8) == true then rows else _mx8
+    mut term = ((VtTerminal.new (Options { cols: cols, rows: rows, max_scrollback: (10000 * 160) * 10 })).map_err err)?
+    ((term.resize cols rows 8 16).map_err err)?
+    mut outbox: Array[u8] = []
+    ((term.on_pty_write (fn (_t, data) = outbox.extend_from_slice data)))?
+    ((term.on_xtversion (fn (_t) = Some ("Turbine " + (env.get "CARGO_PKG_VERSION" ?? "0.1.0")))))?
+    mut osc = ""
+    for _for9 in VGA_PALETTE.enumerate
+      mut i = _for9.0
+      mut r = (_for9.1).0
+      mut g = (_for9.1).1
+      mut b = (_for9.1).2
+      osc += "\x1b]4;$i;rgb:${_ben_fmt_hex (r as i64) 2 false}/${_ben_fmt_hex (g as i64) 2 false}/${_ben_fmt_hex (b as i64) 2 false}\x1b\\"
+    term.vt_write_str osc
+    mut pty = native_pty_system
+    mut pair = (pty.openpty (PtySize { rows: rows, cols: cols, pixel_width: cols * 8, pixel_height: rows * 16 }))?
+    mut master = pair.0
+    mut slave = pair.1
+    _ifv10 = do
+      if spawn.argv.is_empty
+        shell_integration default_shell
+      elif spawn.shell
+        shell_integration spawn.argv
+      else
+        (spawn.argv, [])
+    mut (argv, extra) = _ifv10
+    mut cmd = CommandBuilder.new argv[0]
+    cmd.args argv[1:]
+    for _for11 in extra
+      mut k = _for11.0
+      mut v = _for11.1
+      cmd.env k v
+    cmd.env "TERM" "xterm-256color"
+    cmd.env "COLORTERM" "truecolor"
+    cmd.env "TERM_PROGRAM" "turbine"
+    cmd.env "TERM_PROGRAM_VERSION" (env.get "CARGO_PKG_VERSION" ?? "0.1.0")
+    for _for12 in spawn.env
+      mut k = _for12.0
+      mut v = _for12.1
+      cmd.env k v
+    if let Some(_ifb13) = spawn.cwd.or_else (fn () = env.current_dir.ok)
+      mut d = _ifb13
+      cmd.cwd d.raw
+    # Note: pty.SlavePty.spawn_command forwards argv/cwd via process env; temporarily apply cmd.env around fork
+    mut saved_env: Array[(String, Option[String])] = []
+    for ei in 0..cmd.env_keys.length
+      mut ek = cmd.env_keys[ei]
+      mut ev_v = cmd.env_vals[ei]
+      saved_env.push (ek, env.get ek)
+      env.set_var ek ev_v
+    mut spawn_res = slave.spawn_command cmd
+    mut ri = saved_env.length - 1
+    while ri >= 0
+      mut sk = saved_env[ri].0
+      mut sv = saved_env[ri].1
+      match sv
+        Some(oldv) -> env.set_var sk oldv
+        None -> env.remove_var sk
+      ri -= 1
+    mut child = spawn_res?
+    # Note: pty.SlavePty.spawn_command opens its own fresh PTY pair inside child.inner; close unused openpty fds and use child.inner.master_fd
+    if pair.0.fd >= 0 and pair.0.fd != child.inner.master_fd
+      _ = libc.close pair.0.fd
+    if pair.1.fd >= 0
+      _ = libc.close pair.1.fd
+    master = MasterPty { fd: child.inner.master_fd }
+    _ = master.resize (PtySize { rows: rows as i64, cols: cols as i64, pixel_width: (cols as i64) * 8, pixel_height: (rows as i64) * 16 })
+    master_fd = child.inner.master_fd
+    _ch14 = make_chan[Array[u8]] 0
+    _call18 = (sync.ThreadBuilder.new.name "turbine-pty").spawn fn ()
+      mut buf: i64 = 0
+      unsafe
+        buf = ffi.alloc 65536
+      if buf != 0
+        while true
+          pfd = libc.poll_one master_fd (libc.POLLIN) 20
+          mut n: i64 = 0
+          unsafe
+            n = libc.read master_fd buf 65536
+          if n == 0
+            _ = _ch14.send []
+            break
+          if n < 0
+            e = libc.errno
+            if e == 11 or e == 4
+              if (pfd.revents & (libc.POLLHUP | libc.POLLERR | libc.POLLNVAL)) != 0
+                _ = _ch14.send []
+                break
+              continue
+            _ = _ch14.send []
+            break
+          mut chunk: Array[u8] = []
+          unsafe
+            chunk = libc.ptr_to_bytes buf n
+          if (_ch14.send chunk).is_err
+            break
+        unsafe
+          ffi.free buf
+      ()
+    _call18?
+    _blk19 = do
+      mut p = PressEvent.new?
+      p = (p.set_repeat_interval 500)?
+      mut b = ((Behaviors.new.with_single_click_behavior Behavior.Cell).with_double_click_behavior Behavior.Word).with_triple_click_behavior Behavior.Line
+      p = (p.set_behaviors b)?
+      p
+    Ok (Terminal { term: term, rs: RenderState.new?, rows_it: RowIterator.new?, cells_it: CellIterator.new?, key_enc: ghostty_vt.KeyEncoder.new?, key_ev: ghostty_vt.KeyEvent.new?, mouse_enc: ghostty_vt.MouseEncoder.new?, mouse_ev: ghostty_vt.MouseEvent.new?, gesture: Gesture.new?, press: _blk19, release: ReleaseEvent.new?, drag: DragEvent.new?, t0: os_monotonic_ms (), buttons: 0, selecting: false, press_at: (0, 0), last_motion: [], selected: "", outbox: outbox, master: master, child: child, rx: _ch14, cols: cols, rows: rows, exit: None, changed: true, mark_refs: [], carry: [], found_matches: [], found_cur: None })
+
+  pub def size self -> (u16, u16)
+    (self.cols, self.rows)
+
+  ## Feed everything the program wrote. Returns true if the screen changed.
+  pub def pump inout self -> bool
+    mut got = false
+    while true
+      match self.rx.try_recv
+        None -> break
+        Some(bytes) ->
+          if bytes.is_empty
+            if self.exit.is_none
+              mut status = self.child.try_wait.ok.flatten
+              mut msg = "closed"
+              if let Some(s) = status
+                if s.exited and s.code == 0
+                  msg = "exited"
+                else
+                  msg = "exited with code ${s.code}"
+              self.term.vt_write_str "\r\n\x1b[0;7m[process $msg]\x1b[0m"
+              self.exit = Some msg
+              got = true
+            break
+          else
+            self.feed bytes
+            got = true
+    self.flush_outbox
+    if got
+      self.changed = true
+    got
+
+  ## Output to the engine, the shell's OSC 133 marks noted as they pass:
+  ## A (a prompt starts: a command's mark, where the cursor is), D;code
+  ## (the command ended).
+  def feed inout self bytes:Array[u8] -> ()
+    mut buf = self.carry
+    buf.extend_from_slice bytes
+    mut i = 0
+    mut pat: Array[u8] = [27, 93, 49, 51, 51, 59]
+    while let Some(at) = (find buf[i:] pat).map (fn (p) = p + i)
+      mut body = at + pat.length
+      _le29 = (buf[body:].position (fn (b) = (b == 0x07) or (b == 0x1b))).map (fn (p) = (body + p, if (buf[body + p] == 0x07) == true then 1 else 2))
+      if _le29.is_none
+        self.term.vt_write buf[i:at]
+        self.carry = buf[at:].to_vec
+        if self.carry.length > 4096
+          self.term.vt_write self.carry
+        return ()
+      mut r_end = ((_le29.unwrap)).0
+      mut term_len = ((_le29.unwrap)).1
+      if (term_len == 2) and ((r_end + 1) >= buf.length)
+        self.term.vt_write buf[i:at]
+        self.carry = buf[at:].to_vec
+        return ()
+      mut stop = r_end + term_len
+      self.term.vt_write buf[i:stop]
+      mut params: Array[u8] = buf[body:r_end]
+      self.osc133 (_bytes_to_str params)
+      i = stop
+    mut START: Array[u8] = [27, 93, 49, 51, 51, 59]
+    mut rest: Array[u8] = buf[i:]
+    _mn30 = START.length
+    _mn31 = rest.length + 1
+    mut max_keep = if (_mn30 < _mn31) == true then _mn30 else _mn31
+    mut keep = ((1..max_keep).rev.find (fn (n) = rest.ends_with START[0:n])) ?? 0
+    mut split_at = rest.length - keep
+    self.term.vt_write rest[0:split_at]
+    self.carry = rest[split_at:rest.length].to_vec
+
+  def osc133 inout self params:String -> ()
+    mut it = params.split ";"
+    _m32 = it.next
+    if (_m32.is_some) and ((_m32.unwrap) == "A")
+      mut (x, y) = (self.term.cursor_x ?? 0, trunc_u32 (self.term.cursor_y ?? 0))
+      _le34 = TrackedGridRef.track self.term (Point.Active (PointCoordinate { x: x, y: y }))
+      if _le34.is_err
+        return ()
+      mut at = (_le34.unwrap)
+      mut row = (at.point PointSpace.Screen).ok.flatten.map (fn (p) = trunc_i64 p.y)
+      _ifl35 = (row, self.mark_refs.last)
+      if ((_ifl35.0.is_some) and (_ifl35.1.is_some))
+        mut row = (_ifl35.0.unwrap)
+        mut last = (_ifl35.1.unwrap)
+        if ((last.at.point PointSpace.Screen).ok.flatten.map (fn (p) = trunc_i64 p.y)) == (Some row)
+          self.mark_refs.pop_opt
+      self.mark_refs.push (MarkRef { at: at, exit: None, finished: false })
+    elif (_m32.is_some) and ((_m32.unwrap) == "D")
+      mut mi = self.mark_refs.length - 1
+      while mi >= 0
+        mut mk = self.mark_refs[mi]
+        if not mk.finished
+          mk.finished = true
+          _call38 = it.next.and_then fn (c)
+            _prs37 = c.trim.parse[i64]
+            if _prs37.is_some then Some (trunc_i32 _prs37.unwrap) else None
+          mk.exit = _call38
+          self.mark_refs[mi] = mk
+          break
+        mi -= 1
+
+  ## The shell's command marks still in the scrollback, oldest first.
+  pub def marks self -> Array[Mark]
+    _call39 = self.mark_refs.filter_map fn (m:MarkRef)
+      mut row = trunc_i64 ((m.at.point PointSpace.Screen).ok.flatten?).y
+      Some (Mark { row: row, exit: m.exit, finished: m.finished })
+    _call39
+
+  ## Whether a row (0 the oldest) is a prompt's, as the shell marked it.
+  pub def is_prompt_row self row:i64 -> bool
+    (((self.term.grid_ref (Point.Screen (PointCoordinate { x: 0, y: trunc_u32 row }))).ok.and_then (fn (g) = g.row.ok)).and_then (fn (r) = r.semantic_prompt.ok)).is_some_and (fn (p) = p != RowSemanticPrompt.None)
+
+  ## Every row of the scrollback and screen as text (one line a row).
+  pub def all_text self -> Array[String]
+    mut opts = ((FormatterOptions.new.with_format Format.Plain).with_trim false).with_unwrap false
+    _le40 = Formatter.new self.term opts
+    if _le40.is_err
+      return []
+    mut f = (_le40.unwrap)
+    mut text = ((f.format_alloc None).map (fn (b) = _bytes_to_str b)) ?? ""
+    (text.split "\n").map (fn (l) = _ben_trim_end_matches l "\r")
+
+  ## The scrollback and screen with their colours (VT sequences), for
+  ## showing again after a restart: at most `max` rows, the newest; empty
+  ## rows at the end dropped.
+  pub def history self max:i64 -> String
+    mut opts = ((FormatterOptions.new.with_format Format.Vt).with_trim true).with_unwrap false
+    _le41 = Formatter.new self.term opts
+    if _le41.is_err
+      return ""
+    mut f = (_le41.unwrap)
+    mut text = ((f.format_alloc None).map (fn (b) = _bytes_to_str b)) ?? ""
+    mut rows: Array[String] = text.split "\n"
+    while rows.last.is_some_and (fn (r:String) = (strip_vt r).trim.is_empty)
+      rows.pop_opt
+    _ss42 = rows.length
+    mut r_from = if (_ss42 > max) == true then (_ss42 - max) else 0
+    rows[r_from:].join "\n"
+
+  ## Earlier output shown again (a restart's), before the program's own.
+  pub def replay inout self vt:String -> ()
+    mut vt = (vt.replace "\r\n" "\n").replace "\n" "\r\n"
+    self.term.vt_write_str vt
+    mut rs_seq: Array[u8] = [27, 91, 48, 109, 13, 10, 27, 91, 50, 109, 45, 45, 32, 114, 101, 115, 116, 111, 114, 101, 100, 32, 45, 45, 27, 91, 48, 109, 13, 10]
+    self.term.vt_write rs_seq
+    self.changed = true
+
+  ## The program's process id.
+  pub def pid self -> Option[u32]
+    self.child.process_id.map (fn (p) = trunc_u32 p)
+
+  ## Find `re` in the scrollback and screen: every match, and the one
+  ## nearest the bottom made current (and shown).
+  pub def find inout self re:Option[regex.Regex] -> i64
+    self.found_matches.clear
+    self.found_cur = None
+    self.changed = true
+    _le43 = re
+    if _le43.is_none
+      return 0
+    mut re = (_le43.unwrap)
+    for _for44 in self.all_text.enumerate
+      mut row = _for44.0
+      mut line = _for44.1
+      for m in (re.find_iter line).filter (fn (m) = not m.is_empty)
+        _ca45 = do
+          mut b: i64 = m.start
+          trunc_u16 (turbine_text.unicode.str_width line[:b])
+        _ca46 = do
+          mut b: i64 = m.r_end
+          trunc_u16 (turbine_text.unicode.str_width line[:b])
+        self.found_matches.push (Found { row: row, x0: _ca45, x1: _ca46 })
+        if self.found_matches.length >= 5000
+          break
+    if not self.found_matches.is_empty
+      self.found_cur = Some (self.found_matches.length - 1)
+      self.show_found
+    self.found_matches.length
+
+  ## The next (or previous) match made current, and shown.
+  pub def find_step inout self forward:bool -> ()
+    mut n = self.found_matches.length
+    if n == 0
+      return ()
+    _mv50 = do
+      _ms47 = self.found_cur
+      mut _mf48 = false
+      mut _mres49: Option[i64] = None
+      if not _mf48
+        if (_ms47.is_some)
+          mut i = (_ms47.unwrap)
+          if (forward)
+            _mf48 = true
+            _mres49 = Some ((i + 1) % n)
+      if not _mf48
+        if (_ms47.is_some)
+          mut i = (_ms47.unwrap)
+          _mf48 = true
+          _mres49 = Some (((i + n) - 1) % n)
+      if not _mf48
+        if (_ms47.is_none)
+          _mf48 = true
+          _mres49 = Some (0)
+      _mres49.unwrap
+    self.found_cur = Some _mv50
+    self.show_found
+
+  ## The find's matches and which is current (0-based), for a counter.
+  pub def found self -> (i64, Option[i64])
+    (self.found_matches.length, self.found_cur)
+
+  def show_found inout self -> ()
+    _le51 = self.found_cur.and_then (fn (i) = self.found_matches.get i)
+    if _le51.is_none
+      return ()
+    mut f = (_le51.unwrap)
+    self.reveal_row f.row
+
+  ## Scroll so `row` (0 the oldest) shows, a little below the top.
+  pub def reveal_row inout self row:i64 -> ()
+    _le52 = self.scrollbar
+    if _le52.is_none
+      return ()
+    mut total = ((_le52.unwrap)).0
+    mut offset = ((_le52.unwrap)).1
+    mut len = ((_le52.unwrap)).2
+    if (row >= offset) and (row < (offset + len))
+      self.changed = true
+      return ()
+    _ss53 = len / 3
+    _mn54 = if (row > _ss53) == true then (row - _ss53) else 0
+    _mn55 = if (total > len) == true then (total - len) else 0
+    mut top = if (_mn54 < _mn55) == true then _mn54 else _mn55
+    self.scroll_to_row top
+
+  ## The previous (or next) command's prompt shown at the top. True when
+  ## there was one.
+  pub def goto_mark inout self forward:bool -> bool
+    _le56 = self.scrollbar
+    if _le56.is_none
+      return false
+    mut offset = ((_le56.unwrap)).1
+    mut rows: Array[i64] = self.marks.map (fn (m) = m.row)
+    _ifv57 = do
+      if (forward and true)
+        rows.find (fn (r) = r > offset)
+      else
+        rows.rev.find (fn (r) = r < offset)
+    mut to = _ifv57
+    _mv61 = do
+      _ms58 = to
+      mut _mf59 = false
+      mut _mres60: Option[bool] = None
+      if not _mf59
+        if (_ms58.is_some)
+          mut r = (_ms58.unwrap)
+          _mf59 = true
+          self.scroll_to_row r
+          _mres60 = Some (true)
+      if not _mf59
+        if (_ms58.is_none)
+          if (forward)
+            _mf59 = true
+            self.term.scroll_viewport ScrollViewport.Bottom
+            self.changed = true
+            _mres60 = Some (false)
+      if not _mf59
+        if (_ms58.is_none)
+          _mf59 = true
+          _mres60 = Some (false)
+      _mres60.unwrap
+    _mv61
+
+  def flush_outbox inout self -> ()
+    mut out = self.outbox
+    if not out.is_empty
+      self.write out
+
+  ## Bytes to the program.
+  pub def write inout self bytes:Array[u8] -> ()
+    if self.exit.is_some or bytes.is_empty
+      return ()
+    _ = libc.write_bytes self.master.as_raw_fd bytes
+
+  pub def exited self -> Option[String]
+    self.exit
+
+  pub def resize inout self cols:u16 rows:u16 -> ()
+    _mx62 = 2
+    mut cols = if (cols > _mx62) == true then cols else _mx62
+    _mx63 = 1
+    mut rows = if (rows > _mx63) == true then rows else _mx63
+    if (cols, rows) == (self.cols, self.rows)
+      return ()
+    self.cols = cols
+    self.rows = rows
+    self.term.resize cols rows 8 16
+    self.master.resize (PtySize { rows: rows, cols: cols, pixel_width: cols * 8, pixel_height: rows * 16 })
+    self.changed = true
+
+  ## The selected text (empty when nothing is selected).
+  pub def selected_text self -> String
+    self.selected
+
+  pub def has_selection self -> bool
+    not self.selected.is_empty
+
+  pub def clear_selection inout self -> ()
+    if not self.selected.is_empty
+      self.term.set_selection None
+      self.selected = ""
+      self.changed = true
+
+  ## Select everything (screen and scrollback).
+  pub def select_all inout self -> ()
+    _ifl64 = self.term.select_all
+    if ((_ifl64.is_ok) and ((_ifl64.unwrap).is_some))
+      mut sel = ((_ifl64.unwrap).unwrap)
+      self.term.set_selection (Some sel)
+      self.selected = format_selection self.term sel
+      self.changed = true
+
+  ## True when the program asked for mouse reports.
+  pub def wants_mouse self -> bool
+    self.term.is_mouse_tracking ?? false
+
+  ## A mouse action at cell (col, row) of the screen. Shift (or a program
+  ## that doesn't track the mouse) means the action selects text.
+  pub def mouse inout self act:MouseAct col:i32 row:i32 mods:ghostty_vt.Mods -> MouseOutcome
+    mut (cols, rows) = (trunc_i32 self.cols, trunc_i32 self.rows)
+    mut cx = trunc_u16 (if (col < 0) == true then 0 else (if (col > (cols - 1)) == true then (cols - 1) else col))
+    mut cy = trunc_u32 (if (row < 0) == true then 0 else (if (row > (rows - 1)) == true then (rows - 1) else row))
+    mut (x, y) = ((((trunc_i64 cx) as f32) * ((trunc_i64 CW) as f32)) + (((trunc_i64 CW) as f32) / 2.0), (((trunc_i64 cy) as f32) * ((trunc_i64 CH) as f32)) + (((trunc_i64 CH) as f32) / 2.0))
+    mut _mf65 = false
+    if not _mf65
+      match act
+        MouseAct.Press(b) ->
+          if ((b >= 1) and (b < 4))
+            _mf65 = true
+            self.buttons = (self.buttons | (1 << b))
+        _ -> ()
+    if not _mf65
+      match act
+        MouseAct.Release(b) ->
+          if ((b >= 1) and (b < 4))
+            _mf65 = true
+            self.buttons = (self.buttons & ~(1 << b))
+        _ -> ()
+    if not _mf65
+      _mf65 = true
+      ()
+    mut report = (self.wants_mouse and (not (mods.contains ghostty_vt.Mods.SHIFT))) and (not self.selecting)
+    _ifl66 = act
+    mut _ifm67 = false
+    if not _ifm67
+      match _ifl66
+        MouseAct.Wheel(up) ->
+          _ifm67 = true
+          if not report
+            _ms68 = self.term.active_screen
+            if (_ms68.is_ok) and ((_ms68.unwrap) == Screen.Alternate)
+              mut app = (self.term.mode Mode.DECCKM) ?? false
+              _mv72 = do
+                _ms69 = (up, app)
+                mut _mf70 = false
+                mut _mres71: Option[Array[u8]] = None
+                if not _mf70
+                  if ((_ms69.0 == true) and (_ms69.1 == false))
+                    _mf70 = true
+                    _mres71 = Some ([27, 91, 65])
+                if not _mf70
+                  if ((_ms69.0 == false) and (_ms69.1 == false))
+                    _mf70 = true
+                    _mres71 = Some ([27, 91, 66])
+                if not _mf70
+                  if ((_ms69.0 == true) and (_ms69.1 == true))
+                    _mf70 = true
+                    _mres71 = Some ([27, 79, 65])
+                if not _mf70
+                  if ((_ms69.0 == false) and (_ms69.1 == true))
+                    _mf70 = true
+                    _mres71 = Some ([27, 79, 66])
+                _mres71.unwrap
+              mut seq: Array[u8] = _mv72
+              self.write (seq + seq + seq)
+            else
+              self.scroll (if (up) == true then -3 else 3)
+            return MouseOutcome.Scrolled
+        _ -> ()
+    if (report and true)
+      (((self.mouse_enc.set_options_from_terminal self.term).set_size (ghostty_vt.MouseEncoderSize { screen_width: (trunc_u32 self.cols) * CW, screen_height: (trunc_u32 self.rows) * CH, cell_width: CW, cell_height: CH, padding_top: 0, padding_bottom: 0, padding_left: 0, padding_right: 0 })).set_any_button_pressed (self.buttons != 0)).set_track_last_cell true
+      _tmp73 = fn (b:u8)
+        match b
+          1 -> Some ghostty_vt.MouseButton.Left
+          2 -> Some ghostty_vt.MouseButton.Right
+          3 -> Some ghostty_vt.MouseButton.Middle
+          _ -> None
+      mut btn = _tmp73
+      mut held = ([1, 2, 3].find (fn (b) = (self.buttons & (1 << b)) != 0)).and_then btn
+      _mv76 = do
+        match act
+          MouseAct.Press(b) ->
+            mut b = b
+            _ca74 = do
+              mut b: u8 = b
+              match b
+                1 -> Some ghostty_vt.MouseButton.Left
+                2 -> Some ghostty_vt.MouseButton.Right
+                3 -> Some ghostty_vt.MouseButton.Middle
+                _ -> None
+            ([ghostty_vt.MouseAction.Press], _ca74)
+          MouseAct.Release(b) ->
+            mut b = b
+            _ca75 = do
+              mut b: u8 = b
+              match b
+                1 -> Some ghostty_vt.MouseButton.Left
+                2 -> Some ghostty_vt.MouseButton.Right
+                3 -> Some ghostty_vt.MouseButton.Middle
+                _ -> None
+            ([ghostty_vt.MouseAction.Release], _ca75)
+          MouseAct.Motion -> ([ghostty_vt.MouseAction.Motion], held)
+          MouseAct.Wheel(up) ->
+            mut up = up
+            ([ghostty_vt.MouseAction.Press, ghostty_vt.MouseAction.Release], Some (if (up) == true then ghostty_vt.MouseButton.Four else ghostty_vt.MouseButton.Five))
+      mut (actions, button) = _mv76
+      (self.mouse_ev.set_mods mods).set_position (ghostty_vt.MousePosition { x: x, y: y })
+      mut out = []
+      for a in actions
+        (self.mouse_ev.set_action a).set_button button
+        self.mouse_enc.encode_to_vec self.mouse_ev out
+      if act == MouseAct.Motion
+        if out == self.last_motion
+          return MouseOutcome.Reported
+        self.last_motion = out
+      else
+        self.last_motion.clear
+      self.write out
+      return MouseOutcome.Reported
+    if act == (MouseAct.Press 3)
+      return MouseOutcome.PasteRequest
+    mut point = Point.Viewport (PointCoordinate { x: cx, y: cy })
+    _mv86 = do
+      _ms77 = act
+      mut _mf78 = false
+      mut _mres79: Option[MouseOutcome] = None
+      if not _mf78
+        match _ms77
+          MouseAct.Press(_vp80) ->
+            if (_vp80 == 1)
+              _mf78 = true
+              _le81 = self.term.grid_ref point
+              if _le81.is_err
+                return MouseOutcome.Ignored
+              mut grid = (_le81.unwrap)
+              mut elapsed = (os_monotonic_ms ()) - self.t0
+              mut sel: Result[Option[Selection], String] = Err "press failed"
+              if let Ok(p0) = self.press.set_repeat_distance ((trunc_i64 CW) as f64)
+                mut p1 = p0
+                if let Ok(p2) = p1.set_time elapsed
+                  mut p3 = p2
+                  if let Ok(p4) = p3.set_position (x as f64) (y as f64)
+                    mut p5 = p4
+                    sel = p5.apply self.gesture self.term grid
+                    self.press = p5
+              self.selecting = true
+              self.press_at = (cx, cy)
+              if let Ok(_ifb82) = sel
+                mut sel = _ifb82
+                self.term.set_selection sel
+                self.selected = (sel.map (fn (s) = format_selection self.term s)) ?? ""
+              self.changed = true
+              _mres79 = Some (MouseOutcome.Selection)
+          _ -> ()
+      if not _mf78
+        if (_ms77 == MouseAct.Motion)
+          if (self.selecting)
+            _mf78 = true
+            if row < 0
+              self.term.scroll_viewport (ScrollViewport.Delta -1)
+            elif row >= rows
+              self.term.scroll_viewport (ScrollViewport.Delta 1)
+            _le83 = self.term.grid_ref point
+            if _le83.is_err
+              return MouseOutcome.Ignored
+            mut grid = (_le83.unwrap)
+            mut forward = (cy, cx) >= (self.press_at.1, self.press_at.0)
+            mut x = if (forward) == true then ((trunc_i64 ((((trunc_u32 cx) * CW) + CW) - 1)) as f32) else ((trunc_i64 ((trunc_u32 cx) * CW)) as f32)
+            mut rect = mods.contains ghostty_vt.Mods.ALT
+            mut geometry = Geometry { columns: trunc_u32 cols, cell_width: CW, padding_left: 0, screen_height: (trunc_u32 rows) * CH }
+            mut sel: Result[Option[Selection], String] = Err "drag failed"
+            if let Ok(d0) = self.drag.set_rectangle rect
+              mut d1 = d0
+              if let Ok(d2) = d1.set_position (x as f64) (y as f64)
+                mut d3 = d2
+                sel = d3.apply self.gesture self.term grid geometry
+                self.drag = d3
+            if let Ok(_ifb84) = sel
+              mut sel = _ifb84
+              self.term.set_selection sel
+              self.selected = (sel.map (fn (s) = format_selection self.term s)) ?? ""
+            self.changed = true
+            _mres79 = Some (MouseOutcome.Selection)
+      if not _mf78
+        match _ms77
+          MouseAct.Release(_vp85) ->
+            if (_vp85 == 1)
+              if (self.selecting)
+                _mf78 = true
+                mut grid = (self.term.grid_ref point).ok
+                self.release.apply self.gesture self.term grid
+                self.selecting = false
+                _mres79 = Some (MouseOutcome.Selection)
+          _ -> ()
+      if not _mf78
+        _mf78 = true
+        _mres79 = Some (MouseOutcome.Ignored)
+      _mres79.unwrap
+    _mv86
+
+  ## Encode a key the way the program asked (legacy, xterm modifyOtherKeys
+  ## or the kitty keyboard protocol) and send it.
+  pub def key inout self k:KeyInput -> ()
+    self.key_as k ghostty_vt.KeyAction.Press
+
+  ## A key pressed, repeated or let go (the kitty protocol reports all
+  ## three when the program asks; other encodings only presses).
+  pub def key_as inout self k:KeyInput action:ghostty_vt.KeyAction -> ()
+    mut consumed = ghostty_vt.Mods.empty
+    if k.text.is_some and (k.mods.contains ghostty_vt.Mods.SHIFT)
+      consumed = (consumed | ghostty_vt.Mods.SHIFT)
+    ((((self.key_ev.set_action action).set_key k.key).set_mods k.mods).set_consumed_mods consumed).set_utf8 k.text
+    if let Some(_ifb87) = k.unshifted
+      mut u = _ifb87
+      self.key_ev.set_unshifted_codepoint (_first_cp u)
+    mut out: Array[u8] = []
+    ((self.key_enc.set_options_from_terminal self.term).set_alt_esc_prefix true).encode_to_vec self.key_ev out
+    if out.is_empty and (action != ghostty_vt.KeyAction.Release)
+      if let Some(_ifb88) = k.text
+        mut t = _ifb88
+        for tb in _str_to_bytes t
+          out.push tb
+    if (not out.is_empty) and (action == ghostty_vt.KeyAction.Release)
+      self.write out
+      return ()
+    if not out.is_empty
+      self.term.scroll_viewport ScrollViewport.Bottom
+      self.clear_selection
+      self.write out
+
+  ## Paste text, bracketed when the program asked for it.
+  pub def paste inout self text:String -> ()
+    mut bracketed = (self.term.mode Mode.BRACKETED_PASTE) ?? false
+    mut data = _str_to_bytes ((text.replace "\r\n" "\r").replace "\n" "\r")
+    mut out: Array[u8] = []
+    for _pi in 0..(data.length + 16)
+      out.push 0u8
+    mut n = (ghostty_vt.paste_encode data bracketed out) ?? 0
+    out.truncate n
+    self.term.scroll_viewport ScrollViewport.Bottom
+    self.write out
+
+  ## The scrollback: (total rows, first row shown, rows shown).
+  pub def scrollbar self -> Option[(i64, i64, i64)]
+    mut b = self.term.scrollbar.ok?
+    Some (trunc_i64 b.total, trunc_i64 b.offset, trunc_i64 b.len)
+
+  ## Show the scrollback from `row` (0 = the oldest line).
+  pub def scroll_to_row inout self row:i64 -> ()
+    self.term.scroll_viewport (ScrollViewport.Row row)
+    self.changed = true
+
+  pub def scroll inout self delta:i64 -> ()
+    self.term.scroll_viewport (ScrollViewport.Delta delta)
+    self.changed = true
+
+  pub def title self -> Option[String]
+    (self.term.title.ok.filter (fn (t) = not t.is_empty))
+
+  ## True once after the screen changes.
+  pub def take_changed inout self -> bool
+    mut c = self.changed
+    self.changed = false
+    c
+
+  ## Visit every visible cell: (x, y, grapheme, width, style). Returns the
+  ## cursor (x, y, shape) when it's shown.
+  pub def render inout self f_in:fn (u16, u16, String, u16, CellStyle) -> () -> Option[(u16, u16, CursorShape)]
+    mut f = f_in
+    _le89 = self.rs.update self.term
+    if _le89.is_err
+      return None
+    mut snap = (_le89.unwrap)
+    mut cursor = snap.cursor_viewport.ok.flatten
+    mut visible = snap.cursor_visible ?? false
+    _mv93 = do
+      _ms90 = snap.cursor_visual_style
+      mut _mf91 = false
+      mut _mres92 = None
+      if not _mf91
+        if ((_ms90.is_ok) and ((_ms90.unwrap) == CursorVisualStyle.Bar))
+          _mf91 = true
+          _mres92 = Some (CursorShape.Bar)
+      if not _mf91
+        if ((_ms90.is_ok) and ((_ms90.unwrap) == CursorVisualStyle.Underline))
+          _mf91 = true
+          _mres92 = Some (CursorShape.Underline)
+      if not _mf91
+        if ((_ms90.is_ok) and ((_ms90.unwrap) == CursorVisualStyle.BlockHollow))
+          _mf91 = true
+          _mres92 = Some (CursorShape.Hollow)
+      if not _mf91
+        _mf91 = true
+        _mres92 = Some (CursorShape.Block)
+      _mres92.unwrap
+    mut shape = _mv93
+    _le94 = self.rows_it.update snap
+    if _le94.is_err
+      return None
+    mut rows = (_le94.unwrap)
+    mut top = (self.term.scrollbar.map (fn (b) = trunc_i64 b.offset)) ?? 0
+    mut found = self.found_matches
+    mut cur = self.found_cur.and_then (fn (i) = found.get i)
+    mut y: u16 = 0
+    mut text = ""
+    while let Some(row) = rows.next
+      _ifl95 = self.cells_it.update row
+      if (_ifl95.is_ok)
+        mut cells = (_ifl95.unwrap)
+        mut x: u16 = 0
+        while let Some(cell) = cells.next
+          mut wide = (cell.raw_cell.ok.and_then (fn (c) = c.wide.ok)) ?? CellWide.Narrow
+          if (wide == CellWide.SpacerTail) or (wide == CellWide.SpacerHead)
+            x += 1
+            continue
+          mut width = if (wide == CellWide.Wide) == true then 2 else 1
+          text = ""
+          if (cell.graphemes_len ?? 0) > 0
+            cell.graphemes_utf8 text
+          if text.is_empty
+            text += " "
+          mut row = top + (trunc_i64 y)
+          mut hit = fn (f:Found) = ((f.row == row) and (x >= f.x0)) and (x < f.x1)
+          _ifv96 = do
+            if cur.is_some_and hit
+              2
+            elif (not found.is_empty) and (found.any hit)
+              1
+            else
+              0
+          mut st = CellStyle { fg: cell.fg_color.ok.flatten.map rgb, bg: cell.bg_color.ok.flatten.map rgb, bold: false, italic: false, underline: false, inverse: false, faint: false, selected: cell.is_selected ?? false, found: _ifv96 }
+          if cell.has_styling ?? false
+            if let Ok(_ifb97) = cell.style
+              mut s = _ifb97
+              st.bold = s.bold
+              st.italic = s.italic
+              st.faint = s.faint
+              st.inverse = s.inverse
+              _ms98 = s.underline
+              st.underline = not (_ms98 == Underline.None)
+              if s.invisible
+                text = ""
+                text += " "
+          f x y text width st
+          x += 1
+      y += 1
+    (cursor.filter (fn (_) = visible)).map (fn (c) = (c.x, c.y, shape))
+
+  ## The visible screen as text, one line per row (for agents and tests).
+  pub def screen_text inout self -> String
+    mut lines: Array[String] = [""; trunc_i64 self.rows]
+    self.render fn (_, y, g, _, _)
+      mut yi = trunc_i64 y
+      if (yi >= 0) and (yi < lines.length)
+        lines[yi] = lines[yi] + g
+      ()
+    mut s: String = (lines.map (fn (l:String) = "${_ben_trim_end_matches (_ben_trim_end_matches l " ") "\t"}\n")).string.join ""
+    while s.ends_with "\n\n"
+      s = s[0:(s.length - 1)]
+    s
+
+  pub def kill inout self -> ()
+    _ = self.child.inner.kill 9
+    _ = self.child.inner.try_wait
+    sync.sleep_ms 30
+    if self.master.fd >= 0
+      _ = libc.close self.master.fd
+      self.master.fd = -1
+
+
+impl Terminal
+  def drop inout self -> ()
+    if self.exit.is_none
+      self.child.kill
+
+## The first place `needle` is in `hay`.
+def find hay:Array[u8] needle:Array[u8] -> Option[i64]
+  (hay.windows needle.length).position (fn (w) = w == needle)
+
+def format_selection term:VtTerminal sel:Selection -> String
+  mut opts = (((FormatterOptions.new.with_format Format.Plain).with_selection sel).with_trim true).with_unwrap true
+  _le101 = Formatter.new term opts
+  if _le101.is_err
+    return ""
+  mut f = (_le101.unwrap)
+  mut s = ((f.format_alloc None).map (fn (b) = _bytes_to_str b)) ?? ""
+  mut i: i64 = s.length
+  while i > 0
+    _b = str_byte_at s (i - 1)
+    if (_b == 10) or (_b == 13)
+      i -= 1
+    else
+      break
+  s[0:i]
+
+def quiet -> Terminal
+  (Terminal.spawn (Spawn { argv: ["sh", "-c", "sleep 5"], cwd: None, env: [], shell: false }) 40 10).unwrap
+
+def wait_marks inout t:Terminal target:i64 -> ()
+  mut start = os_monotonic_ms ()
+  while t.marks.length < target
+    _ = t.pump
+    sync.sleep_ms 10
+    if ((os_monotonic_ms ()) - start) >= (10 * 1000)
+      eprint "wait_marks TIMEOUT target=$target got=${t.marks.length} marks=${t.marks.map (fn (m) = m.row)} text=[${t.all_text.join "|"}]"
+      assert false
+  ()
+
+## zsh with Turbine's integration (through its ZDOTDIR), in a home of
+## its own with a .zshrc and .zshenv of the user's to be read too.
+## bash with Turbine's integration, in a home of its own.

@@ -1,0 +1,1263 @@
+## Auto-ported from tooltip.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import path
+import process
+import log
+import docwin
+import turbine_services.asm
+import asks
+import turbine_services.dos
+import turbine_services.mandoc
+import markdown
+import turbine_ui.theme
+import turbine_syntax
+import turbine_ui.list
+import turbine_ui.cut
+import turbine_ui.wordwrap
+import turbine_ui.frame
+import dock
+import filetypes
+from asks import Ask
+from dock import Tab
+from turbine_ui.automation import Node
+from turbine_ui.event import Button, Event, Key, KeyEvent, Mods, MouseEvent, MouseKind
+from turbine_text.compat import _ben_arr_take_str, _ben_utf8_chars, _ben_is_alnum
+
+const DELAY: i64 = 600
+@derive(Default)
+pub struct TipState
+  ## Where the mouse rests, and since when.
+  at: Option[(Point, i64)]
+  ## The tip shown: the control's place (moving off it hides the tip)
+  ## and the text.
+  shown: Option[(Rect, String)]
+  ## Looked for at this resting place already (found nothing).
+  looked: bool
+  ## The language server asked what's under the mouse: its request, and
+  ## the place the answer belongs to.
+  hover: Option[((String, Path), i64, Rect)]
+  ## The tip's lines already in colours (code: an Outline item's lines).
+  rich: Option[Array[Array[(String, Style)]]]
+  ## Where the tip was drawn: the pointer may cross onto it (to scroll
+  ## or copy) without it going.
+  drawn: Option[Rect]
+  ## Lines scrolled past in a long tip.
+  scroll: i64
+  ## Maximum valid scroll offset and total wrapped rows for the drawn tip.
+  max_scroll: i64
+  total_rows: i64
+  ## Dragging the tooltip's vertical scrollbar thumb.
+  scroll_drag: bool
+  ## The mouse left the tip's control at this time: it stays a moment
+  ## (half a second), so the mouse can reach the tip.
+  leaving: Option[i64]
+  ## A hover's Markdown (for its window), its links per line (byte
+  ## ranges and where they go), and where they were drawn.
+  md: Option[String]
+  links: Array[Array[(i64, i64, String)]]
+  link_rects: Array[(Rect, String)]
+  ## Where the shown tip appeared (its control, the pointer then): it
+  ## stays there while the pointer moves on, as VS Code's do.
+  pinned: Option[(Rect, Point)]
+  ## A C/C++ library function's hover waiting for its man page summary
+  ## (read off the UI thread): its place, the server's words, the language.
+  man: Option[(Rect, String, Option[String], Channel[Option[String]])]
+
+impl TipState
+  pub def default -> TipState
+    TipState
+      at: None
+      shown: None
+      looked: false
+      hover: None
+      rich: None
+      drawn: None
+      scroll: 0
+      max_scroll: 0
+      total_rows: 0
+      scroll_drag: false
+      leaving: None
+      md: None
+      links: []
+      link_rects: []
+      pinned: None
+      man: None
+  pub def default_val -> TipState = TipState.default
+
+## How long a tip stays after the mouse leaves its control.
+const LINGER: i64 = 500
+impl Workbench
+  ## Every event: moving rests the mouse anew; keys and clicks hide it.
+  pub def tip_event inout self ev:Event -> ()
+    _ifl0 = ev
+    mut _ifm1 = false
+    if not _ifm1
+      match _ifl0
+        Event.Mouse(m) ->
+          _ifm1 = true
+          if self.tip.shown.is_some and (self.tip.scroll_drag or (self.tip.drawn.is_some_and (fn (r) = r.contains m.pos)))
+            self.tip.leaving = None
+            return ()
+        _ -> ()
+    mut _mf2 = false
+    if not _mf2
+      match ev
+        Event.Mouse(m) ->
+          _ms3 = m.kind
+          if (_ms3 == MouseKind.Moved)
+            _mf2 = true
+            if (m.pos.x < 0) or (m.pos.y < 0)
+              self.tip = TipState.default_val
+              return ()
+            if self.tip.at.is_some_and (fn (_cp0) = _cp0.0 == m.pos)
+              return ()
+            _ifl4 = self.tip.shown
+            if (_ifl4.is_some)
+              mut r = ((_ifl4.unwrap)).0
+              if r.contains m.pos
+                self.tip.leaving = None
+                return ()
+              if self.tip.leaving.is_none
+                self.tip.leaving = Some (os_monotonic_ms ())
+            self.tip.at = Some (m.pos, os_monotonic_ms ())
+            self.tip.looked = false
+        _ -> ()
+    if not _mf2
+      match ev
+        Event.Mouse(_) ->
+          _mf2 = true
+          self.tip = TipState.default_val
+        _ -> ()
+    if not _mf2
+      match ev
+        Event.Key(_) ->
+          _mf2 = true
+          self.tip = TipState.default_val
+        _ -> ()
+    if not _mf2
+      match ev
+        Event.Paste(_) ->
+          _mf2 = true
+          self.tip = TipState.default_val
+        _ -> ()
+    if not _mf2
+      match ev
+        Event.Resize ->
+          _mf2 = true
+          self.tip = TipState.default_val
+        _ -> ()
+    if not _mf2
+      _mf2 = true
+      ()
+
+  ## Scroll the shown tooltip so the scrollbar thumb tracks screen row `y`.
+  def tip_scroll_to_y inout self r:Rect y:i32 -> ()
+    mut max = self.tip.max_scroll
+    if max == 0
+      return ()
+    mut track_top = r.y + 1
+    _mx5 = r.h - 2
+    _mx6 = 1
+    mut track_h = if (_mx5 > _mx6) == true then _mx5 else _mx6
+    _cl7 = y - track_top
+    mut rel = trunc_i64 (if (_cl7 < 0) == true then 0 else (if (_cl7 > (track_h - 1)) == true then (track_h - 1) else _cl7))
+    _mx8 = track_h - 1
+    _mx9 = 1
+    mut denom = trunc_i64 (if (_mx8 > _mx9) == true then _mx8 else _mx9)
+    mut next = ((rel * max) + (denom / 2)) / denom
+    self.tip.scroll = (if (next < max) == true then next else max)
+
+  ## The mouse on a shown tip: the wheel and scrollbar scroll it smoothly in place;
+  ## clicking a link follows it; clicking the body pops it out into a window.
+  pub def tip_mouse inout self m:MouseEvent -> bool
+    _le10 = self.tip.drawn.filter (fn (_) = self.tip.shown.is_some)
+    if _le10.is_none
+      self.tip.scroll_drag = false
+      return false
+    mut r = (_le10.unwrap)
+    if self.tip.scroll_drag
+      self.tip.leaving = None
+      _m11 = m.kind
+      mut _mf12 = false
+      if not _mf12
+        match _m11
+          MouseKind.Drag(_vp13) ->
+            if (_vp13 == Button.Left)
+              _mf12 = true
+              self.tip_scroll_to_y r m.pos.y
+          _ -> ()
+      if not _mf12
+        if (_m11 == MouseKind.Moved)
+          _mf12 = true
+          self.tip_scroll_to_y r m.pos.y
+      if not _mf12
+        match _m11
+          MouseKind.Up(_) ->
+            _mf12 = true
+            self.tip_scroll_to_y r m.pos.y
+            self.tip.scroll_drag = false
+          _ -> ()
+      if not _mf12
+        _mf12 = true
+        ()
+      return true
+    if not (r.contains m.pos)
+      return false
+    self.tip.leaving = None
+    mut max_scroll = self.tip.max_scroll
+    mut on_scrollbar = (max_scroll > 0) and (m.pos.x == (r.right - 1))
+    _m14 = m.kind
+    mut _mf15 = false
+    if not _mf15
+      match _m14
+        MouseKind.Down(_vp16) ->
+          if (_vp16 == Button.Left)
+            if (on_scrollbar)
+              _mf15 = true
+              mut cur = self.tip.scroll
+              if m.pos.y == r.y
+                _ss17 = 1
+                self.tip.scroll = (if (cur > _ss17) == true then (cur - _ss17) else 0)
+              elif m.pos.y == (r.bottom - 1)
+                _mn18 = cur + 1
+                self.tip.scroll = (if (_mn18 < max_scroll) == true then _mn18 else max_scroll)
+              else
+                self.tip_scroll_to_y r m.pos.y
+                self.tip.scroll_drag = true
+        _ -> ()
+    if not _mf15
+      match _m14
+        MouseKind.Down(_vp19) ->
+          if (_vp19 == Button.Left)
+            _mf15 = true
+            mut link = (self.tip.link_rects.find (fn (_cp0) = _cp0.0.contains m.pos)).map (fn (_cp0) = _cp0.1)
+            mut _mf20 = false
+            if not _mf20
+              if (link.is_some)
+                mut t = (link.unwrap)
+                if (self.tip.md.is_some and (((t.starts_with "http://") or (t.starts_with "https://")) or (t.starts_with "cref:")))
+                  _mf20 = true
+                  self.tip_to_window r
+                  if let Some(_ifb21) = self.windows.last.map (fn (w) = w.win.id)
+                    mut id = _ifb21
+                    self.doc_link id t
+            if not _mf20
+              if (link.is_some)
+                mut t = (link.unwrap)
+                _mf20 = true
+                self.tip = TipState.default_val
+                self.open_link_target t
+            if not _mf20
+              if (link.is_none)
+                _mf20 = true
+                self.tip_to_window r
+        _ -> ()
+    if not _mf15
+      if (_m14 == MouseKind.ScrollDown)
+        _mf15 = true
+        mut cur = self.tip.scroll
+        _mn22 = cur + 1
+        self.tip.scroll = (if (_mn22 < max_scroll) == true then _mn22 else max_scroll)
+    if not _mf15
+      if (_m14 == MouseKind.ScrollUp)
+        _mf15 = true
+        mut cur = self.tip.scroll
+        _ss23 = 1
+        self.tip.scroll = (if (cur > _ss23) == true then (cur - _ss23) else 0)
+    if not _mf15
+      _mf15 = true
+      ()
+    true
+
+  ## The tip as a window where it was: a hover's page (links that work),
+  ## else its text; the window's own frame, × and scroll bars.
+  def tip_to_window inout self r:Rect -> ()
+    _le24 = self.tip.shown
+    if _le24.is_none
+      return ()
+    mut text = ((_le24.unwrap)).1
+    mut md = self.tip.md
+    self.tip = TipState.default_val
+    if let Some(_ifb25) = md
+      mut md = _ifb25
+      mut title = docwin.hover_title md
+      return self.open_doc_window title md r
+    mut title = (_ben_arr_take_str (_ben_utf8_chars ((((str_lines text).map (fn (_s) = _s.trim)).find (fn (l) = not l.is_empty)) ?? "Tip")) (40 as i64)).string.join ""
+    self.show_plain title text
+    if let Some(_ifb26) = self.windows.last_mut
+      mut w = _ifb26
+      w.win.closable = true
+    mut d = self.desktop
+    if let Some(_ifb27) = self.windows.last_mut
+      mut w = _ifb27
+      _cl28 = r.w + 4
+      _cl29 = r.h + 4
+      mut (ww, hh) = (if (_cl28 < 30) == true then 30 else (if (_cl28 > d.w) == true then d.w else _cl28), if (_cl29 < 8) == true then 8 else (if (_cl29 > d.h) == true then d.h else _cl29))
+      _mx30 = d.right - ww
+      _mx31 = d.x
+      _cl32 = r.x - 1
+      mut x = if (_cl32 < d.x) == true then d.x else (if (_cl32 > (if (_mx30 > _mx31) == true then _mx30 else _mx31)) == true then (if (_mx30 > _mx31) == true then _mx30 else _mx31) else _cl32)
+      _mx33 = d.bottom - hh
+      _mx34 = d.y
+      _cl35 = r.y - 1
+      mut y = if (_cl35 < d.y) == true then d.y else (if (_cl35 > (if (_mx33 > _mx34) == true then _mx33 else _mx34)) == true then (if (_mx33 > _mx34) == true then _mx33 else _mx34) else _cl35)
+      w.win.zoomed = false
+      w.win.rect = Rect.new x y ww hh
+
+  ## Where a hover's link goes: a web page, a file (at a line: file:…#L12).
+  def open_link_target inout self t:String -> ()
+    _sp36 = t
+    _pfx37 = "ai:explain:"
+    _ifl38 = if (_sp36.starts_with _pfx37) == true then Some _sp36[_pfx37.length:] else None
+    if (_ifl38.is_some)
+      mut name = (_ifl38.unwrap)
+      return self.ai_explain name
+    _sp39 = t
+    _pfx40 = "file://"
+    _ifl41 = if (_sp39.starts_with _pfx40) == true then Some _sp39[_pfx40.length:] else None
+    if (_ifl41.is_some)
+      mut rest = (_ifl41.unwrap)
+      _mv55 = do
+        _so42 = rest
+        _dlm43 = "#L"
+        _soi44 = str_index_of _so42 _dlm43
+        _ms45 = if _soi44 >= 0 then Some (_so42[0:_soi44], _so42[(_soi44 + _dlm43.length):]) else None
+        mut _mf46 = false
+        mut _mres47 = None
+        if not _mf46
+          if (_ms45.is_some)
+            mut p = ((_ms45.unwrap)).0
+            mut l = ((_ms45.unwrap)).1
+            _mf46 = true
+            _call50 = l.split fn (c:String)
+              _asc48 = c
+              not (((if (_asc48.is_empty) == true then -1 else (str_byte_at _asc48 0)) >= 48) and ((if (_asc48.is_empty) == true then -1 else (str_byte_at _asc48 0)) <= 57))
+            _call52 = _call50.next.and_then fn (n)
+              _prs51 = n.parse[i64]
+              (if (_prs51.is_some) == true then Ok (_prs51.unwrap) else Err "parse error").ok
+            _call54 = _call52.map fn (n)
+              _ss53 = 1
+              if (n > _ss53) == true then (n - _ss53) else 0
+            _mres47 = Some (("$p", _call54))
+        if not _mf46
+          if (_ms45.is_none)
+            _mf46 = true
+            _mres47 = Some (("$rest", None))
+        _mres47.unwrap
+      mut (path, line) = _mv55
+      _opt56 = lsp.uri_to_path "file://$path"
+      mut path = _opt56 ?? (Path path)
+      self.goto_file path line 0
+    elif (t.contains "://") or (t.starts_with "mailto:")
+      mut r = (((((process.Command.new "xdg-open").arg t).stdin 2).stdout 2).stderr 2).spawn
+      _mv57 = do
+        match r
+          Ok(_) -> "Opening $t"
+          Err(e) ->
+            mut e = e
+            "Can't open $t: $e"
+      self.say _mv57
+    elif (Path t).exists
+      self.goto_file (Path t) None 0
+    else
+      self.say "Can't follow $t"
+
+  ## When the mouse has rested long enough: the tip. Returns when to
+  ## look again.
+  pub def tip_tick inout self now:i64 -> Option[i64]
+    if let Some(_ifb58) = self.man_tick
+      mut t = _ifb58
+      return Some t
+    if let Some(_ifb59) = self.tip.leaving
+      mut t = _ifb59
+      if now >= (t + LINGER)
+        self.tip.shown = None
+        self.tip.leaving = None
+        self.tip.md = None
+        self.tip.links.clear
+        self.tip.drawn = None
+      else
+        return Some (t + LINGER)
+    mut (p, since) = self.tip.at?
+    if self.tip.shown.is_some or self.tip.looked
+      return None
+    if now < (since + DELAY)
+      return Some (since + DELAY)
+    self.tip.looked = true
+    if self.menubar.is_open or self.driver.busy
+      return None
+    self.tip.shown = self.tip_at p
+    self.tip.rich = self.tip.shown.and_then (fn (_) = self.outline_rich_at p)
+    if self.tip.shown.is_none
+      self.hover_ask p
+    None
+
+  def hover_ask inout self p:Point -> ()
+    if self.dialog.is_some
+      return ()
+    _le60 = self.windows.last_mut.filter (fn (w) = (w.term.is_none and w.dock.is_none) and w.special.is_none)
+    if _le60.is_none
+      return ()
+    mut w = (_le60.unwrap)
+    _le61 = w.ed.char_at p
+    if _le61.is_none
+      return ()
+    mut ch = (_le61.unwrap)
+    mut (line, byte) = w.ed.doc.char_to_line_byte ch
+    mut text = w.ed.doc.line line
+    if ((text.get byte..9223372036854775807).and_then (fn (t) = (_ben_utf8_chars t).next)).is_none_or (fn (c:String) = c.trim.is_empty)
+      return ()
+    if turbine_services.asm.is_asm w.lang w.ed.doc.path
+      mut source = "${w.ed.doc.rope}"
+      mut path = w.ed.doc.path
+      mut lang = w.lang.or_else (fn () = Some "nasm")
+      if let Some(_ifb62) = turbine_services.asm.hover source line byte path
+        mut h = _ifb62
+        mut (s, e) = h.byte_range
+        mut a = ((text.get s..(if (byte < e) == true then byte else e)).map str_width) ?? 0
+        mut b = ((text.get (if (byte < e) == true then byte else e)..e).map str_width) ?? 1
+        _mx63 = a + b
+        _mx64 = 1
+        mut anchor = Rect.new (p.x - (trunc_i32 a)) p.y (trunc_i32 (if (_mx63 > _mx64) == true then _mx63 else _mx64)) 1
+        _mv66 = do
+          _m65 = hover_name h.markdown
+          match _m65
+            Some(name) ->
+              mut name = name
+              "${h.markdown}\n\n[✨ Explain with AI](ai:explain:$name)"
+            None -> h.markdown
+        mut md = _mv66
+        self.asks.ask (Ask.Tip { anchor: anchor, md: md, width: 70, lang: lang })
+        return ()
+    _le67 = (w.lsp_key, w.ed.doc.path)
+    if not (((_le67.0.is_some) and (_le67.1.is_some)))
+      return ()
+    mut key = (_le67.0.unwrap)
+    mut path = (_le67.1.unwrap)
+    mut v = w.ed.doc.version
+    mut stale = w.lsp_sent != (Some v)
+    _le68 = (self.lsp.get_mut key).filter (fn (c) = c.is_open path)
+    if _le68.is_none
+      return ()
+    mut c = (_le68.unwrap)
+    if (stale and true)
+      sync_doc c path w.ed.doc
+      w.lsp_sent = Some v
+    mut id = c.hover path (Pos { line: trunc_u32 line, character: lsp.utf16_col text byte })
+    mut anchor = self.word_anchor p
+    self.tip.hover = Some (key, id, anchor)
+
+  ## The word under the mouse in the front editor, on the screen: a tip
+  ## about it stays put while the mouse moves over the word (not a new
+  ## one at each cell, following the mouse).
+  def word_anchor self p:Point -> Rect
+    mut one = Rect.new p.x p.y 1 1
+    _le69 = self.windows.last
+    if _le69.is_none
+      return one
+    mut w = (_le69.unwrap)
+    _le70 = w.ed.char_at p
+    if _le70.is_none
+      return one
+    mut ch = (_le70.unwrap)
+    mut (line, _) = w.ed.doc.char_to_line_byte ch
+    mut start = w.ed.doc.rope.line_to_char line
+    mut chars: Array[String] = _ben_utf8_chars (w.ed.doc.line line)
+    mut i = ch - start
+    mut word = fn (c:String) = (_ben_is_alnum c) or (c == "_")
+    if not ((chars.get i).is_some_and word)
+      return one
+    mut a: i64 = 0
+    mut _ai = i - 1
+    while _ai >= 0 and ((_ben_is_alnum chars[_ai]) or (chars[_ai] == "_"))
+      a += 1
+      _ai -= 1
+    mut b: i64 = 0
+    mut _bi = i
+    while _bi < chars.length and ((_ben_is_alnum chars[_bi]) or (chars[_bi] == "_"))
+      b += 1
+      _bi += 1
+    Rect.new (p.x - (trunc_i32 a)) p.y (trunc_i32 (a + b)) 1
+
+  ## A hover answer for the tooltip: true when it was the tooltip's.
+  pub def hover_answer inout self key:(String, Path) id:i64 text:String -> bool
+    _le77 = self.tip.hover
+    if _le77.is_none
+      return false
+    mut k = ((_le77.unwrap)).0
+    mut i = ((_le77.unwrap)).1
+    mut anchor = ((_le77.unwrap)).2
+    if (k != key) or (i != id)
+      return false
+    mut anchor = anchor
+    self.tip.hover = None
+    if ((self.tip.at.is_some_and (fn (_cp0) = anchor.contains _cp0.0)) and self.tip.shown.is_none) and (not text.trim.is_empty)
+      mut lang = self.windows.last.and_then (fn (w) = w.lang)
+      mut cpp_v = if (lang == (Some "cpp")) == true then (cpp_candidates text) else []
+      cpp_c = cpp_v
+      mut sys = system_symbol text
+      if (lang.is_some_and (fn (l) = (l == "c") or (l == "cpp"))) and (sys.is_some or (not cpp_c.is_empty))
+        mut name = sys ?? ""
+        _ch78 = make_chan[Option[String]] 0
+        tx = _ch78
+        rx = _ch78
+        file_c = self.windows.last.and_then (fn (w) = w.ed.doc.path)
+        root_c = key.1
+        name_c = name
+        _sp79 = fn ()
+          mut toolchain = file_c.and_then (fn (f) = turbine_services.dos.toolchain f root_c)
+          mut found = (if ((not cpp_c.is_empty)) == true then Some (turbine_services.mandoc.cpp_summary cpp_c) else None).flatten
+          mut found = found.or_else (fn () = (if ((not name_c.is_empty)) == true then Some (turbine_services.mandoc.summary_from name_c (turbine_services.mandoc.sources_for toolchain)) else None).flatten)
+          _ = tx.send found
+          ()
+        spawn _sp79
+        self.tip.man = Some (anchor, text, lang, rx)
+        return true
+      _mv81 = do
+        _m80 = hover_name text
+        match _m80
+          Some(name) ->
+            mut name = name
+            "$text\n\n[✨ Explain with AI](ai:explain:$name)"
+          None -> text
+      mut md = _mv81
+      self.asks.ask (Ask.Tip { anchor: anchor, md: md, width: 70, lang: lang })
+    true
+
+  ## Ask the AI in the chat what something in the file shown does.
+  pub def ai_explain inout self name:String -> ()
+    self.tip = TipState.default_val
+    self.close_tip_windows None
+    mut file = (self.windows.rev.find (fn (w) = (w.special.is_none and w.term.is_none) and w.dock.is_none)).and_then (fn (w) = w.ed.doc.path)
+    mut place = (file.map (fn (f) = " in ${f.display}")) ?? ""
+    self.show_chat
+    self.chat_turn "Explain `$name`" "Explain what `$name`$place does: its purpose, its parameters and what it returns, and how the code uses it. Read the code (look, read; open it if needed); don't change anything, and keep it short."
+
+  ## A hover waiting for its man page: shown once it's read.
+  def man_tick inout self -> Option[i64]
+    mut (_, _, _, rx) = self.tip.man?
+    _mv87 = do
+      _trv82 = rx.try_recv
+      _ms83 = if (_trv82.is_some) == true then Ok (_trv82.unwrap) else Err "empty"
+      mut _mf84 = false
+      mut _mres85 = None
+      if not _mf84
+        if (_ms83.is_ok)
+          mut e = (_ms83.unwrap)
+          _mf84 = true
+          _mres85 = Some (e)
+      if not _mf84
+        match _ms83
+          Err(_vp86) ->
+            if (_vp86 == "empty")
+              _mf84 = true
+              return Some ((os_monotonic_ms ()) + 50)
+          _ -> ()
+      if not _mf84
+        match _ms83
+          Err(_) ->
+            _mf84 = true
+            _mres85 = Some (None)
+          _ -> ()
+      _mres85.unwrap
+    mut extra = _mv87
+    mut (anchor, md, lang, _) = self.tip.man.take?
+    _mv88 = do
+      match extra
+        Some(e) ->
+          mut e = e
+          "$md\n\n---\n\n$e"
+        None -> md
+    mut md = _mv88
+    self.asks.ask (Ask.Tip { anchor: anchor, md: md, width: 70, lang: lang })
+    None
+
+  ## A rendered hover: shown, if the mouse still rests where it asked.
+  pub def tip_rendered inout self anchor:Rect r:Rendered md:String -> ()
+    if not ((self.tip.at.is_some_and (fn (_cp0) = anchor.contains _cp0.0)) and self.tip.shown.is_none)
+      return ()
+    mut rich = self.style_rich r
+    _call89 = rich.map fn (l)
+      (l.map (fn (_cp0) = _cp0.0)).string.join ""
+    mut plain: String = _call89.join "\n"
+    mut links: Array[Array[(i64, i64, String)]] = [[]; rich.length]
+    for _for90 in r.links
+      mut line = _for90.0
+      mut a = _for90.1
+      mut b = _for90.2
+      mut target = _for90.3
+      if let Some(_ifb91) = links.get_mut line
+        mut l = _ifb91
+        l.push (a, b, target)
+    self.tip.shown = Some (anchor, plain)
+    self.tip.rich = Some rich
+    self.tip.links = links
+    self.tip.md = Some md
+
+  ## Markdown as a tooltip's coloured lines: rendered as the guide is,
+  ## each kind of text in the code colours (on the tip's black).
+  pub def markdown_rich self md:String width:i64 -> Array[Array[(String, Style)]]
+    self.markdown_rich_in md width None
+
+  ## The same, inline code highlighted as `lang` (a hover's: its file's).
+  pub def markdown_rich_in self md:String width:i64 lang:Option[String] -> Array[Array[(String, Style)]]
+    self.style_rich (render_tip md width lang)
+
+
+## A tooltip's Markdown rendered, its code in its language's colours (it
+## parses: off the UI thread).
+## The function clangd says a system header provides ("### function
+## `printf`  provided by `<stdio.h>`"): its name, to look up its man page.
+pub def hover_name md:String -> Option[String]
+  mut head = (str_lines md).next?
+  if not (head.starts_with "### ")
+    return None
+  mut name = ((head.split "`").nth 1)?
+  mut _sc94 = (not name.is_empty)
+  if _sc94
+    _call93 = (_ben_utf8_chars name).all fn (c:String)
+      _asc92 = c
+      (((((if (_asc92.is_empty) == true then -1 else (str_byte_at _asc92 0)) >= 48) and ((if (_asc92.is_empty) == true then -1 else (str_byte_at _asc92 0)) <= 57)) or (((if (_asc92.is_empty) == true then -1 else (str_byte_at _asc92 0)) >= 65) and ((if (_asc92.is_empty) == true then -1 else (str_byte_at _asc92 0)) <= 90)) or (((if (_asc92.is_empty) == true then -1 else (str_byte_at _asc92 0)) >= 97) and ((if (_asc92.is_empty) == true then -1 else (str_byte_at _asc92 0)) <= 122))) or (c == "_")) or (c == ":")
+    _sc94 = _call93
+  _tv95 = if (_sc94) == true then Some "$name" else None
+  _tv95
+
+## A C++ standard library name clangd's hover is about, the ways
+## cppreference may title it: std::string_view, and what it stands for
+## (std::basic_string_view), a member as std::vector::push_back.
+pub def cpp_candidates md:String -> Array[String]
+  _le96 = hover_name md
+  if _le96.is_none
+    return []
+  mut name = (_le96.unwrap)
+  mut std_lib = ((md.contains "namespace std") or (md.contains "In std::")) or ((_ben_arr_take_str (str_lines md) (3 as i64)).any (fn (l:String) = l.trim_start.starts_with "provided by `<"))
+  if not std_lib
+    return []
+  mut out: Array[String] = []
+  mut types = []
+  for l in (str_lines md).map (fn (_s) = _s.trim)
+    _sp97 = l
+    _pfx98 = "// In namespace "
+    _ifl99 = if (_sp97.starts_with _pfx98) == true then Some _sp97[_pfx98.length:] else None
+    if (_ifl99.is_some)
+      mut ns = (_ifl99.unwrap)
+      out.push "${ns.trim}::$name"
+    else
+      _sp100 = l
+      _pfx101 = "// In "
+      _ifl102 = if (_sp100.starts_with _pfx101) == true then Some _sp100[_pfx101.length:] else None
+      if (_ifl102.is_some)
+        mut scope = (_ifl102.unwrap)
+        mut scope = turbine_services.mandoc.strip_templates scope.trim
+        mut scope = if (scope.starts_with "std::") == true then scope else "std::$scope"
+        out.push "$scope::$name"
+    _sp103 = l
+    _pfx104 = "Type:"
+    _call105 = (if (_sp103.starts_with _pfx104) == true then Some _sp103[_pfx104.length:] else None).and_then fn (t)
+      (t.find "std::").map (fn (i) = "${t[i:]}")
+    _ifl106 = _call105
+    if (_ifl106.is_some)
+      mut t = (_ifl106.unwrap)
+      types.push (turbine_services.mandoc.strip_templates ((t.split (fn (c:String) = (c == "`") or (c == " "))).next ?? ""))
+  out.push "std::$name"
+  out.extend types
+  mut seen: Set[String] = Set.new
+  out.retain (fn (n) = seen.insert n)
+  out
+
+pub def system_symbol md:String -> Option[String]
+  mut lines = str_lines md
+  mut head = lines.next?
+  if (not ((head.starts_with "### function ") or (head.starts_with "### macro "))) or (not ((_ben_arr_take_str (str_lines md) (3 as i64)).any (fn (l:String) = l.trim_start.starts_with "provided by `<")))
+    return None
+  mut name = ((head.split "`").nth 1)?
+  _call108 = (_ben_utf8_chars name).all fn (c:String)
+    _asc107 = c
+    ((((if (_asc107.is_empty) == true then -1 else (str_byte_at _asc107 0)) >= 48) and ((if (_asc107.is_empty) == true then -1 else (str_byte_at _asc107 0)) <= 57)) or (((if (_asc107.is_empty) == true then -1 else (str_byte_at _asc107 0)) >= 65) and ((if (_asc107.is_empty) == true then -1 else (str_byte_at _asc107 0)) <= 90)) or (((if (_asc107.is_empty) == true then -1 else (str_byte_at _asc107 0)) >= 97) and ((if (_asc107.is_empty) == true then -1 else (str_byte_at _asc107 0)) <= 122))) or (c == "_")
+  _tv109 = if (_call108) == true then Some "$name" else None
+  _tv109
+
+pub def render_tip md:String width:i64 lang:Option[String] -> Rendered
+  mut r = markdown.render md width
+  if let Some(_ifb110) = lang
+    mut lang = _ifb110
+    mut string = trunc_u8 ((turbine_ui.theme.SYNTAX_KINDS.position (fn (k) = k == "string")) ?? 1)
+    mut lines: Array[String] = (str_lines r.text)
+    for _for111 in lines.enumerate
+      mut i = _for111.0
+      mut line = _for111.1
+      if line.starts_with "│"
+        continue
+      _le112 = r.spans.get_mut i
+      if _le112.is_none
+        continue
+      mut spans = (_le112.unwrap)
+      mut code: Array[(u32, u32)] = (spans.filter (fn (x) = x.2 == string)).map (fn (x) = (x.0, x.1))
+      for _for113 in code
+        mut a = _for113.0
+        mut b = _for113.1
+        sa_i = trunc_i64 a
+        sb_i = trunc_i64 b
+        _le114 = if sa_i <= sb_i and sb_i <= line.length then Some line[sa_i:sb_i] else None
+        if _le114.is_none
+          continue
+        mut text = (_le114.unwrap)
+        if let Some(_ifb115) = turbine_syntax.highlight lang text 30
+          mut hl = _ifb115
+          spans.retain (fn (x) = not (((x.0 == a) and (x.1 == b)) and (x.2 == string)))
+          spans.push (a, b, string)
+          for _for116 in hl.first ?? ""
+            mut sa = _for116.0
+            mut sb = _for116.1
+            mut k = _for116.2
+            spans.push (a + sa, a + sb, k)
+  r
+
+impl Workbench
+  ## Rendered Markdown as a tooltip's coloured lines.
+  pub def style_rich self r:Rendered -> Array[Array[(String, Style)]]
+    mut base = self.theme.scheme.tooltip
+    mut syn = self.theme.scheme.syntax
+    mut out = []
+    for _for117 in (str_lines r.text).enumerate
+      mut i = _for117.0
+      mut line = _for117.1
+      mut spans = r.spans.get i
+      mut pieces: Array[(String, Style)] = []
+      mut cur = ""
+      mut cur_st = base
+      for _for118 in line.char_indices
+        mut b = _for118.0
+        mut ch = _for118.1
+        _call119 = spans.and_then fn (sp)
+          sp.rev.find (fn (_cp0) = ((trunc_i64 _cp0.0) <= b) and (b < (trunc_i64 _cp0.1)))
+        mut kind = _call119.map (fn (x) = trunc_i64 x.2)
+        _mv128 = do
+          _ms120 = kind.and_then (fn (k) = turbine_ui.theme.SYNTAX_KINDS.get k)
+          mut _mf121 = false
+          mut _mres122: Option[Style] = None
+          if not _mf121
+            if ((_ms120.is_some) and (((_ms120.unwrap) == "keyword") or ((_ms120.unwrap) == "type")))
+              _call123 = spans.is_some_and fn (sp)
+                sp.any (fn (x) = (x.0 == 0) and ((trunc_i64 x.1) >= line.length))
+              if (_call123)
+                _mf121 = true
+                mut _su124 = base
+                _su124.fg = vga.WHITE
+                _base125 = base.attrs
+                mut _su126 = _base125
+                _su126.bold = true
+                _su124.attrs = _su126
+                _mres122 = Some (_su124)
+          if not _mf121
+            if ((_ms120.is_some) and ((_ms120.unwrap) == "escape"))
+              _mf121 = true
+              _mres122 = Some (Style.new vga.BLACK vga.LIGHT_GRAY)
+          if not _mf121
+            _mf121 = true
+            mut fg = ((kind.and_then (fn (k) = (syn.get k).flatten)).map (fn (c) = turbine_ui.list.readable c base.bg)) ?? base.fg
+            mut _su127 = base
+            _su127.fg = fg
+            _mres122 = Some (_su127)
+          _mres122.unwrap
+        mut st = _mv128
+        if (st != cur_st) and (not cur.is_empty)
+          pieces.push (cur, cur_st)
+        cur_st = st
+        cur += ch
+      if not cur.is_empty
+        pieces.push (cur, cur_st)
+      out.push pieces
+    out.dedup_by fn (b, a)
+      (a.all (fn (_cp0) = _cp0.0.trim.is_empty)) and (b.all (fn (_cp0) = _cp0.0.trim.is_empty))
+    while true
+      _call130 = out.last.is_some_and fn (l)
+        l.all (fn (_cp0) = _cp0.0.trim.is_empty)
+      if not (_call130)
+        break
+      out.pop_opt
+    while true
+      _call131 = out.first.is_some_and fn (l)
+        l.all (fn (_cp0) = _cp0.0.trim.is_empty)
+      if not (_call131)
+        break
+      out.remove 0
+    out
+
+  ## What hovering here shows, and the place it belongs to.
+  pub def tip_at self p:Point -> Option[(Rect, String)]
+    if let Some(_ifb132) = self.ai_back_rect.filter (fn (r) = r.contains p)
+      mut r = _ifb132
+      return Some (r, "Go back to where the AI is working: the view follows it again")
+    if let Some(_ifb133) = self.debug_bar_tip p
+      mut t = _ifb133
+      return Some t
+    if let Some(_ifb134) = self.ai_stop_rect.filter (fn (r) = r.contains p)
+      mut r = _ifb134
+      return Some (r, "Stop the AI (Esc does too): its turn ends, and anything you sent meanwhile goes to it")
+    if let Some(_ifb135) = self.lock_rect.filter (fn (r) = r.contains p)
+      mut r = _ifb135
+      return Some (r, "${self.lock_tip}")
+    if self.dialog.is_none
+      if let Some(_ifb136) = self.git_mark_tip p
+        mut t = _ifb136
+        return Some t
+    if self.dialog.is_none
+      if let Some(_ifb137) = self.windows.last.filter (fn (w) = w.term.is_none and (w.win.inner.contains p))
+        mut w = _ifb137
+        if let Some(_ifb138) = w.ed.diagnostic_at p
+          mut d = _ifb138
+          _mv140 = do
+            _m139 = d.severity
+            match _m139
+              1 -> "Error"
+              2 -> "Warning"
+              3 -> "Info"
+              _ -> "Hint"
+          mut what = _mv140
+          return Some (self.word_anchor p, "$what: ${d.message}")
+    if self.dialog.is_none
+      if let Some(_ifb141) = (self.windows.last.filter (fn (w) = w.win.rect.contains p)).and_then (fn (w) = self.xtrees.get w.win.id)
+        mut x = _ifb141
+        return x.tip_at p
+    if self.dialog.is_none
+      if let Some(_ifb142) = self.docview_tip p
+        mut t = _ifb142
+        return Some t
+    if let Some(_ifb143) = turbine_ui.cut.at p
+      mut t = _ifb143
+      return Some t
+    mut tree = self.tree
+    mut n = (deepest tree p)?
+    mut _sc145 = (n.rect.h == 1)
+    if _sc145
+      _ms144 = n.role
+      _sc145 = (not ((_ms144 == "editor") or (_ms144 == "terminal") or (_ms144 == "document") or (_ms144 == "window") or (_ms144 == "list") or (_ms144 == "tree") or (_ms144 == "pane") or (_ms144 == "dialog") or (_ms144 == "group") or (_ms144 == "statusbar") or (_ms144 == "menubar")))
+    mut cut = _sc145
+    _mv149 = do
+      _ms146 = n.tip
+      mut _mf147 = false
+      mut _mres148 = None
+      if not _mf147
+        if (_ms146.is_some)
+          mut t = (_ms146.unwrap)
+          _mf147 = true
+          _mres148 = Some (t)
+      if not _mf147
+        if (_ms146.is_none)
+          if (cut and ((trunc_i32 (str_width (n.name.replace "~" ""))) > n.rect.w))
+            _mf147 = true
+            _mres148 = Some (n.name.replace "~" "")
+      if not _mf147
+        if (_ms146.is_none)
+          _mf147 = true
+          return None
+      _mres148.unwrap
+    mut text = _mv149
+    _tv150 = if ((not text.trim.is_empty)) == true then Some (n.rect, text) else None
+    _tv150
+
+  ## Draw the tip under the mouse (above it at the bottom of the screen),
+  ## kept on the screen, its parts in colours: a path's folders, its
+  ## slashes and its name (in the tree's colour); sizes, dates,
+  ## permissions and git's status each their own.
+  pub def draw_tip inout self inout c:Canvas theme:Theme -> ()
+    _le151 = (self.tip.shown, self.tip.at)
+    if not (((_le151.0.is_some) and (_le151.1.is_some)))
+      return ()
+    mut anchor = ((_le151.0.unwrap)).0
+    mut text = ((_le151.0.unwrap)).1
+    mut at = ((_le151.1.unwrap)).0
+    _mv155 = do
+      _ms152 = self.tip.pinned
+      mut _mf153 = false
+      mut _mres154 = None
+      if not _mf153
+        if (_ms152.is_some)
+          mut r = ((_ms152.unwrap)).0
+          mut p = ((_ms152.unwrap)).1
+          if (r == anchor)
+            _mf153 = true
+            _mres154 = Some (p)
+      if not _mf153
+        _mf153 = true
+        self.tip.pinned = Some (anchor, at)
+        _mres154 = Some (at)
+      _mres154.unwrap
+    mut p = _mv155
+    mut screen = self.screen
+    _cl156 = screen.w - 4
+    mut max_w = trunc_i64 (if (_cl156 < 10) == true then 10 else (if (_cl156 > 70) == true then 70 else _cl156))
+    mut base = theme.scheme.tooltip
+    mut is_dir = (str_lines text).any (fn (l:String) = l.starts_with "Folder")
+    mut lines: Array[Array[(String, Style)]] = []
+    mut rich = self.tip.rich
+    _mv157 = do
+      match rich
+        Some(r) ->
+          mut r = r
+          r
+        None -> (str_lines text).map (fn (l:String) = colour_line l is_dir base)
+    mut source: Array[Array[(String, Style)]] = _mv157
+    mut link_cells: Array[(i64, i64, String)] = []
+    for _for158 in source.enumerate
+      mut li = _for158.0
+      mut pieces = _for158.1
+      mut line_links = self.tip.links.get li
+      mut chars: Array[(String, Style, i64)] = []
+      mut plain = ""
+      for _for159 in pieces
+        mut t = _for159.0
+        mut st = _for159.1
+        for ch in _ben_utf8_chars t
+          chars.push (ch, st, plain.length)
+          plain += ch
+      mut rows = turbine_ui.wordwrap.rows plain max_w
+      for _for160 in rows.enumerate
+        mut k = _for160.0
+        mut start = (_for160.1).0
+        mut indent = (_for160.1).1
+        mut r_end = (rows.get (k + 1)).map_or plain.length (fn (n) = n.0)
+        mut last = (k + 1) == rows.length
+        mut cur: Array[(String, Style)] = []
+        mut w = 0
+        if indent > 0
+          cur.push (" ".string.repeat indent, base)
+          w = indent
+        mut row: Array[(String, Style, i64)] = chars.filter (fn (_cp0) = (_cp0.2 >= start) and (_cp0.2 < r_end))
+        if not last
+          while row.last.is_some_and (fn (_cp0) = _cp0.0 == " ")
+            row.pop_opt
+        if k > 0
+          mut skip = (row.take_while (fn (_cp0) = _cp0.0 == " ")).length
+          row.drain 0..skip
+        for _for161 in row
+          mut ch = _for161.0
+          mut st = _for161.1
+          mut byte = _for161.2
+          _call162 = line_links.and_then fn (ls)
+            ls.find (fn (_cp0) = (_cp0.0 <= byte) and (byte < _cp0.1))
+          _ifl163 = _call162
+          if (_ifl163.is_some)
+            mut target = ((_ifl163.unwrap)).2
+            link_cells.push (lines.length, w, target)
+          _m164 = cur.last_mut
+          mut _mf165 = false
+          if not _mf165
+            if (_m164.is_some)
+              mut s = ((_m164.unwrap)).0
+              mut x = ((_m164.unwrap)).1
+              if (x == st)
+                _mf165 = true
+                s.push ch
+          if not _mf165
+            _mf165 = true
+            cur.push (ch, st)
+          w += str_width ch
+        lines.push cur
+      if lines.length >= 400
+        break
+    mut total = lines.length
+    _mx166 = screen.h / 2
+    _mx167 = 16
+    _mn168 = trunc_i64 (if (_mx166 > _mx167) == true then _mx166 else _mx167)
+    _mn169 = 40
+    mut cap = if (_mn168 < _mn169) == true then _mn168 else _mn169
+    mut rows = if (total < cap) == true then total else cap
+    mut needs_scroll = total > rows
+    mut max_scroll = if (total > rows) == true then (total - rows) else 0
+    self.tip.total_rows = total
+    self.tip.max_scroll = max_scroll
+    _call170 = lines.map fn (l:Array[(String, Style)])
+      (l.map (fn (_cp0) = str_width _cp0.0)).sum
+    mut content_w = trunc_i32 (_call170.max ?? 0)
+    _mn171 = (content_w + 2) + (if (needs_scroll) == true then 1 else 0)
+    _mn172 = screen.w
+    mut w = if (_mn171 < _mn172) == true then _mn171 else _mn172
+    _mn173 = self.tip.scroll
+    mut skip = if (_mn173 < max_scroll) == true then _mn173 else max_scroll
+    self.tip.scroll = skip
+    mut lines: Array[Array[(String, Style)]] = (lines.skip skip).take rows
+    mut h = trunc_i32 rows
+    _mn174 = p.x
+    _mn175 = screen.right - w
+    _mx176 = if (_mn174 < _mn175) == true then _mn174 else _mn175
+    _mx177 = 0
+    mut x = if (_mx176 > _mx177) == true then _mx176 else _mx177
+    _ifv183 = do
+      if ((p.y + 1) + h) <= screen.bottom
+        p.y + 1
+      else
+        _mx180 = p.y - h
+        _mx181 = 0
+        _tv182 = if (_mx180 > _mx181) == true then _mx180 else _mx181
+        _tv182
+    mut y = _ifv183
+    mut r = Rect.new x y w h
+    self.tip.drawn = Some r
+    self.tip.link_rects = (link_cells.filter (fn (_cp0) = (_cp0.0 >= skip) and (_cp0.0 < (skip + rows)))).map (fn (_cp0) = (Rect.new ((x + 1) + (trunc_i32 _cp0.1)) (y + (trunc_i32 (_cp0.0 - skip))) 1 1, _cp0.2))
+    c.fill r " " base
+    for _for184 in lines.enumerate
+      mut i = _for184.0
+      mut l = _for184.1
+      mut cx = x + 1
+      for _for185 in l
+        mut t = _for185.0
+        mut st = _for185.1
+        cx = c.r_print cx (y + (trunc_i32 i)) t st
+    if (needs_scroll and true)
+      mut scroll_ch = (if (theme.style.scroll[0].is_empty) == true then ["▲", "▼", "◄", "►", "│", "█"] else theme.style.scroll)
+      turbine_ui.frame.draw_vscroll c ((x + w) - 1) y h skip rows total theme.scheme.scrollbar scroll_ch
+    if theme.style.shadows
+      c.shadow r theme.scheme.shadow
+
+
+impl Workbench
+  ## An Outline row's tooltip in colours: its name, then its first lines
+  ## as the editor colours them.
+  def outline_rich_at self p:Point -> Option[Array[Array[(String, Style)]]]
+    mut list = self.shell.outline.list
+    if (not (list.area.contains p)) or ((not (self.section_shown Tab.Outline)) and (self.shell.dock.side_of Tab.Outline).is_none)
+      return None
+    mut i = list.scroll + (trunc_i64 (p.y - list.area.y))
+    mut name = ((list.rows.get i)?).text
+    mut line = (self.shell.outline.lines.get i)?
+    mut ei = self.editor_index?
+    mut ed = self.windows[ei].ed
+    mut base = self.theme.scheme.tooltip
+    mut s = self.theme.scheme
+    mut _su186 = base
+    _su186.fg = vga.WHITE
+    _base187 = base.attrs
+    mut _su188 = _base187
+    _su188.bold = true
+    _su186.attrs = _su188
+    mut _su189 = base
+    _su189.fg = vga.DARK_GRAY
+    mut out = [[(name, _su186), ("  line ${line + 1}", _su189)]]
+    _mn190 = line + 8
+    _mn191 = ed.doc.len_lines
+    for l in line..(if (_mn190 < _mn191) == true then _mn190 else _mn191)
+      mut text = ed.doc.line l
+      mut spans = ed.highlights.get l
+      mut pieces: Array[(String, Style)] = [("  ", base)]
+      mut cur = ""
+      mut cur_st = base
+      for _for192 in text.char_indices
+        mut b = _for192.0
+        mut ch = _for192.1
+        _call193 = spans.and_then fn (sp)
+          sp.rev.find (fn (_cp0) = ((trunc_i64 _cp0.0) <= b) and (b < (trunc_i64 _cp0.1)))
+        mut kind = _call193.map (fn (x) = trunc_i64 x.2)
+        mut fg = ((kind.and_then (fn (k) = (s.syntax.get k).flatten)).map (fn (c) = turbine_ui.list.readable c base.bg)) ?? base.fg
+        mut _su194 = base
+        _su194.fg = fg
+        mut st = _su194
+        if (st != cur_st) and (not cur.is_empty)
+          pieces.push (cur, cur_st)
+        cur_st = st
+        if ch == "\t"
+          cur += "    "
+        else
+          cur += ch
+      if not cur.is_empty
+        pieces.push (cur, cur_st)
+      out.push pieces
+    Some out
+
+
+## A tooltip line's colours (on the tip's black).
+def colour_line line:String is_dir:bool base:Style -> Array[(String, Style)]
+  if (line.starts_with "/") or (line.starts_with "~/")
+    mut out: Array[(String, Style)] = []
+    mut parts: Array[String] = line.split "/"
+    for _for197 in parts.enumerate
+      mut i = _for197.0
+      mut part = _for197.1
+      if i > 0
+        _ca199 = do
+          mut c = vga.YELLOW
+          mut _su198 = base
+          _su198.fg = c
+          _su198
+        out.push ("/", _ca199)
+      mut last = (i + 1) == parts.length
+      _ifv208 = do
+        if (last and true)
+          _ca205 = do
+            mut c = filetypes.colour part is_dir
+            mut _su204 = base
+            _su204.fg = c
+            _su204
+          _ca205
+        else
+          _ca207 = do
+            mut c = vga.LIGHT_CYAN
+            mut _su206 = base
+            _su206.fg = c
+            _su206
+          _ca207
+      mut st = _ifv208
+      out.push ("$part", st)
+    return out
+  _sp209 = line
+  _pfx210 = "- "
+  _ifl211 = if (_sp209.starts_with _pfx210) == true then Some _sp209[_pfx210.length:] else None
+  if (_ifl211.is_some)
+    mut v = (_ifl211.unwrap)
+    _ca213 = do
+      mut c = vga.LIGHT_RED
+      mut _su212 = base
+      _su212.fg = c
+      _su212
+    _ca215 = do
+      mut c = vga.LIGHT_RED
+      mut _su214 = base
+      _su214.fg = c
+      _su214
+    return [("- ", _ca213), ("$v", _ca215)]
+  _sp216 = line
+  _pfx217 = "+ "
+  _ifl218 = if (_sp216.starts_with _pfx217) == true then Some _sp216[_pfx217.length:] else None
+  if (_ifl218.is_some)
+    mut v = (_ifl218.unwrap)
+    _ca220 = do
+      mut c = vga.LIGHT_GREEN
+      mut _su219 = base
+      _su219.fg = c
+      _su219
+    _ca222 = do
+      mut c = vga.LIGHT_GREEN
+      mut _su221 = base
+      _su221.fg = c
+      _su221
+    return [("+ ", _ca220), ("$v", _ca222)]
+  _sp223 = line
+  _pfx224 = "Git: "
+  _ifl225 = if (_sp223.starts_with _pfx224) == true then Some _sp223[_pfx224.length:] else None
+  if (_ifl225.is_some)
+    mut v = (_ifl225.unwrap)
+    _mv226 = do
+      match v
+        "changed" -> vga.YELLOW
+        "added" -> vga.LIGHT_GREEN
+        "untracked (new)" -> vga.LIGHT_GREEN
+        "deleted" -> vga.LIGHT_RED
+        "in conflict" -> vga.LIGHT_RED
+        "renamed" -> vga.LIGHT_CYAN
+        _ -> vga.YELLOW
+    mut c = _mv226
+    _ca228 = do
+      mut c = vga.WHITE
+      mut _su227 = base
+      _su227.fg = c
+      _su227
+    _ca230 = do
+      mut c = c
+      mut _su229 = base
+      _su229.fg = c
+      _su229
+    return [("Git: ", _ca228), ("$v", _ca230)]
+  _sp231 = line
+  _pfx232 = "Size: "
+  _ifl233 = if (_sp231.starts_with _pfx232) == true then Some _sp231[_pfx232.length:] else None
+  if (_ifl233.is_some)
+    mut v = (_ifl233.unwrap)
+    _ca235 = do
+      mut c = vga.WHITE
+      mut _su234 = base
+      _su234.fg = c
+      _su234
+    _ca237 = do
+      mut c = vga.LIGHT_GREEN
+      mut _su236 = base
+      _su236.fg = c
+      _su236
+    return [("Size: ", _ca235), ("$v", _ca237)]
+  for pre in ["Error: ", "Warning: ", "Info: ", "Hint: "]
+    _sp238 = line
+    _pfx239 = pre
+    _ifl240 = if (_sp238.starts_with _pfx239) == true then Some _sp238[_pfx239.length:] else None
+    if (_ifl240.is_some)
+      mut v = (_ifl240.unwrap)
+      _mv241 = do
+        match pre
+          "Error: " -> vga.LIGHT_RED
+          "Warning: " -> vga.YELLOW
+          _ -> vga.LIGHT_CYAN
+      mut c = _mv241
+      _ca243 = do
+        mut c = c
+        mut _su242 = base
+        _su242.fg = c
+        _su242
+      return [("$pre", _ca243), ("$v", base)]
+  if line.contains "  ·  "
+    mut out: Array[(String, Style)] = []
+    for _for244 in (line.split "  ·  ").enumerate
+      mut i = _for244.0
+      mut f = _for244.1
+      if i > 0
+        _ca246 = do
+          mut c = vga.DARK_GRAY
+          mut _su245 = base
+          _su245.fg = c
+          _su245
+        out.push ("  ·  ", _ca246)
+      _sp247 = f
+      _pfx248 = "modified "
+      _ifl249 = if (_sp247.starts_with _pfx248) == true then Some _sp247[_pfx248.length:] else None
+      if (_ifl249.is_some)
+        mut d = (_ifl249.unwrap)
+        _ca251 = do
+          mut c = vga.WHITE
+          mut _su250 = base
+          _su250.fg = c
+          _su250
+        out.push ("modified ", _ca251)
+        _ca253 = do
+          mut c = vga.YELLOW
+          mut _su252 = base
+          _su252.fg = c
+          _su252
+        out.push ("$d", _ca253)
+      elif (f.length == 9) and ((_ben_utf8_chars f).all (fn (c:String) = (c == "r") or (c == "w") or (c == "x") or (c == "-")))
+        _ca255 = do
+          mut c = vga.LIGHT_MAGENTA
+          mut _su254 = base
+          _su254.fg = c
+          _su254
+        out.push ("$f", _ca255)
+      elif (f.ends_with " file") or ((f == "Picture") or (f == "PDF document") or (f == "Sound") or (f == "Video") or (f == "Archive") or (f == "Document") or (f == "Spreadsheet") or (f == "Presentation") or (f == "Font") or (f == "Program") or (f == "Text") or (f == "File"))
+        _ca257 = do
+          mut c = vga.WHITE
+          mut _su256 = base
+          _su256.fg = c
+          _su256
+        out.push ("$f", _ca257)
+      elif f.starts_with "Folder"
+        _ca259 = do
+          mut c = vga.LIGHT_BLUE
+          mut _su258 = base
+          _su258.fg = c
+          _su258
+        out.push ("$f", _ca259)
+      else
+        _ca261 = do
+          mut c = vga.LIGHT_GREEN
+          mut _su260 = base
+          _su260.fg = c
+          _su260
+        out.push ("$f", _ca261)
+    return out
+  [(line, base)]
+
+## The innermost node under the point, the one drawn last winning.
+def deepest n:Node p:Point -> Option[Node]
+  for ch in n.children.rev
+    if let Some(_ifb262) = deepest ch p
+      mut d = _ifb262
+      return Some d
+  _tv263 = if (((n.rect.contains p) and (n.role != "application"))) == true then Some n else None
+  _tv263
+

@@ -1,0 +1,495 @@
+## Auto-ported from debug_more.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import fs
+import path
+import log
+import turbine_host.app_fs
+import dock
+import vim
+from turbine_services.dap import BreakpointOpts
+from turbine_services.dap import LaunchConfig
+from dock import Tab
+from turbine_ui.event import Event, Key, KeyEvent, ModKey, Mods, MouseEvent
+import turbine_ui as ui
+
+## Who an evaluation's answer is for.
+@derive(Debug, Eq)
+pub enum EvalFor
+  Watch(i64)
+  ## The Evaluate/Modify dialog's Result field.
+  Dialog
+  ## The Immediate window (its answer goes at the end).
+  Immediate
+
+@derive(Default)
+pub struct DebugExtra
+  watches: Array[String]
+  ## Each watch's value at the last stop (None: not evaluated yet).
+  watch_vals: Array[Option[Result[String, String]]]
+  evals: Dict[i64, EvalFor]
+  ## Breakpoint conditions and log messages: path → line → options.
+  bp_opts: Dict[Path, Dict[u32, BreakpointOpts]]
+  ## The launch configuration chosen per project (its name).
+  config: Dict[Path, String]
+  ## Data watchpoints: stop when these expressions' values change.
+  watchpoints: Array[String]
+  ## The stack frame looked at (0: where it stopped).
+  frame: i64
+  ## Variables opened in the Run and Debug view, by path ("Locals/game").
+  expanded: Set[String]
+  ## Structured values' children, by reference (good until the next stop).
+  children: Dict[i64, Array[dap.Variable]]
+  ## Children asked for: request id → reference.
+  child_wait: Dict[i64, i64]
+  ## What each row of the Run and Debug view is.
+  rows: Array[DbgRow]
+  ## The view's toolbar row, as last drawn.
+  bar: Rect
+
+impl DebugExtra
+  pub def default -> DebugExtra
+    DebugExtra
+      watches: []
+      watch_vals: []
+      evals: Dict {}
+      bp_opts: Dict {}
+      config: Dict {}
+      watchpoints: []
+      frame: 0
+      expanded: Set.new
+      children: Dict {}
+      child_wait: Dict {}
+      rows: []
+      bar: Rect.default_val
+  pub def default_val -> DebugExtra = DebugExtra.default
+
+## A starting launch.json for a language.
+def launch_template lang:String -> String
+  match lang
+    "python" ->
+      "{\n    // Debug configurations: F5 / Run > Start Debugging asks which one.\n    \"version\": \"0.2.0\",\n    \"configurations\": [\n        {\n            \"name\": \"Python: this file\",\n            \"type\": \"debugpy\",\n            \"request\": \"launch\",\n            \"program\": \"\${file}\",\n            \"args\": [],\n            \"cwd\": \"\${workspaceFolder}\"\n        },\n        {\n            \"name\": \"Python: attach\",\n            \"type\": \"debugpy\",\n            \"request\": \"attach\",\n            \"connect\": { \"host\": \"localhost\", \"port\": 5678 }\n        }\n    ]\n}\n"
+    "go" ->
+      "{\n    \"version\": \"0.2.0\",\n    \"configurations\": [\n        {\n            \"name\": \"Go: this package\",\n            \"type\": \"go\",\n            \"request\": \"launch\",\n            \"mode\": \"debug\",\n            \"program\": \"\${fileDirname}\"\n        }\n    ]\n}\n"
+    _ ->
+      "{\n    // Debug configurations: F5 / Run > Start Debugging asks which one.\n    \"version\": \"0.2.0\",\n    \"configurations\": [\n        {\n            \"name\": \"Debug the program\",\n            \"type\": \"lldb\",\n            \"request\": \"launch\",\n            \"program\": \"\${workspaceFolder}/target/debug/\${workspaceFolderBasename}\",\n            \"args\": [],\n            \"cwd\": \"\${workspaceFolder}\"\n        },\n        {\n            \"name\": \"Attach to a process\",\n            \"type\": \"lldb\",\n            \"request\": \"attach\",\n            \"pid\": 0\n        }\n    ]\n}\n"
+
+impl Workbench
+  ## The project's launch configurations for the active file.
+  pub def launch_configs self -> (Path, Array[LaunchConfig])
+    mut file = (self.windows.rev.find (fn (w) = (w.term.is_none and w.special.is_none) and w.ed.doc.path.is_some)).and_then (fn (w) = w.ed.doc.path)
+    _opt0 = file.map (fn (f) = lsp.project_root f)
+    mut root = _opt0 ?? self.shell.explorer.root
+    mut configs = dap.launch_configs root file
+    (root, configs)
+
+  ## Start debugging: with a launch configuration when the project has
+  ## them (asking which when there are several), else the guessed program.
+  ## True when it was handled here.
+  pub def start_with_config inout self stop_on_entry:bool -> bool
+    mut (root, configs) = self.launch_configs
+    if configs.is_empty
+      return false
+    _call1 = (self.dbx.config.get root).and_then fn (n)
+      configs.find (fn (c) = c.name == n)
+    mut chosen = _call1
+    _m2 = chosen.or_else (fn () = if ((configs.length == 1)) == true then Some configs[0] else None)
+    match _m2
+      Some(c) ->
+        mut c = c
+        self.start_config c stop_on_entry
+      None ->
+        mut names: Array[String] = configs.map (fn (c) = c.name)
+        mut d = ((Dialog.new "launch_cfg:${u8.r_from stop_on_entry}\u${u8.r_from stop_on_entry}${root.display}" "Select Debug Configuration").body (((ui.list "config" names 0).lines 8).chars 40)).buttons [ui.button "ok" "~S~tart" true, ui.button "cancel" "Cancel" false]
+        self.dialog = Some d
+    true
+
+  pub def start_config inout self c:LaunchConfig stop_on_entry:bool -> ()
+    mut file_lang = ((self.windows.rev.find (fn (w) = w.term.is_none and w.special.is_none)).and_then (fn (w) = w.lang)) ?? ""
+    _mv4 = do
+      _m3 = dap.lang_for_type c.kind
+      match _m3
+        "" -> file_lang
+        _ ->
+          mut l = _m3
+          "$l"
+    mut lang = _mv4
+    mut launch = c.launch
+    launch.stop_on_entry = (launch.stop_on_entry | stop_on_entry)
+    self.spawn_debugger lang launch "\"${c.name}\"" (Some c.kind)
+
+  ## Run > Debug Configurations: open the project's launch.json (made
+  ## from a template when there's none).
+  pub def edit_launch_json inout self -> ()
+    mut file = (self.windows.rev.find (fn (w) = (w.term.is_none and w.special.is_none) and w.ed.doc.path.is_some)).and_then (fn (w) = w.ed.doc.path)
+    _opt5 = file.map (fn (f) = lsp.project_root f)
+    mut root = _opt5 ?? self.shell.explorer.root
+    mut existing = ([".turbine/launch.json", ".vscode/launch.json"].map (fn (f) = root.join f)).find (fn (p) = turbine_host.app_fs.is_file p)
+    _mv7 = do
+      match existing
+        Some(p) ->
+          mut p = p
+          p
+        None ->
+          mut p = root.join ".turbine/launch.json"
+          mut lang = ((self.windows.rev.find (fn (w) = w.term.is_none and w.special.is_none)).and_then (fn (w) = w.lang)) ?? ""
+          if let Err(_ifb6) = (turbine_host.app_fs.create_dir_all (root.join ".turbine")).and_then (fn (_) = turbine_host.app_fs.write p (launch_template lang))
+            mut e = _ifb6
+            self.say "Can't write ${p.display}: $e"
+            return ()
+          p
+    mut path = _mv7
+    self.goto_file path None 0
+
+  ## The word at the cursor, or the selection (to start a watch with).
+  def expression_here self -> String
+    _le8 = self.windows.last.filter (fn (w) = w.term.is_none)
+    if _le8.is_none
+      return ""
+    mut w = (_le8.unwrap)
+    _ifl9 = w.ed.selection
+    if (_ifl9.is_some)
+      mut a = ((_ifl9.unwrap)).0
+      mut b = ((_ifl9.unwrap)).1
+      mut t = "${w.ed.doc.rope.slice a..b}"
+      if not (t.contains "\n")
+        return t
+    self.word_at_cursor
+
+  pub def add_watch_dialog inout self -> ()
+    mut expr = self.expression_here
+    mut d = ((Dialog.new "watch" "Add Watch").body ((ui.input "expr" "~W~atch expression:" expr).chars 40)).buttons [ui.button "ok" "O~K~" true, ui.button "cancel" "Cancel" false]
+    self.dialog = Some d
+
+  pub def watchpoint_dialog inout self -> ()
+    mut expr = self.expression_here
+    mut d = ((Dialog.new "watchpoint" "Break When Value Changes").body ((ui.input "expr" "~S~top when this changes:" expr).chars 40)).buttons [ui.button "ok" "O~K~" true, ui.button "cancel" "Cancel" false]
+    self.dialog = Some d
+
+  ## A data watchpoint: the program stops when the expression's value
+  ## changes (a cyan dot in Run and Debug's Breakpoints).
+  pub def add_watchpoint inout self expr:String -> ()
+    mut expr = expr.trim
+    if expr.is_empty or (self.dbx.watchpoints.any (fn (w) = w == expr))
+      return ()
+    self.dbx.watchpoints.push expr
+    self.send_watchpoints
+    self.say "Stops when $expr changes"
+    self.layout_dock
+    self.shell.dock.show Tab.Debug
+
+  pub def remove_watchpoint inout self i:i64 -> ()
+    if i < self.dbx.watchpoints.length
+      self.dbx.watchpoints.remove i
+      self.send_watchpoints
+
+  def send_watchpoints inout self -> ()
+    mut list = self.dbx.watchpoints
+    if let Some(_ifb10) = self.dbg_session
+      mut d = _ifb10
+      d.client.set_watchpoints list
+    self.update_debug_view
+
+  pub def add_watch inout self expr:String -> ()
+    mut expr = expr.trim
+    if expr.is_empty or (self.dbx.watches.any (fn (w) = w == expr))
+      return ()
+    self.dbx.watches.push expr
+    self.dbx.watch_vals.push None
+    mut i = self.dbx.watches.length - 1
+    self.eval_watch i
+    self.show_debug_info
+    self.layout_dock
+    self.shell.dock.show Tab.Debug
+
+  pub def remove_watch inout self i:i64 -> ()
+    if i < self.dbx.watches.length
+      self.dbx.watches.remove i
+      self.dbx.watch_vals.remove i
+      mut evals = self.dbx.evals
+      _call15 = evals.filter_map fn (_cp0)
+        mut id = _cp0.0
+        mut f = _cp0.1
+        _mv14 = do
+          _ms11 = f
+          mut _mf12 = false
+          mut _mres13 = None
+          if not _mf12
+            match _ms11
+              EvalFor.Watch(j) ->
+                if (j == i)
+                  _mf12 = true
+                  _mres13 = Some (None)
+              _ -> ()
+          if not _mf12
+            match _ms11
+              EvalFor.Watch(j) ->
+                if (j > i)
+                  _mf12 = true
+                  _mres13 = Some (Some (id, EvalFor.Watch (j - 1)))
+              _ -> ()
+          if not _mf12
+            mut f = _ms11
+            _mf12 = true
+            _mres13 = Some (Some (id, f))
+          _mres13.unwrap
+        _mv14
+      self.dbx.evals = _call15
+      self.show_debug_info
+
+  def eval_watch inout self i:i64 -> ()
+    _le16 = self.dbg_session.filter (fn (d) = not d.client.running)
+    if _le16.is_none
+      return ()
+    mut d = (_le16.unwrap)
+    mut id = d.client.evaluate self.dbx.watches[i] "watch"
+    self.dbx.evals.insert id (EvalFor.Watch i)
+
+  ## At each stop: every watch again.
+  pub def eval_watches inout self -> ()
+    for i in 0..self.dbx.watches.length
+      self.eval_watch i
+
+  pub def evaluate_dialog inout self -> ()
+    mut expr = self.expression_here
+    mut d = ((Dialog.new "evaluate" "Evaluate and Modify").body (ui.col [(ui.input "expr" "~E~xpression:" expr).chars 44, (ui.input "result" "~R~esult:" "").chars 44, (ui.input "value" "~N~ew value:" "").chars 44])).buttons [ui.button "eval" "~E~valuate" true, ui.button "modify" "~M~odify" false, ui.button "cancel" "Cancel" false]
+    self.dialog = Some d
+    if not expr.is_empty
+      self.evaluate_now expr
+
+  def evaluate_now inout self expr:String -> ()
+    _m17 = self.dbg_session.filter (fn (d) = not d.client.running)
+    match _m17
+      Some(d) ->
+        mut d = d
+        mut id = d.client.evaluate expr "watch"
+        self.dbx.evals.insert id EvalFor.Dialog
+      None ->
+        if let Some(_ifb18) = self.dialog
+          mut d = _ifb18
+          d.set_value "result" "(the program isn't stopped)"
+
+  ## The Evaluate/Modify dialog's buttons (it stays up).
+  pub def evaluate_button inout self d_in:Dialog b:String -> ()
+    mut d = d_in
+    mut expr = (d.value "expr") ?? ""
+    mut value = (d.value "value") ?? ""
+    d.set_value "result" ""
+    self.dialog = Some d
+    if expr.trim.is_empty
+      return ()
+    if (b == "modify") and (not value.trim.is_empty)
+      _m19 = self.dbg_session.filter (fn (d) = not d.client.running)
+      match _m19
+        Some(dbg) ->
+          mut dbg = dbg
+          mut id = dbg.client.set_expression expr.trim value.trim
+          self.dbx.evals.insert id EvalFor.Dialog
+        None ->
+          if let Some(_ifb20) = self.dialog
+            mut d = _ifb20
+            d.set_value "result" "(the program isn't stopped)"
+    else
+      self.evaluate_now expr.trim
+
+  ## An evaluation's answer.
+  pub def debug_evaluated inout self id:i64 result:Result[(String, String, i64), String] -> ()
+    _le21 = self.dbx.evals.remove id
+    if _le21.is_none
+      return ()
+    mut to = (_le21.unwrap)
+    mut text: Result[String, String] = match result
+      Ok(tup) -> Ok tup.0
+      Err(e) -> Err e
+    match to
+      EvalFor.Watch(i) ->
+        mut i = i
+        if let Some(_ifb26) = self.dbx.watch_vals.get_mut i
+          mut slot = _ifb26
+          slot = Some text
+        self.show_debug_info
+      EvalFor.Dialog ->
+        if let Some(_ifb27) = self.dialog.filter (fn (d) = d.kind == "evaluate")
+          mut d = _ifb27
+          _res_val = do
+            match text
+              Ok(v) -> v
+              Err(e) -> "Error: $e"
+          d.set_value "result" _res_val
+        self.eval_watches
+      EvalFor.Immediate ->
+        _mv31 = do
+          _ms28 = text
+          mut _mf29 = false
+          mut _mres30: Option[String] = None
+          if not _mf29
+            if (_ms28.is_ok)
+              mut v = (_ms28.unwrap)
+              if (v.is_empty)
+                _mf29 = true
+                _mres30 = Some ("")
+          if not _mf29
+            if (_ms28.is_ok)
+              mut v = (_ms28.unwrap)
+              _mf29 = true
+              _mres30 = Some ("$v\n")
+          if not _mf29
+            match _ms28
+              Err(e) ->
+                _mf29 = true
+                _mres30 = Some ("Error: $e\n")
+              _ -> ()
+          _mres30.unwrap
+        mut out = _mv31
+        self.immediate_append out
+        self.eval_watches
+
+  pub def breakpoint_dialog inout self -> ()
+    _le32 = self.windows.last
+    if _le32.is_none
+      return ()
+    mut w = (_le32.unwrap)
+    _le33 = w.ed.doc.path.map (fn (p) = Workbench.canon p)
+    if _le33.is_none
+      self.say "Save the file first to set breakpoints in it"
+      return ()
+    mut path = (_le33.unwrap)
+    mut line = (trunc_u32 w.ed.cursor_line_col.0) + 1
+    mut o = ((self.dbx.bp_opts.get path).and_then (fn (m) = m.get line)) ?? ""
+    mut d = ((Dialog.new "bp_opts:$line\u${path.display}${path.display}" "Breakpoint at Line $line").body (ui.col [(ui.input "condition" "~C~ondition (stop when true):" o.condition).chars 44, (ui.input "hits" "~H~it count (stop on hit N, or >N, %N):" o.hit_condition).chars 44, (ui.input "log" "~L~og message (log instead of stopping; {expr} is evaluated):" o.log_message).chars 44])).buttons [ui.button "ok" "O~K~" true, ui.button "remove" "~R~emove" false, ui.button "cancel" "Cancel" false]
+    self.dialog = Some d
+
+  pub def breakpoint_done inout self d:Dialog b:String rest:String -> ()
+    _so34 = rest
+    _dlm35 = "\u{1f}"
+    _soi36 = str_index_of _so34 _dlm35
+    _le37 = if _soi36 >= 0 then Some (_so34[0:_soi36], _so34[(_soi36 + _dlm35.length):]) else None
+    if _le37.is_none
+      return ()
+    mut line = ((_le37.unwrap)).0
+    mut path = ((_le37.unwrap)).1
+    _prs38 = line.parse[u32]
+    _le39 = (if (_prs38.is_some) == true then Ok (_prs38.unwrap) else Err "parse error", Path path)
+    if not (((_le39.0.is_ok)))
+      return ()
+    mut line = (_le39.0.unwrap)
+    mut path = _le39.1
+    mut remove = b == "remove"
+    mut o = if (remove) == true then BreakpointOpts.default_val else (BreakpointOpts { condition: (d.value "condition") ?? "", hit_condition: (d.value "hits") ?? "", log_message: (d.value "log") ?? "" })
+    mut m = (self.dbx.bp_opts.entry path).or_default
+    if o == BreakpointOpts.default_val
+      m.remove line
+    else
+      m.insert line o
+    mut set = (self.breakpoints.entry path).or_default
+    if (remove and true)
+      set.remove line
+    else
+      set.insert line
+    mut lines = set
+    if lines.is_empty
+      self.breakpoints.remove path
+    if let Some(_ifb40) = self.dbg_session
+      mut dbg = _ifb40
+      dbg.client.set_options path line o
+      dbg.client.set_breakpoints path lines
+
+  pub def open_immediate inout self -> ()
+    mut i = self.special_window "immediate"
+    if self.windows[i].ed.doc.rope.len_chars == 0
+      self.windows[i].ed.doc.dirty = false
+    mut w = self.windows[i]
+    if let Some(_ifb41) = w.vim.filter (fn (v) = v.is_normal)
+      mut v = _ifb41
+      vim.key w.ed v (KeyEvent.plain (Key.Char "G"))
+      vim.key w.ed v (KeyEvent.plain (Key.Char "A"))
+    mut id = self.windows[i].win.id
+    self.layout_dock
+    self.shell.dock.show (Tab.Pane id)
+    self.activate_window id
+    self.shell.focus = shell.Focus.Editors
+
+  def activate_window inout self id:u32 -> ()
+    if let Some(_ifb42) = self.windows.position (fn (w) = w.win.id == id)
+      mut i = _ifb42
+      mut w = self.windows.remove i
+      self.windows.push w
+      self.renumber
+
+  def immediate_append inout self text:String -> ()
+    mut i = self.special_window "immediate"
+    mut ed = self.windows[i].ed
+    mut r_end = ed.doc.rope.len_chars
+    ed.doc.insert r_end text ed.cursor
+    ed.doc.dirty = false
+    ed.cursor = ed.doc.rope.len_chars
+    ed.anchor = None
+
+  ## Enter in the Immediate window: run the cursor's line in the stopped
+  ## program and put the answer under it. True when it took the key.
+  pub def immediate_key inout self k:KeyEvent -> bool
+    _le43 = self.windows.last_mut.filter (fn (w) = w.special == (Some "immediate"))
+    if _le43.is_none
+      return false
+    mut w = (_le43.unwrap)
+    if ((k.key != Key.Enter) or k.mods.ctrl) or k.mods.alt
+      return false
+    mut (line, _) = w.ed.cursor_line_col
+    mut text = (w.ed.doc.line line).trim
+    mut r_end = w.ed.doc.rope.len_chars
+    w.ed.cursor = r_end
+    mut ends_nl = (r_end > 0) and ((w.ed.doc.rope.char (r_end - 1)) == "\n")
+    if ((line + 1) < w.ed.doc.len_lines) and (not (((line + 2) == w.ed.doc.len_lines) and ends_nl))
+      _fmt44 = if (ends_nl or (r_end == 0)) == true then "" else "\n"
+      mut t = "$_fmt44$text\n"
+      w.ed.doc.insert r_end t r_end
+    elif not ends_nl
+      w.ed.doc.insert r_end "\n" r_end
+    w.ed.doc.dirty = false
+    w.ed.cursor = w.ed.doc.rope.len_chars
+    if text.is_empty
+      return true
+    _m45 = self.dbg_session.filter (fn (d) = not d.client.running)
+    match _m45
+      Some(d) ->
+        mut d = d
+        mut id = d.client.evaluate text "repl"
+        self.dbx.evals.insert id EvalFor.Immediate
+      None ->
+        self.immediate_append "(Start debugging and stop the program to run code here)\n"
+    true
+
+  ## The watches as text lines (the Debug window).
+  pub def watch_lines self -> Array[String]
+    _call51 = (self.dbx.watches.zip self.dbx.watch_vals).map fn (_cp0)
+      mut w = _cp0.0
+      mut v = _cp0.1
+      _mv50 = do
+        _ms46 = v
+        mut _mf47 = false
+        mut _mres48: Option[String] = None
+        if not _mf47
+          if (self.dbg_session.is_none)
+            _mf47 = true
+            _mres48 = Some ("  $w: <not available>")
+        if not _mf47
+          if ((_ms46.is_some) and ((_ms46.unwrap).is_ok))
+            mut v = ((_ms46.unwrap).unwrap)
+            _mf47 = true
+            _mres48 = Some ("  $w: $v")
+        if not _mf47
+          match _ms46
+            Some(_vp49) ->
+              match _vp49
+                Err(e) ->
+                  _mf47 = true
+                  _mres48 = Some ("  $w: <$e>")
+                _ -> ()
+            _ -> ()
+        if not _mf47
+          if (_ms46.is_none)
+            _mf47 = true
+            _mres48 = Some ("  $w: …")
+        _mres48.unwrap
+      _mv50
+    _call51
+
+

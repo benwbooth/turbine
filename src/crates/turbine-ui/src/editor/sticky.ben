@@ -1,0 +1,173 @@
+## Auto-ported from sticky.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import list
+import theme
+import surface
+from turbine_text import Document
+from surface import Surface
+from turbine_text.compat import _ben_fmt_pad
+
+## No more than this many lines stick, nor more than a third of the view.
+const MAX: i64 = 5
+impl EditorView
+  ## The first lines of the blocks around `line` that start above it,
+  ## outermost first (from the syntax tree, when it's of this text).
+  def scopes_around self line:i64 -> Array[i64]
+    if self.structure_version != self.doc.version
+      return []
+    mut out: Array[i64] = ((self.structure.folds.filter (fn (_cp0) = _cp0.0 < line)).filter (fn (_cp0) = (_cp0.1 >= line) and (not (self.hidden _cp0.0)))).map (fn (_cp0) = _cp0.0)
+    out.dedup
+    out
+
+  ## The lines to keep at the top for the view as it's scrolled now.
+  pub def sticky_lines self h:i32 -> Array[i64]
+    if ((not self.sticky_scroll) or self.help_look) or (self.wrap_width > 0)
+      return []
+    _mx0 = 0
+    _mn1 = trunc_i64 ((if (h > _mx0) == true then h else _mx0) / 3)
+    mut max = if (MAX < _mn1) == true then MAX else _mn1
+    if max == 0
+      return []
+    mut rows = self.visible_lines self.scroll_y (max + 1)
+    mut n = 0
+    mut chain = []
+    for _ in 0..=max
+      _le2 = rows.get n
+      if _le2.is_none
+        break
+      mut first = (_le2.unwrap)
+      mut c = self.scopes_around first
+      if c.length > max
+        c.drain 0..(c.length - max)
+      mut settled = c.length <= n
+      n = c.length
+      chain = c
+      if (settled and true)
+        break
+    chain
+
+  ## Put the stuck lines where they belong for the scroll, scrolling up
+  ## when the cursor (just moved) would be under them.
+  pub def place_sticky inout self h:i32 cursor_moved:bool -> ()
+    self.sticky = self.sticky_lines h
+    if (not cursor_moved) or self.sticky.is_empty
+      return ()
+    mut (line, col) = self.cursor_line_col
+    for _ in 0..(MAX + 1)
+      if (line < self.scroll_y) or (self.hidden line)
+        break
+      mut row = (self.screen_place line col).0
+      mut n = trunc_i32 self.sticky.length
+      if (row >= n) or (self.scroll_y == 0)
+        break
+      self.scroll_y = self.step_visible self.scroll_y (-(trunc_i64 (n - row)))
+      self.sticky = self.sticky_lines h
+
+  ## The line stuck at a row of the view, if one is.
+  pub def sticky_at self row:i32 -> Option[i64]
+    _tv3 = (if ((row >= 0)) == true then Some (self.sticky.get (trunc_i64 row)) else None).flatten
+    _tv3
+
+  ## Draw the stuck lines over the view's top rows: their numbers, their
+  ## text in its colours, on a shade apart from the page.
+  pub def draw_sticky self inout c:Canvas area:Rect theme:Theme -> ()
+    if self.sticky.is_empty
+      return ()
+    mut s = theme.scheme
+    mut base = s.editor
+    mut bg = shade base.bg base.fg
+    mut gw = self.gutter_width
+    mut text_x = area.x + gw
+    mut sx = self.scroll_x
+    for _for4 in self.sticky.enumerate
+      mut k = _for4.0
+      mut li = _for4.1
+      mut y = area.y + (trunc_i32 k)
+      mut row = Rect.new area.x y area.w 1
+      mut _su5 = base
+      _su5.bg = bg
+      c.fill row " " _su5
+      if gw > 0
+        _fmt6 = _ben_fmt_pad "${li + 1}" ((trunc_i64 (gw - 1)) as i64) " " 1
+        mut n = "$_fmt6 "
+        _base7 = s.editor_gutter
+        mut _su8 = _base7
+        _su8.bg = bg
+        c.r_print area.x y n _su8
+      mut text = self.doc.line li
+      mut (placed, _) = self.layout_line li text
+      mut tc = c.sub (Rect.new text_x y (area.w - gw) 1)
+      for p in placed
+        mut x = (text_x + (trunc_i32 p.col)) - (trunc_i32 sx)
+        if ((x + (trunc_i32 p.width)) <= text_x) or (x >= area.right)
+          continue
+        mut g = text[p.offset:p.offset + p.len]
+        if (((g == "\t") or (g == "\n")) or (g == "\r")) or (g == "\r\n")
+          continue
+        _base9 = self.syntax_style li p.offset base theme
+        mut _su10 = _base9
+        _su10.bg = bg
+        mut st = _su10
+        tc.r_print x y g st
+
+  ## A character's colour from the syntax (the language server's, then
+  ## tree-sitter's), on `base`.
+  pub def syntax_style self li:i64 offset:i64 base:theme.Style theme:Theme -> theme.Style
+    _ifv17 = do
+      if self.semantic_version == self.doc.version
+        _ca16 = do
+          mut spans: Option[Array[(u32, u32, u8)]] = self.semantic.get li
+          _call15 = spans.and_then fn (spans:Array[(u32, u32, u8)])
+            spans.rev.find (fn (_cp0) = ((trunc_i64 _cp0.0) <= offset) and (offset < (trunc_i64 _cp0.1)))
+          _call15.map (fn (_cp0) = trunc_i64 _cp0.2)
+        _ca16
+      else
+        None
+    mut semantic = _ifv17
+    mut st: theme.Style = base
+    _call20 = semantic.or_else fn ()
+      _ca19 = do
+        mut spans: Option[Array[(u32, u32, u8)]] = self.highlights.get li
+        _call18 = spans.and_then fn (spans:Array[(u32, u32, u8)])
+          spans.rev.find (fn (_cp0) = ((trunc_i64 _cp0.0) <= offset) and (offset < (trunc_i64 _cp0.1)))
+        _call18.map (fn (_cp0) = trunc_i64 _cp0.2)
+      _ca19
+    _ifl21 = _call20
+    if (_ifl21.is_some)
+      mut k = (_ifl21.unwrap)
+      _ifl22 = theme.scheme.syntax.get k
+      if ((_ifl22.is_some) and ((_ifl22.unwrap).is_some))
+        mut c = ((_ifl22.unwrap).unwrap)
+        st.fg = list.readable c st.bg
+      if (k == 0) and theme.scheme.bold_keywords
+        st.attrs.bold = true
+    st
+
+
+## A shade a step from the page toward its text: lighter on dark pages,
+## darker on light ones.
+def shade bg:Color fg:Color -> Color
+  _ca23 = do
+    mut a: u8 = bg.0
+    mut b: u8 = fg.0
+    trunc_u8 ((trunc_i32 a) + ((((trunc_i32 b) - (trunc_i32 a)) * 10) / 100))
+  _ca24 = do
+    mut a: u8 = bg.1
+    mut b: u8 = fg.1
+    trunc_u8 ((trunc_i32 a) + ((((trunc_i32 b) - (trunc_i32 a)) * 10) / 100))
+  _ca25 = do
+    mut a: u8 = bg.2
+    mut b: u8 = fg.2
+    trunc_u8 ((trunc_i32 a) + ((((trunc_i32 b) - (trunc_i32 a)) * 10) / 100))
+  theme.Color _ca23 _ca24 _ca25
+
+def view lines:i64 -> EditorView
+  mut text = "mod a {\n    fn f() {\n"
+  for i in 0..lines
+    text += "        let x$i = $i;\n"
+  text += "    }\n}\n"
+  mut ed = EditorView.new (Document.from_str text)
+  ed.sticky_scroll = true
+  ed.structure.folds = [(0, lines + 2), (1, lines + 1)]
+  ed.structure_version = ed.doc.version
+  ed
+

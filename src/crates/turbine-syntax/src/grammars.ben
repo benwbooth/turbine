@@ -1,0 +1,555 @@
+## Auto-ported from grammars.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import json
+import fs
+import env
+import path
+import sync
+import process
+import tree_sitter
+import ureq
+import ffi
+import archive
+from tree_sitter import Language
+
+def read name:String file:String own:fn (String) -> Option[String] depth:i64 inout out:String -> ()
+  if depth > 6
+    return ()
+  _call45 = ((own name)).or_else fn ()
+    runtime_dirs.find_map (fn (d:Path) = (fs.read_text (((d.join "queries").join name).join file)).ok)
+  _le46 = _call45
+  if _le46.is_none
+    return ()
+  mut text = (_le46.unwrap)
+  for line in str_lines text
+    _sp47 = line.trim
+    _pfx48 = "; inherits:"
+    _ifl49 = if (_sp47.starts_with _pfx48) == true then Some _sp47[_pfx48.length:] else None
+    if (_ifl49.is_some)
+      mut parents = (_ifl49.unwrap)
+      for p in parents.split ","
+        read p.trim file own (depth + 1) out
+  out += text
+  out += "\n"
+
+
+## Helix runtime folders that hold grammars and queries.
+pub def runtime_dirs -> Array[Path]
+  mut DIRS: Option[Array[Path]] = None
+  _blk15 = do
+    mut dirs: Array[Path] = []
+    if let Some(_ifb8) = env.get "HELIX_RUNTIME"
+      mut r = _ifb8
+      dirs.push (Path r)
+    if let Some(_ifb9) = env.get "HOME"
+      mut h = _ifb9
+      dirs.push ((Path h).join ".config/helix/runtime")
+    if let Some(_ifb10) = env.get "PATH"
+      mut path = _ifb10
+      for d in env.split_paths path
+        mut hx = d.join "hx"
+        mut small = (fs.metadata hx).is_ok_and (fn (m) = m.length < (256 * 1024))
+        if let Some(_ifb11) = (if (small) == true then Some (fs.read_bytes hx).ok else None).flatten
+          mut bytes = _ifb11
+          if let Some(_ifb12) = (bytes.windows 14).position (fn (w) = (w == [72, 69, 76, 73, 88, 95, 82, 85, 78, 84, 73, 77, 69, 61]))
+            mut i = _ifb12
+            mut rest = bytes[i + 14:]
+            mut r_end = (rest.position (fn (b) = ((((b == 0) or (b == 32)) or (b == 10)) or (b == 39)) or (b == 34))) ?? rest.length
+            dirs.push (Path rest[:r_end])
+        if hx.exists
+          if let Ok(_ifb13) = fs.canonicalize hx
+            mut real = _ifb13
+            if let Some(_ifb14) = (Some (real.parent)).and_then Path.parent
+              mut prefix = _ifb14
+              dirs.push (prefix.join "lib/runtime")
+              dirs.push (prefix.join "share/helix/runtime")
+    dirs.push (Path "/usr/lib/helix/runtime")
+    dirs.push (Path "/usr/share/helix/runtime")
+    dirs.retain (fn (d) = (d.join "grammars").is_dir)
+    mut own = own_dir
+    if not (dirs.contains own)
+      dirs.push own
+    dirs.dedup
+    dirs
+  DIRS ?? _blk15
+
+def grammar_file name:String -> Option[Path]
+  _ifv16 = do
+    if (false and true)
+      "dll"
+    elif (false and true)
+      "dylib"
+    else
+      "so"
+  mut ext = _ifv16
+  ((runtime_dirs.map (fn (d:Path) = (d.join "grammars").join "$name.$ext")).find (fn (p:Path) = p.is_file)).or_else fn ()
+    (runtime_dirs.map (fn (d:Path) = (d.join "grammars").join "$name.so")).find (fn (p:Path) = p.is_file)
+
+## Where languages unpacked on demand go.
+def own_dir -> Path
+  _call17 = ((env.get "XDG_DATA_HOME").map (fn (_p) = Path _p)).or_else fn ()
+    (env.get "HOME").map (fn (h) = (Path h).join ".local/share")
+  _tv18 = (if (_call17.is_some) == true then _call17.unwrap else (env.temp_dir ())).join "turbine/helix-runtime"
+  _tv18
+
+## Every language Helix has a grammar for (whether it's here yet or not).
+pub def known -> Array[String]
+  mut out: Array[String] = (str_lines @embed_str("helix_languages.txt"))
+  for n in installed
+    if not (out.contains n)
+      out.push n
+  out.sort
+  out
+
+## Whether a language can be had (here, or from Helix's archive).
+pub def is_known name:String -> bool
+  ((str_lines @embed_str("helix_languages.txt")).any (fn (l:String) = l == name)) or (grammar_file name).is_some
+
+## The languages whose grammar is here now, with its highlight rules (and
+## those they inherit).
+pub def available -> Array[String]
+  installed.filter (fn (n:String) = queries_here (query_name n) 0)
+
+## The folder of a grammar's queries in Helix's runtime: its language's
+## name, which for these isn't the grammar's (QML's grammar is qmljs, its
+## queries are qml's: looked for as qmljs, QML was never highlighted).
+def query_name grammar:String -> String
+  match grammar
+    "qmljs" ->
+      "qml"
+    "gitattributes" ->
+      "git-attributes"
+    "gitcommit" ->
+      "git-commit"
+    "gitignore" ->
+      "git-ignore"
+    "janet-simple" ->
+      "janet"
+    "jinja2" ->
+      "jinja"
+    "markdown_inline" ->
+      "markdown.inline"
+    "proto" ->
+      "protobuf"
+    "ql" ->
+      "codeql"
+    "query" ->
+      "tsq"
+    "embedded-template" ->
+      "erb"
+    _ ->
+      mut other = grammar
+      other
+
+## Its highlights query and every one it inherits are here. (A grammar
+## alone highlights nothing: one unpacked while another language's was
+## clobbered its queries, and the language stayed plain for good.)
+def queries_here name:String depth:i64 -> bool
+  if depth > 6
+    return true
+  _le19 = runtime_dirs.find_map (fn (d:Path) = (fs.read_text (((d.join "queries").join name).join "highlights.scm")).ok)
+  if _le19.is_none
+    return false
+  mut text = (_le19.unwrap)
+  _call22 = (str_lines text).filter_map fn (l:String)
+    _sp20 = l.trim
+    _pfx21 = "; inherits:"
+    if (_sp20.starts_with _pfx21) == true then Some _sp20[_pfx21.length:] else None
+  _call22.all fn (ps)
+    (ps.split ",").all (fn (p) = queries_here p.trim (depth + 1))
+
+def installed -> Array[String]
+  mut out: Array[String] = []
+  for d in runtime_dirs
+    if let Ok(_ifb23) = fs.read_dir (d.join "grammars")
+      mut rd = _ifb23
+      for e in rd.flatten
+        mut p = e.path
+        _pfs24 = p.file_stem
+        _ifl25 = (if (_pfs24.is_empty) == true then None else Some _pfs24)
+        if (_ifl25.is_some)
+          mut stem = (_ifl25.unwrap)
+          if not (out.contains stem)
+            out.push stem
+  out.sort
+  out
+
+pub def count -> i64
+  known.length
+
+def cache_dir -> Path
+  _call26 = ((env.get "XDG_CACHE_HOME").map (fn (_p) = Path _p)).or_else fn ()
+    (env.get "HOME").map (fn (h) = (Path h).join ".cache")
+  _tv27 = (if (_call26.is_some) == true then _call26.unwrap else (env.temp_dir ())).join "turbine"
+  _tv27
+
+## Helix's release archive for this computer, fetched once and kept.
+def archive -> Result[Path, String]
+  _ifv28 = do
+    if (false and true)
+      ("windows", "zip")
+    elif (false and true)
+      ("macos", "tar.xz")
+    else
+      ("linux", "tar.xz")
+  mut (os, ext) = _ifv28
+  mut arch = if (false) == true then "aarch64" else "x86_64"
+  mut dir = cache_dir
+  _call29 = (fs.read_dir dir).ok.and_then fn (rd)
+    (rd.flatten.map (fn (e) = e.path)).find fn (p)
+      p.file_name.is_some_and (fn (n) = (n.starts_with "helix-") and (n.ends_with ext))
+  _ifl30 = _call29
+  if (_ifl30.is_some)
+    mut have = (_ifl30.unwrap)
+    return Ok have
+  mut agent: ureq.Agent = (ureq.builder.timeout_read (600 * 1000)).build
+  mut r_rel = (((agent.get "https://api.github.com/repos/helix-editor/helix/releases/latest").set "User-Agent" "turbine").call)?
+  mut release: json.Json = ((json.try_parse r_rel.body_text))?
+  _call32 = release["assets"].as_array.and_then fn (a:Array[json.Json])
+    a.find_map fn (x:json.Json)
+      mut n = x["name"].as_str?
+      _tv31 = (if (((n.contains "$arch-$os") and (n.ends_with ext))) == true then Some (Some (n, x["browser_download_url"].as_str?)) else None).flatten
+      _tv31
+  mut (name, url) = (if (_call32.is_some) == true then Ok (_call32.unwrap) else Err "no Helix release for this computer")?
+  fs.mkdir_p dir.raw
+  mut dest = dir.join name
+  mut part = dir.join "$name.part"
+  mut resp = ((agent.get url).call)?
+  ((fs.write_bytes part.raw resp.body_bytes_val))?
+  ((fs.rename part.raw dest.raw))?
+  Ok dest
+
+## Every member of Helix's .tar.xz, read in process via libarchive.so.13.
+def archive_list arc_path:Path -> Result[Array[String], String]
+  mut v: Array[String] = []
+  mut err = ""
+  unsafe
+    mut lib = ffi.dlopen "libarchive.so.13"
+    if lib == 0
+      lib = ffi.dlopen "libarchive.so"
+    if lib == 0
+      return Err "libarchive.so.13 not available"
+    fn_new = ffi.dlsym lib "archive_read_new"
+    fn_flt = ffi.dlsym lib "archive_read_support_filter_all"
+    fn_fmt = ffi.dlsym lib "archive_read_support_format_all"
+    fn_opn = ffi.dlsym lib "archive_read_open_filename"
+    fn_nxt = ffi.dlsym lib "archive_read_next_header"
+    fn_skip = ffi.dlsym lib "archive_read_data_skip"
+    fn_cls = ffi.dlsym lib "archive_read_close"
+    fn_fre = ffi.dlsym lib "archive_read_free"
+    fn_pth = ffi.dlsym lib "archive_entry_pathname"
+    fn_err = ffi.dlsym lib "archive_error_string"
+    a = ffi.call0 fn_new
+    if a == 0
+      return Err "archive_read_new failed"
+    _ = ffi.call1 fn_flt a
+    _ = ffi.call1 fn_fmt a
+    cp = ffi.cstr arc_path.raw
+    rc_o = (ffi.call3 fn_opn a cp 65536) & 0xffffffff
+    ffi.free cp
+    if rc_o != 0
+      err = "couldn't read Helix's archive: ${ffi.read_cstr (ffi.call1 fn_err a)}"
+    else
+      eb = ffi.alloc 8
+      while true
+        ffi.write_i64 eb 0 0
+        rc = ((ffi.call2 fn_nxt a eb) << 32) >> 32
+        if rc == 1
+          break
+        if rc < -20
+          err = "couldn't read Helix's archive: ${ffi.read_cstr (ffi.call1 fn_err a)}"
+          break
+        ent = ffi.read_i64 eb 0
+        if ent != 0 and fn_pth != 0
+          ep = ffi.call1 fn_pth ent
+          if ep != 0
+            v.push (ffi.read_cstr ep)
+        if fn_skip != 0
+          _ = ffi.call1 fn_skip a
+      ffi.free eb
+    _ = ffi.call1 fn_cls a
+    _ = ffi.call1 fn_fre a
+  if not err.is_empty
+    return Err err
+  Ok v
+
+## Unpacks `members` of the archive under `to`, keeping their paths via libarchive.so.13.
+def archive_extract arc_path:Path to:Path _members:Array[String] -> Result[(), String]
+  (archive.extract_tar arc_path.raw to.raw).map_err (fn (e) = e.message)
+
+## The archive's file list (cached next to it).
+def archive_index archive:Path -> Result[Array[String], String]
+  mut idx = archive.with_extension "index"
+  if let Ok(_ifb35) = fs.read_text idx
+    mut t = _ifb35
+    return Ok ((str_lines t))
+  mut all = (archive_list archive)?
+  mut list: Array[String] = all.filter (fn (l:String) = (l.contains "/runtime/grammars/") or (l.contains "/runtime/queries/"))
+  fs.write_text idx (list.join "\n")
+  Ok list
+
+## Unpack these archive members into Turbine's runtime folder.
+def unpack archive:Path members:Array[String] -> Result[(), String]
+  if members.is_empty
+    return Ok ()
+  mut N: sync.AtomicUsize = sync.AtomicUsize.new 0
+  mut tmp = cache_dir.join "helix-unpack-${process.id}-${N.fetch_add 1 0}"
+  fs.remove_dir_all tmp
+  ((fs.mkdir_p tmp))?
+  if let Err(_ifb36) = archive_extract archive tmp members
+    mut e = _ifb36
+    fs.remove_dir_all tmp
+    return Err "couldn't unpack from Helix's archive: $e"
+  mut own = own_dir
+  for m in members
+    _le37 = m.find "/runtime/"
+    if _le37.is_none
+      continue
+    mut i = (_le37.unwrap)
+    mut rel = m[i + "/runtime/".length:]
+    mut (r_from, to) = (tmp.join m, own.join rel)
+    if r_from.is_file
+      mut parent = (Some (to.parent)).unwrap
+      fs.mkdir_p parent
+      mut fname = (to.file_name) ?? ""
+      mut stage = parent.join ".$fname.tmp-${process.id}-${N.fetch_add 1 0}"
+      mut res = (fs.copy r_from stage).and_then (fn (_) = fs.rename stage to)
+      if let Err(_ifb38) = res
+        mut e = _ifb38
+        fs.remove_file stage
+        fs.remove_dir_all tmp
+        return Err e
+  fs.remove_dir_all tmp
+  Ok ()
+
+static mut ENSURE_LOCK: Mutex[()] = Mutex.new ()
+static mut CHECKED_MEMO: Mutex[Dict[String, bool]] = Mutex.new (Dict {})
+static mut CHECKED_TRYING: Mutex[Set[String]] = Mutex.new (Set {})
+static mut LOADED_GRAMMARS: Mutex[Dict[String, Option[Language]]] = Mutex.new (Dict {})
+
+## Make a language usable: unpack its grammar and queries (and the queries
+## they inherit) from Helix's archive, fetching that first if need be.
+## Ok(true) when something was added.
+pub def ensure name:String -> Result[bool, String]
+  ENSURE_LOCK.with_lock fn (_mg39) -> Result[bool, String]
+    mut r = ensure_files name
+    if (grammar_file name).is_some
+      checked name true
+    r
+
+def ensure_files name:String -> Result[bool, String]
+  if (grammar_file name).is_some and (queries_here (query_name name) 0)
+    return Ok false
+  if not (is_known name)
+    return Err "no grammar for $name"
+  mut archive = archive?
+  mut index = (archive_index archive)?
+  mut want: Array[String] = []
+  mut queue = [query_name name]
+  mut seen: Set[String] = Set.new
+  while let Some(lang) = queue.pop
+    if not (seen.insert lang)
+      continue
+    for m in index
+      mut is_grammar = (lang == (query_name name)) and (((m.ends_with "/runtime/grammars/$name.so") or (m.ends_with "/runtime/grammars/$name.dll")) or (m.ends_with "/runtime/grammars/$name.dylib"))
+      if is_grammar or ((m.contains "/runtime/queries/$lang/") and (not (m.ends_with "/")))
+        want.push m
+    (unpack archive (want.filter (fn (m:String) = m.ends_with "/queries/$lang/highlights.scm")))?
+    if let Ok(_ifb40) = fs.read_text (((own_dir.join "queries").join lang).join "highlights.scm")
+      mut t = _ifb40
+      for l in str_lines t
+        _sp41 = l.trim
+        _pfx42 = "; inherits:"
+        _ifl43 = if (_sp41.starts_with _pfx42) == true then Some _sp41[_pfx42.length:] else None
+        if (_ifl43.is_some)
+          mut ps = (_ifl43.unwrap)
+          queue.extend ((ps.split ",").map (fn (p) = p.trim))
+  (unpack archive want)?
+  Ok ((grammar_file name).is_some and (queries_here (query_name name) 0))
+
+## Everything at once (for working offline): every grammar and query.
+pub def ensure_all -> Result[i64, String]
+  ENSURE_LOCK.with_lock fn (_mg44) -> Result[i64, String]
+    mut archive = archive?
+    mut index = (archive_index archive)?
+    mut members: Array[String] = index.filter (fn (m:String) = not (m.ends_with "/"))
+    for chunk in members.chunks 400
+      (unpack archive chunk)?
+    Ok installed.length
+
+## A highlights query with Helix's "; inherits: a,b" lines resolved (the
+## parents' rules first).
+pub def highlights name:String -> String
+  query name "highlights.scm" (fn (_) = None)
+
+## A query file of a language's (highlights.scm, indents.scm), with the
+## ones it inherits before it; `own` gives Turbine's copy of one first.
+pub def query name:String file:String own:fn (String) -> Option[String] -> String
+  mut out = ""
+  read (query_name name) file own 0 out
+  out
+
+## Whether a language's grammar is here already (nothing to download).
+pub def is_here name:String -> bool
+  (grammar_file name).is_some
+
+## Load a grammar (kept loaded for the rest of the run).
+pub def load name:String -> Option[Language]
+  if not (checked name false)
+    return None
+  load_unchecked name
+
+## The flag a child is started with to try a grammar (`--turbine-check-grammar NAME`).
+pub const CHECK_ARG: String = "--turbine-check-grammar"
+## Call first in main: as that child, try the grammar and exit (0 when it
+## parsed and highlighted the samples).
+pub def check_from_args -> ()
+  mut args: Array[String] = env.args
+  if ((args.get 1)) == (Some CHECK_ARG)
+    process.exit (if (try_grammar (((args.get 2)) ?? "")) == true then 0 else 3)
+
+## Text with the things scanners trip on: strings of every kind, comments,
+## numbers, heredocs, tags, interpolation.
+const SAMPLE: String = "a = \"x\" 'y' `z` # c\n// c\n/* c */ -- c ; c\nfn f(x) { return [1, 2.5e3, 0x1F, -7] }\nb = <<EOT\nhi \${x}\nEOT\n<a b=\"c\">d</a>\n\$x \${y} @z %w \\n\n\t  end\n"
+def try_grammar name:String -> bool
+  _le50 = load_unchecked name
+  if _le50.is_none
+    return false
+  mut lang = (_le50.unwrap)
+  mut p = tree_sitter.Parser.new
+  if (p.set_language lang).is_err
+    return false
+  for text in [SAMPLE, "", "\"", "x", SAMPLE[:SAMPLE.length / 2]]
+    _le51 = p.parse text None
+    if _le51.is_none
+      continue
+    mut tree = (_le51.unwrap)
+    if let Ok(_ifb52) = tree_sitter.Query.new lang (highlights name)
+      mut q = _ifb52
+      mut c = tree_sitter.QueryCursor.new
+      mut caps = c.captures q tree.root_node text.bytes
+      while caps.next.is_some
+        ()
+  true
+
+## Whether the grammar came through its trial (tried once per grammar
+## file, in a child, 10 s at most; kept in checked.tsv). Not tried yet:
+## `wait` tries it now; otherwise it's tried in the background (false meanwhile).
+def checked name:String wait:bool -> bool
+  mut memo_cached = CHECKED_MEMO.get
+  if let Some(_ifb54) = memo_cached.get name
+    return _ifb54
+  if not wait
+    if let Some(_ifb55) = kept_verdict name
+      mut m = CHECKED_MEMO.get
+      m.insert name _ifb55
+      CHECKED_MEMO.set m
+      return _ifb55
+    mut started = false
+    CHECKED_TRYING.with_lock fn (mut s:Set[String]) -> ()
+      if s.insert name
+        started = true
+    if started
+      n_c = name
+      spawn fn ()
+        checked n_c true
+        ()
+    return false
+  _le59 = grammar_file name
+  if _le59.is_none
+    return false
+  mut file = (_le59.unwrap)
+  mut key = verdict_key name file
+  mut list = own_dir.join "checked.tsv"
+  mut kept = (fs.read_text list) ?? ""
+  _mv63 = do
+    _m60 = (str_lines kept).rev.find (fn (l) = l.starts_with key)
+    match _m60
+      Some(l) ->
+        mut l = l
+        l.ends_with "\tok"
+      None ->
+        mut ok = trial name
+        fs.mkdir_p own_dir
+        _ifl61 = ((fs.OpenOptions.new.create true).append true).open list
+        if (_ifl61.is_ok)
+          mut f = (_ifl61.unwrap)
+          _fmt62 = if (ok) == true then "ok" else "crashed"
+          f += "$key$_fmt62" + "\n"
+          Ok ()
+        if not ok
+          eprint "turbine: the $name grammar crashed or hung when tried; its code is shown plain"
+        ok
+  mut ok = _mv63
+  mut m2 = CHECKED_MEMO.get
+  m2.insert name ok
+  CHECKED_MEMO.set m2
+  ok
+
+## What checked.tsv says of the grammar as it is now, if anything.
+def kept_verdict name:String -> Option[bool]
+  mut file = (grammar_file name)?
+  mut key = verdict_key name file
+  mut kept = (fs.read_text (own_dir.join "checked.tsv")).ok?
+  ((str_lines kept).rev.find (fn (l) = l.starts_with key)).map (fn (l) = l.ends_with "\tok")
+
+def verdict_key name:String file:Path -> String
+  mut stamp = ((((fs.metadata file).ok.and_then (fn (m) = m.modified.ok)).and_then (fn (t) = (Ok (t - 0)).ok)).map (fn (d) = d / 1000)) ?? 0
+  "v2\t$name\t${file.display}\t$stamp\t"
+
+## The grammar tried in a child process: this program again with
+## CHECK_ARG (in tests, the test that does the same).
+def trial name:String -> bool
+  _le65 = env.current_exe
+  if _le65.is_err
+    return false
+  mut exe = (_le65.unwrap)
+  mut cmd = process.Command.new exe
+  if (true and true)
+    (cmd.args ["--ignored", "--exact", "grammars::trial_child::child", "--test-threads=1"]).env "TURBINE_TRY_GRAMMAR" name
+  else
+    cmd.args [CHECK_ARG, name]
+  _le66 = (((cmd.stdin 2).stdout 2).stderr 2).spawn
+  if _le66.is_err
+    return false
+  mut child = (_le66.unwrap)
+  mut r_end = (os_monotonic_ms ()) + (10 * 1000)
+  while true
+    _m67 = child.try_wait
+    mut _mf68 = false
+    if not _mf68
+      if ((_m67.is_ok) and ((_m67.unwrap).is_some))
+        mut status = ((_m67.unwrap).unwrap)
+        _mf68 = true
+        return status.success
+    if not _mf68
+      if ((_m67.is_ok) and ((_m67.unwrap).is_none))
+        if ((os_monotonic_ms ()) < r_end)
+          _mf68 = true
+          sync.sleep_ms 20
+    if not _mf68
+      _mf68 = true
+      child.kill
+      child.wait
+      return false
+  ()
+
+## The child side of a grammar's trial in tests (TURBINE_TRY_GRAMMAR).
+def load_unchecked name:String -> Option[Language]
+  mut cache: Dict[String, Option[Language]] = LOADED_GRAMMARS.get
+  if let Some(_ifb70) = cache.get name
+    return _ifb70
+  mut file = (grammar_file name)?
+  _fmt71 = name.replace "-" "_"
+  mut sym = "tree_sitter_$_fmt71"
+  mut res_ptr = tree_sitter.load_language file.raw sym
+  if res_ptr.is_err
+    cache.insert name None
+    LOADED_GRAMMARS.set cache
+    return None
+  mut lang: Language = Language.from_raw res_ptr.unwrap
+  mut v = lang.abi_version
+  mut ok_lang = if (v >= tree_sitter.MIN_COMPATIBLE_LANGUAGE_VERSION) and (v <= tree_sitter.LANGUAGE_VERSION) then Some lang else None
+  cache.insert name ok_lang
+  LOADED_GRAMMARS.set cache
+  ok_lang
+

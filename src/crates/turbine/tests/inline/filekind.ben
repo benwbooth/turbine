@@ -1,0 +1,87 @@
+## Auto-ported from filekind.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import fs
+import env
+import path
+import libc
+import process
+import encoding
+import turbine_host.app_fs
+import turbine_text.app_encoding
+import turbine.filekind
+
+@test
+def test_kinds -> ()
+  mut dir = env.temp_dir.join "turbine-kind-${process.id}"
+  (fs.mkdir_p dir).unwrap
+  _ca39 = do
+    mut n: String = "a.png"
+    mut b: Array[u8] = [137, 80, 78, 71, 13, 10, 26, 10, 0, 0]
+    (fs.write_bytes (dir.join n) b).unwrap
+    classify (dir.join n)
+  assert_eq _ca39 Kind.Image
+  _ca40 = do
+    mut n: String = "a.pdf"
+    mut b: Array[u8] = [37, 80, 68, 70, 45, 49, 46, 55, 10]
+    (fs.write_bytes (dir.join n) b).unwrap
+    classify (dir.join n)
+  assert_eq _ca40 Kind.Pdf
+  _ca41 = do
+    mut n: String = "a.docx"
+    mut b: Array[u8] = [80, 75, 3, 4, 114, 101, 115, 116]
+    (fs.write_bytes (dir.join n) b).unwrap
+    classify (dir.join n)
+  assert_eq _ca41 Kind.Outside
+  _ca42 = do
+    mut n: String = "a.zip"
+    mut b: Array[u8] = [80, 75, 3, 4, 114, 101, 115, 116]
+    (fs.write_bytes (dir.join n) b).unwrap
+    classify (dir.join n)
+  assert_eq _ca42 Kind.Archive
+  _ca43 = do
+    mut n: String = "dos.txt"
+    mut b: Array[u8] = [201, 205, 205, 187, 32, 104, 105, 32, 186, 13, 10]
+    (fs.write_bytes (dir.join n) b).unwrap
+    classify (dir.join n)
+  assert_eq _ca43 Kind.Text
+  _call45 = (_ben_encode_utf16 "hi there you").flat_map fn (u:u16)
+    _leb44 = u
+    [trunc_u8 (_leb44 & 255), trunc_u8 ((_leb44 >> 8) & 255), trunc_u8 ((_leb44 >> 16) & 255), trunc_u8 ((_leb44 >> 24) & 255)]
+  _ca46 = do
+    mut n: String = "u16.txt"
+    mut b: Array[u8] = _call45.as_slice
+    (fs.write_bytes (dir.join n) b).unwrap
+    classify (dir.join n)
+  assert_eq _ca46 Kind.Text
+  _ca47 = do
+    mut n: String = "a.bin"
+    mut b: Array[u8] = [0, 1, 2, 3, 0, 0, 7, 8, 0, 0]
+    (fs.write_bytes (dir.join n) b).unwrap
+    classify (dir.join n)
+  assert_eq _ca47 Kind.Binary
+  assert ((hex_dump (dir.join "a.bin")).starts_with "00000000  00 01 02 03")
+  (fs.remove_dir_all dir).unwrap
+
+test "kinds"
+  test_kinds
+
+@test
+def test_exec_arg_splitting_and_desktop_discovery -> ()
+  mut p = Path "/tmp/my file.txt"
+  assert_eq (split_exec_args "gimp %F" p) ["gimp", "/tmp/my file.txt"]
+  assert_eq (split_exec_args "code --reuse-window" p) ["code", "--reuse-window", "/tmp/my file.txt"]
+  assert_eq (split_exec_args "env FOO='bar baz' app %i --file=%f %%" p) ["env", "FOO=bar baz", "app", "--file=/tmp/my file.txt", "%"]
+  mut dir = env.temp_dir.join "turbine-apps-${process.id}"
+  fs.remove_dir_all dir
+  (fs.mkdir_p dir).unwrap
+  (fs.write_text (dir.join "a.desktop") "[Desktop Entry]\nType=Application\nName=Alpha\nExec=alpha %f\nMimeType=text/plain;text/markdown;\n").unwrap
+  (fs.write_text (dir.join "b.desktop") "[Desktop Entry]\nType=Application\nName=Beta\nExec=beta %U\nMimeType=text/markdown;\n").unwrap
+  (fs.write_text (dir.join "hidden.desktop") "[Desktop Entry]\nType=Application\nName=Hidden\nExec=h %f\nNoDisplay=true\nMimeType=text/markdown;\n").unwrap
+  (fs.write_text (dir.join "img.desktop") "[Desktop Entry]\nType=Application\nName=Img\nExec=img %f\nMimeType=image/png;\n").unwrap
+  mut apps = apps_for_in "text/markdown" (Some "b.desktop") [dir]
+  assert_eq (apps.map (fn (a:DesktopApp) = a.name)) ["Beta", "Alpha"]
+  fs.remove_dir_all dir
+
+test "exec_arg_splitting_and_desktop_discovery"
+  test_exec_arg_splitting_and_desktop_discovery
+

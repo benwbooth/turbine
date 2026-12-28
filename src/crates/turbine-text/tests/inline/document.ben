@@ -1,0 +1,116 @@
+## Auto-ported from document.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import fs
+import path
+import sync
+import log
+import encoding
+import app_encoding as encoding
+import turbine_host.app_fs
+from app_encoding import LineEnding
+from app_encoding import TextEncoding
+from ropey import Rope
+from turbine_text.document import *
+
+@test
+def test_history_round_trips -> ()
+  mut d = Document.from_str "one\n"
+  d.insert 3 " two" 3
+  d.break_undo_group
+  d.insert 0 "zero " 0
+  d.break_undo_group
+  _ = d.undo
+  mut (u, r) = d.history
+  mut text = d.rope.to_string
+  mut e = Document.from_str text
+  e.set_history u r
+  _ = e.redo
+  assert_eq e.rope.to_string "zero one two\n"
+  _ = e.undo
+  _ = e.undo
+  assert_eq e.rope.to_string "one\n"
+  mut f = Document.from_str "other\n"
+  f.set_history u r
+  assert f.undo.is_none
+  assert_eq f.rope.to_string "other\n"
+
+test "history_round_trips"
+  test_history_round_trips
+
+@test
+def test_sync_changes_rebuild_the_text -> ()
+  mut d = Document.from_str "fn main() {\n    let x = 1;\n}\n"
+  mut base = d.rope.to_string
+  mut v0 = d.version
+  d.insert 3 "😀" 0
+  d.insert 5 "b" 0
+  d.replace 10 20 "X\nY" 0
+  d.remove 0 2 0
+  assert_eq (apply base (d.changes_since v0).unwrap) d.rope.to_string
+  mut mid = (d.version, d.rope.to_string)
+  _ = d.undo
+  _ = d.undo
+  _ = d.redo
+  assert_eq (apply mid.1 (d.changes_since mid.0).unwrap) d.rope.to_string
+  assert_eq (apply base (d.changes_since v0).unwrap) d.rope.to_string
+  assert_eq (d.changes_since d.version) (Some [])
+  assert (d.clone.changes_since v0).is_none
+  mut v = d.version
+  d.insert 0 "\u{2028}" 0
+  assert (d.changes_since v).is_none
+  mut v = d.version
+  d.insert 0 "a" 0
+  assert_eq ((d.changes_since v).map (fn (c) = c.length)) (Some 1)
+
+test "sync_changes_rebuild_the_text"
+  test_sync_changes_rebuild_the_text
+
+@test
+def test_back_to_the_saved_text_is_not_modified -> ()
+  mut d = Document.from_str "abc"
+  d.insert 3 "d" 3
+  assert d.dirty
+  d.remove 3 4 4
+  assert (not d.dirty)
+  d.insert 0 "x" 0
+  _ = d.undo
+  assert (not d.dirty)
+  mut u = Document.new
+  u.insert 0 "hi" 0
+  u.remove 0 2 2
+  assert (not u.dirty)
+
+test "back_to_the_saved_text_is_not_modified"
+  test_back_to_the_saved_text_is_not_modified
+
+@test
+def test_minimal_replace -> ()
+  mut d = Document.from_str "héllo wörld"
+  assert (d.replace_all_minimal "héllo big wörld" 0)
+  assert_eq d.rope.to_string "héllo big wörld"
+  assert (d.replace_all_minimal "hé" 0)
+  assert_eq d.rope.to_string "hé"
+  assert (not (d.replace_all_minimal "hé" 0))
+
+test "minimal_replace"
+  test_minimal_replace
+
+@test
+def test_typing_groups_and_undo -> ()
+  mut d = Document.new
+  for _for40 in (_ben_utf8_chars "hello").enumerate
+    mut i = _for40.0
+    mut c = _for40.1
+    d.insert i "$c" i
+  d.insert 5 "\n" 5
+  d.insert 6 "x" 6
+  assert_eq d.rope.to_string "hello\nx"
+  assert_eq d.undo (Some 6)
+  assert_eq d.undo (Some 5)
+  assert_eq d.undo (Some 0)
+  assert_eq d.rope.to_string ""
+  _ = d.redo
+  assert_eq d.rope.to_string "hello"
+
+test "typing_groups_and_undo"
+  test_typing_groups_and_undo
+

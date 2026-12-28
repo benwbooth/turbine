@@ -1,0 +1,192 @@
+## Auto-ported from lsp_health.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import json
+import fs
+import log
+
+## Lines of a server's log kept.
+const LOG_LINES: i64 = 40
+## Starts again before giving up (within `WINDOW`).
+const RETRIES: u32 = 3
+const WINDOW: i64 = 600 * 1000
+## The wait before the nth start again: n times this.
+const STEP: i64 = if (true) == true then 30 else (2 * 1000)
+pub struct Exit
+  why: String
+  count: u32
+  at: i64
+  ## When it may start again (None: given up).
+  retry_at: Option[i64]
+
+@derive(Default)
+pub struct LspHealth
+  log: Dict[LspKey, Array[String]]
+  exits: Dict[LspKey, Exit]
+  bin_check: Option[i64]
+
+impl LspHealth
+  pub def default -> LspHealth
+    LspHealth
+      log: Dict {}
+      exits: Dict {}
+      bin_check: None
+  pub def default_val -> LspHealth = LspHealth.default
+
+impl LspHealth
+  ## Not to be started (yet): it stopped a moment ago, or kept stopping.
+  ## Only for that project: a server refused in one folder (a stray file
+  ## in /tmp) mustn't keep it from the language's other projects.
+  pub def blocked self key:LspKey now:i64 -> bool
+    (self.exits.get key).is_some_and fn (e:Exit)
+      e.retry_at.is_none_or (fn (t) = now < t)
+
+  ## Why this project's server stopped for good, if it did.
+  pub def gave_up self key:LspKey -> Option[Exit]
+    (self.exits.get key).filter (fn (e:Exit) = e.retry_at.is_none)
+
+  pub def note inout self key:LspKey line:String -> ()
+    mut l = (self.log.entry key).or_default
+    l.push_back line
+    while l.length > LOG_LINES
+      l.pop_front
+
+
+impl Workbench
+  ## A server's last words to its log.
+  pub def lsp_log inout self key:LspKey line:String -> ()
+    self.lsp_health.note key line
+
+  ## A server stopped (or never started): start it again soon, or give
+  ## up and say why.
+  pub def lsp_stopped inout self key:LspKey why:String -> ()
+    _opt0 = (self.lsp.remove key).map (fn (c) = "${c.name}")
+    mut name = _opt0 ?? key.0
+    for _w in self.windows
+      mut w = _w
+      if w.lsp_key == (Some key)
+        w.lsp_key = None
+        w.lsp_sent = None
+    _call1 = (self.lsp_health.log.get key).and_then fn (l)
+      l.rev.find (fn (s) = not s.trim.is_empty)
+    mut last = _call1
+    _mv5 = do
+      _ms2 = last
+      mut _mf3 = false
+      mut _mres4: Option[String] = None
+      if not _mf3
+        if (_ms2.is_some)
+          mut l = (_ms2.unwrap)
+          if ((why.contains "closed") or why.is_empty)
+            _mf3 = true
+            _mres4 = Some ("$why; its log: ${l.trim}")
+      if not _mf3
+        _mf3 = true
+        _mres4 = Some (why)
+      _mres4.unwrap
+    mut why = _mv5
+    mut now = os_monotonic_ms ()
+    mut e = (self.lsp_health.exits.entry key).or_insert (Exit { why: "", count: 0, at: now, retry_at: None })
+    if (Ok (now - e.at)) > WINDOW
+      e.count = 0
+    e.count += 1
+    e.why = why
+    e.at = now
+    if e.count <= RETRIES
+      e.retry_at = Some (now + (STEP * e.count))
+      self.say "$name stopped ($why): starting it again…"
+    else
+      e.retry_at = None
+      self.say "$name keeps stopping: $why (Edit > Restart Language Server)"
+
+  ## Restart any running language server whose executable was replaced on disk
+  ## (e.g. `devloop` rebuilding `bensh` or a toolchain update), detected via
+  ## `/proc/<pid>/exe` pointing to a ` (deleted)` binary on Linux.
+  pub def lsp_watch_binaries inout self -> ()
+    if self.lsp.is_empty
+      return ()
+    if self.lsp_health.bin_check.is_some_and (fn (t) = ((os_monotonic_ms ()) - t) < (3 * 1000))
+      return ()
+    self.lsp_health.bin_check = Some (os_monotonic_ms ())
+    _call7 = self.lsp.filter_map fn (_cp0)
+      mut k = _cp0.0
+      mut c = _cp0.1
+      mut pid = c.pid?
+      mut exe = (fs.read_link "/proc/$pid/exe").ok?
+      _tv6 = if ((exe.ends_with " (deleted)")) == true then Some k else None
+      _tv6
+    mut stale: Array[LspKey] = _call7
+    if stale.is_empty
+      return ()
+    mut names: Array[String] = []
+    for k in stale
+      _ifl8 = self.lsp.remove k
+      if (_ifl8.is_some)
+        mut c = (_ifl8.unwrap)
+        names.push "${c.name}"
+        c.shutdown
+      self.lsp_health.exits.remove k
+      for _w in self.windows
+        mut w = _w
+        if w.lsp_key == (Some k)
+          w.lsp_key = None
+          w.lsp_sent = None
+    names.dedup
+    _fmt9 = names.join ", "
+    self.say "$_fmt9 updated on disk: restarting…"
+
+  ## Edit > Restart Language Server: the current file's server stopped
+  ## and started afresh (one that gave up too).
+  pub def lsp_restart inout self -> ()
+    _le10 = self.windows.last.and_then (fn (w) = w.lang)
+    if _le10.is_none
+      self.say "This file has no language"
+      return ()
+    mut lang = (_le10.unwrap)
+    mut keys: Array[LspKey] = self.lsp.keys.filter (fn (k) = k.0 == lang)
+    mut names: Array[String] = []
+    for k in keys
+      _ifl11 = self.lsp.remove k
+      if (_ifl11.is_some)
+        mut c = (_ifl11.unwrap)
+        names.push "${c.name}"
+        c.shutdown
+    self.lsp_health.exits.retain (fn (k, _) = k.0 != lang)
+    self.lsp_missing.remove lang
+    for _w in self.windows
+      mut w = _w
+      if w.lsp_key.is_some_and (fn (k) = k.0 == lang)
+        w.lsp_key = None
+        w.lsp_sent = None
+    names.dedup
+    _ifv14 = do
+      if names.is_empty
+        "Starting $lang's language server…"
+      else
+        _fmt13 = names.join ", "
+        "Restarting $_fmt13…"
+    self.say _ifv14
+
+  ## The `lsp` request: every server, starting, stopped or missing.
+  pub def lsp_report self -> json.Json
+    mut now = os_monotonic_ms ()
+    _call17 = self.lsp.map fn (_cp0)
+      mut k = _cp0.0
+      mut c = _cp0.1
+      _ca16 = do
+        mut k: LspKey = k
+        ((self.lsp_health.log.get k).map (fn (l) = (l.rev.take 20).rev)) ?? ""
+      Dict { "lang": k.0, "root": k.1, "name": c.name, "ready": c.is_ready, "waiting": c.waiting, "pid": c.pid, "log": _ca16 }
+    mut servers: Array[json.Json] = _call17
+    _call19 = (self.lsp_health.exits.filter (fn (_cp0) = not (self.lsp.contains_key _cp0.0))).map fn (_cp0)
+      mut k = _cp0.0
+      mut e = _cp0.1
+      _ca18 = do
+        mut k: LspKey = k
+        ((self.lsp_health.log.get k).map (fn (l) = (l.rev.take 20).rev)) ?? ""
+      Dict { "lang": k.0, "root": k.1, "why": e.why, "times": e.count, "seconds_ago": ((now - e.at) as f64) / 1000.0, "retry_in": e.retry_at.map (fn (t) = ((if (t > now) == true then (t - now) else 0) as f64) / 1000.0), "gave_up": e.retry_at.is_none, "log": _ca18 }
+    mut stopped: Array[json.Json] = _call19
+    mut starting: Array[json.Json] = self.lsp_starting.map (fn (k) = Dict { "lang": k.0, "root": k.1 })
+    mut missing: Array[String] = self.lsp_missing
+    missing.sort
+    Dict { "ok": true, "servers": servers, "starting": starting, "stopped": stopped, "missing": missing }
+
+

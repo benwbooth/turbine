@@ -1,0 +1,569 @@
+## Auto-ported from mandoc.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import fs
+import env
+import path
+import process
+import ureq
+import dos as T
+from turbine_text.compat import _ben_trim_end_matches, _ben_trim_start_matches, _ben_utf8_chars
+
+## The C library's reference pages, by where they're from.
+@derive(Debug, Eq)
+pub enum Source
+  ## man7.org's Linux man-pages: standard C and POSIX.
+  Man7
+  ## The DJGPP C Library Reference (also Borland's conio.h and bios.h).
+  Djgpp
+  ## The Open Watcom C Library Reference.
+  Watcom
+
+impl Source
+  def key self -> String
+    match self
+      Source.Man7 ->
+        "man7"
+      Source.Djgpp ->
+        "djgpp"
+      Source.Watcom ->
+        "watcom"
+
+
+## The references to ask, first the one for the program's compiler.
+pub def sources_for toolchain:Option[Toolchain] -> Array[Source]
+  _mv3 = do
+    _ms0 = toolchain
+    mut _mf1 = false
+    mut _mres2: Option[Array[Source]] = None
+    if not _mf1
+      if (_ms0.is_none)
+        _mf1 = true
+        _mres2 = Some ([Source.Man7, Source.Djgpp])
+    if not _mf1
+      if ((_ms0.is_some) and ((_ms0.unwrap) == T.Toolchain.Djgpp))
+        _mf1 = true
+        _mres2 = Some ([Source.Djgpp, Source.Man7])
+    if not _mf1
+      if ((_ms0.is_some) and (((_ms0.unwrap) == T.Toolchain.Watcom32) or ((_ms0.unwrap) == T.Toolchain.Watcom16)))
+        _mf1 = true
+        _mres2 = Some ([Source.Watcom, Source.Man7, Source.Djgpp])
+    if not _mf1
+      if ((_ms0.is_some) and ((_ms0.unwrap) == T.Toolchain.Turbo))
+        _mf1 = true
+        _mres2 = Some ([Source.Djgpp, Source.Watcom, Source.Man7])
+    _mres2.unwrap
+  _mv3
+
+## What the first of these references that has `name` says, as Markdown.
+pub def summary_from name:String sources:Array[Source] -> Option[String]
+  mut _sc6 = (name.is_empty or (name.length > 64))
+  if not _sc6
+    _call5 = (_ben_utf8_chars name).all fn (c:String)
+      _asc4 = c
+      ((((if (_asc4.is_empty) == true then -1 else (str_byte_at _asc4 0)) >= 48) and ((if (_asc4.is_empty) == true then -1 else (str_byte_at _asc4 0)) <= 57)) or (((if (_asc4.is_empty) == true then -1 else (str_byte_at _asc4 0)) >= 65) and ((if (_asc4.is_empty) == true then -1 else (str_byte_at _asc4 0)) <= 90)) or (((if (_asc4.is_empty) == true then -1 else (str_byte_at _asc4 0)) >= 97) and ((if (_asc4.is_empty) == true then -1 else (str_byte_at _asc4 0)) <= 122))) or (c == "_")
+    _sc6 = (not _call5)
+  if (_sc6 and true)
+    return None
+  mut agent: ureq.Agent = (ureq.builder.timeout_read (5 * 1000)).build
+  sources.find_map (fn (s:Source) = from_source s name agent)
+
+## The page's summary as Markdown, if man7.org (or DJGPP's reference) has `name`.
+pub def summary name:String -> Option[String]
+  summary_from name (sources_for None)
+
+## One reference's page for a name, kept on disk (a "none" for a name it
+## hasn't; offline, nothing kept, so it's asked again later).
+def from_source src:Source name:String agent:ureq.Agent -> Option[String]
+  mut dir = cache_dir.join "${src.key}-2"
+  mut cache = dir.join "$name.md"
+  if let Ok(_ifb7) = fs.read_text cache.raw
+    mut t = _ifb7
+    return if ((t != "none")) == true then Some t else None
+  mut failed = false
+  _mv8 = do
+    match src
+      Source.Man7 -> man7 name agent failed
+      Source.Djgpp -> djgpp name agent failed
+      Source.Watcom -> watcom name agent failed
+  mut found = _mv8
+  fs.mkdir_p dir.raw
+  mut _mf9 = false
+  if not _mf9
+    if (found.is_some)
+      mut md = (found.unwrap)
+      _mf9 = true
+      fs.write_text cache.raw md
+  if not _mf9
+    if (found.is_none)
+      if (not failed)
+        _mf9 = true
+        fs.write_text cache.raw "none"
+  if not _mf9
+    if (found.is_none)
+      _mf9 = true
+      ()
+  found
+
+def man7 name:String agent:ureq.Agent inout failed:bool -> Option[String]
+  ["3", "2", "3p"].find_map fn (sec)
+    mut url = "https://man7.org/linux/man-pages/man$sec/$name.$sec.html"
+    _mv15 = do
+      _ms10 = (agent.get url).call
+      mut _mf11 = false
+      mut _mres12: Option[Option[String]] = None
+      if not _mf11
+        if (_ms10.is_ok)
+          mut r = (_ms10.unwrap)
+          _mf11 = true
+          mut html = r.body_text
+          _mres12 = Some (to_markdown html name sec url)
+      if not _mf11
+        match _ms10
+          Err(_vp13) ->
+            match _vp13
+              ureq.Error.Status(_np14, _) ->
+                if (_np14 == 404)
+                  _mf11 = true
+                  _mres12 = Some (None)
+              _ -> ()
+          _ -> ()
+      if not _mf11
+        match _ms10
+          Err(_) ->
+            _mf11 = true
+            failed = true
+            _mres12 = Some (None)
+          _ -> ()
+      _mres12.unwrap
+    _mv15
+
+const WATCOM: String = "https://open-watcom.github.io/open-watcom-v2-wikidocs/clib.html"
+## The Open Watcom reference (one page, read once and kept): the name's part.
+def watcom name:String agent:ureq.Agent inout failed:bool -> Option[String]
+  mut file = cache_dir.join "watcom-clib.html"
+  _mv19 = do
+    _m16 = fs.read_text file.raw
+    match _m16
+      Ok(t) ->
+        mut t = t
+        t
+      Err(_) ->
+        mut big: ureq.Agent = (ureq.builder.timeout_read (30 * 1000)).build
+        _mv18 = do
+          _m17 = (big.get WATCOM).call
+          match _m17
+            Ok(r) ->
+              r.body_text
+            Err(_) ->
+              failed = true
+              return None
+        mut t = _mv18
+        fs.mkdir_p cache_dir.raw
+        fs.write_text file.raw t
+        t
+  mut html = _mv19
+  watcom_markdown html name
+
+## A <dl>'s part of a Watcom entry ("Description:", "Returns:"): its text.
+def watcom_part entry:String what:String -> Option[String]
+  mut at = (entry.find "<dt>$what")?
+  mut rest = entry[at:]
+  mut start = ((rest.find "<dd>")?) + 4
+  mut r_end = (rest[start:].find "</dl>").map_or rest.length (fn (e) = e + start)
+  Some (plain (rest[start:r_end].replace "<br>" "\n"))
+
+def watcom_markdown html:String name:String -> Option[String]
+  mut at = (html.find "<h2 id=\"$name\">")?
+  mut rest = html[at + 4:]
+  mut entry = rest[:(rest.find "<h2 ") ?? rest.length]
+  mut desc = (watcom_part entry "Description:")?
+  mut md = "**$name** — Open Watcom C library\n"
+  mut n = 0
+  for p in paragraphs desc
+    if (n > 0) and ((n + p.length) > 600)
+      break
+    n += p.length
+    md += "\n$p\n"
+  if let Some(_wp) = watcom_part entry "Returns:"
+    mut ps = paragraphs _wp
+    if let Some(_ifb20) = ps.get 0
+      mut r = _ifb20
+      md += "\n**Returns:** $r\n"
+  if let Some(_ifb21) = ((watcom_part entry "See Also:").map (fn (r:String) = (paragraphs r).join " ")).filter (fn (r) = not r.is_empty)
+    mut r = _ifb21
+    md += "\n**See also:** $r\n"
+  md += "\n[$name in the Open Watcom C Library Reference]($WATCOM#$name)\n"
+  Some md
+
+## The C++ standard library's reference: cppreference.com's offline copy
+## (nixpkgs' cppreference-doc - the site itself turns programs away),
+## fetched the first time, its pages indexed by their titles once and kept.
+## The first of `names` it has (std::string_view, std::basic_string_view…):
+## that page's header, its first paragraphs, a link to it on the web.
+pub def cpp_summary names:Array[String] -> Option[String]
+  mut root = cppref_root?
+  mut index = (cppref_index root)?
+  _call25 = names.find_map fn (n:String)
+    (str_lines index).find_map fn (l:String)
+      _so22 = l
+      _dlm23 = "\t"
+      _soi24 = str_index_of _so22 _dlm23
+      ((if _soi24 >= 0 then Some (_so22[0:_soi24], _so22[(_soi24 + _dlm23.length):]) else None).filter (fn (_cp0) = _cp0.0 == n)).map (fn (_cp0) = (n, "${_cp0.1}"))
+  mut (name, rel) = _call25?
+  mut html = (fs.read_text (root.join rel)).ok?
+  cppref_markdown html name rel
+
+## The offline reference's folder (html/), built or fetched by Nix once.
+def cppref_root -> Option[Path]
+  mut kept = cache_dir.join "cppreference-path"
+  if let Some(_ifb26) = ((fs.read_text kept).ok.map (fn (t) = Path t.trim)).filter (fn (p) = p.exists)
+    mut p = _ifb26
+    return Some p
+  mut out = (((process.Command.new "nix").args ["--extra-experimental-features", "nix-command flakes", "build", "--no-link", "--print-out-paths", "nixpkgs#cppreference-doc"]).output.ok.filter (fn (o) = o.status.success))?
+  mut root = (Path out.stdout.trim).join "share/cppreference/doc/html"
+  fs.mkdir_p cache_dir
+  fs.write_text kept "${root.display}"
+  _tv27 = if (root.exists) == true then Some root else None
+  _tv27
+
+## Every C++ page's names (its title's, template arguments dropped) and
+## file: "std::basic_string_view\ten/cpp/string/basic_string_view.html".
+def cppref_index root:Path -> Option[String]
+  mut kept = cache_dir.join "cppreference-index.txt"
+  if let Ok(_ifb28) = fs.read_text kept
+    mut t = _ifb28
+    return Some t
+  mut out = ""
+  mut stack = [root.join "en/cpp"]
+  while let Some(d) = stack.pop
+    for e in ((fs.read_dir d).ok?).flatten
+      mut p = e.path
+      if p.is_dir
+        stack.push p
+        continue
+      _pext29 = p.extension
+      if (if (_pext29.is_empty) == true then None else Some _pext29).is_none_or (fn (x:String) = x != "html")
+        continue
+      _call32 = (fs.read_bytes p).map fn (b:Array[u8])
+        _mn30 = b.length
+        _mn31 = 4096
+        _k = if (_mn30 < _mn31) == true then _mn30 else _mn31
+        mut hs = ""
+        mut hi: i64 = 0
+        while hi < _k
+          hs += str_from_byte (b[hi] as i64)
+          hi += 1
+        hs
+      _le33 = _call32
+      if _le33.is_err
+        continue
+      mut head: String = _le33.unwrap
+      mut title_parts = head.split "<title>"
+      if title_parts.length < 2
+        continue
+      mut after_title = title_parts[1]
+      mut end_parts = after_title.split " - cppreference.com"
+      if end_parts.is_empty
+        continue
+      mut title = end_parts[0]
+      _sp35 = p
+      _pfx36 = root
+      mut rel = "${((if (_sp35.starts_with _pfx36) == true then Some _sp35[_pfx36.length:] else None) ?? p).display}"
+      for name in ((title.replace "&lt;" "<").replace "&gt;" ">").split ", "
+        mut name = strip_templates name.trim
+        if name.starts_with "std::"
+          out += "$name\t$rel\n"
+  fs.write_text kept out
+  Some out
+
+## std::basic_string_view<CharT,Traits>::size → std::basic_string_view::size.
+pub def strip_templates s:String -> String
+  mut out = ""
+  mut depth = 0
+  for c in _ben_utf8_chars s
+    mut _mf37 = false
+    if not _mf37
+      if (c == "<")
+        _mf37 = true
+        depth += 1
+    if not _mf37
+      if (c == ">")
+        _mf37 = true
+        depth -= 1
+    if not _mf37
+      mut c = c
+      if (depth == 0)
+        _mf37 = true
+        out += c
+    if not _mf37
+      _mf37 = true
+      ()
+  out.split_whitespace.join " "
+
+def cppref_markdown html:String name:String rel:String -> Option[String]
+  mut body = html[(html.find "id=\"mw-content-text\"")?:]
+  _fmt38 = _ben_trim_end_matches (_ben_trim_start_matches rel "en/") ".html"
+  mut url = "https://en.cppreference.com/w/$_fmt38"
+  mut md = "**$name** — C++ standard library"
+  if let Some(_hd) = (body.split "Defined in header <code>").get 1
+    if let Some(_ifb39) = (_hd.split "</code>").get 0
+      mut h = _ifb39
+      md += " · ${(plain h).trim}"
+  md += "\n"
+  mut n = 0
+  mut at = 0
+  while let Some(i) = body[at:].find "<p>"
+    mut start = at + i
+    _le40 = (body[start:].find "</p>").map (fn (e) = start + e)
+    if _le40.is_none
+      break
+    mut r_end = (_le40.unwrap)
+    at = r_end
+    mut before = body[:start]
+    if (before.matches "<table").length > (before.matches "</table>").length
+      continue
+    mut p = (plain body[start + 3:r_end]).split_whitespace.join " "
+    if p.length < 20
+      continue
+    if (n > 0) and ((n + p.length) > 700)
+      break
+    n += p.length
+    md += "\n$p\n"
+  if n == 0
+    return None
+  md += "\n[$name on cppreference.com]($url)\n"
+  Some md
+
+const DJGPP: String = "https://www.delorie.com/djgpp/doc/libc/"
+## The DJGPP reference's page for a function (its index read once, kept).
+def djgpp name:String agent:ureq.Agent inout failed:bool -> Option[String]
+  mut index = cache_dir.join "djgpp-index.txt"
+  _mv44 = do
+    _m41 = fs.read_text index.raw
+    match _m41
+      Ok(t) ->
+        mut t = t
+        t
+      Err(_) ->
+        _mv43 = do
+          _m42 = (agent.get "${DJGPP}libc_toc.html").call
+          match _m42
+            Ok(r) ->
+              r.body_text
+            Err(_) ->
+              failed = true
+              return None
+        mut toc = _mv43
+        mut t = djgpp_index toc
+        fs.mkdir_p cache_dir.raw
+        fs.write_text index.raw t
+        t
+  mut list = _mv44
+  _call48 = (str_lines list).find_map fn (l:String)
+    _so45 = l
+    _dlm46 = "\t"
+    _soi47 = str_index_of _so45 _dlm46
+    ((if _soi47 >= 0 then Some (_so45[0:_soi47], _so45[(_soi47 + _dlm46.length):]) else None).filter (fn (_cp0) = _cp0.0 == name)).map (fn (_cp0) = "${_cp0.1}")
+  mut page = _call48?
+  mut url = "$DJGPP$page"
+  _m49 = (agent.get url).call
+  match _m49
+    Ok(r) ->
+      djgpp_markdown r.body_text name url
+    Err(_) ->
+      failed = true
+      None
+
+## The table of contents' functions: "name\tlibc_N.html" lines.
+def djgpp_index toc:String -> String
+  mut out = ""
+  for part in (toc.split "HREF=\"").skip 1
+    _so50 = part
+    _dlm51 = "\">"
+    _soi52 = str_index_of _so50 _dlm51
+    _le53 = if _soi52 >= 0 then Some (_so50[0:_soi52], _so50[(_soi52 + _dlm51.length):]) else None
+    if _le53.is_none
+      continue
+    mut page = ((_le53.unwrap)).0
+    mut rest = ((_le53.unwrap)).1
+    _so54 = rest
+    _dlm55 = "</A>"
+    _soi56 = str_index_of _so54 _dlm55
+    _le57 = if _soi56 >= 0 then Some (_so54[0:_soi56], _so54[(_soi56 + _dlm55.length):]) else None
+    if _le57.is_none
+      continue
+    mut name = ((_le57.unwrap)).0
+    mut _sc60 = (((page.starts_with "libc_") and (not (page.contains "#"))) and (not name.is_empty))
+    if _sc60
+      _call59 = (_ben_utf8_chars name).all fn (c:String)
+        _asc58 = c
+        ((((if (_asc58.is_empty) == true then -1 else (str_byte_at _asc58 0)) >= 48) and ((if (_asc58.is_empty) == true then -1 else (str_byte_at _asc58 0)) <= 57)) or (((if (_asc58.is_empty) == true then -1 else (str_byte_at _asc58 0)) >= 65) and ((if (_asc58.is_empty) == true then -1 else (str_byte_at _asc58 0)) <= 90)) or (((if (_asc58.is_empty) == true then -1 else (str_byte_at _asc58 0)) >= 97) and ((if (_asc58.is_empty) == true then -1 else (str_byte_at _asc58 0)) <= 122))) or (c == "_")
+      _sc60 = _call59
+    if (_sc60 and true)
+      out += "$name\t$page\n"
+  out
+
+## A part of a DJGPP page: the text under its <H3> heading.
+def djgpp_part html:String heading:String -> Option[String]
+  mut at = (html.find "<H3> $heading")?
+  mut rest = html[at:]
+  mut body = rest[((rest.find "</H3>")?) + 5:]
+  mut r_end = ((body.find "<H3>").or_else (fn () = body.find "<HR")) ?? body.length
+  mut part = ((body[:r_end].replace "<pre>" "\n\n```c\n").replace "\n</pre>" "\n```\n\n").replace "</pre>" "\n```\n\n"
+  Some (plain part)
+
+def djgpp_markdown html:String name:String url:String -> Option[String]
+  mut desc = (djgpp_part html "Description")?
+  mut md = "**$name** — DJGPP C library"
+  if let Some(_ifb61) = djgpp_part html "Portability"
+    mut p = _ifb61
+    mut words: Array[String] = p.split_whitespace
+    _ca63 = do
+      mut what: String = "C"
+      ((words.windows 2).any (fn (w) = (w[0].contains what) and (w[1] == "No"))) or (((words.position (fn (w) = w.contains what)).and_then (fn (i) = words.get (i + 1)..(i + 3))).is_some_and (fn (n:String) = n.contains "No"))
+    mut _sc65 = _ca63
+    if _sc65
+      _ca64 = do
+        mut what: String = "POSIX"
+        ((words.windows 2).any (fn (w) = (w[0].contains what) and (w[1] == "No"))) or (((words.position (fn (w) = w.contains what)).and_then (fn (i) = words.get (i + 1)..(i + 3))).is_some_and (fn (n:String) = n.contains "No"))
+      _sc65 = _ca64
+    if (_sc65 and true)
+      md += " (DOS only)"
+  md += "\n"
+  mut n = 0
+  for p in paragraphs desc
+    if (n > 0) and ((n + p.length) > 600)
+      break
+    n += p.length
+    md += "\n$p\n"
+  if let Some(_dp) = djgpp_part html "Return Value"
+    mut ps = paragraphs _dp
+    if let Some(_ifb66) = ps.get 0
+      mut r = _ifb66
+      md += "\n**Returns:** $r\n"
+  md += "\n[$name in the DJGPP C Library Reference]($url)\n"
+  Some md
+
+static mut CACHE: Mutex[Option[Path]] = Mutex.new None
+## Keep the pages somewhere else (tests).
+pub def set_cache_dir dir:Path -> ()
+  CACHE.set (Some dir)
+
+def cache_dir -> Path
+  if let Some(d) = CACHE.get
+    return d
+  _opt70 = (env.get "XDG_CACHE_HOME").map (fn (_p) = Path _p)
+  mut base = _opt70 ?? ((Path ((env.var "HOME") ?? "")).join ".cache")
+  base.join "turbine/man"
+
+## A section's text (its <pre> after the heading with this id), tags gone.
+def section html:String id:String -> Option[String]
+  mut at = (html.find "id=\"$id\"")?
+  mut rest = html[at:]
+  mut start = ((rest.find "<pre>")?) + 5
+  mut r_end = ((rest[start:].find "</pre>")?) + start
+  Some (plain rest[start:r_end])
+
+## HTML to text: tags dropped, entities read.
+def plain h:String -> String
+  mut h = linkify h
+  mut out = ""
+  mut in_tag = false
+  for c in _ben_utf8_chars h
+    mut _mf71 = false
+    if not _mf71
+      if (c == "<")
+        _mf71 = true
+        in_tag = true
+    if not _mf71
+      if (c == ">")
+        _mf71 = true
+        in_tag = false
+    if not _mf71
+      if (not in_tag)
+        _mf71 = true
+        out += c
+    if not _mf71
+      _mf71 = true
+      ()
+  (((((out.replace "&lt;" "<").replace "&gt;" ">").replace "&quot;" "\"").replace "&#39;" "'").replace "&nbsp;" " ").replace "&amp;" "&"
+
+## Links to other functions' pages ("See section memmove", memmove(3),
+## Watcom's See Also) as Markdown links to their summaries: cref:memmove.
+## Other links: their words only.
+def linkify h:String -> String
+  mut out = ""
+  mut rest = h
+  while true
+    _call74 = ((rest.find "<a ").or_else (fn () = rest.find "<A ")).map fn (a)
+      mut b = (rest.find "<A ") ?? 9223372036854775807
+      mut c = (rest.find "<a ") ?? 9223372036854775807
+      _mn72 = if (a < b) == true then a else b
+      _tv73 = if (_mn72 < c) == true then _mn72 else c
+      _tv73
+    _wl75 = _call74
+    if not ((_wl75.is_some))
+      break
+    mut at = (_wl75.unwrap)
+    out += rest[:at]
+    mut tag = rest[at:]
+    _le76 = tag.find ">"
+    if _le76.is_none
+      break
+    mut close = (_le76.unwrap)
+    _le77 = ((tag[close:].find "</a>").or_else (fn () = tag[close:].find "</A>")).map (fn (e) = e + close)
+    if _le77.is_none
+      break
+    mut r_end = (_le77.unwrap)
+    mut text = tag[close + 1:r_end]
+    mut words = (text.replace "&lt;" "<").replace "&gt;" ">"
+    mut words = words.trim
+    mut name = ((words.split "(").next ?? "").trim
+    mut _sc80 = ((not name.is_empty) and (name.length <= 64))
+    if _sc80
+      _call79 = (_ben_utf8_chars name).all fn (c:String)
+        _asc78 = c
+        ((((if (_asc78.is_empty) == true then -1 else (str_byte_at _asc78 0)) >= 48) and ((if (_asc78.is_empty) == true then -1 else (str_byte_at _asc78 0)) <= 57)) or (((if (_asc78.is_empty) == true then -1 else (str_byte_at _asc78 0)) >= 65) and ((if (_asc78.is_empty) == true then -1 else (str_byte_at _asc78 0)) <= 90)) or (((if (_asc78.is_empty) == true then -1 else (str_byte_at _asc78 0)) >= 97) and ((if (_asc78.is_empty) == true then -1 else (str_byte_at _asc78 0)) <= 122))) or (c == "_")
+      _sc80 = _call79
+    mut is_name = _sc80 and (not (text.contains "<"))
+    if is_name and (tag[:close].to_lower.contains "href")
+      out += "[$words](cref:$name)"
+    else
+      out += text
+    rest = tag[r_end + 4:]
+  out += rest
+  out
+
+## Paragraphs (blank-line separated), each joined into one line.
+def paragraphs t:String -> Array[String]
+  ((t.split "\n\n").map (fn (p) = if (p.trim_start.starts_with "```") == true then p.trim else (p.split_whitespace.join " "))).filter (fn (p) = (not p.is_empty) and (p != "```"))
+
+def to_markdown html:String name:String sec:String url:String -> Option[String]
+  mut title = (section html "NAME")?
+  _so81 = title
+  _dlm82 = " - "
+  _soi83 = str_index_of _so81 _dlm82
+  mut what = (((if _soi83 >= 0 then Some (_so81[0:_soi83], _so81[(_soi83 + _dlm82.length):]) else None).map (fn (_cp0) = _cp0.1)) ?? title).split_whitespace.join " "
+  mut md = "**$name($sec)** — $what\n"
+  if let Some(_ifb84) = section html "DESCRIPTION"
+    mut d = _ifb84
+    mut n = 0
+    for p in paragraphs d
+      if (n > 0) and ((n + p.length) > 600)
+        break
+      n += p.length
+      md += "\n$p\n"
+  if let Some(_sp) = section html "RETURN_VALUE"
+    mut ps = paragraphs _sp
+    if let Some(_ifb85) = ps.get 0
+      mut r = _ifb85
+      md += "\n**Returns:** $r\n"
+  if let Some(_ifb86) = ((section html "SEE_ALSO").map (fn (r:String) = (paragraphs r).join " ")).filter (fn (r) = not r.is_empty)
+    mut r = _ifb86
+    md += "\n**See also:** $r\n"
+  md += "\n[$name($sec) on man7.org]($url)\n"
+  Some md
+
+## (Network: cargo test -p turbine-services -- --ignored man7 --nocapture.)
+## (Network.)
+## (Network.)
+## (The offline reference, fetched: cargo test -- --ignored cppref --nocapture.)

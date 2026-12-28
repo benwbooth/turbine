@@ -1,0 +1,805 @@
+## Auto-ported from markdown.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import path
+import pulldown_cmark
+import turbine_syntax
+
+enum Alignment
+  None
+  Left
+  Center
+  Right
+from turbine_text.unicode import str_width
+from turbine_text.compat import _ben_utf8_chars, _ben_is_alnum
+
+## A link in the rendered text: (line, start byte, end byte, target).
+pub type Link = (i64, i64, i64, String)
+@derive(Default, Debug)
+pub struct Rendered
+  text: String
+  ## Spans per line: (start byte, end byte, kind index).
+  spans: Array[Array[(u32, u32, u8)]]
+  links: Array[Link]
+  ## Headings: (line, level, text), for the contents.
+  headings: Array[(i64, u8, String)]
+  ## Anchors ("#some-heading" targets): (slug, line).
+  anchors: Array[(String, i64)]
+  ## A diff's: each line's background (1 added, 2 removed, 3 hunk), the
+  ## words changed in it, and the place in its file each line stands for.
+  line_bg: Array[u8]
+  words: Array[Array[(u32, u32)]]
+  places: Array[Option[(Path, i64)]]
+
+impl Rendered
+  pub def default -> Rendered
+    Rendered
+      text: ""
+      spans: []
+      links: []
+      headings: []
+      anchors: []
+      line_bg: []
+      words: []
+      places: []
+  pub def default_val -> Rendered = Rendered.default
+
+def kind name:String -> u8
+  (turbine_syntax.kind_index name) ?? 0
+
+## A heading's anchor, GitHub's way.
+pub def slug s:String -> String
+  _call0 = (_ben_utf8_chars s.trim.to_lower).filter_map fn (c:String)
+    if ((_ben_is_alnum c) or (c == "-")) or (c == "_")
+      Some c
+    elif c == " "
+      Some "-"
+    else
+      None
+  _call0.string.join ""
+
+struct Out
+  r: Rendered
+  width: i64
+  ## The line being built: its text, spans and links.
+  line: String
+  spans: Array[(u32, u32, u8)]
+  links: Array[(i64, i64, String)]
+  ## What every line of this block starts with (quote bars, list
+  ## indents), and the first line's own (a bullet).
+  prefix: Array[(String, Option[u8])]
+  first_prefix: Option[(String, Option[u8])]
+  ## The next word sticks to what's before it (after a link's ◄).
+  line_nospace: bool
+
+impl Out
+  def new width:i64 -> Out
+    _mx1 = 20
+    Out { r: Rendered.default_val, width: if (width > _mx1) == true then width else _mx1, line: "", spans: [], links: [], prefix: [], first_prefix: None, line_nospace: false }
+
+  def lines self -> i64
+    self.r.spans.length
+
+  ## Start the line with its prefixes.
+  def begin inout self -> ()
+    if not self.line.is_empty
+      return ()
+    _mv5 = do
+      _m2 = self.first_prefix.take
+      match _m2
+        Some(first) ->
+          mut first = first
+          _ss3 = self.prefix.length
+          _ss4 = 1
+          mut p = self.prefix[:if (_ss3 > _ss4) == true then (_ss3 - _ss4) else 0].to_vec
+          p.push first
+          p
+        None -> self.prefix
+    mut parts: Array[(String, Option[u8])] = _mv5
+    for _for6 in parts
+      mut t = _for6.0
+      mut k = _for6.1
+      mut a = self.line.length
+      self.line += t
+      if let Some(_ifb7) = k
+        mut k = _ifb7
+        self.spans.push (trunc_u32 a, trunc_u32 self.line.length, k)
+
+  def prefix_width self -> i64
+    (self.prefix.map (fn (_cp0) = str_width _cp0.0)).sum
+
+  def end_line inout self -> ()
+    mut n = str_lines self
+    for _for8 in self.links.drain 0..9223372036854775807
+      mut a = _for8.0
+      mut b = _for8.1
+      mut t = _for8.2
+      self.r.links.push (n, a, b, t)
+    self.r.text += self.line.trim_end
+    self.r.text += "\n"
+    mut len = trunc_u32 self.line.trim_end.length
+    _call9 = self.spans.map fn (_cp0)
+      mut a = _cp0.0
+      mut b = _cp0.1
+      mut k = _cp0.2
+      (if (a < len) == true then a else len, if (b < len) == true then b else len, k)
+    mut spans = _call9.filter (fn (_cp0) = _cp0.1 > _cp0.0)
+    self.r.spans.push spans
+    self.line = ""
+
+  def blank inout self -> ()
+    if not self.line.is_empty
+      self.end_line
+    if (not self.r.text.is_empty) and (not (self.r.text.ends_with "\n\n"))
+      mut bars: String = (self.prefix.map (fn (_cp0) = if (_cp0.0.contains "▌") == true then _cp0.0 else (" ".string.repeat (str_width _cp0.0)))).string.join ""
+      self.line = bars.trim_end
+      if not self.line.is_empty
+        self.spans.push (0, trunc_u32 self.line.length, kind "comment")
+      self.end_line
+
+  ## Words, wrapped at the width.
+  def words inout self text:String k:Option[u8] link:Option[String] -> ()
+    mut glue = self.line_nospace
+    for _for10 in (text.split " ").enumerate
+      mut i = _for10.0
+      mut word = _for10.1
+      if i > 0
+        self.space
+      mut glued = glue and (i == 0)
+      if word.is_empty
+        continue
+      self.begin
+      mut w = str_width word
+      if ((not glued) and (((str_width self.line) + w) > self.width)) and ((str_width self.line) > self.prefix_width)
+        self.end_line
+        self.begin
+      mut a = self.line.length
+      self.line += word
+      if let Some(_ifb11) = k
+        mut k = _ifb11
+        mut r_end = trunc_u32 self.line.length
+        _m12 = self.spans.last_mut
+        mut _mf13 = false
+        if not _mf13
+          if (_m12.is_some)
+            mut e = ((_m12.unwrap)).1
+            mut lk = ((_m12.unwrap)).2
+            if (((link.is_some and (lk == k)) and ((trunc_i64 e) <= a)) and ((_ben_utf8_chars self.line[trunc_i64 e:a]).all (fn (c:String) = c == " ")))
+              _mf13 = true
+              e = r_end
+        if not _mf13
+          _mf13 = true
+          self.spans.push (trunc_u32 a, r_end, k)
+      if link.is_none and (k.is_none_or (fn (k:u8) = (k == (kind "string")) or (k == (kind "constant"))))
+        _ifl14 = key_combo word
+        if (_ifl14.is_some)
+          mut ka = ((_ifl14.unwrap)).0
+          mut kb = ((_ifl14.unwrap)).1
+          self.spans.push (trunc_u32 (a + ka), trunc_u32 (a + kb), kind "escape")
+      if let Some(_ifb15) = link
+        mut t = _ifb15
+        mut r_end = self.line.length
+        _m16 = self.links.last_mut
+        mut _mf17 = false
+        if not _mf17
+          if (_m16.is_some)
+            mut e = ((_m16.unwrap)).1
+            mut lt = ((_m16.unwrap)).2
+            if ((lt == t) and ((_ben_utf8_chars self.line[e:a]).all (fn (c:String) = c == " ")))
+              _mf17 = true
+              e = r_end
+        if not _mf17
+          _mf17 = true
+          self.links.push (a, r_end, t)
+
+  ## Text stuck to what's before it (a link's ◄ and ►): no space, no wrap.
+  def attach inout self text:String k:u8 -> ()
+    self.begin
+    mut a = self.line.length
+    self.line += text
+    self.spans.push (trunc_u32 a, trunc_u32 self.line.length, k)
+
+  def space inout self -> ()
+    if ((not self.line.is_empty) and (not (self.line.ends_with " "))) and ((str_width self.line) < self.width)
+      self.line += " "
+
+  def raw_line inout self text:String spans:Array[(u32, u32, u8)] -> ()
+    self.begin
+    mut base = trunc_u32 self.line.length
+    self.line += text
+    self.spans.extend (spans.map (fn (_cp0) = (_cp0.0 + base, _cp0.1 + base, _cp0.2)))
+    self.end_line
+
+
+## Render Markdown for a screen `width` columns wide.
+## Where in a word a key combination is (punctuation around it left out):
+## modifiers joined by + to a key (Ctrl+Shift+P, Alt+F1, Ctrl+`), or a
+## key alone that's never a word (F1-F12, Esc, PgUp, PgDn).
+def key_combo word:String -> Option[(i64, i64)]
+  mut start = (word.find (fn (c:String) = not ((c == "(") or (c == "\"") or (c == "'") or (c == "[") or (c == "“"))))?
+  mut r_end = word.length
+  while r_end > start
+    mut c = (_ben_utf8_chars word[:r_end]).next_back?
+    if ((c == ",") or (c == ".") or (c == ";") or (c == ":") or (c == ")") or (c == "\"") or (c == "'") or (c == "]") or (c == "”") or (c == "!") or (c == "?")) and ((r_end - c.len_utf8) > start)
+      r_end -= c.len_utf8
+    else
+      break
+  mut w = word[start:r_end]
+  _tmp30 = fn (m:String)
+    _ms29 = m.to_lower
+    (_ms29 == "ctrl") or (_ms29 == "alt") or (_ms29 == "shift") or (_ms29 == "cmd") or (_ms29 == "super") or (_ms29 == "meta") or (_ms29 == "win")
+  mut modifier = _tmp30
+  _mv49 = do
+    _rso31 = w
+    _dlm32 = "+"
+    _rsoi33 = str_rfind _rso31 _dlm32
+    _ms34 = if _rsoi33 >= 0 then Some (_rso31[0:_rsoi33], _rso31[(_rsoi33 + _dlm32.length):]) else None
+    mut _mf35 = false
+    mut _mres36: Option[bool] = None
+    if not _mf35
+      if ((_ms34.is_some) and ((((_ms34.unwrap)).1 == "")))
+        mut mods = ((_ms34.unwrap)).0
+        if (mods.ends_with "+")
+          _mf35 = true
+          _mres36 = Some ((mods[:mods.length - 1].split "+").all modifier)
+    if not _mf35
+      if (_ms34.is_some)
+        mut mods = ((_ms34.unwrap)).0
+        mut k = ((_ms34.unwrap)).1
+        _mf35 = true
+        mut _sc44 = ((not mods.is_empty) and ((mods.split "+").all modifier))
+        if _sc44
+          _ca43 = do
+            mut k: String = k
+            _ca40 = do
+              mut k: String = k
+              mut lower = k.to_lower
+              mut _sc39 = ((lower == "esc") or (lower == "pgup") or (lower == "pgdn"))
+              if not _sc39
+                mut _sc38 = ((lower.length >= 2) and (lower.starts_with "f"))
+                if _sc38
+                  _prs37 = lower[1:].parse[u8]
+                  _sc38 = ((if (_prs37.is_some) == true then Ok (_prs37.unwrap) else Err "parse error").is_ok_and (fn (n) = (n >= 1) and (n <= 12)))
+                _sc39 = _sc38
+              _sc39
+            mut _sc42 = (_ca40 or ((_ben_utf8_chars k).length == 1))
+            if not _sc42
+              _ms41 = k.to_lower
+              _sc42 = ((_ms41 == "enter") or (_ms41 == "return") or (_ms41 == "tab") or (_ms41 == "space") or (_ms41 == "backspace") or (_ms41 == "delete") or (_ms41 == "del") or (_ms41 == "ins") or (_ms41 == "insert") or (_ms41 == "home") or (_ms41 == "end") or (_ms41 == "up") or (_ms41 == "down") or (_ms41 == "left") or (_ms41 == "right") or (_ms41 == "plus") or (_ms41 == "minus"))
+            _sc42
+          _sc44 = _ca43
+        _mres36 = Some (_sc44)
+    if not _mf35
+      if (_ms34.is_none)
+        _mf35 = true
+        _ca48 = do
+          mut k: String = w
+          mut lower = k.to_lower
+          mut _sc47 = ((lower == "esc") or (lower == "pgup") or (lower == "pgdn"))
+          if not _sc47
+            mut _sc46 = ((lower.length >= 2) and (lower.starts_with "f"))
+            if _sc46
+              _prs45 = lower[1:].parse[u8]
+              _sc46 = ((if (_prs45.is_some) == true then Ok (_prs45.unwrap) else Err "parse error").is_ok_and (fn (n) = (n >= 1) and (n <= 12)))
+            _sc47 = _sc46
+          _sc47
+        _mres36 = Some (_ca48)
+    _mres36.unwrap
+  mut ok = _mv49
+  _tv50 = if (ok) == true then Some (start, r_end) else None
+  _tv50
+
+pub def render md:String width:i64 -> Rendered
+  mut o = Out.new width
+  mut opts = (pulldown_cmark.Options.ENABLE_TABLES | pulldown_cmark.Options.ENABLE_STRIKETHROUGH) | pulldown_cmark.Options.ENABLE_TASKLISTS
+  mut style: Array[u8] = []
+  mut link: Array[String] = []
+  mut lists: Array[Option[u64]] = []
+  mut heading: Option[(u8, String, i64)] = None
+  mut code: Option[(String, String)] = None
+  mut table: Option[(Array[Alignment], Array[Array[String]], Array[String], String)] = None
+  mut image: Option[String] = None
+  mut link_open = false
+  for ev in (pulldown_cmark.Parser.new_ext md opts).events
+    _ifl51 = table
+    if (_ifl51.is_some)
+      mut rows = ((_ifl51.unwrap)).1
+      mut row = ((_ifl51.unwrap)).2
+      mut cell = ((_ifl51.unwrap)).3
+      mut _mf52 = false
+      if not _mf52
+        match ev
+          pulldown_cmark.Event.Text(t) ->
+            _mf52 = true
+            cell += t
+            continue
+          _ -> ()
+      if not _mf52
+        match ev
+          pulldown_cmark.Event.Code(t) ->
+            _mf52 = true
+            cell += t
+            continue
+          _ -> ()
+      if not _mf52
+        if (ev == pulldown_cmark.Event.SoftBreak)
+          _mf52 = true
+          cell += " "
+          continue
+      if not _mf52
+        if (ev == pulldown_cmark.Event.HardBreak)
+          _mf52 = true
+          cell += " "
+          continue
+      if not _mf52
+        match ev
+          pulldown_cmark.Event.End(_vp53) ->
+            if (_vp53 == pulldown_cmark.TagEnd.TableCell)
+              _mf52 = true
+              row.push cell.trim
+              continue
+          _ -> ()
+      if not _mf52
+        match ev
+          pulldown_cmark.Event.End(_vp54) ->
+            if (_vp54 == pulldown_cmark.TagEnd.TableHead)
+              _mf52 = true
+              rows.push row
+              continue
+          _ -> ()
+      if not _mf52
+        match ev
+          pulldown_cmark.Event.End(_vp55) ->
+            if (_vp55 == pulldown_cmark.TagEnd.TableRow)
+              _mf52 = true
+              rows.push row
+              continue
+          _ -> ()
+      if not _mf52
+        match ev
+          pulldown_cmark.Event.End(_vp56) ->
+            if (_vp56 == pulldown_cmark.TagEnd.Table)
+              _mf52 = true
+              ()
+          _ -> ()
+      if not _mf52
+        _mf52 = true
+        continue
+    _ifl57 = code
+    if (_ifl57.is_some)
+      mut text = ((_ifl57.unwrap)).1
+      mut _mf58 = false
+      if not _mf58
+        match ev
+          pulldown_cmark.Event.Text(t) ->
+            _mf58 = true
+            text += t
+            continue
+          _ -> ()
+      if not _mf58
+        match ev
+          pulldown_cmark.Event.End(_vp59) ->
+            if (_vp59 == pulldown_cmark.TagEnd.CodeBlock)
+              _mf58 = true
+              ()
+          _ -> ()
+      if not _mf58
+        _mf58 = true
+        continue
+    match ev
+      pulldown_cmark.Event.Start(tag) ->
+        match tag
+          pulldown_cmark.Tag.Heading(level) ->
+            o.blank
+            mut n = match level
+              pulldown_cmark.HeadingLevel.H1 -> 1
+              pulldown_cmark.HeadingLevel.H2 -> 2
+              pulldown_cmark.HeadingLevel.H3 -> 3
+              pulldown_cmark.HeadingLevel.H4 -> 4
+              pulldown_cmark.HeadingLevel.H5 -> 5
+              pulldown_cmark.HeadingLevel.H6 -> 6
+            heading = Some (n, "", str_lines o)
+            style.push (kind (if (n <= 2) == true then "keyword" else "type"))
+          pulldown_cmark.Tag.Paragraph ->
+            if lists.is_empty or o.first_prefix.is_none
+              if o.line.trim.is_empty
+                o.line = ""
+              if lists.is_empty
+                o.blank
+          pulldown_cmark.Tag.BlockQuote ->
+            o.blank
+            o.prefix.push ("▌ ", Some (kind "comment"))
+            style.push (kind "comment")
+          pulldown_cmark.Tag.List(start) ->
+            if lists.is_empty
+              o.blank
+            elif not o.line.is_empty
+              o.end_line
+            lists.push start
+          pulldown_cmark.Tag.Item ->
+            if not o.line.is_empty
+              o.end_line
+            mut depth = lists.length
+            mut bullet = ""
+            if let Some(last_num_opt) = lists.last
+              if let Some(n) = last_num_opt
+                bullet = "$n. "
+                lists[lists.length - 1] = Some (n + 1)
+              else
+                _bi = if depth > 0 then (depth - 1) % 3 else 0
+                bullet = "${["■", "·", "■"][_bi]} "
+            else
+              _bi = if depth > 0 then (depth - 1) % 3 else 0
+              bullet = "${["■", "·", "■"][_bi]} "
+            mut w = str_width bullet
+            o.prefix.push (" ".string.repeat w, None)
+            o.first_prefix = Some (bullet, Some (kind "punctuation"))
+          pulldown_cmark.Tag.CodeBlock(k) ->
+            mut lang = match k
+              pulldown_cmark.CodeBlockKind.Fenced(info) ->
+                ((info.split ",")[0].split " ")[0]
+              pulldown_cmark.CodeBlockKind.Indented -> ""
+            code = Some (lang, "")
+          pulldown_cmark.Tag.Table ->
+            o.blank
+            table = Some ([], [], [], "")
+          pulldown_cmark.Tag.Emphasis ->
+            style.push (kind "attribute")
+          pulldown_cmark.Tag.Strong ->
+            style.push (kind "constant")
+          pulldown_cmark.Tag.Strikethrough ->
+            style.push (kind "comment")
+          pulldown_cmark.Tag.Link(dest_url, _) ->
+            link.push "$dest_url"
+            style.push (kind "function")
+            o.space
+            link_open = true
+          pulldown_cmark.Tag.Image(dest_url, _) ->
+            image = Some "$dest_url"
+            style.push (kind "special")
+            o.words "[picture:" style.last (Some dest_url)
+            o.space
+          _ -> ()
+      pulldown_cmark.Event.End(tag_end) ->
+        match tag_end
+          pulldown_cmark.TagEnd.Heading(_) ->
+            style.pop_opt
+            if let Some(hd) = heading
+              heading = None
+              mut n = hd.0
+              mut text = hd.1
+              mut line = hd.2
+              _mn65 = str_width text.trim
+              _mn66 = o.width
+              mut w = if (_mn65 < _mn66) == true then _mn65 else _mn66
+              if not o.line.is_empty
+                o.end_line
+              _ = w
+              o.r.headings.push (line, n, text.trim)
+              o.r.anchors.push (slug text, line)
+              o.blank
+          pulldown_cmark.TagEnd.Paragraph ->
+            if not o.line.is_empty
+              o.end_line
+          pulldown_cmark.TagEnd.BlockQuote ->
+            if not o.line.is_empty
+              o.end_line
+            o.prefix.pop_opt
+            style.pop_opt
+          pulldown_cmark.TagEnd.List(_) ->
+            lists.pop_opt
+            if not o.line.is_empty
+              o.end_line
+          pulldown_cmark.TagEnd.Item ->
+            if not o.line.is_empty
+              o.end_line
+            o.prefix.pop_opt
+            o.first_prefix = None
+          pulldown_cmark.TagEnd.CodeBlock ->
+            mut cd_pair = ("", "")
+            if let Some(cd) = code
+              code = None
+              cd_pair = cd
+            o.blank
+            code_block o cd_pair.0 cd_pair.1
+            o.blank
+          pulldown_cmark.TagEnd.Table ->
+            if let Some(tb) = table
+              table = None
+              draw_table o tb.0 tb.1
+          pulldown_cmark.TagEnd.Emphasis ->
+            style.pop_opt
+          pulldown_cmark.TagEnd.Strong ->
+            style.pop_opt
+          pulldown_cmark.TagEnd.Strikethrough ->
+            style.pop_opt
+          pulldown_cmark.TagEnd.Link ->
+            link.pop_opt
+            style.pop_opt
+            o.attach "►" (kind "label")
+          pulldown_cmark.TagEnd.Image ->
+            mut t = ""
+            if let Some(im) = image
+              image = None
+              t = im
+            o.words "]" style.last (Some t)
+            style.pop_opt
+          _ -> ()
+      pulldown_cmark.Event.TaskListMarker(done) ->
+        if o.first_prefix.is_some
+          o.first_prefix = Some (if done then "☑ " else "☐ ", Some (kind "punctuation"))
+      pulldown_cmark.Event.Text(t) ->
+        if let Some(hd) = heading
+          heading = Some (hd.0, hd.1 + t, hd.2)
+        mut l = link.last
+        if link_open
+          mut first = (t.split " ").next ?? ""
+          if (not o.line.is_empty) and ((((str_width o.line) + 1) + (str_width first)) > o.width)
+            o.end_line
+          o.attach "◄" (kind "label")
+          o.line_nospace = true
+        for _for98 in (t.split "\n").enumerate
+          mut i = _for98.0
+          mut part = _for98.1
+          if i > 0
+            o.space
+          o.words part style.last l
+      pulldown_cmark.Event.Code(t) ->
+        if let Some(hd) = heading
+          heading = Some (hd.0, hd.1 + t, hd.2)
+        mut l = link.last
+        if link_open
+          o.attach "◄" (kind "label")
+          o.line_nospace = true
+        o.words t (Some (kind "string")) l
+      pulldown_cmark.Event.SoftBreak ->
+        o.space
+      pulldown_cmark.Event.HardBreak ->
+        o.end_line
+      pulldown_cmark.Event.Rule ->
+        o.blank
+        _ss100 = o.width
+        _ss101 = o.prefix_width
+        _mn102 = if (_ss100 > _ss101) == true then (_ss100 - _ss101) else 0
+        _mn103 = 72
+        mut w = if (_mn102 < _mn103) == true then _mn102 else _mn103
+        mut rule = "─".string.repeat w
+        o.raw_line rule [(0, trunc_u32 rule.length, kind "punctuation")]
+        o.blank
+      pulldown_cmark.Event.Html(h) ->
+        mut t = h.trim
+        if let Some(_ifb104) = html_id t
+          mut id = _ifb104
+          o.r.anchors.push (id, str_lines o)
+        t_lo = t.to_lower
+        if (t_lo == "<br>") or (t_lo == "<br/>") or (t_lo == "<br />")
+          o.end_line
+      pulldown_cmark.Event.InlineHtml(h) ->
+        mut t = h.trim
+        if let Some(_ifb105) = html_id t
+          mut id = _ifb105
+          o.r.anchors.push (id, str_lines o)
+        t_lo = t.to_lower
+        if (t_lo == "<br>") or (t_lo == "<br/>") or (t_lo == "<br />")
+          o.end_line
+      _ -> ()
+  if not o.line.is_empty
+    o.end_line
+  while o.r.text.ends_with "\n\n"
+    o.r.text = o.r.text[:(o.r.text.length - 1)]
+    o.r.spans.pop_opt
+  o.r
+
+## A help page's first line, as QBasic's and VB-DOS's help have it:
+## ◄Contents► ◄Index► ◄Back► at the right (links to `help:contents`,
+## `help:index` and `help:back`), then a blank line.
+pub def with_nav r:Rendered width:i64 -> Rendered
+  with_nav_items r width [("Contents", "help:contents"), ("Index", "help:index"), ("Back", "help:back")]
+
+## A page's first line of links at the right (◄Name► each), then a blank line.
+pub def with_nav_items r_in:Rendered width:i64 items:Array[(String, String)] -> Rendered
+  mut r = r_in
+  if items.is_empty
+    return r
+  mut row_w: i64 = (items.map (fn (_cp0) = (str_width _cp0.0) + 2)).sum + (2 * (items.length - 1))
+  _ss106 = row_w + 1
+  mut line = " ".string.repeat (if (width > _ss106) == true then (width - _ss106) else 0)
+  mut spans: Array[(u32, u32, u8)] = []
+  mut links = []
+  for _for107 in items.enumerate
+    mut i = _for107.0
+    mut t = (_for107.1).0
+    mut target = (_for107.1).1
+    if i > 0
+      line += "  "
+    mut a = line.length
+    line += "◄"
+    mut b = line.length
+    line += t
+    mut c = line.length
+    line += "►"
+    spans.push (trunc_u32 a, trunc_u32 b, kind "label")
+    spans.push (trunc_u32 b, trunc_u32 c, kind "function")
+    spans.push (trunc_u32 c, trunc_u32 line.length, kind "label")
+    links.push (0, a, line.length, "$target")
+  r.text = "$line\n\n${r.text}"
+  r.spans.insert 0 []
+  r.spans.insert 0 spans
+  for _l in r.links
+    mut l = _l
+    l.0 += 2
+  mut nl: Array[(i64, i64, i64, String)] = []
+  nl.extend links
+  nl.extend r.links
+  r.links = nl
+  for _h in r.headings
+    mut h = _h
+    h.0 += 2
+  for _a in r.anchors
+    mut a = _a
+    a.1 += 2
+  r
+
+## A code block: in a box, highlighted when its language is known.
+def code_block inout o:Out lang:String text:String -> ()
+  _ss108 = text
+  _sfx109 = "\n"
+  mut text = (if (_ss108.ends_with _sfx109) == true then Some _ss108[0:(_ss108.length - _sfx109.length)] else None) ?? text
+  mut lang_name = (turbine_syntax.detect (Some (Path "x.$lang")) "").or_else (fn () = if ((not lang.is_empty)) == true then Some lang else None)
+  mut spans = lang_name.and_then (fn (l) = turbine_syntax.highlight l text 300)
+  mut frame = kind "punctuation"
+  _ss110 = o.width
+  _ss111 = o.prefix_width + 4
+  _mx112 = if (_ss110 > _ss111) == true then (_ss110 - _ss111) else 0
+  _mx113 = 10
+  mut inner = if (_mx112 > _mx113) == true then _mx112 else _mx113
+  _mn114 = ((str_lines text).map str_width).max ?? 0
+  _mx115 = if (_mn114 < inner) == true then _mn114 else inner
+  _mx116 = (_ben_utf8_chars lang).length + 2
+  mut longest = if (_mx115 > _mx116) == true then _mx115 else _mx116
+  mut label = if (lang.is_empty) == true then "" else " $lang "
+  _ss117 = longest + 2
+  _ss118 = str_width label
+  _fmt119 = "─".string.repeat (if (_ss117 > _ss118) == true then (_ss117 - _ss118) else 0)
+  mut top = "┌$label$_fmt119┐"
+  o.raw_line top [(0, trunc_u32 top.length, frame)]
+  for _for120 in (text.split "\n").enumerate
+    mut i = _for120.0
+    mut line = _for120.1
+    mut shown = ""
+    for ch in _ben_utf8_chars line
+      if ((str_width shown) + (str_width ch)) > longest
+        break
+      shown += ch
+    mut pad = longest - (str_width shown)
+    _fmt121 = " ".string.repeat pad
+    mut row = "│ $shown$_fmt121 │"
+    mut sp = [(0, trunc_u32 "│ ".length, frame), (trunc_u32 (row.length - "│".length), trunc_u32 row.length, frame)]
+    mut base = trunc_u32 "│ ".length
+    mut hit_span: Option[Array[(u32, u32, u8)]] = None
+    if let Some(_sp_all) = spans
+      hit_span = _sp_all.get i
+    match hit_span
+      Some(line_spans) ->
+        mut line_spans = line_spans
+        _call124 = (line_spans.filter (fn (_cp0) = (trunc_i64 _cp0.0) < shown.length)).map fn (_cp0)
+          mut a = _cp0.0
+          mut b = _cp0.1
+          mut k = _cp0.2
+          _mn123 = trunc_u32 shown.length
+          (a + base, (if (b < _mn123) == true then b else _mn123) + base, k)
+        sp.extend _call124
+      None ->
+        sp.push (base, base + (trunc_u32 shown.length), kind "string")
+    o.raw_line row sp
+  _fmt125 = "─".string.repeat (longest + 2)
+  mut bottom = "└$_fmt125┘"
+  o.raw_line bottom [(0, trunc_u32 bottom.length, frame)]
+
+## A table, in box characters, its columns fitted to the width.
+def draw_table inout o:Out al:Array[Alignment] rows:Array[Array[String]] -> ()
+  mut cols = (rows.map (fn (r:Array[String]) = r.length)).max ?? 0
+  if cols == 0
+    return ()
+  _call129 = (0..cols).map fn (c)
+    _call126 = rows.map fn (r:Array[String])
+      (r.get c).map_or 0 (fn (s) = str_width s)
+    _mx127 = _call126.max ?? 0
+    _mx128 = 1
+    if (_mx127 > _mx128) == true then _mx127 else _mx128
+  mut w: Array[i64] = _call129
+  _ss130 = o.width
+  _ss131 = (o.prefix_width + (3 * cols)) + 1
+  _mx132 = if (_ss130 > _ss131) == true then (_ss130 - _ss131) else 0
+  _mx133 = cols * 3
+  mut room = if (_mx132 > _mx133) == true then _mx132 else _mx133
+  while w.sum > room
+    mut i: i64 = 0
+    mut k_idx: i64 = 1
+    while k_idx < cols
+      if w[k_idx] > w[i]
+        i = k_idx
+      k_idx += 1
+    w[i] -= 1
+  mut frame = kind "punctuation"
+  _ca142 = do
+    mut l: String = "┌"
+    mut m: String = "┬"
+    mut r: String = "┐"
+    _fmt141 = (w.map (fn (n) = "─".string.repeat (n + 2))).join m
+    "$l$_fmt141$r"
+  mut top = _ca142
+  o.raw_line top [(0, trunc_u32 top.length, frame)]
+  for _for143 in rows.enumerate
+    mut ri = _for143.0
+    mut r = _for143.1
+    mut line = "│"
+    mut sp = [(0, trunc_u32 line.length, frame)]
+    for c in 0..cols
+      line += " "
+      mut a = trunc_u32 line.length
+      _ca148 = do
+        mut s: String = ((r.get c)) ?? ""
+        mut n: i64 = w[c]
+        mut a: Alignment = (al.get c) ?? Alignment.None
+        mut t = ""
+        for ch in _ben_utf8_chars s
+          if ((str_width t) + (str_width ch)) > n
+            break
+          t += ch
+        mut pad = n - (str_width t)
+        match a
+          Alignment.Right ->
+            _fmt144 = " ".string.repeat pad
+            "$_fmt144$t"
+          Alignment.Center ->
+            _fmt145 = " ".string.repeat (pad / 2)
+            _fmt146 = " ".string.repeat (pad - (pad / 2))
+            "$_fmt145$t$_fmt146"
+          _ ->
+            _fmt147 = " ".string.repeat pad
+            "$t$_fmt147"
+      line += _ca148
+      if ri == 0
+        sp.push (a, trunc_u32 line.length, kind "keyword")
+      line += " "
+      mut b = trunc_u32 line.length
+      line += "│"
+      sp.push (b, trunc_u32 line.length, frame)
+    o.raw_line line sp
+    if (ri == 0) and (rows.length > 1)
+      _ca150 = do
+        mut l: String = "├"
+        mut m: String = "┼"
+        mut r: String = "┤"
+        _fmt149 = (w.map (fn (n) = "─".string.repeat (n + 2))).join m
+        "$l$_fmt149$r"
+      mut mid = _ca150
+      o.raw_line mid [(0, trunc_u32 mid.length, frame)]
+  _ca152 = do
+    mut l: String = "└"
+    mut m: String = "┴"
+    mut r: String = "┘"
+    _fmt151 = (w.map (fn (n) = "─".string.repeat (n + 2))).join m
+    "$l$_fmt151$r"
+  mut bottom = _ca152
+  o.raw_line bottom [(0, trunc_u32 bottom.length, frame)]
+
+## The id (or name) an HTML tag gives its element, if any.
+def html_id tag:String -> Option[String]
+  if ((not (tag.starts_with "<")) or (tag.starts_with "</")) or (tag.starts_with "<!")
+    return None
+  for attr in [" id=", " name="]
+    if let Some(_ifb159) = tag.find attr
+      mut i = _ifb159
+      mut rest = tag[i + attr.length:]
+      mut q = (_ben_utf8_chars rest).next?
+      _ifv160 = do
+        if (q == "\"") or (q == "'")
+          (_ben_utf8_chars rest[1:]).take_while (fn (c) = c != q)
+        else
+          (_ben_utf8_chars rest).take_while (fn (c) = (not c.is_whitespace) and (c != ">"))
+      mut v: String = _ifv160
+      if not v.is_empty
+        return Some v
+  None
+

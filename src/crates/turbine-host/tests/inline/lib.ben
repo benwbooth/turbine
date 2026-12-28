@@ -1,0 +1,141 @@
+## Auto-ported from lib.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import fs
+import env
+import path
+import libc
+import ffi
+import sync
+import process
+import pty
+import sftp
+import app_fs
+import container
+import win
+from sftp import Attrs
+from win import host_path
+import turbine_host
+from turbine_host import *
+
+@test
+def test_quoting_and_hosts -> ()
+  assert_eq (quote "a/b.rs") "a/b.rs"
+  assert_eq (quote "it's") "'it'\\''s'"
+  assert_eq (quote "") "''"
+  assert_eq (split_host "-p 2222 'me@box'") ["-p", "2222", "me@box"]
+  mut c = ((((Host.Local.command "cargo").arg "test").arg "a b").current_dir (Path "/x y")).env "K" "1 2"
+  assert_eq c.script "cd '/x y' || exit 127; exec env 'K=1 2' cargo test 'a b'"
+
+test "quoting_and_hosts"
+  test_quoting_and_hosts
+
+@test
+def test_local_files -> ()
+  mut d = (Path (env.get_env_or "TMPDIR" "/tmp")).join "turbine-host-${libc.getpid}"
+  _ = fs.remove_dir_all d.str
+  mut h = Host.Local
+  (h.create_dir_all (d.join "a/b")).unwrap
+  (h.write (d.join "a/f.txt") [104, 105]).unwrap
+  assert (h.create_new (d.join "a/f.txt") [110, 111]).is_err
+  mut names: Array[String] = (h.read_dir (d.join "a")).unwrap.map (fn (e) = e.name)
+  assert_eq names ["b", "f.txt"]
+  (h.copy (d.join "a") (d.join "c")).unwrap
+  assert_eq (h.read (d.join "c/f.txt")).unwrap [104, 105]
+  (h.remove_dir_all d).unwrap
+
+test "local_files"
+  test_local_files
+
+@test
+def test_over_ssh_localhost -> ()
+  if (env.get "TURBINE_TEST_SSH_LOCALHOST").is_none
+    return ()
+  mut h = (Host.connect "localhost").unwrap
+  mut d = (Path (env.get_env_or "TMPDIR" "/tmp")).join "turbine-host-ssh-${libc.getpid}"
+  _ = fs.remove_dir_all d.str
+  (h.create_dir_all (d.join "a/b")).unwrap
+  assert (fs.metadata (d.join "a/b").str).unwrap.is_dir
+  mut big: Array[u8] = []
+  mut bi: i64 = 0
+  while bi < 300000
+    big.push (trunc_u8 (bi & 255))
+    big.push (trunc_u8 ((bi >> 8) & 255))
+    big.push (trunc_u8 ((bi >> 16) & 255))
+    big.push (trunc_u8 ((bi >> 24) & 255))
+    bi += 1
+  (h.write (d.join "a/big.bin") big).unwrap
+  assert_eq (fs.read_bytes (d.join "a/big.bin").str).unwrap big
+  assert_eq (h.read (d.join "a/big.bin")).unwrap big
+  (fs.set_permissions (d.join "a/big.bin").str (fs.from_mode 0o755)).unwrap
+  (h.write (d.join "a/big.bin") [115, 109, 97, 108, 108]).unwrap
+  assert_eq ((fs.metadata (d.join "a/big.bin").str).unwrap.permissions.mode & 0o777) 0o755
+  (h.write (d.join "a/empty") []).unwrap
+  assert_eq (h.read (d.join "a/empty")).unwrap []
+  mut es = (h.read_dir (d.join "a")).unwrap
+  assert_eq (es.map (fn (e) = (e.name, e.meta.is_dir))) [("b", true), ("big.bin", false), ("empty", false)]
+  assert_eq (h.metadata (d.join "a/big.bin")).unwrap.len 5
+  assert ((h.read (d.join "nope")).unwrap_err.starts_with "NotFound:")
+  (h.rename (d.join "a/empty") (d.join "a/big.bin")).unwrap
+  assert_eq (h.read (d.join "a/big.bin")).unwrap []
+  (h.copy (d.join "a") (d.join "c")).unwrap
+  assert (d.join "c/b").is_dir
+  assert_eq (h.canonicalize (d.join "a/../c")).unwrap (Path (fs.canonicalize (d.join "c").str).unwrap)
+  _call110 = (((((((h.command "sh").arg "-c").arg "pwd; echo \"\$K\"; cat").current_dir d).env "K" "it's").build.stdin 1).stdout 1).spawn.and_then fn (c_in)
+    mut c = c_in
+    _ = (c.stdin.take.unwrap.write_all "piped")?
+    c.wait_with_output
+  mut out = _call110
+  mut out = out.unwrap
+  assert_eq out.stdout "${(fs.canonicalize d.str).unwrap}\nit's\npiped"
+  (h.remove_dir_all d).unwrap
+  assert (not d.exists)
+
+test "over_ssh_localhost"
+  test_over_ssh_localhost
+
+@test
+def test_over_ssh_windows -> ()
+  _le111 = env.get "TURBINE_TEST_WINDOWS_HOST"
+  if _le111.is_none
+    return ()
+  mut host = (_le111.unwrap)
+  mut h = (Host.connect host).unwrap
+  assert h.is_windows
+  mut home = h.home
+  assert (home.str.starts_with "/C:/")
+  mut d = home.join "AppData/Local/Temp/turbine-test-${libc.getpid}"
+  (h.create_dir_all (d.join "a b/c")).unwrap
+  assert (h.is_dir (d.join "a b/c"))
+  (h.write (d.join "a b/f.txt") [111, 110, 101, 13, 10]).unwrap
+  (h.write (d.join "a b/f.txt") [116, 119, 111, 13, 10]).unwrap
+  assert_eq (h.read (d.join "a b/f.txt")).unwrap [116, 119, 111, 13, 10]
+  mut names: Array[String] = (h.read_dir (d.join "a b")).unwrap.map (fn (e) = e.name)
+  assert_eq names ["c", "f.txt"]
+  (h.write (d.join "args.ps1") [102, 111, 114, 101, 97, 99, 104, 32, 40, 36, 97, 32, 105, 110, 32, 36, 97, 114, 103, 115, 41, 32, 123, 32, 91, 67, 111, 110, 115, 111, 108, 101, 93, 58, 58, 79, 117, 116, 46, 87, 114, 105, 116, 101, 76, 105, 110, 101, 40, 39, 91, 39, 32, 43, 32, 36, 97, 32, 43, 32, 39, 93, 39, 41, 32, 125, 10, 91, 67, 111, 110, 115, 111, 108, 101, 93, 58, 58, 79, 117, 116, 46, 87, 114, 105, 116, 101, 76, 105, 110, 101, 40, 40, 71, 101, 116, 45, 76, 111, 99, 97, 116, 105, 111, 110, 41, 46, 80, 97, 116, 104, 41, 10, 91, 67, 111, 110, 115, 111, 108, 101, 93, 58, 58, 79, 117, 116, 46, 87, 114, 105, 116, 101, 76, 105, 110, 101, 40, 36, 101, 110, 118, 58, 75, 41, 10, 91, 67, 111, 110, 115, 111, 108, 101, 93, 58, 58, 79, 117, 116, 46, 87, 114, 105, 116, 101, 76, 105, 110, 101, 40, 91, 67, 111, 110, 115, 111, 108, 101, 93, 58, 58, 73, 110, 46, 82, 101, 97, 100, 84, 111, 69, 110, 100, 40, 41, 41, 10, 101, 120, 105, 116, 32, 55, 10]).unwrap
+  _call112 = ((((((((((h.command "powershell.exe").args ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]).arg (d.join "args.ps1").str).args ["a b", "it's", "", "x\\"]).arg (d.join "a b").str).current_dir (d.join "a b")).env "K" "v w").build.stdin 1).stdout 1).stderr 1).spawn.and_then fn (c_in)
+    mut c = c_in
+    _ = (c.stdin.take.unwrap.write_all "piped in")?
+    c.wait_with_output
+  mut out = _call112.unwrap
+  mut text = out.stdout.replace "\r\n" "\n"
+  mut dir = win.win_path_of (d.join "a b")
+  assert_eq text.trim_end "[a b]\n[it's]\n[]\n[x\\]\n[$dir]\n$dir\nv w\npiped in"
+  assert_eq out.status.raw_code 7
+  mut o = ((h.shell "Write-Output ('x' * 3); cmd /c exit 4").current_dir d).output.unwrap
+  assert_eq o.stdout.trim "xxx"
+  assert_eq o.status.raw_code 4
+  assert_eq (h.command "no-such-program").output.unwrap.status.raw_code 127
+  mut cmd = (h.which "cmd" None true).unwrap
+  assert (cmd.str.to_lower.ends_with "/system32/cmd.exe")
+  assert_eq (h.which "no-such-program" None true) None
+  (h.write (d.join "hi.cmd") [64, 101, 99, 104, 111, 32, 104, 105, 32, 37, 49, 13, 10]).unwrap
+  mut o = ((h.command (d.join "hi.cmd").str).arg "there").output.unwrap
+  assert_eq o.stdout.trim "hi there"
+  (h.recycle (d.join "a b/f.txt")).unwrap
+  assert (not (h.exists (d.join "a b/f.txt")))
+  (h.remove_dir_all d).unwrap
+  assert (not (h.exists d))
+
+test "over_ssh_windows"
+  test_over_ssh_windows
+

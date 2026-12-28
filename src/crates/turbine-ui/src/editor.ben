@@ -1,0 +1,2211 @@
+## Auto-ported from editor.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import sync
+import log
+import encoding
+import editor.brackets as brackets
+import editor.guides as guides
+import editor.multi as multi
+import editor.pairs as pairs
+import editor.snippet as snippet
+import editor.wrap as wrap
+import editor.structure as structure
+import editor.sticky as sticky
+import turbine_text.unicode
+import theme
+from theme import SYNTAX_KINDS
+import list
+import turbine_text.app_encoding
+import frame
+import frame as ui_frame
+from event import Button
+from event import Key
+from event import KeyEvent
+from event import KeyKind
+from event import MouseEvent
+from event import MouseKind
+from frame import draw_hscroll
+from frame import draw_vscroll
+from geom import Point
+from geom import Rect
+from surface import Canvas
+from surface import CursorShape
+from theme import Style
+from theme import Theme
+from turbine_text import Document
+from turbine_text.unicode import grapheme_boundaries
+from turbine_text.unicode import grapheme_width
+from turbine_text.unicode import visual_line
+from editor.pairs import DEFAULT_PAIRS
+from editor.structure import EditorStructure
+from editor.brackets import BracketCache
+from editor.guides import IndentGuideCache
+from editor.snippet import SnippetSession
+from editor.wrap import WrapCache
+from event import Mods
+from theme import vga
+from turbine_text.compat import _ben_fmt_pad, _ben_from_u32, _ben_utf8_chars
+
+pub def _is_word_ch c:String -> bool
+  if c.is_empty
+    return false
+  b = str_byte_at c 0
+  ((b >= 48) and (b <= 57)) or ((b >= 65) and (b <= 90)) or ((b >= 97) and (b <= 122)) or (b == 95) or (b >= 128)
+
+pub def _is_ws_ch c:String -> bool
+  if c.is_empty
+    return false
+  b = str_byte_at c 0
+  (b == 32) or ((b >= 9) and (b <= 13))
+
+## The default tab size (Settings > Tab size changes it for every editor).
+pub const TAB_WIDTH: i64 = 4
+static mut TAB_SIZE: sync.AtomicUsize = sync.AtomicUsize.new TAB_WIDTH
+static mut INSERT_SPACES: sync.AtomicBool = sync.AtomicBool.new true
+static mut DETECT_INDENT: sync.AtomicBool = sync.AtomicBool.new true
+## Columns a tab spans (VS Code's editor.tabSize).
+pub def tab_width -> i64
+  _cl0 = TAB_SIZE.load 0
+  _tv1 = if (_cl0 < 1) == true then 1 else (if (_cl0 > 16) == true then 16 else _cl0)
+  _tv1
+
+## VS Code's tab size, insert spaces and detect indentation, for every
+## editor.
+pub def set_indentation tab_size:i64 insert_spaces:bool detect:bool -> ()
+  TAB_SIZE.store (if (tab_size < 1) == true then 1 else (if (tab_size > 16) == true then 16 else tab_size)) Relaxed
+  INSERT_SPACES.store insert_spaces Relaxed
+  DETECT_INDENT.store detect Relaxed
+
+## (tab size, insert spaces, detect indentation).
+pub def indentation -> (i64, bool, bool)
+  (tab_width, INSERT_SPACES.load Relaxed, DETECT_INDENT.load Relaxed)
+
+## One grapheme of a laid-out line, in visual order.
+@derive(Debug)
+pub struct PlacedGlyph
+  offset: i64
+  len: i64
+  col: i64
+  width: i64
+  ## Char offset of the grapheme in the line.
+  char_off: i64
+
+def layout line:String base_rtl:Option[bool] -> (Array[PlacedGlyph], i64)
+  mut vis = visual_line line (Some (base_rtl ?? false))
+  mut char_at: Dict[i64, i64] = Dict {}
+  mut n = 0
+  for _for2 in line.char_indices
+    mut i = _for2.0
+    char_at.insert i n
+    n += 1
+  mut col = 0
+  mut out: Array[PlacedGlyph] = []
+  for g in vis
+    mut s = line[g.offset:g.offset + g.len]
+    mut width = if (s == "\t") == true then (tab_width - (col % tab_width)) else (grapheme_width s)
+    out.push (PlacedGlyph { offset: g.offset, len: g.len, col: col, width: width, char_off: char_at[g.offset] })
+    col += width
+  (out, col)
+
+## A problem a language server found, placed in the document.
+@derive(Debug, Eq)
+pub struct DiagMark
+  line: i64
+  ## Byte range in the line (end may equal start: then one cell is marked).
+  start: i64
+  r_end: i64
+  ## 1 error, 2 warning, 3 info, 4 hint.
+  severity: u8
+  message: String
+
+## The minimap's width in cells (eight chars of text each, as braille
+## dots), and the lines in each of its rows.
+pub const MINIMAP_W: i32 = 10
+const MINIMAP_LINES: i64 = 4
+## Lines a scroll step moves, times this (the Scroll speed setting): a
+## trackpad's step moves this many, a wheel's notch three times this.
+pub static mut SCROLL_SPEED: sync.AtomicUsize = sync.AtomicUsize.new 1
+def scroll_speed -> i64
+  _cl3 = SCROLL_SPEED.load 0
+  trunc_i64 (if (_cl3 < 1) == true then 1 else (if (_cl3 > 10) == true then 10 else _cl3))
+
+## How long an AI's read or changed line stays marked.
+pub const AGENT_MARK_FOR: i64 = 4 * 1000
+@derive(Debug)
+pub struct EditorView
+  doc: Document
+  ## Cursor as a char offset into the document.
+  cursor: i64
+  ## Selection anchor (char offset); selection is anchor..cursor.
+  anchor: Option[i64]
+  scroll_y: i64
+  scroll_x: i64
+  pref_col: Option[i64]
+  line_numbers: bool
+  overwrite: bool
+  ## Right-to-left paragraphs (None/false = left to right).
+  base_rtl: Option[bool]
+  ## AI completion shown as ghost text after the cursor; a tap of Left
+  ## Shift takes it (the workbench's Key::Tap).
+  ghost: Option[String]
+  ## Overrides the cursor shape (vim's normal mode: a block).
+  cursor_shape: Option[CursorShape]
+  ## The cursor when inserting (a setting: block by default); typing
+  ## over (Insert) shows the other one.
+  insert_shape: CursorShape
+  ## Syntax highlighting per line: (start byte, end byte, kind index),
+  ## later spans over earlier. May lag an edit by a moment.
+  highlights: Array[Array[(u32, u32, u8)]]
+  ## Problems from the language server.
+  diagnostics: Array[DiagMark]
+  ## Lines (0-based) with breakpoints, and where the debugger stopped.
+  breakpoints: Array[i64]
+  ## Breakpoints that aren't plain: 1 with a condition (or hit count),
+  ## 2 a logpoint (logs, doesn't stop).
+  bp_kinds: Dict[i64, u8]
+  ## The margin's dot column clicked: the line, for the workbench to
+  ## toggle its breakpoint.
+  breakpoint_click: Option[i64]
+  exec_line: Option[i64]
+  ## Lines with a background of their own (a diff's): 1 added, 2
+  ## removed, 3 a hunk's header; and per line the byte ranges changed.
+  line_bg: Array[u8]
+  words: Array[Array[(u32, u32)]]
+  ## The other cursors (and their selections' anchors), when there are
+  ## several; column selection mode (Shift+Up/Down add cursors).
+  cursors: Array[(i64, Option[i64])]
+  ## Lines an AI read or changed just now (when): marked at the left edge
+  ## for a few seconds, so what it does shows.
+  agent_marks: Dict[i64, i64]
+  ## An AI works here (the person typing elsewhere): its cursor shows,
+  ## in the AI's colour, though this editor hasn't the keys.
+  agent_cursor: Option[Style]
+  ## Scrolling stops with the last line at the bottom (a log, the AI
+  ## chat), not past it into empty rows.
+  no_scroll_past_end: bool
+  ## With no_scroll_past_end: kept at its end as it grows (a log), until
+  ## the person scrolls up; scrolled back down to the end, it sticks again.
+  stick_to_end: bool
+  ## Where it was scrolled when last drawn (a change since is the person's).
+  drawn_scroll: i64
+  column_mode: bool
+  ## Long lines wrap at the window's edge (View > Word Wrap).
+  wrap: bool
+  ## Column to wrap at when `wrap` is on (0: window's edge; >0: bounded by window's edge).
+  wrap_column: i64
+  ## Spaces, tabs and line ends drawn faintly (· → ↵).
+  show_whitespace: bool
+  ## The up-down bar inside the window's last column, not on its edge
+  ## (the edge being the right side bar's, which drags to resize it).
+  vbar_inside: bool
+  ## The sideways bar is over the last text row (the panel under the
+  ## window): the up-down bar stops a row above it, an empty corner between.
+  hbar_over_last_row: bool
+  ## Faint lines at each indent level (VS Code's indent guides).
+  indent_guides: bool
+  ## (version, columns) of the file's indent step.
+  guide_step: (u64, i64)
+  ## Brackets coloured by depth (VS Code's bracket pair colourization).
+  rainbow_brackets: bool
+  ## The bracket at the cursor and its partner marked.
+  match_brackets: bool
+  brackets: BracketCache
+  ## Each line's change since the last commit, in the gutter: 1 added,
+  ## 2 changed, 3 lines deleted after it.
+  git_marks: Array[u8]
+  ## Who last changed a line, when and why: drawn after it in grey.
+  blame: Option[(i64, String)]
+  ## A help page: the scheme's help colours (QBasic's black, Borland's
+  ## cyan), headings, links and their marks by highlight kind.
+  help_look: bool
+  ## A tooltip made a window: the tooltip's colours, its syntax colours
+  ## as the tooltip draws them (headings bright).
+  tip_look: bool
+  ## Extra selected char ranges (vim's visual block).
+  block: Array[(i64, i64)]
+  ## Inlay hints from the language server, per line: (byte, text), shown
+  ## before that byte; for the document version they were made for.
+  inlays: Dict[i64, Array[(i64, String)]]
+  inlays_version: u64
+  ## Semantic highlighting (like `highlights`, from the language server),
+  ## over the tree-sitter colours; for the version it was made for.
+  semantic: Array[Array[(u32, u32, u8)]]
+  ## Bytes of each line drawn as nothing (a Markdown page's markup: its
+  ## `**`, backticks, fences) - the text keeps them, the eye doesn't see them.
+  conceal: Array[Array[(u32, u32)]]
+  ## Indent with tabs whatever the settings say (a Makefile's recipes).
+  hard_tabs: bool
+  ## The wheel's momentum: lines a second (+ down), the last turn, the
+  ## part of a line moved so far, when it last moved.
+  momentum: f64
+  wheel_at: Option[i64]
+  wheel_turns: u32
+  glide_carry: f64
+  glide_at: Option[i64]
+  ## Fingers on the trackpad: scrolling follows them a line a step, and
+  ## their last moves (when, lines) give the glide's speed when they lift.
+  touch_held: bool
+  touch_moves: Array[(i64, i64)]
+  semantic_version: u64
+  ## The text's shape from its syntax tree (folds, nodes, definitions),
+  ## for the version it was made for.
+  structure: EditorStructure
+  structure_version: u64
+  ## Folded regions: first line → last hidden line.
+  folds: Dict[i64, i64]
+  ## (version, line count, cursor line) when the folds last followed an
+  ## edit.
+  fold_sync: (u64, i64, i64, bool)
+  ## Selections Expand Selection grew from (Shrink goes back).
+  expand_stack: Array[(i64, i64)]
+  ## The language's line comment ("//", "#"), and whether a line ending
+  ## in ':' opens a block (Python, YAML).
+  line_comment: Option[String]
+  colon_indents: bool
+  ## The language's block comment ("/*", "*/"), if it has one.
+  block_comment: Option[(String, String)]
+  ## Brackets and quotes close themselves (VS Code's auto closing), and
+  ## which pairs (the language's).
+  auto_close: bool
+  pairs: Array[(String, String)]
+  ## A snippet being filled in (Tab to its next stop).
+  snippet: Option[snippet.SnippetSession]
+  ## The language has its own idea of indentation (its indent query):
+  ## after Enter at a line the quick rules didn't indent after, its line
+  ## is left here for the language to be asked about (in the background;
+  ## the new line is indented when it answers). And the words that close
+  ## a block (typed alone on a line, it steps back).
+  indent_queries: bool
+  asked_indent: Option[i64]
+  outdent_words: Array[String]
+  ## Find's matches (char ranges, in order) and the current one.
+  found: Array[(i64, i64)]
+  found_current: Option[i64]
+  ## Text area from the last draw, for mouse hit testing.
+  area: Rect
+  dragging: bool
+  ## Clicks in a row at one place: (where, when, how many) — two select
+  ## a word, three the line, four the paragraph.
+  clicks: Option[(i64, i64, u8)]
+  ## Dragging after a multi-click: the unit (2 word, 3 line, 4 paragraph)
+  ## and the first one's range, so the selection grows by whole units.
+  unit_drag: Option[(u8, i64, i64)]
+  ## The widest line, measured at a version of the text.
+  longest: Option[(u64, i64)]
+  ## A minimap at the right (Cursor's), when there's room; where it was
+  ## drawn, and a drag on it.
+  minimap: bool
+  ## Sticky Scroll: the first lines of the blocks the view's top is in,
+  ## kept at the top (and those drawn there now).
+  sticky_scroll: bool
+  sticky: Array[i64]
+  ## Code lenses' titles by line ("3 references", "▶ Run"), shown dimmed
+  ## after the line; where each was drawn, and the one clicked (line,
+  ## which) for the workbench to run.
+  lenses: Dict[i64, Array[String]]
+  lenses_version: u64
+  lens_rects: Array[(Rect, i64, i64)]
+  lens_click: Option[(i64, i64)]
+  minimap_rect: Option[Rect]
+  minimap_drag: bool
+  ## The cursor and text the view last followed: it scrolls to the
+  ## cursor only when one of them changes (so the wheel can scroll away).
+  followed: (i64, u64)
+
+impl EditorView
+  pub def new doc:Document -> EditorView
+    EditorView { doc: doc, cursor: 0, anchor: None, scroll_y: 0, scroll_x: 0, pref_col: None, line_numbers: true, overwrite: false, base_rtl: None, ghost: None, cursor_shape: None, insert_shape: CursorShape.Block, highlights: [], diagnostics: [], breakpoints: [], bp_kinds: Dict {}, breakpoint_click: None, exec_line: None, line_bg: [], words: [], block: [], cursors: [], agent_marks: Dict {}, agent_cursor: None, no_scroll_past_end: false, stick_to_end: true, drawn_scroll: 9223372036854775807, column_mode: false, vbar_inside: false, hbar_over_last_row: false, indent_guides: true, guide_step: (0xffffffffffffffff, 0), rainbow_brackets: true, match_brackets: true, brackets: brackets.BracketCache.default_val, wrap: false, wrap_column: 0, help_look: false, tip_look: false, found: [], found_current: None, structure: EditorStructure.default_val, structure_version: 0xffffffffffffffff, folds: Dict {}, fold_sync: (0xffffffffffffffff, 0, 0, false), expand_stack: [], line_comment: None, colon_indents: false, block_comment: None, auto_close: true, pairs: DEFAULT_PAIRS.to_vec, snippet: None, indent_queries: false, asked_indent: None, outdent_words: [], inlays: Dict {}, inlays_version: 0xffffffffffffffff, semantic: [], conceal: [], hard_tabs: false, momentum: 0.0, wheel_at: None, wheel_turns: 0, glide_carry: 0.0, glide_at: None, touch_held: false, touch_moves: [], semantic_version: 0xffffffffffffffff, area: Rect.default_val, dragging: false, clicks: None, show_whitespace: false, git_marks: [], blame: None, unit_drag: None, longest: None, minimap: false, sticky_scroll: false, sticky: [], lenses: Dict {}, lenses_version: 0xffffffffffffffff, lens_rects: [], lens_click: None, minimap_rect: None, minimap_drag: false, followed: (9223372036854775807, 0xffffffffffffffff) }
+
+  ## (line, column) of the cursor, both from 0.
+  pub def cursor_line_col self -> (i64, i64)
+    mut (line, byte) = self.doc.char_to_line_byte self.cursor
+    (line, self.col_of line byte)
+
+  ## The inlay hints on a line, when they're for this text.
+  def line_inlays self line:i64 -> Array[(i64, String)]
+    if (self.inlays_version != self.doc.version) or (self.base_rtl == (Some true))
+      return []
+    ((self.inlays.get line)) ?? []
+
+  ## Columns the line's inlay hints take before `byte` (`inclusive`: the
+  ## ones at it too: a char sits after the hints at its place, the cursor
+  ## before them).
+  def inlay_shift self line:i64 byte:i64 inclusive:bool -> i64
+    (((self.line_inlays line).filter (fn (_cp0) = if (inclusive) == true then (_cp0.0 <= byte) else (_cp0.0 < byte))).map (fn (_cp0) = turbine_text.unicode.str_width _cp0.1)).sum
+
+  ## Columns the line's hidden bytes before `byte` would have taken
+  ## (the markup is ASCII: a column a byte).
+  def conceal_shift self line:i64 byte:i64 -> i64
+    (self.conceal.get line).map_or 0 fn (r)
+      _call5 = (r.filter (fn (_cp0) = (trunc_i64 _cp0.0) < byte)).map fn (_cp0)
+        mut a = _cp0.0
+        mut b = _cp0.1
+        _mn4 = trunc_i64 b
+        (if (_mn4 < byte) == true then _mn4 else byte) - (trunc_i64 a)
+      _call5.sum
+
+  ## A byte drawn as nothing.
+  def concealed self line:i64 byte:i64 -> bool
+    (self.conceal.get line).is_some_and fn (r:Array[(u32, u32)])
+      r.any (fn (_cp0) = ((trunc_i64 _cp0.0) <= byte) and (byte < (trunc_i64 _cp0.1)))
+
+  ## The line's layout with inlay hints making room, hidden markup taking none.
+  def layout_line self line:i64 text:String -> (Array[PlacedGlyph], i64)
+    mut (placed, total) = layout text self.base_rtl
+    if not (self.line_inlays line).is_empty
+      for _pi in 0..placed.length
+        mut p = placed[_pi]
+        p.col += self.inlay_shift line p.offset true
+        placed[_pi] = p
+      total += self.inlay_shift line 9223372036854775807 true
+    if (self.conceal.get line).is_some_and (fn (r:Array[(u32, u32)]) = not r.is_empty)
+      for _pi in 0..placed.length
+        mut p = placed[_pi]
+        p.col -= self.conceal_shift line p.offset
+        if self.concealed line p.offset
+          p.width = 0
+        placed[_pi] = p
+      total -= self.conceal_shift line 9223372036854775807
+    (placed, total)
+
+  def col_of self line:i64 byte:i64 -> i64
+    mut text = self.doc.line line
+    mut (placed, total) = layout text self.base_rtl
+    mut base = ((placed.find (fn (p:PlacedGlyph) = p.offset == byte)).map (fn (p:PlacedGlyph) = p.col)) ?? total
+    _ss6 = base + (self.inlay_shift line byte false)
+    _ss7 = self.conceal_shift line byte
+    _tv8 = if (_ss6 > _ss7) == true then (_ss6 - _ss7) else 0
+    _tv8
+
+  def byte_at_col self line:i64 col:i64 -> i64
+    mut text = self.doc.line line
+    mut (placed, _) = self.layout_line line text
+    mut best: Option[PlacedGlyph] = None
+    for p in placed
+      if (p.col <= col) and (col < (p.col + p.width))
+        return if (((col - p.col) > (p.width / 2)) and (p.width > 1)) == true then (p.offset + p.len) else p.offset
+      if p.col <= col
+        best = Some p
+    _mv12 = do
+      _ms9 = best
+      mut _mf10 = false
+      mut _mres11: Option[i64] = None
+      if not _mf10
+        if (_ms9.is_some)
+          if (col >= ((placed.map (fn (p) = p.col + p.width)).max ?? 0))
+            _mf10 = true
+            _mres11 = Some (text.length)
+      if not _mf10
+        if (_ms9.is_some)
+          mut p = (_ms9.unwrap)
+          _mf10 = true
+          _mres11 = Some (p.offset)
+      if not _mf10
+        if (_ms9.is_none)
+          _mf10 = true
+          _mres11 = Some (0)
+      _mres11.unwrap
+    _mv12
+
+  ## Where the cursor is on screen (from the last draw), if visible.
+  pub def cursor_screen_pos self -> Option[Point]
+    mut (line, col) = self.cursor_line_col
+    if self.hidden line
+      return None
+    mut (row, x) = self.screen_place line col
+    mut p = Point.new ((self.area.x + self.gutter_width) + (trunc_i32 x)) (self.area.y + row)
+    _tv13 = if ((self.area.contains p)) == true then Some p else None
+    _tv13
+
+  ## The most severe problem at the cursor's line, if any.
+  pub def diagnostic_at_cursor self -> Option[DiagMark]
+    mut (line, byte) = self.doc.char_to_line_byte self.cursor
+    mut on_line = self.diagnostics.filter (fn (d:DiagMark) = d.line == line)
+    mut best: Option[DiagMark] = None
+    for d in on_line
+      mut _sc16 = (byte >= d.start)
+      if _sc16
+        _mx14 = d.r_end
+        _mx15 = d.start + 1
+        _sc16 = (byte <= (if (_mx14 > _mx15) == true then _mx14 else _mx15))
+      mut here = _sc16
+      _mv20 = do
+        match best
+          None -> true
+          Some(b) ->
+            mut b = b
+            mut _sc19 = (byte >= b.start)
+            if _sc19
+              _mx17 = b.r_end
+              _mx18 = b.start + 1
+              _sc19 = (byte <= (if (_mx17 > _mx18) == true then _mx17 else _mx18))
+            (here and (not _sc19)) or ((here == _sc19) and (d.severity < b.severity))
+      mut better = _mv20
+      if (better and true)
+        best = Some d
+    best
+
+  ## Move to the next (or previous) problem after the cursor, wrapping.
+  pub def goto_diagnostic inout self forward:bool -> Option[String]
+    if self.diagnostics.is_empty
+      return None
+    mut marks: Array[(i64, i64)] = self.diagnostics.map (fn (d:DiagMark) = (d.line, d.start))
+    marks.sort
+    marks.dedup
+    mut here = self.doc.char_to_line_byte self.cursor
+    _ifv21 = do
+      if (forward and true)
+        (marks.find (fn (m:(i64, i64)) = m > here)).or_else (fn () = marks.first)
+      else
+        (marks.rev.find (fn (m) = m < here)).or_else (fn () = marks.last)
+    mut target = _ifv21?
+    self.cursor = self.doc.line_byte_to_char target.0 target.1
+    self.anchor = None
+    self.diagnostic_at_cursor.map (fn (d) = d.message)
+
+  pub def selection self -> Option[(i64, i64)]
+    mut a = self.anchor?
+    if a == self.cursor
+      return None
+    _mn22 = self.cursor
+    _mx23 = self.cursor
+    Some (if (a < _mn22) == true then a else _mn22, if (a > _mx23) == true then a else _mx23)
+
+  pub def selected_text self -> Option[String]
+    self.selection.map (fn (_cp0) = "${self.doc.rope.slice_range _cp0.0 _cp0.1}")
+
+  pub def delete_selection inout self -> bool
+    _ifl24 = self.selection
+    if (_ifl24.is_some)
+      mut a = ((_ifl24.unwrap)).0
+      mut b = ((_ifl24.unwrap)).1
+      self.doc.remove a b self.cursor
+      self.cursor = a
+      self.anchor = None
+      true
+    else
+      self.anchor = None
+      false
+
+  pub def insert_text inout self text:String -> ()
+    self.delete_selection
+    mut text = (text.replace "\r\n" "\n").replace "\r" "\n"
+    if self.overwrite and (not (text.contains "\n"))
+      mut (line, byte) = self.doc.char_to_line_byte self.cursor
+      mut lt = self.doc.line line
+      if byte < lt.length
+        mut b = grapheme_boundaries lt
+        mut next = (b.find (fn (x) = x > byte)) ?? lt.length
+        mut r_end = self.doc.line_byte_to_char line next
+        self.doc.remove self.cursor r_end self.cursor
+    self.doc.insert self.cursor text self.cursor
+    self.cursor += (_ben_utf8_chars text).length
+    self.pref_col = None
+    self.ghost = None
+
+  def move_to inout self ch:i64 select:bool -> ()
+    if (select and true)
+      if self.anchor.is_none
+        self.anchor = Some self.cursor
+    else
+      self.anchor = None
+    _mn25 = self.doc.rope.len_chars
+    self.cursor = if (ch < _mn25) == true then ch else _mn25
+    self.doc.break_undo_group
+    self.ghost = None
+
+  def grapheme_step self forward:bool -> i64
+    mut (line, byte) = self.doc.char_to_line_byte self.cursor
+    mut text = self.doc.line line
+    mut b = grapheme_boundaries text
+    if (forward and true)
+      _mv29 = do
+        _ms26 = b.find (fn (x) = x > byte)
+        mut _mf27 = false
+        mut _mres28: Option[i64] = None
+        if not _mf27
+          if (_ms26.is_some)
+            mut x = (_ms26.unwrap)
+            _mf27 = true
+            _mres28 = Some (self.doc.line_byte_to_char line x)
+        if not _mf27
+          if (_ms26.is_none)
+            if ((line + 1) < self.doc.len_lines)
+              _mf27 = true
+              _mres28 = Some (self.doc.rope.line_to_char (line + 1))
+        if not _mf27
+          if (_ms26.is_none)
+            _mf27 = true
+            _mres28 = Some (self.cursor)
+        _mres28.unwrap
+      _mv29
+    else
+      _mv33 = do
+        _ms30 = b.rev.find (fn (x) = x < byte)
+        mut _mf31 = false
+        mut _mres32: Option[i64] = None
+        if not _mf31
+          if (_ms30.is_some)
+            mut x = (_ms30.unwrap)
+            _mf31 = true
+            _mres32 = Some (self.doc.line_byte_to_char line x)
+        if not _mf31
+          if (_ms30.is_none)
+            if (line > 0)
+              _mf31 = true
+              _mres32 = Some (self.doc.line_byte_to_char (line - 1) 9223372036854775807)
+        if not _mf31
+          if (_ms30.is_none)
+            _mf31 = true
+            _mres32 = Some (0)
+        _mres32.unwrap
+      _mv33
+
+  def word_step self forward:bool -> i64
+    mut rope = self.doc.rope
+    mut n = rope.len_chars
+    mut i = self.cursor
+    if (forward and true)
+      while true
+        mut _sc35 = (i < n)
+        if _sc35
+          _ca34 = do
+            mut c: String = rope.char i
+            _is_word_ch c
+          _sc35 = _ca34
+        if not (_sc35)
+          break
+        i += 1
+      while true
+        mut _sc37 = (i < n)
+        if _sc37
+          _ca36 = do
+            mut c: String = rope.char i
+            _is_word_ch c
+          _sc37 = (not _ca36)
+        if not (_sc37)
+          break
+        i += 1
+    else
+      while true
+        mut _sc39 = (i > 0)
+        if _sc39
+          _ca38 = do
+            mut c: String = rope.char (i - 1)
+            _is_word_ch c
+          _sc39 = (not _ca38)
+        if not (_sc39)
+          break
+        i -= 1
+      while true
+        mut _sc41 = (i > 0)
+        if _sc41
+          _ca40 = do
+            mut c: String = rope.char (i - 1)
+            _is_word_ch c
+          _sc41 = _ca40
+        if not (_sc41)
+          break
+        i -= 1
+    i
+
+  def vertical inout self delta:i64 select:bool -> ()
+    mut (line, col) = self.cursor_line_col
+    mut col = self.pref_col.get_or_insert col
+    if let Some(_ifb42) = self.wrapped_vertical delta col
+      mut ch = _ifb42
+      mut pref = self.pref_col
+      self.move_to ch select
+      self.pref_col = pref
+      return ()
+    mut target = self.step_visible line delta
+    mut byte = self.byte_at_col target col
+    mut ch = self.doc.line_byte_to_char target byte
+    mut pref = self.pref_col
+    self.move_to ch select
+    self.pref_col = pref
+
+  ## Handle a key. Returns true if the editor used it.
+  def handle_key_one inout self ev:KeyEvent inout clipboard:String -> bool
+    if ev.kind == KeyKind.Release
+      return false
+    mut m = ev.mods
+    mut sel = m.shift
+    _mx43 = self.area.h
+    _mx44 = 1
+    mut page = trunc_i64 (if (_mx43 > _mx44) == true then _mx43 else _mx44)
+    self.sync_folds
+    _ms45 = ev.key
+    if (not ((_ms45 == Key.Right) or (_ms45 == Key.Left))) or (not (m.shift and m.alt))
+      self.expand_stack.clear
+    if self.structure_key ev
+      self.pref_col = None
+      return true
+    _m46 = ev.key
+    mut _mf47 = false
+    if not _mf47
+      match _m46
+        Key.Char(c) ->
+          if (((not m.ctrl) and (not m.alt)) and (not m.meta))
+            _mf47 = true
+            if not (self.typed_pair c)
+              self.insert_text "$c"
+            self.outdent_typed_word
+            return true
+        _ -> ()
+    if not _mf47
+      _mf47 = true
+      ()
+    if ev.is_ctrl "z"
+      if let Some(_ifb48) = self.doc.undo
+        mut c = _ifb48
+        _mn49 = self.doc.rope.len_chars
+        self.cursor = if (c < _mn49) == true then c else _mn49
+        self.anchor = None
+    elif ev.is_ctrl "y"
+      if let Some(_ifb50) = self.doc.redo
+        mut c = _ifb50
+        _mn51 = self.doc.rope.len_chars
+        self.cursor = if (c < _mn51) == true then c else _mn51
+        self.anchor = None
+    elif ev.is_ctrl "a"
+      self.anchor = Some 0
+      self.cursor = self.doc.rope.len_chars
+    elif (ev.is_ctrl "c") or ((ev.key == Key.Insert) and m.ctrl)
+      if let Some(_ifb52) = self.selected_text
+        mut t = _ifb52
+        clipboard = t
+    elif (ev.is_ctrl "x") or ((ev.key == Key.Delete) and m.shift)
+      if let Some(_ifb53) = self.selected_text
+        mut t = _ifb53
+        clipboard = t
+        self.delete_selection
+    elif (ev.is_ctrl "v") or ((ev.key == Key.Insert) and m.shift)
+      mut t = clipboard
+      self.insert_text t
+    else
+      _m54 = ev.key
+      mut _mf55 = false
+      if not _mf55
+        if (_m54 == Key.Left)
+          if (m.ctrl)
+            _mf55 = true
+            self.move_to (self.word_step false) sel
+      if not _mf55
+        if (_m54 == Key.Right)
+          if (m.ctrl)
+            _mf55 = true
+            self.move_to (self.word_step true) sel
+      if not _mf55
+        if (_m54 == Key.Left)
+          _mf55 = true
+          mut t = -1
+          if not sel
+            if let Some(_p56) = self.selection
+              t = _p56.0
+          if t < 0
+            t = self.grapheme_step false
+          self.move_to t sel
+      if not _mf55
+        if (_m54 == Key.Right)
+          _mf55 = true
+          mut t = -1
+          if not sel
+            if let Some(_p59) = self.selection
+              t = _p59.1
+          if t < 0
+            t = self.grapheme_step true
+          self.move_to t sel
+      if not _mf55
+        if (_m54 == Key.Up)
+          _mf55 = true
+          self.vertical -1 sel
+      if not _mf55
+        if (_m54 == Key.Down)
+          _mf55 = true
+          self.vertical 1 sel
+      if not _mf55
+        if (_m54 == Key.PageUp)
+          _mf55 = true
+          self.scroll_y = self.step_visible self.scroll_y (-page)
+          self.vertical (-page) sel
+      if not _mf55
+        if (_m54 == Key.PageDown)
+          _mf55 = true
+          self.scroll_y = self.step_visible self.scroll_y page
+          self.vertical page sel
+      if not _mf55
+        if (_m54 == Key.Home)
+          if (m.ctrl)
+            _mf55 = true
+            self.move_to 0 sel
+      if not _mf55
+        if (_m54 == Key.End)
+          if (m.ctrl)
+            _mf55 = true
+            self.move_to self.doc.rope.len_chars sel
+      if not _mf55
+        if (_m54 == Key.Home)
+          _mf55 = true
+          mut (line, _) = self.doc.char_to_line_byte self.cursor
+          mut text = self.doc.line line
+          mut indent = text.length - text.trim_start.length
+          mut (_, byte) = self.doc.char_to_line_byte self.cursor
+          mut target = if (byte == indent) == true then 0 else indent
+          self.move_to (self.doc.line_byte_to_char line target) sel
+      if not _mf55
+        if (_m54 == Key.End)
+          _mf55 = true
+          mut (line, _) = self.doc.char_to_line_byte self.cursor
+          self.move_to (self.doc.line_byte_to_char line 9223372036854775807) sel
+      if not _mf55
+        if (_m54 == Key.Enter)
+          if ((m.shift and (not m.ctrl)) and (not m.alt))
+            _mf55 = true
+            self.insert_text "\n"
+      if not _mf55
+        if (_m54 == Key.Enter)
+          if ((not m.ctrl) and (not m.alt))
+            _mf55 = true
+            self.smart_newline
+      if not _mf55
+        if (_m54 == Key.Tab)
+          if (((not m.ctrl) and (not m.alt)) and m.shift)
+            _mf55 = true
+            self.indent_lines false
+      if not _mf55
+        if (_m54 == Key.Tab)
+          if (((not m.ctrl) and (not m.alt)) and (self.selection.is_some_and (fn (_cp0) = (self.doc.rope.char_to_line _cp0.0) != (self.doc.rope.char_to_line _cp0.1))))
+            _mf55 = true
+            self.indent_lines true
+      if not _mf55
+        if (_m54 == Key.Tab)
+          if ((not m.ctrl) and (not m.alt))
+            _mf55 = true
+            mut (_, col) = self.cursor_line_col
+            if self.indent_unit == "\t"
+              self.insert_text "\t"
+            else
+              self.insert_text (" ".string.repeat (tab_width - (col % tab_width)))
+      if not _mf55
+        if (_m54 == Key.Backspace)
+          if (self.delete_pair)
+            _mf55 = true
+            ()
+      if not _mf55
+        if (_m54 == Key.Backspace)
+          _mf55 = true
+          if not self.delete_selection
+            mut r_from = self.grapheme_step false
+            if r_from < self.cursor
+              self.doc.remove r_from self.cursor self.cursor
+              self.cursor = r_from
+          self.ghost = None
+      if not _mf55
+        if (_m54 == Key.Delete)
+          if (not m.shift)
+            _mf55 = true
+            if not self.delete_selection
+              mut to = self.grapheme_step true
+              if to > self.cursor
+                self.doc.remove self.cursor to self.cursor
+            self.ghost = None
+      if not _mf55
+        if (_m54 == Key.Insert)
+          if (m == ())
+            _mf55 = true
+            self.overwrite = not self.overwrite
+      if not _mf55
+        if (_m54 == Key.Esc)
+          if (self.ghost.is_some)
+            _mf55 = true
+            self.ghost = None
+      if not _mf55
+        _mf55 = true
+        return false
+    _ms62 = ev.key
+    if not ((_ms62 == Key.Up) or (_ms62 == Key.Down) or (_ms62 == Key.PageUp) or (_ms62 == Key.PageDown))
+      self.pref_col = None
+    true
+
+  ## What `n` clicks at a char select: 2 its word, 3 its line (with the
+  ## line's end), 4 its paragraph (the non-blank lines around it).
+  def click_unit self ch:i64 n:u8 -> (i64, i64)
+    mut r = self.doc.rope
+    mut len = r.len_chars
+    match n
+      2 ->
+        _ss63 = 1
+        _mn64 = if (len > _ss63) == true then (len - _ss63) else 0
+        mut at = if (ch < _mn64) == true then ch else _mn64
+        if (len == 0) or ((r.char at) == "\n")
+          return (ch, ch)
+        _ca68 = do
+          mut c: String = r.char at
+          _ca67 = do
+            mut c: String = c
+            _is_word_ch c
+          if (_ca67 and true)
+            0
+          elif _is_ws_ch c
+            1
+          else
+            2
+        mut k = _ca68
+        mut (a, b) = (at, at + 1)
+        while true
+          mut _sc71 = ((a > 0) and ((r.char (a - 1)) != "\n"))
+          if _sc71
+            _ca70 = do
+              mut c: String = r.char (a - 1)
+              _ca69 = do
+                mut c: String = c
+                _is_word_ch c
+              if (_ca69 and true)
+                0
+              elif _is_ws_ch c
+                1
+              else
+                2
+            _sc71 = (_ca70 == k)
+          if not (_sc71)
+            break
+          a -= 1
+        while true
+          mut _sc74 = ((b < len) and ((r.char b) != "\n"))
+          if _sc74
+            _ca73 = do
+              mut c: String = r.char b
+              _ca72 = do
+                mut c: String = c
+                _is_word_ch c
+              if (_ca72 and true)
+                0
+              elif _is_ws_ch c
+                1
+              else
+                2
+            _sc74 = (_ca73 == k)
+          if not (_sc74)
+            break
+          b += 1
+        (a, b)
+      3 ->
+        mut l = r.char_to_line ch
+        mut b = if ((l + 1) < r.len_lines) == true then (r.line_to_char (l + 1)) else len
+        (r.line_to_char l, b)
+      _ ->
+        mut lines = r.len_lines
+        mut l = r.char_to_line ch
+        mut (a, b) = (l, l)
+        while true
+          mut _sc76 = (a > 0)
+          if _sc76
+            _ca75 = do
+              mut l: i64 = a - 1
+              (self.doc.line l).trim.is_empty
+            _sc76 = (not _ca75)
+          if not (_sc76)
+            break
+          a -= 1
+        while true
+          mut _sc78 = ((b + 1) < lines)
+          if _sc78
+            _ca77 = do
+              mut l: i64 = b + 1
+              (self.doc.line l).trim.is_empty
+            _sc78 = (not _ca77)
+          if not (_sc78)
+            break
+          b += 1
+        mut r_end = if ((b + 1) < lines) == true then (r.line_to_char (b + 1)) else len
+        (r.line_to_char a, r_end)
+
+  ## The char under a cell of the text (None off the text or on the
+  ## line numbers).
+  pub def char_at self p:Point -> Option[i64]
+    if (not (self.area.contains p)) or (self.line_numbers and (p.x < (self.area.x + self.gutter_width)))
+      return None
+    Some (self.pos_to_char p)
+
+  ## The error or warning under a cell of the text (for its tooltip).
+  pub def diagnostic_at self p:Point -> Option[DiagMark]
+    if (not (self.area.contains p)) or (self.line_numbers and (p.x < (self.area.x + self.gutter_width)))
+      return None
+    mut ch = self.pos_to_char p
+    mut (line, byte) = self.doc.char_to_line_byte ch
+    (self.diagnostics.filter (fn (d:DiagMark) = d.line == line)).find (fn (d:DiagMark) = (byte >= d.start) and ((byte < d.r_end) or ((d.r_end <= d.start) and (byte == d.start))))
+
+  def pos_to_char self p:Point -> i64
+    if let Some(_ifb79) = self.wrapped_pos (p.y - self.area.y) ((p.x - self.area.x) - self.gutter_width)
+      mut ch = _ifb79
+      return ch
+    _mx80 = p.y - self.area.y
+    _mx81 = 0
+    mut line = self.step_visible self.scroll_y (trunc_i64 (if (_mx80 > _mx81) == true then _mx80 else _mx81))
+    _mx82 = (((trunc_i32 self.scroll_x) + p.x) - self.area.x) - self.gutter_width
+    _mx83 = 0
+    mut col = trunc_i64 (if (_mx82 > _mx83) == true then _mx82 else _mx83)
+    mut byte = self.byte_at_col line col
+    self.doc.line_byte_to_char line byte
+
+  ## The first line the minimap shows (it scrolls with the text when the
+  ## file is longer than it can show at two lines a row).
+  def minimap_top self h:i32 -> i64
+    mut total = self.doc.len_lines
+    _mx84 = 1
+    mut cap = (trunc_i64 (if (h > _mx84) == true then h else _mx84)) * MINIMAP_LINES
+    if total <= cap
+      return 0
+    _mx85 = self.area.h
+    _mx86 = 1
+    _ss87 = trunc_i64 (if (_mx85 > _mx86) == true then _mx85 else _mx86)
+    _mx88 = if (total > _ss87) == true then (total - _ss87) else 0
+    _mx89 = 1
+    mut room = if (_mx88 > _mx89) == true then _mx88 else _mx89
+    _mn90 = self.scroll_y
+    ((if (_mn90 < room) == true then _mn90 else room) * (total - cap)) / room
+
+  ## Scroll so the line under the minimap's row `y` is in the middle.
+  def minimap_scroll_to inout self y:i32 -> ()
+    _le91 = self.minimap_rect
+    if _le91.is_none
+      return ()
+    mut mr = (_le91.unwrap)
+    _cl92 = y - mr.y
+    mut line = (self.minimap_top mr.h) + ((trunc_i64 (if (_cl92 < 0) == true then 0 else (if (_cl92 > (mr.h - 1)) == true then (mr.h - 1) else _cl92))) * MINIMAP_LINES)
+    _mx93 = self.area.h
+    _mx94 = 1
+    mut h = trunc_i64 (if (_mx93 > _mx94) == true then _mx93 else _mx94)
+    _ss95 = self.doc.len_lines
+    mut max = if (_ss95 > h) == true then (_ss95 - h) else 0
+    _ss96 = h / 2
+    _mn97 = if (line > _ss96) == true then (line - _ss96) else 0
+    self.scroll_y = if (_mn97 < max) == true then _mn97 else max
+
+  def draw_minimap self inout c:Canvas theme:Theme -> ()
+    _le98 = self.minimap_rect
+    if _le98.is_none
+      return ()
+    mut mr = (_le98.unwrap)
+    mut s = theme.scheme
+    mut top = self.minimap_top mr.h
+    _mx99 = self.area.h
+    _mx100 = 1
+    mut (vis_a, vis_b) = (self.scroll_y, self.scroll_y + (trunc_i64 (if (_mx99 > _mx100) == true then _mx99 else _mx100)))
+    mut BITS: Array[Array[u32]] = [[0x01, 0x02, 0x04, 0x40], [0x08, 0x10, 0x20, 0x80]]
+    mut total = self.doc.len_lines
+    for row in 0..mr.h
+      mut first = top + ((trunc_i64 row) * MINIMAP_LINES)
+      mut row_chars: Array[Array[String]] = []
+      mut row_lis: Array[i64] = []
+      mut d: i64 = 0
+      while d < MINIMAP_LINES
+        mut li = first + d
+        if li < total
+          row_chars.push (_ben_utf8_chars (self.doc.line li))
+          row_lis.push li
+        d += 1
+      mut in_view = false
+      mut vl = first
+      mut lim_l = if total > 1 then total else 1
+      while vl < (first + MINIMAP_LINES)
+        if vl >= vis_a and vl < vis_b and vl < lim_l
+          in_view = true
+          break
+        vl += 1
+      mut bg = s.editor.bg
+      for k in 0..(trunc_i64 mr.w)
+        mut bits: u32 = 0
+        mut colour: Option[Color] = None
+        mut dy: i64 = 0
+        while dy < row_chars.length
+          chars = row_chars[dy]
+          li = row_lis[dy]
+          mut dx: i64 = 0
+          while dx < 2
+            r_from = ((k * 2) + dx) * 4
+            mut off: i64 = -1
+            mut ci = r_from
+            while ci < (r_from + 4) and ci < chars.length
+              if not (_is_ws_ch chars[ci])
+                off = ci
+                break
+              ci += 1
+            if off >= 0
+              bits = (bits | BITS[dx][dy])
+              if colour.is_none
+                mut byte: i64 = 0
+                mut bi: i64 = 0
+                while bi < off and bi < chars.length
+                  byte += chars[bi].len_utf8
+                  bi += 1
+                _call110 = (self.highlights.get li).and_then fn (spans:Array[(u32, u32, u8)])
+                  spans.rev.find (fn (_cp0) = ((trunc_i64 _cp0.0) <= byte) and (byte < (trunc_i64 _cp0.1)))
+                mut kind = _call110.map (fn (_cp0) = trunc_i64 _cp0.2)
+                colour = Some ((kind.and_then (fn (k) = (s.syntax.get k).flatten)) ?? s.editor.fg)
+            dx += 1
+          dy += 1
+        mut glyph = (_ben_from_u32 (0x2800 + bits)) ?? " "
+        mut fg = if (in_view) == true then (colour ?? s.editor.fg) else s.editor_ghost.fg
+        c.r_print (mr.x + (trunc_i32 k)) (mr.y + row) glyph (Style.new fg bg)
+
+  pub def handle_mouse inout self ev:MouseEvent -> bool
+    _ms111 = ev.kind
+    mut _mm113 = false
+    match _ms111
+      MouseKind.Down(_) -> _mm113 = true
+      _ -> ()
+    if _mm113
+      self.stop_glide
+    if let Some(_ifb114) = self.minimap_rect
+      mut mr = _ifb114
+      _m115 = ev.kind
+      mut _mf116 = false
+      if not _mf116
+        match _m115
+          MouseKind.Down(_vp117) ->
+            if (_vp117 == Button.Left)
+              if (mr.contains ev.pos)
+                _mf116 = true
+                self.minimap_drag = true
+                self.minimap_scroll_to ev.pos.y
+                return true
+          _ -> ()
+      if not _mf116
+        match _m115
+          MouseKind.Drag(_vp118) ->
+            if (_vp118 == Button.Left)
+              if (self.minimap_drag)
+                _mf116 = true
+                self.minimap_scroll_to ev.pos.y
+                return true
+          _ -> ()
+      if not _mf116
+        match _m115
+          MouseKind.Up(_) ->
+            if (self.minimap_drag)
+              _mf116 = true
+              self.minimap_drag = false
+              return true
+          _ -> ()
+      if not _mf116
+        if (_m115 == MouseKind.ScrollUp)
+          if (mr.contains ev.pos)
+            _mf116 = true
+            mut up = ev.kind == MouseKind.ScrollUp
+            _ss119 = self.doc.len_lines
+            _ss120 = 1
+            mut max = if (_ss119 > _ss120) == true then (_ss119 - _ss120) else 0
+            _ifv129 = do
+              if (up and true)
+                _ss124 = self.scroll_y
+                _ss125 = 6
+                _tv126 = if (_ss124 > _ss125) == true then (_ss124 - _ss125) else 0
+                _tv126
+              else
+                _mn127 = self.scroll_y + 6
+                _tv128 = if (_mn127 < max) == true then _mn127 else max
+                _tv128
+            self.scroll_y = _ifv129
+            return true
+      if not _mf116
+        if (_m115 == MouseKind.ScrollDown)
+          if (mr.contains ev.pos)
+            _mf116 = true
+            mut up = ev.kind == MouseKind.ScrollUp
+            _ss130 = self.doc.len_lines
+            _ss131 = 1
+            mut max = if (_ss130 > _ss131) == true then (_ss130 - _ss131) else 0
+            _ifv140 = do
+              if (up and true)
+                _ss135 = self.scroll_y
+                _ss136 = 6
+                _tv137 = if (_ss135 > _ss136) == true then (_ss135 - _ss136) else 0
+                _tv137
+              else
+                _mn138 = self.scroll_y + 6
+                _tv139 = if (_mn138 < max) == true then _mn138 else max
+                _tv139
+            self.scroll_y = _ifv140
+            return true
+      if not _mf116
+        _mf116 = true
+        ()
+    _ifl141 = ev.kind
+    mut _ifm142 = false
+    if not _ifm142
+      match _ifl141
+        MouseKind.Down(_vp143) ->
+          if (_vp143 == Button.Left)
+            _ifm142 = true
+            mut covered = self.area.y + (trunc_i32 self.sticky.length)
+            _call144 = self.lens_rects.find fn (_cp0)
+              mut r = _cp0.0
+              (r.contains ev.pos) and (r.y >= covered)
+            _ifl145 = _call144
+            if (_ifl145.is_some)
+              mut line = ((_ifl145.unwrap)).1
+              mut k = ((_ifl145.unwrap)).2
+              self.lens_click = Some (line, k)
+              return true
+        _ -> ()
+    _ifl146 = ev.kind
+    mut _ifm147 = false
+    if not _ifm147
+      match _ifl146
+        MouseKind.Down(_vp148) ->
+          if (_vp148 == Button.Left)
+            _ifm147 = true
+            if self.area.contains ev.pos
+              if let Some(_ifb149) = self.sticky_at (ev.pos.y - self.area.y)
+                mut line = _ifb149
+                mut t = self.doc.line line
+                mut indent = ((_ben_utf8_chars t).take_while (fn (c) = (c == " ") or (c == "\t"))).length
+                self.scroll_y = line
+                self.anchor = None
+                self.move_to ((self.doc.rope.line_to_char line) + indent) false
+                return true
+        _ -> ()
+    _mv163 = do
+      _ms150 = ev.kind
+      mut _mf151 = false
+      mut _mres152: Option[bool] = None
+      if not _mf151
+        match _ms150
+          MouseKind.Down(_vp153) ->
+            if (_vp153 == Button.Left)
+              if (((self.area.contains ev.pos) and self.line_numbers) and (ev.pos.x == self.area.x))
+                _mf151 = true
+                mut line = self.step_visible self.scroll_y (trunc_i64 (ev.pos.y - self.area.y))
+                self.breakpoint_click = Some line
+                _mres152 = Some (true)
+          _ -> ()
+      if not _mf151
+        match _ms150
+          MouseKind.Down(_vp154) ->
+            if (_vp154 == Button.Left)
+              if (((self.area.contains ev.pos) and self.line_numbers) and (ev.pos.x == ((self.area.x + self.gutter_width) - 1)))
+                _mf151 = true
+                mut line = self.step_visible self.scroll_y (trunc_i64 (ev.pos.y - self.area.y))
+                if not (self.toggle_fold_at line)
+                  mut ch = self.doc.rope.line_to_char line
+                  self.move_to ch false
+                _mres152 = Some (true)
+          _ -> ()
+      if not _mf151
+        match _ms150
+          MouseKind.Down(_vp155) ->
+            if (_vp155 == Button.Left)
+              if (self.area.contains ev.pos)
+                _mf151 = true
+                mut ch = self.pos_to_char ev.pos
+                _mv159 = do
+                  _ms156 = self.clicks
+                  mut _mf157 = false
+                  mut _mres158: Option[i64] = None
+                  if not _mf157
+                    if (_ms156.is_some)
+                      mut at = ((_ms156.unwrap)).0
+                      mut t = ((_ms156.unwrap)).1
+                      mut n = ((_ms156.unwrap)).2
+                      if (((at == ch) and (((os_monotonic_ms ()) - t) < 400)) and (not ev.mods.shift))
+                        _mf157 = true
+                        _mres158 = Some ((n % 4) + 1)
+                  if not _mf157
+                    _mf157 = true
+                    _mres158 = Some (1)
+                  _mres158.unwrap
+                mut n = _mv159
+                self.clicks = Some (ch, os_monotonic_ms (), n)
+                if n > 1
+                  mut (a, b) = self.click_unit ch n
+                  self.anchor = Some a
+                  self.cursor = b
+                  self.dragging = true
+                  self.unit_drag = Some (n, a, b)
+                  return true
+                self.unit_drag = None
+                self.move_to ch ev.mods.shift
+                if not ev.mods.shift
+                  self.anchor = Some ch
+                self.dragging = true
+                _mres152 = Some (true)
+          _ -> ()
+      if not _mf151
+        match _ms150
+          MouseKind.Drag(_vp160) ->
+            if (_vp160 == Button.Left)
+              if (self.dragging and self.unit_drag.is_some)
+                _mf151 = true
+                mut (n, a0, b0) = self.unit_drag.unwrap
+                mut ch = self.pos_to_char ev.pos
+                mut (a1, b1) = self.click_unit ch n
+                if a1 < a0
+                  self.anchor = Some b0
+                  self.cursor = a1
+                else
+                  self.anchor = Some a0
+                  self.cursor = if (b1 > b0) == true then b1 else b0
+                _mres152 = Some (true)
+          _ -> ()
+      if not _mf151
+        match _ms150
+          MouseKind.Drag(_vp161) ->
+            if (_vp161 == Button.Left)
+              if (self.dragging)
+                _mf151 = true
+                mut ch = self.pos_to_char ev.pos
+                self.cursor = ch
+                _mres152 = Some (true)
+          _ -> ()
+      if not _mf151
+        match _ms150
+          MouseKind.Up(_vp162) ->
+            if (_vp162 == Button.Left)
+              if (self.dragging)
+                _mf151 = true
+                self.dragging = false
+                _mres152 = Some (true)
+          _ -> ()
+      if not _mf151
+        if (_ms150 == MouseKind.ScrollUp)
+          if ((self.area.contains ev.pos) and ev.mods.shift)
+            _mf151 = true
+            self.hscroll (if (ev.kind == MouseKind.ScrollUp) == true then -6 else 6)
+            _mres152 = Some (true)
+      if not _mf151
+        if (_ms150 == MouseKind.ScrollDown)
+          if ((self.area.contains ev.pos) and ev.mods.shift)
+            _mf151 = true
+            self.hscroll (if (ev.kind == MouseKind.ScrollUp) == true then -6 else 6)
+            _mres152 = Some (true)
+      if not _mf151
+        if (_ms150 == MouseKind.ScrollLeft)
+          if (self.area.contains ev.pos)
+            _mf151 = true
+            self.hscroll (if (ev.kind == MouseKind.ScrollLeft) == true then -3 else 3)
+            _mres152 = Some (true)
+      if not _mf151
+        if (_ms150 == MouseKind.ScrollRight)
+          if (self.area.contains ev.pos)
+            _mf151 = true
+            self.hscroll (if (ev.kind == MouseKind.ScrollLeft) == true then -3 else 3)
+            _mres152 = Some (true)
+      if not _mf151
+        if (_ms150 == MouseKind.ScrollUp)
+          if ((self.area.contains ev.pos) and self.touch_held)
+            _mf151 = true
+            mut n = if (ev.kind == MouseKind.ScrollUp) == true then (-scroll_speed) else scroll_speed
+            self.scroll_y = self.step_visible self.scroll_y n
+            self.stop_glide
+            mut now = os_monotonic_ms ()
+            self.touch_moves.push_back (now, n)
+            while self.touch_moves.length > 32
+              self.touch_moves.pop_front
+            _mres152 = Some (true)
+      if not _mf151
+        if (_ms150 == MouseKind.ScrollDown)
+          if ((self.area.contains ev.pos) and self.touch_held)
+            _mf151 = true
+            mut n = if (ev.kind == MouseKind.ScrollUp) == true then (-scroll_speed) else scroll_speed
+            self.scroll_y = self.step_visible self.scroll_y n
+            self.stop_glide
+            mut now = os_monotonic_ms ()
+            self.touch_moves.push_back (now, n)
+            while self.touch_moves.length > 32
+              self.touch_moves.pop_front
+            _mres152 = Some (true)
+      if not _mf151
+        if (_ms150 == MouseKind.ScrollUp)
+          if (self.area.contains ev.pos)
+            _mf151 = true
+            self.scroll_y = self.step_visible self.scroll_y (-3 * scroll_speed)
+            self.wheel_turned -1.0
+            _mres152 = Some (true)
+      if not _mf151
+        if (_ms150 == MouseKind.ScrollDown)
+          if (self.area.contains ev.pos)
+            _mf151 = true
+            self.scroll_y = self.step_visible self.scroll_y (3 * scroll_speed)
+            self.wheel_turned 1.0
+            _mres152 = Some (true)
+      if not _mf151
+        _mf151 = true
+        _mres152 = Some (false)
+      _mres152.unwrap
+    _mv163
+
+  ## The top line that shows the last line at the bottom (wrapped rows
+  ## and folds counted).
+  pub def last_top self h:i64 -> i64
+    mut wrap_w = self.wrap_width
+    mut rows = 0
+    mut l = self.doc.len_lines
+    while l > 0
+      mut prev = l - 1
+      if not (self.hidden prev)
+        mut r = if (wrap_w > 0) == true then (self.wrap_rows prev wrap_w).length else 1
+        if (rows + r) > h
+          break
+        rows += r
+      l = prev
+    while ((l + 1) < self.doc.len_lines) and (self.hidden l)
+      l += 1
+    l
+
+  ## A wheel turn: turns in quick succession build momentum - more the
+  ## longer the text - that glides on once the wheel stops.
+  def wheel_turned inout self dir:f64 -> ()
+    mut now = os_monotonic_ms ()
+    mut quick = (self.wheel_at.is_some_and (fn (t) = (Ok (now - t)) < 180)) and ((self.momentum * dir) >= 0.0)
+    self.wheel_at = Some now
+    if not quick
+      self.wheel_turns = 1
+      self.momentum = 0.0
+      return ()
+    self.wheel_turns += 1
+    mut lines = (trunc_i64 self.doc.len_lines) as f64
+    mut per_turn = 6.0 + (lines / 60.0)
+    _mx164 = lines / 2.0
+    _mx165 = 40.0
+    mut cap = if (_mx164 > _mx165) == true then _mx164 else _mx165
+    _mn166 = ((math_fabs self.momentum) * 1.25) + per_turn
+    self.momentum = (if (_mn166 < cap) == true then _mn166 else cap) * dir
+    self.glide_at = None
+
+  ## Fingers down on the trackpad: any glide stops, the scroll is theirs.
+  pub def touch_down inout self -> ()
+    self.touch_held = true
+    self.touch_moves.clear
+    self.stop_glide
+
+  ## Fingers lifted: the glide starts at the speed they were moving (the
+  ## last tenth of a second's), more in a longer text.
+  pub def touch_up inout self now:i64 -> ()
+    self.touch_held = false
+    mut recent: Array[(i64, i64)] = (self.touch_moves.drain 0..9223372036854775807).filter (fn (_cp0) = (if (now > _cp0.0) == true then (now - _cp0.0) else 0) < 120)
+    mut lines: i64 = (recent.map (fn (_cp0) = _cp0.1)).sum
+    _le167 = (recent.first, recent.last)
+    if not (((_le167.0.is_some) and (_le167.1.is_some)))
+      return ()
+    mut first = (_le167.0.unwrap)
+    mut last = (_le167.1.unwrap)
+    _mx168 = ((trunc_i64 (if (last.0 > first.0) == true then (last.0 - first.0) else 0)) as f64) / 1000.0
+    _mx169 = 0.03
+    mut span = if (_mx168 > _mx169) == true then _mx168 else _mx169
+    mut lines_abs = if lines < 0 then -lines else lines
+    if lines_abs < 2
+      return ()
+    mut speed = ((trunc_i64 lines) as f64) / span
+    mut len = (trunc_i64 self.doc.len_lines) as f64
+    mut boost = 1.0 + (len / 4000.0)
+    _mx170 = len / 2.0
+    _mx171 = 40.0
+    mut cap = if (_mx170 > _mx171) == true then _mx170 else _mx171
+    _cl172 = speed * boost
+    self.momentum = if (_cl172 < (-cap)) == true then (-cap) else (if (_cl172 > cap) == true then cap else _cl172)
+    self.wheel_at = None
+    self.glide_at = Some now
+
+  ## The wheel's glide: moved on as time passes. True while it glides
+  ## (draw again soon).
+  pub def glide inout self now:i64 -> bool
+    if (self.momentum == 0.0) or self.touch_held
+      return false
+    if self.wheel_at.is_some_and (fn (t) = (Ok (now - t)) < 60)
+      return true
+    _opt173 = self.glide_at
+    mut last = _opt173 ?? ((self.wheel_at ?? now) + 60)
+    _mn174 = ((trunc_i64 (if (now > last) == true then (now - last) else 0)) as f64) / 1000.0
+    _mn175 = 0.1
+    mut dt = if (_mn174 < _mn175) == true then _mn174 else _mn175
+    self.glide_at = Some now
+    self.glide_carry += self.momentum * dt
+    mut whole = (trunc_i64 self.glide_carry) as f64
+    if whole != 0.0
+      mut before = self.scroll_y
+      self.scroll_y = self.step_visible self.scroll_y (trunc_i64 whole)
+      self.glide_carry -= whole
+      if self.scroll_y == before
+        self.stop_glide
+        return false
+    self.momentum *= math_exp ((-dt) / 0.3)
+    if (math_fabs self.momentum) < 3.0
+      self.stop_glide
+      return false
+    true
+
+  ## A key or click: the glide stops.
+  pub def stop_glide inout self -> ()
+    self.momentum = 0.0
+    self.glide_carry = 0.0
+    self.glide_at = None
+
+  ## Gliding now.
+  pub def gliding self -> bool
+    self.momentum != 0.0
+
+  ## The minimap's place (for clicks routed here).
+  pub def minimap_rect self -> Option[Rect]
+    self.minimap_rect
+
+  ## Where the text was drawn last (scroll bars and clicks use it).
+  pub def area self -> Rect
+    self.area
+
+  ## The file's widest line (tabs as four), for the sideways bar: the
+  ## whole file's, so scrolling up and down doesn't change the thumb.
+  ## (Measured once per change of the text.)
+  pub def longest_in_view self -> i64
+    _ifl176 = self.longest
+    if (_ifl176.is_some)
+      mut v = ((_ifl176.unwrap)).0
+      mut n = ((_ifl176.unwrap)).1
+      if v == self.doc.version
+        return n
+    mut n = ((0..self.doc.len_lines).map (fn (l) = turbine_text.unicode.str_width ((self.doc.line l).replace "\t" "    "))).max ?? 0
+    self.longest = Some (Some (self.doc.version, n))
+    Ok ()
+    n
+
+  ## The text's width in columns (without the line numbers).
+  pub def text_width self -> i64
+    _mx177 = self.area.w - self.gutter_width
+    _mx178 = 1
+    trunc_i64 (if (_mx177 > _mx178) == true then _mx177 else _mx178)
+
+  ## Whether the sideways bar shows over the last row (lines wider than
+  ## the window, or scrolled sideways; no wrapping).
+  pub def hbar_inside_shown self -> bool
+    (self.wrap_width == 0) and ((self.longest_in_view > self.text_width) or (self.scroll_x > 0))
+
+  pub def gutter_width self -> i32
+    if self.line_numbers
+      _mx179 = "${self.doc.len_lines}".length
+      _mx180 = 3
+      (2 + (trunc_i32 (if (_mx179 > _mx180) == true then _mx179 else _mx180))) + 1
+    else
+      0
+
+  ## Scroll sideways by some columns, no further than the longest line
+  ## in view (not at all when lines wrap).
+  pub def hscroll inout self by:i64 -> ()
+    if self.wrap_width > 0
+      return ()
+    _mx181 = self.area.w - self.gutter_width
+    _mx182 = 1
+    mut w = trunc_i64 (if (_mx181 > _mx182) == true then _mx181 else _mx182)
+    mut lines = self.doc.len_lines
+    _mx183 = self.area.h
+    _mx184 = 1
+    _mn185 = self.scroll_y + (trunc_i64 (if (_mx183 > _mx184) == true then _mx183 else _mx184))
+    mut longest = ((self.scroll_y..(if (_mn185 < lines) == true then _mn185 else lines)).map (fn (l) = turbine_text.unicode.str_width ((self.doc.line l).replace "\t" "    "))).max ?? 0
+    _ss186 = w / 2
+    mut max = if (longest > _ss186) == true then (longest - _ss186) else 0
+    _ifv199 = do
+      if by > 0
+        _mx192 = self.scroll_x
+        _mn193 = self.scroll_x + (trunc_i64 by)
+        _mn194 = if (max > _mx192) == true then max else _mx192
+        _tv195 = if (_mn193 < _mn194) == true then _mn193 else _mn194
+        _tv195
+      else
+        _ss196 = self.scroll_x
+        _ss197 = if by < 0 then -by else by
+        _tv198 = if (_ss196 > _ss197) == true then (_ss196 - _ss197) else 0
+        _tv198
+    self.scroll_x = _ifv199
+
+  ## The view a page up or down (wrapped rows counted), the cursor left
+  ## where it is: reading back through a log.
+  pub def scroll_page inout self down:bool -> ()
+    _mx200 = self.area.h - 1
+    _mx201 = 1
+    mut page = if (_mx200 > _mx201) == true then _mx200 else _mx201
+    mut ww = self.wrap_width
+    mut moved = 0
+    while moved < page
+      mut next = self.step_visible self.scroll_y (if (down) == true then 1 else -1)
+      if next == self.scroll_y
+        break
+      mut line = if (down) == true then self.scroll_y else next
+      moved += if (ww > 0) == true then (trunc_i32 (self.line_rows line ww)) else 1
+      self.scroll_y = next
+    if (down and true)
+      _ss202 = self.doc.len_lines
+      _ss203 = 1
+      mut last = if (_ss202 > _ss203) == true then (_ss202 - _ss203) else 0
+      while (self.scroll_y > 0) and (((self.rows_between self.scroll_y last) + 1) < self.area.h)
+        mut prev = self.step_visible self.scroll_y -1
+        if (prev == self.scroll_y) or (((self.rows_between prev last) + 1) > self.area.h)
+          break
+        self.scroll_y = prev
+
+  ## The view at the document's top or end.
+  pub def scroll_to inout self r_end:bool -> ()
+    if (r_end and true)
+      _ss204 = self.doc.len_lines
+      _ss205 = 1
+      self.scroll_y = if (_ss204 > _ss205) == true then (_ss204 - _ss205) else 0
+      self.scroll_page true
+      _ss206 = self.doc.len_lines
+      _ss207 = 1
+      mut last = if (_ss206 > _ss207) == true then (_ss206 - _ss207) else 0
+      while self.scroll_y > 0
+        mut prev = self.step_visible self.scroll_y -1
+        if (prev == self.scroll_y) or (((self.rows_between prev last) + 1) > self.area.h)
+          break
+        self.scroll_y = prev
+    else
+      self.scroll_y = 0
+
+  ## The document's end is in view (a log that grows follows only then).
+  pub def shows_end self -> bool
+    if self.area.h <= 0
+      return true
+    _ss208 = self.doc.len_lines
+    _ss209 = 1
+    mut last = if (_ss208 > _ss209) == true then (_ss208 - _ss209) else 0
+    while (last > 0) and (self.hidden last)
+      last -= 1
+    if last < self.scroll_y
+      return false
+    mut row = (self.screen_place last 0).0
+    (row >= 0) and (row < self.area.h)
+
+  ## Scrolled to the end: its last line at the bottom (folds kept shut).
+  pub def scroll_to_end inout self -> ()
+    self.sync_folds
+    _mx210 = self.area.h
+    _mx211 = 1
+    self.scroll_y = self.last_top (trunc_i64 (if (_mx210 > _mx211) == true then _mx210 else _mx211))
+
+  pub def ensure_cursor_visible inout self -> ()
+    self.sync_folds
+    mut (line, col) = self.cursor_line_col
+    self.unfold_around line
+    _mx212 = self.area.h - (i32.r_from (self.hbar_over_last_row and self.hbar_inside_shown))
+    _mx213 = 1
+    mut h = if (_mx212 > _mx213) == true then _mx212 else _mx213
+    _mx214 = self.area.w - self.gutter_width
+    _mx215 = 1
+    mut w = trunc_i64 (if (_mx214 > _mx215) == true then _mx214 else _mx215)
+    mut ww = self.wrap_width
+    if ww > 0
+      self.scroll_x = 0
+      if line < self.scroll_y
+        self.scroll_y = line
+      while (self.scroll_y < line) and ((self.screen_place line col).0 >= h)
+        mut next = self.step_visible self.scroll_y 1
+        if next == self.scroll_y
+          break
+        self.scroll_y = next
+      return ()
+    if line < self.scroll_y
+      self.scroll_y = line
+    elif (self.rows_between self.scroll_y line) >= h
+      self.scroll_y = self.step_visible line (-((trunc_i64 h) - 1))
+    if col < self.scroll_x
+      self.scroll_x = col
+    elif col >= (self.scroll_x + w)
+      self.scroll_x = (col + 1) - w
+
+  ## Draw into `area` (the inside of the window frame). Scroll bars go on
+  ## the frame: right edge and bottom edge, given by `vbar`/`hbar`.
+  pub def draw inout self inout c:Canvas area:Rect theme:Theme focused:bool follow_cursor:bool -> ()
+    mut s = theme.scheme
+    _ifv216 = do
+      if self.tip_look
+        s.tooltip
+      elif self.help_look
+        s.help
+      else
+        s.editor
+    mut base = _ifv216
+    mut full = area
+    self.minimap_rect = if ((self.minimap and (area.w >= 50))) == true then Some (Rect.new (area.right - MINIMAP_W) area.y MINIMAP_W area.h) else None
+    mut area = if (self.minimap_rect.is_some) == true then (Rect.new area.x area.y ((area.w - MINIMAP_W) - 1) area.h) else area
+    self.area = area
+    mut now = (self.cursor, self.doc.version)
+    mut moved = follow_cursor and (now != self.followed)
+    if follow_cursor and (now != self.followed)
+      self.ensure_cursor_visible
+    self.followed = now
+    if let Some(_ifb217) = self.minimap_rect
+      mut mr = _ifb217
+      c.fill (Rect.new (mr.x - 1) full.y 1 full.h) " " base
+      self.draw_minimap c theme
+    mut gw = self.gutter_width
+    mut text_x = area.x + gw
+    c.fill area " " base
+    mut sel = self.selection
+    mut (cur_line, cur_col) = self.cursor_line_col
+    mut c = c.sub area
+    self.sync_folds
+    if self.hidden self.scroll_y
+      self.scroll_y = self.step_visible self.scroll_y 0
+    if self.no_scroll_past_end
+      _mx218 = area.h
+      _mx219 = 1
+      mut last = self.last_top (trunc_i64 (if (_mx218 > _mx219) == true then _mx218 else _mx219))
+      if (self.scroll_y != self.drawn_scroll) and (self.drawn_scroll != 9223372036854775807)
+        self.stick_to_end = self.scroll_y >= last
+      _ifv223 = do
+        if self.stick_to_end
+          last
+        else
+          _mn221 = self.scroll_y
+          _tv222 = if (_mn221 < last) == true then _mn221 else last
+          _tv222
+      self.scroll_y = _ifv223
+      self.drawn_scroll = self.scroll_y
+    self.place_sticky area.h moved
+    self.lens_rects.clear
+    _mx224 = area.h
+    _mx225 = 0
+    mut shown = self.visible_lines self.scroll_y (trunc_i64 (if (_mx224 > _mx225) == true then _mx224 else _mx225))
+    mut wrap_w = self.wrap_width
+    mut row: i32 = 0
+    mut pair = if (self.help_look or self.tip_look) == true then None else self.bracket_pair
+    mut light_page = (((((trunc_u32 base.bg.0) * 3) + ((trunc_u32 base.bg.1) * 6)) + (trunc_u32 base.bg.2)) / 10) > 110
+    mut pair_bg = if (light_page) == true then vga.LIGHT_GRAY else vga.DARK_GRAY
+    mut active_guide = if (self.help_look or self.tip_look) == true then None else self.active_guide
+    mut _su226 = base
+    _su226.fg = if (light_page) == true then vga.LIGHT_GRAY else vga.DARK_GRAY
+    mut guide = _su226
+    mut _su227 = base
+    _su227.fg = if (light_page) == true then vga.DARK_GRAY else vga.LIGHT_GRAY
+    mut guide_on = _su227
+    if (self.wrap and (self.wrap_column > 0)) and (not (self.help_look or self.tip_look))
+      _mx228 = self.wrap_column
+      _mx229 = 10
+      mut gx = text_x + (trunc_i32 (if (_mx228 > _mx229) == true then _mx228 else _mx229))
+      if gx < (area.x + area.w)
+        for y in area.y..(area.y + area.h)
+          c.r_print gx y "│" guide
+    mut marked_rows: Array[i32] = []
+    for li in shown
+      mut wrows = if (wrap_w > 0) == true then (self.wrap_rows li wrap_w) else [(0, 0)]
+      mut nrows = wrows.length
+      for sub in 0..nrows
+        if row >= area.h
+          break
+        mut y = area.y + row
+        row += 1
+        if (self.agent_marks.get li).is_some_and (fn (t) = ((os_monotonic_ms ()) - t) < AGENT_MARK_FOR)
+          marked_rows.push y
+        mut sx = if (wrap_w > 0) == true then wrows[sub].0 else self.scroll_x
+        _ifv230 = do
+          if wrap_w > 0
+            (wrows.get (sub + 1)).map_or 9223372036854775807 (fn (r) = r.0)
+          else
+            9223372036854775807
+        mut ex = _ifv230
+        mut ox = (trunc_i32 sx) - (if (wrap_w > 0) == true then (trunc_i32 wrows[sub].1) else 0)
+        if (gw > 0) and (sub == 0)
+          _fmt231 = _ben_fmt_pad "${li + 1}" ((trunc_i64 (gw - 2)) as i64) " " 1
+          mut n = " $_fmt231 "
+          c.r_print area.x y n s.editor_gutter
+          if self.breakpoints.contains li
+            _mv235 = do
+              _ms232 = self.bp_kinds.get li
+              mut _mf233 = false
+              mut _mres234 = None
+              if not _mf233
+                if ((_ms232.is_some) and ((_ms232.unwrap) == 1))
+                  _mf233 = true
+                  _mres234 = Some (("●", vga.YELLOW))
+              if not _mf233
+                if ((_ms232.is_some) and ((_ms232.unwrap) == 2))
+                  _mf233 = true
+                  _mres234 = Some (("◆", vga.LIGHT_RED))
+              if not _mf233
+                _mf233 = true
+                _mres234 = Some (("●", vga.LIGHT_RED))
+              _mres234.unwrap
+            mut (dot, fg) = _mv235
+            c.r_print area.x y dot (s.editor_gutter.fg fg)
+          mut gx = area.x + 1
+          _m236 = (self.git_marks.get li) ?? 0
+          match _m236
+            1 ->
+              c.r_print gx y "▌" (s.editor_gutter.fg vga.LIGHT_GREEN)
+            2 ->
+              c.r_print gx y "▌" (s.editor_gutter.fg vga.LIGHT_CYAN)
+            3 ->
+              c.r_print gx y "▼" (s.editor_gutter.fg vga.LIGHT_RED)
+            _ ->
+              gx
+          if let Some(_ifb237) = ((self.diagnostics.filter (fn (d:DiagMark) = d.line == li)).map (fn (d:DiagMark) = d.severity)).min
+            mut sev = _ifb237
+            _ifv238 = do
+              if sev == 1
+                s.diag_error
+              elif sev == 2
+                s.diag_warning
+              else
+                s.editor_gutter.fg
+            mut color = _ifv238
+            c.r_print ((area.x + gw) - 1) y "■" (s.editor_gutter.fg color)
+          elif self.folds.contains_key li
+            c.r_print ((area.x + gw) - 1) y "▸" s.editor_gutter
+          elif (self.foldable li).is_some
+            c.r_print ((area.x + gw) - 1) y "▾" s.editor_gutter
+        mut text = self.doc.line li
+        mut line_start = self.doc.rope.line_to_char li
+        mut (placed, total) = self.layout_line li text
+        mut line_brackets = if ((self.help_look or self.tip_look) or ((self.line_bg.get li).is_some_and (fn (b:u8) = b != 0))) == true then [] else (self.line_brackets li text)
+        _ifv243 = do
+          if self.exec_line == (Some li)
+            Some s.exec_bar
+          else
+            _mv242 = do
+              _ms239 = self.line_bg.get li
+              mut _mf240 = false
+              mut _mres241: Option[Option[Style]] = None
+              if not _mf240
+                if ((_ms239.is_some) and ((_ms239.unwrap) == 1))
+                  _mf240 = true
+                  _mres241 = Some (Some s.diff_add)
+              if not _mf240
+                if ((_ms239.is_some) and ((_ms239.unwrap) == 2))
+                  _mf240 = true
+                  _mres241 = Some (Some s.diff_del)
+              if not _mf240
+                if ((_ms239.is_some) and ((_ms239.unwrap) == 3))
+                  _mf240 = true
+                  _mres241 = Some (Some s.diff_hunk)
+              if not _mf240
+                if ((_ms239.is_some) and ((_ms239.unwrap) == 4))
+                  _mf240 = true
+                  _mres241 = Some (Some (chat_bubble s))
+              if not _mf240
+                _mf240 = true
+                _mres241 = Some (None)
+              _mres241.unwrap
+            _mv242
+        mut bar = _ifv243
+        mut diff_line = bar.is_some and (self.exec_line != (Some li))
+        if let Some(_ifb244) = bar
+          mut b = _ifb244
+          c.fill (Rect.new text_x y (area.w - gw) 1) " " b
+        mut tc = c.sub (Rect.new text_x y (area.w - gw) 1)
+        for p in placed
+          if (wrap_w > 0) and ((p.col < sx) or (p.col >= ex))
+            continue
+          if (p.width == 0) and (self.concealed li p.offset)
+            continue
+          mut x = (text_x + (trunc_i32 p.col)) - ox
+          if ((x + (trunc_i32 p.width)) <= text_x) or (x >= area.right)
+            continue
+          mut ch = line_start + p.char_off
+          mut selected = ((sel.is_some_and (fn (_cp0) = (ch >= _cp0.0) and (ch < _cp0.1))) or (self.block.any (fn (_cp0) = (ch >= _cp0.0) and (ch < _cp0.1)))) or ((not self.cursors.is_empty) and (self.in_extra_selection ch))
+          _ifv245 = do
+            if self.found.is_empty
+              None
+            else
+              mut k = self.found.partition_point (fn (_cp0) = _cp0.1 <= ch)
+              ((self.found.get k).filter (fn (_cp0) = _cp0.0 <= ch)).map (fn (_) = self.found_current == (Some k))
+          mut found = _ifv245
+          _ifv282 = do
+            if let Some(_ifb246) = found.filter (fn (_) = not selected)
+              mut cur = _ifb246
+              if (cur and true)
+                s.find_current
+              else
+                s.find_match
+            elif (self.line_bg.get li) == (Some 5)
+              _base247 = s.editor
+              mut _su248 = _base247
+              _su248.fg = s.editor_ghost.fg
+              _su248
+            elif let Some(_ifb249) = bar.filter (fn (_) = not diff_line)
+              mut b = _ifb249
+              b
+            else
+              mut _sc251 = diff_line
+              if _sc251
+                _call250 = (self.words.get li).is_some_and fn (w:Array[(u32, u32)])
+                  w.any (fn (_cp0) = ((trunc_i64 _cp0.0) <= p.offset) and (p.offset < (trunc_i64 _cp0.1)))
+                _sc251 = _call250
+              if (_sc251 and true)
+                if (self.line_bg.get li) == (Some 2)
+                  s.diff_del_word
+                else
+                  s.diff_add_word
+              else
+                _ifv258 = do
+                  if self.semantic_version == self.doc.version
+                    _ca257 = do
+                      mut spans: Option[Array[(u32, u32, u8)]] = self.semantic.get li
+                      _call256 = spans.and_then fn (spans:Array[(u32, u32, u8)])
+                        spans.rev.find (fn (_cp0) = ((trunc_i64 _cp0.0) <= p.offset) and (p.offset < (trunc_i64 _cp0.1)))
+                      _call256.map (fn (_cp0) = trunc_i64 _cp0.2)
+                    _ca257
+                  else
+                    None
+                mut semantic = _ifv258
+                _call261 = semantic.or_else fn ()
+                  _ca260 = do
+                    mut spans: Option[Array[(u32, u32, u8)]] = self.highlights.get li
+                    _call259 = spans.and_then fn (spans:Array[(u32, u32, u8)])
+                      spans.rev.find (fn (_cp0) = ((trunc_i64 _cp0.0) <= p.offset) and (p.offset < (trunc_i64 _cp0.1)))
+                    _call259.map (fn (_cp0) = trunc_i64 _cp0.2)
+                  _ca260
+                mut kind = _call261
+                _mv281 = do
+                  _ms262 = kind
+                  mut _mf263 = false
+                  mut _mres264: Option[Style] = None
+                  if not _mf263
+                    if (_ms262.is_some)
+                      mut k = (_ms262.unwrap)
+                      mut _sc266 = self.help_look
+                      if _sc266
+                        _ms265 = SYNTAX_KINDS.get k
+                        _sc266 = ((_ms265.is_some) and (((_ms265.unwrap) == "keyword") or ((_ms265.unwrap) == "type") or ((_ms265.unwrap) == "function") or ((_ms265.unwrap) == "label") or ((_ms265.unwrap) == "punctuation") or ((_ms265.unwrap) == "comment") or ((_ms265.unwrap) == "attribute") or ((_ms265.unwrap) == "constant") or ((_ms265.unwrap) == "string") or ((_ms265.unwrap) == "escape")))
+                      if (_sc266)
+                        _mf263 = true
+                        _mv272 = do
+                          _m267 = SYNTAX_KINDS[k]
+                          match _m267
+                            "keyword" -> s.help_heading
+                            "type" -> s.help_heading
+                            "constant" -> s.help_heading
+                            "function" -> s.help_link
+                            "label" -> s.help_mark
+                            "string" -> s.help_code
+                            "escape" -> s.help_key
+                            "attribute" ->
+                              _base268 = s.help_heading
+                              mut _su269 = _base268
+                              _base270 = s.help.attrs
+                              mut _su271 = _base270
+                              _su271.bold = true
+                              _su269.attrs = _su271
+                              _su269
+                            _ -> s.help
+                        _mres264 = Some (_mv272)
+                  if not _mf263
+                    if (_ms262.is_some)
+                      mut k = (_ms262.unwrap)
+                      mut _sc274 = self.tip_look
+                      if _sc274
+                        _ms273 = SYNTAX_KINDS.get k
+                        _sc274 = ((_ms273.is_some) and (((_ms273.unwrap) == "keyword") or ((_ms273.unwrap) == "type")))
+                      mut _sc276 = _sc274
+                      if _sc276
+                        _call275 = (self.highlights.get li).is_some_and fn (sp:Array[(u32, u32, u8)])
+                          sp.any (fn (x:(u32, u32, u8)) = (x.0 == 0) and ((trunc_i64 x.1) >= text.length))
+                        _sc276 = _call275
+                      if (_sc276)
+                        _mf263 = true
+                        mut _su277 = base
+                        _su277.fg = vga.WHITE
+                        _base278 = base.attrs
+                        mut _su279 = _base278
+                        _su279.bold = true
+                        _su277.attrs = _su279
+                        _mres264 = Some (_su277)
+                  if not _mf263
+                    if (_ms262.is_some)
+                      mut k = (_ms262.unwrap)
+                      if (self.tip_look and ((SYNTAX_KINDS.get k) == (Some "escape")))
+                        _mf263 = true
+                        _mres264 = Some (Style.new vga.BLACK vga.LIGHT_GRAY)
+                  if not _mf263
+                    if (_ms262.is_some)
+                      mut k = (_ms262.unwrap)
+                      _mf263 = true
+                      mut st = base
+                      _ifl280 = s.syntax.get k
+                      if ((_ifl280.is_some) and ((_ifl280.unwrap).is_some))
+                        mut c = ((_ifl280.unwrap).unwrap)
+                        st.fg = list.readable c st.bg
+                      if (k == 0) and s.bold_keywords
+                        st.attrs.bold = true
+                      if (SYNTAX_KINDS.get k) == (Some "url")
+                        st.attrs.underline = true
+                      _mres264 = Some (st)
+                  if not _mf263
+                    if (_ms262.is_none)
+                      _mf263 = true
+                      _mres264 = Some (base)
+                  _mres264.unwrap
+                _mv281
+          mut st = _ifv282
+          _mv287 = do
+            _ms283 = bar
+            mut _mf284 = false
+            mut _mres285: Option[Style] = None
+            if not _mf284
+              if (_ms283.is_some)
+                mut b = (_ms283.unwrap)
+                if (((diff_line and (not selected)) and found.is_none) and (st.bg == base.bg))
+                  _mf284 = true
+                  mut _su286 = st
+                  _su286.bg = b.bg
+                  _su286.fg = if (st.fg == base.fg) == true then b.fg else st.fg
+                  _mres285 = Some (_su286)
+            if not _mf284
+              _mf284 = true
+              _mres285 = Some (st)
+            _mres285.unwrap
+          mut st = _mv287
+          _mv292 = do
+            _ms288 = line_brackets.find (fn (_cp0) = _cp0.0 == p.offset)
+            mut _mf289 = false
+            mut _mres290: Option[Style] = None
+            if not _mf289
+              if (_ms288.is_some)
+                mut col = ((_ms288.unwrap)).1
+                if (((not selected) and found.is_none) and bar.is_none)
+                  _mf289 = true
+                  mut _su291 = st
+                  _su291.fg = list.readable (col ?? vga.LIGHT_RED) st.bg
+                  _mres290 = Some (_su291)
+            if not _mf289
+              _mf289 = true
+              _mres290 = Some (st)
+            _mres290.unwrap
+          mut st = _mv292
+          _ifv299 = do
+            if (not selected) and (pair.is_some_and (fn (_cp0) = (ch == _cp0.0) or (ch == _cp0.1)))
+              mut _su296 = st
+              _su296.bg = pair_bg
+              _base297 = st.attrs
+              mut _su298 = _base297
+              _su298.bold = true
+              _su296.attrs = _su298
+              _su296
+            else
+              st
+          mut st = _ifv299
+          _mv305 = do
+            _call300 = (self.diagnostics.filter (fn (d:DiagMark) = d.line == li)).find fn (d:DiagMark)
+              (p.offset >= d.start) and ((p.offset < d.r_end) or ((d.r_end <= d.start) and (p.offset == d.start)))
+            _ms301 = _call300
+            mut _mf302 = false
+            mut _mres303: Option[Style] = None
+            if not _mf302
+              if (_ms301.is_some)
+                mut d = (_ms301.unwrap)
+                if (not selected)
+                  _mf302 = true
+                  mut st = st
+                  st.attrs.underline = true
+                  _m304 = d.severity
+                  match _m304
+                    1 ->
+                      st.fg = s.diag_error
+                    2 ->
+                      st.fg = s.diag_warning
+                    _ ->
+                      ()
+                  _mres303 = Some (st)
+            if not _mf302
+              _mf302 = true
+              _mres303 = Some (st)
+            _mres303.unwrap
+          mut st = _mv305
+          _ifv308 = do
+            if (selected and true)
+              mut _su307 = st
+              _su307.fg = st.bg
+              _su307.bg = st.fg
+              _su307
+            else
+              st
+          mut st = _ifv308
+          mut g = text[p.offset:p.offset + p.len]
+          mut _su309 = st
+          _su309.fg = s.editor_ghost.fg
+          mut ws = _su309
+          if g == "\t"
+            tc.fill (Rect.new x y (trunc_i32 p.width) 1) " " st
+            if self.show_whitespace
+              tc.r_print x y "→" ws
+          elif ((g == " ") and self.show_whitespace) and (not selected)
+            tc.r_print x y "·" ws
+          else
+            tc.r_print x y g st
+        for _for310 in self.line_inlays li
+          mut b = _for310.0
+          mut t = _for310.1
+          mut x = (text_x + (trunc_i32 (self.col_of li b))) - ox
+          tc.r_print x y t s.editor_ghost
+        if self.folds.contains_key li
+          mut x = (text_x + (trunc_i32 total)) - ox
+          tc.r_print (x + 1) y "⋯" s.editor_ghost
+        mut lens_w = 0
+        if ((sub + 1) == nrows) and (not (self.help_look or self.tip_look))
+          if let Some(_ifb311) = (self.lenses.get li).filter (fn (t:Array[String]) = not t.is_empty)
+            mut titles = _ifb311
+            mut x = ((text_x + (trunc_i32 total)) - ox) + 3
+            mut start = x
+            for _for312 in titles.enumerate
+              mut k = _for312.0
+              mut t = _for312.1
+              if k > 0
+                tc.r_print x y " | " s.editor_ghost
+                x += 3
+              mut w = trunc_i32 (turbine_text.unicode.str_width t)
+              tc.r_print x y t s.editor_ghost
+              self.lens_rects.push (Rect.new x y w 1, li, k)
+              x += w
+            lens_w = (x - start) + 3
+        if (sub + 1) == nrows
+          _ifl313 = self.blame
+          if (_ifl313.is_some)
+            mut bl = ((_ifl313.unwrap)).0
+            mut text = ((_ifl313.unwrap)).1
+            if ((bl == li) and (not text.is_empty)) and focused
+              mut x = (((text_x + (trunc_i32 total)) - ox) + 4) + lens_w
+              tc.r_print x y text s.editor_ghost
+        if ((sub == 0) and (not (self.help_look or self.tip_look))) and ((self.line_bg.get li).is_none_or (fn (b:u8) = b == 0))
+          for gc in self.guide_cols li
+            if (gc < sx) or ((wrap_w > 0) and (gc >= wrap_w))
+              continue
+            mut p = placed.find (fn (p) = p.col == gc)
+            mut ch = p.map (fn (p) = line_start + p.char_off)
+            _call314 = ch.is_some_and fn (ch)
+              sel.is_some_and (fn (_cp0) = (ch >= _cp0.0) and (ch < _cp0.1))
+            if (_call314 and true)
+              continue
+            mut on = active_guide.is_some_and (fn (_cp0) = ((_cp0.0 == gc) and (li >= _cp0.1)) and (li <= _cp0.2))
+            tc.r_print ((text_x + (trunc_i32 gc)) - ox) y "│" (if (on) == true then guide_on else guide)
+        if (wrap_w > 0) and ((sub + 1) < nrows)
+          tc.r_print (text_x + (trunc_i32 wrap_w)) y "↩" s.editor_ghost
+        if (self.show_whitespace and ((sub + 1) == nrows)) and ((li + 1) < self.doc.len_lines)
+          mut x = (text_x + (trunc_i32 total)) - ox
+          mut mark = if (self.doc.line_ending == turbine_text.app_encoding.LineEnding.CrLf) == true then "←↵" else "↵"
+          tc.r_print x y mark s.editor_ghost
+        mut eol = line_start + (_ben_utf8_chars text).length
+        if sel.is_some_and (fn (_cp0) = (eol >= _cp0.0) and (eol < _cp0.1))
+          mut x = (text_x + (trunc_i32 total)) - ox
+          mut _su315 = base
+          _su315.fg = base.bg
+          _su315.bg = base.fg
+          tc.r_print x y " " _su315
+        if li == cur_line
+          if let Some(_ifb316) = self.ghost
+            mut g = _ifb316
+            mut first = (str_lines g).next ?? ""
+            mut x = (text_x + (trunc_i32 cur_col)) - ox
+            tc.r_print x y first s.editor_ghost
+    self.draw_sticky c area theme
+    for _for317 in self.cursors
+      mut cur = _for317.0
+      _mn318 = self.doc.rope.len_chars
+      mut (l, b) = self.doc.char_to_line_byte (if (cur < _mn318) == true then cur else _mn318)
+      if (self.hidden l) or (l < self.scroll_y)
+        continue
+      mut (row, cx) = self.screen_place l (self.col_of l b)
+      if (row >= area.h) or (row < (trunc_i32 self.sticky.length))
+        continue
+      mut x = text_x + (trunc_i32 cx)
+      if (x >= text_x) and (x < area.right)
+        mut _su319 = base
+        _su319.fg = base.bg
+        _su319.bg = base.fg
+        mut st = _su319
+        mut t = self.doc.line l
+        _mn320 = t.length
+        _opt321 = ((_ben_utf8_chars t[if (b < _mn320) == true then b else _mn320:]).next.filter (fn (c:String) = c != "\n"))
+        mut g = _opt321 ?? " "
+        c.r_print x (area.y + row) g st
+    if let Some(_ifb322) = self.agent_cursor.or_else (fn () = (if (marked_rows.is_empty) == true then None else (Some theme.scheme.agent_pointer)))
+      mut st = _ifb322
+      for y in marked_rows
+        mut _su323 = base
+        _su323.fg = st.bg
+        _su323.bg = base.bg
+        c.r_print area.x y "▌" _su323
+    _ifl324 = (focused, self.agent_cursor)
+    if ((_ifl324.0 == false) and (_ifl324.1.is_some))
+      mut st = (_ifl324.1.unwrap)
+      mut (crow, cx) = self.screen_place cur_line cur_col
+      mut x = text_x + (trunc_i32 cx)
+      if ((((not (self.hidden cur_line)) and (crow >= (trunc_i32 self.sticky.length))) and (crow < area.h)) and (x >= text_x)) and (x < area.right)
+        _mn325 = self.cursor
+        _mn326 = self.doc.rope.len_chars
+        mut at = if (_mn325 < _mn326) == true then _mn325 else _mn326
+        _opt327 = ((if ((at < self.doc.rope.len_chars)) == true then Some (self.doc.rope.char at) else None).filter (fn (c) = c != "\n"))
+        mut g = _opt327 ?? " "
+        c.r_print x (area.y + crow) g st
+    if (focused and true)
+      mut (crow, cx) = self.screen_place cur_line cur_col
+      mut x = text_x + (trunc_i32 cx)
+      mut y = area.y + (if ((self.hidden cur_line) or (crow < (trunc_i32 self.sticky.length))) == true then -1 else crow)
+      mut other = if (self.insert_shape == CursorShape.Block) == true then CursorShape.Underline else CursorShape.Block
+      mut shape = self.cursor_shape ?? (if (self.overwrite) == true then other else self.insert_shape)
+      c.set_cursor (Point.new x y) shape
+
+  ## The sideways bar over the text's last row (when the window's bottom
+  ## edge is shared, as with the panel under it): only while lines are
+  ## wider than the window or it's scrolled sideways.
+  pub def draw_hscroll_inside self inout c:Canvas frame_r:Rect theme:Theme -> ()
+    if self.wrap_width > 0
+      return ()
+    _mx328 = self.area.w - self.gutter_width
+    _mx329 = 1
+    mut w = trunc_i64 (if (_mx328 > _mx329) == true then _mx328 else _mx329)
+    mut longest = self.longest_in_view
+    if (longest <= w) and (self.scroll_x == 0)
+      return ()
+    mut x = self.area.x + self.gutter_width
+    mut r_end = (frame_r.right - 1) - (i32.r_from self.vbar_inside)
+    frame.with_bar_view frame_r fn ()
+      _mx330 = self.scroll_x + w
+      draw_hscroll c x (self.area.bottom - 1) (r_end - x) self.scroll_x w (if (longest > _mx330) == true then longest else _mx330) theme.scheme.scrollbar theme.style.scroll
+
+  pub def draw_scrollbars self inout c:Canvas frame_r:Rect theme:Theme -> ()
+    frame.with_bar_view frame_r (fn () = self.draw_scrollbars_in c frame_r theme)
+
+  def draw_scrollbars_in self inout c:Canvas frame:Rect theme:Theme -> ()
+    mut ch = theme.style.scroll
+    _mx331 = self.area.h
+    _mx332 = 1
+    mut rows = trunc_i64 (if (_mx331 > _mx332) == true then _mx331 else _mx332)
+    mut vx = if (self.vbar_inside) == true then (frame.right - 2) else (frame.right - 1)
+    mut corner = self.hbar_over_last_row and self.hbar_inside_shown
+    mut vh = (frame.h - 2) - (i32.r_from corner)
+    if (corner and true)
+      c.r_print vx (frame.bottom - 2) " " theme.scheme.editor
+    _ifv338 = do
+      if self.no_scroll_past_end
+        (self.last_top rows) + rows
+      else
+        _mx335 = self.doc.len_lines
+        _mx336 = self.scroll_y + rows
+        _tv337 = if (_mx335 > _mx336) == true then _mx335 else _mx336
+        _tv337
+    mut total = _ifv338
+    _mn339 = self.scroll_y
+    _mn340 = if (total > rows) == true then (total - rows) else 0
+    draw_vscroll c vx (frame.y + 1) vh (if (_mn339 < _mn340) == true then _mn339 else _mn340) rows total theme.scheme.scrollbar ch
+    _mx341 = self.area.w - self.gutter_width
+    _mx342 = 1
+    mut w = trunc_i64 (if (_mx341 > _mx342) == true then _mx341 else _mx342)
+    _mx343 = self.longest_in_view
+    _mx344 = self.scroll_x + w
+    mut longest = if (_mx343 > _mx344) == true then _mx343 else _mx344
+    mut skip = if (theme.style.window_numbers and (frame.w > 20)) == true then 13 else 2
+    draw_hscroll c (frame.x + skip) (frame.bottom - 1) ((frame.w - skip) - 2) self.scroll_x w longest theme.scheme.scrollbar ch
+
+
+def key inout ed:EditorView k:Key m:Mods -> ()
+  mut clip = ""
+  ed.handle_key (KeyEvent.new k m) clip
+
+## The colours of the user's lines in a chat: darker than a dark page,
+## greyer than a light one.
+def chat_bubble s:Scheme -> Style
+  mut bg = s.editor.bg
+  mut light = (((((trunc_u32 bg.0) * 3) + ((trunc_u32 bg.1) * 6)) + (trunc_u32 bg.2)) / 10) > 110
+  if (light and true)
+    Style.new vga.BLACK vga.LIGHT_GRAY
+  else
+    Style.new vga.WHITE vga.BLACK
+

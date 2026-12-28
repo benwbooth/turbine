@@ -1,0 +1,115 @@
+## Auto-ported from editor.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import sync
+import log
+import encoding
+import editor.brackets as brackets
+import editor.guides as guides
+import editor.multi as multi
+import editor.pairs as pairs
+import editor.snippet as snippet
+import editor.wrap as wrap
+import editor.structure as structure
+import editor.sticky as sticky
+import turbine_text.unicode
+import theme
+import list
+import turbine_text.app_encoding
+import frame
+import frame as ui_frame
+from event import Button
+from event import Key
+from event import KeyEvent
+from event import KeyKind
+from event import MouseEvent
+from event import MouseKind
+from frame import draw_hscroll
+from frame import draw_vscroll
+from geom import Point
+from geom import Rect
+from surface import Canvas
+from surface import CursorShape
+from theme import Style
+from theme import Theme
+from turbine_text import Document
+from turbine_text.unicode import grapheme_boundaries
+from turbine_text.unicode import grapheme_width
+from turbine_text.unicode import visual_line
+from editor.pairs import DEFAULT_PAIRS
+from editor.structure import EditorStructure
+from editor.brackets import BracketCache
+from editor.guides import IndentGuideCache
+from editor.snippet import SnippetSession
+from editor.wrap import WrapCache
+from event import Mods
+from theme import vga
+import turbine_ui.editor
+
+@test
+def test_clicks_select_word_line_paragraph -> ()
+  mut ed = EditorView.new (Document.from_str "one two.three\nnext line\n\nsecond para\n")
+  assert_eq (ed.click_unit 5 2) (4, 7)
+  ed.anchor = Some 4
+  ed.cursor = 7
+  _ca345 = do
+    mut ed: EditorView = ed
+    ed.selected_text ?? ""
+  assert_eq _ca345 "two"
+  mut (a, b) = ed.click_unit 5 3
+  assert_eq "${ed.doc.rope.slice (a..b)}" "one two.three\n"
+  mut (a, b) = ed.click_unit 5 4
+  assert_eq "${ed.doc.rope.slice (a..b)}" "one two.three\nnext line\n"
+
+test "clicks_select_word_line_paragraph"
+  test_clicks_select_word_line_paragraph
+
+@test
+def test_inlay_hints_make_room_and_the_cursor_stays_true -> ()
+  mut ed = EditorView.new (Document.from_str "let x = 1;")
+  ed.inlays.insert 0 [(5, ": i32")]
+  ed.inlays_version = ed.doc.version
+  mut (placed, _) = ed.layout_line 0 "let x = 1;"
+  assert_eq (placed.find (fn (p) = p.offset == 6)).unwrap.col (6 + 5)
+  assert_eq (ed.col_of 0 5) 5
+  assert_eq (ed.col_of 0 6) 11
+  assert_eq (ed.byte_at_col 0 11) 6
+  ed.doc.insert 0 "x" 0
+  assert_eq (ed.col_of 0 6) 6
+
+test "inlay_hints_make_room_and_the_cursor_stays_true"
+  test_inlay_hints_make_room_and_the_cursor_stays_true
+
+@test
+def test_typing_moving_and_graphemes -> ()
+  mut ed = EditorView.new Document.new
+  for c in _ben_utf8_chars "ae\u{301}x"
+    ed.insert_text c
+  key ed Key.Left Mods.NONE
+  key ed Key.Left Mods.NONE
+  assert_eq ed.cursor 1
+  key ed Key.Delete Mods.NONE
+  assert_eq "${ed.doc.rope}" "ax"
+  key ed Key.Enter Mods.NONE
+  assert_eq "${ed.doc.rope}" "a\nx"
+  key ed Key.Up Mods.NONE
+  key ed Key.End Mods.NONE
+  assert_eq ed.cursor_line_col (0, 1)
+
+test "typing_moving_and_graphemes"
+  test_typing_moving_and_graphemes
+
+@test
+def test_select_cut_paste -> ()
+  mut ed = EditorView.new (Document.from_str "hello world")
+  mut clip = ""
+  ed.handle_key (KeyEvent.new Key.Right Mods.CTRL.with_shift) clip
+  ed.handle_key (KeyEvent.new (Key.Char "x") Mods.CTRL) clip
+  assert_eq clip "hello "
+  assert_eq "${ed.doc.rope}" "world"
+  ed.handle_key (KeyEvent.new Key.End Mods.NONE) clip
+  ed.handle_key (KeyEvent.new (Key.Char "v") Mods.CTRL) clip
+  assert_eq "${ed.doc.rope}" "worldhello "
+
+test "select_cut_paste"
+  test_select_cut_paste
+

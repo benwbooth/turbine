@@ -1,0 +1,928 @@
+## Auto-ported from docview.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import json
+import log
+import structview
+import turbine_ui.theme
+import turbine_ui.theme.vga
+from structview import StructView
+from turbine_ui.popup import ListPopup
+from turbine_ui.popup import PopupResult
+from structview import Kind
+from turbine_ui.event import Event, Key, KeyEvent, ModKey, Mods, MouseEvent
+import turbine_ui as ui
+from turbine_text.compat import _ben_utf8_chars
+
+@derive(Eq, Debug)
+pub enum Mode
+  Source
+  Preview
+  Tree
+
+pub struct DocView
+  mode: Mode
+  ## The rendered page (Preview).
+  alt: EditorView
+  tree: Option[StructView]
+  ## The document version the tree was read from.
+  tree_version: u64
+  ## The preview wraps at the window's width (else lines run on, and it
+  ## scrolls sideways).
+  preview_wrap: bool
+  ## The preview on white (else the guide's black).
+  light: bool
+  ## The tree's right-click menu: its list, where, and each item's action.
+  menu: Option[(ListPopup, Point, Array[String])]
+
+## In-place previews go by an id of their own (not a window's).
+pub const PREVIEW_ID: u32 = 0x40000000
+impl Workbench
+  ## What a window's toolbar offers: "markdown", a tree format, or none.
+  pub def doc_kind w:EdWin -> Option[String]
+    if (w.term.is_some or w.special.is_some) or w.dock.is_some
+      return None
+    _m0 = w.lang?
+    match _m0
+      "markdown" ->
+        Some "markdown"
+      _ ->
+        mut l = _m0
+        structview.format_of l
+
+  pub def doc_mode self id:u32 -> Mode
+    (self.docviews.get id).map_or Mode.Source (fn (d) = d.mode)
+
+  ## The toolbar's controls in a window: (place, action, label, on, tip).
+  pub def doc_buttons self w:EdWin -> Array[(Rect, String, String, String)]
+    mut dv = self.docviews.get w.win.id
+    mut all_open = (dv.and_then (fn (d) = d.tree)).is_some_and (fn (t) = t.all_open)
+    buttons w (self.doc_mode w.win.id) (dv.is_none_or (fn (d) = d.preview_wrap)) (dv.is_some_and (fn (d) = d.light)) all_open
+
+  ## Where a window's text goes: under the toolbar when it has one.
+  pub def doc_body w:EdWin -> Rect
+    mut inner = w.win.inner
+    if (Workbench.doc_kind w).is_some and (inner.h > 3)
+      Rect.new inner.x (inner.y + 1) inner.w (inner.h - 1)
+    else
+      inner
+
+  pub def doc_action inout self id:u32 action:String -> ()
+    _le1 = self.windows.position (fn (w) = w.win.id == id)
+    if _le1.is_none
+      return ()
+    mut i = (_le1.unwrap)
+    match action
+      "wrap" ->
+        if (self.doc_mode id) == Mode.Preview
+          if let Some(_ifb2) = self.docviews.get_mut id
+            mut dv = _ifb2
+            dv.preview_wrap = not dv.preview_wrap
+            dv.alt.wrap = false
+            dv.alt.scroll_x = 0
+          if let Some(_ifb3) = self.preview.previews.get_mut (PREVIEW_ID | id)
+            mut p = _ifb3
+            p.rerender
+          return ()
+        mut w = self.windows[i]
+        w.ed.wrap = not w.ed.wrap
+        return ()
+      "light" ->
+        if let Some(_ifb4) = self.docviews.get_mut id
+          mut dv = _ifb4
+          dv.light = not dv.light
+      "expand" ->
+        if let Some(_ifb5) = (self.docviews.get_mut id).and_then (fn (d) = d.tree)
+          mut t = _ifb5
+          t.expand_all (action == "expand")
+      "collapse" ->
+        if let Some(_ifb6) = (self.docviews.get_mut id).and_then (fn (d) = d.tree)
+          mut t = _ifb6
+          t.expand_all (action == "expand")
+      "source" ->
+        self.set_doc_mode id Mode.Source
+      "preview" ->
+        self.set_doc_mode id Mode.Preview
+      "tree" ->
+        self.set_doc_mode id Mode.Tree
+      _ ->
+        ()
+
+  pub def set_doc_mode inout self id:u32 mode:Mode -> ()
+    _call8 = (self.docviews.entry id).or_insert_with fn ()
+      mut alt = EditorView.new Document.new
+      alt.line_numbers = false
+      alt.wrap = false
+      alt.help_look = true
+      DocView { mode: Mode.Source, alt: alt, tree: None, tree_version: 0xffffffffffffffff, preview_wrap: true, light: false, menu: None }
+    mut dv = _call8
+    dv.mode = mode
+    mut pid = PREVIEW_ID | id
+    if mode == Mode.Preview
+      mut base = ((self.windows.find (fn (w) = w.win.id == id)).and_then (fn (w) = w.ed.doc.path)).and_then (fn (p) = (Some (p.parent)).map Path.to_path_buf)
+      (self.preview.previews.entry pid).or_insert_with (fn () = preview.Preview.in_place id base)
+    else
+      self.preview.previews.remove pid
+
+  ## Each tick: trees follow their file's edits.
+  pub def docview_tick inout self -> ()
+    mut ids: Set[u32] = Set.new
+    for _set_el_128 in (self.windows.map (fn (w) = w.win.id))
+      _ = ids.insert _set_el_128
+    self.docviews.retain (fn (id, _) = ids.contains id)
+    for w in self.windows
+      _le9 = self.docviews.get_mut w.win.id
+      if _le9.is_none
+        continue
+      mut dv = (_le9.unwrap)
+      if (dv.mode != Mode.Tree) or (dv.tree_version == w.ed.doc.version)
+        continue
+      _le10 = w.lang.and_then structview.format_of
+      if _le10.is_none
+        continue
+      mut fmt = (_le10.unwrap)
+      dv.tree_version = w.ed.doc.version
+      mut root = structview.parse fmt "${w.ed.doc.rope}"
+      _m11 = dv.tree
+      match _m11
+        Some(t) ->
+          mut t = t
+          _old12 = t
+          t = root
+          _old12
+        None ->
+          dv.tree = Some (StructView.new root)
+
+  ## Keys for the front window's toolbar views. True when used.
+  pub def docview_key inout self k:KeyEvent -> bool
+    _le13 = (self.windows.last.filter (fn (w) = (Workbench.doc_kind w).is_some)).map (fn (w) = w.win.id)
+    if _le13.is_none
+      return false
+    mut id = (_le13.unwrap)
+    if (k.is (Key.Char "z") Mods.ALT) and ((self.doc_mode id) != Mode.Tree)
+      self.doc_action id "wrap"
+      return true
+    _ifl14 = (self.docviews.get_mut id).and_then (fn (d) = d.menu)
+    if (_ifl14.is_some)
+      mut popup = ((_ifl14.unwrap)).0
+      mut actions = ((_ifl14.unwrap)).2
+      mut actions = actions
+      _m15 = popup.handle_key k
+      match _m15
+        PopupResult.Accept(i) ->
+          mut i = i
+          (self.docviews.get_mut id).unwrap.menu = None
+          self.tree_action id actions[i]
+        PopupResult.Close ->
+          (self.docviews.get_mut id).unwrap.menu = None
+        _ ->
+          ()
+      return true
+    if (self.doc_mode id) == Mode.Tree
+      if k.is (Key.F 2) Mods.NONE
+        self.tree_action id "edit"
+        return true
+      if k.is Key.Delete Mods.NONE
+        self.tree_action id "delete"
+        return true
+      if k.is Key.Insert Mods.NONE
+        _call17 = (((self.docviews.get id).and_then (fn (d) = d.tree)).and_then (fn (t) = t.selected_node)).is_some_and fn (n)
+          _ms16 = n.kind
+          (_ms16 == structview.Kind.Object) or (_ms16 == structview.Kind.Array)
+        mut branch = _call17
+        self.tree_action id (if (branch) == true then "add_child" else "add_after")
+        return true
+      if k.is (Key.F 10) Mods.SHIFT
+        _call20 = ((self.docviews.get id).and_then (fn (d) = d.tree)).map fn (t)
+          _ss18 = t.selected
+          _ss19 = t.scroll
+          Point.new (t.area.x + 4) ((t.area.y + 1) + (trunc_i32 (if (_ss18 > _ss19) == true then (_ss18 - _ss19) else 0)))
+        mut at = _call20 ?? ""
+        self.open_tree_menu id at
+        return true
+    _le21 = self.docviews.get_mut id
+    if _le21.is_none
+      return false
+    mut dv = (_le21.unwrap)
+    _m22 = dv.mode
+    match _m22
+      Mode.Source ->
+        false
+      Mode.Tree ->
+        _le23 = dv.tree
+        if _le23.is_none
+          return true
+        mut t = (_le23.unwrap)
+        _m24 = t.key k
+        match _m24
+          structview.Out.Ignored ->
+            if k.key == Key.Esc
+              self.set_doc_mode id Mode.Source
+              return true
+            false
+          structview.Out.Used ->
+            true
+          structview.Out.Line(l) ->
+            mut l = l
+            self.set_doc_mode id Mode.Source
+            self.goto_line_in id l
+            true
+          _ -> false
+      Mode.Preview ->
+        _ms25 = k.key
+        mut nav = (((_ms25 == Key.Up) or (_ms25 == Key.Down) or (_ms25 == Key.Left) or (_ms25 == Key.Right) or (_ms25 == Key.PageUp) or (_ms25 == Key.PageDown) or (_ms25 == Key.Home) or (_ms25 == Key.End)) or (k.is_ctrl "c")) or (k.is_ctrl "a")
+        if k.key == Key.Esc
+          self.set_doc_mode id Mode.Source
+          return true
+        if (nav and true)
+          mut clip = ""
+          dv.alt.handle_key k clip
+          if not clip.is_empty
+            self.copy clip
+        mut _sc30 = nav
+        if not _sc30
+          mut _sc29 = ((not k.mods.alt) and (not k.mods.ctrl))
+          if _sc29
+            _ms26 = k.key
+            mut _mm28 = false
+            match _ms26
+              Key.Char(_) -> _mm28 = true
+              _ -> ()
+            if not _mm28
+              if (_ms26 == Key.Enter)
+                _mm28 = true
+            if not _mm28
+              if (_ms26 == Key.Backspace)
+                _mm28 = true
+            if not _mm28
+              if (_ms26 == Key.Delete)
+                _mm28 = true
+            if not _mm28
+              if (_ms26 == Key.Tab)
+                _mm28 = true
+            _sc29 = _mm28
+          _sc30 = _sc29
+        _sc30
+
+  def open_tree_menu inout self id:u32 at:Point -> ()
+    _le31 = (self.docviews.get id).and_then (fn (d) = d.tree)
+    if _le31.is_none
+      return ()
+    mut t = (_le31.unwrap)
+    _le32 = t.selected_node
+    if _le32.is_none
+      return ()
+    mut n = (_le32.unwrap)
+    mut items: Array[(String, String, String)] = []
+    mut json = (((self.windows.find (fn (w) = w.win.id == id)).and_then (fn (w) = w.lang)).and_then structview.format_of) == (Some "json")
+    if n.span.is_some and n.value.is_some
+      items.push ("Edit Value...", "F2", "edit")
+    if (json and true)
+      if n.key_span.is_some
+        items.push ("Rename Key...", "", "rename_key")
+      _ms33 = n.kind
+      if (_ms33 == structview.Kind.Object) or (_ms33 == structview.Kind.Array)
+        items.push ("Add Inside...", "Ins", "add_child")
+      items.push ("Add After...", "", "add_after")
+      items.push ("Delete", "Del", "delete")
+    if n.value.is_some
+      items.push ("Copy Value", "", "copy_value")
+    if n.key.is_some
+      items.push ("Copy Key", "", "copy_key")
+    items.push ("Copy Path", "", "copy_path")
+    if n.line.is_some
+      items.push ("Go to Source", "Ctrl+Enter", "source")
+    if n.is_branch
+      items.push ("Expand Branch", "*", "expand_branch")
+    items.push ("Expand All", "", "expand")
+    items.push ("Collapse All", "-", "collapse")
+    mut popup = ListPopup.new (items.map (fn (_cp0) = ("${_cp0.0}", "${_cp0.1}")))
+    popup.max_rows = 12
+    popup.place at self.screen
+    if let Some(_ifb34) = self.docviews.get_mut id
+      mut dv = _ifb34
+      dv.menu = Some (popup, at, (items.map (fn (i:(String, String, String)) = i.2)).string.join "")
+
+  ## A tree menu's action on the selected row.
+  pub def tree_action inout self id:u32 action:String -> ()
+    _le35 = (self.docviews.get id).and_then (fn (d) = d.tree)
+    if _le35.is_none
+      return ()
+    mut t = (_le35.unwrap)
+    _le36 = t.selected_node
+    if _le36.is_none
+      return ()
+    mut n = (_le36.unwrap)
+    mut path = t.selected_path
+    match action
+      "copy_value" ->
+        self.copy (n.value ?? "")
+      "copy_key" ->
+        self.copy (n.key ?? "")
+      "copy_path" ->
+        self.copy path
+      "source" ->
+        if let Some(_ifb37) = n.line
+          mut l = _ifb37
+          self.set_doc_mode id Mode.Source
+          self.goto_line_in id l
+      "expand_branch" ->
+        if let Some(_ifb38) = (self.docviews.get_mut id).and_then (fn (d) = d.tree)
+          mut t = _ifb38
+          t.key (KeyEvent.plain (Key.Char "*"))
+      "expand" ->
+        self.doc_action id action
+      "collapse" ->
+        self.doc_action id action
+      "delete" ->
+        self.tree_struct_action id action
+      "rename_key" ->
+        self.tree_struct_action id action
+      "add_child" ->
+        self.tree_struct_action id action
+      "add_after" ->
+        self.tree_struct_action id action
+      "edit" ->
+        _le39 = n.span
+        if _le39.is_none
+          self.say "This value can be changed in Source (the format doesn't say where it is)"
+          return ()
+        mut a = ((_le39.unwrap)).0
+        mut b = ((_le39.unwrap)).1
+        _le40 = self.windows.find (fn (w) = w.win.id == id)
+        if _le40.is_none
+          return ()
+        mut w = (_le40.unwrap)
+        mut raw = ("${w.ed.doc.rope}".get a..b) ?? ""
+        mut d = ((Dialog.new "tree_edit:$id:$a:$b" "Edit Value").body ((ui.input "value" "${if (path.length > 30) == true then path[path.length - 30:] else path} ~=~ " raw).chars 50)).buttons [ui.button "ok" "O~K~" true, ui.button "cancel" "Cancel" false]
+        self.dialog = Some d
+      _ ->
+        ()
+
+  ## JSON's structural edits: Delete (the entry and its comma), Rename Key,
+  ## Add Inside (a member or an item at the end) and Add After.
+  def tree_struct_action inout self id:u32 action:String -> ()
+    _le41 = (self.docviews.get id).and_then (fn (d) = d.tree)
+    if _le41.is_none
+      return ()
+    mut t = (_le41.unwrap)
+    _le42 = (t.selected_node, t.selected_index_path)
+    if not (((_le42.0.is_some) and (_le42.1.is_some)))
+      return ()
+    mut n = (_le42.0.unwrap)
+    mut path = (_le42.1.unwrap)
+    _ss43 = path.length
+    _ss44 = 1
+    mut parent = t.node path[:if (_ss43 > _ss44) == true then (_ss43 - _ss44) else 0]
+    _le45 = self.windows.find (fn (w) = w.win.id == id)
+    if _le45.is_none
+      return ()
+    mut w = (_le45.unwrap)
+    mut text = "${w.ed.doc.rope}"
+    _le46 = n.span
+    if _le46.is_none
+      self.say "Not something the tree can change (its place in the text isn't known)"
+      return ()
+    mut vs = ((_le46.unwrap)).0
+    mut ve = ((_le46.unwrap)).1
+    mut start = n.key_span.map_or vs (fn (k) = k.0)
+    match action
+      "delete" ->
+        if path.is_empty
+          return ()
+        mut (a, b) = json_entry_range text start ve
+        self.tree_replace id a b ""
+      "rename_key" ->
+        _le47 = n.key_span
+        if _le47.is_none
+          return ()
+        mut ka = ((_le47.unwrap)).0
+        mut kb = ((_le47.unwrap)).1
+        mut key = n.key ?? ""
+        mut d = ((Dialog.new "tree_key:$id:$ka:$kb" "Rename Key").body ((ui.input "key" "~K~ey:" key).chars 40)).buttons [ui.button "ok" "O~K~" true, ui.button "cancel" "Cancel" false]
+        self.dialog = Some d
+      "add_child" ->
+        _ifv48 = do
+          if action == "add_child"
+            n.kind == Kind.Object
+          else
+            parent.is_some_and (fn (p) = p.kind == Kind.Object)
+        mut into_object = _ifv48
+        if (action == "add_after") and path.is_empty
+          return ()
+        mut kind = if (action == "add_child") == true then "in" else "after"
+        mut items: Array[Array[String]] = []
+        if (into_object and true)
+          items.push ((ui.input "key" "~K~ey:" "").chars 40)
+        items.push ((ui.input "value" "~V~alue (JSON):" "null").chars 40)
+        mut d = ((Dialog.new "tree_add:$id:$kind:$start:$ve:${if (into_object) == true then 1 else 0}" (if (action == "add_child") == true then "Add Inside" else "Add After")).body (ui.col items)).buttons [ui.button "ok" "O~K~" true, ui.button "cancel" "Cancel" false]
+        self.dialog = Some d
+      "add_after" ->
+        _ifv49 = do
+          if action == "add_child"
+            n.kind == Kind.Object
+          else
+            parent.is_some_and (fn (p) = p.kind == Kind.Object)
+        mut into_object = _ifv49
+        if (action == "add_after") and path.is_empty
+          return ()
+        mut kind = if (action == "add_child") == true then "in" else "after"
+        mut items: Array[Array[String]] = []
+        if (into_object and true)
+          items.push ((ui.input "key" "~K~ey:" "").chars 40)
+        items.push ((ui.input "value" "~V~alue (JSON):" "null").chars 40)
+        mut d = ((Dialog.new "tree_add:$id:$kind:$start:$ve:${if (into_object) == true then 1 else 0}" (if (action == "add_child") == true then "Add Inside" else "Add After")).body (ui.col items)).buttons [ui.button "ok" "O~K~" true, ui.button "cancel" "Cancel" false]
+        self.dialog = Some d
+      _ ->
+        ()
+
+  ## Replace bytes a..b of a window's text (one undoable edit).
+  def tree_replace inout self id:u32 a:i64 b:i64 new:String -> ()
+    if let Some(_ifb50) = self.windows.find (fn (w) = w.win.id == id)
+      mut w = _ifb50
+      mut r = w.ed.doc.rope
+      if (b <= r.len_bytes) and (a <= b)
+        mut (ca, cb) = (r.byte_to_char a, r.byte_to_char b)
+        mut cur = w.ed.cursor
+        w.ed.doc.replace ca cb new cur
+
+  ## The Rename Key and Add dialogs' answers. True when it was one of them.
+  pub def tree_struct_done inout self kind:String d:Dialog -> bool
+    _sp51 = kind
+    _pfx52 = "tree_key:"
+    _ifl53 = if (_sp51.starts_with _pfx52) == true then Some _sp51[_pfx52.length:] else None
+    if (_ifl53.is_some)
+      mut rest = (_ifl53.unwrap)
+      _call55 = (rest.split ":").filter_map fn (x)
+        _prs54 = x.parse[i64]
+        (if (_prs54.is_some) == true then Ok (_prs54.unwrap) else Err "parse error").ok
+      mut it = _call55
+      _ifl56 = (it.next, it.next, it.next)
+      if ((_ifl56.0.is_some) and (_ifl56.1.is_some) and (_ifl56.2.is_some))
+        mut id = (_ifl56.0.unwrap)
+        mut a = (_ifl56.1.unwrap)
+        mut b = (_ifl56.2.unwrap)
+        mut key = (d.value "key") ?? ""
+        self.tree_replace (trunc_u32 id) a b ((Ok (key.to_json)) ?? "")
+      return true
+    _sp57 = kind
+    _pfx58 = "tree_add:"
+    _le59 = if (_sp57.starts_with _pfx58) == true then Some _sp57[_pfx58.length:] else None
+    if _le59.is_none
+      return false
+    mut rest = (_le59.unwrap)
+    mut parts: Array[String] = rest.split ":"
+    _call61 = parts.first.and_then fn (x:String)
+      _prs60 = x.parse[u32]
+      (if (_prs60.is_some) == true then Ok (_prs60.unwrap) else Err "parse error").ok
+    _call63 = (parts.get 2).and_then fn (x:String)
+      _prs62 = x.parse[i64]
+      (if (_prs62.is_some) == true then Ok (_prs62.unwrap) else Err "parse error").ok
+    _call65 = (parts.get 3).and_then fn (x:String)
+      _prs64 = x.parse[i64]
+      (if (_prs64.is_some) == true then Ok (_prs64.unwrap) else Err "parse error").ok
+    _le66 = (_call61, parts.get 1, _call63, _call65, parts.get 4)
+    if not (((_le66.0.is_some) and (_le66.1.is_some) and (_le66.2.is_some) and (_le66.3.is_some) and (_le66.4.is_some)))
+      return true
+    mut id = (_le66.0.unwrap)
+    mut place = (_le66.1.unwrap)
+    mut start = (_le66.2.unwrap)
+    mut r_end = (_le66.3.unwrap)
+    mut obj = (_le66.4.unwrap)
+    mut value = (d.value "value") ?? ""
+    mut value = if (value.trim.is_empty) == true then "null" else value.trim
+    mut value = if ((json.try_parse value).is_ok) == true then value else ((Ok (value.to_json)) ?? "")
+    _ifv69 = do
+      if obj == "1"
+        _fmt68 = (Ok (((d.value "key") ?? "").to_json)) ?? ""
+        "$_fmt68: $value"
+      else
+        value
+    mut entry = _ifv69
+    _le70 = self.windows.find (fn (w) = w.win.id == id)
+    if _le70.is_none
+      return true
+    mut w = (_le70.unwrap)
+    mut text = "${w.ed.doc.rope}"
+    mut (at, insert) = if (place == "after") == true then (json_insert_after text start r_end entry) else (json_insert_inside text start r_end entry)
+    self.tree_replace id at at insert
+    true
+
+  ## The Edit Value dialog's answer: the value replaced in the text (one
+  ## undoable edit). True when it was this dialog.
+  pub def tree_edit_done inout self kind:String d:Dialog -> bool
+    _sp71 = kind
+    _pfx72 = "tree_edit:"
+    _le73 = if (_sp71.starts_with _pfx72) == true then Some _sp71[_pfx72.length:] else None
+    if _le73.is_none
+      return false
+    mut rest = (_le73.unwrap)
+    _call75 = (rest.split ":").filter_map fn (x)
+      _prs74 = x.parse[i64]
+      (if (_prs74.is_some) == true then Ok (_prs74.unwrap) else Err "parse error").ok
+    mut it = _call75
+    _le76 = (it.next, it.next, it.next)
+    if not (((_le76.0.is_some) and (_le76.1.is_some) and (_le76.2.is_some)))
+      return true
+    mut id = (_le76.0.unwrap)
+    mut a = (_le76.1.unwrap)
+    mut b = (_le76.2.unwrap)
+    mut new = (d.value "value") ?? ""
+    if let Some(_ifb77) = self.windows.find (fn (w) = w.win.id == (trunc_u32 id))
+      mut w = _ifb77
+      mut r = w.ed.doc.rope
+      if b <= r.len_bytes
+        mut (ca, cb) = (r.byte_to_char a, r.byte_to_char b)
+        mut cur = w.ed.cursor
+        w.ed.doc.replace ca cb new cur
+    true
+
+  ## Draw the tree's menu (over everything else in the window).
+  pub def draw_docview_menu inout self inout c:Canvas theme:Theme -> ()
+    mut screen = self.screen
+    _le78 = self.windows.last.map (fn (w) = w.win.id)
+    if _le78.is_none
+      return ()
+    mut id = (_le78.unwrap)
+    _ifl79 = (self.docviews.get_mut id).and_then (fn (d) = d.menu)
+    if (_ifl79.is_some)
+      mut popup = ((_ifl79.unwrap)).0
+      mut at = ((_ifl79.unwrap)).1
+      mut at = at
+      popup.draw c at screen theme
+
+  ## Scroll a window's Preview to a heading (from the Outline).
+  pub def preview_to_heading inout self id:u32 heading:String -> ()
+    _call80 = ((self.preview.previews.get (PREVIEW_ID | id)).and_then (fn (p) = p.rendered)).and_then fn (r)
+      (r.headings.find (fn (_cp0) = _cp0.2.trim == heading)).map (fn (h) = h.0)
+    _le81 = _call80
+    if _le81.is_none
+      return ()
+    mut line = (_le81.unwrap)
+    if let Some(_ifb82) = self.docviews.get_mut id
+      mut dv = _ifb82
+      _ss83 = dv.alt.doc.len_lines
+      _ss84 = 1
+      _mn85 = if (_ss83 > _ss84) == true then (_ss83 - _ss84) else 0
+      mut l = if (line < _mn85) == true then line else _mn85
+      dv.alt.cursor = dv.alt.doc.rope.line_to_char l
+      dv.alt.scroll_y = l
+
+  def goto_line_in inout self id:u32 line:i64 -> ()
+    if let Some(_ifb86) = self.windows.find (fn (w) = w.win.id == id)
+      mut w = _ifb86
+      _ss87 = w.ed.doc.len_lines
+      _ss88 = 1
+      _mn89 = if (_ss87 > _ss88) == true then (_ss87 - _ss88) else 0
+      mut l = if (line < _mn89) == true then line else _mn89
+      w.ed.cursor = w.ed.doc.rope.line_to_char l
+      w.ed.anchor = None
+      _ss90 = 3
+      w.ed.scroll_y = if (l > _ss90) == true then (l - _ss90) else 0
+
+  ## The mouse on a window with a toolbar: its buttons, and the views.
+  ## True when used.
+  pub def docview_mouse inout self m:MouseEvent -> bool
+    if let Some(_ifb91) = self.windows.last.map (fn (w) = w.win.id)
+      mut id = _ifb91
+      _ifl92 = (self.docviews.get_mut id).and_then (fn (d) = d.menu)
+      if (_ifl92.is_some)
+        mut popup = ((_ifl92.unwrap)).0
+        mut actions = ((_ifl92.unwrap)).2
+        mut actions = actions
+        _m93 = popup.handle_mouse m
+        mut _mf94 = false
+        if not _mf94
+          match _m93
+            PopupResult.Accept(i) ->
+              _mf94 = true
+              (self.docviews.get_mut id).unwrap.menu = None
+              self.tree_action id actions[i]
+            _ -> ()
+        if not _mf94
+          if (_m93 == PopupResult.Close)
+            _mf94 = true
+            (self.docviews.get_mut id).unwrap.menu = None
+        if not _mf94
+          if (_m93 == PopupResult.Ignored)
+            _ms95 = m.kind
+            mut _mm97 = false
+            match _ms95
+              MouseKind.Down(_) -> _mm97 = true
+              _ -> ()
+            if _mm97
+              _mf94 = true
+              (self.docviews.get_mut id).unwrap.menu = None
+        if not _mf94
+          _mf94 = true
+          ()
+        return true
+    _le98 = self.windows.last.filter (fn (w) = (Workbench.doc_kind w).is_some and (w.win.inner.contains m.pos))
+    if _le98.is_none
+      return false
+    mut w = (_le98.unwrap)
+    mut id = w.win.id
+    if m.pos.y == w.win.inner.y
+      _ifl99 = m.kind
+      mut _ifm100 = false
+      if not _ifm100
+        match _ifl99
+          MouseKind.Down(_vp101) ->
+            if (_vp101 == Button.Left)
+              _ifm100 = true
+              if let Some(_ifb102) = ((self.doc_buttons w).find (fn (b) = b.0.contains m.pos)).map (fn (b) = b.1)
+                mut a = _ifb102
+                self.doc_action id a
+          _ -> ()
+      return true
+    _le103 = self.docviews.get_mut id
+    if _le103.is_none
+      return false
+    mut dv = (_le103.unwrap)
+    _m104 = dv.mode
+    match _m104
+      Mode.Source ->
+        false
+      Mode.Tree ->
+        _ms105 = m.kind
+        mut _mm107 = false
+        if not _mm107
+          match _ms105
+            MouseKind.Down(_vp108) ->
+              if (_vp108 == Button.Right)
+                _mm107 = true
+            _ -> ()
+        if _mm107
+          mut hit_tree = false
+          if let Some(_t_sel) = dv.tree
+            mut t = _t_sel
+            if t.select_at m.pos
+              hit_tree = true
+            dv.tree = Some t
+          if hit_tree
+            self.open_tree_menu id m.pos
+          return true
+        if let Some(_ifb109) = dv.tree
+          mut t = _ifb109
+          _ifl110 = t.mouse m
+          mut _ifm111 = false
+          if not _ifm111
+            match _ifl110
+              structview.Out.Line(l) ->
+                _ifm111 = true
+                self.set_doc_mode id Mode.Source
+                self.goto_line_in id l
+              _ -> ()
+        true
+      Mode.Preview ->
+        dv.alt.handle_mouse m
+        true
+
+  ## Tooltips and agents: the toolbar's controls.
+  pub def docview_nodes self root_in:Node -> Node
+    mut root = root_in
+    if let Some(_ifb112) = self.windows.last
+      mut w = _ifb112
+      for _for113 in self.doc_buttons w
+        mut r = _for113.0
+        mut a = _for113.1
+        mut label = _for113.2
+        mut tip = _for113.3
+        root = root.child ((Node.new "docview.$a" "button" label r).tip tip)
+      _ifl114 = (self.docviews.get w.win.id, (self.doc_mode w.win.id) == Mode.Tree)
+      if ((_ifl114.0.is_some) and (_ifl114.1 == true))
+        mut dv = (_ifl114.0.unwrap)
+        if let Some(_ifb115) = dv.tree
+          mut t = _ifb115
+          mut a = t.area
+          root = root.child ((Node.new "docview.treeview" "tree" "Tree" a).value "${t.rows} rows, ${t.matches} found")
+    root
+
+  ## A cut row's whole text in the tree, for its tooltip.
+  pub def docview_tip self p:Point -> Option[(Rect, String)]
+    mut w = self.windows.last?
+    mut t = (((self.docviews.get w.win.id)?).tree.filter (fn (_) = (self.doc_mode w.win.id) == Mode.Tree))?
+    (t.row_text_at p).map (fn (s) = (Rect.new t.area.x p.y t.area.w 1, s))
+
+
+## The toolbar's controls: (place, action, label, tooltip).
+def buttons w:EdWin mode:Mode preview_wrap:bool light:bool all_open:bool -> Array[(Rect, String, String, String)]
+  _le116 = Workbench.doc_kind w
+  if _le116.is_none
+    return []
+  mut kind = (_le116.unwrap)
+  mut inner = w.win.inner
+  mut other = if (kind == "markdown") == true then ("preview", "Preview", Mode.Preview, "Show it rendered (Ctrl+Shift+V beside it)") else ("tree", "Tree", Mode.Tree, "Show it as a tree to fold and search")
+  _ca117 = do
+    mut on: bool = mode == Mode.Source
+    if (on) == true then "(•)" else "( )"
+  _ca118 = do
+    mut on: bool = mode == other.2
+    if (on) == true then "(•)" else "( )"
+  mut items: Array[(String, String, String)] = [("source", "$_ca117 Source", "Show the text to edit"), (other.0, "$_ca118 ${other.1}", other.3)]
+  mut _mf119 = false
+  if not _mf119
+    if (mode == Mode.Source)
+      _mf119 = true
+      _fmt120 = if (w.ed.wrap) == true then "X" else " "
+      items.push ("wrap", "[$_fmt120] Word Wrap", "Wrap long lines at the window's edge (Alt+Z)")
+  if not _mf119
+    if (mode == Mode.Preview)
+      _mf119 = true
+      _fmt121 = if (preview_wrap) == true then "X" else " "
+      items.push ("wrap", "[$_fmt121] Word Wrap", "Wrap the page at the window's edge, or let lines run on (Alt+Z)")
+      _fmt122 = if (light) == true then "X" else " "
+      items.push ("light", "[$_fmt122] White Page", "Black text on white, or the guide's black page")
+  if not _mf119
+    if (mode == Mode.Tree)
+      if (all_open)
+        _mf119 = true
+        items.push ("collapse", "[-] Collapse All", "Close every branch (-)")
+  if not _mf119
+    if (mode == Mode.Tree)
+      _mf119 = true
+      items.push ("expand", "[+] Expand All", "Open every branch (*)")
+  mut x = inner.x + 1
+  mut out = []
+  for _for123 in items.enumerate
+    mut i = _for123.0
+    mut a = (_for123.1).0
+    mut label = (_for123.1).1
+    mut tip = (_for123.1).2
+    if i == 2
+      x += 2
+    mut wdt = trunc_i32 (str_width label)
+    if (x + wdt) > inner.right
+      break
+    out.push (Rect.new x inner.y wdt 1, a, label, tip)
+    x += wdt + 2
+  out
+
+## Draw a window's toolbar, and its view when it isn't the source. False
+## when the source editor draws (into `doc_body`).
+pub def draw inout w:EdWin dv:Option[DocView] inout c:Canvas theme:Theme focused:bool -> bool
+  if (Workbench.doc_kind w).is_none or (w.win.inner.h <= 3)
+    return false
+  mut inner = w.win.inner
+  mut s = theme.scheme
+  mut bar = Rect.new inner.x inner.y inner.w 1
+  _ifv128 = do
+    if s.menu.bg == s.editor.bg
+      _base126 = s.menu
+      mut _su127 = _base126
+      _su127.bg = s.input.bg
+      _su127
+    else
+      s.menu
+  mut bs = _ifv128
+  c.fill bar " " bs
+  mut mode = dv.map_or Mode.Source (fn (d) = d.mode)
+  mut pw = dv.is_none_or (fn (d:DocView) = d.preview_wrap)
+  mut light = dv.is_some_and (fn (d:DocView) = d.light)
+  mut all_open = (dv.and_then (fn (d:DocView) = d.tree)).is_some_and (fn (t:StructView) = t.all_open)
+  for _for129 in buttons w mode pw light all_open
+    mut r = _for129.0
+    mut label = _for129.2
+    mut on = (label.starts_with "(•)") or (label.starts_with "[X]")
+    _ifv138 = do
+      if (on and true)
+        mut _su134 = bs
+        _base135 = bs.attrs
+        mut _su136 = _base135
+        _su136.bold = true
+        _su134.attrs = _su136
+        _su134
+      else
+        mut _su137 = bs
+        _su137.fg = s.menu_disabled.fg
+        _su137
+    mut st = _ifv138
+    c.r_print r.x r.y label st
+  mut body = Workbench.doc_body w
+  _le139 = dv
+  if _le139.is_none
+    return false
+  mut dv = (_le139.unwrap)
+  _m140 = dv.mode
+  match _m140
+    Mode.Source ->
+      false
+    Mode.Tree ->
+      _m141 = dv.tree
+      match _m141
+        Some(t) ->
+          mut t = t
+          t.draw c body theme focused
+        None ->
+          c.fill body " " s.editor
+          c.r_print (body.x + 1) body.y "Reading…" s.editor
+      true
+    Mode.Preview ->
+      if dv.light
+        mut t = theme
+        mut sc = t.scheme
+        sc.help = Style.new BLACK WHITE
+        sc.help_heading = Style.new BLUE WHITE
+        sc.help_link = Style.new MAGENTA WHITE
+        sc.help_mark = Style.new RED WHITE
+        sc.help_code = Style.new GREEN WHITE
+        sc.help_key = Style.new WHITE BLUE
+        dv.alt.draw c body t focused false
+      else
+        dv.alt.draw c body theme focused false
+      dv.alt.draw_scrollbars c w.win.rect theme
+      true
+
+## An entry's bytes to delete: the entry (key and value) and one comma
+## (after it, else before it), whole lines when it's alone on its line.
+def json_entry_range text:String start:i64 r_end:i64 -> (i64, i64)
+  mut b = text.bytes
+  mut j = r_end
+  while true
+    mut _sc143 = (j < b.length)
+    if _sc143
+      _ms142 = b[j]
+      _sc143 = ((_ms142 == 32) or (_ms142 == 9))
+    if not (_sc143)
+      break
+    j += 1
+  _rfi144 = str_rfind text[:start] "\n"
+  mut line_start = (if _rfi144 >= 0 then Some _rfi144 else None).map_or 0 (fn (i) = i + 1)
+  mut alone_before = text[line_start:start].trim.is_empty
+  if (j < b.length) and (b[j] == 44)
+    mut k = j + 1
+    while true
+      mut _sc146 = (k < b.length)
+      if _sc146
+        _ms145 = b[k]
+        _sc146 = ((_ms145 == 32) or (_ms145 == 9))
+      if not (_sc146)
+        break
+      k += 1
+    if (alone_before and (k < b.length)) and (b[k] == 10)
+      return (line_start, k + 1)
+    return (start, k)
+  mut i = start
+  while true
+    mut _sc148 = (i > 0)
+    if _sc148
+      _asc147 = b[i - 1]
+      _sc148 = ((_asc147 == 32) or (_asc147 == 9) or (_asc147 == 10) or (_asc147 == 13) or (_asc147 == 12))
+    if not (_sc148)
+      break
+    i -= 1
+  if (i > 0) and (b[i - 1] == 44)
+    return (i - 1, r_end)
+  (start, r_end)
+
+## The indentation of the line a byte is on.
+def indent_at text:String at:i64 -> String
+  _rfi149 = str_rfind text[:at] "\n"
+  mut ls = (if _rfi149 >= 0 then Some _rfi149 else None).map_or 0 (fn (i) = i + 1)
+  (_ben_utf8_chars text[ls:]).take_while (fn (c) = (c == " ") or (c == "\t"))
+
+## Where and what to insert for a new entry after the one at start..end.
+def json_insert_after text:String start:i64 r_end:i64 entry:String -> (i64, String)
+  mut _sc151 = (not (text[start:r_end].contains "\n"))
+  if _sc151
+    _rfi150 = str_rfind text[:start] "\n"
+    _sc151 = ((if _rfi150 >= 0 then Some _rfi150 else None).is_some_and (fn (i) = text[i + 1:start].trim.is_empty))
+  mut one_line = _sc151
+  if (one_line and true)
+    (r_end, ",\n${indent_at text start}$entry")
+  else
+    (r_end, ", $entry")
+
+## Where and what to insert for a new last entry inside the container at
+## start..end ({...} or [...]).
+def json_insert_inside text:String start:i64 r_end:i64 entry:String -> (i64, String)
+  mut close = r_end - 1
+  mut inner = text[start + 1:close]
+  mut outer_indent = indent_at text start
+  if inner.trim.is_empty
+    return (start + 1, "\n$outer_indent  $entry\n$outer_indent")
+  mut b = text.bytes
+  mut i = close
+  while true
+    mut _sc153 = (i > (start + 1))
+    if _sc153
+      _asc152 = b[i - 1]
+      _sc153 = ((_asc152 == 32) or (_asc152 == 9) or (_asc152 == 10) or (_asc152 == 13) or (_asc152 == 12))
+    if not (_sc153)
+      break
+    i -= 1
+  mut had_comma = (i > (start + 1)) and (b[i - 1] == 44)
+  mut multi = inner.contains "\n"
+  _ifv155 = do
+    if (multi and true)
+      _call154 = (((str_lines inner).skip 1).find (fn (l) = not l.trim.is_empty)).map fn (l)
+        ((_ben_utf8_chars l).take_while (fn (c) = (c == " ") or (c == "\t"))).string.join ""
+      _call154 ?? "$outer_indent  "
+    else
+      ""
+  mut child_indent = _ifv155
+  mut sep = if (had_comma) == true then "" else ","
+  if (multi and true)
+    (i, "$sep\n$child_indent$entry")
+  else
+    (i, "$sep $entry")
+

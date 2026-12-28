@@ -1,0 +1,363 @@
+## Native QML bridge for Turbine: `CellView` (retained BenUI custom item backed
+## by `bridge.ben` + `turbine.workbench` + Vulkan batched VGA cell rendering).
+import bridge
+import env
+import math
+import ui
+import ui_canvas
+import ui_core
+import ui_items
+import ui_js
+import ui_scene
+import vulkan
+from turbine_ui import Surface
+
+static mut G_REGISTERED: bool = false
+static mut G_CELL_ITEM: i64 = -1
+static mut G_CELL_CID: i64 = 0
+static mut G_CID_W: i64 = 0
+static mut G_CID_H: i64 = 0
+static mut G_COLS: i64 = 0
+static mut G_ROWS: i64 = 0
+static mut G_ZOOM: f64 = 0.85
+static mut G_CELL_W_F: f64 = 7.65
+static mut G_CELL_H_F: f64 = 18.36
+static mut G_CELL_W: i64 = 8
+static mut G_CELL_H: i64 = 18
+static mut G_FONT_PX: i64 = 14
+static mut G_LAST_COL: i64 = -1
+static mut G_LAST_ROW: i64 = -1
+static mut G_INIT_CLICK_X: i64 = -1
+static mut G_INIT_CLICK_Y: i64 = -1
+static mut G_INIT_TYPE: String = ""
+static mut G_INIT_DONE: bool = false
+
+pub def set_startup_actions cx:i64 cy:i64 type_str:String -> ()
+  G_INIT_CLICK_X = cx
+  G_INIT_CLICK_Y = cy
+  G_INIT_TYPE = type_str
+  G_INIT_DONE = false
+
+def _round_i64 x:f64 -> i64 = trunc_i64 (math.floor (x + 0.5))
+
+def _cell_col lx:f64 -> i64
+  if G_CELL_W_F <= 0.0
+    return 0
+  trunc_i64 (math.floor (lx / G_CELL_W_F))
+
+def _cell_row ly:f64 -> i64
+  if G_CELL_H_F <= 0.0
+    return 0
+  trunc_i64 (math.floor (ly / G_CELL_H_F))
+
+def _qt_button btn:i64 -> i32
+  if btn == 2
+    return 2
+  if btn == 4 or btn == 3
+    return 3
+  1
+
+def _apply_zoom -> ()
+  cw_f = 9.0 * G_ZOOM
+  ch_f = 21.6 * G_ZOOM
+  G_CELL_W_F = cw_f
+  G_CELL_H_F = ch_f
+  G_CELL_W = math.max_i64 4 (_round_i64 cw_f)
+  G_CELL_H = math.max_i64 8 (_round_i64 ch_f)
+  G_FONT_PX = math.max_i64 8 (_round_i64 (14.0 * G_ZOOM / 0.85))
+  if G_CELL_ITEM >= 0 and ui_core.alive G_CELL_ITEM
+    ui_core.write_raw G_CELL_ITEM "cellWidth" (ui_js.num cw_f)
+    ui_core.write_raw G_CELL_ITEM "cellHeight" (ui_js.num ch_f)
+
+def _sync_props item:i64 -> ()
+  if item < 0 or not (ui_core.alive item)
+    return
+  t = bridge.app_title ()
+  if not t.is_empty and (ui_core.peek_str item "title") != t
+    ui_core.write_raw item "title" (ui_js.str t)
+  mj = bridge.app_menus_json ()
+  if not mj.is_empty and (ui_core.peek_str item "menusJson") != mj
+    ui_core.write_raw item "menusJson" (ui_js.str mj)
+
+def _apply_window_op -> ()
+  op = bridge.app_window_op ()
+  if op == 3
+    ui_items.request_quit ()
+
+def _after_input -> ()
+  _ = bridge.step_tick ()
+  copied = bridge.app_take_clipboard ()
+  if not copied.is_empty
+    _ = ui.clipboard_set copied
+  _apply_window_op ()
+  if bridge.check_should_quit ()
+    ui_items.request_quit ()
+  _sync_props G_CELL_ITEM
+  ui_core.mark_dirty ()
+
+def _on_pressed args:Array[ui_js.Val] -> ui_js.Val
+  if args.length > 0
+    ev = args[0]
+    lx = ui_js.to_num (ui_js.get ev "x")
+    ly = ui_js.to_num (ui_js.get ev "y")
+    btn = ui_js.to_i64 (ui_js.get ev "button")
+    mods = ui_js.to_i64 (ui_js.get ev "modifiers")
+    col = _cell_col lx
+    row = _cell_row ly
+    G_LAST_COL = col
+    G_LAST_ROW = row
+    if btn == 4 or btn == 3
+      clip = ui.clipboard_get ()
+      if not clip.is_empty
+        bridge.app_set_clipboard clip
+    bridge.app_mouse 0 (_qt_button btn) (trunc_i32 col) (trunc_i32 row) (trunc_u32 mods)
+    _after_input ()
+  ui_js.Val.Undef
+
+def _on_released args:Array[ui_js.Val] -> ui_js.Val
+  if args.length > 0
+    ev = args[0]
+    lx = ui_js.to_num (ui_js.get ev "x")
+    ly = ui_js.to_num (ui_js.get ev "y")
+    btn = ui_js.to_i64 (ui_js.get ev "button")
+    mods = ui_js.to_i64 (ui_js.get ev "modifiers")
+    col = _cell_col lx
+    row = _cell_row ly
+    G_LAST_COL = col
+    G_LAST_ROW = row
+    bridge.app_mouse 1 (_qt_button btn) (trunc_i32 col) (trunc_i32 row) (trunc_u32 mods)
+    _after_input ()
+  ui_js.Val.Undef
+
+def _on_position_changed args:Array[ui_js.Val] -> ui_js.Val
+  if args.length > 0
+    ev = args[0]
+    lx = ui_js.to_num (ui_js.get ev "x")
+    ly = ui_js.to_num (ui_js.get ev "y")
+    btns = ui_js.to_i64 (ui_js.get ev "buttons")
+    mods = ui_js.to_i64 (ui_js.get ev "modifiers")
+    col = _cell_col lx
+    row = _cell_row ly
+    if col != G_LAST_COL or row != G_LAST_ROW
+      G_LAST_COL = col
+      G_LAST_ROW = row
+      if btns != 0
+        bridge.app_mouse 2 (_qt_button btns) (trunc_i32 col) (trunc_i32 row) (trunc_u32 mods)
+      else
+        bridge.app_mouse 3 0 (trunc_i32 col) (trunc_i32 row) (trunc_u32 mods)
+      _after_input ()
+  ui_js.Val.Undef
+
+def _on_exited _args:Array[ui_js.Val] -> ui_js.Val
+  G_LAST_COL = -1
+  G_LAST_ROW = -1
+  bridge.app_mouse 3 0 -1 -1 0
+  _after_input ()
+  ui_js.Val.Undef
+
+def _init_cell_view item:i64 -> ()
+  G_CELL_ITEM = item
+  ui_core.write_raw item "acceptedButtons" (ui_js.num 7.0)
+  ui_core.write_raw item "hoverEnabled" (ui_js.bool true)
+  _apply_zoom ()
+  _sync_props item
+  _ = ui_core.connect item "pressed" _on_pressed false
+  _ = ui_core.connect item "released" _on_released false
+  _ = ui_core.connect item "positionChanged" _on_position_changed false
+  _ = ui_core.connect item "exited" _on_exited false
+
+def cv_command r:ui_js.HostReq -> ui_js.Val
+  cmd = if r.args.length > 0 then ui_js.to_str r.args[0] else ""
+  if not cmd.is_empty
+    bridge.app_command cmd
+    _after_input ()
+  ui_js.Val.Undef
+
+def _ensure_surface_size iw:i64 ih:i64 -> ()
+  mut cols = trunc_i64 (math.floor ((iw as f64) / G_CELL_W_F))
+  mut rows = trunc_i64 (math.floor ((ih as f64) / G_CELL_H_F))
+  if cols < 20
+    cols = 20
+  if rows < 8
+    rows = 8
+  if cols != G_COLS or rows != G_ROWS
+    G_COLS = cols
+    G_ROWS = rows
+    bridge.app_resize (trunc_i32 cols) (trunc_i32 rows)
+    _ = bridge.step_tick ()
+  if not G_INIT_DONE
+    G_INIT_DONE = true
+    if G_INIT_CLICK_X >= 0 and G_INIT_CLICK_Y >= 0
+      tr_off = bridge.title_rows as i64
+      cy = G_INIT_CLICK_Y - tr_off
+      if cy >= 0
+        bridge.dispatch_click (trunc_i32 G_INIT_CLICK_X) (trunc_i32 cy)
+    if not G_INIT_TYPE.is_empty
+      bridge.dispatch_type_str G_INIT_TYPE
+    if G_INIT_CLICK_X >= 0 or not G_INIT_TYPE.is_empty
+      _ = bridge.step_tick ()
+
+def _paint_surface cid:i64 surf:Surface ox:i64 oy:i64 win_w:i64 win_h:i64 cell_w:i64 cell_h:i64 -> ()
+  vulkan.batch_fill_rect cid ox oy win_w win_h 0 0 0 0 255
+  cols = surf.w as i64
+  rows = surf.h as i64
+  mut y: i64 = 0
+  while y < rows
+    y0 = _round_i64 ((y as f64) * G_CELL_H_F)
+    y1 = _round_i64 (((y + 1) as f64) * G_CELL_H_F)
+    py = oy + y0
+    mut rh_px = y1 - y0
+    if (y + 1) == rows and (y0 + rh_px) < win_h
+      rh_px = win_h - y0
+    mut x: i64 = 0
+    while x < cols
+      c0 = surf.cell_at (y * cols + x)
+      mut bg = c0.style.bg
+      if c0.style.attrs.reverse
+        bg = c0.style.fg
+      br = bg.0 as i64
+      bg_g = bg.1 as i64
+      bb = bg.2 as i64
+      mut run: i64 = 1
+      while (x + run) < cols
+        cn = surf.cell_at (y * cols + x + run)
+        mut nbg = cn.style.bg
+        if cn.style.attrs.reverse
+          nbg = cn.style.fg
+        if (nbg.0 as i64) != br or (nbg.1 as i64) != bg_g or (nbg.2 as i64) != bb
+          break
+        run = run + 1
+      x0 = _round_i64 ((x as f64) * G_CELL_W_F)
+      x1 = _round_i64 (((x + run) as f64) * G_CELL_W_F)
+      mut rw_px = x1 - x0
+      if (x + run) == cols and (x0 + rw_px) < win_w
+        rw_px = win_w - x0
+      vulkan.batch_fill_rect cid (ox + x0) py rw_px rh_px 0 br bg_g bb 255
+      x = x + run
+    mut tx: i64 = 0
+    while tx < cols
+      c0 = surf.cell_at (y * cols + tx)
+      if c0.text.is_empty or c0.text == " "
+        tx = tx + 1
+        continue
+      mut fg = c0.style.fg
+      if c0.style.attrs.reverse
+        fg = c0.style.bg
+      fr = fg.0 as i64
+      fg_g = fg.1 as i64
+      fb = fg.2 as i64
+      tx0 = _round_i64 ((tx as f64) * G_CELL_W_F)
+      if c0.text == "\u{10FF00}" or c0.text == "\u{10FF01}" or c0.text == "\u{10FF02}" or c0.text == "\u{10FF03}"
+        sx = ox + tx0 + (cell_w - 4)
+        vulkan.batch_fill_rect cid sx py 3 rh_px 1 fr fg_g fb 220
+        tx = tx + 1
+        continue
+      if c0.text == "\u{10FF04}" or c0.text == "\u{10FF05}" or c0.text == "\u{10FF06}" or c0.text == "\u{10FF07}"
+        sy = py + (rh_px - 5)
+        vulkan.batch_fill_rect cid (ox + tx0) sy cell_w 3 1 fr fg_g fb 220
+        tx = tx + 1
+        continue
+      bold = c0.style.attrs.bold
+      mut txt = c0.text
+      mut run: i64 = 1
+      while (tx + run) < cols and run < 2
+        cn = surf.cell_at (y * cols + tx + run)
+        if cn.text.is_empty
+          break
+        if cn.text == "\u{10FF00}" or cn.text == "\u{10FF01}" or cn.text == "\u{10FF02}" or cn.text == "\u{10FF03}" or cn.text == "\u{10FF04}" or cn.text == "\u{10FF05}" or cn.text == "\u{10FF06}" or cn.text == "\u{10FF07}"
+          break
+        mut nfg = cn.style.fg
+        if cn.style.attrs.reverse
+          nfg = cn.style.bg
+        if (nfg.0 as i64) != fr or (nfg.1 as i64) != fg_g or (nfg.2 as i64) != fb or cn.style.attrs.bold != bold
+          break
+        txt = txt + cn.text
+        run = run + 1
+      vulkan.batch_draw_text_grid cid (ox + tx0) py txt G_FONT_PX 135 cell_w false fr fg_g fb 255 true
+      tx = tx + run
+    y = y + 1
+  cur_opt = surf.get_cursor
+  if cur_opt.is_some
+    cur = cur_opt.unwrap.0
+    cx = ox + _round_i64 ((cur.x as f64) * G_CELL_W_F)
+    cy = oy + _round_i64 ((cur.y as f64) * G_CELL_H_F)
+    vulkan.batch_fill_rect cid cx (cy + cell_h - 3) cell_w 3 0 255 255 85 255
+
+def paint_cell_view item:i64 cid:i64 sx:f64 sy:f64 w:f64 h:f64 -> ()
+  iw = _round_i64 w
+  ih = _round_i64 h
+  if iw <= 0 or ih <= 0
+    return
+  G_CELL_ITEM = item
+  _ensure_surface_size iw ih
+  surf = bridge.current_surface ()
+  ix = _round_i64 sx
+  iy = _round_i64 sy
+  _paint_surface cid surf ix iy iw ih G_CELL_W G_CELL_H
+
+def key_cell_view _item:i64 key:i64 mods:i64 text:String -> bool
+  ctrl = (mods & 0x04000000) != 0
+  alt = (mods & 0x08000000) != 0
+  meta = (mods & 0x10000000) != 0
+  shift = (mods & 0x02000000) != 0
+  if ctrl and not alt and not meta
+    if key == 61 or key == 43 or key == 45 or key == 95 or (key == 48 and not shift)
+      if key == 48
+        G_ZOOM = 0.85
+      elif key == 45 or key == 95
+        G_ZOOM = math.max_f64 0.5 (G_ZOOM / 1.1)
+      else
+        G_ZOOM = math.min_f64 3.0 (G_ZOOM * 1.1)
+      _apply_zoom ()
+      G_COLS = 0
+      G_ROWS = 0
+      ui_core.mark_dirty ()
+      return true
+  if ctrl or (key == 0x01000006 and shift)
+    clip = ui.clipboard_get ()
+    if not clip.is_empty
+      bridge.app_set_clipboard clip
+  used = bridge.app_key (trunc_i32 key) (trunc_u32 mods) text
+  if used
+    _after_input ()
+  used
+
+def wheel_cell_view _item:i64 lx:f64 ly:f64 dy:f64 -> bool
+  col = _cell_col lx
+  row = _cell_row ly
+  if dy > 0.0
+    bridge.app_mouse 4 0 (trunc_i32 col) (trunc_i32 row) 0
+    _after_input ()
+  elif dy < 0.0
+    bridge.app_mouse 5 0 (trunc_i32 col) (trunc_i32 row) 0
+    _after_input ()
+  true
+
+pub def pump -> ()
+  next = bridge.step_tick ()
+  if next < 0 or bridge.check_should_quit ()
+    ui_items.request_quit ()
+    return
+  copied = bridge.app_take_clipboard ()
+  if not copied.is_empty
+    _ = ui.clipboard_set copied
+  _apply_window_op ()
+  _sync_props G_CELL_ITEM
+  if bridge.app_dirty ()
+    ui_core.mark_dirty ()
+
+pub def register_turbine -> ()
+  if G_REGISTERED
+    return
+  G_REGISTERED = true
+  ui_core.register_type "CellView" "MouseArea" true [
+    ui_core.prop "title" "string" (ui_js.str "Turbine"),
+    ui_core.prop "menusJson" "string" (ui_js.str "[]"),
+    ui_core.prop "cellWidth" "real" (ui_js.num 7.65),
+    ui_core.prop "cellHeight" "real" (ui_js.num 18.36)
+  ]
+  ui_core.type_init "CellView" _init_cell_view
+  ui_core.native_method "CellView" "command" cv_command
+  ui_scene.register_painter "CellView" paint_cell_view
+  ui_scene.register_key_handler "CellView" key_cell_view
+  ui_scene.register_wheel_handler "CellView" wheel_cell_view

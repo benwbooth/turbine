@@ -1,0 +1,75 @@
+## Auto-ported from chat_box.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import fs
+import path
+import views
+import turbine_host.app_fs
+import palette
+from turbine_text.unicode import str_width
+from turbine_ui.event import Key
+from turbine_ui.event import KeyEvent
+from turbine_ui.theme import Style
+from turbine_ui.theme import Theme
+from turbine_ui import Canvas
+from turbine_ui import CursorShape
+from turbine_ui import Point
+from turbine_ui import Rect
+from turbine_ui.event import Mods
+import turbine.chat_box
+
+@test
+def test_rows_wrap_and_break -> ()
+  mut b = ChatBox.default_val
+  b.insert "hello world\nsecond"
+  assert_eq (b.rows 6).length 3
+  mut b2 = ChatBox.default_val
+  b2.insert "one two three four"
+  mut r: Array[String] = (b2.rows 9).map (fn (_cp0) = b2.text[_cp0.0:_cp0.1])
+  assert_eq r ["one two ", "three ", "four"]
+  assert_eq (b.height 80) 2
+  b.insert ("\nx".string.repeat 20)
+  assert_eq (b.height 80) MAX_ROWS
+
+test "rows_wrap_and_break"
+  test_rows_wrap_and_break
+
+@test
+def test_up_down_and_home_end_by_row -> ()
+  mut b = ChatBox.default_val
+  b.insert "abc\ndefgh"
+  b.key (KeyEvent.plain Key.Up) 40
+  assert_eq b.cursor 3
+  b.key (KeyEvent.plain Key.Home) 40
+  assert_eq b.cursor 0
+  b.key (KeyEvent.plain Key.Down) 40
+  assert_eq b.cursor 4
+  b.key (KeyEvent.plain Key.End) 40
+  assert_eq b.cursor b.text.length
+
+test "up_down_and_home_end_by_row"
+  test_up_down_and_home_end_by_row
+
+@test
+def test_mentions -> ()
+  mut b = ChatBox.default_val
+  b.insert "look at @mai"
+  assert_eq b.mention (Some (8, "mai"))
+  b.finish_mention "src/main.rs"
+  assert_eq b.text "look at @src/main.rs "
+  assert b.mention.is_none
+  b.insert "me@home"
+  assert b.mention.is_none
+  mut files = [(Path "/p/src/main.rs", false), (Path "/p/src", true)]
+  mut s = suggestions "pro" files (Path "/p")
+  assert_eq s[0].2 (Attach.Special "problems")
+  mut s = suggestions "main" files (Path "/p")
+  assert_eq s[0].2 (Attach.File (Path "/p/src/main.rs"))
+  assert_eq ((Attach.Folder (Path "/p/src")).label (Path "/p")) "src/"
+  mut b = ChatBox.default_val
+  b.attach (Attach.Special "file")
+  b.key (KeyEvent.new Key.Backspace Mods.NONE) 40
+  assert b.attached.is_empty
+
+test "mentions"
+  test_mentions
+

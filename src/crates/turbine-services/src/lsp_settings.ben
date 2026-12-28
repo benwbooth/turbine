@@ -1,0 +1,201 @@
+## Auto-ported from lsp_settings.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import json
+import fs
+import env
+import path
+import process
+import log
+from turbine_text.compat import _ben_fmt_hex, _ben_trim_end_matches, _ben_trim_start_matches
+
+## The server's program in a command line (`nix shell … -c gopls` → gopls).
+pub def program argv:Array[String] -> String
+  _ifv0 = do
+    if (argv.first) == (Some "nix")
+      (argv.position (fn (a) = a == "-c")).map_or 0 (fn (i) = i + 1)
+    else
+      0
+  mut at = _ifv0
+  _call2 = (argv.get at).map fn (a:String)
+    _opt1 = (Path a).file_name
+    _opt1 ?? a
+  _call2 ?? ""
+
+## Top-level directories to exclude from rust-analyzer's VFS/watcher (e.g. `.benix-test`,
+## `.direnv`, `node_modules`, plus any ignored directories in `root/.gitignore`).
+def rust_exclude_dirs root:Path -> Array[String]
+  mut dirs: Array[String] = ([".git", ".direnv", ".benix-test", "node_modules", "result"])
+  if let Ok(_ifb3) = fs.read_text (root.join ".gitignore")
+    mut gi = _ifb3
+    for raw in str_lines gi
+      mut line = raw.trim
+      if ((line.is_empty or (line.starts_with "#")) or (line.starts_with "!")) or (line.contains "*")
+        continue
+      mut rel = _ben_trim_end_matches (_ben_trim_start_matches line "/") "/"
+      if ((not rel.is_empty) and (root.join rel).is_dir) and (not (dirs.any (fn (d:String) = d == rel)))
+        dirs.push rel
+  dirs
+
+## Settings for a server, by its program, for the project at `root`.
+pub def for_server program:String root:Path -> (json.Json, json.Json)
+  match program
+    "rust-analyzer" ->
+      mut exclude = rust_exclude_dirs root
+      mut ra = Dict { "check": Dict { "command": "clippy" }, "cargo": Dict { "buildScripts": Dict { "enable": true } }, "procMacro": Dict { "enable": true }, "files": Dict { "excludeDirs": exclude }, "inlayHints": Dict { "parameterHints": Dict { "enable": true }, "typeHints": Dict { "enable": true }, "chainingHints": Dict { "enable": true }, "closingBraceHints": Dict { "enable": true, "minLines": 25 }, "lifetimeElisionHints": Dict { "enable": "skip_trivial" } }, "completion": Dict { "callable": Dict { "snippets": "none" } }, "lens": Dict { "enable": true } }
+      (ra, Dict { "rust-analyzer": ra })
+    "gopls" ->
+      mut g = Dict { "hints": Dict { "assignVariableTypes": true, "compositeLiteralFields": true, "compositeLiteralTypes": true, "constantValues": true, "functionTypeParameters": true, "parameterNames": true, "rangeVariableTypes": true }, "staticcheck": true, "semanticTokens": true, "usePlaceholders": false, "analyses": Dict { "unusedparams": true, "unusedvariable": true, "unusedwrite": true, "nilness": true, "shadow": false } }
+      (g, Dict { "gopls": g })
+    "basedpyright-langserver" ->
+      mut analysis = Dict { "typeCheckingMode": "standard", "autoSearchPaths": true, "useLibraryCodeForTypes": true, "autoImportCompletions": true, "diagnosticMode": "openFilesOnly", "inlayHints": Dict { "variableTypes": true, "callArgumentNames": true, "functionReturnTypes": true, "genericTypes": false } }
+      mut python = Dict { "analysis": analysis }
+      if (root.join ".venv").is_dir
+        python["venvPath"] = root
+        python["venv"] = ".venv"
+      (json.null_val, Dict { "basedpyright": Dict { "analysis": analysis }, "python": python })
+    "pyright-langserver" ->
+      mut analysis = Dict { "typeCheckingMode": "standard", "autoSearchPaths": true, "useLibraryCodeForTypes": true, "autoImportCompletions": true, "diagnosticMode": "openFilesOnly", "inlayHints": Dict { "variableTypes": true, "callArgumentNames": true, "functionReturnTypes": true, "genericTypes": false } }
+      mut python = Dict { "analysis": analysis }
+      if (root.join ".venv").is_dir
+        python["venvPath"] = root
+        python["venv"] = ".venv"
+      (json.null_val, Dict { "basedpyright": Dict { "analysis": analysis }, "python": python })
+    "pylsp" ->
+      (json.null_val, Dict { "pylsp": Dict { "plugins": Dict { "ruff": Dict { "enabled": true }, "pycodestyle": Dict { "enabled": false }, "pyflakes": Dict { "enabled": false } } } })
+    "typescript-language-server" ->
+      mut hints = Dict { "includeInlayParameterNameHints": "all", "includeInlayParameterNameHintsWhenArgumentMatchesName": false, "includeInlayFunctionParameterTypeHints": true, "includeInlayVariableTypeHints": true, "includeInlayVariableTypeHintsWhenTypeMatchesName": false, "includeInlayPropertyDeclarationTypeHints": true, "includeInlayFunctionLikeReturnTypeHints": true, "includeInlayEnumMemberValueHints": true }
+      mut prefs = hints
+      prefs["importModuleSpecifierPreference"] = "shortest"
+      prefs["quotePreference"] = "auto"
+      (Dict { "preferences": prefs, "hostInfo": "turbine" }, Dict { "typescript": Dict { "inlayHints": hints, "format": Dict { "enable": true } }, "javascript": Dict { "inlayHints": hints, "format": Dict { "enable": true } } })
+    "lua-language-server" ->
+      (json.null_val, Dict { "Lua": Dict { "hint": Dict { "enable": true, "setType": true, "paramName": "All", "arrayIndex": "Disable" }, "completion": Dict { "callSnippet": "Disable" }, "workspace": Dict { "checkThirdParty": false }, "telemetry": Dict { "enable": false }, "format": Dict { "enable": true } } })
+    "yaml-language-server" ->
+      (json.null_val, Dict { "yaml": Dict { "schemaStore": Dict { "enable": true, "url": "https://www.schemastore.org/api/json/catalog.json" }, "validate": true, "hover": true, "completion": true, "format": Dict { "enable": true }, "keyOrdering": false }, "redhat": Dict { "telemetry": Dict { "enabled": false } } })
+    "vscode-json-language-server" ->
+      mut schemas = [(["package.json"][:], "https://json.schemastore.org/package.json"), (["tsconfig.json", "tsconfig.*.json", "jsconfig.json"][:], "https://json.schemastore.org/tsconfig.json"), ([".eslintrc", ".eslintrc.json"][:], "https://json.schemastore.org/eslintrc.json"), ([".prettierrc", ".prettierrc.json"][:], "https://json.schemastore.org/prettierrc.json"), ([".babelrc", "babel.config.json"][:], "https://json.schemastore.org/babelrc.json"), (["deno.json", "deno.jsonc"][:], "https://deno.land/x/deno/cli/schemas/config-file.v1.json"), (["composer.json"][:], "https://getcomposer.org/schema.json"), (["renovate.json", ".renovaterc.json"][:], "https://docs.renovatebot.com/renovate-schema.json"), ([".vscode/launch.json", ".turbine/launch.json"][:], "https://raw.githubusercontent.com/microsoft/vscode-js-debug/main/src/build/schema.json"), (["*.schema.json"][:], "https://json-schema.org/draft/2020-12/schema")]
+      mut list: Array[json.Json] = schemas.map (fn (_cp0) = Dict { "fileMatch": _cp0.0, "url": _cp0.1 })
+      (Dict { "provideFormatter": true, "handledSchemaProtocols": ["file", "http", "https"] }, Dict { "json": Dict { "validate": Dict { "enable": true }, "format": Dict { "enable": true }, "schemas": list }, "http": Dict { "proxyStrictSSL": true } })
+    "vscode-json-languageserver" ->
+      mut schemas = [(["package.json"][:], "https://json.schemastore.org/package.json"), (["tsconfig.json", "tsconfig.*.json", "jsconfig.json"][:], "https://json.schemastore.org/tsconfig.json"), ([".eslintrc", ".eslintrc.json"][:], "https://json.schemastore.org/eslintrc.json"), ([".prettierrc", ".prettierrc.json"][:], "https://json.schemastore.org/prettierrc.json"), ([".babelrc", "babel.config.json"][:], "https://json.schemastore.org/babelrc.json"), (["deno.json", "deno.jsonc"][:], "https://deno.land/x/deno/cli/schemas/config-file.v1.json"), (["composer.json"][:], "https://getcomposer.org/schema.json"), (["renovate.json", ".renovaterc.json"][:], "https://docs.renovatebot.com/renovate-schema.json"), ([".vscode/launch.json", ".turbine/launch.json"][:], "https://raw.githubusercontent.com/microsoft/vscode-js-debug/main/src/build/schema.json"), (["*.schema.json"][:], "https://json-schema.org/draft/2020-12/schema")]
+      mut list: Array[json.Json] = schemas.map (fn (_cp0) = Dict { "fileMatch": _cp0.0, "url": _cp0.1 })
+      (Dict { "provideFormatter": true, "handledSchemaProtocols": ["file", "http", "https"] }, Dict { "json": Dict { "validate": Dict { "enable": true }, "format": Dict { "enable": true }, "schemas": list }, "http": Dict { "proxyStrictSSL": true } })
+    "vscode-html-language-server" ->
+      (Dict { "provideFormatter": true, "embeddedLanguages": Dict { "css": true, "javascript": true } }, Dict { "html": Dict { "format": Dict { "enable": true }, "hover": Dict { "documentation": true, "references": true }, "validate": Dict { "scripts": true, "styles": true } } })
+    "vscode-css-language-server" ->
+      mut c = Dict { "validate": true, "completion": Dict { "completePropertyWithSemicolon": true }, "hover": Dict { "documentation": true, "references": true } }
+      (Dict { "provideFormatter": true }, Dict { "css": c, "scss": c, "less": c })
+    "taplo" ->
+      (Dict { "configurationSection": "evenBetterToml" }, Dict { "evenBetterToml": Dict { "schema": Dict { "enabled": true, "catalogs": ["https://www.schemastore.org/api/json/catalog.json"] }, "formatter": Dict { "alignEntries": false } } })
+    "nixd" ->
+      mut options = Dict {}
+      if (Path "/etc/nixos/flake.nix").exists
+        mut host = ((fs.read_text "/etc/hostname").map (fn (h) = h.trim)) ?? ""
+        if not host.is_empty
+          options["nixos"] = Dict { "expr": "(builtins.getFlake \"/etc/nixos\").nixosConfigurations.\"$host\".options" }
+      mut flake = (root.join "flake.nix").exists
+      mut nixpkgs = if (flake) == true then "import (builtins.getFlake \"nixpkgs\") { }" else "import <nixpkgs> { }"
+      (json.null_val, Dict { "nixd": Dict { "formatting": Dict { "command": ["nixfmt"] }, "nixpkgs": Dict { "expr": nixpkgs }, "options": options } })
+    "nil" ->
+      (json.null_val, Dict { "nil": Dict { "formatting": Dict { "command": ["nixfmt"] }, "nix": Dict { "flake": Dict { "autoArchive": false, "autoEvalInputs": false } } } })
+    "zls" ->
+      mut z = Dict { "enable_inlay_hints": true, "inlay_hints_show_parameter_name": true, "inlay_hints_show_builtin": true, "warn_style": true, "enable_build_on_save": true, "enable_snippets": false }
+      (z, Dict { "zls": z })
+    "haskell-language-server-wrapper" ->
+      (json.null_val, Dict { "haskell": Dict { "formattingProvider": "ormolu", "plugin": Dict { "hlint": Dict { "globalOn": true }, "stan": Dict { "globalOn": false } } } })
+    "haskell-language-server" ->
+      (json.null_val, Dict { "haskell": Dict { "formattingProvider": "ormolu", "plugin": Dict { "hlint": Dict { "globalOn": true }, "stan": Dict { "globalOn": false } } } })
+    "ocamllsp" ->
+      mut o = Dict { "extendedHover": Dict { "enable": true }, "inlayHints": Dict { "hintPatternVariables": true, "hintLetBindings": true }, "codelens": Dict { "enable": false } }
+      (o, Dict { "ocamllsp": o })
+    "elixir-ls" ->
+      (json.null_val, Dict { "elixirLS": Dict { "dialyzerEnabled": true, "fetchDeps": false, "suggestSpecs": true, "signatureAfterComplete": true } })
+    "jdtls" ->
+      mut java = Dict { "inlayHints": Dict { "parameterNames": Dict { "enabled": "all" } }, "signatureHelp": Dict { "enabled": true }, "contentProvider": Dict { "preferred": "fernflower" }, "format": Dict { "enabled": true }, "references": Dict { "includeDecompiledSources": true }, "implementationsCodeLens": Dict { "enabled": false }, "referencesCodeLens": Dict { "enabled": false } }
+      (Dict { "settings": Dict { "java": java } }, Dict { "java": java })
+    "kotlin-language-server" ->
+      (json.null_val, Dict { "kotlin": Dict { "inlayHints": Dict { "typeHints": true, "parameterHints": true, "chainedHints": true }, "linting": Dict { "debounceTime": 250 } } })
+    "dart" ->
+      (Dict { "closingLabels": false, "outline": false, "flutterOutline": false }, Dict { "dart": Dict { "completeFunctionCalls": false, "showTodos": true, "enableSnippets": false } })
+    "tinymist" ->
+      mut t = Dict { "exportPdf": "onSave", "formatterMode": "typstyle", "semanticTokens": "enable" }
+      (t, Dict { "tinymist": t })
+    "texlab" ->
+      (json.null_val, Dict { "texlab": Dict { "build": Dict { "onSave": false }, "chktex": Dict { "onEdit": true, "onOpenAndSave": true }, "latexFormatter": "latexindent" } })
+    "fsautocomplete" ->
+      (Dict { "AutomaticWorkspaceInit": true }, Dict { "FSharp": Dict { "inlayHints": Dict { "enabled": true, "typeAnnotations": true, "parameterNames": true }, "linter": true, "unusedOpensAnalyzer": true, "unusedDeclarationsAnalyzer": true, "simplifyNameAnalyzer": true } })
+    "metals" ->
+      (Dict { "isHttpEnabled": false, "statusBarProvider": "off", "inputBoxProvider": false, "quickPickProvider": false }, Dict { "metals": Dict { "inlayHints": Dict { "inferredTypes": Dict { "enable": true }, "implicitArguments": Dict { "enable": true }, "implicitConversions": Dict { "enable": true }, "typeParameters": Dict { "enable": true }, "hintsInPatternMatch": Dict { "enable": true } } } })
+    "solargraph" ->
+      (json.null_val, Dict { "solargraph": Dict { "diagnostics": true, "formatting": true, "completion": true, "hover": true } })
+    "ols" ->
+      (Dict { "enable_inlay_hints": true, "enable_semantic_tokens": true, "enable_document_symbols": true, "enable_hover": true, "enable_snippets": false }, json.null_val)
+    "intelephense" ->
+      (json.null_val, Dict { "intelephense": Dict { "files": Dict { "maxSize": 5000000 }, "format": Dict { "enable": true }, "telemetry": Dict { "enabled": false } } })
+    "phpactor" ->
+      (Dict { "language_server_phpstan.enabled": false, "language_server_psalm.enabled": false }, json.null_val)
+    "csharp-ls" ->
+      (json.null_val, Dict { "csharp": Dict { "solution": json.null_val } })
+    "lemminx" ->
+      (json.null_val, Dict { "xml": Dict { "format": Dict { "enabled": true, "splitAttributes": false }, "validation": Dict { "enabled": true, "schema": Dict { "enabled": "always" } }, "completion": Dict { "autoCloseTags": true } } })
+    "elp" ->
+      (json.null_val, Dict { "elp": Dict { "inlayHints": Dict { "parameterHints": Dict { "enable": true } }, "highlightDynamic": Dict { "enable": true } } })
+    "clojure-lsp" ->
+      (Dict { "semantic-tokens?": true }, json.null_val)
+    "bash-language-server" ->
+      (json.null_val, Dict { "bashIde": Dict { "shellcheckPath": "shellcheck", "includeAllWorkspaceSymbols": true } })
+    "serve-d" ->
+      (json.null_val, Dict { "d": Dict { "enableFormatting": true, "enableLinting": true, "enableAutoComplete": true } })
+    "nimlangserver" ->
+      (json.null_val, Dict { "nim": Dict { "inlayHints": Dict { "typeHints": Dict { "enable": true }, "exceptionHints": Dict { "enable": true }, "parameterHints": Dict { "enable": true } } } })
+    "svelteserver" ->
+      (Dict { "configuration": Dict { "svelte": Dict { "plugin": Dict { "svelte": Dict { "format": Dict { "enable": true } } } } } }, json.null_val)
+    "helm_ls" ->
+      (json.null_val, Dict { "helm-ls": Dict { "yamlls": Dict { "enabled": true, "path": "yaml-language-server" } } })
+    _ ->
+      (json.null_val, json.null_val)
+
+## The settings `workspace/configuration` asks for: a section ("gopls",
+## "yaml.format"…) of them, or all of them.
+pub def section settings:json.Json section:Option[String] -> json.Json
+  _le4 = section.filter (fn (s:String) = not s.is_empty)
+  if _le4.is_none
+    return settings
+  mut s = (_le4.unwrap)
+  mut v = settings
+  for part in s.split "."
+    _m5 = v.get_opt part
+    match _m5
+      Some(x) ->
+        mut x = x
+        v = x
+      None ->
+        return json.null_val
+  v
+
+## `{data}` in a server's command: a folder of its own for this project
+## (jdtls's workspace), in Turbine's cache.
+pub def fill_data argv:Array[String] root:Path -> Array[String]
+  _opt6 = (env.get "XDG_CACHE_HOME").map (fn (_p) = Path _p)
+  mut base = _opt6 ?? ((Path ((env.var "HOME") ?? "")).join ".cache")
+  fill_data_in argv root base
+
+def _fnv1a_hex s:String -> String
+  mut h: u64 = 14695981039346656037
+  mut i: i64 = 0
+  while i < s.length
+    h = (h ^ ((str_byte_at s i) as u64)) * 1099511628211
+    i += 1
+  _ben_fmt_hex (trunc_i64 h) 16 false
+
+def fill_data_in argv:Array[String] root:Path base:Path -> Array[String]
+  if not (argv.any (fn (a:String) = a.contains "{data}"))
+    return argv.to_vec
+  mut name = (root.file_name) ?? ""
+  mut dir = ((base.join "turbine").join (program argv)).join "$name-${_fnv1a_hex root.display}"
+  fs.mkdir_p dir.raw
+  _call7 = argv.map fn (a_in:String)
+    mut a = a_in
+    a.replace "{data}" "${dir.display}"
+  _call7
+

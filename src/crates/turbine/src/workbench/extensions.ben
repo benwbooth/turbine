@@ -1,0 +1,269 @@
+## Auto-ported from extensions.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import env
+import path
+from turbine_ext import Answer
+from turbine_ext import ExtHost
+from turbine_ext import Request
+from turbine_ui.event import Event, Key, KeyEvent, ModKey, Mods, MouseEvent
+
+@derive(Default)
+pub struct ExtState
+  host: Option[ExtHost]
+  ## Extensions' key bindings: (chord, command to run).
+  keys: Array[(KeyEvent, String)]
+
+impl ExtState
+  pub def default -> ExtState
+    ExtState
+      host: None
+      keys: []
+  pub def default_val -> ExtState = ExtState.default
+
+## Where Turbine looks for extensions: `TURBINE_EXTENSIONS` (folders
+## separated by ':'), else $XDG_DATA_HOME/turbine/extensions.
+pub def extension_dirs -> Array[Path]
+  if let Some(_ifb0) = env.get "TURBINE_EXTENSIONS"
+    mut v = _ifb0
+    return env.split_paths v
+  _call1 = ((env.get "XDG_DATA_HOME").map (fn (_p) = Path _p)).or_else fn ()
+    (env.get "HOME").map (fn (h) = (Path h).join ".local/share")
+  mut data = _call1
+  (data.map (fn (d) = [d.join "turbine/extensions"])) ?? []
+
+impl Workbench
+  ## Load the extensions in these folders (on their own thread).
+  pub def start_extensions inout self dirs:Array[Path] -> ()
+    self.exts.host = Some (ExtHost.start dirs)
+
+  ## The installed extensions (for the Extensions view).
+  pub def extension_list self -> Array[turbine_ext.ExtInfo]
+    (self.exts.host.map (fn (h) = h.list)) ?? []
+
+  ## Answer what the extensions asked since the last look.
+  pub def ext_poll inout self -> ()
+    _mv3 = do
+      _m2 = self.exts.host
+      match _m2
+        Some(h) ->
+          mut h = h
+          h.poll
+        None -> return ()
+    mut calls = _mv3
+    for call in calls
+      mut ext = call.ext
+      _mv31 = do
+        _ms4 = call.request
+        mut _mf5 = false
+        mut _mres6 = None
+        if not _mf5
+          match _ms4
+            Request.Log(m) ->
+              _mf5 = true
+              if self.windows.any (fn (w) = w.special == (Some "output"))
+                self.append_output "[$ext] $m\n"
+              _mres6 = Some (Answer.None)
+            _ -> ()
+        if not _mf5
+          match _ms4
+            Request.Status(m) ->
+              _mf5 = true
+              self.say m
+              _mres6 = Some (Answer.None)
+            _ -> ()
+        if not _mf5
+          if (_ms4 == Request.ActiveDocument)
+            _mf5 = true
+            _mres6 = Some (Answer.Doc ((self.editor_index.filter (fn (i) = self.windows[i].special.is_none)).map (fn (i) = self.windows[i].win.id)))
+        if not _mf5
+          match _ms4
+            Request.DocumentText(id) ->
+              _mf5 = true
+              _mres6 = Some (Answer.Text (((self.doc_of id).map (fn (w) = "${w.ed.doc.rope}")) ?? ""))
+            _ -> ()
+        if not _mf5
+          match _ms4
+            Request.DocumentPath(id) ->
+              _mf5 = true
+              _call7 = (self.doc_of id).and_then fn (w)
+                w.ed.doc.path.map (fn (p) = "${p.display}")
+              _mres6 = Some (Answer.MaybeText _call7)
+            _ -> ()
+        if not _mf5
+          match _ms4
+            Request.DocumentLanguage(id) ->
+              _mf5 = true
+              _mres6 = Some (Answer.MaybeText ((self.doc_of id).and_then (fn (w) = w.lang)))
+            _ -> ()
+        if not _mf5
+          match _ms4
+            Request.Cursor(id) ->
+              _mf5 = true
+              mut (l, c) = ((self.doc_of id).map (fn (w) = w.ed.cursor_line_col)) ?? (0, 0)
+              _mres6 = Some (Answer.Pos (trunc_u32 l) (trunc_u32 c))
+            _ -> ()
+        if not _mf5
+          match _ms4
+            Request.Edit(doc, start, r_end, text) ->
+              _mf5 = true
+              if let Some(_ifb8) = self.windows.find (fn (w) = w.win.id == doc)
+                mut w = _ifb8
+                mut ed = w.ed
+                _ca20 = do
+                  mut ed: EditorView = ed
+                  mut _cp1: (u32, u32) = start
+                  mut l = _cp1.0
+                  mut c = _cp1.1
+                  _ss15 = ed.doc.len_lines
+                  _ss16 = 1
+                  _mn17 = trunc_i64 l
+                  _mn18 = if (_ss15 > _ss16) == true then (_ss15 - _ss16) else 0
+                  mut l = if (_mn17 < _mn18) == true then _mn17 else _mn18
+                  mut start = ed.doc.rope.line_to_char l
+                  mut len = (ed.doc.rope.line l).len_chars
+                  _mn19 = trunc_i64 c
+                  start + (if (_mn19 < len) == true then _mn19 else len)
+                _ca26 = do
+                  mut ed: EditorView = ed
+                  mut _cp1: (u32, u32) = r_end
+                  mut l = _cp1.0
+                  mut c = _cp1.1
+                  _ss21 = ed.doc.len_lines
+                  _ss22 = 1
+                  _mn23 = trunc_i64 l
+                  _mn24 = if (_ss21 > _ss22) == true then (_ss21 - _ss22) else 0
+                  mut l = if (_mn23 < _mn24) == true then _mn23 else _mn24
+                  mut start = ed.doc.rope.line_to_char l
+                  mut len = (ed.doc.rope.line l).len_chars
+                  _mn25 = trunc_i64 c
+                  start + (if (_mn25 < len) == true then _mn25 else len)
+                mut (a, b) = (_ca20, _ca26)
+                mut (a, b) = (if (a < b) == true then a else b, if (a > b) == true then a else b)
+                ed.doc.break_undo_group
+                ed.doc.replace a b text ed.cursor
+                ed.doc.break_undo_group
+                _mn27 = ed.cursor
+                _mn28 = ed.doc.rope.len_chars
+                ed.cursor = if (_mn27 < _mn28) == true then _mn27 else _mn28
+              _mres6 = Some (Answer.None)
+            _ -> ()
+        if not _mf5
+          match _ms4
+            Request.AddMenuItem(menu, label, shortcut, command) ->
+              _mf5 = true
+              self.ext_menu_item menu label (shortcut ?? "") "ext:$ext:$command"
+              _mres6 = Some (Answer.None)
+            _ -> ()
+        if not _mf5
+          match _ms4
+            Request.BindKey(chord, command, _) ->
+              _mf5 = true
+              _m29 = KeyEvent.parse chord
+              match _m29
+                Some(k) ->
+                  mut k = k
+                  self.exts.keys.push (k, "ext:$ext:$command")
+                None ->
+                  self.say "$ext: can't read the key $chord"
+              _mres6 = Some (Answer.None)
+            _ -> ()
+        if not _mf5
+          match _ms4
+            Request.RunCommand(command, _) ->
+              _mf5 = true
+              self.run_command command
+              _mres6 = Some (Answer.Result (Ok ""))
+            _ -> ()
+        if not _mf5
+          match _ms4
+            Request.Setting(key) ->
+              _mf5 = true
+              mut v = self.setting_value key
+              _mres6 = Some (Answer.MaybeText (if ((not v.is_empty)) == true then Some v else None))
+            _ -> ()
+        if not _mf5
+          match _ms4
+            Request.Finished(command, result) ->
+              _mf5 = true
+              mut _mf30 = false
+              if not _mf30
+                if (result.is_ok)
+                  mut m = (result.unwrap)
+                  if (not m.is_empty)
+                    _mf30 = true
+                    self.say m
+              if not _mf30
+                if (result.is_ok)
+                  _mf30 = true
+                  ()
+              if not _mf30
+                match result
+                  Err(e) ->
+                    if (command.is_empty)
+                      _mf30 = true
+                      self.say "Extension $ext didn't load: $e"
+                  _ -> ()
+              if not _mf30
+                match result
+                  Err(e) ->
+                    _mf30 = true
+                    self.say "$ext: $e"
+                  _ -> ()
+              _mres6 = Some (Answer.None)
+            _ -> ()
+        _mres6.unwrap
+      mut answer = _mv31
+      call.reply answer
+
+  def doc_of self id:u32 -> Option[EdWin]
+    self.windows.find (fn (w) = (w.win.id == id) and w.term.is_none)
+
+  ## An extension's menu item: into the menu of that name (made before
+  ## Window when there's none).
+  def ext_menu_item inout self menu:String label:String shortcut:String command:String -> ()
+    mut menus = self.menubar.menus
+    _mv33 = do
+      _m32 = menus.position (fn (m) = m.plain_title.eq_ignore_ascii_case menu)
+      match _m32
+        Some(i) ->
+          mut i = i
+          i
+        None ->
+          mut at = (menus.position (fn (m) = m.plain_title == "Window")) ?? menus.length
+          menus.insert at (Menu.new menu [])
+          at
+    mut i = _mv33
+    if not (menus[i].items.any (fn (it) = it.command == command))
+      if menus[i].items.last.is_some_and (fn (it) = (not (it.command.starts_with "ext:")) and (not it.is_separator))
+        menus[i].items.push MenuItem.separator
+      menus[i].items.push (MenuItem.new label shortcut command)
+
+  ## Run "ext:<extension>:<command>". False when it isn't one.
+  pub def ext_command inout self cmd:String -> bool
+    _sp34 = cmd
+    _pfx35 = "ext:"
+    _le36 = if (_sp34.starts_with _pfx35) == true then Some _sp34[_pfx35.length:] else None
+    if _le36.is_none
+      return false
+    mut rest = (_le36.unwrap)
+    _so37 = rest
+    _dlm38 = ":"
+    _soi39 = str_index_of _so37 _dlm38
+    _le40 = if _soi39 >= 0 then Some (_so37[0:_soi39], _so37[(_soi39 + _dlm38.length):]) else None
+    if _le40.is_none
+      return false
+    mut ext = ((_le40.unwrap)).0
+    mut command = ((_le40.unwrap)).1
+    _m41 = self.exts.host
+    match _m41
+      Some(h) ->
+        mut h = h
+        h.run ext command ""
+      None ->
+        self.say "Extensions aren't running"
+    true
+
+  ## An extension's key binding for this key, if any.
+  pub def ext_key self k:KeyEvent -> Option[String]
+    (self.exts.keys.find (fn (_cp0) = (_cp0.0.key == k.key) and (_cp0.0.mods == k.mods))).map (fn (_cp0) = _cp0.1)
+
+

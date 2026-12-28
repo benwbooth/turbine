@@ -1,0 +1,196 @@
+## Auto-ported from env.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import json
+import fs
+import env
+import path
+import process
+import turbine_host.app_fs
+import turbine_host
+import rpc
+
+@derive(Debug)
+enum State
+  ## direnv is reading it (nix-direnv's first time can take minutes).
+  Loading
+  ## Done: the variables to set (None: no .envrc, or direnv refused).
+  Ready(Option[Dict[String, String]], Option[String])
+
+## The project's environment: Ready(changes to the process's own), or
+## Loading (ask again in a moment).
+@derive(Debug)
+pub enum Env
+  Loading
+  Ready(Dict[String, String])
+
+static mut ENV_CACHE: Mutex[Dict[Path, (State, Option[i64])]] = Mutex.new (Dict {})
+
+## The .envrc that governs a folder (it or the nearest above it).
+pub def envrc_for root:Path -> Option[Path]
+  mut d = Some root
+  while let Some(x) = d
+    mut f = x.join ".envrc"
+    if turbine_host.app_fs.is_file f
+      return Some f
+    mut nx = x.parent
+    d = if (nx == x) or nx.str.is_empty then None else Some nx
+  None
+
+## The environment for a project's tools. Never waits: the first ask
+## starts direnv in the background and says Loading.
+pub def project_env root:Path -> Env
+  if not turbine_host.current.is_local
+    if not turbine_host.current.is_connected
+      return Env.Loading
+    mut c = ENV_CACHE.get
+    _m1 = c.get root
+    mut _mf2 = false
+    if not _mf2
+      match _m1
+        Some(_vp3) ->
+          match _vp3.0
+            State.Ready(v, _) ->
+              _mf2 = true
+              return Env.Ready (v ?? (Dict {}))
+            _ -> ()
+        _ -> ()
+    if not _mf2
+      if ((_m1.is_some) and ((((_m1.unwrap)).0 == State.Loading)))
+        _mf2 = true
+        return Env.Loading
+    if not _mf2
+      if (_m1.is_none)
+        _mf2 = true
+        ()
+    root_c1 = root.to_path_buf
+    c.insert root_c1 (State.Loading, None)
+    ENV_CACHE.set c
+    _sp5 = fn ()
+      mut r = if ((envrc_for root_c1).is_some and (turbine_host.current.which "direnv" None true).is_some) == true then (direnv_export root_c1) else (Some (Dict {}), None)
+      mut c2 = ENV_CACHE.get
+      c2.insert root_c1 (State.Ready r.0 r.1, None)
+      ENV_CACHE.set c2
+      ()
+    spawn _sp5
+    return Env.Loading
+  _le6 = envrc_for root
+  if _le6.is_none
+    return Env.Ready (Dict {})
+  mut envrc = (_le6.unwrap)
+  if not (rpc.on_path "direnv")
+    return Env.Ready (Dict {})
+  stamp_c = ((fs.metadata envrc.raw).and_then (fn (m) = m.modified)).ok
+  mut c = ENV_CACHE.get
+  _m8 = c.get root
+  mut _mf9 = false
+  if not _mf9
+    match _m8
+      Some(_vp10) ->
+        match _vp10.0
+          State.Ready(v, _) ->
+            mut s = _vp10.1
+            if (s == stamp_c)
+              _mf9 = true
+              return Env.Ready (v ?? (Dict {}))
+          _ -> ()
+      _ -> ()
+  if not _mf9
+    if ((_m8.is_some) and ((((_m8.unwrap)).0 == State.Loading)))
+      _mf9 = true
+      return Env.Loading
+  if not _mf9
+    _mf9 = true
+    ()
+  root_c2 = root.to_path_buf
+  c.insert root_c2 (State.Loading, stamp_c)
+  ENV_CACHE.set c
+  _sp12 = fn ()
+    mut (vars, err) = direnv_export root_c2
+    mut c3 = ENV_CACHE.get
+    c3.insert root_c2 (State.Ready vars err, stamp_c)
+    ENV_CACHE.set c3
+    ()
+  spawn _sp12
+  Env.Loading
+
+## What direnv said when it couldn't give the environment (a blocked
+## .envrc wants `direnv allow`), once it's done.
+pub def project_env_error root:Path -> Option[String]
+  _mv18 = do
+    _ms14 = ENV_CACHE.get.get root
+    mut _mf15 = false
+    mut _mres16: Option[Option[String]] = None
+    if not _mf15
+      match _ms14
+        Some(_vp17) ->
+          match _vp17.0
+            State.Ready(_, e) ->
+              _mf15 = true
+              _mres16 = Some (e)
+            _ -> ()
+        _ -> ()
+    if not _mf15
+      _mf15 = true
+      _mres16 = Some (None)
+    _mres16.unwrap
+  _mv18
+
+def direnv_export root:Path -> (Option[Dict[String, String]], Option[String])
+  mut out = ((((turbine_host.command "direnv").arg "export").arg "json").current_dir root).output
+  _le19 = out
+  if _le19.is_err
+    return (None, Some "direnv didn't run")
+  mut o = (_le19.unwrap)
+  mut err = o.stderr
+  if err.contains "is blocked"
+    _fmt20 = ((envrc_for root).map (fn (p:Path) = "${p.display}")) ?? ""
+    return (None, Some "direnv: $_fmt20 is blocked; run `direnv allow` there to use its environment")
+  mut v: json.Json = (json.try_parse o.stdout) ?? json.null_val
+  mut vars = Dict {}
+  if let Some(_ifb21) = v.as_object
+    mut m = _ifb21
+    _dmap22 = m
+    for _dk23 in _dmap22.keys
+      mut k = _dk23
+      mut val = _dmap22[_dk23]
+      if k.starts_with "DIRENV_"
+        continue
+      vars.insert k (val.as_str ?? "")
+  (Some vars, None)
+
+## A program found on the project's PATH (direnv's, else the process's).
+pub def find_program name:String env_map:Dict[String, String] -> Option[Path]
+  if not turbine_host.current.is_local
+    return turbine_host.current.which name ((env_map.get "PATH")) true
+  if name.starts_with "/"
+    return if ((Path name).is_file) == true then Some (Path name) else None
+  mut path_str = (env_map.get "PATH") ?? ((env.var "PATH").ok ?? "")
+  if path_str.is_empty
+    return None
+  mut dirs = (path_str.split ":").filter (fn (d:String) = not d.is_empty)
+  (dirs.map (fn (d:String) = (Path d).join name)).find (fn (p:Path) = p.is_file)
+
+## Whether nix can run things (`nix shell nixpkgs#…`).
+pub def has_nix -> bool
+  rpc.on_path "nix"
+
+## A command to run a nixpkgs package's program without installing it.
+## `pkg`: one attribute, several (space apart: "nixd nixfmt"), or
+## `expr:` and a Nix expression over nixpkgs (a Python with debugpy:
+## `expr:python3.withPackages (p: [ p.debugpy ])`).
+pub def nix_shell pkg:String argv:Array[String] -> Array[String]
+  mut v = ["nix", "--extra-experimental-features", "nix-command flakes", "shell"]
+  _sp24 = pkg
+  _pfx25 = "expr:"
+  _m26 = if (_sp24.starts_with _pfx25) == true then Some _sp24[_pfx25.length:] else None
+  match _m26
+    Some(e) ->
+      mut e = e
+      v.push "--impure"
+      v.push "--expr"
+      v.push "with (builtins.getFlake \"nixpkgs\").legacyPackages.\${builtins.currentSystem}; $e"
+    None ->
+      v.extend (pkg.split_whitespace.map (fn (p) = "nixpkgs#$p"))
+  v.push "-c"
+  v.extend argv
+  v
+

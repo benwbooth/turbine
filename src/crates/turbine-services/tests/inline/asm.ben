@@ -1,0 +1,126 @@
+## Auto-ported from asm.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import path
+import asm.arm as arm
+import asm.retro as retro
+import asm.riscv as riscv
+import asm.x86 as x86
+import turbine_services.asm
+
+@test
+def test_detects_x86_64_intel_and_att -> ()
+  mut intel = "section .text\nglobal _start\n_start:\n    mov rax, 60\n    xor rdi, rdi\n    syscall\n"
+  mut d = detect_arch intel (Some (Path "exit.asm"))
+  assert_eq d.arch Arch.X86_64
+  assert_eq d.syntax Syntax.Intel
+  mut att = ".text\n.globl main\nmain:\n    pushq %rbp\n    movq %rsp, %rbp\n    movl \$42, %eax\n    popq %rbp\n    retq\n"
+  mut d = detect_arch att (Some (Path "main.s"))
+  assert_eq d.arch Arch.X86_64
+  assert_eq d.syntax Syntax.Att
+
+test "detects_x86_64_intel_and_att"
+  test_detects_x86_64_intel_and_att
+
+@test
+def test_detects_x86_16_dos -> ()
+  mut dos = "org 0x100\nmov ah, 09h\nmov dx, msg\nint 21h\nmov ax, 4C00h\nint 21h\nmsg db 'Hello\$', 0\n"
+  mut d = detect_arch dos (Some (Path "hello.asm"))
+  assert_eq d.arch Arch.X86_16
+  assert_eq d.syntax Syntax.Intel
+
+test "detects_x86_16_dos"
+  test_detects_x86_16_dos
+
+@test
+def test_detects_arm64_and_arm32 -> ()
+  mut arm64 = ".global _start\n_start:\n    stp x29, x30, [sp, #-16]!\n    mov x0, #0\n    mov x8, #93\n    svc #0\n"
+  assert_eq (detect_arch arm64 None).arch Arch.Arm64
+  mut arm32 = ".syntax unified\n.arm\nmain:\n    stmfd sp!, {r4, lr}\n    mov r0, #1\n    bx lr\n"
+  assert_eq (detect_arch arm32 None).arch Arch.Arm32
+
+test "detects_arm64_and_arm32"
+  test_detects_arm64_and_arm32
+
+@test
+def test_detects_riscv_6502_z80_m68k_mips -> ()
+  mut rv = ".text\nmain:\n    addi sp, sp, -16\n    sd ra, 8(sp)\n    li a0, 42\n    ecall\n"
+  assert_eq (detect_arch rv None).arch Arch.RiscV
+  mut nes = "reset:\n    sei\n    cld\n    lda #\$00\n    sta \$2000\n    jsr init\n    rts\n"
+  assert_eq (detect_arch nes None).arch Arch.Mos6502
+  mut z80 = "start:\n    ld hl, msg\n    ld bc, 12\n    ldir\n    djnz start\n    ret\n"
+  assert_eq (detect_arch z80 None).arch Arch.Z80
+  mut m68k = "start:\n    move.l #10, d0\n    lea table, a0\n    dbra d0, start\n    rts\n"
+  assert_eq (detect_arch m68k None).arch Arch.M68k
+  mut mips = ".text\nmain:\n    addiu \$sp, \$sp, -16\n    sw \$ra, 12(\$sp)\n    li \$v0, 10\n    syscall\n"
+  assert_eq (detect_arch mips None).arch Arch.Mips
+
+test "detects_riscv_6502_z80_m68k_mips"
+  test_detects_riscv_6502_z80_m68k_mips
+
+@test
+def test_hover_provides_register_opcode_label_variable_and_literal_info -> ()
+  mut src = "section .data\n; Greeting message\nmsg db 'Hello', 0\nBUFSIZE equ 64\n\nsection .text\nglobal _start\n; Entry point\n_start:\n    mov rax, 1\n    mov rsi, msg\n    mov rdx, BUFSIZE\n    jmp done\ndone:\n    syscall\n"
+  mut path = Path "/tmp/test.asm"
+  mut h_op = (hover src 9 5 (Some path)).expect "mov opcode hover"
+  assert (h_op.markdown.contains "mov")
+  assert (h_op.markdown.contains "x86-64 (Intel)")
+  assert (h_op.markdown.contains "Operands here")
+  mut h_reg = (hover src 9 9 (Some path)).expect "rax reg hover"
+  assert (h_reg.markdown.contains "rax")
+  assert (h_reg.markdown.contains "64-bit")
+  mut h_var = (hover src 10 14 (Some path)).expect "msg var hover"
+  assert (h_var.markdown.contains "variable `msg`")
+  assert (h_var.markdown.contains "Greeting message")
+  assert (h_var.markdown.contains "#L3")
+  mut h_const = (hover src 11 14 (Some path)).expect "BUFSIZE const hover"
+  assert (h_const.markdown.contains "constant `BUFSIZE`")
+  assert (h_const.markdown.contains "0x40")
+  mut h_lbl = (hover src 12 9 (Some path)).expect "done label hover"
+  assert (h_lbl.markdown.contains "label `done`")
+  assert (h_lbl.markdown.contains "#L14")
+  assert (hover src 1 4 (Some path)).is_none
+
+test "hover_provides_register_opcode_label_variable_and_literal_info"
+  test_hover_provides_register_opcode_label_variable_and_literal_info
+
+@test
+def test_detects_additional_retro_and_modern_archs -> ()
+  mut ppc = "start:\n    stwu r1, -16(r1)\n    mflr r0\n    lwz r3, 0(r4)\n    blr\n"
+  assert_eq (detect_arch ppc None).arch Arch.PowerPc
+  mut sparc = "main:\n    save %sp, -96, %sp\n    sethi %hi(msg), %o0\n    ret\n    restore\n"
+  assert_eq (detect_arch sparc None).arch Arch.Sparc
+  mut avr = "reset:\n    ldi r16, 0xFF\n    out DDRB, r16\n    sbi PORTB, 5\n    rjmp reset\n"
+  assert_eq (detect_arch avr None).arch Arch.Avr
+  mut i8080 = "start:\n    lxi h, msg\n    mvi a, 0x41\n    dad b\n    pchl\n"
+  assert_eq (detect_arch i8080 None).arch Arch.I8080
+  mut m6809 = "start:\n    ldaa #\$10\n    leax 4,y\n    pshs a,b,x\n    puls a,b,x\n    rts\n"
+  assert_eq (detect_arch m6809 None).arch Arch.M6809
+  mut pdp = "start:\n    movb r0, r1\n    bic #017, r2\n    sob r3, start\n    emt 0\n"
+  assert_eq (detect_arch pdp None).arch Arch.Pdp11
+  mut loong = "main:\n    addi.d \$sp, \$sp, -16\n    st.d \$ra, \$sp, 8\n    pcalau12i \$a0, 0\n    jirl \$zero, \$ra, 0\n"
+  assert_eq (detect_arch loong None).arch Arch.LoongArch
+
+test "detects_additional_retro_and_modern_archs"
+  test_detects_additional_retro_and_modern_archs
+
+@test
+def test_handles_att_suffixes_dos_interrupts_arm_cond_m68k_sizes_and_literals -> ()
+  mut att = "main:\n    movq %rsp, %rbp\n    movl \$0x41, %eax\n    retq\n"
+  mut h_movq = (hover att 1 5 None).expect "movq hover"
+  assert (h_movq.markdown.contains "x86-64 (AT&T)")
+  assert (h_movq.markdown.contains "64-bit quadword")
+  mut h_lit = (hover att 2 11 None).expect "\$0x41 literal hover"
+  assert ((h_lit.markdown.contains "65") and (h_lit.markdown.contains "'A'"))
+  mut dos = "org 0x100\n    mov ah, 09h\n    int 21h\n"
+  mut h_int = (hover dos 2 5 None).expect "int 21h hover"
+  assert (h_int.markdown.contains "MS-DOS API")
+  mut arm32 = ".syntax unified\n.arm\n    addseq r0, r1, r2\n"
+  mut h_arm = (hover arm32 2 5 None).expect "addseq hover"
+  assert ((h_arm.markdown.contains "equal (Z=1)") and (h_arm.markdown.contains "Suffix `s`"))
+  mut m68k = "    move.l d0, a0\n"
+  mut h_68k = (hover m68k 0 5 None).expect "move.l hover"
+  assert (h_68k.markdown.contains "32-bit longword")
+
+test "handles_att_suffixes_dos_interrupts_arm_cond_m68k_sizes_and_literals"
+  test_handles_att_suffixes_dos_interrupts_arm_cond_m68k_sizes_and_literals
+

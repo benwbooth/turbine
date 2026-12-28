@@ -1,0 +1,189 @@
+## Auto-ported from terminal.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import ffi
+import string
+import fs
+import env
+import path
+import libc
+import sync
+import process
+import regex
+import pty
+import ghostty_vt
+import turbine_text.unicode
+from ghostty_vt import Format
+from ghostty_vt import Formatter
+from ghostty_vt import FormatterOptions
+from ghostty_vt import CellIterator
+from ghostty_vt import CursorVisualStyle
+from ghostty_vt import RenderState
+from ghostty_vt import RowIterator
+from ghostty_vt import CellWide
+from ghostty_vt import RowSemanticPrompt
+from ghostty_vt import Screen
+from ghostty_vt import Behavior
+from ghostty_vt import Behaviors
+from ghostty_vt import DragEvent
+from ghostty_vt import Geometry
+from ghostty_vt import Gesture
+from ghostty_vt import PressEvent
+from ghostty_vt import ReleaseEvent
+from ghostty_vt import Selection
+from ghostty_vt import RgbColor
+from ghostty_vt import Underline
+from ghostty_vt import Mode
+from ghostty_vt import TerminalOptions as Options
+from ghostty_vt import Point
+from ghostty_vt import PointCoordinate
+from ghostty_vt import PointSpace
+from ghostty_vt import ScrollViewport
+from ghostty_vt import Terminal as VtTerminal
+from pty import native_pty_system
+from pty import Child
+from pty import CommandBuilder
+from pty import MasterPty
+from pty import PtySize
+import turbine_term.terminal
+
+@test
+def test_osc_133_marks_survive_split_output -> ()
+  mut t = quiet
+  mut all = [27, 93, 49, 51, 51, 59, 65, 7, 36, 32, 102, 97, 108, 115, 101, 13, 10, 27, 93, 49, 51, 51, 59, 67, 7, 27, 93, 49, 51, 51, 59, 68, 59, 49, 27, 92, 27, 93, 49, 51, 51, 59, 65, 7, 36, 32, 116, 114, 117, 101, 13, 10, 111, 107, 13, 10, 27, 93, 49, 51, 51, 59, 68, 59, 48, 7, 27, 93, 49, 51, 51, 59, 65, 7, 36, 32]
+  for chunk in all.chunks 5
+    t.feed chunk.to_vec
+  mut m = t.marks
+  assert_eq (m.map (fn (m) = (m.row, m.exit.map (fn (x) = x as i64), m.finished))) [(0, Some 1, true), (1, Some 0, true), (3, None, false)]
+  t.feed [13, 27, 93, 49, 51, 51, 59, 65, 7, 36, 32].to_vec
+  assert_eq t.marks.length 3
+  t.feed [120, 13, 10, 27, 93, 49, 51, 51, 59, 68, 59, 50, 27].to_vec
+  t.feed [92].to_vec
+  assert_eq (t.marks[2].exit.map (fn (x) = x as i64)) (Some 2)
+  t.kill
+
+test "osc_133_marks_survive_split_output"
+  test_osc_133_marks_survive_split_output
+
+@test
+def test_find_in_the_scrollback -> ()
+  mut t = quiet
+  for i in 0..40
+    _fmt102 = if ((i % 10) == 3) == true then " needle" else ""
+    t.feed (_str_to_bytes "line $i$_fmt102\r\n")
+  mut re = (regex.Regex.new "needle").unwrap
+  assert_eq (t.find (Some re)) 4
+  mut (n, cur) = t.found
+  assert_eq (n, cur) (4, Some 3)
+  mut row = t.found_matches[3].row
+  mut (_, offset, len) = t.scrollbar.unwrap
+  assert ((row >= offset) and (row < (offset + len)))
+  assert_eq (t.found_matches[3].x0, t.found_matches[3].x1) (8, 14)
+  t.find_step false
+  t.find_step false
+  assert_eq t.found.1 (Some 1)
+  mut (_, offset, _) = t.scrollbar.unwrap
+  assert (t.found_matches[1].row >= offset)
+  assert_eq (t.find None) 0
+  t.kill
+
+test "find_in_the_scrollback"
+  test_find_in_the_scrollback
+
+@test
+def test_zsh_marks_its_commands -> ()
+  _call103 = (env.get "PATH").and_then fn (p)
+    ((env.split_paths p).map (fn (d) = d.join "zsh")).find (fn (z) = z.is_file)
+  mut on_path = _call103
+  _call104 = on_path.or_else fn ()
+    (["/run/current-system/sw/bin/zsh", "/usr/bin/zsh", "/bin/zsh"].map (fn (_p) = Path _p)).find (fn (b) = b.exists)
+  _le105 = _call104.map (fn (b) = "${b.display}")
+  if _le105.is_none
+    eprint "no zsh: skipped"
+    return ()
+  mut zsh = (_le105.unwrap)
+  mut home = env.temp_dir.join "turbine-zsh-${process.id}"
+  fs.mkdir_p home.raw
+  (fs.write_text (home.join ".zshenv").raw "export FROM_ZSHENV=yes\n").unwrap
+  (fs.write_text (home.join ".zshrc").raw "PROMPT='%% '\nexport FROM_ZSHRC=yes\n").unwrap
+  _old_zd = env.get "ZDOTDIR"
+  env.set_var "ZDOTDIR" home.raw
+  (argv, sh_env_init) = shell_integration [zsh, "-l"]
+  match _old_zd
+    Some(o) ->
+      env.set_var "ZDOTDIR" o
+    None ->
+      env.remove_var "ZDOTDIR"
+  mut has_zdotdir = false
+  for kv in sh_env_init
+    if kv.0 == "ZDOTDIR"
+      has_zdotdir = true
+  assert has_zdotdir
+  mut sh_env = sh_env_init
+  sh_env.push ("HOME", "${home.display}")
+  mut t = (Terminal.spawn (Spawn { argv: argv, env: sh_env, cwd: Some home, shell: false }) 60 20).unwrap
+  wait_marks t 1
+  mut w1: Array[u8] = [116, 114, 117, 101, 13]
+  t.write w1
+  wait_marks t 2
+  mut w2: Array[u8] = [102, 97, 108, 115, 101, 13]
+  t.write w2
+  wait_marks t 3
+  mut w3: Array[u8] = [101, 99, 104, 111, 32, 36, 70, 82, 79, 77, 95, 90, 83, 72, 69, 78, 86, 32, 36, 70, 82, 79, 77, 95, 90, 83, 72, 82, 67, 13]
+  t.write w3
+  wait_marks t 4
+  assert_eq (t.marks.map (fn (m:Mark) = m.exit.map (fn (x) = x as i64))) [Some 0, Some 1, Some 0, None]
+  mut found_yes = false
+  for l in t.all_text
+    if l.trim == "yes yes"
+      found_yes = true
+  assert found_yes
+  t.kill
+  fs.remove_dir_all home.raw
+
+test "zsh_marks_its_commands"
+  test_zsh_marks_its_commands
+
+@test
+def test_bash_marks_its_commands -> ()
+  if ((process.Command.new "bash").arg "--version").output.is_err
+    return ()
+  mut home = env.temp_dir.join "turbine-bash-${process.id}"
+  fs.mkdir_p home.raw
+  _opt112 = (["/run/current-system/sw/bin/bash", "/bin/bash"].find (fn (b) = (Path b).exists)).map (fn (b) = "$b")
+  mut bash = _opt112 ?? "bash"
+  (argv, sh_env_init) = shell_integration [bash, "-l"]
+  mut sh_env = sh_env_init
+  assert (argv.any (fn (a:String) = a == "--init-file"))
+  sh_env.push ("HOME", "${home.display}")
+  sh_env.push ("PS1", "\$ ")
+  _ts113 = (home.join "h").display
+  sh_env.push ("HISTFILE", "$_ts113")
+  mut t = (Terminal.spawn (Spawn { argv: argv, env: sh_env, cwd: Some home, shell: false }) 60 20).unwrap
+  wait_marks t 1
+  sync.sleep_ms 50
+  _ = t.pump
+  mut b1: Array[u8] = [116, 114, 117, 101, 13]
+  t.write b1
+  wait_marks t 2
+  sync.sleep_ms 50
+  _ = t.pump
+  mut b2: Array[u8] = [102, 97, 108, 115, 101, 13]
+  t.write b2
+  wait_marks t 3
+  sync.sleep_ms 50
+  _ = t.pump
+  mut b3: Array[u8] = [101, 99, 104, 111, 32, 110, 101, 101, 100, 108, 101, 13]
+  t.write b3
+  wait_marks t 4
+  mut m = t.marks
+  mut exits = m.map (fn (mk:Mark) = mk.exit.map (fn (x) = x as i64))
+  if exits != [Some 0, Some 1, Some 0, None]
+    eprint "BASH MISMATCH exits=$exits marks=$m text=[${t.all_text.join "|"}]"
+  assert_eq exits [Some 0, Some 1, Some 0, None]
+  mut re = (regex.Regex.new "needle").unwrap
+  assert_eq (t.find (Some re)) 2
+  t.kill
+  fs.remove_dir_all home.raw
+
+test "bash_marks_its_commands"
+  test_bash_marks_its_commands
+

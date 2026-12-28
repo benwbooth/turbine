@@ -1,0 +1,33 @@
+## Auto-ported from mcp.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import json
+import fs
+import env
+import path
+import net
+import tools
+from net import UnixStream
+from net import IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UnixStream, UnixListener, TcpStream, TcpListener
+## The socket of a running Turbine: `--socket`, `TURBINE_SOCKET`, else the
+## newest `turbine-*.sock` in the runtime folder.
+import turbine.mcp
+
+@test
+def test_initialize_list_and_call -> ()
+  mut sent = []
+  _call17 = McpServer.new fn (cmd:json.Json)
+    sent.push cmd
+    Dict { "ok": true }
+  mut s = _call17
+  mut r = (s.handle (Dict { "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": Dict { "protocolVersion": "2025-06-18", "clientInfo": Dict { "name": "claude-code" } } })).unwrap
+  assert_eq r["result"]["serverInfo"]["name"] "turbine"
+  assert (s.handle (Dict { "jsonrpc": "2.0", "method": "notifications/initialized" })).is_none
+  mut r = (s.handle (Dict { "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).unwrap
+  assert (r["result"]["tools"].as_array.unwrap.any (fn (t:json.Json) = t["name"] == "menu"))
+  mut r = (s.handle (Dict { "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": Dict { "name": "menu", "arguments": Dict { "path": "File/Save" } } })).unwrap
+  assert_eq r["result"]["isError"] false
+  assert_eq sent[0]["cmd"] "menu"
+  assert_eq sent[0]["agent"] "claude-code"
+
+test "initialize_list_and_call"
+  test_initialize_list_and_call
+

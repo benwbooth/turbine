@@ -1,0 +1,151 @@
+## Retained BenUI + QML Application Runner for Turbine.
+## Boots the transpiled `Main.qml` (`src/qml/Main.ben`) with `qml_bridge` (`CellView`),
+## and handles `--headless`, `--size`, `--click`, `--type`, and `mcp` CLI modes.
+import bridge
+import env
+import fs
+import path
+import process
+import qml.qml_registry
+import qml_bridge
+import turbine
+import turbine.mcp
+import turbine_ui
+import ui_canvas
+import ui_controls_basic
+import ui_core
+import ui_js
+import ui_scene
+from turbine_ui import Surface
+
+def _on_pump _a:Array[ui_js.Val] -> ui_js.Val
+  qml_bridge.pump ()
+  ui_js.Val.Undef
+
+def _surface_to_text surf:Surface -> String
+  cols = surf.w as i64
+  rows = surf.h as i64
+  mut out = ""
+  mut y: i64 = 0
+  while y < rows
+    mut x: i64 = 0
+    while x < cols
+      c = surf.cell_at (y * cols + x)
+      if c.text.is_empty
+        out = out + " "
+      else
+        out = out + c.text
+      x = x + 1
+    out = out + "\n"
+    y = y + 1
+  out
+
+def _parse_int_or s:String d:i64 -> i64
+  match s.trim.parse[i64]
+    Some(v) -> v
+    None -> d
+
+pub def run_app -> i32
+  ui_controls_basic.init ()
+  qml_bridge.register_turbine ()
+  qml.qml_registry.register_all ()
+
+  win = ui_core.create "Main" (ui_core.root_ctx ()) -1
+  if win >= 0 and ui_core.alive win
+    if bridge.app_own_title_bar ()
+      ui_core.write_raw win "flags" (ui_js.num 2048.0)
+    ww_s = env.get "TURBINE_WINDOW_W" ?? ""
+    wh_s = env.get "TURBINE_WINDOW_H" ?? ""
+    if not ww_s.is_empty and not wh_s.is_empty
+      ww_v = _parse_int_or ww_s 0
+      wh_v = _parse_int_or wh_s 0
+      if ww_v > 0 and wh_v > 0
+        ui_core.set_value win "width" (ui_js.num (ww_v as f64))
+        ui_core.set_value win "height" (ui_js.num (wh_v as f64))
+
+  pump_timer = ui_core.create "Timer" (ui_core.root_ctx ()) win
+  ui_core.write_raw pump_timer "interval" (ui_js.num 33.0)
+  ui_core.write_raw pump_timer "repeat" (ui_js.bool true)
+  ui_core.write_raw pump_timer "running" (ui_js.bool true)
+  _ = ui_core.connect pump_timer "triggered" _on_pump false
+  qml_bridge.pump ()
+
+  ui_scene.run win
+
+pub def run_main -> ()
+  turbine.grammars_check_from_args
+  mut argv: Array[String] = env.args
+  if ((argv.get 1)) == (Some "mcp")
+    mut socket = ((argv.position (fn (a) = a == "--socket")).and_then (fn (i) = argv.get (i + 1))).map (fn (_p) = Path _p)
+    process.exit (turbine.mcp.run socket)
+  mut files: Array[Path] = []
+  mut headless = false
+  mut head_cols: i64 = 100
+  mut head_rows: i64 = 30
+  mut shot_txt = ""
+  mut click_x: i64 = -1
+  mut click_y: i64 = -1
+  mut type_str = ""
+  mut i: i64 = 1
+  while i < argv.length
+    a = argv[i]
+    if a == "--headless"
+      headless = true
+    elif a == "--size" and (i + 1) < argv.length
+      i = i + 1
+      sz = argv[i]
+      xp = str_index_of sz "x"
+      if xp >= 0
+        head_cols = _parse_int_or sz[0:xp] 100
+        head_rows = _parse_int_or sz[(xp + 1):sz.length] 30
+    elif a == "--screenshot" and (i + 1) < argv.length
+      i = i + 1
+      shot_txt = argv[i]
+    elif a == "--click" and (i + 1) < argv.length
+      i = i + 1
+      cp = argv[i]
+      cpos = str_index_of cp ","
+      if cpos >= 0
+        click_x = _parse_int_or cp[0:cpos] -1
+        click_y = _parse_int_or cp[(cpos + 1):cp.length] -1
+    elif a == "--type" and (i + 1) < argv.length
+      i = i + 1
+      type_str = argv[i]
+    elif not (a.starts_with "-")
+      files.push (Path a)
+    i = i + 1
+
+  if headless
+    bridge.init_headless files
+    bridge.app_resize (trunc_i32 head_cols) (trunc_i32 head_rows)
+    _ = bridge.step_tick
+    if click_x >= 0 and click_y >= 0
+      bridge.dispatch_click (trunc_i32 click_x) (trunc_i32 click_y)
+      _ = bridge.step_tick
+    if not type_str.is_empty
+      bridge.dispatch_type_str type_str
+      _ = bridge.step_tick
+    surf = bridge.current_surface
+    txt = _surface_to_text surf
+    if not shot_txt.is_empty
+      _ = fs.write_text (Path shot_txt) txt
+    else
+      print txt
+    bridge.shutdown
+    process.exit 0
+
+  bridge.init files
+  font_env = (env.get "TURBINE_FONT") ?? ""
+  if not font_env.is_empty
+    _ = ui_canvas.set_mono_font font_env
+  else
+    _ = ui_canvas.set_mono_font "PxPlus IBM VGA 9x16"
+  _ = ui_canvas.set_fallback_font "UbuntuMono Nerd Font Mono"
+  _ = ui_canvas.set_fallback_font2 "DejaVu Sans Mono"
+
+  if click_x >= 0 or not type_str.is_empty
+    qml_bridge.set_startup_actions click_x click_y type_str
+
+  rc = run_app ()
+  bridge.shutdown
+  process.exit rc

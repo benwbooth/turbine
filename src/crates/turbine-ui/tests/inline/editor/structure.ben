@@ -1,0 +1,110 @@
+## Auto-ported from structure.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import fs
+import sync
+from turbine_ui.editor import _is_word_ch
+from turbine_ui.editor import _is_ws_ch
+from event import Key
+from event import KeyEvent
+from event import Mods
+import turbine_ui.editor.structure
+
+@test
+def test_folds_hide_lines_and_follow_edits -> ()
+  mut ed = EditorView.new (Document.from_str "a {\n  b\n  c\n}\nd\n")
+  ed.structure = EditorStructure { folds: [(0, 2)], nodes: [], defs: [0] }
+  ed.structure_version = ed.doc.version
+  ed.line_numbers = false
+  assert (ed.toggle_fold_at 0)
+  assert (((ed.hidden 1) and (ed.hidden 2)) and (not (ed.hidden 3)))
+  mut surf = Surface.new 20 5
+  mut theme = Theme.default_val
+  ed.draw surf.canvas (Rect.new 0 0 20 5) theme true true
+  mut shown = surf.to_text
+  assert (shown.starts_with "a { ⋯")
+  assert_eq ((str_lines shown).nth 1).unwrap.trim "}"
+  key ed Key.Down Mods.NONE
+  assert_eq ed.cursor_line_col.0 3
+  ed.cursor = 0
+  ed.sync_folds
+  ed.insert_text "x\n"
+  ed.sync_folds
+  assert_eq (ed.folds.get 1) (Some 3)
+  ed.cursor = ed.doc.rope.line_to_char 2
+  ed.ensure_cursor_visible
+  assert ed.folds.is_empty
+
+test "folds_hide_lines_and_follow_edits"
+  test_folds_hide_lines_and_follow_edits
+
+@test
+def test_smart_indent_comment_move_expand -> ()
+  mut ed = EditorView.new (Document.from_str "fn f() {}\n")
+  ed.auto_close = false
+  ed.cursor = 8
+  key ed Key.Enter Mods.NONE
+  assert_eq (text ed) "fn f() {\n    \n}\n"
+  assert_eq ed.cursor_line_col (1, 4)
+  for c in _ben_utf8_chars "if x {"
+    key ed (Key.Char c) Mods.NONE
+  key ed Key.Enter Mods.NONE
+  key ed (Key.Char "y") Mods.NONE
+  key ed Key.Enter Mods.NONE
+  key ed (Key.Char "}") Mods.NONE
+  assert_eq (text ed) "fn f() {\n    if x {\n        y\n    }\n}\n"
+  mut py = EditorView.new (Document.from_str "def f():")
+  py.colon_indents = true
+  py.cursor = 8
+  key py Key.Enter Mods.NONE
+  for c in _ben_utf8_chars "return 1"
+    key py (Key.Char c) Mods.NONE
+  key py Key.Enter Mods.NONE
+  assert_eq (text py) "def f():\n    return 1\n"
+  mut ed = EditorView.new (Document.from_str "one\n  two\nthree\n")
+  ed.line_comment = Some "//"
+  key ed (Key.Char "/") Mods.CTRL
+  assert_eq (text ed) "// one\n  two\nthree\n"
+  key ed (Key.Char "/") Mods.CTRL
+  assert_eq (text ed) "one\n  two\nthree\n"
+  key ed Key.Down Mods.ALT
+  assert_eq (text ed) "  two\none\nthree\n"
+  assert_eq ed.cursor_line_col.0 1
+  _base96 = Mods.NONE
+  mut _su97 = _base96
+  _su97.shift = true
+  _su97.alt = true
+  key ed Key.Down _su97
+  assert_eq (text ed) "  two\none\none\nthree\n"
+  assert_eq ed.cursor_line_col.0 2
+  ed.doc.undo
+  mut ed = EditorView.new (Document.from_str "f(ab + c)")
+  ed.structure = EditorStructure { folds: [], nodes: [(0, 9), (1, 9), (2, 8), (2, 4)], defs: [] }
+  ed.structure_version = ed.doc.version
+  ed.cursor = 3
+  _base98 = Mods.NONE
+  mut _su99 = _base98
+  _su99.shift = true
+  _su99.alt = true
+  mut sa = _su99
+  key ed Key.Right sa
+  assert_eq ed.selected_text (Some "ab")
+  key ed Key.Right sa
+  assert_eq ed.selected_text (Some "ab + c")
+  key ed Key.Right sa
+  assert_eq ed.selected_text (Some "(ab + c)")
+  key ed Key.Left sa
+  assert_eq ed.selected_text (Some "ab + c")
+  key ed Key.Left sa
+  key ed Key.Left sa
+  assert_eq (ed.selection, ed.cursor) (None, 3)
+  ed.cursor = 1
+  _base100 = Mods.NONE
+  mut _su101 = _base100
+  _su101.ctrl = true
+  _su101.shift = true
+  key ed (Key.Char "\\") _su101
+  assert_eq ed.cursor 8
+
+test "smart_indent_comment_move_expand"
+  test_smart_indent_comment_move_expand
+

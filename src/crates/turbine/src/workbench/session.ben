@@ -1,0 +1,445 @@
+## Auto-ported from session.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import json
+import fs
+import path
+import turbine_host
+import markdown
+import dock
+import turbine_host.app_fs
+from dock import Tab
+from dock import Part
+from chat_box import Attach
+from chat_box import SPECIALS
+from turbine_text.compat import _ben_fmt_hex
+
+@derive(Default)
+pub struct SessionState
+  ## The last JSON written (only changes are written).
+  last: String
+  ## When it was last looked at.
+  checked: Option[i64]
+  ## Unsaved text written: window id → the document version.
+  backed_up: Dict[u32, u64]
+  ## Restored already (the look can be set again in tests).
+  restored: bool
+  ## The session being read in the background (nothing is written
+  ## meanwhile: an empty session would go over it).
+  restoring: Option[Channel[Option[Restored]]]
+  ## Each write's number, and the newest written: a slow write of older
+  ## state never lands after a newer one (the last save at exit).
+  generation: u64
+  written: Mutex[u64]
+
+impl SessionState
+  pub def default -> SessionState
+    SessionState
+      last: ""
+      checked: None
+      backed_up: Dict {}
+      restored: false
+      restoring: None
+      generation: 0
+      written: Mutex.new (0)
+  pub def default_val -> SessionState = SessionState.default
+
+impl Workbench
+  ## Where this project's session goes (None without a look path: tests
+  ## and runs that keep nothing).
+  def session_dir self -> Option[Path]
+    mut base = ((Some ((self.look_path?).parent))?).join "sessions"
+    mut h: u64 = -3750763034362895579
+    key_path = match self.workspace.file
+      Some(f) -> "${f.display}"
+      None -> "${self.shell.explorer.root.display}"
+    host_str = turbine_host.current.name ?? ""
+    for hb in "$key_path\x00$host_str".bytes
+      h = (h ^ (hb as u64)) * 0x100000001b3
+    _call2 = self.workspace.name.or_else fn ()
+      self.shell.explorer.root.file_name
+    mut name = _call2 ?? "root"
+    Some (base.join "${markdown.slug name}-${_ben_fmt_hex (h as i64) 16 false}")
+
+  ## Whether Exit can keep unsaved text instead of asking.
+  pub def hot_exit self -> bool
+    self.look_path.is_some
+
+  def session_windows self -> Array[EdWin]
+    self.windows.filter fn (w)
+      ((w.term.is_none and w.special.is_none) and w.dock.is_none) and (w.mirror.is_none_or (fn (m) = m == w.win.id))
+
+  def session_json self -> json.Json
+    _call3 = self.session_windows.map fn (w)
+      mut e = w.ed
+      Dict { "id": w.win.id, "path": e.doc.path.map (fn (p) = "${p.display}"), "cursor": e.cursor, "anchor": e.anchor, "scroll_y": e.scroll_y, "scroll_x": e.scroll_x, "dirty": e.doc.dirty, "lang": w.lang_fixed, "zoomed": w.win.zoomed }
+    mut files: Array[json.Json] = _call3
+    mut expanded: Array[String] = self.shell.explorer.expanded.map (fn (p) = "${p.display}")
+    expanded.sort
+    mut bps: Dict[String, json.Json] = Dict.new ()
+    for _bp in self.breakpoints
+      if not _bp.1.is_empty
+        bps.insert "${_bp.0.display}" _bp.1
+    Dict { "project": "${self.shell.explorer.root.display}", "files": files, "expanded": expanded, "folders": self.shell.explorer.extra.map (fn (p) = "${p.display}"), "breakpoints": bps, "terminal": self.windows.any (fn (w) = w.term.is_some and w.dock.is_some), "more": self.windows_json, "dock": Dict { "left": part_json self.shell.dock.left, "bottom": part_json self.shell.dock.bottom, "right": part_json self.shell.dock.right, "maximized": self.shell.dock.maximized, "sections": self.shell.dock.sections.map (fn (_cp0) = [_cp0.1, _cp0.2]) } }
+
+  ## Each tick: a second after the last look, write what changed.
+  pub def session_tick inout self now:i64 -> ()
+    if (not self.session.restored) or (self.session.checked.is_some_and (fn (t) = (Ok (now - t)) < (1 * 1000)))
+      return ()
+    self.session.checked = Some now
+    self.save_session false
+
+  ## Write the session (and unsaved text) if it changed; `wait` writes
+  ## it before returning (the app's last moment).
+  pub def save_session inout self wait:bool -> ()
+    self.chat_store_save wait
+    if (wait and true)
+      self.undo_store_final
+    _le4 = self.session_dir
+    if _le4.is_none
+      return ()
+    mut dir = (_le4.unwrap)
+    if (not self.session.restored) or self.session.restoring.is_some
+      return ()
+    mut v = self.session_json
+    mut writes: Array[(Path, String)] = []
+    mut keep: Set[u32] = Set.new
+    for w in self.session_windows
+      if not w.ed.doc.dirty
+        continue
+      keep.insert w.win.id
+      if (self.session.backed_up.get w.win.id) != (Some w.ed.doc.version)
+        writes.push (dir.join "unsaved-${w.win.id}.txt", "${w.ed.doc.rope}")
+    writes.extend (self.terminal_writes dir wait)
+    mut terms: Set[u32] = Set.new
+    for _set_el_110 in ((self.windows.filter (fn (w) = w.term.is_some)).map (fn (w) = w.win.id))
+      _ = terms.insert _set_el_110
+    mut versions: Array[(u32, u64)] = (self.session_windows.filter (fn (w) = keep.contains w.win.id)).map (fn (w) = (w.win.id, w.ed.doc.version))
+    self.session.backed_up.extend versions
+    self.session.backed_up.retain (fn (id, _) = keep.contains id)
+    mut text = (Ok (v.to_json)) ?? ""
+    if (text == self.session.last) and writes.is_empty
+      return ()
+    self.session.last = text
+    self.session.generation += 1
+    generation_c = self.session.generation
+    written_c = self.session.written
+    dir_c = dir
+    writes_c = writes
+    keep_c = keep
+    terms_c = terms
+    text_c = text
+    job = fn ()
+      mut newest = written_c.get
+      if newest > generation_c
+        return ()
+      written_c.set generation_c
+      fs.mkdir_p dir_c
+      for _for6 in writes_c
+        mut p = _for6.0
+        mut t = _for6.1
+        fs.write_text p t
+      if let Ok(_ifb7) = fs.read_dir dir_c
+        mut rd = _ifb7
+        for e in rd.flatten
+          mut name = e.file_name
+          _sp8 = name
+          _pfx9 = "unsaved-"
+          _call12 = (if (_sp8.starts_with _pfx9) == true then Some _sp8[_pfx9.length:] else None).and_then fn (n)
+            _ss10 = n
+            _sfx11 = ".txt"
+            if (_ss10.ends_with _sfx11) == true then Some _ss10[0:(_ss10.length - _sfx11.length)] else None
+          _call14 = _call12.and_then fn (n)
+            _prs13 = n.parse[u32]
+            (if (_prs13.is_some) == true then Ok (_prs13.unwrap) else Err "parse error").ok
+          mut id = _call14
+          if id.is_some_and (fn (id) = not (keep_c.contains id))
+            fs.remove_file e.path
+          _sp15 = name
+          _pfx16 = "term-"
+          _call19 = (if (_sp15.starts_with _pfx16) == true then Some _sp15[_pfx16.length:] else None).and_then fn (n)
+            _ss17 = n
+            _sfx18 = ".vt"
+            if (_ss17.ends_with _sfx18) == true then Some _ss17[0:(_ss17.length - _sfx18.length)] else None
+          _call21 = _call19.and_then fn (n)
+            _prs20 = n.parse[u32]
+            (if (_prs20.is_some) == true then Ok (_prs20.unwrap) else Err "parse error").ok
+          mut tid = _call21
+          if tid.is_some_and (fn (id) = not (terms_c.contains id))
+            fs.remove_file e.path
+      mut tmp = dir_c.join "session.json.tmp"
+      if (fs.write_text tmp text_c).is_ok
+        fs.rename tmp (dir_c.join "session.json")
+        ()
+      else
+        ()
+    if (wait and true)
+      job ()
+    else
+      spawn (fn () = job ())
+
+  ## Open last time's files again (once, when the look is set).
+  pub def restore_session inout self -> ()
+    self.chat_store_load
+    if self.session.restored or self.remote.connecting
+      return ()
+    self.session.restored = true
+    _le24 = self.session_dir
+    if _le24.is_none
+      return ()
+    dir_c2 = (_le24.unwrap)
+    mut _ob_str = ""
+    for _ow in self.windows
+      if let Some(_op) = _ow.ed.doc.path
+        _ob_str = _ob_str + "\n" + _op.str + "\n"
+    open_before_s = _ob_str
+    _ch25 = make_chan[Option[Restored]] 0
+    tx_c = _ch25
+    rx = _ch25
+    _sp26 = fn ()
+      _ = tx_c.send (read_session dir_c2 open_before_s)
+      ()
+    spawn _sp26
+    self.session.restoring = Some rx
+
+  ## Each tick: the session, once read, back in its windows.
+  pub def restore_tick inout self -> ()
+    _le27 = self.session.restoring
+    if _le27.is_none
+      return ()
+    mut rx = (_le27.unwrap)
+    _trv28 = rx.try_recv
+    _le29 = if (_trv28.is_some) == true then Ok (_trv28.unwrap) else Err "empty"
+    if _le29.is_err
+      return ()
+    mut r = (_le29.unwrap)
+    self.session.restoring = None
+    _le30 = r
+    if _le30.is_none
+      return ()
+    mut r = (_le30.unwrap)
+    mut v = r.v
+    for f in r.folders
+      self.shell.explorer.add_root f
+    if let Some(_ifb31) = v["expanded"].as_array
+      mut a = _ifb31
+      _call32 = a.filter_map fn (x:json.Json)
+        x.as_str.map (fn (_p) = Path _p)
+      self.shell.explorer.restore_expanded _call32
+    for _for33 in r.breakpoints
+      mut p = _for33.0
+      mut set = _for33.1
+      (self.breakpoints.entry p).or_default.extend set
+    mut blank = ((((self.windows.length == 1) and self.windows[0].term.is_none) and self.windows[0].ed.doc.path.is_none) and (not self.windows[0].ed.doc.dirty)) and (self.windows[0].ed.doc.rope.len_chars == 0)
+    mut opened = 0
+    mut ids: Dict[u32, u32] = Dict {}
+    for _for34 in r.docs
+      mut doc = _for34.0
+      mut f = _for34.1
+      _call35 = doc.path.is_some_and fn (p)
+        self.windows.any (fn (w) = w.ed.doc.path == (Some p))
+      if (_call35 and true)
+        continue
+      self.new_window doc
+      mut w = self.windows.last_mut.unwrap
+      if let Some(_ifb36) = f["id"].as_u64
+        mut old = _ifb36
+        ids.insert (trunc_u32 old) w.win.id
+      mut len = w.ed.doc.rope.len_chars
+      _call38 = f["cursor"].as_u64.map_or 0 fn (n)
+        _mn37 = trunc_i64 n
+        if (_mn37 < len) == true then _mn37 else len
+      w.ed.cursor = _call38
+      _call40 = f["anchor"].as_u64.map fn (n)
+        _mn39 = trunc_i64 n
+        if (_mn39 < len) == true then _mn39 else len
+      w.ed.anchor = _call40
+      _call45 = f["scroll_y"].as_u64.map_or 0 fn (n)
+        _ss41 = w.ed.doc.len_lines
+        _ss42 = 1
+        _mn43 = trunc_i64 n
+        _mn44 = if (_ss41 > _ss42) == true then (_ss41 - _ss42) else 0
+        if (_mn43 < _mn44) == true then _mn43 else _mn44
+      w.ed.scroll_y = _call45
+      w.ed.scroll_x = trunc_i64 (f["scroll_x"].as_u64 ?? 0)
+      w.lang_fixed = f["lang"].as_str
+      if f["zoomed"].as_bool == (Some false)
+        mut d = self.desktop
+        mut w = self.windows.last_mut.unwrap
+        if w.win.zoomed
+          w.win.toggle_zoom d
+      opened += 1
+    if blank and (opened > 0)
+      self.windows.remove 0
+      self.renumber
+    mut more = v["more"].is_object
+    if (more and true)
+      if let Some(_ifb46) = self.session_dir
+        mut dir = _ifb46
+        self.restore_more v["more"] ids dir
+    mut d = v["dock"]
+    if d.is_object
+      mut dock = self.shell.dock
+      restore_part dock.left d["left"]
+      restore_part dock.bottom d["bottom"]
+      restore_part dock.right d["right"]
+      dock.maximized = d["maximized"].as_bool ?? false
+      if let Some(_ifb47) = d["sections"].as_array.filter (fn (a:Array[json.Json]) = a.length == dock.sections.length)
+        mut secs = _ifb47
+        for _for48 in dock.sections.zip secs
+          mut open = (_for48.0).1
+          mut rows = (_for48.0).2
+          mut saved = _for48.1
+          open = saved[0].as_bool ?? open
+          rows = saved[1].as_i64.map_or rows (fn (r) = trunc_i32 r)
+      self.layout_dock
+    if ((not more) and (v["terminal"].as_bool == (Some true))) and (not (self.windows.any (fn (w) = w.term.is_some)))
+      self.new_terminal []
+      self.layout_dock
+      if let Some(_ifb49) = self.windows.last.map (fn (w) = w.win.id)
+        mut id = _ifb49
+        self.shell.dock.show (Tab.Pane id)
+      mut _ri = self.windows.length - 1
+      while _ri >= 0
+        if self.windows[_ri].term.is_none and self.windows[_ri].dock.is_none
+          mut w = self.windows.remove _ri
+          self.windows.push w
+          self.renumber
+          break
+        _ri -= 1
+
+
+## A session read from disk (off the UI thread): its JSON, the folders
+## still there, breakpoints in files still there, and each file's document
+## (with its unsaved changes) and saved state.
+pub struct Restored
+  v: json.Json
+  folders: Array[Path]
+  breakpoints: Array[(Path, Set[u32])]
+  docs: Array[(Document, json.Json)]
+
+def read_session dir:Path open_before_s:String -> Option[Restored]
+  mut text = (fs.read_text (dir.join "session.json")).ok?
+  mut v: json.Json = (json.try_parse text).ok?
+  mut folders = ((v["folders"].as_array.flatten.filter_map (fn (x:json.Json) = x.as_str)).map (fn (_p) = Path _p)).filter (fn (f) = turbine_host.app_fs.is_dir f)
+  mut breakpoints = []
+  if let Some(_ifb51) = v["breakpoints"].as_object
+    mut m = _ifb51
+    _dmap52 = m
+    for _dk53 in _dmap52.keys
+      mut p = _dk53
+      mut lines = _dmap52[_dk53]
+      _call54 = lines.as_array.flatten.filter_map fn (x:json.Json)
+        x.as_u64.map (fn (n) = trunc_u32 n)
+      mut set: Set[u32] = Set.new
+      for _set_el_324 in (_call54)
+        _ = set.insert _set_el_324
+      if (not set.is_empty) and (turbine_host.app_fs.exists p)
+        breakpoints.push (Path p, set)
+  mut docs = []
+  for f in v["files"].as_array.flatten
+    mut path = f["path"].as_str.map (fn (_p) = Path _p)
+    if path.is_some_and (fn (p) = not (p.to_string.starts_with "/"))
+      continue
+    mut unsaved = f["dirty"].as_bool == (Some true)
+    mut backup = ((f["id"].as_u64.map (fn (id) = dir.join "unsaved-$id.txt")).filter (fn (_) = unsaved)).and_then (fn (p:Path) = (fs.read_text p).ok)
+    _mv63 = do
+      _ms55 = (path, backup)
+      mut _mf56 = false
+      mut _mres57 = None
+      if not _mf56
+        if ((_ms55.0.is_some))
+          mut p = (_ms55.0.unwrap)
+          if (open_before_s.contains ("\n" + p.str + "\n"))
+            _mf56 = true
+            continue
+      if not _mf56
+        if ((_ms55.0.is_some) and (_ms55.1.is_some))
+          mut p = (_ms55.0.unwrap)
+          mut text = (_ms55.1.unwrap)
+          _mf56 = true
+          _opt59 = Document.open p
+          _blk60 = do
+            mut d = Document.new
+            d.path = Some p
+            d
+          mut d = _opt59 ?? _blk60
+          d.replace_all_minimal text 0
+          _mres57 = Some (d)
+      if not _mf56
+        if ((_ms55.0.is_some) and (_ms55.1.is_none))
+          mut p = (_ms55.0.unwrap)
+          if (turbine_host.app_fs.is_file p)
+            _mf56 = true
+            _mv62 = do
+              _m61 = Document.open p
+              match _m61
+                Ok(d) ->
+                  mut d = d
+                  d
+                Err(_) -> continue
+            _mres57 = Some (_mv62)
+      if not _mf56
+        if ((_ms55.0.is_some) and (_ms55.1.is_none))
+          _mf56 = true
+          continue
+      if not _mf56
+        if ((_ms55.0.is_none) and (_ms55.1.is_some))
+          mut text = (_ms55.1.unwrap)
+          _mf56 = true
+          mut d = Document.new
+          d.replace_all_minimal text 0
+          _mres57 = Some (d)
+      if not _mf56
+        if ((_ms55.0.is_none) and (_ms55.1.is_none))
+          _mf56 = true
+          continue
+      _mres57.unwrap
+    mut doc = _mv63
+    docs.push (doc, f)
+  Some (Restored { v: v, folders: folders, breakpoints: breakpoints, docs: docs })
+
+pub def attach_json a:Attach -> json.Json
+  match a
+    Attach.File(p) ->
+      mut p = p
+      Dict { "file": "${p.display}" }
+    Attach.Folder(p) ->
+      mut p = p
+      Dict { "folder": "${p.display}" }
+    Attach.Special(s) ->
+      mut s = s
+      Dict { "special": s }
+
+pub def attach_from v:json.Json -> Option[Attach]
+  if let Some(_ifb64) = v["file"].as_str
+    mut p = _ifb64
+    return Some (Attach.File (Path p))
+  if let Some(_ifb65) = v["folder"].as_str
+    mut p = _ifb65
+    return Some (Attach.Folder (Path p))
+  mut s = v["special"].as_str?
+  (SPECIALS.find (fn (_cp0) = _cp0.0 == s)).map (fn (_cp0) = Attach.Special _cp0.0)
+
+impl Workbench
+
+def part_json p:Part -> json.Json
+  Dict { "size": p.size, "visible": p.visible, "active": p.active }
+
+## A side bar or the panel as last time (its tabs are the app's own).
+def restore_part inout p:Part v:json.Json -> ()
+  if let Some(_ifb66) = v["size"].as_i64
+    mut size = _ifb66
+    _mx67 = trunc_i32 size
+    _mx68 = 1
+    p.size = if (_mx67 > _mx68) == true then _mx67 else _mx68
+  if let Some(_ifb69) = v["visible"].as_bool
+    mut vis = _ifb69
+    p.visible = vis and (not p.tabs.is_empty)
+  if let Some(_ifb70) = v["active"].as_u64
+    mut a = _ifb70
+    _ss71 = p.tabs.length
+    _ss72 = 1
+    _mn73 = trunc_i64 a
+    _mn74 = if (_ss71 > _ss72) == true then (_ss71 - _ss72) else 0
+    p.active = if (_mn73 < _mn74) == true then _mn73 else _mn74
+

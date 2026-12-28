@@ -1,0 +1,484 @@
+## Auto-ported from surface.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import path
+import theme
+from geom import Point
+from geom import Rect
+from theme import Color
+from theme import Style
+from theme import vga
+from turbine_text.unicode import grapheme_width
+import turbine_text.unicode_segmentation as unicode_segmentation
+
+@derive(Debug, Eq)
+pub struct Cell
+  ## One grapheme cluster; empty for the right half of a wide character.
+  text: String
+  style: Style
+
+impl Cell
+  pub def is_continuation self -> bool
+    self.text.is_empty
+
+
+impl Cell
+  pub def default -> Cell
+    Cell { text: " ", style: Style.new vga.LIGHT_GRAY vga.BLACK }
+
+  pub def default_val -> Cell = Cell.default
+
+@derive(Debug, Eq)
+pub enum CursorShape
+  Underline
+  Block
+  Bar
+
+static mut G_C0_TXT: Array[String] = []
+static mut G_C0_FG: Array[i64] = []
+static mut G_C0_BG: Array[i64] = []
+static mut G_C0_AT: Array[i64] = []
+static mut G_C1_TXT: Array[String] = []
+static mut G_C1_FG: Array[i64] = []
+static mut G_C1_BG: Array[i64] = []
+static mut G_C1_AT: Array[i64] = []
+static mut G_C2_TXT: Array[String] = []
+static mut G_C2_FG: Array[i64] = []
+static mut G_C2_BG: Array[i64] = []
+static mut G_C2_AT: Array[i64] = []
+static mut G_CUR0_X: i32 = 0
+static mut G_CUR0_Y: i32 = 0
+static mut G_CUR0_S: i32 = -1
+static mut G_CUR1_X: i32 = 0
+static mut G_CUR1_Y: i32 = 0
+static mut G_CUR1_S: i32 = -1
+static mut G_CUR2_X: i32 = 0
+static mut G_CUR2_Y: i32 = 0
+static mut G_CUR2_S: i32 = -1
+static mut G_SLOT_USED_0: bool = false
+static mut G_SLOT_USED_1: bool = false
+static mut G_SLOT_USED_2: bool = false
+
+def _pack_rgb c:Color -> i64
+  (((c.0 as i64) & 255) << 16) | (((c.1 as i64) & 255) << 8) | ((c.2 as i64) & 255)
+
+def _unpack_rgb v:i64 -> Color
+  Color (((v >> 16) & 255) as u8) (((v >> 8) & 255) as u8) ((v & 255) as u8)
+
+def _pack_attrs a:theme.Attrs -> i64
+  (if a.bold then 1 else 0) | (if a.italic then 2 else 0) | (if a.underline then 4 else 0) | (if a.reverse then 8 else 0)
+
+def _unpack_attrs v:i64 -> theme.Attrs
+  theme.Attrs { bold: (v & 1) != 0, italic: (v & 2) != 0, underline: (v & 4) != 0, reverse: (v & 8) != 0 }
+
+def _fill_slot bid:i64 n:i64 -> ()
+  def_fg = _pack_rgb vga.LIGHT_GRAY
+  def_bg = _pack_rgb vga.BLACK
+  if bid == 0
+    G_CUR0_S = -1
+    mut i: i64 = 0
+    while i < n
+      if i < G_C0_TXT.length
+        G_C0_TXT[i] = " "
+        G_C0_FG[i] = def_fg
+        G_C0_BG[i] = def_bg
+        G_C0_AT[i] = 0
+      else
+        G_C0_TXT.push " "
+        G_C0_FG.push def_fg
+        G_C0_BG.push def_bg
+        G_C0_AT.push 0
+      i += 1
+  elif bid == 1
+    G_CUR1_S = -1
+    mut i: i64 = 0
+    while i < n
+      if i < G_C1_TXT.length
+        G_C1_TXT[i] = " "
+        G_C1_FG[i] = def_fg
+        G_C1_BG[i] = def_bg
+        G_C1_AT[i] = 0
+      else
+        G_C1_TXT.push " "
+        G_C1_FG.push def_fg
+        G_C1_BG.push def_bg
+        G_C1_AT.push 0
+      i += 1
+  else
+    G_CUR2_S = -1
+    mut i: i64 = 0
+    while i < n
+      if i < G_C2_TXT.length
+        G_C2_TXT[i] = " "
+        G_C2_FG[i] = def_fg
+        G_C2_BG[i] = def_bg
+        G_C2_AT[i] = 0
+      else
+        G_C2_TXT.push " "
+        G_C2_FG.push def_fg
+        G_C2_BG.push def_bg
+        G_C2_AT.push 0
+      i += 1
+
+@derive(Debug)
+pub struct Surface
+  w: i32
+  h: i32
+  buf_id: i64
+  cursor: Option[(Point, CursorShape)]
+  ## Whether the cursor blinks (a setting).
+  cursor_blink: bool
+  ## Pictures over the cells (an image viewer, a notebook's plots).
+  ## The app draws them; a terminal with kitty's graphics protocol too.
+  images: Array[Picture]
+
+## A picture placed over the cells: where all of it goes, the part of
+## that which shows (a picture scrolled half out of its window is cut
+## off there), and its file.
+@derive(Debug, Eq)
+pub struct Picture
+  rect: Rect
+  clip: Rect
+  path: Path
+
+impl Picture
+  ## A picture shown whole.
+  pub def whole rect:Rect path:Path -> Picture
+    Picture { rect: rect, clip: rect, path: path }
+
+
+impl Surface
+  pub def new w:i32 h:i32 -> Surface
+    _mx0 = 1
+    mut w = if (w > _mx0) == true then w else _mx0
+    _mx1 = 1
+    mut h = if (h > _mx1) == true then h else _mx1
+    mut n = trunc_i64 (w * h)
+    mut bid: i64 = 0
+    if not G_SLOT_USED_0
+      G_SLOT_USED_0 = true
+      bid = 0
+    elif not G_SLOT_USED_1
+      G_SLOT_USED_1 = true
+      bid = 1
+    else
+      G_SLOT_USED_2 = true
+      bid = 2
+    _fill_slot bid n
+    Surface { w: w, h: h, buf_id: bid, cursor: None, cursor_blink: true, images: [] }
+
+  pub def resize inout self w:i32 h:i32 -> ()
+    mut nw = if w > 1 then w else 1
+    mut nh = if h > 1 then h else 1
+    self.w = nw
+    self.h = nh
+    _fill_slot self.buf_id (trunc_i64 (nw * nh))
+    self.cursor = None
+    self.images = []
+
+  pub def release self -> ()
+    if self.buf_id == 0
+      G_SLOT_USED_0 = false
+    elif self.buf_id == 1
+      G_SLOT_USED_1 = false
+    else
+      G_SLOT_USED_2 = false
+
+  pub def cell_at self idx:i64 -> Cell
+    if self.buf_id == 0
+      if idx >= 0 and idx < G_C0_TXT.length
+        return Cell { text: G_C0_TXT[idx], style: Style { fg: _unpack_rgb G_C0_FG[idx], bg: _unpack_rgb G_C0_BG[idx], attrs: _unpack_attrs G_C0_AT[idx] } }
+    elif self.buf_id == 1
+      if idx >= 0 and idx < G_C1_TXT.length
+        return Cell { text: G_C1_TXT[idx], style: Style { fg: _unpack_rgb G_C1_FG[idx], bg: _unpack_rgb G_C1_BG[idx], attrs: _unpack_attrs G_C1_AT[idx] } }
+    else
+      if idx >= 0 and idx < G_C2_TXT.length
+        return Cell { text: G_C2_TXT[idx], style: Style { fg: _unpack_rgb G_C2_FG[idx], bg: _unpack_rgb G_C2_BG[idx], attrs: _unpack_attrs G_C2_AT[idx] } }
+    Cell.default_val
+
+  pub def row_slice self y:i32 -> Array[Cell]
+    mut out: Array[Cell] = []
+    mut w = trunc_i64 self.w
+    mut a = (trunc_i64 y) * w
+    mut i: i64 = 0
+    while i < w
+      out.push (self.cell_at (a + i))
+      i += 1
+    out
+
+  pub def get_cursor self -> Option[(Point, CursorShape)]
+    mut s: i32 = -1
+    mut cx: i32 = 0
+    mut cy: i32 = 0
+    if self.buf_id == 0
+      s = G_CUR0_S
+      cx = G_CUR0_X
+      cy = G_CUR0_Y
+    elif self.buf_id == 1
+      s = G_CUR1_S
+      cx = G_CUR1_X
+      cy = G_CUR1_Y
+    else
+      s = G_CUR2_S
+      cx = G_CUR2_X
+      cy = G_CUR2_Y
+    if s < 0
+      return None
+    sh = if s == 0 then CursorShape.Underline else (if s == 1 then CursorShape.Block else CursorShape.Bar)
+    Some (Point.new cx cy, sh)
+
+  pub def set_cursor_val inout self cur:Option[(Point, CursorShape)] -> ()
+    self.cursor = cur
+    mut s: i32 = -1
+    mut cx: i32 = 0
+    mut cy: i32 = 0
+    if let Some(c) = cur
+      cx = c.0.x
+      cy = c.0.y
+      s = match c.1
+        CursorShape.Underline -> 0
+        CursorShape.Block -> 1
+        CursorShape.Bar -> 2
+    if self.buf_id == 0
+      G_CUR0_X = cx
+      G_CUR0_Y = cy
+      G_CUR0_S = s
+    elif self.buf_id == 1
+      G_CUR1_X = cx
+      G_CUR1_Y = cy
+      G_CUR1_S = s
+    else
+      G_CUR2_X = cx
+      G_CUR2_Y = cy
+      G_CUR2_S = s
+
+  pub def rect self -> Rect
+    Rect.new 0 0 self.w self.h
+
+  pub def get self x:i32 y:i32 -> Option[Cell]
+    if (((x < 0) or (y < 0)) or (x >= self.w)) or (y >= self.h)
+      return None
+    Some (self.cell_at (trunc_i64 ((y * self.w) + x)))
+
+  def _is_ctrl_char s:String -> bool
+    if s.is_empty
+      return false
+    b = str_byte_at s 0
+    (b < 32) or (b == 127)
+
+  def _idx self x:i32 y:i32 -> i64
+    if (((x < 0) or (y < 0)) or (x >= self.w)) or (y >= self.h)
+      return -1
+    (trunc_i64 ((y * self.w) + x))
+
+  pub def get_mut inout self x:i32 y:i32 -> Option[Cell]
+    self.get x y
+
+  pub def set_cell inout self x:i32 y:i32 cell:Cell -> ()
+    idx = self._idx x y
+    if idx >= 0
+      fg = _pack_rgb cell.style.fg
+      bg = _pack_rgb cell.style.bg
+      at = _pack_attrs cell.style.attrs
+      if self.buf_id == 0
+        if idx < G_C0_TXT.length
+          G_C0_TXT[idx] = cell.text
+          G_C0_FG[idx] = fg
+          G_C0_BG[idx] = bg
+          G_C0_AT[idx] = at
+      elif self.buf_id == 1
+        if idx < G_C1_TXT.length
+          G_C1_TXT[idx] = cell.text
+          G_C1_FG[idx] = fg
+          G_C1_BG[idx] = bg
+          G_C1_AT[idx] = at
+      else
+        if idx < G_C2_TXT.length
+          G_C2_TXT[idx] = cell.text
+          G_C2_FG[idx] = fg
+          G_C2_BG[idx] = bg
+          G_C2_AT[idx] = at
+
+  pub def blit_y inout self src:Surface dy:i32 -> ()
+    for y in 0..src.h
+      dst_y = y + dy
+      if dst_y >= 0 and dst_y < self.h
+        for x in 0..src.w
+          if x >= 0 and x < self.w
+            sidx = trunc_i64 ((y * src.w) + x)
+            didx = trunc_i64 ((dst_y * self.w) + x)
+            mut txt = " "
+            mut fg: i64 = 0
+            mut bg: i64 = 0
+            mut at: i64 = 0
+            if src.buf_id == 0 and sidx < G_C0_TXT.length
+              txt = G_C0_TXT[sidx]
+              fg = G_C0_FG[sidx]
+              bg = G_C0_BG[sidx]
+              at = G_C0_AT[sidx]
+            elif src.buf_id == 1 and sidx < G_C1_TXT.length
+              txt = G_C1_TXT[sidx]
+              fg = G_C1_FG[sidx]
+              bg = G_C1_BG[sidx]
+              at = G_C1_AT[sidx]
+            elif sidx < G_C2_TXT.length
+              txt = G_C2_TXT[sidx]
+              fg = G_C2_FG[sidx]
+              bg = G_C2_BG[sidx]
+              at = G_C2_AT[sidx]
+            if self.buf_id == 0 and didx < G_C0_TXT.length
+              G_C0_TXT[didx] = txt
+              G_C0_FG[didx] = fg
+              G_C0_BG[didx] = bg
+              G_C0_AT[didx] = at
+            elif self.buf_id == 1 and didx < G_C1_TXT.length
+              G_C1_TXT[didx] = txt
+              G_C1_FG[didx] = fg
+              G_C1_BG[didx] = bg
+              G_C1_AT[didx] = at
+            elif didx < G_C2_TXT.length
+              G_C2_TXT[didx] = txt
+              G_C2_FG[didx] = fg
+              G_C2_BG[didx] = bg
+              G_C2_AT[didx] = at
+
+  pub def canvas inout self -> Canvas
+    mut clip = self.rect
+    Canvas { surf: self, clip: clip }
+
+  ## The screen as plain text, one line per row (for tests and agents).
+  pub def to_text self -> String
+    mut out = String.with_capacity (trunc_i64 ((self.w * self.h) + self.h))
+    for y in 0..self.h
+      mut line = ""
+      for x in 0..self.w
+        line += (self.cell_at (trunc_i64 ((y * self.w) + x))).text
+      mut end_idx = line.length
+      while end_idx > 0
+        b = str_byte_at line (end_idx - 1)
+        if (b == 32) or (b == 9) or (b == 13) or (b == 10)
+          end_idx -= 1
+        else
+          break
+      out += line[0:end_idx]
+      out += "\n"
+    out
+
+
+## A clipped view onto a surface. Coordinates are absolute.
+pub struct Canvas
+  surf: Surface
+  clip: Rect
+
+impl Canvas
+  ## A canvas clipped further to `r`.
+  pub def sub inout self r:Rect -> Canvas
+    mut clip = self.clip.intersect r
+    Canvas { surf: self.surf, clip: clip }
+
+  ## A cell as drawn (to put it back after something draws over it).
+  pub def cell self x:i32 y:i32 -> Option[Cell]
+    self.surf.get x y
+
+  ## Put a cell back as it was (inside the clip).
+  pub def put_cell inout self x:i32 y:i32 cell:Cell -> ()
+    if self.clip.contains (Point.new x y)
+      self.surf.set_cell x y cell
+
+  ## The style already drawn at a cell (to draw over it in its colours).
+  pub def style_at self x:i32 y:i32 -> Option[Style]
+    (self.surf.get x y).map (fn (c) = c.style)
+
+  def put inout self x:i32 y:i32 g:String w:i32 style:Style -> ()
+    if not (self.clip.contains (Point.new x y))
+      return ()
+    if (w == 2) and (not (self.clip.contains (Point.new (x + 1) y)))
+      self.surf.set_cell x y (Cell { text: " ", style: style })
+      return ()
+    if let Some(_ifb4) = self.surf.get x y
+      if _ifb4.is_continuation
+        if let Some(_ifb5) = self.surf.get (x - 1) y
+          self.surf.set_cell (x - 1) y (Cell { text: " ", style: _ifb5.style })
+    self.surf.set_cell x y (Cell { text: g, style: style })
+    if w == 2
+      self.surf.set_cell (x + 1) y (Cell { text: "", style: style })
+    elif let Some(_ifb8) = self.surf.get (x + 1) y
+      if _ifb8.is_continuation
+        self.surf.set_cell (x + 1) y (Cell { text: " ", style: _ifb8.style })
+
+  ## Print text; returns the column after it. Tabs and control
+  ## characters show as visible symbols, never move the cursor.
+  pub def r_print inout self x:i32 y:i32 text:String style:Style -> i32
+    mut cx = x
+    for g in text.unicode_segmentation.graphemes true
+      mut w = trunc_i32 (grapheme_width g)
+      if w == 0
+        continue
+      mut b0 = if g.is_empty == true then 32 else (str_byte_at g 0)
+      mut shown = if ((b0 < 32) or (b0 == 127)) == true then "·" else g
+      self.put cx y shown w style
+      cx += w
+      if cx >= self.clip.right
+        break
+    cx
+
+  ## Print text where `~x~` marks a hotkey letter drawn in `hot`.
+  pub def print_hot inout self x:i32 y:i32 text:String style:Style hot:Style -> i32
+    mut cx = x
+    mut in_hot = false
+    for part in text.split "~"
+      cx = self.r_print cx y part (if (in_hot) == true then hot else style)
+      in_hot = not in_hot
+    cx
+
+  pub def fill inout self r:Rect g:String style:Style -> ()
+    mut r = r.intersect self.clip
+    for y in r.y..r.bottom
+      for x in r.x..r.right
+        self.put x y g 1 style
+
+  pub def hline inout self x:i32 y:i32 w:i32 g:String style:Style -> ()
+    self.fill (Rect.new x y w 1) g style
+
+  pub def vline inout self x:i32 y:i32 h:i32 g:String style:Style -> ()
+    self.fill (Rect.new x y 1 h) g style
+
+  ## Recolour cells without changing their text (shadows, selection).
+  pub def restyle inout self r:Rect f:fn (Style) -> Style -> ()
+    mut r = r.intersect self.clip
+    for y in r.y..r.bottom
+      for x in r.x..r.right
+        if let Some(_ifb9) = self.surf.get x y
+          self.surf.set_cell x y (Cell { text: _ifb9.text, style: f _ifb9.style })
+
+  ## The classic drop shadow: two columns right, one row below.
+  pub def shadow inout self r:Rect style:Style -> ()
+    _tmp11 = fn (s:Style)
+      mut _su10 = s
+      _su10.fg = style.fg
+      _su10.bg = style.bg
+      _su10
+    mut f = _tmp11
+    self.restyle (Rect.new r.right (r.y + 1) 2 r.h) f
+    self.restyle (Rect.new (r.x + 2) r.bottom r.w 1) f
+
+  pub def set_cursor inout self p:Point shape:CursorShape -> ()
+    if self.clip.contains p
+      self.surf.set_cursor_val (Some (p, shape))
+
+  pub def set_style_at inout self p:Point style:Style -> ()
+    if self.clip.contains p
+      if let Some(_ifb12) = self.surf.get p.x p.y
+        self.surf.set_cell p.x p.y (Cell { text: _ifb12.text, style: style })
+
+  ## A cell's colours inverted, as QBasic's mouse cursor shows it.
+  pub def invert_at inout self p:Point -> ()
+    if self.clip.contains p
+      if let Some(_ifb13) = self.surf.get p.x p.y
+        mut st = _ifb13.style
+        st.fg = theme.vga.invert st.fg
+        st.bg = theme.vga.invert st.bg
+        self.surf.set_cell p.x p.y (Cell { text: _ifb13.text, style: st })
+
+  pub def color_at self p:Point -> Option[(Color, Color)]
+    (self.surf.get p.x p.y).map (fn (c) = (c.style.fg, c.style.bg))
+
+

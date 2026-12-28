@@ -1,0 +1,693 @@
+## Auto-ported from preview.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import fs
+import path
+import sync
+import process
+import markdown
+import tooltip
+import diffview
+import views
+import turbine_host.app_fs
+import turbine_syntax
+from markdown import Rendered
+from turbine_ui.event import Event, Key, KeyEvent, ModKey, Mods, MouseEvent
+from turbine_text.compat import _ben_utf8_chars
+
+## What a page is: Markdown, a diff (side by side or not), or a commit list.
+@derive(Eq, Debug)
+pub enum PageKind
+  Markdown
+  ## Help and guides: Markdown with the Contents / Index / Back row.
+  Help
+  ## A tooltip made a window (a hover's page, or a page its links led to):
+  ## Markdown with the Back / Forward / Browser row: each only when it
+  ## can go somewhere.
+  Doc(back: bool, forward: bool, browser: bool)
+  Diff(side_by_side: bool)
+  Log
+
+pub enum Source
+  ## Waiting for its text (git running).
+  Pending
+  ## Fixed Markdown (Help, a guide).
+  Text(String)
+  ## A Markdown file's window, followed as it changes.
+  Window(u32)
+
+pub struct Preview
+  source: Source
+  ## Relative links are from here.
+  base: Option[Path]
+  ## What was asked to render last: (source version, width), and when.
+  asked: Option[(u64, i64)]
+  changed_at: Option[(u64, i64)]
+  generation: u64
+  rendered: Option[Rendered]
+  kind: PageKind
+  ## A diff's paths are from here (the repository).
+  root: Path
+  ## A heading to go to once it's rendered.
+  jump: Option[String]
+  ## Lines left by following links on this page (Back, Alt+F1).
+  back: Array[i64]
+  ## Shown in its own file's window (the toolbar's Preview): that window.
+  inplace: Option[u32]
+  ## A hover's page: its code's language (inline code coloured by it).
+  lang: Option[String]
+
+impl Preview
+  ## Render again (its width or wrapping changed).
+  pub def rerender inout self -> ()
+    self.asked = None
+
+  ## A file's preview drawn in its own window (docview's Preview).
+  pub def in_place src:u32 base:Option[Path] -> Preview
+    mut root = (base.map (fn (b:Path) = lsp.project_root (b.join "x"))) ?? ""
+    Preview { source: Source.Window src, base: base, asked: None, changed_at: None, generation: 0, rendered: None, jump: None, kind: PageKind.Markdown, root: root, back: [], inplace: Some src, lang: None }
+
+
+type Job = (u32, u64, String, i64, PageKind, Path, Option[String])
+pub struct PreviewState
+  previews: Dict[u32, Preview]
+  tx: Channel[Job]
+  rx: Channel[(u32, u64, Rendered)]
+  ## Text arriving for a Pending page (git's output): (window, text).
+  text_tx: Channel[(u32, Result[String, String])]
+  text_rx: Channel[(u32, Result[String, String])]
+
+impl PreviewState
+  pub def default -> PreviewState
+    _ch_pv = make_chan[Job] 0
+    tx = _ch_pv
+    jobs = _ch_pv
+    _ch_dr = make_chan[(u32, u64, Rendered)] 0
+    done = _ch_dr
+    rx = _ch_dr
+    _call6 = (sync.ThreadBuilder.new.name "turbine-markdown").spawn fn ()
+      while true
+        _rcv0 = jobs.recv
+        _wl1 = if (_rcv0.is_some) == true then Ok (_rcv0.unwrap) else Err "closed"
+        if not ((_wl1.is_ok))
+          break
+        mut first = (_wl1.unwrap)
+        mut latest: Dict[u32, Job] = Dict {}
+        latest.insert first.0 first
+        for j in jobs.try_drain
+          latest.insert j.0 j
+        _dmap2 = latest
+        for _dk3 in _dmap2.keys
+          _job_item: Job = _dmap2[_dk3]
+          mut id = _job_item.0
+          mut generation = _job_item.1
+          mut md = _job_item.2
+          mut width = _job_item.3
+          mut kind: PageKind = _job_item.4
+          mut root = _job_item.5
+          mut lang = _job_item.6
+          _mv4 = do
+            match kind
+              PageKind.Markdown -> markdown.render md width
+              PageKind.Help -> markdown.with_nav (markdown.render md width) width
+              PageKind.Doc(back, forward, browser) ->
+                mut back = back
+                mut forward = forward
+                mut browser = browser
+                mut items: Array[(String, String)] = ([(back, ("Back", "doc:back")), (forward, ("Forward", "doc:forward")), (browser, ("Browser", "doc:browser"))].filter (fn (_cp0) = _cp0.0)).map (fn (_cp0) = _cp0.1)
+                markdown.with_nav_items (tooltip.render_tip md width lang) width items
+              PageKind.Diff(side_by_side) ->
+                mut side_by_side = side_by_side
+                diffview.render md width side_by_side root
+              PageKind.Log -> log_page md
+          mut r = _mv4
+          if (done.send (id, generation, r)).is_err
+            return ()
+      ()
+    _call6.expect "markdown thread"
+    _ch_ptxt = make_chan[(u32, Result[String, String])] 0
+    text_tx = _ch_ptxt
+    text_rx = _ch_ptxt
+    PreviewState { previews: Dict {}, tx: tx, rx: rx, text_tx: text_tx, text_rx: text_rx }
+
+  pub def default_val -> PreviewState = PreviewState.default
+
+impl Workbench
+  ## A read-only window titled `title` showing `md` rendered.
+  pub def show_rendered inout self title:String md:String base:Option[Path] -> ()
+    self.show_plain title ""
+    mut w = self.windows.last_mut.unwrap
+    w.ed.doc = Document.from_str "Rendering…\n"
+    mut id = w.win.id
+    self.preview.previews.insert id (Preview { source: Source.Text md, base: base, asked: None, changed_at: None, generation: 0, rendered: None, jump: None, kind: PageKind.Help, root: Path, back: [], inplace: None, lang: None })
+
+  ## A page of `kind` whose text comes from running git (in the
+  ## background) in `root`.
+  pub def show_git_page inout self title:String kind:PageKind root:Path args:Array[String] -> ()
+    mut r = root.to_path_buf
+    self.show_page_from title kind root fn ()
+      mut a: Array[String] = args
+      views.git r a
+
+  ## A page whose text `make` makes, off the UI thread.
+  pub def show_page_from inout self title:String kind:PageKind root:Path make:fn () -> Result[String, String] -> ()
+    self.show_plain title "Running git…\n"
+    mut w = self.windows.last_mut.unwrap
+    w.special = Some "preview"
+    id_c = w.win.id
+    self.preview.previews.insert id_c (Preview { source: Source.Pending, base: Some root.to_path_buf, asked: None, changed_at: None, generation: 0, rendered: None, jump: None, kind: kind, root: root.to_path_buf, back: [], inplace: None, lang: None })
+    tx = self.preview.text_tx
+    _sp7 = fn ()
+      _ = tx.send (id_c, make ())
+      ()
+    spawn _sp7
+
+  ## The front page's kind, if it's a rendered page.
+  pub def page_kind self -> Option[PageKind]
+    (self.windows.last.and_then (fn (w) = self.preview.previews.get w.win.id)).map (fn (p) = p.kind)
+
+  ## Keys on a diff or log page: s side by side or not, n / p the next
+  ## and previous change, Enter the file at that line (or the commit).
+  pub def page_key inout self k:KeyEvent -> bool
+    _le8 = self.page_kind
+    if _le8.is_none
+      return false
+    mut kind = (_le8.unwrap)
+    mut id = self.windows.last.unwrap.win.id
+    _mv19 = do
+      _ms9 = (kind, k.key)
+      mut _mf10 = false
+      mut _mres11: Option[bool] = None
+      if not _mf10
+        if ((_ms9.1 == Key.Left) or (_ms9.1 == Key.Right))
+          if (k.mods == Mods.ALT)
+            _mf10 = true
+            self.doc_go id (if (k.key == Key.Left) == true then -1 else 1)
+            _mres11 = Some (true)
+      if not _mf10
+        match _ms9.1
+          Key.Char(_np12) ->
+            if (_np12 == "s")
+              if (k.mods == Mods.NONE)
+                match _ms9.0
+                  PageKind.Diff(side_by_side) ->
+                    _mf10 = true
+                    mut p = (self.preview.previews.get_mut id).unwrap
+                    p.kind = PageKind.Diff (not side_by_side)
+                    p.asked = None
+                    self.say (if (side_by_side) == true then "One after another" else "Side by side")
+                    _mres11 = Some (true)
+                  _ -> ()
+          _ -> ()
+      if not _mf10
+        match _ms9.1
+          Key.Char(_np13) ->
+            if ((_np13 == "n") or (_np13 == "p") or (_np13 == "N"))
+              mut c = _np13
+              if ((not k.mods.ctrl) and (not k.mods.alt))
+                _mf10 = true
+                mut w = self.windows.last_mut.unwrap
+                mut line = w.ed.cursor_line_col.0
+                mut bg = w.ed.line_bg
+                mut starts: Array[i64] = (0..bg.length).filter (fn (i) = (bg[i] != 0) and ((i == 0) or (bg[i - 1] == 0)))
+                _ifv14 = do
+                  if starts.is_empty
+                    (0..w.ed.words.length).filter (fn (i) = (not w.ed.words[i].is_empty) and ((i == 0) or w.ed.words[i - 1].is_empty))
+                  else
+                    starts
+                mut starts: Array[i64] = _ifv14
+                _ifv15 = do
+                  if c == "n"
+                    starts.find (fn (s) = s > line)
+                  else
+                    starts.rev.find (fn (s) = s < line)
+                mut to = _ifv15
+                if let Some(_ifb16) = to
+                  mut l = _ifb16
+                  w.ed.cursor = w.ed.doc.rope.line_to_char l
+                  w.ed.anchor = None
+                _mres11 = Some (true)
+          _ -> ()
+      if not _mf10
+        if (_ms9.1 == Key.Enter)
+          _mf10 = true
+          _call17 = ((self.preview.previews.get id).and_then (fn (p) = p.rendered)).and_then fn (r)
+            mut line = self.windows.last.unwrap.ed.cursor_line_col.0
+            (r.places.get line).flatten
+          mut place = _call17
+          mut _mf18 = false
+          if not _mf18
+            if (place.is_some)
+              mut p = ((place.unwrap)).0
+              mut l = ((place.unwrap)).1
+              if ((not turbine_host.app_fs.local) or p.exists)
+                _mf18 = true
+                self.goto_file p (Some l) 0
+          if not _mf18
+            if (place.is_some)
+              mut p = ((place.unwrap)).0
+              _mf18 = true
+              self.say "${p.display} isn't here"
+          if not _mf18
+            if (place.is_none)
+              _mf18 = true
+              ()
+          _mres11 = Some (true)
+      if not _mf10
+        if ((_ms9.0 == PageKind.Log) and (_ms9.1 == Key.Enter))
+          _mf10 = true
+          mut w = self.windows.last.unwrap
+          mut line = w.ed.doc.line w.ed.cursor_line_col.0
+          mut hash: String = ((_ben_utf8_chars line).skip_while (fn (c) = not (((c >= 48) and (c <= 57)) or ((c >= 65) and (c <= 70)) or ((c >= 97) and (c <= 102))))).take_while (fn (c) = ((c >= 48) and (c <= 57)) or ((c >= 65) and (c <= 70)) or ((c >= 97) and (c <= 102)))
+          if hash.length >= 7
+            mut root = ((self.preview.previews.get id).map (fn (p) = p.root)) ?? ""
+            self.show_git_page "Commit $hash" (PageKind.Diff false) root ["show", "--stat", "-p", "--format=commit %H%nAuthor: %an <%ae>%nDate:   %ad%n%n    %s%n%n%b", hash]
+          _mres11 = Some (true)
+      if not _mf10
+        _mf10 = true
+        _mres11 = Some (false)
+      _mres11.unwrap
+    _mv19
+
+  ## Ctrl+Shift+V: the front Markdown file rendered beside it, following
+  ## its edits (a .patch or .diff as a diff).
+  pub def open_preview inout self -> ()
+    mut _ri = self.windows.length - 1
+    mut _found_i: Option[i64] = None
+    while _ri >= 0
+      if (self.windows[_ri].term.is_none and self.windows[_ri].special.is_none) and self.windows[_ri].dock.is_none
+        _found_i = Some _ri
+        break
+      _ri -= 1
+    if _found_i.is_none
+      return ()
+    mut i = _found_i.unwrap
+    _mv24 = do
+      _ms21 = self.windows[i].lang
+      mut _mf22 = false
+      mut _mres23: Option[PageKind] = None
+      if not _mf22
+        if ((_ms21.is_some) and ((_ms21.unwrap) == "markdown"))
+          _mf22 = true
+          _mres23 = Some (PageKind.Markdown)
+      if not _mf22
+        if ((_ms21.is_some) and ((_ms21.unwrap) == "diff"))
+          _mf22 = true
+          _mres23 = Some (PageKind.Diff false)
+      if not _mf22
+        _mf22 = true
+        self.say "Preview is for Markdown files and patches"
+        return ()
+      _mres23.unwrap
+    mut kind = _mv24
+    _blk25 = do
+      mut w = self.windows[i]
+      (w.win.id, w.ed.doc.title, w.ed.doc.path.map (fn (p:Path) = p.parent.to_path_buf))
+    mut (src, title, base) = _blk25
+    _call29 = self.preview.previews.find fn (_cp0)
+      mut p = _cp0.1
+      _ms26 = p.source
+      mut _mm28 = false
+      if not _mm28
+        match _ms26
+          Source.Window(s) ->
+            if (s == src)
+              _mm28 = true
+          _ -> ()
+      _mm28
+    _ifl30 = _call29
+    if (_ifl30.is_some)
+      mut id = ((_ifl30.unwrap)).0
+      if let Some(_ifb31) = self.windows.position (fn (w) = w.win.id == id)
+        mut j = _ifb31
+        mut w = self.windows.remove j
+        self.windows.push w
+        self.renumber
+        return ()
+    self.show_plain "Preview $title" "Rendering…\n"
+    mut w = self.windows.last_mut.unwrap
+    w.special = Some "preview"
+    mut id = w.win.id
+    mut root = (base.map (fn (b) = lsp.project_root (b.join "x"))) ?? ""
+    self.preview.previews.insert id (Preview { source: Source.Window src, base: base, asked: None, changed_at: None, generation: 0, rendered: None, jump: None, kind: kind, root: root, back: [], inplace: None, lang: None })
+    self.group_beside src id
+
+  ## Each tick: render what changed (a file's preview a moment after
+  ## typing stops), and show what's rendered.
+  pub def preview_tick inout self now:i64 -> ()
+    mut ids: Array[u32] = self.preview.previews.keys
+    for id in ids
+      mut shown_in = ((self.preview.previews.get id).and_then (fn (p) = p.inplace)) ?? id
+      _le32 = self.windows.find (fn (w) = w.win.id == shown_in)
+      if _le32.is_none
+        self.preview.previews.remove id
+        continue
+      mut w = (_le32.unwrap)
+      _mx33 = w.win.inner.w
+      _mx34 = 20
+      _ss35 = trunc_i64 (if (_mx33 > _mx34) == true then _mx33 else _mx34)
+      _ss36 = 2
+      mut width = if (_ss35 > _ss36) == true then (_ss35 - _ss36) else 0
+      if (((self.preview.previews.get id).and_then (fn (p) = p.inplace)).and_then (fn (src) = self.docviews.get src)).is_some_and (fn (d) = not d.preview_wrap)
+        width = 4000
+      mut p = (self.preview.previews.get id).unwrap
+      _mv41 = do
+        _m37 = p.source
+        match _m37
+          Source.Pending -> continue
+          Source.Text(t) ->
+            mut t = t
+            (0, Some t)
+          Source.Window(src) ->
+            mut src = src
+            _mv40 = do
+              _m38 = self.windows.find (fn (w) = w.win.id == src)
+              match _m38
+                Some(s) ->
+                  mut s = s
+                  (s.ed.doc.version, None)
+                None ->
+                  self.preview.previews.remove id
+                  if let Some(_ifb39) = self.windows.position (fn (w) = w.win.id == id)
+                    mut i = _ifb39
+                    self.windows.remove i
+                    self.renumber
+                  continue
+                  ()
+            _mv40
+      mut (version, md) = _mv41
+      if p.asked == (Some (version, width))
+        continue
+      mut p = (self.preview.previews.get_mut id).unwrap
+      _ms42 = p.source
+      mut _mm44 = false
+      match _ms42
+        Source.Window(_) -> _mm44 = true
+        _ -> ()
+      mut typing = _mm44 and (p.asked.is_some_and (fn (_cp0) = _cp0.0 != version))
+      if (typing and true)
+        _m45 = p.changed_at
+        mut _mf46 = false
+        if not _mf46
+          if (_m45.is_some)
+            mut v = ((_m45.unwrap)).0
+            mut t = ((_m45.unwrap)).1
+            if (v == version)
+              _mf46 = true
+              if (Ok (now - t)) < 150
+                continue
+        if not _mf46
+          _mf46 = true
+          p.changed_at = Some (version, now)
+          continue
+      _mv50 = do
+        _ms47 = (p.source, md)
+        mut _mf48 = false
+        mut _mres49: Option[String] = None
+        if not _mf48
+          if ((_ms47.1.is_some))
+            mut m = (_ms47.1.unwrap)
+            _mf48 = true
+            _mres49 = Some (m)
+        if not _mf48
+          match _ms47.0
+            Source.Window(src) ->
+              if (_ms47.1.is_none)
+                _mf48 = true
+                _mres49 = Some (((self.windows.find (fn (w) = w.win.id == src)).map (fn (w) = "${w.ed.doc.rope}")) ?? "")
+            _ -> ()
+        if not _mf48
+          _mf48 = true
+          _mres49 = Some ("")
+        _mres49.unwrap
+      mut md = _mv50
+      p.asked = Some (version, width)
+      p.generation += 1
+      self.preview.tx.send (id, p.generation, md, width, p.kind, p.root, p.lang)
+    mut texts: Array[(u32, Result[String, String])] = self.preview.text_rx.try_drain
+    for _for51 in texts
+      mut id = _for51.0
+      mut t = _for51.1
+      match t
+        Ok(t) ->
+          mut t = t
+          if let Some(_ifb52) = self.preview.previews.get_mut id
+            mut p = _ifb52
+            p.source = Source.Text t
+        Err(e) ->
+          mut e = e
+          self.preview.previews.remove id
+          if let Some(_ifb53) = self.windows.find (fn (w) = w.win.id == id)
+            mut w = _ifb53
+            w.ed.doc = Document.from_str "git: $e\n"
+    mut done: Array[(u32, u64, Rendered)] = self.preview.rx.try_drain
+    for _for54 in done
+      mut id = _for54.0
+      mut generation = _for54.1
+      mut r = _for54.2
+      _le55 = self.preview.previews.get_mut id
+      if _le55.is_none
+        continue
+      mut p = (_le55.unwrap)
+      if p.generation != generation
+        continue
+      _mv61 = do
+        _m56 = p.inplace
+        match _m56
+          Some(src) ->
+            mut src = src
+            _mv58 = do
+              _m57 = self.docviews.get_mut src
+              match _m57
+                Some(dv) ->
+                  mut dv = dv
+                  dv.alt
+                None -> continue
+            _mv58
+          None ->
+            _mv60 = do
+              _m59 = self.windows.find (fn (w) = w.win.id == id)
+              match _m59
+                Some(w) ->
+                  mut w = w
+                  w.ed
+                None -> continue
+            _mv60
+      mut ed = _mv61
+      mut first = p.rendered.is_none
+      _mx62 = ed.doc.len_lines
+      _mx63 = 1
+      mut old_lines = if (_mx62 > _mx63) == true then _mx62 else _mx63
+      mut (scroll, cursor_line) = (ed.scroll_y, ed.cursor_line_col.0)
+      ed.doc = Document.from_str r.text
+      ed.highlights = r.spans
+      ed.line_bg = r.line_bg
+      ed.words = r.words
+      _mx64 = ed.doc.len_lines
+      _mx65 = 1
+      mut n = if (_mx64 > _mx65) == true then _mx64 else _mx65
+      if (first and true)
+        ed.cursor = 0
+        ed.scroll_y = 0
+      else
+        ed.scroll_y = (scroll * n) / old_lines
+        _mn66 = (cursor_line * n) / old_lines
+        _mn67 = n - 1
+        mut l = if (_mn66 < _mn67) == true then _mn66 else _mn67
+        ed.cursor = ed.doc.rope.line_to_char l
+      if let Some(_ifb68) = p.jump.take
+        mut h = _ifb68
+        _ifv77 = do
+          _sp69 = h
+          _pfx70 = "@"
+          _ifl71 = if (_sp69.starts_with _pfx70) == true then Some _sp69[_pfx70.length:] else None
+          if (_ifl71.is_some)
+            mut n = (_ifl71.unwrap)
+            _prs72 = n.parse[i64]
+            _tv73 = (if (_prs72.is_some) == true then Ok (_prs72.unwrap) else Err "parse error").ok
+            _tv73
+          else
+            _sp74 = h
+            _pfx75 = "#"
+            _ifl76 = if (_sp74.starts_with _pfx75) == true then Some _sp74[_pfx75.length:] else None
+            if (_ifl76.is_some)
+              mut a = (_ifl76.unwrap)
+              (r.anchors.find (fn (_cp0) = _cp0.0 == a)).map (fn (_cp0) = _cp0.1)
+            else
+              (r.headings.find (fn (_cp0) = _cp0.2 == h)).map (fn (_cp0) = _cp0.0)
+        mut line = _ifv77
+        if let Some(_ifb78) = line
+          mut l = _ifb78
+          _ss79 = ed.doc.len_lines
+          _ss80 = 1
+          _mn81 = if (_ss79 > _ss80) == true then (_ss79 - _ss80) else 0
+          mut l = if (l < _mn81) == true then l else _mn81
+          ed.cursor = ed.doc.rope.line_to_char l
+          ed.scroll_y = l
+        ed.anchor = None
+      p.rendered = Some r
+
+  pub def preview_busy self -> bool
+    _call84 = self.preview.previews.values.any fn (p)
+      mut _sc83 = (p.rendered.is_none or p.asked.is_none)
+      if not _sc83
+        _ms82 = p.source
+        _sc83 = (_ms82 == Source.Pending)
+      _sc83
+    mut _sc89 = _call84
+    if not _sc89
+      _call88 = self.preview.previews.any fn (_cp0)
+        mut p = _cp0.1
+        _ms85 = p.source
+        mut _mm87 = false
+        match _ms85
+          Source.Window(_) -> _mm87 = true
+          _ -> ()
+        _mm87 and p.changed_at.is_some
+      _sc89 = _call88
+    _sc89
+
+  ## The link under the front window's cursor, if it's a rendered page.
+  def link_here self -> Option[(u32, String)]
+    mut w = self.windows.last?
+    mut p = (self.preview.previews.get w.win.id)?
+    mut r = p.rendered?
+    mut (line, byte) = w.ed.doc.char_to_line_byte w.ed.cursor
+    (r.links.find (fn (_cp0) = ((_cp0.0 == line) and (_cp0.1 <= byte)) and (byte < _cp0.2))).map (fn (_cp0) = (w.win.id, _cp0.3))
+
+  ## Follow the link at the cursor. True when there was one.
+  pub def follow_link inout self -> bool
+    _le90 = self.link_here
+    if _le90.is_none
+      return false
+    mut id = ((_le90.unwrap)).0
+    mut target = ((_le90.unwrap)).1
+    if self.doc_link id target
+      return true
+    match target
+      "help:index" ->
+        self.run_command "help.index"
+        return true
+      "help:back" ->
+        self.page_back
+        return true
+      "help:contents" ->
+        _call91 = ((self.preview.previews.get id).and_then (fn (p) = p.rendered)).and_then fn (r)
+          (r.anchors.find (fn (_cp0) = _cp0.0 == "contents")).map (fn (_cp0) = _cp0.1)
+        mut line = _call91 ?? 0
+        self.page_go id line
+        return true
+      _ ->
+        ()
+    _sp92 = target
+    _pfx93 = "command:"
+    _ifl94 = if (_sp92.starts_with _pfx93) == true then Some _sp92[_pfx93.length:] else None
+    if (_ifl94.is_some)
+      mut cmd = (_ifl94.unwrap)
+      mut cmd = "$cmd"
+      self.run_command cmd
+      return true
+    _sp95 = target
+    _pfx96 = "folder:"
+    _ifl97 = if (_sp95.starts_with _pfx96) == true then Some _sp95[_pfx96.length:] else None
+    if (_ifl97.is_some)
+      mut dir = (_ifl97.unwrap)
+      mut dir = Path dir
+      self.open_folder dir
+      return true
+    _sp98 = target
+    _pfx99 = "#"
+    _ifl100 = if (_sp98.starts_with _pfx99) == true then Some _sp98[_pfx99.length:] else None
+    if (_ifl100.is_some)
+      mut anchor = (_ifl100.unwrap)
+      _call101 = ((self.preview.previews.get id).and_then (fn (p) = p.rendered)).and_then fn (r)
+        (r.anchors.find (fn (_cp0) = _cp0.0 == anchor)).map (fn (_cp0) = _cp0.1)
+      mut line = _call101
+      match line
+        Some(l) ->
+          mut l = l
+          self.page_go id l
+        None ->
+          self.say "No heading $target here"
+      return true
+    if (target.contains "://") or (target.starts_with "mailto:")
+      mut r = (((((process.Command.new "xdg-open").arg target).stdin 2).stdout 2).stderr 2).spawn
+      _mv102 = do
+        match r
+          Ok(_) -> "Opening $target"
+          Err(e) ->
+            mut e = e
+            "Can't open $target: $e"
+      self.say _mv102
+      return true
+    _opt103 = (self.preview.previews.get id).and_then (fn (p) = p.base)
+    mut base = _opt103 ?? self.shell.explorer.root
+    _so104 = target
+    _dlm105 = "#"
+    _soi106 = str_index_of _so104 _dlm105
+    mut (file, _) = (if _soi106 >= 0 then Some (_so104[0:_soi106], _so104[(_soi106 + _dlm105.length):]) else None) ?? (target, "")
+    mut p = base.join file
+    if p.exists
+      self.open_path p
+    else
+      self.say "No file ${p.display}"
+    true
+
+
+impl Workbench
+  ## Go to a line of a page, noting where it was for Back.
+  def page_go inout self id:u32 line:i64 -> ()
+    _le107 = self.windows.find (fn (w) = w.win.id == id)
+    if _le107.is_none
+      return ()
+    mut w = (_le107.unwrap)
+    mut here = w.ed.cursor_line_col.0
+    _ss108 = w.ed.doc.len_lines
+    _ss109 = 1
+    _mn110 = if (_ss108 > _ss109) == true then (_ss108 - _ss109) else 0
+    w.ed.cursor = w.ed.doc.rope.line_to_char (if (line < _mn110) == true then line else _mn110)
+    w.ed.scroll_y = line
+    w.ed.anchor = None
+    if let Some(_ifb111) = self.preview.previews.get_mut id
+      mut p = _ifb111
+      p.back.push here
+
+  ## Back (Alt+F1): where the front page was before its last link.
+  pub def page_back inout self -> ()
+    _le112 = self.windows.last.map (fn (w) = w.win.id)
+    if _le112.is_none
+      return ()
+    mut id = (_le112.unwrap)
+    _le113 = (self.preview.previews.get_mut id).and_then (fn (p) = p.back.pop_opt)
+    if _le113.is_none
+      self.say "Nowhere to go back to"
+      return ()
+    mut line = (_le113.unwrap)
+    mut w = self.windows.last_mut.unwrap
+    _ss114 = w.ed.doc.len_lines
+    _ss115 = 1
+    _mn116 = if (_ss114 > _ss115) == true then (_ss114 - _ss115) else 0
+    w.ed.cursor = w.ed.doc.rope.line_to_char (if (line < _mn116) == true then line else _mn116)
+    _ss117 = 2
+    w.ed.scroll_y = if (line > _ss117) == true then (line - _ss117) else 0
+    w.ed.anchor = None
+
+
+## A commit list (git log --format="%h\x1f%s\x1f%an\x1f%ar"): one a line.
+def log_page text:String -> Rendered
+  mut r = Rendered.default_val
+  for l in str_lines text
+    mut f: Array[String] = l.split "\x1f"
+    mut (hash, subject, who, when) = (f.first ?? "", (f.get 1) ?? "", (f.get 2) ?? "", (f.get 3) ?? "")
+    mut line = "$hash  $subject  ($who, $when)"
+    mut a = trunc_u32 hash.length
+    mut b = (a + 2) + (trunc_u32 subject.length)
+    _ca118 = do
+      mut n: String = "number"
+      (turbine_syntax.kind_index n) ?? 0
+    _ca119 = do
+      mut n: String = "comment"
+      (turbine_syntax.kind_index n) ?? 0
+    r.spans.push [(0, a, _ca118), (b, trunc_u32 line.length, _ca119)]
+    r.text += line
+    r.text.push "\n"
+  r
+

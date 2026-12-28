@@ -1,0 +1,487 @@
+from turbine_ui.event import Event, Key, KeyEvent, ModKey, Mods, MouseEvent
+from turbine_text.compat import _ben_utf8_chars
+## Auto-ported from keymap.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+
+def note items:Array[menu.MenuItem] inout out:Dict[String, String] -> ()
+  for it in items
+    if (not it.command.is_empty) and (not (out.contains_key it.command))
+      out.insert it.command it.shortcut
+    if not it.submenu.is_empty
+      note it.submenu out
+
+
+def walk items:Array[menu.MenuItem] dos:Dict[String, String] labels:Dict[String, String] -> Array[menu.MenuItem]
+  mut out: Array[menu.MenuItem] = []
+  for _it in items
+    mut it = _it
+    if let Some(_ifb81) = labels.get it.command
+      mut l = _ifb81
+      it.shortcut = l
+    elif let Some(_ifb82) = dos.get it.command
+      mut d = _ifb82
+      it.shortcut = d
+    if not it.submenu.is_empty
+      it.submenu = walk it.submenu dos labels
+    out.push it
+  out
+
+
+## VS Code's keys where they differ from the DOS keymap's: (key, command).
+## An empty command keeps a DOS-only key from doing its DOS thing.
+const VSCODE_KEYS: Array[(String, String)] = [("F1", "view.palette"), ("F2", "edit.rename"), ("F3", "search.again"), ("Shift+F3", "search.prev"), ("F4", ""), ("Shift+F5", "run.reset"), ("F7", ""), ("F8", "go.next_problem"), ("Shift+F8", "go.prev_problem"), ("F9", "run.breakpoint"), ("Ctrl+F9", ""), ("Alt+F9", ""), ("F10", "run.step_over"), ("Shift+F11", "run.step_out"), ("Ctrl+F2", "selection.all_matches"), ("Ctrl+F4", "window.close"), ("Ctrl+F7", ""), ("Ctrl+F3", ""), ("Ctrl+Shift+K", "edit.delete_line"), ("Ctrl+Enter", "edit.insert_line_below"), ("Ctrl+Shift+Enter", "edit.insert_line_above"), ("Ctrl+]", "edit.indent"), ("Ctrl+[", "edit.outdent"), ("Ctrl+Shift+T", "editor.reopen")]
+## How the menus label commands in VS Code's keymap (an empty label: no
+## key there).
+const VSCODE_LABELS: Array[(String, String)] = [("file.save", "Ctrl+S"), ("file.open", "Ctrl+O"), ("window.close", "Ctrl+W"), ("window.zoom", ""), ("window.next", ""), ("window.prev", ""), ("window.list", ""), ("app.quit", "Ctrl+Q"), ("help.contents", ""), ("help.index", ""), ("help.topic", ""), ("view.palette", "Ctrl+Shift+P"), ("edit.rename", "F2"), ("search.again", "F3"), ("search.prev", "Shift+F3"), ("build.make", ""), ("build.compile", ""), ("run.run", "F5"), ("run.debug", "F5"), ("run.reset", "Shift+F5"), ("run.pause", "F6"), ("run.to_cursor", ""), ("run.step_into", "F11"), ("run.step_over", "F10"), ("run.step_out", "Shift+F11"), ("run.breakpoint", "F9"), ("run.watch", ""), ("run.evaluate", ""), ("run.stack", ""), ("run.bp_condition", ""), ("go.next_problem", "F8"), ("go.prev_problem", "Shift+F8"), ("edit.delete_line", "Ctrl+Shift+K"), ("edit.insert_line_below", "Ctrl+Enter"), ("edit.insert_line_above", "Ctrl+Shift+Enter"), ("edit.indent", "Ctrl+]"), ("edit.outdent", "Ctrl+["), ("view.full_screen", "F11")]
+## How the menus label commands in Emacs's keymap.
+const EMACS_LABELS: Array[(String, String)] = [("file.save", "Ctrl+X Ctrl+S"), ("file.save_as", "Ctrl+X Ctrl+W"), ("file.open", "Ctrl+X Ctrl+F"), ("file.open_folder", "Ctrl+X D"), ("file.new", ""), ("window.close", "Ctrl+X K"), ("window.list", "Ctrl+X B"), ("window.next", "Ctrl+X O"), ("window.zoom", ""), ("app.quit", "Ctrl+X Ctrl+C"), ("edit.undo", "Ctrl+/"), ("edit.redo", ""), ("edit.cut", "Ctrl+W"), ("edit.copy", "Alt+W"), ("edit.paste", "Ctrl+Y"), ("edit.select_all", "Ctrl+X H"), ("edit.comment", "Alt+;"), ("search.find", "Ctrl+S"), ("search.again", "Ctrl+S"), ("search.prev", "Ctrl+R"), ("search.replace", "Alt+%"), ("search.goto", "Alt+G G"), ("view.palette", "Alt+X"), ("view.split_down", "Ctrl+X 2"), ("view.split_right", "Ctrl+X 3"), ("view.single_group", "Ctrl+X 1"), ("view.close_group", "Ctrl+X 0"), ("view.sidebar", ""), ("go.file", ""), ("ai.chat", ""), ("ai.inline", "")]
+## Emacs's keymap's state.
+@derive(Default)
+pub struct Emacs
+  ## A prefix key typed (C-x, M-g), waiting for the next.
+  prefix: Option[String]
+  ## The mark set: moving grows the region.
+  mark: bool
+  ## The last key was a kill (C-k kills in a row gather).
+  last_kill: bool
+
+impl Emacs
+  pub def default -> Emacs
+    Emacs
+      prefix: None
+      mark: false
+      last_kill: false
+  pub def default_val -> Emacs = Emacs.default
+
+impl Workbench
+  ## Emacs's keys in an editor. True when it was one of them.
+  pub def emacs_key inout self k:KeyEvent -> bool
+    if (self.keymap != Keymap.Emacs) or (k.kind != KeyKind.Press)
+      return false
+    if self.shell.focus == Focus.Find
+      _ca1 = do
+        mut s: String = "Ctrl+S"
+        (KeyEvent.parse s).is_some_and (fn (e) = e.same_chord k)
+      if (_ca1 and true)
+        self.run_command "search.again"
+        return true
+      _ca2 = do
+        mut s: String = "Ctrl+R"
+        (KeyEvent.parse s).is_some_and (fn (e) = e.same_chord k)
+      if (_ca2 and true)
+        self.run_command "search.prev"
+        return true
+      _ca3 = do
+        mut s: String = "Ctrl+G"
+        (KeyEvent.parse s).is_some_and (fn (e) = e.same_chord k)
+      if (_ca3 and true)
+        self.key_inner (KeyEvent.new Key.Esc Mods.NONE)
+        return true
+      return false
+    mut editing = (self.shell.focus == Focus.Editors) and (self.windows.last.is_some_and (fn (w) = (w.term.is_none and (w.special.is_none or (w.special == (Some "immediate")))) and w.vim.is_none))
+    if not editing
+      self.emacs.prefix = None
+      return false
+    mut was_kill = self.emacs.last_kill
+    if let Some(_ifb4) = self.emacs.prefix.take
+      mut p = _ifb4
+      self.message = None
+      _mv10 = do
+        match p
+          "C-x" ->
+            _call6 = [("Ctrl+S", "file.save"), ("Ctrl+W", "file.save_as"), ("Ctrl+F", "file.open"), ("Ctrl+C", "app.quit"), ("Ctrl+B", "window.list"), ("K", "window.close"), ("B", "window.list"), ("O", "window.next"), ("H", "edit.select_all"), ("U", "edit.undo"), ("D", "file.open_folder"), ("2", "view.split_down"), ("3", "view.split_right"), ("1", "view.single_group"), ("0", "view.close_group"), ("Ctrl+X", "emacs.exchange")].find fn (_cp0)
+              mut key = _cp0.0
+              _ca5 = do
+                mut s: String = key
+                (KeyEvent.parse s).is_some_and (fn (e) = e.same_chord k)
+              _ca5
+            _call6.map (fn (_cp0) = _cp0.1)
+          _ ->
+            _ca7 = do
+              mut s: String = "G"
+              (KeyEvent.parse s).is_some_and (fn (e) = e.same_chord k)
+            mut _sc9 = _ca7
+            if not _sc9
+              _ca8 = do
+                mut s: String = "Alt+G"
+                (KeyEvent.parse s).is_some_and (fn (e) = e.same_chord k)
+              _sc9 = _ca8
+            if (_sc9) == true then Some "search.goto" else None
+      mut cmd = _mv10
+      mut _mf11 = false
+      if not _mf11
+        if ((cmd.is_some) and ((cmd.unwrap) == "emacs.exchange"))
+          _mf11 = true
+          if let Some(_ifb12) = self.windows.last_mut
+            mut w = _ifb12
+            if let Some(_ifb13) = w.ed.anchor
+              mut a = _ifb13
+              w.ed.anchor = Some w.ed.cursor
+              w.ed.cursor = a
+              self.emacs.mark = true
+      if not _mf11
+        if (cmd.is_some)
+          mut c = (cmd.unwrap)
+          _mf11 = true
+          self.run_command c
+      if not _mf11
+        if (cmd.is_none)
+          _ca14 = do
+            mut s: String = "Ctrl+G"
+            (KeyEvent.parse s).is_some_and (fn (e) = e.same_chord k)
+          if (_ca14)
+            _mf11 = true
+            self.say "Quit"
+      if not _mf11
+        if (cmd.is_none)
+          _mf11 = true
+          self.say "$p ${k.name} is undefined"
+      return true
+    _ca15 = do
+      mut s: String = "Ctrl+X"
+      (KeyEvent.parse s).is_some_and (fn (e) = e.same_chord k)
+    if (_ca15 and true)
+      self.emacs.prefix = Some "C-x"
+      self.message = Some ("C-x-", os_monotonic_ms ())
+      return true
+    _ca16 = do
+      mut s: String = "Alt+G"
+      (KeyEvent.parse s).is_some_and (fn (e) = e.same_chord k)
+    if (_ca16 and true)
+      self.emacs.prefix = Some "M-g"
+      self.message = Some ("M-g-", os_monotonic_ms ())
+      return true
+    mut mark = self.emacs.mark and (self.windows.last.is_some_and (fn (w) = w.ed.anchor.is_some))
+    mut moves: Array[(String, Key, Mods)] = [("Ctrl+F", Key.Right, Mods.NONE), ("Ctrl+B", Key.Left, Mods.NONE), ("Ctrl+N", Key.Down, Mods.NONE), ("Ctrl+P", Key.Up, Mods.NONE), ("Alt+F", Key.Right, Mods.CTRL), ("Alt+B", Key.Left, Mods.CTRL), ("Ctrl+V", Key.PageDown, Mods.NONE), ("Alt+V", Key.PageUp, Mods.NONE)]
+    _call20 = moves.find fn (_cp0)
+      mut s = _cp0.0
+      _ca19 = do
+        mut s: String = s
+        (KeyEvent.parse s).is_some_and (fn (e) = e.same_chord k)
+      _ca19
+    _ifl21 = _call20
+    if (_ifl21.is_some)
+      mut key = ((_ifl21.unwrap)).1
+      mut m = ((_ifl21.unwrap)).2
+      _ca23 = do
+        mut m: Mods = m
+        mut _su22 = m
+        _su22.shift = mark
+        _su22
+      self.emacs_ed key _ca23
+      return true
+    _ca24 = do
+      mut s: String = "Ctrl+A"
+      (KeyEvent.parse s).is_some_and (fn (e) = e.same_chord k)
+    mut _sc26 = _ca24
+    if not _sc26
+      _ca25 = do
+        mut s: String = "Ctrl+E"
+        (KeyEvent.parse s).is_some_and (fn (e) = e.same_chord k)
+      _sc26 = _ca25
+    if (_sc26 and true)
+      _ca27 = do
+        mut s: String = "Ctrl+E"
+        (KeyEvent.parse s).is_some_and (fn (e) = e.same_chord k)
+      mut r_end = _ca27
+      mut w = self.windows.last_mut.unwrap
+      mut (line, _) = w.ed.cursor_line_col
+      mut start = w.ed.doc.rope.line_to_char line
+      mut to = if (r_end) == true then (start + (_ben_utf8_chars (w.ed.doc.line line)).length) else start
+      if mark and w.ed.anchor.is_none
+        w.ed.anchor = Some w.ed.cursor
+      if not mark
+        w.ed.anchor = None
+      w.ed.cursor = to
+      return true
+    _ca28 = do
+      mut c: String = "<"
+      (k.mods.alt and (not k.mods.ctrl)) and (k.key == (Key.Char c))
+    mut _sc30 = _ca28
+    if not _sc30
+      _ca29 = do
+        mut c: String = ">"
+        (k.mods.alt and (not k.mods.ctrl)) and (k.key == (Key.Char c))
+      _sc30 = _ca29
+    if (_sc30 and true)
+      _ca31 = do
+        mut c: String = "<"
+        (k.mods.alt and (not k.mods.ctrl)) and (k.key == (Key.Char c))
+      _ca33 = do
+        mut m: Mods = Mods.CTRL
+        mut _su32 = m
+        _su32.shift = mark
+        _su32
+      self.emacs_ed (if (_ca31) == true then Key.Home else Key.End) _ca33
+      return true
+    _ca34 = do
+      mut s: String = "Ctrl+Space"
+      (KeyEvent.parse s).is_some_and (fn (e) = e.same_chord k)
+    mut _sc36 = _ca34
+    if not _sc36
+      _ca35 = do
+        mut s: String = "Ctrl+@"
+        (KeyEvent.parse s).is_some_and (fn (e) = e.same_chord k)
+      _sc36 = _ca35
+    if _sc36 or (k.mods.ctrl and (k.key == (Key.Char " ")))
+      mut w = self.windows.last_mut.unwrap
+      w.ed.anchor = Some w.ed.cursor
+      self.emacs.mark = true
+      self.say "Mark set"
+      return true
+    _ca37 = do
+      mut s: String = "Ctrl+G"
+      (KeyEvent.parse s).is_some_and (fn (e) = e.same_chord k)
+    if (_ca37 and true)
+      self.emacs.mark = false
+      if let Some(_ifb38) = self.windows.last_mut
+        mut w = _ifb38
+        w.ed.anchor = None
+      self.say "Quit"
+      return true
+    _ca39 = do
+      mut s: String = "Ctrl+K"
+      (KeyEvent.parse s).is_some_and (fn (e) = e.same_chord k)
+    if (_ca39 and true)
+      mut w = self.windows.last_mut.unwrap
+      mut (line, _) = w.ed.cursor_line_col
+      mut r_end = (w.ed.doc.rope.line_to_char line) + (_ben_utf8_chars (w.ed.doc.line line)).length
+      _ifv45 = do
+        if w.ed.cursor >= r_end
+          _mn42 = r_end + 1
+          _mn43 = w.ed.doc.rope.len_chars
+          _tv44 = if (_mn42 < _mn43) == true then _mn42 else _mn43
+          _tv44
+        else
+          r_end
+      mut to = _ifv45
+      if to > w.ed.cursor
+        mut text = "${w.ed.doc.rope.slice w.ed.cursor..to}"
+        mut at = w.ed.cursor
+        w.ed.doc.remove at to at
+        w.ed.anchor = None
+        mut all = if (was_kill) == true then "${self.clipboard}$text" else text
+        self.copy all
+      self.emacs.mark = false
+      self.emacs.last_kill = true
+      return true
+    _ca46 = do
+      mut s: String = "Alt+D"
+      (KeyEvent.parse s).is_some_and (fn (e) = e.same_chord k)
+    mut _sc48 = _ca46
+    if not _sc48
+      _ca47 = do
+        mut s: String = "Alt+Backspace"
+        (KeyEvent.parse s).is_some_and (fn (e) = e.same_chord k)
+      _sc48 = _ca47
+    if (_sc48 and true)
+      _ca49 = do
+        mut s: String = "Alt+D"
+        (KeyEvent.parse s).is_some_and (fn (e) = e.same_chord k)
+      mut fwd = _ca49
+      mut w = self.windows.last_mut.unwrap
+      w.ed.anchor = Some w.ed.cursor
+      _base50 = Mods.NONE
+      mut _su51 = _base50
+      _su51.ctrl = true
+      _su51.shift = true
+      self.emacs_ed (if (fwd) == true then Key.Right else Key.Left) _su51
+      mut w = self.windows.last_mut.unwrap
+      if let Some(_ifb52) = w.ed.selected_text
+        mut text = _ifb52
+        w.ed.delete_selection
+        _ifv53 = do
+          if (was_kill and true)
+            if (fwd and true)
+              "${self.clipboard}$text"
+            else
+              "$text${self.clipboard}"
+          else
+            text
+        mut all = _ifv53
+        self.copy all
+      self.emacs.mark = false
+      self.emacs.last_kill = true
+      return true
+    mut simple: Array[(String, Key, Mods)] = [("Ctrl+D", Key.Delete, Mods.NONE), ("Ctrl+W", Key.Char "x", Mods.CTRL), ("Alt+W", Key.Char "c", Mods.CTRL), ("Ctrl+Y", Key.Char "v", Mods.CTRL), ("Ctrl+/", Key.Char "z", Mods.CTRL), ("Ctrl+_", Key.Char "z", Mods.CTRL)]
+    _call55 = simple.find fn (_cp0)
+      mut s = _cp0.0
+      _ca54 = do
+        mut s: String = s
+        (KeyEvent.parse s).is_some_and (fn (e) = e.same_chord k)
+      _ca54
+    _ifl56 = _call55
+    if (_ifl56.is_some)
+      mut s = ((_ifl56.unwrap)).0
+      mut key = ((_ifl56.unwrap)).1
+      mut m = ((_ifl56.unwrap)).2
+      self.emacs_ed key m
+      if ((s == "Alt+W") or (s == "Ctrl+W")) or (s == "Ctrl+Y")
+        if let Some(_ifb57) = self.windows.last_mut
+          mut w = _ifb57
+          if s == "Alt+W"
+            w.ed.anchor = None
+        self.emacs.mark = false
+      return true
+    _ifv65 = do
+      _ca58 = do
+        mut s: String = "Ctrl+S"
+        (KeyEvent.parse s).is_some_and (fn (e) = e.same_chord k)
+      if (_ca58 and true)
+        Some "search.find"
+      else
+        _ca59 = do
+          mut s: String = "Ctrl+R"
+          (KeyEvent.parse s).is_some_and (fn (e) = e.same_chord k)
+        if (_ca59 and true)
+          Some "search.find"
+        else
+          _ca60 = do
+            mut c: String = "%"
+            (k.mods.alt and (not k.mods.ctrl)) and (k.key == (Key.Char c))
+          mut _sc62 = _ca60
+          if not _sc62
+            _ca61 = do
+              mut s: String = "Alt+%"
+              (KeyEvent.parse s).is_some_and (fn (e) = e.same_chord k)
+            _sc62 = _ca61
+          if (_sc62 and true)
+            Some "search.replace"
+          else
+            _ca63 = do
+              mut s: String = "Alt+X"
+              (KeyEvent.parse s).is_some_and (fn (e) = e.same_chord k)
+            if (_ca63 and true)
+              Some "view.palette"
+            else
+              _ca64 = do
+                mut s: String = "Alt+;"
+                (KeyEvent.parse s).is_some_and (fn (e) = e.same_chord k)
+              if (_ca64 and true)
+                Some "edit.comment"
+              else
+                None
+    mut cmd = _ifv65
+    if let Some(_ifb66) = cmd
+      mut c = _ifb66
+      self.emacs.mark = false
+      self.run_command c
+      return true
+    mut w = self.windows.last_mut.unwrap
+    _ca67 = do
+      mut s: String = "Ctrl+O"
+      (KeyEvent.parse s).is_some_and (fn (e) = e.same_chord k)
+    if (_ca67 and true)
+      mut at = w.ed.cursor
+      w.ed.doc.insert at "\n" at
+      w.ed.cursor = at
+      w.ed.anchor = None
+      return true
+    _ca68 = do
+      mut s: String = "Ctrl+T"
+      (KeyEvent.parse s).is_some_and (fn (e) = e.same_chord k)
+    if (_ca68 and true)
+      mut n = w.ed.doc.rope.len_chars
+      mut at = w.ed.cursor
+      if (at > 0) and (n >= 2)
+        mut at = if ((at >= n) or ((w.ed.doc.rope.char at) == "\n")) == true then (at - 1) else at
+        if at > 0
+          mut (a, b) = (w.ed.doc.rope.char (at - 1), w.ed.doc.rope.char at)
+          w.ed.doc.replace (at - 1) (at + 1) "$b$a" at
+          w.ed.cursor = at + 1
+          w.ed.anchor = None
+      return true
+    _ca69 = do
+      mut s: String = "Ctrl+L"
+      (KeyEvent.parse s).is_some_and (fn (e) = e.same_chord k)
+    if (_ca69 and true)
+      _mx70 = w.win.inner.h
+      _mx71 = 1
+      mut h = trunc_i64 (if (_mx70 > _mx71) == true then _mx70 else _mx71)
+      mut (line, _) = w.ed.cursor_line_col
+      _ss72 = h / 2
+      w.ed.scroll_y = if (line > _ss72) == true then (line - _ss72) else 0
+      return true
+    mut _sc76 = self.emacs.mark
+    if _sc76
+      _ms73 = k.key
+      mut _mm75 = false
+      match _ms73
+        Key.Char(_) -> _mm75 = true
+        _ -> ()
+      _sc76 = _mm75
+    if (_sc76 and (not k.mods.ctrl)) and (not k.mods.alt)
+      w.ed.anchor = None
+      self.emacs.mark = false
+    false
+
+  ## A key to the front editor as its own (Emacs's keys done with the
+  ## editor's).
+  def emacs_ed inout self key:Key mods:Mods -> ()
+    mut before = self.clipboard
+    mut clip = self.clipboard
+    if let Some(_ifb77) = self.windows.last_mut
+      mut w = _ifb77
+      w.ed.handle_key (KeyEvent.new key mods) clip
+    if clip != before
+      self.copy clip
+    else
+      self.clipboard = clip
+
+  ## VS Code's command for a key (Some(""): swallowed), None for one the
+  ## DOS keymap's handling has the same.
+  pub def vscode_key self k:KeyEvent -> Option[String]
+    mut debugging = self.dbg_session.is_some
+    if k.is (Key.F 5) Mods.NONE
+      return Some (if (debugging) == true then "run.run" else "run.debug")
+    if k.is (Key.F 6) Mods.NONE
+      return Some (if (debugging) == true then "run.pause" else "")
+    if k.is (Key.F 11) Mods.NONE
+      return Some (if (debugging) == true then "run.step_into" else "view.full_screen")
+    _call78 = VSCODE_KEYS.find fn (_cp0)
+      mut keys = _cp0.0
+      (KeyEvent.parse keys).is_some_and (fn (e) = e.same_chord k)
+    _call78.map (fn (_cp0) = _cp0.1)
+
+  ## The DOS keymap's labels, noted once: the menus' as built, before
+  ## any keys of yours are put on them.
+  pub def note_dos_keys inout self -> ()
+    if not self.dos_keys.is_empty
+      return ()
+    mut m: Dict[String, String] = Dict {}
+    for menu in self.menubar.menus
+      note menu.items m
+    m.insert "" ""
+    self.dos_keys = m
+
+  ## The menus, the keyboard shortcuts' defaults and the status bar as
+  ## the keymap has them (yours still over them).
+  pub def relabel_for_keymap inout self -> ()
+    self.note_dos_keys
+    mut vscode = self.keymap == Keymap.VsCode
+    _mv80 = do
+      _m79 = self.keymap
+      match _m79
+        Keymap.VsCode -> VSCODE_LABELS
+        Keymap.Emacs -> EMACS_LABELS
+        _ -> []
+    mut labels: Dict[String, String] = Dict {}
+    for _lp80 in _mv80
+      labels.insert _lp80.0 _lp80.1
+    mut new_menus: Array[menu.Menu] = []
+    for _m in self.menubar.menus
+      mut m = _m
+      m.items = walk m.items self.dos_keys labels
+      new_menus.push m
+    self.menubar.menus = new_menus
+    self.key_defaults.clear
+    self.apply_user_keys
+    _ifv83 = do
+      if self.keymap == Keymap.Emacs
+        [StatusItem.new "Alt+X" "Commands" "view.palette", StatusItem.new "C-x C-s" "Save" "file.save", StatusItem.new "C-x C-f" "Open" "file.open", StatusItem.new "C-x k" "Close" "window.close", StatusItem.new "F10" "Menu" "menu"]
+      elif (vscode and true)
+        [StatusItem.new "F1" "Commands" "view.palette", StatusItem.new "Ctrl+S" "Save" "file.save", StatusItem.new "Ctrl+P" "Open" "go.file", StatusItem.new "Ctrl+W" "Close" "window.close", StatusItem.new "F5" "Debug" "run.debug", StatusItem.new "Ctrl+`" "Terminal" "view.terminal"]
+      else
+        [StatusItem.new "F1" "Help" "help.contents", StatusItem.new "F2" "Save" "file.save", StatusItem.new "F3" "Open" "file.open", StatusItem.new "Alt+F3" "Close" "window.close", StatusItem.new "F5" "Zoom" "window.zoom", StatusItem.new "F6" "Next" "window.next", StatusItem.new "F10" "Menu" "menu"]
+    self.status.items = _ifv83
+
+

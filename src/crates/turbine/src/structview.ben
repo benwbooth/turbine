@@ -1,0 +1,1299 @@
+## Auto-ported from structview.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import json
+import toml
+import serde_yaml
+import xml
+import libc
+import turbine_ui.frame
+import turbine_ui.theme
+import turbine_ui
+from turbine_text.unicode import str_width
+from turbine_ui.event import Button
+from turbine_ui.event import Key
+from turbine_ui.event import KeyEvent
+from turbine_ui.event import MouseEvent
+from turbine_ui.event import MouseKind
+from turbine_ui.theme import Style
+from turbine_ui.theme import Theme
+from turbine_ui import Canvas
+from turbine_ui import Point
+from turbine_ui import Rect
+from turbine_text.compat import _ben_arr_take_str, _ben_from_str_radix_u32, _ben_utf8_chars, _ben_is_alnum
+
+
+
+def walk n:Node p:Array[i64] inout open:Set[Array[i64]] -> ()
+  if n.is_branch
+    open.insert p
+  for _for50 in n.children.enumerate
+    mut i = _for50.0
+    mut c = _for50.1
+    mut q = p
+    q.push i
+    walk c q open
+
+
+@derive(Debug, Eq)
+pub enum Kind
+  Object
+  Array
+  Str
+  Num
+  Bool
+  Null
+  Date
+  ## XML: an element (its attributes and children inside), its text.
+  Element
+  Attr
+  Text
+
+@derive(Debug)
+pub struct Node
+  key: Option[String]
+  value: Option[String]
+  kind: Kind
+  ## Where it starts in the source (0-based), when the format tells.
+  line: Option[i64]
+  ## A value's bytes in the source (JSON's literals, XML's attribute
+  ## values and text), so it can be edited in place.
+  span: Option[(i64, i64)]
+  ## An object member's key in the source, quotes included (JSON).
+  key_span: Option[(i64, i64)]
+  children: Array[Node]
+
+impl Node
+  def leaf key:Option[String] kind:Kind value:String line:Option[i64] -> Node
+    Node { key: key, value: Some value, kind: kind, line: line, span: None, key_span: None, children: [] }
+
+  def branch key:Option[String] kind:Kind line:Option[i64] children:Array[Node] -> Node
+    Node { key: key, value: None, kind: kind, line: line, span: None, key_span: None, children: children }
+
+  def at self_in:Node span:(i64, i64) -> Node
+    mut self = self_in
+    self.span = Some span
+    self
+
+  pub def is_branch self -> bool
+    mut _sc1 = (not self.children.is_empty)
+    if not _sc1
+      _ms0 = self.kind
+      _sc1 = ((_ms0 == Kind.Object) or (_ms0 == Kind.Array) or (_ms0 == Kind.Element))
+    _sc1
+
+
+## The formats there's a tree for, by language name.
+pub def format_of lang:String -> Option[String]
+  _mv2 = do
+    match lang
+      "json" -> "json"
+      "jsonc" -> "json"
+      "json5" -> "json"
+      "yaml" -> "yaml"
+      "toml" -> "toml"
+      "xml" -> "xml"
+      "svg" -> "xml"
+      "html" -> "xml"
+      _ -> return None
+  Some _mv2
+
+pub def parse format:String text:String -> Result[Node, String]
+  match format
+    "json" ->
+      parse_jsonc text
+    "toml" ->
+      t = (toml.from_str text)?
+      Ok (from_toml None t)
+    "yaml" ->
+      mut y = (serde_yaml.from_str text)?
+      Ok (from_yaml None y)
+    "xml" ->
+      mut doc = (xml.parse_document text)?
+      match doc.root_element
+        Some(root) ->
+          mut cur: i64 = 0
+          Ok (from_xml text doc root cur)
+        None -> Err "empty XML document"
+    _ ->
+      Err "no tree for $format"
+
+def from_toml key:Option[String] v:json.Json -> Node
+  if v.is_string
+    return Node.leaf key Kind.Str v.to_str None
+  if v.is_bool
+    mut b = (v.as_bool) ?? false
+    return Node.leaf key Kind.Bool "$b" None
+  if v.is_number
+    return Node.leaf key Kind.Num v.raw.trim None
+  if v.is_null
+    return Node.leaf key Kind.Null "null" None
+  if v.is_array
+    mut xs = v.items
+    mut kids: Array[Node] = []
+    mut idx: i64 = 0
+    while idx < xs.length
+      kids.push (from_toml (Some "$idx") xs[idx])
+      idx += 1
+    return Node.branch key Kind.Array None kids
+  if v.is_object
+    mut ks = v.keys
+    mut kids: Array[Node] = []
+    for k in ks
+      kids.push (from_toml (Some k) (v.get k))
+    return Node.branch key Kind.Object None kids
+  Node.leaf key Kind.Null "null" None
+
+def from_yaml key:Option[String] v:serde_yaml.YamlValue -> Node
+  if v.kind == "str"
+    return Node.leaf key Kind.Str v.str_val None
+  if v.kind == "int"
+    return Node.leaf key Kind.Num "${v.int_val}" None
+  if v.kind == "float"
+    return Node.leaf key Kind.Num "${v.float_val}" None
+  if v.kind == "bool"
+    mut bs = if v.bool_val then "true" else "false"
+    return Node.leaf key Kind.Bool bs None
+  if v.kind == "seq"
+    mut kids: Array[Node] = []
+    mut idx: i64 = 0
+    while idx < v.seq.length
+      kids.push (from_yaml (Some "$idx") v.seq[idx])
+      idx += 1
+    return Node.branch key Kind.Array None kids
+  if v.kind == "map"
+    mut kids: Array[Node] = []
+    mut i: i64 = 0
+    while i < v.map_keys.length and i < v.map_vals.length
+      kids.push (from_yaml (Some v.map_keys[i]) v.map_vals[i])
+      i += 1
+    return Node.branch key Kind.Object None kids
+  Node.leaf key Kind.Null "null" None
+
+def _xml_line_at text:String off:i64 -> i64
+  mut n: i64 = 0
+  mut i: i64 = 0
+  while i < off and i < text.length
+    if (str_byte_at text i) == 10
+      n += 1
+    i += 1
+  n
+
+def _find_from s:String sub:String start:i64 -> Option[i64]
+  if start >= s.length
+    return None
+  idx = str_index_of s[start:] sub
+  if idx < 0
+    return None
+  Some (start + idx)
+
+def from_xml text:String doc:xml.XmlDocument n:xml.XmlNode inout cursor:i64 -> Node
+  mut tag_off = cursor
+  if let Some(pos) = _find_from text "<${n.raw_name}" cursor
+    tag_off = pos
+    cursor = pos + 1 + n.raw_name.length
+  mut line = Some (_xml_line_at text tag_off)
+  mut kids: Array[Node] = []
+  for a in n.attrs
+    mut val_span: Option[(i64, i64)] = None
+    if let Some(vp) = _find_from text "=\"${a.value}\"" tag_off
+      mut s0 = vp + 2
+      val_span = Some (s0, s0 + a.value.length)
+    mut anode = Node.leaf (Some "@${a.raw_name}") Kind.Attr a.value line
+    if let Some(sp) = val_span
+      anode = anode.at sp
+    kids.push anode
+  for c in doc.children n.id
+    if c.is_element
+      kids.push (from_xml text doc c cursor)
+    elif c.is_text
+      mut t = c.text_val.trim
+      if not t.is_empty
+        mut l = line
+        mut sp: Option[(i64, i64)] = None
+        if let Some(tp) = _find_from text t cursor
+          l = Some (_xml_line_at text tp)
+          sp = Some (tp, tp + t.length)
+          cursor = tp + t.length
+        mut tnode = Node.leaf None Kind.Text t l
+        if let Some(r) = sp
+          tnode = tnode.at r
+        kids.push tnode
+  if (kids.length == 1) and (kids[0].kind == Kind.Text)
+    mut t = kids.pop_opt.unwrap
+    return Node { key: Some n.raw_name, value: t.value, kind: Kind.Element, line: t.line ?? line, span: t.span, key_span: None, children: [] }
+  Node.branch (Some n.raw_name) Kind.Element line kids
+
+## JSON (with // and /* */ comments and trailing commas, as JSONC has),
+## keeping each value's line.
+struct P
+  b: Array[u8]
+  i: i64
+  line: i64
+
+def parse_jsonc text:String -> Result[Node, String]
+  mut p = P { b: libc.string_to_bytes text, i: 0, line: 0 }
+  p.ws
+  mut v = (p.value None)?
+  p.ws
+  if p.i < p.b.length
+    return Err "line ${p.line + 1}: more after the value"
+  Ok v
+
+impl P
+  def err self what:String -> String
+    "line ${self.line + 1}: $what"
+
+  def ws inout self -> ()
+    while self.i < self.b.length
+      _m14 = self.b[self.i]
+      mut _mf15 = false
+      if not _mf15
+        if (_m14 == 10)
+          _mf15 = true
+          self.line += 1
+          self.i += 1
+      if not _mf15
+        if (_m14 == 32)
+          _mf15 = true
+          self.i += 1
+      if not _mf15
+        if (_m14 == 9)
+          _mf15 = true
+          self.i += 1
+      if not _mf15
+        if (_m14 == 13)
+          _mf15 = true
+          self.i += 1
+      if not _mf15
+        if (_m14 == 47)
+          if ((self.b.get (self.i + 1)) == (Some 47))
+            _mf15 = true
+            while (self.i < self.b.length) and (self.b[self.i] != 10)
+              self.i += 1
+      if not _mf15
+        if (_m14 == 47)
+          if ((self.b.get (self.i + 1)) == (Some 42))
+            _mf15 = true
+            self.i += 2
+            while ((self.i + 1) < self.b.length) and (not ((self.b[self.i] == 42) and (self.b[self.i + 1] == 47)))
+              if self.b[self.i] == 10
+                self.line += 1
+              self.i += 1
+            self.i += 2
+      if not _mf15
+        _mf15 = true
+        break
+
+  def value inout self key:Option[String] -> Result[Node, String]
+    mut line = Some self.line
+    mut start = self.i
+    _mv30 = do
+      _ms16 = self.b.get self.i
+      mut _mf17 = false
+      mut _mres18: Option[Result[Node, String]] = None
+      if not _mf17
+        if ((_ms16.is_some) and ((_ms16.unwrap) == 123))
+          _mf17 = true
+          self.i += 1
+          mut kids = []
+          while true
+            self.ws
+            if (self.b.get self.i) == (Some 125)
+              self.i += 1
+              break
+            if (self.b.get self.i) != (Some 34)
+              return Err (self.err "a key (in quotes) expected")
+            mut ks = self.i
+            mut k = self.string?
+            mut ke = self.i
+            self.ws
+            if (self.b.get self.i) != (Some 58)
+              return Err (self.err ": expected")
+            self.i += 1
+            self.ws
+            mut v = (self.value (Some k))?
+            v.key_span = Some (ks, ke)
+            kids.push v
+            self.ws
+            _m19 = self.b.get self.i
+            mut _mf20 = false
+            if not _mf20
+              if ((_m19.is_some) and ((_m19.unwrap) == 44))
+                _mf20 = true
+                self.i += 1
+            if not _mf20
+              if ((_m19.is_some) and ((_m19.unwrap) == 125))
+                _mf20 = true
+                ()
+            if not _mf20
+              _mf20 = true
+              return Err (self.err ", or } expected")
+          _mres18 = Some (Ok ((Node.branch key Kind.Object line kids).at (start, self.i)))
+      if not _mf17
+        if ((_ms16.is_some) and ((_ms16.unwrap) == 91))
+          _mf17 = true
+          self.i += 1
+          mut kids = []
+          while true
+            self.ws
+            if (self.b.get self.i) == (Some 93)
+              self.i += 1
+              break
+            mut n = kids.length
+            kids.push ((self.value (Some "$n"))?)
+            self.ws
+            _m21 = self.b.get self.i
+            mut _mf22 = false
+            if not _mf22
+              if ((_m21.is_some) and ((_m21.unwrap) == 44))
+                _mf22 = true
+                self.i += 1
+            if not _mf22
+              if ((_m21.is_some) and ((_m21.unwrap) == 93))
+                _mf22 = true
+                ()
+            if not _mf22
+              _mf22 = true
+              return Err (self.err ", or ] expected")
+          _mres18 = Some (Ok ((Node.branch key Kind.Array line kids).at (start, self.i)))
+      if not _mf17
+        if ((_ms16.is_some) and ((_ms16.unwrap) == 34))
+          _mf17 = true
+          mut s = self.string?
+          _mres18 = Some (Ok ((Node.leaf key Kind.Str s line).at (start, self.i)))
+      if not _mf17
+        if (_ms16.is_some)
+          _mf17 = true
+          while true
+            mut _sc24 = (self.i < self.b.length)
+            if _sc24
+              _ms23 = self.b[self.i]
+              _sc24 = (not ((_ms23 == 44) or (_ms23 == 125) or (_ms23 == 93) or (_ms23 == 32) or (_ms23 == 9) or (_ms23 == 13) or (_ms23 == 10) or (_ms23 == 47)))
+            if not (_sc24)
+              break
+            self.i += 1
+          mut w = (Ok self.b[start:self.i]) ?? ""
+          _mv29 = do
+            _ms25 = w
+            mut _mf26 = false
+            mut _mres27 = None
+            if not _mf26
+              if (_ms25 == "true")
+                _mf26 = true
+                _mres27 = Some (Kind.Bool)
+            if not _mf26
+              if (_ms25 == "false")
+                _mf26 = true
+                _mres27 = Some (Kind.Bool)
+            if not _mf26
+              if (_ms25 == "null")
+                _mf26 = true
+                _mres27 = Some (Kind.Null)
+            if not _mf26
+              _prs28 = w.parse[f64]
+              if ((if (_prs28.is_some) == true then Ok (_prs28.unwrap) else Err "parse error").is_ok)
+                _mf26 = true
+                _mres27 = Some (Kind.Num)
+            if not _mf26
+              _mf26 = true
+              return Err (self.err "unexpected $w")
+            _mres27.unwrap
+          mut kind = _mv29
+          _mres18 = Some (Ok ((Node.leaf key kind w line).at (start, self.i)))
+      if not _mf17
+        if (_ms16.is_none)
+          _mf17 = true
+          _mres18 = Some (Err (self.err "a value expected"))
+      _mres18.unwrap
+    _mv30
+
+  def string inout self -> Result[String, String]
+    self.i += 1
+    mut out: Array[u8] = []
+    while let Some(c) = self.b.get self.i
+      match c
+        34 ->
+          self.i += 1
+          return Ok out
+        92 ->
+          mut e = (self.b.get (self.i + 1)) ?? 92
+          self.i += 2
+          match e
+            110 ->
+              out.push 10
+            116 ->
+              out.push 9
+            114 ->
+              out.push 13
+            98 ->
+              ()
+            102 ->
+              ()
+            117 ->
+              mut hex = if self.i + 4 <= self.b.length then libc.bytes_to_string self.b[self.i:(self.i + 4)] else "0000"
+              self.i += 4
+              mut cp = (_ben_from_str_radix_u32 hex (16 as i64)) ?? 0xfffd
+              if ((cp >= 0xd800) and (cp < 0xdc00)) and (self.i + 6 <= self.b.length) and (self.b[self.i] == 92) and (self.b[self.i + 1] == 117)
+                mut lo = libc.bytes_to_string self.b[(self.i + 2):(self.i + 6)]
+                if let Ok(_ifb31) = _ben_from_str_radix_u32 lo (16 as i64)
+                  mut lo = _ifb31
+                  cp = (0x10000 + ((cp - 0xd800) << 10)) + ((lo - 0xdc00) & 0x3ff)
+                  self.i += 6
+              out.extend_from_slice (libc.string_to_bytes (xml.codepoint_to_utf8 (cp as i64)))
+            _ ->
+              mut other = e
+              out.push other
+        10 ->
+          return Err (self.err "a string ends at the line's end")
+        _ ->
+          out.push c
+          self.i += 1
+    Err (self.err "a string never ends")
+
+
+## What a key did.
+@derive(Debug, Eq)
+pub enum Out
+  Ignored
+  Used
+  ## Go to this line of the source.
+  Line(i64)
+
+## The tree on screen: what's open, the search, the selection.
+pub struct StructView
+  root: Result[Node, String]
+  open: Set[Array[i64]]
+  ## Shown rows: each node's path (child indexes from the root).
+  rows: Array[Array[i64]]
+  selected: i64
+  scroll: i64
+  query: String
+  in_search: bool
+  ## Rows matching the search.
+  matches: i64
+  area: Rect
+  last_click: Option[(i64, i64)]
+  ## The scroll bar's thumb held: where in it.
+  bar_grab: Option[i64]
+  ## Everything opened by Expand All (the toolbar's toggle shows Collapse).
+  all_open: bool
+
+impl StructView
+  pub def new root:Result[Node, String] -> StructView
+    mut v = StructView { root: root, open: Set.new, rows: [], selected: 0, scroll: 0, query: "", in_search: false, matches: 0, area: Rect.default_val, last_click: None, bar_grab: None, all_open: false }
+    v.open.insert []
+    if let Ok(_ifb32) = v.root
+      mut r = _ifb32
+      for i in 0..r.children.length
+        v.open.insert [i]
+    v.rebuild
+    v
+
+  ## New contents (the file changed): what was open stays open.
+  pub def replace inout self root:Result[Node, String] -> ()
+    mut sel = self.rows.get self.selected
+    self.root = root
+    self.rebuild
+    _call33 = sel.and_then fn (s:Array[i64])
+      self.rows.position (fn (r) = r == s)
+    _ifl34 = _call33
+    if (_ifl34.is_some)
+      mut p = (_ifl34.unwrap)
+      self.selected = p
+
+  pub def node self path:Array[i64] -> Option[Node]
+    mut n = self.root.ok?
+    for i in path
+      n = (n.children.get i)?
+    Some n
+
+  def hit self n:Node -> bool
+    mut q = self.query.to_lower
+    (not q.is_empty) and ((n.key.is_some_and (fn (k:String) = k.to_lower.contains q)) or (n.value.is_some_and (fn (v:String) = v.to_lower.contains q)))
+
+  def any_hit self n:Node -> bool
+    (self.hit n) or (n.children.any (fn (c:Node) = self.any_hit c))
+
+  ## The rows: the open nodes' children; while searching, the matches and
+  ## the nodes holding them (opened).
+  pub def rebuild inout self -> ()
+    mut rows = []
+    mut matches = 0
+    if let Ok(_ifb35) = self.root
+      mut root = _ifb35
+      mut searching = not self.query.is_empty
+      mut stack: Array[(Array[i64], Node)] = root.children.enumerate.rev.map (fn (_cp0) = ([_cp0.0], _cp0.1))
+      while true
+        _wl36 = stack.pop_opt
+        if not ((_wl36.is_some))
+          break
+        mut path = ((_wl36.unwrap)).0
+        mut n = ((_wl36.unwrap)).1
+        if searching and (not (self.any_hit n))
+          continue
+        if searching and (self.hit n)
+          matches += 1
+        _ifv37 = do
+          if (searching and true)
+            n.children.any (fn (c) = self.any_hit c)
+          else
+            self.open.contains path
+        mut open = _ifv37
+        if (open and true)
+          for _for38 in n.children.enumerate.rev
+            mut i = _for38.0
+            mut c = _for38.1
+            mut p = path
+            p.push i
+            stack.push (p, c)
+        rows.push path
+        if rows.length > 200000
+          break
+    self.rows = rows
+    self.matches = matches
+    _ss39 = self.rows.length
+    _ss40 = 1
+    _mn41 = self.selected
+    _mn42 = if (_ss39 > _ss40) == true then (_ss39 - _ss40) else 0
+    self.selected = if (_mn41 < _mn42) == true then _mn41 else _mn42
+
+  ## The selected row's path (child indexes from the root).
+  pub def selected_index_path self -> Option[Array[i64]]
+    self.rows.get self.selected
+
+  ## The selected row's node.
+  pub def selected_node self -> Option[Node]
+    self.node ((self.rows.get self.selected)?)
+
+  ## The selected row's path, as jq writes it: .a.b[2]
+  pub def selected_path self -> String
+    _le43 = self.rows.get self.selected
+    if _le43.is_none
+      return ""
+    mut p = (_le43.unwrap)
+    mut out = ""
+    _mv45 = do
+      _m44 = self.root
+      match _m44
+        Ok(r) ->
+          mut r = r
+          r
+        Err(_) -> return out
+    mut n = _mv45
+    for i in p
+      mut parent_kind = n.kind
+      _le46 = n.children.get i
+      if _le46.is_none
+        break
+      mut c = (_le46.unwrap)
+      _m47 = (c.key, parent_kind)
+      mut _mf48 = false
+      if not _mf48
+        if ((_m47.1 == Kind.Array))
+          _mf48 = true
+          out += "[$i]"
+      if not _mf48
+        if ((_m47.0.is_some))
+          mut k = (_m47.0.unwrap)
+          if (((_ben_utf8_chars k).all (fn (ch:String) = (_ben_is_alnum ch) or (ch == "_"))) and (not k.is_empty))
+            _mf48 = true
+            out += ".$k"
+      if not _mf48
+        if ((_m47.0.is_some))
+          mut k = (_m47.0.unwrap)
+          _mf48 = true
+          out += ".$k"
+      if not _mf48
+        if ((_m47.0.is_none))
+          _mf48 = true
+          out += "[$i]"
+      n = c
+    if out.is_empty
+      "."
+    else
+      out
+
+  ## Select the row under a point (for a right-click), true when one is.
+  pub def select_at inout self p:Point -> bool
+    mut a = self.area
+    if (not (a.contains p)) or (p.y == a.y)
+      return false
+    mut i = self.scroll + (trunc_i64 ((p.y - a.y) - 1))
+    if i < self.rows.length
+      self.selected = i
+      true
+    else
+      false
+
+  pub def rows self -> i64
+    self.rows.length
+
+  def toggle inout self i:i64 open:Option[bool] -> ()
+    _le49 = self.rows.get i
+    if _le49.is_none
+      return ()
+    mut p = (_le49.unwrap)
+    if not ((self.node p).is_some_and Node.is_branch)
+      return ()
+    mut now = self.open.contains p
+    mut want = open ?? (not now)
+    if (want and true)
+      self.open.insert p
+    else
+      self.open.remove p
+    self.rebuild
+
+  ## Open everything under the selected row (or all, from the top).
+  ## Everything open (Expand All), or only the top (Collapse All).
+  pub def expand_all inout self open:bool -> ()
+    self.all_open = open
+    if (open and true)
+      self.open_all None
+    else
+      self.open.retain (fn (p) = p.is_empty)
+      self.rebuild
+      self.selected = 0
+      self.scroll = 0
+
+  def open_all inout self r_from:Option[Array[i64]] -> ()
+    mut start = r_from ?? []
+    if let Some(_ifb51) = self.node start
+      mut n = _ifb51
+      walk n start self.open
+    self.rebuild
+
+  def reveal inout self -> ()
+    _mx52 = self.area.h - 1
+    _mx53 = 1
+    mut h = trunc_i64 (if (_mx52 > _mx53) == true then _mx52 else _mx53)
+    if self.selected < self.scroll
+      self.scroll = self.selected
+    elif self.selected >= (self.scroll + h)
+      self.scroll = (self.selected + 1) - h
+
+  pub def key inout self k:KeyEvent -> Out
+    mut n = self.rows.length
+    _mx54 = self.area.h - 2
+    _mx55 = 1
+    mut page = trunc_i64 (if (_mx54 > _mx55) == true then _mx54 else _mx55)
+    if self.in_search
+      _m56 = k.key
+      mut _mf57 = false
+      if not _mf57
+        if (_m56 == Key.Esc)
+          _mf57 = true
+          self.in_search = false
+          if not self.query.is_empty
+            self.query = ""
+            self.rebuild
+      if not _mf57
+        if (_m56 == Key.Enter)
+          _mf57 = true
+          self.in_search = false
+      if not _mf57
+        if (_m56 == Key.Down)
+          _mf57 = true
+          self.in_search = false
+      if not _mf57
+        if (_m56 == Key.Tab)
+          _mf57 = true
+          self.in_search = false
+      if not _mf57
+        if (_m56 == Key.Backspace)
+          _mf57 = true
+          self.query.pop
+          self.rebuild
+          self.selected = 0
+      if not _mf57
+        match _m56
+          Key.Char(c) ->
+            if ((not k.mods.ctrl) and (not k.mods.alt))
+              _mf57 = true
+              self.query += c
+              self.rebuild
+              _call58 = (0..self.rows.length).find fn (i)
+                (self.node self.rows[i]).is_some_and (fn (x) = self.hit x)
+              self.selected = _call58 ?? 0
+              self.reveal
+          _ -> ()
+      if not _mf57
+        _mf57 = true
+        return Out.Ignored
+      return Out.Used
+    _m59 = k.key
+    mut _mf60 = false
+    if not _mf60
+      match _m59
+        Key.Char(_vp61) ->
+          if (_vp61 == "f")
+            if (k.mods.ctrl)
+              _mf60 = true
+              self.in_search = true
+        _ -> ()
+    if not _mf60
+      match _m59
+        Key.Char(_vp62) ->
+          if (_vp62 == "/")
+            if (not k.mods.ctrl)
+              _mf60 = true
+              self.in_search = true
+        _ -> ()
+    if not _mf60
+      if (_m59 == Key.Esc)
+        if (not self.query.is_empty)
+          _mf60 = true
+          self.query = ""
+          self.rebuild
+    if not _mf60
+      if (_m59 == Key.Up)
+        _mf60 = true
+        _ss63 = self.selected
+        _ss64 = 1
+        self.selected = if (_ss63 > _ss64) == true then (_ss63 - _ss64) else 0
+    if not _mf60
+      if (_m59 == Key.Down)
+        _mf60 = true
+        _ss65 = 1
+        _mn66 = self.selected + 1
+        _mn67 = if (n > _ss65) == true then (n - _ss65) else 0
+        self.selected = if (_mn66 < _mn67) == true then _mn66 else _mn67
+    if not _mf60
+      if (_m59 == Key.PageUp)
+        _mf60 = true
+        _ss68 = self.selected
+        self.selected = if (_ss68 > page) == true then (_ss68 - page) else 0
+    if not _mf60
+      if (_m59 == Key.PageDown)
+        _mf60 = true
+        _ss69 = 1
+        _mn70 = self.selected + page
+        _mn71 = if (n > _ss69) == true then (n - _ss69) else 0
+        self.selected = if (_mn70 < _mn71) == true then _mn70 else _mn71
+    if not _mf60
+      if (_m59 == Key.Home)
+        _mf60 = true
+        self.selected = 0
+    if not _mf60
+      if (_m59 == Key.End)
+        _mf60 = true
+        _ss72 = 1
+        self.selected = if (n > _ss72) == true then (n - _ss72) else 0
+    if not _mf60
+      if (_m59 == Key.Right)
+        _mf60 = true
+        mut p = (self.rows.get self.selected) ?? []
+        if (((self.node p).is_some_and Node.is_branch) and (not (self.open.contains p))) and self.query.is_empty
+          self.toggle self.selected (Some true)
+        elif (self.rows.get (self.selected + 1)).is_some_and (fn (q:Array[i64]) = q.length > p.length)
+          self.selected += 1
+    if not _mf60
+      if (_m59 == Key.Left)
+        _mf60 = true
+        mut p = (self.rows.get self.selected) ?? []
+        if ((self.open.contains p) and self.query.is_empty) and ((self.node p).is_some_and Node.is_branch)
+          self.toggle self.selected (Some false)
+        elif p.length > 1
+          mut parent = p[:p.length - 1]
+          if let Some(_ifb73) = self.rows.position (fn (r) = r == parent)
+            mut i = _ifb73
+            self.selected = i
+    if not _mf60
+      match _m59
+        Key.Char(_vp74) ->
+          if (_vp74 == " ")
+            _mf60 = true
+            self.toggle self.selected None
+        _ -> ()
+    if not _mf60
+      match _m59
+        Key.Char(_vp75) ->
+          if (_vp75 == "*")
+            _mf60 = true
+            mut p = self.rows.get self.selected
+            self.open_all p
+        _ -> ()
+    if not _mf60
+      match _m59
+        Key.Char(_vp76) ->
+          if (_vp76 == "-")
+            _mf60 = true
+            self.all_open = false
+            self.open.retain (fn (p) = p.is_empty)
+            self.rebuild
+            self.selected = 0
+        _ -> ()
+    if not _mf60
+      if (_m59 == Key.Enter)
+        _mf60 = true
+        mut p = (self.rows.get self.selected) ?? []
+        _m77 = self.node p
+        mut _mf78 = false
+        if not _mf78
+          if (_m77.is_some)
+            mut x = (_m77.unwrap)
+            if (x.is_branch and (not k.mods.ctrl))
+              _mf78 = true
+              self.toggle self.selected None
+        if not _mf78
+          if (_m77.is_some)
+            mut x = (_m77.unwrap)
+            _mf78 = true
+            return x.line.map_or Out.Used Out.Line
+        if not _mf78
+          if (_m77.is_none)
+            _mf78 = true
+            ()
+    if not _mf60
+      _mf60 = true
+      return Out.Ignored
+    self.reveal
+    Out.Used
+
+  pub def mouse inout self m:MouseEvent -> Out
+    mut a = self.area
+    _mx79 = a.h - 1
+    _mx80 = 0
+    mut body_h = trunc_i64 (if (_mx79 > _mx80) == true then _mx79 else _mx80)
+    _mx81 = (trunc_i32 body_h) - 2
+    _mx82 = 0
+    mut track = trunc_i64 (if (_mx81 > _mx82) == true then _mx81 else _mx82)
+    mut bar_x = a.right - 1
+    if let Some(_ifb86) = self.bar_grab
+      mut grab = _ifb86
+      _m87 = m.kind
+      mut _mf88 = false
+      if not _mf88
+        match _m87
+          MouseKind.Drag(_vp89) ->
+            if (_vp89 == Button.Left)
+              _mf88 = true
+              _ca92 = do
+                mut v: StructView = self
+                mut y: i32 = m.pos.y
+                mut grab: i64 = grab
+                mut (_, len) = turbine_ui.frame.thumb track 0 body_h v.rows.length
+                mut room = if (track > len) == true then (track - len) else 0
+                _ss90 = v.rows.length
+                mut span = if (_ss90 > body_h) == true then (_ss90 - body_h) else 0
+                if (room > 0) and (span > 0)
+                  _cl91 = (y - (a.y + 2)) - (trunc_i32 grab)
+                  mut at = trunc_i64 (if (_cl91 < 0) == true then 0 else (if (_cl91 > (trunc_i32 room)) == true then (trunc_i32 room) else _cl91))
+                  v.scroll = ((at * span) + (room / 2)) / room
+                  ()
+                else
+                  ()
+              _ca92
+          _ -> ()
+      if not _mf88
+        _mf88 = true
+        self.bar_grab = None
+      return Out.Used
+    mut _sc97 = ((((self.rows.length > body_h) and (m.pos.x == bar_x)) and (m.pos.y > a.y)) and (m.pos.y < a.bottom))
+    if _sc97
+      _ms93 = m.kind
+      mut _mm95 = false
+      if not _mm95
+        match _ms93
+          MouseKind.Down(_vp96) ->
+            if (_vp96 == Button.Left)
+              _mm95 = true
+          _ -> ()
+      _sc97 = _mm95
+    if (_sc97 and true)
+      if m.pos.y == (a.y + 1)
+        _ss98 = self.scroll
+        _ss99 = 1
+        self.scroll = if (_ss98 > _ss99) == true then (_ss98 - _ss99) else 0
+      elif m.pos.y == (a.bottom - 1)
+        _ss100 = self.rows.length
+        _mn101 = self.scroll + 1
+        _mn102 = if (_ss100 > body_h) == true then (_ss100 - body_h) else 0
+        self.scroll = if (_mn101 < _mn102) == true then _mn101 else _mn102
+      else
+        mut (t_at, t_len) = turbine_ui.frame.thumb track self.scroll body_h self.rows.length
+        _mx103 = m.pos.y - (a.y + 2)
+        _mx104 = 0
+        mut off = trunc_i64 (if (_mx103 > _mx104) == true then _mx103 else _mx104)
+        mut grab = if ((off >= t_at) and (off < (t_at + t_len))) == true then (off - t_at) else (t_len / 2)
+        _ca107 = do
+          mut v: StructView = self
+          mut y: i32 = m.pos.y
+          mut grab: i64 = grab
+          mut (_, len) = turbine_ui.frame.thumb track 0 body_h v.rows.length
+          mut room = if (track > len) == true then (track - len) else 0
+          _ss105 = v.rows.length
+          mut span = if (_ss105 > body_h) == true then (_ss105 - body_h) else 0
+          if (room > 0) and (span > 0)
+            _cl106 = (y - (a.y + 2)) - (trunc_i32 grab)
+            mut at = trunc_i64 (if (_cl106 < 0) == true then 0 else (if (_cl106 > (trunc_i32 room)) == true then (trunc_i32 room) else _cl106))
+            v.scroll = ((at * span) + (room / 2)) / room
+            ()
+          else
+            ()
+        _ca107
+        self.bar_grab = Some grab
+      return Out.Used
+    if not (a.contains m.pos)
+      return Out.Ignored
+    _m108 = m.kind
+    mut _mf109 = false
+    if not _mf109
+      if (_m108 == MouseKind.ScrollUp)
+        _mf109 = true
+        _ss110 = self.scroll
+        _ss111 = 3
+        self.scroll = if (_ss110 > _ss111) == true then (_ss110 - _ss111) else 0
+    if not _mf109
+      if (_m108 == MouseKind.ScrollDown)
+        _mf109 = true
+        _ss112 = self.rows.length
+        _ss113 = 1
+        _mn114 = self.scroll + 3
+        _mn115 = if (_ss112 > _ss113) == true then (_ss112 - _ss113) else 0
+        self.scroll = if (_mn114 < _mn115) == true then _mn114 else _mn115
+    if not _mf109
+      match _m108
+        MouseKind.Down(_vp116) ->
+          if (_vp116 == Button.Left)
+            _mf109 = true
+            if m.pos.y == a.y
+              self.in_search = true
+              return Out.Used
+            self.in_search = false
+            mut i = self.scroll + (trunc_i64 ((m.pos.y - a.y) - 1))
+            if i >= self.rows.length
+              return Out.Used
+            mut depth = (trunc_i32 self.rows[i].length) - 1
+            mut arrow_x = (a.x + 1) + (depth * 2)
+            mut double = self.last_click.is_some_and (fn (_cp0) = (_cp0.0 == i) and (((os_monotonic_ms ()) - _cp0.1) < 400))
+            self.last_click = Some (i, os_monotonic_ms ())
+            self.selected = i
+            if (m.pos.x == arrow_x) or (double and ((self.node self.rows[i]).is_some_and Node.is_branch))
+              self.toggle i None
+            elif (double and true)
+              if let Some(_ifb117) = (self.node self.rows[i]).and_then (fn (x) = x.line)
+                mut l = _ifb117
+                return Out.Line l
+        _ -> ()
+    if not _mf109
+      _mf109 = true
+      return Out.Ignored
+    Out.Used
+
+  pub def draw inout self inout c:Canvas r:Rect theme:Theme focused:bool -> ()
+    self.area = r
+    mut s = theme.scheme
+    mut base = s.editor
+    c.fill r " " base
+    mut field = Rect.new r.x r.y r.w 1
+    mut fs = if (self.in_search and focused) == true then s.input else s.menu
+    c.fill field " " fs
+    mut count = if (self.query.is_empty) == true then "" else "  ${self.matches} found"
+    _fmt120 = if (self.in_search and focused) == true then "_" else ""
+    mut label = " Search: ${self.query}$_fmt120"
+    c.r_print r.x r.y label fs
+    c.r_print (r.x + (trunc_i32 (str_width label))) r.y count fs
+    if (not self.in_search) and self.query.is_empty
+      mut hint = "/ to search   Space opens   * opens all   Enter: its line "
+      if (trunc_i32 (((str_width label) + (str_width hint)) + 4)) <= r.w
+        c.r_print (r.right - (trunc_i32 (str_width hint))) r.y hint fs
+    mut body = Rect.new r.x (r.y + 1) r.w (r.h - 1)
+    _m121 = self.root
+    match _m121
+      Err(e) ->
+        mut e = e
+        _ca123 = do
+          mut k: String = "escape"
+          mut i = (turbine_ui.theme.SYNTAX_KINDS.position (fn (x) = x == k)) ?? 0
+          mut _su122 = base
+          _su122.fg = (s.syntax.get i).flatten ?? base.fg
+          _su122
+        c.r_print (body.x + 1) body.y "Can't read it as a tree: $e" _ca123
+        return ()
+      Ok(_) ->
+        ()
+    _mx124 = body.h
+    _mx125 = 0
+    mut h = trunc_i64 (if (_mx124 > _mx125) == true then _mx124 else _mx125)
+    _ss126 = self.rows.length
+    _ss127 = 1
+    _mn128 = self.scroll
+    _mn129 = if (_ss126 > _ss127) == true then (_ss126 - _ss127) else 0
+    self.scroll = if (_mn128 < _mn129) == true then _mn128 else _mn129
+    mut q = self.query.to_lower
+    for _for130 in (self.rows.enumerate.skip self.scroll).take h
+      mut k = _for130.0
+      mut path = _for130.1
+      mut y = body.y + (trunc_i32 (k - self.scroll))
+      _le131 = self.node path
+      if _le131.is_none
+        continue
+      mut n = (_le131.unwrap)
+      mut sel = k == self.selected
+      _ifv132 = do
+        if sel and (not self.in_search)
+          if (focused and true)
+            s.editor_selection
+          else
+            s.panel_selected
+        else
+          base
+      mut line_style = _ifv132
+      c.fill (Rect.new body.x y body.w 1) " " line_style
+      mut lc = c.sub (Rect.new body.x y body.w 1)
+      mut x = (body.x + 1) + (((trunc_i32 path.length) - 1) * 2)
+      if n.is_branch
+        mut open = (not self.query.is_empty) or (self.open.contains path)
+        _ca134 = do
+          mut k: String = "punctuation"
+          mut i = (turbine_ui.theme.SYNTAX_KINDS.position (fn (x) = x == k)) ?? 0
+          mut _su133 = base
+          _su133.fg = (s.syntax.get i).flatten ?? base.fg
+          _su133
+        _ca135 = do
+          mut st: Style = _ca134
+          if (sel and (not self.in_search)) == true then line_style else st
+        lc.r_print x y (if (open) == true then "▾" else "▸") _ca135
+      x += 2
+      mut spans: Array[(String, Style)] = []
+      if let Some(_ifb136) = n.key
+        mut key = _ifb136
+        _mv149 = do
+          _ms137 = n.kind
+          mut _mf138 = false
+          mut _mres139: Option[Style] = None
+          if not _mf138
+            if (_ms137 == Kind.Element)
+              _mf138 = true
+              _ca141 = do
+                mut k: String = "tag"
+                mut i = (turbine_ui.theme.SYNTAX_KINDS.position (fn (x) = x == k)) ?? 0
+                mut _su140 = base
+                _su140.fg = (s.syntax.get i).flatten ?? base.fg
+                _su140
+              _mres139 = Some (_ca141)
+          if not _mf138
+            if (_ms137 == Kind.Attr)
+              _mf138 = true
+              _ca143 = do
+                mut k: String = "attribute"
+                mut i = (turbine_ui.theme.SYNTAX_KINDS.position (fn (x) = x == k)) ?? 0
+                mut _su142 = base
+                _su142.fg = (s.syntax.get i).flatten ?? base.fg
+                _su142
+              _mres139 = Some (_ca143)
+          if not _mf138
+            _prs144 = key.parse[i64]
+            if ((if (_prs144.is_some) == true then Ok (_prs144.unwrap) else Err "parse error").is_ok)
+              _mf138 = true
+              _ca146 = do
+                mut k: String = "number"
+                mut i = (turbine_ui.theme.SYNTAX_KINDS.position (fn (x) = x == k)) ?? 0
+                mut _su145 = base
+                _su145.fg = (s.syntax.get i).flatten ?? base.fg
+                _su145
+              _mres139 = Some (_ca146)
+          if not _mf138
+            _mf138 = true
+            _ca148 = do
+              mut k: String = "property"
+              mut i = (turbine_ui.theme.SYNTAX_KINDS.position (fn (x) = x == k)) ?? 0
+              mut _su147 = base
+              _su147.fg = (s.syntax.get i).flatten ?? base.fg
+              _su147
+            _mres139 = Some (_ca148)
+          _mres139.unwrap
+        mut st = _mv149
+        spans.push (key, st)
+      _m150 = (n.value, n.is_branch)
+      mut _mf151 = false
+      if not _mf151
+        if ((_m150.0.is_some))
+          mut v = (_m150.0.unwrap)
+          _mf151 = true
+          if n.key.is_some
+            _ca153 = do
+              mut k: String = "punctuation"
+              mut i = (turbine_ui.theme.SYNTAX_KINDS.position (fn (x) = x == k)) ?? 0
+              mut _su152 = base
+              _su152.fg = (s.syntax.get i).flatten ?? base.fg
+              _su152
+            spans.push (if (n.kind == Kind.Element) == true then " " else ": ", _ca153)
+          _mv171 = do
+            _m154 = n.kind
+            match _m154
+              Kind.Str ->
+                _ca156 = do
+                  mut k: String = "string"
+                  mut i = (turbine_ui.theme.SYNTAX_KINDS.position (fn (x) = x == k)) ?? 0
+                  mut _su155 = base
+                  _su155.fg = (s.syntax.get i).flatten ?? base.fg
+                  _su155
+                _ca156
+              Kind.Attr ->
+                _ca158 = do
+                  mut k: String = "string"
+                  mut i = (turbine_ui.theme.SYNTAX_KINDS.position (fn (x) = x == k)) ?? 0
+                  mut _su157 = base
+                  _su157.fg = (s.syntax.get i).flatten ?? base.fg
+                  _su157
+                _ca158
+              Kind.Text ->
+                _ca160 = do
+                  mut k: String = "string"
+                  mut i = (turbine_ui.theme.SYNTAX_KINDS.position (fn (x) = x == k)) ?? 0
+                  mut _su159 = base
+                  _su159.fg = (s.syntax.get i).flatten ?? base.fg
+                  _su159
+                _ca160
+              Kind.Element ->
+                _ca162 = do
+                  mut k: String = "string"
+                  mut i = (turbine_ui.theme.SYNTAX_KINDS.position (fn (x) = x == k)) ?? 0
+                  mut _su161 = base
+                  _su161.fg = (s.syntax.get i).flatten ?? base.fg
+                  _su161
+                _ca162
+              Kind.Num ->
+                _ca164 = do
+                  mut k: String = "number"
+                  mut i = (turbine_ui.theme.SYNTAX_KINDS.position (fn (x) = x == k)) ?? 0
+                  mut _su163 = base
+                  _su163.fg = (s.syntax.get i).flatten ?? base.fg
+                  _su163
+                _ca164
+              Kind.Bool ->
+                _ca166 = do
+                  mut k: String = "constant"
+                  mut i = (turbine_ui.theme.SYNTAX_KINDS.position (fn (x) = x == k)) ?? 0
+                  mut _su165 = base
+                  _su165.fg = (s.syntax.get i).flatten ?? base.fg
+                  _su165
+                _ca166
+              Kind.Null ->
+                _ca168 = do
+                  mut k: String = "constant"
+                  mut i = (turbine_ui.theme.SYNTAX_KINDS.position (fn (x) = x == k)) ?? 0
+                  mut _su167 = base
+                  _su167.fg = (s.syntax.get i).flatten ?? base.fg
+                  _su167
+                _ca168
+              Kind.Date ->
+                _ca170 = do
+                  mut k: String = "constant"
+                  mut i = (turbine_ui.theme.SYNTAX_KINDS.position (fn (x) = x == k)) ?? 0
+                  mut _su169 = base
+                  _su169.fg = (s.syntax.get i).flatten ?? base.fg
+                  _su169
+                _ca170
+              _ -> base
+          mut st = _mv171
+          mut v = v.replace "\n" "⏎"
+          spans.push (if (n.kind == Kind.Str) == true then "\"$v\"" else v, st)
+      if not _mf151
+        if ((_m150.0.is_none) and (_m150.1 == true))
+          _mf151 = true
+          _mv173 = do
+            _m172 = n.kind
+            match _m172
+              Kind.Array -> " [${n.children.length}]"
+              Kind.Element -> " <${n.children.length}>"
+              _ -> " {${n.children.length}}"
+          mut what = _mv173
+          _ca175 = do
+            mut k: String = "comment"
+            mut i = (turbine_ui.theme.SYNTAX_KINDS.position (fn (x) = x == k)) ?? 0
+            mut _su174 = base
+            _su174.fg = (s.syntax.get i).flatten ?? base.fg
+            _su174
+          spans.push (what, _ca175)
+          mut open = (not self.query.is_empty) or (self.open.contains path)
+          if not open
+            if let Some(_ifb176) = n.children.find (fn (c) = c.value.is_some and c.key.is_some)
+              mut c = _ifb176
+              mut v = (c.value ?? "").replace "\n" "⏎"
+              mut v: String = (_ben_arr_take_str (_ben_utf8_chars v) (40 as i64)).string.join ""
+              _fmt177 = c.key ?? ""
+              _ca179 = do
+                mut k: String = "comment"
+                mut i = (turbine_ui.theme.SYNTAX_KINDS.position (fn (x) = x == k)) ?? 0
+                mut _su178 = base
+                _su178.fg = (s.syntax.get i).flatten ?? base.fg
+                _su178
+              spans.push ("  $_fmt177 = ", _ca179)
+              _ca181 = do
+                mut k: String = "string"
+                mut i = (turbine_ui.theme.SYNTAX_KINDS.position (fn (x) = x == k)) ?? 0
+                mut _su180 = base
+                _su180.fg = (s.syntax.get i).flatten ?? base.fg
+                _su180
+              spans.push (if (c.kind == Kind.Str) == true then "\"$v\"" else v, _ca181)
+      if not _mf151
+        _mf151 = true
+        ()
+      for _for182 in spans
+        mut t = _for182.0
+        mut st = _for182.1
+        _ca183 = do
+          mut st: Style = st
+          if (sel and (not self.in_search)) == true then line_style else st
+        mut st = _ca183
+        if not q.is_empty
+          mut lower = t.to_lower
+          if let Some(_ifb184) = (lower.find q).filter (fn (_) = lower.length == t.length)
+            mut at = _ifb184
+            lc.r_print x y t[:at] st
+            mut hx = x + (trunc_i32 (str_width t[:at]))
+            lc.r_print hx y t[at:at + q.length] s.find_match
+            lc.r_print (hx + (trunc_i32 (str_width t[at:at + q.length]))) y t[at + q.length:] st
+            x += trunc_i32 (str_width t)
+            continue
+        lc.r_print x y t st
+        x += trunc_i32 (str_width t)
+    if (self.rows.length > h) and (h >= 3)
+      turbine_ui.frame.draw_vscroll c (r.right - 1) body.y body.h self.scroll h self.rows.length s.scrollbar theme.style.scroll
+    if focused and self.in_search
+      _mn185 = (r.x + 9) + (trunc_i32 (str_width self.query))
+      _mn186 = r.right - 1
+      c.set_cursor (Point.new (if (_mn185 < _mn186) == true then _mn185 else _mn186) r.y) turbine_ui.CursorShape.Bar
+
+  ## The full text of the row under a point (for its tooltip when cut).
+  pub def row_text_at self p:Point -> Option[String]
+    mut a = self.area
+    if (not (a.contains p)) or (p.y == a.y)
+      return None
+    mut i = self.scroll + (trunc_i64 ((p.y - a.y) - 1))
+    mut n = (self.node ((self.rows.get i)?))?
+    mut depth = (trunc_i32 self.rows[i].length) - 1
+    _mv190 = do
+      _ms187 = (n.key, n.value)
+      mut _mf188 = false
+      mut _mres189: Option[String] = None
+      if not _mf188
+        if ((_ms187.0.is_some) and (_ms187.1.is_some))
+          mut k = (_ms187.0.unwrap)
+          mut v = (_ms187.1.unwrap)
+          _mf188 = true
+          _mres189 = Some ("$k: $v")
+      if not _mf188
+        if ((_ms187.0.is_some) and (_ms187.1.is_none))
+          mut k = (_ms187.0.unwrap)
+          _mf188 = true
+          _mres189 = Some (k)
+      if not _mf188
+        if ((_ms187.0.is_none) and (_ms187.1.is_some))
+          mut v = (_ms187.1.unwrap)
+          _mf188 = true
+          _mres189 = Some (v)
+      if not _mf188
+        _mf188 = true
+        return None
+      _mres189.unwrap
+    mut text = _mv190
+    _tv191 = if ((((3 + (depth * 2)) + (trunc_i32 (str_width text))) > a.w)) == true then Some text else None
+    _tv191
+
+
+def keys n:Node -> Array[String]
+  n.children.map (fn (c:Node) = c.key ?? "")
+

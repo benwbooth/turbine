@@ -1,0 +1,322 @@
+## Auto-ported from container.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import path
+import process
+import lib
+from lib import quote
+from turbine_text.compat import _ben_arr_take_str, _ben_fmt_hex, _ben_from_str_radix_u32, _ben_utf8_chars
+
+
+
+## What devcontainer.json says (the parts Turbine follows).
+@derive(Debug, Default, Eq)
+pub struct DevContainer
+  name: String
+  ## An image to run, or a Dockerfile (and its build folder) to build.
+  image: Option[String]
+  dockerfile: Option[Path]
+  context: Option[Path]
+  build_args: Array[(String, String)]
+  run_args: Array[String]
+  env: Array[(String, String)]
+  ## `--mount` specs.
+  mounts: Array[String]
+  ## Who programs run as there (remoteUser).
+  user: Option[String]
+  ## Run once, when the container is made.
+  post_create: Option[String]
+  ## Run each time the window starts on it.
+  post_start: Option[String]
+
+impl DevContainer
+  pub def default -> DevContainer
+    DevContainer
+      name: ""
+      image: None
+      dockerfile: None
+      context: None
+      build_args: []
+      run_args: []
+      env: []
+      mounts: []
+      user: None
+      post_create: None
+      post_start: None
+  pub def default_val -> DevContainer = DevContainer.default
+
+pub struct Container
+  ## The container's name (docker's), and the project's for showing.
+  id: String
+  label: String
+  workspace: Path
+  user: Option[String]
+  home: Path
+  path: String
+  which: Mutex[Dict[(String, Option[String]), Option[Path]]]
+  ## Still being made: nothing runs there yet.
+  offline: bool
+
+def _fnv1a_32 s:String -> i64
+  mut h: i64 = 2166136261
+  mut i: i64 = 0
+  while i < s.length
+    b = str_byte_at s i
+    h = (h ^ b) & 0xffffffff
+    h = (h * 16777619) & 0xffffffff
+    i += 1
+  h
+
+## The container's name for a project folder.
+pub def container_name workspace:Path -> String
+  hv = _fnv1a_32 workspace.str
+  _call1 = (_ben_utf8_chars ((workspace.file_name.map (fn (n) = n.to_lower)) ?? "")).filter fn (c:String)
+    _asc0 = c
+    ((((if (_asc0.is_empty) == true then -1 else (str_byte_at _asc0 0)) >= 48) and ((if (_asc0.is_empty) == true then -1 else (str_byte_at _asc0 0)) <= 57)) or (((if (_asc0.is_empty) == true then -1 else (str_byte_at _asc0 0)) >= 65) and ((if (_asc0.is_empty) == true then -1 else (str_byte_at _asc0 0)) <= 90)) or (((if (_asc0.is_empty) == true then -1 else (str_byte_at _asc0 0)) >= 97) and ((if (_asc0.is_empty) == true then -1 else (str_byte_at _asc0 0)) <= 122))) or (c == "-")
+  mut base: String = (_ben_arr_take_str _call1 (24 as i64)).string.join ""
+  "turbine-$base-${_ben_fmt_hex hv 8 false}"
+
+def docker -> Command
+  mut c = process.Command.new "docker"
+  c.stdin 2
+  c
+
+## Run docker, its output lines told to `progress` as they come; an error
+## with its last words when it fails.
+def run_told c_in:Command progress:fn (String) -> () -> Result[(), String]
+  mut c = c_in
+  (c.stdout 1).stderr 1
+  mut child = (c.spawn.map_err (fn (e) = "docker: $e"))?
+  err_c = child.stderr.take
+  tail: Mutex[Array[String]] = Mutex.new ([])
+  t2 = tail
+  done_ch = make_chan[i64] 1
+  _sp5 = fn ()
+    if let Some(_ifb2) = err_c
+      mut e = _ifb2
+      while true
+        mut l = ""
+        rr = e.read_line l
+        if rr.is_err or (rr.unwrap) <= 0
+          break
+        mut lt = l.trim_end
+        _mtx3 = t2
+        mut t = _mtx3.raw_lock
+        _ = 0
+        t.push lt
+        if t.length > 8
+          t.remove 0
+        _mtx3.raw_store t
+        _mtx3.unlock
+      ()
+    else
+      ()
+    _ = done_ch.send 1
+  _ = spawn _sp5
+  if let Some(_ifb6) = child.stdout.take
+    mut o = _ifb6
+    while true
+      mut l = ""
+      ro = o.read_line l
+      if ro.is_err or (ro.unwrap) <= 0
+        break
+      progress l.trim_end
+  _ = done_ch.recv
+  wait_res = child.wait
+  if wait_res.is_err
+    return Err wait_res.unwrap_err
+  mut st = wait_res.unwrap
+  _mtx7 = tail
+  mut tail = _mtx7.raw_lock
+  mut _held8 = true
+  defer
+    if _held8
+      _mtx7.raw_store tail
+      _mtx7.unlock
+  for l in tail
+    progress l
+  if st.success
+    Ok ()
+  else
+    _opt9 = tail.last
+    Err ("${_opt9 ?? "docker failed ($st)"}")
+
+def inspect id:String what:String -> Option[String]
+  mut o = ((docker.args ["inspect", "-f", what, id]).output.ok.filter (fn (o) = o.status.success))?
+  Some o.stdout.trim
+
+impl Container
+  ## A container not started yet (the window waits on it).
+  pub def offline workspace:Path label:String -> Container
+    Container { id: container_name workspace, label: label, workspace: workspace.to_path_buf, user: None, home: Path "/", path: "", which: Mutex.default_val, offline: true }
+
+  ## The project's container, up: found and started, else made from its
+  ## image or Dockerfile (`rebuild`: made afresh). What docker says goes
+  ## to `progress`.
+  pub def start workspace:Path cfg:DevContainer rebuild:bool progress:fn (String) -> () -> Result[Container, String]
+    mut id = container_name workspace
+    if (((docker.arg "version").stdout 2).stderr 2).status.map_or true (fn (s) = not s.success)
+      return Err "docker isn't running here (or you can't use it)"
+    if (rebuild and true)
+      progress "Removing $id…"
+      (docker.args ["rm", "-f", id]).output
+    mut made = false
+    _m10 = inspect id "{{.State.Running}}"
+    mut _mf11 = false
+    if not _mf11
+      if ((_m10.is_some) and ((_m10.unwrap) == "true"))
+        _mf11 = true
+        progress "$id is running"
+    if not _mf11
+      if (_m10.is_some)
+        _mf11 = true
+        progress "Starting $id…"
+        _blk12 = do
+          mut c = docker
+          c.args ["start", id]
+          c
+        (run_told _blk12 progress)?
+    if not _mf11
+      if (_m10.is_none)
+        _mf11 = true
+        _mv19 = do
+          _ms13 = (cfg.image, cfg.dockerfile)
+          mut _mf14 = false
+          mut _mres15: Option[String] = None
+          if not _mf14
+            if ((_ms13.1.is_some))
+              mut df = (_ms13.1.unwrap)
+              _mf14 = true
+              mut tag = "$id-image"
+              progress "Building $tag from ${df.str}…"
+              mut c = docker
+              (c.args ["build", "-t", tag, "-f"]).arg df.str
+              for _for16 in cfg.build_args
+                mut k = _for16.0
+                mut v = _for16.1
+                (c.arg "--build-arg").arg "$k=$v"
+              _opt17 = cfg.context
+              c.arg (_opt17 ?? (df.parent)).str
+              (run_told c progress)?
+              _mres15 = Some (tag)
+          if not _mf14
+            if ((_ms13.0.is_some) and (_ms13.1.is_none))
+              mut img = (_ms13.0.unwrap)
+              _mf14 = true
+              if (((docker.args ["image", "inspect", img]).stdout 2).stderr 2).status.map_or true (fn (s) = not s.success)
+                progress "Pulling $img…"
+                _blk18 = do
+                  mut c = docker
+                  c.args ["pull", img]
+                  c
+                (run_told _blk18 progress)?
+              _mres15 = Some (img)
+          if not _mf14
+            if ((_ms13.0.is_none) and (_ms13.1.is_none))
+              _mf14 = true
+              return Err "devcontainer.json gives no image or Dockerfile"
+          _mres15.unwrap
+        mut image = _mv19
+        progress "Making $id…"
+        mut ws = workspace.str
+        mut c = docker
+        c.args ["run", "-d", "--name", id, "--label", "turbine.workspace"]
+        (((c.arg "-v").arg "$ws:$ws").arg "-w").arg ws
+        if not (cfg.run_args.any (fn (a:String) = (a.starts_with "--network") or (a == "--net")))
+          c.args ["--network", "host"]
+        for _for20 in cfg.env
+          mut k = _for20.0
+          mut v = _for20.1
+          (c.arg "-e").arg "$k=$v"
+        for m in cfg.mounts
+          (c.arg "--mount").arg m
+        c.args cfg.run_args
+        c.args ["--entrypoint", "sh", image, "-c", "trap 'exit 0' TERM; while sleep 1000; do :; done"]
+        (run_told c progress)?
+        made = true
+    _ifv21 = do
+      if cfg.name.is_empty
+        (workspace.file_name) ?? ""
+      else
+        cfg.name
+    mut con = Container { id: id, label: _ifv21, workspace: workspace, user: cfg.user, home: Path "/", path: "", which: Mutex.default_val, offline: false }
+    mut probe = "printf '%s\\n' \"\$HOME\"; p=\$(\"\${SHELL:-sh}\" -lc 'printf \"%s\" \"\$PATH\"' 2>/dev/null </dev/null); case \"\$p\" in /*) printf '%s\\n' \"\$p\";; *) printf '%s\\n' \"\$PATH\";; esac"
+    mut o = (con.exec_cmd None "exec sh -c ${quote probe}" false).output?
+    mut text = o.stdout
+    mut lines = str_lines text
+    if let Some(h) = (lines.get 0).filter (fn (h:String) = h.starts_with "/")
+      con.home = Path h.trim
+    con.path = ((lines.get 1) ?? "").trim
+    mut cmds: Array[String] = []
+    if made
+      if let Some(pc) = cfg.post_create
+        cmds.push pc
+    if let Some(ps) = cfg.post_start
+      cmds.push ps
+    for cmd in cmds
+      progress "Running $cmd…"
+      (run_told (con.exec_cmd (Some workspace) "exec sh -c ${quote cmd}" false) progress)?
+    Ok con
+
+  ## `docker exec` running `line` (for sh) there, in `cwd`.
+  pub def exec_cmd self cwd:Option[Path] line:String tty:bool -> Command
+    mut c = process.Command.new "docker"
+    (c.arg "exec").arg (if (tty) == true then "-it" else "-i")
+    if let Some(_ifb23) = self.user
+      mut u = _ifb23
+      c.args ["-u", u]
+    if let Some(_ifb24) = cwd
+      mut d = _ifb24
+      (c.arg "-w").arg d.str
+    (c.arg self.id).args ["sh", "-c"]
+    mut path = if (self.path.is_empty) == true then "" else "PATH=${quote self.path}; export PATH; "
+    c.arg "$path$line"
+    c.stdin 2
+    c
+
+  ## A file only the container has (a library's source a server points
+  ## to): read there.
+  pub def read_inside self p:Path -> Result[Array[u8], String]
+    mut o = (self.exec_cmd None "exec cat -- ${quote p.str}" false).output?
+    if o.status.success
+      Ok o.stdout.bytes
+    else
+      Err "${p.str}: not in the container either"
+
+  ## Whether a path is the container's own (outside the project folder,
+  ## which is this machine's, mounted).
+  pub def owns self p:Path -> bool
+    (not self.offline) and (not (p.str.starts_with self.workspace.str))
+
+  ## What a path of the container's own is.
+  pub def meta_inside self p:Path follow:bool -> Result[Meta, String]
+    _fmt25 = if (follow) == true then "-L " else ""
+    mut line = "exec stat $_fmt25-c '%F|%s|%Y|%f' -- ${quote p.str}"
+    mut o = (self.exec_cmd None line false).output?
+    if not o.status.success
+      return Err "${p.str}: not in the container"
+    mut t = o.stdout
+    mut f: Array[String] = t.trim.split "|"
+    mut kind = f.first ?? ""
+    _call27 = (f.get 1).and_then fn (n:String)
+      _prs26 = n.parse[i64]
+      (if (_prs26.is_some) == true then Ok (_prs26.unwrap) else Err "parse error").ok
+    _call29 = (f.get 2).and_then fn (n:String)
+      _prs28 = n.parse[i64]
+      (if (_prs28.is_some) == true then Ok (_prs28.unwrap) else Err "parse error").ok
+    Ok (lib.Meta { is_dir: kind == "directory", is_file: kind.contains "regular", is_symlink: kind == "symbolic link", len: trunc_u64 (_call27 ?? 0), modified: _call29.map (fn (s) = 0 + (s * 1000)), mode: (f.get 3).and_then (fn (n:String) = (_ben_from_str_radix_u32 n (16 as i64)).ok) })
+
+  ## The argv for a terminal there.
+  pub def terminal_argv self cwd:Path argv:Array[String] -> Array[String]
+    _ifv31 = do
+      if argv.is_empty
+        "if command -v bash >/dev/null 2>&1; then exec bash -l; else exec sh -l; fi"
+      else
+        _fmt30 = (argv.map (fn (a:String) = quote a)).join " "
+        "exec $_fmt30"
+    mut run = _ifv31
+    mut c = self.exec_cmd (Some cwd) run true
+    mut out: Array[String] = [c.prog]
+    out.extend c.cmd_args
+    out
+
+

@@ -1,0 +1,437 @@
+## Auto-ported from gitlines.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import path
+import datetime
+import turbine_host
+from turbine_text.compat import _ben_utf8_chars
+
+enum DiffOp
+  Equal(old_index: i64, new_index: i64, len: i64)
+  Delete(old_index: i64, old_len: i64, new_index: i64)
+  Insert(old_index: i64, new_index: i64, new_len: i64)
+  Replace(old_index: i64, old_len: i64, new_index: i64, new_len: i64)
+
+## Computes line-level diff operations (similar::TextDiff::from_lines parity).
+def diff_lines old_lines:Array[String] new_lines:Array[String] -> Array[DiffOp]
+  n = old_lines.length
+  m = new_lines.length
+  mut pref: i64 = 0
+  while pref < n and pref < m and old_lines[pref] == new_lines[pref]
+    pref += 1
+  mut suf: i64 = 0
+  while (pref + suf) < n and (pref + suf) < m and old_lines[n - 1 - suf] == new_lines[m - 1 - suf]
+    suf += 1
+  mut ops: Array[DiffOp] = []
+  if pref > 0
+    ops.push (DiffOp.Equal 0 0 pref)
+  oa = n - pref - suf
+  na = m - pref - suf
+  if oa > 0 and na == 0
+    ops.push (DiffOp.Delete pref oa pref)
+  elif oa == 0 and na > 0
+    ops.push (DiffOp.Insert pref pref na)
+  elif oa > 0 and na > 0
+    if oa * na > 4000000
+      ops.push (DiffOp.Replace pref oa pref na)
+    else
+      stride = na + 1
+      mut dp: Array[i64] = [0; (oa + 1) * stride]
+      mut i = oa - 1
+      while i >= 0
+        mut j = na - 1
+        while j >= 0
+          idx = i * stride + j
+          if old_lines[pref + i] == new_lines[pref + j]
+            dp[idx] = 1 + dp[(i + 1) * stride + (j + 1)]
+          else
+            a = dp[(i + 1) * stride + j]
+            b = dp[i * stride + (j + 1)]
+            dp[idx] = if a >= b then a else b
+          j -= 1
+        i -= 1
+      mut oi: i64 = 0
+      mut ni: i64 = 0
+      while oi < oa or ni < na
+        if oi < oa and ni < na and old_lines[pref + oi] == new_lines[pref + ni]
+          mut run: i64 = 0
+          while (oi + run) < oa and (ni + run) < na and old_lines[pref + oi + run] == new_lines[pref + ni + run]
+            run += 1
+          ops.push (DiffOp.Equal (pref + oi) (pref + ni) run)
+          oi += run
+          ni += run
+        else
+          mut d_len: i64 = 0
+          mut a_len: i64 = 0
+          while oi < oa or ni < na
+            if oi < oa and ni < na and old_lines[pref + oi] == new_lines[pref + ni]
+              break
+            if oi < oa and (ni == na or dp[(oi + 1) * stride + ni] >= dp[oi * stride + (ni + 1)])
+              d_len += 1
+              oi += 1
+            else
+              a_len += 1
+              ni += 1
+          if d_len > 0 and a_len > 0
+            ops.push (DiffOp.Replace (pref + oi - d_len) d_len (pref + ni - a_len) a_len)
+          elif d_len > 0
+            ops.push (DiffOp.Delete (pref + oi - d_len) d_len (pref + ni))
+          elif a_len > 0
+            ops.push (DiffOp.Insert (pref + oi) (pref + ni - a_len) a_len)
+  if suf > 0
+    ops.push (DiffOp.Equal (n - suf) (m - suf) suf)
+  ops
+
+@derive(Debug)
+pub struct Blame
+  author: String
+  time: i64
+  summary: String
+
+## A run of changed lines: where in the buffer, how many, what it was.
+@derive(Debug)
+pub struct Hunk
+  start: i64
+  len: i64
+  old: Array[String]
+
+@derive(Default)
+pub struct GitFile
+  ## The committed text (None: not in git).
+  head: Option[String]
+  ## Each committed line's blame.
+  blame: Array[Option[Blame]]
+  ## The buffer's version compared last, and one being compared (off the
+  ## UI thread: a big file's diff takes a while).
+  compared: Option[u64]
+  comparing: Option[u64]
+  ## Each buffer line's committed line (None: new or changed).
+  map: Array[Option[i64]]
+  hunks: Array[Hunk]
+
+impl GitFile
+  pub def default -> GitFile
+    GitFile
+      head: None
+      blame: []
+      compared: None
+      comparing: None
+      map: []
+      hunks: []
+  pub def default_val -> GitFile = GitFile.default
+
+@derive(Default)
+pub struct GitLines
+  files: Dict[Path, GitFile]
+  asked: Dict[Path, i64]
+  rx: Option[Channel[(Path, Option[String], Array[Option[Blame]])]]
+  tx: Option[Channel[(Path, Option[String], Array[Option[Blame]])]]
+  ## Comparisons done: (file, version, marks, map, hunks).
+  cmp: Option[(Channel[Compared], Channel[Compared])]
+
+impl GitLines
+  pub def default -> GitLines
+    GitLines
+      files: Dict {}
+      asked: Dict {}
+      rx: None
+      tx: None
+      cmp: None
+  pub def default_val -> GitLines = GitLines.default
+
+type Compared = (Path, u64, Array[u8], Array[Option[i64]], Array[Hunk])
+## `git show HEAD:file` and `git blame --porcelain HEAD -- file`.
+def read_git path:Path -> (Option[String], Array[Option[Blame]])
+  _le0 = Some (path.parent)
+  if _le0.is_none
+    return (None, [])
+  mut dir = (_le0.unwrap)
+  _le2 = path.file_name
+  if _le2.is_none
+    return (None, [])
+  mut name = (_le2.unwrap)
+  _ca3 = do
+    mut args: Array[String] = ["show", "HEAD:./$name"]
+    (((((turbine_host.command "git").arg "-C").arg dir).args args).output.ok.filter (fn (o) = o.status.success)).map (fn (o) = o.stdout)
+  _le4 = _ca3
+  if _le4.is_none
+    return (None, [])
+  mut head = (_le4.unwrap)
+  mut blame: Array[Option[Blame]] = [None; (str_lines head).length]
+  _ca5 = do
+    mut args: Array[String] = ["blame", "--porcelain", "HEAD", "--", name]
+    (((((turbine_host.command "git").arg "-C").arg dir).args args).output.ok.filter (fn (o) = o.status.success)).map (fn (o) = o.stdout)
+  _ifl6 = _ca5
+  if (_ifl6.is_some)
+    mut out = (_ifl6.unwrap)
+    mut commits: Dict[String, Blame] = Dict {}
+    mut cur: Option[(String, i64)] = None
+    for line in str_lines out
+      _sp7 = line
+      _pfx8 = "\t"
+      _ifl9 = if (_sp7.starts_with _pfx8) == true then Some _sp7[_pfx8.length:] else None
+      if (_ifl9.is_some)
+        mut text = (_ifl9.unwrap)
+        text
+        if let Some(pair) = cur
+          mut h = pair.0
+          mut n = pair.1
+          mut idx = if n > 1 then (n - 1) else 0
+          if idx < blame.length
+            if let Some(b) = commits.get h
+              blame[idx] = Some b
+        continue
+      mut parts = line.split " "
+      mut first = if parts.length > 0 then parts[0] else ""
+      mut is_sha = first.length == 40
+      if is_sha
+        for c in _ben_utf8_chars first
+          cb = if c.is_empty then -1 else (str_byte_at c 0)
+          ok_hex = (cb >= 48 and cb <= 57) or (cb >= 65 and cb <= 70) or (cb >= 97 and cb <= 102)
+          if not ok_hex
+            is_sha = false
+            break
+      if is_sha
+        mut fin = if parts.length > 1 then ((parts[1].parse[i64]) ?? 0) else 0
+        if not (commits.contains_key first)
+          commits.insert first (Blame { author: "", time: 0, summary: "" })
+        cur = Some (first, fin)
+        continue
+      if let Some(pair) = cur
+        mut h = pair.0
+        if commits.contains_key h
+          mut b = (commits.get h).unwrap
+          if line.starts_with "author "
+            b.author = line["author ".length:]
+          elif line.starts_with "author-time "
+            b.time = (line["author-time ".length:].parse[i64]) ?? 0
+          elif line.starts_with "summary "
+            b.summary = line["summary ".length:]
+          commits.insert h b
+  (Some head, blame)
+
+## "3 days ago".
+def ago t:i64 -> String
+  mut now = ((Ok (datetime.now_utc.timestamp_millis - 0)).map (fn (d) = trunc_i64 (d / 1000))) ?? 0
+  _mx29 = now - t
+  _mx30 = 0
+  mut s = if (_mx29 > _mx30) == true then _mx29 else _mx30
+  _mv34 = do
+    _ms31 = s
+    mut _mf32 = false
+    mut _mres33: Option[(i64, String)] = None
+    if not _mf32
+      if ((_ms31 >= 0) and (_ms31 < 60))
+        _mf32 = true
+        return "just now"
+    if not _mf32
+      if ((_ms31 >= 60) and (_ms31 < 3600))
+        _mf32 = true
+        _mres33 = Some ((s / 60, "minute"))
+    if not _mf32
+      if ((_ms31 >= 3600) and (_ms31 < 86400))
+        _mf32 = true
+        _mres33 = Some ((s / 3600, "hour"))
+    if not _mf32
+      if ((_ms31 >= 86400) and (_ms31 < 2592000))
+        _mf32 = true
+        _mres33 = Some ((s / 86400, "day"))
+    if not _mf32
+      if ((_ms31 >= 2592000) and (_ms31 < 31536000))
+        _mf32 = true
+        _mres33 = Some ((s / 2592000, "month"))
+    if not _mf32
+      _mf32 = true
+      _mres33 = Some ((s / 31536000, "year"))
+    _mres33.unwrap
+  mut (n, unit) = _mv34
+  _fmt35 = if (n == 1) == true then "" else "s"
+  "$n $unit$_fmt35 ago"
+
+## Compare the committed text with the buffer: each buffer line's mark (1
+## added, 2 changed, 3 lines deleted just after it), its committed line,
+## and the changed runs.
+pub def compare head:String now:String -> (Array[u8], Array[Option[i64]], Array[Hunk])
+  mut now_lines: Array[String] = now.split "\n"
+  mut n_lines = now_lines.length
+  mut marks: Array[u8] = [0; n_lines]
+  mut map: Array[Option[i64]] = [None; n_lines]
+  mut hunks: Array[Hunk] = []
+  mut old: Array[String] = head.split "\n"
+  mut ops = diff_lines old now_lines
+  for op in ops
+    match op
+      DiffOp.Equal(old_index, new_index, len) ->
+        for k in 0..len
+          if (new_index + k) < map.length
+            map[new_index + k] = Some (old_index + k)
+      DiffOp.Insert(_old_index, new_index, new_len) ->
+        for k in 0..new_len
+          if (new_index + k) < marks.length
+            marks[new_index + k] = 1
+        hunks.push (Hunk { start: new_index, len: new_len, old: [] })
+      DiffOp.Delete(old_index, old_len, new_index) ->
+        _mn41 = if new_index > 1 then (new_index - 1) else 0
+        _mn42 = if n_lines > 1 then (n_lines - 1) else 0
+        mut at = if _mn41 < _mn42 then _mn41 else _mn42
+        if at < marks.length and marks[at] == 0
+          marks[at] = 3
+        _mn43 = old_index + old_len
+        _mn44 = old.length
+        hi = if _mn43 < _mn44 then _mn43 else _mn44
+        hunks.push (Hunk { start: at, len: 1, old: old[old_index:hi] })
+      DiffOp.Replace(old_index, old_len, new_index, new_len) ->
+        for k in 0..new_len
+          if (new_index + k) < marks.length
+            marks[new_index + k] = 2
+        _mn46 = old_index + old_len
+        _mn47 = old.length
+        hi = if _mn46 < _mn47 then _mn46 else _mn47
+        hunks.push (Hunk { start: new_index, len: new_len, old: old[old_index:hi] })
+  (marks, map, hunks)
+
+impl Workbench
+  ## Each tick: read files' git in the background; compare the front
+  ## editor with its committed text; its cursor line's blame.
+  pub def gitlines_tick inout self -> ()
+    mut front = self.editor_index
+    if self.gitlines.tx.is_none
+      _ch_gl = make_chan[(Path, Option[String], Array[Option[Blame]])] 0
+      self.gitlines.tx = Some _ch_gl
+      self.gitlines.rx = Some _ch_gl
+    while true
+      _call49 = self.gitlines.rx.map fn (r)
+        _trv48 = r.try_recv
+        if (_trv48.is_some) == true then Ok (_trv48.unwrap) else Err "empty"
+      _wl50 = _call49
+      if not (((_wl50.is_some) and ((_wl50.unwrap).is_ok)))
+        break
+      mut p = (((_wl50.unwrap).unwrap)).0
+      mut head = (((_wl50.unwrap).unwrap)).1
+      mut blame = (((_wl50.unwrap).unwrap)).2
+      mut f = (self.gitlines.files.get p) ?? GitFile.default
+      f.head = head
+      f.blame = blame
+      f.compared = None
+      self.gitlines.files.insert p f
+    _le51 = front
+    if _le51.is_none
+      return ()
+    mut i = (_le51.unwrap)
+    mut w = self.windows[i]
+    _le52 = w.ed.doc.path
+    if _le52.is_none
+      return ()
+    mut path = (_le52.unwrap)
+    mut saved_now = w.was_dirty and (not w.ed.doc.dirty)
+    mut stale = ((self.gitlines.asked.get path).is_none_or (fn (t) = ((os_monotonic_ms ()) - t) > (30 * 1000))) or saved_now
+    if (stale and true)
+      self.gitlines.asked.insert path (os_monotonic_ms ())
+      tx = self.gitlines.tx.unwrap
+      p_c = path
+      _sp53 = fn ()
+        mut (head, blame) = read_git p_c
+        _ = tx.send (p_c, head, blame)
+        ()
+      spawn _sp53
+    _le54 = self.gitlines.files.get path
+    if _le54.is_none
+      return ()
+    mut f = (_le54.unwrap)
+    _le55 = f.head
+    if _le55.is_none
+      w.ed.git_marks.clear
+      w.ed.blame = None
+      self.windows[i] = w
+      return ()
+    head_c = (_le55.unwrap)
+    v_c = w.ed.doc.version
+    if (f.compared != (Some v_c)) and f.comparing.is_none
+      f.comparing = Some v_c
+      self.gitlines.files.insert path f
+      text_c = "${w.ed.doc.rope}"
+      p_c2 = path
+      tx_c2 = (self.gitlines.cmp.get_or_insert_with channel).0
+      _sp56 = fn ()
+        mut (marks, map, hunks) = compare head_c text_c
+        _ = tx_c2.send (p_c2, v_c, marks, map, hunks)
+        ()
+      spawn _sp56
+    mut done: Array[Compared] = (self.gitlines.cmp.map (fn (c) = c.1.try_drain)) ?? []
+    for _for57 in done
+      mut p = _for57.0
+      mut version = _for57.1
+      mut marks = _for57.2
+      mut map = _for57.3
+      mut hunks = _for57.4
+      if let Some(mut gf) = self.gitlines.files.get p
+        gf.comparing = None
+        gf.compared = Some version
+        gf.map = map
+        gf.hunks = hunks
+        self.gitlines.files.insert p gf
+      if p == path
+        w.ed.git_marks = marks
+    _le59 = self.gitlines.files.get path
+    if _le59.is_none
+      self.windows[i] = w
+      return ()
+    mut f = (_le59.unwrap)
+    mut line = w.ed.cursor_line_col.0
+    _mv63 = do
+      _m60 = (f.map.get line).flatten
+      match _m60
+        Some(old) ->
+          mut old = old
+          _mv62 = do
+            _m61 = (f.blame.get old).flatten
+            match _m61
+              Some(b) ->
+                mut b = b
+                "${b.author}, ${ago b.time} • ${b.summary}"
+              None -> ""
+          _mv62
+        None -> "You, not committed yet"
+    w.ed.blame = Some (line, _mv63)
+    self.windows[i] = w
+
+  ## The tooltip for a change mark in the gutter: what the lines were.
+  pub def git_mark_tip self p:Point -> Option[(Rect, String)]
+    mut w = (self.windows.last.filter (fn (w) = w.term.is_none and w.dock.is_none))?
+    mut a = w.ed.area
+    if (((p.y < a.y) or (p.y >= a.bottom)) or (p.x != (a.x + 1))) or (w.ed.gutter_width == 0)
+      return None
+    mut ch = (w.ed.char_at (Point.new (a.x + w.ed.gutter_width) p.y))?
+    mut line = w.ed.doc.rope.char_to_line ch
+    mut mark = (w.ed.git_marks.get line)?
+    if mark == 0
+      return None
+    mut f = (self.gitlines.files.get (w.ed.doc.path?))?
+    _call67 = f.hunks.find fn (h)
+      mut _sc66 = (line >= h.start)
+      if _sc66
+        _mx64 = h.len
+        _mx65 = 1
+        _sc66 = (line < (h.start + (if (_mx64 > _mx65) == true then _mx64 else _mx65)))
+      _sc66
+    mut h = _call67?
+    _mv70 = do
+      match mark
+        1 ->
+          _fmt68 = if (h.len == 1) == true then "" else "s"
+          "Added: ${h.len} line$_fmt68"
+        2 -> "Changed: it was"
+        _ ->
+          _fmt69 = if (h.old.length == 1) == true then "" else "s"
+          "Deleted after this line: ${h.old.length} line$_fmt69"
+    mut out = [_mv70]
+    for l in h.old.take 20
+      out.push "- $l"
+    if mark != 3
+      _mn71 = h.start + h.len
+      _mn72 = w.ed.doc.len_lines
+      _mn73 = if (_mn71 < _mn72) == true then _mn71 else _mn72
+      _mn74 = h.start + 20
+      for k in h.start..(if (_mn73 < _mn74) == true then _mn73 else _mn74)
+        out.push "+ ${w.ed.doc.line k}"
+    Some (Rect.new p.x p.y 1 1, out.join "\n")
+
+

@@ -1,0 +1,873 @@
+## Auto-ported from chat_box.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import fs
+import path
+import views
+import turbine_host.app_fs
+import palette
+from turbine_text.unicode import str_width
+from turbine_ui.event import Key
+from turbine_ui.event import KeyEvent
+from turbine_ui.theme import Style
+from turbine_ui.theme import Theme
+from turbine_ui import Canvas
+from turbine_ui import CursorShape
+from turbine_ui import Point
+from turbine_ui import Rect
+from turbine_ui.event import Mods
+from turbine_text.compat import _ben_floor_char_boundary, _ben_trim_end_matches, _ben_utf8_chars, _ben_is_alnum
+
+## The most rows the text takes before it scrolls.
+pub const MAX_ROWS: i64 = 8
+## Something attached to the question.
+@derive(Debug, Eq)
+pub enum Attach
+  File(Path)
+  Folder(Path)
+  ## The editor's file in front, its selection, Problems, the terminal's
+  ## text, git's changes.
+  Special(String)
+
+## The special things `@` offers: (name, what it is).
+pub const SPECIALS: Array[(String, String)] = [("file", "the file in front"), ("selection", "the selected text"), ("problems", "errors and warnings"), ("terminal", "the terminal's last output"), ("changes", "git's uncommitted changes")]
+impl Attach
+  ## Its chip's words ("main.rs", "src/", "@problems").
+  pub def label self root:Path -> String
+    match self
+      Attach.File(p) ->
+        mut p = p
+        _ca5 = do
+          mut p: Path = p
+          _sp3 = p
+          _pfx4 = root
+          "${((if (_sp3.starts_with _pfx4) == true then Some _sp3[_pfx4.length:] else None) ?? p).display}"
+        _ca5
+      Attach.Folder(p) ->
+        mut p = p
+        _ca8 = do
+          mut p: Path = p
+          _sp6 = p
+          _pfx7 = root
+          "${((if (_sp6.starts_with _pfx7) == true then Some _sp6[_pfx7.length:] else None) ?? p).display}"
+        _fmt9 = _ben_trim_end_matches _ca8 "/"
+        "$_fmt9/"
+      Attach.Special(s) ->
+        mut s = s
+        "@$s"
+
+
+@derive(Default)
+pub struct ChatBox
+  text: String
+  ## Byte offset.
+  cursor: i64
+  ## The selection's other end (byte offset), while there's one.
+  anchor: Option[i64]
+  attached: Array[Attach]
+  ## The first row shown (a long question scrolls).
+  scroll: i64
+  ## Where the chips were drawn, each's × last: (whole chip, its ×).
+  chip_rects: Array[(Rect, Rect)]
+  ## Where the 📎 button was drawn.
+  clip_rect: Rect
+  ## Where the text was drawn, and its first row shown (for the mouse).
+  text_rect: Rect
+  scroll_drawn: i64
+  ## Ctrl+Z / Ctrl+Y: the text and cursor before each change (a run of
+  ## typing one step), and what was undone.
+  undo: Array[(String, i64)]
+  redo: Array[(String, i64)]
+  ## The last change was typing a word (the next letter joins its step).
+  typing: bool
+
+impl ChatBox
+  pub def default -> ChatBox
+    ChatBox
+      text: ""
+      cursor: 0
+      anchor: None
+      attached: []
+      scroll: 0
+      chip_rects: []
+      clip_rect: Rect.default_val
+      text_rect: Rect.default_val
+      scroll_drawn: 0
+      undo: []
+      redo: []
+      typing: false
+  pub def default_val -> ChatBox = ChatBox.default
+
+impl ChatBox
+  pub def clear inout self -> ()
+    self.undo.clear
+    self.redo.clear
+    self.typing = false
+    self.text = ""
+    self.cursor = 0
+    self.anchor = None
+    self.scroll = 0
+    self.attached.clear
+
+  pub def attach inout self a:Attach -> ()
+    if not (self.attached.contains a)
+      self.attached.push a
+
+  ## The selected bytes, when any.
+  pub def selection self -> Option[(i64, i64)]
+    (self.anchor.filter (fn (a) = (a != self.cursor) and (a <= self.text.length))).map (fn (a) = views.ordered a self.cursor)
+
+  ## Before a change: kept for Undo (typing a word: one step).
+  def snapshot inout self typing:bool -> ()
+    if not (typing and self.typing)
+      self.undo.push (self.text, self.cursor)
+      if self.undo.length > 200
+        self.undo.remove 0
+    self.redo.clear
+    self.typing = typing
+
+  ## Ctrl+Z (or, `redo`, Ctrl+Y): the text as it was. True when there was a step.
+  pub def undo inout self redo:bool -> bool
+    mut (r_from, to) = if (redo) == true then (self.redo, self.undo) else (self.undo, self.redo)
+    _le10 = r_from.pop_opt
+    if _le10.is_none
+      return false
+    mut t = ((_le10.unwrap)).0
+    mut c = ((_le10.unwrap)).1
+    _mrp11 = self.text
+    self.text = t
+    to.push (_mrp11, self.cursor)
+    _mn12 = self.text.length
+    self.cursor = if (c < _mn12) == true then c else _mn12
+    self.anchor = None
+    self.typing = false
+    true
+
+  ## Where the word before `i` starts (blanks skipped, then a word or a
+  ## run of punctuation), and where the one after `i` ends.
+  def word_left self i:i64 -> i64
+    mut t = self.text[:i]
+    mut it = t.char_indices.rev.peekable
+    while it.peek.is_some_and (fn (_cp0) = _cp0.1.is_whitespace)
+      it.next
+    _le13 = it.peek
+    if _le13.is_none
+      return 0
+    mut first = ((_le13.unwrap)).1
+    mut at = i
+    for _for21 in it
+      mut j = _for21.0
+      mut c = _for21.1
+      _ca28 = do
+        mut c: String = c
+        _ca22 = do
+          mut c: String = first
+          (_ben_is_alnum c) or (c == "_")
+        _ca25 = do
+          mut c: String = first
+          (_ben_is_alnum c) or (c == "_")
+        if (_ca25 and true)
+          _ca26 = do
+            mut c: String = c
+            (_ben_is_alnum c) or (c == "_")
+          _ca26
+        else
+          _ca27 = do
+            mut c: String = c
+            (_ben_is_alnum c) or (c == "_")
+          (not _ca27) and (not c.is_whitespace)
+      if not _ca28
+        break
+      at = j
+    if at == i
+      0
+    else
+      at
+
+  def word_right self i:i64 -> i64
+    mut t = self.text[i:]
+    mut it = t.char_indices.peekable
+    while it.peek.is_some_and (fn (_cp0) = _cp0.1.is_whitespace)
+      it.next
+    _le29 = it.peek
+    if _le29.is_none
+      return self.text.length
+    mut first = ((_le29.unwrap)).1
+    for _for37 in it
+      mut j = _for37.0
+      mut c = _for37.1
+      _ca44 = do
+        mut c: String = c
+        _ca38 = do
+          mut c: String = first
+          (_ben_is_alnum c) or (c == "_")
+        _ca41 = do
+          mut c: String = first
+          (_ben_is_alnum c) or (c == "_")
+        if (_ca41 and true)
+          _ca42 = do
+            mut c: String = c
+            (_ben_is_alnum c) or (c == "_")
+          _ca42
+        else
+          _ca43 = do
+            mut c: String = c
+            (_ben_is_alnum c) or (c == "_")
+          (not _ca43) and (not c.is_whitespace)
+      if not _ca44
+        return i + j
+    self.text.length
+
+  def delete_selection inout self -> bool
+    _le45 = self.selection
+    if _le45.is_none
+      self.anchor = None
+      return false
+    mut a = ((_le45.unwrap)).0
+    mut b = ((_le45.unwrap)).1
+    self.text = "${self.text[:a]}${self.text[b:]}"
+    self.cursor = a
+    self.anchor = None
+    true
+
+  pub def insert inout self s:String -> ()
+    self.snapshot false
+    self.delete_selection
+    mut s = s.replace "\r\n" "\n"
+    self.text = "${self.text[:self.cursor]}$s${self.text[self.cursor:]}"
+    self.cursor += s.length
+
+  ## The text cut into the rows it shows on, `width` columns each:
+  ## byte ranges (a `\n` ends a row; long lines wrap).
+  pub def rows self width:i64 -> Array[(i64, i64)]
+    _mx46 = 4
+    mut width = if (width > _mx46) == true then width else _mx46
+    mut out = []
+    mut start = 0
+    for line in self.text.split "\n"
+      mut end_of_line = start + line.length
+      mut row_start = start
+      mut w = 0
+      mut brk: Option[(i64, i64)] = None
+      for _for47 in line.char_indices
+        mut i = _for47.0
+        mut ch = _for47.1
+        mut at = start + i
+        _mx48 = str_width (ch.encode_utf8 [0; 4])
+        _mx49 = 1
+        mut cw = if (_mx48 > _mx49) == true then _mx48 else _mx49
+        if ((w + cw) > width) and (ch != " ")
+          _m50 = brk.filter (fn (_cp0) = _cp0.0 > row_start)
+          mut _mf51 = false
+          if not _mf51
+            if (_m50.is_some)
+              mut b = ((_m50.unwrap)).0
+              mut bw = ((_m50.unwrap)).1
+              _mf51 = true
+              out.push (row_start, b)
+              row_start = b
+              w -= bw
+          if not _mf51
+            if (_m50.is_none)
+              _mf51 = true
+              out.push (row_start, at)
+              row_start = at
+              w = 0
+          brk = None
+        w += cw
+        if ((ch == " ") or (ch == "-")) or (ch == "/")
+          brk = Some (at + ch.len_utf8, w)
+      out.push (row_start, end_of_line)
+      start = end_of_line + 1
+    out
+
+  ## How many rows the text takes (1..=MAX_ROWS).
+  pub def height self width:i64 -> i64
+    _cl52 = (self.rows width).length
+    _tv53 = if (_cl52 < 1) == true then 1 else (if (_cl52 > MAX_ROWS) == true then MAX_ROWS else _cl52)
+    _tv53
+
+  ## The row the cursor is on, and its column there.
+  def cursor_row_col self rows:Array[(i64, i64)] -> (i64, i64)
+    mut r = 0
+    mut _ri = rows.length - 1
+    while _ri >= 0
+      if rows[_ri].0 <= self.cursor
+        r = _ri
+        break
+      _ri -= 1
+    mut (a, _) = rows[r]
+    (r, str_width self.text[a:self.cursor])
+
+  ## The cursor's on the box's first row, or its last (Up / Down go
+  ## through the messages sent from there).
+  pub def on_first_row self width:i64 -> bool
+    mut rows = self.rows width
+    (self.cursor_row_col rows).0 == 0
+
+  pub def on_last_row self width:i64 -> bool
+    mut rows = self.rows width
+    ((self.cursor_row_col rows).0 + 1) >= rows.length
+
+  ## The `@word` being typed: where its @ is, and the word.
+  pub def mention self -> Option[(i64, String)]
+    mut before = self.text[:self.cursor]
+    _rfi54 = str_rfind before "@"
+    mut at = (if _rfi54 >= 0 then Some _rfi54 else None)?
+    mut word = before[at + 1:]
+    if (word.contains " ") or (word.contains "\t") or (word.contains "\n")
+      return None
+    if (at > 0) and (not ((before[at - 1:at]).trim.is_empty))
+      return None
+    Some (at, "$word")
+
+  ## The `@word` being typed replaced by `with` (and a space).
+  pub def finish_mention inout self with:String -> ()
+    _ifl55 = self.mention
+    if (_ifl55.is_some)
+      mut at = ((_ifl55.unwrap)).0
+      cur = self.cursor
+      self.text = "${self.text[:at]}@$with ${self.text[cur:]}"
+      self.cursor = (at + with.length) + 2
+
+  ## Edit keys (Enter is the caller's); true when something changed.
+  pub def key inout self k:KeyEvent width:i64 -> bool
+    mut rows = self.rows width
+    _ms58 = k.key
+    if (_ms58 == Key.Left) or (_ms58 == Key.Right) or (_ms58 == Key.Home) or (_ms58 == Key.End) or (_ms58 == Key.Up) or (_ms58 == Key.Down)
+      self.typing = false
+      if k.mods.shift
+        self.anchor.get_or_insert self.cursor
+      else
+        _call60 = self.selection.filter fn (_)
+          _ms59 = k.key
+          (_ms59 == Key.Left) or (_ms59 == Key.Right)
+        _ifl61 = _call60
+        if (_ifl61.is_some)
+          mut a = ((_ifl61.unwrap)).0
+          mut b = ((_ifl61.unwrap)).1
+          self.anchor = None
+          self.cursor = if (k.key == Key.Left) == true then a else b
+          return true
+        else
+          self.anchor = None
+    mut word_key = k.mods.ctrl or k.mods.alt
+    _m62 = k.key
+    mut _mf63 = false
+    if not _mf63
+      match _m62
+        Key.Char(_vp64) ->
+          if ((_vp64 == "z") or (_vp64 == "Z"))
+            if (k.mods.ctrl and (not k.mods.alt))
+              _mf63 = true
+              return self.undo k.mods.shift
+        _ -> ()
+    if not _mf63
+      match _m62
+        Key.Char(_vp65) ->
+          if ((_vp65 == "y") or (_vp65 == "Y"))
+            if (k.mods.ctrl and (not k.mods.alt))
+              _mf63 = true
+              return self.undo true
+        _ -> ()
+    if not _mf63
+      match _m62
+        Key.Char(c) ->
+          if ((not k.mods.ctrl) and (not k.mods.alt))
+            _mf63 = true
+            self.snapshot (not c.is_whitespace)
+            self.delete_selection
+            self.text = "${self.text[:self.cursor]}$c${self.text[self.cursor:]}"
+            self.cursor += c.len_utf8
+        _ -> ()
+    if not _mf63
+      if (_m62 == Key.Backspace)
+        if (self.selection.is_some)
+          _mf63 = true
+          self.snapshot false
+          self.delete_selection
+    if not _mf63
+      if (_m62 == Key.Delete)
+        if (self.selection.is_some)
+          _mf63 = true
+          self.snapshot false
+          self.delete_selection
+    if not _mf63
+      if (_m62 == Key.Backspace)
+        if (word_key and (self.cursor > 0))
+          _mf63 = true
+          self.snapshot false
+          mut a = self.word_left self.cursor
+          cur = self.cursor
+          self.text = "${self.text[:a]}${self.text[cur:]}"
+          self.cursor = a
+    if not _mf63
+      if (_m62 == Key.Delete)
+        if (word_key and (self.cursor < self.text.length))
+          _mf63 = true
+          self.snapshot false
+          mut b = self.word_right self.cursor
+          self.text = "${self.text[:self.cursor]}${self.text[b:]}"
+    if not _mf63
+      match _m62
+        Key.Char(_vp66) ->
+          if ((_vp66 == "d") or (_vp66 == "D"))
+            if ((k.mods.alt and (not k.mods.ctrl)) and (self.cursor < self.text.length))
+              _mf63 = true
+              self.snapshot false
+              mut b = self.word_right self.cursor
+              self.text = "${self.text[:self.cursor]}${self.text[b:]}"
+        _ -> ()
+    if not _mf63
+      match _m62
+        Key.Char(_vp67) ->
+          if ((_vp67 == "u") or (_vp67 == "U"))
+            if (k.mods.ctrl and (not k.mods.alt))
+              _mf63 = true
+              _rfi68 = str_rfind self.text[:self.cursor] "\n"
+              mut a = (if _rfi68 >= 0 then Some _rfi68 else None).map_or 0 (fn (i) = i + 1)
+              if a == self.cursor
+                return false
+              self.snapshot false
+              cur = self.cursor
+              self.text = "${self.text[:a]}${self.text[cur:]}"
+              self.cursor = a
+        _ -> ()
+    if not _mf63
+      if (_m62 == Key.Left)
+        if (word_key)
+          _mf63 = true
+          self.cursor = self.word_left self.cursor
+    if not _mf63
+      if (_m62 == Key.Right)
+        if (word_key)
+          _mf63 = true
+          self.cursor = self.word_right self.cursor
+    if not _mf63
+      if (_m62 == Key.Backspace)
+        if (self.cursor > 0)
+          _mf63 = true
+          self.snapshot false
+          _ca69 = do
+            mut s: String = self.text
+            mut i: i64 = self.cursor
+            s[:i].char_indices.next_back.map_or 0 (fn (_cp0) = _cp0.0)
+          mut p = _ca69
+          cur = self.cursor
+          self.text = "${self.text[:p]}${self.text[cur:]}"
+          self.cursor = p
+    if not _mf63
+      if (_m62 == Key.Backspace)
+        if (self.text.is_empty and (not self.attached.is_empty))
+          _mf63 = true
+          self.attached.pop_opt
+    if not _mf63
+      if (_m62 == Key.Delete)
+        if (self.cursor < self.text.length)
+          _mf63 = true
+          self.snapshot false
+          _ca70 = do
+            mut s: String = self.text
+            mut i: i64 = self.cursor
+            (_ben_utf8_chars s[i:]).next.map_or i (fn (c) = i + c.len_utf8)
+          mut n = _ca70
+          self.text = "${self.text[:self.cursor]}${self.text[n:]}"
+    if not _mf63
+      if (_m62 == Key.Left)
+        _mf63 = true
+        _ca71 = do
+          mut s: String = self.text
+          mut i: i64 = self.cursor
+          s[:i].char_indices.next_back.map_or 0 (fn (_cp0) = _cp0.0)
+        self.cursor = _ca71
+    if not _mf63
+      if (_m62 == Key.Right)
+        _mf63 = true
+        _ca72 = do
+          mut s: String = self.text
+          mut i: i64 = self.cursor
+          (_ben_utf8_chars s[i:]).next.map_or i (fn (c) = i + c.len_utf8)
+        self.cursor = _ca72
+    if not _mf63
+      if (_m62 == Key.Home)
+        _mf63 = true
+        self.cursor = rows[(self.cursor_row_col rows).0].0
+    if not _mf63
+      if (_m62 == Key.End)
+        _mf63 = true
+        self.cursor = rows[(self.cursor_row_col rows).0].1
+    if not _mf63
+      if (_m62 == Key.Up)
+        _mf63 = true
+        mut (r, col) = self.cursor_row_col rows
+        _ifv73 = do
+          if k.key == Key.Up
+            r.checked_sub 1
+          else
+            (Some (r + 1)).filter (fn (t) = t < rows.length)
+        mut to = _ifv73
+        _le74 = to
+        if _le74.is_none
+          return false
+        mut to = (_le74.unwrap)
+        mut (a, b) = rows[to]
+        mut at = a
+        mut w = 0
+        for _for75 in self.text[a:b].char_indices
+          mut i = _for75.0
+          mut ch = _for75.1
+          _mx76 = str_width (ch.encode_utf8 [0; 4])
+          _mx77 = 1
+          mut cw = if (_mx76 > _mx77) == true then _mx76 else _mx77
+          if (w + cw) > col
+            break
+          w += cw
+          at = (a + i) + ch.len_utf8
+        self.cursor = at
+    if not _mf63
+      if (_m62 == Key.Down)
+        _mf63 = true
+        mut (r, col) = self.cursor_row_col rows
+        _ifv78 = do
+          if k.key == Key.Up
+            r.checked_sub 1
+          else
+            (Some (r + 1)).filter (fn (t) = t < rows.length)
+        mut to = _ifv78
+        _le79 = to
+        if _le79.is_none
+          return false
+        mut to = (_le79.unwrap)
+        mut (a, b) = rows[to]
+        mut at = a
+        mut w = 0
+        for _for80 in self.text[a:b].char_indices
+          mut i = _for80.0
+          mut ch = _for80.1
+          _mx81 = str_width (ch.encode_utf8 [0; 4])
+          _mx82 = 1
+          mut cw = if (_mx81 > _mx82) == true then _mx81 else _mx82
+          if (w + cw) > col
+            break
+          w += cw
+          at = (a + i) + ch.len_utf8
+        self.cursor = at
+    if not _mf63
+      _mf63 = true
+      return false
+    true
+
+  ## The rows above the field the chips take (0 or 1).
+  pub def chip_rows self -> i32
+    i32.r_from (not self.attached.is_empty)
+
+  ## Draw the chips (when any) on `chips`' row, and the text in `field`
+  ## (its rows), a hint while empty, the cursor when focused.
+  pub def draw self inout c:Canvas chips:Option[Rect] field:Rect theme:Theme focused:bool hint:String root:Path -> ()
+    mut s = theme.scheme
+    mut rects = []
+    if let Some(_ifb83) = chips
+      mut cr = _ifb83
+      c.fill cr " " s.panel
+      mut x = cr.x
+      for a in self.attached
+        mut label = " ${a.label root} ×"
+        mut w = (trunc_i32 (str_width label)) + 1
+        if (x + w) > cr.right
+          c.r_print x cr.y "…" s.panel
+          break
+        mut st = Style.new s.list_selected_unfocused.fg s.list_selected_unfocused.bg
+        c.r_print x cr.y label st
+        c.r_print ((x + w) - 1) cr.y " " st
+        rects.push (Rect.new x cr.y w 1, Rect.new ((x + w) - 3) cr.y 2 1)
+        x += w + 1
+    self.chip_rects = rects
+    c.fill field " " s.input
+    mut clip = Rect.new (field.right - 2) field.y 2 1
+    self.clip_rect = clip
+    c.r_print clip.x clip.y (if (theme.style.icons) == true then "\u{ea7f}" else "+") (Style.new s.editor_gutter.fg s.input.bg)
+    _mx84 = field.w - 4
+    _mx85 = 1
+    mut text_r = Rect.new (field.x + 1) field.y (if (_mx84 > _mx85) == true then _mx84 else _mx85) field.h
+    self.text_rect = text_r
+    mut fc = c.sub text_r
+    if self.text.is_empty and (not hint.is_empty)
+      fc.r_print text_r.x text_r.y hint (Style.new s.editor_gutter.fg s.input.bg)
+    mut rows = self.rows (trunc_i64 text_r.w)
+    mut (cr, ccol) = self.cursor_row_col rows
+    _mx86 = field.h
+    _mx87 = 1
+    mut h = trunc_i64 (if (_mx86 > _mx87) == true then _mx86 else _mx87)
+    _mn88 = self.scroll
+    _ss89 = cr + 1
+    _mx90 = if (_mn88 < cr) == true then _mn88 else cr
+    _mx91 = if (_ss89 > h) == true then (_ss89 - h) else 0
+    mut scroll = if (_mx90 > _mx91) == true then _mx90 else _mx91
+    self.scroll_drawn = scroll
+    for _for92 in (rows.enumerate.skip scroll).take h
+      mut i = _for92.0
+      mut a = (_for92.1).0
+      mut b = (_for92.1).1
+      mut line = self.text[a:b]
+      mut y = text_r.y + (trunc_i32 (i - scroll))
+      mut x = text_r.x
+      mut sel = self.selection
+      mut at = a
+      for word in split_keep line
+        mut st = if ((word.starts_with "@") and (word.length > 1)) == true then (Style.new s.help_link.fg s.input.bg) else s.input
+        mut _mf93 = false
+        if not _mf93
+          if (sel.is_some)
+            mut sa = ((sel.unwrap)).0
+            mut sb = ((sel.unwrap)).1
+            if ((at < sb) and ((at + word.length) > sa))
+              _mf93 = true
+              for _for94 in word.char_indices
+                mut i = _for94.0
+                mut ch = _for94.1
+                mut b = at + i
+                _ifv97 = do
+                  if (b >= sa) and (b < sb)
+                    mut _su96 = st
+                    _su96.fg = st.bg
+                    _su96.bg = st.fg
+                    _su96
+                  else
+                    st
+                mut cs = _ifv97
+                x = fc.r_print x y (ch.encode_utf8 [0; 4]) cs
+        if not _mf93
+          _mf93 = true
+          x = fc.r_print x y word st
+        at += word.length
+    if (focused and true)
+      c.set_cursor (Point.new (text_r.x + (trunc_i32 ccol)) (text_r.y + (trunc_i32 (cr - scroll)))) CursorShape.Bar
+
+
+impl ChatBox
+  ## The byte under a point of the screen (nearest, when off the text).
+  pub def offset_at self p:Point -> i64
+    mut r = self.text_rect
+    if r.w <= 0
+      return self.text.length
+    mut rows = self.rows (trunc_i64 r.w)
+    _cl98 = (trunc_i64 self.scroll_drawn) + (trunc_i64 (p.y - r.y))
+    mut row = trunc_i64 (if (_cl98 < 0) == true then 0 else (if (_cl98 > ((trunc_i64 rows.length) - 1)) == true then ((trunc_i64 rows.length) - 1) else _cl98))
+    mut (a, b) = rows[row]
+    _mx99 = p.x - r.x
+    _mx100 = 0
+    mut col = trunc_i64 (if (_mx99 > _mx100) == true then _mx99 else _mx100)
+    mut w = 0
+    for _for101 in self.text[a:b].char_indices
+      mut i = _for101.0
+      mut ch = _for101.1
+      _mx102 = str_width (ch.encode_utf8 [0; 4])
+      _mx103 = 1
+      mut cw = if (_mx102 > _mx103) == true then _mx102 else _mx103
+      if ((w + (cw / 2)) + (cw % 2)) > col
+        return a + i
+      w += cw
+    b
+
+  ## The word around byte `at` (letters, digits, _ ; else the one character).
+  ## What `clicks` presses select around `at`: 2 its word, 3 its line,
+  ## 4 its paragraph (lines up to blank ones).
+  pub def unit_at self at:i64 clicks:u8 -> (i64, i64)
+    mut t = self.text
+    _mn104 = t.length
+    mut at = if (at < _mn104) == true then at else _mn104
+    _mv110 = do
+      _ms105 = clicks
+      mut _mf106 = false
+      mut _mres107: Option[(i64, i64)] = None
+      if not _mf106
+        if ((_ms105 >= 0) and (_ms105 <= 2))
+          _mf106 = true
+          _mres107 = Some (self.word_at at)
+      if not _mf106
+        if (_ms105 == 3)
+          _mf106 = true
+          _rfi108 = str_rfind t[:at] "\n"
+          mut s = (if _rfi108 >= 0 then Some _rfi108 else None).map_or 0 (fn (i) = i + 1)
+          mut e = (t[at:].find "\n").map_or t.length (fn (i) = at + i)
+          _mres107 = Some ((s, e))
+      if not _mf106
+        _mf106 = true
+        _rfi109 = str_rfind t[:at] "\n\n"
+        mut s = (if _rfi109 >= 0 then Some _rfi109 else None).map_or 0 (fn (i) = i + 2)
+        mut e = (t[at:].find "\n\n").map_or t.length (fn (i) = at + i)
+        _mres107 = Some ((s, e))
+      _mres107.unwrap
+    _mv110
+
+  pub def word_at self at:i64 -> (i64, i64)
+    mut t = self.text
+    _mn111 = t.length
+    mut at = if (at < _mn111) == true then at else _mn111
+    _call114 = t[:at].char_indices.rev.take_while fn (_cp0)
+      mut c = _cp0.1
+      _ca112 = do
+        mut c: String = c
+        (_ben_is_alnum c) or (c == "_")
+      _ca112
+    mut start = _call114.last.map_or at (fn (_cp0) = _cp0.0)
+    _call116 = t[at:].char_indices.find fn (_cp0)
+      mut c = _cp0.1
+      _ca115 = do
+        mut c: String = c
+        (_ben_is_alnum c) or (c == "_")
+      not _ca115
+    mut r_end = _call116.map_or t.length (fn (_cp0) = at + _cp0.0)
+    if start == r_end
+      mut n = (_ben_utf8_chars t[at:]).next.map_or 0 char.len_utf8
+      return (at, at + n)
+    (start, r_end)
+
+
+impl TextEdit for ChatBox
+  def select_all inout self -> ()
+    self.anchor = Some 0
+    self.cursor = self.text.length
+  def selected_text self -> Option[String]
+    self.selection.map (fn (_cp0) = "${self.text[_cp0.0:_cp0.1]}")
+  def take_selection inout self -> Option[String]
+    mut t = self.selected_text?
+    self.snapshot false
+    self.delete_selection
+    Some t
+  def insert_text inout self s:String -> ()
+    self.insert s
+
+## The line in words and the spaces between them, in order.
+def split_keep s:String -> Array[String]
+  mut out = []
+  mut start = 0
+  mut in_space = None
+  for _for117 in s.char_indices
+    mut i = _for117.0
+    mut ch = _for117.1
+    mut sp = ch.is_whitespace
+    if in_space.is_some_and (fn (w) = w != sp)
+      out.push s[start:i]
+      start = i
+    in_space = Some sp
+  if start < s.length
+    out.push s[start:]
+  out
+
+## The project's files and folders, for `@` (folders end with /), off the
+## UI thread.
+pub def list_project roots:Array[Path] -> Array[(Path, bool)]
+  mut out = []
+  mut stack: Array[Path] = roots.rev
+  while let Some(d) = stack.pop_opt
+    _le118 = turbine_host.app_fs.read_dir d
+    if _le118.is_err
+      continue
+    mut rd = (_le118.unwrap)
+    for e in rd
+      if out.length >= 50000
+        return out
+      if e.meta.is_dir
+        mut _sc120 = (not e.meta.is_symlink)
+        if _sc120
+          _ms119 = e.name
+          _sc120 = (not ((_ms119 == ".git") or (_ms119 == "target") or (_ms119 == "node_modules") or (_ms119 == ".direnv") or (_ms119 == "result") or (_ms119 == "__pycache__") or (_ms119 == ".venv")))
+        if (_sc120 and true)
+          out.push (e.path, true)
+          stack.push e.path
+      else
+        out.push (e.path, false)
+  out
+
+## What `@query` offers: the specials whose names fit, then files and
+## folders best first (`root` shortens their names). (label, detail, what).
+pub def suggestions query:String files:Array[(Path, bool)] root:Path -> Array[(String, String, Attach)]
+  mut q = query.to_lower
+  mut out: Array[(String, String, Attach)] = (SPECIALS.filter (fn (_cp0) = (_cp0.0.starts_with q) or q.is_empty)).map (fn (_cp0) = ("@${_cp0.0}", "${_cp0.1}", Attach.Special _cp0.0))
+  _call123 = files.filter_map fn (_cp0)
+    mut p = _cp0.0
+    mut dir = _cp0.1
+    _sp121 = p
+    _pfx122 = root
+    mut rel = "${((if (_sp121.starts_with _pfx122) == true then Some _sp121[_pfx122.length:] else None) ?? p).display}"
+    mut s = if (q.is_empty) == true then (Some (-(trunc_i32 rel.length))) else (palette.fuzzy q rel)
+    s.map (fn (s:i32) = (s, p, dir))
+  mut scored: Array[(i32, Path, bool)] = _call123
+  scored.sort_by fn (a, b)
+    _ord124 = if (b.0 < a.0) == true then -1 else (if (b.0 > a.0) == true then 1 else 0)
+    if (_ord124 != 0) == true then _ord124 else (if (a.1 < b.1) == true then -1 else (if (a.1 > b.1) == true then 1 else 0))
+  for _for125 in scored.take 50
+    mut p = _for125.1
+    mut dir = _for125.2
+    mut a = if (dir) == true then (Attach.Folder p) else (Attach.File p)
+    out.push (a.label root, if (dir) == true then "folder" else "", a)
+  out
+
+## The question's context from attached files and folders (read off the UI
+## thread): each file whole up to a limit, a folder's listing and its
+## smaller text files while the budget lasts.
+pub def read_attached items:Array[Attach] root:Path -> String
+  mut FILE_MAX: i64 = 64 * 1024
+  mut BUDGET: i64 = 256 * 1024
+  mut out = ""
+  _tmp138 = fn (p:Path, out_in:String)
+    mut out = out_in
+    _le131 = turbine_host.app_fs.read_to_string p
+    if _le131.is_err
+      return ()
+    mut t = (_le131.unwrap)
+    if t.contains "\0"
+      return ()
+    mut cut = if (t.length > FILE_MAX) == true then t[:(_ben_floor_char_boundary t FILE_MAX)] else t[:]
+    _ca134 = do
+      mut p: Path = p
+      _sp132 = p
+      _pfx133 = root
+      "${((if (_sp132.starts_with _pfx133) == true then Some _sp132[_pfx133.length:] else None) ?? p).display}"
+    _ca136 = do
+      mut p: Path = p
+      _pext135 = p.extension
+      ((if (_pext135.is_empty) == true then None else Some _pext135)) ?? ""
+    _fmt137 = if (cut.length < t.length) == true then "\n… (cut)" else ""
+    out += "File: $_ca134\n```$_ca136\n$cut$_fmt137\n```\n\n"
+    ()
+  mut file = _tmp138
+  for a in items
+    if out.length > BUDGET
+      out += "(More was attached than fits.)\n"
+      break
+    match a
+      Attach.File(p) ->
+        mut p = p
+        file p out
+      Attach.Folder(p) ->
+        mut p = p
+        mut all = list_project [p]
+        _ca141 = do
+          mut p: Path = p
+          _sp139 = p
+          _pfx140 = root
+          "${((if (_sp139.starts_with _pfx140) == true then Some _sp139[_pfx140.length:] else None) ?? p).display}"
+        out += "Folder: $_ca141/ (${all.length} entries)\n"
+        for _for142 in all.take 400
+          mut q = _for142.0
+          mut dir = _for142.1
+          _ca145 = do
+            mut p: Path = q
+            _sp143 = p
+            _pfx144 = root
+            "${((if (_sp143.starts_with _pfx144) == true then Some _sp143[_pfx144.length:] else None) ?? p).display}"
+          _fmt146 = if (dir) == true then "/" else ""
+          out += "  $_ca145$_fmt146\n"
+        out += "\n"
+        for _for147 in all
+          mut q = _for147.0
+          mut dir = _for147.1
+          if dir or (out.length > BUDGET)
+            continue
+          if (turbine_host.app_fs.metadata q).is_ok_and (fn (m) = m.len <= (32 * 1024))
+            file q out
+      Attach.Special(_) ->
+        ()
+  out
+

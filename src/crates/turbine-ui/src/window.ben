@@ -1,0 +1,248 @@
+## Auto-ported from window.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import turbine_text.unicode
+from frame import draw_frame
+from frame import draw_title_in
+from geom import Point
+from geom import Rect
+from surface import Canvas
+from theme import Theme
+
+## What part of a window a point is on.
+@derive(Debug, Eq)
+pub enum Hit
+  None
+  Inside
+  Title
+  Close
+  Zoom
+  Left
+  Right
+  Bottom
+  BottomLeft
+  BottomRight
+  VScroll
+  HScroll
+
+@derive(Debug)
+enum Drag
+  Move(grab: Point)
+  Resize(hit: Hit, start: Point, orig: Rect)
+
+@derive(Debug)
+pub struct Window
+  id: u32
+  title: String
+  rect: Rect
+  number: Option[u32]
+  zoomed: bool
+  saved: Rect
+  drag: Option[Drag]
+  min_w: i32
+  min_h: i32
+  ## A [×] close box in its frame whatever the theme (a tooltip made a
+  ## window: it floats, with no tab to close it by).
+  closable: bool
+
+impl Window
+  pub def new id:u32 title:String rect:Rect -> Window
+    Window { id: id, title: title, rect: rect, number: None, zoomed: false, saved: rect, drag: None, min_w: 16, min_h: 5, closable: false }
+
+  ## The area inside the frame.
+  pub def inner self -> Rect
+    self.rect.inset 1
+
+  pub def close_rect self -> Rect
+    Rect.new (self.rect.x + 2) self.rect.y 3 1
+
+  pub def zoom_rect self -> Rect
+    Rect.new (self.rect.right - 5) self.rect.y 4 1
+
+  pub def hit self p:Point -> Hit
+    mut r = self.rect
+    if not (r.contains p)
+      return Hit.None
+    mut (l, rt, t, b) = (r.x, r.right - 1, r.y, r.bottom - 1)
+    if p.y == t
+      if self.close_rect.contains p
+        return Hit.Close
+      if self.zoom_rect.contains p
+        return Hit.Zoom
+      return Hit.Title
+    if (p.y == b) and (p.x == rt)
+      return Hit.BottomRight
+    if (p.y == b) and (p.x == l)
+      return Hit.BottomLeft
+    if p.x == rt
+      return if ((p.y > t) and (p.y < (b - 1))) == true then Hit.VScroll else Hit.Right
+    if p.y == b
+      return if ((p.x > (l + 2)) and (p.x < (rt - 2))) == true then Hit.HScroll else Hit.Bottom
+    if p.x == l
+      return Hit.Left
+    Hit.Inside
+
+  ## Start a drag from a mouse press on `hit`.
+  pub def begin_drag inout self hit:Hit p:Point -> bool
+    match hit
+      Hit.Title ->
+        self.drag = Some (Drag.Move (Point.new (p.x - self.rect.x) (p.y - self.rect.y)))
+        true
+      Hit.Left ->
+        self.drag = Some (Drag.Resize hit p self.rect)
+        true
+      Hit.Right ->
+        self.drag = Some (Drag.Resize hit p self.rect)
+        true
+      Hit.Bottom ->
+        self.drag = Some (Drag.Resize hit p self.rect)
+        true
+      Hit.BottomLeft ->
+        self.drag = Some (Drag.Resize hit p self.rect)
+        true
+      Hit.BottomRight ->
+        self.drag = Some (Drag.Resize hit p self.rect)
+        true
+      _ ->
+        false
+
+  pub def is_dragging self -> bool
+    self.drag.is_some
+
+  ## Continue a drag; `bounds` is the desktop area windows live in.
+  pub def drag_to inout self p:Point bounds:Rect -> ()
+    _le0 = self.drag
+    if _le0.is_none
+      return ()
+    mut d = (_le0.unwrap)
+    if self.zoomed
+      self.zoomed = false
+    match d
+      Drag.Move(grab) ->
+        mut grab = grab
+        _cl1 = p.x - grab.x
+        mut x = if (_cl1 < ((bounds.x - self.rect.w) + 4)) == true then ((bounds.x - self.rect.w) + 4) else (if (_cl1 > (bounds.right - 4)) == true then (bounds.right - 4) else _cl1)
+        _cl2 = p.y - grab.y
+        mut y = if (_cl2 < bounds.y) == true then bounds.y else (if (_cl2 > (bounds.bottom - 1)) == true then (bounds.bottom - 1) else _cl2)
+        self.rect.x = x
+        self.rect.y = y
+      Drag.Resize(hit, start, orig) ->
+        mut hit = hit
+        mut start = start
+        mut orig = orig
+        mut dx = p.x - start.x
+        mut dy = p.y - start.y
+        mut r = orig
+        if (hit == Hit.Right) or (hit == Hit.BottomRight)
+          _mx3 = orig.w + dx
+          _mx4 = self.min_w
+          r.w = if (_mx3 > _mx4) == true then _mx3 else _mx4
+        if (hit == Hit.Left) or (hit == Hit.BottomLeft)
+          _mx5 = orig.w - dx
+          _mx6 = self.min_w
+          mut w = if (_mx5 > _mx6) == true then _mx5 else _mx6
+          r.x = orig.right - w
+          r.w = w
+        if (hit == Hit.Bottom) or (hit == Hit.BottomLeft) or (hit == Hit.BottomRight)
+          _mx7 = orig.h + dy
+          _mx8 = self.min_h
+          _mn9 = if (_mx7 > _mx8) == true then _mx7 else _mx8
+          _mn10 = bounds.bottom - r.y
+          r.h = if (_mn9 < _mn10) == true then _mn9 else _mn10
+        self.rect = r
+
+  pub def end_drag inout self -> ()
+    self.drag = None
+
+  pub def toggle_zoom inout self bounds:Rect -> ()
+    if self.zoomed
+      self.rect = self.saved
+      self.zoomed = false
+    else
+      self.saved = self.rect
+      self.rect = bounds
+      self.zoomed = true
+
+  ## Keep the window usable after the screen shrinks or grows.
+  pub def fit inout self bounds:Rect -> ()
+    if self.zoomed
+      self.rect = bounds
+      return ()
+    _mn11 = self.rect.w
+    _mn12 = bounds.w
+    _mn13 = self.min_w
+    _mn14 = bounds.w
+    _mx15 = if (_mn11 < _mn12) == true then _mn11 else _mn12
+    _mx16 = if (_mn13 < _mn14) == true then _mn13 else _mn14
+    self.rect.w = if (_mx15 > _mx16) == true then _mx15 else _mx16
+    _mn17 = self.rect.h
+    _mn18 = bounds.h
+    _mn19 = self.min_h
+    _mn20 = bounds.h
+    _mx21 = if (_mn17 < _mn18) == true then _mn17 else _mn18
+    _mx22 = if (_mn19 < _mn20) == true then _mn19 else _mn20
+    self.rect.h = if (_mx21 > _mx22) == true then _mx21 else _mx22
+    _mx23 = bounds.right - self.rect.w
+    _mx24 = bounds.x
+    _cl25 = self.rect.x
+    self.rect.x = if (_cl25 < bounds.x) == true then bounds.x else (if (_cl25 > (if (_mx23 > _mx24) == true then _mx23 else _mx24)) == true then (if (_mx23 > _mx24) == true then _mx23 else _mx24) else _cl25)
+    _mx26 = bounds.bottom - self.rect.h
+    _mx27 = bounds.y
+    _cl28 = self.rect.y
+    self.rect.y = if (_cl28 < bounds.y) == true then bounds.y else (if (_cl28 > (if (_mx26 > _mx27) == true then _mx26 else _mx27)) == true then (if (_mx26 > _mx27) == true then _mx26 else _mx27) else _cl28)
+
+  pub def draw_frame self inout c:Canvas theme:Theme active:bool -> ()
+    mut s = theme.scheme
+    mut st = theme.style
+    mut (fc, style) = if (active) == true then (st.active_frame, s.frame_active) else (st.inactive_frame, s.frame)
+    draw_frame c self.rect fc style
+    if st.title_bar
+      mut bar = if (active) == true then s.title_active else s.title_inactive
+      mut top = Rect.new self.rect.x self.rect.y self.rect.w 1
+      c.fill top " " bar
+      mut title = (self.title.rsplit ["/", "\\"]).next ?? self.title
+      _mv30 = do
+        _m29 = self.number
+        match _m29
+          Some(n) ->
+            mut n = n
+            "[$n] $title"
+          None -> title
+      mut text = _mv30
+      c.r_print self.rect.x self.rect.y "■" s.frame_icons
+      _mx31 = self.rect.w - 7
+      _mx32 = 0
+      mut tc = c.sub (Rect.new (self.rect.x + 2) self.rect.y (if (_mx31 > _mx32) == true then _mx31 else _mx32) 1)
+      mut tw = trunc_i32 (turbine_text.unicode.str_width text)
+      _mx33 = (self.rect.w - tw) / 2
+      _mx34 = 2
+      tc.r_print (self.rect.x + (if (_mx33 > _mx34) == true then _mx33 else _mx34)) self.rect.y text bar
+      mut x = self.rect.right - 4
+      c.r_print x self.rect.y "▼" s.frame_icons
+      c.r_print (x + 2) self.rect.y "▲" s.frame_icons
+      c.r_print (x + 1) self.rect.y " " bar
+      return ()
+    mut title_style = if (st.title_reverse) == true then s.frame_icons else style
+    mut title = if (st.title_reverse) == true then ((self.title.rsplit ["/", "\\"]).next ?? self.title) else self.title
+    draw_title_in c self.rect title title_style (if (st.window_numbers) == true then 10 else 6)
+    if self.closable
+      mut icon = if (st.close_icon.is_empty) == true then "[×]" else st.close_icon
+      c.r_print (self.rect.x + 2) self.rect.y icon s.frame_icons
+    if active or st.title_reverse
+      if ((not st.close_icon.is_empty) and active) and (not self.closable)
+        c.r_print (self.rect.x + 2) self.rect.y st.close_icon s.frame_icons
+      mut x = self.zoom_rect.x
+      if st.zoom_icon.starts_with "┤"
+        mut arrow = "↑"
+        c.r_print x self.rect.y "┤" style
+        c.r_print (x + 1) self.rect.y arrow s.frame_icons
+        c.r_print (x + 2) self.rect.y "├" style
+      elif (active and true)
+        c.r_print x self.rect.y (if (self.zoomed) == true then "[↕]" else st.zoom_icon) s.frame_icons
+      if (not st.resize_grip.is_empty) and active
+        c.r_print (self.rect.right - 1) (self.rect.bottom - 1) st.resize_grip s.frame_icons
+    _ifl35 = (self.number, st.window_numbers)
+    if ((_ifl35.0.is_some) and (_ifl35.1 == true))
+      mut n = (_ifl35.0.unwrap)
+      mut t = "$n"
+      c.r_print ((self.rect.right - 7) - (trunc_i32 t.length)) self.rect.y t style
+
+

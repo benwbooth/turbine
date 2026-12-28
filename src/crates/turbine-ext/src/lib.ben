@@ -1,0 +1,875 @@
+## Auto-ported from lib.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import json
+import fs
+import path
+import sync
+import wasmtime
+import wit_component
+from wasmtime import Component
+from wasmtime import HasSelf
+from wasmtime import Linker
+from wasmtime import Config
+from wasmtime import Engine
+from wasmtime import Store
+from turbine_text.compat import _ben_trim_start_matches
+
+@derive(Debug, Eq)
+pub struct Rect
+  x: i32
+  y: i32
+  w: i32
+  h: i32
+
+@derive(Debug, Eq)
+pub struct Color
+  r: u8
+  g: u8
+  b: u8
+
+@derive(Debug, Eq)
+pub struct Style
+  fg: Color
+  bg: Color
+  bold: bool
+  italic: bool
+  underline: bool
+
+@derive(Debug, Eq)
+pub struct KeyEvent
+  key: String
+  shift: bool
+  ctrl: bool
+  alt: bool
+  meta: bool
+
+@derive(Debug, Eq)
+pub struct Position
+  line: u32
+  column: u32
+
+@derive(Debug, Eq)
+pub struct ExtRange
+  start: Position
+  r_end: Position
+
+@derive(Debug, Eq)
+pub struct MenuItem
+  label: String
+  shortcut: Option[String]
+  command: String
+
+@derive(Debug, Eq)
+pub struct CellRun
+  x: i32
+  y: i32
+  text: String
+  style: Style
+
+@derive(Debug, Eq)
+pub struct ServerLaunch
+  command: String
+  args: Array[String]
+  env: Array[(String, String)]
+
+@derive(Debug, Eq)
+pub struct Message
+  role: String
+  content: String
+
+def _wit_enc_Rect v:Rect -> json.Json
+  mut _pairs: Array[(String, json.Json)] = []
+  _fv0 = json.from_i64 (v.x as i64)
+  _pairs.push ("x", _fv0)
+  _fv1 = json.from_i64 (v.y as i64)
+  _pairs.push ("y", _fv1)
+  _fv2 = json.from_i64 (v.w as i64)
+  _pairs.push ("w", _fv2)
+  _fv3 = json.from_i64 (v.h as i64)
+  _pairs.push ("h", _fv3)
+  json.from_entries _pairs
+
+def _wit_dec_Rect j:json.Json -> Rect
+  _fj0 = j.get "x"
+  _fd0 = trunc_i32 _fj0.to_i64
+  _fj1 = j.get "y"
+  _fd1 = trunc_i32 _fj1.to_i64
+  _fj2 = j.get "w"
+  _fd2 = trunc_i32 _fj2.to_i64
+  _fj3 = j.get "h"
+  _fd3 = trunc_i32 _fj3.to_i64
+  Rect
+    x: _fd0
+    y: _fd1
+    w: _fd2
+    h: _fd3
+
+def _wit_enc_Color v:Color -> json.Json
+  mut _pairs: Array[(String, json.Json)] = []
+  _fv0 = json.from_i64 (v.r as i64)
+  _pairs.push ("r", _fv0)
+  _fv1 = json.from_i64 (v.g as i64)
+  _pairs.push ("g", _fv1)
+  _fv2 = json.from_i64 (v.b as i64)
+  _pairs.push ("b", _fv2)
+  json.from_entries _pairs
+
+def _wit_dec_Color j:json.Json -> Color
+  _fj0 = j.get "r"
+  _fd0 = trunc_u8 _fj0.to_i64
+  _fj1 = j.get "g"
+  _fd1 = trunc_u8 _fj1.to_i64
+  _fj2 = j.get "b"
+  _fd2 = trunc_u8 _fj2.to_i64
+  Color
+    r: _fd0
+    g: _fd1
+    b: _fd2
+
+def _wit_enc_Style v:Style -> json.Json
+  mut _pairs: Array[(String, json.Json)] = []
+  _fv0 = _wit_enc_Color v.fg
+  _pairs.push ("fg", _fv0)
+  _fv1 = _wit_enc_Color v.bg
+  _pairs.push ("bg", _fv1)
+  _fv2 = json.from_bool v.bold
+  _pairs.push ("bold", _fv2)
+  _fv3 = json.from_bool v.italic
+  _pairs.push ("italic", _fv3)
+  _fv4 = json.from_bool v.underline
+  _pairs.push ("underline", _fv4)
+  json.from_entries _pairs
+
+def _wit_dec_Style j:json.Json -> Style
+  _fj0 = j.get "fg"
+  _fd0 = _wit_dec_Color _fj0
+  _fj1 = j.get "bg"
+  _fd1 = _wit_dec_Color _fj1
+  _fj2 = j.get "bold"
+  _fd2 = (_fj2.as_bool) ?? false
+  _fj3 = j.get "italic"
+  _fd3 = (_fj3.as_bool) ?? false
+  _fj4 = j.get "underline"
+  _fd4 = (_fj4.as_bool) ?? false
+  Style
+    fg: _fd0
+    bg: _fd1
+    bold: _fd2
+    italic: _fd3
+    underline: _fd4
+
+def _wit_enc_KeyEvent v:KeyEvent -> json.Json
+  mut _pairs: Array[(String, json.Json)] = []
+  _fv0 = json.from_str v.key
+  _pairs.push ("key", _fv0)
+  _fv1 = json.from_bool v.shift
+  _pairs.push ("shift", _fv1)
+  _fv2 = json.from_bool v.ctrl
+  _pairs.push ("ctrl", _fv2)
+  _fv3 = json.from_bool v.alt
+  _pairs.push ("alt", _fv3)
+  _fv4 = json.from_bool v.meta
+  _pairs.push ("meta", _fv4)
+  json.from_entries _pairs
+
+def _wit_dec_KeyEvent j:json.Json -> KeyEvent
+  _fj0 = j.get "key"
+  _fd0 = _fj0.to_str
+  _fj1 = j.get "shift"
+  _fd1 = (_fj1.as_bool) ?? false
+  _fj2 = j.get "ctrl"
+  _fd2 = (_fj2.as_bool) ?? false
+  _fj3 = j.get "alt"
+  _fd3 = (_fj3.as_bool) ?? false
+  _fj4 = j.get "meta"
+  _fd4 = (_fj4.as_bool) ?? false
+  KeyEvent
+    key: _fd0
+    shift: _fd1
+    ctrl: _fd2
+    alt: _fd3
+    meta: _fd4
+
+def _wit_enc_Position v:Position -> json.Json
+  mut _pairs: Array[(String, json.Json)] = []
+  _fv0 = json.from_i64 (v.line as i64)
+  _pairs.push ("line", _fv0)
+  _fv1 = json.from_i64 (v.column as i64)
+  _pairs.push ("column", _fv1)
+  json.from_entries _pairs
+
+def _wit_dec_Position j:json.Json -> Position
+  _fj0 = j.get "line"
+  _fd0 = trunc_u32 _fj0.to_i64
+  _fj1 = j.get "column"
+  _fd1 = trunc_u32 _fj1.to_i64
+  Position
+    line: _fd0
+    column: _fd1
+
+def _wit_enc_ExtRange v:ExtRange -> json.Json
+  mut _pairs: Array[(String, json.Json)] = []
+  _fv0 = _wit_enc_Position v.start
+  _pairs.push ("start", _fv0)
+  _fv1 = _wit_enc_Position v.r_end
+  _pairs.push ("end", _fv1)
+  json.from_entries _pairs
+
+def _wit_dec_ExtRange j:json.Json -> ExtRange
+  _fj0 = j.get "start"
+  _fd0 = _wit_dec_Position _fj0
+  _fj1 = j.get "end"
+  _fd1 = _wit_dec_Position _fj1
+  ExtRange
+    start: _fd0
+    r_end: _fd1
+
+def _wit_enc_MenuItem v:MenuItem -> json.Json
+  mut _pairs: Array[(String, json.Json)] = []
+  _fv0 = json.from_str v.label
+  _pairs.push ("label", _fv0)
+  mut _fv1 = json.null_val
+  match v.shortcut
+    Some(_ef1_ov) ->
+      _ef1_oe = json.from_str _ef1_ov
+      _fv1 = _ef1_oe
+    None -> ()
+  _pairs.push ("shortcut", _fv1)
+  _fv2 = json.from_str v.command
+  _pairs.push ("command", _fv2)
+  json.from_entries _pairs
+
+def _wit_dec_MenuItem j:json.Json -> MenuItem
+  _fj0 = j.get "label"
+  _fd0 = _fj0.to_str
+  _fj1 = j.get "shortcut"
+  mut _fd1: Option[String] = None
+  if not _fj1.is_null
+    _df1_iv = _fj1.to_str
+    _fd1 = Some _df1_iv
+  _fj2 = j.get "command"
+  _fd2 = _fj2.to_str
+  MenuItem
+    label: _fd0
+    shortcut: _fd1
+    command: _fd2
+
+def _wit_enc_CellRun v:CellRun -> json.Json
+  mut _pairs: Array[(String, json.Json)] = []
+  _fv0 = json.from_i64 (v.x as i64)
+  _pairs.push ("x", _fv0)
+  _fv1 = json.from_i64 (v.y as i64)
+  _pairs.push ("y", _fv1)
+  _fv2 = json.from_str v.text
+  _pairs.push ("text", _fv2)
+  _fv3 = _wit_enc_Style v.style
+  _pairs.push ("style", _fv3)
+  json.from_entries _pairs
+
+def _wit_dec_CellRun j:json.Json -> CellRun
+  _fj0 = j.get "x"
+  _fd0 = trunc_i32 _fj0.to_i64
+  _fj1 = j.get "y"
+  _fd1 = trunc_i32 _fj1.to_i64
+  _fj2 = j.get "text"
+  _fd2 = _fj2.to_str
+  _fj3 = j.get "style"
+  _fd3 = _wit_dec_Style _fj3
+  CellRun
+    x: _fd0
+    y: _fd1
+    text: _fd2
+    style: _fd3
+
+def _wit_enc_ServerLaunch v:ServerLaunch -> json.Json
+  mut _pairs: Array[(String, json.Json)] = []
+  _fv0 = json.from_str v.command
+  _pairs.push ("command", _fv0)
+  mut _ef1_arr: Array[json.Json] = []
+  for _ef1_it in v.args
+    _ef1_el = json.from_str _ef1_it
+    _ef1_arr.push _ef1_el
+  _fv1 = json.from_array _ef1_arr
+  _pairs.push ("args", _fv1)
+  mut _ef2_arr: Array[json.Json] = []
+  for _ef2_it in v.env
+    _ef2_el = json.null_val
+    _ef2_arr.push _ef2_el
+  _fv2 = json.from_array _ef2_arr
+  _pairs.push ("env", _fv2)
+  json.from_entries _pairs
+
+def _wit_dec_ServerLaunch j:json.Json -> ServerLaunch
+  _fj0 = j.get "command"
+  _fd0 = _fj0.to_str
+  _fj1 = j.get "args"
+  mut _fd1: Array[String] = []
+  for _df1_ji in _fj1.items
+    _df1_iv = _df1_ji.to_str
+    _fd1.push _df1_iv
+  _fj2 = j.get "env"
+  mut _fd2: Array[(String, String)] = []
+  for _df2_ji in _fj2.items
+    _df2_iv = ()
+    _fd2.push _df2_iv
+  ServerLaunch
+    command: _fd0
+    args: _fd1
+    env: _fd2
+
+def _wit_enc_Message v:Message -> json.Json
+  mut _pairs: Array[(String, json.Json)] = []
+  _fv0 = json.from_str v.role
+  _pairs.push ("role", _fv0)
+  _fv1 = json.from_str v.content
+  _pairs.push ("content", _fv1)
+  json.from_entries _pairs
+
+def _wit_dec_Message j:json.Json -> Message
+  _fj0 = j.get "role"
+  _fd0 = _fj0.to_str
+  _fj1 = j.get "content"
+  _fd1 = _fj1.to_str
+  Message
+    role: _fd0
+    content: _fd1
+
+pub type DocumentId = u32
+
+pub protocol host_Host
+  def log inout self message:String -> ()
+  def status inout self message:String -> ()
+  def active_document inout self -> Option[u32]
+  def document_text inout self doc:u32 -> String
+  def document_path inout self doc:u32 -> Option[String]
+  def document_language inout self doc:u32 -> Option[String]
+  def edit inout self doc:u32 at:ExtRange text:String -> ()
+  def cursor inout self doc:u32 -> Position
+  def add_menu_item inout self menu_path:String item:MenuItem -> ()
+  def bind_key inout self chord:String command:String when:Option[String] -> ()
+  def run_command inout self command:String args:String -> Result[String, String]
+  def setting inout self key:String -> Option[String]
+
+static mut _WT_Extension_STATES: Dict[i64, HostState] = {}
+
+def _wt_host_Extension_log _sid:i64 _aj:String -> Result[String, String]
+  _opt_hs = _WT_Extension_STATES.get _sid
+  if _opt_hs.is_none
+    return Err "missing host state"
+  mut _hs = _opt_hs.unwrap
+  _items = (json.parse _aj).items
+  _ij0 = if 0 < _items.length then _items[0] else json.null_val
+  _a0 = _ij0.to_str
+  _ = _hs.log _a0
+  _WT_Extension_STATES[_sid] = _hs
+  Ok "null"
+
+def _wt_host_Extension_status _sid:i64 _aj:String -> Result[String, String]
+  _opt_hs = _WT_Extension_STATES.get _sid
+  if _opt_hs.is_none
+    return Err "missing host state"
+  mut _hs = _opt_hs.unwrap
+  _items = (json.parse _aj).items
+  _ij0 = if 0 < _items.length then _items[0] else json.null_val
+  _a0 = _ij0.to_str
+  _ = _hs.status _a0
+  _WT_Extension_STATES[_sid] = _hs
+  Ok "null"
+
+def _wt_host_Extension_active_document _sid:i64 _aj:String -> Result[String, String]
+  _opt_hs = _WT_Extension_STATES.get _sid
+  if _opt_hs.is_none
+    return Err "missing host state"
+  mut _hs = _opt_hs.unwrap
+  _res = _hs.active_document
+  _WT_Extension_STATES[_sid] = _hs
+  mut _rj = json.null_val
+  match _res
+    Some(_hr_ov) ->
+      _hr_oe = json.from_i64 (_hr_ov as i64)
+      _rj = _hr_oe
+    None -> ()
+  Ok (json.stringify _rj)
+
+def _wt_host_Extension_document_text _sid:i64 _aj:String -> Result[String, String]
+  _opt_hs = _WT_Extension_STATES.get _sid
+  if _opt_hs.is_none
+    return Err "missing host state"
+  mut _hs = _opt_hs.unwrap
+  _items = (json.parse _aj).items
+  _ij0 = if 0 < _items.length then _items[0] else json.null_val
+  _a0 = trunc_u32 _ij0.to_i64
+  _res = _hs.document_text _a0
+  _WT_Extension_STATES[_sid] = _hs
+  _rj = json.from_str _res
+  Ok (json.stringify _rj)
+
+def _wt_host_Extension_document_path _sid:i64 _aj:String -> Result[String, String]
+  _opt_hs = _WT_Extension_STATES.get _sid
+  if _opt_hs.is_none
+    return Err "missing host state"
+  mut _hs = _opt_hs.unwrap
+  _items = (json.parse _aj).items
+  _ij0 = if 0 < _items.length then _items[0] else json.null_val
+  _a0 = trunc_u32 _ij0.to_i64
+  _res = _hs.document_path _a0
+  _WT_Extension_STATES[_sid] = _hs
+  mut _rj = json.null_val
+  match _res
+    Some(_hr_ov) ->
+      _hr_oe = json.from_str _hr_ov
+      _rj = _hr_oe
+    None -> ()
+  Ok (json.stringify _rj)
+
+def _wt_host_Extension_document_language _sid:i64 _aj:String -> Result[String, String]
+  _opt_hs = _WT_Extension_STATES.get _sid
+  if _opt_hs.is_none
+    return Err "missing host state"
+  mut _hs = _opt_hs.unwrap
+  _items = (json.parse _aj).items
+  _ij0 = if 0 < _items.length then _items[0] else json.null_val
+  _a0 = trunc_u32 _ij0.to_i64
+  _res = _hs.document_language _a0
+  _WT_Extension_STATES[_sid] = _hs
+  mut _rj = json.null_val
+  match _res
+    Some(_hr_ov) ->
+      _hr_oe = json.from_str _hr_ov
+      _rj = _hr_oe
+    None -> ()
+  Ok (json.stringify _rj)
+
+def _wt_host_Extension_edit _sid:i64 _aj:String -> Result[String, String]
+  _opt_hs = _WT_Extension_STATES.get _sid
+  if _opt_hs.is_none
+    return Err "missing host state"
+  mut _hs = _opt_hs.unwrap
+  _items = (json.parse _aj).items
+  _ij0 = if 0 < _items.length then _items[0] else json.null_val
+  _a0 = trunc_u32 _ij0.to_i64
+  _ij1 = if 1 < _items.length then _items[1] else json.null_val
+  _a1 = _wit_dec_ExtRange _ij1
+  _ij2 = if 2 < _items.length then _items[2] else json.null_val
+  _a2 = _ij2.to_str
+  _ = _hs.edit _a0 _a1 _a2
+  _WT_Extension_STATES[_sid] = _hs
+  Ok "null"
+
+def _wt_host_Extension_cursor _sid:i64 _aj:String -> Result[String, String]
+  _opt_hs = _WT_Extension_STATES.get _sid
+  if _opt_hs.is_none
+    return Err "missing host state"
+  mut _hs = _opt_hs.unwrap
+  _items = (json.parse _aj).items
+  _ij0 = if 0 < _items.length then _items[0] else json.null_val
+  _a0 = trunc_u32 _ij0.to_i64
+  _res = _hs.cursor _a0
+  _WT_Extension_STATES[_sid] = _hs
+  _rj = _wit_enc_Position _res
+  Ok (json.stringify _rj)
+
+def _wt_host_Extension_add_menu_item _sid:i64 _aj:String -> Result[String, String]
+  _opt_hs = _WT_Extension_STATES.get _sid
+  if _opt_hs.is_none
+    return Err "missing host state"
+  mut _hs = _opt_hs.unwrap
+  _items = (json.parse _aj).items
+  _ij0 = if 0 < _items.length then _items[0] else json.null_val
+  _a0 = _ij0.to_str
+  _ij1 = if 1 < _items.length then _items[1] else json.null_val
+  _a1 = _wit_dec_MenuItem _ij1
+  _ = _hs.add_menu_item _a0 _a1
+  _WT_Extension_STATES[_sid] = _hs
+  Ok "null"
+
+def _wt_host_Extension_bind_key _sid:i64 _aj:String -> Result[String, String]
+  _opt_hs = _WT_Extension_STATES.get _sid
+  if _opt_hs.is_none
+    return Err "missing host state"
+  mut _hs = _opt_hs.unwrap
+  _items = (json.parse _aj).items
+  _ij0 = if 0 < _items.length then _items[0] else json.null_val
+  _a0 = _ij0.to_str
+  _ij1 = if 1 < _items.length then _items[1] else json.null_val
+  _a1 = _ij1.to_str
+  _ij2 = if 2 < _items.length then _items[2] else json.null_val
+  mut _a2: Option[String] = None
+  if not _ij2.is_null
+    _ha2_iv = _ij2.to_str
+    _a2 = Some _ha2_iv
+  _ = _hs.bind_key _a0 _a1 _a2
+  _WT_Extension_STATES[_sid] = _hs
+  Ok "null"
+
+def _wt_host_Extension_run_command _sid:i64 _aj:String -> Result[String, String]
+  _opt_hs = _WT_Extension_STATES.get _sid
+  if _opt_hs.is_none
+    return Err "missing host state"
+  mut _hs = _opt_hs.unwrap
+  _items = (json.parse _aj).items
+  _ij0 = if 0 < _items.length then _items[0] else json.null_val
+  _a0 = _ij0.to_str
+  _ij1 = if 1 < _items.length then _items[1] else json.null_val
+  _a1 = _ij1.to_str
+  _res = _hs.run_command _a0 _a1
+  _WT_Extension_STATES[_sid] = _hs
+  mut _rj = json.null_val
+  match _res
+    Ok(_hr_ok) ->
+      _hr_oj = json.from_str _hr_ok
+      _rj = json.from_entries [("ok", _hr_oj)]
+    Err(_hr_er) ->
+      _hr_ej = json.from_str _hr_er
+      _rj = json.from_entries [("err", _hr_ej)]
+  Ok (json.stringify _rj)
+
+def _wt_host_Extension_setting _sid:i64 _aj:String -> Result[String, String]
+  _opt_hs = _WT_Extension_STATES.get _sid
+  if _opt_hs.is_none
+    return Err "missing host state"
+  mut _hs = _opt_hs.unwrap
+  _items = (json.parse _aj).items
+  _ij0 = if 0 < _items.length then _items[0] else json.null_val
+  _a0 = _ij0.to_str
+  _res = _hs.setting _a0
+  _WT_Extension_STATES[_sid] = _hs
+  mut _rj = json.null_val
+  match _res
+    Some(_hr_ov) ->
+      _hr_oe = json.from_str _hr_ov
+      _rj = _hr_oe
+    None -> ()
+  Ok (json.stringify _rj)
+
+pub struct Extension
+  inst: wasmtime.Instance
+
+impl Extension
+  pub def add_to_linker linker:wasmtime.Linker[HostState] _f:(HostState -> HostState) -> Result[(), String]
+    (linker.func_new "turbine:ext/host@0.1.0" "log" _wt_host_Extension_log)?
+    (linker.func_new "turbine:ext/host@0.1.0" "status" _wt_host_Extension_status)?
+    (linker.func_new "turbine:ext/host@0.1.0" "active-document" _wt_host_Extension_active_document)?
+    (linker.func_new "turbine:ext/host@0.1.0" "document-text" _wt_host_Extension_document_text)?
+    (linker.func_new "turbine:ext/host@0.1.0" "document-path" _wt_host_Extension_document_path)?
+    (linker.func_new "turbine:ext/host@0.1.0" "document-language" _wt_host_Extension_document_language)?
+    (linker.func_new "turbine:ext/host@0.1.0" "edit" _wt_host_Extension_edit)?
+    (linker.func_new "turbine:ext/host@0.1.0" "cursor" _wt_host_Extension_cursor)?
+    (linker.func_new "turbine:ext/host@0.1.0" "add-menu-item" _wt_host_Extension_add_menu_item)?
+    (linker.func_new "turbine:ext/host@0.1.0" "bind-key" _wt_host_Extension_bind_key)?
+    (linker.func_new "turbine:ext/host@0.1.0" "run-command" _wt_host_Extension_run_command)?
+    (linker.func_new "turbine:ext/host@0.1.0" "setting" _wt_host_Extension_setting)?
+    Ok ()
+
+  pub def instantiate store:wasmtime.Store[HostState] comp:wasmtime.Component linker:wasmtime.Linker[HostState] -> Result[Extension, String]
+    _WT_Extension_STATES[store.id] = store.data
+    _inst = (linker.instantiate store comp)?
+    Ok (Extension { inst: _inst })
+
+  pub def call_activate self store:wasmtime.Store[HostState] -> Result[(), String]
+    _raw = (self.inst.call_json store "" "activate" "[]")?
+    Ok ()
+
+  pub def call_run self store:wasmtime.Store[HostState] command:String args:String -> Result[Result[String, String], String]
+    mut _ea: Array[json.Json] = []
+    _ej0 = json.from_str command
+    _ea.push _ej0
+    _ej1 = json.from_str args
+    _ea.push _ej1
+    _raw = (self.inst.call_json store "" "run" (json.stringify (json.from_array _ea)))?
+    _jv = json.parse _raw
+    _er_err_j = _jv.get "err"
+    _er_er = _er_err_j.to_str
+    _er_ok_j = _jv.get "ok"
+    _er_ok = _er_ok_j.to_str
+    _rv = if not _er_err_j.is_null then Err _er_er else Ok _er_ok
+    Ok _rv
+
+## What an extension asks of the editor.
+@derive(Debug)
+pub enum Request
+  Log(String)
+  Status(String)
+  ActiveDocument
+  DocumentText(u32)
+  DocumentPath(u32)
+  DocumentLanguage(u32)
+  ## Replace a range (lines and columns in chars) with text.
+  Edit(doc: u32, start: (u32, u32), r_end: (u32, u32), text: String)
+  Cursor(u32)
+  AddMenuItem(menu: String, label: String, shortcut: Option[String], command: String)
+  BindKey(chord: String, command: String, when: Option[String])
+  RunCommand(command: String, args: String)
+  Setting(String)
+  ## Not a request: a command the editor asked the extension to run has
+  ## finished (or the extension failed to load: `command` empty).
+  Finished(command: String, result: Result[String, String])
+
+## The editor's answer.
+@derive(Debug, Eq)
+pub enum Answer
+  None
+  Doc(Option[u32])
+  Text(String)
+  MaybeText(Option[String])
+  Pos(u32, u32)
+  Result(Result[String, String])
+
+## One call from an extension, to answer with `reply`.
+pub struct HostCall
+  ## The extension's name.
+  ext: String
+  request: Request
+  reply: Option[Channel[Answer]]
+
+impl HostCall
+  ## Answer it (calls that need no answer ignore this).
+  pub def reply self a:Answer -> ()
+    if let Some(_ifb0) = self.reply
+      mut r = _ifb0
+      if (r.send a) == true then Ok () else Err "closed"
+
+
+## An installed extension, as found.
+@derive(Debug, Eq)
+pub struct ExtInfo
+  name: String
+  description: String
+  path: Path
+  ## Why it didn't load.
+  error: Option[String]
+  loaded: bool
+
+## The per-instance state the generated bindings call into.
+struct HostState
+  ext: String
+  tx: Channel[HostCall]
+
+impl HostState
+  ## Ask the editor and wait for its answer.
+  def ask self request:Request -> Answer
+    _ch_ext = make_chan[Answer] 0
+    rtx = _ch_ext
+    rrx = _ch_ext
+    if (if (self.tx.send (HostCall { ext: self.ext, request: request, reply: Some rtx })) == true then Ok () else Err "closed").is_err
+      return Answer.None
+    _rcv1 = rrx.recv
+    _tv2 = (if (_rcv1.is_some) == true then Ok (_rcv1.unwrap) else Err "closed") ?? Answer.None
+    _tv2
+
+  def tell self request:Request -> ()
+    if (self.tx.send (HostCall { ext: self.ext, request: request, reply: None })) == true then Ok () else Err "closed"
+
+
+impl host_Host for HostState
+  def log inout self message:String -> ()
+    self.tell (Request.Log message)
+  def status inout self message:String -> ()
+    self.tell (Request.Status message)
+  def active_document inout self -> Option[u32]
+    _m3 = self.ask Request.ActiveDocument
+    match _m3
+      Answer.Doc(d) ->
+        mut d = d
+        d
+      _ ->
+        None
+  def document_text inout self doc:u32 -> String
+    _m4 = self.ask (Request.DocumentText doc)
+    match _m4
+      Answer.Text(t) ->
+        mut t = t
+        t
+      _ ->
+        ""
+  def document_path inout self doc:u32 -> Option[String]
+    _m5 = self.ask (Request.DocumentPath doc)
+    match _m5
+      Answer.MaybeText(t) ->
+        mut t = t
+        t
+      _ ->
+        None
+  def document_language inout self doc:u32 -> Option[String]
+    _m6 = self.ask (Request.DocumentLanguage doc)
+    match _m6
+      Answer.MaybeText(t) ->
+        mut t = t
+        t
+      _ ->
+        None
+  def edit inout self doc:u32 at:ExtRange text:String -> ()
+    self.ask (Request.Edit doc (at.start.line, at.start.column) (at.r_end.line, at.r_end.column) text)
+  def cursor inout self doc:u32 -> Position
+    _m7 = self.ask (Request.Cursor doc)
+    match _m7
+      Answer.Pos(line, column) ->
+        mut line = line
+        mut column = column
+        Position { line: line, column: column }
+      _ ->
+        Position { line: 0, column: 0 }
+  def add_menu_item inout self menu_path:String item:MenuItem -> ()
+    self.tell (Request.AddMenuItem menu_path item.label item.shortcut item.command)
+  def bind_key inout self chord:String command:String when:Option[String] -> ()
+    self.tell (Request.BindKey chord command when)
+  def run_command inout self command:String args:String -> Result[String, String]
+    _m8 = self.ask (Request.RunCommand command args)
+    match _m8
+      Answer.Result(r) ->
+        mut r = r
+        r
+      _ ->
+        Err "no answer"
+  def setting inout self key:String -> Option[String]
+    _m9 = self.ask (Request.Setting key)
+    match _m9
+      Answer.MaybeText(t) ->
+        mut t = t
+        t
+      _ ->
+        None
+
+## Work for the extensions' thread.
+enum Job
+  Run(ext: String, command: String, args: String)
+
+## The running extensions.
+pub struct ExtHost
+  calls: Channel[HostCall]
+  jobs: Channel[Job]
+  infos: Mutex[Array[ExtInfo]]
+
+## Turn a core WebAssembly module built with wit-bindgen (for
+## wasm32-unknown-unknown) into a component Turbine can load.
+pub def pack core:Array[u8] -> Result[Array[u8], String]
+  (((wit_component.ComponentEncoder.default_val.r_module core)?).validate true).encode
+
+## The extensions in these folders (each `<name>/extension.wasm`).
+pub def find dirs:Array[Path] -> Array[ExtInfo]
+  mut out: Array[ExtInfo] = []
+  for d in dirs
+    _le10 = fs.read_dir d
+    if _le10.is_err
+      continue
+    mut rd = (_le10.unwrap)
+    mut entries = rd.flatten
+    entries.sort_by_key (fn (e) = e.file_name)
+    for e in entries
+      mut wasm = e.path.join "extension.wasm"
+      if not wasm.is_file
+        continue
+      _call11 = (fs.read_text (e.path.join "README.md")).ok.and_then fn (t)
+        ((str_lines t).map (fn (l:String) = (_ben_trim_start_matches l "#").trim)).find (fn (l:String) = not l.is_empty)
+      mut description = _call11 ?? ""
+      out.push (ExtInfo { name: e.file_name, description: description, path: wasm, error: None, loaded: false })
+  out
+
+impl ExtHost
+  ## Load the extensions in `dirs` on a thread of their own and call
+  ## each one's `activate`.
+  pub def start dirs:Array[Path] -> ExtHost
+    _ch_c = make_chan[HostCall] 0
+    ctx = _ch_c
+    calls = _ch_c
+    _ch_j = make_chan[Job] 0
+    jobs = _ch_j
+    jrx = _ch_j
+    mut infos: Mutex[Array[ExtInfo]] = Mutex.new []
+    mut shared = infos
+    dirs_c = dirs
+    _call26 = (sync.ThreadBuilder.new.name "turbine-ext").spawn fn ()
+      mut config = Config.new
+      config.wasm_component_model true
+      _mv13 = do
+        _m12 = Engine.new config
+        match _m12
+          Ok(e) ->
+            mut e = e
+            e
+          Err(e) ->
+            mut e = e
+            _ = ctx.send (HostCall { ext: "", request: Request.Finished "" (Err "$e"), reply: None })
+            return ()
+            ()
+      mut engine = _mv13
+      mut linker: Linker[HostState] = Linker.new engine
+      if let Err(_ifb14) = Extension.add_to_linker linker (fn (s) = s)
+        mut e = _ifb14
+        _ = ctx.send (HostCall { ext: "", request: Request.Finished "" (Err "$e"), reply: None })
+        return ()
+      mut running: Array[(String, Store[HostState], Extension)] = []
+      mut found = find dirs_c
+      shared.set found
+      for info in found
+        mut loaded = load engine linker info.path info.name ctx
+        shared.with_lock fn (inout list: Array[ExtInfo]) -> ()
+          if let Some(idx) = list.position (fn (i: ExtInfo) = i.path == info.path)
+            match loaded
+              Ok(r) ->
+                mut r = r
+                list[idx].loaded = true
+                running.push r
+              Err(e) ->
+                mut e = e
+                list[idx].error = Some "$e"
+                _ = ctx.send (HostCall { ext: info.name, request: Request.Finished "" (Err "$e"), reply: None })
+      while true
+        _rcv17 = jrx.recv
+        _wl18 = if (_rcv17.is_some) == true then Ok (_rcv17.unwrap) else Err "closed"
+        if not ((_wl18.is_ok))
+          break
+        mut job: Job = (_wl18.unwrap)
+        match job
+          Job.Run(ext, command, args) ->
+            mut ext = ext
+            mut command = command
+            mut args = args
+            _mv24 = do
+              _call19 = running.find fn (_cp0)
+                mut n = _cp0.0
+                n == ext
+              _ms20 = _call19
+              mut _mf21 = false
+              mut _mres22 = None
+              if not _mf21
+                if (_ms20.is_some)
+                  mut store = ((_ms20.unwrap)).1
+                  mut inst = ((_ms20.unwrap)).2
+                  _mf21 = true
+                  _opt23 = inst.call_run store command args
+                  _opt23_res = do
+                    match _opt23
+                      Ok(v) -> v
+                      Err(e) -> Err "the extension failed: $e"
+                  _mres22 = Some _opt23_res
+              if not _mf21
+                if (_ms20.is_none)
+                  _mf21 = true
+                  _mres22 = Some (Err "no extension $ext")
+              _mres22.unwrap
+            mut result = _mv24
+            _ = ctx.send (HostCall { ext: ext, request: Request.Finished command result, reply: None })
+      ()
+    _call26.expect "extension thread"
+    ExtHost { calls: calls, jobs: jobs, infos: infos }
+
+  ## The extensions' calls waiting for the editor.
+  pub def poll self -> Array[HostCall]
+    self.calls.try_drain
+
+  ## Run an extension's command (its answer comes as a Finished call).
+  pub def run self ext:String command:String args:String -> ()
+    if (self.jobs.send (Job.Run ext command args)) == true then Ok () else Err "closed"
+
+  ## The extensions found, and whether each loaded.
+  pub def list self -> Array[ExtInfo]
+    self.infos.get
+
+
+def load engine:Engine linker:Linker[HostState] path:Path name:String tx:Channel[HostCall] -> Result[(String, Store[HostState], Extension), String]
+  mut component = (Component.from_file engine path)?
+  mut store = Store.new engine (HostState { ext: name, tx: tx })
+  mut inst = (Extension.instantiate store component linker)?
+  (inst.call_activate store)?
+  Ok (name, store, inst)
+

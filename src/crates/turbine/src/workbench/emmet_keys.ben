@@ -1,0 +1,107 @@
+## Auto-ported from emmet_keys.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import emmet
+import turbine_ui.editor
+from turbine_text.compat import _ben_is_alnum, _ben_utf8_chars
+
+enum Mode
+  Html(jsx: bool)
+  Css
+
+impl Workbench
+  ## Expand the abbreviation before the cursor. `force`: any word (the
+  ## command), not only what looks like Emmet (Tab). True when it did.
+  pub def emmet_expand inout self force:bool -> bool
+    _le0 = self.editor_index
+    if _le0.is_none
+      return false
+    mut i = (_le0.unwrap)
+    mut w = self.windows[i]
+    if (((w.special.is_some or w.term.is_some) or w.ed.selection.is_some) or w.ed.ghost.is_some) or (not w.ed.cursors.is_empty)
+      return false
+    _call2 = w.ed.doc.path.and_then fn (p)
+      _pext1 = p.extension
+      if (_pext1.is_empty) == true then None else Some _pext1
+    mut ext = (_call2.map (fn (e:String) = e.to_lower)) ?? ""
+    _mv6 = do
+      _ms3 = w.lang
+      mut _mf4 = false
+      mut _mres5: Option[Mode] = None
+      if not _mf4
+        if ((_ms3.is_some) and (((_ms3.unwrap) == "html") or ((_ms3.unwrap) == "vue") or ((_ms3.unwrap) == "svelte")))
+          _mf4 = true
+          _mres5 = Some (Mode.Html false)
+      if not _mf4
+        if ((_ms3.is_some) and (((_ms3.unwrap) == "tsx") or ((_ms3.unwrap) == "jsx")))
+          _mf4 = true
+          _mres5 = Some (Mode.Html true)
+      if not _mf4
+        if ((_ms3.is_some) and (((_ms3.unwrap) == "javascript") or ((_ms3.unwrap) == "typescript")))
+          if ((ext == "jsx") or (ext == "tsx"))
+            _mf4 = true
+            _mres5 = Some (Mode.Html true)
+      if not _mf4
+        if ((_ms3.is_some) and (((_ms3.unwrap) == "css") or ((_ms3.unwrap) == "scss") or ((_ms3.unwrap) == "less") or ((_ms3.unwrap) == "sass")))
+          _mf4 = true
+          _mres5 = Some (Mode.Css)
+      if not _mf4
+        _mf4 = true
+        return false
+      _mres5.unwrap
+    mut mode = _mv6
+    mut ed = w.ed
+    mut line = ed.doc.rope.char_to_line ed.cursor
+    mut start_of_line = ed.doc.rope.line_to_char line
+    mut col = ed.cursor - start_of_line
+    mut text = ed.doc.line line
+    if ((_ben_utf8_chars text).nth col).is_some_and (fn (c) = (_ben_is_alnum c) or (c == "_"))
+      return false
+    mut base: String = (_ben_utf8_chars text).take_while (fn (c) = c.is_whitespace)
+    mut (width, spaces, _) = turbine_ui.editor.indentation
+    mut unit = if (spaces) == true then (" ".string.repeat width) else "\t"
+    _mv11 = do
+      match mode
+        Mode.Html(jsx) ->
+          mut jsx = jsx
+          _le7 = emmet.html_abbr_start text col
+          if _le7.is_none
+            return false
+          mut start = (_le7.unwrap)
+          mut abbr: String = ((_ben_utf8_chars text).skip start).take (col - start)
+          if (not force) and (not (emmet.html_worthy abbr))
+            return false
+          _le8 = emmet.expand_html abbr unit base jsx
+          if _le8.is_none
+            return false
+          mut out = (_le8.unwrap)
+          (start, out)
+        Mode.Css ->
+          mut before = "${ed.doc.rope.slice_range 0 ed.cursor}"
+          if (not force) and (((before.split "{").length - 1) <= ((before.split "}").length - 1))
+            return false
+          _le9 = emmet.css_abbr_start text col
+          if _le9.is_none
+            return false
+          mut start = (_le9.unwrap)
+          mut abbr: String = ((_ben_utf8_chars text).skip start).take (col - start)
+          _le10 = emmet.expand_css abbr base
+          if _le10.is_none
+            return false
+          mut out = (_le10.unwrap)
+          (start, out)
+    mut (start, out) = _mv11
+    mut at = (out.find "|") ?? out.length
+    mut caret = (_ben_utf8_chars out[:at]).length
+    mut ins = out.replacen "|" "" 1
+    mut r_from = start_of_line + start
+    mut cur = ed.cursor
+    ed.doc.break_undo_group
+    ed.doc.replace r_from cur ins cur
+    ed.doc.break_undo_group
+    ed.cursor = r_from + caret
+    ed.anchor = None
+    w.ed = ed
+    self.windows[i] = w
+    true
+
+

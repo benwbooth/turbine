@@ -1,0 +1,88 @@
+## Auto-ported from chat_present.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import path
+import turbine_syntax
+import cli_run
+from turbine_ui.theme import SYNTAX_KINDS
+import turbine.workbench.chat_present
+
+@test
+def test_tables_line_up_and_fit -> ()
+  mut doc = Document.from_str "| a | bb |\n|---|---|\n| ccc | d |\n"
+  mut (conceal, spans, inlays) = present doc CodeCache.default_val 80
+  assert_eq inlays[1] [(0, "├─────┼────┤")]
+  assert_eq conceal[1] [(0, 9)]
+  _ca81 = do
+    mut l: i64 = 0
+    mut line = _ben_trim_end_matches (doc.line l) "\n"
+    mut out = ""
+    for _for78 in line.char_indices
+      mut i = _for78.0
+      mut ch = _for78.1
+      for _for79 in inlays[l].filter (fn (_cp0) = _cp0.0 == i)
+        mut b = _for79.0
+        mut t = _for79.1
+        b
+        out += t
+      if not (conceal[l].any (fn (_cp0) = ((trunc_i64 _cp0.0) <= i) and (i < (trunc_i64 _cp0.1))))
+        out += ch
+    for _for80 in inlays[l].filter (fn (_cp0) = _cp0.0 == line.length)
+      mut t = _for80.1
+      out += t
+    out
+  assert_eq _ca81 "│ a   │ bb │"
+  _ca85 = do
+    mut l: i64 = 2
+    mut line = _ben_trim_end_matches (doc.line l) "\n"
+    mut out = ""
+    for _for82 in line.char_indices
+      mut i = _for82.0
+      mut ch = _for82.1
+      for _for83 in inlays[l].filter (fn (_cp0) = _cp0.0 == i)
+        mut b = _for83.0
+        mut t = _for83.1
+        b
+        out += t
+      if not (conceal[l].any (fn (_cp0) = ((trunc_i64 _cp0.0) <= i) and (i < (trunc_i64 _cp0.1))))
+        out += ch
+    for _for84 in inlays[l].filter (fn (_cp0) = _cp0.0 == line.length)
+      mut t = _for84.1
+      out += t
+    out
+  assert_eq _ca85 "│ ccc │ d  │"
+  assert (spans[0].any (fn (s:(u32, u32, u8)) = s.2 == (kind "keyword")))
+  mut doc = Document.from_str "| x | a long cell of words |\n"
+  mut (_, _, inlays) = present doc CodeCache.default_val 16
+  assert (inlays[0].any (fn (_cp0) = _cp0.1.starts_with "…"))
+
+test "tables_line_up_and_fit"
+  test_tables_line_up_and_fit
+
+@test
+def test_italics_hide_their_stars_but_not_maths -> ()
+  mut c = []
+  mut sp = []
+  inline "*(Sent when it finishes)*" c sp
+  assert_eq c [(0, 1), (24, 25)]
+  for t in ["2 * 3 * 4", "a*b*c", "x = *p;"]
+    mut c = []
+    inline t c []
+    assert c.is_empty
+
+test "italics_hide_their_stars_but_not_maths"
+  test_italics_hide_their_stars_but_not_maths
+
+@test
+def test_markup_hides_and_code_is_coloured -> ()
+  mut doc = Document.from_str "## Claude\n\nIt **undoes** `kb_install`.\n\n```c\nstatic void f(void) {}\n```\n"
+  mut (conceal, spans, _) = present doc CodeCache.default_val 80
+  assert_eq conceal[0] [(0, 3)]
+  assert_eq conceal[2] [(3, 5), (11, 13), (14, 15), (25, 26)]
+  assert ((spans[2].contains (15, 25, kind "string")) and (spans[2].contains (5, 11, kind "type")))
+  assert_eq conceal[4] [(0, 3)]
+  assert (spans[5].any (fn (s:(u32, u32, u8)) = (s.2 == (kind "keyword")) or (s.2 == (kind "type"))))
+  assert_eq conceal[6] [(0, 3)]
+
+test "markup_hides_and_code_is_coloured"
+  test_markup_hides_and_code_is_coloured
+

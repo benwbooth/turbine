@@ -1,0 +1,232 @@
+## Auto-ported from wrap.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import pty
+import geom
+from event import Key
+from event import KeyEvent
+from event import Mods
+from geom import Point
+from turbine_ui.editor import PlacedGlyph
+from turbine_text.compat import _ben_utf8_chars
+
+def _trim_end_ws s:String -> String
+  mut i: i64 = s.length
+  while i > 0
+    _b = str_byte_at s (i - 1)
+    if (_b == 32) or (_b == 9) or (_b == 10) or (_b == 13)
+      i -= 1
+    else
+      break
+  s[0:i]
+
+impl EditorView
+  ## The columns a wrapped row holds (0: not wrapping).
+  pub def wrap_width self -> i64
+    if not self.wrap
+      return 0
+    _mx0 = (self.area.w - self.gutter_width) - 1
+    _mx1 = 10
+    mut avail = trunc_i64 (if (_mx0 > _mx1) == true then _mx0 else _mx1)
+    if self.wrap_column > 0
+      _mx2 = self.wrap_column
+      _mx3 = 10
+      _mn4 = if (_mx2 > _mx3) == true then _mx2 else _mx3
+      _tv5 = if (avail < _mn4) == true then avail else _mn4
+      _tv5
+    else
+      avail
+
+  ## A line's wrapped rows at `w` columns: each's first column and its
+  ## indent (columns before its text). Never empty.
+  pub def wrap_rows self line:i64 w:i64 -> Array[(i64, i64)]
+    mut text = self.doc.line line
+    mut (placed, total) = self.layout_line line text
+    wrap_rows_of text placed total w
+
+  ## Rows a line takes when wrapped at `w`.
+  pub def line_rows self line:i64 w:i64 -> i64
+    (self.wrap_rows line w).length
+
+  ## Where (line, column) is on screen: (row from the top line, column).
+  pub def screen_place self line:i64 col:i64 -> (i32, i64)
+    mut w = self.wrap_width
+    if w == 0
+      _ss6 = self.scroll_x
+      return (self.rows_between self.scroll_y line, if (col > _ss6) == true then (col - _ss6) else 0)
+    mut rows = self.wrap_rows line w
+    mut r = row_of rows col
+    mut (start, ind) = rows[r]
+    ((self.rows_between self.scroll_y line) + (trunc_i32 r), (ind + col) - start)
+
+  ## Up or Down by a row when wrapping: Some(target char), or None to
+  ## move by lines.
+  pub def wrapped_vertical self delta:i64 col:i64 -> Option[i64]
+    mut w = self.wrap_width
+    mut d_abs = if delta < 0 then -delta else delta
+    if (w == 0) or (d_abs != 1)
+      return None
+    mut (line, cur) = self.cursor_line_col
+    mut rows = self.wrap_rows line w
+    mut sub = row_of rows cur
+    _blk7 = do
+      mut r = row_of rows col
+      (rows[r].1 + col) - rows[r].0
+    mut pref = _blk7
+    _ifv38 = do
+      if delta > 0
+        if (sub + 1) < rows.length
+          _ca19 = do
+            mut rows: Array[(i64, i64)] = rows
+            mut r: i64 = sub + 1
+            mut x: i64 = pref
+            mut (start, ind) = rows[r]
+            _call16 = (rows.get (r + 1)).map_or 9223372036854775807 fn (n)
+              _ss14 = n.0
+              _ss15 = 1
+              if (_ss14 > _ss15) == true then (_ss14 - _ss15) else 0
+            mut r_end = _call16
+            _mn17 = start + (if (x > ind) == true then (x - ind) else 0)
+            _tv18 = if (_mn17 < r_end) == true then _mn17 else r_end
+            _tv18
+          (line, _ca19)
+        else
+          mut next = self.step_visible line 1
+          if next == line
+            return None
+          _ca25 = do
+            mut rows: Array[(i64, i64)] = self.wrap_rows next w
+            mut r: i64 = 0
+            mut x: i64 = pref
+            mut (start, ind) = rows[r]
+            _call22 = (rows.get (r + 1)).map_or 9223372036854775807 fn (n)
+              _ss20 = n.0
+              _ss21 = 1
+              if (_ss20 > _ss21) == true then (_ss20 - _ss21) else 0
+            mut r_end = _call22
+            _mn23 = start + (if (x > ind) == true then (x - ind) else 0)
+            _tv24 = if (_mn23 < r_end) == true then _mn23 else r_end
+            _tv24
+          (next, _ca25)
+      elif sub > 0
+        _ca31 = do
+          mut rows: Array[(i64, i64)] = rows
+          mut r: i64 = sub - 1
+          mut x: i64 = pref
+          mut (start, ind) = rows[r]
+          _call28 = (rows.get (r + 1)).map_or 9223372036854775807 fn (n)
+            _ss26 = n.0
+            _ss27 = 1
+            if (_ss26 > _ss27) == true then (_ss26 - _ss27) else 0
+          mut r_end = _call28
+          _mn29 = start + (if (x > ind) == true then (x - ind) else 0)
+          _tv30 = if (_mn29 < r_end) == true then _mn29 else r_end
+          _tv30
+        (line, _ca31)
+      else
+        mut prev = self.step_visible line -1
+        if prev == line
+          return None
+        mut pr = self.wrap_rows prev w
+        _ca37 = do
+          mut rows: Array[(i64, i64)] = pr
+          mut r: i64 = pr.length - 1
+          mut x: i64 = pref
+          mut (start, ind) = rows[r]
+          _call34 = (rows.get (r + 1)).map_or 9223372036854775807 fn (n)
+            _ss32 = n.0
+            _ss33 = 1
+            if (_ss32 > _ss33) == true then (_ss32 - _ss33) else 0
+          mut r_end = _call34
+          _mn35 = start + (if (x > ind) == true then (x - ind) else 0)
+          _tv36 = if (_mn35 < r_end) == true then _mn35 else r_end
+          _tv36
+        (prev, _ca37)
+    mut (to_line, to_col) = _ifv38
+    mut byte = self.byte_at_col to_line to_col
+    Some (self.doc.line_byte_to_char to_line byte)
+
+  ## The char at a screen row and column when wrapping.
+  pub def wrapped_pos self row:i32 x:i32 -> Option[i64]
+    mut w = self.wrap_width
+    if w == 0
+      return None
+    _mx39 = 0
+    mut left = trunc_i64 (if (row > _mx39) == true then row else _mx39)
+    mut line = self.scroll_y
+    _ss40 = self.doc.len_lines
+    _ss41 = 1
+    mut last = if (_ss40 > _ss41) == true then (_ss40 - _ss41) else 0
+    while true
+      mut wr = self.wrap_rows line w
+      mut rows = wr.length
+      if (left < rows) or (line >= last)
+        _mn42 = rows - 1
+        mut r = if (left < _mn42) == true then left else _mn42
+        mut (start, ind) = wr[r]
+        _call45 = (wr.get (r + 1)).map_or 9223372036854775807 fn (n)
+          _ss43 = n.0
+          _ss44 = 1
+          if (_ss43 > _ss44) == true then (_ss43 - _ss44) else 0
+        mut r_end = _call45
+        _mx46 = 0
+        _ss47 = trunc_i64 (if (x > _mx46) == true then x else _mx46)
+        _mn48 = start + (if (_ss47 > ind) == true then (_ss47 - ind) else 0)
+        mut col = if (_mn48 < r_end) == true then _mn48 else r_end
+        mut byte = self.byte_at_col line col
+        return Some (self.doc.line_byte_to_char line byte)
+      left -= rows
+      mut next = self.step_visible line 1
+      if next == line
+        return Some self.doc.rope.len_chars
+      line = next
+    ()
+
+
+## The row a column is in.
+pub def row_of rows:Array[(i64, i64)] col:i64 -> i64
+  mut ri = rows.length - 1
+  while ri >= 0
+    if rows[ri].0 <= col
+      return ri
+    ri -= 1
+  0
+
+## Wrap a laid-out line at `w` columns: rows' (first column, indent).
+def wrap_rows_of text:String placed:Array[PlacedGlyph] total:i64 w:i64 -> Array[(i64, i64)]
+  _mx49 = 4
+  mut w = if (w > _mx49) == true then w else _mx49
+  mut rows = [(0, 0)]
+  if total <= w
+    return rows
+  mut lead = ((_ben_utf8_chars text).take_while (fn (c) = (c == " ") or (c == "\t"))).length
+  mut rest = text[(text.char_indices.nth lead).map_or text.length (fn (_cp0) = _cp0.0):]
+  _call51 = ((["- ", "* ", "+ ", "> "].find (fn (m) = rest.starts_with m)).map (fn (m) = m.length)).or_else fn ()
+    mut digits = ((_ben_utf8_chars rest).take_while (fn (c:String) = (c.length == 1) and ((str_byte_at c 0) >= 48) and ((str_byte_at c 0) <= 57))).length
+    _tv50 = if (((digits > 0) and (rest[digits:].starts_with ". "))) == true then Some (digits + 2) else None
+    _tv50
+  mut marker = _call51
+  _call52 = placed.find fn (p:PlacedGlyph)
+    p.offset >= ((text.char_indices.nth lead).map_or text.length (fn (_cp0) = _cp0.0))
+  mut lead_cols = _call52.map_or 0 (fn (p) = p.col)
+  _mn53 = lead_cols + (marker ?? 0)
+  _mn54 = w / 2
+  mut indent = if (_mn53 < _mn54) == true then _mn53 else _mn54
+  mut gs: Array[PlacedGlyph] = placed
+  gs.sort_by_key (fn (p) = p.col)
+  mut start = 0
+  mut room = w
+  mut brk: Option[i64] = None
+  for p in gs
+    mut gs_ch = _ben_utf8_chars text[p.offset:]
+    mut ch = gs_ch.first ?? " "
+    if ((p.col + p.width) > (start + room)) and (p.col > start)
+      if (ch != " ") and (ch != "\t")
+        mut at = (brk.filter (fn (b) = b > start)) ?? p.col
+        rows.push (at, indent)
+        start = at
+        room = w - indent
+        brk = None
+    if (((ch == " ") or (ch == "\t")) or (ch == "-")) or (ch == "/")
+      brk = Some (p.col + p.width)
+  rows
+

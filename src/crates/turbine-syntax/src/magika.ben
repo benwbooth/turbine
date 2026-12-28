@@ -1,0 +1,390 @@
+## Auto-ported from magika.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+## Real ONNX Runtime (libonnxruntime.so) inference for embedded `standard_v3_3.onnx`.
+import env
+import ffi
+import fs
+import libc
+import path
+import encoding
+import magika_table as table
+from magika_table import Label
+
+def _load_model_bytes -> Option[Array[u8]]
+  mut cands: Array[Path] = []
+  if let Some(p_env) = env.get "TURBINE_MAGIKA_MODEL"
+    cands.push (Path p_env)
+  if let Ok(exe) = env.current_exe
+    cands.push (exe.parent.join "data/magika/standard_v3_3.onnx")
+    cands.push (exe.parent.join "../share/turbine/magika/standard_v3_3.onnx")
+  cands.push (Path "/home/ben/src/turbine/src/crates/turbine-syntax/data/magika/standard_v3_3.onnx")
+  for p in cands
+    if let Ok(bs) = fs.read_bytes p
+      if not bs.is_empty
+        return Some bs
+  None
+const BEG: i64 = 1024
+const END: i64 = 1024
+const BLOCK: i64 = 4096
+const PAD: i32 = 256
+## Fewer meaningful bytes than this: decided by a rule, not the model.
+const MIN_FOR_MODEL: i64 = 8
+
+## Cached ONNX Runtime session state `[init_flag, api, env, sess, mem_info, in_name, out_name]` in a single process block.
+struct OrtPlan
+  api: i64
+  env: i64
+  sess: i64
+  mem_info: i64
+  in_name: i64
+  out_name: i64
+
+def _ort_slot api:i64 idx:i64 -> i64
+  unsafe
+    ffi.read_i64 api (idx * 8)
+
+def _ort_check api:i64 st:i64 -> bool
+  if st == 0
+    return true
+  unsafe
+    fn_msg = _ort_slot api 2
+    fn_rel = _ort_slot api 93
+    mut msg = ""
+    if fn_msg != 0
+      mp = ffi.call1 fn_msg st
+      if mp != 0
+        msg = ffi.read_cstr mp
+    if fn_rel != 0
+      _ = ffi.call1 fn_rel st
+    eprint "turbine: Magika ONNX error: $msg"
+  false
+
+def _ort_plan -> Option[OrtPlan]
+  unsafe
+    mut state = ffi.global_get 45
+    if state != 0
+      if (ffi.read_i64 state 0) == 1
+        return Some (OrtPlan {
+          api: ffi.read_i64 state 8,
+          env: ffi.read_i64 state 16,
+          sess: ffi.read_i64 state 24,
+          mem_info: ffi.read_i64 state 32,
+          in_name: ffi.read_i64 state 40,
+          out_name: ffi.read_i64 state 48,
+        })
+      return None
+    state = ffi.alloc 56
+    ffi.memset state 0 56
+    ffi.global_set 45 state
+    mut lib = ffi.dlopen "/nix/store/928alzhbrrxa76dwd7xf1gm3218h9abh-onnxruntime-1.27.1/lib/libonnxruntime.so.1.27.1"
+    if lib == 0
+      lib = ffi.dlopen "libonnxruntime.so.1"
+    if lib == 0
+      lib = ffi.dlopen "libonnxruntime.so"
+    if lib == 0
+      eprint "turbine: Magika ONNX Runtime unavailable (libonnxruntime.so not found)"
+      return None
+    fn_base = ffi.dlsym lib "OrtGetApiBase"
+    if fn_base == 0
+      return None
+    base = ffi.call0 fn_base
+    if base == 0
+      return None
+    fn_get_api = ffi.read_i64 base 0
+    if fn_get_api == 0
+      return None
+    # ORT_API_VERSION = 17 (compatible across ORT 1.17+)
+    mut api = ffi.call1 fn_get_api 17
+    if api == 0
+      api = ffi.call1 fn_get_api 1
+    if api == 0
+      return None
+    out_p = ffi.alloc 8
+    mut env: i64 = 0
+    mut opts: i64 = 0
+    mut sess: i64 = 0
+    mut mem_info: i64 = 0
+    mut alloc: i64 = 0
+    mut in_name: i64 = 0
+    mut out_name: i64 = 0
+    logid = ffi.cstr "magika"
+    ffi.write_i64 out_p 0 0
+    # CreateEnv (slot 3): (level=3 ERROR, logid, &env)
+    if not (_ort_check api (ffi.call3 (_ort_slot api 3) 3 logid out_p))
+      ffi.free logid
+      ffi.free out_p
+      return None
+    ffi.free logid
+    env = ffi.read_i64 out_p 0
+    ffi.write_i64 out_p 0 0
+    # CreateSessionOptions (slot 10)
+    if not (_ort_check api (ffi.call1 (_ort_slot api 10) out_p))
+      ffi.free out_p
+      return None
+    opts = ffi.read_i64 out_p 0
+    _ = _ort_check api (ffi.call2 (_ort_slot api 24) opts 1)
+    model_opt = _load_model_bytes
+    if model_opt.is_none
+      ffi.free out_p
+      return None
+    model_bytes = model_opt.unwrap
+    model_len = model_bytes.length
+    model_buf = ffi.alloc model_len
+    if model_buf == 0
+      ffi.free out_p
+      return None
+    mut mi: i64 = 0
+    while mi < model_len
+      ffi.write_u8 model_buf mi (model_bytes[mi] as i64)
+      mi += 1
+    ffi.write_i64 out_p 0 0
+    # CreateSessionFromArray (slot 8): (env, model_data, model_len, opts, &sess)
+    ok_s = _ort_check api (ffi.call5 (_ort_slot api 8) env model_buf model_len opts out_p)
+    ffi.free model_buf
+    _ = ffi.call1 (_ort_slot api 100) opts
+    if not ok_s
+      ffi.free out_p
+      return None
+    sess = ffi.read_i64 out_p 0
+    ffi.write_i64 out_p 0 0
+    # CreateCpuMemoryInfo (slot 69): (OrtArenaAllocator=0, OrtMemTypeDefault=0, &mem_info)
+    if not (_ort_check api (ffi.call3 (_ort_slot api 69) 0 0 out_p))
+      ffi.free out_p
+      return None
+    mem_info = ffi.read_i64 out_p 0
+    ffi.write_i64 out_p 0 0
+    # GetAllocatorWithDefaultOptions (slot 78)
+    if not (_ort_check api (ffi.call1 (_ort_slot api 78) out_p))
+      ffi.free out_p
+      return None
+    alloc = ffi.read_i64 out_p 0
+    ffi.write_i64 out_p 0 0
+    if not (_ort_check api (ffi.call4 (_ort_slot api 36) sess 0 alloc out_p))
+      ffi.free out_p
+      return None
+    in_name = ffi.read_i64 out_p 0
+    ffi.write_i64 out_p 0 0
+    if not (_ort_check api (ffi.call4 (_ort_slot api 37) sess 0 alloc out_p))
+      ffi.free out_p
+      return None
+    out_name = ffi.read_i64 out_p 0
+    ffi.free out_p
+    ffi.write_i64 state 0 1
+    ffi.write_i64 state 8 api
+    ffi.write_i64 state 16 env
+    ffi.write_i64 state 24 sess
+    ffi.write_i64 state 32 mem_info
+    ffi.write_i64 state 40 in_name
+    ffi.write_i64 state 48 out_name
+    Some (OrtPlan { api, env, sess, mem_info, in_name, out_name })
+
+## Load Magika's model ahead (off the UI thread) so the first look is quick.
+pub def warm -> ()
+  _sp2 = fn ()
+    _ = _ort_plan ()
+    ()
+  spawn _sp2
+  ()
+
+## What a file's content is.
+@derive(Debug)
+pub struct Guess
+  label: String
+  description: String
+  mime: String
+  group: String
+  extensions: Array[String]
+  is_text: bool
+  ## The model's confidence (1 when a rule decided).
+  score: f32
+
+def by_label l:String -> Option[Label]
+  table.LABELS.find (fn (x) = x.label == l)
+
+def guess_of l:Label score:f32 -> Guess
+  Guess { label: l.label, description: l.description, mime: l.mime, group: l.group, extensions: l.extensions, is_text: l.is_text, score: score }
+
+def generic text:bool -> Guess
+  if (text and true)
+    ((by_label "txt").map (fn (l:Label) = guess_of l 1.0)) ?? (Guess { label: "txt", description: "Generic text document", mime: "text/plain", group: "text", extensions: ["txt"], is_text: true, score: 1.0 })
+  else
+    Guess { label: "unknown", description: "Unknown binary data", mime: "application/octet-stream", group: "unknown", extensions: [], is_text: false, score: 1.0 }
+
+def _is_valid_utf8 bs:Array[u8] -> bool
+  n = bs.length
+  mut i: i64 = 0
+  while i < n
+    b = bs[i] as i64
+    if b < 128
+      i += 1
+    elif (b & 224) == 192
+      if (i + 1) >= n or b < 194
+        return false
+      if ((bs[i + 1] as i64) & 192) != 128
+        return false
+      i += 2
+    elif (b & 240) == 224
+      if (i + 2) >= n
+        return false
+      b1 = bs[i + 1] as i64
+      b2 = bs[i + 2] as i64
+      if (b1 & 192) != 128 or (b2 & 192) != 128
+        return false
+      if (b == 224 and b1 < 160) or (b == 237 and b1 >= 160)
+        return false
+      i += 3
+    elif (b & 248) == 240
+      if (i + 3) >= n or b > 244
+        return false
+      b1 = bs[i + 1] as i64
+      b2 = bs[i + 2] as i64
+      b3 = bs[i + 3] as i64
+      if (b1 & 192) != 128 or (b2 & 192) != 128 or (b3 & 192) != 128
+        return false
+      if (b == 240 and b1 < 144) or (b == 244 and b1 > 143)
+        return false
+      i += 4
+    else
+      return false
+  true
+
+def ws b:u8 -> bool
+  ((b == 32) or (b == 9) or (b == 10) or (b == 13) or (b == 12)) or (b == 0x0b)
+
+def build_features beg:Array[u8] r_end:Array[u8] -> Array[i32]
+  _blk3 = do
+    mut i = (beg.position (fn (c) = not (ws c))) ?? beg.length
+    beg[i:]
+  mut b = _blk3
+  _blk4 = do
+    mut _ri = r_end.length
+    while (_ri > 0) and (ws r_end[_ri - 1])
+      _ri -= 1
+    r_end[:_ri]
+  mut e = _blk4
+  mut feat: Array[i32] = []
+  for _fi in 0..(BEG + END)
+    feat.push PAD
+  for _for5 in (b.take BEG).enumerate
+    mut i = _for5.0
+    mut c = _for5.1
+    feat[i] = trunc_i32 c
+  _mn6 = e.length
+  mut k = if (_mn6 < END) == true then _mn6 else END
+  for _for7 in e[e.length - k:].enumerate
+    mut i = _for7.0
+    mut c = _for7.1
+    feat[((BEG + END) - k) + i] = trunc_i32 c
+  feat
+
+def classify feat:Array[i32] first:Array[u8] -> Option[Guess]
+  if feat[MIN_FOR_MODEL - 1] == PAD
+    return Some (generic (_is_valid_utf8 first))
+  p = _ort_plan ()?
+  n_elems = BEG + END
+  n_labels = table.LABELS.length
+  mut scores: Array[f32] = []
+  unsafe
+    feat_buf = ffi.alloc (n_elems * 4)
+    shape_buf = ffi.alloc 16
+    in_names = ffi.alloc 8
+    out_names = ffi.alloc 8
+    in_vals = ffi.alloc 8
+    out_vals = ffi.alloc 8
+    data_ptr_box = ffi.alloc 8
+    if feat_buf != 0 and shape_buf != 0 and in_names != 0 and out_names != 0 and in_vals != 0 and out_vals != 0 and data_ptr_box != 0
+      mut i: i64 = 0
+      while i < n_elems
+        ffi.write_i32 feat_buf (i * 4) (feat[i] as i64)
+        i += 1
+      ffi.write_i64 shape_buf 0 1
+      ffi.write_i64 shape_buf 8 n_elems
+      ffi.write_i64 in_vals 0 0
+      # CreateTensorWithDataAsOrtValue (slot 49): (mem_info, data, bytes, shape, 2, INT32=6, &val)
+      st1 = ffi.call7 (_ort_slot p.api 49) p.mem_info feat_buf (n_elems * 4) shape_buf 2 6 in_vals
+      if _ort_check p.api st1
+        ffi.write_i64 in_names 0 p.in_name
+        ffi.write_i64 out_names 0 p.out_name
+        ffi.write_i64 out_vals 0 0
+        # Run (slot 9): (sess, run_opts=0, &in_name, &in_val, 1, &out_name, 1, &out_val)
+        st2 = ffi.call8 (_ort_slot p.api 9) p.sess 0 in_names in_vals 1 out_names 1 out_vals
+        if _ort_check p.api st2
+          ov = ffi.read_i64 out_vals 0
+          ffi.write_i64 data_ptr_box 0 0
+          st3 = ffi.call2 (_ort_slot p.api 51) ov data_ptr_box
+          if _ort_check p.api st3
+            fp = ffi.read_i64 data_ptr_box 0
+            if fp != 0
+              mut li: i64 = 0
+              while li < n_labels
+                scores.push (ffi.read_f32 fp (li * 4))
+                li += 1
+          _ = ffi.call1 (_ort_slot p.api 96) ov
+      iv = ffi.read_i64 in_vals 0
+      if iv != 0
+        _ = ffi.call1 (_ort_slot p.api 96) iv
+    if feat_buf != 0
+      ffi.free feat_buf
+    if shape_buf != 0
+      ffi.free shape_buf
+    if in_names != 0
+      ffi.free in_names
+    if out_names != 0
+      ffi.free out_names
+    if in_vals != 0
+      ffi.free in_vals
+    if out_vals != 0
+      ffi.free out_vals
+    if data_ptr_box != 0
+      ffi.free data_ptr_box
+  if scores.is_empty
+    return None
+  mut best: i64 = 0
+  mut score: f32 = scores[0]
+  mut idx: i64 = 1
+  while idx < scores.length
+    if scores[idx] > score
+      score = scores[idx]
+      best = idx
+    idx += 1
+  mut l = (table.LABELS.get best)?
+  if score < l.threshold
+    _base8 = generic l.is_text
+    return Some (Guess { label: _base8.label, description: _base8.description, mime: _base8.mime, group: _base8.group, extensions: _base8.extensions, is_text: _base8.is_text, score: score })
+  mut l = (by_label l.overwrite) ?? l
+  Some (guess_of l score)
+
+## The content type of `bytes`, by Magika.
+pub def identify_bytes bytes:Array[u8] -> Option[Guess]
+  if bytes.is_empty
+    return Some (Guess { label: "empty", description: "Empty file", mime: "inode/x-empty", group: "inode", extensions: [], is_text: false, score: 1.0 })
+  _mn9 = bytes.length
+  mut n = if (BLOCK < _mn9) == true then BLOCK else _mn9
+  mut beg = bytes[:n]
+  mut r_end = bytes[bytes.length - n:]
+  classify (build_features beg r_end) beg
+
+## The content type of `path`, by Magika.
+pub def identify path:Path -> Option[Guess]
+  p_str = "${path.display}"
+  fd = libc.open p_str 0 0
+  if fd < 0
+    return None
+  len = libc.lseek fd 0 2
+  if len <= 0
+    _ = libc.close fd
+    if len == 0
+      return Some (Guess { label: "empty", description: "Empty file", mime: "inode/x-empty", group: "inode", extensions: [], is_text: false, score: 1.0 })
+    return None
+  mut n = if BLOCK < len then BLOCK else len
+  _ = libc.lseek fd 0 0
+  mut beg = libc.read_bytes fd n
+  mut r_end: Array[u8] = []
+  if len <= n
+    r_end = beg
+  else
+    _ = libc.lseek fd (len - n) 0
+    r_end = libc.read_bytes fd n
+  _ = libc.close fd
+  if beg.is_empty
+    return None
+  classify (build_features beg r_end) beg

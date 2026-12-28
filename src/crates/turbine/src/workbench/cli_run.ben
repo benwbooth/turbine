@@ -1,0 +1,351 @@
+## Auto-ported from cli_run.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import json
+import env
+import path
+import process
+import log
+import turbine_services.ai as ai
+import turbine_ui.wordwrap
+from turbine_services.cli_agent import AgentSetup
+from turbine_services.cli_agent import CliEvent
+from turbine_services.cli_agent import CliRun
+from turbine_services.cli_agent import Spec
+import turbine_ui as ui
+from turbine_text.compat import _ben_arr_take_str, _ben_trim_end_matches, _ben_utf8_chars
+
+pub struct CliAgentRun
+  run: CliRun
+  ## Its words are being written to the log (a step ends the paragraph).
+  talking: bool
+  ## The person's message and the words it answered (the conversation).
+  user: String
+  answer: String
+  ## Which CLI and model (a session goes on only with the same one).
+  key: String
+
+## A tool call as the log shows it (`▶ menu "File/New"`).
+pub def shown_call name:String args:json.Json -> String
+  _mv3 = do
+    match name
+      "look" -> ""
+      "read" -> ""
+      _ ->
+        _call2 = args.as_object.map fn (o:Map[String, json.Json])
+          _call1 = o.values.map fn (v)
+            _opt0 = v.map short_arg
+            _opt0 ?? "$v"
+          _call1.join " "
+        _call2 ?? ""
+  mut shown = _mv3
+  mut out = (short_step "▶ $name $shown") + "\n"
+  mut vals: Array[json.Json] = (args.as_object.map (fn (o:Dict[String, json.Json]) = o.values)) ?? []
+  for s in vals.filter_map (fn (_jv:json.Json) = _jv.as_str)
+    if (s.contains "\n") or ((_ben_utf8_chars s).length > 40)
+      for l in str_lines (_ben_trim_end_matches s "\n")
+        out += "$STEP_TEXT$l\n"
+  out
+
+## Under a step, its whole text's lines start so.
+pub const STEP_TEXT: String = "   ┆ "
+## A step's text, short: its first line, and how many more (what it typed
+## is in the editor to read, not the chat).
+def short_arg s:String -> String
+  mut lines: Array[String] = (str_lines s).filter (fn (l:String) = not l.trim.is_empty)
+  mut first = (lines.first.map (fn (l:String) = l.trim)) ?? ""
+  mut first: String = if ((_ben_utf8_chars first).length > 40) == true then (((_ben_arr_take_str (_ben_utf8_chars first) (40 as i64)).string.join "") + "…") else first
+  _mv7 = do
+    _ms4 = lines.length
+    mut _mf5 = false
+    mut _mres6: Option[String] = None
+    if not _mf5
+      if (_ms4 == 0)
+        if (not (s.contains "\n"))
+          _mf5 = true
+          _mres6 = Some ("$first")
+    if not _mf5
+      if (_ms4 == 1)
+        if (not (s.contains "\n"))
+          _mf5 = true
+          _mres6 = Some ("$first")
+    if not _mf5
+      if (_ms4 == 0)
+        _mf5 = true
+        _mres6 = Some ("$first⏎")
+    if not _mf5
+      if (_ms4 == 1)
+        _mf5 = true
+        _mres6 = Some ("$first⏎")
+    if not _mf5
+      mut n = _ms4
+      _mf5 = true
+      _mres6 = Some ("$first +${n - 1} lines")
+    _mres6.unwrap
+  _mv7
+
+## A step line kept to one row's worth (an older log's long ones too).
+pub def short_step line:String -> String
+  if (_ben_utf8_chars line).length <= 70
+    return line
+  ((_ben_arr_take_str (_ben_utf8_chars line) (69 as i64)).string.join "") + "…"
+
+## Words folded into lines of at most `width` columns (dialog labels draw
+## one line per \n).
+pub def wrap text:String width:i64 -> String
+  turbine_ui.wordwrap.wrap text width
+
+impl CliAgentRun
+  ## The person's message this turn answers.
+  pub def user self -> String
+    self.user
+
+
+impl Workbench
+  ## The turn run by a coding-agent CLI, when the model is one (or the
+  ## hub's, with that CLI here). False when it isn't.
+  pub def start_cli_agent inout self model:ai.Model shown:String for_model:String -> bool
+    _le8 = model.as_cli
+    if _le8.is_none
+      return false
+    mut kind = ((_le8.unwrap)).0
+    mut bin = ((_le8.unwrap)).1
+    mut cli_model = ((_le8.unwrap)).2
+    _le9 = self.socket_path
+    if _le9.is_none
+      self.append_chat "*(${kind.label} needs Turbine's automation socket, which is off (--no-automation))*\n"
+      return true
+    mut sock = (_le9.unwrap)
+    _opt10 = env.current_exe.map (fn (p) = "${p.display}")
+    mut exe = _opt10 ?? "turbine"
+    mut cwd = self.project_root
+    _opt11 = (env.get "XDG_RUNTIME_DIR").map (fn (_p) = Path _p)
+    mut scratch = (if (_opt11.is_some) == true then _opt11.unwrap else (env.temp_dir ())).join "turbine-agent-${process.id}"
+    mut key = "${kind.bin}|$cli_model|${cwd.display}"
+    mut resume = (self.chat_cli_session.filter (fn (_cp0) = _cp0.0 == key)).map (fn (_cp0) = _cp0.1)
+    mut spec = Spec { kind: kind, bin: bin, model: cli_model, prompt: for_model, agent: Some (AgentSetup { system: "$AGENT_PROMPT", mcp: [exe, "mcp", "--socket", "${sock.display}"] }), cwd: cwd, scratch: scratch, resume: resume, effort: self.chat_thinking }
+    self.driver.agent_name = "AI (${kind.label})"
+    self.cli_agent = Some (CliAgentRun { run: CliRun.start spec, talking: false, user: shown, answer: "", key: key })
+    true
+
+  ## Stop the CLI agent (its process ends). True when one ran.
+  pub def stop_cli_agent inout self why:String -> bool
+    _le12 = self.cli_agent.take
+    if _le12.is_none
+      return false
+    mut r = (_le12.unwrap)
+    r.run.stop
+    self.driver.cancel
+    self.driver.agent_name = "Agent"
+    self.append_chat "\n*(Agent stopped: $why)*\n"
+    true
+
+  ## Each tick: what the CLI agent said and did, to the log.
+  pub def cli_agent_tick inout self -> ()
+    _le13 = self.cli_agent
+    if _le13.is_none
+      return ()
+    mut r = (_le13.unwrap)
+    mut events = r.run.poll
+    for e in events
+      mut _mm15 = false
+      match e
+        CliEvent.Session(_) -> _mm15 = true
+        _ -> ()
+      if not _mm15
+        match e
+          CliEvent.Thinking(_) ->
+            _mm15 = true
+          _ -> ()
+      if not _mm15
+        self.clear_chat_wait
+      _le16 = self.cli_agent
+      if _le16.is_none
+        return ()
+      mut r = (_le16.unwrap)
+      mut _mf17 = false
+      if not _mf17
+        match e
+          CliEvent.Text(t) ->
+            _mf17 = true
+            r.talking = true
+            r.answer += t
+            self.append_chat t
+          _ -> ()
+      if not _mf17
+        match e
+          CliEvent.Session(id) ->
+            _mf17 = true
+            mut key = r.key
+            self.chat_cli_session = Some (key, id)
+          _ -> ()
+      if not _mf17
+        match e
+          CliEvent.Thinking(t) ->
+            _mf17 = true
+            self.chat_wait_start
+            self.show_chat_thinking t
+          _ -> ()
+      if not _mf17
+        match e
+          CliEvent.Tool(name, args) ->
+            _mf17 = true
+            mut gap = if (r.talking) == true then "\n\n" else ""
+            self.append_chat "$gap${shown_call name args}"
+          _ -> ()
+      if not _mf17
+        match e
+          CliEvent.ToolDone(ok, text) ->
+            _mf17 = true
+            mut short = if (ok) == true then "ok" else ((_ben_arr_take_str (_ben_utf8_chars ((str_lines text).next ?? "failed")) (200 as i64)).string.join "")
+            self.append_chat "   → $short\n"
+            self.chat_wait_start
+          _ -> ()
+      if not _mf17
+        match e
+          CliEvent.Finished(error) ->
+            _mf17 = true
+            mut r = self.cli_agent.take.unwrap
+            self.driver.cancel
+            self.driver.agent_name = "Agent"
+            self.chat_history.push (ChatMessage { role: "user", content: r.user })
+            self.chat_history.push (ChatMessage { role: "assistant", content: r.answer.trim })
+            match error
+              None ->
+                self.append_chat "\n\n"
+              Some(e) ->
+                mut e = e
+                self.chat_cli_session = None
+                self.append_chat "\n\n*(Stopped: $e)*\n"
+            return ()
+          _ -> ()
+
+  ## An agent on the automation socket (`agent` names it) about to run a
+  ## command in a terminal: hold it for the person's Allow. True when held.
+  pub def hold_socket_command inout self name:String cmd:json.Json reply:Channel[json.Json] -> bool
+    _le18 = cmd["agent"].as_str
+    if _le18.is_none
+      return false
+    mut who = (_le18.unwrap)
+    if self.socket_allow_once or (self.socket_terminal_ok.contains who)
+      return false
+    mut in_terminal = self.windows.last.is_some_and (fn (w) = w.term.is_some)
+    _mv19 = do
+      match name
+        "type" -> cmd["text"].as_str.is_some_and (fn (t:String) = t.contains "\n")
+        "key" -> cmd["key"].as_str.is_some_and (fn (k:String) = k.eq_ignore_ascii_case "enter")
+        _ -> false
+    mut runs = _mv19
+    if (not in_terminal) or (not runs)
+      return false
+    _ifl20 = self.socket_approving.take
+    if (_ifl20.is_some)
+      mut old = ((_ifl20.unwrap)).2
+      old.send (Dict { "ok": false, "error": "The person said no: don't run that." })
+    mut what = (cmd["text"].as_str ?? "Enter").trim
+    self.socket_approving = Some (who, cmd, reply)
+    mut d = ((Dialog.new "sock_approve" "Agent wants to run a command").body (ui.col [ui.label "$who, in the terminal:", ui.label (wrap what 70)])).buttons [ui.button "allow" "~A~llow" true, ui.button "always" "Allow A~l~ways" false, ui.button "deny" "~D~eny" false]
+    self.dialog = Some d
+    true
+
+  ## The Allow question's answer. True when it was its.
+  pub def socket_approve_answer inout self kind:String b:String -> bool
+    if kind != "sock_approve"
+      return false
+    _le21 = self.socket_approving.take
+    if _le21.is_none
+      return true
+    mut who = ((_le21.unwrap)).0
+    mut cmd = ((_le21.unwrap)).1
+    mut reply = ((_le21.unwrap)).2
+    match b
+      "allow" ->
+        if b == "always"
+          self.socket_terminal_ok.insert who
+        self.socket_allow_once = true
+        self.request cmd reply
+      "always" ->
+        if b == "always"
+          self.socket_terminal_ok.insert who
+        self.socket_allow_once = true
+        self.request cmd reply
+      _ ->
+        reply.send (Dict { "ok": false, "error": "The person said no: don't run that." })
+        self.append_chat "   → denied\n"
+    true
+
+  pub def ai_servers_dialog inout self -> ()
+    _call23 = self.ai_servers.map fn (s)
+      _fmt22 = if (s.model.is_empty) == true then "" else "  (${s.model})"
+      "${if (s.name.is_empty) == true then s.url else s.name}  ${s.url}$_fmt22"
+    mut items: Array[String] = _call23
+    if items.is_empty
+      items.push "(none yet: Add one)"
+    mut d = ((Dialog.new "ai_servers" "AI Model Servers").body (ui.col [ui.label (wrap "Your own OpenAI-compatible servers (Ollama or LM Studio on another computer, vLLM, llama.cpp, a cloud API). Their models join AI > Models, with or without hearth's AI hub." 60), ui.list "servers" items 0])).buttons [ui.button "add" "~A~dd..." true, ui.button "remove" "~R~emove" false, ui.button "cancel" "Close" false]
+    self.dialog = Some d
+
+  def ai_server_add_dialog inout self -> ()
+    mut d = ((Dialog.new "ai_server_add" "Add a Model Server").body (ui.col [(ui.input "name" "~N~ame:" "").chars 50, (ui.input "url" "~A~ddress:" "http://").chars 50, (ui.input "key" "API ~k~ey:" "").chars 50, (ui.input "model" "~M~odel:" "").chars 50, ui.label (wrap "Address: where its API is (http://gpu-box:11434 for Ollama, …:1234 for LM Studio; /v1 is added). Key: only if it wants one. Model: empty for every model it lists." 56)])).buttons [ui.button "ok" "A~d~d" true, ui.button "cancel" "Cancel" false]
+    self.dialog = Some d
+
+  ## The Model Servers dialogs' answers. True when it was theirs.
+  pub def ai_servers_answer inout self d:Dialog b:String -> bool
+    _m24 = (d.kind, b)
+    mut _mf25 = false
+    if not _mf25
+      if ((_m24.0 == "ai_servers") and (_m24.1 == "add"))
+        _mf25 = true
+        self.ai_server_add_dialog
+    if not _mf25
+      if ((_m24.0 == "ai_servers") and (_m24.1 == "remove"))
+        _mf25 = true
+        if let Some(_ifb26) = (d.selected_index "servers").filter (fn (i) = i < self.ai_servers.length)
+          mut i = _ifb26
+          mut s = self.ai_servers.remove i
+          self.ai_servers_changed
+          self.say "Model server ${if (s.name.is_empty) == true then s.url else s.name} removed"
+        self.ai_servers_dialog
+    if not _mf25
+      if ((_m24.0 == "ai_servers"))
+        _mf25 = true
+        ()
+    if not _mf25
+      if ((_m24.0 == "ai_server_add") and (_m24.1 == "ok"))
+        _mf25 = true
+        mut v = Dict { "name": d.value "name", "url": d.value "url", "key": d.value "key", "model": d.value "model" }
+        _m27 = (ai.Server.from_json v).filter (fn (s) = (s.url != "http://") and (s.url.contains "://"))
+        match _m27
+          Some(s) ->
+            mut s = s
+            mut shown = if (s.name.is_empty) == true then s.url else s.name
+            self.ai_servers.retain (fn (o) = (o.url != s.url) or (o.model != s.model))
+            self.ai_servers.push s
+            self.ai_servers_changed
+            self.say "Model server $shown added: its models are in AI > Models once it answers"
+          None ->
+            self.say "A model server needs an address (http://host:port)"
+        self.ai_servers_dialog
+    if not _mf25
+      if ((_m24.0 == "ai_server_add"))
+        _mf25 = true
+        self.ai_servers_dialog
+    if not _mf25
+      _mf25 = true
+      return false
+    true
+
+  def ai_servers_changed inout self -> ()
+    self.save_look
+    if let Some(_ifb28) = self.ai
+      mut a = _ifb28
+      a.servers = self.ai_servers
+      a.refresh
+
+  pub def ai_servers_json self -> json.Json
+    json.from_array (self.ai_servers.map ai.Server.to_json)
+
+  pub def apply_ai_servers_json inout self v:json.Json -> ()
+    if let Some(_ifb29) = v["ai_servers"].as_array
+      mut a = _ifb29
+      self.ai_servers = a.filter_map ai.Server.from_json
+
+

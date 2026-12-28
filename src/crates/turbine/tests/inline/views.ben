@@ -1,0 +1,312 @@
+## Auto-ported from views.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import datetime
+import fs
+import env
+import path
+import libc
+import sync
+import process
+import regex
+import pty
+import turbine_ui.theme
+import turbine_host.app_fs
+import turbine_syntax
+import filekind
+import turbine_host
+import filetypes
+import turbine_ui.theme.vga
+import turbine_services.lsp
+import turbine_services.dap
+from turbine_syntax import Symbol
+from turbine_text.unicode import str_width
+from turbine_ui.event import Key
+from turbine_ui.event import KeyEvent
+from turbine_ui.list import ListView
+from turbine_ui.theme import Style
+from turbine_ui.list import Row
+from turbine_ui.theme import Theme
+from turbine_ui.theme import vga
+from turbine_ui import Canvas
+from turbine_ui import CursorShape
+from turbine_ui import Point
+from turbine_ui import Rect
+import turbine.views
+
+@test
+def test_ripgrep_search_finds_what_the_walk_would -> ()
+  if ((process.Command.new "rg").arg "--version").output.is_err
+    return ()
+  mut dir = env.temp_dir.join "turbine-rg-${process.id}"
+  fs.remove_dir_all dir
+  (fs.mkdir_p (dir.join "target")).unwrap
+  (fs.mkdir_p (dir.join ".config")).unwrap
+  (fs.write_text (dir.join "a.txt") "one\nNeedle here\nnone\n").unwrap
+  (fs.write_text (dir.join "b.md") "a needle: with a colon\n").unwrap
+  (fs.write_text (dir.join ".config/c.txt") "needle hidden\n").unwrap
+  (fs.write_text (dir.join "target/d.txt") "needle in build output\n").unwrap
+  (fs.write_bytes (dir.join "e.bin") [110, 101, 101, 100, 108, 101, 0, 1, 98, 105, 110, 97, 114, 121]).unwrap
+  mut d = (fn (_x) = [_x]) dir
+  mut hits = (rg_search d "needle" false [] []).unwrap
+  _ca368 = do
+    mut h: Array[(Path, i64, String)] = hits
+    _call367 = h.map fn (_cp0)
+      mut p = _cp0.0
+      mut n = _cp0.1
+      mut t = _cp0.2
+      _sp365 = p
+      _pfx366 = dir
+      ("${(if (_sp365.starts_with _pfx366) == true then Some _sp365[_pfx366.length:] else None).unwrap.display}", n, t)
+    _call367
+  assert_eq _ca368 [(".config/c.txt", 0, "needle hidden"), ("a.txt", 1, "Needle here"), ("b.md", 0, "a needle: with a colon")]
+  _ca372 = do
+    mut h: Array[(Path, i64, String)] = (rg_search d "needle" true [] (globs "*.md")).unwrap
+    _call371 = h.map fn (_cp0)
+      mut p = _cp0.0
+      mut n = _cp0.1
+      mut t = _cp0.2
+      _sp369 = p
+      _pfx370 = dir
+      ("${(if (_sp369.starts_with _pfx370) == true then Some _sp369[_pfx370.length:] else None).unwrap.display}", n, t)
+    _call371
+  assert_eq _ca372.length 1
+  _ca376 = do
+    mut h: Array[(Path, i64, String)] = (rg_search d "needle" false (globs "*.md") []).unwrap
+    _call375 = h.map fn (_cp0)
+      mut p = _cp0.0
+      mut n = _cp0.1
+      mut t = _cp0.2
+      _sp373 = p
+      _pfx374 = dir
+      ("${(if (_sp373.starts_with _pfx374) == true then Some _sp373[_pfx374.length:] else None).unwrap.display}", n, t)
+    _call375
+  assert_eq _ca376.length 1
+  fs.remove_dir_all dir
+
+test "ripgrep_search_finds_what_the_walk_would"
+  test_ripgrep_search_finds_what_the_walk_would
+
+@test
+def test_explorer_lists_opens_folders_and_reveals_files -> ()
+  mut dir = env.temp_dir.join "turbine-ex-${process.id}"
+  (fs.mkdir_p (dir.join "src/deep")).unwrap
+  (fs.write_text (dir.join "src/deep/x.rs") "").unwrap
+  (fs.write_text (dir.join "README.md") "").unwrap
+  mut e = Explorer.new dir
+  wait (fn () = e.poll true)
+  _ca378 = do
+    mut e: Explorer = e
+    e.list.rows.map (fn (r) = r.text)
+  assert_eq _ca378[0] ".."
+  _ca379 = do
+    mut e: Explorer = e
+    e.list.rows.map (fn (r) = r.text)
+  assert_eq _ca379[2:] ["src", "README.md"]
+  assert_eq (e.activate 2) None
+  wait (fn () = e.poll true)
+  _ca380 = do
+    mut e: Explorer = e
+    e.list.rows.map (fn (r) = r.text)
+  assert_eq _ca380[2:] ["src", "deep", "README.md"]
+  assert_eq (e.activate 4) (Some (dir.join "README.md"))
+  e.reveal (dir.join "src/deep/x.rs")
+  wait fn ()
+    e.poll true
+    (e.list.rows.get e.list.selected).is_some_and (fn (r) = r.text == "x.rs")
+  (fs.remove_dir_all dir).unwrap
+
+test "explorer_lists_opens_folders_and_reveals_files"
+  test_explorer_lists_opens_folders_and_reveals_files
+
+@test
+def test_search_finds_lines_grouped_by_file -> ()
+  mut dir = env.temp_dir.join "turbine-se-${process.id}"
+  (fs.mkdir_p (dir.join "target")).unwrap
+  (fs.write_text (dir.join "a.txt") "one\nNeedle here\nnone\n").unwrap
+  (fs.write_text (dir.join "target/b.txt") "needle in build output\n").unwrap
+  mut s = Search.default_val
+  s.query.set "needle"
+  s.run ((fn (_x) = [_x]) dir)
+  wait fn ()
+    s.poll ((fn (_x) = [_x]) dir)
+  assert_eq s.hits [None, Some (dir.join "a.txt", 1)]
+  assert_eq s.list.rows[0].text "a.txt"
+  (fs.remove_dir_all dir).unwrap
+
+test "search_finds_lines_grouped_by_file"
+  test_search_finds_lines_grouped_by_file
+
+@test
+def test_search_results_are_coloured_and_marked -> ()
+  mut needle = (regex.Regex.new "(?i)needle").unwrap
+  mut hits = colour_hits [(Path "a.rs", 0, "let needle = Needle::new();")] (Some needle)
+  mut (_, _, _, syntax, marks) = hits[0]
+  assert_eq marks [(4, 10), (13, 19)]
+  assert (syntax.any (fn (_cp0) = (_cp0.0 == 0) and (_cp0.1 == 3)))
+  mut hits = colour_hits [(Path "a.rs", 0, "let a_very_long_name_here = 1 + needle;")] (Some needle)
+  mut (_, _, text, _, marks) = hits[0]
+  assert_eq text "…ere = 1 + needle;"
+  mut (a, b) = marks[0]
+  assert_eq text[trunc_i64 a:trunc_i64 b] "needle"
+
+test "search_results_are_coloured_and_marked"
+  test_search_results_are_coloured_and_marked
+
+@test
+def test_search_toggles_globs_and_replace -> ()
+  mut s = Search.default_val
+  s.query.set "foo"
+  mut text = "foo Foo food foo.bar"
+  assert_eq (s.pattern.unwrap.find_iter text).length 4
+  s.case = true
+  assert_eq (s.pattern.unwrap.find_iter text).length 3
+  s.word = true
+  assert_eq (s.pattern.unwrap.find_iter text).length 2
+  s.query.set "fo+\\.b"
+  s.word = false
+  assert_eq (s.pattern.unwrap.find_iter text).length 0
+  s.regex = true
+  assert_eq (s.pattern.unwrap.find_iter text).length 1
+  s.query.set "("
+  assert s.pattern.is_err
+  s.query.set "(\\w+)@"
+  s.replace.set "<\$1>"
+  mut re = s.pattern.unwrap
+  assert_eq (s.replaced re "a@ b@") ("<a> <b>", 2)
+  s.regex = false
+  s.query.set "a."
+  s.replace.set "\$x"
+  mut re = s.pattern.unwrap
+  assert_eq (s.replaced re "a.b ab") ("\$xb ab", 1)
+  _ca382 = do
+    mut g: String = "*.rs"
+    mut p: String = "src/a/b.rs"
+    (globs g).any (fn (r:regex.Regex) = r.is_match p)
+  mut _sc384 = _ca382
+  if _sc384
+    _ca383 = do
+      mut g: String = "*.rs"
+      mut p: String = "src/b.rsx"
+      (globs g).any (fn (r:regex.Regex) = r.is_match p)
+    _sc384 = (not _ca383)
+  assert _sc384
+  _ca385 = do
+    mut g: String = "target"
+    mut p: String = "target/debug/x"
+    (globs g).any (fn (r:regex.Regex) = r.is_match p)
+  mut _sc387 = _ca385
+  if _sc387
+    _ca386 = do
+      mut g: String = "target"
+      mut p: String = "a/target"
+      (globs g).any (fn (r:regex.Regex) = r.is_match p)
+    _sc387 = _ca386
+  mut _sc389 = _sc387
+  if _sc389
+    _ca388 = do
+      mut g: String = "target"
+      mut p: String = "targets"
+      (globs g).any (fn (r:regex.Regex) = r.is_match p)
+    _sc389 = (not _ca388)
+  assert _sc389
+  _ca390 = do
+    mut g: String = "src/**/*.c"
+    mut p: String = "src/x/y/z.c"
+    (globs g).any (fn (r:regex.Regex) = r.is_match p)
+  mut _sc392 = _ca390
+  if _sc392
+    _ca391 = do
+      mut g: String = "src/**/*.c"
+      mut p: String = "src/z.c"
+      (globs g).any (fn (r:regex.Regex) = r.is_match p)
+    _sc392 = _ca391
+  mut _sc394 = _sc392
+  if _sc394
+    _ca393 = do
+      mut g: String = "src/**/*.c"
+      mut p: String = "lib/z.c"
+      (globs g).any (fn (r:regex.Regex) = r.is_match p)
+    _sc394 = (not _ca393)
+  assert _sc394
+  _ca395 = do
+    mut g: String = "*.{c,h}"
+    mut p: String = "a.h"
+    (globs g).any (fn (r:regex.Regex) = r.is_match p)
+  mut _sc397 = _ca395
+  if _sc397
+    _ca396 = do
+      mut g: String = "docs, *.md"
+      mut p: String = "x/README.md"
+      (globs g).any (fn (r:regex.Regex) = r.is_match p)
+    _sc397 = _ca396
+  assert _sc397
+
+test "search_toggles_globs_and_replace"
+  test_search_toggles_globs_and_replace
+
+@test
+def test_scm_reads_git_status -> ()
+  mut s = Scm.default_val
+  s.set_folders [Path "/p"]
+  _ca399 = do
+    mut s: Scm = s
+    mut k: i64 = 0
+    mut out: String = "## main...origin/main\nM  staged.rs\n M src/changed.rs\n?? new.txt\n"
+    s.repos[k].read_status out
+    s.rebuild
+    ()
+  _ca399
+  assert_eq s.repos[0].branch "main"
+  mut i = RepoInfo.parse "# branch.oid abc\n# branch.head main\n# branch.upstream origin/main\n# branch.ab +2 -0\n1 M. N... 100644 100644 100644 a b x.rs\n1 .M N... 100644 100644 100644 a b y.rs\n1 MM N... 100644 100644 100644 a b z.rs\n? new.txt\n"
+  assert_eq (i.ahead, i.behind, i.staged, i.changed, i.untracked) (2, 0, 2, 2, 1)
+  mut d = i.describe "main"
+  assert_eq d[0] "Git branch main → origin/main, 2 commits ahead (not pushed)"
+  assert_eq d[1] "Not committed: 2 staged, 2 changed, 1 new (untracked)"
+  assert_eq ((RepoInfo.parse "# branch.head x\n").describe "x")[1] "Nothing to commit"
+  mut rows = s.list.rows.map (fn (r) = (r.icon, r.text))
+  assert_eq rows [("", "Staged Changes (1)"), ("M", "staged.rs"), ("", "Changes (2)"), ("M", "changed.rs"), ("U", "new.txt")]
+  assert_eq s.entries[1] (Some (true, Path "staged.rs"))
+  mut r = s.repos[0]
+  assert_eq (r.ahead, r.behind, r.upstream) (0, 0, Some "origin/main")
+  _ca400 = do
+    mut s: Scm = s
+    mut k: i64 = 0
+    mut out: String = "## dev...origin/dev [ahead 2, behind 13]\nUU both.rs\n"
+    s.repos[k].read_status out
+    s.rebuild
+    ()
+  _ca400
+  mut r = s.repos[0]
+  assert_eq (r.branch, r.ahead, r.behind) ("dev", 2, 13)
+  assert_eq s.list.rows[0].text "Merge Changes (1)"
+  assert_eq s.codes[1] "C"
+  _ca401 = do
+    mut s: Scm = s
+    mut k: i64 = 0
+    mut out: String = "## topic\n"
+    s.repos[k].read_status out
+    s.rebuild
+    ()
+  _ca401
+  assert_eq (s.repos[0].upstream, s.push_args) (None, ["push", "-u", "origin", "topic"])
+  s.set_folders [Path "/p", Path "/q"]
+  _ca402 = do
+    mut s: Scm = s
+    mut k: i64 = 1
+    mut out: String = "## feature\n M a.txt\n"
+    s.repos[k].read_status out
+    s.rebuild
+    ()
+  _ca402
+  mut rows = s.list.rows.map (fn (r) = r.text)
+  assert_eq rows ["p", "No changes", "q", "Changes (1)", "a.txt"]
+  assert_eq s.row_repo [0, 0, 1, 1, 1]
+  assert_eq s.active.unwrap.branch "topic"
+  s.select_repo 1
+  assert_eq s.active.unwrap.branch "feature"
+  assert_eq (s.branch_of (Some (Path "/q/a.txt"))) "feature"
+  assert_eq (s.branch_of (Some (Path "/p/x"))) "topic"
+
+test "scm_reads_git_status"
+  test_scm_reads_git_status
+

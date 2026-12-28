@@ -1,0 +1,520 @@
+## Auto-ported from lib.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import fs
+import env
+import path
+import crossterm as ct
+import image
+import libc
+import turbine_ui.frame
+from crossterm import ModifierKeyCode as M
+from crossterm import terminal
+from turbine_ui.event import Button
+from turbine_ui.event import Event
+from turbine_ui.event import Key
+from turbine_ui.event import KeyEvent
+from turbine_ui.event import KeyKind
+from turbine_ui.event import ModKey
+from turbine_ui.event import Mods
+from turbine_ui.event import MouseEvent
+from turbine_ui.event import MouseKind
+from turbine_ui.theme import Color
+from turbine_ui.theme import Style
+from turbine_ui.theme import vga
+from turbine_ui import App
+from turbine_ui import CursorShape
+from turbine_ui import Point
+from turbine_ui import Surface
+
+## How many colours the terminal can show.
+@derive(Debug, Eq)
+pub enum ColorDepth
+  TrueColor
+  Ansi16
+
+impl ColorDepth
+  pub def detect -> ColorDepth
+    _mv3 = do
+      _ms0 = env.var "COLORTERM"
+      mut _mf1 = false
+      mut _mres2: Option[ColorDepth] = None
+      if not _mf1
+        if ((_ms0.is_ok) and ((_ms0.unwrap) == "truecolor"))
+          _mf1 = true
+          _mres2 = Some (ColorDepth.TrueColor)
+      if not _mf1
+        if ((_ms0.is_ok) and ((_ms0.unwrap) == "24bit"))
+          _mf1 = true
+          _mres2 = Some (ColorDepth.TrueColor)
+      if not _mf1
+        if ((env.var "TERM").is_ok_and (fn (t) = ((t.contains "direct") or (t.contains "kitty")) or (t.contains "ghostty")))
+          _mf1 = true
+          _mres2 = Some (ColorDepth.TrueColor)
+      if not _mf1
+        _mf1 = true
+        _mres2 = Some (ColorDepth.Ansi16)
+      _mres2.unwrap
+    _mv3
+
+
+def _ansi_sgr_color c:Color is_bg:bool depth:ColorDepth -> String
+  if depth == ColorDepth.TrueColor
+    p = if is_bg then 48 else 38
+    return "\x1b[${p};2;${c._0};${c._1};${c._2}m"
+  mut best_idx: i64 = 0
+  mut best_d: i64 = 99999999
+  for _ci in 0..vga.ALL.length
+    mut v = vga.ALL[_ci]
+    mut dr = (v._0 as i64) - (c._0 as i64)
+    mut dg = (v._1 as i64) - (c._1 as i64)
+    mut db = (v._2 as i64) - (c._2 as i64)
+    mut d = (dr * dr) + (dg * dg) + (db * db)
+    if d < best_d
+      best_d = d
+      best_idx = _ci
+  fg_codes = [30, 34, 32, 36, 31, 35, 33, 37, 90, 94, 92, 96, 91, 95, 93, 97]
+  bg_codes = [40, 44, 42, 46, 41, 45, 43, 47, 100, 104, 102, 106, 101, 105, 103, 107]
+  code = if is_bg then bg_codes[best_idx] else fg_codes[best_idx]
+  "\x1b[${code}m"
+
+## Puts the terminal into full-screen raw mode and restores it on drop.
+pub struct Terminal
+  out_fd: i64
+  kitty: bool
+  depth: ColorDepth
+  prev: Option[Surface]
+  ## The terminal draws pictures (kitty's graphics protocol).
+  graphics: bool
+  ## Pictures ready to send: (path, cols, rows) → kitty's escape codes.
+  sent: Dict[(Path, i32, i32), String]
+
+## Whether the terminal speaks kitty's graphics protocol (kitty, Ghostty,
+## WezTerm, Tessera); TURBINE_GRAPHICS=0 or 1 says so instead.
+pub def graphics_supported -> bool
+  if let Ok(_ifb9) = env.var "TURBINE_GRAPHICS"
+    mut v = _ifb9
+    return v != "0"
+  ((env.get "KITTY_WINDOW_ID").is_some or ((env.var "TERM").is_ok_and (fn (t) = (t.contains "kitty") or (t.contains "ghostty")))) or ((env.var "TERM_PROGRAM").is_ok_and (fn (t) = (t == "Tessera") or (t == "WezTerm") or (t == "ghostty")))
+
+## A picture as kitty's escape codes, scaled for `cols` × `rows` cells of
+## `cell` pixels each (sent as 24-bit RGB, in 4 KB pieces).
+def kitty_picture p:Path cols:i32 rows:i32 cell:(i64, i64) -> Option[String]
+  raw = (fs.read_bytes p.str).ok?
+  mut img = (image.load_from_memory raw).ok?
+  _mx10 = 1
+  _mn11 = (if (cols > _mx10) == true then (cols as i64) else 1) * cell.0
+  _mn12 = 4096
+  _mx13 = 1
+  _mn14 = (if (rows > _mx13) == true then (rows as i64) else 1) * cell.1
+  _mn15 = 4096
+  mut (w, h) = (if (_mn11 < _mn12) == true then _mn11 else _mn12, if (_mn14 < _mn15) == true then _mn14 else _mn15)
+  mut resized = img.resize w h image.FilterType.Triangle
+  mut rgb = resized.to_rgb8
+  mut data = base64 rgb.data
+  mut out = ""
+  mut chunks: Array[String] = []
+  mut off: i64 = 0
+  while off < data.length
+    mut end = off + 4096
+    if end > data.length
+      end = data.length
+    chunks.push data[off:end]
+    off = end
+  for _for16 in chunks.enumerate
+    mut i = _for16.0
+    mut c = _for16.1
+    mut more = if ((i + 1) < chunks.length) == true then 1 else 0
+    if i == 0
+      out += "\x1b_Ga=T,f=24,s=${rgb.width_val},v=${rgb.height_val},q=2,C=1,c=$cols,r=$rows,m=$more;$c\x1b\\"
+    else
+      out += "\x1b_Gm=$more;$c\x1b\\"
+  Some out
+
+impl Terminal
+  pub def enter -> Result[Terminal, String]
+    _ = terminal.enable_raw_mode?
+    mut fd = ct.tty_out_fd
+    ct.enter_alternate_screen
+    _ = ct.set_mouse true
+    _ = libc.write_str fd "\x1b[?2004h\x1b[?1004h\x1b[?25l"
+    mut kitty = ((env.var "TURBINE_KITTY_KEYS").map (fn (v:String) = v != "0")) ?? false
+    if kitty
+      _ = libc.write_str fd "\x1b[>15u"
+    Ok (Terminal { out_fd: fd, kitty: kitty, depth: ColorDepth.detect, prev: None, graphics: graphics_supported, sent: Dict {} })
+
+  pub def kitty self -> bool
+    self.kitty
+
+  ## Whether pictures can be drawn here.
+  pub def graphics self -> bool
+    self.graphics
+
+  pub def size self -> (i32, i32)
+    (terminal.size.map (fn (_cp0) = (trunc_i32 _cp0.0, trunc_i32 _cp0.1))) ?? (80, 25)
+
+  ## Draw the cells that changed since the last frame.
+  pub def draw inout self s:Surface -> Result[(), String]
+    mut full = self.prev.is_none_or (fn (p:Surface) = (p.w != s.w) or (p.h != s.h))
+    mut buf = "\x1b[?2026h\x1b[?25l"
+    if full
+      buf += "\x1b[2J"
+    mut last: Option[Style] = None
+    mut at: Option[(i32, i32)] = None
+    for y in 0..s.h
+      for x in 0..s.w
+        mut c = (s.get x y).unwrap
+        if c.is_continuation
+          continue
+        if (not full) and ((self.prev.and_then (fn (p:Surface) = p.get x y)) == (Some c))
+          mut same_next = (self.prev.and_then (fn (p:Surface) = p.get (x + 1) y)) == (s.get (x + 1) y)
+          if same_next
+            continue
+        if at != (Some (x, y))
+          buf += "\x1b[${y + 1};${x + 1}H"
+        if last != (Some c.style)
+          mut st = c.style
+          mut (fg, bg) = if (st.attrs.reverse) == true then (st.bg, st.fg) else (st.fg, st.bg)
+          buf += "\x1b[0m"
+          buf += _ansi_sgr_color fg false self.depth
+          buf += _ansi_sgr_color bg true self.depth
+          if st.attrs.bold
+            buf += "\x1b[1m"
+          if st.attrs.underline
+            buf += "\x1b[4m"
+          if st.attrs.italic
+            buf += "\x1b[3m"
+          last = Some st
+        mut ch0 = if c.text.is_empty then "" else c.text[0:1]
+        mut text = (turbine_ui.frame.slider_fallback ch0) ?? c.text
+        buf += text
+        mut w = if ((s.get (x + 1) y).is_some_and (fn (n) = n.is_continuation)) == true then 2 else 1
+        at = Some (x + w, y)
+    buf += "\x1b[0m"
+    if let Some(_ifl17) = s.cursor
+      mut p = _ifl17.0
+      mut shape = _ifl17.1
+      mut c_code = "3"
+      if (shape == CursorShape.Underline) and s.cursor_blink
+        c_code = "3"
+      elif (shape == CursorShape.Block) and s.cursor_blink
+        c_code = "1"
+      elif (shape == CursorShape.Bar) and s.cursor_blink
+        c_code = "5"
+      elif (shape == CursorShape.Underline) and (not s.cursor_blink)
+        c_code = "4"
+      elif (shape == CursorShape.Block) and (not s.cursor_blink)
+        c_code = "2"
+      elif (shape == CursorShape.Bar) and (not s.cursor_blink)
+        c_code = "6"
+      buf += "\x1b[${p.y + 1};${p.x + 1}H\x1b[${c_code} q\x1b[?25h"
+    buf += "\x1b[?2026l"
+    if self.graphics
+      mut before = (self.prev.map (fn (p:Surface) = p.images)) ?? []
+      if full or (before != s.images)
+        buf += "\x1b_Ga=d,d=A,q=2\x1b\\"
+        mut px = (8, 16)
+        for pic in s.images.filter (fn (p) = p.clip == p.rect)
+          mut (r, pic_path) = (pic.rect, pic.path)
+          mut key = (pic_path, r.w, r.h)
+          if not (self.sent.contains_key key)
+            mut codes = (kitty_picture pic_path r.w r.h px) ?? ""
+            self.sent.insert key codes
+          buf += "\x1b[${r.y + 1};${r.x + 1}H${self.sent[key] ?? ""}"
+    _ = libc.write_str self.out_fd buf
+    self.prev = Some s
+    Ok ()
+
+  ## Put text on the system clipboard through the terminal (OSC 52), so a
+  ## copy in Turbine reaches the desktop even over SSH.
+  pub def set_clipboard inout self text:String -> Result[(), String]
+    mut b_arr: Array[u8] = []
+    for _bi in 0..text.length
+      b_arr.push (trunc_u8 (str_byte_at text _bi))
+    _ = libc.write_str self.out_fd "\x1b]52;c;${base64 b_arr}\x07"
+    Ok ()
+
+  ## Wait up to `timeout` for input; returns every event that arrived.
+  pub def poll inout self timeout:i64 -> Result[Array[Event], String]
+    mut evs: Array[Event] = []
+    if (ct.poll timeout)?
+      while true
+        if let Some(_ifb25) = convert (ct.read?)
+          mut e = _ifb25
+          evs.push e
+        if not ((ct.poll 0)?)
+          break
+    Ok evs
+
+
+def restore kitty:bool -> ()
+  mut fd = ct.tty_out_fd
+  if kitty
+    _ = libc.write_str fd "\x1b[<u"
+  _ = libc.write_str fd "\x1b[?25h\x1b[?1004l\x1b[?2004l"
+  _ = ct.set_mouse false
+  ct.leave_alternate_screen
+  _ = terminal.disable_raw_mode
+
+impl Terminal
+  def drop inout self -> ()
+    restore self.kitty
+
+def mods m:ct.KeyModifiers -> Mods
+  Mods { shift: m.contains ct.KeyModifiers.SHIFT, ctrl: m.contains ct.KeyModifiers.CONTROL, alt: m.contains ct.KeyModifiers.ALT, meta: (m.contains ct.KeyModifiers.SUPER) or (m.contains ct.KeyModifiers.META) }
+
+## Translate a crossterm event.
+pub def convert e:ct.Event -> Option[Event]
+  _mv43 = do
+    _ms26 = e
+    mut _mf27 = false
+    mut _mres28: Option[Event] = None
+    if not _mf27
+      match _ms26
+        ct.Event.Key(_vp29) ->
+          _m_mk = None
+          match _vp29.code
+            ct.KeyCode.Modifier(mk) ->
+              _mf27 = true
+              _mv30 = do
+                match mk
+                  M.LeftShift -> ModKey.LeftShift
+                  M.RightShift -> ModKey.RightShift
+                  M.LeftControl -> ModKey.LeftCtrl
+                  M.RightControl -> ModKey.RightCtrl
+                  M.LeftAlt -> ModKey.LeftAlt
+                  M.RightAlt -> ModKey.RightAlt
+                  M.LeftSuper -> ModKey.LeftMeta
+                  M.LeftMeta -> ModKey.LeftMeta
+                  M.LeftHyper -> ModKey.LeftMeta
+                  M.RightSuper -> ModKey.RightMeta
+                  M.RightMeta -> ModKey.RightMeta
+                  M.RightHyper -> ModKey.RightMeta
+                  _ -> return None
+              _mres28 = Some (Event.ModKey _mv30 (_vp29.kind != ct.KeyEventKind.Release))
+            _ -> ()
+        _ -> ()
+    if not _mf27
+      match _ms26
+        ct.Event.Key(k) ->
+          _mf27 = true
+          _mv32 = do
+            _m31 = k.kind
+            match _m31
+              ct.KeyEventKind.Press -> KeyKind.Press
+              ct.KeyEventKind.Repeat -> KeyKind.Repeat
+              ct.KeyEventKind.Release -> return None
+          mut kind = _mv32
+          mut m = mods k.modifiers
+          _mv36 = do
+            _ms33 = k.code
+            mut _mf34 = false
+            mut _mres35 = None
+            if not _mf34
+              match _ms33
+                ct.KeyCode.Char(ch_raw) ->
+                  _mf34 = true
+                  mut c = ch_raw
+                  mut b = if c.is_empty then 0 else str_byte_at c 0
+                  mut is_lower = b >= 97 and b <= 122
+                  mut is_alpha = (b >= 65 and b <= 90) or is_lower or (b > 127)
+                  if m.shift and is_lower
+                    c = c.to_upper
+                  if ((not m.ctrl) and (not m.alt)) and (not is_alpha)
+                    m.shift = false
+                  _mres35 = Some (Key.Char c)
+                _ -> ()
+            if not _mf34
+              if (_ms33 == ct.KeyCode.Enter)
+                _mf34 = true
+                _mres35 = Some (Key.Enter)
+            if not _mf34
+              if (_ms33 == ct.KeyCode.Esc)
+                _mf34 = true
+                _mres35 = Some (Key.Esc)
+            if not _mf34
+              if (_ms33 == ct.KeyCode.Backspace)
+                _mf34 = true
+                _mres35 = Some (Key.Backspace)
+            if not _mf34
+              if (_ms33 == ct.KeyCode.Tab)
+                if (m.shift)
+                  _mf34 = true
+                  m.shift = false
+                  _mres35 = Some (Key.BackTab)
+            if not _mf34
+              if (_ms33 == ct.KeyCode.Tab)
+                _mf34 = true
+                _mres35 = Some (Key.Tab)
+            if not _mf34
+              if (_ms33 == ct.KeyCode.BackTab)
+                _mf34 = true
+                m.shift = false
+                _mres35 = Some (Key.BackTab)
+            if not _mf34
+              if (_ms33 == ct.KeyCode.Up)
+                _mf34 = true
+                _mres35 = Some (Key.Up)
+            if not _mf34
+              if (_ms33 == ct.KeyCode.Down)
+                _mf34 = true
+                _mres35 = Some (Key.Down)
+            if not _mf34
+              if (_ms33 == ct.KeyCode.Left)
+                _mf34 = true
+                _mres35 = Some (Key.Left)
+            if not _mf34
+              if (_ms33 == ct.KeyCode.Right)
+                _mf34 = true
+                _mres35 = Some (Key.Right)
+            if not _mf34
+              if (_ms33 == ct.KeyCode.Home)
+                _mf34 = true
+                _mres35 = Some (Key.Home)
+            if not _mf34
+              if (_ms33 == ct.KeyCode.End)
+                _mf34 = true
+                _mres35 = Some (Key.End)
+            if not _mf34
+              if (_ms33 == ct.KeyCode.PageUp)
+                _mf34 = true
+                _mres35 = Some (Key.PageUp)
+            if not _mf34
+              if (_ms33 == ct.KeyCode.PageDown)
+                _mf34 = true
+                _mres35 = Some (Key.PageDown)
+            if not _mf34
+              if (_ms33 == ct.KeyCode.Insert)
+                _mf34 = true
+                _mres35 = Some (Key.Insert)
+            if not _mf34
+              if (_ms33 == ct.KeyCode.Delete)
+                _mf34 = true
+                _mres35 = Some (Key.Delete)
+            if not _mf34
+              match _ms33
+                ct.KeyCode.F(n) ->
+                  _mf34 = true
+                  _mres35 = Some (Key.F n)
+                _ -> ()
+            if not _mf34
+              _mf34 = true
+              return None
+            _mres35.unwrap
+          mut key = _mv36
+          _mres28 = Some (Event.Key (KeyEvent { key: key, mods: m, kind: kind }))
+        _ -> ()
+    if not _mf27
+      match _ms26
+        ct.Event.Mouse(me) ->
+          _mf27 = true
+          _tmp37 = fn (b:ct.MouseButton)
+            match b
+              ct.MouseButton.Left -> Button.Left
+              ct.MouseButton.Right -> Button.Right
+              ct.MouseButton.Middle -> Button.Middle
+          mut b = _tmp37
+          _mv42 = do
+            _m38 = me.kind
+            match _m38
+              ct.MouseEventKind.Down(x) ->
+                mut x = x
+                _ca39 = do
+                  mut b: ct.MouseButton = x
+                  match b
+                    ct.MouseButton.Left -> Button.Left
+                    ct.MouseButton.Right -> Button.Right
+                    ct.MouseButton.Middle -> Button.Middle
+                MouseKind.Down _ca39
+              ct.MouseEventKind.Up(x) ->
+                mut x = x
+                _ca40 = do
+                  mut b: ct.MouseButton = x
+                  match b
+                    ct.MouseButton.Left -> Button.Left
+                    ct.MouseButton.Right -> Button.Right
+                    ct.MouseButton.Middle -> Button.Middle
+                MouseKind.Up _ca40
+              ct.MouseEventKind.Drag(x) ->
+                mut x = x
+                _ca41 = do
+                  mut b: ct.MouseButton = x
+                  match b
+                    ct.MouseButton.Left -> Button.Left
+                    ct.MouseButton.Right -> Button.Right
+                    ct.MouseButton.Middle -> Button.Middle
+                MouseKind.Drag _ca41
+              ct.MouseEventKind.Moved -> MouseKind.Moved
+              ct.MouseEventKind.ScrollUp -> MouseKind.ScrollUp
+              ct.MouseEventKind.ScrollDown -> MouseKind.ScrollDown
+              ct.MouseEventKind.ScrollLeft -> MouseKind.ScrollLeft
+              ct.MouseEventKind.ScrollRight -> MouseKind.ScrollRight
+          mut kind = _mv42
+          _mres28 = Some (Event.Mouse (MouseEvent { kind: kind, pos: Point.new (trunc_i32 me.column) (trunc_i32 me.row), mods: mods me.modifiers }))
+        _ -> ()
+    if not _mf27
+      match _ms26
+        ct.Event.Paste(s) ->
+          _mf27 = true
+          _mres28 = Some (Event.Paste s)
+        _ -> ()
+    if not _mf27
+      match _ms26
+        ct.Event.Resize(w, h) ->
+          _mf27 = true
+          _mres28 = Some (Event.Resize (trunc_i32 w) (trunc_i32 h))
+        _ -> ()
+    if not _mf27
+      if (_ms26 == ct.Event.FocusGained)
+        _mf27 = true
+        _mres28 = Some (Event.Focus true)
+    if not _mf27
+      if (_ms26 == ct.Event.FocusLost)
+        _mf27 = true
+        _mres28 = Some (Event.Focus false)
+    _mres28.unwrap
+  Some _mv43
+
+## Run an app until it quits.
+pub def run[T] inout app:T -> Result[(), String]
+  mut term = Terminal.enter?
+  mut (w, h) = term.size
+  app.event (Event.Resize w h)
+  mut surface = Surface.new w h
+  mut next_tick: Option[i64] = None
+  while true
+    mut now = os_monotonic_ms ()
+    mut wait = (next_tick.map (fn (t) = if (t > now) == true then (t - now) else 0)) ?? 250
+    for ev in (term.poll wait)?
+      _ifl44 = ev
+      mut _ifm45 = false
+      if not _ifm45
+        match _ifl44
+          Event.Resize(w, h) ->
+            _ifm45 = true
+            surface = Surface.new w h
+          _ -> ()
+      app.event ev
+    next_tick = app.tick (os_monotonic_ms ())
+    if app.should_quit
+      return Ok ()
+    if let Some(_ifb46) = app.take_clipboard
+      mut text = _ifb46
+      (term.set_clipboard text)?
+    surface.cursor = None
+    app.render surface
+    (term.draw surface)?
+  ()
+
+## Base64 for OSC 52 (no dependency for 20 lines).
+def base64 data:Array[u8] -> String
+  mut T: Array[u8] = [65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 43, 47]
+  mut out = String.with_capacity ((data.length.div_ceil 3) * 4)
+  for chunk in data.chunks 3
+    mut b = [chunk[0], (chunk.get 1) ?? 0, (chunk.get 2) ?? 0]
+    mut n = (((trunc_u32 b[0]) << 16) | ((trunc_u32 b[1]) << 8)) | (trunc_u32 b[2])
+    for i in 0..4
+      if i <= chunk.length
+        out += str_from_byte (T[trunc_i64 ((n >> (18 - (6 * i))) & 63)] as i64)
+      else
+        out += "="
+  out
+

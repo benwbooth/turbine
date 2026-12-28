@@ -1,0 +1,242 @@
+## Auto-ported from snippets.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import json
+import fs
+import env
+import path
+import libc
+import datetime
+import turbine_host.app_fs
+import turbine_ui.editor
+import turbine_ui.editor.snippet as snippet
+from turbine_services.lsp import CompletionItem
+from turbine_text.compat import _ben_fmt_dec, _ben_fmt_hex, _ben_utf8_chars
+
+## Turbine's own snippets, per language: (language, prefix, body,
+## description).
+const BUILT_IN: Array[(String, String, String, String)] = [("rust", "fn", "fn \${1:name}(\${2}) \${3:-> \${4:()} }{\n\t\$0\n}", "Function"), ("rust", "test", "#[test]\nfn \${1:name}() {\n\t\$0\n}", "Test function"), ("rust", "impl", "impl \${1:Type} {\n\t\$0\n}", "impl block"), ("rust", "struct", "#[derive(Debug, Clone)]\nstruct \${1:Name} {\n\t\${2:field}: \${3:Type},\n}", "Struct"), ("rust", "match", "match \${1:value} {\n\t\${2:pattern} => \${3:todo!()},\n\t_ => \$0,\n}", "match"), ("rust", "for", "for \${1:item} in \${2:iter} {\n\t\$0\n}", "for loop"), ("c", "main", "int main(int argc, char *argv[]) {\n\t\$0\n\treturn 0;\n}", "main"), ("c", "for", "for (int \${1:i} = 0; \$1 < \${2:n}; \$1++) {\n\t\$0\n}", "for loop"), ("c", "inc", "#include <\${1:stdio}.h>", "#include"), ("c", "struct", "typedef struct \${1:name} {\n\t\$0\n} \$1;", "typedef struct"), ("cpp", "main", "int main(int argc, char *argv[]) {\n\t\$0\n\treturn 0;\n}", "main"), ("cpp", "for", "for (\${1:auto} \${2:i} = 0; \$2 < \${3:n}; ++\$2) {\n\t\$0\n}", "for loop"), ("cpp", "class", "class \${1:Name} {\npublic:\n\t\$1();\n\t~\$1();\n\nprivate:\n\t\$0\n};", "class"), ("python", "def", "def \${1:name}(\${2}):\n\t\${0:pass}", "Function"), ("python", "class", "class \${1:Name}:\n\tdef __init__(self\${2}):\n\t\t\${0:pass}", "Class"), ("python", "main", "if __name__ == \"__main__\":\n\t\${0:main()}", "if __name__ == \"__main__\""), ("python", "for", "for \${1:item} in \${2:items}:\n\t\${0:pass}", "for loop"), ("javascript", "fn", "function \${1:name}(\${2}) {\n\t\$0\n}", "Function"), ("javascript", "af", "(\${1}) => {\n\t\$0\n}", "Arrow function"), ("javascript", "log", "console.log(\$0);", "console.log"), ("typescript", "fn", "function \${1:name}(\${2}): \${3:void} {\n\t\$0\n}", "Function"), ("typescript", "log", "console.log(\$0);", "console.log"), ("typescript", "interface", "interface \${1:Name} {\n\t\$0\n}", "Interface"), ("go", "func", "func \${1:name}(\${2}) \${3:error} {\n\t\$0\n}", "Function"), ("go", "iferr", "if err != nil {\n\treturn \${1:err}\n}", "if err != nil"), ("go", "main", "package main\n\nfunc main() {\n\t\$0\n}", "main"), ("bash", "if", "if [[ \${1:condition} ]]; then\n\t\$0\nfi", "if"), ("bash", "for", "for \${1:x} in \${2:list}; do\n\t\$0\ndone", "for loop"), ("bash", "fn", "\${1:name}() {\n\t\$0\n}", "Function"), ("basic", "sub", "SUB \${1:Name} (\${2})\n\t\$0\nEND SUB", "SUB"), ("basic", "function", "FUNCTION \${1:Name} (\${2}) AS \${3:INTEGER}\n\t\$0\nEND FUNCTION", "FUNCTION"), ("basic", "for", "FOR \${1:i} = \${2:1} TO \${3:10}\n\t\$0\nNEXT \$1", "FOR … NEXT"), ("markdown", "link", "[\${1:text}](\${2:url})", "Link"), ("markdown", "code", "```\${1:lang}\n\$0\n```", "Code block")]
+## A snippet file's snippets (VS Code's JSON, its // comments allowed):
+## (prefixes, body, description, the languages it's for).
+def read_file p:Path -> Array[(Array[String], String, String, Array[String])]
+  _le0 = fs.read_text p
+  if _le0.is_err
+    return []
+  mut text = (_le0.unwrap)
+  mut clean: String = ((str_lines text).filter (fn (l:String) = not (l.trim_start.starts_with "//"))).join "\n"
+  _le1 = json.try_parse clean
+  if not (((_le1.is_ok) and ((_le1.unwrap).as_object.is_some)))
+    return []
+  mut m = ((_le1.unwrap).as_object.unwrap)
+  _call12 = m.filter_map fn (_cp0)
+    mut name = _cp0.0
+    mut v = _cp0.1
+    _mv6 = do
+      _ms2 = v["prefix"]
+      mut _mf3 = false
+      mut _mres4: Option[Array[String]] = None
+      if not _mf3
+        if (_ms2.as_str.is_some)
+          mut s = (_ms2.as_str.unwrap)
+          _mf3 = true
+          _mres4 = Some ([s])
+      if not _mf3
+        if (_ms2.as_array.is_some)
+          mut a = (_ms2.as_array.unwrap)
+          _mf3 = true
+          _call5 = a.filter_map fn (x)
+            x
+          _mres4 = Some (_call5)
+      if not _mf3
+        _mf3 = true
+        return None
+      _mres4.unwrap
+    mut prefixes: Array[String] = _mv6
+    _mv10 = do
+      _ms7 = v["body"]
+      mut _mf8 = false
+      mut _mres9 = None
+      if not _mf8
+        if (_ms7.as_str.is_some)
+          mut s = (_ms7.as_str.unwrap)
+          _mf8 = true
+          _mres9 = Some (s)
+      if not _mf8
+        if (_ms7.as_array.is_some)
+          mut a = (_ms7.as_array.unwrap)
+          _mf8 = true
+          _mres9 = Some ((a.filter_map (fn (x) = x)).join "\n")
+      if not _mf8
+        _mf8 = true
+        return None
+      _mres9.unwrap
+    mut body = _mv10
+    mut desc = v["description"].as_str ?? name
+    _call11 = v["scope"].as_str.map fn (s:String)
+      (s.split ",").map (fn (x) = x.trim)
+    mut scope = _call11 ?? ""
+    Some (prefixes, body, desc, scope)
+  _call12
+
+## Where your snippets are kept.
+pub def user_dir -> Path
+  _opt13 = (env.get "XDG_CONFIG_HOME").map (fn (_p) = Path _p)
+  mut base = _opt13 ?? ((Path ((env.var "HOME") ?? "")).join ".config")
+  (base.join "turbine").join "snippets"
+
+## VS Code's name for a language, where Turbine's differs (its snippet
+## files go by VS Code's: shellscript.json, typescriptreact.json).
+def vscode_lang lang:String -> String
+  match lang
+    "bash" ->
+      "shellscript"
+    "tsx" ->
+      "typescriptreact"
+    "c-sharp" ->
+      "csharp"
+    _ ->
+      mut l = lang
+      l
+
+## Every snippet for a language, as completion items.
+pub def for_language lang:String root:Path -> Array[CompletionItem]
+  mut out: Array[CompletionItem] = []
+  for _for14 in BUILT_IN
+    mut l = _for14.0
+    mut prefix = _for14.1
+    mut body = _for14.2
+    mut desc = _for14.3
+    if (l == lang) or (((lang == "cpp") and (l == "c")) and (not (BUILT_IN.any (fn (b) = (b.0 == "cpp") and (b.1 == prefix)))))
+      _ca15 = do
+        mut prefix: String = prefix
+        mut body: String = body
+        mut desc: String = desc
+        CompletionItem { label: prefix, insert: body, detail: "$desc (snippet)", kind: 15, start: None, filter: None, snippet: true }
+      out.push _ca15
+  mut dir = user_dir
+  mut files: Array[(Path, bool)] = [(dir.join "$lang.json", false), (dir.join "${vscode_lang lang}.json", false)]
+  if let Ok(_ifb16) = fs.read_dir dir
+    mut rd = _ifb16
+    _call18 = (rd.flatten.map (fn (e) = e.path)).filter fn (p)
+      _pext17 = p.extension
+      (if (_pext17.is_empty) == true then None else Some _pext17).is_some_and (fn (e:String) = e == "code-snippets")
+    files.extend (_call18.map (fn (p) = (p, true)))
+  if let Ok(_ifb19) = turbine_host.app_fs.read_dir (root.join ".vscode")
+    mut rd = _ifb19
+    _call21 = (rd.map (fn (e) = e.path)).filter fn (p)
+      _pext20 = p.extension
+      (if (_pext20.is_empty) == true then None else Some _pext20).is_some_and (fn (e:String) = e == "code-snippets")
+    files.extend (_call21.map (fn (p) = (p, true)))
+  files.dedup
+  for _for22 in files
+    mut f = _for22.0
+    mut scoped = _for22.1
+    for _for23 in read_file f
+      mut prefixes = _for23.0
+      mut body = _for23.1
+      mut desc = _for23.2
+      mut scope = _for23.3
+      if (scoped and (not scope.is_empty)) and (not (scope.any (fn (s) = (s == lang) or (s == (vscode_lang lang)))))
+        continue
+      for p in prefixes
+        out.retain (fn (i) = i.label != p)
+        _ca24 = do
+          mut prefix: String = p
+          mut body: String = body
+          mut desc: String = desc
+          CompletionItem { label: prefix, insert: body, detail: "$desc (snippet)", kind: 15, start: None, filter: None, snippet: true }
+        out.push _ca24
+  out
+
+impl Workbench
+  ## A snippet variable's value (VS Code's), for the front editor.
+  pub def snippet_var self name:String -> Option[String]
+    mut w = self.windows.last?
+    mut path = w.ed.doc.path
+    mut (line, _) = w.ed.cursor_line_col
+    mut now = chrono_now
+    _mv28 = do
+      match name
+        "TM_SELECTED_TEXT" -> w.ed.selected_text?
+        "SELECTION" -> w.ed.selected_text?
+        "TM_CURRENT_LINE" -> w.ed.doc.line line
+        "TM_CURRENT_WORD" -> self.word_at_cursor
+        "TM_LINE_INDEX" -> "$line"
+        "TM_LINE_NUMBER" -> "${line + 1}"
+        "TM_FILENAME" -> (path?).file_name?
+        "TM_FILENAME_BASE" ->
+          _pfs25 = (path?).file_stem
+          (if (_pfs25.is_empty) == true then None else Some _pfs25)?
+        "TM_DIRECTORY" -> "${((Some ((path?).parent))?).display}"
+        "TM_FILEPATH" -> "${(path?).display}"
+        "RELATIVE_FILEPATH" ->
+          mut p = path?
+          _sp26 = p
+          _pfx27 = self.shell.explorer.root
+          "${((if (_sp26.starts_with _pfx27) == true then Some _sp26[_pfx27.length:] else None) ?? p).display}"
+        "WORKSPACE_NAME" -> self.shell.explorer.root.file_name?
+        "WORKSPACE_FOLDER" -> "${self.shell.explorer.root.display}"
+        "CLIPBOARD" -> self.clipboard
+        "LINE_COMMENT" -> w.ed.line_comment?
+        "BLOCK_COMMENT_START" -> (w.ed.block_comment?).0
+        "BLOCK_COMMENT_END" -> (w.ed.block_comment?).1
+        "CURRENT_YEAR" -> "${_ben_fmt_dec (now.0 as i64) 4}"
+        "CURRENT_YEAR_SHORT" -> "${_ben_fmt_dec ((now.0 % 100) as i64) 2}"
+        "CURRENT_MONTH" -> "${_ben_fmt_dec (now.1 as i64) 2}"
+        "CURRENT_DATE" -> "${_ben_fmt_dec (now.2 as i64) 2}"
+        "CURRENT_HOUR" -> "${_ben_fmt_dec (now.3 as i64) 2}"
+        "CURRENT_MINUTE" -> "${_ben_fmt_dec (now.4 as i64) 2}"
+        "CURRENT_SECOND" -> "${_ben_fmt_dec (now.5 as i64) 2}"
+        "CURRENT_SECONDS_UNIX" -> "${((Ok (datetime.now_utc.timestamp_millis - 0)).ok?) / 1000}"
+        "RANDOM" -> "${_ben_fmt_dec ((datetime.now_utc.timestamp_millis * 1000) % 1000000) 6}"
+        "RANDOM_HEX" -> "${_ben_fmt_hex (datetime.now_utc.timestamp_millis & 0xFFFFFF) 6 false}"
+        _ -> return None
+    Some _mv28
+
+  ## Put a snippet (its syntax) in place of from..to in the front editor.
+  pub def insert_snippet_text inout self r_from:i64 to:i64 body:String -> ()
+    mut s = turbine_ui.editor.snippet.parse body (fn (v) = self.snippet_var v)
+    _le29 = self.windows.last_mut
+    if _le29.is_none
+      return ()
+    mut w = (_le29.unwrap)
+    mut unit = w.ed.indent_unit
+    mut s = indent_tabs s unit
+    w.ed.insert_snippet r_from to s
+
+  ## File > Preferences > User Snippets: your snippets for the front
+  ## file's language, made with an example the first time.
+  pub def edit_user_snippets inout self -> ()
+    _opt30 = self.windows.last.and_then (fn (w) = w.lang)
+    mut lang = _opt30 ?? "global"
+    mut dir = user_dir
+    fs.mkdir_p dir
+    mut p = if (lang == "global") == true then (dir.join "global.code-snippets") else (dir.join "${vscode_lang lang}.json")
+    if not p.exists
+      mut example = "{\n\t// Your $lang snippets, as VS Code's: the prefix you type, the body\n\t// (\$1, \${2:default} and \$0 are where Tab goes), a description.\n\t\"Print\": {\n\t\t\"prefix\": \"pr\",\n\t\t\"body\": [\"print(\$1)\", \"\$0\"],\n\t\t\"description\": \"Print something\"\n\t}\n}\n"
+      fs.write_text p example
+    self.open_path p
+
+
+## A snippet's tabs (at a line's start) as the file indents.
+def indent_tabs s:snippet.Snippet unit:String -> snippet.Snippet
+  if unit == "\t"
+    return s
+  mut text = ""
+  mut map: Array[i64] = []
+  mut at_start = true
+  for ch in _ben_utf8_chars s.text
+    map.push (_ben_utf8_chars text).length
+    if (ch == "\t") and at_start
+      text += unit
+    else
+      text += ch
+      at_start = ch == "\n"
+  map.push (_ben_utf8_chars text).length
+  mut stops = s.stops.map (fn (_cp0) = (_cp0.0, map[_cp0.1], map[_cp0.2]))
+  snippet.Snippet { text: text, stops: stops }
+
+## (year, month, day, hour, minute, second), local time.
+def chrono_now -> (i64, u32, u32, u32, u32, u32)
+  dt = datetime.now_local
+  (dt.year, trunc_u32 dt.month, trunc_u32 dt.day, trunc_u32 dt.hour, trunc_u32 dt.minute, trunc_u32 dt.second)
+

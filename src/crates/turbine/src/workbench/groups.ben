@@ -1,0 +1,649 @@
+## Auto-ported from groups.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import turbine_ui.frame
+import turbine_ui.theme as ui_theme
+import turbine_ui.theme
+
+## The layout: a group, or groups side by side (`across`) or stacked,
+## each with its weight (its share, in cells once resized).
+@derive(Debug, Eq)
+pub enum GNode
+  Leaf(u32)
+  Split(across: bool, kids: Array[(GNode, u32)])
+
+## A shared edge between two neighbours: where the split is (a path of
+## child indexes from the root), which pair (k, k + 1), and the line.
+@derive(Debug)
+pub struct Sash
+  path: Array[i64]
+  k: i64
+  across: bool
+  line: Rect
+
+@derive(Debug)
+pub struct Groups
+  tree: GNode
+  ## Each editor window's group.
+  of: Dict[u32, u32]
+  ## The group in use (where files open).
+  active: u32
+  next: u32
+  ## Groups that had editors (one that empties then goes).
+  had: Set[u32]
+  ## The editor in front last time (to follow it to its group).
+  last_front: Option[u32]
+  ## Each group's place, as laid out.
+  rects: Array[(u32, Rect)]
+  ## An edge being dragged: it, and the place it was laid out in.
+  drag: Option[Sash]
+  ## A tab being dragged: (window, where it was taken).
+  tab_drag: Option[(u32, Point)]
+  ## Where a dragged tab would land: (group, side to split; None = into it).
+  drop: Option[(u32, Option[Side])]
+
+impl Groups
+  pub def default -> Groups
+    Groups { tree: GNode.Leaf 0, of: Dict {}, active: 0, next: 1, had: Set.new, last_front: None, rects: [], drag: None, tab_drag: None, drop: None }
+
+  pub def default_val -> Groups = Groups.default
+
+impl Groups
+  ## The layout as it was last time: the tree, each window's group (by
+  ## its id now) and the group in use.
+  pub def restore inout self tree:GNode of:Dict[u32, u32] active:u32 -> ()
+    mut leaves: Array[u32] = []
+    tree.leaves leaves
+    mut used: Set[u32] = Set.new
+    for _set_el_55 in (of.values)
+      _ = used.insert _set_el_55
+    if leaves.any (fn (g) = not (used.contains g))
+      return ()
+    self.next = (leaves.max ?? 0) + 1
+    mut had: Set[u32] = Set.new
+    for _set_el_59 in (leaves)
+      _ = had.insert _set_el_59
+    self.had = had
+    self.active = if (leaves.contains active) == true then active else leaves[0]
+    self.tree = tree
+    self.of = of
+
+
+impl GNode
+  pub def leaves self inout out:Array[u32] -> ()
+    match self
+      GNode.Leaf(g) ->
+        mut g = g
+        out.push g
+      GNode.Split(_, kids) ->
+        mut kids = kids
+        kids.for_each (fn (_cp0) = _cp0.0.leaves out)
+
+  ## The kids' places in `r`: neighbours share their edge (one line).
+  def kid_rects across:bool kids:Array[(GNode, u32)] r:Rect -> Array[Rect]
+    mut n = trunc_i32 kids.length
+    mut len = (if (across) == true then r.w else r.h) + (n - 1)
+    _call2 = kids.map fn (k:(GNode, u32))
+      _mx0 = k.1
+      _mx1 = 1
+      trunc_u64 (if (_mx0 > _mx1) == true then _mx0 else _mx1)
+    _mx3 = _call2.sum
+    _mx4 = 1
+    mut sum: u64 = if (_mx3 > _mx4) == true then _mx3 else _mx4
+    mut out: Array[Rect] = []
+    mut at = if (across) == true then r.x else r.y
+    mut used = 0
+    for _for5 in kids.enumerate
+      mut i = _for5.0
+      mut w = (_for5.1).1
+      _ifv8 = do
+        if (trunc_i32 i) == (n - 1)
+          len - used
+        else
+          _mx7 = 1
+          trunc_i32 (((trunc_u64 len) * (trunc_u64 (if (w > _mx7) == true then w else _mx7))) / sum)
+      mut size = _ifv8
+      _mx9 = 3
+      mut size = if (size > _mx9) == true then size else _mx9
+      out.push (if (across) == true then (Rect.new at r.y size r.h) else (Rect.new r.x at r.w size))
+      at += size - 1
+      used += size
+    out
+
+  pub def rects self r:Rect inout out:Array[(u32, Rect)] -> ()
+    match self
+      GNode.Leaf(g) ->
+        mut g = g
+        out.push (g, r)
+      GNode.Split(across, kids) ->
+        mut across = across
+        mut kids = kids
+        for _for10 in kids.zip (GNode.kid_rects across kids r)
+          mut k = (_for10.0).0
+          mut kr = _for10.1
+          k.rects kr out
+
+  pub def sashes self r:Rect inout path:Array[i64] inout out:Array[Sash] -> ()
+    _ifl11 = self
+    mut _ifm12 = false
+    if not _ifm12
+      match _ifl11
+        GNode.Split(across, kids) ->
+          _ifm12 = true
+          mut rs = GNode.kid_rects across kids r
+          for k in 0..kids.length
+            if (k + 1) < kids.length
+              mut a = rs[k]
+              mut line = if (across) == true then (Rect.new (a.right - 1) r.y 1 r.h) else (Rect.new r.x (a.bottom - 1) r.w 1)
+              out.push (Sash { path: path, k: k, across: across, line: line })
+            path.push k
+            kids[k].0.sashes rs[k] path out
+            path.pop_opt
+        _ -> ()
+
+  def at_mut inout self path:Array[i64] -> Option[GNode]
+    if path.is_empty
+      return Some self
+    mut i = path[0]
+    mut rest = path[1:]
+    match self
+      GNode.Split(_, kids) ->
+        mut kids = kids
+        ((kids.get_mut i)?).0.at_mut rest
+      GNode.Leaf(_) -> None
+
+  ## Put `new` beside group `g`: after it (right or below) or before.
+  pub def split_leaf inout self g:u32 new:u32 across:bool before:bool -> bool
+    _mv24 = do
+      _ms18 = self
+      mut _mf19 = false
+      mut _mres20: Option[bool] = None
+      if not _mf19
+        match _ms18
+          GNode.Leaf(x) ->
+            if (x == g)
+              _mf19 = true
+              mut pair = (if (before) == true then [(GNode.Leaf new, 1000), (GNode.Leaf g, 1000)] else [(GNode.Leaf g, 1000), (GNode.Leaf new, 1000)])
+              self = GNode.Split across pair
+              _mres20 = Some (true)
+          _ -> ()
+      if not _mf19
+        match _ms18
+          GNode.Leaf(_) ->
+            _mf19 = true
+            _mres20 = Some (false)
+          _ -> ()
+      if not _mf19
+        match _ms18
+          GNode.Split(a, _vf21) ->
+            mut kids = _vf21
+            _mf19 = true
+            if a == across
+              if let Some(_ifb22) = kids.position (fn (_cp0) = _cp0.0 == (GNode.Leaf g))
+                mut i = _ifb22
+                mut w = kids[i].1 / 2
+                kids[i].1 -= w
+                _mx23 = 1
+                kids.insert (if (before) == true then i else (i + 1)) (GNode.Leaf new, if (w > _mx23) == true then w else _mx23)
+                return true
+            _mres20 = Some (kids.any (fn (_cp0) = _cp0.0.split_leaf g new across before))
+          _ -> ()
+      _mres20.unwrap
+    _mv24
+
+  ## Take group `g` out (a split left with one kid becomes that kid).
+  pub def remove inout self g:u32 -> bool
+    _le25 = self
+    mut kids_opt = None
+    mut _lem26 = false
+    if not _lem26
+      match _le25
+        GNode.Split(_, kids) ->
+          _lem26 = true
+          kids_opt = Some kids
+        _ -> ()
+    if not _lem26
+      return false
+    mut kids = kids_opt.unwrap
+    _ifv28 = do
+      if let Some(_ifb27) = kids.position (fn (_cp0) = _cp0.0 == (GNode.Leaf g))
+        mut i = _ifb27
+        kids.remove i
+        true
+      else
+        kids.any (fn (_cp0) = _cp0.0.remove g)
+    mut removed = _ifv28
+    if kids.length == 1
+      mut only = (kids.remove 0).0
+      self = only
+    removed
+
+
+impl Workbench
+  pub def group_count self -> i64
+    mut v: Array[u32] = []
+    self.groups.tree.leaves v
+    v.length
+
+  ## The groups' places in the editors' area, the windows in theirs, and
+  ## who's in which (called as the shell is laid out). One group: nothing
+  ## to do (its windows fit the area as ever).
+  pub def layout_groups inout self editors:Rect -> ()
+    mut alive: Set[u32] = Set.new
+    for _set_el_226 in ((self.windows.filter (fn (w) = w.dock.is_none)).map (fn (w) = w.win.id))
+      _ = alive.insert _set_el_226
+    self.groups.of.retain (fn (id, _) = alive.contains id)
+    mut leaves: Array[u32] = []
+    self.groups.tree.leaves leaves
+    if not (leaves.contains self.groups.active)
+      self.groups.active = leaves[0]
+    mut active = self.groups.active
+    for id in alive
+      (self.groups.of.entry id).or_insert active
+    mut front = self.editor_index.map (fn (i) = self.windows[i].win.id)
+    if front != self.groups.last_front
+      if let Some(_ifb29) = front.and_then (fn (f) = self.groups.of.get f)
+        mut g = _ifb29
+        self.groups.active = g
+      self.groups.last_front = front
+    mut used: Set[u32] = Set.new
+    for _set_el_241 in (self.groups.of.values)
+      _ = used.insert _set_el_241
+    for g in leaves
+      if used.contains g
+        self.groups.had.insert g
+      elif (self.groups.had.remove g) and (self.group_count > 1)
+        self.groups.tree.remove g
+    self.groups.rects.clear
+    mut rects: Array[(u32, Rect)] = []
+    self.groups.tree.rects editors rects
+    self.groups.rects = rects
+    mut leaves: Array[u32] = []
+    self.groups.tree.leaves leaves
+    if not (leaves.contains self.groups.active)
+      self.groups.active = leaves[0]
+    if leaves.length < 2
+      return ()
+    mut places: Dict[u32, Rect] = self.groups.rects
+    for wi in 0..self.windows.length
+      if self.windows[wi].dock.is_none
+        mut g = (self.groups.of.get self.windows[wi].win.id) ?? active
+        if let Some(_ifb30) = places.get g
+          mut r = _ifb30
+          self.windows[wi].win.zoomed = false
+          self.windows[wi].win.rect = r
+
+  ## A group's windows, oldest first (its tabs' order).
+  pub def group_windows self g:u32 -> Array[u32]
+    _call31 = self.windows.filter fn (w)
+      (w.dock.is_none and (not (self.is_tip_window w.win.id))) and ((self.groups.of.get w.win.id).is_none_or (fn (x) = x == g))
+    mut v: Array[u32] = _call31.map (fn (w) = w.win.id)
+    if self.group_count > 1
+      v.retain (fn (id) = (self.groups.of.get id) == (Some g))
+    v.sort_by_key (fn (id) = (not (self.pinned.contains id), id))
+    v
+
+  ## A group's editor in front.
+  pub def group_front self g:u32 -> Option[u32]
+    _call32 = self.windows.rev.find fn (w)
+      (w.dock.is_none and (not (self.is_tip_window w.win.id))) and ((self.groups.of.get w.win.id).is_none_or (fn (x) = x == g))
+    _call32.map (fn (w) = w.win.id)
+
+  ## Split Right (`across`) or Down (after; else Left / Up): the file in
+  ## front beside itself in a new group (empty when there's none).
+  pub def split_editor inout self across:bool before:bool -> ()
+    mut l = self.layout
+    self.layout_groups l.editors
+    mut g = self.groups.active
+    mut new = self.groups.next
+    self.groups.next += 1
+    self.groups.tree.split_leaf g new across before
+    self.groups.active = new
+    _call33 = (self.group_front g).and_then fn (id)
+      self.windows.position (fn (w) = w.win.id == id)
+    mut front = _call33
+    if let Some(_ifb34) = front
+      mut i = _ifb34
+      mut id = self.mirror_window i
+      self.groups.of.insert id new
+    self.layout_dock
+    self.focus_editor
+
+  ## Window `id` in a new group at the right of `src`'s.
+  pub def group_beside inout self src:u32 id:u32 -> ()
+    mut g = (self.groups.of.get src) ?? self.groups.active
+    mut new = self.groups.next
+    self.groups.next += 1
+    self.groups.tree.split_leaf g new true false
+    self.groups.of.insert src g
+    self.groups.of.insert id new
+    self.groups.active = new
+    self.groups.last_front = Some id
+
+  ## The editor in front into the next group (or the one before).
+  pub def move_editor_to_group inout self step:i32 -> ()
+    _le35 = self.editor_index
+    if _le35.is_none
+      return ()
+    mut i = (_le35.unwrap)
+    mut id = self.windows[i].win.id
+    mut leaves: Array[u32] = []
+    self.groups.tree.leaves leaves
+    mut cur = (self.groups.of.get id) ?? self.groups.active
+    mut at = trunc_i32 ((leaves.position (fn (g) = g == cur)) ?? 0)
+    mut to = at + step
+    _ifv36 = do
+      if (to < 0) or (to >= (trunc_i32 leaves.length))
+        if (self.group_windows cur).length < 2
+          return ()
+        mut new = self.groups.next
+        self.groups.next += 1
+        self.groups.tree.split_leaf cur new true (to < 0)
+        new
+      else
+        leaves[trunc_i64 to]
+    mut target = _ifv36
+    self.move_window_to_group id target
+
+  pub def move_window_to_group inout self id:u32 g:u32 -> ()
+    self.groups.of.insert id g
+    self.groups.active = g
+    self.activate_pane id
+    self.groups.last_front = Some id
+    self.layout_dock
+
+  ## Ctrl+1…8: that group's editor in front (or the group, when empty).
+  pub def focus_group inout self n:i64 -> ()
+    mut leaves: Array[u32] = []
+    self.groups.tree.leaves leaves
+    _le37 = leaves.get n
+    if _le37.is_none
+      return ()
+    mut g = (_le37.unwrap)
+    self.groups.active = g
+    if let Some(_ifb38) = self.group_front g
+      mut id = _ifb38
+      self.activate_pane id
+      self.groups.last_front = Some id
+    self.focus_editor_in g
+
+  def focus_editor_in inout self g:u32 -> ()
+    self.shell.focus = Focus.Editors
+    self.groups.active = g
+
+  ## Back to one group: every editor in it.
+  pub def single_group inout self -> ()
+    mut g = self.groups.active
+    self.groups.tree = GNode.Leaf g
+    for gk in self.groups.of.keys
+      self.groups.of[gk] = g
+    mut d = self.layout.editors
+    for wi in 0..self.windows.length
+      if self.windows[wi].dock.is_none
+        self.windows[wi].win.zoomed = false
+        self.windows[wi].win.toggle_zoom d
+    self.layout_dock
+
+  ## A preset: n columns, n rows, or a 2×2 grid (the editors stay where
+  ## they are; the new groups start empty).
+  pub def group_layout inout self which:String -> ()
+    mut g = self.groups.active
+    _mv47 = do
+      match which
+        "two_columns" ->
+          _ca40 = do
+            mut n = self.groups.next
+            self.groups.next += 1
+            n
+          GNode.Split true [(GNode.Leaf g, 1000), (GNode.Leaf _ca40, 1000)]
+        "three_columns" ->
+          _ca41 = do
+            mut n = self.groups.next
+            self.groups.next += 1
+            n
+          _ca42 = do
+            mut n = self.groups.next
+            self.groups.next += 1
+            n
+          GNode.Split true [(GNode.Leaf g, 1000), (GNode.Leaf _ca41, 1000), (GNode.Leaf _ca42, 1000)]
+        "two_rows" ->
+          _ca43 = do
+            mut n = self.groups.next
+            self.groups.next += 1
+            n
+          GNode.Split false [(GNode.Leaf g, 1000), (GNode.Leaf _ca43, 1000)]
+        _ ->
+          _ca44 = do
+            mut n = self.groups.next
+            self.groups.next += 1
+            n
+          _ca45 = do
+            mut n = self.groups.next
+            self.groups.next += 1
+            n
+          _ca46 = do
+            mut n = self.groups.next
+            self.groups.next += 1
+            n
+          mut (b, c, d) = (_ca44, _ca45, _ca46)
+          GNode.Split false [(GNode.Split true [(GNode.Leaf g, 1000), (GNode.Leaf b, 1000)], 1000), (GNode.Split true [(GNode.Leaf c, 1000), (GNode.Leaf d, 1000)], 1000)]
+    self.groups.tree = _mv47
+    for _v in self.groups.of.values_mut
+      mut v = _v
+      v = g
+    self.layout_dock
+
+  ## Close Group: its editors (unsaved ones ask), then the group.
+  pub def close_group inout self -> ()
+    mut g = self.groups.active
+    mut ids = self.group_windows g
+    _call48 = ids.any fn (id)
+      self.windows.any (fn (w) = (w.win.id == id) and w.ed.doc.dirty)
+    if (_call48 and true)
+      self.say "This group has unsaved files: save or close them first"
+      return ()
+    self.windows.retain (fn (w) = not (ids.contains w.win.id))
+    self.renumber
+    if self.group_count > 1
+      self.groups.tree.remove g
+    self.layout_dock
+
+  ## A press on an edge between groups starts resizing them.
+  pub def group_sash_press inout self p:Point editors:Rect -> bool
+    if self.group_count < 2
+      return false
+    mut out: Array[Sash] = []
+    self.groups.tree.sashes editors [] out
+    mut on_tab = (self.shell.editor_tab_rects.any (fn (t) = t.1.contains p)) or (self.shell.tab_more.any (fn (t) = t.0.contains p))
+    mut on_buttons = self.groups.rects.any (fn (_cp0) = (p.y == _cp0.1.y) and (p.x >= (_cp0.1.right - 8)))
+    _m49 = out.find (fn (s) = (s.line.contains p) and (s.across or (not (on_tab or on_buttons))))
+    match _m49
+      Some(s) ->
+        mut s = s
+        self.groups.drag = Some s
+        true
+      None ->
+        false
+
+  ## The edge follows the mouse: the pair's sizes, the rest kept.
+  pub def group_sash_drag inout self p:Point editors:Rect -> ()
+    _le50 = self.groups.drag
+    if _le50.is_none
+      return ()
+    mut s = (_le50.unwrap)
+    mut r = editors
+    mut node = self.groups.tree
+    for i in s.path
+      _le51 = node
+      mut across_opt = None
+      mut kids_opt = None
+      mut _lem52 = false
+      if not _lem52
+        match _le51
+          GNode.Split(across, kids) ->
+            _lem52 = true
+            across_opt = Some across
+            kids_opt = Some kids
+          _ -> ()
+      if not _lem52
+        return ()
+      mut across = across_opt.unwrap
+      mut kids = kids_opt.unwrap
+      r = (GNode.kid_rects across kids r)[i]
+      node = kids[i].0
+    _le53 = node
+    mut across_opt = None
+    mut kids_opt = None
+    mut _lem54 = false
+    if not _lem54
+      match _le53
+        GNode.Split(across, kids) ->
+          _lem54 = true
+          across_opt = Some across
+          kids_opt = Some kids
+        _ -> ()
+    if not _lem54
+      return ()
+    mut across = across_opt.unwrap
+    mut kids = kids_opt.unwrap
+    mut rs = GNode.kid_rects across kids r
+    mut sizes: Array[i32] = rs.map (fn (x:Rect) = if (across) == true then x.w else x.h)
+    mut (a, b) = (s.k, s.k + 1)
+    mut start = if (across) == true then rs[a].x else rs[a].y
+    mut min = if (across) == true then 12 else 5
+    mut pair = sizes[a] + sizes[b]
+    mut want = ((if (across) == true then p.x else p.y) - start) + 1
+    _mx55 = pair - min
+    mut na = if (want < min) == true then min else (if (want > (if (_mx55 > min) == true then _mx55 else min)) == true then (if (_mx55 > min) == true then _mx55 else min) else want)
+    mut new = sizes
+    new[a] = na
+    new[b] = pair - na
+    _ifl56 = self.groups.tree.at_mut s.path
+    mut _ifm57 = false
+    if not _ifm57
+      match _ifl56
+        Some(_vp58) ->
+          _ifm57 = true
+          for _for59 in kids.zip new
+            mut k = _for59.0
+            mut size = _for59.1
+            _mx60 = 1
+            k.1 = trunc_u32 (if (size > _mx60) == true then size else _mx60)
+        _ -> ()
+    self.layout_dock
+
+  ## Where a tab dragged to `p` would land: a group, and the edge to
+  ## split it at when it's near one (its outer quarter), else into it.
+  pub def tab_drop_at self p:Point -> Option[(u32, Option[Side])]
+    mut _hit = (self.groups.rects.find (fn (_cp0) = _cp0.1.contains p))?
+    mut g = _hit.0
+    mut r = _hit.1
+    if p.y == r.y
+      return Some (g, None)
+    mut (dx, dy) = (p.x - r.x, p.y - r.y)
+    _ifv61 = do
+      if dx < (r.w / 4)
+        Some Side.Left
+      elif dx >= (r.w - (r.w / 4))
+        Some Side.Right
+      elif dy >= (r.h - (r.h / 4))
+        Some Side.Bottom
+      else
+        None
+    mut edge = _ifv61
+    Some (g, edge)
+
+  ## A dragged tab let go: into that group, or a new one at its edge.
+  pub def tab_drop inout self id:u32 p:Point -> ()
+    _le62 = self.tab_drop_at p
+    if _le62.is_none
+      return ()
+    mut g = ((_le62.unwrap)).0
+    mut edge = ((_le62.unwrap)).1
+    mut r_from = (self.groups.of.get id) ?? self.groups.active
+    mut _mf63 = false
+    if not _mf63
+      if (edge.is_none)
+        if (g == r_from)
+          _mf63 = true
+          ()
+    if not _mf63
+      if (edge.is_none)
+        _mf63 = true
+        self.move_window_to_group id g
+    if not _mf63
+      if (edge.is_some)
+        mut side = (edge.unwrap)
+        _mf63 = true
+        if (g == r_from) and ((self.group_windows r_from).length < 2)
+          return ()
+        mut new = self.groups.next
+        self.groups.next += 1
+        _mv64 = do
+          match side
+            Side.Left -> (true, true)
+            Side.Right -> (true, false)
+            Side.Bottom -> (false, false)
+        mut (across, before) = _mv64
+        self.groups.tree.split_leaf g new across before
+        self.move_window_to_group id new
+
+  ## Empty groups: their frame and how to fill them; and where a dragged
+  ## tab would land, lit.
+  pub def draw_groups self inout c:Canvas theme:Theme -> ()
+    if self.group_count < 2
+      return ()
+    mut s = theme.scheme
+    for _for65 in self.groups.rects
+      mut g = _for65.0
+      mut r = _for65.1
+      if not (self.group_windows g).is_empty
+        continue
+      mut on = (g == self.groups.active) and (self.shell.focus == Focus.Editors)
+      c.fill (Rect.new (r.x + 1) (r.y + 1) (r.w - 2) (r.h - 2)) " " s.editor
+      mut fc = if (on) == true then theme.style.active_frame else theme.style.inactive_frame
+      turbine_ui.frame.draw_frame c r fc (if (on) == true then s.frame_active else s.frame)
+      for _for66 in ["An empty group", "Drop a tab here, or open a file", "(Ctrl+P) while it's in use"].enumerate
+        mut k = _for66.0
+        mut line = _for66.1
+        _mx67 = (r.w - (trunc_i32 (str_width line))) / 2
+        _mx68 = 1
+        mut x = r.x + (if (_mx67 > _mx68) == true then _mx67 else _mx68)
+        (c.sub r).r_print x (((r.y + (r.h / 2)) - 1) + (trunc_i32 k)) line s.editor_ghost
+    _ifl69 = (self.groups.tab_drag, self.groups.drop)
+    if ((_ifl69.0.is_some) and (_ifl69.1.is_some))
+      mut g = ((_ifl69.1.unwrap)).0
+      mut edge = ((_ifl69.1.unwrap)).1
+      _le70 = (self.groups.rects.find (fn (_cp0) = _cp0.0 == g)).map (fn (_cp0) = _cp0.1)
+      if _le70.is_none
+        return ()
+      mut r = (_le70.unwrap)
+      _mv76 = do
+        _ms71 = edge
+        mut _mf72 = false
+        mut _mres73 = None
+        if not _mf72
+          if (_ms71.is_none)
+            _mf72 = true
+            _mres73 = Some (Rect.new (r.x + 1) (r.y + 1) (r.w - 2) (r.h - 2))
+        if not _mf72
+          if ((_ms71.is_some) and ((_ms71.unwrap) == Side.Left))
+            _mf72 = true
+            _mx74 = r.w / 2
+            _mx75 = 1
+            _mres73 = Some (Rect.new (r.x + 1) (r.y + 1) (if (_mx74 > _mx75) == true then _mx74 else _mx75) (r.h - 2))
+        if not _mf72
+          if ((_ms71.is_some) and ((_ms71.unwrap) == Side.Right))
+            _mf72 = true
+            _mres73 = Some (Rect.new (r.x + (r.w / 2)) (r.y + 1) ((r.w - (r.w / 2)) - 1) (r.h - 2))
+        if not _mf72
+          if ((_ms71.is_some) and ((_ms71.unwrap) == Side.Bottom))
+            _mf72 = true
+            _mres73 = Some (Rect.new (r.x + 1) (r.y + (r.h / 2)) (r.w - 2) ((r.h - (r.h / 2)) - 1))
+        _mres73.unwrap
+      mut zone = _mv76
+      c.restyle zone fn (st)
+        mut _su77 = st
+        _su77.bg = ui_theme.vga.CYAN
+        _su77.fg = ui_theme.vga.BLACK
+        _su77
+
+

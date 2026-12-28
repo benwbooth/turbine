@@ -1,0 +1,65 @@
+## Auto-ported from structview.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import json
+import toml
+import serde_yaml
+import xml
+import libc
+import turbine_ui.frame
+import turbine_ui.theme
+import turbine_ui
+from turbine_text.unicode import str_width
+from turbine_ui.event import Button
+from turbine_ui.event import Key
+from turbine_ui.event import KeyEvent
+from turbine_ui.event import MouseEvent
+from turbine_ui.event import MouseKind
+from turbine_ui.theme import Style
+from turbine_ui.theme import Theme
+from turbine_ui import Canvas
+from turbine_ui import Point
+from turbine_ui import Rect
+import turbine.structview
+
+@test
+def test_parses_every_format_in_order -> ()
+  mut j = (parse "json" "{\n  // a comment\n  \"b\": 1,\n  \"a\": {\"x\": [true, null, \"s\\u00e9\"]},\n}\n").unwrap
+  assert_eq (keys j) ["b", "a"]
+  assert_eq j.children[1].line (Some 3)
+  assert_eq j.children[1].children[0].children[2].value (Some "sé")
+  mut t = (parse "toml" "[package]\nname = \"x\"\n[deps]\nz = 1\na = 2\n").unwrap
+  assert_eq (keys t) ["package", "deps"]
+  assert_eq (keys t.children[1]) ["z", "a"]
+  mut y = (parse "yaml" "b: 1\na:\n  - x\n  - y\n").unwrap
+  assert_eq (keys y) ["b", "a"]
+  assert_eq y.children[1].children.length 2
+  mut x = (parse "xml" "<?xml version=\"1.0\"?>\n<root id=\"7\">\n  <item>one</item>\n  <item>two</item>\n</root>\n").unwrap
+  assert_eq (keys x) ["@id", "item", "item"]
+  assert_eq x.children[2].value (Some "two")
+  assert_eq x.children[2].line (Some 3)
+  assert (parse "json" "{\"a\": }").is_err
+
+test "parses_every_format_in_order"
+  test_parses_every_format_in_order
+
+@test
+def test_folds_and_searches -> ()
+  mut v = StructView.new (parse "json" "{\"a\": {\"deep\": {\"needle\": 1}}, \"b\": 2}")
+  v.area = Rect.new 0 0 60 20
+  assert_eq v.rows 3
+  v.key (KeyEvent.plain (Key.Char "*"))
+  assert_eq v.rows 4
+  v.key (KeyEvent.plain (Key.Char "-"))
+  assert_eq v.rows 2
+  v.key (KeyEvent.plain (Key.Char "/"))
+  for ch in _ben_utf8_chars "needle"
+    v.key (KeyEvent.plain (Key.Char ch))
+  assert_eq (v.rows, v.matches) (3, 1)
+  assert_eq v.selected 2
+  v.key (KeyEvent.plain Key.Esc)
+  v.key (KeyEvent.plain Key.Esc)
+  assert_eq v.rows 2
+
+test "folds_and_searches"
+  test_folds_and_searches
+

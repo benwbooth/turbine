@@ -1,0 +1,231 @@
+## Auto-ported from plain.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import lib
+from lib import kind_index
+
+def k name:String -> u8
+  (kind_index name) ?? 0
+
+## Spans for every line (none past a size where looking would be slow).
+pub def spans text:String -> Array[LineSpans]
+  if text.length > (4 << 20)
+    _mx0 = (str_lines text).length
+    _mx1 = 1
+    return [[]; if (_mx0 > _mx1) == true then _mx0 else _mx1]
+  (text.split "\n").map line
+
+def is_word c:u8 -> bool
+  (((c >= 48) and (c <= 57)) or ((c >= 65) and (c <= 90)) or ((c >= 97) and (c <= 122))) or (c == 95)
+
+def line l:String -> LineSpans
+  mut b = l.bytes
+  mut out: LineSpans = []
+  mut t = l.trim_start
+  mut lead = trunc_u32 (l.length - t.length)
+  mut r_end = trunc_u32 l.trim_end.length
+  if ((((((t.starts_with "#") or (t.starts_with "//")) or (t.starts_with ";")) or (t.starts_with "-- ")) or (t.starts_with "REM ")) or (t.starts_with "rem ")) or (t.starts_with "! ")
+    out.push (lead, r_end, k "comment")
+    return out
+  if (((t.starts_with "[") and (t.trim_end.ends_with "]")) and (t.length > 2)) and (not (t.contains "]("))
+    out.push (lead, r_end, k "type")
+    return out
+  mut key_end = (t.bytes.position (fn (c) = not ((is_word c) or ((c == 46) or (c == 45) or (c == 64) or (c == 47))))) ?? t.length
+  if (key_end > 0) and (key_end < t.length)
+    mut rest = t[key_end:]
+    mut r = rest.trim_start
+    mut gap = rest.length - r.length
+    if (r.starts_with "=") or (((r.starts_with ":") and ((r.length == 1) or ((str_byte_at r 1) == 32))) and (not (t[:key_end].bytes.all (fn (c) = (c >= 48) and (c <= 57)))))
+      mut a = lead
+      out.push (a, a + (trunc_u32 key_end), k "property")
+      mut op = a + (trunc_u32 (key_end + gap))
+      out.push (op, op + 1, k "operator")
+  mut i = 0
+  while i < b.length
+    mut c = b[i]
+    mut prev_word = (i > 0) and (is_word b[i - 1])
+    if (((l[i:].starts_with "http://") or (l[i:].starts_with "https://")) or (l[i:].starts_with "file://")) and (not prev_word)
+      mut e = (l[i:].find (fn (ch:String) = ch.is_whitespace or ((ch == "\"") or (ch == "'") or (ch == ">") or (ch == ")") or (ch == "]")))).map_or b.length (fn (n) = i + n)
+      out.push (trunc_u32 i, trunc_u32 e, k "label")
+      i = e
+      continue
+    if (((c == 34) or ((c == 39) and (not prev_word))) or (c == 96)) and (not prev_word)
+      if let Some(_ifb2) = l[i + 1:].find (str_from_byte (c as i64))
+        mut n = _ifb2
+        mut e = ((i + 1) + n) + 1
+        if ((c != 39) or (e >= b.length)) or (not (is_word b[e]))
+          out.push (trunc_u32 i, trunc_u32 e, k "string")
+          i = e
+          continue
+    if ((c >= 48) and (c <= 57)) and (not prev_word)
+      mut e = i
+      while true
+        mut _sc8 = (e < b.length)
+        if _sc8
+          _asc3 = b[e]
+          mut _sc7 = ((_asc3 >= 48) and (_asc3 <= 57))
+          if not _sc7
+            _ms4 = b[e]
+            mut _sc6 = (((_ms4 == 45) or (_ms4 == 58) or (_ms4 == 46) or (_ms4 == 84) or (_ms4 == 90) or (_ms4 == 47) or (_ms4 == 44)) and ((e + 1) < b.length))
+            if _sc6
+              _asc5 = b[e + 1]
+              _sc6 = ((_asc5 >= 48) and (_asc5 <= 57))
+            _sc7 = _sc6
+          _sc8 = _sc7
+        if not (_sc8)
+          break
+        e += 1
+      mut s = l[i:e]
+      mut date = (s.length >= 8) and ((((s.matches "-").length >= 2) or ((s.matches ":").length >= 1)) or ((s.matches "/").length >= 2))
+      if (date and true)
+        out.push (trunc_u32 i, trunc_u32 e, k "constant")
+        i = e
+        continue
+      mut e = i
+      if (l[i:].starts_with "0x") or (l[i:].starts_with "0X")
+        e += 2
+        while true
+          mut _sc10 = (e < b.length)
+          if _sc10
+            _asc9 = b[e]
+            _sc10 = (((_asc9 >= 48) and (_asc9 <= 57)) or ((_asc9 >= 65) and (_asc9 <= 70)) or ((_asc9 >= 97) and (_asc9 <= 102)))
+          if not (_sc10)
+            break
+          e += 1
+      else
+        while true
+          mut _sc15 = (e < b.length)
+          if _sc15
+            _asc11 = b[e]
+            mut _sc14 = ((_asc11 >= 48) and (_asc11 <= 57))
+            if not _sc14
+              mut _sc13 = ((b[e] == 46) and ((e + 1) < b.length))
+              if _sc13
+                _asc12 = b[e + 1]
+                _sc13 = ((_asc12 >= 48) and (_asc12 <= 57))
+              _sc14 = _sc13
+            _sc15 = (_sc14 or (b[e] == 95))
+          if not (_sc15)
+            break
+          e += 1
+        mut _sc17 = (e < b.length)
+        if _sc17
+          _ms16 = b[e]
+          _sc17 = ((_ms16 == 101) or (_ms16 == 69))
+        mut _sc19 = (_sc17 and ((e + 1) < b.length))
+        if _sc19
+          _asc18 = b[e + 1]
+          _sc19 = ((_asc18 >= 48) and (_asc18 <= 57))
+        if (_sc19 and true)
+          e += 2
+          while true
+            mut _sc21 = (e < b.length)
+            if _sc21
+              _asc20 = b[e]
+              _sc21 = ((_asc20 >= 48) and (_asc20 <= 57))
+            if not (_sc21)
+              break
+            e += 1
+      mut u = e
+      while true
+        mut _sc23 = (u < b.length)
+        if _sc23
+          _asc22 = b[u]
+          _sc23 = (((_asc22 >= 65) and (_asc22 <= 90)) or ((_asc22 >= 97) and (_asc22 <= 122)))
+        if not (_sc23)
+          break
+        u += 1
+      if ((u - e) <= 3) and ((u == b.length) or (not (is_word b[u])))
+        out.push (trunc_u32 i, trunc_u32 u, k "number")
+        i = u
+        continue
+      while (i < b.length) and (is_word b[i])
+        i += 1
+      continue
+    if (((c >= 65) and (c <= 90)) or ((c >= 97) and (c <= 122))) and (not prev_word)
+      mut e = i
+      while (e < b.length) and (is_word b[e])
+        e += 1
+      mut w = l[i:e]
+      _mv24 = do
+        match w
+          "ERROR" -> Some "escape"
+          "Error" -> Some "escape"
+          "error" -> Some "escape"
+          "FATAL" -> Some "escape"
+          "Fatal" -> Some "escape"
+          "fatal" -> Some "escape"
+          "CRITICAL" -> Some "escape"
+          "CRIT" -> Some "escape"
+          "FAIL" -> Some "escape"
+          "FAILED" -> Some "escape"
+          "Failed" -> Some "escape"
+          "FAILURE" -> Some "escape"
+          "panic" -> Some "escape"
+          "PANIC" -> Some "escape"
+          "panicked" -> Some "escape"
+          "Exception" -> Some "escape"
+          "EXCEPTION" -> Some "escape"
+          "Traceback" -> Some "escape"
+          "EMERG" -> Some "escape"
+          "ALERT" -> Some "escape"
+          "WARN" -> Some "type"
+          "WARNING" -> Some "type"
+          "Warning" -> Some "type"
+          "warning" -> Some "type"
+          "warn" -> Some "type"
+          "DEPRECATED" -> Some "type"
+          "deprecated" -> Some "type"
+          "INFO" -> Some "constant"
+          "NOTICE" -> Some "constant"
+          "OK" -> Some "constant"
+          "ok" -> Some "constant"
+          "PASS" -> Some "constant"
+          "PASSED" -> Some "constant"
+          "SUCCESS" -> Some "constant"
+          "Success" -> Some "constant"
+          "DONE" -> Some "constant"
+          "true" -> Some "constant"
+          "false" -> Some "constant"
+          "True" -> Some "constant"
+          "False" -> Some "constant"
+          "yes" -> Some "constant"
+          "no" -> Some "constant"
+          "on" -> Some "constant"
+          "off" -> Some "constant"
+          "null" -> Some "constant"
+          "None" -> Some "constant"
+          "nil" -> Some "constant"
+          "DEBUG" -> Some "comment"
+          "TRACE" -> Some "comment"
+          "VERBOSE" -> Some "comment"
+          "debug" -> Some "comment"
+          "trace" -> Some "comment"
+          "TODO" -> Some "special"
+          "FIXME" -> Some "special"
+          "XXX" -> Some "special"
+          "HACK" -> Some "special"
+          "NOTE" -> Some "special"
+          _ -> None
+      mut kind = _mv24
+      if let Some(_ifb25) = kind
+        mut kind = _ifb25
+        out.push (trunc_u32 i, trunc_u32 e, k kind)
+      i = e
+      continue
+    if (c & 128) == 0
+      i += 1
+    elif (c & 224) == 192
+      i += 2
+    elif (c & 240) == 224
+      i += 3
+    elif (c & 248) == 240
+      i += 4
+    else
+      i += 1
+    while (i < b.length) and ((b[i] & 192) == 128)
+      i += 1
+  out.sort_by_key (fn (s) = s.0)
+  out
+
+def kinds l:String -> Array[(String, String)]
+  (line l).map (fn (_cp0) = (l[trunc_i64 _cp0.0:trunc_i64 _cp0.1], lib.KINDS[trunc_i64 _cp0.2]))
+

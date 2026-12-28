@@ -1,0 +1,663 @@
+## Auto-ported from file_dialog.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import fs
+import env
+import path
+import sync
+import process
+import log
+import encoding
+import turbine_ui as ui
+import turbine_host.app_fs
+import turbine_host
+import views
+import turbine_syntax
+import turbine_text.app_encoding
+import turbine_text.unicode
+import turbine_ui
+from turbine_text.app_encoding import LineEnding
+from turbine_text.app_encoding import TextEncoding
+from turbine_ui.dialog import Dialog
+from turbine_text.app_encoding import CodePage
+from turbine_text.compat import _ben_arr_take_str, _ben_fmt_dec, _ben_fmt_float, _ben_fmt_pad, _ben_utf8_chars
+
+pub struct Entry
+  name: String
+  dir: bool
+  size: u64
+  modified: Option[i64]
+  ## Unix permission bits.
+  mode: u32
+  ## Git's status letter (M, A, ?, D, R), or ' '.
+  git: String
+
+## A folder read in the background: (folder, its entries).
+type Listing = (Path, Array[Entry])
+pub const TYPES: Array[(String, Array[String])] = [("All files (*)", []), ("Source code", ["rs", "py", "c", "h", "cc", "cpp", "hpp", "js", "ts", "tsx", "go", "java", "rb", "lua", "sh", "zig", "nix", "bas", "pas", "cs", "kt", "swift", "php", "ml", "hs", "ex", "qml"]), ("Text (*.txt *.md *.rst)", ["txt", "md", "rst", "text", "log"]), ("Config (*.toml *.json *.yaml *.ini)", ["toml", "json", "yaml", "yml", "ini", "cfg", "conf"]), ("BASIC (*.bas *.bi *.bm)", ["bas", "bi", "bm"]), ("Rust (*.rs)", ["rs"]), ("Python (*.py)", ["py", "pyi"])]
+## The encodings to choose from: (shown, label, BOM). The Unicode ones
+## and the two common DOS pages first, then every other.
+## A folder's entries, sorted folders first (with git's status letters).
+def list_dir dir:Path -> Array[Entry]
+  mut git = git_status dir
+  _call0 = (turbine_host.app_fs.read_dir dir).map fn (rd)
+    rd.map (fn (e) = Entry { git: (git.get e.name) ?? " ", dir: e.meta.is_dir, size: e.meta.len, mode: e.meta.mode ?? 0, modified: e.meta.modified, name: e.name })
+  mut entries: Array[Entry] = _call0 ?? []
+  entries.sort_by fn (a, b)
+    _ord1 = if (b.dir < a.dir) == true then -1 else (if (b.dir > a.dir) == true then 1 else 0)
+    if (_ord1 != 0) == true then _ord1 else (if (a.name.to_lower < b.name.to_lower) == true then -1 else (if (a.name.to_lower > b.name.to_lower) == true then 1 else 0))
+  entries
+
+## Git's status of a folder's entries (a folder with changes in it gets
+## the first one's letter): name → letter.
+def git_status dir:Path -> Dict[String, String]
+  mut out = Dict {}
+  _ca3 = do
+    mut args: Array[String] = ["status", "--porcelain=v1", "-z", "--", "."]
+    ((((turbine_host.command "git").arg "-C").arg dir).args args).output.ok.filter (fn (o) = o.status.success)
+  _le4 = _ca3
+  if _le4.is_none
+    return out
+  mut o = (_le4.unwrap)
+  _ca5 = do
+    mut args: Array[String] = ["rev-parse", "--show-prefix"]
+    ((((turbine_host.command "git").arg "-C").arg dir).args args).output.ok.filter (fn (o) = o.status.success)
+  mut prefix = (_ca5.map (fn (o) = o.stdout.trim)) ?? ""
+  for rec in o.stdout.split (fn (b) = b == 0)
+    if rec.length < 4
+      continue
+    mut code = "${rec[:2]}"
+    mut path = "${rec[3:]}"
+    _sp6 = path
+    _pfx7 = prefix
+    _le8 = if (_sp6.starts_with _pfx7) == true then Some _sp6[_pfx7.length:] else None
+    if _le8.is_none
+      continue
+    mut rest = (_le8.unwrap)
+    _ts9 = (rest.split "/").next ?? rest
+    mut first = "$_ts9"
+    mut letter = ((_ben_utf8_chars code).find (fn (c:String) = c != " ")) ?? " "
+    (out.entry first).or_insert letter
+  out
+
+def git_word c:String -> String
+  match c
+    "M" ->
+      "changed since the last commit"
+    "A" ->
+      "added (staged)"
+    "?" ->
+      "new (not in git yet)"
+    "D" ->
+      "deleted"
+    "R" ->
+      "renamed"
+    _ ->
+      ""
+
+## A row's tooltip: the path, what it is, size, date, permissions, git.
+def entry_tip dir:Path e:Entry -> String
+  mut p = dir.join e.name
+  mut t = if (e.dir) == true then "Folder ${p.display}" else "${p.display}\n${kind_of e.name}"
+  if not e.dir
+    t += "\nSize: ${human_size e.size}"
+  if let Some(_ifb10) = e.modified
+    mut m = _ifb10
+    t += "\nModified: ${views.local_time m}"
+  t += "\nPermissions: ${views.perms e.mode}"
+  if e.git != " "
+    t += "\nGit: ${git_word e.git}"
+  t
+
+## What a file is: its language's name, else its extension.
+def kind_of name:String -> String
+  _m11 = turbine_syntax.detect (Some (Path name)) ""
+  match _m11
+    Some(l) ->
+      mut l = l
+      "${turbine_syntax.label l} file"
+    None ->
+      _mv14 = do
+        _pext12 = (Path name).extension
+        _m13 = if (_pext12.is_empty) == true then None else Some _pext12
+        match _m13
+          Some(x) ->
+            mut x = x
+            "${x.to_upper} file"
+          None -> "File"
+      _mv14
+
+## The details pane's text (read in the background): what it is, its
+## size, date and permissions, git, and a text file's first lines.
+def details_of p:Path git:String -> String
+  mut name = (p.file_name) ?? ""
+  mut md = (turbine_host.app_fs.metadata p).ok
+  mut t = ""
+  if md.is_some_and (fn (m) = m.is_dir)
+    mut n = ((turbine_host.app_fs.read_dir p).map (fn (rd) = rd.length)) ?? 0
+    _fmt15 = if (n == 1) == true then "" else "s"
+    t += "$name/\nFolder, $n item$_fmt15\n"
+  else
+    t += "$name\n${kind_of name}\n"
+    if let Some(_ifb16) = md
+      mut m = _ifb16
+      t += "${human_size m.len}\n"
+  if let Some(_ifb17) = md
+    mut m = _ifb17
+    if let Some(_ifb18) = m.modified
+      mut x = _ifb18
+      t += "Modified ${views.local_time x}\n"
+    t += "${views.perms (m.mode ?? 0)}\n"
+  if git != " "
+    t += "Git: ${git_word git}\n"
+  if md.is_some_and (fn (m) = m.is_file)
+    if let Ok(_ifb19) = turbine_host.app_fs.read_head p 4096
+      mut head = _ifb19
+      if head.contains 0
+        t += "\n(binary)\n"
+      else
+        t += "\n"
+        for l in _ben_arr_take_str (str_lines head) (12 as i64)
+          t += (_ben_arr_take_str (_ben_utf8_chars l) (28 as i64)).string.join ""
+          t += "\n"
+  t
+
+pub def encodings -> Array[(String, String, bool)]
+  mut v: Array[(String, String, bool)] = ([("UTF-8", "utf-8", false), ("UTF-8 with BOM", "utf-8", true), ("UTF-16 LE", "utf-16le", true), ("UTF-16 BE", "utf-16be", true), ("CP437 (DOS US)", "cp437", false), ("CP850 (DOS Western)", "cp850", false)].map (fn (_cp0) = ("${_cp0.0}", "${_cp0.1}", _cp0.2)))
+  for _for20 in turbine_text.app_encoding.all_encodings
+    mut label = _for20.0
+    mut name = _for20.1
+    if not (v.any (fn (_cp0) = _cp0.1 == label))
+      v.push (name, label, false)
+  v
+
+pub const LINE_ENDINGS: Array[(String, LineEnding)] = [("LF (Unix)", LineEnding.Lf), ("CRLF (DOS)", LineEnding.CrLf), ("CR (classic Mac)", LineEnding.Cr)]
+## The file dialog's state beside its `Dialog` (kind "files").
+pub struct FileDialog
+  save: bool
+  ## Open Folder: only folders listed; OK picks the folder shown.
+  folder: bool
+  ## Add Folder to Workspace (a folder picked to go beside the project).
+  add_to_workspace: bool
+  dir: Path
+  entries: Array[Entry]
+  ## Indexes into `entries` of the rows shown (the first may be "..").
+  shown: Array[Option[i64]]
+  places: Array[(String, Path)]
+  ## The files list's width the rows were laid out for.
+  width: i32
+  ## A folder being read, and the selected file's details being read.
+  listing: Option[Channel[Listing]]
+  details: Option[Channel[(Path, String)]]
+  details_for: Option[Path]
+
+def human_size n:u64 -> String
+  mut U: Array[String] = ["B", "KB", "MB", "GB", "TB"]
+  mut v = (trunc_i64 n) as f64
+  mut i = 0
+  while (v >= 1024.0) and (i < 4)
+    v /= 1024.0
+    i += 1
+  if i == 0
+    "$n B"
+  elif v < 10.0
+    "${_ben_fmt_float v 1} ${U[i]}"
+  else
+    "${_ben_fmt_float v 0} ${U[i]}"
+
+def _div_euclid a:i64 b:i64 -> i64
+  mut q = a / b
+  if (a % b) < 0
+    q -= 1
+  q
+
+## "2026-11-26 17:05" in UTC (no time zone data needed).
+def date t:i64 -> String
+  mut secs = ((Ok (t - 0)).map (fn (d) = trunc_i64 (d / 1000))) ?? 0
+  mut days = _div_euclid secs 86400
+  mut rem = ((secs % 86400) + 86400) % 86400
+  mut z = days + 719468
+  mut era = _div_euclid z 146097
+  mut doe = z - (era * 146097)
+  mut yoe = (((doe - (doe / 1460)) + (doe / 36524)) - (doe / 146096)) / 365
+  mut doy = doe - (((365 * yoe) + (yoe / 4)) - (yoe / 100))
+  mut mp = ((5 * doy) + 2) / 153
+  mut d = (doy - (((153 * mp) + 2) / 5)) + 1
+  mut m = if (mp < 10) == true then (mp + 3) else (mp - 9)
+  mut y = (yoe + (era * 400)) + (if (m <= 2) == true then 1 else 0)
+  "${_ben_fmt_dec (y as i64) 4}-${_ben_fmt_dec (m as i64) 2}-${_ben_fmt_dec (d as i64) 2} ${_ben_fmt_dec ((rem / 3600) as i64) 2}:${_ben_fmt_dec (((rem % 3600) / 60) as i64) 2}"
+
+## Home on the window's host.
+def home -> Option[Path]
+  Some turbine_host.current.home
+
+impl FileDialog
+  ## The dialog and its state. `name`: the file name to start with (Save
+  ## As); `encoding`/`line_ending`: the document's.
+  pub def new save:bool dir:Path name:String project:Option[Path] recent:Array[Path] encoding:Option[(TextEncoding, bool)] line_ending:LineEnding -> (FileDialog, Dialog)
+    mut places: Array[(String, Path)] = []
+    mut local = turbine_host.app_fs.local
+    if let Some(_ifb21) = home
+      mut h = _ifb21
+      places.push ("Home", h)
+      for _for22 in [("Documents", "Documents"), ("Downloads", "Downloads"), ("Desktop", "Desktop"), ("Projects", "src")]
+        mut label = _for22.0
+        mut sub = _for22.1
+        if local and (h.join sub).is_dir
+          places.push (label, h.join sub)
+    if let Some(_ifb23) = project.filter (fn (p:Path) = (not local) or p.is_dir)
+      mut p = _ifb23
+      places.push ("This project", p)
+    places.push ("/ (Root)", Path "/")
+    for r in (recent.take 6).filter (fn (_) = local)
+      if r.is_dir and (not (places.any (fn (_cp0) = _cp0.1 == r)))
+        _opt24 = r.file_name
+        mut name = _opt24 ?? "${r.display}"
+        places.push ("↻ $name", r)
+    mut title = if (save) == true then "Save As" else "Open"
+    mut places_list = ((ui.list "places" (places.map (fn (_cp0) = _cp0.0)) 0).grow_x false).lines 12
+    mut files_list = (((ui.list "files" [] 0).activates.r_header "").chars 62).lines 12
+    mut details = ((((ui.label "").id "details").chars 30).lines 14).grow_x false
+    mut rows = [(ui.input "fname" "File ~n~ame:" name).chars 40, ui.row [((ui.label "${dir.display}").id "path").chars 40, ui.button "up" "~U~p" false, ui.button "newdir" "New Fol~d~er" false], (ui.row [ui.group "~P~laces" places_list, ui.group "~F~iles" files_list, ui.group "Details" details]).grow_y true, ui.row [ui.combo "type" "Files of ~t~ype:" (TYPES.map (fn (_cp0) = "${_cp0.0}")) 0, ui.check "hidden" "~H~idden files" false]]
+    if (save and true)
+      _call30 = encoding.and_then fn (_cp0)
+        mut e = _cp0.0
+        mut bom = _cp0.1
+        mut all = encodings
+        _call27 = all.position fn (_cp0)
+          mut l = _cp0.1
+          mut b = _cp0.2
+          _ca25 = do
+            mut label: String = l
+            (TextEncoding.for_label label) == (Some e)
+          _ca25 and (b == bom)
+        _call27.or_else fn ()
+          all.position fn (_cp0)
+            mut l = _cp0.1
+            _ca28 = do
+              mut label: String = l
+              (TextEncoding.for_label label) == (Some e)
+            _ca28
+      mut enc = _call30 ?? 0
+      mut le = (LINE_ENDINGS.position (fn (_cp0) = _cp0.1 == line_ending)) ?? 0
+      rows.push (ui.row [ui.combo "encoding" "~E~ncoding:" (encodings.map (fn (_cp0) = _cp0.0)) enc, ui.combo "eol" "~L~ine endings:" (LINE_ENDINGS.map (fn (_cp0) = "${_cp0.0}")) le])
+    mut d = ((Dialog.new "filedlg" title).body (ui.col rows)).buttons [ui.button "ok" (if (save) == true then "~S~ave" else "~O~pen") true, ui.button "cancel" "Cancel" false]
+    d.focus_id "fname"
+    mut d = ((((d.tip "up" "The folder this one is in (Backspace in an empty name does it too)").tip "newdir" "Make a folder here: named as typed in the name field, else \"New Folder\"").tip "places" "Folders to jump to: home, the project, recent ones").tip "hidden" "List files whose names start with a dot").tip "type" "Only files of a kind"
+    mut f = FileDialog { save: save, folder: false, add_to_workspace: false, dir: dir, entries: [], shown: [], places: places, width: 62, listing: None, details: None, details_for: None }
+    f.read_dir
+    f.refresh d
+    (f, d)
+
+  ## Read the folder (and git's view of it) in the background; `poll`
+  ## takes it.
+  def read_dir inout self -> ()
+    _ch31 = make_chan[(Path, Array[Entry])] 0
+    tx = _ch31
+    rx = _ch31
+    dir = self.dir
+    _sp32 = fn ()
+      mut entries = list_dir dir
+      _ = tx.send (dir, entries)
+      ()
+    spawn _sp32
+    self.entries.clear
+    self.listing = Some rx
+
+  ## Each tick while the dialog is open: a folder read, a file's details.
+  ## True when the dialog changed.
+  pub def poll inout self inout d:Dialog -> bool
+    mut changed = false
+    if let Some(_ifb33) = self.listing
+      mut rx = _ifb33
+      _trv34 = rx.try_recv
+      _ifl35 = if (_trv34.is_some) == true then Ok (_trv34.unwrap) else Err "empty"
+      if (_ifl35.is_ok)
+        mut dir = ((_ifl35.unwrap)).0
+        mut entries = ((_ifl35.unwrap)).1
+        self.listing = None
+        if dir == self.dir
+          self.entries = entries
+          self.refresh d
+          self.show_details d
+          changed = true
+    if let Some(_ifb36) = self.details
+      mut rx = _ifb36
+      _trv37 = rx.try_recv
+      _ifl38 = if (_trv37.is_some) == true then Ok (_trv37.unwrap) else Err "empty"
+      if (_ifl38.is_ok)
+        mut p = ((_ifl38.unwrap)).0
+        mut text = ((_ifl38.unwrap)).1
+        self.details = None
+        if self.details_for == (Some p)
+          d.set_label "details" text
+          changed = true
+    changed
+
+  ## Still reading something.
+  pub def busy self -> bool
+    self.listing.is_some or self.details.is_some
+
+  ## The selected row's details, read in the background.
+  pub def show_details inout self inout d:Dialog -> ()
+    _mv42 = do
+      _ms39 = self.selected d
+      mut _mf40 = false
+      mut _mres41: Option[Path] = None
+      if not _mf40
+        if ((_ms39.is_some) and ((_ms39.unwrap).is_some))
+          mut p = (((_ms39.unwrap).unwrap)).0
+          _mf40 = true
+          _mres41 = Some (p)
+      if not _mf40
+        if ((_ms39.is_some) and ((_ms39.unwrap).is_none))
+          _mf40 = true
+          _mres41 = Some (self.dir)
+      if not _mf40
+        if (_ms39.is_none)
+          _mf40 = true
+          d.set_label "details" ""
+          self.details_for = None
+          return ()
+          _mres41 = Some ()
+      _mres41.unwrap
+    p = _mv42
+    if self.details_for == (Some p)
+      return ()
+    self.details_for = Some p
+    git = (self.entries.find (fn (e:Entry) = (self.dir.join e.name) == p)).map_or " " (fn (e) = e.git)
+    _ch43 = make_chan[(Path, String)] 0
+    tx = _ch43
+    rx = _ch43
+    _sp44 = fn ()
+      mut text = details_of p git
+      _ = tx.send (p, text)
+      ()
+    spawn _sp44
+    self.details = Some rx
+
+  ## New Folder: named as typed (else "New Folder", "New Folder 2"…).
+  pub def new_folder inout self inout d:Dialog -> Result[String, String]
+    mut typed = ((d.value "fname") ?? "").trim
+    _ifv50 = do
+      mut _sc47 = ((not typed.is_empty) and (not (typed.contains "/")))
+      if _sc47
+        _ca46 = do
+          mut n: String = typed
+          self.entries.any (fn (e:Entry) = e.name == n)
+        _sc47 = (not _ca46)
+      if (_sc47 and true)
+        typed
+      else
+        _call49 = ((1..100).map (fn (n) = if (n == 1) == true then "New Folder" else "New Folder $n")).find fn (n)
+          _ca48 = do
+            mut n: String = n
+            self.entries.any (fn (e:Entry) = e.name == n)
+          not _ca48
+        _call49 ?? "New Folder"
+    mut name = _ifv50
+    ((turbine_host.app_fs.create_dir (self.dir.join name)))?
+    d.set_value "fname" ""
+    self.read_dir
+    self.refresh d
+    Ok name
+
+  ## Rebuild the files list from the folder, filter, hidden files and (to
+  ## open) what's typed.
+  pub def refresh inout self inout d:Dialog -> ()
+    mut hidden = d.checked "hidden"
+    mut types = ((TYPES.get ((d.selected_index "type") ?? 0)).map (fn (_cp0) = _cp0.1)) ?? []
+    mut typed = (d.value "fname") ?? ""
+    mut filter = if (self.save or (typed.contains "/")) == true then "" else typed.to_lower
+    mut shown: Array[Option[i64]] = []
+    if (Some (self.dir.parent)).is_some
+      shown.push None
+    for _for51 in self.entries.enumerate
+      mut i = _for51.0
+      mut e = _for51.1
+      if (not hidden) and (e.name.starts_with ".")
+        continue
+      if self.folder and (not e.dir)
+        continue
+      if (not e.dir) and (not types.is_empty)
+        _pext52 = (Path e.name).extension
+        mut ext = ((if (_pext52.is_empty) == true then None else Some _pext52).map (fn (x:String) = x.to_lower)) ?? ""
+        if not (types.contains ext)
+          continue
+      if (not filter.is_empty) and (not (e.name.to_lower.contains filter))
+        continue
+      shown.push (Some i)
+    _mx53 = self.width - 2
+    _mx54 = 8
+    mut text_w = trunc_i64 (if (_mx53 > _mx54) == true then _mx53 else _mx54)
+    mut show_date = text_w >= ((((14 + 1) + 9) + 2) + 16)
+    mut show_size = text_w >= ((14 + 1) + 9)
+    _ifv55 = do
+      if (show_date and true)
+        ((1 + 9) + 2) + 16
+      elif (show_size and true)
+        1 + 9
+      else
+        0
+    mut name_w = text_w - _ifv55
+    _call66 = shown.map fn (s:Option[i64])
+      match s
+        None -> "../"
+        Some(i) ->
+          mut i = i
+          mut e = self.entries[i]
+          mut name = if (e.dir) == true then "${e.name}/" else e.name
+          if (turbine_text.unicode.str_width name) > name_w
+            while (turbine_text.unicode.str_width name) > (name_w - 1)
+              name.pop
+            name += "…"
+          _ss56 = turbine_text.unicode.str_width name
+          mut pad = if (name_w > _ss56) == true then (name_w - _ss56) else 0
+          _ifv58 = do
+            if e.dir
+              "<DIR>"
+            else
+              _fmt57 = if (e.git != " ") == true then "${e.git} " else ""
+              "$_fmt57${human_size e.size}"
+          mut size = _ifv58
+          mut pad = " ".string.repeat pad
+          _mv65 = do
+            _ms59 = (show_size, show_date)
+            mut _mf60 = false
+            mut _mres61: Option[String] = None
+            if not _mf60
+              if ((_ms59.1 == true))
+                _mf60 = true
+                _fmt62 = _ben_fmt_pad "$size" 9 " " 1
+                _fmt63 = (e.modified.map date) ?? ""
+                _mres61 = Some ("$name$pad $_fmt62  $_fmt63")
+            if not _mf60
+              if ((_ms59.0 == true) and (_ms59.1 == false))
+                _mf60 = true
+                _fmt64 = _ben_fmt_pad "$size" 9 " " 1
+                _mres61 = Some ("$name$pad $_fmt64")
+            if not _mf60
+              _mf60 = true
+              _mres61 = Some (name)
+            _mres61.unwrap
+          _mv65
+    mut rows: Array[String] = _call66
+    _ifv67 = do
+      if filter.is_empty
+        0
+      else
+        (shown.position (fn (s) = s.is_some)) ?? 0
+    mut sel = _ifv67
+    mut rows = if (self.listing.is_some and self.entries.is_empty) == true then ["Reading…"] else rows
+    _call69 = shown.map fn (s:Option[i64])
+      match s
+        None ->
+          _fmt68 = ((Some (self.dir.parent)).map (fn (p) = "${p.display}")) ?? ""
+          "Up to $_fmt68"
+        Some(i) ->
+          mut i = i
+          entry_tip self.dir self.entries[i]
+    mut tips: Array[String] = _call69
+    d.row_tips.insert "files" tips
+    d.set_items "files" rows sel
+    _ifl70 = d.controls.find (fn (p) = p.control.id == (Some "files"))
+    mut _ifm71 = false
+    if not _ifm71
+      match _ifl70
+        Some(_vp72) ->
+          _ifm71 = true
+          _mv80 = do
+            _ms73 = (show_size, show_date)
+            mut _mf74 = false
+            mut _mres75: Option[String] = None
+            if not _mf74
+              if ((_ms73.1 == true))
+                _mf74 = true
+                _fmt76 = _ben_fmt_pad "${"Name"}" (name_w as i64) " " -1
+                _fmt77 = _ben_fmt_pad "${"Size"}" 9 " " 1
+                _mres75 = Some ("$_fmt76 $_fmt77  Modified")
+            if not _mf74
+              if ((_ms73.0 == true) and (_ms73.1 == false))
+                _mf74 = true
+                _fmt78 = _ben_fmt_pad "${"Name"}" (name_w as i64) " " -1
+                _fmt79 = _ben_fmt_pad "${"Size"}" 9 " " 1
+                _mres75 = Some ("$_fmt78 $_fmt79")
+            if not _mf74
+              _mf74 = true
+              _mres75 = Some ("Name")
+            _mres75.unwrap
+          r_header = Some _mv80
+        _ -> ()
+    d.set_label "path" "${self.dir.display}"
+    self.shown = shown
+
+  def list_width self d:Dialog -> i32
+    ((d.controls.position (fn (p) = p.control.id == (Some "files"))).map (fn (i) = (d.content_rect i).w)) ?? 36
+
+  ## After a layout: lay the rows out again if the list changed width.
+  pub def fit inout self inout d:Dialog -> ()
+    mut w = self.list_width d
+    if w != self.width
+      self.width = w
+      mut sel = (d.selected_index "files") ?? 0
+      self.refresh d
+      _ifl81 = d.controls.find (fn (p) = p.control.id == (Some "files"))
+      mut _ifm82 = false
+      if not _ifm82
+        match _ifl81
+          Some(_vp83) ->
+            _ifm82 = true
+            _ss84 = self.shown.length
+            _ss85 = 1
+            _mn86 = if (_ss84 > _ss85) == true then (_ss84 - _ss85) else 0
+            selected = if (sel < _mn86) == true then sel else _mn86
+          _ -> ()
+
+  pub def go inout self dir:Path inout d:Dialog -> ()
+    self.dir = if (turbine_host.app_fs.local) == true then ((fs.canonicalize dir) ?? dir) else dir
+    self.read_dir
+    if not self.save
+      d.set_value "fname" ""
+    self.refresh d
+
+  pub def up inout self inout d:Dialog -> ()
+    if let Some(_ifb87) = (Some (self.dir.parent)).map Path.to_path_buf
+      mut p = _ifb87
+      self.go p d
+
+  ## The selected row: None for "..", Some((path, is_dir)) otherwise.
+  pub def selected self d:Dialog -> Option[Option[(Path, bool)]]
+    mut i = (d.selected_index "files")?
+    mut s = (self.shown.get i)?
+    Some (s.map (fn (j) = (self.dir.join self.entries[j].name, self.entries[j].dir)))
+
+  ## What OK should do: a folder to enter, or a file chosen.
+  ## Open Folder: the same dialog listing only folders.
+  pub def folder dir:Path project:Option[Path] recent:Array[Path] -> (FileDialog, Dialog)
+    mut (f, d) = FileDialog.new false dir "" project recent None LineEnding.Lf
+    f.folder = true
+    d.title = "Open Folder"
+    d.set_caption "ok" "~S~elect Folder"
+    d.set_caption "fname" "~F~older:"
+    f.refresh d
+    (f, d)
+
+  pub def target self d:Dialog -> Option[Path]
+    mut typed = (d.value "fname") ?? ""
+    mut typed = typed.trim
+    if self.folder
+      _ifv92 = do
+        if typed.is_empty
+          self.dir
+        else
+          _sp88 = typed
+          _pfx89 = "~/"
+          _ifl90 = if (_sp88.starts_with _pfx89) == true then Some _sp88[_pfx89.length:] else None
+          if (_ifl90.is_some)
+            mut rest = (_ifl90.unwrap)
+            _opt91 = home.map (fn (h:Path) = h.join rest)
+            _opt91 ?? (Path typed)
+          elif (Path typed).str.starts_with "/"
+            Path typed
+          else
+            self.dir.join typed
+      return Some _ifv92
+    if typed.is_empty
+      _mv96 = do
+        _ms93 = (self.selected d)?
+        mut _mf94 = false
+        mut _mres95: Option[Option[Path]] = None
+        if not _mf94
+          if (_ms93.is_none)
+            _mf94 = true
+            _mres95 = Some ((Some (self.dir.parent)).map Path.to_path_buf)
+        if not _mf94
+          if (_ms93.is_some)
+            mut p = ((_ms93.unwrap)).0
+            _mf94 = true
+            _mres95 = Some (Some p)
+        _mres95.unwrap
+      return _mv96
+    _ifv101 = do
+      _sp97 = typed
+      _pfx98 = "~/"
+      _ifl99 = if (_sp97.starts_with _pfx98) == true then Some _sp97[_pfx98.length:] else None
+      if (_ifl99.is_some)
+        mut rest = (_ifl99.unwrap)
+        _opt100 = home.map (fn (h:Path) = h.join rest)
+        _opt100 ?? (Path typed)
+      elif (Path typed).str.starts_with "/"
+        Path typed
+      else
+        self.dir.join typed
+    mut p = _ifv101
+    mut _sc103 = (not self.save)
+    if _sc103
+      _ifv102 = do
+        if turbine_host.app_fs.local
+          p.exists
+        else
+          self.entries.any (fn (e:Entry) = (self.dir.join e.name) == p)
+      _sc103 = (not _ifv102)
+    if (_sc103 and true)
+      _ifl104 = self.selected d
+      if ((_ifl104.is_some) and ((_ifl104.unwrap).is_some))
+        mut sel = (((_ifl104.unwrap).unwrap)).0
+        return Some sel
+    Some p
+
+  ## The encoding and line endings chosen (Save As).
+  pub def format self d:Dialog -> Option[(TextEncoding, bool, LineEnding)]
+    mut (_, label, bom) = (encodings.get ((d.selected_index "encoding")?))?
+    mut enc = (TextEncoding.for_label label) ?? TextEncoding.Utf8
+    mut (_, le) = (LINE_ENDINGS.get ((d.selected_index "eol")?))?
+    Some (enc, bom, le)
+
+
+## The background reads done.
+def wait inout f:FileDialog inout d:Dialog -> ()
+  mut t = os_monotonic_ms ()
+  while f.busy and (((os_monotonic_ms ()) - t) < (10 * 1000))
+    f.poll d
+    sync.sleep_ms 5
+  f.poll d
+

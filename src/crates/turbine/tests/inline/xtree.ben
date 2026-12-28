@@ -1,0 +1,148 @@
+## Auto-ported from xtree.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import fs
+import env
+import path
+import libc
+import sync
+import datetime
+import process
+import turbine_host.app_fs
+import turbine_host
+import views
+import turbine_syntax
+import turbine_ui.frame
+import turbine_ui.theme
+import filetypes
+import turbine_ui
+import turbine_ui.event
+from turbine_text.unicode import str_width
+from turbine_ui.event import Button
+from turbine_ui.event import Key
+from turbine_ui.event import KeyEvent
+from turbine_ui.event import MouseEvent
+from turbine_ui.event import MouseKind
+from turbine_ui.theme import Style
+from turbine_ui.theme import vga
+from turbine_ui import Canvas
+from turbine_ui import Point
+from turbine_ui import Rect
+from turbine_ui.event import Mods
+import turbine.xtree
+
+@test
+def test_commands_click_and_tell_what_they_do -> ()
+  mut dir = env.temp_dir.join "turbine-xtclick-${process.id}"
+  (fs.mkdir_p (dir.join "sub")).unwrap
+  (fs.write_text (dir.join "a.txt") "hello").unwrap
+  (fs.write_text (dir.join "sub/b.rs") "fn b() {}").unwrap
+  mut x = XTree.new dir
+  wait x
+  mut surf = turbine_ui.Surface.new 120 40
+  _ca251 = do
+    mut x: XTree = x
+    mut surf: turbine_ui.Surface = surf
+    x.draw surf.canvas (Rect.new 0 0 120 40) true
+  _ca251
+  mut g = ((x.cmd_rects.find (fn (c:(Rect, KeyEvent, String)) = c.2.contains "every file of every")).map (fn (c:(Rect, KeyEvent, String)) = c.0)).unwrap
+  x.mouse (MouseEvent { kind: MouseKind.Down Button.Left, pos: Point.new g.x g.y, mods: turbine_ui.event.Mods.NONE })
+  assert_eq x.show Show.Global
+  wait x
+  assert_eq x.files.length 2
+  _ca252 = do
+    mut x: XTree = x
+    mut surf: turbine_ui.Surface = surf
+    x.draw surf.canvas (Rect.new 0 0 120 40) true
+  _ca252
+  mut t = ((x.cmd_rects.find (fn (c:(Rect, KeyEvent, String)) = c.2.starts_with "Copy")).map (fn (c:(Rect, KeyEvent, String)) = c.0)).unwrap
+  assert ((x.tip_at (Point.new t.x t.y)).unwrap.1.starts_with "Copy")
+  mut s = (x.stat_rects.find (fn (c:(Rect, String)) = (c.1.ends_with "bytes") and (c.1.starts_with "14"))).map (fn (c:(Rect, String)) = c.0)
+  assert s.is_some
+  assert (not (surf.to_text.contains "bytes"))
+  (fs.remove_dir_all dir).unwrap
+
+test "commands_click_and_tell_what_they_do"
+  test_commands_click_and_tell_what_they_do
+
+@test
+def test_tree_files_tags_and_commands -> ()
+  mut dir = env.temp_dir.join "turbine-xtree-${process.id}"
+  fs.remove_dir_all dir
+  (fs.mkdir_p (dir.join "src/deep")).unwrap
+  (fs.mkdir_p (dir.join "docs")).unwrap
+  (fs.write_text (dir.join "a.rs") "a").unwrap
+  (fs.write_text (dir.join "b.rs") "bb").unwrap
+  (fs.write_text (dir.join "c.txt") "ccc").unwrap
+  mut x = XTree.new dir
+  wait x
+  mut names: Array[String] = x.tree.map (fn (t:(Path, i64, bool)) = t.0.file_name.unwrap)
+  assert_eq names[1:] ["docs", "src"]
+  assert_eq x.files.length 3
+  key x (Key.Char "f")
+  for _ in 0..3
+    key x Key.Backspace
+  for c in _ben_utf8_chars "*.rs"
+    key x (Key.Char c)
+  key x Key.Enter
+  assert_eq x.files.length 2
+  key x Key.Enter
+  key x (Key.Char "t")
+  key x (Key.Char "t")
+  assert_eq x.tagged.length 2
+  key x (Key.Char "c")
+  _ifl253 = x.ask
+  if (_ifl253.is_some)
+    mut t = ((_ifl253.unwrap)).1
+    _ts254 = (dir.join "docs").display
+    t = "$_ts254"
+  key x Key.Enter
+  mut t = os_monotonic_ms ()
+  while not (dir.join "docs/b.rs").exists
+    x.poll
+    assert ((((os_monotonic_ms ()) - t) / 1000) < 5)
+    sync.sleep_ms 5
+  assert (dir.join "docs/a.rs").exists
+  key x Key.Home
+  key x (Key.Char "r")
+  _ifl255 = x.ask
+  if (_ifl255.is_some)
+    mut t = ((_ifl255.unwrap)).1
+    t = "z.rs"
+  key x Key.Enter
+  assert ((dir.join "z.rs").exists and (not (dir.join "a.rs").exists))
+  wait x
+  key x Key.Home
+  _ms256 = key x (Key.Char "e")
+  mut _mr257: Option[bool] = Some false
+  mut _mm258 = false
+  if not _mm258
+    match _ms256
+      Out.Edit(p) ->
+        if (p.ends_with "b.rs")
+          _mm258 = true
+          _mr257 = Some (true)
+      _ -> ()
+  assert (_mr257 ?? false)
+  key x Key.Esc
+  key x (Key.Char "*")
+  wait x
+  assert (x.tree.any (fn (t:(Path, i64, bool)) = t.0.ends_with "src/deep"))
+  key x Key.Home
+  key x (Key.Char "m")
+  for c in _ben_utf8_chars "new"
+    key x (Key.Char c)
+  key x Key.Enter
+  wait x
+  assert (x.tree.any (fn (t:(Path, i64, bool)) = t.0.ends_with "new"))
+  assert_eq (key x Key.Esc) Out.Close
+  mut surf = turbine_ui.Surface.new 80 25
+  x.draw surf.canvas (Rect.new 0 0 80 25) true
+  mut t = surf.to_text
+  assert (((t.contains "Path: ") and (t.contains "DIRECTORY Stats")) and (t.contains "COMMANDS"))
+  (fs.remove_dir_all dir).unwrap
+  assert (((matches "*.rs" "a.RS") and (not (matches "*.rs" "a.txt"))) and (matches "*.*" "x"))
+  assert_eq (commas 262111744) "262,111,744"
+
+test "tree_files_tags_and_commands"
+  test_tree_files_tags_and_commands
+

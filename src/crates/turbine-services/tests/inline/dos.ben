@@ -1,0 +1,188 @@
+## Auto-ported from dos.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import json
+import fs
+import env
+import path
+import sync
+import process
+import log
+import rpc
+import build
+from build import sh_quote
+from build import ProblemParser
+import turbine_services.dos
+
+@test
+def test_clangd_reads_cpp_as_its_build_does -> ()
+  mut dir = env.temp_dir.join "turbine-dosclangd-${process.id}"
+  (fs.mkdir_p dir).unwrap
+  (fs.write_text (dir.join "dmain.cpp") "#include <dpmi.h>\nint main(){}").unwrap
+  (fs.write_text (dir.join "old.c") "#include <dpmi.h>\nint main(){}").unwrap
+  (fs.write_text (dir.join "Makefile") "CXXFLAGS = -std=gnu++20 -Wall\nall:\n\tg++ \$(CXXFLAGS)\n").unwrap
+  (clangd dir ["clangd"]).unwrap
+  mut db: json.Json = (json.try_parse (fs.read_text ((cache.join "clangd-${_fnv1a_hex dir.display}").join "compile_commands.in.json").raw).unwrap).unwrap
+  _ca63 = do
+    mut name: String = "dmain.cpp"
+    (db.as_array.unwrap.find (fn (e:json.Json) = e["file"].as_str.unwrap.ends_with name)).unwrap["arguments"].as_array.unwrap.map (fn (a:json.Json) = a.as_str.unwrap)
+  mut cpp = _ca63
+  assert ((cpp.contains "-std=gnu++20") and (cpp.any (fn (a:String) = a.ends_with "include/c++")))
+  _ca64 = do
+    mut name: String = "old.c"
+    (db.as_array.unwrap.find (fn (e:json.Json) = e["file"].as_str.unwrap.ends_with name)).unwrap["arguments"].as_array.unwrap.map (fn (a:json.Json) = a.as_str.unwrap)
+  assert (not (_ca64.any (fn (a:String) = a.starts_with "-std=")))
+  fs.remove_dir_all dir
+
+test "clangd_reads_cpp_as_its_build_does"
+  test_clangd_reads_cpp_as_its_build_does
+
+@test
+def test_turbo_cpp_makes_with_borlands_make -> ()
+  mut dir = env.temp_dir.join "turbine-turbomake-${process.id}"
+  (fs.mkdir_p (dir.join ".turbine")).unwrap
+  (fs.mkdir_p (dir.join "tc/BIN")).unwrap
+  _ts65 = Dict { "toolchain": "turbo", "turbo_dir": dir.join "tc" }
+  (fs.write_text (dir.join ".turbine/dos.json") "$_ts65").unwrap
+  mut file = dir.join "game.cpp"
+  (fs.write_text file "int main(){return 0;}").unwrap
+  mut b = build_command Toolchain.Turbo file dir false
+  _ca66 = do
+    mut b: String = b
+    (fs.read_text (_ben_trim_end_matches (_ben_trim_start_matches (((b.split "-conf ").nth 1).unwrap.split " ").next.unwrap "'") "'")).unwrap
+  mut _sc68 = (_ca66.contains "TCC.EXE")
+  if _sc68
+    _ca67 = do
+      mut b: String = b
+      (fs.read_text (_ben_trim_end_matches (_ben_trim_start_matches (((b.split "-conf ").nth 1).unwrap.split " ").next.unwrap "'") "'")).unwrap
+    _sc68 = (not (_ca67.contains "MAKE.EXE"))
+  assert _sc68
+  (fs.write_text (dir.join "MAKEFILE") "game.exe: game.cpp\n  tcc game.cpp\n").unwrap
+  mut b = build_command Toolchain.Turbo file dir false
+  _ca69 = do
+    mut b: String = b
+    (fs.read_text (_ben_trim_end_matches (_ben_trim_start_matches (((b.split "-conf ").nth 1).unwrap.split " ").next.unwrap "'") "'")).unwrap
+  assert (_ca69.contains "T:\\BIN\\MAKE.EXE -fMAKEFILE > BUILD.LOG")
+  (fs.remove_file (dir.join "MAKEFILE")).unwrap
+  (fs.write_text (dir.join "tc/BIN/bcc.exe") "MZ").unwrap
+  mut b = build_command Toolchain.Turbo file dir false
+  _ca70 = do
+    mut b: String = b
+    (fs.read_text (_ben_trim_end_matches (_ben_trim_start_matches (((b.split "-conf ").nth 1).unwrap.split " ").next.unwrap "'") "'")).unwrap
+  assert (_ca70.contains "T:\\BIN\\BCC.EXE -v")
+  fs.remove_dir_all dir
+
+test "turbo_cpp_makes_with_borlands_make"
+  test_turbo_cpp_makes_with_borlands_make
+
+@test
+def test_a_makefile_is_made_and_cpp_is_gnu23 -> ()
+  mut dir = env.temp_dir.join "turbine-dosmake-${process.id}"
+  (fs.mkdir_p (dir.join "src")).unwrap
+  mut file = dir.join "src/game.cpp"
+  (fs.write_text file "int main(){}").unwrap
+  mut b = build_command Toolchain.Djgpp file dir false
+  assert ((b.contains "-std=gnu++23") and (not (b.contains " make")))
+  (fs.write_text (dir.join "src/Makefile") "all:\n\ttrue\n").unwrap
+  mut b = build_command Toolchain.Djgpp file dir false
+  assert (((b.contains "&& PATH=\"\$D/bin:\$PATH\" make") and (b.contains "src")) and (b.contains "CWSDPMI.EXE"))
+  mut d = build_command Toolchain.Djgpp file dir true
+  assert ((((d.contains "msdosdjgpp-gcc\" -g -O0") and (d.contains "-c ")) and (d.contains "turbdbg.o")) and (d.contains "msdosdjgpp-g++\" -std=gnu++23"))
+  (fs.write_text (dir.join "src/game.exe") "MZ").unwrap
+  assert_eq (exe file) (dir.join "src/game.exe")
+  fs.remove_dir_all dir
+
+test "a_makefile_is_made_and_cpp_is_gnu23"
+  test_a_makefile_is_made_and_cpp_is_gnu23
+
+@test
+def test_detects_dos_programs_and_their_compilers -> ()
+  assert_eq (detect "#include <dpmi.h>\nint main(){}") (Some Toolchain.Djgpp)
+  assert_eq (detect "#include <conio.h>\nint main(){}") (Some Toolchain.Djgpp)
+  assert_eq (detect "#include <i86.h>\nint main(){}") (Some Toolchain.Watcom32)
+  assert_eq (detect "#include <i86.h>\nchar far *v = MK_FP(0xa000, 0);") (Some Toolchain.Watcom16)
+  assert_eq (detect "#include <graphics.h>\nint main(){}") (Some Toolchain.Turbo)
+  assert_eq (detect "#include <stdio.h>\nint main(){}") None
+  mut b = build_command Toolchain.Djgpp (Path "/p/game.c") (Path "/p") true
+  assert (((((b.contains "i586-pc-msdosdjgpp-gcc") and (b.contains "-g -O0")) and (b.contains "turbdbg.c")) and (b.contains "turbdbg.o")) and (b.contains "CWSDPMI.EXE"))
+  mut c = dosbox_conf (Path "/p") ["GAME.EXE"] (Some 5123) true
+  mut t = (fs.read_text c).unwrap
+  assert ((((t.contains "core = normal\n[serial]") and (t.contains "serial1 = nullmodem port:5123")) and (t.contains "mount c \"/p\"")) and (t.contains "GAME.EXE\nexit"))
+
+test "detects_dos_programs_and_their_compilers"
+  test_detects_dos_programs_and_their_compilers
+
+@test
+def test_live_watcom -> ()
+  mut dir = env.temp_dir.join "turbine-watcom-${process.id}"
+  fs.remove_dir_all dir
+  (fs.mkdir_p dir).unwrap
+  mut src = "#include <stdio.h>\n#include <i86.h>\nint main(void) {\n    int total = 0, i;\n    for (i = 0; i < 3; i++) total += i;\n    printf(\"total %d\\n\", total);\n    return 0;\n}\n"
+  for _for71 in [(Toolchain.Watcom32, "w32.c"), (Toolchain.Watcom16, "w16.c")]
+    mut tc = _for71.0
+    mut name = _for71.1
+    mut file = dir.join name
+    (fs.write_text file src).unwrap
+    mut b = build_command tc file dir false
+    mut out = ((((process.Command.new "sh").arg "-c").arg b).current_dir dir).output.unwrap
+    mut log = "${out.stdout}${out.stderr}"
+    assert (out.status.success and (exe file).exists)
+    if tc == Toolchain.Watcom32
+      assert (dir.join "DOS4GW.EXE").exists
+    mut prog = (exe file).file_name.unwrap.to_upper
+    mut conf = dosbox_conf dir ["$prog > OUT.TXT"] None true
+    fs.remove_file (dir.join "OUT.TXT")
+    _fmt72 = sh_quote "${conf.display}"
+    on_private_display "$dosbox -silent -exit -conf $_fmt72" dir
+    mut said = (fs.read_text (dir.join "OUT.TXT")) ?? ""
+    assert (said.contains "total 3")
+    (fs.write_text file "int main(void) { return x; }\n").unwrap
+    mut c = (check_command tc file).unwrap
+    mut out = ((((process.Command.new "sh").arg "-c").arg c).current_dir dir).output.unwrap
+    mut log = "${out.stdout}${out.stderr}"
+    mut p = ProblemParser.new dir
+    mut found = (str_lines log).filter_map (fn (l:String) = p.line l)
+    assert ((not out.status.success) and (found.any (fn (f) = (f.line == 0) and (f.severity == 1))))
+  fs.remove_dir_all dir
+
+test "live_watcom"
+  test_live_watcom
+
+@test
+def test_live_turbo -> ()
+  mut tc = (env.var "TURBINE_TURBO_DIR").expect "TURBINE_TURBO_DIR: a Turbo C++ folder"
+  mut dir = env.temp_dir.join "turbine-turbo-${process.id}"
+  fs.remove_dir_all dir
+  (fs.mkdir_p (dir.join ".turbine")).unwrap
+  _ts73 = Dict { "toolchain": "turbo", "turbo_dir": tc }
+  (fs.write_text (dir.join ".turbine/dos.json") "$_ts73").unwrap
+  (fs.write_text (dir.join "hello.c") "#include <stdio.h>\nint main(void) {\n    int total = 0, i;\n    for (i = 0; i < 3; i++) total += i;\n    printf(\"total %d\\n\", total);\n    return 0;\n}\n").unwrap
+  mut file = dir.join "hello.c"
+  assert_eq (toolchain file dir) (Some Toolchain.Turbo)
+  mut b = build_command Toolchain.Turbo file dir false
+  mut out = on_private_display b dir
+  mut log = "${out.stdout}${out.stderr}"
+  assert out.status.success
+  assert (exe file).exists
+  mut conf = dosbox_conf dir ["HELLO.EXE > OUT.TXT"] None true
+  _fmt74 = sh_quote "${conf.display}"
+  on_private_display "$dosbox -silent -exit -conf $_fmt74" dir
+  mut said = (fs.read_text (dir.join "OUT.TXT")) ?? ""
+  assert (said.contains "total 3")
+  (fs.write_text file "int main(void) { return x; }\n").unwrap
+  mut out = on_private_display b dir
+  mut log = out.stdout
+  assert ((not out.status.success) and (log.contains "Undefined symbol 'x'"))
+  fs.remove_dir_all dir
+
+test "live_turbo"
+  test_live_turbo
+
+@test
+def test_the_orphan_scan_reads_proc -> ()
+  mut found = orphan_debuggers
+  eprint "orphan debug DOSBox-X windows: $found"
+  assert (established_ports.length < 65536)
+
+test "the_orphan_scan_reads_proc"
+  test_the_orphan_scan_reads_proc
+

@@ -1,0 +1,178 @@
+## Real RFC 6455 WebSocket server support for Turbine web mode (`turbine serve`).
+import net
+import crypto
+import encoding
+import libc
+import ffi
+
+pub enum Message
+  Text(String)
+  Binary(Array[u8])
+  Ping(Array[u8])
+  Pong(Array[u8])
+  Close(Option[String])
+
+impl Message
+  pub def text s:String -> Message = Message.Text s
+  pub def binary b:Array[u8] -> Message = Message.Binary b
+
+pub enum Error
+  WouldBlock
+  Closed
+  Protocol(String)
+
+pub struct WebSocket
+  stream: net.TcpStream
+
+def _ws_accept_key client_key:String -> String
+  magic = "${client_key.trim}258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+  sha1_raw = crypto.sha1_bytes (libc.string_to_bytes magic)
+  encoding.base64_encode (libc.bytes_to_string sha1_raw)
+
+def _read_exact stream:net.TcpStream n:i64 -> Result[Array[u8], Error]
+  mut out: Array[u8] = []
+  while out.length < n
+    mut chunk: Array[u8] = []
+    mut want = n - out.length
+    mut i: i64 = 0
+    while i < want
+      chunk.push 0
+      i += 1
+    r = stream.read chunk
+    match r
+      Ok(got) ->
+        if got == 0
+          return Err Error.Closed
+        mut k: i64 = 0
+        while k < got
+          out.push chunk[k]
+          k += 1
+      Err(e) ->
+        if (e.contains "WouldBlock") or (e.contains "TimedOut") or (e.contains "EAGAIN") or (e.contains "timeout") or (e.contains "timed out") or (e.contains "11")
+          if out.is_empty
+            return Err Error.WouldBlock
+        else
+          return Err (Error.Protocol e)
+  Ok out
+
+def _read_http_head stream:net.TcpStream -> Result[String, String]
+  mut raw = ""
+  while not (raw.contains "\r\n\r\n")
+    mut buf: Array[u8] = []
+    mut i: i64 = 0
+    while i < 4096
+      buf.push 0
+      i += 1
+    got = (stream.read buf)?
+    if got <= 0
+      return Err "eof during websocket handshake"
+    mut k: i64 = 0
+    while k < got
+      raw += str_from_byte (buf[k] as i64)
+      k += 1
+    if raw.length > 65536
+      return Err "websocket handshake too large"
+  Ok raw
+
+pub def accept stream:net.TcpStream -> Result[WebSocket, String]
+  head = (_read_http_head stream)?
+  mut ws_key = ""
+  for line in head.split "\r\n"
+    if let Some(colon) = line.find ":"
+      k = line[0:colon].trim
+      v = line[(colon + 1):].trim
+      if k.eq_ignore_ascii_case "sec-websocket-key"
+        ws_key = v
+        break
+  if ws_key.is_empty
+    return Err "missing Sec-WebSocket-Key"
+  accept_key = _ws_accept_key ws_key
+  resp = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $accept_key\r\n\r\n"
+  (stream.write_all resp)?
+  Ok (WebSocket { stream })
+
+impl WebSocket
+  pub def get_ref self -> net.TcpStream = self.stream
+
+  pub def set_nodelay self on:bool -> Result[(), String]
+    unsafe
+      fn_setsockopt = ffi.dlsym 0 "setsockopt"
+      if fn_setsockopt != 0
+        opt = ffi.alloc 4
+        ffi.write_i32 opt 0 (if on then 1 else 0)
+        _ = ffi.call5 fn_setsockopt self.stream.fd 6 1 opt 4
+        ffi.free opt
+    Ok ()
+
+  pub def read_msg inout self -> Result[Message, Error]
+    hdr = (_read_exact self.stream 2)?
+    b0 = hdr[0] as i64
+    b1 = hdr[1] as i64
+    opcode = b0 & 0x0f
+    masked = (b1 & 0x80) != 0
+    mut plen = b1 & 0x7f
+    if plen == 126
+      ext = (_read_exact self.stream 2)?
+      plen = ((ext[0] as i64) << 8) | (ext[1] as i64)
+    elif plen == 127
+      ext = (_read_exact self.stream 8)?
+      mut p64: i64 = 0
+      mut j: i64 = 0
+      while j < 8
+        p64 = (p64 << 8) | (ext[j] as i64)
+        j += 1
+      plen = p64
+    mut mask: Array[i64] = [0, 0, 0, 0]
+    if masked
+      mb = (_read_exact self.stream 4)?
+      mask = [mb[0] as i64, mb[1] as i64, mb[2] as i64, mb[3] as i64]
+    mut payload: Array[u8] = []
+    if plen > 0
+      raw = (_read_exact self.stream plen)?
+      mut i: i64 = 0
+      while i < raw.length
+        v = raw[i] as i64
+        dec = if masked then (v ^ mask[i % 4]) else v
+        payload.push (trunc_u8 dec)
+        i += 1
+    if opcode == 8
+      return Ok (Message.Close None)
+    if opcode == 9
+      _ = self._send_raw 10 payload
+      return Ok (Message.Ping payload)
+    if opcode == 10
+      return Ok (Message.Pong payload)
+    if opcode == 2
+      return Ok (Message.Binary payload)
+    Ok (Message.Text (libc.bytes_to_string payload))
+
+  def _send_raw self opcode:i64 payload:Array[u8] -> Result[(), String]
+    mut frame: Array[u8] = [trunc_u8 (0x80 | (opcode & 0x0f))]
+    n = payload.length
+    if n < 126
+      frame.push (trunc_u8 n)
+    elif n < 65536
+      frame.push 126
+      frame.push (trunc_u8 ((n >> 8) & 255))
+      frame.push (trunc_u8 (n & 255))
+    else
+      frame.push 127
+      mut shift: i64 = 56
+      while shift >= 0
+        frame.push (trunc_u8 ((n >> shift) & 255))
+        shift -= 8
+    for b in payload
+      frame.push b
+    self.stream.write_all (libc.bytes_to_string frame)
+
+  pub def send inout self msg:Message -> Result[(), String]
+    match msg
+      Message.Text(s) -> self._send_raw 1 (libc.string_to_bytes s)
+      Message.Binary(b) -> self._send_raw 2 b
+      Message.Ping(b) -> self._send_raw 9 b
+      Message.Pong(b) -> self._send_raw 10 b
+      Message.Close(_) -> self._send_raw 8 []
+
+  pub def close inout self _code:Option[String] -> ()
+    _ = self._send_raw 8 []
+    self.stream.close

@@ -1,0 +1,514 @@
+## Auto-ported from agent.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import json
+import turbine_ui
+from turbine_ui.event import Button
+from turbine_ui.event import KeyEvent
+from turbine_ui import Point
+from turbine_ui import Key
+from turbine_text.compat import _ben_is_alnum, _ben_utf8_chars
+
+@derive(Debug)
+pub enum Step
+  ## Glide the pointer to a point.
+  MoveTo(Point)
+  ## Glide to a widget found in the automation tree when this step runs
+  ## (menus and dialogs only exist once earlier steps have opened them).
+  MoveToTarget(String)
+  Press(Button)
+  Release(Button)
+  Key(KeyEvent)
+  ## Type one character, waiting the typing interval first.
+  Char(String)
+  Paste(String)
+  Pause(i64)
+  ## Run a command directly (only for things with no UI path).
+  Command(String)
+  ## Hold everything after it until the active window shows this text.
+  WaitText(String, i64)
+  ## Send a reply once everything before it is done.
+  Reply(Channel[json.Json], json.Json)
+
+## How fast the agent types by default (characters a second): quick, but
+## still a stream to watch.
+pub const DEFAULT_CPS: f64 = 240.0
+pub struct Driver
+  queue: Array[Step]
+  ## Where the agent's pointer is (None until it first moves).
+  pointer: Option[Point]
+  glide: Option[Glide]
+  next_at: i64
+  ## Characters per second; 0 = instant.
+  cps: f64
+  ## Pause between pointer actions.
+  beat: i64
+  paused: bool
+  ## Mouse button the agent is holding down (pointer moves become drags).
+  held: Option[Button]
+  ## Waiting for text to appear (the workbench clears it).
+  waiting: Option[(String, i64)]
+  ## Name shown in the status bar while driving.
+  agent_name: String
+
+@derive(Debug)
+struct Glide
+  r_from: Point
+  to: Point
+  start: i64
+  dur: i64
+
+## What the workbench should do for the driver this tick.
+pub enum Output
+  ## Pointer moved; the button held at that moment, if any.
+  Pointer(Point, Option[Button])
+  Press(Point, Button)
+  Release(Point, Button)
+  Key(KeyEvent)
+  Paste(String)
+  Command(String)
+  Resolve(String)
+  Reply(Channel[json.Json], json.Json)
+
+impl Driver
+  pub def new -> Driver
+    Driver { queue: [], pointer: None, glide: None, next_at: os_monotonic_ms (), cps: DEFAULT_CPS, beat: 90, paused: false, held: None, waiting: None, agent_name: "Agent" }
+
+  pub def instant self -> bool
+    self.cps <= 0.0
+
+  pub def busy self -> bool
+    ((not self.queue.is_empty) or self.glide.is_some) or self.waiting.is_some
+
+  pub def cancel inout self -> ()
+    _call2 = (self.queue.drain 0..9223372036854775807).filter fn (s)
+      mut _mm1 = false
+      match s
+        Step.Reply -> _mm1 = true
+        _ -> ()
+      _mm1
+    mut replies: Array[Step] = _call2
+    self.queue.extend replies
+    self.glide = None
+    self.paused = false
+    self.held = None
+    self.waiting = None
+
+  ## Replace the step at the front (used when a target resolves).
+  pub def push_front inout self s:Step -> ()
+    self.queue.insert 0 s
+
+  ## Advance. Returns outputs to apply now, and when to tick next.
+  pub def tick inout self now:i64 -> (Array[Output], Option[i64])
+    mut out = []
+    if self.paused
+      return (out, None)
+    if self.waiting.is_some
+      return (out, Some (now + 16))
+    while true
+      if let Some(_ifb3) = self.glide
+        mut g = _ifb3
+        mut t = if (g.dur.is_zero) == true then 1.0 else ((((trunc_i64 (now - g.start)) as f64) / 1000.0) / (((trunc_i64 g.dur) as f64) / 1000.0))
+        _mn4 = 1.0
+        mut t = if (t < _mn4) == true then t else _mn4
+        _ifv13 = do
+          if (g.r_from.y == 0) and (g.to.y > 0)
+            _cl5 = (t - 0.15) / 0.85
+            _mn6 = t / 0.3
+            _mn7 = 1.0
+            _tv8 = (if (_cl5 < 0.0) == true then 0.0 else (if (_cl5 > 1.0) == true then 1.0 else _cl5), if (_mn6 < _mn7) == true then _mn6 else _mn7)
+            _tv8
+          elif (g.to.y == 0) and (g.r_from.y > 0)
+            _mn9 = t / 0.7
+            _mn10 = 1.0
+            _cl11 = (t - 0.6) / 0.4
+            _tv12 = (if (_mn9 < _mn10) == true then _mn9 else _mn10, if (_cl11 < 0.0) == true then 0.0 else (if (_cl11 > 1.0) == true then 1.0 else _cl11))
+            _tv12
+          else
+            (t, t)
+        mut (tx, ty) = _ifv13
+        _ca14 = do
+          mut t: f64 = tx
+          (t * t) * (3.0 - (2.0 * t))
+        _ca15 = do
+          mut t: f64 = ty
+          (t * t) * (3.0 - (2.0 * t))
+        mut p = Point.new (g.r_from.x + (trunc_i32 (math_round (((trunc_i64 (g.to.x - g.r_from.x)) as f64) * _ca14)))) (g.r_from.y + (trunc_i32 (math_round (((trunc_i64 (g.to.y - g.r_from.y)) as f64) * _ca15))))
+        if (Some p) != self.pointer
+          self.pointer = Some p
+          out.push (Output.Pointer p self.held)
+        if t < 1.0
+          return (out, Some (now + 16))
+        self.glide = None
+        self.next_at = now + self.beat_dur
+      if (now < self.next_at) and (not self.instant)
+        return (out, Some self.next_at)
+      _le16 = self.queue.pop_front
+      if _le16.is_none
+        return (out, None)
+      mut step: Step = (_le16.unwrap)
+      match step
+        Step.MoveTo(to) ->
+          mut to = to
+          mut r_from = self.pointer ?? (Point.new to.x 0)
+          _abs17 = to.x - r_from.x
+          _abs18 = to.y - r_from.y
+          mut dist = (trunc_i64 ((if (_abs17 < 0) == true then -_abs17 else _abs17) + ((if (_abs18 < 0) == true then -_abs18 else _abs18) * 2))) as f64
+          _mx19 = self.cps
+          _mx20 = 1.0
+          _cl21 = DEFAULT_CPS / (if (_mx19 > _mx20) == true then _mx19 else _mx20)
+          mut pace = if (_cl21 < 0.5) == true then 0.5 else (if (_cl21 > 2.0) == true then 2.0 else _cl21)
+          _ifv24 = do
+            if self.instant
+              0
+            else
+              _cl23 = dist * 0.014
+              _secs = (if (_cl23 < 0.25) == true then 0.25 else (if (_cl23 > 0.9) == true then 0.9 else _cl23)) * pace
+              trunc_i64 (_secs * 1000.0)
+          mut dur = _ifv24
+          self.glide = Some (Glide { r_from: r_from, to: to, start: now, dur: dur })
+        Step.MoveToTarget(t) ->
+          mut t = t
+          out.push (Output.Resolve t)
+          return (out, Some now)
+        Step.Press(b) ->
+          mut b = b
+          mut p = self.pointer ?? Point.default_val
+          out.push (Output.Press p b)
+          self.held = Some b
+          self.next_at = now + (self.beat_dur / 2)
+        Step.Release(b) ->
+          mut b = b
+          mut p = self.pointer ?? Point.default_val
+          out.push (Output.Release p b)
+          self.held = None
+          self.next_at = now + self.beat_dur
+          return (out, Some self.next_at)
+        Step.Key(k) ->
+          mut k = k
+          out.push (Output.Key k)
+          self.next_at = now + self.beat_dur
+          return (out, Some self.next_at)
+        Step.Char(c) ->
+          mut c = c
+          out.push (Output.Key (KeyEvent.plain (turbine_ui.Key.Char c)))
+          mut gap = if (self.instant) == true then 0 else (self.char_gap c)
+          _mx25 = self.next_at
+          _mx26 = (now.checked_sub 50) ?? now
+          mut r_from = if (_mx25 > _mx26) == true then _mx25 else _mx26
+          self.next_at = r_from + gap
+          if (not self.instant) and (self.next_at > now)
+            return (out, Some self.next_at)
+        Step.Paste(s) ->
+          mut s = s
+          out.push (Output.Paste s)
+        Step.Pause(d) ->
+          mut d = d
+          if not self.instant
+            self.next_at = now + d
+        Step.Command(c) ->
+          mut c = c
+          out.push (Output.Command c)
+          self.next_at = now + self.beat_dur
+          return (out, Some self.next_at)
+        Step.Reply(tx, v) ->
+          mut tx = tx
+          mut v = v
+          out.push (Output.Reply tx v)
+        Step.WaitText(t, d) ->
+          mut t = t
+          mut d = d
+          self.waiting = Some (t, now + d)
+          return (out, Some (now + 16))
+    ()
+
+  def beat_dur self -> i64
+    if self.instant
+      0
+    else
+      self.beat
+
+  ## Typing rhythm: a little slower after punctuation and line ends.
+  def char_gap self c:String -> i64
+    mut base = 1.0 / self.cps
+    _mv27 = do
+      match c
+        "\n" -> 3.0
+        "." -> 1.6
+        "," -> 1.6
+        ";" -> 1.6
+        ":" -> 1.6
+        "{" -> 1.6
+        "}" -> 1.6
+        "(" -> 1.6
+        ")" -> 1.6
+        " " -> 1.2
+        _ -> 1.0
+    mut f = _mv27
+    trunc_i64 ((base * f) * 1000.0)
+
+
+## Keys that type `text` exactly, as they come: a newline a plain Enter
+## (no auto-indent on top of the text's own), a tab a literal tab.
+pub def plain_steps text:String -> Array[Step]
+  (_ben_utf8_chars text).map char_step
+
+def char_step c:String -> Step
+  match c
+    "\n" ->
+      Step.Key (KeyEvent.new turbine_ui.Key.Enter turbine_ui.Mods.SHIFT)
+    "\t" ->
+      Step.Paste "\t"
+    _ ->
+      mut c = c
+      Step.Char c
+
+def key k:turbine_ui.Key -> Step
+  Step.Key (KeyEvent.plain k)
+
+## Keys that type `text` exactly, as a person writing code does: a pair -
+## brackets, quotes - typed both at once and filled in, the cursor then
+## stepping past its close; a { block opened up first (the braces, Enter
+## between them, the closing line's indent, back up, a line for the body)
+## and its body typed into the room made. The same text in the end.
+pub def human_steps text:String -> Array[Step]
+  mut chars: Array[String] = _ben_utf8_chars text
+  mut out = []
+  human chars out
+  out
+
+## A quote's close: the next one unescaped on its line.
+def quote_close c:Array[String] i:i64 -> Option[i64]
+  mut q = c[i]
+  if ((q == "'") and (i > 0)) and (_ben_is_alnum c[i - 1])
+    return None
+  mut k = i + 1
+  while (k < c.length) and (c[k] != "\n")
+    if c[k] == "\\"
+      k += 2
+      continue
+    if c[k] == q
+      return Some k
+    k += 1
+  None
+
+## A bracket's close: the same kind at the same depth (quotes stepped over;
+## ( and [ on their own line).
+def bracket_close c:Array[String] i:i64 -> Option[i64]
+  _mv29 = do
+    _m28 = c[i]
+    match _m28
+      "(" -> ")"
+      "[" -> "]"
+      _ -> "}"
+  mut (open, close) = (c[i], _mv29)
+  mut depth = 0
+  mut k = i + 1
+  while k < c.length
+    _m30 = c[k]
+    mut _mf31 = false
+    if not _mf31
+      if (_m30 == "\n")
+        if (open != "{")
+          _mf31 = true
+          return None
+    if not _mf31
+      if (_m30 == "\"")
+        _mf31 = true
+        if let Some(_ifb32) = quote_close c k
+          mut e = _ifb32
+          k = e
+    if not _mf31
+      if (_m30 == "'")
+        _mf31 = true
+        if let Some(_ifb33) = quote_close c k
+          mut e = _ifb33
+          k = e
+    if not _mf31
+      mut x = _m30
+      if (x == open)
+        _mf31 = true
+        depth += 1
+    if not _mf31
+      mut x = _m30
+      if (x == close)
+        _mf31 = true
+        if depth == 0
+          return Some k
+        depth -= 1
+    if not _mf31
+      _mf31 = true
+      ()
+    k += 1
+  None
+
+def _last_nl xs:Array[String] -> Option[i64]
+  mut i = xs.length - 1
+  while i >= 0
+    if xs[i] == "\n"
+      return Some i
+    i -= 1
+  None
+
+def human c:Array[String] inout out:Array[Step] -> ()
+  mut i = 0
+  while i < c.length
+    mut ch = c[i]
+    match ch
+      "(" ->
+        if let Some(_ifb34) = bracket_close c i
+          mut j = _ifb34
+          mut inner = c[i + 1:j]
+          mut last_nl = _last_nl inner
+          mut _mf35 = false
+          if not _mf35
+            if (last_nl.is_none)
+              _mf35 = true
+              out.extend [Step.Char ch, Step.Char c[j], key Key.Left]
+              human inner out
+              out.push (key Key.Right)
+          if not _mf35
+            if (last_nl.is_some)
+              mut nl = (last_nl.unwrap)
+              if (((ch == "{") and (inner.first == (Some "\n"))) and (inner[nl + 1:].all (fn (x) = (x == " ") or (x == "\t"))))
+                _mf35 = true
+                mut ind = inner[nl + 1:]
+                out.extend [Step.Char "{", Step.Char "}", key Key.Left, char_step "\n"]
+                out.extend (ind.map (fn (x) = char_step x))
+                if nl == 0
+                  out.push (key Key.Right)
+                else
+                  for _ in 0..=ind.length
+                    out.push (key Key.Left)
+                  out.push (char_step "\n")
+                  human inner[1:nl] out
+                  for _ in 0..(ind.length + 2)
+                    out.push (key Key.Right)
+          if not _mf35
+            if (last_nl.is_some)
+              _mf35 = true
+              out.push (Step.Char ch)
+              i += 1
+              continue
+          i = j + 1
+          continue
+        out.push (Step.Char ch)
+      "[" ->
+        if let Some(_ifb36) = bracket_close c i
+          mut j = _ifb36
+          mut inner = c[i + 1:j]
+          mut last_nl = _last_nl inner
+          mut _mf37 = false
+          if not _mf37
+            if (last_nl.is_none)
+              _mf37 = true
+              out.extend [Step.Char ch, Step.Char c[j], key Key.Left]
+              human inner out
+              out.push (key Key.Right)
+          if not _mf37
+            if (last_nl.is_some)
+              mut nl = (last_nl.unwrap)
+              if (((ch == "{") and (inner.first == (Some "\n"))) and (inner[nl + 1:].all (fn (x) = (x == " ") or (x == "\t"))))
+                _mf37 = true
+                mut ind = inner[nl + 1:]
+                out.extend [Step.Char "{", Step.Char "}", key Key.Left, char_step "\n"]
+                out.extend (ind.map (fn (x) = char_step x))
+                if nl == 0
+                  out.push (key Key.Right)
+                else
+                  for _ in 0..=ind.length
+                    out.push (key Key.Left)
+                  out.push (char_step "\n")
+                  human inner[1:nl] out
+                  for _ in 0..(ind.length + 2)
+                    out.push (key Key.Right)
+          if not _mf37
+            if (last_nl.is_some)
+              _mf37 = true
+              out.push (Step.Char ch)
+              i += 1
+              continue
+          i = j + 1
+          continue
+        out.push (Step.Char ch)
+      "{" ->
+        if let Some(_ifb38) = bracket_close c i
+          mut j = _ifb38
+          mut inner = c[i + 1:j]
+          mut last_nl = _last_nl inner
+          mut _mf39 = false
+          if not _mf39
+            if (last_nl.is_none)
+              _mf39 = true
+              out.extend [Step.Char ch, Step.Char c[j], key Key.Left]
+              human inner out
+              out.push (key Key.Right)
+          if not _mf39
+            if (last_nl.is_some)
+              mut nl = (last_nl.unwrap)
+              if (((ch == "{") and (inner.first == (Some "\n"))) and (inner[nl + 1:].all (fn (x) = (x == " ") or (x == "\t"))))
+                _mf39 = true
+                mut ind = inner[nl + 1:]
+                out.extend [Step.Char "{", Step.Char "}", key Key.Left, char_step "\n"]
+                out.extend (ind.map (fn (x) = char_step x))
+                if nl == 0
+                  out.push (key Key.Right)
+                else
+                  for _ in 0..=ind.length
+                    out.push (key Key.Left)
+                  out.push (char_step "\n")
+                  human inner[1:nl] out
+                  for _ in 0..(ind.length + 2)
+                    out.push (key Key.Right)
+          if not _mf39
+            if (last_nl.is_some)
+              _mf39 = true
+              out.push (Step.Char ch)
+              i += 1
+              continue
+          i = j + 1
+          continue
+        out.push (Step.Char ch)
+      "\"" ->
+        if let Some(_ifb40) = quote_close c i
+          mut j = _ifb40
+          out.extend [Step.Char ch, Step.Char ch, key Key.Left]
+          out.extend (c[i + 1:j].map (fn (x) = char_step x))
+          out.push (key Key.Right)
+          i = j + 1
+          continue
+        out.push (Step.Char ch)
+      "'" ->
+        if let Some(_ifb41) = quote_close c i
+          mut j = _ifb41
+          out.extend [Step.Char ch, Step.Char ch, key Key.Left]
+          out.extend (c[i + 1:j].map (fn (x) = char_step x))
+          out.push (key Key.Right)
+          i = j + 1
+          continue
+        out.push (Step.Char ch)
+      _ ->
+        mut x = ch
+        out.push (char_step x)
+    i += 1
+
+## Every point the pointer passes on a glide from `from` to `to`.
+def path r_from:Point to:Point -> Array[Point]
+  mut d = Driver.new
+  d.cps = 60.0
+  d.pointer = Some r_from
+  d.queue.push_back (Step.MoveTo to)
+  mut t0 = os_monotonic_ms ()
+  mut pts = [r_from]
+  mut ms: i64 = 0
+  while ms < 4000
+    mut (out, _) = d.tick (t0 + ms)
+    _call46 = out.filter_map fn (o)
+      match o
+        Output.Pointer(p, _) ->
+          mut p = p
+          Some p
+        _ -> None
+    pts.extend _call46
+    ms += 4
+  pts
+

@@ -1,0 +1,223 @@
+## Auto-ported from debug_panel.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import shell
+from turbine_services.dap import Variable
+from turbine_ui.list import Row
+
+## What a row of the Run and Debug view is.
+@derive(Debug, Eq)
+pub enum DbgRow
+  Other
+  Watch(i64)
+  Breakpoint(Path, u32)
+  Watchpoint(i64)
+  Frame(i64)
+  ## A variable: its path (to stay open across stops) and reference
+  ## (non-zero: it opens).
+  Var(String, i64)
+
+## The toolbar's buttons: (plain glyph, icon-font glyph, command, tip).
+const BAR: Array[(String, String, String, String)] = [("▶", "\u{eacf}", "run.run", "Continue (F5) - or start debugging"), ("‖", "\u{ead1}", "run.pause", "Pause"), ("↷", "\u{ead6}", "run.step_over", "Step Over (F10)"), ("↓", "\u{ead4}", "run.step_into", "Step Into (F11)"), ("↑", "\u{ead5}", "run.step_out", "Step Out (Shift+F11)"), ("↻", "\u{ead2}", "run.restart", "Restart"), ("■", "\u{ead7}", "run.reset", "Stop"), ("▲", "\u{eaa1}", "run.frame_up", "Up the stack: the caller's frame"), ("▼", "\u{ea9a}", "run.frame_down", "Down the stack: back toward where it stopped")]
+impl Workbench
+  ## The toolbar's buttons in the bar's row: (place, index into BAR).
+  def debug_bar_buttons self -> Array[(Rect, i64)]
+    mut r = self.dbx.bar
+    ((0..BAR.length).map (fn (i) = (Rect.new ((r.x + (3 * (trunc_i32 i))) + (i32.r_from (i >= 7))) r.y 3 1, i))).filter (fn (_cp0) = _cp0.0.right <= r.right)
+
+  ## Whether a button does anything now.
+  def debug_bar_on self i:i64 -> bool
+    mut paused = self.dbg_session.is_some_and (fn (d) = not d.client.running)
+    mut running = self.dbg_session.is_some_and (fn (d) = d.client.running)
+    _m0 = BAR[i].2
+    match _m0
+      "run.run" ->
+        self.dbg_session.is_none or paused
+      "run.pause" ->
+        running
+      "run.step_over" ->
+        self.dbg_session.is_none or paused
+      "run.step_into" ->
+        self.dbg_session.is_none or paused
+      "run.step_out" ->
+        paused
+      "run.restart" ->
+        self.dbg_session.is_some
+      "run.reset" ->
+        self.dbg_session.is_some
+      "run.frame_up" ->
+        paused and (self.dbg_session.is_some_and (fn (d) = (self.dbx.frame + 1) < d.frames.length))
+      "run.frame_down" ->
+        paused and (self.dbx.frame > 0)
+      _ ->
+        false
+
+  pub def draw_debug_bar inout self inout c:Canvas r:Rect theme:Theme -> ()
+    self.dbx.bar = r
+    mut s = theme.scheme
+    c.fill r " " s.panel
+    for _for1 in self.debug_bar_buttons
+      mut b = _for1.0
+      mut i = _for1.1
+      mut (plain, icon, cmd, _) = BAR[i]
+      mut on = self.debug_bar_on i
+      _ifv2 = do
+        if not on
+          vga.DARK_GRAY
+        else
+          match cmd
+            "run.run" ->
+              vga.LIGHT_GREEN
+            "run.reset" ->
+              vga.LIGHT_RED
+            "run.restart" ->
+              vga.LIGHT_GREEN
+            "run.pause" ->
+              vga.YELLOW
+            _ ->
+              vga.LIGHT_CYAN
+      mut fg = _ifv2
+      mut g = if (theme.style.icons) == true then icon else plain
+      c.r_print (b.x + 1) b.y g (Style.new fg s.panel.bg)
+
+  ## A click on the toolbar's row. True when it was on a button.
+  pub def debug_bar_click inout self p:Point -> bool
+    _le3 = self.debug_bar_buttons.find (fn (_cp0) = _cp0.0.contains p)
+    if _le3.is_none
+      return false
+    mut i = ((_le3.unwrap)).1
+    if self.debug_bar_on i
+      self.run_command BAR[i].2
+    true
+
+  ## The toolbar button's tip under the mouse.
+  pub def debug_bar_tip self p:Point -> Option[(Rect, String)]
+    if self.dbx.bar.w == 0
+      return None
+    (self.debug_bar_buttons.find (fn (_cp0) = _cp0.0.contains p)).map (fn (_cp0) = (_cp0.0, "${BAR[_cp0.1].3}"))
+
+  ## Up (toward main) or down the stack.
+  pub def frame_step inout self up:bool -> ()
+    mut n = self.dbg_session.map_or 0 (fn (d) = d.frames.length)
+    mut k = if (up) == true then (self.dbx.frame + 1) else (self.dbx.frame - 1)
+    if k < n
+      self.select_frame k
+
+  ## Look at a frame: its place in the editor, its variables in the view.
+  pub def select_frame inout self k:i64 -> ()
+    _le4 = self.dbg_session
+    if _le4.is_none
+      return ()
+    mut d = (_le4.unwrap)
+    _le5 = d.frames.get k
+    if _le5.is_none
+      return ()
+    mut f = (_le5.unwrap)
+    self.dbx.frame = k
+    d.client.select_frame f.id
+    self.eval_watches
+    if let Some(_ifb6) = f.path
+      mut p = _ifb6
+      _ss7 = trunc_i64 f.line
+      _ss8 = 1
+      self.goto_file p (Some (if (_ss7 > _ss8) == true then (_ss7 - _ss8) else 0)) 0
+    self.update_debug_view
+
+  ## A row clicked (or Enter on it).
+  pub def debug_row_activate inout self i:i64 -> ()
+    mut ai_busy = self.ai_working and (not self.driver.paused)
+    _m9 = self.dbx.rows.get i
+    mut _mf10 = false
+    if not _mf10
+      match _m9
+        Some(_vp11) ->
+          match _vp11
+            DbgRow.Frame(_) ->
+              if (ai_busy)
+                _mf10 = true
+                self.lock_flash = Some (os_monotonic_ms ())
+                self.say "The AI is working: pause it (the lock) to look at another frame"
+            _ -> ()
+        _ -> ()
+    if not _mf10
+      match _m9
+        Some(_vp12) ->
+          match _vp12
+            DbgRow.Frame(k) ->
+              _mf10 = true
+              self.select_frame k
+            _ -> ()
+        _ -> ()
+    if not _mf10
+      match _m9
+        Some(_vp13) ->
+          match _vp13
+            DbgRow.Breakpoint ->
+              if (ai_busy)
+                _mf10 = true
+                self.lock_flash = Some (os_monotonic_ms ())
+            _ -> ()
+        _ -> ()
+    if not _mf10
+      match _m9
+        Some(_vp14) ->
+          match _vp14
+            DbgRow.Breakpoint(p, l) ->
+              _mf10 = true
+              self.goto_file p (Some ((trunc_i64 l) - 1)) 0
+            _ -> ()
+        _ -> ()
+    if not _mf10
+      match _m9
+        Some(_vp15) ->
+          match _vp15
+            DbgRow.Var(key, r) ->
+              if (r != 0)
+                _mf10 = true
+                if not (self.dbx.expanded.remove key)
+                  self.dbx.expanded.insert key
+                self.update_debug_view
+            _ -> ()
+        _ -> ()
+    if not _mf10
+      _mf10 = true
+      ()
+
+  ## A variable's children came.
+  pub def debug_children inout self id:i64 vars:Array[Variable] -> ()
+    if let Some(_ifb16) = self.dbx.child_wait.remove id
+      mut r = _ifb16
+      self.dbx.children.insert r vars
+      self.update_debug_view
+
+  ## A stop: what was fetched for the last one is stale.
+  pub def debug_stopped_reset inout self -> ()
+    self.dbx.frame = 0
+    self.dbx.children.clear
+    self.dbx.child_wait.clear
+
+
+## Rows for variables (and, for each opened one, its children), and the
+## references whose children are still to fetch.
+pub def var_rows vars:Array[Variable] parent:String depth:u16 dbx:debug_more.DebugExtra inout rows:Array[(Row, DbgRow)] inout need:Array[i64] -> ()
+  for v in vars
+    mut key = "$parent/${v.name}"
+    mut value = if (v.value.trim.is_empty) == true then "{…}" else v.value
+    mut t = "${v.name} = $value"
+    mut row = (((Row.new t).indent depth).detail v.kind).syntax (shell.named_value v.name " = " value)
+    mut open = (v.reference != 0) and (dbx.expanded.contains key)
+    if v.reference != 0
+      row = row.icon (if (open) == true then "▾" else "▸")
+    rows.push (row, DbgRow.Var key v.reference)
+    if (open and true)
+      _m17 = dbx.children.get v.reference
+      match _m17
+        Some(kids) ->
+          mut kids = kids
+          var_rows kids key (depth + 1) dbx rows need
+        None ->
+          rows.push (((Row.new "…").indent (depth + 1)).fg vga.LIGHT_GRAY, DbgRow.Other)
+          if not (dbx.child_wait.values.any (fn (r) = r == v.reference))
+            need.push v.reference
+
+def var name:String value:String reference:i64 -> Variable
+  Variable { name: name, value: value, kind: "", reference: reference }
+

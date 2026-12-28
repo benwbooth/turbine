@@ -1,0 +1,183 @@
+## Auto-ported from ex.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import crossterm
+from text import Indent
+from text import Text
+from vi import Vi
+from vi import ViOut
+from crossterm import KeyCode
+from crossterm import KeyEvent
+from crossterm import KeyModifiers
+from text import IndentMode
+import turbine_vi.ex
+
+@test
+def test_regex_engine -> ()
+  mut re = (Re.new "a(b|c)+d" false).unwrap
+  assert (re.test "xxabcbd")
+  assert (not (re.test "xxad"))
+  mut re = (Re.new "(\\w+) \\1" false).unwrap
+  assert (re.test "hello hello")
+  assert (not (re.test "hello world"))
+  mut re = (Re.new "[a-c]{2,3}?x" true).unwrap
+  assert_eq (re.exec_at "zzABx" 0).unwrap[0] (Some (2, 5))
+  assert (Re.new "(" false).is_err
+  assert (Re.new "*a" false).is_err
+  mut re = (Re.new "\\bcafé\\b" false).unwrap
+  assert (re.test "un café noir")
+  mut (s, n) = (Re.new "x*" false).unwrap.replace "abc" true (fn (_) = "-")
+  assert_eq (s, n) ("-a-b-c-", 4)
+
+test "regex_engine"
+  test_regex_engine
+
+@test
+def test_substitute -> ()
+  mut ex = Ex.new
+  mut t = text "a a a\nb a" 0
+  assert_eq (run ex t "s/a/b/g").text ""
+  assert_eq t.text "b b b\nb a"
+  mut t = text "one two\ntwo two\nthree" 0
+  mut o = run ex t "%s/two/2/g"
+  assert_eq t.text "one 2\n2 2\nthree"
+  assert_eq o.text "3 substitutions on 2 lines"
+  mut t = text "foo bar" 0
+  run ex t "s/\\(foo\\) \\(bar\\)/\\u\\2 \\U\\1/"
+  assert_eq t.text "Bar FOO"
+  mut t = text "Foo foo" 0
+  run ex t "s/Foo/x/g"
+  assert_eq t.text "x foo"
+  mut t = text "Foo\nFoo" 0
+  run ex t "%&"
+  assert_eq t.text "x\nx"
+  mut o = run ex t "s/zzz/y/"
+  assert (o.error and (o.text.starts_with "E486"))
+
+test "substitute"
+  test_substitute
+
+@test
+def test_ranges -> ()
+  mut ex = Ex.new
+  mut t = text "1\n2\n3\n4\n5" 0
+  run ex t "2,4d"
+  assert_eq t.text "1\n5"
+  assert_eq t.kill_ring "2\n3\n4\n"
+  mut t = text "a\nb\nc\nd" 0
+  run ex t ".,+1s/\$/!/"
+  assert_eq t.text "a!\nb!\nc\nd"
+  run ex t "/c/,\$s/^/-/"
+  assert_eq t.text "a!\nb!\n-c\n-d"
+  mut o = run ex t "9d"
+  assert_eq o.text "E16: Invalid range"
+  run ex t "1m\$"
+  assert_eq t.text "b!\n-c\n-d\na!"
+  run ex t "\$t0"
+  assert_eq t.text "a!\nb!\n-c\n-d\na!"
+  assert_eq (run ex t "=").text "5"
+  run ex t "3"
+  assert_eq (t.line_of t.cursor) 2
+
+@test
+def test_ranges -> ()
+  mut ex = Ex.new
+  mut t = text "1\n2\n3\n4\n5" 0
+  run ex t "2,4d"
+  assert_eq t.text "1\n5"
+  assert_eq t.kill_ring "2\n3\n4\n"
+  mut t = text "a\nb\nc\nd" 0
+  run ex t ".,+1s/\$/!/"
+  assert_eq t.text "a!\nb!\nc\nd"
+  run ex t "/c/,\$s/^/-/"
+  assert_eq t.text "a!\nb!\n-c\n-d"
+  mut o = run ex t "9d"
+  assert_eq o.text "E16: Invalid range"
+  run ex t "1m\$"
+  assert_eq t.text "b!\n-c\n-d\na!"
+  run ex t "\$t0"
+  assert_eq t.text "a!\nb!\n-c\n-d\na!"
+  assert_eq (run ex t "=").text "5"
+  run ex t "3"
+  assert_eq (t.line_of t.cursor) 2
+
+test "ranges"
+  test_ranges
+
+@test
+def test_search -> ()
+  mut ex = Ex.new
+  mut t = text "foo bar foo\nbar" 0
+  assert_eq (ex.search t "bar" false) ""
+  assert_eq t.cursor 4
+  ex.search_next t false
+  assert_eq t.cursor 12
+  assert_eq (ex.search_next t false) "search hit BOTTOM, continuing at TOP"
+  assert_eq t.cursor 4
+
+test "search"
+  test_search
+
+@test
+def test_global_and_more -> ()
+  mut ex = Ex.new
+  mut t = text "keep 1\ndrop\nkeep 2\ndrop" 0
+  run ex t "g/drop/d"
+  assert_eq t.text "keep 1\nkeep 2"
+  run ex t "v/1/s/keep/k/"
+  assert_eq t.text "keep 1\nk 2"
+  mut t = text "c\na\nb\na" 0
+  run ex t "sort u"
+  assert_eq t.text "a\nb\nc"
+  mut t = text "a\n  b\nc" 0
+  run ex t "%j"
+  assert_eq t.text "a b c"
+  mut t = text "x\ny" 0
+  run ex t "%>"
+  assert_eq t.text "    x\n    y"
+  assert_eq (run ex t "%p").text "    x\n    y"
+  assert_eq (run ex t "frob").text "E492: Not an editor command: frob"
+
+test "global_and_more"
+  test_global_and_more
+
+@test
+def test_owner_commands -> ()
+  mut ex = Ex.new
+  mut t = text "ls" 0
+  assert_eq (run ex t "w").to_vi ViOut.Submit
+  assert_eq (run ex t "wq").to_vi ViOut.Submit
+  assert_eq (run ex t "q!").to_vi ViOut.Clear
+  _ms439 = (run ex t "w foo").to_vi
+  mut _mr440: Option[bool] = Some false
+  mut _mm441 = false
+  if not _mm441
+    match _ms439
+      ViOut.Message(_, _vp442) ->
+        if (_vp442 == true)
+          _mm441 = true
+          _mr440 = Some (true)
+      _ -> ()
+  assert (_mr440 ?? false)
+  _ms443 = (run ex t "e foo").to_vi
+  mut _mr444: Option[bool] = Some false
+  mut _mm445 = false
+  if not _mm445
+    match _ms443
+      ViOut.Message(_, _vp446) ->
+        if (_vp446 == true)
+          _mm445 = true
+          _mr444 = Some (true)
+      _ -> ()
+  assert (_mr444 ?? false)
+  mut c = ex.completions "2,3s"
+  assert_eq c[0].name "substitute"
+  assert_eq c[0].head "2,3"
+  assert ((ex.completions "e").all (fn (c) = c.name != "edit"))
+  assert_eq (ex.completions "w")[0].help "run the command"
+  assert (ex.completions "s/a").is_empty
+  assert_eq (run ex t "set ts=4 ic?").text "ignorecase"
+  assert_eq ex.tabstop 4
+
+test "owner_commands"
+  test_owner_commands
+

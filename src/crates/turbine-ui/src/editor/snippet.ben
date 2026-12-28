@@ -1,0 +1,372 @@
+## Auto-ported from snippet.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+from event import Key
+from event import KeyEvent
+from event import Mods
+from turbine_text.compat import _ben_utf8_chars
+
+## A parsed snippet: its text, and its stops (number, char ranges in the
+## text), in the order they appear.
+@derive(Debug, Eq)
+pub struct Snippet
+  text: String
+  stops: Array[(u32, i64, i64)]
+
+## Values for a snippet's variables (VS Code's names); None: the
+## variable's default.
+pub type Vars = fn (String) -> Option[String]
+## Parse snippet syntax.
+pub def parse src:String vars:Vars -> Snippet
+  mut chars: Array[String] = _ben_utf8_chars src
+  mut out = Snippet { text: "", stops: [] }
+  mut i = 0
+  parse_into chars i out vars false
+  fill_mirrors out
+  out
+
+## A stop repeated bare (`$1` after `${1:name}`) shows the same text.
+def fill_mirrors inout s:Snippet -> ()
+  while true
+    _call0 = s.stops.enumerate.find_map fn (_cp0)
+      mut k = _cp0.0
+      mut n = (_cp0.1).0
+      mut a = (_cp0.1).1
+      mut b = (_cp0.1).2
+      if a != b
+        return None
+      mut src = (s.stops.find (fn (_cp0) = (_cp0.0 == n) and (_cp0.2 > _cp0.1)))?
+      Some (k, (((_ben_utf8_chars s.text).skip src.1).take (src.2 - src.1)).string.join "")
+    mut found = _call0
+    _le1 = found
+    if _le1.is_none
+      return ()
+    mut k = ((_le1.unwrap)).0
+    mut fill = ((_le1.unwrap)).1
+    mut at = s.stops[k].1
+    mut n = (_ben_utf8_chars fill).length
+    mut byte = (s.text.char_indices.nth at).map_or s.text.length (fn (_cp0) = _cp0.0)
+    s.text = "${s.text[:byte]}$fill${s.text[byte:]}"
+    mut si: i64 = 0
+    while si < s.stops.length
+      mut st = s.stops[si]
+      if si == k
+        st.2 += n
+      else
+        if (st.1 >= at) and (not (((st.1 == at) and (st.2 > at)) and (si < k)))
+          st.1 += n
+        if (st.2 >= at) and (not (((si < k) and (st.2 == at)) and (st.1 < at)))
+          st.2 += n
+      s.stops[si] = st
+      si += 1
+
+def len s:String -> i64
+  (_ben_utf8_chars s).length
+
+## Parse until the end, or (nested) until an unescaped `}`.
+def parse_into c:Array[String] inout i:i64 inout out:Snippet vars:Vars nested:bool -> ()
+  while i < c.length
+    mut ch = c[i]
+    mut _sc4 = ((ch == "\\") and ((i + 1) < c.length))
+    if _sc4
+      _ms3 = c[i + 1]
+      _sc4 = ((_ms3 == "\$") or (_ms3 == "}") or (_ms3 == "\\") or (_ms3 == ",") or (_ms3 == "|"))
+    if (_sc4 and true)
+      out.text += c[i + 1]
+      i += 2
+      continue
+    if (ch == "}") and nested
+      return ()
+    if (ch != "\$") or ((i + 1) >= c.length)
+      out.text += ch
+      i += 1
+      continue
+    mut next = c[i + 1]
+    _asc5 = next
+    if ((if (_asc5.is_empty) == true then -1 else (str_byte_at _asc5 0)) >= 48) and ((if (_asc5.is_empty) == true then -1 else (str_byte_at _asc5 0)) <= 57)
+      mut j = i + 1
+      while true
+        mut _sc7 = (j < c.length)
+        if _sc7
+          _asc6 = c[j]
+          _sc7 = (((if (_asc6.is_empty) == true then -1 else (str_byte_at _asc6 0)) >= 48) and ((if (_asc6.is_empty) == true then -1 else (str_byte_at _asc6 0)) <= 57))
+        if not (_sc7)
+          break
+        j += 1
+      _prs8 = (c[i + 1:j].string.join "").parse[u32]
+      mut n: u32 = (if (_prs8.is_some) == true then Ok (_prs8.unwrap) else Err "parse error") ?? 0
+      mut at = len out.text
+      out.stops.push (n, at, at)
+      i = j
+      continue
+    _asc9 = next
+    if ((((if (_asc9.is_empty) == true then -1 else (str_byte_at _asc9 0)) >= 65) and ((if (_asc9.is_empty) == true then -1 else (str_byte_at _asc9 0)) <= 90)) or (((if (_asc9.is_empty) == true then -1 else (str_byte_at _asc9 0)) >= 97) and ((if (_asc9.is_empty) == true then -1 else (str_byte_at _asc9 0)) <= 122))) or (next == "_")
+      mut j = i + 1
+      while true
+        mut _sc11 = (j < c.length)
+        if _sc11
+          _asc10 = c[j]
+          _sc11 = (((((if (_asc10.is_empty) == true then -1 else (str_byte_at _asc10 0)) >= 48) and ((if (_asc10.is_empty) == true then -1 else (str_byte_at _asc10 0)) <= 57)) or (((if (_asc10.is_empty) == true then -1 else (str_byte_at _asc10 0)) >= 65) and ((if (_asc10.is_empty) == true then -1 else (str_byte_at _asc10 0)) <= 90)) or (((if (_asc10.is_empty) == true then -1 else (str_byte_at _asc10 0)) >= 97) and ((if (_asc10.is_empty) == true then -1 else (str_byte_at _asc10 0)) <= 122))) or (c[j] == "_"))
+        if not (_sc11)
+          break
+        j += 1
+      mut name: String = c[i + 1:j].join ""
+      out.text += (vars name) ?? ""
+      i = j
+      continue
+    if next != "{"
+      out.text += ch
+      i += 1
+      continue
+    mut j = i + 2
+    mut start_name = j
+    while true
+      mut _sc13 = (j < c.length)
+      if _sc13
+        _asc12 = c[j]
+        _sc13 = (((((if (_asc12.is_empty) == true then -1 else (str_byte_at _asc12 0)) >= 48) and ((if (_asc12.is_empty) == true then -1 else (str_byte_at _asc12 0)) <= 57)) or (((if (_asc12.is_empty) == true then -1 else (str_byte_at _asc12 0)) >= 65) and ((if (_asc12.is_empty) == true then -1 else (str_byte_at _asc12 0)) <= 90)) or (((if (_asc12.is_empty) == true then -1 else (str_byte_at _asc12 0)) >= 97) and ((if (_asc12.is_empty) == true then -1 else (str_byte_at _asc12 0)) <= 122))) or (c[j] == "_"))
+      if not (_sc13)
+        break
+      j += 1
+    mut name: String = c[start_name:j].join ""
+    mut _sc16 = (not name.is_empty)
+    if _sc16
+      _call15 = (_ben_utf8_chars name).all fn (x:String)
+        _asc14 = x
+        ((if (_asc14.is_empty) == true then -1 else (str_byte_at _asc14 0)) >= 48) and ((if (_asc14.is_empty) == true then -1 else (str_byte_at _asc14 0)) <= 57)
+      _sc16 = _call15
+    mut numbered = _sc16
+    _ifv20 = do
+      if (numbered and true)
+        _prs18 = name.parse[u32]
+        _tv19 = (if (_prs18.is_some) == true then Ok (_prs18.unwrap) else Err "parse error") ?? 0
+        _tv19
+      else
+        0
+    mut n: u32 = _ifv20
+    _m21 = c.get j
+    mut _mf22 = false
+    if not _mf22
+      if ((_m21.is_some) and ((_m21.unwrap) == "}"))
+        _mf22 = true
+        if (numbered and true)
+          mut at = len out.text
+          out.stops.push (n, at, at)
+        else
+          out.text += (vars name) ?? ""
+        i = j + 1
+    if not _mf22
+      if ((_m21.is_some) and ((_m21.unwrap) == ":"))
+        _mf22 = true
+        i = j + 1
+        mut at = len out.text
+        mut before = out.stops.length
+        if (numbered and true)
+          parse_into c i out vars true
+          mut r_end = len out.text
+          out.stops.insert before (n, at, r_end)
+        else
+          mut inner = Snippet { text: "", stops: [] }
+          parse_into c i inner vars true
+          _m23 = vars name
+          mut _mf24 = false
+          if not _mf24
+            if (_m23.is_some)
+              mut v = (_m23.unwrap)
+              if (not v.is_empty)
+                _mf24 = true
+                out.text += v
+          if not _mf24
+            _mf24 = true
+            for _for25 in inner.stops
+              mut k = _for25.0
+              mut a = _for25.1
+              mut b = _for25.2
+              out.stops.push (k, a + at, b + at)
+            out.text += inner.text
+        i += 1
+    if not _mf22
+      if ((_m21.is_some) and ((_m21.unwrap) == "|"))
+        if (numbered)
+          _mf22 = true
+          mut k = j + 1
+          mut choice = ""
+          while ((k < c.length) and (c[k] != ",")) and (c[k] != "|")
+            if (c[k] == "\\") and ((k + 1) < c.length)
+              k += 1
+            choice += c[k]
+            k += 1
+          while (k < c.length) and (c[k] != "}")
+            k += 1
+          mut at = len out.text
+          out.text += choice
+          out.stops.push (n, at, at + (len choice))
+          i = k + 1
+    if not _mf22
+      _mf22 = true
+      out.text += ch
+      i += 1
+
+## A snippet being filled in: its stops in the document (number, ranges),
+## in Tab order ($0 last), and which one is current.
+@derive(Debug)
+pub struct SnippetSession
+  stops: Array[(u32, Array[(i64, i64)])]
+  current: i64
+  ## The document's length when the current stop was selected (what's
+  ## typed in it since moves the later stops).
+  len_at: i64
+
+impl EditorView
+  ## Put a snippet in place of `from..to` and select its first stop.
+  pub def insert_snippet inout self r_from:i64 to:i64 snippet:Snippet -> ()
+    self.cursors.clear
+    self.doc.break_undo_group
+    mut line = self.doc.rope.char_to_line r_from
+    mut indent: String = ((_ben_utf8_chars (self.doc.line line)).take_while (fn (c) = (c == " ") or (c == "\t"))).join ""
+    mut text = ""
+    mut shift: Array[(i64, i64)] = []
+    mut added = 0
+    for _for26 in (_ben_utf8_chars snippet.text).enumerate
+      mut k = _for26.0
+      mut ch = _for26.1
+      text += ch
+      if (ch == "\n") and (not indent.is_empty)
+        text += indent
+        added += (_ben_utf8_chars indent).length
+        shift.push (k + 1, added)
+    self.doc.replace r_from to text self.cursor
+    self.doc.break_undo_group
+    mut by: Array[(u32, Array[(i64, i64)])] = []
+    for _for28 in snippet.stops
+      mut n = _for28.0
+      mut a = _for28.1
+      mut b = _for28.2
+      _ca29 = do
+        mut p: i64 = a
+        p + ((shift.rev.find (fn (_cp0) = _cp0.0 <= p)).map_or 0 (fn (s) = s.1))
+      _ca30 = do
+        mut p: i64 = b
+        p + ((shift.rev.find (fn (_cp0) = _cp0.0 <= p)).map_or 0 (fn (s) = s.1))
+      mut r = (r_from + _ca29, r_from + _ca30)
+      mut bi = by.position (fn (s:(u32, Array[(i64, i64)])) = s.0 == n)
+      match bi
+        Some(idx) ->
+          mut entry = by[idx]
+          entry.1.push r
+          by[idx] = entry
+        None ->
+          by.push (n, [r])
+    by.sort_by_key (fn (s) = if (s.0 == 0) == true then 4294967295 else s.0)
+    mut r_end = r_from + (_ben_utf8_chars text).length
+    if by.is_empty
+      self.cursor = r_end
+      self.anchor = None
+      self.snippet = None
+      return ()
+    if by.last.is_none_or (fn (s:(u32, Array[(i64, i64)])) = s.0 != 0)
+      by.push (0, [(r_end, r_end)])
+    self.snippet = Some (SnippetSession { stops: by, current: 0, len_at: self.doc.rope.len_chars })
+    self.select_stop
+
+  ## The current stop selected (a cursor in each of its places).
+  def select_stop inout self -> ()
+    _le32 = self.snippet
+    if _le32.is_none
+      return ()
+    mut s = (_le32.unwrap)
+    s.len_at = self.doc.rope.len_chars
+    mut (_, ranges) = s.stops[s.current]
+    mut last = s.stops[s.current].0 == (trunc_u32 0)
+    mut (a, b) = ranges[0]
+    self.anchor = if ((a != b)) == true then Some a else None
+    self.cursor = b
+    self.cursors = ranges[1:].map (fn (_cp0) = (_cp0.1, if ((_cp0.0 != _cp0.1)) == true then Some _cp0.0 else None))
+    self.pref_col = None
+    if (last and true)
+      self.snippet = None
+    else
+      self.snippet = Some s
+
+  ## Tab (or Shift+Tab) in a snippet: the next (previous) stop. True when
+  ## a snippet took it.
+  pub def snippet_key inout self ev:KeyEvent -> bool
+    _le33 = self.snippet
+    if _le33.is_none
+      return false
+    mut s = (_le33.unwrap)
+    mut m = ev.mods
+    _mv37 = do
+      _ms34 = ev.key
+      mut _mf35 = false
+      mut _mres36: Option[bool] = None
+      if not _mf35
+        if (_ms34 == Key.Tab)
+          if (((not m.ctrl) and (not m.alt)) and (not m.shift))
+            _mf35 = true
+            _mres36 = Some (false)
+      if not _mf35
+        if (_ms34 == Key.BackTab)
+          _mf35 = true
+          _mres36 = Some (true)
+      if not _mf35
+        if (_ms34 == Key.Tab)
+          if ((m.shift and (not m.ctrl)) and (not m.alt))
+            _mf35 = true
+            _mres36 = Some (true)
+      if not _mf35
+        if (_ms34 == Key.Esc)
+          _mf35 = true
+          self.snippet = None
+          self.cursors.clear
+          return true
+          _mres36 = Some ()
+      if not _mf35
+        _mf35 = true
+        return false
+      _mres36.unwrap
+    mut back = _mv37
+    mut (_, ranges) = s.stops[s.current]
+    mut delta = (trunc_i64 self.doc.rope.len_chars) - (trunc_i64 s.len_at)
+    mut (a, b) = ranges[0]
+    _mx38 = 0
+    mut r_end = trunc_i64 ((trunc_i64 b) + (if (delta > _mx38) == true then delta else _mx38))
+    if (self.cursor < a) or (self.cursor > (if (r_end > b) == true then r_end else b))
+      self.snippet = None
+      return false
+    mut s = self.snippet.unwrap
+    mut places = s.stops[s.current].1
+    mut per = if (places.is_empty) == true then 0 else (delta / (trunc_i64 places.length))
+    for si in 0..s.stops.length
+      mut stop = s.stops[si]
+      for ri in 0..stop.1.length
+        mut r = stop.1[ri]
+        mut before = trunc_i64 (places.filter (fn (p) = (p.1 <= r.0) and (p != r))).length
+        mut inside = places.contains r
+        mut shift = before * per
+        _mx39 = (trunc_i64 r.0) + shift
+        _mx40 = 0
+        r.0 = trunc_i64 (if (_mx39 > _mx40) == true then _mx39 else _mx40)
+        _mx41 = ((trunc_i64 r.1) + shift) + (if (inside) == true then per else 0)
+        _mx42 = 0
+        r.1 = trunc_i64 (if (_mx41 > _mx42) == true then _mx41 else _mx42)
+        stop.1[ri] = r
+      s.stops[si] = stop
+    if (back and true)
+      if s.current == 0
+        self.snippet = Some s
+        return true
+      s.current -= 1
+    else
+      s.current += 1
+      if s.current >= s.stops.length
+        self.snippet = None
+        return true
+    self.snippet = Some s
+    self.cursors.clear
+    self.select_stop
+    true
+
+
+def no_vars _unused0:String -> Option[String]
+  None
+

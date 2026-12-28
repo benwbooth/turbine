@@ -1,0 +1,170 @@
+## Auto-ported from testing.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import json
+import fs
+import env
+import path
+import sync
+import process
+import regex
+import testing.app_ui as ui
+import turbine_host.app_fs
+import turbine_host
+from sync import AtomicBool
+from sync import Ordering
+from turbine_ui.list import Row
+import turbine.workbench.testing
+
+@test
+def test_rust_tests_with_their_modules -> ()
+  mut src = "\nfn helper() { let s = \"{ not a brace\"; let c = '{'; let e = '\\''; }\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn adds() { assert_eq!(1, 1); }\n    #[tokio::test]\n    async fn waits() {}\n    mod inner {\n        #[test]\n        #[should_panic]\n        fn panics() { let r = r#\"}}\"#; }\n    }\n    #[test] fn same_line() {}\n}\n#[test]\nfn top() {}\n"
+  mut got: Array[(Array[String], String)] = (rust_scan src).map (fn (_cp0) = (_cp0.1, _cp0.2))
+  _ca136 = do
+    mut v: Array[String] = ["tests"]
+    v.map (fn (x:String) = x)
+  _ca137 = do
+    mut v: Array[String] = ["tests"]
+    v.map (fn (x:String) = x)
+  _ca138 = do
+    mut v: Array[String] = ["tests", "inner"]
+    v.map (fn (x:String) = x)
+  _ca139 = do
+    mut v: Array[String] = ["tests"]
+    v.map (fn (x:String) = x)
+  assert_eq got [(_ca136, "adds"), (_ca137, "waits"), (_ca138, "panics"), (_ca139, "same_line"), ([], "top")]
+
+test "rust_tests_with_their_modules"
+  test_rust_tests_with_their_modules
+
+@test
+def test_python_found_in_several_folders -> ()
+  mut d = env.temp_dir.join "turbine-tdisc-${process.id}"
+  fs.remove_dir_all d
+  (fs.mkdir_p (d.join "api")).unwrap
+  (fs.mkdir_p (d.join "web")).unwrap
+  (fs.write_text (d.join "api/test_api.py") "def test_api():\n    needle = 1\n").unwrap
+  (fs.write_text (d.join "web/test_web.py") "def test_web():\n    pass\n").unwrap
+  mut found = discover [d.join "api", d.join "web"] (sync.AtomicBool.new false)
+  assert_eq (found.map (fn (t:Test) = t.full)) ["test_api.py::test_api", "test_web.py::test_web"]
+  fs.remove_dir_all d
+
+test "python_found_in_several_folders"
+  test_python_found_in_several_folders
+
+@test
+def test_rust_targets -> ()
+  mut d = env.temp_dir.join "turbine-tt-${process.id}"
+  (fs.mkdir_p (d.join "src/a")).unwrap
+  (fs.write_text (d.join "src/lib.rs") "").unwrap
+  _ca141 = do
+    mut v: Array[String] = ["a", "b"]
+    v.map (fn (x:String) = x)
+  _ca142 = do
+    mut v: Array[String] = ["--lib"]
+    v.map (fn (x:String) = x)
+  assert_eq (rust_target d "p" (d.join "src/a/b.rs")) (Some (_ca141, _ca142))
+  _ca143 = do
+    mut v: Array[String] = ["a"]
+    v.map (fn (x:String) = x)
+  _ca144 = do
+    mut v: Array[String] = ["--lib"]
+    v.map (fn (x:String) = x)
+  assert_eq (rust_target d "p" (d.join "src/a/mod.rs")) (Some (_ca143, _ca144))
+  _ca145 = do
+    mut v: Array[String] = ["--lib"]
+    v.map (fn (x:String) = x)
+  assert_eq (rust_target d "p" (d.join "src/lib.rs")) (Some ([], _ca145))
+  _ca146 = do
+    mut v: Array[String] = ["--bin", "p"]
+    v.map (fn (x:String) = x)
+  assert_eq (rust_target d "p" (d.join "src/main.rs")) (Some ([], _ca146))
+  _ca147 = do
+    mut v: Array[String] = ["--test", "it"]
+    v.map (fn (x:String) = x)
+  assert_eq (rust_target d "p" (d.join "tests/it.rs")) (Some ([], _ca147))
+  _ca148 = do
+    mut v: Array[String] = ["--bin", "tool"]
+    v.map (fn (x:String) = x)
+  assert_eq (rust_target d "p" (d.join "src/bin/tool.rs")) (Some ([], _ca148))
+  fs.remove_dir_all d
+
+test "rust_targets"
+  test_rust_targets
+
+@test
+def test_python_go_and_js_tests -> ()
+  mut py = "import x\n\ndef test_a():\n    def test_nested(): pass\n\nclass TestThing:\n    def setup(self): pass\n    def test_b(self):\n        pass\n\nclass Helper:\n    def test_no(self): pass\n\nasync def test_c(): pass\n"
+  assert_eq (py_scan py) [(2, None, "test_a"), (7, Some "TestThing", "test_b"), (13, None, "test_c")]
+  mut go = "package a\nfunc TestAdd(t *testing.T) {}\nfunc Testable(t *testing.T) {}\nfunc helper() {}\nfunc Test_x(t *testing.T) {}\n"
+  assert_eq (go_scan go) [(1, "TestAdd"), (4, "Test_x")]
+  mut js = "describe('math', () => {\n  it('adds', () => {});\n  describe(\"deep\", () => {\n    test(`more`, () => {});\n  });\n  it.skip('later', () => {});\n});\ntest('alone', () => {});\n"
+  assert_eq (js_scan js) [(1, "adds", "math adds"), (3, "more", "math deep more"), (5, "later", "math later"), (7, "alone", "alone")]
+
+test "python_go_and_js_tests"
+  test_python_go_and_js_tests
+
+@test
+def test_rust_output_read -> ()
+  mut out = "running 3 tests\ntest tests::a ... ok\ntest tests::b ... FAILED\ntest tests::c ... ignored\n\nfailures:\n\n---- tests::b stdout ----\n\nthread 'tests::b' panicked at src/lib.rs:12:9:\nassertion `left == right` failed\n  left: 1\n right: 2\nnote: run with `RUST_BACKTRACE=1`\n\n\nfailures:\n    tests::b\n\ntest result: FAILED. 1 passed; 1 failed; 1 ignored\n"
+  mut p = Parse.default_val
+  mut v = []
+  for l in str_lines out
+    parse_rust p l v
+  flush_rust p v
+  mut st: Array[(String, Status)] = v.map (fn (v) = (v.full, v.status))
+  assert_eq st [("tests::a", Status.Passed), ("tests::b", Status.Failed), ("tests::c", Status.Skipped), ("tests::b", Status.Failed)]
+  assert_eq v[3].at (Some ("src/lib.rs", 12))
+  assert (v[3].message.unwrap.starts_with "assertion `left == right` failed")
+
+test "rust_output_read"
+  test_rust_output_read
+
+@test
+def test_pytest_output_read -> ()
+  mut out = "..F.s                                                  [100%]\n=================================== FAILURES ===================================\n__________________________________ test_bad ___________________________________\ntests/test_m.py:9: in test_bad\n    assert add(1, 1) == 3\nE   assert 2 == 3\n=========================== short test summary info ============================\nPASSED tests/test_m.py::test_ok\nPASSED tests/test_m.py::TestK::test_k[1]\nFAILED tests/test_m.py::test_bad - assert 2 == 3\nSKIPPED [1] tests/test_m.py:14: not today\n"
+  mut p = Parse.default_val
+  mut v = []
+  for l in str_lines out
+    parse_pytest p l v
+  assert_eq v[0].full "::test_bad"
+  assert_eq v[0].at (Some ("tests/test_m.py", 9))
+  assert_eq v[0].message (Some "assert 2 == 3")
+  mut st: Array[(String, Status)] = v[1:].map (fn (v) = (v.full, v.status))
+  assert_eq st [("tests/test_m.py::test_ok", Status.Passed), ("tests/test_m.py::TestK::test_k", Status.Passed), ("tests/test_m.py::test_bad", Status.Failed), ("@tests/test_m.py:14", Status.Skipped)]
+
+test "pytest_output_read"
+  test_pytest_output_read
+
+@test
+def test_go_and_jest_output_read -> ()
+  mut lines = ["{\"Action\":\"run\",\"Package\":\"m/a\",\"Test\":\"TestAdd\"}", "{\"Action\":\"output\",\"Package\":\"m/a\",\"Test\":\"TestAdd\",\"Output\":\"    a_test.go:7: got 2, want 3\\n\"}", "{\"Action\":\"fail\",\"Package\":\"m/a\",\"Test\":\"TestAdd\",\"Elapsed\":0}", "{\"Action\":\"pass\",\"Package\":\"m/a\",\"Test\":\"TestSub/neg\",\"Elapsed\":0}", "{\"Action\":\"pass\",\"Package\":\"m/a\",\"Test\":\"TestSub\",\"Elapsed\":0}", "{\"Action\":\"pass\",\"Package\":\"m/b\",\"Test\":\"TestOther\",\"Elapsed\":0}"]
+  mut p = Parse.default_val
+  mut v = []
+  for l in lines
+    parse_go p l "m/a" v
+  mut st: Array[(String, Status)] = v.map (fn (v) = (v.full, v.status))
+  assert_eq st [("TestAdd", Status.Running), ("TestAdd", Status.Running), ("TestAdd", Status.Failed), ("TestSub", Status.Passed)]
+  assert_eq v[1].at (Some ("a_test.go", 7))
+  mut report = "{\"testResults\":[{\"name\":\"/p/sum.test.js\",\"assertionResults\":[{\"fullName\":\"math adds\",\"status\":\"passed\",\"failureMessages\":[]},{\"fullName\":\"math breaks\",\"status\":\"failed\",\"failureMessages\":[\"Error: expect(received).toBe(expected)\\n\\n    at Object.<anonymous> (/p/sum.test.js:9:17)\"]}]}]}"
+  mut r = parse_js_report report
+  mut broken = "{\"testResults\":[{\"name\":\"/p/x.test.js\",\"status\":\"failed\",\"assertionResults\":[],\"message\":\"Vitest cannot be imported in a CommonJS module\"}]}"
+  assert_eq (js_file_errors broken) [(Path "/p/x.test.js", "Vitest cannot be imported in a CommonJS module")]
+  assert (js_file_errors report).is_empty
+  assert_eq r[0].1.status Status.Passed
+  assert_eq r[1].1.status Status.Failed
+  assert_eq r[1].1.at (Some ("/p/sum.test.js", 9))
+
+test "go_and_jest_output_read"
+  test_go_and_jest_output_read
+
+@test
+def test_jobs_group_and_name_their_tests -> ()
+  mut g = Group.Go "/m" "./a" "m/a"
+  mut tests = [Test.new Lang.Go g (Path "/m/a/a_test.go") 1 "TestA" "TestA", Test.new Lang.Go g (Path "/m/a/a_test.go") 5 "TestB" "TestB"]
+  mut py = fn (_) = "python3"
+  assert_eq (jobs_for tests [1] py)[0].cmd ["go", "test", "-json", "-count=1", "-run", "^(TestB)\$", "./a"]
+  assert_eq (jobs_for tests [0, 1] py)[0].cmd ["go", "test", "-json", "-count=1", "./a"]
+
+test "jobs_group_and_name_their_tests"
+  test_jobs_group_and_name_their_tests
+

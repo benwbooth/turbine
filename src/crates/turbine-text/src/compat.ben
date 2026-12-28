@@ -1,0 +1,286 @@
+## Shared transpiled Rust-compatibility helpers across Turbine crates.
+import libc
+
+pub def _ben_arr_concat_str a:Array[String] b:Array[String] -> Array[String]
+  mut out: Array[String] = []
+  for x in a
+    out.push x
+  for y in b
+    out.push y
+  out
+
+pub def _ben_arr_take_str xs:Array[String] k:i64 -> Array[String]
+  mut out: Array[String] = []
+  mut i: i64 = 0
+  while i < xs.length and i < k
+    out.push xs[i]
+    i += 1
+  out
+
+pub def _ben_encode_utf16 s:String -> Array[u16]
+  mut out: Array[u16] = []
+  n = s.length
+  mut i: i64 = 0
+  while i < n
+    b0 = str_byte_at s i
+    mut cp: i64 = b0
+    mut step: i64 = 1
+    if (b0 & 224) == 192 and i + 1 < n
+      cp = ((b0 & 31) << 6) | ((str_byte_at s (i + 1)) & 63)
+      step = 2
+    elif (b0 & 240) == 224 and i + 2 < n
+      cp = ((b0 & 15) << 12) | (((str_byte_at s (i + 1)) & 63) << 6) | ((str_byte_at s (i + 2)) & 63)
+      step = 3
+    elif (b0 & 248) == 240 and i + 3 < n
+      cp = ((b0 & 7) << 18) | (((str_byte_at s (i + 1)) & 63) << 12) | (((str_byte_at s (i + 2)) & 63) << 6) | ((str_byte_at s (i + 3)) & 63)
+      step = 4
+    if cp <= 65535
+      out.push (trunc_u16 cp)
+    else
+      u = cp - 65536
+      out.push (trunc_u16 (55296 + (u >> 10)))
+      out.push (trunc_u16 (56320 + (u & 1023)))
+    i += step
+  out
+
+pub def _ben_fmt_dec val:i64 width:i64 -> String
+  mut neg = false
+  mut v = val
+  if v < 0
+    neg = true
+    v = -v
+  mut s = "$v"
+  target_w = if neg == true then (width - 1) else width
+  while s.length < target_w
+    s = "0$s"
+  if neg
+    return "-$s"
+  s
+
+pub def _ben_fmt_float val:f64 prec:i64 -> String
+  mut neg = false
+  mut v = val
+  if v < 0.0
+    neg = true
+    v = -v
+  mut scale: f64 = 1.0
+  mut p: i64 = 0
+  while p < prec
+    scale = scale * 10.0
+    p += 1
+  whole = (trunc_i32 (math_floor v)) as i64
+  iscale = (trunc_i32 scale) as i64
+  mut frac = (trunc_i32 ((v - (whole as f64)) * scale + 0.5)) as i64
+  mut w_out = whole
+  if iscale > 0 and frac >= iscale
+    w_out += 1
+    frac -= iscale
+  sgn = if neg == true then "-" else ""
+  if prec <= 0
+    return "$sgn$w_out"
+  mut fs = "$frac"
+  while fs.length < prec
+    fs = "0$fs"
+  "$sgn$w_out.$fs"
+
+pub def _ben_fmt_hex val:i64 width:i64 upper:bool -> String
+  digits = if upper == true then "0123456789ABCDEF" else "0123456789abcdef"
+  if val == 0
+    mut z = "0"
+    while z.length < width
+      z = "0$z"
+    return z
+  mut u = val
+  mut out = ""
+  mut steps: i64 = 0
+  while u != 0 and steps < 16
+    nib = u & 15
+    out = digits[nib:(nib + 1)] + out
+    u = (u >> 4) & 0x0fffffffffffffff
+    steps += 1
+  while out.length < width
+    out = "0$out"
+  out
+
+pub def _ben_fmt_pad s:String width:i64 fill:String align:i64 -> String
+  if s.length >= width
+    return s
+  ch = if fill.is_empty == true then " " else fill[0:1]
+  need = width - s.length
+  if align < 0
+    mut out = s
+    mut i: i64 = 0
+    while i < need
+      out += ch
+      i += 1
+    return out
+  if align > 0
+    mut pad = ""
+    mut i: i64 = 0
+    while i < need
+      pad += ch
+      i += 1
+    return pad + s
+  left_n = need / 2
+  right_n = need - left_n
+  mut lp = ""
+  mut li: i64 = 0
+  while li < left_n
+    lp += ch
+    li += 1
+  mut rp = ""
+  mut ri: i64 = 0
+  while ri < right_n
+    rp += ch
+    ri += 1
+  lp + s + rp
+
+pub def _ben_from_str_radix_i64 s:String radix:i64 -> Result[i64, String]
+  if s.is_empty
+    return Err "empty"
+  mut acc: i64 = 0
+  mut i: i64 = 0
+  while i < s.length
+    b = str_byte_at s i
+    mut d: i64 = -1
+    if b >= 48 and b <= 57
+      d = b - 48
+    elif b >= 97 and b <= 122
+      d = (b - 97) + 10
+    elif b >= 65 and b <= 90
+      d = (b - 65) + 10
+    if d < 0 or d >= radix
+      return Err "invalid digit"
+    acc = (acc * radix) + d
+    i += 1
+  Ok acc
+
+pub def _ben_from_str_radix_u32 s:String radix:i64 -> Result[u32, String]
+  r = _ben_from_str_radix_i64 s radix
+  if r.is_err
+    return Err "invalid"
+  Ok (trunc_u32 r.unwrap)
+
+pub def _ben_from_str_radix_u8 s:String radix:i64 -> Result[u8, String]
+  r = _ben_from_str_radix_i64 s radix
+  if r.is_err
+    return Err "invalid"
+  Ok (trunc_u8 r.unwrap)
+
+pub def _ben_trim_end_matches s:String pat:String -> String
+  if pat.is_empty
+    return s
+  mut cur = s
+  while cur.ends_with pat
+    cur = cur[0:(cur.length - pat.length)]
+  cur
+
+pub def _ben_trim_end_chars s:String pats:Array[String] -> String
+  mut cur = s
+  mut changed = true
+  while changed
+    changed = false
+    for p in pats
+      if (not p.is_empty) and (cur.ends_with p)
+        cur = cur[0:(cur.length - p.length)]
+        changed = true
+  cur
+
+pub def _ben_trim_start_matches s:String pat:String -> String
+  if pat.is_empty
+    return s
+  mut cur = s
+  while cur.starts_with pat
+    cur = cur[pat.length:]
+  cur
+
+pub def _ben_trim_start_chars s:String pats:Array[String] -> String
+  mut cur = s
+  mut changed = true
+  while changed
+    changed = false
+    for p in pats
+      if (not p.is_empty) and (cur.starts_with p)
+        cur = cur[p.length:]
+        changed = true
+  cur
+
+pub def _ben_path_ancestors p:Path -> Array[Path]
+  mut out: Array[Path] = [p]
+  mut cur = p
+  while true
+    nxt = cur.parent
+    if (nxt.to_string == cur.to_string) or nxt.to_string.is_empty
+      break
+    out.push nxt
+    cur = nxt
+  out
+
+pub def _ben_floor_char_boundary s:String idx:i64 -> i64
+  if idx <= 0
+    return 0
+  mut i = if idx > s.length then s.length else idx
+  while i > 0 and i < s.length
+    b = str_byte_at s i
+    if (b & 192) != 128
+      break
+    i -= 1
+  i
+
+pub def _ben_utf8_chars s:String -> Array[String]
+  mut out: Array[String] = []
+  n = s.length
+  mut i: i64 = 0
+  while i < n
+    b = str_byte_at s i
+    mut step: i64 = 1
+    if (b & 248) == 240
+      step = 4
+    elif (b & 240) == 224
+      step = 3
+    elif (b & 224) == 192
+      step = 2
+    mut end = i + step
+    if end > n
+      end = n
+    out.push s[i:end]
+    i = end
+  out
+
+pub def _ben_is_alpha s:String -> bool
+  if s.is_empty
+    return false
+  b = str_byte_at s 0
+  (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b >= 192
+
+pub def _ben_is_alnum s:String -> bool
+  if s.is_empty
+    return false
+  b = str_byte_at s 0
+  (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b >= 192
+
+pub def _ben_is_ctrl s:String -> bool
+  if s.is_empty
+    return false
+  b = str_byte_at s 0
+  (b >= 0 and b < 32) or b == 127
+
+pub def _ben_from_u32 cp:i64 -> Option[String]
+  if cp < 0 or cp > 0x10FFFF or (cp >= 0xD800 and cp <= 0xDFFF)
+    return None
+  if cp < 0x80
+    return Some (libc.bytes_to_string [trunc_u8 cp])
+  if cp < 0x800
+    b0 = trunc_u8 (0xC0 | (cp >> 6))
+    b1 = trunc_u8 (0x80 | (cp & 0x3F))
+    return Some (libc.bytes_to_string [b0, b1])
+  if cp < 0x10000
+    b0 = trunc_u8 (0xE0 | (cp >> 12))
+    b1 = trunc_u8 (0x80 | ((cp >> 6) & 0x3F))
+    b2 = trunc_u8 (0x80 | (cp & 0x3F))
+    return Some (libc.bytes_to_string [b0, b1, b2])
+  b0 = trunc_u8 (0xF0 | (cp >> 18))
+  b1 = trunc_u8 (0x80 | ((cp >> 12) & 0x3F))
+  b2 = trunc_u8 (0x80 | ((cp >> 6) & 0x3F))
+  b3 = trunc_u8 (0x80 | (cp & 0x3F))
+  Some (libc.bytes_to_string [b0, b1, b2, b3])

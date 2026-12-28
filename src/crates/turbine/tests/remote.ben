@@ -1,0 +1,88 @@
+## Auto-ported from remote.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import json
+import fs
+import env
+import path
+import sync
+import process
+import turbine_host
+from turbine.workbench import Workbench
+from turbine_ui import App
+from turbine_ui import Event
+from turbine_ui import Surface
+
+def ssh_ok -> bool
+  (((process.Command.new "ssh").args ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "localhost", "true"]).stdin 2).output.is_ok_and (fn (o) = o.status.success)
+
+def screen inout wb:Workbench -> String
+  mut s = Surface.new 120 36
+  wb.render s
+  s.to_text
+
+def wait inout wb:Workbench what:String secs:u64 f_in:fn (inout Workbench) -> bool -> ()
+  mut f = f_in
+  mut start = os_monotonic_ms ()
+  while not (f wb)
+    wb.tick (os_monotonic_ms ())
+    sync.sleep_ms 10
+    assert (((os_monotonic_ms ()) - start) < (secs * 1000))
+
+def req inout wb:Workbench cmd:json.Json -> ()
+  _ch0 = make_chan[i64] 0
+  mut (tx, rx) = (_ch0, _ch0)
+  wb.request cmd tx
+  mut start = os_monotonic_ms ()
+  while true
+    _trv1 = rx.try_recv
+    if (if (_trv1.is_some) == true then Ok (_trv1.unwrap) else Err "empty").is_ok
+      return ()
+    wb.tick (os_monotonic_ms ())
+    sync.sleep_ms 5
+    assert (((os_monotonic_ms ()) - start) < (30 * 1000))
+
+@test
+def test_a_window_on_another_host -> ()
+  if not ssh_ok
+    eprint "no ssh to localhost without a password: skipped"
+    return ()
+  mut dir = env.temp_dir.join "turbine-remote-${process.id}"
+  fs.remove_dir_all dir
+  (fs.mkdir_p (dir.join "calc")).unwrap
+  mut dir = (fs.canonicalize dir).unwrap
+  (fs.write_text (dir.join "notes.txt") "a needle here\n").unwrap
+  (fs.write_text (dir.join "go.mod") "module calc\n\ngo 1.21\n").unwrap
+  mut go = ((process.Command.new "go").arg "version").output.is_ok_and (fn (o) = o.status.success)
+  if (go and true)
+    (fs.write_text (dir.join "calc/calc_test.go") "package calc\n\nimport \"testing\"\n\nfunc TestOk(t *testing.T) {}\n\nfunc TestBad(t *testing.T) {\n\tt.Errorf(\"nope\")\n}\n").unwrap
+  mut wb = Workbench.new [Path "ssh://localhost${dir.display}"]
+  wb.set_lsp_spawner (fn (_, _) = None)
+  wb.driver_mut.cps = 0.0
+  wb.event (Event.Resize 120 36)
+  wait wb "the connection" 60 fn (wb)
+    mut t = screen wb
+    (t.contains "SSH: localhost") and (t.contains "notes.txt")
+  assert_eq turbine_host.current.name (Some "localhost")
+  mut f = dir.join "notes.txt"
+  req wb (Dict { "cmd": "open", "path": "${f.display}" })
+  wait wb "the file" 30 (fn (wb) = (screen wb).contains "a needle here")
+  req wb (Dict { "cmd": "key", "key": "End" })
+  req wb (Dict { "cmd": "type", "text": " and more" })
+  req wb (Dict { "cmd": "key", "key": "Ctrl+S" })
+  wait wb "the save" 30 fn (_)
+    (fs.read_text f).is_ok_and (fn (t) = t == "a needle here and more\n")
+  wb.run_command "view.search"
+  req wb (Dict { "cmd": "type", "text": "needle" })
+  req wb (Dict { "cmd": "key", "key": "Enter" })
+  wait wb "the search" 30 (fn (wb) = (screen wb).contains "1 results in 1 files")
+  if (go and true)
+    wb.run_command "view.testing"
+    wait wb "the tests found" 60 (fn (wb) = (screen wb).contains "TestBad")
+    wb.run_command "testing.run_all"
+    wait wb "the run" 120 (fn (wb) = (screen wb).contains "✓1 ✗1")
+    mut t = screen wb
+    assert ((t.contains "✓ TestOk") and (t.contains "✗ TestBad"))
+  fs.remove_dir_all dir
+
+test "a_window_on_another_host"
+  test_a_window_on_another_host
+

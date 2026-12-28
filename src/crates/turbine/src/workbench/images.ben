@@ -1,0 +1,233 @@
+## Auto-ported from images.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import path
+import image
+import filekind
+from turbine_ui.event import Event, Key, KeyEvent, ModKey, Mods, MouseEvent
+
+def _be_u16 bs:Array[u8] off:i64 -> u32
+  trunc_u32 (((bs[off] as i64) << 8) | (bs[off + 1] as i64))
+
+def _be_u32 bs:Array[u8] off:i64 -> u32
+  trunc_u32 ((((bs[off] as i64) << 24) | ((bs[off + 1] as i64) << 16)) | ((bs[off + 2] as i64) << 8)) | (bs[off + 3] as i64)
+
+def _le_u16 bs:Array[u8] off:i64 -> u32
+  trunc_u32 ((bs[off] as i64) | ((bs[off + 1] as i64) << 8))
+
+def _le_u32 bs:Array[u8] off:i64 -> u32
+  trunc_u32 ((((bs[off] as i64) | ((bs[off + 1] as i64) << 8)) | ((bs[off + 2] as i64) << 16)) | ((bs[off + 3] as i64) << 24))
+
+## Read image pixel dimensions from header bytes (PNG, GIF, BMP, JPEG, WebP) or libpng/libjpeg fallback.
+pub def image_dimensions p:Path -> Result[(u32, u32), String]
+  bs = (fs.read_bytes p)?
+  n = bs.length
+  # PNG
+  if n >= 24 and (bs[0] as i64) == 137 and (bs[1] as i64) == 80 and (bs[2] as i64) == 78 and (bs[3] as i64) == 71
+    return Ok (_be_u32 bs 16, _be_u32 bs 20)
+  # GIF
+  if n >= 10 and (bs[0] as i64) == 71 and (bs[1] as i64) == 73 and (bs[2] as i64) == 70
+    return Ok (_le_u16 bs 6, _le_u16 bs 8)
+  # BMP
+  if n >= 26 and (bs[0] as i64) == 66 and (bs[1] as i64) == 77
+    w = _le_u32 bs 18
+    h_raw = (_le_u32 bs 22) as i64
+    h = trunc_u32 (if h_raw > 0x7fffffff then (0x100000000 - h_raw) else h_raw)
+    return Ok (w, h)
+  # WebP RIFF....WEBP
+  if n >= 30 and (bs[0] as i64) == 82 and (bs[1] as i64) == 73 and (bs[2] as i64) == 70 and (bs[3] as i64) == 70 and (bs[8] as i64) == 87 and (bs[9] as i64) == 69 and (bs[10] as i64) == 66 and (bs[11] as i64) == 80
+    if (bs[12] as i64) == 86 and (bs[13] as i64) == 80 and (bs[14] as i64) == 56
+      if (bs[15] as i64) == 32 and n >= 30
+        return Ok (trunc_u32 ((_le_u16 bs 26 as i64) & 0x3fff), trunc_u32 ((_le_u16 bs 28 as i64) & 0x3fff))
+      elif (bs[15] as i64) == 76 and n >= 25
+        b0 = bs[21] as i64
+        b1 = bs[22] as i64
+        b2 = bs[23] as i64
+        b3 = bs[24] as i64
+        bits = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+        return Ok (trunc_u32 ((bits & 0x3fff) + 1), trunc_u32 (((bits >> 14) & 0x3fff) + 1))
+      elif (bs[15] as i64) == 88 and n >= 30
+        w = trunc_u32 (((bs[24] as i64) | ((bs[25] as i64) << 8) | ((bs[26] as i64) << 16)) + 1)
+        h = trunc_u32 (((bs[27] as i64) | ((bs[28] as i64) << 8) | ((bs[29] as i64) << 16)) + 1)
+        return Ok (w, h)
+  # JPEG SOF markers
+  if n >= 4 and (bs[0] as i64) == 0xff and (bs[1] as i64) == 0xd8
+    mut i: i64 = 2
+    while i + 3 < n
+      if (bs[i] as i64) != 0xff
+        i += 1
+        continue
+      while i < n and (bs[i] as i64) == 0xff
+        i += 1
+      if i >= n
+        break
+      m = bs[i] as i64
+      i += 1
+      if m == 0xd9 or m == 0xda
+        break
+      if m == 0 or (m >= 0xd0 and m <= 0xd8) or m == 0x01
+        continue
+      if i + 2 > n
+        break
+      seglen = (_be_u16 bs i) as i64
+      if ((m >= 0xc0 and m <= 0xc3) or (m >= 0xc5 and m <= 0xc7) or (m >= 0xc9 and m <= 0xcb) or (m >= 0xcd and m <= 0xcf)) and (i + 7 <= n)
+        return Ok (_be_u16 bs (i + 5), _be_u16 bs (i + 3))
+      if seglen < 2
+        break
+      i += seglen
+  di = (image.load_from_memory bs)?
+  Ok (trunc_u32 di.width, trunc_u32 di.height)
+
+pub struct Viewer
+  path: Path
+  ## The picture's size in pixels, once read (off the UI thread).
+  dims: Option[(u32, u32)]
+  rx: Option[Channel[Option[(u32, u32)]]]
+
+impl Workbench
+  ## Whether pictures can show here: the app always; a terminal when it
+  ## speaks kitty's graphics protocol.
+  pub def can_show_images self -> bool
+    self.images_inline
+
+  pub def open_image inout self p:Path -> ()
+    _ifl0 = self.viewers.find (fn (_cp0) = _cp0.1.path == p)
+    if (_ifl0.is_some)
+      mut id = ((_ifl0.unwrap)).0
+      self.activate_window_id id
+      return ()
+    mut name = (p.file_name) ?? ""
+    self.show_plain name ""
+    mut w = self.windows.last_mut.unwrap
+    w.win.title = name
+    w.special = Some "image"
+    w.ed.help_look = false
+    mut id = w.win.id
+    _ch1 = make_chan[Option[(u32, u32)]] 0
+    tx = _ch1
+    rx = _ch1
+    path_c = p.to_path_buf
+    _sp2 = fn ()
+      _ = tx.send (image_dimensions path_c).ok
+      ()
+    spawn _sp2
+    self.viewers.insert id (Viewer { path: p.to_path_buf, dims: None, rx: Some rx })
+
+  pub def activate_window_id inout self id:u32 -> ()
+    if let Some(_ifb3) = self.windows.position (fn (w) = w.win.id == id)
+      mut i = _ifb3
+      mut w = self.windows.remove i
+      self.windows.push w
+      self.renumber
+
+  pub def images_tick inout self -> ()
+    mut ids: Set[u32] = Set.new
+    for _set_el_122 in (self.windows.map (fn (w) = w.win.id))
+      _ = ids.insert _set_el_122
+    self.viewers.retain (fn (id, _) = ids.contains id)
+    for _v in self.viewers.values_mut
+      mut v = _v
+      if let Some(_ifb4) = v.rx
+        mut rx = _ifb4
+        _trv5 = rx.try_recv
+        _ifl6 = if (_trv5.is_some) == true then Ok (_trv5.unwrap) else Err "empty"
+        if (_ifl6.is_ok)
+          mut d = (_ifl6.unwrap)
+          v.dims = d
+          v.rx = None
+
+  ## A viewer's keys: O opens the picture in its app, Esc closes.
+  pub def image_key inout self k:KeyEvent -> bool
+    _le7 = (self.windows.last.map (fn (w) = w.win.id)).filter (fn (id) = self.viewers.contains_key id)
+    if _le7.is_none
+      return false
+    mut id = (_le7.unwrap)
+    _mv13 = do
+      _ms8 = k.key
+      mut _mf9 = false
+      mut _mres10: Option[bool] = None
+      if not _mf9
+        match _ms8
+          Key.Char(_vp11) ->
+            if ((_vp11 == "o") or (_vp11 == "O"))
+              if ((not k.mods.ctrl) and (not k.mods.alt))
+                _mf9 = true
+                mut p = self.viewers[id].path
+                if let Err(_ifb12) = filekind.open_outside p
+                  mut e = _ifb12
+                  self.say "Can't open ${p.display}: $e"
+                _mres10 = Some (true)
+          _ -> ()
+      if not _mf9
+        if (_ms8 == Key.Esc)
+          _mf9 = true
+          self.run_command "window.close"
+          _mres10 = Some (true)
+      if not _mf9
+        _mf9 = true
+        _mres10 = Some (false)
+      _mres10.unwrap
+    _mv13
+
+  ## Draw a viewer window's inside: black, the picture's place fitted to
+  ## it (cells twice as tall as wide), a caption under it. The picture
+  ## itself goes on the surface's image list.
+  pub def draw_viewer inout self inout c:Canvas id:u32 inner:Rect -> ()
+    _le14 = self.viewers.get id
+    if _le14.is_none
+      return ()
+    mut v = (_le14.unwrap)
+    mut bg = Style.new vga.LIGHT_GRAY vga.BLACK
+    c.fill inner " " bg
+    mut name = (v.path.file_name) ?? ""
+    _mv18 = do
+      _ms15 = v.dims
+      mut _mf16 = false
+      mut _mres17: Option[String] = None
+      if not _mf16
+        if (_ms15.is_some)
+          mut w = ((_ms15.unwrap)).0
+          mut h = ((_ms15.unwrap)).1
+          _mf16 = true
+          _mres17 = Some (" $name  $w × $h   O opens it in its app   Esc closes ")
+      if not _mf16
+        if (_ms15.is_none)
+          if (v.rx.is_some)
+            _mf16 = true
+            _mres17 = Some (" $name  … ")
+      if not _mf16
+        if (_ms15.is_none)
+          _mf16 = true
+          _mres17 = Some (" $name: not a picture Turbine can read   O opens it in its app ")
+      _mres17.unwrap
+    mut caption = _mv18
+    mut cap_y = inner.bottom - 1
+    _mx19 = (inner.w - (trunc_i32 (str_width caption))) / 2
+    _mx20 = 0
+    c.r_print (inner.x + (if (_mx19 > _mx20) == true then _mx19 else _mx20)) cap_y caption (Style.new vga.BLACK vga.LIGHT_GRAY)
+    _le21 = v.dims
+    if _le21.is_none
+      return ()
+    mut iw = ((_le21.unwrap)).0
+    mut ih = ((_le21.unwrap)).1
+    _mx22 = inner.h - 1
+    _mx23 = 1
+    mut area = Rect.new inner.x inner.y inner.w (if (_mx22 > _mx23) == true then _mx22 else _mx23)
+    if not self.can_show_images
+      c.r_print (area.x + 2) (area.y + 1) "This terminal can't show pictures (it has no kitty graphics): O opens it in its app." bg
+      return ()
+    _mx24 = 1
+    _mx25 = 1
+    mut (iw, ih) = ((trunc_i64 (if (iw > _mx24) == true then iw else _mx24)) as f64, (trunc_i64 (if (ih > _mx25) == true then ih else _mx25)) as f64)
+    mut cw = (trunc_i64 area.w) as f64
+    mut ch = ((cw * ih) / iw) / 2.0
+    if ch > ((trunc_i64 area.h) as f64)
+      ch = (trunc_i64 area.h) as f64
+      cw = ((ch * 2.0) * iw) / ih
+    _mx26 = math_round cw
+    _mx27 = 1.0
+    _mx28 = math_round ch
+    _mx29 = 1.0
+    mut (cw, ch) = (trunc_i32 (if (_mx26 > _mx27) == true then _mx26 else _mx27), trunc_i32 (if (_mx28 > _mx29) == true then _mx28 else _mx29))
+    mut r = Rect.new (area.x + ((area.w - cw) / 2)) (area.y + ((area.h - ch) / 2)) cw ch
+    self.image_places.push (Picture.whole r v.path)
+
+

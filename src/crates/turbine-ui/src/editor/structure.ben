@@ -1,0 +1,796 @@
+## Auto-ported from structure.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import fs
+import sync
+from turbine_ui.editor import _is_word_ch
+from turbine_ui.editor import _is_ws_ch
+from event import Key
+from event import KeyEvent
+from event import Mods
+from turbine_text.compat import _ben_arr_take_str, _ben_trim_start_matches, _ben_utf8_chars
+
+def _trim_start_ws s:String -> String
+  mut i: i64 = 0
+  while i < s.length
+    _b = str_byte_at s i
+    if (_b == 32) or (_b == 9) or (_b == 10) or (_b == 13)
+      i += 1
+    else
+      break
+  s[i:]
+
+def _trim_end_ws s:String -> String
+  mut i: i64 = s.length
+  while i > 0
+    _b = str_byte_at s (i - 1)
+    if (_b == 32) or (_b == 9) or (_b == 10) or (_b == 13)
+      i -= 1
+    else
+      break
+  s[0:i]
+
+## (The structure's type lives here so turbine-ui needn't depend on
+## tree-sitter: the workbench copies turbine-syntax's into it.)
+@derive(Debug, Default, Eq)
+pub struct EditorStructure
+  ## Foldable regions: (first line, last line hidden), by first line.
+  folds: Array[(i64, i64)]
+  ## Named nodes' byte ranges, sorted by start, outer first.
+  nodes: Array[(u32, u32)]
+  ## Lines where definitions start.
+  defs: Array[i64]
+
+impl EditorStructure
+  pub def default -> EditorStructure
+    EditorStructure
+      folds: []
+      nodes: []
+      defs: []
+  pub def default_val -> EditorStructure = EditorStructure.default
+
+const OPEN: Array[String] = ["(", "[", "{"]
+const CLOSE: Array[String] = [")", "]", "}"]
+impl EditorView
+  ## Whether a line is inside a folded region (not its first line).
+  pub def hidden self line:i64 -> bool
+    for _fk in self.folds
+      if (_fk.0 < line) and (line <= _fk.1)
+        return true
+    false
+
+  ## The foldable region starting at a line (current structure only).
+  pub def foldable self line:i64 -> Option[i64]
+    if (self.structure_version != self.doc.version) and (self.fold_sync.0 != self.doc.version)
+      return None
+    mut f = self.structure.folds
+    mut i = f.partition_point (fn (_cp0) = _cp0.0 < line)
+    ((f.get i).filter (fn (_cp0) = _cp0.0 == line)).map (fn (_cp0) = _cp0.1)
+
+  ## The line `n` visible lines from `line` (back when negative), staying
+  ## in the document. 0 moves a hidden line to its fold's first line.
+  pub def step_visible self line:i64 n:i64 -> i64
+    _ss0 = self.doc.len_lines
+    _ss1 = 1
+    mut last = if (_ss0 > _ss1) == true then (_ss0 - _ss1) else 0
+    mut l = if (line < last) == true then line else last
+    while (l > 0) and (self.hidden l)
+      l -= 1
+    if self.folds.is_empty
+      _cl2 = (trunc_i64 l) + n
+      return trunc_i64 (if (_cl2 < 0) == true then 0 else (if (_cl2 > (trunc_i64 last)) == true then (trunc_i64 last) else _cl2))
+    mut steps = if n < 0 then -n else n
+    for _ in 0..steps
+      if n > 0
+        mut next = l + 1
+        while (next <= last) and (self.hidden next)
+          next += 1
+        if next > last
+          break
+        l = next
+      else
+        if l == 0
+          break
+        mut prev = l - 1
+        while (prev > 0) and (self.hidden prev)
+          prev -= 1
+        l = prev
+    l
+
+  ## Rows on screen from line `a` down to line `b` (visible lines in a..b).
+  pub def rows_between self a:i64 b:i64 -> i32
+    mut w = self.wrap_width
+    if w > 0
+      if b < a
+        return -(self.rows_between b a)
+      return (((a..b).filter (fn (l) = not (self.hidden l))).map (fn (l) = trunc_i32 (self.line_rows l w))).sum
+    if self.folds.is_empty
+      return (trunc_i32 b) - (trunc_i32 a)
+    if b < a
+      return -(self.rows_between b a)
+    trunc_i32 ((a..b).filter (fn (l) = not (self.hidden l))).length
+
+  ## Up to `n` visible lines from `from`.
+  pub def visible_lines self r_from:i64 n:i64 -> Array[i64]
+    mut total = self.doc.len_lines
+    mut out = []
+    mut l = r_from
+    while (out.length < n) and (l < total)
+      if not (self.hidden l)
+        out.push l
+        if let Some(_ifb3) = self.folds.get l
+          mut e = _ifb3
+          l = e + 1
+          continue
+      l += 1
+    out
+
+  ## Keep the folds on their lines after an edit: ones below it move with
+  ## the lines added or taken; one the edit was inside opens.
+  pub def sync_folds inout self -> ()
+    mut (v, lines, at, at_line_start) = self.fold_sync
+    mut now = self.doc.len_lines
+    if ((v != self.doc.version) and (v != 0xffffffffffffffff)) and (not self.folds.is_empty)
+      mut delta = (trunc_i64 now) - (trunc_i64 lines)
+      mut old = self.folds
+      for _for4 in old
+        mut s = _for4.0
+        mut e = _for4.1
+        if (s > at) or (((s == at) and at_line_start) and (delta > 0))
+          _ca10 = do
+            mut x: i64 = s
+            _mx8 = (trunc_i64 x) + delta
+            _mx9 = 0
+            trunc_i64 (if (_mx8 > _mx9) == true then _mx8 else _mx9)
+          _ca13 = do
+            mut x: i64 = e
+            _mx11 = (trunc_i64 x) + delta
+            _mx12 = 0
+            trunc_i64 (if (_mx11 > _mx12) == true then _mx11 else _mx12)
+          self.folds.insert _ca10 _ca13
+        elif at > e
+          self.folds.insert s e
+        elif (at == s) and (delta == 0)
+          self.folds.insert s e
+      self.folds.retain fn (s, e_in)
+        mut e = e_in
+        _ss14 = 1
+        _mn15 = if (now > _ss14) == true then (now - _ss14) else 0
+        e = if (e < _mn15) == true then e else _mn15
+        e > s
+    _mn16 = self.cursor
+    _mn17 = self.doc.rope.len_chars
+    mut c = if (_mn16 < _mn17) == true then _mn16 else _mn17
+    mut line = self.doc.rope.char_to_line c
+    self.fold_sync = (self.doc.version, now, line, (self.doc.rope.line_to_char line) == c)
+
+  ## Folds set from outside for the text as it is now (not moved as if
+  ## they were from before its last edit).
+  pub def set_folds inout self folds:Array[(i64, i64)] -> ()
+    self.folds.clear
+    self.sync_folds
+    for _fe in folds
+      self.folds.insert _fe.0 _fe.1
+
+  ## Open any fold hiding a line.
+  pub def unfold_around inout self line:i64 -> ()
+    if self.hidden line
+      self.folds.retain fn (s, e_in)
+        mut e = e_in
+        not ((s < line) and (line <= e))
+
+  ## The fold the cursor's line is in or starts (innermost).
+  def fold_for self line:i64 -> Option[(i64, i64)]
+    (self.structure.folds.filter (fn (_cp0) = (_cp0.0 <= line) and (line <= _cp0.1))).max_by_key (fn (_cp0) = _cp0.0)
+
+  ## Fold (true) or unfold the region the cursor is in.
+  pub def fold inout self fold:bool -> bool
+    self.sync_folds
+    mut line = self.cursor_line_col.0
+    if not fold
+      if self.folds.contains_key line
+        _ = self.folds.remove line
+        return true
+      mut inner = ((self.folds.filter (fn (_cp0) = (_cp0.0 <= line) and (line <= _cp0.1))).map (fn (_cp0) = _cp0.0)).max
+      if let Some(s) = inner
+        _ = self.folds.remove s
+        return true
+      return false
+    mut target = self.fold_for line
+    while true
+      _wl18 = target.filter (fn (_cp0) = self.folds.contains_key _cp0.0)
+      if not ((_wl18.is_some))
+        break
+      mut s = ((_wl18.unwrap)).0
+      target = ((s.checked_sub 1).and_then (fn (l) = self.fold_for l)).filter (fn (_cp0) = _cp0.1 >= line)
+    _le19 = target
+    if _le19.is_none
+      return false
+    mut s = ((_le19.unwrap)).0
+    mut e = ((_le19.unwrap)).1
+    self.folds.insert s e
+    self.cursor = self.doc.rope.line_to_char s
+    self.anchor = None
+    true
+
+  ## Fold or open the region starting at a line (the gutter's marker).
+  pub def toggle_fold_at inout self line:i64 -> bool
+    self.sync_folds
+    if self.folds.contains_key line
+      _ = self.folds.remove line
+      return true
+    _m20 = self.foldable line
+    match _m20
+      Some(e) ->
+        mut e = e
+        self.folds.insert line e
+        mut cl = self.cursor_line_col.0
+        if (line < cl) and (cl <= e)
+          self.cursor = self.doc.rope.line_to_char line
+          self.anchor = None
+        true
+      None ->
+        false
+
+  ## Fold every region (`level` deep at most; 0 = all), or open them all.
+  pub def fold_all inout self fold:bool -> ()
+    self.sync_folds
+    self.folds.clear
+    if (fold and true)
+      for _for21 in self.structure.folds
+        mut s = _for21.0
+        mut e = _for21.1
+        if not (self.folds.any (fn (_cp0) = (_cp0.0 < s) and (e <= _cp0.1)))
+          self.folds.insert s e
+      mut l = self.cursor_line_col.0
+      if self.hidden l
+        mut s = ((self.folds.find (fn (_cp0) = (_cp0.0 < l) and (l <= _cp0.1))).map (fn (_cp0) = _cp0.0)) ?? 0
+        self.cursor = self.doc.rope.line_to_char s
+        self.anchor = None
+
+  def char_to_byte self c:i64 -> u32
+    _mn22 = self.doc.rope.len_chars
+    trunc_u32 (self.doc.rope.char_to_byte (if (c < _mn22) == true then c else _mn22))
+
+  def byte_to_char self b:u32 -> i64
+    _mn23 = trunc_i64 b
+    _mn24 = self.doc.rope.len_bytes
+    self.doc.rope.byte_to_char (if (_mn23 < _mn24) == true then _mn23 else _mn24)
+
+  ## Grow the selection to the next enclosing syntax node (the word
+  ## first, with no tree).
+  pub def expand_selection inout self -> bool
+    mut (a, b) = self.selection ?? (self.cursor, self.cursor)
+    mut (ba, bb) = (self.char_to_byte a, self.char_to_byte b)
+    mut current = self.structure_version == self.doc.version
+    mut found = (if (current) == true then Some ((self.structure.nodes.filter (fn (_cp0) = ((_cp0.0 <= ba) and (_cp0.1 >= bb)) and ((_cp0.0, _cp0.1) != (ba, bb)))).min_by_key (fn (_cp0) = _cp0.1 - _cp0.0)) else None).flatten
+    _mv34 = do
+      _ms26 = found
+      mut _mf27 = false
+      mut _mres28 = None
+      if not _mf27
+        if (_ms26.is_some)
+          mut s = ((_ms26.unwrap)).0
+          mut e = ((_ms26.unwrap)).1
+          _mf27 = true
+          _mres28 = Some ((self.byte_to_char s, self.byte_to_char e))
+      if not _mf27
+        if (_ms26.is_none)
+          _mf27 = true
+          mut r = self.doc.rope
+          mut (s, e) = (a, b)
+          while true
+            mut _sc30 = (s > 0)
+            if _sc30
+              _ca29 = do
+                mut c: String = r.char (s - 1)
+                _is_word_ch c
+              _sc30 = _ca29
+            if not (_sc30)
+              break
+            s -= 1
+          while true
+            mut _sc32 = (e < r.len_chars)
+            if _sc32
+              _ca31 = do
+                mut c: String = r.char e
+                _is_word_ch c
+              _sc32 = _ca31
+            if not (_sc32)
+              break
+            e += 1
+          _ifv33 = do
+            if ((s, e) == (a, b)) or (s == e)
+              mut line = r.char_to_line a
+              mut (ls, le) = (r.line_to_char line, (r.line_to_char line) + (_ben_utf8_chars (self.doc.line line)).length)
+              if (((ls, le) != (a, b)) and (ls <= a)) and (le >= b)
+                (ls, le)
+              else
+                (0, r.len_chars)
+            else
+              (s, e)
+          _mres28 = Some (_ifv33)
+      _mres28.unwrap
+    mut (na, nb) = _mv34
+    if (na, nb) == (a, b)
+      return false
+    self.expand_stack.push (a, b)
+    self.anchor = Some na
+    self.cursor = nb
+    true
+
+  pub def shrink_selection inout self -> bool
+    _le35 = self.expand_stack.pop_opt
+    if _le35.is_none
+      return false
+    mut a = ((_le35.unwrap)).0
+    mut b = ((_le35.unwrap)).1
+    if a == b
+      self.anchor = None
+      self.cursor = a
+    else
+      self.anchor = Some a
+      self.cursor = b
+    true
+
+  ## Go to the next (or previous) definition's line.
+  pub def goto_definition_line inout self forward:bool -> bool
+    mut line = self.cursor_line_col.0
+    mut defs = self.structure.defs
+    _ifv36 = do
+      if (forward and true)
+        defs.find (fn (d) = d > line)
+      else
+        defs.rev.find (fn (d) = d < line)
+    mut to = _ifv36
+    _le37 = to
+    if _le37.is_none
+      return false
+    mut to = (_le37.unwrap)
+    mut text = self.doc.line to
+    mut indent = text.length - (_trim_start_ws text).length
+    self.move_to (self.doc.line_byte_to_char to indent) false
+    true
+
+  ## Jump to the bracket matching the one at (or just before) the cursor.
+  pub def goto_bracket inout self -> bool
+    mut r = self.doc.rope
+    mut n = r.len_chars
+    mut at = [self.cursor, self.cursor - 1].find (fn (i) = (i < n) and ((OPEN.contains (r.char i)) or (CLOSE.contains (r.char i))))
+    _le38 = at
+    if _le38.is_none
+      return false
+    mut i = (_le38.unwrap)
+    mut c = r.char i
+    _mv40 = do
+      _m39 = OPEN.position (fn (o) = o == c)
+      match _m39
+        Some(k) ->
+          mut k = k
+          (c, CLOSE[k], true)
+        None ->
+          mut k = (CLOSE.position (fn (x) = x == c)).unwrap
+          (OPEN[k], c, false)
+    mut (open, close, fwd) = _mv40
+    mut depth = 0
+    mut j = trunc_i64 i
+    while (j >= 0) and ((trunc_i64 j) < n)
+      mut ch = r.char (trunc_i64 j)
+      if ch == open
+        depth += if (fwd) == true then 1 else -1
+      elif ch == close
+        depth += if (fwd) == true then -1 else 1
+      if depth == 0
+        self.move_to (trunc_i64 j) false
+        return true
+      j += if (fwd) == true then 1 else -1
+    false
+
+  ## One level of indentation, as the file has it.
+  pub def indent_unit self -> String
+    if self.hard_tabs
+      return "\t"
+    mut (size, spaces, detect) = indentation
+    mut default = if (spaces) == true then (" ".string.repeat size) else "\t"
+    if not detect
+      return default
+    _mn41 = self.doc.len_lines
+    _mn42 = 400
+    for i in 0..(if (_mn41 < _mn42) == true then _mn41 else _mn42)
+      mut l = self.doc.line i
+      if l.starts_with "\t"
+        return "\t"
+      mut n = l.length - (_ben_trim_start_matches l " ").length
+      if (((n > 0) and (n <= 8)) and (not l.trim.is_empty)) and (not ((_trim_start_ws l).starts_with "*"))
+        return " ".string.repeat n
+    default
+
+  ## A closing word (the language's: end, fi, done…) just typed alone on
+  ## its line: the line steps back a level from the block's body.
+  pub def outdent_typed_word inout self -> ()
+    if self.outdent_words.is_empty or (not self.cursors.is_empty)
+      return ()
+    mut (line, byte) = self.doc.char_to_line_byte self.cursor
+    mut text = self.doc.line line
+    if byte != text.length
+      return ()
+    mut word = text.trim
+    if (word.is_empty or (not (self.outdent_words.any (fn (w) = w == word)))) or (line == 0)
+      return ()
+    mut indent = text.length - (_trim_start_ws text).length
+    mut unit = self.indent_unit
+    if (indent < unit.length) or ((not (text.starts_with unit)) and (not (text[:indent].ends_with unit)))
+      return ()
+    mut prev = ((0..line).rev.map (fn (l) = self.doc.line l)).find (fn (l) = not l.trim.is_empty)
+    mut prev_indent = prev.map_or 0 (fn (l) = l.length - (_trim_start_ws l).length)
+    if indent < prev_indent
+      return ()
+    mut start = self.doc.rope.line_to_char line
+    mut n = (_ben_utf8_chars unit).length
+    self.doc.remove ((start + indent) - n) (start + indent) self.cursor
+    self.cursor -= n
+
+  ## Enter: the line's indent, one more after an opener (`{`, `(`, `[`,
+  ## or `:` in Python), and the closer on a line of its own when the
+  ## cursor sits between a pair.
+  pub def smart_newline inout self -> ()
+    self.delete_selection
+    mut (line, byte) = self.doc.char_to_line_byte self.cursor
+    mut text = self.doc.line line
+    mut indent: String = ((_ben_utf8_chars text).take_while (fn (c) = (c == " ") or (c == "\t"))).join ""
+    _mn43 = text.length
+    _pre43 = text[:if (byte < _mn43) == true then byte else _mn43]
+    mut before = _trim_end_ws _pre43
+    _mn44 = text.length
+    _post44 = text[if (byte < _mn44) == true then byte else _mn44:]
+    mut after = _trim_start_ws _post44
+    mut unit = self.indent_unit
+    mut opens = (OPEN.any (fn (o) = before.ends_with o)) or ((self.colon_indents and (before.ends_with ":")) and (not ((_trim_start_ws before).starts_with "#")))
+    if (((not opens) and after.is_empty) and (not before.trim.is_empty)) and self.indent_queries
+      self.asked_indent = Some line
+    mut _sc46 = opens
+    if _sc46
+      _call45 = (_ben_utf8_chars before).last.and_then fn (o:String)
+        OPEN.position (fn (x) = x == o)
+      _sc46 = (_call45.is_some_and (fn (k) = after.starts_with CLOSE[k]))
+    mut pair = _sc46
+    mut _sc48 = self.colon_indents
+    if _sc48
+      _ms47 = before.trim_start.split_whitespace.next
+      _sc48 = ((_ms47.is_some) and (((_ms47.unwrap) == "return") or ((_ms47.unwrap) == "pass") or ((_ms47.unwrap) == "break") or ((_ms47.unwrap) == "continue") or ((_ms47.unwrap) == "raise")))
+    mut ends_block = _sc48
+    if (pair and true)
+      _mn49 = text.length
+      mut skip = text[if (byte < _mn49) == true then byte else _mn49:].length - after.length
+      if skip > 0
+        mut c = self.cursor
+        self.doc.remove c (c + skip) c
+      self.insert_text "\n$indent$unit\n$indent"
+      self.cursor -= 1 + (_ben_utf8_chars indent).length
+    elif (opens and true)
+      self.insert_text "\n$indent$unit"
+    elif ends_block and (indent.length >= unit.length)
+      self.insert_text "\n${indent[:indent.length - unit.length]}"
+    else
+      self.insert_text "\n$indent"
+
+  ## Indent (or outdent) the selected lines, the selection kept.
+  pub def indent_lines inout self indent:bool -> ()
+    mut (a, b) = self.selection ?? (self.cursor, self.cursor)
+    mut r = self.doc.rope
+    mut (la, lb) = (r.char_to_line a, r.char_to_line b)
+    if (lb > la) and (b == (r.line_to_char lb))
+      lb -= 1
+    mut unit = self.indent_unit
+    mut new = ""
+    for l in la..=lb
+      mut t = self.doc.line l
+      _ifv50 = do
+        if (indent and true)
+          if t.trim.is_empty
+            t
+          else
+            "$unit$t"
+        else
+          mut n = ((_ben_arr_take_str (_ben_utf8_chars t) ((_ben_utf8_chars unit).length as i64)).take_while (fn (c) = (c == " ") or (c == "\t"))).length
+          (_ben_utf8_chars t).skip (if (t.starts_with "\t") == true then 1 else n)
+      mut t = _ifv50
+      new += t
+      if l < lb
+        new += "\n"
+    mut start = self.doc.rope.line_to_char la
+    mut r_end = (self.doc.rope.line_to_char lb) + (_ben_utf8_chars (self.doc.line lb)).length
+    self.doc.break_undo_group
+    self.doc.replace start r_end new self.cursor
+    self.doc.break_undo_group
+    mut r_end = start + (_ben_utf8_chars new).length
+    self.anchor = Some start
+    self.cursor = r_end
+
+  ## The lines the cursor or selection covers.
+  def line_span self -> (i64, i64)
+    mut (a, b) = self.selection ?? (self.cursor, self.cursor)
+    mut r = self.doc.rope
+    mut (la, lb) = (r.char_to_line a, r.char_to_line b)
+    if (lb > la) and (b == (r.line_to_char lb))
+      lb -= 1
+    (la, lb)
+
+  ## Ctrl+/: comment the lines out, or back in when they all are.
+  pub def toggle_comment inout self -> bool
+    _le51 = self.line_comment
+    if _le51.is_none
+      return false
+    mut tok = (_le51.unwrap)
+    mut (la, lb) = self.line_span
+    mut lines: Array[String] = (la..=lb).map (fn (l) = self.doc.line l)
+    mut all = (lines.filter (fn (l:String) = not l.trim.is_empty)).all (fn (l:String) = (_trim_start_ws l).starts_with tok)
+    mut min_indent = ((lines.filter (fn (l:String) = not l.trim.is_empty)).map (fn (l:String) = l.length - (_trim_start_ws l).length)).min ?? 0
+    _call54 = lines.map fn (l:String)
+      if l.trim.is_empty
+        l
+      elif (all and true)
+        mut i = (l.find tok).unwrap
+        mut rest = l[i + tok.length:]
+        _sp52 = rest
+        _pfx53 = " "
+        "${l[:i]}${(if (_sp52.starts_with _pfx53) == true then Some _sp52[_pfx53.length:] else None) ?? rest}"
+      else
+        "${l[:min_indent]}$tok ${l[min_indent:]}"
+    mut new: Array[String] = _call54
+    mut (cl, cc) = self.cursor_line_col
+    mut start = self.doc.rope.line_to_char la
+    mut r_end = (self.doc.rope.line_to_char lb) + (_ben_utf8_chars (self.doc.line lb)).length
+    mut had_sel = self.selection.is_some
+    self.doc.break_undo_group
+    self.doc.replace start r_end (new.join "\n") self.cursor
+    self.doc.break_undo_group
+    if (had_sel and true)
+      self.anchor = Some start
+      self.cursor = start + (_ben_utf8_chars (new.join "\n")).length
+    else
+      mut shift = (trunc_i64 (_ben_utf8_chars tok).length) + 1
+      _mx55 = (trunc_i64 cc) + (if (all) == true then (-shift) else shift)
+      _mx56 = 0
+      mut col = trunc_i64 (if (_mx55 > _mx56) == true then _mx55 else _mx56)
+      mut len = (_ben_utf8_chars (self.doc.line cl)).length
+      self.cursor = (self.doc.rope.line_to_char cl) + (if (col < len) == true then col else len)
+    true
+
+  ## Delete the lines the cursor or selection covers (VS Code's
+  ## Ctrl+Shift+K), the cursor staying in its column.
+  pub def delete_lines inout self -> bool
+    mut (la, lb) = self.line_span
+    mut (_, cc) = self.cursor_line_col
+    mut r = self.doc.rope
+    _ss57 = self.doc.len_lines
+    _ss58 = 1
+    mut last = if (_ss57 > _ss58) == true then (_ss57 - _ss58) else 0
+    _ifv59 = do
+      if lb < last
+        (r.line_to_char la, r.line_to_char (lb + 1))
+      elif la > 0
+        ((r.line_to_char (la - 1)) + (_ben_utf8_chars (self.doc.line (la - 1))).length, r.len_chars)
+      else
+        (0, r.len_chars)
+    mut (start, r_end) = _ifv59
+    self.doc.break_undo_group
+    self.doc.replace start r_end "" self.cursor
+    self.doc.break_undo_group
+    self.anchor = None
+    self.cursors.clear
+    _ss60 = self.doc.len_lines
+    _ss61 = 1
+    _mn62 = if (_ss60 > _ss61) == true then (_ss60 - _ss61) else 0
+    mut line = if (la < _mn62) == true then la else _mn62
+    _mn63 = (_ben_utf8_chars (self.doc.line line)).length
+    self.cursor = (self.doc.rope.line_to_char line) + (if (cc < _mn63) == true then cc else _mn63)
+    true
+
+  ## A new line below (or above) the cursor's, indented as it is, the
+  ## cursor on it (VS Code's Ctrl+Enter, Ctrl+Shift+Enter).
+  pub def insert_line inout self below:bool -> bool
+    mut (line, _) = self.cursor_line_col
+    mut text = self.doc.line line
+    mut indent: String = ((_ben_utf8_chars text).take_while (fn (c) = _is_ws_ch c)).join ""
+    mut at = if (below) == true then ((self.doc.rope.line_to_char line) + (_ben_utf8_chars text).length) else (self.doc.rope.line_to_char line)
+    mut ins = if (below) == true then "\n$indent" else "$indent\n"
+    self.doc.break_undo_group
+    self.doc.replace at at ins self.cursor
+    self.doc.break_undo_group
+    self.anchor = None
+    self.cursors.clear
+    self.cursor = if (below) == true then (at + (_ben_utf8_chars ins).length) else (at + (_ben_utf8_chars indent).length)
+    true
+
+  ## Alt+Up/Down: move the lines; with `copy`, duplicate them that way.
+  pub def move_lines inout self down:bool copy:bool -> bool
+    mut (la, lb) = self.line_span
+    _ss64 = self.doc.len_lines
+    _ss65 = 1
+    mut last = if (_ss64 > _ss65) == true then (_ss64 - _ss65) else 0
+    if (not copy) and ((down and (lb >= last)) or ((not down) and (la == 0)))
+      return false
+    mut block: Array[String] = (la..=lb).map (fn (l) = self.doc.line l)
+    mut n = block.length
+    mut sel = self.selection
+    mut (cl, cc) = self.cursor_line_col
+    _ifv68 = do
+      if (copy and true)
+        mut t = block.join "\n"
+        mut at = (self.doc.rope.line_to_char lb) + (_ben_utf8_chars (self.doc.line lb)).length
+        (at, at, "\n$t", if (down) == true then (trunc_i64 n) else 0)
+      elif (down and true)
+        mut below = self.doc.line (lb + 1)
+        mut start = self.doc.rope.line_to_char la
+        mut r_end = (self.doc.rope.line_to_char (lb + 1)) + (_ben_utf8_chars below).length
+        _fmt66 = block.join "\n"
+        (start, r_end, "$below\n$_fmt66", 1)
+      else
+        mut above = self.doc.line (la - 1)
+        mut start = self.doc.rope.line_to_char (la - 1)
+        mut r_end = (self.doc.rope.line_to_char lb) + (_ben_utf8_chars (self.doc.line lb)).length
+        _fmt67 = block.join "\n"
+        (start, r_end, "$_fmt67\n$above", -1)
+    mut (r_from, to, text, shift) = _ifv68
+    self.doc.break_undo_group
+    self.doc.replace r_from to text self.cursor
+    self.doc.break_undo_group
+    mut nl = trunc_i64 ((trunc_i64 cl) + shift)
+    _ca72 = do
+      mut ed: EditorView = self
+      mut line: i64 = nl
+      mut col: i64 = cc
+      _mn71 = (_ben_utf8_chars (ed.doc.line line)).length
+      (ed.doc.rope.line_to_char line) + (if (col < _mn71) == true then col else _mn71)
+    self.cursor = _ca72
+    mut anchor_lc: Option[(i64, i64)] = None
+    if sel.is_some and self.anchor.is_some
+      mut a = self.anchor.unwrap
+      _mn73 = self.doc.rope.len_chars
+      anchor_lc = Some (self.doc.rope.char_to_line (if (a < _mn73) == true then a else _mn73), a)
+    self.anchor = None
+    _ifl75 = sel
+    if (_ifl75.is_some)
+      mut a = ((_ifl75.unwrap)).0
+      mut b = ((_ifl75.unwrap)).1
+      _mx76 = (trunc_i64 la) + shift
+      _mx77 = 0
+      _ca79 = do
+        mut ed: EditorView = self
+        mut line: i64 = trunc_i64 (if (_mx76 > _mx77) == true then _mx76 else _mx77)
+        mut col: i64 = 0
+        _mn78 = (_ben_utf8_chars (ed.doc.line line)).length
+        (ed.doc.rope.line_to_char line) + (if (col < _mn78) == true then col else _mn78)
+      mut first = _ca79
+      _mx80 = (trunc_i64 lb) + shift
+      _mx81 = 0
+      mut last_line = trunc_i64 (if (_mx80 > _mx81) == true then _mx80 else _mx81)
+      _ca83 = do
+        mut ed: EditorView = self
+        mut line: i64 = last_line
+        mut col: i64 = 9223372036854775807
+        _mn82 = (_ben_utf8_chars (ed.doc.line line)).length
+        (ed.doc.rope.line_to_char line) + (if (col < _mn82) == true then col else _mn82)
+      mut last = _ca83
+      (a, b)
+      self.anchor = Some first
+      self.cursor = last
+    true
+
+  ## Keys for the above: Shift+Alt+Right/Left grow and shrink the
+  ## selection, Alt+Up/Down move lines, Shift+Alt+Up/Down copy them,
+  ## Ctrl+/ comments, Ctrl+Shift+[ and ] fold and unfold, Ctrl+Shift+\
+  ## goes to the matching bracket, and a closer typed on an empty line
+  ## goes back a level.
+  pub def structure_key inout self ev:KeyEvent -> bool
+    mut m = ev.mods
+    _mv95 = do
+      _ms84 = ev.key
+      mut _mf85 = false
+      mut _mres86: Option[bool] = None
+      if not _mf85
+        if (_ms84 == Key.Right)
+          if ((m.shift and m.alt) and (not m.ctrl))
+            _mf85 = true
+            self.expand_selection
+            _mres86 = Some (true)
+      if not _mf85
+        if (_ms84 == Key.Left)
+          if ((m.shift and m.alt) and (not m.ctrl))
+            _mf85 = true
+            self.shrink_selection
+            _mres86 = Some (true)
+      if not _mf85
+        if (_ms84 == Key.Up)
+          if (m.alt and (not m.ctrl))
+            _mf85 = true
+            self.move_lines (ev.key == Key.Down) m.shift
+            _mres86 = Some (true)
+      if not _mf85
+        if (_ms84 == Key.Down)
+          if (m.alt and (not m.ctrl))
+            _mf85 = true
+            self.move_lines (ev.key == Key.Down) m.shift
+            _mres86 = Some (true)
+      if not _mf85
+        match _ms84
+          Key.Char(_vp87) ->
+            if (_vp87 == "/")
+              if (m.ctrl and (not m.alt))
+                _mf85 = true
+                _mres86 = Some (self.toggle_comment)
+          _ -> ()
+      if not _mf85
+        match _ms84
+          Key.Char(_vp88) ->
+            if ((_vp88 == "a") or (_vp88 == "A"))
+              if ((m.shift and m.alt) and (not m.ctrl))
+                _mf85 = true
+                _mres86 = Some (self.toggle_block_comment)
+          _ -> ()
+      if not _mf85
+        match _ms84
+          Key.Char(_vp89) ->
+            if ((_vp89 == "i") or (_vp89 == "I"))
+              if ((m.shift and m.alt) and (not m.ctrl))
+                _mf85 = true
+                _mres86 = Some (self.cursors_at_line_ends)
+          _ -> ()
+      if not _mf85
+        match _ms84
+          Key.Char(_vp90) ->
+            if ((_vp90 == "[") or (_vp90 == "{"))
+              if ((m.ctrl and m.shift) and (not m.alt))
+                _mf85 = true
+                _mres86 = Some ((self.fold true) or true)
+          _ -> ()
+      if not _mf85
+        match _ms84
+          Key.Char(_vp91) ->
+            if ((_vp91 == "]") or (_vp91 == "}"))
+              if ((m.ctrl and m.shift) and (not m.alt))
+                _mf85 = true
+                _mres86 = Some ((self.fold false) or true)
+          _ -> ()
+      if not _mf85
+        match _ms84
+          Key.Char(_vp92) ->
+            if ((_vp92 == "\\") or (_vp92 == "|"))
+              if ((m.ctrl and m.shift) and (not m.alt))
+                _mf85 = true
+                _mres86 = Some (self.goto_bracket or true)
+          _ -> ()
+      if not _mf85
+        match _ms84
+          Key.Char(_vp93) ->
+            if ((_vp93 == "}") or (_vp93 == ")") or (_vp93 == "]"))
+              mut c = _vp93
+              if (((not m.ctrl) and (not m.alt)) and self.selection.is_none)
+                _mf85 = true
+                mut (line, byte) = self.doc.char_to_line_byte self.cursor
+                mut text = self.doc.line line
+                _mn94 = text.length
+                if (text[:if (byte < _mn94) == true then byte else _mn94].trim.is_empty and (byte > 0)) and (byte == text.length)
+                  mut unit = self.indent_unit
+                  if text.ends_with unit
+                    mut n = (_ben_utf8_chars unit).length
+                    mut c0 = self.cursor
+                    self.doc.remove (c0 - n) c0 c0
+                    self.cursor -= n
+                c
+                _mres86 = Some (false)
+          _ -> ()
+      if not _mf85
+        _mf85 = true
+        _mres86 = Some (false)
+      _mres86.unwrap
+    _mv95
+
+
+def key inout ed:EditorView k:Key m:Mods -> ()
+  mut clip = ""
+  ed.handle_key (KeyEvent.new k m) clip
+
+def text ed:EditorView -> String
+  "${ed.doc.rope}"
+

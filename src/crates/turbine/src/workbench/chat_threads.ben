@@ -1,0 +1,268 @@
+## Auto-ported from chat_threads.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import sync
+import datetime
+import log
+import cli_run
+from sync import Ordering
+from turbine_text.compat import _ben_arr_take_str, _ben_trim_start_matches, _ben_utf8_chars
+
+## A chat not shown now.
+pub struct ChatThread
+  id: u64
+  title: String
+  log: String
+  history: Array[ChatMessage]
+  cli_session: Option[(String, String)]
+  ## Its log written to the session folder (chats/<id>.md) since it changed.
+  saved: bool
+
+## The chat shown.
+pub struct ChatMeta
+  id: u64
+  title: String
+  temporary: bool
+
+impl ChatMeta
+  pub def default -> ChatMeta
+    ChatMeta { id: new_chat_id, title: "", temporary: false }
+
+  pub def default_val -> ChatMeta = ChatMeta.default
+
+## A new chat's id: the time in ms, past the last one given (two chats in
+## one ms still differ).
+static mut LAST_CHAT_ID: u64 = 0
+def new_chat_id -> u64
+  now = (Ok (datetime.now_utc.timestamp_millis - 0)).map_or (trunc_u64 1) (fn (d) = trunc_u64 d)
+  prev = LAST_CHAT_ID
+  id = if now > (prev + (trunc_u64 1)) then now else (prev + (trunc_u64 1))
+  LAST_CHAT_ID = id
+  id
+
+## A kept log as shown: a "thinking" line a restart left behind isn't
+## part of the chat.
+pub def log_cleaned log:String -> String
+  _call6 = (str_lines log).any fn (l:String)
+    _ca3 = do
+      mut l: String = l
+      ((_ben_utf8_chars l).next.is_some_and (fn (c:String) = (c >= "\u{2800}") and (c <= "\u{28ff}"))) and (l.contains " thinking")
+    mut _sc5 = _ca3
+    if not _sc5
+      _ca4 = do
+        mut l: String = l
+        (l.starts_with "▶ ") and ((_ben_utf8_chars l).length > 70)
+      _sc5 = _ca4
+    _sc5
+  if not _call6
+    return log
+  _call8 = (str_lines log).filter fn (l:String)
+    _ca7 = do
+      mut l: String = l
+      ((_ben_utf8_chars l).next.is_some_and (fn (c:String) = (c >= "\u{2800}") and (c <= "\u{28ff}"))) and (l.contains " thinking")
+    not _ca7
+  _call13 = _call8.map fn (l:String)
+    _ca9 = do
+      mut l: String = l
+      (l.starts_with "▶ ") and ((_ben_utf8_chars l).length > 70)
+    _ca11 = do
+      mut l: String = l
+      (l.starts_with "▶ ") and ((_ben_utf8_chars l).length > 70)
+    if (_ca11 and true)
+      _fmt12 = _ben_trim_start_matches l "▶ "
+      "${cli_run.short_step l}\n${cli_run.STEP_TEXT}$_fmt12"
+    else
+      l
+  (_call13.join "\n") + "\n"
+
+## A chat's title from its first message.
+pub def title_of q:String -> String
+  mut line = (((str_lines q).map (fn (_s) = _s.trim)).find (fn (l) = not l.is_empty)) ?? ""
+  mut t: String = (_ben_arr_take_str (_ben_utf8_chars line) (30 as i64)).string.join ""
+  if (_ben_utf8_chars line).length > 30
+    t += "…"
+  t
+
+impl Workbench
+  ## The shown chat's name for its border.
+  pub def chat_title self -> String
+    mut t = if (self.chat_meta.title.is_empty) == true then "New Chat" else self.chat_meta.title
+    if self.chat_meta.temporary
+      "$t (temporary)"
+    else
+      t
+
+  ## The first message names the chat.
+  pub def chat_named inout self q:String -> ()
+    if self.chat_meta.title.is_empty
+      self.chat_meta.title = title_of q
+
+  ## The top border's buttons: (place, what), in the chat part `r`.
+  pub def chat_border_buttons self r:Rect -> Array[(Rect, String)]
+    mut x = r.right - 13
+    [(Rect.new x r.y 3 1, "chat.thinking"), (Rect.new (x + 4) r.y 3 1, "chat.new"), (Rect.new (x + 8) r.y 3 1, "chat.delete")]
+
+  ## The chat's [+] and delete on its part's top edge.
+  pub def draw_chat_border self inout c:Canvas r:Rect theme:Theme focused:bool -> ()
+    mut s = theme.scheme
+    mut fs = if (focused) == true then s.frame_active else s.frame
+    mut icons = theme.style.icons
+    for _for14 in self.chat_border_buttons r
+      mut b = _for14.0
+      mut what = _for14.1
+      _mv18 = do
+        _ms15 = (what, icons)
+        mut _mf16 = false
+        mut _mres17: Option[String] = None
+        if not _mf16
+          if ((_ms15.0 == "chat.thinking") and (_ms15.1 == true))
+            _mf16 = true
+            _mres17 = Some (if (self.chat_show_thinking) == true then "[\u{f0b02}]" else "[\u{f0b03}]")
+        if not _mf16
+          if ((_ms15.0 == "chat.thinking") and (_ms15.1 == false))
+            _mf16 = true
+            _mres17 = Some (if (self.chat_show_thinking) == true then "[T]" else "[t]")
+        if not _mf16
+          if ((_ms15.0 == "chat.new") and (_ms15.1 == true))
+            _mf16 = true
+            _mres17 = Some ("[\u{ea60}]")
+        if not _mf16
+          if ((_ms15.0 == "chat.new") and (_ms15.1 == false))
+            _mf16 = true
+            _mres17 = Some ("[+]")
+        if not _mf16
+          if ((_ms15.1 == true))
+            _mf16 = true
+            _mres17 = Some ("[\u{ea81}]")
+        if not _mf16
+          _mf16 = true
+          _mres17 = Some ("[×]")
+        _mres17.unwrap
+      mut label = _mv18
+      c.r_print b.x b.y label fs
+
+  ## The chats to pick from, at `at`.
+  pub def chat_list_popup inout self at:Point -> ()
+    mut items: Array[(String, String)] = [("+ New Chat", ""), ("+ New Temporary Chat", "not kept")]
+    mut acts: Array[String] = ["chat:new", "chat:temp"]
+    items.push ("● ${self.chat_title}", "shown")
+    acts.push "chat:none"
+    for t in self.chats.rev
+      _fmt19 = (t.history.filter (fn (m) = m.role == "user")).length
+      items.push (if (t.title.is_empty) == true then "New Chat" else t.title, "$_fmt19 messages")
+      acts.push "chat:switch:${t.id}"
+    if (not self.chats.is_empty) or (not self.chat_history.is_empty)
+      items.push ("Delete This Chat", "")
+      acts.push "chat:delete"
+    mut popup = ListPopup.new items
+    popup.max_rows = 18
+    popup.sel = 2
+    popup.place at self.screen
+    self.status_menu = Some (popup, at, acts)
+
+  ## A choice from the chats' list. True when it was one.
+  pub def chat_thread_choice inout self a:String -> bool
+    match a
+      "chat:new" ->
+        self.chat_new false
+      "chat:temp" ->
+        self.chat_new true
+      "chat:delete" ->
+        self.chat_delete
+      "chat:none" ->
+        ()
+      _ ->
+        _sp20 = a
+        _pfx21 = "chat:switch:"
+        _call23 = (if (_sp20.starts_with _pfx21) == true then Some _sp20[_pfx21.length:] else None).and_then fn (i)
+          _prs22 = i.parse[u64]
+          (if (_prs22.is_some) == true then Ok (_prs22.unwrap) else Err "parse error").ok
+        _le24 = _call23
+        if _le24.is_none
+          return false
+        mut id = (_le24.unwrap)
+        self.chat_switch id
+    true
+
+  ## Not while the AI works in this chat.
+  def chat_busy inout self -> bool
+    mut busy = (self.agent.is_some or self.cli_agent.is_some) or self.chat.sending.is_some
+    if (busy and true)
+      self.say "The AI is working in this chat: AI > Stop Agent first"
+    busy
+
+  ## The shown chat put away (a temporary one is dropped).
+  def chat_stash inout self -> ()
+    mut log = ((self.windows.find (fn (w) = w.special == (Some "chat"))).map (fn (w) = "${w.ed.doc.rope}")) ?? ""
+    mut history = self.chat_history
+    mut cli_session = self.chat_cli_session.take
+    mut meta = self.chat_meta
+    if meta.temporary or (history.is_empty and (not (log.contains "## You")))
+      return ()
+    self.chats.retain (fn (t) = t.id != meta.id)
+    self.chats.push (ChatThread { id: meta.id, title: meta.title, log: log, history: history, cli_session: cli_session, saved: false })
+
+  ## Show a chat (its log, conversation, session) or a new empty one.
+  pub def chat_show inout self t:Option[ChatThread] temporary:bool -> ()
+    _mv25 = do
+      match t
+        Some(t) ->
+          mut t = t
+          self.chat_history = t.history
+          self.chat_cli_session = t.cli_session
+          (ChatMeta { id: t.id, title: t.title, temporary: false }, t.log)
+        None -> (ChatMeta { id: 0, title: "", temporary: temporary }, "# AI Chat\n")
+    mut (meta, log) = _mv25
+    self.chat_meta = meta
+    mut log = log_cleaned log
+    self.chat_streaming = None
+    self.chat_wait = None
+    if not (self.windows.any (fn (w) = w.special == (Some "chat")))
+      self.append_chat ""
+    if let Some(_ifb26) = self.windows.find (fn (w) = w.special == (Some "chat"))
+      mut w = _ifb26
+      w.ed.doc = Document.from_str log
+      w.ed.folds.clear
+      w.ed.doc.dirty = false
+      w.ed.cursor = w.ed.doc.rope.len_chars
+      _ss27 = w.ed.doc.len_lines
+      _ss28 = 1
+      w.ed.scroll_y = if (_ss27 > _ss28) == true then (_ss27 - _ss28) else 0
+      w.ed.ensure_cursor_visible
+      w.ed.line_bg = chat_line_colours w.ed.doc
+    if not self.chat_show_thinking
+      self.chat_fold_thinking
+    self.chat_present
+    self.session_chat_changed
+    self.shell.focus = Focus.Chat
+
+  pub def chat_new inout self temporary:bool -> ()
+    if self.chat_busy
+      return ()
+    self.chat_stash
+    self.chat_show None temporary
+    self.say (if (temporary) == true then "A temporary chat: not kept once you leave it" else "A new chat")
+
+  pub def chat_switch inout self id:u64 -> ()
+    if self.chat_busy
+      return ()
+    _le29 = self.chats.position (fn (t) = t.id == id)
+    if _le29.is_none
+      return ()
+    mut i = (_le29.unwrap)
+    mut t = self.chats.remove i
+    self.chat_stash
+    self.chat_show (Some t) false
+
+  ## Delete the chat shown: the newest other one shows (or a new one).
+  pub def chat_delete inout self -> ()
+    if self.chat_busy
+      return ()
+    mut gone = self.chat_title
+    self.chat_history.clear
+    self.chat_cli_session = None
+    self.chat_meta = ChatMeta.default_val
+    mut next = self.chats.pop_opt
+    self.chat_show next false
+    self.say "Chat \"$gone\" deleted"
+
+

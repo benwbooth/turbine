@@ -1,0 +1,77 @@
+## Auto-ported from wrap.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import pty
+import geom
+from event import Key
+from event import KeyEvent
+from event import Mods
+from geom import Point
+from turbine_ui.editor import PlacedGlyph
+import turbine_ui.editor.wrap
+
+@test
+def test_wraps_between_words_and_indents_later_rows -> ()
+  mut ed = EditorView.new (Document.from_str "hello there wonderful world\n  - a list item that wraps along\n")
+  ed.wrap = true
+  ed.line_numbers = false
+  mut surf = Surface.new 17 8
+  mut theme = Theme.default_val
+  ed.draw surf.canvas (Rect.new 0 0 17 8) theme true true
+  mut t = surf.to_text
+  mut t = t.replace "│" " "
+  mut rows: Array[String] = (str_lines t).map (fn (l:String) = _trim_end_ws (_ben_trim_end_matches (_trim_end_ws l) "↩"))
+  assert_eq rows[:2] ["hello there", "wonderful world"]
+  assert_eq rows[2] "  - a list item"
+  assert (rows[3].starts_with "    that")
+  mut clip = ""
+  ed.handle_key (KeyEvent.new Key.Down Mods.NONE) clip
+  assert_eq ed.cursor_line_col (0, 12)
+
+test "wraps_between_words_and_indents_later_rows"
+  test_wraps_between_words_and_indents_later_rows
+
+@test
+def test_long_lines_wrap -> ()
+  _fmt55 = "abcdefghij".string.repeat 3
+  mut ed = EditorView.new (Document.from_str "$_fmt55\nshort\n")
+  ed.wrap = true
+  ed.line_numbers = false
+  mut surf = Surface.new 16 6
+  mut theme = Theme.default_val
+  ed.draw surf.canvas (Rect.new 0 0 16 6) theme true true
+  mut t = surf.to_text
+  mut rows: Array[String] = str_lines t
+  assert_eq (_trim_end_ws rows[0]) "abcdefghijabcde↩"
+  assert_eq (_ben_trim_end_matches (_trim_end_ws rows[1]) "↩") "fghijabcdefghij"
+  assert_eq (_trim_end_ws rows[2]) "short"
+  mut clip = ""
+  ed.handle_key (KeyEvent.new Key.Down Mods.NONE) clip
+  assert_eq ed.cursor_line_col (0, 15)
+  assert_eq ed.cursor_screen_pos (Some (Point.new 0 1))
+  assert_eq (ed.wrapped_pos 2 2) (Some (31 + 2))
+
+test "long_lines_wrap"
+  test_long_lines_wrap
+
+@test
+def test_wrap_column_bounds_wrapping_and_draws_guide -> ()
+  _fmt56 = "abcdefghij".string.repeat 3
+  mut ed = EditorView.new (Document.from_str "$_fmt56\nshort\n")
+  ed.wrap = true
+  ed.wrap_column = 15
+  ed.line_numbers = false
+  mut surf = Surface.new 30 5
+  mut theme = Theme.default_val
+  ed.draw surf.canvas (Rect.new 0 0 30 5) theme true true
+  mut t = surf.to_text
+  mut rows: Array[String] = str_lines t
+  assert_eq (_trim_end_ws rows[0]) "abcdefghijabcde↩"
+  assert_eq ((_ben_utf8_chars rows[1]).nth 15) (Some "│")
+  assert_eq ((_ben_utf8_chars rows[2]).nth 15) (Some "│")
+  mut narrow = Surface.new 12 5
+  ed.draw narrow.canvas (Rect.new 0 0 12 5) theme true true
+  assert_eq ed.wrap_width 11
+
+test "wrap_column_bounds_wrapping_and_draws_guide"
+  test_wrap_column_bounds_wrapping_and_draws_guide
+

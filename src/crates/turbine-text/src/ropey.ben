@@ -1,0 +1,216 @@
+## Pure-BenLang `Rope` backing `turbine-text` (`ropey` crate equivalent).
+## Maintains UTF-8 character/byte/line indexing for Document & Editor operations.
+import rs_compat
+
+def _utf8_char_len b0:i64 -> i64
+  if b0 >= 240
+    return 4
+  if b0 >= 224
+    return 3
+  if b0 >= 192
+    return 2
+  1
+
+def _char_to_byte_in s:String ch:i64 -> i64
+  if ch <= 0
+    return 0
+  n = s.length
+  mut bi: i64 = 0
+  mut ci: i64 = 0
+  while bi < n and ci < ch
+    b0 = rs_compat.u8_byte s bi
+    step = _utf8_char_len b0
+    if bi + step > n
+      bi = n
+    else
+      bi += step
+    ci += 1
+  bi
+
+def _byte_to_char_in s:String byte:i64 -> i64
+  if byte <= 0
+    return 0
+  lim = if byte > s.length then s.length else byte
+  mut bi: i64 = 0
+  mut ci: i64 = 0
+  while bi < lim
+    b0 = rs_compat.u8_byte s bi
+    step = _utf8_char_len b0
+    if bi + step > lim
+      break
+    bi += step
+    ci += 1
+  ci
+
+def _range_bounds r:Range -> (bool, i64, i64)
+  mut non_empty = false
+  mut s: i64 = 0
+  mut e: i64 = 0
+  for i in r
+    if not non_empty
+      s = i
+      non_empty = true
+    e = i + 1
+  (non_empty, s, e)
+
+@derive(Debug, Eq)
+pub struct Rope
+  text: String
+
+impl Rope
+  pub def new -> Rope
+    Rope
+      text: ""
+
+  pub def from_str s:String -> Rope
+    Rope
+      text: s
+
+  pub def len_bytes self -> i64
+    self.text.length
+
+  pub def len_chars self -> i64
+    _byte_to_char_in self.text self.text.length
+
+  pub def len_lines self -> i64
+    mut count: i64 = 1
+    mut i: i64 = 0
+    n = self.text.length
+    while i < n
+      if (str_byte_at self.text i) == 10
+        count += 1
+      i += 1
+    count
+
+  pub def char_to_byte self ch:i64 -> i64
+    _char_to_byte_in self.text ch
+
+  pub def byte_to_char self byte:i64 -> i64
+    _byte_to_char_in self.text byte
+
+  pub def char_to_line self ch:i64 -> i64
+    b_lim = _char_to_byte_in self.text ch
+    mut line: i64 = 0
+    mut i: i64 = 0
+    while i < b_lim
+      if (str_byte_at self.text i) == 10
+        line += 1
+      i += 1
+    line
+
+  pub def byte_to_line self byte:i64 -> i64
+    lim = if byte < 0 then 0 else (if byte > self.text.length then self.text.length else byte)
+    mut line: i64 = 0
+    mut i: i64 = 0
+    while i < lim
+      if (str_byte_at self.text i) == 10
+        line += 1
+      i += 1
+    line
+
+  pub def line_to_char self line:i64 -> i64
+    if line <= 0
+      return 0
+    n = self.text.length
+    mut cur: i64 = 0
+    mut bi: i64 = 0
+    mut ci: i64 = 0
+    while bi < n
+      b0 = rs_compat.u8_byte self.text bi
+      step = _utf8_char_len b0
+      next_bi = if bi + step > n then n else bi + step
+      ci += 1
+      if b0 == 10
+        cur += 1
+        if cur == line
+          return ci
+      bi = next_bi
+    ci
+
+  pub def line_to_byte self line:i64 -> i64
+    if line <= 0
+      return 0
+    n = self.text.length
+    mut cur: i64 = 0
+    mut bi: i64 = 0
+    while bi < n
+      if (str_byte_at self.text bi) == 10
+        cur += 1
+        if cur == line
+          return bi + 1
+      bi += 1
+    n
+
+  pub def line self line:i64 -> String
+    start = self.line_to_byte line
+    n = self.text.length
+    if start >= n
+      return ""
+    mut end_b = start
+    while end_b < n
+      if (str_byte_at self.text end_b) == 10
+        end_b += 1
+        break
+      end_b += 1
+    self.text[start:end_b]
+
+  pub def char self ch:i64 -> String
+    b0 = _char_to_byte_in self.text ch
+    if b0 >= self.text.length
+      return ""
+    step = _utf8_char_len (rs_compat.u8_byte self.text b0)
+    b1 = if b0 + step > self.text.length then self.text.length else b0 + step
+    self.text[b0:b1]
+
+  pub def slice self r:Range -> String
+    (non_empty, cs, ce) = _range_bounds r
+    if not non_empty
+      return ""
+    bs = _char_to_byte_in self.text cs
+    be = _char_to_byte_in self.text ce
+    if be <= bs
+      return ""
+    self.text[bs:be]
+
+  pub def slice_range self cs:i64 ce:i64 -> String
+    if ce <= cs
+      return ""
+    bs = _char_to_byte_in self.text cs
+    be = _char_to_byte_in self.text ce
+    if be <= bs
+      return ""
+    self.text[bs:be]
+
+  pub def insert inout self at:i64 s:String -> ()
+    b = _char_to_byte_in self.text at
+    self.text = self.text[0:b] + s + self.text[b:]
+
+  pub def insert_char inout self at:i64 ch:String -> ()
+    self.insert at ch
+
+  pub def remove inout self r:Range -> ()
+    (non_empty, cs, ce) = _range_bounds r
+    if not non_empty
+      return ()
+    bs = _char_to_byte_in self.text cs
+    be = _char_to_byte_in self.text ce
+    if be <= bs
+      return ()
+    self.text = self.text[0:bs] + self.text[be:]
+
+  pub def remove_range inout self cs:i64 ce:i64 -> ()
+    if ce <= cs
+      return ()
+    bs = _char_to_byte_in self.text cs
+    be = _char_to_byte_in self.text ce
+    if be <= bs
+      return ()
+    self.text = self.text[0:bs] + self.text[be:]
+
+  pub def chunks self -> Array[String]
+    if self.text.is_empty
+      return []
+    [self.text]
+
+  pub def to_string self -> String
+    self.text

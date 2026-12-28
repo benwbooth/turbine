@@ -1,0 +1,788 @@
+## Auto-ported from ai.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import json
+import fs
+import env
+import path
+import ureq
+import net
+import cli_agent
+from cli_agent import CliEvent
+from cli_agent import CliKind
+from cli_agent import CliRun
+from net import IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UnixStream, UnixListener, TcpStream, TcpListener
+from turbine_text.compat import _ben_is_alpha, _ben_trim_end_matches, _ben_trim_start_matches, _ben_utf8_chars
+
+def script c:String -> u8
+  _mv27 = do
+    _ms24 = trunc_u32 c
+    mut _mf25 = false
+    mut _mres26: Option[u8] = None
+    if not _mf25
+      if ((_ms24 >= 0) and (_ms24 <= 0x24F))
+        _mf25 = true
+        _mres26 = Some (0)
+    if not _mf25
+      if ((_ms24 >= 0x370) and (_ms24 <= 0x3FF))
+        _mf25 = true
+        _mres26 = Some (1)
+    if not _mf25
+      if ((_ms24 >= 0x400) and (_ms24 <= 0x52F))
+        _mf25 = true
+        _mres26 = Some (2)
+    if not _mf25
+      if ((_ms24 >= 0x590) and (_ms24 <= 0x6FF))
+        _mf25 = true
+        _mres26 = Some (3)
+    if not _mf25
+      if ((_ms24 >= 0x3040) and (_ms24 <= 0x30FF))
+        _mf25 = true
+        _mres26 = Some (4)
+    if not _mf25
+      if ((_ms24 >= 0x3400) and (_ms24 <= 0x4DBF))
+        _mf25 = true
+        _mres26 = Some (4)
+    if not _mf25
+      if ((_ms24 >= 0x4E00) and (_ms24 <= 0x9FFF))
+        _mf25 = true
+        _mres26 = Some (4)
+    if not _mf25
+      if ((_ms24 >= 0xAC00) and (_ms24 <= 0xD7AF))
+        _mf25 = true
+        _mres26 = Some (4)
+    if not _mf25
+      if ((_ms24 >= 0xF900) and (_ms24 <= 0xFAFF))
+        _mf25 = true
+        _mres26 = Some (4)
+    if not _mf25
+      if ((_ms24 >= 0xFF00) and (_ms24 <= 0xFFEF))
+        _mf25 = true
+        _mres26 = Some (4)
+    if not _mf25
+      _mf25 = true
+      _mres26 = Some (5)
+    _mres26.unwrap
+  _mv27
+
+
+## A model somewhere Turbine can reach.
+@derive(Debug, Eq, Default)
+pub struct Model
+  ## The hub's provider id ("ollama", "service:…", "claude", ...), or
+  ## standalone's ("ollama-direct", "llamacpp", "env", "openai", ...).
+  provider: String
+  ## The name requests use (through the hub: its id, "<provider>/<model>").
+  name: String
+  ## The name shown ("Inkling 2 Mini", "qwen3.5:4b (Ollama)").
+  label: String
+  ## It runs in the cloud (what's typed leaves the computer).
+  cloud: bool
+  ## Reached through the hub's app API.
+  via_hub: bool
+  ## API base ending in /v1 (OpenAI-compatible).
+  base: String
+  key: Option[String]
+  loaded: bool
+  ## Can fill in the middle (Ollama's "insert" capability, or a *-base coder).
+  fim: bool
+  chat: bool
+
+impl Model
+  pub def default -> Model
+    Model
+      provider: ""
+      name: ""
+      label: ""
+      cloud: false
+      via_hub: false
+      base: ""
+      key: None
+      loaded: false
+      fim: false
+      chat: false
+  pub def default_val -> Model = Model.default
+
+## A model server you added (AI > Model Servers): any OpenAI-compatible
+## API (Ollama or LM Studio on another computer, vLLM, llama.cpp, a cloud).
+## Listed with or without the hub.
+@derive(Debug, Eq, Default)
+pub struct Server
+  name: String
+  ## Its address ("http://box:11434"; /v1 is added when missing).
+  url: String
+  ## Its API key, if it wants one.
+  key: String
+  ## One model to use; empty: every model it lists.
+  model: String
+
+impl Server
+  pub def default -> Server
+    Server
+      name: ""
+      url: ""
+      key: ""
+      model: ""
+  pub def default_val -> Server = Server.default
+
+impl Server
+  pub def to_json self -> json.Json
+    Dict { "name": self.name, "url": self.url, "key": self.key, "model": self.model }
+
+  pub def from_json v:json.Json -> Option[Server]
+    _ca0 = do
+      mut k: String = "name"
+      (v[k].as_str ?? "").trim
+    _ca1 = do
+      mut k: String = "url"
+      (v[k].as_str ?? "").trim
+    _ca2 = do
+      mut k: String = "key"
+      (v[k].as_str ?? "").trim
+    _ca3 = do
+      mut k: String = "model"
+      (v[k].as_str ?? "").trim
+    mut sv = Server { name: _ca0, url: _ca1, key: _ca2, model: _ca3 }
+    _tv4 = if ((not sv.url.is_empty)) == true then Some sv else None
+    _tv4
+
+  ## Its models (asks it: call off the UI thread).
+  pub def models self -> Array[Model]
+    mut base = api_base self.url
+    mut key = if ((not self.key.is_empty)) == true then Some self.key else None
+    mut label = if (self.name.is_empty) == true then self.url else self.name
+    mut provider = "server:$label"
+    mut local = local_url base
+    if not self.model.is_empty
+      return [Model { provider: provider, name: self.model, label: "${self.model} ($label)", cloud: not local, via_hub: false, base: base, key: key, loaded: true, fim: false, chat: true }]
+    list_models provider label base key (not local)
+
+
+## An address on this computer or the home network (what's typed stays home).
+def local_url base:String -> bool
+  mut host = ((((base.split "://").nth 1) ?? base).split ["/", ":"]).next ?? ""
+  mut _sc8 = ((((host == "localhost") or (host.ends_with ".local")) or (host.ends_with ".lan")) or (not (host.contains ".")))
+  if not _sc8
+    _prs5 = host.parse[IpAddr]
+    _call7 = (if (_prs5.is_some) == true then Ok (_prs5.unwrap) else Err "parse error").is_ok_and fn (ip)
+      match ip
+        IpAddr.V4(v) ->
+          mut v = v
+          (v.is_private or v.is_loopback) or v.is_link_local
+        IpAddr.V6(v) ->
+          mut v = v
+          v.is_loopback or ((v.segments[0] & 0xfe00) == 0xfc00)
+    _sc8 = _call7
+  _sc8
+
+## The coding-agent CLIs on PATH, as models (they think in the cloud).
+pub def cli_models -> Array[Model]
+  mut out: Array[Model] = []
+  for k in CliKind.ALL
+    _le9 = cli_agent.which k.bin
+    if _le9.is_none
+      continue
+    mut bin = (_le9.unwrap)
+    for m in k.models
+      mut slug = k.label.to_lower.replace " " "-"
+      mut (name, label) = if (m.is_empty) == true then (slug, "${k.label} (agent CLI)") else ("$slug/$m", "${k.label} $m (agent CLI)")
+      out.push (Model { provider: k.provider, name: name, label: label, cloud: true, via_hub: false, base: "${bin.display}", key: Some "$m", loaded: false, fim: false, chat: true })
+  out
+
+impl Model
+  ## A coding-agent CLI to run this model as Turbine's agent: one of the
+  ## CLIs Turbine found, or the hub's Claude Code / Codex / Gemini CLI
+  ## model when that CLI is here too (the hub only answers a step at a
+  ## time; the CLI itself works the IDE through MCP, remembering the
+  ## conversation). (kind, program, its model name or "".)
+  pub def as_cli self -> Option[(CliKind, Path, String)]
+    if let Some(_ifb10) = self.cli
+      mut k = _ifb10
+      return Some (k, self.base, self.cli_model)
+    if not self.via_hub
+      return None
+    mut k = (CliKind.ALL.find (fn (k) = self.provider == k.bin))?
+    mut bin = (cli_agent.which k.bin)?
+    _so11 = self.name
+    _dlm12 = "/"
+    _soi13 = str_index_of _so11 _dlm12
+    mut m = (if _soi13 >= 0 then Some (_so11[0:_soi13], _so11[(_soi13 + _dlm12.length):]) else None).map_or "" (fn (_cp0) = _cp0.1)
+    Some (k, bin, if (m == "default") == true then "" else "$m")
+
+  ## The coding-agent CLI this model is, if it is one.
+  pub def cli self -> Option[CliKind]
+    CliKind.from_provider self.provider
+
+  ## The CLI's own model name ("" = its default).
+  pub def cli_model self -> String
+    self.key ?? ""
+
+
+@derive(Debug)
+pub enum AiEvent
+  ## The hub (or a fallback) listed its models.
+  Models(Array[Model])
+  ## Part of a chat answer.
+  Chunk(id: u64, text: String)
+  Done(id: u64)
+  ## A whole assistant message from a tool-using chat (OpenAI format:
+  ## `content`, and `tool_calls` [{id, function: {name, arguments}}]).
+  Message(id: u64, message: json.Json)
+  ## A fill-in-the-middle completion.
+  Completion(id: u64, text: String)
+  Error(id: u64, message: String)
+  ## The hub went away (or was never there).
+  HubGone(String)
+  ## Part of a reasoning model's thinking (shown as it thinks).
+  Thinking(id: u64, text: String)
+
+@derive(Debug)
+pub struct ChatMessage
+  role: String
+  content: String
+
+def api_base url:String -> String
+  mut u = _ben_trim_end_matches url "/"
+  if (u.ends_with "/v1") or (u.ends_with "/api/v1")
+    u
+  else
+    "$u/v1"
+
+## Models from one hub state message.
+pub def models_from_state st:json.Json -> Array[Model]
+  mut out: Array[Model] = []
+  for p in st["providers"].as_array ?? []
+    mut service = p["service"] == true
+    if (p["kind"] != "local") or ((p["running"] != true) and (not service))
+      continue
+    mut id = p["id"].as_str ?? ""
+    mut base = api_base (p["url"].as_str ?? "")
+    _call15 = p["loaded"].as_array.map fn (a:Array[json.Json])
+      _call14 = a.filter_map fn (m:json.Json)
+        m["name"].as_str
+      _call14
+    mut loaded: Array[String] = _call15 ?? []
+    for m in p["installed"].as_array ?? []
+      mut name = m["name"].as_str ?? ""
+      if name.is_empty or (m["fits"] == "DoesNotFit")
+        continue
+      _call16 = m["capabilities"].as_array.map fn (a:Array[json.Json])
+        a.filter_map (fn (_jv:json.Json) = _jv.as_str)
+      mut caps: Array[String] = _call16 ?? []
+      mut lower = name.to_lower
+      mut fim = (caps.contains "insert") or ((lower.contains "coder") and (lower.contains "base"))
+      mut chat = (((not (lower.contains "base")) and (not (lower.contains "ocr"))) and (not (lower.contains "embed"))) and (not (lower.contains "translate"))
+      _opt19 = m["label"].as_str
+      _fmt20 = p["label"].as_str ?? id
+      mut label = _opt19 ?? "$name ($_fmt20)"
+      out.push (Model { provider: id, name: name, label: label, cloud: false, via_hub: false, base: base, key: None, loaded: loaded.contains name, fim: fim, chat: chat })
+  out
+
+## Chat models best first: the hub's own (Inkling), then other dedicated
+## services; anything Ollama has after.
+const PREFERRED: Array[String] = ["inkling", "qwen3.8"]
+## Pick the chat model: a preferred one (Inkling first), then a dedicated
+## service, then one already loaded, then the smallest-looking one.
+pub def pick_chat models:Array[Model] -> Option[Model]
+  (models.filter (fn (m:Model) = m.chat)).max_by_key fn (m)
+    _ca22 = do
+      mut m: Model = m
+      mut lower = m.name.to_lower
+      mut pref = (PREFERRED.position (fn (p) = lower.contains p)).map_or 0 (fn (i) = PREFERRED.length - i)
+      (pref, not m.cloud, m.provider.starts_with "service:", m.loaded, -m.name.length)
+    _ca22
+
+## Whether a suggestion is in the text's own scripts: one with CJK,
+## Cyrillic or other letters the file doesn't use (a base model's ramble)
+## is dropped, as is one that's mostly symbols no code has.
+pub def fits_text suggestion:String doc:String -> bool
+  mut used: Set[u8] = Set.new
+  for _set_el_297 in (((_ben_utf8_chars doc).filter (fn (c:String) = _ben_is_alpha c)).map script)
+    _ = used.insert _set_el_297
+  mut foreign = 0
+  mut letters = 0
+  for c in (_ben_utf8_chars suggestion).filter (fn (c:String) = _ben_is_alpha c)
+    letters += 1
+    mut sc = script c
+    if (sc != 0) and (not (used.contains sc))
+      foreign += 1
+  (foreign == 0) or (((letters > 0) and ((foreign * 10) < letters)) and (used.length > 1))
+
+pub def pick_fim models:Array[Model] -> Option[Model]
+  (models.filter (fn (m:Model) = m.fim)).max_by_key (fn (m) = m.loaded)
+
+## A streamed chunk with reasoning (`<think>…</think>`, possibly split
+## across chunks) removed; `in_think` carries the state between chunks.
+pub def strip_thinking chunk:String inout in_think:bool -> String
+  mut out = ""
+  mut rest = chunk
+  while true
+    if (in_think and true)
+      _m28 = rest.find "</think>"
+      match _m28
+        Some(i) ->
+          mut i = i
+          rest = rest[i + 8:]
+          in_think = false
+        None ->
+          return out
+    else
+      _m29 = rest.find "<think>"
+      match _m29
+        Some(i) ->
+          mut i = i
+          out += rest[:i]
+          rest = rest[i + 7:]
+          in_think = true
+        None ->
+          out += rest
+          return out
+  ()
+
+## The hub's app API: (base ending in /v1, token).
+@derive(Debug)
+struct HubApi
+  base: String
+  token: String
+
+pub struct Ai
+  hub: Option[HubApi]
+  ## How hard reasoning models think: "off", "low", "medium", "high";
+  ## None leaves it to the model (Ollama's: off, as thinking aloud is slow).
+  thinking: Option[String]
+  tx: Channel[AiEvent]
+  rx: Channel[AiEvent]
+  next_id: u64
+  models: Array[Model]
+  ## Where models came from, for the status line.
+  source: String
+  ## Model servers you added.
+  servers: Array[Server]
+
+def agent -> ureq.Agent
+  ((ureq.builder.timeout_connect (5 * 1000)).timeout_read (600 * 1000)).build
+
+## The hub's app API, when hearth's hub runs (its file says where).
+def hub_api -> Option[HubApi]
+  _call30 = ((env.var "HEARTH_AI_API_FILE").ok.map (fn (_p) = Path _p)).or_else fn ()
+    mut run = (env.var "XDG_RUNTIME_DIR").ok?
+    Some (((Path run).join "hearth").join "ai-api.json")
+  mut file = _call30?
+  mut v: json.Json = (json.try_parse ((fs.read_text file).ok?)).ok?
+  Some (HubApi { base: api_base (v["url"].as_str?), token: v["token"].as_str? })
+
+## Standalone: what this computer has, and the clouds whose keys are set.
+def standalone_models servers:Array[Server] -> Array[Model]
+  mut out: Array[Model] = servers.flat_map Server.models
+  if let Ok(_ifb31) = env.var "TURBINE_AI_URL"
+    mut url = _ifb31
+    mut base = api_base url
+    mut key = (env.var "TURBINE_AI_KEY").ok
+    _m32 = env.var "TURBINE_AI_MODEL"
+    match _m32
+      Ok(name) ->
+        mut name = name
+        out.push (Model { provider: "env", name: name, label: name, cloud: false, via_hub: false, base: base, key: key, loaded: true, fim: false, chat: true })
+      Err(_) ->
+        out.extend (list_models "env" "TURBINE_AI_URL" base key false)
+  _opt33 = (env.var "OLLAMA_HOST").map (fn (h:String) = if (h.starts_with "http") == true then h else "http://$h")
+  mut ollama = _opt33 ?? "http://127.0.0.1:11434"
+  _call34 = (agent.get "$ollama/api/tags").call.ok.and_then fn (r_in)
+    (json.try_parse r_in.body_text).ok
+  mut tags: Option[json.Json] = _call34
+  if let Some(_ifb35) = tags
+    mut t = _ifb35
+    mut state = Dict { "providers": [Dict { "id": "ollama-direct", "label": "Ollama", "kind": "local", "running": true, "url": ollama, "installed": t["models"], "loaded": [] }] }
+    out.extend (models_from_state state)
+  _opt36 = env.var "TURBINE_LLAMA_URL"
+  mut llama = _opt36 ?? "http://127.0.0.1:8181"
+  out.extend (list_models "llamacpp" "llama.cpp" (api_base llama) None false)
+  out.extend (list_models "lmstudio" "LM Studio" "http://127.0.0.1:1234/v1" None false)
+  for _for37 in CLOUD
+    mut id = _for37.0
+    mut label = _for37.1
+    mut base = _for37.2
+    mut vars = _for37.3
+    _call38 = vars.find_map fn (v)
+      (env.var v).ok.filter (fn (k:String) = not k.is_empty)
+    _ifl39 = _call38
+    if (_ifl39.is_some)
+      mut key = (_ifl39.unwrap)
+      out.extend (list_models id label base (Some key) true)
+  out.extend cli_models
+  out
+
+## The hub's model list (GET /v1/models) as models.
+pub def models_from_hub v:json.Json base:String token:String -> Array[Model]
+  mut out: Array[Model] = []
+  for m in v["data"].as_array ?? []
+    mut id = m["id"].as_str ?? ""
+    mut h = m["hearth"]
+    if id.is_empty or (h["available"] == false)
+      continue
+    mut inner = (h["model"].as_str ?? id).to_lower
+    mut label = h["label"].as_str ?? id
+    if (id == "default") or (id == "fast")
+      label = "hearth $id: $label"
+    mut fim = (inner.contains "coder") and (inner.contains "base")
+    mut chat = (((not (inner.contains "base")) and (not (inner.contains "ocr"))) and (not (inner.contains "embed"))) and (not (inner.contains "translate"))
+    out.push (Model { provider: h["provider"].as_str ?? "hub", name: id, label: label, cloud: h["cloud"] == true, via_hub: true, base: base, key: Some token, loaded: false, fim: fim, chat: chat })
+  out
+
+## A chat answer from a coding-agent CLI (no tools: it only answers).
+def cli_chat id:u64 kind:CliKind model:Model messages:Array[ChatMessage] tx:Channel[AiEvent] -> ()
+  _ifv41 = do
+    if messages.length == 1
+      messages[0].content
+    else
+      mut convo: Array[String] = messages.map (fn (m:ChatMessage) = "${m.role.to_upper}:\n${m.content}")
+      _fmt40 = convo.join "\n\n"
+      "Answer the last USER message of this conversation with an editor's user. Don't use tools.\n\n$_fmt40"
+  mut prompt = _ifv41
+  _opt42 = (env.get "HOME").map (fn (_p) = Path _p)
+  mut home = _opt42 ?? "/"
+  spec_c = cli_agent.Spec { kind: kind, bin: model.base, model: model.cli_model, prompt: prompt, agent: None, cwd: home, scratch: env.temp_dir, resume: None, effort: None }
+  _sp51 = fn ()
+    mut run = CliRun.start spec_c
+    while let Some(e) = run.rx.recv
+      mut ev_opt: Option[AiEvent] = None
+      match e
+        CliEvent.Text(t_txt) ->
+          ev_opt = Some (AiEvent.Chunk id t_txt)
+        CliEvent.Thinking(t_thk) ->
+          ev_opt = Some (AiEvent.Thinking id t_thk)
+        CliEvent.Finished(opt_fin) ->
+          if let Some(msg) = opt_fin
+            ev_opt = Some (AiEvent.Error id msg)
+          else
+            ev_opt = Some (AiEvent.Done id)
+        _ -> ()
+      if ev_opt.is_none
+        continue
+      mut ev = ev_opt.unwrap
+      mut _mm50 = false
+      match ev
+        AiEvent.Done(_) -> _mm50 = true
+        _ -> ()
+      if not _mm50
+        match ev
+          AiEvent.Error(_, _) ->
+            _mm50 = true
+          _ -> ()
+      mut last = _mm50
+      if (if (tx.send ev) == true then Ok () else Err "closed").is_err or last
+        return ()
+    ()
+  spawn _sp51
+
+## The cloud APIs Turbine can use standalone: (provider, label, base, key's variables).
+const CLOUD: Array[(String, String, String, Array[String])] = [("openai", "OpenAI", "https://api.openai.com/v1", ["OPENAI_API_KEY"]), ("anthropic", "Claude", "https://api.anthropic.com/v1", ["ANTHROPIC_API_KEY"]), ("gemini", "Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", ["GEMINI_API_KEY", "GOOGLE_API_KEY"]), ("glm", "GLM", "https://api.z.ai/api/paas/v4", ["ZAI_API_KEY", "GLM_API_KEY", "ZHIPUAI_API_KEY"])]
+## An OpenAI-compatible server's models (GET /models), as chat models.
+def list_models provider:String label:String base:String key:Option[String] cloud:bool -> Array[Model]
+  mut req = agent.get "$base/models"
+  if let Some(_ifb52) = key
+    mut k = _ifb52
+    req = req.set "Authorization" "Bearer $k"
+    if provider == "anthropic"
+      req = (req.set "x-api-key" k).set "anthropic-version" "2023-06-01"
+  _call53 = req.call.ok.and_then fn (r_in)
+    (json.try_parse r_in.body_text).ok
+  _le54 = _call53
+  if _le54.is_none
+    return []
+  mut v = (_le54.unwrap)
+  _call55 = (v["data"].as_array ?? []).filter_map fn (m:json.Json)
+    m["id"].as_str.map (fn (s:String) = _ben_trim_start_matches s "models/")
+  _call56 = _call55.filter fn (id:String)
+    not (["embed", "tts", "whisper", "dall-e", "image", "audio", "moderation", "transcribe", "realtime", "aqa"].any (fn (w) = id.contains w))
+  _call57 = _call56.map fn (id:String)
+    Model { provider: provider, name: id, label: "$id ($label)", cloud: cloud, via_hub: false, base: base, key: key, loaded: not cloud, fim: false, chat: true }
+  _call57
+
+## The request fields that set how hard a model thinks: local servers'
+## templates read `chat_template_kwargs` (llama.cpp: Inkling, Qwen,
+## gpt-oss), Ollama and the cloud APIs `reasoning_effort`.
+pub def thinking_fields m:Model thinking:Option[String] -> Array[(String, json.Json)]
+  mut local = not m.cloud
+  _mv61 = do
+    _ms58 = thinking
+    mut _mf59 = false
+    mut _mres60: Option[Array[(String, json.Json)]] = None
+    if not _mf59
+      if (_ms58.is_none)
+        if ((m.provider.starts_with "ollama") and (not m.via_hub))
+          _mf59 = true
+          _mres60 = Some ([("reasoning_effort", "none")])
+    if not _mf59
+      if (_ms58.is_none)
+        _mf59 = true
+        _mres60 = Some ([])
+    if not _mf59
+      if ((_ms58.is_some) and ((_ms58.unwrap) == "off"))
+        if (local)
+          _mf59 = true
+          _mres60 = Some ([("reasoning_effort", "none"), ("chat_template_kwargs", Dict { "enable_thinking": false, "reasoning_effort": "low" })])
+    if not _mf59
+      if ((_ms58.is_some) and ((_ms58.unwrap) == "off"))
+        _mf59 = true
+        _mres60 = Some ([("reasoning_effort", "minimal")])
+    if not _mf59
+      if (_ms58.is_some)
+        mut l = (_ms58.unwrap)
+        if (local)
+          _mf59 = true
+          _mres60 = Some ([("reasoning_effort", l), ("chat_template_kwargs", Dict { "enable_thinking": true, "reasoning_effort": l })])
+    if not _mf59
+      if (_ms58.is_some)
+        mut l = (_ms58.unwrap)
+        _mf59 = true
+        _mres60 = Some ([("reasoning_effort", l)])
+    _mres60.unwrap
+  _mv61
+
+impl Ai
+  ## Connect: the hub's app API when hearth's hub runs (and
+  ## `TURBINE_AI_HUB` isn't "0"), else standalone. Models arrive as an event.
+  pub def start servers:Array[Server] -> Ai
+    _ch62 = make_chan[AiEvent] 0
+    mut (tx, rx) = (_ch62, _ch62)
+    mut ai = Ai { hub: None, thinking: None, tx: tx, rx: rx, next_id: 1, models: [], source: "", servers: servers }
+    mut use_hub = (((env.var "TURBINE_AI_HUB").map (fn (v:String) = v != "0")) ?? true) and (env.var "TURBINE_AI_URL").is_err
+    ai.hub = if use_hub then hub_api else None
+    ai.source = if (ai.hub.is_some) == true then "hearth AI hub" else "standalone"
+    ai.refresh
+    ai
+
+  ## A client that knows only these models (tests).
+  pub def with_models models:Array[Model] -> Ai
+    _ch64 = make_chan[i64] 0
+    mut (tx, rx) = (_ch64, _ch64)
+    Ai { hub: None, thinking: None, tx: tx, rx: rx, next_id: 1, models: models, source: "test", servers: [] }
+
+  pub def has_hub self -> bool
+    self.hub.is_some
+
+  ## Ask for the model list again.
+  pub def refresh inout self -> ()
+    if (self.hub.is_none and (((env.var "TURBINE_AI_HUB").map (fn (v:String) = v != "0")) ?? true)) and (env.var "TURBINE_AI_URL").is_err
+      self.hub = hub_api
+      if self.hub.is_some
+        self.source = "hearth AI hub"
+    mut tx = self.tx
+    servers_c = self.servers
+    _m65 = self.hub
+    match _m65
+      Some(h) ->
+        mut h = h
+        _sp68 = fn ()
+          mut r = ((agent.get "${h.base}/models").set "Authorization" "Bearer ${h.token}").call
+          _call66 = (r).and_then fn (r_in)
+            (json.try_parse r_in.body_text)
+          match _call66
+            Ok(v) ->
+              mut v = v
+              mut ms = models_from_hub v h.base h.token
+              ms.extend (servers_c.flat_map Server.models)
+              mut hub_has: Array[String] = (ms.filter (fn (m:Model) = m.via_hub)).map (fn (m:Model) = m.provider)
+              _call67 = cli_models.filter fn (m:Model)
+                m.cli.is_some_and fn (k)
+                  not (hub_has.any (fn (p:String) = p == k.bin))
+              ms.extend _call67
+              if (tx.send (AiEvent.Models ms)) == true then Ok () else Err "closed"
+              ()
+            Err(e) ->
+              mut e = e
+              if (tx.send (AiEvent.HubGone e)) == true then Ok () else Err "closed"
+              if (tx.send (AiEvent.Models (standalone_models servers_c))) == true then Ok () else Err "closed"
+              ()
+        spawn _sp68
+      None ->
+        _sp69 = fn ()
+          if (tx.send (AiEvent.Models (standalone_models servers_c))) == true then Ok () else Err "closed"
+          ()
+        spawn _sp69
+
+  ## Before using a model (the hub makes room itself, on each request).
+  pub def prepare inout self _m:Model -> ()
+    ()
+
+  pub def poll inout self -> Array[AiEvent]
+    mut evs: Array[AiEvent] = self.rx.try_drain
+    for e in evs
+      match e
+        AiEvent.Models(m) ->
+          mut m = m
+          self.models = m
+        AiEvent.HubGone(_) ->
+          self.hub = None
+          self.source = "standalone"
+        _ ->
+          ()
+    evs
+
+  ## Stream a chat answer. Returns the request id.
+  pub def chat inout self model:Model messages:Array[ChatMessage] -> u64
+    id_c = self.next_id
+    self.next_id += 1
+    self.prepare model
+    mut tx = self.tx
+    if let Some(_ifb70) = model.cli
+      mut kind = _ifb70
+      cli_chat id_c kind model messages tx
+      return id_c
+    m_c = model
+    think_c = thinking_fields model self.thinking
+    _sp79 = fn ()
+      mut id = id_c
+      mut m = m_c
+      mut think = think_c
+      mut msgs: Array[json.Json] = messages.map (fn (x:ChatMessage) = Dict { "role": x.role, "content": x.content })
+      mut body = Dict { "model": m.name, "messages": msgs, "stream": true }
+      for _for71 in think
+        mut k = _for71.0
+        mut v = _for71.1
+        body[k] = v
+      mut req = (agent.post "${m.base}/chat/completions").set "Content-Type" "application/json"
+      if let Some(_ifb72) = m.key
+        mut k = _ifb72
+        req = req.set "Authorization" "Bearer $k"
+      mut resp = req.send_string (json.stringify body)
+      _mv73 = do
+        match resp
+          Ok(r) ->
+            r
+          Err(e) ->
+            if (tx.send (AiEvent.Error id "$e")) == true then Ok () else Err "closed"
+            return ()
+      mut resp_ok = _mv73
+      mut in_think = false
+      for line in str_lines resp_ok.body_text
+        _sp74 = line
+        _pfx75 = "data:"
+        _le76 = if (_sp74.starts_with _pfx75) == true then Some _sp74[_pfx75.length:] else None
+        if _le76.is_none
+          continue
+        mut data = (_le76.unwrap)
+        mut data = data.trim
+        if data == "[DONE]"
+          break
+        _le77 = json.try_parse data
+        if _le77.is_err
+          continue
+        mut v = (_le77.unwrap)
+        mut delta = v["choices"][0]["delta"]
+        if let Some(_ifb78) = (delta["reasoning_content"].as_str.or_else (fn () = delta["reasoning"].as_str)).filter (fn (t:String) = not t.is_empty)
+          mut t = _ifb78
+          if (if (tx.send (AiEvent.Thinking id t)) == true then Ok () else Err "closed").is_err
+            return ()
+        mut raw = delta["content"].as_str ?? ""
+        mut text = strip_thinking raw in_think
+        if (not text.is_empty) and (if (tx.send (AiEvent.Chunk id text)) == true then Ok () else Err "closed").is_err
+          return ()
+      if (tx.send (AiEvent.Done id)) == true then Ok () else Err "closed"
+      ()
+    spawn _sp79
+    id
+
+  ## One turn of a chat where the model may call tools (not streamed).
+  ## `messages` are OpenAI-format message objects. Returns the request id.
+  pub def chat_with_tools inout self model:Model messages:Array[json.Json] tools:Array[json.Json] -> u64
+    id_c = self.next_id
+    self.next_id += 1
+    self.prepare model
+    mut tx = self.tx
+    m_c = model
+    think_c = thinking_fields model self.thinking
+    _sp88 = fn ()
+      mut id = id_c
+      mut m = m_c
+      mut think = think_c
+      mut body = Dict { "model": m.name, "messages": messages, "tools": tools, "stream": false }
+      for _for80 in think
+        mut k = _for80.0
+        mut v = _for80.1
+        body[k] = v
+      mut req = (agent.post "${m.base}/chat/completions").set "Content-Type" "application/json"
+      if let Some(_ifb81) = m.key
+        mut k = _ifb81
+        req = req.set "Authorization" "Bearer $k"
+      mut started = os_monotonic_ms ()
+      _call82 = ((req.send_string (json.stringify body))).and_then fn (r_in)
+        (json.try_parse r_in.body_text)
+      mut r = _call82
+      if let Ok(_ifb83) = env.var "TURBINE_AI_LOG"
+        mut path = _ifb83
+        _ifl84 = ((fs.OpenOptions.new.create true).append true).open path
+        if (_ifl84.is_ok)
+          mut f = (_ifl84.unwrap)
+          _mv85 = do
+            match r
+              Ok(v) ->
+                mut v = v
+                v
+              Err(e) ->
+                mut e = e
+                Dict { "error": e }
+          mut reply = _mv85
+          _fmt86 = Dict { "secs": (((os_monotonic_ms ()) - started) as f64) / 1000.0, "request": body, "reply": reply }
+          f += "$_fmt86" + "\n"
+          Ok ()
+      _mv87 = do
+        match r
+          Ok(v) ->
+            mut v = v
+            mut msg = v["choices"][0]["message"]
+            if msg.is_null
+              AiEvent.Error id "no message in reply: $v"
+            else
+              mut t = false
+              mut content = strip_thinking (msg["content"].as_str ?? "") t
+              msg["content"] = content.trim
+              AiEvent.Message id msg
+          Err(message) ->
+            mut message = message
+            AiEvent.Error id message
+      if (tx.send _mv87) == true then Ok () else Err "closed"
+      ()
+    spawn _sp88
+    id
+
+  ## Fill in between `prefix` and `suffix`. Returns the request id.
+  pub def complete inout self model:Model prefix:String suffix:String -> u64
+    id_c = self.next_id
+    self.next_id += 1
+    self.prepare model
+    mut tx = self.tx
+    m_c = model
+    _sp94 = fn ()
+      mut id = id_c
+      mut m = m_c
+      _ifv92 = do
+        if (m.provider.starts_with "ollama") and (not m.via_hub)
+          mut root = _ben_trim_end_matches m.base "/v1"
+          mut body = Dict { "model": m.name, "prompt": prefix, "suffix": suffix, "stream": false, "raw": false, "options": Dict { "num_predict": 64, "temperature": 0.1, "stop": ["\n\n\n"] } }
+          _call89 = (((agent.post "$root/api/generate").send_string (json.stringify body))).and_then fn (r_in)
+            (json.try_parse r_in.body_text)
+          _call89.map (fn (v) = v["response"].as_str ?? "")
+        else
+          mut body = Dict { "model": m.name, "prompt": prefix, "suffix": suffix, "max_tokens": 64, "temperature": 0.1 }
+          mut req = agent.post "${m.base}/completions"
+          if let Some(_ifb90) = m.key
+            mut k = _ifb90
+            req = req.set "Authorization" "Bearer $k"
+          _call91 = ((req.send_string (json.stringify body))).and_then fn (r_in)
+            (json.try_parse r_in.body_text)
+          _call91.map (fn (v) = v["choices"][0]["text"].as_str ?? "")
+      mut result: Result[String, String] = _ifv92
+      _mv93 = do
+        match result
+          Ok(text) ->
+            mut text = text
+            AiEvent.Completion id text
+          Err(message) ->
+            mut message = message
+            AiEvent.Error id message
+      if (tx.send _mv93) == true then Ok () else Err "closed"
+      ()
+    spawn _sp94
+    id
+
+

@@ -1,0 +1,346 @@
+## Auto-ported from remote.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import env
+import path
+import process
+import log
+import turbine_host
+import turbine_services.lsp
+import views
+from views import Explorer
+import turbine_ui as ui
+
+## Programs looked for on a host as soon as it's connected (so asking
+## about them never waits): tools, and the common languages' servers.
+const TOOLS: Array[String] = ["git", "direnv", "nix", "rg", "cargo", "rustc", "go", "dlv", "python3", "python", "node", "npx", "make", "cmake", "gcc", "clang", "lldb-dap", "gdb", "jq", "sh", "bash"]
+const LANGS: Array[String] = ["rust", "python", "go", "javascript", "typescript", "c", "cpp", "bash", "nix", "json", "yaml", "toml", "markdown", "lua", "java", "ruby", "zig", "html", "css"]
+@derive(Default)
+pub struct Remote
+  ## Connecting: to which host, the folder asked for (None: home), and
+  ## the answer to come.
+  pending: Option[(String, Option[Path], Channel[Result[turbine_host.Host, String]])]
+  ## Connected to (or tried to connect to, and failed: why).
+  host: Option[String]
+  failed: Option[String]
+  ## Files asked for on the host, opened once it's connected.
+  files: Array[Path]
+  ## A dev container's project (the window is in its container, not on
+  ## an SSH host), and what docker says while it starts.
+  container: Option[Path]
+  progress: Option[Channel[String]]
+
+impl Remote
+  pub def default -> Remote
+    Remote
+      pending: None
+      host: None
+      failed: None
+      files: []
+      container: None
+      progress: None
+  pub def default_val -> Remote = Remote.default
+
+impl Remote
+  pub def busy self -> bool
+    self.pending.is_some
+
+  pub def connecting self -> bool
+    self.pending.is_some
+
+  ## A file to open once connected.
+  pub def queue inout self p:Path -> ()
+    self.files.push p.to_path_buf
+
+  ## A dev container being started for the window.
+  pub def start_container inout self label:String root:Path files:Array[Path] rx:Channel[Result[turbine_host.Host, String]] progress:Channel[String] -> ()
+    self.host = Some label
+    self.failed = None
+    self.container = Some root
+    self.files = files
+    self.pending = Some (label, Some root, rx)
+    self.progress = Some progress
+
+  ## The dev container's project, when the window is in one.
+  pub def container_root self -> Option[Path]
+    self.container
+
+  ## What the window is on, as its title and status bar say it.
+  pub def kind self -> String
+    if self.container.is_some
+      "Dev Container"
+    else
+      "SSH"
+
+
+## `ssh://host/path` as its host and path ("ssh://host" alone: None, its home).
+pub def parse arg:Path -> Option[(String, Option[Path])]
+  mut s = arg.to_str?
+  _sp0 = s
+  _pfx1 = "ssh://"
+  mut rest = (if (_sp0.starts_with _pfx1) == true then Some _sp0[_pfx1.length:] else None)?
+  _mv3 = do
+    _m2 = rest.find "/"
+    match _m2
+      Some(i) ->
+        mut i = i
+        (rest[:i], Some (Path rest[i:]))
+      None -> (rest, None)
+  mut (host, path) = _mv3
+  mut path = path.filter (fn (p) = p != (Path "/"))
+  _tv4 = if ((not host.is_empty)) == true then Some ("$host", path) else None
+  _tv4
+
+## `devcontainer:///path/to/project`: the project to open in its container.
+pub def parse_container arg:Path -> Option[Path]
+  _sp5 = arg.to_str?
+  _pfx6 = "devcontainer://"
+  mut p = (if (_sp5.starts_with _pfx6) == true then Some _sp5[_pfx6.length:] else None)?
+  _tv7 = if ((p.starts_with "/")) == true then Some (Path p) else None
+  _tv7
+
+## The arguments with a remote one taken out: (host, path, the rest).
+pub def split_args files:Array[Path] -> (Option[(String, Option[Path])], Array[Path])
+  mut remote = None
+  mut rest: Array[Path] = []
+  for f in files
+    _m8 = parse f
+    mut _mf9 = false
+    if not _mf9
+      if (_m8.is_some)
+        mut r = (_m8.unwrap)
+        if (remote.is_none)
+          _mf9 = true
+          remote = Some r
+    if not _mf9
+      if ((_m8.is_some) and ((((_m8.unwrap)).1.is_some)))
+        mut h = ((_m8.unwrap)).0
+        mut p = (((_m8.unwrap)).1.unwrap)
+        if (remote.is_some_and (fn (r:(String, Option[Path])) = r.0 == h))
+          _mf9 = true
+          rest.push p
+    if not _mf9
+      _mf9 = true
+      rest.push f
+  (remote, rest)
+
+impl Workbench
+  ## Start connecting to a host (from the window's arguments).
+  pub def remote_connect inout self host:String path:Option[Path] files:Array[Path] -> ()
+    turbine_host.set_current (turbine_host.Host.offline host)
+    _ch_rc = make_chan[Result[turbine_host.Host, String]] 0
+    tx = _ch_rc
+    rx = _ch_rc
+    h = host
+    _sp10 = fn ()
+      _ = tx.send (turbine_host.Host.connect h)
+      ()
+    spawn _sp10
+    self.remote.host = Some host
+    self.remote.files = files
+    self.remote.pending = Some (host, path, rx)
+    self.say "Connecting to $host…"
+
+  pub def remote_tick inout self -> ()
+    mut lines: Array[String] = (self.remote.progress.map (fn (p) = p.try_drain)) ?? []
+    self.container_progress lines
+    _le11 = self.remote.pending
+    if _le11.is_none
+      return ()
+    mut rx = ((_le11.unwrap)).2
+    _trv12 = rx.try_recv
+    _le13 = if (_trv12.is_some) == true then Ok (_trv12.unwrap) else Err "empty"
+    if _le13.is_err
+      return ()
+    mut r = (_le13.unwrap)
+    mut (host, path, _) = self.remote.pending.take.unwrap
+    match r
+      Ok(h_in) ->
+        h_c = h_in
+        _opt14 = path.map (fn (p) = turbine_host.host_path p)
+        mut root = _opt14 ?? h_c.home
+        _mv15 = do
+          match h_c
+            turbine_host.Host.Ssh(s) ->
+              mut s = s
+              s.system
+            _ -> ""
+        mut system = _mv15
+        turbine_host.set_current h_c
+        turbine_host.set_workspace [root]
+        _ifl16 = h_c
+        mut _ifm17 = false
+        if not _ifm17
+          match _ifl16
+            turbine_host.Host.Container(c) ->
+              _ifm17 = true
+              self.remote.host = Some c.label
+            _ -> ()
+        _sp18 = fn ()
+          mut names: Array[String] = TOOLS
+          for l in LANGS
+            names.extend ((turbine_services.lsp.server_names l))
+          names.sort
+          names.dedup
+          h_c.prefetch_programs names None
+          ()
+        spawn _sp18
+        mut hidden = self.shell.explorer.show_hidden
+        self.shell.explorer = Explorer.new root
+        self.shell.explorer.show_hidden = hidden
+        self.shell.explicit_project = true
+        self.shell.revealed = None
+        for f in self.remote.files
+          self.open_path f
+        if self.remote.container.is_some
+          self.remote.progress = None
+          self.say "The dev container for $host is up"
+        else
+          self.say "Connected to $host ($system)"
+        self.sync_menu_checks
+        self.session.restored = false
+        self.restore_session
+      Err(e) ->
+        mut e = e
+        self.remote.failed = Some "$e"
+        self.remote.progress = None
+        mut what = if (self.remote.container.is_some) == true then "Couldn't start the dev container for $host:\n$e" else "Couldn't connect to $host:\n$e"
+        mut d = ((Dialog.new "remote_failed" (if (self.remote.container.is_some) == true then "Reopen in Container" else "Connect to Host")).body ((ui.label what).chars 60)).buttons [ui.button "retry" "~R~etry" true, ui.button "cancel" "Close" false]
+        self.dialog = Some d
+
+  ## The status bar's remote item (VS Code's at its far left): where
+  ## the window is, and a menu for it.
+  pub def remote_item self -> Option[(String, String, String)]
+    mut host = self.remote.host?
+    mut icon = if (self.theme.style.icons) == true then "\u{eb39}" else "⇄"
+    mut kind = self.remote.kind
+    _ifv19 = do
+      if self.remote.connecting and self.remote.container.is_some
+        ("$icon Starting dev container…", "view.output", "Starting $host's dev container: Output has what docker says")
+      elif self.remote.connecting
+        ("$icon Connecting to $host…", "", "Connecting to $host over SSH")
+      elif self.remote.failed.is_some
+        ("$icon $host: not connected", "remote.retry", "Not connected: click to try again")
+      elif self.remote.container.is_some
+        ("$icon $kind: $host", "remote.menu", "This window's programs run in $host's dev container: click for its menu")
+      else
+        ("$icon $kind: $host", "remote.menu", "This window's files and programs are on $host: click for its menu")
+    Some _ifv19
+
+  pub def remote_command inout self cmd:String -> bool
+    mut _mf20 = false
+    if not _mf20
+      if (cmd == "remote.connect")
+        _mf20 = true
+        mut hosts = turbine_host.config_hosts
+        _ifv23 = do
+          if hosts.is_empty
+            ""
+          else
+            _fmt22 = (hosts.take 6).join ", "
+            " ($_fmt22)"
+        mut d = ((Dialog.new "remote_connect" "Connect to Host").body (ui.col [(ui.input "host" "~H~ost:" ((hosts.first) ?? "")).chars 50, (ui.input "folder" "~F~older:" "").chars 50, (ui.label "user@host, or a host from ~/.ssh/config$_ifv23. Folder: empty for home. A new window opens on the host.").chars 50])).buttons [ui.button "ok" "~C~onnect" true, ui.button "cancel" "Cancel" false]
+        self.dialog = Some d
+    if not _mf20
+      if (cmd == "remote.menu")
+        if (self.remote.container.is_some)
+          _mf20 = true
+          mut host = self.remote.host ?? ""
+          mut d = ((Dialog.new "remote_menu" "Dev Container: $host").body ((ui.label "$host's programs run in its dev container (its terminals, language servers, debugger, tests and builds); its files are this machine's, mounted there.").chars 56)).buttons [ui.button "rebuild" "~R~ebuild Container" true, ui.button "locally" "Reopen ~L~ocally" false, ui.button "cancel" "Close" false]
+          self.dialog = Some d
+    if not _mf20
+      if (cmd == "remote.menu")
+        _mf20 = true
+        mut host = self.remote.host ?? ""
+        mut d = ((Dialog.new "remote_menu" "SSH: $host").body ((ui.label "This window's project is on $host: its files, terminals, language servers, debugger, tests and git run there. Settings stay on this machine.").chars 56)).buttons [ui.button "other" "~C~onnect to Another Host..." true, ui.button "local" "~L~ocal Window" false, ui.button "cancel" "Close" false]
+        self.dialog = Some d
+    if not _mf20
+      if (cmd == "remote.retry")
+        if (self.remote.container.is_some)
+          _mf20 = true
+          mut root = self.remote.container.unwrap
+          self.container_connect root false []
+    if not _mf20
+      if (cmd == "remote.retry")
+        _mf20 = true
+        if let Some(_ifb24) = self.remote.host
+          mut host = _ifb24
+          self.remote.failed = None
+          mut root = (Some self.shell.explorer.root).filter (fn (p) = p.as_os_str.length > 1)
+          self.remote_connect host root []
+    if not _mf20
+      if (cmd == "remote.local_window")
+        _mf20 = true
+        self.open_window_with []
+    if not _mf20
+      _mf20 = true
+      return false
+    true
+
+  ## The remote dialogs' buttons. True when it was one.
+  pub def remote_dialog inout self d:Dialog b:String -> bool
+    _m25 = (d.kind, b)
+    mut _mf26 = false
+    if not _mf26
+      if ((_m25.0 == "remote_connect") and (_m25.1 == "ok"))
+        _mf26 = true
+        mut host = ((d.value "host") ?? "").trim
+        mut folder = ((d.value "folder") ?? "").trim
+        if host.is_empty
+          self.say "No host given"
+          return true
+        mut folder = if (folder == "~") == true then "" else folder
+        _ifv27 = do
+          if folder.is_empty
+            "ssh://$host"
+          elif folder.starts_with "/"
+            "ssh://$host$folder"
+          else
+            "ssh://$host/$folder"
+        mut arg = _ifv27
+        self.open_window_with [arg]
+    if not _mf26
+      if ((_m25.0 == "remote_failed") and (_m25.1 == "retry"))
+        _mf26 = true
+        self.run_command "remote.retry"
+    if not _mf26
+      if ((_m25.0 == "remote_menu") and (_m25.1 == "other"))
+        _mf26 = true
+        self.run_command "remote.connect"
+    if not _mf26
+      if ((_m25.0 == "remote_menu") and (_m25.1 == "local"))
+        _mf26 = true
+        self.run_command "remote.local_window"
+    if not _mf26
+      if ((_m25.0 == "remote_menu") and (_m25.1 == "rebuild"))
+        _mf26 = true
+        self.run_command "remote.rebuild_container"
+    if not _mf26
+      if ((_m25.0 == "remote_menu") and (_m25.1 == "locally"))
+        _mf26 = true
+        self.run_command "remote.reopen_locally"
+    if not _mf26
+      if ((_m25.0 == "remote_devcontainer_add") and (_m25.1 == "add"))
+        _mf26 = true
+        self.devcontainer_add
+    if not _mf26
+      if (((_m25.0 == "remote_connect") or (_m25.0 == "remote_failed") or (_m25.0 == "remote_menu") or (_m25.0 == "remote_devcontainer_add")))
+        _mf26 = true
+        ()
+    if not _mf26
+      _mf26 = true
+      return false
+    true
+
+  ## A new window (a new Turbine), with these arguments.
+  pub def open_window_with inout self args:Array[String] -> ()
+    mut me = env.current_exe
+    _opt28 = args.first
+    mut what = _opt28 ?? "a new window"
+    _m29 = me.and_then (fn (exe) = (((((process.Command.new exe).args args).stdin 2).stdout 2).stderr 2).spawn)
+    match _m29
+      Ok(_) ->
+        self.say "Opening $what…"
+      Err(e) ->
+        mut e = e
+        self.say "Can't open $what: $e"
+
+
