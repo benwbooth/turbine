@@ -31,6 +31,8 @@ static mut G_INIT_CLICK_X: i64 = -1
 static mut G_INIT_CLICK_Y: i64 = -1
 static mut G_INIT_TYPE: String = ""
 static mut G_INIT_DONE: bool = false
+static mut G_LAST_MENUS_JSON: String = ""
+static mut G_MENUS_DIRTY: bool = true
 
 pub def set_startup_actions cx:i64 cy:i64 type_str:String -> ()
   G_INIT_CLICK_X = cx
@@ -69,22 +71,25 @@ def _apply_zoom -> ()
     ui_core.write_raw G_CELL_ITEM "cellWidth" (ui_js.num cw_f)
     ui_core.write_raw G_CELL_ITEM "cellHeight" (ui_js.num ch_f)
 
-def _sync_props item:i64 -> ()
+def _sync_props item:i64 sync_menus:bool -> ()
   if item < 0 or not (ui_core.alive item)
     return
   t = bridge.app_title ()
   if not t.is_empty and (ui_core.peek_str item "title") != t
     ui_core.write_raw item "title" (ui_js.str t)
-  mj = bridge.app_menus_json ()
-  if not mj.is_empty and (ui_core.peek_str item "menusJson") != mj
-    ui_core.write_raw item "menusJson" (ui_js.str mj)
+  if sync_menus or G_MENUS_DIRTY
+    G_MENUS_DIRTY = false
+    mj = bridge.app_menus_json ()
+    if not mj.is_empty and mj != G_LAST_MENUS_JSON
+      G_LAST_MENUS_JSON = mj
+      ui_core.write_raw item "menusJson" (ui_js.str mj)
 
 def _apply_window_op -> ()
   op = bridge.app_window_op ()
   if op == 3
     ui_items.request_quit ()
 
-def _after_input -> ()
+def _after_input sync_menus:bool -> ()
   _ = bridge.step_tick ()
   copied = bridge.app_take_clipboard ()
   if not copied.is_empty
@@ -92,7 +97,7 @@ def _after_input -> ()
   _apply_window_op ()
   if bridge.check_should_quit ()
     ui_items.request_quit ()
-  _sync_props G_CELL_ITEM
+  _sync_props G_CELL_ITEM sync_menus
   ui_core.mark_dirty ()
 
 def _on_pressed args:Array[ui_js.Val] -> ui_js.Val
@@ -111,7 +116,7 @@ def _on_pressed args:Array[ui_js.Val] -> ui_js.Val
       if not clip.is_empty
         bridge.app_set_clipboard clip
     bridge.app_mouse 0 (_qt_button btn) (trunc_i32 col) (trunc_i32 row) (trunc_u32 mods)
-    _after_input ()
+    _after_input true
   ui_js.Val.Undef
 
 def _on_released args:Array[ui_js.Val] -> ui_js.Val
@@ -126,7 +131,7 @@ def _on_released args:Array[ui_js.Val] -> ui_js.Val
     G_LAST_COL = col
     G_LAST_ROW = row
     bridge.app_mouse 1 (_qt_button btn) (trunc_i32 col) (trunc_i32 row) (trunc_u32 mods)
-    _after_input ()
+    _after_input true
   ui_js.Val.Undef
 
 def _on_position_changed args:Array[ui_js.Val] -> ui_js.Val
@@ -145,14 +150,14 @@ def _on_position_changed args:Array[ui_js.Val] -> ui_js.Val
         bridge.app_mouse 2 (_qt_button btns) (trunc_i32 col) (trunc_i32 row) (trunc_u32 mods)
       else
         bridge.app_mouse 3 0 (trunc_i32 col) (trunc_i32 row) (trunc_u32 mods)
-      _after_input ()
+      _after_input false
   ui_js.Val.Undef
 
 def _on_exited _args:Array[ui_js.Val] -> ui_js.Val
   G_LAST_COL = -1
   G_LAST_ROW = -1
   bridge.app_mouse 3 0 -1 -1 0
-  _after_input ()
+  _after_input false
   ui_js.Val.Undef
 
 def _init_cell_view item:i64 -> ()
@@ -160,7 +165,7 @@ def _init_cell_view item:i64 -> ()
   ui_core.write_raw item "acceptedButtons" (ui_js.num 7.0)
   ui_core.write_raw item "hoverEnabled" (ui_js.bool true)
   _apply_zoom ()
-  _sync_props item
+  _sync_props item true
   _ = ui_core.connect item "pressed" _on_pressed false
   _ = ui_core.connect item "released" _on_released false
   _ = ui_core.connect item "positionChanged" _on_position_changed false
@@ -170,7 +175,7 @@ def cv_command r:ui_js.HostReq -> ui_js.Val
   cmd = if r.args.length > 0 then ui_js.to_str r.args[0] else ""
   if not cmd.is_empty
     bridge.app_command cmd
-    _after_input ()
+    _after_input true
   ui_js.Val.Undef
 
 def _ensure_surface_size iw:i64 ih:i64 -> ()
@@ -319,7 +324,7 @@ def key_cell_view _item:i64 key:i64 mods:i64 text:String -> bool
       bridge.app_set_clipboard clip
   used = bridge.app_key (trunc_i32 key) (trunc_u32 mods) text
   if used
-    _after_input ()
+    _after_input true
   used
 
 def wheel_cell_view _item:i64 lx:f64 ly:f64 dy:f64 -> bool
@@ -327,10 +332,10 @@ def wheel_cell_view _item:i64 lx:f64 ly:f64 dy:f64 -> bool
   row = _cell_row ly
   if dy > 0.0
     bridge.app_mouse 4 0 (trunc_i32 col) (trunc_i32 row) 0
-    _after_input ()
+    _after_input false
   elif dy < 0.0
     bridge.app_mouse 5 0 (trunc_i32 col) (trunc_i32 row) 0
-    _after_input ()
+    _after_input false
   true
 
 pub def pump -> ()
@@ -342,7 +347,7 @@ pub def pump -> ()
   if not copied.is_empty
     _ = ui.clipboard_set copied
   _apply_window_op ()
-  _sync_props G_CELL_ITEM
+  _sync_props G_CELL_ITEM false
   if bridge.app_dirty ()
     ui_core.mark_dirty ()
 

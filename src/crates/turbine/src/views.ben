@@ -272,7 +272,7 @@ pub struct Explorer
   ## Git's status of changed paths (absolute), and of the folders holding
   ## them; read in the background with the listings.
   git: Dict[Path, String]
-  git_rx: Option[Channel[(Dict[Path, String], Dict[Path, String], Option[Dict[Path, RepoInfo]])]]
+  git_rx: Option[Channel[(Array[(Path, String)], Array[(Path, String)], Option[(Array[(Path, RepoInfo)], Array[Path])])]]
   ## Repositories inside a folder that isn't one: each's branch.
   branches: Dict[Path, String]
   ## Those with changes not committed (looked at every 30 s), and when.
@@ -700,7 +700,7 @@ impl Explorer
   def read_git inout self -> ()
     if self.git_rx.is_some
       return ()
-    _ch_git = make_chan[(Dict[Path, String], Dict[Path, String], Option[Dict[Path, RepoInfo]])] 0
+    _ch_git = make_chan[(Array[(Path, String)], Array[(Path, String)], Option[(Array[(Path, RepoInfo)], Array[Path])])] 0
     tx = _ch_git
     rx = _ch_git
     self.git_rx = Some rx
@@ -710,8 +710,8 @@ impl Explorer
     if (check_all and true)
       self.repos_checked = Some (os_monotonic_ms ())
     _sp155 = fn ()
-      mut out: Dict[Path, String] = Dict {}
-      mut branches: Dict[Path, String] = Dict {}
+      mut out_arr: Array[(Path, String)] = []
+      mut branches_arr: Array[(Path, String)] = []
       mut repos_list: Array[Path] = []
       mut tops: Array[Path] = []
       for root in roots_c
@@ -728,7 +728,7 @@ impl Explorer
               if _le74.is_none
                 continue
               mut b = (_le74.unwrap)
-              branches.insert e.path b
+              branches_arr.push (e.path, b)
               repos_list.push e.path
               if expanded_c.contains e.path
                 tops.push e.path
@@ -740,29 +740,29 @@ impl Explorer
             mut code = _for76.1
             mut p = top.join path
             if code == "I"
-              out.insert p code
+              out_arr.push (p, code)
               continue
             mut d = Some (p.parent)
             while let Some(x) = d
               if not (x.starts_with top)
                 break
-              (out.entry x.to_path_buf).or_insert "•"
+              out_arr.push (x.to_path_buf, "•")
               mut nx = x.parent
               d = if (nx == x) or nx.str.is_empty then None else Some nx
-            out.insert p code
+            out_arr.push (p, code)
       _blk154 = do
-        found: Mutex[Dict[Path, RepoInfo]] = Mutex.new (Dict {})
+        found: Mutex[Array[(Path, RepoInfo)]] = Mutex.new []
+        dirty_arr: Mutex[Array[Path]] = Mutex.new []
         next = sync.AtomicUsize.new 0
         repos_c = repos_list
         mut _stasks128: Array[Task[()]] = []
         for _ in 0..4
           _sp152 = fn ()
             while true
-              mut i = next.fetch_add 1 0
-              _le142 = repos_c.get i
-              if _le142.is_none
+              mut i = (next.fetch_add 1 0) as i64
+              if i < 0 or i >= repos_c.length
                 break
-              mut r = (_le142.unwrap)
+              mut r = repos_c[i]
               _ca144 = do
                 mut args: Array[String] = ["status", "--porcelain=v2", "--branch", "--untracked-files=normal", "--ignore-submodules"]
                 (((((turbine_host.command "git").arg "-C").arg r).args args).output.ok.filter (fn (o) = o.status.success)).map (fn (o) = o.stdout)
@@ -780,14 +780,16 @@ impl Explorer
                 _soi149 = str_index_of _so147 _dlm148
                 (if _soi149 >= 0 then Some (_so147[0:_soi149], _so147[(_soi149 + _dlm148.length):]) else None).map (fn (_cp0) = ("${_cp0.0}", "${_cp0.1}"))
               info.last = _call150
-              found.with_lock (fn (_mg151) = _mg151.insert r info)
+              if info.dirty
+                dirty_arr.with_lock (fn (_mg_d) = _mg_d.push r)
+              found.with_lock (fn (_mg151) = _mg151.push (r, info))
             ()
           _stasks128.push (spawn _sp152)
         for _sth153 in _stasks128
           _ = _sth153.join
-        found.get
+        (found.get, dirty_arr.get)
       mut changed = if ((check_all and (not repos_list.is_empty))) == true then Some _blk154 else None
-      _ = tx.send (out, branches, changed)
+      _ = tx.send (out_arr, branches_arr, changed)
       ()
     spawn _sp155
 
@@ -822,23 +824,35 @@ impl Explorer
       _trv161 = rx.try_recv
       _ifl162 = if (_trv161.is_some) == true then Ok (_trv161.unwrap) else Err "empty"
       if (_ifl162.is_ok)
-        mut g = ((_ifl162.unwrap)).0
-        mut b = ((_ifl162.unwrap)).1
+        mut g_arr = ((_ifl162.unwrap)).0
+        mut b_arr = ((_ifl162.unwrap)).1
         mut c = ((_ifl162.unwrap)).2
         self.git_rx = None
         if let Some(_ifb163) = c
-          mut info = _ifb163
-          mut c: Set[Path] = Set.new
-          for _set_el_829 in ((info.filter (fn (_cp0) = _cp0.1.dirty)).map (fn (_cp0) = _cp0.0))
-            _ = c.insert _set_el_829
-          if c != self.repos_changed
-            self.repos_changed = c
-            changed = true
-          self.repo_info = info
-        if (g != self.git) or (b != self.branches)
-          self.git = g
-          self.branches = b
+          mut info_arr = _ifb163.0
+          mut dirty_arr = _ifb163.1
+          mut info_map: Dict[Path, RepoInfo] = Dict {}
+          for pair in info_arr
+            info_map.insert pair.0 pair.1
+          mut dirty_set: Set[Path] = Set.new
+          for dp in dirty_arr
+            _ = dirty_set.insert dp
+          self.repos_changed = dirty_set
+          self.repo_info = info_map
           changed = true
+        mut g: Dict[Path, String] = Dict {}
+        for pair in g_arr
+          if pair.1 == "•"
+            if not (g.contains_key pair.0)
+              g.insert pair.0 pair.1
+          else
+            g.insert pair.0 pair.1
+        mut b: Dict[Path, String] = Dict {}
+        for pair in b_arr
+          b.insert pair.0 pair.1
+        self.git = g
+        self.branches = b
+        changed = true
     if shown and (((os_monotonic_ms ()) - self.refreshed) > (3 * 1000))
       self.refreshed = os_monotonic_ms ()
       for d in self.expanded
