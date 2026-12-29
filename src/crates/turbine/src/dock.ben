@@ -220,11 +220,25 @@ impl Dock
 
   ## Which part has this tab.
   pub def side_of self t:Tab -> Option[Side]
-    ([Side.Left, Side.Bottom, Side.Right].find (fn (s) = (self.part s).tabs.contains t)).or_else fn ()
-      _call2 = self.sections.any fn (_cp0)
-        mut x = _cp0.0
-        x == t
-      (if (_call2) == true then Some (self.side_of Tab.Explorer) else None).flatten
+    if self.left.tabs.contains t
+      return Some Side.Left
+    if self.bottom.tabs.contains t
+      return Some Side.Bottom
+    if self.right.tabs.contains t
+      return Some Side.Right
+    mut is_sec = false
+    for sec in self.sections
+      if sec.0 == t
+        is_sec = true
+        break
+    if is_sec
+      if self.left.tabs.contains Tab.Explorer
+        return Some Side.Left
+      if self.bottom.tabs.contains Tab.Explorer
+        return Some Side.Bottom
+      if self.right.tabs.contains Tab.Explorer
+        return Some Side.Right
+    None
 
   ## The Explorer's part split into the Explorer and its sections below:
   ## (the Explorer's place, each section's header row and its body when
@@ -489,15 +503,27 @@ impl Dock
       Side.Right ->
         ((p.x == r.x) and (p.y > r.y)) and (p.y < r.bottom)
       Side.Bottom ->
-        p.y == r.y
+        ((p.y == r.y) and (p.x >= r.x)) and (p.x < r.right)
+
+  ## Which resize cursor a point wants on a dock sash:
+  ## 0 = none, 1 = horizontal resize (Left/Right sash), 2 = vertical resize (Bottom sash).
+  pub def sash_kind self l:Layout p:Point -> i32
+    if let Some(d) = self.drag
+      return if d.side == Side.Bottom then 2 else 1
+    for side in [Side.Left, Side.Right, Side.Bottom]
+      if let Some(r) = l.part side
+        if Dock.sash side r p
+          return if side == Side.Bottom then 2 else 1
+    0
 
   ## A press: start resizing when it's on a part's inner edge.
   pub def begin_drag inout self l:Layout p:Point -> bool
-    for side in [Side.Left, Side.Bottom, Side.Right]
+    for side in [Side.Left, Side.Right, Side.Bottom]
       if let Some(_ifb84) = l.part side
         mut r = _ifb84
         if Dock.sash side r p
-          self.drag = Some (Drag { side: side, start: p, size: (self.part side).size })
+          mut cur_sz = if side == Side.Bottom then r.h else r.w
+          self.drag = Some (Drag { side: side, start: p, size: cur_sz })
           return true
     false
 

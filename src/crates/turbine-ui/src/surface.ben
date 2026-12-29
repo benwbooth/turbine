@@ -69,6 +69,37 @@ def _pack_attrs a:theme.Attrs -> i64
 def _unpack_attrs v:i64 -> theme.Attrs
   theme.Attrs { bold: (v & 1) != 0, italic: (v & 2) != 0, underline: (v & 4) != 0, reverse: (v & 8) != 0 }
 
+def _ensure_slot bid:i64 n:i64 -> ()
+  def_fg = _pack_rgb vga.LIGHT_GRAY
+  def_bg = _pack_rgb vga.BLACK
+  if bid == 0
+    G_CUR0_S = -1
+    mut i = G_C0_TXT.length
+    while i < n
+      G_C0_TXT.push " "
+      G_C0_FG.push def_fg
+      G_C0_BG.push def_bg
+      G_C0_AT.push 0
+      i += 1
+  elif bid == 1
+    G_CUR1_S = -1
+    mut i = G_C1_TXT.length
+    while i < n
+      G_C1_TXT.push " "
+      G_C1_FG.push def_fg
+      G_C1_BG.push def_bg
+      G_C1_AT.push 0
+      i += 1
+  else
+    G_CUR2_S = -1
+    mut i = G_C2_TXT.length
+    while i < n
+      G_C2_TXT.push " "
+      G_C2_FG.push def_fg
+      G_C2_BG.push def_bg
+      G_C2_AT.push 0
+      i += 1
+
 def _fill_slot bid:i64 n:i64 -> ()
   def_fg = _pack_rgb vga.LIGHT_GRAY
   def_bg = _pack_rgb vga.BLACK
@@ -165,6 +196,23 @@ impl Surface
     _fill_slot bid n
     Surface { w: w, h: h, buf_id: bid, cursor: None, cursor_blink: true, images: [] }
 
+  pub def new_uninit w:i32 h:i32 -> Surface
+    mut nw = if w > 1 then w else 1
+    mut nh = if h > 1 then h else 1
+    mut n = trunc_i64 (nw * nh)
+    mut bid: i64 = 0
+    if not G_SLOT_USED_0
+      G_SLOT_USED_0 = true
+      bid = 0
+    elif not G_SLOT_USED_1
+      G_SLOT_USED_1 = true
+      bid = 1
+    else
+      G_SLOT_USED_2 = true
+      bid = 2
+    _ensure_slot bid n
+    Surface { w: nw, h: nh, buf_id: bid, cursor: None, cursor_blink: true, images: [] }
+
   pub def resize inout self w:i32 h:i32 -> ()
     mut nw = if w > 1 then w else 1
     mut nh = if h > 1 then h else 1
@@ -193,6 +241,70 @@ impl Surface
       if idx >= 0 and idx < G_C2_TXT.length
         return Cell { text: G_C2_TXT[idx], style: Style { fg: _unpack_rgb G_C2_FG[idx], bg: _unpack_rgb G_C2_BG[idx], attrs: _unpack_attrs G_C2_AT[idx] } }
     Cell.default_val
+
+  ## Zero-alloc cell accessors for hot GPU paint loop.
+  pub def bg_packed_at self idx:i64 -> i64
+    if self.buf_id == 0
+      if idx >= 0 and idx < G_C0_BG.length
+        return if (G_C0_AT[idx] & 8) != 0 then G_C0_FG[idx] else G_C0_BG[idx]
+    elif self.buf_id == 1
+      if idx >= 0 and idx < G_C1_BG.length
+        return if (G_C1_AT[idx] & 8) != 0 then G_C1_FG[idx] else G_C1_BG[idx]
+    else
+      if idx >= 0 and idx < G_C2_BG.length
+        return if (G_C2_AT[idx] & 8) != 0 then G_C2_FG[idx] else G_C2_BG[idx]
+    0
+
+  pub def fg_packed_at self idx:i64 -> i64
+    if self.buf_id == 0
+      if idx >= 0 and idx < G_C0_FG.length
+        return if (G_C0_AT[idx] & 8) != 0 then G_C0_BG[idx] else G_C0_FG[idx]
+    elif self.buf_id == 1
+      if idx >= 0 and idx < G_C1_FG.length
+        return if (G_C1_AT[idx] & 8) != 0 then G_C1_BG[idx] else G_C1_FG[idx]
+    else
+      if idx >= 0 and idx < G_C2_FG.length
+        return if (G_C2_AT[idx] & 8) != 0 then G_C2_BG[idx] else G_C2_FG[idx]
+    0
+
+  pub def bold_at self idx:i64 -> bool
+    if self.buf_id == 0
+      if idx >= 0 and idx < G_C0_AT.length
+        return (G_C0_AT[idx] & 1) != 0
+    elif self.buf_id == 1
+      if idx >= 0 and idx < G_C1_AT.length
+        return (G_C1_AT[idx] & 1) != 0
+    else
+      if idx >= 0 and idx < G_C2_AT.length
+        return (G_C2_AT[idx] & 1) != 0
+    false
+
+  pub def is_blank_at self idx:i64 -> bool
+    if self.buf_id == 0
+      if idx >= 0 and idx < G_C0_TXT.length
+        s = G_C0_TXT[idx]
+        return s.is_empty or s == " "
+    elif self.buf_id == 1
+      if idx >= 0 and idx < G_C1_TXT.length
+        s = G_C1_TXT[idx]
+        return s.is_empty or s == " "
+    else
+      if idx >= 0 and idx < G_C2_TXT.length
+        s = G_C2_TXT[idx]
+        return s.is_empty or s == " "
+    true
+
+  pub def text_at self idx:i64 -> String
+    if self.buf_id == 0
+      if idx >= 0 and idx < G_C0_TXT.length
+        return G_C0_TXT[idx]
+    elif self.buf_id == 1
+      if idx >= 0 and idx < G_C1_TXT.length
+        return G_C1_TXT[idx]
+    else
+      if idx >= 0 and idx < G_C2_TXT.length
+        return G_C2_TXT[idx]
+    ""
 
   pub def row_slice self y:i32 -> Array[Cell]
     mut out: Array[Cell] = []
@@ -298,6 +410,32 @@ impl Surface
           G_C2_AT[idx] = at
 
   pub def blit_y inout self src:Surface dy:i32 -> ()
+    sw = trunc_i64 src.w
+    dw = trunc_i64 self.w
+    copy_w = if sw < dw then sw else dw
+    if copy_w <= 0
+      return ()
+    if src.buf_id == 1 and self.buf_id == 0
+      mut y: i64 = 0
+      sh = trunc_i64 src.h
+      dh = trunc_i64 self.h
+      dy64 = trunc_i64 dy
+      while y < sh
+        dst_y = y + dy64
+        if dst_y >= 0 and dst_y < dh
+          srow = y * sw
+          drow = dst_y * dw
+          mut x: i64 = 0
+          while x < copy_w
+            sidx = srow + x
+            didx = drow + x
+            G_C0_TXT[didx] = G_C1_TXT[sidx]
+            G_C0_FG[didx] = G_C1_FG[sidx]
+            G_C0_BG[didx] = G_C1_BG[sidx]
+            G_C0_AT[didx] = G_C1_AT[sidx]
+            x += 1
+        y += 1
+      return ()
     for y in 0..src.h
       dst_y = y + dy
       if dst_y >= 0 and dst_y < self.h

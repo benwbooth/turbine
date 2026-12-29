@@ -261,6 +261,27 @@ pub def project_of files:Array[Path] -> Path
 
 impl Workbench
   ## The parts and the editors' area on this screen.
+  pub def is_dragging_pane self -> bool
+    self.shell.dock.dragging or self.groups.drag.is_some or self.shell.section_drag.is_some
+
+  ## Resize cursor kind at outer window cell (col, row):
+  ## 0 = none, 1 = horizontal resize (↔), 2 = vertical resize (↕).
+  pub def sash_at self col:i32 row:i32 -> i32
+    if self.dialog.is_some or self.overwrite_q.is_some or self.menubar.is_open or self.shell.palette.is_some
+      return 0
+    mut tr = self.title_rows
+    if row < tr
+      return 0
+    mut p = Point.new col (row - tr)
+    mut l = self.layout
+    mut gk = self.group_sash_kind p l.editors
+    if gk != 0
+      return gk
+    mut dk = self.shell.dock.sash_kind l p
+    if dk != 0
+      return dk
+    0
+
   pub def layout self -> Layout
     mut dock = self.shell.dock
     dock.crumbs_hidden = self.editor_index.is_some_and (fn (i) = self.windows[i].ed.doc.path.is_none and self.windows[i].special.is_none)
@@ -3167,7 +3188,8 @@ impl Workbench
         for _for556 in self.panel_buttons
           mut br = _for556.0
           mut label = _for556.3
-          c.r_print br.x br.y label fs
+          mut is_hov = self.hover_pos.is_some_and (fn (hp) = br.contains hp)
+          c.r_print br.x br.y label (if is_hov then s.menu_selected else fs)
       mut inner = Dock.content r
       _m557 = (self.shell.dock.part side).current
       mut _mf558 = false

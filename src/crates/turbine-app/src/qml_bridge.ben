@@ -33,6 +33,7 @@ static mut G_INIT_TYPE: String = ""
 static mut G_INIT_DONE: bool = false
 static mut G_LAST_MENUS_JSON: String = ""
 static mut G_MENUS_DIRTY: bool = true
+static mut G_LAST_CURSOR_SHAPE: i64 = 0
 
 pub def set_startup_actions cx:i64 cy:i64 type_str:String -> ()
   G_INIT_CLICK_X = cx
@@ -95,6 +96,42 @@ def _apply_window_op -> ()
   elif op == 4
     ui.window_start_move ()
 
+def _snap_sash_cell lx:f64 ly:f64 -> (i64, i64, i32)
+  col = _cell_col lx
+  row = _cell_row ly
+  exact = bridge.app_sash_at (trunc_i32 col) (trunc_i32 row)
+  if exact != 0
+    return (col, row, exact)
+  ## Generous sub-cell grab tolerance (~5.5px from divider centerline) so users
+  ## can effortlessly grab 1-cell vertical or horizontal pane borders.
+  if G_CELL_W_F > 0.0
+    if col > 0
+      prev_cx = (((col - 1) as f64) + 0.5) * G_CELL_W_F
+      if (math.abs (lx - prev_cx)) <= 6.5
+        if (bridge.app_sash_at (trunc_i32 (col - 1)) (trunc_i32 row)) == 1
+          return (col - 1, row, 1)
+    next_cx = (((col + 1) as f64) + 0.5) * G_CELL_W_F
+    if (math.abs (lx - next_cx)) <= 6.5
+      if (bridge.app_sash_at (trunc_i32 (col + 1)) (trunc_i32 row)) == 1
+        return (col + 1, row, 1)
+  if G_CELL_H_F > 0.0
+    if row > 0
+      prev_cy = (((row - 1) as f64) + 0.5) * G_CELL_H_F
+      if (math.abs (ly - prev_cy)) <= 11.0
+        if (bridge.app_sash_at (trunc_i32 col) (trunc_i32 (row - 1))) == 2
+          return (col, row - 1, 2)
+    next_cy = (((row + 1) as f64) + 0.5) * G_CELL_H_F
+    if (math.abs (ly - next_cy)) <= 11.0
+      if (bridge.app_sash_at (trunc_i32 col) (trunc_i32 (row + 1))) == 2
+        return (col, row + 1, 2)
+  (col, row, 0)
+
+def _update_cursor_shape sash_kind:i32 -> ()
+  cs: i64 = if sash_kind == 1 then 12 else (if sash_kind == 2 then 11 else 0)
+  if cs != G_LAST_CURSOR_SHAPE and G_CELL_ITEM >= 0 and ui_core.alive G_CELL_ITEM
+    G_LAST_CURSOR_SHAPE = cs
+    ui_core.write_raw G_CELL_ITEM "cursorShape" (ui_js.num (cs as f64))
+
 def _after_input sync_menus:bool -> ()
   _ = bridge.step_tick ()
   copied = bridge.app_take_clipboard ()
@@ -106,15 +143,36 @@ def _after_input sync_menus:bool -> ()
   _sync_props G_CELL_ITEM sync_menus
   ui_core.mark_dirty ()
 
+def _after_fast_input -> ()
+  copied = bridge.app_take_clipboard ()
+  if not copied.is_empty
+    _ = ui.clipboard_set copied
+  _apply_window_op ()
+  if bridge.check_should_quit ()
+    ui_items.request_quit ()
+  ui_core.mark_dirty ()
+
 def _on_pressed args:Array[ui_js.Val] -> ui_js.Val
   if args.length > 0
+    if G_COLS == 0 and G_CELL_ITEM >= 0 and ui_core.alive G_CELL_ITEM
+      iw = _round_i64 (ui_core.peek_num G_CELL_ITEM "width")
+      ih = _round_i64 (ui_core.peek_num G_CELL_ITEM "height")
+      if iw > 0 and ih > 0
+        _ensure_surface_size iw ih
     ev = args[0]
     lx = ui_js.to_num (ui_js.get ev "x")
     ly = ui_js.to_num (ui_js.get ev "y")
     btn = ui_js.to_i64 (ui_js.get ev "button")
     mods = ui_js.to_i64 (ui_js.get ev "modifiers")
-    col = _cell_col lx
-    row = _cell_row ly
+    mut col = _cell_col lx
+    mut row = _cell_row ly
+    mut sk: i32 = 0
+    if btn == 1
+      snapped = _snap_sash_cell lx ly
+      if snapped.2 != 0
+        col = snapped.0
+        row = snapped.1
+        sk = snapped.2
     G_LAST_COL = col
     G_LAST_ROW = row
     if btn == 4 or btn == 3
@@ -122,7 +180,11 @@ def _on_pressed args:Array[ui_js.Val] -> ui_js.Val
       if not clip.is_empty
         bridge.app_set_clipboard clip
     bridge.app_mouse 0 (_qt_button btn) (trunc_i32 col) (trunc_i32 row) (trunc_u32 mods)
-    _after_input true
+    _update_cursor_shape (if bridge.app_is_dragging () then sk else (bridge.app_sash_at (trunc_i32 col) (trunc_i32 row)))
+    if bridge.app_is_dragging ()
+      _after_fast_input ()
+    else
+      _after_input true
   ui_js.Val.Undef
 
 def _on_released args:Array[ui_js.Val] -> ui_js.Val
@@ -137,6 +199,8 @@ def _on_released args:Array[ui_js.Val] -> ui_js.Val
     G_LAST_COL = col
     G_LAST_ROW = row
     bridge.app_mouse 1 (_qt_button btn) (trunc_i32 col) (trunc_i32 row) (trunc_u32 mods)
+    snapped = _snap_sash_cell lx ly
+    _update_cursor_shape snapped.2
     _after_input true
   ui_js.Val.Undef
 
@@ -149,6 +213,9 @@ def _on_position_changed args:Array[ui_js.Val] -> ui_js.Val
     mods = ui_js.to_i64 (ui_js.get ev "modifiers")
     col = _cell_col lx
     row = _cell_row ly
+    if btns == 0
+      snapped = _snap_sash_cell lx ly
+      _update_cursor_shape snapped.2
     if col != G_LAST_COL or row != G_LAST_ROW
       G_LAST_COL = col
       G_LAST_ROW = row
@@ -156,14 +223,15 @@ def _on_position_changed args:Array[ui_js.Val] -> ui_js.Val
         bridge.app_mouse 2 (_qt_button btns) (trunc_i32 col) (trunc_i32 row) (trunc_u32 mods)
       else
         bridge.app_mouse 3 0 (trunc_i32 col) (trunc_i32 row) (trunc_u32 mods)
-      _after_input false
+      _after_fast_input ()
   ui_js.Val.Undef
 
 def _on_exited _args:Array[ui_js.Val] -> ui_js.Val
   G_LAST_COL = -1
   G_LAST_ROW = -1
+  _update_cursor_shape 0
   bridge.app_mouse 3 0 -1 -1 0
-  _after_input false
+  _after_fast_input ()
   ui_js.Val.Undef
 
 def _init_cell_view item:i64 -> ()
@@ -220,71 +288,62 @@ def _paint_surface cid:i64 surf:Surface ox:i64 oy:i64 win_w:i64 win_h:i64 cell_w
     mut rh_px = y1 - y0
     if (y + 1) == rows and (y0 + rh_px) < win_h
       rh_px = win_h - y0
+    row_base = y * cols
     mut x: i64 = 0
     while x < cols
-      c0 = surf.cell_at (y * cols + x)
-      mut bg = c0.style.bg
-      if c0.style.attrs.reverse
-        bg = c0.style.fg
-      br = bg.0 as i64
-      bg_g = bg.1 as i64
-      bb = bg.2 as i64
+      bg0 = surf.bg_packed_at (row_base + x)
       mut run: i64 = 1
-      while (x + run) < cols
-        cn = surf.cell_at (y * cols + x + run)
-        mut nbg = cn.style.bg
-        if cn.style.attrs.reverse
-          nbg = cn.style.fg
-        if (nbg.0 as i64) != br or (nbg.1 as i64) != bg_g or (nbg.2 as i64) != bb
-          break
+      while (x + run) < cols and (surf.bg_packed_at (row_base + x + run)) == bg0
         run = run + 1
-      x0 = _round_i64 ((x as f64) * G_CELL_W_F)
-      x1 = _round_i64 (((x + run) as f64) * G_CELL_W_F)
-      mut rw_px = x1 - x0
-      if (x + run) == cols and (x0 + rw_px) < win_w
-        rw_px = win_w - x0
-      vulkan.batch_fill_rect cid (ox + x0) py rw_px rh_px 0 br bg_g bb 255
+      ## Skip filling solid black (0) since canvas was already cleared to black.
+      if bg0 != 0
+        br = (bg0 >> 16) & 255
+        bg_g = (bg0 >> 8) & 255
+        bb = bg0 & 255
+        x0 = _round_i64 ((x as f64) * G_CELL_W_F)
+        x1 = _round_i64 (((x + run) as f64) * G_CELL_W_F)
+        mut rw_px = x1 - x0
+        if (x + run) == cols and (x0 + rw_px) < win_w
+          rw_px = win_w - x0
+        vulkan.batch_fill_rect cid (ox + x0) py rw_px rh_px 0 br bg_g bb 255
       x = x + run
     mut tx: i64 = 0
     while tx < cols
-      c0 = surf.cell_at (y * cols + tx)
-      if c0.text.is_empty or c0.text == " "
+      idx0 = row_base + tx
+      if surf.is_blank_at idx0
         tx = tx + 1
         continue
-      mut fg = c0.style.fg
-      if c0.style.attrs.reverse
-        fg = c0.style.bg
-      fr = fg.0 as i64
-      fg_g = fg.1 as i64
-      fb = fg.2 as i64
+      t0 = surf.text_at idx0
+      fg0 = surf.fg_packed_at idx0
+      fr = (fg0 >> 16) & 255
+      fg_g = (fg0 >> 8) & 255
+      fb = fg0 & 255
       tx0 = _round_i64 ((tx as f64) * G_CELL_W_F)
-      if c0.text == "\u{10FF00}" or c0.text == "\u{10FF01}" or c0.text == "\u{10FF02}" or c0.text == "\u{10FF03}"
+      if t0 == "\u{10FF00}" or t0 == "\u{10FF01}" or t0 == "\u{10FF02}" or t0 == "\u{10FF03}"
         sx = ox + tx0 + (cell_w - 4)
         vulkan.batch_fill_rect cid sx py 3 rh_px 1 fr fg_g fb 220
         tx = tx + 1
         continue
-      if c0.text == "\u{10FF04}" or c0.text == "\u{10FF05}" or c0.text == "\u{10FF06}" or c0.text == "\u{10FF07}"
+      if t0 == "\u{10FF04}" or t0 == "\u{10FF05}" or t0 == "\u{10FF06}" or t0 == "\u{10FF07}"
         sy = py + (rh_px - 5)
         vulkan.batch_fill_rect cid (ox + tx0) sy cell_w 3 1 fr fg_g fb 220
         tx = tx + 1
         continue
-      bold = c0.style.attrs.bold
-      mut txt = c0.text
+      bold = surf.bold_at idx0
+      mut txt = t0
       mut run: i64 = 1
       while (tx + run) < cols and run < 2
-        cn = surf.cell_at (y * cols + tx + run)
-        if cn.text.is_empty
+        idxn = row_base + tx + run
+        if (surf.fg_packed_at idxn) != fg0 or (surf.bold_at idxn) != bold
           break
-        if cn.text == "\u{10FF00}" or cn.text == "\u{10FF01}" or cn.text == "\u{10FF02}" or cn.text == "\u{10FF03}" or cn.text == "\u{10FF04}" or cn.text == "\u{10FF05}" or cn.text == "\u{10FF06}" or cn.text == "\u{10FF07}"
+        tn = surf.text_at idxn
+        if tn.is_empty
           break
-        mut nfg = cn.style.fg
-        if cn.style.attrs.reverse
-          nfg = cn.style.bg
-        if (nfg.0 as i64) != fr or (nfg.1 as i64) != fg_g or (nfg.2 as i64) != fb or cn.style.attrs.bold != bold
+        if tn == "\u{10FF00}" or tn == "\u{10FF01}" or tn == "\u{10FF02}" or tn == "\u{10FF03}" or tn == "\u{10FF04}" or tn == "\u{10FF05}" or tn == "\u{10FF06}" or tn == "\u{10FF07}"
           break
-        txt = txt + cn.text
+        txt = txt + tn
         run = run + 1
-      vulkan.batch_draw_text_grid cid (ox + tx0) py txt G_FONT_PX 135 cell_w false fr fg_g fb 255 true
+      vulkan.batch_draw_text_grid cid (ox + tx0) py txt G_FONT_PX 135 cell_w bold fr fg_g fb 255 true
       tx = tx + run
     y = y + 1
   cur_opt = surf.get_cursor
@@ -301,6 +360,7 @@ def paint_cell_view item:i64 cid:i64 sx:f64 sy:f64 w:f64 h:f64 -> ()
     return
   G_CELL_ITEM = item
   _ensure_surface_size iw ih
+  bridge.app_render_if_dirty ()
   surf = bridge.current_surface ()
   ix = _round_i64 sx
   iy = _round_i64 sy
@@ -345,7 +405,10 @@ def wheel_cell_view _item:i64 lx:f64 ly:f64 dy:f64 -> bool
   true
 
 pub def pump -> ()
-  next = bridge.step_tick ()
+  if bridge.app_is_dragging ()
+    ui_core.mark_dirty ()
+    return
+  next = bridge.app_tick_only ()
   if next < 0 or bridge.check_should_quit ()
     ui_items.request_quit ()
     return

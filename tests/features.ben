@@ -243,6 +243,69 @@ def run_headless bin:String args:Array[String] timeout_sec:i64=30 -> (CmdResult,
     full_args.push a
   run_cli bin full_args timeout_sec
 
+def run_probe_sized bin:String file_arg:String script_lines:Array[String] w:i64 h:i64 look_json:String timeout_sec:i64=30 -> ProbeResult
+  td = match fs.mkdtemp "turbine_ui_test_"
+    Ok(d) -> d
+    Err(e) ->
+      return ProbeResult {
+        cmd: CmdResult { rc: -1, stdout: "", stderr: "mkdtemp failed: $e" },
+        out_dir: "",
+        crashes: [],
+        js_errors: [],
+        tmp_dir: ""
+      }
+  out_dir = "$td/uiprobe_out"
+  _ = fs.mkdir_p out_dir
+  if not look_json.is_empty
+    _ = fs.mkdir_p "$td/cfg/turbine"
+    _ = fs.write_text "$td/cfg/turbine/look.json" look_json
+  spath = "$td/probe.txt"
+  _ = fs.write_text spath "${script_lines.string.join "\n"}\n"
+  mut cmd = build_isolated_cmd bin [file_arg] td timeout_sec spath out_dir
+  _ = cmd.env "TURBINE_WINDOW_W" "$w"
+  _ = cmd.env "TURBINE_WINDOW_H" "$h"
+  r = exec_cmd cmd td
+  crashes = list_crash_files "$td/crashes"
+  js_errs = extract_js_errors r.stdout r.stderr
+  ProbeResult {
+    cmd: r,
+    out_dir: out_dir,
+    crashes: crashes,
+    js_errors: js_errs,
+    tmp_dir: td
+  }
+
+def parse_perf_paint_ms stderr:String -> Array[i64]
+  mut out: Array[i64] = []
+  for line in stderr.lines
+    idx = line.string.index_of "paint="
+    if idx >= 0
+      rest = line[(idx + 6):line.length]
+      ms_idx = rest.string.index_of "ms"
+      if ms_idx > 0
+        num_s = rest[0:ms_idx].trim
+        match num_s.parse[i64]
+          Some(v) -> out.push v
+          None -> ()
+  out
+
+def median_i64 vals:Array[i64] -> i64
+  if vals.is_empty
+    return -1
+  mut a: Array[i64] = []
+  for v in vals
+    a.push v
+  mut i: i64 = 1
+  while i < a.length
+    key = a[i]
+    mut j = i - 1
+    while j >= 0 and a[j] > key
+      a[j + 1] = a[j]
+      j -= 1
+    a[j + 1] = key
+    i += 1
+  a[a.length / 2]
+
 def run_probe bin:String file_arg:String script_lines:Array[String] timeout_sec:i64=30 -> ProbeResult
   td = match fs.mkdtemp "turbine_ui_test_"
     Ok(d) -> d
@@ -689,6 +752,157 @@ def main -> ()
       else
         record_test st "close" true "titlebar close button click & clean shutdown exited 0 with 0 crashes" t9
   cleanup_probe pr9
+
+  ## ── 10. hover_tooltip_no_crash ───────────────────────────────────────────
+  t10 = os_monotonic_ms ()
+  pr10 = run_probe bin build_toml [
+    "wait 350",
+    "move 880 28",
+    "wait 750",
+    "move 100 180",
+    "wait 750",
+    "shot after_hover_tooltip",
+    "quit"
+  ]
+  h10 = check_probe_health pr10 "hover tooltip probe"
+  if not h10.is_empty
+    record_test st "hover_tooltip_no_crash" false h10 t10
+  else
+    s10 = read_shot pr10.out_dir "after_hover_tooltip"
+    if not s10.ok
+      record_test st "hover_tooltip_no_crash" false s10.err t10
+    else
+      record_test st "hover_tooltip_no_crash" true "sustained hover tooltip lookup (Node tree deepest) completed with 0 crashes" t10
+  cleanup_probe pr10
+
+  ## ── 11. pane_resize_right_left_split_and_perf ────────────────────────────
+  t11 = os_monotonic_ms ()
+  look11 = "{\"theme\":\"VS Code OLED\",\"style\":\"VS Code\",\"scheme\":\"VS Code OLED\",\"layout\":{\"left\":{\"visible\":true,\"size\":30,\"active\":\"explorer\"},\"bottom\":{\"visible\":true,\"size\":21,\"active\":\"problems\"},\"right\":{\"visible\":true,\"size\":54,\"active\":null},\"editor_tabs\":true,\"breadcrumbs\":true,\"minimap\":null,\"sticky_scroll\":true,\"sections\":[{\"view\":\"open_editors\",\"open\":true,\"size\":8},{\"view\":\"outline\",\"open\":true,\"size\":28},{\"view\":\"timeline\",\"open\":false,\"size\":8}]},\"settings\":{\"title_bar\":true,\"title_row\":true}}"
+  pr11 = run_probe_sized bin build_toml [
+    "wait 350",
+    "click 500 200",
+    "wait 80",
+    "key l ctrl",
+    "wait 200",
+    "shot right_default",
+    "press 780 200",
+    "move 748 200",
+    "move 716 200",
+    "move 684 200",
+    "move 652 200",
+    "move 620 200",
+    "release 620 200",
+    "wait 100",
+    "shot right_wider",
+    "press 620 200",
+    "move 680 200",
+    "move 740 200",
+    "move 800 200",
+    "move 860 200",
+    "release 860 200",
+    "wait 100",
+    "shot right_narrower",
+    "press 225 300",
+    "move 265 300",
+    "move 305 300",
+    "release 305 300",
+    "wait 100",
+    "shot left_resized",
+    "click 500 200",
+    "wait 60",
+    "key l ctrl",
+    "wait 120",
+    "key \\\\ ctrl",
+    "wait 150",
+    "shot split_before",
+    "press 748 200",
+    "move 640 200",
+    "move 560 200",
+    "release 560 200",
+    "wait 100",
+    "shot split_after",
+    "quit"
+  ] 1200 800 look11
+  h11 = check_probe_health pr11 "pane resize probe"
+  if not h11.is_empty
+    record_test st "pane_resize_right_left_split_and_perf" false h11 t11
+  else
+    s11_def = read_shot pr11.out_dir "right_default"
+    s11_wide = read_shot pr11.out_dir "right_wider"
+    s11_nar = read_shot pr11.out_dir "right_narrower"
+    s11_left = read_shot pr11.out_dir "left_resized"
+    s11_sb = read_shot pr11.out_dir "split_before"
+    s11_sa = read_shot pr11.out_dir "split_after"
+    saved_look_raw = (fs.read_text "${pr11.tmp_dir}/cfg/turbine/look.json") ?? ""
+    saved_look = json.parse saved_look_raw
+    saved_layout = saved_look.get "layout"
+    saved_left_sz = (saved_layout.get "left").i "size"
+    saved_right_sz = (saved_layout.get "right").i "size"
+    paints = parse_perf_paint_ms pr11.cmd.stderr
+    mut warm_paints: Array[i64] = []
+    mut pi: i64 = 1
+    while pi < paints.length
+      warm_paints.push paints[pi]
+      pi += 1
+    med_ms = median_i64 warm_paints
+    if (not s11_def.ok) or (not s11_wide.ok) or (not s11_nar.ok) or (not s11_left.ok) or (not s11_sb.ok) or (not s11_sa.ok)
+      record_test st "pane_resize_right_left_split_and_perf" false "missing pane resize screenshot" t11
+    elif not (bytes_differ s11_wide.bytes s11_def.bytes)
+      record_test st "pane_resize_right_left_split_and_perf" false "right pane drag wider produced no visual change" t11
+    elif not (bytes_differ s11_nar.bytes s11_wide.bytes)
+      record_test st "pane_resize_right_left_split_and_perf" false "right pane drag narrower produced no visual change" t11
+    elif not (bytes_differ s11_left.bytes s11_nar.bytes)
+      record_test st "pane_resize_right_left_split_and_perf" false "left pane drag on section header row produced no visual change" t11
+    elif not (bytes_differ s11_sa.bytes s11_sb.bytes)
+      record_test st "pane_resize_right_left_split_and_perf" false "split editor divider drag produced no visual change" t11
+    elif saved_right_sz >= 54 or saved_right_sz <= 0
+      record_test st "pane_resize_right_left_split_and_perf" false "expected saved right.size < 54 after narrower drag, got $saved_right_sz" t11
+    elif saved_left_sz <= 30
+      record_test st "pane_resize_right_left_split_and_perf" false "expected saved left.size > 30 after wider drag, got $saved_left_sz" t11
+    elif med_ms < 0 or med_ms >= 16
+      record_test st "pane_resize_right_left_split_and_perf" false "median warm frame time ${med_ms}ms exceeded 16ms budget" t11
+    else
+      record_test st "pane_resize_right_left_split_and_perf" true "right pane (54->wider->$saved_right_sz), left pane (30->$saved_left_sz), and split editor divider all resized cleanly; median warm frame=${med_ms}ms (<16ms)" t11
+  cleanup_probe pr11
+
+  ## ── 12. settings_buttons_hover_highlight ─────────────────────────────────
+  t12 = os_monotonic_ms ()
+  pr12 = run_probe_sized bin build_toml [
+    "wait 350",
+    "move 1135 28",
+    "wait 80",
+    "shot top_hover",
+    "click 500 200",
+    "wait 80",
+    "key , ctrl",
+    "wait 200",
+    "move 350 200",
+    "wait 80",
+    "shot settings_default",
+    "move 850 212",
+    "wait 80",
+    "shot settings_hover_close",
+    "move 500 320",
+    "wait 80",
+    "shot settings_hover_row",
+    "quit"
+  ] 1200 800 look11
+  h12 = check_probe_health pr12 "settings hover probe"
+  if not h12.is_empty
+    record_test st "settings_buttons_hover_highlight" false h12 t12
+  else
+    s12_def = read_shot pr12.out_dir "settings_default"
+    s12_close = read_shot pr12.out_dir "settings_hover_close"
+    s12_row = read_shot pr12.out_dir "settings_hover_row"
+    if (not s12_def.ok) or (not s12_close.ok) or (not s12_row.ok)
+      record_test st "settings_buttons_hover_highlight" false "missing settings hover screenshot" t12
+    elif not (bytes_differ s12_close.bytes s12_def.bytes)
+      record_test st "settings_buttons_hover_highlight" false "hovering Settings Close button did not visibly highlight button" t12
+    elif not (bytes_differ s12_row.bytes s12_def.bytes)
+      record_test st "settings_buttons_hover_highlight" false "hovering Settings row did not visibly highlight row" t12
+    else
+      record_test st "settings_buttons_hover_highlight" true "Settings Close button and list row visibly highlight on hover with 0 crashes" t12
+  cleanup_probe pr12
 
   total = st.passed + st.failed
   total_dt = fmt_secs ((os_monotonic_ms ()) - suite_t0)

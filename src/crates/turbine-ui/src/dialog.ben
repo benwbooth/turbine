@@ -480,6 +480,8 @@ pub struct Dialog
   ## Tooltips: a control's (by id), and a list's rows' (by its id).
   tips: Dict[String, String]
   row_tips: Dict[String, Array[String]]
+  ## Mouse position for button/row hover highlighting.
+  hover: Option[Point]
 
 ## Where an item's main row is (fields and drop-downs sit under or beside
 ## their labels): rows side by side line up on it.
@@ -499,7 +501,7 @@ def base_of c:Control st:ControlStyle -> i32
 impl Dialog
   ## A dialog; its contents come from `body` and `buttons`.
   pub def new kind:String title:String -> Dialog
-    Dialog { kind: kind, title: title, controls: [], focus: 0, rect: Rect.default_val, size: None, min: (0, 0), pos: None, drag: None, last_click: None, screen: Rect.default_val, boxed: [], body: Item.new ItemKind.Stretch, buttons: [], rules: [], tips: Dict {}, row_tips: Dict {} }
+    Dialog { kind: kind, title: title, controls: [], focus: 0, rect: Rect.default_val, size: None, min: (0, 0), pos: None, drag: None, last_click: None, screen: Rect.default_val, boxed: [], body: Item.new ItemKind.Stretch, buttons: [], rules: [], tips: Dict {}, row_tips: Dict {}, hover: None }
 
   ## A control's tooltip.
   pub def tip self_in:Dialog id:String text:String -> Dialog
@@ -1863,6 +1865,12 @@ impl Dialog
       _ -> ()
 
   pub def handle_mouse inout self ev:MouseEvent -> DialogResult
+    if ev.kind == MouseKind.Moved
+      if ev.pos.x < 0 or ev.pos.y < 0
+        self.hover = None
+      else
+        self.hover = Some ev.pos
+      return DialogResult.None
     if let Some(_ifb381) = self.drag
       mut d = _ifb381
       _m382 = ev.kind
@@ -2095,6 +2103,36 @@ impl Dialog
       mut top = if _mm431 == true then (o.y - 1) else o.y
       not ((((y >= top) and (y < o.bottom)) and (x1 > o.x)) and (x0 < o.right))
 
+  def _hover_shift_u8 v:u8 delta:i64 -> u8
+    n = (v as i64) + delta
+    if n < 0 then (0 as u8) else (if n > 255 then (255 as u8) else (n as u8))
+
+  def _hover_bg_color c:theme.Color delta_dark:i64 delta_light:i64 -> theme.Color
+    lum = ((c.0 as i64) + (c.1 as i64) + (c.2 as i64)) / 3
+    d = if lum > 160 then delta_light else delta_dark
+    theme.Color (Dialog._hover_shift_u8 c.0 d) (Dialog._hover_shift_u8 c.1 d) (Dialog._hover_shift_u8 c.2 d)
+
+  def _hover_button_style base:Style -> Style
+    mut st = base
+    st.bg = Dialog._hover_bg_color base.bg 38 -28
+    st.fg = if ((st.bg.0 as i64) + (st.bg.1 as i64) + (st.bg.2 as i64)) / 3 > 175 then vga.BLACK else vga.WHITE
+    st.attrs.bold = true
+    st
+
+  def _hover_surface_style base:Style -> Style
+    mut st = base
+    st.bg = Dialog._hover_bg_color base.bg 32 -22
+    st
+
+  def _control_hovered self i:i64 -> bool
+    if let Some(hp) = self.hover
+      mut cr = self.control_rect i
+      if cr.contains hp
+        return true
+      if (self.boxed.get i).flatten.is_some_and (fn (b) = ((b.y == hp.y) and ((b.x - 1) <= hp.x)) and (hp.x <= b.right))
+        return true
+    false
+
   pub def draw inout self inout c:Canvas theme:Theme -> ()
     mut s = theme.scheme
     mut st = theme.style
@@ -2151,6 +2189,7 @@ impl Dialog
     for i in order
       mut cr = self.control_rect i
       mut focused = i == self.focus
+      mut hovered = self._control_hovered i
       mut _sc444 = (st.controls.button == ButtonLook.Box3d)
       if _sc444
         _ms441 = self.controls[i].control
@@ -2248,7 +2287,7 @@ impl Dialog
               mut hi = s.dialog.fg vga.WHITE
               mut lo = s.dialog.fg vga.BLACK
               mut (x0, x1) = (cr.x - 1, cr.right)
-              mut d = default or focused
+              mut d = default or focused or hovered
               mut (tl, h, tr, v, bl, br) = if (d) == true then ("╔", "═", "╗", "║", "╚", "╝") else ("┌", "─", "┐", "│", "└", "┘")
               c.r_print x0 (cr.y - 1) tl hi
               c.hline (x0 + 1) (cr.y - 1) ((x1 - x0) - 1) h hi
@@ -2258,28 +2297,35 @@ impl Dialog
               c.r_print x0 (cr.y + 1) bl hi
               c.hline (x0 + 1) (cr.y + 1) ((x1 - x0) - 1) h lo
               c.r_print x1 (cr.y + 1) br lo
-              c.fill cr " " s.button
-              mut label_st = if (focused) == true then s.list_selected else s.button
-              c.print_hot lx cr.y label label_st s.button_hotkey
+              mut btn_bg = if hovered then (Dialog._hover_button_style s.button) else s.button
+              c.fill cr " " btn_bg
+              mut label_st = if hovered then btn_bg else (if (focused) == true then s.list_selected else s.button)
+              c.print_hot lx cr.y label label_st (if hovered then btn_bg else s.button_hotkey)
               if (focused and true)
                 c.set_cursor (Point.new lx cr.y) CursorShape.Underline
             elif not l.is_empty
-              mut br = if (focused) == true then s.button_focused else s.button
+              mut br = if hovered then (Dialog._hover_button_style s.button) else (if (focused) == true then s.button_focused else s.button)
+              mut lbl_st = if hovered then br else s.button
+              if hovered
+                c.fill cr " " br
               mut x0 = cr.x + ((((cr.w - lw) - (trunc_i32 (str_width l))) - (trunc_i32 (str_width rr))) / 2)
               mut x = c.r_print x0 cr.y l br
-              mut x = c.print_hot x cr.y label s.button s.button_hotkey
+              mut x = c.print_hot x cr.y label lbl_st (if hovered then br else s.button_hotkey)
               c.r_print x cr.y rr br
               if (focused and true)
                 c.set_cursor (Point.new (x0 + (trunc_i32 (str_width l))) cr.y) CursorShape.Underline
             else
               _ifv462 = do
-                if (focused and true)
+                if (hovered and true)
+                  Dialog._hover_button_style (if focused then s.button_focused else (if default then s.button_default else s.button))
+                elif (focused and true)
                   s.button_focused
                 elif (default and true)
                   s.button_default
                 else
                   s.button
               mut stl = _ifv462
+              mut hk_st = if hovered then stl else s.button_hotkey
               _ms463 = st.controls.button
               mut _mm465 = false
               match _ms463
@@ -2287,13 +2333,15 @@ impl Dialog
                 _ -> ()
               if _mm465
                 c.fill cr " " stl
-                c.print_hot lx cr.y label stl s.button_hotkey
+                c.print_hot lx cr.y label stl hk_st
                 c.r_print cr.right cr.y "▄" (s.dialog.fg vga.BLACK)
                 c.hline (cr.x + 1) (cr.y + 1) cr.w "▀" (s.dialog.fg vga.BLACK)
               else
+                if hovered
+                  c.fill cr " " stl
                 mut text = "$l$label$rr"
                 mut tw = trunc_i32 (str_width (text.replace "~" ""))
-                c.print_hot (cr.x + ((cr.w - tw) / 2)) cr.y text stl s.button_hotkey
+                c.print_hot (cr.x + ((cr.w - tw) / 2)) cr.y text stl hk_st
               if (focused and true)
                 c.set_cursor (Point.new lx cr.y) CursorShape.Underline
           _ -> ()
@@ -2301,8 +2349,11 @@ impl Dialog
         match _m448
           Control.Check(_, label, checked) ->
             _mf449 = true
-            mut x = c.r_print cr.x cr.y (if (checked) == true then "[X] " else "[ ] ") s.dialog
-            c.print_hot x cr.y label s.dialog s.label_hotkey
+            mut chk_st = if hovered then (Dialog._hover_surface_style s.dialog) else s.dialog
+            if hovered
+              c.fill cr " " chk_st
+            mut x = c.r_print cr.x cr.y (if (checked) == true then "[X] " else "[ ] ") chk_st
+            c.print_hot x cr.y label chk_st (if hovered then chk_st else s.label_hotkey)
             if (focused and true)
               c.set_cursor (Point.new (cr.x + 1) cr.y) CursorShape.Underline
           _ -> ()
@@ -2310,8 +2361,11 @@ impl Dialog
         match _m448
           Control.Radio(_, label, _, checked) ->
             _mf449 = true
-            mut x = c.r_print cr.x cr.y (if (checked) == true then "(•) " else "( ) ") s.dialog
-            c.print_hot x cr.y label s.dialog s.label_hotkey
+            mut rad_st = if hovered then (Dialog._hover_surface_style s.dialog) else s.dialog
+            if hovered
+              c.fill cr " " rad_st
+            mut x = c.r_print cr.x cr.y (if (checked) == true then "(•) " else "( ) ") rad_st
+            c.print_hot x cr.y label rad_st (if hovered then rad_st else s.label_hotkey)
             if (focused and true)
               c.set_cursor (Point.new (cr.x + 1) cr.y) CursorShape.Underline
           _ -> ()
@@ -2372,12 +2426,15 @@ impl Dialog
               mut row = _for470.0
               mut it = _for470.1
               mut y = y0 + (trunc_i32 (row - scroll))
+              mut row_hov = self.hover.is_some_and (fn (hp) = (hp.y == y) and (hp.x >= cr.x) and (hp.x < (cr.x + text_w)))
               _ifv471 = do
                 if row == selected
                   if (focused and true)
                     s.list_selected
                   else
                     s.list_selected_unfocused
+                elif row_hov
+                  Dialog._hover_surface_style s.list
                 else
                   s.list
               mut stl = _ifv471

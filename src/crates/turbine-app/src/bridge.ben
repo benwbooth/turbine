@@ -74,6 +74,7 @@ struct State
 static mut G_WBS: Array[Workbench] = []
 static mut G_SURFS: Array[Surface] = []
 static mut G_DIRTY: bool = false
+static mut G_RENDER_DIRTY: bool = true
 static mut G_SOCKETS: Array[Path] = []
 
 ## Set up the workbench (files to open, automation socket, AI).
@@ -105,6 +106,7 @@ pub def init files:Array[Path] -> ()
   G_SURFS.clear
   G_SURFS.push (Surface.new 80 25)
   G_DIRTY = true
+  G_RENDER_DIRTY = true
 
 pub def shutdown -> ()
   if not G_WBS.is_empty
@@ -124,6 +126,7 @@ pub def init_headless files:Array[Path] -> ()
   G_SURFS.push (Surface.new 80 25)
   G_SOCKETS.clear
   G_DIRTY = true
+  G_RENDER_DIRTY = true
 
 pub def app_resize cols:i32 rows:i32 -> ()
   if G_WBS.is_empty
@@ -138,7 +141,39 @@ pub def app_resize cols:i32 rows:i32 -> ()
   else
     G_SURFS[0].resize c2 r2
   G_DIRTY = true
+  G_RENDER_DIRTY = true
   ()
+
+pub def app_sash_at col:i32 row:i32 -> i32
+  if G_WBS.is_empty then 0 else G_WBS[0].sash_at col row
+
+pub def app_is_dragging -> bool
+  if G_WBS.is_empty then false else G_WBS[0].is_dragging_pane
+
+pub def app_render_if_dirty -> ()
+  if not G_RENDER_DIRTY or G_WBS.is_empty or G_SURFS.is_empty
+    return ()
+  G_RENDER_DIRTY = false
+  mut s = G_SURFS[0]
+  s.set_cursor_val None
+  G_WBS[0].render s
+  s.cursor = s.get_cursor
+  G_SURFS[0] = s
+  G_DIRTY = true
+
+pub def app_tick_only -> i32
+  if G_WBS.is_empty or G_SURFS.is_empty
+    return -1
+  mut now = os_monotonic_ms ()
+  mut next = G_WBS[0].tick now
+  if G_WBS[0].should_quit
+    return -1
+  G_RENDER_DIRTY = true
+  G_DIRTY = true
+  _call32 = next.map fn (t)
+    _cl31 = if (t > now) == true then (t - now) else 0
+    trunc_i32 (if (_cl31 < 1) == true then 1 else (if (_cl31 > 250) == true then 250 else _cl31))
+  _call32 ?? 250
 
 pub def step_tick -> i32 = app_tick
 
@@ -290,6 +325,7 @@ pub def app_key key:i32 mods:u32 text:String -> bool
     return false
   mut ev = (_le21.unwrap)
   G_WBS[0].event (Event.Key ev)
+  G_RENDER_DIRTY = true
   true
 
 def app_mod_key down:bool scancode:u32 -> ()
@@ -301,6 +337,7 @@ def app_mod_key down:bool scancode:u32 -> ()
   mut k = (_le23.unwrap)
   G_WBS[0].event (Event.ModKey k down)
   G_DIRTY = true
+  G_RENDER_DIRTY = true
 
 pub def app_key_kind kind:i32 key:i32 mods:u32 text:String -> bool
   if G_WBS.is_empty
@@ -311,6 +348,7 @@ pub def app_key_kind kind:i32 key:i32 mods:u32 text:String -> bool
   mut ev = (_le24.unwrap)
   ev.kind = if (kind == 2) == true then KeyKind.Release else KeyKind.Repeat
   G_WBS[0].event (Event.Key ev)
+  G_RENDER_DIRTY = true
   true
 
 pub def app_own_title_bar -> bool
@@ -344,10 +382,12 @@ pub def app_mouse kind:i32 button:i32 col:i32 row:i32 mods:u32 -> ()
   mut kind = _mv27
   mut m = Mods { shift: (mods & QT_SHIFT) != 0, ctrl: (mods & QT_CTRL) != 0, alt: (mods & QT_ALT) != 0, meta: (mods & QT_META) != 0 }
   G_WBS[0].event (Event.Mouse (MouseEvent { kind: kind, pos: Point.new col row, mods: m }))
+  G_RENDER_DIRTY = true
 
 pub def app_paste text:String -> ()
   if not G_WBS.is_empty
     G_WBS[0].event (Event.Paste text)
+    G_RENDER_DIRTY = true
 
 pub def app_set_clipboard text:String -> ()
   if not G_WBS.is_empty
@@ -365,6 +405,7 @@ def app_tick -> i32
   G_WBS[0].render s
   s.cursor = s.get_cursor
   G_SURFS[0] = s
+  G_RENDER_DIRTY = false
   G_DIRTY = true
   _call32 = next.map fn (t)
     _cl31 = if (t > now) == true then (t - now) else 0
@@ -459,4 +500,5 @@ pub def app_command cmd:String -> ()
   _soi47 = str_index_of _so45 _dlm46
   mut cmd = ((if _soi47 >= 0 then Some (_so45[0:_soi47], _so45[(_soi47 + _dlm46.length):]) else None).map (fn (_cp0) = _cp0.1)) ?? cmd
   G_WBS[0].run_command cmd
+  G_RENDER_DIRTY = true
 

@@ -139,6 +139,31 @@ impl GNode
             path.pop_opt
         _ -> ()
 
+  def set_split_weights inout self path:Array[i64] weights:Array[u32] -> ()
+    match self
+      GNode.Split(across, kids0) ->
+        mut kids = kids0
+        if path.is_empty
+          mut j: i64 = 0
+          while j < kids.length and j < weights.length
+            kids[j] = (kids[j].0, weights[j])
+            j += 1
+          self = GNode.Split across kids
+        else
+          mut idx = path[0]
+          if idx >= 0 and idx < kids.length
+            mut rest: Array[i64] = []
+            mut pi: i64 = 1
+            while pi < path.length
+              rest.push path[pi]
+              pi += 1
+            mut child = kids[idx].0
+            mut cw = kids[idx].1
+            child.set_split_weights rest weights
+            kids[idx] = (child, cw)
+            self = GNode.Split across kids
+      GNode.Leaf(_) -> ()
+
   def at_mut inout self path:Array[i64] -> Option[GNode]
     if path.is_empty
       return Some self
@@ -446,6 +471,20 @@ impl Workbench
       self.groups.tree.remove g
     self.layout_dock
 
+  ## Resize cursor kind on an editor-group sash: 0 = none, 1 = horiz (↔), 2 = vert (↕).
+  pub def group_sash_kind self p:Point editors:Rect -> i32
+    if let Some(d) = self.groups.drag
+      return if d.across then 1 else 2
+    if self.group_count < 2
+      return 0
+    mut out: Array[Sash] = []
+    self.groups.tree.sashes editors [] out
+    mut on_tab = (self.shell.editor_tab_rects.any (fn (t) = t.1.contains p)) or (self.shell.tab_more.any (fn (t) = t.0.contains p))
+    mut on_buttons = self.groups.rects.any (fn (_cp0) = (p.y == _cp0.1.y) and (p.x >= (_cp0.1.right - 8)))
+    if let Some(s) = out.find (fn (s) = (s.line.contains p) and (s.across or (not (on_tab or on_buttons))))
+      return if s.across then 1 else 2
+    0
+
   ## A press on an edge between groups starts resizing them.
   pub def group_sash_press inout self p:Point editors:Rect -> bool
     if self.group_count < 2
@@ -516,18 +555,11 @@ impl Workbench
     mut new = sizes
     new[a] = na
     new[b] = pair - na
-    _ifl56 = self.groups.tree.at_mut s.path
-    mut _ifm57 = false
-    if not _ifm57
-      match _ifl56
-        Some(_vp58) ->
-          _ifm57 = true
-          for _for59 in kids.zip new
-            mut k = _for59.0
-            mut size = _for59.1
-            _mx60 = 1
-            k.1 = trunc_u32 (if (size > _mx60) == true then size else _mx60)
-        _ -> ()
+    mut new_w: Array[u32] = []
+    for sz in new
+      _mx60 = 1
+      new_w.push (trunc_u32 (if (sz > _mx60) == true then sz else _mx60))
+    self.groups.tree.set_split_weights s.path new_w
     self.layout_dock
 
   ## Where a tab dragged to `p` would land: a group, and the edge to
