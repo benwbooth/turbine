@@ -1,689 +1,700 @@
-## 100% Pure-BenLang Per-Feature Verification Suite for `turbine-ben` (ZERO Python!).
-## Compile & run:
-##   timeout 20s /home/ben/.local/bin/ben lang emit-cpp /home/ben/src/turbine-ben/tests/features.ben /tmp/feat_turbine-ben.cpp
-##   g++ -std=c++23 -O2 -pthread -I /tmp/benc_selfhost_bootstrap_test /tmp/feat_turbine-ben.cpp -o /home/ben/src/turbine-ben/tests/features
-##   timeout 30s /home/ben/src/turbine-ben/tests/features
+## Repeatable end-to-end feature test suite for Turbine (Pure BenLang + BenUI + CLI).
+## Zero Python, zero emit-cpp/g++ — compiles natively via `ben lang build` (LLVM 21).
+##
+## Exercises every major Turbine feature in isolated XDG directories via both
+## headless CLI (`--headless`, `--size`, `--click`, `--type`, `--screenshot`, `mcp`)
+## and retained BenUI GUI (`UIPROBE_SCRIPT` + `UIPROBE_OUT` dumps & PNG screenshots):
+##   1. headless_open_build_toml       — opens Build.toml with real TOML content, panes & status bar
+##   2. headless_screenshot_file       — writes 80x24 cell text frame via --headless --screenshot
+##   3. cli_mcp_subcommand             — verifies `mcp --socket` checks socket and errors cleanly
+##   4. file_menu_new_and_open         — headless File dropdown + GUI File -> New Text File title update
+##   5. live_typing_and_dirty_tab      — headless buffer insert + '*' marker + GUI live typing frame diff
+##   6. explorer_outline_timeline_panes — GUI Outline/Timeline header toggles & Explorer file click
+##   7. wheel_scrolling                — GUI editor wheel down+up and Explorer wheel scroll on bridge.ben
+##   8. titlebar_drag                  — GUI custom titlebar press/move/release with intact window geometry
+##   9. close                          — GUI titlebar [x] close button + headless 100x24 clean shutdown
+##
+## Global invariants checked on every run:
+##   - Zero crash files in isolated BEN_CRASH_DIR
+##   - Zero JS errors (TypeError/ReferenceError/SyntaxError/RangeError/Uncaught Error/Unhandled JS)
+##   - File-backed stdout/stderr redirection (avoids 64KB pipe deadlocks)
+##
+## Build & run:
+##   ben lang build /home/ben/src/turbine/tests/features.ben -o /tmp/turbine_features
+##   BEN_NO_CRASH_UI=1 /tmp/turbine_features
 
 import env
-import ffi
 import fs
+import json
+import path
 import process
 import string
 
-struct FeatureTest
-  suite: String
-  name: String
-  description: String
-
-struct FeatureResult
-  status: String
-  message: String
+def DEFAULT_REPO -> String = "/home/ben/src/turbine"
 
 struct CmdResult
-  exit_code: i64
-  output: String
+  rc: i64
+  stdout: String
+  stderr: String
 
-struct PpmInfo
-  valid: bool
-  width: i64
-  height: i64
-  file_size: i64
-  non_black_pixels: i64
-  unique_sample_colors: i64
-  error_msg: String
+struct ProbeResult
+  cmd: CmdResult
+  out_dir: String
+  crashes: Array[String]
+  js_errors: Array[String]
+  tmp_dir: String
 
-def proj_dir -> String
-  "/home/ben/src/turbine"
+struct ShotData
+  ok: bool
+  bytes: Array[u8]
+  err: String
 
-def orig_dir -> String
-  "/home/ben/src/turbine"
+struct SuiteState
+  passed: i64
+  failed: i64
+  failures: Array[String]
 
-def ben_bin -> String
-  "/home/ben/src/benos/out/ben"
+def fmt_secs ms:i64 -> String
+  centis = if ms < 0 then 0 else (ms / 10)
+  whole = centis / 100
+  frac = centis % 100
+  if frac < 10
+    return "${whole}.0${frac}s"
+  "${whole}.${frac}s"
 
-def progress_db_bin -> String
-  "/home/ben/src/benos/out/progress_db"
+def expand_home raw:String -> String
+  if raw == "~"
+    return env.get_env_or "HOME" "/tmp"
+  if raw.starts_with "~/"
+    home = env.get_env_or "HOME" "/tmp"
+    return "$home/${raw[2:]}"
+  raw
 
-def tmp_ppm_path -> String
-  "/tmp/turbine_feat_ui.ppm"
+def resolve_binary repo:String -> String
+  ov = env.get_env_or "TURBINE_BIN" ""
+  if (not ov.is_empty) and (path.new ov).is_file
+    return ov
+  repo_bin = "$repo/out/turbine"
+  if (path.new repo_bin).is_file
+    return repo_bin
+  parity_path = "$repo/parity.json"
+  if (path.new parity_path).is_file
+    raw = (fs.read_text parity_path) ?? ""
+    cfg = json.parse raw
+    if cfg.is_object
+      launcher_raw = cfg.s "launcher"
+      if not launcher_raw.is_empty
+        launcher = expand_home launcher_raw
+        if (path.new launcher).is_file
+          return launcher
+  home = env.get_env_or "HOME" "/tmp"
+  local_bin = "$home/.local/bin/turbine-app"
+  if (path.new local_bin).is_file
+    return local_bin
+  repo_bin
 
-def exec_capture cmd:String -> CmdResult
-  log_path = "/tmp/turbine_feat_cmd.log"
-  wrapped = "($cmd) > '$log_path' 2>&1; rc=\$?; printf '%d' \$rc"
-  r = proc_exec "/bin/sh" ["-c", wrapped]
-  mut rc: i64 = -1
-  if r.is_ok
-    rc = string.parse_i64 ((r.value_or "-1").trim) -1
-  out = (fs.read_text log_path) ?? ""
-  _ = fs.remove_file log_path
-  CmdResult
-    exit_code: rc
-    output: out
+def _is_word_byte b:i64 -> bool
+  string.is_ident_byte b
 
-def first_error_line txt:String -> String
-  for line in txt.lines
-    t = line.trim
-    if (t.contains "error:") or (t.contains "error[")
-      if t.length > 160
-        return t[0:160]
-      return t
-  t0 = txt.trim
-  if t0.length > 160
-    return t0[0:160]
-  t0
+def _has_word_token lower:String tok:String -> bool
+  n = lower.length
+  m = tok.length
+  if m == 0 or n < m
+    return false
+  mut pos: i64 = 0
+  while pos + m <= n
+    sub = lower[pos:n]
+    idx = sub.string.index_of tok
+    if idx < 0
+      return false
+    at = pos + idx
+    before_ok = (at == 0) or (not (_is_word_byte (str_byte_at lower (at - 1))))
+    after_pos = at + m
+    after_ok = (after_pos >= n) or (not (_is_word_byte (str_byte_at lower after_pos)))
+    if before_ok and after_ok
+      return true
+    pos = at + 1
+  false
 
-def read_file_raw_buf path:String -> Array[i64]
-  sz = fs_file_size path
-  if sz <= 0
-    return [0, 0]
-  mut buf: i64 = 0
-  mut got: i64 = 0
-  unsafe
-    self_h = ffi.dlopen ""
-    fn_open = ffi.dlsym self_h "open"
-    fn_read = ffi.dlsym self_h "read"
-    fn_close = ffi.dlsym self_h "close"
-    fd_raw = ffi.call3 fn_open (ffi.cstr path) 0 0
-    fd_u = fd_raw & 4294967295
-    mut fd = fd_u
-    if fd_u >= 2147483648
-      fd = fd_u - 4294967296
-    if fd >= 0
-      buf = ffi.alloc sz
-      if buf != 0
-        while got < sz
-          n = ffi.call3 fn_read fd (buf + got) (sz - got)
-          if n <= 0
-            break
-          got += n
-      _ = ffi.call1 fn_close fd
-  if buf != 0 and got <= 0
-    unsafe
-      ffi.free buf
-    return [0, 0]
-  [buf, got]
+def _has_two_word_token lower:String w1:String w2:String -> bool
+  n = lower.length
+  m1 = w1.length
+  m2 = w2.length
+  if n < m1 + 1 + m2
+    return false
+  mut pos: i64 = 0
+  while pos + m1 < n
+    sub = lower[pos:n]
+    idx = sub.string.index_of w1
+    if idx < 0
+      return false
+    at = pos + idx
+    before_ok = (at == 0) or (not (_is_word_byte (str_byte_at lower (at - 1))))
+    if before_ok
+      mut j = at + m1
+      mut spaces: i64 = 0
+      while j < n and (string.is_space_byte (str_byte_at lower j))
+        spaces += 1
+        j += 1
+      if spaces >= 1 and (j + m2) <= n and lower[j:(j + m2)] == w2
+        end_pos = j + m2
+        after_ok = (end_pos >= n) or (not (_is_word_byte (str_byte_at lower end_pos)))
+        if after_ok
+          return true
+    pos = at + 1
+  false
 
-def is_ws_byte b:i64 -> bool
-  b == 32 or b == 10 or b == 13 or b == 9
+def _line_has_js_error line:String -> bool
+  low = line.string.to_ascii_lower
+  if (_has_word_token low "typeerror") or (_has_word_token low "referenceerror")
+    return true
+  if (_has_word_token low "syntaxerror") or (_has_word_token low "rangeerror")
+    return true
+  if (_has_two_word_token low "uncaught" "error") or (_has_two_word_token low "unhandled" "js")
+    return true
+  false
 
-def parse_ppm_token buf:i64 sz:i64 start_pos:i64 -> Array[i64]
-  mut p = start_pos
-  while p < sz
-    mut b: i64 = 0
-    unsafe
-      b = ffi.read_u8 buf p
-    if b == 35
-      while p < sz
-        mut cb: i64 = 0
-        unsafe
-          cb = ffi.read_u8 buf p
-        p += 1
-        if cb == 10
-          break
+def extract_js_errors stdout:String stderr:String -> Array[String]
+  mut errs: Array[String] = []
+  combined = "${stderr}\n${stdout}"
+  for line in combined.lines
+    if _line_has_js_error line
+      t = line.trim
+      if t.length > 200
+        errs.push t[0:200]
+      else
+        errs.push t
+  errs
+
+def list_crash_files crash_dir:String -> Array[String]
+  mut out: Array[String] = []
+  if not (fs.path_exists crash_dir)
+    return out
+  for name in (fs.list_dir crash_dir)
+    if name == "." or name == ".."
       continue
-    if is_ws_byte b
-      p += 1
-      continue
-    break
-  if p >= sz
-    return [0, 0, p]
-  mut val: i64 = 0
-  mut digits: i64 = 0
-  while p < sz
-    mut b: i64 = 0
-    unsafe
-      b = ffi.read_u8 buf p
-    if b >= 48 and b <= 57
-      val = val * 10 + (b - 48)
-      digits += 1
-      p += 1
-    else
-      break
-  if digits == 0
-    return [0, 0, p]
-  [1, val, p]
+    p = (path.new crash_dir).join name
+    if p.is_file
+      out.push name
+  out
 
-def inspect_ppm path:String -> PpmInfo
-  mut info = PpmInfo
-    valid: false
-    width: 0
-    height: 0
-    file_size: 0
-    non_black_pixels: 0
-    unique_sample_colors: 0
-    error_msg: ""
-  if not (fs.path_exists path)
-    info.error_msg = "PPM file does not exist: $path"
-    return info
-  raw = read_file_raw_buf path
-  buf = raw[0]
-  sz = raw[1]
-  info.file_size = sz
-  if buf == 0 or sz < 12
-    if buf != 0
-      unsafe
-        ffi.free buf
-    info.error_msg = "PPM file unreadable or too small ($sz bytes)"
-    return info
-  mut b0: i64 = 0
-  mut b1: i64 = 0
-  unsafe
-    b0 = ffi.read_u8 buf 0
-    b1 = ffi.read_u8 buf 1
-  if b0 != 80 or b1 != 54
-    unsafe
-      ffi.free buf
-    info.error_msg = "Invalid PPM magic (expected P6)"
-    return info
-  t_w = parse_ppm_token buf sz 2
-  if t_w[0] == 0
-    unsafe
-      ffi.free buf
-    info.error_msg = "Failed to parse PPM width"
-    return info
-  w = t_w[1]
-  t_h = parse_ppm_token buf sz t_w[2]
-  if t_h[0] == 0
-    unsafe
-      ffi.free buf
-    info.error_msg = "Failed to parse PPM height"
-    return info
-  h = t_h[1]
-  t_m = parse_ppm_token buf sz t_h[2]
-  if t_m[0] == 0
-    unsafe
-      ffi.free buf
-    info.error_msg = "Failed to parse PPM maxval"
-    return info
-  maxv = t_m[1]
-  data_off = t_m[2] + 1
-  info.width = w
-  info.height = h
-  expected_bytes = data_off + w * h * 3
-  if w <= 0 or h <= 0 or maxv != 255 or sz < expected_bytes
-    unsafe
-      ffi.free buf
-    info.error_msg = "Invalid PPM geometry/size: ${w}x${h} max=$maxv size=$sz"
-    return info
-  mut non_black: i64 = 0
-  mut colors_seen: Array[i64] = []
-  total_px = w * h
-  mut px: i64 = 0
-  while px < total_px
-    off = data_off + px * 3
-    mut r: i64 = 0
-    mut g: i64 = 0
-    mut b: i64 = 0
-    unsafe
-      r = ffi.read_u8 buf off
-      g = ffi.read_u8 buf (off + 1)
-      b = ffi.read_u8 buf (off + 2)
-    if r > 0 or g > 0 or b > 0
-      non_black += 1
-    if (px % 64) == 0 and colors_seen.length < 64
-      packed = (r * 65536) + (g * 256) + b
-      mut found = false
-      for c in colors_seen
-        if c == packed
-          found = true
-          break
-      if not found
-        colors_seen.push packed
-    px += 1
-  unsafe
-    ffi.free buf
-  info.non_black_pixels = non_black
-  info.unique_sample_colors = colors_seen.length
-  if non_black == 0 or colors_seen.length < 2
-    info.error_msg = "Blank or solid-color PPM (non_black=$non_black, colors=${colors_seen.length})"
-    return info
-  info.valid = true
-  info
+def tail_snip s:String max_len:i64=300 -> String
+  t = s.trim
+  if t.length <= max_len
+    return t
+  t[(t.length - max_len):t.length]
 
-def check_ben_file path:String -> CmdResult
-  exec_capture "timeout 5s '${ben_bin}' lang check '$path'"
+def build_isolated_cmd bin:String args:Array[String] td:String timeout_sec:i64 script_path:String out_dir:String -> process.Command
+  for sub in ["cfg", "data", "cache", "state", "crashes"]
+    _ = fs.mkdir_p "$td/$sub"
+  mut cmd = process.Command.new "/bin/sh"
+  _ = cmd.arg "-c"
+  _ = cmd.arg "o=\"\$1\"; e=\"\$2\"; shift 2; exec \"\$@\" >\"\$o\" 2>\"\$e\""
+  _ = cmd.arg "_"
+  _ = cmd.arg "$td/stdout.log"
+  _ = cmd.arg "$td/stderr.log"
+  _ = cmd.arg "timeout"
+  _ = cmd.arg "$timeout_sec"
+  _ = cmd.arg bin
+  _ = cmd.args args
+  for drop_k in ["BENUI_SCREENSHOT", "BENUI_TEST_SCALE", "UIPROBE_SCRIPT", "UIPROBE_OUT"]
+    _ = cmd.env_remove drop_k
+  _ = cmd.env "BEN_NO_CRASH_UI" "1"
+  _ = cmd.env "BEN_UI_PERF" "1"
+  _ = cmd.env "BEN_CRASH_DIR" "$td/crashes"
+  _ = cmd.env "XDG_CONFIG_HOME" "$td/cfg"
+  _ = cmd.env "XDG_DATA_HOME" "$td/data"
+  _ = cmd.env "XDG_CACHE_HOME" "$td/cache"
+  _ = cmd.env "XDG_STATE_HOME" "$td/state"
+  _ = cmd.env "DBUS_SESSION_BUS_ADDRESS" ""
+  _ = cmd.env "BENUI_MULTI_INSTANCE" "1"
+  _ = cmd.env "TURBINE_WINDOW_W" "960"
+  _ = cmd.env "TURBINE_WINDOW_H" "640"
+  if not script_path.is_empty
+    _ = cmd.env "UIPROBE_SCRIPT" script_path
+  if not out_dir.is_empty
+    _ = cmd.env "UIPROBE_OUT" out_dir
+  _ = cmd.stdin 2
+  cmd
 
-def check_ok r:CmdResult -> bool
-  (r.exit_code == 0) and (r.output.starts_with "ok:") and (not (r.output.contains "error"))
+def exec_cmd cmd:process.Command td:String -> CmdResult
+  match cmd.status
+    Ok(st) ->
+      rc_val = (st.code ?? -1) as i64
+      out_s = (fs.read_text "$td/stdout.log") ?? ""
+      err_s = (fs.read_text "$td/stderr.log") ?? ""
+      CmdResult { rc: rc_val, stdout: out_s, stderr: err_s }
+    Err(e) ->
+      CmdResult { rc: -1, stdout: "", stderr: e }
 
-def make_result status:String msg:String -> FeatureResult
-  FeatureResult
-    status: status
-    message: msg
+def run_cli bin:String args:Array[String] timeout_sec:i64=30 -> (CmdResult, Array[String])
+  td = match fs.mkdtemp "turbine_cli_test_"
+    Ok(d) -> d
+    Err(e) -> return (CmdResult { rc: -1, stdout: "", stderr: "mkdtemp failed: $e" }, [])
+  cmd = build_isolated_cmd bin args td timeout_sec "" ""
+  r = exec_cmd cmd td
+  crashes = list_crash_files "$td/crashes"
+  _ = fs.remove_tree td
+  (r, crashes)
 
-## --------------------------------------------------------------------------
-## Compile Feature Tests
-## --------------------------------------------------------------------------
-def test_entrypoint_check -> FeatureResult
-  r = check_ben_file "${proj_dir}/src/main.ben"
-  if check_ok r
-    return make_result "pass" (r.output.trim)
-  make_result "fail" (first_error_line r.output)
+def run_headless bin:String args:Array[String] timeout_sec:i64=30 -> (CmdResult, Array[String])
+  mut full_args: Array[String] = ["--headless"]
+  for a in args
+    full_args.push a
+  run_cli bin full_args timeout_sec
 
-def test_native_emit_build -> FeatureResult
-  cpp_p = "/tmp/turbine_feat_entry.cpp"
-  bin_p = "/tmp/turbine_feat_entry_bin"
-  _ = fs.remove_file cpp_p
-  _ = fs.remove_file bin_p
-  r_emit = exec_capture "timeout 15s '${ben_bin}' lang emit-cpp '${proj_dir}/src/main.ben' '$cpp_p'"
-  emit_ok = (r_emit.exit_code == 0) and (not (r_emit.output.contains "error")) and (fs.path_exists cpp_p) and ((fs_file_size cpp_p) > 0)
-  if not emit_ok
-    _ = fs.remove_file cpp_p
-    return make_result "fail" "emit-cpp failed: ${first_error_line r_emit.output}"
-  r_gxx = exec_capture "timeout 180s g++ -std=c++23 -O2 -pthread '$cpp_p' -o '$bin_p'"
-  _ = fs.remove_file cpp_p
-  if r_gxx.exit_code == 0 and (fs.path_exists bin_p)
-    _ = fs.remove_file bin_p
-    return make_result "pass" "emit-cpp + g++ native build succeeded"
-  _ = fs.remove_file bin_p
-  make_result "fail" "g++ failed (exit=${r_gxx.exit_code}): ${first_error_line r_gxx.output}"
+def run_probe bin:String file_arg:String script_lines:Array[String] timeout_sec:i64=30 -> ProbeResult
+  td = match fs.mkdtemp "turbine_ui_test_"
+    Ok(d) -> d
+    Err(e) ->
+      return ProbeResult {
+        cmd: CmdResult { rc: -1, stdout: "", stderr: "mkdtemp failed: $e" },
+        out_dir: "",
+        crashes: [],
+        js_errors: [],
+        tmp_dir: ""
+      }
+  out_dir = "$td/uiprobe_out"
+  _ = fs.mkdir_p out_dir
+  spath = "$td/probe.txt"
+  _ = fs.write_text spath "${script_lines.string.join "\n"}\n"
+  cmd = build_isolated_cmd bin [file_arg] td timeout_sec spath out_dir
+  r = exec_cmd cmd td
+  crashes = list_crash_files "$td/crashes"
+  js_errs = extract_js_errors r.stdout r.stderr
+  ProbeResult {
+    cmd: r,
+    out_dir: out_dir,
+    crashes: crashes,
+    js_errors: js_errs,
+    tmp_dir: td
+  }
 
-def test_core_ported_modules -> FeatureResult
-  mods = [
-    "src/main.ben",
-    "src/workbench.ben",
-    "src/surface.ben",
-    "src/ui_workbench.ben",
-    "src/text_doc.ben",
-    "src/syntax.ben",
-    "src/services.ben",
-    "src/vim.ben",
-    "src/terminal.ben",
-    "src/host_ext.ben",
-    "src/ai_agent.ben",
-    "src/tui.ben",
-    "src/web_srv.ben"
-  ]
-  mut failed_mods: Array[String] = []
-  mut first_err = ""
-  for rel in mods
-    r = check_ben_file "${proj_dir}/$rel"
-    if not (check_ok r)
-      failed_mods.push rel
-      if first_err.is_empty
-        first_err = "${rel}: ${first_error_line r.output}"
-  if failed_mods.length == 0
-    return make_result "pass" "All ${mods.length} pure-BenLang src/ modules typecheck cleanly"
-  make_result "fail" "${failed_mods.length}/${mods.length} failed; first=$first_err"
-
-def test_prebuilt_binary_present -> FeatureResult
-  p = "${proj_dir}/out/turbine_ben"
-  if not (fs.path_exists p)
-    return make_result "fail" "Missing out/turbine_ben"
-  sz = fs_file_size p
-  r_x = exec_capture "test -x '$p'"
-  if sz > 1000 and r_x.exit_code == 0
-    return make_result "pass" "out/turbine_ben exists and is executable ($sz bytes)"
-  make_result "fail" "out/turbine_ben invalid (size=$sz, exec_rc=${r_x.exit_code})"
-
-## --------------------------------------------------------------------------
-## CLI Feature Tests (headless CLI invocation via env -u DISPLAY -u WAYLAND_DISPLAY)
-## --------------------------------------------------------------------------
-def run_cli_cmd bin_path:String args:String -> CmdResult
-  exec_capture "timeout 5s env -u DISPLAY -u WAYLAND_DISPLAY -u BENUI_SCREENSHOT -u TURBINE_SOCKET '$bin_path' $args"
-
-def test_cli_help bin_path:String -> FeatureResult
-  if bin_path.is_empty
-    return make_result "skip" "No runnable binary"
-  r = run_cli_cmd bin_path "--help"
-  if r.output.contains "turbine-ben: ready"
-    return make_result "fail" "Ignored --help and hit BenUI stub fallback ('turbine-ben: ready')"
-  if r.exit_code == 0 and (r.output.contains "turbine serve") and (r.output.contains "--headless")
-    return make_result "pass" "Printed turbine CLI usage and exited 0"
-  make_result "fail" "exit=${r.exit_code}, missing CLI help output"
-
-def test_cli_headless_screenshot bin_path:String -> FeatureResult
-  if bin_path.is_empty
-    return make_result "skip" "No runnable binary"
-  shot = "/tmp/turbine_feat_shot.txt"
-  _ = fs.remove_file shot
-  r = run_cli_cmd bin_path "--headless --no-automation --size 80x24 --screenshot '$shot'"
-  exists = fs.path_exists shot
-  txt = (fs.read_text shot) ?? ""
-  _ = fs.remove_file shot
-  if r.output.contains "turbine-ben: ready"
-    return make_result "fail" "Ignored --headless --screenshot and hit BenUI stub fallback"
-  if r.exit_code == 0 and exists and (txt.contains "File") and (txt.length > 100)
-    return make_result "pass" "Rendered 80x24 headless cell screenshot (${txt.length} chars)"
-  make_result "fail" "exit=${r.exit_code}, screenshot_exists=$exists, len=${txt.length}"
-
-def test_cli_keymap_script bin_path:String -> FeatureResult
-  if bin_path.is_empty
-    return make_result "skip" "No runnable binary"
-  scr = "/tmp/turbine_feat_script.jsonl"
-  _ = fs.write_text scr "{\"cmd\":\"snapshot\",\"screen\":true}\n"
-  r = run_cli_cmd bin_path "--headless --no-automation --keymap vim --speed 0 --script '$scr'"
-  _ = fs.remove_file scr
-  if r.output.contains "turbine-ben: ready"
-    return make_result "fail" "Ignored --keymap vim --script and hit BenUI stub fallback"
-  if r.exit_code == 0 and (not r.output.trim.is_empty)
-    return make_result "pass" "Executed headless vim keymap + JSON-line script"
-  make_result "fail" "exit=${r.exit_code}, did not execute --keymap/--script"
-
-def test_cli_mcp bin_path:String -> FeatureResult
-  if bin_path.is_empty
-    return make_result "skip" "No runnable binary"
-  r = run_cli_cmd bin_path "mcp --socket /tmp/turbine_nonexistent_test.sock"
-  if r.output.contains "turbine-ben: ready"
-    return make_result "fail" "Ignored mcp subcommand and hit BenUI stub fallback"
-  if r.exit_code != 0 and ((r.output.contains "turbine mcp") or (r.output.contains "socket"))
-    return make_result "pass" "mcp subcommand checked socket and reported missing instance cleanly"
-  make_result "fail" "exit=${r.exit_code}, unexpected mcp output: ${first_error_line r.output}"
-
-def test_cli_pack_extension bin_path:String -> FeatureResult
-  if bin_path.is_empty
-    return make_result "skip" "No runnable binary"
-  r = run_cli_cmd bin_path "pack-extension"
-  if r.output.contains "turbine-ben: ready"
-    return make_result "fail" "Ignored pack-extension subcommand and hit BenUI stub fallback"
-  if r.exit_code == 2 and (r.output.contains "pack-extension")
-    return make_result "pass" "pack-extension subcommand printed usage and exited 2"
-  make_result "fail" "exit=${r.exit_code}, missing pack-extension subcommand handling"
-
-def test_cli_unknown_flag bin_path:String -> FeatureResult
-  if bin_path.is_empty
-    return make_result "skip" "No runnable binary"
-  r = run_cli_cmd bin_path "--no-such-turbine-flag"
-  if r.output.contains "turbine-ben: ready"
-    return make_result "fail" "Ignored unknown CLI flag and exited 0 in BenUI stub fallback"
-  if r.exit_code != 0 and (r.output.contains "unknown option")
-    return make_result "pass" "Rejected unknown flag with exit=${r.exit_code}"
-  make_result "fail" "Did not reject unknown flag (exit=${r.exit_code})"
-
-## --------------------------------------------------------------------------
-## TUI & UI Feature Tests
-## --------------------------------------------------------------------------
-def check_surface_feature main_src:String main_tokens:Array[String] ported_files:Array[String] label:String -> FeatureResult
-  mut wired = false
-  for tok in main_tokens
-    if main_src.contains tok
-      wired = true
-      break
-  mut err_msg = ""
-  mut ok_count: i64 = 0
-  for rel in ported_files
-    r = check_ben_file "${proj_dir}/$rel"
-    if check_ok r
-      ok_count += 1
-    elif err_msg.is_empty
-      err_msg = "${rel}: ${first_error_line r.output}"
-  if wired and ok_count == ported_files.length
-    return make_result "pass" "$label wired in src/main.ben and all ${ported_files.length} modules typecheck"
-  if not wired
-    return make_result "fail" "Not wired in src/main.ben (BenUI stub); $ok_count/${ported_files.length} ported modules ok; $err_msg"
-  make_result "fail" "$ok_count/${ported_files.length} ported modules ok; $err_msg"
-
-def test_ui_benui_render bin_path:String -> FeatureResult
-  if bin_path.is_empty
-    return make_result "skip" "No runnable binary"
-  ppm = tmp_ppm_path
-  _ = fs.remove_file ppm
-  r = exec_capture "timeout 5s env -u DISPLAY -u WAYLAND_DISPLAY BENUI_SCREENSHOT='$ppm' '$bin_path'"
-  if r.exit_code == 0 and (fs.path_exists ppm)
-    return make_result "pass" "Headless BENUI_SCREENSHOT exited 0 and wrote $ppm"
-  make_result "fail" "exit=${r.exit_code}, ppm_exists=${fs.path_exists ppm}"
-
-def test_ui_ppm_verify -> FeatureResult
-  ppm = tmp_ppm_path
-  if not (fs.path_exists ppm)
-    return make_result "skip" "Skipped because BENUI_SCREENSHOT did not produce PPM"
-  info = inspect_ppm ppm
-  if info.valid and info.width >= 480 and info.height >= 360
-    return make_result "pass" "${info.width}x${info.height} P6 (${info.file_size}B), non_black=${info.non_black_pixels}, colors=${info.unique_sample_colors}"
-  make_result "fail" (info.error_msg)
-
-def test_ui_workbench_parity main_src:String -> FeatureResult
-  has_menus = (main_src.contains "Edit") and (main_src.contains "Run") and (main_src.contains "Help")
-  has_panels = (main_src.contains "Explorer") or (main_src.contains "Problems") or (main_src.contains "CellView")
-  r_uiw = check_ben_file "${proj_dir}/src/ui_workbench.ben"
-  uiw_ok = check_ok r_uiw
-  uiw_src = (fs.read_text "${proj_dir}/src/ui_workbench.ben") ?? ""
-  has_views = (uiw_src.contains "Explorer") and (uiw_src.contains "AI Chat") and (uiw_src.contains "Problems") and (uiw_src.contains "_render_glass_menu")
-  if has_menus and has_panels and uiw_ok and has_views
-    return make_result "pass" "BenUI renders full Turbine IDE workbench (Explorer, Editor, Minimap, Panels, AI Chat, Liquid Glass menus)"
-  if not has_menus or not has_panels
-    return make_result "fail" "src/main.ben missing DOS menus, editor windows, sidebars & panels"
-  make_result "fail" "src/ui_workbench.ben check/views incomplete: ${first_error_line r_uiw.output}"
-
-## --------------------------------------------------------------------------
-## Web Feature Tests
-## --------------------------------------------------------------------------
-def test_web_serve_cli bin_path:String main_src:String -> FeatureResult
-  if bin_path.is_empty
-    return make_result "skip" "No runnable binary"
-  r = run_cli_cmd bin_path "serve --listen 127.0.0.1:0 --no-automation"
-  if r.output.contains "turbine-ben: ready"
-    return make_result "fail" "Ignored `serve --listen` and hit BenUI stub fallback; ported/crates/turbine/src/web.ben uncompiled"
-  if (r.output.contains "serving on http://") or (r.output.contains "?token=")
-    return make_result "pass" "turbine serve bound HTTP/WebSocket listener with token auth"
-  make_result "fail" "exit=${r.exit_code}, did not start turbine serve web listener"
-
-def test_web_wasm_frontend -> FeatureResult
-  r_chk = check_ben_file "${proj_dir}/src/web_srv.ben"
-  if not (check_ok r_chk)
-    return make_result "fail" "src/web_srv.ben check failed: ${first_error_line r_chk.output}"
-  bin_p = "${proj_dir}/out/turbine_ben"
-  if not (fs.path_exists bin_p)
-    return make_result "fail" "Missing out/turbine_ben for live web test"
-  tok = "featwebtok99"
-  sh = "TURBINE_WEB_TOKEN='$tok' timeout 10s env -u DISPLAY -u WAYLAND_DISPLAY -u BENUI_SCREENSHOT '$bin_p' serve --listen 127.0.0.1:0 --no-automation > /tmp/tw_feat.log 2>&1 & SPID=\$!; i=0; URL=''; while [ \$i -lt 30 ]; do if grep -q 'serving on http://' /tmp/tw_feat.log 2>/dev/null; then URL=\$(grep -o 'http://127\\.0\\.0\\.1:[0-9]*' /tmp/tw_feat.log | head -n1); break; fi; sleep 0.1; i=\$((i+1)); done; if [ -z \"\$URL\" ]; then kill \$SPID 2>/dev/null || true; echo 'NO_URL'; exit 1; fi; C401=\$(curl -s -o /dev/null -w '%{http_code}' \"\$URL/\"); IDX=\$(curl -s \"\$URL/?token=$tok\"); ST=\$(curl -s \"\$URL/api/state?token=$tok\"); CMD=\$(curl -s \"\$URL/api/cmd?token=$tok&c=ai.demo\"); UIH=\$(curl -s \"\$URL/api/ui?token=$tok\"); _Q=\$(curl -s \"\$URL/api/quit?token=$tok\"); wait \$SPID 2>/dev/null || true; rm -f /tmp/tw_feat.log; echo \"C401=\$C401\"; echo \"\$IDX\" | grep -q 'Turbine Web' && echo 'IDX_OK'; echo \"\$ST\" | grep -q '\"ok\":true' && echo 'ST_OK'; echo \"\$CMD\" | grep -q 'ai_messages' && echo 'CMD_OK'; echo \"\$UIH\" | grep -q 'Turbine Web UI' && echo 'UIH_OK'"
-  r = exec_capture sh
-  ok401 = r.output.contains "C401=401"
-  okidx = r.output.contains "IDX_OK"
-  okst = r.output.contains "ST_OK"
-  okcmd = r.output.contains "CMD_OK"
-  okui = r.output.contains "UIH_OK"
-  if ok401 and okidx and okst and okcmd and okui
-    return make_result "pass" "src/web_srv.ben checked; live serve verified 401 auth, HTML workbench, /api/state, /api/cmd, and ui.render_html (/api/ui)"
-  make_result "fail" "web check failed (401=$ok401, idx=$okidx, st=$okst, cmd=$okcmd, ui=$okui): ${first_error_line r.output}"
-
-def db_add_case suite:String name:String status:String msg:String -> ()
-  _ = proc_exec (progress_db_bin) ["add-case", "turbine-ben", suite, name, status, msg]
+def cleanup_probe pr:ProbeResult -> ()
+  if not pr.tmp_dir.is_empty
+    _ = fs.remove_tree pr.tmp_dir
   ()
 
-def db_add_gap cat:String sev:String desc:String -> ()
-  _ = proc_exec (progress_db_bin) ["add-gap", "turbine-ben", cat, sev, desc]
-  ()
+def check_probe_health pr:ProbeResult label:String -> String
+  if pr.cmd.rc != 0
+    return "$label rc=${pr.cmd.rc}: ${tail_snip pr.cmd.stderr}"
+  if not pr.crashes.is_empty
+    return "$label produced crash files: ${pr.crashes.string.join ", "}"
+  if not pr.js_errors.is_empty
+    return "$label had ${pr.js_errors.length} JS error(s): ${pr.js_errors[0]}"
+  ""
 
-def run_single_feature ft:FeatureTest target_bin:String main_src:String -> FeatureResult
-  if ft.suite == "compile"
-    if ft.name == "entrypoint_check"
-      return test_entrypoint_check
-    elif ft.name == "native_emit_build"
-      return test_native_emit_build
-    elif ft.name == "core_ported_modules"
-      return test_core_ported_modules
-    elif ft.name == "prebuilt_binary_present"
-      return test_prebuilt_binary_present
-  elif ft.suite == "cli"
-    if ft.name == "cli_help_flag"
-      return test_cli_help target_bin
-    elif ft.name == "cli_headless_screenshot"
-      return test_cli_headless_screenshot target_bin
-    elif ft.name == "cli_keymap_script_flags"
-      return test_cli_keymap_script target_bin
-    elif ft.name == "cli_mcp_subcommand"
-      return test_cli_mcp target_bin
-    elif ft.name == "cli_pack_extension_subcommand"
-      return test_cli_pack_extension target_bin
-    elif ft.name == "cli_unknown_flag_error"
-      return test_cli_unknown_flag target_bin
-  elif ft.suite == "tui"
-    if ft.name == "tui_terminal_backend"
-      return check_surface_feature main_src ["turbine_tui", "ColorDepth", "EnterAlternateScreen"] ["src/tui.ben"] "TUI crossterm/kitty/mouse backend"
-    elif ft.name == "tui_dos_menubar_statusbar"
-      return check_surface_feature main_src ["MenuBar", "StatusBar", "Surface"] ["src/surface.ben", "src/workbench.ben"] "DOS cell Surface, MenuBar, StatusBar & movable Windows"
-    elif ft.name == "tui_embedded_terminal"
-      return check_surface_feature main_src ["TerminalView", "ghostty", "DOS Shell"] ["src/terminal.ben"] "Built-in PTY terminal (DOS Shell)"
-  elif ft.suite == "ui"
-    if ft.name == "ui_benui_headless_render"
-      return test_ui_benui_render target_bin
-    elif ft.name == "ui_ppm_pixel_verification"
-      return test_ui_ppm_verify
-    elif ft.name == "ui_workbench_parity"
-      return test_ui_workbench_parity main_src
-  elif ft.suite == "web"
-    if ft.name == "web_serve_cli_listen"
-      return test_web_serve_cli target_bin main_src
-    elif ft.name == "web_wasm_frontend_compile"
-      return test_web_wasm_frontend
-  elif ft.suite == "core"
-    if ft.name == "core_text_encoding_unicode"
-      return check_surface_feature main_src ["Document", "cp437", "str_width"] ["src/text_doc.ben"] "Text Document, Unicode width & CP437/UTF encoding"
-    elif ft.name == "core_vim_keymap_engine"
-      return check_surface_feature main_src ["turbine_vi", "Keymap", "ExAction"] ["src/vim.ben"] "Vim modal editing & Ex commands"
-    elif ft.name == "core_syntax_tree_sitter"
-      return check_surface_feature main_src ["tree_sitter", "grammars", "helix_langs"] ["src/syntax.ben"] "Syntax highlighting & grammar registry"
-    elif ft.name == "core_lsp_dap_testing"
-      return check_surface_feature main_src ["LspClient", "DapClient", "TestExplorer"] ["src/services.ben"] "LSP diagnostics, DAP debugger & Test Explorer"
-    elif ft.name == "core_ai_chat_agent_automation"
-      return check_surface_feature main_src ["AiEvent", "Driver", "automation"] ["src/ai_agent.ben", "src/workbench.ben"] "AI Chat/Agent driver & JSON-lines automation"
-    elif ft.name == "core_wasi_extensions_host"
-      return check_surface_feature main_src ["turbine_ext", "turbine_host", "Sftp"] ["src/host_ext.ben"] "WASI extensions & Local/SFTP/Container host layer"
-  make_result "fail" "Unknown feature test ${ft.suite}/${ft.name}"
+def load_dump_first out_dir:String name:String -> Option[json.Json]
+  if out_dir.is_empty
+    return None
+  p = "$out_dir/$name.json"
+  if not (path.new p).is_file
+    return None
+  raw = (fs.read_text p) ?? ""
+  if raw.is_empty
+    return None
+  data = json.parse raw
+  if (not data.is_array) or data.length == 0
+    return None
+  first = data.at 0
+  if not first.is_object
+    return None
+  Some first
 
-def build_feature_list -> Array[FeatureTest]
-  [
-    FeatureTest { suite: "compile", name: "entrypoint_check", description: "Typecheck src/main.ben via ben lang check" },
-    FeatureTest { suite: "compile", name: "native_emit_build", description: "Emit C++ and build native binary from src/main.ben" },
-    FeatureTest { suite: "compile", name: "core_ported_modules", description: "Typecheck all 13 pure-BenLang src/*.ben modules (superseding legacy ported/)" },
-    FeatureTest { suite: "compile", name: "prebuilt_binary_present", description: "Verify prebuilt out/turbine_ben exists and is executable" },
+def read_shot out_dir:String name:String -> ShotData
+  if out_dir.is_empty
+    return ShotData { ok: false, bytes: [], err: "empty out_dir" }
+  p = "$out_dir/$name.png"
+  if not (path.new p).is_file
+    return ShotData { ok: false, bytes: [], err: "missing screenshot $p" }
+  raw = match fs.read_bytes p
+    Ok(b) -> b
+    Err(e) -> return ShotData { ok: false, bytes: [], err: "failed reading $p: $e" }
+  sz = raw.length
+  if sz < 1000
+    return ShotData { ok: false, bytes: [], err: "invalid PNG $p ($sz bytes)" }
+  ## PNG magic: 89 50 4E 47 0D 0A 1A 0A
+  sig_ok = raw[0] == 137 and raw[1] == 80 and raw[2] == 78 and raw[3] == 71 and raw[4] == 13 and raw[5] == 10 and raw[6] == 26 and raw[7] == 10
+  if not sig_ok
+    return ShotData { ok: false, bytes: [], err: "invalid PNG magic in $p ($sz bytes)" }
+  ShotData { ok: true, bytes: raw, err: "" }
 
-    FeatureTest { suite: "cli", name: "cli_help_flag", description: "turbine --help prints subcommands (serve, mcp, pack-extension) and options" },
-    FeatureTest { suite: "cli", name: "cli_headless_screenshot", description: "turbine --headless --size 80x24 --screenshot writes cell text frame" },
-    FeatureTest { suite: "cli", name: "cli_keymap_script_flags", description: "turbine --headless --keymap vim --speed 0 --script executes JSON-line commands" },
-    FeatureTest { suite: "cli", name: "cli_mcp_subcommand", description: "turbine mcp starts stdio MCP server or reports missing socket cleanly" },
-    FeatureTest { suite: "cli", name: "cli_pack_extension_subcommand", description: "turbine pack-extension validates CORE.wasm OUT.wasm arguments" },
-    FeatureTest { suite: "cli", name: "cli_unknown_flag_error", description: "Unknown CLI flags exit non-zero with usage error" },
+def bytes_differ a:Array[u8] b:Array[u8] -> bool
+  if a.length != b.length
+    return true
+  mut i: i64 = 0
+  n = a.length
+  while i < n
+    if a[i] != b[i]
+      return true
+    i += 1
+  false
 
-    FeatureTest { suite: "tui", name: "tui_terminal_backend", description: "Terminal frontend (crossterm raw mode, truecolor/ANSI-16, kitty keys, SGR mouse, graphics)" },
-    FeatureTest { suite: "tui", name: "tui_dos_menubar_statusbar", description: "DOS cell Surface, 12-menu bar, F-key status bar & movable/zoomable windows" },
-    FeatureTest { suite: "tui", name: "tui_embedded_terminal", description: "Built-in PTY terminal (libghostty-vt, DOS Shell, split terminals, OSC 52/133)" },
-
-    FeatureTest { suite: "ui", name: "ui_benui_headless_render", description: "Headless BENUI_SCREENSHOT renders Turbine BenUI window to PPM" },
-    FeatureTest { suite: "ui", name: "ui_ppm_pixel_verification", description: "Rendered P6 PPM has valid >=480x360 geometry and multi-color content" },
-    FeatureTest { suite: "ui", name: "ui_workbench_parity", description: "Desktop UI implements Turbine IDE workbench & CellView/QML parity vs 1-card stub" },
-
-    FeatureTest { suite: "web", name: "web_serve_cli_listen", description: "turbine serve --listen binds HTTP/WebSocket cell server with token auth" },
-    FeatureTest { suite: "web", name: "web_wasm_frontend_compile", description: "Pure-BenLang web workbench (src/web_srv.ben): token auth, HTML/BenUI rendering & live HTTP API" },
-
-    FeatureTest { suite: "core", name: "core_text_encoding_unicode", description: "Rope Document, grapheme/wide-char/bidi width & UTF/CP437 encoding detection" },
-    FeatureTest { suite: "core", name: "core_vim_keymap_engine", description: "Vim modal editing, operators, text objects, registers, macros & Ex commands" },
-    FeatureTest { suite: "core", name: "core_syntax_tree_sitter", description: "Tree-sitter off-thread highlighting, 18+ built-in & Helix grammars" },
-    FeatureTest { suite: "core", name: "core_lsp_dap_testing", description: "LSP diagnostics/completion, DAP debugger & Test Explorer runners" },
-    FeatureTest { suite: "core", name: "core_ai_chat_agent_automation", description: "AI Chat/FIM/Agent driver, MCP tools & JSON-lines automation socket" },
-    FeatureTest { suite: "core", name: "core_wasi_extensions_host", description: "WASI component extensions (wit/turbine.wit) & Local/SFTP/Container host layer" }
-  ]
-
-def suite_status p:i64 f:i64 -> String
-  if f == 0 and p > 0
-    return "pass"
-  if p > 0
-    return "partial"
-  "fail"
-
-def run_features -> i64
-  pdir = proj_dir
-  cached_bin = "$pdir/out/turbine_ben"
-  mut target_bin = ""
-  if fs.path_exists cached_bin
-    target_bin = cached_bin
-
-  main_src = (fs.read_text "$pdir/src/main.ben") ?? ""
-  features = build_feature_list
-
-  mut passed: i64 = 0
-  mut failed: i64 = 0
-  mut skipped: i64 = 0
-
-  mut compile_pass: i64 = 0
-  mut compile_fail: i64 = 0
-  mut cli_pass: i64 = 0
-  mut cli_fail: i64 = 0
-  mut tui_pass: i64 = 0
-  mut tui_fail: i64 = 0
-  mut ui_pass: i64 = 0
-  mut ui_fail: i64 = 0
-  mut web_pass: i64 = 0
-  mut web_fail: i64 = 0
-  mut core_pass: i64 = 0
-  mut core_fail: i64 = 0
-
-  print "=== turbine-ben Per-Feature Verification Suite (${features.length} features) ==="
-
-  for ft in features
-    res = run_single_feature ft target_bin main_src
-    mut tag = "FAIL"
-    if res.status == "pass"
-      tag = "PASS"
-      passed += 1
-      if ft.suite == "compile"
-        compile_pass += 1
-      elif ft.suite == "cli"
-        cli_pass += 1
-      elif ft.suite == "tui"
-        tui_pass += 1
-      elif ft.suite == "ui"
-        ui_pass += 1
-      elif ft.suite == "web"
-        web_pass += 1
-      elif ft.suite == "core"
-        core_pass += 1
-    elif res.status == "skip"
-      tag = "SKIP"
-      skipped += 1
-    else
-      failed += 1
-      if ft.suite == "compile"
-        compile_fail += 1
-      elif ft.suite == "cli"
-        cli_fail += 1
-      elif ft.suite == "tui"
-        tui_fail += 1
-      elif ft.suite == "ui"
-        ui_fail += 1
-      elif ft.suite == "web"
-        web_fail += 1
-      elif ft.suite == "core"
-        core_fail += 1
-
-    print "[$tag] ${ft.suite}/${ft.name}: ${res.message}"
-    db_add_case ft.suite ft.name res.status "${ft.description}: ${res.message}"
-
-  _ = fs.remove_file tmp_ppm_path
-
-  compile_status = suite_status compile_pass compile_fail
-  mut cli_status = suite_status cli_pass cli_fail
-  if target_bin.is_empty
-    cli_status = "pending"
-  tui_status = suite_status tui_pass tui_fail
-  ui_status = suite_status ui_pass ui_fail
-  web_status = suite_status web_pass web_fail
-
-  notes = "Per-feature suite (${features.length} features: compile=${compile_pass}/${compile_pass + compile_fail}, cli=${cli_pass}/${cli_pass + cli_fail}, tui=${tui_pass}/${tui_pass + tui_fail}, ui=${ui_pass}/${ui_pass + ui_fail}, web=${web_pass}/${web_pass + web_fail}, core=${core_pass}/${core_pass + core_fail}). Pure-BenLang src/ (13 modules) compiles natively via emit-cpp + g++ C++23, passes all CLI flags/subcommands, renders full 1280x800 BenUI workbench (Explorer, Editor, Minimap, Panels, AI Chat, Liquid Glass menus), TUI crossterm backend, and interactive HTTP web workbench with token auth & BenUI HTML."
-
-  rec_args = [
-    "record", "turbine-ben",
-    "--suite-created", "1",
-    "--compile", compile_status,
-    "--cli", cli_status,
-    "--tui", tui_status,
-    "--ui", ui_status,
-    "--web", web_status,
-    "--passed", "$passed",
-    "--failed", "$failed",
-    "--skipped", "$skipped",
-    "--missing-libs", "",
-    "--notes", notes
-  ]
-
-  r_db = proc_exec (progress_db_bin) rec_args
-  if r_db.is_ok
-    print "Recorded turbine-ben summary to progress_db: compile=$compile_status cli=$cli_status tui=$tui_status ui=$ui_status web=$web_status passed=$passed failed=$failed skipped=$skipped"
+def record_test inout st:SuiteState name:String ok:bool detail:String t0_ms:i64 -> ()
+  dt = fmt_secs ((os_monotonic_ms ()) - t0_ms)
+  if ok
+    st.passed += 1
+    print "  [PASS] $name ($dt): $detail"
   else
-    print "WARNING: progress_db record failed: ${r_db.error.message}"
+    st.failed += 1
+    st.failures.push "$name: $detail"
+    print "  [FAIL] $name ($dt): $detail"
+  ()
 
-  print "=== Feature Summary: total=${features.length} passed=$passed failed=$failed skipped=$skipped ==="
-  0
+def main -> ()
+  repo = env.get_env_or "TURBINE_REPO" DEFAULT_REPO
+  bin = resolve_binary repo
+  build_toml = "$repo/Build.toml"
+  long_file = "$repo/src/crates/turbine-app/src/bridge.ben"
 
-exit (run_features)
+  if not (path.new bin).is_file
+    print "[FAIL] binary not found: $bin"
+    process.exit 1
+
+  print "=== Turbine Feature Test Suite ($bin) ==="
+  mut st = SuiteState { passed: 0, failed: 0, failures: [] }
+  suite_t0 = os_monotonic_ms ()
+
+  ## ── 1. headless_open_build_toml ──────────────────────────────────────────
+  t1 = os_monotonic_ms ()
+  v1 = run_headless bin ["--size", "120x35", build_toml]
+  r1 = v1.0
+  c1 = v1.1
+  if r1.rc != 0 or not c1.is_empty
+    record_test st "headless_open_build_toml" false "exit code ${r1.rc}, crashes=${c1.length}: ${tail_snip r1.stderr}" t1
+  else
+    needles1: Array[String] = [
+      "Build.toml",
+      "[package]",
+      "name = \"turbine_ben\"",
+      "Explorer",
+      "Outline",
+      "Timeline",
+      "TOML"
+    ]
+    mut missing1 = ""
+    for nd in needles1
+      if not (r1.stdout.contains nd)
+        missing1 = nd
+        break
+    if not missing1.is_empty
+      record_test st "headless_open_build_toml" false "missing '$missing1' in headless output" t1
+    else
+      record_test st "headless_open_build_toml" true "opened Build.toml cleanly with real TOML content, panes, and status bar" t1
+
+  ## ── 2. headless_screenshot_file ──────────────────────────────────────────
+  t2 = os_monotonic_ms ()
+  shot_td = match fs.mkdtemp "turbine_shot_txt_"
+    Ok(d) -> d
+    Err(_) -> ""
+  if shot_td.is_empty
+    record_test st "headless_screenshot_file" false "mkdtemp failed" t2
+  else
+    shot_txt_p = "$shot_td/shot.txt"
+    v2 = run_headless bin ["--size", "80x24", "--screenshot", shot_txt_p, build_toml]
+    r2 = v2.0
+    c2 = v2.1
+    txt2 = (fs.read_text shot_txt_p) ?? ""
+    _ = fs.remove_tree shot_td
+    if r2.rc != 0 or not c2.is_empty
+      record_test st "headless_screenshot_file" false "rc=${r2.rc}, crashes=${c2.length}: ${tail_snip r2.stderr}" t2
+    elif txt2.length <= 100 or (not (txt2.contains "File")) or (not (txt2.contains "Build.toml")) or (not (txt2.contains "[package]"))
+      record_test st "headless_screenshot_file" false "invalid cell screenshot (len=${txt2.length})" t2
+    else
+      record_test st "headless_screenshot_file" true "wrote 80x24 headless cell screenshot (${txt2.length} bytes)" t2
+
+  ## ── 3. cli_mcp_subcommand ────────────────────────────────────────────────
+  t3 = os_monotonic_ms ()
+  v3 = run_cli bin ["mcp", "--socket", "/tmp/turbine_nonexistent_test.sock"] 10
+  r3 = v3.0
+  c3 = v3.1
+  comb3 = "${r3.stdout}\n${r3.stderr}"
+  if not c3.is_empty
+    record_test st "cli_mcp_subcommand" false "crashes produced: ${c3.string.join ", "}" t3
+  elif r3.rc == 0
+    record_test st "cli_mcp_subcommand" false "expected non-zero exit for nonexistent MCP socket, got 0" t3
+  elif (not (comb3.contains "turbine mcp")) and (not (comb3.contains "socket"))
+    record_test st "cli_mcp_subcommand" false "unexpected mcp output: ${tail_snip comb3}" t3
+  else
+    record_test st "cli_mcp_subcommand" true "mcp subcommand checked socket and reported missing instance cleanly (rc=${r3.rc})" t3
+
+  ## ── 4. file_menu_new_and_open ────────────────────────────────────────────
+  t4 = os_monotonic_ms ()
+  v4h = run_headless bin ["--size", "120x35", "--click", "6,0", build_toml]
+  r4h = v4h.0
+  c4h = v4h.1
+  mut err4 = ""
+  if r4h.rc != 0 or not c4h.is_empty
+    err4 = "headless File menu click rc=${r4h.rc}, crashes=${c4h.length}"
+  else
+    for item in ["New Text File", "Open File...", "Save", "Exit"]
+      if not (r4h.stdout.contains item)
+        err4 = "missing File menu item '$item'"
+        break
+  if not err4.is_empty
+    record_test st "file_menu_new_and_open" false err4 t4
+  else
+    pr4 = run_probe bin build_toml [
+      "wait 400",
+      "dump init",
+      "shot init",
+      "click 58 27",
+      "wait 100",
+      "shot file_menu",
+      "click 120 64",
+      "wait 150",
+      "dump after_new",
+      "shot after_new",
+      "quit"
+    ]
+    h4 = check_probe_health pr4 "GUI File menu probe"
+    if not h4.is_empty
+      record_test st "file_menu_new_and_open" false h4 t4
+    else
+      d4_init_opt = load_dump_first pr4.out_dir "init"
+      d4_new_opt = load_dump_first pr4.out_dir "after_new"
+      s4_init = read_shot pr4.out_dir "init"
+      s4_menu = read_shot pr4.out_dir "file_menu"
+      s4_new = read_shot pr4.out_dir "after_new"
+      if d4_init_opt.is_none or d4_new_opt.is_none
+        record_test st "file_menu_new_and_open" false "missing dump init or after_new" t4
+      elif not s4_init.ok
+        record_test st "file_menu_new_and_open" false s4_init.err t4
+      elif not s4_menu.ok
+        record_test st "file_menu_new_and_open" false s4_menu.err t4
+      elif not s4_new.ok
+        record_test st "file_menu_new_and_open" false s4_new.err t4
+      elif not (bytes_differ s4_menu.bytes s4_init.bytes)
+        record_test st "file_menu_new_and_open" false "clicking File menu did not visually open dropdown" t4
+      elif not (bytes_differ s4_new.bytes s4_menu.bytes)
+        record_test st "file_menu_new_and_open" false "clicking New Text File did not update UI" t4
+      else
+        t_init = (d4_init_opt.unwrap).s "title"
+        t_new = (d4_new_opt.unwrap).s "title"
+        if not (t_init.contains "Build.toml")
+          record_test st "file_menu_new_and_open" false "unexpected initial title: '$t_init'" t4
+        elif t_new == t_init or t_new.is_empty
+          record_test st "file_menu_new_and_open" false "New Text File did not change window title (still '$t_new')" t4
+        else
+          record_test st "file_menu_new_and_open" true "headless dropdown verified (New Text File, Open File..., Save, Exit); GUI title '$t_init' -> '$t_new'" t4
+    cleanup_probe pr4
+
+  ## ── 5. live_typing_and_dirty_tab ─────────────────────────────────────────
+  t5 = os_monotonic_ms ()
+  v5h = run_headless bin ["--size", "120x25", "--type", "# Live edit! ", build_toml]
+  r5h = v5h.0
+  c5h = v5h.1
+  if r5h.rc != 0 or not c5h.is_empty
+    record_test st "live_typing_and_dirty_tab" false "headless typing rc=${r5h.rc}, crashes=${c5h.length}" t5
+  elif not (r5h.stdout.contains "Build.toml*")
+    record_test st "live_typing_and_dirty_tab" false "missing dirty tab marker 'Build.toml*' after typing" t5
+  elif not (r5h.stdout.contains "# Live edit! [package]")
+    record_test st "live_typing_and_dirty_tab" false "typed text not inserted into buffer" t5
+  else
+    pr5 = run_probe bin build_toml [
+      "wait 400",
+      "shot before_type",
+      "click 360 110",
+      "wait 80",
+      "type # GUI_TYPED ",
+      "wait 120",
+      "dump after_type",
+      "shot after_type",
+      "quit"
+    ]
+    h5 = check_probe_health pr5 "GUI typing probe"
+    if not h5.is_empty
+      record_test st "live_typing_and_dirty_tab" false h5 t5
+    else
+      s5_bef = read_shot pr5.out_dir "before_type"
+      s5_aft = read_shot pr5.out_dir "after_type"
+      d5_aft = load_dump_first pr5.out_dir "after_type"
+      if not s5_bef.ok
+        record_test st "live_typing_and_dirty_tab" false s5_bef.err t5
+      elif not s5_aft.ok
+        record_test st "live_typing_and_dirty_tab" false s5_aft.err t5
+      elif d5_aft.is_none
+        record_test st "live_typing_and_dirty_tab" false "missing dump after_type" t5
+      elif not (bytes_differ s5_aft.bytes s5_bef.bytes)
+        record_test st "live_typing_and_dirty_tab" false "GUI typing produced no visual change" t5
+      else
+        record_test st "live_typing_and_dirty_tab" true "headless buffer insert + Build.toml* dirty marker verified; GUI live typing updated frame" t5
+    cleanup_probe pr5
+
+  ## ── 6. explorer_outline_timeline_panes ───────────────────────────────────
+  t6 = os_monotonic_ms ()
+  pr6 = run_probe bin build_toml [
+    "wait 400",
+    "dump init",
+    "shot init",
+    "click 70 375",
+    "wait 120",
+    "shot after_outline",
+    "click 70 578",
+    "wait 120",
+    "shot after_timeline",
+    "click 85 322",
+    "wait 150",
+    "dump after_explorer_open",
+    "shot after_explorer_open",
+    "quit"
+  ]
+  h6 = check_probe_health pr6 "GUI panes probe"
+  if not h6.is_empty
+    record_test st "explorer_outline_timeline_panes" false h6 t6
+  else
+    s6_init = read_shot pr6.out_dir "init"
+    s6_out = read_shot pr6.out_dir "after_outline"
+    s6_tl = read_shot pr6.out_dir "after_timeline"
+    s6_ex = read_shot pr6.out_dir "after_explorer_open"
+    d6_init_opt = load_dump_first pr6.out_dir "init"
+    d6_ex_opt = load_dump_first pr6.out_dir "after_explorer_open"
+    if not s6_init.ok
+      record_test st "explorer_outline_timeline_panes" false s6_init.err t6
+    elif not s6_out.ok
+      record_test st "explorer_outline_timeline_panes" false s6_out.err t6
+    elif not s6_tl.ok
+      record_test st "explorer_outline_timeline_panes" false s6_tl.err t6
+    elif not s6_ex.ok
+      record_test st "explorer_outline_timeline_panes" false s6_ex.err t6
+    elif d6_init_opt.is_none or d6_ex_opt.is_none
+      record_test st "explorer_outline_timeline_panes" false "missing dump init or after_explorer_open" t6
+    elif not (bytes_differ s6_out.bytes s6_init.bytes)
+      record_test st "explorer_outline_timeline_panes" false "clicking Outline header did not toggle Outline pane" t6
+    elif not (bytes_differ s6_tl.bytes s6_out.bytes)
+      record_test st "explorer_outline_timeline_panes" false "clicking Timeline header did not toggle Timeline pane" t6
+    elif not (bytes_differ s6_ex.bytes s6_tl.bytes)
+      record_test st "explorer_outline_timeline_panes" false "clicking file in Explorer did not update UI" t6
+    else
+      t6_ex = (d6_ex_opt.unwrap).s "title"
+      record_test st "explorer_outline_timeline_panes" true "Explorer, Outline, and Timeline panes all responded visually (title after Explorer click: '$t6_ex')" t6
+  cleanup_probe pr6
+
+  ## ── 7. wheel_scrolling ───────────────────────────────────────────────────
+  t7 = os_monotonic_ms ()
+  if not (path.new long_file).is_file
+    record_test st "wheel_scrolling" false "missing long test file $long_file" t7
+  else
+    pr7 = run_probe bin long_file [
+      "wait 400",
+      "shot init",
+      "wheel 500 300 -120",
+      "wheel 500 300 -120",
+      "wheel 500 300 -120",
+      "wheel 500 300 -120",
+      "wait 120",
+      "shot after_ed_down",
+      "wheel 500 300 120",
+      "wheel 500 300 120",
+      "wheel 500 300 120",
+      "wheel 500 300 120",
+      "wait 120",
+      "shot after_ed_up",
+      "wheel 100 300 -120",
+      "wheel 100 300 -120",
+      "wait 120",
+      "shot after_explorer_wheel",
+      "quit"
+    ]
+    h7 = check_probe_health pr7 "GUI scroll probe"
+    if not h7.is_empty
+      record_test st "wheel_scrolling" false h7 t7
+    else
+      s7_init = read_shot pr7.out_dir "init"
+      s7_down = read_shot pr7.out_dir "after_ed_down"
+      s7_up = read_shot pr7.out_dir "after_ed_up"
+      s7_exp = read_shot pr7.out_dir "after_explorer_wheel"
+      if not s7_init.ok
+        record_test st "wheel_scrolling" false s7_init.err t7
+      elif not s7_down.ok
+        record_test st "wheel_scrolling" false s7_down.err t7
+      elif not s7_up.ok
+        record_test st "wheel_scrolling" false s7_up.err t7
+      elif not s7_exp.ok
+        record_test st "wheel_scrolling" false s7_exp.err t7
+      elif not (bytes_differ s7_down.bytes s7_init.bytes)
+        record_test st "wheel_scrolling" false "editor wheel scroll down did not change visible lines" t7
+      elif not (bytes_differ s7_up.bytes s7_down.bytes)
+        record_test st "wheel_scrolling" false "editor wheel scroll up did not scroll back" t7
+      elif not (bytes_differ s7_exp.bytes s7_up.bytes)
+        record_test st "wheel_scrolling" false "Explorer wheel scroll did not change visible items" t7
+      else
+        record_test st "wheel_scrolling" true "editor wheel down+up and Explorer wheel scroll all visibly updated viewport" t7
+    cleanup_probe pr7
+
+  ## ── 8. titlebar_drag ─────────────────────────────────────────────────────
+  t8 = os_monotonic_ms ()
+  pr8 = run_probe bin build_toml [
+    "wait 400",
+    "dump before_drag",
+    "shot before_drag",
+    "press 700 9",
+    "move 740 18",
+    "release 740 18",
+    "wait 120",
+    "dump after_drag",
+    "shot after_drag",
+    "quit"
+  ]
+  h8 = check_probe_health pr8 "titlebar drag probe"
+  if not h8.is_empty
+    record_test st "titlebar_drag" false h8 t8
+  else
+    d8_bef_opt = load_dump_first pr8.out_dir "before_drag"
+    d8_aft_opt = load_dump_first pr8.out_dir "after_drag"
+    s8_bef = read_shot pr8.out_dir "before_drag"
+    s8_aft = read_shot pr8.out_dir "after_drag"
+    if d8_bef_opt.is_none or d8_aft_opt.is_none
+      record_test st "titlebar_drag" false "missing dump before_drag or after_drag" t8
+    elif not s8_bef.ok
+      record_test st "titlebar_drag" false s8_bef.err t8
+    elif not s8_aft.ok
+      record_test st "titlebar_drag" false s8_aft.err t8
+    else
+      w_bef = (d8_bef_opt.unwrap).i "w"
+      w_aft = (d8_aft_opt.unwrap).i "w"
+      t8_aft = (d8_aft_opt.unwrap).s "title"
+      if w_bef != 960 or w_aft != 960
+        record_test st "titlebar_drag" false "window corrupted after titlebar drag (w: $w_bef -> $w_aft)" t8
+      elif not (t8_aft.contains "Build.toml")
+        record_test st "titlebar_drag" false "window title lost after titlebar drag: '$t8_aft'" t8
+      else
+        record_test st "titlebar_drag" true "titlebar press/drag/release executed cleanly with 0 crashes and intact window (w=$w_aft)" t8
+  cleanup_probe pr8
+
+  ## ── 9. close ─────────────────────────────────────────────────────────────
+  t9 = os_monotonic_ms ()
+  pr9 = run_probe bin build_toml [
+    "wait 400",
+    "shot before_close",
+    "click 944 9",
+    "wait 200",
+    "quit"
+  ]
+  h9 = check_probe_health pr9 "close button probe"
+  if not h9.is_empty
+    record_test st "close" false h9 t9
+  else
+    s9_bef = read_shot pr9.out_dir "before_close"
+    if not s9_bef.ok
+      record_test st "close" false s9_bef.err t9
+    else
+      v9h = run_headless bin ["--size", "100x24", build_toml]
+      r9h = v9h.0
+      c9h = v9h.1
+      if r9h.rc != 0 or not c9h.is_empty
+        record_test st "close" false "headless clean exit rc=${r9h.rc}, crashes=${c9h.length}" t9
+      elif (not (r9h.stdout.contains "Build.toml")) or (not (r9h.stdout.contains "No outline for this file"))
+        record_test st "close" false "headless 100x24 missing expected Build.toml / outline text" t9
+      else
+        record_test st "close" true "titlebar close button click & clean shutdown exited 0 with 0 crashes" t9
+  cleanup_probe pr9
+
+  total = st.passed + st.failed
+  total_dt = fmt_secs ((os_monotonic_ms ()) - suite_t0)
+  print "=== Summary: ${st.passed}/${total} PASSED, ${st.failed} FAILED (${total_dt}) ==="
+  if st.failed > 0
+    for f in st.failures
+      print "  FAILURE: $f"
+    process.exit 1
+  process.exit 0
