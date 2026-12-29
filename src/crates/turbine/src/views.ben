@@ -750,7 +750,8 @@ impl Explorer
               mut nx = x.parent
               d = if (nx == x) or nx.str.is_empty then None else Some nx
             out.insert p code
-      _blk154 = do
+      mut changed: Option[Dict[Path, RepoInfo]] = None
+      if check_all and (not repos_list.is_empty)
         found: Mutex[Dict[Path, RepoInfo]] = Mutex.new (Dict {})
         next = sync.AtomicUsize.new 0
         repos_c = repos_list
@@ -785,8 +786,7 @@ impl Explorer
           _stasks128.push (spawn _sp152)
         for _sth153 in _stasks128
           _ = _sth153.join
-        found.get
-      mut changed = if ((check_all and (not repos_list.is_empty))) == true then Some _blk154 else None
+        changed = Some found.get
       _ = tx.send (out, branches, changed)
       ()
     spawn _sp155
@@ -1983,14 +1983,14 @@ impl Scm
       self.refresh k
 
   def refresh inout self k:i64 -> ()
-    _le308 = self.repos.get_mut k
-    if _le308.is_none
+    if (k < 0) or (k >= self.repos.length)
       return ()
-    mut r = (_le308.unwrap)
+    mut r = self.repos[k]
     if r.busy
       return ()
     r.busy = true
     r.refreshed = Some (os_monotonic_ms ())
+    self.repos[k] = r
     tx_c = self.tx
     folder_c = r.folder
     _sp309 = fn ()
@@ -2126,10 +2126,11 @@ impl Scm
           mut folder = folder
           mut top = top
           mut r = r
-          _le319 = self.repos.find (fn (r:Repo) = r.folder == folder)
+          _le319 = self.repos.position (fn (r:Repo) = r.folder == folder)
           if _le319.is_none
             continue
-          mut repo = (_le319.unwrap)
+          mut r_idx = (_le319.unwrap)
+          mut repo = self.repos[r_idx]
           repo.busy = false
           if top.is_some
             repo.top = top
@@ -2141,6 +2142,7 @@ impl Scm
               mut e = e
               repo = Repo { folder: repo.folder, top: None, branch: "", upstream: None, ahead: 0, behind: 0, conflicts: [], staged: [], changes: [], error: None, busy: false, refreshed: repo.refreshed }
               repo.error = Some (if (e.contains "not a git repository") == true then "Not a git repository" else e)
+          self.repos[r_idx] = repo
           self.rebuild
       changed = true
     mut every = (if (shown) == true then 4 else 20) * 1000

@@ -26,42 +26,46 @@ pub enum TestLens
 impl Workbench
   pub def testing_tick inout self -> ()
     root_c = self.shell.explorer.roots
-    mut t = self.testing
-    if t.root != (Some root_c)
-      t.root = Some root_c
-      t.stale = Some ((os_monotonic_ms ()) - (5 * 1000))
-      t.cancel.store true 0
-      t.finding = None
-    if (t.finding.is_none and (t.stale.is_some_and (fn (s) = ((os_monotonic_ms ()) - s) > 800))) and turbine_host.current.is_connected
-      t.stale = None
+    mut dirty = self.testing.shown.is_empty or self.testing.run.is_some
+    if self.testing.root != (Some root_c)
+      self.testing.root = Some root_c
+      self.testing.stale = Some ((os_monotonic_ms ()) - (5 * 1000))
+      self.testing.cancel.store true 0
+      self.testing.finding = None
+      dirty = true
+    if (self.testing.finding.is_none and (self.testing.stale.is_some_and (fn (s) = ((os_monotonic_ms ()) - s) > 800))) and turbine_host.current.is_connected
+      self.testing.stale = None
       _ch_t = make_chan[Array[Test]] 0
       tx = _ch_t
       rx = _ch_t
-      t.cancel = sync.AtomicBool.new false
-      cancel = t.cancel
+      self.testing.cancel = sync.AtomicBool.new false
+      cancel = self.testing.cancel
       _sp0 = fn ()
         _ = tx.send (discover root_c cancel)
         ()
       spawn _sp0
-      t.finding = Some rx
-    _call2 = t.finding.map fn (rx)
+      self.testing.finding = Some rx
+      dirty = true
+    _call2 = self.testing.finding.map fn (rx)
       _trv1 = rx.try_recv
       if (_trv1.is_some) == true then Ok (_trv1.unwrap) else Err "empty"
     _ifl3 = _call2
     if ((_ifl3.is_some) and ((_ifl3.unwrap).is_ok))
       mut found = ((_ifl3.unwrap).unwrap)
-      t.finding = None
+      self.testing.finding = None
       for _n in found
         mut n = _n
-        if let Some(_ifb4) = t.tests.find (fn (o) = o.same n)
+        if let Some(_ifb4) = self.testing.tests.find (fn (o) = o.same n)
           mut o = _ifb4
           n.status = o.status
           n.message = o.message
           n.at = o.at
           n.output = o.output
-      t.tests = found
+      self.testing.tests = found
+      dirty = true
     self.testing_poll_run
-    self.update_testing_view
+    if dirty
+      self.update_testing_view
     self.testing_lenses
 
   ## What the run in progress said since last time.
@@ -242,20 +246,19 @@ impl Workbench
         apply tests[i] v2 cwd
 
   def update_testing_view inout self -> ()
-    mut t = self.testing
-    mut roots = t.root ?? ""
+    mut roots = self.testing.root ?? ""
     mut rows = []
     mut refs = []
     mut k = 0
-    while k < t.tests.length
-      mut file = t.tests[k].file
-      mut r_end = k + (t.tests[k:].take_while (fn (x) = x.file == file)).length
+    while k < self.testing.tests.length
+      mut file = self.testing.tests[k].file
+      mut r_end = k + (self.testing.tests[k:].take_while (fn (x) = x.file == file)).length
       mut _fold34 = Status.NotRun
-      for x in t.tests[k:r_end]
+      for x in self.testing.tests[k:r_end]
         mut a = _fold34
         _fold34 = Status.combine a x.status
       mut st = _fold34
-      mut folded = t.folded.contains file
+      mut folded = self.testing.folded.contains file
       mut base = roots.find (fn (r) = file.starts_with r)
       _call37 = base.and_then fn (b)
         _sp35 = file
@@ -277,7 +280,7 @@ impl Workbench
           _mres40 = Some (rel)
         _mres40.unwrap
       mut rel = _mv41
-      mut failed = (t.tests[k:r_end].filter (fn (x) = x.status == Status.Failed)).length
+      mut failed = (self.testing.tests[k:r_end].filter (fn (x) = x.status == Status.Failed)).length
       mut detail = if (failed > 0) == true then "$failed/${r_end - k}" else "${r_end - k}"
       mut r = (((Row.new rel).icon (if (folded) == true then "▸" else "▾")).detail detail).with_bold
       if let Some(_ifb42) = st.colour
@@ -286,7 +289,7 @@ impl Workbench
       rows.push r
       refs.push (RowRef.FilePath file)
       if not folded
-        for _for43 in (t.tests.enumerate.take r_end).skip k
+        for _for43 in (self.testing.tests.enumerate.take r_end).skip k
           mut i = _for43.0
           mut x = _for43.1
           mut r = (((Row.new x.name).indent 1).icon x.status.mark).detail "${x.line + 1}"
@@ -297,16 +300,16 @@ impl Workbench
           refs.push (RowRef.Test i)
       k = r_end
     if rows.is_empty
-      mut msg = if (t.finding.is_some or t.stale.is_some) == true then "Looking for tests…" else "No tests found (Rust, pytest, Go, Jest, Vitest)"
+      mut msg = if (self.testing.finding.is_some or self.testing.stale.is_some) == true then "Looking for tests…" else "No tests found (Rust, pytest, Go, Jest, Vitest)"
       rows.push (Row.new msg)
       refs.push (RowRef.FilePath (Path ""))
-    if rows != t.shown
-      mut sel = t.list.selected
-      t.list.set_rows rows
+    if rows != self.testing.shown
+      mut sel = self.testing.list.selected
+      self.testing.list.set_rows rows
       _mn45 = rows.length - 1
-      t.list.selected = if (sel < _mn45) == true then sel else _mn45
-      t.shown = rows
-    t.rows = refs
+      self.testing.list.selected = if (sel < _mn45) == true then sel else _mn45
+      self.testing.shown = rows
+    self.testing.rows = refs
 
   ## The toolbar's buttons: (where, command, label).
   pub def testing_buttons self row:Rect -> Array[(Rect, String, String)]

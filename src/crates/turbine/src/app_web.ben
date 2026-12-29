@@ -103,6 +103,10 @@ def random_token -> String
 ## one on the same address (pages see "restarting" and then it): a
 ## server's Turbine never just stops.
 pub def serve addr:String wb_in:Workbench again_in:fn () -> Workbench -> Result[(), String]
+  unsafe
+    fn_sig = ffi.dlsym 0 "signal"
+    if fn_sig != 0
+      _ = ffi.call2 fn_sig 13 1
   mut wb = wb_in
   mut again = again_in
   listener = (TcpListener.bind addr)?
@@ -157,35 +161,47 @@ def _tcp_peek stream:TcpStream inout buf:Array[u8] -> Result[i64, String]
     return Ok 0
   mut got: i64 = -1
   unsafe
-    h = ffi.dlopen ""
-    fn_recv = ffi.dlsym h "recv"
+    fn_recv = ffi.dlsym 0 "recv"
     if fn_recv != 0
       p = ffi.alloc n_cap
-      got = ffi.call4 fn_recv stream.fd p n_cap 2
-      if got > 0
-        mut i: i64 = 0
-        while i < got
-          buf[i] = trunc_u8 (ffi.read_u8 p i)
-          i += 1
-      ffi.free p
+      if p != 0
+        got = ffi.call4 fn_recv stream.fd p n_cap 2
+        if got > 0
+          mut i: i64 = 0
+          while i < got
+            buf[i] = trunc_u8 (ffi.read_u8 p i)
+            i += 1
+        ffi.free p
   if got < 0
     return Err "recv peek failed"
   Ok got
 
+def _find_crlfcrlf buf:Array[u8] n:i64 -> i64
+  mut i: i64 = 0
+  mut lim: i64 = n - 3
+  while i < lim
+    if (buf[i] == 13) and (buf[i + 1] == 10) and (buf[i + 2] == 13) and (buf[i + 3] == 10)
+      return i
+    i += 1
+  -1
+
 ## One request: the page and its files, or the WebSocket.
 def handle stream:TcpStream id:u64 tok:String dir:Option[Path] tx:Channel[In] -> Result[(), String]
-  mut buf: Array[u8] = []
-  for _ in 0..8192
-    buf.push 0
+  mut buf: Array[u8] = [0; 8192]
   mut start = os_monotonic_ms ()
-  mut _lres8 = None
+  mut _lres8: Option[String] = None
   while true
-    mut n = (_tcp_peek stream buf)?
-    if let Some(_ifb9) = (buf[:n].windows 4).position (fn (w) = (w == [13, 10, 13, 10]))
-      mut r_end = _ifb9
+    _pk = _tcp_peek stream buf
+    if _pk.is_err
+      stream.close
+      return Err (_pk.unwrap_err)
+    mut n = _pk.unwrap
+    mut r_end = _find_crlfcrlf buf n
+    if r_end >= 0
       _lres8 = Some (libc.bytes_to_string buf[:r_end])
       break
     if ((n == buf.length) or (((os_monotonic_ms ()) - start) > (5 * 1000))) or (n == 0)
+      stream.close
       return Ok ()
     sync.sleep_ms 5
   mut head = _lres8.unwrap
@@ -358,29 +374,38 @@ def sign_in wrong:bool -> String
 
 def redirect stream_in:TcpStream head_len:i64 to:String cookie:String -> Result[(), String]
   mut stream = stream_in
-  mut skip: Array[u8] = []
-  for _ in 0..(head_len + 4)
-    skip.push 0
-  stream.read_exact skip
+  mut skip: Array[u8] = [0; (head_len + 4)]
+  _ = stream.read_exact skip
   mut h = "HTTP/1.1 303 See Other\r\nLocation: $to\r\nSet-Cookie: $cookie\r\nContent-Length: 0\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n"
-  (stream.write_all h.bytes)?
-  stream.flush
+  mut w1 = stream.write_all h.bytes
+  if w1.is_err
+    stream.close
+    return w1
+  mut fl = stream.flush
+  stream.close
+  fl
 
 def respond stream_in:TcpStream head_len:i64 status:String ty:String body:Array[u8] cookie:Option[String] -> Result[(), String]
   mut stream = stream_in
-  mut skip: Array[u8] = []
-  for _ in 0..(head_len + 4)
-    skip.push 0
-  stream.read_exact skip
+  mut skip: Array[u8] = [0; (head_len + 4)]
+  _ = stream.read_exact skip
   _fmt43 = if (ty.starts_with "font/") == true then "public, max-age=86400" else "no-store"
   mut h = "HTTP/1.1 $status\r\nContent-Type: $ty\r\nContent-Length: ${body.length}\r\nCache-Control: $_fmt43\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: frame-ancestors 'none'\r\nReferrer-Policy: no-referrer\r\n"
   if let Some(_ifb44) = cookie
     mut c = _ifb44
     h += "Set-Cookie: $c\r\n"
   h += "\r\n"
-  (stream.write_all h.bytes)?
-  (stream.write_all body)?
-  stream.flush
+  mut w1 = stream.write_all h.bytes
+  if w1.is_err
+    stream.close
+    return w1
+  mut w2 = stream.write_all body
+  if w2.is_err
+    stream.close
+    return w2
+  mut fl = stream.flush
+  stream.close
+  fl
 
 ## A page's WebSocket: what it sends to the workbench, frames back.
 def socket stream:TcpStream id:u64 tx:Channel[In] -> Result[(), String]
@@ -486,6 +511,8 @@ def run inout wb:Workbench rx:Channel[In] inout pages:Dict[u64, (Channel[String]
     _mn56 = (next.map (fn (t) = if (t > (os_monotonic_ms ())) == true then (t - (os_monotonic_ms ())) else 0)) ?? 250
     _mn57 = 250
     mut wait = if (_mn56 < _mn57) == true then _mn56 else _mn57
+    if pages.is_empty and (wait < 250)
+      wait = 250
     mut ins: Array[In] = []
     _rto58 = rx.recv_timeout wait
     _m59 = if (_rto58.is_some) == true then Ok (_rto58.unwrap) else Err "timeout"

@@ -824,7 +824,7 @@ impl Host
 ## The window's host: a Turbine window is one process with one host, set
 ## once it's connected. (Its files and programs go there; its settings
 ## and caches stay on this machine.)
-static mut CURRENT: Mutex[Option[Host]] = Mutex.new None
+static mut CURRENT: Mutex[Option[Host]] = Mutex.new (Some Host.Local)
 ## The window's host (this machine until one is set).
 pub def current -> Host
   (CURRENT.with_lock (fn (c) = c)) ?? Host.default_val
@@ -980,7 +980,29 @@ impl Cmd
 
   ## Run it to the end: its output (stdout, stderr) and whether it worked.
   pub def output self -> Result[Output, String]
-    (self.build.stdin 2).output
+    mut c = self.build
+    c.stdin 2
+    c.stdout 1
+    c.stderr 1
+    mut ch = c.spawn?
+    mut out_s = ""
+    mut err_s = ""
+    if let Some(p_in) = ch.stdin
+      mut pi = p_in
+      pi.close
+      ch.stdin = None
+    if let Some(p_out) = ch.stdout
+      mut po = p_out
+      _ = po.read_to_string out_s
+      po.close
+      ch.stdout = None
+    if let Some(p_err) = ch.stderr
+      mut pe = p_err
+      _ = pe.read_to_string err_s
+      pe.close
+      ch.stderr = None
+    st = ch.wait?
+    Ok (process.Output { status: st, stdout: out_s, stderr: err_s })
 
 
 ## Quoted for sh (and for the login shells that read sh's single quotes).
