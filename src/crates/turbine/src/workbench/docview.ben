@@ -74,11 +74,12 @@ impl Workbench
     match action
       "wrap" ->
         if (self.doc_mode id) == Mode.Preview
-          if let Some(_ifb2) = self.docviews.get_mut id
+          if let Some(_ifb2) = self.docviews.get id
             mut dv = _ifb2
             dv.preview_wrap = not dv.preview_wrap
             dv.alt.wrap = false
             dv.alt.scroll_x = 0
+            self.docviews.insert id dv
           if let Some(_ifb3) = self.preview.previews.get_mut (PREVIEW_ID | id)
             mut p = _ifb3
             p.rerender
@@ -87,17 +88,26 @@ impl Workbench
         w.ed.wrap = not w.ed.wrap
         return ()
       "light" ->
-        if let Some(_ifb4) = self.docviews.get_mut id
+        if let Some(_ifb4) = self.docviews.get id
           mut dv = _ifb4
           dv.light = not dv.light
+          self.docviews.insert id dv
       "expand" ->
-        if let Some(_ifb5) = (self.docviews.get_mut id).and_then (fn (d) = d.tree)
-          mut t = _ifb5
-          t.expand_all (action == "expand")
+        if let Some(_ifb5) = self.docviews.get id
+          mut dv = _ifb5
+          if let Some(_t5) = dv.tree
+            mut t = _t5
+            t.expand_all (action == "expand")
+            dv.tree = Some t
+            self.docviews.insert id dv
       "collapse" ->
-        if let Some(_ifb6) = (self.docviews.get_mut id).and_then (fn (d) = d.tree)
-          mut t = _ifb6
-          t.expand_all (action == "expand")
+        if let Some(_ifb6) = self.docviews.get id
+          mut dv = _ifb6
+          if let Some(_t6) = dv.tree
+            mut t = _t6
+            t.expand_all (action == "expand")
+            dv.tree = Some t
+            self.docviews.insert id dv
       "source" ->
         self.set_doc_mode id Mode.Source
       "preview" ->
@@ -108,14 +118,16 @@ impl Workbench
         ()
 
   pub def set_doc_mode inout self id:u32 mode:Mode -> ()
-    _call8 = (self.docviews.entry id).or_insert_with fn ()
+    if let Some(existing) = self.docviews.get id
+      mut dv = existing
+      dv.mode = mode
+      self.docviews.insert id dv
+    else
       mut alt = EditorView.new Document.new
       alt.line_numbers = false
       alt.wrap = false
       alt.help_look = true
-      DocView { mode: Mode.Source, alt: alt, tree: None, tree_version: 0xffffffffffffffff, preview_wrap: true, light: false, menu: None }
-    mut dv = _call8
-    dv.mode = mode
+      self.docviews.insert id (DocView { mode: mode, alt: alt, tree: None, tree_version: 0xffffffffffffffff, preview_wrap: true, light: false, menu: None })
     mut pid = PREVIEW_ID | id
     if mode == Mode.Preview
       mut base = ((self.windows.find (fn (w) = w.win.id == id)).and_then (fn (w) = w.ed.doc.path)).and_then (fn (p) = (Some (p.parent)).map Path.to_path_buf)
@@ -130,7 +142,7 @@ impl Workbench
       _ = ids.insert _set_el_128
     self.docviews.retain (fn (id, _) = ids.contains id)
     for w in self.windows
-      _le9 = self.docviews.get_mut w.win.id
+      _le9 = self.docviews.get w.win.id
       if _le9.is_none
         continue
       mut dv = (_le9.unwrap)
@@ -146,11 +158,11 @@ impl Workbench
       match _m11
         Some(t) ->
           mut t = t
-          _old12 = t
-          t = root
-          _old12
+          t.replace root
+          dv.tree = Some t
         None ->
           dv.tree = Some (StructView.new root)
+      self.docviews.insert w.win.id dv
 
   ## Keys for the front window's toolbar views. True when used.
   pub def docview_key inout self k:KeyEvent -> bool
@@ -161,22 +173,25 @@ impl Workbench
     if (k.is (Key.Char "z") Mods.ALT) and ((self.doc_mode id) != Mode.Tree)
       self.doc_action id "wrap"
       return true
-    _ifl14 = (self.docviews.get_mut id).and_then (fn (d) = d.menu)
-    if (_ifl14.is_some)
-      mut popup = ((_ifl14.unwrap)).0
-      mut actions = ((_ifl14.unwrap)).2
-      mut actions = actions
-      _m15 = popup.handle_key k
-      match _m15
-        PopupResult.Accept(i) ->
-          mut i = i
-          (self.docviews.get_mut id).unwrap.menu = None
-          self.tree_action id actions[i]
-        PopupResult.Close ->
-          (self.docviews.get_mut id).unwrap.menu = None
-        _ ->
-          ()
-      return true
+    if let Some(_dv14) = self.docviews.get id
+      mut dv_m = _dv14
+      if let Some(_menu14) = dv_m.menu
+        mut popup = _menu14.0
+        mut at_m = _menu14.1
+        mut actions = _menu14.2
+        _m15 = popup.handle_key k
+        match _m15
+          PopupResult.Accept(i) ->
+            dv_m.menu = None
+            self.docviews.insert id dv_m
+            self.tree_action id actions[i]
+          PopupResult.Close ->
+            dv_m.menu = None
+            self.docviews.insert id dv_m
+          _ ->
+            dv_m.menu = Some (popup, at_m, actions)
+            self.docviews.insert id dv_m
+        return true
     if (self.doc_mode id) == Mode.Tree
       if k.is (Key.F 2) Mods.NONE
         self.tree_action id "edit"
@@ -199,7 +214,7 @@ impl Workbench
         mut at = _call20 ?? ""
         self.open_tree_menu id at
         return true
-    _le21 = self.docviews.get_mut id
+    _le21 = self.docviews.get id
     if _le21.is_none
       return false
     mut dv = (_le21.unwrap)
@@ -213,6 +228,8 @@ impl Workbench
           return true
         mut t = (_le23.unwrap)
         _m24 = t.key k
+        dv.tree = Some t
+        self.docviews.insert id dv
         match _m24
           structview.Out.Ignored ->
             if k.key == Key.Esc
@@ -236,6 +253,7 @@ impl Workbench
         if (nav and true)
           mut clip = ""
           dv.alt.handle_key k clip
+          self.docviews.insert id dv
           if not clip.is_empty
             self.copy clip
         mut _sc30 = nav
@@ -298,9 +316,10 @@ impl Workbench
     mut popup = ListPopup.new (items.map (fn (_cp0) = ("${_cp0.0}", "${_cp0.1}")))
     popup.max_rows = 12
     popup.place at self.screen
-    if let Some(_ifb34) = self.docviews.get_mut id
+    if let Some(_ifb34) = self.docviews.get id
       mut dv = _ifb34
-      dv.menu = Some (popup, at, (items.map (fn (i:(String, String, String)) = i.2)).string.join "")
+      dv.menu = Some (popup, at, items.map (fn (i:(String, String, String)) = i.2))
+      self.docviews.insert id dv
 
   ## A tree menu's action on the selected row.
   pub def tree_action inout self id:u32 action:String -> ()
@@ -326,9 +345,13 @@ impl Workbench
           self.set_doc_mode id Mode.Source
           self.goto_line_in id l
       "expand_branch" ->
-        if let Some(_ifb38) = (self.docviews.get_mut id).and_then (fn (d) = d.tree)
-          mut t = _ifb38
-          t.key (KeyEvent.plain (Key.Char "*"))
+        if let Some(_dv38) = self.docviews.get id
+          mut dv = _dv38
+          if let Some(_ifb38) = dv.tree
+            mut t = _ifb38
+            t.key (KeyEvent.plain (Key.Char "*"))
+            dv.tree = Some t
+            self.docviews.insert id dv
       "expand" ->
         self.doc_action id action
       "collapse" ->
@@ -558,7 +581,7 @@ impl Workbench
     if _le81.is_none
       return ()
     mut line = (_le81.unwrap)
-    if let Some(_ifb82) = self.docviews.get_mut id
+    if let Some(_ifb82) = self.docviews.get id
       mut dv = _ifb82
       _ss83 = dv.alt.doc.len_lines
       _ss84 = 1
@@ -566,6 +589,7 @@ impl Workbench
       mut l = if (line < _mn85) == true then line else _mn85
       dv.alt.cursor = dv.alt.doc.rope.line_to_char l
       dv.alt.scroll_y = l
+      self.docviews.insert id dv
 
   def goto_line_in inout self id:u32 line:i64 -> ()
     if let Some(_ifb86) = self.windows.find (fn (w) = w.win.id == id)
@@ -584,38 +608,43 @@ impl Workbench
   pub def docview_mouse inout self m:MouseEvent -> bool
     if let Some(_ifb91) = self.windows.last.map (fn (w) = w.win.id)
       mut id = _ifb91
-      _ifl92 = (self.docviews.get_mut id).and_then (fn (d) = d.menu)
-      if (_ifl92.is_some)
-        mut popup = ((_ifl92.unwrap)).0
-        mut actions = ((_ifl92.unwrap)).2
-        mut actions = actions
-        _m93 = popup.handle_mouse m
-        mut _mf94 = false
-        if not _mf94
-          match _m93
-            PopupResult.Accept(i) ->
-              _mf94 = true
-              (self.docviews.get_mut id).unwrap.menu = None
-              self.tree_action id actions[i]
-            _ -> ()
-        if not _mf94
-          if (_m93 == PopupResult.Close)
-            _mf94 = true
-            (self.docviews.get_mut id).unwrap.menu = None
-        if not _mf94
-          if (_m93 == PopupResult.Ignored)
-            _ms95 = m.kind
-            mut _mm97 = false
-            match _ms95
-              MouseKind.Down(_) -> _mm97 = true
+      if let Some(_dv92) = self.docviews.get id
+        mut dv_m = _dv92
+        if let Some(_menu92) = dv_m.menu
+          mut popup = _menu92.0
+          mut at_m = _menu92.1
+          mut actions = _menu92.2
+          _m93 = popup.handle_mouse m
+          mut _mf94 = false
+          if not _mf94
+            match _m93
+              PopupResult.Accept(i) ->
+                _mf94 = true
+                dv_m.menu = None
+                self.docviews.insert id dv_m
+                self.tree_action id actions[i]
               _ -> ()
-            if _mm97
+          if not _mf94
+            if (_m93 == PopupResult.Close)
               _mf94 = true
-              (self.docviews.get_mut id).unwrap.menu = None
-        if not _mf94
-          _mf94 = true
-          ()
-        return true
+              dv_m.menu = None
+              self.docviews.insert id dv_m
+          if not _mf94
+            if (_m93 == PopupResult.Ignored)
+              _ms95 = m.kind
+              mut _mm97 = false
+              match _ms95
+                MouseKind.Down(_) -> _mm97 = true
+                _ -> ()
+              if _mm97
+                _mf94 = true
+                dv_m.menu = None
+                self.docviews.insert id dv_m
+          if not _mf94
+            _mf94 = true
+            dv_m.menu = Some (popup, at_m, actions)
+            self.docviews.insert id dv_m
+          return true
     _le98 = self.windows.last.filter (fn (w) = (Workbench.doc_kind w).is_some and (w.win.inner.contains m.pos))
     if _le98.is_none
       return false
@@ -634,7 +663,7 @@ impl Workbench
                 self.doc_action id a
           _ -> ()
       return true
-    _le103 = self.docviews.get_mut id
+    _le103 = self.docviews.get id
     if _le103.is_none
       return false
     mut dv = (_le103.unwrap)
@@ -658,12 +687,15 @@ impl Workbench
             if t.select_at m.pos
               hit_tree = true
             dv.tree = Some t
+            self.docviews.insert id dv
           if hit_tree
             self.open_tree_menu id m.pos
           return true
         if let Some(_ifb109) = dv.tree
           mut t = _ifb109
           _ifl110 = t.mouse m
+          dv.tree = Some t
+          self.docviews.insert id dv
           mut _ifm111 = false
           if not _ifm111
             match _ifl110
@@ -675,6 +707,7 @@ impl Workbench
         true
       Mode.Preview ->
         dv.alt.handle_mouse m
+        self.docviews.insert id dv
         true
 
   ## Tooltips and agents: the toolbar's controls.
@@ -759,7 +792,7 @@ def buttons w:EdWin mode:Mode preview_wrap:bool light:bool all_open:bool -> Arra
 
 ## Draw a window's toolbar, and its view when it isn't the source. False
 ## when the source editor draws (into `doc_body`).
-pub def draw inout w:EdWin dv:Option[DocView] inout c:Canvas theme:Theme focused:bool -> bool
+pub def draw inout w:EdWin inout dv_opt:Option[DocView] inout c:Canvas theme:Theme focused:bool -> bool
   if (Workbench.doc_kind w).is_none or (w.win.inner.h <= 3)
     return false
   mut inner = w.win.inner
@@ -775,10 +808,10 @@ pub def draw inout w:EdWin dv:Option[DocView] inout c:Canvas theme:Theme focused
       s.menu
   mut bs = _ifv128
   c.fill bar " " bs
-  mut mode = dv.map_or Mode.Source (fn (d) = d.mode)
-  mut pw = dv.is_none_or (fn (d:DocView) = d.preview_wrap)
-  mut light = dv.is_some_and (fn (d:DocView) = d.light)
-  mut all_open = (dv.and_then (fn (d:DocView) = d.tree)).is_some_and (fn (t:StructView) = t.all_open)
+  mut mode = dv_opt.map_or Mode.Source (fn (d) = d.mode)
+  mut pw = dv_opt.is_none_or (fn (d:DocView) = d.preview_wrap)
+  mut light = dv_opt.is_some_and (fn (d:DocView) = d.light)
+  mut all_open = (dv_opt.and_then (fn (d:DocView) = d.tree)).is_some_and (fn (t:StructView) = t.all_open)
   for _for129 in buttons w mode pw light all_open
     mut r = _for129.0
     mut label = _for129.2
@@ -798,7 +831,7 @@ pub def draw inout w:EdWin dv:Option[DocView] inout c:Canvas theme:Theme focused
     mut st = _ifv138
     c.r_print r.x r.y label st
   mut body = Workbench.doc_body w
-  _le139 = dv
+  _le139 = dv_opt
   if _le139.is_none
     return false
   mut dv = (_le139.unwrap)
@@ -812,6 +845,8 @@ pub def draw inout w:EdWin dv:Option[DocView] inout c:Canvas theme:Theme focused
         Some(t) ->
           mut t = t
           t.draw c body theme focused
+          dv.tree = Some t
+          dv_opt = Some dv
         None ->
           c.fill body " " s.editor
           c.r_print (body.x + 1) body.y "Reading…" s.editor
@@ -830,6 +865,7 @@ pub def draw inout w:EdWin dv:Option[DocView] inout c:Canvas theme:Theme focused
       else
         dv.alt.draw c body theme focused false
       dv.alt.draw_scrollbars c w.win.rect theme
+      dv_opt = Some dv
       true
 
 ## An entry's bytes to delete: the entry (key and value) and one comma

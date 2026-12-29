@@ -1,0 +1,38 @@
+import fs
+import process
+
+test "turbine_tree_toggle_and_ctrl_shift_p_palette"
+  td = "/tmp/turbine_reg_tree_palette"
+  _ = fs.mkdir_p "$td/cfg"
+  _ = fs.mkdir_p "$td/data"
+  _ = fs.mkdir_p "$td/state"
+  _ = fs.mkdir_p "$td/crash"
+  ## 1. Headless click on ( ) Tree must not crash (previously SIGSEGV in docview_mouse)
+  rh = process.run_sh "BEN_NO_CRASH_UI=1 BEN_CRASH_DIR=$td/crash XDG_CONFIG_HOME=$td/cfg XDG_DATA_HOME=$td/data XDG_STATE_HOME=$td/state /home/ben/.local/bin/turbine-app --headless --size 120x36 --click 36,3 /home/ben/src/turbine/Build.toml"
+  assert rh.is_ok
+  ## 2. GUI UIPROBE: Ctrl+Shift+p opens Command Palette, Ctrl+p opens Go to File,
+  ##    clicking Tree switches cleanly to Tree view without crashing.
+  probe = "$td/probe.txt"
+  _ = fs.write probe "wait 1200\nshot 01_init\nkey p Ctrl+Shift\nwait 350\nshot 02_palette\nkey Escape\nwait 250\nkey p Ctrl\nwait 350\nshot 03_goto_file\nkey Escape\nwait 250\nclick 355 82\nwait 450\nshot 04_tree\nkey PageDown\nwait 250\nshot 05_tree_scroll\nquit\n"
+  rg = process.run_sh "BEN_NO_CRASH_UI=1 BEN_CRASH_DIR=$td/crash XDG_CONFIG_HOME=$td/cfg XDG_DATA_HOME=$td/data XDG_STATE_HOME=$td/state TURBINE_WINDOW_W=960 TURBINE_WINDOW_H=640 UIPROBE_SCRIPT=$probe UIPROBE_OUT=$td /home/ben/.local/bin/turbine-app /home/ben/src/turbine/Build.toml >/dev/null 2>&1"
+  assert rg.is_ok
+  s1 = match fs.read_bytes "$td/01_init.png"
+    Ok b -> b
+    Err _ -> []
+  s2 = match fs.read_bytes "$td/02_palette.png"
+    Ok b -> b
+    Err _ -> []
+  s3 = match fs.read_bytes "$td/03_goto_file.png"
+    Ok b -> b
+    Err _ -> []
+  s4 = match fs.read_bytes "$td/04_tree.png"
+    Ok b -> b
+    Err _ -> []
+  s5 = match fs.read_bytes "$td/05_tree_scroll.png"
+    Ok b -> b
+    Err _ -> []
+  assert (s1.length > 10000)
+  assert (s2.length > 10000 and s2.length != s1.length)
+  assert (s3.length > 10000 and s3.length != s2.length)
+  assert (s4.length > 10000 and s4.length != s1.length)
+  assert (s5.length > 10000 and s5.length != s4.length)
