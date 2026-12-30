@@ -30,6 +30,7 @@ pub struct SessionState
   ## state never lands after a newer one (the last save at exit).
   generation: u64
   written: Mutex[u64]
+  last_fp: Option[u64]
 
 impl SessionState
   pub def default -> SessionState
@@ -41,12 +42,32 @@ impl SessionState
       restoring: None
       generation: 0
       written: Mutex.new (0)
+      last_fp: None
   pub def default_val -> SessionState = SessionState.default
+
+def _sfnv_i64 h:u64 v:i64 -> u64
+  (h ^ (v as u64)) * 0x100000001b3
+
+def _sfnv_str h_in:u64 s:String -> u64
+  mut h = _sfnv_i64 h_in s.length
+  for hb in s.bytes
+    h = (h ^ (hb as u64)) * 0x100000001b3
+  h
+
+def _sfnv_part h_in:u64 p:Part -> u64
+  mut h = _sfnv_i64 h_in (if p.visible then 1 else 0)
+  h = _sfnv_i64 h (p.size as i64)
+  h = _sfnv_i64 h p.tabs.length
+  if let Some(cur) = p.current
+    h = _sfnv_str h cur.name
+  else
+    h = _sfnv_i64 h -1
+  h
 
 impl Workbench
   ## Where this project's session goes (None without a look path: tests
   ## and runs that keep nothing).
-  def session_dir self -> Option[Path]
+  def session_dir inout self -> Option[Path]
     mut base = ((Some ((self.look_path?).parent))?).join "sessions"
     mut h: u64 = -3750763034362895579
     key_path = match self.workspace.file
@@ -64,11 +85,82 @@ impl Workbench
   pub def hot_exit self -> bool
     self.look_path.is_some
 
-  def session_windows self -> Array[EdWin]
+  def session_windows inout self -> Array[EdWin]
     self.windows.filter fn (w)
       ((w.term.is_none and w.special.is_none) and w.dock.is_none) and (w.mirror.is_none_or (fn (m) = m == w.win.id))
 
-  def session_json self -> json.Json
+  def session_fingerprint inout self -> u64
+    mut h: u64 = -3750763034362895579
+    h = _sfnv_str h self.shell.explorer.root.str
+    h = _sfnv_i64 h self.shell.explorer.extra.length
+    for i in 0..self.shell.explorer.extra.length
+      h = _sfnv_str h self.shell.explorer.extra[i].str
+    h = _sfnv_i64 h self.shell.explorer.expanded.length
+    mut exp_xor: u64 = 0
+    for ep in self.shell.explorer.expanded
+      exp_xor = exp_xor ^ (_sfnv_str (-3750763034362895579 as u64) ep.str)
+    h = (h ^ exp_xor) * 0x100000001b3
+    h = _sfnv_i64 h self.breakpoints.length
+    mut bp_xor: u64 = 0
+    for bp in self.breakpoints
+      bp_xor = bp_xor ^ (_sfnv_i64 (_sfnv_str (-3750763034362895579 as u64) bp.0.str) bp.1.length)
+    h = (h ^ bp_xor) * 0x100000001b3
+    h = _sfnv_i64 h self.windows.length
+    for i in 0..self.windows.length
+      h = _sfnv_i64 h (self.windows[i].win.id as i64)
+      h = _sfnv_i64 h (self.windows[i].win.rect.x as i64)
+      h = _sfnv_i64 h (self.windows[i].win.rect.y as i64)
+      h = _sfnv_i64 h (self.windows[i].win.rect.w as i64)
+      h = _sfnv_i64 h (self.windows[i].win.rect.h as i64)
+      h = _sfnv_i64 h (if self.windows[i].win.zoomed then 1 else 0)
+      h = _sfnv_str h self.windows[i].win.title
+      h = _sfnv_i64 h (if self.windows[i].term.is_some then 1 else 0)
+      h = _sfnv_i64 h (if self.windows[i].dock.is_some then 1 else 0)
+      if let Some(sp) = self.windows[i].special
+        h = _sfnv_str h sp
+      if let Some(lf) = self.windows[i].lang_fixed
+        h = _sfnv_str h lf
+      if let Some(mir) = self.windows[i].mirror
+        h = _sfnv_i64 h (mir as i64)
+      if let Some(p) = self.windows[i].ed.doc.path
+        h = _sfnv_str h p.str
+      h = _sfnv_i64 h (self.windows[i].ed.doc.version as i64)
+      h = _sfnv_i64 h (if self.windows[i].ed.doc.dirty then 1 else 0)
+      h = _sfnv_i64 h self.windows[i].ed.cursor
+      h = _sfnv_i64 h (self.windows[i].ed.anchor ?? -1)
+      h = _sfnv_i64 h self.windows[i].ed.scroll_y
+      h = _sfnv_i64 h self.windows[i].ed.scroll_x
+      h = _sfnv_i64 h (if self.windows[i].ed.wrap then 1 else 0)
+      h = _sfnv_i64 h self.windows[i].ed.folds.length
+      if let Some(gid) = self.groups.of.get self.windows[i].win.id
+        h = _sfnv_i64 h (gid as i64)
+    h = _sfnv_i64 h (self.groups.active as i64)
+    h = _sfnv_i64 h self.groups.of.length
+    h = _sfnv_part h self.shell.dock.left
+    h = _sfnv_part h self.shell.dock.bottom
+    h = _sfnv_part h self.shell.dock.right
+    h = _sfnv_i64 h (if self.shell.dock.maximized then 1 else 0)
+    for si in 0..self.shell.dock.sections.length
+      h = _sfnv_i64 h (if self.shell.dock.sections[si].1 then 1 else 0)
+      h = _sfnv_i64 h (self.shell.dock.sections[si].2 as i64)
+    h = _sfnv_str h self.shell.search.query.text
+    h = _sfnv_str h self.shell.search.replace.text
+    h = _sfnv_str h self.shell.search.include.text
+    h = _sfnv_str h self.shell.search.exclude.text
+    h = _sfnv_i64 h (if self.shell.search.case then 1 else 0)
+    h = _sfnv_i64 h (if self.shell.search.word then 1 else 0)
+    h = _sfnv_i64 h (if self.shell.search.regex then 1 else 0)
+    h = _sfnv_str h self.shell.scm.message.text
+    h = _sfnv_str h self.shell.pfilter.input.text
+    for pi in 0..self.shell.pfilter.show.length
+      h = _sfnv_i64 h (if self.shell.pfilter.show[pi] then 1 else 0)
+    h = _sfnv_i64 h self.preview.previews.length
+    h = _sfnv_i64 h self.docwins.nav.length
+    h = _sfnv_i64 h self.viewers.length
+    h = _sfnv_i64 h self.xtrees.length
+    h
+
+  def session_json inout self -> json.Json
     _call3 = self.session_windows.map fn (w)
       mut e = w.ed
       Dict { "id": w.win.id, "path": e.doc.path.map (fn (p) = "${p.display}"), "cursor": e.cursor, "anchor": e.anchor, "scroll_y": e.scroll_y, "scroll_x": e.scroll_x, "dirty": e.doc.dirty, "lang": w.lang_fixed, "zoomed": w.win.zoomed }
@@ -91,8 +183,8 @@ impl Workbench
   ## Write the session (and unsaved text) if it changed; `wait` writes
   ## it before returning (the app's last moment).
   pub def save_session inout self wait:bool -> ()
-    self.chat_store_save wait
     if (wait and true)
+      self.chat_store_save true
       self.undo_store_final
     _le4 = self.session_dir
     if _le4.is_none
@@ -100,6 +192,17 @@ impl Workbench
     mut dir = (_le4.unwrap)
     if (not self.session.restored) or self.session.restoring.is_some
       return ()
+    mut fp = self.session_fingerprint
+    if not wait
+      mut any_term = false
+      for i in 0..self.windows.length
+        if self.windows[i].term.is_some
+          any_term = true
+          break
+      mut term_due = any_term and self.session_terms_at.is_none_or (fn (t) = ((os_monotonic_ms ()) - t) >= (5 * 1000))
+      if (self.session.last_fp == (Some fp)) and (not self.session.last.is_empty) and (not term_due)
+        return ()
+    self.session.last_fp = Some fp
     mut v = self.session_json
     mut writes: Array[(Path, String)] = []
     mut keep: Set[u32] = Set.new
@@ -213,6 +316,7 @@ impl Workbench
       return ()
     mut r = (_le29.unwrap)
     self.session.restoring = None
+    self.session.last_fp = None
     _le30 = r
     if _le30.is_none
       return ()

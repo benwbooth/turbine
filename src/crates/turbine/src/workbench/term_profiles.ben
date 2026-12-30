@@ -198,31 +198,26 @@ impl Workbench
 
   ## Shells that exited without an error: their terminals close.
   pub def close_exited_shells inout self -> ()
-    _call16 = self.windows.filter fn (w)
-      _le11 = self.term_profiles.close_on_exit.get w.win.id
-      if _le11.is_none
-        return false
-      mut started = (_le11.unwrap)
-      _mv15 = do
-        _ms12 = w.term.and_then (fn (t) = t.exited)
-        mut _mf13 = false
-        mut _mres14: Option[bool] = None
-        if not _mf13
-          if ((_ms12.is_some) and ((_ms12.unwrap) == "exited"))
-            _mf13 = true
-            _mres14 = Some (true)
-        if not _mf13
-          if (_ms12.is_some)
-            mut e = (_ms12.unwrap)
-            _mf13 = true
-            _mres14 = Some ((e.starts_with "exited with code") and (((os_monotonic_ms ()) - started) >= (2 * 1000)))
-        if not _mf13
-          if (_ms12.is_none)
-            _mf13 = true
-            _mres14 = Some (false)
-        _mres14.unwrap
-      _mv15
-    mut done: Array[u32] = _call16.map (fn (w) = w.win.id)
+    if self.term_profiles.close_on_exit.is_empty
+      return ()
+    mut has_done = false
+    for wi in 0..self.windows.length
+      if let Some(started) = self.term_profiles.close_on_exit.get self.windows[wi].win.id
+        if let Some(t) = self.windows[wi].term
+          if let Some(e) = t.exited
+            if (e == "exited") or ((e.starts_with "exited with code") and (((os_monotonic_ms ()) - started) >= (2 * 1000)))
+              has_done = true
+              break
+    if not has_done
+      return ()
+    mut done: Array[u32] = []
+    for wi in 0..self.windows.length
+      mut wid = self.windows[wi].win.id
+      if let Some(started) = self.term_profiles.close_on_exit.get wid
+        if let Some(t) = self.windows[wi].term
+          if let Some(e) = t.exited
+            if (e == "exited") or ((e.starts_with "exited with code") and (((os_monotonic_ms ()) - started) >= (2 * 1000)))
+              done.push wid
     if done.is_empty
       return ()
     for id in done

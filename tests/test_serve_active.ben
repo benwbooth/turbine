@@ -1,0 +1,687 @@
+## Pure-BenLang regression test for `turbine serve` under active HTTP & WebSocket load:
+##   - 2A: HTTP handler spawn detach (40 GET /?token=<tok> requests; VmSize & VmRSS bounded)
+##   - 2B: Active WebSocket 10 resizes + 10s steady 4 Hz ticking (RssAnon bounded, frames arrive)
+##   - 2C: Explorer.root UAF / session.json integrity (exact 1 `src-...` dir, zero NULs, valid project)
+##
+## Build & run:
+##   /home/ben/src/benos/out/ben lang build /home/ben/src/turbine/tests/test_serve_active.ben -o /tmp/test_serve_active
+##   BEN_NO_CRASH_UI=1 /tmp/test_serve_active
+
+import env
+import ffi
+import fs
+import http_client
+import json
+import net
+import process
+import string
+
+struct ProcSample
+  ok: bool
+  vm_size_kb: i64
+  vm_rss_kb: i64
+  rss_anon_kb: i64
+  threads: i64
+  cpu_ticks: i64
+  err: String
+
+def _sext32 v:i64 -> i64
+  u = v & 4294967295
+  if u >= 2147483648
+    return u - 4294967296
+  u
+
+def poll_fd_in fd:i64 timeout_ms:i64 -> i64
+  if fd < 0
+    return -1
+  mut rc: i64 = -1
+  unsafe
+    h = ffi.dlopen ""
+    fn_poll = ffi.dlsym h "poll"
+    if fn_poll != 0
+      pfd = ffi.alloc 8
+      if pfd != 0
+        ffi.write_i32 pfd 0 fd
+        ## POLLIN = 1 (short at offset 4), revents = 0 (short at offset 6)
+        ffi.write_i32 pfd 4 1
+        rc = _sext32 (ffi.call3 fn_poll pfd 1 timeout_ms)
+        ffi.free pfd
+  rc
+
+def read_line_timeout fd:i64 timeout_ms:i64 -> (i64, String)
+  if fd < 0
+    return (-1, "")
+  deadline = (os_monotonic_ms ()) + timeout_ms
+  mut line = ""
+  mut got_any = false
+  unsafe
+    h = ffi.dlopen ""
+    fn_rd = ffi.dlsym h "read"
+    buf = ffi.alloc 8
+    if fn_rd == 0 or buf == 0
+      if buf != 0
+        ffi.free buf
+      return (-1, "")
+    while true
+      rem = deadline - (os_monotonic_ms ())
+      if rem <= 0
+        ffi.free buf
+        if got_any
+          return (1, line)
+        return (-1, line)
+      wait_ms = if rem > 250 then 250 else rem
+      pr = poll_fd_in fd wait_ms
+      if pr < 0
+        ffi.free buf
+        return (-1, line)
+      if pr == 0
+        continue
+      n = ffi.call3 fn_rd fd buf 1
+      if n <= 0
+        ffi.free buf
+        if got_any
+          return (1, line)
+        return (0, "")
+      b = ffi.read_u8 buf 0
+      got_any = true
+      if b == 10
+        ffi.free buf
+        return (1, line)
+      if b != 13
+        line += str_from_byte b
+    ffi.free buf
+  (-1, line)
+
+def parse_first_int s:String -> i64
+  n = s.length
+  mut i: i64 = 0
+  while i < n
+    b = str_byte_at s i
+    if b >= 48 and b <= 57
+      break
+    i += 1
+  if i >= n
+    return -1
+  mut val: i64 = 0
+  while i < n
+    b = str_byte_at s i
+    if b < 48 or b > 57
+      break
+    val = (val * 10) + (b - 48)
+    i += 1
+  val
+
+def parse_status_field text:String key:String -> i64
+  lines = text.split "\n"
+  for ln in lines
+    if ln.starts_with key
+      rest = ln[key.length:ln.length]
+      return parse_first_int rest
+  -1
+
+def parse_stat_cpu_ticks text:String -> i64
+  mut last_rp: i64 = -1
+  mut i: i64 = 0
+  while i < text.length
+    if (str_byte_at text i) == 41
+      last_rp = i
+    i += 1
+  if last_rp < 0 or (last_rp + 2) >= text.length
+    return -1
+  tail = text[(last_rp + 1):text.length]
+  mut toks: Array[String] = []
+  mut cur = ""
+  mut j: i64 = 0
+  while j < tail.length
+    b = str_byte_at tail j
+    if b == 32 or b == 9 or b == 10 or b == 13
+      if not cur.is_empty
+        toks.push cur
+        cur = ""
+    else
+      cur += str_from_byte b
+    j += 1
+  if not cur.is_empty
+    toks.push cur
+  if toks.length <= 12
+    return -1
+  ut = parse_first_int toks[11]
+  st = parse_first_int toks[12]
+  if ut < 0 or st < 0
+    return -1
+  ut + st
+
+def sample_proc pid:i64 -> ProcSample
+  st_path = "/proc/$pid/status"
+  stat_path = "/proc/$pid/stat"
+  st_res = fs.read_text st_path
+  st_txt = match st_res
+    Ok s -> s
+    Err _ ->
+      return ProcSample { ok: false, vm_size_kb: -1, vm_rss_kb: -1, rss_anon_kb: -1, threads: -1, cpu_ticks: -1, err: "failed to read $st_path" }
+  stat_res = fs.read_text stat_path
+  stat_txt = match stat_res
+    Ok s -> s
+    Err _ ->
+      return ProcSample { ok: false, vm_size_kb: -1, vm_rss_kb: -1, rss_anon_kb: -1, threads: -1, cpu_ticks: -1, err: "failed to read $stat_path" }
+  vms = parse_status_field st_txt "VmSize:"
+  rss = parse_status_field st_txt "VmRSS:"
+  anon = parse_status_field st_txt "RssAnon:"
+  thr = parse_status_field st_txt "Threads:"
+  ticks = parse_stat_cpu_ticks stat_txt
+  if vms < 0 or rss < 0 or anon < 0 or thr < 0 or ticks < 0
+    return ProcSample { ok: false, vm_size_kb: vms, vm_rss_kb: rss, rss_anon_kb: anon, threads: thr, cpu_ticks: ticks, err: "failed to parse /proc/$pid metrics" }
+  ProcSample { ok: true, vm_size_kb: vms, vm_rss_kb: rss, rss_anon_kb: anon, threads: thr, cpu_ticks: ticks, err: "" }
+
+def is_valid_session_dirname name:String -> bool
+  if name.is_empty
+    return false
+  mut i: i64 = 0
+  while i < name.length
+    b = str_byte_at name i
+    is_az = (b >= 97 and b <= 122) or (b >= 65 and b <= 90)
+    is_num = b >= 48 and b <= 57
+    is_sep = b == 45 or b == 95 or b == 46
+    if not (is_az or is_num or is_sep)
+      return false
+    i += 1
+  true
+
+def bytes_contain_zero bs:Array[u8] -> bool
+  for b in bs
+    if (b as i64) == 0
+      return true
+  false
+
+def extract_url_from_line line:String -> String
+  marker = "turbine: serving on "
+  idx = str_index_of line marker
+  if idx < 0
+    return ""
+  rest = (line[(idx + marker.length):line.length]).trim
+  mut end: i64 = 0
+  while end < rest.length
+    b = str_byte_at rest end
+    if b == 32 or b == 9 or b == 10 or b == 13
+      break
+    end += 1
+  rest[0:end]
+
+def extract_token url:String -> String
+  marker = "?token="
+  idx = str_index_of url marker
+  if idx < 0
+    return ""
+  url[(idx + marker.length):url.length]
+
+## Build a masked RFC 6455 text frame (payload < 126 bytes).
+def build_ws_text_frame payload:String -> Array[u8]
+  mut out: Array[u8] = []
+  ## FIN=1, opcode=1 (text) -> 0x81 = 129
+  out.push (trunc_u8 129)
+  plen = payload.length
+  ## MASK=1 | plen
+  out.push (trunc_u8 (128 | plen))
+  ## 4-byte mask key
+  m0: i64 = 18
+  m1: i64 = 52
+  m2: i64 = 86
+  m3: i64 = 120
+  out.push (trunc_u8 m0)
+  out.push (trunc_u8 m1)
+  out.push (trunc_u8 m2)
+  out.push (trunc_u8 m3)
+  mut i: i64 = 0
+  while i < plen
+    b = str_byte_at payload i
+    k = i % 4
+    mk = if k == 0 then m0 else (if k == 1 then m1 else (if k == 2 then m2 else m3))
+    out.push (trunc_u8 (b ^ mk))
+    i += 1
+  out
+
+## Drain any currently-readable bytes on fd (non-blocking via poll 0ms).
+def drain_fd fd:i64 -> i64
+  mut total: i64 = 0
+  unsafe
+    h = ffi.dlopen ""
+    fn_rd = ffi.dlsym h "read"
+    buf = ffi.alloc 8192
+    if fn_rd != 0 and buf != 0
+      while true
+        pr = poll_fd_in fd 0
+        if pr <= 0
+          break
+        n = ffi.call3 fn_rd fd buf 8192
+        if n <= 0
+          break
+        total += n
+    if buf != 0
+      ffi.free buf
+  total
+
+def write_bytes_fd fd:i64 data:Array[u8] -> bool
+  mut ok = false
+  unsafe
+    h = ffi.dlopen ""
+    fn_wr = ffi.dlsym h "write"
+    buf = ffi.alloc data.length
+    if fn_wr != 0 and buf != 0
+      mut i: i64 = 0
+      while i < data.length
+        ffi.write_u8 buf i (data[i] as i64)
+        i += 1
+      n = ffi.call3 fn_wr fd buf data.length
+      ok = (n == data.length)
+    if buf != 0
+      ffi.free buf
+  ok
+
+def stop_child inout ch:process.Child -> (bool, String)
+  if ch.pid <= 0
+    return (true, "no child")
+  pid = ch.pid
+  _ = process.kill_pid pid 15
+  mut waited: i64 = 0
+  while waited < 5000
+    match ch.try_wait
+      Ok opt ->
+        match opt
+          Some(es) ->
+            ch.close_pipes
+            sig_num = match es.signal
+              Some(s) -> s as i64
+              None -> -1
+            code_num = match es.code
+              Some(c) -> c as i64
+              None -> -1
+            ok_exit = es.success or code_num == 0 or sig_num == 15
+            return (ok_exit, "exited (success=${es.success}, code=$code_num, signal=$sig_num)")
+          None ->
+            process.sleep_ms 50
+            waited += 50
+      Err(e) ->
+        ch.close_pipes
+        return (false, "try_wait error: $e")
+  _ = process.kill_pid pid 9
+  _ = ch.wait
+  ch.close_pipes
+  (false, "child did not exit within 5000ms after SIGTERM (had to SIGKILL)")
+
+def verify_sessions_dir sessions_dir:String phase:String inout failures:Array[String] -> ()
+  if not (fs.path_exists sessions_dir)
+    failures.push "[$phase] sessions dir missing: $sessions_dir"
+    return
+  entries = fs.list_dir sessions_dir
+  print "  [$phase] sessions dir entries (${entries.length}): ${entries.join ", "}"
+  if entries.length != 1
+    failures.push "[$phase] expected EXACTLY 1 session dir in $sessions_dir, found ${entries.length}: ${entries.join ", "}"
+  for ent in entries
+    if not (is_valid_session_dirname ent)
+      failures.push "[$phase] corrupt/garbage session directory name: '$ent'"
+    elif not (ent.starts_with "src-")
+      failures.push "[$phase] unexpected session directory name '$ent' (expected prefix 'src-')"
+    sj_path = "$sessions_dir/$ent/session.json"
+    if not (fs.path_exists sj_path)
+      failures.push "[$phase] missing session.json in $sessions_dir/$ent"
+    else
+      match fs.read_bytes sj_path
+        Ok bs ->
+          if bytes_contain_zero bs
+            failures.push "[$phase] session.json contains raw NUL byte: $sj_path"
+        Err e ->
+          failures.push "[$phase] failed to read bytes of $sj_path: $e"
+      match fs.read_text sj_path
+        Ok txt ->
+          if txt.contains "\\u0000"
+            failures.push "[$phase] session.json contains \\u0000 escape: $sj_path"
+          parsed = json.parse txt
+          if not parsed.is_object
+            failures.push "[$phase] session.json is not valid JSON object: $sj_path"
+          else
+            proj = parsed.s "project"
+            if proj != "/home/ben/src"
+              failures.push "[$phase] session.json project mismatch in $sj_path: got '$proj', expected '/home/ben/src'"
+            else
+              print "  [$phase] verified $sj_path (project='$proj', clean JSON, 0 NULs)"
+        Err e ->
+          failures.push "[$phase] failed to read text of $sj_path: ${e.message}"
+
+def cleanup_dirs xdg_dir:String crash_dir:String -> ()
+  _ = fs.remove_tree xdg_dir
+  _ = fs.remove_tree crash_dir
+
+def main -> ()
+  my_pid = (process.id ()) as i64
+  xdg_dir = "/tmp/turbine_serve_active_test_$my_pid"
+  crash_dir = "/tmp/turbine_serve_active_crash_$my_pid"
+  port = 18802
+  listen_addr = "127.0.0.1:$port"
+  turbine_bin = env.get_env_or "TURBINE_SERVE_BIN" "/home/ben/.local/bin/turbine"
+
+  print "=== test_serve_active: starting (pid=$my_pid, bin=$turbine_bin, addr=$listen_addr) ==="
+
+  _ = fs.remove_tree xdg_dir
+  _ = fs.remove_tree crash_dir
+  _ = fs.mkdir_p "$xdg_dir/turbine"
+  _ = fs.mkdir_p crash_dir
+
+  ## 1. Write look.json pointing project to /home/ben/src with Explorer visible
+  look_json = "{\"theme\":\"VS Code OLED\",\"layout\":{\"left\":{\"visible\":true,\"size\":38,\"active\":\"explorer\"}},\"project\":\"/home/ben/src\",\"workspace\":null}\n"
+  match fs.write_text "$xdg_dir/turbine/look.json" look_json
+    Ok _ -> ()
+    Err e ->
+      print "FAIL: could not write look.json: ${e.message}"
+      cleanup_dirs xdg_dir crash_dir
+      process.exit 1
+
+  ## 2. Spawn `turbine serve --listen 127.0.0.1:18802 --no-automation`
+  mut cmd = process.Command.new turbine_bin
+  _ = cmd.args ["serve", "--listen", listen_addr, "--no-automation"]
+  _ = cmd.env "XDG_CONFIG_HOME" xdg_dir
+  _ = cmd.env "XDG_DATA_HOME" "$xdg_dir/data"
+  _ = cmd.env "XDG_STATE_HOME" "$xdg_dir/state"
+  _ = cmd.env "BEN_NO_CRASH_UI" "1"
+  _ = cmd.env "BEN_CRASH_DIR" crash_dir
+  _ = cmd.env_remove "TURBINE_WEB_TOKEN"
+  _ = cmd.stdin 2
+  _ = cmd.stdout 2
+  _ = cmd.stderr 1
+
+  mut ch = match cmd.spawn
+    Ok c -> c
+    Err e ->
+      print "FAIL: failed to spawn $turbine_bin: $e"
+      cleanup_dirs xdg_dir crash_dir
+      process.exit 1
+
+  child_pid = ch.pid
+  print "  spawned turbine serve pid=$child_pid"
+
+  mut failures: Array[String] = []
+  mut serve_url = ""
+  mut stderr_log = ""
+
+  ## 3. Read stderr until `turbine: serving on ...`
+  err_fd = match ch.stderr
+    Some(p) -> p.fd
+    None -> -1
+  if err_fd < 0
+    failures.push "missing stderr pipe on child process"
+  else
+    start_ms = os_monotonic_ms ()
+    while ((os_monotonic_ms ()) - start_ms) < 20000
+      res_ln = read_line_timeout err_fd 5000
+      st_code = res_ln.0
+      ln = res_ln.1
+      if not ln.is_empty
+        stderr_log += "$ln\n"
+      if st_code == 1
+        u = extract_url_from_line ln
+        if not u.is_empty
+          serve_url = u
+          break
+      elif st_code == 0
+        break
+      match ch.try_wait
+        Ok opt ->
+          if let Some(es) = opt
+            failures.push "turbine serve exited prematurely during startup (code=${es.raw_code}, signal=${es.raw_signal}); stderr:\n$stderr_log"
+            break
+        Err _ -> ()
+
+  if serve_url.is_empty and failures.is_empty
+    failures.push "did not receive 'turbine: serving on ...' within 20s; stderr:\n$stderr_log"
+
+  tok = extract_token serve_url
+  if failures.is_empty
+    print "  server ready: $serve_url (tok_len=${tok.length})"
+    if tok.is_empty
+      failures.push "expected '?token=' in serve URL, got: $serve_url"
+
+  ## 4. Wait for initial indexing to finish, then settle 4s
+  if failures.is_empty
+    mut prev_s = sample_proc child_pid
+    if not prev_s.ok
+      failures.push "initial proc sample failed: ${prev_s.err}"
+    else
+      mut quiet_secs: i64 = 0
+      mut settle_secs: i64 = 0
+      while settle_secs < 20 and quiet_secs < 2
+        process.sleep_ms 1000
+        settle_secs += 1
+        match ch.try_wait
+          Ok opt ->
+            if let Some(es) = opt
+              failures.push "turbine serve died during indexing settle (code=${es.raw_code}, signal=${es.raw_signal})"
+              break
+          Err _ -> ()
+        cur_s = sample_proc child_pid
+        if not cur_s.ok
+          failures.push "proc sample failed during settle: ${cur_s.err}"
+          break
+        dt = cur_s.cpu_ticks - prev_s.cpu_ticks
+        dr = cur_s.vm_rss_kb - prev_s.vm_rss_kb
+        if dt <= 2 and dr <= 1024
+          quiet_secs += 1
+        else
+          quiet_secs = 0
+        prev_s = cur_s
+      if failures.is_empty
+        if quiet_secs < 2
+          failures.push "initial indexing did not settle within 20s (VmRSS=${prev_s.vm_rss_kb} kB, Threads=${prev_s.threads})"
+        else
+          print "  initial indexing settled after ${settle_secs}s; waiting 4s settle..."
+          process.sleep_ms 4000
+
+  ## =====================================================================
+  ## Scenario 2A: HTTP spawn detach (40 GET /?token=<tok> requests)
+  ## =====================================================================
+  if failures.is_empty
+    s_http_0 = sample_proc child_pid
+    if not s_http_0.ok
+      failures.push "[2A] pre-HTTP sample failed: ${s_http_0.err}"
+    else
+      print "  [2A] pre-HTTP:  VmSize=${s_http_0.vm_size_kb} kB, VmRSS=${s_http_0.vm_rss_kb} kB, RssAnon=${s_http_0.rss_anon_kb} kB, Threads=${s_http_0.threads}"
+      mut http_ok: i64 = 0
+      mut http_fail: i64 = 0
+      mut hi: i64 = 0
+      while hi < 40
+        resp = http_client.get serve_url [] 5000
+        if resp.status == 200 and resp.body.length >= 100
+          http_ok += 1
+        else
+          http_fail += 1
+        hi += 1
+      process.sleep_ms 500
+      s_http_1 = sample_proc child_pid
+      if not s_http_1.ok
+        failures.push "[2A] post-HTTP sample failed: ${s_http_1.err}"
+      else
+        d_http_vms = s_http_1.vm_size_kb - s_http_0.vm_size_kb
+        d_http_rss = s_http_1.vm_rss_kb - s_http_0.vm_rss_kb
+        print "  [2A] post-40-HTTP (ok=$http_ok, fail=$http_fail): VmSize=${s_http_1.vm_size_kb} kB (delta=${d_http_vms} kB), VmRSS=${s_http_1.vm_rss_kb} kB (delta=${d_http_rss} kB), Threads=${s_http_1.threads}"
+        if http_fail > 0 or http_ok != 40
+          failures.push "[2A] expected 40 HTTP 200 responses, got ok=$http_ok fail=$http_fail"
+        if d_http_vms > 32768
+          failures.push "[2A] VmSize grew by ${d_http_vms} kB over 40 HTTP requests (limit <= 32768 kB)"
+        if d_http_rss > 4096
+          failures.push "[2A] VmRSS grew by ${d_http_rss} kB over 40 HTTP requests (limit <= 4096 kB)"
+
+  ## =====================================================================
+  ## Scenario 2B: Active WebSocket (10 resizes + 10s steady 4 Hz ticking)
+  ## =====================================================================
+  sessions_dir = "$xdg_dir/turbine/sessions"
+  if failures.is_empty
+    mut ws_opt: Option[net.TcpStream] = match net.TcpStream.connect listen_addr
+      Ok s -> Some s
+      Err e ->
+        failures.push "[2B] TcpStream.connect failed: $e"
+        None
+
+    if let Some(mut ws) = ws_opt
+      req = "GET /ws?token=$tok HTTP/1.1\r\nHost: $listen_addr\r\nOrigin: http://$listen_addr\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+      match ws.write_str req
+        Ok _ -> ()
+        Err e ->
+          failures.push "[2B] WS handshake write failed: $e"
+
+      if failures.is_empty
+        pr_hs = poll_fd_in ws.fd 10000
+        if pr_hs <= 0
+          failures.push "[2B] poll_fd_in on WS handshake returned $pr_hs"
+        else
+          mut hs_buf: Array[u8] = [0; 4096]
+          hs_n = match ws.read hs_buf
+            Ok n -> n
+            Err e ->
+              failures.push "[2B] WS handshake read failed: $e"
+              -1
+          if hs_n > 0
+            mut hs_str = ""
+            mut j: i64 = 0
+            while j < hs_n
+              hs_str += str_from_byte (hs_buf[j] as i64)
+              j += 1
+            if not (hs_str.contains "101")
+              failures.push "[2B] expected HTTP 101 Switching Protocols, got: $hs_str"
+            else
+              print "  [2B] WS connected: HTTP 101 Switching Protocols"
+
+      ## Send initial size frame and let first WS surface/frame settle
+      if failures.is_empty
+        f_init = build_ws_text_frame "{\"t\":\"size\",\"w\":120,\"h\":36}"
+        if not (write_bytes_fd ws.fd f_init)
+          failures.push "[2B] failed to write initial WS size frame"
+        else
+          mut init_bytes: i64 = 0
+          mut wi: i64 = 0
+          while wi < 10
+            process.sleep_ms 150
+            init_bytes += drain_fd ws.fd
+            wi += 1
+          print "  [2B] initial WS size frame settled (received ${init_bytes} bytes)"
+          if init_bytes <= 0
+            failures.push "[2B] received 0 WS bytes after initial size frame"
+
+      ## 10 resize frames alternating w=122 / w=120
+      if failures.is_empty
+        s_rsz_0 = sample_proc child_pid
+        if not s_rsz_0.ok
+          failures.push "[2B] pre-resize sample failed: ${s_rsz_0.err}"
+        else
+          print "  [2B] pre-resizes: RssAnon=${s_rsz_0.rss_anon_kb} kB, VmRSS=${s_rsz_0.vm_rss_kb} kB, VmSize=${s_rsz_0.vm_size_kb} kB"
+          mut resize_ok: i64 = 0
+          mut total_rsz_bytes: i64 = 0
+          mut r: i64 = 0
+          while r < 10
+            w_val = if (r % 2) == 0 then 122 else 120
+            f_msg = build_ws_text_frame "{\"t\":\"size\",\"w\":$w_val,\"h\":36}"
+            if not (write_bytes_fd ws.fd f_msg)
+              failures.push "[2B] failed to send resize frame #$r"
+              break
+            mut got_bytes: i64 = 0
+            mut wait_i: i64 = 0
+            while wait_i < 20
+              process.sleep_ms 50
+              got_bytes += drain_fd ws.fd
+              if got_bytes > 0 and wait_i >= 3
+                break
+              wait_i += 1
+            if got_bytes > 0
+              resize_ok += 1
+              total_rsz_bytes += got_bytes
+            else
+              failures.push "[2B] resize #$r (w=$w_val) received 0 WS response bytes within 1000ms"
+            match ch.try_wait
+              Ok opt ->
+                if let Some(es) = opt
+                  failures.push "[2B] turbine serve died during resize #$r (code=${es.raw_code}, signal=${es.raw_signal})"
+                  break
+              Err _ -> ()
+            r += 1
+
+          if failures.is_empty
+            process.sleep_ms 200
+            total_rsz_bytes += drain_fd ws.fd
+            s_rsz_1 = sample_proc child_pid
+            if not s_rsz_1.ok
+              failures.push "[2B] post-resize sample failed: ${s_rsz_1.err}"
+            else
+              d_rsz_anon = s_rsz_1.rss_anon_kb - s_rsz_0.rss_anon_kb
+              print "  [2B] post-10-resizes (ok=$resize_ok/10, bytes=$total_rsz_bytes): RssAnon=${s_rsz_1.rss_anon_kb} kB (delta=${d_rsz_anon} kB), VmRSS=${s_rsz_1.vm_rss_kb} kB, VmSize=${s_rsz_1.vm_size_kb} kB"
+              if resize_ok != 10
+                failures.push "[2B] expected 10/10 resize frame responses, got $resize_ok"
+              if d_rsz_anon > 4096
+                failures.push "[2B] RssAnon grew by ${d_rsz_anon} kB across 10 resizes (limit <= 4096 kB)"
+
+              ## 10s steady active 4 Hz ticking with WS held open
+              s_tick_0 = s_rsz_1
+              print "  [2B] holding active WS open for 10s steady 4 Hz ticking..."
+              mut tick_bytes: i64 = 0
+              mut ti: i64 = 0
+              while ti < 20
+                process.sleep_ms 500
+                tick_bytes += drain_fd ws.fd
+                match ch.try_wait
+                  Ok opt ->
+                    if let Some(es) = opt
+                      failures.push "[2B] turbine serve died during 10s steady ticking (code=${es.raw_code}, signal=${es.raw_signal})"
+                      break
+                  Err _ -> ()
+                ti += 1
+
+              if failures.is_empty
+                s_tick_1 = sample_proc child_pid
+                if not s_tick_1.ok
+                  failures.push "[2B] post-10s-tick sample failed: ${s_tick_1.err}"
+                else
+                  d_tick_anon = s_tick_1.rss_anon_kb - s_tick_0.rss_anon_kb
+                  d_tick_cpu = s_tick_1.cpu_ticks - s_tick_0.cpu_ticks
+                  print "  [2B] post-10s-active-WS (bytes=$tick_bytes): RssAnon=${s_tick_1.rss_anon_kb} kB (delta=${d_tick_anon} kB), VmRSS=${s_tick_1.vm_rss_kb} kB, VmSize=${s_tick_1.vm_size_kb} kB, Threads=${s_tick_1.threads}, cpu_delta=${d_tick_cpu}"
+                  if d_tick_anon > 2048
+                    failures.push "[2B] RssAnon grew by ${d_tick_anon} kB over 10s steady active WS (limit <= 2048 kB)"
+
+      ## =====================================================================
+      ## Scenario 2C (part 1): Session integrity during active WS
+      ## =====================================================================
+      verify_sessions_dir sessions_dir "2C-active-ws" failures
+
+      ws.close
+      process.sleep_ms 500
+
+  ## Check zero crashes before SIGTERM
+  crashes = fs.list_dir crash_dir
+  if not crashes.is_empty
+    failures.push "crash files detected before SIGTERM in $crash_dir: ${crashes.join ", "}"
+  else
+    print "  crash check (pre-SIGTERM): 0 crash files"
+
+  ## Clean SIGTERM shutdown
+  stop_res = stop_child ch
+  print "  shutdown: ${stop_res.1}"
+  if not stop_res.0
+    failures.push "unclean shutdown on SIGTERM: ${stop_res.1}"
+
+  ## Check zero crashes after SIGTERM
+  crashes_after = fs.list_dir crash_dir
+  if not crashes_after.is_empty
+    failures.push "crash files detected after SIGTERM in $crash_dir: ${crashes_after.join ", "}"
+  else
+    print "  crash check (post-SIGTERM): 0 crash files"
+
+  ## =====================================================================
+  ## Scenario 2C (part 2): Session integrity after clean SIGTERM shutdown
+  ## =====================================================================
+  verify_sessions_dir sessions_dir "2C-post-sigterm" failures
+
+  cleanup_dirs xdg_dir crash_dir
+
+  if failures.is_empty
+    print "PASS: test_serve_active — all 2A/2B/2C assertions passed"
+    process.exit 0
+  else
+    print "FAIL: test_serve_active (${failures.length} failure(s)):"
+    for f in failures
+      print "  - $f"
+    process.exit 1

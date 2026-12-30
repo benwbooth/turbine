@@ -24,6 +24,7 @@ pub struct ChatStore
   ## chats never lands after a newer one.
   generation: u64
   newest: Mutex[u64]
+  last_fp: Option[u64]
 
 impl ChatStore
   pub def default -> ChatStore
@@ -35,7 +36,17 @@ impl ChatStore
       checked: None
       generation: 0
       newest: Mutex.new (0)
+      last_fp: None
   pub def default_val -> ChatStore = ChatStore.default
+
+def _cfnv_i64 h:u64 v:i64 -> u64
+  (h ^ (v as u64)) * 0x100000001b3
+
+def _cfnv_str h_in:u64 s:String -> u64
+  mut h = _cfnv_i64 h_in s.length
+  for hb in s.bytes
+    h = (h ^ (hb as u64)) * 0x100000001b3
+  h
 
 ## The store as read: the index, and each chat's log.
 struct Loaded
@@ -132,8 +143,40 @@ def load dir:Path -> Loaded
   Loaded { index: index, logs: logs, gathered: true }
 
 impl Workbench
-  def chat_store_dir self -> Option[Path]
+  def chat_store_dir inout self -> Option[Path]
     Some (((Some ((self.look_path?).parent))?).join "chats")
+
+  def chat_fingerprint inout self -> (u64, bool)
+    mut h: u64 = -3750763034362895579
+    mut any_unsaved = false
+    h = _cfnv_i64 h self.chats.length
+    for i in 0..self.chats.length
+      h = _cfnv_i64 h (self.chats[i].id as i64)
+      h = _cfnv_i64 h self.chats[i].title.length
+      h = _cfnv_i64 h self.chats[i].history.length
+      h = _cfnv_i64 h (if self.chats[i].cli_session.is_some then 1 else 0)
+      if not self.chats[i].saved
+        any_unsaved = true
+    h = _cfnv_i64 h (self.chat_meta.id as i64)
+    h = _cfnv_i64 h (if self.chat_meta.temporary then 1 else 0)
+    h = _cfnv_str h self.chat_meta.title
+    h = _cfnv_i64 h self.chat_history.length
+    if not self.chat_history.is_empty
+      mut li = self.chat_history.length - 1
+      h = _cfnv_i64 h self.chat_history[li].role.length
+      h = _cfnv_i64 h self.chat_history[li].content.length
+    if let Some(cs) = self.chat_cli_session
+      h = _cfnv_str h cs.0
+      h = _cfnv_str h cs.1
+    else
+      h = _cfnv_i64 h -1
+    h = _cfnv_i64 h (if self.agent.is_some then 1 else 0)
+    h = _cfnv_i64 h (if self.cli_agent.is_some then 1 else 0)
+    h = _cfnv_str h self.chat_running_user
+    h = _cfnv_str h self.shell.chat_box.text
+    h = _cfnv_i64 h self.shell.chat_box.cursor
+    h = _cfnv_i64 h self.shell.chat_box.attached.length
+    (h, any_unsaved)
 
   ## Read the chats (once, when the look is set).
   pub def chat_store_load inout self -> ()
@@ -204,15 +247,19 @@ impl Workbench
       while (b.cursor > 0) and (b.cursor < b.text.length) and (((str_byte_at b.text b.cursor) & 192) == 128)
         b.cursor -= 1
       b.attached = v["attached"].as_array.flatten.filter_map attach_from
+      self.shell.chat_box = b
     if let Some(_ifb24) = v["running"].as_object
       mut r = _ifb24
       if current == (Some self.chat_meta.id)
         self.chat_resume_turn (((r.get "user").and_then (fn (_jv:json.Json) = _jv.as_str)) ?? "")
     self.chat_store.last = if (l.gathered) == true then "" else "${self.chat_index_json}"
     if l.gathered
-      for _t in self.chats
-        mut t = _t
-        t.saved = false
+      for i in 0..self.chats.length
+        self.chats[i].saved = false
+      self.chat_store.last_fp = None
+    else
+      mut (fp0, _) = self.chat_fingerprint
+      self.chat_store.last_fp = Some fp0
     _ifv25 = do
       if l.gathered
         None
@@ -221,7 +268,7 @@ impl Workbench
     self.chat_store.written = _ifv25
 
   ## The index as it is now.
-  def chat_index_json self -> json.Json
+  def chat_index_json inout self -> json.Json
     _call26 = self.chats.map fn (t)
       Dict { "id": t.id, "title": t.title, "history": msgs_json t.history, "cli_session": t.cli_session.map (fn (_cp0) = [_cp0.0, _cp0.1]) }
     mut chats: Array[json.Json] = _call26
@@ -238,20 +285,31 @@ impl Workbench
     if _le27.is_none
       return ()
     mut dir = (_le27.unwrap)
+    mut (fp, any_unsaved) = self.chat_fingerprint
+    mut chat_doc_changed = false
+    mut chat_win_idx: Option[i64] = None
+    if not self.chat_meta.temporary
+      for wi in 0..self.windows.length
+        if self.windows[wi].special == (Some "chat")
+          chat_win_idx = Some wi
+          mut ver = (self.chat_meta.id, self.windows[wi].ed.doc.rope.len_chars, self.windows[wi].ed.doc.version)
+          if self.chat_store.written != (Some ver)
+            chat_doc_changed = true
+          break
+    if (not wait) and (self.chat_store.last_fp == (Some fp)) and (not any_unsaved) and (not chat_doc_changed)
+      return ()
     mut index = "${self.chat_index_json}"
     mut writes: Array[(Path, String)] = []
-    if not self.chat_meta.temporary
-      if let Some(_ifb28) = self.windows.find (fn (w) = w.special == (Some "chat"))
-        mut w = _ifb28
-        mut ver = (self.chat_meta.id, w.ed.doc.rope.len_chars, w.ed.doc.version)
-        if self.chat_store.written != (Some ver)
-          self.chat_store.written = Some ver
-          writes.push (dir.join "${self.chat_meta.id}.md", "${w.ed.doc.rope}")
-    for _t in self.chats
-      mut t = _t
-      if not t.saved
-        t.saved = true
-        writes.push (dir.join "${t.id}.md", t.log)
+    if let Some(cwi) = chat_win_idx
+      mut ver = (self.chat_meta.id, self.windows[cwi].ed.doc.rope.len_chars, self.windows[cwi].ed.doc.version)
+      if self.chat_store.written != (Some ver)
+        self.chat_store.written = Some ver
+        writes.push (dir.join "${self.chat_meta.id}.md", "${self.windows[cwi].ed.doc.rope}")
+    for i in 0..self.chats.length
+      if not self.chats[i].saved
+        self.chats[i].saved = true
+        writes.push (dir.join "${self.chats[i].id}.md", self.chats[i].log)
+    self.chat_store.last_fp = Some fp
     if ((index == self.chat_store.last) and writes.is_empty) and (not wait)
       return ()
     if (wait and true)
@@ -308,6 +366,7 @@ impl Workbench
   ## The chat shown changed whole (another chat): its log written again.
   pub def session_chat_changed inout self -> ()
     self.chat_store.written = None
+    self.chat_store.last_fp = None
 
   ## A chat read from the store, shown (its meta, log, conversation).
   pub def chat_show_restored inout self t:ChatThread -> ()

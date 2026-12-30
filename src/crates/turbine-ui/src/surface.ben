@@ -6,7 +6,7 @@ from geom import Rect
 from theme import Color
 from theme import Style
 from theme import vga
-from turbine_text.unicode import grapheme_width
+from turbine_text.unicode import grapheme_width, grapheme_width_slice
 import turbine_text.unicode_segmentation as unicode_segmentation
 
 @derive(Debug, Eq)
@@ -316,6 +316,64 @@ impl Surface
       i += 1
     out
 
+  pub def row_equals self other:Surface y:i32 -> bool
+    if (self.w != other.w) or (self.h != other.h)
+      return false
+    if self.buf_id == other.buf_id
+      return true
+    mut w = trunc_i64 self.w
+    mut a = (trunc_i64 y) * w
+    mut i: i64 = 0
+    while i < w
+      mut idx = a + i
+      mut fg1: i64 = if self.buf_id == 0 then G_C0_FG[idx] else (if self.buf_id == 1 then G_C1_FG[idx] else G_C2_FG[idx])
+      mut fg2: i64 = if other.buf_id == 0 then G_C0_FG[idx] else (if other.buf_id == 1 then G_C1_FG[idx] else G_C2_FG[idx])
+      if fg1 != fg2
+        return false
+      mut bg1: i64 = if self.buf_id == 0 then G_C0_BG[idx] else (if self.buf_id == 1 then G_C1_BG[idx] else G_C2_BG[idx])
+      mut bg2: i64 = if other.buf_id == 0 then G_C0_BG[idx] else (if other.buf_id == 1 then G_C1_BG[idx] else G_C2_BG[idx])
+      if bg1 != bg2
+        return false
+      mut at1: i64 = if self.buf_id == 0 then G_C0_AT[idx] else (if self.buf_id == 1 then G_C1_AT[idx] else G_C2_AT[idx])
+      mut at2: i64 = if other.buf_id == 0 then G_C0_AT[idx] else (if other.buf_id == 1 then G_C1_AT[idx] else G_C2_AT[idx])
+      if at1 != at2
+        return false
+      if (self.text_at idx) != (other.text_at idx)
+        return false
+      i += 1
+    true
+
+  pub def copy_from inout self src:Surface -> ()
+    if (self.w != src.w) or (self.h != src.h)
+      self.resize src.w src.h
+    self.cursor = src.cursor
+    self.cursor_blink = src.cursor_blink
+    if self.buf_id == src.buf_id
+      return ()
+    mut n = trunc_i64 (src.w * src.h)
+    mut i: i64 = 0
+    while i < n
+      mut fg: i64 = if src.buf_id == 0 then G_C0_FG[i] else (if src.buf_id == 1 then G_C1_FG[i] else G_C2_FG[i])
+      mut bg: i64 = if src.buf_id == 0 then G_C0_BG[i] else (if src.buf_id == 1 then G_C1_BG[i] else G_C2_BG[i])
+      mut at: i64 = if src.buf_id == 0 then G_C0_AT[i] else (if src.buf_id == 1 then G_C1_AT[i] else G_C2_AT[i])
+      mut tx = src.text_at i
+      if self.buf_id == 0
+        G_C0_FG[i] = fg
+        G_C0_BG[i] = bg
+        G_C0_AT[i] = at
+        G_C0_TXT[i] = tx
+      elif self.buf_id == 1
+        G_C1_FG[i] = fg
+        G_C1_BG[i] = bg
+        G_C1_AT[i] = at
+        G_C1_TXT[i] = tx
+      else
+        G_C2_FG[i] = fg
+        G_C2_BG[i] = bg
+        G_C2_AT[i] = at
+        G_C2_TXT[i] = tx
+      i += 1
+
   pub def get_cursor self -> Option[(Point, CursorShape)]
     mut s: i32 = -1
     mut cx: i32 = 0
@@ -546,14 +604,21 @@ impl Canvas
   ## characters show as visible symbols, never move the cursor.
   pub def r_print inout self x:i32 y:i32 text:String style:Style -> i32
     mut cx = x
-    for g in text.unicode_segmentation.graphemes true
-      mut w = trunc_i32 (grapheme_width g)
+    n = text.length
+    mut i: i64 = 0
+    while i < n
+      nxt = unicode_segmentation.next_grapheme_end text i
+      b0 = str_byte_at text i
+      mut w: i32 = 1
+      if b0 >= 128 or (nxt - i) >= 3
+        w = trunc_i32 (grapheme_width_slice text i nxt)
       if w == 0
+        i = nxt
         continue
-      mut b0 = if g.is_empty == true then 32 else (str_byte_at g 0)
-      mut shown = if ((b0 < 32) or (b0 == 127)) == true then "·" else g
+      mut shown = if ((b0 < 32) or (b0 == 127)) == true then "·" else text[i:nxt]
       self.put cx y shown w style
       cx += w
+      i = nxt
       if cx >= self.clip.right
         break
     cx

@@ -1,0 +1,517 @@
+## Pure-BenLang regression test for `turbine serve` idle memory, CPU, HTTP health,
+## crash-freeness, and clean session serialization.
+##
+## Build & run:
+##   /home/ben/src/benos/out/ben lang build /home/ben/src/turbine/tests/test_serve_idle.ben -o /tmp/test_serve_idle
+##   BEN_NO_CRASH_UI=1 /tmp/test_serve_idle
+
+import env
+import ffi
+import fs
+import http_client
+import json
+import process
+import string
+
+struct ProcSample
+  ok: bool
+  vm_size_kb: i64
+  vm_rss_kb: i64
+  threads: i64
+  cpu_ticks: i64
+  err: String
+
+def _sext32 v:i64 -> i64
+  u = v & 4294967295
+  if u >= 2147483648
+    return u - 4294967296
+  u
+
+## Polls `fd` for POLLIN up to `timeout_ms`. Returns >0 if readable, 0 on timeout, <0 on error.
+def poll_fd_in fd:i64 timeout_ms:i64 -> i64
+  if fd < 0
+    return -1
+  mut rc: i64 = -1
+  unsafe
+    h = ffi.dlopen ""
+    fn_poll = ffi.dlsym h "poll"
+    if fn_poll != 0
+      pfd = ffi.alloc 8
+      if pfd != 0
+        ffi.write_i32 pfd 0 fd
+        ## POLLIN = 1 (short at offset 4), revents = 0 (short at offset 6)
+        ffi.write_i32 pfd 4 1
+        rc = _sext32 (ffi.call3 fn_poll pfd 1 timeout_ms)
+        ffi.free pfd
+  rc
+
+## Reads a single line from `fd` with a total timeout in ms.
+## Returns (status, line): status 1 = got line/data, 0 = EOF, -1 = timeout/error.
+def read_line_timeout fd:i64 timeout_ms:i64 -> (i64, String)
+  if fd < 0
+    return (-1, "")
+  deadline = (os_monotonic_ms ()) + timeout_ms
+  mut line = ""
+  mut got_any = false
+  unsafe
+    h = ffi.dlopen ""
+    fn_rd = ffi.dlsym h "read"
+    buf = ffi.alloc 8
+    if fn_rd == 0 or buf == 0
+      if buf != 0
+        ffi.free buf
+      return (-1, "")
+    while true
+      rem = deadline - (os_monotonic_ms ())
+      if rem <= 0
+        ffi.free buf
+        if got_any
+          return (1, line)
+        return (-1, line)
+      wait_ms = if rem > 250 then 250 else rem
+      pr = poll_fd_in fd wait_ms
+      if pr < 0
+        ffi.free buf
+        return (-1, line)
+      if pr == 0
+        continue
+      n = ffi.call3 fn_rd fd buf 1
+      if n <= 0
+        ffi.free buf
+        if got_any
+          return (1, line)
+        return (0, "")
+      b = ffi.read_u8 buf 0
+      got_any = true
+      if b == 10
+        ffi.free buf
+        return (1, line)
+      if b != 13
+        line += str_from_byte b
+    ffi.free buf
+  (-1, line)
+
+def parse_first_int s:String -> i64
+  n = s.length
+  mut i: i64 = 0
+  while i < n
+    b = str_byte_at s i
+    if b >= 48 and b <= 57
+      break
+    i += 1
+  if i >= n
+    return -1
+  mut val: i64 = 0
+  while i < n
+    b = str_byte_at s i
+    if b < 48 or b > 57
+      break
+    val = (val * 10) + (b - 48)
+    i += 1
+  val
+
+def parse_status_field text:String key:String -> i64
+  lines = text.split "\n"
+  for ln in lines
+    if ln.starts_with key
+      rest = ln[key.length:ln.length]
+      return parse_first_int rest
+  -1
+
+## Parses `/proc/<pid>/stat` and returns utime + stime (fields 14 + 15).
+def parse_stat_cpu_ticks text:String -> i64
+  ## Find last ')' (byte 41) to safely skip `(comm)` even if it contains spaces/parens.
+  mut last_rp: i64 = -1
+  mut i: i64 = 0
+  while i < text.length
+    if (str_byte_at text i) == 41
+      last_rp = i
+    i += 1
+  if last_rp < 0 or (last_rp + 2) >= text.length
+    return -1
+  tail = text[(last_rp + 1):text.length]
+  mut toks: Array[String] = []
+  mut cur = ""
+  mut j: i64 = 0
+  while j < tail.length
+    b = str_byte_at tail j
+    if b == 32 or b == 9 or b == 10 or b == 13
+      if not cur.is_empty
+        toks.push cur
+        cur = ""
+    else
+      cur += str_from_byte b
+    j += 1
+  if not cur.is_empty
+    toks.push cur
+  ## After ')': toks[0]=field 3 (state), toks[11]=field 14 (utime), toks[12]=field 15 (stime).
+  if toks.length <= 12
+    return -1
+  ut = parse_first_int toks[11]
+  st = parse_first_int toks[12]
+  if ut < 0 or st < 0
+    return -1
+  ut + st
+
+def sample_proc pid:i64 -> ProcSample
+  st_path = "/proc/$pid/status"
+  stat_path = "/proc/$pid/stat"
+  st_res = fs.read_text st_path
+  st_txt = match st_res
+    Ok s -> s
+    Err _ ->
+      return ProcSample { ok: false, vm_size_kb: -1, vm_rss_kb: -1, threads: -1, cpu_ticks: -1, err: "failed to read $st_path" }
+  stat_res = fs.read_text stat_path
+  stat_txt = match stat_res
+    Ok s -> s
+    Err _ ->
+      return ProcSample { ok: false, vm_size_kb: -1, vm_rss_kb: -1, threads: -1, cpu_ticks: -1, err: "failed to read $stat_path" }
+  vms = parse_status_field st_txt "VmSize:"
+  rss = parse_status_field st_txt "VmRSS:"
+  thr = parse_status_field st_txt "Threads:"
+  ticks = parse_stat_cpu_ticks stat_txt
+  if vms < 0 or rss < 0 or thr < 0 or ticks < 0
+    return ProcSample { ok: false, vm_size_kb: vms, vm_rss_kb: rss, threads: thr, cpu_ticks: ticks, err: "failed to parse /proc/$pid metrics" }
+  ProcSample { ok: true, vm_size_kb: vms, vm_rss_kb: rss, threads: thr, cpu_ticks: ticks, err: "" }
+
+def is_valid_session_dirname name:String -> bool
+  if name.is_empty
+    return false
+  mut i: i64 = 0
+  while i < name.length
+    b = str_byte_at name i
+    is_az = (b >= 97 and b <= 122) or (b >= 65 and b <= 90)
+    is_num = b >= 48 and b <= 57
+    is_sep = b == 45 or b == 95 or b == 46
+    if not (is_az or is_num or is_sep)
+      return false
+    i += 1
+  true
+
+def bytes_contain_zero bs:Array[u8] -> bool
+  for b in bs
+    if (b as i64) == 0
+      return true
+  false
+
+def extract_url_from_line line:String -> String
+  marker = "turbine: serving on "
+  idx = str_index_of line marker
+  if idx < 0
+    return ""
+  rest = (line[(idx + marker.length):line.length]).trim
+  ## Stop at first whitespace if any trailing note exists
+  mut end: i64 = 0
+  while end < rest.length
+    b = str_byte_at rest end
+    if b == 32 or b == 9 or b == 10 or b == 13
+      break
+    end += 1
+  rest[0:end]
+
+def stop_child inout ch:process.Child -> (bool, String)
+  if ch.pid <= 0
+    return (true, "no child")
+  pid = ch.pid
+  _ = process.kill_pid pid 15
+  mut waited: i64 = 0
+  while waited < 5000
+    tw = ch.try_wait
+    match tw
+      Ok opt ->
+        match opt
+          Some(es) ->
+            ch.close_pipes
+            sig_num = match es.signal
+              Some(s) -> s as i64
+              None -> -1
+            code_num = match es.code
+              Some(c) -> c as i64
+              None -> -1
+            ## Clean SIGTERM exit: either exit code 0 or terminated cleanly by SIGTERM (15)
+            ok_exit = es.success or code_num == 0 or sig_num == 15
+            return (ok_exit, "exited (success=${es.success}, code=$code_num, signal=$sig_num)")
+          None ->
+            process.sleep_ms 50
+            waited += 50
+      Err(e) ->
+        ch.close_pipes
+        return (false, "try_wait error: $e")
+  _ = process.kill_pid pid 9
+  _ = ch.wait
+  ch.close_pipes
+  (false, "child did not exit within 5000ms after SIGTERM (had to SIGKILL)")
+
+def cleanup_dirs xdg_dir:String crash_dir:String -> ()
+  _ = fs.remove_tree xdg_dir
+  _ = fs.remove_tree crash_dir
+
+def main -> ()
+  my_pid = (process.id ()) as i64
+  xdg_dir = "/tmp/turbine_serve_idle_test_$my_pid"
+  crash_dir = "/tmp/turbine-serve-test-crash"
+  port = 18799
+  listen_addr = "127.0.0.1:$port"
+  turbine_bin = env.get_env_or "TURBINE_SERVE_BIN" "/home/ben/.local/bin/turbine"
+
+  print "=== test_serve_idle: starting (pid=$my_pid, bin=$turbine_bin) ==="
+
+  ## Clean any stale temp/crash dirs before starting
+  _ = fs.remove_tree xdg_dir
+  _ = fs.remove_tree crash_dir
+  _ = fs.mkdir_p "$xdg_dir/turbine"
+  _ = fs.mkdir_p crash_dir
+
+  ## 1. Write real-world look.json pointing project to /home/ben/src with explorer open
+  look_json = "{\"theme\":\"VS Code OLED\",\"layout\":{\"left\":{\"visible\":true,\"size\":38,\"active\":\"explorer\"}},\"project\":\"/home/ben/src\",\"workspace\":null}\n"
+  w_res = fs.write_text "$xdg_dir/turbine/look.json" look_json
+  match w_res
+    Ok _ -> ()
+    Err e ->
+      print "FAIL: could not write look.json: ${e.message}"
+      cleanup_dirs xdg_dir crash_dir
+      process.exit 1
+
+  ## 2. Spawn `turbine serve --listen 127.0.0.1:18799 --no-automation`
+  mut cmd = process.Command.new turbine_bin
+  _ = cmd.args ["serve", "--listen", listen_addr, "--no-automation"]
+  _ = cmd.env "XDG_CONFIG_HOME" xdg_dir
+  _ = cmd.env "XDG_DATA_HOME" "$xdg_dir/data"
+  _ = cmd.env "XDG_STATE_HOME" "$xdg_dir/state"
+  _ = cmd.env "BEN_NO_CRASH_UI" "1"
+  _ = cmd.env "BEN_CRASH_DIR" crash_dir
+  _ = cmd.env_remove "TURBINE_WEB_TOKEN"
+  _ = cmd.stdin 2
+  _ = cmd.stdout 2
+  _ = cmd.stderr 1
+
+  mut ch = match cmd.spawn
+    Ok c -> c
+    Err e ->
+      print "FAIL: failed to spawn $turbine_bin: $e"
+      cleanup_dirs xdg_dir crash_dir
+      process.exit 1
+
+  child_pid = ch.pid
+  print "  spawned turbine serve pid=$child_pid"
+
+  mut failures: Array[String] = []
+  mut serve_url = ""
+  mut stderr_log = ""
+
+  ## 3. Read stderr until `turbine: serving on ...`
+  err_fd = match ch.stderr
+    Some(p) -> p.fd
+    None -> -1
+  if err_fd < 0
+    failures.push "missing stderr pipe on child process"
+  else
+    start_ms = os_monotonic_ms ()
+    while ((os_monotonic_ms ()) - start_ms) < 20000
+      res_ln = read_line_timeout err_fd 5000
+      st_code = res_ln.0
+      ln = res_ln.1
+      if not ln.is_empty
+        stderr_log += "$ln\n"
+      if st_code == 1
+        u = extract_url_from_line ln
+        if not u.is_empty
+          serve_url = u
+          break
+      elif st_code == 0
+        break
+      ## Check if child died early
+      match ch.try_wait
+        Ok opt ->
+          if let Some(es) = opt
+            failures.push "turbine serve exited prematurely during startup (success=${es.success}, code=${es.raw_code}, signal=${es.raw_signal}); stderr:\n$stderr_log"
+            break
+        Err _ -> ()
+
+  if serve_url.is_empty and failures.is_empty
+    failures.push "did not receive 'turbine: serving on ...' within 20s; stderr:\n$stderr_log"
+  elif not serve_url.is_empty
+    print "  server ready: $serve_url"
+    if not (serve_url.contains "?token=")
+      failures.push "expected token URL containing '?token=', got: $serve_url"
+
+  ## Let server settle for ~3s
+  if failures.is_empty
+    print "  settling 3s..."
+    process.sleep_ms 3000
+
+  ## 4. Verify HTTP GET /?token=<tok> returns 200 OK
+  if failures.is_empty
+    resp = http_client.get serve_url [] 10000
+    print "  HTTP GET status=${resp.status} body_len=${resp.body.length} err='${resp.error}'"
+    if resp.status != 200
+      failures.push "HTTP GET $serve_url returned status ${resp.status} (expected 200), err='${resp.error}'"
+    elif resp.body.length < 100
+      failures.push "HTTP GET $serve_url returned unexpectedly small body (${resp.body.length} bytes)"
+    elif not ((resp.body.contains "<html") or (resp.body.contains "<!DOCTYPE") or (resp.body.contains "<!doctype"))
+      failures.push "HTTP GET $serve_url body does not look like HTML web UI"
+
+  ## 5. Wait for initial workspace indexing of /home/ben/src to settle (max 20s),
+  ##    then sample /proc/<pid> at t=0, sleep 15s idle, sample at t=15s.
+  mut s0 = ProcSample { ok: false, vm_size_kb: -1, vm_rss_kb: -1, threads: -1, cpu_ticks: -1, err: "skipped" }
+  mut s1 = ProcSample { ok: false, vm_size_kb: -1, vm_rss_kb: -1, threads: -1, cpu_ticks: -1, err: "skipped" }
+
+  if failures.is_empty
+    mut prev_s = sample_proc child_pid
+    if not prev_s.ok
+      failures.push "initial sample failed: ${prev_s.err}"
+    else
+      mut quiet_secs: i64 = 0
+      mut settle_secs: i64 = 0
+      while settle_secs < 20 and quiet_secs < 2
+        process.sleep_ms 1000
+        settle_secs += 1
+        match ch.try_wait
+          Ok opt ->
+            if let Some(es) = opt
+              failures.push "turbine serve died during startup settle (code=${es.raw_code}, signal=${es.raw_signal})"
+              break
+          Err _ -> ()
+        cur_s = sample_proc child_pid
+        if not cur_s.ok
+          failures.push "sample failed during settle: ${cur_s.err}"
+          break
+        dt = cur_s.cpu_ticks - prev_s.cpu_ticks
+        dr = cur_s.vm_rss_kb - prev_s.vm_rss_kb
+        if dt <= 2 and dr <= 1024
+          quiet_secs += 1
+        else
+          quiet_secs = 0
+        prev_s = cur_s
+      if failures.is_empty
+        if quiet_secs < 2
+          failures.push "turbine serve did not reach idle within 20s after startup (last VmRSS=${prev_s.vm_rss_kb} kB, Threads=${prev_s.threads}, cpu_ticks=${prev_s.cpu_ticks})"
+        else
+          print "  settled to idle after ${settle_secs}s (Threads=${prev_s.threads}, VmRSS=${prev_s.vm_rss_kb} kB)"
+
+  if failures.is_empty
+    s0 = sample_proc child_pid
+    if not s0.ok
+      failures.push "t=0 sample failed: ${s0.err}"
+    else
+      print "  t=0s:  VmSize=${s0.vm_size_kb} kB, VmRSS=${s0.vm_rss_kb} kB, Threads=${s0.threads}, cpu_ticks=${s0.cpu_ticks}"
+      print "  sleeping 15s idle (0 clients)..."
+      process.sleep_ms 15000
+
+      match ch.try_wait
+        Ok opt ->
+          if let Some(es) = opt
+            failures.push "turbine serve died during 15s idle window (code=${es.raw_code}, signal=${es.raw_signal})"
+        Err _ -> ()
+
+      if failures.is_empty
+        s1 = sample_proc child_pid
+        if not s1.ok
+          failures.push "t=15s sample failed: ${s1.err}"
+        else
+          d_vms = s1.vm_size_kb - s0.vm_size_kb
+          d_rss = s1.vm_rss_kb - s0.vm_rss_kb
+          d_cpu = s1.cpu_ticks - s0.cpu_ticks
+          print "  t=15s: VmSize=${s1.vm_size_kb} kB (delta=${d_vms} kB), VmRSS=${s1.vm_rss_kb} kB (delta=${d_rss} kB), Threads=${s1.threads}, cpu_ticks=${s1.cpu_ticks} (delta=${d_cpu} ticks)"
+
+          if d_vms > 16384
+            failures.push "VmSize grew by ${d_vms} kB over 15s idle (limit <= 16384 kB)"
+          if d_rss > 4096
+            failures.push "VmRSS grew by ${d_rss} kB over 15s idle (limit <= 4096 kB)"
+          if d_cpu >= 50
+            failures.push "Idle CPU ticks delta was ${d_cpu} over 15s (limit < 50 ticks)"
+
+  ## 6. Check zero crash files in BEN_CRASH_DIR
+  crashes = fs.list_dir crash_dir
+  if not crashes.is_empty
+    failures.push "crash files detected in $crash_dir: ${crashes.join ", "}"
+  else
+    print "  crash check: 0 crash files in $crash_dir"
+
+  ## 7. Inspect <xdg>/turbine/sessions/ if created
+  sessions_dir = "$xdg_dir/turbine/sessions"
+  if fs.path_exists sessions_dir
+    entries = fs.list_dir sessions_dir
+    print "  sessions dir entries (${entries.length}): ${entries.join ", "}"
+    for ent in entries
+      if not (is_valid_session_dirname ent)
+        failures.push "corrupt/garbage session directory name: '$ent'"
+      sj_path = "$sessions_dir/$ent/session.json"
+      if fs.path_exists sj_path
+        match fs.read_bytes sj_path
+          Ok bs ->
+            if bytes_contain_zero bs
+              failures.push "session.json contains raw NUL byte: $sj_path"
+          Err e ->
+            failures.push "failed to read bytes of $sj_path: $e"
+        match fs.read_text sj_path
+          Ok txt ->
+            if txt.contains "\\u0000"
+              failures.push "session.json contains \\u0000 escape: $sj_path"
+            parsed = json.parse txt
+            if not parsed.is_object
+              failures.push "session.json is not valid JSON object: $sj_path"
+            else
+              proj = parsed.s "project"
+              if proj != "/home/ben/src"
+                failures.push "session.json project mismatch in $sj_path: got '$proj', expected '/home/ben/src'"
+              else
+                print "  verified $sj_path (project='$proj', clean JSON, 0 NULs)"
+          Err e ->
+            failures.push "failed to read text of $sj_path: ${e.message}"
+  else
+    print "  sessions dir not created (ok)"
+
+  ## 8. Send SIGTERM and verify clean exit
+  stop_res = stop_child ch
+  print "  shutdown: ${stop_res.1}"
+  if not stop_res.0
+    failures.push "unclean shutdown on SIGTERM: ${stop_res.1}"
+
+  ## Re-check crashes after shutdown (must not crash on SIGTERM!)
+  crashes_after = fs.list_dir crash_dir
+  if not crashes_after.is_empty
+    failures.push "crash files detected after SIGTERM in $crash_dir: ${crashes_after.join ", "}"
+
+  ## Re-check sessions after shutdown (in case session.json is flushed on exit!)
+  if fs.path_exists sessions_dir
+    entries2 = fs.list_dir sessions_dir
+    print "  post-shutdown sessions dir entries (${entries2.length}): ${entries2.join ", "}"
+    for ent in entries2
+      if not (is_valid_session_dirname ent)
+        failures.push "post-shutdown corrupt/garbage session directory name: '$ent'"
+      sj_path = "$sessions_dir/$ent/session.json"
+      if fs.path_exists sj_path
+        match fs.read_bytes sj_path
+          Ok bs ->
+            if bytes_contain_zero bs
+              failures.push "post-shutdown session.json contains raw NUL byte: $sj_path"
+          Err e ->
+            failures.push "post-shutdown failed to read bytes of $sj_path: $e"
+        match fs.read_text sj_path
+          Ok txt ->
+            if txt.contains "\\u0000"
+              failures.push "post-shutdown session.json contains \\u0000 escape: $sj_path"
+            parsed = json.parse txt
+            if not parsed.is_object
+              failures.push "post-shutdown session.json is not valid JSON object: $sj_path"
+            else
+              proj = parsed.s "project"
+              if proj != "/home/ben/src"
+                failures.push "post-shutdown session.json project mismatch in $sj_path: got '$proj', expected '/home/ben/src'"
+              else
+                print "  post-shutdown verified $sj_path (project='$proj', clean JSON, 0 NULs)"
+          Err e ->
+            failures.push "post-shutdown failed to read text of $sj_path: ${e.message}"
+
+  ## 9. Teardown temporary XDG and crash directories
+  cleanup_dirs xdg_dir crash_dir
+
+  if failures.is_empty
+    print "PASS: test_serve_idle — all assertions passed"
+    process.exit 0
+  else
+    print "FAIL: test_serve_idle (${failures.length} failure(s)):"
+    for f in failures
+      print "  - $f"
+    process.exit 1

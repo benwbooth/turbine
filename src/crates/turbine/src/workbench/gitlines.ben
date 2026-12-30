@@ -126,6 +126,8 @@ pub struct GitLines
   tx: Option[Channel[(Path, Option[String], Array[Option[Blame]])]]
   ## Comparisons done: (file, version, marks, map, hunks).
   cmp: Option[(Channel[Compared], Channel[Compared])]
+  ## Last blame written to front editor: (window_id, path, line, compared_ver, minute_bucket).
+  blame_key: Option[(u32, Path, i64, Option[u64], i64)]
 
 impl GitLines
   pub def default -> GitLines
@@ -135,7 +137,20 @@ impl GitLines
       rx: None
       tx: None
       cmp: None
+      blame_key: None
   pub def default_val -> GitLines = GitLines.default
+
+def blame_eq a:Array[Option[Blame]] b:Array[Option[Blame]] -> bool
+  if a.length != b.length
+    return false
+  for i in 0..a.length
+    if a[i].is_some != b[i].is_some
+      return false
+    if let Some(ba) = a[i]
+      mut bb = b[i].unwrap
+      if (ba.author != bb.author) or (ba.time != bb.time) or (ba.summary != bb.summary)
+        return false
+  true
 
 type Compared = (Path, u64, Array[u8], Array[Option[i64]], Array[Hunk])
 ## `git show HEAD:file` and `git blame --porcelain HEAD -- file`.
@@ -307,21 +322,24 @@ impl Workbench
       mut p = (((_wl50.unwrap).unwrap)).0
       mut head = (((_wl50.unwrap).unwrap)).1
       mut blame = (((_wl50.unwrap).unwrap)).2
-      mut f = (self.gitlines.files.get p) ?? GitFile.default
-      f.head = head
-      f.blame = blame
-      f.compared = None
-      self.gitlines.files.insert p f
+      mut prev = self.gitlines.files.get p
+      mut unchanged = prev.is_some_and (fn (pf) = (pf.head == head) and (blame_eq pf.blame blame))
+      if not unchanged
+        mut f = prev ?? GitFile.default
+        f.head = head
+        f.blame = blame
+        f.compared = None
+        self.gitlines.files.insert p f
+        self.gitlines.blame_key = None
     _le51 = front
     if _le51.is_none
       return ()
     mut i = (_le51.unwrap)
-    mut w = self.windows[i]
-    _le52 = w.ed.doc.path
+    _le52 = self.windows[i].ed.doc.path
     if _le52.is_none
       return ()
     mut path = (_le52.unwrap)
-    mut saved_now = w.was_dirty and (not w.ed.doc.dirty)
+    mut saved_now = self.windows[i].was_dirty and (not self.windows[i].ed.doc.dirty)
     mut stale = ((self.gitlines.asked.get path).is_none_or (fn (t) = ((os_monotonic_ms ()) - t) > (30 * 1000))) or saved_now
     if (stale and true)
       self.gitlines.asked.insert path (os_monotonic_ms ())
@@ -338,16 +356,17 @@ impl Workbench
     mut f = (_le54.unwrap)
     _le55 = f.head
     if _le55.is_none
-      w.ed.git_marks.clear
-      w.ed.blame = None
-      self.windows[i] = w
+      if (not self.windows[i].ed.git_marks.is_empty) or self.windows[i].ed.blame.is_some
+        self.windows[i].ed.git_marks.clear
+        self.windows[i].ed.blame = None
+      self.gitlines.blame_key = None
       return ()
     head_c = (_le55.unwrap)
-    v_c = w.ed.doc.version
+    v_c = self.windows[i].ed.doc.version
     if (f.compared != (Some v_c)) and f.comparing.is_none
       f.comparing = Some v_c
       self.gitlines.files.insert path f
-      text_c = "${w.ed.doc.rope}"
+      text_c = "${self.windows[i].ed.doc.rope}"
       p_c2 = path
       tx_c2 = (self.gitlines.cmp.get_or_insert_with channel).0
       _sp56 = fn ()
@@ -369,13 +388,18 @@ impl Workbench
         gf.hunks = hunks
         self.gitlines.files.insert p gf
       if p == path
-        w.ed.git_marks = marks
+        self.windows[i].ed.git_marks = marks
+        self.gitlines.blame_key = None
     _le59 = self.gitlines.files.get path
     if _le59.is_none
-      self.windows[i] = w
       return ()
     mut f = (_le59.unwrap)
-    mut line = w.ed.cursor_line_col.0
+    mut line = self.windows[i].ed.cursor_line_col.0
+    mut wid = self.windows[i].win.id
+    mut minute_bucket = datetime.now_utc.timestamp_millis / 60000
+    mut bkey = Some (wid, path, line, f.compared, minute_bucket)
+    if (self.gitlines.blame_key == bkey) and self.windows[i].ed.blame.is_some
+      return ()
     _mv63 = do
       _m60 = (f.map.get line).flatten
       match _m60
@@ -390,8 +414,8 @@ impl Workbench
               None -> ""
           _mv62
         None -> "You, not committed yet"
-    w.ed.blame = Some (line, _mv63)
-    self.windows[i] = w
+    self.windows[i].ed.blame = Some (line, _mv63)
+    self.gitlines.blame_key = bkey
 
   ## The tooltip for a change mark in the gutter: what the lines were.
   pub def git_mark_tip self p:Point -> Option[(Rect, String)]

@@ -20,6 +20,65 @@ def _is_combining_or_extend cp:i64 -> bool
 def _is_regional_indicator cp:i64 -> bool
   cp >= 0x1F1E6 and cp <= 0x1F1FF
 
+## Zero-allocation UTF-8 codepoint decoder returning `(codepoint, byte_len)`.
+pub def decode_cp_tuple s:String pos:i64 n:i64 -> (i64, i64)
+  b0 = str_byte_at s pos
+  if b0 < 128
+    return (b0, 1)
+  if b0 >= 192 and b0 < 224 and pos + 1 < n
+    b1 = str_byte_at s (pos + 1)
+    return (((b0 & 31) << 6) | (b1 & 63), 2)
+  if b0 >= 224 and b0 < 240 and pos + 2 < n
+    b1 = str_byte_at s (pos + 1)
+    b2 = str_byte_at s (pos + 2)
+    return (((b0 & 15) << 12) | ((b1 & 63) << 6) | (b2 & 63), 3)
+  if b0 >= 240 and pos + 3 < n
+    b1 = str_byte_at s (pos + 1)
+    b2 = str_byte_at s (pos + 2)
+    b3 = str_byte_at s (pos + 3)
+    return (((b0 & 7) << 18) | ((b1 & 63) << 12) | ((b2 & 63) << 6) | (b3 & 63), 4)
+  (b0, 1)
+
+## Returns the byte offset immediately after the grapheme cluster starting at `start`.
+pub def next_grapheme_end s:String start:i64 -> i64
+  n = s.length
+  if start >= n
+    return n
+  b0 = str_byte_at s start
+  # Fast ASCII path: single-byte non-CR followed by end-of-string or another ASCII byte
+  if b0 < 128 and b0 != 13
+    if start + 1 >= n or (str_byte_at s (start + 1)) < 128
+      return start + 1
+  mut i = start
+  mut (cp0, len0) = decode_cp_tuple s i n
+  i += len0
+  # GB3: CR + LF stay together
+  if cp0 == 13 and i < n
+    if (str_byte_at s i) == 10
+      return i + 1
+  # GB12/13: Regional indicator pairs
+  if _is_regional_indicator cp0 and i < n
+    mut (cp1, len1) = decode_cp_tuple s i n
+    if _is_regional_indicator cp1
+      i += len1
+  # Consume extenders, variation selectors, combining marks, and ZWJ sequences (GB9/GB11)
+  while i < n
+    if (str_byte_at s i) < 128
+      break
+    mut (cpn, lenn) = decode_cp_tuple s i n
+    if _is_combining_or_extend cpn
+      i += lenn
+      continue
+    if cpn == 0x200D
+      # ZWJ: consume ZWJ and the joined codepoint if present
+      i += lenn
+      if i < n
+        mut (_cpj, lenj) = decode_cp_tuple s i n
+        i += lenj
+        continue
+    break
+  i
+
 ## Returns `(byte_offset, grapheme_slice)` pairs for `s`.
 pub def grapheme_indices s:String _extended:bool -> Array[(i64, String)]
   mut out: Array[(i64, String)] = []
@@ -27,36 +86,7 @@ pub def grapheme_indices s:String _extended:bool -> Array[(i64, String)]
   mut i: i64 = 0
   while i < n
     start = i
-    d0 = unicode_width.decode_cp s i
-    cp0 = d0[0]
-    i += d0[1]
-    # GB3: CR + LF stay together
-    if cp0 == 13 and i < n
-      d1 = unicode_width.decode_cp s i
-      if d1[0] == 10
-        i += d1[1]
-        out.push (start, s[start:i])
-        continue
-    # GB12/13: Regional indicator pairs
-    if _is_regional_indicator cp0 and i < n
-      d1 = unicode_width.decode_cp s i
-      if _is_regional_indicator d1[0]
-        i += d1[1]
-    # Consume extenders, variation selectors, combining marks, and ZWJ sequences (GB9/GB11)
-    while i < n
-      dn = unicode_width.decode_cp s i
-      cpn = dn[0]
-      if _is_combining_or_extend cpn
-        i += dn[1]
-        continue
-      if cpn == 0x200D
-        # ZWJ: consume ZWJ and the joined codepoint if present
-        i += dn[1]
-        if i < n
-          dj = unicode_width.decode_cp s i
-          i += dj[1]
-          continue
-      break
+    i = next_grapheme_end s start
     out.push (start, s[start:i])
   out
 
@@ -67,32 +97,7 @@ pub def graphemes s:String _extended:bool -> Array[String]
   mut i: i64 = 0
   while i < n
     start = i
-    d0 = unicode_width.decode_cp s i
-    cp0 = d0[0]
-    i += d0[1]
-    if cp0 == 13 and i < n
-      d1 = unicode_width.decode_cp s i
-      if d1[0] == 10
-        i += d1[1]
-        out.push s[start:i]
-        continue
-    if _is_regional_indicator cp0 and i < n
-      d1 = unicode_width.decode_cp s i
-      if _is_regional_indicator d1[0]
-        i += d1[1]
-    while i < n
-      dn = unicode_width.decode_cp s i
-      cpn = dn[0]
-      if _is_combining_or_extend cpn
-        i += dn[1]
-        continue
-      if cpn == 0x200D
-        i += dn[1]
-        if i < n
-          dj = unicode_width.decode_cp s i
-          i += dj[1]
-          continue
-      break
+    i = next_grapheme_end s start
     out.push s[start:i]
   out
 

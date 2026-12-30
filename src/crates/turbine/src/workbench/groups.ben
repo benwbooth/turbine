@@ -253,8 +253,9 @@ impl Workbench
   ## to do (its windows fit the area as ever).
   pub def layout_groups inout self editors:Rect -> ()
     mut alive: Set[u32] = Set.new
-    for _set_el_226 in ((self.windows.filter (fn (w) = w.dock.is_none)).map (fn (w) = w.win.id))
-      _ = alive.insert _set_el_226
+    for wi in 0..self.windows.length
+      if self.windows[wi].dock.is_none
+        _ = alive.insert self.windows[wi].win.id
     self.groups.of.retain (fn (id, _) = alive.contains id)
     mut leaves: Array[u32] = []
     self.groups.tree.leaves leaves
@@ -298,9 +299,12 @@ impl Workbench
 
   ## A group's windows, oldest first (its tabs' order).
   pub def group_windows self g:u32 -> Array[u32]
-    _call31 = self.windows.filter fn (w)
-      (w.dock.is_none and (not (self.is_tip_window w.win.id))) and ((self.groups.of.get w.win.id).is_none_or (fn (x) = x == g))
-    mut v: Array[u32] = _call31.map (fn (w) = w.win.id)
+    mut v: Array[u32] = []
+    for wi in 0..self.windows.length
+      if self.windows[wi].dock.is_none
+        mut wid = self.windows[wi].win.id
+        if (not (self.is_tip_window wid)) and ((self.groups.of.get wid).is_none_or (fn (x) = x == g))
+          v.push wid
     if self.group_count > 1
       v.retain (fn (id) = (self.groups.of.get id) == (Some g))
     v.sort_by_key (fn (id) = (not (self.pinned.contains id), id))
@@ -308,9 +312,14 @@ impl Workbench
 
   ## A group's editor in front.
   pub def group_front self g:u32 -> Option[u32]
-    _call32 = self.windows.rev.find fn (w)
-      (w.dock.is_none and (not (self.is_tip_window w.win.id))) and ((self.groups.of.get w.win.id).is_none_or (fn (x) = x == g))
-    _call32.map (fn (w) = w.win.id)
+    mut i = self.windows.length - 1
+    while i >= 0
+      if self.windows[i].dock.is_none
+        mut wid = self.windows[i].win.id
+        if (not (self.is_tip_window wid)) and ((self.groups.of.get wid).is_none_or (fn (x) = x == g))
+          return Some wid
+      i -= 1
+    None
 
   ## Split Right (`across`) or Down (after; else Left / Up): the file in
   ## front beside itself in a new group (empty when there's none).

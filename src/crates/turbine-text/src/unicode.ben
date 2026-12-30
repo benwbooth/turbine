@@ -5,38 +5,77 @@ from unicode_bidi import BidiInfo
 from unicode_bidi import Level
 from compat import _ben_utf8_chars, _ben_is_ctrl
 
+def _slice_has_zwj s:String start:i64 end:i64 -> bool
+  mut i = start
+  while i + 2 < end
+    if (str_byte_at s i) == 0xE2 and (str_byte_at s (i + 1)) == 0x80 and (str_byte_at s (i + 2)) == 0x8D
+      return true
+    i += 1
+  false
+
+## Zero-allocation column width of grapheme slice `s[start:end]` (0, 1 or 2).
+pub def grapheme_width_slice s:String start:i64 end:i64 -> i64
+  if start >= end
+    return 0
+  b0 = str_byte_at s start
+  if b0 < 128
+    if (end - start) >= 3 and _slice_has_zwj s start end
+      return 2
+    return 1
+  if (end - start) >= 3 and _slice_has_zwj s start end
+    return 2
+  mut (cp0, _len0) = unicode_segmentation.decode_cp_tuple s start end
+  if cp0 >= 128 and cp0 < 160
+    return 0
+  w = unicode_width.cp_width cp0
+  if w < 2 then w else 2
+
 ## Columns a grapheme cluster takes on a cell grid (0, 1 or 2).
 pub def grapheme_width g:String -> i64
-  if g == "\t"
-    return 1
-  if g.contains "\u{200D}"
-    return 2
-  _ms0 = unicode_width.char_width_opt g
-  match _ms0
-    None ->
-      if (_ben_utf8_chars g).first.is_some_and (fn (c:String) = _ben_is_ctrl c)
-        1
-      else
-        0
-    Some(w) ->
-      if w < 2 then w else 2
+  grapheme_width_slice g 0 g.length
 
 ## Display width of a string.
 pub def str_width s:String -> i64
-  ((s.unicode_segmentation.graphemes true).map grapheme_width).sum
+  n = s.length
+  mut total: i64 = 0
+  mut i: i64 = 0
+  while i < n
+    b0 = str_byte_at s i
+    if b0 < 128 and b0 != 13
+      if i + 1 >= n or (str_byte_at s (i + 1)) < 128
+        total += 1
+        i += 1
+        continue
+    nxt = unicode_segmentation.next_grapheme_end s i
+    total += grapheme_width_slice s i nxt
+    i = nxt
+  total
 
 ## Byte offsets of each grapheme boundary in `s`, including 0 and `s.len()`.
 pub def grapheme_boundaries s:String -> Array[i64]
-  mut v: Array[i64] = (s.unicode_segmentation.grapheme_indices true).map (fn (_cp0) = _cp0.0)
-  v.push s.length
+  mut v: Array[i64] = []
+  n = s.length
+  mut i: i64 = 0
+  while i < n
+    v.push i
+    i = unicode_segmentation.next_grapheme_end s i
+  v.push n
   v
 
 ## True when the text has characters of a right-to-left script.
 pub def has_rtl s:String -> bool
-  (_ben_utf8_chars s).any fn (c:String)
-    d = unicode_width.decode_cp c 0
-    u = d[0]
-    ((((((u >= 0x0590) and (u <= 0x08FF)) or ((u >= 0xFB1D) and (u <= 0xFDFF))) or ((u >= 0xFE70) and (u <= 0xFEFF))) or ((u >= 0x10800) and (u <= 0x10FFF))) or ((u >= 0x1E800) and (u <= 0x1EFFF))) or ((u == 0x200F) or (u == 0x202B) or (u == 0x202E) or (u == 0x2067))
+  n = s.length
+  mut i: i64 = 0
+  while i < n
+    b0 = str_byte_at s i
+    if b0 < 128
+      i += 1
+      continue
+    mut (u, step) = unicode_segmentation.decode_cp_tuple s i n
+    if ((((((u >= 0x0590) and (u <= 0x08FF)) or ((u >= 0xFB1D) and (u <= 0xFDFF))) or ((u >= 0xFE70) and (u <= 0xFEFF))) or ((u >= 0x10800) and (u <= 0x10FFF))) or ((u >= 0x1E800) and (u <= 0x1EFFF))) or ((u == 0x200F) or (u == 0x202B) or (u == 0x202E) or (u == 0x2067))
+      return true
+    i += step
+  false
 
 ## One grapheme placed on screen.
 @derive(Debug, Eq)

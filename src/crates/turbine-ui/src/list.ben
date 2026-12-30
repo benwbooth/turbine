@@ -481,10 +481,11 @@ impl ListView
     mut text_w = r.w - (i32.r_from bar)
     mut dim = Style.new s.panel_frame.fg base.bg
     self.cut.clear
-    mut cut = []
-    for _for57 in (self.rows.enumerate.skip self.scroll).take n
-      mut k = _for57.0
-      mut row = _for57.1
+    mut row_end = self.scroll + n
+    if row_end > self.rows.length
+      row_end = self.rows.length
+    for k in self.scroll..row_end
+      mut row = self.rows[k]
       mut y = r.y + (trunc_i32 (k - self.scroll))
       mut sel = k == self.selected
       _ifv59 = do
@@ -536,7 +537,7 @@ impl ListView
         lc.r_print x y row.glyph stl
         x += (trunc_i32 (str_width row.glyph)) + 1
       mut bw = row.badge.map_or 0 (fn (_cp0) = (trunc_i32 (str_width _cp0.0)) + 1)
-      mut text_w = text_w - bw
+      mut row_text_w = text_w - bw
       _ifl72 = row.badge
       if (_ifl72.is_some)
         mut b = ((_ifl72.unwrap)).0
@@ -549,15 +550,15 @@ impl ListView
             _su74.fg = readable col base.bg
             _su74
         mut bs = _ifv75
-        lc.r_print (r.x + text_w) y b bs
-      _mx76 = ((r.x + text_w) - 1) - x
+        lc.r_print (r.x + row_text_w) y b bs
+      _mx76 = ((r.x + row_text_w) - 1) - x
       _mx77 = 0
       mut avail = if (_mx76 > _mx77) == true then _mx76 else _mx77
       mut name_w = trunc_i32 (str_width row.text)
       mut detail = row.detail
       mut room_d = (avail - name_w) - 2
       if (trunc_i32 (str_width detail)) > room_d
-        cut.push k
+        self.cut.push k
         if room_d >= 6
           while (not detail.is_empty) and ((trunc_i32 (str_width detail)) > (room_d - 1))
             _b0 = str_byte_at detail 0
@@ -582,7 +583,7 @@ impl ListView
       mut room = if (_mx79 > _mx80) == true then _mx79 else _mx80
       mut t = row.text
       if (trunc_i32 (str_width t)) > room
-        cut.push k
+        self.cut.push k
         while true
           mut _sc83 = (not t.is_empty)
           if _sc83
@@ -609,10 +610,14 @@ impl ListView
           mut b = trunc_u32 b
           mut st = stl
           if not lit
-            if let Some(x) = row.syntax.rev.find (fn (_cp0) = (_cp0.0 <= b) and (b < _cp0.1))
-              if let Some(opt_col) = s.syntax.get (trunc_i64 x.2)
-                if let Some(col) = opt_col
-                  st.fg = readable col st.bg
+            mut si = row.syntax.length - 1
+            while si >= 0
+              if (row.syntax[si].0 <= b) and (b < row.syntax[si].1)
+                if let Some(opt_col) = s.syntax.get (trunc_i64 row.syntax[si].2)
+                  if let Some(col) = opt_col
+                    st.fg = readable col st.bg
+                break
+              si -= 1
           if row.marks.any (fn (_cp0) = (_cp0.0 <= b) and (b < _cp0.1))
             _base87 = st.attrs
             mut _su88 = _base87
@@ -622,8 +627,7 @@ impl ListView
           cx += trunc_i32 (str_width ch)
       if dw > 0
         mut ds = if (sel) == true then stl else dim
-        lc.r_print (((r.x + text_w) - 1) - dw) y detail ds
-    self.cut.extend cut
+        lc.r_print (((r.x + row_text_w) - 1) - dw) y detail ds
     if (bar and true)
       frame.with_bar_view r (fn () = draw_vscroll c (r.right - 1) r.y r.h self.scroll n self.rows.length s.scrollbar theme.style.scroll)
     if ((focused and (not self.rows.is_empty)) and (self.selected >= self.scroll)) and (self.selected < (self.scroll + n))
@@ -638,9 +642,12 @@ impl ListView
       n = n.value row.text
     _mx90 = r.h
     _mx91 = 0
-    for _for92 in (self.rows.enumerate.skip self.scroll).take (trunc_i64 (if (_mx90 > _mx91) == true then _mx90 else _mx91))
-      mut k = _for92.0
-      mut row = _for92.1
+    mut node_n = trunc_i64 (if (_mx90 > _mx91) == true then _mx90 else _mx91)
+    mut node_end = self.scroll + node_n
+    if node_end > self.rows.length
+      node_end = self.rows.length
+    for k in self.scroll..node_end
+      mut row = self.rows[k]
       mut ir = Rect.new r.x (r.y + (trunc_i32 (k - self.scroll))) r.w 1
       mut it = (Node.new "$id.$k" "listitem" row.text ir).focused (k == self.selected)
       if not row.detail.is_empty

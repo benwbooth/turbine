@@ -177,12 +177,34 @@ impl Workbench
 
   ## The open editors, by group (a heading each when there are several).
   pub def update_open_editors inout self -> ()
+    mut front = self.editor_index.map (fn (i) = self.windows[i].win.id)
+    mut ofp: u64 = -3750763034362895579
+    ofp = (ofp ^ (self.groups.active as u64)) * 0x100000001b3
+    ofp = (ofp ^ (self.groups.of.length as u64)) * 0x100000001b3
+    ofp = (ofp ^ ((front ?? 0) as u64)) * 0x100000001b3
+    ofp = (ofp ^ (if self.shell.focus == (Focus.View Tab.OpenEditors) then (1 as u64) else (0 as u64))) * 0x100000001b3
+    for hb in self.shell.explorer.root.str.bytes
+      ofp = (ofp ^ (hb as u64)) * 0x100000001b3
+    ofp = (ofp ^ (self.windows.length as u64)) * 0x100000001b3
+    for wi in 0..self.windows.length
+      if self.windows[wi].dock.is_none and self.windows[wi].term.is_none
+        mut wid = self.windows[wi].win.id
+        ofp = (ofp ^ (wid as u64)) * 0x100000001b3
+        ofp = (ofp ^ (if self.windows[wi].ed.doc.dirty then (1 as u64) else (0 as u64))) * 0x100000001b3
+        ofp = (ofp ^ ((self.groups.of.get wid ?? 0) as u64)) * 0x100000001b3
+        for hb in self.windows[wi].win.title.bytes
+          ofp = (ofp ^ (hb as u64)) * 0x100000001b3
+        if let Some(p) = self.windows[wi].ed.doc.path
+          for hb in p.str.bytes
+            ofp = (ofp ^ (hb as u64)) * 0x100000001b3
+    if self.shell.open_editors_fp == (Some ofp)
+      return ()
+    self.shell.open_editors_fp = Some ofp
     mut rows: Array[Row] = []
     mut ids: Array[Option[u32]] = []
     mut groups: Array[u32] = []
     self.groups.tree.leaves groups
     mut several = groups.length > 1
-    mut front = self.editor_index.map (fn (i) = self.windows[i].win.id)
     mut sel = None
     for _for34 in groups.enumerate
       mut n = _for34.0
@@ -212,10 +234,13 @@ impl Workbench
     if rows.is_empty
       rows.push (Row.new "No open editors")
       ids.push None
-    if let Some(_ifb39) = self.shell.dock.sections.find (fn (s) = s.0 == Tab.OpenEditors)
-      mut s = _ifb39
-      _cl40 = rows.length
-      s.2 = trunc_i32 (if (_cl40 < 1) == true then 1 else (if (_cl40 > 10) == true then 10 else _cl40))
+    for si in 0..self.shell.dock.sections.length
+      if self.shell.dock.sections[si].0 == Tab.OpenEditors
+        mut s = self.shell.dock.sections[si]
+        _cl40 = rows.length
+        s.2 = trunc_i32 (if (_cl40 < 1) == true then 1 else (if (_cl40 > 10) == true then 10 else _cl40))
+        self.shell.dock.sections[si] = s
+        break
     mut changed = ((ids != self.shell.open_editor_ids) or (rows.length != self.shell.open_editors.rows.length)) or ((rows.zip self.shell.open_editors.rows).any (fn (_cp0) = ((_cp0.0.text != _cp0.1.text) or (_cp0.0.icon != _cp0.1.icon)) or (_cp0.0.bold != _cp0.1.bold)))
     if (changed and true)
       self.shell.open_editors.set_rows rows

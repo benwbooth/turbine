@@ -489,7 +489,7 @@ impl Explorer
     _ = exp_set.insert root
     mut e = Explorer { root: root, extra: [], names: Dict {}, expanded: exp_set, unsaved: [], closed_roots: Set.new, children: Dict {}, pending: Set.new, tx: tx, rx: rx, meta: Dict {}, sizes: Dict {}, size_tx: size_tx, size_rx: size_rx, list: _blk43, paths: [], refreshed: os_monotonic_ms (), want: None, show_hidden: false, git: Dict {}, git_rx: None, branches: Dict {}, repos_changed: Set.new, repo_info: Dict {}, repos_checked: None }
     e.request root
-    e.read_git
+    e.read_git_ex false
     e.rebuild
     e
 
@@ -502,13 +502,13 @@ impl Explorer
     _ch_sz = make_chan[(Path, (u64, u64))] 0
     size_tx = _ch_sz
     size_rx = _ch_sz
-    mut e = Explorer.new (fn (_p) = Path _p)
-    e.root = root
-    e.expanded = [root]
-    e.children.clear
-    e.pending.clear
-    e.git_rx = None
-    (e.tx, e.rx, e.size_tx, e.size_rx) = (tx, rx, size_tx, size_rx)
+    _blk44 = do
+      mut l = ListView.new
+      l.bar_when_focused = true
+      l
+    mut exp_set: Set[Path] = Set.new
+    _ = exp_set.insert root
+    mut e = Explorer { root: root, extra: [], names: Dict {}, expanded: exp_set, unsaved: [], closed_roots: Set.new, children: Dict {}, pending: Set.new, tx: tx, rx: rx, meta: Dict {}, sizes: Dict {}, size_tx: size_tx, size_rx: size_rx, list: _blk44, paths: [], refreshed: os_monotonic_ms (), want: None, show_hidden: false, git: Dict {}, git_rx: None, branches: Dict {}, repos_changed: Set.new, repo_info: Dict {}, repos_checked: None }
     e.rebuild
     e
 
@@ -698,6 +698,9 @@ impl Explorer
 
   ## Git's status for the project, off the UI thread.
   def read_git inout self -> ()
+    self.read_git_ex true
+
+  def read_git_ex inout self allow_multi_repo:bool -> ()
     if self.git_rx.is_some
       return ()
     _ch_git = make_chan[(Dict[Path, String], Dict[Path, String], Option[Dict[Path, RepoInfo]])] 0
@@ -706,7 +709,8 @@ impl Explorer
     self.git_rx = Some rx
     roots_c = self.roots
     expanded_c = self.expanded
-    check_all = self.repos_checked.is_none_or (fn (t) = ((os_monotonic_ms ()) - t) > (30 * 1000))
+    initial_scan = allow_multi_repo and self.repos_checked.is_none
+    check_all = allow_multi_repo and self.repos_checked.is_none_or (fn (t) = ((os_monotonic_ms ()) - t) > (300 * 1000))
     if (check_all and true)
       self.repos_checked = Some (os_monotonic_ms ())
     _sp155 = fn ()
@@ -751,7 +755,7 @@ impl Explorer
               d = if (nx == x) or nx.str.is_empty then None else Some nx
             out.insert p code
       mut changed: Option[Dict[Path, RepoInfo]] = None
-      if check_all and (not repos_list.is_empty)
+      if check_all and (not repos_list.is_empty) and (initial_scan or (repos_list.length <= 24))
         found: Mutex[Dict[Path, RepoInfo]] = Mutex.new (Dict {})
         next = sync.AtomicUsize.new 0
         repos_c = repos_list
@@ -795,6 +799,7 @@ impl Explorer
   ## shown (files come and go). True when the tree changed.
   pub def poll inout self shown:bool -> bool
     mut changed = false
+    mut got_listing = false
     while true
       _trv156 = self.size_rx.try_recv
       _wl157 = if (_trv156.is_some) == true then Ok (_trv156.unwrap) else Err "empty"
@@ -814,6 +819,7 @@ impl Explorer
       mut metas = ((_wl159.unwrap)).2
       self.pending.remove dir
       self.meta.extend metas
+      got_listing = true
       if (self.children.get dir) != (Some v)
         self.children.insert dir v
         changed = true
@@ -846,6 +852,11 @@ impl Explorer
       self.read_git
     if (changed and true)
       self.rebuild
+    if got_listing and (self.meta.length > self.paths.length)
+      mut live: Set[Path] = Set.new
+      for i in 0..self.paths.length
+        _ = live.insert self.paths[i].0
+      self.meta.retain (fn (k, _) = live.contains k)
     changed
 
   def rebuild inout self -> ()
@@ -998,6 +1009,7 @@ impl Explorer
   ## Read every open folder again (after files changed).
   pub def refresh_all inout self -> ()
     self.refreshed = os_monotonic_ms ()
+    self.repos_checked = None
     for d in self.expanded
       self.request d
     self.read_git
@@ -1052,6 +1064,7 @@ impl Explorer
     self.expanded.insert dir
     self.request dir
     self.git_rx = None
+    self.repos_checked = None
     self.read_git
     self.rebuild
 
@@ -1772,6 +1785,7 @@ pub struct Repo
   error: Option[String]
   busy: bool
   refreshed: Option[i64]
+  last_raw: Option[String]
 
 impl Repo
   pub def default -> Repo
@@ -1788,11 +1802,12 @@ impl Repo
       error: None
       busy: false
       refreshed: None
+      last_raw: None
   pub def default_val -> Repo = Repo.default
 
 impl Repo
   def new folder:Path -> Repo
-    Repo { folder: folder, top: None, branch: "", upstream: None, ahead: 0, behind: 0, conflicts: [], staged: [], changes: [], error: None, busy: false, refreshed: None }
+    Repo { folder: folder, top: None, branch: "", upstream: None, ahead: 0, behind: 0, conflicts: [], staged: [], changes: [], error: None, busy: false, refreshed: None, last_raw: None }
 
   ## Where git runs for it.
   pub def root self -> Path
@@ -1899,6 +1914,7 @@ pub struct Scm
   done: Option[String]
   tx: Channel[ScmMsg]
   rx: Channel[ScmMsg]
+  was_shown: bool
 
 enum ScmMsg
   ## (folder, its top, git status)
@@ -1923,7 +1939,7 @@ impl Scm
     _ch_scm = make_chan[ScmMsg] 0
     tx = _ch_scm
     rx = _ch_scm
-    Scm { message: LineInput.default_val, list: ListView.new, repos: [], entries: [], codes: [], row_repo: [], in_field: false, status: "", done: None, tx: tx, rx: rx }
+    Scm { message: LineInput.default_val, list: ListView.new, repos: [], entries: [], codes: [], row_repo: [], in_field: false, status: "", done: None, tx: tx, rx: rx, was_shown: false }
 
   pub def default_val -> Scm = Scm.default
 
@@ -1931,8 +1947,14 @@ impl Scm
   ## The workspace's folders (the project's first): their repositories,
   ## keeping what's known of those already shown.
   pub def set_folders inout self folders:Array[Path] -> ()
-    if (self.repos.length == folders.length) and ((self.repos.zip folders).all (fn (_cp0) = _cp0.0.folder == _cp0.1))
-      return ()
+    if self.repos.length == folders.length
+      mut same = true
+      for i in 0..folders.length
+        if self.repos[i].folder != folders[i]
+          same = false
+          break
+      if same
+        return ()
     mut active = self.active.map (fn (r) = r.folder)
     mut old: Array[Repo] = self.repos
     _call298 = folders.map fn (f:Path)
@@ -2134,22 +2156,31 @@ impl Scm
           repo.busy = false
           if top.is_some
             repo.top = top
+          mut raw_changed = false
           match r
             Ok(out) ->
               mut out = out
-              repo.read_status out
+              if (repo.last_raw != (Some out)) or repo.error.is_some
+                repo.last_raw = Some out
+                repo.read_status out
+                raw_changed = true
             Err(e) ->
               mut e = e
-              repo = Repo { folder: repo.folder, top: None, branch: "", upstream: None, ahead: 0, behind: 0, conflicts: [], staged: [], changes: [], error: None, busy: false, refreshed: repo.refreshed }
-              repo.error = Some (if (e.contains "not a git repository") == true then "Not a git repository" else e)
+              mut err_msg = Some (if (e.contains "not a git repository") == true then "Not a git repository" else e)
+              if (repo.error != err_msg) or repo.last_raw.is_some
+                repo = Repo { folder: repo.folder, top: None, branch: "", upstream: None, ahead: 0, behind: 0, conflicts: [], staged: [], changes: [], error: err_msg, busy: false, refreshed: repo.refreshed, last_raw: None }
+                raw_changed = true
           self.repos[r_idx] = repo
-          self.rebuild
-      changed = true
-    mut every = (if (shown) == true then 4 else 20) * 1000
-    for k in 0..self.repos.length
-      mut r = self.repos[k]
-      if (not r.busy) and (r.refreshed.is_none_or (fn (t) = ((os_monotonic_ms ()) - t) > every))
-        self.refresh k
+          if raw_changed
+            self.rebuild
+            changed = true
+    mut became_shown = shown and (not self.was_shown)
+    self.was_shown = shown
+    if shown
+      mut every = 4 * 1000
+      for k in 0..self.repos.length
+        if (not self.repos[k].busy) and (became_shown or self.repos[k].refreshed.is_none_or (fn (t) = ((os_monotonic_ms ()) - t) > every))
+          self.refresh k
     changed
 
   ## The rows from every repository's lists (the selection kept on its file).

@@ -504,37 +504,56 @@ def socket stream:TcpStream id:u64 tx:Channel[In] -> Result[(), String]
 def run inout wb:Workbench rx:Channel[In] inout pages:Dict[u64, (Channel[String], bool)] inout size:(i32, i32) -> Result[bool, String]
   wb.event (Event.Resize size.0 size.1)
   mut surf = Surface.new size.0 size.1
-  mut shown: Option[Surface] = None
+  mut prev = Surface.new size.0 size.1
+  mut has_shown = false
   mut title = ""
   mut next: Option[i64] = None
+  mut idle_flushed = false
   while true
-    _mn56 = (next.map (fn (t) = if (t > (os_monotonic_ms ())) == true then (t - (os_monotonic_ms ())) else 0)) ?? 250
-    _mn57 = 250
-    mut wait = if (_mn56 < _mn57) == true then _mn56 else _mn57
-    if pages.is_empty and (wait < 250)
-      wait = 250
     mut ins: Array[In] = []
-    _rto58 = rx.recv_timeout wait
-    _m59 = if (_rto58.is_some) == true then Ok (_rto58.unwrap) else Err "timeout"
-    mut _mf60 = false
-    if not _mf60
-      if (_m59.is_ok)
-        mut i = (_m59.unwrap)
-        _mf60 = true
-        ins.push i
-    if not _mf60
-      match _m59
-        Err(_vp61) ->
-          if (_vp61 == "timeout")
-            _mf60 = true
-            ()
-        _ -> ()
-    if not _mf60
-      match _m59
-        Err(_) ->
+    if pages.is_empty and (not wb.has_background_work)
+      if not idle_flushed
+        wb.save_session false
+        wb.chat_store_save false
+        idle_flushed = true
+      has_shown = false
+      _rcv_idle = rx.recv
+      if _rcv_idle.is_none
+        surf.release
+        prev.release
+        return Ok false
+      ins.push (_rcv_idle.unwrap)
+      idle_flushed = false
+    else
+      idle_flushed = false
+      _mn56 = (next.map (fn (t) = if (t > (os_monotonic_ms ())) == true then (t - (os_monotonic_ms ())) else 0)) ?? 250
+      _mn57 = 250
+      mut wait = if (_mn56 < _mn57) == true then _mn56 else _mn57
+      if pages.is_empty and (wait < 250)
+        wait = 250
+      _rto58 = rx.recv_timeout wait
+      _m59 = if (_rto58.is_some) == true then Ok (_rto58.unwrap) else Err "timeout"
+      mut _mf60 = false
+      if not _mf60
+        if (_m59.is_ok)
+          mut i = (_m59.unwrap)
           _mf60 = true
-          return Ok false
-        _ -> ()
+          ins.push i
+      if not _mf60
+        match _m59
+          Err(_vp61) ->
+            if (_vp61 == "timeout")
+              _mf60 = true
+              ()
+          _ -> ()
+      if not _mf60
+        match _m59
+          Err(_) ->
+            _mf60 = true
+            surf.release
+            prev.release
+            return Ok false
+          _ -> ()
     ins.extend rx.try_drain
     for i in ins
       mut _mf62 = false
@@ -562,8 +581,8 @@ def run inout wb:Workbench rx:Channel[In] inout pages:Dict[u64, (Channel[String]
                 if (w, h) != size
                   size = (w, h)
                   wb.event (Event.Resize w h)
-                  surf = Surface.new w h
-                  shown = None
+                  surf.resize w h
+                  has_shown = false
               _ -> ()
           _ -> ()
       if not _mf62
@@ -579,7 +598,12 @@ def run inout wb:Workbench rx:Channel[In] inout pages:Dict[u64, (Channel[String]
         mut tx = _for65.0
         _ts66: json.Json = Dict { "t": "restart" }
         tx.send (json.stringify _ts66)
+      surf.release
+      prev.release
       return Ok true
+    if pages.is_empty
+      has_shown = false
+      continue
     if let Some(_ifb67) = wb.take_clipboard
       mut c = _ifb67
       for _for68 in pages.values
@@ -599,18 +623,15 @@ def run inout wb:Workbench rx:Channel[In] inout pages:Dict[u64, (Channel[String]
         mut tx = _for71.0
         _ts72: json.Json = Dict { "t": "title", "s": title }
         tx.send (json.stringify _ts72)
-    if pages.is_empty
-      shown = None
-      continue
     surf.cursor = None
     wb.render surf
-    _call75 = (0..(surf.h)).filter fn (y)
-      _ca74 = do
-        mut y: i32 = trunc_i32 y
-        shown.is_none_or (fn (s:Surface) = ((s.w != surf.w) or (s.h != surf.h)) or ((row s y) != (row surf y)))
-      _ca74
-    mut rows: Array[i32] = _call75
-    mut cursor_moved = shown.is_none_or (fn (s:Surface) = (s.cursor != surf.cursor) or (s.cursor_blink != surf.cursor_blink))
+    mut rows: Array[i32] = []
+    mut dims_changed = (not has_shown) or (prev.w != surf.w) or (prev.h != surf.h)
+    for y in 0..surf.h
+      mut yi = trunc_i32 y
+      if dims_changed or (not (prev.row_equals surf yi))
+        rows.push yi
+    mut cursor_moved = (not has_shown) or (prev.cursor != surf.cursor) or (prev.cursor_blink != surf.cursor_blink)
     mut any_new = pages.values.any (fn (_cp0) = _cp0.1)
     if (rows.is_empty and (not cursor_moved)) and (not any_new)
       continue
@@ -631,7 +652,8 @@ def run inout wb:Workbench rx:Channel[In] inout pages:Dict[u64, (Channel[String]
         tx.send m
       if fresh
         pages[k] = (tx, false)
-    shown = Some surf
+    prev.copy_from surf
+    has_shown = true
   ()
 
 def row s:Surface y:i32 -> Array[surface.Cell]
@@ -640,12 +662,18 @@ def row s:Surface y:i32 -> Array[surface.Cell]
 def rgb c:theme.Color -> u32
   (((trunc_u32 c.0) << 16) | ((trunc_u32 c.1) << 8)) | (trunc_u32 c.2)
 
-## Rows of the screen as runs of cells in one style.
+## Rows of the screen as runs of cells in one style (single-pass JSON serializer).
 def frame s:Surface rows:Array[i32] full:bool dots:u8 -> String
-  mut out = []
-  for y in rows
-    mut runs: Array[json.Json] = []
+  mut parts: Array[String] = []
+  mut full_s = if full then "true" else "false"
+  parts.push "{\"t\":\"frame\",\"w\":${s.w},\"h\":${s.h},\"full\":$full_s,\"rows\":["
+  for ri in 0..rows.length
+    mut y = rows[ri]
+    if ri > 0
+      parts.push ","
+    parts.push "{\"y\":$y,\"runs\":["
     mut has_cur = false
+    mut first_run = true
     mut cur_x0: i32 = 0
     mut cur_fg: u32 = 0
     mut cur_bg: u32 = 0
@@ -663,32 +691,40 @@ def frame s:Surface rows:Array[i32] full:bool dots:u8 -> String
       mut f = ((((trunc_u8 a.bold) | ((trunc_u8 a.italic) << 1)) | ((trunc_u8 a.underline) << 2)) | ((trunc_u8 a.reverse) << 3)) | ((trunc_u8 wide) << 4)
       mut key = (rgb c.style.fg, rgb c.style.bg, f)
       if has_cur and (cur_fg == key.0) and (cur_bg == key.1) and (cur_ff == key.2)
-        cur_texts.push c.text
+        cur_texts.push (json.quote c.text)
       else
         if has_cur
-          runs.push (Dict { "x": cur_x0, "fg": cur_fg, "bg": cur_bg, "f": cur_ff, "s": cur_texts })
+          if not first_run
+            parts.push ","
+          first_run = false
+          mut tjoined = cur_texts.join ","
+          parts.push "{\"x\":$cur_x0,\"fg\":$cur_fg,\"bg\":$cur_bg,\"f\":$cur_ff,\"s\":[$tjoined]}"
         has_cur = true
         cur_x0 = trunc_i32 x
         cur_fg = key.0
         cur_bg = key.1
         cur_ff = key.2
-        cur_texts = [c.text]
+        cur_texts = [json.quote c.text]
     if has_cur
-      runs.push (Dict { "x": cur_x0, "fg": cur_fg, "bg": cur_bg, "f": cur_ff, "s": cur_texts })
-    out.push (Dict { "y": y, "runs": runs })
-  _call83 = s.cursor.map fn (_cp0)
+      if not first_run
+        parts.push ","
+      mut tjoined = cur_texts.join ","
+      parts.push "{\"x\":$cur_x0,\"fg\":$cur_fg,\"bg\":$cur_bg,\"f\":$cur_ff,\"s\":[$tjoined]}"
+    parts.push "]}"
+  parts.push "],\"cursor\":"
+  if let Some(_cp0) = s.cursor
     mut p = _cp0.0
     mut shape = _cp0.1
-    _mv82 = do
-      match shape
-        turbine_ui.CursorShape.Underline -> 0
-        turbine_ui.CursorShape.Block -> 1
-        turbine_ui.CursorShape.Bar -> 2
-    mut n = _mv82
-    [p.x, p.y, n, s.cursor_blink]
-  mut cursor = _call83
-  _ts84 = Dict { "t": "frame", "w": s.w, "h": s.h, "full": full, "rows": out, "cursor": cursor, "dots": dots }
-  "$_ts84"
+    mut n: i64 = match shape
+      turbine_ui.CursorShape.Underline -> 0
+      turbine_ui.CursorShape.Block -> 1
+      turbine_ui.CursorShape.Bar -> 2
+    mut blink_s = if s.cursor_blink then "true" else "false"
+    parts.push "[${p.x},${p.y},$n,$blink_s]"
+  else
+    parts.push "null"
+  parts.push ",\"dots\":$dots}"
+  parts.join ""
 
 def mods m:u8 -> Mods
   Mods { shift: (m & 1) != 0, ctrl: (m & 2) != 0, alt: (m & 4) != 0, meta: (m & 8) != 0 }

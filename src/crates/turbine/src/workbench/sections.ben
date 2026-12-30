@@ -12,7 +12,7 @@ from turbine_ui.list import ListOut
 from turbine_ui.list import Row
 from dock import Dock
 from turbine_ui.event import Event, Key, KeyEvent, ModKey, Mods, MouseEvent
-from turbine_text.compat import _ben_arr_take_str, _ben_utf8_chars
+from turbine_text.compat import _ben_arr_take_str, _ben_utf8_chars, _ben_utf8_take
 
 @derive(Default)
 pub struct Timeline
@@ -49,13 +49,12 @@ impl Workbench
   ## Open a section and give it the keys (View > Outline, Timeline).
   pub def show_section inout self t:Tab -> ()
     self.show_tab Tab.Explorer
-    _call1 = self.shell.dock.sections.find fn (_cp0)
-      mut x = _cp0.0
-      x == t
-    _ifl2 = _call1
-    if (_ifl2.is_some)
-      mut s = (_ifl2.unwrap)
-      s.1 = true
+    for si in 0..self.shell.dock.sections.length
+      if self.shell.dock.sections[si].0 == t
+        mut s = self.shell.dock.sections[si]
+        s.1 = true
+        self.shell.dock.sections[si] = s
+        break
     self.shell.focus = Focus.View t
 
   ## Keep the Timeline on the front file (git log, off the UI thread).
@@ -68,41 +67,39 @@ impl Workbench
         mut path = ((_ifl5.unwrap)).0
         mut root = ((_ifl5.unwrap)).1
         mut entries = ((_ifl5.unwrap)).2
-        mut tl = self.shell.timeline
-        tl.rx = None
-        if tl.path == (Some path)
-          tl.root = root
-          tl.hashes = entries.map (fn (e) = e.0)
+        self.shell.timeline.rx = None
+        if self.shell.timeline.path == (Some path)
+          self.shell.timeline.root = root
+          self.shell.timeline.hashes = entries.map (fn (e) = e.0)
           _ifv6 = do
             if entries.is_empty
               [(Row.new "No history in git").fg turbine_ui.theme.vga.DARK_GRAY]
             else
               entries.map (fn (_cp0) = ((Row.new _cp0.3).icon "•").detail "${_cp0.2}, ${_cp0.1}")
           mut rows: Array[Row] = _ifv6
-          tl.list.set_rows rows
+          self.shell.timeline.list.set_rows rows
     if not (self.section_shown Tab.Timeline)
       return ()
     mut path = self.editor_index.and_then (fn (i) = self.windows[i].ed.doc.path)
-    mut tl = self.shell.timeline
-    mut stale = tl.asked.is_none_or (fn (t) = ((os_monotonic_ms ()) - t) > (10 * 1000))
-    if (path == tl.path) and (not stale)
+    mut stale = self.shell.timeline.asked.is_none_or (fn (t) = ((os_monotonic_ms ()) - t) > (10 * 1000))
+    if (path == self.shell.timeline.path) and (not stale)
       return ()
-    if tl.rx.is_some
+    if self.shell.timeline.rx.is_some
       return ()
-    if path != tl.path
-      tl.hashes.clear
-      tl.list.set_rows []
-    tl.path = path
-    tl.asked = Some (os_monotonic_ms ())
+    if path != self.shell.timeline.path
+      self.shell.timeline.hashes.clear
+      self.shell.timeline.list.set_rows []
+    self.shell.timeline.path = path
+    self.shell.timeline.asked = Some (os_monotonic_ms ())
     _le7 = path
     if _le7.is_none
-      tl.list.set_rows [(Row.new "No file").fg turbine_ui.theme.vga.DARK_GRAY]
+      self.shell.timeline.list.set_rows [(Row.new "No file").fg turbine_ui.theme.vga.DARK_GRAY]
       return ()
     mut path = (_le7.unwrap)
-    _ch_tl = make_chan[(Path, String, Array[(String, String, String, String)])] 0
+    _ch_tl = make_chan[(Path, Path, Array[(String, String, String, String)])] 0
     tx_c = _ch_tl
     rx = _ch_tl
-    tl.rx = Some rx
+    self.shell.timeline.rx = Some rx
     path_c = path
     _sp10 = fn ()
       mut dir = ((Some (path_c.parent)).map Path.to_path_buf) ?? (Path ".")
@@ -116,7 +113,7 @@ impl Workbench
             mut f: Array[String] = l.split "\x1f"
             if f.length == 4
               out.push (f[0], f[1], f[2], f[3])
-      _ = tx_c.send (path_c, top.map (fn (p) = p.to_string) ?? "", out)
+      _ = tx_c.send (path_c, top ?? (Path ""), out)
       ()
     spawn _sp10
 
@@ -314,7 +311,7 @@ impl Workbench
       mut st = _ifv44
       _mx45 = h.w - 3
       _mx46 = 0
-      mut title: String = (_ben_arr_take_str (_ben_utf8_chars " ▾ $name ") ((trunc_i64 (if (_mx45 > _mx46) == true then _mx45 else _mx46)) as i64)).string.join ""
+      mut title: String = _ben_utf8_take " ▾ $name " (trunc_i64 (if (_mx45 > _mx46) == true then _mx45 else _mx46))
       c.r_print (h.x + 1) h.y title st
 
 

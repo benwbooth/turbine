@@ -112,28 +112,25 @@ impl EditorView
   ## A character's colour from the syntax (the language server's, then
   ## tree-sitter's), on `base`.
   pub def syntax_style self li:i64 offset:i64 base:theme.Style theme:Theme -> theme.Style
-    _ifv17 = do
-      if self.semantic_version == self.doc.version
-        _ca16 = do
-          mut spans: Option[Array[(u32, u32, u8)]] = self.semantic.get li
-          _call15 = spans.and_then fn (spans:Array[(u32, u32, u8)])
-            spans.rev.find (fn (_cp0) = ((trunc_i64 _cp0.0) <= offset) and (offset < (trunc_i64 _cp0.1)))
-          _call15.map (fn (_cp0) = trunc_i64 _cp0.2)
-        _ca16
-      else
-        None
-    mut semantic = _ifv17
+    mut kind_opt: Option[i64] = None
+    if self.semantic_version == self.doc.version
+      if let Some(spans) = self.semantic.get li
+        mut si = spans.length - 1
+        while si >= 0
+          if ((trunc_i64 spans[si].0) <= offset) and (offset < (trunc_i64 spans[si].1))
+            kind_opt = Some (trunc_i64 spans[si].2)
+            break
+          si -= 1
+    if kind_opt.is_none
+      if let Some(spans) = self.highlights.get li
+        mut si = spans.length - 1
+        while si >= 0
+          if ((trunc_i64 spans[si].0) <= offset) and (offset < (trunc_i64 spans[si].1))
+            kind_opt = Some (trunc_i64 spans[si].2)
+            break
+          si -= 1
     mut st: theme.Style = base
-    _call20 = semantic.or_else fn ()
-      _ca19 = do
-        mut spans: Option[Array[(u32, u32, u8)]] = self.highlights.get li
-        _call18 = spans.and_then fn (spans:Array[(u32, u32, u8)])
-          spans.rev.find (fn (_cp0) = ((trunc_i64 _cp0.0) <= offset) and (offset < (trunc_i64 _cp0.1)))
-        _call18.map (fn (_cp0) = trunc_i64 _cp0.2)
-      _ca19
-    _ifl21 = _call20
-    if (_ifl21.is_some)
-      mut k = (_ifl21.unwrap)
+    if let Some(k) = kind_opt
       _ifl22 = theme.scheme.syntax.get k
       if ((_ifl22.is_some) and ((_ifl22.unwrap).is_some))
         mut c = ((_ifl22.unwrap).unwrap)

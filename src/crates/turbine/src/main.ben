@@ -257,29 +257,36 @@ def make_workbench args:Args first:bool -> (Workbench, Option[Path])
     wb.driver_mut.cps = s
   elif args.headless
     wb.driver_mut.cps = 0.0
-  _ch39 = make_chan[Request] 0
-  mut (tx, rx) = (_ch39, _ch39)
-  wb.set_requests rx
   mut socket_path = None
   mut explicit = args.automation.is_some
-  if (not args.no_automation) and (explicit or (not args.headless))
-    _m40 = server.listen args.automation.flatten tx
-    match _m40
-      Ok(p) ->
-        mut p = p
-        if (explicit and true)
-          eprint "turbine: automation socket ${p.display}"
-        wb.set_socket_path p
-        socket_path = Some p
-      Err(e) ->
-        mut e = e
-        eprint "turbine: automation socket failed: $e"
-  if (first and true)
-    if let Some(_ifb41) = args.script
-      mut script = _ifb41
-      server.run_script script tx
-    if args.demo
-      wb.run_command "agent.demo"
+  mut want_listen = (not args.no_automation) and (explicit or (not args.headless))
+  mut want_script = first and args.script.is_some
+  if want_listen or want_script
+    _ch39 = make_chan[Request] 0
+    mut (tx, rx) = (_ch39, _ch39)
+    mut attach_rx = false
+    if want_listen
+      _m40 = server.listen args.automation.flatten tx
+      match _m40
+        Ok(p) ->
+          mut p = p
+          if (explicit and true)
+            eprint "turbine: automation socket ${p.display}"
+          wb.set_socket_path p
+          socket_path = Some p
+          attach_rx = true
+        Err(e) ->
+          mut e = e
+          eprint "turbine: automation socket failed: $e"
+    if (first and true)
+      if let Some(_ifb41) = args.script
+        mut script = _ifb41
+        server.run_script script tx
+        attach_rx = true
+    if attach_rx
+      wb.set_requests rx
+  if (first and true) and args.demo
+    wb.run_command "agent.demo"
   if (not args.headless) or (env.var "TURBINE_AI").is_ok
     wb.start_ai
   (wb, socket_path)

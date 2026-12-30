@@ -20,7 +20,12 @@ pub def note r:Rect full:String -> ()
 ## The whole text drawn shortened at `p` (the last drawn there wins).
 pub def at p:Point -> Option[(Rect, String)]
   _wcb2 = fn (c:Array[(Rect, String)])
-    c.rev.find (fn (_cp0) = _cp0.0.contains p)
+    mut i = c.length - 1
+    while i >= 0
+      if c[i].0.contains p
+        return Some c[i]
+      i -= 1
+    None
   _wcb2 CUTS
 
 ## `text` fitted to `w` columns: cut at its end with "…" (noted at `x, y`
@@ -28,14 +33,26 @@ pub def at p:Point -> Option[(Rect, String)]
 pub def fit_end text:String w:i32 x:i32 y:i32 -> String
   if (trunc_i32 (str_width text)) <= w
     return text
-  mut t = ""
-  for ch in _ben_utf8_chars text
-    mut n = t
-    n += ch
-    if ((trunc_i32 (str_width n)) + 1) > w
+  mut end_b: i64 = 0
+  mut n = text.length
+  mut bi: i64 = 0
+  while bi < n
+    b = str_byte_at text bi
+    mut step: i64 = 1
+    if (b & 248) == 240
+      step = 4
+    elif (b & 240) == 224
+      step = 3
+    elif (b & 224) == 192
+      step = 2
+    mut next_b = bi + step
+    if next_b > n
+      next_b = n
+    if ((trunc_i32 (str_width text[0:next_b])) + 1) > w
       break
-    t = n
-  t += "…"
+    end_b = next_b
+    bi = next_b
+  mut t = text[0:end_b] + "…"
   _mx3 = 1
   note (Rect.new x y (if (w > _mx3) == true then w else _mx3) 1) text
   t

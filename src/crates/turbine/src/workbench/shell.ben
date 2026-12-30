@@ -27,7 +27,7 @@ from debug_panel import DbgRow
 from debug_panel import var_rows
 from docview import Mode
 from turbine_ui.event import Event, Key, KeyEvent, ModKey, Mods, MouseEvent
-from turbine_text.compat import _ben_arr_take_str, _ben_trim_end_matches, _ben_trim_start_chars, _ben_trim_start_matches, _ben_utf8_chars
+from turbine_text.compat import _ben_arr_take_str, _ben_trim_end_matches, _ben_trim_start_chars, _ben_trim_start_matches, _ben_utf8_chars, _ben_utf8_len, _ben_utf8_take
 
 ## Where typing goes, besides dialogs and menus.
 @derive(Debug, Eq)
@@ -132,6 +132,10 @@ pub struct Shell
   sticky_scroll: bool
   ## Editors number their lines (None: as the control style says).
   line_numbers: Option[bool]
+  ## Cached fingerprints to skip rebuilding view lists when nothing changed.
+  problems_fp: Option[u64]
+  open_editors_fp: Option[u64]
+  debug_fp: Option[u64]
 
 ## Where a breadcrumb goes.
 @derive(Debug, Eq)
@@ -142,7 +146,16 @@ pub enum Crumb
 
 impl Shell
   pub def new root:Path explicit_project:bool -> Shell
-    Shell { dock: Dock.default_val, focus: Focus.Editors, explorer: Explorer.new root, outline: Outline.default_val, timeline: Timeline.default_val, section_drag: None, search: Search.default_val, scm: Scm.default_val, problems: ListView.new, pfilter: ProblemsFilter.default_val, open_editors: ListView.new, open_editor_ids: [], problem_at: [], problem_count: (0, 0), debug_view: ListView.new, extensions: Extensions.default_val, chat_box: ChatBox.default_val, revealed: None, editor_tab_rects: [], palette: None, explicit_project: explicit_project, chat_agent: false, word_wrap: false, word_wrap_column: 90, preview_tab: None, tab_click: None, tab_more: [], tab_menu: None, tab_scroll: None, crumb_scroll: None, crumb_max: 0, cursor_style: "Block", cursor_blink: true, show_whitespace: false, rainbow_brackets: true, indent_guides: true, match_brackets: true, own_title_bar: false, title_row: true, status_bar: true, zen: None, full_screen: false, last_esc: None, mirrored: Dict {}, crumbs: [], minimap: None, sticky_scroll: true, line_numbers: None }
+    Shell { dock: Dock.default_val, focus: Focus.Editors, explorer: Explorer.new root, outline: Outline.default_val, timeline: Timeline.default_val, section_drag: None, search: Search.default_val, scm: Scm.default_val, problems: ListView.new, pfilter: ProblemsFilter.default_val, open_editors: ListView.new, open_editor_ids: [], problem_at: [], problem_count: (0, 0), debug_view: ListView.new, extensions: Extensions.default_val, chat_box: ChatBox.default_val, revealed: None, editor_tab_rects: [], palette: None, explicit_project: explicit_project, chat_agent: false, word_wrap: false, word_wrap_column: 90, preview_tab: None, tab_click: None, tab_more: [], tab_menu: None, tab_scroll: None, crumb_scroll: None, crumb_max: 0, cursor_style: "Block", cursor_blink: true, show_whitespace: false, rainbow_brackets: true, indent_guides: true, match_brackets: true, own_title_bar: false, title_row: true, status_bar: true, zen: None, full_screen: false, last_esc: None, mirrored: Dict {}, crumbs: [], minimap: None, sticky_scroll: true, line_numbers: None, problems_fp: None, open_editors_fp: None, debug_fp: None }
+
+def _sh_fnv_i64 h:u64 v:i64 -> u64
+  (h ^ (v as u64)) * 0x100000001b3
+
+def _sh_fnv_str h_in:u64 s:String -> u64
+  mut h = _sh_fnv_i64 h_in s.length
+  for hb in s.bytes
+    h = (h ^ (hb as u64)) * 0x100000001b3
+  h
 
 
 ## A file's icon by its type (editor tabs, breadcrumbs): a Nerd Font
@@ -533,81 +546,70 @@ impl Workbench
   def layout_editor_tabs inout self l:Layout -> ()
     self.shell.editor_tab_rects.clear
     self.shell.tab_more.clear
+    mut icons = self.theme.style.icons
     for _for44 in self.tab_rows l
       mut g = _for44.0
       mut tr = _for44.1
       mut ids = self.group_windows g
-      _call45 = ids.filter_map fn (id)
-        self.windows.find (fn (w) = w.win.id == id)
-      mut eds: Array[EdWin] = _call45
-      mut icons = self.theme.style.icons
-      _call47 = eds.map fn (w:EdWin)
-        _ca46 = do
-          mut w: EdWin = w
-          (trunc_i32 (str_width (editor_tab_name w icons))) + 2
-        _ca46
-      mut total: i32 = _call47.sum
+      mut tabs: Array[(u32, i32)] = []
+      mut total: i32 = 0
+      for id in ids
+        for wi in 0..self.windows.length
+          if self.windows[wi].win.id == id
+            mut wdt = (trunc_i32 (str_width (editor_tab_name self.windows[wi] icons))) + 2
+            tabs.push (id, wdt)
+            total += wdt
+            break
       mut more_w = 6
       mut front_now = self.group_front g
       mut scrolled = (self.shell.tab_scroll.filter (fn (_cp0) = _cp0.1 == front_now)).map (fn (_cp0) = _cp0.0)
-      _ifv57 = do
-        if total <= tr.w
-          (eds, 0)
-        elif let Some(_ifb48) = scrolled
-          mut start = _ifb48
-          _ss49 = eds.length
-          _ss50 = 1
-          _mn51 = if (_ss49 > _ss50) == true then (_ss49 - _ss50) else 0
-          mut start = if (start < _mn51) == true then start else _mn51
-          mut x = 0
-          mut v: Array[EdWin] = []
-          for w in eds[start:]
-            _ca52 = do
-              mut w: EdWin = w
-              (trunc_i32 (str_width (editor_tab_name w icons))) + 2
-            if (x + _ca52) > (tr.w - more_w)
+      mut show_start: i64 = 0
+      mut show_end: i64 = 0
+      mut overflow: i64 = 0
+      if total <= tr.w
+        show_start = 0
+        show_end = tabs.length
+        overflow = 0
+      elif let Some(_ifb48) = scrolled
+        _ss49 = tabs.length
+        _ss50 = 1
+        _mn51 = if (_ss49 > _ss50) == true then (_ss49 - _ss50) else 0
+        show_start = if (_ifb48 < _mn51) == true then _ifb48 else _mn51
+        show_end = show_start
+        mut tw: i32 = 0
+        for ti in show_start..tabs.length
+          mut wdt = tabs[ti].1
+          if (tw + wdt) > (tr.w - more_w)
+            break
+          tw += wdt
+          show_end = ti + 1
+        overflow = tabs.length - (show_end - show_start)
+      else
+        mut cur_start: i64 = 0
+        while true
+          mut tw: i32 = 0
+          mut cur_end = cur_start
+          mut has_front = front_now.is_none
+          for ti in cur_start..tabs.length
+            mut wdt = tabs[ti].1
+            if (tw + wdt) > (tr.w - more_w)
               break
-            _ca53 = do
-              mut w: EdWin = w
-              (trunc_i32 (str_width (editor_tab_name w icons))) + 2
-            x += _ca53
-            v.push w
-          mut n = eds.length - v.length
-          (v, n)
-        else
-          mut start = 0
-          while true
-            mut x = 0
-            mut v: Array[EdWin] = []
-            for w in eds[start:]
-              _ca54 = do
-                mut w: EdWin = w
-                (trunc_i32 (str_width (editor_tab_name w icons))) + 2
-              if (x + _ca54) > (tr.w - more_w)
-                break
-              _ca55 = do
-                mut w: EdWin = w
-                (trunc_i32 (str_width (editor_tab_name w icons))) + 2
-              x += _ca55
-              v.push w
-            _call56 = front_now.is_none_or fn (f)
-              v.any (fn (w:EdWin) = w.win.id == f)
-            if _call56 or ((start + 1) >= eds.length)
-              mut n = eds.length - v.length
-              break
-            start += 1
-          ()
-      mut (shown, overflow) = _ifv57
+            tw += wdt
+            cur_end = ti + 1
+            if front_now == (Some tabs[ti].0)
+              has_front = true
+          if has_front or ((cur_start + 1) >= tabs.length)
+            show_start = cur_start
+            show_end = cur_end
+            overflow = tabs.length - (cur_end - cur_start)
+            break
+          cur_start += 1
       mut x = tr.x
-      mut rects = []
-      for w in shown
-        _ca58 = do
-          mut w: EdWin = w
-          (trunc_i32 (str_width (editor_tab_name w icons))) + 2
-        mut wdt = _ca58
-        rects.push (w.win.id, Rect.new x tr.y (wdt - 1) 1, Rect.new ((x + wdt) - 2) tr.y 1 1)
+      for ti in show_start..show_end
+        mut t = tabs[ti]
+        mut wdt = t.1
+        self.shell.editor_tab_rects.push (t.0, Rect.new x tr.y (wdt - 1) 1, Rect.new ((x + wdt) - 2) tr.y 1 1)
         x += wdt
-      self.shell.editor_tab_rects.extend rects
       if overflow > 0
         self.shell.tab_more.push (Rect.new ((tr.right - more_w) + 1) tr.y (more_w - 1) 1, overflow, g)
 
@@ -779,9 +781,9 @@ impl Workbench
                     mut room = _call87
                     mut t = self.chat_title
                     _ifv90 = do
-                      if (_ben_utf8_chars t).length > room
+                      if (_ben_utf8_len t) > room
                         _ss89 = 1
-                        ((_ben_arr_take_str (_ben_utf8_chars t) ((if (room > _ss89) == true then (room - _ss89) else 0) as i64)).string.join "") + "…"
+                        (_ben_utf8_take t (if (room > _ss89) == true then (room - _ss89) else 0)) + "…"
                       else
                         t
                     mut t = _ifv90
@@ -878,27 +880,43 @@ impl Workbench
     self.shell.explorer.poll explorer_shown
     if self.unsaved_checked.is_none_or (fn (t) = ((os_monotonic_ms ()) - t) > (2 * 1000))
       self.unsaved_checked = Some (os_monotonic_ms ())
-      mut un: Array[Path] = ((self.windows.filter (fn (w) = (w.term.is_none and w.special.is_none) and w.ed.doc.dirty)).filter_map (fn (w) = w.ed.doc.path)).filter (fn (p) = (p.to_string.starts_with "/") and (not (turbine_host.app_fs.exists p)))
+      mut un: Array[Path] = []
+      for wi in 0..self.windows.length
+        if self.windows[wi].term.is_none and self.windows[wi].special.is_none and self.windows[wi].ed.doc.dirty
+          if let Some(p) = self.windows[wi].ed.doc.path
+            if (p.to_string.starts_with "/") and (not (turbine_host.app_fs.exists p))
+              un.push p
       un.sort
       un.dedup
       self.shell.explorer.set_unsaved un
-    mut roots = self.shell.explorer.roots
-    self.shell.search.poll roots
+    if self.shell.search.rx.is_some
+      mut roots = self.shell.explorer.roots
+      self.shell.search.poll roots
     mut ext_shown = (self.section_shown Tab.Extensions) or ((self.shell.dock.side_of Tab.Extensions).is_some_and (fn (s) = (self.shell.dock.part s).visible and ((self.shell.dock.part s).current == (Some Tab.Extensions))))
-    mut installed = self.extension_list
-    self.shell.extensions.set_installed (installed.map (fn (i) = (i.name, i.description, i.error, i.loaded)))
+    if ext_shown and self.exts.host.is_some
+      mut installed = self.extension_list
+      self.shell.extensions.set_installed (installed.map (fn (i) = (i.name, i.description, i.error, i.loaded)))
     self.shell.extensions.poll ext_shown
     mut scm_shown = (self.section_shown Tab.Scm) or ((self.shell.dock.side_of Tab.Scm).is_some_and (fn (s) = (self.shell.dock.part s).visible and ((self.shell.dock.part s).current == (Some Tab.Scm))))
-    mut folders = self.shell.explorer.roots
-    self.shell.scm.set_folders folders
+    mut scm_same = false
+    if self.shell.scm.repos.length == (1 + self.shell.explorer.extra.length)
+      if self.shell.scm.repos[0].folder == self.shell.explorer.root
+        scm_same = true
+        for ei in 0..self.shell.explorer.extra.length
+          if self.shell.scm.repos[ei + 1].folder != self.shell.explorer.extra[ei]
+            scm_same = false
+            break
+    if not scm_same
+      mut folders = self.shell.explorer.roots
+      self.shell.scm.set_folders folders
     self.shell.scm.poll scm_shown
     if let Some(_ifb102) = self.shell.scm.done.take
       mut d = _ifb102
       self.say "git: $d"
-    if let Some(_ifb103) = self.editor_index
+    mut front_idx = self.editor_index
+    if let Some(_ifb103) = front_idx
       mut i = _ifb103
-      mut w = self.windows[i]
-      mut key = (w.win.id, w.ed.doc.path)
+      mut key = (self.windows[i].win.id, self.windows[i].ed.doc.path)
       if self.shell.revealed != (Some key)
         if let Some(_ifb104) = key.1
           mut p = _ifb104
@@ -910,19 +928,22 @@ impl Workbench
     mut symbols_wanted = (self.shell.palette.is_some_and (fn (p) = p.input.text.starts_with "@")) or self.shell.dock.breadcrumbs
     mut outline_shown = (self.section_shown Tab.Outline) or ((self.shell.dock.side_of Tab.Outline).is_some_and (fn (s) = (self.shell.dock.part s).visible and ((self.shell.dock.part s).current == (Some Tab.Outline))))
     if outline_shown or symbols_wanted
-      _m106 = self.editor_index
+      _m106 = front_idx
       mut _mf107 = false
       if not _mf107
         if (_m106.is_some)
           mut i = (_m106.unwrap)
           if (self.windows[i].special.is_none)
             _mf107 = true
-            mut w = self.windows[i]
-            mut (id, v, lang) = (w.win.id, w.ed.doc.version, w.lang)
-            mut line = w.ed.cursor_line_col.0
-            mut rope = w.ed.doc.rope
-            self.shell.outline.update id v lang (fn () = "$rope")
+            mut id = self.windows[i].win.id
+            mut v = self.windows[i].ed.doc.version
+            mut lang = self.windows[i].lang
+            mut okey = Some (id, (v * 2) + (if lang.is_some then 1 else 0))
+            if self.shell.outline.asked != okey
+              mut rope = self.windows[i].ed.doc.rope
+              self.shell.outline.update id v lang (fn () = "$rope")
             if self.shell.focus != (Focus.View Tab.Outline)
+              mut line = self.windows[i].ed.cursor_line_col.0
               self.shell.outline.follow line
       if not _mf107
         _mf107 = true
@@ -1107,18 +1128,40 @@ impl Workbench
           p.refilter
 
   def update_problems inout self -> ()
+    mut pfp: u64 = -3750763034362895579
+    pfp = _sh_fnv_str pfp self.shell.pfilter.input.text
+    for pi in 0..self.shell.pfilter.show.length
+      pfp = _sh_fnv_i64 pfp (if self.shell.pfilter.show[pi] then 1 else 0)
+    pfp = _sh_fnv_i64 pfp self.windows.length
+    for wi in 0..self.windows.length
+      if self.windows[wi].term.is_none and (not self.windows[wi].ed.diagnostics.is_empty)
+        pfp = _sh_fnv_i64 pfp (self.windows[wi].win.id as i64)
+        pfp = _sh_fnv_i64 pfp self.windows[wi].ed.diagnostics.length
+        for di in 0..self.windows[wi].ed.diagnostics.length
+          pfp = _sh_fnv_i64 pfp (self.windows[wi].ed.diagnostics[di].severity as i64)
+          pfp = _sh_fnv_i64 pfp self.windows[wi].ed.diagnostics[di].line
+          pfp = _sh_fnv_i64 pfp self.windows[wi].ed.diagnostics[di].start
+          pfp = _sh_fnv_i64 pfp self.windows[wi].ed.diagnostics[di].message.length
+    mut cfp_list = self.closed_file_problems
+    pfp = _sh_fnv_i64 pfp cfp_list.length
+    for _cfp in cfp_list
+      pfp = _sh_fnv_str pfp _cfp.0.str
+      pfp = _sh_fnv_i64 pfp _cfp.1.length
+    if self.shell.problems_fp == (Some pfp)
+      return ()
+    self.shell.problems_fp = Some pfp
     mut rows: Array[Shell] = []
     mut at = []
     mut (errors, warnings) = (0, 0)
     mut files: Array[(String, Path, Array[(u8, String, i64, i64)])] = []
-    for w in self.windows
-      if w.ed.diagnostics.is_empty or w.term.is_some
+    for wi in 0..self.windows.length
+      if self.windows[wi].ed.diagnostics.is_empty or self.windows[wi].term.is_some
         continue
-      mut path = w.ed.doc.path ?? ""
-      mut diags = w.ed.diagnostics.map (fn (d) = (d.severity, (str_lines d.message).next ?? "", d.line, d.start))
+      mut path = self.windows[wi].ed.doc.path ?? ""
+      mut diags = self.windows[wi].ed.diagnostics.map (fn (d) = (d.severity, (str_lines d.message).next ?? "", d.line, d.start))
       diags.sort_by_key (fn (d) = (d.0, d.2))
-      files.push (w.ed.doc.title, path, diags)
-    for _for147 in self.closed_file_problems
+      files.push (self.windows[wi].ed.doc.title, path, diags)
+    for _for147 in cfp_list
       mut path = _for147.0
       mut probs = _for147.1
       mut name = (path.file_name) ?? ""
@@ -1162,6 +1205,21 @@ impl Workbench
     self.shell.problem_count = (errors, warnings)
 
   pub def update_debug_view inout self -> ()
+    if self.dbg_session.is_none
+      mut dfp: u64 = -3750763034362895579
+      dfp = _sh_fnv_i64 dfp self.dbx.watches.length
+      dfp = _sh_fnv_i64 dfp self.dbx.watchpoints.length
+      dfp = _sh_fnv_i64 dfp self.breakpoints.length
+      mut bp_xor: u64 = 0
+      for bp in self.breakpoints
+        bp_xor = bp_xor ^ (_sh_fnv_i64 (_sh_fnv_str (-3750763034362895579 as u64) bp.0.str) bp.1.length)
+      dfp = (dfp ^ bp_xor) * 0x100000001b3
+      dfp = _sh_fnv_i64 dfp self.dbx.bp_opts.length
+      if self.shell.debug_fp == (Some dfp)
+        return ()
+      self.shell.debug_fp = Some dfp
+    else
+      self.shell.debug_fp = None
     mut rows: Array[(Row, DbgRow)] = []
     if not self.dbx.watches.is_empty
       rows.push ((Row.new "Watch").with_heading, DbgRow.Other)

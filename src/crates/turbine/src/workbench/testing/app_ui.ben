@@ -25,16 +25,26 @@ pub enum TestLens
 
 impl Workbench
   pub def testing_tick inout self -> ()
-    root_c = self.shell.explorer.roots
     mut dirty = self.testing.shown.is_empty or self.testing.run.is_some
-    if self.testing.root != (Some root_c)
-      self.testing.root = Some root_c
+    mut roots_same = false
+    if let Some(tr) = self.testing.root
+      mut want_len = 1 + self.shell.explorer.extra.length
+      if tr.length == want_len
+        if tr[0] == self.shell.explorer.root
+          roots_same = true
+          for ei in 0..self.shell.explorer.extra.length
+            if tr[ei + 1] != self.shell.explorer.extra[ei]
+              roots_same = false
+              break
+    if not roots_same
+      self.testing.root = Some self.shell.explorer.roots
       self.testing.stale = Some ((os_monotonic_ms ()) - (5 * 1000))
       self.testing.cancel.store true 0
       self.testing.finding = None
       dirty = true
     if (self.testing.finding.is_none and (self.testing.stale.is_some_and (fn (s) = ((os_monotonic_ms ()) - s) > 800))) and turbine_host.current.is_connected
       self.testing.stale = None
+      root_c = self.shell.explorer.roots
       _ch_t = make_chan[Array[Test]] 0
       tx = _ch_t
       rx = _ch_t
@@ -53,15 +63,17 @@ impl Workbench
     if ((_ifl3.is_some) and ((_ifl3.unwrap).is_ok))
       mut found = ((_ifl3.unwrap).unwrap)
       self.testing.finding = None
-      for _n in found
-        mut n = _n
+      for fi in 0..found.length
+        mut n = found[fi]
         if let Some(_ifb4) = self.testing.tests.find (fn (o) = o.same n)
           mut o = _ifb4
           n.status = o.status
           n.message = o.message
           n.at = o.at
           n.output = o.output
+          found[fi] = n
       self.testing.tests = found
+      self.testing.rev += 1
       dirty = true
     self.testing_poll_run
     if dirty
@@ -75,6 +87,8 @@ impl Workbench
       return ()
     mut run = (_le5.unwrap)
     mut evs: Array[Ev] = run.rx.try_drain
+    if not evs.is_empty
+      self.testing.rev += 1
     mut text = ""
     mut finished = false
     for e in evs
@@ -596,6 +610,8 @@ impl Workbench
       t.message = None
       t.at = None
       t.output.clear
+      self.testing.tests[i] = t
+    self.testing.rev += 1
     mut o = self.special_window "output"
     self.windows[o].ed.doc = Document.from_str ""
     _ch_rj = make_chan[Ev] 0
@@ -824,32 +840,49 @@ impl Workbench
 
   ## Each editor's test lenses, shown again when what they're made of changes.
   def testing_lenses inout self -> ()
-    mut ids: Array[(u32, Option[Path])] = (self.windows.filter (fn (w) = w.term.is_none and w.special.is_none)).map (fn (w) = (w.win.id, w.ed.doc.path))
+    mut fp: u64 = -3750763034362895579
+    fp = (fp ^ self.testing.rev) * 0x100000001b3
+    fp = (fp ^ (self.testing.tests.length as u64)) * 0x100000001b3
+    fp = (fp ^ (self.windows.length as u64)) * 0x100000001b3
+    for wi in 0..self.windows.length
+      if self.windows[wi].term.is_none and self.windows[wi].special.is_none
+        fp = (fp ^ (self.windows[wi].win.id as u64)) * 0x100000001b3
+        if let Some(p) = self.windows[wi].ed.doc.path
+          for hb in p.str.bytes
+            fp = (fp ^ (hb as u64)) * 0x100000001b3
+        else
+          fp = (fp ^ (1 as u64)) * 0x100000001b3
+    if self.testing.lenses_fp == (Some fp)
+      return ()
+    self.testing.lenses_fp = Some fp
+    mut ids: Array[(u32, Option[Path])] = []
+    for wi in 0..self.windows.length
+      if self.windows[wi].term.is_none and self.windows[wi].special.is_none
+        ids.push (self.windows[wi].win.id, self.windows[wi].ed.doc.path)
     for _for116 in ids
       mut id = _for116.0
       mut p = _for116.1
       mut h: u64 = -3750763034362895579
       if let Some(_ifb117) = p
         mut p = _ifb117
-        for _for118 in self.testing.in_file p
-          mut t = _for118.1
-          for hb in "${t.line}:${t.status.mark}:${t.full}|".bytes
-            h = (h ^ (hb as u64)) * 0x100000001b3
-        _call119 = self.testing.tests.filter fn (t)
-          (t.status == Status.Failed) and (t.at.is_some_and (fn (a) = a.0 == p))
-        for t in _call119
-          at_s = (t.at.map (fn (a) = "${a.0.display}:${a.1}")) ?? ""
-          msg_s = t.message ?? ""
-          for hb in "$at_s:$msg_s|".bytes
-            h = (h ^ (hb as u64)) * 0x100000001b3
+        for ti in 0..self.testing.tests.length
+          if self.testing.tests[ti].file == p
+            for hb in "${self.testing.tests[ti].line}:${self.testing.tests[ti].status.mark}:${self.testing.tests[ti].full}|".bytes
+              h = (h ^ (hb as u64)) * 0x100000001b3
+          if (self.testing.tests[ti].status == Status.Failed) and (self.testing.tests[ti].at.is_some_and (fn (a) = a.0 == p))
+            at_s = (self.testing.tests[ti].at.map (fn (a) = "${a.0.display}:${a.1}")) ?? ""
+            msg_s = self.testing.tests[ti].message ?? ""
+            for hb in "$at_s:$msg_s|".bytes
+              h = (h ^ (hb as u64)) * 0x100000001b3
       mut sig = h
       if (self.testing.lens_sig.get id) != (Some sig)
         self.testing.lens_sig.insert id sig
         self.show_lenses id
-    mut live: Set[u32] = Set.new
-    for _set_el_844 in (self.windows.map (fn (w) = w.win.id))
-      _ = live.insert _set_el_844
-    self.testing.lens_sig.retain (fn (id, _) = live.contains id)
+    if not self.testing.lens_sig.is_empty
+      mut live: Set[u32] = Set.new
+      for wi in 0..self.windows.length
+        _ = live.insert self.windows[wi].win.id
+      self.testing.lens_sig.retain (fn (id, _) = live.contains id)
 
   ## A window's test lenses, line by line: (title, what it does).
   pub def test_lenses self win:u32 -> Dict[i64, Array[(String, TestLens)]]

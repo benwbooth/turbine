@@ -164,42 +164,45 @@ impl MenuBar
   ## tightens (one space between titles); titles past the right edge get
   ## an empty rect and stay reachable from the keyboard.
   pub def title_rects self -> Array[Rect]
-    mut widths: Array[i32] = self.menus.map (fn (m:Menu) = trunc_i32 (str_width m.plain_title))
-    mut roomy: i32 = trunc_i32 (2 + (widths.map (fn (w:i32) = w + 2)).sum)
+    mut widths: Array[i32] = []
+    mut roomy: i32 = 2
+    for mi in 0..self.menus.length
+      mut tw = trunc_i32 (str_width self.menus[mi].plain_title)
+      widths.push tw
+      roomy += tw + 2
     mut tight = (self.width > 0) and (roomy > self.width)
     mut (x, pad) = if (tight) == true then (0, 1) else (2, 2)
     mut n = widths.length
     mut gone: Array[i64] = []
     if (tight and true)
       for name in ["Selection", "Go"]
-        _ca1 = do
-          mut gone: Array[i64] = gone
-          ((widths.enumerate.filter (fn (_cp0) = (not (gone.contains _cp0.0)) and (not (self.hide_system and (hotkey self.menus[_cp0.0].title).is_none)))).map (fn (_cp0) = _cp0.1 + pad)).sum
-        if _ca1 <= self.width
+        mut sum_w: i32 = 0
+        for wi in 0..n
+          if (not (gone.contains wi)) and (not (self.hide_system and (hotkey self.menus[wi].title).is_none))
+            sum_w += widths[wi] + pad
+        if sum_w <= self.width
           break
         if let Some(_ifb2) = self.menus.position (fn (m) = m.plain_title == name)
-          mut i = _ifb2
-          gone.push i
-    _call3 = widths.enumerate.map fn (_cp0)
-      mut i = _cp0.0
-      mut tw = _cp0.1
-      if gone.contains i
-        return Rect.new x 0 0 1
-      mut w = tw + pad
-      mut fits = (self.width <= 0) or ((x + w) <= self.width)
-      mut r = if (fits) == true then (Rect.new x 0 w 1) else (Rect.new self.width 0 0 1)
-      x += w
-      r
-    mut rects: Array[Rect] = _call3
+          gone.push _ifb2
+    mut rects: Array[Rect] = []
+    for wi in 0..n
+      if gone.contains wi
+        rects.push (Rect.new x 0 0 1)
+      else
+        mut w = widths[wi] + pad
+        mut fits = (self.width <= 0) or ((x + w) <= self.width)
+        mut r = if (fits) == true then (Rect.new x 0 w 1) else (Rect.new self.width 0 0 1)
+        x += w
+        rects.push r
     if self.hide_system
       if let Some(_ifb4) = self.menus.position (fn (m) = (hotkey m.title).is_none)
         mut i = _ifb4
-        mut gone = rects[i].w
+        mut dropped_w = rects[i].w
         rects[i] = Rect.new rects[i].x 0 0 1
-        for _r in rects.skip (i + 1)
-          mut r = _r
+        for ri in (i + 1)..rects.length
+          mut r = rects[ri]
           if r.w > 0
-            r.x -= gone
+            r.x -= dropped_w
     if (self.help_right and (self.width > 0)) and (n > 1)
       mut w = widths[n - 1] + pad
       mut right = Rect.new ((self.width - w) - 1) 0 w 1

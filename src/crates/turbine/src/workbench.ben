@@ -1295,7 +1295,7 @@ impl Workbench
 
   ## The active window's title (for a desktop window's title).
   pub def title self -> String
-    mut t = (self.windows.last.map (fn (w:EdWin) = w.win.title)) ?? ""
+    mut t = if self.windows.is_empty then "" else self.windows[self.windows.length - 1].win.title
     _mv87 = do
       _ms84 = self.workspace.name
       mut _mf85 = false
@@ -9349,7 +9349,9 @@ impl Workbench
 
 impl Workbench
   def event_inner inout self ev:Event -> ()
-    self.last_input = Some (os_monotonic_ms ())
+    match ev
+      Event.Resize(_, _) -> ()
+      _ -> self.last_input = Some (os_monotonic_ms ())
     _ifl1440 = ev
     mut _ifm1441 = false
     if not _ifm1441
@@ -9462,12 +9464,13 @@ impl App for Workbench
     self.agent_hold_tick now
     mut gliding = false
     for wi in 0..self.windows.length
-      mut w = self.windows[wi]
-      if self.wheel_momentum
-        gliding = (gliding | (w.ed.glide now))
-      elif w.ed.gliding
-        w.ed.stop_glide
-      self.windows[wi] = w
+      if self.windows[wi].ed.momentum != 0.0
+        mut w = self.windows[wi]
+        if self.wheel_momentum
+          gliding = (gliding | (w.ed.glide now))
+        else
+          w.ed.stop_glide
+        self.windows[wi] = w
     self.gliding = gliding
     self.ai_read_tick now
     self.chat_present_tick
@@ -9507,9 +9510,9 @@ impl App for Workbench
     self.layout_dialogs
     mut any_term = false
     for _wi in 0..self.windows.length
-      mut w = self.windows[_wi]
-      if let Some(_ifb1456) = w.term
-        mut t = _ifb1456
+      if self.windows[_wi].term.is_some
+        mut w = self.windows[_wi]
+        mut t = w.term.unwrap
         any_term = true
         t.layout w.win.inner
         if t.pump
@@ -9546,12 +9549,13 @@ impl App for Workbench
     self.undo_store_tick now
     self.docview_tick
     self.gitlines_tick
-    mut ids: Set[u32] = Set.new
-    for _set_el_9505 in (self.windows.map (fn (w:EdWin) = w.win.id))
-      _ = ids.insert _set_el_9505
-    self.xtrees.retain (fn (id, _) = ids.contains id)
-    for x in self.xtrees.values_mut
-      x.poll
+    if not self.xtrees.is_empty
+      mut ids: Set[u32] = Set.new
+      for wi in 0..self.windows.length
+        _ = ids.insert self.windows[wi].win.id
+      self.xtrees.retain (fn (id, _) = ids.contains id)
+      for x in self.xtrees.values_mut
+        x.poll
     self.update_debug
     self.update_guides
     self.update_ai now
@@ -9628,6 +9632,23 @@ impl App for Workbench
     self.quit
   def take_clipboard inout self -> Option[String]
     self.clipboard_out.take
+
+impl Workbench
+  ## Whether headless/background work needs ticking while no browser page is open.
+  pub def has_background_work inout self -> bool
+    if self.socket_path.is_some or self.requests.is_some or self.quit
+      return true
+    if self.session.restoring.is_some or self.chat_store.loading.is_some or (self.saves_pending > 0)
+      return true
+    if self.agent.is_some or self.cli_agent.is_some or self.chat_streaming.is_some or self.chat_wait.is_some or self.pending_question.is_some or self.pending_task.is_some or self.chat.sending.is_some
+      return true
+    if (not self.driver.queue.is_empty) or self.driver.glide.is_some or self.driver.waiting.is_some
+      return true
+    if self.build.task.is_some or (not self.build.checks.is_empty) or (self.checks_finding > 0)
+      return true
+    if self.testing.run.is_some or (not self.vim_shell_jobs.is_empty) or self.dbg_session.is_some or self.dap_starting.is_some or self.dbg_install.is_some or self.replace_job.is_some or self.project_making.is_some or (not self.loading.is_empty)
+      return true
+    false
 
 impl Workbench
   def render_client inout self inout surf:Surface -> ()
@@ -9760,8 +9781,13 @@ impl Workbench
       mut active = _for1473.2
       mut vc = c.sub desk
       self.draw_notebook id vc inner theme active
-    mut front = (self.windows.rev.find (fn (w) = w.dock.is_none)).map (fn (w) = w.win.id)
-    mut front_rect = (self.windows.find (fn (w:EdWin) = (Some w.win.id) == front)).map (fn (w:EdWin) = w.win.rect)
+    mut front_rect: Option[Rect] = None
+    mut fi = self.windows.length - 1
+    while fi >= 0
+      if self.windows[fi].dock.is_none
+        front_rect = Some self.windows[fi].win.rect
+        break
+      fi -= 1
     if let Some(_ifb1474) = front_rect
       mut fr = _ifb1474
       self.image_places.retain (fn (im) = fr.contains (Point.new im.clip.x im.clip.y))
