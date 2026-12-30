@@ -53,109 +53,151 @@ def _range_bounds r:Range -> (bool, i64, i64)
     e = i + 1
   (non_empty, s, e)
 
+def _build_line_index s:String -> (Array[i64], Array[i64], i64)
+  n = s.length
+  mut lb: Array[i64] = [0]
+  mut lc: Array[i64] = [0]
+  mut bi: i64 = 0
+  mut ci: i64 = 0
+  while bi < n
+    b0 = rs_compat.u8_byte s bi
+    if b0 < 128
+      bi += 1
+      ci += 1
+      if b0 == 10
+        lb.push bi
+        lc.push ci
+    else
+      step = _utf8_char_len b0
+      bi = if bi + step > n then n else bi + step
+      ci += 1
+  (lb, lc, ci)
+
+def _bsearch_le arr:Array[i64] target:i64 -> i64
+  n = arr.length
+  if n <= 1
+    return 0
+  mut lo: i64 = 0
+  mut hi: i64 = n - 1
+  while lo < hi
+    mid = lo + ((hi - lo + 1) / 2)
+    if arr[mid] <= target
+      lo = mid
+    else
+      hi = mid - 1
+  lo
+
 @derive(Debug, Eq)
 pub struct Rope
   text: String
+  line_bytes: Array[i64]
+  line_chars: Array[i64]
+  total_chars: i64
 
 impl Rope
   pub def new -> Rope
     Rope
       text: ""
+      line_bytes: [0]
+      line_chars: [0]
+      total_chars: 0
 
   pub def from_str s:String -> Rope
+    (lb, lc, tc) = _build_line_index s
     Rope
       text: s
+      line_bytes: lb
+      line_chars: lc
+      total_chars: tc
+
+  def _reindex inout self -> ()
+    (lb, lc, tc) = _build_line_index self.text
+    self.line_bytes = lb
+    self.line_chars = lc
+    self.total_chars = tc
 
   pub def len_bytes self -> i64
     self.text.length
 
   pub def len_chars self -> i64
-    _byte_to_char_in self.text self.text.length
+    self.total_chars
 
   pub def len_lines self -> i64
-    mut count: i64 = 1
-    mut i: i64 = 0
-    n = self.text.length
-    while i < n
-      if (str_byte_at self.text i) == 10
-        count += 1
-      i += 1
-    count
+    self.line_bytes.length
 
   pub def char_to_byte self ch:i64 -> i64
-    _char_to_byte_in self.text ch
+    if ch <= 0
+      return 0
+    if ch >= self.total_chars
+      return self.text.length
+    idx = _bsearch_le self.line_chars ch
+    n = self.text.length
+    mut bi = self.line_bytes[idx]
+    mut ci = self.line_chars[idx]
+    while bi < n and ci < ch
+      b0 = rs_compat.u8_byte self.text bi
+      step = if b0 < 128 then 1 else _utf8_char_len b0
+      bi = if bi + step > n then n else bi + step
+      ci += 1
+    bi
 
   pub def byte_to_char self byte:i64 -> i64
-    _byte_to_char_in self.text byte
+    if byte <= 0
+      return 0
+    if byte >= self.text.length
+      return self.total_chars
+    idx = _bsearch_le self.line_bytes byte
+    mut bi = self.line_bytes[idx]
+    mut ci = self.line_chars[idx]
+    while bi < byte
+      b0 = rs_compat.u8_byte self.text bi
+      step = if b0 < 128 then 1 else _utf8_char_len b0
+      if bi + step > byte
+        break
+      bi += step
+      ci += 1
+    ci
 
   pub def char_to_line self ch:i64 -> i64
-    b_lim = _char_to_byte_in self.text ch
-    mut line: i64 = 0
-    mut i: i64 = 0
-    while i < b_lim
-      if (str_byte_at self.text i) == 10
-        line += 1
-      i += 1
-    line
+    if ch <= 0
+      return 0
+    if ch >= self.total_chars
+      return self.line_bytes.length - 1
+    _bsearch_le self.line_chars ch
 
   pub def byte_to_line self byte:i64 -> i64
-    lim = if byte < 0 then 0 else (if byte > self.text.length then self.text.length else byte)
-    mut line: i64 = 0
-    mut i: i64 = 0
-    while i < lim
-      if (str_byte_at self.text i) == 10
-        line += 1
-      i += 1
-    line
+    if byte <= 0
+      return 0
+    if byte >= self.text.length
+      return self.line_bytes.length - 1
+    _bsearch_le self.line_bytes byte
 
   pub def line_to_char self line:i64 -> i64
     if line <= 0
       return 0
-    n = self.text.length
-    mut cur: i64 = 0
-    mut bi: i64 = 0
-    mut ci: i64 = 0
-    while bi < n
-      b0 = rs_compat.u8_byte self.text bi
-      step = _utf8_char_len b0
-      next_bi = if bi + step > n then n else bi + step
-      ci += 1
-      if b0 == 10
-        cur += 1
-        if cur == line
-          return ci
-      bi = next_bi
-    ci
+    if line >= self.line_chars.length
+      return self.total_chars
+    self.line_chars[line]
 
   pub def line_to_byte self line:i64 -> i64
     if line <= 0
       return 0
-    n = self.text.length
-    mut cur: i64 = 0
-    mut bi: i64 = 0
-    while bi < n
-      if (str_byte_at self.text bi) == 10
-        cur += 1
-        if cur == line
-          return bi + 1
-      bi += 1
-    n
+    if line >= self.line_bytes.length
+      return self.text.length
+    self.line_bytes[line]
 
   pub def line self line:i64 -> String
-    start = self.line_to_byte line
+    if line < 0 or line >= self.line_bytes.length
+      return ""
+    start = self.line_bytes[line]
     n = self.text.length
     if start >= n
       return ""
-    mut end_b = start
-    while end_b < n
-      if (str_byte_at self.text end_b) == 10
-        end_b += 1
-        break
-      end_b += 1
+    end_b = if (line + 1) < self.line_bytes.length then self.line_bytes[line + 1] else n
     self.text[start:end_b]
 
   pub def char self ch:i64 -> String
-    b0 = _char_to_byte_in self.text ch
+    b0 = self.char_to_byte ch
     if b0 >= self.text.length
       return ""
     step = _utf8_char_len (rs_compat.u8_byte self.text b0)
@@ -166,8 +208,8 @@ impl Rope
     (non_empty, cs, ce) = _range_bounds r
     if not non_empty
       return ""
-    bs = _char_to_byte_in self.text cs
-    be = _char_to_byte_in self.text ce
+    bs = self.char_to_byte cs
+    be = self.char_to_byte ce
     if be <= bs
       return ""
     self.text[bs:be]
@@ -175,15 +217,16 @@ impl Rope
   pub def slice_range self cs:i64 ce:i64 -> String
     if ce <= cs
       return ""
-    bs = _char_to_byte_in self.text cs
-    be = _char_to_byte_in self.text ce
+    bs = self.char_to_byte cs
+    be = self.char_to_byte ce
     if be <= bs
       return ""
     self.text[bs:be]
 
   pub def insert inout self at:i64 s:String -> ()
-    b = _char_to_byte_in self.text at
+    b = self.char_to_byte at
     self.text = self.text[0:b] + s + self.text[b:]
+    self._reindex
 
   pub def insert_char inout self at:i64 ch:String -> ()
     self.insert at ch
@@ -192,20 +235,22 @@ impl Rope
     (non_empty, cs, ce) = _range_bounds r
     if not non_empty
       return ()
-    bs = _char_to_byte_in self.text cs
-    be = _char_to_byte_in self.text ce
+    bs = self.char_to_byte cs
+    be = self.char_to_byte ce
     if be <= bs
       return ()
     self.text = self.text[0:bs] + self.text[be:]
+    self._reindex
 
   pub def remove_range inout self cs:i64 ce:i64 -> ()
     if ce <= cs
       return ()
-    bs = _char_to_byte_in self.text cs
-    be = _char_to_byte_in self.text ce
+    bs = self.char_to_byte cs
+    be = self.char_to_byte ce
     if be <= bs
       return ()
     self.text = self.text[0:bs] + self.text[be:]
+    self._reindex
 
   pub def chunks self -> Array[String]
     if self.text.is_empty

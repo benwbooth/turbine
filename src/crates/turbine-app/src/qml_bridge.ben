@@ -34,6 +34,37 @@ static mut G_INIT_DONE: bool = false
 static mut G_LAST_MENUS_JSON: String = ""
 static mut G_MENUS_DIRTY: bool = true
 static mut G_LAST_CURSOR_SHAPE: i64 = 0
+static mut G_FRAME_ANIM: i64 = -1
+static mut G_SCROLL_ACC_Y: f64 = 0.0
+static mut G_SCROLL_ACC_X: f64 = 0.0
+static mut G_WHEEL_ACC_Y: f64 = 0.0
+static mut G_WHEEL_ACC_X: f64 = 0.0
+static mut G_TOUCH_HELD: bool = false
+static mut G_TOUCH_LAST_MS: i64 = 0
+static mut G_TOUCH_COL: i64 = 0
+static mut G_TOUCH_ROW: i64 = 0
+static mut G_TOUCH_MODS: i64 = 0
+static mut G_TRACE_SCROLL_INIT: bool = false
+static mut G_TRACE_SCROLL: bool = false
+static mut G_TRACE_FRAME: i64 = 0
+static mut G_TRACE_PREV_US: i64 = 0
+static mut G_TRACE_PREV_SY: i64 = 0
+static mut G_TRACE_HAD_WHEEL: bool = false
+
+pub def set_frame_anim fa:i64 -> ()
+  G_FRAME_ANIM = fa
+
+pub def ensure_frame_anim_running -> ()
+  if G_FRAME_ANIM >= 0 and ui_core.alive G_FRAME_ANIM
+    if not (ui_core.peek_bool G_FRAME_ANIM "running")
+      ui_core.write_raw G_FRAME_ANIM "running" (ui_js.bool true)
+      ui_core.write_raw G_FRAME_ANIM "paused" (ui_js.bool false)
+
+def _check_scroll_trace -> bool
+  if not G_TRACE_SCROLL_INIT
+    G_TRACE_SCROLL_INIT = true
+    G_TRACE_SCROLL = not ((env.get "BEN_SCROLL_TRACE" ?? "").is_empty)
+  G_TRACE_SCROLL
 
 pub def set_startup_actions cx:i64 cy:i64 type_str:String -> ()
   G_INIT_CLICK_X = cx
@@ -244,6 +275,7 @@ def _init_cell_view item:i64 -> ()
   _ = ui_core.connect item "released" _on_released false
   _ = ui_core.connect item "positionChanged" _on_position_changed false
   _ = ui_core.connect item "exited" _on_exited false
+  _ = ui_core.connect item "wheel" _on_wheel false
 
 def cv_command r:ui_js.HostReq -> ui_js.Val
   cmd = if r.args.length > 0 then ui_js.to_str r.args[0] else ""
@@ -393,32 +425,177 @@ def key_cell_view _item:i64 key:i64 mods:i64 text:String -> bool
     _after_input true
   used
 
+def _on_wheel args:Array[ui_js.Val] -> ui_js.Val
+  if args.length <= 0
+    return ui_js.Val.Undef
+  ev = args[0]
+  lx = ui_js.to_num (ui_js.get ev "x")
+  ly = ui_js.to_num (ui_js.get ev "y")
+  col = _cell_col lx
+  row = _cell_row ly
+  mods = ui_js.to_i64 (ui_js.get ev "modifiers")
+  ang_x = ui_js.to_num (ui_js.get (ui_js.get ev "angleDelta") "x")
+  ang_y = ui_js.to_num (ui_js.get (ui_js.get ev "angleDelta") "y")
+  pix_x = ui_js.to_num (ui_js.get (ui_js.get ev "pixelDelta") "x")
+  pix_y = ui_js.to_num (ui_js.get (ui_js.get ev "pixelDelta") "y")
+  phase = ui_js.to_i64 (ui_js.get ev "phase")
+  is_end = (ui_js.truthy (ui_js.get ev "isEndEvent")) or phase == 3
+  dev = ui_js.get ev "device"
+  is_dev_tp = (ui_js.truthy dev) and (ui_js.to_i64 (ui_js.get dev "type")) == 2
+  is_tp = is_dev_tp or pix_x != 0.0 or pix_y != 0.0
+  now_ms = (ui.ui_monotonic_us ()) / 1000
+  mut sent = false
+  if is_tp
+    if not G_TOUCH_HELD
+      G_TOUCH_HELD = true
+      G_SCROLL_ACC_X = 0.0
+      G_SCROLL_ACC_Y = 0.0
+      bridge.app_mouse 8 0 (trunc_i32 col) (trunc_i32 row) (trunc_u32 mods)
+    G_TOUCH_LAST_MS = now_ms
+    G_TOUCH_COL = col
+    G_TOUCH_ROW = row
+    G_TOUCH_MODS = mods
+    px = if pix_x != 0.0 then pix_x else ang_x / 8.0
+    py = if pix_y != 0.0 then pix_y else ang_y / 8.0
+    ch = math.max_f64 8.0 G_CELL_H_F
+    cw = math.max_f64 4.0 G_CELL_W_F
+    G_SCROLL_ACC_Y += (-py) / ch
+    G_SCROLL_ACC_X += (-px) / (cw * 2.0)
+    mut steps_y = trunc_i64 G_SCROLL_ACC_Y
+    if steps_y != 0
+      G_SCROLL_ACC_Y -= (steps_y as f64)
+      kind_y = trunc_i32 (if steps_y < 0 then 4 else 5)
+      n_y = math.min_i64 24 (math.abs_i64 steps_y)
+      mut k: i64 = 0
+      while k < n_y
+        bridge.app_mouse kind_y 0 (trunc_i32 col) (trunc_i32 row) (trunc_u32 mods)
+        k += 1
+      sent = true
+    mut steps_x = trunc_i64 G_SCROLL_ACC_X
+    if steps_x != 0
+      G_SCROLL_ACC_X -= (steps_x as f64)
+      kind_x = trunc_i32 (if steps_x < 0 then 6 else 7)
+      n_x = math.min_i64 24 (math.abs_i64 steps_x)
+      mut k: i64 = 0
+      while k < n_x
+        bridge.app_mouse kind_x 0 (trunc_i32 col) (trunc_i32 row) (trunc_u32 mods)
+        k += 1
+      sent = true
+    if is_end
+      G_TOUCH_HELD = false
+      G_SCROLL_ACC_X = 0.0
+      G_SCROLL_ACC_Y = 0.0
+      bridge.app_mouse 9 0 (trunc_i32 col) (trunc_i32 row) (trunc_u32 mods)
+      sent = true
+  else
+    if G_TOUCH_HELD
+      G_TOUCH_HELD = false
+      bridge.app_mouse 9 0 (trunc_i32 G_TOUCH_COL) (trunc_i32 G_TOUCH_ROW) (trunc_u32 G_TOUCH_MODS)
+    ny_f = ang_y / 120.0
+    nx_f = ang_x / 120.0
+    if ny_f != 0.0
+      if G_WHEEL_ACC_Y * ny_f < 0.0
+        G_WHEEL_ACC_Y = 0.0
+      G_WHEEL_ACC_Y += ny_f
+      mut ny = trunc_i64 G_WHEEL_ACC_Y
+      if ny == 0 and (math.abs ny_f) >= 0.5
+        ny = if ny_f > 0.0 then 1 else -1
+        G_WHEEL_ACC_Y = 0.0
+      else
+        G_WHEEL_ACC_Y -= (ny as f64)
+      if ny != 0
+        kind_y = trunc_i32 (if ny > 0 then 4 else 5)
+        cnt_y = math.min_i64 8 (math.abs_i64 ny)
+        mut k: i64 = 0
+        while k < cnt_y
+          bridge.app_mouse kind_y 0 (trunc_i32 col) (trunc_i32 row) (trunc_u32 mods)
+          k += 1
+        sent = true
+    if nx_f != 0.0
+      if G_WHEEL_ACC_X * nx_f < 0.0
+        G_WHEEL_ACC_X = 0.0
+      G_WHEEL_ACC_X += nx_f
+      mut nx = trunc_i64 G_WHEEL_ACC_X
+      if nx == 0 and (math.abs nx_f) >= 0.5
+        nx = if nx_f > 0.0 then 1 else -1
+        G_WHEEL_ACC_X = 0.0
+      else
+        G_WHEEL_ACC_X -= (nx as f64)
+      if nx != 0
+        kind_x = trunc_i32 (if nx > 0 then 6 else 7)
+        cnt_x = math.min_i64 8 (math.abs_i64 nx)
+        mut k: i64 = 0
+        while k < cnt_x
+          bridge.app_mouse kind_x 0 (trunc_i32 col) (trunc_i32 row) (trunc_u32 mods)
+          k += 1
+        sent = true
+  if sent or G_TOUCH_HELD or bridge.app_is_gliding ()
+    G_TRACE_HAD_WHEEL = true
+    _after_fast_input ()
+    ensure_frame_anim_running ()
+  _ = ui_js.set ev "accepted" (ui_js.bool true)
+  ui_js.Val.Undef
+
 def wheel_cell_view _item:i64 lx:f64 ly:f64 dy:f64 -> bool
   col = _cell_col lx
   row = _cell_row ly
-  if dy > 0.0
-    bridge.app_mouse 4 0 (trunc_i32 col) (trunc_i32 row) 0
-    _after_input false
-  elif dy < 0.0
-    bridge.app_mouse 5 0 (trunc_i32 col) (trunc_i32 row) 0
-    _after_input false
+  mut steps = trunc_i64 (dy / 120.0)
+  if steps == 0 and dy != 0.0
+    steps = if dy > 0.0 then 1 else -1
+  if steps != 0
+    kind_y = trunc_i32 (if steps > 0 then 4 else 5)
+    cnt = math.min_i64 8 (math.abs_i64 steps)
+    mut k: i64 = 0
+    while k < cnt
+      bridge.app_mouse kind_y 0 (trunc_i32 col) (trunc_i32 row) 0
+      k += 1
+    G_TRACE_HAD_WHEEL = true
+    _after_fast_input ()
+    ensure_frame_anim_running ()
   true
 
-pub def pump -> ()
+pub def step_frame -> bool
+  if G_TOUCH_HELD
+    now_ms = (ui.ui_monotonic_us ()) / 1000
+    if G_TOUCH_LAST_MS > 0 and (now_ms - G_TOUCH_LAST_MS) >= 45
+      G_TOUCH_HELD = false
+      G_SCROLL_ACC_X = 0.0
+      G_SCROLL_ACC_Y = 0.0
+      bridge.app_mouse 9 0 (trunc_i32 G_TOUCH_COL) (trunc_i32 G_TOUCH_ROW) (trunc_u32 G_TOUCH_MODS)
   if bridge.app_is_dragging ()
     ui_core.mark_dirty ()
-    return
+    return true
+  prev_sy = bridge.app_scroll_y ()
   next = bridge.app_tick_only ()
   if next < 0 or bridge.check_should_quit ()
     ui_items.request_quit ()
-    return
+    return false
   copied = bridge.app_take_clipboard ()
   if not copied.is_empty
     _ = ui.clipboard_set copied
   _apply_window_op ()
   _sync_props G_CELL_ITEM false
-  if bridge.app_dirty ()
+  gliding = bridge.app_is_gliding ()
+  cur_sy = bridge.app_scroll_y ()
+  if bridge.app_dirty () or gliding or cur_sy != prev_sy
     ui_core.mark_dirty ()
+  if _check_scroll_trace ()
+    if G_TRACE_HAD_WHEEL or gliding or cur_sy != G_TRACE_PREV_SY
+      now_us = ui.ui_monotonic_us ()
+      dt_us = if G_TRACE_PREV_US > 0 then now_us - G_TRACE_PREV_US else 0
+      G_TRACE_PREV_US = now_us
+      dy_lines = cur_sy - G_TRACE_PREV_SY
+      G_TRACE_PREV_SY = cur_sy
+      G_TRACE_FRAME += 1
+      dt_ms_100 = (dt_us + 5) / 10
+      eprint "scroll_trace: frame=${G_TRACE_FRAME} dt_ms=${dt_ms_100 / 100}.${(dt_ms_100 % 100) / 10}${dt_ms_100 % 10} scroll_y=${cur_sy} dY=${dy_lines} gliding=${gliding}"
+      G_TRACE_HAD_WHEEL = false
+  gliding or G_TOUCH_HELD or (next >= 0 and next <= 25)
+
+pub def pump -> ()
+  keep = step_frame ()
+  if keep
+    ensure_frame_anim_running ()
 
 pub def register_turbine -> ()
   if G_REGISTERED

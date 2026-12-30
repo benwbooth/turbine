@@ -1,4 +1,5 @@
 ## Auto-ported from editor.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import math
 import string
 import sync
 import log
@@ -1358,21 +1359,24 @@ impl EditorView
   ## longer the text - that glides on once the wheel stops.
   def wheel_turned inout self dir:f64 -> ()
     mut now = os_monotonic_ms ()
-    mut quick = (self.wheel_at.is_some_and (fn (t) = (Ok (now - t)) < 180)) and ((self.momentum * dir) >= 0.0)
+    mut quick = (self.wheel_at.is_some_and (fn (t) = (if now > t then now - t else 0) < 200)) and ((self.momentum * dir) >= 0.0)
     self.wheel_at = Some now
+    mut lines = (trunc_i64 self.doc.len_lines) as f64
+    mut scale = math.max_f64 0.7 (math.min_f64 1.6 (math.sqrt ((math.max_f64 1.0 lines) / 120.0)))
     if not quick
       self.wheel_turns = 1
-      self.momentum = 0.0
+      ## Even a single notch gets a gentle content-scaled glide so discrete wheels never feel abrupt.
+      self.momentum = (12.0 * scale) * dir
+      self.glide_at = Some now
       return ()
     self.wheel_turns += 1
-    mut lines = (trunc_i64 self.doc.len_lines) as f64
-    mut per_turn = 6.0 + (lines / 60.0)
+    mut per_turn = (6.0 + (lines / 60.0)) * scale
     _mx164 = lines / 2.0
     _mx165 = 40.0
     mut cap = if (_mx164 > _mx165) == true then _mx164 else _mx165
     _mn166 = ((math_fabs self.momentum) * 1.25) + per_turn
     self.momentum = (if (_mn166 < cap) == true then _mn166 else cap) * dir
-    self.glide_at = None
+    self.glide_at = Some now
 
   ## Fingers down on the trackpad: any glide stops, the scroll is theirs.
   pub def touch_down inout self -> ()
@@ -1413,14 +1417,14 @@ impl EditorView
   pub def glide inout self now:i64 -> bool
     if (self.momentum == 0.0) or self.touch_held
       return false
-    if self.wheel_at.is_some_and (fn (t) = (Ok (now - t)) < 60)
-      return true
     _opt173 = self.glide_at
-    mut last = _opt173 ?? ((self.wheel_at ?? now) + 60)
+    mut last = _opt173 ?? (self.wheel_at ?? now)
     _mn174 = ((trunc_i64 (if (now > last) == true then (now - last) else 0)) as f64) / 1000.0
-    _mn175 = 0.1
+    _mn175 = 0.05
     mut dt = if (_mn174 < _mn175) == true then _mn174 else _mn175
     self.glide_at = Some now
+    if dt <= 0.0
+      return true
     self.glide_carry += self.momentum * dt
     mut whole = (trunc_i64 self.glide_carry) as f64
     if whole != 0.0
@@ -1430,8 +1434,10 @@ impl EditorView
       if self.scroll_y == before
         self.stop_glide
         return false
-    self.momentum *= math_exp ((-dt) / 0.3)
-    if (math_fabs self.momentum) < 3.0
+    mut lines = (trunc_i64 self.doc.len_lines) as f64
+    mut tau = 0.22 * (math.max_f64 0.7 (math.min_f64 1.5 (math.sqrt ((math.max_f64 1.0 lines) / 160.0))))
+    self.momentum *= math_exp ((-dt) / tau)
+    if (math_fabs self.momentum) < 2.5
       self.stop_glide
       return false
     true
@@ -1791,6 +1797,9 @@ impl EditorView
           mut b = _ifb244
           c.fill (Rect.new text_x y (area.w - gw) 1) " " b
         mut tc = c.sub (Rect.new text_x y (area.w - gw) 1)
+        mut line_sem: Array[(u32, u32, u8)] = if self.semantic_version == self.doc.version then ((self.semantic.get li) ?? []) else []
+        mut line_hl: Array[(u32, u32, u8)] = (self.highlights.get li) ?? []
+        mut line_words: Array[(u32, u32)] = if diff_line then ((self.words.get li) ?? []) else []
         for p in placed
           if (wrap_w > 0) and ((p.col < sx) or (p.col >= ex))
             continue
@@ -1824,36 +1833,35 @@ impl EditorView
               mut b = _ifb249
               b
             else
-              mut _sc251 = diff_line
-              if _sc251
-                _call250 = (self.words.get li).is_some_and fn (w:Array[(u32, u32)])
-                  w.any (fn (_cp0) = ((trunc_i64 _cp0.0) <= p.offset) and (p.offset < (trunc_i64 _cp0.1)))
-                _sc251 = _call250
+              mut _sc251 = false
+              if diff_line and (not line_words.is_empty)
+                mut wi: i64 = 0
+                while wi < line_words.length
+                  if ((trunc_i64 line_words[wi].0) <= p.offset) and (p.offset < (trunc_i64 line_words[wi].1))
+                    _sc251 = true
+                    break
+                  wi += 1
               if (_sc251 and true)
                 if (self.line_bg.get li) == (Some 2)
                   s.diff_del_word
                 else
                   s.diff_add_word
               else
-                _ifv258 = do
-                  if self.semantic_version == self.doc.version
-                    _ca257 = do
-                      mut spans: Option[Array[(u32, u32, u8)]] = self.semantic.get li
-                      _call256 = spans.and_then fn (spans:Array[(u32, u32, u8)])
-                        spans.rev.find (fn (_cp0) = ((trunc_i64 _cp0.0) <= p.offset) and (p.offset < (trunc_i64 _cp0.1)))
-                      _call256.map (fn (_cp0) = trunc_i64 _cp0.2)
-                    _ca257
-                  else
-                    None
-                mut semantic = _ifv258
-                _call261 = semantic.or_else fn ()
-                  _ca260 = do
-                    mut spans: Option[Array[(u32, u32, u8)]] = self.highlights.get li
-                    _call259 = spans.and_then fn (spans:Array[(u32, u32, u8)])
-                      spans.rev.find (fn (_cp0) = ((trunc_i64 _cp0.0) <= p.offset) and (p.offset < (trunc_i64 _cp0.1)))
-                    _call259.map (fn (_cp0) = trunc_i64 _cp0.2)
-                  _ca260
-                mut kind = _call261
+                mut kind: Option[i64] = None
+                if not line_sem.is_empty
+                  mut si: i64 = line_sem.length - 1
+                  while si >= 0
+                    if ((trunc_i64 line_sem[si].0) <= p.offset) and (p.offset < (trunc_i64 line_sem[si].1))
+                      kind = Some (trunc_i64 line_sem[si].2)
+                      break
+                    si -= 1
+                if kind.is_none and (not line_hl.is_empty)
+                  mut hi: i64 = line_hl.length - 1
+                  while hi >= 0
+                    if ((trunc_i64 line_hl[hi].0) <= p.offset) and (p.offset < (trunc_i64 line_hl[hi].1))
+                      kind = Some (trunc_i64 line_hl[hi].2)
+                      break
+                    hi -= 1
                 _mv281 = do
                   _ms262 = kind
                   mut _mf263 = false
