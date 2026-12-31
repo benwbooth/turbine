@@ -137,23 +137,27 @@ impl Workbench
 
   ## Each tick: trees follow their file's edits.
   pub def docview_tick inout self -> ()
+    if self.docviews.is_empty
+      return ()
     mut ids: Set[u32] = Set.new
-    for _set_el_128 in (self.windows.map (fn (w) = w.win.id))
-      _ = ids.insert _set_el_128
+    for wi in 0..self.windows.length
+      _ = ids.insert self.windows[wi].win.id
     self.docviews.retain (fn (id, _) = ids.contains id)
-    for w in self.windows
-      _le9 = self.docviews.get w.win.id
+    for wi in 0..self.windows.length
+      wid = self.windows[wi].win.id
+      _le9 = self.docviews.get wid
       if _le9.is_none
         continue
       mut dv = (_le9.unwrap)
-      if (dv.mode != Mode.Tree) or (dv.tree_version == w.ed.doc.version)
+      ver = self.windows[wi].ed.doc.version
+      if (dv.mode != Mode.Tree) or (dv.tree_version == ver)
         continue
-      _le10 = w.lang.and_then structview.format_of
+      _le10 = self.windows[wi].lang.and_then structview.format_of
       if _le10.is_none
         continue
       mut fmt = (_le10.unwrap)
-      dv.tree_version = w.ed.doc.version
-      mut root = structview.parse fmt "${w.ed.doc.rope}"
+      dv.tree_version = ver
+      mut root = structview.parse fmt "${self.windows[wi].ed.doc.rope}"
       _m11 = dv.tree
       match _m11
         Some(t) ->
@@ -162,7 +166,8 @@ impl Workbench
           dv.tree = Some t
         None ->
           dv.tree = Some (StructView.new root)
-      self.docviews.insert w.win.id dv
+      self.docviews.insert wid dv
+      self.tick_dirty = true
 
   ## Keys for the front window's toolbar views. True when used.
   pub def docview_key inout self k:KeyEvent -> bool

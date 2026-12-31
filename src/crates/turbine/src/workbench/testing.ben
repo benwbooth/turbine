@@ -226,6 +226,8 @@ pub struct Testing
   lens_sig: Dict[u32, u64]
   ## Incremented whenever tests or their statuses change.
   rev: u64
+  ## Last `rev` reflected in `shown`.
+  shown_rev: u64
   ## Cached fingerprint of (rev, open editor ids/paths) for testing_lenses.
   lenses_fp: Option[u64]
 
@@ -245,6 +247,7 @@ impl Testing
       shown: []
       lens_sig: Dict {}
       rev: 0
+      shown_rev: 0
       lenses_fp: None
   pub def default_val -> Testing = Testing.default
 
@@ -257,16 +260,18 @@ impl Testing
 
   ## Passed, failed, and not run yet (skipped ones aren't counted).
   pub def counts self -> (i64, i64, i64)
-    _ca4 = do
-      mut s: Status = Status.Passed
-      (self.tests.filter (fn (t:Test) = t.status == s)).length
-    _ca5 = do
-      mut s: Status = Status.Failed
-      (self.tests.filter (fn (t:Test) = t.status == s)).length
-    _ca6 = do
-      mut s: Status = Status.NotRun
-      (self.tests.filter (fn (t:Test) = t.status == s)).length
-    (_ca4, _ca5, _ca6)
+    mut passed: i64 = 0
+    mut failed: i64 = 0
+    mut not_run: i64 = 0
+    for i in 0..self.tests.length
+      st = self.tests[i].status
+      if st == Status.Passed
+        passed += 1
+      elif st == Status.Failed
+        failed += 1
+      elif st == Status.NotRun
+        not_run += 1
+    (passed, failed, not_run)
 
   ## A file was saved: if it could have tests, look again.
   pub def file_saved inout self p:Path -> ()

@@ -753,59 +753,42 @@ impl Workbench
         match _ms79
           Tab.Pane(id) ->
             _mf80 = true
+            mut found_wi: i64 = -1
+            for wi in 0..self.windows.length
+              if self.windows[wi].win.id == id
+                found_wi = wi
+                break
             _mv91 = do
-              _ms82 = self.windows.find (fn (w) = w.win.id == id)
-              mut _mf83 = false
-              mut _mres84: Option[String] = None
-              if not _mf83
-                if (_ms82.is_some)
-                  mut w = (_ms82.unwrap)
-                  if ((w.dock == (Some Side.Bottom)) and (w.special == (Some "output")))
-                    _mf83 = true
-                    _mres84 = Some ("Output")
-              if not _mf83
-                if (_ms82.is_some)
-                  mut w = (_ms82.unwrap)
-                  if ((w.dock == (Some Side.Bottom)) and (w.special == (Some "immediate")))
-                    _mf83 = true
-                    _mres84 = Some ("Debug Console")
-              if not _mf83
-                if (_ms82.is_some)
-                  mut w = (_ms82.unwrap)
-                  if (w.special == (Some "chat"))
-                    _mf83 = true
-                    _call87 = self.chat_part_rect.map_or 24 fn (r)
-                      _mx85 = r.w - 30
-                      _mx86 = 8
-                      trunc_i64 (if (_mx85 > _mx86) == true then _mx85 else _mx86)
-                    mut room = _call87
-                    mut t = self.chat_title
-                    _ifv90 = do
-                      if (_ben_utf8_len t) > room
-                        _ss89 = 1
-                        (_ben_utf8_take t (if (room > _ss89) == true then (room - _ss89) else 0)) + "…"
-                      else
-                        t
-                    mut t = _ifv90
-                    w
-                    _mres84 = Some ("$t ▾")
-              if not _mf83
-                if (_ms82.is_some)
-                  mut w = (_ms82.unwrap)
-                  if ((w.dock == (Some Side.Bottom)) and w.term.is_some)
-                    _mf83 = true
-                    mut n = (self.windows.filter (fn (x) = (x.term.is_some and (x.dock == (Some Side.Bottom))) and (x.win.id <= id))).length
-                    _mres84 = Some (if (n <= 1) == true then "Terminal" else "Terminal $n")
-              if not _mf83
-                if (_ms82.is_some)
-                  mut w = (_ms82.unwrap)
-                  _mf83 = true
-                  _mres84 = Some (w.win.title)
-              if not _mf83
-                if (_ms82.is_none)
-                  _mf83 = true
-                  _mres84 = Some ("")
-              _mres84.unwrap
+              mut _mres84 = ""
+              if found_wi >= 0
+                if (self.windows[found_wi].dock == (Some Side.Bottom)) and (self.windows[found_wi].special == (Some "output"))
+                  _mres84 = "Output"
+                elif (self.windows[found_wi].dock == (Some Side.Bottom)) and (self.windows[found_wi].special == (Some "immediate"))
+                  _mres84 = "Debug Console"
+                elif self.windows[found_wi].special == (Some "chat")
+                  _call87 = self.chat_part_rect.map_or 24 fn (r)
+                    _mx85 = r.w - 30
+                    _mx86 = 8
+                    trunc_i64 (if (_mx85 > _mx86) == true then _mx85 else _mx86)
+                  mut room = _call87
+                  mut t = self.chat_title
+                  _ifv90 = do
+                    if (_ben_utf8_len t) > room
+                      _ss89 = 1
+                      (_ben_utf8_take t (if (room > _ss89) == true then (room - _ss89) else 0)) + "…"
+                    else
+                      t
+                  mut t = _ifv90
+                  _mres84 = "$t ▾"
+                elif (self.windows[found_wi].dock == (Some Side.Bottom)) and self.windows[found_wi].term.is_some
+                  mut n: i64 = 0
+                  for xi in 0..self.windows.length
+                    if self.windows[xi].term.is_some and (self.windows[xi].dock == (Some Side.Bottom)) and (self.windows[xi].win.id <= id)
+                      n += 1
+                  _mres84 = if (n <= 1) == true then "Terminal" else "Terminal $n"
+                else
+                  _mres84 = self.windows[found_wi].win.title
+              _mres84
             _mres81 = Some (_mv91)
           _ -> ()
       if not _mf80
@@ -877,7 +860,8 @@ impl Workbench
   pub def update_views inout self -> ()
     self.timeline_tick
     mut explorer_shown = (self.section_shown Tab.Explorer) or ((self.shell.dock.side_of Tab.Explorer).is_some_and (fn (s) = (self.shell.dock.part s).visible and ((self.shell.dock.part s).current == (Some Tab.Explorer))))
-    self.shell.explorer.poll explorer_shown
+    if self.shell.explorer.poll explorer_shown
+      self.tick_dirty = true
     if self.unsaved_checked.is_none_or (fn (t) = ((os_monotonic_ms ()) - t) > (2 * 1000))
       self.unsaved_checked = Some (os_monotonic_ms ())
       mut un: Array[Path] = []
@@ -891,12 +875,14 @@ impl Workbench
       self.shell.explorer.set_unsaved un
     if self.shell.search.rx.is_some
       mut roots = self.shell.explorer.roots
-      self.shell.search.poll roots
+      if self.shell.search.poll roots
+        self.tick_dirty = true
     mut ext_shown = (self.section_shown Tab.Extensions) or ((self.shell.dock.side_of Tab.Extensions).is_some_and (fn (s) = (self.shell.dock.part s).visible and ((self.shell.dock.part s).current == (Some Tab.Extensions))))
     if ext_shown and self.exts.host.is_some
       mut installed = self.extension_list
       self.shell.extensions.set_installed (installed.map (fn (i) = (i.name, i.description, i.error, i.loaded)))
-    self.shell.extensions.poll ext_shown
+    if self.shell.extensions.poll ext_shown
+      self.tick_dirty = true
     mut scm_shown = (self.section_shown Tab.Scm) or ((self.shell.dock.side_of Tab.Scm).is_some_and (fn (s) = (self.shell.dock.part s).visible and ((self.shell.dock.part s).current == (Some Tab.Scm))))
     mut scm_same = false
     if self.shell.scm.repos.length == (1 + self.shell.explorer.extra.length)
@@ -909,10 +895,13 @@ impl Workbench
     if not scm_same
       mut folders = self.shell.explorer.roots
       self.shell.scm.set_folders folders
-    self.shell.scm.poll scm_shown
+      self.tick_dirty = true
+    if self.shell.scm.poll scm_shown
+      self.tick_dirty = true
     if let Some(_ifb102) = self.shell.scm.done.take
       mut d = _ifb102
       self.say "git: $d"
+      self.tick_dirty = true
     mut front_idx = self.editor_index
     if let Some(_ifb103) = front_idx
       mut i = _ifb103
@@ -923,8 +912,10 @@ impl Workbench
           mut p = Workbench.canon p
           self.shell.explorer.reveal p
         self.shell.revealed = Some key
+        self.tick_dirty = true
     if self.shell.outline.poll
       self.palette_symbols
+      self.tick_dirty = true
     mut symbols_wanted = (self.shell.palette.is_some_and (fn (p) = p.input.text.starts_with "@")) or self.shell.dock.breadcrumbs
     mut outline_shown = (self.section_shown Tab.Outline) or ((self.shell.dock.side_of Tab.Outline).is_some_and (fn (s) = (self.shell.dock.part s).visible and ((self.shell.dock.part s).current == (Some Tab.Outline))))
     if outline_shown or symbols_wanted
@@ -3227,10 +3218,17 @@ impl Workbench
       mut focused = focused_side == (Some side)
       mut titles: Array[(Tab, String)] = (self.shell.dock.part side).tabs.map (fn (t) = (t, self.tab_title t))
       _tmp550 = fn (t:Tab)
-        ((titles.find (fn (_cp0) = _cp0.0 == t)).map (fn (_cp0) = _cp0.1)) ?? ""
+        for ti in 0..titles.length
+          if titles[ti].0 == t
+            return titles[ti].1
+        ""
       mut title = _tmp550
       self.shell.dock.draw_frame c theme side r focused title
-      mut chat_id = (self.windows.find (fn (w) = w.special == (Some "chat"))).map (fn (w) = w.win.id)
+      mut chat_id: Option[u32] = None
+      for wi in 0..self.windows.length
+        if self.windows[wi].special == (Some "chat")
+          chat_id = Some self.windows[wi].win.id
+          break
       if chat_id.is_some_and (fn (id) = (self.shell.dock.part side).current == (Some (Tab.Pane id)))
         self.draw_chat_border c r theme focused
       if side == Side.Bottom

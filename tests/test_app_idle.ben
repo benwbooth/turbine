@@ -1,0 +1,282 @@
+## Pure-BenLang regression test for `turbine-app` idle memory, CPU, crash-freeness,
+## and clean SIGTERM shutdown with word wrap enabled on a long-lined file.
+##
+## Run:
+##   BEN_NO_CRASH_UI=1 /home/ben/src/benos/out/ben lang run /home/ben/src/turbine/tests/test_app_idle.ben
+
+import env
+import fs
+import process
+import string
+
+struct ProcSample
+  ok: bool
+  vm_size_kb: i64
+  vm_rss_kb: i64
+  rss_anon_kb: i64
+  threads: i64
+  cpu_ticks: i64
+  err: String
+
+def parse_first_int s:String -> i64
+  n = s.length
+  mut i: i64 = 0
+  while i < n
+    b = str_byte_at s i
+    if b >= 48 and b <= 57
+      break
+    i += 1
+  if i >= n
+    return -1
+  mut val: i64 = 0
+  while i < n
+    b = str_byte_at s i
+    if b < 48 or b > 57
+      break
+    val = (val * 10) + (b - 48)
+    i += 1
+  val
+
+def parse_status_field text:String key:String -> i64
+  lines = text.split "\n"
+  for ln in lines
+    if ln.starts_with key
+      rest = ln[key.length:ln.length]
+      return parse_first_int rest
+  -1
+
+## Parses `/proc/<pid>/stat` and returns utime + stime (fields 14 + 15).
+def parse_stat_cpu_ticks text:String -> i64
+  mut last_rp: i64 = -1
+  mut i: i64 = 0
+  while i < text.length
+    if (str_byte_at text i) == 41
+      last_rp = i
+    i += 1
+  if last_rp < 0 or (last_rp + 2) >= text.length
+    return -1
+  tail = text[(last_rp + 1):text.length]
+  mut toks: Array[String] = []
+  mut cur = ""
+  mut j: i64 = 0
+  while j < tail.length
+    b = str_byte_at tail j
+    if b == 32 or b == 9 or b == 10 or b == 13
+      if not cur.is_empty
+        toks.push cur
+        cur = ""
+    else
+      cur += str_from_byte b
+    j += 1
+  if not cur.is_empty
+    toks.push cur
+  if toks.length <= 12
+    return -1
+  ut = parse_first_int toks[11]
+  st = parse_first_int toks[12]
+  if ut < 0 or st < 0
+    return -1
+  ut + st
+
+def sample_proc pid:i64 -> ProcSample
+  st_path = "/proc/$pid/status"
+  stat_path = "/proc/$pid/stat"
+  st_res = fs.read_text st_path
+  st_txt = match st_res
+    Ok s -> s
+    Err _ ->
+      return ProcSample { ok: false, vm_size_kb: -1, vm_rss_kb: -1, rss_anon_kb: -1, threads: -1, cpu_ticks: -1, err: "failed to read $st_path" }
+  stat_res = fs.read_text stat_path
+  stat_txt = match stat_res
+    Ok s -> s
+    Err _ ->
+      return ProcSample { ok: false, vm_size_kb: -1, vm_rss_kb: -1, rss_anon_kb: -1, threads: -1, cpu_ticks: -1, err: "failed to read $stat_path" }
+  vms = parse_status_field st_txt "VmSize:"
+  rss = parse_status_field st_txt "VmRSS:"
+  anon = parse_status_field st_txt "RssAnon:"
+  thr = parse_status_field st_txt "Threads:"
+  ticks = parse_stat_cpu_ticks stat_txt
+  if vms < 0 or rss < 0 or anon < 0 or thr < 0 or ticks < 0
+    return ProcSample { ok: false, vm_size_kb: vms, vm_rss_kb: rss, rss_anon_kb: anon, threads: thr, cpu_ticks: ticks, err: "failed to parse /proc/$pid metrics" }
+  ProcSample { ok: true, vm_size_kb: vms, vm_rss_kb: rss, rss_anon_kb: anon, threads: thr, cpu_ticks: ticks, err: "" }
+
+def stop_child inout ch:process.Child -> (bool, String)
+  if ch.pid <= 0
+    return (true, "no child")
+  pid = ch.pid
+  _ = process.kill_pid pid 15
+  mut waited: i64 = 0
+  while waited < 5000
+    tw = ch.try_wait
+    match tw
+      Ok opt ->
+        match opt
+          Some(es) ->
+            ch.close_pipes
+            sig_num = match es.signal
+              Some(s) -> s as i64
+              None -> -1
+            code_num = match es.code
+              Some(c) -> c as i64
+              None -> -1
+            ok_exit = es.success or code_num == 0 or sig_num == 15
+            return (ok_exit, "exited (success=${es.success}, code=$code_num, signal=$sig_num)")
+          None ->
+            process.sleep_ms 50
+            waited += 50
+      Err(e) ->
+        ch.close_pipes
+        return (false, "try_wait error: $e")
+  _ = process.kill_pid pid 9
+  _ = ch.wait
+  ch.close_pipes
+  (false, "child did not exit within 5000ms after SIGTERM (had to SIGKILL)")
+
+def cleanup_dirs xdg_dir:String crash_dir:String -> ()
+  _ = fs.remove_tree xdg_dir
+  _ = fs.remove_tree crash_dir
+
+def make_wrapped_sample_file path:String -> bool
+  mut lines: Array[String] = []
+  mut i: i64 = 1
+  while i <= 120
+    lines.push "line_$i: The quick brown fox jumps over the lazy dog while testing word wrap layout stability, cache reuse, and zero steady-state idle heap growth across redraw ticks in turbine-app."
+    i += 1
+  body = (lines.join "\n") + "\n"
+  match fs.write_text path body
+    Ok _ -> true
+    Err _ -> false
+
+def main -> ()
+  my_pid = (process.id ()) as i64
+  xdg_dir = "/tmp/turbine_app_idle_test_$my_pid"
+  crash_dir = "/tmp/turbine_app_idle_crash_$my_pid"
+  app_bin = env.get_env_or "TURBINE_APP_BIN" "/home/ben/.local/state/ben-dev/turbine/bin/turbine-app"
+
+  print "=== test_app_idle: starting (pid=$my_pid, bin=$app_bin) ==="
+
+  _ = fs.remove_tree xdg_dir
+  _ = fs.remove_tree crash_dir
+  _ = fs.mkdir_p "$xdg_dir/turbine"
+  _ = fs.mkdir_p "$xdg_dir/data"
+  _ = fs.mkdir_p "$xdg_dir/state"
+  _ = fs.mkdir_p crash_dir
+
+  sample_file = "$xdg_dir/wrapped_sample.txt"
+  if not (make_wrapped_sample_file sample_file)
+    print "FAIL: could not write wrapped sample file $sample_file"
+    cleanup_dirs xdg_dir crash_dir
+    process.exit 1
+
+  ## Configure Turbine pointing at /home/ben/src/turbine with word_wrap enabled
+  look_json = "{\"theme\":\"VS Code OLED\",\"layout\":{\"left\":{\"visible\":true,\"size\":38,\"active\":\"explorer\"}},\"settings\":{\"word_wrap\":true,\"word_wrap_column\":80,\"cursor_blink\":true,\"line_numbers\":true},\"project\":\"/home/ben/src/turbine\",\"workspace\":null}\n"
+  match fs.write_text "$xdg_dir/turbine/look.json" look_json
+    Ok _ -> ()
+    Err e ->
+      print "FAIL: could not write look.json: ${e.message}"
+      cleanup_dirs xdg_dir crash_dir
+      process.exit 1
+
+  mut cmd = process.Command.new app_bin
+  _ = cmd.args [sample_file]
+  _ = cmd.env "XDG_CONFIG_HOME" xdg_dir
+  _ = cmd.env "XDG_DATA_HOME" "$xdg_dir/data"
+  _ = cmd.env "XDG_STATE_HOME" "$xdg_dir/state"
+  _ = cmd.env "BENUI_MULTI_INSTANCE" "1"
+  _ = cmd.env "BEN_NO_CRASH_UI" "1"
+  _ = cmd.env "BENUI_HEADLESS" "1"
+  _ = cmd.env "BEN_CRASH_DIR" crash_dir
+  _ = cmd.stdin 2
+  _ = cmd.stdout 2
+  _ = cmd.stderr 2
+
+  mut ch = match cmd.spawn
+    Ok c -> c
+    Err e ->
+      print "FAIL: failed to spawn $app_bin: $e"
+      cleanup_dirs xdg_dir crash_dir
+      process.exit 1
+
+  child_pid = ch.pid
+  print "  spawned turbine-app pid=$child_pid (file=$sample_file)"
+
+  mut failures: Array[String] = []
+
+  ## Wait 5s for startup / initial workspace & render to settle
+  print "  settling 5s..."
+  mut settle_ms: i64 = 0
+  while settle_ms < 5000
+    process.sleep_ms 250
+    settle_ms += 250
+    match ch.try_wait
+      Ok opt ->
+        if let Some(es) = opt
+          failures.push "turbine-app exited prematurely during 5s startup settle (success=${es.success}, code=${es.raw_code}, signal=${es.raw_signal})"
+          break
+      Err _ -> ()
+
+  ## Sample at t0, wait 10s idle, sample at t0 + 10s
+  if failures.is_empty
+    s0 = sample_proc child_pid
+    if not s0.ok
+      failures.push "t0 sample failed: ${s0.err}"
+    else
+      print "  t=0s:  VmSize=${s0.vm_size_kb} kB, VmRSS=${s0.vm_rss_kb} kB, RssAnon=${s0.rss_anon_kb} kB, Threads=${s0.threads}, cpu_ticks=${s0.cpu_ticks}"
+      print "  sleeping 10s idle..."
+      mut idle_ms: i64 = 0
+      while idle_ms < 10000
+        process.sleep_ms 500
+        idle_ms += 500
+        match ch.try_wait
+          Ok opt ->
+            if let Some(es) = opt
+              failures.push "turbine-app exited during 10s idle window (success=${es.success}, code=${es.raw_code}, signal=${es.raw_signal})"
+              break
+          Err _ -> ()
+
+      if failures.is_empty
+        s1 = sample_proc child_pid
+        if not s1.ok
+          failures.push "t10 sample failed: ${s1.err}"
+        else
+          d_vms = s1.vm_size_kb - s0.vm_size_kb
+          d_rss = s1.vm_rss_kb - s0.vm_rss_kb
+          d_anon = s1.rss_anon_kb - s0.rss_anon_kb
+          d_cpu = s1.cpu_ticks - s0.cpu_ticks
+          print "  t=10s: VmSize=${s1.vm_size_kb} kB (delta=${d_vms} kB), VmRSS=${s1.vm_rss_kb} kB (delta=${d_rss} kB), RssAnon=${s1.rss_anon_kb} kB (delta=${d_anon} kB), Threads=${s1.threads}, cpu_ticks=${s1.cpu_ticks} (delta=${d_cpu} ticks)"
+
+          if d_anon > 4096
+            failures.push "RssAnon grew by ${d_anon} kB over 10s idle (limit <= 4096 kB)"
+          if d_vms > 8192
+            failures.push "VmSize grew by ${d_vms} kB over 10s idle (limit <= 8192 kB)"
+          if d_cpu > 30
+            failures.push "Idle CPU ticks delta was ${d_cpu} over 10s (limit <= 30 ticks)"
+
+  ## Check zero crash files before shutdown
+  crashes = fs.list_dir crash_dir
+  if not crashes.is_empty
+    failures.push "crash files detected in $crash_dir: ${crashes.join ", "}"
+  else
+    print "  crash check: 0 crash files in $crash_dir"
+
+  ## Send SIGTERM and verify clean exit
+  stop_res = stop_child ch
+  print "  shutdown: ${stop_res.1}"
+  if not stop_res.0
+    failures.push "unclean shutdown on SIGTERM: ${stop_res.1}"
+
+  ## Re-check crashes after shutdown
+  crashes_after = fs.list_dir crash_dir
+  if not crashes_after.is_empty
+    failures.push "crash files detected after SIGTERM in $crash_dir: ${crashes_after.join ", "}"
+
+  cleanup_dirs xdg_dir crash_dir
+
+  if failures.is_empty
+    print "PASS: test_app_idle — all assertions passed"
+    process.exit 0
+  else
+    print "FAIL: test_app_idle (${failures.length} failure(s)):"
+    for f in failures
+      print "  - $f"
+    process.exit 1

@@ -25,7 +25,7 @@ pub enum TestLens
 
 impl Workbench
   pub def testing_tick inout self -> ()
-    mut dirty = self.testing.shown.is_empty or self.testing.run.is_some
+    mut dirty = self.testing.shown.is_empty or (self.testing.shown_rev != self.testing.rev)
     mut roots_same = false
     if let Some(tr) = self.testing.root
       mut want_len = 1 + self.shell.explorer.extra.length
@@ -75,19 +75,22 @@ impl Workbench
       self.testing.tests = found
       self.testing.rev += 1
       dirty = true
-    self.testing_poll_run
+    if self.testing_poll_run
+      dirty = true
     if dirty
       self.update_testing_view
+      self.tick_dirty = true
     self.testing_lenses
 
   ## What the run in progress said since last time.
-  def testing_poll_run inout self -> ()
+  def testing_poll_run inout self -> bool
     _le5 = self.testing.run
     if _le5.is_none
-      return ()
+      return false
     mut run = (_le5.unwrap)
     mut evs: Array[Ev] = run.rx.try_drain
-    if not evs.is_empty
+    mut had_evs = not evs.is_empty
+    if had_evs
       self.testing.rev += 1
     mut text = ""
     mut finished = false
@@ -198,7 +201,7 @@ impl Workbench
     if not text.is_empty
       self.append_output text
     if not finished
-      return ()
+      return had_evs
     mut run = self.testing.run.take.unwrap
     _call18 = self.testing.tests.filter fn (t)
       _ms17 = t.status
@@ -228,6 +231,7 @@ impl Workbench
         "Tests: $p passed (${_ben_fmt_float secs 1} s)"
     mut msg = _ifv23
     self.say msg
+    true
 
   ## A runner's verdicts, on the tests they're about.
   def testing_verdicts inout self g:Group out:Array[Verdict] -> ()
@@ -263,15 +267,20 @@ impl Workbench
     mut roots = self.testing.root ?? ""
     mut rows = []
     mut refs = []
-    mut k = 0
-    while k < self.testing.tests.length
+    n_tests = self.testing.tests.length
+    mut k: i64 = 0
+    while k < n_tests
       mut file = self.testing.tests[k].file
-      mut r_end = k + (self.testing.tests[k:].take_while (fn (x) = x.file == file)).length
-      mut _fold34 = Status.NotRun
-      for x in self.testing.tests[k:r_end]
-        mut a = _fold34
-        _fold34 = Status.combine a x.status
-      mut st = _fold34
+      mut r_end: i64 = k + 1
+      while r_end < n_tests and (self.testing.tests[r_end].file == file)
+        r_end += 1
+      mut st = Status.NotRun
+      mut failed: i64 = 0
+      for ti in k..r_end
+        tst = self.testing.tests[ti].status
+        st = Status.combine st tst
+        if tst == Status.Failed
+          failed += 1
       mut folded = self.testing.folded.contains file
       mut base = roots.find (fn (r) = file.starts_with r)
       _call37 = base.and_then fn (b)
@@ -294,7 +303,6 @@ impl Workbench
           _mres40 = Some (rel)
         _mres40.unwrap
       mut rel = _mv41
-      mut failed = (self.testing.tests[k:r_end].filter (fn (x) = x.status == Status.Failed)).length
       mut detail = if (failed > 0) == true then "$failed/${r_end - k}" else "${r_end - k}"
       mut r = (((Row.new rel).icon (if (folded) == true then "▸" else "▾")).detail detail).with_bold
       if let Some(_ifb42) = st.colour
@@ -303,15 +311,16 @@ impl Workbench
       rows.push r
       refs.push (RowRef.FilePath file)
       if not folded
-        for _for43 in (self.testing.tests.enumerate.take r_end).skip k
-          mut i = _for43.0
-          mut x = _for43.1
-          mut r = (((Row.new x.name).indent 1).icon x.status.mark).detail "${x.line + 1}"
-          if let Some(_ifb44) = x.status.colour
+        for ti in k..r_end
+          x_name = self.testing.tests[ti].name
+          x_st = self.testing.tests[ti].status
+          x_line = self.testing.tests[ti].line
+          mut r = (((Row.new x_name).indent 1).icon x_st.mark).detail "${x_line + 1}"
+          if let Some(_ifb44) = x_st.colour
             mut c = _ifb44
             r = r.fg c
           rows.push r
-          refs.push (RowRef.Test i)
+          refs.push (RowRef.Test ti)
       k = r_end
     if rows.is_empty
       mut msg = if (self.testing.finding.is_some or self.testing.stale.is_some) == true then "Looking for tests…" else "No tests found (Rust, pytest, Go, Jest, Vitest)"
@@ -324,6 +333,7 @@ impl Workbench
       self.testing.list.selected = if (sel < _mn45) == true then sel else _mn45
       self.testing.shown = rows
     self.testing.rows = refs
+    self.testing.shown_rev = self.testing.rev
 
   ## The toolbar's buttons: (where, command, label).
   pub def testing_buttons self row:Rect -> Array[(Rect, String, String)]

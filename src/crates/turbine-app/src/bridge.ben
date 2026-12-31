@@ -67,6 +67,8 @@ static mut G_WBS: Array[Workbench] = []
 static mut G_SURFS: Array[Surface] = []
 static mut G_DIRTY: bool = false
 static mut G_RENDER_DIRTY: bool = true
+static mut G_LAST_HASH: u64 = 0
+static mut G_HAS_HASH: bool = false
 static mut G_SOCKETS: Array[Path] = []
 
 ## Set up the workbench (files to open, automation socket, AI).
@@ -99,6 +101,7 @@ pub def init files:Array[Path] -> ()
   G_SURFS.push (Surface.new 80 25)
   G_DIRTY = true
   G_RENDER_DIRTY = true
+  G_HAS_HASH = false
 
 pub def shutdown -> ()
   if not G_WBS.is_empty
@@ -108,6 +111,7 @@ pub def shutdown -> ()
       G_SOCKETS.clear
     G_WBS.clear
     G_SURFS.clear
+    G_HAS_HASH = false
 
 pub def init_headless files:Array[Path] -> ()
   mut wb = Workbench.new files
@@ -119,6 +123,7 @@ pub def init_headless files:Array[Path] -> ()
   G_SOCKETS.clear
   G_DIRTY = true
   G_RENDER_DIRTY = true
+  G_HAS_HASH = false
 
 pub def app_resize cols:i32 rows:i32 -> ()
   if G_WBS.is_empty
@@ -134,6 +139,7 @@ pub def app_resize cols:i32 rows:i32 -> ()
     G_SURFS[0].resize c2 r2
   G_DIRTY = true
   G_RENDER_DIRTY = true
+  G_HAS_HASH = false
   ()
 
 pub def app_sash_at col:i32 row:i32 -> i32
@@ -153,6 +159,7 @@ pub def app_scroll_y -> i64
   G_WBS[0].windows[G_WBS[0].windows.length - 1].ed.scroll_y
 
 pub def app_render_if_dirty -> ()
+  G_DIRTY = false
   if not G_RENDER_DIRTY or G_WBS.is_empty or G_SURFS.is_empty
     return ()
   G_RENDER_DIRTY = false
@@ -161,7 +168,8 @@ pub def app_render_if_dirty -> ()
   G_WBS[0].render s
   s.cursor = s.get_cursor
   G_SURFS[0] = s
-  G_DIRTY = true
+  G_LAST_HASH = s.content_hash ()
+  G_HAS_HASH = true
 
 pub def app_tick_only -> i32
   if G_WBS.is_empty or G_SURFS.is_empty
@@ -170,8 +178,22 @@ pub def app_tick_only -> i32
   mut next = G_WBS[0].tick now
   if G_WBS[0].should_quit
     return -1
-  G_RENDER_DIRTY = true
-  G_DIRTY = true
+  if G_RENDER_DIRTY or G_WBS[0].tick_dirty or (not G_HAS_HASH)
+    G_RENDER_DIRTY = false
+    mut s = G_SURFS[0]
+    s.set_cursor_val None
+    G_WBS[0].render s
+    s.cursor = s.get_cursor
+    G_SURFS[0] = s
+    h = s.content_hash ()
+    if (not G_HAS_HASH) or (h != G_LAST_HASH)
+      G_HAS_HASH = true
+      G_LAST_HASH = h
+      G_DIRTY = true
+    else
+      G_DIRTY = false
+  else
+    G_DIRTY = false
   _call32 = next.map fn (t)
     _cl31 = if (t > now) == true then (t - now) else 0
     trunc_i32 (if (_cl31 < 1) == true then 1 else (if (_cl31 > 250) == true then 250 else _cl31))
@@ -191,15 +213,18 @@ pub def current_surface -> Surface
 pub def dispatch_key_ev ev:KeyEvent -> ()
   if not G_WBS.is_empty
     G_WBS[0].event (Event.Key ev)
+    G_RENDER_DIRTY = true
 
 pub def dispatch_mouse_ev ev:MouseEvent -> ()
   if not G_WBS.is_empty
     G_WBS[0].event (Event.Mouse ev)
+    G_RENDER_DIRTY = true
 
 pub def dispatch_click col:i32 row:i32 -> ()
   if not G_WBS.is_empty
     G_WBS[0].event (Event.Mouse (MouseEvent { kind: MouseKind.Down Button.Left, pos: Point.new col row, mods: Mods.NONE }))
     G_WBS[0].event (Event.Mouse (MouseEvent { kind: MouseKind.Up Button.Left, pos: Point.new col row, mods: Mods.NONE }))
+    G_RENDER_DIRTY = true
 
 pub def dispatch_type_str text:String -> ()
   if not G_WBS.is_empty
@@ -209,6 +234,7 @@ pub def dispatch_type_str text:String -> ()
         G_WBS[0].event (Event.Key (KeyEvent { key: Key.Enter, mods: Mods.NONE, kind: KeyKind.Press }))
       else
         G_WBS[0].event (Event.Key (KeyEvent { key: Key.Char ch, mods: Mods.NONE, kind: KeyKind.Press }))
+    G_RENDER_DIRTY = true
 
 const QT_SHIFT: u32 = 0x02000000
 const QT_CTRL: u32 = 0x04000000
@@ -408,7 +434,10 @@ def app_tick -> i32
   s.cursor = s.get_cursor
   G_SURFS[0] = s
   G_RENDER_DIRTY = false
-  G_DIRTY = true
+  h = s.content_hash ()
+  G_DIRTY = (not G_HAS_HASH) or (h != G_LAST_HASH)
+  G_HAS_HASH = true
+  G_LAST_HASH = h
   _call32 = next.map fn (t)
     _cl31 = if (t > now) == true then (t - now) else 0
     trunc_i32 (if (_cl31 < 1) == true then 1 else (if (_cl31 > 250) == true then 250 else _cl31))

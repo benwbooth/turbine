@@ -193,40 +193,72 @@ pub def row_of rows:Array[(i64, i64)] col:i64 -> i64
 
 ## Wrap a laid-out line at `w` columns: rows' (first column, indent).
 def wrap_rows_of text:String placed:Array[PlacedGlyph] total:i64 w:i64 -> Array[(i64, i64)]
-  _mx49 = 4
-  mut w = if (w > _mx49) == true then w else _mx49
+  mut w = if w > 4 then w else 4
   mut rows = [(0, 0)]
   if total <= w
     return rows
-  mut lead = ((_ben_utf8_chars text).take_while (fn (c) = (c == " ") or (c == "\t"))).length
-  mut rest = text[(text.char_indices.nth lead).map_or text.length (fn (_cp0) = _cp0.0):]
-  _call51 = ((["- ", "* ", "+ ", "> "].find (fn (m) = rest.starts_with m)).map (fn (m) = m.length)).or_else fn ()
-    mut digits = ((_ben_utf8_chars rest).take_while (fn (c:String) = (c.length == 1) and ((str_byte_at c 0) >= 48) and ((str_byte_at c 0) <= 57))).length
-    _tv50 = if (((digits > 0) and (rest[digits:].starts_with ". "))) == true then Some (digits + 2) else None
-    _tv50
-  mut marker = _call51
-  _call52 = placed.find fn (p:PlacedGlyph)
-    p.offset >= ((text.char_indices.nth lead).map_or text.length (fn (_cp0) = _cp0.0))
-  mut lead_cols = _call52.map_or 0 (fn (p) = p.col)
-  _mn53 = lead_cols + (marker ?? 0)
+  tlen = text.length
+  mut lead_bytes: i64 = 0
+  while lead_bytes < tlen
+    lb = str_byte_at text lead_bytes
+    if (lb == 32) or (lb == 9)
+      lead_bytes += 1
+    else
+      break
+  mut marker_len: i64 = 0
+  if (tlen - lead_bytes) >= 2
+    b0 = str_byte_at text lead_bytes
+    b1 = str_byte_at text (lead_bytes + 1)
+    if ((b0 == 45) or (b0 == 42) or (b0 == 43) or (b0 == 62)) and (b1 == 32)
+      marker_len = 2
+    elif (b0 >= 48) and (b0 <= 57)
+      mut di: i64 = lead_bytes + 1
+      while di < tlen
+        db = str_byte_at text di
+        if (db >= 48) and (db <= 57)
+          di += 1
+        else
+          break
+      if ((di + 1) < tlen) and ((str_byte_at text di) == 46) and ((str_byte_at text (di + 1)) == 32)
+        marker_len = (di - lead_bytes) + 2
+  mut lead_cols: i64 = 0
+  for pi in 0..placed.length
+    if placed[pi].offset >= lead_bytes
+      lead_cols = placed[pi].col
+      break
+  _mn53 = lead_cols + marker_len
   _mn54 = w / 2
-  mut indent = if (_mn53 < _mn54) == true then _mn53 else _mn54
+  mut indent = if _mn53 < _mn54 then _mn53 else _mn54
+  mut is_sorted = true
+  mut prev_col: i64 = -9223372036854775807
+  for pi in 0..placed.length
+    c = placed[pi].col
+    if c < prev_col
+      is_sorted = false
+      break
+    prev_col = c
   mut gs: Array[PlacedGlyph] = placed
-  gs.sort_by_key (fn (p) = p.col)
-  mut start = 0
+  if not is_sorted
+    gs.sort_by_key (fn (p) = p.col)
+  mut start: i64 = 0
   mut room = w
-  mut brk: Option[i64] = None
-  for p in gs
-    mut gs_ch = _ben_utf8_chars text[p.offset:]
-    mut ch = gs_ch.first ?? " "
-    if ((p.col + p.width) > (start + room)) and (p.col > start)
-      if (ch != " ") and (ch != "\t")
-        mut at = (brk.filter (fn (b) = b > start)) ?? p.col
+  mut has_brk = false
+  mut brk_col: i64 = 0
+  for pi in 0..gs.length
+    p_off = gs[pi].offset
+    p_col = gs[pi].col
+    p_w = gs[pi].width
+    b = if (p_off >= 0) and (p_off < tlen) then (str_byte_at text p_off) else 32
+    is_ws = (b == 32) or (b == 9)
+    if ((p_col + p_w) > (start + room)) and (p_col > start)
+      if not is_ws
+        mut at = if has_brk and (brk_col > start) then brk_col else p_col
         rows.push (at, indent)
         start = at
         room = w - indent
-        brk = None
-    if (((ch == " ") or (ch == "\t")) or (ch == "-")) or (ch == "/")
-      brk = Some (p.col + p.width)
+        has_brk = false
+    if is_ws or (b == 45) or (b == 47)
+      has_brk = true
+      brk_col = p_col + p_w
   rows
 

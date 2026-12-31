@@ -35,6 +35,8 @@ static mut G_LAST_MENUS_JSON: String = ""
 static mut G_MENUS_DIRTY: bool = true
 static mut G_LAST_CURSOR_SHAPE: i64 = 0
 static mut G_FRAME_ANIM: i64 = -1
+static mut G_PUMP_TIMER: i64 = -1
+static mut G_PUMP_INTERVAL: i64 = 250
 static mut G_SCROLL_ACC_Y: f64 = 0.0
 static mut G_SCROLL_ACC_X: f64 = 0.0
 static mut G_WHEEL_ACC_Y: f64 = 0.0
@@ -53,6 +55,25 @@ static mut G_TRACE_HAD_WHEEL: bool = false
 
 pub def set_frame_anim fa:i64 -> ()
   G_FRAME_ANIM = fa
+
+pub def set_pump_timer pt:i64 -> ()
+  G_PUMP_TIMER = pt
+  G_PUMP_INTERVAL = 250
+
+def _sync_pump_interval next_ms:i32 -> ()
+  if G_PUMP_TIMER < 0 or not (ui_core.alive G_PUMP_TIMER)
+    return
+  mut iv: i64 = if next_ms <= 0 then 250 else (next_ms as i64)
+  if iv < 16
+    iv = 16
+  elif iv > 250
+    iv = 250
+  if iv != G_PUMP_INTERVAL
+    shortened = iv < G_PUMP_INTERVAL
+    G_PUMP_INTERVAL = iv
+    ui_core.write_raw G_PUMP_TIMER "interval" (ui_js.num (iv as f64))
+    if shortened
+      _ = ui_core.call_method G_PUMP_TIMER "restart" []
 
 pub def ensure_frame_anim_running -> ()
   if G_FRAME_ANIM >= 0 and ui_core.alive G_FRAME_ANIM
@@ -164,7 +185,8 @@ def _update_cursor_shape sash_kind:i32 -> ()
     ui_core.write_raw G_CELL_ITEM "cursorShape" (ui_js.num (cs as f64))
 
 def _after_input sync_menus:bool -> ()
-  _ = bridge.step_tick ()
+  next = bridge.step_tick ()
+  _sync_pump_interval next
   copied = bridge.app_take_clipboard ()
   if not copied.is_empty
     _ = ui.clipboard_set copied
@@ -172,6 +194,8 @@ def _after_input sync_menus:bool -> ()
   if bridge.check_should_quit ()
     ui_items.request_quit ()
   _sync_props G_CELL_ITEM sync_menus
+  if bridge.app_is_gliding () or G_TOUCH_HELD
+    ensure_frame_anim_running ()
   ui_core.mark_dirty ()
 
 def _after_fast_input -> ()
@@ -590,6 +614,7 @@ pub def step_frame -> bool
   if next < 0 or bridge.check_should_quit ()
     ui_items.request_quit ()
     return false
+  _sync_pump_interval next
   copied = bridge.app_take_clipboard ()
   if not copied.is_empty
     _ = ui.clipboard_set copied
@@ -610,7 +635,7 @@ pub def step_frame -> bool
       dt_ms_100 = (dt_us + 5) / 10
       eprint "scroll_trace: frame=${G_TRACE_FRAME} dt_ms=${dt_ms_100 / 100}.${(dt_ms_100 % 100) / 10}${dt_ms_100 % 10} scroll_y=${cur_sy} dY=${dy_lines} gliding=${gliding}"
       G_TRACE_HAD_WHEEL = false
-  gliding or G_TOUCH_HELD or (next >= 0 and next <= 25)
+  gliding or G_TOUCH_HELD
 
 pub def pump -> ()
   keep = step_frame ()
