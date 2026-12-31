@@ -48,13 +48,10 @@ const GDBSTUB_LICENSE: String = @embed_str("../nix/dos/LICENSE.gdbstub")
 const TURBDBG_C: String = "/* Turbine: the GDB stub (gdbstub.h, BSD-2-Clause, Mario Zechner), started\n   before main so a debug build waits for GDB on COM1. */\n#include <stdio.h>\n#define GDB_IMPLEMENTATION\n#include \"gdbstub.h\"\n__attribute__((constructor)) static void turbine_debug_start(void) { gdb_start(); }\n"
 ## Turbine's DOS folder in the cache: the DJGPP expression, the stub.
 pub def cache -> Path
-  _opt0 = (env.get "XDG_CACHE_HOME").map (fn (_p) = Path _p)
-  mut base = _opt0 ?? ((Path ((env.var "HOME") ?? "")).join ".cache")
+  mut base = ((env.get "XDG_CACHE_HOME").map (fn (_p) = Path _p)) ?? ((Path ((env.var "HOME") ?? "")).join ".cache")
   mut d = (base.join "turbine").join "dos"
   fs.mkdir_p d
-  for _for1 in [("djgpp.nix", DJGPP_NIX), ("gdbstub.h", GDBSTUB_H), ("LICENSE.gdbstub", GDBSTUB_LICENSE), ("turbdbg.c", TURBDBG_C)]
-    mut name = _for1.0
-    mut text = _for1.1
+  for (mut name, mut text) in [("djgpp.nix", DJGPP_NIX), ("gdbstub.h", GDBSTUB_H), ("LICENSE.gdbstub", GDBSTUB_LICENSE), ("turbdbg.c", TURBDBG_C)]
     mut p = d.join name
     if (fs.read_text p).ok != (Some text)
       fs.write_text p text
@@ -76,9 +73,9 @@ def _fnv1a_hex s:String -> String
 ## Borland C++'s BCC.EXE (3.1, 4.52, 5.02) - its file named in any case.
 pub def borland_compiler tc_dir:Path -> String
   mut bin = (fs.read_dir (tc_dir.join "BIN").raw).or_else (fn (_) = fs.read_dir (tc_dir.join "bin").raw)
-  _call2 = bin.map fn (d)
+  call_res = bin.map fn (d)
     d.flatten.map (fn (e) = e.file_name.to_string_lossy.to_ascii_upper)
-  mut names: Array[String] = _call2 ?? []
+  mut names: Array[String] = call_res ?? []
   if (not (names.any (fn (n:String) = n == "TCC.EXE"))) and (names.any (fn (n:String) = n == "BCC.EXE"))
     "BCC.EXE"
   else
@@ -91,65 +88,43 @@ pub def turbo_dir root:Path -> Option[Path]
 
 ## Which toolchain a source's text points to, when it's a DOS program.
 pub def detect text:String -> Option[Toolchain]
-  _call4 = ["dpmi.h", "go32.h", "pc.h", "sys/nearptr.h", "sys/farptr.h", "sys/movedata.h", "crt0.h"].any fn (h)
-    _ca3 = do
+  call_res = ["dpmi.h", "go32.h", "pc.h", "sys/nearptr.h", "sys/farptr.h", "sys/movedata.h", "crt0.h"].any fn (h)
+    do
       mut h: String = h
       (text.contains "#include <$h>") or (text.contains "#include<$h>")
-    _ca3
-  if _call4 or (text.contains "__DJGPP__")
+  if call_res or (text.contains "__DJGPP__")
     return Some Toolchain.Djgpp
-  _call6 = ["i86.h", "graph.h"].any fn (h)
-    _ca5 = do
+  call_res_2 = ["i86.h", "graph.h"].any fn (h)
+    do
       mut h: String = h
       (text.contains "#include <$h>") or (text.contains "#include<$h>")
-    _ca5
-  if (_call6 or (text.contains "__WATCOMC__")) or (text.contains "_dos_setvect")
+  if (call_res_2 or (text.contains "__WATCOMC__")) or (text.contains "_dos_setvect")
     mut real = ((text.contains " far ") or (text.contains "__far")) or (text.contains "MK_FP")
     return Some (if (real) == true then Toolchain.Watcom16 else Toolchain.Watcom32)
-  _call8 = ["graphics.h", "alloc.h"].any fn (h)
-    _ca7 = do
+  call_res_3 = ["graphics.h", "alloc.h"].any fn (h)
+    do
       mut h: String = h
       (text.contains "#include <$h>") or (text.contains "#include<$h>")
-    _ca7
-  if _call8 or (text.contains "__TURBOC__")
+  if call_res_3 or (text.contains "__TURBOC__")
     return Some Toolchain.Turbo
-  _call10 = ["dos.h", "conio.h", "bios.h", "mem.h"].any fn (h)
-    _ca9 = do
+  call_res_4 = ["dos.h", "conio.h", "bios.h", "mem.h"].any fn (h)
+    do
       mut h: String = h
       (text.contains "#include <$h>") or (text.contains "#include<$h>")
-    _ca9
-  if (_call10 and true)
+  if (call_res_4 and true)
     return Some Toolchain.Djgpp
   None
 
 ## A file's DOS toolchain: the project's setting, else its own source's
 ## (None: not a DOS program).
 pub def toolchain file:Path root:Path -> Option[Toolchain]
-  _m11 = (settings root)["toolchain"].as_str
-  mut _mf12 = false
-  if not _mf12
-    if ((_m11.is_some) and ((_m11.unwrap) == "djgpp"))
-      _mf12 = true
-      return Some Toolchain.Djgpp
-  if not _mf12
-    if ((_m11.is_some) and (((_m11.unwrap) == "watcom") or ((_m11.unwrap) == "watcom32")))
-      _mf12 = true
-      return Some Toolchain.Watcom32
-  if not _mf12
-    if ((_m11.is_some) and ((_m11.unwrap) == "watcom16"))
-      _mf12 = true
-      return Some Toolchain.Watcom16
-  if not _mf12
-    if ((_m11.is_some) and (((_m11.unwrap) == "turbo") or ((_m11.unwrap) == "turboc") or ((_m11.unwrap) == "tc")))
-      _mf12 = true
-      return Some Toolchain.Turbo
-  if not _mf12
-    if ((_m11.is_some) and (((_m11.unwrap) == "none") or ((_m11.unwrap) == "")))
-      _mf12 = true
-      return None
-  if not _mf12
-    _mf12 = true
-    ()
+  match (settings root)["toolchain"].as_str
+    Some("djgpp") -> return Some Toolchain.Djgpp
+    Some("watcom" | "watcom32") -> return Some Toolchain.Watcom32
+    Some("watcom16") -> return Some Toolchain.Watcom16
+    Some("turbo" | "turboc" | "tc") -> return Some Toolchain.Turbo
+    Some("none" | "") -> return None
+    _ -> ()
   (fs.read_text file).ok.and_then (fn (t) = detect t)
 
 ## A project's toolchain (for its language server): the setting, else the
@@ -171,16 +146,9 @@ pub def main_source root:Path -> Option[Path]
 def sources root:Path -> Array[Path]
   mut out = []
   mut stack = [(root.to_path_buf, 0)]
-  while true
-    _wl13 = stack.pop
-    if not ((_wl13.is_some))
-      break
-    mut d = ((_wl13.unwrap)).0
-    mut depth = ((_wl13.unwrap)).1
-    _le14 = fs.read_dir d
-    if _le14.is_err
+  while let Some((mut d, mut depth)) = stack.pop
+    let Ok(mut rd) = fs.read_dir d else
       continue
-    mut rd = (_le14.unwrap)
     for e in rd.flatten
       mut p = e.path
       mut name = e.file_name.to_lower
@@ -194,9 +162,9 @@ def sources root:Path -> Array[Path]
 const NIX: String = "nix --extra-experimental-features 'nix-command flakes'"
 ## Shell: `$D` set to DJGPP's folder (built from Turbine's expression once).
 def djgpp_root -> String
-  _ts15 = (cache.join "djgpp.nix").display
-  _fmt16 = sh_quote "$_ts15"
-  "D=\$($NIX build --impure --no-link --print-out-paths --file $_fmt16) &&"
+  ts_val = (cache.join "djgpp.nix").display
+  formatted = sh_quote "$ts_val"
+  "D=\$($NIX build --impure --no-link --print-out-paths --file $formatted) &&"
 
 ## Shell: Open Watcom's tools on the PATH and `WATCOM` set (nixpkgs', unfree
 ## allowed for it alone, when it isn't installed).
@@ -218,16 +186,15 @@ pub def exe file:Path -> Path
 
 ## The project's Makefile for a DOS source: beside it, else at the root.
 pub def makefile_dir file:Path root:Path -> Option[Path]
-  _call19 = (Some (file.parent)).filter fn (d)
-    _ca18 = do
+  call_res = (Some (file.parent)).filter fn (d)
+    do
       mut d: Path = d
       ["Makefile", "makefile", "GNUmakefile", "MAKEFILE"].any (fn (m) = (d.join m).is_file)
-    _ca18
-  (_call19.map Path.to_path_buf).or_else fn ()
-    _ca20 = do
+  (call_res.map Path.to_path_buf).or_else fn ()
+    arg_val = do
       mut d: Path = root
       ["Makefile", "makefile", "GNUmakefile", "MAKEFILE"].any (fn (m) = (d.join m).is_file)
-    if (_ca20) == true then Some root.to_path_buf else None
+    if (arg_val) == true then Some root.to_path_buf else None
 
 ## Shell: build `file` with debug information (`stub`: DJGPP's GDB stub
 ## linked in, for debugging), the program's runtime pieces beside it.
@@ -235,11 +202,9 @@ pub def build_command tc:Toolchain file:Path root:Path stub:bool -> String
   mut f = sh_quote "${file.display}"
   mut out = sh_quote "${(exe file).display}"
   mut dir = sh_quote "${((Some (file.parent)) ?? root).display}"
-  _pext21 = file.extension
-  mut cpp = (if (_pext21.is_empty) == true then None else Some _pext21).is_some_and (fn (e:String) = (e != "c") and (e != "C"))
-  _ifl22 = (makefile_dir file root, stub)
-  if ((_ifl22.0.is_some) and (_ifl22.1 == false))
-    mut mk = (_ifl22.0.unwrap)
+  ext = file.extension
+  mut cpp = (if (ext.is_empty) == true then None else Some ext).is_some_and (fn (e:String) = (e != "c") and (e != "C"))
+  if let (Some(mut mk), false) = (makefile_dir file root, stub)
     mut mk = sh_quote "${mk.display}"
     match tc
       Toolchain.Djgpp ->
@@ -250,35 +215,31 @@ pub def build_command tc:Toolchain file:Path root:Path stub:bool -> String
         return "$watcom_env cd $mk && make"
       Toolchain.Turbo ->
         ()
-  _ifl23 = (tc, makefile_dir file root, stub)
-  if ((_ifl23.0 == Toolchain.Turbo) and (_ifl23.1.is_some) and (_ifl23.2 == false))
-    mut mk = (_ifl23.1.unwrap)
-    _le24 = turbo_dir root
-    if _le24.is_none
+  if let (Toolchain.Turbo, Some(mut mk), false) = (tc, makefile_dir file root, stub)
+    let Some(mut tc_dir) = turbo_dir root else
       return "echo 'Turbo C++ needs your copy: set \"turbo_dir\" (the folder with BIN\\TCC.EXE, or Borland C++'s BIN\\BCC.EXE) in .turbine/dos.json' >&2; false"
-    mut tc_dir = (_le24.unwrap)
     mut mkfile = (["MAKEFILE", "Makefile", "makefile"].find (fn (m) = (mk.join m).is_file)) ?? "MAKEFILE"
     mut conf = dosbox_conf mk ["mount t \"${tc_dir.display}\"", "set PATH=T:\\BIN;%PATH%", "T:\\BIN\\MAKE.EXE -f$mkfile > BUILD.LOG", "exit"] None true
     mut mkq = sh_quote "${mk.display}"
-    _ts25 = (file.with_file_name ((exe file).file_name ?? "").to_upper).display
-    mut upper = sh_quote "$_ts25"
-    _fmt26 = sh_quote "${conf.display}"
-    return "$dosbox -silent -exit -conf $_fmt26 >/dev/null 2>&1; cat $mkq/BUILD.LOG; grep -qiE '^(Error|Fatal)|\\*\\* error' $mkq/BUILD.LOG && exit 1; { [ -f $out ] || [ -f $upper ]; }"
+    ts_val = (file.with_file_name ((exe file).file_name ?? "").to_upper).display
+    mut upper = sh_quote "$ts_val"
+    formatted = sh_quote "${conf.display}"
+    return "$dosbox -silent -exit -conf $formatted >/dev/null 2>&1; cat $mkq/BUILD.LOG; grep -qiE '^(Error|Fatal)|\\*\\* error' $mkq/BUILD.LOG && exit 1; { [ -f $out ] || [ -f $upper ]; }"
   match tc
     Toolchain.Djgpp ->
       mut (cc, std) = if (cpp) == true then ("i586-pc-msdosdjgpp-g++", " -std=gnu++23") else ("i586-pc-msdosdjgpp-gcc", "")
-      _ifv29 = do
+      branch_val = do
         if (stub and true)
           mut c = cache
-          _ts27 = (c.join "turbdbg.c").display
-          mut src = sh_quote "$_ts27"
-          _ts28 = (c.join "turbdbg.o").display
-          mut obj = sh_quote "$_ts28"
+          ts_val_2 = (c.join "turbdbg.c").display
+          mut src = sh_quote "$ts_val_2"
+          ts_val_3 = (c.join "turbdbg.o").display
+          mut obj = sh_quote "$ts_val_3"
           mut i = sh_quote "${c.display}"
           (" \"\$D/bin/i586-pc-msdosdjgpp-gcc\" -g -O0 -I$i -c $src -o $obj &&", " $obj", " -I$i")
         else
           ("", "", "")
-      mut (pre, extra, inc) = _ifv29
+      mut (pre, extra, inc) = branch_val
       "$djgpp_root$pre \"\$D/bin/$cc\"$std -g -O0 -Wall$inc -o $out $f$extra && cp -f \"\$D/cwsdpmi/CWSDPMI.EXE\" $dir/"
     Toolchain.Watcom32 ->
       mut cc = if (cpp) == true then "wcl386 -xs" else "wcl386"
@@ -287,16 +248,14 @@ pub def build_command tc:Toolchain file:Path root:Path stub:bool -> String
       mut cc = if (cpp) == true then "wcl -xs" else "wcl"
       "$watcom_env cd $dir && $cc -q -bt=dos -ml -d2 -fe=$out $f"
     Toolchain.Turbo ->
-      _le30 = turbo_dir root
-      if _le30.is_none
+      let Some(mut tc_dir) = turbo_dir root else
         return "echo 'Turbo C++ needs your copy: set \"turbo_dir\" (the folder with BIN\\TCC.EXE, or Borland C++'s BIN\\BCC.EXE) in .turbine/dos.json' >&2; false"
-      mut tc_dir = (_le30.unwrap)
       mut name = (file.file_name) ?? ""
       mut conf = dosbox_conf ((Some (file.parent)) ?? root) ["mount t \"${tc_dir.display}\"", "set PATH=T:\\BIN;%PATH%", "T:\\BIN\\${borland_compiler tc_dir} -v -IT:\\INCLUDE -LT:\\LIB $name > BUILD.LOG", "exit"] None true
-      _ts31 = (file.with_file_name ((exe file).file_name ?? "").to_upper).display
-      mut upper = sh_quote "$_ts31"
-      _fmt32 = sh_quote "${conf.display}"
-      "rm -f $out $upper; $dosbox -silent -exit -conf $_fmt32 >/dev/null 2>&1; cat $dir/BUILD.LOG; grep -qiE '^(Error|Fatal)' $dir/BUILD.LOG && exit 1; { [ -f $out ] || mv -f $upper $out; } && test -f $out"
+      ts_val_4 = (file.with_file_name ((exe file).file_name ?? "").to_upper).display
+      mut upper = sh_quote "$ts_val_4"
+      formatted_2 = sh_quote "${conf.display}"
+      "rm -f $out $upper; $dosbox -silent -exit -conf $formatted_2 >/dev/null 2>&1; cat $dir/BUILD.LOG; grep -qiE '^(Error|Fatal)' $dir/BUILD.LOG && exit 1; { [ -f $out ] || mv -f $upper $out; } && test -f $out"
 
 ## Shell: check a file for errors with its own compiler, nothing written.
 pub def check_command tc:Toolchain file:Path -> Option[String]
@@ -322,8 +281,7 @@ pub def dosbox -> String
 ## commands, COM1 on a TCP port (debugging), and whether to exit at the end.
 pub def dosbox_conf dir:Path commands:Array[String] com1_port:Option[u16] exit:bool -> Path
   mut c = "[sdl]\nautolock = false\n[dosbox]\nquit warning = false\n[cpu]\ncycles = auto\n"
-  if let Some(_ifb33) = com1_port
-    mut p = _ifb33
+  if let Some(mut p) = com1_port
     c += "core = normal\n"
     c += "[serial]\nserial1 = nullmodem port:$p transparent:1\n"
   c += "[autoexec]\nmount c \"${dir.display}\"\nc:\n"
@@ -360,8 +318,8 @@ pub def run_command tc:Toolchain file:Path root:Path -> String
   mut dir = (Some (file.parent)) ?? root
   mut name = ((exe file).file_name) ?? ""
   mut conf = dosbox_conf dir [name] None true
-  _fmt34 = sh_quote "${conf.display}"
-  "${build_command tc file root false} && $dosbox -fastlaunch -conf $_fmt34"
+  formatted = sh_quote "${conf.display}"
+  "${build_command tc file root false} && $dosbox -fastlaunch -conf $formatted"
 
 ## Debugging a DJGPP program: the build (the stub linked in) that also
 ## starts DOSBox-X running it, COM1 on `port`, in the background; GDB then
@@ -375,41 +333,31 @@ pub def orphan_debuggers -> Array[i32]
   mut cache = cache
   mut connected = established_ports
   mut out = []
-  _le35 = fs.read_dir "/proc"
-  if _le35.is_err
+  let Ok(mut procs) = fs.read_dir "/proc" else
     return out
-  mut procs = (_le35.unwrap)
   for e in procs.flatten
-    _call37 = e.file_name.to_str.and_then fn (s:String)
-      _prs36 = s.parse[i32]
-      (if (_prs36.is_some) == true then Ok (_prs36.unwrap) else Err "parse error").ok
-    _le38 = _call37
-    if _le38.is_none
+    call_res = e.file_name.to_str.and_then fn (s:String)
+      parsed = s.parse[i32]
+      (if (parsed.is_some) == true then Ok (parsed.unwrap) else Err "parse error").ok
+    let Some(mut pid) = call_res else
       continue
-    mut pid = (_le38.unwrap)
-    _le39 = fs.read_bytes (e.path.join "cmdline")
-    if _le39.is_err
+    let Ok(mut cmd) = fs.read_bytes (e.path.join "cmdline") else
       continue
-    mut cmd = (_le39.unwrap)
     mut args: Array[String] = (cmd.split (fn (b) = b == 0))
     if not (args.first.is_some_and (fn (a:String) = a.ends_with "dosbox-x"))
       continue
-    _le40 = ((args.skip_while (fn (a) = a != "-conf")).nth 1).map (fn (_p) = Path _p)
-    if _le40.is_none
+    let Some(mut conf) = ((args.skip_while (fn (a) = a != "-conf")).nth 1).map (fn (_p) = Path _p) else
       continue
-    mut conf = (_le40.unwrap)
     if not (conf.starts_with cache)
       continue
-    _call44 = (fs.read_text conf).ok.and_then fn (t)
+    call_res_2 = (fs.read_text conf).ok.and_then fn (t)
       (str_lines t).find_map fn (l:String)
-        _sp41 = l.trim
-        _pfx42 = "serial1 = nullmodem port:"
-        _prs43 = (((if (_sp41.starts_with _pfx42) == true then Some _sp41[_pfx42.length:] else None)?).split_whitespace.next?).parse[u16]
-        (if (_prs43.is_some) == true then Ok (_prs43.unwrap) else Err "parse error").ok
-    _le45 = _call44
-    if _le45.is_none
+        text = l.trim
+        prefix_str = "serial1 = nullmodem port:"
+        parsed_2 = (((if (text.starts_with prefix_str) == true then Some text[prefix_str.length:] else None)?).split_whitespace.next?).parse[u16]
+        (if (parsed_2.is_some) == true then Ok (parsed_2.unwrap) else Err "parse error").ok
+    let Some(mut port) = call_res_2 else
       continue
-    mut port = (_le45.unwrap)
     if not (connected.contains port)
       out.push pid
   out
@@ -420,11 +368,10 @@ def established_ports -> Set[u16]
   for f in ["/proc/net/tcp", "/proc/net/tcp6"]
     for line in (str_lines ((fs.read_text f) ?? "")).skip 1
       mut cols: Array[String] = line.split_whitespace
-      _ifl46 = (cols.get 1, cols.get 3)
-      if ((_ifl46.0.is_some) and ((_ifl46.1.is_some) and ((_ifl46.1.unwrap) == "01")))
-        mut local = (_ifl46.0.unwrap)
-        if let Some(_ifb47) = (local.rsplit ":").next.and_then (fn (p) = (_ben_from_str_radix_i64 p (16 as i64)).ok)
-          mut p = _ifb47
+      target = (cols.get 1, cols.get 3)
+      if ((target.0.is_some) and ((target.1.is_some) and ((target.1.unwrap) == "01")))
+        mut local = (target.0.unwrap)
+        if let Some(mut p) = (local.rsplit ":").next.and_then (fn (p) = (_ben_from_str_radix_i64 p (16 as i64)).ok)
           out.insert p
   out
 
@@ -432,16 +379,15 @@ pub def debug_build file:Path root:Path port:u16 -> String
   mut dir = (Some (file.parent)) ?? root
   mut name = ((exe file).file_name) ?? ""
   mut conf = dosbox_conf dir [name] (Some port) true
-  _fmt48 = sh_quote "${conf.display}"
-  "${build_command Toolchain.Djgpp file root true} && (setsid $dosbox -fastlaunch -conf $_fmt48 >/dev/null 2>&1 &) && sleep 4"
+  formatted = sh_quote "${conf.display}"
+  "${build_command Toolchain.Djgpp file root true} && (setsid $dosbox -fastlaunch -conf $formatted >/dev/null 2>&1 &) && sleep 4"
 
 ## The C++ standard a Makefile asks for (its first -std=…), if any.
 def makefile_std dir:Path -> Option[String]
   mut text = (["Makefile", "makefile", "GNUmakefile"].find_map (fn (m) = (fs.read_text (dir.join m)).ok))?
   mut at = ((text.find "-std=")?) + 5
   mut std: String = (_ben_utf8_chars text[at:]).take_while (fn (c) = (_ben_is_alnum c) or (c == "+"))
-  _tv49 = if (((not std.is_empty) and (std.contains "++"))) == true then Some std else None
-  _tv49
+  if (((not std.is_empty) and (std.contains "++"))) == true then Some std else None
 
 ## clangd for a DOS project: a compile database in the cache with the
 ## toolchain's headers and macros (its keywords defined away, so clangd's
@@ -452,17 +398,16 @@ pub def clangd root:Path base:Array[String] -> Option[Array[String]]
   mut db = cache.join "clangd-${_fnv1a_hex root.display}"
   fs.mkdir_p db.raw
   mut keywords: Array[String] = ["-Dfar=", "-Dnear=", "-Dhuge=", "-D_far=", "-D_near=", "-D_huge=", "-D__far=", "-D__near=", "-D__huge=", "-Dinterrupt=", "-D_interrupt=", "-D__interrupt=", "-Dcdecl=", "-D_cdecl=", "-D__cdecl=", "-D_Cdecl=", "-Dpascal=", "-D_pascal=", "-D__pascal=", "-D__watcall=", "-D__loadds=", "-D__saveregs=", "-D__export=", "-D_FAR=", "-D_NEAR=", "-D_FARFUNC=", "-D_CLASSTYPE=", "-D__based(x)=", "-D__segment=unsigned short"]
-  _mv52 = do
-    match tc
-      Toolchain.Djgpp -> (["@DJGPP@/lib/gcc/i586-pc-msdosdjgpp/12.2.0/include", "@DJGPP@/lib/gcc/i586-pc-msdosdjgpp/12.2.0/include-fixed", "@DJGPP@/i586-pc-msdosdjgpp/sys-include"], ["-D__DJGPP__=2", "-D__DJGPP=2", "-D__MSDOS__", "-D__MSDOS", "-DMSDOS", "-D__GO32__", "-D__GO32", "-DGO32"], "-m32")
-      Toolchain.Watcom32 -> (["@WATCOM@/h"], ["-D__WATCOMC__=1300", "-D__DOS__", "-D_DOS", "-D__386__", "-DM_I386", "-D_M_IX86=500"], "-m32")
-      Toolchain.Watcom16 -> (["@WATCOM@/h"], ["-D__WATCOMC__=1300", "-D__DOS__", "-D_DOS", "-D__I86__", "-DM_I86", "-D_M_I86", "-D__LARGE__", "-D_M_IX86=0"], "-m16")
-      Toolchain.Turbo ->
-        _call51 = (turbo_dir root).map fn (d:Path)
-          _ts50 = (d.join "INCLUDE").display
-          ["$_ts50"]
-        (_call51 ?? [], ["-D__TURBOC__=0x0300", "-D__MSDOS__", "-D__SMALL__", "-D__CDECL__=1"], "-m16")
-  mut (inc, defs, mode) = _mv52
+  match_val = match tc
+    Toolchain.Djgpp -> (["@DJGPP@/lib/gcc/i586-pc-msdosdjgpp/12.2.0/include", "@DJGPP@/lib/gcc/i586-pc-msdosdjgpp/12.2.0/include-fixed", "@DJGPP@/i586-pc-msdosdjgpp/sys-include"], ["-D__DJGPP__=2", "-D__DJGPP=2", "-D__MSDOS__", "-D__MSDOS", "-DMSDOS", "-D__GO32__", "-D__GO32", "-DGO32"], "-m32")
+    Toolchain.Watcom32 -> (["@WATCOM@/h"], ["-D__WATCOMC__=1300", "-D__DOS__", "-D_DOS", "-D__386__", "-DM_I386", "-D_M_IX86=500"], "-m32")
+    Toolchain.Watcom16 -> (["@WATCOM@/h"], ["-D__WATCOMC__=1300", "-D__DOS__", "-D_DOS", "-D__I86__", "-DM_I86", "-D_M_I86", "-D__LARGE__", "-D_M_IX86=0"], "-m16")
+    Toolchain.Turbo ->
+      call_res = (turbo_dir root).map fn (d:Path)
+        ts_val = (d.join "INCLUDE").display
+        ["$ts_val"]
+      (call_res ?? [], ["-D__TURBOC__=0x0300", "-D__MSDOS__", "-D__SMALL__", "-D__CDECL__=1"], "-m16")
+  mut (inc, defs, mode) = match_val
   mut target = if (tc == Toolchain.Djgpp) == true then "--target=i386-pc-linux-gnu" else "--target=i386-unknown-unknown"
   mut flags: Array[String] = ["clang", target, mode, "-nostdinc", "-fms-extensions", "-Wno-everything", "-Wall"]
   if tc == Toolchain.Djgpp
@@ -473,45 +418,36 @@ pub def clangd root:Path base:Array[String] -> Option[Array[String]]
   flags.extend (defs)
   if tc != Toolchain.Djgpp
     flags.extend (keywords)
-  _mv53 = do
-    match tc
-      Toolchain.Djgpp -> (["", "/i586-pc-msdosdjgpp", "/backward"].map (fn (s) = "@DJGPP@/lib/gcc/i586-pc-msdosdjgpp/12.2.0/include/c++$s"))
-      _ -> []
-  mut cxx_inc: Array[String] = _mv53
-  _call59 = ((sources root).take 2000).map fn (f:Path)
-    _pext54 = f.extension
-    _call56 = (if (_pext54.is_empty) == true then None else Some _pext54).is_some_and fn (e:String)
-      _ms55 = Some e
-      (_ms55.is_some) and (((_ms55.unwrap) == "cpp") or ((_ms55.unwrap) == "cc") or ((_ms55.unwrap) == "cxx") or ((_ms55.unwrap) == "c++") or ((_ms55.unwrap) == "C") or ((_ms55.unwrap) == "hpp") or ((_ms55.unwrap) == "hh") or ((_ms55.unwrap) == "hxx"))
-    mut cpp = _call56
+  mut cxx_inc: Array[String] = match tc
+    Toolchain.Djgpp -> (["", "/i586-pc-msdosdjgpp", "/backward"].map (fn (s) = "@DJGPP@/lib/gcc/i586-pc-msdosdjgpp/12.2.0/include/c++$s"))
+    _ -> []
+  mut entries: Array[json.Json] = ((sources root).take 2000).map fn (f:Path)
+    ext = f.extension
+    mut cpp = (if (ext.is_empty) == true then None else Some ext).is_some_and fn (e:String)
+      scrutinee = Some e
+      (scrutinee.is_some) and (((scrutinee.unwrap) == "cpp") or ((scrutinee.unwrap) == "cc") or ((scrutinee.unwrap) == "cxx") or ((scrutinee.unwrap) == "c++") or ((scrutinee.unwrap) == "C") or ((scrutinee.unwrap) == "hpp") or ((scrutinee.unwrap) == "hh") or ((scrutinee.unwrap) == "hxx"))
     mut a = flags
     if (cpp and true)
       a[0] = "clang++"
-      _opt57 = (makefile_dir f root).and_then (fn (d:Path) = makefile_std d)
-      mut std = _opt57 ?? (if (tc == Toolchain.Djgpp) == true then "gnu++23" else "c++98")
+      mut std = ((makefile_dir f root).and_then (fn (d:Path) = makefile_std d)) ?? (if (tc == Toolchain.Djgpp) == true then "gnu++23" else "c++98")
       a.insert 1 "-std=$std"
       mut at = (a.position (fn (x) = x == "-isystem")) ?? a.length
-      for _for58 in cxx_inc.enumerate
-        mut k = _for58.0
-        mut i = _for58.1
+      for (mut k, mut i) in cxx_inc.enumerate
         a.insert (at + (2 * k)) "-isystem"
         a.insert ((at + (2 * k)) + 1) i
     a.push "-c"
     a.push "${f.display}"
     Dict { "directory": root, "file": f, "arguments": a }
-  mut entries: Array[json.Json] = _call59
   fs.write_text (db.join "compile_commands.in.json") ((Ok (entries.to_json)) ?? "")
-  _mv60 = do
-    match tc
-      Toolchain.Djgpp -> "$djgpp_root sed \"s|@DJGPP@|\$D|g\""
-      Toolchain.Watcom32 -> "$watcom_env sed \"s|@WATCOM@|\$WATCOM|g\""
-      Toolchain.Watcom16 -> "$watcom_env sed \"s|@WATCOM@|\$WATCOM|g\""
-      Toolchain.Turbo -> "cat"
-  mut fill = _mv60
+  mut fill = match tc
+    Toolchain.Djgpp -> "$djgpp_root sed \"s|@DJGPP@|\$D|g\""
+    Toolchain.Watcom32 -> "$watcom_env sed \"s|@WATCOM@|\$WATCOM|g\""
+    Toolchain.Watcom16 -> "$watcom_env sed \"s|@WATCOM@|\$WATCOM|g\""
+    Toolchain.Turbo -> "cat"
   mut dbq = sh_quote "${db.display}"
   mut clangd: Array[String] = base.map (fn (a:String) = sh_quote a)
-  _fmt61 = clangd.join " "
-  mut script = "$fill $dbq/compile_commands.in.json > $dbq/compile_commands.json && exec $_fmt61 --compile-commands-dir=$dbq"
+  formatted = clangd.join " "
+  mut script = "$fill $dbq/compile_commands.in.json > $dbq/compile_commands.json && exec $formatted --compile-commands-dir=$dbq"
   Some ["sh", "-c", script]
 
 ## A shell command run with DOSBox-X on a private X display (never the

@@ -5,6 +5,7 @@ import palette
 import turbine_syntax
 import turbine_ui.frame
 import turbine_ui.theme
+import turbine_ui.wordwrap
 import dock
 from turbine_services.lsp import CodeAction
 from turbine_services.lsp import Signature
@@ -16,7 +17,7 @@ from palette import Pick
 from dock import Tab
 from turbine_ui.event import Event, Key, KeyEvent, ModKey, Mods, MouseEvent
 import turbine_ui as ui
-from turbine_text.compat import _ben_encode_utf16, _ben_trim_end_chars, _ben_trim_end_matches, _ben_trim_start_matches
+from turbine_text.compat import _ben_encode_utf16, _ben_trim_end_chars, _ben_trim_end_matches, _ben_trim_start_matches, _ben_utf8_chars
 
 pub struct ActionMenu
   popup: ListPopup
@@ -75,55 +76,51 @@ impl LspExtra
 
 ## Semantic token types as Turbine's highlight kinds.
 def semantic_kind ty:String -> Option[String]
-  _mv0 = do
-    match ty
-      "namespace" -> "namespace"
-      "type" -> "type"
-      "class" -> "type"
-      "enum" -> "type"
-      "interface" -> "type"
-      "struct" -> "type"
-      "typeParameter" -> "type"
-      "parameter" -> "variable"
-      "variable" -> "variable"
-      "property" -> "property"
-      "enumMember" -> "constant"
-      "function" -> "function"
-      "method" -> "function"
-      "macro" -> "function"
-      "decorator" -> "function"
-      "keyword" -> "keyword"
-      "modifier" -> "keyword"
-      "comment" -> "comment"
-      "string" -> "string"
-      "regexp" -> "string"
-      "number" -> "number"
-      "operator" -> "operator"
-      _ -> return None
-  Some _mv0
+  match_val = match ty
+    "namespace" -> "namespace"
+    "type" -> "type"
+    "class" -> "type"
+    "enum" -> "type"
+    "interface" -> "type"
+    "struct" -> "type"
+    "typeParameter" -> "type"
+    "parameter" -> "variable"
+    "variable" -> "variable"
+    "property" -> "property"
+    "enumMember" -> "constant"
+    "function" -> "function"
+    "method" -> "function"
+    "macro" -> "function"
+    "decorator" -> "function"
+    "keyword" -> "keyword"
+    "modifier" -> "keyword"
+    "comment" -> "comment"
+    "string" -> "string"
+    "regexp" -> "string"
+    "number" -> "number"
+    "operator" -> "operator"
+    _ -> return None
+  Some match_val
 
 ## LSP positions as a char offset in a document.
 def char_at doc:Document p:Pos -> i64
-  _ss1 = doc.len_lines
-  _ss2 = 1
-  _mn3 = trunc_i64 p.line
-  _mn4 = if (_ss1 > _ss2) == true then (_ss1 - _ss2) else 0
-  mut line = if (_mn3 < _mn4) == true then _mn3 else _mn4
+  lhs_val = doc.len_lines
+  lhs_val_2 = 1
+  min_val = trunc_i64 p.line
+  min_val_2 = if (lhs_val > lhs_val_2) == true then (lhs_val - lhs_val_2) else 0
+  mut line = if (min_val < min_val_2) == true then min_val else min_val_2
   mut text = doc.line line
   doc.line_byte_to_char line (lsp.byte_of_utf16 text p.character)
 
 ## A text with edits applied (positions in the original).
 def edited doc:Document edits:Array[(Pos, Pos, String)] -> String
-  mut spans: Array[(i64, i64, String)] = edits.map (fn (_cp0) = (char_at doc _cp0.0, char_at doc _cp0.1, _cp0.2))
+  mut spans: Array[(i64, i64, String)] = edits.map (fn (pair) = (char_at doc pair.0, char_at doc pair.1, pair.2))
   spans.sort_by (fn (a, b) = if a.0 != b.0 then (if b.0 < a.0 then -1 else 1) else (if b.1 < a.1 then -1 else (if b.1 > a.1 then 1 else 0)))
   mut rope = doc.rope
-  for _for5 in spans
-    mut a = _for5.0
-    mut b = _for5.1
-    mut t = _for5.2
+  for (mut a, mut b, mut t) in spans
     mut (a, b) = (if (a < b) == true then a else b, if (a > b) == true then a else b)
-    _mn6 = rope.len_chars
-    rope.remove a..(if (b < _mn6) == true then b else _mn6)
+    min_val = rope.len_chars
+    rope.remove a..(if (b < min_val) == true then b else min_val)
     rope.insert a t
   "$rope"
 
@@ -133,446 +130,321 @@ impl Workbench
   pub def apply_workspace_edit inout self edits:WorkspaceEdit -> (i64, i64)
     mut front = self.windows.last.map (fn (w) = w.win.id)
     mut (files, n) = (0, 0)
-    for _for7 in edits
-      mut path = _for7.0
-      mut list = _for7.1
+    for (mut path, mut list) in edits
       if list.is_empty
         continue
       mut want = Workbench.canon path
-      _mv10 = do
-        _call9 = self.windows.position fn (w)
+      mut i = do
+        call_res = self.windows.position fn (w)
           w.dock.is_none and (w.ed.doc.path.is_some_and (fn (q) = (Workbench.canon q) == want))
-        match _call9
-          Some(i) ->
-            mut i = i
+        match call_res
+          Some(mut i) ->
             i
           None ->
             self.open_path path
             self.windows.length - 1
-      mut i = _mv10
       mut ed = self.windows[i].ed
       mut new = edited ed.doc list
       ed.doc.break_undo_group
       ed.doc.replace_all_minimal new ed.cursor
       ed.doc.break_undo_group
-      _mn11 = ed.cursor
-      _mn12 = ed.doc.rope.len_chars
-      ed.cursor = if (_mn11 < _mn12) == true then _mn11 else _mn12
+      min_val = ed.cursor
+      min_val_2 = ed.doc.rope.len_chars
+      ed.cursor = if (min_val < min_val_2) == true then min_val else min_val_2
       ed.anchor = None
+      self.windows[i].ed = ed
       n += list.length
       files += 1
-    if let Some(_ifb13) = front
-      mut id = _ifb13
-      if let Some(_ifb14) = self.windows.position (fn (w) = w.win.id == id)
-        mut i = _ifb14
+    if let Some(mut id) = front
+      if let Some(mut i) = self.windows.position (fn (w) = w.win.id == id)
         mut w = self.windows.remove i
         self.windows.push w
     self.renumber
     (n, files)
 
   pub def lsp_format inout self -> ()
-    _le15 = self.lsp_here
-    if _le15.is_none
+    let Some((mut key, mut path)) = self.lsp_here else
       self.reindent_lines
       return ()
-    mut key = ((_le15.unwrap)).0
-    mut path = ((_le15.unwrap)).1
     mut indent = (self.windows.last.map (fn (w) = detect_indent w.ed.doc)) ?? 4
-    _le16 = self.lsp.get_mut key
-    if _le16.is_none
-      return ()
-    mut c = (_le16.unwrap)
-    mut id = c.formatting path indent true
-    self.lspx.format = Some (key, id)
+    if self.lsp.contains_key key
+      mut c = (self.lsp.get_mut key).unwrap
+      mut id = c.formatting path indent true
+      self.lspx.format = Some (key, id)
 
   pub def lsp_quick_fix inout self -> ()
-    _le17 = self.lsp_here
-    if _le17.is_none
+    let Some((mut key, mut path, mut pos)) = self.lsp_here else
       self.no_server
       return ()
-    mut key = ((_le17.unwrap)).0
-    mut path = ((_le17.unwrap)).1
-    mut pos = ((_le17.unwrap)).2
-    _le18 = self.windows.last
-    if _le18.is_none
+    let Some(mut w) = self.windows.last else
       return ()
-    mut w = (_le18.unwrap)
     mut ed = w.ed
-    _call22 = ed.selection.map fn (_cp0)
-      mut a = _cp0.0
-      mut b = _cp0.1
-      _ca20 = do
+    call_res = ed.selection.map fn ((mut a, mut b))
+      arg_val = do
         mut ch: i64 = a
         mut (line, byte) = ed.doc.char_to_line_byte ch
         Pos { line: trunc_u32 line, character: lsp.utf16_col (ed.doc.line line) byte }
-      _ca21 = do
+      arg_val_2 = do
         mut ch: i64 = b
         mut (line, byte) = ed.doc.char_to_line_byte ch
         Pos { line: trunc_u32 line, character: lsp.utf16_col (ed.doc.line line) byte }
-      (_ca20, _ca21)
-    mut (start, r_end) = _call22 ?? (pos, pos)
-    _call24 = (self.lspx.diags.get (Workbench.canon path)).map fn (v)
-      _call23 = v.filter fn (d)
+      (arg_val, arg_val_2)
+    mut (start, r_end) = call_res ?? (pos, pos)
+    call_res_2 = (self.lspx.diags.get (Workbench.canon path)).map fn (v)
+      v.filter fn (d)
         mut (a, b) = (trunc_u32 (d["range"]["start"]["line"].as_u64 ?? 0), trunc_u32 (d["range"]["end"]["line"].as_u64 ?? 0))
         (a <= r_end.line) and (b >= start.line)
-      _call23
-    mut diags: Array[json.Json] = _call24 ?? []
+    mut diags: Array[json.Json] = call_res_2 ?? []
     mut at = ed.cursor_screen_pos ?? (Point.new 2 2)
-    _le25 = self.lsp.get_mut key
-    if _le25.is_none
-      return ()
-    mut c = (_le25.unwrap)
-    mut id = c.code_actions path start r_end diags
-    self.lspx.actions_req = Some (key, id, at)
+    if self.lsp.contains_key key
+      mut c = (self.lsp.get_mut key).unwrap
+      mut id = c.code_actions path start r_end diags
+      self.lspx.actions_req = Some (key, id, at)
 
   pub def lsp_signature inout self -> ()
-    _le26 = self.lsp_here
-    if _le26.is_none
+    let Some((mut key, mut path, mut pos)) = self.lsp_here else
       return ()
-    mut key = ((_le26.unwrap)).0
-    mut path = ((_le26.unwrap)).1
-    mut pos = ((_le26.unwrap)).2
     mut win = (self.windows.last.map (fn (w) = w.win.id)) ?? 0
-    _le27 = self.lsp.get_mut key
-    if _le27.is_none
-      return ()
-    mut c = (_le27.unwrap)
-    mut id = c.signature_help path pos
-    self.lspx.sig_req = Some (key, id, win, trunc_i64 pos.line)
+    if self.lsp.contains_key key
+      mut c = (self.lsp.get_mut key).unwrap
+      mut id = c.signature_help path pos
+      self.lspx.sig_req = Some (key, id, win, trunc_i64 pos.line)
 
   ## After a key typed in an editor: signature help opens on ( and ,
   ## and closes on ) or leaving the line.
   pub def lsp_after_key inout self k:KeyEvent -> ()
-    _le28 = self.windows.last
-    if _le28.is_none
+    let Some(mut w) = self.windows.last else
       return ()
-    mut w = (_le28.unwrap)
     if w.dock.is_some or w.lsp_key.is_none
       return ()
     mut line = w.ed.cursor_line_col.0
-    _ifl29 = self.lspx.signature
-    if (_ifl29.is_some)
-      mut win = ((_ifl29.unwrap)).0
-      mut l = ((_ifl29.unwrap)).1
+    if let Some((mut win, mut l)) = self.lspx.signature
       if (((win != w.win.id) or (l != line)) or (k.key == Key.Esc)) or (k.key == (Key.Char ")"))
         self.lspx.signature = None
-    _ms30 = k.key
-    mut _mm32 = false
-    if not _mm32
-      match _ms30
-        Key.Char(_vp33) ->
-          if ((_vp33 == "(") or (_vp33 == ","))
-            _mm32 = true
+    scrutinee = k.key
+    mut matched = false
+    if not matched
+      match scrutinee
+        Key.Char(inner) ->
+          if ((inner == "(") or (inner == ","))
+            matched = true
         _ -> ()
-    if (_mm32 and (not k.mods.ctrl)) and (not k.mods.alt)
+    if (matched and (not k.mods.ctrl)) and (not k.mods.alt)
       self.lsp_signature
 
   ## Inlay hints and semantic tokens for the editor in front, a moment
   ## after typing pauses; symbols for the palette's `#` search.
   pub def lsp_more_tick inout self now:i64 -> ()
-    if let Some(_ifb34) = self.editor_index
-      mut i = _ifb34
+    if let Some(mut i) = self.editor_index
       mut w = self.windows[i]
-      _ifl35 = (w.lsp_key, w.ed.doc.path)
-      if ((_ifl35.0.is_some) and (_ifl35.1.is_some))
-        mut key = (_ifl35.0.unwrap)
-        mut path = (_ifl35.1.unwrap)
+      if let (Some(mut key), Some(mut path)) = (w.lsp_key, w.ed.doc.path)
         mut (id, v) = (w.win.id, w.ed.doc.version)
-        _mv39 = do
-          _ms36 = self.lspx.changed.get id
-          mut _mf37 = false
-          mut _mres38: Option[i64] = None
-          if not _mf37
-            if (_ms36.is_some)
-              mut cv = ((_ms36.unwrap)).0
-              mut t = ((_ms36.unwrap)).1
-              if (cv == v)
-                _mf37 = true
-                _mres38 = Some (t)
-          if not _mf37
-            _mf37 = true
+        mut since = match self.lspx.changed.get id
+          Some((mut cv, mut t)) if cv == v -> t
+          _ ->
             self.lspx.changed.insert id (v, now)
-            _mres38 = Some (now)
-          _mres38.unwrap
-        mut since = _mv39
-        mut idle = (Ok (now - since)) > 400
+            now
+        mut idle = (now - since) > 400
         mut ready = ((self.lsp.get key).is_some_and (fn (c) = c.is_ready and (c.is_open path))) and (w.lsp_sent == (Some v))
         if idle and ready
-          _ss40 = w.ed.doc.len_lines
-          _ss41 = 1
-          mut last = if (_ss40 > _ss41) == true then (_ss40 - _ss41) else 0
-          _mn42 = w.ed.scroll_y
-          _mn43 = w.ed.scroll_y + 200
-          mut (r_from, to) = (trunc_u32 (if (_mn42 < last) == true then _mn42 else last), trunc_u32 (if (_mn43 < last) == true then _mn43 else last))
-          mut retry_ok = (self.lspx.inlay_empty_at.get id).is_none_or (fn (t) = (Ok (now - t)) > (3 * 1000))
+          lhs_val = w.ed.doc.len_lines
+          lhs_val_2 = 1
+          mut last = if (lhs_val > lhs_val_2) == true then (lhs_val - lhs_val_2) else 0
+          min_val = w.ed.scroll_y
+          min_val_2 = w.ed.scroll_y + 200
+          mut (r_from, to) = (trunc_u32 (if (min_val < last) == true then min_val else last), trunc_u32 (if (min_val_2 < last) == true then min_val_2 else last))
+          mut retry_ok = (self.lspx.inlay_empty_at.get id).is_none_or (fn (t) = (now - t) > (3 * 1000))
           mut want_inlay = ((w.ed.inlays_version != v) and retry_ok) and ((self.lspx.inlay_req.get id).is_none_or (fn (r) = (r.2 != v) or (self.lspx.inlay_empty_at.contains_key id)))
           mut want_sem = (w.ed.semantic_version != v) and ((self.lspx.sem_req.get id).is_none_or (fn (r) = r.2 != v))
           mut has_inlay = (self.lsp.get key).is_some_and (fn (c) = not c.capabilities["inlayHintProvider"].is_null)
-          if let Some(_ifb44) = self.lsp.get_mut key
-            mut c = _ifb44
+          if self.lsp.contains_key key
+            mut c = (self.lsp.get_mut key).unwrap
             if (want_inlay and has_inlay) and (not self.lspx.inlays_off)
               mut r_end = w.ed.doc.line (trunc_i64 to)
               mut col = trunc_u32 (_ben_encode_utf16 (_ben_trim_end_chars r_end ["\n", "\r"])).length
               mut rid = c.inlay_hints path r_from to col
               self.lspx.inlay_req.insert id (key, rid, v)
             if want_sem and (not self.lspx.semantic_off)
-              if let Some(_ifb45) = c.semantic_tokens path
-                mut rid = _ifb45
+              if let Some(mut rid) = c.semantic_tokens path
                 self.lspx.sem_req.insert id (key, rid, v)
     mut q = (self.shell.palette.filter (fn (p) = p.input.text.starts_with "#")).map (fn (p) = p.input.text[1:].trim)
-    if let Some(_ifb46) = q
-      mut q = _ifb46
+    if let Some(mut q) = q
       if (q != self.lspx.ws_query) and (not q.is_empty)
         self.lspx.ws_query = q
-        mut key = (self.lsp.keys.find (fn (_cp0) = _cp0.1 == self.shell.explorer.root)).or_else (fn () = self.lsp.keys.next)
-        if let Some(_ifb47) = key
-          mut key = _ifb47
-          if let Some(_ifb48) = self.lsp.get_mut key
-            mut c = _ifb48
+        mut key = (self.lsp.keys.find (fn (pair) = pair.1 == self.shell.explorer.root)).or_else (fn () = self.lsp.keys.next)
+        if let Some(mut key) = key
+          if self.lsp.contains_key key
+            mut c = (self.lsp.get_mut key).unwrap
             mut id = c.workspace_symbols q
             self.lspx.ws_req = Some (key, id)
-        elif let Some(_ifb49) = self.shell.palette
-          mut p = _ifb49
+        elif let Some(mut p) = self.shell.palette
           p.set_workspace_symbols [] "No language server running for this project"
+          self.shell.palette = Some p
 
   ## The new kinds of answer. True when it was one of them.
   pub def lsp_more_event inout self key:LspKey e:LspEvent -> bool
     if (self.lens_event key e) or (self.peek_event key e)
       return true
-    mut _mf50 = false
-    if not _mf50
-      match e
-        LspEvent.Formatting(id, edits) ->
-          _mf50 = true
-          if self.lspx.format != (Some (key, id))
-            return true
-          self.lspx.format = None
-          _le51 = self.windows.last.and_then (fn (w) = w.ed.doc.path)
-          if _le51.is_none
-            return true
-          mut path = (_le51.unwrap)
-          mut saving = self.save_after_format.map (fn (_cp0) = _cp0.0)
-          if edits.is_empty
-            if saving.is_none
-              self.say "Already formatted"
-          else
-            mut (n, _) = self.apply_workspace_edit [(path, edits)]
-            self.say "Formatted ($n changes)"
-          if let Some(_ifb52) = saving
-            mut id = _ifb52
-            self.save_window id
-        _ -> ()
-    if not _mf50
-      match e
-        LspEvent.CodeActions(id, actions) ->
-          _mf50 = true
-          _le53 = self.lspx.actions_req
-          if _le53.is_none
-            return true
-          mut k = ((_le53.unwrap)).0
-          mut rid = ((_le53.unwrap)).1
-          mut at = ((_le53.unwrap)).2
-          if (k, rid) != (key, id)
-            return true
-          self.lspx.actions_req = None
-          if actions.is_empty
-            self.say "No quick fixes here"
-            return true
-          mut actions = actions
-          actions.sort_by_key (fn (a) = (not a.preferred, not (a.kind.starts_with "quickfix")))
-          _call55 = actions.map fn (a)
-            _fmt54 = if (a.preferred) == true then "★ " else ""
-            ("$_fmt54${a.title}", a.kind)
-          mut items = _call55
-          mut popup = ListPopup.new items
-          popup.max_rows = 12
-          popup.place at self.screen
-          self.lspx.menu = Some (ActionMenu { popup: popup, actions: actions, key: k, at: at })
-        _ -> ()
-    if not _mf50
-      match e
-        LspEvent.CodeActionResolved(id, action) ->
-          _mf50 = true
-          if self.lspx.resolve_req != (Some (key, id))
-            return true
-          self.lspx.resolve_req = None
-          self.apply_code_action key action false
-        _ -> ()
-    if not _mf50
-      match e
-        LspEvent.Signature(id, sig) ->
-          _mf50 = true
-          _le56 = self.lspx.sig_req
-          if _le56.is_none
-            return true
-          mut k = ((_le56.unwrap)).0
-          mut rid = ((_le56.unwrap)).1
-          mut win = ((_le56.unwrap)).2
-          mut line = ((_le56.unwrap)).3
-          if (k, rid) != (key, id)
-            return true
-          self.lspx.sig_req = None
-          self.lspx.signature = sig.map (fn (s) = (win, line, s))
-        _ -> ()
-    if not _mf50
-      if (e == LspEvent.Refresh)
-        _mf50 = true
-        for _w in self.windows.filter (fn (w) = w.lsp_key == (Some key))
-          mut w = _w
-          w.ed.inlays_version = 0xffffffffffffffff
-          w.ed.semantic_version = 0xffffffffffffffff
+    match e
+      LspEvent.Formatting(id, edits) ->
+        if self.lspx.format != (Some (key, id))
+          return true
+        self.lspx.format = None
+        let Some(mut path) = self.windows.last.and_then (fn (w) = w.ed.doc.path) else
+          return true
+        mut saving = self.save_after_format.map (fn (pair) = pair.0)
+        if edits.is_empty
+          if saving.is_none
+            self.say "Already formatted"
+        else
+          mut (n, _) = self.apply_workspace_edit [(path, edits)]
+          self.say "Formatted ($n changes)"
+        if let Some(mut id) = saving
+          self.save_window id
+      LspEvent.CodeActions(id, actions) ->
+        let Some((mut k, mut rid, mut at)) = self.lspx.actions_req else
+          return true
+        if (k, rid) != (key, id)
+          return true
+        self.lspx.actions_req = None
+        if actions.is_empty
+          self.say "No quick fixes here"
+          return true
+        mut actions = actions
+        actions.sort_by_key (fn (a) = (not a.preferred, not (a.kind.starts_with "quickfix")))
+        mut items = actions.map fn (a)
+          formatted = if (a.preferred) == true then "★ " else ""
+          ("$formatted${a.title}", a.kind)
+        mut popup = ListPopup.new items
+        popup.max_rows = 12
+        popup.place at self.screen
+        self.lspx.menu = Some (ActionMenu { popup: popup, actions: actions, key: k, at: at })
+      LspEvent.CodeActionResolved(id, action) ->
+        if self.lspx.resolve_req != (Some (key, id))
+          return true
+        self.lspx.resolve_req = None
+        self.apply_code_action key action false
+      LspEvent.Signature(id, sig) ->
+        let Some((mut k, mut rid, mut win, mut line)) = self.lspx.sig_req else
+          return true
+        if (k, rid) != (key, id)
+          return true
+        self.lspx.sig_req = None
+        self.lspx.signature = sig.map (fn (s) = (win, line, s))
+      LspEvent.Refresh ->
+        for wi in 0..self.windows.length
+          if self.windows[wi].lsp_key == (Some key)
+            mut w = self.windows[wi]
+            w.ed.inlays_version = 0xffffffffffffffff
+            w.ed.semantic_version = 0xffffffffffffffff
+            self.windows[wi] = w
         self.lspx.inlay_req.retain (fn (_, r) = r.0 != key)
         self.lspx.sem_req.retain (fn (_, r) = r.0 != key)
-    if not _mf50
-      match e
-        LspEvent.InlayHints(id, hints) ->
-          _mf50 = true
-          _le57 = (self.lspx.inlay_req.find (fn (_cp0) = (_cp0.1.0, _cp0.1.1) == (key, id))).map (fn (_cp0) = (_cp0.0, _cp0.1.2))
-          if _le57.is_none
-            return true
-          mut win = ((_le57.unwrap)).0
-          mut v = ((_le57.unwrap)).1
-          if let Some(_ifb58) = self.windows.find (fn (w) = w.win.id == win)
-            mut w = _ifb58
-            if w.ed.doc.version == v
-              mut map: Dict[i64, Array[(i64, String)]] = Dict {}
-              for _for59 in hints
-                mut p = _for59.0
-                mut label = _for59.1
-                mut pad_l = _for59.2
-                mut pad_r = _for59.3
-                mut line = trunc_i64 p.line
-                if line >= w.ed.doc.len_lines
-                  continue
-                mut text = w.ed.doc.line line
-                mut byte = lsp.byte_of_utf16 text p.character
-                _fmt60 = if (pad_l) == true then " " else ""
-                _fmt61 = if (pad_r) == true then " " else ""
-                mut label = "$_fmt60$label$_fmt61"
-                (map.entry line).or_default.push (byte, label)
-              if hints.is_empty
-                self.lspx.inlay_empty_at.insert win (os_monotonic_ms ())
-                self.lspx.inlay_req.remove win
-              else
-                self.lspx.inlay_empty_at.remove win
-                w.ed.inlays = map
-                w.ed.inlays_version = v
-        _ -> ()
-    if not _mf50
-      match e
-        LspEvent.SemanticTokens(id, tokens) ->
-          _mf50 = true
-          _le62 = (self.lspx.sem_req.find (fn (_cp0) = (_cp0.1.0, _cp0.1.1) == (key, id))).map (fn (_cp0) = (_cp0.0, _cp0.1.2))
-          if _le62.is_none
-            return true
-          mut win = ((_le62.unwrap)).0
-          mut v = ((_le62.unwrap)).1
-          if let Some(_ifb63) = self.windows.find (fn (w) = w.win.id == win)
-            mut w = _ifb63
-            if w.ed.doc.version == v
-              mut lines: Array[Array[(u32, u32, u8)]] = [[]; w.ed.doc.len_lines]
-              for _for64 in tokens
-                mut line = _for64.0
-                mut start = _for64.1
-                mut len = _for64.2
-                mut ty = _for64.3
-                _le65 = (semantic_kind ty).and_then turbine_syntax.kind_index
-                if _le65.is_none
-                  continue
-                mut kind = (_le65.unwrap)
-                _le66 = lines.get_mut (trunc_i64 line)
-                if _le66.is_none
-                  continue
-                mut spans = (_le66.unwrap)
-                mut text = w.ed.doc.line (trunc_i64 line)
-                mut (a, b) = (lsp.byte_of_utf16 text start, lsp.byte_of_utf16 text (start + len))
-                spans.push (trunc_u32 a, trunc_u32 b, kind)
-              w.ed.semantic = lines
-              w.ed.semantic_version = v
-        _ -> ()
-    if not _mf50
-      match e
-        LspEvent.WorkspaceSymbols(id, symbols) ->
-          _mf50 = true
-          if self.lspx.ws_req != (Some (key, id))
-            return true
-          self.lspx.ws_symbols = symbols
-          mut root = self.shell.explorer.root
-          _call69 = symbols.map fn (s)
-            _sp67 = s.path
-            _pfx68 = root
-            palette.Item { label: s.name, detail: "${s.container}  ${((if (_sp67.starts_with _pfx68) == true then Some _sp67[_pfx68.length:] else None) ?? s.path).display}".trim, pick: Pick.Place s.path (trunc_i64 s.start.line) (trunc_i64 s.start.character) }
-          mut items: Array[palette.Item] = _call69
-          if let Some(_ifb70) = self.shell.palette
-            mut p = _ifb70
-            p.set_workspace_symbols items "No matching symbols"
-        _ -> ()
-    if not _mf50
-      match e
-        LspEvent.ApplyEdit(edits) ->
-          _mf50 = true
-          mut (n, files) = self.apply_workspace_edit edits
-          if n > 0
-            self.say "Applied $n changes in $files files"
-        _ -> ()
-    if not _mf50
-      _mf50 = true
-      return false
+      LspEvent.InlayHints(id, hints) ->
+        let Some((mut win, mut v)) = (self.lspx.inlay_req.find (fn (pair) = (pair.1.0, pair.1.1) == (key, id))).map (fn (pair) = (pair.0, pair.1.2)) else
+          return true
+        if let Some(wi_val) = self.windows.position (fn (w) = w.win.id == win)
+          mut w = self.windows[wi_val]
+          if w.ed.doc.version == v
+            mut map: Dict[i64, Array[(i64, String)]] = Dict {}
+            for (mut p, mut label, mut pad_l, mut pad_r) in hints
+              mut line = trunc_i64 p.line
+              if line >= w.ed.doc.len_lines
+                continue
+              mut text = w.ed.doc.line line
+              mut byte = lsp.byte_of_utf16 text p.character
+              formatted_2 = if (pad_l) == true then " " else ""
+              formatted_3 = if (pad_r) == true then " " else ""
+              mut label = "$formatted_2$label$formatted_3"
+              (map.entry line).or_default.push (byte, label)
+            if hints.is_empty
+              self.lspx.inlay_empty_at.insert win (os_monotonic_ms ())
+              self.lspx.inlay_req.remove win
+            else
+              self.lspx.inlay_empty_at.remove win
+              w.ed.inlays = map
+              w.ed.inlays_version = v
+              self.windows[wi_val] = w
+      LspEvent.SemanticTokens(id, tokens) ->
+        let Some((mut win, mut v)) = (self.lspx.sem_req.find (fn (pair) = (pair.1.0, pair.1.1) == (key, id))).map (fn (pair) = (pair.0, pair.1.2)) else
+          return true
+        if let Some(wi_val_2) = self.windows.position (fn (w) = w.win.id == win)
+          mut w = self.windows[wi_val_2]
+          if w.ed.doc.version == v
+            mut lines: Array[Array[(u32, u32, u8)]] = [[]; w.ed.doc.len_lines]
+            for (mut line, mut start, mut len, mut ty) in tokens
+              let Some(mut kind) = (semantic_kind ty).and_then turbine_syntax.kind_index else
+                continue
+              let Some(mut spans) = lines.get_mut (trunc_i64 line) else
+                continue
+              mut text = w.ed.doc.line (trunc_i64 line)
+              mut (a, b) = (lsp.byte_of_utf16 text start, lsp.byte_of_utf16 text (start + len))
+              spans.push (trunc_u32 a, trunc_u32 b, kind)
+            w.ed.semantic = lines
+            w.ed.semantic_version = v
+            self.windows[wi_val_2] = w
+      LspEvent.WorkspaceSymbols(id, symbols) ->
+        if self.lspx.ws_req != (Some (key, id))
+          return true
+        self.lspx.ws_symbols = symbols
+        mut root = self.shell.explorer.root
+        mut items: Array[palette.Item] = symbols.map fn (s)
+          text_2 = s.path
+          prefix_str = root
+          palette.Item { label: s.name, detail: "${s.container}  ${((if (text_2.starts_with prefix_str) == true then Some text_2[prefix_str.length:] else None) ?? s.path).display}".trim, pick: Pick.Place s.path (trunc_i64 s.start.line) (trunc_i64 s.start.character) }
+        if let Some(mut p) = self.shell.palette
+          p.set_workspace_symbols items "No matching symbols"
+          self.shell.palette = Some p
+      LspEvent.ApplyEdit(edits) ->
+        mut (n, files) = self.apply_workspace_edit edits
+        if n > 0
+          self.say "Applied $n changes in $files files"
+      _ -> return false
     true
 
   ## Do a code action: its edit, then its command; resolve it first when
   ## it came without either.
   def apply_code_action inout self key:LspKey a:CodeAction may_resolve:bool -> ()
     if (a.edit.is_none and a.command.is_none) and may_resolve
-      if let Some(_ifb71) = self.lsp.get_mut key
-        mut c = _ifb71
+      if self.lsp.contains_key key
+        mut c = (self.lsp.get_mut key).unwrap
         mut id = c.resolve_code_action a.raw
         self.lspx.resolve_req = Some (key, id)
       return ()
-    if let Some(_ifb72) = a.edit
-      mut e = _ifb72
+    if let Some(mut e) = a.edit
       self.apply_workspace_edit e
-    if let Some(_ifb73) = a.command
-      mut cmd = _ifb73
-      if let Some(_ifb74) = self.lsp.get_mut key
-        mut c = _ifb74
+    if let Some(mut cmd) = a.command
+      if self.lsp.contains_key key
+        mut c = (self.lsp.get_mut key).unwrap
         c.execute_command cmd
     self.say a.title
 
   pub def lsp_menu_key inout self k:KeyEvent -> bool
-    _le75 = self.lspx.menu
-    if _le75.is_none
+    let Some(mut m) = self.lspx.menu else
       return false
-    mut m = (_le75.unwrap)
-    _m76 = m.popup.handle_key k
-    match _m76
-      PopupResult.Accept(i) ->
-        mut i = i
-        mut m = self.lspx.menu.take.unwrap
+    match m.popup.handle_key k
+      PopupResult.Accept(mut i) ->
+        self.lspx.menu = None
         mut a = m.actions[i]
         self.apply_code_action m.key a true
       PopupResult.Close ->
         self.lspx.menu = None
       _ ->
-        ()
+        self.lspx.menu = Some m
     true
 
   pub def lsp_menu_mouse inout self ev:MouseEvent -> bool
-    _le77 = self.lspx.menu
-    if _le77.is_none
+    let Some(mut m) = self.lspx.menu else
       return false
-    mut m = (_le77.unwrap)
-    _m78 = m.popup.handle_mouse ev
-    match _m78
-      PopupResult.Accept(i) ->
-        mut i = i
-        mut m = self.lspx.menu.take.unwrap
+    match m.popup.handle_mouse ev
+      PopupResult.Accept(mut i) ->
+        self.lspx.menu = None
         mut a = m.actions[i]
         self.apply_code_action m.key a true
       PopupResult.Close ->
         self.lspx.menu = None
       _ ->
-        ()
+        self.lspx.menu = Some m
     true
 
   ## The signature box's place: above the cursor (below near the top).
@@ -580,73 +452,67 @@ impl Workbench
     mut (win, _, sig) = self.lspx.signature?
     mut w = (self.windows.last.filter (fn (w) = w.win.id == win))?
     mut at = w.ed.cursor_screen_pos?
-    mut screen = self.screen
-    mut doc_line = (str_lines sig.doc).find (fn (l:String) = (not l.trim.is_empty) and (not (l.trim_start.starts_with "```")))
-    _mx79 = str_width sig.label
-    _mx80 = doc_line.map_or 0 str_width
-    _mn81 = (trunc_i32 (if (_mx79 > _mx80) == true then _mx79 else _mx80)) + 4
-    _mn82 = screen.w - 2
-    mut width = if (_mn81 < _mn82) == true then _mn81 else _mn82
-    mut h = 3 + (i32.r_from doc_line.is_some)
-    mut y = if ((at.y - h) >= 1) == true then (at.y - h) else (at.y + 1)
-    _mx83 = screen.w - width
-    _mx84 = 0
-    _cl85 = at.x - 2
-    mut x = if (_cl85 < 0) == true then 0 else (if (_cl85 > (if (_mx83 > _mx84) == true then _mx83 else _mx84)) == true then (if (_mx83 > _mx84) == true then _mx83 else _mx84) else _cl85)
-    Some (Rect.new x y width h, at)
+    mut (_, _, r) = signature_layout sig at self.screen
+    Some (r, at)
 
   pub def draw_lsp_more inout self inout c:Canvas theme:Theme -> ()
     mut s = theme.scheme
-    _ifl86 = self.signature_rect
-    if (_ifl86.is_some)
-      mut r = ((_ifl86.unwrap)).0
+    if let Some((mut r, mut at)) = self.signature_rect
       mut (_, _, sig) = self.lspx.signature.unwrap
+      mut (sig_rows, doc_rows, _) = signature_layout sig at self.screen
       c.fill r " " s.menu
       turbine_ui.frame.draw_frame c r theme.style.menu_frame s.menu
       if theme.style.shadows
         c.shadow r s.shadow
       mut tc = c.sub (r.inset 1)
-      mut (y, x) = (r.y + 1, r.x + 2)
-      mut (a, b) = sig.active ?? (0, 0)
-      _base87 = s.menu_hotkey
-      mut _su88 = _base87
-      _base89 = s.menu_selected_hotkey.attrs
-      mut _su90 = _base89
-      _su90.underline = true
-      _su90.bold = true
-      _su88.attrs = _su90
-      mut hot = _su88
-      _mn91 = sig.label.length
-      _mn92 = sig.label.length
-      _mn93 = sig.label.length
-      _mn94 = sig.label.length
-      for _for95 in [(sig.label[:if (a < _mn91) == true then a else _mn91], s.menu), (sig.label[if (a < _mn92) == true then a else _mn92:if (b < _mn93) == true then b else _mn93], hot), (sig.label[if (b < _mn94) == true then b else _mn94:], s.menu)]
-        mut part = _for95.0
-        mut st = _for95.1
-        x = tc.r_print x y part st
-      if let Some(_ifb96) = (str_lines sig.doc).find (fn (l:String) = (not l.trim.is_empty) and (not (l.trim_start.starts_with "```")))
-        mut d = _ifb96
-        tc.r_print (r.x + 2) (y + 1) d.trim s.menu_disabled
-    if let Some(_ifb97) = self.lspx.menu
-      mut m = _ifb97
+      mut y = r.y + 1
+      mut (raw_a, raw_b) = sig.active ?? (0, 0)
+      mut slen = sig.label.length
+      mut a = if raw_a < 0 then 0 else (if raw_a > slen then slen else raw_a)
+      mut b = if raw_b < a then a else (if raw_b > slen then slen else raw_b)
+      base_val = s.menu_hotkey
+      mut updated = base_val
+      base_val_2 = s.menu_selected_hotkey.attrs
+      mut updated_2 = base_val_2
+      updated_2.underline = true
+      updated_2.bold = true
+      updated.attrs = updated_2
+      mut hot = updated
+      for sr in sig_rows
+        mut rs = sr.0
+        mut re = sr.1
+        mut indent = sr.2
+        mut x = (r.x + 2) + (trunc_i32 indent)
+        mut ha = if a < rs then rs else (if a > re then re else a)
+        mut hb = if b < ha then ha else (if b > re then re else b)
+        if rs < ha
+          x = tc.r_print x y sig.label[rs:ha] s.menu
+        if ha < hb
+          x = tc.r_print x y sig.label[ha:hb] hot
+        if hb < re
+          x = tc.r_print x y sig.label[hb:re] s.menu
+        y += 1
+      for dr in doc_rows
+        if not dr.is_empty
+          tc.r_print (r.x + 2) y dr s.menu_disabled
+        y += 1
+    if let Some(mut m) = self.lspx.menu
       mut screen = Rect.new 0 0 self.size.0 self.size.1
       m.popup.draw c m.at screen theme
+      self.lspx.menu = Some m
 
   pub def lsp_more_nodes self root_in:Node -> Node
     mut root = root_in
-    _ifl98 = self.signature_rect
-    if (_ifl98.is_some)
-      mut r = ((_ifl98.unwrap)).0
+    if let Some(entry) = self.signature_rect
+      mut r = entry.0
       mut (_, _, sig) = self.lspx.signature.unwrap
       root = root.child (Node.new "signature" "tooltip" sig.label r)
-    if let Some(_ifb99) = self.lspx.menu
-      mut m = _ifb99
+    if let Some(mut m) = self.lspx.menu
       mut n = (Node.new "quick_fix" "menu" "Quick Fix" m.popup.rect).focused true
-      for _for100 in m.popup.items.enumerate
-        mut i = _for100.0
-        mut label = (_for100.1).0
-        if let Some(_ifb101) = m.popup.item_rect i
-          mut r = _ifb101
+      for entry_2 in m.popup.items.enumerate
+        mut i = entry_2.0
+        mut label = (entry_2.1).0
+        if let Some(mut r) = m.popup.item_rect i
           n = n.child (Node.new "quick_fix.$i" "menuitem" label r)
       root = root.child n
     root
@@ -656,69 +522,150 @@ impl Workbench
   pub def no_server inout self -> ()
     mut lang = self.windows.last.and_then (fn (w) = w.lang)
     mut key = self.windows.last.and_then (fn (w) = Some (w.lang?, lsp.project_root (w.ed.doc.path?)))
-    if let Some(_ifb102) = key.and_then (fn (k) = self.lsp_health.gave_up k)
-      mut e = _ifb102
+    if let Some(mut e) = key.and_then (fn (k) = self.lsp_health.gave_up k)
       mut why = e.why
       self.say "The language server stopped: $why (Edit > Restart Language Server)"
       return ()
-    mut _mf103 = false
-    if not _mf103
+    mut matched = false
+    if not matched
       if (lang.is_some)
         mut l = (lang.unwrap)
         if (((self.lsp_missing.contains l) and (not (self.lspx.offered.contains l))) and (lsp.install_command l).is_some)
-          _mf103 = true
+          matched = true
           self.lspx.offered.insert l
           self.offer_install l
-    if not _mf103
+    if not matched
       if (lang.is_some)
         mut l = (lang.unwrap)
         if (self.lsp_missing.contains l)
-          _mf103 = true
+          matched = true
           self.say "No language server for $l (Edit > Install Language Server)"
-    if not _mf103
-      _mf103 = true
+    if not matched
+      matched = true
       self.say "No language server for this file"
 
   ## Offer to install the language server for `lang` (in a terminal, so
   ## you see what runs).
   pub def offer_install inout self lang:String -> ()
-    _m104 = lsp.install_command lang
-    mut _mf105 = false
-    if not _mf105
-      if (_m104.is_some)
-        mut server = ((_m104.unwrap)).0
-        mut cmd = ((_m104.unwrap)).1
-        _mf105 = true
-        mut d = ((Dialog.new "install:$lang\u${}$cmd" "Install Language Server").body (ui.label "No language server for $lang was found.\nInstall $server with:\n\n  $cmd\n\nIt runs in a terminal in the panel.")).buttons [ui.button "ok" "~I~nstall" true, ui.button "cancel" "Cancel" false]
+    match lsp.install_command lang
+      Some((mut server, mut cmd)) ->
+        mut d = ((Dialog.new "install:$lang\u{1f}$cmd" "Install Language Server").body (ui.label "No language server for $lang was found.\nInstall $server with:\n\n  $cmd\n\nIt runs in a terminal in the panel.")).buttons [ui.button "ok" "~I~nstall" true, ui.button "cancel" "Cancel" false]
         self.dialog = Some d
-    if not _mf105
-      if (_m104.is_none)
-        _mf105 = true
-        self.say "Turbine doesn't know a language server for $lang yet"
-
+      None -> self.say "Turbine doesn't know a language server for $lang yet"
+      _ -> ()
   ## Run an install command in a panel terminal; look for servers again.
   pub def run_install inout self lang:String cmd:String -> ()
     self.new_terminal []
     if not self.windows.is_empty
-      if let Some(_ifb106) = self.windows[-1].term
-        mut t = _ifb106
+      if let Some(mut t) = self.windows[-1].term
         t.paste "$cmd\n"
         self.windows[-1].term = Some t
     self.layout_dock
-    if let Some(_ifb107) = self.windows.last.map (fn (w) = w.win.id)
-      mut id = _ifb107
+    if let Some(mut id) = self.windows.last.map (fn (w) = w.win.id)
       self.shell.dock.show (Tab.Pane id)
     self.lsp_missing.remove lang
     self.lspx.offered.insert lang
 
 
+## Wrapped signature label slices (byte_start, byte_end, indent), wrapped
+## multi-line doc rows, and screen-clamped popup rect.
+def signature_layout sig:Signature at:Point screen:Rect -> (Array[(i64, i64, i64)], Array[String], Rect)
+  mut avail_w: i64 = trunc_i64 (screen.w - 6)
+  if avail_w < 4
+    avail_w = 4
+  mut max_inner_w: i64 = if avail_w < 76 then avail_w else 76
+  mut raw_sig_rows = turbine_ui.wordwrap.rows sig.label max_inner_w
+  mut sig_rows: Array[(i64, i64, i64)] = []
+  for k in 0..raw_sig_rows.length
+    mut rs = raw_sig_rows[k].0
+    mut indent = raw_sig_rows[k].1
+    mut re = if (k + 1) < raw_sig_rows.length then raw_sig_rows[k + 1].0 else sig.label.length
+    if k > 0
+      while (rs < re) and ((str_byte_at sig.label rs) == 32)
+        rs += 1
+    if (k + 1) < raw_sig_rows.length
+      while (re > rs) and ((str_byte_at sig.label (re - 1)) == 32)
+        re -= 1
+    sig_rows.push (rs, re, indent)
+  if sig_rows.is_empty
+    sig_rows.push (0, 0, 0)
+  mut raw_doc: Array[String] = []
+  for l in str_lines sig.doc
+    if l.trim_start.starts_with "```"
+      continue
+    mut trimmed = l.trim_end
+    if trimmed.trim.is_empty
+      if (not raw_doc.is_empty) and (not raw_doc[raw_doc.length - 1].is_empty)
+        raw_doc.push ""
+    else
+      raw_doc.push trimmed
+  while (not raw_doc.is_empty) and raw_doc[raw_doc.length - 1].is_empty
+    raw_doc.pop_opt
+  mut doc_rows: Array[String] = []
+  for dl in raw_doc
+    if dl.is_empty
+      doc_rows.push ""
+    else
+      for wl in turbine_ui.wordwrap.wrap_line dl max_inner_w
+        doc_rows.push wl
+  mut above: i32 = if (at.y - 1) > 0 then (at.y - 1) else 0
+  mut below: i32 = if (screen.bottom - (at.y + 1)) > 0 then (screen.bottom - (at.y + 1)) else 0
+  mut best_h: i32 = if above >= below then above else below
+  mut max_box_h: i32 = if best_h < 14 then best_h else 14
+  if max_box_h < 3
+    max_box_h = if screen.h >= 3 then (3 as i32) else (if screen.h > 0 then screen.h else (1 as i32))
+  mut max_content: i64 = trunc_i64 (if (max_box_h - 2) > 1 then (max_box_h - 2) else 1)
+  if sig_rows.length > max_content
+    sig_rows = sig_rows[:max_content]
+  mut doc_cap: i64 = if max_content > sig_rows.length then (max_content - sig_rows.length) else 0
+  if doc_rows.length > doc_cap
+    doc_rows = doc_rows[:doc_cap]
+    if not doc_rows.is_empty
+      mut last_i = doc_rows.length - 1
+      mut last_l = doc_rows[last_i].trim_end
+      mut cs = _ben_utf8_chars last_l
+      while (not cs.is_empty) and ((str_width (cs.string.join "")) >= max_inner_w)
+        cs.pop_opt
+      mut kept = cs.string.join ""
+      doc_rows[last_i] = "$kept…"
+  mut content_w: i64 = 0
+  for sr in sig_rows
+    mut rw = sr.2 + (str_width sig.label[sr.0:sr.1])
+    if rw > content_w
+      content_w = rw
+  for dr in doc_rows
+    mut rw = str_width dr
+    if rw > content_w
+      content_w = rw
+  mut max_w: i32 = if (screen.w - 2) > 4 then (screen.w - 2) else (if screen.w > 0 then screen.w else 4)
+  mut want_w: i32 = (trunc_i32 content_w) + 4
+  mut width: i32 = if want_w < max_w then want_w else max_w
+  if width < 4
+    width = if max_w < 4 then max_w else 4
+  mut h: i32 = (trunc_i32 (sig_rows.length + doc_rows.length)) + 2
+  mut y: i32 = 0
+  if (at.y - h) >= 1
+    y = at.y - h
+  elif ((at.y + 1) + h) <= screen.bottom
+    y = at.y + 1
+  else
+    mut max_y: i32 = screen.bottom - h
+    if max_y < 1
+      max_y = if screen.y >= 0 then screen.y else (0 as i32)
+    y = if above >= below then (1 as i32) else (if (at.y + 1) <= max_y then (at.y + 1) else max_y)
+  mut max_x: i32 = screen.w - width
+  if max_x < 0
+    max_x = 0
+  mut cx: i32 = at.x - 2
+  mut x: i32 = if cx < 0 then (0 as i32) else (if cx > max_x then max_x else cx)
+  (sig_rows, doc_rows, Rect.new x y width h)
+
 ## The document's indent width (its first indented line), else 4.
 def detect_indent doc:Document -> u32
-  _mn108 = doc.len_lines
-  _mn109 = 200
-  _call111 = ((0..(if (_mn108 < _mn109) == true then _mn108 else _mn109)).map (fn (i) = doc.line i)).find_map fn (l)
+  min_val = doc.len_lines
+  min_val_2 = 200
+  call_res = ((0..(if (min_val < min_val_2) == true then min_val else min_val_2)).map (fn (i) = doc.line i)).find_map fn (l)
     mut n = l.length - (_ben_trim_start_matches l " ").length
-    _tv110 = if ((((n > 0) and (not (l.starts_with "\t"))) and (n <= 8))) == true then Some (trunc_u32 n) else None
-    _tv110
-  _call111 ?? 4
+    if ((((n > 0) and (not (l.starts_with "\t"))) and (n <= 8))) == true then Some (trunc_u32 n) else None
+  call_res ?? 4
 

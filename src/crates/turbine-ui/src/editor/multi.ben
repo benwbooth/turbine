@@ -20,34 +20,32 @@ impl EditorView
     mut m = ev.mods
     if self.snippet_key ev
       return true
-    mut _sc1 = ((m.ctrl and m.alt) and (not m.shift))
-    if _sc1
-      _ms0 = ev.key
-      _sc1 = ((_ms0 == Key.Up) or (_ms0 == Key.Down))
-    if (_sc1 and true)
+    mut cond = ((m.ctrl and m.alt) and (not m.shift))
+    if cond
+      cond = ev.key is Key.Up | Key.Down
+    if (cond and true)
       self.add_cursor_line (ev.key == Key.Down)
       return true
-    mut _sc6 = ((m.ctrl and m.shift) and (not m.alt))
-    if _sc6
-      _ms2 = ev.key
-      mut _mm4 = false
-      if not _mm4
-        match _ms2
-          Key.Char(_vp5) ->
-            if ((_vp5 == "l") or (_vp5 == "L"))
-              _mm4 = true
+    mut cond_2 = ((m.ctrl and m.shift) and (not m.alt))
+    if cond_2
+      scrutinee = ev.key
+      mut matched = false
+      if not matched
+        match scrutinee
+          Key.Char(inner) ->
+            if ((inner == "l") or (inner == "L"))
+              matched = true
           _ -> ()
-      _sc6 = _mm4
-    if (_sc6 and true)
+      cond_2 = matched
+    if (cond_2 and true)
       return self.select_all_occurrences
     if ((ev.is_ctrl "d") and (not m.shift)) and (not m.alt)
       self.add_next_match
       return true
-    mut _sc8 = (((self.column_mode and m.shift) and (not m.ctrl)) and (not m.alt))
-    if _sc8
-      _ms7 = ev.key
-      _sc8 = ((_ms7 == Key.Up) or (_ms7 == Key.Down))
-    if (_sc8 and true)
+    mut cond_3 = (((self.column_mode and m.shift) and (not m.ctrl)) and (not m.alt))
+    if cond_3
+      cond_3 = ev.key is Key.Up | Key.Down
+    if (cond_3 and true)
       self.add_cursor_line (ev.key == Key.Down)
       mut col = ((self.anchor.map (fn (a) = self.doc.rope.char_to_line a)).map (fn (l) = self.anchor.unwrap - (self.doc.rope.line_to_char l))) ?? 0
       for _ci in 0..self.cursors.length
@@ -67,13 +65,10 @@ impl EditorView
     if (ev.is_ctrl "c") or (ev.is_ctrl "x")
       mut all = self.all_cursors
       all.sort_by_key (fn (c) = c.0)
-      _call9 = all.map fn (_cp0)
-        mut c = _cp0.0
-        mut a = _cp0.1
+      mut texts: Array[String] = all.map fn ((mut c, mut a))
         _lo = (a.map (fn (av) = if av < c then av else c)) ?? 0
         _hi = (a.map (fn (av) = if av > c then av else c)) ?? 0
         (a.map (fn (_av) = "${self.doc.rope.slice_range _lo _hi}")) ?? ""
-      mut texts: Array[String] = _call9
       if texts.any (fn (t:String) = not t.is_empty)
         clipboard = texts.join "\n"
       if ev.is_ctrl "c"
@@ -88,43 +83,40 @@ impl EditorView
     mut done: Array[(i64, Option[i64], bool)] = []
     mut used = false
     self.doc.break_undo_group
-    for _for11 in all.enumerate
-      mut k = _for11.0
-      mut c = (_for11.1).0
-      mut a = (_for11.1).1
+    for entry in all.enumerate
+      mut k = entry.0
+      mut c = (entry.1).0
+      mut a = (entry.1).1
       self.cursor = c
       self.anchor = a
       mut before = self.doc.rope.len_chars
       mut edit_at = a.map_or c (fn (a) = if (a < c) == true then a else c)
-      _mv12 = do
-        match paste_lines
-          Some(lines) ->
-            mut lines = lines
-            lines[(all.length - 1) - k]
-          None -> clipboard
-      mut clip = _mv12
+      mut clip = match paste_lines
+        Some(mut lines) ->
+          lines[(all.length - 1) - k]
+        None -> clipboard
       used = (used | (self.handle_key_one ev clip))
       mut delta = (trunc_i64 self.doc.rope.len_chars) - (trunc_i64 before)
       if delta != 0
         for _di in 0..done.length
           mut d = done[_di]
-          _tmp17 = fn (x:i64)
+          helper = fn (x:i64)
             if x >= edit_at
-              _mx15 = (trunc_i64 x) + delta
-              _mx16 = 0
-              trunc_i64 (if (_mx15 > _mx16) == true then _mx15 else _mx16)
+              max_val = (trunc_i64 x) + delta
+              max_val_2 = 0
+              trunc_i64 (if (max_val > max_val_2) == true then max_val else max_val_2)
             else
               x
-          mut shift = _tmp17
-          _ca22 = do
+          mut shift = helper
+          arg_val = do
             mut x: i64 = d.0
             if x >= edit_at
-              _mx20 = (trunc_i64 x) + delta
-              _mx21 = 0
-              trunc_i64 (if (_mx20 > _mx21) == true then _mx20 else _mx21)
+              max_val_3 = (trunc_i64 x) + delta
+              max_val_4 = 0
+              trunc_i64 (if (max_val_3 > max_val_4) == true then max_val_3 else max_val_4)
             else
               x
-          d.0 = _ca22
+          d.0 = arg_val
           d.1 = d.1.map shift
           done[_di] = d
       done.push (self.cursor, self.anchor, (c, a) == main)
@@ -133,7 +125,7 @@ impl EditorView
     mut (c, a, _) = done.remove i
     self.cursor = c
     self.anchor = a
-    mut rest: Array[(i64, Option[i64])] = (done.map (fn (_cp0) = (_cp0.0, _cp0.1))).filter (fn (_cp0) = _cp0.0 != c)
+    mut rest: Array[(i64, Option[i64])] = (done.map (fn ((a, b)) = (a, b))).filter (fn (pair) = pair.0 != c)
     rest.sort_by_key (fn (r) = r.0)
     mut uniq: Array[(i64, Option[i64])] = []
     for r in rest
@@ -146,12 +138,12 @@ impl EditorView
   ## in the same column.
   pub def add_cursor_line inout self down:bool -> ()
     mut all = self.all_cursors
-    _ifv23 = do
+    branch_val = do
       if (down and true)
         (all.map (fn (c) = c.0)).max
       else
         (all.map (fn (c) = c.0)).min
-    mut edge = _ifv23 ?? self.cursor
+    mut edge = branch_val ?? self.cursor
     mut line = self.doc.rope.char_to_line edge
     mut col = self.cursor_line_col.1
     mut to = if (down) == true then (line + 1) else (line - 1)
@@ -165,51 +157,45 @@ impl EditorView
   ## Ctrl+D: the word at the cursor selected; again, its next match
   ## gets a cursor (and selection) of its own.
   pub def add_next_match inout self -> ()
-    _le24 = self.selection
-    if _le24.is_none
+    let Some((mut a, mut b)) = self.selection else
       mut r = self.doc.rope
       mut (s, e) = (self.cursor, self.cursor)
       while true
-        mut _sc26 = (s > 0)
-        if _sc26
-          _ca25 = do
+        mut cond = (s > 0)
+        if cond
+          cond = do
             mut c: String = r.char (s - 1)
             _is_word_ch c
-          _sc26 = _ca25
-        if not (_sc26)
+        if not (cond)
           break
         s -= 1
       while true
-        mut _sc28 = (e < r.len_chars)
-        if _sc28
-          _ca27 = do
+        mut cond_2 = (e < r.len_chars)
+        if cond_2
+          cond_2 = do
             mut c: String = r.char e
             _is_word_ch c
-          _sc28 = _ca27
-        if not (_sc28)
+        if not (cond_2)
           break
         e += 1
       if e > s
         self.anchor = Some s
         self.cursor = e
       return ()
-    mut a = ((_le24.unwrap)).0
-    mut b = ((_le24.unwrap)).1
     mut needle: String = "${self.doc.rope.slice_range a b}"
     mut text = "${self.doc.rope}"
     mut last = (self.all_cursors.map (fn (c) = c.0)).max ?? b
     mut r_from = self.doc.rope.char_to_byte last
     mut taken: Array[i64] = self.all_cursors.map (fn (c) = c.0)
     mut hit: Option[i64] = None
-    _h1 = string.index_of text[r_from:] needle
-    if _h1 >= 0
-      hit = Some (_h1 + r_from)
+    h_val = string.index_of text[r_from:] needle
+    if h_val >= 0
+      hit = Some (h_val + r_from)
     else
-      _h2 = string.index_of text[:r_from] needle
-      if _h2 >= 0
-        hit = Some _h2
-    if let Some(_ifb29) = hit
-      mut byte = _ifb29
+      h_val_2 = string.index_of text[:r_from] needle
+      if h_val_2 >= 0
+        hit = Some h_val_2
+    if let Some(mut byte) = hit
       mut s = self.doc.rope.byte_to_char byte
       mut e = s + (_ben_utf8_chars needle).length
       if not (taken.contains e)
@@ -217,9 +203,7 @@ impl EditorView
 
   ## Whether a char is in one of the other cursors' selections.
   pub def in_extra_selection self ch:i64 -> bool
-    self.cursors.any fn (_cp0)
-      mut c = _cp0.0
-      mut a = _cp0.1
+    self.cursors.any fn ((mut c, mut a))
       a.is_some_and (fn (a) = (ch >= (if (a < c) == true then a else c)) and (ch < (if (a > c) == true then a else c)))
 
 

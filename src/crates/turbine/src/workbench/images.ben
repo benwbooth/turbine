@@ -89,9 +89,8 @@ impl Workbench
     self.images_inline
 
   pub def open_image inout self p:Path -> ()
-    _ifl0 = self.viewers.find (fn (_cp0) = _cp0.1.path == p)
-    if (_ifl0.is_some)
-      mut id = ((_ifl0.unwrap)).0
+    if let Some(entry) = self.viewers.find (fn (pair) = pair.1.path == p)
+      mut id = entry.0
       self.activate_window_id id
       return ()
     mut name = (p.file_name) ?? ""
@@ -101,19 +100,18 @@ impl Workbench
     w.special = Some "image"
     w.ed.help_look = false
     mut id = w.win.id
-    _ch1 = make_chan[Option[(u32, u32)]] 0
-    tx = _ch1
-    rx = _ch1
+    chan = make_chan[Option[(u32, u32)]] 0
+    tx = chan
+    rx = chan
     path_c = p.to_path_buf
-    _sp2 = fn ()
+    task = fn ()
       _ = tx.send (image_dimensions path_c).ok
       ()
-    spawn _sp2
+    spawn task
     self.viewers.insert id (Viewer { path: p.to_path_buf, dims: None, rx: Some rx })
 
   pub def activate_window_id inout self id:u32 -> ()
-    if let Some(_ifb3) = self.windows.position (fn (w) = w.win.id == id)
-      mut i = _ifb3
+    if let Some(mut i) = self.windows.position (fn (w) = w.win.id == id)
       mut w = self.windows.remove i
       self.windows.push w
       self.renumber
@@ -127,109 +125,67 @@ impl Workbench
     self.viewers.retain (fn (id, _) = ids.contains id)
     for _v in self.viewers.values_mut
       mut v = _v
-      if let Some(_ifb4) = v.rx
-        mut rx = _ifb4
-        _trv5 = rx.try_recv
-        _ifl6 = if (_trv5.is_some) == true then Ok (_trv5.unwrap) else Err "empty"
-        if (_ifl6.is_ok)
-          mut d = (_ifl6.unwrap)
+      if let Some(mut rx) = v.rx
+        received = rx.try_recv
+        if let Ok(mut d) = if (received.is_some) == true then Ok (received.unwrap) else Err "empty"
           v.dims = d
           v.rx = None
           self.tick_dirty = true
 
   ## A viewer's keys: O opens the picture in its app, Esc closes.
   pub def image_key inout self k:KeyEvent -> bool
-    _le7 = (self.windows.last.map (fn (w) = w.win.id)).filter (fn (id) = self.viewers.contains_key id)
-    if _le7.is_none
+    let Some(mut id) = (self.windows.last.map (fn (w) = w.win.id)).filter (fn (id) = self.viewers.contains_key id) else
       return false
-    mut id = (_le7.unwrap)
-    _mv13 = do
-      _ms8 = k.key
-      mut _mf9 = false
-      mut _mres10: Option[bool] = None
-      if not _mf9
-        match _ms8
-          Key.Char(_vp11) ->
-            if ((_vp11 == "o") or (_vp11 == "O"))
-              if ((not k.mods.ctrl) and (not k.mods.alt))
-                _mf9 = true
-                mut p = self.viewers[id].path
-                if let Err(_ifb12) = filekind.open_outside p
-                  mut e = _ifb12
-                  self.say "Can't open ${p.display}: $e"
-                _mres10 = Some (true)
-          _ -> ()
-      if not _mf9
-        if (_ms8 == Key.Esc)
-          _mf9 = true
-          self.run_command "window.close"
-          _mres10 = Some (true)
-      if not _mf9
-        _mf9 = true
-        _mres10 = Some (false)
-      _mres10.unwrap
-    _mv13
+    match k.key
+      Key.Char("o" | "O") if not k.mods.ctrl and not k.mods.alt ->
+        mut p = self.viewers[id].path
+        if let Err(mut e) = filekind.open_outside p
+          self.say "Can't open ${p.display}: $e"
+        true
+      Key.Esc ->
+        self.run_command "window.close"
+        true
+      _ -> false
 
   ## Draw a viewer window's inside: black, the picture's place fitted to
   ## it (cells twice as tall as wide), a caption under it. The picture
   ## itself goes on the surface's image list.
   pub def draw_viewer inout self inout c:Canvas id:u32 inner:Rect -> ()
-    _le14 = self.viewers.get id
-    if _le14.is_none
+    let Some(mut v) = self.viewers.get id else
       return ()
-    mut v = (_le14.unwrap)
     mut bg = Style.new vga.LIGHT_GRAY vga.BLACK
     c.fill inner " " bg
     mut name = (v.path.file_name) ?? ""
-    _mv18 = do
-      _ms15 = v.dims
-      mut _mf16 = false
-      mut _mres17: Option[String] = None
-      if not _mf16
-        if (_ms15.is_some)
-          mut w = ((_ms15.unwrap)).0
-          mut h = ((_ms15.unwrap)).1
-          _mf16 = true
-          _mres17 = Some (" $name  $w × $h   O opens it in its app   Esc closes ")
-      if not _mf16
-        if (_ms15.is_none)
-          if (v.rx.is_some)
-            _mf16 = true
-            _mres17 = Some (" $name  … ")
-      if not _mf16
-        if (_ms15.is_none)
-          _mf16 = true
-          _mres17 = Some (" $name: not a picture Turbine can read   O opens it in its app ")
-      _mres17.unwrap
-    mut caption = _mv18
+    mut caption = match v.dims
+      Some((mut w, mut h)) -> " $name  $w × $h   O opens it in its app   Esc closes "
+      None if v.rx.is_some -> " $name  … "
+      None -> " $name: not a picture Turbine can read   O opens it in its app "
+      _ -> panic "non-exhaustive match"
     mut cap_y = inner.bottom - 1
-    _mx19 = (inner.w - (trunc_i32 (str_width caption))) / 2
-    _mx20 = 0
-    c.r_print (inner.x + (if (_mx19 > _mx20) == true then _mx19 else _mx20)) cap_y caption (Style.new vga.BLACK vga.LIGHT_GRAY)
-    _le21 = v.dims
-    if _le21.is_none
+    max_val = (inner.w - (trunc_i32 (str_width caption))) / 2
+    max_val_2 = 0
+    c.r_print (inner.x + (if (max_val > max_val_2) == true then max_val else max_val_2)) cap_y caption (Style.new vga.BLACK vga.LIGHT_GRAY)
+    let Some((mut iw, mut ih)) = v.dims else
       return ()
-    mut iw = ((_le21.unwrap)).0
-    mut ih = ((_le21.unwrap)).1
-    _mx22 = inner.h - 1
-    _mx23 = 1
-    mut area = Rect.new inner.x inner.y inner.w (if (_mx22 > _mx23) == true then _mx22 else _mx23)
+    max_val_3 = inner.h - 1
+    max_val_4 = 1
+    mut area = Rect.new inner.x inner.y inner.w (if (max_val_3 > max_val_4) == true then max_val_3 else max_val_4)
     if not self.can_show_images
       c.r_print (area.x + 2) (area.y + 1) "This terminal can't show pictures (it has no kitty graphics): O opens it in its app." bg
       return ()
-    _mx24 = 1
-    _mx25 = 1
-    mut (iw, ih) = ((trunc_i64 (if (iw > _mx24) == true then iw else _mx24)) as f64, (trunc_i64 (if (ih > _mx25) == true then ih else _mx25)) as f64)
+    max_val_5 = 1
+    max_val_6 = 1
+    mut (iw, ih) = ((trunc_i64 (if (iw > max_val_5) == true then iw else max_val_5)) as f64, (trunc_i64 (if (ih > max_val_6) == true then ih else max_val_6)) as f64)
     mut cw = (trunc_i64 area.w) as f64
     mut ch = ((cw * ih) / iw) / 2.0
     if ch > ((trunc_i64 area.h) as f64)
       ch = (trunc_i64 area.h) as f64
       cw = ((ch * 2.0) * iw) / ih
-    _mx26 = math_round cw
-    _mx27 = 1.0
-    _mx28 = math_round ch
-    _mx29 = 1.0
-    mut (cw, ch) = (trunc_i32 (if (_mx26 > _mx27) == true then _mx26 else _mx27), trunc_i32 (if (_mx28 > _mx29) == true then _mx28 else _mx29))
+    max_val_7 = math_round cw
+    max_val_8 = 1.0
+    max_val_9 = math_round ch
+    max_val_10 = 1.0
+    mut (cw, ch) = (trunc_i32 (if (max_val_7 > max_val_8) == true then max_val_7 else max_val_8), trunc_i32 (if (max_val_9 > max_val_10) == true then max_val_9 else max_val_10))
     mut r = Rect.new (area.x + ((area.w - cw) / 2)) (area.y + ((area.h - ch) / 2)) cw ch
     self.image_places.push (Picture.whole r v.path)
 

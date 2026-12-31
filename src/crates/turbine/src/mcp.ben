@@ -11,17 +11,15 @@ from net import IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UnixStream, UnixListener
 ## The socket of a running Turbine: `--socket`, `TURBINE_SOCKET`, else the
 ## newest `turbine-*.sock` in the runtime folder.
 pub def find_socket arg:Option[Path] -> Option[Path]
-  _call0 = arg.or_else fn ()
+  call_res = arg.or_else fn ()
     (env.get "TURBINE_SOCKET").map (fn (_p) = Path _p)
-  _ifl1 = _call0
-  if (_ifl1.is_some)
-    mut p = (_ifl1.unwrap)
+  if let Some(mut p) = call_res
     return Some p
-  _opt2 = (env.get "XDG_RUNTIME_DIR").map (fn (_p) = Path _p)
-  mut dir = if (_opt2.is_some) == true then _opt2.unwrap else (env.temp_dir ())
+  opt_val = (env.get "XDG_RUNTIME_DIR").map (fn (_p) = Path _p)
+  mut dir = if (opt_val.is_some) == true then opt_val.unwrap else (env.temp_dir ())
   mut socks: Array[(i64, Path)] = (((fs.read_dir dir).ok?).flatten.filter (fn (e) = (e.file_name.starts_with "turbine-") and (e.file_name.ends_with ".sock"))).filter_map (fn (e) = Some ((e.metadata.ok?).modified.ok?, e.path))
   socks.sort
-  (socks.rev.map (fn (_cp0) = _cp0.1)).find (fn (p) = connects p)
+  (socks.rev.map (fn (pair) = pair.1)).find (fn (p) = connects p)
 
 def connects p:Path -> bool
   (UnixStream.connect p).is_ok
@@ -40,73 +38,56 @@ impl McpServer
   pub def handle inout self msg:json.Json -> Option[json.Json]
     mut id = (msg.get_opt "id")?
     mut method = msg["method"].as_str ?? ""
-    _mv5 = do
-      match method
-        "initialize" ->
-          if let Some(_ifb3) = msg["params"]["clientInfo"]["name"].as_str
-            mut n = _ifb3
-            self.client = n
-          mut version = msg["params"]["protocolVersion"].as_str ?? "2025-06-18"
-          Dict { "protocolVersion": version, "capabilities": Dict { "tools": Dict {} }, "serverInfo": Dict { "name": "turbine", "version": env.get "CARGO_PKG_VERSION" ?? "0.1.0" }, "instructions": "Drive the Turbine editor the way a person does; the person watches every action. Call look first and after each change." }
-        "ping" -> Dict {}
-        "tools/list" -> Dict { "tools": tools.mcp_tools }
-        "tools/call" ->
-          mut name = msg["params"]["name"].as_str ?? ""
-          mut args = (msg["params"].get_opt "arguments") ?? (Dict {})
-          _m4 = tools.to_command name args
-          match _m4
-            Ok(cmd) ->
-              mut cmd = cmd
-              cmd["agent"] = self.client
-              mut reply = self.send cmd
-              mut text = tools.result_text name reply
-              Dict { "content": [Dict { "type": "text", "text": text }], "isError": reply["ok"] != true }
-            Err(e) ->
-              mut e = e
-              Dict { "content": [Dict { "type": "text", "text": e }], "isError": true }
-        _ -> return Some (Dict { "jsonrpc": "2.0", "id": id, "error": Dict { "code": -32601, "message": "no method $method" } })
-    mut result = _mv5
+    mut result = match method
+      "initialize" ->
+        if let Some(mut n) = msg["params"]["clientInfo"]["name"].as_str
+          self.client = n
+        mut version = msg["params"]["protocolVersion"].as_str ?? "2025-06-18"
+        Dict { "protocolVersion": version, "capabilities": Dict { "tools": Dict {} }, "serverInfo": Dict { "name": "turbine", "version": env.get "CARGO_PKG_VERSION" ?? "0.1.0" }, "instructions": "Drive the Turbine editor the way a person does; the person watches every action. Call look first and after each change." }
+      "ping" -> Dict {}
+      "tools/list" -> Dict { "tools": tools.mcp_tools }
+      "tools/call" ->
+        mut name = msg["params"]["name"].as_str ?? ""
+        mut args = (msg["params"].get_opt "arguments") ?? (Dict {})
+        match tools.to_command name args
+          Ok(mut cmd) ->
+            cmd["agent"] = self.client
+            mut reply = self.send cmd
+            mut text = tools.result_text name reply
+            Dict { "content": [Dict { "type": "text", "text": text }], "isError": reply["ok"] != true }
+          Err(mut e) ->
+            Dict { "content": [Dict { "type": "text", "text": e }], "isError": true }
+      _ -> return Some (Dict { "jsonrpc": "2.0", "id": id, "error": Dict { "code": -32601, "message": "no method $method" } })
     Some (Dict { "jsonrpc": "2.0", "id": id, "result": result })
 
 
 ## Run on stdin/stdout until stdin closes.
 pub def run socket:Option[Path] -> i32
-  _le6 = find_socket socket
-  if _le6.is_none
+  let Some(mut path) = find_socket socket else
     eprint "turbine mcp: no running Turbine found (start turbine, or give --socket / TURBINE_SOCKET)"
     return 1
-  mut path = (_le6.unwrap)
-  _mv8 = do
-    _m7 = UnixStream.connect path
-    match _m7
-      Ok(s) ->
-        mut s = s
-        s
-      Err(e) ->
-        mut e = e
-        eprint "turbine mcp: ${path.display}: $e"
-        return 1
-        ()
-  mut stream = _mv8
+  mut stream = match UnixStream.connect path
+    Ok(mut s) ->
+      s
+    Err(mut e) ->
+      eprint "turbine mcp: ${path.display}: $e"
+      return 1
+      ()
   mut writer = stream.try_clone.expect "socket clone"
   mut reader = stream
-  _call13 = McpServer.new fn (cmd:json.Json)
+  mut server = McpServer.new fn (cmd:json.Json)
     if (writer.write_all "$cmd\n").is_err
       return Dict { "ok": false, "error": "Turbine closed" }
     mut line = ""
-    _ms9 = reader.read_line line
-    if (_ms9.is_ok) and (_ms9.unwrap > 0)
+    scrutinee = reader.read_line line
+    if (scrutinee.is_ok) and (scrutinee.unwrap > 0)
       return (json.try_parse line) ?? (Dict { "ok": false, "error": "bad reply" })
     Dict { "ok": false, "error": "Turbine closed" }
-  mut server = _call13
   mut lines = fs.stdin.with_lock (fn (lk) = lk.lines)
   for line in lines
-    _le15 = json.try_parse line
-    if _le15.is_err
+    let Ok(mut msg) = json.try_parse line else
       continue
-    mut msg = (_le15.unwrap)
-    if let Some(_ifb16) = server.handle msg
-      mut reply = _ifb16
+    if let Some(mut reply) = server.handle msg
       print "$reply"
   0
 

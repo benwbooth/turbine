@@ -35,8 +35,7 @@ def _trim_start_ws s:String -> String
 pub const DEFAULT_PAIRS: Array[(String, String)] = [("(", ")"), ("[", "]"), ("{", "}"), ("\"", "\""), ("'", "'"), ("`", "`")]
 impl EditorView
   def text_char self ch:i64 -> Option[String]
-    _tv0 = if ((ch < self.doc.rope.len_chars)) == true then Some (self.doc.rope.char ch) else None
-    _tv0
+    if ((ch < self.doc.rope.len_chars)) == true then Some (self.doc.rope.char ch) else None
 
   ## A typed character's help, if it gets any (true: handled).
   pub def typed_pair inout self c:String -> bool
@@ -45,15 +44,9 @@ impl EditorView
     mut pairs = self.pairs
     mut next = self.text_char self.cursor
     mut prev = (self.cursor.checked_sub 1).and_then (fn (p) = self.text_char p)
-    _ifl1 = self.selection
-    if (_ifl1.is_some)
-      mut a = ((_ifl1.unwrap)).0
-      mut b = ((_ifl1.unwrap)).1
-      _le2 = pairs.find (fn (p) = p.0 == c)
-      if _le2.is_none
+    if let Some((mut a, mut b)) = self.selection
+      let Some((mut open, mut close)) = pairs.find (fn (p) = p.0 == c) else
         return false
-      mut open = ((_le2.unwrap)).0
-      mut close = ((_le2.unwrap)).1
       self.doc.break_undo_group
       self.doc.insert b "$close" self.cursor
       self.doc.insert a "$open" self.cursor
@@ -72,14 +65,10 @@ impl EditorView
       self.pref_col = None
       self.ghost = None
       return true
-    _le3 = pairs.find (fn (p) = p.0 == c)
-    if _le3.is_none
+    let Some((mut open, mut close)) = pairs.find (fn (p) = p.0 == c) else
       return false
-    mut open = ((_le3.unwrap)).0
-    mut close = ((_le3.unwrap)).1
-    _call4 = next.is_none_or fn (n)
+    mut room = next.is_none_or fn (n)
       ((_is_ws_ch n) or (pairs.any (fn (p) = (p.1 == n) and (p.0 != p.1)))) or ((n == ";") or (n == ",") or (n == ".") or (n == ":"))
-    mut room = _call4
     if not room
       return false
     if (open == close) and (prev.is_some_and (fn (p) = ((_is_word_ch p) or (p == "\\")) or (p == open)))
@@ -92,12 +81,9 @@ impl EditorView
   pub def delete_pair inout self -> bool
     if ((not self.auto_close) or self.selection.is_some) or (self.cursor == 0)
       return false
-    _le5 = (self.text_char (self.cursor - 1), self.text_char self.cursor)
-    if not (((_le5.0.is_some) and (_le5.1.is_some)))
+    let (Some(mut p), Some(mut n)) = (self.text_char (self.cursor - 1), self.text_char self.cursor) else
       return false
-    mut p = (_le5.0.unwrap)
-    mut n = (_le5.1.unwrap)
-    if self.pairs.any (fn (_cp0) = (_cp0.0 == p) and (_cp0.1 == n))
+    if self.pairs.any (fn ((a, b)) = (a == p) and (b == n))
       self.doc.remove (self.cursor - 1) (self.cursor + 1) self.cursor
       self.cursor -= 1
       self.ghost = None
@@ -107,31 +93,28 @@ impl EditorView
   ## Shift+Alt+A: the selection (else the line's text) in the language's
   ## block comment, or out of one.
   pub def toggle_block_comment inout self -> bool
-    _le6 = self.block_comment
-    if _le6.is_none
+    let Some((mut open, mut close)) = self.block_comment else
       return self.toggle_comment
-    mut open = ((_le6.unwrap)).0
-    mut close = ((_le6.unwrap)).1
-    _opt8 = self.selection
-    _blk9 = do
+    opt_val = self.selection
+    block_val = do
       mut line = self.doc.rope.char_to_line self.cursor
       mut text = self.doc.line line
       mut start = self.doc.rope.line_to_char line
       mut lead = ((_ben_utf8_chars text).take_while (fn (c) = _is_ws_ch c)).length
       (start + lead, start + (_ben_utf8_chars (_trim_end_ws text)).length)
-    mut (a, b) = _opt8 ?? _blk9
+    mut (a, b) = opt_val ?? block_val
     mut text: String = "${self.doc.rope.slice_range a b}"
     mut t = text.trim
     self.doc.break_undo_group
     if ((t.starts_with open) and (t.ends_with close)) and (t.length >= (open.length + close.length))
       mut lead = text.length - (_trim_start_ws text).length
       mut inner = t[open.length:t.length - close.length]
-      _sp10 = inner
-      _pfx11 = " "
-      mut inner = (if (_sp10.starts_with _pfx11) == true then Some _sp10[_pfx11.length:] else None) ?? inner
-      _ss12 = inner
-      _sfx13 = " "
-      mut inner = (if (_ss12.ends_with _sfx13) == true then Some _ss12[0:(_ss12.length - _sfx13.length)] else None) ?? inner
+      text_2 = inner
+      prefix_str = " "
+      mut inner = (if (text_2.starts_with prefix_str) == true then Some text_2[prefix_str.length:] else None) ?? inner
+      lhs_val = inner
+      suffix_str = " "
+      mut inner = (if (lhs_val.ends_with suffix_str) == true then Some lhs_val[0:(lhs_val.length - suffix_str.length)] else None) ?? inner
       mut new = "${text[:lead]}$inner${text[lead + t.length:]}"
       self.doc.replace a b new self.cursor
       mut n = (_ben_utf8_chars new).length
@@ -149,42 +132,35 @@ impl EditorView
 
   ## The word at the cursor (else the selection) as a char range.
   def word_or_selection self -> Option[(i64, i64)]
-    if let Some(_ifb14) = self.selection
-      mut s = _ifb14
+    if let Some(mut s) = self.selection
       return Some s
     mut r = self.doc.rope
     mut (s, e) = (self.cursor, self.cursor)
     while true
-      mut _sc16 = (s > 0)
-      if _sc16
-        _ca15 = do
+      mut cond = (s > 0)
+      if cond
+        cond = do
           mut c: String = r.char (s - 1)
           _is_word_ch c
-        _sc16 = _ca15
-      if not (_sc16)
+      if not (cond)
         break
       s -= 1
     while true
-      mut _sc18 = (e < r.len_chars)
-      if _sc18
-        _ca17 = do
+      mut cond_2 = (e < r.len_chars)
+      if cond_2
+        cond_2 = do
           mut c: String = r.char e
           _is_word_ch c
-        _sc18 = _ca17
-      if not (_sc18)
+      if not (cond_2)
         break
       e += 1
-    _tv19 = if ((e > s)) == true then Some (s, e) else None
-    _tv19
+    if ((e > s)) == true then Some (s, e) else None
 
   ## Ctrl+Shift+L: a cursor (and selection) at every match of the
   ## selection or the word at the cursor.
   pub def select_all_occurrences inout self -> bool
-    _le20 = self.word_or_selection
-    if _le20.is_none
+    let Some((mut a, mut b)) = self.word_or_selection else
       return false
-    mut a = ((_le20.unwrap)).0
-    mut b = ((_le20.unwrap)).1
     mut needle: String = "${self.doc.rope.slice_range a b}"
     mut text = "${self.doc.rope}"
     mut n = (_ben_utf8_chars needle).length
@@ -207,37 +183,31 @@ impl EditorView
   ## Shift+Alt+I: a cursor at the end of every line the selection
   ## touches.
   pub def cursors_at_line_ends inout self -> bool
-    _le21 = self.selection
-    if _le21.is_none
+    let Some((mut a, mut b)) = self.selection else
       return false
-    mut a = ((_le21.unwrap)).0
-    mut b = ((_le21.unwrap)).1
     mut r = self.doc.rope
     mut (la, lb) = (r.char_to_line a, r.char_to_line b)
     if (lb > la) and (b == (r.line_to_char lb))
       lb -= 1
     self.anchor = None
-    _ca22 = do
+    arg_val = do
       mut l: i64 = la
       self.doc.line_byte_to_char l 9223372036854775807
-    self.cursor = _ca22
-    _call24 = ((la + 1)..=lb).map fn (l)
-      _ca23 = do
+    self.cursor = arg_val
+    call_res = ((la + 1)..=lb).map fn (l)
+      arg_val_2 = do
         mut l: i64 = l
         self.doc.line_byte_to_char l 9223372036854775807
-      (_ca23, None)
-    self.cursors = _call24
+      (arg_val_2, None)
+    self.cursors = call_res
     true
 
   ## Duplicate Selection: the selection again after itself (no
   ## selection: the line, as Copy Line Down).
   pub def duplicate_selection inout self -> bool
-    _le25 = self.selection
-    if _le25.is_none
+    let Some((mut a, mut b)) = self.selection else
       self.move_lines true true
       return true
-    mut a = ((_le25.unwrap)).0
-    mut b = ((_le25.unwrap)).1
     mut text: String = "${self.doc.rope.slice_range a b}"
     self.doc.break_undo_group
     self.doc.insert b text self.cursor
@@ -264,10 +234,10 @@ impl EditorView
       return false
     mut (line, col) = self.cursor_line_col
     self.doc.replace_all_minimal trimmed self.cursor
-    _ss26 = self.doc.len_lines
-    _ss27 = 1
-    _mn28 = if (_ss26 > _ss27) == true then (_ss26 - _ss27) else 0
-    mut line = if (line < _mn28) == true then line else _mn28
+    lhs_val = self.doc.len_lines
+    lhs_val_2 = 1
+    min_val = if (lhs_val > lhs_val_2) == true then (lhs_val - lhs_val_2) else 0
+    mut line = if (line < min_val) == true then line else min_val
     mut len = (_ben_utf8_chars (self.doc.line line)).length
     self.cursor = (self.doc.rope.line_to_char line) + (if (col < len) == true then col else len)
     self.anchor = None

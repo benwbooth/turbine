@@ -25,41 +25,41 @@ def test_reads_compiler_messages -> ()
   mut p = ProblemParser.new dir
   assert_eq (p.line "error[E0308]: mismatched types") None
   mut e = (p.line "  --> src/main.rs:3:9").unwrap
-  _ca161 = do
+  arg_val = do
     mut f: String = "src/main.rs"
     (fs.canonicalize (dir.join f)).unwrap
-  assert_eq (e.path, e.line, e.col, e.severity, e.message) (_ca161, 2, 8, 1, "mismatched types")
+  assert_eq (e.path, e.line, e.col, e.severity, e.message) (arg_val, 2, 8, 1, "mismatched types")
   mut e = (p.line "a.c:10:5: warning: unused variable 'x' [-Wunused-variable]").unwrap
   assert_eq (e.line, e.severity) (9, 2)
   mut e = (p.line "b.ts(4,2): error TS2322: Type 'string' is not assignable").unwrap
-  _ca162 = do
+  arg_val_2 = do
     mut f: String = "b.ts"
     (fs.canonicalize (dir.join f)).unwrap
-  assert_eq (e.path, e.line, e.col, e.severity) (_ca162, 3, 1, 1)
-  _fmt163 = (dir.join "c.py").display
-  assert_eq (p.line "  File \"$_fmt163\", line 7, in <module>") None
+  assert_eq (e.path, e.line, e.col, e.severity) (arg_val_2, 3, 1, 1)
+  formatted = (dir.join "c.py").display
+  assert_eq (p.line "  File \"$formatted\", line 7, in <module>") None
   assert_eq (p.line "    foo()") None
   mut e = (p.line "NameError: name 'foo' is not defined").unwrap
   assert_eq (e.line, e.message) (6, "NameError: name 'foo' is not defined")
   mut e = (p.line "c.py:2:1: F821 undefined name 'y'").unwrap
   assert_eq (e.severity, e.message) (1, "F821 undefined name 'y'")
   mut e = (p.line "Error A.C 3: Undefined symbol 'x' in function main").unwrap
-  _ca164 = do
+  arg_val_3 = do
     mut f: String = "a.c"
     (fs.canonicalize (dir.join f)).unwrap
-  assert_eq (e.path, e.line, e.severity, e.message) (_ca164, 2, 1, "Undefined symbol 'x' in function main")
+  assert_eq (e.path, e.line, e.severity, e.message) (arg_val_3, 2, 1, "Undefined symbol 'x' in function main")
   mut e = (p.line "Warning a.c 5: 'i' is assigned a value that is never used in function main").unwrap
   assert_eq (e.line, e.severity) (4, 2)
   mut e = (p.line "a.c(7): Error! E1011: Symbol 'x' has not been declared").unwrap
-  _ca165 = do
+  arg_val_4 = do
     mut f: String = "a.c"
     (fs.canonicalize (dir.join f)).unwrap
-  assert_eq (e.path, e.line, e.severity, e.message) (_ca165, 6, 1, "E1011: Symbol 'x' has not been declared")
+  assert_eq (e.path, e.line, e.severity, e.message) (arg_val_4, 6, 1, "E1011: Symbol 'x' has not been declared")
   mut e = (p.line "a.c(4,7) Error: Illegal expression").unwrap
-  _ca166 = do
+  arg_val_5 = do
     mut f: String = "a.c"
     (fs.canonicalize (dir.join f)).unwrap
-  assert_eq (e.path, e.line, e.col, e.severity, e.message) (_ca166, 3, 6, 1, "Illegal expression")
+  assert_eq (e.path, e.line, e.col, e.severity, e.message) (arg_val_5, 3, 6, 1, "Illegal expression")
   mut e = (p.line "a.c(2,1) Note: Local variable \"x\" not used").unwrap
   assert_eq e.severity 3
   assert_eq (p.line "note: some note about nothing") None
@@ -81,21 +81,16 @@ def test_tasks_from_files_and_projects -> ()
   assert (t.any (fn (t:Task) = (t.label == "make") and (t.group == "build")))
   mut r = spawn "echo one; echo two >&2; exit 3" dir
   mut got = []
-  while true
-    _rcv167 = r.rx.recv
-    _wl168 = if (_rcv167.is_some) == true then Ok (_rcv167.unwrap) else Err "closed"
-    if not ((_wl168.is_ok))
-      break
-    mut e = (_wl168.unwrap)
-    mut _mr169: Option[bool] = Some false
-    mut _mm170 = false
-    if not _mm170
+  while let Some(mut e) = r.rx.recv
+    mut match_result: Option[bool] = Some false
+    mut matched = false
+    if not matched
       match e
         RunEvent.Done ->
-          _mm170 = true
-          _mr169 = Some (true)
+          matched = true
+          match_result = Some (true)
         _ -> ()
-    mut done = _mr169 ?? false
+    mut done = match_result ?? false
     got.push e
     if (done and true)
       break
@@ -119,15 +114,9 @@ def test_bensh_check_and_guides -> ()
   mut r = spawn cmd dir
   mut p = ProblemParser.new dir
   mut probs: Array[Problem] = []
-  while true
-    _rcv171 = r.rx.recv
-    _wl172 = if (_rcv171.is_some) == true then Ok (_rcv171.unwrap) else Err "closed"
-    if not ((_wl172.is_ok))
-      break
-    mut e = (_wl172.unwrap)
+  while let Some(mut e) = r.rx.recv
     match e
-      RunEvent.Line(l) ->
-        mut l = l
+      RunEvent.Line(mut l) ->
         probs.extend (p.line l)
       RunEvent.Done ->
         break

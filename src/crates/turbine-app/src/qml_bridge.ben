@@ -364,17 +364,39 @@ def _paint_surface cid:i64 surf:Surface ox:i64 oy:i64 win_w:i64 win_h:i64 cell_w
         vulkan.batch_fill_rect cid (ox + x0) py rw_px rh_px 0 br bg_g bb 255
       x = x + run
     mut tx: i64 = 0
+    ul_h = if rh_px >= 20 then 2 else 1
+    ul_y = py + rh_px - ul_h - 1
+    it_y = py + (math.max_i64 0 ((rh_px - G_FONT_PX) / 2))
     while tx < cols
       idx0 = row_base + tx
-      if surf.is_blank_at idx0
+      c0 = surf.cell_at idx0
+      a0 = c0.style.attrs
+      t0 = c0.text
+      is_blank = t0.is_empty or t0 == " "
+      if is_blank and (not a0.underline)
         tx = tx + 1
         continue
-      t0 = surf.text_at idx0
+      ## `fg_packed_at` and `bg_packed_at` apply `attrs.reverse` (swapping fg/bg).
       fg0 = surf.fg_packed_at idx0
       fr = (fg0 >> 16) & 255
       fg_g = (fg0 >> 8) & 255
       fb = fg0 & 255
       tx0 = _round_i64 ((tx as f64) * G_CELL_W_F)
+      if is_blank
+        ## Underlined whitespace or wide-char continuation cell (links/diagnostics).
+        mut urun: i64 = 1
+        while (tx + urun) < cols
+          u_idx = row_base + tx + urun
+          u_c = surf.cell_at u_idx
+          u_blank = u_c.text.is_empty or u_c.text == " "
+          if (not u_blank) or (not u_c.style.attrs.underline) or ((surf.fg_packed_at u_idx) != fg0)
+            break
+          urun = urun + 1
+        tx1 = _round_i64 (((tx + urun) as f64) * G_CELL_W_F)
+        ul_w = math.max_i64 1 (tx1 - tx0)
+        vulkan.batch_fill_rect cid (ox + tx0) ul_y ul_w ul_h 0 fr fg_g fb 255
+        tx = tx + urun
+        continue
       if t0 == "\u{10FF00}" or t0 == "\u{10FF01}" or t0 == "\u{10FF02}" or t0 == "\u{10FF03}"
         sx = ox + tx0 + (cell_w - 4)
         vulkan.batch_fill_rect cid sx py 3 rh_px 1 fr fg_g fb 220
@@ -385,14 +407,27 @@ def _paint_surface cid:i64 surf:Surface ox:i64 oy:i64 win_w:i64 win_h:i64 cell_w
         vulkan.batch_fill_rect cid (ox + tx0) sy cell_w 3 1 fr fg_g fb 220
         tx = tx + 1
         continue
-      bold = surf.bold_at idx0
+      bold = a0.bold
+      italic = a0.italic
+      underline = a0.underline
+      if italic
+        wt = if bold then 700 else 400
+        vulkan.batch_draw_text_ex cid (ox + tx0) it_y t0 G_FONT_PX "" wt true true 0 false false fr fg_g fb 255
+        if underline
+          tx1 = _round_i64 (((tx + 1) as f64) * G_CELL_W_F)
+          ul_w = math.max_i64 1 (tx1 - tx0)
+          vulkan.batch_fill_rect cid (ox + tx0) ul_y ul_w ul_h 0 fr fg_g fb 255
+        tx = tx + 1
+        continue
       mut txt = t0
       mut run: i64 = 1
       while (tx + run) < cols and run < 2
         idxn = row_base + tx + run
-        if (surf.fg_packed_at idxn) != fg0 or (surf.bold_at idxn) != bold
+        cn = surf.cell_at idxn
+        an = cn.style.attrs
+        if (surf.fg_packed_at idxn) != fg0 or an.bold != bold or an.italic or an.underline != underline
           break
-        tn = surf.text_at idxn
+        tn = cn.text
         if tn.is_empty
           break
         if tn == "\u{10FF00}" or tn == "\u{10FF01}" or tn == "\u{10FF02}" or tn == "\u{10FF03}" or tn == "\u{10FF04}" or tn == "\u{10FF05}" or tn == "\u{10FF06}" or tn == "\u{10FF07}"
@@ -400,6 +435,10 @@ def _paint_surface cid:i64 surf:Surface ox:i64 oy:i64 win_w:i64 win_h:i64 cell_w
         txt = txt + tn
         run = run + 1
       vulkan.batch_draw_text_grid cid (ox + tx0) py txt G_FONT_PX 135 cell_w bold fr fg_g fb 255 true
+      if underline
+        tx1 = _round_i64 (((tx + run) as f64) * G_CELL_W_F)
+        ul_w = math.max_i64 1 (tx1 - tx0)
+        vulkan.batch_fill_rect cid (ox + tx0) ul_y ul_w ul_h 0 fr fg_g fb 255
       tx = tx + run
     y = y + 1
   cur_opt = surf.get_cursor
@@ -421,9 +460,15 @@ def _paint_surface cid:i64 surf:Surface ox:i64 oy:i64 win_w:i64 win_h:i64 cell_w
         if c_row >= 0 and c_row < rows and c_col >= 0 and c_col < cols
           c_idx = c_row * cols + c_col
           if not (surf.is_blank_at c_idx)
-            c_txt = surf.text_at c_idx
-            c_bold = surf.bold_at c_idx
-            vulkan.batch_draw_text_grid cid cx cy c_txt G_FONT_PX 135 cell_w c_bold 0 0 0 255 true
+            c_cell = surf.cell_at c_idx
+            c_txt = c_cell.text
+            c_bold = c_cell.style.attrs.bold
+            if c_cell.style.attrs.italic
+              c_it_y = cy + (math.max_i64 0 ((ch_px - G_FONT_PX) / 2))
+              c_wt = if c_bold then 700 else 400
+              vulkan.batch_draw_text_ex cid cx c_it_y c_txt G_FONT_PX "" c_wt true true 0 false false 0 0 0 255
+            else
+              vulkan.batch_draw_text_grid cid cx cy c_txt G_FONT_PX 135 cell_w c_bold 0 0 0 255 true
       turbine_ui.CursorShape.Bar ->
         vulkan.batch_fill_rect cid cx cy 2 ch_px 0 255 255 85 255
       turbine_ui.CursorShape.Underline ->

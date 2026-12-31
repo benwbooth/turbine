@@ -84,9 +84,7 @@ def _meta_of_fs m:fs.FsMetadata -> Meta
     mode: Some (trunc_u32 m.mode)
 
 def rm sf:sftp.Sftp p:Path -> Result[(), String]
-  for _for44 in (sf.read_dir p)?
-    mut name = _for44.0
-    mut a = _for44.1
+  for (mut name, mut a) in (sf.read_dir p)?
     mut c = p.join name
     if a.is_dir
       (rm sf c)?
@@ -96,14 +94,12 @@ def rm sf:sftp.Sftp p:Path -> Result[(), String]
 
 
 def read_ssh_config p:Path home:Path inout out:Array[String] depth:u32 -> ()
-  _le102 = fs.read_text p
-  if _le102.is_err
+  let Ok(mut t) = fs.read_text p else
     return ()
-  mut t = (_le102.unwrap)
   for l in str_lines t
     mut l = l.trim
-    mut _ws0 = l.split_whitespace
-    mut key = (_ws0.next ?? "").to_lower
+    mut ws_val = l.split_whitespace
+    mut key = (ws_val.next ?? "").to_lower
     mut rest = l[key.length:].trim
     if key == "host"
       for h in rest.split_whitespace
@@ -111,22 +107,19 @@ def read_ssh_config p:Path home:Path inout out:Array[String] depth:u32 -> ()
           out.push "$h"
     elif (key == "include") and (depth < 4)
       for pat in rest.split_whitespace
-        _ifv106 = do
-          _sp103 = pat
-          _pfx104 = "~/"
-          _ifl105 = if (_sp103.starts_with _pfx104) == true then Some _sp103[_pfx104.length:] else None
-          if (_ifl105.is_some)
-            mut r = (_ifl105.unwrap)
+        mut pat = do
+          text = pat
+          prefix_str = "~/"
+          if let Some(mut r) = if (text.starts_with prefix_str) == true then Some text[prefix_str.length:] else None
             home.join r
           elif pat.starts_with "/"
             Path pat
           else
             (home.join ".ssh").join pat
-        mut pat = _ifv106
         if pat.file_name.is_some_and (fn (n) = n == "*")
-          if let Ok(_ifb107) = fs.read_dir (pat.parent.str)
+          if let Ok(inner_val) = fs.read_dir (pat.parent.str)
             mut fs_arr: Array[Path] = []
-            for er in _ifb107
+            for er in inner_val
               if let Ok(de) = er
                 fs_arr.push (Path de.path)
             fs_arr.sort_by (fn (a, b) = if a.str < b.str then -1 else (if a.str > b.str then 1 else 0))
@@ -173,9 +166,9 @@ impl Meta
 impl Meta
   ## How long ago it changed, as std's would say.
   pub def modified self -> Result[i64, String]
-    _opt0 = self.modified
-    _tv1 = if (_opt0.is_some) == true then Ok (_opt0.unwrap) else Err "no modification time"
-    _tv1
+    match self.modified
+      Some(val) -> Ok val
+      None -> Err "no modification time"
 
   def of_attrs a:Attrs -> Meta
     Meta { is_dir: a.is_dir, is_file: a.is_file, is_symlink: a.is_symlink, len: a.size ?? 0, modified: a.modified, mode: a.perm }
@@ -228,20 +221,18 @@ impl Host
     match self
       Host.Local ->
         true
-      Host.Ssh(s) ->
-        mut s = s
+      Host.Ssh(mut s) ->
         not s.offline
-      Host.Container(c) ->
-        mut c = c
+      Host.Container(mut c) ->
         not c.offline
 
   ## Whether its files are this machine's (here, or a dev container's).
   pub def files_local self -> bool
-    mut _mm8 = false
+    mut matched = false
     match self
-      Host.Ssh(_) -> _mm8 = true
+      Host.Ssh(_) -> matched = true
       _ -> ()
-    not _mm8
+    not matched
 
   ## A dev container for a project folder, started (or made), what
   ## docker says told to `progress`.
@@ -257,14 +248,14 @@ impl Host
 
   ## A Windows host (its paths `/C:/...`, its shell PowerShell).
   pub def is_windows self -> bool
-    mut _mm10 = false
-    if not _mm10
+    mut matched = false
+    if not matched
       match self
         Host.Ssh(s) ->
           if (s.win.is_some)
-            _mm10 = true
+            matched = true
         _ -> ()
-    _mm10
+    matched
 
   ## Move a file or folder on a Windows host to its Recycle Bin.
   pub def recycle self p:Path -> Result[(), String]
@@ -281,92 +272,40 @@ impl Host
     match self
       Host.Local ->
         None
-      Host.Ssh(s) ->
-        mut s = s
+      Host.Ssh(mut s) ->
         Some s.host
-      Host.Container(c) ->
-        mut c = c
+      Host.Container(mut c) ->
         Some c.label
 
   ## The user's home folder there.
   pub def home self -> Path
     match self
       Host.Local ->
-        _opt11 = (env.get "HOME").map (fn (_p) = Path _p)
-        _opt11 ?? (Path "/")
-      Host.Ssh(s) ->
-        mut s = s
+        ((env.get "HOME").map (fn (_p) = Path _p)) ?? (Path "/")
+      Host.Ssh(mut s) ->
         s.home
-      Host.Container(c) ->
-        mut c = c
+      Host.Container(mut c) ->
         c.home
 
   pub def read self p:Path -> Result[Array[u8], String]
-    _mv15 = do
-      _ms12 = self
-      mut _mf13 = false
-      mut _mres14: Option[Result[Array[u8], String]] = None
-      if not _mf13
-        if (_ms12 == Host.Local)
-          _mf13 = true
-          _mres14 = Some (fs.read_bytes p.str)
-      if not _mf13
-        match _ms12
-          Host.Ssh(s) ->
-            _mf13 = true
-            _mres14 = Some ((s.sftp?).read p)
-          _ -> ()
-      if not _mf13
-        match _ms12
-          Host.Container(c) ->
-            if (c.owns p)
-              _mf13 = true
-              _mres14 = Some (c.read_inside p)
-          _ -> ()
-      if not _mf13
-        match _ms12
-          Host.Container(_) ->
-            _mf13 = true
-            _mres14 = Some (fs.read_bytes p.str)
-          _ -> ()
-      _mres14.unwrap
-    _mv15
+    match self
+      Host.Local -> fs.read_bytes p.str
+      Host.Ssh(s) -> (s.sftp?).read p
+      Host.Container(c) if c.owns p -> c.read_inside p
+      Host.Container(_) -> fs.read_bytes p.str
+      _ -> panic "non-exhaustive match"
 
   ## A file's first bytes (up to `n`, at most 32 KB), for telling what it is.
   pub def read_head self p:Path n:i64 -> Result[Array[u8], String]
-    _mv20 = do
-      _ms16 = self
-      mut _mf17 = false
-      mut _mres18: Option[Result[Array[u8], String]] = None
-      if not _mf17
-        match _ms16
-          Host.Container(c) ->
-            if (c.owns p)
-              _mf17 = true
-              _call19 = (c.read_inside p).map fn (b_in)
-                mut b = b_in
-                b.truncate n
-                b
-              _mres18 = Some (_call19)
-          _ -> ()
-      if not _mf17
-        if (_ms16 == Host.Local)
-          _mf17 = true
-          _mres18 = Some (_read_head_bytes p n)
-      if not _mf17
-        match _ms16
-          Host.Container(_) ->
-            _mf17 = true
-            _mres18 = Some (_read_head_bytes p n)
-          _ -> ()
-      if not _mf17
-        match _ms16
-          Host.Ssh(s) ->
-            _mf17 = true
-            _mres18 = Some ((s.sftp?).read_head p n)
-          _ -> ()
-      _mres18.unwrap
-    _mv20
+    match self
+      Host.Container(c) if c.owns p ->
+        (c.read_inside p).map fn (b_in)
+          mut b = b_in
+          b.truncate n
+          b
+      Host.Local | Host.Container(_) -> _read_head_bytes p n
+      Host.Ssh(s) -> (s.sftp?).read_head p n
+      _ -> panic "non-exhaustive match"
 
   pub def read_to_string self p:Path -> Result[String, String]
     (self.read p).map libc.bytes_to_string
@@ -380,8 +319,7 @@ impl Host
         fs.write_bytes p.str data
       Host.Container(_) ->
         fs.write_bytes p.str data
-      Host.Ssh(s) ->
-        mut s = s
+      Host.Ssh(mut s) ->
         mut sf = s.sftp?
         mut old = (sf.lstat p).ok
         if old.is_some_and (fn (a) = a.is_symlink)
@@ -406,130 +344,68 @@ impl Host
         if p.exists
           return Err "${p.str}: already exists"
         fs.write_bytes p.str data
-      Host.Ssh(s) ->
-        mut s = s
+      Host.Ssh(mut s) ->
         (s.sftp?).write p data (Some 0o644) true
 
   ## A folder's entries, sorted by name.
   pub def read_dir self p:Path -> Result[Array[Entry], String]
-    _mv34 = do
-      match self
-        Host.Local ->
-          mut v: Array[Entry] = []
-          for e in (fs.read_dir p.str)?
-            mut e = e?
-            mut path = Path e.path
-            _le25 = fs.symlink_metadata path.str
-            if _le25.is_err
-              continue
-            mut lm = (_le25.unwrap)
-            mut meta = _meta_of_fs lm
-            if meta.is_symlink
-              if let Ok(_ifb26) = fs.metadata path.str
-                mut m = _ifb26
-                _base27 = _meta_of_fs m
-                meta = Meta { is_dir: _base27.is_dir, is_file: _base27.is_file, is_symlink: true, len: _base27.len, modified: _base27.modified, mode: _base27.mode }
-            v.push (Entry { name: e.file_name.to_string, path: path, meta: meta })
-          v
-        Host.Container(_) ->
-          mut v: Array[Entry] = []
-          for e in (fs.read_dir p.str)?
-            mut e = e?
-            mut path = Path e.path
-            _le28 = fs.symlink_metadata path.str
-            if _le28.is_err
-              continue
-            mut lm = (_le28.unwrap)
-            mut meta = _meta_of_fs lm
-            if meta.is_symlink
-              if let Ok(_ifb29) = fs.metadata path.str
-                mut m = _ifb29
-                _base30 = _meta_of_fs m
-                meta = Meta { is_dir: _base30.is_dir, is_file: _base30.is_file, is_symlink: true, len: _base30.len, modified: _base30.modified, mode: _base30.mode }
-            v.push (Entry { name: e.file_name.to_string, path: path, meta: meta })
-          v
-        Host.Ssh(s) ->
-          mut s = s
-          mut sf = s.sftp?
-          _call33 = ((sf.read_dir p)?).map fn (_cp0)
-            mut name = _cp0.0
-            mut a = _cp0.1
-            mut path = p.join name
-            mut meta = Meta.of_attrs a
-            if meta.is_symlink
-              if let Ok(_ifb31) = sf.stat path
-                mut t = _ifb31
-                _base32 = Meta.of_attrs t
-                meta = Meta { is_dir: _base32.is_dir, is_file: _base32.is_file, is_symlink: true, len: _base32.len, modified: _base32.modified, mode: _base32.mode }
-            Entry { name: name, path: path, meta: meta }
-          _call33
-    mut out = _mv34
+    mut out = match self
+      Host.Local ->
+        mut v: Array[Entry] = []
+        for e in (fs.read_dir p.str)?
+          mut e = e?
+          mut path = Path e.path
+          let Ok(mut lm) = fs.symlink_metadata path.str else
+            continue
+          mut meta = _meta_of_fs lm
+          if meta.is_symlink
+            if let Ok(mut m) = fs.metadata path.str
+              base_val = _meta_of_fs m
+              meta = Meta { is_dir: base_val.is_dir, is_file: base_val.is_file, is_symlink: true, len: base_val.len, modified: base_val.modified, mode: base_val.mode }
+          v.push (Entry { name: e.file_name.to_string, path: path, meta: meta })
+        v
+      Host.Container(_) ->
+        mut v: Array[Entry] = []
+        for e in (fs.read_dir p.str)?
+          mut e = e?
+          mut path = Path e.path
+          let Ok(mut lm) = fs.symlink_metadata path.str else
+            continue
+          mut meta = _meta_of_fs lm
+          if meta.is_symlink
+            if let Ok(mut m) = fs.metadata path.str
+              base_val_2 = _meta_of_fs m
+              meta = Meta { is_dir: base_val_2.is_dir, is_file: base_val_2.is_file, is_symlink: true, len: base_val_2.len, modified: base_val_2.modified, mode: base_val_2.mode }
+          v.push (Entry { name: e.file_name.to_string, path: path, meta: meta })
+        v
+      Host.Ssh(mut s) ->
+        mut sf = s.sftp?
+        ((sf.read_dir p)?).map fn ((mut name, mut a))
+          mut path = p.join name
+          mut meta = Meta.of_attrs a
+          if meta.is_symlink
+            if let Ok(mut t) = sf.stat path
+              base_val_3 = Meta.of_attrs t
+              meta = Meta { is_dir: base_val_3.is_dir, is_file: base_val_3.is_file, is_symlink: true, len: base_val_3.len, modified: base_val_3.modified, mode: base_val_3.mode }
+          Entry { name: name, path: path, meta: meta }
     out.sort_by (fn (a, b) = if (a.name < b.name) == true then -1 else (if (a.name > b.name) == true then 1 else 0))
     Ok out
 
   ## What a file is (through links).
   pub def metadata self p:Path -> Result[Meta, String]
-    _mv38 = do
-      _ms35 = self
-      mut _mf36 = false
-      mut _mres37: Option[Result[Meta, String]] = None
-      if not _mf36
-        match _ms35
-          Host.Container(c) ->
-            if (c.owns p)
-              _mf36 = true
-              _mres37 = Some (c.meta_inside p true)
-          _ -> ()
-      if not _mf36
-        if (_ms35 == Host.Local)
-          _mf36 = true
-          _mres37 = Some ((fs.metadata p.str).map (fn (m:fs.FsMetadata) = _meta_of_fs m))
-      if not _mf36
-        match _ms35
-          Host.Container(_) ->
-            _mf36 = true
-            _mres37 = Some ((fs.metadata p.str).map (fn (m:fs.FsMetadata) = _meta_of_fs m))
-          _ -> ()
-      if not _mf36
-        match _ms35
-          Host.Ssh(s) ->
-            _mf36 = true
-            _mres37 = Some (((s.sftp?).stat p).map (fn (a) = Meta.of_attrs a))
-          _ -> ()
-      _mres37.unwrap
-    _mv38
+    match self
+      Host.Container(c) if c.owns p -> c.meta_inside p true
+      Host.Local | Host.Container(_) -> (fs.metadata p.str).map (fn (m:fs.FsMetadata) = _meta_of_fs m)
+      Host.Ssh(s) -> ((s.sftp?).stat p).map (fn (a) = Meta.of_attrs a)
+      _ -> panic "non-exhaustive match"
 
   ## What a file is (a link as itself).
   pub def symlink_metadata self p:Path -> Result[Meta, String]
-    _mv42 = do
-      _ms39 = self
-      mut _mf40 = false
-      mut _mres41: Option[Result[Meta, String]] = None
-      if not _mf40
-        match _ms39
-          Host.Container(c) ->
-            if (c.owns p)
-              _mf40 = true
-              _mres41 = Some (c.meta_inside p false)
-          _ -> ()
-      if not _mf40
-        if (_ms39 == Host.Local)
-          _mf40 = true
-          _mres41 = Some ((fs.symlink_metadata p.str).map (fn (m:fs.FsMetadata) = _meta_of_fs m))
-      if not _mf40
-        match _ms39
-          Host.Container(_) ->
-            _mf40 = true
-            _mres41 = Some ((fs.symlink_metadata p.str).map (fn (m:fs.FsMetadata) = _meta_of_fs m))
-          _ -> ()
-      if not _mf40
-        match _ms39
-          Host.Ssh(s) ->
-            _mf40 = true
-            _mres41 = Some (((s.sftp?).lstat p).map (fn (a) = Meta.of_attrs a))
-          _ -> ()
-      _mres41.unwrap
-    _mv42
+    match self
+      Host.Container(c) if c.owns p -> c.meta_inside p false
+      Host.Local | Host.Container(_) -> (fs.symlink_metadata p.str).map (fn (m:fs.FsMetadata) = _meta_of_fs m)
+      Host.Ssh(s) -> ((s.sftp?).lstat p).map (fn (a) = Meta.of_attrs a)
+      _ -> panic "non-exhaustive match"
 
   pub def exists self p:Path -> bool
     (self.metadata p).is_ok
@@ -546,8 +422,7 @@ impl Host
         fs.create_dir_all p.str
       Host.Container(_) ->
         fs.create_dir_all p.str
-      Host.Ssh(s) ->
-        mut s = s
+      Host.Ssh(mut s) ->
         (s.sftp?).mkdir p
 
   pub def create_dir_all self p:Path -> Result[(), String]
@@ -556,8 +431,7 @@ impl Host
         fs.create_dir_all p.str
       Host.Container(_) ->
         fs.create_dir_all p.str
-      Host.Ssh(s) ->
-        mut s = s
+      Host.Ssh(mut s) ->
         mut sf = s.sftp?
         mut missing: Array[Path] = []
         for a in _path_ancestors p
@@ -576,8 +450,7 @@ impl Host
         (p.remove).map_err (fn (e) = "${e.message}")
       Host.Container(_) ->
         (p.remove).map_err (fn (e) = "${e.message}")
-      Host.Ssh(s) ->
-        mut s = s
+      Host.Ssh(mut s) ->
         (s.sftp?).remove p
 
   pub def remove_dir_all self p:Path -> Result[(), String]
@@ -586,8 +459,7 @@ impl Host
         fs.remove_dir_all p.str
       Host.Container(_) ->
         fs.remove_dir_all p.str
-      Host.Ssh(s) ->
-        mut s = s
+      Host.Ssh(mut s) ->
         mut sf = s.sftp?
         rm sf p
 
@@ -598,8 +470,7 @@ impl Host
         fs.rename r_from.str to.str
       Host.Container(_) ->
         fs.rename r_from.str to.str
-      Host.Ssh(s) ->
-        mut s = s
+      Host.Ssh(mut s) ->
         (s.sftp?).rename r_from to
 
   ## Copy a file, or a folder with all that's in it.
@@ -615,8 +486,7 @@ impl Host
         (fs.copy r_from.str to.str).map (fn (_) = ())
       Host.Container(_) ->
         (fs.copy r_from.str to.str).map (fn (_) = ())
-      Host.Ssh(s) ->
-        mut s = s
+      Host.Ssh(mut s) ->
         (s.sftp?).write to (((s.sftp?).read r_from)?) (m.mode.map (fn (x) = x & 0o7777)) false
 
   pub def canonicalize self p:Path -> Result[Path, String]
@@ -625,8 +495,7 @@ impl Host
         (fs.canonicalize p.str).map Path
       Host.Container(_) ->
         (fs.canonicalize p.str).map Path
-      Host.Ssh(s) ->
-        mut s = s
+      Host.Ssh(mut s) ->
         (s.sftp?).realpath p
 
   ## Where a program is on the host: on `path` (a PATH, the project's),
@@ -643,8 +512,7 @@ impl Host
       _ ->
         mut cache = (self.which_cache.filter (fn (_) = self.is_connected))?
         mut key = (name, path)
-        if let Some(_ifb46) = cache.with_lock (fn (_mg45) = _mg45.get key)
-          mut v = _ifb46
+        if let Some(mut v) = cache.with_lock (fn (guard) = guard.get key)
           return v
         if not wait
           h = self
@@ -653,27 +521,23 @@ impl Host
           _ = spawn (fn () = h.prefetch_programs names p)
           return None
         self.prefetch_programs [name] path
-        (cache.with_lock (fn (_mg47) = _mg47.get key)).flatten
+        (cache.with_lock (fn (guard_2) = guard_2.get key)).flatten
 
   ## Where programs found there are remembered (not this machine's).
   def which_cache self -> Option[Mutex[Dict[(String, Option[String]), Option[Path]]]]
     match self
       Host.Local ->
         None
-      Host.Ssh(s) ->
-        mut s = s
+      Host.Ssh(mut s) ->
         Some s.which
-      Host.Container(c) ->
-        mut c = c
+      Host.Container(mut c) ->
         Some c.which
 
   ## Look for these programs on the host at once (one round trip), so
   ## asking `which` about them later doesn't wait.
   pub def prefetch_programs self names:Array[String] path:Option[String] -> ()
-    _le48 = self.which_cache
-    if _le48.is_none
+    let Some(mut cache) = self.which_cache else
       return ()
-    mut cache = (_le48.unwrap)
     if names.is_empty or (not self.is_connected)
       return ()
     mut text = ""
@@ -681,32 +545,28 @@ impl Host
       for chunk in names.chunks 40
         mut list = (chunk.map (fn (n) = win.ps_quote n)).join ","
         mut line = "foreach (\$n in @($list)) { \$c = Get-Command -CommandType Application -Name \$n -ErrorAction SilentlyContinue | Select-Object -First 1; [Console]::Out.WriteLine(\$n + \"`t\" + \$c.Source) }"
-        if let Ok(_ifb49) = (self.shell line).output
-          mut out = _ifb49
+        if let Ok(mut out) = (self.shell line).output
           text += out.stdout
     else
       mut script = (names.map (fn (n:String) = "printf '%s\\t%s\\n' ${quote n} \"\$(command -v ${quote n} 2>/dev/null)\"")).join "; "
       mut c = self.shell script
-      if let Some(_ifb50) = path
-        mut p = _ifb50
+      if let Some(mut p) = path
         c = c.env "PATH" p
-      _le51 = c.output
-      if _le51.is_err
+      let Ok(mut out) = c.output else
         return ()
-      mut out = (_le51.unwrap)
       text = out.stdout
-    _mtx52 = cache
-    mut w = _mtx52.raw_lock
-    mut _held53 = true
+    lock = cache
+    mut w = lock.raw_lock
+    mut lock_held = true
     defer
-      if _held53
-        _mtx52.raw_store w
-        _mtx52.unlock
+      if lock_held
+        lock.raw_store w
+        lock.unlock
     for line in str_lines text
-      _so54 = line
-      _dlm55 = "\t"
-      _soi56 = str_index_of _so54 _dlm55
-      mut (n, p) = (if _soi56 >= 0 then Some (_so54[0:_soi56], _so54[(_soi56 + _dlm55.length):]) else None) ?? (line, "")
+      split_src = line
+      delim = "\t"
+      split_idx = str_index_of split_src delim
+      mut (n, p) = (if split_idx >= 0 then Some (split_src[0:split_idx], split_src[(split_idx + delim.length):]) else None) ?? (line, "")
       mut p = host_path p.trim
       w.insert (n, path) (if (_is_abs p) == true then Some p else None)
     for n in names
@@ -717,18 +577,8 @@ impl Host
   ## Make a port on the host (where a debugger listens) reachable on the
   ## same port here. Nothing to do on this machine.
   pub def forward_port self port:u16 -> Result[(), String]
-    _le57 = self
-    mut s_opt = None
-    mut _lem58 = false
-    if not _lem58
-      match _le57
-        Host.Ssh(s) ->
-          _lem58 = true
-          s_opt = Some s
-        _ -> ()
-    if not _lem58
+    let Host.Ssh(mut s) = self else
       return Ok ()
-    mut s = s_opt.unwrap
     mut out = ((((((process.Command.new "ssh").arg "-S").arg s.ctl.str).args ["-O", "forward", "-L", "127.0.0.1:$port:127.0.0.1:$port"]).args s.args).stdin 2).output?
     if out.status.success
       Ok ()
@@ -742,83 +592,50 @@ impl Host
   ## A line for the host's shell to run: sh's, or on Windows PowerShell's.
   pub def shell self line:String -> Cmd
     if self.is_windows
-      _base59 = self.command "powershell"
-      return Cmd { host: _base59.host, program: _base59.program, args: _base59.args, cwd: _base59.cwd, env: _base59.env, line: Some line }
+      base_val = self.command "powershell"
+      return Cmd { host: base_val.host, program: base_val.program, args: base_val.args, cwd: base_val.cwd, env: base_val.env, line: Some line }
     ((self.command "sh").arg "-c").arg line
 
   ## The program and arguments for a terminal there, in `cwd`: `argv`, or
   ## the user's own shell when it's empty. (Over SSH: ssh with a terminal
   ## of its own, run in a local terminal.)
   pub def terminal_argv self cwd:Path argv:Array[String] -> Array[String]
-    _mv69 = do
-      _ms60 = self
-      mut _mf61 = false
-      mut _mres62: Option[Array[String]] = None
-      if not _mf61
-        if (_ms60 == Host.Local)
-          _mf61 = true
-          _mres62 = Some (argv.to_vec)
-      if not _mf61
-        match _ms60
-          Host.Ssh(s) ->
-            if (s.offline)
-              _mf61 = true
-              _fmt63 = quote "Not connected to ${s.host}."
-              _mres62 = Some (["sh", "-c", "echo $_fmt63; read _"])
-          _ -> ()
-      if not _mf61
-        match _ms60
-          Host.Container(c) ->
-            if (c.offline)
-              _mf61 = true
-              _fmt64 = quote "The dev container ${c.label} isn't up yet."
-              _mres62 = Some (["sh", "-c", "echo $_fmt64; read _"])
-          _ -> ()
-      if not _mf61
-        match _ms60
-          Host.Container(c) ->
-            _mf61 = true
-            _mres62 = Some (c.terminal_argv cwd argv)
-          _ -> ()
-      if not _mf61
-        match _ms60
-          Host.Ssh(s) ->
-            if (s.win.is_some)
-              _mf61 = true
-              _ifv66 = do
-                if argv.is_empty
-                  "& powershell.exe -NoLogo"
-                else
-                  _fmt65 = (argv.map (fn (a:String) = win.ps_quote (win.win_arg a))).join " "
-                  "& $_fmt65"
-              mut run = _ifv66
-              mut script = "${win.setup (Some cwd) []}$run\nexit \$LASTEXITCODE\n"
-              mut v = ["ssh", "-S", s.ctl.str, "-o", "ControlMaster=no", "-t"]
-              v.extend s.args
-              v.push "--"
-              v.push (win.remote_command s.win.unwrap script)
-              _mres62 = Some (v)
-          _ -> ()
-      if not _mf61
-        match _ms60
-          Host.Ssh(s) ->
-            _mf61 = true
-            _ifv68 = do
-              if argv.is_empty
-                "exec \"\${SHELL:-sh}\" -l"
-              else
-                _fmt67 = (argv.map (fn (a:String) = quote a)).join " "
-                "exec $_fmt67"
-            mut run = _ifv68
-            mut inner = "cd ${quote cwd.str} 2>/dev/null; $run"
-            mut v = ["ssh", "-S", s.ctl.str, "-o", "ControlMaster=no", "-t"]
-            v.extend s.args
-            v.push "--"
-            v.push "exec sh -c ${quote inner}"
-            _mres62 = Some (v)
-          _ -> ()
-      _mres62.unwrap
-    _mv69
+    match self
+      Host.Local -> argv.to_vec
+      Host.Ssh(s) if s.offline ->
+        formatted = quote "Not connected to ${s.host}."
+        ["sh", "-c", "echo $formatted; read _"]
+      Host.Container(c) if c.offline ->
+        formatted_2 = quote "The dev container ${c.label} isn't up yet."
+        ["sh", "-c", "echo $formatted_2; read _"]
+      Host.Container(c) -> c.terminal_argv cwd argv
+      Host.Ssh(s) if s.win.is_some ->
+        mut run = do
+          if argv.is_empty
+            "& powershell.exe -NoLogo"
+          else
+            formatted_3 = (argv.map (fn (a:String) = win.ps_quote (win.win_arg a))).join " "
+            "& $formatted_3"
+        mut script = "${win.setup (Some cwd) []}$run\nexit \$LASTEXITCODE\n"
+        mut v = ["ssh", "-S", s.ctl.str, "-o", "ControlMaster=no", "-t"]
+        v.extend s.args
+        v.push "--"
+        v.push (win.remote_command s.win.unwrap script)
+        v
+      Host.Ssh(s) ->
+        mut run = do
+          if argv.is_empty
+            "exec \"\${SHELL:-sh}\" -l"
+          else
+            formatted_4 = (argv.map (fn (a:String) = quote a)).join " "
+            "exec $formatted_4"
+        mut inner = "cd ${quote cwd.str} 2>/dev/null; $run"
+        mut v = ["ssh", "-S", s.ctl.str, "-o", "ControlMaster=no", "-t"]
+        v.extend s.args
+        v.push "--"
+        v.push "exec sh -c ${quote inner}"
+        v
+      _ -> panic "non-exhaustive match"
 
 
 ## The window's host: a Turbine window is one process with one host, set
@@ -882,15 +699,12 @@ impl Cmd
   ## The command line as the host's sh would run it.
   pub def script self -> String
     mut s = ""
-    if let Some(_ifb73) = self.cwd
-      mut d = _ifb73
+    if let Some(mut d) = self.cwd
       s += "cd ${quote d.str} || exit 127; "
     s += "exec"
     if not self.env.is_empty
       s += " env"
-      for _for74 in self.env
-        mut k = _for74.0
-        mut v = _for74.1
+      for (mut k, mut v) in self.env
         s += " "
         s += quote "$k=$v"
     mut all_a: Array[String] = [self.program]
@@ -902,81 +716,46 @@ impl Cmd
 
   ## A command that runs it (stdin null until set otherwise).
   pub def build self -> process.Command
-    _mv84 = do
-      _ms75 = self.host
-      mut _mf76 = false
-      mut _mres77: Option[process.Command] = None
-      if not _mf76
-        if (_ms75 == Host.Local)
-          _mf76 = true
-          mut c = process.Command.new self.program
-          c.args self.args
-          if let Some(_ifb78) = self.cwd
-            mut d = _ifb78
-            c.current_dir d.str
-          c.envs self.env
-          c.stdin 2
-          _mres77 = Some (c)
-      if not _mf76
-        match _ms75
-          Host.Container(c) ->
-            if (c.offline)
-              _mf76 = true
-              mut c2 = process.Command.new "sh"
-              _fmt79 = quote "The dev container ${c.label} isn't up yet"
-              (c2.arg "-c").arg "echo $_fmt79 >&2; exit 255"
-              c2.stdin 2
-              _mres77 = Some (c2)
-          _ -> ()
-      if not _mf76
-        match _ms75
-          Host.Container(c) ->
-            _mf76 = true
-            _mres77 = Some (c.exec_cmd None self.script false)
-          _ -> ()
-      if not _mf76
-        match _ms75
-          Host.Ssh(s) ->
-            if (s.offline)
-              _mf76 = true
-              mut c = process.Command.new "sh"
-              _fmt80 = quote "Not connected to ${s.host}"
-              (c.arg "-c").arg "echo $_fmt80 >&2; exit 255"
-              c.stdin 2
-              _mres77 = Some (c)
-          _ -> ()
-      if not _mf76
-        match _ms75
-          Host.Ssh(s) ->
-            if (s.win.is_some)
-              _mf76 = true
-              _mv82 = do
-                _m81 = self.line
-                match _m81
-                  Some(l) ->
-                    mut l = l
-                    win.run_line l
-                  None -> win.run_program self.program self.args
-              mut body = _mv82
-              mut script = "${win.setup self.cwd self.env}$body"
-              mut c = s.ssh (win.remote_command s.win.unwrap script)
-              c.stdin 2
-              _mres77 = Some (c)
-          _ -> ()
-      if not _mf76
-        match _ms75
-          Host.Ssh(s) ->
-            _mf76 = true
-            mut c = process.Command.new "ssh"
-            ((((c.arg "-S").arg s.ctl.str).args ["-o", "ControlMaster=no", "-T"]).args s.args).arg "--"
-            mut path = if (s.path.is_empty) == true then "" else "PATH=${quote s.path}; export PATH; "
-            _fmt83 = quote "$path${self.script}"
-            c.arg "exec sh -c $_fmt83"
-            c.stdin 2
-            _mres77 = Some (c)
-          _ -> ()
-      _mres77.unwrap
-    _mv84
+    match self.host
+      Host.Local ->
+        mut c = process.Command.new self.program
+        c.args self.args
+        if let Some(mut d) = self.cwd
+          c.current_dir d.str
+        c.envs self.env
+        c.stdin 2
+        c
+      Host.Container(c) if c.offline ->
+        mut c2 = process.Command.new "sh"
+        formatted = quote "The dev container ${c.label} isn't up yet"
+        (c2.arg "-c").arg "echo $formatted >&2; exit 255"
+        c2.stdin 2
+        c2
+      Host.Container(c) -> c.exec_cmd None self.script false
+      Host.Ssh(s) if s.offline ->
+        mut c = process.Command.new "sh"
+        formatted_2 = quote "Not connected to ${s.host}"
+        (c.arg "-c").arg "echo $formatted_2 >&2; exit 255"
+        c.stdin 2
+        c
+      Host.Ssh(s) if s.win.is_some ->
+        mut body = match self.line
+          Some(mut l) ->
+            win.run_line l
+          None -> win.run_program self.program self.args
+        mut script = "${win.setup self.cwd self.env}$body"
+        mut c = s.ssh (win.remote_command s.win.unwrap script)
+        c.stdin 2
+        c
+      Host.Ssh(s) ->
+        mut c = process.Command.new "ssh"
+        ((((c.arg "-S").arg s.ctl.str).args ["-o", "ControlMaster=no", "-T"]).args s.args).arg "--"
+        mut path = if (s.path.is_empty) == true then "" else "PATH=${quote s.path}; export PATH; "
+        formatted_3 = quote "$path${self.script}"
+        c.arg "exec sh -c $formatted_3"
+        c.stdin 2
+        c
+      _ -> panic "non-exhaustive match"
 
   ## Run it to the end: its output (stdout, stderr) and whether it worked.
   pub def output self -> Result[Output, String]
@@ -1007,17 +786,16 @@ impl Cmd
 
 ## Quoted for sh (and for the login shells that read sh's single quotes).
 pub def quote s:String -> String
-  mut _sc87 = (not s.is_empty)
-  if _sc87
-    _call86 = (_ben_utf8_chars s).all fn (c:String)
-      _asc85 = c
-      ((((if (_asc85.is_empty) == true then -1 else (str_byte_at _asc85 0)) >= 48) and ((if (_asc85.is_empty) == true then -1 else (str_byte_at _asc85 0)) <= 57)) or (((if (_asc85.is_empty) == true then -1 else (str_byte_at _asc85 0)) >= 65) and ((if (_asc85.is_empty) == true then -1 else (str_byte_at _asc85 0)) <= 90)) or (((if (_asc85.is_empty) == true then -1 else (str_byte_at _asc85 0)) >= 97) and ((if (_asc85.is_empty) == true then -1 else (str_byte_at _asc85 0)) <= 122))) or ("-_./:=+@,%".contains c)
-    _sc87 = _call86
-  if (_sc87 and true)
+  mut cond = (not s.is_empty)
+  if cond
+    cond = (_ben_utf8_chars s).all fn (c:String)
+      ch = c
+      ((((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) >= 48) and ((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) <= 57)) or (((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) >= 65) and ((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) <= 90)) or (((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) >= 97) and ((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) <= 122))) or ("-_./:=+@,%".contains c)
+  if (cond and true)
     s
   else
-    _fmt88 = s.replace "'" "'\\''"
-    "'$_fmt88'"
+    formatted = s.replace "'" "'\\''"
+    "'$formatted'"
 
 ## One host: its shared connection, SFTP session, home and PATH.
 pub struct Ssh
@@ -1064,16 +842,12 @@ impl Ssh
     if (((not out.status.success) or s.system.is_empty) or (s.system == "unknown")) or (s.system.starts_with "exec ")
       mut probe = "${win.PRELUDE}[Console]::Out.WriteLine('Windows ' + \$env:PROCESSOR_ARCHITECTURE); [Console]::Out.WriteLine(\$HOME); [Console]::Out.WriteLine(\$env:PATH)\n"
       for shell in [WinShell.PowerShell, WinShell.Cmd]
-        _le89 = ((s.ssh (win.remote_command shell probe)).stdin 2).output
-        if _le89.is_err
+        let Ok(mut o) = ((s.ssh (win.remote_command shell probe)).stdin 2).output else
           continue
-        mut o = (_le89.unwrap)
         mut text = o.stdout
         mut lines = str_lines text
-        _le90 = (lines.get 0).filter (fn (l:String) = l.starts_with "Windows ")
-        if _le90.is_none
+        let Some(mut sys) = (lines.get 0).filter (fn (l:String) = l.starts_with "Windows ") else
           continue
-        mut sys = (_le90.unwrap)
         s.system = sys.trim
         s.home = host_path ((lines.get 1) ?? "C:\\")
         s.path = ((lines.get 2) ?? "").trim
@@ -1081,8 +855,7 @@ impl Ssh
         _ = s.sftp?
         return Ok s
       return Err "$host doesn't run commands the way Turbine needs (a Unix shell, or Windows' PowerShell): ${out.stderr.trim}"
-    if let Some(_ifb91) = (lines.get 1).filter (fn (h:String) = h.starts_with "/")
-      mut h = _ifb91
+    if let Some(mut h) = (lines.get 1).filter (fn (h:String) = h.starts_with "/")
       s.home = Path h.trim
     s.path = ((lines.get 2) ?? "").trim
     _ = s.sftp?
@@ -1099,12 +872,12 @@ impl Ssh
   def sftp self -> Result[sftp.Sftp, String]
     if self.offline
       return Err "not connected to ${self.host}"
-    _mtx92 = self.sftp_conn
-    mut g = _mtx92.raw_lock
-    if let Some(_ifb94) = g.filter (fn (s:sftp.Sftp) = s.alive)
-      _mtx92.unlock
-      return Ok _ifb94
-    _mtx92.unlock
+    lock = self.sftp_conn
+    mut g = lock.raw_lock
+    if let Some(inner_val) = g.filter (fn (s:sftp.Sftp) = s.alive)
+      lock.unlock
+      return Ok inner_val
+    lock.unlock
     (master self.ctl self.args self.host)?
     mut c = process.Command.new "ssh"
     ((((c.arg "-S").arg self.ctl.str).args ["-o", "ControlMaster=no", "-s"]).args self.args).arg "sftp"
@@ -1125,39 +898,19 @@ def split_host host:String -> Array[String]
   mut q: Option[String] = None
   mut any = false
   for c in _ben_utf8_chars host
-    _m95 = (q, c)
-    mut _mf96 = false
-    if not _mf96
-      if ((_m95.0.is_some))
-        mut x = (_m95.0.unwrap)
-        mut c = _m95.1
-        if (c == x)
-          _mf96 = true
-          q = None
-    if not _mf96
-      if ((_m95.0.is_some))
-        mut c = _m95.1
-        _mf96 = true
-        cur += c
-    if not _mf96
-      if ((_m95.0.is_none) and ((_m95.1 == "'") or (_m95.1 == "\"")))
-        _mf96 = true
+    match (q, c)
+      (Some(mut x), mut c) if c == x -> q = None
+      (Some(_), mut c) -> cur += c
+      (None, "'" | "\"") ->
         q = Some c
         any = true
-    if not _mf96
-      if ((_m95.0.is_none))
-        mut c = _m95.1
-        if (c.is_whitespace)
-          _mf96 = true
-          if (not cur.is_empty) or any
-            out.push cur
-            cur = ""
-          any = false
-    if not _mf96
-      if ((_m95.0.is_none))
-        mut c = _m95.1
-        _mf96 = true
-        cur += c
+      (None, mut c) if c.is_whitespace ->
+        if (not cur.is_empty) or any
+          out.push cur
+          cur = ""
+        any = false
+      (None, mut c) -> cur += c
+      _ -> ()
   if (not cur.is_empty) or any
     out.push cur
   out
@@ -1166,8 +919,7 @@ def split_host host:String -> Array[String]
 ## about 100 bytes), private.
 def ctl_path host:String -> Path
   hv = _fnv1a_48 host
-  _opt97 = (env.get "XDG_RUNTIME_DIR").map (fn (_p) = Path _p)
-  mut base = (_opt97 ?? (Path (env.get_env_or "TMPDIR" "/tmp"))).join "turbine-ssh"
+  mut base = (((env.get "XDG_RUNTIME_DIR").map (fn (_p) = Path _p)) ?? (Path (env.get_env_or "TMPDIR" "/tmp"))).join "turbine-ssh"
   _ = fs.mkdir_p base.str
   _ = fs.chmod base.str 0o700
   mut name = "${_ben_fmt_hex hv 12 false}.ctl"
@@ -1201,13 +953,9 @@ def master ctl:Path args:Array[String] host:String -> Result[(), String]
   while true
     if master_up ctl args
       break
-    _ifl99 = child.try_wait
-    if ((_ifl99.is_ok) and ((_ifl99.unwrap).is_some))
-      mut st = ((_ifl99.unwrap).unwrap)
+    if let Ok(Some(mut st)) = child.try_wait
       mut err = ""
-      _ifl100 = child.stderr.take
-      if (_ifl100.is_some)
-        mut e = (_ifl100.unwrap)
+      if let Some(mut e) = child.stderr.take
         _ = e.read_to_string err
       return Err "ssh $host failed (${st.raw_code}): ${err.trim}"
     if ((os_monotonic_ms ()) - start) > (90 * 1000)
@@ -1215,11 +963,11 @@ def master ctl:Path args:Array[String] host:String -> Result[(), String]
       return Err "ssh $host: no connection after 90 seconds"
     sync.sleep_ms 50
   child_spawn = child
-  _sp101 = fn ()
+  task = fn ()
     mut c = child_spawn
     _ = c.wait
     ()
-  _ = spawn _sp101
+  _ = spawn task
   Ok ()
 
 ## The hosts in ~/.ssh/config (not patterns), for picking one.

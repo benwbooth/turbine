@@ -10,23 +10,20 @@ from turbine_text.compat import _ben_fmt_hex, _ben_trim_end_matches, _ben_trim_s
 
 ## The server's program in a command line (`nix shell … -c gopls` → gopls).
 pub def program argv:Array[String] -> String
-  _ifv0 = do
+  mut at = do
     if (argv.first) == (Some "nix")
       (argv.position (fn (a) = a == "-c")).map_or 0 (fn (i) = i + 1)
     else
       0
-  mut at = _ifv0
-  _call2 = (argv.get at).map fn (a:String)
-    _opt1 = (Path a).file_name
-    _opt1 ?? a
-  _call2 ?? ""
+  call_res = (argv.get at).map fn (a:String)
+    ((Path a).file_name) ?? a
+  call_res ?? ""
 
 ## Top-level directories to exclude from rust-analyzer's VFS/watcher (e.g. `.benix-test`,
 ## `.direnv`, `node_modules`, plus any ignored directories in `root/.gitignore`).
 def rust_exclude_dirs root:Path -> Array[String]
   mut dirs: Array[String] = ([".git", ".direnv", ".benix-test", "node_modules", "result"])
-  if let Ok(_ifb3) = fs.read_text (root.join ".gitignore")
-    mut gi = _ifb3
+  if let Ok(mut gi) = fs.read_text (root.join ".gitignore")
     for raw in str_lines gi
       mut line = raw.trim
       if ((line.is_empty or (line.starts_with "#")) or (line.starts_with "!")) or (line.contains "*")
@@ -74,11 +71,11 @@ pub def for_server program:String root:Path -> (json.Json, json.Json)
       (json.null_val, Dict { "yaml": Dict { "schemaStore": Dict { "enable": true, "url": "https://www.schemastore.org/api/json/catalog.json" }, "validate": true, "hover": true, "completion": true, "format": Dict { "enable": true }, "keyOrdering": false }, "redhat": Dict { "telemetry": Dict { "enabled": false } } })
     "vscode-json-language-server" ->
       mut schemas = [(["package.json"][:], "https://json.schemastore.org/package.json"), (["tsconfig.json", "tsconfig.*.json", "jsconfig.json"][:], "https://json.schemastore.org/tsconfig.json"), ([".eslintrc", ".eslintrc.json"][:], "https://json.schemastore.org/eslintrc.json"), ([".prettierrc", ".prettierrc.json"][:], "https://json.schemastore.org/prettierrc.json"), ([".babelrc", "babel.config.json"][:], "https://json.schemastore.org/babelrc.json"), (["deno.json", "deno.jsonc"][:], "https://deno.land/x/deno/cli/schemas/config-file.v1.json"), (["composer.json"][:], "https://getcomposer.org/schema.json"), (["renovate.json", ".renovaterc.json"][:], "https://docs.renovatebot.com/renovate-schema.json"), ([".vscode/launch.json", ".turbine/launch.json"][:], "https://raw.githubusercontent.com/microsoft/vscode-js-debug/main/src/build/schema.json"), (["*.schema.json"][:], "https://json-schema.org/draft/2020-12/schema")]
-      mut list: Array[json.Json] = schemas.map (fn (_cp0) = Dict { "fileMatch": _cp0.0, "url": _cp0.1 })
+      mut list: Array[json.Json] = schemas.map (fn ((a, b)) = Dict { "fileMatch": a, "url": b })
       (Dict { "provideFormatter": true, "handledSchemaProtocols": ["file", "http", "https"] }, Dict { "json": Dict { "validate": Dict { "enable": true }, "format": Dict { "enable": true }, "schemas": list }, "http": Dict { "proxyStrictSSL": true } })
     "vscode-json-languageserver" ->
       mut schemas = [(["package.json"][:], "https://json.schemastore.org/package.json"), (["tsconfig.json", "tsconfig.*.json", "jsconfig.json"][:], "https://json.schemastore.org/tsconfig.json"), ([".eslintrc", ".eslintrc.json"][:], "https://json.schemastore.org/eslintrc.json"), ([".prettierrc", ".prettierrc.json"][:], "https://json.schemastore.org/prettierrc.json"), ([".babelrc", "babel.config.json"][:], "https://json.schemastore.org/babelrc.json"), (["deno.json", "deno.jsonc"][:], "https://deno.land/x/deno/cli/schemas/config-file.v1.json"), (["composer.json"][:], "https://getcomposer.org/schema.json"), (["renovate.json", ".renovaterc.json"][:], "https://docs.renovatebot.com/renovate-schema.json"), ([".vscode/launch.json", ".turbine/launch.json"][:], "https://raw.githubusercontent.com/microsoft/vscode-js-debug/main/src/build/schema.json"), (["*.schema.json"][:], "https://json-schema.org/draft/2020-12/schema")]
-      mut list: Array[json.Json] = schemas.map (fn (_cp0) = Dict { "fileMatch": _cp0.0, "url": _cp0.1 })
+      mut list: Array[json.Json] = schemas.map (fn ((a, b)) = Dict { "fileMatch": a, "url": b })
       (Dict { "provideFormatter": true, "handledSchemaProtocols": ["file", "http", "https"] }, Dict { "json": Dict { "validate": Dict { "enable": true }, "format": Dict { "enable": true }, "schemas": list }, "http": Dict { "proxyStrictSSL": true } })
     "vscode-html-language-server" ->
       (Dict { "provideFormatter": true, "embeddedLanguages": Dict { "css": true, "javascript": true } }, Dict { "html": Dict { "format": Dict { "enable": true }, "hover": Dict { "documentation": true, "references": true }, "validate": Dict { "scripts": true, "styles": true } } })
@@ -158,16 +155,12 @@ pub def for_server program:String root:Path -> (json.Json, json.Json)
 ## The settings `workspace/configuration` asks for: a section ("gopls",
 ## "yaml.format"…) of them, or all of them.
 pub def section settings:json.Json section:Option[String] -> json.Json
-  _le4 = section.filter (fn (s:String) = not s.is_empty)
-  if _le4.is_none
+  let Some(mut s) = section.filter (fn (s:String) = not s.is_empty) else
     return settings
-  mut s = (_le4.unwrap)
   mut v = settings
   for part in s.split "."
-    _m5 = v.get_opt part
-    match _m5
-      Some(x) ->
-        mut x = x
+    match v.get_opt part
+      Some(mut x) ->
         v = x
       None ->
         return json.null_val
@@ -176,8 +169,7 @@ pub def section settings:json.Json section:Option[String] -> json.Json
 ## `{data}` in a server's command: a folder of its own for this project
 ## (jdtls's workspace), in Turbine's cache.
 pub def fill_data argv:Array[String] root:Path -> Array[String]
-  _opt6 = (env.get "XDG_CACHE_HOME").map (fn (_p) = Path _p)
-  mut base = _opt6 ?? ((Path ((env.var "HOME") ?? "")).join ".cache")
+  mut base = ((env.get "XDG_CACHE_HOME").map (fn (_p) = Path _p)) ?? ((Path ((env.var "HOME") ?? "")).join ".cache")
   fill_data_in argv root base
 
 def _fnv1a_hex s:String -> String
@@ -194,8 +186,7 @@ def fill_data_in argv:Array[String] root:Path base:Path -> Array[String]
   mut name = (root.file_name) ?? ""
   mut dir = ((base.join "turbine").join (program argv)).join "$name-${_fnv1a_hex root.display}"
   fs.mkdir_p dir.raw
-  _call7 = argv.map fn (a_in:String)
+  argv.map fn (a_in:String)
     mut a = a_in
     a.replace "{data}" "${dir.display}"
-  _call7
 

@@ -50,23 +50,20 @@ impl Workbench
       rx = _ch_t
       self.testing.cancel = sync.AtomicBool.new false
       cancel = self.testing.cancel
-      _sp0 = fn ()
+      task = fn ()
         _ = tx.send (discover root_c cancel)
         ()
-      spawn _sp0
+      spawn task
       self.testing.finding = Some rx
       dirty = true
-    _call2 = self.testing.finding.map fn (rx)
-      _trv1 = rx.try_recv
-      if (_trv1.is_some) == true then Ok (_trv1.unwrap) else Err "empty"
-    _ifl3 = _call2
-    if ((_ifl3.is_some) and ((_ifl3.unwrap).is_ok))
-      mut found = ((_ifl3.unwrap).unwrap)
+    call_res = self.testing.finding.map fn (rx)
+      received = rx.try_recv
+      if (received.is_some) == true then Ok (received.unwrap) else Err "empty"
+    if let Some(Ok(mut found)) = call_res
       self.testing.finding = None
       for fi in 0..found.length
         mut n = found[fi]
-        if let Some(_ifb4) = self.testing.tests.find (fn (o) = o.same n)
-          mut o = _ifb4
+        if let Some(mut o) = self.testing.tests.find (fn (o) = o.same n)
           n.status = o.status
           n.message = o.message
           n.at = o.at
@@ -84,10 +81,8 @@ impl Workbench
 
   ## What the run in progress said since last time.
   def testing_poll_run inout self -> bool
-    _le5 = self.testing.run
-    if _le5.is_none
+    let Some(mut run) = self.testing.run else
       return false
-    mut run = (_le5.unwrap)
     mut evs: Array[Ev] = run.rx.try_drain
     mut had_evs = not evs.is_empty
     if had_evs
@@ -95,75 +90,42 @@ impl Workbench
     mut text = ""
     mut finished = false
     for e in evs
-      _le6 = self.testing.run
-      if _le6.is_none
+      let Some(mut run) = self.testing.run else
         break
-      mut run = (_le6.unwrap)
       match e
-        Ev.Start(k) ->
-          mut k = k
+        Ev.Start(mut k) ->
           run.parse = Parse.default_val
           mut j = run.jobs[k]
-          _fmt7 = j.cmd.join " "
-          text += "> $_fmt7  (${j.cwd.display})\n"
+          formatted = j.cmd.join " "
+          text += "> $formatted  (${j.cwd.display})\n"
           for _t in self.testing.tests.filter (fn (t) = (t.group == j.group) and (j.tests.contains t.full))
             mut t = _t
             t.status = Status.Running
-        Ev.Line(k, l) ->
-          mut k = k
-          mut l = l
+        Ev.Line(mut k, mut l) ->
           text += l
           text += "\n"
           mut out = []
           mut g = run.jobs[k].group
-          mut _mf8 = false
-          if not _mf8
-            match g
-              Group.Cargo(_, _, _) ->
-                _mf8 = true
-                parse_rust run.parse l out
-              _ -> ()
-          if not _mf8
-            match g
-              Group.Pytest(_) ->
-                _mf8 = true
-                parse_pytest run.parse l out
-              _ -> ()
-          if not _mf8
-            match g
-              Group.Go(_, _, r_import) ->
-                _mf8 = true
-                parse_go run.parse l r_import out
-              _ -> ()
-          if not _mf8
-            match g
-              Group.Js(_, _, _) ->
-                _mf8 = true
-                ()
-              _ -> ()
+          match g
+            Group.Cargo(_, _, _) -> parse_rust run.parse l out
+            Group.Pytest(_) -> parse_pytest run.parse l out
+            Group.Go(_, _, r_import) -> parse_go run.parse l r_import out
+            Group.Js(_, _, _) -> ()
+            _ -> ()
           self.testing_verdicts g out
-        Ev.Report(k, json) ->
-          mut k = k
-          mut json = json
+        Ev.Report(mut k, mut json) ->
           mut g = run.jobs[k].group
           mut cwd = g.cwd
-          for _for9 in parse_js_report json
-            mut file = _for9.0
-            mut v = _for9.1
-            if let Some(_ifb10) = self.testing.tests.find (fn (t) = ((t.group == g) and (t.full == v.full)) and (file.as_os_str.is_empty or (t.file == file)))
-              mut t = _ifb10
+          for (mut file, mut v) in parse_js_report json
+            if let Some(mut t) = self.testing.tests.find (fn (t) = ((t.group == g) and (t.full == v.full)) and (file.as_os_str.is_empty or (t.file == file)))
               apply t v cwd
-          for _for11 in js_file_errors json
-            mut file = _for11.0
-            mut why = _for11.1
+          for (mut file, mut why) in js_file_errors json
             for _t in self.testing.tests.filter (fn (t) = (t.group == g) and (t.file == file))
               mut t = _t
               t.status = Status.Failed
               t.message = (str_lines why).next
               t.output = why
-        Ev.Done(k, r) ->
-          mut k = k
-          mut r = r
+        Ev.Done(mut k, mut r) ->
           mut out = []
           flush_rust run.parse out
           flush_pytest run.parse out
@@ -172,21 +134,17 @@ impl Workbench
           mut stopped = run.cancel.load 0
           finished = (k + 1) >= run.jobs.length
           self.testing_verdicts j.group out
-          _mv12 = do
-            match r
-              Err(e) ->
-                mut e = e
-                e
-              Ok(_) -> (((str_lines loose).find (fn (l:String) = l.trim_start.starts_with "error")) ?? "It didn't run (see Output)").trim
-          mut why = _mv12
-          _call15 = self.testing.tests.filter fn (t_in)
+          mut why = match r
+            Err(mut e) ->
+              e
+            Ok(_) -> (((str_lines loose).find (fn (l:String) = l.trim_start.starts_with "error")) ?? "It didn't run (see Output)").trim
+          call_res = self.testing.tests.filter fn (t_in)
             mut t = t_in
-            mut _sc14 = ((t.group == j.group) and (j.tests.contains t.full))
-            if _sc14
-              _ms13 = t.status
-              _sc14 = ((_ms13 == Status.Running) or (_ms13 == Status.Queued))
-            _sc14
-          for _t in _call15
+            mut cond = ((t.group == j.group) and (j.tests.contains t.full))
+            if cond
+              cond = t.status is Status.Running | Status.Queued
+            cond
+          for _t in call_res
             mut t = _t
             if (stopped and true)
               t.status = Status.NotRun
@@ -195,41 +153,38 @@ impl Workbench
               t.message = Some why
               t.output = loose
               t.at = None
-          if let Err(_ifb16) = r
-            mut e = _ifb16
+          if let Err(mut e) = r
             text += "$e\n"
     if not text.is_empty
       self.append_output text
     if not finished
       return had_evs
     mut run = self.testing.run.take.unwrap
-    _call18 = self.testing.tests.filter fn (t)
-      _ms17 = t.status
-      (_ms17 == Status.Running) or (_ms17 == Status.Queued)
-    for _t in _call18
+    call_res_2 = self.testing.tests.filter fn (t)
+      t.status is Status.Running | Status.Queued
+    for _t in call_res_2
       mut t = _t
       t.status = Status.NotRun
-    _call19 = run.jobs.flat_map fn (j)
+    call_res_3 = run.jobs.flat_map fn (j)
       j.tests.map (fn (n) = (j.group, n))
     mut ran: Set[(Group, String)] = Set.new
-    for _set_el_193 in (_call19)
+    for _set_el_193 in (call_res_3)
       _ = ran.insert _set_el_193
-    _ca21 = do
+    arg_val = do
       mut s: Status = Status.Passed
       (self.testing.tests.filter (fn (t) = (t.status == s) and (ran.contains (t.group, t.full)))).length
-    _ca22 = do
+    arg_val_2 = do
       mut s: Status = Status.Failed
       (self.testing.tests.filter (fn (t) = (t.status == s) and (ran.contains (t.group, t.full)))).length
-    mut (p, f) = (_ca21, _ca22)
+    mut (p, f) = (arg_val, arg_val_2)
     mut secs = ((trunc_i64 ((os_monotonic_ms ()) - run.started)) as f64) / 1000.0
-    _ifv23 = do
+    mut msg = do
       if run.cancel.load 0
         "Tests stopped"
       elif f > 0
         "Tests: $f failed, $p passed (${_ben_fmt_float secs 1} s)"
       else
         "Tests: $p passed (${_ben_fmt_float secs 1} s)"
-    mut msg = _ifv23
     self.say msg
     true
 
@@ -238,27 +193,24 @@ impl Workbench
     mut cwd = g.cwd
     for v in out
       mut tests = self.testing.tests
-      _ifv33 = do
-        _sp24 = v.full
-        _pfx25 = "@"
-        _ifl26 = if (_sp24.starts_with _pfx25) == true then Some _sp24[_pfx25.length:] else None
-        if (_ifl26.is_some)
-          mut rest = (_ifl26.unwrap)
-          _rso27 = rest
-          _dlm28 = ":"
-          _rsoi29 = str_rfind _rso27 _dlm28
-          mut (f, l) = (if _rsoi29 >= 0 then Some (_rso27[0:_rsoi29], _rso27[(_rsoi29 + _dlm28.length):]) else None) ?? (rest, "1")
-          _prs30 = l.parse[i64]
-          _ss31 = (if (_prs30.is_some) == true then Ok (_prs30.unwrap) else Err "parse error") ?? 1
-          _ss32 = 1
-          mut line = if (_ss31 > _ss32) == true then (_ss31 - _ss32) else 0
+      mut hit: Array[i64] = do
+        text = v.full
+        prefix_str = "@"
+        if let Some(mut rest) = if (text.starts_with prefix_str) == true then Some text[prefix_str.length:] else None
+          split_src = rest
+          delim = ":"
+          split_idx = str_rfind split_src delim
+          mut (f, l) = (if split_idx >= 0 then Some (split_src[0:split_idx], split_src[(split_idx + delim.length):]) else None) ?? (rest, "1")
+          parsed = l.parse[i64]
+          lhs_val = (if (parsed.is_some) == true then Ok (parsed.unwrap) else Err "parse error") ?? 1
+          lhs_val_2 = 1
+          mut line = if (lhs_val > lhs_val_2) == true then (lhs_val - lhs_val_2) else 0
           mut file = cwd.join f
-          ((tests.enumerate.filter (fn (_cp0) = ((_cp0.1.group == g) and (_cp0.1.file == file)) and (_cp0.1.line <= (line + 2)))).max_by_key (fn (_cp0) = _cp0.1.line)).map (fn (_cp0) = _cp0.0)
+          ((tests.enumerate.filter (fn (pair) = ((pair.1.group == g) and (pair.1.file == file)) and (pair.1.line <= (line + 2)))).max_by_key (fn (pair) = pair.1.line)).map (fn (pair) = pair.0)
         elif v.full.starts_with "::"
-          (tests.enumerate.filter (fn (_cp0) = (_cp0.1.group == g) and (_cp0.1.full.ends_with v.full))).map (fn (_cp0) = _cp0.0)
+          (tests.enumerate.filter (fn (pair) = (pair.1.group == g) and (pair.1.full.ends_with v.full))).map (fn (pair) = pair.0)
         else
-          (tests.enumerate.filter (fn (_cp0) = (_cp0.1.group == g) and (_cp0.1.full == v.full))).map (fn (_cp0) = _cp0.0)
-      mut hit: Array[i64] = _ifv33
+          (tests.enumerate.filter (fn (pair) = (pair.1.group == g) and (pair.1.full == v.full))).map (fn (pair) = pair.0)
       for i in hit
         mut v2 = Verdict { full: v.full, status: v.status, message: v.message, at: v.at, output: v.output }
         apply tests[i] v2 cwd
@@ -283,30 +235,17 @@ impl Workbench
           failed += 1
       mut folded = self.testing.folded.contains file
       mut base = roots.find (fn (r) = file.starts_with r)
-      _call37 = base.and_then fn (b)
-        _sp35 = file
-        _pfx36 = b
-        (if (_sp35.starts_with _pfx36) == true then Some _sp35[_pfx36.length:] else None).ok
-      mut rel = "${(_call37 ?? file).display}"
-      _mv41 = do
-        _ms38 = base.and_then (fn (b) = b.file_name)
-        mut _mf39 = false
-        mut _mres40: Option[String] = None
-        if not _mf39
-          if (_ms38.is_some)
-            mut f = (_ms38.unwrap)
-            if (roots.length > 1)
-              _mf39 = true
-              _mres40 = Some ("$f · $rel")
-        if not _mf39
-          _mf39 = true
-          _mres40 = Some (rel)
-        _mres40.unwrap
-      mut rel = _mv41
+      call_res = base.and_then fn (b)
+        text = file
+        prefix_str = b
+        (if (text.starts_with prefix_str) == true then Some text[prefix_str.length:] else None).ok
+      mut rel = "${(call_res ?? file).display}"
+      mut rel = match base.and_then (fn (b) = b.file_name)
+        Some(mut f) if roots.length > 1 -> "$f · $rel"
+        _ -> rel
       mut detail = if (failed > 0) == true then "$failed/${r_end - k}" else "${r_end - k}"
       mut r = (((Row.new rel).icon (if (folded) == true then "▸" else "▾")).detail detail).with_bold
-      if let Some(_ifb42) = st.colour
-        mut c = _ifb42
+      if let Some(mut c) = st.colour
         r = r.badge st.mark c
       rows.push r
       refs.push (RowRef.FilePath file)
@@ -316,8 +255,7 @@ impl Workbench
           x_st = self.testing.tests[ti].status
           x_line = self.testing.tests[ti].line
           mut r = (((Row.new x_name).indent 1).icon x_st.mark).detail "${x_line + 1}"
-          if let Some(_ifb44) = x_st.colour
-            mut c = _ifb44
+          if let Some(mut c) = x_st.colour
             r = r.fg c
           rows.push r
           refs.push (RowRef.Test ti)
@@ -329,8 +267,8 @@ impl Workbench
     if rows != self.testing.shown
       mut sel = self.testing.list.selected
       self.testing.list.set_rows rows
-      _mn45 = rows.length - 1
-      self.testing.list.selected = if (sel < _mn45) == true then sel else _mn45
+      min_val = rows.length - 1
+      self.testing.list.selected = if (sel < min_val) == true then sel else min_val
       self.testing.shown = rows
     self.testing.rows = refs
     self.testing.shown_rev = self.testing.rev
@@ -340,9 +278,7 @@ impl Workbench
     mut all: Array[(String, String)] = (if (self.testing.running) == true then [("■ Stop", "testing.stop")] else [("▶ All", "testing.run_all"), ("▶ Failed", "testing.run_failed"), ("↻", "testing.refresh")])
     mut x = row.x + 1
     mut out = []
-    for _for46 in all
-      mut label = _for46.0
-      mut cmd = _for46.1
+    for (mut label, mut cmd) in all
       mut w = trunc_i32 (str_width label)
       if (x + w) > row.right
         break
@@ -355,13 +291,13 @@ impl Workbench
     mut row = Rect.new inner.x inner.y inner.w 1
     c.fill row " " s.panel
     mut r_end = row.x
-    for _for47 in self.testing_buttons row
-      mut r = _for47.0
-      mut label = _for47.2
-      _base48 = s.panel
-      mut _su49 = _base48
-      _su49.fg = turbine_ui.list.readable s.menu_hotkey.fg s.panel.bg
-      c.r_print r.x r.y label _su49
+    for entry in self.testing_buttons row
+      mut r = entry.0
+      mut label = entry.2
+      base_val = s.panel
+      mut updated = base_val
+      updated.fg = turbine_ui.list.readable s.menu_hotkey.fg s.panel.bg
+      c.r_print r.x r.y label updated
       r_end = r.right
     mut (p, f, n) = self.testing.counts
     mut parts: Array[(String, theme.Color)] = []
@@ -371,159 +307,94 @@ impl Workbench
       parts = [("✓$p", vga.LIGHT_GREEN), ("✗$f", vga.LIGHT_RED)]
       if n > 0
         parts.push ("○$n", s.panel.fg)
-    mut w: i32 = (parts.map (fn (_cp0) = (trunc_i32 (str_width _cp0.0)) + 1)).sum
+    mut w: i32 = (parts.map (fn (pair) = (trunc_i32 (str_width pair.0)) + 1)).sum
     mut x = row.right - w
     if x > (r_end + 1)
-      for _for51 in parts
-        mut t = _for51.0
-        mut colour = _for51.1
-        _base52 = s.panel
-        mut _su53 = _base52
-        _su53.fg = turbine_ui.list.readable colour s.panel.bg
-        c.r_print x row.y t _su53
+      for (mut t, mut colour) in parts
+        base_val_2 = s.panel
+        mut updated_2 = base_val_2
+        updated_2.fg = turbine_ui.list.readable colour s.panel.bg
+        c.r_print x row.y t updated_2
         x += (trunc_i32 (str_width t)) + 1
-    _mx54 = inner.h - 1
-    _mx55 = 0
-    self.testing.list.draw c (Rect.new inner.x (inner.y + 1) inner.w (if (_mx54 > _mx55) == true then _mx54 else _mx55)) theme focused
+    max_val = inner.h - 1
+    max_val_2 = 0
+    self.testing.list.draw c (Rect.new inner.x (inner.y + 1) inner.w (if (max_val > max_val_2) == true then max_val else max_val_2)) theme focused
 
   pub def testing_mouse inout self m:MouseEvent content:Rect -> ()
     if m.pos.y == content.y
-      _ms56 = m.kind
-      mut _mm58 = false
-      if not _mm58
-        match _ms56
-          MouseKind.Down(_vp59) ->
-            if (_vp59 == Button.Left)
-              _mm58 = true
+      scrutinee = m.kind
+      mut matched = false
+      if not matched
+        match scrutinee
+          MouseKind.Down(inner) ->
+            if (inner == Button.Left)
+              matched = true
           _ -> ()
-      if _mm58
-        _ifl60 = (self.testing_buttons (Rect.new content.x content.y content.w 1)).find (fn (b) = b.0.contains m.pos)
-        if (_ifl60.is_some)
-          mut cmd = ((_ifl60.unwrap)).1
+      if matched
+        if let Some(entry) = (self.testing_buttons (Rect.new content.x content.y content.w 1)).find (fn (b) = b.0.contains m.pos)
+          mut cmd = entry.1
           self.run_command cmd
       return ()
     mut area = self.testing.list.area
-    _m61 = self.testing.list.mouse m
-    mut _mf62 = false
-    if not _mf62
-      match _m61
+    scrutinee_2 = self.testing.list.mouse m
+    mut matched_2 = false
+    if not matched_2
+      match scrutinee_2
         ListOut.Activated(i) ->
-          _mf62 = true
+          matched_2 = true
           self.testing_activate i
         _ -> ()
-    if not _mf62
-      match _m61
+    if not matched_2
+      match scrutinee_2
         ListOut.Selected(i) ->
-          _ms63 = m.kind
-          mut _mm65 = false
-          if not _mm65
-            match _ms63
-              MouseKind.Down(_vp66) ->
-                if (_vp66 == Button.Left)
-                  _mm65 = true
+          scrutinee_3 = m.kind
+          mut matched_3 = false
+          if not matched_3
+            match scrutinee_3
+              MouseKind.Down(inner_2) ->
+                if (inner_2 == Button.Left)
+                  matched_3 = true
               _ -> ()
-          if (_mm65 and (m.pos.x <= (area.x + 2)))
-            _mf62 = true
-            _ifl67 = self.testing.rows.get i
-            mut _ifm68 = false
-            if not _ifm68
-              match _ifl67
-                Some(_vp69) ->
-                  match _vp69
-                    RowRef.FilePath(_) ->
-                      _ifm68 = true
-                      self.testing_fold i None
-                    _ -> ()
-                _ -> ()
+          if (matched_3 and (m.pos.x <= (area.x + 2)))
+            matched_2 = true
+            if let Some(RowRef.FilePath(_)) = self.testing.rows.get i
+              self.testing_fold i None
         _ -> ()
-    if not _mf62
-      _mf62 = true
+    if not matched_2
+      matched_2 = true
       ()
 
   pub def testing_key inout self k:KeyEvent -> ()
     mut sel = self.testing.list.selected
-    _ca70 = do
+    arg_val = do
       mut c: String = "r"
       (((k.key == (Key.Char c)) or (k.key == (Key.Char c.to_upper))) and (not k.mods.ctrl)) and (not k.mods.alt)
-    if (_ca70 and true)
+    if (arg_val and true)
       return self.testing_run_row sel false
-    _ca71 = do
+    arg_val_2 = do
       mut c: String = "d"
       (((k.key == (Key.Char c)) or (k.key == (Key.Char c.to_upper))) and (not k.mods.ctrl)) and (not k.mods.alt)
-    if (_ca71 and true)
+    if (arg_val_2 and true)
       return self.testing_run_row sel true
-    _ca72 = do
+    arg_val_3 = do
       mut c: String = "o"
       (((k.key == (Key.Char c)) or (k.key == (Key.Char c.to_upper))) and (not k.mods.ctrl)) and (not k.mods.alt)
-    if (_ca72 and true)
+    if (arg_val_3 and true)
       return self.run_command "testing.show_output"
-    _m73 = (k.key, self.testing.rows.get sel)
-    mut _mf74 = false
-    if not _mf74
-      if (_m73.0 == Key.Right)
-        match _m73.1
-          Some(_np75) ->
-            match _np75
-              RowRef.FilePath(_) ->
-                if (k.mods == Mods.NONE)
-                  _mf74 = true
-                  return self.testing_fold sel (Some false)
-              _ -> ()
-          _ -> ()
-    if not _mf74
-      if (_m73.0 == Key.Left)
-        match _m73.1
-          Some(_np76) ->
-            match _np76
-              RowRef.FilePath(_) ->
-                if (k.mods == Mods.NONE)
-                  _mf74 = true
-                  return self.testing_fold sel (Some true)
-              _ -> ()
-          _ -> ()
-    if not _mf74
-      if (_m73.0 == Key.Left)
-        match _m73.1
-          Some(_np77) ->
-            match _np77
-              RowRef.Test(i) ->
-                if (k.mods == Mods.NONE)
-                  _mf74 = true
-                  mut f = RowRef.FilePath self.testing.tests[i].file
-                  if let Some(_ifb78) = self.testing.rows.position (fn (x) = x == f)
-                    mut r = _ifb78
-                    self.testing.list.select r
-                  return ()
-              _ -> ()
-          _ -> ()
-    if not _mf74
-      _mf74 = true
-      ()
-    _ifl79 = self.testing.list.key k
-    mut _ifm80 = false
-    if not _ifm80
-      match _ifl79
-        ListOut.Activated(i) ->
-          _ifm80 = true
-          self.testing_activate i
-        _ -> ()
-
+    match (k.key, self.testing.rows.get sel)
+      (Key.Right, Some(RowRef.FilePath(_))) if k.mods == Mods.NONE -> return self.testing_fold sel (Some false)
+      (Key.Left, Some(RowRef.FilePath(_))) if k.mods == Mods.NONE -> return self.testing_fold sel (Some true)
+      (Key.Left, Some(RowRef.Test(i))) if k.mods == Mods.NONE ->
+        mut f = RowRef.FilePath self.testing.tests[i].file
+        if let Some(mut r) = self.testing.rows.position (fn (x) = x == f)
+          self.testing.list.select r
+        return ()
+      _ -> ()
+    if let ListOut.Activated(i) = self.testing.list.key k
+      self.testing_activate i
   def testing_fold inout self row:i64 fold:Option[bool] -> ()
-    _le81 = self.testing.rows.get row
-    mut f_opt = None
-    mut _lem82 = false
-    if not _lem82
-      match _le81
-        Some(_vp83) ->
-          match _vp83
-            RowRef.FilePath(f) ->
-              _lem82 = true
-              f_opt = Some f
-            _ -> ()
-        _ -> ()
-    if not _lem82
+    let Some(RowRef.FilePath(mut f)) = self.testing.rows.get row else
       return ()
-    mut f = f_opt.unwrap
     if f.as_os_str.is_empty
       return ()
     mut want = fold ?? (not (self.testing.folded.contains f))
@@ -536,70 +407,22 @@ impl Workbench
   ## Enter on a row: a file folds or opens; a test goes to where it
   ## failed, else to itself.
   def testing_activate inout self row:i64 -> ()
-    _m84 = self.testing.rows.get row
-    mut _mf85 = false
-    if not _mf85
-      match _m84
-        Some(_vp86) ->
-          match _vp86
-            RowRef.FilePath(_) ->
-              _mf85 = true
-              self.testing_fold row None
-            _ -> ()
-        _ -> ()
-    if not _mf85
-      match _m84
-        Some(_vp87) ->
-          match _vp87
-            RowRef.Test(i) ->
-              _mf85 = true
-              mut t = self.testing.tests[i]
-              mut (p, line) = (t.at.filter (fn (_cp0) = (not turbine_host.app_fs.local) or _cp0.0.is_file)) ?? (t.file, t.line)
-              self.goto_file p (Some line) 0
-            _ -> ()
-        _ -> ()
-    if not _mf85
-      if (_m84.is_none)
-        _mf85 = true
-        ()
-
+    match self.testing.rows.get row
+      Some(RowRef.FilePath(_)) -> self.testing_fold row None
+      Some(RowRef.Test(i)) ->
+        mut t = self.testing.tests[i]
+        mut (p, line) = (t.at.filter (fn (pair) = (not turbine_host.app_fs.local) or pair.0.is_file)) ?? (t.file, t.line)
+        self.goto_file p (Some line) 0
+      None -> ()
+      _ -> ()
   def testing_run_row inout self row:i64 debug:bool -> ()
-    _m88 = self.testing.rows.get row
-    mut _mf89 = false
-    if not _mf89
-      match _m88
-        Some(_vp90) ->
-          match _vp90
-            RowRef.FilePath(f) ->
-              if ((not debug) and (not f.as_os_str.is_empty))
-                _mf89 = true
-                mut which = (self.testing.in_file f).map (fn (_cp0) = _cp0.0)
-                self.testing_run which
-            _ -> ()
-        _ -> ()
-    if not _mf89
-      match _m88
-        Some(_vp91) ->
-          match _vp91
-            RowRef.Test(i) ->
-              if (debug)
-                _mf89 = true
-                self.testing_debug i
-            _ -> ()
-        _ -> ()
-    if not _mf89
-      match _m88
-        Some(_vp92) ->
-          match _vp92
-            RowRef.Test(i) ->
-              _mf89 = true
-              self.testing_run [i]
-            _ -> ()
-        _ -> ()
-    if not _mf89
-      _mf89 = true
-      ()
-
+    match self.testing.rows.get row
+      Some(RowRef.FilePath(f)) if not debug and not f.as_os_str.is_empty ->
+        mut which = (self.testing.in_file f).map (fn (pair) = pair.0)
+        self.testing_run which
+      Some(RowRef.Test(i)) if debug -> self.testing_debug i
+      Some(RowRef.Test(i)) -> self.testing_run [i]
+      _ -> ()
   ## Run these tests (indexes), in the background.
   pub def testing_run inout self which:Array[i64] -> ()
     if which.is_empty
@@ -608,10 +431,9 @@ impl Workbench
       return self.say "Tests are running already (Stop first)"
     self.save_all_quietly
     mut root = self.shell.explorer.root
-    _tmp94 = fn (dir:Path)
-      _opt93 = (notebook.venv_python dir root).map (fn (p) = "${p.display}")
-      _opt93 ?? "python3"
-    mut python = _tmp94
+    helper = fn (dir:Path)
+      ((notebook.venv_python dir root).map (fn (p) = "${p.display}")) ?? "python3"
+    mut python = helper
     mut jobs = jobs_for self.testing.tests which python
     self.testing.last = which.map (fn (i) = (self.testing.tests[i].file, self.testing.tests[i].full))
     for i in which
@@ -633,15 +455,13 @@ impl Workbench
     p2 = pid
     j2 = jobs
     spawn (fn () = run_jobs j2 tx c2 p2)
-    _fmt95 = if (which.length == 1) == true then "" else "s"
-    self.say "Running ${which.length} test$_fmt95…"
+    formatted = if (which.length == 1) == true then "" else "s"
+    self.say "Running ${which.length} test$formatted…"
     self.testing.run = Some (Run 0)
 
   def testing_stop inout self -> ()
-    _le96 = self.testing.run
-    if _le96.is_none
+    let Some(mut run) = self.testing.run else
       return self.say "No tests are running"
-    mut run = (_le96.unwrap)
     run.cancel.store true 0
     mut pid = run.pid.load 0
     if pid != 0
@@ -652,96 +472,68 @@ impl Workbench
   pub def testing_debug inout self i:i64 -> ()
     mut t = self.testing.tests[i]
     self.save_all_quietly
-    _m97 = t.group
-    mut _mf98 = false
-    if not _mf98
-      match _m97
-        Group.Cargo(dir, pkg, sel) ->
-          _mf98 = true
-          if self.lens.build.is_some
-            return self.say "A build for debugging is under way already"
-          mut cargo = ["test", "-p", pkg]
-          cargo.extend sel
-          cargo_c = cargo
-          dir_c = dir
-          full_c = t.full
-          self.say "Building ${t.name} for debugging…"
-          _ch_dbg = make_chan[Result[(Path, Array[String], Path), String]] 0
-          tx = _ch_dbg
-          rx = _ch_dbg
-          _sp99 = fn ()
-            _ = tx.send ((lens.cargo_debug_build cargo_c dir_c).map (fn (p) = (p, [full_c, "--exact", "--nocapture"], dir_c)))
-            ()
-          spawn _sp99
-          self.lens.build = Some rx
-        _ -> ()
-    if not _mf98
-      match _m97
-        Group.Pytest(root) ->
-          _mf98 = true
-          mut extra = Dict { "type": "python", "request": "launch", "name": t.name, "module": "pytest", "args": [t.full, "-q", "-p", "no:cacheprovider"], "cwd": root, "console": "internalConsole", "justMyCode": false, "redirectOutput": true }
-          if let Some(_ifb100) = notebook.venv_python root self.shell.explorer.root
-            mut p = _ifb100
-            extra["python"] = p
-          mut _su101 = Launch.default
-          _su101.cwd = root
-          _su101.name = t.name
-          _su101.extra = extra
-          _su101.exact = true
-          mut launch = _su101
-          self.spawn_debugger "python" launch t.name None
-        _ -> ()
-    if not _mf98
-      match _m97
-        Group.Go(root, pkg, _) ->
-          _mf98 = true
-          mut dir = root.join pkg
-          mut extra = Dict { "type": "go", "request": "launch", "name": t.name, "mode": "test", "program": dir, "args": ["-test.run", "^${t.full}\$"], "cwd": dir }
-          mut _su102 = Launch.default
-          _su102.cwd = dir
-          _su102.name = t.name
-          _su102.extra = extra
-          _su102.exact = true
-          mut launch = _su102
-          self.spawn_debugger "go" launch t.name None
-        _ -> ()
-    if not _mf98
-      match _m97
-        Group.Js(_, _, _) ->
-          _mf98 = true
-          self.say "Debugging JavaScript tests isn't supported yet: run it instead"
-        _ -> ()
-
+    match t.group
+      Group.Cargo(dir, pkg, sel) ->
+        if self.lens.build.is_some
+          return self.say "A build for debugging is under way already"
+        mut cargo = ["test", "-p", pkg]
+        cargo.extend sel
+        cargo_c = cargo
+        dir_c = dir
+        full_c = t.full
+        self.say "Building ${t.name} for debugging…"
+        _ch_dbg = make_chan[Result[(Path, Array[String], Path), String]] 0
+        tx = _ch_dbg
+        rx = _ch_dbg
+        task = fn ()
+          _ = tx.send ((lens.cargo_debug_build cargo_c dir_c).map (fn (p) = (p, [full_c, "--exact", "--nocapture"], dir_c)))
+          ()
+        spawn task
+        self.lens.build = Some rx
+      Group.Pytest(root) ->
+        mut extra = Dict { "type": "python", "request": "launch", "name": t.name, "module": "pytest", "args": [t.full, "-q", "-p", "no:cacheprovider"], "cwd": root, "console": "internalConsole", "justMyCode": false, "redirectOutput": true }
+        if let Some(mut p) = notebook.venv_python root self.shell.explorer.root
+          extra["python"] = p
+        mut updated = Launch.default
+        updated.cwd = root
+        updated.name = t.name
+        updated.extra = extra
+        updated.exact = true
+        mut launch = updated
+        self.spawn_debugger "python" launch t.name None
+      Group.Go(root, pkg, _) ->
+        mut dir = root.join pkg
+        mut extra = Dict { "type": "go", "request": "launch", "name": t.name, "mode": "test", "program": dir, "args": ["-test.run", "^${t.full}\$"], "cwd": dir }
+        mut updated_2 = Launch.default
+        updated_2.cwd = dir
+        updated_2.name = t.name
+        updated_2.extra = extra
+        updated_2.exact = true
+        mut launch = updated_2
+        self.spawn_debugger "go" launch t.name None
+      Group.Js(_, _, _) -> self.say "Debugging JavaScript tests isn't supported yet: run it instead"
+      _ -> ()
   ## The test the cursor's in: the nearest above it in its file.
   def test_at_cursor self -> Option[i64]
     mut w = self.windows[self.editor_index?]
     mut p = w.ed.doc.path?
     mut line = w.ed.cursor_line_col.0
-    (((self.testing.in_file p).filter (fn (_cp0) = _cp0.1.line <= line)).max_by_key (fn (_cp0) = _cp0.1.line)).map (fn (_cp0) = _cp0.0)
+    (((self.testing.in_file p).filter (fn (pair) = pair.1.line <= line)).max_by_key (fn (pair) = pair.1.line)).map (fn (pair) = pair.0)
 
   ## The test chosen in the view (when it has the keys), else the one at
   ## the cursor.
   def test_chosen self -> Option[i64]
     if self.shell.focus == (Focus.View Tab.Testing)
-      _ifl103 = self.testing.rows.get self.testing.list.selected
-      mut _ifm104 = false
-      if not _ifm104
-        match _ifl103
-          Some(_vp105) ->
-            match _vp105
-              RowRef.Test(i) ->
-                _ifm104 = true
-                return Some i
-              _ -> ()
-          _ -> ()
+      if let Some(RowRef.Test(i)) = self.testing.rows.get self.testing.list.selected
+        return Some i
     self.test_at_cursor
 
   def _testing_run_last inout self -> ()
     mut last = self.testing.last
-    _call106 = self.testing.tests.enumerate.filter fn (_cp0)
-      mut t = _cp0.1
-      last.any (fn (_cp0) = (_cp0.0 == t.file) and (_cp0.1 == t.full))
-    mut which: Array[i64] = _call106.map (fn (_cp0) = _cp0.0)
+    call_res = self.testing.tests.enumerate.filter fn (pair)
+      mut t = pair.1
+      last.any (fn ((a, b)) = (a == t.file) and (b == t.full))
+    mut which: Array[i64] = call_res.map (fn (pair) = pair.0)
     if which.is_empty
       self.say "No test run yet"
     else
@@ -757,7 +549,7 @@ impl Workbench
         mut all = 0..self.testing.tests.length
         self.testing_run all
       "testing.run_failed" ->
-        mut f: Array[i64] = (self.testing.tests.enumerate.filter (fn (_cp0) = _cp0.1.status == Status.Failed)).map (fn (_cp0) = _cp0.0)
+        mut f: Array[i64] = (self.testing.tests.enumerate.filter (fn (pair) = pair.1.status == Status.Failed)).map (fn (pair) = pair.0)
         if f.is_empty
           self.say "No failed tests"
         else
@@ -765,76 +557,42 @@ impl Workbench
       "testing.run_last" ->
         self._testing_run_last
       "testing.run_file" ->
-        _le107 = self.editor_index.and_then (fn (i) = self.windows[i].ed.doc.path)
-        if _le107.is_none
+        let Some(mut p) = self.editor_index.and_then (fn (i) = self.windows[i].ed.doc.path) else
           return true
-        mut p = (_le107.unwrap)
-        mut which: Array[i64] = (self.testing.in_file p).map (fn (_cp0) = _cp0.0)
+        mut which: Array[i64] = (self.testing.in_file p).map (fn (pair) = pair.0)
         if which.is_empty
           self.say "No tests in this file"
         else
           self.testing_run which
       "testing.run_at_cursor" ->
-        _m108 = self.test_chosen
-        mut _mf109 = false
-        if not _mf109
-          if (_m108.is_some)
-            mut i = (_m108.unwrap)
-            if (cmd == "testing.debug_at_cursor")
-              _mf109 = true
-              self.testing_debug i
-        if not _mf109
-          if (_m108.is_some)
-            mut i = (_m108.unwrap)
-            _mf109 = true
-            self.testing_run [i]
-        if not _mf109
-          if (_m108.is_none)
-            _mf109 = true
-            self.say "No test at the cursor"
+        match self.test_chosen
+          Some(mut i) if cmd == "testing.debug_at_cursor" -> self.testing_debug i
+          Some(mut i) -> self.testing_run [i]
+          None -> self.say "No test at the cursor"
       "testing.debug_at_cursor" ->
-        _m110 = self.test_chosen
-        mut _mf111 = false
-        if not _mf111
-          if (_m110.is_some)
-            mut i = (_m110.unwrap)
-            if (cmd == "testing.debug_at_cursor")
-              _mf111 = true
-              self.testing_debug i
-        if not _mf111
-          if (_m110.is_some)
-            mut i = (_m110.unwrap)
-            _mf111 = true
-            self.testing_run [i]
-        if not _mf111
-          if (_m110.is_none)
-            _mf111 = true
-            self.say "No test at the cursor"
+        match self.test_chosen
+          Some(mut i) if cmd == "testing.debug_at_cursor" -> self.testing_debug i
+          Some(mut i) -> self.testing_run [i]
+          None -> self.say "No test at the cursor"
       "testing.stop" ->
         self.testing_stop
       "testing.refresh" ->
         self.testing.stale = Some ((os_monotonic_ms ()) - (5 * 1000))
         self.say "Looking for tests…"
       "testing.show_output" ->
-        _call114 = ((self.test_chosen.map (fn (i) = self.testing.tests[i])).filter (fn (t) = (not t.output.is_empty) or t.message.is_some)).map fn (t)
+        mut text = ((self.test_chosen.map (fn (i) = self.testing.tests[i])).filter (fn (t) = (not t.output.is_empty) or t.message.is_some)).map fn (t)
           mut s = "${t.status.mark} ${t.full}  (${t.file.display}:${t.line + 1})\n"
-          if let Some(_ifb112) = t.message
-            mut m = _ifb112
+          if let Some(mut m) = t.message
             s += "\n$m\n"
-          _ifl113 = t.at
-          if (_ifl113.is_some)
-            mut p = ((_ifl113.unwrap)).0
-            mut l = ((_ifl113.unwrap)).1
+          if let Some((mut p, mut l)) = t.at
             s += "  at ${p.display}:${l + 1}\n"
           if not t.output.is_empty
             s += "\n"
             s += t.output
             s += "\n"
           s
-        mut text = _call114
         mut i = self.special_window "output"
-        if let Some(_ifb115) = text
-          mut text = _ifb115
+        if let Some(mut text) = text
           mut ed = self.windows[i].ed
           ed.doc = Document.from_str text
           ed.cursor = 0
@@ -869,12 +627,9 @@ impl Workbench
     for wi in 0..self.windows.length
       if self.windows[wi].term.is_none and self.windows[wi].special.is_none
         ids.push (self.windows[wi].win.id, self.windows[wi].ed.doc.path)
-    for _for116 in ids
-      mut id = _for116.0
-      mut p = _for116.1
+    for (mut id, mut p) in ids
       mut h: u64 = -3750763034362895579
-      if let Some(_ifb117) = p
-        mut p = _ifb117
+      if let Some(mut p) = p
         for ti in 0..self.testing.tests.length
           if self.testing.tests[ti].file == p
             for hb in "${self.testing.tests[ti].line}:${self.testing.tests[ti].status.mark}:${self.testing.tests[ti].full}|".bytes
@@ -897,25 +652,16 @@ impl Workbench
   ## A window's test lenses, line by line: (title, what it does).
   pub def test_lenses self win:u32 -> Dict[i64, Array[(String, TestLens)]]
     mut map: Dict[i64, Array[(String, TestLens)]] = Dict {}
-    _le120 = (self.windows.find (fn (w) = w.win.id == win)).and_then (fn (w) = w.ed.doc.path)
-    if _le120.is_none
+    let Some(mut p) = (self.windows.find (fn (w) = w.win.id == win)).and_then (fn (w) = w.ed.doc.path) else
       return map
-    mut p = (_le120.unwrap)
-    for _for121 in self.testing.in_file p
-      mut i = _for121.0
-      mut t = _for121.1
+    for (mut i, mut t) in self.testing.in_file p
       mut mark = if (t.status == Status.NotRun) == true then "" else "${t.status.mark} "
       mut e = (map.entry t.line).or_default
       e.push ("$mark▶ Run Test", TestLens.Run i)
       if not t.lang.is_js
         e.push ("⚙ Debug Test", TestLens.Debug i)
-    for _for122 in self.testing.tests.enumerate
-      mut i = _for122.0
-      mut t = _for122.1
-      _ifl123 = (t.status, t.at)
-      if ((_ifl123.0 == Status.Failed) and (_ifl123.1.is_some))
-        mut ap = ((_ifl123.1.unwrap)).0
-        mut line = ((_ifl123.1.unwrap)).1
+    for (mut i, mut t) in self.testing.tests.enumerate
+      if let (Status.Failed, Some((mut ap, mut line))) = (t.status, t.at)
         if ap == p
           mut msg: String = (_ben_arr_take_str (_ben_utf8_chars ((t.message.and_then (fn (m) = (str_lines m).next)) ?? "failed")) (100 as i64)).string.join ""
           (map.entry line).or_default.push ("✗ ${t.name}: $msg", TestLens.Output i)
@@ -926,45 +672,19 @@ impl Workbench
   pub def run_test_lens inout self i:i64 line:i64 k:i64 -> i64
     mut win = self.windows[i].win.id
     mut lenses: Array[(String, TestLens)] = ((self.test_lenses win).remove line) ?? []
-    _m124: Option[TestLens] = if k >= 0 and k < lenses.length then Some lenses[k].1 else None
-    mut _mf125 = false
-    if not _mf125
-      match _m124
-        Some(_vp126) ->
-          match _vp126
-            TestLens.Run(t) ->
-              _mf125 = true
-              self.testing_run [t]
-            _ -> ()
-        _ -> ()
-    if not _mf125
-      match _m124
-        Some(_vp127) ->
-          match _vp127
-            TestLens.Debug(t) ->
-              _mf125 = true
-              self.testing_debug t
-            _ -> ()
-        _ -> ()
-    if not _mf125
-      match _m124
-        Some(_vp128) ->
-          match _vp128
-            TestLens.Output(t) ->
-              _mf125 = true
-              if let Some(_ifb129) = self.testing.rows.position (fn (r) = r == (RowRef.Test t))
-                mut r = _ifb129
-                self.testing.list.select r
-              mut f = self.shell.focus
-              self.shell.focus = Focus.View Tab.Testing
-              self.run_command "testing.show_output"
-              self.shell.focus = f
-            _ -> ()
-        _ -> ()
-    if not _mf125
-      if (_m124.is_none)
-        _mf125 = true
-        ()
+    scrutinee: Option[TestLens] = if k >= 0 and k < lenses.length then Some lenses[k].1 else None
+    match scrutinee
+      Some(TestLens.Run(t)) -> self.testing_run [t]
+      Some(TestLens.Debug(t)) -> self.testing_debug t
+      Some(TestLens.Output(t)) ->
+        if let Some(mut r) = self.testing.rows.position (fn (r) = r == (RowRef.Test t))
+          self.testing.list.select r
+        mut f = self.shell.focus
+        self.shell.focus = Focus.View Tab.Testing
+        self.run_command "testing.show_output"
+        self.shell.focus = f
+      None -> ()
+      _ -> ()
     lenses.length
 
   ## The status bar's item: how the tests went, once they've run.
@@ -972,7 +692,6 @@ impl Workbench
     if self.testing.running
       return Some ("⟳ Testing…", "view.testing", "Tests are running: the Testing view")
     mut (p, f, _) = self.testing.counts
-    _tv130 = if (((p + f) > 0)) == true then Some ("✓ $p ✗ $f", "view.testing", "Tests passed and failed: the Testing view") else None
-    _tv130
+    if (((p + f) > 0)) == true then Some ("✓ $p ✗ $f", "view.testing", "Tests passed and failed: the Testing view") else None
 
 

@@ -265,7 +265,7 @@ def byte t:Text p:i64 -> Option[u8]
 
 ## Byte index of char n in s (at most its end).
 def cidx s:String n:i64 -> i64
-  (s.char_indices.nth n).map_or s.length (fn (_cp0) = _cp0.0)
+  (s.char_indices.nth n).map_or s.length (fn (pair) = pair.0)
 
 def clen s:String -> i64
   (_ben_utf8_chars s).length
@@ -283,9 +283,8 @@ def indent_of t:Text p:i64 -> String
 ## The last char's position in [a, b) (a if empty).
 def last_in t:Text a:i64 b:i64 -> i64
   if b > a
-    _mx1 = t.prev b
-    _tv2 = if (_mx1 > a) == true then _mx1 else a
-    _tv2
+    max_val = t.prev b
+    if (max_val > a) == true then max_val else a
   else
     a
 
@@ -298,8 +297,8 @@ def rep inout t:Text a:i64 b:i64 s:String -> ()
   if (c >= a) and (not s.is_empty)
     c += s.length
   t.replace a b s
-  _mn3 = t.length
-  t.cursor = if (c < _mn3) == true then c else _mn3
+  min_val = t.length
+  t.cursor = if (c < min_val) == true then c else min_val
 
 def ins_at inout t:Text p:i64 s:String -> ()
   rep t p p s
@@ -322,77 +321,36 @@ def token e:KeyEvent -> String
   if (e.code == KeyCode.Esc) or (ctrl and (e.code == (KeyCode.Char "[")))
     return "<esc>"
   if (ctrl and true)
-    _mv7 = do
-      _ms4 = e.code
-      mut _mf5 = false
-      mut _mres6: Option[String] = None
-      if not _mf5
-        match _ms4
+    return do
+      scrutinee = e.code
+      mut matched = false
+      mut match_result: Option[String] = None
+      if not matched
+        match scrutinee
           KeyCode.Char(c) ->
             b = if c.is_empty then -1 else str_byte_at c 0
             if (((b >= 65) and (b <= 90)) or ((b >= 97) and (b <= 122)))
-              _mf5 = true
-              _mres6 = Some ("<C-${c.to_lower}>")
+              matched = true
+              match_result = Some ("<C-${c.to_lower}>")
           _ -> ()
-      if not _mf5
-        _mf5 = true
-        _mres6 = Some ("")
-      _mres6.unwrap
-    return _mv7
+      if not matched
+        matched = true
+        match_result = Some ("")
+      match_result.unwrap
   if m.intersects ((KeyModifiers.ALT.union KeyModifiers.META).union KeyModifiers.SUPER)
     return ""
-  _mv11 = do
-    _ms8 = e.code
-    mut _mf9 = false
-    mut _mres10: Option[String] = None
-    if not _mf9
-      if (_ms8 == KeyCode.Enter)
-        _mf9 = true
-        _mres10 = Some ("<cr>")
-    if not _mf9
-      if (_ms8 == KeyCode.Backspace)
-        _mf9 = true
-        _mres10 = Some ("<bs>")
-    if not _mf9
-      if (_ms8 == KeyCode.Delete)
-        _mf9 = true
-        _mres10 = Some ("<del>")
-    if not _mf9
-      if (_ms8 == KeyCode.Left)
-        _mf9 = true
-        _mres10 = Some ("h")
-    if not _mf9
-      if (_ms8 == KeyCode.Right)
-        _mf9 = true
-        _mres10 = Some ("l")
-    if not _mf9
-      if (_ms8 == KeyCode.Up)
-        _mf9 = true
-        _mres10 = Some ("k")
-    if not _mf9
-      if (_ms8 == KeyCode.Down)
-        _mf9 = true
-        _mres10 = Some ("j")
-    if not _mf9
-      if (_ms8 == KeyCode.Home)
-        _mf9 = true
-        _mres10 = Some ("0")
-    if not _mf9
-      if (_ms8 == KeyCode.End)
-        _mf9 = true
-        _mres10 = Some ("\$")
-    if not _mf9
-      match _ms8
-        KeyCode.Char(c) ->
-          if (c >= " ")
-            _mf9 = true
-            _mres10 = Some ("$c")
-        _ -> ()
-    if not _mf9
-      _mf9 = true
-      _mres10 = Some ("")
-    _mres10.unwrap
-  _mv11
+  match e.code
+    KeyCode.Enter -> "<cr>"
+    KeyCode.Backspace -> "<bs>"
+    KeyCode.Delete -> "<del>"
+    KeyCode.Left -> "h"
+    KeyCode.Right -> "l"
+    KeyCode.Up -> "k"
+    KeyCode.Down -> "j"
+    KeyCode.Home -> "0"
+    KeyCode.End -> "\$"
+    KeyCode.Char(c) if c >= " " -> "$c"
+    _ -> ""
 
 def tk k:Array[String] i:i64 -> Option[String]
   (k.get i)
@@ -404,11 +362,11 @@ def one_in s:Option[String] set:String -> bool
   (one s) and (set.contains s.unwrap)
 
 def is_digit s:String -> bool
-  mut _sc13 = (s.length == 1)
-  if _sc13
-    _asc12 = str_byte_at s 0
-    _sc13 = ((_asc12 >= 48) and (_asc12 <= 57))
-  _sc13
+  mut cond = (s.length == 1)
+  if cond
+    ch = str_byte_at s 0
+    cond = ((ch >= 48) and (ch <= 57))
+  cond
 
 const SIMPLE_MOTIONS: String = "hjklwbeWBE0^\$G|;,%{}()+-_ nN"
 def parse_count k:Array[String] i_in:i64 -> (i64, i64)
@@ -417,47 +375,45 @@ def parse_count k:Array[String] i_in:i64 -> (i64, i64)
   while ((i < k.length) and (is_digit k[i])) and ((k[i] != "0") or (not c.is_empty))
     c += k[i]
     i += 1
-  _prs14 = c.parse[i64]
-  ((if (_prs14.is_some) == true then Ok (_prs14.unwrap) else Err "parse error") ?? 0, i)
+  parsed = c.parse[i64]
+  ((if (parsed.is_some) == true then Ok (parsed.unwrap) else Err "parse error") ?? 0, i)
 
 def parse_motion k:Array[String] j:i64 -> Parse[(Motion, i64)]
-  _le15 = tk k j
-  if _le15.is_none
+  let Some(mut c) = tk k j else
     return Parse.Need
-  mut c = (_le15.unwrap)
   if (c == "<cr>") or (c == "<bs>")
-    _ca16 = do
+    arg_val = do
       mut m: String = c
       mut ch: String = ""
       Motion { m: m, ch: ch }
-    return Parse.Got (_ca16, j + 1)
+    return Parse.Got (arg_val, j + 1)
   if not (one (Some c))
     return Parse.Bad
   if SIMPLE_MOTIONS.contains c
-    _ca17 = do
+    arg_val_2 = do
       mut m: String = c
       mut ch: String = ""
       Motion { m: m, ch: ch }
-    return Parse.Got (_ca17, j + 1)
+    return Parse.Got (arg_val_2, j + 1)
   if "fFtT`'".contains c
     if (j + 1) >= k.length
       return Parse.Need
     if not (one (tk k (j + 1)))
       return Parse.Bad
-    _ca18 = do
+    arg_val_3 = do
       mut m: String = c
       mut ch: String = k[j + 1]
       Motion { m: m, ch: ch }
-    return Parse.Got (_ca18, j + 2)
+    return Parse.Got (arg_val_3, j + 2)
   if c == "g"
     if (j + 1) >= k.length
       return Parse.Need
     if ["g", "e", "E", "_"].contains k[j + 1]
-      _ca19 = do
+      arg_val_4 = do
         mut m: String = "g${k[j + 1]}"
         mut ch: String = ""
         Motion { m: m, ch: ch }
-      return Parse.Got (_ca19, j + 2)
+      return Parse.Got (arg_val_4, j + 2)
     return Parse.Bad
   Parse.Bad
 
@@ -477,9 +433,7 @@ def parse_target k:Array[String] j:i64 -> Parse[(String, i64)]
   mut c = k[j]
   if (c == "<") or (c == "t")
     mut s = ""
-    for _for20 in k.enumerate.skip (j + 1)
-      mut i = _for20.0
-      mut x = _for20.1
+    for (mut i, mut x) in k.enumerate.skip (j + 1)
       if (x == ">") or (x == "<cr>")
         return Parse.Got ("<${s.trim}>", i + 1)
       if x == "<bs>"
@@ -504,17 +458,17 @@ def parse_prefix k:Array[String] -> Parse[(String, i64, i64)]
     if k.length < 2
       return Parse.Need
     mut cs = _ben_utf8_chars k[1]
-    _m21 = (cs.next, cs.next)
-    mut _mf22 = false
-    if not _mf22
-      if ((_m21.0.is_some) and (_m21.1.is_none))
-        mut c = (_m21.0.unwrap)
+    scrutinee = (cs.next, cs.next)
+    mut matched = false
+    if not matched
+      if ((scrutinee.0.is_some) and (scrutinee.1.is_none))
+        mut c = (scrutinee.0.unwrap)
         b = if c.is_empty then -1 else str_byte_at c 0
         if ((((b >= 48) and (b <= 57)) or ((b >= 65) and (b <= 90)) or ((b >= 97) and (b <= 122))) or ("\"_+*-".contains c))
-          _mf22 = true
+          matched = true
           reg = c
-    if not _mf22
-      _mf22 = true
+    if not matched
+      matched = true
       return Parse.Bad
     i = 2
   mut (count, j) = parse_count k i
@@ -523,15 +477,12 @@ def parse_prefix k:Array[String] -> Parse[(String, i64, i64)]
   Parse.Got (reg, count, j)
 
 def parse k:Array[String] -> Parse[Cmd]
-  _mv24 = do
-    _m23 = parse_prefix k
-    match _m23
-      Parse.Got(x) ->
-        mut x = x
-        x
-      Parse.Need -> return Parse.Need
-      Parse.Bad -> return Parse.Bad
-  mut (reg, count, i) = _mv24
+  match_val = match parse_prefix k
+    Parse.Got(mut x) ->
+      x
+    Parse.Need -> return Parse.Need
+    Parse.Bad -> return Parse.Bad
+  mut (reg, count, i) = match_val
   mut r = Cmd { reg: reg, count: count, count2: 0, name: "", op: "", line: false, motion: None, obj: "", ch: "", target: "" }
   mut c = tk k i
   mut n1 = tk k (i + 1)
@@ -544,15 +495,12 @@ def parse k:Array[String] -> Parse[Cmd]
     r.ch = k[i + 2]
     if c == (Some "d")
       return Parse.Got r
-    _mv26 = do
-      _m25 = parse_target k (i + 3)
-      match _m25
-        Parse.Got(x) ->
-          mut x = x
-          x
-        Parse.Need -> return Parse.Need
-        Parse.Bad -> return Parse.Bad
-    mut (tg, _) = _mv26
+    match_val_2 = match parse_target k (i + 3)
+      Parse.Got(mut x) ->
+        x
+      Parse.Need -> return Parse.Need
+      Parse.Bad -> return Parse.Bad
+    mut (tg, _) = match_val_2
     r.target = tg
     return Parse.Got r
   mut op = ""
@@ -560,10 +508,8 @@ def parse k:Array[String] -> Parse[Cmd]
   if one_in c "dcy<>="
     op = c.unwrap
   if c == (Some "g")
-    _le27 = n1
-    if _le27.is_none
+    let Some(mut n) = n1 else
       return Parse.Need
-    mut n = (_le27.unwrap)
     if one_in (Some n) "uU~?cqw"
       op = "g$n"
       j = i + 2
@@ -587,91 +533,64 @@ def parse k:Array[String] -> Parse[Cmd]
       if k[j + 1] == last
         r.line = true
         rest = Some (j + 2)
-    _mv35 = do
-      match rest
-        Some(x) ->
-          mut x = x
-          x
-        None ->
-          _mv34 = do
-            _ms28 = parse_motion k j
-            mut _mf29 = false
-            mut _mres30 = None
-            if not _mf29
-              if (_ms28 == Parse.Need)
-                _mf29 = true
-                return Parse.Need
-            if not _mf29
-              match _ms28
-                Parse.Got(_vp31) ->
-                  mut m = _vp31.0
-                  mut nx = _vp31.1
-                  _mf29 = true
-                  r.motion = Some m
-                  _mres30 = Some (nx)
-                _ -> ()
-            if not _mf29
-              if (_ms28 == Parse.Bad)
-                _mf29 = true
-                _mv33 = do
-                  _m32 = parse_object k j
-                  match _m32
-                    Parse.Got(x) ->
-                      mut x = x
-                      x
-                    Parse.Need -> return Parse.Need
-                    Parse.Bad -> return Parse.Bad
-                mut (o, nx) = _mv33
-                r.obj = o
-                _mres30 = Some (nx)
-            _mres30.unwrap
-          _mv34
-    mut rest = _mv35
+    mut rest = match rest
+      Some(mut x) ->
+        x
+      None ->
+        match parse_motion k j
+          Parse.Need -> return Parse.Need
+          Parse.Got((mut m, mut nx)) ->
+            r.motion = Some m
+            nx
+          Parse.Bad ->
+            match_val_3 = match parse_object k j
+              Parse.Got(mut x) ->
+                x
+              Parse.Need -> return Parse.Need
+              Parse.Bad -> return Parse.Bad
+            mut (o, nx) = match_val_3
+            r.obj = o
+            nx
+          _ -> panic "non-exhaustive match"
     r.op = op
     if r.op == "ys"
-      _mv37 = do
-        _m36 = parse_target k rest
-        match _m36
-          Parse.Got(x) ->
-            mut x = x
-            x
-          Parse.Need -> return Parse.Need
-          Parse.Bad -> return Parse.Bad
-      mut (tg, _) = _mv37
+      match_val_4 = match parse_target k rest
+        Parse.Got(mut x) ->
+          x
+        Parse.Need -> return Parse.Need
+        Parse.Bad -> return Parse.Bad
+      mut (tg, _) = match_val_4
       r.target = tg
     return Parse.Got r
-  _m38 = parse_motion k i
-  mut _mf39 = false
-  if not _mf39
-    if (_m38 == Parse.Need)
-      _mf39 = true
+  scrutinee = parse_motion k i
+  mut matched = false
+  if not matched
+    if (scrutinee == Parse.Need)
+      matched = true
       return Parse.Need
-  if not _mf39
-    match _m38
-      Parse.Got(_vp40) ->
-        mut m = _vp40.0
-        _mf39 = true
+  if not matched
+    match scrutinee
+      Parse.Got(inner) ->
+        mut m = inner.0
+        matched = true
         r.motion = Some m
         return Parse.Got r
       _ -> ()
-  if not _mf39
-    if (_m38 == Parse.Bad)
-      _mf39 = true
+  if not matched
+    if (scrutinee == Parse.Bad)
+      matched = true
       ()
   mut c = c ?? ""
   if (c == "r") or (c == "m")
-    _le41 = n1
-    if _le41.is_none
+    let Some(mut n) = n1 else
       return Parse.Need
-    mut n = (_le41.unwrap)
     if (not (one (Some n))) and (not ((c == "r") and (n == "<cr>")))
       return Parse.Bad
     r.name = c
     r.ch = n
     return Parse.Got r
   if c == "g"
-    if let Some(_ifb42) = n1.filter (fn (n:String) = ["J", "v", "i", "I", "p", "P", "&"].contains n)
-      mut n = _ifb42
+    if let Some(mut n) = n1.filter (fn (n:String) = ["J", "v", "i", "I", "p", "P", "&"].contains n)
       r.name = "g$n"
       return Parse.Got r
     return Parse.Bad
@@ -681,82 +600,72 @@ def parse k:Array[String] -> Parse[Cmd]
   Parse.Bad
 
 def parse_visual k:Array[String] -> Parse[Cmd]
-  _mv44 = do
-    _m43 = parse_prefix k
-    match _m43
-      Parse.Got(x) ->
-        mut x = x
-        x
-      Parse.Need -> return Parse.Need
-      Parse.Bad -> return Parse.Bad
-  mut (reg, count, i) = _mv44
+  match_val = match parse_prefix k
+    Parse.Got(mut x) ->
+      x
+    Parse.Need -> return Parse.Need
+    Parse.Bad -> return Parse.Bad
+  mut (reg, count, i) = match_val
   mut c = (tk k i) ?? ""
   mut n1 = tk k (i + 1)
   mut r = Cmd { reg: reg, count: count, count2: 0, name: "", op: "", line: false, motion: None, obj: "", ch: "", target: "" }
-  _m45 = parse_motion k i
-  mut _mf46 = false
-  if not _mf46
-    if (_m45 == Parse.Need)
-      _mf46 = true
+  scrutinee = parse_motion k i
+  mut matched = false
+  if not matched
+    if (scrutinee == Parse.Need)
+      matched = true
       return Parse.Need
-  if not _mf46
-    match _m45
-      Parse.Got(_vp47) ->
-        mut m = _vp47.0
-        _mf46 = true
+  if not matched
+    match scrutinee
+      Parse.Got(inner) ->
+        mut m = inner.0
+        matched = true
         r.motion = Some m
         return Parse.Got r
       _ -> ()
-  if not _mf46
-    if (_m45 == Parse.Bad)
-      _mf46 = true
+  if not matched
+    if (scrutinee == Parse.Bad)
+      matched = true
       ()
-  _m48 = parse_object k i
-  mut _mf49 = false
-  if not _mf49
-    if (_m48 == Parse.Need)
-      _mf49 = true
+  scrutinee_2 = parse_object k i
+  mut matched_2 = false
+  if not matched_2
+    if (scrutinee_2 == Parse.Need)
+      matched_2 = true
       return Parse.Need
-  if not _mf49
-    match _m48
-      Parse.Got(_vp50) ->
-        mut o = _vp50.0
-        _mf49 = true
+  if not matched_2
+    match scrutinee_2
+      Parse.Got(inner_2) ->
+        mut o = inner_2.0
+        matched_2 = true
         r.obj = o
         return Parse.Got r
       _ -> ()
-  if not _mf49
-    if (_m48 == Parse.Bad)
-      _mf49 = true
+  if not matched_2
+    if (scrutinee_2 == Parse.Bad)
+      matched_2 = true
       ()
   if c == "r"
-    _le51 = n1
-    if _le51.is_none
+    let Some(mut n) = n1 else
       return Parse.Need
-    mut n = (_le51.unwrap)
     if not (one (Some n))
       return Parse.Bad
     r.name = "r"
     r.ch = n
     return Parse.Got r
   if c == "S"
-    _mv53 = do
-      _m52 = parse_target k (i + 1)
-      match _m52
-        Parse.Got(x) ->
-          mut x = x
-          x
-        Parse.Need -> return Parse.Need
-        Parse.Bad -> return Parse.Bad
-    mut (tg, _) = _mv53
+    match_val_2 = match parse_target k (i + 1)
+      Parse.Got(mut x) ->
+        x
+      Parse.Need -> return Parse.Need
+      Parse.Bad -> return Parse.Bad
+    mut (tg, _) = match_val_2
     r.name = "S"
     r.target = tg
     return Parse.Got r
   if c == "g"
-    _le54 = n1
-    if _le54.is_none
+    let Some(mut n) = n1 else
       return Parse.Need
-    mut n = (_le54.unwrap)
     if ["u", "U", "~", "?", "J", "v", "c", "q", "w"].contains n
       r.name = "g$n"
       return Parse.Got r
@@ -772,34 +681,12 @@ def is_change r:Cmd -> bool
   ["x", "X", "s", "S", "C", "D", "p", "P", "J", "~", "r", "R", "i", "a", "I", "A", "o", "O", "gI", "gi", "<C-a>", "<C-x>", "gJ", "gp", "gP", "ds", "cs", "&", "g&", "<del>"].contains r.name
 
 def cls c:Option[String] big:bool -> i32
-  _mv58 = do
-    _ms55 = c
-    mut _mf56 = false
-    mut _mres57: Option[i32] = None
-    if not _mf56
-      if (_ms55.is_none)
-        _mf56 = true
-        _mres57 = Some (-1)
-    if not _mf56
-      if ((_ms55.is_some) and (((_ms55.unwrap) == " ") or ((_ms55.unwrap) == "\t") or ((_ms55.unwrap) == "\n")))
-        _mf56 = true
-        _mres57 = Some (0)
-    if not _mf56
-      if (_ms55.is_some)
-        if (big)
-          _mf56 = true
-          _mres57 = Some (1)
-    if not _mf56
-      if (_ms55.is_some)
-        mut c = (_ms55.unwrap)
-        if (is_word c)
-          _mf56 = true
-          _mres57 = Some (2)
-    if not _mf56
-      _mf56 = true
-      _mres57 = Some (1)
-    _mres57.unwrap
-  _mv58
+  match c
+    None -> -1
+    Some(" " | "\t" | "\n") -> 0
+    Some(_) if big -> 1
+    Some(mut c) if is_word c -> 2
+    _ -> 1
 
 def word_fwd t:Text p_in:i64 big:bool -> i64
   mut p = p_in
@@ -890,17 +777,16 @@ def find_char t:Text c:String ch:String n:i64 p:i64 again:bool -> Option[Target]
       return None
     r_from = t.prev r_from
   for k in 0..n
-    _ifv59 = do
+    mut s = do
       if k == 0
         r_from
       else
         if q <= a
           return None
         t.prev q
-    mut s = _ifv59
     mut _rs_e = t.next s
-    _rfi60 = str_rfind t.text[:_rs_e] ch
-    q = (if _rfi60 >= 0 then Some _rfi60 else None)?
+    found_idx = str_rfind t.text[:_rs_e] ch
+    q = (if found_idx >= 0 then Some found_idx else None)?
     if q < a
       return None
   Some (Target.at (if (c == "T") == true then (t.next q) else q))
@@ -934,9 +820,7 @@ def match_bracket t:Text p:i64 -> Option[i64]
   mut o = pair_of c
   mut depth = 0
   if [40, 91, 123].contains c
-    for _for61 in b.enumerate.skip i
-      mut j = _for61.0
-      mut x = _for61.1
+    for (mut j, mut x) in b.enumerate.skip i
       if x == c
         depth += 1
       elif x == o
@@ -980,9 +864,7 @@ def sentence_starts t:Text -> Array[i64]
   while (k < n) and ((at t k).is_some_and ws)
     k = t.next k
   out.push k
-  for _for62 in t.text.char_indices
-    mut i = _for62.0
-    mut c = _for62.1
+  for (mut i, mut c) in t.text.char_indices
     if (c == "\n") and ((byte t (i + 1)) == (Some 10))
       out.push (i + 1)
       mut j = i + 1
@@ -1011,7 +893,7 @@ def word_object t:Text p:i64 big:bool around:bool n:i64 -> Option[Rg]
     return None
   mut p = if (p >= le) == true then (t.prev le) else p
   mut (a, b) = (p, p)
-  _ca64 = do
+  mut c = do
     mut i: i64 = p
     mut c = (at t i) ?? " "
     if is_blank c
@@ -1020,11 +902,10 @@ def word_object t:Text p:i64 big:bool around:bool n:i64 -> Option[Rg]
       1
     else
       2
-  mut c = _ca64
   while true
-    mut _sc66 = (a > ls)
-    if _sc66
-      _ca65 = do
+    mut cond = (a > ls)
+    if cond
+      arg_val = do
         mut i: i64 = t.prev a
         mut c = (at t i) ?? " "
         if is_blank c
@@ -1033,14 +914,14 @@ def word_object t:Text p:i64 big:bool around:bool n:i64 -> Option[Rg]
           1
         else
           2
-      _sc66 = (_ca65 == c)
-    if not (_sc66)
+      cond = (arg_val == c)
+    if not (cond)
       break
     a = t.prev a
   while true
-    mut _sc68 = (b < le)
-    if _sc68
-      _ca67 = do
+    mut cond_2 = (b < le)
+    if cond_2
+      arg_val_2 = do
         mut i: i64 = b
         mut c = (at t i) ?? " "
         if is_blank c
@@ -1049,16 +930,16 @@ def word_object t:Text p:i64 big:bool around:bool n:i64 -> Option[Rg]
           1
         else
           2
-      _sc68 = (_ca67 == c)
-    if not (_sc68)
+      cond_2 = (arg_val_2 == c)
+    if not (cond_2)
       break
     b = t.next b
   if not around
     mut k = 1
     while (k < n) and (b < le)
-      _ca76 = do
+      do
         mut b: i64 = b
-        _ca73 = do
+        mut c2 = do
           mut i: i64 = b
           mut c = (at t i) ?? " "
           if is_blank c
@@ -1067,11 +948,10 @@ def word_object t:Text p:i64 big:bool around:bool n:i64 -> Option[Rg]
             1
           else
             2
-        mut c2 = _ca73
         while true
-          mut _sc75 = (b < le)
-          if _sc75
-            _ca74 = do
+          mut cond_3 = (b < le)
+          if cond_3
+            arg_val_3 = do
               mut i: i64 = b
               mut c = (at t i) ?? " "
               if is_blank c
@@ -1080,19 +960,18 @@ def word_object t:Text p:i64 big:bool around:bool n:i64 -> Option[Rg]
                 1
               else
                 2
-            _sc75 = (_ca74 == c2)
-          if not (_sc75)
+            cond_3 = (arg_val_3 == c2)
+          if not (cond_3)
             break
           b = t.next b
         ()
-      _ca76
       k += 1
     return Some (rg a b)
   if c == 0
     if b < le
-      _ca80 = do
+      do
         mut b: i64 = b
-        _ca77 = do
+        mut c2 = do
           mut i: i64 = b
           mut c = (at t i) ?? " "
           if is_blank c
@@ -1101,11 +980,10 @@ def word_object t:Text p:i64 big:bool around:bool n:i64 -> Option[Rg]
             1
           else
             2
-        mut c2 = _ca77
         while true
-          mut _sc79 = (b < le)
-          if _sc79
-            _ca78 = do
+          mut cond_4 = (b < le)
+          if cond_4
+            arg_val_4 = do
               mut i: i64 = b
               mut c = (at t i) ?? " "
               if is_blank c
@@ -1114,18 +992,17 @@ def word_object t:Text p:i64 big:bool around:bool n:i64 -> Option[Rg]
                 1
               else
                 2
-            _sc79 = (_ca78 == c2)
-          if not (_sc79)
+            cond_4 = (arg_val_4 == c2)
+          if not (cond_4)
             break
           b = t.next b
         ()
-      _ca80
   else
     mut b2 = b
     while true
-      mut _sc82 = (b2 < le)
-      if _sc82
-        _ca81 = do
+      mut cond_5 = (b2 < le)
+      if cond_5
+        arg_val_5 = do
           mut i: i64 = b2
           mut c = (at t i) ?? " "
           if is_blank c
@@ -1134,8 +1011,8 @@ def word_object t:Text p:i64 big:bool around:bool n:i64 -> Option[Rg]
             1
           else
             2
-        _sc82 = (_ca81 == 0)
-      if not (_sc82)
+        cond_5 = (arg_val_5 == 0)
+      if not (cond_5)
         break
       b2 = t.next b2
     if b2 > b
@@ -1143,9 +1020,9 @@ def word_object t:Text p:i64 big:bool around:bool n:i64 -> Option[Rg]
     else
       mut a2 = a
       while true
-        mut _sc84 = (a2 > ls)
-        if _sc84
-          _ca83 = do
+        mut cond_6 = (a2 > ls)
+        if cond_6
+          arg_val_6 = do
             mut i: i64 = t.prev a2
             mut c = (at t i) ?? " "
             if is_blank c
@@ -1154,17 +1031,17 @@ def word_object t:Text p:i64 big:bool around:bool n:i64 -> Option[Rg]
               1
             else
               2
-          _sc84 = (_ca83 == 0)
-        if not (_sc84)
+          cond_6 = (arg_val_6 == 0)
+        if not (cond_6)
           break
         a2 = t.prev a2
       if a2 > ls
         a = a2
   mut k = 1
   while (k < n) and (b < le)
-    _ca88 = do
+    do
       mut b: i64 = b
-      _ca85 = do
+      mut c2 = do
         mut i: i64 = b
         mut c = (at t i) ?? " "
         if is_blank c
@@ -1173,11 +1050,10 @@ def word_object t:Text p:i64 big:bool around:bool n:i64 -> Option[Rg]
           1
         else
           2
-      mut c2 = _ca85
       while true
-        mut _sc87 = (b < le)
-        if _sc87
-          _ca86 = do
+        mut cond_7 = (b < le)
+        if cond_7
+          arg_val_7 = do
             mut i: i64 = b
             mut c = (at t i) ?? " "
             if is_blank c
@@ -1186,16 +1062,15 @@ def word_object t:Text p:i64 big:bool around:bool n:i64 -> Option[Rg]
               1
             else
               2
-          _sc87 = (_ca86 == c2)
-        if not (_sc87)
+          cond_7 = (arg_val_7 == c2)
+        if not (cond_7)
           break
         b = t.next b
       ()
-    _ca88
     while true
-      mut _sc90 = (b < le)
-      if _sc90
-        _ca89 = do
+      mut cond_8 = (b < le)
+      if cond_8
+        arg_val_8 = do
           mut i: i64 = b
           mut c = (at t i) ?? " "
           if is_blank c
@@ -1204,8 +1079,8 @@ def word_object t:Text p:i64 big:bool around:bool n:i64 -> Option[Rg]
             1
           else
             2
-        _sc90 = (_ca89 == 0)
-      if not (_sc90)
+        cond_8 = (arg_val_8 == 0)
+      if not (cond_8)
         break
       b = t.next b
     k += 1
@@ -1225,45 +1100,43 @@ def para_object t:Text p:i64 around:bool n:i64 -> Option[Rg]
   mut nl = lines.length
   mut l0 = t.line_of p
   mut (s, e) = (l0, l0)
-  _ca91 = do
+  mut b = do
     mut l: i64 = l0
     (_trim_end_ws (_trim_start_ws lines[l])).is_empty
-  mut b = _ca91
   while true
-    mut _sc93 = (s > 0)
-    if _sc93
-      _ca92 = do
+    mut cond = (s > 0)
+    if cond
+      arg_val = do
         mut l: i64 = s - 1
         (_trim_end_ws (_trim_start_ws lines[l])).is_empty
-      _sc93 = (_ca92 == b)
-    if not (_sc93)
+      cond = (arg_val == b)
+    if not (cond)
       break
     s -= 1
   while true
-    mut _sc95 = ((e + 1) < nl)
-    if _sc95
-      _ca94 = do
+    mut cond_2 = ((e + 1) < nl)
+    if cond_2
+      arg_val_2 = do
         mut l: i64 = e + 1
         (_trim_end_ws (_trim_start_ws lines[l])).is_empty
-      _sc95 = (_ca94 == b)
-    if not (_sc95)
+      cond_2 = (arg_val_2 == b)
+    if not (cond_2)
       break
     e += 1
   mut k = 1
   while (k < n) and ((e + 1) < nl)
-    _ca96 = do
+    mut b2 = do
       mut l: i64 = e + 1
       (_trim_end_ws (_trim_start_ws lines[l])).is_empty
-    mut b2 = _ca96
     e += 1
     while true
-      mut _sc98 = ((e + 1) < nl)
-      if _sc98
-        _ca97 = do
+      mut cond_3 = ((e + 1) < nl)
+      if cond_3
+        arg_val_3 = do
           mut l: i64 = e + 1
           (_trim_end_ws (_trim_start_ws lines[l])).is_empty
-        _sc98 = (_ca97 == b2)
-      if not (_sc98)
+        cond_3 = (arg_val_3 == b2)
+      if not (cond_3)
         break
       e += 1
     k += 1
@@ -1271,37 +1144,35 @@ def para_object t:Text p:i64 around:bool n:i64 -> Option[Rg]
     if not b
       mut e2 = e
       while true
-        mut _sc100 = ((e2 + 1) < nl)
-        if _sc100
-          _ca99 = do
+        mut cond_4 = ((e2 + 1) < nl)
+        if cond_4
+          cond_4 = do
             mut l: i64 = e2 + 1
             (_trim_end_ws (_trim_start_ws lines[l])).is_empty
-          _sc100 = _ca99
-        if not (_sc100)
+        if not (cond_4)
           break
         e2 += 1
       if e2 > e
         e = e2
       else
         while true
-          mut _sc102 = (s > 0)
-          if _sc102
-            _ca101 = do
+          mut cond_5 = (s > 0)
+          if cond_5
+            cond_5 = do
               mut l: i64 = s - 1
               (_trim_end_ws (_trim_start_ws lines[l])).is_empty
-            _sc102 = _ca101
-          if not (_sc102)
+          if not (cond_5)
             break
           s -= 1
     else
       while true
-        mut _sc104 = ((e + 1) < nl)
-        if _sc104
-          _ca103 = do
+        mut cond_6 = ((e + 1) < nl)
+        if cond_6
+          arg_val_4 = do
             mut l: i64 = e + 1
             (_trim_end_ws (_trim_start_ws lines[l])).is_empty
-          _sc104 = (not _ca103)
-        if not (_sc104)
+          cond_6 = (not arg_val_4)
+        if not (cond_6)
           break
         e += 1
   Some (lines_range t s e)
@@ -1311,9 +1182,7 @@ def quote_object t:Text q:String p:i64 around:bool -> Option[Rg]
   mut le = t.line_end p
   mut qs = []
   mut prev: Option[String] = None
-  for _for105 in t.text[ls:le].char_indices
-    mut i = _for105.0
-    mut c = _for105.1
+  for (mut i, mut c) in t.text[ls:le].char_indices
     if (c == q) and (prev != (Some "\\"))
       qs.push (ls + i)
     prev = Some c
@@ -1325,9 +1194,9 @@ def quote_object t:Text q:String p:i64 around:bool -> Option[Rg]
       break
     k += 2
   if oc.is_none
-    _ss106 = qs.length
-    _ss107 = 1
-    for k in 0..(if (_ss106 > _ss107) == true then (_ss106 - _ss107) else 0)
+    lhs_val = qs.length
+    lhs_val_2 = 1
+    for k in 0..(if (lhs_val > lhs_val_2) == true then (lhs_val - lhs_val_2) else 0)
       if qs[k] > p
         oc = Some (qs[k], qs[k + 1])
         break
@@ -1353,8 +1222,8 @@ def enclosing_open t:Text open:u8 close:u8 r_from:Option[i64] -> Option[i64]
   if (b.get r_from) == (Some open)
     return Some r_from
   mut depth = 0
-  _mn108 = b.length
-  for i in (0..(if (r_from < _mn108) == true then r_from else _mn108)).rev
+  min_val = b.length
+  for i in (0..(if (r_from < min_val) == true then r_from else min_val)).rev
     if b[i] == close
       depth += 1
     elif b[i] == open
@@ -1365,9 +1234,7 @@ def enclosing_open t:Text open:u8 close:u8 r_from:Option[i64] -> Option[i64]
 
 def close_of t:Text open:u8 close:u8 o:i64 -> Option[i64]
   mut depth = 0
-  for _for109 in t.text.bytes.enumerate.skip o
-    mut i = _for109.0
-    mut x = _for109.1
+  for (mut i, mut x) in t.text.bytes.enumerate.skip o
     if x == open
       depth += 1
     elif x == close
@@ -1380,30 +1247,25 @@ def bracket_pair t:Text open:u8 close:u8 p:i64 n:i64 -> Option[(i64, i64)]
   mut o = None
   mut r_from = Some p
   for _ in 0..n
-    _le110 = enclosing_open t open close r_from
-    if _le110.is_none
+    let Some(mut x) = enclosing_open t open close r_from else
       break
-    mut x = (_le110.unwrap)
     o = Some x
     r_from = x.checked_sub 1
     if (close_of t open close x).is_none
       o = None
       break
-  _mv111 = do
-    match o
-      Some(o) ->
-        mut o = o
-        o
-      None ->
-        mut och = (_ben_from_u32 (open as i64)) ?? ""
-        mut _idx = string.index_of t.text[p:] och
-        if _idx < 0
-          return None
-        mut i = p + _idx
-        if i >= (t.line_end p)
-          return None
-        i
-  mut o = _mv111
+  mut o = match o
+    Some(mut o) ->
+      o
+    None ->
+      mut och = (_ben_from_u32 (open as i64)) ?? ""
+      mut _idx = string.index_of t.text[p:] och
+      if _idx < 0
+        return None
+      mut i = p + _idx
+      if i >= (t.line_end p)
+        return None
+      i
   Some (o, (close_of t open close o)?)
 
 def bracket_object t:Text open:u8 close:u8 p:i64 around:bool n:i64 -> Option[Rg]
@@ -1435,11 +1297,10 @@ def tag_at s:String i:i64 -> Option[(bool, String, bool, i64)]
   while (b.get j).is_some_and (fn (c:u8) = (((c >= 48) and (c <= 57)) or ((c >= 65) and (c <= 90)) or ((c >= 97) and (c <= 122))) or ([95, 58, 46, 45].contains c))
     j += 1
   mut name = s[ns:j]
-  if let Some(_ifb113) = (_ben_utf8_chars s[j:]).next.filter (fn (c:String) = ws c)
-    mut c = _ifb113
+  if let Some(mut c) = (_ben_utf8_chars s[j:]).next.filter (fn (c:String) = ws c)
     mut k = j + c.len_utf8
     while k < s.length
-      _ca114 = do
+      target = do
         mut j: i64 = k
         if s[j:].starts_with "/>"
           Some (true, j + 2)
@@ -1447,16 +1308,15 @@ def tag_at s:String i:i64 -> Option[(bool, String, bool, i64)]
           Some (false, j + 1)
         else
           None
-      _ifl115 = _ca114
-      if (_ifl115.is_some)
-        mut sc = ((_ifl115.unwrap)).0
-        mut e = ((_ifl115.unwrap)).1
+      if (target.is_some)
+        mut sc = ((target.unwrap)).0
+        mut e = ((target.unwrap)).1
         return Some (closing, name, sc, e)
       mut c = (_ben_utf8_chars s[k:]).next.unwrap
       if (c == "<") or (c == ">")
         break
       k += c.len_utf8
-  _ca116 = do
+  arg_val = do
     mut j: i64 = j
     if s[j:].starts_with "/>"
       Some (true, j + 2)
@@ -1464,7 +1324,7 @@ def tag_at s:String i:i64 -> Option[(bool, String, bool, i64)]
       Some (false, j + 1)
     else
       None
-  mut (sc, e) = _ca116?
+  mut (sc, e) = arg_val?
   Some (closing, name, sc, e)
 
 def tag_pairs t:Text -> Array[TagPair]
@@ -1477,15 +1337,8 @@ def tag_pairs t:Text -> Array[TagPair]
     if _idx < 0
       break
     mut at = i + _idx
-    _m117 = tag_at s at
-    mut _mf118 = false
-    if not _mf118
-      if (_m117.is_some)
-        mut closing = ((_m117.unwrap)).0
-        mut name = ((_m117.unwrap)).1
-        mut sc = ((_m117.unwrap)).2
-        mut e = ((_m117.unwrap)).3
-        _mf118 = true
+    match tag_at s at
+      Some((mut closing, mut name, mut sc, mut e)) ->
         i = e
         if (sc and true)
           continue
@@ -1500,10 +1353,8 @@ def tag_pairs t:Text -> Array[TagPair]
               pairs.push (TagPair { os: o.1, oe: o.2, cs: at, ce: e })
               break
             ri -= 1
-    if not _mf118
-      if (_m117.is_none)
-        _mf118 = true
-        i = at + 1
+      None -> i = at + 1
+      _ -> ()
   pairs
 
 def tag_object t:Text p:i64 around:bool n:i64 -> Option[Rg]
@@ -1577,25 +1428,12 @@ def case_op op:String s:String -> String
     "U" ->
       s.to_upper
     "g?" ->
-      _call124 = (_ben_utf8_chars s).map fn (c:String)
-        _mv123 = do
-          _ms120 = c
-          mut _mf121 = false
-          mut _mres122: Option[String] = None
-          if not _mf121
-            if ((_ms120 >= "a") and (_ms120 <= "z"))
-              _mf121 = true
-              _mres122 = Some ((_ben_from_u32 (((((str_byte_at c 0) - 97) + 13) % 26) + 97)) ?? c)
-          if not _mf121
-            if ((_ms120 >= "A") and (_ms120 <= "Z"))
-              _mf121 = true
-              _mres122 = Some ((_ben_from_u32 (((((str_byte_at c 0) - 65) + 13) % 26) + 65)) ?? c)
-          if not _mf121
-            _mf121 = true
-            _mres122 = Some (c)
-          _mres122.unwrap
-        _mv123
-      _call124.string.join ""
+      call_res = (_ben_utf8_chars s).map fn (c:String)
+        match c
+          "a"..="z" -> (_ben_from_u32 (((((str_byte_at c 0) - 97) + 13) % 26) + 97)) ?? c
+          "A"..="Z" -> (_ben_from_u32 (((((str_byte_at c 0) - 65) + 13) % 26) + 65)) ?? c
+          _ -> c
+      call_res.string.join ""
     _ ->
       toggle_case s
 
@@ -1604,21 +1442,20 @@ def surround_pair target:String -> (String, String)
     mut inner = target[1:target.length - 1]
     mut name = (inner.split " ").next ?? ""
     return (target, "</$name>")
-  _mv125 = do
-    match target
-      "(" -> ("( ", " )")
-      ")" -> ("(", ")")
-      "b" -> ("(", ")")
-      "[" -> ("[ ", " ]")
-      "]" -> ("[", "]")
-      "r" -> ("[", "]")
-      "{" -> ("{ ", " }")
-      "}" -> ("{", "}")
-      "B" -> ("{", "}")
-      ">" -> ("<", ">")
-      "a" -> ("<", ">")
-      _ -> (target, target)
-  mut (o, c) = _mv125
+  match_val = match target
+    "(" -> ("( ", " )")
+    ")" -> ("(", ")")
+    "b" -> ("(", ")")
+    "[" -> ("[ ", " ]")
+    "]" -> ("[", "]")
+    "r" -> ("[", "]")
+    "{" -> ("{ ", " }")
+    "}" -> ("{", "}")
+    "B" -> ("{", "}")
+    ">" -> ("<", ">")
+    "a" -> ("<", ">")
+    _ -> (target, target)
+  mut (o, c) = match_val
   (o, c)
 
 ## The keys, for a help table: [group, [(keys, what)]].
@@ -1635,30 +1472,14 @@ impl Vi
   pub def mode_name self -> String
     if not self.normal
       return if (self.replacing) == true then "REPLACE" else "INSERT"
-    _mv129 = do
-      _ms126 = self.visual
-      mut _mf127 = false
-      mut _mres128: Option[String] = None
-      if not _mf127
-        if ((_ms126.is_some) and ((_ms126.unwrap) == "v"))
-          _mf127 = true
-          _mres128 = Some ("VISUAL")
-      if not _mf127
-        if ((_ms126.is_some) and ((_ms126.unwrap) == "V"))
-          _mf127 = true
-          _mres128 = Some ("V-LINE")
-      if not _mf127
-        if ((_ms126.is_some) and ((_ms126.unwrap) == BLOCK))
-          _mf127 = true
-          _mres128 = Some ("V-BLOCK")
-      if not _mf127
-        _mf127 = true
-        _mres128 = Some ("NORMAL")
-      _mres128.unwrap
-    _mv129
+    match self.visual
+      Some("v") -> "VISUAL"
+      Some("V") -> "V-LINE"
+      Some(BLOCK) -> "V-BLOCK"
+      _ -> "NORMAL"
 
   pub def help -> Array[(String, Array[(String, String)])]
-    HELP.map (fn (_cp0) = (_cp0.0, _cp0.1.to_vec))
+    HELP.map (fn ((a, b)) = (a, b.to_vec))
 
   ## (A new text, not an edit of the old: nothing to undo.)
   pub def reset inout self -> ()
@@ -1709,26 +1530,10 @@ impl Vi
       return ViOut.None
     self.out = None
     mut used = self.handle e t ind ex
-    _mv133 = do
-      _ms130 = self.out.take
-      mut _mf131 = false
-      mut _mres132: Option[ViOut] = None
-      if not _mf131
-        if (_ms130.is_some)
-          mut o = (_ms130.unwrap)
-          _mf131 = true
-          _mres132 = Some (o)
-      if not _mf131
-        if (_ms130.is_none)
-          if (used)
-            _mf131 = true
-            _mres132 = Some (ViOut.Handled)
-      if not _mf131
-        if (_ms130.is_none)
-          _mf131 = true
-          _mres132 = Some (ViOut.None)
-      _mres132.unwrap
-    _mv133
+    match self.out.take
+      Some(mut o) -> o
+      None if used -> ViOut.Handled
+      None -> ViOut.None
 
   def handle inout self e:KeyEvent inout t:Text ind:Indent inout ex:Ex -> bool
     if not self.normal
@@ -1736,12 +1541,12 @@ impl Vi
     self.sync_selection t
     mut tk = token e
     if tk.is_empty
-      _ms134 = e.code
-      mut _mm136 = false
-      match _ms134
-        KeyCode.Char(_) -> _mm136 = true
+      scrutinee = e.code
+      mut matched = false
+      match scrutinee
+        KeyCode.Char(_) -> matched = true
         _ -> ()
-      return _mm136 and (not (e.modifiers.contains KeyModifiers.CONTROL))
+      return matched and (not (e.modifiers.contains KeyModifiers.CONTROL))
     if ((tk.starts_with "<C-") and self.key_buf.is_empty) and (not (["<C-r>", "<C-a>", "<C-x>", "<C-v>", "<C-q>"].contains tk))
       return false
     if tk == "<esc>"
@@ -1757,8 +1562,7 @@ impl Vi
         self.pending = self.key_buf.concat
       Parse.Bad ->
         self.clear_pending
-      Parse.Got(r) ->
-        mut r = r
+      Parse.Got(mut r) ->
         self.clear_pending
         self.run r t ind ex
     true
@@ -1769,21 +1573,14 @@ impl Vi
       self.leave_insert t
       return true
     if self.replacing
-      _ifl137 = e.code
-      mut _ifm138 = false
-      if not _ifm138
-        match _ifl137
-          KeyCode.Char(c) ->
-            _ifm138 = true
-            if (c >= " ") and (not (e.modifiers.intersects (KeyModifiers.CONTROL.union KeyModifiers.ALT)))
-              self.overwrite t "$c"
-              if let Some(_ifb139) = self.ins
-                mut ins = _ifb139
-                mut cur_t = ins.typed ?? ""
-                ins.typed = Some "$cur_t$c"
-                self.ins = Some ins
-              return true
-          _ -> ()
+      if let KeyCode.Char(c) = e.code
+        if (c >= " ") and (not (e.modifiers.intersects (KeyModifiers.CONTROL.union KeyModifiers.ALT)))
+          self.overwrite t "$c"
+          if let Some(mut ins) = self.ins
+            mut cur_t = ins.typed ?? ""
+            ins.typed = Some "$cur_t$c"
+            self.ins = Some ins
+          return true
       if e.code == KeyCode.Backspace
         mut p = t.cursor
         mut ls = t.line_start p
@@ -1802,33 +1599,27 @@ impl Vi
       t.cursor = p + cs.length
 
   def enter_insert inout self t:Text cmd:Option[Cmd] count:i64 prefix:String block:Option[InsBlock] typed:Option[String] -> ()
-    _mx140 = 1
-    self.ins = Some (Ins { start: t.cursor, len: t.length, count: if (count > _mx140) == true then count else _mx140, cmd: cmd, prefix: prefix, block: block, typed: typed })
+    max_val = 1
+    self.ins = Some (Ins { start: t.cursor, len: t.length, count: if (count > max_val) == true then count else max_val, cmd: cmd, prefix: prefix, block: block, typed: typed })
     self.set_normal false t
 
   def leave_insert inout self inout t:Text -> ()
     mut p = t.cursor
-    if let Some(_ifb141) = self.ins
-      mut ins = _ifb141
-      _mv143 = do
-        _m142 = ins.typed
-        match _m142
-          Some(s) ->
-            mut s = s
-            s
-          None ->
-            if ((p >= ins.start) and ((t.len - ins.len) == (p - ins.start))) and (_is_cb t.text ins.start)
-              "${t.text[ins.start:p]}"
-            else
-              ""
-      mut typed = _mv143
+    if let Some(mut ins) = self.ins
+      mut typed = match ins.typed
+        Some(mut s) ->
+          s
+        None ->
+          if ((p >= ins.start) and ((t.len - ins.len) == (p - ins.start))) and (_is_cb t.text ins.start)
+            "${t.text[ins.start:p]}"
+          else
+            ""
       if ((not typed.is_empty) and (ins.count > 1)) and (not self.replacing)
         mut more = "${ins.prefix}$typed".string.repeat (ins.count - 1)
         ins_at t p more
         p += more.length
         t.cursor = p
-      if let Some(_ifb144) = ins.block
-        mut b = _ifb144
+      if let Some(mut b) = ins.block
         if (not typed.is_empty) and (not (typed.contains "\n"))
           mut lines = split_lines t
           mut l = b.l1 + 1
@@ -1845,16 +1636,15 @@ impl Vi
             l += 1
           if b.l2 > b.l1
             mut keep = t.pos_at_col (t.pos_of_line b.l1) b.col
-            _mn145 = b.l2
-            _mn146 = lines.length - 1
-            mut last = if (_mn145 < _mn146) == true then _mn145 else _mn146
+            min_val = b.l2
+            min_val_2 = lines.length - 1
+            mut last = if (min_val < min_val_2) == true then min_val else min_val_2
             mut nl_end = last + 1
             mut nl_start = b.l1 + 1
             replace_lines t (b.l1 + 1) last lines[nl_start:nl_end]
             p = t.next keep
             t.cursor = p
-      if let Some(_ifb147) = ins.cmd
-        mut cmd = _ifb147
+      if let Some(mut cmd) = ins.cmd
         if not self.replaying
           self.last_change = Some (LastChange { cmd: cmd, text: typed, replace: self.replacing })
     self.last_insert = Some p
@@ -1868,13 +1658,13 @@ impl Vi
     if (r.name == "u") or (r.name == "<C-r>")
       self.sync_external t
       if r.name == "u"
-        _mx148 = r.count
-        _mx149 = 1
-        self.undo t (if (_mx148 > _mx149) == true then _mx148 else _mx149)
+        max_val = r.count
+        max_val_2 = 1
+        self.undo t (if (max_val > max_val_2) == true then max_val else max_val_2)
       else
-        _mx150 = r.count
-        _mx151 = 1
-        self.redo t (if (_mx150 > _mx151) == true then _mx150 else _mx151)
+        max_val_3 = r.count
+        max_val_4 = 1
+        self.redo t (if (max_val_3 > max_val_4) == true then max_val_3 else max_val_4)
       self.clamp_cursor t
       return ()
     self.sync_external t
@@ -1890,9 +1680,9 @@ impl Vi
 
   def run_normal inout self r:Cmd inout t:Text ind:Indent inout ex:Ex -> ()
     mut p = t.cursor
-    _mx152 = r.count
-    _mx153 = 1
-    mut n = if (_mx152 > _mx153) == true then _mx152 else _mx153
+    max_val = r.count
+    max_val_2 = 1
+    mut n = if (max_val > max_val_2) == true then max_val else max_val_2
     if r.motion.is_none
       self.want_col = None
     if ((((not r.name.is_empty) or (not r.op.is_empty)) and (not self.replaying)) and (is_change r)) and (r.name != ".")
@@ -1900,23 +1690,19 @@ impl Vi
     if not r.op.is_empty
       self.operate r t ind ex
       return ()
-    if let Some(_ifb154) = r.motion
-      mut mo = _ifb154
-      _le155 = self.motion_target mo p r.count false t ex
-      if _le155.is_none
+    if let Some(mut mo) = r.motion
+      let Some(mut m) = self.motion_target mo p r.count false t ex else
         return ()
-      mut m = (_le155.unwrap)
       self.move_to m mo t
       return ()
     mut ls = t.line_start p
     mut le = t.line_end p
     mut l0 = t.line_of p
     mut lc = t.line_count
-    _mn156 = lc - 1
-    _mn157 = (l0 + n) - 1
-    mut last_l = if (_mn156 < _mn157) == true then _mn156 else _mn157
-    _m158 = r.name
-    match _m158
+    min_val = lc - 1
+    min_val_2 = (l0 + n) - 1
+    mut last_l = if (min_val < min_val_2) == true then min_val else min_val_2
+    match r.name
       "x" ->
         if p < le
           self.delete_range r.reg (rg p (t.fwd p n le)) t ex
@@ -1947,11 +1733,11 @@ impl Vi
       "gP" ->
         self.put r.reg false n true t ex
       "J" ->
-        _mx159 = 2
-        join t l0 (if (n > _mx159) == true then n else _mx159) true
+        max_val_3 = 2
+        join t l0 (if (n > max_val_3) == true then n else max_val_3) true
       "gJ" ->
-        _mx160 = 2
-        join t l0 (if (n > _mx160) == true then n else _mx160) false
+        max_val_4 = 2
+        join t l0 (if (n > max_val_4) == true then n else max_val_4) false
       "~" ->
         mut b = t.fwd p n le
         if b > p
@@ -2004,44 +1790,32 @@ impl Vi
       "." ->
         self.repeat_change r t ind ex
       "v" ->
-        _mv162 = do
-          _m161 = r.name
-          match _m161
-            "v" -> "v"
-            "V" -> "V"
-            _ -> BLOCK
-        self.start_visual _mv162 t
+        match_val = match r.name
+          "v" -> "v"
+          "V" -> "V"
+          _ -> BLOCK
+        self.start_visual match_val t
       "V" ->
-        _mv164 = do
-          _m163 = r.name
-          match _m163
-            "v" -> "v"
-            "V" -> "V"
-            _ -> BLOCK
-        self.start_visual _mv164 t
+        match_val_2 = match r.name
+          "v" -> "v"
+          "V" -> "V"
+          _ -> BLOCK
+        self.start_visual match_val_2 t
       "<C-v>" ->
-        _mv166 = do
-          _m165 = r.name
-          match _m165
-            "v" -> "v"
-            "V" -> "V"
-            _ -> BLOCK
-        self.start_visual _mv166 t
+        match_val_3 = match r.name
+          "v" -> "v"
+          "V" -> "V"
+          _ -> BLOCK
+        self.start_visual match_val_3 t
       "<C-q>" ->
-        _mv168 = do
-          _m167 = r.name
-          match _m167
-            "v" -> "v"
-            "V" -> "V"
-            _ -> BLOCK
-        self.start_visual _mv168 t
+        match_val_4 = match r.name
+          "v" -> "v"
+          "V" -> "V"
+          _ -> BLOCK
+        self.start_visual match_val_4 t
       "gv" ->
-        _le169 = self.last_visual
-        if _le169.is_none
+        let Some((mut mode, mut a, mut h)) = self.last_visual else
           return ()
-        mut mode = ((_le169.unwrap)).0
-        mut a = ((_le169.unwrap)).1
-        mut h = ((_le169.unwrap)).2
         self.visual = Some mode
         self.v_anchor = t.clamp_pos a
         self.v_head = t.clamp_pos h
@@ -2084,14 +1858,13 @@ impl Vi
           k += 1
         self.msg_e msg
       ":" ->
-        _ifv170 = do
+        mut init = do
           if r.count > 1
             ".,.+${r.count - 1}"
           elif r.count == 1
             "."
           else
             ""
-        mut init = _ifv170
         self.out = Some (ViOut.OpenCmdLine ":" init)
       "/" ->
         self.out = Some (ViOut.OpenCmdLine (_ben_utf8_chars r.name).next.unwrap "")
@@ -2106,13 +1879,11 @@ impl Vi
         if not o.text.is_empty
           self.message o.text o.error
       "m" ->
-        _call172 = (_ben_utf8_chars r.ch).next.filter fn (c:String)
-          _asc171 = c
-          (((if (_asc171.is_empty) == true then -1 else (str_byte_at _asc171 0)) >= 65) and ((if (_asc171.is_empty) == true then -1 else (str_byte_at _asc171 0)) <= 90)) or (((if (_asc171.is_empty) == true then -1 else (str_byte_at _asc171 0)) >= 97) and ((if (_asc171.is_empty) == true then -1 else (str_byte_at _asc171 0)) <= 122))
-        _le173 = _call172
-        if _le173.is_none
+        call_res = (_ben_utf8_chars r.ch).next.filter fn (c:String)
+          ch_2 = c
+          (((if (ch_2.is_empty) == true then -1 else (str_byte_at ch_2 0)) >= 65) and ((if (ch_2.is_empty) == true then -1 else (str_byte_at ch_2 0)) <= 90)) or (((if (ch_2.is_empty) == true then -1 else (str_byte_at ch_2 0)) >= 97) and ((if (ch_2.is_empty) == true then -1 else (str_byte_at ch_2 0)) <= 122))
+        let Some(mut c) = call_res else
           return ()
-        mut c = (_le173.unwrap)
         ex.load t
         ex.marks.insert c l0
         self.mark_cols.insert c (t.col_of p)
@@ -2139,8 +1910,8 @@ impl Vi
     self.msg_e m.msg
 
   def motion_target inout self mo:Motion p:i64 count:i64 in_op:bool inout t:Text inout ex:Ex -> Option[Target]
-    _mx174 = 1
-    mut n = if (count > _mx174) == true then count else _mx174
+    max_val = 1
+    mut n = if (count > max_val) == true then count else max_val
     mut l0 = t.line_of p
     mut lc = t.line_count
     mut ls = t.line_start p
@@ -2155,34 +1926,27 @@ impl Vi
       if (dest < 0) or (dest >= (trunc_i64 lc))
         return None
       return Some (Target { pos: t.first_non_blank (t.pos_of_line (trunc_i64 dest)), linewise: true, inclusive: false, jump: false, col: None, msg: "", r_from: None, edge: 0 })
-    _m175 = mo.m
-    match _m175
+    match mo.m
       "h" ->
         if ((p > ls)) == true then Some (Target.at (t.back p n ls)) else None
       "<bs>" ->
         if ((p > ls)) == true then Some (Target.at (t.back p n ls)) else None
       "l" ->
-        _ifv178 = do
+        mut max = do
           if (in_op and true)
             le
           else
-            _mx176 = if (le > ls) == true then (t.prev le) else le
-            _tv177 = if (ls > _mx176) == true then ls else _mx176
-            _tv177
-        mut max = _ifv178
-        _tv179 = if ((p < max)) == true then Some (Target.at (t.fwd p n max)) else None
-        _tv179
+            max_val_2 = if (le > ls) == true then (t.prev le) else le
+            if (ls > max_val_2) == true then ls else max_val_2
+        if ((p < max)) == true then Some (Target.at (t.fwd p n max)) else None
       " " ->
-        _ifv182 = do
+        mut max = do
           if (in_op and true)
             le
           else
-            _mx180 = if (le > ls) == true then (t.prev le) else le
-            _tv181 = if (ls > _mx180) == true then ls else _mx180
-            _tv181
-        mut max = _ifv182
-        _tv183 = if ((p < max)) == true then Some (Target.at (t.fwd p n max)) else None
-        _tv183
+            max_val_3 = if (le > ls) == true then (t.prev le) else le
+            if (ls > max_val_3) == true then ls else max_val_3
+        if ((p < max)) == true then Some (Target.at (t.fwd p n max)) else None
       "j" ->
         mut dest = if (mo.m == "j") == true then ((trunc_i64 l0) + (trunc_i64 n)) else ((trunc_i64 l0) - (trunc_i64 n))
         if (dest < 0) or (dest >= (trunc_i64 lc))
@@ -2191,8 +1955,7 @@ impl Vi
           if ((mo.m == "j") and (l0 == (lc - 1))) or ((mo.m == "k") and (l0 == 0))
             return None
         mut d = trunc_i64 (if (dest < 0) == true then 0 else (if (dest > ((trunc_i64 lc) - 1)) == true then ((trunc_i64 lc) - 1) else dest))
-        _opt184 = self.want_col
-        mut col = _opt184 ?? (t.col_of p)
+        mut col = (self.want_col) ?? (t.col_of p)
         mut a = t.pos_of_line d
         Some (Target { pos: t.pos_at_col a col, linewise: true, inclusive: false, jump: false, col: Some col, msg: "", r_from: None, edge: 0 })
       "k" ->
@@ -2203,44 +1966,39 @@ impl Vi
           if ((mo.m == "j") and (l0 == (lc - 1))) or ((mo.m == "k") and (l0 == 0))
             return None
         mut d = trunc_i64 (if (dest < 0) == true then 0 else (if (dest > ((trunc_i64 lc) - 1)) == true then ((trunc_i64 lc) - 1) else dest))
-        _opt185 = self.want_col
-        mut col = _opt185 ?? (t.col_of p)
+        mut col = (self.want_col) ?? (t.col_of p)
         mut a = t.pos_of_line d
         Some (Target { pos: t.pos_at_col a col, linewise: true, inclusive: false, jump: false, col: Some col, msg: "", r_from: None, edge: 0 })
       "G" ->
-        _ifv195 = do
+        mut dest = do
           if count > 0
-            _tv194 = (if (lc < count) == true then lc else count) - 1
-            _tv194
+            (if (lc < count) == true then lc else count) - 1
           elif mo.m == "G"
             lc - 1
           else
             0
-        mut dest = _ifv195
         Some (Target { pos: t.first_non_blank (t.pos_of_line dest), linewise: true, inclusive: false, jump: true, col: None, msg: "", r_from: None, edge: 0 })
       "gg" ->
-        _ifv197 = do
+        mut dest = do
           if count > 0
-            _tv196 = (if (lc < count) == true then lc else count) - 1
-            _tv196
+            (if (lc < count) == true then lc else count) - 1
           elif mo.m == "G"
             lc - 1
           else
             0
-        mut dest = _ifv197
         Some (Target { pos: t.first_non_blank (t.pos_of_line dest), linewise: true, inclusive: false, jump: true, col: None, msg: "", r_from: None, edge: 0 })
       "0" ->
         Some (Target.at ls)
       "^" ->
         Some (Target.at (t.first_non_blank p))
       "\x24" ->
-        _mn198 = lc - 1
-        _mn199 = (l0 + n) - 1
-        Some (Target { pos: t.line_end (t.pos_of_line (if (_mn198 < _mn199) == true then _mn198 else _mn199)), linewise: false, inclusive: false, jump: false, col: Some WANT_END, msg: "", r_from: None, edge: 0 })
+        min_val = lc - 1
+        min_val_2 = (l0 + n) - 1
+        Some (Target { pos: t.line_end (t.pos_of_line (if (min_val < min_val_2) == true then min_val else min_val_2)), linewise: false, inclusive: false, jump: false, col: Some WANT_END, msg: "", r_from: None, edge: 0 })
       "g_" ->
-        _mn200 = lc - 1
-        _mn201 = (l0 + n) - 1
-        mut a = t.pos_of_line (if (_mn200 < _mn201) == true then _mn200 else _mn201)
+        min_val_3 = lc - 1
+        min_val_4 = (l0 + n) - 1
+        mut a = t.pos_of_line (if (min_val_3 < min_val_4) == true then min_val_3 else min_val_4)
         mut e = t.line_end a
         while (e > a) and ((t.char_before e).is_some_and is_blank)
           e = t.prev e
@@ -2252,29 +2010,25 @@ impl Vi
         mut q = p
         for _ in 0..n
           q = if (mo.m.eq_ignore_ascii_case "w") == true then (word_fwd t q big) else (word_back t q big)
-        _tv202 = if ((q != p)) == true then Some (Target.at q) else None
-        _tv202
+        if ((q != p)) == true then Some (Target.at q) else None
       "W" ->
         mut big = (mo.m == "W") or (mo.m == "B")
         mut q = p
         for _ in 0..n
           q = if (mo.m.eq_ignore_ascii_case "w") == true then (word_fwd t q big) else (word_back t q big)
-        _tv203 = if ((q != p)) == true then Some (Target.at q) else None
-        _tv203
+        if ((q != p)) == true then Some (Target.at q) else None
       "b" ->
         mut big = (mo.m == "W") or (mo.m == "B")
         mut q = p
         for _ in 0..n
           q = if (mo.m.eq_ignore_ascii_case "w") == true then (word_fwd t q big) else (word_back t q big)
-        _tv204 = if ((q != p)) == true then Some (Target.at q) else None
-        _tv204
+        if ((q != p)) == true then Some (Target.at q) else None
       "B" ->
         mut big = (mo.m == "W") or (mo.m == "B")
         mut q = p
         for _ in 0..n
           q = if (mo.m.eq_ignore_ascii_case "w") == true then (word_fwd t q big) else (word_back t q big)
-        _tv205 = if ((q != p)) == true then Some (Target.at q) else None
-        _tv205
+        if ((q != p)) == true then Some (Target.at q) else None
       "e" ->
         mut q = p
         for _ in 0..n
@@ -2318,31 +2072,27 @@ impl Vi
       ";" ->
         mut (c, fch) = self.last_find?
         if mo.m == ","
-          _mv206 = do
-            match c
-              "f" -> "F"
-              "F" -> "f"
-              "t" -> "T"
-              _ -> "t"
-          c = _mv206
+          c = match c
+            "f" -> "F"
+            "F" -> "f"
+            "t" -> "T"
+            _ -> "t"
         find_char t c fch n p true
       "," ->
         mut (c, fch) = self.last_find?
         if mo.m == ","
-          _mv207 = do
-            match c
-              "f" -> "F"
-              "F" -> "f"
-              "t" -> "T"
-              _ -> "t"
-          c = _mv207
+          c = match c
+            "f" -> "F"
+            "F" -> "f"
+            "t" -> "T"
+            _ -> "t"
         find_char t c fch n p true
       "%" ->
         if count > 0
-          _mn208 = (count * lc).div_ceil 100
-          _mx209 = if (lc < _mn208) == true then lc else _mn208
-          _mx210 = 1
-          mut dest = (if (_mx209 > _mx210) == true then _mx209 else _mx210) - 1
+          min_val_5 = (count * lc).div_ceil 100
+          max_val_4 = if (lc < min_val_5) == true then lc else min_val_5
+          max_val_5 = 1
+          mut dest = (if (max_val_4 > max_val_5) == true then max_val_4 else max_val_5) - 1
           return Some (Target { pos: t.first_non_blank (t.pos_of_line dest), linewise: true, inclusive: false, jump: true, col: None, msg: "", r_from: None, edge: 0 })
         mut q = (match_bracket t p)?
         Some (Target { pos: q, linewise: false, inclusive: true, jump: true, col: None, msg: "", r_from: Some (if (p < q) == true then p else q), edge: 0 })
@@ -2360,23 +2110,21 @@ impl Vi
         mut s = sentence_starts t
         mut q = p
         for _ in 0..n
-          _ifv211 = do
+          q = do
             if mo.m == ")"
               (s.find (fn (v) = v > q)) ?? t.length
             else
               (s.filter (fn (v) = v < q)).last ?? 0
-          q = _ifv211
         Some (Target.at q)
       "(" ->
         mut s = sentence_starts t
         mut q = p
         for _ in 0..n
-          _ifv212 = do
+          q = do
             if mo.m == ")"
               (s.find (fn (v) = v > q)) ?? t.length
             else
               (s.filter (fn (v) = v < q)).last ?? 0
-          q = _ifv212
         Some (Target.at q)
       "`" ->
         mut pos = None
@@ -2391,11 +2139,9 @@ impl Vi
           if l >= 0
             mut a = t.pos_of_line (trunc_i64 l)
             pos = Some (t.pos_at_col a ((self.mark_cols.get ch) ?? 0))
-        _le213 = pos
-        if _le213.is_none
+        let Some(mut pos) = pos else
           self.message "E20: Mark not set" true
           return None
-        mut pos = (_le213.unwrap)
         mut pos = t.clamp_pos pos
         Some (if (mo.m == "'") == true then (Target { pos: t.first_non_blank pos, linewise: true, inclusive: false, jump: true, col: None, msg: "", r_from: None, edge: 0 }) else (Target { pos: pos, linewise: false, inclusive: false, jump: true, col: None, msg: "", r_from: None, edge: 0 }))
       "'" ->
@@ -2411,11 +2157,9 @@ impl Vi
           if l >= 0
             mut a = t.pos_of_line (trunc_i64 l)
             pos = Some (t.pos_at_col a ((self.mark_cols.get ch) ?? 0))
-        _le214 = pos
-        if _le214.is_none
+        let Some(mut pos) = pos else
           self.message "E20: Mark not set" true
           return None
-        mut pos = (_le214.unwrap)
         mut pos = t.clamp_pos pos
         Some (if (mo.m == "'") == true then (Target { pos: t.first_non_blank pos, linewise: true, inclusive: false, jump: true, col: None, msg: "", r_from: None, edge: 0 }) else (Target { pos: pos, linewise: false, inclusive: false, jump: true, col: None, msg: "", r_from: None, edge: 0 }))
       "n" ->
@@ -2454,17 +2198,17 @@ impl Vi
   def operate inout self r:Cmd inout t:Text ind:Indent inout ex:Ex -> ()
     mut p = t.cursor
     mut counted = (r.count > 0) or (r.count2 > 0)
-    _mx215 = r.count
-    _mx216 = 1
-    _mx217 = r.count2
-    _mx218 = 1
-    mut n = (if (_mx215 > _mx216) == true then _mx215 else _mx216) * (if (_mx217 > _mx218) == true then _mx217 else _mx218)
+    max_val = r.count
+    max_val_2 = 1
+    max_val_3 = r.count2
+    max_val_4 = 1
+    mut n = (if (max_val > max_val_2) == true then max_val else max_val_2) * (if (max_val_3 > max_val_4) == true then max_val_3 else max_val_4)
     mut range: Rg = rg 0 0
     if r.line
       mut l0 = t.line_of p
-      _mn219 = t.line_count - 1
-      _mn220 = (l0 + n) - 1
-      mut l2 = if (_mn219 < _mn220) == true then _mn219 else _mn220
+      min_val = t.line_count - 1
+      min_val_2 = (l0 + n) - 1
+      mut l2 = if (min_val < min_val_2) == true then min_val else min_val_2
       if r.op == "ys"
         mut a = t.first_non_blank p
         mut b = t.line_end (t.pos_of_line l2)
@@ -2474,10 +2218,8 @@ impl Vi
       else
         range = lines_range t l0 l2
     elif not r.obj.is_empty
-      _le221 = object_range t r.obj p n
-      if _le221.is_none
+      let Some(mut x) = object_range t r.obj p n else
         return ()
-      mut x = (_le221.unwrap)
       range = x
     else
       mut mo = r.motion.unwrap
@@ -2488,30 +2230,27 @@ impl Vi
           if (k == 0) and ((cls (at t (t.next q)) big) != (cls (at t q) big))
             continue
           q = word_end_fwd t q big
-        _mn222 = t.next q
-        _mn223 = t.length
-        range = rg p (if (_mn222 < _mn223) == true then _mn222 else _mn223)
+        min_val_3 = t.next q
+        min_val_4 = t.length
+        range = rg p (if (min_val_3 < min_val_4) == true then min_val_3 else min_val_4)
       else
-        _le224 = self.motion_target mo p (if (counted) == true then n else 0) true t ex
-        if _le224.is_none
+        let Some(mut m) = self.motion_target mo p (if (counted) == true then n else 0) true t ex else
           return ()
-        mut m = (_le224.unwrap)
         if m.edge != 0
           return ()
-        _mn225 = m.pos
-        mut a = if (p < _mn225) == true then p else _mn225
-        _mx226 = m.pos
-        mut b = if (p > _mx226) == true then p else _mx226
-        if let Some(_ifb227) = m.r_from
-          mut f = _ifb227
+        min_val_5 = m.pos
+        mut a = if (p < min_val_5) == true then p else min_val_5
+        max_val_5 = m.pos
+        mut b = if (p > max_val_5) == true then p else max_val_5
+        if let Some(mut f) = m.r_from
           a = if (a < f) == true then a else f
         if m.linewise
           range = lines_range t (t.line_of a) (t.line_of b)
         else
           if m.inclusive
-            _mn228 = t.next b
-            _mn229 = t.length
-            b = if (_mn228 < _mn229) == true then _mn228 else _mn229
+            min_val_6 = t.next b
+            min_val_7 = t.length
+            b = if (min_val_6 < min_val_7) == true then min_val_6 else min_val_7
           elif (m.pos > p) and ((t.line_of m.pos) > (t.line_of p))
             if (mo.m == "w") or (mo.m == "W")
               mut e = (t.line_start m.pos) - 1
@@ -2553,67 +2292,63 @@ impl Vi
         mut keep = t.cursor
         reflow_lines t ex l1 l2
         if op == "gw"
-          _mn230 = t.text.length
-          set_cursor t (if (keep < _mn230) == true then keep else _mn230)
+          min_val = t.text.length
+          set_cursor t (if (keep < min_val) == true then keep else min_val)
       "gw" ->
         mut (l1, l2) = (t.line_of x.a, t.line_of (last_in t x.a x.b))
         mut keep = t.cursor
         reflow_lines t ex l1 l2
         if op == "gw"
-          _mn231 = t.text.length
-          set_cursor t (if (keep < _mn231) == true then keep else _mn231)
+          min_val_2 = t.text.length
+          set_cursor t (if (keep < min_val_2) == true then keep else min_val_2)
       "gu" ->
         mut s = case_op op t.text[x.a:x.b]
         rep t x.a x.b s
-        _ifv239 = do
+        branch_val = do
           if x.linewise
-            _mn235 = t.line_end x.a
-            _mx236 = x.a
-            _mx237 = if (p < _mn235) == true then p else _mn235
-            _tv238 = if (_mx236 > _mx237) == true then _mx236 else _mx237
-            _tv238
+            min_val_3 = t.line_end x.a
+            max_val = x.a
+            max_val_2 = if (p < min_val_3) == true then p else min_val_3
+            if (max_val > max_val_2) == true then max_val else max_val_2
           else
             x.a
-        set_cursor t _ifv239
+        set_cursor t branch_val
       "gU" ->
         mut s = case_op op t.text[x.a:x.b]
         rep t x.a x.b s
-        _ifv247 = do
+        branch_val_2 = do
           if x.linewise
-            _mn243 = t.line_end x.a
-            _mx244 = x.a
-            _mx245 = if (p < _mn243) == true then p else _mn243
-            _tv246 = if (_mx244 > _mx245) == true then _mx244 else _mx245
-            _tv246
+            min_val_4 = t.line_end x.a
+            max_val_3 = x.a
+            max_val_4 = if (p < min_val_4) == true then p else min_val_4
+            if (max_val_3 > max_val_4) == true then max_val_3 else max_val_4
           else
             x.a
-        set_cursor t _ifv247
+        set_cursor t branch_val_2
       "g~" ->
         mut s = case_op op t.text[x.a:x.b]
         rep t x.a x.b s
-        _ifv255 = do
+        branch_val_3 = do
           if x.linewise
-            _mn251 = t.line_end x.a
-            _mx252 = x.a
-            _mx253 = if (p < _mn251) == true then p else _mn251
-            _tv254 = if (_mx252 > _mx253) == true then _mx252 else _mx253
-            _tv254
+            min_val_5 = t.line_end x.a
+            max_val_5 = x.a
+            max_val_6 = if (p < min_val_5) == true then p else min_val_5
+            if (max_val_5 > max_val_6) == true then max_val_5 else max_val_6
           else
             x.a
-        set_cursor t _ifv255
+        set_cursor t branch_val_3
       "g?" ->
         mut s = case_op op t.text[x.a:x.b]
         rep t x.a x.b s
-        _ifv263 = do
+        branch_val_4 = do
           if x.linewise
-            _mn259 = t.line_end x.a
-            _mx260 = x.a
-            _mx261 = if (p < _mn259) == true then p else _mn259
-            _tv262 = if (_mx260 > _mx261) == true then _mx260 else _mx261
-            _tv262
+            min_val_6 = t.line_end x.a
+            max_val_7 = x.a
+            max_val_8 = if (p < min_val_6) == true then p else min_val_6
+            if (max_val_7 > max_val_8) == true then max_val_7 else max_val_8
           else
             x.a
-        set_cursor t _ifv263
+        set_cursor t branch_val_4
       "ys" ->
         self.surround_range x r.target t ind
       _ ->
@@ -2623,20 +2358,16 @@ impl Vi
     (reg == "+") or (reg == "*")
 
   def clip_put inout self s:String -> ()
-    _m264 = self.clip_set
-    match _m264
-      Some(f) ->
-        mut f = f
+    match self.clip_set
+      Some(mut f) ->
         f s
       None ->
         self.clip_local = s
     self.clip_last = s
 
   def clip_take inout self -> String
-    if let Some(_ifb265) = self.clip_get
-      mut f = _ifb265
-      if let Some(_ifb266) = f ()
-        mut s = _ifb266
+    if let Some(mut f) = self.clip_get
+      if let Some(mut s) = f ()
         return s
     self.clip_local
 
@@ -2667,52 +2398,28 @@ impl Vi
     if ((name == "\"") and self.unnamed_clip) and (self.clip_get.is_some or self.clip_set.is_some)
       mut s = self.clip_take
       if not s.is_empty
-        _mv271 = do
-          _ms267 = self.reg_kind.get "+"
-          mut _mf268 = false
-          mut _mres269 = None
-          if not _mf268
-            if (_ms267.is_some)
-              mut k = (_ms267.unwrap)
-              if (s == self.clip_last)
-                _mf268 = true
-                _mres269 = Some (k)
-          if not _mf268
-            _mf268 = true
-            _ca270 = do
+        mut k = match self.reg_kind.get "+"
+          Some(mut k) if s == self.clip_last -> k
+          _ ->
+            do
               mut s: String = s
               if (s.ends_with "\n") == true then Kind.Line else Kind.Char
-            _mres269 = Some (_ca270)
-          _mres269.unwrap
-        mut k = _mv271
         return (s, k)
     if name == "+"
       mut s = self.clip_take
-      _mv276 = do
-        _ms272 = self.reg_kind.get "+"
-        mut _mf273 = false
-        mut _mres274 = None
-        if not _mf273
-          if (_ms272.is_some)
-            mut k = (_ms272.unwrap)
-            if (s == self.clip_last)
-              _mf273 = true
-              _mres274 = Some (k)
-        if not _mf273
-          _mf273 = true
-          _ca275 = do
+      mut k = match self.reg_kind.get "+"
+        Some(mut k) if s == self.clip_last -> k
+        _ ->
+          do
             mut s: String = s
             if (s.ends_with "\n") == true then Kind.Line else Kind.Char
-          _mres274 = Some (_ca275)
-        _mres274.unwrap
-      mut k = _mv276
       return (s, k)
     mut text = if (name == "\"") == true then t.kill_ring else ((ex.registers.get name) ?? "")
-    _opt279 = self.reg_kind.get name
-    _ca280 = do
+    opt_val = self.reg_kind.get name
+    arg_val = do
       mut s: String = text
       if (s.ends_with "\n") == true then Kind.Line else Kind.Char
-    mut k = _opt279 ?? _ca280
+    mut k = opt_val ?? arg_val
     (text, k)
 
   def range_text t:Text x:Rg -> String
@@ -2738,14 +2445,13 @@ impl Vi
     if ((x.linewise and (x.b == t.length)) and ((byte t (x.b - 1)) != (Some 10))) and (a > 0)
       a -= 1
     rep t a x.b ""
-    _ifv283 = do
+    mut q = do
       if x.linewise
-        _mn281 = if (a == x.a) == true then a else (t.line_start a)
-        _mn282 = t.length
-        t.first_non_blank (if (_mn281 < _mn282) == true then _mn281 else _mn282)
+        min_val = if (a == x.a) == true then a else (t.line_start a)
+        min_val_2 = t.length
+        t.first_non_blank (if (min_val < min_val_2) == true then min_val else min_val_2)
       else
         a
-    mut q = _ifv283
     set_cursor t q
 
   def change inout self reg:String x:Rg cmd:Option[Cmd] inout t:Text inout ex:Ex -> ()
@@ -2790,14 +2496,13 @@ impl Vi
         mut body = text.string.repeat n
         mut at = if (after and (p < (t.line_end p))) == true then (t.next p) else p
         ins_at t at body
-        _ifv284 = do
+        mut q = do
           if (g and true)
             at + body.length
           elif body.contains "\n"
             at
           else
             t.prev (at + body.length)
-        mut q = _ifv284
         set_cursor t q
 
   def put_block inout self text:String after:bool n:i64 inout t:Text -> ()
@@ -2810,9 +2515,7 @@ impl Vi
     mut last = (l0 + parts.length) - 1
     while lines.length <= last
       lines.push ""
-    for _for285 in parts.enumerate
-      mut i = _for285.0
-      mut piece = _for285.1
+    for (mut i, mut piece) in parts.enumerate
       mut line = lines[l0 + i]
       if (clen line) < col
         line += " ".string.repeat (col - (clen line))
@@ -2823,8 +2526,8 @@ impl Vi
           s += " ".string.repeat (w - (clen piece))
       mut ci = cidx line col
       lines[l0 + i] = "${line[:ci]}$s${line[ci:]}"
-    _mn286 = t.line_count - 1
-    mut old_last = if (last < _mn286) == true then last else _mn286
+    min_val = t.line_count - 1
+    mut old_last = if (last < min_val) == true then last else min_val
     mut a = t.pos_of_line l0
     mut b = t.line_end (t.pos_of_line old_last)
     rep t a b (lines[l0:(last + 1)].join "\n")
@@ -2854,24 +2557,21 @@ impl Vi
     set_cursor t a
 
   def surround_find ch:String p:i64 n:i64 t:Text -> Option[(i64, i64, i64, i64)]
-    _mv287 = do
-      match ch
-        "(" -> Some 40
-        ")" -> Some 40
-        "b" -> Some 40
-        "[" -> Some 91
-        "]" -> Some 91
-        "r" -> Some 91
-        "{" -> Some 123
-        "}" -> Some 123
-        "B" -> Some 123
-        "<" -> Some 60
-        ">" -> Some 60
-        "a" -> Some 60
-        _ -> None
-    mut open = _mv287
-    if let Some(_ifb288) = open
-      mut open = _ifb288
+    mut open = match ch
+      "(" -> Some 40
+      ")" -> Some 40
+      "b" -> Some 40
+      "[" -> Some 91
+      "]" -> Some 91
+      "r" -> Some 91
+      "{" -> Some 123
+      "}" -> Some 123
+      "B" -> Some 123
+      "<" -> Some 60
+      ">" -> Some 60
+      "a" -> Some 60
+      _ -> None
+    if let Some(mut open) = open
       mut (o, c) = (bracket_pair t open (pair_of open) p n)?
       mut (ia, ib) = (o + 1, c)
       if "([{".contains ch
@@ -2889,35 +2589,23 @@ impl Vi
     Some (q.a - l, q.b + l, q.a, q.b)
 
   def delete_surround inout self ch:String n:i64 inout t:Text -> ()
-    _le289 = Vi.surround_find ch t.cursor n t
-    if _le289.is_none
+    let Some((mut a, mut b, mut ia, mut ib)) = Vi.surround_find ch t.cursor n t else
       return ()
-    mut a = ((_le289.unwrap)).0
-    mut b = ((_le289.unwrap)).1
-    mut ia = ((_le289.unwrap)).2
-    mut ib = ((_le289.unwrap)).3
     mut inner = "${t.text[ia:ib]}"
     rep t a b inner
     set_cursor t a
 
   def change_surround inout self ch:String target:String n:i64 inout t:Text -> ()
-    _le290 = Vi.surround_find ch t.cursor n t
-    if _le290.is_none
+    let Some((mut a, mut b, mut ia, mut ib)) = Vi.surround_find ch t.cursor n t else
       return ()
-    mut a = ((_le290.unwrap)).0
-    mut b = ((_le290.unwrap)).1
-    mut ia = ((_le290.unwrap)).2
-    mut ib = ((_le290.unwrap)).3
     mut (o, c) = surround_pair target
     mut s = "$o${t.text[ia:ib]}$c"
     rep t a b s
     set_cursor t a
 
   def repeat_change inout self r:Cmd inout t:Text ind:Indent inout ex:Ex -> ()
-    _le291 = self.last_change
-    if _le291.is_none
+    let Some(mut lc) = self.last_change else
       return ()
-    mut lc = (_le291.unwrap)
     mut c = lc.cmd
     if r.count > 0
       c.count = r.count
@@ -2933,8 +2621,7 @@ impl Vi
         mut p = t.cursor
         ins_at t p lc.text
         t.cursor = p + lc.text.length
-      if let Some(_ifb292) = self.ins
-        mut ins = _ifb292
+      if let Some(mut ins) = self.ins
         ins.typed = Some lc.text
       self.leave_insert t
     self.replaying = false
@@ -2962,39 +2649,26 @@ impl Vi
     mut va = t.clamp_pos self.v_anchor
     mut vh = t.clamp_pos self.v_head
     mut (a, h) = (if (va < vh) == true then va else vh, if (va > vh) == true then va else vh)
-    _mv298 = do
-      _ms293 = self.visual
-      mut _mf294 = false
-      mut _mres295: Option[VRange] = None
-      if not _mf294
-        if ((_ms293.is_some) and ((_ms293.unwrap) == "v"))
-          _mf294 = true
-          _mn296 = t.next h
-          _mn297 = t.length
-          _mres295 = Some (VRange.R (rg a (if (_mn296 < _mn297) == true then _mn296 else _mn297)))
-      if not _mf294
-        if ((_ms293.is_some) and ((_ms293.unwrap) == "V"))
-          _mf294 = true
-          _mres295 = Some (VRange.R (lines_range t (t.line_of a) (t.line_of h)))
-      if not _mf294
-        _mf294 = true
+    match self.visual
+      Some("v") ->
+        min_val = t.next h
+        min_val_2 = t.length
+        VRange.R (rg a (if (min_val < min_val_2) == true then min_val else min_val_2))
+      Some("V") -> VRange.R (lines_range t (t.line_of a) (t.line_of h))
+      _ ->
         mut (ca, ch) = (t.col_of va, t.col_of vh)
-        _mres295 = Some (VRange.B (Blk { l1: t.line_of a, l2: t.line_of h, c1: if (ca < ch) == true then ca else ch, c2: if (ca > ch) == true then ca else ch, dollar: self.want_col == (Some WANT_END) }))
-      _mres295.unwrap
-    _mv298
+        VRange.B (Blk { l1: t.line_of a, l2: t.line_of h, c1: if (ca < ch) == true then ca else ch, c2: if (ca > ch) == true then ca else ch, dollar: self.want_col == (Some WANT_END) })
 
   def update_visual inout self inout t:Text -> ()
     if self.visual.is_none
       return ()
     self.v_head = t.clamp_pos self.v_head
     self.v_anchor = t.clamp_pos self.v_anchor
-    _m299 = self.visual_range t
-    match _m299
+    match self.visual_range t
       VRange.B(_) ->
         t.anchor = None
         t.cursor = self.v_head
-      VRange.R(x) ->
-        mut x = x
+      VRange.R(mut x) ->
         if self.v_head >= self.v_anchor
           t.anchor = Some x.a
           t.cursor = x.b
@@ -3021,24 +2695,21 @@ impl Vi
     self.visual = Some "v"
     if c == e
       self.v_anchor = s
-      _mx300 = t.prev e
-      self.v_head = if (_mx300 > s) == true then _mx300 else s
+      max_val = t.prev e
+      self.v_head = if (max_val > s) == true then max_val else s
     else
-      _mx301 = t.prev e
-      self.v_anchor = if (_mx301 > s) == true then _mx301 else s
+      max_val_2 = t.prev e
+      self.v_anchor = if (max_val_2 > s) == true then max_val_2 else s
       self.v_head = s
     self.sel_snap = Some (s, e, c)
 
   def run_visual inout self r:Cmd inout t:Text ind:Indent inout ex:Ex -> ()
-    _mx302 = r.count
-    _mx303 = 1
-    mut n = if (_mx302 > _mx303) == true then _mx302 else _mx303
-    if let Some(_ifb304) = r.motion
-      mut mo = _ifb304
-      _le305 = self.motion_target mo self.v_head r.count false t ex
-      if _le305.is_none
+    max_val = r.count
+    max_val_2 = 1
+    mut n = if (max_val > max_val_2) == true then max_val else max_val_2
+    if let Some(mut mo) = r.motion
+      let Some(mut m) = self.motion_target mo self.v_head r.count false t ex else
         return ()
-      mut m = (_le305.unwrap)
       if m.edge != 0
         return ()
       if m.jump
@@ -3049,116 +2720,91 @@ impl Vi
       return ()
     if not r.obj.is_empty
       mut o = object_range t r.obj self.v_head n
-      _ifl306 = (o, self.visual_range t)
-      mut _ifm307 = false
-      if not _ifm307
-        if (_ifl306.0.is_some)
-          mut x = (_ifl306.0.unwrap)
-          match _ifl306.1
-            VRange.R(cur) ->
-              _ifm307 = true
-              if ((self.v_anchor != self.v_head) and (x.a == cur.a)) and (x.b == cur.b)
-                o = object_range t r.obj self.v_head (n + 1)
-            _ -> ()
-      _le308 = o
-      if _le308.is_none
+      if let (Some(mut x), VRange.R(cur)) = (o, self.visual_range t)
+        if ((self.v_anchor != self.v_head) and (x.a == cur.a)) and (x.b == cur.b)
+          o = object_range t r.obj self.v_head (n + 1)
+      let Some(mut o) = o else
         return ()
-      mut o = (_le308.unwrap)
       if o.linewise and (self.visual == (Some "v"))
         self.visual = Some "V"
-      _mn309 = self.v_anchor
-      _mn310 = self.v_head
-      _mx311 = self.v_anchor
-      _mx312 = self.v_head
-      mut (lo, hi) = (if (_mn309 < _mn310) == true then _mn309 else _mn310, if (_mx311 > _mx312) == true then _mx311 else _mx312)
+      min_val = self.v_anchor
+      min_val_2 = self.v_head
+      max_val_3 = self.v_anchor
+      max_val_4 = self.v_head
+      mut (lo, hi) = (if (min_val < min_val_2) == true then min_val else min_val_2, if (max_val_3 > max_val_4) == true then max_val_3 else max_val_4)
       if (self.v_anchor == self.v_head) or ((o.a <= lo) and (o.b > hi))
         self.v_anchor = o.a
         self.v_head = last_in t o.a o.b
       elif self.v_head > self.v_anchor
-        _mx313 = self.v_head
-        _mx314 = last_in t o.a o.b
-        self.v_head = if (_mx313 > _mx314) == true then _mx313 else _mx314
+        max_val_5 = self.v_head
+        max_val_6 = last_in t o.a o.b
+        self.v_head = if (max_val_5 > max_val_6) == true then max_val_5 else max_val_6
       else
-        _mn315 = self.v_head
-        _mn316 = o.a
-        self.v_head = if (_mn315 < _mn316) == true then _mn315 else _mn316
+        min_val_3 = self.v_head
+        min_val_4 = o.a
+        self.v_head = if (min_val_3 < min_val_4) == true then min_val_3 else min_val_4
       return ()
     mut vr = self.visual_range t
     mut mode = self.visual
-    _m317 = r.name
-    match _m317
+    match r.name
       "o" ->
-        _msw318 = self.v_anchor
+        msw_val = self.v_anchor
         self.v_anchor = self.v_head
-        self.v_head = _msw318
+        self.v_head = msw_val
         return ()
       "O" ->
         if mode != (Some BLOCK)
-          _msw319 = self.v_anchor
+          msw_val_2 = self.v_anchor
           self.v_anchor = self.v_head
-          self.v_head = _msw319
+          self.v_head = msw_val_2
           return ()
         mut (ca, ch) = (t.col_of self.v_anchor, t.col_of self.v_head)
         self.v_anchor = t.pos_at_col (t.line_start self.v_anchor) ch
         self.v_head = t.pos_at_col (t.line_start self.v_head) ca
         return ()
       "v" ->
-        _mv321 = do
-          _m320 = r.name
-          match _m320
-            "v" -> "v"
-            "V" -> "V"
-            _ -> BLOCK
-        mut m = _mv321
+        mut m = match r.name
+          "v" -> "v"
+          "V" -> "V"
+          _ -> BLOCK
         if (Some m) == self.visual
           self.end_visual t
         else
           self.visual = Some m
         return ()
       "V" ->
-        _mv323 = do
-          _m322 = r.name
-          match _m322
-            "v" -> "v"
-            "V" -> "V"
-            _ -> BLOCK
-        mut m = _mv323
+        mut m = match r.name
+          "v" -> "v"
+          "V" -> "V"
+          _ -> BLOCK
         if (Some m) == self.visual
           self.end_visual t
         else
           self.visual = Some m
         return ()
       "<C-v>" ->
-        _mv325 = do
-          _m324 = r.name
-          match _m324
-            "v" -> "v"
-            "V" -> "V"
-            _ -> BLOCK
-        mut m = _mv325
+        mut m = match r.name
+          "v" -> "v"
+          "V" -> "V"
+          _ -> BLOCK
         if (Some m) == self.visual
           self.end_visual t
         else
           self.visual = Some m
         return ()
       "<C-q>" ->
-        _mv327 = do
-          _m326 = r.name
-          match _m326
-            "v" -> "v"
-            "V" -> "V"
-            _ -> BLOCK
-        mut m = _mv327
+        mut m = match r.name
+          "v" -> "v"
+          "V" -> "V"
+          _ -> BLOCK
         if (Some m) == self.visual
           self.end_visual t
         else
           self.visual = Some m
         return ()
       "gv" ->
-        _le328 = self.last_visual
-        if _le328.is_none
+        let Some(mut lv) = self.last_visual else
           return ()
-        mut lv = (_le328.unwrap)
         mut cur = (self.visual ?? "v", self.v_anchor, self.v_head)
         self.visual = Some lv.0
         self.v_anchor = t.clamp_pos lv.1
@@ -3168,13 +2814,11 @@ impl Vi
       ":" ->
         self.drop_visual
         match vr
-          VRange.B(b) ->
-            mut b = b
+          VRange.B(mut b) ->
             mut a = t.pos_of_line b.l1
             mut e = t.line_end (t.pos_of_line b.l2)
             t.select a e
-          VRange.R(x) ->
-            mut x = x
+          VRange.R(mut x) ->
             t.select x.a x.b
         self.out = Some (ViOut.OpenCmdLine ":" "'<,'>")
         return ()
@@ -3182,21 +2826,16 @@ impl Vi
         ()
     self.drop_visual
     t.anchor = None
-    _mv329 = do
-      match vr
-        VRange.B(b) ->
-          mut b = b
-          self.block_op r b n t ind ex
-          return ()
-          ()
-        VRange.R(x) ->
-          mut x = x
-          x
-    mut x = _mv329
+    mut x = match vr
+      VRange.B(mut b) ->
+        self.block_op r b n t ind ex
+        return ()
+        ()
+      VRange.R(mut x) ->
+        x
     mut (l1, l2) = (t.line_of x.a, t.line_of (last_in t x.a x.b))
     mut lines = lines_range t l1 l2
-    _m330 = r.name
-    match _m330
+    match r.name
       "d" ->
         self.delete_range r.reg x t ex
       "x" ->
@@ -3269,13 +2908,13 @@ impl Vi
         rep t x.a x.b s
         set_cursor t x.a
       "J" ->
-        _mx331 = (l2 - l1) + 1
-        _mx332 = 2
-        join t l1 (if (_mx331 > _mx332) == true then _mx331 else _mx332) (r.name == "J")
+        max_val_7 = (l2 - l1) + 1
+        max_val_8 = 2
+        join t l1 (if (max_val_7 > max_val_8) == true then max_val_7 else max_val_8) (r.name == "J")
       "gJ" ->
-        _mx333 = (l2 - l1) + 1
-        _mx334 = 2
-        join t l1 (if (_mx333 > _mx334) == true then _mx333 else _mx334) (r.name == "J")
+        max_val_9 = (l2 - l1) + 1
+        max_val_10 = 2
+        join t l1 (if (max_val_9 > max_val_10) == true then max_val_9 else max_val_10) (r.name == "J")
       "r" ->
         mut s: String = ((_ben_utf8_chars t.text[x.a:x.b]).map (fn (c:String) = if (c == "\n") == true then "\n" else r.ch)).string.join ""
         rep t x.a x.b s
@@ -3287,9 +2926,9 @@ impl Vi
           self.put_reg "\0" s (Vi.kind_of x) false t ex
         mut body = text
         if (kind == Kind.Line) and (not x.linewise)
-          _ss335 = body
-          _sfx336 = "\n"
-          body = "\n${(if (_ss335.ends_with _sfx336) == true then Some _ss335[0:(_ss335.length - _sfx336.length)] else None) ?? body}\n"
+          lhs_val = body
+          suffix_str = "\n"
+          body = "\n${(if (lhs_val.ends_with suffix_str) == true then Some lhs_val[0:(lhs_val.length - suffix_str.length)] else None) ?? body}\n"
         elif (kind != Kind.Line) and x.linewise
           body.push "\n"
         rep t x.a x.b body
@@ -3301,9 +2940,9 @@ impl Vi
           self.put_reg "\0" s (Vi.kind_of x) false t ex
         mut body = text
         if (kind == Kind.Line) and (not x.linewise)
-          _ss337 = body
-          _sfx338 = "\n"
-          body = "\n${(if (_ss337.ends_with _sfx338) == true then Some _ss337[0:(_ss337.length - _sfx338.length)] else None) ?? body}\n"
+          lhs_val_2 = body
+          suffix_str_2 = "\n"
+          body = "\n${(if (lhs_val_2.ends_with suffix_str_2) == true then Some lhs_val_2[0:(lhs_val_2.length - suffix_str_2.length)] else None) ?? body}\n"
         elif (kind != Kind.Line) and x.linewise
           body.push "\n"
         rep t x.a x.b body
@@ -3331,29 +2970,25 @@ impl Vi
 
   def block_op inout self r:Cmd b:Blk n:i64 inout t:Text ind:Indent inout ex:Ex -> ()
     mut lines = split_lines t
-    _call351 = (b.l1..=b.l2).map fn (l)
-      _ca350 = do
+    mut parts: Array[String] = (b.l1..=b.l2).map fn (l)
+      arg_val = do
         mut l: i64 = l
         mut s = lines[l]
         mut len = clen s
-        _mn345 = b.c1
-        mut a = if (_mn345 < len) == true then _mn345 else len
-        _ifv349 = do
+        min_val = b.c1
+        mut a = if (min_val < len) == true then min_val else len
+        mut e = do
           if b.dollar
             len
           else
-            _mn347 = b.c2 + 1
-            _tv348 = if (_mn347 < len) == true then _mn347 else len
-            _tv348
-        mut e = _ifv349
+            min_val_2 = b.c2 + 1
+            if (min_val_2 < len) == true then min_val_2 else len
         (cidx s a, cidx s e)
-      mut (x, y) = _ca350
+      mut (x, y) = arg_val
       "${lines[l][x:y]}"
-    mut parts: Array[String] = _call351
     mut at = (t.pos_of_line b.l1) + (cidx lines[b.l1] b.c1)
     mut joined = parts.join "\n"
-    _m360 = r.name
-    match _m360
+    match r.name
       "y" ->
         self.put_reg r.reg joined Kind.Block true t ex
         set_cursor t at
@@ -3362,476 +2997,412 @@ impl Vi
         set_cursor t at
       "d" ->
         self.put_reg r.reg joined Kind.Block false t ex
-        _ca368 = do
+        do
           mut t: Text = t
           mut f: fn (String, i64, i64) -> String = fn (s, x, y) = "${s[:x]}${s[y:]}"
-          _call367 = (b.l1..=b.l2).map fn (l)
-            _ca366 = do
+          mut out: Array[String] = (b.l1..=b.l2).map fn (l)
+            arg_val_2 = do
               mut l: i64 = l
               mut s = lines[l]
               mut len = clen s
-              _mn361 = b.c1
-              mut a = if (_mn361 < len) == true then _mn361 else len
-              _ifv365 = do
+              min_val_3 = b.c1
+              mut a = if (min_val_3 < len) == true then min_val_3 else len
+              mut e = do
                 if b.dollar
                   len
                 else
-                  _mn363 = b.c2 + 1
-                  _tv364 = if (_mn363 < len) == true then _mn363 else len
-                  _tv364
-              mut e = _ifv365
+                  min_val_4 = b.c2 + 1
+                  if (min_val_4 < len) == true then min_val_4 else len
               (cidx s a, cidx s e)
-            mut (x, y) = _ca366
+            mut (x, y) = arg_val_2
             f lines[l] x y
-          mut out: Array[String] = _call367
           replace_lines t b.l1 b.l2 out
           ()
-        _ca368
         set_cursor t at
       "x" ->
         self.put_reg r.reg joined Kind.Block false t ex
-        _ca376 = do
+        do
           mut t: Text = t
           mut f: fn (String, i64, i64) -> String = fn (s, x, y) = "${s[:x]}${s[y:]}"
-          _call375 = (b.l1..=b.l2).map fn (l)
-            _ca374 = do
+          mut out: Array[String] = (b.l1..=b.l2).map fn (l)
+            arg_val_3 = do
               mut l: i64 = l
               mut s = lines[l]
               mut len = clen s
-              _mn369 = b.c1
-              mut a = if (_mn369 < len) == true then _mn369 else len
-              _ifv373 = do
+              min_val_5 = b.c1
+              mut a = if (min_val_5 < len) == true then min_val_5 else len
+              mut e = do
                 if b.dollar
                   len
                 else
-                  _mn371 = b.c2 + 1
-                  _tv372 = if (_mn371 < len) == true then _mn371 else len
-                  _tv372
-              mut e = _ifv373
+                  min_val_6 = b.c2 + 1
+                  if (min_val_6 < len) == true then min_val_6 else len
               (cidx s a, cidx s e)
-            mut (x, y) = _ca374
+            mut (x, y) = arg_val_3
             f lines[l] x y
-          mut out: Array[String] = _call375
           replace_lines t b.l1 b.l2 out
           ()
-        _ca376
         set_cursor t at
       "<del>" ->
         self.put_reg r.reg joined Kind.Block false t ex
-        _ca384 = do
+        do
           mut t: Text = t
           mut f: fn (String, i64, i64) -> String = fn (s, x, y) = "${s[:x]}${s[y:]}"
-          _call383 = (b.l1..=b.l2).map fn (l)
-            _ca382 = do
+          mut out: Array[String] = (b.l1..=b.l2).map fn (l)
+            arg_val_4 = do
               mut l: i64 = l
               mut s = lines[l]
               mut len = clen s
-              _mn377 = b.c1
-              mut a = if (_mn377 < len) == true then _mn377 else len
-              _ifv381 = do
+              min_val_7 = b.c1
+              mut a = if (min_val_7 < len) == true then min_val_7 else len
+              mut e = do
                 if b.dollar
                   len
                 else
-                  _mn379 = b.c2 + 1
-                  _tv380 = if (_mn379 < len) == true then _mn379 else len
-                  _tv380
-              mut e = _ifv381
+                  min_val_8 = b.c2 + 1
+                  if (min_val_8 < len) == true then min_val_8 else len
               (cidx s a, cidx s e)
-            mut (x, y) = _ca382
+            mut (x, y) = arg_val_4
             f lines[l] x y
-          mut out: Array[String] = _call383
           replace_lines t b.l1 b.l2 out
           ()
-        _ca384
         set_cursor t at
       "D" ->
         self.put_reg r.reg joined Kind.Block false t ex
-        _ca392 = do
+        do
           mut t: Text = t
           mut f: fn (String, i64, i64) -> String = fn (s, x, _) = "${s[:x]}"
-          _call391 = (b.l1..=b.l2).map fn (l)
-            _ca390 = do
+          mut out: Array[String] = (b.l1..=b.l2).map fn (l)
+            arg_val_5 = do
               mut l: i64 = l
               mut s = lines[l]
               mut len = clen s
-              _mn385 = b.c1
-              mut a = if (_mn385 < len) == true then _mn385 else len
-              _ifv389 = do
+              min_val_9 = b.c1
+              mut a = if (min_val_9 < len) == true then min_val_9 else len
+              mut e = do
                 if b.dollar
                   len
                 else
-                  _mn387 = b.c2 + 1
-                  _tv388 = if (_mn387 < len) == true then _mn387 else len
-                  _tv388
-              mut e = _ifv389
+                  min_val_10 = b.c2 + 1
+                  if (min_val_10 < len) == true then min_val_10 else len
               (cidx s a, cidx s e)
-            mut (x, y) = _ca390
+            mut (x, y) = arg_val_5
             f lines[l] x y
-          mut out: Array[String] = _call391
           replace_lines t b.l1 b.l2 out
           ()
-        _ca392
         set_cursor t at
       "X" ->
         self.put_reg r.reg joined Kind.Block false t ex
-        _ca400 = do
+        do
           mut t: Text = t
           mut f: fn (String, i64, i64) -> String = fn (s, x, _) = "${s[:x]}"
-          _call399 = (b.l1..=b.l2).map fn (l)
-            _ca398 = do
+          mut out: Array[String] = (b.l1..=b.l2).map fn (l)
+            arg_val_6 = do
               mut l: i64 = l
               mut s = lines[l]
               mut len = clen s
-              _mn393 = b.c1
-              mut a = if (_mn393 < len) == true then _mn393 else len
-              _ifv397 = do
+              min_val_11 = b.c1
+              mut a = if (min_val_11 < len) == true then min_val_11 else len
+              mut e = do
                 if b.dollar
                   len
                 else
-                  _mn395 = b.c2 + 1
-                  _tv396 = if (_mn395 < len) == true then _mn395 else len
-                  _tv396
-              mut e = _ifv397
+                  min_val_12 = b.c2 + 1
+                  if (min_val_12 < len) == true then min_val_12 else len
               (cidx s a, cidx s e)
-            mut (x, y) = _ca398
+            mut (x, y) = arg_val_6
             f lines[l] x y
-          mut out: Array[String] = _call399
           replace_lines t b.l1 b.l2 out
           ()
-        _ca400
         set_cursor t at
       "c" ->
         self.put_reg r.reg joined Kind.Block false t ex
-        _ca408 = do
+        do
           mut t: Text = t
           mut f: fn (String, i64, i64) -> String = fn (s, x, y) = "${s[:x]}${s[y:]}"
-          _call407 = (b.l1..=b.l2).map fn (l)
-            _ca406 = do
+          mut out: Array[String] = (b.l1..=b.l2).map fn (l)
+            arg_val_7 = do
               mut l: i64 = l
               mut s = lines[l]
               mut len = clen s
-              _mn401 = b.c1
-              mut a = if (_mn401 < len) == true then _mn401 else len
-              _ifv405 = do
+              min_val_13 = b.c1
+              mut a = if (min_val_13 < len) == true then min_val_13 else len
+              mut e = do
                 if b.dollar
                   len
                 else
-                  _mn403 = b.c2 + 1
-                  _tv404 = if (_mn403 < len) == true then _mn403 else len
-                  _tv404
-              mut e = _ifv405
+                  min_val_14 = b.c2 + 1
+                  if (min_val_14 < len) == true then min_val_14 else len
               (cidx s a, cidx s e)
-            mut (x, y) = _ca406
+            mut (x, y) = arg_val_7
             f lines[l] x y
-          mut out: Array[String] = _call407
           replace_lines t b.l1 b.l2 out
           ()
-        _ca408
         set_cursor t at
-        _ca409 = do
+        arg_val_8 = do
           Some (InsBlock { l1: b.l1, l2: b.l2, col: b.c1, append: false, dollar: false })
-        self.enter_insert t None 1 "" _ca409 None
+        self.enter_insert t None 1 "" arg_val_8 None
       "s" ->
         self.put_reg r.reg joined Kind.Block false t ex
-        _ca417 = do
+        do
           mut t: Text = t
           mut f: fn (String, i64, i64) -> String = fn (s, x, y) = "${s[:x]}${s[y:]}"
-          _call416 = (b.l1..=b.l2).map fn (l)
-            _ca415 = do
+          mut out: Array[String] = (b.l1..=b.l2).map fn (l)
+            arg_val_9 = do
               mut l: i64 = l
               mut s = lines[l]
               mut len = clen s
-              _mn410 = b.c1
-              mut a = if (_mn410 < len) == true then _mn410 else len
-              _ifv414 = do
+              min_val_15 = b.c1
+              mut a = if (min_val_15 < len) == true then min_val_15 else len
+              mut e = do
                 if b.dollar
                   len
                 else
-                  _mn412 = b.c2 + 1
-                  _tv413 = if (_mn412 < len) == true then _mn412 else len
-                  _tv413
-              mut e = _ifv414
+                  min_val_16 = b.c2 + 1
+                  if (min_val_16 < len) == true then min_val_16 else len
               (cidx s a, cidx s e)
-            mut (x, y) = _ca415
+            mut (x, y) = arg_val_9
             f lines[l] x y
-          mut out: Array[String] = _call416
           replace_lines t b.l1 b.l2 out
           ()
-        _ca417
         set_cursor t at
-        _ca418 = do
+        arg_val_10 = do
           Some (InsBlock { l1: b.l1, l2: b.l2, col: b.c1, append: false, dollar: false })
-        self.enter_insert t None 1 "" _ca418 None
+        self.enter_insert t None 1 "" arg_val_10 None
       "C" ->
-        _ca426 = do
+        do
           mut t: Text = t
           mut f: fn (String, i64, i64) -> String = fn (s, x, _) = "${s[:x]}"
-          _call425 = (b.l1..=b.l2).map fn (l)
-            _ca424 = do
+          mut out: Array[String] = (b.l1..=b.l2).map fn (l)
+            arg_val_11 = do
               mut l: i64 = l
               mut s = lines[l]
               mut len = clen s
-              _mn419 = b.c1
-              mut a = if (_mn419 < len) == true then _mn419 else len
-              _ifv423 = do
+              min_val_17 = b.c1
+              mut a = if (min_val_17 < len) == true then min_val_17 else len
+              mut e = do
                 if b.dollar
                   len
                 else
-                  _mn421 = b.c2 + 1
-                  _tv422 = if (_mn421 < len) == true then _mn421 else len
-                  _tv422
-              mut e = _ifv423
+                  min_val_18 = b.c2 + 1
+                  if (min_val_18 < len) == true then min_val_18 else len
               (cidx s a, cidx s e)
-            mut (x, y) = _ca424
+            mut (x, y) = arg_val_11
             f lines[l] x y
-          mut out: Array[String] = _call425
           replace_lines t b.l1 b.l2 out
           ()
-        _ca426
         set_cursor t at
-        _ca427 = do
+        arg_val_12 = do
           Some (InsBlock { l1: b.l1, l2: b.l2, col: b.c1, append: false, dollar: false })
-        self.enter_insert t None 1 "" _ca427 None
+        self.enter_insert t None 1 "" arg_val_12 None
       "I" ->
         set_cursor t at
-        _ca428 = do
+        arg_val_13 = do
           Some (InsBlock { l1: b.l1, l2: b.l2, col: b.c1, append: false, dollar: false })
-        self.enter_insert t None 1 "" _ca428 None
+        self.enter_insert t None 1 "" arg_val_13 None
       "A" ->
         mut s = lines[b.l1]
         mut col = if (b.dollar) == true then (clen s) else (b.c2 + 1)
         if (clen s) < col
-          _fmt429 = " ".string.repeat (col - (clen s))
-          mut padded = "$s$_fmt429"
+          formatted = " ".string.repeat (col - (clen s))
+          mut padded = "$s$formatted"
           replace_lines t b.l1 b.l1 [padded]
         set_cursor t (t.pos_at_col (t.pos_of_line b.l1) col)
         self.enter_insert t None 1 "" (Some (InsBlock { l1: b.l1, l2: b.l2, col: col, append: true, dollar: b.dollar })) None
       "r" ->
         mut ch = r.ch
-        _tmp431 = fn (s, x, y)
-          _fmt430 = ((_ben_utf8_chars s[x:y]).map (fn (_) = ch)).string.join ""
-          "${s[:x]}$_fmt430${s[y:]}"
-        _ca438 = do
+        helper = fn (s, x, y)
+          formatted_2 = ((_ben_utf8_chars s[x:y]).map (fn (_) = ch)).string.join ""
+          "${s[:x]}$formatted_2${s[y:]}"
+        do
           mut t: Text = t
-          mut f: fn (String, i64, i64) -> String = _tmp431
-          _call437 = (b.l1..=b.l2).map fn (l)
-            _ca436 = do
+          mut f: fn (String, i64, i64) -> String = helper
+          mut out: Array[String] = (b.l1..=b.l2).map fn (l)
+            arg_val_14 = do
               mut l: i64 = l
               mut s = lines[l]
               mut len = clen s
-              _mn431 = b.c1
-              mut a = if (_mn431 < len) == true then _mn431 else len
-              _ifv435 = do
+              min_val_19 = b.c1
+              mut a = if (min_val_19 < len) == true then min_val_19 else len
+              mut e = do
                 if b.dollar
                   len
                 else
-                  _mn433 = b.c2 + 1
-                  _tv434 = if (_mn433 < len) == true then _mn433 else len
-                  _tv434
-              mut e = _ifv435
+                  min_val_20 = b.c2 + 1
+                  if (min_val_20 < len) == true then min_val_20 else len
               (cidx s a, cidx s e)
-            mut (x, y) = _ca436
+            mut (x, y) = arg_val_14
             f lines[l] x y
-          mut out: Array[String] = _call437
           replace_lines t b.l1 b.l2 out
           ()
-        _ca438
         set_cursor t at
       "~" ->
         mut op = if (r.name == "~") == true then "g~" else r.name
-        _ca446 = do
+        do
           mut t: Text = t
           mut f: fn (String, i64, i64) -> String = fn (s, x, y) = "${s[:x]}${case_op op s[x:y]}${s[y:]}"
-          _call445 = (b.l1..=b.l2).map fn (l)
-            _ca444 = do
+          mut out: Array[String] = (b.l1..=b.l2).map fn (l)
+            arg_val_15 = do
               mut l: i64 = l
               mut s = lines[l]
               mut len = clen s
-              _mn439 = b.c1
-              mut a = if (_mn439 < len) == true then _mn439 else len
-              _ifv443 = do
+              min_val_21 = b.c1
+              mut a = if (min_val_21 < len) == true then min_val_21 else len
+              mut e = do
                 if b.dollar
                   len
                 else
-                  _mn441 = b.c2 + 1
-                  _tv442 = if (_mn441 < len) == true then _mn441 else len
-                  _tv442
-              mut e = _ifv443
+                  min_val_22 = b.c2 + 1
+                  if (min_val_22 < len) == true then min_val_22 else len
               (cidx s a, cidx s e)
-            mut (x, y) = _ca444
+            mut (x, y) = arg_val_15
             f lines[l] x y
-          mut out: Array[String] = _call445
           replace_lines t b.l1 b.l2 out
           ()
-        _ca446
         set_cursor t at
       "u" ->
         mut op = if (r.name == "~") == true then "g~" else r.name
-        _ca454 = do
+        do
           mut t: Text = t
           mut f: fn (String, i64, i64) -> String = fn (s, x, y) = "${s[:x]}${case_op op s[x:y]}${s[y:]}"
-          _call453 = (b.l1..=b.l2).map fn (l)
-            _ca452 = do
+          mut out: Array[String] = (b.l1..=b.l2).map fn (l)
+            arg_val_16 = do
               mut l: i64 = l
               mut s = lines[l]
               mut len = clen s
-              _mn447 = b.c1
-              mut a = if (_mn447 < len) == true then _mn447 else len
-              _ifv451 = do
+              min_val_23 = b.c1
+              mut a = if (min_val_23 < len) == true then min_val_23 else len
+              mut e = do
                 if b.dollar
                   len
                 else
-                  _mn449 = b.c2 + 1
-                  _tv450 = if (_mn449 < len) == true then _mn449 else len
-                  _tv450
-              mut e = _ifv451
+                  min_val_24 = b.c2 + 1
+                  if (min_val_24 < len) == true then min_val_24 else len
               (cidx s a, cidx s e)
-            mut (x, y) = _ca452
+            mut (x, y) = arg_val_16
             f lines[l] x y
-          mut out: Array[String] = _call453
           replace_lines t b.l1 b.l2 out
           ()
-        _ca454
         set_cursor t at
       "U" ->
         mut op = if (r.name == "~") == true then "g~" else r.name
-        _ca462 = do
+        do
           mut t: Text = t
           mut f: fn (String, i64, i64) -> String = fn (s, x, y) = "${s[:x]}${case_op op s[x:y]}${s[y:]}"
-          _call461 = (b.l1..=b.l2).map fn (l)
-            _ca460 = do
+          mut out: Array[String] = (b.l1..=b.l2).map fn (l)
+            arg_val_17 = do
               mut l: i64 = l
               mut s = lines[l]
               mut len = clen s
-              _mn455 = b.c1
-              mut a = if (_mn455 < len) == true then _mn455 else len
-              _ifv459 = do
+              min_val_25 = b.c1
+              mut a = if (min_val_25 < len) == true then min_val_25 else len
+              mut e = do
                 if b.dollar
                   len
                 else
-                  _mn457 = b.c2 + 1
-                  _tv458 = if (_mn457 < len) == true then _mn457 else len
-                  _tv458
-              mut e = _ifv459
+                  min_val_26 = b.c2 + 1
+                  if (min_val_26 < len) == true then min_val_26 else len
               (cidx s a, cidx s e)
-            mut (x, y) = _ca460
+            mut (x, y) = arg_val_17
             f lines[l] x y
-          mut out: Array[String] = _call461
           replace_lines t b.l1 b.l2 out
           ()
-        _ca462
         set_cursor t at
       "g~" ->
         mut op = if (r.name == "~") == true then "g~" else r.name
-        _ca470 = do
+        do
           mut t: Text = t
           mut f: fn (String, i64, i64) -> String = fn (s, x, y) = "${s[:x]}${case_op op s[x:y]}${s[y:]}"
-          _call469 = (b.l1..=b.l2).map fn (l)
-            _ca468 = do
+          mut out: Array[String] = (b.l1..=b.l2).map fn (l)
+            arg_val_18 = do
               mut l: i64 = l
               mut s = lines[l]
               mut len = clen s
-              _mn463 = b.c1
-              mut a = if (_mn463 < len) == true then _mn463 else len
-              _ifv467 = do
+              min_val_27 = b.c1
+              mut a = if (min_val_27 < len) == true then min_val_27 else len
+              mut e = do
                 if b.dollar
                   len
                 else
-                  _mn465 = b.c2 + 1
-                  _tv466 = if (_mn465 < len) == true then _mn465 else len
-                  _tv466
-              mut e = _ifv467
+                  min_val_28 = b.c2 + 1
+                  if (min_val_28 < len) == true then min_val_28 else len
               (cidx s a, cidx s e)
-            mut (x, y) = _ca468
+            mut (x, y) = arg_val_18
             f lines[l] x y
-          mut out: Array[String] = _call469
           replace_lines t b.l1 b.l2 out
           ()
-        _ca470
         set_cursor t at
       "gu" ->
         mut op = if (r.name == "~") == true then "g~" else r.name
-        _ca478 = do
+        do
           mut t: Text = t
           mut f: fn (String, i64, i64) -> String = fn (s, x, y) = "${s[:x]}${case_op op s[x:y]}${s[y:]}"
-          _call477 = (b.l1..=b.l2).map fn (l)
-            _ca476 = do
+          mut out: Array[String] = (b.l1..=b.l2).map fn (l)
+            arg_val_19 = do
               mut l: i64 = l
               mut s = lines[l]
               mut len = clen s
-              _mn471 = b.c1
-              mut a = if (_mn471 < len) == true then _mn471 else len
-              _ifv475 = do
+              min_val_29 = b.c1
+              mut a = if (min_val_29 < len) == true then min_val_29 else len
+              mut e = do
                 if b.dollar
                   len
                 else
-                  _mn473 = b.c2 + 1
-                  _tv474 = if (_mn473 < len) == true then _mn473 else len
-                  _tv474
-              mut e = _ifv475
+                  min_val_30 = b.c2 + 1
+                  if (min_val_30 < len) == true then min_val_30 else len
               (cidx s a, cidx s e)
-            mut (x, y) = _ca476
+            mut (x, y) = arg_val_19
             f lines[l] x y
-          mut out: Array[String] = _call477
           replace_lines t b.l1 b.l2 out
           ()
-        _ca478
         set_cursor t at
       "gU" ->
         mut op = if (r.name == "~") == true then "g~" else r.name
-        _ca486 = do
+        do
           mut t: Text = t
           mut f: fn (String, i64, i64) -> String = fn (s, x, y) = "${s[:x]}${case_op op s[x:y]}${s[y:]}"
-          _call485 = (b.l1..=b.l2).map fn (l)
-            _ca484 = do
+          mut out: Array[String] = (b.l1..=b.l2).map fn (l)
+            arg_val_20 = do
               mut l: i64 = l
               mut s = lines[l]
               mut len = clen s
-              _mn479 = b.c1
-              mut a = if (_mn479 < len) == true then _mn479 else len
-              _ifv483 = do
+              min_val_31 = b.c1
+              mut a = if (min_val_31 < len) == true then min_val_31 else len
+              mut e = do
                 if b.dollar
                   len
                 else
-                  _mn481 = b.c2 + 1
-                  _tv482 = if (_mn481 < len) == true then _mn481 else len
-                  _tv482
-              mut e = _ifv483
+                  min_val_32 = b.c2 + 1
+                  if (min_val_32 < len) == true then min_val_32 else len
               (cidx s a, cidx s e)
-            mut (x, y) = _ca484
+            mut (x, y) = arg_val_20
             f lines[l] x y
-          mut out: Array[String] = _call485
           replace_lines t b.l1 b.l2 out
           ()
-        _ca486
         set_cursor t at
       "g?" ->
         mut op = if (r.name == "~") == true then "g~" else r.name
-        _ca494 = do
+        do
           mut t: Text = t
           mut f: fn (String, i64, i64) -> String = fn (s, x, y) = "${s[:x]}${case_op op s[x:y]}${s[y:]}"
-          _call493 = (b.l1..=b.l2).map fn (l)
-            _ca492 = do
+          mut out: Array[String] = (b.l1..=b.l2).map fn (l)
+            arg_val_21 = do
               mut l: i64 = l
               mut s = lines[l]
               mut len = clen s
-              _mn487 = b.c1
-              mut a = if (_mn487 < len) == true then _mn487 else len
-              _ifv491 = do
+              min_val_33 = b.c1
+              mut a = if (min_val_33 < len) == true then min_val_33 else len
+              mut e = do
                 if b.dollar
                   len
                 else
-                  _mn489 = b.c2 + 1
-                  _tv490 = if (_mn489 < len) == true then _mn489 else len
-                  _tv490
-              mut e = _ifv491
+                  min_val_34 = b.c2 + 1
+                  if (min_val_34 < len) == true then min_val_34 else len
               (cidx s a, cidx s e)
-            mut (x, y) = _ca492
+            mut (x, y) = arg_val_21
             f lines[l] x y
-          mut out: Array[String] = _call493
           replace_lines t b.l1 b.l2 out
           ()
-        _ca494
         set_cursor t at
       ">" ->
         shift_lines t ind b.l1 b.l2 (if (r.name == ">") == true then 1 else -1) n
@@ -3840,68 +3411,60 @@ impl Vi
       "=" ->
         reindent_lines t ind ex b.l1 b.l2
       "J" ->
-        _mx495 = (b.l2 - b.l1) + 1
-        _mx496 = 2
-        join t b.l1 (if (_mx495 > _mx496) == true then _mx495 else _mx496) (r.name == "J")
+        max_val = (b.l2 - b.l1) + 1
+        max_val_2 = 2
+        join t b.l1 (if (max_val > max_val_2) == true then max_val else max_val_2) (r.name == "J")
       "gJ" ->
-        _mx497 = (b.l2 - b.l1) + 1
-        _mx498 = 2
-        join t b.l1 (if (_mx497 > _mx498) == true then _mx497 else _mx498) (r.name == "J")
+        max_val_3 = (b.l2 - b.l1) + 1
+        max_val_4 = 2
+        join t b.l1 (if (max_val_3 > max_val_4) == true then max_val_3 else max_val_4) (r.name == "J")
       "S" ->
         mut (o, c) = surround_pair r.target
-        _ca506 = do
+        do
           mut t: Text = t
           mut f: fn (String, i64, i64) -> String = fn (s, x, y) = if (y > x) == true then "${s[:x]}$o${s[x:y]}$c${s[y:]}" else s
-          _call505 = (b.l1..=b.l2).map fn (l)
-            _ca504 = do
+          mut out: Array[String] = (b.l1..=b.l2).map fn (l)
+            arg_val_22 = do
               mut l: i64 = l
               mut s = lines[l]
               mut len = clen s
-              _mn499 = b.c1
-              mut a = if (_mn499 < len) == true then _mn499 else len
-              _ifv503 = do
+              min_val_35 = b.c1
+              mut a = if (min_val_35 < len) == true then min_val_35 else len
+              mut e = do
                 if b.dollar
                   len
                 else
-                  _mn501 = b.c2 + 1
-                  _tv502 = if (_mn501 < len) == true then _mn501 else len
-                  _tv502
-              mut e = _ifv503
+                  min_val_36 = b.c2 + 1
+                  if (min_val_36 < len) == true then min_val_36 else len
               (cidx s a, cidx s e)
-            mut (x, y) = _ca504
+            mut (x, y) = arg_val_22
             f lines[l] x y
-          mut out: Array[String] = _call505
           replace_lines t b.l1 b.l2 out
           ()
-        _ca506
         set_cursor t at
       "p" ->
         mut (text, kind) = self.get_reg r.reg t ex
-        _ca514 = do
+        do
           mut t: Text = t
           mut f: fn (String, i64, i64) -> String = fn (s, x, y) = "${s[:x]}${s[y:]}"
-          _call513 = (b.l1..=b.l2).map fn (l)
-            _ca512 = do
+          mut out: Array[String] = (b.l1..=b.l2).map fn (l)
+            arg_val_23 = do
               mut l: i64 = l
               mut s = lines[l]
               mut len = clen s
-              _mn507 = b.c1
-              mut a = if (_mn507 < len) == true then _mn507 else len
-              _ifv511 = do
+              min_val_37 = b.c1
+              mut a = if (min_val_37 < len) == true then min_val_37 else len
+              mut e = do
                 if b.dollar
                   len
                 else
-                  _mn509 = b.c2 + 1
-                  _tv510 = if (_mn509 < len) == true then _mn509 else len
-                  _tv510
-              mut e = _ifv511
+                  min_val_38 = b.c2 + 1
+                  if (min_val_38 < len) == true then min_val_38 else len
               (cidx s a, cidx s e)
-            mut (x, y) = _ca512
+            mut (x, y) = arg_val_23
             f lines[l] x y
-          mut out: Array[String] = _call513
           replace_lines t b.l1 b.l2 out
           ()
-        _ca514
         set_cursor t at
         if kind == Kind.Block
           self.put_block text false 1 t
@@ -3909,31 +3472,27 @@ impl Vi
           ins_at t at text
       "P" ->
         mut (text, kind) = self.get_reg r.reg t ex
-        _ca522 = do
+        do
           mut t: Text = t
           mut f: fn (String, i64, i64) -> String = fn (s, x, y) = "${s[:x]}${s[y:]}"
-          _call521 = (b.l1..=b.l2).map fn (l)
-            _ca520 = do
+          mut out: Array[String] = (b.l1..=b.l2).map fn (l)
+            arg_val_24 = do
               mut l: i64 = l
               mut s = lines[l]
               mut len = clen s
-              _mn515 = b.c1
-              mut a = if (_mn515 < len) == true then _mn515 else len
-              _ifv519 = do
+              min_val_39 = b.c1
+              mut a = if (min_val_39 < len) == true then min_val_39 else len
+              mut e = do
                 if b.dollar
                   len
                 else
-                  _mn517 = b.c2 + 1
-                  _tv518 = if (_mn517 < len) == true then _mn517 else len
-                  _tv518
-              mut e = _ifv519
+                  min_val_40 = b.c2 + 1
+                  if (min_val_40 < len) == true then min_val_40 else len
               (cidx s a, cidx s e)
-            mut (x, y) = _ca520
+            mut (x, y) = arg_val_24
             f lines[l] x y
-          mut out: Array[String] = _call521
           replace_lines t b.l1 b.l2 out
           ()
-        _ca522
         set_cursor t at
         if kind == Kind.Block
           self.put_block text false 1 t
@@ -3947,55 +3506,32 @@ impl Vi
   pub def block_ranges self t:Text -> Array[(i64, i64)]
     if not self.normal
       return []
-    _mv533 = do
-      _ms523 = self.visual
-      mut _mf524 = false
-      mut _mres525: Option[Array[(i64, i64)]] = None
-      if not _mf524
-        if (_ms523.is_none)
-          _mf524 = true
-          mut c = t.clamp_pos t.cursor
-          mut e = if ((at t c).is_some_and (fn (x) = x != "\n")) == true then (t.next c) else c
-          _mres525 = Some ([(c, e)])
-      if not _mf524
-        if ((_ms523.is_some) and ((_ms523.unwrap) == BLOCK))
-          _mf524 = true
-          _le526 = self.visual_range t
-          mut r_opt = None
-          mut _lem527 = false
-          if not _lem527
-            match _le526
-              VRange.B(r) ->
-                _lem527 = true
-                r_opt = Some r
-              _ -> ()
-          if not _lem527
-            return []
-          mut r = r_opt.unwrap
-          mut out = []
-          for l in r.l1..=r.l2
-            mut ls = t.pos_of_line l
-            mut _le = t.line_end ls
-            mut len = clen t.text[ls:_le]
-            _mn528 = r.c1
-            mut c1 = if (_mn528 < len) == true then _mn528 else len
-            _ifv532 = do
-              if r.dollar
-                len
-              else
-                _mn530 = r.c2 + 1
-                _tv531 = if (_mn530 < len) == true then _mn530 else len
-                _tv531
-            mut c2 = _ifv532
-            if (c2 <= c1) and (len < r.c1)
-              continue
-            out.push (t.pos_at_col ls c1, t.pos_at_col ls c2)
-          _mres525 = Some (out)
-      if not _mf524
-        _mf524 = true
-        _mres525 = Some ([])
-      _mres525.unwrap
-    _mv533
+    match self.visual
+      None ->
+        mut c = t.clamp_pos t.cursor
+        mut e = if ((at t c).is_some_and (fn (x) = x != "\n")) == true then (t.next c) else c
+        [(c, e)]
+      Some(BLOCK) ->
+        let VRange.B(mut r) = self.visual_range t else
+          return []
+        mut out = []
+        for l in r.l1..=r.l2
+          mut ls = t.pos_of_line l
+          mut _le = t.line_end ls
+          mut len = clen t.text[ls:_le]
+          min_val = r.c1
+          mut c1 = if (min_val < len) == true then min_val else len
+          mut c2 = do
+            if r.dollar
+              len
+            else
+              min_val_2 = r.c2 + 1
+              if (min_val_2 < len) == true then min_val_2 else len
+          if (c2 <= c1) and (len < r.c1)
+            continue
+          out.push (t.pos_at_col ls c1, t.pos_at_col ls c2)
+        out
+      _ -> []
 
   def diff_of o:String n:String -> Diff
     mut a = 0
@@ -4030,19 +3566,15 @@ impl Vi
       self.change_base = Some t.text
 
   def end_change inout self t:Text -> ()
-    _le534 = self.change_base.take
-    if _le534.is_none
+    let Some(mut base) = self.change_base.take else
       return ()
-    mut base = (_le534.unwrap)
     self.push_undo base t.text
     self.last_known = Some t.text
 
   def sync_external inout self t:Text -> ()
-    _le535 = self.last_known
-    if _le535.is_none
+    let Some(mut known) = self.last_known else
       self.last_known = Some t.text
       return ()
-    mut known = (_le535.unwrap)
     if self.change_base.is_none and (known != t.text)
       mut k = known
       self.push_undo k t.text
@@ -4086,31 +3618,27 @@ impl Vi
 ## `gc`: lines l1..=l2 commented with the language's line comment, or
 ## uncommented when they all are (as vim-commentary); blank lines left.
 def comment_lines inout t:Text ex:Ex l1:i64 l2:i64 -> ()
-  _le538 = ex.line_comment.filter (fn (s) = not s.is_empty)
-  if _le538.is_none
+  let Some(mut tok) = ex.line_comment.filter (fn (s) = not s.is_empty) else
     return ()
-  mut tok = (_le538.unwrap)
-  _call539 = (l1..=l2).map fn (l)
+  mut lines: Array[String] = (l1..=l2).map fn (l)
     mut a = t.pos_of_line l
     "${t.text[a:t.line_end a]}"
-  mut lines: Array[String] = _call539
   mut body: Array[String] = lines.filter (fn (l:String) = not l.trim.is_empty)
   if body.is_empty
     return ()
   mut all = body.all (fn (l:String) = l.trim_start.starts_with tok)
   mut ind = (body.map (fn (l:String) = l.length - l.trim_start.length)).min ?? 0
-  _call542 = lines.map fn (l:String)
+  mut new: Array[String] = lines.map fn (l:String)
     if l.trim.is_empty
       l
     elif (all and true)
       mut lead = l.length - l.trim_start.length
       mut rest = l[lead + tok.length:]
-      _sp540 = rest
-      _pfx541 = " "
-      "${l[:lead]}${(if (_sp540.starts_with _pfx541) == true then Some _sp540[_pfx541.length:] else None) ?? rest}"
+      text_2 = rest
+      prefix_str = " "
+      "${l[:lead]}${(if (text_2.starts_with prefix_str) == true then Some text_2[prefix_str.length:] else None) ?? rest}"
     else
       "${l[:ind]}$tok ${l[ind:]}"
-  mut new: Array[String] = _call542
   replace_lines t l1 l2 new
   mut a = t.pos_of_line l1
   mut _se = t.line_end a
@@ -4123,10 +3651,9 @@ def comment_lines inout t:Text ex:Ex l1:i64 l2:i64 -> ()
 ## indent and comment leader ("// ", "# ", "* ", "> ").
 def reflow_lines inout t:Text ex:Ex l1:i64 l2:i64 -> ()
   mut width = if (ex.textwidth > 0) == true then ex.textwidth else 79
-  _call543 = (l1..=l2).map fn (l)
+  mut lines: Array[String] = (l1..=l2).map fn (l)
     mut a = t.pos_of_line l
     "${t.text[a:t.line_end a]}"
-  mut lines: Array[String] = _call543
   mut out: Array[String] = []
   mut i = 0
   while i < lines.length
@@ -4134,37 +3661,34 @@ def reflow_lines inout t:Text ex:Ex l1:i64 l2:i64 -> ()
       out.push ""
       i += 1
       continue
-    _ca545 = do
+    mut lead = do
       mut l: String = lines[i]
       mut ind = l[:l.length - l.trim_start.length]
       mut rest = l.trim_start
       mut mark = (["//!", "///", "//", "#", "--", ";", "*", ">", "-"].find (fn (m) = (rest.starts_with m) and (rest[m.length:].starts_with " "))).map_or "" (fn (m) = "$m ")
       "$ind$mark"
-    mut lead = _ca545
     mut cont = if ((lead.trim_end.ends_with "-") or ((lead.trim_end.ends_with "*") and (not (lead.contains "//")))) == true then (" ".string.repeat (_ben_utf8_chars lead).length) else lead
     mut words: Array[String] = []
     mut j = i
     while (j < lines.length) and (not lines[j].trim.is_empty)
       mut l = lines[j]
-      _ifv547 = do
+      mut own = do
         if j == i
           lead
         else
-          _ca546 = do
+          mut lj = do
             mut l: String = l
             mut ind = l[:l.length - l.trim_start.length]
             mut rest = l.trim_start
             mut mark = (["//!", "///", "//", "#", "--", ";", "*", ">", "-"].find (fn (m) = (rest.starts_with m) and (rest[m.length:].starts_with " "))).map_or "" (fn (m) = "$m ")
             "$ind$mark"
-          mut lj = _ca546
           if (lj.trim == lead.trim) or lj.trim.is_empty
             lj
           else
             ""
-      mut own = _ifv547
-      _sp548 = l
-      _pfx549 = own
-      mut text = (if (_sp548.starts_with _pfx549) == true then Some _sp548[_pfx549.length:] else None) ?? l.trim_start
+      text_2 = l
+      prefix_str = own
+      mut text = (if (text_2.starts_with prefix_str) == true then Some text_2[prefix_str.length:] else None) ?? l.trim_start
       words.extend (text.split_whitespace)
       j += 1
     mut line = lead
@@ -4181,31 +3705,25 @@ def reflow_lines inout t:Text ex:Ex l1:i64 l2:i64 -> ()
     out.push line
     i = j
   replace_lines t l1 l2 out
-  _ss550 = out.length
-  _ss551 = 1
-  mut last = l1 + (if (_ss550 > _ss551) == true then (_ss550 - _ss551) else 0)
+  lhs_val = out.length
+  lhs_val_2 = 1
+  mut last = l1 + (if (lhs_val > lhs_val_2) == true then (lhs_val - lhs_val_2) else 0)
   set_cursor t (t.pos_of_line last)
 
 ## `=`: lines l1..=l2 indented as the language wants (the host's
 ## reindenter, Ex::reindent: each line's level, None to leave it); the
 ## cursor to the first line's first non-blank, as Vim's.
 def reindent_lines inout t:Text ind:Indent ex:Ex l1:i64 l2:i64 -> ()
-  _le552 = ex.reindent
-  if _le552.is_none
+  let Some(mut f) = ex.reindent else
     return ()
-  mut f = (_le552.unwrap)
   mut levels = f t.text l1 l2
-  for _for553 in levels.enumerate
-    mut k = _for553.0
-    mut lv = _for553.1
-    _le554 = lv
-    if _le554.is_none
+  for (mut k, mut lv) in levels.enumerate
+    let Some(mut lv) = lv else
       continue
-    mut lv = (_le554.unwrap)
     mut a = t.pos_of_line (l1 + k)
-    _mx555 = ind.size
-    _mx556 = 1
-    t.set_indent a (lv * (if (_mx555 > _mx556) == true then _mx555 else _mx556)) ind
+    max_val = ind.size
+    max_val_2 = 1
+    t.set_indent a (lv * (if (max_val > max_val_2) == true then max_val else max_val_2)) ind
   mut a = t.pos_of_line l1
   mut _se = t.line_end a
   mut _sl = t.text[a:_se]
@@ -4214,14 +3732,14 @@ def reindent_lines inout t:Text ind:Indent ex:Ex l1:i64 l2:i64 -> ()
 
 def shift_lines inout t:Text ind:Indent l1:i64 l2:i64 dir:i32 times:i64 -> ()
   mut unit = ind.unit
-  _mx557 = clen unit
-  _mx558 = 1
-  mut ul = if (_mx557 > _mx558) == true then _mx557 else _mx558
+  max_val = clen unit
+  max_val_2 = 1
+  mut ul = if (max_val > max_val_2) == true then max_val else max_val_2
   mut lines = split_lines t
   mut out = []
-  _mn559 = lines.length - 1
-  mut _l2 = if (l2 < _mn559) == true then l2 else _mn559
-  for _s in lines[l1:(_l2 + 1)]
+  min_val = lines.length - 1
+  mut l_val = if (l2 < min_val) == true then l2 else min_val
+  for _s in lines[l1:(l_val + 1)]
     mut s = _s
     mut s = s
     for _ in 0..times
@@ -4240,9 +3758,9 @@ def shift_lines inout t:Text ind:Indent l1:i64 l2:i64 dir:i32 times:i64 -> ()
 
 def join inout t:Text l0:i64 count:i64 spaces:bool -> ()
   mut lines = split_lines t
-  _mn560 = lines.length - 1
-  _mn561 = (l0 + count) - 1
-  mut last = if (_mn560 < _mn561) == true then _mn560 else _mn561
+  min_val = lines.length - 1
+  min_val_2 = (l0 + count) - 1
+  mut last = if (min_val < min_val_2) == true then min_val else min_val_2
   if last == l0
     return ()
   mut s = lines[l0]
@@ -4268,11 +3786,11 @@ def increment inout t:Text p:i64 delta:i64 -> ()
   mut i = 0
   while i < b.length
     mut m = None
-    mut _sc563 = (b[i] == 48)
-    if _sc563
-      _ms562 = b.get (i + 1)
-      _sc563 = ((_ms562.is_some) and (((_ms562.unwrap) == 120) or ((_ms562.unwrap) == 88)))
-    if _sc563 and ((b.get (i + 2)).is_some_and (fn (c:u8) = ((c >= 48) and (c <= 57)) or ((c >= 65) and (c <= 70)) or ((c >= 97) and (c <= 102))))
+    mut cond = (b[i] == 48)
+    if cond
+      scrutinee = b.get (i + 1)
+      cond = ((scrutinee.is_some) and (((scrutinee.unwrap) == 120) or ((scrutinee.unwrap) == 88)))
+    if cond and ((b.get (i + 2)).is_some_and (fn (c:u8) = ((c >= 48) and (c <= 57)) or ((c >= 65) and (c <= 70)) or ((c >= 97) and (c <= 102))))
       mut j = i + 2
       while (b.get j).is_some_and (fn (c:u8) = ((c >= 48) and (c <= 57)) or ((c >= 65) and (c <= 70)) or ((c >= 97) and (c <= 102)))
         j += 1
@@ -4287,24 +3805,20 @@ def increment inout t:Text p:i64 delta:i64 -> ()
       if j > st
         m = Some j
     match m
-      Some(j) ->
-        mut j = j
+      Some(mut j) ->
         if (ls + j) > p
           found = Some (i, j)
           break
         i = j
       None ->
         i += 1
-  _le564 = found
-  if _le564.is_none
+  let Some((mut idx, mut r_end)) = found else
     return ()
-  mut idx = ((_le564.unwrap)).0
-  mut r_end = ((_le564.unwrap)).1
   mut s = line[idx:r_end]
   if ((s.starts_with "-") and (idx > 0)) and ((_ben_utf8_chars line[:idx]).next_back.is_some_and is_word)
     s = s[1:]
     idx += 1
-  _ifv569 = do
+  mut out = do
     if (s.length > 2) and ((s.starts_with "0x") or (s.starts_with "0X"))
       mut digits = s[2:]
       mut v = trunc_i64 ((_ben_from_str_radix_i64 digits (16 as i64)) ?? 9223372036854775807)
@@ -4313,20 +3827,19 @@ def increment inout t:Text p:i64 delta:i64 -> ()
       mut o = "${_ben_fmt_hex (v as i64) 0 false}"
       if (digits.bytes.any (fn (c) = (c >= 65) and (c <= 70))) and (not (digits.bytes.any (fn (c) = (c >= 97) and (c <= 102))))
         o = o.to_upper
-      _fmt565 = _ben_fmt_pad "$o" (digits.length as i64) "0" 1
-      "${s[:2]}$_fmt565"
+      formatted = _ben_fmt_pad "$o" (digits.length as i64) "0" 1
+      "${s[:2]}$formatted"
     else
       mut neg = s.starts_with "-"
       mut digits = if (neg) == true then s[1:] else s
-      _prs566 = s.parse[i64]
-      mut v = ((if (_prs566.is_some) == true then Ok (_prs566.unwrap) else Err "parse error") ?? 0) + (trunc_i64 delta)
+      parsed = s.parse[i64]
+      mut v = ((if (parsed.is_some) == true then Ok (parsed.unwrap) else Err "parse error") ?? 0) + (trunc_i64 delta)
       if (digits.length > 1) and (digits.starts_with "0")
-        _fmt567 = if (v < 0) == true then "-" else ""
-        _fmt568 = _ben_fmt_pad "${if (v < 0) == true then -v else v}" (digits.length as i64) "0" 1
-        "$_fmt567$_fmt568"
+        formatted_2 = if (v < 0) == true then "-" else ""
+        formatted_3 = _ben_fmt_pad "${if (v < 0) == true then -v else v}" (digits.length as i64) "0" 1
+        "$formatted_2$formatted_3"
       else
         "$v"
-  mut out = _ifv569
   mut a = ls + idx
   rep t a (a + s.length) out
   set_cursor t ((a + out.length) - 1)
@@ -4389,34 +3902,28 @@ impl CmdLine
 
   ## A one-line message goes after 6 s (true: it went, redraw).
   pub def expire inout self now:i64 -> bool
-    _mv573 = do
-      _ms570 = (self.message, self.message_at)
-      mut _mf571 = false
-      mut _mres572: Option[bool] = None
-      if not _mf571
-        if ((_ms570.0.is_some) and (_ms570.1.is_some))
-          mut m = ((_ms570.0.unwrap)).0
-          mut at = (_ms570.1.unwrap)
-          if ((not (m.contains "\n")) and ((Ok (now - at)) >= (6 * 1000)))
-            _mf571 = true
-            self.message = None
-            _mres572 = Some (true)
-      if not _mf571
-        _mf571 = true
-        _mres572 = Some (false)
-      _mres572.unwrap
-    _mv573
+    scrutinee = (self.message, self.message_at)
+    mut matched = false
+    mut match_result: Option[bool] = None
+    if not matched
+      if ((scrutinee.0.is_some) and (scrutinee.1.is_some))
+        mut m = ((scrutinee.0.unwrap)).0
+        mut at = (scrutinee.1.unwrap)
+        if ((not (m.contains "\n")) and ((Ok (now - at)) >= (6 * 1000)))
+          matched = true
+          self.message = None
+          match_result = Some (true)
+    if not matched
+      matched = true
+      match_result = Some (false)
+    match_result.unwrap
 
   ## Opens or shows what vi asked for (true: it was one of those).
   pub def apply inout self out:ViOut ex:Ex -> bool
     match out
-      ViOut.Message(m, e) ->
-        mut m = m
-        mut e = e
+      ViOut.Message(mut m, mut e) ->
         self.show m e
-      ViOut.OpenCmdLine(k, init) ->
-        mut k = k
-        mut init = init
+      ViOut.OpenCmdLine(mut k, mut init) ->
         self.open k init ex
       _ ->
         return false
@@ -4440,14 +3947,12 @@ impl CmdLine
     self.changed ex
 
   def complete inout self ex:Ex -> ()
-    _ss574 = self.completions.length
-    _ss575 = 1
-    _mn576 = self.pick
-    _mn577 = if (_ss574 > _ss575) == true then (_ss574 - _ss575) else 0
-    _le578 = self.completions.get (if (_mn576 < _mn577) == true then _mn576 else _mn577)
-    if _le578.is_none
+    lhs_val = self.completions.length
+    lhs_val_2 = 1
+    min_val = self.pick
+    min_val_2 = if (lhs_val > lhs_val_2) == true then (lhs_val - lhs_val_2) else 0
+    let Some(mut c) = self.completions.get (if (min_val < min_val_2) == true then min_val else min_val_2) else
       return ()
-    mut c = (_le578.unwrap)
     mut sp = if (["<", ">", "=", "#"].contains c.name) == true then "" else " "
     self.set_text "${c.head}${c.name}$sp" ex
 
@@ -4469,9 +3974,7 @@ impl CmdLine
       return ViOut.Actions exo.actions
     mut out = exo.to_vi
     match out
-      ViOut.Message(m, e) ->
-        mut m = m
-        mut e = e
+      ViOut.Message(mut m, mut e) ->
         self.show m e
         ViOut.Handled
       ViOut.Clear ->
@@ -4487,60 +3990,30 @@ impl CmdLine
     mut _sp = str_rfind t " "
     mut _sl = str_rfind t "/"
     mut _pos = if _sp > _sl then _sp else _sl
-    _mn579 = if _pos >= 0 then (_pos + 1) else 0
-    _mn580 = t.length
-    _tv581 = if (_mn579 < _mn580) == true then _mn579 else _mn580
-    _tv581
+    min_val = if _pos >= 0 then (_pos + 1) else 0
+    min_val_2 = t.length
+    if (min_val < min_val_2) == true then min_val else min_val_2
 
   ## One key while it's open.
   pub def key inout self k:KeyEvent inout t:Text ind:Indent inout vi:Vi inout ex:Ex -> ViOut
     if (not self.is_open) or (k.kind == KeyEventKind.Release)
       return ViOut.None
     mut ctrl = k.modifiers.contains KeyModifiers.CONTROL
-    _m582 = k.code
-    mut _mf583 = false
-    if not _mf583
-      if (_m582 == KeyCode.Esc)
-        _mf583 = true
+    match k.code
+      KeyCode.Esc ->
         self.close
         t.anchor = None
-    if not _mf583
-      if (_m582 == KeyCode.Backspace)
-        if (self.text.is_empty)
-          _mf583 = true
-          self.close
-    if not _mf583
-      match _m582
-        KeyCode.Char(_vp584) ->
-          if (_vp584 == "[")
-            if (ctrl)
-              _mf583 = true
-              self.close
-        _ -> ()
-    if not _mf583
-      if (_m582 == KeyCode.Enter)
-        _mf583 = true
-        return self.run t ind vi ex
-    if not _mf583
-      if (_m582 == KeyCode.Tab)
-        if (not self.completions.is_empty)
-          _mf583 = true
-          self.complete ex
-    if not _mf583
-      if (_m582 == KeyCode.Up)
-        if ((self.completions.length > 1) and self.history_at.is_none)
-          _mf583 = true
-          mut n = self.completions.length
-          self.pick = (self.pick + (if (k.code == KeyCode.Down) == true then 1 else (n - 1))) % n
-    if not _mf583
-      if (_m582 == KeyCode.Down)
-        if ((self.completions.length > 1) and self.history_at.is_none)
-          _mf583 = true
-          mut n = self.completions.length
-          self.pick = (self.pick + (if (k.code == KeyCode.Down) == true then 1 else (n - 1))) % n
-    if not _mf583
-      if (_m582 == KeyCode.Up)
-        _mf583 = true
+      KeyCode.Backspace if self.text.is_empty -> self.close
+      KeyCode.Char("[") if ctrl -> self.close
+      KeyCode.Enter -> return self.run t ind vi ex
+      KeyCode.Tab if not self.completions.is_empty -> self.complete ex
+      KeyCode.Up if self.completions.length > 1 and self.history_at.is_none ->
+        mut n = self.completions.length
+        self.pick = (self.pick + (if (k.code == KeyCode.Down) == true then 1 else (n - 1))) % n
+      KeyCode.Down if self.completions.length > 1 and self.history_at.is_none ->
+        mut n = self.completions.length
+        self.pick = (self.pick + (if (k.code == KeyCode.Down) == true then 1 else (n - 1))) % n
+      KeyCode.Up ->
         mut h = ex.history
         if h.is_empty
           return ViOut.Handled
@@ -4551,9 +4024,7 @@ impl CmdLine
         mut at = self.history_at
         self.set_text s ex
         self.history_at = at
-    if not _mf583
-      if (_m582 == KeyCode.Down)
-        _mf583 = true
+      KeyCode.Down ->
         mut h = ex.history
         if h.is_empty
           return ViOut.Handled
@@ -4564,37 +4035,27 @@ impl CmdLine
         mut at = self.history_at
         self.set_text s ex
         self.history_at = at
-    if not _mf583
-      if (_m582 == KeyCode.Backspace)
-        _mf583 = true
-        _ifv585 = do
+      KeyCode.Backspace ->
+        mut a = do
           if (ctrl and true)
             self.word_left
           else
-            self.text[:self.cursor].char_indices.next_back.map_or 0 (fn (_cp0) = _cp0.0)
-        mut a = _ifv585
+            self.text[:self.cursor].char_indices.next_back.map_or 0 (fn (pair) = pair.0)
         self.text = "${self.text[:a]}${self.text[self.cursor:]}"
         self.cursor = a
         self.changed ex
-    if not _mf583
-      if (_m582 == KeyCode.Delete)
-        _mf583 = true
-        if let Some(_ifb586) = (_ben_utf8_chars self.text[self.cursor:]).next
-          mut c = _ifb586
+      KeyCode.Delete ->
+        if let Some(mut c) = (_ben_utf8_chars self.text[self.cursor:]).next
           self.text = "${self.text[:self.cursor]}${self.text[(self.cursor + c.length):]}"
           self.changed ex
-    if not _mf583
-      if (_m582 == KeyCode.Left)
-        _mf583 = true
-        _ifv587 = do
+      KeyCode.Left ->
+        branch_val = do
           if (ctrl and true)
             self.word_left
           else
-            self.text[:self.cursor].char_indices.next_back.map_or 0 (fn (_cp0) = _cp0.0)
-        self.cursor = _ifv587
-    if not _mf583
-      if (_m582 == KeyCode.Right)
-        _mf583 = true
+            self.text[:self.cursor].char_indices.next_back.map_or 0 (fn (pair) = pair.0)
+        self.cursor = branch_val
+      KeyCode.Right ->
         if (ctrl and true)
           mut s = self.text[self.cursor:]
           mut skip = s.length - (_ben_trim_start_matches s " ").length
@@ -4607,66 +4068,26 @@ impl CmdLine
           elif _ia >= 0
             _idx = _ia
           self.cursor += skip + (if _idx >= 0 then _idx else (s.length - skip))
-        elif let Some(_ifb588) = (_ben_utf8_chars self.text[self.cursor:]).next
-          mut c = _ifb588
+        elif let Some(mut c) = (_ben_utf8_chars self.text[self.cursor:]).next
           self.cursor += c.len_utf8
-    if not _mf583
-      if (_m582 == KeyCode.Home)
-        _mf583 = true
+      KeyCode.Home -> self.cursor = 0
+      KeyCode.End -> self.cursor = self.text.length
+      KeyCode.Char("w") if ctrl ->
+        mut a = self.word_left
+        self.text = "${self.text[:a]}${self.text[self.cursor:]}"
+        self.cursor = a
+        self.changed ex
+      KeyCode.Char("u") if ctrl ->
+        self.text = self.text[self.cursor:]
         self.cursor = 0
-    if not _mf583
-      if (_m582 == KeyCode.End)
-        _mf583 = true
-        self.cursor = self.text.length
-    if not _mf583
-      match _m582
-        KeyCode.Char(_vp589) ->
-          if (_vp589 == "w")
-            if (ctrl)
-              _mf583 = true
-              mut a = self.word_left
-              self.text = "${self.text[:a]}${self.text[self.cursor:]}"
-              self.cursor = a
-              self.changed ex
-        _ -> ()
-    if not _mf583
-      match _m582
-        KeyCode.Char(_vp590) ->
-          if (_vp590 == "u")
-            if (ctrl)
-              _mf583 = true
-              self.text = self.text[self.cursor:]
-              self.cursor = 0
-              self.changed ex
-        _ -> ()
-    if not _mf583
-      match _m582
-        KeyCode.Char(_vp591) ->
-          if (_vp591 == "a")
-            if (ctrl)
-              _mf583 = true
-              self.cursor = 0
-        _ -> ()
-    if not _mf583
-      match _m582
-        KeyCode.Char(_vp592) ->
-          if (_vp592 == "e")
-            if (ctrl)
-              _mf583 = true
-              self.cursor = self.text.length
-        _ -> ()
-    if not _mf583
-      match _m582
-        KeyCode.Char(c) ->
-          if ((not ctrl) and (not (k.modifiers.contains KeyModifiers.ALT)))
-            _mf583 = true
-            self.text = "${self.text[:self.cursor]}$c${self.text[self.cursor:]}"
-            self.cursor += c.length
-            self.changed ex
-        _ -> ()
-    if not _mf583
-      _mf583 = true
-      ()
+        self.changed ex
+      KeyCode.Char("a") if ctrl -> self.cursor = 0
+      KeyCode.Char("e") if ctrl -> self.cursor = self.text.length
+      KeyCode.Char(c) if not ctrl and not (k.modifiers.contains KeyModifiers.ALT) ->
+        self.text = "${self.text[:self.cursor]}$c${self.text[self.cursor:]}"
+        self.cursor += c.length
+        self.changed ex
+      _ -> ()
     ViOut.Handled
 
 
@@ -4692,54 +4113,30 @@ impl Ed
   def k inout self keys:String -> Ed
     mut it = (_ben_utf8_chars keys).peekable
     while let Some(c) = it.next
-      _ifv597 = do
+      mut ev = do
         if ((c == "<") and (it.peek.is_some_and (fn (ch:String) = _ascii_alpha ch))) and (keys.contains ">")
           mut name = ""
           while let Some(d) = it.next
             if d == ">"
               break
             name += d
-          _mv596 = do
-            _ms593 = name
-            mut _mf594 = false
-            mut _mres595: Option[KeyEvent] = None
-            if not _mf594
-              if (_ms593 == "esc")
-                _mf594 = true
-                _mres595 = Some (KeyEvent { code: KeyCode.Esc, modifiers: KeyModifiers.NONE, kind: KeyEventKind.Press })
-            if not _mf594
-              if (_ms593 == "cr")
-                _mf594 = true
-                _mres595 = Some (KeyEvent { code: KeyCode.Enter, modifiers: KeyModifiers.NONE, kind: KeyEventKind.Press })
-            if not _mf594
-              if (_ms593 == "bs")
-                _mf594 = true
-                _mres595 = Some (KeyEvent { code: KeyCode.Backspace, modifiers: KeyModifiers.NONE, kind: KeyEventKind.Press })
-            if not _mf594
-              mut n = _ms593
-              if (n.starts_with "C-")
-                _mf594 = true
-                _mres595 = Some (KeyEvent { code: KeyCode.Char ((_ben_utf8_chars n).nth 2).unwrap, modifiers: KeyModifiers.CONTROL, kind: KeyEventKind.Press })
-            if not _mf594
-              mut n = _ms593
-              _mf594 = true
-              panic "key $n"
-            _mres595.unwrap
-          _mv596
+          match name
+            "esc" ->
+              KeyEvent { code: KeyCode.Esc, modifiers: KeyModifiers.NONE, kind: KeyEventKind.Press }
+            "cr" ->
+              KeyEvent { code: KeyCode.Enter, modifiers: KeyModifiers.NONE, kind: KeyEventKind.Press }
+            "bs" ->
+              KeyEvent { code: KeyCode.Backspace, modifiers: KeyModifiers.NONE, kind: KeyEventKind.Press }
+            mut n if n.starts_with "C-" ->
+              KeyEvent { code: KeyCode.Char ((_ben_utf8_chars n).nth 2).unwrap, modifiers: KeyModifiers.CONTROL, kind: KeyEventKind.Press }
+            mut n -> panic "key $n"
         else
           KeyEvent { code: KeyCode.Char c, modifiers: KeyModifiers.NONE, kind: KeyEventKind.Press }
-      mut ev = _ifv597
       self.last = self.vi.key ev self.t self.ind self.ex
       if self.last == ViOut.None
-        _ifl598 = ev.code
-        mut _ifm599 = false
-        if not _ifm599
-          match _ifl598
-            KeyCode.Char(c) ->
-              _ifm599 = true
-              if ev.modifiers.bits == 0
-                self.t.insert "$c"
-            _ -> ()
+        if let KeyCode.Char(c) = ev.code
+          if ev.modifiers.bits == 0
+            self.t.insert "$c"
     self
 
   def is self s:String -> ()

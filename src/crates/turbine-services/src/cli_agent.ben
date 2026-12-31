@@ -36,9 +36,9 @@ impl CliKind
     "cli:${self.bin}"
 
   pub def from_provider p:String -> Option[CliKind]
-    _sp0 = p
-    _pfx1 = "cli:"
-    mut b = (if (_sp0.starts_with _pfx1) == true then Some _sp0[_pfx1.length:] else None)?
+    text = p
+    prefix_str = "cli:"
+    mut b = (if (text.starts_with prefix_str) == true then Some text[prefix_str.length:] else None)?
     CliKind.ALL.find (fn (k) = k.bin == b)
 
   ## The models worth offering ("" = the CLI's own default).
@@ -90,57 +90,46 @@ pub def command spec:Spec -> (Array[String], Array[(String, String)])
   mut env: Array[(String, String)] = []
   mut model = spec.model.trim
   mut mcp = spec.agent.map (fn (a:AgentSetup) = Dict { "command": a.mcp[0], "args": a.mcp[1:] })
-  _m2 = spec.kind
-  match _m2
+  match spec.kind
     CliKind.Claude ->
       v.extend (["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--strict-mcp-config"])
       v.extend ["--tools", ""]
-      _ifl3 = (spec.agent, mcp)
-      if ((_ifl3.0.is_some) and (_ifl3.1.is_some))
-        mut a = (_ifl3.0.unwrap)
-        mut m = (_ifl3.1.unwrap)
-        _ts4 = Dict { "mcpServers": Dict { "turbine": m } }
-        v.extend ["--mcp-config", "$_ts4"]
+      if let (Some(mut a), Some(mut m)) = (spec.agent, mcp)
+        ts_val = Dict { "mcpServers": Dict { "turbine": m } }
+        v.extend ["--mcp-config", "$ts_val"]
         v.extend ["--allowedTools", "mcp__turbine"]
         v.extend ["--append-system-prompt", a.system]
       if not model.is_empty
         v.extend ["--model", model]
-      if let Some(_ifb5) = spec.resume
-        mut id = _ifb5
+      if let Some(mut id) = spec.resume
         v.extend ["--resume", id]
-      if let Some(_ifb6) = spec.effort.filter (fn (e:String) = e != "off")
-        mut e = _ifb6
+      if let Some(mut e) = spec.effort.filter (fn (e:String) = e != "off")
         v.extend ["--effort", e]
       v.push spec.prompt
     CliKind.Codex ->
       v.extend (["exec", "--json", "--skip-git-repo-check", "--sandbox", "read-only"])
       for f in ["shell_tool", "unified_exec", "multi_agent", "apps", "plugins", "browser_use", "computer_use"]
         v.extend ["-c", "features.$f=false"]
-      if let Some(_ifb7) = spec.agent
-        mut a = _ifb7
+      if let Some(mut a) = spec.agent
         v.extend ["-c", "mcp_servers.turbine.command=${toml_str a.mcp[0]}"]
         mut args: Array[String] = a.mcp[1:].map (fn (s) = toml_str s)
-        _fmt8 = args.join ","
-        v.extend ["-c", "mcp_servers.turbine.args=[$_fmt8]"]
+        formatted = args.join ","
+        v.extend ["-c", "mcp_servers.turbine.args=[$formatted]"]
         v.extend ["-c", "mcp_servers.turbine.default_tools_approval_mode=\"approve\""]
         v.extend ["-c", "approval_policy=\"never\""]
       if not model.is_empty
         v.extend ["-m", model]
-      if let Some(_ifb9) = spec.effort
-        mut e = _ifb9
+      if let Some(mut e) = spec.effort
         mut e = if (e == "off") == true then "minimal" else e
         v.extend ["-c", "model_reasoning_effort=${toml_str e}"]
-      _m10 = spec.resume
-      match _m10
-        Some(id) ->
-          mut id = id
+      match spec.resume
+        Some(mut id) ->
           v.extend ["resume", id, spec.prompt]
         None ->
           v.push (with_system spec)
     CliKind.Gemini ->
       v.extend (["-o", "stream-json"])
-      if let Some(_ifb11) = mcp
-        mut m = _ifb11
+      if let Some(mut m) = mcp
         mut file = spec.scratch.join "gemini-settings.json"
         mut m = m
         m["trust"] = true
@@ -153,8 +142,7 @@ pub def command spec:Spec -> (Array[String], Array[(String, String)])
         v.extend ["--approval-mode", "plan"]
       if not model.is_empty
         v.extend ["-m", model]
-      _m12 = spec.resume
-      match _m12
+      match spec.resume
         Some(_) ->
           v.extend ["--resume", "latest", "-p", spec.prompt]
         None ->
@@ -164,10 +152,8 @@ pub def command spec:Spec -> (Array[String], Array[(String, String)])
 ## The prompt with Turbine's instructions ahead of it (CLIs with no
 ## system-prompt option).
 def with_system spec:Spec -> String
-  _m13 = spec.agent
-  match _m13
-    Some(a) ->
-      mut a = a
+  match spec.agent
+    Some(mut a) ->
       "${a.system}\n\nUse only the turbine tools (they work the editor the person is watching).\n\nTask: ${spec.prompt}"
     None ->
       spec.prompt
@@ -196,91 +182,59 @@ pub enum CliEvent
 ## mcp_turbine_look, look).
 def tool_name n:String -> String
   for p in ["mcp__turbine__", "turbine__", "mcp_turbine_", "turbine."]
-    _sp14 = n
-    _pfx15 = p
-    _ifl16 = if (_sp14.starts_with _pfx15) == true then Some _sp14[_pfx15.length:] else None
-    if (_ifl16.is_some)
-      mut r = (_ifl16.unwrap)
+    text = n
+    prefix_str = p
+    if let Some(mut r) = if (text.starts_with prefix_str) == true then Some text[prefix_str.length:] else None
       return "$r"
   n
 
 ## What one line of the CLI's JSON output says. `streamed`: Claude's text
 ## already arrived in parts (its whole message repeats it).
 pub def parse_line kind:CliKind line:String inout streamed:bool -> Array[CliEvent]
-  _le17 = json.try_parse line.trim
-  if _le17.is_err
+  let Ok(mut v) = json.try_parse line.trim else
     return []
-  mut v = (_le17.unwrap)
   mut s = fn (v:json.Json) = v.as_str ?? ""
   mut out: Array[CliEvent] = []
   match kind
     CliKind.Claude ->
-      _m18 = v["type"].as_str ?? ""
-      mut _mf19 = false
-      if not _mf19
-        if (_m18 == "system")
-          if (v["subtype"] == "init")
-            _mf19 = true
-            if let Some(_ifb20) = v["session_id"].as_str
-              mut id = _ifb20
-              out.push (CliEvent.Session id)
-            for m in v["mcp_servers"].as_array.flatten
-              if (m["name"] == "turbine") and (m["status"] != "connected")
-                _fmt21 = m["status"].as_str ?? "failed"
-                out.push (CliEvent.Text "*(Turbine's IDE tools didn't start for it: $_fmt21)*\n\n")
-            if let Some(_ifb22) = v["apiKeySource"].as_str.filter (fn (s:String) = s != "none")
-              mut src = _ifb22
-              out.push (CliEvent.Text "*(Claude Code is using an API key from $src, not your account: run `claude` and /login)*\n\n")
-      if not _mf19
-        if (_m18 == "stream_event")
-          _mf19 = true
+      match v["type"].as_str ?? ""
+        "system" if v["subtype"] == "init" ->
+          if let Some(mut id) = v["session_id"].as_str
+            out.push (CliEvent.Session id)
+          for m in v["mcp_servers"].as_array.flatten
+            if (m["name"] == "turbine") and (m["status"] != "connected")
+              formatted = m["status"].as_str ?? "failed"
+              out.push (CliEvent.Text "*(Turbine's IDE tools didn't start for it: $formatted)*\n\n")
+          if let Some(mut src) = v["apiKeySource"].as_str.filter (fn (s:String) = s != "none")
+            out.push (CliEvent.Text "*(Claude Code is using an API key from $src, not your account: run `claude` and /login)*\n\n")
+        "stream_event" ->
           mut d = v["event"]["delta"]
-          _m23 = d["type"].as_str
-          mut _mf24 = false
-          if not _mf24
-            if ((_m23.is_some) and ((_m23.unwrap) == "text_delta"))
-              _mf24 = true
+          match d["type"].as_str
+            Some("text_delta") ->
               streamed = true
-              _ca25 = do
+              arg_val = do
                 mut v: json.Json = d["text"]
                 v.as_str ?? ""
-              out.push (CliEvent.Text _ca25)
-          if not _mf24
-            if ((_m23.is_some) and ((_m23.unwrap) == "thinking_delta"))
-              _mf24 = true
-              _ca26 = do
+              out.push (CliEvent.Text arg_val)
+            Some("thinking_delta") ->
+              arg_val_2 = do
                 mut v: json.Json = d["thinking"]
                 v.as_str ?? ""
-              out.push (CliEvent.Thinking _ca26)
-          if not _mf24
-            _mf24 = true
-            ()
+              out.push (CliEvent.Thinking arg_val_2)
+            _ -> ()
           if v["event"]["type"] == "message_start"
             streamed = false
-      if not _mf19
-        if (_m18 == "assistant")
-          _mf19 = true
+        "assistant" ->
           for c in v["message"]["content"].as_array.flatten
-            _m27 = c["type"].as_str
-            mut _mf28 = false
-            if not _mf28
-              if ((_m27.is_some) and ((_m27.unwrap) == "text"))
-                if (not streamed)
-                  _mf28 = true
-                  _ca29 = do
-                    mut v: json.Json = c["text"]
-                    v.as_str ?? ""
-                  out.push (CliEvent.Text _ca29)
-            if not _mf28
-              if ((_m27.is_some) and ((_m27.unwrap) == "tool_use"))
-                _mf28 = true
-                out.push (CliEvent.Tool (tool_name (c["name"].as_str ?? "")) c["input"])
-            if not _mf28
-              _mf28 = true
-              ()
-      if not _mf19
-        if (_m18 == "user")
-          _mf19 = true
+            match c["type"].as_str
+              Some("text") if not streamed ->
+                arg_val_3 = do
+                  mut v: json.Json = c["text"]
+                  v.as_str ?? ""
+                out.push (CliEvent.Text arg_val_3)
+              Some("tool_use") -> out.push (CliEvent.Tool (tool_name (c["name"].as_str ?? "")) c["input"])
+              _ -> ()
+        "user" ->
           for c in v["message"]["content"].as_array.flatten
             if c["type"] == "tool_result"
               mut text = ""
@@ -289,135 +243,94 @@ pub def parse_line kind:CliKind line:String inout streamed:bool -> Array[CliEven
               elif let Some(a) = c["content"].as_array
                 text = (a.filter_map (fn (x) = x["text"].as_str)).join "\n"
               out.push (CliEvent.ToolDone (c["is_error"] != true) text)
-      if not _mf19
-        if (_m18 == "result")
-          _mf19 = true
+        "result" ->
           mut err = (v["is_error"] == true) or (v["subtype"].as_str.is_some_and (fn (t:String) = t != "success"))
           out.push (CliEvent.Finished (if (err) == true then Some ((v["result"].as_str.or_else (fn () = v["subtype"].as_str)) ?? "failed") else None))
-      if not _mf19
-        _mf19 = true
-        ()
+        _ -> ()
     CliKind.Codex ->
       mut item = v["item"]
-      _m35 = (v["type"].as_str ?? "", item["type"].as_str ?? "")
-      mut _mf36 = false
-      if not _mf36
-        if ((_m35.0 == "thread.started"))
-          _mf36 = true
-          _ca37 = do
+      match (v["type"].as_str ?? "", item["type"].as_str ?? "")
+        ("thread.started", _) ->
+          arg_val_4 = do
             mut v: json.Json = v["thread_id"]
             v.as_str ?? ""
-          out.push (CliEvent.Session _ca37)
-      if not _mf36
-        if ((_m35.0 == "item.completed") and (_m35.1 == "agent_message"))
-          _mf36 = true
-          _ca38 = do
+          out.push (CliEvent.Session arg_val_4)
+        ("item.completed", "agent_message") ->
+          arg_val_5 = do
             mut v: json.Json = item["text"]
             v.as_str ?? ""
-          out.push (CliEvent.Text "$_ca38\n")
-      if not _mf36
-        if ((_m35.0 == "item.completed") and (_m35.1 == "reasoning"))
-          _mf36 = true
-          _ca39 = do
+          out.push (CliEvent.Text "$arg_val_5\n")
+        ("item.completed", "reasoning") ->
+          arg_val_6 = do
             mut v: json.Json = item["text"]
             v.as_str ?? ""
-          out.push (CliEvent.Thinking "$_ca39\n")
-      if not _mf36
-        if ((_m35.0 == "item.started") and (_m35.1 == "mcp_tool_call"))
-          _mf36 = true
+          out.push (CliEvent.Thinking "$arg_val_6\n")
+        ("item.started", "mcp_tool_call") ->
           out.push (CliEvent.Tool (tool_name (item["tool"].as_str ?? "")) item["arguments"])
-      if not _mf36
-        if ((_m35.0 == "item.completed") and (_m35.1 == "mcp_tool_call"))
-          _mf36 = true
+        ("item.completed", "mcp_tool_call") ->
           mut r = item["result"]
-          _call40 = r["content"].as_array.map fn (a:Array[json.Json])
+          call_res = r["content"].as_array.map fn (a:Array[json.Json])
             (a.filter_map (fn (x:json.Json) = x["text"].as_str)).join "\n"
-          _ca43 = do
+          arg_val_7 = do
             mut v: json.Json = item["error"]["message"]
             v.as_str ?? ""
-          mut text = _call40 ?? _ca43
+          mut text = call_res ?? arg_val_7
           out.push (CliEvent.ToolDone ((item["status"] != "failed") and item["error"].is_null) text)
-      if not _mf36
-        if ((_m35.0 == "turn.completed"))
-          _mf36 = true
-          out.push (CliEvent.Finished None)
-      if not _mf36
-        if ((_m35.0 == "turn.failed"))
-          _mf36 = true
-          _ca44 = do
+        ("turn.completed", _) -> out.push (CliEvent.Finished None)
+        ("turn.failed", _) ->
+          arg_val_8 = do
             mut v: json.Json = v["error"]["message"]
             v.as_str ?? ""
-          out.push (CliEvent.Finished (Some _ca44))
-      if not _mf36
-        if ((_m35.0 == "error"))
-          _mf36 = true
-          _ca45 = do
+          out.push (CliEvent.Finished (Some arg_val_8))
+        ("error", _) ->
+          arg_val_9 = do
             mut v: json.Json = v["message"]
             v.as_str ?? ""
-          out.push (CliEvent.Finished (Some _ca45))
-      if not _mf36
-        _mf36 = true
-        ()
+          out.push (CliEvent.Finished (Some arg_val_9))
+        _ -> ()
     CliKind.Gemini ->
-      _m46 = v["type"].as_str ?? ""
-      mut _mf47 = false
-      if not _mf47
-        if (_m46 == "init")
-          _mf47 = true
-          out.push (CliEvent.Session "latest")
-      if not _mf47
-        if (_m46 == "message")
-          if (v["role"] == "assistant")
-            _mf47 = true
-            _ca48 = do
-              mut v: json.Json = v["content"]
-              v.as_str ?? ""
-            out.push (CliEvent.Text _ca48)
-      if not _mf47
-        if (_m46 == "tool_use")
-          _mf47 = true
+      match v["type"].as_str ?? ""
+        "init" -> out.push (CliEvent.Session "latest")
+        "message" if v["role"] == "assistant" ->
+          arg_val_10 = do
+            mut v: json.Json = v["content"]
+            v.as_str ?? ""
+          out.push (CliEvent.Text arg_val_10)
+        "tool_use" ->
           out.push (CliEvent.Tool (tool_name (v["tool_name"].as_str ?? "")) v["parameters"])
-      if not _mf47
-        if (_m46 == "tool_result")
-          _mf47 = true
-          _opt51 = v["output"].as_str
-          _ca52 = do
+        "tool_result" ->
+          opt_val = v["output"].as_str
+          arg_val_11 = do
             mut v: json.Json = v["error"]["message"]
             v.as_str ?? ""
-          out.push (CliEvent.ToolDone (v["status"] != "error") (_opt51 ?? _ca52))
-      if not _mf47
-        if (_m46 == "error")
-          _mf47 = true
-          _ca53 = do
+          out.push (CliEvent.ToolDone (v["status"] != "error") (opt_val ?? arg_val_11))
+        "error" ->
+          arg_val_12 = do
             mut v: json.Json = v["message"]
             v.as_str ?? ""
-          out.push (CliEvent.Text "\n$_ca53\n")
-      if not _mf47
-        if (_m46 == "result")
-          _mf47 = true
+          out.push (CliEvent.Text "\n$arg_val_12\n")
+        "result" ->
           mut err = v["status"] == "error"
-          _ca56 = do
+          arg_val_13 = do
             mut v: json.Json = v["error"]["message"]
             v.as_str ?? ""
-          out.push (CliEvent.Finished (if (err) == true then Some _ca56 else None))
-      if not _mf47
-        _mf47 = true
-        ()
+          out.push (CliEvent.Finished (if (err) == true then Some arg_val_13 else None))
+        _ -> ()
   out.retain fn (e)
-    mut _mm58 = false
-    if not _mm58
+    mut matched = false
+    if not matched
       match e
         CliEvent.Text(t) ->
           if (t.is_empty)
-            _mm58 = true
+            matched = true
         _ -> ()
-    if not _mm58
+    if not matched
       match e
         CliEvent.Thinking(t) ->
           if (t.is_empty)
-            _mm58 = true
+            matched = true
         _ -> ()
-    not _mm58
+    not matched
   out
 
 ## A running CLI. Dropping it (or [`CliRun::stop`]) ends the process.
@@ -428,8 +341,8 @@ pub struct CliRun
 impl CliRun
   ## Start it on a thread (starting a process may be slow): events follow.
   pub def start spec:Spec -> CliRun
-    _ch59 = make_chan[CliEvent] 0
-    mut (tx, rx) = (_ch59, _ch59)
+    chan = make_chan[CliEvent] 0
+    mut (tx, rx) = (chan, chan)
     mut child = Mutex.new None
     mut c = child
     spawn (fn () = run spec tx c)
@@ -439,9 +352,7 @@ impl CliRun
     self.rx.try_drain
 
   pub def stop self -> ()
-    _ifl61 = self.child.with_lock (fn (_mg60) = _mg60.take)
-    if (_ifl61.is_some)
-      mut c = (_ifl61.unwrap)
+    if let Some(mut c) = self.child.with_lock (fn (guard) = guard.take)
       c.kill
       c.wait
 
@@ -457,23 +368,18 @@ def run spec:Spec tx:Channel[CliEvent] slot:Mutex[Option[process.Child]] -> ()
   if spec.kind == CliKind.Claude
     for v in CLAUDE_NOT_ACCOUNT
       cmd.env_remove v
-  _mv63 = do
-    _m62 = cmd.spawn
-    match _m62
-      Ok(c) ->
-        mut c = c
-        c
-      Err(e) ->
-        mut e = e
-        if (tx.send (CliEvent.Finished (Some "can't start ${spec.kind.label}: $e"))) == true then Ok () else Err "closed"
-        return ()
-        ()
-  mut child = _mv63
+  mut child = match cmd.spawn
+    Ok(mut c) ->
+      c
+    Err(mut e) ->
+      if (tx.send (CliEvent.Finished (Some "can't start ${spec.kind.label}: $e"))) == true then Ok () else Err "closed"
+      return ()
+      ()
   mut out = child.stdout.take.unwrap
   err_c = child.stderr.take.unwrap
   slot.set (Some child)
   errs_ch = make_chan[String] 1
-  _sp64 = fn ()
+  task = fn ()
     mut e_rd = err_c
     mut s = ""
     while true
@@ -485,7 +391,7 @@ def run spec:Spec tx:Channel[CliEvent] slot:Mutex[Option[process.Child]] -> ()
         s += l.trim_end
         s += "\n"
     _ = errs_ch.send s
-  _ = spawn _sp64
+  _ = spawn task
   mut finished = false
   mut streamed = false
   while true
@@ -495,54 +401,36 @@ def run spec:Spec tx:Channel[CliEvent] slot:Mutex[Option[process.Child]] -> ()
       break
     line = line.trim_end
     for e in parse_line spec.kind line streamed
-      mut _mm66 = false
+      mut matched = false
       match e
-        CliEvent.Finished(_) -> _mm66 = true
+        CliEvent.Finished(_) -> matched = true
         _ -> ()
-      finished = finished or _mm66
+      finished = finished or matched
       if (if (tx.send e) == true then Ok () else Err "closed").is_err
         return ()
-  _call68 = (slot.with_lock (fn (_mg67) = _mg67.take)).map fn (c_in:process.Child)
+  mut status = (slot.with_lock (fn (guard) = guard.take)).map fn (c_in:process.Child)
     mut c = c_in
     c.wait
-  mut status = _call68
   mut stderr = errs_ch.recv ?? ""
   if not finished
-    _mv73 = do
-      _ms69 = status
-      mut _mf70 = false
-      mut _mres71: Option[Option[String]] = None
-      if not _mf70
-        if (_ms69.is_none)
-          _mf70 = true
-          _mres71 = Some (None)
-      if not _mf70
-        if ((_ms69.is_some) and ((_ms69.unwrap).is_ok))
-          mut s = ((_ms69.unwrap).unwrap)
-          if (s.success)
-            _mf70 = true
-            _mres71 = Some (None)
-      if not _mf70
-        _mf70 = true
-        _opt72 = last_lines stderr
-        _mres71 = Some (Some (_opt72 ?? "${spec.kind.label} stopped"))
-      _mres71.unwrap
-    mut error = _mv73
+    mut error = match status
+      None -> None
+      Some(Ok(mut s)) if s.success -> None
+      _ ->
+        Some ((last_lines stderr) ?? "${spec.kind.label} stopped")
     if (tx.send (CliEvent.Finished error)) == true then Ok () else Err "closed"
 
 def existing p:Path -> Path
   if p.is_dir
     p.to_path_buf
   else
-    _opt74 = (env.get "HOME").map (fn (_p) = Path _p)
-    _opt74 ?? "/"
+    ((env.get "HOME").map (fn (_p) = Path _p)) ?? "/"
 
 def last_lines s:String -> Option[String]
   mut lines: Array[String] = ((str_lines s).map (fn (_s) = _s.trim)).filter (fn (l) = not l.is_empty)
-  _ss78 = lines.length
-  _ss79 = 3
-  _tv80 = if ((not lines.is_empty)) == true then Some (lines[if (_ss78 > _ss79) == true then (_ss78 - _ss79) else 0:].join " ") else None
-  _tv80
+  lhs_val = lines.length
+  lhs_val_2 = 3
+  if ((not lines.is_empty)) == true then Some (lines[if (lhs_val > lhs_val_2) == true then (lhs_val - lhs_val_2) else 0:].join " ") else None
 
 def spec kind:CliKind agent:bool -> Spec
   Spec { kind: kind, bin: Path "/bin/${kind.bin}", model: "", prompt: "do it", agent: if (agent) == true then Some (AgentSetup { system: "SYS", mcp: ["/bin/turbine", "mcp", "--socket", "/run/t.sock"] }) else None, cwd: "/", scratch: env.temp_dir.join "turbine-cli-agent-test", resume: None, effort: None }

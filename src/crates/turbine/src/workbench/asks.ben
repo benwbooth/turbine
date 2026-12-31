@@ -42,18 +42,12 @@ impl Asker
     _ch_ans = make_chan[Answer] 0
     done = _ch_ans
     rx = _ch_ans
-    _call4 = (sync.ThreadBuilder.new.name "turbine-asks").spawn fn ()
-      while true
-        _rcv0 = asks.recv
-        _wl1 = if (_rcv0.is_some) == true then Ok (_rcv0.unwrap) else Err "closed"
-        if not ((_wl1.is_ok))
-          break
-        mut a = (_wl1.unwrap)
+    (sync.ThreadBuilder.new.name "turbine-asks").spawn fn ()
+      while let Some(mut a) = asks.recv
         mut answer = _answer_ask a
         if (done.send answer).is_err
           return ()
       ()
-    _call4
     Asker { tx: tx, rx: rx, pending: 0 }
 
   pub def default_val -> Asker = Asker.default
@@ -65,9 +59,9 @@ impl Asker
 
   pub def answers inout self -> Array[Answer]
     mut v: Array[Answer] = self.rx.try_drain
-    _ss5 = self.pending
-    _ss6 = v.length
-    self.pending = if (_ss5 > _ss6) == true then (_ss5 - _ss6) else 0
+    lhs_val = self.pending
+    lhs_val_2 = v.length
+    self.pending = if (lhs_val > lhs_val_2) == true then (lhs_val - lhs_val_2) else 0
     v
 
 
@@ -75,28 +69,18 @@ impl Workbench
   ## Send what the editors want to know; take what's been answered.
   pub def poll_asks inout self -> ()
     for i in 0..self.windows.length
-      _le7 = self.windows[i].ed.asked_indent.take
-      if _le7.is_none
+      let Some(mut line) = self.windows[i].ed.asked_indent.take else
         continue
-      mut line = (_le7.unwrap)
       mut w = self.windows[i]
-      _le8 = w.lang
-      if _le8.is_none
+      let Some(mut lang) = w.lang else
         continue
-      mut lang = (_le8.unwrap)
       mut ask = Ask.Indent w.win.id lang "${w.ed.doc.rope}" line (w.ed.doc.line line)
       self.asks.ask ask
     for a in self.asks.answers
       match a
-        Answer.Indent(win, line, line_text, opens) ->
-          mut win = win
-          mut line = line
-          mut line_text = line_text
-          mut opens = opens
-          _le9 = self.windows.find (fn (w) = w.win.id == win)
-          if _le9.is_none
+        Answer.Indent(mut win, mut line, mut line_text, mut opens) ->
+          let Some(mut w) = self.windows.find (fn (w) = w.win.id == win) else
             continue
-          mut w = (_le9.unwrap)
           mut ed = w.ed
           mut now = ed.doc.line line
           if ((not opens) or ((line + 1) >= ed.doc.len_lines)) or (now.trim != line_text.trim)
@@ -116,15 +100,9 @@ impl Workbench
             ed.cursor = (c + n_want) - n_has
           elif c > at
             ed.cursor = at + n_want
-        Answer.Tip(anchor, rendered, md) ->
-          mut anchor = anchor
-          mut rendered = rendered
-          mut md = md
+        Answer.Tip(mut anchor, mut rendered, mut md) ->
           self.tip_rendered anchor rendered md
-        Answer.Language(lang, outdent, snippets) ->
-          mut lang = lang
-          mut outdent = outdent
-          mut snippets = snippets
+        Answer.Language(mut lang, mut outdent, mut snippets) ->
           for _w in self.windows.filter (fn (w) = w.lang == (Some lang))
             mut w = _w
             w.ed.outdent_words = outdent
@@ -134,8 +112,7 @@ impl Workbench
   ## (again after your snippets change).
   pub def learn_language inout self lang:String -> ()
     if self.snippet_cache.contains_key lang
-      if let Some(_ifb10) = (self.windows.find (fn (w) = (w.lang == (Some lang)) and (not w.ed.outdent_words.is_empty))).map (fn (w) = w.ed.outdent_words)
-        mut words = _ifb10
+      if let Some(mut words) = (self.windows.find (fn (w) = (w.lang == (Some lang)) and (not w.ed.outdent_words.is_empty))).map (fn (w) = w.ed.outdent_words)
         for _w in self.windows.filter (fn (w) = w.lang == (Some lang))
           mut w = _w
           w.ed.outdent_words = words

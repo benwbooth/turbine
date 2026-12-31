@@ -69,10 +69,10 @@ def _fnv1a_32 s:String -> i64
 ## The container's name for a project folder.
 pub def container_name workspace:Path -> String
   hv = _fnv1a_32 workspace.str
-  _call1 = (_ben_utf8_chars ((workspace.file_name.map (fn (n) = n.to_lower)) ?? "")).filter fn (c:String)
-    _asc0 = c
-    ((((if (_asc0.is_empty) == true then -1 else (str_byte_at _asc0 0)) >= 48) and ((if (_asc0.is_empty) == true then -1 else (str_byte_at _asc0 0)) <= 57)) or (((if (_asc0.is_empty) == true then -1 else (str_byte_at _asc0 0)) >= 65) and ((if (_asc0.is_empty) == true then -1 else (str_byte_at _asc0 0)) <= 90)) or (((if (_asc0.is_empty) == true then -1 else (str_byte_at _asc0 0)) >= 97) and ((if (_asc0.is_empty) == true then -1 else (str_byte_at _asc0 0)) <= 122))) or (c == "-")
-  mut base: String = (_ben_arr_take_str _call1 (24 as i64)).string.join ""
+  call_res = (_ben_utf8_chars ((workspace.file_name.map (fn (n) = n.to_lower)) ?? "")).filter fn (c:String)
+    ch = c
+    ((((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) >= 48) and ((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) <= 57)) or (((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) >= 65) and ((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) <= 90)) or (((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) >= 97) and ((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) <= 122))) or (c == "-")
+  mut base: String = (_ben_arr_take_str call_res (24 as i64)).string.join ""
   "turbine-$base-${_ben_fmt_hex hv 8 false}"
 
 def docker -> Command
@@ -90,30 +90,28 @@ def run_told c_in:Command progress:fn (String) -> () -> Result[(), String]
   tail: Mutex[Array[String]] = Mutex.new ([])
   t2 = tail
   done_ch = make_chan[i64] 1
-  _sp5 = fn ()
-    if let Some(_ifb2) = err_c
-      mut e = _ifb2
+  task = fn ()
+    if let Some(mut e) = err_c
       while true
         mut l = ""
         rr = e.read_line l
         if rr.is_err or (rr.unwrap) <= 0
           break
         mut lt = l.trim_end
-        _mtx3 = t2
-        mut t = _mtx3.raw_lock
+        lock = t2
+        mut t = lock.raw_lock
         _ = 0
         t.push lt
         if t.length > 8
           t.remove 0
-        _mtx3.raw_store t
-        _mtx3.unlock
+        lock.raw_store t
+        lock.unlock
       ()
     else
       ()
     _ = done_ch.send 1
-  _ = spawn _sp5
-  if let Some(_ifb6) = child.stdout.take
-    mut o = _ifb6
+  _ = spawn task
+  if let Some(mut o) = child.stdout.take
     while true
       mut l = ""
       ro = o.read_line l
@@ -125,20 +123,19 @@ def run_told c_in:Command progress:fn (String) -> () -> Result[(), String]
   if wait_res.is_err
     return Err wait_res.unwrap_err
   mut st = wait_res.unwrap
-  _mtx7 = tail
-  mut tail = _mtx7.raw_lock
-  mut _held8 = true
+  lock_2 = tail
+  mut tail = lock_2.raw_lock
+  mut lock_held = true
   defer
-    if _held8
-      _mtx7.raw_store tail
-      _mtx7.unlock
+    if lock_held
+      lock_2.raw_store tail
+      lock_2.unlock
   for l in tail
     progress l
   if st.success
     Ok ()
   else
-    _opt9 = tail.last
-    Err ("${_opt9 ?? "docker failed ($st)"}")
+    Err ("${(tail.last) ?? "docker failed ($st)"}")
 
 def inspect id:String what:String -> Option[String]
   mut o = ((docker.args ["inspect", "-f", what, id]).output.ok.filter (fn (o) = o.status.success))?
@@ -160,62 +157,38 @@ impl Container
       progress "Removing $id…"
       (docker.args ["rm", "-f", id]).output
     mut made = false
-    _m10 = inspect id "{{.State.Running}}"
-    mut _mf11 = false
-    if not _mf11
-      if ((_m10.is_some) and ((_m10.unwrap) == "true"))
-        _mf11 = true
-        progress "$id is running"
-    if not _mf11
-      if (_m10.is_some)
-        _mf11 = true
+    match inspect id "{{.State.Running}}"
+      Some("true") -> progress "$id is running"
+      Some(_) ->
         progress "Starting $id…"
-        _blk12 = do
+        block_val = do
           mut c = docker
           c.args ["start", id]
           c
-        (run_told _blk12 progress)?
-    if not _mf11
-      if (_m10.is_none)
-        _mf11 = true
-        _mv19 = do
-          _ms13 = (cfg.image, cfg.dockerfile)
-          mut _mf14 = false
-          mut _mres15: Option[String] = None
-          if not _mf14
-            if ((_ms13.1.is_some))
-              mut df = (_ms13.1.unwrap)
-              _mf14 = true
-              mut tag = "$id-image"
-              progress "Building $tag from ${df.str}…"
-              mut c = docker
-              (c.args ["build", "-t", tag, "-f"]).arg df.str
-              for _for16 in cfg.build_args
-                mut k = _for16.0
-                mut v = _for16.1
-                (c.arg "--build-arg").arg "$k=$v"
-              _opt17 = cfg.context
-              c.arg (_opt17 ?? (df.parent)).str
-              (run_told c progress)?
-              _mres15 = Some (tag)
-          if not _mf14
-            if ((_ms13.0.is_some) and (_ms13.1.is_none))
-              mut img = (_ms13.0.unwrap)
-              _mf14 = true
-              if (((docker.args ["image", "inspect", img]).stdout 2).stderr 2).status.map_or true (fn (s) = not s.success)
-                progress "Pulling $img…"
-                _blk18 = do
-                  mut c = docker
-                  c.args ["pull", img]
-                  c
-                (run_told _blk18 progress)?
-              _mres15 = Some (img)
-          if not _mf14
-            if ((_ms13.0.is_none) and (_ms13.1.is_none))
-              _mf14 = true
-              return Err "devcontainer.json gives no image or Dockerfile"
-          _mres15.unwrap
-        mut image = _mv19
+        (run_told block_val progress)?
+      None ->
+        mut image = match (cfg.image, cfg.dockerfile)
+          (_, Some(mut df)) ->
+            mut tag = "$id-image"
+            progress "Building $tag from ${df.str}…"
+            mut c = docker
+            (c.args ["build", "-t", tag, "-f"]).arg df.str
+            for (mut k, mut v) in cfg.build_args
+              (c.arg "--build-arg").arg "$k=$v"
+            c.arg ((cfg.context) ?? (df.parent)).str
+            (run_told c progress)?
+            tag
+          (Some(mut img), None) ->
+            if (((docker.args ["image", "inspect", img]).stdout 2).stderr 2).status.map_or true (fn (s) = not s.success)
+              progress "Pulling $img…"
+              block_val_2 = do
+                mut c = docker
+                c.args ["pull", img]
+                c
+              (run_told block_val_2 progress)?
+            img
+          (None, None) -> return Err "devcontainer.json gives no image or Dockerfile"
+          _ -> panic "non-exhaustive match"
         progress "Making $id…"
         mut ws = workspace.str
         mut c = docker
@@ -223,9 +196,7 @@ impl Container
         (((c.arg "-v").arg "$ws:$ws").arg "-w").arg ws
         if not (cfg.run_args.any (fn (a:String) = (a.starts_with "--network") or (a == "--net")))
           c.args ["--network", "host"]
-        for _for20 in cfg.env
-          mut k = _for20.0
-          mut v = _for20.1
+        for (mut k, mut v) in cfg.env
           (c.arg "-e").arg "$k=$v"
         for m in cfg.mounts
           (c.arg "--mount").arg m
@@ -233,12 +204,12 @@ impl Container
         c.args ["--entrypoint", "sh", image, "-c", "trap 'exit 0' TERM; while sleep 1000; do :; done"]
         (run_told c progress)?
         made = true
-    _ifv21 = do
+    branch_val = do
       if cfg.name.is_empty
         (workspace.file_name) ?? ""
       else
         cfg.name
-    mut con = Container { id: id, label: _ifv21, workspace: workspace, user: cfg.user, home: Path "/", path: "", which: Mutex.default_val, offline: false }
+    mut con = Container { id: id, label: branch_val, workspace: workspace, user: cfg.user, home: Path "/", path: "", which: Mutex.default_val, offline: false }
     mut probe = "printf '%s\\n' \"\$HOME\"; p=\$(\"\${SHELL:-sh}\" -lc 'printf \"%s\" \"\$PATH\"' 2>/dev/null </dev/null); case \"\$p\" in /*) printf '%s\\n' \"\$p\";; *) printf '%s\\n' \"\$PATH\";; esac"
     mut o = (con.exec_cmd None "exec sh -c ${quote probe}" false).output?
     mut text = o.stdout
@@ -261,11 +232,9 @@ impl Container
   pub def exec_cmd self cwd:Option[Path] line:String tty:bool -> Command
     mut c = process.Command.new "docker"
     (c.arg "exec").arg (if (tty) == true then "-it" else "-i")
-    if let Some(_ifb23) = self.user
-      mut u = _ifb23
+    if let Some(mut u) = self.user
       c.args ["-u", u]
-    if let Some(_ifb24) = cwd
-      mut d = _ifb24
+    if let Some(mut d) = cwd
       (c.arg "-w").arg d.str
     (c.arg self.id).args ["sh", "-c"]
     mut path = if (self.path.is_empty) == true then "" else "PATH=${quote self.path}; export PATH; "
@@ -289,31 +258,30 @@ impl Container
 
   ## What a path of the container's own is.
   pub def meta_inside self p:Path follow:bool -> Result[Meta, String]
-    _fmt25 = if (follow) == true then "-L " else ""
-    mut line = "exec stat $_fmt25-c '%F|%s|%Y|%f' -- ${quote p.str}"
+    formatted = if (follow) == true then "-L " else ""
+    mut line = "exec stat $formatted-c '%F|%s|%Y|%f' -- ${quote p.str}"
     mut o = (self.exec_cmd None line false).output?
     if not o.status.success
       return Err "${p.str}: not in the container"
     mut t = o.stdout
     mut f: Array[String] = t.trim.split "|"
     mut kind = f.first ?? ""
-    _call27 = (f.get 1).and_then fn (n:String)
-      _prs26 = n.parse[i64]
-      (if (_prs26.is_some) == true then Ok (_prs26.unwrap) else Err "parse error").ok
-    _call29 = (f.get 2).and_then fn (n:String)
-      _prs28 = n.parse[i64]
-      (if (_prs28.is_some) == true then Ok (_prs28.unwrap) else Err "parse error").ok
-    Ok (lib.Meta { is_dir: kind == "directory", is_file: kind.contains "regular", is_symlink: kind == "symbolic link", len: trunc_u64 (_call27 ?? 0), modified: _call29.map (fn (s) = 0 + (s * 1000)), mode: (f.get 3).and_then (fn (n:String) = (_ben_from_str_radix_u32 n (16 as i64)).ok) })
+    call_res = (f.get 1).and_then fn (n:String)
+      parsed = n.parse[i64]
+      (if (parsed.is_some) == true then Ok (parsed.unwrap) else Err "parse error").ok
+    call_res_2 = (f.get 2).and_then fn (n:String)
+      parsed_2 = n.parse[i64]
+      (if (parsed_2.is_some) == true then Ok (parsed_2.unwrap) else Err "parse error").ok
+    Ok (lib.Meta { is_dir: kind == "directory", is_file: kind.contains "regular", is_symlink: kind == "symbolic link", len: trunc_u64 (call_res ?? 0), modified: call_res_2.map (fn (s) = 0 + (s * 1000)), mode: (f.get 3).and_then (fn (n:String) = (_ben_from_str_radix_u32 n (16 as i64)).ok) })
 
   ## The argv for a terminal there.
   pub def terminal_argv self cwd:Path argv:Array[String] -> Array[String]
-    _ifv31 = do
+    mut run = do
       if argv.is_empty
         "if command -v bash >/dev/null 2>&1; then exec bash -l; else exec sh -l; fi"
       else
-        _fmt30 = (argv.map (fn (a:String) = quote a)).join " "
-        "exec $_fmt30"
-    mut run = _ifv31
+        formatted = (argv.map (fn (a:String) = quote a)).join " "
+        "exec $formatted"
     mut c = self.exec_cmd (Some cwd) run true
     mut out: Array[String] = [c.prog]
     out.extend c.cmd_args

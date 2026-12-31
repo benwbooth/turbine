@@ -26,6 +26,54 @@ def test_framing_round_trips -> ()
   assert_eq (read_message rfd).unwrap None
   _ = libc.close rfd
 
+@test
+def test_malformed_json_returns_err -> ()
+  fds = libc.pipe
+  rfd = fds[0]
+  wfd = fds[1]
+  bad = "{not valid json"
+  frame = "Content-Length: ${bad.length}\r\n\r\n$bad"
+  _ = libc.write_str wfd frame
+  _ = libc.close wfd
+  res = read_message rfd
+  assert res.is_err
+  _ = libc.close rfd
+
+@test
+def test_from_streams_skips_malformed_and_reads_next -> ()
+  p1 = libc.pipe
+  p2 = libc.pipe
+  proc = (RpcProcess.from_streams "test-rpc" p1[0] p2[1] None).unwrap
+  bad = "{broken"
+  _ = libc.write_str p1[1] "Content-Length: ${bad.length}\r\n\r\n$bad"
+  (write_message p1[1] (Dict { "ok": true })).unwrap
+  _ = libc.close p1[1]
+  mut got_log = false
+  mut got_ok = false
+  mut start = os_monotonic_ms ()
+  while (not got_ok) and (((os_monotonic_ms ()) - start) < 3000)
+    for ev in proc.incoming
+      match ev
+        Incoming.Log(msg) ->
+          if msg.contains "invalid JSON"
+            got_log = true
+        Incoming.Message(m) ->
+          if m["ok"].as_bool == (Some true)
+            got_ok = true
+        _ -> ()
+    sync.sleep_ms 5
+  assert got_log
+  assert got_ok
+  _ = libc.close p2[0]
+  _ = libc.close p2[1]
+  _ = libc.close p1[0]
+
 test "framing_round_trips"
   test_framing_round_trips
+
+test "malformed_json_returns_err"
+  test_malformed_json_returns_err
+
+test "from_streams_skips_malformed_and_reads_next"
+  test_from_streams_skips_malformed_and_reads_next
 

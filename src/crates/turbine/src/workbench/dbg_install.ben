@@ -9,16 +9,14 @@ impl Workbench
   ## nothing Turbine can install.
   pub def offer_debugger inout self lang:String -> ()
     mut label = turbine_syntax.label lang
-    _le0 = debuggers.recipe lang
-    if _le0.is_none
+    let Some(mut r) = debuggers.recipe lang else
       self.show_help "Debugging $label" (debuggers.guide lang)
       return ()
-    mut r = (_le0.unwrap)
     mut missing = debuggers.missing_needs r
     mut text = "No debugger for $label is installed.\n\nTurbine can install ${r.name}: from ${r.source}\n(${r.size}), into ${(debuggers.root.join r.key).display}."
     if not missing.is_empty
-      _fmt1 = missing.join ", "
-      text += "\n\nIt needs $_fmt1 first (see the guide)."
+      formatted = missing.join ", "
+      text += "\n\nIt needs $formatted first (see the guide)."
     mut buttons = []
     if missing.is_empty
       buttons.push (ui.button "install" "~I~nstall" true)
@@ -29,12 +27,10 @@ impl Workbench
 
   ## The offer's answer.
   pub def debugger_dialog_done inout self kind:String button:String -> bool
-    _sp2 = kind
-    _pfx3 = "install_debugger:"
-    _le4 = if (_sp2.starts_with _pfx3) == true then Some _sp2[_pfx3.length:] else None
-    if _le4.is_none
+    text = kind
+    prefix_str = "install_debugger:"
+    let Some(mut lang) = if (text.starts_with prefix_str) == true then Some text[prefix_str.length:] else None else
       return false
-    mut lang = (_le4.unwrap)
     mut lang = "$lang"
     match button
       "install" ->
@@ -51,51 +47,45 @@ impl Workbench
     if self.dbg_install.is_some
       self.say "A debugger is being installed already"
       return ()
-    _ch5 = make_chan[String] 0
-    tx_c = _ch5
-    rx = _ch5
-    _ch6 = make_chan[Result[(), String]] 0
-    done_tx_c = _ch6
-    done_rx = _ch6
+    chan = make_chan[String] 0
+    tx_c = chan
+    rx = chan
+    chan_2 = make_chan[Result[(), String]] 0
+    done_tx_c = chan_2
+    done_rx = chan_2
     l_c = lang
-    _sp7 = fn ()
+    task = fn ()
       mut r = debuggers.install l_c tx_c
       _ = done_tx_c.send r
       ()
-    spawn _sp7
+    spawn task
     self.special_window "output"
     self.append_output "Installing the ${turbine_syntax.label lang} debugger…\n"
     self.dbg_install = Some (lang, rx, done_rx)
 
   ## Each tick: an installation's progress, and its end.
   pub def dbg_install_tick inout self -> ()
-    _le8 = self.dbg_install
-    if _le8.is_none
+    let Some((mut lang, mut rx, mut done)) = self.dbg_install else
       return ()
-    mut lang = ((_le8.unwrap)).0
-    mut rx = ((_le8.unwrap)).1
-    mut done = ((_le8.unwrap)).2
     mut lines: Array[String] = rx.try_drain
-    _trv9 = done.try_recv
-    mut finished = (if (_trv9.is_some) == true then Ok (_trv9.unwrap) else Err "empty").ok
+    received = done.try_recv
+    mut finished = (if (received.is_some) == true then Ok (received.unwrap) else Err "empty").ok
     mut lang = lang
     for l in lines
       self.append_output "$l\n"
-    _le10 = finished
-    if _le10.is_none
+    let Some(mut r) = finished else
       return ()
-    mut r = (_le10.unwrap)
     self.dbg_install = None
-    mut _mf11 = false
-    if not _mf11
+    mut matched = false
+    if not matched
       if ((r.is_ok) and ((r.unwrap) == ()))
-        _mf11 = true
+        matched = true
         self.say "Debugger for ${turbine_syntax.label lang} installed: debugging"
         self.start_debugging false
-    if not _mf11
+    if not matched
       match r
         Err(e) ->
-          _mf11 = true
+          matched = true
           self.append_output "Failed: $e\n"
           self.say "Couldn't install the debugger: $e (Run > Debugger Setup Guide)"
         _ -> ()

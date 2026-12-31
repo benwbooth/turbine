@@ -8,6 +8,7 @@ import sync
 import process
 import net
 import libc
+import ffi
 import turbine_host
 from net import IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UnixStream, UnixListener, TcpStream, TcpListener
 from turbine_text.compat import _ben_arr_take_str, _ben_utf8_chars
@@ -28,6 +29,7 @@ pub struct RpcProcess
   out: Channel[json.Json]
   inc: Channel[Incoming]
   name: String
+  owner: Arc[i64]
 
 ## Is a program on PATH?
 pub def on_path name:String -> bool
@@ -41,28 +43,35 @@ pub def on_path name:String -> bool
 def _read_fd_line rfd:i64 -> Result[(bool, String), String]
   if rfd < 0
     return Ok (false, "")
-  mut line = ""
+  mut bytes: Array[u8] = []
+  mut nread: i64 = 0
+  mut err_msg = ""
   unsafe
-    h = ffi.dlopen ""
-    fn_rd = ffi.dlsym h "read"
     buf = ffi.alloc 8
-    if fn_rd != 0 and buf != 0
-      mut nread: i64 = 0
-      while true
-        n = ffi.call3 fn_rd rfd buf 1
-        if n <= 0
-          if nread == 0
-            ffi.free buf
-            return Ok (false, "")
-          break
-        b = ffi.read_u8 buf 0
-        nread += 1
-        if b == 10
-          break
-        line += str_from_byte b
-    if buf != 0
-      ffi.free buf
-  Ok (true, line)
+    if buf == 0
+      return Err "alloc failed"
+    while true
+      n = libc.read rfd buf 1
+      if n < 0
+        err = libc.errno
+        if err == libc.EINTR
+          continue
+        err_msg = "read failed: ${libc.strerror err}"
+        break
+      if n == 0
+        if nread == 0
+          ffi.free buf
+          return Ok (false, "")
+        break
+      b = ffi.read_u8 buf 0
+      nread += 1
+      if b == 10
+        break
+      bytes.push b
+    ffi.free buf
+  if not err_msg.is_empty
+    return Err err_msg
+  Ok (true, libc.bytes_to_string bytes)
 
 def _read_fd_exact rfd:i64 count:i64 -> Result[String, String]
   if rfd < 0
@@ -70,30 +79,29 @@ def _read_fd_exact rfd:i64 count:i64 -> Result[String, String]
   if count <= 0
     return Ok ""
   mut out = ""
-  mut ok = true
+  mut err_msg = ""
   unsafe
-    h = ffi.dlopen ""
-    fn_rd = ffi.dlsym h "read"
     buf = ffi.alloc count
-    if fn_rd != 0 and buf != 0
-      mut got: i64 = 0
-      while got < count
-        n = ffi.call3 fn_rd rfd (buf + got) (count - got)
-        if n <= 0
-          ok = false
-          break
-        got += n
-      if ok
-        mut i: i64 = 0
-        while i < count
-          out += str_from_byte (ffi.read_u8 buf i)
-          i += 1
-    else
-      ok = false
-    if buf != 0
-      ffi.free buf
-  if not ok
-    return Err "unexpected EOF"
+    if buf == 0
+      return Err "alloc failed"
+    mut got: i64 = 0
+    while got < count
+      n = libc.read rfd (buf + got) (count - got)
+      if n < 0
+        err = libc.errno
+        if err == libc.EINTR
+          continue
+        err_msg = "read failed: ${libc.strerror err}"
+        break
+      if n == 0
+        err_msg = "unexpected EOF"
+        break
+      got += n
+    if err_msg.is_empty
+      out = libc.ptr_to_string buf count
+    ffi.free buf
+  if not err_msg.is_empty
+    return Err err_msg
   Ok out
 
 ## Read one Content-Length framed message from file descriptor `rfd`.
@@ -108,36 +116,61 @@ pub def read_message rfd:i64 -> Result[Option[json.Json], String]
       if len.is_some
         break
       continue
-    _soi2 = str_index_of line ":"
-    if _soi2 >= 0
-      hdr_name = line[0:_soi2].trim
-      hdr_val = line[(_soi2 + 1):].trim
+    split_idx = str_index_of line ":"
+    if split_idx >= 0
+      hdr_name = line[0:split_idx].trim
+      hdr_val = line[(split_idx + 1):].trim
       if hdr_name.eq_ignore_ascii_case "content-length"
         len = hdr_val.parse[i64]
-  mut body = (_read_fd_exact rfd (len ?? 0))?
-  Ok (Some ((json.try_parse body) ?? json.null_val))
+  mut nlen = len ?? 0
+  if nlen < 0
+    return Err "invalid Content-Length: $nlen"
+  mut body = (_read_fd_exact rfd nlen)?
+  match json.try_parse body
+    Ok(v) -> Ok (Some v)
+    Err(e) -> Err "invalid JSON: $e"
 
 pub def write_message wfd:i64 v:json.Json -> Result[(), String]
   if wfd < 0
     return Err "closed fd"
   mut body = json.stringify v
   msg = "Content-Length: ${body.length}\r\n\r\n$body"
-  nw = libc.write_str wfd msg
-  if nw < 0
-    return Err "write failed"
+  total = msg.length
+  if total == 0
+    return Ok ()
+  mut err_msg = ""
+  unsafe
+    cp = ffi.cstr msg
+    if cp == 0
+      return Err "alloc failed"
+    mut written: i64 = 0
+    while written < total
+      nw = libc.write wfd (cp + written) (total - written)
+      if nw < 0
+        err = libc.errno
+        if err == libc.EINTR
+          continue
+        err_msg = "write failed: ${libc.strerror err}"
+        break
+      if nw == 0
+        err_msg = "write returned 0"
+        break
+      written += nw
+    ffi.free cp
+  if not err_msg.is_empty
+    return Err err_msg
   Ok ()
 
 ## A program on the window's host (this machine, or over SSH), with these
 ## variables over its own.
 def host_command argv:Array[String] cwd:Option[Path] env:Dict[String, String] -> Command
   mut c = (turbine_host.command argv[0]).args argv[1:]
-  if let Some(_ifb5) = cwd
-    mut d = _ifb5
+  if let Some(mut d) = cwd
     c = c.current_dir d
-  _dmap6 = env
-  for _dk7 in _dmap6.keys
-    mut k = _dk7
-    mut v = _dmap6[_dk7]
+  entries = env
+  for key in entries.keys
+    mut k = key
+    mut v = entries[key]
     c = c.env k v
   c.build
 
@@ -148,48 +181,49 @@ impl RpcProcess
   ## With the project's environment (direnv's) over the process's own.
   pub def spawn_env argv:Array[String] cwd:Option[Path] env:Dict[String, String] -> Result[RpcProcess, String]
     mut cmd = host_command argv cwd env
-    ((cmd.stdin 1).stdout 1).stderr 1
+    cmd = cmd.stdin 1
+    cmd = cmd.stdout 1
+    cmd = cmd.stderr 1
     mut child = cmd.spawn?
     mut stdin = child.stdin.take.unwrap
     mut stdout = child.stdout.take.unwrap
     mut stderr = child.stderr.take.unwrap
-    mut name = (argv[0].rsplit ["/", "\\"]).next ?? argv[0]
+    mut name = ((Path argv[0]).file_name) ?? argv[0]
     mut p = (RpcProcess.from_streams name stdout.fd stdin.fd (Some stderr.fd))?
     p.child = Some child
     Ok p
 
   pub def spawn_tcp argv:Array[String] cwd:Option[Path] env:Dict[String, String] -> Result[RpcProcess, String]
     mut port = trunc_u16 (((TcpListener.bind "127.0.0.1:0")?).local_addr?).port_num
-    _call8 = argv.map fn (a_in:String)
+    mut argv_rep: Array[String] = argv.map fn (a_in:String)
       mut a = a_in
       a.replace "{port}" "$port"
-    mut argv_rep: Array[String] = _call8
     mut cmd = host_command argv_rep cwd env
-    ((cmd.stdin 2).stdout 1).stderr 1
+    cmd = cmd.stdin 2
+    cmd = cmd.stdout 1
+    cmd = cmd.stderr 1
     mut child = cmd.spawn?
     host_c = turbine_host.current
     port_c = port
     if not host_c.is_local
-      _sp9 = fn ()
+      task = fn ()
         for _ in 0..20
           sync.sleep_ms 300
           if (host_c.forward_port port_c).is_ok
             break
         ()
-      spawn _sp9
-    name_c = (argv_rep[0].rsplit ["/", "\\"]).next ?? argv_rep[0]
-    _ch10 = make_chan[json.Json] 0
-    (out, out_rx) = (_ch10, _ch10)
-    _ch11 = make_chan[Incoming] 0
-    (inc_tx, inc) = (_ch11, _ch11)
-    for _for12 in [("o", child.stdout.take.map (fn (s) = s.fd)), ("e", child.stderr.take.map (fn (s) = s.fd))]
-      mut k = _for12.0
-      mut opt_fd = _for12.1
+      spawn task
+    name_c = ((Path argv_rep[0]).file_name) ?? argv_rep[0]
+    chan = make_chan[json.Json] 256
+    (out, out_rx) = (chan, chan)
+    chan_2 = make_chan[Incoming] 0
+    (inc_tx, inc) = (chan_2, chan_2)
+    for (mut k, mut opt_fd) in [("o", child.stdout.take.map (fn (s) = s.fd)), ("e", child.stderr.take.map (fn (s) = s.fd))]
       if opt_fd.is_none
         continue
       sfd = opt_fd.unwrap
       tx_c = inc_tx
-      _call15 = (sync.ThreadBuilder.new.name "rpc-$k-$name_c").spawn fn ()
+      call_res = (sync.ThreadBuilder.new.name "rpc-$k-$name_c").spawn fn ()
         while true
           res_l = _read_fd_line sfd
           if res_l.is_err
@@ -197,21 +231,21 @@ impl RpcProcess
           (got, ln) = res_l.unwrap
           if not got
             break
-          if (tx_c.send (Incoming.Log ln)).is_err
+          if not (tx_c.send (Incoming.Log ln))
             return ()
         ()
-      _call15?
+      call_res?
     (connect_thread port_c name_c out_rx inc_tx)?
-    Ok (RpcProcess { child: Some child, out: out, inc: inc, name: name_c, port: Some port_c })
+    Ok (RpcProcess { child: Some child, out: out, inc: inc, name: name_c, port: Some port_c, owner: Arc.new 1 })
 
   ## Another connection to an adapter already listening on `port`.
   pub def connect_tcp port:u16 name:String -> Result[RpcProcess, String]
-    _ch16 = make_chan[json.Json] 0
-    (out, out_rx) = (_ch16, _ch16)
-    _ch17 = make_chan[Incoming] 0
-    (inc_tx, inc) = (_ch17, _ch17)
+    chan = make_chan[json.Json] 256
+    (out, out_rx) = (chan, chan)
+    chan_2 = make_chan[Incoming] 0
+    (inc_tx, inc) = (chan_2, chan_2)
     (connect_thread port name out_rx inc_tx)?
-    Ok (RpcProcess { child: None, out: out, inc: inc, name: name, port: Some port })
+    Ok (RpcProcess { child: None, out: out, inc: inc, name: name, port: Some port, owner: Arc.new 1 })
 
   ## The TCP port it talks on, when it does.
   pub def port self -> Option[u16]
@@ -220,28 +254,28 @@ impl RpcProcess
   ## Talk over any pair of fds (an in-process pipe server in tests).
   pub def from_streams name:String stdout_fd:i64 stdin_fd:i64 stderr_fd:Option[i64] -> Result[RpcProcess, String]
     name_c = name
-    _ch18 = make_chan[json.Json] 0
-    (out, out_rx) = (_ch18, _ch18)
-    _ch19 = make_chan[Incoming] 0
-    (inc_tx, inc) = (_ch19, _ch19)
-    _call21 = (sync.ThreadBuilder.new.name "rpc-w-$name_c").spawn fn ()
-      for v in out_rx
+    chan = make_chan[json.Json] 256
+    (out, out_rx) = (chan, chan)
+    chan_2 = make_chan[Incoming] 0
+    (inc_tx, inc) = (chan_2, chan_2)
+    call_res = (sync.ThreadBuilder.new.name "rpc-w-$name_c").spawn fn ()
+      while let Some(v) = out_rx.recv
         if (write_message stdin_fd v).is_err
           break
+      out_rx.close
       ()
-    _call21?
+    call_res?
     tx_c = inc_tx
-    _call26 = (sync.ThreadBuilder.new.name "rpc-r-$name_c").spawn fn ()
+    call_res_2 = (sync.ThreadBuilder.new.name "rpc-r-$name_c").spawn fn ()
       while true
-        _m22 = read_message stdout_fd
-        match _m22
+        match read_message stdout_fd
           Ok(opt_v) ->
             match opt_v
               Some(v) ->
                 if trace
-                  _fmt24 = (_ben_arr_take_str (_ben_utf8_chars "$v") (20000 as i64)).string.join ""
-                  eprint "lsp <- $_fmt24"
-                if (tx_c.send (Incoming.Message v)).is_err
+                  formatted = (_ben_arr_take_str (_ben_utf8_chars (json.stringify v)) (20000 as i64)).string.join ""
+                  eprint "lsp <- $formatted"
+                if not (tx_c.send (Incoming.Message v))
                   return ()
               None ->
                 if trace
@@ -249,13 +283,19 @@ impl RpcProcess
                 _ = tx_c.send (Incoming.Exited "closed its output")
                 return ()
           Err(e) ->
+            if e.starts_with "invalid JSON"
+              if trace
+                eprint "lsp: skipping malformed message: $e"
+              if not (tx_c.send (Incoming.Log "rpc: $e"))
+                return ()
+              continue
             _ = tx_c.send (Incoming.Exited "$e")
             return ()
       ()
-    _call26?
+    call_res_2?
     if let Some(efd) = stderr_fd
       tx_e = inc_tx
-      _call29 = (sync.ThreadBuilder.new.name "rpc-e-$name_c").spawn fn ()
+      call_res_3 = (sync.ThreadBuilder.new.name "rpc-e-$name_c").spawn fn ()
         while true
           res_l = _read_fd_line efd
           if res_l.is_err
@@ -265,17 +305,18 @@ impl RpcProcess
             break
           if trace
             eprint "lsp log: $line"
-          if (tx_e.send (Incoming.Log line)).is_err
+          if not (tx_e.send (Incoming.Log line))
             return ()
         ()
-      _call29?
-    Ok (RpcProcess { child: None, out: out, inc: inc, name: name_c, port: None })
+      call_res_3?
+    Ok (RpcProcess { child: None, out: out, inc: inc, name: name_c, port: None, owner: Arc.new 1 })
 
   pub def send self v:json.Json -> ()
-    if (trace and true)
-      _fmt30 = (_ben_arr_take_str (_ben_utf8_chars "$v") (20000 as i64)).string.join ""
-      eprint "lsp -> $_fmt30"
-    if (self.out.send v) == true then Ok () else Err "closed"
+    if trace
+      formatted = (_ben_arr_take_str (_ben_utf8_chars (json.stringify v)) (20000 as i64)).string.join ""
+      eprint "lsp -> $formatted"
+    _ = self.out.send v
+    ()
 
   pub def incoming self -> Array[Incoming]
     self.inc.try_drain
@@ -289,15 +330,24 @@ impl RpcProcess
 
 impl RpcProcess
   def drop inout self -> ()
-    if let Some(_ifb31) = self.child
-      mut c = _ifb31
-      c.kill
-      c.wait
+    if self.owner.strong_count == 1
+      self.out.close
+      self.inc.close
+      if let Some(mut c) = self.child
+        c.kill
+        c.wait
+
+static mut TRACE_CACHE: Mutex[i64] = Mutex.new -1
 
 ## TURBINE_LSP_TRACE=1: every message to and from servers on stderr.
 def trace -> bool
-  mut T: Option[bool] = None
-  T ?? ((env.get "TURBINE_LSP_TRACE").is_some_and (fn (v) = not v.is_empty))
+  cur = TRACE_CACHE.with_lock (fn (v) = v)
+  if cur >= 0
+    return cur != 0
+  on = (env.get "TURBINE_LSP_TRACE").is_some_and (fn (v) = not v.is_empty)
+  TRACE_CACHE.with_lock fn (inout v)
+    v = if on then 1 else 0
+  on
 
 ## Connect to 127.0.0.1:`port` off the caller's thread (retrying while the
 ## adapter starts, up to five minutes), then pump messages both ways.
@@ -305,44 +355,47 @@ def connect_thread port:u16 name:String out_rx:Channel[json.Json] inc_tx:Channel
   port_c = port
   tx = inc_tx
   tname = name
-  _call42 = (sync.ThreadBuilder.new.name "rpc-c-$tname").spawn fn ()
+  call_res = (sync.ThreadBuilder.new.name "rpc-c-$tname").spawn fn ()
     mut start = os_monotonic_ms ()
-    mut _lres33: Option[TcpStream] = None
+    mut match_result: Option[TcpStream] = None
     while true
-      _m34 = TcpStream.connect "127.0.0.1:$port_c"
-      match _m34
+      match TcpStream.connect "127.0.0.1:$port_c"
         Ok(s) ->
-          _lres33 = Some s
+          match_result = Some s
           break
         Err(e) ->
           if ((os_monotonic_ms ()) - start) < (300 * 1000)
             sync.sleep_ms 100
           else
             _ = tx.send (Incoming.Exited "never listened on port $port_c: $e")
+            out_rx.close
             return ()
-    sfd = (_lres33.unwrap).fd
+    sfd = (match_result.unwrap).fd
     rtx = tx
-    _call40 = (sync.ThreadBuilder.new.name "rpc-r-$tname").spawn fn ()
+    _ = (sync.ThreadBuilder.new.name "rpc-r-$tname").spawn fn ()
       while true
-        _m37 = read_message sfd
-        match _m37
+        match read_message sfd
           Ok(opt_v) ->
             match opt_v
               Some(v) ->
-                if (rtx.send (Incoming.Message v)).is_err
+                if not (rtx.send (Incoming.Message v))
                   return ()
               None ->
                 _ = rtx.send (Incoming.Exited "closed the connection")
                 return ()
           Err(e) ->
+            if e.starts_with "invalid JSON"
+              if not (rtx.send (Incoming.Log "rpc: $e"))
+                return ()
+              continue
             _ = rtx.send (Incoming.Exited "$e")
             return ()
       ()
-    _ = _call40
-    for v in out_rx
+    while let Some(v) = out_rx.recv
       if (write_message sfd v).is_err
         break
+    out_rx.close
     ()
-  _call42?
+  call_res?
   Ok ()
 

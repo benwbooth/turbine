@@ -69,8 +69,7 @@ pub protocol TextEdit
 
 ## The byte range between `a` and `b`, whichever comes first.
 pub def ordered a:i64 b:i64 -> (i64, i64)
-  _tv0 = (if (a < b) == true then a else b, if (a > b) == true then a else b)
-  _tv0
+  (if (a < b) == true then a else b, if (a > b) == true then a else b)
 
 impl LineInput
   pub def set inout self t:String -> ()
@@ -83,12 +82,9 @@ impl LineInput
     (self.anchor.filter (fn (a) = (a != self.cursor) and (a <= self.text.length))).map (fn (a) = ordered a self.cursor)
 
   def delete_selection inout self -> bool
-    _le1 = self.selection
-    if _le1.is_none
+    let Some((mut a, mut b)) = self.selection else
       self.anchor = None
       return false
-    mut a = ((_le1.unwrap)).0
-    mut b = ((_le1.unwrap)).1
     self.text = "${self.text[:a]}${self.text[b:]}"
     self.cursor = a
     self.anchor = None
@@ -97,94 +93,55 @@ impl LineInput
   ## Edit keys; true when the text or cursor changed. (Shift with a
   ## move selects; typing replaces the selection.)
   pub def key inout self k:KeyEvent -> bool
-    _ms4 = k.key
-    mut moving = (_ms4 == Key.Left) or (_ms4 == Key.Right) or (_ms4 == Key.Home) or (_ms4 == Key.End)
+    mut moving = k.key is Key.Left | Key.Right | Key.Home | Key.End
     if (moving and true)
       if k.mods.shift
         self.anchor.get_or_insert self.cursor
       else
-        _call6 = self.selection.filter fn (_)
-          _ms5 = k.key
-          (_ms5 == Key.Left) or (_ms5 == Key.Right)
-        _ifl7 = _call6
-        if (_ifl7.is_some)
-          mut a = ((_ifl7.unwrap)).0
-          mut b = ((_ifl7.unwrap)).1
+        call_res = self.selection.filter fn (_)
+          k.key is Key.Left | Key.Right
+        if let Some((mut a, mut b)) = call_res
           self.anchor = None
           self.cursor = if (k.key == Key.Left) == true then a else b
           return true
         else
           self.anchor = None
-    _m8 = k.key
-    mut _mf9 = false
-    if not _mf9
-      match _m8
-        Key.Char(c) ->
-          if ((not k.mods.ctrl) and (not k.mods.alt))
-            _mf9 = true
-            self.delete_selection
-            self.text = "${self.text[:self.cursor]}$c${self.text[self.cursor:]}"
-            self.cursor += c.len_utf8
-        _ -> ()
-    if not _mf9
-      if (_m8 == Key.Backspace)
-        if (self.selection.is_some)
-          _mf9 = true
-          self.delete_selection
-    if not _mf9
-      if (_m8 == Key.Delete)
-        if (self.selection.is_some)
-          _mf9 = true
-          self.delete_selection
-    if not _mf9
-      if (_m8 == Key.Backspace)
-        if (self.cursor > 0)
-          _mf9 = true
-          _ca10 = do
-            mut s: String = self.text
-            mut i: i64 = self.cursor
-            s[:i].char_indices.next_back.map_or 0 (fn (_cp0) = _cp0.0)
-          mut p = _ca10
-          cur = self.cursor
-          self.text = "${self.text[:p]}${self.text[cur:]}"
-          self.cursor = p
-    if not _mf9
-      if (_m8 == Key.Delete)
-        if (self.cursor < self.text.length)
-          _mf9 = true
-          _ca11 = do
-            mut s: String = self.text
-            mut i: i64 = self.cursor
-            (_ben_utf8_chars s[i:]).next.map_or i (fn (c) = i + c.len_utf8)
-          mut n = _ca11
-          self.text = "${self.text[:self.cursor]}${self.text[n:]}"
-    if not _mf9
-      if (_m8 == Key.Left)
-        _mf9 = true
-        _ca12 = do
+    match k.key
+      Key.Char(c) if not k.mods.ctrl and not k.mods.alt ->
+        self.delete_selection
+        self.text = "${self.text[:self.cursor]}$c${self.text[self.cursor:]}"
+        self.cursor += c.len_utf8
+      Key.Backspace if self.selection.is_some -> self.delete_selection
+      Key.Delete if self.selection.is_some -> self.delete_selection
+      Key.Backspace if self.cursor > 0 ->
+        mut p = do
           mut s: String = self.text
           mut i: i64 = self.cursor
-          s[:i].char_indices.next_back.map_or 0 (fn (_cp0) = _cp0.0)
-        self.cursor = _ca12
-    if not _mf9
-      if (_m8 == Key.Right)
-        _mf9 = true
-        _ca13 = do
+          s[:i].char_indices.next_back.map_or 0 (fn (pair) = pair.0)
+        cur = self.cursor
+        self.text = "${self.text[:p]}${self.text[cur:]}"
+        self.cursor = p
+      Key.Delete if self.cursor < self.text.length ->
+        mut n = do
           mut s: String = self.text
           mut i: i64 = self.cursor
           (_ben_utf8_chars s[i:]).next.map_or i (fn (c) = i + c.len_utf8)
-        self.cursor = _ca13
-    if not _mf9
-      if (_m8 == Key.Home)
-        _mf9 = true
-        self.cursor = 0
-    if not _mf9
-      if (_m8 == Key.End)
-        _mf9 = true
-        self.cursor = self.text.length
-    if not _mf9
-      _mf9 = true
-      return false
+        self.text = "${self.text[:self.cursor]}${self.text[n:]}"
+      Key.Left ->
+        arg_val = do
+          mut s: String = self.text
+          mut i: i64 = self.cursor
+          s[:i].char_indices.next_back.map_or 0 (fn (pair) = pair.0)
+        self.cursor = arg_val
+      Key.Right ->
+        arg_val_2 = do
+          mut s: String = self.text
+          mut i: i64 = self.cursor
+          (_ben_utf8_chars s[i:]).next.map_or i (fn (c) = i + c.len_utf8)
+        self.cursor = arg_val_2
+      Key.Home -> self.cursor = 0
+      Key.End -> self.cursor = self.text.length
+      _ -> return false
     true
 
   ## The field on one row, a hint shown while it's empty.
@@ -194,27 +151,20 @@ impl LineInput
     mut fc = c.sub r
     if self.text.is_empty and (not hint.is_empty)
       fc.r_print (r.x + 1) r.y hint (Style.new s.editor_gutter.fg s.input.bg)
-    _mn14 = self.cursor
-    _mn15 = self.text.length
-    mut cursor = if (_mn14 < _mn15) == true then _mn14 else _mn15
+    min_val = self.cursor
+    min_val_2 = self.text.length
+    mut cursor = if (min_val < min_val_2) == true then min_val else min_val_2
     mut before = trunc_i32 (str_width self.text[:cursor])
-    _mx16 = (before - r.w) + 3
-    _mx17 = 0
-    mut skip = if (_mx16 > _mx17) == true then _mx16 else _mx17
-    _m18 = self.selection
-    mut _mf19 = false
-    if not _mf19
-      if (_m18.is_some)
-        mut a = ((_m18.unwrap)).0
-        mut b = ((_m18.unwrap)).1
-        _mf19 = true
+    max_val = (before - r.w) + 3
+    max_val_2 = 0
+    mut skip = if (max_val > max_val_2) == true then max_val else max_val_2
+    match self.selection
+      Some((mut a, mut b)) ->
         mut x = fc.r_print ((r.x + 1) - skip) r.y self.text[:a] s.input
         mut x = fc.r_print x r.y self.text[a:b] s.editor_selection
         fc.r_print x r.y self.text[b:] s.input
-    if not _mf19
-      if (_m18.is_none)
-        _mf19 = true
-        fc.r_print ((r.x + 1) - skip) r.y self.text s.input
+      None -> fc.r_print ((r.x + 1) - skip) r.y self.text s.input
+      _ -> ()
     if (focused and true)
       c.set_cursor (Point.new (((r.x + 1) + before) - skip) r.y) CursorShape.Bar
 
@@ -224,7 +174,7 @@ impl TextEdit for LineInput
     self.anchor = Some 0
     self.cursor = self.text.length
   def selected_text self -> Option[String]
-    self.selection.map (fn (_cp0) = "${self.text[_cp0.0:_cp0.1]}")
+    self.selection.map (fn ((a, b)) = "${self.text[a:b]}")
   def take_selection inout self -> Option[String]
     mut t = self.selected_text?
     self.delete_selection
@@ -318,34 +268,26 @@ impl RepoInfo
   pub def parse status:String -> RepoInfo
     mut r = RepoInfo.default_val
     for l in str_lines status
-      _sp20 = l
-      _pfx21 = "# branch.upstream "
-      _ifl22 = if (_sp20.starts_with _pfx21) == true then Some _sp20[_pfx21.length:] else None
-      if (_ifl22.is_some)
-        mut u = (_ifl22.unwrap)
+      text = l
+      prefix_str = "# branch.upstream "
+      if let Some(mut u) = if (text.starts_with prefix_str) == true then Some text[prefix_str.length:] else None
         r.upstream = Some "$u"
       else
-        _sp23 = l
-        _pfx24 = "# branch.ab "
-        _ifl25 = if (_sp23.starts_with _pfx24) == true then Some _sp23[_pfx24.length:] else None
-        if (_ifl25.is_some)
-          mut ab = (_ifl25.unwrap)
+        text_2 = l
+        prefix_str_2 = "# branch.ab "
+        if let Some(mut ab) = if (text_2.starts_with prefix_str_2) == true then Some text_2[prefix_str_2.length:] else None
           for w in ab.split_whitespace
-            _sp26 = w
-            _pfx27 = "+"
-            _ifl28 = if (_sp26.starts_with _pfx27) == true then Some _sp26[_pfx27.length:] else None
-            if (_ifl28.is_some)
-              mut n = (_ifl28.unwrap)
-              _prs29 = n.parse[u32]
-              r.ahead = (if (_prs29.is_some) == true then Ok (_prs29.unwrap) else Err "parse error") ?? 0
+            text_3 = w
+            prefix_str_3 = "+"
+            if let Some(mut n) = if (text_3.starts_with prefix_str_3) == true then Some text_3[prefix_str_3.length:] else None
+              parsed = n.parse[u32]
+              r.ahead = (if (parsed.is_some) == true then Ok (parsed.unwrap) else Err "parse error") ?? 0
             else
-              _sp30 = w
-              _pfx31 = "-"
-              _ifl32 = if (_sp30.starts_with _pfx31) == true then Some _sp30[_pfx31.length:] else None
-              if (_ifl32.is_some)
-                mut n = (_ifl32.unwrap)
-                _prs33 = n.parse[u32]
-                r.behind = (if (_prs33.is_some) == true then Ok (_prs33.unwrap) else Err "parse error") ?? 0
+              text_4 = w
+              prefix_str_4 = "-"
+              if let Some(mut n) = if (text_4.starts_with prefix_str_4) == true then Some text_4[prefix_str_4.length:] else None
+                parsed_2 = n.parse[u32]
+                r.behind = (if (parsed_2.is_some) == true then Ok (parsed_2.unwrap) else Err "parse error") ?? 0
         elif (l.starts_with "1 ") or (l.starts_with "2 ")
           mut xy: Array[String] = _ben_arr_take_str (_ben_utf8_chars l[2:]) (2 as i64)
           if xy.first.is_some_and (fn (c:String) = c != ".")
@@ -362,59 +304,40 @@ impl RepoInfo
   pub def describe self branch:String -> Array[String]
     mut lines: Array[String] = []
     mut head = "Git branch $branch"
-    _m34 = self.upstream
-    match _m34
-      Some(u) ->
-        mut u = u
+    match self.upstream
+      Some(mut u) ->
         head += " → $u"
-        _m35 = (self.ahead, self.behind)
-        mut _mf36 = false
-        if not _mf36
-          if ((_m35.0 == 0) and (_m35.1 == 0))
-            _mf36 = true
-            head += ", up to date"
-        if not _mf36
-          if ((_m35.1 == 0))
-            mut a = _m35.0
-            _mf36 = true
-            _ca37 = do
+        match (self.ahead, self.behind)
+          (0, 0) -> head += ", up to date"
+          (mut a, 0) ->
+            arg_val = do
               mut k: u32 = a
               if (k == 1) == true then "1 commit" else "$k commits"
-            head += ", $_ca37 ahead (not pushed)"
-        if not _mf36
-          if ((_m35.0 == 0))
-            mut b = _m35.1
-            _mf36 = true
-            _ca38 = do
+            head += ", $arg_val ahead (not pushed)"
+          (0, mut b) ->
+            arg_val_2 = do
               mut k: u32 = b
               if (k == 1) == true then "1 commit" else "$k commits"
-            head += ", $_ca38 behind (not pulled)"
-        if not _mf36
-          mut a = _m35.0
-          mut b = _m35.1
-          _mf36 = true
-          _ca39 = do
-            mut k: u32 = a
-            if (k == 1) == true then "1 commit" else "$k commits"
-          head += ", $_ca39 ahead and $b behind"
+            head += ", $arg_val_2 behind (not pulled)"
+          (mut a, mut b) ->
+            arg_val_3 = do
+              mut k: u32 = a
+              if (k == 1) == true then "1 commit" else "$k commits"
+            head += ", $arg_val_3 ahead and $b behind"
+          _ -> ()
       None ->
         head += " (not pushed anywhere)"
     lines.push head
     if self.dirty
       mut parts: Array[String] = []
-      for _for40 in [(self.conflicts, "in conflict"), (self.staged, "staged"), (self.changed, "changed"), (self.untracked, "new (untracked)")]
-        mut k = _for40.0
-        mut what = _for40.1
+      for (mut k, mut what) in [(self.conflicts, "in conflict"), (self.staged, "staged"), (self.changed, "changed"), (self.untracked, "new (untracked)")]
         if k > 0
           parts.push "$k $what"
-      _fmt41 = parts.join ", "
-      lines.push "Not committed: $_fmt41"
+      formatted = parts.join ", "
+      lines.push "Not committed: $formatted"
     else
       lines.push "Nothing to commit"
-    _ifl42 = self.last
-    if (_ifl42.is_some)
-      mut subject = ((_ifl42.unwrap)).0
-      mut when = ((_ifl42.unwrap)).1
+    if let Some((mut subject, mut when)) = self.last
       lines.push "Last commit $when: $subject"
     lines
 
@@ -483,14 +406,14 @@ impl Explorer
     _ch_sz = make_chan[(Path, (u64, u64))] 0
     size_tx = _ch_sz
     size_rx = _ch_sz
-    _blk43 = do
+    block_val = do
       mut l = ListView.new
       l.bar_when_focused = true
       l
     mut exp_set: Set[Path] = Set.new
     _ = exp_set.insert root
     now0 = os_monotonic_ms ()
-    mut e = Explorer { root: root, extra: [], names: Dict {}, expanded: exp_set, unsaved: [], closed_roots: Set.new, children: Dict {}, pending: Set.new, tx: tx, rx: rx, meta: Dict {}, sizes: Dict {}, size_tx: size_tx, size_rx: size_rx, list: _blk43, paths: [], refreshed: now0, git_refreshed: now0, idle_streak: 0, want: None, show_hidden: false, git: Dict {}, git_rx: None, branches: Dict {}, repos_changed: Set.new, repo_info: Dict {}, repos_checked: None }
+    mut e = Explorer { root: root, extra: [], names: Dict {}, expanded: exp_set, unsaved: [], closed_roots: Set.new, children: Dict {}, pending: Set.new, tx: tx, rx: rx, meta: Dict {}, sizes: Dict {}, size_tx: size_tx, size_rx: size_rx, list: block_val, paths: [], refreshed: now0, git_refreshed: now0, idle_streak: 0, want: None, show_hidden: false, git: Dict {}, git_rx: None, branches: Dict {}, repos_changed: Set.new, repo_info: Dict {}, repos_checked: None }
     e.request root
     e.read_git_ex false
     e.rebuild
@@ -505,14 +428,14 @@ impl Explorer
     _ch_sz = make_chan[(Path, (u64, u64))] 0
     size_tx = _ch_sz
     size_rx = _ch_sz
-    _blk44 = do
+    block_val = do
       mut l = ListView.new
       l.bar_when_focused = true
       l
     mut exp_set: Set[Path] = Set.new
     _ = exp_set.insert root
     now0 = os_monotonic_ms ()
-    mut e = Explorer { root: root, extra: [], names: Dict {}, expanded: exp_set, unsaved: [], closed_roots: Set.new, children: Dict {}, pending: Set.new, tx: tx, rx: rx, meta: Dict {}, sizes: Dict {}, size_tx: size_tx, size_rx: size_rx, list: _blk44, paths: [], refreshed: now0, git_refreshed: now0, idle_streak: 0, want: None, show_hidden: false, git: Dict {}, git_rx: None, branches: Dict {}, repos_changed: Set.new, repo_info: Dict {}, repos_checked: None }
+    mut e = Explorer { root: root, extra: [], names: Dict {}, expanded: exp_set, unsaved: [], closed_roots: Set.new, children: Dict {}, pending: Set.new, tx: tx, rx: rx, meta: Dict {}, sizes: Dict {}, size_tx: size_tx, size_rx: size_rx, list: block_val, paths: [], refreshed: now0, git_refreshed: now0, idle_streak: 0, want: None, show_hidden: false, git: Dict {}, git_rx: None, branches: Dict {}, repos_changed: Set.new, repo_info: Dict {}, repos_checked: None }
     e.rebuild
     e
 
@@ -533,7 +456,7 @@ impl Explorer
     self.rebuild
     tx = self.size_tx
     dir_c = dir.to_path_buf
-    _sp46 = fn ()
+    task = fn ()
       if not turbine_host.app_fs.local
         mut (bytes, files) = (0, 0)
         mut stack = [dir_c]
@@ -549,15 +472,11 @@ impl Explorer
       mut (bytes, files) = (0, 0)
       mut stack = [dir_c]
       while let Some(d) = stack.pop
-        _le44 = fs.read_dir d
-        if _le44.is_err
+        let Ok(mut rd) = fs.read_dir d else
           continue
-        mut rd = (_le44.unwrap)
         for e in rd.flatten
-          _le45 = e.metadata
-          if _le45.is_err
+          let Ok(mut m) = e.metadata else
             continue
-          mut m = (_le45.unwrap)
           if m.is_dir
             stack.push e.path
           else
@@ -565,7 +484,7 @@ impl Explorer
             files += 1
       if (tx.send (dir_c, (bytes, files))) == true then Ok () else Err "closed"
       ()
-    spawn _sp46
+    spawn task
 
   ## A row's tooltip: where it is, its size, when it changed, its
   ## permissions and git's status.
@@ -575,81 +494,58 @@ impl Explorer
     mut (p, is_dir) = (self.paths.get i)?
     mut lines = ["${p.display}"]
     mut facts: Array[String] = []
-    if let Some(_ifb47) = self.meta.get p
-      mut m = _ifb47
+    if let Some(mut m) = self.meta.get p
       if (is_dir and true)
         mut n = (self.children.get p).map (fn (k:Array[(String, bool)]) = k.length)
-        _mv49 = do
-          match n
-            Some(n) ->
-              mut n = n
-              _fmt48 = if (n == 1) == true then "" else "s"
-              "Folder, $n item$_fmt48"
-            None -> "Folder"
-        facts.push _mv49
+        match_val = match n
+          Some(mut n) ->
+            formatted = if (n == 1) == true then "" else "s"
+            "Folder, $n item$formatted"
+          None -> "Folder"
+        facts.push match_val
       else
-        _opt53 = (turbine_syntax.detect (Some p) "").map (fn (l) = "${turbine_syntax.label l} file")
-        _mv55 = do
-          _m54 = filekind.kind_by_name p
-          match _m54
-            Some(k) ->
-              mut k = k
-              "$k"
-            None -> "File"
-        mut kind = _opt53 ?? _mv55
+        opt_val = (turbine_syntax.detect (Some p) "").map (fn (l) = "${turbine_syntax.label l} file")
+        match_val_2 = match filekind.kind_by_name p
+          Some(mut k) ->
+            "$k"
+          None -> "File"
+        mut kind = opt_val ?? match_val_2
         facts.push kind
         facts.push (human_size m.size)
-      if let Some(_ifb56) = m.modified
-        mut t = _ifb56
+      if let Some(mut t) = m.modified
         facts.push "modified ${local_time t}"
       facts.push (perms m.mode)
-      if let Some(_ifb57) = m.link
-        mut l = _ifb57
+      if let Some(mut l) = m.link
         lines.push "Link to ${l.display}"
     elif (is_dir and true)
       facts.push "Folder"
     if not facts.is_empty
       lines.push (facts.join "  ·  ")
     if (is_dir and true)
-      _m58 = self.sizes.get p
-      mut _mf59 = false
-      if not _mf59
-        if ((_m58.is_some) and ((_m58.unwrap).is_some))
-          mut b = (((_m58.unwrap).unwrap)).0
-          mut f = (((_m58.unwrap).unwrap)).1
-          _mf59 = true
-          _fmt60 = if (f == 1) == true then "" else "s"
-          lines.push "Size: ${human_size b} in $f file$_fmt60"
-      if not _mf59
-        if ((_m58.is_some) and ((_m58.unwrap).is_none))
-          _mf59 = true
-          lines.push "Size: counting…"
-      if not _mf59
-        if (_m58.is_none)
-          _mf59 = true
-          lines.push "Right-click > Calculate Size for its whole size"
-    if let Some(_ifb61) = self.branches.get p
-      mut b = _ifb61
-      _m62 = self.repo_info.get p
-      match _m62
-        Some(info) ->
-          mut info = info
+      match self.sizes.get p
+        Some(Some((mut b, mut f))) ->
+          formatted_2 = if (f == 1) == true then "" else "s"
+          lines.push "Size: ${human_size b} in $f file$formatted_2"
+        Some(None) -> lines.push "Size: counting…"
+        None -> lines.push "Right-click > Calculate Size for its whole size"
+        _ -> ()
+    if let Some(mut b) = self.branches.get p
+      match self.repo_info.get p
+        Some(mut info) ->
           lines.extend (info.describe b)
         None ->
           lines.push "Git branch $b (status: looking…)"
-    if let Some(_ifb63) = self.git.get p
-      mut code = _ifb63
-      _mv64 = do
-        match code
-          "M" -> "changed"
-          "A" -> "added"
-          "U" -> "untracked (new)"
-          "I" -> "ignored (.gitignore)"
-          "D" -> "deleted"
-          "R" -> "renamed"
-          "C" -> "in conflict"
-          _ -> "has changes inside"
-      lines.push "Git: $_mv64"
+    if let Some(mut code) = self.git.get p
+      match_val_3 = match code
+        "M" -> "changed"
+        "A" -> "added"
+        "U" -> "untracked (new)"
+        "I" -> "ignored (.gitignore)"
+        "D" -> "deleted"
+        "R" -> "renamed"
+        "C" -> "in conflict"
+        _ -> "has changes inside"
+      lines.push "Git: $match_val_3"
     Some (lines.join "\n")
 
   ## Folders open last time (the session), read again.
@@ -663,42 +559,39 @@ impl Explorer
       return ()
     tx = self.tx
     dir_c = dir.to_path_buf
-    _sp66 = fn ()
+    task = fn ()
       mut entries: Array[turbine_host.Entry] = ((turbine_host.app_fs.read_dir dir_c) ?? "").filter (fn (e) = not (skipped e.name))
       mut v: Array[(String, bool)] = entries.map (fn (e:turbine_host.Entry) = (e.name, e.meta.is_dir))
       v.sort_by fn (a, b)
-        _ord65 = if (b.1 < a.1) == true then -1 else (if (b.1 > a.1) == true then 1 else 0)
-        if (_ord65 != 0) == true then _ord65 else (if (a.0.to_lower < b.0.to_lower) == true then -1 else (if (a.0.to_lower > b.0.to_lower) == true then 1 else 0))
+        cmp_ord = if (b.1 < a.1) == true then -1 else (if (b.1 > a.1) == true then 1 else 0)
+        if (cmp_ord != 0) == true then cmp_ord else (if (a.0.to_lower < b.0.to_lower) == true then -1 else (if (a.0.to_lower > b.0.to_lower) == true then 1 else 0))
       mut metas: Array[(Path, Meta)] = entries.map (fn (e:turbine_host.Entry) = (e.path, meta_of e))
       if (tx.send (dir_c, v, metas)) == true then Ok () else Err "closed"
       ()
-    spawn _sp66
+    spawn task
 
   ## A folder's git branch, when it's a repository's top (read from
   ## .git/HEAD; a worktree's .git file points at its own HEAD).
   def repo_branch dir:Path -> Option[String]
     mut git = dir.join ".git"
-    _ifv69 = do
+    mut head_dir = do
       if turbine_host.app_fs.is_dir git
         git
       else
         mut t = (turbine_host.app_fs.read_to_string git).ok?
-        _sp67 = t
-        _pfx68 = "gitdir:"
-        Path ((if (_sp67.starts_with _pfx68) == true then Some _sp67[_pfx68.length:] else None)?).trim
-    mut head_dir = _ifv69
+        text = t
+        prefix_str = "gitdir:"
+        Path ((if (text.starts_with prefix_str) == true then Some text[prefix_str.length:] else None)?).trim
     mut head = (turbine_host.app_fs.read_to_string (head_dir.join "HEAD")).ok?
     mut head = head.trim
-    _mv73 = do
-      _sp70 = head
-      _pfx71 = "ref: refs/heads/"
-      _m72 = if (_sp70.starts_with _pfx71) == true then Some _sp70[_pfx71.length:] else None
-      match _m72
-        Some(b) ->
-          mut b = b
+    match_val = do
+      text_2 = head
+      prefix_str_2 = "ref: refs/heads/"
+      match if (text_2.starts_with prefix_str_2) == true then Some text_2[prefix_str_2.length:] else None
+        Some(mut b) ->
           "$b"
         None -> (_ben_arr_take_str (_ben_utf8_chars head) (7 as i64)).string.join ""
-    Some _mv73
+    Some match_val
 
   ## Git's status for the project, off the UI thread.
   def read_git inout self -> ()
@@ -717,7 +610,7 @@ impl Explorer
     check_all = allow_multi_repo and self.repos_checked.is_none_or (fn (t) = ((os_monotonic_ms ()) - t) > (300 * 1000))
     if (check_all and true)
       self.repos_checked = Some (os_monotonic_ms ())
-    _sp155 = fn ()
+    task = fn ()
       mut out: Dict[Path, String] = Dict {}
       mut branches: Dict[Path, String] = Dict {}
       mut repos_list: Array[Path] = []
@@ -725,27 +618,21 @@ impl Explorer
       for root in roots_c
         mut top = (((((turbine_host.command "git").arg "-C").arg root).args ["rev-parse", "--show-toplevel"]).output.ok.filter (fn (o) = o.status.success)).map (fn (o) = turbine_host.host_path o.stdout.trim)
         match top
-          Some(t) ->
-            mut t = t
+          Some(mut t) ->
             tops.push t
           None ->
             for e in (turbine_host.app_fs.read_dir root) ?? ""
               if not e.meta.is_dir
                 continue
-              _le74 = Explorer.repo_branch e.path
-              if _le74.is_none
+              let Some(mut b) = Explorer.repo_branch e.path else
                 continue
-              mut b = (_le74.unwrap)
               branches.insert e.path b
               repos_list.push e.path
               if expanded_c.contains e.path
                 tops.push e.path
       for top in tops
-        if let Ok(_ifb75) = ((((turbine_host.command "git").arg "-C").arg top).args ["status", "--porcelain=v1", "-z", "--untracked-files=normal", "--ignored=matching"]).output
-          mut o = _ifb75
-          for _for76 in filetypes.parse_git_status o.stdout
-            mut path = _for76.0
-            mut code = _for76.1
+        if let Ok(mut o) = ((((turbine_host.command "git").arg "-C").arg top).args ["status", "--porcelain=v1", "-z", "--untracked-files=normal", "--ignored=matching"]).output
+          for (mut path, mut code) in filetypes.parse_git_status o.stdout
             mut p = top.join path
             if code == "I"
               out.insert p code
@@ -763,83 +650,60 @@ impl Explorer
         found: Mutex[Dict[Path, RepoInfo]] = Mutex.new (Dict {})
         next = sync.AtomicUsize.new 0
         repos_c = repos_list
-        mut _stasks128: Array[Task[()]] = []
+        mut stasks_val: Array[Task[()]] = []
         for _ in 0..4
-          _sp152 = fn ()
+          task_2 = fn ()
             while true
               mut i = next.fetch_add 1 0
-              _le142 = repos_c.get i
-              if _le142.is_none
+              let Some(mut r) = repos_c.get i else
                 break
-              mut r = (_le142.unwrap)
-              _ca144 = do
+              arg_val = do
                 mut args: Array[String] = ["status", "--porcelain=v2", "--branch", "--untracked-files=normal", "--ignore-submodules"]
                 (((((turbine_host.command "git").arg "-C").arg r).args args).output.ok.filter (fn (o) = o.status.success)).map (fn (o) = o.stdout)
-              _le145 = _ca144
-              if _le145.is_none
+              let Some(mut st) = arg_val else
                 continue
-              mut st = (_le145.unwrap)
               mut info = RepoInfo.parse st
-              _ca146 = do
+              arg_val_2 = do
                 mut args: Array[String] = ["log", "-1", "--format=%s%x00%cr"]
                 (((((turbine_host.command "git").arg "-C").arg r).args args).output.ok.filter (fn (o) = o.status.success)).map (fn (o) = o.stdout)
-              _call150 = _ca146.and_then fn (l)
-                _so147 = l.trim_end
-                _dlm148 = "\0"
-                _soi149 = str_index_of _so147 _dlm148
-                (if _soi149 >= 0 then Some (_so147[0:_soi149], _so147[(_soi149 + _dlm148.length):]) else None).map (fn (_cp0) = ("${_cp0.0}", "${_cp0.1}"))
-              info.last = _call150
-              found.with_lock (fn (_mg151) = _mg151.insert r info)
+              call_res = arg_val_2.and_then fn (l)
+                split_src = l.trim_end
+                delim = "\0"
+                split_idx = str_index_of split_src delim
+                (if split_idx >= 0 then Some (split_src[0:split_idx], split_src[(split_idx + delim.length):]) else None).map (fn ((a, b)) = ("${a}", "${b}"))
+              info.last = call_res
+              found.with_lock (fn (guard) = guard.insert r info)
             ()
-          _stasks128.push (spawn _sp152)
-        for _sth153 in _stasks128
-          _ = _sth153.join
+          stasks_val.push (spawn task_2)
+        for sth_val in stasks_val
+          _ = sth_val.join
         changed = Some found.get
       _ = tx.send (out, branches, changed)
       ()
-    spawn _sp155
+    spawn task
 
   ## Take finished listings; re-list open folders every few seconds while
   ## shown (files come and go). True when the tree changed.
   pub def poll inout self shown:bool -> bool
     mut changed = false
     mut got_listing = false
-    while true
-      _trv156 = self.size_rx.try_recv
-      _wl157 = if (_trv156.is_some) == true then Ok (_trv156.unwrap) else Err "empty"
-      if not ((_wl157.is_ok))
-        break
-      mut dir = ((_wl157.unwrap)).0
-      mut size = ((_wl157.unwrap)).1
+    while let Some((mut dir, mut size)) = self.size_rx.try_recv
       self.sizes.insert dir (Some size)
       changed = true
-    while true
-      _trv158 = self.rx.try_recv
-      _wl159 = if (_trv158.is_some) == true then Ok (_trv158.unwrap) else Err "empty"
-      if not ((_wl159.is_ok))
-        break
-      mut dir = ((_wl159.unwrap)).0
-      mut v = ((_wl159.unwrap)).1
-      mut metas = ((_wl159.unwrap)).2
+    while let Some((mut dir, mut v, mut metas)) = self.rx.try_recv
       self.pending.remove dir
       self.meta.extend metas
       got_listing = true
       if (self.children.get dir) != (Some v)
         self.children.insert dir v
         changed = true
-    if let Some(_ifb160) = self.git_rx
-      mut rx = _ifb160
-      _trv161 = rx.try_recv
-      _ifl162 = if (_trv161.is_some) == true then Ok (_trv161.unwrap) else Err "empty"
-      if (_ifl162.is_ok)
-        mut g = ((_ifl162.unwrap)).0
-        mut b = ((_ifl162.unwrap)).1
-        mut c = ((_ifl162.unwrap)).2
+    if let Some(mut rx) = self.git_rx
+      received = rx.try_recv
+      if let Ok((mut g, mut b, mut c)) = if (received.is_some) == true then Ok (received.unwrap) else Err "empty"
         self.git_rx = None
-        if let Some(_ifb163) = c
-          mut info = _ifb163
+        if let Some(mut info) = c
           mut c: Set[Path] = Set.new
-          for _set_el_829 in ((info.filter (fn (_cp0) = _cp0.1.dirty)).map (fn (_cp0) = _cp0.0))
+          for _set_el_829 in ((info.filter (fn (pair) = pair.1.dirty)).map (fn (pair) = pair.0))
             _ = c.insert _set_el_829
           if c != self.repos_changed
             self.repos_changed = c
@@ -876,15 +740,13 @@ impl Explorer
   def rebuild inout self -> ()
     mut rows = []
     mut paths = []
-    _ifl164 = (Some (self.root.parent), self.extra.is_empty)
-    if ((_ifl164.0.is_some) and (_ifl164.1 == true))
-      mut parent = (_ifl164.0.unwrap)
+    if let (Some(mut parent), true) = (Some (self.root.parent), self.extra.is_empty)
       rows.push ((((Row.new "..").glyph (filetypes.icon ".." true false)).fg turbine_ui.theme.vga.LIGHT_CYAN).with_bold)
       paths.push (parent.to_path_buf, true)
     for root in self.roots
-      _call165 = (self.names.get root).or_else fn ()
+      call_res = (self.names.get root).or_else fn ()
         root.file_name
-      mut name = _call165 ?? "${root.display}"
+      mut name = call_res ?? "${root.display}"
       mut open = not (self.closed_roots.contains root)
       rows.push ((Row.new name).with_heading.icon (if (open) == true then "▾" else "▸"))
       paths.push (root, true)
@@ -892,10 +754,8 @@ impl Explorer
         (rows, paths) = self.walk root 0 rows paths
     self.paths = paths
     self.list.set_rows rows
-    if let Some(_ifb166) = self.want
-      mut w = _ifb166
-      if let Some(_ifb167) = self.paths.position (fn (_cp0) = _cp0.0 == w)
-        mut i = _ifb167
+    if let Some(mut w) = self.want
+      if let Some(mut i) = self.paths.position (fn (pair) = pair.0 == w)
         self.list.select i
         self.want = None
 
@@ -911,20 +771,16 @@ impl Explorer
   def unsaved_under self dir:Path -> Array[(String, bool)]
     mut out: Array[(String, bool)] = []
     for u in self.unsaved
-      _sp168 = u
-      _pfx169 = dir
-      _le170 = if (_sp168.starts_with _pfx169) == true then Some _sp168[_pfx169.length:] else None
-      if _le170.is_err
+      text = u
+      prefix_str = dir
+      let Ok(mut rest) = if (text.starts_with prefix_str) == true then Some text[prefix_str.length:] else None else
         continue
-      mut rest = (_le170.unwrap)
       mut parts = rest.components
-      _le171 = parts.next
-      if _le171.is_none
+      let Some(mut first) = parts.next else
         continue
-      mut first = (_le171.unwrap)
       mut name = first.as_os_str
       mut is_dir = parts.next.is_some
-      if not (out.any (fn (_cp0) = _cp0.0 == name))
+      if not (out.any (fn (pair) = pair.0 == name))
         out.push (name, is_dir)
     out
 
@@ -940,23 +796,21 @@ impl Explorer
       return (rows, paths)
     mut kids: Array[(String, bool)] = listed ?? []
     mut on_disk: Set[String] = Set.new
-    for _set_el_911 in (kids.map (fn (_cp0) = _cp0.0))
+    for _set_el_911 in (kids.map (fn (pair) = pair.0))
       _ = on_disk.insert _set_el_911
     for e in extra
       if not (on_disk.contains e.0)
         kids.push e
     kids.sort_by fn (a, b)
-      _ord172 = if (b.1 < a.1) == true then -1 else (if (b.1 > a.1) == true then 1 else 0)
-      if (_ord172 != 0) == true then _ord172 else (if (a.0.to_lower < b.0.to_lower) == true then -1 else (if (a.0.to_lower > b.0.to_lower) == true then 1 else 0))
-    for _for173 in kids
-      mut name = _for173.0
-      mut is_dir = _for173.1
+      cmp_ord = if (b.1 < a.1) == true then -1 else (if (b.1 > a.1) == true then 1 else 0)
+      if (cmp_ord != 0) == true then cmp_ord else (if (a.0.to_lower < b.0.to_lower) == true then -1 else (if (a.0.to_lower > b.0.to_lower) == true then 1 else 0))
+    for (mut name, mut is_dir) in kids
       mut unsaved = not (on_disk.contains name)
       if (not self.show_hidden) and (name.starts_with ".")
         continue
       mut p = dir.join name
       mut open = self.expanded.contains p
-      _ifv174 = do
+      mut icon = do
         if (is_dir and true)
           if (open and true)
             "▾"
@@ -964,41 +818,38 @@ impl Explorer
             "▸"
         else
           " "
-      mut icon = _ifv174
       mut row = ((((Row.new name).indent depth).icon icon).glyph (filetypes.icon name is_dir open)).fg (filetypes.colour name is_dir)
       if (is_dir and true)
         row = row.with_bold
-      _call176 = (_ancestors p).take_while fn (a)
+      call_res = (_ancestors p).take_while fn (a)
         (a.starts_with self.root) or (self.extra.any (fn (e:Path) = a.starts_with e))
-      mut ignored = _call176.any (fn (a) = (self.git.get a) == (Some "I"))
+      mut ignored = call_res.any (fn (a) = (self.git.get a) == (Some "I"))
       if (ignored and true)
         row = row.fg vga.DARK_GRAY
-      elif let Some(_ifb177) = self.git.get p
-        mut code = _ifb177
+      elif let Some(mut code) = self.git.get p
         mut (b, c) = filetypes.git_badge code
         row = row.badge b c
         if not is_dir
           row = row.fg c
-      if let Some(_ifb178) = self.branches.get p
-        mut b = _ifb178
+      if let Some(mut b) = self.branches.get p
         row = row.detail "⎇ $b"
         if (self.repos_changed.contains p) and (not (self.git.contains_key p))
           mut (badge, c) = filetypes.git_badge "•"
           row = row.badge badge c
-      _m179 = self.sizes.get p
-      mut _mf180 = false
-      if not _mf180
-        if ((_m179.is_some) and ((_m179.unwrap).is_some))
-          mut bytes = (((_m179.unwrap).unwrap)).0
-          _mf180 = true
+      scrutinee = self.sizes.get p
+      mut matched = false
+      if not matched
+        if ((scrutinee.is_some) and ((scrutinee.unwrap).is_some))
+          mut bytes = (((scrutinee.unwrap).unwrap)).0
+          matched = true
           row = row.detail (human_size bytes)
-      if not _mf180
-        if ((_m179.is_some) and ((_m179.unwrap).is_none))
-          _mf180 = true
+      if not matched
+        if ((scrutinee.is_some) and ((scrutinee.unwrap).is_none))
+          matched = true
           row = row.detail "…"
-      if not _mf180
-        if (_m179.is_none)
-          _mf180 = true
+      if not matched
+        if (scrutinee.is_none)
+          matched = true
           ()
       if (unsaved and true)
         row = (row.fg vga.DARK_GRAY).detail (if (is_dir) == true then "new" else "unsaved")
@@ -1063,7 +914,7 @@ impl Explorer
   ## returned to be opened.
   ## The file on a row (None for a folder).
   pub def file_at self i:i64 -> Option[Path]
-    ((self.paths.get i).filter (fn (_cp0) = not _cp0.1)).map (fn (_cp0) = _cp0.0)
+    ((self.paths.get i).filter (fn (pair) = not pair.1)).map (fn (pair) = pair.0)
 
   ## The ".." row (up a folder), when there is one.
   pub def is_up self i:i64 -> bool
@@ -1081,7 +932,7 @@ impl Explorer
 
   ## Whether a row is one of the workspace's folders (its heading).
   pub def is_root_row self i:i64 -> bool
-    (self.paths.get i).is_some_and (fn (_cp0) = self.roots.contains _cp0.0)
+    (self.paths.get i).is_some_and (fn (pair) = self.roots.contains pair.0)
 
   ## Another folder beside the project (its tree read in the background).
   pub def add_root inout self dir:Path -> ()
@@ -1112,21 +963,16 @@ impl Explorer
 
   ## Left: close the folder (or go to the parent); Right: open it.
   pub def collapse inout self i:i64 -> ()
-    _le181 = self.paths.get i
-    if _le181.is_none
+    let Some((mut p, mut dir)) = self.paths.get i else
       return ()
-    mut p = ((_le181.unwrap)).0
-    mut dir = ((_le181.unwrap)).1
     if self.is_root_row i
       if not (self.closed_roots.contains p)
         self.toggle p
       return ()
     if (dir and (self.expanded.contains p)) and (p != self.root)
       self.toggle p
-    elif let Some(_ifb182) = Some (p.parent)
-      mut parent = _ifb182
-      if let Some(_ifb183) = self.paths.position (fn (_cp0) = _cp0.0 == parent)
-        mut j = _ifb183
+    elif let Some(mut parent) = Some (p.parent)
+      if let Some(mut j) = self.paths.position (fn (pair) = pair.0 == parent)
         self.list.select j
 
   pub def expand inout self i:i64 -> ()
@@ -1135,20 +981,16 @@ impl Explorer
       if self.closed_roots.contains p
         self.toggle p
       return ()
-    _ifl184 = self.paths.get i
-    if ((_ifl184.is_some) and ((((_ifl184.unwrap)).1 == true)))
-      mut p = ((_ifl184.unwrap)).0
+    if let Some((mut p, true)) = self.paths.get i
       if not (self.expanded.contains p)
         self.toggle p
 
   ## Open a folder and the folders down to it, and select it.
   pub def expand_path inout self dir:Path -> ()
-    _sp185 = dir
-    _pfx186 = self.root
-    _le187 = if (_sp185.starts_with _pfx186) == true then Some _sp185[_pfx186.length:] else None
-    if _le187.is_err
+    text = dir
+    prefix_str = self.root
+    let Ok(mut rel) = if (text.starts_with prefix_str) == true then Some text[prefix_str.length:] else None else
       return ()
-    mut rel = (_le187.unwrap)
     mut d = self.root
     for c in rel.components
       d = d.join c
@@ -1159,21 +1001,18 @@ impl Explorer
 
   ## Show a file: open the folders down to it and select it.
   pub def reveal inout self file:Path -> ()
-    if let Some(_ifb188) = self.roots.find (fn (r) = file.starts_with r)
-      mut r = _ifb188
+    if let Some(mut r) = self.roots.find (fn (r) = file.starts_with r)
       if self.closed_roots.remove r
         self.rebuild
-    _sp189 = file
-    _pfx190 = self.root
-    _le191 = if (_sp189.starts_with _pfx190) == true then Some _sp189[_pfx190.length:] else None
-    if _le191.is_err
+    text = file
+    prefix_str = self.root
+    let Ok(mut rel) = if (text.starts_with prefix_str) == true then Some text[prefix_str.length:] else None else
       return ()
-    mut rel = (_le191.unwrap)
     mut d = self.root
     mut parts = rel.components
-    _ss192 = parts.length
-    _ss193 = 1
-    for c in parts[:if (_ss192 > _ss193) == true then (_ss192 - _ss193) else 0]
+    lhs_val = parts.length
+    lhs_val_2 = 1
+    for c in parts[:if (lhs_val > lhs_val_2) == true then (lhs_val - lhs_val_2) else 0]
       d = d.join c
       if self.expanded.insert d
         self.request d
@@ -1270,27 +1109,25 @@ impl Outline
     mut key = Some (win, version)
     if self.asked == key
       return ()
-    mut same_file = self.asked.is_some_and (fn (_cp0) = _cp0.0 == win)
+    mut same_file = self.asked.is_some_and (fn (pair) = pair.0 == win)
     if same_file and (self.asked_at.is_some_and (fn (t) = ((os_monotonic_ms ()) - t) < 300))
       return ()
     self.asked = key
     self.asked_at = Some (os_monotonic_ms ())
-    _le194 = lang
-    if _le194.is_none
+    let Some(lang_c) = lang else
       self.lines.clear
       self.list.set_rows [Row.new "No outline for this file"]
       self.shown = key
       return ()
-    lang_c = (_le194.unwrap)
     text_c = text
     tx_c = self.tx
     version_c = version
     win_c = win
-    _sp195 = fn ()
+    task = fn ()
       mut syms = turbine_syntax.symbols lang_c text_c 500
       if (tx_c.send (win_c, version_c, syms)) == true then Ok () else Err "closed"
       ()
-    spawn _sp195
+    spawn task
 
   pub def clear inout self -> ()
     self.asked = None
@@ -1300,46 +1137,36 @@ impl Outline
 
   pub def poll inout self -> bool
     mut changed = false
-    while true
-      _trv196 = self.rx.try_recv
-      _wl197 = if (_trv196.is_some) == true then Ok (_trv196.unwrap) else Err "empty"
-      if not ((_wl197.is_ok))
-        break
-      mut win = ((_wl197.unwrap)).0
-      mut version = ((_wl197.unwrap)).1
-      mut syms = ((_wl197.unwrap)).2
+    while let Some((mut win, mut version, mut syms)) = self.rx.try_recv
       if self.asked != (Some (win, version))
         continue
       self.shown = Some (win, version)
       mut syms = syms ?? []
       self.lines = syms.map (fn (s) = s.line)
-      _ifv198 = do
+      mut rows = do
         if syms.is_empty
           [Row.new "No symbols found"]
         else
           syms.map (fn (s) = ((((Row.new s.name).indent (trunc_u16 s.depth)).icon (symbol_icon s.kind)).fg (symbol_colour s.kind)).detail "${s.line + 1}")
-      mut rows = _ifv198
       self.list.set_rows rows
       changed = true
     changed
 
   ## The outline is of this window.
   pub def shows self win:u32 -> bool
-    self.shown.is_some_and (fn (_cp0) = _cp0.0 == win)
+    self.shown.is_some_and (fn (pair) = pair.0 == win)
 
   ## The definitions the line is in, outermost first: (icon, name, line).
   pub def chain self line:i64 -> Array[(String, String, i64)]
     mut stack: Array[(u16, String, String, i64)] = []
-    for _for199 in self.list.rows.zip self.lines
-      mut row = _for199.0
-      mut l = _for199.1
+    for (mut row, mut l) in self.list.rows.zip self.lines
       if l > line
         break
-      stack.retain fn (_cp0)
-        mut d = _cp0.0
+      stack.retain fn (pair)
+        mut d = pair.0
         d < row.indent
       stack.push (row.indent, row.icon, row.text, l)
-    stack.map (fn (_cp0) = (_cp0.1, _cp0.2, _cp0.3))
+    stack.map (fn (pair) = (pair.1, pair.2, pair.3))
 
   ## The row for the cursor's line (the definition it's in).
   pub def follow inout self line:i64 -> ()
@@ -1382,50 +1209,32 @@ type Hit = (Path, i64, String, Array[(u32, u32, u8)], Array[(u32, u32)])
 ## them (case-insensitively). Runs on the search's thread.
 def colour_hits found:Array[(Path, i64, String)] query:Option[regex.Regex] -> Array[Hit]
   mut langs: Dict[Path, Option[String]] = Dict {}
-  _call208 = found.enumerate.map fn (_cp0)
-    mut n = _cp0.0
-    mut p = (_cp0.1).0
-    mut line = (_cp0.1).1
-    mut text = (_cp0.1).2
+  found.enumerate.map fn (pair)
+    mut n = pair.0
+    mut p = (pair.1).0
+    mut line = (pair.1).1
+    mut text = (pair.1).2
     mut lang = (langs.entry p).or_insert_with (fn () = turbine_syntax.detect (Some p) "")
-    _mv204 = do
-      _ms201 = lang
-      mut _mf202 = false
-      mut _mres203: Option[Array[(u32, u32, u8)]] = None
-      if not _mf202
-        if (_ms201.is_some)
-          mut l = (_ms201.unwrap)
-          if (n < 600)
-            _mf202 = true
-            _mres203 = Some (((turbine_syntax.highlight l text 10).and_then (fn (v) = v.next)) ?? [])
-      if not _mf202
-        _mf202 = true
-        _mres203 = Some ([])
-      _mres203.unwrap
-    mut syntax = _mv204
-    _call205 = query.map fn (re:regex.Regex)
+    mut syntax = match lang
+      Some(mut l) if n < 600 -> ((turbine_syntax.highlight l text 10).and_then (fn (v) = v.next)) ?? []
+      _ -> []
+    call_res = query.map fn (re:regex.Regex)
       ((re.find_iter text).filter (fn (m) = not m.is_empty)).map (fn (m) = (trunc_u32 m.start, trunc_u32 m.r_end))
-    mut marks: Array[(u32, u32)] = _call205 ?? []
+    mut marks: Array[(u32, u32)] = call_res ?? []
     mut KEEP: i64 = 10
-    _ifl206 = marks.first
-    if (_ifl206.is_some)
-      mut first = ((_ifl206.unwrap)).0
+    if let Some(entry) = marks.first
+      mut first = entry.0
       mut first = trunc_i64 first
       if (_ben_utf8_chars text[:first]).length > (KEEP + 4)
-        mut cut = (text[:first].char_indices.rev.nth (KEEP - 1)).map_or 0 (fn (_cp0) = _cp0.0)
+        mut cut = (text[:first].char_indices.rev.nth (KEEP - 1)).map_or 0 (fn (pair) = pair.0)
         mut shift = trunc_u32 cut
         mut ell = trunc_u32 "…".len_utf8
         mut text = "…${text[cut:]}"
-        _call207 = (syntax.filter (fn (x) = x.1 > shift)).map fn (_cp0)
-          mut a = _cp0.0
-          mut b = _cp0.1
-          mut k = _cp0.2
+        mut syntax = (syntax.filter (fn (x) = x.1 > shift)).map fn ((mut a, mut b, mut k))
           (((if (a > shift) == true then a else shift) - shift) + ell, (b - shift) + ell, k)
-        mut syntax = _call207
-        mut marks = marks.map (fn (_cp0) = ((_cp0.0 - shift) + ell, (_cp0.1 - shift) + ell))
+        mut marks = marks.map (fn ((a, b)) = ((a - shift) + ell, (b - shift) + ell))
         return (p, line, text, syntax, marks)
     (p, line, text, syntax, marks)
-  _call208
 
 impl Search
   pub def default -> Search
@@ -1439,70 +1248,67 @@ const MAX_HITS: i64 = 2000
 pub def globs list:String -> Array[regex.Regex]
   mut parts = []
   mut (depth, start) = (0, 0)
-  for _for209 in list.char_indices
-    mut i = _for209.0
-    mut c = _for209.1
-    mut _mf210 = false
-    if not _mf210
+  for (mut i, mut c) in list.char_indices
+    mut matched = false
+    if not matched
       if (c == "{")
-        _mf210 = true
+        matched = true
         depth += 1
-    if not _mf210
+    if not matched
       if (c == "}")
-        _mf210 = true
+        matched = true
         depth -= 1
-    if not _mf210
+    if not matched
       if (c == ",")
         if (depth == 0)
-          _mf210 = true
+          matched = true
           parts.push list[start:i]
           start = i + 1
-    if not _mf210
-      _mf210 = true
+    if not matched
+      matched = true
       ()
   parts.push list[start:]
-  _call212 = ((parts.map (fn (_s) = _s.trim)).filter (fn (g) = not g.is_empty)).filter_map fn (g)
+  ((parts.map (fn (_s) = _s.trim)).filter (fn (g) = not g.is_empty)).filter_map fn (g)
     mut g = _ben_trim_end_matches (_ben_trim_start_matches g "./") "/"
     mut re = ""
     mut chars = (_ben_utf8_chars g).peekable
     while let Some(c) = chars.next
-      mut _mf211 = false
-      if not _mf211
+      mut matched_2 = false
+      if not matched_2
         if (c == "*")
           if (chars.peek == (Some "*"))
-            _mf211 = true
+            matched_2 = true
             chars.next
             if chars.peek == (Some "/")
               chars.next
               re += "(?:.*/)?"
             else
               re += ".*"
-      if not _mf211
+      if not matched_2
         if (c == "*")
-          _mf211 = true
+          matched_2 = true
           re += "[^/]*"
-      if not _mf211
+      if not matched_2
         if (c == "?")
-          _mf211 = true
+          matched_2 = true
           re += "[^/]"
-      if not _mf211
+      if not matched_2
         if (c == "{")
-          _mf211 = true
+          matched_2 = true
           re += "(?:"
-      if not _mf211
+      if not matched_2
         if (c == "}")
-          _mf211 = true
+          matched_2 = true
           re += ")"
-      if not _mf211
+      if not matched_2
         if (c == ",")
-          _mf211 = true
+          matched_2 = true
           re += "|"
-      if not _mf211
+      if not matched_2
         mut c = c
-        _mf211 = true
+        matched_2 = true
         re += regex.escape "$c"
     (regex.Regex.new "^(?:.*/)?$re(?:/.*)?\$").ok
-  _call212
 
 ## A search run by ripgrep on the window's host: what a walk here would
 ## find (hidden files too; build output, dependencies and binaries not),
@@ -1528,42 +1334,36 @@ def rg_search roots:Array[Path] body:String case:bool include:Array[regex.Regex]
       continue
     mut p = turbine_host.host_path line[0:z]
     mut rest = line[(z + 1):]
-    _so214 = rest
-    _dlm215 = ":"
-    _soi216 = str_index_of _so214 _dlm215
-    _le217 = if _soi216 >= 0 then Some (_so214[0:_soi216], _so214[(_soi216 + _dlm215.length):]) else None
-    if _le217.is_none
+    split_src = rest
+    delim = ":"
+    split_idx = str_index_of split_src delim
+    let Some((mut n, mut text)) = if split_idx >= 0 then Some (split_src[0:split_idx], split_src[(split_idx + delim.length):]) else None else
       continue
-    mut n = ((_le217.unwrap)).0
-    mut text = ((_le217.unwrap)).1
-    _prs218 = n.parse[i64]
-    _le219 = if (_prs218.is_some) == true then Ok (_prs218.unwrap) else Err "parse error"
-    if _le219.is_err
+    parsed = n.parse[i64]
+    let Ok(mut n) = if (parsed.is_some) == true then Ok (parsed.unwrap) else Err "parse error" else
       continue
-    mut n = (_le219.unwrap)
-    _call222 = roots.find_map fn (b:Path)
-      _sp220 = p
-      _pfx221 = b
-      (if (_sp220.starts_with _pfx221) == true then Some _sp220[_pfx221.length:] else None).ok
-    mut r = _call222 ?? p
+    call_res = roots.find_map fn (b:Path)
+      text_2 = p
+      prefix_str = b
+      (if (text_2.starts_with prefix_str) == true then Some text_2[prefix_str.length:] else None).ok
+    mut r = call_res ?? p
     if (exclude.any (fn (g:regex.Regex) = g.is_match r)) or ((not include.is_empty) and (not (include.any (fn (g:regex.Regex) = g.is_match r))))
       continue
-    _ss223 = 1
-    hits.push (p, if (n > _ss223) == true then (n - _ss223) else 0, (_ben_arr_take_str (_ben_utf8_chars text.trim) (200 as i64)).string.join "")
+    lhs_val = 1
+    hits.push (p, if (n > lhs_val) == true then (n - lhs_val) else 0, (_ben_arr_take_str (_ben_utf8_chars text.trim) (200 as i64)).string.join "")
     if hits.length >= MAX_HITS
       child.kill
       break
   mut st = child.wait.ok?
   hits.sort_by fn (a, b)
-    _ca225 = do
+    arg_val = do
       mut p: Path = a.0
       (roots.position (fn (r) = p.starts_with r)) ?? 9223372036854775807
-    _ca226 = do
+    arg_val_2 = do
       mut p: Path = b.0
       (roots.position (fn (r) = p.starts_with r)) ?? 9223372036854775807
-    if ((_ca225, a.0, a.1) < (_ca226, b.0, b.1)) == true then -1 else (if ((_ca225, a.0, a.1) > (_ca226, b.0, b.1)) == true then 1 else 0)
-  _tv227 = if (((st.code != (Some 2)) or (not hits.is_empty))) == true then Some hits else None
-  _tv227
+    if ((arg_val, a.0, a.1) < (arg_val_2, b.0, b.1)) == true then -1 else (if ((arg_val, a.0, a.1) > (arg_val_2, b.0, b.1)) == true then 1 else 0)
+  if (((st.code != (Some 2)) or (not hits.is_empty))) == true then Some hits else None
 
 impl Search
   ## The query as a pattern, by the toggles (a bad regular expression:
@@ -1587,18 +1387,13 @@ impl Search
 
   ## Search the workspace's folders for the query, in the background.
   pub def run inout self roots:Array[Path] -> ()
-    _mv229 = do
-      _m228 = self.pattern
-      match _m228
-        Ok(re) ->
-          mut re = re
-          re
-        Err(e) ->
-          mut e = e
-          self.status = e
-          return ()
-          ()
-    re_c = _mv229
+    re_c = match self.pattern
+      Ok(mut re) ->
+        re
+      Err(mut e) ->
+        self.status = e
+        return ()
+        ()
     include_c = globs self.include.text
     exclude_c = globs self.exclude.text
     _ch_s = make_chan[Array[(Path, Array[(i64, String, Array[(i64, i64)])])]] 0
@@ -1610,31 +1405,27 @@ impl Search
     roots_c = roots.to_vec
     case_c = self.case
     body_c = self.pattern_body
-    _sp242 = fn ()
+    task = fn ()
       if (not turbine_host.app_fs.local) and (turbine_host.current.which "rg" None true).is_some
-        if let Some(_ifb230) = rg_search roots_c body_c case_c include_c exclude_c
-          mut hits = _ifb230
+        if let Some(mut hits) = rg_search roots_c body_c case_c include_c exclude_c
           _ = tx_c.send (colour_hits hits (Some re_c))
           return ()
       mut hits = []
       bases = roots_c
       mut stack: Array[Path] = roots_c.rev
       while let Some(dir) = stack.pop_opt
-        _le235 = turbine_host.app_fs.read_dir dir
-        if _le235.is_err
+        let Ok(mut entries) = turbine_host.app_fs.read_dir dir else
           continue
-        mut entries = (_le235.unwrap)
         for e in entries.rev
           mut name = e.name
           mut p = e.path
-          _ca239 = do
+          mut r = do
             mut p: Path = p
-            _call238 = bases.find_map fn (b:Path)
-              _sp236 = p
-              _pfx237 = b
-              (if (_sp236.starts_with _pfx237) == true then Some _sp236[_pfx237.length:] else None).ok
-            _call238 ?? p
-          mut r = _ca239
+            call_res = bases.find_map fn (b:Path)
+              text_2 = p
+              prefix_str = b
+              (if (text_2.starts_with prefix_str) == true then Some text_2[prefix_str.length:] else None).ok
+            call_res ?? p
           if exclude_c.any (fn (g:regex.Regex) = g.is_match r)
             continue
           if e.meta.is_dir
@@ -1647,16 +1438,12 @@ impl Search
             continue
           if e.meta.len > (4 << 20)
             continue
-          _le240 = turbine_host.app_fs.read p
-          if _le240.is_err
+          let Ok(mut bytes) = turbine_host.app_fs.read p else
             continue
-          mut bytes = (_le240.unwrap)
           if (bytes.take 8000).any (fn (b) = b == 0)
             continue
           mut text = bytes
-          for _for241 in (str_lines text).enumerate
-            mut n = _for241.0
-            mut line = _for241.1
+          for (mut n, mut line) in (str_lines text).enumerate
             if re_c.is_match line
               hits.push (p, n, (_ben_arr_take_str (_ben_utf8_chars line.trim) (200 as i64)).string.join "")
               if hits.length >= MAX_HITS
@@ -1664,61 +1451,40 @@ impl Search
                 return ()
       _ = tx_c.send (colour_hits hits (Some re_c))
       ()
-    spawn _sp242
+    spawn task
 
   pub def poll inout self roots:Array[Path] -> bool
-    _le243 = self.rx
-    if _le243.is_none
+    let Some(mut rx) = self.rx else
       return false
-    mut rx = (_le243.unwrap)
-    _trv244 = rx.try_recv
-    _le245 = if (_trv244.is_some) == true then Ok (_trv244.unwrap) else Err "empty"
-    if _le245.is_err
+    received = rx.try_recv
+    let Ok(mut found) = if (received.is_some) == true then Ok (received.unwrap) else Err "empty" else
       return false
-    mut found = (_le245.unwrap)
     self.rx = None
     mut files: Set[Path] = Set.new
     for _set_el_1631 in (found.map (fn (h) = h.0))
       _ = files.insert _set_el_1631
-    _fmt246 = if (found.length >= MAX_HITS) == true then "over " else ""
-    self.status = "$_fmt246${found.length} results in ${files.length} files"
+    formatted = if (found.length >= MAX_HITS) == true then "over " else ""
+    self.status = "$formatted${found.length} results in ${files.length} files"
     mut rows = []
     mut hits = []
     mut last: Option[Path] = None
     mut counts: Dict[Path, i64] = Dict {}
     for h in found
       (counts.entry h.0).or_default += 1
-    for _for247 in found
-      mut p = _for247.0
-      mut line = _for247.1
-      mut text = _for247.2
-      mut syntax = _for247.3
-      mut marks = _for247.4
+    for (mut p, mut line, mut text, mut syntax, mut marks) in found
       if last != (Some p)
         mut base = roots.find (fn (r:Path) = p.starts_with r)
-        _call250 = base.and_then fn (b:Path)
-          _sp248 = p
-          _pfx249 = b
-          (if (_sp248.starts_with _pfx249) == true then Some _sp248[_pfx249.length:] else None).ok
-        mut rel = _call250 ?? p
-        _opt251 = rel.file_name
-        mut name = _opt251 ?? "${rel.display}"
+        call_res = base.and_then fn (b:Path)
+          text_2 = p
+          prefix_str = b
+          (if (text_2.starts_with prefix_str) == true then Some text_2[prefix_str.length:] else None).ok
+        mut rel = call_res ?? p
+        mut name = (rel.file_name) ?? "${rel.display}"
         mut dir = ((Some (rel.parent)).map (fn (d) = "${d.display}")) ?? ""
-        _mv255 = do
-          _ms252 = base.and_then (fn (b:Path) = b.file_name)
-          mut _mf253 = false
-          mut _mres254: Option[String] = None
-          if not _mf253
-            if (_ms252.is_some)
-              mut f = (_ms252.unwrap)
-              if (roots.length > 1)
-                _mf253 = true
-                _mres254 = Some (if (dir.is_empty) == true then f else "$f · $dir")
-          if not _mf253
-            _mf253 = true
-            _mres254 = Some (dir)
-          _mres254.unwrap
-        mut dir = _mv255
+        mut dir = match base.and_then (fn (b:Path) = b.file_name)
+          Some(mut f) if roots.length > 1 ->
+            if (dir.is_empty) == true then f else "$f · $dir"
+          _ -> dir
         mut row = (((((Row.new name).with_heading.icon "▾").glyph (filetypes.icon name false false)).fg (filetypes.colour name false)).detail dir).badge "${counts[p]}" vga.LIGHT_GRAY
         rows.push row
         hits.push None
@@ -1735,8 +1501,7 @@ impl Search
 
   ## The field typing goes to.
   pub def field_mut inout self -> LineInput
-    _m256 = self.field
-    match _m256
+    match self.field
       1 ->
         self.replace
       2 ->
@@ -1749,8 +1514,8 @@ impl Search
   ## The files the results are in.
   pub def files self -> Array[Path]
     mut v: Array[Path] = []
-    for _for257 in self.hits.flatten
-      mut p = _for257.0
+    for entry in self.hits.flatten
+      mut p = entry.0
       if (v.last != (Some p)) and (not (v.contains p))
         v.push p
     v
@@ -1773,22 +1538,19 @@ impl Search
     self.rx = Some rx
     self.query.set title
     self.in_field = false
-    _sp262 = fn ()
+    task = fn ()
       mut cache: Dict[Path, Array[String]] = Dict {}
       mut hits = []
-      for _for258 in places_c
-        mut p = _for258.0
-        mut line = _for258.1
-        _call261 = (cache.entry p).or_insert_with fn ()
-          _call259 = (turbine_host.app_fs.read_to_string p).map fn (t)
+      for (mut p, mut line) in places_c
+        mut lines = (cache.entry p).or_insert_with fn ()
+          call_res = (turbine_host.app_fs.read_to_string p).map fn (t)
             (str_lines t)
-          _call259 ?? ""
-        mut lines = _call261
+          call_res ?? ""
         mut text = ((lines.get line).map (fn (l) = (_ben_arr_take_str (_ben_utf8_chars l.trim) (200 as i64)).string.join "")) ?? ""
         hits.push (p, line, text)
       _ = tx_c.send (colour_hits hits None)
       ()
-    spawn _sp262
+    spawn task
 
 
 ## One workspace folder's repository, as last read.
@@ -1838,8 +1600,7 @@ impl Repo
 
   ## Where git runs for it.
   pub def root self -> Path
-    _opt263 = self.top
-    _opt263 ?? self.folder
+    (self.top) ?? self.folder
 
   pub def has_changes self -> bool
     not ((self.conflicts.is_empty and self.staged.is_empty) and self.changes.is_empty)
@@ -1856,8 +1617,7 @@ impl Repo
 
   ## Its name in the view (the folder's).
   pub def name self -> String
-    _opt264 = self.folder.file_name
-    _opt264 ?? "${self.folder.display}"
+    (self.folder.file_name) ?? "${self.folder.display}"
 
   ## `git status --porcelain=v1 -b`'s answer.
   def read_status inout self out:String -> ()
@@ -1866,53 +1626,51 @@ impl Repo
     self.changes.clear
     self.error = None
     for line in str_lines out
-      _sp265 = line
-      _pfx266 = "## "
-      _ifl267 = if (_sp265.starts_with _pfx266) == true then Some _sp265[_pfx266.length:] else None
-      if (_ifl267.is_some)
-        mut b = (_ifl267.unwrap)
-        _so268 = b
-        _dlm269 = " "
-        _soi270 = str_index_of _so268 _dlm269
-        mut (head, rest) = (if _soi270 >= 0 then Some (_so268[0:_soi270], _so268[(_soi270 + _dlm269.length):]) else None) ?? (b, "")
-        _so271 = head
-        _dlm272 = "..."
-        _soi273 = str_index_of _so271 _dlm272
-        mut (branch, up) = (if _soi273 >= 0 then Some (_so271[0:_soi273], _so271[(_soi273 + _dlm272.length):]) else None).map_or (head, None) (fn (_cp0) = (_cp0.0, Some "${_cp0.1}"))
+      text = line
+      prefix_str = "## "
+      if let Some(mut b) = if (text.starts_with prefix_str) == true then Some text[prefix_str.length:] else None
+        split_src = b
+        delim = " "
+        split_idx = str_index_of split_src delim
+        mut (head, rest) = (if split_idx >= 0 then Some (split_src[0:split_idx], split_src[(split_idx + delim.length):]) else None) ?? (b, "")
+        split_src_2 = head
+        delim_2 = "..."
+        split_idx_2 = str_index_of split_src_2 delim_2
+        mut (branch, up) = (if split_idx_2 >= 0 then Some (split_src_2[0:split_idx_2], split_src_2[(split_idx_2 + delim_2.length):]) else None).map_or (head, None) (fn ((a, b)) = (a, Some "${b}"))
         self.branch = "$branch"
         self.upstream = up
-        _ca287 = do
+        arg_val = do
           mut key: String = "ahead"
-          _call284 = ((rest.split key).nth 1).and_then fn (t)
-            _call283 = t.trim_start.split fn (c:String)
-              _asc281 = c
-              not (((if (_asc281.is_empty) == true then -1 else (str_byte_at _asc281 0)) >= 48) and ((if (_asc281.is_empty) == true then -1 else (str_byte_at _asc281 0)) <= 57))
-            _call283.next
-          _call286 = _call284.and_then fn (n)
-            _prs285 = n.parse[i64]
-            (if (_prs285.is_some) == true then Ok (_prs285.unwrap) else Err "parse error").ok
-          _call286 ?? 0
-        self.ahead = _ca287
-        _ca294 = do
+          call_res = ((rest.split key).nth 1).and_then fn (t)
+            call_res_2 = t.trim_start.split fn (c:String)
+              ch = c
+              not (((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) >= 48) and ((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) <= 57))
+            call_res_2.next
+          call_res_3 = call_res.and_then fn (n)
+            parsed = n.parse[i64]
+            (if (parsed.is_some) == true then Ok (parsed.unwrap) else Err "parse error").ok
+          call_res_3 ?? 0
+        self.ahead = arg_val
+        arg_val_2 = do
           mut key: String = "behind"
-          _call291 = ((rest.split key).nth 1).and_then fn (t)
-            _call290 = t.trim_start.split fn (c:String)
-              _asc288 = c
-              not (((if (_asc288.is_empty) == true then -1 else (str_byte_at _asc288 0)) >= 48) and ((if (_asc288.is_empty) == true then -1 else (str_byte_at _asc288 0)) <= 57))
-            _call290.next
-          _call293 = _call291.and_then fn (n)
-            _prs292 = n.parse[i64]
-            (if (_prs292.is_some) == true then Ok (_prs292.unwrap) else Err "parse error").ok
-          _call293 ?? 0
-        self.behind = _ca294
+          call_res_4 = ((rest.split key).nth 1).and_then fn (t)
+            call_res_5 = t.trim_start.split fn (c:String)
+              ch_2 = c
+              not (((if (ch_2.is_empty) == true then -1 else (str_byte_at ch_2 0)) >= 48) and ((if (ch_2.is_empty) == true then -1 else (str_byte_at ch_2 0)) <= 57))
+            call_res_5.next
+          call_res_6 = call_res_4.and_then fn (n)
+            parsed_2 = n.parse[i64]
+            (if (parsed_2.is_some) == true then Ok (parsed_2.unwrap) else Err "parse error").ok
+          call_res_6 ?? 0
+        self.behind = arg_val_2
         continue
       if line.length < 4
         continue
       mut (x, y) = (line[0:1], line[1:2])
-      _ts295 = _ben_trim_end_matches (_ben_trim_start_matches ((line[3:].rsplit " -> ").next ?? line[3:]) "\"") "\""
-      mut path = "$_ts295"
-      _ms296 = (x, y)
-      if ((_ms296.0 == "U")) or ((_ms296.1 == "U")) or ((_ms296.0 == "A") and (_ms296.1 == "A")) or ((_ms296.0 == "D") and (_ms296.1 == "D"))
+      ts_val = _ben_trim_end_matches (_ben_trim_start_matches ((line[3:].rsplit " -> ").next ?? line[3:]) "\"") "\""
+      mut path = "$ts_val"
+      scrutinee = (x, y)
+      if ((scrutinee.0 == "U")) or ((scrutinee.1 == "U")) or ((scrutinee.0 == "A") and (scrutinee.1 == "A")) or ((scrutinee.0 == "D") and (scrutinee.1 == "D"))
         self.conflicts.push ("C", path)
         continue
       if (x != " ") and (x != "?")
@@ -1984,26 +1742,22 @@ impl Scm
         return ()
     mut active = self.active.map (fn (r) = r.folder)
     mut old: Array[Repo] = self.repos
-    _call298 = folders.map fn (f:Path)
-      _opt297 = (old.position (fn (r) = r.folder == f)).map (fn (i) = old.remove i)
-      _opt297 ?? (Repo.new f)
-    self.repos = _call298
+    call_res = folders.map fn (f:Path)
+      ((old.position (fn (r) = r.folder == f)).map (fn (i) = old.remove i)) ?? (Repo.new f)
+    self.repos = call_res
     self.rebuild
-    _call299 = active.and_then fn (a)
+    call_res_2 = active.and_then fn (a)
       self.repos.position (fn (r) = r.folder == a)
-    _ifl300 = _call299
-    if (_ifl300.is_some)
-      mut i = (_ifl300.unwrap)
+    if let Some(mut i) = call_res_2
       self.select_repo i
 
   ## The selected row's repository's index.
   pub def active_index self -> i64
-    _ss301 = self.repos.length
-    _ss302 = 1
-    _mn303 = (self.row_repo.get self.list.selected) ?? 0
-    _mn304 = if (_ss301 > _ss302) == true then (_ss301 - _ss302) else 0
-    _tv305 = if (_mn303 < _mn304) == true then _mn303 else _mn304
-    _tv305
+    lhs_val = self.repos.length
+    lhs_val_2 = 1
+    min_val = (self.row_repo.get self.list.selected) ?? 0
+    min_val_2 = if (lhs_val > lhs_val_2) == true then (lhs_val - lhs_val_2) else 0
+    if (min_val < min_val_2) == true then min_val else min_val_2
 
   ## The selected row's repository (the toolbar's and the message's).
   pub def active self -> Option[Repo]
@@ -2015,15 +1769,13 @@ impl Scm
 
   ## The branch of the repository a file is in (else the selected one's).
   pub def branch_of self file:Option[Path] -> String
-    _call306 = file.and_then fn (f:Path)
+    mut r = file.and_then fn (f:Path)
       (self.repos.filter (fn (r:Repo) = (f.starts_with r.root) or (f.starts_with r.folder))).max_by_key (fn (r) = r.root.as_os_str.length)
-    mut r = _call306
     ((r.or_else (fn () = self.active)).map (fn (r) = r.branch)) ?? ""
 
   ## Select a repository's first row (its heading when stacked).
   pub def select_repo inout self k:i64 -> ()
-    if let Some(_ifb307) = self.row_repo.position (fn (r) = r == k)
-      mut i = _ifb307
+    if let Some(mut i) = self.row_repo.position (fn (r) = r == k)
       self.list.select i
 
   ## Look again at every repository.
@@ -2042,10 +1794,10 @@ impl Scm
     self.repos[k] = r
     tx_c = self.tx
     folder_c = r.folder
-    _sp309 = fn ()
+    task = fn ()
       if (tx_c.send (scm_status folder_c)) == true then Ok () else Err "closed"
       ()
-    spawn _sp309
+    spawn task
 
   ## Run a git command in a repository, then look again (commit, push, pull and the rest).
   pub def run inout self root:Path args:Array[String] -> ()
@@ -2069,29 +1821,23 @@ impl Scm
     root_c = root.to_path_buf
     mut k = self.repos.position (fn (r) = (r.root == root_c) or (r.folder == root_c))
     folder_c = (k.map (fn (ki) = self.repos[ki].folder)) ?? root_c
-    if let Some(_ifb310) = k
-      mut k = _ifb310
+    if let Some(mut k) = k
       self.repos[k].busy = true
     self.status = "Working…"
     f_c = f
-    _sp311 = fn ()
+    task = fn ()
       mut r = f_c root_c
       if (tx_c.send (ScmMsg.Done r)) == true then Ok () else Err "closed"
       if (tx_c.send (scm_status folder_c)) == true then Ok () else Err "closed"
       ()
-    spawn _sp311
+    spawn task
 
   ## Stage or unstage the file on row `i`.
   pub def toggle_stage inout self i:i64 -> ()
-    _le312 = self.entry i
-    if _le312.is_none
+    let Some((mut staged, mut p)) = self.entry i else
       return ()
-    mut staged = ((_le312.unwrap)).0
-    mut p = ((_le312.unwrap)).1
-    _le313 = self.row_root i
-    if _le313.is_none
+    let Some(mut root) = self.row_root i else
       return ()
-    mut root = (_le313.unwrap)
     mut path = "${p.display}"
     mut args = (if (staged) == true then ["restore", "--staged", "--", path] else ["add", "--", path])
     self.run root args
@@ -2102,10 +1848,8 @@ impl Scm
 
   ## Commit in the selected repository (see commit_with).
   pub def commit inout self -> Result[(), String]
-    _le314 = self.root
-    if _le314.is_none
+    let Some(mut root) = self.root else
       return Err "No repository"
-    mut root = (_le314.unwrap)
     self.commit_with root []
 
   ## Commit (nothing staged: every change, as VS Code's smart commit),
@@ -2139,8 +1883,7 @@ impl Scm
 
   ## The selected repository's push arguments.
   pub def push_args self -> Array[String]
-    _opt315 = self.active.map Repo.push_args
-    _opt315 ?? ["push"]
+    (self.active.map Repo.push_args) ?? ["push"]
 
   ## Whether the selected repository has changes.
   pub def has_changes self -> bool
@@ -2152,47 +1895,31 @@ impl Scm
 
   pub def poll inout self shown:bool -> bool
     mut changed = false
-    while true
-      _trv316 = self.rx.try_recv
-      _wl317 = if (_trv316.is_some) == true then Ok (_trv316.unwrap) else Err "empty"
-      if not ((_wl317.is_ok))
-        break
-      mut m = (_wl317.unwrap)
+    while let Some(mut m) = self.rx.try_recv
       match m
-        ScmMsg.Done(r) ->
-          mut r = r
-          _mv318 = do
-            match r
-              Ok(out) ->
-                mut out = out
-                (str_lines out).next ?? "Done"
-              Err(e) ->
-                mut e = e
-                (str_lines e).last ?? "git failed"
-          self.status = _mv318
+        ScmMsg.Done(mut r) ->
+          match_val = match r
+            Ok(mut out) ->
+              (str_lines out).next ?? "Done"
+            Err(mut e) ->
+              (str_lines e).last ?? "git failed"
+          self.status = match_val
           self.done = Some self.status
-        ScmMsg.Status(folder, top, r) ->
-          mut folder = folder
-          mut top = top
-          mut r = r
-          _le319 = self.repos.position (fn (r:Repo) = r.folder == folder)
-          if _le319.is_none
+        ScmMsg.Status(mut folder, mut top, mut r) ->
+          let Some(mut r_idx) = self.repos.position (fn (r:Repo) = r.folder == folder) else
             continue
-          mut r_idx = (_le319.unwrap)
           mut repo = self.repos[r_idx]
           repo.busy = false
           if top.is_some
             repo.top = top
           mut raw_changed = false
           match r
-            Ok(out) ->
-              mut out = out
+            Ok(mut out) ->
               if (repo.last_raw != (Some out)) or repo.error.is_some
                 repo.last_raw = Some out
                 repo.read_status out
                 raw_changed = true
-            Err(e) ->
-              mut e = e
+            Err(mut e) ->
               mut err_msg = Some (if (e.contains "not a git repository") == true then "Not a git repository" else e)
               if (repo.error != err_msg) or repo.last_raw.is_some
                 repo = Repo { folder: repo.folder, top: None, branch: "", upstream: None, ahead: 0, behind: 0, conflicts: [], staged: [], changes: [], error: err_msg, busy: false, refreshed: repo.refreshed, last_raw: None }
@@ -2216,15 +1943,13 @@ impl Scm
     mut stacked = self.repos.length > 1
     mut rows = []
     mut (entries, codes, row_repo) = ([], [], [])
-    for _for322 in self.repos.enumerate
-      mut k = _for322.0
-      mut repo = _for322.1
+    for (mut k, mut repo) in self.repos.enumerate
       mut ind = u16.r_from stacked
       if (stacked and true)
         mut detail = if (repo.branch.is_empty) == true then "" else "⎇ ${repo.branch}"
         if (repo.ahead > 0) or (repo.behind > 0)
           detail += " ${repo.behind}↓ ${repo.ahead}↑"
-        _ca323 = do
+        do
           mut rows: Array[Row] = rows
           mut row: Row = ((Row.new repo.name).with_heading.with_bold.icon "▣").detail detail
           mut e: Option[(bool, Path)] = None
@@ -2235,10 +1960,8 @@ impl Scm
           codes.push c
           row_repo.push k
           ()
-        _ca323
-      if let Some(_ifb324) = repo.error
-        mut e = _ifb324
-        _ca325 = do
+      if let Some(mut e) = repo.error
+        do
           mut rows: Array[Row] = rows
           mut row: Row = (Row.new e).indent ind
           mut e: Option[(bool, Path)] = None
@@ -2249,20 +1972,16 @@ impl Scm
           codes.push c
           row_repo.push k
           ()
-        _ca325
         continue
       mut any = false
-      for _for326 in [("Merge Changes", repo.conflicts, false), ("Staged Changes", repo.staged, true), ("Changes", repo.changes, false)]
-        mut title = _for326.0
-        mut list = _for326.1
-        mut is_staged = _for326.2
+      for (mut title, mut list, mut is_staged) in [("Merge Changes", repo.conflicts, false), ("Staged Changes", repo.staged, true), ("Changes", repo.changes, false)]
         if list.is_empty
           continue
         any = true
         mut h = (Row.new "$title (${list.length})").indent ind
         if not stacked
           h = h.with_heading
-        _ca327 = do
+        do
           mut rows: Array[Row] = rows
           mut row: Row = h
           mut e: Option[(bool, Path)] = None
@@ -2273,14 +1992,10 @@ impl Scm
           codes.push c
           row_repo.push k
           ()
-        _ca327
-        for _for328 in list
-          mut c = _for328.0
-          mut p = _for328.1
-          _opt329 = (Path p).file_name
-          mut name = _opt329 ?? p
+        for (mut c, mut p) in list
+          mut name = ((Path p).file_name) ?? p
           mut dir = ((Some ((Path p).parent)).map (fn (d) = "${d.display}")) ?? ""
-          _ca330 = do
+          arg_val = do
             mut c: String = c
             match c
               "M" -> vga.YELLOW
@@ -2289,9 +2004,9 @@ impl Scm
               "D" -> vga.LIGHT_RED
               "C" -> vga.LIGHT_RED
               _ -> vga.LIGHT_CYAN
-          _ca331 = do
+          do
             mut rows: Array[Row] = rows
-            mut row: Row = ((((Row.new name).indent (ind + 1)).icon "$c").detail dir).fg _ca330
+            mut row: Row = ((((Row.new name).indent (ind + 1)).icon "$c").detail dir).fg arg_val
             mut e: Option[(bool, Path)] = Some (is_staged, Path p)
             mut c: String = c
             mut k: i64 = k
@@ -2300,9 +2015,8 @@ impl Scm
             codes.push c
             row_repo.push k
             ()
-          _ca331
       if not any
-        _ca332 = do
+        do
           mut rows: Array[Row] = rows
           mut row: Row = (Row.new (if ((repo.refreshed.is_some and (not repo.busy)) or (not repo.branch.is_empty)) == true then "No changes" else "…")).indent ind
           mut e: Option[(bool, Path)] = None
@@ -2313,9 +2027,8 @@ impl Scm
           codes.push c
           row_repo.push k
           ()
-        _ca332
     if rows.is_empty
-      _ca333 = do
+      do
         mut rows: Array[Row] = rows
         mut row: Row = Row.new "No folder open"
         mut e: Option[(bool, Path)] = None
@@ -2326,34 +2039,22 @@ impl Scm
         codes.push c
         row_repo.push k
         ()
-      _ca333
     self.entries = entries
     self.codes = codes
     self.row_repo = row_repo
     mut sel = self.list.selected
     self.list.set_rows rows
-    _mv337 = do
-      _ms334 = keep
-      mut _mf335 = false
-      mut _mres336 = None
-      if not _mf335
-        if ((_ms334.0.is_some) and (_ms334.1.is_some))
-          mut k = (_ms334.0.unwrap)
-          mut e = (_ms334.1.unwrap)
-          _mf335 = true
-          _mres336 = Some ((0..self.entries.length).find (fn (i) = (self.row_repo[i] == k) and (self.entries[i] == (Some e))))
-      if not _mf335
-        _mf335 = true
-        _mres336 = Some (None)
-      _mres336.unwrap
-    _call338 = _mv337.or_else fn ()
+    match_val = match keep
+      (Some(mut k), Some(mut e)) ->
+        (0..self.entries.length).find (fn (i) = (self.row_repo[i] == k) and (self.entries[i] == (Some e)))
+      _ -> None
+    mut found = match_val.or_else fn ()
       (keep.0.filter (fn (k) = (self.row_repo.get sel) != (Some k))).and_then fn (k)
         self.row_repo.position (fn (r) = r == k)
-    mut found = _call338
-    _ss339 = self.entries.length
-    _ss340 = 1
-    _mn341 = if (_ss339 > _ss340) == true then (_ss339 - _ss340) else 0
-    self.list.select (found ?? (if (sel < _mn341) == true then sel else _mn341))
+    lhs_val = self.entries.length
+    lhs_val_2 = 1
+    min_val = if (lhs_val > lhs_val_2) == true then (lhs_val - lhs_val_2) else 0
+    self.list.select (found ?? (if (sel < min_val) == true then sel else min_val))
 
 
 ## What each language has: its language server and debugger (found on
@@ -2385,39 +2086,23 @@ impl Extensions
     tx_c = _ch_ex
     rx = _ch_ex
     self.rx = Some rx
-    _sp351 = fn ()
+    task = fn ()
       mut found = []
       mut missing = []
       for lang in LANGS
-        _opt343 = (turbine_syntax.BUILTIN.find (fn (_cp0) = _cp0.0 == lang)).map (fn (_cp0) = "${_cp0.1}")
-        _blk344 = do
+        opt_val = (turbine_syntax.BUILTIN.find (fn (pair) = pair.0 == lang)).map (fn (pair) = "${pair.1}")
+        block_val = do
           mut cs = _ben_utf8_chars lang
           if cs.is_empty then "" else "${cs[0].to_upper}${cs[1:].string.join ""}"
-        mut label = _opt343 ?? _blk344
+        mut label = opt_val ?? block_val
         mut server = (turbine_services.lsp.server_for lang).map (fn (a) = a[0])
         mut debugger = (turbine_services.dap.adapter_for lang).map (fn (a) = a[0])
-        mut grammar = if (turbine_syntax.BUILTIN.any (fn (_cp0) = _cp0.0 == lang)) == true then "built-in" else "on demand"
-        _mv348 = do
-          _ms345 = (server, debugger)
-          mut _mf346 = false
-          mut _mres347: Option[String] = None
-          if not _mf346
-            if ((_ms345.0.is_some) and (_ms345.1.is_some))
-              mut s = (_ms345.0.unwrap)
-              mut d = (_ms345.1.unwrap)
-              _mf346 = true
-              _mres347 = Some ("$s · $d")
-          if not _mf346
-            if ((_ms345.0.is_some) and (_ms345.1.is_none))
-              mut s = (_ms345.0.unwrap)
-              _mf346 = true
-              _mres347 = Some (s)
-          if not _mf346
-            if ((_ms345.0.is_none))
-              _mf346 = true
-              _mres347 = Some (grammar)
-          _mres347.unwrap
-        mut detail = _mv348
+        mut grammar = if (turbine_syntax.BUILTIN.any (fn (pair) = pair.0 == lang)) == true then "built-in" else "on demand"
+        mut detail = match (server, debugger)
+          (Some(mut s), Some(mut d)) -> "$s · $d"
+          (Some(mut s), None) -> s
+          (None, _) -> grammar
+          _ -> panic "non-exhaustive match"
         mut row = (Row.new label).detail detail
         if server.is_some
           found.push ((row.icon "✓").fg vga.LIGHT_GREEN, "$lang")
@@ -2425,34 +2110,26 @@ impl Extensions
           missing.push (row.icon "·", "$lang")
       mut rows = [(Row.new "Language servers found (${found.length})").with_heading]
       mut langs = [None]
-      for _for349 in found
-        mut r = _for349.0
-        mut l = _for349.1
+      for (mut r, mut l) in found
         rows.push (r.indent 1)
         langs.push (Some l)
       rows.push (Row.new "Not installed (${missing.length})").with_heading
       langs.push None
-      for _for350 in missing
-        mut r = _for350.0
-        mut l = _for350.1
+      for (mut r, mut l) in missing
         rows.push (r.indent 1)
         langs.push (Some l)
       tx_c.send (rows, langs)
       ()
-    spawn _sp351
+    spawn task
 
   pub def poll inout self shown:bool -> bool
     if shown and (not self.loaded)
       self.load
-    _le352 = self.rx
-    if _le352.is_none
+    let Some(mut rx) = self.rx else
       return false
-    mut rx = (_le352.unwrap)
-    _trv353 = rx.try_recv
-    _le354 = if (_trv353.is_some) == true then Ok (_trv353.unwrap) else Err "empty"
-    if _le354.is_err
+    received = rx.try_recv
+    let Ok(mut found) = if (received.is_some) == true then Ok (received.unwrap) else Err "empty" else
       return false
-    mut found = (_le354.unwrap)
     self.rx = None
     self.lang_rows = found
     self.rebuild
@@ -2471,31 +2148,14 @@ impl Extensions
     if self.installed.is_empty
       rows.push ((Row.new "None yet: see extensions/build.sh").indent 1)
       langs.push None
-    for _for355 in self.installed
-      mut name = _for355.0
-      mut desc = _for355.1
-      mut err = _for355.2
-      mut loaded = _for355.3
+    for (mut name, mut desc, mut err, mut loaded) in self.installed
       mut row = (Row.new name).indent 1
-      _mv359 = do
-        _ms356 = (loaded, err)
-        mut _mf357 = false
-        mut _mres358 = None
-        if not _mf357
-          if ((_ms356.1.is_some))
-            mut e = (_ms356.1.unwrap)
-            _mf357 = true
-            _mres358 = Some (((row.icon "×").fg vga.LIGHT_RED).detail ((str_lines e).next ?? ""))
-        if not _mf357
-          if ((_ms356.0 == true) and (_ms356.1.is_none))
-            _mf357 = true
-            _mres358 = Some (((row.icon "✓").fg vga.LIGHT_GREEN).detail desc)
-        if not _mf357
-          if ((_ms356.0 == false) and (_ms356.1.is_none))
-            _mf357 = true
-            _mres358 = Some ((row.icon "·").detail "loading…")
-        _mres358.unwrap
-      rows.push _mv359
+      match_val = match (loaded, err)
+        (_, Some(mut e)) -> ((row.icon "×").fg vga.LIGHT_RED).detail ((str_lines e).next ?? "")
+        (true, None) -> ((row.icon "✓").fg vga.LIGHT_GREEN).detail desc
+        (false, None) -> (row.icon "·").detail "loading…"
+        _ -> panic "non-exhaustive match"
+      rows.push match_val
       langs.push None
     rows.extend self.lang_rows.0
     langs.extend self.lang_rows.1
@@ -2506,13 +2166,13 @@ impl Extensions
   pub def describe self i:i64 -> Option[String]
     mut lang = ((self.langs.get i)?)?
     mut row = (self.list.rows.get i)?
-    _ifv360 = do
+    branch_val = do
       if row.icon == "✓"
         "${row.text}: completions, diagnostics, go to definition via ${row.detail}"
       else
         mut hint = (turbine_services.lsp.server_names lang).join " or "
         "${row.text}: install $hint (on PATH) for completions and diagnostics"
-    Some _ifv360
+    Some branch_val
 
 
 def wait f_in:fn () -> bool -> ()

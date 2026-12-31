@@ -9,36 +9,17 @@ import turbine.diffview
 @test
 def test_parses_files_and_hunks -> ()
   mut parts = parse PATCH
-  _call156 = parts.filter_map fn (p:Part)
-    _ifl153 = p
-    mut _ifm154 = false
-    mut _ifr155: Option[i64] = None
-    if not _ifm154
-      match _ifl153
-        Part.File(f) ->
-          _ifm154 = true
-          _ifr155 = Some (Some f)
-        _ -> ()
-    if not _ifm154
-      _ifr155 = Some (None)
-    _ifr155.unwrap
-  mut files: Array[FileDiff] = _call156
+  mut files: Array[FileDiff] = parts.filter_map fn (p:Part)
+    if let Part.File(f) = p
+      Some f
+    else
+      None
   assert_eq files.length 2
   assert_eq files[0].new "src/m.rs"
   assert_eq files[0].hunks[0].context "fn main() {"
   assert_eq files[0].hunks[0].lines[1] (Line.Del "    let x = 1;")
   assert_eq files[1].note "new file"
-  _ms157 = parts[0]
-  mut _mr158: Option[bool] = Some false
-  mut _mm159 = false
-  if not _mm159
-    match _ms157
-      Part.Text(t) ->
-        if (t[0] == "commit abc123")
-          _mm159 = true
-          _mr158 = Some (true)
-      _ -> ()
-  assert (_mr158 ?? false)
+  assert (parts[0] is Part.Text(t) if t[0] == "commit abc123")
 
 test "parses_files_and_hunks"
   test_parses_files_and_hunks
@@ -47,9 +28,9 @@ test "parses_files_and_hunks"
 def test_unified_and_side_by_side -> ()
   mut r = render PATCH 80 false (Path "/p")
   mut lines: Array[String] = str_lines r.text
-  _call161 = lines.position fn (l)
+  call_res = lines.position fn (l)
     l.ends_with "-    let x = 1;"
-  mut del = _call161.unwrap
+  mut del = call_res.unwrap
   assert_eq r.line_bg[del] 2
   assert_eq r.line_bg[del + 1] 1
   assert (lines[del].starts_with "    2       │-")
@@ -60,9 +41,9 @@ def test_unified_and_side_by_side -> ()
   assert ((lines.contains "src/m.rs") and (lines.contains "new.txt  (new file)"))
   assert (lines.any (fn (l:String) = l.contains "│ 1: fn main() { │"))
   mut s = render PATCH 80 true (Path "/p")
-  _call162 = (str_lines s.text).find fn (l:String)
+  call_res_2 = (str_lines s.text).find fn (l:String)
     l.contains "let x = 1;"
-  mut row = _call162.unwrap
+  mut row = call_res_2.unwrap
   assert ((row.contains "let x = 2;") and (row.contains "│"))
   assert ((str_lines s.text).all (fn (l:String) = (str_width l) <= 80))
 

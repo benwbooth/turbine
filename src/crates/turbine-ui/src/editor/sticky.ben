@@ -14,7 +14,7 @@ impl EditorView
   def scopes_around self line:i64 -> Array[i64]
     if self.structure_version != self.doc.version
       return []
-    mut out: Array[i64] = ((self.structure.folds.filter (fn (_cp0) = _cp0.0 < line)).filter (fn (_cp0) = (_cp0.1 >= line) and (not (self.hidden _cp0.0)))).map (fn (_cp0) = _cp0.0)
+    mut out: Array[i64] = ((self.structure.folds.filter (fn (pair) = pair.0 < line)).filter (fn (pair) = (pair.1 >= line) and (not (self.hidden pair.0)))).map (fn (pair) = pair.0)
     out.dedup
     out
 
@@ -22,19 +22,17 @@ impl EditorView
   pub def sticky_lines self h:i32 -> Array[i64]
     if ((not self.sticky_scroll) or self.help_look) or (self.wrap_width > 0)
       return []
-    _mx0 = 0
-    _mn1 = trunc_i64 ((if (h > _mx0) == true then h else _mx0) / 3)
-    mut max = if (MAX < _mn1) == true then MAX else _mn1
+    max_val = 0
+    min_val = trunc_i64 ((if (h > max_val) == true then h else max_val) / 3)
+    mut max = if (MAX < min_val) == true then MAX else min_val
     if max == 0
       return []
     mut rows = self.visible_lines self.scroll_y (max + 1)
     mut n = 0
     mut chain = []
     for _ in 0..=max
-      _le2 = rows.get n
-      if _le2.is_none
+      let Some(mut first) = rows.get n else
         break
-      mut first = (_le2.unwrap)
       mut c = self.scopes_around first
       if c.length > max
         c.drain 0..(c.length - max)
@@ -64,8 +62,7 @@ impl EditorView
 
   ## The line stuck at a row of the view, if one is.
   pub def sticky_at self row:i32 -> Option[i64]
-    _tv3 = (if ((row >= 0)) == true then Some (self.sticky.get (trunc_i64 row)) else None).flatten
-    _tv3
+    (if ((row >= 0)) == true then Some (self.sticky.get (trunc_i64 row)) else None).flatten
 
   ## Draw the stuck lines over the view's top rows: their numbers, their
   ## text in its colours, on a shade apart from the page.
@@ -78,21 +75,19 @@ impl EditorView
     mut gw = self.gutter_width
     mut text_x = area.x + gw
     mut sx = self.scroll_x
-    for _for4 in self.sticky.enumerate
-      mut k = _for4.0
-      mut li = _for4.1
+    for (mut k, mut li) in self.sticky.enumerate
       mut y = area.y + (trunc_i32 k)
       mut row = Rect.new area.x y area.w 1
-      mut _su5 = base
-      _su5.bg = bg
-      c.fill row " " _su5
+      mut updated = base
+      updated.bg = bg
+      c.fill row " " updated
       if gw > 0
-        _fmt6 = _ben_fmt_pad "${li + 1}" ((trunc_i64 (gw - 1)) as i64) " " 1
-        mut n = "$_fmt6 "
-        _base7 = s.editor_gutter
-        mut _su8 = _base7
-        _su8.bg = bg
-        c.r_print area.x y n _su8
+        formatted = _ben_fmt_pad "${li + 1}" ((trunc_i64 (gw - 1)) as i64) " " 1
+        mut n = "$formatted "
+        base_val = s.editor_gutter
+        mut updated_2 = base_val
+        updated_2.bg = bg
+        c.r_print area.x y n updated_2
       mut text = self.doc.line li
       mut (placed, _) = self.layout_line li text
       mut tc = c.sub (Rect.new text_x y (area.w - gw) 1)
@@ -103,10 +98,10 @@ impl EditorView
         mut g = text[p.offset:p.offset + p.len]
         if (((g == "\t") or (g == "\n")) or (g == "\r")) or (g == "\r\n")
           continue
-        _base9 = self.syntax_style li p.offset base theme
-        mut _su10 = _base9
-        _su10.bg = bg
-        mut st = _su10
+        base_val_2 = self.syntax_style li p.offset base theme
+        mut updated_3 = base_val_2
+        updated_3.bg = bg
+        mut st = updated_3
         tc.r_print x y g st
 
   ## A character's colour from the syntax (the language server's, then
@@ -131,9 +126,7 @@ impl EditorView
           si -= 1
     mut st: theme.Style = base
     if let Some(k) = kind_opt
-      _ifl22 = theme.scheme.syntax.get k
-      if ((_ifl22.is_some) and ((_ifl22.unwrap).is_some))
-        mut c = ((_ifl22.unwrap).unwrap)
+      if let Some(Some(mut c)) = theme.scheme.syntax.get k
         st.fg = list.readable c st.bg
       if (k == 0) and theme.scheme.bold_keywords
         st.attrs.bold = true
@@ -143,19 +136,19 @@ impl EditorView
 ## A shade a step from the page toward its text: lighter on dark pages,
 ## darker on light ones.
 def shade bg:Color fg:Color -> Color
-  _ca23 = do
+  arg_val = do
     mut a: u8 = bg.0
     mut b: u8 = fg.0
     trunc_u8 ((trunc_i32 a) + ((((trunc_i32 b) - (trunc_i32 a)) * 10) / 100))
-  _ca24 = do
+  arg_val_2 = do
     mut a: u8 = bg.1
     mut b: u8 = fg.1
     trunc_u8 ((trunc_i32 a) + ((((trunc_i32 b) - (trunc_i32 a)) * 10) / 100))
-  _ca25 = do
+  arg_val_3 = do
     mut a: u8 = bg.2
     mut b: u8 = fg.2
     trunc_u8 ((trunc_i32 a) + ((((trunc_i32 b) - (trunc_i32 a)) * 10) / 100))
-  theme.Color _ca23 _ca24 _ca25
+  theme.Color arg_val arg_val_2 arg_val_3
 
 def view lines:i64 -> EditorView
   mut text = "mod a {\n    fn f() {\n"

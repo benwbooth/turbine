@@ -135,9 +135,7 @@ pub struct Sftp
 
 impl Sftp
   def drop inout self -> ()
-    _ifl0 = Ok (self.child.get)
-    if (_ifl0.is_ok)
-      mut c = (_ifl0.unwrap)
+    if let Ok(mut c) = Ok (self.child.get)
       c.kill
       c.wait
 
@@ -173,8 +171,7 @@ impl Buf
   def attrs self a:Attrs -> Buf
     mut flags = if (a.perm.is_some) == true then 4 else 0
     mut b = self.u32 (trunc_u32 flags)
-    if let Some(_ifb1) = a.perm
-      mut p = _ifb1
+    if let Some(mut p) = a.perm
       b = b.u32 p
     b
 
@@ -265,25 +262,23 @@ def status body:Array[u8] what:Path -> Result[(), String]
   mut r = Rd body
   mut code = r.u32?
   mut msg = (r.bytes.map (fn (b) = libc.bytes_to_string b)) ?? ""
-  _mv2 = do
-    match code
-      FX_OK -> return Ok ()
-      FX_EOF -> "UnexpectedEof"
-      FX_NO_SUCH_FILE -> "NotFound"
-      FX_PERMISSION_DENIED -> "PermissionDenied"
-      _ -> "Other"
-  mut kind = _mv2
-  _fmt3 = if (msg.is_empty) == true then "failed" else msg
-  Err "$kind:${what.str}: $_fmt3"
+  mut kind = match code
+    FX_OK -> return Ok ()
+    FX_EOF -> "UnexpectedEof"
+    FX_NO_SUCH_FILE -> "NotFound"
+    FX_PERMISSION_DENIED -> "PermissionDenied"
+    _ -> "Other"
+  formatted = if (msg.is_empty) == true then "failed" else msg
+  Err "$kind:${what.str}: $formatted"
 
 impl Sftp
   ## Talk SFTP to a child that serves it (`ssh -s host sftp`).
   pub def start child_in:process.Child -> Result[Sftp, String]
     mut child = child_in
-    _opt4 = child.stdin.take
-    mut stdin = (if (_opt4.is_some) == true then Ok (_opt4.unwrap) else Err (bad "no stdin"))?
-    _opt5 = child.stdout.take
-    mut stdout = (if (_opt5.is_some) == true then Ok (_opt5.unwrap) else Err (bad "no stdout"))?
+    let Some(mut stdin) = child.stdin.take else
+      return Err (bad "no stdin")
+    let Some(mut stdout) = child.stdout.take else
+      return Err (bad "no stdout")
     (_pipe_write_all stdin (((Buf.new INIT).u32 3).done))?
     stdin.flush?
     mut v = ((read_packet stdout).map_err (fn (e) = "SFTP didn't start: $e"))?
@@ -298,7 +293,7 @@ impl Sftp
     pending: Mutex[Dict[u32, Channel[Packet]]] = Mutex.new (Dict {})
     p2 = pending
     stdout_c = stdout
-    _sp9 = fn ()
+    task = fn ()
       mut s_out = stdout_c
       while let Ok(p) = read_packet s_out
         mut id = (Rd p.body).u32 ?? 0
@@ -311,9 +306,9 @@ impl Sftp
         _mtx_p.unlock
         if let Some(tx) = opt_tx
           _ = tx.send p
-      p2.with_lock (fn (_mg8) = _mg8.clear)
+      p2.with_lock (fn (guard) = guard.clear)
       ()
-    _ = spawn _sp9
+    _ = spawn task
     Ok (Sftp { stdin: Mutex.new stdin, pending: pending, next: sync.AtomicUsize.new 1, extensions: extensions, child: Mutex.new child })
 
   ## Whether the server is still there.
@@ -333,25 +328,24 @@ impl Sftp
     _ch_sftp = make_chan[Packet] 0
     tx = _ch_sftp
     rx = _ch_sftp
-    self.pending.with_lock (fn (_mg13) = _mg13.insert id tx)
+    self.pending.with_lock (fn (guard) = guard.insert id tx)
     mut pkt = (f ((Buf.new kind).u32 id)).done
-    _mtx14 = self.stdin
-    mut s = _mtx14.raw_lock
-    mut _held15 = true
+    lock = self.stdin
+    mut s = lock.raw_lock
+    mut lock_held = true
     defer
-      if _held15
-        _mtx14.raw_store s
-        _mtx14.unlock
+      if lock_held
+        lock.raw_store s
+        lock.unlock
     wr = (_pipe_write_all s pkt).and_then (fn (_) = s.flush)
     if wr.is_err
-      _ = self.pending.with_lock (fn (_mg16) = _mg16.remove id)
+      _ = self.pending.with_lock (fn (guard_2) = guard_2.remove id)
     wr?
     Ok rx
 
   def wait rx:Channel[Packet] -> Result[Packet, String]
-    _rto18 = rx.recv_timeout (120 * 1000)
-    _tv19 = (if (_rto18.is_some) == true then Ok (_rto18.unwrap) else Err "timeout").map_err (fn (_) = "the SSH connection closed")
-    _tv19
+    rto_val = rx.recv_timeout (120 * 1000)
+    (if (rto_val.is_some) == true then Ok (rto_val.unwrap) else Err "timeout").map_err (fn (_) = "the SSH connection closed")
 
   def call self kind:u8 f:fn (Buf) -> Buf -> Result[Packet, String]
     Sftp.wait ((self.send kind f)?)
@@ -359,16 +353,14 @@ impl Sftp
   ## A request answered with a STATUS.
   def ok self p:Path kind:u8 f:fn (Buf) -> Buf -> Result[(), String]
     mut a = (self.call kind f)?
-    _m20 = a.kind
-    match _m20
+    match a.kind
       STATUS ->
         status a.body[4:] p
       _ ->
         Err (bad "unexpected answer")
 
   def handle self p:Path a:Packet -> Result[Array[u8], String]
-    _m21 = a.kind
-    match _m21
+    match a.kind
       HANDLE ->
         Ok ((Rd a.body[4:]).bytes?)
       STATUS ->
@@ -379,14 +371,12 @@ impl Sftp
         Err (bad "unexpected answer")
 
   def close self h:Array[u8] -> ()
-    if let Ok(_ifb22) = self.send CLOSE (fn (b) = b.bytes h)
-      mut rx = _ifb22
+    if let Ok(mut rx) = self.send CLOSE (fn (b) = b.bytes h)
       _ = Sftp.wait rx
 
   def attrs_of self kind:u8 p:Path -> Result[Attrs, String]
     mut a = (self.call kind (fn (b) = b.path p))?
-    _m23 = a.kind
-    match _m23
+    match a.kind
       ATTRS ->
         (Rd a.body[4:]).attrs
       STATUS ->
@@ -404,8 +394,7 @@ impl Sftp
 
   pub def realpath self p:Path -> Result[Path, String]
     mut a = (self.call REALPATH (fn (b) = b.path p))?
-    _m24 = a.kind
-    match _m24
+    match a.kind
       NAME ->
         mut r = Rd a.body[4:]
         _ = r.u32?
@@ -420,8 +409,7 @@ impl Sftp
   def _read_dir_body self p:Path h:Array[u8] inout out:Array[(String, Attrs)] -> Result[(), String]
     while true
       mut a = (self.call READDIR (fn (b) = b.bytes h))?
-      _m26 = a.kind
-      match _m26
+      match a.kind
         NAME ->
           mut r = Rd a.body[4:]
           for _ in 0..(r.u32?)
@@ -463,8 +451,7 @@ impl Sftp
     mut a = self.call READ (fn (b) = ((b.bytes h).u64 0).u32 (trunc_u32 (if (n < CHUNK) == true then n else CHUNK)))
     self.close h
     mut a = a?
-    _m32 = a.kind
-    match _m32
+    match a.kind
       DATA ->
         Ok ((Rd a.body[4:]).bytes?)
       STATUS ->
@@ -489,14 +476,10 @@ impl Sftp
         mut off = next_off
         asked.push_back (off, (self.send READ (fn (b) = ((b.bytes h).u64 off).u32 (trunc_u32 CHUNK)))?)
         next_off += trunc_u64 CHUNK
-      _le37 = asked.pop_front
-      if _le37.is_none
+      let Some((mut off, mut rx)) = asked.pop_front else
         break
-      mut off = ((_le37.unwrap)).0
-      mut rx = ((_le37.unwrap)).1
       mut a = (Sftp.wait rx)?
-      _m38 = a.kind
-      match _m38
+      match a.kind
         DATA ->
           if eof or (off != (trunc_u64 out.length))
             eof = true
@@ -526,8 +509,7 @@ impl Sftp
     mut out = []
     while true
       mut a = (self.call READ (fn (b) = ((b.bytes h).u64 off).u32 (trunc_u32 CHUNK)))?
-      _m41 = a.kind
-      match _m41
+      match a.kind
         DATA ->
           mut d = (Rd a.body[4:]).bytes?
           if d.is_empty
@@ -549,9 +531,7 @@ impl Sftp
 
   def _write_body self p:Path h:Array[u8] data:Array[u8] perm:Option[u32] -> Result[(), String]
     mut asked: Array[Channel[Packet]] = []
-    for _for46 in (data.chunks CHUNK).enumerate
-      mut k = _for46.0
-      mut chunk = _for46.1
+    for (mut k, mut chunk) in (data.chunks CHUNK).enumerate
       if asked.length >= WINDOW
         rx0 = asked[0]
         asked.remove 0
@@ -562,8 +542,7 @@ impl Sftp
     for rx in asked
       mut a = (Sftp.wait rx)?
       (status a.body[4:] p)?
-    if let Some(_ifb47) = perm
-      mut perm = _ifb47
+    if let Some(mut perm) = perm
       _ = self.call FSETSTAT (fn (b) = (b.bytes h).attrs (Attrs { size: None, perm: Some perm, mtime: None }))
     Ok ()
 

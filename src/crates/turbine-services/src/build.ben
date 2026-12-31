@@ -35,320 +35,286 @@ pub def sh_quote s:String -> String
   if (not s.is_empty) and ((_ben_utf8_chars s).all (fn (c:String) = (_ben_is_alnum c) or ("-_./=:+,@%".contains c)))
     s
   else
-    _fmt0 = s.replace "'" "'\\''"
-    "'$_fmt0'"
+    formatted = s.replace "'" "'\\''"
+    "'$formatted'"
 
 ## The project's tasks: its own file's first, then detected ones.
 pub def tasks root:Path -> Array[BuildTask]
   mut out: Array[BuildTask] = []
   mut file = [".turbine/tasks.json", ".vscode/tasks.json"].find_map (fn (f) = (turbine_host.app_fs.read_to_string (root.join f)).ok)
-  if let Some(_ifb1) = file.and_then (fn (t) = (json.try_parse (dap.strip_jsonc t)).ok)
-    mut v = _ifb1
+  if let Some(mut v) = file.and_then (fn (t) = (json.try_parse (dap.strip_jsonc t)).ok)
     for t in v["tasks"].as_array.flatten
-      _le2 = t["command"].as_str
-      if _le2.is_none
+      let Some(mut cmd) = t["command"].as_str else
         continue
-      mut cmd = (_le2.unwrap)
       mut args: Array[String] = t["args"].as_array.flatten.filter_map (fn (a:json.Json) = a.as_str.map sh_quote)
-      _ifv5 = do
+      mut command = do
         if args.is_empty
           cmd
         else
-          _fmt4 = args.join " "
-          "$cmd $_fmt4"
-      mut command = _ifv5
+          formatted = args.join " "
+          "$cmd $formatted"
       mut command = command.replace "\${workspaceFolder}" "${root.display}"
-      _mv9 = do
-        _ms6 = t["group"]
-        mut _mf7 = false
-        mut _mres8: Option[(String, bool)] = None
-        if not _mf7
-          if (_ms6.as_str.is_some)
-            mut g = (_ms6.as_str.unwrap)
-            _mf7 = true
-            _mres8 = Some ((g, false))
-        if not _mf7
-          if (_ms6.as_object.is_some)
-            mut o = (_ms6.as_object.unwrap)
-            _mf7 = true
-            _mres8 = Some ((((o.get "kind").and_then (fn (_jv:json.Json) = _jv.as_str)) ?? "", ((o.get "isDefault").and_then (fn (_jv:json.Json) = _jv.as_bool)) ?? false))
-        if not _mf7
-          _mf7 = true
-          _mres8 = Some (("", false))
-        _mres8.unwrap
-      mut (group, default) = _mv9
-      _call10 = t["options"]["cwd"].as_str.map fn (c_in:String)
+      match_val = match t["group"]
+        json.Json.String(mut g) -> (g, false)
+        json.Json.Object(mut o) ->
+          (((o.get "kind").and_then (fn (_jv:json.Json) = _jv.as_str)) ?? "", ((o.get "isDefault").and_then (fn (_jv:json.Json) = _jv.as_bool)) ?? false)
+        _ -> ("", false)
+      mut (group, default) = match_val
+      call_res = t["options"]["cwd"].as_str.map fn (c_in:String)
         mut c = c_in
         Path (c.replace "\${workspaceFolder}" "${root.display}")
-      mut cwd = _call10 ?? root.to_path_buf
+      mut cwd = call_res ?? root.to_path_buf
       mut label = t["label"].as_str ?? cmd
       out.push (BuildTask { label: label, command: command, cwd: cwd, group: group, default: default })
   if turbine_host.app_fs.local and (not (out.any (fn (t:BuildTask) = t.group == "build")))
-    _ifl11 = (dos.project_toolchain root, dos.main_source root)
-    if ((_ifl11.0.is_some) and (_ifl11.1.is_some))
-      mut tc = (_ifl11.0.unwrap)
-      mut main = (_ifl11.1.unwrap)
+    if let (Some(mut tc), Some(mut main)) = (dos.project_toolchain root, dos.main_source root)
       mut name = (main.file_name) ?? ""
       mut b = task "Build $name (${tc.name})" (dos.build_command tc main root false) root "build"
       b.default = true
       out.push b
       out.push (task "Run $name in DOSBox-X" (dos.run_command tc main root) root "run")
-  _call12 = (turbine_host.app_fs.read_dir root).map fn (v)
+  call_res_2 = (turbine_host.app_fs.read_dir root).map fn (v)
     v.map (fn (e) = e.name)
-  mut listing: Array[String] = _call12 ?? []
-  _ca14 = do
+  mut listing: Array[String] = call_res_2 ?? []
+  arg_val = do
     mut f: String = "Cargo.toml"
     if f.contains "/"
       turbine_host.app_fs.exists (root.join f)
     else
       listing.any (fn (n:String) = n == f)
-  if (_ca14 and true)
+  if (arg_val and true)
     out.push (task "cargo build" "cargo build" root "build")
     out.push (task "cargo build --workspace --all-targets" "cargo build --workspace --all-targets" root "build-all")
     out.push (task "cargo test" "cargo test" root "test")
     out.push (task "cargo clippy" "cargo clippy" root "check")
     out.push (task "cargo run" "cargo run" root "run")
-  _ca15 = do
+  mut cond = do
     mut f: String = "Makefile"
     if f.contains "/"
       turbine_host.app_fs.exists (root.join f)
     else
       listing.any (fn (n:String) = n == f)
-  mut _sc17 = _ca15
-  if not _sc17
-    _ca16 = do
+  if not cond
+    cond = do
       mut f: String = "makefile"
       if f.contains "/"
         turbine_host.app_fs.exists (root.join f)
       else
         listing.any (fn (n:String) = n == f)
-    _sc17 = _ca16
-  mut _sc19 = _sc17
-  if not _sc19
-    _ca18 = do
+  mut cond_2 = cond
+  if not cond_2
+    cond_2 = do
       mut f: String = "GNUmakefile"
       if f.contains "/"
         turbine_host.app_fs.exists (root.join f)
       else
         listing.any (fn (n:String) = n == f)
-    _sc19 = _ca18
-  if (_sc19 and true)
+  if (cond_2 and true)
     out.push (task "make" "make" root "build")
     out.push (task "make -B (all)" "make -B" root "build-all")
     out.push (task "make test" "make test" root "test")
     out.push (task "make clean" "make clean" root "")
-  _ca20 = do
+  arg_val_2 = do
     mut f: String = "CMakeLists.txt"
     if f.contains "/"
       turbine_host.app_fs.exists (root.join f)
     else
       listing.any (fn (n:String) = n == f)
-  if (_ca20 and true)
+  if (arg_val_2 and true)
     out.push (task "cmake --build build" "cmake -S . -B build && cmake --build build" root "build")
     out.push (task "cmake --build build --clean-first" "cmake -S . -B build && cmake --build build --clean-first" root "build-all")
     out.push (task "ctest" "ctest --test-dir build" root "test")
-  _ca21 = do
+  arg_val_3 = do
     mut f: String = "meson.build"
     if f.contains "/"
       turbine_host.app_fs.exists (root.join f)
     else
       listing.any (fn (n:String) = n == f)
-  if (_ca21 and true)
+  if (arg_val_3 and true)
     out.push (task "meson compile" "meson setup build 2>/dev/null; meson compile -C build" root "build")
     out.push (task "meson test" "meson test -C build" root "test")
-  _ca22 = do
+  arg_val_4 = do
     mut f: String = "build.zig"
     if f.contains "/"
       turbine_host.app_fs.exists (root.join f)
     else
       listing.any (fn (n:String) = n == f)
-  if (_ca22 and true)
+  if (arg_val_4 and true)
     out.push (task "zig build" "zig build" root "build")
     out.push (task "zig build test" "zig build test" root "test")
     out.push (task "zig build run" "zig build run" root "run")
-  _ca23 = do
+  arg_val_5 = do
     mut f: String = "go.mod"
     if f.contains "/"
       turbine_host.app_fs.exists (root.join f)
     else
       listing.any (fn (n:String) = n == f)
-  if (_ca23 and true)
+  if (arg_val_5 and true)
     out.push (task "go build ./..." "go build ./..." root "build")
     out.push (task "go vet ./..." "go vet ./..." root "check")
     out.push (task "go test ./..." "go test ./..." root "test")
     out.push (task "go run ." "go run ." root "run")
-  _ca24 = do
+  arg_val_6 = do
     mut f: String = "package.json"
     if f.contains "/"
       turbine_host.app_fs.exists (root.join f)
     else
       listing.any (fn (n:String) = n == f)
-  _ifl25 = (if (_ca24) == true then Some (turbine_host.app_fs.read_to_string (root.join "package.json")).ok else None).flatten.and_then (fn (t) = (json.try_parse t).ok)
-  if (_ifl25.is_some)
-    mut pkg = (_ifl25.unwrap)
-    _ifv31 = do
-      _ca26 = do
+  if let Some(mut pkg) = (if (arg_val_6) == true then Some (turbine_host.app_fs.read_to_string (root.join "package.json")).ok else None).flatten.and_then (fn (t) = (json.try_parse t).ok)
+    mut runner = do
+      arg_val_7 = do
         mut f: String = "pnpm-lock.yaml"
         if f.contains "/"
           turbine_host.app_fs.exists (root.join f)
         else
           listing.any (fn (n:String) = n == f)
-      if (_ca26 and true)
+      if (arg_val_7 and true)
         "pnpm"
       else
-        _ca27 = do
+        arg_val_8 = do
           mut f: String = "yarn.lock"
           if f.contains "/"
             turbine_host.app_fs.exists (root.join f)
           else
             listing.any (fn (n:String) = n == f)
-        if (_ca27 and true)
+        if (arg_val_8 and true)
           "yarn"
         else
-          _ca28 = do
+          mut cond_3 = do
             mut f: String = "bun.lockb"
             if f.contains "/"
               turbine_host.app_fs.exists (root.join f)
             else
               listing.any (fn (n:String) = n == f)
-          mut _sc30 = _ca28
-          if not _sc30
-            _ca29 = do
+          if not cond_3
+            cond_3 = do
               mut f: String = "bun.lock"
               if f.contains "/"
                 turbine_host.app_fs.exists (root.join f)
               else
                 listing.any (fn (n:String) = n == f)
-            _sc30 = _ca29
-          if (_sc30 and true)
+          if (cond_3 and true)
             "bun run"
           else
             "npm run"
-    mut runner = _ifv31
-    for _for32 in (pkg["scripts"].as_object ?? (Dict {}))
-      mut name = _for32.0
-      _mv33 = do
-        match name
-          "build" -> "build"
-          "test" -> "test"
-          "lint" -> "check"
-          "typecheck" -> "check"
-          "check" -> "check"
-          "start" -> "run"
-          "dev" -> "run"
-          "serve" -> "run"
-          _ -> ""
-      mut group = _mv33
+    for entry in (pkg["scripts"].as_object ?? (Dict {}))
+      mut name = entry.0
+      mut group = match name
+        "build" -> "build"
+        "test" -> "test"
+        "lint" -> "check"
+        "typecheck" -> "check"
+        "check" -> "check"
+        "start" -> "run"
+        "dev" -> "run"
+        "serve" -> "run"
+        _ -> ""
       out.push (task "$runner $name" "$runner $name" root group)
-  _ca34 = do
+  mut cond_4 = do
     mut f: String = "pyproject.toml"
     if f.contains "/"
       turbine_host.app_fs.exists (root.join f)
     else
       listing.any (fn (n:String) = n == f)
-  mut _sc36 = _ca34
-  if not _sc36
-    _ca35 = do
+  if not cond_4
+    cond_4 = do
       mut f: String = "setup.py"
       if f.contains "/"
         turbine_host.app_fs.exists (root.join f)
       else
         listing.any (fn (n:String) = n == f)
-    _sc36 = _ca35
-  if (_sc36 and true)
+  if (cond_4 and true)
     out.push (task "python -m compileall" "python3 -m compileall -q ." root "build")
     out.push (task "pytest" "python3 -m pytest" root "test")
-  _ca37 = do
+  arg_val_9 = do
     mut f: String = "flake.nix"
     if f.contains "/"
       turbine_host.app_fs.exists (root.join f)
     else
       listing.any (fn (n:String) = n == f)
-  if (_ca37 and true)
+  if (arg_val_9 and true)
     out.push (task "nix build" "nix build -L" root (if (out.any (fn (t:BuildTask) = t.group == "build")) == true then "" else "build"))
     out.push (task "nix flake check" "nix flake check -L" root "check")
   if listing.any (fn (n:String) = ((n.ends_with ".sln") or (n.ends_with ".csproj")) or (n.ends_with ".fsproj"))
     out.push (task "dotnet build" "dotnet build" root "build")
     out.push (task "dotnet test" "dotnet test" root "test")
     out.push (task "dotnet run" "dotnet run" root "run")
-  _ca38 = do
+  arg_val_10 = do
     mut f: String = "gradlew"
     if f.contains "/"
       turbine_host.app_fs.exists (root.join f)
     else
       listing.any (fn (n:String) = n == f)
-  if (_ca38 and true)
+  if (arg_val_10 and true)
     out.push (task "gradle build" "./gradlew build" root "build")
     out.push (task "gradle test" "./gradlew test" root "test")
   else
-    _ca39 = do
+    mut cond_5 = do
       mut f: String = "build.gradle"
       if f.contains "/"
         turbine_host.app_fs.exists (root.join f)
       else
         listing.any (fn (n:String) = n == f)
-    mut _sc41 = _ca39
-    if not _sc41
-      _ca40 = do
+    if not cond_5
+      cond_5 = do
         mut f: String = "build.gradle.kts"
         if f.contains "/"
           turbine_host.app_fs.exists (root.join f)
         else
           listing.any (fn (n:String) = n == f)
-      _sc41 = _ca40
-    if (_sc41 and true)
+    if (cond_5 and true)
       out.push (task "gradle build" "gradle build" root "build")
-  _ca42 = do
+  arg_val_11 = do
     mut f: String = "pom.xml"
     if f.contains "/"
       turbine_host.app_fs.exists (root.join f)
     else
       listing.any (fn (n:String) = n == f)
-  if (_ca42 and true)
+  if (arg_val_11 and true)
     out.push (task "mvn compile" "mvn -q compile" root "build")
     out.push (task "mvn test" "mvn -q test" root "test")
-  _ca43 = do
+  arg_val_12 = do
     mut f: String = "mix.exs"
     if f.contains "/"
       turbine_host.app_fs.exists (root.join f)
     else
       listing.any (fn (n:String) = n == f)
-  if (_ca43 and true)
+  if (arg_val_12 and true)
     out.push (task "mix compile" "mix compile" root "build")
     out.push (task "mix test" "mix test" root "test")
-  _ca44 = do
+  arg_val_13 = do
     mut f: String = "stack.yaml"
     if f.contains "/"
       turbine_host.app_fs.exists (root.join f)
     else
       listing.any (fn (n:String) = n == f)
-  if (_ca44 and true)
+  if (arg_val_13 and true)
     out.push (task "stack build" "stack build" root "build")
   elif listing.any (fn (n:String) = n.ends_with ".cabal")
     out.push (task "cabal build" "cabal build" root "build")
-  _ca45 = do
+  arg_val_14 = do
     mut f: String = "dune-project"
     if f.contains "/"
       turbine_host.app_fs.exists (root.join f)
     else
       listing.any (fn (n:String) = n == f)
-  if (_ca45 and true)
+  if (arg_val_14 and true)
     out.push (task "dune build" "dune build" root "build")
-  _ca46 = do
+  arg_val_15 = do
     mut f: String = "Package.swift"
     if f.contains "/"
       turbine_host.app_fs.exists (root.join f)
     else
       listing.any (fn (n:String) = n == f)
-  if (_ca46 and true)
+  if (arg_val_15 and true)
     out.push (task "swift build" "swift build" root "build")
-  _ca47 = do
+  arg_val_16 = do
     mut f: String = "pubspec.yaml"
     if f.contains "/"
       turbine_host.app_fs.exists (root.join f)
     else
       listing.any (fn (n:String) = n == f)
-  if (_ca47 and true)
+  if (arg_val_16 and true)
     out.push (task "dart analyze" "dart analyze" root "check")
   out
 
@@ -365,250 +331,239 @@ pub def on_path cmd:String -> bool
 ## first whose tool is installed). `root`: its project.
 pub def check_command lang:String file:Path root:Path -> Option[String]
   if (lang == "c") or (lang == "cpp")
-    if let Some(_ifb48) = dos.toolchain file root
-      mut tc = _ifb48
+    if let Some(mut tc) = dos.toolchain file root
       return dos.check_command tc file
   mut cands = check_candidates lang file root
-  _ifl49 = cands.find (fn (_cp0) = on_path _cp0.0)
-  if (_ifl49.is_some)
-    mut c = ((_ifl49.unwrap)).1
+  if let Some(entry) = cands.find (fn (pair) = on_path pair.0)
+    mut c = entry.1
     return Some c
   if app_env.has_nix
-    for _for50 in cands
-      mut tool = _for50.0
-      mut c = _for50.1
-      if let Some(_ifb51) = light_checker tool
-        mut pkg = _ifb51
+    for (mut tool, mut c) in cands
+      if let Some(mut pkg) = light_checker tool
         mut argv = app_env.nix_shell pkg ["sh", "-c", c]
         return Some ((argv.map (fn (a) = sh_quote a)).join " ")
   None
 
 ## A checker small enough to fetch from nixpkgs unasked, and its package.
 def light_checker tool:String -> Option[String]
-  _mv52 = do
-    match tool
-      "shellcheck" -> "shellcheck"
-      "ruff" -> "ruff"
-      "luac" -> "lua"
-      "yamllint" -> "yamllint"
-      "jq" -> "jq"
-      "taplo" -> "taplo"
-      "hadolint" -> "hadolint"
-      "tidy" -> "html-tidy"
-      "xmllint" -> "libxml2"
-      "clj-kondo" -> "clj-kondo"
-      "nasm" -> "nasm"
-      "protoc" -> "protobuf"
-      "markdownlint" -> "markdownlint-cli"
-      "fish" -> "fish"
-      "zsh" -> "zsh"
-      _ -> return None
-  Some _mv52
+  match_val = match tool
+    "shellcheck" -> "shellcheck"
+    "ruff" -> "ruff"
+    "luac" -> "lua"
+    "yamllint" -> "yamllint"
+    "jq" -> "jq"
+    "taplo" -> "taplo"
+    "hadolint" -> "hadolint"
+    "tidy" -> "html-tidy"
+    "xmllint" -> "libxml2"
+    "clj-kondo" -> "clj-kondo"
+    "nasm" -> "nasm"
+    "protoc" -> "protobuf"
+    "markdownlint" -> "markdownlint-cli"
+    "fish" -> "fish"
+    "zsh" -> "zsh"
+    _ -> return None
+  Some match_val
 
 ## The tools that can check a language's files, best first.
 pub def check_tools lang:String -> Array[String]
-  (check_candidates lang (Path "/x") (Path "/")).map (fn (_cp0) = _cp0.0)
+  (check_candidates lang (Path "/x") (Path "/")).map (fn (pair) = pair.0)
 
 ## Each tool that can check a file, with its command.
 def check_candidates lang:String file:Path root:Path -> Array[(String, String)]
   mut f = sh_quote "${file.display}"
   mut in_cargo = (root != (Path "/")) and (turbine_host.app_fs.exists (root.join "Cargo.toml"))
-  _mv59 = do
-    match lang
-      "rust" ->
-        if (in_cargo)
-          [("cargo", "cargo check --message-format=short")]
-        else
-          [("rustc", "rustc --edition 2024 --emit=metadata -o /dev/null $f")]
-      "c" -> [("cc", "cc -fsyntax-only -Wall $f"), ("clang", "clang -fsyntax-only -Wall $f"), ("gcc", "gcc -fsyntax-only -Wall $f")]
-      "cpp" -> [("c++", "c++ -std=c++20 -fsyntax-only -Wall $f"), ("clang++", "clang++ -std=c++20 -fsyntax-only -Wall $f")]
-      "python" -> [("ruff", "ruff check --output-format=concise $f"), ("python3", "python3 -m py_compile $f")]
-      "go" ->
-        _fmt56 = sh_quote "${((Some (file.parent)) ?? root).display}"
-        [("go", "go vet $_fmt56")]
-      "javascript" -> [("node", "node --check $f")]
-      "typescript" -> [("tsc", "tsc --noEmit --pretty false $f")]
-      "tsx" -> [("tsc", "tsc --noEmit --pretty false $f")]
-      "bash" -> [("shellcheck", "shellcheck -f gcc $f"), ("bash", "bash -n $f")]
-      "fish" -> [("fish", "fish -n $f")]
-      "zsh" -> [("zsh", "zsh -n $f")]
-      "bensh" -> [("bensh", "bensh --check $f")]
-      "tessh" -> [("bensh", "bensh --check $f")]
-      "lua" -> [("luac", "luac -p $f"), ("luacheck", "luacheck --formatter plain $f")]
-      "ruby" -> [("ruby", "ruby -wc $f")]
-      "perl" -> [("perl", "perl -c $f")]
-      "php" -> [("php", "php -l $f")]
-      "java" -> [("javac", "javac -Xlint -d /tmp/turbine-javac $f")]
-      "kotlin" -> [("kotlinc", "kotlinc -d /tmp/turbine-kotlinc $f")]
-      "zig" -> [("zig", "zig ast-check $f")]
-      "nix" -> [("nix-instantiate", "nix-instantiate --parse $f >/dev/null")]
-      "haskell" -> [("ghc", "ghc -fno-code $f")]
-      "ocaml" -> [("ocamlfind", "ocamlfind ocamlc -c -o /tmp/turbine-ocaml $f"), ("ocamlc", "ocamlc -c -o /tmp/turbine-ocaml $f")]
-      "elixir" -> [("elixir", "elixir -e 'Code.string_to_quoted!(File.read!(\"${file.display}\"))'")]
-      "erlang" -> [("erlc", "erlc -o /tmp $f")]
-      "c-sharp" -> [("dotnet", "dotnet build --nologo -v q")]
-      "swift" -> [("swiftc", "swiftc -parse $f")]
-      "dart" -> [("dart", "dart analyze $f")]
-      "json" -> [("jq", "jq empty $f"), ("python3", "python3 -m json.tool $f >/dev/null")]
-      "yaml" -> [("yamllint", "yamllint -f parsable $f"), ("python3", "python3 -c 'import sys,yaml; yaml.safe_load(open(sys.argv[1]))' $f")]
-      "toml" -> [("taplo", "taplo check $f"), ("python3", "python3 -c 'import sys,tomllib; tomllib.load(open(sys.argv[1],\"rb\"))' $f")]
-      "html" -> [("tidy", "tidy -q -e $f")]
-      "css" -> [("stylelint", "stylelint -f unix $f")]
-      "markdown" -> [("markdownlint", "markdownlint $f")]
-      "dockerfile" -> [("hadolint", "hadolint $f")]
-      "sql" -> [("sqlfluff", "sqlfluff lint --format github-annotation-native $f")]
-      "cmake" -> [("cmake", "cmake -P $f")]
-      "make" -> [("make", "make -n -f $f >/dev/null")]
-      "qml" -> [("qmllint", "qmllint $f")]
-      "scala" -> [("scalac", "scalac -d /tmp $f")]
-      "julia" -> [("julia", "julia -e 'Meta.parseall(read(ARGS[1],String))' $f")]
-      "r" -> [("Rscript", "Rscript -e 'invisible(parse(commandArgs(TRUE)[1]))' $f")]
-      "nim" -> [("nim", "nim check --hints:off $f")]
-      "d" -> [("dmd", "dmd -o- $f")]
-      "fortran" -> [("gfortran", "gfortran -fsyntax-only $f")]
-      "pascal" -> [("fpc", "fpc -s -Se -o/tmp/turbine-fpc $f")]
-      "ada" -> [("gcc", "gcc -c -gnats -o /dev/null $f")]
-      "cobol" -> [("cobc", "cobc -fsyntax-only $f")]
-      "v" -> [("v", "v -check $f")]
-      "xml" -> [("xmllint", "xmllint --noout $f")]
-      "proto" ->
-        _fmt57 = sh_quote "${((Some (file.parent)) ?? root).display}"
-        [("protoc", "protoc -I $_fmt57 --descriptor_set_out=/dev/null $f")]
-      "protobuf" ->
-        _fmt58 = sh_quote "${((Some (file.parent)) ?? root).display}"
-        [("protoc", "protoc -I $_fmt58 --descriptor_set_out=/dev/null $f")]
-      "clojure" -> [("clj-kondo", "clj-kondo --lint $f")]
-      "nasm" -> [("nasm", "nasm -f elf64 -o /dev/null $f")]
-      "gas" -> [("as", "as -o /dev/null $f")]
-      "powershell" -> [("pwsh", "pwsh -NoProfile -Command \"\\\$null = [System.Management.Automation.Language.Parser]::ParseFile('${file.display}', [ref]\\\$null, [ref]\\\$e); \\\$e\"")]
-      _ -> []
-  mut candidates: Array[(String, String)] = _mv59
+  mut candidates: Array[(String, String)] = match lang
+    "rust" ->
+      if (in_cargo)
+        [("cargo", "cargo check --message-format=short")]
+      else
+        [("rustc", "rustc --edition 2024 --emit=metadata -o /dev/null $f")]
+    "c" -> [("cc", "cc -fsyntax-only -Wall $f"), ("clang", "clang -fsyntax-only -Wall $f"), ("gcc", "gcc -fsyntax-only -Wall $f")]
+    "cpp" -> [("c++", "c++ -std=c++20 -fsyntax-only -Wall $f"), ("clang++", "clang++ -std=c++20 -fsyntax-only -Wall $f")]
+    "python" -> [("ruff", "ruff check --output-format=concise $f"), ("python3", "python3 -m py_compile $f")]
+    "go" ->
+      formatted = sh_quote "${((Some (file.parent)) ?? root).display}"
+      [("go", "go vet $formatted")]
+    "javascript" -> [("node", "node --check $f")]
+    "typescript" -> [("tsc", "tsc --noEmit --pretty false $f")]
+    "tsx" -> [("tsc", "tsc --noEmit --pretty false $f")]
+    "bash" -> [("shellcheck", "shellcheck -f gcc $f"), ("bash", "bash -n $f")]
+    "fish" -> [("fish", "fish -n $f")]
+    "zsh" -> [("zsh", "zsh -n $f")]
+    "bensh" -> [("bensh", "bensh --check $f")]
+    "tessh" -> [("bensh", "bensh --check $f")]
+    "lua" -> [("luac", "luac -p $f"), ("luacheck", "luacheck --formatter plain $f")]
+    "ruby" -> [("ruby", "ruby -wc $f")]
+    "perl" -> [("perl", "perl -c $f")]
+    "php" -> [("php", "php -l $f")]
+    "java" -> [("javac", "javac -Xlint -d /tmp/turbine-javac $f")]
+    "kotlin" -> [("kotlinc", "kotlinc -d /tmp/turbine-kotlinc $f")]
+    "zig" -> [("zig", "zig ast-check $f")]
+    "nix" -> [("nix-instantiate", "nix-instantiate --parse $f >/dev/null")]
+    "haskell" -> [("ghc", "ghc -fno-code $f")]
+    "ocaml" -> [("ocamlfind", "ocamlfind ocamlc -c -o /tmp/turbine-ocaml $f"), ("ocamlc", "ocamlc -c -o /tmp/turbine-ocaml $f")]
+    "elixir" -> [("elixir", "elixir -e 'Code.string_to_quoted!(File.read!(\"${file.display}\"))'")]
+    "erlang" -> [("erlc", "erlc -o /tmp $f")]
+    "c-sharp" -> [("dotnet", "dotnet build --nologo -v q")]
+    "swift" -> [("swiftc", "swiftc -parse $f")]
+    "dart" -> [("dart", "dart analyze $f")]
+    "json" -> [("jq", "jq empty $f"), ("python3", "python3 -m json.tool $f >/dev/null")]
+    "yaml" -> [("yamllint", "yamllint -f parsable $f"), ("python3", "python3 -c 'import sys,yaml; yaml.safe_load(open(sys.argv[1]))' $f")]
+    "toml" -> [("taplo", "taplo check $f"), ("python3", "python3 -c 'import sys,tomllib; tomllib.load(open(sys.argv[1],\"rb\"))' $f")]
+    "html" -> [("tidy", "tidy -q -e $f")]
+    "css" -> [("stylelint", "stylelint -f unix $f")]
+    "markdown" -> [("markdownlint", "markdownlint $f")]
+    "dockerfile" -> [("hadolint", "hadolint $f")]
+    "sql" -> [("sqlfluff", "sqlfluff lint --format github-annotation-native $f")]
+    "cmake" -> [("cmake", "cmake -P $f")]
+    "make" -> [("make", "make -n -f $f >/dev/null")]
+    "qml" -> [("qmllint", "qmllint $f")]
+    "scala" -> [("scalac", "scalac -d /tmp $f")]
+    "julia" -> [("julia", "julia -e 'Meta.parseall(read(ARGS[1],String))' $f")]
+    "r" -> [("Rscript", "Rscript -e 'invisible(parse(commandArgs(TRUE)[1]))' $f")]
+    "nim" -> [("nim", "nim check --hints:off $f")]
+    "d" -> [("dmd", "dmd -o- $f")]
+    "fortran" -> [("gfortran", "gfortran -fsyntax-only $f")]
+    "pascal" -> [("fpc", "fpc -s -Se -o/tmp/turbine-fpc $f")]
+    "ada" -> [("gcc", "gcc -c -gnats -o /dev/null $f")]
+    "cobol" -> [("cobc", "cobc -fsyntax-only $f")]
+    "v" -> [("v", "v -check $f")]
+    "xml" -> [("xmllint", "xmllint --noout $f")]
+    "proto" ->
+      formatted_2 = sh_quote "${((Some (file.parent)) ?? root).display}"
+      [("protoc", "protoc -I $formatted_2 --descriptor_set_out=/dev/null $f")]
+    "protobuf" ->
+      formatted_3 = sh_quote "${((Some (file.parent)) ?? root).display}"
+      [("protoc", "protoc -I $formatted_3 --descriptor_set_out=/dev/null $f")]
+    "clojure" -> [("clj-kondo", "clj-kondo --lint $f")]
+    "nasm" -> [("nasm", "nasm -f elf64 -o /dev/null $f")]
+    "gas" -> [("as", "as -o /dev/null $f")]
+    "powershell" -> [("pwsh", "pwsh -NoProfile -Command \"\\\$null = [System.Management.Automation.Language.Parser]::ParseFile('${file.display}', [ref]\\\$null, [ref]\\\$e); \\\$e\"")]
+    _ -> []
   candidates
 
 ## A command that runs a file (or its project) as a program: the first
 ## whose tool is installed (Tessera's runners, a file at a time).
 pub def run_command lang:String file:Path root:Path -> Option[String]
   if (lang == "c") or (lang == "cpp")
-    if let Some(_ifb60) = dos.toolchain file root
-      mut tc = _ifb60
+    if let Some(mut tc) = dos.toolchain file root
       return Some (dos.run_command tc file root)
   mut f = sh_quote "${file.display}"
   mut d = sh_quote "${((Some (file.parent)) ?? root).display}"
-  _ts61 = (file.with_extension "").display
-  mut stem = sh_quote "$_ts61"
-  _pfs62 = file.file_stem
-  _fmt63 = ((if (_pfs62.is_empty) == true then None else Some _pfs62)) ?? ""
-  mut tmp = "/tmp/turbine-run-$_fmt63"
-  _mv68 = do
-    match lang
-      "rust" ->
-        if ((root.join "Cargo.toml").exists)
-          [("cargo", "cargo run")]
-        else
-          [("rust-script", "rust-script $f"), ("rustc", "rustc --edition 2024 -g -o $tmp $f && $tmp")]
-      "c" -> [("cc", "cc -g -Wall -o $stem $f && $stem"), ("tcc", "tcc -run $f")]
-      "cpp" -> [("c++", "c++ -std=c++23 -g -Wall -o $stem $f && $stem"), ("cling", "cling -std=c++23 < $f")]
-      "python" -> [("python3", "python3 $f"), ("uv", "uv run $f"), ("python", "python $f")]
-      "go" ->
-        if ((root.join "go.mod").exists)
-          [("go", "go run .")]
-        else
-          [("go", "go run $f"), ("yaegi", "yaegi run $f")]
-      "javascript" -> [("node", "node $f"), ("deno", "deno run $f"), ("bun", "bun $f")]
-      "typescript" -> [("deno", "deno run $f"), ("bun", "bun $f"), ("npx", "npx tsx $f")]
-      "tsx" -> [("deno", "deno run $f"), ("bun", "bun $f"), ("npx", "npx tsx $f")]
-      "bash" -> [("bash", "bash $f")]
-      "zsh" -> [("zsh", "zsh $f")]
-      "fish" -> [("fish", "fish $f")]
-      "bensh" -> [("bensh", "bensh $f")]
-      "tessh" -> [("bensh", "bensh $f")]
-      "nu" -> [("nu", "nu $f")]
-      "elvish" -> [("elvish", "elvish $f")]
-      "powershell" -> [("pwsh", "pwsh -File $f")]
-      "lua" -> [("lua", "lua $f"), ("luajit", "luajit $f")]
-      "luau" -> [("luau", "luau $f")]
-      "fennel" -> [("fennel", "fennel $f")]
-      "ruby" -> [("ruby", "ruby $f")]
-      "crystal" -> [("crystal", "crystal run $f")]
-      "perl" -> [("perl", "perl $f")]
-      "php" -> [("php", "php $f")]
-      "r" -> [("Rscript", "Rscript $f")]
-      "julia" -> [("julia", "julia $f")]
-      "octave" -> [("octave", "octave --no-gui $f")]
-      "matlab" -> [("octave", "octave --no-gui $f")]
-      "elixir" -> [("elixir", "elixir $f")]
-      "erlang" -> [("escript", "escript $f")]
-      "gleam" -> [("gleam", "gleam run")]
-      "groovy" -> [("groovy", "groovy $f")]
-      "java" -> [("java", "java $f"), ("jbang", "jbang $f")]
-      "kotlin" -> [("kotlin", "kotlin $f"), ("kotlinc", "kotlinc -script $f")]
-      "scala" -> [("scala-cli", "scala-cli run $f"), ("scala", "scala $f")]
-      "clojure" -> [("bb", "bb $f"), ("clojure", "clojure -M $f")]
-      "haskell" -> [("runghc", "runghc $f")]
-      "ocaml" -> [("ocaml", "ocaml $f")]
-      "racket" -> [("racket", "racket $f")]
-      "scheme" -> [("guile", "guile $f"), ("racket", "racket $f")]
-      "commonlisp" -> [("sbcl", "sbcl --script $f")]
-      "common-lisp" -> [("sbcl", "sbcl --script $f")]
-      "lisp" -> [("sbcl", "sbcl --script $f")]
-      "elisp" -> [("emacs", "emacs --batch -l $f")]
-      "janet-simple" -> [("janet", "janet $f")]
-      "janet" -> [("janet", "janet $f")]
-      "c-sharp" ->
-        _pext67 = file.extension
-        if ((if (_pext67.is_empty) == true then None else Some _pext67).is_some_and (fn (e:String) = e == "csx"))
-          [("dotnet-script", "dotnet-script $f")]
-        else
-          [("dotnet", "dotnet run")]
-      "fsharp" -> [("dotnet", "dotnet fsi $f")]
-      "swift" -> [("swift", "swift $f")]
-      "dart" -> [("dart", "dart run $f")]
-      "zig" -> [("zig", "zig run $f")]
-      "nim" -> [("nim", "nim r --hints:off $f")]
-      "d" -> [("ldc2", "ldc2 -run $f"), ("rdmd", "rdmd $f")]
-      "v" -> [("v", "v run $f")]
-      "odin" -> [("odin", "odin run $f -file")]
-      "hare" -> [("hare", "hare run $f")]
-      "koka" -> [("koka", "koka --console=raw -v0 -e $f")]
-      "lean" -> [("lean", "lean --run $f")]
-      "koto" -> [("koto", "koto $f")]
-      "inko" -> [("inko", "inko run $f")]
-      "pascal" -> [("fpc", "fpc -v0 -o$tmp $f >/dev/null && $tmp")]
-      "fortran" -> [("gfortran", "gfortran -g -o $stem $f && $stem")]
-      "ada" -> [("gnatmake", "cd $d && gnatmake -q -o $tmp $f && $tmp")]
-      "sml" -> [("poly", "poly --script $f"), ("sml", "sml $f")]
-      "prolog" -> [("swipl", "swipl $f")]
-      "forth" -> [("gforth", "gforth $f -e bye")]
-      "tcl" -> [("tclsh", "tclsh $f")]
-      "awk" -> [("awk", "awk -f $f")]
-      "jq" -> [("jq", "jq -n -f $f")]
-      "nasm" -> [("nasm", "nasm -felf64 $f -o $tmp.o && ld $tmp.o -o $tmp && $tmp")]
-      "gas" -> [("as", "as $f -o $tmp.o && ld $tmp.o -o $tmp && $tmp")]
-      "llvm" -> [("lli", "lli $f")]
-      "uxntal" -> [("uxncli", "uxnasm $f $tmp.rom >/dev/null && uxncli $tmp.rom")]
-      "amber" -> [("amber", "amber run $f")]
-      "nix" -> [("nix", "nix eval --impure --file $f")]
-      "jsonnet" -> [("jsonnet", "jsonnet $f")]
-      "nickel" -> [("nickel", "nickel export $f")]
-      "dhall" -> [("dhall", "dhall --file $f")]
-      "cue" -> [("cue", "cue eval $f")]
-      "pkl" -> [("pkl", "pkl eval $f")]
-      "rego" -> [("opa", "opa eval --format pretty -d $f data")]
-      "prql" -> [("prqlc", "prqlc compile $f")]
-      "scss" -> [("sass", "sass $f")]
-      "sql" -> [("duckdb", "duckdb < $f"), ("sqlite3", "sqlite3 :memory: < $f")]
-      "make" -> [("make", "make -f $f")]
-      "cmake" -> [("cmake", "cmake -P $f")]
-      "typst" -> [("typst", "typst compile $f && xdg-open $stem.pdf")]
-      "latex" -> [("tectonic", "tectonic $f && xdg-open $stem.pdf"), ("pdflatex", "cd $d && pdflatex $f && xdg-open $stem.pdf")]
-      "dot" -> [("dot", "dot -Tsvg $f -o $tmp.svg && xdg-open $tmp.svg")]
-      "openscad" -> [("openscad", "openscad $f")]
-      "markdown" -> [("xdg-open", "xdg-open $f")]
-      "html" -> [("xdg-open", "xdg-open $f")]
-      "svg" -> [("xdg-open", "xdg-open $f")]
-      _ -> []
-  mut c: Array[(String, String)] = _mv68
-  (c.find (fn (_cp0) = on_path _cp0.0)).map (fn (_cp0) = _cp0.1)
+  ts_val = (file.with_extension "").display
+  mut stem = sh_quote "$ts_val"
+  stem_2 = file.file_stem
+  formatted = ((if (stem_2.is_empty) == true then None else Some stem_2)) ?? ""
+  mut tmp = "/tmp/turbine-run-$formatted"
+  mut c: Array[(String, String)] = match lang
+    "rust" ->
+      if ((root.join "Cargo.toml").exists)
+        [("cargo", "cargo run")]
+      else
+        [("rust-script", "rust-script $f"), ("rustc", "rustc --edition 2024 -g -o $tmp $f && $tmp")]
+    "c" -> [("cc", "cc -g -Wall -o $stem $f && $stem"), ("tcc", "tcc -run $f")]
+    "cpp" -> [("c++", "c++ -std=c++23 -g -Wall -o $stem $f && $stem"), ("cling", "cling -std=c++23 < $f")]
+    "python" -> [("python3", "python3 $f"), ("uv", "uv run $f"), ("python", "python $f")]
+    "go" ->
+      if ((root.join "go.mod").exists)
+        [("go", "go run .")]
+      else
+        [("go", "go run $f"), ("yaegi", "yaegi run $f")]
+    "javascript" -> [("node", "node $f"), ("deno", "deno run $f"), ("bun", "bun $f")]
+    "typescript" -> [("deno", "deno run $f"), ("bun", "bun $f"), ("npx", "npx tsx $f")]
+    "tsx" -> [("deno", "deno run $f"), ("bun", "bun $f"), ("npx", "npx tsx $f")]
+    "bash" -> [("bash", "bash $f")]
+    "zsh" -> [("zsh", "zsh $f")]
+    "fish" -> [("fish", "fish $f")]
+    "bensh" -> [("bensh", "bensh $f")]
+    "tessh" -> [("bensh", "bensh $f")]
+    "nu" -> [("nu", "nu $f")]
+    "elvish" -> [("elvish", "elvish $f")]
+    "powershell" -> [("pwsh", "pwsh -File $f")]
+    "lua" -> [("lua", "lua $f"), ("luajit", "luajit $f")]
+    "luau" -> [("luau", "luau $f")]
+    "fennel" -> [("fennel", "fennel $f")]
+    "ruby" -> [("ruby", "ruby $f")]
+    "crystal" -> [("crystal", "crystal run $f")]
+    "perl" -> [("perl", "perl $f")]
+    "php" -> [("php", "php $f")]
+    "r" -> [("Rscript", "Rscript $f")]
+    "julia" -> [("julia", "julia $f")]
+    "octave" -> [("octave", "octave --no-gui $f")]
+    "matlab" -> [("octave", "octave --no-gui $f")]
+    "elixir" -> [("elixir", "elixir $f")]
+    "erlang" -> [("escript", "escript $f")]
+    "gleam" -> [("gleam", "gleam run")]
+    "groovy" -> [("groovy", "groovy $f")]
+    "java" -> [("java", "java $f"), ("jbang", "jbang $f")]
+    "kotlin" -> [("kotlin", "kotlin $f"), ("kotlinc", "kotlinc -script $f")]
+    "scala" -> [("scala-cli", "scala-cli run $f"), ("scala", "scala $f")]
+    "clojure" -> [("bb", "bb $f"), ("clojure", "clojure -M $f")]
+    "haskell" -> [("runghc", "runghc $f")]
+    "ocaml" -> [("ocaml", "ocaml $f")]
+    "racket" -> [("racket", "racket $f")]
+    "scheme" -> [("guile", "guile $f"), ("racket", "racket $f")]
+    "commonlisp" -> [("sbcl", "sbcl --script $f")]
+    "common-lisp" -> [("sbcl", "sbcl --script $f")]
+    "lisp" -> [("sbcl", "sbcl --script $f")]
+    "elisp" -> [("emacs", "emacs --batch -l $f")]
+    "janet-simple" -> [("janet", "janet $f")]
+    "janet" -> [("janet", "janet $f")]
+    "c-sharp" ->
+      ext = file.extension
+      if ((if (ext.is_empty) == true then None else Some ext).is_some_and (fn (e:String) = e == "csx"))
+        [("dotnet-script", "dotnet-script $f")]
+      else
+        [("dotnet", "dotnet run")]
+    "fsharp" -> [("dotnet", "dotnet fsi $f")]
+    "swift" -> [("swift", "swift $f")]
+    "dart" -> [("dart", "dart run $f")]
+    "zig" -> [("zig", "zig run $f")]
+    "nim" -> [("nim", "nim r --hints:off $f")]
+    "d" -> [("ldc2", "ldc2 -run $f"), ("rdmd", "rdmd $f")]
+    "v" -> [("v", "v run $f")]
+    "odin" -> [("odin", "odin run $f -file")]
+    "hare" -> [("hare", "hare run $f")]
+    "koka" -> [("koka", "koka --console=raw -v0 -e $f")]
+    "lean" -> [("lean", "lean --run $f")]
+    "koto" -> [("koto", "koto $f")]
+    "inko" -> [("inko", "inko run $f")]
+    "pascal" -> [("fpc", "fpc -v0 -o$tmp $f >/dev/null && $tmp")]
+    "fortran" -> [("gfortran", "gfortran -g -o $stem $f && $stem")]
+    "ada" -> [("gnatmake", "cd $d && gnatmake -q -o $tmp $f && $tmp")]
+    "sml" -> [("poly", "poly --script $f"), ("sml", "sml $f")]
+    "prolog" -> [("swipl", "swipl $f")]
+    "forth" -> [("gforth", "gforth $f -e bye")]
+    "tcl" -> [("tclsh", "tclsh $f")]
+    "awk" -> [("awk", "awk -f $f")]
+    "jq" -> [("jq", "jq -n -f $f")]
+    "nasm" -> [("nasm", "nasm -felf64 $f -o $tmp.o && ld $tmp.o -o $tmp && $tmp")]
+    "gas" -> [("as", "as $f -o $tmp.o && ld $tmp.o -o $tmp && $tmp")]
+    "llvm" -> [("lli", "lli $f")]
+    "uxntal" -> [("uxncli", "uxnasm $f $tmp.rom >/dev/null && uxncli $tmp.rom")]
+    "amber" -> [("amber", "amber run $f")]
+    "nix" -> [("nix", "nix eval --impure --file $f")]
+    "jsonnet" -> [("jsonnet", "jsonnet $f")]
+    "nickel" -> [("nickel", "nickel export $f")]
+    "dhall" -> [("dhall", "dhall --file $f")]
+    "cue" -> [("cue", "cue eval $f")]
+    "pkl" -> [("pkl", "pkl eval $f")]
+    "rego" -> [("opa", "opa eval --format pretty -d $f data")]
+    "prql" -> [("prqlc", "prqlc compile $f")]
+    "scss" -> [("sass", "sass $f")]
+    "sql" -> [("duckdb", "duckdb < $f"), ("sqlite3", "sqlite3 :memory: < $f")]
+    "make" -> [("make", "make -f $f")]
+    "cmake" -> [("cmake", "cmake -P $f")]
+    "typst" -> [("typst", "typst compile $f && xdg-open $stem.pdf")]
+    "latex" -> [("tectonic", "tectonic $f && xdg-open $stem.pdf"), ("pdflatex", "cd $d && pdflatex $f && xdg-open $stem.pdf")]
+    "dot" -> [("dot", "dot -Tsvg $f -o $tmp.svg && xdg-open $tmp.svg")]
+    "openscad" -> [("openscad", "openscad $f")]
+    "markdown" -> [("xdg-open", "xdg-open $f")]
+    "html" -> [("xdg-open", "xdg-open $f")]
+    "svg" -> [("xdg-open", "xdg-open $f")]
+    _ -> []
+  (c.find (fn (pair) = on_path pair.0)).map (fn (pair) = pair.1)
 
 ## A problem a tool reported.
 @derive(Debug, Eq)
@@ -622,25 +577,10 @@ pub struct Problem
   message: String
 
 def severity word:String -> u8
-  _mv72 = do
-    _ms69 = word.to_lower
-    mut _mf70 = false
-    mut _mres71: Option[u8] = None
-    if not _mf70
-      mut w = _ms69
-      if (((w.starts_with "err") or (w == "fatal")) or (w == "fatal error"))
-        _mf70 = true
-        _mres71 = Some (1)
-    if not _mf70
-      mut w = _ms69
-      if (w.starts_with "warn")
-        _mf70 = true
-        _mres71 = Some (2)
-    if not _mf70
-      _mf70 = true
-      _mres71 = Some (3)
-    _mres71.unwrap
-  _mv72
+  match word.to_lower
+    mut w if ((w.starts_with "err") or (w == "fatal")) or (w == "fatal error") -> 1
+    mut w if w.starts_with "warn" -> 2
+    _ -> 3
 
 ## Reads compiler, linter and interpreter output a line at a time:
 ## `file:line:col: error: msg` (gcc, clang, go, zig, swift, shellcheck -f
@@ -664,167 +604,146 @@ impl ProblemParser
     mut p = turbine_host.host_path p.trim
     mut full = if p.raw.starts_with "/" then p else (self.cwd.join p)
     if not turbine_host.app_fs.local
-      _pext74 = full.extension
-      return if ((if (_pext74.is_empty) == true then None else Some _pext74).is_some) == true then Some full else None
-    _ifv76 = do
+      ext = full.extension
+      return if ((if (ext.is_empty) == true then None else Some ext).is_some) == true then Some full else None
+    mut full = do
       if full.is_file
         full
       else
         mut (dir, name) = (((Some (full.parent))?).to_path_buf, (full.file_name?).to_lower)
-        _call75 = (((fs.read_dir dir).ok?).flatten.map (fn (e) = e.path)).find fn (p)
+        call_res = (((fs.read_dir dir).ok?).flatten.map (fn (e) = e.path)).find fn (p)
           p.file_name.is_some_and (fn (n) = n.to_lower == name)
-        _call75?
-    mut full = _ifv76
-    _tv77 = if (full.is_file) == true then Some ((fs.canonicalize full) ?? full) else None
-    _tv77
+        call_res?
+    if (full.is_file) == true then Some ((fs.canonicalize full) ?? full) else None
 
   pub def line inout self l:String -> Option[Problem]
     mut r = res
-    if let Some(_ifb82) = r[1].captures l
-      mut c = _ifb82
+    if let Some(mut c) = r[1].captures l
       self.pending = Some (severity c[1], "${c[3]}")
       return None
-    if let Some(_ifb83) = r[2].captures l
-      mut c = _ifb83
+    if let Some(mut c) = r[2].captures l
       mut (sev, msg) = self.pending.take?
-      _ca87 = do
+      arg_val = do
         mut s: String = c[2]
-        _prs84 = s.parse[i64]
-        _ss85 = (if (_prs84.is_some) == true then Ok (_prs84.unwrap) else Err "parse error") ?? 1
-        _ss86 = 1
-        if (_ss85 > _ss86) == true then (_ss85 - _ss86) else 0
-      _ca91 = do
+        parsed = s.parse[i64]
+        lhs_val = (if (parsed.is_some) == true then Ok (parsed.unwrap) else Err "parse error") ?? 1
+        lhs_val_2 = 1
+        if (lhs_val > lhs_val_2) == true then (lhs_val - lhs_val_2) else 0
+      arg_val_2 = do
         mut s: String = c[3]
-        _prs88 = s.parse[i64]
-        _ss89 = (if (_prs88.is_some) == true then Ok (_prs88.unwrap) else Err "parse error") ?? 1
-        _ss90 = 1
-        if (_ss89 > _ss90) == true then (_ss89 - _ss90) else 0
-      return Some (Problem { path: (self.path c[1])?, line: _ca87, col: _ca91, severity: sev, message: msg })
-    if let Some(_ifb92) = r[4].captures l
-      mut c = _ifb92
-      _call97 = (self.path c[1]).map fn (p)
-        _ca96 = do
+        parsed_2 = s.parse[i64]
+        lhs_val_3 = (if (parsed_2.is_some) == true then Ok (parsed_2.unwrap) else Err "parse error") ?? 1
+        lhs_val_4 = 1
+        if (lhs_val_3 > lhs_val_4) == true then (lhs_val_3 - lhs_val_4) else 0
+      return Some (Problem { path: (self.path c[1])?, line: arg_val, col: arg_val_2, severity: sev, message: msg })
+    if let Some(mut c) = r[4].captures l
+      call_res = (self.path c[1]).map fn (p)
+        arg_val_3 = do
           mut s: String = c[2]
-          _prs93 = s.parse[i64]
-          _ss94 = (if (_prs93.is_some) == true then Ok (_prs93.unwrap) else Err "parse error") ?? 1
-          _ss95 = 1
-          if (_ss94 > _ss95) == true then (_ss94 - _ss95) else 0
-        (p, _ca96)
-      self.py_at = _call97
+          parsed_3 = s.parse[i64]
+          lhs_val_5 = (if (parsed_3.is_some) == true then Ok (parsed_3.unwrap) else Err "parse error") ?? 1
+          lhs_val_6 = 1
+          if (lhs_val_5 > lhs_val_6) == true then (lhs_val_5 - lhs_val_6) else 0
+        (p, arg_val_3)
+      self.py_at = call_res
       return None
-    _ifl98 = self.py_at
-    if (_ifl98.is_some)
-      mut p = ((_ifl98.unwrap)).0
-      mut line = ((_ifl98.unwrap)).1
+    if let Some((mut p, mut line)) = self.py_at
       mut t = l.trim
       if ((not t.is_empty) and (not (l.starts_with " "))) and ((t.contains "Error") or (t.contains "Exception"))
         self.py_at = None
         return Some (Problem { path: p, line: line, col: 0, severity: 1, message: t })
-    if let Some(_ifb99) = r[7].captures l
-      mut c = _ifb99
+    if let Some(mut c) = r[7].captures l
       mut sev = if (c[1] == "Warning") == true then 2 else 1
-      _ca103 = do
+      arg_val_4 = do
         mut s: String = c[3]
-        _prs100 = s.parse[i64]
-        _ss101 = (if (_prs100.is_some) == true then Ok (_prs100.unwrap) else Err "parse error") ?? 1
-        _ss102 = 1
-        if (_ss101 > _ss102) == true then (_ss101 - _ss102) else 0
-      return Some (Problem { path: (self.path c[2])?, line: _ca103, col: 0, severity: sev, message: c[4].trim })
-    if let Some(_ifb104) = r[8].captures l
-      mut c = _ifb104
-      _mv106 = do
-        _m105 = c[3]
-        match _m105
-          "Error" -> 1
-          "Warning" -> 2
-          _ -> 3
-      mut sev = _mv106
-      _fmt107 = (c.get 4).map_or "" (fn (m) = m)
-      mut msg = "$_fmt107${c[5]}"
-      _ca111 = do
+        parsed_4 = s.parse[i64]
+        lhs_val_7 = (if (parsed_4.is_some) == true then Ok (parsed_4.unwrap) else Err "parse error") ?? 1
+        lhs_val_8 = 1
+        if (lhs_val_7 > lhs_val_8) == true then (lhs_val_7 - lhs_val_8) else 0
+      return Some (Problem { path: (self.path c[2])?, line: arg_val_4, col: 0, severity: sev, message: c[4].trim })
+    if let Some(mut c) = r[8].captures l
+      mut sev = match c[3]
+        "Error" -> 1
+        "Warning" -> 2
+        _ -> 3
+      formatted = (c.get 4).map_or "" (fn (m) = m)
+      mut msg = "$formatted${c[5]}"
+      arg_val_5 = do
         mut s: String = c[2]
-        _prs108 = s.parse[i64]
-        _ss109 = (if (_prs108.is_some) == true then Ok (_prs108.unwrap) else Err "parse error") ?? 1
-        _ss110 = 1
-        if (_ss109 > _ss110) == true then (_ss109 - _ss110) else 0
-      return Some (Problem { path: (self.path c[1])?, line: _ca111, col: 0, severity: sev, message: msg })
-    if let Some(_ifb112) = r[0].captures l
-      mut c = _ifb112
+        parsed_5 = s.parse[i64]
+        lhs_val_9 = (if (parsed_5.is_some) == true then Ok (parsed_5.unwrap) else Err "parse error") ?? 1
+        lhs_val_10 = 1
+        if (lhs_val_9 > lhs_val_10) == true then (lhs_val_9 - lhs_val_10) else 0
+      return Some (Problem { path: (self.path c[1])?, line: arg_val_5, col: 0, severity: sev, message: msg })
+    if let Some(mut c) = r[0].captures l
       mut path = (self.path c[1])?
       mut word: String = ((c.get 4)) ?? "error"
-      _ifv116 = do
-        mut _sc115 = (word.length > 1)
-        if _sc115
-          _call114 = (_ben_utf8_chars word[1:]).all fn (ch:String)
-            _asc113 = ch
-            ((if (_asc113.is_empty) == true then -1 else (str_byte_at _asc113 0)) >= 48) and ((if (_asc113.is_empty) == true then -1 else (str_byte_at _asc113 0)) <= 57)
-          _sc115 = _call114
-        if (_sc115 and true)
+      mut sev = do
+        mut cond = (word.length > 1)
+        if cond
+          cond = (_ben_utf8_chars word[1:]).all fn (ch:String)
+            ch_2 = ch
+            ((if (ch_2.is_empty) == true then -1 else (str_byte_at ch_2 0)) >= 48) and ((if (ch_2.is_empty) == true then -1 else (str_byte_at ch_2 0)) <= 57)
+        if (cond and true)
           if (word.starts_with "W") or (word.starts_with "C")
             2
           else
             1
         else
           severity word
-      mut sev = _ifv116
-      mut _sc119 = (word.length > 1)
-      if _sc119
-        _call118 = (_ben_utf8_chars word[1:]).all fn (ch:String)
-          _asc117 = ch
-          ((if (_asc117.is_empty) == true then -1 else (str_byte_at _asc117 0)) >= 48) and ((if (_asc117.is_empty) == true then -1 else (str_byte_at _asc117 0)) <= 57)
-        _sc119 = _call118
-      mut msg = if (_sc119) == true then "$word ${c[5]}" else "${c[5]}"
-      _ca123 = do
+      mut cond_2 = (word.length > 1)
+      if cond_2
+        cond_2 = (_ben_utf8_chars word[1:]).all fn (ch:String)
+          ch_3 = ch
+          ((if (ch_3.is_empty) == true then -1 else (str_byte_at ch_3 0)) >= 48) and ((if (ch_3.is_empty) == true then -1 else (str_byte_at ch_3 0)) <= 57)
+      mut msg = if (cond_2) == true then "$word ${c[5]}" else "${c[5]}"
+      arg_val_6 = do
         mut s: String = c[2]
-        _prs120 = s.parse[i64]
-        _ss121 = (if (_prs120.is_some) == true then Ok (_prs120.unwrap) else Err "parse error") ?? 1
-        _ss122 = 1
-        if (_ss121 > _ss122) == true then (_ss121 - _ss122) else 0
-      _ca127 = do
+        parsed_6 = s.parse[i64]
+        lhs_val_11 = (if (parsed_6.is_some) == true then Ok (parsed_6.unwrap) else Err "parse error") ?? 1
+        lhs_val_12 = 1
+        if (lhs_val_11 > lhs_val_12) == true then (lhs_val_11 - lhs_val_12) else 0
+      arg_val_7 = do
         mut s: String = c[3]
-        _prs124 = s.parse[i64]
-        _ss125 = (if (_prs124.is_some) == true then Ok (_prs124.unwrap) else Err "parse error") ?? 1
-        _ss126 = 1
-        if (_ss125 > _ss126) == true then (_ss125 - _ss126) else 0
-      return Some (Problem { path: path, line: _ca123, col: _ca127, severity: sev, message: msg })
-    if let Some(_ifb128) = r[3].captures l
-      mut c = _ifb128
-      _ca132 = do
+        parsed_7 = s.parse[i64]
+        lhs_val_13 = (if (parsed_7.is_some) == true then Ok (parsed_7.unwrap) else Err "parse error") ?? 1
+        lhs_val_14 = 1
+        if (lhs_val_13 > lhs_val_14) == true then (lhs_val_13 - lhs_val_14) else 0
+      return Some (Problem { path: path, line: arg_val_6, col: arg_val_7, severity: sev, message: msg })
+    if let Some(mut c) = r[3].captures l
+      arg_val_8 = do
         mut s: String = c[2]
-        _prs129 = s.parse[i64]
-        _ss130 = (if (_prs129.is_some) == true then Ok (_prs129.unwrap) else Err "parse error") ?? 1
-        _ss131 = 1
-        if (_ss130 > _ss131) == true then (_ss130 - _ss131) else 0
-      _ca136 = do
+        parsed_8 = s.parse[i64]
+        lhs_val_15 = (if (parsed_8.is_some) == true then Ok (parsed_8.unwrap) else Err "parse error") ?? 1
+        lhs_val_16 = 1
+        if (lhs_val_15 > lhs_val_16) == true then (lhs_val_15 - lhs_val_16) else 0
+      arg_val_9 = do
         mut s: String = c[3]
-        _prs133 = s.parse[i64]
-        _ss134 = (if (_prs133.is_some) == true then Ok (_prs133.unwrap) else Err "parse error") ?? 1
-        _ss135 = 1
-        if (_ss134 > _ss135) == true then (_ss134 - _ss135) else 0
-      return Some (Problem { path: (self.path c[1])?, line: _ca132, col: _ca136, severity: severity c[4], message: "${c[5]}" })
-    if let Some(_ifb137) = r[6].captures l
-      mut c = _ifb137
-      if let Some(_ifb138) = self.path c[1]
-        mut path = _ifb138
-        _ca142 = do
+        parsed_9 = s.parse[i64]
+        lhs_val_17 = (if (parsed_9.is_some) == true then Ok (parsed_9.unwrap) else Err "parse error") ?? 1
+        lhs_val_18 = 1
+        if (lhs_val_17 > lhs_val_18) == true then (lhs_val_17 - lhs_val_18) else 0
+      return Some (Problem { path: (self.path c[1])?, line: arg_val_8, col: arg_val_9, severity: severity c[4], message: "${c[5]}" })
+    if let Some(mut c) = r[6].captures l
+      if let Some(mut path) = self.path c[1]
+        arg_val_10 = do
           mut s: String = c[2]
-          _prs139 = s.parse[i64]
-          _ss140 = (if (_prs139.is_some) == true then Ok (_prs139.unwrap) else Err "parse error") ?? 1
-          _ss141 = 1
-          if (_ss140 > _ss141) == true then (_ss140 - _ss141) else 0
-        return Some (Problem { path: path, line: _ca142, col: 0, severity: 1, message: c[3].trim })
-    if let Some(_ifb143) = r[5].captures l
-      mut c = _ifb143
+          parsed_10 = s.parse[i64]
+          lhs_val_19 = (if (parsed_10.is_some) == true then Ok (parsed_10.unwrap) else Err "parse error") ?? 1
+          lhs_val_20 = 1
+          if (lhs_val_19 > lhs_val_20) == true then (lhs_val_19 - lhs_val_20) else 0
+        return Some (Problem { path: path, line: arg_val_10, col: 0, severity: 1, message: c[3].trim })
+    if let Some(mut c) = r[5].captures l
       mut path = (self.path c[1])?
       mut msg = c[3].trim
       mut sev = if (msg.to_lower.starts_with "warning") == true then 2 else 1
-      _ca147 = do
+      arg_val_11 = do
         mut s: String = c[2]
-        _prs144 = s.parse[i64]
-        _ss145 = (if (_prs144.is_some) == true then Ok (_prs144.unwrap) else Err "parse error") ?? 1
-        _ss146 = 1
-        if (_ss145 > _ss146) == true then (_ss145 - _ss146) else 0
-      return Some (Problem { path: path, line: _ca147, col: 0, severity: sev, message: msg })
+        parsed_11 = s.parse[i64]
+        lhs_val_21 = (if (parsed_11.is_some) == true then Ok (parsed_11.unwrap) else Err "parse error") ?? 1
+        lhs_val_22 = 1
+        if (lhs_val_21 > lhs_val_22) == true then (lhs_val_21 - lhs_val_22) else 0
+      return Some (Problem { path: path, line: arg_val_11, col: 0, severity: sev, message: msg })
     None
 
 
@@ -842,11 +761,8 @@ pub struct Running
 
 impl Running
   pub def kill self -> ()
-    if let Some(_ifb148) = self.child
-      mut c = _ifb148
-      _ifl149 = Ok (c.get)
-      if (_ifl149.is_ok)
-        mut c = (_ifl149.unwrap)
+    if let Some(mut c) = self.child
+      if let Ok(mut c) = Ok (c.get)
         c.kill
 
 
@@ -856,31 +772,21 @@ pub def spawn command:String cwd:Path -> Running
   _ch_run = make_chan[RunEvent] 0
   tx = _ch_run
   rx = _ch_run
-  _mv151 = do
-    _m150 = app_env.project_env cwd
-    match _m150
-      env.Env.Ready(e) ->
-        mut e = e
-        e
-      env.Env.Loading -> ()
-  mut env = _mv151
+  mut env = match app_env.project_env cwd
+    env.Env.Ready(mut e) ->
+      e
+    env.Env.Loading -> ()
   mut sh = (((turbine_host.current.shell command).current_dir cwd).env "CARGO_TERM_COLOR" "never").env "NO_COLOR" "1"
-  for _for152 in env
-    mut k = _for152.0
-    mut v = _for152.1
+  for (mut k, mut v) in env
     sh = sh.env k v
   mut child = (((sh.build.stdin 2).stdout 1).stderr 1).spawn
-  _mv153 = do
-    match child
-      Ok(c) ->
-        mut c = c
-        c
-      Err(e) ->
-        mut e = e
-        tx.send (RunEvent.Done None "$e")
-        return Running { rx: rx, child: None }
-        ()
-  mut child = _mv153
+  mut child = match child
+    Ok(mut c) ->
+      c
+    Err(mut e) ->
+      tx.send (RunEvent.Done None "$e")
+      return Running { rx: rx, child: None }
+      ()
   mut (out, err) = (child.stdout, child.stderr)
   mut child_mtx = Mutex.new child
   mut readers: Array[Task[()]] = []
@@ -927,27 +833,27 @@ pub def spawn command:String cwd:Path -> Running
       ()
     readers.push ((sync.ThreadBuilder.new.spawn _sp_err).unwrap)
   mut waiter = child_mtx
-  _sp160 = fn ()
+  task_2 = fn ()
     for r in readers
       _ = r.join
-    mut _lres156: Option[Option[i32]] = None
+    mut match_result: Option[Option[i32]] = None
     while true
       mut c = waiter.get
-      _m158 = c.try_wait
+      scrutinee = c.try_wait
       waiter.set c
-      match _m158
+      match scrutinee
         Ok(opt_s) ->
           if let Some(s) = opt_s
-            _lres156 = Some s.code
+            match_result = Some s.code
             break
         Err(_) ->
-          _lres156 = Some None
+          match_result = Some None
           break
       sync.sleep_ms 20
-    mut code = _lres156 ?? None
+    mut code = match_result ?? None
     _ = tx.send (RunEvent.Done code "")
     ()
-  _ = sync.ThreadBuilder.new.spawn _sp160
+  _ = sync.ThreadBuilder.new.spawn task_2
   Running { rx: rx, child: Some child_mtx }
 
 ## tessh's checker and guides, when tessh is installed.

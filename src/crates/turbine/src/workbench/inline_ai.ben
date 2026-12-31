@@ -40,35 +40,23 @@ pub def unfence answer:String -> String
 impl Workbench
   ## Ctrl+K: start an inline edit on the selection or the cursor's line.
   pub def inline_start inout self -> ()
-    _le0 = self.editor_index
-    if _le0.is_none
+    let Some(mut i) = self.editor_index else
       return ()
-    mut i = (_le0.unwrap)
     if self.windows[i].special.is_some
       return ()
     self.start_ai
     mut w = self.windows[i]
     mut ed = w.ed
-    _mv6 = do
-      _ms1 = ed.selection
-      mut _mf2 = false
-      mut _mres3 = None
-      if not _mf2
-        if (_ms1.is_some)
-          mut a = ((_ms1.unwrap)).0
-          mut b = ((_ms1.unwrap)).1
-          _mf2 = true
-          _ss4 = 1
-          _mx5 = if (b > _ss4) == true then (b - _ss4) else 0
-          mut (la, lb) = (ed.doc.rope.char_to_line a, ed.doc.rope.char_to_line (if (_mx5 > a) == true then _mx5 else a))
-          _mres3 = Some ((ed.doc.rope.line_to_char la, line_end ed.doc.rope lb))
-      if not _mf2
-        if (_ms1.is_none)
-          _mf2 = true
-          mut l = ed.doc.rope.char_to_line ed.cursor
-          _mres3 = Some ((ed.doc.rope.line_to_char l, line_end ed.doc.rope l))
-      _mres3.unwrap
-    mut range = _mv6
+    mut range = match ed.selection
+      Some((mut a, mut b)) ->
+        lhs_val = 1
+        max_val = if (b > lhs_val) == true then (b - lhs_val) else 0
+        mut (la, lb) = (ed.doc.rope.char_to_line a, ed.doc.rope.char_to_line (if (max_val > a) == true then max_val else a))
+        (ed.doc.rope.line_to_char la, line_end ed.doc.rope lb)
+      None ->
+        mut l = ed.doc.rope.char_to_line ed.cursor
+        (ed.doc.rope.line_to_char l, line_end ed.doc.rope l)
+      _ -> panic "non-exhaustive match"
     mut old = "${ed.doc.rope.slice range.0..range.1}"
     w.ed.found = [range]
     w.ed.found_current = None
@@ -76,41 +64,31 @@ impl Workbench
     self.shell.focus = Focus.Inline
 
   def inline_send inout self -> ()
-    _le7 = self.chat_model
-    if _le7.is_none
+    let Some(mut model) = self.chat_model else
       self.say "No chat model yet: waiting for the AI hub's list"
       return ()
-    mut model = (_le7.unwrap)
-    _le8 = self.inline
-    if _le8.is_none
+    let Some(mut ie) = self.inline else
       return ()
-    mut ie = (_le8.unwrap)
-    _le9 = self.windows.find (fn (w) = w.win.id == ie.win)
-    if _le9.is_none
+    let Some(mut w) = self.windows.find (fn (w) = w.win.id == ie.win) else
       return ()
-    mut w = (_le9.unwrap)
     mut rope = w.ed.doc.rope
     mut (a, b) = ie.range
     mut la = rope.char_to_line a
-    _mn10 = rope.len_chars
-    mut lb = rope.char_to_line (if (b < _mn10) == true then b else _mn10)
-    _ss11 = 30
-    mut before = "${rope.slice (rope.line_to_char (if (la > _ss11) == true then (la - _ss11) else 0))..a}"
-    _ss12 = rope.len_lines
-    _ss13 = 1
-    _mn14 = lb + 30
-    _mn15 = if (_ss12 > _ss13) == true then (_ss12 - _ss13) else 0
-    mut after = "${rope.slice b..(line_end rope (if (_mn14 < _mn15) == true then _mn14 else _mn15))}"
-    _opt16 = w.lang
-    mut lang = _opt16 ?? "text"
+    min_val = rope.len_chars
+    mut lb = rope.char_to_line (if (b < min_val) == true then b else min_val)
+    lhs_val = 30
+    mut before = "${rope.slice (rope.line_to_char (if (la > lhs_val) == true then (la - lhs_val) else 0))..a}"
+    lhs_val_2 = rope.len_lines
+    lhs_val_3 = 1
+    min_val_2 = lb + 30
+    min_val_3 = if (lhs_val_2 > lhs_val_3) == true then (lhs_val_2 - lhs_val_3) else 0
+    mut after = "${rope.slice b..(line_end rope (if (min_val_2 < min_val_3) == true then min_val_2 else min_val_3))}"
+    mut lang = (w.lang) ?? "text"
     mut msgs = [ChatMessage { role: "system", content: "You rewrite code as asked. Reply with only the new code for the part to rewrite: no explanation, no Markdown fence. Keep its indentation." }, ChatMessage { role: "user", content: "Language: $lang\nInstruction: ${ie.prompt.text}\n\nCode before it (don't repeat):\n$before\n\nThe part to rewrite:\n${ie.old}\n\nCode after it (don't repeat):\n$after" }]
-    _le17 = self.ai
-    if _le17.is_none
+    let Some(mut ai) = self.ai else
       return ()
-    mut ai = (_le17.unwrap)
     mut id = ai.chat model msgs
-    if let Some(_ifb18) = self.inline
-      mut ie = _ifb18
+    if let Some(mut ie) = self.inline
       ie.phase = Phase.Waiting id ""
 
   ## A streamed piece for the inline edit. True when it was one.
@@ -128,25 +106,10 @@ impl Workbench
 
   ## The answer is in: put it in place, highlighted, for review.
   pub def inline_done inout self id:u64 -> bool
-    _le24 = self.inline
-    if _le24.is_none
+    let Some(mut ie) = self.inline else
       return false
-    mut ie = (_le24.unwrap)
-    _le25 = ie.phase
-    mut i_opt = None
-    mut answer_opt = None
-    mut _lem26 = false
-    if not _lem26
-      match _le25
-        Phase.Waiting(i, answer) ->
-          _lem26 = true
-          i_opt = Some i
-          answer_opt = Some answer
-        _ -> ()
-    if not _lem26
+    let Phase.Waiting(mut i, mut answer) = ie.phase else
       return false
-    mut i = i_opt.unwrap
-    mut answer = answer_opt.unwrap
     if i != id
       return false
     mut new = unfence answer
@@ -154,8 +117,7 @@ impl Workbench
       new += "\n"
     mut (a, b) = ie.range
     mut win = ie.win
-    if let Some(_ifb27) = self.windows.find (fn (w) = w.win.id == win)
-      mut w = _ifb27
+    if let Some(mut w) = self.windows.find (fn (w) = w.win.id == win)
       mut ed = w.ed
       ed.doc.break_undo_group
       ed.doc.replace a b new ed.cursor
@@ -187,96 +149,63 @@ impl Workbench
 
   ## Done: keep the new code, or put the old back (one undo step).
   pub def inline_close inout self keep:bool -> ()
-    _le32 = self.inline.take
-    if _le32.is_none
+    let Some(mut ie) = self.inline.take else
       return ()
-    mut ie = (_le32.unwrap)
-    if let Some(_ifb33) = self.windows.find (fn (w) = w.win.id == ie.win)
-      mut w = _ifb33
-      mut _sc35 = (not keep)
-      if _sc35
-        _ms34 = ie.phase
-        _sc35 = (_ms34 == Phase.Review)
-      if (_sc35 and true)
+    if let Some(mut w) = self.windows.find (fn (w) = w.win.id == ie.win)
+      mut cond = (not keep)
+      if cond
+        cond = ie.phase is Phase.Review
+      if (cond and true)
         put_back w.ed ie
       w.ed.found.clear
       w.ed.found_current = None
     self.shell.focus = Focus.Editors
 
   pub def inline_key inout self k:KeyEvent -> ()
-    _le36 = self.inline
-    if _le36.is_none
+    let Some(mut ie) = self.inline else
       return ()
-    mut ie = (_le36.unwrap)
-    _m37 = (ie.phase, k.key)
-    mut _mf38 = false
-    if not _mf38
-      if ((_m37.1 == Key.Esc))
-        _mf38 = true
-        self.inline_close false
-    if not _mf38
-      if ((_m37.0 == Phase.Prompt) and (_m37.1 == Key.Enter))
-        if (not ie.prompt.text.trim.is_empty)
-          _mf38 = true
-          self.inline_send
-    if not _mf38
-      if ((_m37.0 == Phase.Prompt))
-        _mf38 = true
-        ie.prompt.key k
-    if not _mf38
-      if ((_m37.0 == Phase.Review) and (_m37.1 == Key.Enter))
-        _mf38 = true
-        self.inline_close true
-    if not _mf38
-      if ((_m37.0 == Phase.Review))
-        if (k.is_ctrl "k")
-          _mf38 = true
-          if let Some(_ifb39) = self.windows.find (fn (w) = w.win.id == ie.win)
-            mut w = _ifb39
-            put_back w.ed ie
-            mut start = ie.range.0
-            ie.range = (start, start + (_ben_utf8_chars ie.old).length)
-            w.ed.found = [ie.range]
-            w.ed.found_current = None
-          ie.phase = Phase.Prompt
-    if not _mf38
-      _mf38 = true
-      ()
-
+    match (ie.phase, k.key)
+      (_, Key.Esc) -> self.inline_close false
+      (Phase.Prompt, Key.Enter) if not ie.prompt.text.trim.is_empty -> self.inline_send
+      (Phase.Prompt, _) -> ie.prompt.key k
+      (Phase.Review, Key.Enter) -> self.inline_close true
+      (Phase.Review, _) if k.is_ctrl "k" ->
+        if let Some(mut w) = self.windows.find (fn (w) = w.win.id == ie.win)
+          put_back w.ed ie
+          mut start = ie.range.0
+          ie.range = (start, start + (_ben_utf8_chars ie.old).length)
+          w.ed.found = [ie.range]
+          w.ed.found_current = None
+        ie.phase = Phase.Prompt
+      _ -> ()
   ## The prompt box: under the code being edited (above it near the bottom).
   pub def inline_rect self -> Option[Rect]
     mut ie = self.inline?
     mut w = (self.windows.find (fn (w) = w.win.id == ie.win))?
     mut inner = w.win.inner
-    _mn40 = ie.range.0
-    _mn41 = w.ed.doc.rope.len_chars
-    mut line = w.ed.doc.rope.char_to_line (if (_mn40 < _mn41) == true then _mn40 else _mn41)
+    min_val = ie.range.0
+    min_val_2 = w.ed.doc.rope.len_chars
+    mut line = w.ed.doc.rope.char_to_line (if (min_val < min_val_2) == true then min_val else min_val_2)
     mut y = (inner.y + (trunc_i32 line)) - (trunc_i32 w.ed.scroll_y)
     mut h = 3
-    _ifv47 = do
+    mut y = do
       if (y - h) >= inner.y
         y - h
       else
-        _mn44 = y + 1
-        _mn45 = inner.bottom - h
-        _tv46 = if (_mn44 < _mn45) == true then _mn44 else _mn45
-        _tv46
-    mut y = _ifv47
-    _mn48 = 64
-    _mn49 = inner.w - 2
-    mut wdt = if (_mn48 < _mn49) == true then _mn48 else _mn49
-    _mx50 = inner.y
-    Some (Rect.new (inner.x + 1) (if (y > _mx50) == true then y else _mx50) wdt h)
+        min_val_3 = y + 1
+        min_val_4 = inner.bottom - h
+        if (min_val_3 < min_val_4) == true then min_val_3 else min_val_4
+    min_val_5 = 64
+    min_val_6 = inner.w - 2
+    mut wdt = if (min_val_5 < min_val_6) == true then min_val_5 else min_val_6
+    max_val = inner.y
+    Some (Rect.new (inner.x + 1) (if (y > max_val) == true then y else max_val) wdt h)
 
   pub def draw_inline inout self inout c:Canvas theme:Theme -> ()
-    _le51 = self.inline_rect
-    if _le51.is_none
+    let Some(mut r) = self.inline_rect else
       return ()
-    mut r = (_le51.unwrap)
-    _le52 = self.inline
-    if _le52.is_none
+    let Some(mut ie) = self.inline else
       return ()
-    mut ie = (_le52.unwrap)
     mut s = theme.scheme
     c.fill r " " s.dialog
     turbine_ui.frame.draw_frame c r theme.style.menu_frame s.dialog_frame
@@ -286,38 +215,30 @@ impl Workbench
       c.shadow r s.shadow
     mut row = Rect.new (r.x + 1) (r.y + 1) (r.w - 2) 1
     mut focused = self.shell.focus == Focus.Inline
-    _m53 = ie.phase
-    match _m53
+    match ie.phase
       Phase.Prompt ->
         ie.prompt.draw c row theme focused "What should change? (Enter)"
-      Phase.Waiting(_, answer) ->
-        mut answer = answer
+      Phase.Waiting(_, mut answer) ->
         mut dots = ".".string.repeat (1 + ((answer.length / 40) % 3))
         (c.sub row).r_print (row.x + 1) row.y "Writing$dots  (Esc cancels)" s.dialog
       Phase.Review ->
         (c.sub row).r_print (row.x + 1) row.y "Enter keeps it · Esc puts it back · Ctrl+K again" s.dialog
 
   pub def inline_nodes self root:Node -> Node
-    _le54 = (self.inline_rect, self.inline)
-    if not (((_le54.0.is_some) and (_le54.1.is_some)))
+    let (Some(mut r), Some(mut ie)) = (self.inline_rect, self.inline) else
       return root
-    mut r = (_le54.0.unwrap)
-    mut ie = (_le54.1.unwrap)
-    _mv56 = do
-      _m55 = ie.phase
-      match _m55
-        Phase.Prompt -> "prompt"
-        Phase.Waiting -> "waiting"
-        Phase.Review -> "review"
-    mut state = _mv56
+    mut state = match ie.phase
+      Phase.Prompt -> "prompt"
+      Phase.Waiting -> "waiting"
+      Phase.Review -> "review"
     root.child ((((Node.new "inline_edit" "dialog" "Edit with AI" r).focused true).value state).child ((Node.new "inline_edit.prompt" "input" "Instruction" (Rect.new (r.x + 1) (r.y + 1) (r.w - 2) 1)).value ie.prompt.text))
 
 
 ## The old code back in place of the new.
 def put_back inout ed:editor.EditorView ie:InlineEdit -> ()
   mut (a, b) = ie.range
-  _mn57 = ed.doc.rope.len_chars
-  mut b = if (b < _mn57) == true then b else _mn57
+  min_val = ed.doc.rope.len_chars
+  mut b = if (b < min_val) == true then b else min_val
   ed.doc.break_undo_group
   ed.doc.replace a b ie.old ed.cursor
   ed.doc.break_undo_group

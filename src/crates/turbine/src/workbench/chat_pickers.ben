@@ -9,7 +9,7 @@ pub const THINKING: Array[(String, String)] = [("", "Default"), ("off", "Off"), 
 pub const SPEEDS: Array[(f64, String, String)] = [(60.0, "Slow", "60 characters a second: every keystroke to watch"), (120.0, "Steady", "120 a second"), (240.0, "Fast", "240 a second (the default)"), (800.0, "Very Fast", "800 a second"), (0.0, "Instant", "as fast as it can")]
 ## A typing speed's name: a preset's, else its number.
 pub def speed_label cps:f64 -> String
-  if let Some(_hit) = SPEEDS.find (fn (_cp0) = (math_fabs (_cp0.0 - cps)) < 0.5)
+  if let Some(_hit) = SPEEDS.find (fn (pair) = (math_fabs (pair.0 - cps)) < 0.5)
     "${_hit.1}"
   else
     "$cps a second"
@@ -17,59 +17,44 @@ pub def speed_label cps:f64 -> String
 ## A typing speed from its name or a number.
 pub def speed_of value:String -> Option[f64]
   mut v = value.trim
-  _call1 = ((SPEEDS.find (fn (_cp0) = _cp0.1.eq_ignore_ascii_case v)).map (fn (_cp0) = _cp0.0)).or_else fn ()
-    _prs0 = (v.split_whitespace.next?).parse[f64]
-    (if (_prs0.is_some) == true then Ok (_prs0.unwrap) else Err "parse error").ok
-  _call1.map (fn (n) = if (n < 0.0) == true then 0.0 else (if (n > 10000.0) == true then 10000.0 else n))
+  call_res = ((SPEEDS.find (fn (pair) = pair.1.eq_ignore_ascii_case v)).map (fn (pair) = pair.0)).or_else fn ()
+    parsed = (v.split_whitespace.next?).parse[f64]
+    (if (parsed.is_some) == true then Ok (parsed.unwrap) else Err "parse error").ok
+  call_res.map (fn (n) = if (n < 0.0) == true then 0.0 else (if (n > 10000.0) == true then 10000.0 else n))
 
 impl Workbench
   ## The AI's typing speed to pick, from a list at `at` (AI > Typing Speed).
   pub def speed_popup inout self at:Point -> ()
-    mut items: Array[(String, String)] = SPEEDS.map (fn (_cp0) = ("${_cp0.1}", "${_cp0.2}"))
+    mut items: Array[(String, String)] = SPEEDS.map (fn (pair) = ("${pair.1}", "${pair.2}"))
     mut popup = ListPopup.new items
-    _call4 = SPEEDS.position fn (_cp0)
-      mut c = _cp0.0
-      _abs2 = c - self.driver.cps
-      (if (_abs2 < 0) == true then -_abs2 else _abs2) < 0.5
-    popup.sel = _call4 ?? 2
+    call_res = SPEEDS.position fn (pair)
+      mut c = pair.0
+      abs_val = c - self.driver.cps
+      (if (abs_val < 0) == true then -abs_val else abs_val) < 0.5
+    popup.sel = call_res ?? 2
     popup.place at self.screen
-    self.status_menu = Some (popup, at, SPEEDS.map (fn (_cp0) = "speed:${_cp0.0}"))
+    self.status_menu = Some (popup, at, SPEEDS.map (fn (pair) = "speed:${pair.0}"))
 
   ## The thinking level's name for the picker.
   def thinking_label self -> String
     mut cur = self.chat_thinking ?? ""
-    (THINKING.find (fn (_cp0) = _cp0.0 == cur)).map_or "Default" (fn (_cp0) = _cp0.1)
+    (THINKING.find (fn (pair) = pair.0 == cur)).map_or "Default" (fn (pair) = pair.1)
 
   ## The pickers' places on the chat's divider line (part rect `r`):
   ## (place, which, label).
   pub def chat_pickers self r:Rect -> Array[(Rect, String, String)]
     mut y = (self.chat_layout r).divider
-    _mv9 = do
-      _ms5 = self.chat_model
-      mut _mf6 = false
-      mut _mres7: Option[String] = None
-      if not _mf6
-        if (_ms5.is_some)
-          mut m = (_ms5.unwrap)
-          _mf6 = true
-          _fmt8 = if (m.cloud) == true then "☁ " else "◆ "
-          _mres7 = Some ("$_fmt8${if (m.label.is_empty) == true then m.name else m.label}")
-      if not _mf6
-        if (_ms5.is_none)
-          if (self.ai.is_none)
-            _mf6 = true
-            _mres7 = Some ("◆ AI off")
-      if not _mf6
-        if (_ms5.is_none)
-          _mf6 = true
-          _mres7 = Some ("◆ No models")
-      _mres7.unwrap
-    mut model = _mv9
+    mut model = match self.chat_model
+      Some(mut m) ->
+        formatted = if (m.cloud) == true then "☁ " else "◆ "
+        "$formatted${if (m.label.is_empty) == true then m.name else m.label}"
+      None if self.ai.is_none -> "◆ AI off"
+      None -> "◆ No models"
     mut think = "Think: ${self.thinking_label}"
     mut tw = (trunc_i32 (str_width think)) + 2
-    _mx10 = ((r.w - 4) - tw) - 1
-    _mx11 = 6
-    mut room = if (_mx10 > _mx11) == true then _mx10 else _mx11
+    max_val = ((r.w - 4) - tw) - 1
+    max_val_2 = 6
+    mut room = if (max_val > max_val_2) == true then max_val else max_val_2
     mut m = "$model ▾"
     if (trunc_i32 (str_width m)) > room
       mut chars: Array[String] = _ben_utf8_chars model
@@ -85,53 +70,47 @@ impl Workbench
   pub def draw_chat_pickers self inout c:Canvas r:Rect theme:Theme focused:bool -> ()
     mut s = theme.scheme
     mut fs = if (focused) == true then s.frame_active else s.frame
-    for _for12 in self.chat_pickers r
-      mut pr = _for12.0
-      mut label = _for12.2
+    for entry in self.chat_pickers r
+      mut pr = entry.0
+      mut label = entry.2
       c.r_print pr.x pr.y " " fs
-      mut _su13 = fs
-      _su13.fg = s.menu_hotkey.fg
-      c.r_print (pr.x + 1) pr.y label _su13
+      mut updated = fs
+      updated.fg = s.menu_hotkey.fg
+      c.r_print (pr.x + 1) pr.y label updated
       c.r_print ((pr.x + 1) + (trunc_i32 (str_width label))) pr.y " " fs
 
   ## A click on a picker: its list, under it. True when it hit one.
   pub def chat_picker_click inout self r:Rect at:Point -> bool
-    _le14 = (self.chat_pickers r).find (fn (_cp0) = _cp0.0.contains at)
-    if _le14.is_none
+    let Some((mut pr, mut which)) = (self.chat_pickers r).find (fn (pair) = pair.0.contains at) else
       return false
-    mut pr = ((_le14.unwrap)).0
-    mut which = ((_le14.unwrap)).1
     if self.ai.is_none
       self.start_ai
     elif which == "model"
       self.ai.unwrap.refresh
-    _mv19 = do
-      match which
-        "model" ->
-          mut cur = self.chat_model.map (fn (m) = m.name)
-          _call15 = self.ai.map fn (a)
-            a.models.filter (fn (m) = m.chat)
-          mut models: Array[ai.Model] = _call15 ?? []
-          if models.is_empty
-            self.say "No models yet: the hub's list (or Ollama's) is on its way"
-            return true
-          mut sel = (models.position (fn (m) = (Some m.name) == cur)) ?? 0
-          _call17 = models.map fn (m:ai.Model)
-            mut label = if (m.label.is_empty) == true then m.name else m.label
-            _fmt16 = if (m.cloud) == true then "☁ " else ""
-            ("$_fmt16$label", if (m.cloud) == true then "cloud" else "")
-          mut items = _call17
-          (items, models.map (fn (m:ai.Model) = "chatmodel:${m.name}"), sel)
-        _ ->
-          mut cur = self.chat_thinking ?? ""
-          mut notes = ["the model's own", "answer at once", "a little", "", "think it through"]
-          _call18 = (THINKING.zip notes).map fn (_cp0)
-            mut l = (_cp0.0).1
-            mut n = _cp0.1
-            ("$l", "$n")
-          mut items = _call18
-          (items, THINKING.map (fn (_cp0) = "thinking:${_cp0.0}"), (THINKING.position (fn (_cp0) = _cp0.0 == cur)) ?? 0)
-    mut (items, acts, sel) = _mv19
+    match_val = match which
+      "model" ->
+        mut cur = self.chat_model.map (fn (m) = m.name)
+        call_res = self.ai.map fn (a)
+          a.models.filter (fn (m) = m.chat)
+        mut models: Array[ai.Model] = call_res ?? []
+        if models.is_empty
+          self.say "No models yet: the hub's list (or Ollama's) is on its way"
+          return true
+        mut sel = (models.position (fn (m) = (Some m.name) == cur)) ?? 0
+        mut items = models.map fn (m:ai.Model)
+          mut label = if (m.label.is_empty) == true then m.name else m.label
+          formatted = if (m.cloud) == true then "☁ " else ""
+          ("$formatted$label", if (m.cloud) == true then "cloud" else "")
+        (items, models.map (fn (m:ai.Model) = "chatmodel:${m.name}"), sel)
+      _ ->
+        mut cur = self.chat_thinking ?? ""
+        mut notes = ["the model's own", "answer at once", "a little", "", "think it through"]
+        mut items = (THINKING.zip notes).map fn (pair)
+          mut l = (pair.0).1
+          mut n = pair.1
+          ("$l", "$n")
+        (items, THINKING.map (fn (pair) = "thinking:${pair.0}"), (THINKING.position (fn (pair) = pair.0 == cur)) ?? 0)
+    mut (items, acts, sel) = match_val
     mut popup = ListPopup.new items
     popup.max_rows = 18
     popup.sel = sel
@@ -142,30 +121,24 @@ impl Workbench
 
   ## A picker's choice: true when it was one.
   pub def chat_picker_choice inout self a:String -> bool
-    _sp20 = a
-    _pfx21 = "chatmodel:"
-    _ifl22 = if (_sp20.starts_with _pfx21) == true then Some _sp20[_pfx21.length:] else None
-    if (_ifl22.is_some)
-      mut name = (_ifl22.unwrap)
+    text = a
+    prefix_str = "chatmodel:"
+    if let Some(mut name) = if (text.starts_with prefix_str) == true then Some text[prefix_str.length:] else None
       self.setting_set "chat_model" name
       self.save_look
       true
     else
-      _sp23 = a
-      _pfx24 = "speed:"
-      _ifl25 = if (_sp23.starts_with _pfx24) == true then Some _sp23[_pfx24.length:] else None
-      if (_ifl25.is_some)
-        mut v = (_ifl25.unwrap)
+      text_2 = a
+      prefix_str_2 = "speed:"
+      if let Some(mut v) = if (text_2.starts_with prefix_str_2) == true then Some text_2[prefix_str_2.length:] else None
         self.setting_set "agent_speed" v
         self.save_look
         self.say "The AI types ${(speed_label self.driver.cps).to_lower}"
         true
       else
-        _sp26 = a
-        _pfx27 = "thinking:"
-        _ifl28 = if (_sp26.starts_with _pfx27) == true then Some _sp26[_pfx27.length:] else None
-        if (_ifl28.is_some)
-          mut l = (_ifl28.unwrap)
+        text_3 = a
+        prefix_str_3 = "thinking:"
+        if let Some(mut l) = if (text_3.starts_with prefix_str_3) == true then Some text_3[prefix_str_3.length:] else None
           self.setting_set "thinking" l
           self.save_look
           true

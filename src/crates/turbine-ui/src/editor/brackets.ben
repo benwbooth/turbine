@@ -30,16 +30,11 @@ impl BracketCache
 impl EditorView
   ## Whether the byte at `li`:`byte` is code (not in a string or comment).
   def is_code self li:i64 byte:i64 -> bool
-    _le0 = self.highlights.get li
-    if _le0.is_none
+    let Some(mut spans) = self.highlights.get li else
       return true
-    mut spans = (_le0.unwrap)
-    _call1 = spans.any fn (_cp0)
-      mut a = _cp0.0
-      mut b = _cp0.1
-      mut k = _cp0.2
+    call_res = spans.any fn ((mut a, mut b, mut k))
       (((trunc_i64 a) <= byte) and (byte < (trunc_i64 b))) and ((k == 1) or (k == 2))
-    not _call1
+    not call_res
 
   def refresh_depths inout self -> ()
     mut key = (self.doc.version, self.highlights.length)
@@ -51,14 +46,12 @@ impl EditorView
     for li in 0..n
       depths.push d
       mut text = self.doc.line li
-      for _for2 in text.char_indices
-        mut b = _for2.0
-        mut ch = _for2.1
+      for (mut b, mut ch) in text.char_indices
         if (OPEN.contains ch) and (self.is_code li b)
           d += 1
         elif (CLOSE.contains ch) and (self.is_code li b)
-          _ss3 = 1
-          d = if (d > _ss3) == true then (d - _ss3) else 0
+          lhs_val = 1
+          d = if (d > lhs_val) == true then (d - lhs_val) else 0
     self.brackets.depths = depths
     self.brackets.key = Some key
 
@@ -70,9 +63,7 @@ impl EditorView
     self.refresh_depths
     mut d = trunc_i64 ((self.brackets.depths.get li) ?? 0)
     mut out = []
-    for _for4 in text.char_indices
-      mut b = _for4.0
-      mut ch = _for4.1
+    for (mut b, mut ch) in text.char_indices
       if (OPEN.contains ch) and (self.is_code li b)
         out.push (b, Some RAINBOW[d % RAINBOW.length])
         d += 1
@@ -87,18 +78,14 @@ impl EditorView
   ## Whether the character at `i` is a bracket in code: (its kind, opener).
   def code_bracket self i:i64 -> Option[(i64, bool)]
     mut c = self.doc.rope.char i
-    _mv6 = do
-      _m5 = OPEN.position (fn (o) = o == c)
-      match _m5
-        Some(k) ->
-          mut k = k
-          (k, true)
-        None -> ((CLOSE.position (fn (x) = x == c))?, false)
-    mut (k, open) = _mv6
+    match_val = match OPEN.position (fn (o) = o == c)
+      Some(mut k) ->
+        (k, true)
+      None -> ((CLOSE.position (fn (x) = x == c))?, false)
+    mut (k, open) = match_val
     mut li = self.doc.rope.char_to_line i
     mut byte = (self.doc.rope.char_to_byte i) - (self.doc.rope.line_to_byte li)
-    _tv7 = if ((self.is_code li byte)) == true then Some (k, open) else None
-    _tv7
+    if ((self.is_code li byte)) == true then Some (k, open) else None
 
   ## The bracket at (or just before) the cursor and its partner, as
   ## character positions.
@@ -115,19 +102,13 @@ impl EditorView
 
   def find_pair self -> Option[(i64, i64)]
     mut n = self.doc.rope.len_chars
-    _call8 = ([self.cursor, self.cursor - 1].filter (fn (i) = i < n)).find_map fn (i)
+    call_res = ([self.cursor, self.cursor - 1].filter (fn (i) = i < n)).find_map fn (i)
       (self.code_bracket i).map (fn (b) = (i, b))
-    _let9 = _call8?
-    mut i = _let9.0
-    mut k = (_let9.1).0
-    mut open = (_let9.1).1
+    let (mut i, (mut k, mut open)) = call_res?
     mut depth = 0
     mut j = i
     for _ in 0..PAIR_REACH
-      _ifl10 = (self.code_bracket j).filter (fn (_cp0) = _cp0.0 == k)
-      if (_ifl10.is_some)
-        mut kk = ((_ifl10.unwrap)).0
-        mut o = ((_ifl10.unwrap)).1
+      if let Some((mut kk, mut o)) = (self.code_bracket j).filter (fn (pair) = pair.0 == k)
         kk
         depth += if (o == open) == true then 1 else -1
         if depth == 0

@@ -55,19 +55,19 @@ pub enum DiffPart
 def strip_ab p:String -> String
   mut p = _ben_trim_end_matches (_ben_trim_start_matches p.trim "\"") "\""
   mut p = (p.split "\t").next ?? p
-  _sp0 = p
-  _pfx1 = "a/"
-  _call4 = (if (_sp0.starts_with _pfx1) == true then Some _sp0[_pfx1.length:] else None).or_else fn ()
-    _sp2 = p
-    _pfx3 = "b/"
-    if (_sp2.starts_with _pfx3) == true then Some _sp2[_pfx3.length:] else None
-  _call4 ?? p
+  text = p
+  prefix_str = "a/"
+  call_res = (if (text.starts_with prefix_str) == true then Some text[prefix_str.length:] else None).or_else fn ()
+    text_2 = p
+    prefix_str_2 = "b/"
+    if (text_2.starts_with prefix_str_2) == true then Some text_2[prefix_str_2.length:] else None
+  call_res ?? p
 
 def range_start s:String -> i64
-  _call6 = ((_ben_trim_start_chars s ["-", "+"]).split ",").next.and_then fn (n)
-    _prs5 = n.parse[i64]
-    (if (_prs5.is_some) == true then Ok (_prs5.unwrap) else Err "parse error").ok
-  _call6 ?? 1
+  call_res = ((_ben_trim_start_chars s ["-", "+"]).split ",").next.and_then fn (n)
+    parsed = n.parse[i64]
+    (if (parsed.is_some) == true then Ok (parsed.unwrap) else Err "parse error").ok
+  call_res ?? 1
 
 ## Read unified diff text (git diff, git show, diff -u, a .patch).
 pub def parse text:String -> Array[DiffPart]
@@ -76,107 +76,81 @@ pub def parse text:String -> Array[DiffPart]
   mut prose: Array[String] = []
   mut lines = (str_lines text).peekable
   while let Some(l) = lines.next
-    _sp9 = l
-    _pfx10 = "diff --git "
-    _ifl11 = if (_sp9.starts_with _pfx10) == true then Some _sp9[_pfx10.length:] else None
-    if (_ifl11.is_some)
-      mut rest = (_ifl11.unwrap)
+    text_2 = l
+    prefix_str = "diff --git "
+    if let Some(mut rest) = if (text_2.starts_with prefix_str) == true then Some text_2[prefix_str.length:] else None
       if not prose.is_empty
         parts.push (DiffPart.Text prose)
-      _ca13 = do
+      do
         mut file: Option[FileDiff] = file
         mut parts: Array[DiffPart] = parts
-        if let Some(_ifb12) = file.take
-          mut f = _ifb12
+        if let Some(mut f) = file.take
           parts.push (DiffPart.File f)
           ()
         else
           ()
-      _ca13
       mut halves = rest.splitn 2 " b/"
       mut old = strip_ab (halves.next ?? "")
-      _opt14 = halves.next
-      mut new = _opt14 ?? old
+      mut new = (halves.next) ?? old
       file = Some (FileDiff { old: old, new: new, note: "", hunks: [] })
       continue
     if (l.starts_with "--- ") and (lines.peek.is_some_and (fn (n) = n.starts_with "+++ "))
       mut old = strip_ab l[4:]
       mut new = strip_ab lines.next.unwrap[4:]
-      mut _mf15 = false
-      if not _mf15
+      mut matched = false
+      if not matched
         if (file.is_some)
           mut f = (file.unwrap)
           if (f.hunks.is_empty)
-            _mf15 = true
+            matched = true
             if old != "/dev/null"
               f.old = old
             if new != "/dev/null"
               f.new = new
-      if not _mf15
-        _mf15 = true
+      if not matched
+        matched = true
         if not prose.is_empty
           parts.push (DiffPart.Text prose)
-        _ca17 = do
+        do
           mut file: Option[FileDiff] = file
           mut parts: Array[DiffPart] = parts
-          if let Some(_ifb16) = file.take
-            mut f = _ifb16
+          if let Some(mut f) = file.take
             parts.push (DiffPart.File f)
             ()
           else
             ()
-        _ca17
         mut (o, n) = (if (old == "/dev/null") == true then new else old, if (new == "/dev/null") == true then "" else new)
         file = Some (FileDiff { old: o, new: if (n.is_empty) == true then o else n, note: "", hunks: [] })
       continue
-    _sp18 = l
-    _pfx19 = "@@ "
-    _ifl20 = (file, if (_sp18.starts_with _pfx19) == true then Some _sp18[_pfx19.length:] else None)
-    if ((_ifl20.0.is_some) and (_ifl20.1.is_some))
-      mut f = (_ifl20.0.unwrap)
-      mut rest = (_ifl20.1.unwrap)
-      _so21 = rest
-      _dlm22 = " @@"
-      _soi23 = str_index_of _so21 _dlm22
-      mut (ranges, ctx) = (if _soi23 >= 0 then Some (_so21[0:_soi23], _so21[(_soi23 + _dlm22.length):]) else None) ?? (rest, "")
+    text_3 = l
+    prefix_str_2 = "@@ "
+    if let (Some(mut f), Some(mut rest)) = (file, if (text_3.starts_with prefix_str_2) == true then Some text_3[prefix_str_2.length:] else None)
+      split_src = rest
+      delim = " @@"
+      split_idx = str_index_of split_src delim
+      mut (ranges, ctx) = (if split_idx >= 0 then Some (split_src[0:split_idx], split_src[(split_idx + delim.length):]) else None) ?? (rest, "")
       mut r = ranges.split_whitespace
       mut old_start = (r.next.map range_start) ?? 1
       mut new_start = (r.next.map range_start) ?? 1
       f.hunks.push (Hunk { old_start: old_start, new_start: new_start, context: ctx.trim, lines: [] })
       continue
-    if let Some(_ifb24) = file
-      mut f = _ifb24
-      if let Some(_ifb25) = f.hunks.last_mut
-        mut h = _ifb25
-        _m26 = (_ben_utf8_chars l).next
-        mut _mf27 = false
-        if not _mf27
-          if ((_m26.is_some) and ((_m26.unwrap) == "+"))
-            _mf27 = true
+    if let Some(mut f) = file
+      if let Some(mut h) = f.hunks.last_mut
+        match (_ben_utf8_chars l).next
+          Some("+") ->
             h.lines.push (Line.Add "${l[1:]}")
             continue
-        if not _mf27
-          if ((_m26.is_some) and ((_m26.unwrap) == "-"))
-            _mf27 = true
+          Some("-") ->
             h.lines.push (Line.Del "${l[1:]}")
             continue
-        if not _mf27
-          if ((_m26.is_some) and ((_m26.unwrap) == " "))
-            _mf27 = true
+          Some(" ") ->
             h.lines.push (Line.Context "${l[1:]}")
             continue
-        if not _mf27
-          if (_m26.is_none)
-            _mf27 = true
+          None ->
             h.lines.push (Line.Context "")
             continue
-        if not _mf27
-          if ((_m26.is_some) and ((_m26.unwrap) == "\\"))
-            _mf27 = true
-            continue
-        if not _mf27
-          _mf27 = true
-          ()
+          Some("\\") -> continue
+          _ -> ()
       else
         if l.starts_with "new file"
           f.note = "new file"
@@ -187,27 +161,23 @@ pub def parse text:String -> Array[DiffPart]
         elif l.starts_with "Binary files"
           f.note = "binary"
         continue
-      _ca29 = do
+      do
         mut file: Option[FileDiff] = file
         mut parts: Array[DiffPart] = parts
-        if let Some(_ifb28) = file.take
-          mut f = _ifb28
+        if let Some(mut f) = file.take
           parts.push (DiffPart.File f)
           ()
         else
           ()
-      _ca29
     prose.push "$l"
-  _ca31 = do
+  do
     mut file: Option[FileDiff] = file
     mut parts: Array[DiffPart] = parts
-    if let Some(_ifb30) = file.take
-      mut f = _ifb30
+    if let Some(mut f) = file.take
       parts.push (DiffPart.File f)
       ()
     else
       ()
-  _ca31
   if not prose.is_empty
     parts.push (DiffPart.Text prose)
   parts
@@ -217,17 +187,14 @@ def tokens s:String -> Array[String]
   mut out = []
   mut start = 0
   mut prev: Option[u8] = None
-  for _for32 in s.char_indices
-    mut i = _for32.0
-    mut c = _for32.1
-    _ifv33 = do
+  for (mut i, mut c) in s.char_indices
+    mut r_class = do
       if (_ben_is_alnum c) or (c == "_")
         0
       elif c.is_whitespace
         1
       else
         2
-    mut r_class = _ifv33
     if (i > start) and ((prev != (Some r_class)) or (r_class == 2))
       out.push s[start:i]
       start = i
@@ -289,7 +256,7 @@ def _diff_token_ranges ta:Array[String] tb:Array[String] oa:Array[u32] ob:Array[
 
 def changed_words old:String new:String -> (Array[(u32, u32)], Array[(u32, u32)])
   mut (ta, tb) = (tokens old, tokens new)
-  _ca35 = do
+  arg_val = do
     mut t: Array[String] = ta
     mut v = []
     mut n = 0
@@ -298,7 +265,7 @@ def changed_words old:String new:String -> (Array[(u32, u32)], Array[(u32, u32)]
       n += trunc_u32 x.length
     v.push n
     v
-  _ca36 = do
+  arg_val_2 = do
     mut t: Array[String] = tb
     mut v = []
     mut n = 0
@@ -307,47 +274,42 @@ def changed_words old:String new:String -> (Array[(u32, u32)], Array[(u32, u32)]
       n += trunc_u32 x.length
     v.push n
     v
-  mut (oa, ob) = (_ca35, _ca36)
+  mut (oa, ob) = (arg_val, arg_val_2)
   mut (a, b) = _diff_token_ranges ta tb oa ob
   a.retain fn (r:(u32, u32))
-    _ca38 = do
+    arg_val_3 = do
       mut s: String = old
       mut x = r.0 as i64
       mut y = r.1 as i64
       s[x:y].trim.is_empty
-    not _ca38
+    not arg_val_3
   b.retain fn (r:(u32, u32))
-    _ca39 = do
+    arg_val_4 = do
       mut s: String = new
       mut x = r.0 as i64
       mut y = r.1 as i64
       s[x:y].trim.is_empty
-    not _ca39
-  _ca43 = do
+    not arg_val_4
+  mut cond = do
     mut v: Array[(u32, u32)] = a
     mut len: i64 = old.length
-    _mx42 = 1
-    ((v.map (fn (_cp0) = trunc_i64 (_cp0.1 - _cp0.0))).sum * 10) > ((if (len > _mx42) == true then len else _mx42) * 7)
-  mut _sc46 = _ca43
-  if _sc46
-    _ca45 = do
+    max_val = 1
+    ((v.map (fn ((a, b)) = trunc_i64 (b - a))).sum * 10) > ((if (len > max_val) == true then len else max_val) * 7)
+  if cond
+    cond = do
       mut v: Array[(u32, u32)] = b
       mut len: i64 = new.length
-      _mx44 = 1
-      ((v.map (fn (_cp0) = trunc_i64 (_cp0.1 - _cp0.0))).sum * 10) > ((if (len > _mx44) == true then len else _mx44) * 7)
-    _sc46 = _ca45
-  if (_sc46 and true)
+      max_val_2 = 1
+      ((v.map (fn ((a, b)) = trunc_i64 (b - a))).sum * 10) > ((if (len > max_val_2) == true then len else max_val_2) * 7)
+  if (cond and true)
     return ([], [])
   (a, b)
 
 ## Highlight a hunk's two sides (each as the code it reads as).
 def hunk_spans lang:Option[String] lines:Array[String] -> Array[Array[(u32, u32, u8)]]
-  _le47 = lang
-  if _le47.is_none
+  let Some(mut lang) = lang else
     return [[]; lines.length]
-  mut lang = (_le47.unwrap)
-  _opt48 = turbine_syntax.highlight lang (lines.join "\n") 200
-  _opt48 ?? [[]; lines.length]
+  (turbine_syntax.highlight lang (lines.join "\n") 200) ?? [[]; lines.length]
 
 def kind n:String -> u8
   (turbine_syntax.kind_index n) ?? 0
@@ -373,43 +335,40 @@ def fit s:String w:i64 -> String
     if ((str_width out) + (str_width c)) > w
       break
     out += c
-  _ss49 = str_width out
-  mut pad = if (w > _ss49) == true then (w - _ss49) else 0
+  lhs_val = str_width out
+  mut pad = if (w > lhs_val) == true then (w - lhs_val) else 0
   out += " ".string.repeat pad
   out
 
 ## Render a diff. `root`: where its paths are from (to go to a line).
 pub def render text:String width:i64 side_by_side:bool root:Path -> Rendered
-  _mx50 = 40
-  mut width = if (width > _mx50) == true then width else _mx50
+  max_val = 40
+  mut width = if (width > max_val) == true then width else max_val
   mut p = Page { r: Rendered.default_val }
   mut parts = parse text
-  _call53 = parts.all fn (x:DiffPart)
-    mut _mm52 = false
+  call_res = parts.all fn (x:DiffPart)
+    mut matched = false
     match x
-      DiffPart.Text(_) -> _mm52 = true
+      DiffPart.Text(_) -> matched = true
       _ -> ()
-    _mm52
-  if (_call53 and true)
+    matched
+  if (call_res and true)
     p.push "(No changes)" [(0, 12, kind "comment")] 0 [] None
     return p.r
   for part in parts
     match part
-      DiffPart.Text(lines) ->
-        mut lines = lines
+      DiffPart.Text(mut lines) ->
         for l in lines
-          _ifv54 = do
+          mut k = do
             if l.starts_with "commit "
               Some (kind "keyword")
             elif (l.starts_with "Author:") or (l.starts_with "Date:")
               Some (kind "comment")
             else
               None
-          mut k = _ifv54
           mut spans = (k.map (fn (k:u8) = [(0, trunc_u32 l.length, k)])) ?? ""
           p.push l spans 0 [] None
-      DiffPart.File(f) ->
-        mut f = f
+      DiffPart.File(mut f) ->
         render_file p f width side_by_side root
   p.r
 
@@ -418,143 +377,96 @@ def render_file inout p:Page f:FileDiff width:i64 sbs:bool root:Path -> ()
   mut path = root.join f.new
   mut name = if ((f.old != f.new) and (not f.old.is_empty)) == true then "${f.old} ⟶ ${f.new}" else f.new
   mut title = if (f.note.is_empty) == true then name else "$name  (${f.note})"
-  _mn55 = (str_width title) + 2
-  _mx56 = if (width < _mn55) == true then width else _mn55
-  _mx57 = 20
-  mut rule = "─".string.repeat (if (_mx56 > _mx57) == true then _mx56 else _mx57)
+  min_val = (str_width title) + 2
+  max_val = if (width < min_val) == true then width else min_val
+  max_val_2 = 20
+  mut rule = "─".string.repeat (if (max_val > max_val_2) == true then max_val else max_val_2)
   p.push "" [] 0 [] None
   p.push title [(0, trunc_u32 title.length, kind "keyword")] 0 [] (Some (path, 0))
   p.push rule [(0, trunc_u32 rule.length, kind "keyword")] 0 [] None
   for h in f.hunks
     mut label = if (h.context.is_empty) == true then "${h.new_start}" else "${h.new_start}: ${h.context}"
-    _mn58 = str_width label
-    _mn59 = width - 4
-    mut label = (fit label (if (_mn58 < _mn59) == true then _mn58 else _mn59)).trim_end
-    _fmt60 = "─".string.repeat ((str_width label) + 2)
-    mut top = "┌$_fmt60┐"
+    min_val_2 = str_width label
+    min_val_3 = width - 4
+    mut label = (fit label (if (min_val_2 < min_val_3) == true then min_val_2 else min_val_3)).trim_end
+    formatted = "─".string.repeat ((str_width label) + 2)
+    mut top = "┌$formatted┐"
     mut mid = "│ $label │"
     p.push top [(0, trunc_u32 top.length, kind "punctuation")] 0 [] None
     mut lab_at = trunc_u32 "│ ".length
-    _ss61 = h.new_start
-    _ss62 = 1
-    p.push mid [(0, lab_at, kind "punctuation"), (lab_at, lab_at + (trunc_u32 label.length), kind "function"), (lab_at + (trunc_u32 label.length), trunc_u32 mid.length, kind "punctuation")] 0 [] (Some (path, if (_ss61 > _ss62) == true then (_ss61 - _ss62) else 0))
+    lhs_val = h.new_start
+    lhs_val_2 = 1
+    p.push mid [(0, lab_at, kind "punctuation"), (lab_at, lab_at + (trunc_u32 label.length), kind "function"), (lab_at + (trunc_u32 label.length), trunc_u32 mid.length, kind "punctuation")] 0 [] (Some (path, if (lhs_val > lhs_val_2) == true then (lhs_val - lhs_val_2) else 0))
     p.push ((top.replace "┌" "└").replace "┐" "┘") [(0, trunc_u32 top.length, kind "punctuation")] 0 [] None
-    _call63 = h.lines.filter_map fn (l:Line)
+    mut old_side: Array[String] = h.lines.filter_map fn (l:Line)
       match l
-        Line.Context(t) ->
-          mut t = t
+        Line.Context(mut t) ->
           Some t
-        Line.Del(t) ->
-          mut t = t
+        Line.Del(mut t) ->
           Some t
         Line.Add(_) -> None
-    mut old_side: Array[String] = _call63
-    _call64 = h.lines.filter_map fn (l:Line)
+    mut new_side: Array[String] = h.lines.filter_map fn (l:Line)
       match l
-        Line.Context(t) ->
-          mut t = t
+        Line.Context(mut t) ->
           Some t
-        Line.Add(t) ->
-          mut t = t
+        Line.Add(mut t) ->
           Some t
         Line.Del(_) -> None
-    mut new_side: Array[String] = _call64
     mut old_hl = hunk_spans lang old_side
     mut new_hl = hunk_spans lang new_side
     mut i = 0
     mut (on, nn) = (h.old_start, h.new_start)
     mut (oi, ni) = (0, 0)
     while i < h.lines.length
-      _ifl65 = h.lines[i]
-      mut _ifm66 = false
-      if not _ifm66
-        match _ifl65
-          Line.Context(t) ->
-            _ifm66 = true
-            mut (os, ns) = ((old_hl.get oi) ?? [], (new_hl.get ni) ?? [])
-            emit p sbs width (Some (on, t, os, [])) (Some (nn, t, ns, [])) 0 path
-            on += 1
-            nn += 1
-            oi += 1
-            ni += 1
-            i += 1
-            continue
-          _ -> ()
-      _call70 = h.lines[i:].take_while fn (l)
-        mut _mm68 = false
+      if let Line.Context(t) = h.lines[i]
+        mut (os, ns) = ((old_hl.get oi) ?? [], (new_hl.get ni) ?? [])
+        emit p sbs width (Some (on, t, os, [])) (Some (nn, t, ns, [])) 0 path
+        on += 1
+        nn += 1
+        oi += 1
+        ni += 1
+        i += 1
+        continue
+      call_res = h.lines[i:].take_while fn (l)
+        mut matched = false
         match l
-          Line.Del(_) -> _mm68 = true
+          Line.Del(_) -> matched = true
           _ -> ()
-        _mm68
-      _call74 = _call70.map fn (l)
-        _ifl71 = l
-        mut _ifm72 = false
-        mut _ifr73: Option[i64] = None
-        if not _ifm72
-          match _ifl71
-            Line.Del(t) ->
-              _ifm72 = true
-              _ifr73 = Some (t)
-            _ -> ()
-        if not _ifm72
+        matched
+      mut dels: Array[String] = call_res.map fn (l)
+        if let Line.Del(t) = l
+          t
+        else
           panic "unreachable"
-        _ifr73.unwrap
-      mut dels: Array[String] = _call74
       mut j = i + dels.length
-      _call78 = h.lines[j:].take_while fn (l)
-        mut _mm76 = false
+      call_res_2 = h.lines[j:].take_while fn (l)
+        mut matched_2 = false
         match l
-          Line.Add(_) -> _mm76 = true
+          Line.Add(_) -> matched_2 = true
           _ -> ()
-        _mm76
-      _call82 = _call78.map fn (l)
-        _ifl79 = l
-        mut _ifm80 = false
-        mut _ifr81: Option[i64] = None
-        if not _ifm80
-          match _ifl79
-            Line.Add(t) ->
-              _ifm80 = true
-              _ifr81 = Some (t)
-            _ -> ()
-        if not _ifm80
+        matched_2
+      mut adds: Array[String] = call_res_2.map fn (l)
+        if let Line.Add(t) = l
+          t
+        else
           panic "unreachable"
-        _ifr81.unwrap
-      mut adds: Array[String] = _call82
       i = j + adds.length
-      _mx83 = dels.length
-      _mx84 = adds.length
-      mut pairs = if (_mx83 > _mx84) == true then _mx83 else _mx84
-      _call89 = (0..pairs).map fn (k)
-        _mv88 = do
-          _ms85 = (dels.get k, adds.get k)
-          mut _mf86 = false
-          mut _mres87: Option[(Array[(u32, u32)], Array[(u32, u32)])] = None
-          if not _mf86
-            if ((_ms85.0.is_some) and (_ms85.1.is_some))
-              mut d = (_ms85.0.unwrap)
-              mut a = (_ms85.1.unwrap)
-              _mf86 = true
-              _mres87 = Some (changed_words d a)
-          if not _mf86
-            _mf86 = true
-            _mres87 = Some (([], []))
-          _mres87.unwrap
-        _mv88
-      mut words: Array[(Array[(u32, u32)], Array[(u32, u32)])] = _call89
+      max_val_3 = dels.length
+      max_val_4 = adds.length
+      mut pairs = if (max_val_3 > max_val_4) == true then max_val_3 else max_val_4
+      mut words: Array[(Array[(u32, u32)], Array[(u32, u32)])] = (0..pairs).map fn (k)
+        match (dels.get k, adds.get k)
+          (Some(mut d), Some(mut a)) -> changed_words d a
+          _ -> ([], [])
       if (sbs and true)
         for k in 0..pairs
           mut left = (dels.get k).map (fn (t:String) = (on + k, t, (old_hl.get (oi + k)) ?? [], words[k].0))
           mut right = (adds.get k).map (fn (t:String) = (nn + k, t, (new_hl.get (ni + k)) ?? [], words[k].1))
           emit p true width left right 3 path
       else
-        for _for90 in dels.enumerate
-          mut k = _for90.0
-          mut t = _for90.1
+        for (mut k, mut t) in dels.enumerate
           emit p false width (Some (on + k, t, (old_hl.get (oi + k)) ?? [], words[k].0)) None 2 path
-        for _for91 in adds.enumerate
-          mut k = _for91.0
-          mut t = _for91.1
+        for (mut k, mut t) in adds.enumerate
           emit p false width None (Some (nn + k, t, (new_hl.get (ni + k)) ?? [], words[k].1)) 1 path
       on += dels.length
       oi += dels.length
@@ -569,89 +481,86 @@ def emit inout p:Page sbs:bool width:i64 old:Side new:Side bg:u8 path:Path -> ()
   mut gutter = kind "comment"
   if not sbs
     mut (on, nn) = (old.map (fn (o) = o.0), new.map (fn (n) = n.0))
-    _mv98 = do
-      _ms95 = (old, new)
-      mut _mf96 = false
-      mut _mres97: Option[(String, Array[(u32, u32, u8)], Array[(u32, u32)])] = None
-      if not _mf96
-        if ((_ms95.1.is_some))
-          mut t = ((_ms95.1.unwrap)).1
-          mut s = ((_ms95.1.unwrap)).2
-          mut w = ((_ms95.1.unwrap)).3
+    match_val = do
+      scrutinee = (old, new)
+      mut matched = false
+      mut match_result: Option[(String, Array[(u32, u32, u8)], Array[(u32, u32)])] = None
+      if not matched
+        if ((scrutinee.1.is_some))
+          mut t = ((scrutinee.1.unwrap)).1
+          mut s = ((scrutinee.1.unwrap)).2
+          mut w = ((scrutinee.1.unwrap)).3
           if (bg != 2)
-            _mf96 = true
-            _mres97 = Some ((t, s, w))
-      if not _mf96
-        if ((_ms95.0.is_some))
-          mut t = ((_ms95.0.unwrap)).1
-          mut s = ((_ms95.0.unwrap)).2
-          mut w = ((_ms95.0.unwrap)).3
-          _mf96 = true
-          _mres97 = Some ((t, s, w))
-      if not _mf96
-        if ((_ms95.0.is_none) and (_ms95.1.is_some))
-          mut t = ((_ms95.1.unwrap)).1
-          mut s = ((_ms95.1.unwrap)).2
-          mut w = ((_ms95.1.unwrap)).3
-          _mf96 = true
-          _mres97 = Some ((t, s, w))
-      if not _mf96
-        _mf96 = true
-        _mres97 = Some (("", [], []))
-      _mres97.unwrap
-    mut (text, spans, words) = _mv98
-    _mv99 = do
-      match bg
-        1 -> "+"
-        2 -> "-"
-        _ -> " "
-    mut mark = _mv99
-    _ca102 = do
+            matched = true
+            match_result = Some ((t, s, w))
+      if not matched
+        if ((scrutinee.0.is_some))
+          mut t = ((scrutinee.0.unwrap)).1
+          mut s = ((scrutinee.0.unwrap)).2
+          mut w = ((scrutinee.0.unwrap)).3
+          matched = true
+          match_result = Some ((t, s, w))
+      if not matched
+        if ((scrutinee.0.is_none) and (scrutinee.1.is_some))
+          mut t = ((scrutinee.1.unwrap)).1
+          mut s = ((scrutinee.1.unwrap)).2
+          mut w = ((scrutinee.1.unwrap)).3
+          matched = true
+          match_result = Some ((t, s, w))
+      if not matched
+        matched = true
+        match_result = Some (("", [], []))
+      match_result.unwrap
+    mut (text, spans, words) = match_val
+    mut mark = match bg
+      1 -> "+"
+      2 -> "-"
+      _ -> " "
+    arg_val = do
       mut n: Option[i64] = on
-      _call101 = n.map fn (n)
-        _fmt100 = _ben_fmt_pad "$n" 5 " " 1
-        "$_fmt100"
-      _call101 ?? "     "
-    _ca105 = do
+      call_res = n.map fn (n)
+        formatted = _ben_fmt_pad "$n" 5 " " 1
+        "$formatted"
+      call_res ?? "     "
+    arg_val_2 = do
       mut n: Option[i64] = nn
-      _call104 = n.map fn (n)
-        _fmt103 = _ben_fmt_pad "$n" 5 " " 1
-        "$_fmt103"
-      _call104 ?? "     "
-    mut head = "$_ca102 $_ca105 │$mark"
+      call_res_2 = n.map fn (n)
+        formatted_2 = _ben_fmt_pad "$n" 5 " " 1
+        "$formatted_2"
+      call_res_2 ?? "     "
+    mut head = "$arg_val $arg_val_2 │$mark"
     mut base = trunc_u32 head.length
-    _fmt106 = text.replace "\t" "    "
-    mut line = "$head$_fmt106"
+    formatted_3 = text.replace "\t" "    "
+    mut line = "$head$formatted_3"
     mut sp = [(0, base - 1, gutter)]
-    sp.extend (spans.map (fn (_cp0) = (_cp0.0 + base, _cp0.1 + base, _cp0.2)))
-    mut w = words.map (fn (_cp0) = (_cp0.0 + base, _cp0.1 + base))
-    _call108 = (nn.or_else (fn () = on)).map fn (n)
-      _ss107 = 1
-      (path.to_path_buf, if (n > _ss107) == true then (n - _ss107) else 0)
-    mut place = _call108
+    sp.extend (spans.map (fn (pair) = (pair.0 + base, pair.1 + base, pair.2)))
+    mut w = words.map (fn ((a, b)) = (a + base, b + base))
+    mut place = (nn.or_else (fn () = on)).map fn (n)
+      lhs_val = 1
+      (path.to_path_buf, if (n > lhs_val) == true then (n - lhs_val) else 0)
     p.push line sp bg w place
     return ()
   mut half = (width - 1) / 2
-  _ss109 = 7
-  mut text_w = if (half > _ss109) == true then (half - _ss109) else 0
+  lhs_val_2 = 7
+  mut text_w = if (half > lhs_val_2) == true then (half - lhs_val_2) else 0
   mut line = ""
   mut sp = []
   mut words: Array[(u32, u32)] = []
-  _ca133 = do
+  do
     mut line: String = line
     mut sp: Array[(u32, u32, u8)] = sp
     mut words: Array[(u32, u32)] = words
     mut s: Side = old
     mut del: bool = true
     mut start = trunc_u32 line.length
-    _ca124 = do
+    arg_val_3 = do
       mut n: Option[i64] = s.map (fn (x) = x.0)
-      _call123 = n.map fn (n)
-        _fmt122 = _ben_fmt_pad "$n" 5 " " 1
-        "$_fmt122"
-      _call123 ?? "     "
-    line += _ca124
-    _ifv125 = do
+      call_res_3 = n.map fn (n)
+        formatted_4 = _ben_fmt_pad "$n" 5 " " 1
+        "$formatted_4"
+      call_res_3 ?? "     "
+    line += arg_val_3
+    branch_val = do
       if s.is_none
         "  "
       elif bg == 3
@@ -661,61 +570,59 @@ def emit inout p:Page sbs:bool width:i64 old:Side new:Side bg:u8 path:Path -> ()
           " +"
       else
         "  "
-    line += _ifv125
+    line += branch_val
     sp.push (start, trunc_u32 line.length, gutter)
     mut base = trunc_u32 line.length
     mut t = (s.map (fn (x) = x.1)) ?? ""
     mut shown = fit t text_w
-    _mn126 = t.length
-    _mn127 = shown.length
-    _mx128 = shown.trim_end.length
-    _mx129 = if (_mn126 < _mn127) == true then _mn126 else _mn127
-    mut cut = trunc_u32 (if (_mx128 > _mx129) == true then _mx128 else _mx129)
+    min_val = t.length
+    min_val_2 = shown.length
+    max_val = shown.trim_end.length
+    max_val_2 = if (min_val < min_val_2) == true then min_val else min_val_2
+    mut cut = trunc_u32 (if (max_val > max_val_2) == true then max_val else max_val_2)
     line += shown
-    _ifl130 = s
-    if (_ifl130.is_some)
-      mut spans = ((_ifl130.unwrap)).2
-      mut w = ((_ifl130.unwrap)).3
-      _call131 = (spans.filter (fn (_cp0) = _cp0.0 < cut)).map fn (_cp0)
-        mut a = _cp0.0
-        mut b = _cp0.1
-        mut k = _cp0.2
+    if let Some(entry) = s
+      mut spans = entry.2
+      mut w = entry.3
+      call_res_4 = (spans.filter (fn (pair) = pair.0 < cut)).map fn (pair)
+        mut a = pair.0
+        mut b = pair.1
+        mut k = pair.2
         (a + base, (if (b < cut) == true then b else cut) + base, k)
-      sp.extend _call131
+      sp.extend call_res_4
       if bg == 3
         if w.is_empty
           words.push (base, base + (trunc_u32 shown.trim_end.length))
           ()
         else
-          _call132 = (w.filter (fn (_cp0) = _cp0.0 < cut)).map fn (_cp0)
-            mut a = _cp0.0
-            mut b = _cp0.1
+          call_res_5 = (w.filter (fn (pair) = pair.0 < cut)).map fn (pair)
+            mut a = pair.0
+            mut b = pair.1
             (a + base, (if (b < cut) == true then b else cut) + base)
-          words.extend _call132
+          words.extend call_res_5
           ()
       else
         ()
     else
       ()
-  _ca133
   mut bar = trunc_u32 line.length
   line += "│"
   sp.push (bar, trunc_u32 line.length, kind "punctuation")
-  _ca145 = do
+  do
     mut line: String = line
     mut sp: Array[(u32, u32, u8)] = sp
     mut words: Array[(u32, u32)] = words
     mut s: Side = new
     mut del: bool = false
     mut start = trunc_u32 line.length
-    _ca136 = do
+    arg_val_4 = do
       mut n: Option[i64] = s.map (fn (x) = x.0)
-      _call135 = n.map fn (n)
-        _fmt134 = _ben_fmt_pad "$n" 5 " " 1
-        "$_fmt134"
-      _call135 ?? "     "
-    line += _ca136
-    _ifv137 = do
+      call_res_6 = n.map fn (n)
+        formatted_5 = _ben_fmt_pad "$n" 5 " " 1
+        "$formatted_5"
+      call_res_6 ?? "     "
+    line += arg_val_4
+    branch_val_2 = do
       if s.is_none
         "  "
       elif bg == 3
@@ -725,69 +632,49 @@ def emit inout p:Page sbs:bool width:i64 old:Side new:Side bg:u8 path:Path -> ()
           " +"
       else
         "  "
-    line += _ifv137
+    line += branch_val_2
     sp.push (start, trunc_u32 line.length, gutter)
     mut base = trunc_u32 line.length
     mut t = (s.map (fn (x) = x.1)) ?? ""
     mut shown = fit t text_w
-    _mn138 = t.length
-    _mn139 = shown.length
-    _mx140 = shown.trim_end.length
-    _mx141 = if (_mn138 < _mn139) == true then _mn138 else _mn139
-    mut cut = trunc_u32 (if (_mx140 > _mx141) == true then _mx140 else _mx141)
+    min_val_3 = t.length
+    min_val_4 = shown.length
+    max_val_3 = shown.trim_end.length
+    max_val_4 = if (min_val_3 < min_val_4) == true then min_val_3 else min_val_4
+    mut cut = trunc_u32 (if (max_val_3 > max_val_4) == true then max_val_3 else max_val_4)
     line += shown
-    _ifl142 = s
-    if (_ifl142.is_some)
-      mut spans = ((_ifl142.unwrap)).2
-      mut w = ((_ifl142.unwrap)).3
-      _call143 = (spans.filter (fn (_cp0) = _cp0.0 < cut)).map fn (_cp0)
-        mut a = _cp0.0
-        mut b = _cp0.1
-        mut k = _cp0.2
+    if let Some(entry) = s
+      mut spans = entry.2
+      mut w = entry.3
+      call_res_7 = (spans.filter (fn (pair) = pair.0 < cut)).map fn (pair)
+        mut a = pair.0
+        mut b = pair.1
+        mut k = pair.2
         (a + base, (if (b < cut) == true then b else cut) + base, k)
-      sp.extend _call143
+      sp.extend call_res_7
       if bg == 3
         if w.is_empty
           words.push (base, base + (trunc_u32 shown.trim_end.length))
           ()
         else
-          _call144 = (w.filter (fn (_cp0) = _cp0.0 < cut)).map fn (_cp0)
-            mut a = _cp0.0
-            mut b = _cp0.1
+          call_res_8 = (w.filter (fn (pair) = pair.0 < cut)).map fn (pair)
+            mut a = pair.0
+            mut b = pair.1
             (a + base, (if (b < cut) == true then b else cut) + base)
-          words.extend _call144
+          words.extend call_res_8
           ()
       else
         ()
     else
       ()
-  _ca145
-  _call148 = (new.or_else (fn () = old)).map fn (x)
-    _ss146 = x.0
-    _ss147 = 1
-    (path.to_path_buf, if (_ss146 > _ss147) == true then (_ss146 - _ss147) else 0)
-  mut place = _call148
-  _mv152 = do
-    _ms149 = (bg, old.is_some, new.is_some)
-    mut _mf150 = false
-    mut _mres151: Option[i64] = None
-    if not _mf150
-      if ((_ms149.0 == 3) and (_ms149.1 == true) and (_ms149.2 == false))
-        _mf150 = true
-        _mres151 = Some (2)
-    if not _mf150
-      if ((_ms149.0 == 3) and (_ms149.1 == false) and (_ms149.2 == true))
-        _mf150 = true
-        _mres151 = Some (1)
-    if not _mf150
-      if ((_ms149.0 == 3) and (_ms149.1 == true) and (_ms149.2 == true))
-        _mf150 = true
-        _mres151 = Some (1)
-    if not _mf150
-      _mf150 = true
-      _mres151 = Some (0)
-    _mres151.unwrap
-  mut row_bg = _mv152
+  mut place = (new.or_else (fn () = old)).map fn (x)
+    lhs_val_3 = x.0
+    lhs_val_4 = 1
+    (path.to_path_buf, if (lhs_val_3 > lhs_val_4) == true then (lhs_val_3 - lhs_val_4) else 0)
+  mut row_bg = match (bg, old.is_some, new.is_some)
+    (3, true, false) -> 2
+    (3, false, true) | (3, true, true) -> 1
+    _ -> 0
   p.push line.trim_end sp (if (((bg == 3) and old.is_some) and new.is_some) == true then 0 else row_bg) words place
 
 const PATCH: String = "commit abc123\nAuthor: A <a@x>\n\n    Fix it\n\ndiff --git a/src/m.rs b/src/m.rs\nindex 1..2 100644\n--- a/src/m.rs\n+++ b/src/m.rs\n@@ -1,4 +1,4 @@ fn main() {\n fn main() {\n-    let x = 1;\n+    let x = 2;\n     go();\n }\ndiff --git a/new.txt b/new.txt\nnew file mode 100644\n--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+hello\n"

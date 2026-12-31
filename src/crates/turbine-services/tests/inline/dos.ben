@@ -22,15 +22,14 @@ def test_clangd_reads_cpp_as_its_build_does -> ()
   (fs.write_text (dir.join "Makefile") "CXXFLAGS = -std=gnu++20 -Wall\nall:\n\tg++ \$(CXXFLAGS)\n").unwrap
   (clangd dir ["clangd"]).unwrap
   mut db: json.Json = (json.try_parse (fs.read_text ((cache.join "clangd-${_fnv1a_hex dir.display}").join "compile_commands.in.json").raw).unwrap).unwrap
-  _ca63 = do
+  mut cpp = do
     mut name: String = "dmain.cpp"
     (db.as_array.unwrap.find (fn (e:json.Json) = e["file"].as_str.unwrap.ends_with name)).unwrap["arguments"].as_array.unwrap.map (fn (a:json.Json) = a.as_str.unwrap)
-  mut cpp = _ca63
   assert ((cpp.contains "-std=gnu++20") and (cpp.any (fn (a:String) = a.ends_with "include/c++")))
-  _ca64 = do
+  arg_val = do
     mut name: String = "old.c"
     (db.as_array.unwrap.find (fn (e:json.Json) = e["file"].as_str.unwrap.ends_with name)).unwrap["arguments"].as_array.unwrap.map (fn (a:json.Json) = a.as_str.unwrap)
-  assert (not (_ca64.any (fn (a:String) = a.starts_with "-std=")))
+  assert (not (arg_val.any (fn (a:String) = a.starts_with "-std=")))
   fs.remove_dir_all dir
 
 test "clangd_reads_cpp_as_its_build_does"
@@ -41,34 +40,34 @@ def test_turbo_cpp_makes_with_borlands_make -> ()
   mut dir = env.temp_dir.join "turbine-turbomake-${process.id}"
   (fs.mkdir_p (dir.join ".turbine")).unwrap
   (fs.mkdir_p (dir.join "tc/BIN")).unwrap
-  _ts65 = Dict { "toolchain": "turbo", "turbo_dir": dir.join "tc" }
-  (fs.write_text (dir.join ".turbine/dos.json") "$_ts65").unwrap
+  ts_val = Dict { "toolchain": "turbo", "turbo_dir": dir.join "tc" }
+  (fs.write_text (dir.join ".turbine/dos.json") "$ts_val").unwrap
   mut file = dir.join "game.cpp"
   (fs.write_text file "int main(){return 0;}").unwrap
   mut b = build_command Toolchain.Turbo file dir false
-  _ca66 = do
+  arg_val = do
     mut b: String = b
     (fs.read_text (_ben_trim_end_matches (_ben_trim_start_matches (((b.split "-conf ").nth 1).unwrap.split " ").next.unwrap "'") "'")).unwrap
-  mut _sc68 = (_ca66.contains "TCC.EXE")
-  if _sc68
-    _ca67 = do
+  mut cond = (arg_val.contains "TCC.EXE")
+  if cond
+    arg_val_2 = do
       mut b: String = b
       (fs.read_text (_ben_trim_end_matches (_ben_trim_start_matches (((b.split "-conf ").nth 1).unwrap.split " ").next.unwrap "'") "'")).unwrap
-    _sc68 = (not (_ca67.contains "MAKE.EXE"))
-  assert _sc68
+    cond = (not (arg_val_2.contains "MAKE.EXE"))
+  assert cond
   (fs.write_text (dir.join "MAKEFILE") "game.exe: game.cpp\n  tcc game.cpp\n").unwrap
   mut b = build_command Toolchain.Turbo file dir false
-  _ca69 = do
+  arg_val_3 = do
     mut b: String = b
     (fs.read_text (_ben_trim_end_matches (_ben_trim_start_matches (((b.split "-conf ").nth 1).unwrap.split " ").next.unwrap "'") "'")).unwrap
-  assert (_ca69.contains "T:\\BIN\\MAKE.EXE -fMAKEFILE > BUILD.LOG")
+  assert (arg_val_3.contains "T:\\BIN\\MAKE.EXE -fMAKEFILE > BUILD.LOG")
   (fs.remove_file (dir.join "MAKEFILE")).unwrap
   (fs.write_text (dir.join "tc/BIN/bcc.exe") "MZ").unwrap
   mut b = build_command Toolchain.Turbo file dir false
-  _ca70 = do
+  arg_val_4 = do
     mut b: String = b
     (fs.read_text (_ben_trim_end_matches (_ben_trim_start_matches (((b.split "-conf ").nth 1).unwrap.split " ").next.unwrap "'") "'")).unwrap
-  assert (_ca70.contains "T:\\BIN\\BCC.EXE -v")
+  assert (arg_val_4.contains "T:\\BIN\\BCC.EXE -v")
   fs.remove_dir_all dir
 
 test "turbo_cpp_makes_with_borlands_make"
@@ -117,9 +116,7 @@ def test_live_watcom -> ()
   fs.remove_dir_all dir
   (fs.mkdir_p dir).unwrap
   mut src = "#include <stdio.h>\n#include <i86.h>\nint main(void) {\n    int total = 0, i;\n    for (i = 0; i < 3; i++) total += i;\n    printf(\"total %d\\n\", total);\n    return 0;\n}\n"
-  for _for71 in [(Toolchain.Watcom32, "w32.c"), (Toolchain.Watcom16, "w16.c")]
-    mut tc = _for71.0
-    mut name = _for71.1
+  for (mut tc, mut name) in [(Toolchain.Watcom32, "w32.c"), (Toolchain.Watcom16, "w16.c")]
     mut file = dir.join name
     (fs.write_text file src).unwrap
     mut b = build_command tc file dir false
@@ -131,8 +128,8 @@ def test_live_watcom -> ()
     mut prog = (exe file).file_name.unwrap.to_upper
     mut conf = dosbox_conf dir ["$prog > OUT.TXT"] None true
     fs.remove_file (dir.join "OUT.TXT")
-    _fmt72 = sh_quote "${conf.display}"
-    on_private_display "$dosbox -silent -exit -conf $_fmt72" dir
+    formatted = sh_quote "${conf.display}"
+    on_private_display "$dosbox -silent -exit -conf $formatted" dir
     mut said = (fs.read_text (dir.join "OUT.TXT")) ?? ""
     assert (said.contains "total 3")
     (fs.write_text file "int main(void) { return x; }\n").unwrap
@@ -153,8 +150,8 @@ def test_live_turbo -> ()
   mut dir = env.temp_dir.join "turbine-turbo-${process.id}"
   fs.remove_dir_all dir
   (fs.mkdir_p (dir.join ".turbine")).unwrap
-  _ts73 = Dict { "toolchain": "turbo", "turbo_dir": tc }
-  (fs.write_text (dir.join ".turbine/dos.json") "$_ts73").unwrap
+  ts_val = Dict { "toolchain": "turbo", "turbo_dir": tc }
+  (fs.write_text (dir.join ".turbine/dos.json") "$ts_val").unwrap
   (fs.write_text (dir.join "hello.c") "#include <stdio.h>\nint main(void) {\n    int total = 0, i;\n    for (i = 0; i < 3; i++) total += i;\n    printf(\"total %d\\n\", total);\n    return 0;\n}\n").unwrap
   mut file = dir.join "hello.c"
   assert_eq (toolchain file dir) (Some Toolchain.Turbo)
@@ -164,8 +161,8 @@ def test_live_turbo -> ()
   assert out.status.success
   assert (exe file).exists
   mut conf = dosbox_conf dir ["HELLO.EXE > OUT.TXT"] None true
-  _fmt74 = sh_quote "${conf.display}"
-  on_private_display "$dosbox -silent -exit -conf $_fmt74" dir
+  formatted = sh_quote "${conf.display}"
+  on_private_display "$dosbox -silent -exit -conf $formatted" dir
   mut said = (fs.read_text (dir.join "OUT.TXT")) ?? ""
   assert (said.contains "total 3")
   (fs.write_text file "int main(void) { return x; }\n").unwrap

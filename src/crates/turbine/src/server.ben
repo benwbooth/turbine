@@ -13,47 +13,37 @@ from net import UnixListener
 from net import IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UnixStream, UnixListener, TcpStream, TcpListener
 
 def send tx:Channel[Request] line:String -> json.Json
-  _mv1 = do
-    _m0 = json.try_parse line
-    match _m0
-      Ok(v) ->
-        mut v = v
-        v
-      Err(e) ->
-        mut e = e
-        return Dict { "ok": false, "error": "bad JSON: $e" }
-  mut cmd: json.Json = _mv1
-  _ch2 = make_chan[i64] 0
-  mut (rtx, rrx) = (_ch2, _ch2)
+  mut cmd: json.Json = match json.try_parse line
+    Ok(mut v) ->
+      v
+    Err(mut e) ->
+      return Dict { "ok": false, "error": "bad JSON: $e" }
+  chan = make_chan[i64] 0
+  mut (rtx, rrx) = (chan, chan)
   if (if (tx.send (Request { cmd: cmd, reply: rtx })) == true then Ok () else Err "closed").is_err
     return Dict { "ok": false, "error": "turbine is closing" }
-  _rcv3 = rrx.recv
-  _opt4 = if (_rcv3.is_some) == true then Ok (_rcv3.unwrap) else Err "closed"
-  _opt4 ?? (Dict { "ok": false, "error": "no reply" })
+  received = rrx.recv
+  (if (received.is_some) == true then Ok (received.unwrap) else Err "closed") ?? (Dict { "ok": false, "error": "no reply" })
 
 pub def listen path:Option[Path] tx:Channel[Request] -> Result[Path, String]
-  _blk8 = do
-    _opt7 = (env.get "XDG_RUNTIME_DIR").map (fn (_p) = Path _p)
-    mut dir = if (_opt7.is_some) == true then _opt7.unwrap else (env.temp_dir ())
+  block_val = do
+    opt_val = (env.get "XDG_RUNTIME_DIR").map (fn (_p) = Path _p)
+    mut dir = if (opt_val.is_some) == true then opt_val.unwrap else (env.temp_dir ())
     dir.join "turbine-${process.id}.sock"
-  mut path = path ?? _blk8
+  mut path = path ?? block_val
   fs.remove_file path
   listener = (UnixListener.bind path)?
-  _sp12 = fn ()
+  task = fn ()
     while true
       match listener.accept
         Ok(conn) ->
           mut tx = tx
-          _sp11 = fn ()
-            _le9 = conn.try_clone
-            if _le9.is_err
+          task_2 = fn ()
+            let Ok(mut w) = conn.try_clone else
               return ()
-            mut w = (_le9.unwrap)
             for line in str_lines conn
-              _le10 = line
-              if _le10.is_err
+              let Ok(mut line) = line else
                 break
-              mut line = (_le10.unwrap)
               if line.trim.is_empty
                 continue
               mut reply = send tx line
@@ -61,11 +51,11 @@ pub def listen path:Option[Path] tx:Channel[Request] -> Result[Path, String]
               if (Ok ()).is_err
                 break
             ()
-          spawn _sp11
+          spawn task_2
         Err(_) ->
           sync.sleep_ms 10
     ()
-  spawn _sp12
+  spawn task
   Ok path
 
 static mut DONE: Option[sync.AtomicBool] = None
@@ -75,19 +65,16 @@ pub def script_done -> sync.AtomicBool
 ## Run each line of a script in order, waiting for each to finish.
 pub def run_script path:Path tx:Channel[Request] -> ()
   done = script_done
-  _sp14 = fn ()
-    _m13 = fs.read_text path
-    match _m13
-      Ok(text) ->
-        mut text = text
+  task = fn ()
+    match fs.read_text path
+      Ok(mut text) ->
         for line in ((str_lines text).map (fn (_s) = _s.trim)).filter (fn (l) = (not l.is_empty) and (not (l.starts_with "//")))
           mut r = send tx line
           if r["ok"] != true
             eprint "turbine: script: $line: $r"
-      Err(e) ->
-        mut e = e
+      Err(mut e) ->
         eprint "turbine: script ${path.display}: $e"
     done.store true 0
     ()
-  spawn _sp14
+  spawn task
 

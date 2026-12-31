@@ -147,10 +147,9 @@ pub def choices_json lang:String -> String
   (Ok (list.to_json)) ?? ""
 
 def cache_dir -> Path
-  _call0 = ((env.get "XDG_STATE_HOME").map (fn (_p) = Path _p)).or_else fn ()
+  call_res = ((env.get "XDG_STATE_HOME").map (fn (_p) = Path _p)).or_else fn ()
     (env.get "HOME").map (fn (h) = (Path h).join ".local/state")
-  _tv1 = (if (_call0.is_some) == true then _call0.unwrap else (env.temp_dir ())).join "turbine/guides"
-  _tv1
+  (if (call_res.is_some) == true then call_res.unwrap else (env.temp_dir ())).join "turbine/guides"
 
 def cache_path g:Guide -> Path
   cache_dir.join "${g.key}.md"
@@ -162,105 +161,69 @@ const CONVERT_VERSION: String = "<!-- turbine-guide-convert 1 -->"
 pub def is_kept lang:String -> bool
   (find lang).is_some_and fn (g:Guide)
     mut head = [0; CONVERT_VERSION.length]
-    _call2 = (fs.File.open (cache_path g)).and_then fn (f_in)
+    call_res = (fs.File.open (cache_path g)).and_then fn (f_in)
       mut f = f_in
       f.read_exact head
-    _call2.is_ok and (head == CONVERT_VERSION.bytes)
+    call_res.is_ok and (head == CONVERT_VERSION.bytes)
 
 ## A guide as Markdown, fetched and converted the first time (or with
 ## `refresh`), then kept in the state folder. Slow the first time: call it
 ## off the UI thread.
 pub def guide_markdown lang:String refresh:bool -> Result[String, String]
-  _opt3 = find lang
-  mut g = (if (_opt3.is_some) == true then Ok (_opt3.unwrap) else Err "No guide for $lang.")?
-  _call8 = g.pages.first.and_then fn (p:String)
-    _sp4 = p
-    _pfx5 = "bensh:"
-    (if (_sp4.starts_with _pfx5) == true then Some _sp4[_pfx5.length:] else None).or_else fn ()
-      _sp6 = p
-      _pfx7 = "tessh:"
-      if (_sp6.starts_with _pfx7) == true then Some _sp6[_pfx7.length:] else None
-  _ifl9 = _call8
-  if (_ifl9.is_some)
-    mut topic = (_ifl9.unwrap)
+  let Some(mut g) = find lang else
+    return Err "No guide for $lang."
+  call_res = g.pages.first.and_then fn (p:String)
+    text = p
+    prefix_str = "bensh:"
+    (if (text.starts_with prefix_str) == true then Some text[prefix_str.length:] else None).or_else fn ()
+      text_2 = p
+      prefix_str_2 = "tessh:"
+      if (text_2.starts_with prefix_str_2) == true then Some text_2[prefix_str_2.length:] else None
+  if let Some(mut topic) = call_res
     mut path = cache_path g
-    _mv14 = do
-      _m10 = bensh_guide topic
-      match _m10
-        Ok(md) ->
-          mut md = md
+    return do
+      match bensh_guide topic
+        Ok(mut md) ->
           fs.mkdir_p cache_dir
           fs.write_text path "$CONVERT_VERSION\n$md"
           Ok md
-        Err(e) ->
-          mut e = e
-          _call13 = (fs.read_text path).map fn (t)
-            _sp11 = t
-            _pfx12 = CONVERT_VERSION
-            ((if (_sp11.starts_with _pfx12) == true then Some _sp11[_pfx12.length:] else None) ?? t).trim_start
-          _call13.map_err (fn (_) = e)
-    return _mv14
+        Err(mut e) ->
+          call_res_2 = (fs.read_text path).map fn (t)
+            text_3 = t
+            prefix_str_3 = CONVERT_VERSION
+            ((if (text_3.starts_with prefix_str_3) == true then Some text_3[prefix_str_3.length:] else None) ?? t).trim_start
+          call_res_2.map_err (fn (_) = e)
   mut path = cache_path g
   mut kept = (fs.read_text path).ok
   tidy_once
   if not refresh
-    _ifl15 = (kept, ((fs.metadata path).and_then (fn (m) = m.modified)).map (fn (t) = (os_monotonic_ms ()) - t))
-    if ((_ifl15.0.is_some) and (_ifl15.1.is_ok))
-      mut md = (_ifl15.0.unwrap)
-      mut age = (_ifl15.1.unwrap)
+    if let (Some(mut md), Ok(mut age)) = (kept, ((fs.metadata path).and_then (fn (m) = m.modified)).map (fn (t) = (os_monotonic_ms ()) - t))
       mut stale = (age > ((30 * 86400) * 1000)) or ((md.contains "Internet Archive's copy") and (age > (86400 * 1000)))
       if stale and (md.starts_with CONVERT_VERSION)
         refresh_in_background g
-  _mv25 = do
-    _ms16 = kept
-    mut _mf17 = false
-    mut _mres18: Option[String] = None
-    if not _mf17
-      if (_ms16.is_some)
-        mut md = (_ms16.unwrap)
-        if ((not refresh) and (md.starts_with CONVERT_VERSION))
-          _mf17 = true
-          _mres18 = Some (md)
-    if not _mf17
-      _mf17 = true
+  mut md = match kept
+    Some(mut md) if not refresh and md.starts_with CONVERT_VERSION -> md
+    _ ->
       set_progress g.key "Fetching…"
-      _mv24 = do
-        _m19 = fetch_markdown g
-        match _m19
-          Ok(md) ->
-            mut md = md
-            "$CONVERT_VERSION\n$md"
-          Err(e) ->
-            mut e = e
-            _mv23 = do
-              _ms20 = kept
-              mut _mf21 = false
-              mut _mres22 = None
-              if not _mf21
-                if (_ms20.is_some)
-                  mut old = (_ms20.unwrap)
-                  if (not refresh)
-                    _mf21 = true
-                    _mres22 = Some (old)
-              if not _mf21
-                _mf21 = true
-                set_progress g.key ""
-                return Err e
-                _mres22 = Some ()
-              _mres22.unwrap
-            _mv23
-      mut md = _mv24
+      mut md = match fetch_markdown g
+        Ok(mut md) ->
+          "$CONVERT_VERSION\n$md"
+        Err(mut e) ->
+          match kept
+            Some(mut old) if not refresh -> old
+            _ ->
+              set_progress g.key ""
+              return Err e
+              ()
       fs.mkdir_p cache_dir
       mut tmp = path.with_extension "md.part"
       if (fs.write_text tmp md).is_ok
         fs.rename tmp path
       set_progress g.key ""
-      _mres18 = Some (md)
-    _mres18.unwrap
-  mut md = _mv25
-  _sp26 = md
-  _pfx27 = CONVERT_VERSION
-  Ok (((if (_sp26.starts_with _pfx27) == true then Some _sp26[_pfx27.length:] else None).map (fn (m) = _ben_trim_start_matches m "\n")) ?? md)
+      md
+  text_4 = md
+  prefix_str_4 = CONVERT_VERSION
+  Ok (((if (text_4.starts_with prefix_str_4) == true then Some text_4[prefix_str_4.length:] else None).map (fn (m) = _ben_trim_start_matches m "\n")) ?? md)
 
 ## A bensh guide from `bensh --guide [topic]` (or legacy `tessh --guide`), else
 ## (the main one) from GitHub.
@@ -270,14 +233,13 @@ def bensh_guide topic:String -> Result[String, String]
     cmd.arg "--guide"
     if not topic.is_empty
       cmd.arg topic
-    if let Ok(_ifb29) = ((cmd.env "NO_COLOR" "1").stdin 2).output
-      mut o = _ifb29
+    if let Ok(mut o) = ((cmd.env "NO_COLOR" "1").stdin 2).output
       if o.status.success
         if o.stdout.length > 100
-          _ca30 = do
+          arg_val = do
             mut t: String = o.stdout
             ((str_lines t).filter (fn (l:String) = not (l.starts_with "<!-- help:"))).join "\n"
-          return Ok _ca30
+          return Ok arg_val
   if topic.is_empty
     mut url = "https://raw.githubusercontent.com/benwbooth/bensh/main/doc/guide.md"
     mut r = ((ureq.get url).call.map_err (fn (e) = "bensh isn't installed, and $url: $e"))?
@@ -292,7 +254,7 @@ static mut GUIDE_BUSY: Mutex[Array[String]] = Mutex.new []
 ## What a guide being fetched is doing now ("" when nothing).
 pub def progress lang:String -> String
   mut key = ((find lang).map (fn (g:Guide) = g.key)) ?? lang
-  (GUIDE_PROGRESS.with_lock (fn (_mg33) = _mg33.get key)) ?? ""
+  (GUIDE_PROGRESS.with_lock (fn (guard) = guard.get key)) ?? ""
 
 def progress_map -> Mutex[Dict[String, String]] = GUIDE_PROGRESS
 
@@ -313,17 +275,16 @@ def refresh_in_background g:Guide -> ()
       false
   if already
     return ()
-  _sp40 = fn ()
-    if let Ok(_ifb38) = fetch_markdown g
-      mut md = _ifb38
+  task = fn ()
+    if let Ok(mut md) = fetch_markdown g
       if not (md.contains "couldn't be fetched")
         mut path = cache_path g
         mut tmp = path.with_extension "md.part"
         if (fs.write_text tmp "$CONVERT_VERSION\n$md").is_ok
           fs.rename tmp path
-    GUIDE_BUSY.with_lock (fn (inout _mg39) = _mg39.retain (fn (k) = k != g.key))
+    GUIDE_BUSY.with_lock (fn (inout busy) = busy.retain (fn (k) = k != g.key))
     ()
-  spawn _sp40
+  spawn task
 
 ## Kept files no guide uses any more, removed: once a run.
 def tidy_once -> ()
@@ -333,10 +294,8 @@ def tidy_once -> ()
   mut names: Set[String] = Set.new
   for _set_el_332 in (GUIDES.map (fn (g:Guide) = g.key))
     _ = names.insert _set_el_332
-  _le41 = fs.read_dir cache_dir
-  if _le41.is_err
+  let Ok(mut rd) = fs.read_dir cache_dir else
     return ()
-  mut rd = (_le41.unwrap)
   for e in rd.flatten
     mut name = "${e.file_name}"
     mut stem = (name.split ".").next ?? ""
@@ -352,21 +311,21 @@ pub def download_all progress:fn (i64, i64, i64) -> () -> (i64, Array[String])
   done = sync.AtomicUsize.new 0
   failed: Mutex[Array[String]] = Mutex.new []
   progress_c = progress
-  mut _stasks48: Array[Task[()]] = []
-  _mx50 = total.div_ceil 4
-  _mx51 = 1
-  for chunk in todo.chunks (if (_mx50 > _mx51) == true then _mx50 else _mx51)
+  mut stasks_val: Array[Task[()]] = []
+  max_val = total.div_ceil 4
+  max_val_2 = 1
+  for chunk in todo.chunks (if (max_val > max_val_2) == true then max_val else max_val_2)
     chunk_c = chunk
-    _sp56 = fn ()
+    task = fn ()
       for g in chunk_c
         if (guide_markdown g.key false).is_err
-          failed.with_lock (fn (_mg54) = _mg54.push g.title)
+          failed.with_lock (fn (guard) = guard.push g.title)
         n = (done.fetch_add 1 0) + 1
-        progress_c n total (failed.with_lock (fn (_mg55) = _mg55.length))
+        progress_c n total (failed.with_lock (fn (guard_2) = guard_2.length))
       ()
-    _stasks48.push (spawn _sp56)
-  for _sth57 in _stasks48
-    _ = _sth57.join
+    stasks_val.push (spawn task)
+  for sth_val in stasks_val
+    _ = sth_val.join
   mut failed_list = failed.get
   (total - failed_list.length, failed_list)
 
@@ -376,31 +335,17 @@ def demote md:String -> String
   mut out = String.with_capacity (md.length + 256)
   for line in _split_lines_keep md
     mut t = line.trim_start
-    _ifv58 = do
+    mut mark = do
       if t.starts_with "```"
         Some "```"
       elif t.starts_with "~~~"
         Some "~~~"
       else
         None
-    mut mark = _ifv58
-    _m59 = (fence, mark)
-    mut _mf60 = false
-    if not _mf60
-      if ((_m59.0.is_none) and (_m59.1.is_some))
-        mut m = (_m59.1.unwrap)
-        _mf60 = true
-        fence = Some m
-    if not _mf60
-      if ((_m59.0.is_some) and (_m59.1.is_some))
-        mut f = (_m59.0.unwrap)
-        mut m = (_m59.1.unwrap)
-        if (f == m)
-          _mf60 = true
-          fence = None
-    if not _mf60
-      _mf60 = true
-      ()
+    match (fence, mark)
+      (None, Some(mut m)) -> fence = Some m
+      (Some(mut f), Some(mut m)) if f == m -> fence = None
+      _ -> ()
     if (((fence.is_none and mark.is_none) and (line.starts_with "#")) and ((_ben_trim_start_matches line "#").starts_with " ")) and (((line.find " ") ?? 0) < 6)
       out += "#"
     out += line
@@ -427,16 +372,16 @@ def get_any urls:String -> Result[String, String]
   urls_list: Array[String] = (urls.split " | ").map (fn (u) = u.trim)
   if urls_list.length == 1
     return get urls_list[0]
-  _ch61 = make_chan[Result[String, String]] 0
-  tx = _ch61
-  rx = _ch61
+  chan = make_chan[Result[String, String]] 0
+  tx = chan
+  rx = chan
   for u in urls_list
     tx_c = tx
     u_c = u
-    _sp62 = fn ()
+    task = fn ()
       _ = tx_c.send (get u_c)
       ()
-    spawn _sp62
+    spawn task
   mut errs: Array[String] = []
   for _ in 0..urls_list.length
     if let Some(r) = rx.recv
@@ -457,42 +402,39 @@ def archive_url url:String -> String
 ## the archive's (the day it was saved).
 def get_or_archived urls:String -> Result[(String, Option[String]), String]
   first = ((urls.split " | ").next ?? urls).trim
-  _ch63 = make_chan[(bool, Result[(String, Option[String]), String])] 0
-  tx = _ch63
-  rx = _ch63
+  chan = make_chan[(bool, Result[(String, Option[String]), String])] 0
+  tx = chan
+  rx = chan
   urls_c = urls
   tx_c = tx
-  _sp64 = fn ()
+  task = fn ()
     _ = tx_c.send (false, (get_any urls_c).map (fn (t:String) = (t, None)))
     ()
-  spawn _sp64
+  spawn task
   mut archive_asked = false
   mut errs: Array[String] = []
   mut pending = 1
   while true
-    _ifv73 = do
+    mut got = do
       if (archive_asked and true)
-        _rcv69 = rx.recv
-        _tv70 = (if (_rcv69.is_some) == true then Ok (_rcv69.unwrap) else Err "closed").ok
-        _tv70
+        received = rx.recv
+        (if (received.is_some) == true then Ok (received.unwrap) else Err "closed").ok
       else
-        _rto71 = rx.recv_timeout (5 * 1000)
-        _tv72 = (if (_rto71.is_some) == true then Ok (_rto71.unwrap) else Err "timeout").ok
-        _tv72
-    mut got = _ifv73
-    mut _mf74 = false
-    if not _mf74
+        rto_val = rx.recv_timeout (5 * 1000)
+        (if (rto_val.is_some) == true then Ok (rto_val.unwrap) else Err "timeout").ok
+    mut matched = false
+    if not matched
       if ((got.is_some) and ((((got.unwrap)).1.is_ok)))
         mut r = (((got.unwrap)).1.unwrap)
-        _mf74 = true
+        matched = true
         return Ok r
-    if not _mf74
+    if not matched
       match got
-        Some(_vp75) ->
-          mut from_archive = _vp75.0
-          match _vp75.1
+        Some(inner) ->
+          mut from_archive = inner.0
+          match inner.1
             Err(e) ->
-              _mf74 = true
+              matched = true
               pending -= 1
               errs.push (if (from_archive) == true then "Internet Archive: $e" else e)
               if not archive_asked
@@ -500,29 +442,29 @@ def get_or_archived urls:String -> Result[(String, Option[String]), String]
                 pending += 1
                 tx_a = tx
                 first_a = first
-                _sp76 = fn ()
-                  _ = tx_a.send (true, (get_archived first_a).map (fn (_cp0) = (_cp0.0, Some _cp0.1)))
+                task_2 = fn ()
+                  _ = tx_a.send (true, (get_archived first_a).map (fn ((a, b)) = (a, Some b)))
                   ()
-                spawn _sp76
+                spawn task_2
               elif pending == 0
                 return Err (errs.join "; ")
             _ -> ()
         _ -> ()
-    if not _mf74
+    if not matched
       if (got.is_none)
         if (not archive_asked)
-          _mf74 = true
+          matched = true
           archive_asked = true
           pending += 1
           tx_b = tx
           first_b = first
-          _sp78 = fn ()
-            _ = tx_b.send (true, (get_archived first_b).map (fn (_cp0) = (_cp0.0, Some _cp0.1)))
+          task_3 = fn ()
+            _ = tx_b.send (true, (get_archived first_b).map (fn ((a, b)) = (a, Some b)))
             ()
-          spawn _sp78
-    if not _mf74
+          spawn task_3
+    if not matched
       if (got.is_none)
-        _mf74 = true
+        matched = true
         return Err (errs.join "; ")
   ()
 
@@ -541,20 +483,11 @@ def get_archived url:String -> Result[(String, String), String]
   mut _release = Release
   mut wait = 2
   while true
-    _m82 = get_archived_once url
-    mut _mf83 = false
-    if not _mf83
-      match _m82
-        Err(e) ->
-          if ((wait <= 8) and (((e.contains "refused") or (e.contains "429")) or (e.contains "503")))
-            _mf83 = true
-            sync.sleep_ms (wait * 1000)
-            wait *= 2
-        _ -> ()
-    if not _mf83
-      mut r = _m82
-      _mf83 = true
-      return r
+    match get_archived_once url
+      Err(e) if wait <= 8 and ((e.contains "refused") or (e.contains "429")) or (e.contains "503") ->
+        sync.sleep_ms (wait * 1000)
+        wait *= 2
+      mut r -> return r
   ()
 
 def get_archived_once url:String -> Result[(String, String), String]
@@ -585,11 +518,9 @@ pub def join base:String href:String -> String
     return href
   mut scheme_end = ((base.find "://").map (fn (i) = i + 3)) ?? 0
   mut origin_end = ((base[scheme_end:].find "/").map (fn (i) = i + scheme_end)) ?? base.length
-  _sp99 = href
-  _pfx100 = "//"
-  _ifl101 = if (_sp99.starts_with _pfx100) == true then Some _sp99[_pfx100.length:] else None
-  if (_ifl101.is_some)
-    mut rest = (_ifl101.unwrap)
+  text = href
+  prefix_str = "//"
+  if let Some(mut rest) = if (text.starts_with prefix_str) == true then Some text[prefix_str.length:] else None
     return "${base[:scheme_end]}$rest"
   if href.starts_with "/"
     return "${base[:origin_end]}$href"
@@ -598,21 +529,18 @@ pub def join base:String href:String -> String
     return "$page$href"
   if href.starts_with "?"
     return "$page$href"
-  _rfi102 = str_rfind page "/"
-  _mn103 = page.length
-  _mx104 = ((if _rfi102 >= 0 then Some _rfi102 else None).map (fn (i) = i + 1)) ?? page.length
-  _mx105 = if (origin_end < _mn103) == true then origin_end else _mn103
-  mut dir = page[:if (_mx104 > _mx105) == true then _mx104 else _mx105]
-  _mn106 = dir.length
-  mut parts: Array[String] = (dir[if (origin_end < _mn106) == true then origin_end else _mn106:].split "/").filter (fn (s) = not s.is_empty)
-  _mv108 = do
-    _m107 = href.find ["#", "?"]
-    match _m107
-      Some(i) ->
-        mut i = i
-        (href[:i], href[i:])
-      None -> (href, "")
-  mut (path, tail) = _mv108
+  found_idx = str_rfind page "/"
+  min_val = page.length
+  max_val = ((if found_idx >= 0 then Some found_idx else None).map (fn (i) = i + 1)) ?? page.length
+  max_val_2 = if (origin_end < min_val) == true then origin_end else min_val
+  mut dir = page[:if (max_val > max_val_2) == true then max_val else max_val_2]
+  min_val_2 = dir.length
+  mut parts: Array[String] = (dir[if (origin_end < min_val_2) == true then origin_end else min_val_2:].split "/").filter (fn (s) = not s.is_empty)
+  match_val = match href.find ["#", "?"]
+    Some(mut i) ->
+      (href[:i], href[i:])
+    None -> (href, "")
+  mut (path, tail) = match_val
   mut segs: Array[String] = path.split "/"
   for s in segs
     match s
@@ -627,8 +555,8 @@ pub def join base:String href:String -> String
         parts.push s
   mut trailing = if ((path.ends_with "/") and (not path.is_empty)) == true then "/" else ""
   mut joined = parts.join "/"
-  _fmt109 = if (joined.is_empty) == true then "" else trailing
-  "${base[:origin_end]}/$joined$_fmt109$tail".replace "//#" "/#"
+  formatted = if (joined.is_empty) == true then "" else trailing
+  "${base[:origin_end]}/$joined$formatted$tail".replace "//#" "/#"
 
 def strip_fragment u:String -> String
   (u.split "#").next ?? u
@@ -638,10 +566,7 @@ def strip_fragment u:String -> String
 pub def fetch_markdown g:Guide -> Result[String, String]
   mut urls: Array[String] = g.pages
   mut chapter_at: Dict[i64, String] = Dict {}
-  _ifl110 = g.index
-  if (_ifl110.is_some)
-    mut index = ((_ifl110.unwrap)).0
-    mut links = ((_ifl110.unwrap)).1
+  if let Some((mut index, mut links)) = g.index
     mut (html, _) = (get_or_archived index)?
     mut doc = scraper.Html.parse_document html
     mut both = if (g.chapters.is_empty) == true then links else "$links, ${g.chapters}"
@@ -655,118 +580,89 @@ pub def fetch_markdown g:Guide -> Result[String, String]
           break
         chapter = Some t
         continue
-      if let Some(_ifb111) = a.value.attr "href"
-        mut h = _ifb111
+      if let Some(mut h) = a.value.attr "href"
         mut u = strip_fragment (join index h)
-        _ca112 = do
+        arg_val = do
           mut u: String = u
           ((u.split "/").nth 2) ?? ""
-        _ca113 = do
+        arg_val_2 = do
           mut u: String = index
           ((u.split "/").nth 2) ?? ""
-        if ((_ca112 == _ca113) and (u != (strip_fragment index))) and (not (urls.contains u))
-          if let Some(_ifb114) = chapter.take
-            mut c = _ifb114
+        if ((arg_val == arg_val_2) and (u != (strip_fragment index))) and (not (urls.contains u))
+          if let Some(mut c) = chapter.take
             chapter_at.insert urls.length c
           urls.push u
   if urls.is_empty
     return Err "The guide has no pages."
-  _call115 = urls.enumerate.flat_map fn (_cp0)
-    mut i = _cp0.0
-    mut u = _cp0.1
+  mut page_ids: Array[(String, i64)] = urls.enumerate.flat_map fn ((mut i, mut u))
     (u.split " | ").map (fn (u) = (strip_fragment u.trim, i))
-  mut page_ids: Array[(String, i64)] = _call115
   mut out = ""
   mut home = ((((g.pages.first.or_else (fn () = (g.index.map (fn (i:(String, String)) = i.0)))) ?? "").split " | ").next ?? "").trim
-  _fmt116 = if (home.starts_with "https://raw.githubusercontent.com/") == true then "github.com" else (((home.split "/").nth 2) ?? home)
-  _fmt117 = ((home.replace "raw.githubusercontent.com" "github.com").replacen "/main/" "/blob/main/" 1).replacen "/master/" "/blob/master/" 1
-  out += "> **${g.title}**, from [$_fmt116]($_fmt117), converted to Markdown by Tessera on $today. License: [${g.license}](${g.license_url}).\n\n"
+  formatted = if (home.starts_with "https://raw.githubusercontent.com/") == true then "github.com" else (((home.split "/").nth 2) ?? home)
+  formatted_2 = ((home.replace "raw.githubusercontent.com" "github.com").replacen "/main/" "/blob/main/" 1).replacen "/master/" "/blob/master/" 1
+  out += "> **${g.title}**, from [$formatted]($formatted_2), converted to Markdown by Tessera on $today. License: [${g.license}](${g.license_url}).\n\n"
   key = g.key
   n = urls.length
   next = sync.AtomicUsize.new 0
   done = sync.AtomicUsize.new 0
   mut parts: Array[Option[Result[String, String]]] = (0..n).map (fn (_) = None)
-  _fmt118 = if (n == 1) == true then "" else "s"
-  set_progress key "Fetching $n page$_fmt118…"
+  formatted_3 = if (n == 1) == true then "" else "s"
+  set_progress key "Fetching $n page$formatted_3…"
   slots: Array[Mutex[Option[Result[String, String]]]] = (0..n).map (fn (_) = Mutex.new None)
   urls_c = urls
   page_ids_c = page_ids
-  mut _stasks126: Array[Task[()]] = []
-  _mn128 = 8
-  for _ in 0..(if (n < _mn128) == true then n else _mn128)
-    _sp139 = fn ()
+  mut stasks_val: Array[Task[()]] = []
+  min_val = 8
+  for _ in 0..(if (n < min_val) == true then n else min_val)
+    task = fn ()
       while true
         mut i = next.fetch_add 1 0
         if i >= n
           break
-        _call137 = (get_or_archived urls_c[i]).and_then fn (_cp0)
-          mut text = _cp0.0
-          mut snapshot = _cp0.1
+        mut r = (get_or_archived urls_c[i]).and_then fn ((mut text, mut snapshot))
           mut u = ((urls_c[i].split " | ").next ?? urls_c[i]).trim
-          _ifv135 = do
+          mut text = do
             if u.ends_with ".gmi"
               gemtext_to_markdown text
             elif u.ends_with ".rst"
               rst_to_markdown text
             else
               text
-          mut text = _ifv135
           mut md = if (is_markdown u) == true then (clean_markdown (expand_includes text u)) else ((html_to_markdown text g)?)
           mut md = relink md u page_ids_c
-          _mv136 = do
-            match snapshot
-              Some(date) ->
-                mut date = date
-                "> From the [Internet Archive's copy](${archive_url u}) of [$u]($u) (saved $date): the site didn't answer.\n\n$md"
-              None -> md
-          Ok _mv136
-        mut r = _call137
+          match_val = match snapshot
+            Some(mut date) ->
+              "> From the [Internet Archive's copy](${archive_url u}) of [$u]($u) (saved $date): the site didn't answer.\n\n$md"
+            None -> md
+          Ok match_val
         slots[i].set (Some r)
         mut k = (done.fetch_add 1 0) + 1
-        _fmt138 = if (n == 1) == true then "" else "s"
-        set_progress key "Fetched $k of $n page$_fmt138…"
+        formatted_4 = if (n == 1) == true then "" else "s"
+        set_progress key "Fetched $k of $n page$formatted_4…"
       ()
-    _stasks126.push (spawn _sp139)
-  for _sth140 in _stasks126
-    _ = _sth140.join
+    stasks_val.push (spawn task)
+  for sth_val in stasks_val
+    _ = sth_val.join
   parts = slots.map (fn (s) = s.get)
   mut got = 0
   mut failed = []
-  for _for142 in parts.enumerate
-    mut i = _for142.0
-    mut part = _for142.1
-    _m143 = part ?? (Err "not fetched")
-    mut _mf144 = false
-    if not _mf144
-      if (_m143.is_ok)
-        mut md = (_m143.unwrap)
-        _mf144 = true
+  for (mut i, mut part) in parts.enumerate
+    match part ?? (Err "not fetched")
+      Ok(mut md) ->
         if g.chapters.is_empty
           out += "<a id=\"page-$i\"></a>\n\n${md.trim}\n\n"
         else
-          if let Some(_ifb145) = chapter_at.get i
-            mut c = _ifb145
+          if let Some(mut c) = chapter_at.get i
             out += "# $c\n\n"
           out += "<a id=\"page-$i\"></a>\n\n${demote md.trim}\n\n"
         got += 1
-    if not _mf144
-      match _m143
-        Err(e) ->
-          if (i == 0)
-            _mf144 = true
-            return Err e
-        _ -> ()
-    if not _mf144
-      match _m143
-        Err(e) ->
-          _mf144 = true
-          failed.push e
-        _ -> ()
+      Err(e) if i == 0 -> return Err e
+      Err(e) -> failed.push e
   if got == 0
     return Err "Nothing could be fetched."
   if not failed.is_empty
-    _fmt146 = failed.join "; "
-    out += "\n\n> ${failed.length} page(s) couldn't be fetched: $_fmt146\n"
+    formatted_5 = failed.join "; "
+    out += "\n\n> ${failed.length} page(s) couldn't be fetched: $formatted_5\n"
   Ok out
 
 ## Code a Markdown page pulls in from its repository's files (Microsoft's
@@ -774,9 +670,9 @@ pub def fetch_markdown g:Guide -> Result[String, String]
 ## id="Region":::`), fetched and put in as code blocks.
 def expand_includes md:String page:String -> String
   mut RES: Option[Array[Regex]] = None
-  _let147 = (RES ?? [(Regex.new r"(?m)^[ \t>]*\[!code-([A-Za-z0-9#+-]+)\[[^\]]*\]\(([^)#\s]+)(?:#([^)\s]+))?\)\]\s*$").unwrap, (Regex.new r"(?m)^[ \t>]*:::code\s+([^\n]*?):::\s*$").unwrap])
-  mut bang = _let147[0]
-  mut colons = _let147[1]
+  unpacked = (RES ?? [(Regex.new r"(?m)^[ \t>]*\[!code-([A-Za-z0-9#+-]+)\[[^\]]*\]\(([^)#\s]+)(?:#([^)\s]+))?\)\]\s*$").unwrap, (Regex.new r"(?m)^[ \t>]*:::code\s+([^\n]*?):::\s*$").unwrap])
+  mut bang = unpacked[0]
+  mut colons = unpacked[1]
   mut md = liquid_data md page
   mut md = snippets md page
   if (not (md.contains "[!code-")) and (not (md.contains ":::code"))
@@ -785,68 +681,60 @@ def expand_includes md:String page:String -> String
   mut files: Dict[String, Option[String]] = Dict {}
   mut out = String.with_capacity md.length
   for line in _split_lines_keep md
-    _ifv162 = do
-      if let Some(_ifb154) = bang.captures line
-        mut c = _ifb154
+    branch_val = do
+      if let Some(mut c) = bang.captures line
         ("${c[1]}", "${c[2]}", ((c.get 3)) ?? "")
-      elif let Some(_ifb155) = colons.captures line
-        mut c = _ifb155
+      elif let Some(mut c) = colons.captures line
         mut a = c[1]
-        _ca156 = do
+        arg_val = do
           mut a: String = a
           mut name: String = "id"
           (Regex.new "\\b$name=\"([^\"]*)\"").ok.and_then fn (r)
             (r.captures a).map (fn (c) = "${c[1]}")
-        _call159 = _ca156.or_else fn ()
-          _ca157 = do
+        call_res = arg_val.or_else fn ()
+          arg_val_2 = do
             mut a: String = a
             mut name: String = "range"
             (Regex.new "\\b$name=\"([^\"]*)\"").ok.and_then fn (r)
               (r.captures a).map (fn (c) = "${c[1]}")
-          _ca157.map fn (r_in)
+          arg_val_2.map fn (r_in)
             mut r = r_in
-            _fmt158 = r.replace "-" "-L"
-            "L$_fmt158"
-        mut part = _call159 ?? ""
-        _ca160 = do
+            formatted = r.replace "-" "-L"
+            "L$formatted"
+        mut part = call_res ?? ""
+        arg_val_3 = do
           mut a: String = a
           mut name: String = "language"
           (Regex.new "\\b$name=\"([^\"]*)\"").ok.and_then fn (r)
             (r.captures a).map (fn (c) = "${c[1]}")
-        _ca161 = do
+        arg_val_4 = do
           mut a: String = a
           mut name: String = "source"
           (Regex.new "\\b$name=\"([^\"]*)\"").ok.and_then fn (r)
             (r.captures a).map (fn (c) = "${c[1]}")
-        (_ca160 ?? "", _ca161 ?? "", part)
+        (arg_val_3 ?? "", arg_val_4 ?? "", part)
       else
         out += line
         continue
         ()
-    mut (lang, path, part) = _ifv162
-    _ifv173 = do
+    mut (lang, path, part) = branch_val
+    branch_val_2 = do
       if path.is_empty
         None
       else
-        _ca172 = do
+        do
           mut path: String = path
-          _mv171 = do
-            _sp168 = path
-            _pfx169 = "~/"
-            _m170 = if (_sp168.starts_with _pfx169) == true then Some _sp168[_pfx169.length:] else None
-            match _m170
-              Some(p) ->
-                mut p = p
+          mut url = do
+            text_2 = path
+            prefix_str = "~/"
+            match if (text_2.starts_with prefix_str) == true then Some text_2[prefix_str.length:] else None
+              Some(mut p) ->
                 "$root$p"
               None -> join page path
-          mut url = _mv171
           (files.entry url).or_insert_with (fn () = (get url).ok)
-        _ca172
-    _le174 = _ifv173
-    if _le174.is_none
+    let Some(mut text) = branch_val_2 else
       out += line
       continue
-    mut text = (_le174.unwrap)
     mut code = include_part text part
     out += "\n```${lang.to_lower}\n${code.trim_end}\n```\n"
   out
@@ -859,18 +747,13 @@ def snippets md:String page:String -> String
     return md
   mut root: String = (((page.splitn 7 "/").take 6).join "/") + "/"
   mut re = (Regex.new "^\\s*--8<--\\s+\"([^\"]+)\"\\s*\$").unwrap
-  _call178 = (_split_lines_keep md).map fn (line)
-    _mv177 = do
-      _m175 = re.captures line.trim_end
-      match _m175
-        Some(c) ->
-          mut c = c
-          mut name = c[1]
-          _opt176 = (((["code-samples/", "snippets/", "docs/snippets/", ""].map (fn (d) = "$root$d$name")).chain [join page name]).find_map (fn (u) = (get u).ok)).map (fn (t) = "${t.trim_end}\n")
-          _opt176 ?? "$line"
-        None -> "$line"
-    _mv177
-  _call178.join ""
+  call_res = (_split_lines_keep md).map fn (line)
+    match re.captures line.trim_end
+      Some(mut c) ->
+        mut name = c[1]
+        ((((["code-samples/", "snippets/", "docs/snippets/", ""].map (fn (d) = "$root$d$name")).chain [join page name]).find_map (fn (u) = (get u).ok)).map (fn (t) = "${t.trim_end}\n")) ?? "$line"
+      None -> "$line"
+  call_res.join ""
 
 ## GitHub Docs' `{% data variables.FILE.KEY %}` (a name, from the
 ## repository's data/variables/FILE.yml) and `{% data reusables.A.B %}` (a
@@ -885,73 +768,58 @@ def liquid_data md:String page:String -> String
   for _ in 0..3
     if not (re.is_match out)
       break
-    _call193 = re.replace_all out fn (c:regex.Captures)
+    out = re.replace_all out fn (c:regex.Captures)
       mut path = c[2]
       if c[1] == "reusables"
-        _fmt179 = path.replace "." "/"
-        return ((get "${root}data/reusables/$_fmt179.md").map (fn (t:String) = t.trim)) ?? ""
-      _so180 = path
-      _dlm181 = "."
-      _soi182 = str_index_of _so180 _dlm181
-      _le183 = if _soi182 >= 0 then Some (_so180[0:_soi182], _so180[(_soi182 + _dlm181.length):]) else None
-      if _le183.is_none
+        formatted = path.replace "." "/"
+        return ((get "${root}data/reusables/$formatted.md").map (fn (t:String) = t.trim)) ?? ""
+      split_src = path
+      delim = "."
+      split_idx = str_index_of split_src delim
+      let Some((mut file, mut key)) = if split_idx >= 0 then Some (split_src[0:split_idx], split_src[(split_idx + delim.length):]) else None else
         return ""
-      mut file = ((_le183.unwrap)).0
-      mut key = ((_le183.unwrap)).1
-      _call192 = (vars.entry "$file").or_insert_with fn ()
-        _call190 = (get "${root}data/variables/$file.yml").map fn (y:String)
-          _call187 = ((str_lines y).filter (fn (l:String) = not (l.starts_with [" ", "#"]))).filter_map fn (l:String)
-            _so184 = l
-            _dlm185 = ":"
-            _soi186 = str_index_of _so184 _dlm185
-            if _soi186 >= 0 then Some (_so184[0:_soi186], _so184[(_soi186 + _dlm185.length):]) else None
-          _call189 = _call187.map fn (_cp0)
-            mut k = _cp0.0
-            mut v = _cp0.1
-            _ts188 = (_ben_trim_end_chars (_ben_trim_start_chars v.trim ["'", "\""]) ["'", "\""])
-            (k.trim, "$_ts188")
-          _call189
-        _call190 ?? ""
-      mut table = _call192
+      mut table = (vars.entry "$file").or_insert_with fn ()
+        call_res = (get "${root}data/variables/$file.yml").map fn (y:String)
+          call_res_2 = ((str_lines y).filter (fn (l:String) = not (l.starts_with [" ", "#"]))).filter_map fn (l:String)
+            split_src_2 = l
+            delim_2 = ":"
+            split_idx_2 = str_index_of split_src_2 delim_2
+            if split_idx_2 >= 0 then Some (split_src_2[0:split_idx_2], split_src_2[(split_idx_2 + delim_2.length):]) else None
+          call_res_2.map fn ((mut k, mut v))
+            ts_val = (_ben_trim_end_chars (_ben_trim_start_chars v.trim ["'", "\""]) ["'", "\""])
+            (k.trim, "$ts_val")
+        call_res ?? ""
       (table.get key) ?? ""
-    out = _call193
   out
 
 ## Lines `L5-L9`, or the region between `<Name>` and `</Name>` (in any
 ## comment), or the whole file.
 def include_part text:String part:String -> String
   mut lines: Array[String] = str_lines text
-  _sp194 = part
-  _pfx195 = "L"
-  _ifl196 = if (_sp194.starts_with _pfx195) == true then Some _sp194[_pfx195.length:] else None
-  if (_ifl196.is_some)
-    mut r = (_ifl196.unwrap)
-    _so197 = r
-    _dlm198 = "-L"
-    _soi199 = str_index_of _so197 _dlm198
-    _call203 = (if _soi199 >= 0 then Some (_so197[0:_soi199], _so197[(_soi199 + _dlm198.length):]) else None).or_else fn ()
-      _so200 = r
-      _dlm201 = "-"
-      _soi202 = str_index_of _so200 _dlm201
-      if _soi202 >= 0 then Some (_so200[0:_soi202], _so200[(_soi202 + _dlm201.length):]) else None
-    mut (a, b) = _call203 ?? (r, r)
-    _prs204 = a.parse[i64]
-    _prs205 = (_ben_trim_start_matches b "L").parse[i64]
-    _ifl206 = (if (_prs204.is_some) == true then Ok (_prs204.unwrap) else Err "parse error", if (_prs205.is_some) == true then Ok (_prs205.unwrap) else Err "parse error")
-    if ((_ifl206.0.is_ok) and (_ifl206.1.is_ok))
-      mut a = (_ifl206.0.unwrap)
-      mut b = (_ifl206.1.unwrap)
-      _mx207 = 1
-      _mn208 = lines.length
-      mut (a, b) = ((if (a > _mx207) == true then a else _mx207) - 1, if (b < _mn208) == true then b else _mn208)
+  text_2 = part
+  prefix_str = "L"
+  if let Some(mut r) = if (text_2.starts_with prefix_str) == true then Some text_2[prefix_str.length:] else None
+    split_src = r
+    delim = "-L"
+    split_idx = str_index_of split_src delim
+    call_res = (if split_idx >= 0 then Some (split_src[0:split_idx], split_src[(split_idx + delim.length):]) else None).or_else fn ()
+      split_src_2 = r
+      delim_2 = "-"
+      split_idx_2 = str_index_of split_src_2 delim_2
+      if split_idx_2 >= 0 then Some (split_src_2[0:split_idx_2], split_src_2[(split_idx_2 + delim_2.length):]) else None
+    mut (a, b) = call_res ?? (r, r)
+    parsed = a.parse[i64]
+    parsed_2 = (_ben_trim_start_matches b "L").parse[i64]
+    if let (Ok(mut a), Ok(mut b)) = (if (parsed.is_some) == true then Ok (parsed.unwrap) else Err "parse error", if (parsed_2.is_some) == true then Ok (parsed_2.unwrap) else Err "parse error")
+      max_val = 1
+      min_val = lines.length
+      mut (a, b) = ((if (a > max_val) == true then a else max_val) - 1, if (b < min_val) == true then b else min_val)
       if a < b
         return textwrap_dedent (lines[a:b].join "\n")
   if not part.is_empty
     mut (open, close) = ("<$part>", "</$part>")
-    if let Some(_ifb209) = lines.position (fn (l) = l.contains open)
-      mut s = _ifb209
-      if let Some(_ifb210) = lines[s + 1:].position (fn (l) = l.contains close)
-        mut e = _ifb210
+    if let Some(mut s) = lines.position (fn (l) = l.contains open)
+      if let Some(mut e) = lines[s + 1:].position (fn (l) = l.contains close)
         return textwrap_dedent (lines[s + 1:(s + 1) + e].join "\n")
   text
 
@@ -961,14 +829,12 @@ def include_part text:String part:String -> String
 ## links, roles and ``literals``; other directives (toctree, labels) left out.
 def rst_to_markdown t:String -> String
   mut lines: Array[String] = str_lines t
-  _tmp212 = fn (l:String)
+  helper = fn (l:String)
     mut l = l.trim_end
-    _le211 = (_ben_utf8_chars l).next
-    if _le211.is_none
+    let Some(mut c) = (_ben_utf8_chars l).next else
       return false
-    mut c = (_le211.unwrap)
     ((l.length >= 3) and ((_ben_utf8_chars l).all (fn (x:String) = x == c))) and ("=-~^\"'`#*+:._".contains c)
-  mut is_rule = _tmp212
+  mut is_rule = helper
   mut literal = (Regex.new r"``([^`]+)``").unwrap
   mut link = (Regex.new r"`([^`<]+?)\s*<([^>]+)>`__?").unwrap
   mut role = (Regex.new r":[a-z:+-]+:`([^`<]+?)(\s*<[^>]+>)?`").unwrap
@@ -977,173 +843,159 @@ def rst_to_markdown t:String -> String
   mut i = 0
   while i < lines.length
     mut l = lines[i]
-    _ifv224 = do
+    mut title = do
       if (((is_rule l) and ((i + 2) < lines.length)) and (not lines[i + 1].trim.is_empty)) and (is_rule lines[i + 2])
         Some (lines[i + 1].trim, "over${l.trim[:1]}", i + 3)
       else
-        mut _sc223 = (not l.trim.is_empty)
-        if _sc223
-          _ca222 = do
+        mut cond = (not l.trim.is_empty)
+        if cond
+          arg_val = do
             mut l: String = l
             l.length - l.trim_start.length
-          _sc223 = (_ca222 == 0)
-        if ((_sc223 and ((i + 1) < lines.length)) and (is_rule lines[i + 1])) and (lines[i + 1].trim.length >= (_ben_utf8_chars l.trim).length)
+          cond = (arg_val == 0)
+        if ((cond and ((i + 1) < lines.length)) and (is_rule lines[i + 1])) and (lines[i + 1].trim.length >= (_ben_utf8_chars l.trim).length)
           Some (l.trim, "${lines[i + 1].trim[:1]}", i + 2)
         else
           None
-    mut title = _ifv224
-    _ifl225 = title
-    if (_ifl225.is_some)
-      mut text = ((_ifl225.unwrap)).0
-      mut mark = ((_ifl225.unwrap)).1
-      mut next = ((_ifl225.unwrap)).2
+    if let Some((mut text, mut mark, mut next)) = title
       if not (marks.contains mark)
         marks.push mark
       mut level = ((marks.position (fn (m) = m == mark)) ?? 0) + 1
-      _mn226 = 6
-      _ca227 = do
+      min_val = 6
+      arg_val_2 = do
         mut l: String = text
         mut l = literal.replace_all l "`\$1`"
         mut l = link.replace_all l "[\$1](\$2)"
         role.replace_all l "`\$1`"
-      _fmt228 = "#".string.repeat (if (level < _mn226) == true then level else _mn226)
-      out += "$_fmt228 $_ca227\n\n"
+      formatted = "#".string.repeat (if (level < min_val) == true then level else min_val)
+      out += "$formatted $arg_val_2\n\n"
       i = next
       continue
     mut tl = l.trim_start
-    _sp229 = tl
-    _pfx230 = ".. "
-    _ifl231 = if (_sp229.starts_with _pfx230) == true then Some _sp229[_pfx230.length:] else None
-    if (_ifl231.is_some)
-      mut d = (_ifl231.unwrap)
-      _ca239 = do
+    text_2 = tl
+    prefix_str = ".. "
+    if let Some(mut d) = if (text_2.starts_with prefix_str) == true then Some text_2[prefix_str.length:] else None
+      arg_val_3 = do
         mut r_from: i64 = i + 1
         mut j = r_from
         while (j < lines.length) and lines[j].trim.is_empty
           j += 1
-        _ifv234 = do
+        mut start_indent = do
           if j < lines.length
-            _ca233 = do
+            do
               mut l: String = lines[j]
               l.length - l.trim_start.length
-            _ca233
           else
             0
-        mut start_indent = _ifv234
         mut got: Array[String] = []
         while true
-          mut _sc238 = (j < lines.length)
-          if _sc238
-            mut _sc237 = lines[j].trim.is_empty
-            if not _sc237
-              mut _sc236 = (start_indent > 0)
-              if _sc236
-                _ca235 = do
+          mut cond_2 = (j < lines.length)
+          if cond_2
+            mut cond_3 = lines[j].trim.is_empty
+            if not cond_3
+              mut cond_4 = (start_indent > 0)
+              if cond_4
+                arg_val_4 = do
                   mut l: String = lines[j]
                   l.length - l.trim_start.length
-                _sc236 = (_ca235 >= start_indent)
-              _sc237 = _sc236
-            _sc238 = _sc237
-          if not (_sc238)
+                cond_4 = (arg_val_4 >= start_indent)
+              cond_3 = cond_4
+            cond_2 = cond_3
+          if not (cond_2)
             break
           got.push ((lines[j].get start_indent..9223372036854775807) ?? "")
           j += 1
         while got.last.is_some_and (fn (l:String) = l.trim.is_empty)
           got.pop_opt
         (got, j)
-      mut (body, j) = _ca239
-      _sp240 = d
-      _pfx241 = "code-block::"
-      _sp242 = d
-      _pfx243 = "code::"
-      _sp244 = d
-      _pfx245 = "sourcecode::"
-      _ifl246 = ((if (_sp240.starts_with _pfx241) == true then Some _sp240[_pfx241.length:] else None).or_else (fn () = (if (_sp242.starts_with _pfx243) == true then Some _sp242[_pfx243.length:] else None))).or_else (fn () = (if (_sp244.starts_with _pfx245) == true then Some _sp244[_pfx245.length:] else None))
-      if (_ifl246.is_some)
-        mut lang = (_ifl246.unwrap)
+      mut (body, j) = arg_val_3
+      text_3 = d
+      prefix_str_2 = "code-block::"
+      text_4 = d
+      prefix_str_3 = "code::"
+      text_5 = d
+      prefix_str_4 = "sourcecode::"
+      if let Some(mut lang) = ((if (text_3.starts_with prefix_str_2) == true then Some text_3[prefix_str_2.length:] else None).or_else (fn () = (if (text_4.starts_with prefix_str_3) == true then Some text_4[prefix_str_3.length:] else None))).or_else (fn () = (if (text_5.starts_with prefix_str_4) == true then Some text_5[prefix_str_4.length:] else None))
         mut code: Array[String] = body.skip_while (fn (b) = b.trim_start.starts_with ":")
-        _fmt247 = _ben_trim_end_matches (_ben_trim_start_matches (code.join "\n") "\n") "\n"
-        out += "```${lang.trim}\n$_fmt247\n```\n\n"
-      elif let Some(_ifb248) = ["note::", "warning::", "tip::", "important::", "caution::", "hint::", "seealso::", "admonition::"].find (fn (k) = d.starts_with k)
-        mut kind = _ifb248
+        formatted_2 = _ben_trim_end_matches (_ben_trim_start_matches (code.join "\n") "\n") "\n"
+        out += "```${lang.trim}\n$formatted_2\n```\n\n"
+      elif let Some(mut kind) = ["note::", "warning::", "tip::", "important::", "caution::", "hint::", "seealso::", "admonition::"].find (fn (k) = d.starts_with k)
         mut first = d[kind.length:].trim
-        _fmt249 = _ben_trim_end_matches kind "::"
-        out += "> **$_fmt249**"
+        formatted_3 = _ben_trim_end_matches kind "::"
+        out += "> **$formatted_3**"
         if not first.is_empty
-          _ca250 = do
+          arg_val_5 = do
             mut l: String = first
             mut l = literal.replace_all l "`\$1`"
             mut l = link.replace_all l "[\$1](\$2)"
             role.replace_all l "`\$1`"
-          out += " $_ca250"
+          out += " $arg_val_5"
         out += "\n>\n"
         for b in body
-          _ca251 = do
+          arg_val_6 = do
             mut l: String = b
             mut l = literal.replace_all l "`\$1`"
             mut l = link.replace_all l "[\$1](\$2)"
             role.replace_all l "`\$1`"
-          out += "> $_ca251\n"
+          out += "> $arg_val_6\n"
         out += "\n"
       i = j
       continue
     if tl.ends_with "::"
       mut text = (_ben_trim_end_matches tl "::").trim_end
       if not text.is_empty
-        _ca252 = do
+        arg_val_7 = do
           mut l: String = text
           mut l = literal.replace_all l "`\$1`"
           mut l = link.replace_all l "[\$1](\$2)"
           role.replace_all l "`\$1`"
-        _fmt253 = if (text.ends_with ":") == true then "" else ":"
-        out += "$_ca252$_fmt253\n\n"
-      _ca261 = do
+        formatted_4 = if (text.ends_with ":") == true then "" else ":"
+        out += "$arg_val_7$formatted_4\n\n"
+      arg_val_8 = do
         mut r_from: i64 = i + 1
         mut j = r_from
         while (j < lines.length) and lines[j].trim.is_empty
           j += 1
-        _ifv256 = do
+        mut start_indent = do
           if j < lines.length
-            _ca255 = do
+            do
               mut l: String = lines[j]
               l.length - l.trim_start.length
-            _ca255
           else
             0
-        mut start_indent = _ifv256
         mut got: Array[String] = []
         while true
-          mut _sc260 = (j < lines.length)
-          if _sc260
-            mut _sc259 = lines[j].trim.is_empty
-            if not _sc259
-              mut _sc258 = (start_indent > 0)
-              if _sc258
-                _ca257 = do
+          mut cond_5 = (j < lines.length)
+          if cond_5
+            mut cond_6 = lines[j].trim.is_empty
+            if not cond_6
+              mut cond_7 = (start_indent > 0)
+              if cond_7
+                arg_val_9 = do
                   mut l: String = lines[j]
                   l.length - l.trim_start.length
-                _sc258 = (_ca257 >= start_indent)
-              _sc259 = _sc258
-            _sc260 = _sc259
-          if not (_sc260)
+                cond_7 = (arg_val_9 >= start_indent)
+              cond_6 = cond_7
+            cond_5 = cond_6
+          if not (cond_5)
             break
           got.push ((lines[j].get start_indent..9223372036854775807) ?? "")
           j += 1
         while got.last.is_some_and (fn (l:String) = l.trim.is_empty)
           got.pop_opt
         (got, j)
-      mut (body, j) = _ca261
+      mut (body, j) = arg_val_8
       if not body.is_empty
-        _fmt262 = body.join "\n"
-        out += "```\n$_fmt262\n```\n\n"
+        formatted_5 = body.join "\n"
+        out += "```\n$formatted_5\n```\n\n"
       i = j
       continue
-    _ca263 = do
+    arg_val_10 = do
       mut l: String = l
       mut l = literal.replace_all l "`\$1`"
       mut l = link.replace_all l "[\$1](\$2)"
       role.replace_all l "`\$1`"
-    out += _ca263
+    out += arg_val_10
     out += "\n"
     i += 1
   out
@@ -1164,22 +1016,20 @@ def gemtext_to_markdown t:String -> String
       out += l
       out += "\n"
     else
-      _sp264 = l
-      _pfx265 = "=>"
-      _ifl266 = if (_sp264.starts_with _pfx265) == true then Some _sp264[_pfx265.length:] else None
-      if (_ifl266.is_some)
-        mut rest = (_ifl266.unwrap)
+      text_2 = l
+      prefix_str = "=>"
+      if let Some(mut rest) = if (text_2.starts_with prefix_str) == true then Some text_2[prefix_str.length:] else None
         mut rest = rest.trim
-        _so267 = rest
-        mut _soi269: i64 = -1
+        split_src = rest
+        mut split_idx: i64 = -1
         mut _wsi: i64 = 0
-        while _wsi < _so267.length
-          _wsb = str_byte_at _so267 _wsi
+        while _wsi < split_src.length
+          _wsb = str_byte_at split_src _wsi
           if _wsb == 32 or _wsb == 9 or _wsb == 10 or _wsb == 13
-            _soi269 = _wsi
+            split_idx = _wsi
             break
           _wsi += 1
-        mut (url, text) = if _soi269 >= 0 then (_so267[0:_soi269], _so267[(_soi269 + 1):].trim) else (rest, rest)
+        mut (url, text) = if split_idx >= 0 then (split_src[0:split_idx], split_src[(split_idx + 1):].trim) else (rest, rest)
         out += "[$text]($url)\n\n"
       else
         out += l
@@ -1197,19 +1047,15 @@ def is_markdown u:String -> bool
 def clean_markdown text:String -> String
   mut text = text.replace "\r\n" "\n"
   mut title = None
-  _sp270 = text
-  _pfx271 = "---\n"
-  _ifl272 = if (_sp270.starts_with _pfx271) == true then Some _sp270[_pfx271.length:] else None
-  if (_ifl272.is_some)
-    mut rest = (_ifl272.unwrap)
-    if let Some(_ifb273) = rest.find "\n---"
-      mut r_end = _ifb273
+  text_2 = text
+  prefix_str = "---\n"
+  if let Some(mut rest) = if (text_2.starts_with prefix_str) == true then Some text_2[prefix_str.length:] else None
+    if let Some(mut r_end) = rest.find "\n---"
       for l in str_lines rest[:r_end]
-        _sp274 = l
-        _pfx275 = "title:"
-        _ifl276 = if (_sp274.starts_with _pfx275) == true then Some _sp274[_pfx275.length:] else None
-        if (_ifl276.is_some)
-          mut t_val = (_ifl276.unwrap).trim
+        text_3 = l
+        prefix_str_2 = "title:"
+        if let Some(entry) = if (text_3.starts_with prefix_str_2) == true then Some text_3[prefix_str_2.length:] else None
+          mut t_val = entry.trim
           t_val = _ben_trim_end_matches (_ben_trim_start_matches t_val "\"") "\""
           t_val = _ben_trim_end_matches (_ben_trim_start_matches t_val "'") "'"
           title = Some t_val
@@ -1218,44 +1064,43 @@ def clean_markdown text:String -> String
       while nli < after_fm.length and (str_byte_at after_fm nli) != 10
         nli += 1
       text = after_fm[nli:]
-  _ca278 = do
+  arg_val = do
     mut p: String = "\\{\\{\\s*(?:Glossary|domxref|jsxref|cssxref|HTMLElement|htmlelement|HTTPHeader|httpheader|CSSxRef|JSxRef|DOMxRef|glossary)\\(\\s*\"([^\"]*)\"(?:\\s*,\\s*\"([^\"]*)\")?[^}]*\\}\\}"
     (Regex.new p).unwrap
-  _call279 = _ca278.replace_all text fn (c:regex.Captures)
+  text = arg_val.replace_all text fn (c:regex.Captures)
     ((c.get 2).filter (fn (m) = not m.is_empty)) ?? (c.get 1).unwrap
-  text = _call279
-  _ca280 = do
+  arg_val_2 = do
     mut p: String = r"\{\{[^}]*\}\}"
     (Regex.new p).unwrap
-  text = _ca280.replace_all text ""
-  _ca281 = do
+  text = arg_val_2.replace_all text ""
+  arg_val_3 = do
     mut p: String = r"\{%[^%]*%\}"
     (Regex.new p).unwrap
-  text = _ca281.replace_all text ""
-  _ca282 = do
+  text = arg_val_3.replace_all text ""
+  arg_val_4 = do
     mut p: String = r"(?s)<!--.*?-->"
     (Regex.new p).unwrap
-  text = _ca282.replace_all text ""
-  _ca283 = do
+  text = arg_val_4.replace_all text ""
+  arg_val_5 = do
     mut p: String = r"(?m)^\{[^}\n]*\}\s*$"
     (Regex.new p).unwrap
-  text = _ca283.replace_all text ""
-  _ca284 = do
+  text = arg_val_5.replace_all text ""
+  arg_val_6 = do
     mut p: String = r"(?s)@Comment\s*\{.*?\n\}"
     (Regex.new p).unwrap
-  text = _ca284.replace_all text ""
-  _ca285 = do
+  text = arg_val_6.replace_all text ""
+  arg_val_7 = do
     mut p: String = r"(?m)^\s*@(?:Metadata|Options|TechnologyRoot|Image|Row|Column)\b.*$"
     (Regex.new p).unwrap
-  text = _ca285.replace_all text ""
-  _ca286 = do
+  text = arg_val_7.replace_all text ""
+  arg_val_8 = do
     mut p: String = r"<doc:([A-Za-z0-9_]+)(?:#[^>]*)?>"
     (Regex.new p).unwrap
-  text = _ca286.replace_all text "\$1"
-  _ca287 = do
+  text = arg_val_8.replace_all text "\$1"
+  arg_val_9 = do
     mut p: String = r"(?m)^>\s*\[!(\w+)\]\s*$"
     (Regex.new p).unwrap
-  text = _ca287.replace_all text "> **\$1**"
+  text = arg_val_9.replace_all text "> **\$1**"
   mut fenced = false
   mut fenced = false
   _call288_f = (_split_lines_keep text).filter fn (l:String)
@@ -1263,76 +1108,57 @@ def clean_markdown text:String -> String
     if (t.starts_with "```") or (t.starts_with "~~~")
       fenced = not fenced
     fenced or (not ((((t.starts_with "import ") and ((t.contains " from ") or (t.contains "'"))) or (t.starts_with "export const ")) or (t.starts_with "export default ")))
-  _call288 = _call288_f.join ""
-  text = _call288
-  _call289 = (str_lines text).any fn (l:String)
+  text = _call288_f.join ""
+  mut has_h1 = (str_lines text).any fn (l:String)
     if (l.trim_start.starts_with "```") or (l.trim_start.starts_with "~~~")
       fenced = not fenced
     (not fenced) and (l.starts_with "# ")
-  mut has_h1 = _call289
-  _mv293 = do
-    _ms290 = title
-    mut _mf291 = false
-    mut _mres292: Option[String] = None
-    if not _mf291
-      if (_ms290.is_some)
-        mut t = (_ms290.unwrap)
-        if (not has_h1)
-          _mf291 = true
-          _mres292 = Some ("# $t\n\n${text.trim_start}")
-    if not _mf291
-      _mf291 = true
-      _mres292 = Some (text)
-    _mres292.unwrap
-  _mv293
+  match title
+    Some(mut t) if not has_h1 -> "# $t\n\n${text.trim_start}"
+    _ -> text
 
 ## An HTML page's document part as Markdown.
 def html_to_markdown html:String g:Guide -> Result[String, String]
   mut doc = scraper.Html.parse_document html
   mut part = None
   for s in (((g.select.split ",").map (fn (_s) = _s.trim)).filter (fn (s) = not s.is_empty)).chain ["main", "body"]
-    if let Ok(_ifb294) = scraper.Selector.parse s
-      mut sel = _ifb294
-      if let Some(_ifb295) = (doc.select sel).next
-        mut e = _ifb295
+    if let Ok(mut sel) = scraper.Selector.parse s
+      if let Some(mut e) = (doc.select sel).next
         part = Some e
         break
   if g.all
-    if let Ok(_ifb296) = scraper.Selector.parse g.select
-      mut sel = _ifb296
+    if let Ok(mut sel) = scraper.Selector.parse g.select
       mut out = ""
       for e in doc.select sel
         out += (part_markdown e g)?
         out += "\n\n"
       if not out.trim.is_empty
         return Ok (titled out doc)
-  _le297 = part
-  if _le297.is_none
+  let Some(mut part) = part else
     return Ok ""
-  mut part = (_le297.unwrap)
   Ok (titled ((part_markdown part g)?) doc)
 
 def titled md:String doc:Html -> String
   if (str_lines md).any (fn (l:String) = l.starts_with "# ")
     md
   else
-    _ca299 = do
+    arg_val = do
       mut sel: String = "h1#firstHeading, h1.entry-title"
       (((scraper.Selector.parse sel).ok.and_then (fn (s) = (doc.select s).next)).map (fn (t) = (t.text.string.join "").trim)).filter (fn (t) = not t.is_empty)
-    _blk317 = do
-      _ca309 = do
+    block_val = do
+      arg_val_2 = do
         mut sel: String = "title"
         (((scraper.Selector.parse sel).ok.and_then (fn (s) = (doc.select s).next)).map (fn (t) = (t.text.string.join "").trim)).filter (fn (t) = not t.is_empty)
-      mut t = _ca309 ?? ""
-      mut _fold313 = t
+      mut t = arg_val_2 ?? ""
+      mut acc = t
       for sep in [" | ", " - ", " \u{2013} ", " \u{2014} "]
-        mut t = _fold313
-        _rso314 = t
-        _dlm315 = sep
-        _rsoi316 = str_rfind _rso314 _dlm315
-        _fold313 = ((if _rsoi316 >= 0 then Some (_rso314[0:_rsoi316], _rso314[(_rsoi316 + _dlm315.length):]) else None).map (fn (_cp0) = "${_cp0.0}")) ?? t
-      _fold313.trim
-    mut title = _ca299 ?? _blk317
+        mut t = acc
+        split_src = t
+        delim = sep
+        split_idx = str_rfind split_src delim
+        acc = ((if split_idx >= 0 then Some (split_src[0:split_idx], split_src[(split_idx + delim.length):]) else None).map (fn (pair) = "${pair.0}")) ?? t
+      acc.trim
+    mut title = arg_val ?? block_val
     if title.is_empty
       md
     else
@@ -1364,11 +1190,9 @@ impl Writer
       out += "<pre><code>$esc</code></pre>"
       return ()
     mut tags: Array[String] = [val.tag]
-    if let Some(ren) = self.renames.find (fn (_cp0) = _cp0.0.matches n)
+    if let Some(ren) = self.renames.find (fn (pair) = pair.0.matches n)
       tags = ren.1.split ">"
-    for _for327 in tags.enumerate
-      mut k = _for327.0
-      mut t = _for327.1
+    for (mut k, mut t) in tags.enumerate
       out += "<$t"
       if k == 0
         mut ai: i64 = 0
@@ -1376,8 +1200,8 @@ impl Writer
           name = val.attr_keys[ai]
           value = val.attr_vals[ai]
           if (tags[0] == val.tag) or (name == "id")
-            _fmt329 = (value.replace "&" "&amp;").replace "\"" "&quot;"
-            out += " $name=\"$_fmt329\""
+            formatted = (value.replace "&" "&amp;").replace "\"" "&quot;"
+            out += " $name=\"$formatted\""
           ai += 1
       out += ">"
     mut VOID: Array[String] = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"]
@@ -1490,25 +1314,22 @@ def _html_to_md html:String -> String
 
 ## One part of a page (its document) as Markdown.
 def part_markdown part:ElementRef g:Guide -> Result[String, String]
-  _fmt330 = if (g.drop.is_empty) == true then "" else ", "
-  mut drop = "script, style, noscript, button, template, a.headerlink, a.anchor, .headerlink, .anchorjs-link, .copybutton, .sr-only, .visually-hidden, nav[aria-label*='readcrumb'], .breadcrumb, .breadcrumbs, [class*='Breadcrumb'], [class*='breadcrumb'], [class*='lastUpdated'], [class*='last-updated'], .table-of-contents, nav.toc, .edit-page, .edit-this-page, img[src*='mascot']$_fmt330${g.drop}"
-  _ca332 = (((drop.split ",").map (fn (_s) = _s.trim)).filter (fn (s) = not s.is_empty)).filter_map (fn (s) = (scraper.Selector.parse s).ok)
-  _ca333 = (((g.code_sel.split ",").map (fn (_s) = _s.trim)).filter (fn (s) = not s.is_empty)).filter_map (fn (s) = (scraper.Selector.parse s).ok)
-  _call334 = g.renames.filter_map fn (_cp0)
-    mut sel = _cp0.0
-    mut to = _cp0.1
+  formatted = if (g.drop.is_empty) == true then "" else ", "
+  mut drop = "script, style, noscript, button, template, a.headerlink, a.anchor, .headerlink, .anchorjs-link, .copybutton, .sr-only, .visually-hidden, nav[aria-label*='readcrumb'], .breadcrumb, .breadcrumbs, [class*='Breadcrumb'], [class*='breadcrumb'], [class*='lastUpdated'], [class*='last-updated'], .table-of-contents, nav.toc, .edit-page, .edit-this-page, img[src*='mascot']$formatted${g.drop}"
+  arg_val = (((drop.split ",").map (fn (_s) = _s.trim)).filter (fn (s) = not s.is_empty)).filter_map (fn (s) = (scraper.Selector.parse s).ok)
+  arg_val_2 = (((g.code_sel.split ",").map (fn (_s) = _s.trim)).filter (fn (s) = not s.is_empty)).filter_map (fn (s) = (scraper.Selector.parse s).ok)
+  call_res = g.renames.filter_map fn ((mut sel, mut to))
     (scraper.Selector.parse sel).ok.map (fn (s) = (s, to))
-  mut w = Writer { drop: _ca332, code: _ca333, renames: _call334 }
+  mut w = Writer { drop: arg_val, code: arg_val_2, renames: call_res }
   mut inner = String.with_capacity (64 << 10)
   for cid in part.doc.nodes[part.node_id].children
     w.node (scraper.ElementRef { doc: part.doc, node_id: cid }) inner
   mut inner = keep_ids (code_in_pre inner)
   mut md = _html_to_md inner
-  _call336 = (Regex.new "\u{27e6}#([^\u{27e7}]*)\u{27e7}").unwrap.replace_all md fn (c_in:regex.Captures)
+  mut md = (Regex.new "\u{27e6}#([^\u{27e7}]*)\u{27e7}").unwrap.replace_all md fn (c_in:regex.Captures)
     mut c = c_in
-    _fmt335 = c[1].replace "\\" ""
-    "<a id=\"$_fmt335\"></a>"
-  mut md = _call336
+    formatted_2 = c[1].replace "\\" ""
+    "<a id=\"$formatted_2\"></a>"
   Ok (((md.replace " ¶" "").replace "¶" "").replace "\u{a0}" " ")
 
 def code_text n:scraper.ElementRef inout out:String brs:bool -> ()
@@ -1535,19 +1356,16 @@ def code_text n:scraper.ElementRef inout out:String brs:bool -> ()
 def keep_ids html:String -> String
   mut re = (Regex.new r"<(h[1-6]|section|div|dt|p|li|a)\b([^>]*)>").unwrap
   mut id_re = (Regex.new "\\s(?:id|name)\\s*=\\s*\"([^\"]+)\"").unwrap
-  _call341 = re.replace_all html fn (c:regex.Captures)
+  re.replace_all html fn (c:regex.Captures)
     mut whole = c[0]
-    _le340 = (id_re.captures c[2]).map (fn (m) = "${m[1]}")
-    if _le340.is_none
+    let Some(mut id) = (id_re.captures c[2]).map (fn (m) = "${m[1]}") else
       return "$whole"
-    mut id = (_le340.unwrap)
     mut id = id.replace ["\"", "<", ">", "&"] ""
     mut anchor = "\u${}#$id\u${}"
     if c[1] == "a"
       "$anchor$whole"
     else
       "$whole$anchor"
-  _call341
 
 ## Lines with their common indent taken off.
 def textwrap_dedent t:String -> String
@@ -1569,57 +1387,42 @@ def code_in_pre html:String -> String
   mut last_class = ""
   while let Some(i) = rest.find "<pre"
     mut before = rest[:i]
-    _mv347 = do
-      _rfi342 = str_rfind before "class=\""
-      _ms343 = if _rfi342 >= 0 then Some _rfi342 else None
-      mut _mf344 = false
-      mut _mres345: Option[String] = None
-      if not _mf344
-        if (_ms343.is_some)
-          mut k = (_ms343.unwrap)
-          if ((before.length - k) < 400)
-            _mf344 = true
-            mut c = before[k + 7:]
-            _ts346 = c[:(c.find "\"") ?? 0]
-            _mres345 = Some ("$_ts346")
-      if not _mf344
-        _mf344 = true
-        _mres345 = Some ("")
-      _mres345.unwrap
-    last_class = _mv347
+    last_class = do
+      found_idx = str_rfind before "class=\""
+      match if found_idx >= 0 then Some found_idx else None
+        Some(mut k) if (before.length - k) < 400 ->
+          mut c = before[k + 7:]
+          ts_val = c[:(c.find "\"") ?? 0]
+          "$ts_val"
+        _ -> ""
     out += before
-    _le348 = rest[i:].find ">"
-    if _le348.is_none
+    let Some(mut gt) = rest[i:].find ">" else
       break
-    mut gt = (_le348.unwrap)
     mut open = rest[i:(i + gt) + 1]
     mut after = rest[(i + gt) + 1:]
     if not ((open.starts_with "<pre>") or (open.starts_with "<pre "))
       out += open
       rest = after
       continue
-    _le349 = after.find "</pre>"
-    if _le349.is_none
+    let Some(mut r_end) = after.find "</pre>" else
       out += open
       rest = after
       continue
-    mut r_end = (_le349.unwrap)
     mut body = after[:r_end]
     mut first_code = body.trim_start.starts_with "<code"
-    _ifv352 = do
+    mut code_class = do
       if (first_code and true)
-        _call351 = ((body.trim_start.split ">").next.and_then (fn (t) = (t.split "class=\"").nth 1)).map fn (c)
-          _ts350 = c[:(c.find "\"") ?? 0]
-          "$_ts350"
-        _call351 ?? ""
+        call_res = ((body.trim_start.split ">").next.and_then (fn (t) = (t.split "class=\"").nth 1)).map fn (c)
+          ts_val_2 = c[:(c.find "\"") ?? 0]
+          "$ts_val_2"
+        call_res ?? ""
       else
         ""
-    mut code_class = _ifv352
     mut body = code_tags_re.replace_all body ""
-    _call354 = ((open.split "class=\"").nth 1).map fn (c)
-      _ts353 = c[:(c.find "\"") ?? 0]
-      "$_ts353"
-    mut r_class = _call354 ?? ""
+    call_res_2 = ((open.split "class=\"").nth 1).map fn (c)
+      ts_val_3 = c[:(c.find "\"") ?? 0]
+      "$ts_val_3"
+    mut r_class = call_res_2 ?? ""
     mut r_class = if ((code_class.starts_with "language-") or (code_class.starts_with "lang-")) == true then code_class else r_class
     mut lang = (((lang_re.captures r_class).or_else (fn () = lang_re.captures last_class)).map (fn (c) = "${c[1]}")) ?? ""
     out += "<pre>"
@@ -1638,59 +1441,34 @@ def code_in_pre html:String -> String
 ## (`#page-N`, or the heading they name).
 def relink md:String page:String pages:Array[(String, i64)] -> String
   mut re = (Regex.new "\\]\\(\\s*<?([^)\\s>]*)>?(\\s+\"[^\"]*\")?\\)").unwrap
-  _call370 = re.replace_all md fn (c:regex.Captures)
+  re.replace_all md fn (c:regex.Captures)
     mut href = c[1]
     mut title = ((c.get 2)) ?? ""
     if href.is_empty
       return "${c[0]}"
     if href.starts_with "#"
       return "]($href$title)"
-    _ifv357 = do
+    mut full = do
       if ((href.starts_with "/") and (not (href.starts_with "//"))) and (page.starts_with "https://raw.githubusercontent.com/")
-        _fmt356 = ((page.splitn 7 "/").take 6).join "/"
-        "$_fmt356$href"
+        formatted = ((page.splitn 7 "/").take 6).join "/"
+        "$formatted$href"
       else
         join page href
-    mut full = _ifv357
-    _mv364 = do
-      _so358 = full
-      _dlm359 = "#"
-      _soi360 = str_index_of _so358 _dlm359
-      _ms361 = if _soi360 >= 0 then Some (_so358[0:_soi360], _so358[(_soi360 + _dlm359.length):]) else None
-      mut _mf362 = false
-      mut _mres363: Option[(String, Option[String])] = None
-      if not _mf362
-        if (_ms361.is_some)
-          mut b = ((_ms361.unwrap)).0
-          mut f = ((_ms361.unwrap)).1
-          _mf362 = true
-          _mres363 = Some (("$b", Some "$f"))
-      if not _mf362
-        if (_ms361.is_none)
-          _mf362 = true
-          _mres363 = Some ((full, None))
-      _mres363.unwrap
-    mut (base, frag) = _mv364
-    _ifl365 = pages.find (fn (_cp0) = (_cp0.0 == base) or ((_ben_trim_end_matches _cp0.0 "/") == (_ben_trim_end_matches base "/")))
-    if (_ifl365.is_some)
-      mut n = ((_ifl365.unwrap)).1
-      _mv369 = do
-        _ms366 = frag
-        mut _mf367 = false
-        mut _mres368: Option[String] = None
-        if not _mf367
-          if (_ms366.is_some)
-            mut f = (_ms366.unwrap)
-            if (not f.is_empty)
-              _mf367 = true
-              _mres368 = Some ("](#$f$title)")
-        if not _mf367
-          _mf367 = true
-          _mres368 = Some ("](#page-$n$title)")
-        _mres368.unwrap
-      return _mv369
+    match_val = do
+      split_src = full
+      delim = "#"
+      split_idx = str_index_of split_src delim
+      match if split_idx >= 0 then Some (split_src[0:split_idx], split_src[(split_idx + delim.length):]) else None
+        Some((mut b, mut f)) -> ("$b", Some "$f")
+        None -> (full, None)
+        _ -> panic "non-exhaustive match"
+    mut (base, frag) = match_val
+    if let Some(entry) = pages.find (fn (pair) = (pair.0 == base) or ((_ben_trim_end_matches pair.0 "/") == (_ben_trim_end_matches base "/")))
+      mut n = entry.1
+      return match frag
+        Some(mut f) if not f.is_empty -> "](#$f$title)"
+        _ -> "](#page-$n$title)"
     "]($full$title)"
-  _call370
 
 ## Every guide fetched and converted, into $TESSERA_GUIDES_OUT (a
 ## check of the sources: `cargo test fetch_all -- --ignored`).

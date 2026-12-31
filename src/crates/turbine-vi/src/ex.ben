@@ -158,11 +158,11 @@ def js_word c:String -> bool
 def class_has k:String c:String -> bool
   match k
     "d" ->
-      _asc0 = c
-      ((if (_asc0.is_empty) == true then -1 else (str_byte_at _asc0 0)) >= 48) and ((if (_asc0.is_empty) == true then -1 else (str_byte_at _asc0 0)) <= 57)
+      ch = c
+      ((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) >= 48) and ((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) <= 57)
     "D" ->
-      _asc1 = c
-      not (((if (_asc1.is_empty) == true then -1 else (str_byte_at _asc1 0)) >= 48) and ((if (_asc1.is_empty) == true then -1 else (str_byte_at _asc1 0)) <= 57))
+      ch_2 = c
+      not (((if (ch_2.is_empty) == true then -1 else (str_byte_at ch_2 0)) >= 48) and ((if (ch_2.is_empty) == true then -1 else (str_byte_at ch_2 0)) <= 57))
     "w" ->
       js_word c
     "W" ->
@@ -211,7 +211,7 @@ impl Parser
     if (s.get at) != (Some "{")
       return None
     mut i = at + 1
-    _ca5 = do
+    arg_val = do
       mut i: i64 = i
       mut st = i
       mut n: i64 = 0
@@ -219,13 +219,13 @@ impl Parser
         n = (n * 10) + d
         i += 1
       if (i > st) == true then Some (n, i) else None
-    _r5 = _ca5?
-    mut a = _r5.0
-    i = _r5.1
+    r_val = arg_val?
+    mut a = r_val.0
+    i = r_val.1
     mut b = a
     if (s.get i) == (Some ",")
       i += 1
-      _ca7 = do
+      arg_val_2 = do
         mut i: i64 = i
         mut st = i
         mut n: i64 = 0
@@ -233,9 +233,9 @@ impl Parser
           n = (n * 10) + d
           i += 1
         if (i > st) == true then Some (n, i) else None
-      if let Some(_r7) = _ca7
-        b = _r7.0
-        i = _r7.1
+      if let Some(r_val_2) = arg_val_2
+        b = r_val_2.0
+        i = r_val_2.1
       else
         b = 9223372036854775807
     if (s.get i) != (Some "}")
@@ -243,68 +243,36 @@ impl Parser
     Some (a, b, i + 1)
 
   def quant inout self a:Node -> Result[Node, String]
-    _mv15 = do
-      _ms8 = self.peek
-      mut _mf9 = false
-      mut _mres10: Option[(i64, i64)] = None
-      if not _mf9
-        if ((_ms8.is_some) and ((_ms8.unwrap) == "*"))
-          _mf9 = true
-          _mres10 = Some ((0, 9223372036854775807))
-      if not _mf9
-        if ((_ms8.is_some) and ((_ms8.unwrap) == "+"))
-          _mf9 = true
-          _mres10 = Some ((1, 9223372036854775807))
-      if not _mf9
-        if ((_ms8.is_some) and ((_ms8.unwrap) == "?"))
-          _mf9 = true
-          _mres10 = Some ((0, 1))
-      if not _mf9
-        if ((_ms8.is_some) and ((_ms8.unwrap) == "{"))
-          _mf9 = true
-          _mv14 = do
-            _ms11 = self.brace self.i
-            mut _mf12 = false
-            mut _mres13 = None
-            if not _mf12
-              if (_ms11.is_some)
-                mut x = ((_ms11.unwrap)).0
-                mut y = ((_ms11.unwrap)).1
-                mut j = ((_ms11.unwrap)).2
-                _mf12 = true
-                self.i = j - 1
-                _mres13 = Some ((x, y))
-            if not _mf12
-              if (_ms11.is_none)
-                _mf12 = true
-                return Ok a
-            _mres13.unwrap
-          _mres10 = Some (_mv14)
-      if not _mf9
-        _mf9 = true
-        return Ok a
-      _mres10.unwrap
-    mut (min, max) = _mv15
+    match_val = match self.peek
+      Some("*") -> (0, 9223372036854775807)
+      Some("+") -> (1, 9223372036854775807)
+      Some("?") -> (0, 1)
+      Some("{") ->
+        match self.brace self.i
+          Some((mut x, mut y, mut j)) ->
+            self.i = j - 1
+            (x, y)
+          None -> return Ok a
+          _ -> panic "non-exhaustive match"
+      _ -> return Ok a
+    mut (min, max) = match_val
     self.i += 1
     if max < min
       return Err "numbers out of order in {} quantifier"
-    _ifv16 = do
+    mut greedy = do
       if self.peek == (Some "?")
         self.i += 1
         false
       else
         true
-    mut greedy = _ifv16
-    _ms17 = self.peek
-    if ((_ms17.is_some) and (((_ms17.unwrap) == "*") or ((_ms17.unwrap) == "+") or ((_ms17.unwrap) == "?"))) or (self.brace self.i).is_some
+    scrutinee = self.peek
+    if ((scrutinee.is_some) and (((scrutinee.unwrap) == "*") or ((scrutinee.unwrap) == "+") or ((scrutinee.unwrap) == "?"))) or (self.brace self.i).is_some
       return Err "Nothing to repeat"
     Ok (Node.Rep a min max greedy)
 
   def esc inout self -> Result[Esc, String]
-    _le18 = self.peek
-    if _le18.is_none
+    let Some(mut d) = self.peek else
       return Err "\\ at end of pattern"
-    mut d = (_le18.unwrap)
     self.i += 1
     mut hex = fn (inout p:Parser, n:i64) -> Option[String]
       if (p.i + n) > p.s.length
@@ -313,125 +281,33 @@ impl Parser
       mut v = (_ben_from_str_radix_u32 s (16 as i64)).ok?
       p.i += n
       _ben_from_u32 (v as i64)
-    _mv23 = do
-      _ms20 = d
-      mut _mf21 = false
-      mut _mres22: Option[Esc] = None
-      if not _mf21
-        if (_ms20 == "d")
-          _mf21 = true
-          _mres22 = Some (Esc.Class d)
-      if not _mf21
-        if (_ms20 == "D")
-          _mf21 = true
-          _mres22 = Some (Esc.Class d)
-      if not _mf21
-        if (_ms20 == "w")
-          _mf21 = true
-          _mres22 = Some (Esc.Class d)
-      if not _mf21
-        if (_ms20 == "W")
-          _mf21 = true
-          _mres22 = Some (Esc.Class d)
-      if not _mf21
-        if (_ms20 == "s")
-          _mf21 = true
-          _mres22 = Some (Esc.Class d)
-      if not _mf21
-        if (_ms20 == "S")
-          _mf21 = true
-          _mres22 = Some (Esc.Class d)
-      if not _mf21
-        if (_ms20 == "b")
-          _mf21 = true
-          _mres22 = Some (Esc.WordB true)
-      if not _mf21
-        if (_ms20 == "B")
-          _mf21 = true
-          _mres22 = Some (Esc.WordB false)
-      if not _mf21
-        if (_ms20 == "n")
-          _mf21 = true
-          _mres22 = Some (Esc.Ch "\n")
-      if not _mf21
-        if (_ms20 == "t")
-          _mf21 = true
-          _mres22 = Some (Esc.Ch "\t")
-      if not _mf21
-        if (_ms20 == "r")
-          _mf21 = true
-          _mres22 = Some (Esc.Ch "\r")
-      if not _mf21
-        if (_ms20 == "f")
-          _mf21 = true
-          _mres22 = Some (Esc.Ch "\x0c")
-      if not _mf21
-        if (_ms20 == "v")
-          _mf21 = true
-          _mres22 = Some (Esc.Ch "\x0b")
-      if not _mf21
-        if (_ms20 == "0")
-          _mf21 = true
-          _mres22 = Some (Esc.Ch "\0")
-      if not _mf21
-        if ((_ms20 >= "1") and (_ms20 <= "9"))
-          _mf21 = true
-          _mres22 = Some (Esc.Back ((str_byte_at d 0) - 48))
-      if not _mf21
-        if (_ms20 == "x")
-          _mf21 = true
-          _mres22 = Some (((hex self 2).map Esc.Ch) ?? (Esc.Ch "x"))
-      if not _mf21
-        if (_ms20 == "u")
-          _mf21 = true
-          _mres22 = Some (((hex self 4).map Esc.Ch) ?? (Esc.Ch "u"))
-      if not _mf21
-        _mf21 = true
-        _mres22 = Some (Esc.Ch d)
-      _mres22.unwrap
-    Ok _mv23
+    match_val = match d
+      "d" | "D" | "w" | "W" | "s" | "S" -> Esc.Class d
+      "b" -> Esc.WordB true
+      "B" -> Esc.WordB false
+      "n" -> Esc.Ch "\n"
+      "t" -> Esc.Ch "\t"
+      "r" -> Esc.Ch "\r"
+      "f" -> Esc.Ch "\x0c"
+      "v" -> Esc.Ch "\x0b"
+      "0" -> Esc.Ch "\0"
+      "1"..="9" -> Esc.Back ((str_byte_at d 0) - 48)
+      "x" -> ((hex self 2).map Esc.Ch) ?? (Esc.Ch "x")
+      "u" -> ((hex self 4).map Esc.Ch) ?? (Esc.Ch "u")
+      _ -> Esc.Ch d
+    Ok match_val
 
   def set_item inout self c:String -> Result[SetItem, String]
     if c != "\\"
       return Ok (SetItem.Ch c)
-    _mv29 = do
-      _ms24 = self.esc?
-      mut _mf25 = false
-      mut _mres26: Option[SetItem] = None
-      if not _mf25
-        match _ms24
-          Esc.Ch(x) ->
-            _mf25 = true
-            _mres26 = Some (SetItem.Ch x)
-          _ -> ()
-      if not _mf25
-        match _ms24
-          Esc.Class(k) ->
-            _mf25 = true
-            _mres26 = Some (SetItem.Class k)
-          _ -> ()
-      if not _mf25
-        match _ms24
-          Esc.WordB(_vp27) ->
-            if (_vp27 == true)
-              _mf25 = true
-              _mres26 = Some (SetItem.Ch "\x08")
-          _ -> ()
-      if not _mf25
-        match _ms24
-          Esc.WordB(_vp28) ->
-            if (_vp28 == false)
-              _mf25 = true
-              _mres26 = Some (SetItem.Ch "B")
-          _ -> ()
-      if not _mf25
-        match _ms24
-          Esc.Back(n) ->
-            _mf25 = true
-            _mres26 = Some (SetItem.Ch ((_ben_from_u32 n) ?? "\0"))
-          _ -> ()
-      _mres26.unwrap
-    Ok _mv29
+    match_val = match self.esc?
+      Esc.Ch(x) -> SetItem.Ch x
+      Esc.Class(k) -> SetItem.Class k
+      Esc.WordB(true) -> SetItem.Ch "\x08"
+      Esc.WordB(false) -> SetItem.Ch "B"
+      Esc.Back(n) -> SetItem.Ch ((_ben_from_u32 n) ?? "\0")
+      _ -> panic "non-exhaustive match"
+    Ok match_val
 
   def set inout self -> Result[Node, String]
     mut neg = self.peek == (Some "^")
@@ -439,10 +315,8 @@ impl Parser
       self.i += 1
     mut items = []
     while true
-      _le30 = self.peek
-      if _le30.is_none
+      let Some(mut c) = self.peek else
         return Err "Unterminated character class"
-      mut c = (_le30.unwrap)
       self.i += 1
       if c == "]"
         break
@@ -452,24 +326,15 @@ impl Parser
         mut c2 = self.s[self.i]
         self.i += 1
         mut hi = (self.set_item c2)?
-        _m31 = (lo, hi)
-        mut _mf32 = false
-        if not _mf32
-          match _m31.0
-            SetItem.Ch(a) ->
-              match _m31.1
-                SetItem.Ch(b) ->
-                  _mf32 = true
-                  if b < a
-                    return Err "Range out of order in character class"
-                  items.push (SetItem.Range a b)
-                _ -> ()
-            _ -> ()
-        if not _mf32
-          _mf32 = true
-          items.push lo
-          items.push (SetItem.Ch "-")
-          items.push hi
+        match (lo, hi)
+          (SetItem.Ch(a), SetItem.Ch(b)) ->
+            if b < a
+              return Err "Range out of order in character class"
+            items.push (SetItem.Range a b)
+          _ ->
+            items.push lo
+            items.push (SetItem.Ch "-")
+            items.push hi
         continue
       items.push lo
     Ok (Node.Set neg items)
@@ -477,84 +342,38 @@ impl Parser
   def atom inout self -> Result[Node, String]
     mut c = self.s[self.i]
     self.i += 1
-    _mv39 = do
-      _ms33 = c
-      mut _mf34 = false
-      mut _mres35: Option[Node] = None
-      if not _mf34
-        if (_ms33 == "(")
-          _mf34 = true
-          _ifv36 = do
-            if (self.peek == (Some "?")) and ((self.s.get (self.i + 1)) == (Some ":"))
-              self.i += 2
-              None
-            else
-              self.groups += 1
-              Some self.groups
-          mut cap = _ifv36
-          mut alts = self.alt?
-          if self.peek != (Some ")")
-            return Err "Unterminated group"
-          self.i += 1
-          _mres35 = Some (Node.Group cap alts)
-      if not _mf34
-        if (_ms33 == ".")
-          _mf34 = true
-          _mres35 = Some (Node.Any)
-      if not _mf34
-        if (_ms33 == "^")
-          _mf34 = true
-          _mres35 = Some (Node.Bol)
-      if not _mf34
-        if (_ms33 == "\$")
-          _mf34 = true
-          _mres35 = Some (Node.Eol)
-      if not _mf34
-        if (_ms33 == "[")
-          _mf34 = true
-          _mres35 = Some (self.set?)
-      if not _mf34
-        if (_ms33 == "\\")
-          _mf34 = true
-          _mv38 = do
-            _m37 = self.esc?
-            match _m37
-              Esc.Ch(x) ->
-                mut x = x
-                Node.Lit x
-              Esc.Class(k) ->
-                mut k = k
-                Node.Set false [SetItem.Class k]
-              Esc.WordB(b) ->
-                mut b = b
-                Node.WordB b
-              Esc.Back(n) ->
-                mut n = n
-                Node.Back n
-          _mres35 = Some (_mv38)
-      if not _mf34
-        if (_ms33 == "*")
-          _mf34 = true
-          return Err "Nothing to repeat"
-      if not _mf34
-        if (_ms33 == "+")
-          _mf34 = true
-          return Err "Nothing to repeat"
-      if not _mf34
-        if (_ms33 == "?")
-          _mf34 = true
-          return Err "Nothing to repeat"
-      if not _mf34
-        if (_ms33 == "{")
-          if ((self.brace (self.i - 1)).is_some)
-            _mf34 = true
-            return Err "Nothing to repeat"
-      if not _mf34
-        mut c = _ms33
-        _mf34 = true
-        _mres35 = Some (Node.Lit c)
-      _mres35.unwrap
-    Ok _mv39
+    match_val = match c
+      "(" ->
+        mut cap = do
+          if (self.peek == (Some "?")) and ((self.s.get (self.i + 1)) == (Some ":"))
+            self.i += 2
+            None
+          else
+            self.groups += 1
+            Some self.groups
+        mut alts = self.alt?
+        if self.peek != (Some ")")
+          return Err "Unterminated group"
+        self.i += 1
+        Node.Group cap alts
+      "." -> Node.Any
+      "^" -> Node.Bol
+      "\$" -> Node.Eol
+      "[" -> self.set?
+      "\\" ->
+        match self.esc?
+          Esc.Ch(mut x) ->
+            Node.Lit x
+          Esc.Class(mut k) ->
+            Node.Set false [SetItem.Class k]
+          Esc.WordB(mut b) ->
+            Node.WordB b
+          Esc.Back(mut n) ->
+            Node.Back n
+      "*" | "+" | "?" -> return Err "Nothing to repeat"
+      "{" if (self.brace (self.i - 1)).is_some -> return Err "Nothing to repeat"
+      mut c -> Node.Lit c
+    Ok match_val
 
 
 struct M
@@ -573,58 +392,43 @@ impl M
     (a == b) or (self.icase and ((fold a) == (fold b)))
 
   def in_set self items:Array[SetItem] x:String -> bool
-    _ca41 = do
+    mut cond = do
       mut x: String = x
       items.any fn (it:SetItem)
         match it
-          SetItem.Ch(c) ->
-            mut c = c
+          SetItem.Ch(mut c) ->
             c == x
-          SetItem.Range(a, b) ->
-            mut a = a
-            mut b = b
+          SetItem.Range(mut a, mut b) ->
             (a <= x) and (x <= b)
-          SetItem.Class(k) ->
-            mut k = k
+          SetItem.Class(mut k) ->
             class_has k x
-    mut _sc46 = _ca41
-    if not _sc46
-      mut _sc45 = self.icase
-      if _sc45
-        _ca42 = do
+    if not cond
+      mut cond_2 = self.icase
+      if cond_2
+        mut cond_3 = do
           mut x: String = fold x
           items.any fn (it:SetItem)
             match it
-              SetItem.Ch(c) ->
-                mut c = c
+              SetItem.Ch(mut c) ->
                 c == x
-              SetItem.Range(a, b) ->
-                mut a = a
-                mut b = b
+              SetItem.Range(mut a, mut b) ->
                 (a <= x) and (x <= b)
-              SetItem.Class(k) ->
-                mut k = k
+              SetItem.Class(mut k) ->
                 class_has k x
-        mut _sc44 = _ca42
-        if not _sc44
-          _ca43 = do
+        if not cond_3
+          cond_3 = do
             mut x: String = upper x
             items.any fn (it:SetItem)
               match it
-                SetItem.Ch(c) ->
-                  mut c = c
+                SetItem.Ch(mut c) ->
                   c == x
-                SetItem.Range(a, b) ->
-                  mut a = a
-                  mut b = b
+                SetItem.Range(mut a, mut b) ->
                   (a <= x) and (x <= b)
-                SetItem.Class(k) ->
-                  mut k = k
+                SetItem.Class(mut k) ->
                   class_has k x
-          _sc44 = _ca43
-        _sc45 = _sc44
-      _sc46 = _sc45
-    _sc46
+        cond_2 = cond_3
+      cond = cond_2
+    cond
 
   def seq inout self ns:Array[Node] i:i64 inout k:fn (inout M, i64) -> bool -> bool
     if ns.is_empty
@@ -635,109 +439,51 @@ impl M
 
   def node inout self n:Node i:i64 inout k:fn (inout M, i64) -> bool -> bool
     match n
-      Node.Lit(c) ->
-        mut c = c
-        _mv54 = do
-          _ms51 = self.at i
-          mut _mf52 = false
-          mut _mres53: Option[bool] = None
-          if not _mf52
-            if (_ms51.is_some)
-              mut x = (_ms51.unwrap)
-              if (self.eq x c)
-                _mf52 = true
-                _mres53 = Some (k self (i + x.length))
-          if not _mf52
-            _mf52 = true
-            _mres53 = Some (false)
-          _mres53.unwrap
-        _mv54
+      Node.Lit(mut c) ->
+        match self.at i
+          Some(mut x) if self.eq x c -> k self (i + x.length)
+          _ -> false
       Node.Any ->
-        _mv58 = do
-          _ms55 = self.at i
-          mut _mf56 = false
-          mut _mres57: Option[bool] = None
-          if not _mf56
-            if (_ms55.is_some)
-              mut x = (_ms55.unwrap)
-              if (not ((x == "\n") or (x == "\r") or (x == "\u{2028}") or (x == "\u{2029}")))
-                _mf56 = true
-                _mres57 = Some (k self (i + x.length))
-          if not _mf56
-            _mf56 = true
-            _mres57 = Some (false)
-          _mres57.unwrap
-        _mv58
-      Node.Set(neg, items) ->
-        mut neg = neg
-        mut items = items
-        _mv62 = do
-          _ms59 = self.at i
-          mut _mf60 = false
-          mut _mres61: Option[bool] = None
-          if not _mf60
-            if (_ms59.is_some)
-              mut x = (_ms59.unwrap)
-              if ((self.in_set items x) != neg)
-                _mf60 = true
-                _mres61 = Some (k self (i + x.length))
-          if not _mf60
-            _mf60 = true
-            _mres61 = Some (false)
-          _mres61.unwrap
-        _mv62
+        match self.at i
+          Some(mut x) if not ((x == "\n") or (x == "\r") or (x == "\u{2028}") or (x == "\u{2029}")) -> k self (i + x.length)
+          _ -> false
+      Node.Set(mut neg, mut items) ->
+        match self.at i
+          Some(mut x) if (self.in_set items x) != neg -> k self (i + x.length)
+          _ -> false
       Node.Bol ->
         (i == 0) and (k self i)
       Node.Eol ->
         (i == self.s.length) and (k self i)
-      Node.WordB(b) ->
-        mut b = b
+      Node.WordB(mut b) ->
         mut w = ((self.before i).is_some_and js_word) != ((self.at i).is_some_and js_word)
         (w == b) and (k self i)
-      Node.Group(cap, alts) ->
-        mut cap = cap
-        mut alts = alts
+      Node.Group(mut cap, mut alts) ->
         for alt in alts
-          _mv63 = do
-            match cap
-              None -> self.seq alt i k
-              Some(g) ->
-                mut g = g
-                self.seq alt i fn (inout m:M, j:i64) -> bool
-                  mut old = m.caps[g]
-                  m.caps[g] = Some (i, j)
-                  if k m j
-                    true
-                  else
-                    m.caps[g] = old
-                    false
-          mut ok = _mv63
+          mut ok = match cap
+            None -> self.seq alt i k
+            Some(mut g) ->
+              self.seq alt i fn (inout m:M, j:i64) -> bool
+                mut old = m.caps[g]
+                m.caps[g] = Some (i, j)
+                if k m j
+                  true
+                else
+                  m.caps[g] = old
+                  false
           if (ok and true)
             return true
         false
-      Node.Back(g) ->
-        mut g = g
+      Node.Back(mut g) ->
         mut s = self.s
-        mut want = ((self.caps.get g).flatten.map (fn (_cp0) = s[_cp0.0:_cp0.1])) ?? ""
+        mut want = ((self.caps.get g).flatten.map (fn ((a, b)) = s[a:b])) ?? ""
         mut j = i
         for c in _ben_utf8_chars want
-          _m64 = self.at j
-          mut _mf65 = false
-          if not _mf65
-            if (_m64.is_some)
-              mut x = (_m64.unwrap)
-              if (self.eq x c)
-                _mf65 = true
-                j += x.length
-          if not _mf65
-            _mf65 = true
-            return false
+          match self.at j
+            Some(mut x) if self.eq x c -> j += x.length
+            _ -> return false
         k self j
-      Node.Rep(n, min, max, greedy) ->
-        mut n = n
-        mut min = min
-        mut max = max
-        mut greedy = greedy
+      Node.Rep(mut n, mut min, mut max, mut greedy) ->
         self.rep n min max greedy 0 i k
 
   def rep inout self n:Node min:i64 max:i64 greedy:bool count:i64 i:i64 inout k:fn (inout M, i64) -> bool -> bool
@@ -758,10 +504,10 @@ impl Re
     mut err = fn (e:String) = "SyntaxError: Invalid regular expression: /$js/: $e"
     mut alts = (p.alt.map_err err)?
     if p.i < p.s.length
-      _ca66 = do
+      arg_val = do
         mut e: String = "Unmatched ')'"
         "SyntaxError: Invalid regular expression: /$js/: $e"
-      return Err _ca66
+      return Err arg_val
     Ok (Re { top: [Node.Group (Some 0) alts], groups: p.groups, icase: icase })
 
   ## The first match at or after `from`.
@@ -784,20 +530,17 @@ impl Re
     mut out = []
     mut i = 0
     while (i <= s.length) and (out.length < limit)
-      _le67 = self.exec_at s i
-      if _le67.is_none
+      let Some(mut c) = self.exec_at s i else
         break
-      mut c = (_le67.unwrap)
       mut (a, b) = c[0].unwrap
       out.push c
-      _ifv68 = do
+      i = do
         if b == a
           if a >= s.length
             break
           a + ((_ben_utf8_chars s[a:]).next.map_or 1 (fn (c:String) = c.length))
         else
           b
-      i = _ifv68
     out
 
   ## String.replace: the first match, or every one; `f` makes each one's text
@@ -815,9 +558,8 @@ impl Re
     for c in ms
       mut (a, b) = c[0].unwrap
       out += s[last:a]
-      _call69 = c.map fn (x)
-        x.map (fn (_cp0) = s[_cp0.0:_cp0.1])
-      mut g: Array[Option[String]] = _call69
+      mut g: Array[Option[String]] = c.map fn (x)
+        x.map (fn ((a, b)) = s[a:b])
       out += f g
       last = b
     out += s[last:]
@@ -873,14 +615,8 @@ impl ExOut
   ## writes then quits: here it runs the command, as its help says.)
   pub def to_vi self -> ViOut
     for a in self.actions
-      _ifl70 = a
-      mut _ifm71 = false
-      if not _ifm71
-        match _ifl70
-          ExAction.Write(p, _) ->
-            _ifm71 = true
-            return if (p.is_empty) == true then ViOut.Submit else (ViOut.Message "Not here: :w {file} (this runs the command)" true)
-          _ -> ()
+      if let ExAction.Write(p, _) = a
+        return if (p.is_empty) == true then ViOut.Submit else (ViOut.Message "Not here: :w {file} (this runs the command)" true)
     for a in self.actions
       match a
         ExAction.Quit(_) ->
@@ -971,8 +707,8 @@ impl Ex
   pub def default_val -> Ex = Ex.default
 
 def lines n:i64 -> String
-  _fmt72 = if (n == 1) == true then " line" else " lines"
-  "$n$_fmt72"
+  formatted = if (n == 1) == true then " line" else " lines"
+  "$n$formatted"
 
 ## The text between delimiters from `i` (escaped ones kept): (text, index after).
 def delimited s:Array[String] i_in:i64 d:String -> (String, i64)
@@ -1064,29 +800,26 @@ def digits s:String -> bool
   (not s.is_empty) and (s.bytes.all (fn (b) = (b >= 48) and (b <= 57)))
 
 def num s:String -> i64
-  _prs79 = s.parse[i64]
-  _tv80 = (if (_prs79.is_some) == true then Ok (_prs79.unwrap) else Err "parse error") ?? 9223372036854775807
-  _tv80
+  parsed = s.parse[i64]
+  (if (parsed.is_some) == true then Ok (parsed.unwrap) else Err "parse error") ?? 9223372036854775807
 
 ## "^( {1,n}|\t)" gone from s.
 def outdent s:String n:i64 -> String
-  _sp81 = s
-  _pfx82 = "\t"
-  _ifl83 = if (_sp81.starts_with _pfx82) == true then Some _sp81[_pfx82.length:] else None
-  if (_ifl83.is_some)
-    mut r = (_ifl83.unwrap)
+  text_2 = s
+  prefix_str = "\t"
+  if let Some(mut r) = if (text_2.starts_with prefix_str) == true then Some text_2[prefix_str.length:] else None
     if not (s.starts_with " ")
       return "$r"
   mut sp = s.length - (_ben_trim_start_matches s " ").length
   if sp > 0
-    _mx84 = 1
-    _mn85 = if (n > _mx84) == true then n else _mx84
-    return "${s[if (sp < _mn85) == true then sp else _mn85:]}"
+    max_val = 1
+    min_val = if (n > max_val) == true then n else max_val
+    return "${s[if (sp < min_val) == true then sp else min_val:]}"
   s
 
 ## Byte index of char `n` in s (at most its end).
 def cidx s:String n:i64 -> i64
-  (s.char_indices.nth n).map_or s.length (fn (_cp0) = _cp0.0)
+  (s.char_indices.nth n).map_or s.length (fn (pair) = pair.0)
 
 def js_trim s:String -> String
   _trim_end_pred (_trim_start_pred s js_space) js_space
@@ -1101,8 +834,7 @@ impl Ex
     Ex { reindent: None, line_comment: None, textwidth: 0, indent_unit: None, ignore_case: true, smart_case: true, tabstop: 8, registers: Dict {}, marks: Dict {}, history: [], last_search: "", hl: false, last_sub: None, file_name: "", folder: "", read_file: None, help_for: help_for, error: false, search_back: false, ln: [], ends_with_newline: false, next_id: 0, actions: [] }
 
   def unit self ind:Indent -> String
-    _opt86 = self.indent_unit
-    _opt86 ?? ind.unit
+    (self.indent_unit) ?? ind.unit
 
   def mk inout self s:String -> Ln
     self.next_id += 1
@@ -1133,23 +865,19 @@ impl Ex
         b -= 1
       mut put = "${s[a:s.length - b]}"
       t.replace a (t.text.length - b) put
-    if let Some(_ifb87) = cursor_line
-      mut cl = _ifb87
-      _mx88 = if (cl < 0) == true then 0 else (if (cl > ((trunc_i64 self.ln.length) - 1)) == true then ((trunc_i64 self.ln.length) - 1) else cl)
-      _mx89 = 0
-      mut n = trunc_i64 (if (_mx88 > _mx89) == true then _mx88 else _mx89)
+    if let Some(mut cl) = cursor_line
+      max_val = if (cl < 0) == true then 0 else (if (cl > ((trunc_i64 self.ln.length) - 1)) == true then ((trunc_i64 self.ln.length) - 1) else cl)
+      max_val_2 = 0
+      mut n = trunc_i64 (if (max_val > max_val_2) == true then max_val else max_val_2)
       mut p: i64 = ((_slice_ln self.ln 0 n).map (fn (l) = l.s.length + 1)).sum
       mut line = ((self.ln.get n).map (fn (l:Ln) = l.s)) ?? ""
-      _mv90 = do
-        match col
-          Some(c) ->
-            mut c = c
-            cidx line c
-          None -> line.length - (_trim_start_pred line (fn (c:String) = (c == " ") or (c == "\t"))).length
-      mut c = _mv90
-      _mn91 = p + c
-      _mn92 = t.length
-      t.move_to (if (_mn91 < _mn92) == true then _mn91 else _mn92) false
+      mut c = match col
+        Some(mut c) ->
+          cidx line c
+        None -> line.length - (_trim_start_pred line (fn (c:String) = (c == " ") or (c == "\t"))).length
+      min_val = p + c
+      min_val_2 = t.length
+      t.move_to (if (min_val < min_val_2) == true then min_val else min_val_2) false
 
   def cursor_line t:Text -> i64
     trunc_i64 (t.line_of t.cursor)
@@ -1172,21 +900,19 @@ impl Ex
           it.next
         else
           plain += c
-      _call94 = (_ben_utf8_chars plain).any fn (c:String)
-        _asc93 = c
-        ((if (_asc93.is_empty) == true then -1 else (str_byte_at _asc93 0)) >= 65) and ((if (_asc93.is_empty) == true then -1 else (str_byte_at _asc93 0)) <= 90)
-      if (_call94 and true)
+      call_res = (_ben_utf8_chars plain).any fn (c:String)
+        ch = c
+        ((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) >= 65) and ((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) <= 90)
+      if (call_res and true)
         ic = false
     if flags.contains "i"
       ic = true
     if flags.contains "I"
       ic = false
     mut js = ""
-    _sp95 = pat
-    _pfx96 = "\\v"
-    _ifl97 = if (_sp95.starts_with _pfx96) == true then Some _sp95[_pfx96.length:] else None
-    if (_ifl97.is_some)
-      mut v = (_ifl97.unwrap)
+    text_2 = pat
+    prefix_str = "\\v"
+    if let Some(mut v) = if (text_2.starts_with prefix_str) == true then Some text_2[prefix_str.length:] else None
       js = ((v.replace "<" "\\b").replace ">" "\\b").replace "=" "?"
     else
       mut p: Array[String] = _ben_utf8_chars pat
@@ -1223,44 +949,44 @@ impl Ex
   def address inout self t:Text s:Array[String] i_in:i64 cur:i64 -> R[(Option[i64], i64)]
     mut i = i_in
     mut line = None
-    _m98 = s.get i
-    mut _mf99 = false
-    if not _mf99
-      if ((_m98.is_some) and ((_m98.unwrap) == "."))
-        _mf99 = true
+    scrutinee = s.get i
+    mut matched = false
+    if not matched
+      if ((scrutinee.is_some) and ((scrutinee.unwrap) == "."))
+        matched = true
         line = Some cur
         i += 1
-    if not _mf99
-      if ((_m98.is_some) and ((_m98.unwrap) == "\$"))
-        _mf99 = true
+    if not matched
+      if ((scrutinee.is_some) and ((scrutinee.unwrap) == "\$"))
+        matched = true
         line = Some ((trunc_i64 self.ln.length) - 1)
         i += 1
-    if not _mf99
-      if (_m98.is_some)
-        mut c = (_m98.unwrap)
-        _cb0 = if c.is_empty then -1 else (str_byte_at c 0)
-        if ((_cb0 >= 48) and (_cb0 <= 57))
-          _mf99 = true
+    if not matched
+      if (scrutinee.is_some)
+        mut c = (scrutinee.unwrap)
+        callback = if c.is_empty then -1 else (str_byte_at c 0)
+        if ((callback >= 48) and (callback <= 57))
+          matched = true
           mut n: i64 = 0
           while let Some(d) = (s.get i).and_then _digit_val
             n = (n * 10) + d
             i += 1
           line = Some (n - 1)
-    if not _mf99
-      if ((_m98.is_some) and ((_m98.unwrap) == "'"))
+    if not matched
+      if ((scrutinee.is_some) and ((scrutinee.unwrap) == "'"))
         if ((i + 1) < s.length)
-          _mf99 = true
+          matched = true
           mut k = s[i + 1]
           i += 2
           mut l = self.mark_line t k
           if l < 0
             return Err "E20: Mark not set"
           line = Some l
-    if not _mf99
-      if (_m98.is_some)
-        mut c = (_m98.unwrap)
+    if not matched
+      if (scrutinee.is_some)
+        mut c = (scrutinee.unwrap)
         if ((c == "/") or (c == "?"))
-          _mf99 = true
+          matched = true
           mut (p, j) = delimited s (i + 1) c
           i = j
           mut re = (self.regex (if (not p.is_empty) == true then p else self.last_search) "")?
@@ -1276,18 +1002,18 @@ impl Ex
           if found < 0
             return Err "E486: Pattern not found: $p"
           line = Some found
-    if not _mf99
-      _mf99 = true
+    if not matched
+      matched = true
       ()
     while let Some(c) = (s.get i).filter (fn (c:String) = (c == "+") or (c == "-"))
       mut sign = if (c == "+") == true then 1 else -1
       i += 1
       mut st = i
       while true
-        _call101 = (s.get i).is_some_and fn (c:String)
-          _asc100 = c
-          ((if (_asc100.is_empty) == true then -1 else (str_byte_at _asc100 0)) >= 48) and ((if (_asc100.is_empty) == true then -1 else (str_byte_at _asc100 0)) <= 57)
-        if not (_call101)
+        call_res = (s.get i).is_some_and fn (c:String)
+          ch = c
+          ((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) >= 48) and ((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) <= 57)
+        if not (call_res)
           break
         i += 1
       mut n: String = s[st:i].join ""
@@ -1296,50 +1022,30 @@ impl Ex
 
   pub def mark_line self t:Text k:String -> i64
     if (k == "<") or (k == ">")
-      _le102 = t.selection
-      if _le102.is_none
+      let Some((mut s, mut e)) = t.selection else
         return -1
-      mut s = ((_le102.unwrap)).0
-      mut e = ((_le102.unwrap)).1
-      _ifv106 = do
+      branch_val = do
         if k == "<"
           s
         else
-          _mx104 = t.prev e
-          _tv105 = if (_mx104 > s) == true then _mx104 else s
-          _tv105
-      return trunc_i64 (t.line_of _ifv106)
-    _mv110 = do
-      _ms107 = self.marks.get k
-      mut _mf108 = false
-      mut _mres109: Option[i64] = None
-      if not _mf108
-        if (_ms107.is_some)
-          mut m = (_ms107.unwrap)
-          if (m < self.ln.length)
-            _mf108 = true
-            _mres109 = Some (trunc_i64 m)
-      if not _mf108
-        _mf108 = true
-        _mres109 = Some (-1)
-      _mres109.unwrap
-    _mv110
+          max_val = t.prev e
+          if (max_val > s) == true then max_val else s
+      return trunc_i64 (t.line_of branch_val)
+    match self.marks.get k
+      Some(mut m) if m < self.ln.length -> trunc_i64 m
+      _ -> -1
 
   ## The range at the start of `s`.
   def range inout self t:Text s:String cur:i64 -> R[Rg]
     mut s = _trim_start_pred s (fn (c:String) = (js_space c) or (c == ":"))
     mut last = (trunc_i64 self.ln.length) - 1
-    _sp111 = s
-    _pfx112 = "%"
-    _ifl113 = if (_sp111.starts_with _pfx112) == true then Some _sp111[_pfx112.length:] else None
-    if (_ifl113.is_some)
-      mut r = (_ifl113.unwrap)
+    text_2 = s
+    prefix_str = "%"
+    if let Some(mut r) = if (text_2.starts_with prefix_str) == true then Some text_2[prefix_str.length:] else None
       return Ok (Rg { a: 0, b: last, given: true, rest: r })
-    _sp114 = s
-    _pfx115 = "*"
-    _ifl116 = if (_sp114.starts_with _pfx115) == true then Some _sp114[_pfx115.length:] else None
-    if (_ifl116.is_some)
-      mut r = (_ifl116.unwrap)
+    text_3 = s
+    prefix_str_2 = "*"
+    if let Some(mut r) = if (text_3.starts_with prefix_str_2) == true then Some text_3[prefix_str_2.length:] else None
       mut (a, b) = (self.mark_line t "<", self.mark_line t ">")
       if a < 0
         return Err "E20: Mark not set"
@@ -1350,12 +1056,11 @@ impl Ex
     mut a = a0
     mut b = a0
     while true
-      _ms117 = cs.get i
-      if not ((_ms117.is_some) and (((_ms117.unwrap) == ",") or ((_ms117.unwrap) == ";")))
+      scrutinee = cs.get i
+      if not ((scrutinee.is_some) and (((scrutinee.unwrap) == ",") or ((scrutinee.unwrap) == ";")))
         break
       if cs[i] == ";"
-        if let Some(_ifb118) = a
-          mut x = _ifb118
+        if let Some(mut x) = a
           cur = x
       mut r = (self.address t cs (i + 1) cur)?
       if a.is_none
@@ -1363,17 +1068,15 @@ impl Ex
       b = Some (r.0 ?? cur)
       i = r.1
     mut given = a.is_some
-    _mv119 = do
-      match a
-        None -> (cur, cur)
-        Some(a) ->
-          mut a = a
-          (a, b ?? a)
-    mut (a, b) = _mv119
+    match_val = match a
+      None -> (cur, cur)
+      Some(mut a) ->
+        (a, b ?? a)
+    mut (a, b) = match_val
     if b < a
-      _msw120 = a
+      msw_val = a
       a = b
-      b = _msw120
+      b = msw_val
     Ok (Rg { a: a, b: b, given: given, rest: (cs[i:]).join "" })
 
   def check self a:i64 b:i64 -> R[()]
@@ -1391,11 +1094,9 @@ impl Ex
   pub def ranges_of self pat:String text:String -> Array[(i64, i64)]
     if pat.is_empty
       return []
-    _le121 = self.regex pat ""
-    if _le121.is_err
+    let Ok(mut re) = self.regex pat "" else
       return []
-    mut re = (_le121.unwrap)
-    ((re.all text 200000).filter_map (fn (c) = c[0])).filter (fn (_cp0) = _cp0.1 > _cp0.0)
+    ((re.all text 200000).filter_map (fn (c) = c[0])).filter (fn ((a, b)) = b > a)
 
   pub def search inout self inout t:Text pat:String back:bool -> String
     mut pat = if (pat.is_empty) == true then self.last_search else pat
@@ -1409,10 +1110,8 @@ impl Ex
   pub def search_next inout self inout t:Text reverse:bool -> String
     if self.last_search.is_empty
       return "E35: No previous regular expression"
-    _le122 = self.regex self.last_search ""
-    if _le122.is_err
+    let Ok(mut re) = self.regex self.last_search "" else
       return "E383: Invalid search string"
-    mut re = (_le122.unwrap)
     mut p = t.cursor
     mut all: Array[i64] = (re.all t.text 200000).map (fn (c) = c[0].unwrap.0)
     if all.is_empty
@@ -1428,17 +1127,14 @@ impl Ex
         ri -= 1
     else
       found = all.position (fn (x) = x > p)
-    _mv124 = do
-      match found
-        Some(i) ->
-          mut i = i
-          (i, false)
-        None -> (if (back) == true then (all.length - 1) else 0, true)
-    mut (i, wrapped) = _mv124
+    match_val = match found
+      Some(mut i) ->
+        (i, false)
+      None -> (if (back) == true then (all.length - 1) else 0, true)
+    mut (i, wrapped) = match_val
     t.move_to all[i] false
     if (wrapped and true)
-      _tv125 = if (back) == true then "search hit TOP, continuing at BOTTOM" else "search hit BOTTOM, continuing at TOP"
-      _tv125
+      if (back) == true then "search hit TOP, continuing at BOTTOM" else "search hit BOTTOM, continuing at TOP"
     else
       ""
 
@@ -1448,13 +1144,13 @@ impl Ex
     while (i <= b) and (out.length < 200)
       mut l = self.ln[trunc_i64 i].s
       mut s = if (list) == true then ((l.replace "\t" "^I") + "\$") else l
-      _ifv128 = do
+      branch_val = do
         if (nums and true)
-          _fmt127 = _ben_fmt_pad "${i + 1}" 3 " " 1
-          "$_fmt127 $s"
+          formatted = _ben_fmt_pad "${i + 1}" 3 " " 1
+          "$formatted $s"
         else
           s
-      out.push _ifv128
+      out.push branch_val
       i += 1
     out.join "\n"
 
@@ -1492,11 +1188,9 @@ impl Ex
     vi = cx.vi
     mut actions = self.actions
     match r
-      Ok(s) ->
-        mut s = s
+      Ok(mut s) ->
         ExOut { text: s, error: false, actions: actions }
-      Err(e) ->
-        mut e = e
+      Err(mut e) ->
         self.error = true
         ExOut { text: e, error: true, actions: actions }
 
@@ -1508,56 +1202,53 @@ impl Ex
     if rest.is_empty
       if not r.given
         return Ok ""
-      _cl129 = r.b
-      mut n = if (_cl129 < 0) == true then 0 else (if (_cl129 > (n_lines - 1)) == true then (n_lines - 1) else _cl129)
+      clamped_in = r.b
+      mut n = if (clamped_in < 0) == true then 0 else (if (clamped_in > (n_lines - 1)) == true then (n_lines - 1) else clamped_in)
       if not in_g
         self.store cx.t (Some n) None
       return Ok ""
-    _blk133 = do
+    mut nlen = do
       mut first = (_ben_utf8_chars rest).next.unwrap
-      _asc130 = first
-      if (((if (_asc130.is_empty) == true then -1 else (str_byte_at _asc130 0)) >= 65) and ((if (_asc130.is_empty) == true then -1 else (str_byte_at _asc130 0)) <= 90)) or (((if (_asc130.is_empty) == true then -1 else (str_byte_at _asc130 0)) >= 97) and ((if (_asc130.is_empty) == true then -1 else (str_byte_at _asc130 0)) <= 122))
-        _call132 = _find_byte_pred rest fn (c:String)
-          _asc131 = c
-          not ((((if (_asc131.is_empty) == true then -1 else (str_byte_at _asc131 0)) >= 65) and ((if (_asc131.is_empty) == true then -1 else (str_byte_at _asc131 0)) <= 90)) or (((if (_asc131.is_empty) == true then -1 else (str_byte_at _asc131 0)) >= 97) and ((if (_asc131.is_empty) == true then -1 else (str_byte_at _asc131 0)) <= 122)))
-        _call132 ?? rest.length
+      ch = first
+      if (((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) >= 65) and ((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) <= 90)) or (((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) >= 97) and ((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) <= 122))
+        call_res = _find_byte_pred rest fn (c:String)
+          ch_2 = c
+          not ((((if (ch_2.is_empty) == true then -1 else (str_byte_at ch_2 0)) >= 65) and ((if (ch_2.is_empty) == true then -1 else (str_byte_at ch_2 0)) <= 90)) or (((if (ch_2.is_empty) == true then -1 else (str_byte_at ch_2 0)) >= 97) and ((if (ch_2.is_empty) == true then -1 else (str_byte_at ch_2 0)) <= 122)))
+        call_res ?? rest.length
       elif "&<>=#!~".contains first
         (_find_byte_pred rest (fn (c:String) = not ("&<>=#!~".contains c))) ?? rest.length
       else
         0
-    mut nlen = _blk133
     mut name = "${rest[:nlen]}"
     mut after = "${rest[nlen:]}"
     mut is_sub = (name == "s") or (name == "su") or (name == "sub") or (name == "subs") or (name == "subst") or (name == "substi") or (name == "substit") or (name == "substitu") or (name == "substitut") or (name == "substitute")
-    mut _sc136 = is_sub
-    if not _sc136
-      _ca135 = do
+    mut cond = is_sub
+    if not cond
+      arg_val = do
         mut n: String = name
         ((n.length > 1) and (n.starts_with "s")) and ((_ben_utf8_chars n[1:]).all (fn (c:String) = "gciIn&".contains c))
-      _sc136 = (_ca135 and ((_ben_utf8_chars after).next.is_some_and (fn (c:String) = (not (js_word c)) and (not (js_space c)))))
-    if (_sc136 and true)
-      _ca137 = do
+      cond = (arg_val and ((_ben_utf8_chars after).next.is_some_and (fn (c:String) = (not (js_word c)) and (not (js_space c)))))
+    if (cond and true)
+      arg_val_2 = do
         mut n: String = name
         ((n.length > 1) and (n.starts_with "s")) and ((_ben_utf8_chars n[1:]).all (fn (c:String) = "gciIn&".contains c))
-      if (_ca137 and true)
+      if (arg_val_2 and true)
         after = "//~/${name[1:]}$after"
         name = "s"
       name
       return self.substitute cx r (_trim_start_pred after js_space) in_g
     if (name == "&") or (name == "&&")
-      _fmt138 = if (name == "&&") == true then "&" else ""
-      mut a = "&$_fmt138${js_trim after}"
+      formatted = if (name == "&&") == true then "&" else ""
+      mut a = "&$formatted${js_trim after}"
       return self.substitute cx r a in_g
     if name == "~"
       mut a = "//~/${js_trim after}"
       return self.substitute cx r a in_g
     if (name == "g") or (name == "gl") or (name == "glo") or (name == "glob") or (name == "globa") or (name == "global") or (name == "v") or (name == "vg") or (name == "vgl") or (name == "vglo") or (name == "vglob") or (name == "vgloba") or (name == "vglobal")
       mut invert = name.starts_with "v"
-      _sp139 = after
-      _pfx140 = "!"
-      _ifl141 = if (_sp139.starts_with _pfx140) == true then Some _sp139[_pfx140.length:] else None
-      if (_ifl141.is_some)
-        mut x = (_ifl141.unwrap)
+      text_2 = after
+      prefix_str = "!"
+      if let Some(mut x) = if (text_2.starts_with prefix_str) == true then Some text_2[prefix_str.length:] else None
         invert = true
         after = "$x"
       return self.global cx r (_trim_start_pred after js_space) invert in_g
@@ -1573,14 +1264,14 @@ impl Ex
       mut (a, b) = (r.a, r.b)
       if digits arg
         a = r.b
-        _mn142 = n_lines - 1
-        _mn143 = (r.b + (num arg)) - 1
-        b = if (_mn142 < _mn143) == true then _mn142 else _mn143
+        min_val = n_lines - 1
+        min_val_2 = (r.b + (num arg)) - 1
+        b = if (min_val < min_val_2) == true then min_val else min_val_2
       mut unit = self.unit cx.ind
       for i in a..=b
         mut l = self.ln[trunc_i64 i].s
         for _ in 0..times
-          _ifv144 = do
+          l = do
             if (dir and true)
               if l.is_empty
                 ""
@@ -1588,44 +1279,39 @@ impl Ex
                 unit + l
             else
               outdent l (_ben_utf8_chars unit).length
-          l = _ifv144
           self.ln[trunc_i64 i].s = l
       if not in_g
         self.store cx.t (Some b) None
       return Ok ""
     if name == "="
       return Ok "${(if (r.given) == true then r.b else (n_lines - 1)) + 1}"
-    mut _sc146 = (name == "#")
-    if not _sc146
-      _ca145 = _abbrev name "nu" "number"
-      _sc146 = _ca145
-    if (_sc146 and true)
+    mut cond_2 = (name == "#")
+    if not cond_2
+      cond_2 = _abbrev name "nu" "number"
+    if (cond_2 and true)
       (self.check r.a r.b)?
       return Ok (self.show r.a r.b true false)
-    _ca147 = _abbrev name "p" "print"
-    mut _sc149 = _ca147
-    if not _sc149
-      _ca148 = _abbrev name "P" "Print"
-      _sc149 = _ca148
-    if (_sc149 and true)
+    mut cond_3 = _abbrev name "p" "print"
+    if not cond_3
+      cond_3 = _abbrev name "P" "Print"
+    if (cond_3 and true)
       (self.check r.a r.b)?
       return Ok (self.show r.a r.b false false)
-    _ca150 = _abbrev name "l" "list"
-    if (_ca150 and true)
+    arg_val_3 = _abbrev name "l" "list"
+    if (arg_val_3 and true)
       (self.check r.a r.b)?
       return Ok (self.show r.a r.b false true)
-    _ca154 = _abbrev name "d" "delete"
-    if (_ca154 and true)
+    arg_val_4 = _abbrev name "d" "delete"
+    if (arg_val_4 and true)
       (self.check r.a r.b)?
       mut (a, b, reg) = (r.a, r.b, "\0")
-      _ca157 = do
+      arg_val_5 = do
         mut arg: String = arg
         mut it = (_ben_utf8_chars arg).peekable
         mut reg = "\0"
-        if let Some(_ifb155) = it.peek
-          mut c = _ifb155
-          _asc156 = c
-          if ((((if (_asc156.is_empty) == true then -1 else (str_byte_at _asc156 0)) >= 65) and ((if (_asc156.is_empty) == true then -1 else (str_byte_at _asc156 0)) <= 90)) or (((if (_asc156.is_empty) == true then -1 else (str_byte_at _asc156 0)) >= 97) and ((if (_asc156.is_empty) == true then -1 else (str_byte_at _asc156 0)) <= 122))) or (c == "\"")
+        if let Some(mut c) = it.peek
+          ch_3 = c
+          if ((((if (ch_3.is_empty) == true then -1 else (str_byte_at ch_3 0)) >= 65) and ((if (ch_3.is_empty) == true then -1 else (str_byte_at ch_3 0)) <= 90)) or (((if (ch_3.is_empty) == true then -1 else (str_byte_at ch_3 0)) >= 97) and ((if (ch_3.is_empty) == true then -1 else (str_byte_at ch_3 0)) <= 122))) or (c == "\"")
             reg = c
             it.next
         mut rest: String = it.join ""
@@ -1636,17 +1322,13 @@ impl Ex
           Some (reg, Some (num rest))
         else
           None
-      _ifl158 = _ca157
-      if (_ifl158.is_some)
-        mut rg = ((_ifl158.unwrap)).0
-        mut cnt = ((_ifl158.unwrap)).1
+      if let Some((mut rg, mut cnt)) = arg_val_5
         reg = rg
-        if let Some(_ifb159) = cnt
-          mut c = _ifb159
+        if let Some(mut c) = cnt
           a = r.b
-          _mn160 = n_lines - 1
-          _mn161 = (r.b + c) - 1
-          b = if (_mn160 < _mn161) == true then _mn160 else _mn161
+          min_val_3 = n_lines - 1
+          min_val_4 = (r.b + c) - 1
+          b = if (min_val_3 < min_val_4) == true then min_val_3 else min_val_4
       mut cut = (((_slice_ln self.ln (trunc_i64 a) ((trunc_i64 b) + 1)).map (fn (o) = o.s)).join "\n") + "\n"
       self.put_register cx.t reg cut
       _ = _arr_drain self.ln (trunc_i64 a) ((trunc_i64 b) + 1)
@@ -1654,22 +1336,21 @@ impl Ex
         mut l = self.mk ""
         self.ln.push l
       if not in_g
-        _mn162 = (trunc_i64 self.ln.length) - 1
-        mut at = if (a < _mn162) == true then a else _mn162
+        min_val_5 = (trunc_i64 self.ln.length) - 1
+        mut at = if (a < min_val_5) == true then a else min_val_5
         self.store cx.t (Some at) None
       return Ok (if ((((b - a) + 1) > 2) and (not in_g)) == true then ((lines (trunc_i64 ((b - a) + 1))) + " fewer") else "")
-    _ca163 = _abbrev name "y" "yank"
-    if (_ca163 and true)
+    arg_val_6 = _abbrev name "y" "yank"
+    if (arg_val_6 and true)
       (self.check r.a r.b)?
       mut (a, b, reg) = (r.a, r.b, "\0")
-      _ca166 = do
+      arg_val_7 = do
         mut arg: String = arg
         mut it = (_ben_utf8_chars arg).peekable
         mut reg = "\0"
-        if let Some(_ifb164) = it.peek
-          mut c = _ifb164
-          _asc165 = c
-          if ((((if (_asc165.is_empty) == true then -1 else (str_byte_at _asc165 0)) >= 65) and ((if (_asc165.is_empty) == true then -1 else (str_byte_at _asc165 0)) <= 90)) or (((if (_asc165.is_empty) == true then -1 else (str_byte_at _asc165 0)) >= 97) and ((if (_asc165.is_empty) == true then -1 else (str_byte_at _asc165 0)) <= 122))) or (c == "\"")
+        if let Some(mut c) = it.peek
+          ch_4 = c
+          if ((((if (ch_4.is_empty) == true then -1 else (str_byte_at ch_4 0)) >= 65) and ((if (ch_4.is_empty) == true then -1 else (str_byte_at ch_4 0)) <= 90)) or (((if (ch_4.is_empty) == true then -1 else (str_byte_at ch_4 0)) >= 97) and ((if (ch_4.is_empty) == true then -1 else (str_byte_at ch_4 0)) <= 122))) or (c == "\"")
             reg = c
             it.next
         mut rest: String = it.join ""
@@ -1680,72 +1361,52 @@ impl Ex
           Some (reg, Some (num rest))
         else
           None
-      _ifl167 = _ca166
-      if (_ifl167.is_some)
-        mut rg = ((_ifl167.unwrap)).0
-        mut cnt = ((_ifl167.unwrap)).1
+      if let Some((mut rg, mut cnt)) = arg_val_7
         reg = rg
-        if let Some(_ifb168) = cnt
-          mut c = _ifb168
+        if let Some(mut c) = cnt
           a = r.b
-          _mn169 = n_lines - 1
-          _mn170 = (r.b + c) - 1
-          b = if (_mn169 < _mn170) == true then _mn169 else _mn170
+          min_val_6 = n_lines - 1
+          min_val_7 = (r.b + c) - 1
+          b = if (min_val_6 < min_val_7) == true then min_val_6 else min_val_7
       mut text = (((_slice_ln self.ln (trunc_i64 a) ((trunc_i64 b) + 1)).map (fn (o) = o.s)).join "\n") + "\n"
       self.put_register cx.t reg text
       return Ok (if (((b - a) + 1) > 2) == true then ((lines (trunc_i64 ((b - a) + 1))) + " yanked") else "")
-    _ca171 = _abbrev name "pu" "put"
-    if (_ca171 and true)
-      mut _sc174 = ((_ben_utf8_chars arg).length == 1)
-      if _sc174
-        _call173 = (_ben_utf8_chars arg).all fn (c:String)
-          _asc172 = c
-          ((((if (_asc172.is_empty) == true then -1 else (str_byte_at _asc172 0)) >= 65) and ((if (_asc172.is_empty) == true then -1 else (str_byte_at _asc172 0)) <= 90)) or (((if (_asc172.is_empty) == true then -1 else (str_byte_at _asc172 0)) >= 97) and ((if (_asc172.is_empty) == true then -1 else (str_byte_at _asc172 0)) <= 122))) or (c == "\"")
-        _sc174 = _call173
-      mut reg = if (_sc174) == true then (_ben_utf8_chars arg).next else None
-      _mv178 = do
-        _ms175 = reg
-        mut _mf176 = false
-        mut _mres177: Option[String] = None
-        if not _mf176
-          if (_ms175.is_some)
-            mut r = (_ms175.unwrap)
-            if (r != "\"")
-              _mf176 = true
-              _mres177 = Some ((self.registers.get r.to_lower) ?? "")
-        if not _mf176
-          _mf176 = true
-          _mres177 = Some (cx.t.kill_ring)
-        _mres177.unwrap
-      mut text = _mv178
-      _ss179 = text
-      _sfx180 = "\n"
-      mut body = (if (_ss179.ends_with _sfx180) == true then Some _ss179[0:(_ss179.length - _sfx180.length)] else None) ?? text
+    arg_val_8 = _abbrev name "pu" "put"
+    if (arg_val_8 and true)
+      mut cond_4 = ((_ben_utf8_chars arg).length == 1)
+      if cond_4
+        cond_4 = (_ben_utf8_chars arg).all fn (c:String)
+          ch_5 = c
+          ((((if (ch_5.is_empty) == true then -1 else (str_byte_at ch_5 0)) >= 65) and ((if (ch_5.is_empty) == true then -1 else (str_byte_at ch_5 0)) <= 90)) or (((if (ch_5.is_empty) == true then -1 else (str_byte_at ch_5 0)) >= 97) and ((if (ch_5.is_empty) == true then -1 else (str_byte_at ch_5 0)) <= 122))) or (c == "\"")
+      mut reg = if (cond_4) == true then (_ben_utf8_chars arg).next else None
+      mut text = match reg
+        Some(mut r) if r != "\"" -> (self.registers.get r.to_lower) ?? ""
+        _ -> cx.t.kill_ring
+      lhs_val = text
+      suffix_str = "\n"
+      mut body = (if (lhs_val.ends_with suffix_str) == true then Some lhs_val[0:(lhs_val.length - suffix_str.length)] else None) ?? text
       mut add: Array[Ln] = ((body.split "\n")).map (fn (s) = self.mk s)
-      _cl181 = if (bang) == true then r.b else (r.b + 1)
-      mut at = trunc_i64 (if (_cl181 < 0) == true then 0 else (if (_cl181 > (trunc_i64 self.ln.length)) == true then (trunc_i64 self.ln.length) else _cl181))
+      clamped_in_2 = if (bang) == true then r.b else (r.b + 1)
+      mut at = trunc_i64 (if (clamped_in_2 < 0) == true then 0 else (if (clamped_in_2 > (trunc_i64 self.ln.length)) == true then (trunc_i64 self.ln.length) else clamped_in_2))
       mut n = add.length
       _arr_splice self.ln at at add
       if not in_g
         self.store cx.t (Some ((trunc_i64 (at + n)) - 1)) None
       return Ok ""
-    _ca182 = _abbrev name "m" "move"
-    mut _sc184 = _ca182
-    if not _sc184
-      _ca183 = _abbrev name "t" "t"
-      _sc184 = _ca183
-    mut _sc186 = _sc184
-    if not _sc186
-      _ca185 = _abbrev name "co" "copy"
-      _sc186 = _ca185
-    if (_sc186 and true)
+    mut cond_5 = _abbrev name "m" "move"
+    if not cond_5
+      cond_5 = _abbrev name "t" "t"
+    mut cond_6 = cond_5
+    if not cond_6
+      cond_6 = _abbrev name "co" "copy"
+    if (cond_6 and true)
       (self.check r.a r.b)?
       mut copy = ((name != "m") and (not ("move".starts_with name))) or (name == "t")
       mut dest = if (arg == "0") == true then -1 else ((self.range cx.t arg cur)?).b
       if dest >= (trunc_i64 self.ln.length)
         return Err "E16: Invalid range"
-      _mx187 = -1
-      mut dest = if (dest > _mx187) == true then dest else _mx187
+      max_val = -1
+      mut dest = if (dest > max_val) == true then dest else max_val
       mut (a, b) = (trunc_i64 r.a, trunc_i64 r.b)
       if (copy and true)
         mut texts: Array[String] = (_slice_ln self.ln a (b + 1)).map (fn (o) = o.s)
@@ -1766,15 +1427,15 @@ impl Ex
         if not in_g
           self.store cx.t (Some ((at + n) - 1)) None
       return Ok ""
-    _ca188 = _abbrev name "j" "join"
-    if (_ca188 and true)
+    arg_val_9 = _abbrev name "j" "join"
+    if (arg_val_9 and true)
       (self.check r.a r.b)?
       mut a = r.a
       mut b = if (r.given and (r.a != r.b)) == true then r.b else (r.b + 1)
       if digits arg
         b = (r.b + (num arg)) - 1
-      _mn189 = n_lines - 1
-      b = if (b < _mn189) == true then b else _mn189
+      min_val_8 = n_lines - 1
+      b = if (b < min_val_8) == true then b else min_val_8
       if b <= a
         return Ok ""
       mut s = self.ln[trunc_i64 a].s
@@ -1792,26 +1453,25 @@ impl Ex
       if not in_g
         self.store cx.t (Some a) (Some len)
       return Ok ""
-    _ca190 = _abbrev name "norm" "normal"
-    if (_ca190 and true)
+    arg_val_10 = _abbrev name "norm" "normal"
+    if (arg_val_10 and true)
       (self.check r.a r.b)?
       if cx.vi.is_none
         return Err "Not here: :normal"
       if arg.is_empty
         return Err "E471: Argument required"
-      _sp191 = after
-      _pfx192 = " "
-      mut keys = (if (_sp191.starts_with _pfx192) == true then Some _sp191[_pfx192.length:] else None) ?? after
+      text_3 = after
+      prefix_str_2 = " "
+      mut keys = (if (text_3.starts_with prefix_str_2) == true then Some text_3[prefix_str_2.length:] else None) ?? after
       self.normal cx (trunc_i64 r.a) (trunc_i64 r.b) keys
       return Ok ""
-    _ca193 = _abbrev name "sor" "sort"
-    if (_ca193 and true)
+    arg_val_11 = _abbrev name "sor" "sort"
+    if (arg_val_11 and true)
       mut (a, b) = if (r.given) == true then (r.a, r.b) else (0, n_lines - 1)
       (self.check a b)?
       mut opts = arg
       mut pat: Option[Re] = None
-      if let Some(_ifb194) = opts.find "/"
-        mut st = _ifb194
+      if let Some(mut st) = opts.find "/"
         mut cs: Array[String] = _ben_utf8_chars opts[st + 1:]
         mut i = 0
         mut close = None
@@ -1823,8 +1483,7 @@ impl Ex
             close = Some i
             break
           i += 1
-        if let Some(_ifb195) = close
-          mut c = _ifb195
+        if let Some(mut c) = close
           mut inner: String = (cs[:c]).join ""
           mut whole = "/$inner/"
           pat = Some ((self.regex (if (inner.is_empty) == true then self.last_search else inner) "")?)
@@ -1834,7 +1493,7 @@ impl Ex
       mut uniq = opts.contains "u"
       mut use_match = opts.contains "r"
       mut hex = opts.contains "x"
-      _tmp203 = fn (s:String) -> f64
+      helper = fn (s:String) -> f64
         mut b = s.bytes
         for i in 0..b.length
           mut j = i
@@ -1843,11 +1502,11 @@ impl Ex
             j += 1
           if (hex and true)
             mut k = j
-            mut _sc201 = ((b.get k) == (Some 48))
-            if _sc201
-              _ms200 = b.get (k + 1)
-              _sc201 = ((_ms200.is_some) and (((_ms200.unwrap) == 120) or ((_ms200.unwrap) == 88)))
-            if _sc201 and ((b.get (k + 2)).is_some_and (fn (c:u8) = ((c >= 48) and (c <= 57)) or ((c >= 65) and (c <= 70)) or ((c >= 97) and (c <= 102))))
+            mut cond_7 = ((b.get k) == (Some 48))
+            if cond_7
+              scrutinee = b.get (k + 1)
+              cond_7 = ((scrutinee.is_some) and (((scrutinee.unwrap) == 120) or ((scrutinee.unwrap) == 88)))
+            if cond_7 and ((b.get (k + 2)).is_some_and (fn (c:u8) = ((c >= 48) and (c <= 57)) or ((c >= 65) and (c <= 70)) or ((c >= 97) and (c <= 102))))
               k += 2
             mut st = k
             while (b.get k).is_some_and (fn (c:u8) = ((c >= 48) and (c <= 57)) or ((c >= 65) and (c <= 70)) or ((c >= 97) and (c <= 102)))
@@ -1865,102 +1524,81 @@ impl Ex
                 k += 1
                 while (b.get k).is_some_and (fn (c:u8) = (c >= 48) and (c <= 57))
                   k += 1
-              _prs202 = s[i:k].parse[f64]
-              return (if (_prs202.is_some) == true then Ok (_prs202.unwrap) else Err "parse error") ?? 0.0
+              parsed = s[i:k].parse[f64]
+              return (if (parsed.is_some) == true then Ok (parsed.unwrap) else Err "parse error") ?? 0.0
         -1.0 / 0.0
-      mut num_of = _tmp203
+      mut num_of = helper
       mut part: Array[Ln] = _arr_drain self.ln (trunc_i64 a) ((trunc_i64 b) + 1)
       part.sort_by fn (x, y)
-        _ca207 = do
+        arg_val_12 = do
           mut s: String = x.s
           mut k = s
-          if let Some(_ifb204) = pat
-            mut p = _ifb204
-            _mv206 = do
-              _m205 = p.exec_at s 0
-              match _m205
-                Some(c) ->
-                  mut c = c
-                  mut (x, y) = c[0].unwrap
-                  if (use_match) == true then "${s[x:y]}" else "${s[y:]}"
-                None ->
-                  if (use_match) == true then "" else s
-            k = _mv206
+          if let Some(mut p) = pat
+            k = match p.exec_at s 0
+              Some(mut c) ->
+                mut (x, y) = c[0].unwrap
+                if (use_match) == true then "${s[x:y]}" else "${s[y:]}"
+              None ->
+                if (use_match) == true then "" else s
           if (ic and true)
             k.to_lower
           else
             k
-        _ca211 = do
+        arg_val_13 = do
           mut s: String = y.s
           mut k = s
-          if let Some(_ifb208) = pat
-            mut p = _ifb208
-            _mv210 = do
-              _m209 = p.exec_at s 0
-              match _m209
-                Some(c) ->
-                  mut c = c
-                  mut (x, y) = c[0].unwrap
-                  if (use_match) == true then "${s[x:y]}" else "${s[y:]}"
-                None ->
-                  if (use_match) == true then "" else s
-            k = _mv210
+          if let Some(mut p) = pat
+            k = match p.exec_at s 0
+              Some(mut c) ->
+                mut (x, y) = c[0].unwrap
+                if (use_match) == true then "${s[x:y]}" else "${s[y:]}"
+              None ->
+                if (use_match) == true then "" else s
           if (ic and true)
             k.to_lower
           else
             k
-        mut (kx, ky) = (_ca207, _ca211)
+        mut (kx, ky) = (arg_val_12, arg_val_13)
         if (numeric and true)
           (Some (if (((num_of kx) - (num_of ky)) < 0.0) == true then -1 else (if (((num_of kx) - (num_of ky)) > 0.0) == true then 1 else 0))) ?? 0
         else
-          _tv212 = if (kx < ky) == true then -1 else (if (kx > ky) == true then 1 else 0)
-          _tv212
+          if (kx < ky) == true then -1 else (if (kx > ky) == true then 1 else 0)
       if (bang and true)
         part.reverse
       if (uniq and true)
         mut out: Array[Ln] = []
         for o in part
-          _call221 = out.last.is_none_or fn (l:Ln)
-            _ca216 = do
+          call_res_2 = out.last.is_none_or fn (l:Ln)
+            arg_val_14 = do
               mut s: String = l.s
               mut k = s
-              if let Some(_ifb213) = pat
-                mut p = _ifb213
-                _mv215 = do
-                  _m214 = p.exec_at s 0
-                  match _m214
-                    Some(c) ->
-                      mut c = c
-                      mut (x, y) = c[0].unwrap
-                      if (use_match) == true then "${s[x:y]}" else "${s[y:]}"
-                    None ->
-                      if (use_match) == true then "" else s
-                k = _mv215
+              if let Some(mut p) = pat
+                k = match p.exec_at s 0
+                  Some(mut c) ->
+                    mut (x, y) = c[0].unwrap
+                    if (use_match) == true then "${s[x:y]}" else "${s[y:]}"
+                  None ->
+                    if (use_match) == true then "" else s
               if (ic and true)
                 k.to_lower
               else
                 k
-            _ca220 = do
+            arg_val_15 = do
               mut s: String = o.s
               mut k = s
-              if let Some(_ifb217) = pat
-                mut p = _ifb217
-                _mv219 = do
-                  _m218 = p.exec_at s 0
-                  match _m218
-                    Some(c) ->
-                      mut c = c
-                      mut (x, y) = c[0].unwrap
-                      if (use_match) == true then "${s[x:y]}" else "${s[y:]}"
-                    None ->
-                      if (use_match) == true then "" else s
-                k = _mv219
+              if let Some(mut p) = pat
+                k = match p.exec_at s 0
+                  Some(mut c) ->
+                    mut (x, y) = c[0].unwrap
+                    if (use_match) == true then "${s[x:y]}" else "${s[y:]}"
+                  None ->
+                    if (use_match) == true then "" else s
               if (ic and true)
                 k.to_lower
               else
                 k
-            _ca216 != _ca220
-          if (_call221 and true)
+            arg_val_14 != arg_val_15
+          if (call_res_2 and true)
             out.push o
         part = out
       mut at = trunc_i64 a
@@ -1968,18 +1606,17 @@ impl Ex
       if not in_g
         self.store cx.t (Some a) None
       return Ok ""
-    _ca222 = _abbrev name "ret" "retab"
-    if (_ca222 and true)
+    arg_val_16 = _abbrev name "ret" "retab"
+    if (arg_val_16 and true)
       mut (a, b) = if (r.given) == true then (r.a, r.b) else (0, n_lines - 1)
       (self.check a b)?
-      _ifv227 = do
+      mut ts = do
         if digits arg
-          _mx225 = num arg
-          _mx226 = 1
-          trunc_i64 (if (_mx225 > _mx226) == true then _mx225 else _mx226)
+          max_val_2 = num arg
+          max_val_3 = 1
+          trunc_i64 (if (max_val_2 > max_val_3) == true then max_val_2 else max_val_3)
         else
           self.tabstop
-      mut ts = _ifv227
       for i in a..=b
         mut out = ""
         mut col = 0
@@ -1997,83 +1634,76 @@ impl Ex
       if not in_g
         self.store cx.t (Some cl) None
       return Ok ""
-    _ca228 = _abbrev name "le" "left"
-    mut _sc230 = _ca228
-    if not _sc230
-      _ca229 = _abbrev name "ri" "right"
-      _sc230 = _ca229
-    mut _sc232 = _sc230
-    if not _sc232
-      _ca231 = _abbrev name "ce" "center"
-      _sc232 = _ca231
-    if (_sc232 and true)
+    mut cond_8 = _abbrev name "le" "left"
+    if not cond_8
+      cond_8 = _abbrev name "ri" "right"
+    mut cond_9 = cond_8
+    if not cond_9
+      cond_9 = _abbrev name "ce" "center"
+    if (cond_9 and true)
       (self.check r.a r.b)?
       mut which = (_ben_utf8_chars name).next.unwrap
-      _ifv233 = do
+      mut w = do
         if digits arg
           num arg
         elif which == "l"
           0
         else
           80
-      mut w = _ifv233
       for i in r.a..=r.b
         mut s = js_trim self.ln[trunc_i64 i].s
         mut len = trunc_i64 (_ben_utf8_chars s).length
-        _mv238 = do
-          match which
-            "l" -> w
-            "r" ->
-              _mx234 = w - len
-              _mx235 = 0
-              if (_mx234 > _mx235) == true then _mx234 else _mx235
-            _ ->
-              _mx236 = (w - len) / 2
-              _mx237 = 0
-              if (_mx236 > _mx237) == true then _mx236 else _mx237
-        mut pad = trunc_i64 _mv238
+        match_val = match which
+          "l" -> w
+          "r" ->
+            max_val_4 = w - len
+            max_val_5 = 0
+            if (max_val_4 > max_val_5) == true then max_val_4 else max_val_5
+          _ ->
+            max_val_6 = (w - len) / 2
+            max_val_7 = 0
+            if (max_val_6 > max_val_7) == true then max_val_6 else max_val_7
+        mut pad = trunc_i64 match_val
         self.ln[trunc_i64 i].s = (" ".string.repeat pad) + s
       if not in_g
         self.store cx.t (Some r.b) None
       return Ok ""
-    _ca239 = _abbrev name "ma" "mark"
-    mut _sc242 = (_ca239 or (name == "k"))
-    if not _sc242
-      mut _sc241 = ((name.length == 2) and (name.starts_with "k"))
-      if _sc241
-        _asc240 = str_byte_at name 1
-        _sc241 = ((_asc240 >= 97) and (_asc240 <= 122))
-      _sc242 = _sc241
-    if (_sc242 and true)
+    arg_val_17 = _abbrev name "ma" "mark"
+    mut cond_10 = (arg_val_17 or (name == "k"))
+    if not cond_10
+      mut cond_11 = ((name.length == 2) and (name.starts_with "k"))
+      if cond_11
+        ch_6 = str_byte_at name 1
+        cond_11 = ((ch_6 >= 97) and (ch_6 <= 122))
+      cond_10 = cond_11
+    if (cond_10 and true)
       mut k = if ((name.length == 2) and (name.starts_with "k")) == true then "${name[1:]}" else arg
       mut ks = _ben_utf8_chars k
-      _le243 = (ks.next, ks.next)
-      if not (((_le243.0.is_some) and (_le243.1.is_none)))
+      let (Some(mut c), None) = (ks.next, ks.next) else
         return Err "E191: Argument must be a letter"
-      mut c = (_le243.0.unwrap)
-      _asc244 = c
-      if not ((((((if (_asc244.is_empty) == true then -1 else (str_byte_at _asc244 0)) >= 65) and ((if (_asc244.is_empty) == true then -1 else (str_byte_at _asc244 0)) <= 90)) or (((if (_asc244.is_empty) == true then -1 else (str_byte_at _asc244 0)) >= 97) and ((if (_asc244.is_empty) == true then -1 else (str_byte_at _asc244 0)) <= 122))) or (c == "'")) or (c == "`"))
+      ch_7 = c
+      if not ((((((if (ch_7.is_empty) == true then -1 else (str_byte_at ch_7 0)) >= 65) and ((if (ch_7.is_empty) == true then -1 else (str_byte_at ch_7 0)) <= 90)) or (((if (ch_7.is_empty) == true then -1 else (str_byte_at ch_7 0)) >= 97) and ((if (ch_7.is_empty) == true then -1 else (str_byte_at ch_7 0)) <= 122))) or (c == "'")) or (c == "`"))
         return Err "E191: Argument must be a letter"
-      _mx245 = r.b
-      _mx246 = 0
-      self.marks.insert c (trunc_i64 (if (_mx245 > _mx246) == true then _mx245 else _mx246))
+      max_val_8 = r.b
+      max_val_9 = 0
+      self.marks.insert c (trunc_i64 (if (max_val_8 > max_val_9) == true then max_val_8 else max_val_9))
       return Ok ""
-    _ca247 = _abbrev name "delm" "delmarks"
-    if (_ca247 and true)
+    arg_val_18 = _abbrev name "delm" "delmarks"
+    if (arg_val_18 and true)
       if (bang and true)
         self.marks.clear
         return Ok ""
       for part in _split_ws arg
         mut b = part.bytes
-        mut _sc249 = ((b.length == 3) and (b[1] == 45))
-        if _sc249
-          _asc248 = b[0]
-          _sc249 = ((_asc248 >= 97) and (_asc248 <= 122))
-        mut _sc251 = _sc249
-        if _sc251
-          _asc250 = b[2]
-          _sc251 = ((_asc250 >= 97) and (_asc250 <= 122))
-        if (_sc251 and true)
+        mut cond_12 = ((b.length == 3) and (b[1] == 45))
+        if cond_12
+          ch_8 = b[0]
+          cond_12 = ((ch_8 >= 97) and (ch_8 <= 122))
+        mut cond_13 = cond_12
+        if cond_13
+          ch_9 = b[2]
+          cond_13 = ((ch_9 >= 97) and (ch_9 <= 122))
+        if (cond_13 and true)
           for c in b[0]..=b[2]
             _ = self.marks.remove (str_from_byte (c as i64))
         else
@@ -2087,202 +1717,175 @@ impl Ex
       for k in ks
         mut n = self.mark_line cx.t k
         if n >= 0
-          _fmt252 = _ben_fmt_pad "${n + 1}" 5 " " 1
-          out.push " $k  $_fmt252    0 ${js_trim self.ln[trunc_i64 n].s}"
+          formatted_2 = _ben_fmt_pad "${n + 1}" 5 " " 1
+          out.push " $k  $formatted_2    0 ${js_trim self.ln[trunc_i64 n].s}"
       return Ok (out.join "\n")
-    _ca253 = _abbrev name "reg" "registers"
-    mut _sc255 = _ca253
-    if not _sc255
-      _ca254 = _abbrev name "di" "display"
-      _sc255 = _ca254
-    if (_sc255 and true)
+    mut cond_14 = _abbrev name "reg" "registers"
+    if not cond_14
+      cond_14 = _abbrev name "di" "display"
+    if (cond_14 and true)
       mut out = ["Type Name Content"]
       if not cx.t.kill_ring.is_empty
-        _ca257 = do
+        arg_val_19 = do
           mut s: String = cx.t.kill_ring
           (_ben_arr_take_str (_ben_utf8_chars (s.replace "\n" "^J")) (70 as i64)).string.join ""
-        out.push "  l  \"\"   $_ca257"
+        out.push "  l  \"\"   $arg_val_19"
       mut ks: Array[String] = self.registers.keys
       ks.sort
       for k in ks
         if arg.is_empty or (arg.contains k)
-          _ca258 = do
+          arg_val_20 = do
             mut s: String = self.registers[k]
             (_ben_arr_take_str (_ben_utf8_chars (s.replace "\n" "^J")) (70 as i64)).string.join ""
-          out.push "  l  \"$k   $_ca258"
+          out.push "  l  \"$k   $arg_val_20"
       return Ok (out.join "\n")
-    _ca259 = _abbrev name "f" "file"
-    if (_ca259 and true)
+    arg_val_21 = _abbrev name "f" "file"
+    if (arg_val_21 and true)
       mut n = Ex.cursor_line cx.t
-      _mx260 = self.ln.length
-      _mx261 = 1
-      mut len = (trunc_i64 (if (_mx260 > _mx261) == true then _mx260 else _mx261)) as f64
+      max_val_10 = self.ln.length
+      max_val_11 = 1
+      mut len = (trunc_i64 (if (max_val_10 > max_val_11) == true then max_val_10 else max_val_11)) as f64
       mut pct = (trunc_i32 (math_floor (((((trunc_i64 (n + 1)) as f64) * 100.0) / len) + 0.5))) as i64
       mut name = if (self.file_name.is_empty) == true then "[No Name]" else self.file_name
       mut ls = if (cx.t.text.is_empty) == true then "" else " ${lines self.ln.length}"
       return Ok "\"$name\"$ls --$pct%--"
-    _ca262 = _abbrev name "pw" "pwd"
-    if (_ca262 and true)
+    arg_val_22 = _abbrev name "pw" "pwd"
+    if (arg_val_22 and true)
       return Ok self.folder
-    _ca263 = _abbrev name "ec" "echo"
-    if (_ca263 and true)
+    arg_val_23 = _abbrev name "ec" "echo"
+    if (arg_val_23 and true)
       mut cs: Array[String] = _ben_utf8_chars arg
       if ((cs.length >= 2) and ((cs[0] == "\"") or (cs[0] == "'"))) and (cs[cs.length - 1] == cs[0])
         return Ok cs[1:cs.length - 1]
       return Ok arg
-    _ca264 = _abbrev name "u" "undo"
-    if (_ca264 and true)
+    arg_val_24 = _abbrev name "u" "undo"
+    if (arg_val_24 and true)
       cx.t.undo
       return Ok ""
-    _ca265 = _abbrev name "red" "redo"
-    if (_ca265 and true)
+    arg_val_25 = _abbrev name "red" "redo"
+    if (arg_val_25 and true)
       cx.t.redo
       return Ok ""
-    _ca266 = _abbrev name "noh" "nohlsearch"
-    if (_ca266 and true)
+    arg_val_26 = _abbrev name "noh" "nohlsearch"
+    if (arg_val_26 and true)
       self.hl = false
       self.actions.push (ExAction.SetOption "hlsearch-off" "true")
       return Ok ""
-    _ca267 = _abbrev name "se" "set"
-    if (_ca267 and true)
+    arg_val_27 = _abbrev name "se" "set"
+    if (arg_val_27 and true)
       return self.set_options arg cx.ind
-    _ca268 = _abbrev name "sav" "saveas"
-    if (_ca268 and true)
+    arg_val_28 = _abbrev name "sav" "saveas"
+    if (arg_val_28 and true)
       if arg.is_empty
         return Err "E471: Argument required"
       mut p = self.path arg
       self.actions.push (ExAction.Write p bang)
       return Ok ""
-    _ca269 = _abbrev name "w" "write"
-    mut _sc271 = _ca269
-    if not _sc271
-      _ca270 = _abbrev name "up" "update"
-      _sc271 = _ca270
-    if (_sc271 and true)
-      _sp272 = arg
-      _pfx273 = "!"
-      _ifl274 = if (_sp272.starts_with _pfx273) == true then Some _sp272[_pfx273.length:] else None
-      if (_ifl274.is_some)
-        mut cmd = (_ifl274.unwrap)
-        _ifv287 = do
+    mut cond_15 = _abbrev name "w" "write"
+    if not cond_15
+      cond_15 = _abbrev name "up" "update"
+    if (cond_15 and true)
+      text_4 = arg
+      prefix_str_3 = "!"
+      if let Some(mut cmd) = if (text_4.starts_with prefix_str_3) == true then Some text_4[prefix_str_3.length:] else None
+        branch_val = do
           if r.given
-            _mx281 = r.a
-            _mx282 = 0
-            _mx283 = r.b
-            _mx284 = 0
-            (trunc_i64 (if (_mx281 > _mx282) == true then _mx281 else _mx282), trunc_i64 (if (_mx283 > _mx284) == true then _mx283 else _mx284))
+            max_val_12 = r.a
+            max_val_13 = 0
+            max_val_14 = r.b
+            max_val_15 = 0
+            (trunc_i64 (if (max_val_12 > max_val_13) == true then max_val_12 else max_val_13), trunc_i64 (if (max_val_14 > max_val_15) == true then max_val_14 else max_val_15))
           else
-            _ss285 = self.ln.length
-            _ss286 = 1
-            (0, if (_ss285 > _ss286) == true then (_ss285 - _ss286) else 0)
-        mut (a, b) = _ifv287
-        _mn288 = self.ln.length
-        _mn289 = b + 1
-        _mn290 = self.ln.length
-        mut input = (((_slice_ln self.ln (if (a < _mn288) == true then a else _mn288) (if (_mn289 < _mn290) == true then _mn289 else _mn290)).map (fn (l) = l.s)).join "\n") + "\n"
+            lhs_val_2 = self.ln.length
+            lhs_val_3 = 1
+            (0, if (lhs_val_2 > lhs_val_3) == true then (lhs_val_2 - lhs_val_3) else 0)
+        mut (a, b) = branch_val
+        min_val_9 = self.ln.length
+        min_val_10 = b + 1
+        min_val_11 = self.ln.length
+        mut input = (((_slice_ln self.ln (if (a < min_val_9) == true then a else min_val_9) (if (min_val_10 < min_val_11) == true then min_val_10 else min_val_11)).map (fn (l) = l.s)).join "\n") + "\n"
         self.actions.push (ExAction.Shell "write" cmd.trim a b input)
         return Ok ""
       mut p = if (arg.is_empty) == true then "" else (self.path arg)
       self.actions.push (ExAction.Write p bang)
       return Ok ""
-    mut _sc292 = (name == "wqa")
-    if not _sc292
-      _ca291 = _abbrev name "wqa" "wqall"
-      _sc292 = _ca291
-    mut _sc294 = _sc292
-    if not _sc294
-      _ca293 = _abbrev name "xa" "xall"
-      _sc294 = _ca293
-    if (_sc294 and true)
+    mut cond_16 = (name == "wqa")
+    if not cond_16
+      cond_16 = _abbrev name "wqa" "wqall"
+    mut cond_17 = cond_16
+    if not cond_17
+      cond_17 = _abbrev name "xa" "xall"
+    if (cond_17 and true)
       self.actions.push (ExAction.WriteAll bang)
       self.actions.push (ExAction.QuitAll bang)
       return Ok ""
-    mut _sc296 = (name == "wq")
-    if not _sc296
-      _ca295 = _abbrev name "x" "xit"
-      _sc296 = _ca295
-    mut _sc298 = _sc296
-    if not _sc298
-      _ca297 = _abbrev name "exi" "exit"
-      _sc298 = _ca297
-    if (_sc298 and true)
+    mut cond_18 = (name == "wq")
+    if not cond_18
+      cond_18 = _abbrev name "x" "xit"
+    mut cond_19 = cond_18
+    if not cond_19
+      cond_19 = _abbrev name "exi" "exit"
+    if (cond_19 and true)
       mut p = if (arg.is_empty) == true then "" else (self.path arg)
       self.actions.push (ExAction.Write p bang)
       self.actions.push (ExAction.Quit bang)
       return Ok ""
-    _ca299 = _abbrev name "wa" "wall"
-    if (_ca299 and true)
+    arg_val_29 = _abbrev name "wa" "wall"
+    if (arg_val_29 and true)
       self.actions.push (ExAction.WriteAll bang)
       return Ok ""
-    _ca300 = _abbrev name "qa" "qall"
-    mut _sc302 = _ca300
-    if not _sc302
-      _ca301 = _abbrev name "quita" "quitall"
-      _sc302 = _ca301
-    if (_sc302 and true)
+    mut cond_20 = _abbrev name "qa" "qall"
+    if not cond_20
+      cond_20 = _abbrev name "quita" "quitall"
+    if (cond_20 and true)
       self.actions.push (ExAction.QuitAll bang)
       return Ok ""
-    _ca303 = _abbrev name "q" "quit"
-    mut _sc305 = _ca303
-    if not _sc305
-      _ca304 = _abbrev name "clo" "close"
-      _sc305 = _ca304
-    if (_sc305 and true)
+    mut cond_21 = _abbrev name "q" "quit"
+    if not cond_21
+      cond_21 = _abbrev name "clo" "close"
+    if (cond_21 and true)
       self.actions.push (ExAction.Quit bang)
       return Ok ""
-    _ifv324 = do
-      _ca306 = _abbrev name "sp" "split"
-      mut _sc308 = _ca306
-      if not _sc308
-        _ca307 = _abbrev name "new" "new"
-        _sc308 = _ca307
-      if (_sc308 and true)
+    mut window = do
+      mut cond_22 = _abbrev name "sp" "split"
+      if not cond_22
+        cond_22 = _abbrev name "new" "new"
+      if (cond_22 and true)
         Some (if (name.starts_with "n") == true then "new" else "split")
       else
-        _ca309 = _abbrev name "vs" "vsplit"
-        mut _sc311 = _ca309
-        if not _sc311
-          _ca310 = _abbrev name "vne" "vnew"
-          _sc311 = _ca310
-        if (_sc311 and true)
+        mut cond_23 = _abbrev name "vs" "vsplit"
+        if not cond_23
+          cond_23 = _abbrev name "vne" "vnew"
+        if (cond_23 and true)
           Some (if (name.starts_with "vn") == true then "vnew" else "vsplit")
         else
-          _ca312 = _abbrev name "on" "only"
-          if (_ca312 and true)
+          arg_val_30 = _abbrev name "on" "only"
+          if (arg_val_30 and true)
             Some "only"
           else
-            _ca313 = _abbrev name "bn" "bnext"
-            mut _sc315 = _ca313
-            if not _sc315
-              _ca314 = _abbrev name "tabn" "tabnext"
-              _sc315 = _ca314
-            if (_sc315 and true)
+            mut cond_24 = _abbrev name "bn" "bnext"
+            if not cond_24
+              cond_24 = _abbrev name "tabn" "tabnext"
+            if (cond_24 and true)
               Some "bnext"
             else
-              _ca316 = _abbrev name "bp" "bprevious"
-              mut _sc318 = _ca316
-              if not _sc318
-                _ca317 = _abbrev name "bN" "bNext"
-                _sc318 = _ca317
-              mut _sc320 = _sc318
-              if not _sc320
-                _ca319 = _abbrev name "tabp" "tabprevious"
-                _sc320 = _ca319
-              if (_sc320 and true)
+              mut cond_25 = _abbrev name "bp" "bprevious"
+              if not cond_25
+                cond_25 = _abbrev name "bN" "bNext"
+              mut cond_26 = cond_25
+              if not cond_26
+                cond_26 = _abbrev name "tabp" "tabprevious"
+              if (cond_26 and true)
                 Some "bprev"
               else
-                _ca321 = _abbrev name "tabe" "tabedit"
-                mut _sc323 = _ca321
-                if not _sc323
-                  _ca322 = _abbrev name "tabnew" "tabnew"
-                  _sc323 = _ca322
-                if (_sc323 and true)
+                mut cond_27 = _abbrev name "tabe" "tabedit"
+                if not cond_27
+                  cond_27 = _abbrev name "tabnew" "tabnew"
+                if (cond_27 and true)
                   Some "new"
                 else
                   None
-    mut window = _ifv324
-    if let Some(_ifb325) = window
-      mut w = _ifb325
+    if let Some(mut w) = window
       if ((w == "split") or (w == "vsplit")) and (not arg.is_empty)
         mut p = self.path arg
         self.actions.push (ExAction.Window w)
@@ -2290,76 +1893,67 @@ impl Ex
       else
         self.actions.push (ExAction.Window w)
       return Ok ""
-    _ca326 = _abbrev name "e" "edit"
-    if _ca326 or (name == "ex")
+    arg_val_31 = _abbrev name "e" "edit"
+    if arg_val_31 or (name == "ex")
       mut p = if (arg.is_empty) == true then "" else (self.path arg)
       self.actions.push (ExAction.EditFile p bang)
       return Ok ""
-    _ca327 = _abbrev name "ene" "enew"
-    if (_ca327 and true)
+    arg_val_32 = _abbrev name "ene" "enew"
+    if (arg_val_32 and true)
       self.actions.push (ExAction.Window "enew")
       return Ok ""
-    _ca328 = _abbrev name "r" "read"
-    if (_ca328 and true)
-      _sp329 = arg
-      _pfx330 = "!"
-      _ifl331 = if (_sp329.starts_with _pfx330) == true then Some _sp329[_pfx330.length:] else None
-      if (_ifl331.is_some)
-        mut cmd = (_ifl331.unwrap)
-        _ifv338 = do
+    arg_val_33 = _abbrev name "r" "read"
+    if (arg_val_33 and true)
+      text_5 = arg
+      prefix_str_4 = "!"
+      if let Some(mut cmd) = if (text_5.starts_with prefix_str_4) == true then Some text_5[prefix_str_4.length:] else None
+        mut at = do
           if r.given
-            _mx335 = r.b
-            _mx336 = 0
-            trunc_i64 (if (_mx335 > _mx336) == true then _mx335 else _mx336)
+            max_val_16 = r.b
+            max_val_17 = 0
+            trunc_i64 (if (max_val_16 > max_val_17) == true then max_val_16 else max_val_17)
           else
-            _mx337 = 0
-            trunc_i64 (if (cur > _mx337) == true then cur else _mx337)
-        mut at = _ifv338
+            max_val_18 = 0
+            trunc_i64 (if (cur > max_val_18) == true then cur else max_val_18)
         self.actions.push (ExAction.Shell "read" cmd.trim at at "")
         return Ok ""
-      _le339 = self.read_file
-      if _le339.is_none
+      let Some(mut rf) = self.read_file else
         return Err "Not here: :read"
-      mut rf = (_le339.unwrap)
       mut p = if (arg.is_empty) == true then "" else (self.path arg)
       mut text = ((rf p)?).replace "\r\n" "\n"
-      _ss340 = text
-      _sfx341 = "\n"
-      mut body = (if (_ss340.ends_with _sfx341) == true then Some _ss340[0:(_ss340.length - _sfx341.length)] else None) ?? text
+      lhs_val_4 = text
+      suffix_str_2 = "\n"
+      mut body = (if (lhs_val_4.ends_with suffix_str_2) == true then Some lhs_val_4[0:(lhs_val_4.length - suffix_str_2.length)] else None) ?? text
       mut add: Array[Ln] = ((body.split "\n")).map (fn (s) = self.mk s)
-      _cl342 = if (r.given) == true then (r.b + 1) else (cur + 1)
-      mut at = trunc_i64 (if (_cl342 < 0) == true then 0 else (if (_cl342 > (trunc_i64 self.ln.length)) == true then (trunc_i64 self.ln.length) else _cl342))
+      clamped_in_3 = if (r.given) == true then (r.b + 1) else (cur + 1)
+      mut at = trunc_i64 (if (clamped_in_3 < 0) == true then 0 else (if (clamped_in_3 > (trunc_i64 self.ln.length)) == true then (trunc_i64 self.ln.length) else clamped_in_3))
       _arr_splice self.ln at at add
       if not in_g
         self.store cx.t (Some 0) None
       return Ok ""
     if (name == "!") or (bang and name.is_empty)
       if r.given and (not arg.trim.is_empty)
-        _mx343 = r.a
-        _mx344 = 0
-        _mx345 = r.b
-        _mx346 = 0
-        mut (a, b) = (trunc_i64 (if (_mx343 > _mx344) == true then _mx343 else _mx344), trunc_i64 (if (_mx345 > _mx346) == true then _mx345 else _mx346))
-        _mn347 = self.ln.length
-        _mn348 = b + 1
-        _mn349 = self.ln.length
-        mut input = (((_slice_ln self.ln (if (a < _mn347) == true then a else _mn347) (if (_mn348 < _mn349) == true then _mn348 else _mn349)).map (fn (l) = l.s)).join "\n") + "\n"
+        max_val_19 = r.a
+        max_val_20 = 0
+        max_val_21 = r.b
+        max_val_22 = 0
+        mut (a, b) = (trunc_i64 (if (max_val_19 > max_val_20) == true then max_val_19 else max_val_20), trunc_i64 (if (max_val_21 > max_val_22) == true then max_val_21 else max_val_22))
+        min_val_12 = self.ln.length
+        min_val_13 = b + 1
+        min_val_14 = self.ln.length
+        mut input = (((_slice_ln self.ln (if (a < min_val_12) == true then a else min_val_12) (if (min_val_13 < min_val_14) == true then min_val_13 else min_val_14)).map (fn (l) = l.s)).join "\n") + "\n"
         self.actions.push (ExAction.Shell "filter" arg.trim a b input)
         return Ok ""
       self.actions.push (ExAction.Host "!" arg false)
       return Ok ""
     mut HOST: Array[(String, String)] = [("b", "buffer"), ("bd", "bdelete"), ("bw", "bwipeout"), ("bf", "bfirst"), ("br", "brewind"), ("bl", "blast"), ("ls", "ls"), ("buffers", "buffers"), ("files", "files"), ("tabs", "tabs"), ("tabc", "tabclose"), ("tabo", "tabonly"), ("tabfir", "tabfirst"), ("tabr", "tabrewind"), ("tabl", "tablast"), ("te", "terminal"), ("sh", "shell"), ("mak", "make"), ("cn", "cnext"), ("cp", "cprevious"), ("cN", "cNext"), ("cfir", "cfirst"), ("cr", "crewind"), ("cla", "clast"), ("cope", "copen"), ("cw", "cwindow"), ("ccl", "cclose"), ("gr", "grep"), ("vim", "vimgrep"), ("fin", "find"), ("Ex", "Explore"), ("Exp", "Explore"), ("Vex", "Vexplore"), ("Sex", "Sexplore"), ("Lex", "Lexplore"), ("cd", "cd"), ("lcd", "lcd"), ("colo", "colorscheme"), ("h", "help"), ("vert", "vertical"), ("bo", "botright"), ("abo", "aboveleft"), ("to", "topleft")]
-    _call351 = HOST.find fn (_cp0)
-      mut short = _cp0.0
-      mut full = _cp0.1
-      _ca350 = do
+    call_res_3 = HOST.find fn ((mut short, mut full))
+      do
         mut abbrev: String = short
         mut full: String = full
         ((name.length >= abbrev.length) and (full.starts_with name)) and (name.starts_with abbrev)
-      _ca350
-    _ifl352 = _call351
-    if (_ifl352.is_some)
-      mut full = ((_ifl352.unwrap)).1
+    if let Some(entry) = call_res_3
+      mut full = entry.1
       self.actions.push (ExAction.Host "$full" arg bang)
       return Ok ""
     Err "E492: Not an editor command: ${js_trim line}"
@@ -2368,20 +1962,19 @@ impl Ex
     mut p = p
     if (p == "~") or (p.starts_with "~/")
       mut f = self.folder
-      _call356 = ["/home/", "/Users/"].find_map fn (h)
-        _sp353 = f
-        _pfx354 = h
-        (if (_sp353.starts_with _pfx354) == true then Some _sp353[_pfx354.length:] else None).map fn (r)
-          _fmt355 = (r.split "/").next ?? ""
-          "$h$_fmt355"
-      _opt357 = _call356.or_else (fn () = if (((f == "/root") or (f.starts_with "/root/"))) == true then Some "/root" else None)
-      mut home = _opt357 ?? f
+      call_res = ["/home/", "/Users/"].find_map fn (h)
+        text_2 = f
+        prefix_str = h
+        (if (text_2.starts_with prefix_str) == true then Some text_2[prefix_str.length:] else None).map fn (r)
+          formatted = (r.split "/").next ?? ""
+          "$h$formatted"
+      mut home = (call_res.or_else (fn () = if (((f == "/root") or (f.starts_with "/root/"))) == true then Some "/root" else None)) ?? f
       p = home + p[1:]
     if (p.starts_with "/") or self.folder.is_empty
       p
     else
-      _fmt358 = _ben_trim_end_matches self.folder "/"
-      "$_fmt358/$p"
+      formatted_2 = _ben_trim_end_matches self.folder "/"
+      "$formatted_2/$p"
 
   ## Into a register: "_" nowhere, A-Z appends to a-z; every one also the unnamed.
   pub def put_register inout self inout t:Text reg:String text:String -> ()
@@ -2402,30 +1995,23 @@ impl Ex
     mut rep = ""
     mut flags = ""
     mut count = ""
-    _call361 = (_ben_utf8_chars args).all fn (c:String)
-      mut _sc360 = ("gciIn&".contains c)
-      if not _sc360
-        _asc359 = c
-        _sc360 = (((if (_asc359.is_empty) == true then -1 else (str_byte_at _asc359 0)) >= 48) and ((if (_asc359.is_empty) == true then -1 else (str_byte_at _asc359 0)) <= 57))
-      _sc360 or (js_space c)
-    mut only_flags = _call361
-    _sp362 = args
-    _pfx363 = "&"
-    _ifl364 = if (_sp362.starts_with _pfx363) == true then Some _sp362[_pfx363.length:] else None
-    if (_ifl364.is_some)
-      mut rest = (_ifl364.unwrap)
-      _le365 = self.last_sub
-      if _le365.is_none
+    mut only_flags = (_ben_utf8_chars args).all fn (c:String)
+      mut cond = ("gciIn&".contains c)
+      if not cond
+        ch = c
+        cond = (((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) >= 48) and ((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) <= 57))
+      cond or (js_space c)
+    text_2 = args
+    prefix_str = "&"
+    if let Some(mut rest) = if (text_2.starts_with prefix_str) == true then Some text_2[prefix_str.length:] else None
+      let Some(mut ls) = self.last_sub else
         return Err "E35: No previous regular expression"
-      mut ls = (_le365.unwrap)
       pat = ls.pat
       rep = ls.rep
       flags = (if (rest.starts_with "&") == true then ls.flags else "") + (_ben_trim_start_matches args "&")
     elif args.is_empty or only_flags
-      _le366 = self.last_sub
-      if _le366.is_none
+      let Some(mut ls) = self.last_sub else
         return Err "E35: No previous regular expression"
-      mut ls = (_le366.unwrap)
       pat = ls.pat
       rep = ls.rep
       flags = args
@@ -2435,40 +2021,36 @@ impl Ex
       mut (p, i) = delimited cs 1 d
       mut (rp, j) = delimited cs i d
       mut last_rep = self.last_sub.map (fn (s:Sub) = s.rep)
-      _ifv367 = do
+      pat = do
         if not p.is_empty
           p
         elif not self.last_search.is_empty
           self.last_search
         else
           (self.last_sub.map (fn (s:Sub) = s.pat)) ?? ""
-      pat = _ifv367
-      _ifv369 = do
+      rep = do
         if (rp == "~") and last_rep.is_some
           last_rep.unwrap
         else
           mut rc: Array[String] = _ben_utf8_chars rp
           mut o = ""
-          for _for368 in rc.enumerate
-            mut k = _for368.0
-            mut c = _for368.1
+          for (mut k, mut c) in rc.enumerate
             if (c == "~") and ((k == 0) or (rc[k - 1] != "\\"))
               o += last_rep ?? ""
             else
               o += c
           o
-      rep = _ifv369
-      _mn370 = cs.length
-      flags = (cs[if (j < _mn370) == true then j else _mn370:]).join ""
+      min_val = cs.length
+      flags = (cs[if (j < min_val) == true then j else min_val:]).join ""
     if pat.is_empty
       return Err "E35: No previous regular expression"
     mut f = _trim_start_pred flags js_space
     mut fl: String = ((_ben_utf8_chars f).take_while (fn (c) = "&gciIn".contains c)).join ""
     mut rest = _trim_start_pred f[fl.length:] js_space
-    _call373 = (_ben_utf8_chars rest).take_while fn (c)
-      _asc371 = c
-      ((if (_asc371.is_empty) == true then -1 else (str_byte_at _asc371 0)) >= 48) and ((if (_asc371.is_empty) == true then -1 else (str_byte_at _asc371 0)) <= 57)
-    mut dg: String = _call373.join ""
+    call_res = (_ben_utf8_chars rest).take_while fn (c)
+      ch_2 = c
+      ((if (ch_2.is_empty) == true then -1 else (str_byte_at ch_2 0)) >= 48) and ((if (ch_2.is_empty) == true then -1 else (str_byte_at ch_2 0)) <= 57)
+    mut dg: String = call_res.join ""
     if (_trim_start_pred rest[dg.length:] js_space).is_empty
       flags = fl
       count = dg
@@ -2477,9 +2059,9 @@ impl Ex
     mut (a, b) = (r.a, r.b)
     if not count.is_empty
       a = r.b
-      _mn374 = (trunc_i64 self.ln.length) - 1
-      _mn375 = (r.b + (num count)) - 1
-      b = if (_mn374 < _mn375) == true then _mn374 else _mn375
+      min_val_2 = (trunc_i64 self.ln.length) - 1
+      min_val_3 = (r.b + (num count)) - 1
+      b = if (min_val_2 < min_val_3) == true then min_val_2 else min_val_3
     (self.check a b)?
     mut re = (self.regex pat flags)?
     mut all = flags.contains "g"
@@ -2518,33 +2100,31 @@ impl Ex
         return Ok ""
       return Err "E486: Pattern not found: $pat"
     if (count_only and true)
-      _fmt376 = if (n == 1) == true then " match" else " matches"
-      return Ok "$n$_fmt376 on ${lines lines_hit}"
+      formatted = if (n == 1) == true then " match" else " matches"
+      return Ok "$n$formatted on ${lines lines_hit}"
     if not in_g
       self.store cx.t (Some last) None
-    _ifv378 = do
+    branch_val = do
       if (lines_hit > 1) and (not in_g)
-        _fmt377 = if (n == 1) == true then "" else "s"
-        "$n substitution$_fmt377 on ${lines lines_hit}"
+        formatted_2 = if (n == 1) == true then "" else "s"
+        "$n substitution$formatted_2 on ${lines lines_hit}"
       else
         ""
-    Ok _ifv378
+    Ok branch_val
 
   ## :g/pat/cmd (each matching line, cmd :p if none), :v and :g! the others.
   def global inout self inout cx:Cx r:Rg args:String invert:bool in_g:bool -> R[String]
     if (in_g and true)
       return Err "E147: Cannot do :global recursive"
     mut cs: Array[String] = _ben_utf8_chars args
-    _le379 = cs.first
-    if _le379.is_none
+    let Some(mut d) = cs.first else
       return Err "E476: Invalid command"
-    mut d = (_le379.unwrap)
     mut (p, i) = delimited cs 1 d
     mut pat = if (p.is_empty) == true then self.last_search else p
     if not pat.is_empty
       self.last_search = pat
-    _mn380 = cs.length
-    mut rest: String = (cs[if (i < _mn380) == true then i else _mn380:]).join ""
+    min_val = cs.length
+    mut rest: String = (cs[if (i < min_val) == true then i else min_val:]).join ""
     mut cmd = if ((js_trim rest).is_empty) == true then "p" else (js_trim rest)
     mut re = (self.regex pat "")?
     mut (a, b) = if (r.given) == true then (r.a, r.b) else (0, (trunc_i64 self.ln.length) - 1)
@@ -2555,34 +2135,30 @@ impl Ex
     mut shown = []
     mut last_line: i64 = -1
     for id in hit
-      _ca382 = do
+      arg_val = do
         mut ln: Array[Ln] = self.ln
         mut id: u64 = id
         ln.position (fn (o) = o.id == id)
-      _le383 = _ca382
-      if _le383.is_none
+      let Some(mut n) = arg_val else
         continue
-      mut n = (_le383.unwrap)
       for one in split_bar cmd
         mut out = (self.command cx one (trunc_i64 n) true)?
         if not out.is_empty
           shown.push out
-      _mv387 = do
-        _ca384 = do
+      last_line = do
+        arg_val_2 = do
           mut ln: Array[Ln] = self.ln
           mut id: u64 = id
           ln.position (fn (o) = o.id == id)
-        match _ca384
-          Some(k) ->
-            mut k = k
+        match arg_val_2
+          Some(mut k) ->
             trunc_i64 k
           None ->
-            _mn385 = trunc_i64 n
-            _mn386 = (trunc_i64 self.ln.length) - 1
-            if (_mn385 < _mn386) == true then _mn385 else _mn386
-      last_line = _mv387
-    _mx388 = 0
-    self.store cx.t (Some (if (last_line > _mx388) == true then last_line else _mx388)) None
+            min_val_2 = trunc_i64 n
+            min_val_3 = (trunc_i64 self.ln.length) - 1
+            if (min_val_2 < min_val_3) == true then min_val_2 else min_val_3
+    max_val = 0
+    self.store cx.t (Some (if (last_line > max_val) == true then last_line else max_val)) None
     Ok (shown.join "\n")
 
   ## The ones the command line's word could be, best first.
@@ -2590,39 +2166,36 @@ impl Ex
     mut cs: Array[String] = _ben_utf8_chars line
     mut i = 0
     while true
-      _m389 = cs.get i
-      mut _mf390 = false
-      if not _mf390
-        if (_m389.is_some)
-          mut c = (_m389.unwrap)
+      scrutinee = cs.get i
+      mut matched = false
+      if not matched
+        if (scrutinee.is_some)
+          mut c = (scrutinee.unwrap)
           b = if c.is_empty then -1 else str_byte_at c 0
           if (((js_space c) or ((b >= 48) and (b <= 57))) or (".\$%,;+-:".contains c))
-            _mf390 = true
+            matched = true
             i += 1
-      if not _mf390
-        if ((_m389.is_some) and ((_m389.unwrap) == "'"))
-          _call392 = (cs.get (i + 1)).is_some_and fn (c:String)
-            _asc391 = c
-            (((((if (_asc391.is_empty) == true then -1 else (str_byte_at _asc391 0)) >= 65) and ((if (_asc391.is_empty) == true then -1 else (str_byte_at _asc391 0)) <= 90)) or (((if (_asc391.is_empty) == true then -1 else (str_byte_at _asc391 0)) >= 97) and ((if (_asc391.is_empty) == true then -1 else (str_byte_at _asc391 0)) <= 122))) or (c == "<")) or (c == ">")
-          if (_call392)
-            _mf390 = true
+      if not matched
+        if ((scrutinee.is_some) and ((scrutinee.unwrap) == "'"))
+          call_res = (cs.get (i + 1)).is_some_and fn (c:String)
+            ch = c
+            (((((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) >= 65) and ((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) <= 90)) or (((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) >= 97) and ((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) <= 122))) or (c == "<")) or (c == ">")
+          if (call_res)
+            matched = true
             i += 2
-      if not _mf390
-        _mf390 = true
+      if not matched
+        matched = true
         break
     mut head: String = (cs[:i]).join ""
     mut word: String = (cs[i:]).join ""
-    _call394 = (_ben_utf8_chars word).all fn (c:String)
-      _asc393 = c
-      (((if (_asc393.is_empty) == true then -1 else (str_byte_at _asc393 0)) >= 65) and ((if (_asc393.is_empty) == true then -1 else (str_byte_at _asc393 0)) <= 90)) or (((if (_asc393.is_empty) == true then -1 else (str_byte_at _asc393 0)) >= 97) and ((if (_asc393.is_empty) == true then -1 else (str_byte_at _asc393 0)) <= 122))
-    if not (_call394 or ((_ben_utf8_chars word).all (fn (c:String) = "<>=#&~".contains c)))
+    call_res_2 = (_ben_utf8_chars word).all fn (c:String)
+      ch_2 = c
+      (((if (ch_2.is_empty) == true then -1 else (str_byte_at ch_2 0)) >= 65) and ((if (ch_2.is_empty) == true then -1 else (str_byte_at ch_2 0)) <= 90)) or (((if (ch_2.is_empty) == true then -1 else (str_byte_at ch_2 0)) >= 97) and ((if (ch_2.is_empty) == true then -1 else (str_byte_at ch_2 0)) <= 122))
+    if not (call_res_2 or ((_ben_utf8_chars word).all (fn (c:String) = "<>=#&~".contains c)))
       return []
     mut w = word.to_lower
     mut out: Array[Completion] = []
-    for _for395 in COMMAND_LIST
-      mut name = _for395.0
-      mut short = _for395.1
-      mut def_help = _for395.2
+    for (mut name, mut short, mut def_help) in COMMAND_LIST
       mut _skip = false
       mut help = def_help
       match self.help_for.get name
@@ -2642,33 +2215,25 @@ impl Ex
     mut objs: Array[String] = (_slice_ln self.ln a (b + 1)).map (fn (o) = o.s)
     for o in objs
       self.load cx.t
-      _le400 = self.ln.position (fn (x) = x.s == o)
-      if _le400.is_none
+      let Some(mut n) = self.ln.position (fn (x) = x.s == o) else
         continue
-      mut n = (_le400.unwrap)
       self.store cx.t (Some (trunc_i64 n)) (Some 0)
-      if let Some(_ifb401) = cx.vi
-        mut vi = _ifb401
+      if let Some(mut vi) = cx.vi
         vi.set_normal true cx.t
         vi.clear_pending
         cx.vi = Some vi
       for c in _ben_utf8_chars keys
         mut ev = if (c == "\x1b") == true then (KeyEvent { code: KeyCode.Esc, modifiers: KeyModifiers.NONE, kind: KeyEventKind.Press }) else (KeyEvent { code: KeyCode.Char c, modifiers: KeyModifiers.NONE, kind: KeyEventKind.Press })
-        _mv403 = do
-          _m402 = cx.vi
-          match _m402
-            Some(vi) ->
-              mut vi = vi
-              mut res = (vi.key ev cx.t cx.ind self) != ViOut.None
-              cx.vi = Some vi
-              res
-            None -> false
-        mut done = _mv403
+        mut done = match cx.vi
+          Some(mut vi) ->
+            mut res = (vi.key ev cx.t cx.ind self) != ViOut.None
+            cx.vi = Some vi
+            res
+          None -> false
         if (not done) and (c != "\x1b")
           mut p = cx.t.cursor
           cx.t.replace p p c
-      if let Some(_ifb404) = cx.vi
-        mut vi = _ifb404
+      if let Some(mut vi) = cx.vi
         vi.set_normal true cx.t
         vi.clear_pending
         cx.vi = Some vi
@@ -2678,29 +2243,24 @@ impl Ex
   def set_options inout self arg:String ind:Indent -> R[String]
     mut unit = self.unit ind
     if arg.is_empty or (arg == "all")
-      _fmt405 = unit != "\t"
-      return Ok "ignorecase=${self.ignore_case} smartcase=${self.smart_case} shiftwidth=${(_ben_utf8_chars unit).length} tabstop=${self.tabstop} expandtab=$_fmt405"
+      formatted = unit != "\t"
+      return Ok "ignorecase=${self.ignore_case} smartcase=${self.smart_case} shiftwidth=${(_ben_utf8_chars unit).length} tabstop=${self.tabstop} expandtab=$formatted"
     mut out: Array[String] = []
     for part in _split_ws arg
-      _ifv418 = do
-        _sp406 = part
-        _pfx407 = "no"
-        _call410 = (if (_sp406.starts_with _pfx407) == true then Some _sp406[_pfx407.length:] else None).filter (fn (b:String) = _starts_lower_ascii b)
-        _ifl411 = _call410
-        if (_ifl411.is_some)
-          mut b = (_ifl411.unwrap)
+      branch_val = do
+        text_2 = part
+        prefix_str = "no"
+        call_res = (if (text_2.starts_with prefix_str) == true then Some text_2[prefix_str.length:] else None).filter (fn (b:String) = _starts_lower_ascii b)
+        if let Some(mut b) = call_res
           ("no", b)
         else
-          _sp412 = part
-          _pfx413 = "inv"
-          _call416 = (if (_sp412.starts_with _pfx413) == true then Some _sp412[_pfx413.length:] else None).filter (fn (b:String) = _starts_lower_ascii b)
-          _ifl417 = _call416
-          if (_ifl417.is_some)
-            mut b = (_ifl417.unwrap)
+          text_3 = part
+          prefix_str_2 = "inv"
+          if let Some(mut b) = (if (text_3.starts_with prefix_str_2) == true then Some text_3[prefix_str_2.length:] else None).filter (fn (b:String) = _starts_lower_ascii b)
             ("inv", b)
           else
             ("", part)
-      mut (pre, body) = _ifv418
+      mut (pre, body) = branch_val
       mut nl = ((_ben_utf8_chars body).position (fn (c:String) = not (((if (c.is_empty) == true then -1 else (str_byte_at c 0)) >= 97) and ((if (c.is_empty) == true then -1 else (str_byte_at c 0)) <= 122)))) ?? body.length
       mut (raw, tail) = (body[:nl], body[nl:])
       if raw.is_empty or (not ((((tail.is_empty or (tail == "!")) or (tail == "?")) or (tail.starts_with "=")) or (tail.starts_with ":")))
@@ -2708,119 +2268,116 @@ impl Ex
       mut neg = pre == "no"
       mut inv = (pre == "inv") or (tail == "!")
       mut ask = tail == "?"
-      _mv421 = do
-        match raw
-          "ic" -> "ignorecase"
-          "scs" -> "smartcase"
-          "sw" -> "shiftwidth"
-          "ts" -> "tabstop"
-          "tw" -> "textwidth"
-          "et" -> "expandtab"
-          "sts" -> "softtabstop"
-          "nu" -> "number"
-          "hls" -> "hlsearch"
-          "is" -> "incsearch"
-          _ ->
-            mut n = raw
-            n
-      mut name = _mv421
+      mut name = match raw
+        "ic" -> "ignorecase"
+        "scs" -> "smartcase"
+        "sw" -> "shiftwidth"
+        "ts" -> "tabstop"
+        "tw" -> "textwidth"
+        "et" -> "expandtab"
+        "sts" -> "softtabstop"
+        "nu" -> "number"
+        "hls" -> "hlsearch"
+        "is" -> "incsearch"
+        _ ->
+          mut n = raw
+          n
       mut val = if ((tail.starts_with "=") or (tail.starts_with ":")) == true then (Some tail[1:]) else None
       mut cur_unit = self.unit ind
       match name
         "ignorecase" ->
           if (ask and true)
-            _fmt422 = if (self.ignore_case) == true then "" else "no"
-            out.push "$_fmt422$name"
+            formatted_2 = if (self.ignore_case) == true then "" else "no"
+            out.push "$formatted_2$name"
           else
-            _ca423 = do
+            arg_val = do
               mut cur: bool = self.ignore_case
               if (inv) == true then (not cur) else (not neg)
-            self.ignore_case = _ca423
+            self.ignore_case = arg_val
         "smartcase" ->
           if (ask and true)
-            _fmt424 = if (self.smart_case) == true then "" else "no"
-            out.push "$_fmt424$name"
+            formatted_3 = if (self.smart_case) == true then "" else "no"
+            out.push "$formatted_3$name"
           else
-            _ca425 = do
+            arg_val_2 = do
               mut cur: bool = self.smart_case
               if (inv) == true then (not cur) else (not neg)
-            self.smart_case = _ca425
+            self.smart_case = arg_val_2
         "shiftwidth" ->
-          mut _mf426 = false
-          if not _mf426
+          mut matched = false
+          if not matched
             if (val.is_some)
               mut v = (val.unwrap)
               if (not ask)
-                _mf426 = true
-                _prs427 = v.parse[f64]
-                mut n = (if (_prs427.is_some) == true then Ok (_prs427.unwrap) else Err "parse error") ?? 0.0
+                matched = true
+                parsed = v.parse[f64]
+                mut n = (if (parsed.is_some) == true then Ok (parsed.unwrap) else Err "parse error") ?? 0.0
                 if (n != n) or (n <= 0.0)
                   return Err "E487: Argument must be positive"
                 self.indent_unit = Some (if (cur_unit == "\t") == true then "\t" else (" ".string.repeat ((trunc_i32 n) as i64)))
                 self.actions.push (ExAction.SetOption "shiftwidth" "${(trunc_i32 n) as i64}")
-          if not _mf426
-            _mf426 = true
+          if not matched
+            matched = true
             out.push "$name=${(_ben_utf8_chars cur_unit).length}"
         "softtabstop" ->
-          mut _mf428 = false
-          if not _mf428
+          mut matched_2 = false
+          if not matched_2
             if (val.is_some)
               mut v = (val.unwrap)
               if (not ask)
-                _mf428 = true
-                _prs429 = v.parse[f64]
-                mut n = (if (_prs429.is_some) == true then Ok (_prs429.unwrap) else Err "parse error") ?? 0.0
+                matched_2 = true
+                parsed_2 = v.parse[f64]
+                mut n = (if (parsed_2.is_some) == true then Ok (parsed_2.unwrap) else Err "parse error") ?? 0.0
                 if (n != n) or (n <= 0.0)
                   return Err "E487: Argument must be positive"
                 self.indent_unit = Some (if (cur_unit == "\t") == true then "\t" else (" ".string.repeat ((trunc_i32 n) as i64)))
                 self.actions.push (ExAction.SetOption "shiftwidth" "${(trunc_i32 n) as i64}")
-          if not _mf428
-            _mf428 = true
+          if not matched_2
+            matched_2 = true
             out.push "$name=${(_ben_utf8_chars cur_unit).length}"
         "tabstop" ->
-          mut _mf430 = false
-          if not _mf430
+          mut matched_3 = false
+          if not matched_3
             if (val.is_some)
               mut v = (val.unwrap)
               if (not ask)
-                _mf430 = true
-                _prs431 = v.parse[f64]
-                mut n = (if (_prs431.is_some) == true then Ok (_prs431.unwrap) else Err "parse error") ?? 0.0
+                matched_3 = true
+                parsed_3 = v.parse[f64]
+                mut n = (if (parsed_3.is_some) == true then Ok (parsed_3.unwrap) else Err "parse error") ?? 0.0
                 if (n != n) or (n <= 0.0)
                   return Err "E487: Argument must be positive"
                 self.tabstop = (trunc_i32 n) as i64
-          if not _mf430
-            _mf430 = true
+          if not matched_3
+            matched_3 = true
             out.push "tabstop=${self.tabstop}"
         "textwidth" ->
-          mut _mf432 = false
-          if not _mf432
+          mut matched_4 = false
+          if not matched_4
             if (val.is_some)
               mut v = (val.unwrap)
               if (not ask)
-                _mf432 = true
-                _prs433 = v.parse[i64]
-                self.textwidth = (if (_prs433.is_some) == true then Ok (_prs433.unwrap) else Err "parse error") ?? 0
-          if not _mf432
-            _mf432 = true
+                matched_4 = true
+                parsed_4 = v.parse[i64]
+                self.textwidth = (if (parsed_4.is_some) == true then Ok (parsed_4.unwrap) else Err "parse error") ?? 0
+          if not matched_4
+            matched_4 = true
             out.push "textwidth=${self.textwidth}"
         "expandtab" ->
           if (ask and true)
-            _fmt434 = if (cur_unit != "\t") == true then "" else "no"
-            out.push "$_fmt434$name"
+            formatted_4 = if (cur_unit != "\t") == true then "" else "no"
+            out.push "$formatted_4$name"
           else
-            _ca435 = do
+            mut on = do
               mut cur: bool = cur_unit != "\t"
               if (inv) == true then (not cur) else (not neg)
-            mut on = _ca435
-            _ifv438 = do
+            branch_val_2 = do
               if (on and true)
-                _mx436 = if (cur_unit == "\t") == true then self.tabstop else cur_unit.length
-                _mx437 = 1
-                " ".string.repeat (if (_mx436 > _mx437) == true then _mx436 else _mx437)
+                max_val = if (cur_unit == "\t") == true then self.tabstop else cur_unit.length
+                max_val_2 = 1
+                " ".string.repeat (if (max_val > max_val_2) == true then max_val else max_val_2)
               else
                 "\t"
-            self.indent_unit = Some _ifv438
+            self.indent_unit = Some branch_val_2
             self.actions.push (ExAction.SetOption "expandtab" "$on")
         "wrap" ->
           if (ask and true)

@@ -50,15 +50,14 @@ impl ExOps
 ## The desktop trash (the freedesktop.org spec): `TURBINE_TRASH` for tests,
 ## else $XDG_DATA_HOME/Trash.
 def trash_dir -> Option[Path]
-  if let Some(_ifb0) = env.get "TURBINE_TRASH"
-    mut t = _ifb0
+  if let Some(mut t) = env.get "TURBINE_TRASH"
     return Some (Path t)
   mut host = turbine_host.current
   if not host.files_local
     return Some (host.home.join ".local/share/Trash")
-  _call1 = ((env.get "XDG_DATA_HOME").map (fn (_p) = Path _p)).or_else fn ()
+  call_res = ((env.get "XDG_DATA_HOME").map (fn (_p) = Path _p)).or_else fn ()
     (env.get "HOME").map (fn (h) = (Path h).join ".local/share")
-  mut data = _call1?
+  mut data = call_res?
   Some (data.join "Trash")
 
 ## Move a file or folder into the trash (with its .trashinfo), so it can
@@ -70,22 +69,21 @@ pub def trash p:Path -> Result[(), String]
   mut (files, info) = (dir.join "files", dir.join "info")
   ((turbine_host.app_fs.create_dir_all files))?
   ((turbine_host.app_fs.create_dir_all info))?
-  _opt2 = p.file_name
-  mut name = (if (_opt2.is_some) == true then Ok (_opt2.unwrap) else Err "no name")?
+  let Some(mut name) = p.file_name else
+    return Err "no name"
   mut n = 0
-  mut _lres3 = None
+  mut match_result = None
   while true
     mut candidate = if (n == 0) == true then name else "$name.$n"
     if (not (turbine_host.app_fs.exists (files.join candidate))) and (not (turbine_host.app_fs.exists (info.join "$candidate.trashinfo")))
-      _lres3 = Some (candidate)
+      match_result = Some (candidate)
       break
     n += 1
-  mut base = _lres3.unwrap
+  mut base = match_result.unwrap
   mut enc: String = "${p.display}".bytes.map (fn (b) = if ((((b >= 48) and (b <= 57)) or ((b >= 65) and (b <= 90)) or ((b >= 97) and (b <= 122))) or ([47, 45, 95, 46, 126].contains b)) == true then (str_from_byte (b as i64)) else "%${_ben_fmt_hex (b as i64) 2 true}")
   mut now = datetime.now_local.format "%Y-%m-%dT%H:%M:%S"
   ((turbine_host.app_fs.write (info.join "$base.trashinfo") "[Trash Info]\nPath=$enc\nDeletionDate=$now\n"))?
-  if let Err(_ifb5) = turbine_host.app_fs.rename p (files.join base)
-    mut e = _ifb5
+  if let Err(mut e) = turbine_host.app_fs.rename p (files.join base)
     turbine_host.app_fs.remove_file (info.join "$base.trashinfo")
     return Err (if ((Some libc.errno) == (Some 18)) == true then "it's on another drive than the trash" else e)
   Ok ()
@@ -97,121 +95,94 @@ impl Workbench
       self.ex.tx = Some _ch_ex
       self.ex.rx = Some _ch_ex
     mut tx = self.ex.tx.unwrap
-    _sp6 = fn ()
+    task = fn ()
       tx.send job
       ()
-    spawn _sp6
+    spawn task
 
   ## The folder for new things: the selected folder, or the selected
   ## file's folder, or the project.
   def ex_target_dir self row:i64 -> Path
     if self.shell.explorer.is_up row
       return self.shell.explorer.root
-    _mv11 = do
-      _ms7 = self.shell.explorer.path_at row
-      mut _mf8 = false
-      mut _mres9: Option[Path] = None
-      if not _mf8
-        if ((_ms7.is_some) and ((((_ms7.unwrap)).1 == true)))
-          mut p = ((_ms7.unwrap)).0
-          _mf8 = true
-          _mres9 = Some (p)
-      if not _mf8
-        if ((_ms7.is_some) and ((((_ms7.unwrap)).1 == false)))
-          mut p = ((_ms7.unwrap)).0
-          _mf8 = true
-          _opt10 = (Some (p.parent)).map Path.to_path_buf
-          _mres9 = Some (_opt10 ?? self.shell.explorer.root)
-      if not _mf8
-        if (_ms7.is_none)
-          _mf8 = true
-          _mres9 = Some (self.shell.explorer.root)
-      _mres9.unwrap
-    _mv11
+    match self.shell.explorer.path_at row
+      Some((mut p, true)) -> p
+      Some((mut p, false)) ->
+        ((Some (p.parent)).map Path.to_path_buf) ?? self.shell.explorer.root
+      None -> self.shell.explorer.root
+      _ -> panic "non-exhaustive match"
 
   pub def ex_command inout self action:String row:i64 -> ()
     mut root = self.shell.explorer.root
-    mut path = ((self.shell.explorer.path_at row).filter (fn (_) = not (self.shell.explorer.is_up row))).map (fn (_cp0) = _cp0.0)
-    mut is_dir = (self.shell.explorer.path_at row).is_some_and (fn (_cp0) = _cp0.1)
+    mut path = ((self.shell.explorer.path_at row).filter (fn (_) = not (self.shell.explorer.is_up row))).map (fn (pair) = pair.0)
+    mut is_dir = (self.shell.explorer.path_at row).is_some_and (fn (pair) = pair.1)
     match action
       "open_external" ->
-        if let Some(_ifb13) = path
-          mut p = _ifb13
+        if let Some(mut p) = path
           self.open_external p
       "open_with" ->
-        if let Some(_ifb14) = path
-          mut p = _ifb14
+        if let Some(mut p) = path
           self.open_with_dialog p
       "size" ->
         mut dir = if (self.shell.explorer.is_up row) == true then None else path
-        if let Some(_ifb15) = dir.filter (fn (_) = is_dir)
-          mut d = _ifb15
+        if let Some(mut d) = dir.filter (fn (_) = is_dir)
           self.shell.explorer.count_size d
       "remove_root" ->
-        if let Some(_ifb16) = path
-          mut p = _ifb16
+        if let Some(mut p) = path
           self.shell.explorer.remove_root p
       "add_root" ->
         self.run_command "file.add_folder"
       "set_root" ->
-        if let Some(_ifb17) = path.filter (fn (_) = is_dir)
-          mut p = _ifb17
+        if let Some(mut p) = path.filter (fn (_) = is_dir)
           self.open_folder p
       "up" ->
-        if let Some(_ifb18) = Some (root.parent)
-          mut p = _ifb18
+        if let Some(mut p) = Some (root.parent)
           mut p = p.to_path_buf
           self.open_folder p
       "new_file" ->
         mut dir = self.ex_target_dir row
-        _ca19 = do
+        arg_val = do
           mut kind: String = "ex_new_file:${dir.display}"
           mut title: String = "New File"
           mut label: String = "File ~n~ame:"
           mut value: String = ""
           ((Dialog.new kind title).body ((ui.input "name" label value).chars 40)).buttons [ui.button "ok" "O~K~" true, ui.button "cancel" "Cancel" false]
-        self.dialog = Some _ca19
+        self.dialog = Some arg_val
       "new_folder" ->
         mut dir = self.ex_target_dir row
-        _ca20 = do
+        arg_val_2 = do
           mut kind: String = "ex_new_folder:${dir.display}"
           mut title: String = "New Folder"
           mut label: String = "Folder ~n~ame:"
           mut value: String = ""
           ((Dialog.new kind title).body ((ui.input "name" label value).chars 40)).buttons [ui.button "ok" "O~K~" true, ui.button "cancel" "Cancel" false]
-        self.dialog = Some _ca20
+        self.dialog = Some arg_val_2
       "rename" ->
-        _le21 = path.filter (fn (p) = p != root)
-        if _le21.is_none
+        let Some(mut p) = path.filter (fn (p) = p != root) else
           return ()
-        mut p = (_le21.unwrap)
         mut name = (p.file_name) ?? ""
-        _ca22 = do
+        arg_val_3 = do
           mut kind: String = "ex_rename:${p.display}"
           mut title: String = "Rename"
           mut label: String = "New ~n~ame:"
           mut value: String = name
           ((Dialog.new kind title).body ((ui.input "name" label value).chars 40)).buttons [ui.button "ok" "O~K~" true, ui.button "cancel" "Cancel" false]
-        self.dialog = Some _ca22
+        self.dialog = Some arg_val_3
       "delete" ->
-        _le23 = path.filter (fn (p) = p != root)
-        if _le23.is_none
+        let Some(mut p) = path.filter (fn (p) = p != root) else
           return ()
-        mut p = (_le23.unwrap)
         mut name = (p.file_name) ?? ""
         mut d = ((Dialog.new "ex_delete:${p.display}" "Delete").body (ui.label "Move \"$name\" to the trash?\nYou can restore it from there.")).buttons [ui.button "ok" "Move to ~T~rash" true, ui.button "cancel" "Cancel" false]
         self.dialog = Some d
       "copy_path" ->
-        if let Some(_ifb24) = path
-          mut p = _ifb24
+        if let Some(mut p) = path
           self.copy "${p.display}"
           self.say "Copied the path"
       "copy_relative" ->
-        if let Some(_ifb25) = path
-          mut p = _ifb25
-          _sp26 = p
-          _pfx27 = root
-          self.copy "${((if (_sp26.starts_with _pfx27) == true then Some _sp26[_pfx27.length:] else None) ?? p).display}"
+        if let Some(mut p) = path
+          text = p
+          prefix_str = root
+          self.copy "${((if (text.starts_with prefix_str) == true then Some text[prefix_str.length:] else None) ?? p).display}"
           self.say "Copied the relative path"
       "refresh" ->
         self.shell.explorer.refresh_all
@@ -221,14 +192,12 @@ impl Workbench
         mut dir = self.ex_target_dir row
         self.new_terminal []
         if not self.windows.is_empty
-          if let Some(_ifb28) = self.windows[-1].term
-            mut t = _ifb28
-            _fmt29 = shell_quote "${dir.display}"
-            t.paste "cd $_fmt29\n"
+          if let Some(mut t) = self.windows[-1].term
+            formatted = shell_quote "${dir.display}"
+            t.paste "cd $formatted\n"
             self.windows[-1].term = Some t
         self.layout_dock
-        if let Some(_ifb30) = self.windows.last.map (fn (w) = w.win.id)
-          mut id = _ifb30
+        if let Some(mut id) = self.windows.last.map (fn (w) = w.win.id)
           self.shell.dock.show (Tab.Pane id)
       _ ->
         ()
@@ -237,63 +206,33 @@ impl Workbench
   pub def ex_dialog_done inout self kind:String d:Dialog -> bool
     mut name = ((d.value "name") ?? "").trim
     mut bad = ((name.is_empty or (name.contains "/")) or (name == ".")) or (name == "..")
-    _sp31 = kind
-    _pfx32 = "ex_new_file:"
-    _ifl33 = if (_sp31.starts_with _pfx32) == true then Some _sp31[_pfx32.length:] else None
-    if (_ifl33.is_some)
-      mut dir = (_ifl33.unwrap)
+    text = kind
+    prefix_str = "ex_new_file:"
+    if let Some(mut dir) = if (text.starts_with prefix_str) == true then Some text[prefix_str.length:] else None
       if (bad and true)
         return true
       mut p = (Path dir).join name
       self.ex_send fn ()
-        _mv37 = do
-          _ms34 = turbine_host.app_fs.create_new p []
-          mut _mf35 = false
-          mut _mres36 = None
-          if not _mf35
-            if ((_ms34.is_ok) and ((_ms34.unwrap) == ()))
-              _mf35 = true
-              _mres36 = Some (Done.Created p false)
-          if not _mf35
-            match _ms34
-              Err(e) ->
-                _mf35 = true
-                _mres36 = Some (Done.Failed "Can't create ${p.display}: $e")
-              _ -> ()
-          _mres36.unwrap
-        _mv37
+        match turbine_host.app_fs.create_new p []
+          Ok(()) -> Done.Created p false
+          Err(e) -> Done.Failed "Can't create ${p.display}: $e"
+          _ -> panic "non-exhaustive match"
     else
-      _sp39 = kind
-      _pfx40 = "ex_new_folder:"
-      _ifl41 = if (_sp39.starts_with _pfx40) == true then Some _sp39[_pfx40.length:] else None
-      if (_ifl41.is_some)
-        mut dir = (_ifl41.unwrap)
+      text_2 = kind
+      prefix_str_2 = "ex_new_folder:"
+      if let Some(mut dir) = if (text_2.starts_with prefix_str_2) == true then Some text_2[prefix_str_2.length:] else None
         if (bad and true)
           return true
         mut p = (Path dir).join name
         self.ex_send fn ()
-          _mv45 = do
-            _ms42 = turbine_host.app_fs.create_dir p
-            mut _mf43 = false
-            mut _mres44 = None
-            if not _mf43
-              if ((_ms42.is_ok) and ((_ms42.unwrap) == ()))
-                _mf43 = true
-                _mres44 = Some (Done.Created p true)
-            if not _mf43
-              match _ms42
-                Err(e) ->
-                  _mf43 = true
-                  _mres44 = Some (Done.Failed "Can't create ${p.display}: $e")
-                _ -> ()
-            _mres44.unwrap
-          _mv45
+          match turbine_host.app_fs.create_dir p
+            Ok(()) -> Done.Created p true
+            Err(e) -> Done.Failed "Can't create ${p.display}: $e"
+            _ -> panic "non-exhaustive match"
       else
-        _sp47 = kind
-        _pfx48 = "ex_rename:"
-        _ifl49 = if (_sp47.starts_with _pfx48) == true then Some _sp47[_pfx48.length:] else None
-        if (_ifl49.is_some)
-          mut r_from = (_ifl49.unwrap)
+        text_3 = kind
+        prefix_str_3 = "ex_rename:"
+        if let Some(mut r_from) = if (text_3.starts_with prefix_str_3) == true then Some text_3[prefix_str_3.length:] else None
           mut r_from = Path r_from
           if bad or (r_from.file_name.is_some_and (fn (n) = n == name))
             return true
@@ -301,88 +240,43 @@ impl Workbench
           self.ex_send fn ()
             if turbine_host.app_fs.exists to
               return Done.Failed "${to.display} already exists"
-            _mv53 = do
-              _ms50 = turbine_host.app_fs.rename r_from to
-              mut _mf51 = false
-              mut _mres52: Option[bool] = None
-              if not _mf51
-                if ((_ms50.is_ok) and ((_ms50.unwrap) == ()))
-                  _mf51 = true
-                  _mres52 = Some (Done.Renamed r_from to)
-              if not _mf51
-                match _ms50
-                  Err(e) ->
-                    _mf51 = true
-                    _mres52 = Some (Done.Failed "Can't rename: $e")
-                  _ -> ()
-              _mres52.unwrap
-            _mv53
+            match turbine_host.app_fs.rename r_from to
+              Ok(()) -> Done.Renamed r_from to
+              Err(e) -> Done.Failed "Can't rename: $e"
+              _ -> panic "non-exhaustive match"
         else
-          _sp55 = kind
-          _pfx56 = "ex_delete:"
-          _ifl57 = if (_sp55.starts_with _pfx56) == true then Some _sp55[_pfx56.length:] else None
-          if (_ifl57.is_some)
-            mut p = (_ifl57.unwrap)
+          text_4 = kind
+          prefix_str_4 = "ex_delete:"
+          if let Some(mut p) = if (text_4.starts_with prefix_str_4) == true then Some text_4[prefix_str_4.length:] else None
             mut p = Path p
             self.ex_send fn ()
-              _mv61 = do
-                _ms58 = trash p
-                mut _mf59 = false
-                mut _mres60 = None
-                if not _mf59
-                  if ((_ms58.is_ok) and ((_ms58.unwrap) == ()))
-                    _mf59 = true
-                    _mres60 = Some (Done.Trashed p)
-                if not _mf59
-                  match _ms58
-                    Err(e) ->
-                      _mf59 = true
-                      _mres60 = Some (Done.Failed "Can't move ${p.display} to the trash: $e")
-                    _ -> ()
-                _mres60.unwrap
-              _mv61
+              match trash p
+                Ok(()) -> Done.Trashed p
+                Err(e) -> Done.Failed "Can't move ${p.display} to the trash: $e"
+                _ -> panic "non-exhaustive match"
           else
-            _sp63 = kind
-            _pfx64 = "open_with:"
-            _ifl65 = if (_sp63.starts_with _pfx64) == true then Some _sp63[_pfx64.length:] else None
-            if (_ifl65.is_some)
-              mut p = (_ifl65.unwrap)
+            text_5 = kind
+            prefix_str_5 = "open_with:"
+            if let Some(mut p) = if (text_5.starts_with prefix_str_5) == true then Some text_5[prefix_str_5.length:] else None
               mut p = Path p
               mut cmd = ((d.value "cmd") ?? "").trim
               mut apps = self.ex.open_with_apps
-              _opt66 = p.file_name
-              mut name = _opt66 ?? "${p.display}"
+              mut name = (p.file_name) ?? "${p.display}"
               if not cmd.is_empty
-                _m67 = filekind.open_with_exec cmd p
-                mut _mf68 = false
-                if not _mf68
-                  if ((_m67.is_ok) and ((_m67.unwrap) == ()))
-                    _mf68 = true
-                    self.say "Opened $name with $cmd"
-                if not _mf68
-                  match _m67
-                    Err(e) ->
-                      _mf68 = true
-                      self.say "Can't open $name with $cmd: $e"
-                    _ -> ()
+                match filekind.open_with_exec cmd p
+                  Ok(()) -> self.say "Opened $name with $cmd"
+                  Err(e) -> self.say "Can't open $name with $cmd: $e"
+                  _ -> ()
               elif let Some(_sel_i) = d.selected_index "apps"
                 if _sel_i >= 0 and _sel_i < apps.length
                   mut app = apps[_sel_i]
                   if app.exec.is_empty
                     self.open_external p
                   else
-                    _m70 = filekind.open_with_exec app.exec p
-                    mut _mf71 = false
-                    if not _mf71
-                      if ((_m70.is_ok) and ((_m70.unwrap) == ()))
-                        _mf71 = true
-                        self.say "Opened $name with ${app.name}"
-                    if not _mf71
-                      match _m70
-                        Err(e) ->
-                          _mf71 = true
-                          self.say "Can't open $name with ${app.name}: $e"
-                        _ -> ()
+                    match filekind.open_with_exec app.exec p
+                      Ok(()) -> self.say "Opened $name with ${app.name}"
+                      Err(e) -> self.say "Can't open $name with ${app.name}: $e"
+                      _ -> ()
             else
               return false
     true
@@ -394,25 +288,18 @@ impl Workbench
       self.tick_dirty = true
     for d in done
       match d
-        Done.Created(p, dir) ->
-          mut p = p
-          mut dir = dir
+        Done.Created(mut p, mut dir) ->
           self.shell.explorer.refresh_all
           self.shell.explorer.reveal p
           if not dir
             self.goto_file p None 0
-        Done.Renamed(r_from, to) ->
-          mut r_from = r_from
-          mut to = to
+        Done.Renamed(mut r_from, mut to) ->
           for _wi in 0..self.windows.length
             mut w = self.windows[_wi]
-            if let Some(_ifb72) = w.ed.doc.path
-              mut dp = _ifb72
-              _sp73 = dp
-              _pfx74 = r_from
-              _ifl75 = if (_sp73.starts_with _pfx74) == true then Some _sp73[_pfx74.length:] else None
-              if (_ifl75.is_ok)
-                mut rest = (_ifl75.unwrap)
+            if let Some(mut dp) = w.ed.doc.path
+              text = dp
+              prefix_str = r_from
+              if let Ok(mut rest) = if (text.starts_with prefix_str) == true then Some text[prefix_str.length:] else None
                 mut np = if (rest.as_os_str.is_empty) == true then to else (to.join rest)
                 w.win.title = "${np.display}"
                 w.ed.doc.path = Some np
@@ -420,15 +307,13 @@ impl Workbench
                 self.windows[_wi] = w
           self.shell.explorer.refresh_all
           self.shell.explorer.reveal to
-          _fmt76 = (to.file_name) ?? ""
-          self.say "Renamed to $_fmt76"
-        Done.Trashed(p) ->
-          mut p = p
+          formatted = (to.file_name) ?? ""
+          self.say "Renamed to $formatted"
+        Done.Trashed(mut p) ->
           self.shell.explorer.refresh_all
-          _fmt77 = (p.file_name) ?? ""
-          self.say "Moved $_fmt77 to the trash"
-        Done.Failed(e) ->
-          mut e = e
+          formatted_2 = (p.file_name) ?? ""
+          self.say "Moved $formatted_2 to the trash"
+        Done.Failed(mut e) ->
           self.say e
 
   ## Open a local file or folder in the desktop's default app (xdg-open / open).
@@ -436,32 +321,21 @@ impl Workbench
     if not turbine_host.app_fs.local
       self.say "Open externally is only available for local files"
       return ()
-    _opt78 = p.file_name
-    mut name = _opt78 ?? "${p.display}"
-    _m79 = filekind.open_outside p
-    mut _mf80 = false
-    if not _mf80
-      if ((_m79.is_ok) and ((_m79.unwrap) == ()))
-        _mf80 = true
-        self.say "Opened $name"
-    if not _mf80
-      match _m79
-        Err(e) ->
-          _mf80 = true
-          self.say "Can't open $name: $e"
-        _ -> ()
-
+    mut name = (p.file_name) ?? "${p.display}"
+    match filekind.open_outside p
+      Ok(()) -> self.say "Opened $name"
+      Err(e) -> self.say "Can't open $name: $e"
+      _ -> ()
   ## Show the Open With... dialog for a local file or folder.
   pub def open_with_dialog inout self p:Path -> ()
     if not turbine_host.app_fs.local
       self.say "Open With is only available for local files"
       return ()
-    _opt81 = p.file_name
-    mut name = _opt81 ?? "${p.display}"
+    mut name = (p.file_name) ?? "${p.display}"
     mut apps = filekind.apps_for p
     apps.insert 0 (filekind.DesktopApp { name: "Default application", exec: "", desktop_id: "" })
-    _call84 = apps.map fn (a)
-      _ifv82 = do
+    mut rows: Array[String] = apps.map fn (a)
+      mut detail = do
         if a.exec.is_empty
           if (false and true)
             "open"
@@ -469,10 +343,8 @@ impl Workbench
             "xdg-open"
         else
           a.exec
-      mut detail = _ifv82
-      _fmt83 = _ben_fmt_pad "${a.name}" 24 " " -1
-      "$_fmt83 $detail"
-    mut rows: Array[String] = _call84
+      formatted = _ben_fmt_pad "${a.name}" 24 " " -1
+      "$formatted $detail"
     self.ex.open_with_apps = apps
     mut d = ((Dialog.new "open_with:${p.display}" "Open \"$name\" With").body (ui.col [(ui.input "cmd" "~C~ommand (or pick an app below):" "").chars 50, ((ui.list "apps" rows 0).activates.chars 50).lines 10])).buttons [ui.button "ok" "~O~pen" true, ui.button "cancel" "Cancel" false]
     self.dialog = Some d
@@ -480,8 +352,8 @@ impl Workbench
   pub def open_ex_menu inout self row:i64 at:Point -> ()
     mut is_up = self.shell.explorer.is_up row
     mut is_root = (self.shell.explorer.is_root_row row) or is_up
-    mut is_extra = (self.shell.explorer.path_at row).is_some_and (fn (_cp0) = self.shell.explorer.extra.contains _cp0.0)
-    mut is_dir = (self.shell.explorer.path_at row).is_some_and (fn (_cp0) = _cp0.1)
+    mut is_extra = (self.shell.explorer.path_at row).is_some_and (fn (pair) = self.shell.explorer.extra.contains pair.0)
+    mut is_dir = (self.shell.explorer.path_at row).is_some_and (fn (pair) = pair.1)
     mut items: Array[(String, String, String)] = [("New File...", "", "new_file"), ("New Folder...", "", "new_folder"), ("Open in Terminal", "", "terminal")]
     if (not is_up) and (self.shell.explorer.path_at row).is_some
       items.insert 0 ("Open With...", "", "open_with")
@@ -502,19 +374,16 @@ impl Workbench
     items.push ("Copy Relative Path", "", "copy_relative")
     items.push ("Refresh", "", "refresh")
     items.push ("Collapse All", "", "collapse")
-    mut popup = ListPopup.new (items.map (fn (_cp0) = ("${_cp0.0}", "${_cp0.1}")))
+    mut popup = ListPopup.new (items.map (fn ((a, b)) = ("${a}", "${b}")))
     popup.max_rows = 15
     popup.place at self.screen
-    self.ex.menu = Some (ExMenu { popup: popup, at: at, row: row, actions: items.map (fn (_cp0) = _cp0.2) })
+    self.ex.menu = Some (ExMenu { popup: popup, at: at, row: row, actions: items.map (fn (pair) = pair.2) })
 
   ## Keys for the Explorer menu, and the Explorer's own keys. True when used.
   pub def ex_key inout self k:KeyEvent -> bool
-    if let Some(_ifb85) = self.ex.menu
-      mut m = _ifb85
-      _m86 = m.popup.handle_key k
-      match _m86
-        PopupResult.Accept(i) ->
-          mut i = i
+    if let Some(mut m) = self.ex.menu
+      match m.popup.handle_key k
+        PopupResult.Accept(mut i) ->
           mut (a, row) = (m.actions[i], m.row)
           self.ex.menu = None
           self.ex_command a row
@@ -527,56 +396,24 @@ impl Workbench
       return false
     mut row = self.shell.explorer.list.selected
     mut r = self.shell.explorer.list.area
-    _mx87 = (trunc_i32 row) - (trunc_i32 self.shell.explorer.list.scroll)
-    _mx88 = 0
-    mut at = Point.new (r.x + 4) (r.y + (if (_mx87 > _mx88) == true then _mx87 else _mx88))
-    _m89 = k.key
-    mut _mf90 = false
-    if not _mf90
-      if (_m89 == Key.Backspace)
-        if (k.mods == Mods.NONE)
-          _mf90 = true
-          self.ex_command "up" row
-    if not _mf90
-      if (_m89 == Key.Enter)
-        if ((k.mods == Mods.NONE) and (self.shell.explorer.is_up row))
-          _mf90 = true
-          self.ex_command "up" row
-    if not _mf90
-      match _m89
-        Key.F(_vp91) ->
-          if (_vp91 == 2)
-            if (k.mods == Mods.NONE)
-              _mf90 = true
-              self.ex_command "rename" row
-        _ -> ()
-    if not _mf90
-      if (_m89 == Key.Delete)
-        if (k.mods == Mods.NONE)
-          _mf90 = true
-          self.ex_command "delete" row
-    if not _mf90
-      match _m89
-        Key.F(_vp92) ->
-          if (_vp92 == 10)
-            if (k.mods.shift)
-              _mf90 = true
-              self.open_ex_menu row at
-        _ -> ()
-    if not _mf90
-      _mf90 = true
-      return false
+    max_val = (trunc_i32 row) - (trunc_i32 self.shell.explorer.list.scroll)
+    max_val_2 = 0
+    mut at = Point.new (r.x + 4) (r.y + (if (max_val > max_val_2) == true then max_val else max_val_2))
+    match k.key
+      Key.Backspace if k.mods == Mods.NONE -> self.ex_command "up" row
+      Key.Enter if k.mods == Mods.NONE and self.shell.explorer.is_up row -> self.ex_command "up" row
+      Key.F(2) if k.mods == Mods.NONE -> self.ex_command "rename" row
+      Key.Delete if k.mods == Mods.NONE -> self.ex_command "delete" row
+      Key.F(10) if k.mods.shift -> self.open_ex_menu row at
+      _ -> return false
     true
 
   ## Clicks on the Explorer's menu, its header buttons and right-clicks
   ## on its rows. True when used.
   pub def ex_mouse inout self m:MouseEvent -> bool
-    if let Some(_ifb93) = self.ex.menu
-      mut menu = _ifb93
-      _m94 = menu.popup.handle_mouse m
-      match _m94
-        PopupResult.Accept(i) ->
-          mut i = i
+    if let Some(mut menu) = self.ex.menu
+      match menu.popup.handle_mouse m
+        PopupResult.Accept(mut i) ->
           mut (a, row) = (menu.actions[i], menu.row)
           self.ex.menu = None
           self.ex_command a row
@@ -586,49 +423,37 @@ impl Workbench
           ()
       return true
     mut l = self.layout
-    _le95 = self.shell.dock.side_of Tab.Explorer
-    if _le95.is_none
+    let Some(mut side) = self.shell.dock.side_of Tab.Explorer else
       return false
-    mut side = (_le95.unwrap)
     if (self.shell.dock.part side).current != (Some Tab.Explorer)
       return false
-    _le96 = l.part side
-    if _le96.is_none
+    let Some(mut pr) = l.part side else
       return false
-    mut pr = (_le96.unwrap)
     mut area = self.shell.explorer.list.area
     if not (area.contains m.pos)
       return false
     mut root_row = self.shell.explorer.root_row
     if (m.pos.y == (area.y + (trunc_i32 root_row))) and (self.shell.explorer.list.scroll == 0)
-      if let Some(_ifb97) = ((self.ex_buttons pr).find (fn (_cp0) = _cp0.0.contains m.pos)).map (fn (_cp0) = _cp0.1)
-        mut a = _ifb97
-        _ms98 = m.kind
-        mut _mm100 = false
-        if not _mm100
-          match _ms98
-            MouseKind.Down(_vp101) ->
-              if (_vp101 == Button.Left)
-                _mm100 = true
+      if let Some(mut a) = ((self.ex_buttons pr).find (fn (pair) = pair.0.contains m.pos)).map (fn (pair) = pair.1)
+        scrutinee = m.kind
+        mut matched = false
+        if not matched
+          match scrutinee
+            MouseKind.Down(inner) ->
+              if (inner == Button.Left)
+                matched = true
             _ -> ()
-        if _mm100
+        if matched
           self.shell.focus = Focus.View Tab.Explorer
           self.ex_command a root_row
         return true
-    _ifl102 = m.kind
-    mut _ifm103 = false
-    if not _ifm103
-      match _ifl102
-        MouseKind.Down(_vp104) ->
-          if (_vp104 == Button.Right)
-            _ifm103 = true
-            self.shell.focus = Focus.View Tab.Explorer
-            mut row = self.shell.explorer.list.scroll + (trunc_i64 (m.pos.y - area.y))
-            if row < self.shell.explorer.list.rows.length
-              self.shell.explorer.list.select row
-              self.open_ex_menu row m.pos
-            return true
-        _ -> ()
+    if let MouseKind.Down(Button.Right) = m.kind
+      self.shell.focus = Focus.View Tab.Explorer
+      mut row = self.shell.explorer.list.scroll + (trunc_i64 (m.pos.y - area.y))
+      if row < self.shell.explorer.list.rows.length
+        self.shell.explorer.list.select row
+        self.open_ex_menu row m.pos
+      return true
     false
 
   ## The header buttons' places: New File, New Folder, Refresh, Collapse All.
@@ -638,10 +463,7 @@ impl Workbench
     mut labels: Array[(String, String, String)] = [("\u{ea7f}", "+F", "new_file"), ("\u{ea80}", "+D", "new_folder"), ("\u{eb37}", "↻", "refresh"), ("\u{eac5}", "-", "collapse")]
     mut x = area.right - 1
     mut out = []
-    for _for105 in labels.rev
-      mut e = _for105.0
-      mut t = _for105.1
-      mut a = _for105.2
+    for (mut e, mut t, mut a) in labels.rev
       mut w = trunc_i32 (str_width (if (icons) == true then e else t))
       x -= w + 1
       if x <= (part.x + 8)
@@ -651,84 +473,43 @@ impl Workbench
 
   pub def draw_ex inout self inout c:Canvas theme:Theme -> ()
     mut l = self.layout
-    _ifl106 = (self.shell.dock.side_of Tab.Explorer, self.shell.explorer.list.scroll == 0)
-    if ((_ifl106.0.is_some) and (_ifl106.1 == true))
-      mut side = (_ifl106.0.unwrap)
+    if let (Some(mut side), true) = (self.shell.dock.side_of Tab.Explorer, self.shell.explorer.list.scroll == 0)
       if (self.shell.dock.part side).current == (Some Tab.Explorer)
-        if let Some(_ifb107) = l.part side
-          mut pr = _ifb107
+        if let Some(mut pr) = l.part side
           mut icons = theme.style.icons
-          for _for108 in self.ex_buttons pr
-            mut r = _for108.0
-            mut a = _for108.1
-            _mv112 = do
-              _ms109 = (a, icons)
-              mut _mf110 = false
-              mut _mres111: Option[String] = None
-              if not _mf110
-                if ((_ms109.0 == "new_file") and (_ms109.1 == true))
-                  _mf110 = true
-                  _mres111 = Some ("\u{ea7f}")
-              if not _mf110
-                if ((_ms109.0 == "new_folder") and (_ms109.1 == true))
-                  _mf110 = true
-                  _mres111 = Some ("\u{ea80}")
-              if not _mf110
-                if ((_ms109.0 == "refresh") and (_ms109.1 == true))
-                  _mf110 = true
-                  _mres111 = Some ("\u{eb37}")
-              if not _mf110
-                if ((_ms109.0 == "collapse") and (_ms109.1 == true))
-                  _mf110 = true
-                  _mres111 = Some ("\u{eac5}")
-              if not _mf110
-                if ((_ms109.0 == "new_file") and (_ms109.1 == false))
-                  _mf110 = true
-                  _mres111 = Some ("+F")
-              if not _mf110
-                if ((_ms109.0 == "new_folder") and (_ms109.1 == false))
-                  _mf110 = true
-                  _mres111 = Some ("+D")
-              if not _mf110
-                if ((_ms109.0 == "refresh") and (_ms109.1 == false))
-                  _mf110 = true
-                  _mres111 = Some ("↻")
-              if not _mf110
-                _mf110 = true
-                _mres111 = Some ("-")
-              _mres111.unwrap
-            mut label = _mv112
-            _ss113 = r.x
-            _ss114 = 1
-            mut row_st = (c.style_at (if (_ss113 > _ss114) == true then (_ss113 - _ss114) else 0) r.y) ?? theme.scheme.panel
+          for (mut r, mut a) in self.ex_buttons pr
+            mut label = match (a, icons)
+              ("new_file", true) -> "\u{ea7f}"
+              ("new_folder", true) -> "\u{ea80}"
+              ("refresh", true) -> "\u{eb37}"
+              ("collapse", true) -> "\u{eac5}"
+              ("new_file", false) -> "+F"
+              ("new_folder", false) -> "+D"
+              ("refresh", false) -> "↻"
+              _ -> "-"
+            lhs_val = r.x
+            lhs_val_2 = 1
+            mut row_st = (c.style_at (if (lhs_val > lhs_val_2) == true then (lhs_val - lhs_val_2) else 0) r.y) ?? theme.scheme.panel
             c.r_print r.x r.y label row_st
-    if let Some(_ifb115) = self.ex.menu
-      mut m = _ifb115
+    if let Some(mut m) = self.ex.menu
       mut screen = Rect.new 0 0 self.size.0 self.size.1
       m.popup.draw c m.at screen theme
 
   pub def ex_nodes self root_in:Node -> Node
     mut root = root_in
     mut l = self.layout
-    if let Some(_ifb116) = self.shell.dock.side_of Tab.Explorer
-      mut side = _ifb116
-      _ifl117 = (l.part side, ((self.shell.dock.part side).current == (Some Tab.Explorer)) and (self.shell.explorer.list.scroll == 0))
-      if ((_ifl117.0.is_some) and (_ifl117.1 == true))
-        mut pr = (_ifl117.0.unwrap)
+    if let Some(mut side) = self.shell.dock.side_of Tab.Explorer
+      if let (Some(mut pr), true) = (l.part side, ((self.shell.dock.part side).current == (Some Tab.Explorer)) and (self.shell.explorer.list.scroll == 0))
         mut names = [("new_file", "New File"), ("new_folder", "New Folder"), ("refresh", "Refresh Explorer"), ("collapse", "Collapse Folders")]
-        for _for118 in self.ex_buttons pr
-          mut r = _for118.0
-          mut a = _for118.1
-          mut name = ((names.find (fn (_cp0) = _cp0.0 == a)).map (fn (_cp0) = _cp0.1)) ?? a
+        for (mut r, mut a) in self.ex_buttons pr
+          mut name = ((names.find (fn (pair) = pair.0 == a)).map (fn (pair) = pair.1)) ?? a
           root = root.child (Node.new "explorer.$a" "button" name r)
-    if let Some(_ifb119) = self.ex.menu
-      mut m = _ifb119
+    if let Some(mut m) = self.ex.menu
       mut n = (Node.new "explorer.menu" "menu" "Explorer" m.popup.rect).focused true
-      for _for120 in m.popup.items.enumerate
-        mut i = _for120.0
-        mut label = (_for120.1).0
-        if let Some(_ifb121) = m.popup.item_rect i
-          mut r = _ifb121
+      for entry in m.popup.items.enumerate
+        mut i = entry.0
+        mut label = (entry.1).0
+        if let Some(mut r) = m.popup.item_rect i
           n = n.child (Node.new "explorer.menu.$i" "menuitem" label r)
       root = root.child n
     root
@@ -736,6 +517,6 @@ impl Workbench
 
 ## Quote a path for a shell's `cd`.
 def shell_quote s:String -> String
-  _fmt122 = s.replace "'" "'\\''"
-  "'$_fmt122'"
+  formatted = s.replace "'" "'\\''"
+  "'$formatted'"
 

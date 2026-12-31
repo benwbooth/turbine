@@ -179,10 +179,10 @@ def _ort_plan -> Option[OrtPlan]
 
 ## Load Magika's model ahead (off the UI thread) so the first look is quick.
 pub def warm -> ()
-  _sp2 = fn ()
+  task = fn ()
     _ = _ort_plan ()
     ()
-  spawn _sp2
+  spawn task
   ()
 
 ## What a file's content is.
@@ -251,28 +251,22 @@ def ws b:u8 -> bool
   ((b == 32) or (b == 9) or (b == 10) or (b == 13) or (b == 12)) or (b == 0x0b)
 
 def build_features beg:Array[u8] r_end:Array[u8] -> Array[i32]
-  _blk3 = do
+  mut b = do
     mut i = (beg.position (fn (c) = not (ws c))) ?? beg.length
     beg[i:]
-  mut b = _blk3
-  _blk4 = do
+  mut e = do
     mut _ri = r_end.length
     while (_ri > 0) and (ws r_end[_ri - 1])
       _ri -= 1
     r_end[:_ri]
-  mut e = _blk4
   mut feat: Array[i32] = []
   for _fi in 0..(BEG + END)
     feat.push PAD
-  for _for5 in (b.take BEG).enumerate
-    mut i = _for5.0
-    mut c = _for5.1
+  for (mut i, mut c) in (b.take BEG).enumerate
     feat[i] = trunc_i32 c
-  _mn6 = e.length
-  mut k = if (_mn6 < END) == true then _mn6 else END
-  for _for7 in e[e.length - k:].enumerate
-    mut i = _for7.0
-    mut c = _for7.1
+  min_val = e.length
+  mut k = if (min_val < END) == true then min_val else END
+  for (mut i, mut c) in e[e.length - k:].enumerate
     feat[((BEG + END) - k) + i] = trunc_i32 c
   feat
 
@@ -348,8 +342,8 @@ def classify feat:Array[i32] first:Array[u8] -> Option[Guess]
     idx += 1
   mut l = (table.LABELS.get best)?
   if score < l.threshold
-    _base8 = generic l.is_text
-    return Some (Guess { label: _base8.label, description: _base8.description, mime: _base8.mime, group: _base8.group, extensions: _base8.extensions, is_text: _base8.is_text, score: score })
+    base_val = generic l.is_text
+    return Some (Guess { label: base_val.label, description: base_val.description, mime: base_val.mime, group: base_val.group, extensions: base_val.extensions, is_text: base_val.is_text, score: score })
   mut l = (by_label l.overwrite) ?? l
   Some (guess_of l score)
 
@@ -357,8 +351,8 @@ def classify feat:Array[i32] first:Array[u8] -> Option[Guess]
 pub def identify_bytes bytes:Array[u8] -> Option[Guess]
   if bytes.is_empty
     return Some (Guess { label: "empty", description: "Empty file", mime: "inode/x-empty", group: "inode", extensions: [], is_text: false, score: 1.0 })
-  _mn9 = bytes.length
-  mut n = if (BLOCK < _mn9) == true then BLOCK else _mn9
+  min_val = bytes.length
+  mut n = if (BLOCK < min_val) == true then BLOCK else min_val
   mut beg = bytes[:n]
   mut r_end = bytes[bytes.length - n:]
   classify (build_features beg r_end) beg

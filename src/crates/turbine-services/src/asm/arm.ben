@@ -20,73 +20,30 @@ pub def lookup_arm64_register raw:String -> Option[RegDoc]
       return Some (RegDoc { name: "pc", kind: "Program Counter", size: "64-bit", role: "Address of the current instruction (not directly writable; read via `adr`/`adrp`).", aliases: None, abi: None })
     _ ->
       ()
-  _sp0 = l
-  _pfx1 = "x"
-  _call4 = ((if (_sp0.starts_with _pfx1) == true then Some _sp0[_pfx1.length:] else None).map (fn (s) = (true, s))).or_else fn ()
-    _sp2 = l
-    _pfx3 = "w"
-    (if (_sp2.starts_with _pfx3) == true then Some _sp2[_pfx3.length:] else None).map (fn (s) = (false, s))
-  _ifl5 = _call4
-  if (_ifl5.is_some)
-    mut is_64 = ((_ifl5.unwrap)).0
-    mut n_str = ((_ifl5.unwrap)).1
-    _prs6 = n_str.parse[u8]
-    _ifl7 = if (_prs6.is_some) == true then Ok (_prs6.unwrap) else Err "parse error"
-    if (_ifl7.is_ok)
-      mut n = (_ifl7.unwrap)
+  text = l
+  prefix_str = "x"
+  call_res = ((if (text.starts_with prefix_str) == true then Some text[prefix_str.length:] else None).map (fn (s) = (true, s))).or_else fn ()
+    text_2 = l
+    prefix_str_2 = "w"
+    (if (text_2.starts_with prefix_str_2) == true then Some text_2[prefix_str_2.length:] else None).map (fn (s) = (false, s))
+  if let Some((mut is_64, mut n_str)) = call_res
+    parsed = n_str.parse[u8]
+    if let Ok(mut n) = if (parsed.is_some) == true then Ok (parsed.unwrap) else Err "parse error"
       if n <= 30
-        _mv11 = do
-          _ms8 = n
-          mut _mf9 = false
-          mut _mres10: Option[String] = None
-          if not _mf9
-            if (_ms8 == 0)
-              _mf9 = true
-              _mres10 = Some ("1st argument & return value; caller-saved")
-          if not _mf9
-            if ((_ms8 >= 1) and (_ms8 <= 7))
-              _mf9 = true
-              _mres10 = Some ("Argument / result register (arg 2..8); caller-saved")
-          if not _mf9
-            if (_ms8 == 8)
-              _mf9 = true
-              _mres10 = Some ("Indirect result location; Linux ARM64 syscall number; caller-saved")
-          if not _mf9
-            if ((_ms8 >= 9) and (_ms8 <= 15))
-              _mf9 = true
-              _mres10 = Some ("Caller-saved temporary")
-          if not _mf9
-            if (_ms8 == 16)
-              _mf9 = true
-              _mres10 = Some ("Intra-procedure-call scratch (IP0/IP1); caller-saved; macOS syscall # in x16")
-          if not _mf9
-            if (_ms8 == 17)
-              _mf9 = true
-              _mres10 = Some ("Intra-procedure-call scratch (IP0/IP1); caller-saved; macOS syscall # in x16")
-          if not _mf9
-            if (_ms8 == 18)
-              _mf9 = true
-              _mres10 = Some ("Platform register (reserved on macOS/Windows; caller-saved on Linux)")
-          if not _mf9
-            if ((_ms8 >= 19) and (_ms8 <= 28))
-              _mf9 = true
-              _mres10 = Some ("Callee-saved register")
-          if not _mf9
-            if (_ms8 == 29)
-              _mf9 = true
-              _mres10 = Some ("Frame pointer (`fp`); callee-saved")
-          if not _mf9
-            if (_ms8 == 30)
-              _mf9 = true
-              _mres10 = Some ("Link register (`lr`); return address")
-          if not _mf9
-            _mf9 = true
-            _mres10 = Some ("")
-          _mres10.unwrap
-        mut abi = _mv11
-        _fmt12 = if (is_64) == true then "64-bit" else "lower 32 bits"
-        return Some (RegDoc { name: l, kind: "General-purpose Register", size: if (is_64) == true then "64-bit" else "32-bit (writes zero-extend to xN)", role: "AArch64 general-purpose register `x$n` ($_fmt12).", aliases: Some "x$n (64-bit), w$n (32-bit)", abi: Some abi })
-  _call13 = (_ben_utf8_chars l).next.and_then fn (c:String)
+        mut abi = match n
+          0 -> "1st argument & return value; caller-saved"
+          1..=7 -> "Argument / result register (arg 2..8); caller-saved"
+          8 -> "Indirect result location; Linux ARM64 syscall number; caller-saved"
+          9..=15 -> "Caller-saved temporary"
+          16 | 17 -> "Intra-procedure-call scratch (IP0/IP1); caller-saved; macOS syscall # in x16"
+          18 -> "Platform register (reserved on macOS/Windows; caller-saved on Linux)"
+          19..=28 -> "Callee-saved register"
+          29 -> "Frame pointer (`fp`); callee-saved"
+          30 -> "Link register (`lr`); return address"
+          _ -> ""
+        formatted = if (is_64) == true then "64-bit" else "lower 32 bits"
+        return Some (RegDoc { name: l, kind: "General-purpose Register", size: if (is_64) == true then "64-bit" else "32-bit (writes zero-extend to xN)", role: "AArch64 general-purpose register `x$n` ($formatted).", aliases: Some "x$n (64-bit), w$n (32-bit)", abi: Some abi })
+  call_res_2 = (_ben_utf8_chars l).next.and_then fn (c:String)
     match c
       "v" -> Some ("v", "128-bit NEON/FP vector")
       "q" -> Some ("q", "128-bit quad FP/SIMD")
@@ -95,193 +52,145 @@ pub def lookup_arm64_register raw:String -> Option[RegDoc]
       "h" -> Some ("h", "16-bit half FP")
       "b" -> Some ("b", "8-bit scalar")
       _ -> None
-  _ifl14 = _call13
-  if (_ifl14.is_some)
-    mut prefix = ((_ifl14.unwrap)).0
-    mut size = ((_ifl14.unwrap)).1
-    _prs15 = l[1:].parse[u8]
-    _ifl16 = if (_prs15.is_some) == true then Ok (_prs15.unwrap) else Err "parse error"
-    if (_ifl16.is_ok)
-      mut n = (_ifl16.unwrap)
+  if let Some((mut prefix, mut size)) = call_res_2
+    parsed_2 = l[1:].parse[u8]
+    if let Ok(mut n) = if (parsed_2.is_some) == true then Ok (parsed_2.unwrap) else Err "parse error"
       if n <= 31
-        _mv20 = do
-          _ms17 = n
-          mut _mf18 = false
-          mut _mres19: Option[String] = None
-          if not _mf18
-            if ((_ms17 >= 0) and (_ms17 <= 7))
-              _mf18 = true
-              _mres19 = Some ("FP/SIMD argument & return register; caller-saved")
-          if not _mf18
-            if ((_ms17 >= 8) and (_ms17 <= 15))
-              _mf18 = true
-              _mres19 = Some ("Lower 64 bits (`d8..d15`) callee-saved; upper 64 bits caller-saved")
-          if not _mf18
-            _mf18 = true
-            _mres19 = Some ("Caller-saved FP/SIMD temporary")
-          _mres19.unwrap
-        mut abi = _mv20
+        mut abi = match n
+          0..=7 -> "FP/SIMD argument & return register; caller-saved"
+          8..=15 -> "Lower 64 bits (`d8..d15`) callee-saved; upper 64 bits caller-saved"
+          _ -> "Caller-saved FP/SIMD temporary"
         return Some (RegDoc { name: l, kind: "FP / NEON Vector Register", size: size, role: "Floating-point / NEON register #$n (`$prefix$n`).", aliases: Some "v$n/q$n (128), d$n (64), s$n (32), h$n (16), b$n (8)", abi: Some abi })
   None
 
 pub def lookup_arm64_opcode raw:String -> Option[OpDoc]
   mut l = raw.to_lower
-  _sp21 = l
-  _pfx22 = "b."
-  _ifl23 = if (_sp21.starts_with _pfx22) == true then Some _sp21[_pfx22.length:] else None
-  if (_ifl23.is_some)
-    mut cc = (_ifl23.unwrap)
-    if let Some(_ifb24) = arm_cc cc
-      mut cond = _ifb24
+  text = l
+  prefix_str = "b."
+  if let Some(mut cc) = if (text.starts_with prefix_str) == true then Some text[prefix_str.length:] else None
+    if let Some(mut cond) = arm_cc cc
       mut params = "b.$cc label"
       return Some (OpDoc { mnemonic: l, summary: "Branch if $cond", params: params, operation: Some "if ($cond): pc ← label", flags: Some "Reads NZCV flags", notes: None })
-  _mv25 = do
-    match l
-      "mov" -> ("Move register or immediate", "mov Rd, Rn / #imm", Some "Rd ← src", Some "None")
-      "movz" -> ("Move wide with zero", "movz Rd, #imm16 [, lsl #shift]", Some "Rd ← imm16 << shift", Some "None")
-      "movn" -> ("Move wide with NOT", "movn Rd, #imm16 [, lsl #shift]", Some "Rd ← ~(imm16 << shift)", Some "None")
-      "movk" -> ("Move wide with keep", "movk Rd, #imm16 [, lsl #shift]", Some "Inserts imm16 into Rd at bit `shift`, keeping other bits", Some "None")
-      "mvn" -> ("Bitwise NOT", "mvn Rd, Rn", Some "Rd ← ~Rn", Some "None")
-      "ldr" -> ("Load register (32/64-bit)", "ldr Rt, [Rn, #off]", Some "Rt ← Mem[addr]", Some "None")
-      "ldrb" -> ("Load unsigned byte", "ldrb Wt, [Rn, #off]", Some "Wt ← ZeroExtend(Mem8[addr])", Some "None")
-      "ldrh" -> ("Load unsigned halfword (16-bit)", "ldrh Wt, [Rn, #off]", Some "Wt ← ZeroExtend(Mem16[addr])", Some "None")
-      "ldrsb" -> ("Load signed byte/halfword/word", "ldrs{b|h|w} Rt, [Rn, #off]", Some "Rt ← SignExtend(Mem[addr])", Some "None")
-      "ldrsh" -> ("Load signed byte/halfword/word", "ldrs{b|h|w} Rt, [Rn, #off]", Some "Rt ← SignExtend(Mem[addr])", Some "None")
-      "ldrsw" -> ("Load signed byte/halfword/word", "ldrs{b|h|w} Rt, [Rn, #off]", Some "Rt ← SignExtend(Mem[addr])", Some "None")
-      "ldp" -> ("Load pair of registers", "ldp Rt1, Rt2, [Rn, #off]", Some "Rt1 ← Mem[addr]; Rt2 ← Mem[addr + size]", Some "None")
-      "str" -> ("Store register (32/64-bit)", "str Rt, [Rn, #off]", Some "Mem[addr] ← Rt", Some "None")
-      "strb" -> ("Store byte", "strb Wt, [Rn, #off]", Some "Mem8[addr] ← Wt[7:0]", Some "None")
-      "strh" -> ("Store halfword (16-bit)", "strh Wt, [Rn, #off]", Some "Mem16[addr] ← Wt[15:0]", Some "None")
-      "stp" -> ("Store pair of registers", "stp Rt1, Rt2, [Rn, #off]", Some "Mem[addr] ← Rt1; Mem[addr + size] ← Rt2", Some "None")
-      "adr" -> ("Form PC-relative address (±1 MiB)", "adr Rd, label", Some "Rd ← pc + offset", Some "None")
-      "adrp" -> ("Form PC-relative 4 KiB page address (±4 GiB)", "adrp Rd, symbol", Some "Rd ← (pc & ~0xFFF) + (imm << 12)", Some "None")
-      "add" -> ("Add", "add Rd, Rn, Rm / #imm", Some "Rd ← Rn + op2", Some "None")
-      "adds" -> ("Add and set flags", "adds Rd, Rn, Rm / #imm", Some "Rd ← Rn + op2", Some "N, Z, C, V")
-      "adc" -> ("Add with carry", "adc Rd, Rn, Rm", Some "Rd ← Rn + Rm + C", Some "None")
-      "sub" -> ("Subtract", "sub Rd, Rn, Rm / #imm", Some "Rd ← Rn - op2", Some "None")
-      "subs" -> ("Subtract and set flags", "subs Rd, Rn, Rm / #imm", Some "Rd ← Rn - op2", Some "N, Z, C, V")
-      "sbc" -> ("Subtract with borrow", "sbc Rd, Rn, Rm", Some "Rd ← Rn - Rm - !C", Some "None")
-      "neg" -> ("Negate", "neg Rd, Rm", Some "Rd ← -Rm", Some "None")
-      "mul" -> ("Multiply", "mul Rd, Rn, Rm", Some "Rd ← Rn * Rm", Some "None")
-      "madd" -> ("Multiply-add", "madd Rd, Rn, Rm, Ra", Some "Rd ← Ra + (Rn * Rm)", Some "None")
-      "msub" -> ("Multiply-subtract", "msub Rd, Rn, Rm, Ra", Some "Rd ← Ra - (Rn * Rm)", Some "None")
-      "sdiv" -> ("Signed integer divide", "sdiv Rd, Rn, Rm", Some "Rd ← Rn / Rm (signed; 0 on div-by-0)", Some "None")
-      "udiv" -> ("Unsigned integer divide", "udiv Rd, Rn, Rm", Some "Rd ← Rn / Rm (unsigned; 0 on div-by-0)", Some "None")
-      "and" -> ("Bitwise AND", "and Rd, Rn, op2", Some "Rd ← Rn & op2", Some "None")
-      "ands" -> ("Bitwise AND and set flags", "ands Rd, Rn, op2", Some "Rd ← Rn & op2", Some "N, Z (C=0, V=0)")
-      "orr" -> ("Bitwise OR", "orr Rd, Rn, op2", Some "Rd ← Rn | op2", Some "None")
-      "eor" -> ("Bitwise exclusive OR (XOR)", "eor Rd, Rn, op2", Some "Rd ← Rn ^ op2", Some "None")
-      "bic" -> ("Bitwise bit clear (AND NOT)", "bic Rd, Rn, op2", Some "Rd ← Rn & ~op2", Some "None")
-      "tst" -> ("Bitwise test (alias for `ands xzr, ...`)", "tst Rn, op2", Some "flags ← Rn & op2", Some "N, Z")
-      "cmp" -> ("Compare (alias for `subs xzr, ...`)", "cmp Rn, op2", Some "flags ← Rn - op2", Some "N, Z, C, V")
-      "cmn" -> ("Compare negative (alias for `adds xzr, ...`)", "cmn Rn, op2", Some "flags ← Rn + op2", Some "N, Z, C, V")
-      "lsl" -> ("Logical shift left", "lsl Rd, Rn, shift", Some "Rd ← Rn << shift", Some "None")
-      "lsr" -> ("Logical shift right (unsigned)", "lsr Rd, Rn, shift", Some "Rd ← Rn >>> shift", Some "None")
-      "asr" -> ("Arithmetic shift right (signed)", "asr Rd, Rn, shift", Some "Rd ← Rn >> shift", Some "None")
-      "ror" -> ("Rotate right", "ror Rd, Rn, shift", Some "Rotates Rn right by `shift` bits", Some "None")
-      "sxtb" -> ("Sign-extend byte/halfword/word", "sxt{b|h|w} Rd, Wn", Some "Rd ← SignExtend(Wn)", Some "None")
-      "sxth" -> ("Sign-extend byte/halfword/word", "sxt{b|h|w} Rd, Wn", Some "Rd ← SignExtend(Wn)", Some "None")
-      "sxtw" -> ("Sign-extend byte/halfword/word", "sxt{b|h|w} Rd, Wn", Some "Rd ← SignExtend(Wn)", Some "None")
-      "uxtb" -> ("Zero-extend byte/halfword", "uxt{b|h} Rd, Wn", Some "Rd ← ZeroExtend(Wn)", Some "None")
-      "uxth" -> ("Zero-extend byte/halfword", "uxt{b|h} Rd, Wn", Some "Rd ← ZeroExtend(Wn)", Some "None")
-      "b" -> ("Unconditional branch", "b label", Some "pc ← label", Some "None")
-      "bl" -> ("Branch with link (call function)", "bl label", Some "x30 (lr) ← pc + 4; pc ← label", Some "None")
-      "br" -> ("Branch to register", "br Rn", Some "pc ← Rn", Some "None")
-      "blr" -> ("Branch with link to register (indirect call)", "blr Rn", Some "x30 (lr) ← pc + 4; pc ← Rn", Some "None")
-      "ret" -> ("Return from subroutine", "ret [Rn]", Some "pc ← Rn (defaults to x30 / lr)", Some "None")
-      "cbz" -> ("Compare and branch if zero", "cbz Rt, label", Some "if Rt == 0: pc ← label", Some "None")
-      "cbnz" -> ("Compare and branch if non-zero", "cbnz Rt, label", Some "if Rt != 0: pc ← label", Some "None")
-      "tbz" -> ("Test bit and branch if zero", "tbz Rt, #bit, label", Some "if bit(Rt, #bit) == 0: pc ← label", Some "None")
-      "tbnz" -> ("Test bit and branch if non-zero", "tbnz Rt, #bit, label", Some "if bit(Rt, #bit) != 0: pc ← label", Some "None")
-      "csel" -> ("Conditional select", "csel Rd, Rn, Rm, cond", Some "Rd ← cond ? Rn : Rm", Some "Reads NZCV")
-      "cset" -> ("Conditional set (1 or 0)", "cset Rd, cond", Some "Rd ← cond ? 1 : 0", Some "Reads NZCV")
-      "svc" -> ("Supervisor call (system call)", "svc #imm16", Some "Traps to OS kernel (Linux: syscall # in x8, args x0..x5)", Some "None")
-      "nop" -> ("No operation", "nop", Some "Does nothing", Some "None")
-      "dmb" -> ("Memory / instruction synchronization barrier", "dmb / dsb / isb [option]", Some "Orders memory/instruction visibility across cores", Some "None")
-      "dsb" -> ("Memory / instruction synchronization barrier", "dmb / dsb / isb [option]", Some "Orders memory/instruction visibility across cores", Some "None")
-      "isb" -> ("Memory / instruction synchronization barrier", "dmb / dsb / isb [option]", Some "Orders memory/instruction visibility across cores", Some "None")
-      "fmov" -> ("Floating-point move", "fmov Dd, Dn / Xn", Some "Moves FP/GP register value", Some "None")
-      "fadd" -> ("Floating-point add", "fadd Dd, Dn, Dm", Some "Dd ← Dn + Dm", Some "FPCR/FPSR")
-      "fsub" -> ("Floating-point subtract", "fsub Dd, Dn, Dm", Some "Dd ← Dn - Dm", Some "FPCR/FPSR")
-      "fmul" -> ("Floating-point multiply", "fmul Dd, Dn, Dm", Some "Dd ← Dn * Dm", Some "FPCR/FPSR")
-      "fdiv" -> ("Floating-point divide", "fdiv Dd, Dn, Dm", Some "Dd ← Dn / Dm", Some "FPCR/FPSR")
-      "fcmp" -> ("Floating-point compare", "fcmp Dn, Dm / #0.0", Some "Sets NZCV flags from Dn vs Dm", Some "N, Z, C, V")
-      _ -> return None
-  mut e: (String, String, Option[String], Option[String]) = _mv25
+  mut e: (String, String, Option[String], Option[String]) = match l
+    "mov" -> ("Move register or immediate", "mov Rd, Rn / #imm", Some "Rd ← src", Some "None")
+    "movz" -> ("Move wide with zero", "movz Rd, #imm16 [, lsl #shift]", Some "Rd ← imm16 << shift", Some "None")
+    "movn" -> ("Move wide with NOT", "movn Rd, #imm16 [, lsl #shift]", Some "Rd ← ~(imm16 << shift)", Some "None")
+    "movk" -> ("Move wide with keep", "movk Rd, #imm16 [, lsl #shift]", Some "Inserts imm16 into Rd at bit `shift`, keeping other bits", Some "None")
+    "mvn" -> ("Bitwise NOT", "mvn Rd, Rn", Some "Rd ← ~Rn", Some "None")
+    "ldr" -> ("Load register (32/64-bit)", "ldr Rt, [Rn, #off]", Some "Rt ← Mem[addr]", Some "None")
+    "ldrb" -> ("Load unsigned byte", "ldrb Wt, [Rn, #off]", Some "Wt ← ZeroExtend(Mem8[addr])", Some "None")
+    "ldrh" -> ("Load unsigned halfword (16-bit)", "ldrh Wt, [Rn, #off]", Some "Wt ← ZeroExtend(Mem16[addr])", Some "None")
+    "ldrsb" -> ("Load signed byte/halfword/word", "ldrs{b|h|w} Rt, [Rn, #off]", Some "Rt ← SignExtend(Mem[addr])", Some "None")
+    "ldrsh" -> ("Load signed byte/halfword/word", "ldrs{b|h|w} Rt, [Rn, #off]", Some "Rt ← SignExtend(Mem[addr])", Some "None")
+    "ldrsw" -> ("Load signed byte/halfword/word", "ldrs{b|h|w} Rt, [Rn, #off]", Some "Rt ← SignExtend(Mem[addr])", Some "None")
+    "ldp" -> ("Load pair of registers", "ldp Rt1, Rt2, [Rn, #off]", Some "Rt1 ← Mem[addr]; Rt2 ← Mem[addr + size]", Some "None")
+    "str" -> ("Store register (32/64-bit)", "str Rt, [Rn, #off]", Some "Mem[addr] ← Rt", Some "None")
+    "strb" -> ("Store byte", "strb Wt, [Rn, #off]", Some "Mem8[addr] ← Wt[7:0]", Some "None")
+    "strh" -> ("Store halfword (16-bit)", "strh Wt, [Rn, #off]", Some "Mem16[addr] ← Wt[15:0]", Some "None")
+    "stp" -> ("Store pair of registers", "stp Rt1, Rt2, [Rn, #off]", Some "Mem[addr] ← Rt1; Mem[addr + size] ← Rt2", Some "None")
+    "adr" -> ("Form PC-relative address (±1 MiB)", "adr Rd, label", Some "Rd ← pc + offset", Some "None")
+    "adrp" -> ("Form PC-relative 4 KiB page address (±4 GiB)", "adrp Rd, symbol", Some "Rd ← (pc & ~0xFFF) + (imm << 12)", Some "None")
+    "add" -> ("Add", "add Rd, Rn, Rm / #imm", Some "Rd ← Rn + op2", Some "None")
+    "adds" -> ("Add and set flags", "adds Rd, Rn, Rm / #imm", Some "Rd ← Rn + op2", Some "N, Z, C, V")
+    "adc" -> ("Add with carry", "adc Rd, Rn, Rm", Some "Rd ← Rn + Rm + C", Some "None")
+    "sub" -> ("Subtract", "sub Rd, Rn, Rm / #imm", Some "Rd ← Rn - op2", Some "None")
+    "subs" -> ("Subtract and set flags", "subs Rd, Rn, Rm / #imm", Some "Rd ← Rn - op2", Some "N, Z, C, V")
+    "sbc" -> ("Subtract with borrow", "sbc Rd, Rn, Rm", Some "Rd ← Rn - Rm - !C", Some "None")
+    "neg" -> ("Negate", "neg Rd, Rm", Some "Rd ← -Rm", Some "None")
+    "mul" -> ("Multiply", "mul Rd, Rn, Rm", Some "Rd ← Rn * Rm", Some "None")
+    "madd" -> ("Multiply-add", "madd Rd, Rn, Rm, Ra", Some "Rd ← Ra + (Rn * Rm)", Some "None")
+    "msub" -> ("Multiply-subtract", "msub Rd, Rn, Rm, Ra", Some "Rd ← Ra - (Rn * Rm)", Some "None")
+    "sdiv" -> ("Signed integer divide", "sdiv Rd, Rn, Rm", Some "Rd ← Rn / Rm (signed; 0 on div-by-0)", Some "None")
+    "udiv" -> ("Unsigned integer divide", "udiv Rd, Rn, Rm", Some "Rd ← Rn / Rm (unsigned; 0 on div-by-0)", Some "None")
+    "and" -> ("Bitwise AND", "and Rd, Rn, op2", Some "Rd ← Rn & op2", Some "None")
+    "ands" -> ("Bitwise AND and set flags", "ands Rd, Rn, op2", Some "Rd ← Rn & op2", Some "N, Z (C=0, V=0)")
+    "orr" -> ("Bitwise OR", "orr Rd, Rn, op2", Some "Rd ← Rn | op2", Some "None")
+    "eor" -> ("Bitwise exclusive OR (XOR)", "eor Rd, Rn, op2", Some "Rd ← Rn ^ op2", Some "None")
+    "bic" -> ("Bitwise bit clear (AND NOT)", "bic Rd, Rn, op2", Some "Rd ← Rn & ~op2", Some "None")
+    "tst" -> ("Bitwise test (alias for `ands xzr, ...`)", "tst Rn, op2", Some "flags ← Rn & op2", Some "N, Z")
+    "cmp" -> ("Compare (alias for `subs xzr, ...`)", "cmp Rn, op2", Some "flags ← Rn - op2", Some "N, Z, C, V")
+    "cmn" -> ("Compare negative (alias for `adds xzr, ...`)", "cmn Rn, op2", Some "flags ← Rn + op2", Some "N, Z, C, V")
+    "lsl" -> ("Logical shift left", "lsl Rd, Rn, shift", Some "Rd ← Rn << shift", Some "None")
+    "lsr" -> ("Logical shift right (unsigned)", "lsr Rd, Rn, shift", Some "Rd ← Rn >>> shift", Some "None")
+    "asr" -> ("Arithmetic shift right (signed)", "asr Rd, Rn, shift", Some "Rd ← Rn >> shift", Some "None")
+    "ror" -> ("Rotate right", "ror Rd, Rn, shift", Some "Rotates Rn right by `shift` bits", Some "None")
+    "sxtb" -> ("Sign-extend byte/halfword/word", "sxt{b|h|w} Rd, Wn", Some "Rd ← SignExtend(Wn)", Some "None")
+    "sxth" -> ("Sign-extend byte/halfword/word", "sxt{b|h|w} Rd, Wn", Some "Rd ← SignExtend(Wn)", Some "None")
+    "sxtw" -> ("Sign-extend byte/halfword/word", "sxt{b|h|w} Rd, Wn", Some "Rd ← SignExtend(Wn)", Some "None")
+    "uxtb" -> ("Zero-extend byte/halfword", "uxt{b|h} Rd, Wn", Some "Rd ← ZeroExtend(Wn)", Some "None")
+    "uxth" -> ("Zero-extend byte/halfword", "uxt{b|h} Rd, Wn", Some "Rd ← ZeroExtend(Wn)", Some "None")
+    "b" -> ("Unconditional branch", "b label", Some "pc ← label", Some "None")
+    "bl" -> ("Branch with link (call function)", "bl label", Some "x30 (lr) ← pc + 4; pc ← label", Some "None")
+    "br" -> ("Branch to register", "br Rn", Some "pc ← Rn", Some "None")
+    "blr" -> ("Branch with link to register (indirect call)", "blr Rn", Some "x30 (lr) ← pc + 4; pc ← Rn", Some "None")
+    "ret" -> ("Return from subroutine", "ret [Rn]", Some "pc ← Rn (defaults to x30 / lr)", Some "None")
+    "cbz" -> ("Compare and branch if zero", "cbz Rt, label", Some "if Rt == 0: pc ← label", Some "None")
+    "cbnz" -> ("Compare and branch if non-zero", "cbnz Rt, label", Some "if Rt != 0: pc ← label", Some "None")
+    "tbz" -> ("Test bit and branch if zero", "tbz Rt, #bit, label", Some "if bit(Rt, #bit) == 0: pc ← label", Some "None")
+    "tbnz" -> ("Test bit and branch if non-zero", "tbnz Rt, #bit, label", Some "if bit(Rt, #bit) != 0: pc ← label", Some "None")
+    "csel" -> ("Conditional select", "csel Rd, Rn, Rm, cond", Some "Rd ← cond ? Rn : Rm", Some "Reads NZCV")
+    "cset" -> ("Conditional set (1 or 0)", "cset Rd, cond", Some "Rd ← cond ? 1 : 0", Some "Reads NZCV")
+    "svc" -> ("Supervisor call (system call)", "svc #imm16", Some "Traps to OS kernel (Linux: syscall # in x8, args x0..x5)", Some "None")
+    "nop" -> ("No operation", "nop", Some "Does nothing", Some "None")
+    "dmb" -> ("Memory / instruction synchronization barrier", "dmb / dsb / isb [option]", Some "Orders memory/instruction visibility across cores", Some "None")
+    "dsb" -> ("Memory / instruction synchronization barrier", "dmb / dsb / isb [option]", Some "Orders memory/instruction visibility across cores", Some "None")
+    "isb" -> ("Memory / instruction synchronization barrier", "dmb / dsb / isb [option]", Some "Orders memory/instruction visibility across cores", Some "None")
+    "fmov" -> ("Floating-point move", "fmov Dd, Dn / Xn", Some "Moves FP/GP register value", Some "None")
+    "fadd" -> ("Floating-point add", "fadd Dd, Dn, Dm", Some "Dd ← Dn + Dm", Some "FPCR/FPSR")
+    "fsub" -> ("Floating-point subtract", "fsub Dd, Dn, Dm", Some "Dd ← Dn - Dm", Some "FPCR/FPSR")
+    "fmul" -> ("Floating-point multiply", "fmul Dd, Dn, Dm", Some "Dd ← Dn * Dm", Some "FPCR/FPSR")
+    "fdiv" -> ("Floating-point divide", "fdiv Dd, Dn, Dm", Some "Dd ← Dn / Dm", Some "FPCR/FPSR")
+    "fcmp" -> ("Floating-point compare", "fcmp Dn, Dm / #0.0", Some "Sets NZCV flags from Dn vs Dm", Some "N, Z, C, V")
+    _ -> return None
   Some (OpDoc { mnemonic: l, summary: e.0, params: e.1, operation: e.2, flags: e.3, notes: None })
 
 pub def lookup_arm32_register raw:String -> Option[RegDoc]
   mut l = raw.trim.to_lower
-  _mv35 = do
-    match l
-      "sp" -> ("sp (r13)", "Stack Pointer", "Points to top of stack (Full Descending by convention).", Some "r13", Some "Callee-preserved (AAPCS)")
-      "r13" -> ("sp (r13)", "Stack Pointer", "Points to top of stack (Full Descending by convention).", Some "r13", Some "Callee-preserved (AAPCS)")
-      "lr" -> ("lr (r14)", "Link Register", "Stores return address on `bl`/`blx`.", Some "r14", Some "Caller-saved")
-      "r14" -> ("lr (r14)", "Link Register", "Stores return address on `bl`/`blx`.", Some "r14", Some "Caller-saved")
-      "pc" -> ("pc (r15)", "Program Counter", "Current instruction address (+8 in ARM mode, +4 in Thumb).", Some "r15", None)
-      "r15" -> ("pc (r15)", "Program Counter", "Current instruction address (+8 in ARM mode, +4 in Thumb).", Some "r15", None)
-      "ip" -> ("ip (r12)", "Intra-Procedure Scratch", "Linker veneer / scratch register.", Some "r12", Some "Caller-saved")
-      "r12" -> ("ip (r12)", "Intra-Procedure Scratch", "Linker veneer / scratch register.", Some "r12", Some "Caller-saved")
-      "fp" -> ("fp (r11)", "Frame Pointer", "Frame pointer in ARM mode (r7 in Thumb).", Some "r11", Some "Callee-saved")
-      "r11" -> ("fp (r11)", "Frame Pointer", "Frame pointer in ARM mode (r7 in Thumb).", Some "r11", Some "Callee-saved")
-      "cpsr" -> ("cpsr", "Current Program Status Register", "Holds condition flags (N, Z, C, V), interrupt masks (I, F), Thumb bit (T), and processor mode.", None, None)
-      "spsr" -> ("spsr", "Saved Program Status Register", "Copy of CPSR saved on exception entry.", None, None)
-      _ ->
-        _sp26 = l
-        _pfx27 = "r"
-        _ifl28 = if (_sp26.starts_with _pfx27) == true then Some _sp26[_pfx27.length:] else None
-        if (_ifl28.is_some)
-          mut n_str = (_ifl28.unwrap)
-          _prs29 = n_str.parse[u8]
-          _ifl30 = if (_prs29.is_some) == true then Ok (_prs29.unwrap) else Err "parse error"
-          if (_ifl30.is_ok)
-            mut n = (_ifl30.unwrap)
-            if n <= 10
-              _mv34 = do
-                _ms31 = n
-                mut _mf32 = false
-                mut _mres33: Option[String] = None
-                if not _mf32
-                  if (_ms31 == 0)
-                    _mf32 = true
-                    _mres33 = Some ("1st argument & return value; caller-saved")
-                if not _mf32
-                  if ((_ms31 >= 1) and (_ms31 <= 3))
-                    _mf32 = true
-                    _mres33 = Some ("Argument / scratch register; caller-saved")
-                if not _mf32
-                  if (_ms31 == 7)
-                    _mf32 = true
-                    _mres33 = Some ("Callee-saved; Linux ARM EABI syscall number; Thumb frame pointer")
-                if not _mf32
-                  _mf32 = true
-                  _mres33 = Some ("Callee-saved (AAPCS)")
-                _mres33.unwrap
-              mut abi = _mv34
-              return Some (RegDoc { name: l, kind: "General-purpose Register", size: "32-bit", role: "ARM32 general-purpose register `r$n`.", aliases: None, abi: Some abi })
-        return None
-        ()
-  mut (name, kind, role, aliases, abi) = _mv35
+  match_val = match l
+    "sp" -> ("sp (r13)", "Stack Pointer", "Points to top of stack (Full Descending by convention).", Some "r13", Some "Callee-preserved (AAPCS)")
+    "r13" -> ("sp (r13)", "Stack Pointer", "Points to top of stack (Full Descending by convention).", Some "r13", Some "Callee-preserved (AAPCS)")
+    "lr" -> ("lr (r14)", "Link Register", "Stores return address on `bl`/`blx`.", Some "r14", Some "Caller-saved")
+    "r14" -> ("lr (r14)", "Link Register", "Stores return address on `bl`/`blx`.", Some "r14", Some "Caller-saved")
+    "pc" -> ("pc (r15)", "Program Counter", "Current instruction address (+8 in ARM mode, +4 in Thumb).", Some "r15", None)
+    "r15" -> ("pc (r15)", "Program Counter", "Current instruction address (+8 in ARM mode, +4 in Thumb).", Some "r15", None)
+    "ip" -> ("ip (r12)", "Intra-Procedure Scratch", "Linker veneer / scratch register.", Some "r12", Some "Caller-saved")
+    "r12" -> ("ip (r12)", "Intra-Procedure Scratch", "Linker veneer / scratch register.", Some "r12", Some "Caller-saved")
+    "fp" -> ("fp (r11)", "Frame Pointer", "Frame pointer in ARM mode (r7 in Thumb).", Some "r11", Some "Callee-saved")
+    "r11" -> ("fp (r11)", "Frame Pointer", "Frame pointer in ARM mode (r7 in Thumb).", Some "r11", Some "Callee-saved")
+    "cpsr" -> ("cpsr", "Current Program Status Register", "Holds condition flags (N, Z, C, V), interrupt masks (I, F), Thumb bit (T), and processor mode.", None, None)
+    "spsr" -> ("spsr", "Saved Program Status Register", "Copy of CPSR saved on exception entry.", None, None)
+    _ ->
+      text = l
+      prefix_str = "r"
+      if let Some(mut n_str) = if (text.starts_with prefix_str) == true then Some text[prefix_str.length:] else None
+        parsed = n_str.parse[u8]
+        if let Ok(mut n) = if (parsed.is_some) == true then Ok (parsed.unwrap) else Err "parse error"
+          if n <= 10
+            mut abi = match n
+              0 -> "1st argument & return value; caller-saved"
+              1..=3 -> "Argument / scratch register; caller-saved"
+              7 -> "Callee-saved; Linux ARM EABI syscall number; Thumb frame pointer"
+              _ -> "Callee-saved (AAPCS)"
+            return Some (RegDoc { name: l, kind: "General-purpose Register", size: "32-bit", role: "ARM32 general-purpose register `r$n`.", aliases: None, abi: Some abi })
+      return None
+      ()
+  mut (name, kind, role, aliases, abi) = match_val
   Some (RegDoc { name: name, kind: kind, size: "32-bit", role: role, aliases: aliases, abi: abi })
 
 pub def lookup_arm32_opcode raw:String -> Option[OpDoc]
   mut l = raw.to_lower
-  if let Some(_ifb36) = lookup_arm32_base l None
-    mut op = _ifb36
+  if let Some(mut op) = lookup_arm32_base l None
     return Some op
   mut base = l
   mut notes: Array[String] = []
   if base.length > 2
     mut tail = base[base.length - 2:]
-    if let Some(_ifb37) = arm_cc tail
-      mut cond = _ifb37
+    if let Some(mut cond) = arm_cc tail
       notes.push "Condition `$tail`: executes only if $cond."
       base = base[:base.length - 2]
-  _ss38 = base
-  _sfx39 = "s"
-  _ifl40 = if (_ss38.ends_with _sfx39) == true then Some _ss38[0:(_ss38.length - _sfx39.length)] else None
-  if (_ifl40.is_some)
-    mut stripped = (_ifl40.unwrap)
+  lhs_val = base
+  suffix_str = "s"
+  if let Some(mut stripped) = if (lhs_val.ends_with suffix_str) == true then Some lhs_val[0:(lhs_val.length - suffix_str.length)] else None
     if (lookup_arm32_base stripped None).is_some
       notes.push "Suffix `s`: updates CPSR condition flags (N, Z, C, V)."
       base = stripped
@@ -291,72 +200,69 @@ pub def lookup_arm32_opcode raw:String -> Option[OpDoc]
   Some op
 
 def lookup_arm32_base m:String extra:Option[String] -> Option[OpDoc]
-  _mv41 = do
-    match m
-      "mov" -> ("Move value to register", "mov Rd, Operand2", Some "Rd ← Operand2", Some "Only with `s` suffix")
-      "mvn" -> ("Move bitwise NOT", "mvn Rd, Operand2", Some "Rd ← ~Operand2", Some "Only with `s` suffix")
-      "ldr" -> ("Load 32-bit word", "ldr Rt, [Rn, #off]", Some "Rt ← Mem32[addr]", Some "None")
-      "ldrb" -> ("Load unsigned byte", "ldrb Rt, [Rn, #off]", Some "Rt ← ZeroExtend(Mem8[addr])", Some "None")
-      "ldrh" -> ("Load unsigned halfword", "ldrh Rt, [Rn, #off]", Some "Rt ← ZeroExtend(Mem16[addr])", Some "None")
-      "str" -> ("Store 32-bit word", "str Rt, [Rn, #off]", Some "Mem32[addr] ← Rt", Some "None")
-      "strb" -> ("Store byte", "strb Rt, [Rn, #off]", Some "Mem8[addr] ← Rt[7:0]", Some "None")
-      "strh" -> ("Store halfword", "strh Rt, [Rn, #off]", Some "Mem16[addr] ← Rt[15:0]", Some "None")
-      "ldm" -> ("Load multiple registers", "ldmfd sp!, {reglist}", Some "Loads register list from consecutive memory words", Some "None")
-      "ldmfd" -> ("Load multiple registers", "ldmfd sp!, {reglist}", Some "Loads register list from consecutive memory words", Some "None")
-      "ldmia" -> ("Load multiple registers", "ldmfd sp!, {reglist}", Some "Loads register list from consecutive memory words", Some "None")
-      "stm" -> ("Store multiple registers", "stmfd sp!, {reglist}", Some "Stores register list to consecutive memory words", Some "None")
-      "stmfd" -> ("Store multiple registers", "stmfd sp!, {reglist}", Some "Stores register list to consecutive memory words", Some "None")
-      "stmdb" -> ("Store multiple registers", "stmfd sp!, {reglist}", Some "Stores register list to consecutive memory words", Some "None")
-      "push" -> ("Push registers onto stack", "push {reglist}", Some "Alias for `stmdb sp!, {reglist}`", Some "None")
-      "pop" -> ("Pop registers from stack", "pop {reglist}", Some "Alias for `ldmia sp!, {reglist}`", Some "None")
-      "add" -> ("Add", "add Rd, Rn, Operand2", Some "Rd ← Rn + Operand2", Some "Only with `s` suffix")
-      "adc" -> ("Add with carry", "adc Rd, Rn, Operand2", Some "Rd ← Rn + Operand2 + C", Some "Only with `s` suffix")
-      "sub" -> ("Subtract", "sub Rd, Rn, Operand2", Some "Rd ← Rn - Operand2", Some "Only with `s` suffix")
-      "sbc" -> ("Subtract with carry", "sbc Rd, Rn, Operand2", Some "Rd ← Rn - Operand2 - !C", Some "Only with `s` suffix")
-      "rsb" -> ("Reverse subtract", "rsb Rd, Rn, Operand2", Some "Rd ← Operand2 - Rn", Some "Only with `s` suffix")
-      "mul" -> ("Multiply", "mul Rd, Rm, Rs", Some "Rd ← Rm * Rs", Some "Only with `s` suffix")
-      "mla" -> ("Multiply-accumulate", "mla Rd, Rm, Rs, Rn", Some "Rd ← (Rm * Rs) + Rn", Some "Only with `s` suffix")
-      "and" -> ("Bitwise AND", "and Rd, Rn, Operand2", Some "Rd ← Rn & Operand2", Some "Only with `s` suffix")
-      "orr" -> ("Bitwise OR", "orr Rd, Rn, Operand2", Some "Rd ← Rn | Operand2", Some "Only with `s` suffix")
-      "eor" -> ("Bitwise XOR", "eor Rd, Rn, Operand2", Some "Rd ← Rn ^ Operand2", Some "Only with `s` suffix")
-      "bic" -> ("Bit clear (AND NOT)", "bic Rd, Rn, Operand2", Some "Rd ← Rn & ~Operand2", Some "Only with `s` suffix")
-      "cmp" -> ("Compare", "cmp Rn, Operand2", Some "flags ← Rn - Operand2", Some "N, Z, C, V")
-      "cmn" -> ("Compare negative", "cmn Rn, Operand2", Some "flags ← Rn + Operand2", Some "N, Z, C, V")
-      "tst" -> ("Bitwise test", "tst Rn, Operand2", Some "flags ← Rn & Operand2", Some "N, Z, C")
-      "teq" -> ("Test equivalence (XOR)", "teq Rn, Operand2", Some "flags ← Rn ^ Operand2", Some "N, Z, C")
-      "b" -> ("Branch", "b label", Some "pc ← label", Some "None")
-      "bl" -> ("Branch with link (call)", "bl label", Some "lr ← next_pc; pc ← label", Some "None")
-      "bx" -> ("Branch and exchange (ARM/Thumb)", "bx Rm", Some "pc ← Rm & ~1; T ← Rm[0]", Some "None")
-      "blx" -> ("Branch with link and exchange", "blx Rm / label", Some "lr ← next_pc; switches ARM/Thumb state", Some "None")
-      "swi" -> ("Supervisor call (syscall)", "svc #imm", Some "Traps to OS (Linux EABI: syscall # in r7, args r0..r5)", Some "None")
-      "svc" -> ("Supervisor call (syscall)", "svc #imm", Some "Traps to OS (Linux EABI: syscall # in r7, args r0..r5)", Some "None")
-      "nop" -> ("No operation", "nop", Some "Does nothing", Some "None")
-      "adr" -> ("Load PC-relative address", "adr Rd, label", Some "Rd ← pc + offset", Some "None")
-      "clz" -> ("Count leading zeros", "clz Rd, Rm", Some "Rd ← count of leading 0 bits in Rm", Some "None")
-      _ -> return None
-  mut e: (String, String, Option[String], Option[String]) = _mv41
+  mut e: (String, String, Option[String], Option[String]) = match m
+    "mov" -> ("Move value to register", "mov Rd, Operand2", Some "Rd ← Operand2", Some "Only with `s` suffix")
+    "mvn" -> ("Move bitwise NOT", "mvn Rd, Operand2", Some "Rd ← ~Operand2", Some "Only with `s` suffix")
+    "ldr" -> ("Load 32-bit word", "ldr Rt, [Rn, #off]", Some "Rt ← Mem32[addr]", Some "None")
+    "ldrb" -> ("Load unsigned byte", "ldrb Rt, [Rn, #off]", Some "Rt ← ZeroExtend(Mem8[addr])", Some "None")
+    "ldrh" -> ("Load unsigned halfword", "ldrh Rt, [Rn, #off]", Some "Rt ← ZeroExtend(Mem16[addr])", Some "None")
+    "str" -> ("Store 32-bit word", "str Rt, [Rn, #off]", Some "Mem32[addr] ← Rt", Some "None")
+    "strb" -> ("Store byte", "strb Rt, [Rn, #off]", Some "Mem8[addr] ← Rt[7:0]", Some "None")
+    "strh" -> ("Store halfword", "strh Rt, [Rn, #off]", Some "Mem16[addr] ← Rt[15:0]", Some "None")
+    "ldm" -> ("Load multiple registers", "ldmfd sp!, {reglist}", Some "Loads register list from consecutive memory words", Some "None")
+    "ldmfd" -> ("Load multiple registers", "ldmfd sp!, {reglist}", Some "Loads register list from consecutive memory words", Some "None")
+    "ldmia" -> ("Load multiple registers", "ldmfd sp!, {reglist}", Some "Loads register list from consecutive memory words", Some "None")
+    "stm" -> ("Store multiple registers", "stmfd sp!, {reglist}", Some "Stores register list to consecutive memory words", Some "None")
+    "stmfd" -> ("Store multiple registers", "stmfd sp!, {reglist}", Some "Stores register list to consecutive memory words", Some "None")
+    "stmdb" -> ("Store multiple registers", "stmfd sp!, {reglist}", Some "Stores register list to consecutive memory words", Some "None")
+    "push" -> ("Push registers onto stack", "push {reglist}", Some "Alias for `stmdb sp!, {reglist}`", Some "None")
+    "pop" -> ("Pop registers from stack", "pop {reglist}", Some "Alias for `ldmia sp!, {reglist}`", Some "None")
+    "add" -> ("Add", "add Rd, Rn, Operand2", Some "Rd ← Rn + Operand2", Some "Only with `s` suffix")
+    "adc" -> ("Add with carry", "adc Rd, Rn, Operand2", Some "Rd ← Rn + Operand2 + C", Some "Only with `s` suffix")
+    "sub" -> ("Subtract", "sub Rd, Rn, Operand2", Some "Rd ← Rn - Operand2", Some "Only with `s` suffix")
+    "sbc" -> ("Subtract with carry", "sbc Rd, Rn, Operand2", Some "Rd ← Rn - Operand2 - !C", Some "Only with `s` suffix")
+    "rsb" -> ("Reverse subtract", "rsb Rd, Rn, Operand2", Some "Rd ← Operand2 - Rn", Some "Only with `s` suffix")
+    "mul" -> ("Multiply", "mul Rd, Rm, Rs", Some "Rd ← Rm * Rs", Some "Only with `s` suffix")
+    "mla" -> ("Multiply-accumulate", "mla Rd, Rm, Rs, Rn", Some "Rd ← (Rm * Rs) + Rn", Some "Only with `s` suffix")
+    "and" -> ("Bitwise AND", "and Rd, Rn, Operand2", Some "Rd ← Rn & Operand2", Some "Only with `s` suffix")
+    "orr" -> ("Bitwise OR", "orr Rd, Rn, Operand2", Some "Rd ← Rn | Operand2", Some "Only with `s` suffix")
+    "eor" -> ("Bitwise XOR", "eor Rd, Rn, Operand2", Some "Rd ← Rn ^ Operand2", Some "Only with `s` suffix")
+    "bic" -> ("Bit clear (AND NOT)", "bic Rd, Rn, Operand2", Some "Rd ← Rn & ~Operand2", Some "Only with `s` suffix")
+    "cmp" -> ("Compare", "cmp Rn, Operand2", Some "flags ← Rn - Operand2", Some "N, Z, C, V")
+    "cmn" -> ("Compare negative", "cmn Rn, Operand2", Some "flags ← Rn + Operand2", Some "N, Z, C, V")
+    "tst" -> ("Bitwise test", "tst Rn, Operand2", Some "flags ← Rn & Operand2", Some "N, Z, C")
+    "teq" -> ("Test equivalence (XOR)", "teq Rn, Operand2", Some "flags ← Rn ^ Operand2", Some "N, Z, C")
+    "b" -> ("Branch", "b label", Some "pc ← label", Some "None")
+    "bl" -> ("Branch with link (call)", "bl label", Some "lr ← next_pc; pc ← label", Some "None")
+    "bx" -> ("Branch and exchange (ARM/Thumb)", "bx Rm", Some "pc ← Rm & ~1; T ← Rm[0]", Some "None")
+    "blx" -> ("Branch with link and exchange", "blx Rm / label", Some "lr ← next_pc; switches ARM/Thumb state", Some "None")
+    "swi" -> ("Supervisor call (syscall)", "svc #imm", Some "Traps to OS (Linux EABI: syscall # in r7, args r0..r5)", Some "None")
+    "svc" -> ("Supervisor call (syscall)", "svc #imm", Some "Traps to OS (Linux EABI: syscall # in r7, args r0..r5)", Some "None")
+    "nop" -> ("No operation", "nop", Some "Does nothing", Some "None")
+    "adr" -> ("Load PC-relative address", "adr Rd, label", Some "Rd ← pc + offset", Some "None")
+    "clz" -> ("Count leading zeros", "clz Rd, Rm", Some "Rd ← count of leading 0 bits in Rm", Some "None")
+    _ -> return None
   Some (OpDoc { mnemonic: m, summary: e.0, params: e.1, operation: e.2, flags: e.3, notes: extra })
 
 def arm_cc cc:String -> Option[String]
-  _mv42 = do
-    match cc
-      "eq" -> "equal (Z=1)"
-      "ne" -> "not equal (Z=0)"
-      "cs" -> "unsigned >= / carry set (C=1)"
-      "hs" -> "unsigned >= / carry set (C=1)"
-      "cc" -> "unsigned < / carry clear (C=0)"
-      "lo" -> "unsigned < / carry clear (C=0)"
-      "mi" -> "negative / minus (N=1)"
-      "pl" -> "positive or zero (N=0)"
-      "vs" -> "signed overflow (V=1)"
-      "vc" -> "no overflow (V=0)"
-      "hi" -> "unsigned > (C=1 && Z=0)"
-      "ls" -> "unsigned <= (C=0 || Z=1)"
-      "ge" -> "signed >= (N=V)"
-      "lt" -> "signed < (N!=V)"
-      "gt" -> "signed > (Z=0 && N=V)"
-      "le" -> "signed <= (Z=1 || N!=V)"
-      "al" -> "always"
-      _ -> return None
-  Some _mv42
+  match_val = match cc
+    "eq" -> "equal (Z=1)"
+    "ne" -> "not equal (Z=0)"
+    "cs" -> "unsigned >= / carry set (C=1)"
+    "hs" -> "unsigned >= / carry set (C=1)"
+    "cc" -> "unsigned < / carry clear (C=0)"
+    "lo" -> "unsigned < / carry clear (C=0)"
+    "mi" -> "negative / minus (N=1)"
+    "pl" -> "positive or zero (N=0)"
+    "vs" -> "signed overflow (V=1)"
+    "vc" -> "no overflow (V=0)"
+    "hi" -> "unsigned > (C=1 && Z=0)"
+    "ls" -> "unsigned <= (C=0 || Z=1)"
+    "ge" -> "signed >= (N=V)"
+    "lt" -> "signed < (N!=V)"
+    "gt" -> "signed > (Z=0 && N=V)"
+    "le" -> "signed <= (Z=1 || N!=V)"
+    "al" -> "always"
+    _ -> return None
+  Some match_val
 

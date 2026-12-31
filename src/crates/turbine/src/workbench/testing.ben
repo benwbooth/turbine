@@ -74,7 +74,7 @@ impl Status
 
   ## Several as one (a file's): a failure wins, then running, then passed.
   def combine a:Status b:Status -> Status
-    _ca1 = do
+    arg_val = do
       mut s = a
       match s
         Status.Failed -> 5
@@ -83,7 +83,7 @@ impl Status
         Status.Passed -> 2
         Status.Skipped -> 1
         Status.NotRun -> 0
-    _ca2 = do
+    arg_val_2 = do
       mut s = b
       match s
         Status.Failed -> 5
@@ -92,7 +92,7 @@ impl Status
         Status.Passed -> 2
         Status.Skipped -> 1
         Status.NotRun -> 0
-    if _ca1 >= _ca2
+    if arg_val >= arg_val_2
       a
     else
       b
@@ -116,18 +116,13 @@ impl Group
   ## The folder its runner names places from.
   def cwd self -> Path
     match self
-      Group.Cargo(dir, _, _) ->
-        mut dir = dir
+      Group.Cargo(mut dir, _, _) ->
         dir
-      Group.Pytest(root) ->
-        mut root = root
+      Group.Pytest(mut root) ->
         root
-      Group.Go(root, pkg, _) ->
-        mut root = root
-        mut pkg = pkg
+      Group.Go(mut root, mut pkg, _) ->
         root.join pkg
-      Group.Js(dir, _, _) ->
-        mut dir = dir
+      Group.Js(mut dir, _, _) ->
         dir
 
 
@@ -275,15 +270,14 @@ impl Testing
 
   ## A file was saved: if it could have tests, look again.
   pub def file_saved inout self p:Path -> ()
-    _pext7 = p.extension
-    _ms8 = (if (_pext7.is_empty) == true then None else Some _pext7).and_then (fn (e:String) = Some e)
-    mut could = (_ms8.is_some) and (((_ms8.unwrap) == "rs") or ((_ms8.unwrap) == "py") or ((_ms8.unwrap) == "go") or ((_ms8.unwrap) == "js") or ((_ms8.unwrap) == "jsx") or ((_ms8.unwrap) == "ts") or ((_ms8.unwrap) == "tsx") or ((_ms8.unwrap) == "mjs") or ((_ms8.unwrap) == "cjs"))
-    mut _sc10 = could
-    if _sc10
-      _call9 = self.root.is_some_and fn (rs:Array[Path])
+    ext = p.extension
+    scrutinee = (if (ext.is_empty) == true then None else Some ext).and_then (fn (e:String) = Some e)
+    mut could = (scrutinee.is_some) and (((scrutinee.unwrap) == "rs") or ((scrutinee.unwrap) == "py") or ((scrutinee.unwrap) == "go") or ((scrutinee.unwrap) == "js") or ((scrutinee.unwrap) == "jsx") or ((scrutinee.unwrap) == "ts") or ((scrutinee.unwrap) == "tsx") or ((scrutinee.unwrap) == "mjs") or ((scrutinee.unwrap) == "cjs"))
+    mut cond = could
+    if cond
+      cond = self.root.is_some_and fn (rs:Array[Path])
         rs.any (fn (r:Path) = p.starts_with r)
-      _sc10 = _call9
-    if (_sc10 and true)
+    if (cond and true)
       self.stale = Some (os_monotonic_ms ())
 
   ## The tests in a file, with their indexes.
@@ -314,10 +308,8 @@ def discover_in root:Path cancel:sync.AtomicBool -> Array[Test]
     seen += 1
     if (seen > MAX_DIRS) or (cancel.load 0)
       break
-    _le11 = turbine_host.app_fs.read_dir d
-    if _le11.is_err
+    let Ok(mut rd) = turbine_host.app_fs.read_dir d else
       continue
-    mut rd = (_le11.unwrap)
     for e in rd
       mut name = e.name
       if e.meta.is_dir
@@ -337,10 +329,8 @@ def discover_in root:Path cancel:sync.AtomicBool -> Array[Test]
   mut ctx = Ctx { root: root.to_path_buf, cargo: Dict {}, gomod: Dict {}, pkgjson: Dict {}, pyroot: Dict {} }
   mut out = []
   for f in files
-    _le12 = turbine_host.app_fs.read_to_string f
-    if _le12.is_err
+    let Ok(mut text) = turbine_host.app_fs.read_to_string f else
       continue
-    mut text = (_le12.unwrap)
     out.extend (tests_in f text ctx)
   out
 
@@ -393,13 +383,11 @@ impl Ctx
 ## The nearest folder (up to the root) with a file `name` that `read`
 ## makes something of; remembered for each folder asked about.
 def nearest[T] inout cache:Dict[Path, Option[(Path, T)]] root:Path dir:Path name:String read:fn (String) -> Option[T] -> Option[(Path, T)]
-  if let Some(_ifb13) = cache.get dir
-    mut v = _ifb13
+  if let Some(mut v) = cache.get dir
     return v
   mut found = None
   for d in _ben_path_ancestors dir
-    if let Some(_ifb14) = (turbine_host.app_fs.read_to_string (d.join name)).ok.and_then (fn (t) = read t)
-      mut v = _ifb14
+    if let Some(mut v) = (turbine_host.app_fs.read_to_string (d.join name)).ok.and_then (fn (t) = read t)
       found = Some (d.to_path_buf, v)
       break
     if (d == root) or (not (d.starts_with root))
@@ -415,148 +403,102 @@ def tests_in f:Path text:String inout ctx:Ctx -> Array[Test]
   if name.ends_with ".rs"
     if not (text.contains "test")
       return []
-    _call16 = nearest ctx.cargo root dir "Cargo.toml" fn (t)
+    call_res = nearest ctx.cargo root dir "Cargo.toml" fn (t)
       mut v = (toml.from_str t).ok?
       v["package"]["name"].as_str
-    _le17 = _call16
-    if _le17.is_none
+    let Some((mut pdir, mut pkg)) = call_res else
       return []
-    mut pdir = ((_le17.unwrap)).0
-    mut pkg = ((_le17.unwrap)).1
-    _le18 = rust_target pdir pkg f
-    if _le18.is_none
+    let Some((mut mods, mut sel)) = rust_target pdir pkg f else
       return []
-    mut mods = ((_le18.unwrap)).0
-    mut sel = ((_le18.unwrap)).1
-    _call19 = (rust_scan text).map fn (_cp0)
-      mut line = _cp0.0
-      mut inner = _cp0.1
-      mut n = _cp0.2
+    call_res_2 = (rust_scan text).map fn ((mut line, mut inner, mut n))
       mut full = (_ben_arr_concat_str (_ben_arr_concat_str mods inner) [n]).join "::"
       Test.new Lang.Rust (Group.Cargo pdir pkg sel) f line n full
-    return _call19
+    return call_res_2
   if name.ends_with ".py"
-    _call21 = (ctx.pyroot.entry dir).or_insert_with fn ()
+    mut proot = (ctx.pyroot.entry dir).or_insert_with fn ()
       for d in _ben_path_ancestors dir
         if ["pytest.ini", "pyproject.toml", "setup.cfg", "tox.ini", "setup.py"].any (fn (n) = turbine_host.app_fs.exists (d.join n))
           return d.to_path_buf
         if (d == root) or (not (d.starts_with root))
           break
       root
-    mut proot = _call21
-    _sp22 = f
-    _pfx23 = proot
-    mut rel = ((if (_sp22.starts_with _pfx23) == true then Some _sp22[_pfx23.length:] else None) ?? f).replace "\\" "/"
-    _call25 = (py_scan text).map fn (_cp0)
-      mut line = _cp0.0
-      mut r_class = _cp0.1
-      mut n = _cp0.2
-      _mv24 = do
-        match r_class
-          Some(c) ->
-            mut c = c
-            ("$rel::$c::$n", "$c.$n")
-          None -> ("$rel::$n", n)
-      mut (full, shown) = _mv24
+    text_2 = f
+    prefix_str = proot
+    mut rel = ((if (text_2.starts_with prefix_str) == true then Some text_2[prefix_str.length:] else None) ?? f).replace "\\" "/"
+    call_res_3 = (py_scan text).map fn ((mut line, mut r_class, mut n))
+      match_val = match r_class
+        Some(mut c) ->
+          ("$rel::$c::$n", "$c.$n")
+        None -> ("$rel::$n", n)
+      mut (full, shown) = match_val
       Test.new Lang.Python (Group.Pytest proot) f line shown full
-    return _call25
+    return call_res_3
   if name.ends_with "_test.go"
-    _call29 = nearest ctx.gomod root dir "go.mod" fn (t)
+    call_res_4 = nearest ctx.gomod root dir "go.mod" fn (t)
       (str_lines t).find_map fn (l:String)
-        _sp26 = l.trim
-        _pfx27 = "module "
-        (if (_sp26.starts_with _pfx27) == true then Some _sp26[_pfx27.length:] else None).map fn (m)
-          _ts28 = _ben_trim_end_matches (_ben_trim_start_matches m.trim "\"") "\""
-          "$_ts28"
-    _le30 = _call29
-    if _le30.is_none
+        text_3 = l.trim
+        prefix_str_2 = "module "
+        (if (text_3.starts_with prefix_str_2) == true then Some text_3[prefix_str_2.length:] else None).map fn (m)
+          ts_val = _ben_trim_end_matches (_ben_trim_start_matches m.trim "\"") "\""
+          "$ts_val"
+    let Some((mut mroot, mut r_module)) = call_res_4 else
       return []
-    mut mroot = ((_le30.unwrap)).0
-    mut r_module = ((_le30.unwrap)).1
-    _sp31 = dir
-    _pfx32 = mroot
-    mut rel = ((if (_sp31.starts_with _pfx32) == true then Some _sp31[_pfx32.length:] else None) ?? (Path "")).replace "\\" "/"
+    text_4 = dir
+    prefix_str_3 = mroot
+    mut rel = ((if (text_4.starts_with prefix_str_3) == true then Some text_4[prefix_str_3.length:] else None) ?? (Path "")).replace "\\" "/"
     mut (pkg, r_import) = if (rel.is_empty) == true then (".", r_module) else ("./$rel", "$r_module/$rel")
-    return (go_scan text).map (fn (_cp0) = Test.new Lang.Go (Group.Go mroot pkg r_import) f _cp0.0 _cp0.1 _cp0.1)
+    return (go_scan text).map (fn ((a, b)) = Test.new Lang.Go (Group.Go mroot pkg r_import) f a b b)
   if js_test_file name
-    _tmp34 = fn (t:String)
-      _ifv33 = do
+    helper = fn (t:String)
+      branch_val = do
         if t.contains "vitest"
           Some "vitest"
         elif t.contains "jest"
           Some "jest"
         else
           None
-      Some _ifv33
-    mut runner = _tmp34
-    _le35 = nearest ctx.pkgjson root dir "package.json" runner
-    if not (((_le35.is_some) and ((((_le35.unwrap)).1.is_some))))
+      Some branch_val
+    mut runner = helper
+    let Some((mut pdir, Some(mut runner))) = nearest ctx.pkgjson root dir "package.json" runner else
       return []
-    mut pdir = ((_le35.unwrap)).0
-    mut runner = (((_le35.unwrap)).1.unwrap)
-    return (js_scan text).map (fn (_cp0) = Test.new Lang.Js (Group.Js pdir runner f.to_path_buf) f _cp0.0 _cp0.1 _cp0.2)
+    return (js_scan text).map (fn (pair) = Test.new Lang.Js (Group.Js pdir runner f.to_path_buf) f pair.0 pair.1 pair.2)
   []
 
 ## A Rust file's module path in its crate, and the Cargo target it's in.
 def rust_target pdir:Path pkg:String f:Path -> Option[(Array[String], Array[String])]
-  _sp36 = f
-  _pfx37 = pdir
-  mut rel = (if (_sp36.starts_with _pfx37) == true then Some _sp36[_pfx37.length:] else None).ok?
+  text = f
+  prefix_str = pdir
+  mut rel = (if (text.starts_with prefix_str) == true then Some text[prefix_str.length:] else None).ok?
   mut parts: Array[String] = rel
-  _mv48 = do
-    _ms38 = parts.first
-    mut _mf39 = false
-    mut _mres40: Option[Option[(Array[String], Array[String])]] = None
-    if not _mf39
-      if ((_ms38.is_some) and ((_ms38.unwrap) == "tests"))
-        if (parts.length == 2)
-          _mf39 = true
-          _ca41 = do
-            mut s: String = parts[1]
+  match parts.first
+    Some("tests") if parts.length == 2 ->
+      arg_val = do
+        mut s: String = parts[1]
+        _ben_trim_end_matches s ".rs"
+      Some ([], ["--test", arg_val])
+    Some("tests") if parts.length == 3 and parts[2] == "main.rs" -> Some ([], ["--test", parts[1]])
+    Some("src") if parts.length >= 3 and parts[1] == "bin" ->
+      mut bin = do
+        if parts.length == 3
+          do
+            mut s: String = parts[2]
             _ben_trim_end_matches s ".rs"
-          _mres40 = Some (Some ([], ["--test", _ca41]))
-    if not _mf39
-      if ((_ms38.is_some) and ((_ms38.unwrap) == "tests"))
-        if ((parts.length == 3) and (parts[2] == "main.rs"))
-          _mf39 = true
-          _mres40 = Some (Some ([], ["--test", parts[1]]))
-    if not _mf39
-      if ((_ms38.is_some) and ((_ms38.unwrap) == "src"))
-        if ((parts.length >= 3) and (parts[1] == "bin"))
-          _mf39 = true
-          _ifv44 = do
-            if parts.length == 3
-              _ca43 = do
-                mut s: String = parts[2]
-                _ben_trim_end_matches s ".rs"
-              _ca43
-            else
-              parts[2]
-          mut bin = _ifv44
-          _mres40 = Some (Some ([], ["--bin", bin]))
-    if not _mf39
-      if ((_ms38.is_some) and ((_ms38.unwrap) == "src"))
-        _mf39 = true
-        mut n = parts.length
-        _call45 = parts[1:].enumerate.filter fn (_cp0)
-          mut k = _cp0.0
-          mut p = _cp0.1
-          not (((k + 2) == n) and ((p == "lib.rs") or (p == "main.rs") or (p == "mod.rs")))
-        _call47 = _call45.map fn (_cp0)
-          mut p = _cp0.1
-          _ca46 = do
-            mut s: String = p
-            _ben_trim_end_matches s ".rs"
-          _ca46
-        mut mods: Array[String] = _call47
-        mut lib = turbine_host.app_fs.exists (pdir.join "src/lib.rs")
-        mut sel = (if (lib and (rel != (Path "src/main.rs"))) == true then ["--lib"] else ["--bin", pkg])
-        _mres40 = Some (Some (mods, sel))
-    if not _mf39
-      _mf39 = true
-      _mres40 = Some (None)
-    _mres40.unwrap
-  _mv48
+        else
+          parts[2]
+      Some ([], ["--bin", bin])
+    Some("src") ->
+      mut n = parts.length
+      call_res = parts[1:].enumerate.filter fn ((mut k, mut p))
+        not (((k + 2) == n) and ((p == "lib.rs") or (p == "main.rs") or (p == "mod.rs")))
+      mut mods: Array[String] = call_res.map fn (pair)
+        mut p = pair.1
+        do
+          mut s: String = p
+          _ben_trim_end_matches s ".rs"
+      mut lib = turbine_host.app_fs.exists (pdir.join "src/lib.rs")
+      mut sel = (if (lib and (rel != (Path "src/main.rs"))) == true then ["--lib"] else ["--bin", pkg])
+      Some (mods, sel)
+    _ -> None
 
 ## Rust source with comments and the insides of strings and characters
 ## blanked (lines kept), so braces and words in them don't count.
@@ -586,11 +528,10 @@ def rust_clean text:String -> String
           if depth == 0
             break
         else
-          _ca50 = do
+          do
             mut out: String = out
             mut ch: String = c[i]
             out += if (ch == "\n") == true then "\n" else " "
-          _ca50
           i += 1
       continue
     if ((ch == "r") or ((ch == "b") and (next == (Some "r")))) and ((i == 0) or (not ((_ben_is_alnum c[i - 1]) or (c[i - 1] == "_"))))
@@ -607,11 +548,10 @@ def rust_clean text:String -> String
             out += " ".string.repeat (hashes + 1)
             i += hashes + 1
             break
-          _ca51 = do
+          do
             mut out: String = out
             mut ch: String = c[i]
             out += if (ch == "\n") == true then "\n" else " "
-          _ca51
           i += 1
         continue
     if ch == "\""
@@ -620,39 +560,34 @@ def rust_clean text:String -> String
       while i < c.length
         if c[i] == "\\"
           out += " "
-          if let Some(_ifb52) = c.get (i + 1)
-            mut n = _ifb52
-            _ca53 = do
+          if let Some(mut n) = c.get (i + 1)
+            do
               mut out: String = out
               mut ch: String = n
               out += if (ch == "\n") == true then "\n" else " "
-            _ca53
           i += 2
           continue
         if c[i] == "\""
           out += " "
           i += 1
           break
-        _ca54 = do
+        do
           mut out: String = out
           mut ch: String = c[i]
           out += if (ch == "\n") == true then "\n" else " "
-        _ca54
         i += 1
       continue
     if ch == "'"
-      _ifv56 = do
+      mut len = do
         if next == (Some "\\")
-          _call55 = (c.get (i + 2)..9223372036854775807).and_then fn (r:String)
+          call_res = (c.get (i + 2)..9223372036854775807).and_then fn (r:String)
             (r.skip 1).position (fn (x) = x == "'")
-          _call55.map (fn (p) = p + 4)
+          call_res.map (fn (p) = p + 4)
         elif (c.get (i + 2)) == (Some "'")
           Some 3
         else
           None
-      mut len = _ifv56
-      if let Some(_ifb57) = len.filter (fn (n) = (n <= 12) and ((i + n) <= c.length))
-        mut n = _ifb57
+      if let Some(mut n) = len.filter (fn (n) = (n <= 12) and ((i + n) <= c.length))
         out += " ".string.repeat n
         i += n
         continue
@@ -669,39 +604,35 @@ def rust_scan text:String -> Array[(i64, Array[String], String)]
   mut depth = 0
   mut mods: Array[(String, i32)] = []
   mut pending = false
-  for _for58 in (str_lines clean).enumerate
-    mut i = _for58.0
-    mut line = _for58.1
+  for (mut i, mut line) in (str_lines clean).enumerate
     mut t = line.trim
     mut rest = t
     while true
-      _sp59 = rest
-      _pfx60 = "#["
-      _wl61 = if (_sp59.starts_with _pfx60) == true then Some _sp59[_pfx60.length:] else None
-      if not ((_wl61.is_some))
+      text_2 = rest
+      prefix_str = "#["
+      next_item = if (text_2.starts_with prefix_str) == true then Some text_2[prefix_str.length:] else None
+      if not ((next_item.is_some))
         break
-      mut a = (_wl61.unwrap)
+      mut a = (next_item.unwrap)
       mut r_end = (a.find "]") ?? a.length
       mut path = ((a[:r_end].split "(").next ?? "").trim
       if (path.ends_with "test") or (path == "test_case")
         pending = true
       rest = ((a.get (r_end + 1)..9223372036854775807) ?? "").trim_start
     if (pending and true)
-      if let Some(_ifb62) = FN.captures rest
-        mut m = _ifb62
+      if let Some(mut m) = FN.captures rest
         out.push (i, (mods.map (fn (m:(String, i32)) = m.0)).string.join "", "${m[1]}")
         pending = false
       elif not rest.is_empty
         pending = false
-    if let Some(_ifb63) = MOD.captures t
-      mut m = _ifb63
+    if let Some(mut m) = MOD.captures t
       mods.push ("${m[1]}", depth)
     for ch in _ben_utf8_chars line
       if ch == "{"
         depth += 1
       elif ch == "}"
         depth -= 1
-        while mods.last.is_some_and (fn (_cp0) = depth <= _cp0.1)
+        while mods.last.is_some_and (fn (pair) = depth <= pair.1)
           mods.pop_opt
   out
 
@@ -713,36 +644,28 @@ def py_scan text:String -> Array[(i64, Option[String], String)]
   mut out = []
   mut r_class: Option[String] = None
   mut method_indent: Option[i64] = None
-  for _for64 in (str_lines text).enumerate
-    mut i = _for64.0
-    mut line = _for64.1
+  for (mut i, mut line) in (str_lines text).enumerate
     mut t = line.trim
     if t.is_empty or (t.starts_with "#")
       continue
     mut indent = line.length - line.trim_start.length
     if indent == 0
-      if let Some(_ifb65) = CLASS.captures line
-        mut m = _ifb65
+      if let Some(mut m) = CLASS.captures line
         r_class = if ((m[1].starts_with "Test")) == true then Some "${m[1]}" else None
         method_indent = None
         continue
       if (not (t.starts_with "@")) and (not (t.starts_with ")"))
         r_class = None
-    _le66 = ANYDEF.captures line
-    if _le66.is_none
+    let Some(mut d) = ANYDEF.captures line else
       continue
-    mut d = (_le66.unwrap)
     mut ind = d[1].length
     if (r_class.is_some and (ind > 0)) and method_indent.is_none
       method_indent = Some ind
-    _le67 = DEF.captures line
-    if _le67.is_none
+    let Some(mut m) = DEF.captures line else
       continue
-    mut m = (_le67.unwrap)
     if ind == 0
       out.push (i, None, "${m[2]}")
-    elif let Some(_ifb68) = r_class
-      mut c = _ifb68
+    elif let Some(mut c) = r_class
       if (Some ind) == method_indent
         out.push (i, Some c, "${m[2]}")
   out
@@ -750,29 +673,21 @@ def py_scan text:String -> Array[(i64, Option[String], String)]
 ## A Go file's tests: (line, name).
 def go_scan text:String -> Array[(i64, String)]
   mut RE: regex.Regex = (regex.Regex.new r"^func\s+(Test\w*)\s*\(\s*\w+\s+\*testing\.T\s*\)").unwrap
-  _call70 = (str_lines text).enumerate.filter_map fn (_cp0)
-    mut i = _cp0.0
-    mut l = _cp0.1
+  (str_lines text).enumerate.filter_map fn ((mut i, mut l))
     mut n = "${((RE.captures l)?)[1]}"
-    _tv69 = if (((_ben_utf8_chars n[4:]).next.is_none_or (fn (c:String) = not c.is_lowercase))) == true then Some (i, n) else None
-    _tv69
-  _call70
+    if (((_ben_utf8_chars n[4:]).next.is_none_or (fn (c:String) = not c.is_lowercase))) == true then Some (i, n) else None
 
 ## A Jest/Vitest file's tests: (line, title, full title with its describes).
 def js_scan text:String -> Array[(i64, String, String)]
   mut RE: regex.Regex = (regex.Regex.new "^(\\s*)(describe|test|it)(?:\\.(?:only|skip|concurrent|todo))?\\s*\\(\\s*(?:'((?:\\\\.|[^'\\\\])*)'|\"((?:\\\\.|[^\"\\\\])*)\"|`((?:\\\\.|[^`\\\\])*)`)").unwrap
   mut out = []
   mut stack: Array[(i64, String)] = []
-  for _for71 in (str_lines text).enumerate
-    mut i = _for71.0
-    mut line = _for71.1
-    _le72 = RE.captures line
-    if _le72.is_none
+  for (mut i, mut line) in (str_lines text).enumerate
+    let Some(mut m) = RE.captures line else
       continue
-    mut m = (_le72.unwrap)
     mut indent = m[1].length
     mut title = ((((m.get 3).or_else (fn () = (m.get 4))).or_else (fn () = (m.get 5))).map (fn (x) = (x.as_str.replace "\\'" "'").replace "\\\"" "\"")) ?? ""
-    while stack.last.is_some_and (fn (_cp0) = _cp0.0 >= indent)
+    while stack.last.is_some_and (fn (pair) = pair.0 >= indent)
       stack.pop_opt
     if m[2] == "describe"
       stack.push (indent, title)
@@ -787,97 +702,80 @@ def jobs_for tests:Array[Test] which:Array[i64] python:fn (Path) -> String -> Ar
   mut groups: Array[(Group, Array[i64])] = []
   for i in which
     mut g = tests[i].group
-    _m73 = groups.find (fn (_cp0) = _cp0.0 == g)
-    mut _mf74 = false
-    if not _mf74
-      if (_m73.is_some)
-        mut v = ((_m73.unwrap)).1
-        _mf74 = true
+    scrutinee = groups.find (fn (pair) = pair.0 == g)
+    mut matched = false
+    if not matched
+      if (scrutinee.is_some)
+        mut v = ((scrutinee.unwrap)).1
+        matched = true
         v.push i
-    if not _mf74
-      if (_m73.is_none)
-        _mf74 = true
+    if not matched
+      if (scrutinee.is_none)
+        matched = true
         groups.push (g, [i])
   mut out: Array[Job] = []
-  for _for76 in groups
-    mut g = _for76.0
-    mut idx = _for76.1
+  for (mut g, mut idx) in groups
     mut whole = (tests.filter (fn (t:Test) = t.group == g)).length == idx.length
     mut names: Array[String] = idx.map (fn (i) = tests[i].full)
-    _mv84 = do
-      match g
-        Group.Cargo(dir, pkg, sel) ->
-          mut dir = dir
-          mut pkg = pkg
-          mut sel = sel
-          _ca77 = do
-            mut v: Array[String] = ["cargo", "test", "-p", pkg]
+    match_val = match g
+      Group.Cargo(mut dir, mut pkg, mut sel) ->
+        mut c = do
+          mut v: Array[String] = ["cargo", "test", "-p", pkg]
+          v
+        c.extend sel
+        c.push "--no-fail-fast"
+        if not whole
+          c.push "--"
+          c.push "--exact"
+          c.extend names
+        (c, dir, None)
+      Group.Pytest(mut root) ->
+        mut c = [python root]
+        arg_val = do
+          mut v: Array[String] = ["-m", "pytest", "-rA", "--tb=short", "-q", "--color=no", "-p", "no:cacheprovider"]
+          v
+        c.extend arg_val
+        if not whole
+          c.extend names
+        (c, root, None)
+      Group.Go(mut root, mut pkg, _) ->
+        mut c = do
+          mut v: Array[String] = ["go", "test", "-json", "-count=1"]
+          v
+        if not whole
+          c.push "-run"
+          formatted = names.join "|"
+          c.push "^($formatted)\$"
+        c.push pkg
+        (c, root, None)
+      Group.Js(mut dir, mut runner, mut file) ->
+        mut report = env.temp_dir.join "turbine-tests-${process.id}-${out.length}.json"
+        mut c = do
+          mut v: Array[String] = ["npx", "--no-install", runner]
+          v
+        if runner == "vitest"
+          arg_val_2 = do
+            mut v: Array[String] = ["run", "--reporter=json"]
             v
-          mut c = _ca77
-          c.extend sel
-          c.push "--no-fail-fast"
-          if not whole
-            c.push "--"
-            c.push "--exact"
-            c.extend names
-          (c, dir, None)
-        Group.Pytest(root) ->
-          mut root = root
-          mut c = [python root]
-          _ca78 = do
-            mut v: Array[String] = ["-m", "pytest", "-rA", "--tb=short", "-q", "--color=no", "-p", "no:cacheprovider"]
-            v
-          c.extend _ca78
-          if not whole
-            c.extend names
-          (c, root, None)
-        Group.Go(root, pkg, _) ->
-          mut root = root
-          mut pkg = pkg
-          _ca79 = do
-            mut v: Array[String] = ["go", "test", "-json", "-count=1"]
-            v
-          mut c = _ca79
-          if not whole
-            c.push "-run"
-            _fmt80 = names.join "|"
-            c.push "^($_fmt80)\$"
-          c.push pkg
-          (c, root, None)
-        Group.Js(dir, runner, file) ->
-          mut dir = dir
-          mut runner = runner
-          mut file = file
-          mut report = env.temp_dir.join "turbine-tests-${process.id}-${out.length}.json"
-          _ca81 = do
-            mut v: Array[String] = ["npx", "--no-install", runner]
-            v
-          mut c = _ca81
-          if runner == "vitest"
-            _ca82 = do
-              mut v: Array[String] = ["run", "--reporter=json"]
-              v
-            c.extend _ca82
-          else
-            c.push "--json"
-          c.push "--outputFile"
-          c.push "${report.display}"
-          c.push "${file.display}"
-          if not whole
-            c.push "-t"
-            _fmt83 = (names.map (fn (n:String) = regex.escape n)).join "|"
-            c.push "^($_fmt83)\$"
-          (c, dir, Some report)
-    mut (cmd, cwd, report) = _mv84
+          c.extend arg_val_2
+        else
+          c.push "--json"
+        c.push "--outputFile"
+        c.push "${report.display}"
+        c.push "${file.display}"
+        if not whole
+          c.push "-t"
+          formatted_2 = (names.map (fn (n:String) = regex.escape n)).join "|"
+          c.push "^($formatted_2)\$"
+        (c, dir, Some report)
+    mut (cmd, cwd, report) = match_val
     out.push (Job { group: g, cmd: cmd, cwd: cwd, report: report, tests: names })
   out
 
 ## Run the jobs one after another (on a thread of their own), telling how
 ## they go: each line of output as it comes.
 def run_jobs jobs:Array[Job] tx:Channel[Ev] cancel:sync.AtomicBool pid:sync.AtomicUsize -> ()
-  for _for85 in jobs.enumerate
-    mut k = _for85.0
-    mut j = _for85.1
+  for (mut k, mut j) in jobs.enumerate
     if cancel.load 0
       if (tx.send (Ev.Done k (Ok false))) == true then Ok () else Err "closed"
       continue
@@ -885,29 +783,24 @@ def run_jobs jobs:Array[Job] tx:Channel[Ev] cancel:sync.AtomicBool pid:sync.Atom
     mut cmd = ((((((turbine_host.command j.cmd[0]).args j.cmd[1:]).current_dir j.cwd).env "CARGO_TERM_COLOR" "never").env "NO_COLOR" "1").env "FORCE_COLOR" "0").build
     ((cmd.stdin 2).stdout 1).stderr 1
     cmd.process_group 0
-    _mv87 = do
-      _m86 = cmd.spawn
-      match _m86
-        Ok(c) ->
-          mut c = c
-          c
-        Err(e) ->
-          mut e = e
-          if (tx.send (Ev.Done k (Err "${j.cmd[0]}: $e"))) == true then Ok () else Err "closed"
-          continue
-          ()
-    mut child = _mv87
+    mut child = match cmd.spawn
+      Ok(mut c) ->
+        c
+      Err(mut e) ->
+        if (tx.send (Ev.Done k (Err "${j.cmd[0]}: $e"))) == true then Ok () else Err "closed"
+        continue
+        ()
     pid.store child.id 0
     mut streams: Array[process.ChildPipe] = []
     if let Some(_s_out) = child.stdout
       streams.push _s_out
     if let Some(_s_err) = child.stderr
       streams.push _s_err
-    _call90 = streams.map fn (r)
+    mut readers = streams.map fn (r)
       r_c = r
       tx_c = tx
       k_c = k
-      _sp89 = fn ()
+      task = fn ()
         while true
           mut l = ""
           _rl = r_c.read_line l
@@ -919,16 +812,13 @@ def run_jobs jobs:Array[Job] tx:Channel[Ev] cancel:sync.AtomicBool pid:sync.Atom
             l = l[0:(l.length - 1)]
           _ = tx_c.send (Ev.Line k_c l)
         ()
-      spawn _sp89
-    mut readers = _call90
+      spawn task
     for r in readers
       r.join
     mut status = child.wait
     pid.store 0 0
-    if let Some(_ifb91) = j.report
-      mut p = _ifb91
-      if let Ok(_ifb92) = turbine_host.app_fs.read_to_string p
-        mut t = _ifb92
+    if let Some(mut p) = j.report
+      if let Ok(mut t) = turbine_host.app_fs.read_to_string p
         if (tx.send (Ev.Report k t)) == true then Ok () else Err "closed"
       turbine_host.app_fs.remove_file p
     if (tx.send (Ev.Done k ((status.map (fn (s) = s.success))))) == true then Ok () else Err "closed"
@@ -954,26 +844,21 @@ def rust_panic text:String -> (Option[String], Option[(String, i64)])
   mut NEW: regex.Regex = (regex.Regex.new r"panicked at ([^\s:]+):(\d+):\d+:?\s*$").unwrap
   mut OLD: regex.Regex = (regex.Regex.new r"panicked at '(.*)', ([^\s:]+):(\d+):\d+").unwrap
   mut lines: Array[String] = str_lines text
-  for _for93 in lines.enumerate
-    mut k = _for93.0
-    mut l = _for93.1
-    if let Some(_ifb94) = NEW.captures l
-      mut m = _ifb94
+  for (mut k, mut l) in lines.enumerate
+    if let Some(mut m) = NEW.captures l
       mut msg: Array[String] = lines[k + 1:].take_while (fn (x) = (not (x.starts_with "note:")) and (not x.trim.is_empty))
-      _prs95 = m[2].parse[i64]
-      return ((Some (msg.join "\n")).filter (fn (s) = not s.is_empty), Some ("${m[1]}", (if (_prs95.is_some) == true then Ok (_prs95.unwrap) else Err "parse error") ?? 1))
-    if let Some(_ifb96) = OLD.captures l
-      mut m = _ifb96
-      _prs97 = m[3].parse[i64]
-      return (Some "${m[1]}", Some ("${m[2]}", (if (_prs97.is_some) == true then Ok (_prs97.unwrap) else Err "parse error") ?? 1))
+      parsed = m[2].parse[i64]
+      return ((Some (msg.join "\n")).filter (fn (s) = not s.is_empty), Some ("${m[1]}", (if (parsed.is_some) == true then Ok (parsed.unwrap) else Err "parse error") ?? 1))
+    if let Some(mut m) = OLD.captures l
+      parsed_2 = m[3].parse[i64]
+      return (Some "${m[1]}", Some ("${m[2]}", (if (parsed_2.is_some) == true then Ok (parsed_2.unwrap) else Err "parse error") ?? 1))
   (None, None)
 
 ## One line of libtest's output.
 def parse_rust inout p:Parse line:String inout out:Array[Verdict] -> ()
   mut RES: regex.Regex = (regex.Regex.new r"^test (\S+)(?: - should panic)? \.\.\. (ok|FAILED|ignored(?:, .*)?)$").unwrap
   mut SEC: regex.Regex = (regex.Regex.new r"^---- (\S+) std(?:out|err) ----$").unwrap
-  if let Some(_ifb98) = SEC.captures line
-    mut m = _ifb98
+  if let Some(mut m) = SEC.captures line
     flush_rust p out
     p.section = Some "${m[1]}"
     return ()
@@ -984,15 +869,11 @@ def parse_rust inout p:Parse line:String inout out:Array[Verdict] -> ()
       p.buf += line
       p.buf += "\n"
       return ()
-  if let Some(_ifb99) = RES.captures line
-    mut m = _ifb99
-    _mv101 = do
-      _m100 = m[2]
-      match _m100
-        "ok" -> Status.Passed
-        "FAILED" -> Status.Failed
-        _ -> Status.Skipped
-    mut st = _mv101
+  if let Some(mut m) = RES.captures line
+    mut st = match m[2]
+      "ok" -> Status.Passed
+      "FAILED" -> Status.Failed
+      _ -> Status.Skipped
     out.push (Verdict.new m[1] st)
     return ()
   if ((not (line.starts_with "test ")) and (not (line.starts_with "running "))) and (not line.trim.is_empty)
@@ -1000,10 +881,8 @@ def parse_rust inout p:Parse line:String inout out:Array[Verdict] -> ()
     p.loose += "\n"
 
 def flush_rust inout p:Parse inout out:Array[Verdict] -> ()
-  _le102 = p.section.take
-  if _le102.is_none
+  let Some(mut name) = p.section.take else
     return ()
-  mut name = (_le102.unwrap)
   mut text = p.buf
   mut (message, at) = rust_panic text
   out.push (Verdict { full: name, status: Status.Failed, message: message, at: at, output: Some text.trim })
@@ -1013,8 +892,7 @@ def parse_pytest inout p:Parse line:String inout out:Array[Verdict] -> ()
   mut SEC: regex.Regex = (regex.Regex.new r"^_{3,} (\S.*?) _{3,}$").unwrap
   mut RES: regex.Regex = (regex.Regex.new r"^(PASSED|FAILED|ERROR|XFAIL|XPASS) (\S+?)(?:\[[^\]]*\])?(?: - (.*))?$").unwrap
   mut SKIP: regex.Regex = (regex.Regex.new r"^SKIPPED \[\d+\] ([^:]+):(\d+): ?(.*)$").unwrap
-  if let Some(_ifb103) = SEC.captures line
-    mut m = _ifb103
+  if let Some(mut m) = SEC.captures line
     flush_pytest p out
     p.section = Some "${m[1]}"
     return ()
@@ -1025,149 +903,118 @@ def parse_pytest inout p:Parse line:String inout out:Array[Verdict] -> ()
     p.buf += line
     p.buf += "\n"
     return ()
-  if let Some(_ifb104) = RES.captures line
-    mut m = _ifb104
-    _ms105 = m[1]
-    mut st = if ((_ms105 == "PASSED") or (_ms105 == "XFAIL")) == true then Status.Passed else Status.Failed
+  if let Some(mut m) = RES.captures line
+    scrutinee = m[1]
+    mut st = if ((scrutinee == "PASSED") or (scrutinee == "XFAIL")) == true then Status.Passed else Status.Failed
     mut v = Verdict.new m[2] st
     v.message = (m.get 3)
     out.push v
     return ()
-  if let Some(_ifb106) = SKIP.captures line
-    mut m = _ifb106
+  if let Some(mut m) = SKIP.captures line
     mut v = Verdict.new "@${m[1]}:${m[2]}" Status.Skipped
     v.message = Some "${m[3]}"
     out.push v
 
 def flush_pytest inout p:Parse inout out:Array[Verdict] -> ()
   mut AT: regex.Regex = (regex.Regex.new r"^(\S+\.py):(\d+): ").unwrap
-  _le107 = p.section.take
-  if _le107.is_none
+  let Some(mut name) = p.section.take else
     return ()
-  mut name = (_le107.unwrap)
   mut text = p.buf
   mut base = ((name.split "[").next ?? name).replace "." "::"
-  _call109 = ((str_lines text).filter_map (fn (l:String) = AT.captures l)).last.map fn (m)
-    _prs108 = m[2].parse[i64]
-    ("${m[1]}", (if (_prs108.is_some) == true then Ok (_prs108.unwrap) else Err "parse error") ?? 1)
-  mut at = _call109
+  mut at = ((str_lines text).filter_map (fn (l:String) = AT.captures l)).last.map fn (m)
+    parsed = m[2].parse[i64]
+    ("${m[1]}", (if (parsed.is_some) == true then Ok (parsed.unwrap) else Err "parse error") ?? 1)
   mut message = ((str_lines text).find (fn (l:String) = l.starts_with "E ")).map (fn (l:String) = l[1:].trim)
   out.push (Verdict { full: "::$base", status: Status.Failed, message: message, at: at, output: Some text.trim })
 
 ## One line of `go test -json`.
 def parse_go inout p:Parse line:String r_import:String inout out:Array[Verdict] -> ()
   mut AT: regex.Regex = (regex.Regex.new r"^\s+(\w[\w.-]*\.go):(\d+): (.*)$").unwrap
-  _le110 = json.try_parse line
-  if _le110.is_err
+  let Ok(mut v) = json.try_parse line else
     p.loose += line
     p.loose += "\n"
     return ()
-  mut v = (_le110.unwrap)
   if v["Package"].as_str.is_some_and (fn (x:String) = x != r_import)
     return ()
   mut action = v["Action"].as_str ?? ""
-  _le111 = v["Test"].as_str
-  if _le111.is_none
+  extracted = v["Test"].as_str
+  if extracted.is_none
     if action == "output"
       p.loose += v["Output"].as_str ?? ""
     return ()
-  mut test = (_le111.unwrap)
+  mut test = (extracted.unwrap)
   mut top = (test.split "/").next ?? test
-  mut _mf112 = false
-  if not _mf112
+  mut matched = false
+  if not matched
     if (action == "output")
-      _mf112 = true
+      matched = true
       mut o = v["Output"].as_str ?? ""
       p.buf += o
-      if let Some(_ifb113) = AT.captures o.trim_end
-        mut m = _ifb113
+      if let Some(mut m) = AT.captures o.trim_end
         mut v = Verdict.new top Status.Running
-        _prs114 = m[2].parse[i64]
-        v.at = Some ("${m[1]}", (if (_prs114.is_some) == true then Ok (_prs114.unwrap) else Err "parse error") ?? 1)
+        parsed = m[2].parse[i64]
+        v.at = Some ("${m[1]}", (if (parsed.is_some) == true then Ok (parsed.unwrap) else Err "parse error") ?? 1)
         v.message = Some "${m[3]}"
         out.push v
-  if not _mf112
+  if not matched
     if (action == "run")
-      _mf112 = true
+      matched = true
       out.push (Verdict.new top Status.Running)
-  if not _mf112
+  if not matched
     if (action == "pass")
       if (test == top)
-        _mf112 = true
-        _mv115 = do
-          match action
-            "pass" -> Status.Passed
-            "fail" -> Status.Failed
-            _ -> Status.Skipped
-        mut st = _mv115
+        matched = true
+        mut st = match action
+          "pass" -> Status.Passed
+          "fail" -> Status.Failed
+          _ -> Status.Skipped
         mut v = Verdict.new top st
         v.output = Some p.buf
         out.push v
-  if not _mf112
+  if not matched
     if (action == "fail")
       if (test == top)
-        _mf112 = true
-        _mv116 = do
-          match action
-            "pass" -> Status.Passed
-            "fail" -> Status.Failed
-            _ -> Status.Skipped
-        mut st = _mv116
+        matched = true
+        mut st = match action
+          "pass" -> Status.Passed
+          "fail" -> Status.Failed
+          _ -> Status.Skipped
         mut v = Verdict.new top st
         v.output = Some p.buf
         out.push v
-  if not _mf112
+  if not matched
     if (action == "skip")
       if (test == top)
-        _mf112 = true
-        _mv117 = do
-          match action
-            "pass" -> Status.Passed
-            "fail" -> Status.Failed
-            _ -> Status.Skipped
-        mut st = _mv117
+        matched = true
+        mut st = match action
+          "pass" -> Status.Passed
+          "fail" -> Status.Failed
+          _ -> Status.Skipped
         mut v = Verdict.new top st
         v.output = Some p.buf
         out.push v
-  if not _mf112
-    _mf112 = true
+  if not matched
+    matched = true
     ()
 
 ## Jest's or Vitest's JSON report: each test's file and verdict.
 def parse_js_report text:String -> Array[(Path, Verdict)]
-  _le118 = json.try_parse text
-  if _le118.is_err
+  let Ok(mut v) = json.try_parse text else
     return []
-  mut v = (_le118.unwrap)
   mut out = []
   for f in v["testResults"].as_array.flatten
     mut file = Path (f["name"].as_str ?? "")
     mut fname = (file.file_name.and_then (fn (n) = n.to_str)) ?? ""
     for a in f["assertionResults"].as_array.flatten
-      _mv122 = do
-        _ms119 = a["status"].as_str
-        mut _mf120 = false
-        mut _mres121 = None
-        if not _mf120
-          if ((_ms119.is_some) and ((_ms119.unwrap) == "passed"))
-            _mf120 = true
-            _mres121 = Some (Status.Passed)
-        if not _mf120
-          if ((_ms119.is_some) and ((_ms119.unwrap) == "failed"))
-            _mf120 = true
-            _mres121 = Some (Status.Failed)
-        if not _mf120
-          _mf120 = true
-          _mres121 = Some (Status.Skipped)
-        _mres121.unwrap
-      mut st = _mv122
+      mut st = match a["status"].as_str
+        Some("passed") -> Status.Passed
+        Some("failed") -> Status.Failed
+        _ -> Status.Skipped
       mut text = (a["failureMessages"].as_array.flatten.filter_map (fn (m:json.Json) = m.as_str)).join "\n"
-      _call125 = (str_lines text).find_map fn (l:String)
+      mut at = (str_lines text).find_map fn (l:String)
         mut i = (l.find fname)?
-        _prs123 = (_ben_trim_end_matches (((_ben_trim_start_matches l[i + fname.length:] ":").split ":").next?) ")").parse[i64]
-        _tv124 = (if (_prs123.is_some) == true then Ok (_prs123.unwrap) else Err "parse error").ok.map (fn (n) = ("${file.display}", n))
-        _tv124
-      mut at = _call125
+        parsed = (_ben_trim_end_matches (((_ben_trim_start_matches l[i + fname.length:] ":").split ":").next?) ")").parse[i64]
+        (if (parsed.is_some) == true then Ok (parsed.unwrap) else Err "parse error").ok.map (fn (n) = ("${file.display}", n))
       mut vd = Verdict.new (a["fullName"].as_str ?? "") st
       vd.message = ((str_lines text).find (fn (l:String) = not l.trim.is_empty)).map (fn (l:String) = l.trim)
       vd.at = at
@@ -1178,15 +1025,12 @@ def parse_js_report text:String -> Array[(Path, Verdict)]
 ## Files the runner couldn't run at all (a syntax error, an import that
 ## fails): each file and why.
 def js_file_errors text:String -> Array[(Path, String)]
-  _le126 = json.try_parse text
-  if _le126.is_err
+  let Ok(mut v) = json.try_parse text else
     return []
-  mut v = (_le126.unwrap)
-  _call127 = v["testResults"].as_array.flatten.filter fn (f:json.Json)
+  call_res = v["testResults"].as_array.flatten.filter fn (f:json.Json)
     (f["status"] == "failed") and (f["assertionResults"].as_array.is_none_or (fn (a:Array[json.Json]) = a.is_empty))
-  _call128 = _call127.map fn (f:json.Json)
+  call_res.map fn (f:json.Json)
     (Path (f["name"].as_str ?? ""), (f["message"].as_str.or_else (fn () = f["failureMessage"].as_str)) ?? "The file couldn't be run")
-  _call128
 
 ## A verdict on a test: its status (a running one's place only adds to
 ## it; once failed in a run, a parametrized test stays failed), message,
@@ -1196,29 +1040,22 @@ def apply inout t:Test v:Verdict cwd:Path -> ()
     t.status = v.status
   if v.message.is_some
     t.message = v.message
-  _ifl129 = v.at
-  if (_ifl129.is_some)
-    mut p = ((_ifl129.unwrap)).0
-    mut l = ((_ifl129.unwrap)).1
+  if let Some((mut p, mut l)) = v.at
     mut pb = Path p
-    _ifv132 = do
+    mut full = do
       if (pb.to_string.starts_with "/")
         pb
       elif not turbine_host.app_fs.local
         if t.file.ends_with pb
           t.file
         else
-          _opt130 = turbine_host.workspace.first.map (fn (w) = w.join pb)
-          _opt130 ?? (cwd.join pb)
+          (turbine_host.workspace.first.map (fn (w) = w.join pb)) ?? (cwd.join pb)
       else
         mut cands: Array[Path] = [((Some (t.file.parent)).map (fn (d) = d.join p)) ?? (cwd.join p)]
         cands.extend ((_ben_path_ancestors cwd).map (fn (a) = a.join p))
-        _opt131 = cands.find (fn (x) = x.is_file)
-        _opt131 ?? (cwd.join p)
-    mut full = _ifv132
-    _ss133 = 1
-    t.at = Some (full, if (l > _ss133) == true then (l - _ss133) else 0)
-  if let Some(_ifb134) = v.output.filter (fn (o:String) = not o.is_empty)
-    mut o = _ifb134
+        (cands.find (fn (x) = x.is_file)) ?? (cwd.join p)
+    lhs_val = 1
+    t.at = Some (full, if (l > lhs_val) == true then (l - lhs_val) else 0)
+  if let Some(mut o) = v.output.filter (fn (o:String) = not o.is_empty)
     t.output = o
 

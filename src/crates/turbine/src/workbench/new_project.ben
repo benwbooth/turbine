@@ -31,22 +31,20 @@ pub const TEMPLATES: Array[Template] = [("rust", "Rust", "Systems", "a Cargo bin
 def idents name:String -> (String, String)
   mut words: Array[String] = ((name.split (fn (c:String) = not (_ben_is_alnum c))).filter (fn (w) = not w.is_empty)).map (fn (_s:String) = _s.to_lower)
   mut snake = words.join "_"
-  mut _sc3 = snake.is_empty
-  if not _sc3
-    _call2 = snake.starts_with fn (c:String)
-      _asc0 = c
-      ((if (_asc0.is_empty) == true then -1 else (str_byte_at _asc0 0)) >= 48) and ((if (_asc0.is_empty) == true then -1 else (str_byte_at _asc0 0)) <= 57)
-    _sc3 = _call2
-  if (_sc3 and true)
+  mut cond = snake.is_empty
+  if not cond
+    cond = snake.starts_with fn (c:String)
+      ch = c
+      ((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) >= 48) and ((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) <= 57)
+  if (cond and true)
     snake = "p_$snake"
   mut camel: String = (words.map (fn (w:String) = w[:1].to_upper + w[1:])).string.join ""
-  mut _sc7 = camel.is_empty
-  if not _sc7
-    _call6 = camel.starts_with fn (c:String)
-      _asc4 = c
-      ((if (_asc4.is_empty) == true then -1 else (str_byte_at _asc4 0)) >= 48) and ((if (_asc4.is_empty) == true then -1 else (str_byte_at _asc4 0)) <= 57)
-    _sc7 = _call6
-  mut camel = if (_sc7) == true then "P$camel" else camel
+  mut cond_2 = camel.is_empty
+  if not cond_2
+    cond_2 = camel.starts_with fn (c:String)
+      ch_2 = c
+      ((if (ch_2.is_empty) == true then -1 else (str_byte_at ch_2 0)) >= 48) and ((if (ch_2.is_empty) == true then -1 else (str_byte_at ch_2 0)) <= 57)
+  mut camel = if (cond_2) == true then "P$camel" else camel
   (snake, camel)
 
 def fill t:String name:String ident:String r_class:String -> String
@@ -59,9 +57,8 @@ pub def create keys:Array[String] name:String parent:Path git:bool -> Result[(Pa
   mut dir = parent.join name
   if (turbine_host.app_fs.exists dir) and (not (((turbine_host.app_fs.read_dir dir))?).is_empty)
     return Err "${dir.display} isn't empty"
-  _call8 = keys.filter_map fn (k:String)
+  mut picked: Array[Template] = keys.filter_map fn (k:String)
     TEMPLATES.find (fn (t) = t.0 == k)
-  mut picked: Array[Template] = _call8
   if picked.is_empty
     return Err "Pick a language"
   mut several = picked.length > 1
@@ -70,15 +67,12 @@ pub def create keys:Array[String] name:String parent:Path git:bool -> Result[(Pa
   mut made = []
   for t in picked
     mut base = if (several) == true then (dir.join t.0) else dir
-    for _for9 in t.4
-      mut path = _for9.0
-      mut text = _for9.1
+    for (mut path, mut text) in t.4
       mut rel = fill path name ident r_class
       mut p = base.join rel
       if (rel == ".gitignore") and several
         ignore += fill text name ident r_class
-      if let Some(_ifb10) = Some (p.parent)
-        mut d = _ifb10
+      if let Some(mut d) = Some (p.parent)
         ((turbine_host.app_fs.create_dir_all d))?
       ((turbine_host.app_fs.write p (fill text name ident r_class)).map_err (fn (e) = "${p.display}: $e"))?
       if rel.ends_with ".sh"
@@ -112,14 +106,13 @@ impl Workbench
   ## Name, place and languages (the chosen one ticked).
   pub def new_project_dialog inout self key:String -> ()
     mut h = turbine_host.current.home
-    _ifv11 = do
+    mut parent = do
       if turbine_host.app_fs.local and (not (h.join "src").is_dir)
         h
       elif turbine_host.app_fs.local
         h.join "src"
       else
         h
-    mut parent = _ifv11
     mut label = (TEMPLATES.find (fn (t) = t.0 == key)).map_or key (fn (t) = t.1)
     mut checks: Array[dialog.Item] = TEMPLATES.map (fn (t) = ui.check "lang:${t.0}" t.1 (t.0 == key))
     mut per = checks.length.div_ceil 3
@@ -139,42 +132,38 @@ impl Workbench
     if name_c.is_empty or (name_c.contains "/")
       self.say "Give the project a name (no slashes)"
       return ()
-    _ch12 = make_chan[Result[Path, String]] 0
-    tx = _ch12
-    rx = _ch12
-    _sp13 = fn ()
+    chan = make_chan[Result[Path, String]] 0
+    tx = chan
+    rx = chan
+    task = fn ()
       _ = tx.send (create keys_c name_c parent_c git_c)
       ()
-    spawn _sp13
+    spawn task
     self.project_making = Some rx
 
   ## Each tick: a project made — its folder opened, its first file shown.
   pub def new_project_tick inout self -> ()
-    _le14 = self.project_making
-    if _le14.is_none
+    let Some(mut rx) = self.project_making else
       return ()
-    mut rx = (_le14.unwrap)
-    _trv15 = rx.try_recv
-    _le16 = if (_trv15.is_some) == true then Ok (_trv15.unwrap) else Err "empty"
-    if _le16.is_err
+    received = rx.try_recv
+    let Ok(mut r) = if (received.is_some) == true then Ok (received.unwrap) else Err "empty" else
       return ()
-    mut r = (_le16.unwrap)
     self.project_making = None
-    mut _mf17 = false
-    if not _mf17
+    mut matched = false
+    if not matched
       if (r.is_ok)
         mut dir = ((r.unwrap)).0
         mut first = ((r.unwrap)).1
         mut note = ((r.unwrap)).2
-        _mf17 = true
+        matched = true
         self.open_folder dir
         if first.is_file
           self.open_path first
         self.say note
-    if not _mf17
+    if not matched
       match r
         Err(e) ->
-          _mf17 = true
+          matched = true
           self.say "New Project: $e"
         _ -> ()
 
@@ -194,8 +183,7 @@ def cancel_closes_it theme:String -> ()
       break
     sync.sleep_ms 10
   mut text = surf.to_text
-  _opt19 = (str_lines text).enumerate.find (fn (_cp0) = (_cp0.1.contains "Rust") and (_cp0.1.contains "Cargo binary"))
-  mut (ly, line) = _opt19 ?? (panic "the Rust link: $text")
+  mut (ly, line) = ((str_lines text).enumerate.find (fn (pair) = (pair.1.contains "Rust") and (pair.1.contains "Cargo binary"))) ?? (panic "the Rust link: $text")
   mut lx = trunc_i32 (_ben_utf8_chars line[:(line.find "Rust").unwrap]).length
   mut link = turbine_ui.Point.new (lx + 1) (trunc_i32 ly)
   for kind in [MouseKind.Down Button.Left, MouseKind.Up Button.Left]

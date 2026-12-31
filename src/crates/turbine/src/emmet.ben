@@ -54,39 +54,14 @@ def default_attrs tag:String -> Array[(String, String)]
 
 ## The tag a parent implies for a child given none.
 def implied parent:Option[String] -> String
-  _mv3 = do
-    _ms0 = parent
-    mut _mf1 = false
-    mut _mres2: Option[String] = None
-    if not _mf1
-      if ((_ms0.is_some) and (((_ms0.unwrap) == "ul") or ((_ms0.unwrap) == "ol") or ((_ms0.unwrap) == "menu")))
-        _mf1 = true
-        _mres2 = Some ("li")
-    if not _mf1
-      if ((_ms0.is_some) and (((_ms0.unwrap) == "table") or ((_ms0.unwrap) == "tbody") or ((_ms0.unwrap) == "thead") or ((_ms0.unwrap) == "tfoot")))
-        _mf1 = true
-        _mres2 = Some ("tr")
-    if not _mf1
-      if ((_ms0.is_some) and ((_ms0.unwrap) == "tr"))
-        _mf1 = true
-        _mres2 = Some ("td")
-    if not _mf1
-      if ((_ms0.is_some) and (((_ms0.unwrap) == "select") or ((_ms0.unwrap) == "optgroup") or ((_ms0.unwrap) == "datalist")))
-        _mf1 = true
-        _mres2 = Some ("option")
-    if not _mf1
-      if ((_ms0.is_some) and ((_ms0.unwrap) == "dl"))
-        _mf1 = true
-        _mres2 = Some ("dt")
-    if not _mf1
-      if ((_ms0.is_some) and (((_ms0.unwrap) == "span") or ((_ms0.unwrap) == "a") or ((_ms0.unwrap) == "b") or ((_ms0.unwrap) == "i") or ((_ms0.unwrap) == "em") or ((_ms0.unwrap) == "strong") or ((_ms0.unwrap) == "small") or ((_ms0.unwrap) == "label") or ((_ms0.unwrap) == "code") or ((_ms0.unwrap) == "p") or ((_ms0.unwrap) == "button")))
-        _mf1 = true
-        _mres2 = Some ("span")
-    if not _mf1
-      _mf1 = true
-      _mres2 = Some ("div")
-    _mres2.unwrap
-  _mv3
+  match parent
+    Some("ul" | "ol" | "menu") -> "li"
+    Some("table" | "tbody" | "thead" | "tfoot") -> "tr"
+    Some("tr") -> "td"
+    Some("select" | "optgroup" | "datalist") -> "option"
+    Some("dl") -> "dt"
+    Some("span" | "a" | "b" | "i" | "em" | "strong" | "small" | "label" | "code" | "p" | "button") -> "span"
+    _ -> "div"
 
 @derive(Debug, Default, Eq)
 struct Element
@@ -159,11 +134,10 @@ impl P
 
   def number inout self -> Option[i64]
     mut st = self.i
-    while self.peek.is_some_and (fn (c) = (c >= 48) and (c <= 57))
+    while self.peek.is_some_and (fn (c) = (c.length == 1) and ((str_byte_at c 0) >= 48) and ((str_byte_at c 0) <= 57))
       self.i += 1
-    _prs4 = (self.s[st:self.i].string.join "").parse[i64]
-    _tv5 = (if (_prs4.is_some) == true then Ok (_prs4.unwrap) else Err "parse error").ok
-    _tv5
+    parsed = (self.s[st:self.i].string.join "").parse[i64]
+    (if (parsed.is_some) == true then Ok (parsed.unwrap) else Err "parse error").ok
 
   ## A list of siblings, with `>` and `^` building the tree.
   def list inout self -> Option[Array[Node]]
@@ -171,25 +145,15 @@ impl P
     while true
       mut item = self.item?
       levels.last_mut.unwrap.push item
-      _m6 = self.peek
-      mut _mf7 = false
-      if not _mf7
-        if ((_m6.is_some) and ((_m6.unwrap) == "+"))
-          _mf7 = true
-          self.i += 1
-      if not _mf7
-        if ((_m6.is_some) and ((_m6.unwrap) == ">"))
-          _mf7 = true
+      match self.peek
+        Some("+") -> self.i += 1
+        Some(">") ->
           self.i += 1
           levels.push []
-      if not _mf7
-        if ((_m6.is_some) and ((_m6.unwrap) == "^"))
-          _mf7 = true
+        Some("^") ->
           while self.eat "^"
             P.close levels
-      if not _mf7
-        _mf7 = true
-        break
+        _ -> break
     while levels.length > 1
       P.close levels
     levels.pop_opt
@@ -202,23 +166,11 @@ impl P
     mut kids = levels.pop_opt.unwrap
     mut parent = levels.last_mut.unwrap.last_mut.unwrap
     match parent
-      Node.El(e) ->
-        mut e = e
+      Node.El(mut e) ->
         e.children.extend kids
-      Node.Group(g, _) ->
-        mut g = g
-        _ifl8 = g.last_mut
-        mut _ifm9 = false
-        if not _ifm9
-          match _ifl8
-            Some(_vp10) ->
-              match _vp10
-                Node.El(e) ->
-                  _ifm9 = true
-                  e.children.extend kids
-                _ -> ()
-            _ -> ()
-
+      Node.Group(mut g, _) ->
+        if let Some(Node.El(e)) = g.last_mut
+          e.children.extend kids
   def item inout self -> Option[Node]
     if self.eat "("
       mut inner = self.list?
@@ -231,44 +183,31 @@ impl P
     if not name.is_empty
       e.tag = Some name
     while true
-      _m11 = self.peek
-      mut _mf12 = false
-      if not _mf12
-        if ((_m11.is_some) and ((_m11.unwrap) == "#"))
-          _mf12 = true
+      match self.peek
+        Some("#") ->
           self.i += 1
           e.id = Some (self.word ".")
           if e.id.is_some_and (fn (i:String) = i.ends_with ".")
             mut id_s = e.id.unwrap
             e.id = Some id_s[:(id_s.length - 1)]
             self.i -= 1
-      if not _mf12
-        if ((_m11.is_some) and ((_m11.unwrap) == "."))
-          _mf12 = true
+        Some(".") ->
           self.i += 1
           mut c = self.word ""
           if c.is_empty
             return None
           e.classes.push c
-      if not _mf12
-        if ((_m11.is_some) and ((_m11.unwrap) == "["))
-          _mf12 = true
+        Some("[") ->
           self.i += 1
           mut body = (self.until "]")?
           e.attrs.extend (attrs body)
-      if not _mf12
-        if ((_m11.is_some) and ((_m11.unwrap) == "{"))
-          _mf12 = true
+        Some("{") ->
           self.i += 1
           e.text = Some ((self.until "}")?)
-      if not _mf12
-        if ((_m11.is_some) and ((_m11.unwrap) == "*"))
-          _mf12 = true
+        Some("*") ->
           self.i += 1
           e.repeat = self.number?
-      if not _mf12
-        _mf12 = true
-        break
+        _ -> break
     if e == (Element { tag: None, id: None, classes: [], attrs: [], text: None, children: [], repeat: 1 })
       return None
     Some (Node.El e)
@@ -297,8 +236,8 @@ def attrs body:String -> Array[(String, Option[String])]
         mut st = i
         while (i < c.length) and (c[i] != q)
           i += 1
-        _mn13 = c.length
-        val = Some c[st:if (i < _mn13) == true then i else _mn13]
+        min_val = c.length
+        val = Some c[st:if (i < min_val) == true then i else min_val]
         i += 1
       else
         mut st = i
@@ -331,16 +270,16 @@ def number s:String i:i64 n:i64 -> String
         k += 1
       mut ns = k
       while true
-        mut _sc15 = (k < c.length)
-        if _sc15
-          _asc14 = c[k]
-          _sc15 = (((if (_asc14.is_empty) == true then -1 else (str_byte_at _asc14 0)) >= 48) and ((if (_asc14.is_empty) == true then -1 else (str_byte_at _asc14 0)) <= 57))
-        if not (_sc15)
+        mut cond = (k < c.length)
+        if cond
+          ch = c[k]
+          cond = (((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) >= 48) and ((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) <= 57))
+        if not (cond)
           break
         k += 1
       if k > ns
-        _prs16 = (c[ns:k].string.join "").parse[i64]
-        base = (if (_prs16.is_some) == true then Ok (_prs16.unwrap) else Err "parse error") ?? 1
+        parsed = (c[ns:k].string.join "").parse[i64]
+        base = (if (parsed.is_some) == true then Ok (parsed.unwrap) else Err "parse error") ?? 1
     mut v = if (down) == true then (((base + n) - 1) - i) else (base + i)
     out += "${_ben_fmt_dec (v as i64) (width as i64)}"
   out
@@ -351,8 +290,8 @@ def lorem n:i64 -> String
   mut t: Array[String] = (0..n).map (fn (i) = words[i % words.length])
   if t.is_empty
     t.push "Lorem"
-  _fmt17 = t.join " "
-  "$_fmt17."
+  formatted = t.join " "
+  "$formatted."
 
 struct Out
   indent: String
@@ -363,92 +302,76 @@ impl Out
   def nodes inout self nodes:Array[Node] parent:Option[String] depth:i64 num:(i64, i64) -> ()
     for n in nodes
       match n
-        Node.Group(g, r) ->
-          mut g = g
-          mut r = r
+        Node.Group(mut g, mut r) ->
           for i in 0..r
             self.nodes g parent depth (if (r > 1) == true then (i, r) else num)
-        Node.El(e) ->
-          mut e = e
+        Node.El(mut e) ->
           for i in 0..e.repeat
             self.element e parent depth (if (e.repeat > 1) == true then (i, e.repeat) else num)
 
-  def element inout self e:Element parent:Option[String] depth:i64 _arg4:(i64, i64) -> ()
-    mut i = _arg4.0
-    mut n = _arg4.1
+  def element inout self e:Element parent:Option[String] depth:i64 arg:(i64, i64) -> ()
+    mut i = arg.0
+    mut n = arg.1
     mut pad = self.indent.string.repeat depth
     mut num = fn (s:String) = number s i n
-    _call20 = e.tag.and_then fn (t:String)
-      _sp18 = t
-      _pfx19 = "lorem"
-      if (_sp18.starts_with _pfx19) == true then Some _sp18[_pfx19.length:] else None
-    _call24 = _call20.filter fn (r)
-      mut _sc23 = r.is_empty
-      if not _sc23
-        _call22 = (_ben_utf8_chars r).all fn (c:String)
-          _asc21 = c
-          ((if (_asc21.is_empty) == true then -1 else (str_byte_at _asc21 0)) >= 48) and ((if (_asc21.is_empty) == true then -1 else (str_byte_at _asc21 0)) <= 57)
-        _sc23 = _call22
-      _sc23
-    _ifl25 = _call24
-    if (_ifl25.is_some)
-      mut t = (_ifl25.unwrap)
+    call_res = e.tag.and_then fn (t:String)
+      text_2 = t
+      prefix_str = "lorem"
+      if (text_2.starts_with prefix_str) == true then Some text_2[prefix_str.length:] else None
+    call_res_2 = call_res.filter fn (r)
+      mut cond = r.is_empty
+      if not cond
+        cond = (_ben_utf8_chars r).all fn (c:String)
+          ch = c
+          ((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) >= 48) and ((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) <= 57)
+      cond
+    if let Some(mut t) = call_res_2
       if (e.id.is_none and e.classes.is_empty) and e.attrs.is_empty
-        _prs26 = t.parse[i64]
-        _fmt27 = lorem ((if (_prs26.is_some) == true then Ok (_prs26.unwrap) else Err "parse error") ?? 30)
-        self.lines.push "$pad$_fmt27"
+        parsed = t.parse[i64]
+        formatted = lorem ((if (parsed.is_some) == true then Ok (parsed.unwrap) else Err "parse error") ?? 30)
+        self.lines.push "$pad$formatted"
         return ()
-    _call29 = e.tag.map fn (t:String)
-      _ca28 = do
+    call_res_3 = e.tag.map fn (t:String)
+      do
         mut s: String = t
         number s i n
-      _ca28
-    mut tag = _call29 ?? (implied parent)
+    mut tag = call_res_3 ?? (implied parent)
     mut a = ""
-    if let Some(_ifb30) = e.id
-      mut id = _ifb30
-      _ca31 = do
+    if let Some(mut id) = e.id
+      arg_val = do
         mut s: String = id
         number s i n
-      a += " id=\"$_ca31\""
+      a += " id=\"$arg_val\""
     if not e.classes.is_empty
-      _call33 = e.classes.map fn (c:String)
-        _ca32 = do
+      mut cls: Array[String] = e.classes.map fn (c:String)
+        do
           mut s: String = c
           number s i n
-        _ca32
-      mut cls: Array[String] = _call33
-      _fmt34 = if (self.jsx) == true then "className" else "class"
-      _fmt35 = cls.join " "
-      a += " $_fmt34=\"$_fmt35\""
-    mut given: Array[String] = e.attrs.map (fn (_cp0) = _cp0.0)
-    for _for36 in (default_attrs tag).filter (fn (_cp0) = (not (given.contains _cp0.0)) and e.attrs.is_empty)
-      mut k = _for36.0
-      mut v = _for36.1
+      formatted_2 = if (self.jsx) == true then "className" else "class"
+      formatted_3 = cls.join " "
+      a += " $formatted_2=\"$formatted_3\""
+    mut given: Array[String] = e.attrs.map (fn (pair) = pair.0)
+    for (mut k, mut v) in (default_attrs tag).filter (fn (pair) = (not (given.contains pair.0)) and e.attrs.is_empty)
       mut k = if (self.jsx and (k == "for")) == true then "htmlFor" else k
-      _fmt37 = if (v.is_empty) == true then "|" else v
-      a += " $k=\"$_fmt37\""
-    for _for38 in e.attrs
-      mut k = _for38.0
-      mut v = _for38.1
+      formatted_4 = if (v.is_empty) == true then "|" else v
+      a += " $k=\"$formatted_4\""
+    for (mut k, mut v) in e.attrs
       mut k = if (self.jsx and (k == "for")) == true then "htmlFor" else k
       match v
-        Some(v) ->
-          mut v = v
-          _ifv41 = do
+        Some(mut v) ->
+          branch_val = do
             if v.is_empty
               "|"
             else
-              _ca40 = do
+              do
                 mut s: String = v
                 number s i n
-              _ca40
-          a += " $k=\"$_ifv41\""
+          a += " $k=\"$branch_val\""
         None ->
           a += " $k=\"|\""
     if VOID.contains tag
-      _fmt42 = if (self.jsx) == true then " /" else ""
-      self.lines.push "$pad<$tag$a$_fmt42>"
+      formatted_5 = if (self.jsx) == true then " /" else ""
+      self.lines.push "$pad<$tag$a$formatted_5>"
       return ()
     mut text = (e.text.map num) ?? ""
     if e.children.is_empty
@@ -477,12 +400,10 @@ pub def expand_html abbr:String indent:String base:String jsx:bool -> Option[Str
   if o.lines.is_empty
     return None
   mut text = o.lines.join "\n$base"
-  _le43 = text.find "|"
-  if _le43.is_none
+  let Some(mut first) = text.find "|" else
     return Some "$text|"
-  mut first = (_le43.unwrap)
-  _fmt44 = text[first + 1:].replace "|" ""
-  Some "${text[:first]}|$_fmt44"
+  formatted = text[first + 1:].replace "|" ""
+  Some "${text[:first]}|$formatted"
 
 ## Whether a word before the cursor in HTML is worth expanding on Tab: it
 ## uses Emmet's syntax, or it's a known tag (a plain word stays a word).
@@ -491,23 +412,22 @@ pub def html_worthy abbr:String -> bool
     return true
   if (_ben_utf8_chars abbr).any (fn (c:String) = ">+^*#.[{(".contains c)
     return true
-  mut _sc49 = (TAGS.contains abbr)
-  if not _sc49
-    _sp45 = abbr
-    _pfx46 = "lorem"
-    _call48 = (if (_sp45.starts_with _pfx46) == true then Some _sp45[_pfx46.length:] else None).is_some_and fn (r)
+  mut cond = (TAGS.contains abbr)
+  if not cond
+    text = abbr
+    prefix_str = "lorem"
+    cond = (if (text.starts_with prefix_str) == true then Some text[prefix_str.length:] else None).is_some_and fn (r)
       (_ben_utf8_chars r).all fn (c:String)
-        _asc47 = c
-        ((if (_asc47.is_empty) == true then -1 else (str_byte_at _asc47 0)) >= 48) and ((if (_asc47.is_empty) == true then -1 else (str_byte_at _asc47 0)) <= 57)
-    _sc49 = _call48
-  _sc49
+        ch = c
+        ((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) >= 48) and ((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) <= 57)
+  cond
 
 ## The abbreviation just before `col` in `line` (char index): where it
 ## starts. Brackets, braces and quotes inside it may hold spaces.
 pub def html_abbr_start line:String col:i64 -> Option[i64]
   mut c: Array[String] = _ben_utf8_chars line
-  _mn50 = c.length
-  mut col = if (col < _mn50) == true then col else _mn50
+  min_val = c.length
+  mut col = if (col < min_val) == true then col else min_val
   mut i = col
   mut depth = 0
   while i > 0
@@ -535,15 +455,13 @@ pub def html_abbr_start line:String col:i64 -> Option[i64]
         ()
     if (depth == 0) and ((((((ch.is_whitespace or (ch == "<")) or (ch == "\"")) or (ch == "'")) or (ch == "=")) or (ch == "`")) or (ch == ";"))
       break
-    mut _sc52 = (((depth == 0) and (ch == ">")) and (i >= 2))
-    if _sc52
-      _ms51 = c[i - 2]
-      _sc52 = ((_ms51 == "\"") or (_ms51 == "'") or (_ms51 == "/"))
-    if (_sc52 and true)
+    mut cond = (((depth == 0) and (ch == ">")) and (i >= 2))
+    if cond
+      cond = c[i - 2] is "\"" | "'" | "/"
+    if (cond and true)
       break
     i -= 1
-  _tv53 = if (((i < col) and (depth == 0))) == true then Some i else None
-  _tv53
+  if (((i < col) and (depth == 0))) == true then Some i else None
 
 ## Abbreviation -> property.
 const PROPS: Array[(String, String)] = [("m", "margin"), ("mt", "margin-top"), ("mr", "margin-right"), ("mb", "margin-bottom"), ("ml", "margin-left"), ("p", "padding"), ("pt", "padding-top"), ("pr", "padding-right"), ("pb", "padding-bottom"), ("pl", "padding-left"), ("w", "width"), ("h", "height"), ("maw", "max-width"), ("mah", "max-height"), ("miw", "min-width"), ("mih", "min-height"), ("t", "top"), ("r", "right"), ("b", "bottom"), ("l", "left"), ("z", "z-index"), ("op", "opacity"), ("fz", "font-size"), ("fw", "font-weight"), ("ff", "font-family"), ("lh", "line-height"), ("ls", "letter-spacing"), ("c", "color"), ("bgc", "background-color"), ("bg", "background"), ("bgi", "background-image"), ("bd", "border"), ("bdt", "border-top"), ("bdb", "border-bottom"), ("bdrs", "border-radius"), ("bdc", "border-color"), ("bxsh", "box-shadow"), ("gap", "gap"), ("g", "gap"), ("fx", "flex"), ("fxd", "flex-direction"), ("fxw", "flex-wrap"), ("fxg", "flex-grow"), ("fxs", "flex-shrink"), ("ord", "order"), ("gtc", "grid-template-columns"), ("gtr", "grid-template-rows"), ("trs", "transition"), ("tf", "transform"), ("ti", "text-indent"), ("ov", "overflow"), ("ovx", "overflow-x"), ("ovy", "overflow-y")]
@@ -551,33 +469,29 @@ const PROPS: Array[(String, String)] = [("m", "margin"), ("mt", "margin-top"), (
 const KEYWORDS: Array[(String, String)] = [("d", "display: block"), ("db", "display: block"), ("dn", "display: none"), ("di", "display: inline"), ("dib", "display: inline-block"), ("df", "display: flex"), ("dif", "display: inline-flex"), ("dg", "display: grid"), ("dig", "display: inline-grid"), ("pos", "position: relative"), ("posr", "position: relative"), ("posa", "position: absolute"), ("posf", "position: fixed"), ("poss", "position: sticky"), ("tac", "text-align: center"), ("tal", "text-align: left"), ("tar", "text-align: right"), ("taj", "text-align: justify"), ("tdn", "text-decoration: none"), ("tdu", "text-decoration: underline"), ("ttu", "text-transform: uppercase"), ("ttl", "text-transform: lowercase"), ("fwb", "font-weight: bold"), ("fwn", "font-weight: normal"), ("fsi", "font-style: italic"), ("jcc", "justify-content: center"), ("jcsb", "justify-content: space-between"), ("jcsa", "justify-content: space-around"), ("jcfs", "justify-content: flex-start"), ("jcfe", "justify-content: flex-end"), ("aic", "align-items: center"), ("ais", "align-items: stretch"), ("aifs", "align-items: flex-start"), ("aife", "align-items: flex-end"), ("aib", "align-items: baseline"), ("fxdc", "flex-direction: column"), ("fxdr", "flex-direction: row"), ("fxww", "flex-wrap: wrap"), ("ovh", "overflow: hidden"), ("ova", "overflow: auto"), ("ovs", "overflow: scroll"), ("curp", "cursor: pointer"), ("cur", "cursor: pointer"), ("fll", "float: left"), ("flr", "float: right"), ("fln", "float: none"), ("clb", "clear: both"), ("bxzbb", "box-sizing: border-box"), ("vh", "visibility: hidden"), ("wsnw", "white-space: nowrap"), ("usn", "user-select: none"), ("bdn", "border: none"), ("bd+", "border: 1px solid #000")]
 ## `prop:value` keywords (`d:f`, `pos:a`, `ta:c` ...): the key's letters.
 def colon_keyword abbr:String -> Option[String]
-  _so54 = abbr
-  _dlm55 = ":"
-  _soi56 = str_index_of _so54 _dlm55
-  mut (p, v) = (if _soi56 >= 0 then Some (_so54[0:_soi56], _so54[(_soi56 + _dlm55.length):]) else None)?
+  split_src = abbr
+  delim = ":"
+  split_idx = str_index_of split_src delim
+  mut (p, v) = (if split_idx >= 0 then Some (split_src[0:split_idx], split_src[(split_idx + delim.length):]) else None)?
   mut joined = "$p$v"
-  (KEYWORDS.find (fn (_cp0) = _cp0.0 == joined)).map (fn (_cp0) = _cp0.1)
+  (KEYWORDS.find (fn (pair) = pair.0 == joined)).map (fn (pair) = pair.1)
 
 ## Unitless properties (a bare number stays bare).
 const UNITLESS: Array[String] = ["z-index", "opacity", "line-height", "flex", "flex-grow", "flex-shrink", "order", "font-weight"]
 def css_value prop:String v:String -> Option[String]
-  _sp57 = v
-  _pfx58 = "#"
-  _ifl59 = if (_sp57.starts_with _pfx58) == true then Some _sp57[_pfx58.length:] else None
-  if (_ifl59.is_some)
-    mut hex = (_ifl59.unwrap)
-    _call61 = (_ben_utf8_chars hex).all fn (c:String)
-      _asc60 = c
-      (((if (_asc60.is_empty) == true then -1 else (str_byte_at _asc60 0)) >= 48) and ((if (_asc60.is_empty) == true then -1 else (str_byte_at _asc60 0)) <= 57)) or (((if (_asc60.is_empty) == true then -1 else (str_byte_at _asc60 0)) >= 65) and ((if (_asc60.is_empty) == true then -1 else (str_byte_at _asc60 0)) <= 70)) or (((if (_asc60.is_empty) == true then -1 else (str_byte_at _asc60 0)) >= 97) and ((if (_asc60.is_empty) == true then -1 else (str_byte_at _asc60 0)) <= 102))
-    if ((not _call61) or hex.is_empty) or (hex.length > 6)
+  text = v
+  prefix_str = "#"
+  if let Some(mut hex) = if (text.starts_with prefix_str) == true then Some text[prefix_str.length:] else None
+    call_res = (_ben_utf8_chars hex).all fn (c:String)
+      ch = c
+      (((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) >= 48) and ((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) <= 57)) or (((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) >= 65) and ((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) <= 70)) or (((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) >= 97) and ((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) <= 102))
+    if ((not call_res) or hex.is_empty) or (hex.length > 6)
       return None
-    _mv63 = do
-      _m62 = hex.length
-      match _m62
-        1 -> "#${hex.string.repeat 3}"
-        2 -> "#${hex.string.repeat 3}"
-        _ -> "#$hex"
-    return Some _mv63
+    match_val = match hex.length
+      1 -> "#${hex.string.repeat 3}"
+      2 -> "#${hex.string.repeat 3}"
+      _ -> "#$hex"
+    return Some match_val
   mut parts: Array[String] = []
   mut rest = v
   while not rest.is_empty
@@ -585,105 +499,63 @@ def css_value prop:String v:String -> Option[String]
     mut body = if (neg) == true then rest[1:] else rest
     mut r_end = (body.find "-") ?? body.length
     mut (num, tail) = (body[:r_end], body[r_end:])
-    _call65 = num.find fn (c:String)
-      _asc64 = c
-      not ((((if (_asc64.is_empty) == true then -1 else (str_byte_at _asc64 0)) >= 48) and ((if (_asc64.is_empty) == true then -1 else (str_byte_at _asc64 0)) <= 57)) or (c == "."))
-    mut split = _call65 ?? num.length
+    call_res_2 = num.find fn (c:String)
+      ch_2 = c
+      not ((((if (ch_2.is_empty) == true then -1 else (str_byte_at ch_2 0)) >= 48) and ((if (ch_2.is_empty) == true then -1 else (str_byte_at ch_2 0)) <= 57)) or (c == "."))
+    mut split = call_res_2 ?? num.length
     mut (n, unit) = (num[:split], num[split:])
-    mut _sc67 = n.is_empty
-    if not _sc67
-      _prs66 = n.parse[f64]
-      _sc67 = (if (_prs66.is_some) == true then Ok (_prs66.unwrap) else Err "parse error").is_err
-    if (_sc67 and true)
+    mut cond = n.is_empty
+    if not cond
+      parsed = n.parse[f64]
+      cond = (if (parsed.is_some) == true then Ok (parsed.unwrap) else Err "parse error").is_err
+    if (cond and true)
       return None
     mut n = if (n.starts_with ".") == true then "0$n" else "$n"
-    _mv71 = do
-      _ms68 = unit
-      mut _mf69 = false
-      mut _mres70: Option[String] = None
-      if not _mf69
-        if (_ms68 == "")
-          if ((n == "0") or (UNITLESS.contains prop))
-            _mf69 = true
-            _mres70 = Some ("")
-      if not _mf69
-        if (_ms68 == "")
-          _mf69 = true
-          _mres70 = Some ("px")
-      if not _mf69
-        if (_ms68 == "p")
-          _mf69 = true
-          _mres70 = Some ("%")
-      if not _mf69
-        if (_ms68 == "e")
-          _mf69 = true
-          _mres70 = Some ("em")
-      if not _mf69
-        if (_ms68 == "r")
-          _mf69 = true
-          _mres70 = Some ("rem")
-      if not _mf69
-        if (_ms68 == "x")
-          _mf69 = true
-          _mres70 = Some ("ex")
-      if not _mf69
-        if (_ms68 == "w")
-          _mf69 = true
-          _mres70 = Some ("vw")
-      if not _mf69
-        if (_ms68 == "h")
-          _mf69 = true
-          _mres70 = Some ("vh")
-      if not _mf69
-        mut u = _ms68
-        if (["px", "em", "rem", "vh", "vw", "pt", "ch", "s", "ms", "deg"].contains u)
-          _mf69 = true
-          _mres70 = Some (u)
-      if not _mf69
-        _mf69 = true
-        return None
-      _mres70.unwrap
-    mut unit = _mv71
-    _fmt72 = if (neg) == true then "-" else ""
-    parts.push "$_fmt72$n$unit"
-    _sp73 = tail
-    _pfx74 = "-"
-    rest = (if (_sp73.starts_with _pfx74) == true then Some _sp73[_pfx74.length:] else None) ?? tail
-  _tv75 = if ((not parts.is_empty)) == true then Some (parts.join " ") else None
-  _tv75
+    mut unit = match unit
+      "" if (n == "0") or (UNITLESS.contains prop) -> ""
+      "" -> "px"
+      "p" -> "%"
+      "e" -> "em"
+      "r" -> "rem"
+      "x" -> "ex"
+      "w" -> "vw"
+      "h" -> "vh"
+      mut u if ["px", "em", "rem", "vh", "vw", "pt", "ch", "s", "ms", "deg"].contains u -> u
+      _ -> return None
+    formatted = if (neg) == true then "-" else ""
+    parts.push "$formatted$n$unit"
+    text_2 = tail
+    prefix_str_2 = "-"
+    rest = (if (text_2.starts_with prefix_str_2) == true then Some text_2[prefix_str_2.length:] else None) ?? tail
+  if ((not parts.is_empty)) == true then Some (parts.join " ") else None
 
 ## One CSS abbreviation as a declaration (no `;`).
 def css_one abbr:String -> Option[String]
-  _mv79 = do
-    _ss76 = abbr
-    _sfx77 = "!"
-    _m78 = if (_ss76.ends_with _sfx77) == true then Some _ss76[0:(_ss76.length - _sfx77.length)] else None
-    match _m78
-      Some(a) ->
-        mut a = a
+  match_val = do
+    lhs_val = abbr
+    suffix_str = "!"
+    match if (lhs_val.ends_with suffix_str) == true then Some lhs_val[0:(lhs_val.length - suffix_str.length)] else None
+      Some(mut a) ->
         (a, " !important")
       None -> (abbr, "")
-  mut (abbr, important) = _mv79
-  if let Some(_ifb80) = ((KEYWORDS.find (fn (_cp0) = _cp0.0 == abbr)).map (fn (_cp0) = _cp0.1)).or_else (fn () = colon_keyword abbr)
-    mut d = _ifb80
+  mut (abbr, important) = match_val
+  if let Some(mut d) = ((KEYWORDS.find (fn (pair) = pair.0 == abbr)).map (fn (pair) = pair.1)).or_else (fn () = colon_keyword abbr)
     return Some "$d$important"
-  _call82 = abbr.find fn (c:String)
-    _asc81 = c
-    ((((((if (_asc81.is_empty) == true then -1 else (str_byte_at _asc81 0)) >= 48) and ((if (_asc81.is_empty) == true then -1 else (str_byte_at _asc81 0)) <= 57)) or (c == "#")) or (c == "-")) or (c == ".")) or (c == ":")
-  mut split = _call82 ?? abbr.length
+  call_res = abbr.find fn (c:String)
+    ch = c
+    ((((((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) >= 48) and ((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) <= 57)) or (c == "#")) or (c == "-")) or (c == ".")) or (c == ":")
+  mut split = call_res ?? abbr.length
   mut (key, val) = (abbr[:split], abbr[split:])
-  _sp83 = val
-  _pfx84 = ":"
-  mut val = (if (_sp83.starts_with _pfx84) == true then Some _sp83[_pfx84.length:] else None) ?? val
-  mut prop = ((PROPS.find (fn (_cp0) = _cp0.0 == key)).map (fn (_cp0) = _cp0.1))?
+  text = val
+  prefix_str = ":"
+  mut val = (if (text.starts_with prefix_str) == true then Some text[prefix_str.length:] else None) ?? val
+  mut prop = ((PROPS.find (fn (pair) = pair.0 == key)).map (fn (pair) = pair.1))?
   if val.is_empty
-    _mv85 = do
-      match prop
-        "background-image" -> "url(|)"
-        "border" -> "1px solid #000"
-        "transition" -> "all 0.3s ease"
-        _ -> "|"
-    mut v = _mv85
+    mut v = match prop
+      "background-image" -> "url(|)"
+      "border" -> "1px solid #000"
+      "transition" -> "all 0.3s ease"
+      _ -> "|"
     return Some "$prop: $v$important"
   Some "$prop: ${(css_value prop val)?}$important"
 
@@ -693,31 +565,29 @@ pub def expand_css abbr:String base:String -> Option[String]
   if abbr.is_empty
     return None
   mut parts: Array[String] = if (abbr == "bd+") == true then [abbr] else ((abbr.split "+"))
-  _call86 = parts.map fn (p:String)
+  mut decls: Option[Array[String]] = parts.map fn (p:String)
     (css_one p).map (fn (d:String) = "$d;")
-  mut decls: Option[Array[String]] = _call86
   mut text = (decls?).join "\n$base"
   Some (if (text.contains "|") == true then text else "$text|")
 
 ## The CSS abbreviation just before `col`: where it starts.
 pub def css_abbr_start line:String col:i64 -> Option[i64]
   mut c: Array[String] = _ben_utf8_chars line
-  _mn87 = c.length
-  mut col = if (col < _mn87) == true then col else _mn87
+  min_val = c.length
+  mut col = if (col < min_val) == true then col else min_val
   mut i = col
   while true
-    mut _sc89 = (i > 0)
-    if _sc89
-      _asc88 = c[i - 1]
-      _sc89 = (((((if (_asc88.is_empty) == true then -1 else (str_byte_at _asc88 0)) >= 48) and ((if (_asc88.is_empty) == true then -1 else (str_byte_at _asc88 0)) <= 57)) or (((if (_asc88.is_empty) == true then -1 else (str_byte_at _asc88 0)) >= 65) and ((if (_asc88.is_empty) == true then -1 else (str_byte_at _asc88 0)) <= 90)) or (((if (_asc88.is_empty) == true then -1 else (str_byte_at _asc88 0)) >= 97) and ((if (_asc88.is_empty) == true then -1 else (str_byte_at _asc88 0)) <= 122))) or ("#.:-+!%".contains c[i - 1]))
-    if not (_sc89)
+    mut cond = (i > 0)
+    if cond
+      ch = c[i - 1]
+      cond = (((((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) >= 48) and ((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) <= 57)) or (((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) >= 65) and ((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) <= 90)) or (((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) >= 97) and ((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) <= 122))) or ("#.:-+!%".contains c[i - 1]))
+    if not (cond)
       break
     i -= 1
   mut before: String = c[:i]
   if before.trim_end.ends_with ":"
     return None
-  _tv90 = if ((i < col)) == true then Some i else None
-  _tv90
+  if ((i < col)) == true then Some i else None
 
 def h a:String -> String
   (expand_html a "  " "" false).unwrap

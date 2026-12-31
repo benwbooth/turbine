@@ -75,22 +75,22 @@ pub def read_config file:Path text:String -> Result[(DevContainer, Array[String]
 
 ## A project's dev container, as Turbine reads it.
 pub def read_devcontainer root:Path -> Result[DevContainer, String]
-  _opt51 = config_file root
-  mut file = (if (_opt51.is_some) == true then Ok (_opt51.unwrap) else Err "${root.display} has no .devcontainer/devcontainer.json")?
+  let Some(mut file) = config_file root else
+    return Err "${root.display} has no .devcontainer/devcontainer.json"
   mut text = ((fs.read_text file))?
-  (read_config file text).map (fn (_cp0) = _cp0.0)
+  (read_config file text).map (fn (pair) = pair.0)
 
 ## A starting point for a project without one.
 const TEMPLATE: String = "// The project's dev container (VS Code's format): Turbine's File > Reopen\n// in Container opens the project in it. https://containers.dev\n{\n    \"name\": \"{name}\",\n    \"image\": \"mcr.microsoft.com/devcontainers/base:debian\",\n    // Or build your own: \"build\": { \"dockerfile\": \"Dockerfile\" },\n    // \"postCreateCommand\": \"sudo apt-get update && sudo apt-get install -y ripgrep\",\n    \"remoteUser\": \"vscode\"\n}\n"
 
 def _container_start_worker r:Path ptx:Channel[String] rebuild:bool -> Result[turbine_host.Host, String]
-  _opt52 = config_file r
-  mut file = (if (_opt52.is_some) == true then Ok (_opt52.unwrap) else Err "${r.display} has no .devcontainer/devcontainer.json")?
+  let Some(mut file) = config_file r else
+    return Err "${r.display} has no .devcontainer/devcontainer.json"
   mut text = (fs.read_text file)?
   mut (cfg, left_out) = ((read_config file text).map_err (fn (_e) = "$_e"))?
   if not left_out.is_empty
-    _fmt53 = left_out.join ", "
-    _ = ptx.send "(Not followed yet: $_fmt53.)"
+    formatted = left_out.join ", "
+    _ = ptx.send "(Not followed yet: $formatted.)"
   p = ptx
   turbine_host.Host.start_container r cfg rebuild fn (l)
     _ = p.send "$l"
@@ -109,11 +109,11 @@ impl Workbench
     prx = _ch_dc2
     r = root
     rebuild_c = rebuild
-    _sp55 = fn ()
+    task = fn ()
       res = _container_start_worker r ptx rebuild_c
       _ = tx.send res
       ()
-    spawn _sp55
+    spawn task
     self.remote.start_container label root files rx prx
     self.say "Starting the dev container for $label…"
 
@@ -124,10 +124,9 @@ impl Workbench
       return ()
     mut text: String = (lines.map (fn (l:String) = "$l\n")).string.join ""
     self.append_output text
-    if let Some(_ifb56) = lines.last
-      mut l = _ifb56
-      _fmt57 = (_ben_arr_take_str (_ben_utf8_chars l) (100 as i64)).string.join ""
-      self.message = Some ("Dev container: $_fmt57", os_monotonic_ms ())
+    if let Some(mut l) = lines.last
+      formatted = (_ben_arr_take_str (_ben_utf8_chars l) (100 as i64)).string.join ""
+      self.message = Some ("Dev container: $formatted", os_monotonic_ms ())
 
   pub def devcontainer_command inout self cmd:String -> bool
     match cmd
@@ -141,24 +140,15 @@ impl Workbench
           mut d = ((Dialog.new "remote_devcontainer_add" "Reopen in Container").body ((ui.label "${root.display} has no dev container yet. Add .devcontainer/devcontainer.json (a Debian image to start from; change it to suit)?").chars 60)).buttons [ui.button "add" "~A~dd and Open It" true, ui.button "cancel" "Cancel" false]
           self.dialog = Some d
       "remote.rebuild_container" ->
-        _m58 = (turbine_host.current, self.remote.container_root)
-        mut _mf59 = false
-        if not _mf59
-          match _m58.0
-            turbine_host.Host.Container(_) ->
-              if (_m58.1.is_some)
-                mut root = (_m58.1.unwrap)
-                _mf59 = true
-                self.lsp.clear
-                for _w in self.windows
-                  mut w = _w
-                  w.lsp_key = None
-                  w.lsp_sent = None
-                self.container_connect root true []
-            _ -> ()
-        if not _mf59
-          _mf59 = true
-          self.say "This window isn't in a dev container"
+        match (turbine_host.current, self.remote.container_root)
+          (turbine_host.Host.Container(_), Some(mut root)) ->
+            self.lsp.clear
+            for _w in self.windows
+              mut w = _w
+              w.lsp_key = None
+              w.lsp_sent = None
+            self.container_connect root true []
+          _ -> self.say "This window isn't in a dev container"
       "remote.reopen_locally" ->
         mut root = self.shell.explorer.root
         self.open_window_with ["${root.display}"]
@@ -172,16 +162,16 @@ impl Workbench
     mut f = root.join ".devcontainer/devcontainer.json"
     mut name = (root.file_name) ?? ""
     mut r = (fs.mkdir_p (Some (f.parent)).unwrap).and_then (fn (_) = fs.write_text f (TEMPLATE.replace "{name}" name))
-    mut _mf60 = false
-    if not _mf60
+    mut matched = false
+    if not matched
       if ((r.is_ok) and ((r.unwrap) == ()))
-        _mf60 = true
+        matched = true
         self.open_path f
         self.say "Added .devcontainer/devcontainer.json: edit it, then File > Reopen in Container"
-    if not _mf60
+    if not matched
       match r
         Err(e) ->
-          _mf60 = true
+          matched = true
           self.say "Can't add it: $e"
         _ -> ()
 

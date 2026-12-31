@@ -32,8 +32,8 @@ test "wraps_between_words_and_indents_later_rows"
 
 @test
 def test_long_lines_wrap -> ()
-  _fmt55 = "abcdefghij".string.repeat 3
-  mut ed = EditorView.new (Document.from_str "$_fmt55\nshort\n")
+  formatted = "abcdefghij".string.repeat 3
+  mut ed = EditorView.new (Document.from_str "$formatted\nshort\n")
   ed.wrap = true
   ed.line_numbers = false
   mut surf = Surface.new 16 6
@@ -55,8 +55,8 @@ test "long_lines_wrap"
 
 @test
 def test_wrap_column_bounds_wrapping_and_draws_guide -> ()
-  _fmt56 = "abcdefghij".string.repeat 3
-  mut ed = EditorView.new (Document.from_str "$_fmt56\nshort\n")
+  formatted = "abcdefghij".string.repeat 3
+  mut ed = EditorView.new (Document.from_str "$formatted\nshort\n")
   ed.wrap = true
   ed.wrap_column = 15
   ed.line_numbers = false
@@ -95,4 +95,199 @@ def test_numbered_list_utf8_and_slash_breaks -> ()
 
 test "numbered_list_utf8_and_slash_breaks"
   test_numbered_list_utf8_and_slash_breaks
+
+@test
+def test_wrapped_selection_no_floating_eol_blocks_2_rows -> ()
+  mut ed = EditorView.new (Document.from_str "hello there wonderful world\nsecond\n")
+  ed.wrap = true
+  ed.wrap_column = 15
+  ed.line_numbers = false
+  ed.anchor = Some 0
+  ed.cursor = 31
+  mut surf = Surface.new 30 5
+  mut theme = Theme.default_val
+  mut sel_bg = theme.scheme.editor.fg
+  ed.draw surf.canvas (Rect.new 0 0 30 5) theme true true
+  # Row 0 is non-last sub-row ("hello there "), wrap indicator at x=15
+  mut wrap_c = (surf.get 15 0).unwrap
+  assert_eq wrap_c.text "↩"
+  assert (wrap_c.style.bg != sel_bg)
+  for x in 0..12
+    assert_eq ((surf.get x 0).unwrap).style.bg sel_bg
+  for x in 15..30
+    assert (((surf.get x 0).unwrap).style.bg != sel_bg)
+  # Row 1 is last sub-row ("wonderful world"), EOL highlight at x=15
+  for x in 0..15
+    assert_eq ((surf.get x 1).unwrap).style.bg sel_bg
+  assert_eq ((surf.get 15 1).unwrap).style.bg sel_bg
+  for x in 16..30
+    assert (((surf.get x 1).unwrap).style.bg != sel_bg)
+  surf.release
+
+test "wrapped_selection_no_floating_eol_blocks_2_rows"
+  test_wrapped_selection_no_floating_eol_blocks_2_rows
+
+@test
+def test_wrapped_selection_no_floating_eol_blocks_3_rows -> ()
+  # 26 chars -> 3 wrapped rows at wrap_column=15:
+  # row 0: "aaaaaaaaa " (cols 0..9)
+  # row 1: "bbbbbbbbbbbb " (cols 10..22)
+  # row 2: "ccc" (cols 23..25), EOL at x=3
+  mut ed = EditorView.new (Document.from_str "aaaaaaaaa bbbbbbbbbbbb ccc\nnext\n")
+  ed.wrap = true
+  ed.wrap_column = 15
+  ed.line_numbers = false
+  ed.anchor = Some 0
+  ed.cursor = 29
+  mut surf = Surface.new 30 6
+  mut theme = Theme.default_val
+  mut sel_bg = theme.scheme.editor.fg
+  ed.draw surf.canvas (Rect.new 0 0 30 6) theme true true
+  # Non-last sub-rows 0 and 1 must have NO selection bg at x >= 15
+  for r in 0..2
+    mut wc = (surf.get 15 r).unwrap
+    assert_eq wc.text "↩"
+    assert (wc.style.bg != sel_bg)
+    for x in 15..30
+      assert (((surf.get x r).unwrap).style.bg != sel_bg)
+  # Last sub-row 2 ("ccc") must highlight chars 0..3 and EOL at x=3
+  for x in 0..4
+    assert_eq ((surf.get x 2).unwrap).style.bg sel_bg
+  for x in 4..30
+    assert (((surf.get x 2).unwrap).style.bg != sel_bg)
+  surf.release
+
+test "wrapped_selection_no_floating_eol_blocks_3_rows"
+  test_wrapped_selection_no_floating_eol_blocks_3_rows
+
+@test
+def test_wrapped_multicursor_selection_eol -> ()
+  # Line 0: "hello there wonderful world" (27 chars + \n -> line 1 starts at 28)
+  # Line 1: "alpha bravo charlie delta" (25 chars + \n -> line 2 starts at 54)
+  mut ed = EditorView.new (Document.from_str "hello there wonderful world\nalpha bravo charlie delta\nend\n")
+  ed.wrap = true
+  ed.wrap_column = 15
+  ed.line_numbers = false
+  # Primary cursor selects across line 0 EOL
+  ed.anchor = Some 0
+  ed.cursor = 30
+  # Extra cursor selects across line 1 EOL
+  ed.cursors.push (56, Some 28)
+  mut surf = Surface.new 30 7
+  mut theme = Theme.default_val
+  mut sel_bg = theme.scheme.editor.fg
+  ed.draw surf.canvas (Rect.new 0 0 30 7) theme true false
+  # Line 0 row 0 (non-last): no selection bg at x >= 15
+  for x in 15..30
+    assert (((surf.get x 0).unwrap).style.bg != sel_bg)
+  # Line 0 row 1 (last): EOL at x=15 highlighted
+  assert_eq ((surf.get 15 1).unwrap).style.bg sel_bg
+  # Line 1 row 0 (screen row 2, non-last): no selection bg at x >= 15
+  for x in 15..30
+    assert (((surf.get x 2).unwrap).style.bg != sel_bg)
+  # Line 1 row 1 (screen row 3, last): "charlie delta" (13 chars), EOL at x=13 highlighted via in_extra_selection
+  assert_eq ((surf.get 13 3).unwrap).style.bg sel_bg
+  for x in 14..30
+    assert (((surf.get x 3).unwrap).style.bg != sel_bg)
+  surf.release
+
+test "wrapped_multicursor_selection_eol"
+  test_wrapped_multicursor_selection_eol
+
+@test
+def test_wrapped_trailing_spaces_and_tab_no_bleed -> ()
+  # 5 + 8 spaces + 5 = 18 chars; wraps at col 13 with wrap_column=10
+  mut ed = EditorView.new (Document.from_str "hello        world\nnext\n")
+  ed.wrap = true
+  ed.wrap_column = 10
+  ed.line_numbers = false
+  ed.show_whitespace = true
+  ed.anchor = Some 0
+  ed.cursor = 21
+  mut surf = Surface.new 30 5
+  mut theme = Theme.default_val
+  mut sel_bg = theme.scheme.editor.fg
+  ed.draw surf.canvas (Rect.new 0 0 30 5) theme true false
+  # Non-last row 0: wrap indicator at x=10, NO selection bg or whitespace dot at x >= 10
+  assert_eq ((surf.get 10 0).unwrap).text "↩"
+  for x in 10..30
+    mut c = (surf.get x 0).unwrap
+    assert (c.style.bg != sel_bg)
+    assert (c.text != "·")
+  # Last row 1 ("world"): chars 0..5 and EOL at 5 selected
+  for x in 0..6
+    assert_eq ((surf.get x 1).unwrap).style.bg sel_bg
+  for x in 6..30
+    assert (((surf.get x 1).unwrap).style.bg != sel_bg)
+  surf.release
+  # Tab crossing wrap_w boundary on non-last sub-row (col 8, tab width 4 -> cols 8..11)
+  mut ed2 = EditorView.new (Document.from_str "hello   \tworld\nnext\n")
+  ed2.wrap = true
+  ed2.wrap_column = 10
+  ed2.line_numbers = false
+  ed2.anchor = Some 0
+  ed2.cursor = 17
+  mut surf2 = Surface.new 30 5
+  ed2.draw surf2.canvas (Rect.new 0 0 30 5) theme true false
+  assert_eq ((surf2.get 10 0).unwrap).text "↩"
+  for x in 10..30
+    assert (((surf2.get x 0).unwrap).style.bg != sel_bg)
+  surf2.release
+
+test "wrapped_trailing_spaces_and_tab_no_bleed"
+  test_wrapped_trailing_spaces_and_tab_no_bleed
+
+@test
+def test_wrapped_fold_inlays_and_ghost_subrow_guards -> ()
+  mut theme = Theme.default_val
+  # 1. Fold marker "⋯" only on last sub-row of wrapped folded header
+  mut ed_f = EditorView.new (Document.from_str "hello there wonderful world\nfolded line\nvisible\n")
+  ed_f.wrap = true
+  ed_f.wrap_column = 15
+  ed_f.line_numbers = false
+  ed_f.folds.insert 0 1
+  mut surf_f = Surface.new 30 5
+  ed_f.draw surf_f.canvas (Rect.new 0 0 30 5) theme true false
+  mut rows_f: Array[String] = str_lines surf_f.to_text
+  assert (not (rows_f[0].contains "⋯"))
+  assert (rows_f[1].contains "⋯")
+  surf_f.release
+  # 2. Inlay hints only on the visual sub-row containing their column
+  mut ed_i = EditorView.new (Document.from_str "hello there wonderful world\n")
+  ed_i.wrap = true
+  ed_i.wrap_column = 15
+  ed_i.line_numbers = false
+  ed_i.inlays.insert 0 [(5, ":a"), (20, ":b")]
+  ed_i.inlays_version = ed_i.doc.version
+  mut surf_i = Surface.new 30 5
+  ed_i.draw surf_i.canvas (Rect.new 0 0 30 5) theme true false
+  mut rows_i: Array[String] = str_lines surf_i.to_text
+  assert (rows_i[0].contains ":a")
+  assert (not (rows_i[0].contains ":b"))
+  assert (not (rows_i[1].contains ":a"))
+  assert (rows_i[1].contains ":b")
+  surf_i.release
+  # 3. AI ghost text only on the visual sub-row containing cur_col
+  mut ed_g = EditorView.new (Document.from_str "hello there wonderful world\n")
+  ed_g.wrap = true
+  ed_g.wrap_column = 15
+  ed_g.line_numbers = false
+  ed_g.cursor = 27
+  ed_g.ghost = Some "GHOST"
+  mut surf_g = Surface.new 30 5
+  ed_g.draw surf_g.canvas (Rect.new 0 0 30 5) theme true false
+  mut rows_g: Array[String] = str_lines surf_g.to_text
+  assert (not (rows_g[0].contains "GHOST"))
+  assert (rows_g[1].contains "GHOST")
+  surf_g.release
+  ed_g.cursor = 5
+  mut surf_g2 = Surface.new 30 5
+  ed_g.draw surf_g2.canvas (Rect.new 0 0 30 5) theme true false
+  mut rows_g2: Array[String] = str_lines surf_g2.to_text
+  assert (rows_g2[0].contains "GHOST")
+  assert (not (rows_g2[1].contains "GHOST"))
+  surf_g2.release
+
+test "wrapped_fold_inlays_and_ghost_subrow_guards"
+  test_wrapped_fold_inlays_and_ghost_subrow_guards
 

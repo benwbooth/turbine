@@ -36,14 +36,10 @@ def walk x:XTree p:Path depth:i64 last:bool inout out:Array[(Path, i64, bool)] -
   out.push (p.to_path_buf, depth, last)
   if not (x.expanded.contains p)
     return ()
-  _le35 = x.dirs.get p
-  if _le35.is_none
+  let Some(mut entries) = x.dirs.get p else
     return ()
-  mut entries = (_le35.unwrap)
   mut kids: Array[Entry] = entries.filter (fn (e:Entry) = e.dir)
-  for _for36 in kids.enumerate
-    mut i = _for36.0
-    mut e = _for36.1
+  for (mut i, mut e) in kids.enumerate
     walk x (p.join e.name) (depth + 1) ((i + 1) == kids.length) out
 
 
@@ -187,257 +183,157 @@ def read_dir p:Path -> Result[Array[Entry], String]
   mut rd = ((turbine_host.app_fs.read_dir p))?
   mut v: Array[Entry] = rd.map (fn (e:turbine_host.Entry) = Entry { dir: e.meta.is_dir and (not e.meta.is_symlink), size: e.meta.len, mode: e.meta.mode ?? 0, modified: e.meta.modified, name: e.name })
   v.sort_by fn (a, b)
-    _ord0 = if (b.dir < a.dir) == true then -1 else (if (b.dir > a.dir) == true then 1 else 0)
-    if (_ord0 != 0) == true then _ord0 else (if (a.name.to_lower < b.name.to_lower) == true then -1 else (if (a.name.to_lower > b.name.to_lower) == true then 1 else 0))
+    cmp_ord = if (b.dir < a.dir) == true then -1 else (if (b.dir > a.dir) == true then 1 else 0)
+    if (cmp_ord != 0) == true then cmp_ord else (if (a.name.to_lower < b.name.to_lower) == true then -1 else (if (a.name.to_lower > b.name.to_lower) == true then 1 else 0))
   Ok v
 
 def copy_any r_from:Path to:Path -> Result[(), String]
   turbine_host.app_fs.copy r_from to
 
 def worker jobs:Channel[Job] done:Channel[Done] -> ()
-  while true
-    _rcv1 = jobs.recv
-    _wl2 = if (_rcv1.is_some) == true then Ok (_rcv1.unwrap) else Err "closed"
-    if not ((_wl2.is_ok))
-      break
-    mut j = (_wl2.unwrap)
-    _mv23 = do
-      _ms3 = j
-      mut _mf4 = false
-      mut _mres5 = None
-      if not _mf4
-        match _ms3
-          Job.List(p) ->
-            _mf4 = true
-            mut r = read_dir p
-            _mres5 = Some (Done.Listed p r)
-          _ -> ()
-      if not _mf4
-        match _ms3
-          Job.Copy(files, dest) ->
-            if ((not (turbine_host.app_fs.is_dir dest)) and (files.length > 1))
-              _mf4 = true
-              _mres5 = Some (Done.Finished "${dest.display} isn't a directory" [])
-          _ -> ()
-      if not _mf4
-        match _ms3
-          Job.Move(files, dest) ->
-            if ((not (turbine_host.app_fs.is_dir dest)) and (files.length > 1))
-              _mf4 = true
-              _mres5 = Some (Done.Finished "${dest.display} isn't a directory" [])
-          _ -> ()
-      if not _mf4
-        match _ms3
-          Job.Copy(files, dest) ->
-            _mf4 = true
-            mut n = 0
-            mut err = None
-            for f in files
-              mut to = if (turbine_host.app_fs.is_dir dest) == true then (dest.join (f.file_name ?? "")) else dest
-              _m6 = copy_any f to
-              mut _mf7 = false
-              if not _mf7
-                if ((_m6.is_ok) and ((_m6.unwrap) == ()))
-                  _mf7 = true
-                  n += 1
-              if not _mf7
-                match _m6
-                  Err(e) ->
-                    _mf7 = true
-                    err = Some "${f.display}: $e"
-                  _ -> ()
-            mut changed = [dest, ((Some (dest.parent)).map Path.to_path_buf) ?? ""]
-            _mres5 = Some (Done.Finished (err ?? "$n copied") changed)
-          _ -> ()
-      if not _mf4
-        match _ms3
-          Job.Move(files, dest) ->
-            _mf4 = true
-            mut n = 0
-            mut err = None
-            mut changed = [dest, ((Some (dest.parent)).map Path.to_path_buf) ?? ""]
-            for f in files
-              mut to = if (turbine_host.app_fs.is_dir dest) == true then (dest.join (f.file_name ?? "")) else dest
-              _call8 = (turbine_host.app_fs.rename f to).or_else fn (_)
-                (copy_any f to).and_then (fn (_) = if (turbine_host.app_fs.is_dir f) == true then (turbine_host.app_fs.remove_dir_all f) else (turbine_host.app_fs.remove_file f))
-              mut r = _call8
-              mut _mf9 = false
-              if not _mf9
-                if ((r.is_ok) and ((r.unwrap) == ()))
-                  _mf9 = true
-                  n += 1
-              if not _mf9
-                match r
-                  Err(e) ->
-                    _mf9 = true
-                    err = Some "${f.display}: $e"
-                  _ -> ()
-              changed.extend ((Some (f.parent)).map Path.to_path_buf)
-            _mres5 = Some (Done.Finished (err ?? "$n moved") changed)
-          _ -> ()
-      if not _mf4
-        match _ms3
-          Job.Chmod(files, spec) ->
-            _mf4 = true
-            mut n = 0
-            mut err = None
-            mut changed = []
-            for f in files
-              _call11 = (turbine_host.app_fs.metadata f).and_then fn (m)
-                _opt10 = apply_mode (m.mode ?? 0) spec
-                mut mode = (if (_opt10.is_some) == true then Ok (_opt10.unwrap) else Err "$spec: try 644, +x or -w")?
-                mut o = ((((turbine_host.command "chmod").arg "${mode & 0o7777}").arg "--").arg "${f.display}").output?
-                if o.status.success
-                  Ok ()
-                else
-                  Err "${o.stderr.trim}"
-              mut r = _call11
-              mut _mf12 = false
-              if not _mf12
-                if ((r.is_ok) and ((r.unwrap) == ()))
-                  _mf12 = true
-                  n += 1
-              if not _mf12
-                match r
-                  Err(e) ->
-                    _mf12 = true
-                    err = Some "${f.display}: $e"
-                  _ -> ()
-              changed.extend ((Some (f.parent)).map Path.to_path_buf)
-            _mres5 = Some (Done.Finished (err ?? "$n changed") changed)
-          _ -> ()
-      if not _mf4
-        match _ms3
-          Job.Compare(files, other) ->
-            _mf4 = true
-            mut tag = []
-            for _for13 in files
-              mut f = _for13.0
-              mut size = _for13.1
-              mut modified = _for13.2
-              _le14 = f.file_name
-              if _le14.is_none
-                continue
-              mut name = (_le14.unwrap)
-              _m15 = turbine_host.app_fs.metadata (other.join name)
-              match _m15
-                Ok(m) ->
-                  mut m = m
-                  if (m.len != size) or ((modified.zip m.modified).is_some_and (fn (_cp0) = _cp0.0 > _cp0.1))
-                    tag.push f
-                Err(_) ->
-                  tag.push f
-            mut msg = "${tag.length} of ${files.length} differ from ${other.display} (tagged)"
-            _mres5 = Some (Done.Tag tag msg)
-          _ -> ()
-      if not _mf4
-        match _ms3
-          Job.Delete(files) ->
-            _mf4 = true
-            mut n = 0
-            mut err = None
-            mut changed = []
-            for f in files
-              if turbine_host.current.is_windows
-                _m16 = turbine_host.current.recycle f
-                mut _mf17 = false
-                if not _mf17
-                  if ((_m16.is_ok) and ((_m16.unwrap) == ()))
-                    _mf17 = true
-                    n += 1
-                if not _mf17
-                  match _m16
-                    Err(e) ->
-                      _mf17 = true
-                      err = Some "${f.display}: $e"
-                    _ -> ()
-                changed.extend ((Some (f.parent)).map Path.to_path_buf)
-                continue
-              mut gio = if (turbine_host.app_fs.local) == true then (turbine_host.Host.Local.command "gio") else (turbine_host.command "gio")
-              mut trashed = ((((gio.arg "trash").arg "--").arg "${f.display}").output.ok.filter (fn (o) = o.status.success)).map (fn (_) = ())
-              _mv21 = do
-                _ms18 = trashed
-                mut _mf19 = false
-                mut _mres20: Option[Result[(), String]] = None
-                if not _mf19
-                  if ((_ms18.is_some) and ((_ms18.unwrap) == ()))
-                    _mf19 = true
-                    _mres20 = Some (Ok ())
-                if not _mf19
-                  if (_ms18.is_none)
-                    if (not turbine_host.app_fs.local)
-                      _mf19 = true
-                      _mres20 = Some (Err "the host has no trash (gio) to move it to")
-                if not _mf19
-                  if (_ms18.is_none)
-                    _mf19 = true
-                    _mres20 = Some (if (f.is_dir) == true then (fs.remove_dir_all f) else (fs.remove_file f))
-                _mres20.unwrap
-              mut r = _mv21
-              mut _mf22 = false
-              if not _mf22
-                if ((r.is_ok) and ((r.unwrap) == ()))
-                  _mf22 = true
-                  n += 1
-              if not _mf22
-                match r
-                  Err(e) ->
-                    _mf22 = true
-                    err = Some "${f.display}: $e"
-                  _ -> ()
-              changed.extend ((Some (f.parent)).map Path.to_path_buf)
-            _mres5 = Some (Done.Finished (err ?? "$n deleted") changed)
-          _ -> ()
-      _mres5.unwrap
-    mut d = _mv23
+  while let Some(mut j) = jobs.recv
+    mut d = match j
+      Job.List(p) ->
+        mut r = read_dir p
+        Done.Listed p r
+      Job.Copy(files, dest) if not (turbine_host.app_fs.is_dir dest) and files.length > 1 -> Done.Finished "${dest.display} isn't a directory" []
+      Job.Move(files, dest) if not (turbine_host.app_fs.is_dir dest) and files.length > 1 -> Done.Finished "${dest.display} isn't a directory" []
+      Job.Copy(files, dest) ->
+        mut n = 0
+        mut err = None
+        for f in files
+          mut to = if (turbine_host.app_fs.is_dir dest) == true then (dest.join (f.file_name ?? "")) else dest
+          match copy_any f to
+            Ok(()) -> n += 1
+            Err(e) -> err = Some "${f.display}: $e"
+            _ -> ()
+        mut changed = [dest, ((Some (dest.parent)).map Path.to_path_buf) ?? ""]
+        Done.Finished (err ?? "$n copied") changed
+      Job.Move(files, dest) ->
+        mut n = 0
+        mut err = None
+        mut changed = [dest, ((Some (dest.parent)).map Path.to_path_buf) ?? ""]
+        for f in files
+          mut to = if (turbine_host.app_fs.is_dir dest) == true then (dest.join (f.file_name ?? "")) else dest
+          mut r = (turbine_host.app_fs.rename f to).or_else fn (_)
+            (copy_any f to).and_then (fn (_) = if (turbine_host.app_fs.is_dir f) == true then (turbine_host.app_fs.remove_dir_all f) else (turbine_host.app_fs.remove_file f))
+          mut matched = false
+          if not matched
+            if ((r.is_ok) and ((r.unwrap) == ()))
+              matched = true
+              n += 1
+          if not matched
+            match r
+              Err(e) ->
+                matched = true
+                err = Some "${f.display}: $e"
+              _ -> ()
+          changed.extend ((Some (f.parent)).map Path.to_path_buf)
+        Done.Finished (err ?? "$n moved") changed
+      Job.Chmod(files, spec) ->
+        mut n = 0
+        mut err = None
+        mut changed = []
+        for f in files
+          mut r = (turbine_host.app_fs.metadata f).and_then fn (m)
+            let Some(mut mode) = apply_mode (m.mode ?? 0) spec else
+              return Err "$spec: try 644, +x or -w"
+            mut o = ((((turbine_host.command "chmod").arg "${mode & 0o7777}").arg "--").arg "${f.display}").output?
+            if o.status.success
+              Ok ()
+            else
+              Err "${o.stderr.trim}"
+          mut matched_2 = false
+          if not matched_2
+            if ((r.is_ok) and ((r.unwrap) == ()))
+              matched_2 = true
+              n += 1
+          if not matched_2
+            match r
+              Err(e) ->
+                matched_2 = true
+                err = Some "${f.display}: $e"
+              _ -> ()
+          changed.extend ((Some (f.parent)).map Path.to_path_buf)
+        Done.Finished (err ?? "$n changed") changed
+      Job.Compare(files, other) ->
+        mut tag = []
+        for (mut f, mut size, mut modified) in files
+          let Some(mut name) = f.file_name else
+            continue
+          match turbine_host.app_fs.metadata (other.join name)
+            Ok(mut m) ->
+              if (m.len != size) or ((modified.zip m.modified).is_some_and (fn ((a, b)) = a > b))
+                tag.push f
+            Err(_) ->
+              tag.push f
+        mut msg = "${tag.length} of ${files.length} differ from ${other.display} (tagged)"
+        Done.Tag tag msg
+      Job.Delete(files) ->
+        mut n = 0
+        mut err = None
+        mut changed = []
+        for f in files
+          if turbine_host.current.is_windows
+            match turbine_host.current.recycle f
+              Ok(()) -> n += 1
+              Err(e) -> err = Some "${f.display}: $e"
+              _ -> ()
+            changed.extend ((Some (f.parent)).map Path.to_path_buf)
+            continue
+          mut gio = if (turbine_host.app_fs.local) == true then (turbine_host.Host.Local.command "gio") else (turbine_host.command "gio")
+          mut trashed = ((((gio.arg "trash").arg "--").arg "${f.display}").output.ok.filter (fn (o) = o.status.success)).map (fn (_) = ())
+          mut r = match trashed
+            Some(()) -> Ok ()
+            None if not turbine_host.app_fs.local -> Err "the host has no trash (gio) to move it to"
+            None ->
+              if (f.is_dir) == true then (fs.remove_dir_all f) else (fs.remove_file f)
+            _ -> panic "non-exhaustive match"
+          mut matched_3 = false
+          if not matched_3
+            if ((r.is_ok) and ((r.unwrap) == ()))
+              matched_3 = true
+              n += 1
+          if not matched_3
+            match r
+              Err(e) ->
+                matched_3 = true
+                err = Some "${f.display}: $e"
+              _ -> ()
+          changed.extend ((Some (f.parent)).map Path.to_path_buf)
+        Done.Finished (err ?? "$n deleted") changed
+      _ -> panic "non-exhaustive match"
     if (if (done.send d) == true then Ok () else Err "closed").is_err
       return ()
 
 ## chmod's way: octal (644), or +x / -w / +rw (for all).
 def apply_mode mode:u32 spec:String -> Option[u32]
   mut spec = spec.trim
-  if let Ok(_ifb24) = _ben_from_str_radix_u32 spec (8 as i64)
-    mut m = _ifb24
+  if let Ok(mut m) = _ben_from_str_radix_u32 spec (8 as i64)
     return Some ((mode & ~0o7777) | (m & 0o7777))
-  _mv28 = do
+  match_val = do
     if spec.is_empty
       return None
-    _ms25 = (spec[0:1], spec[1:])
-    mut _mf26 = false
-    mut _mres27 = None
-    if not _mf26
-      if ((_ms25.0 == "+"))
-        mut l = _ms25.1
-        _mf26 = true
-        _mres27 = Some ((true, l))
-    if not _mf26
-      if ((_ms25.0 == "-"))
-        mut l = _ms25.1
-        _mf26 = true
-        _mres27 = Some ((false, l))
-    if not _mf26
-      _mf26 = true
-      return None
-    _mres27.unwrap
-  mut (add, letters) = _mv28
+    match (spec[0:1], spec[1:])
+      ("+", mut l) -> (true, l)
+      ("-", mut l) -> (false, l)
+      _ -> return None
+  mut (add, letters) = match_val
   mut bits = 0
   for c in _ben_utf8_chars letters
-    _mv29 = do
-      match c
-        "r" -> 0o444
-        "w" -> 0o222
-        "x" -> 0o111
-        _ -> return None
-    bits = (bits | _mv29)
+    match_val_2 = match c
+      "r" -> 0o444
+      "w" -> 0o222
+      "x" -> 0o111
+      _ -> return None
+    bits = (bits | match_val_2)
   Some (if (add) == true then (mode | bits) else (mode & ~bits))
 
 ## A size as XTree shows it: 262,111,744.
 def commas n:u64 -> String
   mut s = "$n"
   mut out = ""
-  for _for30 in (_ben_utf8_chars s).enumerate
-    mut i = _for30.0
-    mut c = _for30.1
+  for (mut i, mut c) in (_ben_utf8_chars s).enumerate
     if (i > 0) and (((s.length - i) % 3) == 0)
       out += ","
     out += c
@@ -450,36 +346,34 @@ def matches spec:String name:String -> bool
     glob p.bytes name.bytes
 
 def glob p:Array[u8] s:Array[u8] -> bool
-  _mv34 = do
-    _ms31 = (p.first, s.first)
-    mut _mf32 = false
-    mut _mres33: Option[bool] = None
-    if not _mf32
-      if ((_ms31.0.is_none) and (_ms31.1.is_none))
-        _mf32 = true
-        _mres33 = Some (true)
-    if not _mf32
-      if (((_ms31.0.is_some) and ((_ms31.0.unwrap) == 42)))
-        _mf32 = true
-        _mres33 = Some ((glob p[1:] s) or ((not s.is_empty) and (glob p s[1:])))
-    if not _mf32
-      if (((_ms31.0.is_some) and ((_ms31.0.unwrap) == 63)) and (_ms31.1.is_some))
-        _mf32 = true
-        _mres33 = Some (glob p[1:] s[1:])
-    if not _mf32
-      if ((_ms31.0.is_some) and (_ms31.1.is_some))
-        mut a = (_ms31.0.unwrap)
-        mut b = (_ms31.1.unwrap)
-        mut al = if a >= 65 and a <= 90 then (a + 32) else a
-        mut bl = if b >= 65 and b <= 90 then (b + 32) else b
-        if al == bl
-          _mf32 = true
-          _mres33 = Some (glob p[1:] s[1:])
-    if not _mf32
-      _mf32 = true
-      _mres33 = Some (false)
-    _mres33.unwrap
-  _mv34
+  scrutinee = (p.first, s.first)
+  mut matched = false
+  mut match_result: Option[bool] = None
+  if not matched
+    if ((scrutinee.0.is_none) and (scrutinee.1.is_none))
+      matched = true
+      match_result = Some (true)
+  if not matched
+    if (((scrutinee.0.is_some) and ((scrutinee.0.unwrap) == 42)))
+      matched = true
+      match_result = Some ((glob p[1:] s) or ((not s.is_empty) and (glob p s[1:])))
+  if not matched
+    if (((scrutinee.0.is_some) and ((scrutinee.0.unwrap) == 63)) and (scrutinee.1.is_some))
+      matched = true
+      match_result = Some (glob p[1:] s[1:])
+  if not matched
+    if ((scrutinee.0.is_some) and (scrutinee.1.is_some))
+      mut a = (scrutinee.0.unwrap)
+      mut b = (scrutinee.1.unwrap)
+      mut al = if a >= 65 and a <= 90 then (a + 32) else a
+      mut bl = if b >= 65 and b <= 90 then (b + 32) else b
+      if al == bl
+        matched = true
+        match_result = Some (glob p[1:] s[1:])
+  if not matched
+    matched = true
+    match_result = Some (false)
+  match_result.unwrap
 
 impl XTree
   pub def new root:Path -> XTree
@@ -506,25 +400,17 @@ impl XTree
     for d in self.done.try_drain
       changed = true
       match d
-        Done.Listed(p, r) ->
-          mut p = p
-          mut r = r
+        Done.Listed(mut p, mut r) ->
           self.pending.remove p
           match r
-            Ok(v) ->
-              mut v = v
+            Ok(mut v) ->
               self.dirs.insert p v
-            Err(e) ->
-              mut e = e
+            Err(mut e) ->
               self.message = "${p.display}: $e"
-        Done.Tag(files, msg) ->
-          mut files = files
-          mut msg = msg
+        Done.Tag(mut files, mut msg) ->
           self.tagged.extend files
           self.message = msg
-        Done.Finished(msg, dirs) ->
-          mut msg = msg
-          mut dirs = dirs
+        Done.Finished(mut msg, mut dirs) ->
           self.message = msg
           self.tagged.retain (fn (t) = (not turbine_host.app_fs.local) or t.exists)
           for d in dirs
@@ -545,78 +431,68 @@ impl XTree
     mut out = []
     walk self self.root 0 true out
     self.tree = out
-    if let Some(_ifb37) = keep
-      mut k = _ifb37
-      if let Some(_ifb38) = self.tree.position (fn (t) = t.0 == k)
-        mut i = _ifb38
+    if let Some(mut k) = keep
+      if let Some(mut i) = self.tree.position (fn (t) = t.0 == k)
         self.tree_sel = i
-    _ss39 = self.tree.length
-    _ss40 = 1
-    _mn41 = self.tree_sel
-    _mn42 = if (_ss39 > _ss40) == true then (_ss39 - _ss40) else 0
-    self.tree_sel = if (_mn41 < _mn42) == true then _mn41 else _mn42
+    lhs_val = self.tree.length
+    lhs_val_2 = 1
+    min_val = self.tree_sel
+    min_val_2 = if (lhs_val > lhs_val_2) == true then (lhs_val - lhs_val_2) else 0
+    self.tree_sel = if (min_val < min_val_2) == true then min_val else min_val_2
     mut n = self.files.length
-    _ss43 = 1
-    _mn44 = self.file_sel
-    _mn45 = if (n > _ss43) == true then (n - _ss43) else 0
-    self.file_sel = if (_mn44 < _mn45) == true then _mn44 else _mn45
+    lhs_val_3 = 1
+    min_val_3 = self.file_sel
+    min_val_4 = if (n > lhs_val_3) == true then (n - lhs_val_3) else 0
+    self.file_sel = if (min_val_3 < min_val_4) == true then min_val_3 else min_val_4
 
   pub def current_dir self -> Path
-    _opt46 = (self.tree.get self.tree_sel).map (fn (t:(Path, i64, bool)) = t.0)
-    _opt46 ?? self.root
+    ((self.tree.get self.tree_sel).map (fn (t:(Path, i64, bool)) = t.0)) ?? self.root
 
   ## The files the file window lists (the directory's, the branch's or
   ## every logged one's), matching the filespec, in the chosen order.
   def files self -> Array[(Path, Entry)]
     mut dir = self.current_dir
     mut out: Array[(Path, Entry)] = []
-    _dmap47 = self.dirs
-    for _dk48 in _dmap47.keys
-      mut d = _dk48
-      mut v = _dmap47[_dk48]
-      _mv50 = do
-        _m49 = self.show
-        match _m49
-          Show.Dir -> d == dir
-          Show.Branch -> d.starts_with dir
-          Show.Global -> true
-      mut wanted = _mv50
-      mut _sc56 = (not wanted)
-      if not _sc56
-        mut _sc55 = self.hide_dots
-        if _sc55
-          _sp51 = d
-          _pfx52 = self.root
-          _call54 = (if (_sp51.starts_with _pfx52) == true then Some _sp51[_pfx52.length:] else None).is_ok_and fn (r)
+    entries = self.dirs
+    for key_2 in entries.keys
+      mut d = key_2
+      mut v = entries[key_2]
+      mut wanted = match self.show
+        Show.Dir -> d == dir
+        Show.Branch -> d.starts_with dir
+        Show.Global -> true
+      mut cond = (not wanted)
+      if not cond
+        mut cond_2 = self.hide_dots
+        if cond_2
+          text_2 = d
+          prefix_str = self.root
+          cond_2 = (if (text_2.starts_with prefix_str) == true then Some text_2[prefix_str.length:] else None).is_ok_and fn (r)
             r.components.any (fn (c) = c.as_os_str.starts_with ".")
-          _sc55 = _call54
-        _sc56 = _sc55
-      if (_sc56 and true)
+        cond = cond_2
+      if (cond and true)
         continue
       out.extend ((v.filter (fn (e) = ((not e.dir) and (matches self.filespec e.name)) and (not (self.hide_dots and (e.name.starts_with "."))))).map (fn (e) = (d.join e.name, e)))
     out.sort_by fn (a, b)
-      _mv71 = do
-        _m61 = self.sort
-        match _m61
-          Sort.Name -> if (a.1.name.to_lower < b.1.name.to_lower) == true then -1 else (if (a.1.name.to_lower > b.1.name.to_lower) == true then 1 else 0)
-          Sort.Ext ->
-            _ca65 = do
-              mut n: String = a.1.name
-              _rso62 = n
-              _dlm63 = "."
-              _rsoi64 = str_rfind _rso62 _dlm63
-              ((if _rsoi64 >= 0 then Some (_rso62[0:_rsoi64], _rso62[(_rsoi64 + _dlm63.length):]) else None).map (fn (_cp0) = _cp0.1.to_lower)) ?? ""
-            _ca69 = do
-              mut n: String = b.1.name
-              _rso66 = n
-              _dlm67 = "."
-              _rsoi68 = str_rfind _rso66 _dlm67
-              ((if _rsoi68 >= 0 then Some (_rso66[0:_rsoi68], _rso66[(_rsoi68 + _dlm67.length):]) else None).map (fn (_cp0) = _cp0.1.to_lower)) ?? ""
-            _ord70 = if (_ca65 < _ca69) == true then -1 else (if (_ca65 > _ca69) == true then 1 else 0)
-            if (_ord70 != 0) == true then _ord70 else (if (a.1.name.to_lower < b.1.name.to_lower) == true then -1 else (if (a.1.name.to_lower > b.1.name.to_lower) == true then 1 else 0))
-          Sort.Date -> if (a.1.modified < b.1.modified) == true then -1 else (if (a.1.modified > b.1.modified) == true then 1 else 0)
-          Sort.Size -> if (a.1.size < b.1.size) == true then -1 else (if (a.1.size > b.1.size) == true then 1 else 0)
-      mut o = _mv71
+      mut o = match self.sort
+        Sort.Name -> if (a.1.name.to_lower < b.1.name.to_lower) == true then -1 else (if (a.1.name.to_lower > b.1.name.to_lower) == true then 1 else 0)
+        Sort.Ext ->
+          arg_val = do
+            mut n: String = a.1.name
+            split_src = n
+            delim = "."
+            split_idx = str_rfind split_src delim
+            ((if split_idx >= 0 then Some (split_src[0:split_idx], split_src[(split_idx + delim.length):]) else None).map (fn (pair) = pair.1.to_lower)) ?? ""
+          arg_val_2 = do
+            mut n: String = b.1.name
+            split_src_2 = n
+            delim_2 = "."
+            split_idx_2 = str_rfind split_src_2 delim_2
+            ((if split_idx_2 >= 0 then Some (split_src_2[0:split_idx_2], split_src_2[(split_idx_2 + delim_2.length):]) else None).map (fn (pair) = pair.1.to_lower)) ?? ""
+          cmp_ord = if (arg_val < arg_val_2) == true then -1 else (if (arg_val > arg_val_2) == true then 1 else 0)
+          if (cmp_ord != 0) == true then cmp_ord else (if (a.1.name.to_lower < b.1.name.to_lower) == true then -1 else (if (a.1.name.to_lower > b.1.name.to_lower) == true then 1 else 0))
+        Sort.Date -> if (a.1.modified < b.1.modified) == true then -1 else (if (a.1.modified > b.1.modified) == true then 1 else 0)
+        Sort.Size -> if (a.1.size < b.1.size) == true then -1 else (if (a.1.size > b.1.size) == true then 1 else 0)
       if self.sort_desc
         o.reverse
       else
@@ -641,10 +517,10 @@ impl XTree
       [dir]
 
   def select_dir inout self i:i64 -> ()
-    _ss72 = self.tree.length
-    _ss73 = 1
-    _mn74 = if (_ss72 > _ss73) == true then (_ss72 - _ss73) else 0
-    self.tree_sel = if (i < _mn74) == true then i else _mn74
+    lhs_val = self.tree.length
+    lhs_val_2 = 1
+    min_val = if (lhs_val > lhs_val_2) == true then (lhs_val - lhs_val_2) else 0
+    self.tree_sel = if (i < min_val) == true then i else min_val
     mut d = self.current_dir
     if not (self.dirs.contains_key d)
       self.list d
@@ -659,221 +535,71 @@ impl XTree
     self.message = ""
     mut m = k.mods
     mut plain = (not m.ctrl) and (not m.alt)
-    _m75 = k.key
-    mut _mf76 = false
-    if not _mf76
-      if (_m75 == Key.Esc)
-        if (self.files_full)
-          _mf76 = true
-          self.files_full = false
-    if not _mf76
-      if (_m75 == Key.Esc)
-        if (self.in_files)
-          _mf76 = true
-          self.in_files = false
-    if not _mf76
-      if (_m75 == Key.Esc)
-        _mf76 = true
-        return Out.Close
-    if not _mf76
-      match _m75
-        Key.Char(_vp77) ->
-          if ((_vp77 == "q") or (_vp77 == "Q"))
-            if (plain)
-              _mf76 = true
-              return Out.Close
-        _ -> ()
-    if not _mf76
-      if (_m75 == Key.Enter)
-        if (not self.in_files)
-          _mf76 = true
-          self.in_files = true
-          self.file_sel = 0
-    if not _mf76
-      if (_m75 == Key.Enter)
-        if (not self.files_full)
-          _mf76 = true
-          self.files_full = true
-    if not _mf76
-      if (_m75 == Key.Enter)
-        _mf76 = true
+    match k.key
+      Key.Esc if self.files_full -> self.files_full = false
+      Key.Esc if self.in_files -> self.in_files = false
+      Key.Esc -> return Out.Close
+      Key.Char("q" | "Q") if plain -> return Out.Close
+      Key.Enter if not self.in_files ->
+        self.in_files = true
+        self.file_sel = 0
+      Key.Enter if not self.files_full -> self.files_full = true
+      Key.Enter ->
         self.files_full = false
         self.in_files = false
-    if not _mf76
-      if (_m75 == Key.Tab)
-        _mf76 = true
-        self.in_files = not self.in_files
-    if not _mf76
-      if (_m75 == Key.Up)
-        _mf76 = true
-        self.mv k.key
-    if not _mf76
-      if (_m75 == Key.Down)
-        _mf76 = true
-        self.mv k.key
-    if not _mf76
-      if (_m75 == Key.PageUp)
-        _mf76 = true
-        self.mv k.key
-    if not _mf76
-      if (_m75 == Key.PageDown)
-        _mf76 = true
-        self.mv k.key
-    if not _mf76
-      if (_m75 == Key.Home)
-        _mf76 = true
-        self.mv k.key
-    if not _mf76
-      if (_m75 == Key.End)
-        _mf76 = true
-        self.mv k.key
-    if not _mf76
-      if (_m75 == Key.Left)
-        _mf76 = true
-        self.mv k.key
-    if not _mf76
-      if (_m75 == Key.Right)
-        _mf76 = true
-        self.mv k.key
-    if not _mf76
-      match _m75
-        Key.Char(_vp78) ->
-          if (_vp78 == "+")
-            if (not self.in_files)
-              _mf76 = true
-              mut d = self.current_dir
-              self.expanded.insert d
-              self.list d
-              self.rebuild
-        _ -> ()
-    if not _mf76
-      match _m75
-        Key.Char(_vp79) ->
-          if (_vp79 == "-")
-            if (not self.in_files)
-              _mf76 = true
-              mut d = self.current_dir
-              self.expanded.remove d
-              self.rebuild
-        _ -> ()
-    if not _mf76
-      match _m75
-        Key.Char(_vp80) ->
-          if (_vp80 == "*")
-            if (not self.in_files)
-              _mf76 = true
-              mut d = self.current_dir
-              self.expand_all d 3
-        _ -> ()
-    if not _mf76
-      match _m75
-        Key.Char(c) ->
-          if (m.alt and (not m.ctrl))
-            _mf76 = true
-            _m81 = c.to_lower
-            mut _mf82 = false
-            if not _mf82
-              if (_m81 == "s")
-                _mf82 = true
-                _mv86 = do
-                  _ms83 = (self.sort, self.sort_desc)
-                  mut _mf84 = false
-                  mut _mres85: Option[(Sort, bool)] = None
-                  if not _mf84
-                    if ((_ms83.1 == false))
-                      mut s = _ms83.0
-                      _mf84 = true
-                      _mres85 = Some ((s, true))
-                  if not _mf84
-                    if ((_ms83.0 == Sort.Name) and (_ms83.1 == true))
-                      _mf84 = true
-                      _mres85 = Some ((Sort.Ext, false))
-                  if not _mf84
-                    if ((_ms83.0 == Sort.Ext) and (_ms83.1 == true))
-                      _mf84 = true
-                      _mres85 = Some ((Sort.Date, false))
-                  if not _mf84
-                    if ((_ms83.0 == Sort.Date) and (_ms83.1 == true))
-                      _mf84 = true
-                      _mres85 = Some ((Sort.Size, false))
-                  if not _mf84
-                    if ((_ms83.0 == Sort.Size) and (_ms83.1 == true))
-                      _mf84 = true
-                      _mres85 = Some ((Sort.Name, false))
-                  _mres85.unwrap
-                (self.sort, self.sort_desc) = _mv86
-                _fmt87 = if (self.sort_desc) == true then "descending" else "ascending"
-                self.message = "Sorted by ${self.sort}, $_fmt87".to_lower.replacen "s" "S" 1
-            if not _mf82
-              if (_m81 == "f")
-                _mf82 = true
-                self.details = not self.details
-            if not _mf82
-              if (_m81 == "c")
-                _mf82 = true
-                self.ask = Some (Ask.Compare, "")
-            if not _mf82
-              if (_m81 == "g")
-                if (not self.in_files)
-                  _mf82 = true
-                  self.ask = Some (Ask.Graft, ((Some (self.current_dir.parent)).map (fn (p) = "${p.display}" + "/")) ?? "")
-            if not _mf82
-              if (_m81 == "p")
-                if (not self.in_files)
-                  _mf82 = true
-                  self.ask = Some (Ask.Prune, "")
-            if not _mf82
-              _mf82 = true
-              ()
-        _ -> ()
-    if not _mf76
-      match _m75
-        Key.Char(c) ->
-          if (plain)
-            _mf76 = true
-            mut c = c.to_lower
-            return self.command c
-        _ -> ()
-    if not _mf76
-      match _m75
-        Key.F(_vp88) ->
-          if (_vp88 == 1)
-            _mf76 = true
-            self.message = "Enter files/tree  Tab switch  + - * branches  B branch  G global  H hide  A avail/attribs  Alt+S sort  Alt+F details  Alt+C compare  Alt+G graft  Alt+P prune  Q quit"
-        _ -> ()
-    if not _mf76
-      if (m.ctrl)
-        _mf76 = true
-        _m89 = k.key
-        mut _mf90 = false
-        if not _mf90
-          match _m89
-            Key.Char(_vp91) ->
-              if ((_vp91 == "t") or (_vp91 == "T"))
-                _mf90 = true
-                for e in self.files
-                  self.tagged.insert e.0
-            _ -> ()
-        if not _mf90
-          match _m89
-            Key.Char(_vp92) ->
-              if ((_vp92 == "u") or (_vp92 == "U"))
-                _mf90 = true
-                for e in self.files
-                  self.tagged.remove e.0
-            _ -> ()
-        if not _mf90
-          _mf90 = true
-          ()
-    if not _mf76
-      _mf76 = true
-      ()
+      Key.Tab -> self.in_files = not self.in_files
+      Key.Up | Key.Down | Key.PageUp | Key.PageDown | Key.Home | Key.End | Key.Left | Key.Right -> self.mv k.key
+      Key.Char("+") if not self.in_files ->
+        mut d = self.current_dir
+        self.expanded.insert d
+        self.list d
+        self.rebuild
+      Key.Char("-") if not self.in_files ->
+        mut d = self.current_dir
+        self.expanded.remove d
+        self.rebuild
+      Key.Char("*") if not self.in_files ->
+        mut d = self.current_dir
+        self.expand_all d 3
+      Key.Char(c) if m.alt and not m.ctrl ->
+        match c.to_lower
+          "s" ->
+            match_val = match (self.sort, self.sort_desc)
+              (mut s, false) -> (s, true)
+              (Sort.Name, true) -> (Sort.Ext, false)
+              (Sort.Ext, true) -> (Sort.Date, false)
+              (Sort.Date, true) -> (Sort.Size, false)
+              (Sort.Size, true) -> (Sort.Name, false)
+              _ -> panic "non-exhaustive match"
+            (self.sort, self.sort_desc) = match_val
+            formatted = if (self.sort_desc) == true then "descending" else "ascending"
+            self.message = "Sorted by ${self.sort}, $formatted".to_lower.replacen "s" "S" 1
+          "f" -> self.details = not self.details
+          "c" -> self.ask = Some (Ask.Compare, "")
+          "g" if not self.in_files ->
+            self.ask = Some (Ask.Graft, ((Some (self.current_dir.parent)).map (fn (p) = "${p.display}" + "/")) ?? "")
+          "p" if not self.in_files -> self.ask = Some (Ask.Prune, "")
+          _ -> ()
+      Key.Char(c) if plain ->
+        mut c = c.to_lower
+        return self.command c
+      Key.F(1) ->
+        self.message = "Enter files/tree  Tab switch  + - * branches  B branch  G global  H hide  A avail/attribs  Alt+S sort  Alt+F details  Alt+C compare  Alt+G graft  Alt+P prune  Q quit"
+      _ if m.ctrl ->
+        match k.key
+          Key.Char("t" | "T") ->
+            for e in self.files
+              self.tagged.insert e.0
+          Key.Char("u" | "U") ->
+            for e in self.files
+              self.tagged.remove e.0
+          _ -> ()
+      _ -> ()
     Out.None
 
   def expand_all inout self d:Path depth:i64 -> ()
     self.expanded.insert d.to_path_buf
-    if let Some(_ifb93) = self.dirs.get d
-      mut v = _ifb93
+    if let Some(mut v) = self.dirs.get d
       if depth > 0
         for e in v.filter (fn (e:Entry) = e.dir)
           mut p = d.join e.name
@@ -889,250 +615,148 @@ impl XTree
       mut n = self.files.length
       if n == 0
         return ()
-      _mx94 = self.files_rect.h
-      _mx95 = 1
-      mut rows = trunc_i64 (if (_mx94 > _mx95) == true then _mx94 else _mx95)
-      _mx96 = self.file_cols
-      _mx97 = 1
-      mut cols = if (_mx96 > _mx97) == true then _mx96 else _mx97
+      max_val = self.files_rect.h
+      max_val_2 = 1
+      mut rows = trunc_i64 (if (max_val > max_val_2) == true then max_val else max_val_2)
+      max_val_3 = self.file_cols
+      max_val_4 = 1
+      mut cols = if (max_val_3 > max_val_4) == true then max_val_3 else max_val_4
       mut i = trunc_i64 self.file_sel
-      _mv98 = do
-        match k
-          Key.Up -> i - 1
-          Key.Down -> i + 1
-          Key.Left -> i - (trunc_i64 rows)
-          Key.Right -> i + (trunc_i64 rows)
-          Key.PageUp -> i - (trunc_i64 (rows * cols))
-          Key.PageDown -> i + (trunc_i64 (rows * cols))
-          Key.Home -> 0
-          _ -> (trunc_i64 n) - 1
-      mut to = _mv98
+      mut to = match k
+        Key.Up -> i - 1
+        Key.Down -> i + 1
+        Key.Left -> i - (trunc_i64 rows)
+        Key.Right -> i + (trunc_i64 rows)
+        Key.PageUp -> i - (trunc_i64 (rows * cols))
+        Key.PageDown -> i + (trunc_i64 (rows * cols))
+        Key.Home -> 0
+        _ -> (trunc_i64 n) - 1
       self.file_sel = trunc_i64 (if (to < 0) == true then 0 else (if (to > ((trunc_i64 n) - 1)) == true then ((trunc_i64 n) - 1) else to))
     else
       mut n = self.tree.length
-      _mx99 = self.tree_rect.h
-      _mx100 = 1
-      mut page = trunc_i64 (if (_mx99 > _mx100) == true then _mx99 else _mx100)
+      max_val_5 = self.tree_rect.h
+      max_val_6 = 1
+      mut page = trunc_i64 (if (max_val_5 > max_val_6) == true then max_val_5 else max_val_6)
       mut i = trunc_i64 self.tree_sel
-      _mv102 = do
-        match k
-          Key.Up -> i - 1
-          Key.Down -> i + 1
-          Key.PageUp -> i - page
-          Key.PageDown -> i + page
-          Key.Home -> 0
-          Key.End -> (trunc_i64 n) - 1
-          Key.Left ->
-            mut d = self.current_dir
-            _call101 = (Some (d.parent)).and_then fn (p)
-              self.tree.position (fn (t) = t.0 == p)
-            (_call101.map (fn (x) = trunc_i64 x)) ?? i
-          _ ->
-            mut d = self.current_dir
-            self.expanded.insert d
-            self.list d
-            self.rebuild
-            i + 1
-      mut to = _mv102
-      _ss103 = 1
-      self.select_dir (trunc_i64 (if (to < 0) == true then 0 else (if (to > (trunc_i64 (if (n > _ss103) == true then (n - _ss103) else 0))) == true then (trunc_i64 (if (n > _ss103) == true then (n - _ss103) else 0)) else to)))
+      mut to = match k
+        Key.Up -> i - 1
+        Key.Down -> i + 1
+        Key.PageUp -> i - page
+        Key.PageDown -> i + page
+        Key.Home -> 0
+        Key.End -> (trunc_i64 n) - 1
+        Key.Left ->
+          mut d = self.current_dir
+          call_res = (Some (d.parent)).and_then fn (p)
+            self.tree.position (fn (t) = t.0 == p)
+          (call_res.map (fn (x) = trunc_i64 x)) ?? i
+        _ ->
+          mut d = self.current_dir
+          self.expanded.insert d
+          self.list d
+          self.rebuild
+          i + 1
+      lhs_val = 1
+      self.select_dir (trunc_i64 (if (to < 0) == true then 0 else (if (to > (trunc_i64 (if (n > lhs_val) == true then (n - lhs_val) else 0))) == true then (trunc_i64 (if (n > lhs_val) == true then (n - lhs_val) else 0)) else to)))
 
   ## A letter command (XTree's), for the window in use.
   def command inout self c:String -> Out
     mut dir = self.current_dir
-    _m104 = (self.in_files, c)
-    mut _mf105 = false
-    if not _mf105
-      if ((_m104.0 == true) and (_m104.1 == "t"))
-        _mf105 = true
-        if let Some(_ifb106) = self.current_file
-          mut f = _ifb106
+    match (self.in_files, c)
+      (true, "t") ->
+        if let Some(mut f) = self.current_file
           self.tagged.insert f
           self.mv Key.Down
-    if not _mf105
-      if ((_m104.0 == true) and (_m104.1 == "u"))
-        _mf105 = true
-        if let Some(_ifb107) = self.current_file
-          mut f = _ifb107
+      (true, "u") ->
+        if let Some(mut f) = self.current_file
           self.tagged.remove f
           self.mv Key.Down
-    if not _mf105
-      if ((_m104.0 == false) and (_m104.1 == "t"))
-        _mf105 = true
+      (false, "t") ->
         for e in self.files
           self.tagged.insert e.0
-    if not _mf105
-      if ((_m104.0 == false) and (_m104.1 == "u"))
-        _mf105 = true
+      (false, "u") ->
         for e in self.files
           self.tagged.remove e.0
-    if not _mf105
-      if ((_m104.0 == true) and (_m104.1 == "i"))
-        _mf105 = true
+      (true, "i") ->
         for e in self.files
           if not (self.tagged.remove e.0)
             self.tagged.insert e.0
-    if not _mf105
-      if ((_m104.0 == false) and (_m104.1 == "i"))
-        _mf105 = true
+      (false, "i") ->
         for e in self.files
           if not (self.tagged.remove e.0)
             self.tagged.insert e.0
-    if not _mf105
-      if ((_m104.0 == false) and (_m104.1 == "a"))
-        _mf105 = true
-        _mv111 = do
-          _ms108 = disk_space dir
-          mut _mf109 = false
-          mut _mres110: Option[String] = None
-          if not _mf109
-            if (_ms108.is_some)
-              mut free = ((_ms108.unwrap)).0
-              mut total = ((_ms108.unwrap)).1
-              _mf109 = true
-              _mres110 = Some ("Available ${views.human_size free} of ${views.human_size total} (${if (total > 0) == true then (100 - ((free * 100) / total)) else 0}% used)")
-          if not _mf109
-            if (_ms108.is_none)
-              _mf109 = true
-              _mres110 = Some ("Can't read the disk's size")
-          _mres110.unwrap
-        self.message = _mv111
-    if not _mf105
-      if ((_m104.0 == true) and (_m104.1 == "a"))
-        _mf105 = true
-        self.ask = Some (Ask.Attributes, "")
-    if not _mf105
-      if ((_m104.0 == false) and (_m104.1 == "b"))
-        _mf105 = true
+      (false, "a") ->
+        match_val = match disk_space dir
+          Some((mut free, mut total)) ->
+            "Available ${views.human_size free} of ${views.human_size total} (${if (total > 0) == true then (100 - ((free * 100) / total)) else 0}% used)"
+          None -> "Can't read the disk's size"
+          _ -> panic "non-exhaustive match"
+        self.message = match_val
+      (true, "a") -> self.ask = Some (Ask.Attributes, "")
+      (false, "b") ->
         self.expand_all dir 8
         self.show = Show.Branch
         self.in_files = true
         self.file_sel = 0
-    if not _mf105
-      if ((_m104.0 == true) and (_m104.1 == "b"))
-        _mf105 = true
+      (true, "b") ->
         self.expand_all dir 8
         self.show = Show.Branch
         self.in_files = true
         self.file_sel = 0
-    if not _mf105
-      if ((_m104.1 == "g"))
-        _mf105 = true
+      (_, "g") ->
         mut root = self.root
         self.expand_all root 8
         self.show = Show.Global
         self.in_files = true
         self.file_sel = 0
-    if not _mf105
-      if ((_m104.1 == "h"))
-        _mf105 = true
+      (_, "h") ->
         self.hide_dots = not self.hide_dots
         self.message = if (self.hide_dots) == true then "Hidden (dot) files hidden" else "Hidden (dot) files shown"
-    if not _mf105
-      if ((_m104.0 == false) and (_m104.1 == "p"))
-        _mf105 = true
-        self.ask = Some (Ask.Prune, "")
-    if not _mf105
-      if ((_m104.0 == true) and (_m104.1 == "e"))
-        _mf105 = true
-        return (self.current_file.map Out.Edit) ?? Out.None
-    if not _mf105
-      if ((_m104.0 == true) and (_m104.1 == "v"))
-        _mf105 = true
-        return (self.current_file.map Out.View) ?? Out.None
-    if not _mf105
-      if ((_m104.0 == true) and (_m104.1 == "o"))
-        _mf105 = true
-        return (self.current_file.map Out.Open) ?? Out.None
-    if not _mf105
-      if ((_m104.0 == true) and (_m104.1 == "x"))
-        _mf105 = true
-        return (self.current_file.map Out.Execute) ?? Out.None
-    if not _mf105
-      if ((_m104.0 == false) and (_m104.1 == "x"))
-        _mf105 = true
-        return Out.Execute dir
-    if not _mf105
-      if ((_m104.1 == "c"))
-        _mf105 = true
-        self.ask = Some (Ask.Copy, "${dir.display}" + "/")
-    if not _mf105
-      if ((_m104.1 == "m"))
-        if (self.in_files)
-          _mf105 = true
-          self.ask = Some (Ask.Move, "${dir.display}" + "/")
-    if not _mf105
-      if ((_m104.0 == false) and (_m104.1 == "m"))
-        _mf105 = true
-        self.ask = Some (Ask.MakeDir, "")
-    if not _mf105
-      if ((_m104.1 == "r"))
-        _mf105 = true
-        _call112 = (if (self.in_files) == true then self.current_file else (Some dir)).and_then fn (p)
+      (false, "p") -> self.ask = Some (Ask.Prune, "")
+      (true, "e") -> return (self.current_file.map Out.Edit) ?? Out.None
+      (true, "v") -> return (self.current_file.map Out.View) ?? Out.None
+      (true, "o") -> return (self.current_file.map Out.Open) ?? Out.None
+      (true, "x") -> return (self.current_file.map Out.Execute) ?? Out.None
+      (false, "x") -> return Out.Execute dir
+      (_, "c") -> self.ask = Some (Ask.Copy, "${dir.display}" + "/")
+      (_, "m") if self.in_files -> self.ask = Some (Ask.Move, "${dir.display}" + "/")
+      (false, "m") -> self.ask = Some (Ask.MakeDir, "")
+      (_, "r") ->
+        call_res = (if (self.in_files) == true then self.current_file else (Some dir)).and_then fn (p)
           p.file_name
-        mut name = _call112 ?? ""
+        mut name = call_res ?? ""
         self.ask = Some (Ask.Rename, name)
-    if not _mf105
-      if ((_m104.1 == "d"))
-        _mf105 = true
-        self.ask = Some (Ask.Delete, "")
-    if not _mf105
-      if ((_m104.1 == "f"))
-        _mf105 = true
-        self.ask = Some (Ask.Filespec, self.filespec)
-    if not _mf105
-      if ((_m104.1 == "l"))
-        _mf105 = true
-        self.list dir
-    if not _mf105
-      if ((_m104.0 == false) and (_m104.1 == "s"))
-        _mf105 = true
+      (_, "d") -> self.ask = Some (Ask.Delete, "")
+      (_, "f") -> self.ask = Some (Ask.Filespec, self.filespec)
+      (_, "l") -> self.list dir
+      (false, "s") ->
         mut root = self.root
         self.expand_all root 8
         self.show = Show.Global
         self.in_files = true
         self.file_sel = 0
-    if not _mf105
-      _mf105 = true
-      ()
+      _ -> ()
     Out.None
 
   def ask_key inout self k:KeyEvent -> Out
-    _le113 = self.ask
-    if _le113.is_none
+    let Some((mut what, mut text)) = self.ask else
       return Out.None
-    mut what = ((_le113.unwrap)).0
-    mut text = ((_le113.unwrap)).1
-    _m114 = k.key
-    mut _mf115 = false
-    if not _mf115
-      if (_m114 == Key.Esc)
-        _mf115 = true
-        self.ask = None
-    if not _mf115
-      if (_m114 == Key.Backspace)
-        _mf115 = true
-        text.pop
-    if not _mf115
-      match _m114
-        Key.Char(c) ->
-          if ((not k.mods.ctrl) and (not k.mods.alt))
-            _mf115 = true
-            if (what == Ask.Delete) or (what == Ask.Prune)
-              mut yes = c.eq_ignore_ascii_case "y"
-              mut prune = what == Ask.Prune
-              self.ask = None
-              if (yes and true)
-                mut t = if (prune) == true then [self.current_dir] else self.targets
-                _fmt116 = if (prune) == true then "Pruning" else "Deleting"
-                self.message = "$_fmt116 ${describe t}…"
-                if (self.jobs.send (Job.Delete t)) == true then Ok () else Err "closed"
-              return Out.None
-            text += c
-        _ -> ()
-    if not _mf115
-      if (_m114 == Key.Enter)
-        _mf115 = true
+    match k.key
+      Key.Esc -> self.ask = None
+      Key.Backspace -> text.pop
+      Key.Char(c) if not k.mods.ctrl and not k.mods.alt ->
+        if (what == Ask.Delete) or (what == Ask.Prune)
+          mut yes = c.eq_ignore_ascii_case "y"
+          mut prune = what == Ask.Prune
+          self.ask = None
+          if (yes and true)
+            mut t = if (prune) == true then [self.current_dir] else self.targets
+            formatted = if (prune) == true then "Pruning" else "Deleting"
+            self.message = "$formatted ${describe t}…"
+            if (self.jobs.send (Job.Delete t)) == true then Ok () else Err "closed"
+          return Out.None
+        text += c
+      Key.Enter ->
         mut (what, text) = self.ask.take.unwrap
         mut t = self.targets
         mut dir = self.current_dir
@@ -1140,50 +764,33 @@ impl XTree
           Ask.Copy ->
             mut dest = Path text.trim
             mut dest = if (dest.str.starts_with "/") == true then dest else (dir.join dest)
-            _fmt117 = if (what == Ask.Copy) == true then "Copying" else "Moving"
-            self.message = "$_fmt117 ${t.length}…"
+            formatted_2 = if (what == Ask.Copy) == true then "Copying" else "Moving"
+            self.message = "$formatted_2 ${t.length}…"
             if (self.jobs.send (if (what == Ask.Copy) == true then (Job.Copy t dest) else (Job.Move t dest))) == true then Ok () else Err "closed"
           Ask.Move ->
             mut dest = Path text.trim
             mut dest = if (dest.str.starts_with "/") == true then dest else (dir.join dest)
-            _fmt118 = if (what == Ask.Copy) == true then "Copying" else "Moving"
-            self.message = "$_fmt118 ${t.length}…"
+            formatted_3 = if (what == Ask.Copy) == true then "Copying" else "Moving"
+            self.message = "$formatted_3 ${t.length}…"
             if (self.jobs.send (if (what == Ask.Copy) == true then (Job.Copy t dest) else (Job.Move t dest))) == true then Ok () else Err "closed"
           Ask.Rename ->
-            _le119 = if (self.in_files) == true then self.current_file else (Some dir)
-            if _le119.is_none
+            let Some(mut r_from) = if (self.in_files) == true then self.current_file else (Some dir) else
               return Out.None
-            mut r_from = (_le119.unwrap)
             mut to = r_from.with_file_name text.trim
-            _m120 = turbine_host.app_fs.rename r_from to
-            mut _mf121 = false
-            if not _mf121
-              if ((_m120.is_ok) and ((_m120.unwrap) == ()))
-                _mf121 = true
+            match turbine_host.app_fs.rename r_from to
+              Ok(()) ->
                 self.message = "Renamed to ${text.trim}"
-                if let Some(_ifb122) = Some (r_from.parent)
-                  mut p = _ifb122
+                if let Some(mut p) = Some (r_from.parent)
                   self.list p
-            if not _mf121
-              match _m120
-                Err(e) ->
-                  _mf121 = true
-                  self.message = "$e"
-                _ -> ()
+              Err(e) -> self.message = "$e"
+              _ -> ()
           Ask.MakeDir ->
-            _m123 = turbine_host.app_fs.create_dir (dir.join text.trim)
-            mut _mf124 = false
-            if not _mf124
-              if ((_m123.is_ok) and ((_m123.unwrap) == ()))
-                _mf124 = true
+            match turbine_host.app_fs.create_dir (dir.join text.trim)
+              Ok(()) ->
                 self.expanded.insert dir
                 self.list dir
-            if not _mf124
-              match _m123
-                Err(e) ->
-                  _mf124 = true
-                  self.message = "$e"
-                _ -> ()
+              Err(e) -> self.message = "$e"
+              _ -> ()
           Ask.Filespec ->
             self.filespec = if (text.trim.is_empty) == true then "*.*" else text.trim
             self.file_sel = 0
@@ -1198,61 +805,57 @@ impl XTree
           Ask.Compare ->
             mut other = Path text.trim
             mut other = if (other.str.starts_with "/") == true then other else (dir.join other)
-            mut files: Array[(Path, u64, Option[i64])] = self.files.map (fn (_cp0) = (_cp0.0, _cp0.1.size, _cp0.1.modified))
+            mut files: Array[(Path, u64, Option[i64])] = self.files.map (fn ((a, b)) = (a, b.size, b.modified))
             self.message = "Comparing…"
             if (self.jobs.send (Job.Compare files other)) == true then Ok () else Err "closed"
           Ask.Delete ->
             ()
           Ask.Prune ->
             ()
-    if not _mf115
-      _mf115 = true
-      ()
+      _ -> ()
     Out.None
 
   pub def mouse inout self m:MouseEvent -> Out
-    _ms125 = m.kind
-    mut _mm127 = false
-    if not _mm127
-      match _ms125
-        MouseKind.Down(_vp128) ->
-          if (_vp128 == Button.Left)
-            _mm127 = true
+    scrutinee = m.kind
+    mut matched = false
+    if not matched
+      match scrutinee
+        MouseKind.Down(inner) ->
+          if (inner == Button.Left)
+            matched = true
         _ -> ()
-    if _mm127 and self.ask.is_none
-      if let Some(_ifb129) = (self.cmd_rects.find (fn (c:(Rect, KeyEvent, String)) = c.0.contains m.pos)).map (fn (c:(Rect, KeyEvent, String)) = c.1)
-        mut k = _ifb129
+    if matched and self.ask.is_none
+      if let Some(mut k) = (self.cmd_rects.find (fn (c:(Rect, KeyEvent, String)) = c.0.contains m.pos)).map (fn (c:(Rect, KeyEvent, String)) = c.1)
         return self.key k
-    _ms130 = m.kind
-    mut _mm132 = false
-    if not _mm132
-      match _ms130
-        MouseKind.Down(_vp133) ->
-          if (_vp133 == Button.Left)
-            _mm132 = true
+    scrutinee_2 = m.kind
+    mut matched_2 = false
+    if not matched_2
+      match scrutinee_2
+        MouseKind.Down(inner_2) ->
+          if (inner_2 == Button.Left)
+            matched_2 = true
         _ -> ()
-    mut double = _mm132 and (self.last_click.is_some_and (fn (_cp0) = (_cp0.0 == m.pos) and (((os_monotonic_ms ()) - _cp0.1) < 400)))
-    _ms134 = m.kind
-    mut _mm136 = false
-    if not _mm136
-      match _ms134
-        MouseKind.Down(_vp137) ->
-          if (_vp137 == Button.Left)
-            _mm136 = true
+    mut double = matched_2 and (self.last_click.is_some_and (fn ((a, b)) = (a == m.pos) and (((os_monotonic_ms ()) - b) < 400)))
+    scrutinee_3 = m.kind
+    mut matched_3 = false
+    if not matched_3
+      match scrutinee_3
+        MouseKind.Down(inner_3) ->
+          if (inner_3 == Button.Left)
+            matched_3 = true
         _ -> ()
-    if _mm136
+    if matched_3
       self.last_click = Some (m.pos, os_monotonic_ms ())
-    _ms138 = m.kind
-    mut _mm140 = false
-    if not _mm140
-      match _ms138
-        MouseKind.Down(_vp141) ->
-          if (_vp141 == Button.Left)
-            _mm140 = true
+    scrutinee_4 = m.kind
+    mut matched_4 = false
+    if not matched_4
+      match scrutinee_4
+        MouseKind.Down(inner_4) ->
+          if (inner_4 == Button.Left)
+            matched_4 = true
         _ -> ()
-    if not _mm140
-      _ms142 = m.kind
-      if (_ms142 == MouseKind.ScrollUp) or (_ms142 == MouseKind.ScrollDown)
+    if not matched_4
+      if m.kind is MouseKind.ScrollUp | MouseKind.ScrollDown
         mut k = if (m.kind == MouseKind.ScrollUp) == true then Key.Up else Key.Down
         for _ in 0..3
           self.mv k
@@ -1266,14 +869,14 @@ impl XTree
           self.in_files = true
     elif self.files_rect.contains m.pos
       self.in_files = true
-      _mx143 = self.files_rect.h
-      _mx144 = 1
-      mut rows = trunc_i64 (if (_mx143 > _mx144) == true then _mx143 else _mx144)
-      _mx145 = self.file_cols
-      _mx146 = 1
-      _mx147 = (trunc_i64 self.files_rect.w) / (if (_mx145 > _mx146) == true then _mx145 else _mx146)
-      _mx148 = 1
-      mut colw = if (_mx147 > _mx148) == true then _mx147 else _mx148
+      max_val = self.files_rect.h
+      max_val_2 = 1
+      mut rows = trunc_i64 (if (max_val > max_val_2) == true then max_val else max_val_2)
+      max_val_3 = self.file_cols
+      max_val_4 = 1
+      max_val_5 = (trunc_i64 self.files_rect.w) / (if (max_val_3 > max_val_4) == true then max_val_3 else max_val_4)
+      max_val_6 = 1
+      mut colw = if (max_val_5 > max_val_6) == true then max_val_5 else max_val_6
       mut col = (trunc_i64 (m.pos.x - self.files_rect.x)) / colw
       mut i = (self.file_top + (col * rows)) + (trunc_i64 (m.pos.y - self.files_rect.y))
       if i < self.files.length
@@ -1285,52 +888,42 @@ impl XTree
   ## A tooltip for what's under the mouse: a command's meaning, a
   ## directory's or file's details, a statistic's exact value.
   pub def tip_at self p:Point -> Option[(Rect, String)]
-    _ifl149 = self.cmd_rects.find (fn (c:(Rect, KeyEvent, String)) = c.0.contains p)
-    if (_ifl149.is_some)
-      mut r = ((_ifl149.unwrap)).0
-      mut t = ((_ifl149.unwrap)).2
+    if let Some(entry) = self.cmd_rects.find (fn (c:(Rect, KeyEvent, String)) = c.0.contains p)
+      mut r = entry.0
+      mut t = entry.2
       return Some (r, t)
-    _ifl150 = self.stat_rects.find (fn (c:(Rect, String)) = c.0.contains p)
-    if (_ifl150.is_some)
-      mut r = ((_ifl150.unwrap)).0
-      mut t = ((_ifl150.unwrap)).1
+    if let Some((mut r, mut t)) = self.stat_rects.find (fn (c:(Rect, String)) = c.0.contains p)
       return Some (r, t)
     if self.tree_rect.contains p
       mut i = self.tree_top + (trunc_i64 (p.y - self.tree_rect.y))
       mut (d, _, _) = (self.tree.get i)?
-      _call151 = (self.dirs.get d).map fn (v:Array[Entry])
+      mut n = (self.dirs.get d).map fn (v:Array[Entry])
         (v.filter (fn (e:Entry) = not e.dir)).length
-      mut n = _call151
-      _mv153 = do
-        match n
-          Some(n) ->
-            mut n = n
-            _fmt152 = if (n == 1) == true then "" else "s"
-            "Folder, $n file$_fmt152"
-          None -> "Folder (not logged yet)"
-      mut what = _mv153
+      mut what = match n
+        Some(mut n) ->
+          formatted = if (n == 1) == true then "" else "s"
+          "Folder, $n file$formatted"
+        None -> "Folder (not logged yet)"
       return Some (Rect.new self.tree_rect.x p.y self.tree_rect.w 1, "${d.display}\n$what")
     if self.files_rect.contains p
-      _mx154 = self.files_rect.h
-      _mx155 = 1
-      mut rows = trunc_i64 (if (_mx154 > _mx155) == true then _mx154 else _mx155)
-      _mx156 = self.file_cols
-      _mx157 = 1
-      _mx158 = (trunc_i64 self.files_rect.w) / (if (_mx156 > _mx157) == true then _mx156 else _mx157)
-      _mx159 = 1
-      mut colw = if (_mx158 > _mx159) == true then _mx158 else _mx159
+      max_val = self.files_rect.h
+      max_val_2 = 1
+      mut rows = trunc_i64 (if (max_val > max_val_2) == true then max_val else max_val_2)
+      max_val_3 = self.file_cols
+      max_val_4 = 1
+      max_val_5 = (trunc_i64 self.files_rect.w) / (if (max_val_3 > max_val_4) == true then max_val_3 else max_val_4)
+      max_val_6 = 1
+      mut colw = if (max_val_5 > max_val_6) == true then max_val_5 else max_val_6
       mut col = (trunc_i64 (p.x - self.files_rect.x)) / colw
       mut i = (self.file_top + (col * rows)) + (trunc_i64 (p.y - self.files_rect.y))
       mut (path, e) = (self.files.nth i)?
-      _opt160 = (turbine_syntax.detect (Some path) "").map (fn (l) = "${turbine_syntax.label l} file")
-      mut kind = _opt160 ?? "File"
+      mut kind = ((turbine_syntax.detect (Some path) "").map (fn (l) = "${turbine_syntax.label l} file")) ?? "File"
       mut facts = [kind, "${commas e.size} bytes"]
-      if let Some(_ifb161) = e.modified
-        mut t = _ifb161
+      if let Some(mut t) = e.modified
         facts.push "modified ${views.local_time t}"
       facts.push (views.perms e.mode)
-      _fmt162 = facts.join "  ·  "
-      return Some (Rect.new (self.files_rect.x + (trunc_i32 (col * colw))) p.y (trunc_i32 colw) 1, "${path.display}\n$_fmt162")
+      formatted_2 = facts.join "  ·  "
+      return Some (Rect.new (self.files_rect.x + (trunc_i32 (col * colw))) p.y (trunc_i32 colw) 1, "${path.display}\n$formatted_2")
     None
 
   pub def draw inout self inout c:Canvas r:Rect focused:bool -> ()
@@ -1348,71 +941,63 @@ impl XTree
     c.r_print (r.x + 2) r.y "Path: ${dir.display}" b
     mut now = chrono_like
     c.r_print ((r.right - (trunc_i32 (str_width now))) - 1) r.y now b
-    _ifv167 = do
+    mut split = do
       if self.files_full
         main.y
       else
-        _mx165 = (main.h * 2) / 3
-        _mx166 = 3
-        main.y + (if (_mx165 > _mx166) == true then _mx165 else _mx166)
-    mut split = _ifv167
+        max_val = (main.h * 2) / 3
+        max_val_2 = 3
+        main.y + (if (max_val > max_val_2) == true then max_val else max_val_2)
     turbine_ui.frame.draw_frame c (Rect.new main.x main.y (main.w + stats_w) main.h) turbine_ui.theme.SINGLE f
     for y in (main.y + 1)..(main.bottom - 1)
-      _ca169 = do
+      do
         mut c: Canvas = c
         mut x = side.x
         mut y = y
         mut s: String = "│"
         c.r_print x y s f
         ()
-      _ca169
-    _ca170 = do
+    do
       mut c: Canvas = c
       mut x = side.x
       mut y = main.y
       mut s: String = "┬"
       c.r_print x y s f
       ()
-    _ca170
-    _ca171 = do
+    do
       mut c: Canvas = c
       mut x = side.x
       mut y = main.bottom - 1
       mut s: String = "┴"
       c.r_print x y s f
       ()
-    _ca171
     if not self.files_full
       c.hline (main.x + 1) split ((side.x - main.x) - 1) "─" f
-      _ca172 = do
+      do
         mut c: Canvas = c
         mut x = main.x
         mut y = split
         mut s: String = "├"
         c.r_print x y s f
         ()
-      _ca172
-      _ca173 = do
+      do
         mut c: Canvas = c
         mut x = side.x
         mut y = split
         mut s: String = "┤"
         c.r_print x y s f
         ()
-      _ca173
     self.tree_rect = if (self.files_full) == true then Rect.default_val else (Rect.new (main.x + 1) (main.y + 1) ((side.x - main.x) - 1) ((split - main.y) - 1))
     if not self.files_full
-      _mx174 = self.tree_rect.h
-      _mx175 = 1
-      mut h = trunc_i64 (if (_mx174 > _mx175) == true then _mx174 else _mx175)
+      max_val_3 = self.tree_rect.h
+      max_val_4 = 1
+      mut h = trunc_i64 (if (max_val_3 > max_val_4) == true then max_val_3 else max_val_4)
       if self.tree_sel < self.tree_top
         self.tree_top = self.tree_sel
       elif self.tree_sel >= (self.tree_top + h)
         self.tree_top = (self.tree_sel + 1) - h
       _end_i = if (self.tree_top + h) < self.tree.length then (self.tree_top + h) else self.tree.length
-      for _for176 in (self.tree_top.._end_i).enumerate
-        mut row = _for176.0
-        mut i = _for176.1
+      for (mut row, mut i) in (self.tree_top.._end_i).enumerate
         mut (p, depth, last) = self.tree[i]
         mut y = self.tree_rect.y + (trunc_i32 row)
         mut prefix = ""
@@ -1421,15 +1006,14 @@ impl XTree
             mut ancestor_last = ((self.tree[:i].rev.find (fn (t) = t.1 == d)).map (fn (t) = t.2)) ?? true
             prefix += if (ancestor_last) == true then "   " else "│  "
           prefix += if (last) == true then "└──" else "├──"
-        _ifv177 = do
+        mut name = do
           if depth == 0
             "${p.display}"
           else
             (p.file_name) ?? ""
-        mut name = _ifv177
         mut x = c.r_print (self.tree_rect.x + 1) y prefix f
         mut x = c.r_print x y "${filetypes.icon name true (self.expanded.contains p)} " tagged
-        _ifv178 = do
+        mut st = do
           if i == self.tree_sel
             if focused and (not self.in_files)
               bar
@@ -1437,37 +1021,35 @@ impl XTree
               bar_off
           else
             text
-        mut st = _ifv178
         c.r_print x y name st
     self.files_rect = if (self.files_full) == true then (Rect.new (main.x + 1) (main.y + 1) ((side.x - main.x) - 1) (main.h - 2)) else (Rect.new (main.x + 1) (split + 1) ((side.x - main.x) - 1) ((main.bottom - split) - 2))
     mut files = self.files
-    _ifv183 = do
+    mut colw = do
       if self.details
-        _mx181 = self.files_rect.w
-        _mx182 = 30
-        trunc_i64 (if (_mx181 > _mx182) == true then _mx181 else _mx182)
+        max_val_5 = self.files_rect.w
+        max_val_6 = 30
+        trunc_i64 (if (max_val_5 > max_val_6) == true then max_val_5 else max_val_6)
       else
         26
-    mut colw = _ifv183
-    _mx184 = (trunc_i64 self.files_rect.w) / colw
-    _mx185 = 1
-    self.file_cols = if (_mx184 > _mx185) == true then _mx184 else _mx185
-    _mx186 = self.files_rect.h
-    _mx187 = 1
-    mut rows = trunc_i64 (if (_mx186 > _mx187) == true then _mx186 else _mx187)
+    max_val_7 = (trunc_i64 self.files_rect.w) / colw
+    max_val_8 = 1
+    self.file_cols = if (max_val_7 > max_val_8) == true then max_val_7 else max_val_8
+    max_val_9 = self.files_rect.h
+    max_val_10 = 1
+    mut rows = trunc_i64 (if (max_val_9 > max_val_10) == true then max_val_9 else max_val_10)
     mut page = rows * self.file_cols
     if self.file_sel < self.file_top
       self.file_top = (self.file_sel / rows) * rows
     elif self.file_sel >= (self.file_top + page)
-      _ss188 = self.file_sel + 1
-      self.file_top = ((if (_ss188 > page) == true then (_ss188 - page) else 0).div_ceil rows) * rows
+      lhs_val = self.file_sel + 1
+      self.file_top = ((if (lhs_val > page) == true then (lhs_val - page) else 0).div_ceil rows) * rows
     if files.is_empty
       mut note = if (self.dirs.contains_key dir) == true then " No files match" else " Dir Not Logged"
       c.r_print (self.files_rect.x + 1) self.files_rect.y note text
-    for _for189 in (files.enumerate.skip self.file_top).take page
-      mut k = _for189.0
-      mut p = (_for189.1).0
-      mut e = (_for189.1).1
+    for entry in (files.enumerate.skip self.file_top).take page
+      mut k = entry.0
+      mut p = (entry.1).0
+      mut e = (entry.1).1
       mut k0 = k - self.file_top
       mut (col, row) = (k0 / rows, k0 % rows)
       mut x = (self.files_rect.x + 1) + (trunc_i32 (col * colw))
@@ -1478,7 +1060,7 @@ impl XTree
       mut name: String = (_ben_arr_take_str (_ben_utf8_chars shown) ((colw - 3) as i64)).string.join ""
       if (str_width name) < (colw - 3)
         name += " ".string.repeat ((colw - 3) - (str_width name))
-      _ifv190 = do
+      mut st = do
         if (k == self.file_sel) and (self.in_files or self.files_full)
           if (focused and true)
             bar
@@ -1488,13 +1070,12 @@ impl XTree
           tagged
         else
           Style.new (filetypes.colour e.name false) vga.BLUE
-      mut st = _ifv190
       c.r_print x y name st
       c.r_print ((x + (trunc_i32 colw)) - 3) y mark tagged
       if self.details and (colw >= 60)
         mut when = (e.modified.map views.local_time) ?? ""
-        _fmt191 = _ben_fmt_pad "${views.human_size e.size}" 10 " " 1
-        mut facts = "$_fmt191  $when  ${views.perms e.mode}"
+        formatted = _ben_fmt_pad "${views.human_size e.size}" 10 " " 1
+        mut facts = "$formatted  $when  ${views.perms e.mode}"
         c.r_print (((x + (trunc_i32 colw)) - 4) - (trunc_i32 (str_width facts))) y facts text
     mut sx = side.x + 2
     mut y = side.y + 1
@@ -1504,34 +1085,29 @@ impl XTree
     mut total_bytes: u64 = ((all.filter (fn (e:Entry) = not e.dir)).map (fn (e:Entry) = e.size)).sum
     mut match_bytes: u64 = (files.map (fn (e) = e.1.size)).sum
     mut tagged_here: Array[Entry] = (files.filter (fn (e) = self.tagged.contains e.0)).map (fn (e) = e.1)
-    _mv195 = do
-      _m194 = self.show
-      match _m194
-        Show.Dir -> ""
-        Show.Branch -> "  (branch)"
-        Show.Global -> "  (all)"
-    mut shown = _mv195
-    _fmt196 = if (self.sort_desc) == true then ", descending" else ""
-    _ca198 = do
+    mut shown = match self.show
+      Show.Dir -> ""
+      Show.Branch -> "  (branch)"
+      Show.Global -> "  (all)"
+    formatted_2 = if (self.sort_desc) == true then ", descending" else ""
+    do
       mut c: Canvas = c
       mut y: i32 = y
       mut label: String = "FILE  ${self.filespec}$shown"
       mut value: String = ""
       mut indent: i32 = 0
-      mut exact: Option[String] = Some "Showing ${self.filespec}; sorted by ${self.sort}$_fmt196"
+      mut exact: Option[String] = Some "Showing ${self.filespec}; sorted by ${self.sort}$formatted_2"
       c.r_print (sx + indent) y label b
       if not value.is_empty
         c.r_print ((side.right - 2) - (trunc_i32 (str_width value))) y value text
-      if let Some(_ifb197) = exact
-        mut e = _ifb197
+      if let Some(mut e) = exact
         stats.push (Rect.new (side.x + 1) y (stats_w - 1) 1, e)
       y += 1
       ()
-    _ca198
     c.hline (side.x + 1) y (stats_w - 1) "─" f
     y += 1
     mut space = disk_space dir
-    _ca200 = do
+    do
       mut c: Canvas = c
       mut y: i32 = y
       mut label: String = "DISK"
@@ -1541,41 +1117,36 @@ impl XTree
       c.r_print (sx + indent) y label b
       if not value.is_empty
         c.r_print ((side.right - 2) - (trunc_i32 (str_width value))) y value text
-      if let Some(_ifb199) = exact
-        mut e = _ifb199
+      if let Some(mut e) = exact
         stats.push (Rect.new (side.x + 1) y (stats_w - 1) 1, e)
       y += 1
       ()
-    _ca200
-    _call202 = space.map fn (_cp0)
-      mut free = _cp0.0
-      _ca201 = do
+    call_res = space.map fn (pair)
+      mut free = pair.0
+      do
         mut n: u64 = free
         (if (n < 1024) == true then "$n" else (views.human_size n), Some "${commas n} bytes")
-      _ca201
-    mut (free, free_exact) = _call202 ?? ("?", None)
-    _call204 = free_exact.map fn (e:String)
-      _fmt203 = (space.map (fn (_cp0) = views.human_size _cp0.1)) ?? ""
-      "$e free of $_fmt203"
-    _ca206 = do
+    mut (free, free_exact) = call_res ?? ("?", None)
+    call_res_2 = free_exact.map fn (e:String)
+      formatted_3 = (space.map (fn (pair) = views.human_size pair.1)) ?? ""
+      "$e free of $formatted_3"
+    do
       mut c: Canvas = c
       mut y: i32 = y
       mut label: String = "Available"
       mut value: String = free
       mut indent: i32 = 1
-      mut exact: Option[String] = _call204
+      mut exact: Option[String] = call_res_2
       c.r_print (sx + indent) y label b
       if not value.is_empty
         c.r_print ((side.right - 2) - (trunc_i32 (str_width value))) y value text
-      if let Some(_ifb205) = exact
-        mut e = _ifb205
+      if let Some(mut e) = exact
         stats.push (Rect.new (side.x + 1) y (stats_w - 1) 1, e)
       y += 1
       ()
-    _ca206
     c.hline (side.x + 1) y (stats_w - 1) "─" f
     y += 1
-    _ca208 = do
+    do
       mut c: Canvas = c
       mut y: i32 = y
       mut label: String = "DIRECTORY Stats"
@@ -1585,13 +1156,11 @@ impl XTree
       c.r_print (sx + indent) y label b
       if not value.is_empty
         c.r_print ((side.right - 2) - (trunc_i32 (str_width value))) y value text
-      if let Some(_ifb207) = exact
-        mut e = _ifb207
+      if let Some(mut e) = exact
         stats.push (Rect.new (side.x + 1) y (stats_w - 1) 1, e)
       y += 1
       ()
-    _ca208
-    _ca210 = do
+    do
       mut c: Canvas = c
       mut y: i32 = y
       mut label: String = "Total"
@@ -1601,13 +1170,11 @@ impl XTree
       c.r_print (sx + indent) y label b
       if not value.is_empty
         c.r_print ((side.right - 2) - (trunc_i32 (str_width value))) y value text
-      if let Some(_ifb209) = exact
-        mut e = _ifb209
+      if let Some(mut e) = exact
         stats.push (Rect.new (side.x + 1) y (stats_w - 1) 1, e)
       y += 1
       ()
-    _ca210
-    _ca212 = do
+    do
       mut c: Canvas = c
       mut y: i32 = y
       mut label: String = "Files"
@@ -1617,17 +1184,15 @@ impl XTree
       c.r_print (sx + indent) y label b
       if not value.is_empty
         c.r_print ((side.right - 2) - (trunc_i32 (str_width value))) y value text
-      if let Some(_ifb211) = exact
-        mut e = _ifb211
+      if let Some(mut e) = exact
         stats.push (Rect.new (side.x + 1) y (stats_w - 1) 1, e)
       y += 1
       ()
-    _ca212
-    _ca213 = do
+    arg_val = do
       mut n: u64 = total_bytes
       (if (n < 1024) == true then "$n" else (views.human_size n), Some "${commas n} bytes")
-    mut (v, e) = _ca213
-    _ca215 = do
+    mut (v, e) = arg_val
+    do
       mut c: Canvas = c
       mut y: i32 = y
       mut label: String = "Bytes"
@@ -1637,13 +1202,11 @@ impl XTree
       c.r_print (sx + indent) y label b
       if not value.is_empty
         c.r_print ((side.right - 2) - (trunc_i32 (str_width value))) y value text
-      if let Some(_ifb214) = exact
-        mut e = _ifb214
+      if let Some(mut e) = exact
         stats.push (Rect.new (side.x + 1) y (stats_w - 1) 1, e)
       y += 1
       ()
-    _ca215
-    _ca217 = do
+    do
       mut c: Canvas = c
       mut y: i32 = y
       mut label: String = "Matching"
@@ -1653,13 +1216,11 @@ impl XTree
       c.r_print (sx + indent) y label b
       if not value.is_empty
         c.r_print ((side.right - 2) - (trunc_i32 (str_width value))) y value text
-      if let Some(_ifb216) = exact
-        mut e = _ifb216
+      if let Some(mut e) = exact
         stats.push (Rect.new (side.x + 1) y (stats_w - 1) 1, e)
       y += 1
       ()
-    _ca217
-    _ca219 = do
+    do
       mut c: Canvas = c
       mut y: i32 = y
       mut label: String = "Files"
@@ -1669,17 +1230,15 @@ impl XTree
       c.r_print (sx + indent) y label b
       if not value.is_empty
         c.r_print ((side.right - 2) - (trunc_i32 (str_width value))) y value text
-      if let Some(_ifb218) = exact
-        mut e = _ifb218
+      if let Some(mut e) = exact
         stats.push (Rect.new (side.x + 1) y (stats_w - 1) 1, e)
       y += 1
       ()
-    _ca219
-    _ca220 = do
+    arg_val_2 = do
       mut n: u64 = match_bytes
       (if (n < 1024) == true then "$n" else (views.human_size n), Some "${commas n} bytes")
-    mut (v, e) = _ca220
-    _ca222 = do
+    mut (v, e) = arg_val_2
+    do
       mut c: Canvas = c
       mut y: i32 = y
       mut label: String = "Bytes"
@@ -1689,13 +1248,11 @@ impl XTree
       c.r_print (sx + indent) y label b
       if not value.is_empty
         c.r_print ((side.right - 2) - (trunc_i32 (str_width value))) y value text
-      if let Some(_ifb221) = exact
-        mut e = _ifb221
+      if let Some(mut e) = exact
         stats.push (Rect.new (side.x + 1) y (stats_w - 1) 1, e)
       y += 1
       ()
-    _ca222
-    _ca224 = do
+    do
       mut c: Canvas = c
       mut y: i32 = y
       mut label: String = "Tagged"
@@ -1705,13 +1262,11 @@ impl XTree
       c.r_print (sx + indent) y label b
       if not value.is_empty
         c.r_print ((side.right - 2) - (trunc_i32 (str_width value))) y value text
-      if let Some(_ifb223) = exact
-        mut e = _ifb223
+      if let Some(mut e) = exact
         stats.push (Rect.new (side.x + 1) y (stats_w - 1) 1, e)
       y += 1
       ()
-    _ca224
-    _ca226 = do
+    do
       mut c: Canvas = c
       mut y: i32 = y
       mut label: String = "Files"
@@ -1721,17 +1276,15 @@ impl XTree
       c.r_print (sx + indent) y label b
       if not value.is_empty
         c.r_print ((side.right - 2) - (trunc_i32 (str_width value))) y value text
-      if let Some(_ifb225) = exact
-        mut e = _ifb225
+      if let Some(mut e) = exact
         stats.push (Rect.new (side.x + 1) y (stats_w - 1) 1, e)
       y += 1
       ()
-    _ca226
-    _ca227 = do
+    arg_val_3 = do
       mut n: u64 = (tagged_here.map (fn (e:Entry) = e.size)).sum
       (if (n < 1024) == true then "$n" else (views.human_size n), Some "${commas n} bytes")
-    mut (v, e) = _ca227
-    _ca229 = do
+    mut (v, e) = arg_val_3
+    do
       mut c: Canvas = c
       mut y: i32 = y
       mut label: String = "Bytes"
@@ -1741,13 +1294,11 @@ impl XTree
       c.r_print (sx + indent) y label b
       if not value.is_empty
         c.r_print ((side.right - 2) - (trunc_i32 (str_width value))) y value text
-      if let Some(_ifb228) = exact
-        mut e = _ifb228
+      if let Some(mut e) = exact
         stats.push (Rect.new (side.x + 1) y (stats_w - 1) 1, e)
       y += 1
       ()
-    _ca229
-    _ca231 = do
+    do
       mut c: Canvas = c
       mut y: i32 = y
       mut label: String = if (self.in_files) == true then "Current File" else "Current Directory"
@@ -1757,17 +1308,15 @@ impl XTree
       c.r_print (sx + indent) y label b
       if not value.is_empty
         c.r_print ((side.right - 2) - (trunc_i32 (str_width value))) y value text
-      if let Some(_ifb230) = exact
-        mut e = _ifb230
+      if let Some(mut e) = exact
         stats.push (Rect.new (side.x + 1) y (stats_w - 1) 1, e)
       y += 1
       ()
-    _ca231
     mut cur_path = if (self.in_files) == true then self.current_file else (Some dir)
-    _call232 = cur_path.and_then fn (p)
+    call_res_3 = cur_path.and_then fn (p)
       p.file_name
-    mut cur = _call232.or_else (fn () = (Some "/"))
-    _ca234 = do
+    mut cur = call_res_3.or_else (fn () = (Some "/"))
+    do
       mut c: Canvas = c
       mut y: i32 = y
       mut label: String = (_ben_arr_take_str (_ben_utf8_chars (cur ?? "")) (((trunc_i64 stats_w) - 4) as i64)).string.join ""
@@ -1777,23 +1326,21 @@ impl XTree
       c.r_print (sx + indent) y label b
       if not value.is_empty
         c.r_print ((side.right - 2) - (trunc_i32 (str_width value))) y value text
-      if let Some(_ifb233) = exact
-        mut e = _ifb233
+      if let Some(mut e) = exact
         stats.push (Rect.new (side.x + 1) y (stats_w - 1) 1, e)
       y += 1
       ()
-    _ca234
-    _ifv235: u64 = do
+    branch_val: u64 = do
       if self.in_files
         ((self.files.get self.file_sel).map (fn (e) = e.1.size)) ?? (0 as u64)
       else
         total_bytes
-    mut cur_bytes: u64 = _ifv235
-    _ca236 = do
+    mut cur_bytes: u64 = branch_val
+    arg_val_4 = do
       mut n: u64 = cur_bytes
       (if (n < 1024) == true then "$n" else (views.human_size n), Some "${commas n} bytes")
-    mut (v, e) = _ca236
-    _ca238 = do
+    mut (v, e) = arg_val_4
+    do
       mut c: Canvas = c
       mut y: i32 = y
       mut label: String = "Bytes"
@@ -1803,33 +1350,26 @@ impl XTree
       c.r_print (sx + indent) y label b
       if not value.is_empty
         c.r_print ((side.right - 2) - (trunc_i32 (str_width value))) y value text
-      if let Some(_ifb237) = exact
-        mut e = _ifb237
+      if let Some(mut e) = exact
         stats.push (Rect.new (side.x + 1) y (stats_w - 1) 1, e)
       y += 1
       ()
-    _ca238
     self.stat_rects = stats
     mut cy = r.bottom - cmd_h
     mut k = key
-    _ifl239 = self.ask
-    if (_ifl239.is_some)
-      mut what = ((_ifl239.unwrap)).0
-      mut text = ((_ifl239.unwrap)).1
+    if let Some((mut what, mut text)) = self.ask
       mut t = self.targets
-      _mv240 = do
-        match what
-          Ask.Copy -> "COPY ${describe t} to:"
-          Ask.Move -> "MOVE ${describe t} to:"
-          Ask.Rename -> "RENAME to:"
-          Ask.Delete -> "DELETE ${describe t} (Y/N)?"
-          Ask.MakeDir -> "MAKE DIRECTORY:"
-          Ask.Filespec -> "FILESPEC:"
-          Ask.Attributes -> "ATTRIBUTES of ${describe t} (644, +x, -w):"
-          Ask.Prune -> "PRUNE ${describe [self.current_dir]} and everything in it (Y/N)?"
-          Ask.Graft -> "GRAFT ${describe [self.current_dir]} to:"
-          Ask.Compare -> "COMPARE with directory (differing files get tagged):"
-      mut what_s = _mv240
+      mut what_s = match what
+        Ask.Copy -> "COPY ${describe t} to:"
+        Ask.Move -> "MOVE ${describe t} to:"
+        Ask.Rename -> "RENAME to:"
+        Ask.Delete -> "DELETE ${describe t} (Y/N)?"
+        Ask.MakeDir -> "MAKE DIRECTORY:"
+        Ask.Filespec -> "FILESPEC:"
+        Ask.Attributes -> "ATTRIBUTES of ${describe t} (644, +x, -w):"
+        Ask.Prune -> "PRUNE ${describe [self.current_dir]} and everything in it (Y/N)?"
+        Ask.Graft -> "GRAFT ${describe [self.current_dir]} to:"
+        Ask.Compare -> "COMPARE with directory (differing files get tagged):"
       c.r_print r.x cy what_s prompt
       mut x = c.r_print r.x (cy + 1) " " b
       mut x = c.r_print x (cy + 1) text text
@@ -1840,10 +1380,7 @@ impl XTree
     mut cmds: Array[(String, String, String)] = (if (self.in_files) == true then [("A", "ttribs", "Change permissions (644, +x, -w)"), ("C", "opy", "Copy the tagged files (or this one)"), ("D", "elete", "Delete the tagged files (or this one) to the trash"), ("E", "dit", "Edit this file in Turbine"), ("F", "ilespec", "Show only files matching a pattern (*.rs *.md)"), ("H", "ide", "Hide or show dot files"), ("I", "nvert", "Tag the untagged and untag the tagged"), ("M", "ove", "Move the tagged files (or this one)"), ("O", "pen", "Open in its desktop app"), ("R", "ename", "Rename this file"), ("T", "ag", "Tag this file"), ("U", "ntag", "Untag this file"), ("V", "iew", "View this file"), ("X", "ecute", "Run this file"), ("Q", "uit", "Close the file manager")] else [("A", "vail", "How much room the disk has"), ("B", "ranch", "List every file in this directory and below"), ("C", "opy", "Copy this directory"), ("D", "elete", "Delete this directory to the trash"), ("F", "ilespec", "Show only files matching a pattern (*.rs *.md)"), ("G", "lobal", "List every file of every directory"), ("H", "ide", "Hide or show dot files"), ("I", "nvert", "Tag the untagged and untag the tagged"), ("L", "og", "Read this directory again"), ("M", "akedir", "Make a directory here"), ("P", "rune", "Delete this directory and everything in it"), ("R", "ename", "Rename this directory"), ("S", "howall", "List every file of every directory"), ("T", "ag", "Tag all its files"), ("U", "ntag", "Untag all its files"), ("X", "ecute", "Open a terminal here"), ("Q", "uit", "Close the file manager")])
     mut x = c.r_print r.x cy (if (self.in_files) == true then "FILE" else "DIR ") k
     x += 2
-    for _for241 in cmds
-      mut hot = _for241.0
-      mut rest = _for241.1
-      mut tip = _for241.2
+    for (mut hot, mut rest, mut tip) in cmds
       mut w = trunc_i32 ((str_width hot) + (str_width rest))
       if (x + w) > r.right
         break
@@ -1860,11 +1397,7 @@ impl XTree
       x += 1
     mut alts: Array[(String, String, KeyEvent, String)] = [("Alt+S", " sort", KeyEvent.new (Key.Char "s") turbine_ui.event.Mods.ALT, "Sort by name, extension, date or size (again: reversed)"), ("Alt+F", " details", KeyEvent.new (Key.Char "f") turbine_ui.event.Mods.ALT, "Show sizes, dates and permissions"), ("Alt+C", " compare", KeyEvent.new (Key.Char "c") turbine_ui.event.Mods.ALT, "Tag files that differ from another directory's"), ("Alt+G", " graft", KeyEvent.new (Key.Char "g") turbine_ui.event.Mods.ALT, "Move this directory elsewhere"), ("+-*", " branches", KeyEvent.new (Key.Char "*") turbine_ui.event.Mods.NONE, "+ opens a branch, - closes it, * opens all below"), ("Tab", " tree/files", KeyEvent.new Key.Tab turbine_ui.event.Mods.NONE, "Switch between the tree and the files"), ("Ctrl+T", " tag all", KeyEvent.new (Key.Char "t") turbine_ui.event.Mods.CTRL, "Tag every file shown"), ("Ctrl+U", " untag all", KeyEvent.new (Key.Char "u") turbine_ui.event.Mods.CTRL, "Untag every file shown")]
     mut x = (c.r_print r.x (cy + 1) "COMMANDS" k) + 2
-    for _for242 in alts
-      mut key_s = _for242.0
-      mut rest = _for242.1
-      mut ev = _for242.2
-      mut tip = _for242.3
+    for (mut key_s, mut rest, mut ev, mut tip) in alts
       mut w = trunc_i32 ((str_width key_s) + (str_width rest))
       if (x + w) > r.right
         break
@@ -1873,7 +1406,7 @@ impl XTree
       x = c.r_print x1 (cy + 1) rest b
       self.cmd_rects.push (Rect.new x0 (cy + 1) (x - x0) 1, ev, "$tip")
       x += 2
-    _ifv243 = do
+    mut msg = do
       if self.message.is_empty
         if self.in_files
           "◄┘ more   F1 help   ESC cancel"
@@ -1881,26 +1414,13 @@ impl XTree
           "◄┘ file   F1 help   ESC quit"
       else
         self.message
-    mut msg = _ifv243
     c.r_print r.x (cy + 2) msg (if (self.message.is_empty) == true then b else text)
 
 
 def describe t:Array[Path] -> String
-  _mv247 = do
-    _ms244 = t
-    mut _mf245 = false
-    mut _mres246: Option[String] = None
-    if not _mf245
-      if ((_ms244.length == 1))
-        mut one = _ms244[0]
-        _mf245 = true
-        _mres246 = Some ((one.file_name) ?? "")
-    if not _mf245
-      mut many = _ms244
-      _mf245 = true
-      _mres246 = Some ("${many.length} tagged files")
-    _mres246.unwrap
-  _mv247
+  match t
+    [mut one] -> (one.file_name) ?? ""
+    mut many -> "${many.length} tagged files"
 
 ## The disk's free and whole size where a folder is (statvfs).
 def disk_space p:Path -> Option[(u64, u64)]
@@ -1932,8 +1452,8 @@ def chrono_like -> String
   mi = (rem % 3600) / 60
   sc = rem % 60
   mut h = hr24 % 12
-  _fmt250 = if hr24 < 12 then "am" else "pm"
-  "${_ben_fmt_dec mo 2}-${_ben_fmt_dec da 2}-${_ben_fmt_dec (yr % 100) 2}  ${if (h == 0) == true then 12 else h}:${_ben_fmt_dec mi 2}:${_ben_fmt_dec sc 2} $_fmt250"
+  formatted = if hr24 < 12 then "am" else "pm"
+  "${_ben_fmt_dec mo 2}-${_ben_fmt_dec da 2}-${_ben_fmt_dec (yr % 100) 2}  ${if (h == 0) == true then 12 else h}:${_ben_fmt_dec mi 2}:${_ben_fmt_dec sc 2} $formatted"
 
 def wait inout x:XTree -> ()
   mut t = os_monotonic_ms ()

@@ -23,23 +23,23 @@ def rect_json r:Rect -> json.Json
 
 def rect_from v:json.Json -> Option[Rect]
   mut a = v.as_array?
-  _ca1 = do
+  arg_val = do
     mut i: i64 = 0
     ((a.get i).and_then (fn (_jv:json.Json) = _jv.as_i64)).map (fn (x) = trunc_i32 x)
-  _ca2 = do
+  arg_val_2 = do
     mut i: i64 = 1
     ((a.get i).and_then (fn (_jv:json.Json) = _jv.as_i64)).map (fn (x) = trunc_i32 x)
-  _ca3 = do
+  arg_val_3 = do
     mut i: i64 = 2
     ((a.get i).and_then (fn (_jv:json.Json) = _jv.as_i64)).map (fn (x) = trunc_i32 x)
-  _mx4 = _ca3?
-  _mx5 = 1
-  _ca6 = do
+  max_val = arg_val_3?
+  max_val_2 = 1
+  arg_val_4 = do
     mut i: i64 = 3
     ((a.get i).and_then (fn (_jv:json.Json) = _jv.as_i64)).map (fn (x) = trunc_i32 x)
-  _mx7 = _ca6?
-  _mx8 = 1
-  Some (Rect.new (_ca1?) (_ca2?) (if (_mx4 > _mx5) == true then _mx4 else _mx5) (if (_mx7 > _mx8) == true then _mx7 else _mx8))
+  max_val_3 = arg_val_4?
+  max_val_4 = 1
+  Some (Rect.new (arg_val?) (arg_val_2?) (if (max_val > max_val_2) == true then max_val else max_val_2) (if (max_val_3 > max_val_4) == true then max_val_3 else max_val_4))
 
 def side_name s:Side -> String
   match s
@@ -51,8 +51,7 @@ def side_name s:Side -> String
       "bottom"
 
 def side_from v:json.Json -> Option[Side]
-  _m9 = v.as_str?
-  match _m9
+  match v.as_str?
     "left" ->
       Some Side.Left
     "right" ->
@@ -63,32 +62,17 @@ def side_from v:json.Json -> Option[Side]
       None
 
 def gnode_json g:GNode -> json.Json
-  _mv13 = do
-    _ms10 = g
-    mut _mf11 = false
-    mut _mres12: Option[json.Json] = None
-    if not _mf11
-      match _ms10
-        GNode.Leaf(id) ->
-          _mf11 = true
-          _mres12 = Some (id)
-        _ -> ()
-    if not _mf11
-      match _ms10
-        GNode.Split(across, kids) ->
-          _mf11 = true
-          _mres12 = Some (Dict { "across": across, "kids": kids.map (fn (_cp0) = [gnode_json _cp0.0, _cp0.1]) })
-        _ -> ()
-    _mres12.unwrap
-  _mv13
+  match g
+    GNode.Leaf(id) -> id
+    GNode.Split(across, kids) ->
+      Dict { "across": across, "kids": kids.map (fn ((a, b)) = [gnode_json a, b]) }
+    _ -> panic "non-exhaustive match"
 
 def gnode_from v:json.Json -> Option[GNode]
-  if let Some(_ifb14) = v.as_u64
-    mut id = _ifb14
+  if let Some(mut id) = v.as_u64
     return Some (GNode.Leaf (trunc_u32 id))
   mut kids: Array[(GNode, u32)] = (v["kids"].as_array?).filter_map (fn (k:json.Json) = Some ((gnode_from k[0])?, trunc_u32 (k[1].as_u64?)))
-  _tv15 = if ((not kids.is_empty)) == true then Some (GNode.Split { across: v["across"].as_bool ?? true, kids: kids }) else None
-  _tv15
+  if ((not kids.is_empty)) == true then Some (GNode.Split { across: v["across"].as_bool ?? true, kids: kids }) else None
 
 def page_kind_name k:K.PageKind -> json.Json
   match k
@@ -99,32 +83,13 @@ def page_kind_name k:K.PageKind -> json.Json
     K.PageKind.Log -> "log"
 
 def page_kind_from v:json.Json -> K.PageKind
-  _mv23 = do
-    _ms20 = v.as_str
-    mut _mf21 = false
-    mut _mres22: Option[K.PageKind] = None
-    if not _mf21
-      if ((_ms20.is_some) and ((_ms20.unwrap) == "markdown"))
-        _mf21 = true
-        _mres22 = Some (K.PageKind.Markdown)
-    if not _mf21
-      if ((_ms20.is_some) and ((_ms20.unwrap) == "doc"))
-        _mf21 = true
-        _mres22 = Some (K.PageKind.Doc { back: false, forward: false, browser: false })
-    if not _mf21
-      if ((_ms20.is_some) and ((_ms20.unwrap) == "log"))
-        _mf21 = true
-        _mres22 = Some (K.PageKind.Log)
-    if not _mf21
-      if (_ms20.is_some)
-        _mf21 = true
-        _mres22 = Some (K.PageKind.Help)
-    if not _mf21
-      if (_ms20.is_none)
-        _mf21 = true
-        _mres22 = Some (v["diff"].as_bool.map_or K.PageKind.Help (fn (s) = K.PageKind.Diff { side_by_side: s }))
-    _mres22.unwrap
-  _mv23
+  match v.as_str
+    Some("markdown") -> K.PageKind.Markdown
+    Some("doc") -> K.PageKind.Doc { back: false, forward: false, browser: false }
+    Some("log") -> K.PageKind.Log
+    Some(_) -> K.PageKind.Help
+    None ->
+      v["diff"].as_bool.map_or K.PageKind.Help (fn (s) = K.PageKind.Diff { side_by_side: s })
 
 impl Workbench
   ## Every window, front last: its kind and what brings it back.
@@ -134,74 +99,55 @@ impl Workbench
       if self.is_tip_window w.win.id
         continue
       mut v = Dict { "id": w.win.id, "rect": rect_json w.win.rect, "zoomed": w.win.zoomed, "title": w.win.title, "dock": w.dock.map side_name }
-      if let Some(_ifb24) = self.groups.of.get w.win.id
-        mut g = _ifb24
+      if let Some(mut g) = self.groups.of.get w.win.id
         v["group"] = g
-      if let Some(_ifb25) = w.term
-        mut t = _ifb25
+      if let Some(mut t) = w.term
         mut s = t.spawn_info
         v["kind"] = "terminal"
         v["argv"] = s.argv
         v["shell"] = s.shell
         v["cwd"] = (t.cwd.or_else (fn () = s.cwd)).map (fn (p) = "${p.display}")
-      elif let Some(_ifb26) = self.preview.previews.get w.win.id
-        mut p = _ifb26
+      elif let Some(mut p) = self.preview.previews.get w.win.id
         v["kind"] = "page"
         v["page"] = page_kind_name p.kind
         v["line"] = w.ed.scroll_y
         v["base"] = p.base.map (fn (b) = "${b.display}")
         v["root"] = "${p.root.display}"
-        _m27 = p.source
-        match _m27
-          preview.Source.Text(md) ->
-            mut md = md
+        match p.source
+          preview.Source.Text(mut md) ->
             v["md"] = md
-          preview.Source.Window(src) ->
-            mut src = src
+          preview.Source.Window(mut src) ->
             v["of"] = src
           preview.Source.Pending ->
             continue
           _ -> ()
-        if let Some(_ifb28) = self.docwins.nav.get w.win.id
-          mut n = _ifb28
+        if let Some(mut n) = self.docwins.nav.get w.win.id
           v["pages"] = n.pages.map (fn (p) = Dict { "url": p.url, "md": p.md, "title": p.title, "line": p.line })
           v["at"] = n.at
-      elif let Some(_ifb29) = self.viewers.get w.win.id
-        mut img = _ifb29
+      elif let Some(mut img) = self.viewers.get w.win.id
         v["kind"] = "image"
         v["path"] = "${img.path.display}"
-      elif let Some(_ifb30) = self.xtrees.get w.win.id
-        mut x = _ifb30
+      elif let Some(mut x) = self.xtrees.get w.win.id
         v["kind"] = "xtree"
         v["path"] = "${x.root.display}"
       else
-        _m31 = w.special
-        mut _mf32 = false
-        if not _mf32
-          if (_m31.is_none)
-            if (w.mirror.is_some_and (fn (m) = m != w.win.id))
-              _mf32 = true
-              v["kind"] = "mirror"
-              v["of"] = w.mirror
-        if not _mf32
-          if (_m31.is_none)
-            _mf32 = true
+        match w.special
+          None if w.mirror.is_some_and (fn (m) = m != w.win.id) ->
+            v["kind"] = "mirror"
+            v["of"] = w.mirror
+          None ->
             v["kind"] = "file"
-            v["folds"] = w.ed.folds.map (fn (_cp0) = [_cp0.0, _cp0.1])
+            v["folds"] = w.ed.folds.map (fn ((a, b)) = [a, b])
             v["wrap"] = w.ed.wrap
-        if not _mf32
-          if ((_m31.is_some) and ((_m31.unwrap) == "output"))
-            _mf32 = true
+          Some("output") ->
             v["kind"] = "output"
             mut t = "${w.ed.doc.rope}"
-            _ss33 = t.length
-            _ss34 = 256 * 1024
-            mut keep = if (_ss33 > _ss34) == true then (_ss33 - _ss34) else 0
+            lhs_val = t.length
+            lhs_val_2 = 256 * 1024
+            mut keep = if (lhs_val > lhs_val_2) == true then (lhs_val - lhs_val_2) else 0
             mut ce = _ceil_char_boundary t keep
             v["text"] = t[ce:]
-        if not _mf32
-          _mf32 = true
-          continue
+          _ -> continue
       out.push v
     Dict { "windows": out, "groups": Dict { "tree": gnode_json self.groups.tree, "active": self.groups.active }, "views": Dict { "search": Dict { "query": self.shell.search.query.text, "replace": self.shell.search.replace.text, "include": self.shell.search.include.text, "exclude": self.shell.search.exclude.text, "case": self.shell.search.case, "word": self.shell.search.word, "regex": self.shell.search.regex }, "commit": self.shell.scm.message.text, "problems": Dict { "filter": self.shell.pfilter.input.text, "show": self.shell.pfilter.show } } }
 
@@ -214,10 +160,8 @@ impl Workbench
     self.session_terms_at = Some (os_monotonic_ms ())
     mut seen: Set[u32] = Set.new
     for w in self.windows
-      _le35 = w.term
-      if _le35.is_none
+      let Some(mut t) = w.term else
         continue
-      mut t = (_le35.unwrap)
       seen.insert w.win.id
       mut hash: u64 = -3750763034362895579
       for hb in w.term_text.bytes
@@ -233,171 +177,137 @@ impl Workbench
   ## ids last time → now). `dir`: the session's folder (terminals' output).
   pub def restore_more inout self v:json.Json ids:Dict[u32, u32] dir:Path -> ()
     mut ids = ids
-    _le36 = v["windows"].as_array
-    if _le36.is_none
+    let Some(mut list) = v["windows"].as_array else
       return ()
-    mut list = (_le36.unwrap)
     for w in list.filter (fn (w:json.Json) = w["kind"] == "mirror")
-      _le37 = (w["id"].as_u64, w["of"].as_u64)
-      if not (((_le37.0.is_some) and (_le37.1.is_some)))
+      let (Some(mut old), Some(mut of)) = (w["id"].as_u64, w["of"].as_u64) else
         continue
-      mut old = (_le37.0.unwrap)
-      mut of = (_le37.1.unwrap)
-      _call38 = (ids.get (trunc_u32 of)).and_then fn (src:u32)
+      call_res = (ids.get (trunc_u32 of)).and_then fn (src:u32)
         self.windows.position (fn (x) = x.win.id == src)
-      _le39 = _call38
-      if _le39.is_none
+      let Some(mut i) = call_res else
         continue
-      mut i = (_le39.unwrap)
       mut id = self.mirror_window i
       ids.insert (trunc_u32 old) id
-    if let Some(_ifb40) = gnode_from v["groups"]["tree"]
-      mut tree = _ifb40
+    if let Some(mut tree) = gnode_from v["groups"]["tree"]
       mut of: Dict[u32, u32] = Dict {}
       for w in list
-        _ifl41 = (w["id"].as_u64, w["group"].as_u64)
-        if ((_ifl41.0.is_some) and (_ifl41.1.is_some))
-          mut old = (_ifl41.0.unwrap)
-          mut g = (_ifl41.1.unwrap)
-          if let Some(_ifb42) = ids.get (trunc_u32 old)
-            mut new = _ifb42
+        if let (Some(mut old), Some(mut g)) = (w["id"].as_u64, w["group"].as_u64)
+          if let Some(mut new) = ids.get (trunc_u32 old)
             of.insert new (trunc_u32 g)
       if not of.is_empty
         self.groups.restore tree of (trunc_u32 (v["groups"]["active"].as_u64 ?? 0))
     for w in list
       mut old = trunc_u32 (w["id"].as_u64 ?? 0)
       mut kind = w["kind"].as_str ?? ""
-      _mv59 = do
-        match kind
-          "mirror" -> ids.get old
-          "file" ->
-            _le43 = ids.get old
-            if _le43.is_none
-              continue
-            mut id = (_le43.unwrap)
-            if let Some(_ifb44) = self.windows.position (fn (x) = x.win.id == id)
-              mut wi = _ifb44
-              mut e = self.windows[wi]
-              e.ed.wrap = w["wrap"].as_bool ?? e.ed.wrap
-              mut n = e.ed.doc.len_lines
-              e.ed.folds = (w["folds"].as_array.flatten.filter_map (fn (f:json.Json) = Some (trunc_i64 (f[0].as_u64?), trunc_i64 (f[1].as_u64?)))).filter (fn (_cp0) = (_cp0.0 < _cp0.1) and (_cp0.1 < n))
-              self.windows[wi] = e
+      mut made = match kind
+        "mirror" -> ids.get old
+        "file" ->
+          let Some(mut id) = ids.get old else
+            continue
+          if let Some(mut wi) = self.windows.position (fn (x) = x.win.id == id)
+            mut e = self.windows[wi]
+            e.ed.wrap = w["wrap"].as_bool ?? e.ed.wrap
+            mut n = e.ed.doc.len_lines
+            e.ed.folds = (w["folds"].as_array.flatten.filter_map (fn (f:json.Json) = Some (trunc_i64 (f[0].as_u64?), trunc_i64 (f[1].as_u64?)))).filter (fn ((a, b)) = (a < b) and (b < n))
+            self.windows[wi] = e
+          Some id
+        "terminal" ->
+          mut argv: Array[String] = w["argv"].as_array.flatten.filter_map fn (a:json.Json)
+            a.as_str
+          mut cwd = (w["cwd"].as_str.map (fn (_p) = Path _p)).filter (fn (p) = p.is_dir)
+          self.new_terminal_with argv [] cwd (w["shell"].as_bool ?? false)
+          mut hist = (fs.read_text (dir.join "term-$old.vt")) ?? ""
+          mut t = self.windows.last_mut.unwrap
+          if not hist.trim.is_empty
+            if let Some(mut view) = t.term
+              view.replay hist
+          if let Some(mut title) = w["title"].as_str.filter (fn (s:String) = (not s.is_empty) and (s != "Terminal"))
+            t.win.title = title
+          Some t.win.id
+        "page" ->
+          mut title = w["title"].as_str ?? "Page"
+          mut kind = page_kind_from w["page"]
+          if let Some(mut src) = w["of"].as_u64.and_then (fn (s) = ids.get (trunc_u32 s))
+            if let Some(mut i) = self.windows.position (fn (x) = x.win.id == src)
+              mut x = self.windows.remove i
+              self.windows.push x
+              self.open_preview
+            (self.windows.last.filter (fn (x) = x.special == (Some "preview"))).map (fn (x) = x.win.id)
+          elif let Some(mut md) = w["md"].as_str
+            mut base = w["base"].as_str.map (fn (_p) = Path _p)
+            self.show_rendered title md base
+            mut id = self.windows.last.unwrap.win.id
+            if let Some(mut p) = self.preview.previews.get_mut id
+              p.kind = kind
+              p.root = (w["root"].as_str.map (fn (_p) = Path _p)) ?? ""
+              p.jump = w["line"].as_u64.map (fn (l) = "@$l")
+            if let Some(mut pages) = w["pages"].as_array
+              mut pages: Array[docwin.DocPage] = pages.map fn (p:json.Json)
+                docwin.DocPage { url: p["url"].as_str, md: p["md"].as_str ?? "", title: p["title"].as_str ?? "", line: trunc_i64 (p["line"].as_u64 ?? 0) }
+              lhs_val = pages.length
+              lhs_val_2 = 1
+              min_val = trunc_i64 (w["at"].as_u64 ?? 0)
+              min_val_2 = if (lhs_val > lhs_val_2) == true then (lhs_val - lhs_val_2) else 0
+              mut at = if (min_val < min_val_2) == true then min_val else min_val_2
+              if not pages.is_empty
+                self.docwins.nav.insert id (docwin.DocNav { pages: pages, at: at })
+                if let Some(mut x) = self.windows.last_mut
+                  x.win.closable = true
+            self.windows.last_mut.unwrap.win.title = title
             Some id
-          "terminal" ->
-            _call45 = w["argv"].as_array.flatten.filter_map fn (a:json.Json)
-              a.as_str
-            mut argv: Array[String] = _call45
-            mut cwd = (w["cwd"].as_str.map (fn (_p) = Path _p)).filter (fn (p) = p.is_dir)
-            self.new_terminal_with argv [] cwd (w["shell"].as_bool ?? false)
-            mut hist = (fs.read_text (dir.join "term-$old.vt")) ?? ""
-            mut t = self.windows.last_mut.unwrap
-            if not hist.trim.is_empty
-              if let Some(_ifb46) = t.term
-                mut view = _ifb46
-                view.replay hist
-            if let Some(_ifb47) = w["title"].as_str.filter (fn (s:String) = (not s.is_empty) and (s != "Terminal"))
-              mut title = _ifb47
-              t.win.title = title
-            Some t.win.id
-          "page" ->
-            mut title = w["title"].as_str ?? "Page"
-            mut kind = page_kind_from w["page"]
-            if let Some(_ifb48) = w["of"].as_u64.and_then (fn (s) = ids.get (trunc_u32 s))
-              mut src = _ifb48
-              if let Some(_ifb49) = self.windows.position (fn (x) = x.win.id == src)
-                mut i = _ifb49
-                mut x = self.windows.remove i
-                self.windows.push x
-                self.open_preview
-              (self.windows.last.filter (fn (x) = x.special == (Some "preview"))).map (fn (x) = x.win.id)
-            elif let Some(_ifb50) = w["md"].as_str
-              mut md = _ifb50
-              mut base = w["base"].as_str.map (fn (_p) = Path _p)
-              self.show_rendered title md base
-              mut id = self.windows.last.unwrap.win.id
-              if let Some(_ifb51) = self.preview.previews.get_mut id
-                mut p = _ifb51
-                p.kind = kind
-                p.root = (w["root"].as_str.map (fn (_p) = Path _p)) ?? ""
-                p.jump = w["line"].as_u64.map (fn (l) = "@$l")
-              if let Some(_ifb52) = w["pages"].as_array
-                mut pages = _ifb52
-                _call53 = pages.map fn (p:json.Json)
-                  docwin.DocPage { url: p["url"].as_str, md: p["md"].as_str ?? "", title: p["title"].as_str ?? "", line: trunc_i64 (p["line"].as_u64 ?? 0) }
-                mut pages: Array[docwin.DocPage] = _call53
-                _ss54 = pages.length
-                _ss55 = 1
-                _mn56 = trunc_i64 (w["at"].as_u64 ?? 0)
-                _mn57 = if (_ss54 > _ss55) == true then (_ss54 - _ss55) else 0
-                mut at = if (_mn56 < _mn57) == true then _mn56 else _mn57
-                if not pages.is_empty
-                  self.docwins.nav.insert id (docwin.DocNav { pages: pages, at: at })
-                  if let Some(_ifb58) = self.windows.last_mut
-                    mut x = _ifb58
-                    x.win.closable = true
-              self.windows.last_mut.unwrap.win.title = title
-              Some id
-            else
-              None
-          "image" ->
-            mut p = Path (w["path"].as_str ?? "")
-            if not p.is_file
-              continue
-            self.open_image p
-            self.windows.last.map (fn (x) = x.win.id)
-          "xtree" ->
-            mut p = Path (w["path"].as_str ?? "")
-            if not p.is_dir
-              continue
-            self.show_plain "File Manager" ""
-            mut x = self.windows.last_mut.unwrap
-            x.win.title = "File Manager"
-            x.special = Some "xtree"
-            x.ed.help_look = false
-            mut id = x.win.id
-            self.xtrees.insert id (XTree.new p)
-            Some id
-          "output" ->
-            mut text = w["text"].as_str ?? ""
-            if (not text.is_empty) and (not (self.windows.any (fn (x) = x.special == (Some "output"))))
-              self.append_output text
-            (self.windows.find (fn (x) = x.special == (Some "output"))).map (fn (x) = x.win.id)
-          _ -> None
-      mut made = _mv59
-      _le60 = made
-      if _le60.is_none
+          else
+            None
+        "image" ->
+          mut p = Path (w["path"].as_str ?? "")
+          if not p.is_file
+            continue
+          self.open_image p
+          self.windows.last.map (fn (x) = x.win.id)
+        "xtree" ->
+          mut p = Path (w["path"].as_str ?? "")
+          if not p.is_dir
+            continue
+          self.show_plain "File Manager" ""
+          mut x = self.windows.last_mut.unwrap
+          x.win.title = "File Manager"
+          x.special = Some "xtree"
+          x.ed.help_look = false
+          mut id = x.win.id
+          self.xtrees.insert id (XTree.new p)
+          Some id
+        "output" ->
+          mut text = w["text"].as_str ?? ""
+          if (not text.is_empty) and (not (self.windows.any (fn (x) = x.special == (Some "output"))))
+            self.append_output text
+          (self.windows.find (fn (x) = x.special == (Some "output"))).map (fn (x) = x.win.id)
+        _ -> None
+      let Some(mut id) = made else
         continue
-      mut id = (_le60.unwrap)
       ids.insert old id
-      if let Some(_ifb61) = w["group"].as_u64.map (fn (g) = trunc_u32 g)
-        mut g = _ifb61
+      if let Some(mut g) = w["group"].as_u64.map (fn (g) = trunc_u32 g)
         mut leaves: Array[u32] = []
         self.groups.tree.leaves leaves
         if leaves.contains g
           self.groups.of.insert id g
-      if let Some(_ifb62) = self.windows.position (fn (x) = x.win.id == id)
-        mut wi = _ifb62
+      if let Some(mut wi) = self.windows.position (fn (x) = x.win.id == id)
         mut x = self.windows[wi]
         mut dock = side_from w["dock"]
         if kind != "file"
           x.dock = dock
         if x.dock.is_none
-          if let Some(_ifb63) = rect_from w["rect"]
-            mut r = _ifb63
+          if let Some(mut r) = rect_from w["rect"]
             x.win.rect = r
           x.win.zoomed = w["zoomed"].as_bool ?? x.win.zoomed
         self.windows[wi] = x
     mut order: Array[u32] = list.filter_map (fn (w:json.Json) = ids.get (trunc_u32 (w["id"].as_u64?)))
     self.windows.sort_by_key fn (x)
-      _ca65 = do
+      do
         mut id: u32 = x.win.id
         (order.position (fn (o) = o == id)).map_or 0 (fn (p) = p + 1)
-      _ca65
     self.renumber
     mut vs = v["views"]
     mut s = vs["search"]
-    if let Some(_ifb66) = s["query"].as_str.filter (fn (q:String) = not q.is_empty)
-      mut q = _ifb66
+    if let Some(mut q) = s["query"].as_str.filter (fn (q:String) = not q.is_empty)
       mut se = self.shell.search
       se.query.set q
       se.replace.set (s["replace"].as_str ?? "")
@@ -409,17 +319,12 @@ impl Workbench
       mut roots = [self.shell.explorer.root]
       roots.extend self.shell.explorer.extra
       self.shell.search.run roots
-    if let Some(_ifb67) = vs["commit"].as_str
-      mut m = _ifb67
+    if let Some(mut m) = vs["commit"].as_str
       self.shell.scm.message.set m
-    if let Some(_ifb68) = vs["problems"]["filter"].as_str
-      mut f = _ifb68
+    if let Some(mut f) = vs["problems"]["filter"].as_str
       self.shell.pfilter.input.set f
-    if let Some(_ifb69) = vs["problems"]["show"].as_array.filter (fn (a:Array[json.Json]) = a.length == 3)
-      mut show = _ifb69
-      for _for70 in show.enumerate
-        mut i = _for70.0
-        mut b = _for70.1
+    if let Some(mut show) = vs["problems"]["show"].as_array.filter (fn (a:Array[json.Json]) = a.length == 3)
+      for (mut i, mut b) in show.enumerate
         self.shell.pfilter.show[i] = b.as_bool ?? true
     self.layout_dock
 

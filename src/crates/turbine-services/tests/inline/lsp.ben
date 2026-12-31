@@ -8,14 +8,14 @@ import sync
 import process
 import log
 import turbine_syntax.helix_langs
-import app_env
+import turbine_services.app_env
 import turbine_host.app_fs
 import turbine_host
-import lsp_settings
-import dos
-from rpc import Incoming
-from rpc import RpcProcess
-from rpc import on_path
+import turbine_services.lsp_settings
+import turbine_services.dos
+from turbine_services.rpc import Incoming
+from turbine_services.rpc import RpcProcess
+from turbine_services.rpc import on_path
 import turbine_services.lsp
 
 @test
@@ -40,8 +40,7 @@ test "utf16_columns"
 
 @test
 def test_tessh_server_diagnostics_and_hover -> ()
-  _opt82 = env.var "TURBINE_TEST_TESSH"
-  mut tessh = _opt82 ?? "tessh"
+  mut tessh = (env.var "TURBINE_TEST_TESSH") ?? "tessh"
   mut has_lsp = ((process.Command.new tessh).arg "--help").output.is_ok_and (fn (o) = o.stdout.contains "--lsp")
   if not has_lsp
     eprint "skipped: no tessh with --lsp"
@@ -65,11 +64,9 @@ def test_tessh_server_diagnostics_and_hover -> ()
       opened = true
     for e in c.poll
       match e
-        LspEvent.Diagnostics(_, items) ->
-          mut items = items
+        LspEvent.Diagnostics(_, mut items) ->
           diags = Some items
-        LspEvent.Hover(_, text) ->
-          mut text = text
+        LspEvent.Hover(_, mut text) ->
           hover = Some text
         _ ->
           ()
@@ -118,8 +115,8 @@ test "live_dos_djgpp"
 def test_live_dos_turbo -> ()
   mut tc = (env.var "TURBINE_TURBO_DIR").expect "TURBINE_TURBO_DIR: a Turbo C++ folder"
   mut src = "#include <graphics.h>\nint main(void) {\n    int gd = DETECT, gm;\n    initgraph(&gd, &gm, \"\");\n    closegraph();\n    return 0;\n}\n"
-  _ts90 = Dict { "toolchain": "turbo", "turbo_dir": tc }
-  mut cfg = "$_ts90"
+  ts_val = Dict { "toolchain": "turbo", "turbo_dir": tc }
+  mut cfg = "$ts_val"
   check_in "c" [("game.c", src), (".turbine/dos.json", cfg)] (3, 6) "initgraph" false (fn (a, root) = (dos.clangd root a).expect "a DOS project")
 
 test "live_dos_turbo"
@@ -168,18 +165,12 @@ def test_live_nix -> ()
   mut asked: Option[(i64, i64)] = None
   mut found = None
   while (((os_monotonic_ms ()) - start) < (600 * 1000)) and found.is_none
-    if c.is_ready and (asked.is_none_or (fn (_cp0) = ((os_monotonic_ms ()) - _cp0.1) > (3 * 1000)))
+    if c.is_ready and (asked.is_none_or (fn (pair) = ((os_monotonic_ms ()) - pair.1) > (3 * 1000)))
       asked = Some (c.definition file (Pos { line: 3, character: 19 }), os_monotonic_ms ())
     for e in c.poll
-      _ifl91 = e
-      mut _ifm92 = false
-      if not _ifm92
-        match _ifl91
-          LspEvent.Definition(id, locations) ->
-            _ifm92 = true
-            if (asked.is_some_and (fn (_cp0) = _cp0.0 == id)) and (not locations.is_empty)
-              found = Some locations[0].start.line
-          _ -> ()
+      if let LspEvent.Definition(id, locations) = e
+        if (asked.is_some_and (fn (pair) = pair.0 == id)) and (not locations.is_empty)
+          found = Some locations[0].start.line
     sync.sleep_ms 20
   assert_eq found (Some 1)
   c.shutdown

@@ -41,9 +41,9 @@ impl Indent
 
   ## Leading whitespace → its width in columns.
   pub def cols_of self ws:String -> i64
-    _mx0 = self.tab_width
-    _mx1 = 1
-    mut tw = if (_mx0 > _mx1) == true then _mx0 else _mx1
+    max_val = self.tab_width
+    max_val_2 = 1
+    mut tw = if (max_val > max_val_2) == true then max_val else max_val_2
     mut c = 0
     for ch in _ben_utf8_chars ws
       match ch
@@ -56,21 +56,19 @@ impl Indent
     c
 
   pub def indent_for self cols:i64 -> String
-    _m2 = self.mode
-    match _m2
+    scrutinee = self.mode
+    match scrutinee
       IndentMode.Spaces ->
         " ".string.repeat cols
       _ ->
-        mut m = _m2
-        _ifv8 = do
+        mut m = scrutinee
+        mut w = do
           if m == IndentMode.Mixed
             8
           else
-            _mx5 = self.size
-            _mx6 = 1
-            _tv7 = if (_mx5 > _mx6) == true then _mx5 else _mx6
-            _tv7
-        mut w = _ifv8
+            max_val = self.size
+            max_val_2 = 1
+            if (max_val > max_val_2) == true then max_val else max_val_2
         ("\t".string.repeat (cols / w)) + (" ".string.repeat (cols % w))
 
 
@@ -158,8 +156,8 @@ impl Text
     Some self.text[pp:p]
 
   pub def line_start self p:i64 -> i64
-    _rfi9 = str_rfind self.text[:p] "\n"
-    ((if _rfi9 >= 0 then Some _rfi9 else None).map (fn (i) = i + 1)) ?? 0
+    found_idx = str_rfind self.text[:p] "\n"
+    ((if found_idx >= 0 then Some found_idx else None).map (fn (i) = i + 1)) ?? 0
 
   pub def line_end self p:i64 -> i64
     idx = string.index_of self.text[p:] "\n"
@@ -222,13 +220,12 @@ impl Text
 
   pub def selection self -> Option[(i64, i64)]
     mut a = self.anchor?
-    _mn13 = self.cursor
-    _mx14 = self.cursor
-    _tv15 = if ((a != self.cursor)) == true then Some (if (a < _mn13) == true then a else _mn13, if (a > _mx14) == true then a else _mx14) else None
-    _tv15
+    min_val = self.cursor
+    max_val = self.cursor
+    if ((a != self.cursor)) == true then Some (if (a < min_val) == true then a else min_val, if (a > max_val) == true then a else max_val) else None
 
   pub def selected self -> String
-    (self.selection.map (fn (_cp0) = self.text[_cp0.0:_cp0.1])) ?? ""
+    (self.selection.map (fn ((a, b)) = self.text[a:b])) ?? ""
 
   ## Move the cursor; with `select`, the selection grows from where it was.
   pub def move_to inout self p:i64 select:bool -> ()
@@ -237,8 +234,8 @@ impl Text
         self.anchor = Some self.cursor
     else
       self.anchor = None
-    _mn16 = self.text.length
-    self.cursor = if (p < _mn16) == true then p else _mn16
+    min_val = self.text.length
+    self.cursor = if (p < min_val) == true then p else min_val
     self.typing = false
     self.prune_pairs
 
@@ -261,49 +258,33 @@ impl Text
       self.snapshot
     self.text = "${self.text[:a]}$s${self.text[b:]}"
     mut delta = (trunc_i64 s.length) - (trunc_i64 (b - a))
-    _call24 = self.pairs.filter_map fn (q:Pair)
-      _mv23 = do
-        _ca18 = do
-          mut x: i64 = q.open
-          if x < a
-            Some x
-          elif x >= b
-            Some (trunc_i64 ((trunc_i64 x) + delta))
-          else
-            None
-        _ca19 = do
-          mut x: i64 = q.close
-          if x < a
-            Some x
-          elif x >= b
-            Some (trunc_i64 ((trunc_i64 x) + delta))
-          else
-            None
-        _ms20 = (_ca18, _ca19)
-        mut _mf21 = false
-        mut _mres22: Option[Option[Pair]] = None
-        if not _mf21
-          if ((_ms20.0.is_some) and (_ms20.1.is_some))
-            mut o = (_ms20.0.unwrap)
-            mut c = (_ms20.1.unwrap)
-            if (c > o)
-              _mf21 = true
-              _mres22 = Some (Some (Pair { open: o, close: c }))
-        if not _mf21
-          _mf21 = true
-          _mres22 = Some (None)
-        _mres22.unwrap
-      _mv23
-    self.pairs = _call24
+    call_res = self.pairs.filter_map fn (q:Pair)
+      arg_val = do
+        mut x: i64 = q.open
+        if x < a
+          Some x
+        elif x >= b
+          Some (trunc_i64 ((trunc_i64 x) + delta))
+        else
+          None
+      arg_val_2 = do
+        mut x: i64 = q.close
+        if x < a
+          Some x
+        elif x >= b
+          Some (trunc_i64 ((trunc_i64 x) + delta))
+        else
+          None
+      match (arg_val, arg_val_2)
+        (Some(mut o), Some(mut c)) if c > o -> Some (Pair { open: o, close: c })
+        _ -> None
+    self.pairs = call_res
     self.cursor = a + s.length
     self.anchor = None
     self.typing = coalesce or (((a == b) and ((_ben_utf8_chars s).length == 1)) and (s != "\n"))
 
   pub def insert inout self s:String -> ()
-    _ifl25 = self.selection
-    if (_ifl25.is_some)
-      mut a = ((_ifl25.unwrap)).0
-      mut b = ((_ifl25.unwrap)).1
+    if let Some((mut a, mut b)) = self.selection
       self.replace a b s
     else
       mut c = self.cursor
@@ -327,8 +308,8 @@ impl Text
 
   ## Cleared after a run: no undo back into the last command.
   pub def reset inout self -> ()
-    _base26 = Text.new
-    self = Text { text: _base26.text, cursor: _base26.cursor, anchor: _base26.anchor, undo_stack: _base26.undo_stack, redo_stack: _base26.redo_stack, typing: _base26.typing, kill_ring: self.kill_ring, pairs: _base26.pairs }
+    base_val = Text.new
+    self = Text { text: base_val.text, cursor: base_val.cursor, anchor: base_val.anchor, undo_stack: base_val.undo_stack, redo_stack: base_val.redo_stack, typing: base_val.typing, kill_ring: self.kill_ring, pairs: base_val.pairs }
 
   pub def kill inout self a:i64 b:i64 append:bool -> ()
     mut (a, b) = (if (a < b) == true then a else b, if (a > b) == true then a else b)
@@ -345,9 +326,9 @@ impl Text
       _ = self.undo_stack.remove (self.undo_stack.length - 1)
       self.redo_stack.push (Snap { text: self.text, cursor: self.cursor })
       self.text = s.text
-      _mn28 = s.cursor
-      _mn29 = self.text.length
-      self.cursor = if (_mn28 < _mn29) == true then _mn28 else _mn29
+      min_val = s.cursor
+      min_val_2 = self.text.length
+      self.cursor = if (min_val < min_val_2) == true then min_val else min_val_2
       self.anchor = None
       self.pairs.clear
     self.typing = false
@@ -358,9 +339,9 @@ impl Text
       _ = self.redo_stack.remove (self.redo_stack.length - 1)
       self.undo_stack.push (Snap { text: self.text, cursor: self.cursor })
       self.text = s.text
-      _mn31 = s.cursor
-      _mn32 = self.text.length
-      self.cursor = if (_mn31 < _mn32) == true then _mn31 else _mn32
+      min_val = s.cursor
+      min_val_2 = self.text.length
+      self.cursor = if (min_val < min_val_2) == true then min_val else min_val_2
       self.anchor = None
     self.typing = false
 
@@ -382,16 +363,16 @@ impl Text
     mut keep = self.cursor
     self.replace a (a + m) ws
     mut d = (trunc_i64 ws.length) - (trunc_i64 m)
-    _ifv35 = do
+    branch_val = do
       if keep >= (a + m)
         trunc_i64 ((trunc_i64 keep) + d)
       elif keep > a
-        _mn33 = ws.length
-        _mn34 = keep - a
-        a + (if (_mn33 < _mn34) == true then _mn33 else _mn34)
+        min_val = ws.length
+        min_val_2 = keep - a
+        a + (if (min_val < min_val_2) == true then min_val else min_val_2)
       else
         keep
-    self.cursor = _ifv35
+    self.cursor = branch_val
     d
 
   ## Indent (1) or outdent (-1) the line or every selected one, onto the
@@ -401,24 +382,21 @@ impl Text
     mut a = self.line_start s
     mut b = self.line_end e
     mut lines: Array[String] = (self.text[a:b].split "\n")
-    _mx36 = ind.size
-    _mx37 = 1
-    mut size = if (_mx36 > _mx37) == true then _mx36 else _mx37
-    _call42 = lines.map fn (l:String)
+    max_val = ind.size
+    max_val_2 = 1
+    mut size = if (max_val > max_val_2) == true then max_val else max_val_2
+    mut out: Array[String] = lines.map fn (l:String)
       mut m = l.length - (_trim_start_ws l).length
       if l.trim.is_empty and (dir > 0)
         return l
       mut c = ind.cols_of l[:m]
-      _ifv41 = do
+      mut to = do
         if dir > 0
           ((c / size) * size) + size
         else
-          _ss39 = (c.div_ceil size) * size
-          _tv40 = if (_ss39 > size) == true then (_ss39 - size) else 0
-          _tv40
-      mut to = _ifv41
+          lhs_val = (c.div_ceil size) * size
+          if (lhs_val > size) == true then (lhs_val - size) else 0
       (ind.indent_for to) + l[m:]
-    mut out: Array[String] = _call42
     mut block = out.join "\n"
     mut pos = self.cursor
     mut delta = (trunc_i64 out[0].length) - (trunc_i64 lines[0].length)
@@ -427,9 +405,9 @@ impl Text
     if (had_sel and true)
       self.select a (a + block.length)
     else
-      _mx43 = (trunc_i64 pos) + delta
-      _mx44 = trunc_i64 a
-      self.cursor = trunc_i64 (if (_mx43 > _mx44) == true then _mx43 else _mx44)
+      max_val_3 = (trunc_i64 pos) + delta
+      max_val_4 = trunc_i64 a
+      self.cursor = trunc_i64 (if (max_val_3 > max_val_4) == true then max_val_3 else max_val_4)
 
   pub def line_count self -> i64
     mut n: i64 = 1
@@ -485,8 +463,8 @@ impl Text
 
   ## A position kept from before an edit, made safe: in the text, on a char.
   pub def clamp_pos self p_in:i64 -> i64
-    _mn46 = self.text.length
-    mut p = if (p_in < _mn46) == true then p_in else _mn46
+    min_val = self.text.length
+    mut p = if (p_in < min_val) == true then p_in else min_val
     while (p > 0) and (p < self.text.length) and (((str_byte_at self.text p) & 192) == 128)
       p -= 1
     p
@@ -536,9 +514,7 @@ pub def detect_indent text:String default_size:i64 -> Option[Indent]
   if (tabs == 0) and (spaces == 0)
     return None
   mut (size, best) = (0, 0)
-  for _for47 in steps
-    mut k = _for47.0
-    mut n = _for47.1
+  for (mut k, mut n) in steps
     if n > best
       best = n
       size = k

@@ -24,8 +24,7 @@ pub enum Keymap
 
 impl Keymap
   pub def parse s:String -> Option[Keymap]
-    _m0 = s.to_lower
-    match _m0
+    match s.to_lower
       "cua" ->
         Some Keymap.Cua
       "dos" ->
@@ -70,46 +69,39 @@ pub def to_crossterm k:KeyEvent -> Option[crossterm.KeyEvent]
     m = (m | KeyModifiers.CONTROL)
   if k.mods.alt
     m = (m | KeyModifiers.ALT)
-  _mv2 = do
-    _m1 = k.key
-    match _m1
-      Key.Char(c) ->
-        mut c = c
-        if (not k.mods.ctrl) and (not k.mods.alt)
-          m = KeyModifiers { bits: m.bits & (~KeyModifiers.SHIFT.bits) }
-        KeyCode.Char (if (k.mods.ctrl) == true then c.to_lower else c)
-      Key.Enter -> KeyCode.Enter
-      Key.Esc -> KeyCode.Esc
-      Key.Backspace -> KeyCode.Backspace
-      Key.Tab -> KeyCode.Tab
-      Key.BackTab -> KeyCode.BackTab
-      Key.Up -> KeyCode.Up
-      Key.Down -> KeyCode.Down
-      Key.Left -> KeyCode.Left
-      Key.Right -> KeyCode.Right
-      Key.Home -> KeyCode.Home
-      Key.End -> KeyCode.End
-      Key.PageUp -> KeyCode.PageUp
-      Key.PageDown -> KeyCode.PageDown
-      Key.Insert -> KeyCode.Insert
-      Key.Delete -> KeyCode.Delete
-      Key.F(n) ->
-        mut n = n
-        KeyCode.F n
-      Key.Tap(_) -> return None
-  mut code = _mv2
+  mut code = match k.key
+    Key.Char(mut c) ->
+      if (not k.mods.ctrl) and (not k.mods.alt)
+        m = KeyModifiers { bits: m.bits & (~KeyModifiers.SHIFT.bits) }
+      KeyCode.Char (if (k.mods.ctrl) == true then c.to_lower else c)
+    Key.Enter -> KeyCode.Enter
+    Key.Esc -> KeyCode.Esc
+    Key.Backspace -> KeyCode.Backspace
+    Key.Tab -> KeyCode.Tab
+    Key.BackTab -> KeyCode.BackTab
+    Key.Up -> KeyCode.Up
+    Key.Down -> KeyCode.Down
+    Key.Left -> KeyCode.Left
+    Key.Right -> KeyCode.Right
+    Key.Home -> KeyCode.Home
+    Key.End -> KeyCode.End
+    Key.PageUp -> KeyCode.PageUp
+    Key.PageDown -> KeyCode.PageDown
+    Key.Insert -> KeyCode.Insert
+    Key.Delete -> KeyCode.Delete
+    Key.F(mut n) ->
+      KeyCode.F n
+    Key.Tap(_) -> return None
   Some (crossterm.key_event_new code m)
 
 ## Send a key to the editor's vim session and bring the result back into
 ## the document and view.
 pub def key inout ed:EditorView inout vim:Session k:KeyEvent -> Out
-  _le3 = to_crossterm k
-  if _le3.is_none
+  let Some(mut ck) = to_crossterm k else
     return Out.NotMine
-  mut ck = (_le3.unwrap)
-  _mn4 = ed.cursor
-  _mn5 = ed.doc.rope.len_chars
-  mut cursor_byte = ed.doc.rope.char_to_byte (if (_mn4 < _mn5) == true then _mn4 else _mn5)
+  min_val = ed.cursor
+  min_val_2 = ed.doc.rope.len_chars
+  mut cursor_byte = ed.doc.rope.char_to_byte (if (min_val < min_val_2) == true then min_val else min_val_2)
   mut version = ed.doc.version
   mut doc = ed.doc
   vim.sync_in (fn () = "${doc.rope}") version cursor_byte
@@ -123,51 +115,44 @@ pub def sync_out inout ed:EditorView inout vim:Session -> ()
   if ed.doc.replace_all_minimal vim.t.text before
     vim.synced ed.doc.version
   mut rope = ed.doc.rope
-  _tmp7 = fn (b:i64)
-    _mn6 = rope.len_bytes
-    rope.byte_to_char (if (b < _mn6) == true then b else _mn6)
-  mut to_char = _tmp7
-  _ca9 = do
+  helper = fn (b:i64)
+    min_val = rope.len_bytes
+    rope.byte_to_char (if (b < min_val) == true then b else min_val)
+  mut to_char = helper
+  arg_val = do
     mut b: i64 = vim.t.cursor
-    _mn8 = rope.len_bytes
-    rope.byte_to_char (if (b < _mn8) == true then b else _mn8)
-  ed.cursor = _ca9
+    min_val_2 = rope.len_bytes
+    rope.byte_to_char (if (b < min_val_2) == true then b else min_val_2)
+  ed.cursor = arg_val
   ed.anchor = vim.t.anchor.map to_char
   mut blk_out: Array[(i64, i64)] = []
   if vim.vi.visual == (Some turbine_vi.vi.BLOCK)
-    for _cp0 in (vim.vi.block_ranges vim.t)
-      mut a = _cp0.0
-      mut b = _cp0.1
-      _ca11 = do
+    for pair in (vim.vi.block_ranges vim.t)
+      mut a = pair.0
+      mut b = pair.1
+      arg_val_2 = do
         mut b: i64 = a
-        _mn10 = rope.len_bytes
-        rope.byte_to_char (if (b < _mn10) == true then b else _mn10)
-      _mx12 = a + 1
-      _ca14 = do
-        mut b: i64 = if (b > _mx12) == true then b else _mx12
-        _mn13 = rope.len_bytes
-        rope.byte_to_char (if (b < _mn13) == true then b else _mn13)
-      blk_out.push (_ca11, _ca14)
+        min_val_3 = rope.len_bytes
+        rope.byte_to_char (if (b < min_val_3) == true then b else min_val_3)
+      max_val = a + 1
+      arg_val_3 = do
+        mut b: i64 = if (b > max_val) == true then b else max_val
+        min_val_4 = rope.len_bytes
+        rope.byte_to_char (if (b < min_val_4) == true then b else min_val_4)
+      blk_out.push (arg_val_2, arg_val_3)
   ed.block = blk_out
-  _ifl17 = (ed.anchor, vim.vi.visual)
-  if ((_ifl17.0.is_some) and (_ifl17.1.is_some))
-    mut a = (_ifl17.0.unwrap)
-    mut v = (_ifl17.1.unwrap)
+  if let (Some(mut a), Some(mut v)) = (ed.anchor, vim.vi.visual)
     if (v == "v") and (ed.cursor >= a)
-      _mn18 = ed.cursor + 1
-      _mn19 = ed.doc.rope.len_chars
-      ed.block = [(ed.cursor, if (_mn18 < _mn19) == true then _mn18 else _mn19)]
+      min_val_5 = ed.cursor + 1
+      min_val_6 = ed.doc.rope.len_chars
+      ed.block = [(ed.cursor, if (min_val_5 < min_val_6) == true then min_val_5 else min_val_6)]
   ed.cursor_shape = Some (if (vim.is_normal) == true then CursorShape.Block else CursorShape.Bar)
-  _ms20 = vim.cmd.kind
-  mut typing = ((_ms20 == "/") or (_ms20 == "?")) and (not vim.cmd.text.is_empty)
-  _ms21 = vim.cmd.kind
-  if (_ms21 == "/") or (_ms21 == "?")
+  scrutinee = vim.cmd.kind
+  mut typing = ((scrutinee == "/") or (scrutinee == "?")) and (not vim.cmd.text.is_empty)
+  if vim.cmd.kind is "/" | "?"
     vim.inc_scroll.get_or_insert (ed.scroll_y, ed.scroll_x)
   else
-    _ifl22 = vim.inc_scroll.take
-    if (_ifl22.is_some)
-      mut y = ((_ifl22.unwrap)).0
-      mut x = ((_ifl22.unwrap)).1
+    if let Some((mut y, mut x)) = vim.inc_scroll.take
       (ed.scroll_y, ed.scroll_x) = (y, x)
       ed.ensure_cursor_visible
   mut (shown, pat) = if (typing) == true then (true, vim.cmd.text) else (vim.ex.hl, vim.ex.last_search)
@@ -179,37 +164,35 @@ pub def sync_out inout ed:EditorView inout vim:Session -> ()
     if shown or was_shown
       mut rope = ed.doc.rope
       mut ranges = if (shown) == true then (vim.ex.ranges_of key.1 vim.t.text) else []
-      ed.found = ranges.map (fn (_cp0) = (rope.byte_to_char _cp0.0, rope.byte_to_char _cp0.1))
+      ed.found = ranges.map (fn ((a, b)) = (rope.byte_to_char a, rope.byte_to_char b))
     if typing and changed_pat
       mut n = ed.found.length
-      _ifv26 = do
+      mut k = do
         if vim.cmd.kind == "/"
-          _mx23 = 1
-          (ed.found.partition_point (fn (_cp0) = _cp0.0 <= ed.cursor)) % (if (n > _mx23) == true then n else _mx23)
+          max_val_2 = 1
+          (ed.found.partition_point (fn (pair) = pair.0 <= ed.cursor)) % (if (n > max_val_2) == true then n else max_val_2)
         else
-          _mx24 = 1
-          _mx25 = 1
-          (((ed.found.partition_point (fn (_cp0) = _cp0.0 < ed.cursor)) + (if (n > _mx24) == true then n else _mx24)) - 1) % (if (n > _mx25) == true then n else _mx25)
-      mut k = _ifv26
+          max_val_3 = 1
+          max_val_4 = 1
+          (((ed.found.partition_point (fn (pair) = pair.0 < ed.cursor)) + (if (n > max_val_3) == true then n else max_val_3)) - 1) % (if (n > max_val_4) == true then n else max_val_4)
       mut (y, x) = vim.inc_scroll ?? (ed.scroll_y, ed.scroll_x)
       (ed.scroll_y, ed.scroll_x) = (y, x)
-      _ifl27 = ed.found.get k
-      if (_ifl27.is_some)
-        mut a = ((_ifl27.unwrap)).0
+      if let Some(entry) = ed.found.get k
+        mut a = entry.0
         mut cursor = ed.cursor
         ed.cursor = a
         ed.ensure_cursor_visible
         ed.cursor = cursor
       ed.found_current = if ((n > 0)) == true then Some k else None
   if (not typing) and vim.ex.hl
-    ed.found_current = ed.found.position (fn (_cp0) = (_cp0.0 <= ed.cursor) and (ed.cursor < _cp0.1))
+    ed.found_current = ed.found.position (fn ((a, b)) = (a <= ed.cursor) and (ed.cursor < b))
 
 ## Start vim on an editor: load its text, show the block cursor.
 pub def attach inout ed:EditorView -> Session
   mut s = Session.new
-  _mn28 = ed.cursor
-  _mn29 = ed.doc.rope.len_chars
-  mut cursor_byte = ed.doc.rope.char_to_byte (if (_mn28 < _mn29) == true then _mn28 else _mn29)
+  min_val = ed.cursor
+  min_val_2 = ed.doc.rope.len_chars
+  mut cursor_byte = ed.doc.rope.char_to_byte (if (min_val < min_val_2) == true then min_val else min_val_2)
   mut doc = ed.doc
   s.sync_in (fn () = "${doc.rope}") doc.version cursor_byte
   sync_out ed s

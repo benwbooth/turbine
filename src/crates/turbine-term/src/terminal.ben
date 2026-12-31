@@ -344,14 +344,11 @@ def err e:String -> String
 ## The user's shell.
 pub def default_shell -> Array[String]
   if (false and true)
-    _opt0 = env.var "COMSPEC"
-    mut comspec = _opt0 ?? "cmd.exe"
+    mut comspec = (env.var "COMSPEC") ?? "cmd.exe"
     return [comspec]
-  if let Some(_ifb1) = login_shell
-    mut sh = _ifb1
+  if let Some(mut sh) = login_shell
     return [sh, "-l"]
-  _opt2 = (env.var "SHELL").ok.filter (fn (s:String) = not s.is_empty)
-  [_opt2 ?? "/bin/sh"]
+  [((env.var "SHELL").ok.filter (fn (s:String) = not s.is_empty)) ?? "/bin/sh"]
 
 ## The shell started with Turbine's integration (OSC 133 marks): bash with
 ## its own init file (reading the user's first, as a login shell would),
@@ -363,10 +360,8 @@ pub def shell_integration argv:Array[String] -> (Array[String], Array[(String, S
     return (argv, [])
   mut name = ((Path argv[0]).file_name) ?? ""
   mut login = (argv.skip 1).any (fn (a) = (a == "-l") or (a == "--login"))
-  _le3 = integration_dir
-  if _le3.is_none
+  let Some(mut dir) = integration_dir else
     return (argv, [])
-  mut dir = (_le3.unwrap)
   match name
     "bash" ->
       mut f = dir.join "bash-init.sh"
@@ -389,8 +384,8 @@ pub def shell_integration argv:Array[String] -> (Array[String], Array[(String, S
 
 ## Where the integration's scripts are written (private to the user).
 def integration_dir -> Option[Path]
-  _opt4 = (env.get "XDG_RUNTIME_DIR").map (fn (_p) = Path _p)
-  mut base = if (_opt4.is_some) == true then _opt4.unwrap else (env.temp_dir ())
+  opt_val = (env.get "XDG_RUNTIME_DIR").map (fn (_p) = Path _p)
+  mut base = if (opt_val.is_some) == true then opt_val.unwrap else (env.temp_dir ())
   mut d = base.join "turbine-shell-${libc.getuid}"
   (fs.mkdir_p d.raw).ok?
   (d.chmod 0o700).ok?
@@ -418,51 +413,46 @@ def login_shell -> Option[String]
 
 impl Terminal
   pub def spawn spawn:Spawn cols:u16 rows:u16 -> Result[Terminal, String]
-    _mx7 = 2
-    mut cols = if (cols > _mx7) == true then cols else _mx7
-    _mx8 = 1
-    mut rows = if (rows > _mx8) == true then rows else _mx8
+    max_val = 2
+    mut cols = if (cols > max_val) == true then cols else max_val
+    max_val_2 = 1
+    mut rows = if (rows > max_val_2) == true then rows else max_val_2
     mut term = ((VtTerminal.new (Options { cols: cols, rows: rows, max_scrollback: (10000 * 160) * 10 })).map_err err)?
     ((term.resize cols rows 8 16).map_err err)?
     mut outbox: Array[u8] = []
     ((term.on_pty_write (fn (_t, data) = outbox.extend_from_slice data)))?
     ((term.on_xtversion (fn (_t) = Some ("Turbine " + (env.get "CARGO_PKG_VERSION" ?? "0.1.0")))))?
     mut osc = ""
-    for _for9 in VGA_PALETTE.enumerate
-      mut i = _for9.0
-      mut r = (_for9.1).0
-      mut g = (_for9.1).1
-      mut b = (_for9.1).2
+    for entry in VGA_PALETTE.enumerate
+      mut i = entry.0
+      mut r = (entry.1).0
+      mut g = (entry.1).1
+      mut b = (entry.1).2
       osc += "\x1b]4;$i;rgb:${_ben_fmt_hex (r as i64) 2 false}/${_ben_fmt_hex (g as i64) 2 false}/${_ben_fmt_hex (b as i64) 2 false}\x1b\\"
     term.vt_write_str osc
     mut pty = native_pty_system
     mut pair = (pty.openpty (PtySize { rows: rows, cols: cols, pixel_width: cols * 8, pixel_height: rows * 16 }))?
     mut master = pair.0
     mut slave = pair.1
-    _ifv10 = do
+    branch_val = do
       if spawn.argv.is_empty
         shell_integration default_shell
       elif spawn.shell
         shell_integration spawn.argv
       else
         (spawn.argv, [])
-    mut (argv, extra) = _ifv10
+    mut (argv, extra) = branch_val
     mut cmd = CommandBuilder.new argv[0]
     cmd.args argv[1:]
-    for _for11 in extra
-      mut k = _for11.0
-      mut v = _for11.1
+    for (mut k, mut v) in extra
       cmd.env k v
     cmd.env "TERM" "xterm-256color"
     cmd.env "COLORTERM" "truecolor"
     cmd.env "TERM_PROGRAM" "turbine"
     cmd.env "TERM_PROGRAM_VERSION" (env.get "CARGO_PKG_VERSION" ?? "0.1.0")
-    for _for12 in spawn.env
-      mut k = _for12.0
-      mut v = _for12.1
+    for (mut k, mut v) in spawn.env
       cmd.env k v
-    if let Some(_ifb13) = spawn.cwd.or_else (fn () = env.current_dir.ok)
-      mut d = _ifb13
+    if let Some(mut d) = spawn.cwd.or_else (fn () = env.current_dir.ok)
       cmd.cwd d.raw
     # Note: pty.SlavePty.spawn_command forwards argv/cwd via process env; temporarily apply cmd.env around fork
     mut saved_env: Array[(String, Option[String])] = []
@@ -489,8 +479,8 @@ impl Terminal
     master = MasterPty { fd: child.inner.master_fd }
     _ = master.resize (PtySize { rows: rows as i64, cols: cols as i64, pixel_width: (cols as i64) * 8, pixel_height: (rows as i64) * 16 })
     master_fd = child.inner.master_fd
-    _ch14 = make_chan[Array[u8]] 0
-    _call18 = (sync.ThreadBuilder.new.name "turbine-pty").spawn fn ()
+    chan = make_chan[Array[u8]] 0
+    call_res = (sync.ThreadBuilder.new.name "turbine-pty").spawn fn ()
       mut buf: i64 = 0
       unsafe
         buf = ffi.alloc 65536
@@ -501,33 +491,33 @@ impl Terminal
           unsafe
             n = libc.read master_fd buf 65536
           if n == 0
-            _ = _ch14.send []
+            _ = chan.send []
             break
           if n < 0
             e = libc.errno
             if e == 11 or e == 4
               if (pfd.revents & (libc.POLLHUP | libc.POLLERR | libc.POLLNVAL)) != 0
-                _ = _ch14.send []
+                _ = chan.send []
                 break
               continue
-            _ = _ch14.send []
+            _ = chan.send []
             break
           mut chunk: Array[u8] = []
           unsafe
             chunk = libc.ptr_to_bytes buf n
-          if (_ch14.send chunk).is_err
+          if (chan.send chunk).is_err
             break
         unsafe
           ffi.free buf
       ()
-    _call18?
-    _blk19 = do
+    call_res?
+    block_val = do
       mut p = PressEvent.new?
       p = (p.set_repeat_interval 500)?
       mut b = ((Behaviors.new.with_single_click_behavior Behavior.Cell).with_double_click_behavior Behavior.Word).with_triple_click_behavior Behavior.Line
       p = (p.set_behaviors b)?
       p
-    Ok (Terminal { term: term, rs: RenderState.new?, rows_it: RowIterator.new?, cells_it: CellIterator.new?, key_enc: ghostty_vt.KeyEncoder.new?, key_ev: ghostty_vt.KeyEvent.new?, mouse_enc: ghostty_vt.MouseEncoder.new?, mouse_ev: ghostty_vt.MouseEvent.new?, gesture: Gesture.new?, press: _blk19, release: ReleaseEvent.new?, drag: DragEvent.new?, t0: os_monotonic_ms (), buttons: 0, selecting: false, press_at: (0, 0), last_motion: [], selected: "", outbox: outbox, master: master, child: child, rx: _ch14, cols: cols, rows: rows, exit: None, changed: true, mark_refs: [], carry: [], found_matches: [], found_cur: None })
+    Ok (Terminal { term: term, rs: RenderState.new?, rows_it: RowIterator.new?, cells_it: CellIterator.new?, key_enc: ghostty_vt.KeyEncoder.new?, key_ev: ghostty_vt.KeyEvent.new?, mouse_enc: ghostty_vt.MouseEncoder.new?, mouse_ev: ghostty_vt.MouseEvent.new?, gesture: Gesture.new?, press: block_val, release: ReleaseEvent.new?, drag: DragEvent.new?, t0: os_monotonic_ms (), buttons: 0, selecting: false, press_at: (0, 0), last_motion: [], selected: "", outbox: outbox, master: master, child: child, rx: chan, cols: cols, rows: rows, exit: None, changed: true, mark_refs: [], carry: [], found_matches: [], found_cur: None })
 
   pub def size self -> (u16, u16)
     (self.cols, self.rows)
@@ -570,15 +560,12 @@ impl Terminal
     mut pat: Array[u8] = [27, 93, 49, 51, 51, 59]
     while let Some(at) = (find buf[i:] pat).map (fn (p) = p + i)
       mut body = at + pat.length
-      _le29 = (buf[body:].position (fn (b) = (b == 0x07) or (b == 0x1b))).map (fn (p) = (body + p, if (buf[body + p] == 0x07) == true then 1 else 2))
-      if _le29.is_none
+      let Some((mut r_end, mut term_len)) = (buf[body:].position (fn (b) = (b == 0x07) or (b == 0x1b))).map (fn (p) = (body + p, if (buf[body + p] == 0x07) == true then 1 else 2)) else
         self.term.vt_write buf[i:at]
         self.carry = buf[at:].to_vec
         if self.carry.length > 4096
           self.term.vt_write self.carry
         return ()
-      mut r_end = ((_le29.unwrap)).0
-      mut term_len = ((_le29.unwrap)).1
       if (term_len == 2) and ((r_end + 1) >= buf.length)
         self.term.vt_write buf[i:at]
         self.carry = buf[at:].to_vec
@@ -590,9 +577,9 @@ impl Terminal
       i = stop
     mut START: Array[u8] = [27, 93, 49, 51, 51, 59]
     mut rest: Array[u8] = buf[i:]
-    _mn30 = START.length
-    _mn31 = rest.length + 1
-    mut max_keep = if (_mn30 < _mn31) == true then _mn30 else _mn31
+    min_val = START.length
+    min_val_2 = rest.length + 1
+    mut max_keep = if (min_val < min_val_2) == true then min_val else min_val_2
     mut keep = ((1..max_keep).rev.find (fn (n) = rest.ends_with START[0:n])) ?? 0
     mut split_at = rest.length - keep
     self.term.vt_write rest[0:split_at]
@@ -600,41 +587,35 @@ impl Terminal
 
   def osc133 inout self params:String -> ()
     mut it = params.split ";"
-    _m32 = it.next
-    if (_m32.is_some) and ((_m32.unwrap) == "A")
+    scrutinee = it.next
+    if (scrutinee.is_some) and ((scrutinee.unwrap) == "A")
       mut (x, y) = (self.term.cursor_x ?? 0, trunc_u32 (self.term.cursor_y ?? 0))
-      _le34 = TrackedGridRef.track self.term (Point.Active (PointCoordinate { x: x, y: y }))
-      if _le34.is_err
+      let Ok(mut at) = TrackedGridRef.track self.term (Point.Active (PointCoordinate { x: x, y: y })) else
         return ()
-      mut at = (_le34.unwrap)
       mut row = (at.point PointSpace.Screen).ok.flatten.map (fn (p) = trunc_i64 p.y)
-      _ifl35 = (row, self.mark_refs.last)
-      if ((_ifl35.0.is_some) and (_ifl35.1.is_some))
-        mut row = (_ifl35.0.unwrap)
-        mut last = (_ifl35.1.unwrap)
+      if let (Some(mut row), Some(mut last)) = (row, self.mark_refs.last)
         if ((last.at.point PointSpace.Screen).ok.flatten.map (fn (p) = trunc_i64 p.y)) == (Some row)
           self.mark_refs.pop_opt
       self.mark_refs.push (MarkRef { at: at, exit: None, finished: false })
-    elif (_m32.is_some) and ((_m32.unwrap) == "D")
+    elif (scrutinee.is_some) and ((scrutinee.unwrap) == "D")
       mut mi = self.mark_refs.length - 1
       while mi >= 0
         mut mk = self.mark_refs[mi]
         if not mk.finished
           mk.finished = true
-          _call38 = it.next.and_then fn (c)
-            _prs37 = c.trim.parse[i64]
-            if _prs37.is_some then Some (trunc_i32 _prs37.unwrap) else None
-          mk.exit = _call38
+          call_res = it.next.and_then fn (c)
+            parsed = c.trim.parse[i64]
+            if parsed.is_some then Some (trunc_i32 parsed.unwrap) else None
+          mk.exit = call_res
           self.mark_refs[mi] = mk
           break
         mi -= 1
 
   ## The shell's command marks still in the scrollback, oldest first.
   pub def marks self -> Array[Mark]
-    _call39 = self.mark_refs.filter_map fn (m:MarkRef)
+    self.mark_refs.filter_map fn (m:MarkRef)
       mut row = trunc_i64 ((m.at.point PointSpace.Screen).ok.flatten?).y
       Some (Mark { row: row, exit: m.exit, finished: m.finished })
-    _call39
 
   ## Whether a row (0 the oldest) is a prompt's, as the shell marked it.
   pub def is_prompt_row self row:i64 -> bool
@@ -643,10 +624,8 @@ impl Terminal
   ## Every row of the scrollback and screen as text (one line a row).
   pub def all_text self -> Array[String]
     mut opts = ((FormatterOptions.new.with_format Format.Plain).with_trim false).with_unwrap false
-    _le40 = Formatter.new self.term opts
-    if _le40.is_err
+    let Ok(mut f) = Formatter.new self.term opts else
       return []
-    mut f = (_le40.unwrap)
     mut text = ((f.format_alloc None).map (fn (b) = _bytes_to_str b)) ?? ""
     (text.split "\n").map (fn (l) = _ben_trim_end_matches l "\r")
 
@@ -655,16 +634,14 @@ impl Terminal
   ## rows at the end dropped.
   pub def history self max:i64 -> String
     mut opts = ((FormatterOptions.new.with_format Format.Vt).with_trim true).with_unwrap false
-    _le41 = Formatter.new self.term opts
-    if _le41.is_err
+    let Ok(mut f) = Formatter.new self.term opts else
       return ""
-    mut f = (_le41.unwrap)
     mut text = ((f.format_alloc None).map (fn (b) = _bytes_to_str b)) ?? ""
     mut rows: Array[String] = text.split "\n"
     while rows.last.is_some_and (fn (r:String) = (strip_vt r).trim.is_empty)
       rows.pop_opt
-    _ss42 = rows.length
-    mut r_from = if (_ss42 > max) == true then (_ss42 - max) else 0
+    lhs_val = rows.length
+    mut r_from = if (lhs_val > max) == true then (lhs_val - max) else 0
     rows[r_from:].join "\n"
 
   ## Earlier output shown again (a restart's), before the program's own.
@@ -685,21 +662,17 @@ impl Terminal
     self.found_matches.clear
     self.found_cur = None
     self.changed = true
-    _le43 = re
-    if _le43.is_none
+    let Some(mut re) = re else
       return 0
-    mut re = (_le43.unwrap)
-    for _for44 in self.all_text.enumerate
-      mut row = _for44.0
-      mut line = _for44.1
+    for (mut row, mut line) in self.all_text.enumerate
       for m in (re.find_iter line).filter (fn (m) = not m.is_empty)
-        _ca45 = do
+        arg_val = do
           mut b: i64 = m.start
           trunc_u16 (turbine_text.unicode.str_width line[:b])
-        _ca46 = do
+        arg_val_2 = do
           mut b: i64 = m.r_end
           trunc_u16 (turbine_text.unicode.str_width line[:b])
-        self.found_matches.push (Found { row: row, x0: _ca45, x1: _ca46 })
+        self.found_matches.push (Found { row: row, x0: arg_val, x1: arg_val_2 })
         if self.found_matches.length >= 5000
           break
     if not self.found_matches.is_empty
@@ -712,27 +685,11 @@ impl Terminal
     mut n = self.found_matches.length
     if n == 0
       return ()
-    _mv50 = do
-      _ms47 = self.found_cur
-      mut _mf48 = false
-      mut _mres49: Option[i64] = None
-      if not _mf48
-        if (_ms47.is_some)
-          mut i = (_ms47.unwrap)
-          if (forward)
-            _mf48 = true
-            _mres49 = Some ((i + 1) % n)
-      if not _mf48
-        if (_ms47.is_some)
-          mut i = (_ms47.unwrap)
-          _mf48 = true
-          _mres49 = Some (((i + n) - 1) % n)
-      if not _mf48
-        if (_ms47.is_none)
-          _mf48 = true
-          _mres49 = Some (0)
-      _mres49.unwrap
-    self.found_cur = Some _mv50
+    match_val = match self.found_cur
+      Some(mut i) if forward -> (i + 1) % n
+      Some(mut i) -> ((i + n) - 1) % n
+      None -> 0
+    self.found_cur = Some match_val
     self.show_found
 
   ## The find's matches and which is current (0-based), for a counter.
@@ -740,66 +697,45 @@ impl Terminal
     (self.found_matches.length, self.found_cur)
 
   def show_found inout self -> ()
-    _le51 = self.found_cur.and_then (fn (i) = self.found_matches.get i)
-    if _le51.is_none
+    let Some(mut f) = self.found_cur.and_then (fn (i) = self.found_matches.get i) else
       return ()
-    mut f = (_le51.unwrap)
     self.reveal_row f.row
 
   ## Scroll so `row` (0 the oldest) shows, a little below the top.
   pub def reveal_row inout self row:i64 -> ()
-    _le52 = self.scrollbar
-    if _le52.is_none
+    let Some((mut total, mut offset, mut len)) = self.scrollbar else
       return ()
-    mut total = ((_le52.unwrap)).0
-    mut offset = ((_le52.unwrap)).1
-    mut len = ((_le52.unwrap)).2
     if (row >= offset) and (row < (offset + len))
       self.changed = true
       return ()
-    _ss53 = len / 3
-    _mn54 = if (row > _ss53) == true then (row - _ss53) else 0
-    _mn55 = if (total > len) == true then (total - len) else 0
-    mut top = if (_mn54 < _mn55) == true then _mn54 else _mn55
+    lhs_val = len / 3
+    min_val = if (row > lhs_val) == true then (row - lhs_val) else 0
+    min_val_2 = if (total > len) == true then (total - len) else 0
+    mut top = if (min_val < min_val_2) == true then min_val else min_val_2
     self.scroll_to_row top
 
   ## The previous (or next) command's prompt shown at the top. True when
   ## there was one.
   pub def goto_mark inout self forward:bool -> bool
-    _le56 = self.scrollbar
-    if _le56.is_none
+    extracted = self.scrollbar
+    if extracted.is_none
       return false
-    mut offset = ((_le56.unwrap)).1
+    mut offset = ((extracted.unwrap)).1
     mut rows: Array[i64] = self.marks.map (fn (m) = m.row)
-    _ifv57 = do
+    mut to = do
       if (forward and true)
         rows.find (fn (r) = r > offset)
       else
         rows.rev.find (fn (r) = r < offset)
-    mut to = _ifv57
-    _mv61 = do
-      _ms58 = to
-      mut _mf59 = false
-      mut _mres60: Option[bool] = None
-      if not _mf59
-        if (_ms58.is_some)
-          mut r = (_ms58.unwrap)
-          _mf59 = true
-          self.scroll_to_row r
-          _mres60 = Some (true)
-      if not _mf59
-        if (_ms58.is_none)
-          if (forward)
-            _mf59 = true
-            self.term.scroll_viewport ScrollViewport.Bottom
-            self.changed = true
-            _mres60 = Some (false)
-      if not _mf59
-        if (_ms58.is_none)
-          _mf59 = true
-          _mres60 = Some (false)
-      _mres60.unwrap
-    _mv61
+    match to
+      Some(mut r) ->
+        self.scroll_to_row r
+        true
+      None if forward ->
+        self.term.scroll_viewport ScrollViewport.Bottom
+        self.changed = true
+        false
+      None -> false
 
   def flush_outbox inout self -> ()
     mut out = self.outbox
@@ -816,10 +752,10 @@ impl Terminal
     self.exit
 
   pub def resize inout self cols:u16 rows:u16 -> ()
-    _mx62 = 2
-    mut cols = if (cols > _mx62) == true then cols else _mx62
-    _mx63 = 1
-    mut rows = if (rows > _mx63) == true then rows else _mx63
+    max_val = 2
+    mut cols = if (cols > max_val) == true then cols else max_val
+    max_val_2 = 1
+    mut rows = if (rows > max_val_2) == true then rows else max_val_2
     if (cols, rows) == (self.cols, self.rows)
       return ()
     self.cols = cols
@@ -843,9 +779,7 @@ impl Terminal
 
   ## Select everything (screen and scrollback).
   pub def select_all inout self -> ()
-    _ifl64 = self.term.select_all
-    if ((_ifl64.is_ok) and ((_ifl64.unwrap).is_some))
-      mut sel = ((_ifl64.unwrap).unwrap)
+    if let Ok(Some(mut sel)) = self.term.select_all
       self.term.set_selection (Some sel)
       self.selected = format_selection self.term sel
       self.changed = true
@@ -861,99 +795,59 @@ impl Terminal
     mut cx = trunc_u16 (if (col < 0) == true then 0 else (if (col > (cols - 1)) == true then (cols - 1) else col))
     mut cy = trunc_u32 (if (row < 0) == true then 0 else (if (row > (rows - 1)) == true then (rows - 1) else row))
     mut (x, y) = ((((trunc_i64 cx) as f32) * ((trunc_i64 CW) as f32)) + (((trunc_i64 CW) as f32) / 2.0), (((trunc_i64 cy) as f32) * ((trunc_i64 CH) as f32)) + (((trunc_i64 CH) as f32) / 2.0))
-    mut _mf65 = false
-    if not _mf65
-      match act
-        MouseAct.Press(b) ->
-          if ((b >= 1) and (b < 4))
-            _mf65 = true
-            self.buttons = (self.buttons | (1 << b))
-        _ -> ()
-    if not _mf65
-      match act
-        MouseAct.Release(b) ->
-          if ((b >= 1) and (b < 4))
-            _mf65 = true
-            self.buttons = (self.buttons & ~(1 << b))
-        _ -> ()
-    if not _mf65
-      _mf65 = true
-      ()
+    match act
+      MouseAct.Press(b) if b >= 1 and b < 4 -> self.buttons = (self.buttons | (1 << b))
+      MouseAct.Release(b) if b >= 1 and b < 4 -> self.buttons = (self.buttons & ~(1 << b))
+      _ -> ()
     mut report = (self.wants_mouse and (not (mods.contains ghostty_vt.Mods.SHIFT))) and (not self.selecting)
-    _ifl66 = act
-    mut _ifm67 = false
-    if not _ifm67
-      match _ifl66
-        MouseAct.Wheel(up) ->
-          _ifm67 = true
-          if not report
-            _ms68 = self.term.active_screen
-            if (_ms68.is_ok) and ((_ms68.unwrap) == Screen.Alternate)
-              mut app = (self.term.mode Mode.DECCKM) ?? false
-              _mv72 = do
-                _ms69 = (up, app)
-                mut _mf70 = false
-                mut _mres71: Option[Array[u8]] = None
-                if not _mf70
-                  if ((_ms69.0 == true) and (_ms69.1 == false))
-                    _mf70 = true
-                    _mres71 = Some ([27, 91, 65])
-                if not _mf70
-                  if ((_ms69.0 == false) and (_ms69.1 == false))
-                    _mf70 = true
-                    _mres71 = Some ([27, 91, 66])
-                if not _mf70
-                  if ((_ms69.0 == true) and (_ms69.1 == true))
-                    _mf70 = true
-                    _mres71 = Some ([27, 79, 65])
-                if not _mf70
-                  if ((_ms69.0 == false) and (_ms69.1 == true))
-                    _mf70 = true
-                    _mres71 = Some ([27, 79, 66])
-                _mres71.unwrap
-              mut seq: Array[u8] = _mv72
-              self.write (seq + seq + seq)
-            else
-              self.scroll (if (up) == true then -3 else 3)
-            return MouseOutcome.Scrolled
-        _ -> ()
+    if let MouseAct.Wheel(up) = act
+      if not report
+        scrutinee = self.term.active_screen
+        if (scrutinee.is_ok) and ((scrutinee.unwrap) == Screen.Alternate)
+          mut app = (self.term.mode Mode.DECCKM) ?? false
+          mut seq: Array[u8] = match (up, app)
+            (true, false) -> [27, 91, 65]
+            (false, false) -> [27, 91, 66]
+            (true, true) -> [27, 79, 65]
+            (false, true) -> [27, 79, 66]
+            _ -> panic "non-exhaustive match"
+          self.write (seq + seq + seq)
+        else
+          self.scroll (if (up) == true then -3 else 3)
+        return MouseOutcome.Scrolled
     if (report and true)
       (((self.mouse_enc.set_options_from_terminal self.term).set_size (ghostty_vt.MouseEncoderSize { screen_width: (trunc_u32 self.cols) * CW, screen_height: (trunc_u32 self.rows) * CH, cell_width: CW, cell_height: CH, padding_top: 0, padding_bottom: 0, padding_left: 0, padding_right: 0 })).set_any_button_pressed (self.buttons != 0)).set_track_last_cell true
-      _tmp73 = fn (b:u8)
+      helper = fn (b:u8)
         match b
           1 -> Some ghostty_vt.MouseButton.Left
           2 -> Some ghostty_vt.MouseButton.Right
           3 -> Some ghostty_vt.MouseButton.Middle
           _ -> None
-      mut btn = _tmp73
+      mut btn = helper
       mut held = ([1, 2, 3].find (fn (b) = (self.buttons & (1 << b)) != 0)).and_then btn
-      _mv76 = do
-        match act
-          MouseAct.Press(b) ->
-            mut b = b
-            _ca74 = do
-              mut b: u8 = b
-              match b
-                1 -> Some ghostty_vt.MouseButton.Left
-                2 -> Some ghostty_vt.MouseButton.Right
-                3 -> Some ghostty_vt.MouseButton.Middle
-                _ -> None
-            ([ghostty_vt.MouseAction.Press], _ca74)
-          MouseAct.Release(b) ->
-            mut b = b
-            _ca75 = do
-              mut b: u8 = b
-              match b
-                1 -> Some ghostty_vt.MouseButton.Left
-                2 -> Some ghostty_vt.MouseButton.Right
-                3 -> Some ghostty_vt.MouseButton.Middle
-                _ -> None
-            ([ghostty_vt.MouseAction.Release], _ca75)
-          MouseAct.Motion -> ([ghostty_vt.MouseAction.Motion], held)
-          MouseAct.Wheel(up) ->
-            mut up = up
-            ([ghostty_vt.MouseAction.Press, ghostty_vt.MouseAction.Release], Some (if (up) == true then ghostty_vt.MouseButton.Four else ghostty_vt.MouseButton.Five))
-      mut (actions, button) = _mv76
+      match_val = match act
+        MouseAct.Press(mut b) ->
+          arg_val = do
+            mut b: u8 = b
+            match b
+              1 -> Some ghostty_vt.MouseButton.Left
+              2 -> Some ghostty_vt.MouseButton.Right
+              3 -> Some ghostty_vt.MouseButton.Middle
+              _ -> None
+          ([ghostty_vt.MouseAction.Press], arg_val)
+        MouseAct.Release(mut b) ->
+          arg_val_2 = do
+            mut b: u8 = b
+            match b
+              1 -> Some ghostty_vt.MouseButton.Left
+              2 -> Some ghostty_vt.MouseButton.Right
+              3 -> Some ghostty_vt.MouseButton.Middle
+              _ -> None
+          ([ghostty_vt.MouseAction.Release], arg_val_2)
+        MouseAct.Motion -> ([ghostty_vt.MouseAction.Motion], held)
+        MouseAct.Wheel(mut up) ->
+          ([ghostty_vt.MouseAction.Press, ghostty_vt.MouseAction.Release], Some (if (up) == true then ghostty_vt.MouseButton.Four else ghostty_vt.MouseButton.Five))
+      mut (actions, button) = match_val
       (self.mouse_ev.set_mods mods).set_position (ghostty_vt.MousePosition { x: x, y: y })
       mut out = []
       for a in actions
@@ -970,83 +864,56 @@ impl Terminal
     if act == (MouseAct.Press 3)
       return MouseOutcome.PasteRequest
     mut point = Point.Viewport (PointCoordinate { x: cx, y: cy })
-    _mv86 = do
-      _ms77 = act
-      mut _mf78 = false
-      mut _mres79: Option[MouseOutcome] = None
-      if not _mf78
-        match _ms77
-          MouseAct.Press(_vp80) ->
-            if (_vp80 == 1)
-              _mf78 = true
-              _le81 = self.term.grid_ref point
-              if _le81.is_err
-                return MouseOutcome.Ignored
-              mut grid = (_le81.unwrap)
-              mut elapsed = (os_monotonic_ms ()) - self.t0
-              mut sel: Result[Option[Selection], String] = Err "press failed"
-              if let Ok(p0) = self.press.set_repeat_distance ((trunc_i64 CW) as f64)
-                mut p1 = p0
-                if let Ok(p2) = p1.set_time elapsed
-                  mut p3 = p2
-                  if let Ok(p4) = p3.set_position (x as f64) (y as f64)
-                    mut p5 = p4
-                    sel = p5.apply self.gesture self.term grid
-                    self.press = p5
-              self.selecting = true
-              self.press_at = (cx, cy)
-              if let Ok(_ifb82) = sel
-                mut sel = _ifb82
-                self.term.set_selection sel
-                self.selected = (sel.map (fn (s) = format_selection self.term s)) ?? ""
-              self.changed = true
-              _mres79 = Some (MouseOutcome.Selection)
-          _ -> ()
-      if not _mf78
-        if (_ms77 == MouseAct.Motion)
-          if (self.selecting)
-            _mf78 = true
-            if row < 0
-              self.term.scroll_viewport (ScrollViewport.Delta -1)
-            elif row >= rows
-              self.term.scroll_viewport (ScrollViewport.Delta 1)
-            _le83 = self.term.grid_ref point
-            if _le83.is_err
-              return MouseOutcome.Ignored
-            mut grid = (_le83.unwrap)
-            mut forward = (cy, cx) >= (self.press_at.1, self.press_at.0)
-            mut x = if (forward) == true then ((trunc_i64 ((((trunc_u32 cx) * CW) + CW) - 1)) as f32) else ((trunc_i64 ((trunc_u32 cx) * CW)) as f32)
-            mut rect = mods.contains ghostty_vt.Mods.ALT
-            mut geometry = Geometry { columns: trunc_u32 cols, cell_width: CW, padding_left: 0, screen_height: (trunc_u32 rows) * CH }
-            mut sel: Result[Option[Selection], String] = Err "drag failed"
-            if let Ok(d0) = self.drag.set_rectangle rect
-              mut d1 = d0
-              if let Ok(d2) = d1.set_position (x as f64) (y as f64)
-                mut d3 = d2
-                sel = d3.apply self.gesture self.term grid geometry
-                self.drag = d3
-            if let Ok(_ifb84) = sel
-              mut sel = _ifb84
-              self.term.set_selection sel
-              self.selected = (sel.map (fn (s) = format_selection self.term s)) ?? ""
-            self.changed = true
-            _mres79 = Some (MouseOutcome.Selection)
-      if not _mf78
-        match _ms77
-          MouseAct.Release(_vp85) ->
-            if (_vp85 == 1)
-              if (self.selecting)
-                _mf78 = true
-                mut grid = (self.term.grid_ref point).ok
-                self.release.apply self.gesture self.term grid
-                self.selecting = false
-                _mres79 = Some (MouseOutcome.Selection)
-          _ -> ()
-      if not _mf78
-        _mf78 = true
-        _mres79 = Some (MouseOutcome.Ignored)
-      _mres79.unwrap
-    _mv86
+    match act
+      MouseAct.Press(1) ->
+        let Ok(mut grid) = self.term.grid_ref point else
+          return MouseOutcome.Ignored
+        mut elapsed = (os_monotonic_ms ()) - self.t0
+        mut sel: Result[Option[Selection], String] = Err "press failed"
+        if let Ok(p0) = self.press.set_repeat_distance ((trunc_i64 CW) as f64)
+          mut p1 = p0
+          if let Ok(p2) = p1.set_time elapsed
+            mut p3 = p2
+            if let Ok(p4) = p3.set_position (x as f64) (y as f64)
+              mut p5 = p4
+              sel = p5.apply self.gesture self.term grid
+              self.press = p5
+        self.selecting = true
+        self.press_at = (cx, cy)
+        if let Ok(mut sel) = sel
+          self.term.set_selection sel
+          self.selected = (sel.map (fn (s) = format_selection self.term s)) ?? ""
+        self.changed = true
+        MouseOutcome.Selection
+      MouseAct.Motion if self.selecting ->
+        if row < 0
+          self.term.scroll_viewport (ScrollViewport.Delta -1)
+        elif row >= rows
+          self.term.scroll_viewport (ScrollViewport.Delta 1)
+        let Ok(mut grid) = self.term.grid_ref point else
+          return MouseOutcome.Ignored
+        mut forward = (cy, cx) >= (self.press_at.1, self.press_at.0)
+        mut x = if (forward) == true then ((trunc_i64 ((((trunc_u32 cx) * CW) + CW) - 1)) as f32) else ((trunc_i64 ((trunc_u32 cx) * CW)) as f32)
+        mut rect = mods.contains ghostty_vt.Mods.ALT
+        mut geometry = Geometry { columns: trunc_u32 cols, cell_width: CW, padding_left: 0, screen_height: (trunc_u32 rows) * CH }
+        mut sel: Result[Option[Selection], String] = Err "drag failed"
+        if let Ok(d0) = self.drag.set_rectangle rect
+          mut d1 = d0
+          if let Ok(d2) = d1.set_position (x as f64) (y as f64)
+            mut d3 = d2
+            sel = d3.apply self.gesture self.term grid geometry
+            self.drag = d3
+        if let Ok(mut sel) = sel
+          self.term.set_selection sel
+          self.selected = (sel.map (fn (s) = format_selection self.term s)) ?? ""
+        self.changed = true
+        MouseOutcome.Selection
+      MouseAct.Release(1) if self.selecting ->
+        mut grid = (self.term.grid_ref point).ok
+        self.release.apply self.gesture self.term grid
+        self.selecting = false
+        MouseOutcome.Selection
+      _ -> MouseOutcome.Ignored
 
   ## Encode a key the way the program asked (legacy, xterm modifyOtherKeys
   ## or the kitty keyboard protocol) and send it.
@@ -1060,14 +927,12 @@ impl Terminal
     if k.text.is_some and (k.mods.contains ghostty_vt.Mods.SHIFT)
       consumed = (consumed | ghostty_vt.Mods.SHIFT)
     ((((self.key_ev.set_action action).set_key k.key).set_mods k.mods).set_consumed_mods consumed).set_utf8 k.text
-    if let Some(_ifb87) = k.unshifted
-      mut u = _ifb87
+    if let Some(mut u) = k.unshifted
       self.key_ev.set_unshifted_codepoint (_first_cp u)
     mut out: Array[u8] = []
     ((self.key_enc.set_options_from_terminal self.term).set_alt_esc_prefix true).encode_to_vec self.key_ev out
     if out.is_empty and (action != ghostty_vt.KeyAction.Release)
-      if let Some(_ifb88) = k.text
-        mut t = _ifb88
+      if let Some(mut t) = k.text
         for tb in _str_to_bytes t
           out.push tb
     if (not out.is_empty) and (action == ghostty_vt.KeyAction.Release)
@@ -1117,46 +982,24 @@ impl Terminal
   ## cursor (x, y, shape) when it's shown.
   pub def render inout self f_in:fn (u16, u16, String, u16, CellStyle) -> () -> Option[(u16, u16, CursorShape)]
     mut f = f_in
-    _le89 = self.rs.update self.term
-    if _le89.is_err
+    let Ok(mut snap) = self.rs.update self.term else
       return None
-    mut snap = (_le89.unwrap)
     mut cursor = snap.cursor_viewport.ok.flatten
     mut visible = snap.cursor_visible ?? false
-    _mv93 = do
-      _ms90 = snap.cursor_visual_style
-      mut _mf91 = false
-      mut _mres92 = None
-      if not _mf91
-        if ((_ms90.is_ok) and ((_ms90.unwrap) == CursorVisualStyle.Bar))
-          _mf91 = true
-          _mres92 = Some (CursorShape.Bar)
-      if not _mf91
-        if ((_ms90.is_ok) and ((_ms90.unwrap) == CursorVisualStyle.Underline))
-          _mf91 = true
-          _mres92 = Some (CursorShape.Underline)
-      if not _mf91
-        if ((_ms90.is_ok) and ((_ms90.unwrap) == CursorVisualStyle.BlockHollow))
-          _mf91 = true
-          _mres92 = Some (CursorShape.Hollow)
-      if not _mf91
-        _mf91 = true
-        _mres92 = Some (CursorShape.Block)
-      _mres92.unwrap
-    mut shape = _mv93
-    _le94 = self.rows_it.update snap
-    if _le94.is_err
+    mut shape = match snap.cursor_visual_style
+      Ok(CursorVisualStyle.Bar) -> CursorShape.Bar
+      Ok(CursorVisualStyle.Underline) -> CursorShape.Underline
+      Ok(CursorVisualStyle.BlockHollow) -> CursorShape.Hollow
+      _ -> CursorShape.Block
+    let Ok(mut rows) = self.rows_it.update snap else
       return None
-    mut rows = (_le94.unwrap)
     mut top = (self.term.scrollbar.map (fn (b) = trunc_i64 b.offset)) ?? 0
     mut found = self.found_matches
     mut cur = self.found_cur.and_then (fn (i) = found.get i)
     mut y: u16 = 0
     mut text = ""
     while let Some(row) = rows.next
-      _ifl95 = self.cells_it.update row
-      if (_ifl95.is_ok)
-        mut cells = (_ifl95.unwrap)
+      if let Ok(mut cells) = self.cells_it.update row
         mut x: u16 = 0
         while let Some(cell) = cells.next
           mut wide = (cell.raw_cell.ok.and_then (fn (c) = c.wide.ok)) ?? CellWide.Narrow
@@ -1171,23 +1014,22 @@ impl Terminal
             text += " "
           mut row = top + (trunc_i64 y)
           mut hit = fn (f:Found) = ((f.row == row) and (x >= f.x0)) and (x < f.x1)
-          _ifv96 = do
+          branch_val = do
             if cur.is_some_and hit
               2
             elif (not found.is_empty) and (found.any hit)
               1
             else
               0
-          mut st = CellStyle { fg: cell.fg_color.ok.flatten.map rgb, bg: cell.bg_color.ok.flatten.map rgb, bold: false, italic: false, underline: false, inverse: false, faint: false, selected: cell.is_selected ?? false, found: _ifv96 }
+          mut st = CellStyle { fg: cell.fg_color.ok.flatten.map rgb, bg: cell.bg_color.ok.flatten.map rgb, bold: false, italic: false, underline: false, inverse: false, faint: false, selected: cell.is_selected ?? false, found: branch_val }
           if cell.has_styling ?? false
-            if let Ok(_ifb97) = cell.style
-              mut s = _ifb97
+            if let Ok(mut s) = cell.style
               st.bold = s.bold
               st.italic = s.italic
               st.faint = s.faint
               st.inverse = s.inverse
-              _ms98 = s.underline
-              st.underline = not (_ms98 == Underline.None)
+              scrutinee = s.underline
+              st.underline = not (scrutinee == Underline.None)
               if s.invisible
                 text = ""
                 text += " "
@@ -1229,10 +1071,8 @@ def find hay:Array[u8] needle:Array[u8] -> Option[i64]
 
 def format_selection term:VtTerminal sel:Selection -> String
   mut opts = (((FormatterOptions.new.with_format Format.Plain).with_selection sel).with_trim true).with_unwrap true
-  _le101 = Formatter.new term opts
-  if _le101.is_err
+  let Ok(mut f) = Formatter.new term opts else
     return ""
-  mut f = (_le101.unwrap)
   mut s = ((f.format_alloc None).map (fn (b) = _bytes_to_str b)) ?? ""
   mut i: i64 = s.length
   while i > 0

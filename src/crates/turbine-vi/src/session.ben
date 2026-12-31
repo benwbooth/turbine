@@ -77,8 +77,8 @@ impl Session
           self.t.set s
       self.version = Some version
     if self.t.anchor.is_none and self.vi.visual.is_none
-      _mn0 = self.t.text.length
-      self.t.cursor = self.t.clamp_pos (if (cursor < _mn0) == true then cursor else _mn0)
+      min_val = self.t.text.length
+      self.t.cursor = self.t.clamp_pos (if (cursor < min_val) == true then cursor else min_val)
 
   ## The host applied vim's text: remember which version that is.
   pub def synced inout self version:u64 -> ()
@@ -90,9 +90,8 @@ impl Session
     if not self.vi.pending.is_empty
       s += " "
       s += self.vi.pending
-    _ifl1 = self.recording
-    if (_ifl1.is_some)
-      mut r = ((_ifl1.unwrap)).0
+    if let Some(entry) = self.recording
+      mut r = entry.0
       s += " recording @$r"
     s
 
@@ -114,76 +113,47 @@ impl Session
       mut line = "${self.cmd.kind}${self.cmd.text}"
       mut col = 1 + (_ben_utf8_chars self.cmd.text[:self.cmd.cursor]).length
       return Some (line, Some col, false)
-    self.cmd.message.map (fn (_cp0) = (_cp0.0, None, _cp0.1))
+    self.cmd.message.map (fn ((a, b)) = (a, None, b))
 
   pub def key inout self k:KeyEvent -> Out
     if k.kind == KeyEventKind.Release
       return Out.NotMine
     mut ctrl = k.modifiers.contains KeyModifiers.CONTROL
     mut alt = k.modifiers.contains KeyModifiers.ALT
-    if let Some(_ifb2) = self.awaiting.take
-      mut a = _ifb2
+    if let Some(mut a) = self.awaiting.take
       return self.finish_awaiting a k
     mut idle = (self.vi.normal and self.vi.visual.is_none) and (not self.cmd.is_open)
-    _call4 = (_ben_utf8_chars self.vi.pending).all fn (c:String)
-      _asc3 = c
-      ((if (_asc3.is_empty) == true then -1 else (str_byte_at _asc3 0)) >= 48) and ((if (_asc3.is_empty) == true then -1 else (str_byte_at _asc3 0)) <= 57)
-    mut count_only = _call4
+    mut count_only = (_ben_utf8_chars self.vi.pending).all fn (c:String)
+      ch = c
+      ((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) >= 48) and ((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) <= 57)
     if (idle and (not alt)) and count_only
-      _m5 = k.code
-      mut _mf6 = false
-      if not _mf6
-        match _m5
-          KeyCode.Char(_vp7) ->
-            if (_vp7 == "q")
-              if ((not ctrl) and self.vi.pending.is_empty)
-                _mf6 = true
-                _ifl8 = self.recording.take
-                if (_ifl8.is_some)
-                  mut r = ((_ifl8.unwrap)).0
-                  mut keys = ((_ifl8.unwrap)).1
-                  self.store_macro r keys
-                else
-                  self.awaiting = Some "q"
-                return Out.Handled
-          _ -> ()
-      if not _mf6
-        match _m5
-          KeyCode.Char(_vp9) ->
-            if (_vp9 == "@")
-              if (not ctrl)
-                _mf6 = true
-                _prs10 = self.vi.pending.parse[i64]
-                _mx11 = (if (_prs10.is_some) == true then Ok (_prs10.unwrap) else Err "parse error") ?? 1
-                _mx12 = 1
-                self.macro_count = if (_mx11 > _mx12) == true then _mx11 else _mx12
-                self.vi.clear_pending
-                self.awaiting = Some "@"
-                return Out.Handled
-          _ -> ()
-      if not _mf6
-        match _m5
-          KeyCode.Char(_vp13) ->
-            if (_vp13 == "w")
-              if (ctrl and self.vi.pending.is_empty)
-                _mf6 = true
-                self.awaiting = Some "w"
-                return Out.Handled
-          _ -> ()
-      if not _mf6
-        _mf6 = true
-        ()
-    _ifl14 = self.recording
-    if (_ifl14.is_some)
-      mut rec_name = ((_ifl14.unwrap)).0
-      mut keys = ((_ifl14.unwrap)).1
+      match k.code
+        KeyCode.Char("q") if not ctrl and self.vi.pending.is_empty ->
+          if let Some((mut r, mut keys)) = self.recording.take
+            self.store_macro r keys
+          else
+            self.awaiting = Some "q"
+          return Out.Handled
+        KeyCode.Char("@") if not ctrl ->
+          parsed = self.vi.pending.parse[i64]
+          max_val = (if (parsed.is_some) == true then Ok (parsed.unwrap) else Err "parse error") ?? 1
+          max_val_2 = 1
+          self.macro_count = if (max_val > max_val_2) == true then max_val else max_val_2
+          self.vi.clear_pending
+          self.awaiting = Some "@"
+          return Out.Handled
+        KeyCode.Char("w") if ctrl and self.vi.pending.is_empty ->
+          self.awaiting = Some "w"
+          return Out.Handled
+        _ -> ()
+    if let Some((mut rec_name, mut keys)) = self.recording
       keys.push k
       self.recording = Some (rec_name, keys)
     self.key_inner k
 
   def store_macro inout self r:String keys:Array[KeyEvent] -> ()
-    _asc15 = r
-    if ((if (_asc15.is_empty) == true then -1 else (str_byte_at _asc15 0)) >= 65) and ((if (_asc15.is_empty) == true then -1 else (str_byte_at _asc15 0)) <= 90)
+    ch = r
+    if ((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) >= 65) and ((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) <= 90)
       mut k = r.to_lower
       mut existing = (self.macros.get k) ?? []
       for _ke in keys
@@ -193,154 +163,84 @@ impl Session
       self.macros.insert r keys
 
   def finish_awaiting inout self a:String k:KeyEvent -> Out
-    _le16 = k.code
-    mut c_opt = None
-    mut _lem17 = false
-    if not _lem17
-      match _le16
-        KeyCode.Char(c) ->
-          _lem17 = true
-          c_opt = Some c
-        _ -> ()
-    if not _lem17
+    let KeyCode.Char(mut c) = k.code else
       return Out.Handled
-    mut c = c_opt.unwrap
     mut ctrl = k.modifiers.contains KeyModifiers.CONTROL
-    _mv32 = do
-      _ms18 = a
-      mut _mf19 = false
-      mut _mres20: Option[Out] = None
-      if not _mf19
-        if (_ms18 == "q")
-          mut b = if c.is_empty then -1 else str_byte_at c 0
-          if ((((b >= 48) and (b <= 57)) or ((b >= 65) and (b <= 90)) or ((b >= 97) and (b <= 122))) or (c == "\""))
-            _mf19 = true
-            self.recording = Some (c, [])
-            _mres20 = Some (Out.Handled)
-      if not _mf19
-        if (_ms18 == "@")
-          _mf19 = true
-          mut reg = if (c == "@") == true then self.last_macro else (Some c.to_lower)
-          _le21 = reg
-          if _le21.is_none
-            return Out.Handled
-          mut reg = (_le21.unwrap)
-          _ifv24 = do
-            if reg == ":"
-              _m22 = self.ex.history.last
-              match _m22
-                Some(h) ->
-                  mut h_evs: Array[KeyEvent] = [KeyEvent { code: KeyCode.Char ":", modifiers: KeyModifiers.NONE, kind: KeyEventKind.Press }]
-                  for _hc in _ben_utf8_chars h
-                    h_evs.push (KeyEvent { code: KeyCode.Char _hc, modifiers: KeyModifiers.NONE, kind: KeyEventKind.Press })
-                  h_evs.push (KeyEvent { code: KeyCode.Enter, modifiers: KeyModifiers.NONE, kind: KeyEventKind.Press })
-                  h_evs
-                None ->
-                  return Out.Handled
-            else
-              _m23 = self.macros.get reg
-              match _m23
-                Some(m) ->
-                  mut m = m
-                  m
-                None ->
-                  return Out.Handled
-          mut keys: Array[KeyEvent] = _ifv24
-          self.last_macro = Some reg
-          if self.replay_depth > 20
-            return Out.Handled
-          self.replay_depth += 1
-          mut actions = []
-          _mx25 = self.macro_count
-          _mx26 = 1
-          for _ in 0..(if (_mx25 > _mx26) == true then _mx25 else _mx26)
-            for key in keys
-              _m27 = self.key key
-              match _m27
-                Out.Actions(a) ->
-                  for _act in a
-                    actions.push _act
-                Out.Window(_) ->
-                  ()
-                Out.Handled ->
-                  ()
-                Out.NotMine ->
-                  ()
-          self.replay_depth -= 1
-          _mres20 = Some (if (actions.is_empty) == true then Out.Handled else (Out.Actions actions))
-      if not _mf19
-        if (_ms18 == "w")
-          _mf19 = true
-          _mv31 = do
-            _ms28 = (c, ctrl)
-            mut _mf29 = false
-            mut _mres30: Option[String] = None
-            if not _mf29
-              if ((_ms28.0 == "w"))
-                _mf29 = true
-                _mres30 = Some ("next")
-            if not _mf29
-              if ((_ms28.0 == "W"))
-                _mf29 = true
-                _mres30 = Some ("prev")
-            if not _mf29
-              if ((_ms28.0 == "p"))
-                _mf29 = true
-                _mres30 = Some ("prev")
-            if not _mf29
-              if ((_ms28.0 == "s"))
-                _mf29 = true
-                _mres30 = Some ("split")
-            if not _mf29
-              if ((_ms28.0 == "S"))
-                _mf29 = true
-                _mres30 = Some ("split")
-            if not _mf29
-              if ((_ms28.0 == "v"))
-                _mf29 = true
-                _mres30 = Some ("vsplit")
-            if not _mf29
-              if ((_ms28.0 == "q"))
-                _mf29 = true
-                _mres30 = Some ("close")
-            if not _mf29
-              if ((_ms28.0 == "c"))
-                _mf29 = true
-                _mres30 = Some ("close")
-            if not _mf29
-              if ((_ms28.0 == "o"))
-                _mf29 = true
-                _mres30 = Some ("only")
-            if not _mf29
-              if ((_ms28.0 == "n"))
-                _mf29 = true
-                _mres30 = Some ("new")
-            if not _mf29
-              if ((_ms28.0 == "h"))
-                _mf29 = true
-                _mres30 = Some ("left")
-            if not _mf29
-              if ((_ms28.0 == "l"))
-                _mf29 = true
-                _mres30 = Some ("right")
-            if not _mf29
-              if ((_ms28.0 == "k"))
-                _mf29 = true
-                _mres30 = Some ("up")
-            if not _mf29
-              if ((_ms28.0 == "j"))
-                _mf29 = true
-                _mres30 = Some ("down")
-            if not _mf29
-              _mf29 = true
-              return Out.Handled
-            _mres30.unwrap
-          _mres20 = Some (Out.Window _mv31)
-      if not _mf19
-        _mf19 = true
-        _mres20 = Some (Out.Handled)
-      _mres20.unwrap
-    _mv32
+    scrutinee = a
+    mut matched = false
+    mut match_result: Option[Out] = None
+    if not matched
+      if (scrutinee == "q")
+        mut b = if c.is_empty then -1 else str_byte_at c 0
+        if ((((b >= 48) and (b <= 57)) or ((b >= 65) and (b <= 90)) or ((b >= 97) and (b <= 122))) or (c == "\""))
+          matched = true
+          self.recording = Some (c, [])
+          match_result = Some (Out.Handled)
+    if not matched
+      if (scrutinee == "@")
+        matched = true
+        mut reg = if (c == "@") == true then self.last_macro else (Some c.to_lower)
+        let Some(mut reg) = reg else
+          return Out.Handled
+        mut keys: Array[KeyEvent] = do
+          if reg == ":"
+            match self.ex.history.last
+              Some(h) ->
+                mut h_evs: Array[KeyEvent] = [KeyEvent { code: KeyCode.Char ":", modifiers: KeyModifiers.NONE, kind: KeyEventKind.Press }]
+                for _hc in _ben_utf8_chars h
+                  h_evs.push (KeyEvent { code: KeyCode.Char _hc, modifiers: KeyModifiers.NONE, kind: KeyEventKind.Press })
+                h_evs.push (KeyEvent { code: KeyCode.Enter, modifiers: KeyModifiers.NONE, kind: KeyEventKind.Press })
+                h_evs
+              None ->
+                return Out.Handled
+          else
+            match self.macros.get reg
+              Some(mut m) ->
+                m
+              None ->
+                return Out.Handled
+        self.last_macro = Some reg
+        if self.replay_depth > 20
+          return Out.Handled
+        self.replay_depth += 1
+        mut actions = []
+        max_val = self.macro_count
+        max_val_2 = 1
+        for _ in 0..(if (max_val > max_val_2) == true then max_val else max_val_2)
+          for key in keys
+            match self.key key
+              Out.Actions(a) ->
+                for _act in a
+                  actions.push _act
+              Out.Window(_) ->
+                ()
+              Out.Handled ->
+                ()
+              Out.NotMine ->
+                ()
+        self.replay_depth -= 1
+        match_result = Some (if (actions.is_empty) == true then Out.Handled else (Out.Actions actions))
+    if not matched
+      if (scrutinee == "w")
+        matched = true
+        match_val = match (c, ctrl)
+          ("w", _) -> "next"
+          ("W", _) | ("p", _) -> "prev"
+          ("s", _) | ("S", _) -> "split"
+          ("v", _) -> "vsplit"
+          ("q", _) | ("c", _) -> "close"
+          ("o", _) -> "only"
+          ("n", _) -> "new"
+          ("h", _) -> "left"
+          ("l", _) -> "right"
+          ("k", _) -> "up"
+          ("j", _) -> "down"
+          _ -> return Out.Handled
+        match_result = Some (Out.Window match_val)
+    if not matched
+      matched = true
+      match_result = Some (Out.Handled)
+    match_result.unwrap
 
   def key_inner inout self k:KeyEvent -> Out
     mut ind = self.indent
@@ -363,8 +263,7 @@ impl Session
         Out.Handled
       ViOut.HistoryStep(_) ->
         Out.Handled
-      ViOut.Actions(a) ->
-        mut a = a
+      ViOut.Actions(mut a) ->
         Out.Actions a
       ViOut.Submit ->
         Out.Actions [ExAction.Write "" false]
@@ -381,88 +280,39 @@ impl Session
     mut ctrl = m.contains KeyModifiers.CONTROL
     mut alt = m.contains KeyModifiers.ALT
     mut c = self.t.cursor
-    _m33 = k.code
-    mut _mf34 = false
-    if not _mf34
-      match _m33
-        KeyCode.Char(ch) ->
-          if ((not ctrl) and (not alt))
-            _mf34 = true
-            self.t.insert "$ch"
-        _ -> ()
-    if not _mf34
-      if (_m33 == KeyCode.Enter)
-        if (m.contains KeyModifiers.SHIFT)
-          _mf34 = true
-          self.t.insert "\n"
-    if not _mf34
-      if (_m33 == KeyCode.Enter)
-        _mf34 = true
+    match k.code
+      KeyCode.Char(ch) if not ctrl and not alt -> self.t.insert "$ch"
+      KeyCode.Enter if m.contains KeyModifiers.SHIFT -> self.t.insert "\n"
+      KeyCode.Enter ->
         mut indent = "${self.t.indent_at c}"
         self.t.insert "\n$indent"
-    if not _mf34
-      if (_m33 == KeyCode.Tab)
-        _mf34 = true
+      KeyCode.Tab ->
         mut u = self.indent.unit
         self.t.insert u
-    if not _mf34
-      if (_m33 == KeyCode.Backspace)
-        _mf34 = true
+      KeyCode.Backspace ->
         if c > 0
           self.t.replace (self.t.prev c) c ""
-    if not _mf34
-      if (_m33 == KeyCode.Delete)
-        _mf34 = true
+      KeyCode.Delete ->
         if c < self.t.length
           self.t.replace c (self.t.next c) ""
-    if not _mf34
-      match _m33
-        KeyCode.Char(_vp35) ->
-          if (_vp35 == "w")
-            if (ctrl)
-              _mf34 = true
-              mut a = self.t.word_left c
-              self.t.replace a c ""
-        _ -> ()
-    if not _mf34
-      match _m33
-        KeyCode.Char(_vp36) ->
-          if (_vp36 == "u")
-            if (ctrl)
-              _mf34 = true
-              mut a = self.t.line_start c
-              self.t.replace a c ""
-        _ -> ()
-    if not _mf34
-      match _m33
-        KeyCode.Char(_vp37) ->
-          if (_vp37 == "h")
-            if (ctrl)
-              _mf34 = true
-              if c > 0
-                self.t.replace (self.t.prev c) c ""
-        _ -> ()
-    if not _mf34
-      if (_m33 == KeyCode.Left)
-        _mf34 = true
+      KeyCode.Char("w") if ctrl ->
+        mut a = self.t.word_left c
+        self.t.replace a c ""
+      KeyCode.Char("u") if ctrl ->
+        mut a = self.t.line_start c
+        self.t.replace a c ""
+      KeyCode.Char("h") if ctrl ->
+        if c > 0
+          self.t.replace (self.t.prev c) c ""
+      KeyCode.Left ->
         mut p = if (c > (self.t.line_start c)) == true then (self.t.prev c) else c
         self.t.move_to p false
-    if not _mf34
-      if (_m33 == KeyCode.Right)
-        _mf34 = true
+      KeyCode.Right ->
         mut p = if (c < (self.t.line_end c)) == true then (self.t.next c) else c
         self.t.move_to p false
-    if not _mf34
-      if (_m33 == KeyCode.Home)
-        _mf34 = true
-        self.t.move_to (self.t.line_start c) false
-    if not _mf34
-      if (_m33 == KeyCode.End)
-        _mf34 = true
-        self.t.move_to (self.t.line_end c) false
-    if not _mf34
-      if (_m33 == KeyCode.Up)
-        _mf34 = true
+      KeyCode.Home -> self.t.move_to (self.t.line_start c) false
+      KeyCode.End -> self.t.move_to (self.t.line_end c) false
+      KeyCode.Up ->
         mut col = self.t.col_of c
         mut ls = self.t.line_start c
         if ls == 0
@@ -470,9 +320,7 @@ impl Session
         mut target = self.t.line_start (ls - 1)
         mut p = self.t.pos_at_col target col
         self.t.move_to p false
-    if not _mf34
-      if (_m33 == KeyCode.Down)
-        _mf34 = true
+      KeyCode.Down ->
         mut col = self.t.col_of c
         mut le = self.t.line_end c
         if le >= self.t.length
@@ -480,9 +328,7 @@ impl Session
         mut target = le + 1
         mut p = self.t.pos_at_col target col
         self.t.move_to p false
-    if not _mf34
-      _mf34 = true
-      return false
+      _ -> return false
     true
 
 

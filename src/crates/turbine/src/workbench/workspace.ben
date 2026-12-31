@@ -45,15 +45,14 @@ impl Workspace
   pub def name self -> Option[String]
     mut f = self.file?
     mut n = f.file_name?
-    _ss0 = n
-    _sfx1 = ".code-workspace"
-    Some "${(if (_ss0.ends_with _sfx1) == true then Some _ss0[0:(_ss0.length - _sfx1.length)] else None) ?? n}"
+    lhs_val = n
+    suffix_str = ".code-workspace"
+    Some "${(if (lhs_val.ends_with suffix_str) == true then Some lhs_val[0:(lhs_val.length - suffix_str.length)] else None) ?? n}"
 
 
 pub def is_workspace_file p:Path -> bool
-  _pext2 = p.extension
-  _tv3 = (if (_pext2.is_empty) == true then None else Some _pext2).is_some_and (fn (e:String) = e == "code-workspace")
-  _tv3
+  ext = p.extension
+  (if (ext.is_empty) == true then None else Some ext).is_some_and (fn (e:String) = e == "code-workspace")
 
 ## A path with `.` and `..` taken out (without asking the disk).
 def normal p:Path -> Path
@@ -75,16 +74,15 @@ def normal p:Path -> Path
 pub def parse file:Path text:String -> Result[Array[(Path, Option[String])], String]
   mut v: json.Json = ((json.try_parse (turbine_services.dap.strip_jsonc text)).map_err (fn (e) = "not a workspace file: $e"))?
   mut base = (Some (file.parent)) ?? (Path "/")
-  _call7 = v["folders"].as_array.flatten.filter_map fn (f:json.Json)
-    _call6 = f["uri"].as_str.and_then fn (u:String)
-      _sp4 = u
-      _pfx5 = "file://"
-      if (_sp4.starts_with _pfx5) == true then Some _sp4[_pfx5.length:] else None
-    mut p = (f["path"].as_str.or_else (fn () = _call6))?
+  mut folders: Array[(Path, Option[String])] = v["folders"].as_array.flatten.filter_map fn (f:json.Json)
+    call_res = f["uri"].as_str.and_then fn (u:String)
+      text_2 = u
+      prefix_str = "file://"
+      if (text_2.starts_with prefix_str) == true then Some text_2[prefix_str.length:] else None
+    mut p = (f["path"].as_str.or_else (fn () = call_res))?
     mut p = Path p
     mut full = if (p.to_string.starts_with "/") == true then p.to_path_buf else (base.join p)
     Some (normal full, f["name"].as_str)
-  mut folders: Array[(Path, Option[String])] = _call7
   if folders.is_empty
     return Err "it has no folders"
   Ok folders
@@ -101,10 +99,8 @@ def _opt_b j:json.Json -> Option[bool]
 pub def settings_of text:String -> json.Json
   mut v: json.Json = (json.try_parse (turbine_services.dap.strip_jsonc text)) ?? json.null_val
   mut out: Dict[String, json.Json] = Dict {}
-  _le8 = v["settings"].as_object
-  if _le8.is_none
+  let Some(mut s) = v["settings"].as_object else
     return json.from_map out
-  mut s = (_le8.unwrap)
   for k in s.keys
     x = s[k]
     mut mapped_key = ""
@@ -201,38 +197,28 @@ pub def settings_of text:String -> json.Json
 ## it's under it or near it, else whole.
 def relative file:Path p:Path -> String
   mut base = (Some (file.parent)) ?? (Path "/")
-  _sp59 = p
-  _pfx60 = base
-  _ifl61 = if (_sp59.starts_with _pfx60) == true then Some _sp59[_pfx60.length:] else None
-  if (_ifl61.is_some)
-    mut r = (_ifl61.unwrap)
+  text = p
+  prefix_str = base
+  if let Some(mut r) = if (text.starts_with prefix_str) == true then Some text[prefix_str.length:] else None
     mut s = r
     return if (s.is_empty) == true then "." else s
-  for _for62 in ((_ben_path_ancestors base).enumerate.skip 1).take 2
-    mut n = _for62.0
-    mut a = _for62.1
-    _sp63 = p
-    _pfx64 = a
-    _ifl65 = if (_sp63.starts_with _pfx64) == true then Some _sp63[_pfx64.length:] else None
-    if (_ifl65.is_some)
-      mut r = (_ifl65.unwrap)
-      _fmt66 = "../".string.repeat n
-      return "$_fmt66$r"
+  for (mut n, mut a) in ((_ben_path_ancestors base).enumerate.skip 1).take 2
+    text_2 = p
+    prefix_str_2 = a
+    if let Some(mut r) = if (text_2.starts_with prefix_str_2) == true then Some text_2[prefix_str_2.length:] else None
+      formatted = "../".string.repeat n
+      return "$formatted$r"
   "${p.display}"
 
 ## The workspace file's text with these folders (its other keys kept).
 pub def with_folders file:Path old:Option[String] folders:Array[(Path, Option[String])] -> String
-  _opt67 = (old.and_then (fn (t:String) = (json.try_parse (turbine_services.dap.strip_jsonc t)).ok)).filter json.empty_obj
-  mut v: json.Json = _opt67 ?? (Dict { "settings": Dict {} })
-  _call69 = folders.map fn (_cp0)
-    mut p = _cp0.0
-    mut name = _cp0.1
+  mut v: json.Json = ((old.and_then (fn (t:String) = (json.try_parse (turbine_services.dap.strip_jsonc t)).ok)).filter json.empty_obj) ?? (Dict { "settings": Dict {} })
+  call_res = folders.map fn ((mut p, mut name))
     mut f = Dict { "path": relative file p }
-    if let Some(_ifb68) = name
-      mut n = _ifb68
+    if let Some(mut n) = name
       f["name"] = n
     f
-  v["folders"] = json.from_array _call69
+  v["folders"] = json.from_array call_res
   mut s = (Ok (json.stringify v)) ?? ""
   s.push "\n"
   s
@@ -244,46 +230,39 @@ impl Workbench
     tx = _ch_wl
     rx = _ch_wl
     f_c = file.to_path_buf
-    _sp71 = fn ()
-      _call70 = ((turbine_host.app_fs.read_to_string f_c)).and_then fn (t)
+    task = fn ()
+      r = ((turbine_host.app_fs.read_to_string f_c)).and_then fn (t)
         (parse f_c t).map (fn (folders:Array[(Path, Option[String])]) = (folders, settings_of t))
-      r = _call70
       _ = tx.send (f_c, r)
       ()
-    spawn _sp71
+    spawn task
     self.workspace.loading = Some rx
 
   pub def workspace_tick inout self -> ()
-    _call73 = self.workspace.loading.map fn (rx)
-      _trv72 = rx.try_recv
-      if (_trv72.is_some) == true then Ok (_trv72.unwrap) else Err "empty"
-    _ifl74 = _call73
-    if ((_ifl74.is_some) and ((_ifl74.unwrap).is_ok))
-      mut file = (((_ifl74.unwrap).unwrap)).0
-      mut r = (((_ifl74.unwrap).unwrap)).1
+    call_res = self.workspace.loading.map fn (rx)
+      received = rx.try_recv
+      if (received.is_some) == true then Ok (received.unwrap) else Err "empty"
+    if let Some(Ok((mut file, mut r))) = call_res
       self.workspace.loading = None
-      mut _mf75 = false
-      if not _mf75
+      mut matched = false
+      if not matched
         if (r.is_ok)
           mut folders = ((r.unwrap)).0
           mut settings = ((r.unwrap)).1
-          _mf75 = true
+          matched = true
           self.use_workspace file folders settings
-      if not _mf75
+      if not matched
         match r
           Err(e) ->
-            _mf75 = true
+            matched = true
             self.say "Can't open ${file.display}: $e"
           _ -> ()
-    _call77 = self.workspace.writing.map fn (rx)
-      _trv76 = rx.try_recv
-      if (_trv76.is_some) == true then Ok (_trv76.unwrap) else Err "empty"
-    _ifl78 = _call77
-    if ((_ifl78.is_some) and ((_ifl78.unwrap).is_ok))
-      mut r = ((_ifl78.unwrap).unwrap)
+    call_res_2 = self.workspace.writing.map fn (rx)
+      received_2 = rx.try_recv
+      if (received_2.is_some) == true then Ok (received_2.unwrap) else Err "empty"
+    if let Some(Ok(mut r)) = call_res_2
       self.workspace.writing = None
-      if let Err(_ifb79) = r
-        mut e = _ifb79
+      if let Err(mut e) = r
         self.say "Can't write the workspace file: $e"
     mut need_ws = (self.workspace.file.is_some and self.workspace.writing.is_none) and self.workspace.loading.is_none
     mut need_remote_ws = (not turbine_host.app_fs.local) and turbine_host.current.is_connected
@@ -301,14 +280,12 @@ impl Workbench
     mut hidden = self.shell.explorer.show_hidden
     self.shell.explorer = Explorer.new folders[0].0
     self.shell.explorer.show_hidden = hidden
-    for _for80 in folders[1:]
-      mut p = _for80.0
+    for entry in folders[1:]
+      mut p = entry.0
       self.shell.explorer.add_root p
-    _call81 = folders.filter_map fn (_cp0)
-      mut p = _cp0.0
-      mut n = _cp0.1
+    call_res = folders.filter_map fn ((mut p, mut n))
       n.map (fn (n) = (p, n))
-    self.shell.explorer.names = _call81
+    self.shell.explorer.names = call_res
     self.shell.explorer.rebuild_now
     self.shell.explicit_project = true
     self.shell.revealed = None
@@ -316,19 +293,17 @@ impl Workbench
     self.workspace.file = Some file
     self.note_recent file
     mut n = folders.length
-    _fmt82 = self.workspace.name ?? ""
-    _fmt83 = if (n == 1) == true then "" else "s"
-    self.say "Opened the workspace $_fmt82 ($n folder$_fmt83)"
+    formatted = self.workspace.name ?? ""
+    formatted_2 = if (n == 1) == true then "" else "s"
+    self.say "Opened the workspace $formatted ($n folder$formatted_2)"
     self.session.restored = false
     self.restore_session
     self.save_look
 
   ## Write the workspace file (to `to`, else the open one), off the UI thread.
   def write_workspace inout self to:Option[Path] -> ()
-    _le84 = to.or_else (fn () = self.workspace.file)
-    if _le84.is_none
+    let Some(file_c) = to.or_else (fn () = self.workspace.file) else
       return ()
-    file_c = (_le84.unwrap)
     roots = self.shell.explorer.roots
     folders_c: Array[(Path, Option[String])] = roots.map (fn (r) = (r, self.shell.explorer.names.get r))
     self.workspace.written = roots
@@ -336,25 +311,23 @@ impl Workbench
     _ch_ww = make_chan[Result[(), String]] 0
     tx = _ch_ww
     rx = _ch_ww
-    _sp85 = fn ()
+    task = fn ()
       mut old = (turbine_host.app_fs.read_to_string file_c).ok
       _ = tx.send ((turbine_host.app_fs.write file_c (with_folders file_c old folders_c)))
       ()
-    spawn _sp85
+    spawn task
     self.workspace.writing = Some rx
 
   ## A workspace's settings put in place (Null: none, yours back).
   pub def workspace_settings inout self overrides:json.Json -> ()
-    _mrp86 = self.workspace.user
+    mrp_val = self.workspace.user
     self.workspace.user = json.null_val
-    mut user = _mrp86
+    mut user = mrp_val
     if user.is_object
       self.apply_settings_json user
     self.workspace.overrides = json.null_val
-    _le87 = overrides.as_object.filter (fn (o:Map[String, json.Json]) = not o.is_empty)
-    if _le87.is_none
+    let Some(mut o) = overrides.as_object.filter (fn (o:Map[String, json.Json]) = not o.is_empty) else
       return ()
-    mut o = (_le87.unwrap)
     mut now = self.settings_json
     self.workspace.user = json.empty_obj ((o.keys.filter (fn (k) = not now[k].is_null)).map (fn (k) = (k, now[k])))
     self.apply_settings_json overrides
@@ -363,23 +336,18 @@ impl Workbench
   ## Settings as kept in look.json: yours, not the workspace's over them.
   pub def user_settings_json self -> json.Json
     mut v = self.settings_json
-    _ifl88 = (v.as_object_mut, self.workspace.user.as_object)
-    if ((_ifl88.0.is_some) and (_ifl88.1.is_some))
-      mut o = (_ifl88.0.unwrap)
-      mut u = (_ifl88.1.unwrap)
-      _dmap89 = u
-      for _dk90 in _dmap89.keys
-        mut k = _dk90
-        mut x = _dmap89[_dk90]
+    if let (Some(mut o), Some(mut u)) = (v.as_object_mut, self.workspace.user.as_object)
+      entries = u
+      for key in entries.keys
+        mut k = key
+        mut x = entries[key]
         o.insert k x
     v
 
   ## The project's name as shown: the workspace's, else the folder's.
   pub def project_name self -> String
-    _m91 = self.workspace.name
-    match _m91
-      Some(n) ->
-        mut n = n
+    match self.workspace.name
+      Some(mut n) ->
         "$n (Workspace)"
       None ->
         (self.shell.explorer.root.file_name) ?? ""
@@ -395,12 +363,11 @@ impl Workbench
         self.dialog = Some d
       "file.save_workspace_as" ->
         mut root = self.shell.explorer.root
-        _opt94 = self.workspace.file
-        _blk96 = do
-          _opt95 = root.file_name
-          mut name = _opt95 ?? "workspace"
+        opt_val = self.workspace.file
+        block_val = do
+          mut name = (root.file_name) ?? "workspace"
           root.join "$name.code-workspace"
-        mut suggested = _opt94 ?? _blk96
+        mut suggested = opt_val ?? block_val
         mut d = ((Dialog.new "workspace_save" "Save Workspace As").body (ui.col [(ui.input "path" "~F~ile:" "${suggested.display}").chars 60, (ui.label "A .code-workspace file, as VS Code's: the folders, relative to it.").chars 60])).buttons [ui.button "ok" "~S~ave" true, ui.button "cancel" "Cancel" false]
         self.dialog = Some d
       "file.close_workspace" ->

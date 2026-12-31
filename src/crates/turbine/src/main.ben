@@ -46,98 +46,98 @@ def parse_args -> Result[Args, String]
   while arg_i < argv.length
     mut arg = argv[arg_i]
     arg_i += 1
-    mut _mf2 = false
-    if not _mf2
+    mut matched = false
+    if not matched
       if (arg == "-h")
-        _mf2 = true
+        matched = true
         print "$USAGE"
         process.exit 0
-    if not _mf2
+    if not matched
       if (arg == "--help")
-        _mf2 = true
+        matched = true
         print "$USAGE"
         process.exit 0
-    if not _mf2
+    if not matched
       if (arg == "--automation")
-        _mf2 = true
+        matched = true
         mut path: Option[Path] = None
         if arg_i < argv.length and (not (argv[arg_i].starts_with "-"))
           path = Some (Path argv[arg_i])
           arg_i += 1
         a.automation = Some path
-    if not _mf2
+    if not matched
       if (arg == "--no-automation")
-        _mf2 = true
+        matched = true
         a.no_automation = true
-    if not _mf2
+    if not matched
       if (arg == "--speed")
-        _mf2 = true
+        matched = true
         if arg_i >= argv.length
           return Err "--speed needs a value"
         mut s_val = argv[arg_i]
         arg_i += 1
-        _prs5 = s_val.parse[f64]
-        a.speed = Some (((if (_prs5.is_some) == true then Ok (_prs5.unwrap) else Err "parse error").map_err (fn (_) = "bad --speed"))?)
-    if not _mf2
+        parsed = s_val.parse[f64]
+        a.speed = Some (((if (parsed.is_some) == true then Ok (parsed.unwrap) else Err "parse error").map_err (fn (_) = "bad --speed"))?)
+    if not matched
       if (arg == "--keymap")
-        _mf2 = true
+        matched = true
         if arg_i >= argv.length
           return Err "--keymap needs a value"
         mut v = argv[arg_i]
         arg_i += 1
-        _opt8 = vim.Keymap.parse v
-        a.keymap = Some ((if (_opt8.is_some) == true then Ok (_opt8.unwrap) else Err "unknown keymap $v (cua, vscode, vim)")?)
-    if not _mf2
+        opt_val = vim.Keymap.parse v
+        a.keymap = Some ((if (opt_val.is_some) == true then Ok (opt_val.unwrap) else Err "unknown keymap $v (cua, vscode, vim)")?)
+    if not matched
       if (arg == "--demo")
-        _mf2 = true
+        matched = true
         a.demo = true
-    if not _mf2
+    if not matched
       if (arg == "--headless")
-        _mf2 = true
+        matched = true
         a.headless = true
-    if not _mf2
+    if not matched
       if (arg == "--size")
-        _mf2 = true
+        matched = true
         if arg_i >= argv.length
           return Err "--size needs a value"
         mut v = argv[arg_i]
         arg_i += 1
-        _so11 = v
-        _dlm12 = "x"
-        _soi13 = str_index_of _so11 _dlm12
-        _opt14 = if _soi13 >= 0 then Some (_so11[0:_soi13], _so11[(_soi13 + _dlm12.length):]) else None
-        mut (w, h) = (if (_opt14.is_some) == true then Ok (_opt14.unwrap) else Err "--size wants WxH")?
-        _prs15 = w.parse[i32]
-        _prs16 = h.parse[i32]
-        a.size = (((if (_prs15.is_some) == true then Ok (_prs15.unwrap) else Err "parse error").map_err (fn (_) = "bad width"))?, ((if (_prs16.is_some) == true then Ok (_prs16.unwrap) else Err "parse error").map_err (fn (_) = "bad height"))?)
-    if not _mf2
+        split_src = v
+        delim = "x"
+        split_idx = str_index_of split_src delim
+        opt_val_2 = if split_idx >= 0 then Some (split_src[0:split_idx], split_src[(split_idx + delim.length):]) else None
+        mut (w, h) = (if (opt_val_2.is_some) == true then Ok (opt_val_2.unwrap) else Err "--size wants WxH")?
+        parsed_2 = w.parse[i32]
+        parsed_3 = h.parse[i32]
+        a.size = (((if (parsed_2.is_some) == true then Ok (parsed_2.unwrap) else Err "parse error").map_err (fn (_) = "bad width"))?, ((if (parsed_3.is_some) == true then Ok (parsed_3.unwrap) else Err "parse error").map_err (fn (_) = "bad height"))?)
+    if not matched
       if (arg == "--listen")
-        _mf2 = true
+        matched = true
         if arg_i >= argv.length
           return Err "--listen needs a value"
         a.serve = Some argv[arg_i]
         arg_i += 1
-    if not _mf2
+    if not matched
       if (arg == "--script")
-        _mf2 = true
+        matched = true
         if arg_i >= argv.length
           return Err "--script needs a value"
         a.script = Some (Path argv[arg_i])
         arg_i += 1
-    if not _mf2
+    if not matched
       if (arg == "--screenshot")
-        _mf2 = true
+        matched = true
         if arg_i >= argv.length
           return Err "--screenshot needs a value"
         a.screenshot = Some (Path argv[arg_i])
         arg_i += 1
-    if not _mf2
+    if not matched
       mut s = arg
       if (s.starts_with "-")
-        _mf2 = true
+        matched = true
         return Err "unknown option $s"
-    if not _mf2
-      _mf2 = true
+    if not matched
+      matched = true
       a.files.push (Path arg)
   Ok a
 
@@ -147,43 +147,35 @@ def main -> ()
   turbine.grammars_check_from_args
   mut argv: Array[String] = env.args
   if ((argv.get 1)) == (Some "pack-extension")
-    _le23 = (argv.get 2, argv.get 3)
-    if not (((_le23.0.is_some) and (_le23.1.is_some)))
+    let (Some(mut input), Some(mut output)) = (argv.get 2, argv.get 3) else
       eprint "usage: turbine pack-extension CORE.wasm OUT.wasm"
       process.exit 2
-    mut input = (_le23.0.unwrap)
-    mut output = (_le23.1.unwrap)
-    _call24 = ((fs.read_bytes input)).and_then fn (b:Array[u8])
+    mut packed = ((fs.read_bytes input)).and_then fn (b:Array[u8])
       (turbine_ext.pack b).map_err (fn (e) = "$e")
-    mut packed = _call24
-    _call25 = packed.and_then fn (c)
+    call_res = packed.and_then fn (c)
       (fs.write_text output c)
-    mut _mf26 = false
-    if not _mf26
-      if ((_call25.is_ok) and ((_call25.unwrap) == ()))
-        _mf26 = true
+    mut matched = false
+    if not matched
+      if ((call_res.is_ok) and ((call_res.unwrap) == ()))
+        matched = true
         process.exit 0
-    if not _mf26
-      match _call25
+    if not matched
+      match call_res
         Err(e) ->
-          _mf26 = true
+          matched = true
           eprint "turbine: $e"
           process.exit 1
         _ -> ()
   if ((argv.get 1)) == (Some "mcp")
     mut socket = ((argv.position (fn (a) = a == "--socket")).and_then (fn (i) = argv.get (i + 1))).map (fn (_p) = Path _p)
     process.exit (mcp.run socket)
-  _mv27 = do
-    match parse_args
-      Ok(a) ->
-        mut a = a
-        a
-      Err(e) ->
-        mut e = e
-        eprint "turbine: $e\n\n$USAGE"
-        process.exit 2
-        ()
-  mut args = _mv27
+  mut args = match parse_args
+    Ok(mut a) ->
+      a
+    Err(mut e) ->
+      eprint "turbine: $e\n\n$USAGE"
+      process.exit 2
+      ()
   mut (wb, socket_path) = make_workbench args true
   if args.headless
     wb.event (Event.Resize args.size.0 args.size.1)
@@ -196,37 +188,30 @@ def main -> ()
       if (wb.should_quit or idle) or (((os_monotonic_ms ()) - start) > (600 * 1000))
         break
       mut wait = (next.map (fn (t) = if (t > (os_monotonic_ms ())) == true then (t - (os_monotonic_ms ())) else 0)) ?? 5
-      _mn28 = 20
-      sync.sleep_ms (if (wait < _mn28) == true then wait else _mn28)
+      min_val = 20
+      sync.sleep_ms (if (wait < min_val) == true then wait else min_val)
     wb.tick (os_monotonic_ms ())
     mut surf = Surface.new args.size.0 args.size.1
     wb.render surf
     mut text = surf.to_text
-    _m29 = args.screenshot
-    match _m29
-      Some(p) ->
-        mut p = p
-        if let Err(_ifb30) = fs.write_text p text
-          mut e = _ifb30
+    match args.screenshot
+      Some(mut p) ->
+        if let Err(mut e) = fs.write_text p text
           eprint "turbine: can't write ${p.display}: $e"
           process.exit 1
       None ->
         print "$text"
     return ()
-  if let Some(_ifb31) = args.serve
-    mut addr = _ifb31
-    if let Err(_ifb32) = turbine.app_web.serve addr wb (fn () = (make_workbench args false).0)
-      mut e = _ifb32
+  if let Some(mut addr) = args.serve
+    if let Err(mut e) = turbine.app_web.serve addr wb (fn () = (make_workbench args false).0)
       eprint "turbine: $e"
       process.exit 1
     return ()
   mut r = turbine_tui.run wb
   wb.save_session true
-  if let Some(_ifb33) = socket_path
-    mut p = _ifb33
+  if let Some(mut p) = socket_path
     fs.remove_file p
-  if let Err(_ifb34) = r
-    mut e = _ifb34
+  if let Err(mut e) = r
     eprint "turbine: $e"
     process.exit 1
 
@@ -240,20 +225,16 @@ def make_workbench args:Args first:bool -> (Workbench, Option[Path])
   if args.serve.is_none and (not args.headless)
     wb.set_wheel_momentum false
   if not args.headless
-    _call35 = ((env.get "XDG_CONFIG_HOME").map (fn (_p) = Path _p)).or_else fn ()
+    call_res = ((env.get "XDG_CONFIG_HOME").map (fn (_p) = Path _p)).or_else fn ()
       (env.get "HOME").map (fn (h) = (Path h).join ".config")
-    _ifl36 = _call35
-    if (_ifl36.is_some)
-      mut dir = (_ifl36.unwrap)
+    if let Some(mut dir) = call_res
       wb.set_look_path (dir.join "turbine/look.json")
   if not args.headless
     wb.start_extensions turbine.workbench.extensions.extension_dirs
   wb.set_images_inline (((not args.headless) and args.serve.is_none) and turbine_tui.graphics_supported)
-  if let Some(_ifb37) = args.keymap
-    mut k = _ifb37
+  if let Some(mut k) = args.keymap
     wb.set_keymap k
-  if let Some(_ifb38) = args.speed
-    mut s = _ifb38
+  if let Some(mut s) = args.speed
     wb.driver_mut.cps = s
   elif args.headless
     wb.driver_mut.cps = 0.0
@@ -262,25 +243,21 @@ def make_workbench args:Args first:bool -> (Workbench, Option[Path])
   mut want_listen = (not args.no_automation) and (explicit or (not args.headless))
   mut want_script = first and args.script.is_some
   if want_listen or want_script
-    _ch39 = make_chan[Request] 0
-    mut (tx, rx) = (_ch39, _ch39)
+    chan = make_chan[Request] 0
+    mut (tx, rx) = (chan, chan)
     mut attach_rx = false
     if want_listen
-      _m40 = server.listen args.automation.flatten tx
-      match _m40
-        Ok(p) ->
-          mut p = p
+      match server.listen args.automation.flatten tx
+        Ok(mut p) ->
           if (explicit and true)
             eprint "turbine: automation socket ${p.display}"
           wb.set_socket_path p
           socket_path = Some p
           attach_rx = true
-        Err(e) ->
-          mut e = e
+        Err(mut e) ->
           eprint "turbine: automation socket failed: $e"
     if (first and true)
-      if let Some(_ifb41) = args.script
-        mut script = _ifb41
+      if let Some(mut script) = args.script
         server.run_script script tx
         attach_rx = true
     if attach_rx

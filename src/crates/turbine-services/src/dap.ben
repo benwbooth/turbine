@@ -27,47 +27,35 @@ from net import IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UnixStream, UnixListener
 from turbine_text.compat import _ben_is_alpha, _ben_trim_end_matches, _ben_trim_start_chars, _ben_trim_start_matches, _ben_utf8_chars
 
 def fill inout v:json.Json vars:Array[(String, String)] -> ()
-  mut _mf122 = false
-  if not _mf122
-    if (v.as_str.is_some)
-      mut s = (v.as_str.unwrap)
-      _mf122 = true
-      for _for123 in vars
-        mut k = _for123.0
-        mut val = _for123.1
-        if s.contains k
-          s = s.replace k val
-      while let Some(i) = s.find "\${env:"
-        _le124 = s[i:].find "}"
-        if _le124.is_none
-          break
-        mut r_end = (_le124.unwrap)
-        mut name = "${s[i + 6:i + r_end]}"
-        _fmt125 = (env.var name) ?? ""
-        s = "${s[:i]}$_fmt125${s[(i + r_end) + 1:]}"
-  if not _mf122
-    if (v.as_array.is_some)
-      mut a = (v.as_array.unwrap)
-      _mf122 = true
-      mut ai: i64 = 0
-      while ai < a.length
-        mut x = a[ai]
-        fill x vars
-        a[ai] = x
-        ai += 1
-      v = json.from_array a
-  if not _mf122
-    if (v.as_object.is_some)
-      mut o = (v.as_object.unwrap)
-      _mf122 = true
-      for k in o.keys
-        mut xv = o[k]
-        fill xv vars
-        o[k] = xv
-      v = json.from_map o
-  if not _mf122
-    _mf122 = true
-    ()
+  if let Some(s_in) = v.as_str
+    mut s = s_in
+    for (mut k, mut val) in vars
+      if s.contains k
+        s = s.replace k val
+    while let Some(i) = s.find "\${env:"
+      let Some(mut r_end) = s[i:].find "}" else
+        break
+      mut name = "${s[i + 6:i + r_end]}"
+      formatted = (env.get name) ?? ""
+      s = "${s[:i]}$formatted${s[(i + r_end) + 1:]}"
+    v = json.from_str s
+  elif let Some(a_in) = v.as_array
+    mut a = a_in
+    mut ai: i64 = 0
+    while ai < a.length
+      mut x = a[ai]
+      fill x vars
+      a[ai] = x
+      ai += 1
+    v = json.from_array a
+  elif let Some(o) = v.as_object
+    mut entries: Array[(String, json.Json)] = []
+    for k in o.keys
+      mut xv = o[k]
+      fill xv vars
+      entries.push (k, xv)
+    v = json.from_entries entries
+  ()
 
 
 ## A debug adapter: how to start it and talk to it.
@@ -137,8 +125,12 @@ def adapter_candidates lang:String -> Array[Cand]
       [(["dlv", "dap", "--listen=127.0.0.1:{port}"], true, "launch", "delve go")]
     "ruby" ->
       [(["rdbg", "--open", "--host=127.0.0.1", "--port={port}", "{program}"], true, "attach", "rubyPackages.debug ruby")]
+    "ben" ->
+      [(["ben", "lang", "dap"], false, "launch", ""), (["bensh", "--dap"], false, "launch", ""), (["tessh", "--dap"], false, "launch", "")]
+    "benlang" ->
+      [(["ben", "lang", "dap"], false, "launch", ""), (["bensh", "--dap"], false, "launch", ""), (["tessh", "--dap"], false, "launch", "")]
     "bensh" ->
-      [(["bensh", "--dap"], false, "launch", ""), (["tessh", "--dap"], false, "launch", "")]
+      [(["ben", "lang", "dap"], false, "launch", ""), (["bensh", "--dap"], false, "launch", ""), (["tessh", "--dap"], false, "launch", "")]
     "tessh" ->
       [(["bensh", "--dap"], false, "launch", ""), (["tessh", "--dap"], false, "launch", "")]
     "javascript" ->
@@ -175,8 +167,7 @@ def adapter_candidates lang:String -> Array[Cand]
 ## A language's debug adapters (their programs), best first.
 pub def adapter_names lang:String -> Array[String]
   mut v: Array[String] = (adapter_candidates lang).map (fn (c:Cand) = c.0[0])
-  if let Some(_ifb0) = debuggers.recipe lang
-    mut r = _ifb0
+  if let Some(mut r) = debuggers.recipe lang
     v.push r.key
   v
 
@@ -185,42 +176,36 @@ pub def adapter_names lang:String -> Array[String]
 ## through `nix shell` (the bool: from nixpkgs, its first start downloads it).
 pub def adapter_in lang:String env:Dict[String, String] -> Option[(Adapter, bool)]
   mut cands = adapter_candidates lang
-  _tmp2 = fn (c:Cand)
+  helper = fn (c:Cand)
     mut prog = c.0[0]
     if (app_env.find_program prog env).is_none and (not (on_path prog))
       return false
     if (c.0.length > 2) and (c.0[1] == "-m")
-      _fmt1 = (c.0[2].split ".").next ?? ""
-      return ((turbine_host.command prog).args ["-c", "import $_fmt1"]).output.is_ok_and (fn (o) = o.status.success)
+      formatted = (c.0[2].split ".").next ?? ""
+      return ((turbine_host.command prog).args ["-c", "import $formatted"]).output.is_ok_and (fn (o) = o.status.success)
     true
-  mut installed = _tmp2
-  if let Some(_ifb3) = cands.find (fn (c:Cand) = installed c)
-    mut c = _ifb3
-    _ca4 = do
+  mut installed = helper
+  if let Some(mut c) = cands.find (fn (c:Cand) = installed c)
+    arg_val = do
       mut c: Cand = c
       mut argv: Array[String] = c.0
       Adapter { argv: argv, tcp: c.1, request: c.2 }
-    return Some (_ca4, false)
-  _ifl5 = debuggers.installed lang
-  if (_ifl5.is_some)
-    mut argv = ((_ifl5.unwrap)).0
-    mut tcp = ((_ifl5.unwrap)).1
-    mut request = ((_ifl5.unwrap)).2
+    return Some (arg_val, false)
+  if let Some((mut argv, mut tcp, mut request)) = debuggers.installed lang
     return Some (Adapter { argv: argv, tcp: tcp, request: request }, false)
   if app_env.has_nix
-    if let Some(_ifb6) = cands.find (fn (c:Cand) = not c.3.is_empty)
-      mut c = _ifb6
+    if let Some(mut c) = cands.find (fn (c:Cand) = not c.3.is_empty)
       mut argv: Array[String] = c.0
-      _ca7 = do
+      arg_val_2 = do
         mut c: Cand = c
         mut argv: Array[String] = app_env.nix_shell c.3 argv
         Adapter { argv: argv, tcp: c.1, request: c.2 }
-      return Some (_ca7, true)
+      return Some (arg_val_2, true)
   None
 
 ## The adapter for a language (its command), the first installed.
 pub def adapter_for lang:String -> Option[Array[String]]
-  ((adapter_in lang (Dict {})).filter (fn (_cp0) = not _cp0.1)).map (fn (_cp0) = _cp0.0.argv)
+  ((adapter_in lang (Dict {})).filter (fn (pair) = not pair.1)).map (fn (pair) = pair.0.argv)
 
 ## What to do before debugging a file, and how: the build that makes a
 ## program with debug information (None: nothing to build), the program,
@@ -243,314 +228,294 @@ impl Prep
       build: None
       program: Path ""
       cwd: Path ""
-      extra: json.Json.Null
+      extra: json.null_val
       adapter_lang: None
       external: None
   pub def default_val -> Prep = Prep.default
 
 ## How to debug `file` (in the project at `root`) for its language.
 pub def prepare lang:String file:Path root:Path -> Prep
-  _ca8 = do
+  mut f = do
     mut p: Path = file
     build.sh_quote "${p.display}"
-  mut f = _ca8
   mut dir = ((Some (file.parent)) ?? root).to_path_buf
   mut stem = file.with_extension ""
-  _ca9 = do
+  mut s = do
     mut p: Path = stem
     build.sh_quote "${p.display}"
-  mut s = _ca9
   mut cargo = turbine_host.app_fs.exists (root.join "Cargo.toml")
   mut p = Prep { build: None, program: file.to_path_buf, cwd: root.to_path_buf, extra: json.null_val, adapter_lang: None, external: None }
   if ((lang == "c") or (lang == "cpp")) and turbine_host.current.is_local
-    if let Some(_ifb10) = dos.toolchain file root
-      mut tc = _ifb10
+    if let Some(mut tc) = dos.toolchain file root
       return dos_prep tc file root
-  mut _mf12 = false
-  if not _mf12
+  mut matched = false
+  if not matched
     if (lang == "rust")
       if (cargo)
-        _mf12 = true
-        _call16 = (turbine_host.app_fs.read_to_string (root.join "Cargo.toml")).ok.and_then fn (t)
+        matched = true
+        call_res = (turbine_host.app_fs.read_to_string (root.join "Cargo.toml")).ok.and_then fn (t)
           (str_lines t).find_map fn (l:String)
-            _sp13 = l.trim
-            _pfx14 = "name"
-            (if (_sp13.starts_with _pfx14) == true then Some _sp13[_pfx14.length:] else None).map fn (r)
-              _ts15 = _ben_trim_end_matches (_ben_trim_start_matches (_ben_trim_start_chars r [" ", "="]).trim "\"") "\""
-              "$_ts15"
-        mut name = _call16 ?? "main"
+            text = l.trim
+            prefix_str = "name"
+            (if (text.starts_with prefix_str) == true then Some text[prefix_str.length:] else None).map fn (r)
+              ts_val = _ben_trim_end_matches (_ben_trim_start_matches (_ben_trim_start_chars r [" ", "="]).trim "\"") "\""
+              "$ts_val"
+        mut name = call_res ?? "main"
         p.build = Some "cargo build"
         p.program = (root.join "target/debug").join name
         p.extra = Dict { "sourceLanguages": ["rust"] }
-  if not _mf12
+  if not matched
     if (lang == "rust")
-      _mf12 = true
-      _ca17 = do
+      matched = true
+      do
         mut cmd: String = "rustc --edition 2024 -g -C opt-level=0 -o $s $f"
         p.build = Some cmd
         p.program = stem
         ()
-      _ca17
       p.extra = Dict { "sourceLanguages": ["rust"] }
-  if not _mf12
+  if not matched
     if (lang == "c")
-      _mf12 = true
-      _ca18 = do
+      matched = true
+      do
         mut cmd: String = "cc -g -O0 -Wall -o $s $f"
         p.build = Some cmd
         p.program = stem
         ()
-      _ca18
-  if not _mf12
+  if not matched
     if (lang == "cpp")
-      _mf12 = true
-      _ca19 = do
+      matched = true
+      do
         mut cmd: String = "c++ -g -O0 -Wall -std=c++23 -o $s $f"
         p.build = Some cmd
         p.program = stem
         ()
-      _ca19
-  if not _mf12
+  if not matched
     if (lang == "zig")
-      _mf12 = true
-      _ca20 = do
+      matched = true
+      do
         mut cmd: String = "zig build-exe -O Debug -fllvm -femit-bin=$s $f"
         p.build = Some cmd
         p.program = stem
         ()
-      _ca20
-  if not _mf12
+  if not matched
     if (lang == "swift")
-      _mf12 = true
-      _ca21 = do
+      matched = true
+      do
         mut cmd: String = "swiftc -g -Onone -o $s $f"
         p.build = Some cmd
         p.program = stem
         ()
-      _ca21
-  if not _mf12
+  if not matched
     if (lang == "d")
-      _mf12 = true
-      _ca22 = do
+      matched = true
+      do
         mut cmd: String = "ldc2 -g -O0 -of=$s $f || dmd -g -of=$s $f"
         p.build = Some cmd
         p.program = stem
         ()
-      _ca22
-  if not _mf12
+  if not matched
     if (lang == "nim")
-      _mf12 = true
-      _ca23 = do
+      matched = true
+      do
         mut cmd: String = "nim c --debugger:native --opt:none -o:$s $f"
         p.build = Some cmd
         p.program = stem
         ()
-      _ca23
-  if not _mf12
+  if not matched
     if (lang == "crystal")
-      _mf12 = true
-      _ca24 = do
+      matched = true
+      do
         mut cmd: String = "crystal build --debug -o $s $f"
         p.build = Some cmd
         p.program = stem
         ()
-      _ca24
-  if not _mf12
+  if not matched
     if (lang == "odin")
-      _mf12 = true
-      _ca25 = do
+      matched = true
+      do
         mut cmd: String = "odin build $f -file -debug -out:$s"
         p.build = Some cmd
         p.program = stem
         ()
-      _ca25
-  if not _mf12
+  if not matched
     if (lang == "fortran")
-      _mf12 = true
-      _ca26 = do
+      matched = true
+      do
         mut cmd: String = "gfortran -g -O0 -o $s $f"
         p.build = Some cmd
         p.program = stem
         ()
-      _ca26
-  if not _mf12
+  if not matched
     if (lang == "pascal")
-      _mf12 = true
-      _ca27 = do
+      matched = true
+      do
         mut cmd: String = "fpc -g -O- -o$s $f"
         p.build = Some cmd
         p.program = stem
         ()
-      _ca27
-  if not _mf12
+  if not matched
     if (lang == "ada")
-      _mf12 = true
-      _ca28 = do
+      matched = true
+      do
         mut cmd: String = "gnatmake -g -O0 -o $s $f"
         p.build = Some cmd
         p.program = stem
         ()
-      _ca28
-  if not _mf12
+  if not matched
     if (lang == "v")
-      _mf12 = true
-      _ca29 = do
+      matched = true
+      do
         mut cmd: String = "v -g -o $s $f"
         p.build = Some cmd
         p.program = stem
         ()
-      _ca29
-  if not _mf12
+  if not matched
     if (lang == "hare")
-      _mf12 = true
-      _ca30 = do
+      matched = true
+      do
         mut cmd: String = "hare build -o $s $f"
         p.build = Some cmd
         p.program = stem
         ()
-      _ca30
-  if not _mf12
+  if not matched
     if (lang == "vala")
-      _mf12 = true
-      _ca31 = do
+      matched = true
+      do
         mut cmd: String = "valac -g -o $s $f"
         p.build = Some cmd
         p.program = stem
         ()
-      _ca31
-  if not _mf12
+  if not matched
     if (lang == "cobol")
-      _mf12 = true
-      _ca32 = do
+      matched = true
+      do
         mut cmd: String = "cobc -x -g -O0 -o $s $f"
         p.build = Some cmd
         p.program = stem
         ()
-      _ca32
-  if not _mf12
+  if not matched
     if (lang == "nasm")
-      _mf12 = true
-      _ca33 = do
+      matched = true
+      do
         mut cmd: String = "nasm -f elf64 -g -F dwarf -o $s.o $f && ld -o $s $s.o"
         p.build = Some cmd
         p.program = stem
         ()
-      _ca33
-  if not _mf12
+  if not matched
     if (lang == "gas")
-      _mf12 = true
-      _ca34 = do
+      matched = true
+      do
         mut cmd: String = "as -g -o $s.o $f && ld -o $s $s.o"
         p.build = Some cmd
         p.program = stem
         ()
-      _ca34
-  if not _mf12
+  if not matched
     if (lang == "basic")
-      _mf12 = true
+      matched = true
       mut qb = (turbine_host.app_fs.read_to_string file).is_ok_and (fn (t) = not (t.to_lower.contains "#lang"))
-      _fmt35 = if (qb) == true then "-lang qb " else ""
-      _ca36 = do
-        mut cmd: String = "NIX_HARDENING_ENABLE= fbc -g $_fmt35$f -x $s"
+      formatted = if (qb) == true then "-lang qb " else ""
+      do
+        mut cmd: String = "NIX_HARDENING_ENABLE= fbc -g $formatted$f -x $s"
         p.build = Some cmd
         p.program = stem
         ()
-      _ca36
-  if not _mf12
+  if not matched
     if (lang == "freebasic")
-      _mf12 = true
+      matched = true
       mut qb = (turbine_host.app_fs.read_to_string file).is_ok_and (fn (t) = not (t.to_lower.contains "#lang"))
-      _fmt37 = if (qb) == true then "-lang qb " else ""
-      _ca38 = do
-        mut cmd: String = "NIX_HARDENING_ENABLE= fbc -g $_fmt37$f -x $s"
+      formatted_2 = if (qb) == true then "-lang qb " else ""
+      do
+        mut cmd: String = "NIX_HARDENING_ENABLE= fbc -g $formatted_2$f -x $s"
         p.build = Some cmd
         p.program = stem
         ()
-      _ca38
-  if not _mf12
+  if not matched
     if (lang == "python")
-      _mf12 = true
+      matched = true
       mut e = Dict { "type": "python", "console": "internalConsole", "justMyCode": true, "redirectOutput": true }
       mut venv = root.join ".venv/bin/python"
       if turbine_host.app_fs.exists venv
         e["python"] = venv
       p.extra = e
-  if not _mf12
+  if not matched
     if (lang == "go")
-      _mf12 = true
+      matched = true
       p.program = dir
       p.extra = if (turbine_host.app_fs.exists (root.join ".git")) == true then (Dict { "mode": "debug" }) else (Dict { "mode": "debug", "buildFlags": "-buildvcs=false" })
-  if not _mf12
+  if not matched
     if (lang == "c-sharp")
-      _mf12 = true
+      matched = true
       p.build = Some "dotnet build -c Debug"
-      _opt39 = dotnet_dll root
-      p.program = _opt39 ?? (root.join "bin/Debug")
-  if not _mf12
+      p.program = (dotnet_dll root) ?? (root.join "bin/Debug")
+  if not matched
     if (lang == "fsharp")
-      _mf12 = true
+      matched = true
       p.build = Some "dotnet build -c Debug"
-      _opt40 = dotnet_dll root
-      p.program = _opt40 ?? (root.join "bin/Debug")
-  if not _mf12
+      p.program = (dotnet_dll root) ?? (root.join "bin/Debug")
+  if not matched
     if (lang == "ocaml")
-      _mf12 = true
+      matched = true
       p.build = Some "ocamlfind ocamlc -g -package str,unix -linkpkg -o $s.bc $f || ocamlc -g -o $s.bc $f"
       p.program = stem.with_extension "bc"
-  if not _mf12
+  if not matched
     if (lang == "haskell")
-      _mf12 = true
+      matched = true
       p.extra = Dict { "type": "ghc", "workspace": root, "startup": file, "startupFunc": "", "startupArgs": "", "mainArgs": "", "ghciPrompt": "H>>= ", "ghciInitialPrompt": "ghci>", "ghciCmd": "ghci-dap --interactive -i -i${dir.display}", "ghciEnv": Dict {}, "logFile": env.temp_dir.join "turbine-hda.log", "logLevel": "WARNING", "forceInspect": false }
-  if not _mf12
+  if not matched
     if (lang == "elixir")
-      _mf12 = true
+      matched = true
       p.extra = Dict { "type": "mix_task", "task": "run", "taskArgs": [file], "projectDir": root }
-  if not _mf12
+  if not matched
     if (lang == "dart")
-      _mf12 = true
+      matched = true
       p.extra = Dict { "type": "dart" }
-  if not _mf12
+  if not matched
     if (lang == "lua")
-      _mf12 = true
+      matched = true
       p.extra = Dict { "type": "lua-local", "program": Dict { "lua": "lua", "file": file }, "cwd": dir, "stopOnEntry": false }
-  if not _mf12
+  if not matched
     if (lang == "bash")
-      _mf12 = true
+      matched = true
       mut bd = debuggers.root.join "bash-debug/extension/bashdb_dir"
       p.extra = Dict { "type": "bashdb", "program": file, "cwd": dir, "args": [], "pathBash": "bash", "pathBashdb": bd.join "bashdb", "pathBashdbLib": bd, "pathCat": "cat", "pathMkfifo": "mkfifo", "pathPkill": "pkill", "terminalKind": "debugConsole" }
-  if not _mf12
+  if not matched
     if (lang == "php")
-      _mf12 = true
+      matched = true
       p.extra = Dict { "type": "php", "program": file, "cwd": dir, "port": 9003, "runtimeExecutable": "php" }
-  if not _mf12
+  if not matched
     if (lang == "powershell")
-      _mf12 = true
+      matched = true
       p.extra = Dict { "type": "PowerShell", "script": file, "cwd": dir, "createTemporaryIntegratedConsole": false }
-  if not _mf12
+  if not matched
     if (lang == "ruby")
-      _mf12 = true
+      matched = true
       p.extra = Dict { "type": "rdbg", "localfs": true }
-  if not _mf12
+  if not matched
     if (lang == "javascript")
-      _mf12 = true
+      matched = true
       p.extra = Dict { "type": "pwa-node", "console": "internalConsole", "outputCapture": "std", "sourceMaps": true }
-  if not _mf12
+  if not matched
     if (lang == "typescript")
-      _mf12 = true
+      matched = true
       p.extra = Dict { "type": "pwa-node", "console": "internalConsole", "outputCapture": "std", "sourceMaps": true, "runtimeArgs": ["--experimental-strip-types"] }
-  if not _mf12
+  if not matched
     if (lang == "tsx")
-      _mf12 = true
+      matched = true
       p.extra = Dict { "type": "pwa-node", "console": "internalConsole", "outputCapture": "std", "sourceMaps": true, "runtimeArgs": ["--experimental-strip-types"] }
-  if not _mf12
-    _mf12 = true
+  if not matched
+    if (lang == "ben") or (lang == "benlang") or (lang == "bensh")
+      matched = true
+      p.program = file.to_path_buf
+      p.cwd = root.to_path_buf
+      p.extra = json.null_val
+  if not matched
+    matched = true
     ()
-  if let Some(_ifb41) = p.build
-    mut b = _ifb41
+  if let Some(mut b) = p.build
     mut tool = (b.split_whitespace.find (fn (w) = not (w.contains "="))) ?? ""
     mut pkg = toolchain lang
     if ((not pkg.is_empty) and (not (on_path tool))) and app_env.has_nix
-      _ifv42 = do
+      mut b = do
         if lang == "vala"
           mut pc = "\$(nix --extra-experimental-features 'nix-command flakes' build --no-link --print-out-paths nixpkgs#glib.dev nixpkgs#libffi.dev nixpkgs#pcre2.dev nixpkgs#zlib.dev nixpkgs#util-linux.dev | sed 's|\$|/lib/pkgconfig|' | tr '\\n' ':')"
           "export PKG_CONFIG_PATH=\"$pc\"; $b"
@@ -559,7 +524,6 @@ pub def prepare lang:String file:Path root:Path -> Prep
           b.replacen " -x " " $libs -x " 1
         else
           b
-      mut b = _ifv42
       mut argv = app_env.nix_shell pkg ["sh", "-c", b]
       p.build = Some ((argv.map (fn (a) = build.sh_quote a)).join " ")
   p
@@ -622,10 +586,10 @@ pub def toolchain lang:String -> String
 def dos_prep tc:Toolchain file:Path root:Path -> Prep
   mut dir = ((Some (file.parent)) ?? root).to_path_buf
   mut name = ((exe file).file_name) ?? ""
-  mut p = Prep { build: None, program: exe file, cwd: dir, extra: json.Json.Null, adapter_lang: None, external: None }
+  mut p = Prep { build: None, program: exe file, cwd: dir, extra: json.null_val, adapter_lang: None, external: None }
   match tc
     Toolchain.Djgpp ->
-      mut port = (((TcpListener.bind "127.0.0.1:0").and_then (fn (l:TcpListener) = l.local_addr)).map (fn (a) = a.port)) ?? 5123
+      mut port = (((TcpListener.bind "127.0.0.1:0").and_then (fn (l:TcpListener) = l.local_addr)).map (fn (a) = a.port_num)) ?? 5123
       p.build = Some (dos.debug_build file root port)
       p.adapter_lang = Some "dos-djgpp"
       p.extra = Dict { "target": "localhost:$port" }
@@ -633,43 +597,40 @@ def dos_prep tc:Toolchain file:Path root:Path -> Prep
       mut trap = if (tc == Toolchain.Watcom32) == true then "/tr=rsi " else ""
       mut conf = dosbox_conf dir ["set WATCOM=W:\\", "set PATH=W:\\BINW;%PATH%", "W:\\BINW\\WD.EXE $trap$name"] None true
       mut mount = "W=\${WATCOM:-\$W}; "
-      _fmt43 = build.sh_quote "${conf.display}"
-      _fmt44 = build.sh_quote "${conf.display}"
-      p.build = Some "${build_command tc file root false} && ${mount}sed -i \"s|^c:\$|mount w \\\"\$W\\\"\\nc:|\" $_fmt43 && $dosbox -fastlaunch -conf $_fmt44"
+      formatted = build.sh_quote "${conf.display}"
+      formatted_2 = build.sh_quote "${conf.display}"
+      p.build = Some "${build_command tc file root false} && ${mount}sed -i \"s|^c:\$|mount w \\\"\$W\\\"\\nc:|\" $formatted && $dosbox -fastlaunch -conf $formatted_2"
       p.external = Some "Watcom Debugger (in DOSBox-X)"
     Toolchain.Watcom16 ->
       mut trap = if (tc == Toolchain.Watcom32) == true then "/tr=rsi " else ""
       mut conf = dosbox_conf dir ["set WATCOM=W:\\", "set PATH=W:\\BINW;%PATH%", "W:\\BINW\\WD.EXE $trap$name"] None true
       mut mount = "W=\${WATCOM:-\$W}; "
-      _fmt45 = build.sh_quote "${conf.display}"
-      _fmt46 = build.sh_quote "${conf.display}"
-      p.build = Some "${build_command tc file root false} && ${mount}sed -i \"s|^c:\$|mount w \\\"\$W\\\"\\nc:|\" $_fmt45 && $dosbox -fastlaunch -conf $_fmt46"
+      formatted_3 = build.sh_quote "${conf.display}"
+      formatted_4 = build.sh_quote "${conf.display}"
+      p.build = Some "${build_command tc file root false} && ${mount}sed -i \"s|^c:\$|mount w \\\"\$W\\\"\\nc:|\" $formatted_3 && $dosbox -fastlaunch -conf $formatted_4"
       p.external = Some "Watcom Debugger (in DOSBox-X)"
     Toolchain.Turbo ->
       mut tc_dir = turbo_dir root
       mut td = tc_dir.is_some_and (fn (d) = (d.join "BIN/TD.EXE").exists or (d.join "bin/td.exe").exists)
       mut src = (file.file_name) ?? ""
       mut run = if (td) == true then "C:\\TC\\BIN\\TD.EXE $name" else "C:\\TC\\BIN\\TC.EXE $src"
-      _mv49 = do
-        _m47 = dos.turbo_conf dir root run
-        match _m47
-          Some(conf) ->
-            mut conf = conf
-            _fmt48 = build.sh_quote "${conf.display}"
-            "${build_command tc file root false} && $dosbox -fastlaunch -conf $_fmt48"
-          None -> build_command tc file root false
-      p.build = Some _mv49
+      match_val = match dos.turbo_conf dir root run
+        Some(mut conf) ->
+          formatted_5 = build.sh_quote "${conf.display}"
+          "${build_command tc file root false} && $dosbox -fastlaunch -conf $formatted_5"
+        None -> build_command tc file root false
+      p.build = Some match_val
       p.external = Some (if (td) == true then "Turbo Debugger (in DOSBox-X)" else "Turbo C++'s debugger (in DOSBox-X)")
   p
 
 ## A .NET project's built program (bin/Debug/<framework>/<project>.dll).
 pub def dotnet_dll root:Path -> Option[Path]
-  _call51 = (((turbine_host.app_fs.read_dir root).ok?).map (fn (e) = e.path)).find fn (p)
-    _pext50 = p.extension
-    (if (_pext50.is_empty) == true then None else Some _pext50).is_some_and (fn (e:String) = (e == "csproj") or (e == "fsproj"))
-  mut proj = _call51?
-  _pfs52 = proj.file_stem
-  mut name = (if (_pfs52.is_empty) == true then None else Some _pfs52)?
+  call_res = (((turbine_host.app_fs.read_dir root).ok?).map (fn (e) = e.path)).find fn (p)
+    ext = p.extension
+    (if (ext.is_empty) == true then None else Some ext).is_some_and (fn (e:String) = (e == "csproj") or (e == "fsproj"))
+  mut proj = call_res?
+  stem = proj.file_stem
+  mut name = (if (stem.is_empty) == true then None else Some stem)?
   mut debug = root.join "bin/Debug"
   (((turbine_host.app_fs.read_dir debug).ok?).map (fn (e) = e.path.join "$name.dll")).find (fn (p) = turbine_host.app_fs.exists p)
 
@@ -768,7 +729,7 @@ impl Launch
       stop_on_entry: false
       request: ""
       name: ""
-      extra: json.Json.Null
+      extra: json.null_val
       exact: false
   pub def default_val -> Launch = Launch.default
 
@@ -809,6 +770,7 @@ pub struct DapClient
   ## next poll - adapters (GDB's) don't send `continued` for what the
   ## client asked itself.
   resumed: bool
+  owner: Arc[i64]
 
 impl DapClient
   pub def start argv:Array[String] launch:Launch breakpoints:Dict[Path, Set[u32]] -> Result[DapClient, String]
@@ -820,17 +782,16 @@ impl DapClient
   ## in, attach when the adapter starts the program itself.
   pub def start_adapter a:Adapter launch_in:Launch breakpoints:Dict[Path, Set[u32]] env:Dict[String, String] -> Result[DapClient, String]
     mut launch = launch_in
-    _call53 = a.argv.map fn (x_in:String)
+    mut argv: Array[String] = a.argv.map fn (x_in:String)
       mut x = x_in
       (x.replace "{program}" "${launch.program.display}").replace "{cwd}" "${launch.cwd.display}"
-    mut argv: Array[String] = _call53
     if (a.request == "attach") and (launch.request.is_empty or (launch.request == "launch"))
       launch.request = "attach"
     mut rpc = if (a.tcp) == true then ((RpcProcess.spawn_tcp argv (Some launch.cwd) env)?) else ((RpcProcess.spawn_env argv (Some launch.cwd) env)?)
     Ok (DapClient.with_rpc rpc launch breakpoints)
 
   pub def with_rpc rpc:RpcProcess launch:Launch breakpoints:Dict[Path, Set[u32]] -> DapClient
-    mut c = DapClient { rpc: rpc, seq: 1, pending: Dict {}, launch: launch, breakpoints: breakpoints, options: Dict {}, configured: false, thread: None, frame: None, capabilities: json.null_val, running: false, gathering: [], dead: None, parent: [], child_wanted: None, stopped_once: false, watchpoints: [], watch_sent: [], data_ids: [], resumed: false }
+    mut c = DapClient { rpc: rpc, seq: 1, pending: Dict {}, launch: launch, breakpoints: breakpoints, options: Dict {}, configured: false, thread: None, frame: None, capabilities: json.null_val, running: false, gathering: [], dead: None, parent: [], child_wanted: None, stopped_once: false, watchpoints: [], watch_sent: [], data_ids: [], resumed: false, owner: Arc.new 1 }
     c.request Pending.Initialize "initialize" (Dict { "clientID": "turbine", "clientName": "Turbine", "adapterID": "turbine", "linesStartAt1": true, "columnsStartAt1": true, "pathFormat": "path", "supportsVariableType": true, "supportsRunInTerminalRequest": false, "supportsStartDebuggingRequest": true })
     c
 
@@ -848,19 +809,22 @@ impl DapClient
     seq
 
   def send_breakpoints inout self path:Path -> ()
-    mut lines: Array[u32] = ((self.breakpoints.get path).map (fn (s:Set[u32]) = s)) ?? []
+    mut lines: Array[u32] = []
+    if let Some(s) = self.breakpoints.get path
+      for l in s
+        lines.push l
     mut opts = self.options.get path
-    _call56 = lines.map fn (l:u32)
-      mut b = Dict { "line": l }
-      if let Some(_ifb54) = opts.and_then (fn (o:Dict[u32, BreakpointOpts]) = o.get l)
-        mut o = _ifb54
-        for _for55 in [("condition", o.condition), ("hitCondition", o.hit_condition), ("logMessage", o.log_message)]
-          mut k = _for55.0
-          mut v = _for55.1
-          if not v.trim.is_empty
-            b[k] = v.trim
-      b
-    mut bps: Array[json.Json] = _call56
+    mut bps: Array[json.Json] = []
+    for l in lines
+      mut b: json.Json = Dict { "line": l }
+      if let Some(mut o) = opts.and_then (fn (o:Dict[u32, BreakpointOpts]) = o.get l)
+        if not o.condition.trim.is_empty
+          b.set "condition" (json.from_str o.condition.trim)
+        if not o.hit_condition.trim.is_empty
+          b.set "hitCondition" (json.from_str o.hit_condition.trim)
+        if not o.log_message.trim.is_empty
+          b.set "logMessage" (json.from_str o.log_message.trim)
+      bps.push b
     self.request (Pending.SetBreakpoints path.to_path_buf) "setBreakpoints" (Dict { "source": Dict { "path": path, "name": path.file_name }, "breakpoints": bps, "lines": lines })
 
   ## Change one file's breakpoints (sent now when the session is set up).
@@ -921,8 +885,7 @@ impl DapClient
   ## "repl" (the debug console: statements too) or "hover".
   pub def evaluate inout self expr:String context:String -> i64
     mut a = Dict { "expression": expr, "context": context }
-    if let Some(_ifb57) = self.frame
-      mut f = _ifb57
+    if let Some(mut f) = self.frame
       a["frameId"] = f
     mut seq = self.seq
     self.request (Pending.Evaluate seq) "evaluate" a
@@ -932,8 +895,7 @@ impl DapClient
   pub def set_expression inout self expr:String value:String -> i64
     if self.capabilities["supportsSetExpression"].as_bool == (Some true)
       mut a = Dict { "expression": expr, "value": value }
-      if let Some(_ifb58) = self.frame
-        mut f = _ifb58
+      if let Some(mut f) = self.frame
         a["frameId"] = f
       mut seq = self.seq
       self.request (Pending.Evaluate seq) "setExpression" a
@@ -964,8 +926,7 @@ impl DapClient
         self.request (Pending.Other "setDataBreakpoints") "setDataBreakpoints" (Dict { "breakpoints": [] })
       for w in self.watchpoints
         mut a = Dict { "name": w }
-        if let Some(_ifb59) = self.frame
-          mut f = _ifb59
+        if let Some(mut f) = self.frame
           a["frameId"] = f
         self.request (Pending.DataInfo w) "dataBreakpointInfo" a
     else
@@ -988,107 +949,75 @@ impl DapClient
   pub def poll inout self -> Array[DapEvent]
     mut evs = []
     if self.resumed
+      self.resumed = false
       evs.push DapEvent.Continued
     for inc in self.rpc.incoming
       match inc
-        Incoming.Log(l) ->
-          mut l = l
+        Incoming.Log(mut l) ->
           evs.push (DapEvent.Log l)
-        Incoming.Exited(why) ->
-          mut why = why
+        Incoming.Exited(mut why) ->
           if self.dead.is_none
             self.dead = Some why
             evs.push (DapEvent.Exited why)
-        Incoming.Message(m) ->
-          mut m = m
+        Incoming.Message(mut m) ->
           self.message m evs
     if not self.parent.is_empty
       mut p = self.parent[0]
       for e in p.poll
-        mut _mm62 = false
+        mut matched = false
         match e
-          DapEvent.Output(_, _) -> _mm62 = true
+          DapEvent.Output(_, _) -> matched = true
           _ -> ()
-        if not _mm62
+        if not matched
           match e
             DapEvent.Log(_) ->
-              _mm62 = true
+              matched = true
             _ -> ()
-        if _mm62
+        if matched
           evs.push e
       self.parent[0] = p
-    _ifl63 = (self.child_wanted.take, self.rpc.port)
-    if ((_ifl63.0.is_some) and (_ifl63.1.is_some))
-      mut conf = ((_ifl63.0.unwrap)).0
-      mut request = ((_ifl63.0.unwrap)).1
-      mut port = (_ifl63.1.unwrap)
-      _m64 = RpcProcess.connect_tcp port self.rpc.name
-      match _m64
-        Ok(rpc) ->
-          mut rpc = rpc
-          mut launch = Launch
+    if let (Some((mut conf, mut request)), Some(mut port)) = (self.child_wanted.take, self.rpc.port)
+      match RpcProcess.connect_tcp port self.rpc.name
+        Ok(mut rpc) ->
+          mut launch = Launch { program: self.launch.program, args: [], cwd: self.launch.cwd, stop_on_entry: self.launch.stop_on_entry, request: request, name: self.launch.name, extra: conf, exact: true }
           mut child = DapClient.with_rpc rpc launch self.breakpoints
           child.options = self.options
-          _msw65 = self
+          msw_val = self
           self = child
-          child = _msw65
+          child = msw_val
           self.parent = [child]
-        Err(e) ->
-          mut e = e
+        Err(mut e) ->
           evs.push (DapEvent.Failed "child session: $e")
     evs
 
   def message inout self m:json.Json inout evs:Array[DapEvent] -> ()
-    _m66 = m["type"].as_str
-    mut _mf67 = false
-    if not _mf67
-      if ((_m66.is_some) and ((_m66.unwrap) == "event"))
-        _mf67 = true
-        self.event m evs
-    if not _mf67
-      if ((_m66.is_some) and ((_m66.unwrap) == "response"))
-        _mf67 = true
+    match m["type"].as_str
+      Some("event") -> self.event m evs
+      Some("response") ->
         mut seq = m["request_seq"].as_i64 ?? 0
-        _rmk68 = seq
-        _rmv69 = self.pending.get _rmk68
-        _ = self.pending.remove _rmk68
-        _le70 = _rmv69
-        if _le70.is_none
+        rem_key = seq
+        rem_val = self.pending.get rem_key
+        _ = self.pending.remove rem_key
+        let Some(mut kind) = rem_val else
           return ()
-        mut kind = (_le70.unwrap)
         if m["success"].as_bool == (Some false)
           mut msg = m["message"].as_str ?? "failed"
           mut detail = (m["body"]["error"]["format"].as_str.map (fn (f:String) = ": $f")) ?? ""
-          _ifl71 = kind
-          mut _ifm72 = false
-          if not _ifm72
-            match _ifl71
-              Pending.Evaluate(id) ->
-                _ifm72 = true
-                mut why = (m["body"]["error"]["format"].as_str) ?? msg
-                evs.push (DapEvent.Evaluated id (Err why))
-                return ()
-              _ -> ()
-          _ifl73 = kind
-          mut _ifm74 = false
-          if not _ifm74
-            match _ifl73
-              Pending.Variables(_) ->
-                _ifm74 = true
-                self.response kind (Dict { "variables": [] }) evs
-                return ()
-              _ -> ()
-          _mv75 = do
-            match kind
-              Pending.Launch -> "launch: "
-              Pending.Initialize -> "initialize: "
-              _ -> ""
-          evs.push (DapEvent.Failed "$_mv75$msg$detail")
+          if let Pending.Evaluate(id) = kind
+            mut why = (m["body"]["error"]["format"].as_str) ?? msg
+            evs.push (DapEvent.Evaluated id (Err why))
+            return ()
+          if let Pending.Variables(_) = kind
+            self.response kind (Dict { "variables": [] }) evs
+            return ()
+          match_val = match kind
+            Pending.Launch -> "launch: "
+            Pending.Initialize -> "initialize: "
+            _ -> ""
+          evs.push (DapEvent.Failed "$match_val$msg$detail")
           return ()
         self.response kind m["body"] evs
-    if not _mf67
-      if ((_m66.is_some) and ((_m66.unwrap) == "request"))
-        _mf67 = true
+      Some("request") ->
         mut seq = m["seq"].as_i64 ?? 0
         mut cmd = m["command"].as_str ?? ""
         if (cmd == "startDebugging") and self.rpc.port.is_some
@@ -1098,14 +1027,10 @@ impl DapClient
         else
           self.rpc.send (Dict { "seq": self.seq, "type": "response", "request_seq": seq, "success": false, "command": cmd, "message": "not supported" })
         self.seq += 1
-    if not _mf67
-      _mf67 = true
-      ()
-
+      _ -> ()
   def event inout self m:json.Json inout evs:Array[DapEvent] -> ()
     mut b = m["body"]
-    _m76 = m["event"].as_str ?? ""
-    match _m76
+    match m["event"].as_str ?? ""
       "initialized" ->
         mut paths: Array[Path] = self.breakpoints.keys
         self.configured = true
@@ -1118,8 +1043,7 @@ impl DapClient
         mut first = not self.stopped_once
         self.stopped_once = true
         if (first and (not self.launch.stop_on_entry)) and ((reason == "entry") or (self.launch.request == "attach"))
-          if let Some(_ifb77) = b["threadId"].as_i64
-            mut t = _ifb77
+          if let Some(mut t) = b["threadId"].as_i64
             self.thread = Some t
           mut paths: Array[Path] = self.breakpoints.keys
           for p in paths
@@ -1127,10 +1051,8 @@ impl DapClient
           self.request (Pending.Other "continue") "continue" (Dict { "threadId": self.thread ?? 1 })
           return ()
         self.running = false
-        _m78 = b["threadId"].as_i64
-        match _m78
-          Some(t) ->
-            mut t = t
+        match b["threadId"].as_i64
+          Some(mut t) ->
             self.thread = Some t
             self.request (Pending.StackTrace t reason) "stackTrace" (Dict { "threadId": t, "startFrame": 0, "levels": 50 })
           None ->
@@ -1146,15 +1068,14 @@ impl DapClient
           evs.push (DapEvent.Output category (b["output"].as_str ?? ""))
       "breakpoint" ->
         mut bp = b["breakpoint"]
-        if let Some(_ifb79) = bp["source"]["path"].as_str
-          mut p = _ifb79
+        if let Some(mut p) = bp["source"]["path"].as_str
           evs.push (DapEvent.Breakpoint (Path p) (trunc_u32 (bp["line"].as_u64 ?? 0)) (bp["verified"].as_bool ?? false))
       "terminated" ->
-        if self.running or (m["event"] == "terminated")
+        if self.running or (m["event"].as_str == (Some "terminated"))
           self.running = false
           evs.push DapEvent.Terminated
       "exited" ->
-        if self.running or (m["event"] == "terminated")
+        if self.running or (m["event"].as_str == (Some "terminated"))
           self.running = false
           evs.push DapEvent.Terminated
       _ ->
@@ -1165,22 +1086,11 @@ impl DapClient
       Pending.Initialize ->
         self.capabilities = b
         mut request = if (self.launch.request.is_empty) == true then "launch" else self.launch.request
-        mut args = Dict { "program": self.launch.program, "args": self.launch.args, "cwd": self.launch.cwd, "stopOnEntry": self.launch.stop_on_entry, "name": if (self.launch.name.is_empty) == true then "Turbine" else self.launch.name, "request": request }
-        if request == "attach"
-          if let Some(_ifb80) = args.as_object_mut
-            mut a = _ifb80
-            _ = a.remove "program"
-            _ = a.remove "args"
-            _ = a.remove "stopOnEntry"
-        _ifl81 = (args.as_object_mut, self.launch.extra.as_object)
-        if ((_ifl81.0.is_some) and (_ifl81.1.is_some))
-          mut a = (_ifl81.0.unwrap)
-          mut extra = (_ifl81.1.unwrap)
-          _dmap82 = extra
-          for _dk83 in _dmap82.keys
-            mut k = _dk83
-            mut v = _dmap82[_dk83]
-            a.insert k v
+        mut cfg_name = if (self.launch.name.is_empty) == true then "Turbine" else self.launch.name
+        mut args: json.Json = if request == "attach" then (Dict { "cwd": self.launch.cwd, "name": cfg_name, "request": request }) else (Dict { "program": self.launch.program, "args": self.launch.args, "cwd": self.launch.cwd, "stopOnEntry": self.launch.stop_on_entry, "name": cfg_name, "request": request })
+        if let Some(extra) = self.launch.extra.as_object
+          for k in extra.keys
+            args.set k extra[k]
         if self.launch.exact
           args = self.launch.extra
         mut command = if (request == "attach") == true then "attach" else "launch"
@@ -1191,49 +1101,31 @@ impl DapClient
         ()
       Pending.Other(_) ->
         ()
-      Pending.SetBreakpoints(path) ->
-        mut path = path
-        mut wanted: Array[u32] = ((self.breakpoints.get path).map (fn (s:Set[u32]) = s)) ?? []
-        for _for84 in (b["breakpoints"].as_array ?? []).enumerate
-          mut i = _for84.0
-          mut bp = _for84.1
+      Pending.SetBreakpoints(mut path) ->
+        mut wanted: Array[u32] = []
+        if let Some(s) = self.breakpoints.get path
+          for l in s
+            wanted.push l
+        for (mut i, mut bp) in (b["breakpoints"].as_array ?? []).enumerate
           mut line = ((bp["line"].as_u64.map (fn (l) = trunc_u32 l)).or_else (fn () = (wanted.get i))) ?? 0
           evs.push (DapEvent.Breakpoint path line (bp["verified"].as_bool ?? false))
       Pending.Threads ->
         mut t = b["threads"][0]["id"].as_i64 ?? 1
         self.thread = Some t
-        _mv91 = do
-          _rmk85 = -1
-          _rmv86 = self.pending.get _rmk85
-          _ = self.pending.remove _rmk85
-          _ms87 = _rmv86
-          mut _mf88 = false
-          mut _mres89: Option[String] = None
-          if not _mf88
-            match _ms87
-              Some(_vp90) ->
-                match _vp90
-                  Pending.Other(r) ->
-                    _mf88 = true
-                    _mres89 = Some (r)
-                  _ -> ()
-              _ -> ()
-          if not _mf88
-            _mf88 = true
-            _mres89 = Some ("pause")
-          _mres89.unwrap
-        mut reason = _mv91
+        mut reason = do
+          rem_key = -1
+          rem_val = self.pending.get rem_key
+          _ = self.pending.remove rem_key
+          match rem_val
+            Some(Pending.Other(r)) -> r
+            _ -> "pause"
         self.request (Pending.StackTrace t reason) "stackTrace" (Dict { "threadId": t, "startFrame": 0, "levels": 50 })
-      Pending.StackTrace(thread, reason) ->
-        mut thread = thread
-        mut reason = reason
-        _call93 = b["stackFrames"].as_array.map fn (a:Array[json.Json])
-          _call92 = a.map fn (f:json.Json)
+      Pending.StackTrace(mut thread, mut reason) ->
+        call_res = b["stackFrames"].as_array.map fn (a:Array[json.Json])
+          a.map fn (f:json.Json)
             Frame { id: f["id"].as_i64 ?? 0, name: f["name"].as_str ?? "?", path: f["source"]["path"].as_str.map (fn (_p) = Path _p), line: trunc_u32 (f["line"].as_u64 ?? 0), column: trunc_u32 (f["column"].as_u64 ?? 0) }
-          _call92
-        mut frames: Array[Frame] = _call93 ?? []
-        if let Some(_ifb94) = frames.first
-          mut top = _ifb94
+        mut frames: Array[Frame] = call_res ?? []
+        if let Some(mut top) = frames.first
           self.frame = Some top.id
           self.request Pending.Scopes "scopes" (Dict { "frameId": top.id })
         self.send_watchpoints
@@ -1248,73 +1140,72 @@ impl DapClient
             self.request (Pending.Variables name) "variables" (Dict { "variablesReference": r })
         if self.gathering.is_empty
           evs.push (DapEvent.Variables [])
-      Pending.Evaluate(id) ->
-        mut id = id
+      Pending.Evaluate(mut id) ->
         mut value = (b["result"].as_str.or_else (fn () = b["value"].as_str)) ?? ""
         mut kind = b["type"].as_str ?? ""
         evs.push (DapEvent.Evaluated id (Ok (value, kind, b["variablesReference"].as_i64 ?? 0)))
-      Pending.Children(id) ->
-        mut id = id
+      Pending.Children(mut id) ->
         evs.push (DapEvent.Children id (variables b))
-      Pending.DataInfo(expr) ->
-        mut expr = expr
+      Pending.DataInfo(mut expr) ->
         mut id = (b["dataId"].as_str) ?? ""
         if id.is_empty
-          _fmt95 = b["description"].as_str ?? "no data breakpoint there"
-          evs.push (DapEvent.Failed "can't watch $expr: $_fmt95")
-        if let Some(_ifb96) = self.data_ids.find (fn (_cp0) = (_cp0.0 == expr) and _cp0.1.is_none)
-          mut slot = _ifb96
-          slot.1 = Some id
-        if self.data_ids.all (fn (_cp0) = _cp0.1.is_some)
-          _call97 = (self.data_ids.drain 0..9223372036854775807).filter_map fn (_cp0)
-            mut v = _cp0.1
+          formatted = b["description"].as_str ?? "no data breakpoint there"
+          evs.push (DapEvent.Failed "can't watch $expr: $formatted")
+        mut di: i64 = 0
+        while di < self.data_ids.length
+          if (self.data_ids[di].0 == expr) and self.data_ids[di].1.is_none
+            self.data_ids[di] = (self.data_ids[di].0, Some id)
+            break
+          di += 1
+        if self.data_ids.all (fn (pair) = pair.1.is_some)
+          call_res_2 = (self.data_ids.drain 0..9223372036854775807).filter_map fn (pair)
+            mut v = pair.1
             v.filter (fn (v) = not v.is_empty)
-          mut bps: Array[json.Json] = _call97.map (fn (id) = Dict { "dataId": id, "accessType": "write" })
+          mut bps: Array[json.Json] = call_res_2.map (fn (id) = Dict { "dataId": id, "accessType": "write" })
           self.request (Pending.Other "setDataBreakpoints") "setDataBreakpoints" (Dict { "breakpoints": bps })
-      Pending.Variables(scope) ->
-        mut scope = scope
+      Pending.Variables(mut scope) ->
         mut vars = variables b
-        if let Some(_ifb98) = self.gathering.find (fn (_cp0) = (_cp0.0 == scope) and _cp0.1.is_none)
-          mut slot = _ifb98
-          slot.1 = Some vars
-        if self.gathering.all (fn (_cp0) = _cp0.1.is_some)
-          mut scopes = (self.gathering.drain 0..9223372036854775807).map (fn (_cp0) = (_cp0.0, _cp0.1 ?? ""))
+        mut gi: i64 = 0
+        while gi < self.gathering.length
+          if (self.gathering[gi].0 == scope) and self.gathering[gi].1.is_none
+            self.gathering[gi] = (self.gathering[gi].0, Some vars)
+            break
+          gi += 1
+        if self.gathering.all (fn (pair) = pair.1.is_some)
+          mut scopes = (self.gathering.drain 0..9223372036854775807).map (fn ((a, b)) = (a, b ?? []))
           evs.push (DapEvent.Variables scopes)
 
 
 ## A variable's name as written in the source: FreeBASIC's debug
 ## information calls TOTAL `TOTAL$0`.
 def plain_name n:String -> String
-  _mv108 = do
-    _rso99 = n
-    _dlm100 = "\$"
-    _rsoi101 = str_rfind _rso99 _dlm100
-    _ms102 = if _rsoi101 >= 0 then Some (_rso99[0:_rsoi101], _rso99[(_rsoi101 + _dlm100.length):]) else None
-    mut _mf103 = false
-    mut _mres104: Option[String] = None
-    if not _mf103
-      if (_ms102.is_some)
-        mut a = ((_ms102.unwrap)).0
-        mut d = ((_ms102.unwrap)).1
-        mut _sc107 = ((not a.is_empty) and (not d.is_empty))
-        if _sc107
-          _call106 = (_ben_utf8_chars d).all fn (c:String)
-            _asc105 = c
-            ((if (_asc105.is_empty) == true then -1 else (str_byte_at _asc105 0)) >= 48) and ((if (_asc105.is_empty) == true then -1 else (str_byte_at _asc105 0)) <= 57)
-          _sc107 = _call106
-        if (_sc107 and ((_ben_utf8_chars a).next.is_some_and (fn (c:String) = (_ben_is_alpha c) or (c == "_"))))
-          _mf103 = true
-          _mres104 = Some ("$a")
-    if not _mf103
-      _mf103 = true
-      _mres104 = Some (n)
-    _mres104.unwrap
-  _mv108
+  split_src = n
+  delim = "\$"
+  split_idx = str_rfind split_src delim
+  scrutinee = if split_idx >= 0 then Some (split_src[0:split_idx], split_src[(split_idx + delim.length):]) else None
+  mut matched = false
+  mut match_result: Option[String] = None
+  if not matched
+    if (scrutinee.is_some)
+      mut a = ((scrutinee.unwrap)).0
+      mut d = ((scrutinee.unwrap)).1
+      mut cond = ((not a.is_empty) and (not d.is_empty))
+      if cond
+        cond = (_ben_utf8_chars d).all fn (c:String)
+          ch = c
+          ((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) >= 48) and ((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) <= 57)
+      if (cond and ((_ben_utf8_chars a).next.is_some_and (fn (c:String) = (_ben_is_alpha c) or (c == "_"))))
+        matched = true
+        match_result = Some ("$a")
+  if not matched
+    matched = true
+    match_result = Some (n)
+  match_result.unwrap
 
 def variables b:json.Json -> Array[Variable]
-  _call109 = b["variables"].as_array.map fn (a:Array[json.Json])
+  call_res = b["variables"].as_array.map fn (a:Array[json.Json])
     a.map (fn (v:json.Json) = Variable { name: plain_name (v["name"].as_str ?? ""), value: v["value"].as_str ?? "", kind: v["type"].as_str ?? "", reference: v["variablesReference"].as_i64 ?? 0 })
-  _call109 ?? []
+  call_res ?? []
 
 ## A debug configuration from `.turbine/launch.json` or
 ## `.vscode/launch.json`, its `${...}` variables filled in.
@@ -1368,6 +1259,10 @@ pub def lang_for_type kind:String -> String
       "ruby"
     "ruby_lsp" ->
       "ruby"
+    "ben" ->
+      "bensh"
+    "benlang" ->
+      "bensh"
     "bensh" ->
       "bensh"
     "tessh" ->
@@ -1377,126 +1272,133 @@ pub def lang_for_type kind:String -> String
 
 ## JSON with comments and trailing commas (as VS Code writes it) → JSON.
 pub def strip_jsonc t:String -> String
-  mut (out, chars) = (String.with_capacity t.length, (_ben_utf8_chars t).peekable)
+  mut parts: Array[String] = []
+  n = t.length
+  mut i: i64 = 0
   mut in_str = false
-  while let Some(c) = chars.next
-    if (in_str and true)
-      out.push c
-      if c == "\\"
-        if let Some(_ifb110) = chars.next
-          mut n = _ifb110
-          out.push n
-      elif c == "\""
+  while i < n
+    b = str_byte_at t i
+    if in_str
+      parts.push t[i:(i + 1)]
+      if b == 92 and (i + 1) < n
+        parts.push t[(i + 1):(i + 2)]
+        i += 2
+        continue
+      if b == 34
         in_str = false
+      i += 1
       continue
-    _m111 = (c, chars.peek)
-    mut _mf112 = false
-    if not _mf112
-      if ((_m111.0 == "\""))
-        _mf112 = true
-        in_str = true
-        out.push c
-    if not _mf112
-      if ((_m111.0 == "/") and ((_m111.1.is_some) and ((_m111.1.unwrap) == "/")))
-        _mf112 = true
-        for n in chars.by_ref
-          if n == "\n"
-            out.push "\n"
-            break
-    if not _mf112
-      if ((_m111.0 == "/") and ((_m111.1.is_some) and ((_m111.1.unwrap) == "*")))
-        _mf112 = true
-        chars.next
-        mut prev = " "
-        for n in chars.by_ref
-          if (prev == "*") and (n == "/")
-            break
-          prev = n
-    if not _mf112
-      _mf112 = true
-      out.push c
-  mut b: Array[String] = _ben_utf8_chars out
-  mut res = String.with_capacity b.length
-  mut in_str = false
-  for i in 0..b.length
-    mut c = b[i]
-    if (in_str and true)
-      in_str = not ((c == "\"") and (((b[:i].rev.take_while (fn (x) = x == "\\")).length % 2) == 0))
-    elif c == "\""
+    if b == 34
       in_str = true
-    elif (c == ",") and ((b[i + 1:].find (fn (x) = not x.is_whitespace)).is_some_and (fn (x) = (x == "}") or (x == "]")))
+      parts.push "\""
+      i += 1
+    elif b == 47 and (i + 1) < n and (str_byte_at t (i + 1)) == 47
+      i += 2
+      while i < n and (str_byte_at t i) != 10
+        i += 1
+      if i < n
+        parts.push "\n"
+        i += 1
+    elif b == 47 and (i + 1) < n and (str_byte_at t (i + 1)) == 42
+      i += 2
+      while (i + 1) < n and not ((str_byte_at t i) == 42 and (str_byte_at t (i + 1)) == 47)
+        i += 1
+      if (i + 1) < n
+        i += 2
+      else
+        i = n
+    else
+      parts.push t[i:(i + 1)]
+      i += 1
+  no_comments = parts.join ""
+  mut out: Array[String] = []
+  m = no_comments.length
+  mut j: i64 = 0
+  in_str = false
+  while j < m
+    b = str_byte_at no_comments j
+    if in_str
+      out.push no_comments[j:(j + 1)]
+      if b == 92 and (j + 1) < m
+        out.push no_comments[(j + 1):(j + 2)]
+        j += 2
+        continue
+      if b == 34
+        in_str = false
+      j += 1
       continue
-    res += c
-  res
+    if b == 34
+      in_str = true
+      out.push "\""
+      j += 1
+    elif b == 44
+      mut k = j + 1
+      while k < m
+        kb = str_byte_at no_comments k
+        if kb == 32 or kb == 9 or kb == 10 or kb == 13
+          k += 1
+        else
+          break
+      if k < m and ((str_byte_at no_comments k) == 125 or (str_byte_at no_comments k) == 93)
+        j += 1
+        continue
+      out.push ","
+      j += 1
+    else
+      out.push no_comments[j:(j + 1)]
+      j += 1
+  out.join ""
 
 ## The project's debug configurations. `file`: the active file (for
 ## `${file}` and friends).
 pub def launch_configs root:Path file:Option[Path] -> Array[LaunchConfig]
   mut text = [".turbine/launch.json", ".vscode/launch.json"].find_map (fn (f) = (turbine_host.app_fs.read_to_string (root.join f)).ok)
-  _le113 = text
-  if _le113.is_none
+  let Some(mut text) = text else
     return []
-  mut text = (_le113.unwrap)
-  _le114 = json.try_parse (strip_jsonc text)
-  if _le114.is_err
+  let Ok(mut v) = json.try_parse (strip_jsonc text) else
     return []
-  mut v = (_le114.unwrap)
   mut file_s = (file.map (fn (f:Path) = "${f.display}")) ?? ""
-  _call117 = file.and_then fn (f:Path)
-    _sp115 = f
-    _pfx116 = root
-    (if (_sp115.starts_with _pfx116) == true then Some _sp115[_pfx116.length:] else None).ok
-  _call119 = file.and_then fn (f:Path)
-    _pfs118 = f.file_stem
-    if (_pfs118.is_empty) == true then None else Some _pfs118
-  _call121 = file.and_then fn (f:Path)
-    _pext120 = f.extension
-    if (_pext120.is_empty) == true then None else Some _pext120
-  mut vars: Array[(String, String)] = [("\${workspaceFolder}", "${root.display}"), ("\${workspaceRoot}", "${root.display}"), ("\${workspaceFolderBasename}", (root.file_name) ?? ""), ("\${file}", file_s), ("\${relativeFile}", (_call117.map (fn (f) = "${f.display}")) ?? ""), ("\${fileBasename}", ((file.and_then (fn (f:Path) = f.file_name))) ?? ""), ("\${fileBasenameNoExtension}", (_call119) ?? ""), ("\${fileDirname}", ((file.and_then (fn (f:Path) = Some (f.parent))).map (fn (f) = "${f.display}")) ?? ""), ("\${fileExtname}", (_call121.map (fn (e:String) = ".$e")) ?? ""), ("\${userHome}", (env.var "HOME") ?? "")]
-  _call135 = (v["configurations"].as_array ?? []).map fn (c_in:json.Json)
+  call_res = file.and_then fn (f:Path)
+    fs_str = "${f.display}"
+    rs_str = _ben_trim_end_matches "${root.display}" "/"
+    if fs_str == rs_str
+      return Some (Path "")
+    pfx = "$rs_str/"
+    if fs_str.starts_with pfx
+      return Some (Path fs_str[pfx.length:])
+    None
+  call_res_2 = file.and_then fn (f:Path)
+    stem = f.file_stem
+    if (stem.is_empty) == true then None else Some stem
+  call_res_3 = file.and_then fn (f:Path)
+    ext = f.extension
+    if (ext.is_empty) == true then None else Some ext
+  mut vars: Array[(String, String)] = [("\${workspaceFolder}", "${root.display}"), ("\${workspaceRoot}", "${root.display}"), ("\${workspaceFolderBasename}", (root.file_name) ?? ""), ("\${file}", file_s), ("\${relativeFile}", (call_res.map (fn (f) = "${f.display}")) ?? ""), ("\${fileBasename}", ((file.and_then (fn (f:Path) = f.file_name))) ?? ""), ("\${fileBasenameNoExtension}", (call_res_2) ?? ""), ("\${fileDirname}", ((file.and_then (fn (f:Path) = Some (f.parent))).map (fn (f) = "${f.display}")) ?? ""), ("\${fileExtname}", (call_res_3.map (fn (e:String) = ".$e")) ?? ""), ("\${userHome}", (env.get "HOME") ?? "")]
+  (v["configurations"].as_array ?? []).map fn (c_in:json.Json)
     mut c = c_in
     fill c vars
-    mut s = fn (k:String) = c[k].as_str ?? ""
-    _opt126 = c["cwd"].as_str.map (fn (_p) = Path _p)
-    mut cwd = _opt126 ?? root.to_path_buf
-    mut extra = c
-    if let Some(_ifb127) = extra.as_object_mut
-      mut o = _ifb127
-      for k in ["name", "type", "request", "program", "args", "cwd", "stopOnEntry"]
-        _ = o.remove k
-    _mv132 = do
-      _ms128 = c["args"]
-      mut _mf129 = false
-      mut _mres130 = None
-      if not _mf129
-        if (_ms128.as_array.is_some)
-          mut a = (_ms128.as_array.unwrap)
-          _mf129 = true
-          _call131 = a.filter_map fn (x)
-            x
-          _mres130 = Some (_call131)
-      if not _mf129
-        if (_ms128.as_str.is_some)
-          mut s = (_ms128.as_str.unwrap)
-          _mf129 = true
-          _mres130 = Some (s.split_whitespace)
-      if not _mf129
-        _mf129 = true
-        _mres130 = Some ([])
-      _mres130.unwrap
-    mut args = _mv132
-    _ca133 = do
-      mut k: String = "name"
-      c[k].as_str ?? ""
-    _ca134 = do
-      mut k: String = "type"
-      c[k].as_str ?? ""
-    LaunchConfig { name: _ca133, kind: _ca134, launch: Launch }
-  _call135
+    mut cwd = (c["cwd"].as_str.map (fn (_p) = Path _p)) ?? root.to_path_buf
+    mut extra_entries: Array[(String, json.Json)] = []
+    if let Some(o) = c.as_object
+      for k in o.keys
+        if k != "name" and k != "type" and k != "request" and k != "program" and k != "args" and k != "cwd" and k != "stopOnEntry"
+          extra_entries.push (k, o[k])
+    mut extra = json.from_entries extra_entries
+    mut args = match c["args"]
+      json.Json.Array(mut a) ->
+        a.filter_map (fn (x:json.Json) = x.as_str)
+      json.Json.String(mut s) -> s.split_whitespace
+      _ -> []
+    mut name = c["name"].as_str ?? ""
+    mut kind = c["type"].as_str ?? ""
+    mut program_s = c["program"].as_str ?? ""
+    mut req = c["request"].as_str ?? ""
+    mut stop_on_entry = c["stopOnEntry"].as_bool ?? false
+    LaunchConfig { name: name, kind: kind, launch: Launch { program: Path program_s, args: args, cwd: cwd, stop_on_entry: stop_on_entry, request: req, name: name, extra: extra, exact: false } }
 
 impl DapClient
   def drop inout self -> ()
-    if self.dead.is_none
+    if self.owner.strong_count == 1 and self.dead.is_none
       self.stop
 
 def wait inout c:DapClient f_in:fn (DapEvent) -> bool -> Array[DapEvent]
@@ -1523,29 +1425,28 @@ def debug lang:String files:Array[(String, String)] line:u32 var:String -> ()
   mut dir = env.temp_dir.join "turbine-live-$lang-${process.id}"
   fs.remove_dir_all dir
   (fs.mkdir_p dir).unwrap
-  for _for159 in files
-    mut name = _for159.0
-    mut text = _for159.1
+  for (mut name, mut text) in files
     (fs.write_text (dir.join name) text).unwrap
   mut file = dir.join files[0].0
   mut prep = prepare lang file dir
   mut dos = prep.adapter_lang.is_some
   mut xvfb = if (dos) == true then Some (((((process.Command.new "nix").args ["shell", "nixpkgs#xorg.xvfb", "-c", "Xvfb", ":79", "-screen", "0", "1024x768x24"]).env_remove "WAYLAND_DISPLAY").stdout 2).stderr 2).spawn.unwrap else None
-  if let Some(_ifb161) = prep.build
-    mut b = _ifb161
+  if let Some(mut b) = prep.build
     mut cmd = process.Command.new "sh"
-    ((cmd.arg "-c").arg b).current_dir dir
+    cmd = cmd.arg "-c"
+    cmd = cmd.arg b
+    cmd = cmd.current_dir dir
     if (dos and true)
-      ((cmd.env_remove "WAYLAND_DISPLAY").env "DISPLAY" ":79").env "SDL_AUDIODRIVER" "dummy"
+      cmd = cmd.env_remove "WAYLAND_DISPLAY"
+      cmd = cmd.env "DISPLAY" ":79"
+      cmd = cmd.env "SDL_AUDIODRIVER" "dummy"
     mut out = cmd.output.unwrap
     assert out.status.success
   mut program = if ((lang == "c-sharp") or (lang == "fsharp")) == true then ((dotnet_dll dir) ?? prep.program) else prep.program
-  _opt162 = prep.adapter_lang
-  mut adapter_lang = _opt162 ?? lang
-  _opt164 = adapter_in adapter_lang (Dict {})
-  mut (a, nix) = _opt164 ?? (panic "no adapter for $lang")
+  mut adapter_lang = (prep.adapter_lang) ?? lang
+  mut (a, nix) = (adapter_in adapter_lang (Dict {})) ?? (panic "no adapter for $lang")
   eprint "$lang: ${a.argv} (nix: $nix)"
-  mut launch = Launch
+  mut launch = Launch { program: program, args: [], cwd: prep.cwd, stop_on_entry: false, request: "", name: "", extra: prep.extra, exact: false }
   mut bps = Dict { file: [line] }
   mut c = (DapClient.start_adapter a launch bps (Dict {})).unwrap
   mut start = os_monotonic_ms ()
@@ -1553,74 +1454,40 @@ def debug lang:String files:Array[(String, String)] line:u32 var:String -> ()
   mut (stopped, vars) = (None, None)
   while (((os_monotonic_ms ()) - start) < (900 * 1000)) and vars.is_none
     for e in c.poll
-      mut _mf165 = false
-      if not _mf165
-        match e
-          DapEvent.Stopped(_, _, frames) ->
-            _mf165 = true
-            stopped = frames.first
-          _ -> ()
-      if not _mf165
-        match e
-          DapEvent.Variables(scopes) ->
-            if (stopped.is_some)
-              _mf165 = true
-              vars = Some scopes
-          _ -> ()
-      if not _mf165
-        match e
-          DapEvent.Exited(w) ->
-            _mf165 = true
-            panic "$lang: $w\n$log"
-          _ -> ()
-      if not _mf165
-        match e
-          DapEvent.Failed(w) ->
-            _mf165 = true
-            panic "$lang: $w\n$log"
-          _ -> ()
-      if not _mf165
-        if (e == DapEvent.Terminated)
-          _mf165 = true
-          panic "$lang: ended without stopping\n$log"
-      if not _mf165
-        _mf165 = true
-        ()
+      match e
+        DapEvent.Stopped(_, _, frames) -> stopped = frames.first
+        DapEvent.Variables(scopes) if stopped.is_some -> vars = Some scopes
+        DapEvent.Exited(w) -> panic "$lang: $w\n$log"
+        DapEvent.Failed(w) -> panic "$lang: $w\n$log"
+        DapEvent.Terminated -> panic "$lang: ended without stopping\n$log"
+        _ -> ()
       log.push "$e"
     sync.sleep_ms 20
   mut f = stopped ?? (panic "$lang: never stopped\n$log")
   assert_eq f.line line
   mut vars = vars.unwrap
-  _call185 = vars.any fn (_cp0)
-    mut vs = _cp0.1
+  mut has = vars.any fn (pair)
+    mut vs = pair.1
     vs.any fn (v)
-      _ca184 = do
+      do
         mut n: String = v.name
         mut n = (_ben_trim_start_chars n ["\$", "@"])
-        mut _sc183 = (n.eq_ignore_ascii_case var)
-        if not _sc183
-          _rso176 = n
-          _dlm177 = "_"
-          _rsoi178 = str_rfind _rso176 _dlm177
-          _call182 = (if _rsoi178 >= 0 then Some (_rso176[0:_rsoi178], _rso176[(_rsoi178 + _dlm177.length):]) else None).is_some_and fn (_cp0)
-            mut a = _cp0.0
-            mut d = _cp0.1
-            mut _sc181 = (a.eq_ignore_ascii_case var)
-            if _sc181
-              _call180 = (_ben_utf8_chars d).all fn (c:String)
-                _asc179 = c
-                ((if (_asc179.is_empty) == true then -1 else (str_byte_at _asc179 0)) >= 48) and ((if (_asc179.is_empty) == true then -1 else (str_byte_at _asc179 0)) <= 57)
-              _sc181 = _call180
-            _sc181
-          _sc183 = _call182
-        _sc183
-      _ca184
-  mut has = _call185
+        mut cond = (n.eq_ignore_ascii_case var)
+        if not cond
+          split_src = n
+          delim = "_"
+          split_idx = str_rfind split_src delim
+          cond = (if split_idx >= 0 then Some (split_src[0:split_idx], split_src[(split_idx + delim.length):]) else None).is_some_and fn ((mut a, mut d))
+            mut cond_2 = (a.eq_ignore_ascii_case var)
+            if cond_2
+              cond_2 = (_ben_utf8_chars d).all fn (c:String)
+                ch = c
+                ((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) >= 48) and ((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) <= 57)
+            cond_2
+        cond
   assert has
   c.stop
-  _ifl186 = xvfb
-  if (_ifl186.is_some)
-    mut x = (_ifl186.unwrap)
+  if let Some(mut x) = xvfb
     ((process.Command.new "pkill").args ["-9", "-f", "dosbox-x -fastlaunch -conf"]).status
     x.kill
   fs.remove_dir_all dir

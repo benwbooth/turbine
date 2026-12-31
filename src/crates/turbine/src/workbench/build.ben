@@ -46,13 +46,11 @@ impl BuildState
 
 impl Workbench
   pub def project_root self -> Path
-    _opt0 = ((self.windows.rev.find (fn (w) = (w.term.is_none and w.special.is_none) and w.ed.doc.path.is_some)).and_then (fn (w) = w.ed.doc.path)).map (fn (p) = lsp.project_root p)
-    _opt0 ?? self.shell.explorer.root
+    (((self.windows.rev.find (fn (w) = (w.term.is_none and w.special.is_none) and w.ed.doc.path.is_some)).and_then (fn (w) = w.ed.doc.path)).map (fn (p) = lsp.project_root p)) ?? self.shell.explorer.root
 
   ## Start a task, its output in the Output window.
   pub def run_task inout self t:BuildTask -> ()
-    if let Some(_ifb1) = self.build.task.take
-      mut j = _ifb1
+    if let Some(mut j) = self.build.task.take
       j.running.kill
     mut i = self.special_window "output"
     mut ed = self.windows[i].ed
@@ -69,62 +67,47 @@ impl Workbench
     mut tasks = build.tasks root
     match cmd
       "build.make" ->
-        _m2 = build.default_build tasks
-        match _m2
-          Some(t) ->
-            mut t = t
+        match build.default_build tasks
+          Some(mut t) ->
             mut t = t
             self.save_all_quietly
             self.run_task t
           None ->
             self.say "No build task here: Terminal > Run Task, or add .turbine/tasks.json"
       "terminal.build" ->
-        _m3 = build.default_build tasks
-        match _m3
-          Some(t) ->
-            mut t = t
+        match build.default_build tasks
+          Some(mut t) ->
             mut t = t
             self.save_all_quietly
             self.run_task t
           None ->
             self.say "No build task here: Terminal > Run Task, or add .turbine/tasks.json"
       "build.all" ->
-        _m4 = (tasks.find (fn (t) = t.group == "build-all")).or_else (fn () = build.default_build tasks)
-        match _m4
-          Some(t) ->
-            mut t = t
+        match (tasks.find (fn (t) = t.group == "build-all")).or_else (fn () = build.default_build tasks)
+          Some(mut t) ->
             mut t = t
             self.save_all_quietly
             self.run_task t
           None ->
             self.say "No build task here"
       "build.compile" ->
-        _le5 = self.windows.rev.find (fn (w) = w.term.is_none and w.special.is_none)
-        if _le5.is_none
+        let Some(mut w) = self.windows.rev.find (fn (w) = w.term.is_none and w.special.is_none) else
           return ()
-        mut w = (_le5.unwrap)
-        _le6 = (w.ed.doc.path, w.lang)
-        if not (((_le6.0.is_some) and (_le6.1.is_some)))
+        let (Some(mut path), Some(mut lang)) = (w.ed.doc.path, w.lang) else
           self.say "Save the file first to compile it"
           return ()
-        mut path = (_le6.0.unwrap)
-        mut lang = (_le6.1.unwrap)
         mut root = lsp.project_root path
-        _m7 = build.check_command lang path root
-        match _m7
-          Some(c) ->
-            mut c = c
+        match build.check_command lang path root
+          Some(mut c) ->
             self.save_all_quietly
-            _fmt8 = (path.file_name) ?? ""
-            mut t = BuildTask { label: "Compile $_fmt8", command: c, cwd: root, group: "build", default: false }
+            formatted = (path.file_name) ?? ""
+            mut t = BuildTask { label: "Compile $formatted", command: c, cwd: root, group: "build", default: false }
             self.run_task t
           None ->
             self.say "Nothing installed checks $lang files"
       "build.stop" ->
-        _m9 = self.build.task.take
-        match _m9
-          Some(j) ->
-            mut j = j
+        match self.build.task.take
+          Some(mut j) ->
             j.running.kill
             self.say "Stopped ${j.label}"
           None ->
@@ -137,32 +120,24 @@ impl Workbench
         mut d = ((Dialog.new "task:${root.display}" "Run Task").body (((ui.list "task" items 0).lines 12).chars 50)).buttons [ui.button "ok" "~R~un" true, ui.button "cancel" "Cancel" false]
         self.dialog = Some d
       "run.without_debug" ->
-        _le10 = self.windows.rev.find (fn (w) = w.term.is_none and w.special.is_none)
-        if _le10.is_none
+        let Some(mut w) = self.windows.rev.find (fn (w) = w.term.is_none and w.special.is_none) else
           return ()
-        mut w = (_le10.unwrap)
-        _le11 = (w.ed.doc.path, w.lang)
-        if not (((_le11.0.is_some) and (_le11.1.is_some)))
+        let (Some(mut path), Some(mut lang)) = (w.ed.doc.path, w.lang) else
           self.say "Save the file first to run it"
           return ()
-        mut path = (_le11.0.unwrap)
-        mut lang = (_le11.1.unwrap)
         mut root = lsp.project_root path
         mut run = ((tasks.find (fn (t) = t.group == "run")).map (fn (t) = t.command)).or_else (fn () = build.run_command lang path root)
         match run
-          Some(c) ->
-            mut c = c
+          Some(mut c) ->
             self.save_all_quietly
             self.new_terminal []
             if not self.windows.is_empty
-              if let Some(_ifb12) = self.windows[-1].term
-                mut t = _ifb12
-                _fmt13 = build.sh_quote "${root.display}"
-                t.paste "cd $_fmt13 && $c\n"
+              if let Some(mut t) = self.windows[-1].term
+                formatted_2 = build.sh_quote "${root.display}"
+                t.paste "cd $formatted_2 && $c\n"
                 self.windows[-1].term = Some t
             self.layout_dock
-            if let Some(_ifb14) = self.windows.last.map (fn (w) = w.win.id)
-              mut id = _ifb14
+            if let Some(mut id) = self.windows.last.map (fn (w) = w.win.id)
               self.shell.dock.show (Tab.Pane id)
           None ->
             self.say "Turbine doesn't know how to run $lang files"
@@ -191,28 +166,20 @@ impl Workbench
     l_c = lang
     tx_c = self.check_ready.0
     self.checks_finding += 1
-    _sp16 = fn ()
+    task = fn ()
       mut root = lsp.project_root p_c
       mut cmd = build.check_command l_c p_c root
       _ = tx_c.send (p_c, root, cmd)
       ()
-    spawn _sp16
+    spawn task
 
   ## Checks whose commands were found: run them.
   pub def checks_found inout self -> ()
-    while true
-      _trv17 = self.check_ready.1.try_recv
-      _wl18 = if (_trv17.is_some) == true then Ok (_trv17.unwrap) else Err "empty"
-      if not ((_wl18.is_ok))
-        break
-      mut path = ((_wl18.unwrap)).0
-      mut root = ((_wl18.unwrap)).1
-      mut cmd = ((_wl18.unwrap)).2
-      _ss19 = self.checks_finding
-      _ss20 = 1
-      self.checks_finding = if (_ss19 > _ss20) == true then (_ss19 - _ss20) else 0
-      if let Some(_ifb21) = cmd
-        mut cmd = _ifb21
+    while let Some((mut path, mut root, mut cmd)) = self.check_ready.1.try_recv
+      lhs_val = self.checks_finding
+      lhs_val_2 = 1
+      self.checks_finding = if (lhs_val > lhs_val_2) == true then (lhs_val - lhs_val_2) else 0
+      if let Some(mut cmd) = cmd
         self.run_check path root cmd
 
   def run_check inout self path:Path root:Path cmd:String -> ()
@@ -233,11 +200,8 @@ impl Workbench
     for w in self.windows
       if w.term.is_some or w.special.is_some
         continue
-      _le22 = (w.ed.doc.path, w.lang)
-      if not (((_le22.0.is_some) and (_le22.1.is_some)))
+      let (Some(mut p), Some(mut lang)) = (w.ed.doc.path, w.lang) else
         continue
-      mut p = (_le22.0.unwrap)
-      mut lang = (_le22.1.unwrap)
       if (w.lsp_key.is_none and (not (self.lsp_missing.contains lang))) and (not (lsp.server_names lang).is_empty)
         continue
       mut dirty = w.ed.doc.dirty
@@ -245,35 +209,25 @@ impl Workbench
       mut no_server = w.lsp_key.is_none and ((self.lsp_missing.contains lang) or (lsp.server_names lang).is_empty)
       if (no_server and (not dirty)) and (before != (Some false))
         want.push (p, lang)
-    for _for23 in want
-      mut p = _for23.0
-      mut l = _for23.1
+    for (mut p, mut l) in want
       self.check_file p l
     mut changed = false
     mut out = ""
     mut finished = None
-    if let Some(_ifb24) = self.build.task
-      mut j = _ifb24
+    if let Some(mut j) = self.build.task
       for e in j.running.rx.try_drain
         match e
-          RunEvent.Line(l) ->
-            mut l = l
-            if let Some(_ifb25) = j.parser.line l
-              mut p = _ifb25
+          RunEvent.Line(mut l) ->
+            if let Some(mut p) = j.parser.line l
               j.problems.push p
             out += l
             out += "\n"
-          RunEvent.Done(code, why) ->
-            mut code = code
-            mut why = why
+          RunEvent.Done(mut code, mut why) ->
             finished = Some (code, why)
             break
     if not out.is_empty
       self.append_output out
-    _ifl26 = finished
-    if (_ifl26.is_some)
-      mut code = ((_ifl26.unwrap)).0
-      mut why = ((_ifl26.unwrap)).1
+    if let Some((mut code, mut why)) = finished
       mut j = self.build.task.take.unwrap
       mut (errors, warnings) = ((j.problems.filter (fn (p) = p.severity == 1)).length, (j.problems.filter (fn (p) = p.severity == 2)).length)
       self.build.problems.retain fn (_, v)
@@ -281,40 +235,18 @@ impl Workbench
       for p in j.problems
         (self.build.problems.entry p.path).or_default.push p
       changed = true
-      _mv30 = do
-        _ms27 = code
-        mut _mf28 = false
-        mut _mres29: Option[String] = None
-        if not _mf28
-          if ((_ms27.is_some) and ((_ms27.unwrap) == 0))
-            _mf28 = true
-            _mres29 = Some ("succeeded")
-        if not _mf28
-          if (_ms27.is_some)
-            mut c = (_ms27.unwrap)
-            _mf28 = true
-            _mres29 = Some ("failed (exit $c)")
-        if not _mf28
-          if (_ms27.is_none)
-            if (not why.is_empty)
-              _mf28 = true
-              _mres29 = Some ("didn't start: $why")
-        if not _mf28
-          if (_ms27.is_none)
-            _mf28 = true
-            _mres29 = Some ("stopped")
-        _mres29.unwrap
-      mut how = _mv30
+      mut how = match code
+        Some(0) -> "succeeded"
+        Some(mut c) -> "failed (exit $c)"
+        None if not why.is_empty -> "didn't start: $why"
+        None -> "stopped"
       mut tail = if ((errors + warnings) > 0) == true then ": $errors errors, $warnings warnings" else ""
       self.append_output "\n${j.label} $how$tail\n"
       self.say "${j.label} $how$tail"
-      if (code != (Some 0)) and (self.driver.waiting.is_some_and (fn (_cp0) = _cp0.0.contains "succeeded"))
+      if (code != (Some 0)) and (self.driver.waiting.is_some_and (fn (pair) = pair.0.contains "succeeded"))
         self.driver.waiting = None
         self.fail_queue "${j.label} $how$tail - read the Output panel"
-      _ifl31 = self.debug_after_build.take
-      if (_ifl31.is_some)
-        mut lang = ((_ifl31.unwrap)).0
-        mut launch = ((_ifl31.unwrap)).1
+      if let Some((mut lang, mut launch)) = self.debug_after_build.take
         if code == (Some 0)
           self.launch_debugger lang launch
         else
@@ -323,15 +255,11 @@ impl Workbench
         self.show_tab Tab.Problems
         self.shell.focus = shell.Focus.Editors
     mut done = []
-    for _for32 in self.build.checks.enumerate
-      mut i = _for32.0
-      mut j = _for32.1
+    for (mut i, mut j) in self.build.checks.enumerate
       for e in j.running.rx.try_drain
         match e
-          RunEvent.Line(l) ->
-            mut l = l
-            if let Some(_ifb33) = j.parser.line l
-              mut p = _ifb33
+          RunEvent.Line(mut l) ->
+            if let Some(mut p) = j.parser.line l
               j.problems.push p
           RunEvent.Done ->
             done.push i
@@ -352,41 +280,39 @@ impl Workbench
       mut w = self.windows[_wi]
       if (w.term.is_some or w.special.is_some) or w.lsp_key.is_some
         continue
-      _le34 = w.ed.doc.path
-      if _le34.is_none
+      let Some(mut p) = w.ed.doc.path else
         continue
-      mut p = (_le34.unwrap)
       if (self.build.marked.get w.win.id) == (Some generation)
         continue
       self.build.marked.insert w.win.id generation
       mut probs = self.build.problems.get (Workbench.canon p)
-      _call44 = probs.flatten.map fn (p)
-        _ss35 = w.ed.doc.len_lines
-        _ss36 = 1
-        _mn37 = p.line
-        _mn38 = if (_ss35 > _ss36) == true then (_ss35 - _ss36) else 0
-        mut line = if (_mn37 < _mn38) == true then _mn37 else _mn38
+      call_res = probs.flatten.map fn (p)
+        lhs_val = w.ed.doc.len_lines
+        lhs_val_2 = 1
+        min_val = p.line
+        min_val_2 = if (lhs_val > lhs_val_2) == true then (lhs_val - lhs_val_2) else 0
+        mut line = if (min_val < min_val_2) == true then min_val else min_val_2
         mut text = w.ed.doc.line line
-        _mn39 = text.length
-        _mn40 = text.length - text.trim_start.length
-        mut start = ((text.char_indices.nth p.col).map (fn (_cp0) = _cp0.0)) ?? (if (_mn39 < _mn40) == true then _mn39 else _mn40)
-        _call42 = (text[start:].find (fn (c:String) = not ((_ben_is_alnum c) or (c == "_")))).map fn (e)
-          _mx41 = 1
-          start + (if (e > _mx41) == true then e else _mx41)
-        _mx43 = _call42 ?? text.length
-        mut r_end = if (_mx43 > start) == true then _mx43 else start
+        min_val_3 = text.length
+        min_val_4 = text.length - text.trim_start.length
+        mut start = ((text.char_indices.nth p.col).map (fn (pair) = pair.0)) ?? (if (min_val_3 < min_val_4) == true then min_val_3 else min_val_4)
+        call_res_2 = (text[start:].find (fn (c:String) = not ((_ben_is_alnum c) or (c == "_")))).map fn (e)
+          max_val = 1
+          start + (if (e > max_val) == true then e else max_val)
+        max_val_2 = call_res_2 ?? text.length
+        mut r_end = if (max_val_2 > start) == true then max_val_2 else start
         DiagMark { line: line, start: start, r_end: r_end, severity: p.severity, message: p.message }
-      w.ed.diagnostics = _call44
+      w.ed.diagnostics = call_res
       self.windows[_wi] = w
 
   ## Problems in files that aren't open (for the Problems view).
   pub def closed_file_problems self -> Array[(Path, Array[Problem])]
-    _call46 = self.build.problems.filter fn (_cp0)
-      mut p = _cp0.0
-      _call45 = self.windows.any fn (w)
+    call_res = self.build.problems.filter fn (pair)
+      mut p = pair.0
+      call_res_2 = self.windows.any fn (w)
         w.term.is_none and (w.ed.doc.path.is_some_and (fn (q) = (Workbench.canon q) == p))
-      not _call45
-    _call46.map (fn (_cp0) = (_cp0.0, _cp0.1))
+      not call_res_2
+    call_res.map (fn ((a, b)) = (a, b))
 
   pub def build_busy self -> bool
     (self.build.task.is_some or (not self.build.checks.is_empty)) or (self.checks_finding > 0)

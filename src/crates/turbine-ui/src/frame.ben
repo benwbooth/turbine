@@ -38,13 +38,13 @@ pub def draw_title_in inout c:Canvas r:Rect title:String style:Style right_room:
   mut t: String = title
   if ((trunc_i32 (str_width t)) + 2) > room
     while (not t.is_empty) and (((trunc_i32 (str_width t)) + 3) > room)
-      _b0 = str_byte_at t 0
+      b_val = str_byte_at t 0
       mut _step: i64 = 1
-      if (_b0 & 248) == 240
+      if (b_val & 248) == 240
         _step = 4
-      elif (_b0 & 240) == 224
+      elif (b_val & 240) == 224
         _step = 3
-      elif (_b0 & 224) == 192
+      elif (b_val & 224) == 192
         _step = 2
       if _step > t.length
         _step = t.length
@@ -52,9 +52,9 @@ pub def draw_title_in inout c:Canvas r:Rect title:String style:Style right_room:
     t = "…$t"
   mut text = " $t "
   mut w = trunc_i32 (str_width text)
-  _mx0 = right - w
-  _cl1 = r.x + ((r.w - w) / 2)
-  mut x = if (_cl1 < left) == true then left else (if (_cl1 > (if (_mx0 > left) == true then _mx0 else left)) == true then (if (_mx0 > left) == true then _mx0 else left) else _cl1)
+  max_val = right - w
+  clamped_in = r.x + ((r.w - w) / 2)
+  mut x = if (clamped_in < left) == true then left else (if (clamped_in > (if (max_val > left) == true then max_val else left)) == true then (if (max_val > left) == true then max_val else left) else clamped_in)
   c.r_print x r.y text style
   if t != title
     cut.note (Rect.new x r.y w 1) title
@@ -66,18 +66,17 @@ pub const SCROLL: Array[String] = ["▲", "▼", "◄", "►", "▒", "■"]
 pub const SLIDER: Array[String] = ["\u{10FF00}", "\u{10FF01}", "\u{10FF02}", "\u{10FF03}", "\u{10FF04}", "\u{10FF05}", "\u{10FF06}", "\u{10FF07}"]
 ## A slider character as a terminal shows it (quadrant and half blocks).
 pub def slider_fallback ch:String -> Option[String]
-  _mv2 = do
-    match ch
-      "\u{10FF00}" -> "▗"
-      "\u{10FF01}" -> "▐"
-      "\u{10FF03}" -> "▐"
-      "\u{10FF02}" -> "▝"
-      "\u{10FF04}" -> "▗"
-      "\u{10FF05}" -> "▄"
-      "\u{10FF07}" -> "▄"
-      "\u{10FF06}" -> "▖"
-      _ -> return None
-  Some _mv2
+  match_val = match ch
+    "\u{10FF00}" -> "▗"
+    "\u{10FF01}" -> "▐"
+    "\u{10FF03}" -> "▐"
+    "\u{10FF02}" -> "▝"
+    "\u{10FF04}" -> "▗"
+    "\u{10FF05}" -> "▄"
+    "\u{10FF07}" -> "▄"
+    "\u{10FF06}" -> "▖"
+    _ -> return None
+  Some match_val
 
 ## How long a slider stays after its view scrolls.
 const SLIDER_STAYS: i64 = 1200
@@ -117,28 +116,11 @@ def slider_shows x:i32 y:i32 across:bool first:i64 -> bool
     mut cur_wake = WAKE
     WAKE = Some (cur_wake.map_or until (fn (t) = if (t < until) == true then t else until))
     recent = true
-  _mv17 = do
-    _ms14 = (BAR_VIEW, POINTER)
-    mut _mf15 = false
-    mut _mres16: Option[bool] = None
-    if not _mf15
-      if ((_ms14.0.is_some) and (_ms14.1.is_some))
-        mut v = (_ms14.0.unwrap)
-        mut px = ((_ms14.1.unwrap)).0
-        mut py = ((_ms14.1.unwrap)).1
-        _mf15 = true
-        _mres16 = Some (v.contains (Point.new px py))
-    if not _mf15
-      if ((_ms14.0.is_none) and (_ms14.1.is_some))
-        mut px = ((_ms14.1.unwrap)).0
-        mut py = ((_ms14.1.unwrap)).1
-        _mf15 = true
-        _mres16 = Some (if (across) == true then (py == y) else (px == x))
-    if not _mf15
-      _mf15 = true
-      _mres16 = Some (false)
-    _mres16.unwrap
-  mut hover = _mv17
+  mut hover = match (BAR_VIEW, POINTER)
+    (Some(mut v), Some((mut px, mut py))) -> v.contains (Point.new px py)
+    (None, Some((mut px, mut py))) ->
+      if (across) == true then (py == y) else (px == x)
+    _ -> false
   recent or hover
 
 ## A slider's place and length: as a thumb's, but never shorter than two
@@ -147,49 +129,31 @@ def slider_thumb track:i64 first:i64 shown:i64 total:i64 -> (i64, i64)
   mut (at, len) = thumb track first shown total
   if ((len == 0) or (len >= 2)) or (track < 2)
     return (at, len)
-  _mx18 = if (total > shown) == true then (total - shown) else 0
-  _mx19 = 1
-  mut span = if (_mx18 > _mx19) == true then _mx18 else _mx19
+  max_val = if (total > shown) == true then (total - shown) else 0
+  max_val_2 = 1
+  mut span = if (max_val > max_val_2) == true then max_val else max_val_2
   ((((if (first < span) == true then first else span) * (track - 2)) + (span / 2)) / span, 2)
 
 ## The slider over what's under it (its colour the bar's).
 def draw_slider inout c:Canvas x:i32 y:i32 len:i32 across:bool style:Style -> ()
   for i in 0..len
     mut (cx, cy) = if (across) == true then (x + i, y) else (x, y + i)
-    _mv23 = do
-      _ms20 = (len, i)
-      mut _mf21 = false
-      mut _mres22: Option[i64] = None
-      if not _mf21
-        if ((_ms20.0 == 1))
-          _mf21 = true
-          _mres22 = Some (3)
-      if not _mf21
-        if ((_ms20.1 == 0))
-          _mf21 = true
-          _mres22 = Some (0)
-      if not _mf21
-        mut n = _ms20.0
-        mut i = _ms20.1
-        if (i == (n - 1))
-          _mf21 = true
-          _mres22 = Some (2)
-      if not _mf21
-        _mf21 = true
-        _mres22 = Some (1)
-      _mres22.unwrap
-    mut piece = _mv23
+    mut piece = match (len, i)
+      (1, _) -> 3
+      (_, 0) -> 0
+      (mut n, mut i) if i == (n - 1) -> 2
+      _ -> 1
     mut g = SLIDER[piece + (if (across) == true then 4 else 0)]
     mut bg = (c.style_at cx cy).map_or style.bg (fn (s) = s.bg)
-    mut _su24 = style
-    _su24.bg = bg
-    c.r_print cx cy g _su24
+    mut updated = style
+    updated.bg = bg
+    c.r_print cx cy g updated
 
 ## Vertical scroll bar: ↑ track ■ ↓ (characters from the control style).
 pub def draw_vscroll inout c:Canvas x:i32 y:i32 h:i32 first:i64 shown:i64 total:i64 style:Style ch:Array[String] -> ()
   if ch[0].is_empty
-    _mx25 = 0
-    mut (at, len) = slider_thumb (trunc_i64 (if (h > _mx25) == true then h else _mx25)) first shown total
+    max_val = 0
+    mut (at, len) = slider_thumb (trunc_i64 (if (h > max_val) == true then h else max_val)) first shown total
     if (len > 0) and (slider_shows x y false first)
       draw_slider c x (y + (trunc_i32 at)) (trunc_i32 len) false style
     return ()
@@ -198,9 +162,9 @@ pub def draw_vscroll inout c:Canvas x:i32 y:i32 h:i32 first:i64 shown:i64 total:
   c.r_print x y ch[0] style
   c.r_print x ((y + h) - 1) ch[1] style
   c.vline x (y + 1) (h - 2) ch[4] style
-  _mx26 = h - 2
-  _mx27 = 0
-  mut (at, len) = thumb (trunc_i64 (if (_mx26 > _mx27) == true then _mx26 else _mx27)) first shown total
+  max_val_2 = h - 2
+  max_val_3 = 0
+  mut (at, len) = thumb (trunc_i64 (if (max_val_2 > max_val_3) == true then max_val_2 else max_val_3)) first shown total
   mut ts = thumb_style style
   for i in 0..len
     c.r_print x ((y + 1) + (trunc_i32 (at + i))) "█" ts
@@ -210,19 +174,19 @@ pub def draw_vscroll inout c:Canvas x:i32 y:i32 h:i32 first:i64 shown:i64 total:
 pub def thumb_style track:Style -> Style
   mut fg = if ((track.bg == vga.LIGHT_GRAY) or (track.bg == vga.WHITE)) == true then vga.WHITE else vga.LIGHT_GRAY
   mut fg = if (fg == track.bg) == true then vga.BLACK else fg
-  mut _su28 = track
-  _su28.fg = fg
-  _su28
+  mut updated = track
+  updated.fg = fg
+  updated
 
 ## The thumb's place and length on a track: as long as the share of the
 ## contents in view, where the view is.
 pub def thumb track:i64 first:i64 shown:i64 total:i64 -> (i64, i64)
   if (track == 0) or (shown >= total)
     return (0, 0)
-  _mx29 = 1
-  mut total = if (total > _mx29) == true then total else _mx29
-  _cl30 = (track * shown).div_ceil total
-  mut len = if (_cl30 < 1) == true then 1 else (if (_cl30 > track) == true then track else _cl30)
+  max_val = 1
+  mut total = if (total > max_val) == true then total else max_val
+  clamped_in = (track * shown).div_ceil total
+  mut len = if (clamped_in < 1) == true then 1 else (if (clamped_in > track) == true then track else clamped_in)
   mut room = track - len
   mut span = if (total > shown) == true then (total - shown) else 0
   mut at = if (span == 0) == true then 0 else ((((if (first < span) == true then first else span) * room) + (span / 2)) / span)
@@ -231,8 +195,8 @@ pub def thumb track:i64 first:i64 shown:i64 total:i64 -> (i64, i64)
 ## Horizontal scroll bar: ← track ■ →.
 pub def draw_hscroll inout c:Canvas x:i32 y:i32 w:i32 first:i64 shown:i64 total:i64 style:Style ch:Array[String] -> ()
   if ch[0].is_empty
-    _mx31 = 0
-    mut (at, len) = slider_thumb (trunc_i64 (if (w > _mx31) == true then w else _mx31)) first shown total
+    max_val = 0
+    mut (at, len) = slider_thumb (trunc_i64 (if (w > max_val) == true then w else max_val)) first shown total
     if (len > 0) and (slider_shows x y true first)
       draw_slider c (x + (trunc_i32 at)) y (trunc_i32 len) true style
     return ()
@@ -241,9 +205,9 @@ pub def draw_hscroll inout c:Canvas x:i32 y:i32 w:i32 first:i64 shown:i64 total:
   c.r_print x y ch[2] style
   c.r_print ((x + w) - 1) y ch[3] style
   c.hline (x + 1) y (w - 2) ch[4] style
-  _mx32 = w - 2
-  _mx33 = 0
-  mut (at, len) = thumb (trunc_i64 (if (_mx32 > _mx33) == true then _mx32 else _mx33)) first shown total
+  max_val_2 = w - 2
+  max_val_3 = 0
+  mut (at, len) = thumb (trunc_i64 (if (max_val_2 > max_val_3) == true then max_val_2 else max_val_3)) first shown total
   mut ts = thumb_style style
   for i in 0..len
     c.r_print ((x + 1) + (trunc_i32 (at + i))) y "█" ts

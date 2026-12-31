@@ -10,34 +10,11 @@ from turbine_text.compat import _ben_arr_concat_str, _ben_trim_end_chars, _ben_u
 
 ## A key as vim names it ("d", "<C-d>").
 def vim_name k:KeyEvent -> Option[String]
-  _mv3 = do
-    _ms0 = k.key
-    mut _mf1 = false
-    mut _mres2: Option[Option[String]] = None
-    if not _mf1
-      match _ms0
-        Key.Char(c) ->
-          if (k.mods.ctrl and (not k.mods.alt))
-            _mf1 = true
-            _mres2 = Some (Some "<C-${c.to_lower}>")
-        _ -> ()
-    if not _mf1
-      match _ms0
-        Key.Char(c) ->
-          if (not k.mods.alt)
-            _mf1 = true
-            _mres2 = Some (Some "$c")
-        _ -> ()
-    if not _mf1
-      if (_ms0 == Key.Tab)
-        if (k.mods == Mods.NONE)
-          _mf1 = true
-          _mres2 = Some (Some "<Tab>")
-    if not _mf1
-      _mf1 = true
-      _mres2 = Some (None)
-    _mres2.unwrap
-  _mv3
+  match k.key
+    Key.Char(c) if k.mods.ctrl and not k.mods.alt -> Some "<C-${c.to_lower}>"
+    Key.Char(c) if not k.mods.alt -> Some "$c"
+    Key.Tab if k.mods == Mods.NONE -> Some "<Tab>"
+    _ -> None
 
 ## The keys this layer takes (with what's pending before them), as the
 ## commands they run ("" for the ones done here).
@@ -53,18 +30,12 @@ def _rpos_code_win ws:Array[EdWin] -> Option[i64]
 impl Workbench
   ## One of those keys, for the front editor's vim: done. True when taken.
   pub def vim_host_key inout self k:KeyEvent -> bool
-    _le4 = vim_name k
-    if _le4.is_none
+    let Some(mut name) = vim_name k else
       return false
-    mut name = (_le4.unwrap)
-    _le5 = self.windows.last
-    if _le5.is_none
+    let Some(mut w) = self.windows.last else
       return false
-    mut w = (_le5.unwrap)
-    _le6 = w.vim
-    if _le6.is_none
+    let Some(mut s) = w.vim else
       return false
-    mut s = (_le6.unwrap)
     if s.cmd.kind != "\0"
       return false
     mut mode = s.vi.mode_name
@@ -77,317 +48,277 @@ impl Workbench
       self.vim_clear_pending
       self.vim_hold = seq
       return true
-    _le7 = KEYS.find (fn (_cp0) = _cp0.0 == seq)
-    if _le7.is_none
+    extracted = KEYS.find (fn (pair) = pair.0 == seq)
+    if extracted.is_none
       return false
-    mut cmd = ((_le7.unwrap)).1
+    mut cmd = ((extracted.unwrap)).1
     self.vim_clear_pending
     if not cmd.is_empty
       self.run_command cmd
       return true
-    _le8 = self.windows.last_mut
-    if _le8.is_none
+    let Some(mut w) = self.windows.last_mut else
       return true
-    mut w = (_le8.unwrap)
     mut ed = w.ed
-    _mx9 = ed.area.h
-    _mx10 = 1
-    mut h = if (_mx9 > _mx10) == true then _mx9 else _mx10
+    max_val = ed.area.h
+    max_val_2 = 1
+    mut h = if (max_val > max_val_2) == true then max_val else max_val_2
     mut (line, _) = ed.cursor_line_col
-    _ss12 = ed.doc.len_lines
-    _ss13 = 1
-    mut last = if (_ss12 > _ss13) == true then (_ss12 - _ss13) else 0
+    lhs_val = ed.doc.len_lines
+    lhs_val_2 = 1
+    mut last = if (lhs_val > lhs_val_2) == true then (lhs_val - lhs_val_2) else 0
     match seq
       "<C-d>" ->
-        _ifv24 = do
+        branch_val = do
           if (seq == "<C-d>") or (seq == "<C-u>")
-            _mx18 = h / 2
-            _mx19 = 1
-            _tv20 = if (_mx18 > _mx19) == true then _mx18 else _mx19
-            _tv20
+            max_val_3 = h / 2
+            max_val_4 = 1
+            if (max_val_3 > max_val_4) == true then max_val_3 else max_val_4
           else
-            _mx21 = h - 2
-            _mx22 = 1
-            _tv23 = if (_mx21 > _mx22) == true then _mx21 else _mx22
-            _tv23
-        mut n = trunc_i64 _ifv24
+            max_val_5 = h - 2
+            max_val_6 = 1
+            if (max_val_5 > max_val_6) == true then max_val_5 else max_val_6
+        mut n = trunc_i64 branch_val
         mut down = (seq == "<C-d>") or (seq == "<C-f>")
-        _ifv29 = do
+        mut to = do
           if (down and true)
-            _mn26 = line + n
-            _tv27 = if (_mn26 < last) == true then _mn26 else last
-            _tv27
+            min_val = line + n
+            if (min_val < last) == true then min_val else last
           else
-            _tv28 = if (line > n) == true then (line - n) else 0
-            _tv28
-        mut to = _ifv29
-        _ifv36 = do
+            if (line > n) == true then (line - n) else 0
+        branch_val_2 = do
           if (down and true)
-            _mn32 = ed.scroll_y + n
-            _tv33 = if (_mn32 < last) == true then _mn32 else last
-            _tv33
+            min_val_2 = ed.scroll_y + n
+            if (min_val_2 < last) == true then min_val_2 else last
           else
-            _ss34 = ed.scroll_y
-            _tv35 = if (_ss34 > n) == true then (_ss34 - n) else 0
-            _tv35
-        ed.scroll_y = _ifv36
-        _ca37 = do
+            lhs_val_3 = ed.scroll_y
+            if (lhs_val_3 > n) == true then (lhs_val_3 - n) else 0
+        ed.scroll_y = branch_val_2
+        arg_val = do
           mut ed: EditorView = ed
           mut l: i64 = to
           mut start = ed.doc.rope.line_to_char l
           start + ((_ben_utf8_chars (ed.doc.line l)).take_while (fn (c) = c.is_whitespace)).length
-        ed.cursor = _ca37
+        ed.cursor = arg_val
         ed.anchor = None
         ed.ensure_cursor_visible
       "<C-u>" ->
-        _ifv48 = do
+        branch_val_3 = do
           if (seq == "<C-d>") or (seq == "<C-u>")
-            _mx42 = h / 2
-            _mx43 = 1
-            _tv44 = if (_mx42 > _mx43) == true then _mx42 else _mx43
-            _tv44
+            max_val_7 = h / 2
+            max_val_8 = 1
+            if (max_val_7 > max_val_8) == true then max_val_7 else max_val_8
           else
-            _mx45 = h - 2
-            _mx46 = 1
-            _tv47 = if (_mx45 > _mx46) == true then _mx45 else _mx46
-            _tv47
-        mut n = trunc_i64 _ifv48
+            max_val_9 = h - 2
+            max_val_10 = 1
+            if (max_val_9 > max_val_10) == true then max_val_9 else max_val_10
+        mut n = trunc_i64 branch_val_3
         mut down = (seq == "<C-d>") or (seq == "<C-f>")
-        _ifv53 = do
+        mut to = do
           if (down and true)
-            _mn50 = line + n
-            _tv51 = if (_mn50 < last) == true then _mn50 else last
-            _tv51
+            min_val_3 = line + n
+            if (min_val_3 < last) == true then min_val_3 else last
           else
-            _tv52 = if (line > n) == true then (line - n) else 0
-            _tv52
-        mut to = _ifv53
-        _ifv60 = do
+            if (line > n) == true then (line - n) else 0
+        branch_val_4 = do
           if (down and true)
-            _mn56 = ed.scroll_y + n
-            _tv57 = if (_mn56 < last) == true then _mn56 else last
-            _tv57
+            min_val_4 = ed.scroll_y + n
+            if (min_val_4 < last) == true then min_val_4 else last
           else
-            _ss58 = ed.scroll_y
-            _tv59 = if (_ss58 > n) == true then (_ss58 - n) else 0
-            _tv59
-        ed.scroll_y = _ifv60
-        _ca61 = do
+            lhs_val_4 = ed.scroll_y
+            if (lhs_val_4 > n) == true then (lhs_val_4 - n) else 0
+        ed.scroll_y = branch_val_4
+        arg_val_2 = do
           mut ed: EditorView = ed
           mut l: i64 = to
           mut start = ed.doc.rope.line_to_char l
           start + ((_ben_utf8_chars (ed.doc.line l)).take_while (fn (c) = c.is_whitespace)).length
-        ed.cursor = _ca61
+        ed.cursor = arg_val_2
         ed.anchor = None
         ed.ensure_cursor_visible
       "<C-f>" ->
-        _ifv72 = do
+        branch_val_5 = do
           if (seq == "<C-d>") or (seq == "<C-u>")
-            _mx66 = h / 2
-            _mx67 = 1
-            _tv68 = if (_mx66 > _mx67) == true then _mx66 else _mx67
-            _tv68
+            max_val_11 = h / 2
+            max_val_12 = 1
+            if (max_val_11 > max_val_12) == true then max_val_11 else max_val_12
           else
-            _mx69 = h - 2
-            _mx70 = 1
-            _tv71 = if (_mx69 > _mx70) == true then _mx69 else _mx70
-            _tv71
-        mut n = trunc_i64 _ifv72
+            max_val_13 = h - 2
+            max_val_14 = 1
+            if (max_val_13 > max_val_14) == true then max_val_13 else max_val_14
+        mut n = trunc_i64 branch_val_5
         mut down = (seq == "<C-d>") or (seq == "<C-f>")
-        _ifv77 = do
+        mut to = do
           if (down and true)
-            _mn74 = line + n
-            _tv75 = if (_mn74 < last) == true then _mn74 else last
-            _tv75
+            min_val_5 = line + n
+            if (min_val_5 < last) == true then min_val_5 else last
           else
-            _tv76 = if (line > n) == true then (line - n) else 0
-            _tv76
-        mut to = _ifv77
-        _ifv84 = do
+            if (line > n) == true then (line - n) else 0
+        branch_val_6 = do
           if (down and true)
-            _mn80 = ed.scroll_y + n
-            _tv81 = if (_mn80 < last) == true then _mn80 else last
-            _tv81
+            min_val_6 = ed.scroll_y + n
+            if (min_val_6 < last) == true then min_val_6 else last
           else
-            _ss82 = ed.scroll_y
-            _tv83 = if (_ss82 > n) == true then (_ss82 - n) else 0
-            _tv83
-        ed.scroll_y = _ifv84
-        _ca85 = do
+            lhs_val_5 = ed.scroll_y
+            if (lhs_val_5 > n) == true then (lhs_val_5 - n) else 0
+        ed.scroll_y = branch_val_6
+        arg_val_3 = do
           mut ed: EditorView = ed
           mut l: i64 = to
           mut start = ed.doc.rope.line_to_char l
           start + ((_ben_utf8_chars (ed.doc.line l)).take_while (fn (c) = c.is_whitespace)).length
-        ed.cursor = _ca85
+        ed.cursor = arg_val_3
         ed.anchor = None
         ed.ensure_cursor_visible
       "<C-b>" ->
-        _ifv96 = do
+        branch_val_7 = do
           if (seq == "<C-d>") or (seq == "<C-u>")
-            _mx90 = h / 2
-            _mx91 = 1
-            _tv92 = if (_mx90 > _mx91) == true then _mx90 else _mx91
-            _tv92
+            max_val_15 = h / 2
+            max_val_16 = 1
+            if (max_val_15 > max_val_16) == true then max_val_15 else max_val_16
           else
-            _mx93 = h - 2
-            _mx94 = 1
-            _tv95 = if (_mx93 > _mx94) == true then _mx93 else _mx94
-            _tv95
-        mut n = trunc_i64 _ifv96
+            max_val_17 = h - 2
+            max_val_18 = 1
+            if (max_val_17 > max_val_18) == true then max_val_17 else max_val_18
+        mut n = trunc_i64 branch_val_7
         mut down = (seq == "<C-d>") or (seq == "<C-f>")
-        _ifv101 = do
+        mut to = do
           if (down and true)
-            _mn98 = line + n
-            _tv99 = if (_mn98 < last) == true then _mn98 else last
-            _tv99
+            min_val_7 = line + n
+            if (min_val_7 < last) == true then min_val_7 else last
           else
-            _tv100 = if (line > n) == true then (line - n) else 0
-            _tv100
-        mut to = _ifv101
-        _ifv108 = do
+            if (line > n) == true then (line - n) else 0
+        branch_val_8 = do
           if (down and true)
-            _mn104 = ed.scroll_y + n
-            _tv105 = if (_mn104 < last) == true then _mn104 else last
-            _tv105
+            min_val_8 = ed.scroll_y + n
+            if (min_val_8 < last) == true then min_val_8 else last
           else
-            _ss106 = ed.scroll_y
-            _tv107 = if (_ss106 > n) == true then (_ss106 - n) else 0
-            _tv107
-        ed.scroll_y = _ifv108
-        _ca109 = do
+            lhs_val_6 = ed.scroll_y
+            if (lhs_val_6 > n) == true then (lhs_val_6 - n) else 0
+        ed.scroll_y = branch_val_8
+        arg_val_4 = do
           mut ed: EditorView = ed
           mut l: i64 = to
           mut start = ed.doc.rope.line_to_char l
           start + ((_ben_utf8_chars (ed.doc.line l)).take_while (fn (c) = c.is_whitespace)).length
-        ed.cursor = _ca109
+        ed.cursor = arg_val_4
         ed.anchor = None
         ed.ensure_cursor_visible
       "<C-e>" ->
-        _ifv118 = do
+        branch_val_9 = do
           if seq == "<C-e>"
-            _mn113 = ed.scroll_y + 1
-            _tv114 = if (_mn113 < last) == true then _mn113 else last
-            _tv114
+            min_val_9 = ed.scroll_y + 1
+            if (min_val_9 < last) == true then min_val_9 else last
           else
-            _ss115 = ed.scroll_y
-            _ss116 = 1
-            _tv117 = if (_ss115 > _ss116) == true then (_ss115 - _ss116) else 0
-            _tv117
-        ed.scroll_y = _ifv118
+            lhs_val_7 = ed.scroll_y
+            lhs_val_8 = 1
+            if (lhs_val_7 > lhs_val_8) == true then (lhs_val_7 - lhs_val_8) else 0
+        ed.scroll_y = branch_val_9
         mut top = ed.scroll_y
-        _ss119 = ed.scroll_y + (trunc_i64 h)
-        _ss120 = 1
-        _mn121 = if (_ss119 > _ss120) == true then (_ss119 - _ss120) else 0
-        mut bottom = if (_mn121 < last) == true then _mn121 else last
+        lhs_val_9 = ed.scroll_y + (trunc_i64 h)
+        lhs_val_10 = 1
+        min_val_10 = if (lhs_val_9 > lhs_val_10) == true then (lhs_val_9 - lhs_val_10) else 0
+        mut bottom = if (min_val_10 < last) == true then min_val_10 else last
         if line < top
-          _ca122 = do
+          arg_val_5 = do
             mut ed: EditorView = ed
             mut l: i64 = top
             mut start = ed.doc.rope.line_to_char l
             start + ((_ben_utf8_chars (ed.doc.line l)).take_while (fn (c) = c.is_whitespace)).length
-          ed.cursor = _ca122
+          ed.cursor = arg_val_5
         elif line > bottom
-          _ca123 = do
+          arg_val_6 = do
             mut ed: EditorView = ed
             mut l: i64 = bottom
             mut start = ed.doc.rope.line_to_char l
             start + ((_ben_utf8_chars (ed.doc.line l)).take_while (fn (c) = c.is_whitespace)).length
-          ed.cursor = _ca123
+          ed.cursor = arg_val_6
       "<C-y>" ->
-        _ifv132 = do
+        branch_val_10 = do
           if seq == "<C-e>"
-            _mn127 = ed.scroll_y + 1
-            _tv128 = if (_mn127 < last) == true then _mn127 else last
-            _tv128
+            min_val_11 = ed.scroll_y + 1
+            if (min_val_11 < last) == true then min_val_11 else last
           else
-            _ss129 = ed.scroll_y
-            _ss130 = 1
-            _tv131 = if (_ss129 > _ss130) == true then (_ss129 - _ss130) else 0
-            _tv131
-        ed.scroll_y = _ifv132
+            lhs_val_11 = ed.scroll_y
+            lhs_val_12 = 1
+            if (lhs_val_11 > lhs_val_12) == true then (lhs_val_11 - lhs_val_12) else 0
+        ed.scroll_y = branch_val_10
         mut top = ed.scroll_y
-        _ss133 = ed.scroll_y + (trunc_i64 h)
-        _ss134 = 1
-        _mn135 = if (_ss133 > _ss134) == true then (_ss133 - _ss134) else 0
-        mut bottom = if (_mn135 < last) == true then _mn135 else last
+        lhs_val_13 = ed.scroll_y + (trunc_i64 h)
+        lhs_val_14 = 1
+        min_val_12 = if (lhs_val_13 > lhs_val_14) == true then (lhs_val_13 - lhs_val_14) else 0
+        mut bottom = if (min_val_12 < last) == true then min_val_12 else last
         if line < top
-          _ca136 = do
+          arg_val_7 = do
             mut ed: EditorView = ed
             mut l: i64 = top
             mut start = ed.doc.rope.line_to_char l
             start + ((_ben_utf8_chars (ed.doc.line l)).take_while (fn (c) = c.is_whitespace)).length
-          ed.cursor = _ca136
+          ed.cursor = arg_val_7
         elif line > bottom
-          _ca137 = do
+          arg_val_8 = do
             mut ed: EditorView = ed
             mut l: i64 = bottom
             mut start = ed.doc.rope.line_to_char l
             start + ((_ben_utf8_chars (ed.doc.line l)).take_while (fn (c) = c.is_whitespace)).length
-          ed.cursor = _ca137
+          ed.cursor = arg_val_8
       "H" ->
         mut top = ed.scroll_y
-        _ss138 = ed.scroll_y + (trunc_i64 h)
-        _ss139 = 1
-        _mn140 = if (_ss138 > _ss139) == true then (_ss138 - _ss139) else 0
-        mut bottom = if (_mn140 < last) == true then _mn140 else last
-        _mv141 = do
-          match seq
-            "H" -> top
-            "M" -> (top + bottom) / 2
-            _ -> bottom
-        mut to = _mv141
-        _ca142 = do
+        lhs_val_15 = ed.scroll_y + (trunc_i64 h)
+        lhs_val_16 = 1
+        min_val_13 = if (lhs_val_15 > lhs_val_16) == true then (lhs_val_15 - lhs_val_16) else 0
+        mut bottom = if (min_val_13 < last) == true then min_val_13 else last
+        mut to = match seq
+          "H" -> top
+          "M" -> (top + bottom) / 2
+          _ -> bottom
+        arg_val_9 = do
           mut ed: EditorView = ed
           mut l: i64 = to
           mut start = ed.doc.rope.line_to_char l
           start + ((_ben_utf8_chars (ed.doc.line l)).take_while (fn (c) = c.is_whitespace)).length
-        ed.cursor = _ca142
+        ed.cursor = arg_val_9
       "M" ->
         mut top = ed.scroll_y
-        _ss143 = ed.scroll_y + (trunc_i64 h)
-        _ss144 = 1
-        _mn145 = if (_ss143 > _ss144) == true then (_ss143 - _ss144) else 0
-        mut bottom = if (_mn145 < last) == true then _mn145 else last
-        _mv146 = do
-          match seq
-            "H" -> top
-            "M" -> (top + bottom) / 2
-            _ -> bottom
-        mut to = _mv146
-        _ca147 = do
+        lhs_val_17 = ed.scroll_y + (trunc_i64 h)
+        lhs_val_18 = 1
+        min_val_14 = if (lhs_val_17 > lhs_val_18) == true then (lhs_val_17 - lhs_val_18) else 0
+        mut bottom = if (min_val_14 < last) == true then min_val_14 else last
+        mut to = match seq
+          "H" -> top
+          "M" -> (top + bottom) / 2
+          _ -> bottom
+        arg_val_10 = do
           mut ed: EditorView = ed
           mut l: i64 = to
           mut start = ed.doc.rope.line_to_char l
           start + ((_ben_utf8_chars (ed.doc.line l)).take_while (fn (c) = c.is_whitespace)).length
-        ed.cursor = _ca147
+        ed.cursor = arg_val_10
       "L" ->
         mut top = ed.scroll_y
-        _ss148 = ed.scroll_y + (trunc_i64 h)
-        _ss149 = 1
-        _mn150 = if (_ss148 > _ss149) == true then (_ss148 - _ss149) else 0
-        mut bottom = if (_mn150 < last) == true then _mn150 else last
-        _mv151 = do
-          match seq
-            "H" -> top
-            "M" -> (top + bottom) / 2
-            _ -> bottom
-        mut to = _mv151
-        _ca152 = do
+        lhs_val_19 = ed.scroll_y + (trunc_i64 h)
+        lhs_val_20 = 1
+        min_val_15 = if (lhs_val_19 > lhs_val_20) == true then (lhs_val_19 - lhs_val_20) else 0
+        mut bottom = if (min_val_15 < last) == true then min_val_15 else last
+        mut to = match seq
+          "H" -> top
+          "M" -> (top + bottom) / 2
+          _ -> bottom
+        arg_val_11 = do
           mut ed: EditorView = ed
           mut l: i64 = to
           mut start = ed.doc.rope.line_to_char l
           start + ((_ben_utf8_chars (ed.doc.line l)).take_while (fn (c) = c.is_whitespace)).length
-        ed.cursor = _ca152
+        ed.cursor = arg_val_11
       "zz" ->
-        _ss153 = (trunc_i64 h) / 2
-        ed.scroll_y = if (line > _ss153) == true then (line - _ss153) else 0
+        lhs_val_21 = (trunc_i64 h) / 2
+        ed.scroll_y = if (line > lhs_val_21) == true then (line - lhs_val_21) else 0
       "zt" ->
         ed.scroll_y = line
       "zb" ->
-        _ss154 = (trunc_i64 h) - 1
-        ed.scroll_y = if (line > _ss154) == true then (line - _ss154) else 0
+        lhs_val_22 = (trunc_i64 h) - 1
+        ed.scroll_y = if (line > lhs_val_22) == true then (line - lhs_val_22) else 0
       "za" ->
-        mut folded = (ed.folds.keys.any (fn (a) = a == line)) or (ed.folds.any (fn (_cp0) = (line > _cp0.0) and (line <= _cp0.1)))
+        mut folded = (ed.folds.keys.any (fn (a) = a == line)) or (ed.folds.any (fn ((a, b)) = (line > a) and (line <= b)))
         self.run_command (if (folded) == true then "view.unfold" else "view.fold")
       "gx" ->
         mut word = Workbench.word_under_cursor ed
@@ -397,8 +328,7 @@ impl Workbench
           else
             self.say "No link under the cursor"
         else
-          _opt155 = w.ed.doc.path.and_then (fn (p) = (Some (p.parent)).map Path.to_path_buf)
-          mut base = _opt155 ?? self.shell.explorer.root
+          mut base = (w.ed.doc.path.and_then (fn (p) = (Some (p.parent)).map Path.to_path_buf)) ?? self.shell.explorer.root
           mut p = if (word.starts_with "/") == true then (Path word) else (base.join word)
           if p.is_file
             self.open_path p
@@ -412,8 +342,7 @@ impl Workbench
           else
             self.say "No link under the cursor"
         else
-          _opt156 = w.ed.doc.path.and_then (fn (p) = (Some (p.parent)).map Path.to_path_buf)
-          mut base = _opt156 ?? self.shell.explorer.root
+          mut base = (w.ed.doc.path.and_then (fn (p) = (Some (p.parent)).map Path.to_path_buf)) ?? self.shell.explorer.root
           mut p = if (word.starts_with "/") == true then (Path word) else (base.join word)
           if p.is_file
             self.open_path p
@@ -425,30 +354,24 @@ impl Workbench
 
   ## A `:` command Turbine carries out (the vim engine handed it on).
   pub def vim_host_ex inout self name:String arg:String bang:bool -> ()
-    _call157 = self.windows.filter fn (w)
+    call_res = self.windows.filter fn (w)
       ((w.term.is_none and w.special.is_none) and w.dock.is_none) and (w.mirror.is_none_or (fn (m) = m == w.win.id))
-    _call159 = _call157.map fn (w)
-      _opt158 = w.ed.doc.path.map (fn (p) = "${p.display}")
-      (w.win.id, _opt158 ?? w.ed.doc.title, w.ed.doc.dirty)
-    mut editors: Array[(u32, String, bool)] = _call159
+    mut editors: Array[(u32, String, bool)] = call_res.map fn (w)
+      (w.win.id, (w.ed.doc.path.map (fn (p) = "${p.display}")) ?? w.ed.doc.title, w.ed.doc.dirty)
     match name
       "buffer" ->
         if arg.is_empty
           return ()
-        _mv163 = do
-          _prs160 = arg.parse[i64]
-          _m161 = if (_prs160.is_some) == true then Ok (_prs160.unwrap) else Err "parse error"
-          match _m161
-            Ok(n) ->
-              mut n = n
-              _ss162 = 1
-              _eidx = if (n > _ss162) == true then (n - _ss162) else 0
+        mut pick: Option[u32] = do
+          parsed = arg.parse[i64]
+          match if (parsed.is_some) == true then Ok (parsed.unwrap) else Err "parse error"
+            Ok(mut n) ->
+              lhs_val = 1
+              _eidx = if (n > lhs_val) == true then (n - lhs_val) else 0
               if _eidx >= 0 and _eidx < editors.length then Some editors[_eidx].0 else None
             Err(_) -> (editors.find (fn (e:(u32, String, bool)) = e.1.contains arg)).map (fn (e:(u32, String, bool)) = e.0)
-        mut pick: Option[u32] = _mv163
         match pick
-          Some(id) ->
-            mut id = id
+          Some(mut id) ->
             self.activate_window_id id
           None ->
             self.say "E94: No matching buffer for $arg"
@@ -456,8 +379,7 @@ impl Workbench
         if (self.windows.last.is_some_and (fn (w) = w.ed.doc.dirty)) and (not bang)
           self.say "E89: No write since last change (add ! to override)"
         elif (bang and true)
-          if let Some(_ifb164) = self.windows.last_mut
-            mut w = _ifb164
+          if let Some(mut w) = self.windows.last_mut
             w.ed.doc.dirty = false
           self.run_command "window.close"
         else
@@ -466,8 +388,7 @@ impl Workbench
         if (self.windows.last.is_some_and (fn (w) = w.ed.doc.dirty)) and (not bang)
           self.say "E89: No write since last change (add ! to override)"
         elif (bang and true)
-          if let Some(_ifb165) = self.windows.last_mut
-            mut w = _ifb165
+          if let Some(mut w) = self.windows.last_mut
             w.ed.doc.dirty = false
           self.run_command "window.close"
         else
@@ -476,35 +397,28 @@ impl Workbench
         if (self.windows.last.is_some_and (fn (w) = w.ed.doc.dirty)) and (not bang)
           self.say "E89: No write since last change (add ! to override)"
         elif (bang and true)
-          if let Some(_ifb166) = self.windows.last_mut
-            mut w = _ifb166
+          if let Some(mut w) = self.windows.last_mut
             w.ed.doc.dirty = false
           self.run_command "window.close"
         else
           self.run_command "window.close"
       "bfirst" ->
-        if let Some(_ifb167) = editors.first
-          mut e = _ifb167
+        if let Some(mut e) = editors.first
           self.activate_window_id e.0
       "brewind" ->
-        if let Some(_ifb168) = editors.first
-          mut e = _ifb168
+        if let Some(mut e) = editors.first
           self.activate_window_id e.0
       "tabfirst" ->
-        if let Some(_ifb169) = editors.first
-          mut e = _ifb169
+        if let Some(mut e) = editors.first
           self.activate_window_id e.0
       "tabrewind" ->
-        if let Some(_ifb170) = editors.first
-          mut e = _ifb170
+        if let Some(mut e) = editors.first
           self.activate_window_id e.0
       "blast" ->
-        if let Some(_ifb171) = editors.last
-          mut e = _ifb171
+        if let Some(mut e) = editors.last
           self.activate_window_id e.0
       "tablast" ->
-        if let Some(_ifb172) = editors.last
-          mut e = _ifb172
+        if let Some(mut e) = editors.last
           self.activate_window_id e.0
       "tabonly" ->
         mut keep = self.windows.last.map (fn (w) = w.win.id)
@@ -516,43 +430,31 @@ impl Workbench
           self.say "E445: Other window contains changes"
       "ls" ->
         mut front = self.windows.last.map (fn (w) = w.win.id)
-        _call175 = editors.enumerate.map fn (_cp0)
-          mut i = _cp0.0
-          mut e = _cp0.1
-          _fmt173 = if ((Some e.0) == front) == true then "%a" else ""
-          _fmt174 = if (e.2) == true then " +" else ""
-          "${i + 1}$_fmt173 ${e.1}$_fmt174"
-        mut list: Array[String] = _call175
+        mut list: Array[String] = editors.enumerate.map fn ((mut i, mut e))
+          formatted = if ((Some e.0) == front) == true then "%a" else ""
+          formatted_2 = if (e.2) == true then " +" else ""
+          "${i + 1}$formatted ${e.1}$formatted_2"
         self.say (list.join "   ")
       "buffers" ->
         mut front = self.windows.last.map (fn (w) = w.win.id)
-        _call178 = editors.enumerate.map fn (_cp0)
-          mut i = _cp0.0
-          mut e = _cp0.1
-          _fmt176 = if ((Some e.0) == front) == true then "%a" else ""
-          _fmt177 = if (e.2) == true then " +" else ""
-          "${i + 1}$_fmt176 ${e.1}$_fmt177"
-        mut list: Array[String] = _call178
+        mut list: Array[String] = editors.enumerate.map fn ((mut i, mut e))
+          formatted_3 = if ((Some e.0) == front) == true then "%a" else ""
+          formatted_4 = if (e.2) == true then " +" else ""
+          "${i + 1}$formatted_3 ${e.1}$formatted_4"
         self.say (list.join "   ")
       "files" ->
         mut front = self.windows.last.map (fn (w) = w.win.id)
-        _call181 = editors.enumerate.map fn (_cp0)
-          mut i = _cp0.0
-          mut e = _cp0.1
-          _fmt179 = if ((Some e.0) == front) == true then "%a" else ""
-          _fmt180 = if (e.2) == true then " +" else ""
-          "${i + 1}$_fmt179 ${e.1}$_fmt180"
-        mut list: Array[String] = _call181
+        mut list: Array[String] = editors.enumerate.map fn ((mut i, mut e))
+          formatted_5 = if ((Some e.0) == front) == true then "%a" else ""
+          formatted_6 = if (e.2) == true then " +" else ""
+          "${i + 1}$formatted_5 ${e.1}$formatted_6"
         self.say (list.join "   ")
       "tabs" ->
         mut front = self.windows.last.map (fn (w) = w.win.id)
-        _call184 = editors.enumerate.map fn (_cp0)
-          mut i = _cp0.0
-          mut e = _cp0.1
-          _fmt182 = if ((Some e.0) == front) == true then "%a" else ""
-          _fmt183 = if (e.2) == true then " +" else ""
-          "${i + 1}$_fmt182 ${e.1}$_fmt183"
-        mut list: Array[String] = _call184
+        mut list: Array[String] = editors.enumerate.map fn ((mut i, mut e))
+          formatted_7 = if ((Some e.0) == front) == true then "%a" else ""
+          formatted_8 = if (e.2) == true then " +" else ""
+          "${i + 1}$formatted_7 ${e.1}$formatted_8"
         self.say (list.join "   ")
       "terminal" ->
         if arg.is_empty
@@ -577,29 +479,26 @@ impl Workbench
       "cNext" ->
         self.run_command "go.prev_problem"
       "cfirst" ->
-        mut rows: Array[i64] = (self.shell.problem_at.enumerate.filter (fn (_cp0) = _cp0.1.is_some)).map (fn (_cp0) = _cp0.0)
+        mut rows: Array[i64] = (self.shell.problem_at.enumerate.filter (fn (pair) = pair.1.is_some)).map (fn (pair) = pair.0)
         mut pick = if (name == "clast") == true then rows.last else rows.first
         match pick
-          Some(i) ->
-            mut i = i
+          Some(mut i) ->
             self.problem_goto i
           None ->
             self.say "E42: No Errors"
       "crewind" ->
-        mut rows: Array[i64] = (self.shell.problem_at.enumerate.filter (fn (_cp0) = _cp0.1.is_some)).map (fn (_cp0) = _cp0.0)
+        mut rows: Array[i64] = (self.shell.problem_at.enumerate.filter (fn (pair) = pair.1.is_some)).map (fn (pair) = pair.0)
         mut pick = if (name == "clast") == true then rows.last else rows.first
         match pick
-          Some(i) ->
-            mut i = i
+          Some(mut i) ->
             self.problem_goto i
           None ->
             self.say "E42: No Errors"
       "clast" ->
-        mut rows: Array[i64] = (self.shell.problem_at.enumerate.filter (fn (_cp0) = _cp0.1.is_some)).map (fn (_cp0) = _cp0.0)
+        mut rows: Array[i64] = (self.shell.problem_at.enumerate.filter (fn (pair) = pair.1.is_some)).map (fn (pair) = pair.0)
         mut pick = if (name == "clast") == true then rows.last else rows.first
         match pick
-          Some(i) ->
-            mut i = i
+          Some(mut i) ->
             self.problem_goto i
           None ->
             self.say "E42: No Errors"
@@ -611,16 +510,13 @@ impl Workbench
         if self.shell.dock.bottom.visible
           self.run_command "view.panel"
       "grep" ->
-        _ifv188 = do
-          _sp185 = arg
-          _pfx186 = "/"
-          _ifl187 = if (_sp185.starts_with _pfx186) == true then Some _sp185[_pfx186.length:] else None
-          if (_ifl187.is_some)
-            mut rest = (_ifl187.unwrap)
+        mut pat = do
+          text = arg
+          prefix_str = "/"
+          if let Some(mut rest) = if (text.starts_with prefix_str) == true then Some text[prefix_str.length:] else None
             (rest.split "/").next ?? ""
           else
             arg.split_whitespace.next ?? ""
-        mut pat = _ifv188
         if pat.is_empty
           self.run_command "search.files"
         else
@@ -630,16 +526,13 @@ impl Workbench
           roots.extend self.shell.explorer.extra
           self.shell.search.run roots
       "vimgrep" ->
-        _ifv192 = do
-          _sp189 = arg
-          _pfx190 = "/"
-          _ifl191 = if (_sp189.starts_with _pfx190) == true then Some _sp189[_pfx190.length:] else None
-          if (_ifl191.is_some)
-            mut rest = (_ifl191.unwrap)
+        mut pat = do
+          text_2 = arg
+          prefix_str_2 = "/"
+          if let Some(mut rest) = if (text_2.starts_with prefix_str_2) == true then Some text_2[prefix_str_2.length:] else None
             (rest.split "/").next ?? ""
           else
             arg.split_whitespace.next ?? ""
-        mut pat = _ifv192
         if pat.is_empty
           self.run_command "search.files"
         else
@@ -659,47 +552,41 @@ impl Workbench
       "Lexplore" ->
         self.run_command "view.files"
       "cd" ->
-        _call193 = self.windows.last.and_then fn (w)
+        call_res_2 = self.windows.last.and_then fn (w)
           w.ed.doc.path.and_then (fn (p) = (Some (p.parent)).map Path.to_path_buf)
-        mut base = _call193 ?? self.shell.explorer.root
-        _ifv197 = do
+        mut base = call_res_2 ?? self.shell.explorer.root
+        mut p = do
           if arg.is_empty
             ((env.get "HOME").map (fn (_p) = Path _p)) ?? base
           elif arg.starts_with "/"
             Path arg
           else
-            _sp194 = arg
-            _pfx195 = "~/"
-            _ifl196 = if (_sp194.starts_with _pfx195) == true then Some _sp194[_pfx195.length:] else None
-            if (_ifl196.is_some)
-              mut r = (_ifl196.unwrap)
+            text_3 = arg
+            prefix_str_3 = "~/"
+            if let Some(mut r) = if (text_3.starts_with prefix_str_3) == true then Some text_3[prefix_str_3.length:] else None
               (((env.get "HOME").map (fn (_p) = Path _p)) ?? "").join r
             else
               base.join arg
-        mut p = _ifv197
         if p.is_dir
           self.open_folder p
         else
           self.say "E344: Can't find directory \"$arg\""
       "lcd" ->
-        _call198 = self.windows.last.and_then fn (w)
+        call_res_3 = self.windows.last.and_then fn (w)
           w.ed.doc.path.and_then (fn (p) = (Some (p.parent)).map Path.to_path_buf)
-        mut base = _call198 ?? self.shell.explorer.root
-        _ifv202 = do
+        mut base = call_res_3 ?? self.shell.explorer.root
+        mut p = do
           if arg.is_empty
             ((env.get "HOME").map (fn (_p) = Path _p)) ?? base
           elif arg.starts_with "/"
             Path arg
           else
-            _sp199 = arg
-            _pfx200 = "~/"
-            _ifl201 = if (_sp199.starts_with _pfx200) == true then Some _sp199[_pfx200.length:] else None
-            if (_ifl201.is_some)
-              mut r = (_ifl201.unwrap)
+            text_4 = arg
+            prefix_str_4 = "~/"
+            if let Some(mut r) = if (text_4.starts_with prefix_str_4) == true then Some text_4[prefix_str_4.length:] else None
               (((env.get "HOME").map (fn (_p) = Path _p)) ?? "").join r
             else
               base.join arg
-        mut p = _ifv202
         if p.is_dir
           self.open_folder p
         else
@@ -707,8 +594,8 @@ impl Workbench
       "colorscheme" ->
         if arg.is_empty
           self.run_command "options.theme"
-        elif turbine_ui.theme.Theme.all.any (fn (_cp0) = _cp0.0.eq_ignore_ascii_case arg)
-          mut n = (turbine_ui.theme.Theme.all.find (fn (_cp0) = _cp0.0.eq_ignore_ascii_case arg)).unwrap.0
+        elif turbine_ui.theme.Theme.all.any (fn (pair) = pair.0.eq_ignore_ascii_case arg)
+          mut n = (turbine_ui.theme.Theme.all.find (fn (pair) = pair.0.eq_ignore_ascii_case arg)).unwrap.0
           self.setting_set "theme" n
           self.save_look
         else
@@ -722,8 +609,7 @@ impl Workbench
           if rest.is_empty
             if word.starts_with "n"
               self.new_window Document.new
-            elif let Some(_ifb203) = _rpos_code_win self.windows
-              mut i = _ifb203
+            elif let Some(mut i) = _rpos_code_win self.windows
               mut id = self.mirror_window i
               id
           else
@@ -738,8 +624,7 @@ impl Workbench
           if rest.is_empty
             if word.starts_with "n"
               self.new_window Document.new
-            elif let Some(_ifb204) = _rpos_code_win self.windows
-              mut i = _ifb204
+            elif let Some(mut i) = _rpos_code_win self.windows
               mut id = self.mirror_window i
               id
           else
@@ -754,8 +639,7 @@ impl Workbench
           if rest.is_empty
             if word.starts_with "n"
               self.new_window Document.new
-            elif let Some(_ifb205) = _rpos_code_win self.windows
-              mut i = _ifb205
+            elif let Some(mut i) = _rpos_code_win self.windows
               mut id = self.mirror_window i
               id
           else
@@ -770,8 +654,7 @@ impl Workbench
           if rest.is_empty
             if word.starts_with "n"
               self.new_window Document.new
-            elif let Some(_ifb206) = _rpos_code_win self.windows
-              mut i = _ifb206
+            elif let Some(mut i) = _rpos_code_win self.windows
               mut id = self.mirror_window i
               id
           else
@@ -786,19 +669,16 @@ impl Workbench
   ## thread (on the file's host, in its folder); its output applied when
   ## it's done (vim_shell_tick).
   pub def vim_shell inout self kind:String cmd:String l1:i64 l2:i64 input:String -> ()
-    _le207 = self.windows.last
-    if _le207.is_none
+    let Some(mut w) = self.windows.last else
       return ()
-    mut w = (_le207.unwrap)
     mut id = w.win.id
-    _opt208 = w.ed.doc.path.and_then (fn (p) = (Some (p.parent)).map Path.to_path_buf)
-    dir_c = _opt208 ?? self.shell.explorer.root
-    _ch209 = make_chan[Result[process.Output, String]] 0
-    tx = _ch209
-    rx = _ch209
+    dir_c = (w.ed.doc.path.and_then (fn (p) = (Some (p.parent)).map Path.to_path_buf)) ?? self.shell.explorer.root
+    chan = make_chan[Result[process.Output, String]] 0
+    tx = chan
+    rx = chan
     c_c = cmd
     input_c = input
-    _sp212 = fn ()
+    task = fn ()
       mut r: Result[process.Output, String] = Err "init"
       mut p = (((turbine_host.command "sh").args ["-c", c_c]).current_dir dir_c).build
       ((p.stdin 1).stdout 1).stderr 1
@@ -812,7 +692,7 @@ impl Workbench
           r = Err e
       _ = tx.send r
       ()
-    spawn _sp212
+    spawn task
     self.say "Running $cmd…"
     self.vim_shell_jobs.push (id, kind, cmd, l1, l2, rx)
 
@@ -820,39 +700,14 @@ impl Workbench
   pub def vim_shell_tick inout self -> ()
     mut done: Array[(u32, String, String, i64, i64, Result[Output, String])] = []
     self.vim_shell_jobs.retain fn (j)
-      _mv218 = do
-        _trv213 = j.5.try_recv
-        _ms214 = if (_trv213.is_some) == true then Ok (_trv213.unwrap) else Err "empty"
-        mut _mf215 = false
-        mut _mres216: Option[bool] = None
-        if not _mf215
-          if (_ms214.is_ok)
-            mut r = (_ms214.unwrap)
-            _mf215 = true
-            done.push (j.0, j.1, j.2, j.3, j.4, r)
-            _mres216 = Some (false)
-        if not _mf215
-          match _ms214
-            Err(_vp217) ->
-              if (_vp217 == "empty")
-                _mf215 = true
-                _mres216 = Some (true)
-            _ -> ()
-        if not _mf215
-          match _ms214
-            Err(_) ->
-              _mf215 = true
-              _mres216 = Some (false)
-            _ -> ()
-        _mres216.unwrap
-      _mv218
-    for _for219 in done
-      mut id = _for219.0
-      mut kind = _for219.1
-      mut cmd = _for219.2
-      mut l1 = _for219.3
-      mut l2 = _for219.4
-      mut r = _for219.5
+      received = j.5.try_recv
+      match if (received.is_some) == true then Ok (received.unwrap) else Err "empty"
+        Ok(mut r) ->
+          done.push (j.0, j.1, j.2, j.3, j.4, r)
+          false
+        Err("empty") -> true
+        Err(_) -> false
+    for (mut id, mut kind, mut cmd, mut l1, mut l2, mut r) in done
       if let Err(e) = r
         self.say "E282: Can't run $cmd: $e"
         continue
@@ -866,44 +721,42 @@ impl Workbench
         self.say (if (failed) == true then "shell returned ${out.status.code ?? -1}: $first" else first)
         continue
       if failed and stdout.is_empty
-        _fmt221 = (str_lines stderr).next ?? ""
-        self.say "shell returned ${out.status.code ?? -1}: $_fmt221"
+        formatted = (str_lines stderr).next ?? ""
+        self.say "shell returned ${out.status.code ?? -1}: $formatted"
         continue
-      _le222 = self.windows.find (fn (w) = w.win.id == id)
-      if _le222.is_none
+      let Some(mut w) = self.windows.find (fn (w) = w.win.id == id) else
         continue
-      mut w = (_le222.unwrap)
       mut ed = w.ed
-      _ss223 = ed.doc.len_lines
-      _ss224 = 1
-      mut last = if (_ss223 > _ss224) == true then (_ss223 - _ss224) else 0
-      _ss225 = stdout
-      _sfx226 = "\n"
-      mut body = "${(if (_ss225.ends_with _sfx226) == true then Some _ss225[0:(_ss225.length - _sfx226.length)] else None) ?? stdout}"
+      lhs_val = ed.doc.len_lines
+      lhs_val_2 = 1
+      mut last = if (lhs_val > lhs_val_2) == true then (lhs_val - lhs_val_2) else 0
+      lhs_val_3 = stdout
+      suffix_str = "\n"
+      mut body = "${(if (lhs_val_3.ends_with suffix_str) == true then Some lhs_val_3[0:(lhs_val_3.length - suffix_str.length)] else None) ?? stdout}"
       mut n = if (body.is_empty) == true then 0 else (body.split "\n").length
       mut c = ed.cursor
       if kind == "read"
         mut at_line = if (l2 < last) == true then l2 else last
         mut at = (ed.doc.rope.line_to_char at_line) + (_ben_utf8_chars (ed.doc.line at_line)).length
         ed.doc.insert at "\n$body" c
-        _ss227 = ed.doc.len_lines
-        _ss228 = 1
-        _mn229 = at_line + 1
-        _mn230 = if (_ss227 > _ss228) == true then (_ss227 - _ss228) else 0
-        ed.cursor = ed.doc.rope.line_to_char (if (_mn229 < _mn230) == true then _mn229 else _mn230)
+        lhs_val_4 = ed.doc.len_lines
+        lhs_val_5 = 1
+        min_val = at_line + 1
+        min_val_2 = if (lhs_val_4 > lhs_val_5) == true then (lhs_val_4 - lhs_val_5) else 0
+        ed.cursor = ed.doc.rope.line_to_char (if (min_val < min_val_2) == true then min_val else min_val_2)
       else
         mut (a_line, b_line) = (if (l1 < last) == true then l1 else last, if (l2 < last) == true then l2 else last)
         mut a = ed.doc.rope.line_to_char a_line
         mut b = (ed.doc.rope.line_to_char b_line) + (_ben_utf8_chars (ed.doc.line b_line)).length
         ed.doc.replace a b body c
-        _ss231 = ed.doc.len_lines
-        _ss232 = 1
-        _mn233 = if (_ss231 > _ss232) == true then (_ss231 - _ss232) else 0
-        ed.cursor = ed.doc.rope.line_to_char (if (a_line < _mn233) == true then a_line else _mn233)
+        lhs_val_6 = ed.doc.len_lines
+        lhs_val_7 = 1
+        min_val_3 = if (lhs_val_6 > lhs_val_7) == true then (lhs_val_6 - lhs_val_7) else 0
+        ed.cursor = ed.doc.rope.line_to_char (if (a_line < min_val_3) == true then a_line else min_val_3)
       ed.anchor = None
-      _fmt234 = if (n == 1) == true then "" else "s"
-      _fmt235 = if (kind == "read") == true then "read" else "filtered"
-      self.say "$n line$_fmt234 $_fmt235"
+      formatted_2 = if (n == 1) == true then "" else "s"
+      formatted_3 = if (kind == "read") == true then "read" else "filtered"
+      self.say "$n line$formatted_2 $formatted_3"
 
   ## The non-blank run under the cursor (a path, a link), its brackets
   ## and quotes left off.
@@ -911,31 +764,31 @@ impl Workbench
     mut (line, _) = ed.cursor_line_col
     mut text = ed.doc.line line
     mut start = ed.doc.rope.line_to_char line
-    _ss236 = ed.cursor
-    mut at = if (_ss236 > start) == true then (_ss236 - start) else 0
+    lhs_val = ed.cursor
+    mut at = if (lhs_val > start) == true then (lhs_val - start) else 0
     mut chars: Array[String] = _ben_utf8_chars text
-    _mn237 = chars.length
-    mut a = if (at < _mn237) == true then at else _mn237
+    min_val = chars.length
+    mut a = if (at < min_val) == true then at else min_val
     while true
-      mut _sc239 = (a > 0)
-      if _sc239
-        _ca238 = do
+      mut cond = (a > 0)
+      if cond
+        arg_val = do
           mut c: String = chars[a - 1]
           c.is_whitespace or ("\"'<>()[]{},;`".contains c)
-        _sc239 = (not _ca238)
-      if not (_sc239)
+        cond = (not arg_val)
+      if not (cond)
         break
       a -= 1
-    _mn240 = chars.length
-    mut b = if (at < _mn240) == true then at else _mn240
+    min_val_2 = chars.length
+    mut b = if (at < min_val_2) == true then at else min_val_2
     while true
-      mut _sc242 = (b < chars.length)
-      if _sc242
-        _ca241 = do
+      mut cond_2 = (b < chars.length)
+      if cond_2
+        arg_val_2 = do
           mut c: String = chars[b]
           c.is_whitespace or ("\"'<>()[]{},;`".contains c)
-        _sc242 = (not _ca241)
-      if not (_sc242)
+        cond_2 = (not arg_val_2)
+      if not (cond_2)
         break
       b += 1
     (_ben_trim_end_chars (chars[a:b].string.join "") [".", ":"])
@@ -943,8 +796,7 @@ impl Workbench
   ## What vim had pending goes (this layer took the keys).
   def vim_clear_pending inout self -> ()
     if not self.windows.is_empty
-      if let Some(_ifb243) = self.windows[-1].vim
-        mut s = _ifb243
+      if let Some(mut s) = self.windows[-1].vim
         s.vi.pending.clear
         s.vi.clear_keys
         self.windows[-1].vim = Some s

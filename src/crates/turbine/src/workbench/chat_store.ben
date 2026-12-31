@@ -71,13 +71,10 @@ def mtime_ms p:Path -> u64
 ## Read the store (or, the first time, gather the projects' chats).
 def load dir:Path -> Loaded
   mut logs: Dict[u64, String] = Dict {}
-  if let Ok(_ifb0) = fs.read_text (dir.join "index.json")
-    mut t = _ifb0
-    if let Ok(_ifb1) = json.try_parse t
-      mut index = _ifb1
+  if let Ok(mut t) = fs.read_text (dir.join "index.json")
+    if let Ok(mut index) = json.try_parse t
       for c in index["chats"].as_array.flatten
-        if let Some(_ifb2) = c["id"].as_u64
-          mut id = _ifb2
+        if let Some(mut id) = c["id"].as_u64
           logs.insert id ((fs.read_text (dir.join "$id.md")) ?? "")
       if (logs.values.any (fn (l) = not l.trim.is_empty)) or (index["chats"].as_array.is_some_and (fn (c:Array[json.Json]) = c.is_empty))
         return Loaded { index: index, logs: logs, gathered: false }
@@ -87,44 +84,31 @@ def load dir:Path -> Loaded
   mut parts: Array[(u64, u64, String, json.Json)] = []
   for e in (fs.read_dir sessions).flatten.flatten
     mut s = e.path
-    _call3 = (fs.read_text (s.join "session.json")).and_then fn (t)
+    call_res = (fs.read_text (s.join "session.json")).and_then fn (t)
       (json.try_parse t).map_err (fn (_e) = "$_e")
-    _le4 = _call3
-    if _le4.is_err
+    let Ok(mut v) = call_res else
       continue
-    mut v = (_le4.unwrap)
     mut c = v["chat"]
-    _mx5 = mtime_ms (s.join "chat.md")
-    _mx6 = mtime_ms (s.join "session.json")
-    mut when = if (_mx5 > _mx6) == true then _mx5 else _mx6
+    max_val = mtime_ms (s.join "chat.md")
+    max_val_2 = mtime_ms (s.join "session.json")
+    mut when = if (max_val > max_val_2) == true then max_val else max_val_2
     mut log = (fs.read_text (s.join "chat.md")) ?? ""
     if (not (_ben_trim_start_matches log.trim "# AI Chat").trim.is_empty) or (c["history"].as_array.is_some_and (fn (h:Array[json.Json]) = not h.is_empty))
       mut id = c["threads"]["id"].as_u64 ?? when
       mut title = c["threads"]["title"].as_str ?? ""
       parts.push (when, id, log, Dict { "id": id, "title": title, "history": c["history"], "cli_session": c["cli_session"] })
     for o in c["threads"]["others"].as_array.flatten
-      _le7 = o["id"].as_u64
-      if _le7.is_none
+      let Some(mut id) = o["id"].as_u64 else
         continue
-      mut id = (_le7.unwrap)
       logs.insert id ((fs.read_text ((s.join "chats").join "$id.md")) ?? "")
       chats.push (if (when < id) == true then when else id, o)
   parts.sort_by_key (fn (p) = p.0)
-  for _for8 in parts
-    mut when = _for8.0
-    mut id = _for8.1
-    mut log = _for8.2
-    mut v = _for8.3
-    _m9 = chats.find (fn (_cp0) = _cp0.1["id"].as_u64 == (Some id))
-    mut _mf10 = false
-    if not _mf10
-      if (_m9.is_some)
-        mut w = ((_m9.unwrap)).0
-        mut c = ((_m9.unwrap)).1
-        _mf10 = true
-        _fmt11 = (((logs.get id)) ?? "").trim_end
-        _fmt12 = _ben_trim_start_matches log "# AI Chat\n"
-        mut joined = "$_fmt11\n$_fmt12"
+  for (mut when, mut id, mut log, mut v) in parts
+    match chats.find (fn (pair) = pair.1["id"].as_u64 == (Some id))
+      Some((mut w, mut c)) ->
+        formatted = (((logs.get id)) ?? "").trim_end
+        formatted_2 = _ben_trim_start_matches log "# AI Chat\n"
+        mut joined = "$formatted\n$formatted_2"
         logs.insert id joined
         mut h = c["history"].as_array ?? []
         h.extend (v["history"].as_array ?? [])
@@ -132,14 +116,13 @@ def load dir:Path -> Loaded
         if v["cli_session"].is_array
           c["cli_session"] = v["cli_session"]
         w = when
-    if not _mf10
-      if (_m9.is_none)
-        _mf10 = true
+      None ->
         logs.insert id log
         chats.push (when, v)
-  chats.sort_by_key (fn (_cp0) = _cp0.0)
-  mut current = chats.last.and_then (fn (_cp0) = _cp0.1["id"].as_u64)
-  mut index = Dict { "current": current, "chats": chats.map (fn (_cp0) = _cp0.1) }
+      _ -> ()
+  chats.sort_by_key (fn (pair) = pair.0)
+  mut current = chats.last.and_then (fn (pair) = pair.1["id"].as_u64)
+  mut index = Dict { "current": current, "chats": chats.map (fn (pair) = pair.1) }
   Loaded { index: index, logs: logs, gathered: true }
 
 impl Workbench
@@ -182,28 +165,23 @@ impl Workbench
   pub def chat_store_load inout self -> ()
     if self.chat_store.loaded or self.chat_store.loading.is_some
       return ()
-    _le13 = self.chat_store_dir
-    if _le13.is_none
+    let Some(dir_c) = self.chat_store_dir else
       return ()
-    dir_c = (_le13.unwrap)
-    _ch14 = make_chan[Loaded] 0
-    tx_c = _ch14
-    rx = _ch14
-    _sp15 = fn ()
+    chan = make_chan[Loaded] 0
+    tx_c = chan
+    rx = chan
+    task = fn ()
       _ = tx_c.send (load dir_c)
       ()
-    spawn _sp15
+    spawn task
     self.chat_store.loading = Some rx
 
   ## Each tick: the chats, once read, back; then written when they change.
   pub def chat_store_tick inout self now:i64 -> ()
-    if let Some(_ifb16) = self.chat_store.loading
-      mut rx = _ifb16
-      _trv17 = rx.try_recv
-      _le18 = if (_trv17.is_some) == true then Ok (_trv17.unwrap) else Err "empty"
-      if _le18.is_err
+    if let Some(mut rx) = self.chat_store.loading
+      received = rx.try_recv
+      let Ok(mut l) = if (received.is_some) == true then Ok (received.unwrap) else Err "empty" else
         return ()
-      mut l = (_le18.unwrap)
       self.chat_store.loading = None
       self.chat_store.loaded = true
       self.chat_store_apply l
@@ -218,10 +196,8 @@ impl Workbench
     mut current = v["current"].as_u64
     mut shown: Option[ChatThread] = None
     for c in v["chats"].as_array.flatten
-      _le19 = c["id"].as_u64
-      if _le19.is_none
+      let Some(mut id) = c["id"].as_u64 else
         continue
-      mut id = (_le19.unwrap)
       if (self.chats.any (fn (t) = t.id == id)) or (self.chat_meta.id == id)
         continue
       mut t = ChatThread { id: id, title: c["title"].as_str ?? "", log: (l.logs.get id) ?? "", history: msgs_from c["history"], cli_session: session_from c["cli_session"], saved: true }
@@ -230,8 +206,7 @@ impl Workbench
       else
         self.chats.push t
     mut busy = ((not self.chat_history.is_empty) or self.agent.is_some) or self.cli_agent.is_some
-    if let Some(_ifb20) = shown
-      mut t = _ifb20
+    if let Some(mut t) = shown
       if (busy and true)
         self.chats.push t
       else
@@ -239,17 +214,16 @@ impl Workbench
     mut b = self.shell.chat_box
     if b.text.is_empty and b.attached.is_empty
       b.text = v["draft"].as_str ?? ""
-      _call23 = v["cursor"].as_u64.map_or b.text.length fn (c)
-        _mn21 = trunc_i64 c
-        _mn22 = b.text.length
-        if (_mn21 < _mn22) == true then _mn21 else _mn22
-      b.cursor = _call23
+      call_res = v["cursor"].as_u64.map_or b.text.length fn (c)
+        min_val = trunc_i64 c
+        min_val_2 = b.text.length
+        if (min_val < min_val_2) == true then min_val else min_val_2
+      b.cursor = call_res
       while (b.cursor > 0) and (b.cursor < b.text.length) and (((str_byte_at b.text b.cursor) & 192) == 128)
         b.cursor -= 1
       b.attached = v["attached"].as_array.flatten.filter_map attach_from
       self.shell.chat_box = b
-    if let Some(_ifb24) = v["running"].as_object
-      mut r = _ifb24
+    if let Some(mut r) = v["running"].as_object
       if current == (Some self.chat_meta.id)
         self.chat_resume_turn (((r.get "user").and_then (fn (_jv:json.Json) = _jv.as_str)) ?? "")
     self.chat_store.last = if (l.gathered) == true then "" else "${self.chat_index_json}"
@@ -260,20 +234,19 @@ impl Workbench
     else
       mut (fp0, _) = self.chat_fingerprint
       self.chat_store.last_fp = Some fp0
-    _ifv25 = do
+    branch_val = do
       if l.gathered
         None
       else
         (self.windows.find (fn (w) = w.special == (Some "chat"))).map (fn (w) = (self.chat_meta.id, w.ed.doc.rope.len_chars, w.ed.doc.version))
-    self.chat_store.written = _ifv25
+    self.chat_store.written = branch_val
 
   ## The index as it is now.
   def chat_index_json inout self -> json.Json
-    _call26 = self.chats.map fn (t)
-      Dict { "id": t.id, "title": t.title, "history": msgs_json t.history, "cli_session": t.cli_session.map (fn (_cp0) = [_cp0.0, _cp0.1]) }
-    mut chats: Array[json.Json] = _call26
+    mut chats: Array[json.Json] = self.chats.map fn (t)
+      Dict { "id": t.id, "title": t.title, "history": msgs_json t.history, "cli_session": t.cli_session.map (fn ((a, b)) = [a, b]) }
     if not self.chat_meta.temporary
-      chats.push (Dict { "id": self.chat_meta.id, "title": self.chat_meta.title, "history": msgs_json self.chat_history, "cli_session": self.chat_cli_session.map (fn (_cp0) = [_cp0.0, _cp0.1]) })
+      chats.push (Dict { "id": self.chat_meta.id, "title": self.chat_meta.title, "history": msgs_json self.chat_history, "cli_session": self.chat_cli_session.map (fn ((a, b)) = [a, b]) })
     mut running = if ((self.agent.is_some or self.cli_agent.is_some)) == true then Some (Dict { "user": self.chat_running_user }) else None
     Dict { "current": if ((not self.chat_meta.temporary)) == true then Some self.chat_meta.id else None, "chats": chats, "draft": self.shell.chat_box.text, "cursor": self.shell.chat_box.cursor, "attached": self.shell.chat_box.attached.map attach_json, "running": running }
 
@@ -281,10 +254,8 @@ impl Workbench
   pub def chat_store_save inout self wait:bool -> ()
     if not self.chat_store.loaded
       return ()
-    _le27 = self.chat_store_dir
-    if _le27.is_none
+    let Some(mut dir) = self.chat_store_dir else
       return ()
-    mut dir = (_le27.unwrap)
     mut (fp, any_unsaved) = self.chat_fingerprint
     mut chat_doc_changed = false
     mut chat_win_idx: Option[i64] = None
@@ -313,12 +284,11 @@ impl Workbench
     if ((index == self.chat_store.last) and writes.is_empty) and (not wait)
       return ()
     if (wait and true)
-      if let Some(_ifb29) = (self.windows.find (fn (w) = w.special == (Some "chat"))).filter (fn (_) = not self.chat_meta.temporary)
-        mut w = _ifb29
-        if not (writes.any (fn (_cp0) = _cp0.0.ends_with "${self.chat_meta.id}.md"))
+      if let Some(mut w) = (self.windows.find (fn (w) = w.special == (Some "chat"))).filter (fn (_) = not self.chat_meta.temporary)
+        if not (writes.any (fn (pair) = pair.0.ends_with "${self.chat_meta.id}.md"))
           writes.push (dir.join "${self.chat_meta.id}.md", "${w.ed.doc.rope}")
       for t in self.chats
-        if not (writes.any (fn (_cp0) = _cp0.0.ends_with "${t.id}.md"))
+        if not (writes.any (fn (pair) = pair.0.ends_with "${t.id}.md"))
           writes.push (dir.join "${t.id}.md", t.log)
     self.chat_store.last = index
     mut keep: Set[u64] = Set.new
@@ -339,17 +309,14 @@ impl Workbench
         return ()
       newest_c.set generation_c
       fs.mkdir_p dir_c2
-      for _for31 in writes_c
-        mut p = _for31.0
-        mut t = _for31.1
+      for (mut p, mut t) in writes_c
         fs.write_text p t
       for e in (fs.read_dir dir_c2).flatten.flatten
-        _ss32 = e.file_name
-        _sfx33 = ".md"
-        _call35 = (if (_ss32.ends_with _sfx33) == true then Some _ss32[0:(_ss32.length - _sfx33.length)] else None).and_then fn (n)
-          _prs34 = n.parse[u64]
-          (if (_prs34.is_some) == true then Ok (_prs34.unwrap) else Err "parse error").ok
-        mut id = _call35
+        lhs_val = e.file_name
+        suffix_str = ".md"
+        mut id = (if (lhs_val.ends_with suffix_str) == true then Some lhs_val[0:(lhs_val.length - suffix_str.length)] else None).and_then fn (n)
+          parsed = n.parse[u64]
+          (if (parsed.is_some) == true then Ok (parsed.unwrap) else Err "parse error").ok
         if id.is_some_and (fn (id) = not (keep_c.contains id))
           fs.remove_file e.path
       mut tmp = dir_c2.join "index.json.tmp"
@@ -374,11 +341,9 @@ impl Workbench
     self.chat_cli_session = t.cli_session
     self.chat_meta = ChatMeta { id: t.id, title: t.title, temporary: false }
     if self.chat_meta.title.is_empty
-      if let Some(_ifb38) = self.chat_history.find (fn (m) = m.role == "user")
-        mut q = _ifb38
+      if let Some(mut q) = self.chat_history.find (fn (m) = m.role == "user")
         self.chat_meta.title = chat_threads.title_of q.content
-      elif let Some(_ifb39) = (t.log.split "## You").nth 1
-        mut after = _ifb39
+      elif let Some(mut after) = (t.log.split "## You").nth 1
         self.chat_meta.title = chat_threads.title_of after
     if t.log.trim.is_empty
       return ()

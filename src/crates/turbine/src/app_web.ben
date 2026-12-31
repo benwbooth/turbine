@@ -63,10 +63,8 @@ pub def web_dir -> Option[Path]
   mut c: Array[Path] = []
   if let Some(_p) = env.get "TURBINE_WEB_DIR"
     c.push (Path _p)
-  if let Ok(_ifb0) = env.current_exe
-    mut exe = _ifb0
-    if let Some(_ifb1) = Some (exe.parent)
-      mut bin = _ifb1
+  if let Ok(mut exe) = env.current_exe
+    if let Some(mut bin) = Some (exe.parent)
       c.push (bin.join "../share/turbine/web")
   c.push (Path ((env.get "CARGO_MANIFEST_DIR" ?? "") + "/../../web/dist"))
   c.push (Path "web/dist")
@@ -79,8 +77,7 @@ pub def web_dir -> Option[Path]
 ## The token a page needs: TURBINE_WEB_TOKEN's (a service's, kept
 ## between runs), else a new random one.
 def token -> (String, bool)
-  if let Some(_ifb2) = ((env.var "TURBINE_WEB_TOKEN").ok.map (fn (t:String) = t.trim)).filter (fn (t:String) = not t.is_empty)
-    mut t = _ifb2
+  if let Some(mut t) = ((env.var "TURBINE_WEB_TOKEN").ok.map (fn (t:String) = t.trim)).filter (fn (t:String) = not t.is_empty)
     return (t, true)
   (random_token, false)
 
@@ -88,10 +85,10 @@ def random_token -> String
   mut b: Array[u8] = []
   for _ in 0..16
     b.push 0
-  _call3 = (fs.File.open "/dev/urandom").and_then fn (f_in)
+  call_res = (fs.File.open "/dev/urandom").and_then fn (f_in)
     mut f = f_in
     f.read_exact b
-  if _call3.is_err or (b.all (fn (x) = (x as i64) == 0))
+  if call_res.is_err or (b.all (fn (x) = (x as i64) == 0))
     mut s1 = (datetime.now_utc.timestamp_millis * 6364136223846793005) ^ ((process.id as i64) << 32)
     mut s2 = (os_monotonic_ms () * 2862933555777941757) + 3037000493
     for i in 0..16
@@ -124,7 +121,7 @@ pub def serve addr:String wb_in:Workbench again_in:fn () -> Workbench -> Result[
   tx = _ch_aw
   rx = _ch_aw
   t2 = tok
-  _sp6 = fn ()
+  task = fn ()
     mut next_id: u64 = 1
     while true
       match listener.accept
@@ -134,14 +131,14 @@ pub def serve addr:String wb_in:Workbench again_in:fn () -> Workbench -> Result[
           dir_c = dir
           id_c = next_id
           next_id += 1
-          _sp5 = fn ()
+          task_2 = fn ()
             handle stream id_c tok_c dir_c tx_c
             ()
-          spawn _sp5
+          spawn task_2
         Err(_) ->
           sync.sleep_ms 10
     ()
-  spawn _sp6
+  spawn task
   mut pages: Dict[u64, (Channel[String], bool)] = Dict {}
   mut size: (i32, i32) = (120, 36)
   while true
@@ -189,7 +186,7 @@ def _find_crlfcrlf buf:Array[u8] n:i64 -> i64
 def handle stream:TcpStream id:u64 tok:String dir:Option[Path] tx:Channel[In] -> Result[(), String]
   mut buf: Array[u8] = [0; 8192]
   mut start = os_monotonic_ms ()
-  mut _lres8: Option[String] = None
+  mut match_result: Option[String] = None
   while true
     _pk = _tcp_peek stream buf
     if _pk.is_err
@@ -198,148 +195,110 @@ def handle stream:TcpStream id:u64 tok:String dir:Option[Path] tx:Channel[In] ->
     mut n = _pk.unwrap
     mut r_end = _find_crlfcrlf buf n
     if r_end >= 0
-      _lres8 = Some (libc.bytes_to_string buf[:r_end])
+      match_result = Some (libc.bytes_to_string buf[:r_end])
       break
     if ((n == buf.length) or (((os_monotonic_ms ()) - start) > (5 * 1000))) or (n == 0)
       stream.close
       return Ok ()
     sync.sleep_ms 5
-  mut head = _lres8.unwrap
+  mut head = match_result.unwrap
   mut lines = str_lines head
   mut req = (lines.next ?? "").split " "
   mut (method, target) = (req.next ?? "", req.next ?? "/")
-  _call13 = lines.filter_map fn (l:String)
-    _so10 = l
-    _dlm11 = ":"
-    _soi12 = str_index_of _so10 _dlm11
-    if _soi12 >= 0 then Some (_so10[0:_soi12], _so10[(_soi12 + _dlm11.length):]) else None
-  mut headers: Dict[String, String] = _call13.map (fn (_cp0) = (_cp0.0.trim.to_lower, _cp0.1.trim))
-  _so14 = target
-  _dlm15 = "?"
-  _soi16 = str_index_of _so14 _dlm15
-  mut (path, query) = (if _soi16 >= 0 then Some (_so14[0:_soi16], _so14[(_soi16 + _dlm15.length):]) else None) ?? (target, "")
-  _call19 = (query.split "&").find_map fn (kv)
-    _sp17 = kv
-    _pfx18 = "token="
-    if (_sp17.starts_with _pfx18) == true then Some _sp17[_pfx18.length:] else None
-  mut q_token = _call19.map url_decode
-  _call22 = (headers.get "cookie").and_then fn (c:String)
+  call_res = lines.filter_map fn (l:String)
+    split_src = l
+    delim = ":"
+    split_idx = str_index_of split_src delim
+    if split_idx >= 0 then Some (split_src[0:split_idx], split_src[(split_idx + delim.length):]) else None
+  mut headers: Dict[String, String] = call_res.map (fn ((a, b)) = (a.trim.to_lower, b.trim))
+  split_src_2 = target
+  delim_2 = "?"
+  split_idx_2 = str_index_of split_src_2 delim_2
+  mut (path, query) = (if split_idx_2 >= 0 then Some (split_src_2[0:split_idx_2], split_src_2[(split_idx_2 + delim_2.length):]) else None) ?? (target, "")
+  call_res_2 = (query.split "&").find_map fn (kv)
+    text = kv
+    prefix_str = "token="
+    if (text.starts_with prefix_str) == true then Some text[prefix_str.length:] else None
+  mut q_token = call_res_2.map url_decode
+  mut c_token = (headers.get "cookie").and_then fn (c:String)
     (c.split ";").find_map fn (kv)
-      _sp20 = kv.trim
-      _pfx21 = "turbine_token="
-      if (_sp20.starts_with _pfx21) == true then Some _sp20[_pfx21.length:] else None
-  mut c_token = _call22
+      text_2 = kv.trim
+      prefix_str_2 = "turbine_token="
+      if (text_2.starts_with prefix_str_2) == true then Some text_2[prefix_str_2.length:] else None
   mut by_cookie = c_token.is_some_and (fn (c) = same_secret c tok)
   mut by_query = q_token.is_some_and (fn (q) = same_secret q.trim tok)
   mut authorized = by_cookie or by_query
   if (not authorized) and (q_token.is_some or c_token.is_some)
     sync.sleep_ms 750
   if path == "/ws"
-    _call23 = (headers.get "origin").is_none_or fn (o:String)
+    mut same = (headers.get "origin").is_none_or fn (o:String)
       (["host", "x-forwarded-host"].filter_map (fn (h) = headers.get h)).any (fn (h:String) = o.ends_with "//$h")
-    mut same = _call23
     if (not authorized) or (not same)
       return respond stream head.length "403 Forbidden" "text/plain" [110, 111, 32, 116, 111, 107, 101, 110] None
     return socket stream id tx
   if method != "GET"
     return respond stream head.length "405 Method Not Allowed" "text/plain" [] None
-  _mv38 = do
-    _ms24 = path
-    mut _mf25 = false
-    mut _mres26: Option[Result[(), String]] = None
-    if not _mf25
-      if (_ms24 == "/")
-        _mf25 = true
-        if not authorized
-          mut page = sign_in q_token.is_some
-          return respond stream head.length "401 Unauthorized" "text/html; charset=utf-8" page.bytes None
-        mut https = (headers.get "x-forwarded-proto").is_some_and (fn (p:String) = p.eq_ignore_ascii_case "https")
-        _fmt27 = if (https) == true then "; Secure" else ""
-        mut cookie = "turbine_token=$tok; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict$_fmt27"
-        if (by_query and true)
-          return redirect stream head.length "/" cookie
-        mut page: Array[u8] = if (dir.is_some) == true then INDEX.bytes else NOT_BUILT.bytes
-        _mres26 = Some (respond stream head.length "200 OK" "text/html; charset=utf-8" page (Some cookie))
-    if not _mf25
-      if (_ms24 == "/index.html")
-        _mf25 = true
-        if not authorized
-          mut page = sign_in q_token.is_some
-          return respond stream head.length "401 Unauthorized" "text/html; charset=utf-8" page.bytes None
-        mut https = (headers.get "x-forwarded-proto").is_some_and (fn (p:String) = p.eq_ignore_ascii_case "https")
-        _fmt28 = if (https) == true then "; Secure" else ""
-        mut cookie = "turbine_token=$tok; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict$_fmt28"
-        if (by_query and true)
-          return redirect stream head.length "/" cookie
-        mut page: Array[u8] = if (dir.is_some) == true then INDEX.bytes else NOT_BUILT.bytes
-        _mres26 = Some (respond stream head.length "200 OK" "text/html; charset=utf-8" page (Some cookie))
-    if not _mf25
-      mut f = _ms24
-      if ((((f.starts_with "/fonts/") and (f[7:].ends_with ".ttf")) and (not (f[7:].contains ["/", "\\"]))) and (not (f[7:].starts_with ".")))
-        _mf25 = true
-        _le29 = dir
-        if _le29.is_none
-          return respond stream head.length "404 Not Found" "text/plain" [] None
-        mut d = (_le29.unwrap)
-        _mv31 = do
-          _m30 = fs.read_bytes (d.join f[1:])
-          match _m30
-            Ok(b) ->
-              mut b = b
-              respond stream head.length "200 OK" "font/ttf" b None
-            Err(_) -> respond stream head.length "404 Not Found" "text/plain" [] None
-        _mres26 = Some (_mv31)
-    if not _mf25
-      if (_ms24 == "/turbine_web.js")
-        _mf25 = true
-        _le32 = dir
-        if _le32.is_none
-          return respond stream head.length "404 Not Found" "text/plain" [] None
-        mut d = (_le32.unwrap)
-        mut ty = if (path.ends_with ".wasm") == true then "application/wasm" else "text/javascript"
-        _mv34 = do
-          _m33 = fs.read_bytes (d.join path[1:])
-          match _m33
-            Ok(b) ->
-              mut b = b
-              respond stream head.length "200 OK" ty b None
-            Err(_) -> respond stream head.length "404 Not Found" "text/plain" [] None
-        _mres26 = Some (_mv34)
-    if not _mf25
-      if (_ms24 == "/turbine_web_bg.wasm")
-        _mf25 = true
-        _le35 = dir
-        if _le35.is_none
-          return respond stream head.length "404 Not Found" "text/plain" [] None
-        mut d = (_le35.unwrap)
-        mut ty = if (path.ends_with ".wasm") == true then "application/wasm" else "text/javascript"
-        _mv37 = do
-          _m36 = fs.read_bytes (d.join path[1:])
-          match _m36
-            Ok(b) ->
-              mut b = b
-              respond stream head.length "200 OK" ty b None
-            Err(_) -> respond stream head.length "404 Not Found" "text/plain" [] None
-        _mres26 = Some (_mv37)
-    if not _mf25
-      _mf25 = true
-      _mres26 = Some (respond stream head.length "404 Not Found" "text/plain" [] None)
-    _mres26.unwrap
-  _mv38
+  match path
+    "/" ->
+      if not authorized
+        mut page = sign_in q_token.is_some
+        return respond stream head.length "401 Unauthorized" "text/html; charset=utf-8" page.bytes None
+      mut https = (headers.get "x-forwarded-proto").is_some_and (fn (p:String) = p.eq_ignore_ascii_case "https")
+      formatted = if (https) == true then "; Secure" else ""
+      mut cookie = "turbine_token=$tok; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict$formatted"
+      if (by_query and true)
+        return redirect stream head.length "/" cookie
+      mut page: Array[u8] = if (dir.is_some) == true then INDEX.bytes else NOT_BUILT.bytes
+      respond stream head.length "200 OK" "text/html; charset=utf-8" page (Some cookie)
+    "/index.html" ->
+      if not authorized
+        mut page = sign_in q_token.is_some
+        return respond stream head.length "401 Unauthorized" "text/html; charset=utf-8" page.bytes None
+      mut https = (headers.get "x-forwarded-proto").is_some_and (fn (p:String) = p.eq_ignore_ascii_case "https")
+      formatted_2 = if (https) == true then "; Secure" else ""
+      mut cookie = "turbine_token=$tok; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict$formatted_2"
+      if (by_query and true)
+        return redirect stream head.length "/" cookie
+      mut page: Array[u8] = if (dir.is_some) == true then INDEX.bytes else NOT_BUILT.bytes
+      respond stream head.length "200 OK" "text/html; charset=utf-8" page (Some cookie)
+    mut f if ((f.starts_with "/fonts/") and (f[7:].ends_with ".ttf")) and (not (f[7:].contains ["/", "\\"])) and not (f[7:].starts_with ".") ->
+      let Some(mut d) = dir else
+        return respond stream head.length "404 Not Found" "text/plain" [] None
+      match fs.read_bytes (d.join f[1:])
+        Ok(mut b) ->
+          respond stream head.length "200 OK" "font/ttf" b None
+        Err(_) -> respond stream head.length "404 Not Found" "text/plain" [] None
+    "/turbine_web.js" ->
+      let Some(mut d) = dir else
+        return respond stream head.length "404 Not Found" "text/plain" [] None
+      mut ty = if (path.ends_with ".wasm") == true then "application/wasm" else "text/javascript"
+      match fs.read_bytes (d.join path[1:])
+        Ok(mut b) ->
+          respond stream head.length "200 OK" ty b None
+        Err(_) -> respond stream head.length "404 Not Found" "text/plain" [] None
+    "/turbine_web_bg.wasm" ->
+      let Some(mut d) = dir else
+        return respond stream head.length "404 Not Found" "text/plain" [] None
+      mut ty = if (path.ends_with ".wasm") == true then "application/wasm" else "text/javascript"
+      match fs.read_bytes (d.join path[1:])
+        Ok(mut b) ->
+          respond stream head.length "200 OK" ty b None
+        Err(_) -> respond stream head.length "404 Not Found" "text/plain" [] None
+    _ -> respond stream head.length "404 Not Found" "text/plain" [] None
 
 ## Whether two secrets are equal, taking as long whatever they share.
 def same_secret a:String b:String -> bool
   mut (a, b) = (a.bytes, b.bytes)
-  mut _sc40 = (a.length == b.length)
-  if _sc40
-    mut _fold39 = 0
-    for _cp1 in a.zip b
-      mut d = _fold39
-      mut x = _cp1.0
-      mut y = _cp1.1
-      _fold39 = d | (x ^ y)
-    _sc40 = (_fold39 == 0)
-  _sc40
+  mut cond = (a.length == b.length)
+  if cond
+    mut acc = 0
+    for pair in a.zip b
+      mut d = acc
+      mut x = pair.0
+      mut y = pair.1
+      acc = d | (x ^ y)
+    cond = (acc == 0)
+  cond
 
 ## A query value: %XX and + undone.
 def url_decode s:String -> String
@@ -348,22 +307,13 @@ def url_decode s:String -> String
   mut i = 0
   while i < b.length
     mut hex: Option[u8] = if (b[i] == 37) and ((i + 3) <= b.length) then (_ben_from_str_radix_u8 (libc.bytes_to_string b[(i + 1):(i + 3)]) 16).ok else None
-    _m41 = (b[i], hex)
-    mut _mf42 = false
-    if not _mf42
-      if ((_m41.0 == 43))
-        _mf42 = true
-        out.push 32
-    if not _mf42
-      if ((_m41.0 == 37) and (_m41.1.is_some))
-        mut v = (_m41.1.unwrap)
-        _mf42 = true
+    match (b[i], hex)
+      (43, _) -> out.push 32
+      (37, Some(mut v)) ->
         out.push v
         i += 2
-    if not _mf42
-      mut c = _m41.0
-      _mf42 = true
-      out.push c
+      (mut c, _) -> out.push c
+      _ -> ()
     i += 1
   libc.bytes_to_string out
 
@@ -389,10 +339,9 @@ def respond stream_in:TcpStream head_len:i64 status:String ty:String body:Array[
   mut stream = stream_in
   mut skip: Array[u8] = [0; (head_len + 4)]
   _ = stream.read_exact skip
-  _fmt43 = if (ty.starts_with "font/") == true then "public, max-age=86400" else "no-store"
-  mut h = "HTTP/1.1 $status\r\nContent-Type: $ty\r\nContent-Length: ${body.length}\r\nCache-Control: $_fmt43\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: frame-ancestors 'none'\r\nReferrer-Policy: no-referrer\r\n"
-  if let Some(_ifb44) = cookie
-    mut c = _ifb44
+  formatted = if (ty.starts_with "font/") == true then "public, max-age=86400" else "no-store"
+  mut h = "HTTP/1.1 $status\r\nContent-Type: $ty\r\nContent-Length: ${body.length}\r\nCache-Control: $formatted\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: frame-ancestors 'none'\r\nReferrer-Policy: no-referrer\r\n"
+  if let Some(mut c) = cookie
     h += "Set-Cookie: $c\r\n"
   h += "\r\n"
   mut w1 = stream.write_all h.bytes
@@ -422,76 +371,29 @@ def socket stream:TcpStream id:u64 tx:Channel[In] -> Result[(), String]
     mut _pfd = libc.poll_one ws_fd libc.POLLIN 8
     if (_pfd.revents & (libc.POLLERR | libc.POLLHUP | libc.POLLNVAL)) != 0 and (_pfd.revents & libc.POLLIN) == 0
       break
-    _m45 = if (_pfd.revents & libc.POLLIN) != 0 then ws.read_msg else Err tungstenite.Error.WouldBlock
-    mut _mf46 = false
-    if not _mf46
-      match _m45
-        Ok(_vp47) ->
-          match _vp47
-            Message.Text(t) ->
-              _mf46 = true
-              if let Ok(_jv) = json.try_parse t
-                if let Some(_ifb48) = parse_up _jv
-                  mut m = _ifb48
-                  if (if (tx.send (In.Msg m)) == true then Ok () else Err "closed").is_err
-                    break
-            _ -> ()
-        _ -> ()
-    if not _mf46
-      match _m45
-        Ok(_vp49) ->
-          match _vp49
-            Message.Close(_) ->
-              _mf46 = true
+    match if (_pfd.revents & libc.POLLIN) != 0 then ws.read_msg else Err tungstenite.Error.WouldBlock
+      Ok(Message.Text(t)) ->
+        if let Ok(_jv) = json.try_parse t
+          if let Some(mut m) = parse_up _jv
+            if (if (tx.send (In.Msg m)) == true then Ok () else Err "closed").is_err
               break
-            _ -> ()
-        _ -> ()
-    if not _mf46
-      if (_m45.is_ok)
-        _mf46 = true
-        ()
-    if not _mf46
-      match _m45
-        Err(_vp50) ->
-          match _vp50
-            tungstenite.Error.WouldBlock ->
-              _mf46 = true
-              ()
-            _ -> ()
-        _ -> ()
-    if not _mf46
-      match _m45
-        Err(_) ->
-          _mf46 = true
-          break
-        _ -> ()
+      Ok(Message.Close(_)) -> break
+      Ok(_) -> ()
+      Err(tungstenite.Error.WouldBlock) -> ()
+      Err(_) -> break
     mut quit = false
     while true
-      _trv52 = orx.try_recv
-      _m53 = if (_trv52.is_some) == true then Ok (_trv52.unwrap) else Err "empty"
-      mut _mf54 = false
-      if not _mf54
-        if (_m53.is_ok)
-          mut o = (_m53.unwrap)
-          _mf54 = true
+      received = orx.try_recv
+      match if (received.is_some) == true then Ok (received.unwrap) else Err "empty"
+        Ok(mut o) ->
           mut bye = o.starts_with "{\"t\":\"bye\""
           if (ws.send (Message.text o)).is_err or bye
             quit = true
             break
-      if not _mf54
-        match _m53
-          Err(_vp55) ->
-            if _vp55 == "empty"
-              _mf54 = true
-              break
-          _ -> ()
-      if not _mf54
-        match _m53
-          Err(_) ->
-            _mf54 = true
-            quit = true
-            break
-          _ -> ()
+        Err("empty") -> break
+        Err(_) ->
+          quit = true
+          break
     if (quit and true)
       break
   ws.close None
@@ -526,103 +428,67 @@ def run inout wb:Workbench rx:Channel[In] inout pages:Dict[u64, (Channel[String]
       idle_flushed = false
     else
       idle_flushed = false
-      _mn56 = (next.map (fn (t) = if (t > (os_monotonic_ms ())) == true then (t - (os_monotonic_ms ())) else 0)) ?? 250
-      _mn57 = 250
-      mut wait = if (_mn56 < _mn57) == true then _mn56 else _mn57
+      min_val = (next.map (fn (t) = if (t > (os_monotonic_ms ())) == true then (t - (os_monotonic_ms ())) else 0)) ?? 250
+      min_val_2 = 250
+      mut wait = if (min_val < min_val_2) == true then min_val else min_val_2
       if pages.is_empty and (wait < 250)
         wait = 250
-      _rto58 = rx.recv_timeout wait
-      _m59 = if (_rto58.is_some) == true then Ok (_rto58.unwrap) else Err "timeout"
-      mut _mf60 = false
-      if not _mf60
-        if (_m59.is_ok)
-          mut i = (_m59.unwrap)
-          _mf60 = true
-          ins.push i
-      if not _mf60
-        match _m59
-          Err(_vp61) ->
-            if (_vp61 == "timeout")
-              _mf60 = true
-              ()
-          _ -> ()
-      if not _mf60
-        match _m59
-          Err(_) ->
-            _mf60 = true
-            surf.release
-            prev.release
-            return Ok false
-          _ -> ()
+      rto_val = rx.recv_timeout wait
+      match if (rto_val.is_some) == true then Ok (rto_val.unwrap) else Err "timeout"
+        Ok(mut i) -> ins.push i
+        Err("timeout") -> ()
+        Err(_) ->
+          surf.release
+          prev.release
+          return Ok false
     ins.extend rx.try_drain
     for i in ins
-      mut _mf62 = false
-      if not _mf62
-        match i
-          In.Open(id, ptx) ->
-            _mf62 = true
-            pages.insert id (ptx, true)
-            _ts63: json.Json = Dict { "t": "title", "s": title }
-            pages[id].0.send (json.stringify _ts63)
-          _ -> ()
-      if not _mf62
-        match i
-          In.Gone(id) ->
-            _mf62 = true
-            _ = pages.remove id
-          _ -> ()
-      if not _mf62
-        match i
-          In.Msg(_vp64) ->
-            match _vp64
-              Up.Size(w_in, h_in) ->
-                _mf62 = true
-                mut (w, h) = (if (w_in < 20) == true then 20 else (if (w_in > 1000) == true then 1000 else w_in), if (h_in < 8) == true then 8 else (if (h_in > 500) == true then 500 else h_in))
-                if (w, h) != size
-                  size = (w, h)
-                  wb.event (Event.Resize w h)
-                  surf.resize w h
-                  has_shown = false
-              _ -> ()
-          _ -> ()
-      if not _mf62
-        match i
-          In.Msg(m) ->
-            _mf62 = true
-            for ev in events m
-              wb.event ev
-          _ -> ()
+      match i
+        In.Open(id, ptx) ->
+          pages.insert id (ptx, true)
+          ts_val: json.Json = Dict { "t": "title", "s": title }
+          pages[id].0.send (json.stringify ts_val)
+        In.Gone(id) -> _ = pages.remove id
+        In.Msg(Up.Size(w_in, h_in)) ->
+          mut (w, h) = (if (w_in < 20) == true then 20 else (if (w_in > 1000) == true then 1000 else w_in), if (h_in < 8) == true then 8 else (if (h_in > 500) == true then 500 else h_in))
+          if (w, h) != size
+            size = (w, h)
+            wb.event (Event.Resize w h)
+            surf.resize w h
+            has_shown = false
+        In.Msg(m) ->
+          for ev in events m
+            wb.event ev
+        _ -> ()
     next = wb.tick (os_monotonic_ms ())
     if wb.should_quit
-      for _for65 in pages.values
-        mut tx = _for65.0
-        _ts66: json.Json = Dict { "t": "restart" }
-        tx.send (json.stringify _ts66)
+      for entry_2 in pages.values
+        mut tx = entry_2.0
+        ts_val_2: json.Json = Dict { "t": "restart" }
+        tx.send (json.stringify ts_val_2)
       surf.release
       prev.release
       return Ok true
     if pages.is_empty
       has_shown = false
       continue
-    if let Some(_ifb67) = wb.take_clipboard
-      mut c = _ifb67
-      for _for68 in pages.values
-        mut tx = _for68.0
-        _ts69: json.Json = Dict { "t": "clip", "s": c }
-        tx.send (json.stringify _ts69)
-    _blk70 = do
+    if let Some(mut c) = wb.take_clipboard
+      for entry_3 in pages.values
+        mut tx = entry_3.0
+        ts_val_3: json.Json = Dict { "t": "clip", "s": c }
+        tx.send (json.stringify ts_val_3)
+    mut t = do
       mut t = wb.title
       if t.is_empty
         "Turbine"
       else
         "$t - Turbine"
-    mut t = _blk70
     if t != title
       title = t
-      for _for71 in pages.values
-        mut tx = _for71.0
-        _ts72: json.Json = Dict { "t": "title", "s": title }
-        tx.send (json.stringify _ts72)
+      for entry_4 in pages.values
+        mut tx = entry_4.0
+        ts_val_4: json.Json = Dict { "t": "title", "s": title }
+        tx.send (json.stringify ts_val_4)
     surf.cursor = None
     wb.render surf
     mut rows: Array[i32] = []
@@ -632,7 +498,7 @@ def run inout wb:Workbench rx:Channel[In] inout pages:Dict[u64, (Channel[String]
       if dims_changed or (not (prev.row_equals surf yi))
         rows.push yi
     mut cursor_moved = (not has_shown) or (prev.cursor != surf.cursor) or (prev.cursor_blink != surf.cursor_blink)
-    mut any_new = pages.values.any (fn (_cp0) = _cp0.1)
+    mut any_new = pages.values.any (fn (pair) = pair.1)
     if (rows.is_empty and (not cursor_moved)) and (not any_new)
       continue
     mut dots = wb.theme.style.dots
@@ -647,8 +513,7 @@ def run inout wb:Workbench rx:Channel[In] inout pages:Dict[u64, (Channel[String]
       mut tx = entry.0
       mut fresh = entry.1
       mut msg = if (fresh) == true then full else diff
-      if let Some(_ifb77) = msg
-        mut m = _ifb77
+      if let Some(mut m) = msg
         tx.send m
       if fresh
         pages[k] = (tx, false)
@@ -680,10 +545,8 @@ def frame s:Surface rows:Array[i32] full:bool dots:u8 -> String
     mut cur_ff: u8 = 0
     mut cur_texts: Array[String] = []
     for x in 0..s.w
-      _le78 = s.get x y
-      if _le78.is_none
+      let Some(mut c) = s.get x y else
         continue
-      mut c = (_le78.unwrap)
       if c.is_continuation
         continue
       mut a = c.style.attrs
@@ -712,9 +575,9 @@ def frame s:Surface rows:Array[i32] full:bool dots:u8 -> String
       parts.push "{\"x\":$cur_x0,\"fg\":$cur_fg,\"bg\":$cur_bg,\"f\":$cur_ff,\"s\":[$tjoined]}"
     parts.push "]}"
   parts.push "],\"cursor\":"
-  if let Some(_cp0) = s.cursor
-    mut p = _cp0.0
-    mut shape = _cp0.1
+  if let Some(pair) = s.cursor
+    mut p = pair.0
+    mut shape = pair.1
     mut n: i64 = match shape
       turbine_ui.CursorShape.Underline -> 0
       turbine_ui.CursorShape.Block -> 1
@@ -732,263 +595,214 @@ def mods m:u8 -> Mods
 ## The key a browser's code names, unshifted (US layout), for Ctrl and
 ## Alt chords: Ctrl+Shift+` is '`' with Shift, as kitty's keys say.
 def code_char code:String -> Option[String]
-  _sp85 = code
-  _pfx86 = "Key"
-  _ifl87 = if (_sp85.starts_with _pfx86) == true then Some _sp85[_pfx86.length:] else None
-  if (_ifl87.is_some)
-    mut l = (_ifl87.unwrap)
-    _call89 = (_ben_utf8_chars l).next.filter fn (c:String)
-      _asc88 = c
-      (((if (_asc88.is_empty) == true then -1 else (str_byte_at _asc88 0)) >= 65) and ((if (_asc88.is_empty) == true then -1 else (str_byte_at _asc88 0)) <= 90)) or (((if (_asc88.is_empty) == true then -1 else (str_byte_at _asc88 0)) >= 97) and ((if (_asc88.is_empty) == true then -1 else (str_byte_at _asc88 0)) <= 122))
-    return _call89.map (fn (c:String) = c.to_lower)
-  _sp90 = code
-  _pfx91 = "Digit"
-  _ifl92 = if (_sp90.starts_with _pfx91) == true then Some _sp90[_pfx91.length:] else None
-  if (_ifl92.is_some)
-    mut d = (_ifl92.unwrap)
+  text = code
+  prefix_str = "Key"
+  if let Some(mut l) = if (text.starts_with prefix_str) == true then Some text[prefix_str.length:] else None
+    call_res = (_ben_utf8_chars l).next.filter fn (c:String)
+      ch = c
+      (((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) >= 65) and ((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) <= 90)) or (((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) >= 97) and ((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) <= 122))
+    return call_res.map (fn (c:String) = c.to_lower)
+  text_2 = code
+  prefix_str_2 = "Digit"
+  if let Some(mut d) = if (text_2.starts_with prefix_str_2) == true then Some text_2[prefix_str_2.length:] else None
     return (_ben_utf8_chars d).next
-  _mv93 = do
-    match code
-      "Backquote" -> "`"
-      "Minus" -> "-"
-      "Equal" -> "="
-      "BracketLeft" -> "["
-      "BracketRight" -> "]"
-      "Backslash" -> "\\"
-      "Semicolon" -> ";"
-      "Quote" -> "'"
-      "Comma" -> ","
-      "Period" -> "."
-      "Slash" -> "/"
-      "Space" -> " "
-      _ -> return None
-  Some _mv93
+  match_val = match code
+    "Backquote" -> "`"
+    "Minus" -> "-"
+    "Equal" -> "="
+    "BracketLeft" -> "["
+    "BracketRight" -> "]"
+    "Backslash" -> "\\"
+    "Semicolon" -> ";"
+    "Quote" -> "'"
+    "Comma" -> ","
+    "Period" -> "."
+    "Slash" -> "/"
+    "Space" -> " "
+    _ -> return None
+  Some match_val
 
 ## A browser's key as Turbine's.
 def key_event k:String code:String m:u8 repeat:bool up:bool -> Option[KeyEvent]
   mut mo = mods m
-  _mv107 = do
-    _ms94 = k
-    mut _mf95 = false
-    mut _mres96 = None
-    if not _mf95
-      if (_ms94 == "Enter")
-        _mf95 = true
-        _mres96 = Some (Key.Enter)
-    if not _mf95
-      if (_ms94 == "Escape")
-        _mf95 = true
-        _mres96 = Some (Key.Esc)
-    if not _mf95
-      if (_ms94 == "Backspace")
-        _mf95 = true
-        _mres96 = Some (Key.Backspace)
-    if not _mf95
-      if (_ms94 == "Tab")
+  mut key = do
+    scrutinee = k
+    mut matched = false
+    mut match_result = None
+    if not matched
+      if (scrutinee == "Enter")
+        matched = true
+        match_result = Some (Key.Enter)
+    if not matched
+      if (scrutinee == "Escape")
+        matched = true
+        match_result = Some (Key.Esc)
+    if not matched
+      if (scrutinee == "Backspace")
+        matched = true
+        match_result = Some (Key.Backspace)
+    if not matched
+      if (scrutinee == "Tab")
         if (mo.shift)
-          _mf95 = true
+          matched = true
           mo.shift = false
-          _mres96 = Some (Key.BackTab)
-    if not _mf95
-      if (_ms94 == "Tab")
-        _mf95 = true
-        _mres96 = Some (Key.Tab)
-    if not _mf95
-      if (_ms94 == "ArrowUp")
-        _mf95 = true
-        _mres96 = Some (Key.Up)
-    if not _mf95
-      if (_ms94 == "ArrowDown")
-        _mf95 = true
-        _mres96 = Some (Key.Down)
-    if not _mf95
-      if (_ms94 == "ArrowLeft")
-        _mf95 = true
-        _mres96 = Some (Key.Left)
-    if not _mf95
-      if (_ms94 == "ArrowRight")
-        _mf95 = true
-        _mres96 = Some (Key.Right)
-    if not _mf95
-      if (_ms94 == "Home")
-        _mf95 = true
-        _mres96 = Some (Key.Home)
-    if not _mf95
-      if (_ms94 == "End")
-        _mf95 = true
-        _mres96 = Some (Key.End)
-    if not _mf95
-      if (_ms94 == "PageUp")
-        _mf95 = true
-        _mres96 = Some (Key.PageUp)
-    if not _mf95
-      if (_ms94 == "PageDown")
-        _mf95 = true
-        _mres96 = Some (Key.PageDown)
-    if not _mf95
-      if (_ms94 == "Insert")
-        _mf95 = true
-        _mres96 = Some (Key.Insert)
-    if not _mf95
-      if (_ms94 == "Delete")
-        _mf95 = true
-        _mres96 = Some (Key.Delete)
-    if not _mf95
-      mut f = _ms94
-      mut _sc98 = ((f.length > 1) and (f.starts_with "F"))
-      if _sc98
-        _prs97 = f[1:].parse[u8]
-        _sc98 = (if (_prs97.is_some) == true then Ok (_prs97.unwrap) else Err "parse error").is_ok
-      if (_sc98)
-        _mf95 = true
-        _prs99 = f[1:].parse[i64]
-        _mres96 = Some (Key.F ((if (_prs99.is_some) == true then Ok (_prs99.unwrap) else Err "parse error").ok?))
-    if not _mf95
-      _mf95 = true
+          match_result = Some (Key.BackTab)
+    if not matched
+      if (scrutinee == "Tab")
+        matched = true
+        match_result = Some (Key.Tab)
+    if not matched
+      if (scrutinee == "ArrowUp")
+        matched = true
+        match_result = Some (Key.Up)
+    if not matched
+      if (scrutinee == "ArrowDown")
+        matched = true
+        match_result = Some (Key.Down)
+    if not matched
+      if (scrutinee == "ArrowLeft")
+        matched = true
+        match_result = Some (Key.Left)
+    if not matched
+      if (scrutinee == "ArrowRight")
+        matched = true
+        match_result = Some (Key.Right)
+    if not matched
+      if (scrutinee == "Home")
+        matched = true
+        match_result = Some (Key.Home)
+    if not matched
+      if (scrutinee == "End")
+        matched = true
+        match_result = Some (Key.End)
+    if not matched
+      if (scrutinee == "PageUp")
+        matched = true
+        match_result = Some (Key.PageUp)
+    if not matched
+      if (scrutinee == "PageDown")
+        matched = true
+        match_result = Some (Key.PageDown)
+    if not matched
+      if (scrutinee == "Insert")
+        matched = true
+        match_result = Some (Key.Insert)
+    if not matched
+      if (scrutinee == "Delete")
+        matched = true
+        match_result = Some (Key.Delete)
+    if not matched
+      mut f = scrutinee
+      mut cond = ((f.length > 1) and (f.starts_with "F"))
+      if cond
+        parsed = f[1:].parse[u8]
+        cond = (if (parsed.is_some) == true then Ok (parsed.unwrap) else Err "parse error").is_ok
+      if (cond)
+        matched = true
+        parsed_2 = f[1:].parse[i64]
+        match_result = Some (Key.F ((if (parsed_2.is_some) == true then Ok (parsed_2.unwrap) else Err "parse error").ok?))
+    if not matched
+      matched = true
       mut chars = _ben_utf8_chars k
       mut typed = (chars.next.filter (fn (_) = chars.next.is_none))?
-      _ifv106 = do
+      mut c = do
         if (mo.ctrl or mo.alt) or mo.meta
-          _mv105 = do
-            _ms100 = code_char code
-            mut _mf101 = false
-            mut _mres102: Option[String] = None
-            if not _mf101
-              if (_ms100.is_some)
-                mut c = (_ms100.unwrap)
-                mut _sc104 = mo.shift
-                if _sc104
-                  _asc103 = c
-                  _sc104 = ((((if (_asc103.is_empty) == true then -1 else (str_byte_at _asc103 0)) >= 65) and ((if (_asc103.is_empty) == true then -1 else (str_byte_at _asc103 0)) <= 90)) or (((if (_asc103.is_empty) == true then -1 else (str_byte_at _asc103 0)) >= 97) and ((if (_asc103.is_empty) == true then -1 else (str_byte_at _asc103 0)) <= 122)))
-                if (_sc104)
-                  _mf101 = true
-                  _mres102 = Some (c.to_upper)
-            if not _mf101
-              if (_ms100.is_some)
-                mut c = (_ms100.unwrap)
-                _mf101 = true
-                _mres102 = Some (c)
-            if not _mf101
-              if (_ms100.is_none)
-                _mf101 = true
-                _mres102 = Some (typed.to_lower.next ?? typed)
-            _mres102.unwrap
-          _mv105
+          scrutinee_2 = code_char code
+          mut matched_2 = false
+          mut match_result_2: Option[String] = None
+          if not matched_2
+            if (scrutinee_2.is_some)
+              mut c = (scrutinee_2.unwrap)
+              mut cond_2 = mo.shift
+              if cond_2
+                ch = c
+                cond_2 = ((((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) >= 65) and ((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) <= 90)) or (((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) >= 97) and ((if (ch.is_empty) == true then -1 else (str_byte_at ch 0)) <= 122)))
+              if (cond_2)
+                matched_2 = true
+                match_result_2 = Some (c.to_upper)
+          if not matched_2
+            if (scrutinee_2.is_some)
+              mut c = (scrutinee_2.unwrap)
+              matched_2 = true
+              match_result_2 = Some (c)
+          if not matched_2
+            if (scrutinee_2.is_none)
+              matched_2 = true
+              match_result_2 = Some (typed.to_lower.next ?? typed)
+          match_result_2.unwrap
         else
           typed
-      mut c = _ifv106
       if (((not (_ben_is_alpha c)) and (not mo.ctrl)) and (not mo.alt)) and (not mo.meta)
         mo.shift = false
-      _mres96 = Some (Key.Char c)
-    _mres96.unwrap
-  mut key = _mv107
-  _ifv108 = do
+      match_result = Some (Key.Char c)
+    match_result.unwrap
+  mut kind = do
     if (up and true)
       KeyKind.Release
     elif (repeat and true)
       KeyKind.Repeat
     else
       KeyKind.Press
-  mut kind = _ifv108
   Some (KeyEvent { key: key, mods: mo, kind: kind })
 
 def events m:Up -> Array[Event]
-  _mv126 = do
-    _ms109 = m
-    mut _mf110 = false
-    mut _mres111: Option[Array[Event]] = None
-    if not _mf110
-      match _ms109
-        Up.Size(_, _) ->
-          _mf110 = true
-          _mres111 = Some ([])
-        _ -> ()
-    if not _mf110
-      match _ms109
-        Up.Key(_, c, _, _, up) ->
-          if ((turbine_ui.ModKey.from_dom_code c).is_some)
-            _mf110 = true
-            _mres111 = Some ([Event.ModKey (turbine_ui.ModKey.from_dom_code c).unwrap (not up)])
-        _ -> ()
-    if not _mf110
-      match _ms109
-        Up.Key(k, c, m, r, up) ->
-          _mf110 = true
-          _mres111 = Some ((key_event k c m r up).map Event.Key)
-        _ -> ()
-    if not _mf110
-      match _ms109
-        Up.Text(s) ->
-          _mf110 = true
-          _mres111 = Some (((_ben_utf8_chars s).filter (fn (c:String) = not (_ben_is_ctrl c))).map (fn (c:String) = Event.Key (KeyEvent.plain (Key.Char c))))
-        _ -> ()
-    if not _mf110
-      match _ms109
-        Up.Paste(s) ->
-          _mf110 = true
-          _mres111 = Some ([Event.Paste s])
-        _ -> ()
-    if not _mf110
-      match _ms109
-        Up.Mouse(k, b, x, y, m, dx, dy) ->
-          _mf110 = true
-          _mv112 = do
-            match b
-              1 -> Button.Middle
-              2 -> Button.Right
-              _ -> Button.Left
-          mut button = _mv112
-          mut pos = Point.new x y
-          mut mo = mods m
-          _mv125 = do
-            match k
-              "down" ->
-                _ca113 = do
-                  mut kind = MouseKind.Down button
-                  Event.Mouse (MouseEvent { kind: kind, pos: pos, mods: mo })
-                [_ca113]
-              "up" ->
-                _ca114 = do
-                  mut kind = MouseKind.Up button
-                  Event.Mouse (MouseEvent { kind: kind, pos: pos, mods: mo })
-                [_ca114]
-              "drag" ->
-                _ca115 = do
-                  mut kind = MouseKind.Drag button
-                  Event.Mouse (MouseEvent { kind: kind, pos: pos, mods: mo })
-                [_ca115]
-              "move" ->
-                _ca116 = do
-                  mut kind = MouseKind.Moved
-                  Event.Mouse (MouseEvent { kind: kind, pos: pos, mods: mo })
-                [_ca116]
-              "touch" -> [Event.ScrollTouch (b == 1)]
-              "wheel" ->
-                mut v = []
-                mut vert = if (dy < 0) == true then MouseKind.ScrollUp else MouseKind.ScrollDown
-                _mn117 = if dy < 0 then (-dy as i64) else (dy as i64)
-                _mn118 = 50
-                _call120 = (0..(if (_mn117 < _mn118) == true then _mn117 else _mn118)).map fn (_)
-                  _ca119 = do
-                    mut kind = vert
-                    Event.Mouse (MouseEvent { kind: kind, pos: pos, mods: mo })
-                  _ca119
-                v.extend _call120
-                mut side = if (dx < 0) == true then MouseKind.ScrollLeft else MouseKind.ScrollRight
-                _mn121 = if dx < 0 then (-dx as i64) else (dx as i64)
-                _mn122 = 50
-                _call124 = (0..(if (_mn121 < _mn122) == true then _mn121 else _mn122)).map fn (_)
-                  _ca123 = do
-                    mut kind = side
-                    Event.Mouse (MouseEvent { kind: kind, pos: pos, mods: mo })
-                  _ca123
-                v.extend _call124
-                v
-              _ -> []
-          _mres111 = Some (_mv125)
-        _ -> ()
-    _mres111.unwrap
-  _mv126
+  match m
+    Up.Size(_, _) -> []
+    Up.Key(_, c, _, _, up) if (turbine_ui.ModKey.from_dom_code c).is_some -> [Event.ModKey (turbine_ui.ModKey.from_dom_code c).unwrap (not up)]
+    Up.Key(k, c, m, r, up) -> (key_event k c m r up).map Event.Key
+    Up.Text(s) ->
+      ((_ben_utf8_chars s).filter (fn (c:String) = not (_ben_is_ctrl c))).map (fn (c:String) = Event.Key (KeyEvent.plain (Key.Char c)))
+    Up.Paste(s) -> [Event.Paste s]
+    Up.Mouse(k, b, x, y, m, dx, dy) ->
+      mut button = match b
+        1 -> Button.Middle
+        2 -> Button.Right
+        _ -> Button.Left
+      mut pos = Point.new x y
+      mut mo = mods m
+      match k
+        "down" ->
+          arg_val = do
+            mut kind = MouseKind.Down button
+            Event.Mouse (MouseEvent { kind: kind, pos: pos, mods: mo })
+          [arg_val]
+        "up" ->
+          arg_val_2 = do
+            mut kind = MouseKind.Up button
+            Event.Mouse (MouseEvent { kind: kind, pos: pos, mods: mo })
+          [arg_val_2]
+        "drag" ->
+          arg_val_3 = do
+            mut kind = MouseKind.Drag button
+            Event.Mouse (MouseEvent { kind: kind, pos: pos, mods: mo })
+          [arg_val_3]
+        "move" ->
+          arg_val_4 = do
+            mut kind = MouseKind.Moved
+            Event.Mouse (MouseEvent { kind: kind, pos: pos, mods: mo })
+          [arg_val_4]
+        "touch" -> [Event.ScrollTouch (b == 1)]
+        "wheel" ->
+          mut v = []
+          mut vert = if (dy < 0) == true then MouseKind.ScrollUp else MouseKind.ScrollDown
+          min_val = if dy < 0 then (-dy as i64) else (dy as i64)
+          min_val_2 = 50
+          call_res = (0..(if (min_val < min_val_2) == true then min_val else min_val_2)).map fn (_)
+            do
+              mut kind = vert
+              Event.Mouse (MouseEvent { kind: kind, pos: pos, mods: mo })
+          v.extend call_res
+          mut side = if (dx < 0) == true then MouseKind.ScrollLeft else MouseKind.ScrollRight
+          min_val_3 = if dx < 0 then (-dx as i64) else (dx as i64)
+          min_val_4 = 50
+          call_res_2 = (0..(if (min_val_3 < min_val_4) == true then min_val_3 else min_val_4)).map fn (_)
+            do
+              mut kind = side
+              Event.Mouse (MouseEvent { kind: kind, pos: pos, mods: mo })
+          v.extend call_res_2
+          v
+        _ -> []
+    _ -> panic "non-exhaustive match"
 
 ## The page: the module wasm-bindgen made, started. (Its one line of
 ## script is wasm-bindgen's loader; the page itself is Rust.)

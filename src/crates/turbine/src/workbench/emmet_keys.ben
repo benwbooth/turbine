@@ -12,43 +12,21 @@ impl Workbench
   ## Expand the abbreviation before the cursor. `force`: any word (the
   ## command), not only what looks like Emmet (Tab). True when it did.
   pub def emmet_expand inout self force:bool -> bool
-    _le0 = self.editor_index
-    if _le0.is_none
+    let Some(mut i) = self.editor_index else
       return false
-    mut i = (_le0.unwrap)
     mut w = self.windows[i]
     if (((w.special.is_some or w.term.is_some) or w.ed.selection.is_some) or w.ed.ghost.is_some) or (not w.ed.cursors.is_empty)
       return false
-    _call2 = w.ed.doc.path.and_then fn (p)
-      _pext1 = p.extension
-      if (_pext1.is_empty) == true then None else Some _pext1
-    mut ext = (_call2.map (fn (e:String) = e.to_lower)) ?? ""
-    _mv6 = do
-      _ms3 = w.lang
-      mut _mf4 = false
-      mut _mres5: Option[Mode] = None
-      if not _mf4
-        if ((_ms3.is_some) and (((_ms3.unwrap) == "html") or ((_ms3.unwrap) == "vue") or ((_ms3.unwrap) == "svelte")))
-          _mf4 = true
-          _mres5 = Some (Mode.Html false)
-      if not _mf4
-        if ((_ms3.is_some) and (((_ms3.unwrap) == "tsx") or ((_ms3.unwrap) == "jsx")))
-          _mf4 = true
-          _mres5 = Some (Mode.Html true)
-      if not _mf4
-        if ((_ms3.is_some) and (((_ms3.unwrap) == "javascript") or ((_ms3.unwrap) == "typescript")))
-          if ((ext == "jsx") or (ext == "tsx"))
-            _mf4 = true
-            _mres5 = Some (Mode.Html true)
-      if not _mf4
-        if ((_ms3.is_some) and (((_ms3.unwrap) == "css") or ((_ms3.unwrap) == "scss") or ((_ms3.unwrap) == "less") or ((_ms3.unwrap) == "sass")))
-          _mf4 = true
-          _mres5 = Some (Mode.Css)
-      if not _mf4
-        _mf4 = true
-        return false
-      _mres5.unwrap
-    mut mode = _mv6
+    call_res = w.ed.doc.path.and_then fn (p)
+      ext_2 = p.extension
+      if (ext_2.is_empty) == true then None else Some ext_2
+    mut ext = (call_res.map (fn (e:String) = e.to_lower)) ?? ""
+    mut mode = match w.lang
+      Some("html" | "vue" | "svelte") -> Mode.Html false
+      Some("tsx" | "jsx") -> Mode.Html true
+      Some("javascript" | "typescript") if (ext == "jsx") or (ext == "tsx") -> Mode.Html true
+      Some("css" | "scss" | "less" | "sass") -> Mode.Css
+      _ -> return false
     mut ed = w.ed
     mut line = ed.doc.rope.char_to_line ed.cursor
     mut start_of_line = ed.doc.rope.line_to_char line
@@ -59,37 +37,27 @@ impl Workbench
     mut base: String = (_ben_utf8_chars text).take_while (fn (c) = c.is_whitespace)
     mut (width, spaces, _) = turbine_ui.editor.indentation
     mut unit = if (spaces) == true then (" ".string.repeat width) else "\t"
-    _mv11 = do
-      match mode
-        Mode.Html(jsx) ->
-          mut jsx = jsx
-          _le7 = emmet.html_abbr_start text col
-          if _le7.is_none
-            return false
-          mut start = (_le7.unwrap)
-          mut abbr: String = ((_ben_utf8_chars text).skip start).take (col - start)
-          if (not force) and (not (emmet.html_worthy abbr))
-            return false
-          _le8 = emmet.expand_html abbr unit base jsx
-          if _le8.is_none
-            return false
-          mut out = (_le8.unwrap)
-          (start, out)
-        Mode.Css ->
-          mut before = "${ed.doc.rope.slice_range 0 ed.cursor}"
-          if (not force) and (((before.split "{").length - 1) <= ((before.split "}").length - 1))
-            return false
-          _le9 = emmet.css_abbr_start text col
-          if _le9.is_none
-            return false
-          mut start = (_le9.unwrap)
-          mut abbr: String = ((_ben_utf8_chars text).skip start).take (col - start)
-          _le10 = emmet.expand_css abbr base
-          if _le10.is_none
-            return false
-          mut out = (_le10.unwrap)
-          (start, out)
-    mut (start, out) = _mv11
+    match_val = match mode
+      Mode.Html(mut jsx) ->
+        let Some(mut start) = emmet.html_abbr_start text col else
+          return false
+        mut abbr: String = ((_ben_utf8_chars text).skip start).take (col - start)
+        if (not force) and (not (emmet.html_worthy abbr))
+          return false
+        let Some(mut out) = emmet.expand_html abbr unit base jsx else
+          return false
+        (start, out)
+      Mode.Css ->
+        mut before = "${ed.doc.rope.slice_range 0 ed.cursor}"
+        if (not force) and (((before.split "{").length - 1) <= ((before.split "}").length - 1))
+          return false
+        let Some(mut start) = emmet.css_abbr_start text col else
+          return false
+        mut abbr: String = ((_ben_utf8_chars text).skip start).take (col - start)
+        let Some(mut out) = emmet.expand_css abbr base else
+          return false
+        (start, out)
+    mut (start, out) = match_val
     mut at = (out.find "|") ?? out.length
     mut caret = (_ben_utf8_chars out[:at]).length
     mut ins = out.replacen "|" "" 1

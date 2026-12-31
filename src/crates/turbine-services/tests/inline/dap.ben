@@ -7,22 +7,22 @@ import sync
 import process
 import log
 import net
-import debuggers
-import app_env
+import turbine_services.debuggers
+import turbine_services.app_env
 import turbine_host
-import build
+import turbine_services.build
 import turbine_host.app_fs
-import dos
-import fake
-from rpc import Incoming
-from rpc import RpcProcess
-from rpc import on_path
-from dos import Toolchain
-from dos import build_command
-from dos import dosbox
-from dos import dosbox_conf
-from dos import exe
-from dos import turbo_dir
+import turbine_services.dos
+import turbine_services.fake
+from turbine_services.rpc import Incoming
+from turbine_services.rpc import RpcProcess
+from turbine_services.rpc import on_path
+from turbine_services.dos import Toolchain
+from turbine_services.dos import build_command
+from turbine_services.dos import dosbox
+from turbine_services.dos import dosbox_conf
+from turbine_services.dos import exe
+from turbine_services.dos import turbo_dir
 from net import IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UnixStream, UnixListener, TcpStream, TcpListener
 import turbine_services.dap
 
@@ -34,100 +34,82 @@ def test_breakpoint_stack_variables_step_continue -> ()
   (fs.write_text prog "print(one)\nx = 1\nprint(two)\nprint(three)\n").unwrap
   mut bps = Dict {}
   bps.insert prog [3]
-  mut launch = Launch
+  mut launch = Launch { program: prog, args: [], cwd: dir, stop_on_entry: false, request: "", name: "", extra: json.null_val, exact: false }
   mut c = DapClient.with_rpc fake.fake_debug_adapter.unwrap launch bps
-  _call138 = wait c fn (e)
-    mut _mr136: Option[bool] = Some false
-    mut _mm137 = false
-    if not _mm137
+  mut evs = wait c fn (e)
+    mut match_result: Option[bool] = Some false
+    mut matched = false
+    if not matched
       match e
         DapEvent.Variables(_) ->
-          _mm137 = true
-          _mr136 = Some (true)
+          matched = true
+          match_result = Some (true)
         _ -> ()
-    _mr136 ?? false
-  mut evs = _call138
-  _call141 = evs.any fn (e:DapEvent)
-    mut _mr139: Option[bool] = Some false
-    mut _mm140 = false
-    if not _mm140
+    match_result ?? false
+  call_res = evs.any fn (e:DapEvent)
+    mut match_result_2: Option[bool] = Some false
+    mut matched_2 = false
+    if not matched_2
       match e
         DapEvent.Output(_, text) ->
           if (text == "one\n")
-            _mm140 = true
-            _mr139 = Some (true)
+            matched_2 = true
+            match_result_2 = Some (true)
         _ -> ()
-    _mr139 ?? false
-  assert _call141
-  _call145 = evs.find_map fn (e:DapEvent)
-    _ifl142 = e
-    mut _ifm143 = false
-    mut _ifr144: Option[i64] = None
-    if not _ifm143
-      match _ifl142
-        DapEvent.Stopped(_, _, frames) ->
-          _ifm143 = true
-          _ifr144 = Some (Some frames)
-        _ -> ()
-    if not _ifm143
-      _ifr144 = Some (None)
-    _ifr144.unwrap
-  mut frames = _call145.unwrap
+    match_result_2 ?? false
+  assert call_res
+  call_res_2 = evs.find_map fn (e:DapEvent)
+    if let DapEvent.Stopped(_, _, frames) = e
+      Some frames
+    else
+      None
+  mut frames = call_res_2.unwrap
   assert_eq (frames[0].line, frames[0].path) (3, Some prog.as_path)
-  _call149 = evs.find_map fn (e:DapEvent)
-    _ifl146 = e
-    mut _ifm147 = false
-    mut _ifr148: Option[i64] = None
-    if not _ifm147
-      match _ifl146
-        DapEvent.Variables(scopes) ->
-          _ifm147 = true
-          _ifr148 = Some (Some scopes)
-        _ -> ()
-    if not _ifm147
-      _ifr148 = Some (None)
-    _ifr148.unwrap
-  mut vars = _call149.unwrap
+  call_res_3 = evs.find_map fn (e:DapEvent)
+    if let DapEvent.Variables(scopes) = e
+      Some scopes
+    else
+      None
+  mut vars = call_res_3.unwrap
   assert_eq vars[0].0 "Locals"
   assert_eq vars[0].1[0].value "3"
   c.step_over
-  _call152 = wait c fn (e)
-    mut _mr150: Option[bool] = Some false
-    mut _mm151 = false
-    if not _mm151
+  mut evs = wait c fn (e)
+    mut match_result_3: Option[bool] = Some false
+    mut matched_3 = false
+    if not matched_3
       match e
         DapEvent.Stopped(_, _, _) ->
-          _mm151 = true
-          _mr150 = Some (true)
+          matched_3 = true
+          match_result_3 = Some (true)
         _ -> ()
-    _mr150 ?? false
-  mut evs = _call152
-  _call155 = evs.any fn (e:DapEvent)
-    mut _mr153: Option[bool] = Some false
-    mut _mm154 = false
-    if not _mm154
+    match_result_3 ?? false
+  call_res_4 = evs.any fn (e:DapEvent)
+    mut match_result_4: Option[bool] = Some false
+    mut matched_4 = false
+    if not matched_4
       match e
         DapEvent.Output(_, text) ->
           if (text == "two\n")
-            _mm154 = true
-            _mr153 = Some (true)
+            matched_4 = true
+            match_result_4 = Some (true)
         _ -> ()
-    _mr153 ?? false
-  assert _call155
+    match_result_4 ?? false
+  assert call_res_4
   c.continue_
   mut evs = wait c (fn (e) = e == DapEvent.Terminated)
-  _call158 = evs.any fn (e:DapEvent)
-    mut _mr156: Option[bool] = Some false
-    mut _mm157 = false
-    if not _mm157
+  call_res_5 = evs.any fn (e:DapEvent)
+    mut match_result_5: Option[bool] = Some false
+    mut matched_5 = false
+    if not matched_5
       match e
         DapEvent.Output(_, text) ->
           if (text == "three\n")
-            _mm157 = true
-            _mr156 = Some (true)
+            matched_5 = true
+            match_result_5 = Some (true)
         _ -> ()
-    _mr156 ?? false
-  assert _call158
+    match_result_5 ?? false
+  assert call_res_5
   (fs.remove_dir_all dir).unwrap
 
 test "breakpoint_stack_variables_step_continue"

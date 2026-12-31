@@ -161,10 +161,10 @@ def _sh_fnv_str h_in:u64 s:String -> u64
 ## A file's icon by its type (editor tabs, breadcrumbs): a Nerd Font
 ## glyph, one cell, in the text's own colour.
 pub def file_icon name:String -> String
-  _rso0 = name
-  _dlm1 = "."
-  _rsoi2 = str_rfind _rso0 _dlm1
-  mut ext = ((if _rsoi2 >= 0 then Some (_rso0[0:_rsoi2], _rso0[(_rsoi2 + _dlm1.length):]) else None).map (fn (_cp0) = _cp0.1.to_lower)) ?? ""
+  split_src = name
+  delim = "."
+  split_idx = str_rfind split_src delim
+  mut ext = ((if split_idx >= 0 then Some (split_src[0:split_idx], split_src[(split_idx + delim.length):]) else None).map (fn (pair) = pair.1.to_lower)) ?? ""
   match ext
     "rs" ->
       "\u{e7a8}"
@@ -253,24 +253,22 @@ pub def file_icon name:String -> String
 
 ## An editor tab's text: the file's icon and name, * when changed.
 def editor_tab_name w:EdWin icons:bool -> String
-  _opt3 = (w.ed.doc.path.and_then (fn (p) = p.file_name))
-  mut name = _opt3 ?? w.win.title
+  mut name = ((w.ed.doc.path.and_then (fn (p) = p.file_name))) ?? w.win.title
   mut icon = if (icons) == true then "${file_icon name} " else ""
-  _fmt4 = if (w.ed.doc.dirty) == true then "*" else ""
-  " $icon$name$_fmt4 "
+  formatted = if (w.ed.doc.dirty) == true then "*" else ""
+  " $icon$name$formatted "
 
 ## The project a file belongs to (its repository or build root), else the
 ## current folder.
 pub def project_of files:Array[Path] -> Path
-  _call5 = (files.first.and_then (fn (f:Path) = (fs.canonicalize f).ok)).map fn (f)
+  call_res = (files.first.and_then (fn (f:Path) = (fs.canonicalize f).ok)).map fn (f)
     if f.is_dir
       f
     elif workspace.is_workspace_file f
       ((Some (f.parent)).map Path.to_path_buf) ?? f
     else
       turbine_services.lsp.project_root f
-  _opt6 = _call5.or_else (fn () = env.current_dir.ok)
-  _opt6 ?? (Path "/")
+  (call_res.or_else (fn () = env.current_dir.ok)) ?? (Path "/")
 
 impl Workbench
   ## The parts and the editors' area on this screen.
@@ -298,9 +296,9 @@ impl Workbench
   pub def layout self -> Layout
     mut dock = self.shell.dock
     dock.crumbs_hidden = self.editor_index.is_some_and (fn (i) = self.windows[i].ed.doc.path.is_none and self.windows[i].special.is_none)
-    _mx7 = (self.size.1 - 1) - self.status_rows
-    _mx8 = 1
-    dock.layout (Rect.new 0 1 self.size.0 (if (_mx7 > _mx8) == true then _mx7 else _mx8))
+    max_val = (self.size.1 - 1) - self.status_rows
+    max_val_2 = 1
+    dock.layout (Rect.new 0 1 self.size.0 (if (max_val > max_val_2) == true then max_val else max_val_2))
 
   ## The window being edited: the front window that isn't docked.
   pub def editor_index self -> Option[i64]
@@ -314,23 +312,21 @@ impl Workbench
   ## The panel's buttons at the right of its top edge, as VS Code has
   ## them: New Terminal (on a terminal), Maximize (or Restore), Close.
   pub def panel_buttons self -> Array[(Rect, String, String, String)]
-    _le9 = self.layout.bottom
-    if _le9.is_none
+    let Some(mut r) = self.layout.bottom else
       return []
-    mut r = (_le9.unwrap)
     mut icons = self.theme.style.icons
-    _ms10 = self.shell.dock.bottom.current
-    mut _mm12 = false
-    if not _mm12
-      match _ms10
-        Some(_vp13) ->
-          match _vp13
+    scrutinee = self.shell.dock.bottom.current
+    mut matched = false
+    if not matched
+      match scrutinee
+        Some(inner) ->
+          match inner
             Tab.Pane(id) ->
               if (self.windows.any (fn (w) = (w.win.id == id) and w.term.is_some))
-                _mm12 = true
+                matched = true
             _ -> ()
         _ -> ()
-    mut on_term = _mm12
+    mut on_term = matched
     mut max = self.shell.dock.maximized
     mut items: Array[(String, String, String)] = []
     if (on_term and true)
@@ -341,10 +337,7 @@ impl Workbench
     items.push ("close", "Close Panel", if (icons) == true then "\u{ea76}" else "■")
     mut x = r.right - 2
     mut out = []
-    for _for14 in items.rev
-      mut action = _for14.0
-      mut name = _for14.1
-      mut glyph = _for14.2
+    for (mut action, mut name, mut glyph) in items.rev
       mut w = (trunc_i32 (str_width glyph)) + 2
       x -= w
       if x <= (r.x + 2)
@@ -373,14 +366,14 @@ impl Workbench
   ## another), then whatever else is docked there.
   def panel_order inout self -> ()
     mut in_panel = fn (w:EdWin) = w.dock == (Some Side.Bottom)
-    _ca16 = do
+    arg_val = do
       mut kind: String = "output"
       ((self.windows.filter in_panel).find (fn (w) = w.special == (Some (if (kind == "output") == true then "output" else "immediate")))).map (fn (w) = Tab.Pane w.win.id)
-    mut output = _ca16 ?? Tab.Output
-    _ca17 = do
+    mut output = arg_val ?? Tab.Output
+    arg_val_2 = do
       mut kind: String = "immediate"
       ((self.windows.filter in_panel).find (fn (w) = w.special == (Some (if (kind == "output") == true then "output" else "immediate")))).map (fn (w) = Tab.Pane w.win.id)
-    mut console = _ca17 ?? Tab.DebugConsole
+    mut console = arg_val_2 ?? Tab.DebugConsole
     mut terms: Array[u32] = ((self.windows.filter in_panel).filter (fn (w) = w.term.is_some and (not (self.term_split.contains_key w.win.id)))).map (fn (w) = w.win.id)
     terms.sort
     mut p = self.shell.dock.bottom
@@ -394,9 +387,9 @@ impl Workbench
     if want != p.tabs
       mut cur = p.current
       p.tabs = want
-      _call18 = cur.and_then fn (c)
+      call_res = cur.and_then fn (c)
         p.tabs.position (fn (x) = x == c)
-      p.active = _call18 ?? 0
+      p.active = call_res ?? 0
 
   pub def layout_dock inout self -> ()
     mut ids: Set[u32] = Set.new
@@ -404,40 +397,31 @@ impl Workbench
       _ = ids.insert _set_el_368
     self.tidy_term_splits ids
     for side in [Side.Left, Side.Bottom, Side.Right]
-      _call21 = (self.shell.dock.part side).tabs.filter fn (t)
-        mut _mm20 = false
-        if not _mm20
+      mut gone: Array[Tab] = (self.shell.dock.part side).tabs.filter fn (t)
+        mut matched = false
+        if not matched
           match t
             Tab.Pane(id) ->
               if ((not (ids.contains id)) or (self.term_split.contains_key id))
-                _mm20 = true
+                matched = true
             _ -> ()
-        _mm20
-      mut gone: Array[Tab] = _call21
+        matched
       for t in gone
         self.shell.dock.remove t
     for w in self.windows
-      if let Some(_ifb22) = w.dock
-        mut side = _ifb22
+      if let Some(mut side) = w.dock
         if self.term_split.contains_key w.win.id
           continue
         mut t = Tab.Pane w.win.id
         if (self.shell.dock.side_of t).is_none
           self.shell.dock.add side t
     self.panel_order
-    _ifl23 = self.shell.focus
-    mut _ifm24 = false
-    if not _ifm24
-      match _ifl23
-        Focus.View(t) ->
-          _ifm24 = true
-          _call25 = self.shell.dock.sections.any fn (_cp0)
-            mut x = _cp0.0
-            x == t
-          mut section = _call25
-          if (section and (not (self.section_shown t))) or ((self.shell.dock.side_of t).is_none_or (fn (s) = not (self.shell.dock.part s).visible))
-            self.shell.focus = Focus.Editors
-        _ -> ()
+    if let Focus.View(t) = self.shell.focus
+      mut section = self.shell.dock.sections.any fn (pair)
+        mut x = pair.0
+        x == t
+      if (section and (not (self.section_shown t))) or ((self.shell.dock.side_of t).is_none_or (fn (s) = not (self.shell.dock.part s).visible))
+        self.shell.focus = Focus.Editors
     self.shell.dock.icons = self.theme.style.icons
     mut mm = self.shell.minimap ?? self.theme.style.icons
     for wi in 0..self.windows.length
@@ -448,33 +432,26 @@ impl Workbench
     self.layout_editor_tabs l
     self.layout_crumbs l
     for side in [Side.Left, Side.Bottom, Side.Right]
-      _le26 = (l.part side, (self.shell.dock.part side).current)
-      if not (((_le26.0.is_some) and (_le26.1.is_some)))
+      let (Some(mut r), Some(mut t)) = (l.part side, (self.shell.dock.part side).current) else
         continue
-      mut r = (_le26.0.unwrap)
-      mut t = (_le26.1.unwrap)
       mut inner = Dock.content r
-      _mx27 = inner.h - 2
-      _mx28 = 0
-      mut below_field = Rect.new inner.x (inner.y + 2) inner.w (if (_mx27 > _mx28) == true then _mx27 else _mx28)
-      _ifv31 = do
+      max_val = inner.h - 2
+      max_val_2 = 0
+      mut below_field = Rect.new inner.x (inner.y + 2) inner.w (if (max_val > max_val_2) == true then max_val else max_val_2)
+      mut area = do
         if (t == Tab.Search) or (t == Tab.Scm)
           below_field
         elif (t == Tab.Problems) or (t == Tab.Testing) or (t == Tab.Debug)
-          _mx29 = inner.h - 1
-          _mx30 = 0
-          Rect.new inner.x (inner.y + 1) inner.w (if (_mx29 > _mx30) == true then _mx29 else _mx30)
+          max_val_3 = inner.h - 1
+          max_val_4 = 0
+          Rect.new inner.x (inner.y + 1) inner.w (if (max_val_3 > max_val_4) == true then max_val_3 else max_val_4)
         else
           inner
-      mut area = _ifv31
-      _ifl32 = self.shell.dock.sections_in side r
-      if (_ifl32.is_some)
-        mut main = ((_ifl32.unwrap)).0
-        mut secs = ((_ifl32.unwrap)).1
+      if let Some((mut main, mut secs)) = self.shell.dock.sections_in side r
         self.shell.explorer.list.area = main
-        for _for33 in secs
-          mut st = _for33.0
-          mut body = _for33.2
+        for entry in secs
+          mut st = entry.0
+          mut body = entry.2
           if let Some(b) = body
             self.with_view_list st fn (inout list:ListView) -> ()
               list.area = b
@@ -489,43 +466,23 @@ impl Workbench
     for wi in 0..self.windows.length
       if self.windows[wi].dock.is_none and grouped
         continue
-      _m36 = self.windows[wi].dock
-      match _m36
-        Some(side) ->
-          mut side = side
+      match self.windows[wi].dock
+        Some(mut side) ->
           mut (lead, k, n) = (splits.get self.windows[wi].win.id) ?? (self.windows[wi].win.id, 0, 1)
           mut shown = (self.shell.dock.part side).visible and ((self.shell.dock.part side).current == (Some (Tab.Pane lead)))
           self.windows[wi].win.zoomed = false
-          _mv42 = do
-            _ms37 = (shown, l.part side)
-            mut _mf38 = false
-            mut _mres39: Option[Rect] = None
-            if not _mf38
-              if ((_ms37.0 == true) and (_ms37.1.is_some))
-                mut r = (_ms37.1.unwrap)
-                if (self.windows[wi].special == (Some "chat"))
-                  _mf38 = true
-                  _mx40 = (r.h - 2) - chat_extra
-                  _mx41 = 3
-                  _mres39 = Some (Rect.new r.x r.y r.w (if (_mx40 > _mx41) == true then _mx40 else _mx41))
-            if not _mf38
-              if ((_ms37.0 == true) and (_ms37.1.is_some))
-                mut r = (_ms37.1.unwrap)
-                if (n > 1)
-                  _mf38 = true
-                  mut each = r.w / (trunc_i32 n)
-                  mut x = r.x + (each * (trunc_i32 k))
-                  _mres39 = Some (Rect.new x r.y (if ((k + 1) == n) == true then (r.right - x) else (each + 1)) r.h)
-            if not _mf38
-              if ((_ms37.0 == true) and (_ms37.1.is_some))
-                mut r = (_ms37.1.unwrap)
-                _mf38 = true
-                _mres39 = Some (r)
-            if not _mf38
-              _mf38 = true
-              _mres39 = Some (Rect.default_val)
-            _mres39.unwrap
-          self.windows[wi].win.rect = _mv42
+          match_val = match (shown, l.part side)
+            (true, Some(mut r)) if self.windows[wi].special == (Some "chat") ->
+              max_val_5 = (r.h - 2) - chat_extra
+              max_val_6 = 3
+              Rect.new r.x r.y r.w (if (max_val_5 > max_val_6) == true then max_val_5 else max_val_6)
+            (true, Some(mut r)) if n > 1 ->
+              mut each = r.w / (trunc_i32 n)
+              mut x = r.x + (each * (trunc_i32 k))
+              Rect.new x r.y (if ((k + 1) == n) == true then (r.right - x) else (each + 1)) r.h
+            (true, Some(mut r)) -> r
+            _ -> Rect.default_val
+          self.windows[wi].win.rect = match_val
         None ->
           self.windows[wi].win.fit l.editors
     self.merge_layout l.editors
@@ -533,13 +490,11 @@ impl Workbench
   ## Each group's tab row: in its window's top edge (the one row across
   ## the editors when there's one group).
   pub def tab_rows self l:Layout -> Array[(u32, Rect)]
-    _le43 = l.editor_tabs
-    if _le43.is_none
+    let Some(mut tr) = l.editor_tabs else
       return []
-    mut tr = (_le43.unwrap)
     if self.group_count < 2
       return [(self.groups.active, tr)]
-    (self.groups.rects.filter (fn (_cp0) = _cp0.1.w > 16)).map (fn (_cp0) = (_cp0.0, Rect.new (_cp0.1.x + 2) _cp0.1.y (_cp0.1.w - 9) 1))
+    (self.groups.rects.filter (fn (pair) = pair.1.w > 16)).map (fn (pair) = (pair.0, Rect.new (pair.1.x + 2) pair.1.y (pair.1.w - 9) 1))
 
   ## Where the editor tabs go: one per window in each group, in the
   ## order they were opened, as many as fit.
@@ -547,9 +502,7 @@ impl Workbench
     self.shell.editor_tab_rects.clear
     self.shell.tab_more.clear
     mut icons = self.theme.style.icons
-    for _for44 in self.tab_rows l
-      mut g = _for44.0
-      mut tr = _for44.1
+    for (mut g, mut tr) in self.tab_rows l
       mut ids = self.group_windows g
       mut tabs: Array[(u32, i32)] = []
       mut total: i32 = 0
@@ -562,7 +515,7 @@ impl Workbench
             break
       mut more_w = 6
       mut front_now = self.group_front g
-      mut scrolled = (self.shell.tab_scroll.filter (fn (_cp0) = _cp0.1 == front_now)).map (fn (_cp0) = _cp0.0)
+      mut scrolled = (self.shell.tab_scroll.filter (fn (pair) = pair.1 == front_now)).map (fn (pair) = pair.0)
       mut show_start: i64 = 0
       mut show_end: i64 = 0
       mut overflow: i64 = 0
@@ -570,11 +523,11 @@ impl Workbench
         show_start = 0
         show_end = tabs.length
         overflow = 0
-      elif let Some(_ifb48) = scrolled
-        _ss49 = tabs.length
-        _ss50 = 1
-        _mn51 = if (_ss49 > _ss50) == true then (_ss49 - _ss50) else 0
-        show_start = if (_ifb48 < _mn51) == true then _ifb48 else _mn51
+      elif let Some(inner_val) = scrolled
+        lhs_val = tabs.length
+        lhs_val_2 = 1
+        min_val = if (lhs_val > lhs_val_2) == true then (lhs_val - lhs_val_2) else 0
+        show_start = if (inner_val < min_val) == true then inner_val else min_val
         show_end = show_start
         mut tw: i32 = 0
         for ti in show_start..tabs.length
@@ -615,11 +568,11 @@ impl Workbench
 
   ## "▼ n": every editor, to pick one.
   pub def open_tab_menu inout self at:Point -> ()
-    _le59 = (self.shell.tab_more.find (fn (m) = m.0.contains at)).or_else (fn () = self.shell.tab_more.first)
-    if _le59.is_none
+    extracted = (self.shell.tab_more.find (fn (m) = m.0.contains at)).or_else (fn () = self.shell.tab_more.first)
+    if extracted.is_none
       return ()
-    mut r = ((_le59.unwrap)).0
-    mut g = ((_le59.unwrap)).2
+    mut r = ((extracted.unwrap)).0
+    mut g = ((extracted.unwrap)).2
     mut shown: Set[u32] = Set.new
     for _set_el_598 in (self.shell.editor_tab_rects.map (fn (t) = t.0))
       _ = shown.insert _set_el_598
@@ -628,13 +581,13 @@ impl Workbench
       _ = mine.insert _set_el_599
     mut eds: Array[(u32, String)] = (self.windows.filter (fn (w) = (mine.contains w.win.id) and (not (shown.contains w.win.id)))).map (fn (w) = (w.win.id, (editor_tab_name w self.theme.style.icons).trim))
     eds.sort_by_key (fn (e) = e.0)
-    mut items = eds.map (fn (_cp0) = (_cp0.1, ""))
+    mut items = eds.map (fn (pair) = (pair.1, ""))
     mut popup = turbine_ui.popup.ListPopup.new items
     popup.place (Point.new r.x r.y) self.screen
     mut w = popup.rect.w
-    _mx60 = (r.right - w) + 1
-    _mx61 = 0
-    mut at = Point.new (if (_mx60 > _mx61) == true then _mx60 else _mx61) r.y
+    max_val = (r.right - w) + 1
+    max_val_2 = 0
+    mut at = Point.new (if (max_val > max_val_2) == true then max_val else max_val_2) r.y
     popup.place at self.screen
     self.shell.tab_menu = Some (popup, eds.map (fn (e:(u32, String)) = e.0), at)
 
@@ -642,84 +595,49 @@ impl Workbench
   ## and the definitions the cursor is in. A long path loses its start.
   def layout_crumbs inout self l:Layout -> ()
     self.shell.crumbs.clear
-    _le62 = l.breadcrumbs
-    if _le62.is_none
+    let Some(mut r) = l.breadcrumbs else
       return ()
-    mut r = (_le62.unwrap)
-    _le63 = self.editor_index
-    if _le63.is_none
+    let Some(mut i) = self.editor_index else
       return ()
-    mut i = (_le63.unwrap)
     mut w = self.windows[i]
     mut items: Array[(String, Crumb)] = []
     mut icons = self.theme.style.icons
-    _m64 = w.ed.doc.path
-    mut _mf65 = false
-    if not _mf65
-      if (_m64.is_some)
-        mut p = (_m64.unwrap)
-        _mf65 = true
+    match w.ed.doc.path
+      Some(mut p) ->
         mut root = self.shell.explorer.root
         mut p = Workbench.canon p
-        _sp66 = p
-        _pfx67 = root
-        mut rel = if (_sp66.starts_with _pfx67) == true then Some _sp66[_pfx67.length:] else None
+        text = p
+        prefix_str = root
+        mut rel = if (text.starts_with prefix_str) == true then Some text[prefix_str.length:] else None
         mut dir = if (rel.is_some) == true then root else (Path "/")
         if rel.is_some
-          _opt68 = root.file_name
-          items.push (_opt68 ?? "/", Crumb.Folder root)
+          items.push ((root.file_name) ?? "/", Crumb.Folder root)
         mut parts: Array[String] = ((rel ?? p.to_string).split "/").filter (fn (c:String) = (not c.is_empty) and (c != "/"))
-        for _for69 in parts.enumerate
-          mut k = _for69.0
-          mut part = _for69.1
+        for (mut k, mut part) in parts.enumerate
           dir = dir.join part
           if (k + 1) == parts.length
             mut icon = if (icons) == true then "${file_icon part} " else ""
             items.push ("$icon$part", Crumb.File)
           else
             items.push (part, Crumb.Folder dir)
-    if not _mf65
-      if (_m64.is_none)
-        if (w.special.is_some)
-          _mf65 = true
-          items.push (w.win.title, Crumb.File)
-    if not _mf65
-      if (_m64.is_none)
-        _mf65 = true
-        items.push (w.name, Crumb.File)
+      None if w.special.is_some -> items.push (w.win.title, Crumb.File)
+      None -> items.push (w.name, Crumb.File)
     mut line = w.ed.cursor_line_col.0
     if self.shell.outline.shows w.win.id
-      for _for70 in self.shell.outline.chain line
-        mut icon = _for70.0
-        mut name = _for70.1
-        mut l = _for70.2
+      for (mut icon, mut name, mut l) in self.shell.outline.chain line
         items.push ("$icon $name", Crumb.Symbol l)
     mut sep = 3
-    mut total: i32 = ((items.map (fn (_cp0) = (trunc_i32 (str_width _cp0.0)) + sep)).sum - sep) + 2
-    _mx71 = total - r.w
-    _mx72 = 0
-    mut max = if (_mx71 > _mx72) == true then _mx71 else _mx72
-    _mv76 = do
-      _ms73 = self.shell.crumb_scroll
-      mut _mf74 = false
-      mut _mres75: Option[i32] = None
-      if not _mf74
-        if (_ms73.is_some)
-          mut o = ((_ms73.unwrap)).0
-          mut win = ((_ms73.unwrap)).1
-          if (win == w.win.id)
-            _mf74 = true
-            _mres75 = Some (if (o < 0) == true then 0 else (if (o > max) == true then max else o))
-      if not _mf74
-        _mf74 = true
-        _mres75 = Some (max)
-      _mres75.unwrap
-    mut off = _mv76
+    mut total: i32 = ((items.map (fn (pair) = (trunc_i32 (str_width pair.0)) + sep)).sum - sep) + 2
+    max_val = total - r.w
+    max_val_2 = 0
+    mut max = if (max_val > max_val_2) == true then max_val else max_val_2
+    mut off = match self.shell.crumb_scroll
+      Some((mut o, mut win)) if win == w.win.id ->
+        if (o < 0) == true then 0 else (if (o > max) == true then max else o)
+      _ -> max
     self.shell.crumb_max = max
     mut x = (r.x + 1) - off
-    for _for77 in items
-      mut t = _for77.0
-      mut c = _for77.1
+    for (mut t, mut c) in items
       mut wdt = trunc_i32 (str_width t)
       if ((x + wdt) > r.x) and (x < r.right)
         self.shell.crumbs.push (Rect.new x r.y wdt 1, t, c)
@@ -729,10 +647,8 @@ impl Workbench
   def focused_side self -> Option[Side]
     if self.dialog.is_some or self.menubar.is_open
       return None
-    _m78 = self.shell.focus
-    match _m78
-      Focus.View(t) ->
-        mut t = t
+    match self.shell.focus
+      Focus.View(mut t) ->
         self.shell.dock.side_of t
       Focus.Chat ->
         Some Side.Right
@@ -745,116 +661,66 @@ impl Workbench
 
   ## A tab's title (the counts on Problems, a docked window's title).
   def tab_title self t:Tab -> String
-    _mv92 = do
-      _ms79 = t
-      mut _mf80 = false
-      mut _mres81: Option[String] = None
-      if not _mf80
-        match _ms79
-          Tab.Pane(id) ->
-            _mf80 = true
-            mut found_wi: i64 = -1
-            for wi in 0..self.windows.length
-              if self.windows[wi].win.id == id
-                found_wi = wi
-                break
-            _mv91 = do
-              mut _mres84 = ""
-              if found_wi >= 0
-                if (self.windows[found_wi].dock == (Some Side.Bottom)) and (self.windows[found_wi].special == (Some "output"))
-                  _mres84 = "Output"
-                elif (self.windows[found_wi].dock == (Some Side.Bottom)) and (self.windows[found_wi].special == (Some "immediate"))
-                  _mres84 = "Debug Console"
-                elif self.windows[found_wi].special == (Some "chat")
-                  _call87 = self.chat_part_rect.map_or 24 fn (r)
-                    _mx85 = r.w - 30
-                    _mx86 = 8
-                    trunc_i64 (if (_mx85 > _mx86) == true then _mx85 else _mx86)
-                  mut room = _call87
-                  mut t = self.chat_title
-                  _ifv90 = do
-                    if (_ben_utf8_len t) > room
-                      _ss89 = 1
-                      (_ben_utf8_take t (if (room > _ss89) == true then (room - _ss89) else 0)) + "…"
-                    else
-                      t
-                  mut t = _ifv90
-                  _mres84 = "$t ▾"
-                elif (self.windows[found_wi].dock == (Some Side.Bottom)) and self.windows[found_wi].term.is_some
-                  mut n: i64 = 0
-                  for xi in 0..self.windows.length
-                    if self.windows[xi].term.is_some and (self.windows[xi].dock == (Some Side.Bottom)) and (self.windows[xi].win.id <= id)
-                      n += 1
-                  _mres84 = if (n <= 1) == true then "Terminal" else "Terminal $n"
-                else
-                  _mres84 = self.windows[found_wi].win.title
-              _mres84
-            _mres81 = Some (_mv91)
-          _ -> ()
-      if not _mf80
-        if (_ms79 == Tab.Problems)
-          if (self.shell.problem_count != (0, 0))
-            _mf80 = true
-            _mres81 = Some ("Problems ${self.shell.problem_count.0 + self.shell.problem_count.1}")
-      if not _mf80
-        mut t = _ms79
-        _mf80 = true
-        _mres81 = Some ("${t.name}")
-      _mres81.unwrap
-    mut name = _mv92
+    mut name = match t
+      Tab.Pane(id) ->
+        mut found_wi: i64 = -1
+        for wi in 0..self.windows.length
+          if self.windows[wi].win.id == id
+            found_wi = wi
+            break
+        mut match_result = ""
+        if found_wi >= 0
+          if (self.windows[found_wi].dock == (Some Side.Bottom)) and (self.windows[found_wi].special == (Some "output"))
+            match_result = "Output"
+          elif (self.windows[found_wi].dock == (Some Side.Bottom)) and (self.windows[found_wi].special == (Some "immediate"))
+            match_result = "Debug Console"
+          elif self.windows[found_wi].special == (Some "chat")
+            mut room = self.chat_part_rect.map_or 24 fn (r)
+              max_val = r.w - 30
+              max_val_2 = 8
+              trunc_i64 (if (max_val > max_val_2) == true then max_val else max_val_2)
+            mut t = self.chat_title
+            mut t = do
+              if (_ben_utf8_len t) > room
+                lhs_val = 1
+                (_ben_utf8_take t (if (room > lhs_val) == true then (room - lhs_val) else 0)) + "…"
+              else
+                t
+            match_result = "$t ▾"
+          elif (self.windows[found_wi].dock == (Some Side.Bottom)) and self.windows[found_wi].term.is_some
+            mut n: i64 = 0
+            for xi in 0..self.windows.length
+              if self.windows[xi].term.is_some and (self.windows[xi].dock == (Some Side.Bottom)) and (self.windows[xi].win.id <= id)
+                n += 1
+            match_result = if (n <= 1) == true then "Terminal" else "Terminal $n"
+          else
+            match_result = self.windows[found_wi].win.title
+        match_result
+      Tab.Problems if self.shell.problem_count != (0, 0) -> "Problems ${self.shell.problem_count.0 + self.shell.problem_count.1}"
+      mut t -> "${t.name}"
     if not self.theme.style.icons
       return name
-    _mv97 = do
-      match t
-        Tab.Explorer -> "\u{eaf0}"
-        Tab.Outline -> "\u{eb86}"
-        Tab.Search -> "\u{ea6d}"
-        Tab.Scm -> "\u{ea68}"
-        Tab.Debug -> "\u{eb91}"
-        Tab.Extensions -> "\u{eae6}"
-        Tab.Testing -> "\u{ea79}"
-        Tab.Problems -> "\u{ea6c}"
-        Tab.Timeline -> "\u{ea82}"
-        Tab.OpenEditors -> "\u{eaf0}"
-        Tab.Output -> "\u{eb9d}"
-        Tab.DebugConsole -> "\u{eb8e}"
-        Tab.Terminal -> "\u{ea85}"
-        Tab.Pane(id) ->
-          mut id = id
-          _mv96 = do
-            _ms93 = self.windows.find (fn (w) = w.win.id == id)
-            mut _mf94 = false
-            mut _mres95: Option[String] = None
-            if not _mf94
-              if (_ms93.is_some)
-                mut w = (_ms93.unwrap)
-                if (w.term.is_some)
-                  _mf94 = true
-                  _mres95 = Some ("\u{ea85}")
-            if not _mf94
-              if (_ms93.is_some)
-                mut w = (_ms93.unwrap)
-                if (w.special == (Some "immediate"))
-                  _mf94 = true
-                  _mres95 = Some ("\u{eb8e}")
-            if not _mf94
-              if (_ms93.is_some)
-                mut w = (_ms93.unwrap)
-                if (w.special == (Some "chat"))
-                  _mf94 = true
-                  _mres95 = Some ("\u{eac7}")
-            if not _mf94
-              if (_ms93.is_some)
-                mut w = (_ms93.unwrap)
-                if (w.special == (Some "debug"))
-                  _mf94 = true
-                  _mres95 = Some ("\u{eaaf}")
-            if not _mf94
-              _mf94 = true
-              _mres95 = Some ("\u{eb9d}")
-            _mres95.unwrap
-          _mv96
-    mut icon = _mv97
+    mut icon = match t
+      Tab.Explorer -> "\u{eaf0}"
+      Tab.Outline -> "\u{eb86}"
+      Tab.Search -> "\u{ea6d}"
+      Tab.Scm -> "\u{ea68}"
+      Tab.Debug -> "\u{eb91}"
+      Tab.Extensions -> "\u{eae6}"
+      Tab.Testing -> "\u{ea79}"
+      Tab.Problems -> "\u{ea6c}"
+      Tab.Timeline -> "\u{ea82}"
+      Tab.OpenEditors -> "\u{eaf0}"
+      Tab.Output -> "\u{eb9d}"
+      Tab.DebugConsole -> "\u{eb8e}"
+      Tab.Terminal -> "\u{ea85}"
+      Tab.Pane(mut id) ->
+        match self.windows.find (fn (w) = w.win.id == id)
+          Some(mut w) if w.term.is_some -> "\u{ea85}"
+          Some(mut w) if w.special == (Some "immediate") -> "\u{eb8e}"
+          Some(mut w) if w.special == (Some "chat") -> "\u{eac7}"
+          Some(mut w) if w.special == (Some "debug") -> "\u{eaaf}"
+          _ -> "\u{eb9d}"
     "$icon $name"
 
   pub def update_views inout self -> ()
@@ -898,17 +764,14 @@ impl Workbench
       self.tick_dirty = true
     if self.shell.scm.poll scm_shown
       self.tick_dirty = true
-    if let Some(_ifb102) = self.shell.scm.done.take
-      mut d = _ifb102
+    if let Some(mut d) = self.shell.scm.done.take
       self.say "git: $d"
       self.tick_dirty = true
     mut front_idx = self.editor_index
-    if let Some(_ifb103) = front_idx
-      mut i = _ifb103
+    if let Some(mut i) = front_idx
       mut key = (self.windows[i].win.id, self.windows[i].ed.doc.path)
       if self.shell.revealed != (Some key)
-        if let Some(_ifb104) = key.1
-          mut p = _ifb104
+        if let Some(mut p) = key.1
           mut p = Workbench.canon p
           self.shell.explorer.reveal p
         self.shell.revealed = Some key
@@ -919,31 +782,23 @@ impl Workbench
     mut symbols_wanted = (self.shell.palette.is_some_and (fn (p) = p.input.text.starts_with "@")) or self.shell.dock.breadcrumbs
     mut outline_shown = (self.section_shown Tab.Outline) or ((self.shell.dock.side_of Tab.Outline).is_some_and (fn (s) = (self.shell.dock.part s).visible and ((self.shell.dock.part s).current == (Some Tab.Outline))))
     if outline_shown or symbols_wanted
-      _m106 = front_idx
-      mut _mf107 = false
-      if not _mf107
-        if (_m106.is_some)
-          mut i = (_m106.unwrap)
-          if (self.windows[i].special.is_none)
-            _mf107 = true
-            mut id = self.windows[i].win.id
-            mut v = self.windows[i].ed.doc.version
-            mut lang = self.windows[i].lang
-            mut okey = Some (id, (v * 2) + (if lang.is_some then 1 else 0))
-            if self.shell.outline.asked != okey
-              mut rope = self.windows[i].ed.doc.rope
-              self.shell.outline.update id v lang (fn () = "$rope")
-            if self.shell.focus != (Focus.View Tab.Outline)
-              mut line = self.windows[i].ed.cursor_line_col.0
-              self.shell.outline.follow line
-      if not _mf107
-        _mf107 = true
-        self.shell.outline.clear
+      match front_idx
+        Some(mut i) if self.windows[i].special.is_none ->
+          mut id = self.windows[i].win.id
+          mut v = self.windows[i].ed.doc.version
+          mut lang = self.windows[i].lang
+          mut okey = Some (id, (v * 2) + (if lang.is_some then 1 else 0))
+          if self.shell.outline.asked != okey
+            mut rope = self.windows[i].ed.doc.rope
+            self.shell.outline.update id v lang (fn () = "$rope")
+          if self.shell.focus != (Focus.View Tab.Outline)
+            mut line = self.windows[i].ed.cursor_line_col.0
+            self.shell.outline.follow line
+        _ -> self.shell.outline.clear
     self.update_problems
     self.update_open_editors
     self.update_debug_view
-    if let Some(_ifb108) = self.shell.palette
-      mut p = _ifb108
+    if let Some(mut p) = self.shell.palette
       p.poll
 
   ## Every menu command, as "Menu: Item".
@@ -956,31 +811,27 @@ impl Workbench
         if it.is_separator or (not it.enabled)
           continue
         mut toggle = if (it.checked.is_some) == true then "Toggle " else ""
-        _fmt109 = _ben_trim_end_matches it.plain_label "..."
-        out.push (palette.Item { label: "$menu: $toggle$_fmt109", detail: it.shortcut, pick: Pick.Command it.command })
-    for _for110 in PALETTE_ONLY
-      mut label = _for110.0
-      mut keys = _for110.1
-      mut cmd = _for110.2
-      _call114 = out.any fn (i:palette.Item)
-        _ms111 = i.pick
-        mut _mm113 = false
-        if not _mm113
-          match _ms111
+        formatted = _ben_trim_end_matches it.plain_label "..."
+        out.push (palette.Item { label: "$menu: $toggle$formatted", detail: it.shortcut, pick: Pick.Command it.command })
+    for (mut label, mut keys, mut cmd) in PALETTE_ONLY
+      call_res = out.any fn (i:palette.Item)
+        scrutinee = i.pick
+        mut matched = false
+        if not matched
+          match scrutinee
             Pick.Command(c) ->
               if (c == cmd)
-                _mm113 = true
+                matched = true
             _ -> ()
-        _mm113
-      if not _call114
+        matched
+      if not call_res
         out.push (palette.Item { label: "$label", detail: "$keys", pick: Pick.Command "$cmd" })
     out
 
   ## The Outline's symbols into an open palette.
   def palette_symbols inout self -> ()
-    mut syms: Array[palette.Item] = (self.shell.outline.list.rows.zip self.shell.outline.lines).map (fn (_cp0) = palette.Item { label: "${_cp0.0.icon} ${_cp0.0.text}", detail: "${_cp0.1 + 1}", pick: Pick.Line _cp0.1 })
-    if let Some(_ifb115) = self.shell.palette
-      mut p = _ifb115
+    mut syms: Array[palette.Item] = (self.shell.outline.list.rows.zip self.shell.outline.lines).map (fn ((a, b)) = palette.Item { label: "${a.icon} ${a.text}", detail: "${b + 1}", pick: Pick.Line b })
+    if let Some(mut p) = self.shell.palette
       p.set_symbols syms
 
   pub def open_palette inout self start:String -> ()
@@ -991,116 +842,69 @@ impl Workbench
     self.palette_symbols
 
   def palette_pick inout self i:i64 -> ()
-    _le116 = self.shell.palette.take
-    if _le116.is_none
+    let Some(mut p) = self.shell.palette.take else
       return ()
-    mut p = (_le116.unwrap)
-    _m117 = p.pick i
-    mut _mf118 = false
-    if not _mf118
-      match _m117
-        Some(_vp119) ->
-          match _vp119
-            Pick.Mode(m) ->
-              _mf118 = true
-              mut p = p
-              p.input.set m
-              p.refilter
-              self.shell.palette = Some p
-            _ -> ()
-        _ -> ()
-    if not _mf118
-      match _m117
-        Some(_vp120) ->
-          match _vp120
-            Pick.Command(c) ->
-              _mf118 = true
-              self.recent_commands.retain (fn (x) = x != c)
-              self.recent_commands.insert 0 c
-              self.recent_commands.truncate 30
-              self.run_command c
-            _ -> ()
-        _ -> ()
-    if not _mf118
-      match _m117
-        Some(_vp121) ->
-          match _vp121
-            Pick.Open(f) ->
-              _mf118 = true
-              self.goto_file f None 0
-            _ -> ()
-        _ -> ()
-    if not _mf118
-      match _m117
-        Some(_vp122) ->
-          match _vp122
-            Pick.Place(f, line, col16) ->
-              _mf118 = true
-              self.goto_file f (Some line) 0
-              if let Some(_ifb123) = self.windows.last_mut
-                mut w = _ifb123
-                _ss124 = w.ed.doc.len_lines
-                _ss125 = 1
-                _mn126 = if (_ss124 > _ss125) == true then (_ss124 - _ss125) else 0
-                mut line = if (line < _mn126) == true then line else _mn126
-                mut b = lsp.byte_of_utf16 (w.ed.doc.line line) (trunc_u32 col16)
-                w.ed.cursor = w.ed.doc.line_byte_to_char line b
-            _ -> ()
-        _ -> ()
-    if not _mf118
-      match _m117
-        Some(_vp127) ->
-          match _vp127
-            Pick.Line(l) ->
-              _mf118 = true
-              if let Some(_ifb128) = self.editor_index
-                mut ei = _ifb128
-                mut id = self.windows[ei].win.id
-                self.activate_pane id
-                mut w = self.windows.last_mut.unwrap
-                _ss129 = w.ed.doc.len_lines
-                _ss130 = 1
-                _mn131 = if (_ss129 > _ss130) == true then (_ss129 - _ss130) else 0
-                mut l = if (l < _mn131) == true then l else _mn131
-                w.ed.cursor = w.ed.doc.rope.line_to_char l
-                w.ed.anchor = None
-            _ -> ()
-        _ -> ()
-    if not _mf118
-      if (_m117.is_none)
-        _mf118 = true
+    match p.pick i
+      Some(Pick.Mode(m)) ->
+        mut p = p
+        p.input.set m
+        p.refilter
         self.shell.palette = Some p
-
+      Some(Pick.Command(c)) ->
+        self.recent_commands.retain (fn (x) = x != c)
+        self.recent_commands.insert 0 c
+        self.recent_commands.truncate 30
+        self.run_command c
+      Some(Pick.Open(f)) -> self.goto_file f None 0
+      Some(Pick.Place(f, line, col16)) ->
+        self.goto_file f (Some line) 0
+        if let Some(mut w) = self.windows.last_mut
+          lhs_val = w.ed.doc.len_lines
+          lhs_val_2 = 1
+          min_val = if (lhs_val > lhs_val_2) == true then (lhs_val - lhs_val_2) else 0
+          mut line = if (line < min_val) == true then line else min_val
+          mut b = lsp.byte_of_utf16 (w.ed.doc.line line) (trunc_u32 col16)
+          w.ed.cursor = w.ed.doc.line_byte_to_char line b
+      Some(Pick.Line(l)) ->
+        if let Some(mut ei) = self.editor_index
+          mut id = self.windows[ei].win.id
+          self.activate_pane id
+          mut w = self.windows.last_mut.unwrap
+          lhs_val_3 = w.ed.doc.len_lines
+          lhs_val_4 = 1
+          min_val_2 = if (lhs_val_3 > lhs_val_4) == true then (lhs_val_3 - lhs_val_4) else 0
+          mut l = if (l < min_val_2) == true then l else min_val_2
+          w.ed.cursor = w.ed.doc.rope.line_to_char l
+          w.ed.anchor = None
+      None -> self.shell.palette = Some p
+      _ -> ()
   ## Where the palette goes: a box at the top of the editors.
   def palette_rect self -> Rect
     mut l = self.layout
-    _mx132 = (self.size.1 - 1) - self.status_rows
-    _mx133 = 1
-    mut area = Rect.new 0 1 self.size.0 (if (_mx132 > _mx133) == true then _mx132 else _mx133)
-    _mn134 = 72
-    _mn135 = area.w - 4
-    _mx136 = if (_mn134 < _mn135) == true then _mn134 else _mn135
-    _mx137 = 20
-    mut w = if (_mx136 > _mx137) == true then _mx136 else _mx137
+    max_val = (self.size.1 - 1) - self.status_rows
+    max_val_2 = 1
+    mut area = Rect.new 0 1 self.size.0 (if (max_val > max_val_2) == true then max_val else max_val_2)
+    min_val = 72
+    min_val_2 = area.w - 4
+    max_val_3 = if (min_val < min_val_2) == true then min_val else min_val_2
+    max_val_4 = 20
+    mut w = if (max_val_3 > max_val_4) == true then max_val_3 else max_val_4
     mut rows = self.shell.palette.map_or 1 (fn (p) = trunc_i32 p.list.rows.length)
-    _cl138 = rows + 3
-    _mn139 = if (_cl138 < 5) == true then 5 else (if (_cl138 > 18) == true then 18 else _cl138)
-    _mn140 = area.h
-    mut h = if (_mn139 < _mn140) == true then _mn139 else _mn140
+    clamped_in = rows + 3
+    min_val_3 = if (clamped_in < 5) == true then 5 else (if (clamped_in > 18) == true then 18 else clamped_in)
+    min_val_4 = area.h
+    mut h = if (min_val_3 < min_val_4) == true then min_val_3 else min_val_4
     mut cx = (self.top_items.find (fn (t) = t.action == "center")).map_or (l.editors.x + (l.editors.w / 2)) (fn (c) = c.rect.x + (c.rect.w / 2))
-    _mx141 = area.right - w
-    _mx142 = area.x
-    _cl143 = cx - (w / 2)
-    mut x = if (_cl143 < area.x) == true then area.x else (if (_cl143 > (if (_mx141 > _mx142) == true then _mx141 else _mx142)) == true then (if (_mx141 > _mx142) == true then _mx141 else _mx142) else _cl143)
+    max_val_5 = area.right - w
+    max_val_6 = area.x
+    clamped_in_2 = cx - (w / 2)
+    mut x = if (clamped_in_2 < area.x) == true then area.x else (if (clamped_in_2 > (if (max_val_5 > max_val_6) == true then max_val_5 else max_val_6)) == true then (if (max_val_5 > max_val_6) == true then max_val_5 else max_val_6) else clamped_in_2)
     Rect.new x area.y w h
 
   def palette_key inout self k:KeyEvent -> ()
-    _le144 = self.shell.palette
-    if _le144.is_none
+    let Some(mut p) = self.shell.palette else
       return ()
-    mut p = (_le144.unwrap)
-    _m145 = k.key
-    match _m145
+    match k.key
       Key.Esc ->
         self.shell.palette = None
       Key.Enter ->
@@ -1141,29 +945,24 @@ impl Workbench
     if self.shell.problems_fp == (Some pfp)
       return ()
     self.shell.problems_fp = Some pfp
-    mut rows: Array[Shell] = []
+    mut rows: Array[Row] = []
     mut at = []
     mut (errors, warnings) = (0, 0)
     mut files: Array[(String, Path, Array[(u8, String, i64, i64)])] = []
     for wi in 0..self.windows.length
       if self.windows[wi].ed.diagnostics.is_empty or self.windows[wi].term.is_some
         continue
-      mut path = self.windows[wi].ed.doc.path ?? ""
+      mut path = self.windows[wi].ed.doc.path ?? (Path "")
       mut diags = self.windows[wi].ed.diagnostics.map (fn (d) = (d.severity, (str_lines d.message).next ?? "", d.line, d.start))
       diags.sort_by_key (fn (d) = (d.0, d.2))
       files.push (self.windows[wi].ed.doc.title, path, diags)
-    for _for147 in cfp_list
-      mut path = _for147.0
-      mut probs = _for147.1
+    for (mut path, mut probs) in cfp_list
       mut name = (path.file_name) ?? ""
       mut probs = probs.map (fn (p) = (p.severity, (str_lines p.message).next ?? "", p.line, p.col))
       files.push (name, path, probs)
     mut filter = self.shell.pfilter
     mut hidden = 0
-    for _for148 in files
-      mut name = _for148.0
-      mut path = _for148.1
-      mut probs = _for148.2
+    for (mut name, mut path, mut probs) in files
       errors += (probs.filter (fn (p) = p.0 == 1)).length
       warnings += (probs.filter (fn (p) = p.0 == 2)).length
       mut file = "${path.display}"
@@ -1173,18 +972,14 @@ impl Workbench
         continue
       rows.push ((Row.new name).with_heading.detail "${kept.length}")
       at.push None
-      for _for149 in kept
-        mut sev = _for149.0
-        mut msg = _for149.1
-        mut line = _for149.2
-        mut col = _for149.3
-        _ca150 = do
+      for (mut sev, mut msg, mut line, mut col) in kept
+        arg_val = do
           mut sev: u8 = sev
           match sev
             1 -> ("■", vga.LIGHT_RED)
             2 -> ("▲", vga.YELLOW)
             _ -> ("i", vga.LIGHT_CYAN)
-        mut (ic, fg) = _ca150
+        mut (ic, fg) = arg_val
         rows.push (((((Row.new msg).indent 1).icon ic).fg fg).detail "${line + 1}:${col + 1}")
         at.push (Some (path, line, col))
     if rows.is_empty
@@ -1214,85 +1009,43 @@ impl Workbench
     mut rows: Array[(Row, DbgRow)] = []
     if not self.dbx.watches.is_empty
       rows.push ((Row.new "Watch").with_heading, DbgRow.Other)
-      for _for151 in self.watch_lines.enumerate
-        mut i = _for151.0
-        mut l = _for151.1
+      for (mut i, mut l) in self.watch_lines.enumerate
         mut l = l.trim
-        _so152 = l
-        _dlm153 = ": "
-        _soi154 = str_index_of _so152 _dlm153
-        mut syn = (if _soi154 >= 0 then Some (_so152[0:_soi154], _so152[(_soi154 + _dlm153.length):]) else None).map_or [] (fn (_cp0) = named_value _cp0.0 ": " _cp0.1)
+        split_src = l
+        delim = ": "
+        split_idx = str_index_of split_src delim
+        mut syn = (if split_idx >= 0 then Some (split_src[0:split_idx], split_src[(split_idx + delim.length):]) else None).map_or [] (fn ((a, b)) = named_value a ": " b)
         rows.push (((Row.new l).indent 1).syntax syn, DbgRow.Watch i)
-    _call155 = self.breakpoints.flat_map fn (_cp0)
-      mut p = _cp0.0
-      mut ls = _cp0.1
+    mut bps: Array[(Path, u32)] = self.breakpoints.flat_map fn ((mut p, mut ls))
       ls.map (fn (l) = (p, l))
-    mut bps: Array[(Path, u32)] = _call155
     if (not bps.is_empty) or (not self.dbx.watchpoints.is_empty)
       rows.push ((Row.new "Breakpoints").with_heading, DbgRow.Other)
-      for _for156 in self.dbx.watchpoints.enumerate
-        mut i = _for156.0
-        mut w = _for156.1
+      for (mut i, mut w) in self.dbx.watchpoints.enumerate
         mut syn = named_value w "" ""
         rows.push (((((Row.new w).indent 1).icon_in "●" vga.LIGHT_CYAN).detail "when it changes").syntax syn, DbgRow.Watchpoint i)
-      for _for157 in bps
-        mut p = _for157.0
-        mut l = _for157.1
+      for (mut p, mut l) in bps
         mut name = (p.file_name) ?? ""
         mut o = (self.dbx.bp_opts.get p).and_then (fn (m) = m.get l)
-        _mv161 = do
-          _ms158 = o
-          mut _mf159 = false
-          mut _mres160 = None
-          if not _mf159
-            if (_ms158.is_some)
-              mut o = (_ms158.unwrap)
-              if (not o.log_message.is_empty)
-                _mf159 = true
-                _mres160 = Some (("log: ${o.log_message}", "◆", vga.LIGHT_RED))
-          if not _mf159
-            if (_ms158.is_some)
-              mut o = (_ms158.unwrap)
-              if (not o.condition.is_empty)
-                _mf159 = true
-                _mres160 = Some (("when ${o.condition}", "●", vga.YELLOW))
-          if not _mf159
-            if (_ms158.is_some)
-              mut o = (_ms158.unwrap)
-              if (not o.hit_condition.is_empty)
-                _mf159 = true
-                _mres160 = Some (("hit ${o.hit_condition}", "●", vga.YELLOW))
-          if not _mf159
-            _mf159 = true
-            _mres160 = Some (("", "●", vga.LIGHT_RED))
-          _mres160.unwrap
-        mut (how, dot, fg) = _mv161
+        match_val = match o
+          Some(mut o) if not o.log_message.is_empty -> ("log: ${o.log_message}", "◆", vga.LIGHT_RED)
+          Some(mut o) if not o.condition.is_empty -> ("when ${o.condition}", "●", vga.YELLOW)
+          Some(mut o) if not o.hit_condition.is_empty -> ("hit ${o.hit_condition}", "●", vga.YELLOW)
+          _ -> ("", "●", vga.LIGHT_RED)
+        mut (how, dot, fg) = match_val
         mut t = "$name:$l"
         mut syn = [(0, trunc_u32 name.length, syn_kind "string"), ((trunc_u32 name.length) + 1, trunc_u32 t.length, syn_kind "number")]
         rows.push (((((Row.new t).indent 1).icon_in dot fg).detail how).syntax syn, DbgRow.Breakpoint p l)
     mut need = []
-    _m162 = self.dbg_session
-    mut _mf163 = false
-    if not _mf163
-      if (_m162.is_none)
-        _mf163 = true
+    match self.dbg_session
+      None ->
         rows.push (Row.new "Not debugging.", DbgRow.Other)
         rows.push ((Row.new "Run > Start Debugging (or F7)").fg vga.LIGHT_GRAY, DbgRow.Other)
-    if not _mf163
-      if (_m162.is_some)
-        mut d = (_m162.unwrap)
-        if (d.client.running and d.frames.is_empty)
-          _mf163 = true
-          rows.push ((Row.new "Running…").fg vga.LIGHT_GREEN, DbgRow.Other)
-          rows.push ((Row.new "Pause (‖) stops it where it is").fg vga.LIGHT_GRAY, DbgRow.Other)
-    if not _mf163
-      if (_m162.is_some)
-        mut d = (_m162.unwrap)
-        _mf163 = true
+      Some(mut d) if d.client.running and d.frames.is_empty ->
+        rows.push ((Row.new "Running…").fg vga.LIGHT_GREEN, DbgRow.Other)
+        rows.push ((Row.new "Pause (‖) stops it where it is").fg vga.LIGHT_GRAY, DbgRow.Other)
+      Some(mut d) ->
         rows.push ((Row.new "Call Stack").with_heading, DbgRow.Other)
-        for _for164 in d.frames.enumerate
-          mut i = _for164.0
-          mut f = _for164.1
+        for (mut i, mut f) in d.frames.enumerate
           mut place = ((f.path.and_then (fn (p) = p.file_name))) ?? ""
           mut cut = scope_prefix f.name
           mut syn = [(0, trunc_u32 cut, syn_kind "comment"), (trunc_u32 cut, trunc_u32 f.name.length, syn_kind "function")]
@@ -1304,18 +1057,16 @@ impl Workbench
           if i == self.dbx.frame
             row = row.with_bold
           rows.push (row, DbgRow.Frame i)
-        for _for165 in d.scopes
-          mut scope = _for165.0
-          mut vars = _for165.1
+        for (mut scope, mut vars) in d.scopes
           rows.push ((Row.new scope).with_heading, DbgRow.Other)
           var_rows vars scope 1 self.dbx rows need
-    if let Some(_ifb166) = self.dbg_session
-      mut d = _ifb166
+    if let Some(mut d) = self.dbg_session
       for r in need
         mut id = d.client.children r
         self.dbx.child_wait.insert id r
-    mut out_rows = rows.map (fn (_cp0) = _cp0.0)
-    mut kinds = rows.map (fn (_cp0) = _cp0.1)
+      self.dbg_session = Some d
+    mut out_rows = rows.map (fn (pair) = pair.0)
+    mut kinds = rows.map (fn (pair) = pair.1)
     self.dbx.rows = kinds
     if self.shell.debug_view.rows != out_rows
       self.shell.debug_view.set_rows out_rows
@@ -1325,36 +1076,30 @@ impl Workbench
   pub def goto_file inout self p:Path line:Option[i64] col:i64 -> ()
     self.nav_push
     mut want = Workbench.canon p
-    _call168 = self.windows.position fn (w)
+    call_res = self.windows.position fn (w)
       w.dock.is_none and (w.ed.doc.path.is_some_and (fn (q) = (Workbench.canon q) == want))
-    match _call168
-      Some(i) ->
-        mut i = i
+    match call_res
+      Some(mut i) ->
         mut w = self.windows.remove i
         self.windows.push w
         self.renumber
       None ->
         self.open_path p
-    if let Some(_ifb169) = self.windows.last.filter (fn (w) = w.special == (Some "loading"))
-      mut w = _ifb169
-      if let Some(_ifb170) = self.loading.get_mut w.win.id
-        mut slot = _ifb170
+    if let Some(mut w) = self.windows.last.filter (fn (w) = w.special == (Some "loading"))
+      if let Some(mut slot) = self.loading.get_mut w.win.id
         slot = line
       self.shell.focus = Focus.Editors
       return ()
-    _ifl171 = (line, self.windows.last_mut)
-    if ((_ifl171.0.is_some) and (_ifl171.1.is_some))
-      mut line = (_ifl171.0.unwrap)
-      mut w = (_ifl171.1.unwrap)
-      _ss172 = w.ed.doc.len_lines
-      _ss173 = 1
-      _mn174 = if (_ss172 > _ss173) == true then (_ss172 - _ss173) else 0
-      mut line = if (line < _mn174) == true then line else _mn174
+    if let (Some(mut line), Some(mut w)) = (line, self.windows.last_mut)
+      lhs_val = w.ed.doc.len_lines
+      lhs_val_2 = 1
+      min_val = if (lhs_val > lhs_val_2) == true then (lhs_val - lhs_val_2) else 0
+      mut line = if (line < min_val) == true then line else min_val
       mut start = w.ed.doc.rope.line_to_char line
       mut len = (w.ed.doc.rope.line line).len_chars
-      _ss175 = 1
-      _mn176 = if (len > _ss175) == true then (len - _ss175) else 0
-      w.ed.cursor = start + (if (col < _mn176) == true then col else _mn176)
+      lhs_val_3 = 1
+      min_val_2 = if (len > lhs_val_3) == true then (len - lhs_val_3) else 0
+      w.ed.cursor = start + (if (col < min_val_2) == true then col else min_val_2)
       w.ed.anchor = None
     self.shell.focus = Focus.Editors
 
@@ -1374,8 +1119,7 @@ impl Workbench
 
   ## Bring a docked window to the front (it gets the keys).
   pub def activate_pane inout self id:u32 -> ()
-    if let Some(_ifb177) = self.windows.position (fn (w) = w.win.id == id)
-      mut i = _ifb177
+    if let Some(mut i) = self.windows.position (fn (w) = w.win.id == id)
       mut w = self.windows.remove i
       self.windows.push w
       self.renumber
@@ -1384,8 +1128,7 @@ impl Workbench
   ## Back to the editor in front (from a view or a docked window).
   pub def focus_editor inout self -> ()
     self.shell.focus = Focus.Editors
-    if let Some(_ifb178) = self.editor_index
-      mut i = _ifb178
+    if let Some(mut i) = self.editor_index
       if (i + 1) != self.windows.length
         mut w = self.windows.remove i
         self.windows.push w
@@ -1401,8 +1144,7 @@ impl Workbench
       Tab.Terminal ->
         self.new_terminal []
         self.layout_dock
-        if let Some(_ifb179) = self.windows.last.map (fn (w) = w.win.id)
-          mut id = _ifb179
+        if let Some(mut id) = self.windows.last.map (fn (w) = w.win.id)
           self.shell.dock.show (Tab.Pane id)
           self.activate_pane id
         return ()
@@ -1410,8 +1152,7 @@ impl Workbench
         ()
     self.shell.dock.show t
     match t
-      Tab.Pane(id) ->
-        mut id = id
+      Tab.Pane(mut id) ->
         self.activate_pane id
       Tab.Search ->
         self.shell.search.in_field = true
@@ -1424,8 +1165,7 @@ impl Workbench
     if not (self.windows.any (fn (w) = w.special == (Some "chat")))
       self.append_chat ""
     self.layout_dock
-    if let Some(_ifb180) = (self.windows.find (fn (w) = w.special == (Some "chat"))).map (fn (w) = w.win.id)
-      mut id = _ifb180
+    if let Some(mut id) = (self.windows.find (fn (w) = w.special == (Some "chat"))).map (fn (w) = w.win.id)
       self.shell.dock.show (Tab.Pane id)
     self.shell.dock.right.visible = true
     self.shell.focus = Focus.Chat
@@ -1450,8 +1190,8 @@ impl Workbench
     self.next_id += 1
     mut id = win.id
     self.windows[i].mirror = Some group
-    _ord181 = self.keymap == Keymap.Vim
-    mut vim = if (_ord181 != 0) == true then _ord181 else Session.new
+    cmp_ord = self.keymap == Keymap.Vim
+    mut vim = if (cmp_ord != 0) == true then cmp_ord else Session.new
     self.windows.push (EdWin { win: win, ed: ed, vim: vim, term: None, term_text: "", lang: lang, lang_for: None, lang_fixed: None, hl_sent: None, lsp_key: None, lsp_sent: None, was_dirty: false, special: special, dock: None, mirror: Some group })
     self.renumber
     id
@@ -1470,14 +1210,12 @@ impl Workbench
         self.shell.mirrored.remove g
         continue
       mut last = self.shell.mirrored.get g
-      _call183 = members.find fn (i)
-        _ca182 = do
+      mut changed = members.find fn (i)
+        arg_val = do
           mut w: EdWin = self.windows[i]
           (w.ed.doc.version, w.ed.doc.dirty, w.ed.doc.path)
-        (Some _ca182) != last
-      mut changed = _call183
-      if let Some(_ifb184) = changed
-        mut src = _ifb184
+        (Some arg_val) != last
+      if let Some(mut src) = changed
         mut doc = self.windows[src].ed.doc
         mut title = self.windows[src].win.title
         for i in members
@@ -1486,14 +1224,14 @@ impl Workbench
             w.ed.doc = doc
             w.win.title = title
             mut n = w.ed.doc.rope.len_chars
-            _mn185 = w.ed.cursor
-            w.ed.cursor = if (_mn185 < n) == true then _mn185 else n
+            min_val = w.ed.cursor
+            w.ed.cursor = if (min_val < n) == true then min_val else n
             w.ed.anchor = w.ed.anchor.map (fn (a) = if (a < n) == true then a else n)
             self.windows[i] = w
-        _ca186 = do
+        arg_val_2 = do
           mut w: EdWin = self.windows[src]
           (w.ed.doc.version, w.ed.doc.dirty, w.ed.doc.path)
-        self.shell.mirrored.insert g _ca186
+        self.shell.mirrored.insert g arg_val_2
 
   ## Toggle a part; showing one focuses its view.
   def toggle_part inout self side:Side -> ()
@@ -1511,307 +1249,296 @@ impl Workbench
   ## The chat's mode pill and its field's hint.
   pub def layout_json self -> json.Json
     mut d = self.shell.dock
-    mut sections: Array[json.Json] = d.sections.map (fn (_cp0) = Dict { "view": _cp0.0.key, "open": _cp0.1, "size": _cp0.2 })
-    _ca195 = do
+    mut sections: Array[json.Json] = d.sections.map (fn (pair) = Dict { "view": pair.0.key, "open": pair.1, "size": pair.2 })
+    arg_val = do
       mut p: dock.Part = d.left
-      _call194 = p.current.filter fn (t)
-        mut _mm193 = false
+      call_res = p.current.filter fn (t)
+        mut matched = false
         match t
-          Tab.Pane(_) -> _mm193 = true
+          Tab.Pane(_) -> matched = true
           _ -> ()
-        not _mm193
-      Dict { "visible": p.visible, "size": p.size, "active": _call194.map (fn (t) = t.key) }
-    _ca199 = do
+        not matched
+      Dict { "visible": p.visible, "size": p.size, "active": call_res.map (fn (t) = t.key) }
+    arg_val_2 = do
       mut p: dock.Part = d.bottom
-      _call198 = p.current.filter fn (t)
-        mut _mm197 = false
+      call_res_2 = p.current.filter fn (t)
+        mut matched_2 = false
         match t
-          Tab.Pane(_) -> _mm197 = true
+          Tab.Pane(_) -> matched_2 = true
           _ -> ()
-        not _mm197
-      Dict { "visible": p.visible, "size": p.size, "active": _call198.map (fn (t) = t.key) }
-    _ca203 = do
+        not matched_2
+      Dict { "visible": p.visible, "size": p.size, "active": call_res_2.map (fn (t) = t.key) }
+    arg_val_3 = do
       mut p: dock.Part = d.right
-      _call202 = p.current.filter fn (t)
-        mut _mm201 = false
+      call_res_3 = p.current.filter fn (t)
+        mut matched_3 = false
         match t
-          Tab.Pane(_) -> _mm201 = true
+          Tab.Pane(_) -> matched_3 = true
           _ -> ()
-        not _mm201
-      Dict { "visible": p.visible, "size": p.size, "active": _call202.map (fn (t) = t.key) }
-    Dict { "left": _ca195, "bottom": _ca199, "right": _ca203, "editor_tabs": d.editor_tabs, "breadcrumbs": d.breadcrumbs, "minimap": self.shell.minimap, "sticky_scroll": self.shell.sticky_scroll, "sections": sections }
+        not matched_3
+      Dict { "visible": p.visible, "size": p.size, "active": call_res_3.map (fn (t) = t.key) }
+    Dict { "left": arg_val, "bottom": arg_val_2, "right": arg_val_3, "editor_tabs": d.editor_tabs, "breadcrumbs": d.breadcrumbs, "minimap": self.shell.minimap, "sticky_scroll": self.shell.sticky_scroll, "sections": sections }
 
   pub def apply_layout_json inout self v:json.Json -> ()
     if not v.is_object
       return ()
-    for _for204 in [(Side.Left, "left"), (Side.Bottom, "bottom"), (Side.Right, "right")]
-      mut side = _for204.0
-      mut key = _for204.1
+    for (mut side, mut key) in [(Side.Left, "left"), (Side.Bottom, "bottom"), (Side.Right, "right")]
       mut pv = v[key]
       self.shell.dock.with_part side fn (inout p:dock.Part) -> ()
-        if let Some(_ifb205) = pv["visible"].as_bool
-          mut b = _ifb205
+        if let Some(mut b) = pv["visible"].as_bool
           p.visible = b
-        if let Some(_ifb206) = pv["size"].as_i64
-          mut n = _ifb206
-          _cl207 = trunc_i32 n
-          p.size = if (_cl207 < 4) == true then 4 else (if (_cl207 > 400) == true then 400 else _cl207)
-        if let Some(_ifb208) = pv["active"].as_str
-          mut a = _ifb208
-          if let Some(_ifb209) = p.tabs.position (fn (t) = t.key == a)
-            mut i = _ifb209
+        if let Some(mut n) = pv["size"].as_i64
+          clamped_in = trunc_i32 n
+          p.size = if (clamped_in < 4) == true then 4 else (if (clamped_in > 400) == true then 400 else clamped_in)
+        if let Some(mut a) = pv["active"].as_str
+          if let Some(mut i) = p.tabs.position (fn (t) = t.key == a)
             p.active = i
-    if let Some(_ifb210) = v["editor_tabs"].as_bool
-      mut b = _ifb210
+    if let Some(mut b) = v["editor_tabs"].as_bool
       self.shell.dock.editor_tabs = b
     for sv in v["sections"].as_array.flatten
-      if let Some(si) = self.shell.dock.sections.position (fn (_cp0) = (Some _cp0.0.key) == sv["view"].as_str)
+      if let Some(si) = self.shell.dock.sections.position (fn (pair) = (Some pair.0.key) == sv["view"].as_str)
         mut s = self.shell.dock.sections[si]
         s.1 = sv["open"].as_bool ?? s.1
-        _call214 = sv["size"].as_i64.map_or s.2 fn (n)
-          _cl213 = trunc_i32 n
-          if (_cl213 < 2) == true then 2 else (if (_cl213 > 200) == true then 200 else _cl213)
-        s.2 = _call214
+        call_res = sv["size"].as_i64.map_or s.2 fn (n)
+          clamped_in_2 = trunc_i32 n
+          if (clamped_in_2 < 2) == true then 2 else (if (clamped_in_2 > 200) == true then 200 else clamped_in_2)
+        s.2 = call_res
         self.shell.dock.sections[si] = s
     mut cur = self.shell.dock.left.current
     self.shell.dock.left.tabs.retain (fn (t) = t != Tab.Outline)
-    _call215 = cur.and_then fn (c)
+    call_res_2 = cur.and_then fn (c)
       self.shell.dock.left.tabs.position (fn (x) = x == c)
-    self.shell.dock.left.active = _call215 ?? 0
-    if let Some(_ifb216) = v["breadcrumbs"].as_bool
-      mut b = _ifb216
+    self.shell.dock.left.active = call_res_2 ?? 0
+    if let Some(mut b) = v["breadcrumbs"].as_bool
       self.shell.dock.breadcrumbs = b
     self.shell.minimap = v["minimap"].as_bool
     self.shell.sticky_scroll = v["sticky_scroll"].as_bool ?? true
 
   ## The shell's commands; false when it's not one of them.
   pub def shell_command inout self cmd:String -> bool
-    mut _mf217 = false
-    if not _mf217
+    mut matched = false
+    if not matched
       if (cmd == "view.files")
-        _mf217 = true
+        matched = true
         self.show_tab Tab.Explorer
-    if not _mf217
+    if not matched
       if (cmd == "view.outline")
-        _mf217 = true
+        matched = true
         self.show_section Tab.Outline
-    if not _mf217
+    if not matched
       if (cmd == "view.open_editors")
-        _mf217 = true
+        matched = true
         self.show_section Tab.OpenEditors
-    if not _mf217
+    if not matched
       if (cmd == "problems.filter")
-        _mf217 = true
+        matched = true
         self.run_command "view.problems"
         self.shell.pfilter.in_field = true
-    if not _mf217
+    if not matched
       if (cmd == "view.timeline")
-        _mf217 = true
+        matched = true
         self.show_section Tab.Timeline
-    if not _mf217
+    if not matched
       if (cmd == "view.search")
-        _mf217 = true
+        matched = true
         self.show_tab Tab.Search
-    if not _mf217
+    if not matched
       if (cmd == "search.files")
-        _mf217 = true
+        matched = true
         self.show_tab Tab.Search
-    if not _mf217
+    if not matched
       if (cmd == "view.scm")
-        _mf217 = true
+        matched = true
         self.show_tab Tab.Scm
-    if not _mf217
+    if not matched
       if (cmd == "view.debug")
-        _mf217 = true
+        matched = true
         self.show_tab Tab.Debug
-    if not _mf217
+    if not matched
       if (cmd == "view.extensions")
-        _mf217 = true
+        matched = true
         self.shell.extensions.load
         self.show_tab Tab.Extensions
-    if not _mf217
+    if not matched
       if (cmd == "view.problems")
-        _mf217 = true
+        matched = true
         self.shell.dock.add Side.Bottom Tab.Problems
         self.show_tab Tab.Problems
-    if not _mf217
+    if not matched
       if (cmd == "view.output")
-        _mf217 = true
+        matched = true
         mut i = self.special_window "output"
         mut id = self.windows[i].win.id
         self.layout_dock
         self.show_tab (Tab.Pane id)
-    if not _mf217
+    if not matched
       if (cmd == "view.terminal")
-        _mf217 = true
+        matched = true
         mut term = (self.windows.rev.find (fn (w) = w.term.is_some and w.dock.is_some)).map (fn (w) = w.win.id)
-        mut _mf218 = false
-        if not _mf218
+        mut matched_2 = false
+        if not matched_2
           if (term.is_some)
             mut id = (term.unwrap)
             if ((self.windows.last.is_some_and (fn (w) = w.win.id == id)) and self.shell.dock.bottom.visible)
-              _mf218 = true
+              matched_2 = true
               self.focus_editor
-        if not _mf218
+        if not matched_2
           if (term.is_some)
             mut id = (term.unwrap)
-            _mf218 = true
+            matched_2 = true
             self.shell.dock.show (Tab.Pane (self.term_lead id))
             self.activate_pane id
-        if not _mf218
+        if not matched_2
           if (term.is_none)
-            _mf218 = true
+            matched_2 = true
             self.new_terminal []
             self.layout_dock
-            if let Some(_ifb219) = self.windows.last.map (fn (w) = w.win.id)
-              mut id = _ifb219
+            if let Some(mut id) = self.windows.last.map (fn (w) = w.win.id)
               self.shell.dock.show (Tab.Pane id)
-    if not _mf217
+    if not matched
       if (cmd == "view.sidebar")
-        _mf217 = true
+        matched = true
         self.toggle_part Side.Left
-    if not _mf217
+    if not matched
       if (cmd == "view.panel")
-        _mf217 = true
+        matched = true
         self.toggle_part Side.Bottom
-    if not _mf217
+    if not matched
       if (cmd == "view.secondary")
-        _mf217 = true
+        matched = true
         self.toggle_part Side.Right
-    if not _mf217
+    if not matched
       if (cmd == "view.editor_tabs")
-        _mf217 = true
+        matched = true
         self.shell.dock.editor_tabs = not self.shell.dock.editor_tabs
-    if not _mf217
+    if not matched
       if (cmd == "view.breadcrumbs")
-        _mf217 = true
+        matched = true
         self.shell.dock.breadcrumbs = not self.shell.dock.breadcrumbs
-    if not _mf217
+    if not matched
       if (cmd == "view.minimap")
-        _mf217 = true
+        matched = true
         self.shell.minimap = Some (not (self.shell.minimap ?? self.theme.style.icons))
-    if not _mf217
+    if not matched
       if (cmd == "view.sticky_scroll")
-        _mf217 = true
+        matched = true
         self.shell.sticky_scroll = not self.shell.sticky_scroll
-    if not _mf217
+    if not matched
       if (cmd == "ai.chat")
-        _mf217 = true
+        matched = true
         self.show_chat
-    if not _mf217
+    if not matched
       if (cmd == "view.focus_editor")
-        _mf217 = true
+        matched = true
         self.focus_editor
-    if not _mf217
+    if not matched
       if (cmd == "view.split")
-        _mf217 = true
+        matched = true
         self.split_editor true false
-    if not _mf217
+    if not matched
       if (cmd == "view.split_right")
-        _mf217 = true
+        matched = true
         self.split_editor true false
-    if not _mf217
+    if not matched
       if (cmd == "view.split_down")
-        _mf217 = true
+        matched = true
         self.split_editor false false
-    if not _mf217
+    if not matched
       if (cmd == "view.split_left")
-        _mf217 = true
+        matched = true
         self.split_editor true true
-    if not _mf217
+    if not matched
       if (cmd == "view.split_up")
-        _mf217 = true
+        matched = true
         self.split_editor false true
-    if not _mf217
+    if not matched
       if (cmd == "view.single_group")
-        _mf217 = true
+        matched = true
         self.single_group
-    if not _mf217
+    if not matched
       if (cmd == "view.two_columns")
-        _mf217 = true
+        matched = true
         self.group_layout "two_columns"
-    if not _mf217
+    if not matched
       if (cmd == "view.three_columns")
-        _mf217 = true
+        matched = true
         self.group_layout "three_columns"
-    if not _mf217
+    if not matched
       if (cmd == "view.two_rows")
-        _mf217 = true
+        matched = true
         self.group_layout "two_rows"
-    if not _mf217
+    if not matched
       if (cmd == "view.grid")
-        _mf217 = true
+        matched = true
         self.group_layout "grid"
-    if not _mf217
+    if not matched
       if (cmd == "view.next_group_editor")
-        _mf217 = true
+        matched = true
         self.move_editor_to_group 1
-    if not _mf217
+    if not matched
       if (cmd == "view.prev_group_editor")
-        _mf217 = true
+        matched = true
         self.move_editor_to_group -1
-    if not _mf217
+    if not matched
       if (cmd == "view.close_group")
-        _mf217 = true
+        matched = true
         self.close_group
-    if not _mf217
+    if not matched
       mut c = cmd
       if (c.starts_with "view.focus_group_")
-        _mf217 = true
-        _prs220 = c["view.focus_group_".length:].parse[i64]
-        _ifl221 = if (_prs220.is_some) == true then Ok (_prs220.unwrap) else Err "parse error"
-        if (_ifl221.is_ok)
-          mut n = (_ifl221.unwrap)
-          _ss222 = 1
-          self.focus_group (if (n > _ss222) == true then (n - _ss222) else 0)
-    if not _mf217
+        matched = true
+        parsed = c["view.focus_group_".length:].parse[i64]
+        if let Ok(mut n) = if (parsed.is_some) == true then Ok (parsed.unwrap) else Err "parse error"
+          lhs_val = 1
+          self.focus_group (if (n > lhs_val) == true then (n - lhs_val) else 0)
+    if not matched
       if (cmd == "view.reset_layout")
-        _mf217 = true
+        matched = true
         mut tabs = (self.shell.dock.bottom.tabs, self.shell.dock.right.tabs)
         self.shell.dock = Dock.default_val
         self.shell.dock.bottom.tabs = tabs.0
         self.shell.dock.right.tabs = tabs.1
-    if not _mf217
+    if not matched
       if (cmd == "view.palette")
-        _mf217 = true
+        matched = true
         self.open_palette ">"
-    if not _mf217
+    if not matched
       if (cmd == "ai.inline")
-        _mf217 = true
+        matched = true
         self.focus_editor
         self.inline_start
-    if not _mf217
+    if not matched
       if (cmd == "ai.chat_mode")
-        _mf217 = true
+        matched = true
         self.shell.chat_agent = not self.shell.chat_agent
-    if not _mf217
+    if not matched
       if (cmd == "search.find")
-        _mf217 = true
+        matched = true
         self.focus_editor
         self.open_find false
-    if not _mf217
+    if not matched
       if (cmd == "search.replace")
-        _mf217 = true
+        matched = true
         self.focus_editor
         self.open_find true
-    if not _mf217
+    if not matched
       if (cmd == "search.again")
-        _mf217 = true
+        matched = true
         self.find_step true
-    if not _mf217
+    if not matched
       if (cmd == "search.prev")
-        _mf217 = true
+        matched = true
         self.find_step false
-    if not _mf217
+    if not matched
       if (cmd == "go.file")
-        _mf217 = true
+        matched = true
         self.open_palette ""
-    if not _mf217
+    if not matched
       if (cmd == "go.symbol")
-        _mf217 = true
+        matched = true
         self.open_palette "@"
-    if not _mf217
-      _mf217 = true
+    if not matched
+      matched = true
       return false
     self.layout_dock
     if (cmd.starts_with "view.") and (not ((cmd == "view.palette") or (cmd == "view.focus_editor")))
@@ -1932,8 +1659,7 @@ impl Workbench
     if let Some(cmd) = self._shell_shortcut k vim_editor
       self.run_command cmd
       return true
-    _m332 = self.shell.focus
-    match _m332
+    match self.shell.focus
       Focus.Editors ->
         false
       Focus.Find ->
@@ -1945,8 +1671,7 @@ impl Workbench
       Focus.Chat ->
         self.chat_key k
         true
-      Focus.View(t) ->
-        mut t = t
+      Focus.View(mut t) ->
         if k.key == Key.Esc
           self.focus_editor
         else
@@ -1960,152 +1685,71 @@ impl Workbench
     mut roots = self.shell.explorer.roots
     match t
       Tab.Explorer ->
-        _blk333 = do
+        block_val = do
           mut out = self.shell.explorer.list.key k
           if out != ListOut.Ignored
             self.shell.explorer.user_selected
           out
-        mut _mf334 = false
-        if not _mf334
-          match _blk333
-            ListOut.Activated(i) ->
-              if (self.shell.explorer.is_up i)
-                _mf334 = true
-                self.ex_command "up" i
-            _ -> ()
-        if not _mf334
-          match _blk333
-            ListOut.Activated(i) ->
-              _mf334 = true
-              if let Some(_ifb335) = self.shell.explorer.activate i
-                mut p = _ifb335
-                self.goto_file p None 0
-                self.keep_preview
-            _ -> ()
-        if not _mf334
-          match _blk333
-            ListOut.Selected(i) ->
-              _mf334 = true
-              if let Some(_ifb336) = self.shell.explorer.file_at i
-                mut p = _ifb336
-                self.preview_file p
-            _ -> ()
-        if not _mf334
-          match _blk333
-            ListOut.Collapse(i) ->
-              _mf334 = true
-              self.shell.explorer.collapse i
-            _ -> ()
-        if not _mf334
-          match _blk333
-            ListOut.Expand(i) ->
-              _mf334 = true
-              self.shell.explorer.expand i
-            _ -> ()
-        if not _mf334
-          _mf334 = true
-          ()
-      Tab.Outline ->
-        _m337 = self.shell.outline.list.key k
-        match _m337
-          ListOut.Selected(i) ->
-            mut i = i
-            self.outline_goto i false
+        match block_val
+          ListOut.Activated(i) if self.shell.explorer.is_up i -> self.ex_command "up" i
           ListOut.Activated(i) ->
-            mut i = i
+            if let Some(mut p) = self.shell.explorer.activate i
+              self.goto_file p None 0
+              self.keep_preview
+          ListOut.Selected(i) ->
+            if let Some(mut p) = self.shell.explorer.file_at i
+              self.preview_file p
+          ListOut.Collapse(i) -> self.shell.explorer.collapse i
+          ListOut.Expand(i) -> self.shell.explorer.expand i
+          _ -> ()
+      Tab.Outline ->
+        match self.shell.outline.list.key k
+          ListOut.Selected(mut i) ->
+            self.outline_goto i false
+          ListOut.Activated(mut i) ->
             self.outline_goto i true
           _ ->
             ()
       Tab.Search ->
         mut s = self.shell.search
         if s.in_field
-          _m338 = k.key
-          mut _mf339 = false
-          if not _mf339
-            if (_m338 == Key.Enter)
-              if ((s.field == 1) and (k.mods == Mods.NONE))
-                _mf339 = true
-                self.search_replace_ask
-                return ()
-          if not _mf339
-            if (_m338 == Key.Enter)
-              _mf339 = true
-              s.run roots
-          if not _mf339
-            if (_m338 == Key.Down)
-              if (not s.list.rows.is_empty)
-                _mf339 = true
-                s.in_field = false
-          if not _mf339
-            if (_m338 == Key.Tab)
-              if (s.field < 3)
-                _mf339 = true
-                s.field += 1
-          if not _mf339
-            if (_m338 == Key.Tab)
-              if (not s.list.rows.is_empty)
-                _mf339 = true
-                s.in_field = false
-          if not _mf339
-            if (_m338 == Key.BackTab)
-              if (s.field > 0)
-                _mf339 = true
-                s.field -= 1
-          if not _mf339
-            if (_m338 == Key.Up)
-              if (s.field > 0)
-                _mf339 = true
-                s.field -= 1
-          if not _mf339
-            _mf339 = true
-            s.field_mut.key k
+          match k.key
+            Key.Enter if s.field == 1 and k.mods == Mods.NONE ->
+              self.search_replace_ask
+              return ()
+            Key.Enter -> s.run roots
+            Key.Down if not s.list.rows.is_empty -> s.in_field = false
+            Key.Tab if s.field < 3 -> s.field += 1
+            Key.Tab if not s.list.rows.is_empty -> s.in_field = false
+            Key.BackTab if s.field > 0 -> s.field -= 1
+            Key.Up if s.field > 0 -> s.field -= 1
+            _ -> s.field_mut.key k
         else
-          _m340 = k.key
-          mut _mf341 = false
-          if not _mf341
-            if (_m340 == Key.Up)
-              if (s.list.selected == 0)
-                _mf341 = true
-                s.in_field = true
-                s.field = 3
-          if not _mf341
-            if (_m340 == Key.Tab)
-              _mf341 = true
+          match k.key
+            Key.Up if s.list.selected == 0 ->
+              s.in_field = true
+              s.field = 3
+            Key.Tab ->
               s.in_field = true
               s.field = 0
-          if not _mf341
-            if (_m340 == Key.BackTab)
-              _mf341 = true
+            Key.BackTab ->
               s.in_field = true
               s.field = 0
-          if not _mf341
-            _mf341 = true
-            _ifl342 = s.list.key k
-            mut _ifm343 = false
-            if not _ifm343
-              match _ifl342
-                ListOut.Activated(i) ->
-                  _ifm343 = true
-                  _ifl344 = s.hits.get i
-                  if ((_ifl344.is_some) and ((_ifl344.unwrap).is_some))
-                    mut p = (((_ifl344.unwrap).unwrap)).0
-                    mut line = (((_ifl344.unwrap).unwrap)).1
-                    self.goto_file p (Some line) 0
-                _ -> ()
+            _ ->
+              if let ListOut.Activated(i) = s.list.key k
+                if let Some(Some((mut p, mut line))) = s.hits.get i
+                  self.goto_file p (Some line) 0
       Tab.Scm ->
         mut root = self.scm_root
         mut s = self.shell.scm
         if (k.key == Key.Enter) and k.mods.ctrl
-          if let Err(_ifb345) = s.commit
-            mut e = _ifb345
+          if let Err(mut e) = s.commit
             self.say e
           return ()
         if s.in_field
-          _m346 = k.key
-          match _m346
+          match k.key
             Key.Enter ->
-              if let Err(_ifb347) = s.commit
-                mut e = _ifb347
+              if let Err(mut e) = s.commit
                 self.say e
             Key.Down ->
               s.in_field = false
@@ -2114,49 +1758,21 @@ impl Workbench
             _ ->
               s.message.key k
         else
-          _m348 = k.key
-          mut _mf349 = false
-          if not _mf349
-            if (_m348 == Key.Up)
-              if (s.list.selected == 0)
-                _mf349 = true
-                s.in_field = true
-          if not _mf349
-            if (_m348 == Key.Tab)
-              _mf349 = true
-              s.in_field = true
-          if not _mf349
-            match _m348
-              Key.Char(_vp350) ->
-                if (_vp350 == " ")
-                  _mf349 = true
-                  mut i = s.list.selected
-                  s.toggle_stage i
-              _ -> ()
-          if not _mf349
-            match _m348
-              Key.Char(_vp351) ->
-                if (_vp351 == "o")
-                  _mf349 = true
-                  _ifl352 = s.entries.get s.list.selected
-                  if ((_ifl352.is_some) and ((_ifl352.unwrap).is_some))
-                    mut p = (((_ifl352.unwrap).unwrap)).1
-                    self.goto_file (root.join p) None 0
-              _ -> ()
-          if not _mf349
-            _mf349 = true
-            _ifl353 = s.list.key k
-            mut _ifm354 = false
-            if not _ifm354
-              match _ifl353
-                ListOut.Activated(i) ->
-                  _ifm354 = true
-                  _ifl355 = s.entries.get i
-                  if ((_ifl355.is_some) and ((_ifl355.unwrap).is_some))
-                    mut staged = (((_ifl355.unwrap).unwrap)).0
-                    mut p = (((_ifl355.unwrap).unwrap)).1
-                    self.scm_diff staged p
-                _ -> ()
+          match k.key
+            Key.Up if s.list.selected == 0 -> s.in_field = true
+            Key.Tab -> s.in_field = true
+            Key.Char(" ") ->
+              mut i = s.list.selected
+              s.toggle_stage i
+            Key.Char("o") ->
+              target = s.entries.get s.list.selected
+              if ((target.is_some) and ((target.unwrap).is_some))
+                mut p = (((target.unwrap).unwrap)).1
+                self.goto_file (root.join p) None 0
+            _ ->
+              if let ListOut.Activated(i) = s.list.key k
+                if let Some(Some((mut staged, mut p))) = s.entries.get i
+                  self.scm_diff staged p
       Tab.Problems ->
         self.problems_key k
       Tab.Testing ->
@@ -2166,113 +1782,49 @@ impl Workbench
       Tab.Debug ->
         mut sel = self.shell.debug_view.selected
         if k.key == Key.Delete
-          _m356 = self.dbx.rows.get sel
-          mut _mf357 = false
-          if not _mf357
-            match _m356
-              Some(_vp358) ->
-                match _vp358
-                  debug_panel.DbgRow.Watch(i) ->
-                    _mf357 = true
-                    self.remove_watch i
-                  _ -> ()
-              _ -> ()
-          if not _mf357
-            match _m356
-              Some(_vp359) ->
-                match _vp359
-                  debug_panel.DbgRow.Watchpoint(i) ->
-                    _mf357 = true
-                    self.remove_watchpoint i
-                  _ -> ()
-              _ -> ()
-          if not _mf357
-            match _m356
-              Some(_vp360) ->
-                match _vp360
-                  debug_panel.DbgRow.Breakpoint(p, l) ->
-                    _mf357 = true
-                    self.toggle_breakpoint p l
-                  _ -> ()
-              _ -> ()
-          if not _mf357
-            _mf357 = true
-            ()
+          match self.dbx.rows.get sel
+            Some(debug_panel.DbgRow.Watch(i)) -> self.remove_watch i
+            Some(debug_panel.DbgRow.Watchpoint(i)) -> self.remove_watchpoint i
+            Some(debug_panel.DbgRow.Breakpoint(p, l)) -> self.toggle_breakpoint p l
+            _ -> ()
           return ()
         mut sel = self.shell.debug_view.selected
-        _m367 = k.key
-        mut _mf368 = false
-        if not _mf368
-          if (_m367 == Key.Enter)
-            _mf368 = true
+        scrutinee = k.key
+        mut matched = false
+        if not matched
+          if (scrutinee == Key.Enter)
+            matched = true
             self.debug_row_activate sel
-        if not _mf368
-          if (_m367 == Key.Right)
-            _ca374 = do
+        if not matched
+          if (scrutinee == Key.Right)
+            arg_val = do
               mut wb: Workbench = self
-              _mv373 = do
-                _ms369 = wb.dbx.rows.get sel
-                mut _mf370 = false
-                mut _mres371: Option[Option[bool]] = None
-                if not _mf370
-                  match _ms369
-                    Some(_vp372) ->
-                      match _vp372
-                        debug_panel.DbgRow.Var(key, r) ->
-                          if (r != 0)
-                            _mf370 = true
-                            _mres371 = Some (Some (wb.dbx.expanded.contains key))
-                        _ -> ()
-                    _ -> ()
-                if not _mf370
-                  _mf370 = true
-                  _mres371 = Some (None)
-                _mres371.unwrap
-              _mv373
-            if (_ca374 == (Some false))
-              _mf368 = true
+              match wb.dbx.rows.get sel
+                Some(debug_panel.DbgRow.Var(key, r)) if r != 0 -> Some (wb.dbx.expanded.contains key)
+                _ -> None
+            if (arg_val == (Some false))
+              matched = true
               self.debug_row_activate sel
-        if not _mf368
-          if (_m367 == Key.Left)
-            _ca380 = do
+        if not matched
+          if (scrutinee == Key.Left)
+            arg_val_2 = do
               mut wb: Workbench = self
-              _mv379 = do
-                _ms375 = wb.dbx.rows.get sel
-                mut _mf376 = false
-                mut _mres377: Option[Option[bool]] = None
-                if not _mf376
-                  match _ms375
-                    Some(_vp378) ->
-                      match _vp378
-                        debug_panel.DbgRow.Var(key, r) ->
-                          if (r != 0)
-                            _mf376 = true
-                            _mres377 = Some (Some (wb.dbx.expanded.contains key))
-                        _ -> ()
-                    _ -> ()
-                if not _mf376
-                  _mf376 = true
-                  _mres377 = Some (None)
-                _mres377.unwrap
-              _mv379
-            if (_ca380 == (Some true))
-              _mf368 = true
+              match wb.dbx.rows.get sel
+                Some(debug_panel.DbgRow.Var(key, r)) if r != 0 -> Some (wb.dbx.expanded.contains key)
+                _ -> None
+            if (arg_val_2 == (Some true))
+              matched = true
               self.debug_row_activate sel
-        if not _mf368
-          _mf368 = true
+        if not matched
+          matched = true
           self.shell.debug_view.key k
       Tab.Extensions ->
-        _m381 = self.shell.extensions.list.key k
-        match _m381
-          ListOut.Selected(i) ->
-            mut i = i
-            if let Some(_ifb382) = self.shell.extensions.describe i
-              mut d = _ifb382
+        match self.shell.extensions.list.key k
+          ListOut.Selected(mut i) ->
+            if let Some(mut d) = self.shell.extensions.describe i
               self.say d
-          ListOut.Activated(i) ->
-            mut i = i
-            if let Some(_ifb383) = self.shell.extensions.describe i
-              mut d = _ifb383
+          ListOut.Activated(mut i) ->
+            if let Some(mut d) = self.shell.extensions.describe i
               self.say d
           _ ->
             ()
@@ -2294,50 +1846,43 @@ impl Workbench
     mut ei = self.editor_index?
     mut doc = self.windows[ei].ed.doc
     mut out = ["$name  (line ${line + 1})"]
-    _mn384 = line + 6
-    _mn385 = doc.len_lines
-    for l in line..(if (_mn384 < _mn385) == true then _mn384 else _mn385)
+    min_val = line + 6
+    min_val_2 = doc.len_lines
+    for l in line..(if (min_val < min_val_2) == true then min_val else min_val_2)
       mut t = (doc.line l).replace "\t" "    "
-      _fmt386 = (_ben_arr_take_str (_ben_utf8_chars t) (68 as i64)).string.join ""
-      out.push "  $_fmt386"
+      formatted = (_ben_arr_take_str (_ben_utf8_chars t) (68 as i64)).string.join ""
+      out.push "  $formatted"
     Some (out.join "\n")
 
   pub def outline_goto_pub inout self i:i64 focus:bool -> ()
     self.outline_goto i focus
 
   def outline_goto inout self i:i64 focus:bool -> ()
-    _le387 = self.shell.outline.lines.get i
-    if _le387.is_none
+    let Some(mut line) = self.shell.outline.lines.get i else
       return ()
-    mut line = (_le387.unwrap)
-    if let Some(_ifb388) = self.editor_index
-      mut ei = _ifb388
+    if let Some(mut ei) = self.editor_index
       mut id = self.windows[ei].win.id
       if (self.doc_mode id) == Mode.Preview
         mut heading = (_ben_trim_start_matches (self.windows[ei].ed.doc.line line).trim "#").trim
         self.preview_to_heading id heading
       mut name = ((self.shell.outline.list.rows.get i).map (fn (r) = r.text)) ?? ""
       mut w = self.windows[ei]
-      _ss389 = w.ed.doc.len_lines
-      _ss390 = 1
-      _mn391 = if (_ss389 > _ss390) == true then (_ss389 - _ss390) else 0
-      mut line = if (line < _mn391) == true then line else _mn391
+      lhs_val = w.ed.doc.len_lines
+      lhs_val_2 = 1
+      min_val = if (lhs_val > lhs_val_2) == true then (lhs_val - lhs_val_2) else 0
+      mut line = if (line < min_val) == true then line else min_val
       mut text = w.ed.doc.line line
       mut byte = ((text.find name).filter (fn (_) = not name.is_empty)) ?? 0
       w.ed.cursor = w.ed.doc.line_byte_to_char line byte
       w.ed.anchor = None
-      _ss392 = 3
-      w.ed.scroll_y = if (line > _ss392) == true then (line - _ss392) else 0
+      lhs_val_3 = 3
+      w.ed.scroll_y = if (line > lhs_val_3) == true then (line - lhs_val_3) else 0
       self.windows[ei] = w
       if (focus and true)
         self.focus_editor
 
   pub def problem_goto inout self i:i64 -> ()
-    _ifl393 = self.shell.problem_at.get i
-    if ((_ifl393.is_some) and ((_ifl393.unwrap).is_some))
-      mut p = (((_ifl393.unwrap).unwrap)).0
-      mut line = (((_ifl393.unwrap).unwrap)).1
-      mut col = (((_ifl393.unwrap).unwrap)).2
+    if let Some(Some((mut p, mut line, mut col))) = self.shell.problem_at.get i
       if p.as_os_str.is_empty
         return ()
       self.goto_file p (Some line) col
@@ -2347,68 +1892,57 @@ impl Workbench
   pub def shell_mouse inout self m:MouseEvent -> bool
     if self.shell.palette.is_some
       mut pr = self.palette_rect
-      _ifl394 = m.kind
-      mut _ifm395 = false
-      if not _ifm395
-        match _ifl394
-          MouseKind.Down(_) ->
-            _ifm395 = true
-            if not (pr.contains m.pos)
-              self.shell.palette = None
-              return true
-          _ -> ()
+      if let MouseKind.Down(_) = m.kind
+        if not (pr.contains m.pos)
+          self.shell.palette = None
+          return true
       mut p = self.shell.palette.unwrap
-      _m396 = p.list.mouse m
-      mut _mf397 = false
-      if not _mf397
-        match _m396
+      scrutinee = p.list.mouse m
+      mut matched = false
+      if not matched
+        match scrutinee
           ListOut.Activated(i) ->
-            _ms398 = m.kind
-            mut _mm400 = false
-            match _ms398
-              MouseKind.Down(_) -> _mm400 = true
+            scrutinee_2 = m.kind
+            mut matched_2 = false
+            match scrutinee_2
+              MouseKind.Down(_) -> matched_2 = true
               _ -> ()
-            if _mm400
-              _mf397 = true
+            if matched_2
+              matched = true
               self.palette_pick i
           _ -> ()
-      if not _mf397
-        match _m396
+      if not matched
+        match scrutinee
           ListOut.Selected(i) ->
-            _ms401 = m.kind
-            mut _mm403 = false
-            match _ms401
-              MouseKind.Down(_) -> _mm403 = true
+            scrutinee_3 = m.kind
+            mut matched_3 = false
+            match scrutinee_3
+              MouseKind.Down(_) -> matched_3 = true
               _ -> ()
-            if _mm403
-              _mf397 = true
+            if matched_3
+              matched = true
               self.palette_pick i
           _ -> ()
-      if not _mf397
-        _mf397 = true
+      if not matched
+        matched = true
         ()
       return true
     if self.ex_mouse m
       return true
     mut l = self.layout
     if self.groups.drag.is_some
-      _m404 = m.kind
-      match _m404
+      match m.kind
         MouseKind.Drag(_) ->
           self.group_sash_drag m.pos l.editors
         _ ->
           self.groups.drag = None
       return true
-    _ifl405 = self.groups.tab_drag
-    if (_ifl405.is_some)
-      mut id = ((_ifl405.unwrap)).0
-      mut r_from = ((_ifl405.unwrap)).1
-      _m406 = m.kind
-      match _m406
+    if let Some((mut id, mut r_from)) = self.groups.tab_drag
+      match m.kind
         MouseKind.Drag(_) ->
-          _abs407 = m.pos.x - r_from.x
-          _abs408 = m.pos.y - r_from.y
-          mut moved = ((if (_abs407 < 0) == true then -_abs407 else _abs407) + (if (_abs408 < 0) == true then -_abs408 else _abs408)) >= 2
+          abs_val = m.pos.x - r_from.x
+          abs_val_2 = m.pos.y - r_from.y
+          mut moved = ((if (abs_val < 0) == true then -abs_val else abs_val) + (if (abs_val_2 < 0) == true then -abs_val_2 else abs_val_2)) >= 2
           self.groups.drop = if (moved and (self.group_count > 0)) == true then (self.tab_drop_at m.pos) else None
           return true
         MouseKind.Up(_) ->
@@ -2420,19 +1954,18 @@ impl Workbench
         _ ->
           self.groups.tab_drag = None
           self.groups.drop = None
-    _ms409 = m.kind
-    mut _mm411 = false
-    if not _mm411
-      match _ms409
-        MouseKind.Down(_vp412) ->
-          if (_vp412 == Button.Left)
-            _mm411 = true
+    scrutinee_4 = m.kind
+    mut matched_4 = false
+    if not matched_4
+      match scrutinee_4
+        MouseKind.Down(inner) ->
+          if (inner == Button.Left)
+            matched_4 = true
         _ -> ()
-    if _mm411 and (self.group_sash_press m.pos l.editors)
+    if matched_4 and (self.group_sash_press m.pos l.editors)
       return true
     if self.shell.dock.dragging
-      _m413 = m.kind
-      match _m413
+      match m.kind
         MouseKind.Drag(_) ->
           self.shell.dock.drag_to m.pos
         _ ->
@@ -2442,194 +1975,124 @@ impl Workbench
       return true
     if self.shell.section_drag.is_some and (self.section_mouse m)
       return true
-    _ms414 = m.kind
-    mut _mm416 = false
-    match _ms414
-      MouseKind.Drag(_) -> _mm416 = true
+    scrutinee_5 = m.kind
+    mut matched_5 = false
+    match scrutinee_5
+      MouseKind.Drag(_) -> matched_5 = true
       _ -> ()
-    if not _mm416
-      match _ms414
+    if not matched_5
+      match scrutinee_5
         MouseKind.Up(_) ->
-          _mm416 = true
+          matched_5 = true
         _ -> ()
-    if _mm416
-      _ifl417 = self.shell.focus
-      mut _ifm418 = false
-      if not _ifm418
-        match _ifl417
-          Focus.View(t) ->
-            _ifm418 = true
-            _mo = self.with_view_list t (fn (inout list:ListView) -> ListOut = list.mouse m)
-            if _mo.is_some_and (fn (o) = o == ListOut.Consumed)
-              return true
-          _ -> ()
+    if matched_5
+      if let Focus.View(t) = self.shell.focus
+        _mo = self.with_view_list t (fn (inout list:ListView) -> ListOut = list.mouse m)
+        if _mo.is_some_and (fn (o) = o == ListOut.Consumed)
+          return true
     if self.section_mouse m
       return true
-    _ms420 = m.kind
-    mut _mm422 = false
-    if not _mm422
-      match _ms420
-        MouseKind.Down(_vp423) ->
-          if (_vp423 == Button.Left)
-            _mm422 = true
+    scrutinee_6 = m.kind
+    mut matched_6 = false
+    if not matched_6
+      match scrutinee_6
+        MouseKind.Down(inner_2) ->
+          if (inner_2 == Button.Left)
+            matched_6 = true
         _ -> ()
-    mut press = _mm422
-    mut _sc426 = (l.bottom.is_some_and (fn (r) = (m.pos.y == r.y) and (r.contains m.pos)))
-    if _sc426
-      _blk425 = do
+    mut press = matched_6
+    mut cond = (l.bottom.is_some_and (fn (r) = (m.pos.y == r.y) and (r.contains m.pos)))
+    if cond
+      cond = do
         mut r = l.bottom.unwrap
         mut titles: Array[(Tab, String)] = self.shell.dock.bottom.tabs.map (fn (t) = (t, self.tab_title t))
-        _tmp424 = fn (t:Tab)
-          ((titles.find (fn (_cp0) = _cp0.0 == t)).map (fn (_cp0) = _cp0.1)) ?? ""
-        mut title = _tmp424
-        ((self.shell.dock.tab_rects Side.Bottom r title).any (fn (_cp0) = _cp0.1.contains m.pos)) or (self.panel_buttons.any (fn (b) = b.0.contains m.pos))
-      _sc426 = _blk425
-    mut on_panel_control = _sc426
+        helper = fn (t:Tab)
+          ((titles.find (fn (pair) = pair.0 == t)).map (fn (pair) = pair.1)) ?? ""
+        mut title = helper
+        ((self.shell.dock.tab_rects Side.Bottom r title).any (fn (pair) = pair.1.contains m.pos)) or (self.panel_buttons.any (fn (b) = b.0.contains m.pos))
+    mut on_panel_control = cond
     if (press and (not on_panel_control)) and (self.shell.dock.begin_drag l m.pos)
       self.shell.dock.maximized = false
       return true
-    _mv428 = do
-      _m427 = m.kind
-      match _m427
-        MouseKind.ScrollUp -> Some -1
-        MouseKind.ScrollLeft -> Some -1
-        MouseKind.ScrollDown -> Some 1
-        MouseKind.ScrollRight -> Some 1
-        _ -> None
-    mut wheel = _mv428
-    _ifl429 = (wheel, l.breadcrumbs)
-    if ((_ifl429.0.is_some) and (_ifl429.1.is_some))
-      mut dir = (_ifl429.0.unwrap)
-      mut br = (_ifl429.1.unwrap)
+    mut wheel = match m.kind
+      MouseKind.ScrollUp -> Some -1
+      MouseKind.ScrollLeft -> Some -1
+      MouseKind.ScrollDown -> Some 1
+      MouseKind.ScrollRight -> Some 1
+      _ -> None
+    if let (Some(mut dir), Some(mut br)) = (wheel, l.breadcrumbs)
       if br.contains m.pos
-        if let Some(_ifb430) = self.editor_index.map (fn (i) = self.windows[i].win.id)
-          mut id = _ifb430
-          _mv434 = do
-            _ms431 = self.shell.crumb_scroll
-            mut _mf432 = false
-            mut _mres433 = None
-            if not _mf432
-              if (_ms431.is_some)
-                mut o = ((_ms431.unwrap)).0
-                mut w = ((_ms431.unwrap)).1
-                if (w == id)
-                  _mf432 = true
-                  _mres433 = Some (o)
-            if not _mf432
-              _mf432 = true
-              _mres433 = Some (self.shell.crumb_max)
-            _mres433.unwrap
-          mut cur = _mv434
-          _cl435 = cur + (dir * 4)
-          self.shell.crumb_scroll = Some (if (_cl435 < 0) == true then 0 else (if (_cl435 > self.shell.crumb_max) == true then self.shell.crumb_max else _cl435), id)
+        if let Some(mut id) = self.editor_index.map (fn (i) = self.windows[i].win.id)
+          mut cur = match self.shell.crumb_scroll
+            Some((mut o, mut w)) if w == id -> o
+            _ -> self.shell.crumb_max
+          clamped_in = cur + (dir * 4)
+          self.shell.crumb_scroll = Some (if (clamped_in < 0) == true then 0 else (if (clamped_in > self.shell.crumb_max) == true then self.shell.crumb_max else clamped_in), id)
           self.layout_dock
         return true
     mut rows = self.tab_rows l
-    _ifl436 = (wheel, rows.find (fn (_cp0) = _cp0.1.contains m.pos))
-    if ((_ifl436.0.is_some) and (_ifl436.1.is_some))
-      mut dir = (_ifl436.0.unwrap)
-      mut g = ((_ifl436.1.unwrap)).0
+    target = (wheel, rows.find (fn (pair) = pair.1.contains m.pos))
+    if ((target.0.is_some) and (target.1.is_some))
+      mut dir = (target.0.unwrap)
+      mut g = ((target.1.unwrap)).0
       if self.shell.tab_more.any (fn (t) = t.2 == g)
         mut front = self.group_front g
         mut eds = self.group_windows g
         mut mine: Array[u32] = (self.shell.editor_tab_rects.map (fn (t) = t.0)).filter (fn (id) = eds.contains id)
-        _call437 = mine.first.and_then fn (f:u32)
+        call_res = mine.first.and_then fn (f:u32)
           eds.position (fn (id) = id == f)
-        mut first = _call437 ?? 0
-        _call438 = mine.last.and_then fn (f:u32)
+        mut first = call_res ?? 0
+        call_res_2 = mine.last.and_then fn (f:u32)
           eds.position (fn (id) = id == f)
-        mut last_shown = _call438 ?? 0
-        _ifv441 = do
+        mut last_shown = call_res_2 ?? 0
+        mut start = do
           if (dir > 0) and ((last_shown + 1) < eds.length)
             first + 1
           elif dir < 0
-            _ss439 = 1
-            _tv440 = if (first > _ss439) == true then (first - _ss439) else 0
-            _tv440
+            lhs_val = 1
+            if (first > lhs_val) == true then (first - lhs_val) else 0
           else
             first
-        mut start = _ifv441
         self.shell.tab_scroll = Some (start, front)
         self.layout_dock
         return true
-    if let Some(_ifb442) = l.breadcrumbs
-      mut br = _ifb442
+    if let Some(mut br) = l.breadcrumbs
       if br.contains m.pos
         if (press and true)
-          _call443 = self.shell.crumbs.find fn (_cp0)
-            mut r = _cp0.0
+          call_res_3 = self.shell.crumbs.find fn (pair)
+            mut r = pair.0
             r.contains m.pos
-          mut hit = _call443.map (fn (_cp0) = _cp0.2)
-          mut _mf444 = false
-          if not _mf444
-            match hit
-              Some(_vp445) ->
-                match _vp445
-                  Crumb.Folder(d) ->
-                    _mf444 = true
-                    self.shell.explorer.expand_path d
-                    self.show_tab Tab.Explorer
-                  _ -> ()
-              _ -> ()
-          if not _mf444
-            if ((hit.is_some) and ((hit.unwrap) == Crumb.File))
-              _mf444 = true
-              self.open_palette "@"
-          if not _mf444
-            match hit
-              Some(_vp446) ->
-                match _vp446
-                  Crumb.Symbol(_) ->
-                    _mf444 = true
-                    self.open_palette "@"
-                  _ -> ()
-              _ -> ()
-          if not _mf444
-            if (hit.is_none)
-              _mf444 = true
-              ()
+          mut hit = call_res_3.map (fn (pair) = pair.2)
+          match hit
+            Some(Crumb.Folder(d)) ->
+              self.shell.explorer.expand_path d
+              self.show_tab Tab.Explorer
+            Some(Crumb.File) | Some(Crumb.Symbol(_)) -> self.open_palette "@"
+            None -> ()
+            _ -> ()
         return true
     if press and (self.shell.tab_more.any (fn (t) = t.0.contains m.pos))
       self.open_tab_menu m.pos
       return true
-    _ifl447 = rows.find (fn (_cp0) = _cp0.1.contains m.pos)
-    if (_ifl447.is_some)
-      mut g = ((_ifl447.unwrap)).0
-      mut hit = (self.shell.editor_tab_rects.find (fn (_cp0) = _cp0.1.contains m.pos)).map (fn (t) = t.0)
-      _ifl448 = (hit, m.kind)
-      mut _ifm449 = false
-      if not _ifm449
-        if (_ifl448.0.is_some)
-          mut id = (_ifl448.0.unwrap)
-          match _ifl448.1
-            MouseKind.Down(_np450) ->
-              if (_np450 == Button.Right)
-                _ifm449 = true
-                self.tab_context_open id m.pos
-                return true
-            _ -> ()
-      _ifl451 = (hit, m.kind)
-      mut _ifm452 = false
-      if not _ifm452
-        if (_ifl451.0.is_some)
-          mut id = (_ifl451.0.unwrap)
-          match _ifl451.1
-            MouseKind.Down(_np453) ->
-              if (_np453 == Button.Middle)
-                _ifm452 = true
-                self.tab_target = Some id
-                self.run_command "tab.close"
-                return true
-            _ -> ()
+    if let Some(entry) = rows.find (fn (pair) = pair.1.contains m.pos)
+      mut g = entry.0
+      mut hit = (self.shell.editor_tab_rects.find (fn (pair) = pair.1.contains m.pos)).map (fn (t) = t.0)
+      if let (Some(mut id), MouseKind.Down(Button.Right)) = (hit, m.kind)
+        self.tab_context_open id m.pos
+        return true
+      if let (Some(mut id), MouseKind.Down(Button.Middle)) = (hit, m.kind)
+        self.tab_target = Some id
+        self.run_command "tab.close"
+        return true
       if (press and true)
-        mut hit = self.shell.editor_tab_rects.find (fn (_cp0) = _cp0.1.contains m.pos)
-        mut _mf454 = false
-        if not _mf454
+        mut hit = self.shell.editor_tab_rects.find (fn (pair) = pair.1.contains m.pos)
+        mut matched_7 = false
+        if not matched_7
           if (hit.is_some)
             mut id = ((hit.unwrap)).0
             mut x = ((hit.unwrap)).2
-            _mf454 = true
-            mut again = self.shell.tab_click.is_some_and (fn (_cp0) = (_cp0.0 == id) and (((os_monotonic_ms ()) - _cp0.1) < 500))
+            matched_7 = true
+            mut again = self.shell.tab_click.is_some_and (fn ((a, b)) = (a == id) and (((os_monotonic_ms ()) - b) < 500))
             self.shell.tab_click = Some (id, os_monotonic_ms ())
             self.activate_pane id
             if (x.contains m.pos) and (self.pinned.contains id)
@@ -2640,50 +2103,42 @@ impl Workbench
               self.keep_preview
             else
               self.groups.tab_drag = Some (id, m.pos)
-        if not _mf454
+        if not matched_7
           if (hit.is_none)
-            _mf454 = true
+            matched_7 = true
             self.groups.active = g
       return true
     if press and (self.group_count > 1)
-      _ifl455 = self.groups.rects.find (fn (_cp0) = (_cp0.1.contains m.pos) and (self.group_windows _cp0.0).is_empty)
-      if (_ifl455.is_some)
-        mut g = ((_ifl455.unwrap)).0
+      if let Some(entry) = self.groups.rects.find (fn ((a, b)) = (b.contains m.pos) and (self.group_windows a).is_empty)
+        mut g = entry.0
         self.groups.active = g
         self.shell.focus = Focus.Editors
         return true
     for side in [Side.Left, Side.Bottom, Side.Right]
-      _le456 = l.part side
-      if _le456.is_none
+      let Some(mut r) = l.part side else
         continue
-      mut r = (_le456.unwrap)
       if not (r.contains m.pos)
         continue
       if m.pos.y == r.y
         if side == Side.Bottom
-          if let Some(_ifb457) = (self.panel_buttons.find (fn (b) = b.0.contains m.pos)).map (fn (b) = b.1)
-            mut a = _ifb457
+          if let Some(mut a) = (self.panel_buttons.find (fn (b) = b.0.contains m.pos)).map (fn (b) = b.1)
             if (press and true)
               self.panel_button a
             return true
         mut chat_id = (self.windows.find (fn (w) = w.special == (Some "chat"))).map (fn (w) = w.win.id)
         mut chat_here = chat_id.is_some_and (fn (id) = (self.shell.dock.part side).current == (Some (Tab.Pane id)))
         if (chat_here and true)
-          _ifl458 = (self.chat_border_buttons r).find (fn (_cp0) = _cp0.0.contains m.pos)
-          if (_ifl458.is_some)
-            mut what = ((_ifl458.unwrap)).1
+          if let Some(entry) = (self.chat_border_buttons r).find (fn (pair) = pair.0.contains m.pos)
+            mut what = entry.1
             if (press and true)
               self.run_command what
             return true
         if (press and true)
           mut titles: Array[(Tab, String)] = (self.shell.dock.part side).tabs.map (fn (t) = (t, self.tab_title t))
-          _tmp459 = fn (t:Tab)
-            ((titles.find (fn (_cp0) = _cp0.0 == t)).map (fn (_cp0) = _cp0.1)) ?? ""
-          mut title = _tmp459
-          _ifl460 = (self.shell.dock.tab_rects side r title).find (fn (_cp0) = _cp0.1.contains m.pos)
-          if (_ifl460.is_some)
-            mut t = ((_ifl460.unwrap)).0
-            mut tr = ((_ifl460.unwrap)).1
+          helper_2 = fn (t:Tab)
+            ((titles.find (fn (pair) = pair.0 == t)).map (fn (pair) = pair.1)) ?? ""
+          mut title = helper_2
+          if let Some((mut t, mut tr)) = (self.shell.dock.tab_rects side r title).find (fn (pair) = pair.1.contains m.pos)
             if chat_here and ((Some t) == (chat_id.map Tab.Pane))
               self.chat_list_popup (Point.new tr.x (tr.y + 1))
             else
@@ -2691,44 +2146,30 @@ impl Workbench
               self.layout_dock
         return true
       mut cur = (self.shell.dock.part side).current
-      mut _mf461 = false
-      if not _mf461
-        match cur
-          Some(_vp462) ->
-            match _vp462
-              Tab.Pane(id) ->
-                _mf461 = true
-                mut is_chat = self.windows.any (fn (w) = (w.win.id == id) and (w.special == (Some "chat")))
-                mut divider = if (is_chat) == true then (self.chat_layout r).divider else 0
-                if is_chat and (m.pos.y >= divider)
-                  if press and (m.pos.y == divider)
-                    self.chat_picker_click r m.pos
-                    return true
-                  if (press and true)
-                    self.chat_box_click r m.pos
-                  return true
-                if (press and true)
-                  self.shell.focus = Focus.Editors
-                return false
-              _ -> ()
-          _ -> ()
-      if not _mf461
-        if (cur.is_some)
-          mut t = (cur.unwrap)
-          _mf461 = true
-          mut _sc464 = press
-          if not _sc464
-            _ms463 = m.kind
-            _sc464 = ((_ms463 == MouseKind.ScrollUp) or (_ms463 == MouseKind.ScrollDown))
-          if (_sc464 and true)
+      match cur
+        Some(Tab.Pane(id)) ->
+          mut is_chat = self.windows.any (fn (w) = (w.win.id == id) and (w.special == (Some "chat")))
+          mut divider = if (is_chat) == true then (self.chat_layout r).divider else 0
+          if is_chat and (m.pos.y >= divider)
+            if press and (m.pos.y == divider)
+              self.chat_picker_click r m.pos
+              return true
+            if (press and true)
+              self.chat_box_click r m.pos
+            return true
+          if (press and true)
+            self.shell.focus = Focus.Editors
+          return false
+        Some(mut t) ->
+          mut cond_2 = press
+          if not cond_2
+            cond_2 = m.kind is MouseKind.ScrollUp | MouseKind.ScrollDown
+          if (cond_2 and true)
             if (press and true)
               self.shell.focus = Focus.View t
             self.view_mouse t m (Dock.content r)
           return true
-      if not _mf461
-        if (cur.is_none)
-          _mf461 = true
-          return true
+        None -> return true
     if press and (l.editors.contains m.pos)
       self.shell.focus = Focus.Editors
     false
@@ -2751,52 +2192,50 @@ impl Workbench
       Tab.Terminal -> None
 
   def view_list inout self t:Tab -> Option[ListView]
-    _mv465 = do
-      match t
-        Tab.Explorer -> self.shell.explorer.list
-        Tab.Outline -> self.shell.outline.list
-        Tab.Search -> self.shell.search.list
-        Tab.Scm -> self.shell.scm.list
-        Tab.Problems -> self.shell.problems
-        Tab.Debug -> self.shell.debug_view
-        Tab.Extensions -> self.shell.extensions.list
-        Tab.Testing -> self.testing.list
-        Tab.Timeline -> self.shell.timeline.list
-        Tab.OpenEditors -> self.shell.open_editors
-        Tab.Pane(_) -> return None
-        Tab.Output -> return None
-        Tab.DebugConsole -> return None
-        Tab.Terminal -> return None
-    Some _mv465
+    match_val = match t
+      Tab.Explorer -> self.shell.explorer.list
+      Tab.Outline -> self.shell.outline.list
+      Tab.Search -> self.shell.search.list
+      Tab.Scm -> self.shell.scm.list
+      Tab.Problems -> self.shell.problems
+      Tab.Debug -> self.shell.debug_view
+      Tab.Extensions -> self.shell.extensions.list
+      Tab.Testing -> self.testing.list
+      Tab.Timeline -> self.shell.timeline.list
+      Tab.OpenEditors -> self.shell.open_editors
+      Tab.Pane(_) -> return None
+      Tab.Output -> return None
+      Tab.DebugConsole -> return None
+      Tab.Terminal -> return None
+    Some match_val
 
   def view_mouse inout self t:Tab m:MouseEvent content:Rect -> ()
     if (t == Tab.Search) and ((m.pos.y - content.y) < SEARCH_LIST_TOP)
-      _ms466 = m.kind
-      mut _mm468 = false
-      if not _mm468
-        match _ms466
-          MouseKind.Down(_vp469) ->
-            if (_vp469 == Button.Left)
-              _mm468 = true
+      scrutinee = m.kind
+      mut matched = false
+      if not matched
+        match scrutinee
+          MouseKind.Down(inner) ->
+            if (inner == Button.Left)
+              matched = true
           _ -> ()
-      if _mm468
-        if let Some(_ifb470) = (search_buttons content).find (fn (b:(Rect, String, String)) = b.0.contains m.pos)
-          mut b = _ifb470
+      if matched
+        if let Some(mut b) = (search_buttons content).find (fn (b:(Rect, String, String)) = b.0.contains m.pos)
           self.search_button b.1
         elif (m.pos.y - content.y) < 4
           self.shell.search.in_field = true
           self.shell.search.field = trunc_u8 (m.pos.y - content.y)
       return ()
     if (t == Tab.Debug) and (m.pos.y == content.y)
-      _ms471 = m.kind
-      mut _mm473 = false
-      if not _mm473
-        match _ms471
-          MouseKind.Down(_vp474) ->
-            if (_vp474 == Button.Left)
-              _mm473 = true
+      scrutinee_2 = m.kind
+      mut matched_2 = false
+      if not matched_2
+        match scrutinee_2
+          MouseKind.Down(inner_2) ->
+            if (inner_2 == Button.Left)
+              matched_2 = true
           _ -> ()
-      if _mm473
+      if matched_2
         self.debug_bar_click m.pos
       return ()
     if (t == Tab.Problems) and (m.pos.y == content.y)
@@ -2809,33 +2248,33 @@ impl Workbench
       self.testing_mouse m content
       return ()
     if (t == Tab.Scm) and (m.pos.y == content.y)
-      _ms475 = m.kind
-      mut _mm477 = false
-      match _ms475
-        MouseKind.Down(_) -> _mm477 = true
+      scrutinee_3 = m.kind
+      mut matched_3 = false
+      match scrutinee_3
+        MouseKind.Down(_) -> matched_3 = true
         _ -> ()
-      if _mm477
+      if matched_3
         self.shell.scm.in_field = true
       return ()
     if (t == Tab.Scm) and (((m.pos.y - content.y) >= 1) and ((m.pos.y - content.y) < scm.SCM_LIST_TOP))
-      _ms478 = m.kind
-      mut _mm480 = false
-      if not _mm480
-        match _ms478
-          MouseKind.Down(_vp481) ->
-            if (_vp481 == Button.Left)
-              _mm480 = true
+      scrutinee_4 = m.kind
+      mut matched_4 = false
+      if not matched_4
+        match scrutinee_4
+          MouseKind.Down(inner_3) ->
+            if (inner_3 == Button.Left)
+              matched_4 = true
           _ -> ()
-      if _mm480
+      if matched_4
         self.shell.scm.in_field = false
         self.scm_click m.pos content
       return ()
-    _ms482 = m.kind
-    mut _mm484 = false
-    match _ms482
-      MouseKind.Down(_) -> _mm484 = true
+    scrutinee_5 = m.kind
+    mut matched_5 = false
+    match scrutinee_5
+      MouseKind.Down(_) -> matched_5 = true
       _ -> ()
-    if _mm484
+    if matched_5
       match t
         Tab.Search ->
           self.shell.search.in_field = false
@@ -2845,180 +2284,171 @@ impl Workbench
           self.shell.pfilter.in_field = false
         _ ->
           ()
-    mut _sc489 = (t == Tab.Scm)
-    if _sc489
-      _ms485 = m.kind
-      mut _mm487 = false
-      if not _mm487
-        match _ms485
-          MouseKind.Down(_vp488) ->
-            if (_vp488 == Button.Right)
-              _mm487 = true
+    mut cond = (t == Tab.Scm)
+    if cond
+      scrutinee_6 = m.kind
+      mut matched_6 = false
+      if not matched_6
+        match scrutinee_6
+          MouseKind.Down(inner_4) ->
+            if (inner_4 == Button.Right)
+              matched_6 = true
           _ -> ()
-      _sc489 = _mm487
-    if (_sc489 and true)
+      cond = matched_6
+    if (cond and true)
       mut l = self.shell.scm.list
-      _mx490 = m.pos.y - l.area.y
-      _mx491 = 0
-      mut row = l.scroll + (trunc_i64 (if (_mx490 > _mx491) == true then _mx490 else _mx491))
+      max_val = m.pos.y - l.area.y
+      max_val_2 = 0
+      mut row = l.scroll + (trunc_i64 (if (max_val > max_val_2) == true then max_val else max_val_2))
       if (l.area.contains m.pos) and (self.shell.scm.entry row).is_some
         self.shell.scm.list.select row
         self.scm_menu_open "file" m.pos
       return ()
-    _le492 = self.with_view_list t (fn (inout list:ListView) -> ListOut = list.mouse m)
-    if _le492.is_none
+    let Some(mut out) = self.with_view_list t (fn (inout list:ListView) -> ListOut = list.mouse m) else
       return ()
-    mut out = (_le492.unwrap)
-    mut _sc495 = (t == Tab.Explorer)
-    if _sc495
-      mut _mm494 = false
+    mut cond_2 = (t == Tab.Explorer)
+    if cond_2
+      mut matched_7 = false
       match out
-        ListOut.Selected(_) -> _mm494 = true
+        ListOut.Selected(_) -> matched_7 = true
         _ -> ()
-      if not _mm494
+      if not matched_7
         match out
           ListOut.Activated(_) ->
-            _mm494 = true
+            matched_7 = true
           _ -> ()
-      _sc495 = _mm494
-    if (_sc495 and true)
+      cond_2 = matched_7
+    if (cond_2 and true)
       self.shell.explorer.user_selected
-    _m496 = (t, out)
-    mut _mf497 = false
-    if not _mf497
-      if (_m496.0 == Tab.Explorer)
-        match _m496.1
+    scrutinee_7 = (t, out)
+    mut matched_8 = false
+    if not matched_8
+      if (scrutinee_7.0 == Tab.Explorer)
+        match scrutinee_7.1
           ListOut.Activated(i) ->
             if (self.shell.explorer.is_up i)
-              _mf497 = true
+              matched_8 = true
               self.ex_command "up" i
           _ -> ()
-    if not _mf497
-      if (_m496.0 == Tab.Explorer)
-        match _m496.1
+    if not matched_8
+      if (scrutinee_7.0 == Tab.Explorer)
+        match scrutinee_7.1
           ListOut.Activated(i) ->
-            _mf497 = true
-            if let Some(_ifb498) = self.shell.explorer.activate i
-              mut p = _ifb498
+            matched_8 = true
+            if let Some(mut p) = self.shell.explorer.activate i
               self.goto_file p None 0
               self.keep_preview
           _ -> ()
-    if not _mf497
-      if (_m496.0 == Tab.Explorer)
-        match _m496.1
+    if not matched_8
+      if (scrutinee_7.0 == Tab.Explorer)
+        match scrutinee_7.1
           ListOut.Selected(i) ->
-            _ms499 = m.kind
-            mut _mm501 = false
-            if not _mm501
-              match _ms499
-                MouseKind.Down(_vp502) ->
-                  if (_vp502 == Button.Left)
-                    _mm501 = true
+            scrutinee_8 = m.kind
+            mut matched_9 = false
+            if not matched_9
+              match scrutinee_8
+                MouseKind.Down(inner_5) ->
+                  if (inner_5 == Button.Left)
+                    matched_9 = true
                 _ -> ()
-            if _mm501
-              _mf497 = true
-              if let Some(_ifb503) = self.shell.explorer.file_at i
-                mut p = _ifb503
+            if matched_9
+              matched_8 = true
+              if let Some(mut p) = self.shell.explorer.file_at i
                 self.preview_file p
           _ -> ()
-    if not _mf497
-      if (_m496.0 == Tab.Extensions)
-        match _m496.1
+    if not matched_8
+      if (scrutinee_7.0 == Tab.Extensions)
+        match scrutinee_7.1
           ListOut.Selected(i) ->
-            _mf497 = true
-            if let Some(_ifb504) = self.shell.extensions.describe i
-              mut d = _ifb504
+            matched_8 = true
+            if let Some(mut d) = self.shell.extensions.describe i
               self.say d
           _ -> ()
-        match _m496.1
+        match scrutinee_7.1
           ListOut.Activated(i) ->
-            _mf497 = true
-            if let Some(_ifb505) = self.shell.extensions.describe i
-              mut d = _ifb505
+            matched_8 = true
+            if let Some(mut d) = self.shell.extensions.describe i
               self.say d
           _ -> ()
-    if not _mf497
-      if (_m496.0 == Tab.Debug)
-        match _m496.1
+    if not matched_8
+      if (scrutinee_7.0 == Tab.Debug)
+        match scrutinee_7.1
           ListOut.Selected(i) ->
-            _ms506 = m.kind
-            mut _mm508 = false
-            if not _mm508
-              match _ms506
-                MouseKind.Down(_vp509) ->
-                  if (_vp509 == Button.Left)
-                    _mm508 = true
+            scrutinee_9 = m.kind
+            mut matched_10 = false
+            if not matched_10
+              match scrutinee_9
+                MouseKind.Down(inner_6) ->
+                  if (inner_6 == Button.Left)
+                    matched_10 = true
                 _ -> ()
-            if _mm508
-              _mf497 = true
+            if matched_10
+              matched_8 = true
               self.debug_row_activate i
           _ -> ()
-        match _m496.1
+        match scrutinee_7.1
           ListOut.Activated(i) ->
-            _ms510 = m.kind
-            mut _mm512 = false
-            if not _mm512
-              match _ms510
-                MouseKind.Down(_vp513) ->
-                  if (_vp513 == Button.Left)
-                    _mm512 = true
+            scrutinee_10 = m.kind
+            mut matched_11 = false
+            if not matched_11
+              match scrutinee_10
+                MouseKind.Down(inner_7) ->
+                  if (inner_7 == Button.Left)
+                    matched_11 = true
                 _ -> ()
-            if _mm512
-              _mf497 = true
+            if matched_11
+              matched_8 = true
               self.debug_row_activate i
           _ -> ()
-    if not _mf497
-      if (_m496.0 == Tab.Outline)
-        match _m496.1
+    if not matched_8
+      if (scrutinee_7.0 == Tab.Outline)
+        match scrutinee_7.1
           ListOut.Selected(i) ->
-            _mf497 = true
+            matched_8 = true
             self.outline_goto i false
           _ -> ()
-    if not _mf497
-      if (_m496.0 == Tab.Outline)
-        match _m496.1
+    if not matched_8
+      if (scrutinee_7.0 == Tab.Outline)
+        match scrutinee_7.1
           ListOut.Activated(i) ->
-            _mf497 = true
+            matched_8 = true
             self.outline_goto i true
           _ -> ()
-    if not _mf497
-      if (_m496.0 == Tab.Search)
-        match _m496.1
+    if not matched_8
+      if (scrutinee_7.0 == Tab.Search)
+        match scrutinee_7.1
           ListOut.Activated(i) ->
-            _mf497 = true
-            _ifl514 = self.shell.search.hits.get i
-            if ((_ifl514.is_some) and ((_ifl514.unwrap).is_some))
-              mut p = (((_ifl514.unwrap).unwrap)).0
-              mut line = (((_ifl514.unwrap).unwrap)).1
+            matched_8 = true
+            if let Some(Some((mut p, mut line))) = self.shell.search.hits.get i
               self.goto_file p (Some line) 0
           _ -> ()
-    if not _mf497
-      if (_m496.0 == Tab.Scm)
-        match _m496.1
+    if not matched_8
+      if (scrutinee_7.0 == Tab.Scm)
+        match scrutinee_7.1
           ListOut.Activated(i) ->
-            _mf497 = true
+            matched_8 = true
             mut root = self.scm_root
-            _ifl515 = self.shell.scm.entries.get i
-            if ((_ifl515.is_some) and ((_ifl515.unwrap).is_some))
-              mut p = (((_ifl515.unwrap).unwrap)).1
+            target = self.shell.scm.entries.get i
+            if ((target.is_some) and ((target.unwrap).is_some))
+              mut p = (((target.unwrap).unwrap)).1
               self.goto_file (root.join p) None 0
           _ -> ()
-    if not _mf497
-      if (_m496.0 == Tab.Problems)
-        match _m496.1
+    if not matched_8
+      if (scrutinee_7.0 == Tab.Problems)
+        match scrutinee_7.1
           ListOut.Activated(i) ->
-            _mf497 = true
+            matched_8 = true
             if out == (ListOut.Activated i)
               self.problem_goto i
           _ -> ()
-        match _m496.1
+        match scrutinee_7.1
           ListOut.Selected(i) ->
-            _mf497 = true
+            matched_8 = true
             if out == (ListOut.Activated i)
               self.problem_goto i
           _ -> ()
-    if not _mf497
-      _mf497 = true
+    if not matched_8
+      matched_8 = true
       ()
 
   ## The palette, over everything but menus and dialogs.
@@ -3043,16 +2473,13 @@ impl Workbench
     mut l = self.layout
     mut s = theme.scheme
     mut grouped = self.group_count > 1
-    for _for516 in self.tab_rows l
-      mut g = _for516.0
-      mut tr = _for516.1
+    for (mut g, mut tr) in self.tab_rows l
       mut in_use = (not grouped) or (g == self.groups.active)
       mut gfront = self.group_front g
-      _call517 = gfront.and_then fn (id)
+      mut fw = gfront.and_then fn (id)
         self.windows.find (fn (w) = w.win.id == id)
-      mut fw = _call517
       mut editors_focused = ((self.shell.focus == Focus.Editors) and self.dialog.is_none) and in_use
-      _ifv518 = do
+      mut line_style = do
         if fw.is_some_and (fn (w) = w.ed.help_look)
           Style.new s.help.fg s.help.bg
         elif theme.style.title_bar
@@ -3064,16 +2491,14 @@ impl Workbench
           s.frame_active
         else
           s.frame
-      mut line_style = _ifv518
-      _ifv519 = do
+      mut h = do
         if theme.style.title_bar
           " "
         elif (in_use and true)
           theme.style.active_frame.h
         else
           theme.style.inactive_frame.h
-      mut h = _ifv519
-      mut right = (self.groups.rects.find (fn (_cp0) = (_cp0.0 == g) and grouped)).map_or l.editors.right (fn (_cp0) = _cp0.1.right)
+      mut right = (self.groups.rects.find (fn (pair) = (pair.0 == g) and grouped)).map_or l.editors.right (fn (pair) = pair.1.right)
       if theme.style.title_bar
         mut bar = Rect.new (tr.x - 1) tr.y ((right - 5) - (tr.x - 1)) 1
         c.fill bar " " line_style
@@ -3087,32 +2512,39 @@ impl Workbench
       mut active = if (theme.style.title_reverse) == true then s.frame_icons else s.menu
       mut mine = self.group_windows g
       mut row_tabs: Array[(u32, Rect, Rect)] = self.shell.editor_tab_rects.filter (fn (t) = mine.contains t.0)
-      _ss520 = row_tabs.length
-      _ss521 = 1
-      mut gaps: Array[(i32, i32)] = (row_tabs.take (if (_ss520 > _ss521) == true then (_ss520 - _ss521) else 0)).map (fn (t:(u32, Rect, Rect)) = (t.1.right, t.1.y))
-      for _for522 in row_tabs
-        mut id = _for522.0
-        mut r = _for522.1
-        mut x = _for522.2
-        _le523 = self.windows.find (fn (w) = w.win.id == id)
-        if _le523.is_none
+      lhs_val = row_tabs.length
+      lhs_val_2 = 1
+      mut gaps: Array[(i32, i32)] = (row_tabs.take (if (lhs_val > lhs_val_2) == true then (lhs_val - lhs_val_2) else 0)).map (fn (t:(u32, Rect, Rect)) = (t.1.right, t.1.y))
+      for (mut id, mut r, mut x) in row_tabs
+        let Some(mut w) = self.windows.find (fn (w) = w.win.id == id) else
           continue
-        mut w = (_le523.unwrap)
         mut on = (Some id) == gfront
         mut stl = if (on) == true then active else line_style
-        _ifv530 = do
+        mut stl = do
           if self.shell.preview_tab == (Some id)
-            mut _su527 = stl
-            _base528 = stl.attrs
-            mut _su529 = _base528
-            _su529.italic = true
-            _su527.attrs = _su529
-            _su527
+            mut updated = stl
+            base_val = stl.attrs
+            mut updated_2 = base_val
+            updated_2.italic = true
+            updated.attrs = updated_2
+            updated
           else
             stl
-        mut stl = _ifv530
-        tc.r_print r.x r.y (editor_tab_name w icons) stl
-        _ifv531 = do
+        mut tab_label = editor_tab_name w icons
+        tc.r_print r.x r.y tab_label stl
+        mut vis_x = if r.x > tr.x then r.x else tr.x
+        mut vis_r = if r.right < tr.right then r.right else tr.right
+        if (vis_r > vis_x) and ((r.x < tr.x) or (r.right > tr.right) or ((trunc_i32 (str_width tab_label)) > r.w))
+          mut tab_tip = w.name
+          if let Some(_tp) = w.ed.doc.path
+            _sp_t = _tp
+            _pfx_t = self.shell.explorer.root
+            _opt_t = (if (_sp_t.starts_with _pfx_t) == true then Some _sp_t[_pfx_t.length:] else None).map (fn (_rr) = "${_rr.display}")
+            tab_tip = _opt_t ?? "${_tp.display}"
+          if w.ed.doc.dirty
+            tab_tip = "$tab_tip • unsaved"
+          turbine_ui.cut.note (Rect.new vis_x r.y (vis_r - vis_x) 1) tab_tip
+        mut close = do
           if self.pinned.contains id
             if (icons and true)
               "\u{f435}"
@@ -3120,109 +2552,116 @@ impl Workbench
               "¤"
           else
             "×"
-        mut close = _ifv531
         tc.r_print x.x x.y close stl
         tc.r_print (x.x + 1) x.y " " stl
-      for _for532 in gaps
-        mut gx = _for532.0
-        mut gy = _for532.1
+      for (mut gx, mut gy) in gaps
         tc.r_print gx gy "│" line_style
-      for _for533 in self.shell.tab_more.filter (fn (t) = t.2 == g)
-        mut mr = _for533.0
-        mut n = _for533.1
+      for (mut mr, mut n) in self.shell.tab_more.filter (fn (t) = t.2 == g)
         tc.r_print mr.x mr.y "▼ $n" active
-    if let Some(_ifb534) = l.breadcrumbs
-      mut br = _ifb534
+    if let Some(mut br) = l.breadcrumbs
       mut row = s.crumbs
       c.fill br " " row
       mut bc = c.sub br
       mut n = self.shell.crumbs.length
-      mut _su535 = row
-      _su535.fg = s.crumbs_last.fg
-      _su535.bg = s.crumbs_sep.fg
-      mut file_seg = _su535
+      mut updated_3 = row
+      updated_3.fg = s.crumbs_last.fg
+      updated_3.bg = s.crumbs_sep.fg
+      mut file_seg = updated_3
       mut (solid, thin) = if (theme.style.icons) == true then ("\u{e0b0}", "\u{e0b1}") else ("►", "›")
-      for _for536 in self.shell.crumbs.enumerate
-        mut k = _for536.0
-        mut r = (_for536.1).0
-        mut t = (_for536.1).1
-        mut c = (_for536.1).2
-        _ca537 = do
+      mut active_crumb_path = (self.editor_index.and_then (fn (ei) = self.windows[ei].ed.doc.path)).map (fn (p) = "${p.display}")
+      for entry in self.shell.crumbs.enumerate
+        mut k = entry.0
+        mut r = (entry.1).0
+        mut t = (entry.1).1
+        mut c = (entry.1).2
+        mut st = do
           mut c: Crumb = c
           if (c == Crumb.File) == true then file_seg else row
-        mut st = _ca537
-        _ifv540 = do
+        mut text_st = do
           if ((k + 1) == n) and (not (c == Crumb.File))
-            mut _su539 = st
-            _su539.fg = s.crumbs_last.fg
-            _su539
+            mut updated_4 = st
+            updated_4.fg = s.crumbs_last.fg
+            updated_4
           else
             st
-        mut text_st = _ifv540
         bc.r_print (r.x - 1) r.y " " st
         bc.r_print r.x r.y t text_st
         bc.r_print r.right r.y " " st
-        _call542 = (self.shell.crumbs.get (k + 1)).map fn (_cp0)
-          mut c = _cp0.2
-          _ca541 = do
+        mut cvx0 = if r.x > br.x then r.x else br.x
+        mut cvx1 = if r.right < br.right then r.right else br.right
+        if (cvx1 > cvx0) and ((r.x < br.x) or (r.right > br.right))
+          mut ctip = t
+          match c
+            Crumb.Folder(fp) ->
+              ctip = "${fp.display}"
+            Crumb.File ->
+              if let Some(_ap) = active_crumb_path
+                ctip = _ap
+            Crumb.Symbol(_) ->
+              ctip = t
+          turbine_ui.cut.note (Rect.new cvx0 r.y (cvx1 - cvx0) 1) ctip
+        mut next = (self.shell.crumbs.get (k + 1)).map fn (pair)
+          mut c = pair.2
+          do
             mut c: Crumb = c
             if (c == Crumb.File) == true then file_seg else row
-          _ca541
-        mut next = _call542
-        mut _mf543 = false
-        if not _mf543
+        mut matched = false
+        if not matched
           if (next.is_some)
             mut ns = (next.unwrap)
             if (ns.bg == st.bg)
-              _mf543 = true
-              mut _su544 = st
-              _su544.fg = s.crumbs_sep.fg
-              bc.r_print (r.right + 1) r.y thin _su544
-        if not _mf543
+              matched = true
+              mut updated_5 = st
+              updated_5.fg = s.crumbs_sep.fg
+              bc.r_print (r.right + 1) r.y thin updated_5
+        if not matched
           if (next.is_some)
             mut ns = (next.unwrap)
-            _mf543 = true
-            mut _su545 = st
-            _su545.fg = st.bg
-            _su545.bg = ns.bg
-            bc.r_print (r.right + 1) r.y solid _su545
-        if not _mf543
+            matched = true
+            mut updated_6 = st
+            updated_6.fg = st.bg
+            updated_6.bg = ns.bg
+            bc.r_print (r.right + 1) r.y solid updated_6
+        if not matched
           if (next.is_none)
             if (st.bg != row.bg)
-              _mf543 = true
-              mut _su546 = st
-              _su546.fg = st.bg
-              _su546.bg = row.bg
-              bc.r_print (r.right + 1) r.y solid _su546
-        if not _mf543
+              matched = true
+              mut updated_7 = st
+              updated_7.fg = st.bg
+              updated_7.bg = row.bg
+              bc.r_print (r.right + 1) r.y solid updated_7
+        if not matched
           if (next.is_none)
-            _mf543 = true
+            matched = true
             0
-      _call547 = self.shell.crumbs.first.is_some_and fn (_cp0)
-        mut r = _cp0.0
+      mut full_crumb_tip = active_crumb_path ?? ((self.shell.crumbs.map (fn (pair) = pair.1)).join " › ")
+      call_res = self.shell.crumbs.first.is_some_and fn (pair)
+        mut r = pair.0
         r.x < (br.x + 1)
-      if (_call547 and true)
+      if (call_res and true)
         bc.r_print br.x br.y "…" row
-      _call548 = self.shell.crumbs.last.is_some_and fn (_cp0)
-        mut r = _cp0.0
+        if not full_crumb_tip.is_empty
+          turbine_ui.cut.note (Rect.new br.x br.y 1 1) full_crumb_tip
+      call_res_2 = self.shell.crumbs.last.is_some_and fn (pair)
+        mut r = pair.0
         r.right > br.right
-      if (_call548 and true)
+      if (call_res_2 and true)
         bc.r_print (br.right - 1) br.y "…" row
+        if not full_crumb_tip.is_empty
+          turbine_ui.cut.note (Rect.new (br.right - 1) br.y 1 1) full_crumb_tip
     mut focused_side = self.focused_side
     mut modal = self.dialog.is_some or self.menubar.is_open
     for side in [Side.Left, Side.Bottom, Side.Right]
-      _le549 = l.part side
-      if _le549.is_none
+      let Some(mut r) = l.part side else
         continue
-      mut r = (_le549.unwrap)
       mut focused = focused_side == (Some side)
       mut titles: Array[(Tab, String)] = (self.shell.dock.part side).tabs.map (fn (t) = (t, self.tab_title t))
-      _tmp550 = fn (t:Tab)
+      helper = fn (t:Tab)
         for ti in 0..titles.length
           if titles[ti].0 == t
             return titles[ti].1
         ""
-      mut title = _tmp550
+      mut title = helper
       self.shell.dock.draw_frame c theme side r focused title
       mut chat_id: Option[u32] = None
       for wi in 0..self.windows.length
@@ -3232,338 +2671,251 @@ impl Workbench
       if chat_id.is_some_and (fn (id) = (self.shell.dock.part side).current == (Some (Tab.Pane id)))
         self.draw_chat_border c r theme focused
       if side == Side.Bottom
-        _ifv555 = do
+        mut fs = do
           if focused and (not theme.style.title_bar)
-            _base553 = s.panel_frame
-            mut _su554 = _base553
-            _su554.fg = s.frame_active.fg
-            _su554
+            base_val_2 = s.panel_frame
+            mut updated_8 = base_val_2
+            updated_8.fg = s.frame_active.fg
+            updated_8
           else
             s.panel_frame
-        mut fs = _ifv555
-        for _for556 in self.panel_buttons
-          mut br = _for556.0
-          mut label = _for556.3
+        for entry_2 in self.panel_buttons
+          mut br = entry_2.0
+          mut label = entry_2.3
           mut is_hov = self.hover_pos.is_some_and (fn (hp) = br.contains hp)
           c.r_print br.x br.y label (if is_hov then s.menu_selected else fs)
       mut inner = Dock.content r
-      _m557 = (self.shell.dock.part side).current
-      mut _mf558 = false
-      if not _mf558
-        match _m557
-          Some(_vp559) ->
-            match _vp559
-              Tab.Pane(id) ->
-                _mf558 = true
-                mut front = ((self.windows.last.is_some_and (fn (w) = w.win.id == id)) and (self.shell.focus == Focus.Editors)) and (not modal)
-                mut chat_focus = (self.shell.focus == Focus.Chat) and (not modal)
-                _le560 = self.windows.find (fn (w) = w.win.id == id)
-                if _le560.is_none
-                  continue
-                mut w = (_le560.unwrap)
-                mut wi = w.win.inner
-                mut wr = w.win.rect
-                if let Some(_ifb561) = w.term
-                  mut t = _ifb561
-                  t.draw c wi theme front
-                  _ifl562 = t.terminal.and_then (fn (t) = t.scrollbar)
-                  if (_ifl562.is_some)
-                    mut total = ((_ifl562.unwrap)).0
-                    mut offset = ((_ifl562.unwrap)).1
-                    mut len = ((_ifl562.unwrap)).2
-                    if total > len
-                      mut max = total - len
-                      turbine_ui.frame.draw_vscroll c (wr.right - 1) (r.y + 1) (r.h - 2) (if (offset < max) == true then offset else max) len total s.scrollbar theme.style.scroll
-                else
-                  w.ed.draw c wi theme front (front and (w.special != (Some "chat")))
-                  if (front and true)
-                    w.ed.draw_scrollbars c w.win.rect theme
-                if w.special == (Some "chat")
-                  mut y = (self.chat_layout r).divider
-                  mut fc = if (focused) == true then theme.style.active_frame else theme.style.inactive_frame
-                  mut fs = if (focused) == true then s.frame_active else s.frame
-                  c.r_print r.x y (if (fc.v == "║") == true then "╟" else "├") fs
-                  c.hline (r.x + 1) y (r.w - 2) "─" fs
-                  c.r_print (r.right - 1) y (if (fc.v == "║") == true then "╢" else "┤") fs
-                  self.draw_chat_pickers c r theme focused
-                  self.draw_chat_box c r theme chat_focus
-                for mid in self.term_members id
-                  mut front = ((self.windows.last.is_some_and (fn (w) = w.win.id == mid)) and (self.shell.focus == Focus.Editors)) and (not modal)
-                  _le563 = self.windows.find (fn (w) = w.win.id == mid)
-                  if _le563.is_none
-                    continue
-                  mut w = (_le563.unwrap)
-                  mut (wi, wr) = (w.win.inner, w.win.rect)
-                  _le564 = w.term
-                  if _le564.is_none
-                    continue
-                  mut t = (_le564.unwrap)
-                  mut fs = if (front) == true then s.frame_active else s.frame
-                  mut v = if (front) == true then theme.style.active_frame.v else theme.style.inactive_frame.v
-                  _mx565 = wr.h - 2
-                  _mx566 = 0
-                  c.vline wr.x (wr.y + 1) (if (_mx565 > _mx566) == true then _mx565 else _mx566) v fs
-                  t.draw c wi theme front
-                  _ifl567 = t.terminal.and_then (fn (t) = t.scrollbar)
-                  if (_ifl567.is_some)
-                    mut total = ((_ifl567.unwrap)).0
-                    mut offset = ((_ifl567.unwrap)).1
-                    mut len = ((_ifl567.unwrap)).2
-                    if total > len
-                      _mn568 = total - len
-                      turbine_ui.frame.draw_vscroll c (wr.right - 1) (wr.y + 1) (wr.h - 2) (if (offset < _mn568) == true then offset else _mn568) len total s.scrollbar theme.style.scroll
-              _ -> ()
-          _ -> ()
-      if not _mf558
-        if ((_m557.is_some) and ((_m557.unwrap) == Tab.Search))
-          _mf558 = true
-          _ca569 = do
+      match (self.shell.dock.part side).current
+        Some(Tab.Pane(id)) ->
+          mut front = ((self.windows.last.is_some_and (fn (w) = w.win.id == id)) and (self.shell.focus == Focus.Editors)) and (not modal)
+          mut chat_focus = (self.shell.focus == Focus.Chat) and (not modal)
+          let Some(mut w) = self.windows.find (fn (w) = w.win.id == id) else
+            continue
+          mut wi = w.win.inner
+          mut wr = w.win.rect
+          if let Some(mut t) = w.term
+            t.draw c wi theme front
+            if let Some((mut total, mut offset, mut len)) = t.terminal.and_then (fn (t) = t.scrollbar)
+              if total > len
+                mut max = total - len
+                turbine_ui.frame.draw_vscroll c (wr.right - 1) (r.y + 1) (r.h - 2) (if (offset < max) == true then offset else max) len total s.scrollbar theme.style.scroll
+          else
+            w.ed.draw c wi theme front (front and (w.special != (Some "chat")))
+            if (front and true)
+              w.ed.draw_scrollbars c w.win.rect theme
+          if w.special == (Some "chat")
+            mut y = (self.chat_layout r).divider
+            mut fc = if (focused) == true then theme.style.active_frame else theme.style.inactive_frame
+            mut fs = if (focused) == true then s.frame_active else s.frame
+            c.r_print r.x y (if (fc.v == "║") == true then "╟" else "├") fs
+            c.hline (r.x + 1) y (r.w - 2) "─" fs
+            c.r_print (r.right - 1) y (if (fc.v == "║") == true then "╢" else "┤") fs
+            self.draw_chat_pickers c r theme focused
+            self.draw_chat_box c r theme chat_focus
+          for mid in self.term_members id
+            mut front = ((self.windows.last.is_some_and (fn (w) = w.win.id == mid)) and (self.shell.focus == Focus.Editors)) and (not modal)
+            let Some(mut w) = self.windows.find (fn (w) = w.win.id == mid) else
+              continue
+            mut (wi, wr) = (w.win.inner, w.win.rect)
+            let Some(mut t) = w.term else
+              continue
+            mut fs = if (front) == true then s.frame_active else s.frame
+            mut v = if (front) == true then theme.style.active_frame.v else theme.style.inactive_frame.v
+            max_val = wr.h - 2
+            max_val_2 = 0
+            c.vline wr.x (wr.y + 1) (if (max_val > max_val_2) == true then max_val else max_val_2) v fs
+            t.draw c wi theme front
+            if let Some((mut total, mut offset, mut len)) = t.terminal.and_then (fn (t) = t.scrollbar)
+              if total > len
+                min_val = total - len
+                turbine_ui.frame.draw_vscroll c (wr.right - 1) (wr.y + 1) (wr.h - 2) (if (offset < min_val) == true then offset else min_val) len total s.scrollbar theme.style.scroll
+        Some(Tab.Search) ->
+          mut f = do
             mut t: Tab = Tab.Search
             (focused and (not modal)) and (self.shell.focus == (Focus.View t))
-          mut f = _ca569
           mut buttons = search_buttons inner
           mut sr = self.shell.search
-          _mx570 = inner.w - SEARCH_BUTTONS_W
-          _mx571 = 4
-          mut fw = if (_mx570 > _mx571) == true then _mx570 else _mx571
+          max_val_3 = inner.w - SEARCH_BUTTONS_W
+          max_val_4 = 4
+          mut fw = if (max_val_3 > max_val_4) == true then max_val_3 else max_val_4
           mut fields = [(sr.query, "Search (Enter)"), (sr.replace, "Replace (Enter: all)"), (sr.include, "files to include"), (sr.exclude, "files to exclude")]
-          for _for572 in fields.enumerate
-            mut k = _for572.0
-            mut field = (_for572.1).0
-            mut hint = (_for572.1).1
+          for entry_3 in fields.enumerate
+            mut k = entry_3.0
+            mut field = (entry_3.1).0
+            mut hint = (entry_3.1).1
             field.draw c (Rect.new inner.x (inner.y + (trunc_i32 k)) fw 1) theme ((f and sr.in_field) and ((trunc_i64 sr.field) == k)) hint
-          for _for573 in buttons
-            mut r = _for573.0
-            mut id = _for573.1
-            mut label = _for573.2
-            _mv574 = do
-              match id
-                "search.case" -> sr.case
-                "search.word" -> sr.word
-                "search.regex" -> sr.regex
-                _ -> false
-            mut on = _mv574
+          for (mut r, mut id, mut label) in buttons
+            mut on = match id
+              "search.case" -> sr.case
+              "search.word" -> sr.word
+              "search.regex" -> sr.regex
+              _ -> false
             mut st = if (on) == true then s.menu_selected else (Style.new s.panel_frame.fg s.panel.bg)
             (c.sub inner).r_print r.x r.y label st
           mut status = if (sr.busy) == true then "Searching…" else sr.status
           (c.sub inner).r_print (inner.x + 1) (inner.y + 4) status (Style.new s.panel_frame.fg s.panel.bg)
           mut top = SEARCH_LIST_TOP
-          _mx575 = inner.h - top
-          _mx576 = 0
-          sr.list.draw c (Rect.new inner.x (inner.y + top) inner.w (if (_mx575 > _mx576) == true then _mx575 else _mx576)) theme (f and (not sr.in_field))
-      if not _mf558
-        if ((_m557.is_some) and ((_m557.unwrap) == Tab.Debug))
-          _mf558 = true
-          _ca577 = do
+          max_val_5 = inner.h - top
+          max_val_6 = 0
+          sr.list.draw c (Rect.new inner.x (inner.y + top) inner.w (if (max_val_5 > max_val_6) == true then max_val_5 else max_val_6)) theme (f and (not sr.in_field))
+        Some(Tab.Debug) ->
+          mut f = do
             mut t: Tab = Tab.Debug
             (focused and (not modal)) and (self.shell.focus == (Focus.View t))
-          mut f = _ca577
           self.draw_debug_bar c (Rect.new inner.x inner.y inner.w 1) theme
-          _mx578 = inner.h - 1
-          _mx579 = 0
-          self.shell.debug_view.draw c (Rect.new inner.x (inner.y + 1) inner.w (if (_mx578 > _mx579) == true then _mx578 else _mx579)) theme f
-      if not _mf558
-        if ((_m557.is_some) and ((_m557.unwrap) == Tab.Problems))
-          _mf558 = true
-          _ca580 = do
+          max_val_7 = inner.h - 1
+          max_val_8 = 0
+          self.shell.debug_view.draw c (Rect.new inner.x (inner.y + 1) inner.w (if (max_val_7 > max_val_8) == true then max_val_7 else max_val_8)) theme f
+        Some(Tab.Problems) ->
+          mut f = do
             mut t: Tab = Tab.Problems
             (focused and (not modal)) and (self.shell.focus == (Focus.View t))
-          mut f = _ca580
           self.draw_problems_filter c (Rect.new inner.x inner.y inner.w 1) theme f
           mut in_field = self.shell.pfilter.in_field
-          _mx581 = inner.h - 1
-          _mx582 = 0
-          self.shell.problems.draw c (Rect.new inner.x (inner.y + 1) inner.w (if (_mx581 > _mx582) == true then _mx581 else _mx582)) theme (f and (not in_field))
-      if not _mf558
-        if ((_m557.is_some) and ((_m557.unwrap) == Tab.Testing))
-          _mf558 = true
-          _ca583 = do
+          max_val_9 = inner.h - 1
+          max_val_10 = 0
+          self.shell.problems.draw c (Rect.new inner.x (inner.y + 1) inner.w (if (max_val_9 > max_val_10) == true then max_val_9 else max_val_10)) theme (f and (not in_field))
+        Some(Tab.Testing) ->
+          mut f = do
             mut t: Tab = Tab.Testing
             (focused and (not modal)) and (self.shell.focus == (Focus.View t))
-          mut f = _ca583
           self.draw_testing c inner theme f
-      if not _mf558
-        if ((_m557.is_some) and ((_m557.unwrap) == Tab.Scm))
-          _mf558 = true
-          _ca584 = do
+        Some(Tab.Scm) ->
+          mut f = do
             mut t: Tab = Tab.Scm
             (focused and (not modal)) and (self.shell.focus == (Focus.View t))
-          mut f = _ca584
           mut sc = self.shell.scm
           sc.message.draw c (Rect.new inner.x inner.y inner.w 1) theme (f and sc.in_field) "Message (Enter commits)"
           mut top = scm.SCM_LIST_TOP
-          _mx585 = inner.h - top
-          _mx586 = 0
-          mut list_r = Rect.new inner.x (inner.y + top) inner.w (if (_mx585 > _mx586) == true then _mx585 else _mx586)
+          max_val_11 = inner.h - top
+          max_val_12 = 0
+          mut list_r = Rect.new inner.x (inner.y + top) inner.w (if (max_val_11 > max_val_12) == true then max_val_11 else max_val_12)
           sc.list.draw c list_r theme (f and (not sc.in_field))
           self.draw_scm_buttons c inner theme
-      if not _mf558
-        if (_m557.is_some)
-          mut t = (_m557.unwrap)
-          _mf558 = true
-          _ca587 = do
+        Some(mut t) ->
+          mut f = do
             mut t: Tab = t
             (focused and (not modal)) and (self.shell.focus == (Focus.View t))
-          mut f = _ca587
-          mut area = (self.shell.dock.sections_in side r).map_or inner (fn (_cp0) = _cp0.0)
-          if let Some(_ifb588) = self.view_list t
-            mut list = _ifb588
+          mut area = (self.shell.dock.sections_in side r).map_or inner (fn (pair) = pair.0)
+          if let Some(mut list) = self.view_list t
             list.draw c area theme f
           self.draw_sections c theme side r focused
-      if not _mf558
-        if (_m557.is_none)
-          _mf558 = true
-          ()
-
+        None -> ()
   ## The parts, tabs and views as automation nodes.
   pub def shell_nodes self root_in:Node -> Node
     mut root = root_in
     mut l = self.layout
-    if let Some(_ifb589) = self.shell.palette
-      mut p = _ifb589
+    if let Some(mut p) = self.shell.palette
       mut r = self.palette_rect
       mut pn = (Node.new "palette" "dialog" p.title r).focused true
       pn = pn.child (((Node.new "palette.input" "input" p.title (Rect.new (r.x + 1) (r.y + 1) (r.w - 2) 1)).focused true).value p.input.text)
       pn = pn.child (p.list.node "palette.list" "Results" false)
       root = root.child pn
-    if let Some(_ifb590) = l.breadcrumbs
-      mut br = _ifb590
+    if let Some(mut br) = l.breadcrumbs
       mut n = Node.new "breadcrumbs" "toolbar" "Breadcrumbs" br
-      for _for591 in self.shell.crumbs.enumerate
-        mut k = _for591.0
-        mut r = (_for591.1).0
-        mut t = (_for591.1).1
-        n = n.child (Node.new "breadcrumbs.$k" "button" t r)
+      mut active_crumb_path = (self.editor_index.and_then (fn (ei) = self.windows[ei].ed.doc.path)).map (fn (p) = "${p.display}")
+      for entry_2 in self.shell.crumbs.enumerate
+        mut k = entry_2.0
+        mut r = (entry_2.1).0
+        mut t = (entry_2.1).1
+        mut cr = (entry_2.1).2
+        mut vx0 = if r.x > br.x then r.x else br.x
+        mut vx1 = if r.right < br.right then r.right else br.right
+        mut vr = if vx1 > vx0 then (Rect.new vx0 r.y (vx1 - vx0) r.h) else r
+        mut ctip = t
+        match cr
+          Crumb.Folder(fp) ->
+            ctip = "${fp.display}"
+          Crumb.File ->
+            if let Some(_ap) = active_crumb_path
+              ctip = _ap
+          Crumb.Symbol(_) ->
+            ctip = t
+        n = n.child ((Node.new "breadcrumbs.$k" "button" t vr).tip ctip)
       root = root.child n
     if l.editor_tabs.is_some
-      mut tabs = Node.new "editor_tabs" "tablist" "Open Editors" l.editor_tabs.unwrap
-      for _for592 in self.shell.editor_tab_rects
-        mut id = _for592.0
-        mut r = _for592.1
-        mut x = _for592.2
+      mut tabs_bar = l.editor_tabs.unwrap
+      mut tabs = Node.new "editor_tabs" "tablist" "Open Editors" tabs_bar
+      for (mut id, mut r, mut x) in self.shell.editor_tab_rects
         mut w = self.windows.find (fn (w) = w.win.id == id)
         mut name = (w.map (fn (w) = w.name)) ?? ""
+        mut dirty = w.is_some_and (fn (w) = w.ed.doc.dirty)
         mut tab = (Node.new "editor_tab.$id" "tab" name r).focused ((self.editor_index.map (fn (i) = self.windows[i].win.id)) == (Some id))
-        if let Some(_ifb593) = w.and_then (fn (w) = w.ed.doc.path)
-          mut p = _ifb593
-          _sp594 = p
-          _pfx595 = self.shell.explorer.root
-          _opt596 = (if (_sp594.starts_with _pfx595) == true then Some _sp594[_pfx595.length:] else None).map (fn (r) = "${r.display}")
-          mut shown = _opt596 ?? "${p.display}"
-          mut dirty = w.is_some_and (fn (w) = w.ed.doc.dirty)
+        if let Some(mut p) = w.and_then (fn (w) = w.ed.doc.path)
+          text_2 = p
+          prefix_str = self.shell.explorer.root
+          mut shown = ((if (text_2.starts_with prefix_str) == true then Some text_2[prefix_str.length:] else None).map (fn (r) = "${r.display}")) ?? "${p.display}"
           tab = tab.tip (if (dirty) == true then "$shown • unsaved" else shown)
+        elif not name.is_empty
+          tab = tab.tip (if (dirty) == true then "$name • unsaved" else name)
         tabs = tabs.child tab
         tabs = tabs.child (Node.new "editor_tab.$id.close" "button" "Close $name" x)
       root = root.child tabs
-    for _for597 in [(Side.Left, "Primary Side Bar"), (Side.Bottom, "Panel"), (Side.Right, "Secondary Side Bar")]
-      mut side = _for597.0
-      mut name = _for597.1
-      _le598 = l.part side
-      if _le598.is_none
+    for (mut side, mut name) in [(Side.Left, "Primary Side Bar"), (Side.Bottom, "Panel"), (Side.Right, "Secondary Side Bar")]
+      let Some(mut r) = l.part side else
         continue
-      mut r = (_le598.unwrap)
       mut key = "$side".to_lower
       mut pn = (Node.new "part.$key" "pane" name r).focused (self.focused_side == (Some side))
       mut titles: Array[(Tab, String)] = (self.shell.dock.part side).tabs.map (fn (t) = (t, self.tab_title t))
-      _tmp599 = fn (t:Tab)
-        ((titles.find (fn (_cp0) = _cp0.0 == t)).map (fn (_cp0) = _cp0.1)) ?? ""
-      mut title = _tmp599
-      for _for600 in self.shell.dock.tab_rects side r title
-        mut t = _for600.0
-        mut tr = _for600.1
-        _ca601 = do
+      helper = fn (t:Tab)
+        ((titles.find (fn (pair) = pair.0 == t)).map (fn (pair) = pair.1)) ?? ""
+      mut title = helper
+      for (mut t, mut tr) in self.shell.dock.tab_rects side r title
+        arg_val = do
           mut t: Tab = t
-          ((titles.find (fn (_cp0) = _cp0.0 == t)).map (fn (_cp0) = _cp0.1)) ?? ""
-        pn = pn.child ((Node.new "tab.${t.key}" "tab" _ca601 tr).focused ((self.shell.dock.part side).current == (Some t)))
+          ((titles.find (fn (pair) = pair.0 == t)).map (fn (pair) = pair.1)) ?? ""
+        pn = pn.child ((Node.new "tab.${t.key}" "tab" arg_val tr).focused ((self.shell.dock.part side).current == (Some t)))
       if side == Side.Bottom
-        for _for602 in self.panel_buttons
-          mut br = _for602.0
-          mut action = _for602.1
-          mut name = _for602.2
+        for (mut br, mut action, mut name) in self.panel_buttons
           pn = pn.child (Node.new "panel.$action" "button" name br)
       mut inner = Dock.content r
-      _m603 = (self.shell.dock.part side).current
-      mut _mf604 = false
-      if not _mf604
-        match _m603
-          Some(_vp605) ->
-            match _vp605
-              Tab.Pane(id) ->
-                _mf604 = true
-                if self.windows.any (fn (w) = (w.win.id == id) and (w.special == (Some "chat")))
-                  mut cl = self.chat_layout r
-                  for _for606 in self.chat_border_buttons r
-                    mut b = _for606.0
-                    mut what = _for606.1
-                    _mv610 = do
-                      _ms607 = what
-                      mut _mf608 = false
-                      mut _mres609: Option[String] = None
-                      if not _mf608
-                        if (_ms607 == "chat.new")
-                          _mf608 = true
-                          _mres609 = Some ("New Chat")
-                      if not _mf608
-                        if (_ms607 == "chat.thinking")
-                          if (self.chat_show_thinking)
-                            _mf608 = true
-                            _mres609 = Some ("Hide Thinking and Steps")
-                      if not _mf608
-                        if (_ms607 == "chat.thinking")
-                          _mf608 = true
-                          _mres609 = Some ("Show Thinking and Steps")
-                      if not _mf608
-                        _mf608 = true
-                        _mres609 = Some ("Delete This Chat")
-                      _mres609.unwrap
-                    mut name = _mv610
-                    pn = pn.child ((Node.new what "button" name b).tip name)
-                  pn = pn.child (((Node.new "chat.input" "input" "Ask AI" cl.field).focused (self.shell.focus == Focus.Chat)).value self.shell.chat_box.text)
-                  mut clip = self.shell.chat_box.clip_rect
-                  if clip.w > 0
-                    pn = pn.child (Node.new "chat.attach" "button" "Attach files, folders or context (@)" clip)
-                  mut root = self.shell.explorer.root
-                  for _for611 in self.shell.chat_box.chip_rects.enumerate
-                    mut i = _for611.0
-                    mut cr = (_for611.1).0
-                    mut x = (_for611.1).1
-                    if let Some(_ifb612) = self.shell.chat_box.attached.get i
-                      mut a = _ifb612
-                      mut name = a.label root
-                      pn = pn.child (Node.new "chat.attached.$i" "label" name cr)
-                      pn = pn.child (Node.new "chat.attached.$i.remove" "button" "Remove $name" x)
-              _ -> ()
-          _ -> ()
-      if not _mf604
-        if ((_m603.is_some) and (((_m603.unwrap) == Tab.Search) or ((_m603.unwrap) == Tab.Scm)))
-          mut t = (_m603.unwrap)
-          _mf604 = true
+      match (self.shell.dock.part side).current
+        Some(Tab.Pane(id)) ->
+          if self.windows.any (fn (w) = (w.win.id == id) and (w.special == (Some "chat")))
+            mut cl = self.chat_layout r
+            for (mut b, mut what) in self.chat_border_buttons r
+              mut name = match what
+                "chat.new" -> "New Chat"
+                "chat.thinking" if self.chat_show_thinking -> "Hide Thinking and Steps"
+                "chat.thinking" -> "Show Thinking and Steps"
+                _ -> "Delete This Chat"
+              pn = pn.child ((Node.new what "button" name b).tip name)
+            pn = pn.child (((Node.new "chat.input" "input" "Ask AI" cl.field).focused (self.shell.focus == Focus.Chat)).value self.shell.chat_box.text)
+            mut clip = self.shell.chat_box.clip_rect
+            if clip.w > 0
+              pn = pn.child (Node.new "chat.attach" "button" "Attach files, folders or context (@)" clip)
+            mut root = self.shell.explorer.root
+            for entry_3 in self.shell.chat_box.chip_rects.enumerate
+              mut i = entry_3.0
+              mut cr = (entry_3.1).0
+              mut x = (entry_3.1).1
+              if let Some(mut a) = self.shell.chat_box.attached.get i
+                mut name = a.label root
+                pn = pn.child (Node.new "chat.attached.$i" "label" name cr)
+                pn = pn.child (Node.new "chat.attached.$i.remove" "button" "Remove $name" x)
+        Some(mut t) if (t == Tab.Search) or (t == Tab.Scm) ->
           mut focus = self.shell.focus == (Focus.View t)
           if t == Tab.Search
             mut sr = self.shell.search
-            _mx613 = inner.w - SEARCH_BUTTONS_W
-            _mx614 = 4
-            mut fw = if (_mx613 > _mx614) == true then _mx613 else _mx614
+            max_val = inner.w - SEARCH_BUTTONS_W
+            max_val_2 = 4
+            mut fw = if (max_val > max_val_2) == true then max_val else max_val_2
             mut fields = [("search.query", "Search", sr.query.text), ("search.replace", "Replace", sr.replace.text), ("search.include", "Files to include", sr.include.text), ("search.exclude", "Files to exclude", sr.exclude.text)]
-            for _for615 in fields.enumerate
-              mut k = _for615.0
-              mut id = (_for615.1).0
-              mut label = (_for615.1).1
-              mut text = (_for615.1).2
+            for entry_4 in fields.enumerate
+              mut k = entry_4.0
+              mut id = (entry_4.1).0
+              mut label = (entry_4.1).1
+              mut text = (entry_4.1).2
               pn = pn.child (((Node.new id "input" label (Rect.new inner.x (inner.y + (trunc_i32 k)) fw 1)).focused ((focus and sr.in_field) and ((trunc_i64 sr.field) == k))).value text)
-            for _for616 in search_buttons inner
-              mut r = _for616.0
-              mut id = _for616.1
-              _mv617 = do
-                match id
-                  "search.case" -> ("Match Case", Some sr.case)
-                  "search.word" -> ("Match Whole Word", Some sr.word)
-                  "search.regex" -> ("Use Regular Expression", Some sr.regex)
-                  _ -> ("Replace All", None)
-              mut (name, on) = _mv617
+            for (mut r, mut id) in search_buttons inner
+              match_val = match id
+                "search.case" -> ("Match Case", Some sr.case)
+                "search.word" -> ("Match Whole Word", Some sr.word)
+                "search.regex" -> ("Use Regular Expression", Some sr.regex)
+                _ -> ("Replace All", None)
+              mut (name, on) = match_val
               mut n = Node.new id "button" name r
-              if let Some(_ifb618) = on
-                mut on = _ifb618
+              if let Some(mut on) = on
                 n = n.value (if (on) == true then "on" else "off")
               pn = pn.child n
           else
@@ -3573,89 +2925,67 @@ impl Workbench
           pn = pn.child (list.node "view.${t.key}" t.name (focus and (not in_field)))
           if t == Tab.Scm
             pn = self.scm_nodes inner pn
-      if not _mf604
-        if (_m603.is_some)
-          mut t = (_m603.unwrap)
-          _mf604 = true
-          _mv619 = do
-            match t
-              Tab.Explorer -> self.shell.explorer.list
-              Tab.Outline -> self.shell.outline.list
-              Tab.Problems -> self.shell.problems
-              Tab.Extensions -> self.shell.extensions.list
-              Tab.Testing -> self.testing.list
-              _ -> self.shell.debug_view
-          mut list = _mv619
+        Some(mut t) ->
+          mut list = match t
+            Tab.Explorer -> self.shell.explorer.list
+            Tab.Outline -> self.shell.outline.list
+            Tab.Problems -> self.shell.problems
+            Tab.Extensions -> self.shell.extensions.list
+            Tab.Testing -> self.testing.list
+            _ -> self.shell.debug_view
           mut ln = list.node "view.${t.key}" t.name (self.shell.focus == (Focus.View t))
           if t == Tab.Testing
-            _ss620 = ln.rect.y
-            _ss621 = 1
-            for _for622 in self.testing_buttons (Rect.new ln.rect.x (if (_ss620 > _ss621) == true then (_ss620 - _ss621) else 0) ln.rect.w 1)
-              mut r = _for622.0
-              mut cmd = _for622.1
-              mut label = _for622.2
-              _mv623 = do
-                match cmd
-                  "testing.run_all" -> "Run all the tests"
-                  "testing.run_failed" -> "Run the tests that failed again"
-                  "testing.refresh" -> "Look for tests again"
-                  _ -> "Stop the tests"
-              pn = pn.child ((Node.new cmd "button" (_ben_trim_start_chars label ["▶", "■", " "]) r).tip _mv623)
+            lhs_val = ln.rect.y
+            lhs_val_2 = 1
+            for (mut r, mut cmd, mut label) in self.testing_buttons (Rect.new ln.rect.x (if (lhs_val > lhs_val_2) == true then (lhs_val - lhs_val_2) else 0) ln.rect.w 1)
+              match_val_2 = match cmd
+                "testing.run_all" -> "Run all the tests"
+                "testing.run_failed" -> "Run the tests that failed again"
+                "testing.refresh" -> "Look for tests again"
+                _ -> "Stop the tests"
+              pn = pn.child ((Node.new cmd "button" (_ben_trim_start_chars label ["▶", "■", " "]) r).tip match_val_2)
           if t == Tab.Outline
-            for _it in ln.children
-              mut it = _it
-              _call625 = (it.id.rsplit ".").next.and_then fn (k)
-                _prs624 = k.parse[i64]
-                (if (_prs624.is_some) == true then Ok (_prs624.unwrap) else Err "parse error").ok
-              _ifl626 = _call625
-              if (_ifl626.is_some)
-                mut i = (_ifl626.unwrap)
+            for _ci in 0..ln.children.length
+              mut it = ln.children[_ci]
+              call_res = (it.id.rsplit ".").next.and_then fn (k)
+                parsed = k.parse[i64]
+                (if (parsed.is_some) == true then Ok (parsed.unwrap) else Err "parse error").ok
+              if let Some(mut i) = call_res
                 it.tip = self.outline_tip i
+                ln.children[_ci] = it
           if t == Tab.Explorer
-            for _it in ln.children
-              mut it = _it
-              _call628 = (it.id.rsplit ".").next.and_then fn (k)
-                _prs627 = k.parse[i64]
-                (if (_prs627.is_some) == true then Ok (_prs627.unwrap) else Err "parse error").ok
-              _ifl629 = _call628
-              if (_ifl629.is_some)
-                mut i = (_ifl629.unwrap)
+            for _ci in 0..ln.children.length
+              mut it = ln.children[_ci]
+              call_res_2 = (it.id.rsplit ".").next.and_then fn (k)
+                parsed_2 = k.parse[i64]
+                (if (parsed_2.is_some) == true then Ok (parsed_2.unwrap) else Err "parse error").ok
+              if let Some(mut i) = call_res_2
                 it.tip = self.shell.explorer.describe i
+                ln.children[_ci] = it
           pn = pn.child ln
-      if not _mf604
-        if (_m603.is_none)
-          _mf604 = true
-          ()
-      _ifl630 = self.shell.dock.sections_in side r
-      if (_ifl630.is_some)
-        mut secs = ((_ifl630.unwrap)).1
-        for _for631 in secs
-          mut st = _for631.0
-          mut hdr = _for631.1
-          mut body = _for631.2
+        None -> ()
+      if let Some(entry) = self.shell.dock.sections_in side r
+        mut secs = entry.1
+        for (mut st, mut hdr, mut body) in secs
           pn = pn.child ((Node.new "section.${st.key}" "button" st.name hdr).tip "${st.name}: click to fold or open, drag to resize")
-          _le632 = body
-          if _le632.is_none
+          let Some(mut b) = body else
             continue
-          mut b = (_le632.unwrap)
-          _mv633 = do
-            match st
-              Tab.Timeline -> self.shell.timeline.list
-              Tab.OpenEditors -> self.shell.open_editors
-              _ -> self.shell.outline.list
-          mut list = _mv633
+          mut list = match st
+            Tab.Timeline -> self.shell.timeline.list
+            Tab.OpenEditors -> self.shell.open_editors
+            _ -> self.shell.outline.list
           mut ln = list.node "view.${st.key}" st.name (self.shell.focus == (Focus.View st))
           ln.rect = b
           if st == Tab.Outline
-            for _it in ln.children
-              mut it = _it
-              _call635 = (it.id.rsplit ".").next.and_then fn (k)
-                _prs634 = k.parse[i64]
-                (if (_prs634.is_some) == true then Ok (_prs634.unwrap) else Err "parse error").ok
-              _ifl636 = _call635
-              if (_ifl636.is_some)
-                mut i = (_ifl636.unwrap)
+            for _ci in 0..ln.children.length
+              mut it = ln.children[_ci]
+              target = (it.id.rsplit ".").next.and_then fn (k)
+                parsed_3 = k.parse[i64]
+                (if (parsed_3.is_some) == true then Ok (parsed_3.unwrap) else Err "parse error").ok
+              if (target.is_some)
+                mut i = (target.unwrap)
                 it.tip = self.outline_tip i
+                ln.children[_ci] = it
           pn = pn.child ln
       root = root.child pn
     root
@@ -3664,39 +2994,38 @@ impl Workbench
 ## A box character's arms (up, right, down, left) and weight (1 single,
 ## 2 double); None for anything else.
 def arms c:String -> Option[(Array[bool], u8)]
-  _mv637 = do
-    match c
-      "─" -> ([false, true, false, true], 1)
-      "│" -> ([true, false, true, false], 1)
-      "┌" -> ([false, true, true, false], 1)
-      "┐" -> ([false, false, true, true], 1)
-      "└" -> ([true, true, false, false], 1)
-      "┘" -> ([true, false, false, true], 1)
-      "├" -> ([true, true, true, false], 1)
-      "┤" -> ([true, false, true, true], 1)
-      "┬" -> ([false, true, true, true], 1)
-      "┴" -> ([true, true, false, true], 1)
-      "┼" -> ([true, true, true, true], 1)
-      "═" -> ([false, true, false, true], 2)
-      "║" -> ([true, false, true, false], 2)
-      "╔" -> ([false, true, true, false], 2)
-      "╗" -> ([false, false, true, true], 2)
-      "╚" -> ([true, true, false, false], 2)
-      "╝" -> ([true, false, false, true], 2)
-      "╠" -> ([true, true, true, false], 2)
-      "╣" -> ([true, false, true, true], 2)
-      "╦" -> ([false, true, true, true], 2)
-      "╩" -> ([true, true, false, true], 2)
-      "╬" -> ([true, true, true, true], 2)
-      _ -> return None
-  Some _mv637
+  match_val = match c
+    "─" -> ([false, true, false, true], 1)
+    "│" -> ([true, false, true, false], 1)
+    "┌" -> ([false, true, true, false], 1)
+    "┐" -> ([false, false, true, true], 1)
+    "└" -> ([true, true, false, false], 1)
+    "┘" -> ([true, false, false, true], 1)
+    "├" -> ([true, true, true, false], 1)
+    "┤" -> ([true, false, true, true], 1)
+    "┬" -> ([false, true, true, true], 1)
+    "┴" -> ([true, true, false, true], 1)
+    "┼" -> ([true, true, true, true], 1)
+    "═" -> ([false, true, false, true], 2)
+    "║" -> ([true, false, true, false], 2)
+    "╔" -> ([false, true, true, false], 2)
+    "╗" -> ([false, false, true, true], 2)
+    "╚" -> ([true, true, false, false], 2)
+    "╝" -> ([true, false, false, true], 2)
+    "╠" -> ([true, true, true, false], 2)
+    "╣" -> ([true, false, true, true], 2)
+    "╦" -> ([false, true, true, true], 2)
+    "╩" -> ([true, true, false, true], 2)
+    "╬" -> ([true, true, true, true], 2)
+    _ -> return None
+  Some match_val
 
 def box_char a:Array[bool] w:u8 -> Option[String]
   mut single = ["─", "│", "┌", "┐", "└", "┘", "├", "┤", "┬", "┴", "┼"]
   mut double = ["═", "║", "╔", "╗", "╚", "╝", "╠", "╣", "╦", "╩", "╬"]
   mut set = if (w == 2) == true then double else single
   set.find fn (c)
-    (arms c).is_some_and (fn (_cp0) = _cp0.0 == a)
+    (arms c).is_some_and (fn (pair) = pair.0 == a)
 
 ## Where frames meet along the side bars' and panel's edges, their lines
 ## join (┐ beside ─ becomes ┬; │ beside ─ becomes ├), so a part and the
@@ -3712,47 +3041,30 @@ pub def join_borders inout surf:turbine_ui.Surface parts:Array[Rect] -> ()
     for y in r.y..r.bottom
       cells.push (r.x, y)
       cells.push (r.right - 1, y)
-    for _for639 in cells
-      mut x = _for639.0
-      mut y = _for639.1
-      _ca640 = do
+    for (mut x, mut y) in cells
+      arg_val = do
         mut surf: turbine_ui.Surface = surf
         mut x: i32 = x
         mut y: i32 = y
         (surf.get x y).and_then (fn (c) = arms c.text)
-      _le641 = _ca640
-      if _le641.is_none
+      let Some((mut a, mut w)) = arg_val else
         continue
-      mut a = ((_le641.unwrap)).0
-      mut w = ((_le641.unwrap)).1
       mut before = a
       mut near = [(0, -1, 2, 0), (1, 0, 3, 1), (0, 1, 0, 2), (-1, 0, 1, 3)]
-      for _for642 in near
-        mut dx = _for642.0
-        mut dy = _for642.1
-        mut back = _for642.2
-        mut mine = _for642.3
-        _ca643 = do
+      for (mut dx, mut dy, mut back, mut mine) in near
+        arg_val_2 = do
           mut surf: turbine_ui.Surface = surf
           mut x: i32 = x + dx
           mut y: i32 = y + dy
           (surf.get x y).and_then (fn (c) = arms c.text)
-        _ifl644 = _ca643
-        if (_ifl644.is_some)
-          mut n = ((_ifl644.unwrap)).0
-          mut nw = ((_ifl644.unwrap)).1
+        if let Some((mut n, mut nw)) = arg_val_2
           if (nw == w) and n[back]
             a[mine] = true
       if a != before
-        if let Some(_ifb645) = box_char a w
-          mut c = _ifb645
+        if let Some(mut c) = box_char a w
           changes.push (x, y, c)
-  for _for646 in changes
-    mut x = _for646.0
-    mut y = _for646.1
-    mut c = _for646.2
-    if let Some(_ifb647) = surf.get_mut x y
-      mut cell = _ifb647
+  for (mut x, mut y, mut c) in changes
+    if let Some(mut cell) = surf.get_mut x y
       cell.text = c
 
 ## Commands the palette offers that no menu does: (label, keys, command).
@@ -3778,35 +3090,13 @@ def scope_prefix name:String -> i64
   mut cut = 0
   mut b = name.bytes
   for i in 0..b.length
-    _m648 = b[i]
-    mut _mf649 = false
-    if not _mf649
-      if (_m648 == 40)
-        _mf649 = true
-        depth += 1
-    if not _mf649
-      if (_m648 == 60)
-        _mf649 = true
-        depth += 1
-    if not _mf649
-      if (_m648 == 41)
-        _mf649 = true
-        depth -= 1
-    if not _mf649
-      if (_m648 == 62)
-        _mf649 = true
-        depth -= 1
-    if not _mf649
-      if (_m648 == 58)
-        if ((depth == 0) and ((b.get (i + 1)) == (Some 58)))
-          _mf649 = true
-          cut = i + 2
-    if not _mf649
-      _mf649 = true
-      ()
-  _mn650 = name.length
-  _tv651 = if (cut < _mn650) == true then cut else _mn650
-  _tv651
+    match b[i]
+      40 | 60 -> depth += 1
+      41 | 62 -> depth -= 1
+      58 if depth == 0 and (b.get (i + 1)) == (Some 58) -> cut = i + 2
+      _ -> ()
+  min_val = name.length
+  if (cut < min_val) == true then cut else min_val
 
 ## Colours for "name<sep>value", as VS Code's variables: the name's scope
 ## dim and the name bright, the value by kind (numbers, strings, true/false).
@@ -3826,44 +3116,42 @@ pub def named_value name:String sep:String value:String -> Array[(u32, u32, u8)]
       i += 1
       while (i < b.length) and (b[i] != c)
         i += if (b[i] == 92) == true then 2 else 1
-      _mn652 = i + 1
-      _mn653 = b.length
-      i = if (_mn652 < _mn653) == true then _mn652 else _mn653
+      min_val = i + 1
+      min_val_2 = b.length
+      i = if (min_val < min_val_2) == true then min_val else min_val_2
       out.push (trunc_u32 (at + start), trunc_u32 (at + i), syn_kind "string")
       continue
     if (((c >= 48) and (c <= 57)) or ((c >= 65) and (c <= 90)) or ((c >= 97) and (c <= 122))) or (c == 95)
-      mut _sc655 = (start == 0)
-      if not _sc655
-        _asc654 = b[start - 1]
-        _sc655 = (not ((((_asc654 >= 48) and (_asc654 <= 57)) or ((_asc654 >= 65) and (_asc654 <= 90)) or ((_asc654 >= 97) and (_asc654 <= 122))) or (b[start - 1] == 95)))
-      mut prev_ok = _sc655
+      mut cond = (start == 0)
+      if not cond
+        ch = b[start - 1]
+        cond = (not ((((ch >= 48) and (ch <= 57)) or ((ch >= 65) and (ch <= 90)) or ((ch >= 97) and (ch <= 122))) or (b[start - 1] == 95)))
+      mut prev_ok = cond
       while true
-        mut _sc657 = (i < b.length)
-        if _sc657
-          _asc656 = b[i]
-          _sc657 = (((((_asc656 >= 48) and (_asc656 <= 57)) or ((_asc656 >= 65) and (_asc656 <= 90)) or ((_asc656 >= 97) and (_asc656 <= 122))) or (b[i] == 95)) or (b[i] == 46))
-        if not (_sc657)
+        mut cond_2 = (i < b.length)
+        if cond_2
+          ch_2 = b[i]
+          cond_2 = (((((ch_2 >= 48) and (ch_2 <= 57)) or ((ch_2 >= 65) and (ch_2 <= 90)) or ((ch_2 >= 97) and (ch_2 <= 122))) or (b[i] == 95)) or (b[i] == 46))
+        if not (cond_2)
           break
         i += 1
       mut word = value[start:i]
-      mut _sc660 = ((start > 0) and (b[start - 1] == 45))
-      if _sc660
-        mut _sc659 = (start == 1)
-        if not _sc659
-          _asc658 = b[start - 2]
-          _sc659 = (not (((_asc658 >= 48) and (_asc658 <= 57)) or ((_asc658 >= 65) and (_asc658 <= 90)) or ((_asc658 >= 97) and (_asc658 <= 122))))
-        _sc660 = _sc659
-      mut neg = _sc660
-      _ifv661 = do
+      mut cond_3 = ((start > 0) and (b[start - 1] == 45))
+      if cond_3
+        mut cond_4 = (start == 1)
+        if not cond_4
+          ch_3 = b[start - 2]
+          cond_4 = (not (((ch_3 >= 48) and (ch_3 <= 57)) or ((ch_3 >= 65) and (ch_3 <= 90)) or ((ch_3 >= 97) and (ch_3 <= 122))))
+        cond_3 = cond_4
+      mut neg = cond_3
+      mut kind = do
         if ((c >= 48) and (c <= 57)) and prev_ok
           Some "number"
         elif (word == "true") or (word == "false") or (word == "nullptr") or (word == "NULL") or (word == "nil") or (word == "None") or (word == "null")
           Some "constant"
         else
           None
-      mut kind = _ifv661
-      if let Some(_ifb662) = kind
-        mut k = _ifb662
+      if let Some(mut k) = kind
         mut s0 = if (neg) == true then (start - 1) else start
         out.push (trunc_u32 (at + s0), trunc_u32 (at + i), syn_kind k)
       continue

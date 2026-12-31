@@ -80,11 +80,10 @@ def test_over_ssh_localhost -> ()
   (h.copy (d.join "a") (d.join "c")).unwrap
   assert (d.join "c/b").is_dir
   assert_eq (h.canonicalize (d.join "a/../c")).unwrap (Path (fs.canonicalize (d.join "c").str).unwrap)
-  _call110 = (((((((h.command "sh").arg "-c").arg "pwd; echo \"\$K\"; cat").current_dir d).env "K" "it's").build.stdin 1).stdout 1).spawn.and_then fn (c_in)
+  mut out = (((((((h.command "sh").arg "-c").arg "pwd; echo \"\$K\"; cat").current_dir d).env "K" "it's").build.stdin 1).stdout 1).spawn.and_then fn (c_in)
     mut c = c_in
     _ = (c.stdin.take.unwrap.write_all "piped")?
     c.wait_with_output
-  mut out = _call110
   mut out = out.unwrap
   assert_eq out.stdout "${(fs.canonicalize d.str).unwrap}\nit's\npiped"
   (h.remove_dir_all d).unwrap
@@ -95,10 +94,8 @@ test "over_ssh_localhost"
 
 @test
 def test_over_ssh_windows -> ()
-  _le111 = env.get "TURBINE_TEST_WINDOWS_HOST"
-  if _le111.is_none
+  let Some(mut host) = env.get "TURBINE_TEST_WINDOWS_HOST" else
     return ()
-  mut host = (_le111.unwrap)
   mut h = (Host.connect host).unwrap
   assert h.is_windows
   mut home = h.home
@@ -112,11 +109,11 @@ def test_over_ssh_windows -> ()
   mut names: Array[String] = (h.read_dir (d.join "a b")).unwrap.map (fn (e) = e.name)
   assert_eq names ["c", "f.txt"]
   (h.write (d.join "args.ps1") [102, 111, 114, 101, 97, 99, 104, 32, 40, 36, 97, 32, 105, 110, 32, 36, 97, 114, 103, 115, 41, 32, 123, 32, 91, 67, 111, 110, 115, 111, 108, 101, 93, 58, 58, 79, 117, 116, 46, 87, 114, 105, 116, 101, 76, 105, 110, 101, 40, 39, 91, 39, 32, 43, 32, 36, 97, 32, 43, 32, 39, 93, 39, 41, 32, 125, 10, 91, 67, 111, 110, 115, 111, 108, 101, 93, 58, 58, 79, 117, 116, 46, 87, 114, 105, 116, 101, 76, 105, 110, 101, 40, 40, 71, 101, 116, 45, 76, 111, 99, 97, 116, 105, 111, 110, 41, 46, 80, 97, 116, 104, 41, 10, 91, 67, 111, 110, 115, 111, 108, 101, 93, 58, 58, 79, 117, 116, 46, 87, 114, 105, 116, 101, 76, 105, 110, 101, 40, 36, 101, 110, 118, 58, 75, 41, 10, 91, 67, 111, 110, 115, 111, 108, 101, 93, 58, 58, 79, 117, 116, 46, 87, 114, 105, 116, 101, 76, 105, 110, 101, 40, 91, 67, 111, 110, 115, 111, 108, 101, 93, 58, 58, 73, 110, 46, 82, 101, 97, 100, 84, 111, 69, 110, 100, 40, 41, 41, 10, 101, 120, 105, 116, 32, 55, 10]).unwrap
-  _call112 = ((((((((((h.command "powershell.exe").args ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]).arg (d.join "args.ps1").str).args ["a b", "it's", "", "x\\"]).arg (d.join "a b").str).current_dir (d.join "a b")).env "K" "v w").build.stdin 1).stdout 1).stderr 1).spawn.and_then fn (c_in)
+  call_res = ((((((((((h.command "powershell.exe").args ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]).arg (d.join "args.ps1").str).args ["a b", "it's", "", "x\\"]).arg (d.join "a b").str).current_dir (d.join "a b")).env "K" "v w").build.stdin 1).stdout 1).stderr 1).spawn.and_then fn (c_in)
     mut c = c_in
     _ = (c.stdin.take.unwrap.write_all "piped in")?
     c.wait_with_output
-  mut out = _call112.unwrap
+  mut out = call_res.unwrap
   mut text = out.stdout.replace "\r\n" "\n"
   mut dir = win.win_path_of (d.join "a b")
   assert_eq text.trim_end "[a b]\n[it's]\n[]\n[x\\]\n[$dir]\n$dir\nv w\npiped in"

@@ -80,13 +80,12 @@ impl Driver
     ((not self.queue.is_empty) or self.glide.is_some) or self.waiting.is_some
 
   pub def cancel inout self -> ()
-    _call2 = (self.queue.drain 0..9223372036854775807).filter fn (s)
-      mut _mm1 = false
+    mut replies: Array[Step] = (self.queue.drain 0..9223372036854775807).filter fn (s)
+      mut matched = false
       match s
-        Step.Reply -> _mm1 = true
+        Step.Reply -> matched = true
         _ -> ()
-      _mm1
-    mut replies: Array[Step] = _call2
+      matched
     self.queue.extend replies
     self.glide = None
     self.paused = false
@@ -105,34 +104,31 @@ impl Driver
     if self.waiting.is_some
       return (out, Some (now + 16))
     while true
-      if let Some(_ifb3) = self.glide
-        mut g = _ifb3
+      if let Some(mut g) = self.glide
         mut t = if (g.dur.is_zero) == true then 1.0 else ((((trunc_i64 (now - g.start)) as f64) / 1000.0) / (((trunc_i64 g.dur) as f64) / 1000.0))
-        _mn4 = 1.0
-        mut t = if (t < _mn4) == true then t else _mn4
-        _ifv13 = do
+        min_val = 1.0
+        mut t = if (t < min_val) == true then t else min_val
+        branch_val = do
           if (g.r_from.y == 0) and (g.to.y > 0)
-            _cl5 = (t - 0.15) / 0.85
-            _mn6 = t / 0.3
-            _mn7 = 1.0
-            _tv8 = (if (_cl5 < 0.0) == true then 0.0 else (if (_cl5 > 1.0) == true then 1.0 else _cl5), if (_mn6 < _mn7) == true then _mn6 else _mn7)
-            _tv8
+            clamped_in = (t - 0.15) / 0.85
+            min_val_2 = t / 0.3
+            min_val_3 = 1.0
+            (if (clamped_in < 0.0) == true then 0.0 else (if (clamped_in > 1.0) == true then 1.0 else clamped_in), if (min_val_2 < min_val_3) == true then min_val_2 else min_val_3)
           elif (g.to.y == 0) and (g.r_from.y > 0)
-            _mn9 = t / 0.7
-            _mn10 = 1.0
-            _cl11 = (t - 0.6) / 0.4
-            _tv12 = (if (_mn9 < _mn10) == true then _mn9 else _mn10, if (_cl11 < 0.0) == true then 0.0 else (if (_cl11 > 1.0) == true then 1.0 else _cl11))
-            _tv12
+            min_val_4 = t / 0.7
+            min_val_5 = 1.0
+            clamped_in_2 = (t - 0.6) / 0.4
+            (if (min_val_4 < min_val_5) == true then min_val_4 else min_val_5, if (clamped_in_2 < 0.0) == true then 0.0 else (if (clamped_in_2 > 1.0) == true then 1.0 else clamped_in_2))
           else
             (t, t)
-        mut (tx, ty) = _ifv13
-        _ca14 = do
+        mut (tx, ty) = branch_val
+        arg_val = do
           mut t: f64 = tx
           (t * t) * (3.0 - (2.0 * t))
-        _ca15 = do
+        arg_val_2 = do
           mut t: f64 = ty
           (t * t) * (3.0 - (2.0 * t))
-        mut p = Point.new (g.r_from.x + (trunc_i32 (math_round (((trunc_i64 (g.to.x - g.r_from.x)) as f64) * _ca14)))) (g.r_from.y + (trunc_i32 (math_round (((trunc_i64 (g.to.y - g.r_from.y)) as f64) * _ca15))))
+        mut p = Point.new (g.r_from.x + (trunc_i32 (math_round (((trunc_i64 (g.to.x - g.r_from.x)) as f64) * arg_val)))) (g.r_from.y + (trunc_i32 (math_round (((trunc_i64 (g.to.y - g.r_from.y)) as f64) * arg_val_2))))
         if (Some p) != self.pointer
           self.pointer = Some p
           out.push (Output.Pointer p self.held)
@@ -142,81 +138,67 @@ impl Driver
         self.next_at = now + self.beat_dur
       if (now < self.next_at) and (not self.instant)
         return (out, Some self.next_at)
-      _le16 = self.queue.pop_front
-      if _le16.is_none
+      extracted = self.queue.pop_front
+      if extracted.is_none
         return (out, None)
-      mut step: Step = (_le16.unwrap)
+      mut step: Step = (extracted.unwrap)
       match step
-        Step.MoveTo(to) ->
-          mut to = to
+        Step.MoveTo(mut to) ->
           mut r_from = self.pointer ?? (Point.new to.x 0)
-          _abs17 = to.x - r_from.x
-          _abs18 = to.y - r_from.y
-          mut dist = (trunc_i64 ((if (_abs17 < 0) == true then -_abs17 else _abs17) + ((if (_abs18 < 0) == true then -_abs18 else _abs18) * 2))) as f64
-          _mx19 = self.cps
-          _mx20 = 1.0
-          _cl21 = DEFAULT_CPS / (if (_mx19 > _mx20) == true then _mx19 else _mx20)
-          mut pace = if (_cl21 < 0.5) == true then 0.5 else (if (_cl21 > 2.0) == true then 2.0 else _cl21)
-          _ifv24 = do
+          abs_val = to.x - r_from.x
+          abs_val_2 = to.y - r_from.y
+          mut dist = (trunc_i64 ((if (abs_val < 0) == true then -abs_val else abs_val) + ((if (abs_val_2 < 0) == true then -abs_val_2 else abs_val_2) * 2))) as f64
+          max_val = self.cps
+          max_val_2 = 1.0
+          clamped_in_3 = DEFAULT_CPS / (if (max_val > max_val_2) == true then max_val else max_val_2)
+          mut pace = if (clamped_in_3 < 0.5) == true then 0.5 else (if (clamped_in_3 > 2.0) == true then 2.0 else clamped_in_3)
+          mut dur = do
             if self.instant
               0
             else
-              _cl23 = dist * 0.014
-              _secs = (if (_cl23 < 0.25) == true then 0.25 else (if (_cl23 > 0.9) == true then 0.9 else _cl23)) * pace
+              clamped_in_4 = dist * 0.014
+              _secs = (if (clamped_in_4 < 0.25) == true then 0.25 else (if (clamped_in_4 > 0.9) == true then 0.9 else clamped_in_4)) * pace
               trunc_i64 (_secs * 1000.0)
-          mut dur = _ifv24
           self.glide = Some (Glide { r_from: r_from, to: to, start: now, dur: dur })
-        Step.MoveToTarget(t) ->
-          mut t = t
+        Step.MoveToTarget(mut t) ->
           out.push (Output.Resolve t)
           return (out, Some now)
-        Step.Press(b) ->
-          mut b = b
+        Step.Press(mut b) ->
           mut p = self.pointer ?? Point.default_val
           out.push (Output.Press p b)
           self.held = Some b
           self.next_at = now + (self.beat_dur / 2)
-        Step.Release(b) ->
-          mut b = b
+        Step.Release(mut b) ->
           mut p = self.pointer ?? Point.default_val
           out.push (Output.Release p b)
           self.held = None
           self.next_at = now + self.beat_dur
           return (out, Some self.next_at)
-        Step.Key(k) ->
-          mut k = k
+        Step.Key(mut k) ->
           out.push (Output.Key k)
           self.next_at = now + self.beat_dur
           return (out, Some self.next_at)
-        Step.Char(c) ->
-          mut c = c
+        Step.Char(mut c) ->
           out.push (Output.Key (KeyEvent.plain (turbine_ui.Key.Char c)))
           mut gap = if (self.instant) == true then 0 else (self.char_gap c)
-          _mx25 = self.next_at
-          _mx26 = (now.checked_sub 50) ?? now
-          mut r_from = if (_mx25 > _mx26) == true then _mx25 else _mx26
+          max_val_3 = self.next_at
+          max_val_4 = (now.checked_sub 50) ?? now
+          mut r_from = if (max_val_3 > max_val_4) == true then max_val_3 else max_val_4
           self.next_at = r_from + gap
           if (not self.instant) and (self.next_at > now)
             return (out, Some self.next_at)
-        Step.Paste(s) ->
-          mut s = s
+        Step.Paste(mut s) ->
           out.push (Output.Paste s)
-        Step.Pause(d) ->
-          mut d = d
+        Step.Pause(mut d) ->
           if not self.instant
             self.next_at = now + d
-        Step.Command(c) ->
-          mut c = c
+        Step.Command(mut c) ->
           out.push (Output.Command c)
           self.next_at = now + self.beat_dur
           return (out, Some self.next_at)
-        Step.Reply(tx, v) ->
-          mut tx = tx
-          mut v = v
+        Step.Reply(mut tx, mut v) ->
           out.push (Output.Reply tx v)
-        Step.WaitText(t, d) ->
-          mut t = t
-          mut d = d
+        Step.WaitText(mut t, mut d) ->
           self.waiting = Some (t, now + d)
           return (out, Some (now + 16))
     ()
@@ -230,20 +212,18 @@ impl Driver
   ## Typing rhythm: a little slower after punctuation and line ends.
   def char_gap self c:String -> i64
     mut base = 1.0 / self.cps
-    _mv27 = do
-      match c
-        "\n" -> 3.0
-        "." -> 1.6
-        "," -> 1.6
-        ";" -> 1.6
-        ":" -> 1.6
-        "{" -> 1.6
-        "}" -> 1.6
-        "(" -> 1.6
-        ")" -> 1.6
-        " " -> 1.2
-        _ -> 1.0
-    mut f = _mv27
+    mut f = match c
+      "\n" -> 3.0
+      "." -> 1.6
+      "," -> 1.6
+      ";" -> 1.6
+      ":" -> 1.6
+      "{" -> 1.6
+      "}" -> 1.6
+      "(" -> 1.6
+      ")" -> 1.6
+      " " -> 1.2
+      _ -> 1.0
     trunc_i64 ((base * f) * 1000.0)
 
 
@@ -294,50 +274,28 @@ def quote_close c:Array[String] i:i64 -> Option[i64]
 ## A bracket's close: the same kind at the same depth (quotes stepped over;
 ## ( and [ on their own line).
 def bracket_close c:Array[String] i:i64 -> Option[i64]
-  _mv29 = do
-    _m28 = c[i]
-    match _m28
-      "(" -> ")"
-      "[" -> "]"
-      _ -> "}"
-  mut (open, close) = (c[i], _mv29)
+  match_val = match c[i]
+    "(" -> ")"
+    "[" -> "]"
+    _ -> "}"
+  mut (open, close) = (c[i], match_val)
   mut depth = 0
   mut k = i + 1
   while k < c.length
-    _m30 = c[k]
-    mut _mf31 = false
-    if not _mf31
-      if (_m30 == "\n")
-        if (open != "{")
-          _mf31 = true
-          return None
-    if not _mf31
-      if (_m30 == "\"")
-        _mf31 = true
-        if let Some(_ifb32) = quote_close c k
-          mut e = _ifb32
+    match c[k]
+      "\n" if open != "{" -> return None
+      "\"" ->
+        if let Some(mut e) = quote_close c k
           k = e
-    if not _mf31
-      if (_m30 == "'")
-        _mf31 = true
-        if let Some(_ifb33) = quote_close c k
-          mut e = _ifb33
+      "'" ->
+        if let Some(mut e) = quote_close c k
           k = e
-    if not _mf31
-      mut x = _m30
-      if (x == open)
-        _mf31 = true
-        depth += 1
-    if not _mf31
-      mut x = _m30
-      if (x == close)
-        _mf31 = true
+      mut x if x == open -> depth += 1
+      mut x if x == close ->
         if depth == 0
           return Some k
         depth -= 1
-    if not _mf31
-      _mf31 = true
-      ()
+      _ -> ()
     k += 1
   None
 
@@ -355,22 +313,21 @@ def human c:Array[String] inout out:Array[Step] -> ()
     mut ch = c[i]
     match ch
       "(" ->
-        if let Some(_ifb34) = bracket_close c i
-          mut j = _ifb34
+        if let Some(mut j) = bracket_close c i
           mut inner = c[i + 1:j]
           mut last_nl = _last_nl inner
-          mut _mf35 = false
-          if not _mf35
+          mut matched = false
+          if not matched
             if (last_nl.is_none)
-              _mf35 = true
+              matched = true
               out.extend [Step.Char ch, Step.Char c[j], key Key.Left]
               human inner out
               out.push (key Key.Right)
-          if not _mf35
+          if not matched
             if (last_nl.is_some)
               mut nl = (last_nl.unwrap)
               if (((ch == "{") and (inner.first == (Some "\n"))) and (inner[nl + 1:].all (fn (x) = (x == " ") or (x == "\t"))))
-                _mf35 = true
+                matched = true
                 mut ind = inner[nl + 1:]
                 out.extend [Step.Char "{", Step.Char "}", key Key.Left, char_step "\n"]
                 out.extend (ind.map (fn (x) = char_step x))
@@ -383,9 +340,9 @@ def human c:Array[String] inout out:Array[Step] -> ()
                   human inner[1:nl] out
                   for _ in 0..(ind.length + 2)
                     out.push (key Key.Right)
-          if not _mf35
+          if not matched
             if (last_nl.is_some)
-              _mf35 = true
+              matched = true
               out.push (Step.Char ch)
               i += 1
               continue
@@ -393,22 +350,21 @@ def human c:Array[String] inout out:Array[Step] -> ()
           continue
         out.push (Step.Char ch)
       "[" ->
-        if let Some(_ifb36) = bracket_close c i
-          mut j = _ifb36
+        if let Some(mut j) = bracket_close c i
           mut inner = c[i + 1:j]
           mut last_nl = _last_nl inner
-          mut _mf37 = false
-          if not _mf37
+          mut matched_2 = false
+          if not matched_2
             if (last_nl.is_none)
-              _mf37 = true
+              matched_2 = true
               out.extend [Step.Char ch, Step.Char c[j], key Key.Left]
               human inner out
               out.push (key Key.Right)
-          if not _mf37
+          if not matched_2
             if (last_nl.is_some)
               mut nl = (last_nl.unwrap)
               if (((ch == "{") and (inner.first == (Some "\n"))) and (inner[nl + 1:].all (fn (x) = (x == " ") or (x == "\t"))))
-                _mf37 = true
+                matched_2 = true
                 mut ind = inner[nl + 1:]
                 out.extend [Step.Char "{", Step.Char "}", key Key.Left, char_step "\n"]
                 out.extend (ind.map (fn (x) = char_step x))
@@ -421,9 +377,9 @@ def human c:Array[String] inout out:Array[Step] -> ()
                   human inner[1:nl] out
                   for _ in 0..(ind.length + 2)
                     out.push (key Key.Right)
-          if not _mf37
+          if not matched_2
             if (last_nl.is_some)
-              _mf37 = true
+              matched_2 = true
               out.push (Step.Char ch)
               i += 1
               continue
@@ -431,22 +387,21 @@ def human c:Array[String] inout out:Array[Step] -> ()
           continue
         out.push (Step.Char ch)
       "{" ->
-        if let Some(_ifb38) = bracket_close c i
-          mut j = _ifb38
+        if let Some(mut j) = bracket_close c i
           mut inner = c[i + 1:j]
           mut last_nl = _last_nl inner
-          mut _mf39 = false
-          if not _mf39
+          mut matched_3 = false
+          if not matched_3
             if (last_nl.is_none)
-              _mf39 = true
+              matched_3 = true
               out.extend [Step.Char ch, Step.Char c[j], key Key.Left]
               human inner out
               out.push (key Key.Right)
-          if not _mf39
+          if not matched_3
             if (last_nl.is_some)
               mut nl = (last_nl.unwrap)
               if (((ch == "{") and (inner.first == (Some "\n"))) and (inner[nl + 1:].all (fn (x) = (x == " ") or (x == "\t"))))
-                _mf39 = true
+                matched_3 = true
                 mut ind = inner[nl + 1:]
                 out.extend [Step.Char "{", Step.Char "}", key Key.Left, char_step "\n"]
                 out.extend (ind.map (fn (x) = char_step x))
@@ -459,9 +414,9 @@ def human c:Array[String] inout out:Array[Step] -> ()
                   human inner[1:nl] out
                   for _ in 0..(ind.length + 2)
                     out.push (key Key.Right)
-          if not _mf39
+          if not matched_3
             if (last_nl.is_some)
-              _mf39 = true
+              matched_3 = true
               out.push (Step.Char ch)
               i += 1
               continue
@@ -469,8 +424,7 @@ def human c:Array[String] inout out:Array[Step] -> ()
           continue
         out.push (Step.Char ch)
       "\"" ->
-        if let Some(_ifb40) = quote_close c i
-          mut j = _ifb40
+        if let Some(mut j) = quote_close c i
           out.extend [Step.Char ch, Step.Char ch, key Key.Left]
           out.extend (c[i + 1:j].map (fn (x) = char_step x))
           out.push (key Key.Right)
@@ -478,8 +432,7 @@ def human c:Array[String] inout out:Array[Step] -> ()
           continue
         out.push (Step.Char ch)
       "'" ->
-        if let Some(_ifb41) = quote_close c i
-          mut j = _ifb41
+        if let Some(mut j) = quote_close c i
           out.extend [Step.Char ch, Step.Char ch, key Key.Left]
           out.extend (c[i + 1:j].map (fn (x) = char_step x))
           out.push (key Key.Right)
@@ -502,13 +455,12 @@ def path r_from:Point to:Point -> Array[Point]
   mut ms: i64 = 0
   while ms < 4000
     mut (out, _) = d.tick (t0 + ms)
-    _call46 = out.filter_map fn (o)
+    call_res = out.filter_map fn (o)
       match o
-        Output.Pointer(p, _) ->
-          mut p = p
+        Output.Pointer(mut p, _) ->
           Some p
         _ -> None
-    pts.extend _call46
+    pts.extend call_res
     ms += 4
   pts
 

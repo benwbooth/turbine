@@ -154,8 +154,8 @@ impl Document
 
   ## A char offset as a language server's position: (line, UTF-16 column).
   pub def lsp_pos self ch:i64 -> (u32, u32)
-    _mn0 = self.rope.len_chars
-    mut ch = if (ch < _mn0) == true then ch else _mn0
+    min_val = self.rope.len_chars
+    mut ch = if (ch < min_val) == true then ch else min_val
     mut line = self.rope.char_to_line ch
     mut need = ch - (self.rope.line_to_char line)
     mut line_s = self.rope.line line
@@ -187,9 +187,9 @@ impl Document
   def log_sync inout self at:i64 removed_chars:i64 inserted:String version_after:u64 -> ()
     mut removed_odd = false
     if removed_chars > 0
-      _mn1 = at + removed_chars
-      _mn2 = self.rope.len_chars
-      t = self.rope.slice_range at (if (_mn1 < _mn2) == true then _mn1 else _mn2)
+      min_val = at + removed_chars
+      min_val_2 = self.rope.len_chars
+      t = self.rope.slice_range at (if (min_val < min_val_2) == true then min_val else min_val_2)
       removed_odd = _has_odd_newline t
     if (_has_odd_newline inserted) or removed_odd
       self.sync_log.clear
@@ -243,25 +243,18 @@ impl Document
 
   ## Read the file again in a chosen encoding (None: detect it).
   pub def reopen_as inout self enc:Option[encoding.TextEncoding] -> Result[(), String]
-    _le6 = self.path
-    if _le6.is_none
+    let Some(mut path) = self.path else
       return Err "no file name"
-    mut path = (_le6.unwrap)
     mut bytes = (turbine_host.app_fs.read path)?
-    _mv8 = do
-      match enc
-        Some(e) ->
-          mut e = e
-          _mv7 = do
-            match e
-              encoding.TextEncoding.Utf8 -> bytes.starts_with [0xEF, 0xBB, 0xBF]
-              encoding.TextEncoding.Utf16Le -> bytes.starts_with [0xFF, 0xFE]
-              encoding.TextEncoding.Utf16Be -> bytes.starts_with [0xFE, 0xFF]
-              _ -> false
-          mut bom = _mv7
-          encoding.decode_as bytes e bom
-        None -> encoding.decode_for bytes (Some path)
-    mut dec = _mv8
+    mut dec = match enc
+      Some(mut e) ->
+        mut bom = match e
+          encoding.TextEncoding.Utf8 -> bytes.starts_with [0xEF, 0xBB, 0xBF]
+          encoding.TextEncoding.Utf16Le -> bytes.starts_with [0xFF, 0xFE]
+          encoding.TextEncoding.Utf16Be -> bytes.starts_with [0xFE, 0xFF]
+          _ -> false
+        encoding.decode_as bytes e bom
+      None -> encoding.decode_for bytes (Some path)
     mut text = dec.text
     self.replace_all_minimal text 0
     self.encoding = dec.encoding
@@ -272,10 +265,8 @@ impl Document
     Ok ()
 
   pub def save inout self -> Result[(), String]
-    _le9 = self.path
-    if _le9.is_none
+    let Some(mut path) = self.path else
       return Err "no file name"
-    mut path = (_le9.unwrap)
     mut bytes = encoding.encode self.rope.to_string self.encoding self.bom self.line_ending
     if not path.parent.str.is_empty
       (turbine_host.app_fs.create_dir_all path.parent)?
@@ -301,8 +292,7 @@ impl Document
     self.save
 
   pub def title self -> String
-    _opt11 = (self.path.and_then (fn (p:Path) = p.file_name))
-    _opt11 ?? "Untitled"
+    ((self.path.and_then (fn (p:Path) = p.file_name))) ?? "Untitled"
 
   pub def len_lines self -> i64
     self.rope.len_lines
@@ -318,8 +308,8 @@ impl Document
 
   ## (line, byte offset in line) for a char offset.
   pub def char_to_line_byte self ch:i64 -> (i64, i64)
-    _mn12 = self.rope.len_chars
-    mut ch = if (ch < _mn12) == true then ch else _mn12
+    min_val = self.rope.len_chars
+    mut ch = if (ch < min_val) == true then ch else min_val
     mut line = self.rope.char_to_line ch
     mut start = self.rope.line_to_char line
     mut byte = (self.rope.slice_range start ch).length
@@ -327,14 +317,14 @@ impl Document
 
   ## Char offset for (line, byte offset in line), clamped.
   pub def line_byte_to_char self line:i64 byte:i64 -> i64
-    _ss13 = self.rope.len_lines
-    _ss14 = 1
-    _mn15 = if (_ss13 > _ss14) == true then (_ss13 - _ss14) else 0
-    mut line = if (line < _mn15) == true then line else _mn15
+    lhs_val = self.rope.len_lines
+    lhs_val_2 = 1
+    min_val = if (lhs_val > lhs_val_2) == true then (lhs_val - lhs_val_2) else 0
+    mut line = if (line < min_val) == true then line else min_val
     mut start = self.rope.line_to_char line
     mut text = self.line line
-    _mn16 = text.length
-    mut byte = if (byte < _mn16) == true then byte else _mn16
+    min_val_2 = text.length
+    mut byte = if (byte < min_val_2) == true then byte else min_val_2
     start + (_ben_utf8_chars text[:byte]).length
 
   ## Make the text equal to `new` with one edit over the part that differs.
@@ -377,9 +367,9 @@ impl Document
 
   ## Replace a range with text: one undo step.
   pub def replace inout self r_from:i64 to:i64 text:String cursor_before:i64 -> ()
-    _mn20 = if (to > r_from) == true then to else r_from
-    _mn21 = self.rope.len_chars
-    mut to = if (_mn20 < _mn21) == true then _mn20 else _mn21
+    min_val = if (to > r_from) == true then to else r_from
+    min_val_2 = self.rope.len_chars
+    mut to = if (min_val < min_val_2) == true then min_val else min_val_2
     mut removed = self.rope.slice_range r_from to
     if removed == text
       return ()
@@ -419,13 +409,11 @@ impl Document
   ## Put back histories from `history` (kept for this very text). Steps
   ## that don't fit the text are left out, with all before them.
   pub def set_history inout self undo:Array[Array[HistoryEdit]] redo:Array[Array[HistoryEdit]] -> ()
-    mut undo = undo.map (fn (s:Array[HistoryEdit]) = s.map (fn (_cp0) = Edit { at: _cp0.0, removed: _cp0.1, inserted: _cp0.2, cursor_before: _cp0.3 }))
-    mut redo = redo.map (fn (s:Array[HistoryEdit]) = s.map (fn (_cp0) = Edit { at: _cp0.0, removed: _cp0.1, inserted: _cp0.2, cursor_before: _cp0.3 }))
+    mut undo = undo.map (fn (s:Array[HistoryEdit]) = s.map (fn (pair) = Edit { at: pair.0, removed: pair.1, inserted: pair.2, cursor_before: pair.3 }))
+    mut redo = redo.map (fn (s:Array[HistoryEdit]) = s.map (fn (pair) = Edit { at: pair.0, removed: pair.1, inserted: pair.2, cursor_before: pair.3 }))
     mut r = self.rope
     mut ok = undo.length
-    for _for35 in undo.enumerate.rev
-      mut i = _for35.0
-      mut step = _for35.1
+    for (mut i, mut step) in undo.enumerate.rev
       mut fits = true
       for e in step.rev
         mut n = (_ben_utf8_chars e.inserted).length

@@ -24,8 +24,7 @@ impl CodeCache
 impl CodeCache
   def spans inout self lang:String text:String -> Array[Array[(u32, u32, u8)]]
     mut key = (lang, text)
-    if let Some(_ifb0) = self.blocks.get key
-      mut s = _ifb0
+    if let Some(mut s) = self.blocks.get key
       return s
     mut name = (turbine_syntax.detect (Some (Path "x.$lang")) "").or_else (fn () = if ((not lang.is_empty)) == true then Some lang else None)
     mut s = (name.and_then (fn (l) = turbine_syntax.highlight l text 200)) ?? ""
@@ -52,35 +51,23 @@ pub def present doc:Document inout cache:CodeCache width:i64 -> (Array[Array[(u3
     mut line = _ben_trim_end_matches line "\n"
     mut lead = line.length - line.trim_start.length
     mut t = line.trim_start
-    _sp4 = t
-    _pfx5 = "```"
-    _ifl6 = if (_sp4.starts_with _pfx5) == true then Some _sp4[_pfx5.length:] else None
-    if (_ifl6.is_some)
-      mut rest = (_ifl6.unwrap)
-      _m7 = block.take
-      mut _mf8 = false
-      if not _mf8
-        if (_m7.is_some)
-          mut lang = ((_m7.unwrap)).0
-          mut r_from = ((_m7.unwrap)).1
-          _mf8 = true
-          _ca11 = do
+    text_2 = t
+    prefix_str = "```"
+    if let Some(mut rest) = if (text_2.starts_with prefix_str) == true then Some text_2[prefix_str.length:] else None
+      match block.take
+        Some((mut lang, mut r_from)) ->
+          do
             mut r_from: i64 = r_from
             mut to: i64 = l
             mut lang: String = lang
             mut spans: Array[Array[(u32, u32, u8)]] = spans
             mut text: String = ((r_from..to).map (fn (l) = "${doc.line l}" + "\n")).join ""
-            for _for9 in (cache.spans lang text).enumerate
-              mut k = _for9.0
-              mut s = _for9.1
+            for (mut k, mut s) in (cache.spans lang text).enumerate
               if (r_from + k) < spans.length
                 spans[r_from + k] = s
             ()
-          _ca11
-      if not _mf8
-        if (_m7.is_none)
-          _mf8 = true
-          block = Some (rest.trim, l + 1)
+        None -> block = Some (rest.trim, l + 1)
+        _ -> ()
       conceal[l].push (trunc_u32 lead, trunc_u32 (lead + 3))
       if not rest.trim.is_empty
         spans[l].push (trunc_u32 (lead + 3), trunc_u32 line.length, kind "comment")
@@ -96,55 +83,39 @@ pub def present doc:Document inout cache:CodeCache width:i64 -> (Array[Array[(u3
       continue
     inline line conceal[l] spans[l]
     if (t.starts_with "|") and (t[1:].contains "|")
-      _m12 = (tables.last_mut, last_row)
-      mut _mf13 = false
-      if not _mf13
-        if ((_m12.0.is_some) and (_m12.1.is_some))
-          mut run = (_m12.0.unwrap)
-          mut prev = (_m12.1.unwrap)
-          if ((prev + 1) == l)
-            _mf13 = true
-            run.push l
-      if not _mf13
-        _mf13 = true
-        tables.push [l]
+      match (tables.last_mut, last_row)
+        (Some(mut run), Some(mut prev)) if (prev + 1) == l -> run.push l
+        _ -> tables.push [l]
       last_row = Some l
   for run in tables
     table doc run conceal spans inlays width
-  _ifl14 = block
-  if (_ifl14.is_some)
-    mut lang = ((_ifl14.unwrap)).0
-    mut r_from = ((_ifl14.unwrap)).1
-    _ca17 = do
+  if let Some((mut lang, mut r_from)) = block
+    do
       mut r_from: i64 = r_from
       mut to: i64 = n
       mut lang: String = lang
       mut spans: Array[Array[(u32, u32, u8)]] = spans
       mut text: String = ((r_from..to).map (fn (l) = "${doc.line l}" + "\n")).join ""
-      for _for15 in (cache.spans lang text).enumerate
-        mut k = _for15.0
-        mut s = _for15.1
+      for (mut k, mut s) in (cache.spans lang text).enumerate
         if (r_from + k) < spans.length
           spans[r_from + k] = s
       ()
-    _ca17
   (conceal, spans, inlays)
 
 ## A row's cells: each one's content (trimmed) as a byte range.
 def cells line:String -> Array[(i64, i64)]
-  mut pipes: Array[i64] = (line.char_indices.filter (fn (_cp0) = _cp0.1 == "|")).map (fn (_cp0) = _cp0.0)
+  mut pipes: Array[i64] = (line.char_indices.filter (fn (pair) = pair.1 == "|")).map (fn (pair) = pair.0)
   if line[pipes.last.map_or 0 (fn (p) = p + 1):].trim.is_empty
     ()
   else
     pipes.push line.length
-  _call19 = (pipes.windows 2).map fn (w)
+  (pipes.windows 2).map fn (w)
     mut (a, b) = (w[0] + 1, w[1])
     mut inner = line[a:b]
     mut s = a + (inner.length - inner.trim_start.length)
-    _mx18 = b - (inner.length - inner.trim_end.length)
-    mut e = if (_mx18 > s) == true then _mx18 else s
+    max_val = b - (inner.length - inner.trim_end.length)
+    mut e = if (max_val > s) == true then max_val else s
     (s, e)
-  _call19
 
 ## A |---|:--:| row.
 def rule_row line:String -> bool
@@ -155,52 +126,41 @@ def rule_row line:String -> bool
 ## each cell's padding inlaid, the header row bright.
 def table doc:Document run:Array[i64] inout conceal:Array[Array[(u32, u32)]] inout spans:Array[Array[(u32, u32, u8)]] inout inlays:Inlays width:i64 -> ()
   mut lines: Array[String] = run.map (fn (l) = _ben_trim_end_matches (doc.line l) "\n")
-  _call37 = lines.enumerate.map fn (_cp0)
-    mut k = _cp0.0
-    mut line = _cp0.1
-    _call36 = (cells line).map fn (_cp0)
-      mut a = _cp0.0
-      mut b = _cp0.1
-      _ca35 = do
+  mut rows: Array[Array[(i64, i64, i64)]] = lines.enumerate.map fn ((mut k, mut line))
+    (cells line).map fn ((mut a, mut b))
+      arg_val = do
         mut l: i64 = run[k]
         mut a: i64 = a
         mut b: i64 = b
-        _call32 = conceal[l].map fn (_cp0)
-          mut x = _cp0.0
-          mut y = _cp0.1
-          _mn28 = trunc_i64 y
-          _mx29 = trunc_i64 x
-          _ss30 = if (_mn28 < b) == true then _mn28 else b
-          _ss31 = if (_mx29 > a) == true then _mx29 else a
-          if (_ss30 > _ss31) == true then (_ss30 - _ss31) else 0
-        mut hidden: i64 = _call32.sum
-        _ss33 = str_width (doc.line l)[a:b]
-        _tv34 = if (_ss33 > hidden) == true then (_ss33 - hidden) else 0
-        _tv34
-      (a, b, _ca35)
-    _call36
-  mut rows: Array[Array[(i64, i64, i64)]] = _call37
+        call_res = conceal[l].map fn ((mut x, mut y))
+          min_val = trunc_i64 y
+          max_val = trunc_i64 x
+          lhs_val = if (min_val < b) == true then min_val else b
+          lhs_val_2 = if (max_val > a) == true then max_val else a
+          if (lhs_val > lhs_val_2) == true then (lhs_val - lhs_val_2) else 0
+        mut hidden: i64 = call_res.sum
+        lhs_val_3 = str_width (doc.line l)[a:b]
+        if (lhs_val_3 > hidden) == true then (lhs_val_3 - hidden) else 0
+      (a, b, arg_val)
   mut widths: Array[i64] = []
-  for _for38 in lines.enumerate
-    mut k = _for38.0
-    mut line = _for38.1
+  for (mut k, mut line) in lines.enumerate
     if rule_row line
       continue
-    for _for39 in rows[k].enumerate
-      mut c = _for39.0
-      mut w = (_for39.1).2
+    for entry in rows[k].enumerate
+      mut c = entry.0
+      mut w = (entry.1).2
       if widths.length <= c
         widths.push 0
-      _mx40 = widths[c]
-      widths[c] = if (_mx40 > w) == true then _mx40 else w
+      max_val_2 = widths[c]
+      widths[c] = if (max_val_2 > w) == true then max_val_2 else w
   while true
-    mut _sc42 = (width > 0)
-    if _sc42
-      _ca41 = do
+    mut cond = (width > 0)
+    if cond
+      arg_val_2 = do
         mut w: Array[i64] = widths
         (w.sum + (3 * w.length)) + 1
-      _sc42 = (_ca41 > width)
-    if not (_sc42 and (widths.any (fn (w) = w > 3)))
+      cond = (arg_val_2 > width)
+    if not (cond and (widths.any (fn (w) = w > 3)))
       break
     mut best_i: i64 = -1
     mut best_v: i64 = -1
@@ -212,24 +172,22 @@ def table doc:Document run:Array[i64] inout conceal:Array[Array[(u32, u32)]] ino
       break
     widths[best_i] = best_v - 1
   mut r_header = (run.length > 1) and (rule_row lines[1])
-  for _for44 in lines.enumerate
-    mut k = _for44.0
-    mut line = _for44.1
+  for (mut k, mut line) in lines.enumerate
     mut l = run[k]
     if rule_row line
       conceal[l] = [(0, trunc_u32 line.length)]
       mut parts: Array[String] = widths.map (fn (w) = "─".string.repeat (w + 2))
-      _fmt45 = parts.join "┼"
-      inlays.insert l [(0, "├$_fmt45┤")]
+      formatted = parts.join "┼"
+      inlays.insert l [(0, "├$formatted┤")]
       continue
     mut cs = rows[k]
     mut at: Array[(i64, String)] = []
     mut prev_end = 0
-    for _for46 in cs.enumerate
-      mut c = _for46.0
-      mut a = (_for46.1).0
-      mut b = (_for46.1).1
-      mut w = (_for46.1).2
+    for entry_2 in cs.enumerate
+      mut c = entry_2.0
+      mut a = (entry_2.1).0
+      mut b = (entry_2.1).1
+      mut w = (entry_2.1).2
       conceal[l].push (trunc_u32 prev_end, trunc_u32 a)
       mut col = (widths.get c) ?? 0
       at.push (a, if (c == 0) == true then "│ " else " │ ")
@@ -237,22 +195,20 @@ def table doc:Document run:Array[i64] inout conceal:Array[Array[(u32, u32)]] ino
         mut text = line[a:b]
         mut shown_w = 0
         mut cut = b
-        for _for47 in text.char_indices
-          mut i = _for47.0
-          mut ch = _for47.1
+        for (mut i, mut ch) in text.char_indices
           mut at_byte = a + i
-          if conceal[l].any (fn (_cp0) = ((trunc_i64 _cp0.0) <= at_byte) and (at_byte < (trunc_i64 _cp0.1)))
+          if conceal[l].any (fn ((a, b)) = ((trunc_i64 a) <= at_byte) and (at_byte < (trunc_i64 b)))
             continue
           mut cw = str_width (ch.encode_utf8 [0; 4])
-          _ss48 = 1
-          if (shown_w + cw) > (if (col > _ss48) == true then (col - _ss48) else 0)
+          lhs_val_4 = 1
+          if (shown_w + cw) > (if (col > lhs_val_4) == true then (col - lhs_val_4) else 0)
             cut = at_byte
             break
           shown_w += cw
         conceal[l].push (trunc_u32 cut, trunc_u32 b)
-        _ss49 = shown_w + 1
-        _fmt50 = " ".string.repeat (if (col > _ss49) == true then (col - _ss49) else 0)
-        at.push (cut, "…$_fmt50")
+        lhs_val_5 = shown_w + 1
+        formatted_2 = " ".string.repeat (if (col > lhs_val_5) == true then (col - lhs_val_5) else 0)
+        at.push (cut, "…$formatted_2")
       else
         at.push (b, " ".string.repeat (col - w))
       if (r_header and (k == 0)) and (b > a)
@@ -261,27 +217,16 @@ def table doc:Document run:Array[i64] inout conceal:Array[Array[(u32, u32)]] ino
     conceal[l].push (trunc_u32 prev_end, trunc_u32 line.length)
     mut tail = ""
     for w in widths.skip cs.length
-      _fmt51 = " ".string.repeat w
-      tail += " │ $_fmt51"
+      formatted_3 = " ".string.repeat w
+      tail += " │ $formatted_3"
     at.push (line.length, "$tail │")
     mut merged: Array[(i64, String)] = []
-    for _for52 in at
-      mut b = _for52.0
-      mut t = _for52.1
-      _m53 = merged.last_mut
-      mut _mf54 = false
-      if not _mf54
-        if (_m53.is_some)
-          mut pb = ((_m53.unwrap)).0
-          mut pt = ((_m53.unwrap)).1
-          if (pb == b)
-            _mf54 = true
-            pt += t
-      if not _mf54
-        _mf54 = true
-        merged.push (b, t)
+    for (mut b, mut t) in at
+      match merged.last_mut
+        Some((mut pb, mut pt)) if pb == b -> pt += t
+        _ -> merged.push (b, t)
     conceal[l].sort
-    conceal[l].retain (fn (_cp0) = _cp0.1 > _cp0.0)
+    conceal[l].retain (fn ((a, b)) = b > a)
     inlays.insert l merged
 
 ## A line's inline code (`x`), bold (**x**) and italic (*x*): markers
@@ -308,27 +253,26 @@ def inline line:String inout conceal:Array[(u32, u32)] inout spans:Array[(u32, u
         spans.push (trunc_u32 (i + 2), trunc_u32 e, kind "type")
         i = e + 2
         continue
-    mut _sc59 = ((b[i] == 42) and ((b.get (i + 1)).is_some_and (fn (c:u8) = (not ((c == 32) or (c == 9) or (c == 10) or (c == 13) or (c == 12))) and (c != 42))))
-    if _sc59
-      mut _sc58 = (i == 0)
-      if not _sc58
-        _asc57 = b[i - 1]
-        _sc58 = (not (((_asc57 >= 48) and (_asc57 <= 57)) or ((_asc57 >= 65) and (_asc57 <= 90)) or ((_asc57 >= 97) and (_asc57 <= 122))))
-      _sc59 = _sc58
-    if (_sc59 and true)
+    mut cond = ((b[i] == 42) and ((b.get (i + 1)).is_some_and (fn (c:u8) = (not ((c == 32) or (c == 9) or (c == 10) or (c == 13) or (c == 12))) and (c != 42))))
+    if cond
+      mut cond_2 = (i == 0)
+      if not cond_2
+        ch = b[i - 1]
+        cond_2 = (not (((ch >= 48) and (ch <= 57)) or ((ch >= 65) and (ch <= 90)) or ((ch >= 97) and (ch <= 122))))
+      cond = cond_2
+    if (cond and true)
       mut close: Option[i64] = None
       mut _ei = i + 2
       while _ei < b.length
-        mut _sc61 = (b[_ei] == 42)
-        if _sc61
-          _asc60 = b[_ei - 1]
-          _sc61 = (not ((_asc60 == 32) or (_asc60 == 9) or (_asc60 == 10) or (_asc60 == 13) or (_asc60 == 12)))
-        if _sc61 and ((b.get (_ei + 1)).is_none_or (fn (c:u8) = (not (((c >= 48) and (c <= 57)) or ((c >= 65) and (c <= 90)) or ((c >= 97) and (c <= 122)))) and (c != 42)))
+        mut cond_3 = (b[_ei] == 42)
+        if cond_3
+          ch_2 = b[_ei - 1]
+          cond_3 = (not ((ch_2 == 32) or (ch_2 == 9) or (ch_2 == 10) or (ch_2 == 13) or (ch_2 == 12)))
+        if cond_3 and ((b.get (_ei + 1)).is_none_or (fn (c:u8) = (not (((c >= 48) and (c <= 57)) or ((c >= 65) and (c <= 90)) or ((c >= 97) and (c <= 122)))) and (c != 42)))
           close = Some _ei
           break
         _ei += 1
-      if let Some(_ifb63) = close
-        mut e = _ifb63
+      if let Some(mut e) = close
         conceal.push (trunc_u32 i, trunc_u32 (i + 1))
         conceal.push (trunc_u32 e, trunc_u32 (e + 1))
         spans.push (trunc_u32 (i + 1), trunc_u32 e, kind "comment")
@@ -339,29 +283,25 @@ def inline line:String inout conceal:Array[(u32, u32)] inout spans:Array[(u32, u
 impl Workbench
   ## The chat's pane changed width: its tables laid out again.
   pub def chat_present_tick inout self -> ()
-    _le64 = self.windows.find (fn (w) = w.special == (Some "chat"))
-    if _le64.is_none
+    let Some(mut w) = self.windows.find (fn (w) = w.special == (Some "chat")) else
       return ()
-    mut w = (_le64.unwrap)
-    _mx65 = w.ed.area.w
-    _mx66 = 0
-    _ss67 = trunc_i64 (if (_mx65 > _mx66) == true then _mx65 else _mx66)
-    _ss68 = 1
-    mut width = if (_ss67 > _ss68) == true then (_ss67 - _ss68) else 0
+    max_val = w.ed.area.w
+    max_val_2 = 0
+    lhs_val = trunc_i64 (if (max_val > max_val_2) == true then max_val else max_val_2)
+    lhs_val_2 = 1
+    mut width = if (lhs_val > lhs_val_2) == true then (lhs_val - lhs_val_2) else 0
     if (width != self.chat_present_w) and (w.ed.doc.rope.len_chars > 0)
       self.chat_present
 
   ## The chat drawn as a page (after its log changed).
   pub def chat_present inout self -> ()
-    _le69 = self.windows.find (fn (w) = w.special == (Some "chat"))
-    if _le69.is_none
+    let Some(mut w) = self.windows.find (fn (w) = w.special == (Some "chat")) else
       return ()
-    mut w = (_le69.unwrap)
-    _mx70 = w.ed.area.w
-    _mx71 = 0
-    _ss72 = trunc_i64 (if (_mx70 > _mx71) == true then _mx70 else _mx71)
-    _ss73 = 1
-    mut width = if (_ss72 > _ss73) == true then (_ss72 - _ss73) else 0
+    max_val = w.ed.area.w
+    max_val_2 = 0
+    lhs_val = trunc_i64 (if (max_val > max_val_2) == true then max_val else max_val_2)
+    lhs_val_2 = 1
+    mut width = if (lhs_val > lhs_val_2) == true then (lhs_val - lhs_val_2) else 0
     self.chat_present_w = width
     mut (conceal, spans, inlays) = present w.ed.doc self.chat_code width
     w.ed.conceal = conceal

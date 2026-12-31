@@ -31,38 +31,25 @@ impl Conflict
 pub def scan lines:Array[String] -> Array[Conflict]
   mut out: Array[Conflict] = []
   mut open: Option[(i64, String, Option[i64], Option[i64])] = None
-  for _for0 in lines.enumerate
-    mut i = _for0.0
-    mut l = _for0.1
+  for (mut i, mut l) in lines.enumerate
     mut l = (_ben_trim_end_chars l ["\n", "\r"])
-    _sp1 = l
-    _pfx2 = "<<<<<<<"
-    _ifl3 = (if (_sp1.starts_with _pfx2) == true then Some _sp1[_pfx2.length:] else None).filter (fn (r) = r.is_empty or (r.starts_with " "))
-    if (_ifl3.is_some)
-      mut rest = (_ifl3.unwrap)
+    text = l
+    prefix_str = "<<<<<<<"
+    if let Some(mut rest) = (if (text.starts_with prefix_str) == true then Some text[prefix_str.length:] else None).filter (fn (r) = r.is_empty or (r.starts_with " "))
       open = Some (i, rest.trim, None, None)
     elif l.starts_with "|||||||"
-      if let Some(_ifb4) = open
-        mut o = _ifb4
+      if let Some(mut o) = open
         if o.2.is_none and o.3.is_none
           o.2 = Some i
     elif l == "======="
-      if let Some(_ifb5) = open
-        mut o = _ifb5
+      if let Some(mut o) = open
         if o.3.is_none
           o.3 = Some i
     else
-      _sp6 = l
-      _pfx7 = ">>>>>>>"
-      _ifl8 = (if (_sp6.starts_with _pfx7) == true then Some _sp6[_pfx7.length:] else None).filter (fn (r) = r.is_empty or (r.starts_with " "))
-      if (_ifl8.is_some)
-        mut rest = (_ifl8.unwrap)
-        _ifl9 = open.take
-        if ((_ifl9.is_some) and ((((_ifl9.unwrap)).3.is_some)))
-          mut start = ((_ifl9.unwrap)).0
-          mut label = ((_ifl9.unwrap)).1
-          mut base = ((_ifl9.unwrap)).2
-          mut mid = (((_ifl9.unwrap)).3.unwrap)
+      text_2 = l
+      prefix_str_2 = ">>>>>>>"
+      if let Some(mut rest) = (if (text_2.starts_with prefix_str_2) == true then Some text_2[prefix_str_2.length:] else None).filter (fn (r) = r.is_empty or (r.starts_with " "))
+        if let Some((mut start, mut label, mut base, Some(mut mid))) = open.take
           out.push (Conflict "" "" (false, false) None (0, 0))
   out
 
@@ -129,19 +116,14 @@ impl Workbench
   ## background); the answers coloured in.
   pub def merge_tick inout self -> ()
     mut done = []
-    for _for10 in self.merge.scanning
-      mut id = _for10.0
-      mut v = (_for10.1).0
-      mut rx = (_for10.1).1
-      _trv11 = rx.try_recv
-      _ifl12 = if (_trv11.is_some) == true then Ok (_trv11.unwrap) else Err "empty"
-      if (_ifl12.is_ok)
-        mut c = (_ifl12.unwrap)
+    for entry in self.merge.scanning
+      mut id = entry.0
+      mut v = (entry.1).0
+      mut rx = (entry.1).1
+      received = rx.try_recv
+      if let Ok(mut c) = if (received.is_some) == true then Ok (received.unwrap) else Err "empty"
         done.push (id, v, c)
-    for _for13 in done
-      mut id = _for13.0
-      mut v = _for13.1
-      mut c = _for13.2
+    for (mut id, mut v, mut c) in done
       self.merge.scanning.remove id
       self.merge.scanned.insert id (v, c)
       self.paint_conflicts id
@@ -161,37 +143,32 @@ impl Workbench
       _ch_ms = make_chan[Array[Conflict]] 0
       tx = _ch_ms
       rx = _ch_ms
-      _sp14 = fn ()
+      task = fn ()
         mut lines: Array[String] = (str_lines rope_c)
         _ = tx.send (scan lines)
         ()
-      spawn _sp14
+      spawn task
       self.merge.scanning.insert id (v, rx)
-    _call16 = self.merge.staging.map fn (s)
-      _trv15 = s.1.try_recv
-      if (_trv15.is_some) == true then Ok (_trv15.unwrap) else Err "empty"
-    _ifl17 = _call16
-    if ((_ifl17.is_some) and ((_ifl17.unwrap).is_ok))
-      mut r = ((_ifl17.unwrap).unwrap)
+    call_res = self.merge.staging.map fn (s)
+      received_2 = s.1.try_recv
+      if (received_2.is_some) == true then Ok (received_2.unwrap) else Err "empty"
+    if let Some(Ok(mut r)) = call_res
       mut (name, _) = self.merge.staging.take.unwrap
-      mut _mf18 = false
-      if not _mf18
+      mut matched = false
+      if not matched
         if ((r.is_ok) and ((r.unwrap) == ()))
-          _mf18 = true
+          matched = true
           self.say "Merged $name and staged it"
-      if not _mf18
+      if not matched
         match r
           Err(e) ->
-            _mf18 = true
+            matched = true
             self.say "Saved $name; git add failed: $e"
           _ -> ()
-    _call20 = (self.merge.view.and_then (fn (m) = m.colours)).map fn (rx)
-      _trv19 = rx.try_recv
-      if (_trv19.is_some) == true then Ok (_trv19.unwrap) else Err "empty"
-    _ifl21 = _call20
-    if ((_ifl21.is_some) and ((_ifl21.unwrap).is_ok))
-      mut a = (((_ifl21.unwrap).unwrap)).0
-      mut b = (((_ifl21.unwrap).unwrap)).1
+    call_res_2 = (self.merge.view.and_then (fn (m) = m.colours)).map fn (rx)
+      received_3 = rx.try_recv
+      if (received_3.is_some) == true then Ok (received_3.unwrap) else Err "empty"
+    if let Some(Ok((mut a, mut b))) = call_res_2
       mut m = self.merge.view.unwrap
       m.colours = None
       m.incoming.highlights = a
@@ -200,27 +177,22 @@ impl Workbench
   ## An editor's conflicts: their lines coloured, their lenses shown.
   def paint_conflicts inout self id:u32 -> ()
     mut conflicts = ((self.merge.scanned.get id).map (fn (s) = s.1)) ?? ""
-    _le22 = self.windows.find (fn (w) = w.win.id == id)
-    if _le22.is_none
+    let Some(mut w) = self.windows.find (fn (w) = w.win.id == id) else
       return ()
-    mut w = (_le22.unwrap)
     if conflicts.is_empty
       if self.merge.painted.remove id
         w.ed.line_bg.clear
     else
       mut bg = [0; w.ed.doc.len_lines]
       for c in conflicts
-        for _for23 in (bg.enumerate.take (c.r_end + 1)).skip c.start
-          mut l = _for23.0
-          mut b = _for23.1
-          _ifv24 = do
+        for (mut l, mut b) in (bg.enumerate.take (c.r_end + 1)).skip c.start
+          b = do
             if l < (c.base ?? c.mid)
               1
             elif l < c.mid
               0
             else
               3
-          b = _ifv24
       w.ed.line_bg = bg
       self.merge.painted.insert id
     self.show_lenses id
@@ -228,9 +200,8 @@ impl Workbench
   ## The conflicts' lenses on their first lines (before the server's).
   pub def conflict_titles self win:u32 -> Dict[i64, Array[String]]
     mut m: Dict[i64, Array[String]] = Dict {}
-    _ifl25 = self.merge.scanned.get win
-    if (_ifl25.is_some)
-      mut cs = ((_ifl25.unwrap)).1
+    if let Some(entry) = self.merge.scanned.get win
+      mut cs = entry.1
       for c in cs
         m.insert c.start (TITLES)
     m
@@ -239,23 +210,21 @@ impl Workbench
   ## are the conflict's (the rest are the server's); its action done.
   pub def conflict_lens inout self i:i64 line:i64 k:i64 -> i64
     mut id = self.windows[i].win.id
-    _call26 = (self.merge.scanned.get id).and_then fn (s)
+    call_res = (self.merge.scanned.get id).and_then fn (s)
       s.1.find (fn (c) = c.start == line)
-    _le27 = _call26
-    if _le27.is_none
+    let Some(mut c) = call_res else
       return 0
-    mut c = (_le27.unwrap)
-    mut _mf28 = false
-    if not _mf28
+    mut matched = false
+    if not matched
       if ((k >= 0) and (k <= 2))
-        _mf28 = true
+        matched = true
         self.resolve_inline i c k
-    if not _mf28
+    if not matched
       if (k == 3)
-        _mf28 = true
+        matched = true
         self.open_merge_editor
-    if not _mf28
-      _mf28 = true
+    if not matched
+      matched = true
       ()
     TITLES.length
 
@@ -266,12 +235,10 @@ impl Workbench
     mut lines = doc_lines w.ed.doc
     if (c.r_end >= lines.length) or ((scan lines).all (fn (x:Conflict) = x != c))
       return ()
-    _mv29 = do
-      match k
-        0 -> joined (c.current lines)
-        1 -> joined (c.incoming lines)
-        _ -> (joined (c.current lines)) + (joined (c.incoming lines))
-    mut text = _mv29
+    mut text = match k
+      0 -> joined (c.current lines)
+      1 -> joined (c.incoming lines)
+      _ -> (joined (c.current lines)) + (joined (c.incoming lines))
     mut a = w.ed.doc.rope.line_to_char c.start
     mut b = if ((c.r_end + 1) < w.ed.doc.len_lines) == true then (w.ed.doc.rope.line_to_char (c.r_end + 1)) else w.ed.doc.rope.len_chars
     mut cur = w.ed.cursor
@@ -285,20 +252,16 @@ impl Workbench
     self.paint_conflicts id
 
   pub def open_merge_editor inout self -> ()
-    _le30 = self.editor_index
-    if _le30.is_none
+    let Some(mut i) = self.editor_index else
       return ()
-    mut i = (_le30.unwrap)
     mut w = self.windows[i]
     mut lines = doc_lines w.ed.doc
     mut conflicts = scan lines
     if conflicts.is_empty
       self.say "No merge conflicts in this file"
       return ()
-    _le31 = w.ed.doc.path
-    if _le31.is_none
+    let Some(mut path) = w.ed.doc.path else
       return ()
-    mut path = (_le31.unwrap)
     mut segs: Array[Seg] = []
     mut (inc, cur) = ("", "")
     mut next = 0
@@ -321,66 +284,50 @@ impl Workbench
       cur += same
       segs.push Seg.Same
     mut labels = (conflicts[0].incoming_label, conflicts[0].current_label)
-    _ca41 = do
+    mut incoming = do
       mut text: String = inc
       mut bg: u8 = 3
       mut ed = EditorView.new (Document.from_str text)
       ed.line_numbers = true
       ed.line_bg = [0; ed.doc.len_lines]
       for s in segs
-        _ifl37 = s
-        mut _ifm38 = false
-        if not _ifm38
-          match _ifl37
-            Seg.Conflict(current, incoming, _, _, lines) ->
-              _ifm38 = true
-              mut (first, n) = if (bg == 3) == true then (lines.0, (incoming.split "\n").length - 1) else (lines.1, (current.split "\n").length - 1)
-              _mx39 = 1
-              for l in first..(first + (if (n > _mx39) == true then n else _mx39))
-                if let Some(_ifb40) = ed.line_bg.get_mut l
-                  mut b = _ifb40
-                  b = bg
-            _ -> ()
+        if let Seg.Conflict(current, incoming, _, _, lines) = s
+          mut (first, n) = if (bg == 3) == true then (lines.0, (incoming.split "\n").length - 1) else (lines.1, (current.split "\n").length - 1)
+          max_val = 1
+          for l in first..(first + (if (n > max_val) == true then n else max_val))
+            if let Some(mut b) = ed.line_bg.get_mut l
+              b = bg
       ed
-    mut incoming = _ca41
-    _ca46 = do
+    mut current = do
       mut text: String = cur
       mut bg: u8 = 1
       mut ed = EditorView.new (Document.from_str text)
       ed.line_numbers = true
       ed.line_bg = [0; ed.doc.len_lines]
       for s in segs
-        _ifl42 = s
-        mut _ifm43 = false
-        if not _ifm43
-          match _ifl42
-            Seg.Conflict(current, incoming, _, _, lines) ->
-              _ifm43 = true
-              mut (first, n) = if (bg == 3) == true then (lines.0, (incoming.split "\n").length - 1) else (lines.1, (current.split "\n").length - 1)
-              _mx44 = 1
-              for l in first..(first + (if (n > _mx44) == true then n else _mx44))
-                if let Some(_ifb45) = ed.line_bg.get_mut l
-                  mut b = _ifb45
-                  b = bg
-            _ -> ()
+        if let Seg.Conflict(current, incoming, _, _, lines) = s
+          mut (first, n) = if (bg == 3) == true then (lines.0, (incoming.split "\n").length - 1) else (lines.1, (current.split "\n").length - 1)
+          max_val_2 = 1
+          for l in first..(first + (if (n > max_val_2) == true then n else max_val_2))
+            if let Some(mut b) = ed.line_bg.get_mut l
+              b = bg
       ed
-    mut current = _ca46
     lang_c = w.lang
     inc_c = inc
     cur_c = cur
     _ch_mc = make_chan[(String, String)] 0
     tx = _ch_mc
     rx = _ch_mc
-    _sp50 = fn ()
-      _ca48 = do
+    task = fn ()
+      arg_val = do
         mut t: String = inc_c
         (lang_c.and_then (fn (l) = turbine_syntax.highlight l t 400)) ?? ""
-      _ca49 = do
+      arg_val_2 = do
         mut t: String = cur_c
         (lang_c.and_then (fn (l) = turbine_syntax.highlight l t 400)) ?? ""
-      _ = tx.send (_ca48, _ca49)
+      _ = tx.send (arg_val, arg_val_2)
       ()
-    spawn _sp50
+    spawn task
     mut id = w.win.id
     self.merge.view = Some (MergeView { win: id, path: path, segs: segs, labels: labels, incoming: incoming, current: current, colours: Some rx, at: 0, buttons: [], panes: (Rect.default_val, Rect.default_val), boxes: [], warned: None })
     self.shell.focus = Focus.Editors
@@ -402,51 +349,41 @@ impl Workbench
       "merge.open" ->
         self.open_merge_editor
       "merge.next" ->
-        _le51 = self.merge.view
-        if _le51.is_none
+        let Some(mut m) = self.merge.view else
           return true
-        mut m = (_le51.unwrap)
         mut n = Workbench._merge_conflict_count m
-        _ifv61 = do
+        mut at = do
           if cmd == "merge.next"
-            _mx58 = 1
-            (m.at + 1) % (if (n > _mx58) == true then n else _mx58)
+            max_val = 1
+            (m.at + 1) % (if (n > max_val) == true then n else max_val)
           else
-            _mx59 = 1
-            _mx60 = 1
-            ((m.at + (if (n > _mx59) == true then n else _mx59)) - 1) % (if (n > _mx60) == true then n else _mx60)
-        mut at = _ifv61
+            max_val_2 = 1
+            max_val_3 = 1
+            ((m.at + (if (n > max_val_2) == true then n else max_val_2)) - 1) % (if (n > max_val_3) == true then n else max_val_3)
         self.merge_goto at
       "merge.prev" ->
-        _le62 = self.merge.view
-        if _le62.is_none
+        let Some(mut m) = self.merge.view else
           return true
-        mut m = (_le62.unwrap)
         mut n = Workbench._merge_conflict_count m
-        _ifv72 = do
+        mut at = do
           if cmd == "merge.next"
-            _mx69 = 1
-            (m.at + 1) % (if (n > _mx69) == true then n else _mx69)
+            max_val_4 = 1
+            (m.at + 1) % (if (n > max_val_4) == true then n else max_val_4)
           else
-            _mx70 = 1
-            _mx71 = 1
-            ((m.at + (if (n > _mx70) == true then n else _mx70)) - 1) % (if (n > _mx71) == true then n else _mx71)
-        mut at = _ifv72
+            max_val_5 = 1
+            max_val_6 = 1
+            ((m.at + (if (n > max_val_5) == true then n else max_val_5)) - 1) % (if (n > max_val_6) == true then n else max_val_6)
         self.merge_goto at
       "merge.accept_all_current" ->
-        _le73 = self.merge.view
-        if _le73.is_none
+        let Some(mut m) = self.merge.view else
           return true
-        mut m = (_le73.unwrap)
         mut n = Workbench._merge_conflict_count m
         mut current = cmd.ends_with "current"
         for k in 0..n
           self.merge_take k (current, not current)
       "merge.accept_all_incoming" ->
-        _le77 = self.merge.view
-        if _le77.is_none
+        let Some(mut m) = self.merge.view else
           return true
-        mut m = (_le77.unwrap)
         mut n = Workbench._merge_conflict_count m
         mut current = cmd.ends_with "current"
         for k in 0..n
@@ -462,204 +399,118 @@ impl Workbench
 
   ## The `k`th conflict: in view in all three, the cursor at it.
   def merge_goto inout self k:i64 -> ()
-    _le81 = self.merge.view
-    if _le81.is_none
+    let Some(mut m) = self.merge.view else
       return ()
-    mut m = (_le81.unwrap)
-    _call84 = m.segs.filter fn (s)
-      mut _mm83 = false
+    call_res = m.segs.filter fn (s)
+      mut matched = false
       match s
-        Seg.Conflict(_, _, _, _, _) -> _mm83 = true
+        Seg.Conflict(_, _, _, _, _) -> matched = true
         _ -> ()
-      _mm83
-    _le85 = _call84.nth k
-    mut lines_opt = None
-    mut _lem86 = false
-    if not _lem86
-      match _le85
-        Some(Seg.Conflict(_, _, _, _, lines)) ->
-          _lem86 = true
-          lines_opt = Some lines
-        _ -> ()
-    if not _lem86
+      matched
+    let Some(Seg.Conflict(_, _, _, _, mut lines)) = call_res.nth k else
       return ()
-    mut lines = lines_opt.unwrap
     m.at = k
-    _ss88 = lines.0
-    _ss89 = 3
-    m.incoming.scroll_y = if (_ss88 > _ss89) == true then (_ss88 - _ss89) else 0
-    _ss90 = lines.1
-    _ss91 = 3
-    m.current.scroll_y = if (_ss90 > _ss91) == true then (_ss90 - _ss91) else 0
+    lhs_val = lines.0
+    lhs_val_2 = 3
+    m.incoming.scroll_y = if (lhs_val > lhs_val_2) == true then (lhs_val - lhs_val_2) else 0
+    lhs_val_3 = lines.1
+    lhs_val_4 = 3
+    m.current.scroll_y = if (lhs_val_3 > lhs_val_4) == true then (lhs_val_3 - lhs_val_4) else 0
     mut (win, found) = (m.win, self.merge_place k)
-    _ifl92 = (self.windows.find (fn (w) = w.win.id == win), found)
-    if ((_ifl92.0.is_some) and (_ifl92.1.is_some))
-      mut w = (_ifl92.0.unwrap)
-      mut a = ((_ifl92.1.unwrap)).0
+    target = (self.windows.find (fn (w) = w.win.id == win), found)
+    if ((target.0.is_some) and (target.1.is_some))
+      mut w = (target.0.unwrap)
+      mut a = ((target.1.unwrap)).0
       w.ed.cursor = a
       w.ed.anchor = None
       mut line = w.ed.doc.rope.char_to_line a
-      _ss93 = 3
-      w.ed.scroll_y = if (line > _ss93) == true then (line - _ss93) else 0
+      lhs_val_5 = 3
+      w.ed.scroll_y = if (line > lhs_val_5) == true then (line - lhs_val_5) else 0
 
   ## Where the `k`th conflict is in the result now: its markers while
   ## it's open, else the text put in its place (nearest where it went).
   def merge_place self k:i64 -> Option[(i64, i64)]
     mut m = self.merge.view?
     mut w = (self.windows.find (fn (w) = w.win.id == m.win))?
-    _call96 = m.segs.filter fn (s)
-      mut _mm95 = false
+    call_res = m.segs.filter fn (s)
+      mut matched = false
       match s
-        Seg.Conflict(_, _, _, _, _) -> _mm95 = true
+        Seg.Conflict(_, _, _, _, _) -> matched = true
         _ -> ()
-      _mm95
-    _le97 = (_call96.nth k)?
-    mut current_opt = None
-    mut incoming_opt = None
-    mut done_opt = None
-    mut _lem98 = false
-    if not _lem98
-      match _le97
-        Seg.Conflict(current, incoming, _, done, _) ->
-          _lem98 = true
-          current_opt = Some current
-          incoming_opt = Some incoming
-          done_opt = Some done
-        _ -> ()
-    if not _lem98
+      matched
+    let Seg.Conflict(mut current, mut incoming, _, mut done, _) = (call_res.nth k)? else
       return None
-    mut current = current_opt.unwrap
-    mut incoming = incoming_opt.unwrap
-    mut done = done_opt.unwrap
     mut doc = w.ed.doc
-    _mv103 = do
-      _ms99 = done
-      mut _mf100 = false
-      mut _mres101: Option[Option[(i64, i64)]] = None
-      if not _mf100
-        if (_ms99.is_none)
-          _mf100 = true
-          mut lines = doc_lines doc
-          mut c = ((scan lines).find (fn (c:Conflict) = ((joined (c.current lines)) == current) and ((joined (c.incoming lines)) == incoming)))?
-          mut a = doc.rope.line_to_char c.start
-          mut b = if ((c.r_end + 1) < doc.len_lines) == true then (doc.rope.line_to_char (c.r_end + 1)) else doc.rope.len_chars
-          _mres101 = Some (Some (a, b))
-      if not _mf100
-        if (_ms99.is_some)
-          mut text = ((_ms99.unwrap)).0
-          mut near = ((_ms99.unwrap)).1
-          _mf100 = true
-          if text.is_empty
-            return Some (near, near)
-          mut all = "${doc.rope}"
-          mut n = (_ben_utf8_chars text).length
-          mut best: Option[i64] = None
-          mut _off = 0
-          while _off <= all.length - text.length
-            mut _idx = str_index_of all[_off:] text
-            if _idx < 0
-              break
-            mut byte = _off + _idx
-            mut ch = (_ben_utf8_chars all[:byte]).length
-            if best.is_none_or (fn (b) = (if ch > near then (ch - near) else (near - ch)) < (if b > near then (b - near) else (near - b)))
-              best = Some ch
-            _off = byte + text.length
-          _mres101 = Some (best.map (fn (a) = (a, a + n)))
-      _mres101.unwrap
-    _mv103
+    match done
+      None ->
+        mut lines = doc_lines doc
+        mut c = ((scan lines).find (fn (c:Conflict) = ((joined (c.current lines)) == current) and ((joined (c.incoming lines)) == incoming)))?
+        mut a = doc.rope.line_to_char c.start
+        mut b = if ((c.r_end + 1) < doc.len_lines) == true then (doc.rope.line_to_char (c.r_end + 1)) else doc.rope.len_chars
+        Some (a, b)
+      Some((mut text, mut near)) ->
+        if text.is_empty
+          return Some (near, near)
+        mut all = "${doc.rope}"
+        mut n = (_ben_utf8_chars text).length
+        mut best: Option[i64] = None
+        mut _off = 0
+        while _off <= all.length - text.length
+          mut _idx = str_index_of all[_off:] text
+          if _idx < 0
+            break
+          mut byte = _off + _idx
+          mut ch = (_ben_utf8_chars all[:byte]).length
+          if best.is_none_or (fn (b) = (if ch > near then (ch - near) else (near - ch)) < (if b > near then (b - near) else (near - b)))
+            best = Some ch
+          _off = byte + text.length
+        best.map (fn (a) = (a, a + n))
+      _ -> panic "non-exhaustive match"
 
   ## Take (current, incoming) of the `k`th conflict into the result.
   def merge_take inout self k:i64 take:(bool, bool) -> ()
-    _le104 = self.merge_place k
-    if _le104.is_none
+    let Some((mut a, mut b)) = self.merge_place k else
       self.say "That conflict was changed by hand in the result"
       return ()
-    mut a = ((_le104.unwrap)).0
-    mut b = ((_le104.unwrap)).1
-    _le105 = self.merge.view
-    if _le105.is_none
+    let Some(mut m) = self.merge.view else
       return ()
-    mut m = (_le105.unwrap)
-    _call108 = m.segs.filter fn (s)
-      mut _mm107 = false
+    call_res = m.segs.filter fn (s)
+      mut matched = false
       match s
-        Seg.Conflict(_, _, _, _, _) -> _mm107 = true
+        Seg.Conflict(_, _, _, _, _) -> matched = true
         _ -> ()
-      _mm107
-    _le109 = _call108.nth k
-    mut current_opt = None
-    mut incoming_opt = None
-    mut t_opt = None
-    mut done_opt = None
-    mut _lem110 = false
-    if not _lem110
-      match _le109
-        Some(_vp111) ->
-          match _vp111
-            Seg.Conflict(current, incoming, t, done, _) ->
-              _lem110 = true
-              current_opt = Some current
-              incoming_opt = Some incoming
-              t_opt = Some t
-              done_opt = Some done
-            _ -> ()
-        _ -> ()
-    if not _lem110
+      matched
+    let Some(Seg.Conflict(mut current, mut incoming, mut t, mut done, _)) = call_res.nth k else
       return ()
-    mut current = current_opt.unwrap
-    mut incoming = incoming_opt.unwrap
-    mut t = t_opt.unwrap
-    mut done = done_opt.unwrap
-    _mv115 = do
-      _ms112 = take
-      mut _mf113 = false
-      mut _mres114: Option[String] = None
-      if not _mf113
-        if ((_ms112.0 == true) and (_ms112.1 == true))
-          _mf113 = true
-          _mres114 = Some ("$current$incoming")
-      if not _mf113
-        if ((_ms112.0 == true) and (_ms112.1 == false))
-          _mf113 = true
-          _mres114 = Some (current)
-      if not _mf113
-        if ((_ms112.0 == false) and (_ms112.1 == true))
-          _mf113 = true
-          _mres114 = Some (incoming)
-      if not _mf113
-        if ((_ms112.0 == false) and (_ms112.1 == false))
-          _mf113 = true
-          _mres114 = Some ("<<<<<<< ${m.labels.1}\n$current=======\n$incoming>>>>>>> ${m.labels.0}\n")
-      _mres114.unwrap
-    mut text = _mv115
+    mut text = match take
+      (true, true) -> "$current$incoming"
+      (true, false) -> current
+      (false, true) -> incoming
+      (false, false) -> "<<<<<<< ${m.labels.1}\n$current=======\n$incoming>>>>>>> ${m.labels.0}\n"
+      _ -> panic "non-exhaustive match"
     t = take
     done = if (take == (false, false)) == true then None else (Some (text, a))
     mut win = m.win
-    if let Some(_ifb116) = self.windows.find (fn (w) = w.win.id == win)
-      mut w = _ifb116
+    if let Some(mut w) = self.windows.find (fn (w) = w.win.id == win)
       mut cur = w.ed.cursor
       w.ed.doc.replace a b text cur
       w.ed.cursor = a
 
   ## How many conflicts the result still has markers for.
   def merge_left self -> i64
-    _le117 = self.merge.view
-    if _le117.is_none
+    let Some(mut m) = self.merge.view else
       return 0
-    mut m = (_le117.unwrap)
     (self.windows.find (fn (w) = w.win.id == m.win)).map_or 0 (fn (w) = (scan (doc_lines w.ed.doc)).length)
 
   ## Complete Merge: saved and staged (with conflicts left: asked again).
   def merge_complete inout self -> ()
     mut left = self.merge_left
-    _le118 = self.merge.view
-    if _le118.is_none
+    let Some(mut m) = self.merge.view else
       return ()
-    mut m = (_le118.unwrap)
     if (left > 0) and (m.warned.is_none_or (fn (t) = ((os_monotonic_ms ()) - t) > (5 * 1000)))
       m.warned = Some (os_monotonic_ms ())
-      _fmt119 = if (left == 1) == true then "" else "s"
-      self.say "$left conflict$_fmt119 left: Complete Merge again to keep them"
+      formatted = if (left == 1) == true then "" else "s"
+      self.say "$left conflict$formatted left: Complete Merge again to keep them"
       return ()
     (win, path_c) = (m.win, m.path)
     self.merge.view = None
@@ -668,35 +519,17 @@ impl Workbench
     _ch_st = make_chan[Result[(), String]] 0
     tx = _ch_st
     rx = _ch_st
-    _sp124 = fn ()
+    task = fn ()
       mut dir = ((Some (path_c.parent)).map Path.to_path_buf) ?? (Path ".")
       sync.sleep_ms 150
       mut r = ((((((turbine_host.command "git").arg "-C").arg dir).arg "add").arg "--").arg path_c).output
-      _mv123 = do
-        _ms120 = r
-        mut _mf121 = false
-        mut _mres122: Option[Result[(), String]] = None
-        if not _mf121
-          if (_ms120.is_ok)
-            mut o = (_ms120.unwrap)
-            if (o.status.success)
-              _mf121 = true
-              _mres122 = Some (Ok ())
-        if not _mf121
-          if (_ms120.is_ok)
-            mut o = (_ms120.unwrap)
-            _mf121 = true
-            _mres122 = Some (Err o.stderr.trim)
-        if not _mf121
-          match _ms120
-            Err(e) ->
-              _mf121 = true
-              _mres122 = Some (Err "$e")
-            _ -> ()
-        _mres122.unwrap
-      tx.send _mv123
+      match_val = match r
+        Ok(mut o) if o.status.success -> Ok ()
+        Ok(mut o) -> Err o.stderr.trim
+        Err(e) -> Err "$e"
+      tx.send match_val
       ()
-    spawn _sp124
+    spawn task
     self.merge.staging = Some (name, rx)
     self.layout_dock
 
@@ -707,9 +540,9 @@ impl Workbench
     mut m = self.merge.view?
     if ((self.editor_index.map (fn (i) = self.windows[i].win.id)) != (Some m.win)) or (editors.h < 12)
       return None
-    _mx125 = (editors.h * 45) / 100
-    _mx126 = 6
-    mut top_h = if (_mx125 > _mx126) == true then _mx125 else _mx126
+    max_val = (editors.h * 45) / 100
+    max_val_2 = 6
+    mut top_h = if (max_val > max_val_2) == true then max_val else max_val_2
     mut bar = Rect.new editors.x editors.y editors.w 1
     mut half = editors.w / 2
     mut left = Rect.new editors.x (editors.y + 1) (half + 1) (top_h - 1)
@@ -719,118 +552,96 @@ impl Workbench
 
   ## The result window's place while merging (layout).
   pub def merge_layout inout self editors:Rect -> ()
-    _le127 = self.merge_rects editors
-    if _le127.is_none
+    extracted = self.merge_rects editors
+    if extracted.is_none
       return ()
-    mut result = ((_le127.unwrap)).3
+    mut result = ((extracted.unwrap)).3
     mut win = self.merge.view.unwrap.win
-    if let Some(_ifb128) = self.windows.find (fn (w) = w.win.id == win)
-      mut w = _ifb128
+    if let Some(mut w) = self.windows.find (fn (w) = w.win.id == win)
       w.win.zoomed = false
       w.win.rect = result
 
   pub def draw_merge inout self inout c:Canvas theme:Theme -> ()
     mut editors = self.layout.editors
-    _le129 = self.merge_rects editors
-    if _le129.is_none
+    let Some((mut bar, mut left, mut right)) = self.merge_rects editors else
       return ()
-    mut bar = ((_le129.unwrap)).0
-    mut left = ((_le129.unwrap)).1
-    mut right = ((_le129.unwrap)).2
     mut left_n = self.merge_left
     mut m = self.merge.view.unwrap
     mut s = theme.scheme
     c.fill bar " " s.menu
-    _call132 = m.segs.filter fn (s)
-      mut _mm131 = false
+    call_res = m.segs.filter fn (s)
+      mut matched = false
       match s
-        Seg.Conflict(_, _, _, _, _) -> _mm131 = true
+        Seg.Conflict(_, _, _, _, _) -> matched = true
         _ -> ()
-      _mm131
-    mut n = _call132.length
+      matched
+    mut n = call_res.length
     mut name = (m.path.file_name) ?? ""
     mut what = " Merging $name — conflict ${m.at + 1} of $n, $left_n left "
-    _base133 = s.menu
-    mut _su134 = _base133
-    _base135 = s.menu.attrs
-    mut _su136 = _base135
-    _su136.bold = true
-    _su134.attrs = _su136
-    c.r_print bar.x bar.y what _su134
+    base_val = s.menu
+    mut updated = base_val
+    base_val_2 = s.menu.attrs
+    mut updated_2 = base_val_2
+    updated_2.bold = true
+    updated.attrs = updated_2
+    c.r_print bar.x bar.y what updated
     m.buttons.clear
     mut x = bar.right
-    for _for137 in [("[Close]", "merge.close"), ("[Complete Merge]", "merge.complete"), ("[Next ▶]", "merge.next"), ("[◀ Prev]", "merge.prev")]
-      mut label = _for137.0
-      mut cmd = _for137.1
+    for (mut label, mut cmd) in [("[Close]", "merge.close"), ("[Complete Merge]", "merge.complete"), ("[Next ▶]", "merge.next"), ("[◀ Prev]", "merge.prev")]
       x -= (trunc_i32 (str_width label)) + 1
-      _ifv142 = do
+      mut st = do
         if cmd == "merge.complete"
           s.menu_selected
         else
-          _base140 = s.menu
-          mut _su141 = _base140
-          _su141.fg = s.menu_hotkey.fg
-          _su141
-      mut st = _ifv142
+          base_val_3 = s.menu
+          mut updated_3 = base_val_3
+          updated_3.fg = s.menu_hotkey.fg
+          updated_3
       c.r_print x bar.y label st
       m.buttons.push (Rect.new x bar.y (trunc_i32 (str_width label)) 1, cmd)
     m.panes = (left, right)
     m.boxes.clear
     mut labels = m.labels
-    for _for143 in [(m.incoming, left), (m.current, right)].enumerate
-      mut k = _for143.0
-      mut pane = (_for143.1).0
-      mut r = (_for143.1).1
+    for entry in [(m.incoming, left), (m.current, right)].enumerate
+      mut k = entry.0
+      mut pane = (entry.1).0
+      mut r = (entry.1).1
       mut fs = s.frame
       c.fill r " " s.editor
       turbine_ui.frame.draw_frame c r theme.style.inactive_frame fs
-      _ifv146 = do
+      mut title = do
         if k == 0
-          _fmt144 = if (labels.0.is_empty) == true then "theirs" else labels.0
-          " Incoming: $_fmt144 "
+          formatted = if (labels.0.is_empty) == true then "theirs" else labels.0
+          " Incoming: $formatted "
         else
-          _fmt145 = if (labels.1.is_empty) == true then "yours" else labels.1
-          " Current: $_fmt145 "
-      mut title = _ifv146
-      _base147 = s.editor
-      mut _su148 = _base147
-      _su148.fg = if (k == 0) == true then vga.LIGHT_CYAN else vga.LIGHT_GREEN
-      c.r_print (r.x + 2) r.y title _su148
+          formatted_2 = if (labels.1.is_empty) == true then "yours" else labels.1
+          " Current: $formatted_2 "
+      base_val_4 = s.editor
+      mut updated_4 = base_val_4
+      updated_4.fg = if (k == 0) == true then vga.LIGHT_CYAN else vga.LIGHT_GREEN
+      c.r_print (r.x + 2) r.y title updated_4
       pane.draw c (r.inset 1) theme false false
     mut ci = 0
     for seg in m.segs
-      _le149 = seg
-      mut lines_opt = None
-      mut take_opt = None
-      mut _lem150 = false
-      if not _lem150
-        match _le149
-          Seg.Conflict(_, _, take, _, lines) ->
-            _lem150 = true
-            lines_opt = Some lines
-            take_opt = Some take
-          _ -> ()
-      if not _lem150
+      let Seg.Conflict(_, _, mut take, _, mut lines) = seg else
         continue
-      mut lines = lines_opt.unwrap
-      mut take = take_opt.unwrap
-      for _for151 in [(m.incoming, left, lines.0, take.1), (m.current, right, lines.1, take.0)].enumerate
-        mut side = _for151.0
-        mut pane = (_for151.1).0
-        mut r = (_for151.1).1
-        mut line = (_for151.1).2
-        mut on = (_for151.1).3
-        _ss152 = 1
-        mut line = if (line > _ss152) == true then (line - _ss152) else 0
+      for entry_2 in [(m.incoming, left, lines.0, take.1), (m.current, right, lines.1, take.0)].enumerate
+        mut side = entry_2.0
+        mut pane = (entry_2.1).0
+        mut r = (entry_2.1).1
+        mut line = (entry_2.1).2
+        mut on = (entry_2.1).3
+        lhs_val = 1
+        mut line = if (line > lhs_val) == true then (line - lhs_val) else 0
         if line < pane.scroll_y
           continue
         mut row = (pane.screen_place line 0).0
         mut inner = r.inset 1
         if (row < 0) or (row >= inner.h)
           continue
-        _fmt153 = if (on) == true then "X" else " "
-        _fmt154 = if (side == 0) == true then "Incoming" else "Current"
-        mut label = " [$_fmt153] Accept $_fmt154 "
+        formatted_3 = if (on) == true then "X" else " "
+        formatted_4 = if (side == 0) == true then "Incoming" else "Current"
+        mut label = " [$formatted_3] Accept $formatted_4 "
         mut w = trunc_i32 (str_width label)
         mut x = (inner.right - w) - 1
         mut st = if (ci == m.at) == true then s.menu_selected else s.menu
@@ -842,82 +653,49 @@ impl Workbench
   ## (the wheel scrolls them). True: it was there.
   pub def merge_mouse inout self m:MouseEvent -> bool
     mut editors = self.layout.editors
-    _le155 = self.merge_rects editors
-    if _le155.is_none
+    let Some((mut bar, mut left, mut right)) = self.merge_rects editors else
       return false
-    mut bar = ((_le155.unwrap)).0
-    mut left = ((_le155.unwrap)).1
-    mut right = ((_le155.unwrap)).2
     if ((not (bar.contains m.pos)) and (not (left.contains m.pos))) and (not (right.contains m.pos))
       return false
-    _le156 = self.merge.view
-    if _le156.is_none
+    let Some(mut view) = self.merge.view else
       return false
-    mut view = (_le156.unwrap)
-    _m157 = m.kind
-    mut _mf158 = false
-    if not _mf158
-      match _m157
-        MouseKind.Down(_vp159) ->
-          if (_vp159 == Button.Left)
-            _mf158 = true
-            _ifl160 = view.buttons.find (fn (b) = b.0.contains m.pos)
-            if (_ifl160.is_some)
-              mut cmd = ((_ifl160.unwrap)).1
-              self.merge_command cmd
-            else
-              _ifl161 = view.boxes.find (fn (b) = b.0.contains m.pos)
-              if (_ifl161.is_some)
-                mut k = ((_ifl161.unwrap)).1
-                mut current = ((_ifl161.unwrap)).2
-                _call164 = view.segs.filter fn (s)
-                  mut _mm163 = false
-                  match s
-                    Seg.Conflict(_, _, _, _, _) -> _mm163 = true
-                    _ -> ()
-                  _mm163
-                _le165 = _call164.nth k
-                mut take_opt = None
-                mut _lem166 = false
-                if not _lem166
-                  match _le165
-                    Some(_vp167) ->
-                      match _vp167
-                        Seg.Conflict(_, _, take, _, _) ->
-                          _lem166 = true
-                          take_opt = Some take
-                        _ -> ()
-                    _ -> ()
-                if not _lem166
-                  return true
-                mut take = take_opt.unwrap
-                mut t = if (current) == true then (not take.0, take.1) else (take.0, not take.1)
-                view.at = k
-                self.merge_take k t
-        _ -> ()
-    if not _mf158
-      if (_m157 == MouseKind.ScrollUp)
-        _mf158 = true
+    match m.kind
+      MouseKind.Down(Button.Left) ->
+        if let Some(entry) = view.buttons.find (fn (b) = b.0.contains m.pos)
+          mut cmd = entry.1
+          self.merge_command cmd
+        else
+          if let Some(entry) = view.boxes.find (fn (b) = b.0.contains m.pos)
+            mut k = entry.1
+            mut current = entry.2
+            call_res = view.segs.filter fn (s)
+              mut matched = false
+              match s
+                Seg.Conflict(_, _, _, _, _) -> matched = true
+                _ -> ()
+              matched
+            let Some(Seg.Conflict(_, _, mut take, _, _)) = call_res.nth k else
+              return true
+            mut t = if (current) == true then (not take.0, take.1) else (take.0, not take.1)
+            view.at = k
+            self.merge_take k t
+      MouseKind.ScrollUp ->
         mut by = if (m.kind == MouseKind.ScrollUp) == true then -3 else 3
         mut pane = if (left.contains m.pos) == true then view.incoming else view.current
-        _ss168 = pane.doc.len_lines
-        _ss169 = 1
-        mut max = if (_ss168 > _ss169) == true then (_ss168 - _ss169) else 0
-        _cl170 = (trunc_i64 pane.scroll_y) + by
-        pane.scroll_y = trunc_i64 (if (_cl170 < 0) == true then 0 else (if (_cl170 > (trunc_i64 max)) == true then (trunc_i64 max) else _cl170))
-    if not _mf158
-      if (_m157 == MouseKind.ScrollDown)
-        _mf158 = true
+        lhs_val = pane.doc.len_lines
+        lhs_val_2 = 1
+        mut max = if (lhs_val > lhs_val_2) == true then (lhs_val - lhs_val_2) else 0
+        clamped_in = (trunc_i64 pane.scroll_y) + by
+        pane.scroll_y = trunc_i64 (if (clamped_in < 0) == true then 0 else (if (clamped_in > (trunc_i64 max)) == true then (trunc_i64 max) else clamped_in))
+      MouseKind.ScrollDown ->
         mut by = if (m.kind == MouseKind.ScrollUp) == true then -3 else 3
         mut pane = if (left.contains m.pos) == true then view.incoming else view.current
-        _ss171 = pane.doc.len_lines
-        _ss172 = 1
-        mut max = if (_ss171 > _ss172) == true then (_ss171 - _ss172) else 0
-        _cl173 = (trunc_i64 pane.scroll_y) + by
-        pane.scroll_y = trunc_i64 (if (_cl173 < 0) == true then 0 else (if (_cl173 > (trunc_i64 max)) == true then (trunc_i64 max) else _cl173))
-    if not _mf158
-      _mf158 = true
-      ()
+        lhs_val_3 = pane.doc.len_lines
+        lhs_val_4 = 1
+        mut max = if (lhs_val_3 > lhs_val_4) == true then (lhs_val_3 - lhs_val_4) else 0
+        clamped_in_2 = (trunc_i64 pane.scroll_y) + by
+        pane.scroll_y = trunc_i64 (if (clamped_in_2 < 0) == true then 0 else (if (clamped_in_2 > (trunc_i64 max)) == true then (trunc_i64 max) else clamped_in_2))
+      _ -> ()
     true
 
   ## For tests and agents: take sides of the `k`th conflict.

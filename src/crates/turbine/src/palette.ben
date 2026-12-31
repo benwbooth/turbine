@@ -51,22 +51,12 @@ pub def fuzzy_marks query:String text:String -> Array[(u32, u32)]
   mut out: Array[(u32, u32)] = []
   mut it = text.char_indices
   for qc in _ben_utf8_chars query.to_lower
-    for _for0 in it.by_ref
-      mut b = _for0.0
-      mut c = _for0.1
+    for (mut b, mut c) in it.by_ref
       if c.to_lower == qc
         mut e = trunc_u32 (b + c.len_utf8)
-        _m1 = out.last_mut
-        mut _mf2 = false
-        if not _mf2
-          if (_m1.is_some)
-            mut last = (_m1.unwrap)
-            if (last.1 == (trunc_u32 b))
-              _mf2 = true
-              last.1 = e
-        if not _mf2
-          _mf2 = true
-          out.push (trunc_u32 b, e)
+        match out.last_mut
+          Some(mut last) if last.1 == (trunc_u32 b) -> last.1 = e
+          _ -> out.push (trunc_u32 b, e)
         break
   out
 
@@ -87,11 +77,10 @@ pub def fuzzy query:String text:String -> Option[i32]
         break
       ti += 1
     mut i = found?
-    mut _sc4 = (i == 0)
-    if not _sc4
-      _ms3 = t[i - 1]
-      _sc4 = ((_ms3 == " ") or (_ms3 == "/") or (_ms3 == "_") or (_ms3 == "-") or (_ms3 == ".") or (_ms3 == ":"))
-    mut word_start = _sc4
+    mut cond = (i == 0)
+    if not cond
+      cond = t[i - 1] is " " | "/" | "_" | "-" | "." | ":"
+    mut word_start = cond
     score += (1 + (if (prev == (Some (i - 1))) == true then 5 else 0)) + (if (word_start) == true then 3 else 0)
     prev = Some i
     ti = i + 1
@@ -107,27 +96,25 @@ impl Palette
     tx = _ch_p
     rx = _ch_p
     roots_c = roots.to_vec
-    _sp8 = fn ()
+    task = fn ()
       mut out: Array[Path] = []
       mut stack: Array[Path] = roots_c.rev
       while let Some(d) = stack.pop_opt
-        _le5 = turbine_host.app_fs.read_dir d
-        if _le5.is_err
+        let Ok(mut rd) = turbine_host.app_fs.read_dir d else
           continue
-        mut rd = (_le5.unwrap)
         for e in rd
           if e.meta.is_dir
-            mut _sc7 = (not e.meta.is_symlink)
-            if _sc7
-              _ms6 = e.name
-              _sc7 = (not ((_ms6 == ".git") or (_ms6 == "target") or (_ms6 == "node_modules") or (_ms6 == ".direnv") or (_ms6 == "result") or (_ms6 == "__pycache__") or (_ms6 == ".venv")))
-            if (_sc7 and true)
+            mut cond = (not e.meta.is_symlink)
+            if cond
+              scrutinee = e.name
+              cond = (not ((scrutinee == ".git") or (scrutinee == "target") or (scrutinee == "node_modules") or (scrutinee == ".direnv") or (scrutinee == "result") or (scrutinee == "__pycache__") or (scrutinee == ".venv")))
+            if (cond and true)
               stack.push e.path
           elif out.length < 50000
             out.push e.path
       tx.send out
       ()
-    spawn _sp8
+    spawn task
     p.files_rx = Some rx
     p.refilter
     p
@@ -138,42 +125,27 @@ impl Palette
 
   ## Take the file list when it's ready.
   pub def poll inout self -> bool
-    _le9 = self.files_rx
-    if _le9.is_none
+    let Some(mut rx) = self.files_rx else
       return false
-    mut rx = (_le9.unwrap)
-    _trv10 = rx.try_recv
-    _le11 = if (_trv10.is_some) == true then Ok (_trv10.unwrap) else Err "empty"
-    if _le11.is_err
+    received = rx.try_recv
+    let Ok(mut files) = if (received.is_some) == true then Ok (received.unwrap) else Err "empty" else
       return false
-    mut files = (_le11.unwrap)
     self.files_rx = None
-    _call19 = files.map fn (p)
+    call_res = files.map fn (p)
       mut base = self.roots.find (fn (r:Path) = p.starts_with r)
-      _call14 = base.and_then fn (b:Path)
-        _sp12 = p
-        _pfx13 = b
-        (if (_sp12.starts_with _pfx13) == true then Some _sp12[_pfx13.length:] else None).ok
-      mut rel = (_call14 ?? p).to_path_buf
+      call_res_2 = base.and_then fn (b:Path)
+        text = p
+        prefix_str = b
+        (if (text.starts_with prefix_str) == true then Some text[prefix_str.length:] else None).ok
+      mut rel = (call_res_2 ?? p).to_path_buf
       mut name = (rel.file_name) ?? ""
       mut dir = ((Some (rel.parent)).map (fn (d) = "${d.display}")) ?? ""
-      _mv18 = do
-        _ms15 = base.and_then (fn (b:Path) = b.file_name)
-        mut _mf16 = false
-        mut _mres17: Option[String] = None
-        if not _mf16
-          if (_ms15.is_some)
-            mut f = (_ms15.unwrap)
-            if (self.roots.length > 1)
-              _mf16 = true
-              _mres17 = Some (if (dir.is_empty) == true then f else "$f · $dir")
-        if not _mf16
-          _mf16 = true
-          _mres17 = Some (dir)
-        _mres17.unwrap
-      mut dir = _mv18
+      mut dir = match base.and_then (fn (b:Path) = b.file_name)
+        Some(mut f) if self.roots.length > 1 ->
+          if (dir.is_empty) == true then f else "$f · $dir"
+        _ -> dir
       Item { label: name, detail: dir, pick: Pick.Open p }
-    self.files = _call19
+    self.files = call_res
     self.refilter
     true
 
@@ -184,145 +156,89 @@ impl Palette
     self.refilter
 
   pub def title self -> String
-    _mv23 = do
-      _ms20 = (_ben_utf8_chars self.input.text).next
-      mut _mf21 = false
-      mut _mres22: Option[String] = None
-      if not _mf21
-        if ((_ms20.is_some) and ((_ms20.unwrap) == "?"))
-          _mf21 = true
-          _mres22 = Some ("Help: what the palette can do")
-      if not _mf21
-        if ((_ms20.is_some) and ((_ms20.unwrap) == ">"))
-          _mf21 = true
-          _mres22 = Some ("Command Palette")
-      if not _mf21
-        if ((_ms20.is_some) and ((_ms20.unwrap) == ":"))
-          _mf21 = true
-          _mres22 = Some ("Go to Line")
-      if not _mf21
-        if ((_ms20.is_some) and ((_ms20.unwrap) == "@"))
-          _mf21 = true
-          _mres22 = Some ("Go to Symbol in Editor")
-      if not _mf21
-        if ((_ms20.is_some) and ((_ms20.unwrap) == "#"))
-          _mf21 = true
-          _mres22 = Some ("Go to Symbol in Workspace")
-      if not _mf21
-        _mf21 = true
-        _mres22 = Some ("Go to File")
-      _mres22.unwrap
-    _mv23
+    match (_ben_utf8_chars self.input.text).next
+      Some("?") -> "Help: what the palette can do"
+      Some(">") -> "Command Palette"
+      Some(":") -> "Go to Line"
+      Some("@") -> "Go to Symbol in Editor"
+      Some("#") -> "Go to Symbol in Workspace"
+      _ -> "Go to File"
 
   ## Rebuild the list for what's typed.
   pub def refilter inout self -> ()
     mut text = self.input.text
     if text.starts_with "?"
       mut modes = [("", "… Go to File"), (">", "> Show and Run Commands"), ("@", "@ Go to Symbol in Editor"), ("#", "# Go to Symbol in Workspace"), (":", ": Go to Line"), ("?", "? Help")]
-      self.shown = modes.map (fn (_cp0) = Item { label: "${_cp0.1}", detail: "", pick: Pick.Mode "${_cp0.0}" })
+      self.shown = modes.map (fn ((a, b)) = Item { label: "${b}", detail: "", pick: Pick.Mode "${a}" })
       self.list.set_rows (self.shown.map (fn (i:Item) = Row.new i.label))
       self.list.select 0
       return ()
-    _mv31 = do
-      _ms24 = (_ben_utf8_chars text).next
-      mut _mf25 = false
-      mut _mres26: Option[(Array[Item], String)] = None
-      if not _mf25
-        if ((_ms24.is_some) and ((_ms24.unwrap) == ">"))
-          _mf25 = true
-          _mres26 = Some ((self.commands, text[1:].trim))
-      if not _mf25
-        if ((_ms24.is_some) and ((_ms24.unwrap) == "@"))
-          _mf25 = true
-          _mres26 = Some ((self.symbols, text[1:].trim))
-      if not _mf25
-        if ((_ms24.is_some) and ((_ms24.unwrap) == "#"))
-          _mf25 = true
-          self.shown = self.workspace
-          _ifv27 = do
-            if self.shown.is_empty
-              [Row.new (if (text[1:].trim.is_empty) == true then "Type a symbol's name" else self.workspace_empty)]
-            else
-              self.shown.map (fn (i:Item) = (Row.new i.label).detail i.detail)
-          mut rows = _ifv27
-          self.list.set_rows rows
-          self.list.select 0
-          return ()
-          _mres26 = Some ()
-      if not _mf25
-        if ((_ms24.is_some) and ((_ms24.unwrap) == ":"))
-          _mf25 = true
-          _prs28 = text[1:].trim.parse[i64]
-          mut n = (if (_prs28.is_some) == true then Ok (_prs28.unwrap) else Err "parse error").ok
-          _call30 = n.map fn (n)
-            _ss29 = 1
-            Item { label: "Go to line $n", detail: "", pick: Pick.Line (if (n > _ss29) == true then (n - _ss29) else 0) }
-          self.shown = _call30
+    match_val = match (_ben_utf8_chars text).next
+      Some(">") -> (self.commands, text[1:].trim)
+      Some("@") -> (self.symbols, text[1:].trim)
+      Some("#") ->
+        self.shown = self.workspace
+        mut rows = do
           if self.shown.is_empty
-            self.list.set_rows [Row.new "Type a line number"]
+            [Row.new (if (text[1:].trim.is_empty) == true then "Type a symbol's name" else self.workspace_empty)]
           else
-            self.list.set_rows (self.shown.map (fn (i:Item) = Row.new i.label))
-          return ()
-          _mres26 = Some ()
-      if not _mf25
-        _mf25 = true
-        _mres26 = Some ((self.files, text.trim))
-      _mres26.unwrap
-    mut (pool, q) = _mv31
-    _call36 = pool.filter_map fn (it:Item)
+            self.shown.map (fn (i:Item) = (Row.new i.label).detail i.detail)
+        self.list.set_rows rows
+        self.list.select 0
+        return ()
+        ()
+      Some(":") ->
+        parsed = text[1:].trim.parse[i64]
+        mut n = (if (parsed.is_some) == true then Ok (parsed.unwrap) else Err "parse error").ok
+        call_res = n.map fn (n)
+          lhs_val = 1
+          Item { label: "Go to line $n", detail: "", pick: Pick.Line (if (n > lhs_val) == true then (n - lhs_val) else 0) }
+        self.shown = call_res
+        if self.shown.is_empty
+          self.list.set_rows [Row.new "Type a line number"]
+        else
+          self.list.set_rows (self.shown.map (fn (i:Item) = Row.new i.label))
+        return ()
+        ()
+      _ -> (self.files, text.trim)
+    mut (pool, q) = match_val
+    mut scored: Array[(i32, Option[i64], Item)] = pool.filter_map fn (it:Item)
       mut s = ((fuzzy q it.label).map (fn (s:i32) = s + 1000)).or_else (fn () = fuzzy q "${it.detail}/${it.label}")
       s.map fn (s:i32)
-        _ca35 = do
+        arg_val = do
           mut it: Item = it
-          _m34 = it.pick
-          match _m34
-            Pick.Command(c) ->
-              mut c = c
+          match it.pick
+            Pick.Command(mut c) ->
               self.recent_commands.position (fn (r) = r == c)
-            Pick.Open(p) ->
-              mut p = p
+            Pick.Open(mut p) ->
               self.recent_files.position (fn (r) = r == p)
             _ ->
               None
-        (s, _ca35, it)
-    mut scored: Array[(i32, Option[i64], Item)] = _call36
+        (s, arg_val, it)
     if q.is_empty
-      scored.sort_by_key (fn (_cp0) = _cp0.1 ?? 9223372036854775807)
+      scored.sort_by_key (fn (pair) = pair.1 ?? 9223372036854775807)
     else
       scored.sort_by fn (a, b)
-        _call38 = b.1.map_or 0 fn (r)
-          _mn37 = 50
-          50 - (trunc_i32 (if (r < _mn37) == true then r else _mn37))
-        _call40 = a.1.map_or 0 fn (r)
-          _mn39 = 50
-          50 - (trunc_i32 (if (r < _mn39) == true then r else _mn39))
-        if ((b.0 + _call38) < (a.0 + _call40)) == true then -1 else (if ((b.0 + _call38) > (a.0 + _call40)) == true then 1 else 0)
-    mut lately: Array[bool] = (scored.take 500).map (fn (_cp0) = _cp0.1.is_some)
-    self.shown = (scored.take 500).map (fn (_cp0) = _cp0.2)
+        call_res_2 = b.1.map_or 0 fn (r)
+          min_val = 50
+          50 - (trunc_i32 (if (r < min_val) == true then r else min_val))
+        call_res_3 = a.1.map_or 0 fn (r)
+          min_val_2 = 50
+          50 - (trunc_i32 (if (r < min_val_2) == true then r else min_val_2))
+        if ((b.0 + call_res_2) < (a.0 + call_res_3)) == true then -1 else (if ((b.0 + call_res_2) > (a.0 + call_res_3)) == true then 1 else 0)
+    mut lately: Array[bool] = (scored.take 500).map (fn (pair) = pair.1.is_some)
+    self.shown = (scored.take 500).map (fn (pair) = pair.2)
     mut rows: Array[Row] = []
     if self.shown.is_empty
       rows = [Row.new (if (self.files_rx.is_some and (not (text.starts_with [">", "@"]))) == true then "Listing files…" else "No matching results")]
     else
-      for _cp0 in (self.shown.zip lately)
-        mut i = _cp0.0
-        mut recent = _cp0.1
-        _mv44 = do
-          _ms41 = (recent and q.is_empty, i.detail.is_empty)
-          mut _mf42 = false
-          mut _mres43: Option[String] = None
-          if not _mf42
-            if ((_ms41.0 == true) and (_ms41.1 == true))
-              _mf42 = true
-              _mres43 = Some ("recently used")
-          if not _mf42
-            if ((_ms41.0 == true) and (_ms41.1 == false))
-              _mf42 = true
-              _mres43 = Some ("${i.detail}  recently used")
-          if not _mf42
-            _mf42 = true
-            _mres43 = Some (i.detail)
-          _mres43.unwrap
-        mut detail = _mv44
+      for pair in (self.shown.zip lately)
+        mut i = pair.0
+        mut recent = pair.1
+        mut detail = match (recent and q.is_empty, i.detail.is_empty)
+          (true, true) -> "recently used"
+          (true, false) -> "${i.detail}  recently used"
+          _ -> i.detail
         rows.push (((Row.new i.label).detail detail).marks (fuzzy_marks q i.label))
     self.list.set_rows rows
     self.list.select 0

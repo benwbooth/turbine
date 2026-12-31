@@ -15,16 +15,16 @@ def lang name:String -> Option[json.Json]
   data.get_opt name
 
 def strs v:json.Json -> Array[String]
-  _call0 = v.as_array.map fn (a:Array[json.Json])
+  call_res = v.as_array.map fn (a:Array[json.Json])
     a.filter_map (fn (_jv:json.Json) = _jv.as_str)
-  _call0 ?? []
+  call_res ?? []
 
 ## The language servers Helix runs for a language: each one's command and
 ## arguments.
 pub def servers name:String -> Array[Array[String]]
-  _call1 = ((lang name).and_then (fn (l:json.Json) = l["servers"].as_array)).map fn (a:Array[json.Json])
+  call_res = ((lang name).and_then (fn (l:json.Json) = l["servers"].as_array)).map fn (a:Array[json.Json])
     (a.map strs).filter (fn (c) = not c.is_empty)
-  _call1 ?? []
+  call_res ?? []
 
 ## A line comment's token.
 pub def comment name:String -> Option[String]
@@ -33,8 +33,7 @@ pub def comment name:String -> Option[String]
 ## A block comment's start and end.
 pub def block_comment name:String -> Option[(String, String)]
   mut b = strs ((lang name)?)["block"]
-  _tv2 = if ((b.length == 2)) == true then Some (b[0], b[1]) else None
-  _tv2
+  if ((b.length == 2)) == true then Some (b[0], b[1]) else None
 
 ## One level of indentation (spaces, or a tab).
 pub def indent_unit name:String -> Option[String]
@@ -44,21 +43,19 @@ static mut PAIRS_CACHE: Mutex[Dict[String, Array[(String, String)]]] = Mutex.new
 
 ## The pairs that close themselves.
 pub def pairs name:String -> Option[Array[(String, String)]]
-  if let Some(_ifb4) = PAIRS_CACHE.with_lock (fn (_mg3) = _mg3.get name)
-    return Some _ifb4
-  _call5 = (((lang name)?)["pairs"].as_array?).filter_map fn (p:json.Json)
+  if let Some(inner_val) = PAIRS_CACHE.with_lock (fn (guard) = guard.get name)
+    return Some inner_val
+  mut list: Array[(String, String)] = (((lang name)?)["pairs"].as_array?).filter_map fn (p:json.Json)
     mut p = strs p
     Some ((_ben_utf8_chars (p.first?)).next?, (_ben_utf8_chars ((p.get 1)?)).next?)
-  mut list: Array[(String, String)] = _call5
   mut leaked: Array[(String, String)] = list
-  PAIRS_CACHE.with_lock (fn (inout _mg6) = _mg6.insert name leaked)
+  PAIRS_CACHE.with_lock (fn (inout cache) = cache.insert name leaked)
   Some leaked
 
 ## A formatter's command (reads the file on stdin, writes it formatted).
 pub def formatter name:String -> Option[Array[String]]
   mut f = strs ((lang name)?)["formatter"]
-  _tv7 = if ((not f.is_empty)) == true then Some f else None
-  _tv7
+  if ((not f.is_empty)) == true then Some f else None
 
 ## Files that mark a project's root.
 pub def roots name:String -> Array[String]

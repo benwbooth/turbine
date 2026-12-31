@@ -155,36 +155,26 @@ def blame_eq a:Array[Option[Blame]] b:Array[Option[Blame]] -> bool
 type Compared = (Path, u64, Array[u8], Array[Option[i64]], Array[Hunk])
 ## `git show HEAD:file` and `git blame --porcelain HEAD -- file`.
 def read_git path:Path -> (Option[String], Array[Option[Blame]])
-  _le0 = Some (path.parent)
-  if _le0.is_none
+  let Some(mut dir) = Some (path.parent) else
     return (None, [])
-  mut dir = (_le0.unwrap)
-  _le2 = path.file_name
-  if _le2.is_none
+  let Some(mut name) = path.file_name else
     return (None, [])
-  mut name = (_le2.unwrap)
-  _ca3 = do
+  arg_val = do
     mut args: Array[String] = ["show", "HEAD:./$name"]
     (((((turbine_host.command "git").arg "-C").arg dir).args args).output.ok.filter (fn (o) = o.status.success)).map (fn (o) = o.stdout)
-  _le4 = _ca3
-  if _le4.is_none
+  let Some(mut head) = arg_val else
     return (None, [])
-  mut head = (_le4.unwrap)
   mut blame: Array[Option[Blame]] = [None; (str_lines head).length]
-  _ca5 = do
+  arg_val_2 = do
     mut args: Array[String] = ["blame", "--porcelain", "HEAD", "--", name]
     (((((turbine_host.command "git").arg "-C").arg dir).args args).output.ok.filter (fn (o) = o.status.success)).map (fn (o) = o.stdout)
-  _ifl6 = _ca5
-  if (_ifl6.is_some)
-    mut out = (_ifl6.unwrap)
+  if let Some(mut out) = arg_val_2
     mut commits: Dict[String, Blame] = Dict {}
     mut cur: Option[(String, i64)] = None
     for line in str_lines out
-      _sp7 = line
-      _pfx8 = "\t"
-      _ifl9 = if (_sp7.starts_with _pfx8) == true then Some _sp7[_pfx8.length:] else None
-      if (_ifl9.is_some)
-        mut text = (_ifl9.unwrap)
+      text_2 = line
+      prefix_str = "\t"
+      if let Some(mut text) = if (text_2.starts_with prefix_str) == true then Some text_2[prefix_str.length:] else None
         text
         if let Some(pair) = cur
           mut h = pair.0
@@ -226,40 +216,19 @@ def read_git path:Path -> (Option[String], Array[Option[Blame]])
 ## "3 days ago".
 def ago t:i64 -> String
   mut now = ((Ok (datetime.now_utc.timestamp_millis - 0)).map (fn (d) = trunc_i64 (d / 1000))) ?? 0
-  _mx29 = now - t
-  _mx30 = 0
-  mut s = if (_mx29 > _mx30) == true then _mx29 else _mx30
-  _mv34 = do
-    _ms31 = s
-    mut _mf32 = false
-    mut _mres33: Option[(i64, String)] = None
-    if not _mf32
-      if ((_ms31 >= 0) and (_ms31 < 60))
-        _mf32 = true
-        return "just now"
-    if not _mf32
-      if ((_ms31 >= 60) and (_ms31 < 3600))
-        _mf32 = true
-        _mres33 = Some ((s / 60, "minute"))
-    if not _mf32
-      if ((_ms31 >= 3600) and (_ms31 < 86400))
-        _mf32 = true
-        _mres33 = Some ((s / 3600, "hour"))
-    if not _mf32
-      if ((_ms31 >= 86400) and (_ms31 < 2592000))
-        _mf32 = true
-        _mres33 = Some ((s / 86400, "day"))
-    if not _mf32
-      if ((_ms31 >= 2592000) and (_ms31 < 31536000))
-        _mf32 = true
-        _mres33 = Some ((s / 2592000, "month"))
-    if not _mf32
-      _mf32 = true
-      _mres33 = Some ((s / 31536000, "year"))
-    _mres33.unwrap
-  mut (n, unit) = _mv34
-  _fmt35 = if (n == 1) == true then "" else "s"
-  "$n $unit$_fmt35 ago"
+  max_val = now - t
+  max_val_2 = 0
+  mut s = if (max_val > max_val_2) == true then max_val else max_val_2
+  match_val = match s
+    0..60 -> return "just now"
+    60..3600 -> (s / 60, "minute")
+    3600..86400 -> (s / 3600, "hour")
+    86400..2592000 -> (s / 86400, "day")
+    2592000..31536000 -> (s / 2592000, "month")
+    _ -> (s / 31536000, "year")
+  mut (n, unit) = match_val
+  formatted = if (n == 1) == true then "" else "s"
+  "$n $unit$formatted ago"
 
 ## Compare the committed text with the buffer: each buffer line's mark (1
 ## added, 2 changed, 3 lines deleted just after it), its committed line,
@@ -284,22 +253,22 @@ pub def compare head:String now:String -> (Array[u8], Array[Option[i64]], Array[
             marks[new_index + k] = 1
         hunks.push (Hunk { start: new_index, len: new_len, old: [] })
       DiffOp.Delete(old_index, old_len, new_index) ->
-        _mn41 = if new_index > 1 then (new_index - 1) else 0
-        _mn42 = if n_lines > 1 then (n_lines - 1) else 0
-        mut at = if _mn41 < _mn42 then _mn41 else _mn42
+        min_val = if new_index > 1 then (new_index - 1) else 0
+        min_val_2 = if n_lines > 1 then (n_lines - 1) else 0
+        mut at = if min_val < min_val_2 then min_val else min_val_2
         if at < marks.length and marks[at] == 0
           marks[at] = 3
-        _mn43 = old_index + old_len
-        _mn44 = old.length
-        hi = if _mn43 < _mn44 then _mn43 else _mn44
+        min_val_3 = old_index + old_len
+        min_val_4 = old.length
+        hi = if min_val_3 < min_val_4 then min_val_3 else min_val_4
         hunks.push (Hunk { start: at, len: 1, old: old[old_index:hi] })
       DiffOp.Replace(old_index, old_len, new_index, new_len) ->
         for k in 0..new_len
           if (new_index + k) < marks.length
             marks[new_index + k] = 2
-        _mn46 = old_index + old_len
-        _mn47 = old.length
-        hi = if _mn46 < _mn47 then _mn46 else _mn47
+        min_val_5 = old_index + old_len
+        min_val_6 = old.length
+        hi = if min_val_5 < min_val_6 then min_val_5 else min_val_6
         hunks.push (Hunk { start: new_index, len: new_len, old: old[old_index:hi] })
   (marks, map, hunks)
 
@@ -313,15 +282,14 @@ impl Workbench
       self.gitlines.tx = Some _ch_gl
       self.gitlines.rx = Some _ch_gl
     while true
-      _call49 = self.gitlines.rx.map fn (r)
-        _trv48 = r.try_recv
-        if (_trv48.is_some) == true then Ok (_trv48.unwrap) else Err "empty"
-      _wl50 = _call49
-      if not (((_wl50.is_some) and ((_wl50.unwrap).is_ok)))
+      next_item = self.gitlines.rx.map fn (r)
+        received = r.try_recv
+        if (received.is_some) == true then Ok (received.unwrap) else Err "empty"
+      if not (((next_item.is_some) and ((next_item.unwrap).is_ok)))
         break
-      mut p = (((_wl50.unwrap).unwrap)).0
-      mut head = (((_wl50.unwrap).unwrap)).1
-      mut blame = (((_wl50.unwrap).unwrap)).2
+      mut p = (((next_item.unwrap).unwrap)).0
+      mut head = (((next_item.unwrap).unwrap)).1
+      mut blame = (((next_item.unwrap).unwrap)).2
       mut prev = self.gitlines.files.get p
       mut unchanged = prev.is_some_and (fn (pf) = (pf.head == head) and (blame_eq pf.blame blame))
       if not unchanged
@@ -332,37 +300,29 @@ impl Workbench
         self.gitlines.files.insert p f
         self.gitlines.blame_key = None
         self.tick_dirty = true
-    _le51 = front
-    if _le51.is_none
+    let Some(mut i) = front else
       return ()
-    mut i = (_le51.unwrap)
-    _le52 = self.windows[i].ed.doc.path
-    if _le52.is_none
+    let Some(mut path) = self.windows[i].ed.doc.path else
       return ()
-    mut path = (_le52.unwrap)
     mut saved_now = self.windows[i].was_dirty and (not self.windows[i].ed.doc.dirty)
     mut stale = ((self.gitlines.asked.get path).is_none_or (fn (t) = ((os_monotonic_ms ()) - t) > (30 * 1000))) or saved_now
     if (stale and true)
       self.gitlines.asked.insert path (os_monotonic_ms ())
       tx = self.gitlines.tx.unwrap
       p_c = path
-      _sp53 = fn ()
+      task = fn ()
         mut (head, blame) = read_git p_c
         _ = tx.send (p_c, head, blame)
         ()
-      spawn _sp53
-    _le54 = self.gitlines.files.get path
-    if _le54.is_none
+      spawn task
+    let Some(mut f) = self.gitlines.files.get path else
       return ()
-    mut f = (_le54.unwrap)
-    _le55 = f.head
-    if _le55.is_none
+    let Some(head_c) = f.head else
       if (not self.windows[i].ed.git_marks.is_empty) or self.windows[i].ed.blame.is_some
         self.windows[i].ed.git_marks.clear
         self.windows[i].ed.blame = None
       self.gitlines.blame_key = None
       return ()
-    head_c = (_le55.unwrap)
     v_c = self.windows[i].ed.doc.version
     if (f.compared != (Some v_c)) and f.comparing.is_none
       f.comparing = Some v_c
@@ -370,18 +330,13 @@ impl Workbench
       text_c = "${self.windows[i].ed.doc.rope}"
       p_c2 = path
       tx_c2 = (self.gitlines.cmp.get_or_insert_with channel).0
-      _sp56 = fn ()
+      task_2 = fn ()
         mut (marks, map, hunks) = compare head_c text_c
         _ = tx_c2.send (p_c2, v_c, marks, map, hunks)
         ()
-      spawn _sp56
+      spawn task_2
     mut done: Array[Compared] = (self.gitlines.cmp.map (fn (c) = c.1.try_drain)) ?? []
-    for _for57 in done
-      mut p = _for57.0
-      mut version = _for57.1
-      mut marks = _for57.2
-      mut map = _for57.3
-      mut hunks = _for57.4
+    for (mut p, mut version, mut marks, mut map, mut hunks) in done
       if let Some(mut gf) = self.gitlines.files.get p
         gf.comparing = None
         gf.compared = Some version
@@ -391,31 +346,22 @@ impl Workbench
       if p == path
         self.windows[i].ed.git_marks = marks
         self.gitlines.blame_key = None
-    _le59 = self.gitlines.files.get path
-    if _le59.is_none
+    let Some(mut f) = self.gitlines.files.get path else
       return ()
-    mut f = (_le59.unwrap)
     mut line = self.windows[i].ed.cursor_line_col.0
     mut wid = self.windows[i].win.id
     mut minute_bucket = datetime.now_utc.timestamp_millis / 60000
     mut bkey = Some (wid, path, line, f.compared, minute_bucket)
     if (self.gitlines.blame_key == bkey) and self.windows[i].ed.blame.is_some
       return ()
-    _mv63 = do
-      _m60 = (f.map.get line).flatten
-      match _m60
-        Some(old) ->
-          mut old = old
-          _mv62 = do
-            _m61 = (f.blame.get old).flatten
-            match _m61
-              Some(b) ->
-                mut b = b
-                "${b.author}, ${ago b.time} • ${b.summary}"
-              None -> ""
-          _mv62
-        None -> "You, not committed yet"
-    self.windows[i].ed.blame = Some (line, _mv63)
+    match_val = match (f.map.get line).flatten
+      Some(mut old) ->
+        match (f.blame.get old).flatten
+          Some(mut b) ->
+            "${b.author}, ${ago b.time} • ${b.summary}"
+          None -> ""
+      None -> "You, not committed yet"
+    self.windows[i].ed.blame = Some (line, match_val)
     self.gitlines.blame_key = bkey
 
   ## The tooltip for a change mark in the gutter: what the lines were.
@@ -430,32 +376,31 @@ impl Workbench
     if mark == 0
       return None
     mut f = (self.gitlines.files.get (w.ed.doc.path?))?
-    _call67 = f.hunks.find fn (h)
-      mut _sc66 = (line >= h.start)
-      if _sc66
-        _mx64 = h.len
-        _mx65 = 1
-        _sc66 = (line < (h.start + (if (_mx64 > _mx65) == true then _mx64 else _mx65)))
-      _sc66
-    mut h = _call67?
-    _mv70 = do
-      match mark
-        1 ->
-          _fmt68 = if (h.len == 1) == true then "" else "s"
-          "Added: ${h.len} line$_fmt68"
-        2 -> "Changed: it was"
-        _ ->
-          _fmt69 = if (h.old.length == 1) == true then "" else "s"
-          "Deleted after this line: ${h.old.length} line$_fmt69"
-    mut out = [_mv70]
+    call_res = f.hunks.find fn (h)
+      mut cond = (line >= h.start)
+      if cond
+        max_val = h.len
+        max_val_2 = 1
+        cond = (line < (h.start + (if (max_val > max_val_2) == true then max_val else max_val_2)))
+      cond
+    mut h = call_res?
+    match_val = match mark
+      1 ->
+        formatted = if (h.len == 1) == true then "" else "s"
+        "Added: ${h.len} line$formatted"
+      2 -> "Changed: it was"
+      _ ->
+        formatted_2 = if (h.old.length == 1) == true then "" else "s"
+        "Deleted after this line: ${h.old.length} line$formatted_2"
+    mut out = [match_val]
     for l in h.old.take 20
       out.push "- $l"
     if mark != 3
-      _mn71 = h.start + h.len
-      _mn72 = w.ed.doc.len_lines
-      _mn73 = if (_mn71 < _mn72) == true then _mn71 else _mn72
-      _mn74 = h.start + 20
-      for k in h.start..(if (_mn73 < _mn74) == true then _mn73 else _mn74)
+      min_val = h.start + h.len
+      min_val_2 = w.ed.doc.len_lines
+      min_val_3 = if (min_val < min_val_2) == true then min_val else min_val_2
+      min_val_4 = h.start + 20
+      for k in h.start..(if (min_val_3 < min_val_4) == true then min_val_3 else min_val_4)
         out.push "+ ${w.ed.doc.line k}"
     Some (Rect.new p.x p.y 1 1, out.join "\n")
 

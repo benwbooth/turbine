@@ -49,58 +49,43 @@ impl Workbench
     self.disk.rx.is_some
 
   pub def disk_watch_tick inout self -> ()
-    if let Some(_ifb0) = self.disk.rx
-      mut rx = _ifb0
-      _trv1 = rx.try_recv
-      _le2 = if (_trv1.is_some) == true then Ok (_trv1.unwrap) else Err "empty"
-      if _le2.is_err
+    if let Some(mut rx) = self.disk.rx
+      received = rx.try_recv
+      let Ok(mut found) = if (received.is_some) == true then Ok (received.unwrap) else Err "empty" else
         return ()
-      mut found = (_le2.unwrap)
       self.disk.rx = None
-      for _for3 in found.files
-        mut id = _for3.0
-        mut path = _for3.1
-        mut when = _for3.2
-        mut text = _for3.3
+      for (mut id, mut path, mut when, mut text) in found.files
         if text.is_some or when.is_none
           self.tick_dirty = true
         self.disk_seen id path when text
-      _ifl4 = found.look
-      if (_ifl4.is_some)
-        mut stamp = ((_ifl4.unwrap)).0
-        mut text = ((_ifl4.unwrap)).1
+      if let Some((mut stamp, mut text)) = found.look
         self.disk.look_seen = Some stamp
-        if let Some(_ifb5) = text
-          mut text = _ifb5
+        if let Some(mut text) = text
           if self.disk.look_text != (Some text)
-            if let Ok(_ifb6) = json.try_parse text
-              mut v = _ifb6
+            if let Ok(mut v) = json.try_parse text
               self.reload_look v text
               self.tick_dirty = true
-      _ifl7 = found.keys
-      if (_ifl7.is_some)
-        mut stamp = ((_ifl7.unwrap)).0
-        mut text = ((_ifl7.unwrap)).1
+      if let Some((mut stamp, mut text)) = found.keys
         self.disk.keys_seen = stamp
-        mut _mf8 = false
-        if not _mf8
+        mut matched = false
+        if not matched
           if (text.is_some)
             mut text = (text.unwrap)
             if (self.disk.keys_text != (Some text))
-              _mf8 = true
+              matched = true
               if self.apply_user_keys_text text
                 self.disk.keys_text = Some text
                 self.tick_dirty = true
-        if not _mf8
+        if not matched
           if (text.is_none)
             if (stamp.is_none)
-              _mf8 = true
+              matched = true
               self.disk.keys_text = None
               self.user_keys.clear
               self.apply_user_keys
               self.tick_dirty = true
-        if not _mf8
-          _mf8 = true
+        if not matched
+          matched = true
           ()
       return ()
     if self.disk.at.is_some_and (fn (t) = ((os_monotonic_ms ()) - t) < (2 * 1000))
@@ -111,7 +96,7 @@ impl Workbench
         if self.windows[wi].term.is_none and self.windows[wi].special.is_none
           if let Some(p) = self.windows[wi].ed.doc.path
             mut wid = self.windows[wi].win.id
-            mut known = ((self.disk.seen.get wid).filter (fn (_cp0) = _cp0.0 == p)).map (fn (_cp0) = _cp0.1)
+            mut known = ((self.disk.seen.get wid).filter (fn (pair) = pair.0 == p)).map (fn (pair) = pair.1)
             _files_tmp.push (wid, p, known)
     files_c = _files_tmp
     if not self.disk.seen.is_empty
@@ -125,107 +110,74 @@ impl Workbench
       self.disk.at = None
       return ()
     self.disk.at = Some (os_monotonic_ms ())
-    _ch12 = make_chan[DiskPoll] 0
-    tx_c = _ch12
-    rx = _ch12
+    chan = make_chan[DiskPoll] 0
+    tx_c = chan
+    rx = chan
     self.disk.rx = Some rx
-    _sp25 = fn ()
+    task = fn ()
       mut out: Array[Seen] = []
-      for _for13 in files_c
-        mut id = _for13.0
-        mut path = _for13.1
-        mut known = _for13.2
+      for (mut id, mut path, mut known) in files_c
         mut when: i64 = 0
-        _ms14 = (fs.metadata path).and_then (fn (m) = m.modified)
-        if _ms14.is_ok
-          when = _ms14.unwrap
+        scrutinee = (fs.metadata path).and_then (fn (m) = m.modified)
+        if scrutinee.is_ok
+          when = scrutinee.unwrap
         else
           mut is_nf = false
-          match _ms14
+          match scrutinee
             Err(e) ->
               is_nf = (e.kind == "NotFound")
             _ -> ()
           if is_nf and known.is_some
             out.push (id, path, None, None)
           continue
-        mut _mf18 = false
-        if not _mf18
+        mut matched_2 = false
+        if not matched_2
           if (known.is_none)
-            _mf18 = true
+            matched_2 = true
             out.push (id, path, Some when, None)
-        if not _mf18
+        if not matched_2
           if (known.is_some)
             mut k = (known.unwrap)
             if (k == when)
-              _mf18 = true
+              matched_2 = true
               ()
-        if not _mf18
+        if not matched_2
           if (known.is_some)
-            _mf18 = true
+            matched_2 = true
             mut text = ((fs.read_bytes path).ok.filter (fn (b:Array[u8]) = b.length < (16 << 20))).map (fn (b:Array[u8]) = (turbine_text.app_encoding.decode_for b (Some path)).text)
             out.push (id, path, Some when, text)
-      _call19 = look_check_c.and_then fn (_cp0)
-        mut path = _cp0.0
-        mut known = _cp0.1
+      mut look = look_check_c.and_then fn ((mut path, mut known))
         mut meta = (fs.metadata path).ok?
         mut stamp = (meta.modified.ok?, meta.length)
         if known == (Some stamp)
           return None
         mut text = (fs.read_text path).ok
         Some (stamp, text)
-      mut look = _call19
-      _call24 = keys_check_c.and_then fn (_cp0)
-        mut path = _cp0.0
-        mut known = _cp0.1
-        _mv23 = do
-          _ms20 = fs.metadata path
-          mut _mf21 = false
-          mut _mres22 = None
-          if not _mf21
-            if (_ms20.is_ok)
-              mut meta = (_ms20.unwrap)
-              _mf21 = true
-              mut stamp = (meta.modified.ok?, meta.length)
-              if known == (Some stamp)
-                return None
-              mut text = (fs.read_text path).ok
-              _mres22 = Some (Some (Some stamp, text))
-          if not _mf21
-            match _ms20
-              Err(e) ->
-                if ((e.kind == "NotFound") and known.is_some)
-                  _mf21 = true
-                  _mres22 = Some (Some (None, None))
-              _ -> ()
-          if not _mf21
-            match _ms20
-              Err(_) ->
-                _mf21 = true
-                _mres22 = Some (None)
-              _ -> ()
-          _mres22.unwrap
-        _mv23
-      mut keys = _call24
+      mut keys = keys_check_c.and_then fn ((mut path, mut known))
+        match fs.metadata path
+          Ok(mut meta) ->
+            mut stamp = (meta.modified.ok?, meta.length)
+            if known == (Some stamp)
+              return None
+            mut text = (fs.read_text path).ok
+            Some (Some stamp, text)
+          Err(e) if e.kind == "NotFound" and known.is_some -> Some (None, None)
+          Err(_) -> None
       _ = tx_c.send (DiskPoll { files: out, look: look, keys: keys })
       ()
-    spawn _sp25
+    spawn task
 
   pub def apply_look_appearance inout self v:json.Json -> ()
-    if let Some(_ifb26) = v["theme"].as_str.and_then Theme.named
-      mut t = _ifb26
+    if let Some(mut t) = v["theme"].as_str.and_then Theme.named
       self.apply_theme t
     else
-      _call27 = v["style"].as_str.and_then fn (n:String)
+      call_res = v["style"].as_str.and_then fn (n:String)
         ControlStyle.all.find (fn (s) = s.name == n)
-      _ifl28 = _call27
-      if (_ifl28.is_some)
-        mut st = (_ifl28.unwrap)
+      if let Some(mut st) = call_res
         self.apply_style st
-      _call29 = v["scheme"].as_str.and_then fn (n:String)
+      call_res_2 = v["scheme"].as_str.and_then fn (n:String)
         Scheme.all.find (fn (s) = s.name == n)
-      _ifl30 = _call29
-      if (_ifl30.is_some)
-        mut sc = (_ifl30.unwrap)
+      if let Some(mut sc) = call_res_2
         self.theme.scheme = sc
 
   ## Apply changes made to look.json externally without clobbering the open
@@ -237,25 +189,20 @@ impl Workbench
       self.apply_look_appearance v
     if v["layout"].is_object and (prev.is_none_or (fn (p) = p["layout"] != v["layout"]))
       self.apply_layout_json v["layout"]
-    if let Some(_ifb31) = v["settings"].as_object
-      mut obj = _ifb31
-      _mv33 = do
-        _m32 = prev.and_then (fn (p) = p["settings"].as_object)
-        match _m32
-          Some(old) ->
-            mut old = old
-            (obj.filter (fn (_cp0) = (old.get _cp0.0) != (Some _cp0.1))).map (fn (_cp0) = (_cp0.0, _cp0.1))
-          None -> obj
-      mut diff: Map[String, json.Json] = _mv33
+    if let Some(mut obj) = v["settings"].as_object
+      mut diff: Map[String, json.Json] = match prev.and_then (fn (p) = p["settings"].as_object)
+        Some(mut old) ->
+          (obj.filter (fn ((a, b)) = (old.get a) != (Some b))).map (fn ((a, b)) = (a, b))
+        None -> obj
       if not diff.is_empty
         mut changed = json.empty_obj diff
         if self.workspace.overrides.is_object
-          _mrp34 = self.workspace.overrides
+          mrp_val = self.workspace.overrides
           self.workspace.overrides = json.null_val
-          mut overrides = _mrp34
-          _mrp35 = self.workspace.user
+          mut overrides = mrp_val
+          mrp_val_2 = self.workspace.user
           self.workspace.user = json.null_val
-          mut user = _mrp35
+          mut user = mrp_val_2
           if user.is_object
             self.apply_settings_json user
           self.apply_settings_json changed
@@ -270,10 +217,8 @@ impl Workbench
   ## it has edits not saved - those stay, and it says so.
   def disk_gone inout self id:u32 path:Path -> ()
     self.disk.seen.remove id
-    _le36 = self.windows.find (fn (w) = (w.win.id == id) and (w.ed.doc.path == (Some path)))
-    if _le36.is_none
+    let Some(mut w) = self.windows.find (fn (w) = (w.win.id == id) and (w.ed.doc.path == (Some path))) else
       return ()
-    mut w = (_le36.unwrap)
     mut name = (path.file_name) ?? ""
     if w.ed.doc.dirty
       self.say "$name was deleted on disk - your unsaved copy is kept (save it to keep it)"
@@ -282,19 +227,13 @@ impl Workbench
     self.say "$name was deleted on disk: closed"
 
   def disk_seen inout self id:u32 path:Path when:Option[i64] text:Option[String] -> ()
-    _le37 = when
-    if _le37.is_none
+    let Some(mut when) = when else
       return self.disk_gone id path
-    mut when = (_le37.unwrap)
     self.disk.seen.insert id (path, when)
-    _le38 = text
-    if _le38.is_none
+    let Some(mut text) = text else
       return ()
-    mut text = (_le38.unwrap)
-    _le39 = self.windows.find (fn (w) = (w.win.id == id) and (w.ed.doc.path == (Some path.as_path)))
-    if _le39.is_none
+    let Some(mut w) = self.windows.find (fn (w) = (w.win.id == id) and (w.ed.doc.path == (Some path.as_path))) else
       return ()
-    mut w = (_le39.unwrap)
     if "${w.ed.doc.rope}" == text
       return ()
     mut name = (path.file_name) ?? ""
@@ -307,12 +246,12 @@ impl Workbench
     w.ed.doc.replace_all_minimal text cursor
     w.ed.doc.mark_saved
     w.was_dirty = true
-    _ss40 = w.ed.doc.len_lines
-    _ss41 = 1
-    mut last = if (_ss40 > _ss41) == true then (_ss40 - _ss41) else 0
+    lhs_val = w.ed.doc.len_lines
+    lhs_val_2 = 1
+    mut last = if (lhs_val > lhs_val_2) == true then (lhs_val - lhs_val_2) else 0
     mut l = if (line < last) == true then line else last
     mut t = w.ed.doc.line l
-    w.ed.cursor = w.ed.doc.line_byte_to_char l ((t.char_indices.nth col).map_or (_ben_trim_end_matches t "\n").length (fn (_cp0) = _cp0.0))
+    w.ed.cursor = w.ed.doc.line_byte_to_char l ((t.char_indices.nth col).map_or (_ben_trim_end_matches t "\n").length (fn (pair) = pair.0))
     w.ed.anchor = None
     w.ed.scroll_y = if (scroll < last) == true then scroll else last
     self.say "$name changed on disk: reloaded"
