@@ -183,6 +183,7 @@ impl Workbench
   ## it before returning (the app's last moment).
   pub def save_session inout self wait:bool -> ()
     if (wait and true)
+      self.save_look_sync
       self.chat_store_save true
       self.undo_store_final
     let Some(mut dir) = self.session_dir else
@@ -272,6 +273,48 @@ impl Workbench
     else
       spawn (fn () = job ())
 
+  ## Ensure right sidebar has its chat pane ready when restored visible so it
+  ## paints on frame 1 at its exact saved width without pop-in.
+  pub def ensure_right_chat_if_visible inout self -> ()
+    if self.shell.dock.right.visible and self.shell.dock.right.tabs.is_empty
+      if not (self.windows.any (fn (w) = w.special == (Some "chat")))
+        self.append_chat ""
+      if let Some(mut id) = (self.windows.find (fn (w) = w.special == (Some "chat"))).map (fn (w) = w.win.id)
+        if not (self.shell.dock.right.tabs.contains (Tab.Pane id))
+          self.shell.dock.right.tabs.push (Tab.Pane id)
+        self.shell.dock.right.active = (self.shell.dock.right.tabs.position (fn (x) = x == (Tab.Pane id))) ?? 0
+      self.shell.dock.right.snap_anim
+
+  ## Synchronously pre-restore dock panel visibility & sizes from session.json
+  ## before the first frame so sidebars never flicker or jump after launch.
+  pub def restore_session_dock_sync inout self -> ()
+    let Some(mut dir) = self.session_dir else
+      return ()
+    let Ok(mut text) = fs.read_text (dir.join "session.json") else
+      return ()
+    let Ok(mut v) = json.try_parse text else
+      return ()
+    mut d = v["dock"]
+    if not d.is_object
+      return ()
+    if d["right"]["visible"].as_bool == (Some true)
+      self.shell.dock.right.visible = true
+      self.ensure_right_chat_if_visible
+    restore_part self.shell.dock.left d["left"]
+    restore_part self.shell.dock.bottom d["bottom"]
+    restore_part self.shell.dock.right d["right"]
+    self.shell.dock.maximized = d["maximized"].as_bool ?? false
+    if let Some(mut secs) = d["sections"].as_array.filter (fn (a:Array[json.Json]) = a.length == self.shell.dock.sections.length)
+      mut si: i64 = 0
+      while si < self.shell.dock.sections.length
+        mut sec = self.shell.dock.sections[si]
+        mut saved = secs[si]
+        sec.1 = saved[0].as_bool ?? sec.1
+        sec.2 = saved[1].as_i64.map_or sec.2 (fn (r) = trunc_i32 r)
+        self.shell.dock.sections[si] = sec
+        si += 1
+    self.shell.dock.snap_all
+
   ## Open last time's files again (once, when the look is set).
   pub def restore_session inout self -> ()
     self.chat_store_load
@@ -359,18 +402,23 @@ impl Workbench
         self.restore_more v["more"] ids dir
     mut d = v["dock"]
     if d.is_object
-      mut dock = self.shell.dock
-      restore_part dock.left d["left"]
-      restore_part dock.bottom d["bottom"]
-      restore_part dock.right d["right"]
-      dock.maximized = d["maximized"].as_bool ?? false
-      if let Some(mut secs) = d["sections"].as_array.filter (fn (a:Array[json.Json]) = a.length == dock.sections.length)
-        for entry_2 in dock.sections.zip secs
-          mut open = (entry_2.0).1
-          mut rows = (entry_2.0).2
-          mut saved = entry_2.1
-          open = saved[0].as_bool ?? open
-          rows = saved[1].as_i64.map_or rows (fn (r) = trunc_i32 r)
+      if d["right"]["visible"].as_bool == (Some true)
+        self.shell.dock.right.visible = true
+        self.ensure_right_chat_if_visible
+      restore_part self.shell.dock.left d["left"]
+      restore_part self.shell.dock.bottom d["bottom"]
+      restore_part self.shell.dock.right d["right"]
+      self.shell.dock.maximized = d["maximized"].as_bool ?? false
+      if let Some(mut secs) = d["sections"].as_array.filter (fn (a:Array[json.Json]) = a.length == self.shell.dock.sections.length)
+        mut si: i64 = 0
+        while si < self.shell.dock.sections.length
+          mut sec = self.shell.dock.sections[si]
+          mut saved = secs[si]
+          sec.1 = saved[0].as_bool ?? sec.1
+          sec.2 = saved[1].as_i64.map_or sec.2 (fn (r) = trunc_i32 r)
+          self.shell.dock.sections[si] = sec
+          si += 1
+      self.shell.dock.snap_all
       self.layout_dock
     if ((not more) and (v["terminal"].as_bool == (Some true))) and (not (self.windows.any (fn (w) = w.term.is_some)))
       self.new_terminal []
@@ -482,4 +530,5 @@ def restore_part inout p:Part v:json.Json -> ()
     min_val = trunc_i64 a
     min_val_2 = if (lhs_val > lhs_val_2) == true then (lhs_val - lhs_val_2) else 0
     p.active = if (min_val < min_val_2) == true then min_val else min_val_2
+  p.snap_anim
 

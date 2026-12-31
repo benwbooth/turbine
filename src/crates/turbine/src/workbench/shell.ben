@@ -356,9 +356,11 @@ impl Workbench
         self.term_profiles_menu at
       "maximize" ->
         self.shell.dock.maximized = not self.shell.dock.maximized
+        self.shell.dock.snap_part Side.Bottom
       _ ->
-        self.shell.dock.bottom.visible = false
+        self.shell.dock.set_visible Side.Bottom false os_monotonic_ms
         self.shell.focus = Focus.Editors
+        self.save_look
     self.layout_dock
 
   ## The panel's tabs in VS Code's order: Problems, Output, Debug
@@ -469,7 +471,7 @@ impl Workbench
       match self.windows[wi].dock
         Some(mut side) ->
           mut (lead, k, n) = (splits.get self.windows[wi].win.id) ?? (self.windows[wi].win.id, 0, 1)
-          mut shown = (self.shell.dock.part side).visible and ((self.shell.dock.part side).current == (Some (Tab.Pane lead)))
+          mut shown = (self.shell.dock.part side).is_shown and ((self.shell.dock.part side).current == (Some (Tab.Pane lead)))
           self.windows[wi].win.zoomed = false
           match_val = match (shown, l.part side)
             (true, Some(mut r)) if self.windows[wi].special == (Some "chat") ->
@@ -1175,7 +1177,7 @@ impl Workbench
     self.layout_dock
     if let Some(mut id) = (self.windows.find (fn (w) = w.special == (Some "chat"))).map (fn (w) = w.win.id)
       self.shell.dock.show (Tab.Pane id)
-    self.shell.dock.right.visible = true
+    self.shell.dock.set_visible Side.Right true os_monotonic_ms
     self.shell.focus = Focus.Chat
 
   ## Another window on window `i`'s document (beside it in a group): an
@@ -1246,8 +1248,10 @@ impl Workbench
     if ((side == Side.Right) and (not self.shell.dock.right.visible)) and self.shell.dock.right.tabs.is_empty
       self.show_chat
       return ()
+    mut now = os_monotonic_ms
     mut vis_cur = self.shell.dock.with_part side fn (inout p:dock.Part) -> Option[Tab]
-      p.visible = (not p.visible) and (not p.tabs.is_empty)
+      mut want = (not p.visible) and (not p.tabs.is_empty)
+      p.set_visible_at want now
       if p.visible then p.current else None
     if let Some(t) = vis_cur
       self.show_tab t
@@ -1321,6 +1325,7 @@ impl Workbench
       self.shell.dock.breadcrumbs = b
     self.shell.minimap = v["minimap"].as_bool
     self.shell.sticky_scroll = v["sticky_scroll"].as_bool ?? true
+    self.shell.dock.snap_all
 
   ## The shell's commands; false when it's not one of them.
   pub def shell_command inout self cmd:String -> bool
@@ -1506,6 +1511,7 @@ impl Workbench
         self.shell.dock = Dock.default_val
         self.shell.dock.bottom.tabs = tabs.0
         self.shell.dock.right.tabs = tabs.1
+        self.shell.dock.snap_all
     if not matched
       if (cmd == "view.palette")
         matched = true
@@ -1549,7 +1555,7 @@ impl Workbench
       matched = true
       return false
     self.layout_dock
-    if (cmd.starts_with "view.") and (not ((cmd == "view.palette") or (cmd == "view.focus_editor")))
+    if ((cmd.starts_with "view.") and (not ((cmd == "view.palette") or (cmd == "view.focus_editor")))) or (cmd == "ai.chat")
       self.save_look
     true
 
@@ -1616,6 +1622,8 @@ impl Workbench
       return Some "view.output"
     if (k.mods.ctrl and k.mods.alt) and (self._key_is_char k "b")
       return Some "view.secondary"
+    if (k.mods.ctrl and k.mods.alt) and (not k.mods.shift) and (self._key_is_char k "s")
+      return Some "view.sidebar"
     if cs and (self._key_is_char k "b")
       return Some "terminal.build"
     if (k.is_ctrl "b") and (not vim_editor)
@@ -2019,9 +2027,16 @@ impl Workbench
         mut title = helper
         ((self.shell.dock.tab_rects Side.Bottom r title).any (fn (pair) = pair.1.contains m.pos)) or (self.panel_buttons.any (fn (b) = b.0.contains m.pos))
     mut on_panel_control = cond
-    if (press and (not on_panel_control)) and (self.shell.dock.begin_drag l m.pos)
-      self.shell.dock.maximized = false
-      return true
+    if press and (not on_panel_control)
+      mut sash_res = self.shell.dock.begin_drag_at l m.pos os_monotonic_ms
+      if sash_res == 2
+        self.shell.dock.maximized = false
+        self.layout_dock
+        self.save_look
+        return true
+      if sash_res == 1
+        self.shell.dock.maximized = false
+        return true
     mut wheel = match m.kind
       MouseKind.ScrollUp -> Some -1
       MouseKind.ScrollLeft -> Some -1
@@ -2672,14 +2687,15 @@ impl Workbench
         ""
       mut title = helper
       self.shell.dock.draw_frame c theme side r focused title
+      mut pc = c.sub r
       mut chat_id: Option[u32] = None
       for wi in 0..self.windows.length
         if self.windows[wi].special == (Some "chat")
           chat_id = Some self.windows[wi].win.id
           break
-      if chat_id.is_some_and (fn (id) = (self.shell.dock.part side).current == (Some (Tab.Pane id)))
-        self.draw_chat_border c r theme focused
-      if side == Side.Bottom
+      if (r.w >= 6) and (r.h >= 2) and chat_id.is_some_and (fn (id) = (self.shell.dock.part side).current == (Some (Tab.Pane id)))
+        self.draw_chat_border pc r theme focused
+      if (side == Side.Bottom) and (r.w >= 6) and (r.h >= 2)
         mut fs = do
           if focused and (not theme.style.title_bar)
             base_val_2 = s.panel_frame
@@ -2692,8 +2708,10 @@ impl Workbench
           mut br = entry_2.0
           mut label = entry_2.3
           mut is_hov = self.hover_pos.is_some_and (fn (hp) = br.contains hp)
-          c.r_print br.x br.y label (if is_hov then s.menu_selected else fs)
+          pc.r_print br.x br.y label (if is_hov then s.menu_selected else fs)
       mut inner = Dock.content r
+      if inner.w <= 0 or inner.h <= 0
+        continue
       match (self.shell.dock.part side).current
         Some(Tab.Pane(id)) ->
           mut front = ((self.windows.last.is_some_and (fn (w) = w.win.id == id)) and (self.shell.focus == Focus.Editors)) and (not modal)
@@ -2703,24 +2721,24 @@ impl Workbench
           mut wi = w.win.inner
           mut wr = w.win.rect
           if let Some(mut t) = w.term
-            t.draw c wi theme front
+            t.draw pc wi theme front
             if let Some((mut total, mut offset, mut len)) = t.terminal.and_then (fn (t) = t.scrollbar)
               if total > len
                 mut max = total - len
-                turbine_ui.frame.draw_vscroll c (wr.right - 1) (r.y + 1) (r.h - 2) (if (offset < max) == true then offset else max) len total s.scrollbar theme.style.scroll
+                turbine_ui.frame.draw_vscroll pc (wr.right - 1) (r.y + 1) (r.h - 2) (if (offset < max) == true then offset else max) len total s.scrollbar theme.style.scroll
           else
-            w.ed.draw c wi theme front (front and (w.special != (Some "chat")))
+            w.ed.draw pc wi theme front (front and (w.special != (Some "chat")))
             if (front and true)
-              w.ed.draw_scrollbars c w.win.rect theme
-          if w.special == (Some "chat")
+              w.ed.draw_scrollbars pc w.win.rect theme
+          if (w.special == (Some "chat")) and (r.w >= 4) and (r.h >= 4)
             mut y = (self.chat_layout r).divider
             mut fc = if (focused) == true then theme.style.active_frame else theme.style.inactive_frame
             mut fs = if (focused) == true then s.frame_active else s.frame
-            c.r_print r.x y (if (fc.v == "║") == true then "╟" else "├") fs
-            c.hline (r.x + 1) y (r.w - 2) "─" fs
-            c.r_print (r.right - 1) y (if (fc.v == "║") == true then "╢" else "┤") fs
-            self.draw_chat_pickers c r theme focused
-            self.draw_chat_box c r theme chat_focus
+            pc.r_print r.x y (if (fc.v == "║") == true then "╟" else "├") fs
+            pc.hline (r.x + 1) y (r.w - 2) "─" fs
+            pc.r_print (r.right - 1) y (if (fc.v == "║") == true then "╢" else "┤") fs
+            self.draw_chat_pickers pc r theme focused
+            self.draw_chat_box pc r theme chat_focus
           for mid in self.term_members id
             mut front = ((self.windows.last.is_some_and (fn (w) = w.win.id == mid)) and (self.shell.focus == Focus.Editors)) and (not modal)
             let Some(mut w) = self.windows.find (fn (w) = w.win.id == mid) else
@@ -2732,12 +2750,12 @@ impl Workbench
             mut v = if (front) == true then theme.style.active_frame.v else theme.style.inactive_frame.v
             max_val = wr.h - 2
             max_val_2 = 0
-            c.vline wr.x (wr.y + 1) (if (max_val > max_val_2) == true then max_val else max_val_2) v fs
-            t.draw c wi theme front
+            pc.vline wr.x (wr.y + 1) (if (max_val > max_val_2) == true then max_val else max_val_2) v fs
+            t.draw pc wi theme front
             if let Some((mut total, mut offset, mut len)) = t.terminal.and_then (fn (t) = t.scrollbar)
               if total > len
                 min_val = total - len
-                turbine_ui.frame.draw_vscroll c (wr.right - 1) (wr.y + 1) (wr.h - 2) (if (offset < min_val) == true then offset else min_val) len total s.scrollbar theme.style.scroll
+                turbine_ui.frame.draw_vscroll pc (wr.right - 1) (wr.y + 1) (wr.h - 2) (if (offset < min_val) == true then offset else min_val) len total s.scrollbar theme.style.scroll
         Some(Tab.Search) ->
           mut f = do
             mut t: Tab = Tab.Search
@@ -2752,7 +2770,7 @@ impl Workbench
             mut k = entry_3.0
             mut field = (entry_3.1).0
             mut hint = (entry_3.1).1
-            field.draw c (Rect.new inner.x (inner.y + (trunc_i32 k)) fw 1) theme ((f and sr.in_field) and ((trunc_i64 sr.field) == k)) hint
+            field.draw pc (Rect.new inner.x (inner.y + (trunc_i32 k)) fw 1) theme ((f and sr.in_field) and ((trunc_i64 sr.field) == k)) hint
           for (mut r, mut id, mut label) in buttons
             mut on = match id
               "search.case" -> sr.case
@@ -2760,55 +2778,55 @@ impl Workbench
               "search.regex" -> sr.regex
               _ -> false
             mut st = if (on) == true then s.menu_selected else (Style.new s.panel_frame.fg s.panel.bg)
-            (c.sub inner).r_print r.x r.y label st
+            (pc.sub inner).r_print r.x r.y label st
           mut status = if (sr.busy) == true then "Searching…" else sr.status
-          (c.sub inner).r_print (inner.x + 1) (inner.y + 4) status (Style.new s.panel_frame.fg s.panel.bg)
+          (pc.sub inner).r_print (inner.x + 1) (inner.y + 4) status (Style.new s.panel_frame.fg s.panel.bg)
           mut top = SEARCH_LIST_TOP
           max_val_5 = inner.h - top
           max_val_6 = 0
-          sr.list.draw c (Rect.new inner.x (inner.y + top) inner.w (if (max_val_5 > max_val_6) == true then max_val_5 else max_val_6)) theme (f and (not sr.in_field))
+          sr.list.draw pc (Rect.new inner.x (inner.y + top) inner.w (if (max_val_5 > max_val_6) == true then max_val_5 else max_val_6)) theme (f and (not sr.in_field))
         Some(Tab.Debug) ->
           mut f = do
             mut t: Tab = Tab.Debug
             (focused and (not modal)) and (self.shell.focus == (Focus.View t))
-          self.draw_debug_bar c (Rect.new inner.x inner.y inner.w 1) theme
+          self.draw_debug_bar pc (Rect.new inner.x inner.y inner.w 1) theme
           max_val_7 = inner.h - 1
           max_val_8 = 0
-          self.shell.debug_view.draw c (Rect.new inner.x (inner.y + 1) inner.w (if (max_val_7 > max_val_8) == true then max_val_7 else max_val_8)) theme f
+          self.shell.debug_view.draw pc (Rect.new inner.x (inner.y + 1) inner.w (if (max_val_7 > max_val_8) == true then max_val_7 else max_val_8)) theme f
         Some(Tab.Problems) ->
           mut f = do
             mut t: Tab = Tab.Problems
             (focused and (not modal)) and (self.shell.focus == (Focus.View t))
-          self.draw_problems_filter c (Rect.new inner.x inner.y inner.w 1) theme f
+          self.draw_problems_filter pc (Rect.new inner.x inner.y inner.w 1) theme f
           mut in_field = self.shell.pfilter.in_field
           max_val_9 = inner.h - 1
           max_val_10 = 0
-          self.shell.problems.draw c (Rect.new inner.x (inner.y + 1) inner.w (if (max_val_9 > max_val_10) == true then max_val_9 else max_val_10)) theme (f and (not in_field))
+          self.shell.problems.draw pc (Rect.new inner.x (inner.y + 1) inner.w (if (max_val_9 > max_val_10) == true then max_val_9 else max_val_10)) theme (f and (not in_field))
         Some(Tab.Testing) ->
           mut f = do
             mut t: Tab = Tab.Testing
             (focused and (not modal)) and (self.shell.focus == (Focus.View t))
-          self.draw_testing c inner theme f
+          self.draw_testing pc inner theme f
         Some(Tab.Scm) ->
           mut f = do
             mut t: Tab = Tab.Scm
             (focused and (not modal)) and (self.shell.focus == (Focus.View t))
           mut sc = self.shell.scm
-          sc.message.draw c (Rect.new inner.x inner.y inner.w 1) theme (f and sc.in_field) "Message (Enter commits)"
+          sc.message.draw pc (Rect.new inner.x inner.y inner.w 1) theme (f and sc.in_field) "Message (Enter commits)"
           mut top = scm.SCM_LIST_TOP
           max_val_11 = inner.h - top
           max_val_12 = 0
           mut list_r = Rect.new inner.x (inner.y + top) inner.w (if (max_val_11 > max_val_12) == true then max_val_11 else max_val_12)
-          sc.list.draw c list_r theme (f and (not sc.in_field))
-          self.draw_scm_buttons c inner theme
+          sc.list.draw pc list_r theme (f and (not sc.in_field))
+          self.draw_scm_buttons pc inner theme
         Some(mut t) ->
           mut f = do
             mut t: Tab = t
             (focused and (not modal)) and (self.shell.focus == (Focus.View t))
           mut area = (self.shell.dock.sections_in side r).map_or inner (fn (pair) = pair.0)
           if let Some(mut list) = self.view_list t
-            list.draw c area theme f
-          self.draw_sections c theme side r focused
+            list.draw pc area theme f
+          self.draw_sections pc theme side r focused
         None -> ()
   ## The parts, tabs and views as automation nodes.
   pub def shell_nodes self root_in:Node -> Node

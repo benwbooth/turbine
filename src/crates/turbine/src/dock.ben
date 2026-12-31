@@ -100,6 +100,20 @@ impl Tab
         t.name.to_lower.replace " " "_"
 
 
+pub const ANIM_MS: i64 = 160
+pub const DEFAULT_LEFT_SIZE: i32 = 30
+pub const DEFAULT_BOTTOM_SIZE: i32 = 12
+pub const DEFAULT_RIGHT_SIZE: i32 = 46
+pub const SASH_DBLCLICK_MS: i64 = 400
+
+def ease_out_cubic t:f64 -> f64
+  mut u = if t < 0.0 then 0.0 else (if t > 1.0 then 1.0 else t)
+  inv = 1.0 - u
+  1.0 - ((inv * inv) * inv)
+
+def round_i32 x:f64 -> i32
+  if x <= 0.0 then 0 else trunc_i32 (x + 0.5)
+
 @derive(Debug)
 pub struct Part
   visible: bool
@@ -107,15 +121,90 @@ pub struct Part
   size: i32
   tabs: Array[Tab]
   active: i64
+  ## Smooth show/hide animation (rendered cells 0 <-> size).
+  anim_start_ms: i64
+  anim_from: f64
+  anim_to: f64
+  anim_cur: f64
+  anim_active: bool
 
 impl Part
+  pub def new visible:bool size:i32 tabs:Array[Tab] -> Part
+    cur = if visible and (not tabs.is_empty) then (size as f64) else 0.0
+    Part { visible: visible, size: size, tabs: tabs, active: 0, anim_start_ms: 0, anim_from: cur, anim_to: cur, anim_cur: cur, anim_active: false }
+
   pub def current self -> Option[Tab]
     self.tabs.get self.active
+
+  pub def is_shown self -> bool
+    (self.visible or self.anim_active) and (not self.tabs.is_empty)
+
+  pub def snap_anim inout self -> ()
+    target = if self.visible and (not self.tabs.is_empty) then (self.size as f64) else 0.0
+    self.anim_from = target
+    self.anim_to = target
+    self.anim_cur = target
+    self.anim_start_ms = 0
+    self.anim_active = false
+
+  pub def set_visible_at inout self vis:bool now_ms:i64 -> ()
+    mut want = vis and (not self.tabs.is_empty)
+    mut prev_cur = if self.anim_active then self.anim_cur else (if self.visible and (not self.tabs.is_empty) then (self.size as f64) else 0.0)
+    self.visible = want
+    mut target = if want then (self.size as f64) else 0.0
+    if prev_cur == target
+      self.anim_from = target
+      self.anim_to = target
+      self.anim_cur = target
+      self.anim_start_ms = now_ms
+      self.anim_active = false
+      return ()
+    self.anim_start_ms = now_ms
+    self.anim_from = prev_cur
+    self.anim_to = target
+    self.anim_cur = prev_cur
+    self.anim_active = true
+
+  pub def tick_anim inout self now_ms:i64 -> bool
+    if not self.anim_active
+      return false
+    mut target = if self.visible and (not self.tabs.is_empty) then (self.size as f64) else 0.0
+    self.anim_to = target
+    mut elapsed = if now_ms > self.anim_start_ms then (now_ms - self.anim_start_ms) else 0
+    if elapsed >= ANIM_MS
+      self.anim_cur = self.anim_to
+      self.anim_from = self.anim_to
+      self.anim_active = false
+      return true
+    mut t = (elapsed as f64) / (ANIM_MS as f64)
+    mut e = ease_out_cubic t
+    self.anim_cur = self.anim_from + ((self.anim_to - self.anim_from) * e)
+    true
+
+  pub def rendered_cells self min_sz:i32 max_sz:i32 -> i32
+    if self.tabs.is_empty
+      return 0
+    mut hi = if max_sz > min_sz then max_sz else min_sz
+    mut clamped_target = if self.size < min_sz then min_sz else (if self.size > hi then hi else self.size)
+    if not self.anim_active
+      return if self.visible then clamped_target else 0
+    mut raw = round_i32 self.anim_cur
+    if raw > clamped_target
+      raw = clamped_target
+    if self.visible
+      mut floor_open = if clamped_target < 2 then clamped_target else 2
+      if raw < floor_open
+        raw = floor_open
+    else
+      if raw < 0
+        raw = 0
+    raw
 
   pub def show inout self t:Tab -> ()
     if let Some(mut i) = self.tabs.position (fn (x) = x == t)
       self.active = i
-      self.visible = true
+      if not self.visible
+        self.set_visible_at true os_monotonic_ms
 
 
 ## Where everything goes this frame.
@@ -180,12 +269,19 @@ pub struct Dock
   ## rows when open).
   sections: Array[(Tab, bool, i32)]
   drag: Option[Drag]
+  last_sash_click: Option[(Side, i64)]
 
 impl Dock
   pub def default -> Dock
-    Dock { left: Part { visible: true, size: 30, tabs: [Tab.Explorer, Tab.Search, Tab.Scm, Tab.Debug, Tab.Testing, Tab.Extensions], active: 0 }, bottom: Part { visible: false, size: 12, tabs: [Tab.Problems, Tab.Output, Tab.DebugConsole, Tab.Terminal], active: 0 }, right: Part { visible: false, size: 46, tabs: [], active: 0 }, editor_tabs: true, breadcrumbs: true, crumbs_hidden: false, icons: false, maximized: false, sections: [(Tab.OpenEditors, false, 6), (Tab.Outline, true, 10), (Tab.Timeline, false, 8)], drag: None }
+    Dock { left: Part.new true DEFAULT_LEFT_SIZE [Tab.Explorer, Tab.Search, Tab.Scm, Tab.Debug, Tab.Testing, Tab.Extensions], bottom: Part.new false DEFAULT_BOTTOM_SIZE [Tab.Problems, Tab.Output, Tab.DebugConsole, Tab.Terminal], right: Part.new false DEFAULT_RIGHT_SIZE [], editor_tabs: true, breadcrumbs: true, crumbs_hidden: false, icons: false, maximized: false, sections: [(Tab.OpenEditors, false, 6), (Tab.Outline, true, 10), (Tab.Timeline, false, 8)], drag: None, last_sash_click: None }
 
   pub def default_val -> Dock = Dock.default
+
+  pub def default_size side:Side -> i32
+    match side
+      Side.Left -> DEFAULT_LEFT_SIZE
+      Side.Bottom -> DEFAULT_BOTTOM_SIZE
+      Side.Right -> DEFAULT_RIGHT_SIZE
 
 impl Dock
   pub def part self s:Side -> Part
@@ -318,6 +414,32 @@ impl Dock
         p.tabs.push t
       p.show t
 
+  pub def is_animating self -> bool
+    self.left.anim_active or self.bottom.anim_active or self.right.anim_active
+
+  pub def tick inout self now_ms:i64 -> bool
+    mut a = self.left.tick_anim now_ms
+    mut b = self.bottom.tick_anim now_ms
+    mut c = self.right.tick_anim now_ms
+    a or b or c
+
+  pub def snap_all inout self -> ()
+    self.left.snap_anim
+    self.bottom.snap_anim
+    self.right.snap_anim
+
+  pub def snap_part inout self side:Side -> ()
+    self.with_part side (fn (inout p:Part) -> () = p.snap_anim)
+
+  pub def set_visible inout self side:Side vis:bool now_ms:i64 -> ()
+    self.with_part side (fn (inout p:Part) -> () = p.set_visible_at vis now_ms)
+
+  pub def reset_size inout self side:Side -> ()
+    def_sz = Dock.default_size side
+    self.with_part side fn (inout p:Part) -> ()
+      p.size = def_sz
+      p.snap_anim
+
   pub def remove inout self t:Tab -> ()
     for s in [Side.Left, Side.Bottom, Side.Right]
       self.with_part s fn (inout p:Part) -> ()
@@ -327,6 +449,7 @@ impl Dock
             p.active -= 1
           if p.tabs.is_empty
             p.visible = false
+            p.snap_anim
 
   ## Lay the parts out in `area` (between the menu bar and status line).
   ## Each keeps at least a little room for the editors.
@@ -334,36 +457,8 @@ impl Dock
     min_val = 24
     min_val_2 = area.w
     mut min_ed_w = if (min_val < min_val_2) == true then min_val else min_val_2
-    arg_val = do
-      mut p: Part = self.left
-      p.visible and (not p.tabs.is_empty)
-    branch_val = do
-      arg_val_2 = do
-        mut p: Part = self.left
-        p.visible and (not p.tabs.is_empty)
-      if (arg_val_2 and true)
-        max_val = area.w - min_ed_w
-        max_val_2 = 12
-        clamped_in = self.left.size
-        if (clamped_in < 12) == true then 12 else (if (clamped_in > (if (max_val > max_val_2) == true then max_val else max_val_2)) == true then (if (max_val > max_val_2) == true then max_val else max_val_2) else clamped_in)
-      else
-        0
-    mut lw: i32 = trunc_i32 branch_val
-    arg_val_3 = do
-      mut p: Part = self.right
-      p.visible and (not p.tabs.is_empty)
-    branch_val_2 = do
-      arg_val_4 = do
-        mut p: Part = self.right
-        p.visible and (not p.tabs.is_empty)
-      if (arg_val_4 and true)
-        max_val_3 = (area.w - min_ed_w) - lw
-        max_val_4 = 16
-        clamped_in_2 = self.right.size
-        if (clamped_in_2 < 16) == true then 16 else (if (clamped_in_2 > (if (max_val_3 > max_val_4) == true then max_val_3 else max_val_4)) == true then (if (max_val_3 > max_val_4) == true then max_val_3 else max_val_4) else clamped_in_2)
-      else
-        0
-    mut rw: i32 = trunc_i32 branch_val_2
+    mut lw: i32 = self.left.rendered_cells 12 (area.w - min_ed_w)
+    mut rw: i32 = self.right.rendered_cells 16 ((area.w - min_ed_w) - lw)
     if (lw + rw) > (area.w - min_ed_w)
       max_val_5 = area.w - min_ed_w
       max_val_6 = 0
@@ -381,20 +476,7 @@ impl Dock
     max_val_7 = (((area.w - lw) - rw) + ol) + r_or
     max_val_8 = 0
     mut mid = Rect.new ((area.x + lw) - ol) area.y (if (max_val_7 > max_val_8) == true then max_val_7 else max_val_8) area.h
-    arg_val_5 = do
-      mut p: Part = self.bottom
-      p.visible and (not p.tabs.is_empty)
-    mut bh = do
-      arg_val_6 = do
-        mut p: Part = self.bottom
-        p.visible and (not p.tabs.is_empty)
-      if (arg_val_6 and true)
-        max_val_9 = mid.h - 6
-        max_val_10 = 4
-        clamped_in_3 = self.bottom.size
-        if (clamped_in_3 < 4) == true then 4 else (if (clamped_in_3 > (if (max_val_9 > max_val_10) == true then max_val_9 else max_val_10)) == true then (if (max_val_9 > max_val_10) == true then max_val_9 else max_val_10) else clamped_in_3)
-      else
-        0
+    mut bh: i32 = self.bottom.rendered_cells 4 (mid.h - 6)
     mut bottom = if (((bh > 0) and (mid.h > bh))) == true then Some (Rect.new mid.x (mid.bottom - bh) mid.w bh) else None
     mut ed = Rect.new mid.x mid.y mid.w (mid.h - (bottom.map_or 0 (fn (b) = b.h - 1)))
     mut (breadcrumbs, editors) = if ((self.breadcrumbs and (not self.crumbs_hidden)) and (ed.h > 6)) == true then (Some (Rect.new ed.x ed.y ed.w 1), Rect.new ed.x (ed.y + 1) ed.w (ed.h - 1)) else (None, ed)
@@ -494,15 +576,33 @@ impl Dock
           return if side == Side.Bottom then 2 else 1
     0
 
-  ## A press: start resizing when it's on a part's inner edge.
-  pub def begin_drag inout self l:Layout p:Point -> bool
+  ## A press on a part's inner edge:
+  ## 0 = not on a sash, 1 = started dragging, 2 = double-clicked (reset to default size).
+  pub def begin_drag_at inout self l:Layout p:Point now_ms:i64 -> i32
     for side in [Side.Left, Side.Right, Side.Bottom]
       if let Some(mut r) = l.part side
         if Dock.sash side r p
+          mut is_dbl = self.last_sash_click.is_some_and (fn ((prev_side, prev_ms)) = (prev_side == side) and (now_ms >= prev_ms) and ((now_ms - prev_ms) <= SASH_DBLCLICK_MS))
+          if is_dbl
+            self.last_sash_click = None
+            self.drag = None
+            self.reset_size side
+            return 2
+          self.last_sash_click = Some (side, now_ms)
           mut cur_sz = if side == Side.Bottom then r.h else r.w
+          if (self.part side).anim_active
+            self.with_part side fn (inout p:Part) -> ()
+              p.size = cur_sz
+              p.snap_anim
+          else
+            self.snap_part side
           self.drag = Some (Drag { side: side, start: p, size: cur_sz })
-          return true
-    false
+          return 1
+    0
+
+  ## A press: start resizing when it's on a part's inner edge.
+  pub def begin_drag inout self l:Layout p:Point -> bool
+    (self.begin_drag_at l p os_monotonic_ms) != 0
 
   pub def dragging self -> bool
     self.drag.is_some
@@ -510,14 +610,20 @@ impl Dock
   pub def drag_to inout self p:Point -> ()
     let Some(mut d) = self.drag else
       return ()
+    if p != d.start
+      self.last_sash_click = None
     mut size = match d.side
       Side.Left -> d.size + (p.x - d.start.x)
       Side.Right -> d.size - (p.x - d.start.x)
       Side.Bottom -> d.size - (p.y - d.start.y)
-    max_val = 4
-    _new_sz = if (size > max_val) == true then size else max_val
+    mut min_sz = match d.side
+      Side.Left -> 12
+      Side.Right -> 16
+      Side.Bottom -> 4
+    _new_sz = if (size > min_sz) == true then size else min_sz
     self.with_part d.side fn (inout p:Part) -> ()
       p.size = _new_sz
+      p.snap_anim
 
   pub def end_drag inout self -> ()
     self.drag = None
@@ -545,11 +651,14 @@ impl Dock
       else
         s.panel_frame
     draw_frame c r fc fs
+    if (r.w < 6) or (r.h < 2)
+      return ()
+    mut rc = c.sub r
     mut part = self.part side
     for (mut t, mut tr, mut label) in self.tab_rects side r title
       mut on = part.current == (Some t)
       if not on
-        c.r_print tr.x tr.y " $label " fs
+        rc.r_print tr.x tr.y " $label " fs
         continue
       mut pill = do
         if st.title_bar
@@ -561,6 +670,6 @@ impl Dock
           s.frame_icons
         else
           s.menu_selected
-      c.r_print tr.x tr.y " $label " pill
+      rc.r_print tr.x tr.y " $label " pill
 
 

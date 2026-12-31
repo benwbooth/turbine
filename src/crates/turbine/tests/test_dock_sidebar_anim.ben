@@ -1,0 +1,373 @@
+import fs
+import env
+import path
+import process
+import turbine.dock
+import turbine.workbench
+import turbine.vim
+import turbine.workbench.shell
+import turbine_ui
+from turbine.dock import Dock, Side, Tab, ANIM_MS, DEFAULT_LEFT_SIZE, DEFAULT_BOTTOM_SIZE, DEFAULT_RIGHT_SIZE
+from turbine.workbench import Workbench
+from turbine.vim import Keymap
+from turbine.workbench.shell import Focus
+from turbine_ui import Point, Rect, Surface
+from turbine_ui.event import Button, Event, Key, KeyEvent, KeyKind, Mods, MouseEvent, MouseKind
+
+def make_ctrl_key ch:String -> KeyEvent
+  KeyEvent { key: Key.Char ch, mods: Mods { shift: false, ctrl: true, alt: false, meta: false }, kind: KeyKind.Press }
+
+def make_ctrl_alt_key ch:String -> KeyEvent
+  KeyEvent { key: Key.Char ch, mods: Mods { shift: false, ctrl: true, alt: true, meta: false }, kind: KeyKind.Press }
+
+def test_dock_out_cubic_animation -> ()
+  mut d = Dock.default_val
+  d.right.tabs.push (Tab.Pane 7)
+  d.right.visible = true
+  d.right.snap_anim
+  d.bottom.visible = true
+  d.bottom.snap_anim
+  mut area = Rect.new 0 1 140 42
+
+  ## Settled state: not animating, exact default sizes.
+  assert (not d.is_animating)
+  mut l0 = d.layout area
+  assert_eq l0.left.unwrap.w DEFAULT_LEFT_SIZE
+  assert_eq l0.right.unwrap.w DEFAULT_RIGHT_SIZE
+  assert_eq l0.bottom.unwrap.h DEFAULT_BOTTOM_SIZE
+
+  ## Close left sidebar smoothly over 160ms OutCubic.
+  mut t0: i64 = 10000
+  d.set_visible Side.Left false t0
+  assert d.is_animating
+  assert (not d.left.visible)
+
+  ## Mid-frame samples: strictly shrinking, OutCubic(0.5) = 0.875 => ~4 cells remaining.
+  assert (d.tick (t0 + 20))
+  mut w20 = (d.layout area).left.unwrap.w
+  assert (w20 < DEFAULT_LEFT_SIZE and w20 > 10)
+
+  assert (d.tick (t0 + 40))
+  mut w40 = (d.layout area).left.unwrap.w
+  assert (w40 < w20 and w40 > 0)
+
+  assert (d.tick (t0 + 80))
+  mut w80 = (d.layout area).left.unwrap.w
+  assert (w80 < w40 and w80 >= 2 and w80 <= 6)
+  assert d.is_animating
+
+  ## Settled at 160ms: completely hidden and is_animating goes false (0% idle CPU).
+  assert (d.tick (t0 + ANIM_MS))
+  assert (not d.is_animating)
+  assert ((d.layout area).left.is_none)
+  assert (not (d.tick (t0 + ANIM_MS + 50)))
+
+  ## Open left sidebar back from 0 -> 30.
+  mut t1: i64 = 20000
+  d.set_visible Side.Left true t1
+  assert d.is_animating
+  ## Frame 0 sliver is visible immediately (>= 2 cells).
+  mut wo0 = (d.layout area).left.unwrap.w
+  assert (wo0 >= 2 and wo0 < DEFAULT_LEFT_SIZE)
+
+  assert (d.tick (t1 + 20))
+  mut wo20 = (d.layout area).left.unwrap.w
+  assert (wo20 > wo0 and wo20 < DEFAULT_LEFT_SIZE)
+
+  assert (d.tick (t1 + 80))
+  mut wo80 = (d.layout area).left.unwrap.w
+  assert (wo80 > wo20 and wo80 >= 24 and wo80 <= 28)
+
+  assert (d.tick (t1 + ANIM_MS))
+  assert (not d.is_animating)
+  assert_eq (d.layout area).left.unwrap.w DEFAULT_LEFT_SIZE
+
+  ## Close and reopen bottom and right panels smoothly too.
+  mut t2: i64 = 30000
+  d.set_visible Side.Bottom false t2
+  d.set_visible Side.Right false t2
+  assert d.is_animating
+  assert (d.tick (t2 + 40))
+  mut bm = (d.layout area).bottom.unwrap.h
+  mut rm = (d.layout area).right.unwrap.w
+  assert (bm > 0 and bm < DEFAULT_BOTTOM_SIZE)
+  assert (rm > 0 and rm < DEFAULT_RIGHT_SIZE)
+  assert (d.tick (t2 + ANIM_MS))
+  assert (not d.is_animating)
+  assert ((d.layout area).bottom.is_none)
+  assert ((d.layout area).right.is_none)
+
+  ## Mid-flight reversal: start opening right, reverse to close at 40ms.
+  mut t3: i64 = 40000
+  d.set_visible Side.Right true t3
+  assert (d.tick (t3 + 40))
+  mut r_mid = (d.layout area).right.unwrap.w
+  assert (r_mid > 2 and r_mid < DEFAULT_RIGHT_SIZE)
+  d.set_visible Side.Right false (t3 + 40)
+  assert d.is_animating
+  assert (d.tick (t3 + 80))
+  mut r_rev = (d.layout area).right.unwrap.w
+  assert (r_rev < r_mid)
+  assert (d.tick (t3 + 40 + ANIM_MS))
+  assert (not d.is_animating)
+  assert ((d.layout area).right.is_none)
+
+  print "PASS test_dock_out_cubic_animation"
+
+def test_drag_resize_and_double_click_reset -> ()
+  mut d = Dock.default_val
+  d.right.tabs.push (Tab.Pane 9)
+  d.right.visible = true
+  d.right.snap_anim
+  d.bottom.visible = true
+  d.bottom.snap_anim
+  mut area = Rect.new 0 1 160 44
+
+  ## Drag left sash from 30 -> 44.
+  mut l = d.layout area
+  mut left_edge = Point.new (l.left.unwrap.right - 1) 10
+  assert_eq (d.begin_drag_at l left_edge 1000) 1
+  assert d.dragging
+  d.drag_to (Point.new (left_edge.x + 14) 10)
+  d.end_drag
+  assert (not d.dragging)
+  assert (not d.is_animating)
+  assert_eq d.left.size 44
+
+  ## Slow clicks (>400ms apart) do NOT reset.
+  mut l2 = d.layout area
+  mut left_edge2 = Point.new (l2.left.unwrap.right - 1) 10
+  assert_eq (d.begin_drag_at l2 left_edge2 2000) 1
+  d.end_drag
+  assert_eq (d.begin_drag_at l2 left_edge2 2600) 1
+  d.end_drag
+  assert_eq d.left.size 44
+
+  ## Double-click left sash (within 400ms) resets to default 30!
+  assert_eq (d.begin_drag_at l2 left_edge2 2800) 2
+  assert (not d.dragging)
+  assert (not d.is_animating)
+  assert_eq d.left.size DEFAULT_LEFT_SIZE
+
+  ## Drag right sash 46 -> 58, then double-click reset to 46.
+  mut l3 = d.layout area
+  mut right_edge = Point.new l3.right.unwrap.x 12
+  assert_eq (d.begin_drag_at l3 right_edge 4000) 1
+  d.drag_to (Point.new (right_edge.x - 12) 12)
+  d.end_drag
+  assert_eq d.right.size 58
+  mut l4 = d.layout area
+  mut right_edge2 = Point.new l4.right.unwrap.x 12
+  assert_eq (d.begin_drag_at l4 right_edge2 5000) 1
+  d.end_drag
+  assert_eq (d.begin_drag_at l4 right_edge2 5200) 2
+  assert_eq d.right.size DEFAULT_RIGHT_SIZE
+
+  ## Drag bottom sash 12 -> 18, then double-click reset to 12.
+  mut l5 = d.layout area
+  mut bot_edge = Point.new (l5.bottom.unwrap.x + 2) l5.bottom.unwrap.y
+  assert_eq (d.begin_drag_at l5 bot_edge 6000) 1
+  d.drag_to (Point.new bot_edge.x (bot_edge.y - 6))
+  d.end_drag
+  assert_eq d.bottom.size 18
+  mut l6 = d.layout area
+  mut bot_edge2 = Point.new (l6.bottom.unwrap.x + 2) l6.bottom.unwrap.y
+  assert_eq (d.begin_drag_at l6 bot_edge2 7000) 1
+  d.end_drag
+  assert_eq (d.begin_drag_at l6 bot_edge2 7150) 2
+  assert_eq d.bottom.size DEFAULT_BOTTOM_SIZE
+
+  print "PASS test_drag_resize_and_double_click_reset"
+
+def test_shortcuts_and_mid_anim_render -> ()
+  mut dir = Path "/tmp/turbine_test_dock_shortcuts_${process.id}"
+  _ = fs.remove_tree dir.str
+  _ = fs.mkdir_p dir.str
+  mut f = dir.join "sample.txt"
+  _ = fs.write_text f "hello world\nline 2\n"
+  mut wb = Workbench.new [f]
+  wb.event (Event.Resize 120 36)
+  wb.shell.focus = Focus.Editors
+  assert wb.shell.dock.left.visible
+
+  ## Ctrl+Alt+S toggles left sidebar off and starts smooth animation.
+  wb.event (Event.Key (make_ctrl_alt_key "s"))
+  assert (not wb.shell.dock.left.visible)
+  assert wb.is_dock_animating
+  ## Render mid-animation narrow frames safely into Surface.
+  mut surf = Surface.new 120 36
+  mut now0 = wb.shell.dock.left.anim_start_ms
+  _ = wb.tick (now0 + 40)
+  wb.render surf
+  _ = wb.tick (now0 + 80)
+  wb.render surf
+  _ = wb.tick (now0 + ANIM_MS + 10)
+  assert (not wb.is_dock_animating)
+  assert (wb.layout.left.is_none)
+  wb.render surf
+
+  ## Ctrl+Alt+S toggles left sidebar back on and animates to settled width.
+  wb.event (Event.Key (make_ctrl_alt_key "s"))
+  assert wb.shell.dock.left.visible
+  assert wb.is_dock_animating
+  mut now1 = wb.shell.dock.left.anim_start_ms
+  _ = wb.tick (now1 + 40)
+  wb.render surf
+  _ = wb.tick (now1 + ANIM_MS + 10)
+  assert (not wb.is_dock_animating)
+  assert_eq wb.layout.left.unwrap.w DEFAULT_LEFT_SIZE
+
+  ## Ctrl+Alt+S also works in Vim keymap!
+  wb.set_keymap Keymap.Vim
+  wb.shell.focus = Focus.Editors
+  wb.event (Event.Key (make_ctrl_alt_key "s"))
+  assert (not wb.shell.dock.left.visible)
+  wb.shell.dock.snap_all
+  wb.event (Event.Key (make_ctrl_alt_key "s"))
+  assert wb.shell.dock.left.visible
+  wb.shell.dock.snap_all
+  wb.set_keymap Keymap.Cua
+  wb.shell.focus = Focus.Editors
+
+  ## Ctrl+B toggles left sidebar too.
+  wb.event (Event.Key (make_ctrl_key "b"))
+  assert (not wb.shell.dock.left.visible)
+  assert wb.is_dock_animating
+  wb.shell.dock.snap_all
+  wb.event (Event.Key (make_ctrl_key "b"))
+  assert wb.shell.dock.left.visible
+  assert wb.is_dock_animating
+  wb.shell.dock.snap_all
+
+  ## Ctrl+J toggles bottom panel.
+  assert (not wb.shell.dock.bottom.visible)
+  wb.event (Event.Key (make_ctrl_key "j"))
+  assert wb.shell.dock.bottom.visible
+  assert wb.is_dock_animating
+  mut now2 = wb.shell.dock.bottom.anim_start_ms
+  _ = wb.tick (now2 + 40)
+  wb.render surf
+  _ = wb.tick (now2 + ANIM_MS + 10)
+  assert (not wb.is_dock_animating)
+  assert_eq wb.layout.bottom.unwrap.h DEFAULT_BOTTOM_SIZE
+
+  ## Ctrl+Alt+B toggles right sidebar (AI chat).
+  assert (not wb.shell.dock.right.visible)
+  wb.event (Event.Key (make_ctrl_alt_key "b"))
+  assert wb.shell.dock.right.visible
+  assert wb.is_dock_animating
+  mut now3 = wb.shell.dock.right.anim_start_ms
+  _ = wb.tick (now3 + 40)
+  wb.render surf
+  _ = wb.tick (now3 + ANIM_MS + 10)
+  assert (not wb.is_dock_animating)
+  assert_eq wb.layout.right.unwrap.w DEFAULT_RIGHT_SIZE
+
+  ## End-to-end Workbench mouse drag + double-click reset on left sash.
+  mut lx = wb.layout.left.unwrap.right - 1
+  wb.event (Event.Mouse (MouseEvent { kind: MouseKind.Down Button.Left, pos: Point.new lx 10, mods: Mods.NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: MouseKind.Drag Button.Left, pos: Point.new (lx + 9) 10, mods: Mods.NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: MouseKind.Up Button.Left, pos: Point.new (lx + 9) 10, mods: Mods.NONE }))
+  assert_eq wb.shell.dock.left.size (DEFAULT_LEFT_SIZE + 9)
+  mut lx2 = wb.layout.left.unwrap.right - 1
+  wb.event (Event.Mouse (MouseEvent { kind: MouseKind.Down Button.Left, pos: Point.new lx2 10, mods: Mods.NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: MouseKind.Up Button.Left, pos: Point.new lx2 10, mods: Mods.NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: MouseKind.Down Button.Left, pos: Point.new lx2 10, mods: Mods.NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: MouseKind.Up Button.Left, pos: Point.new lx2 10, mods: Mods.NONE }))
+  assert_eq wb.shell.dock.left.size DEFAULT_LEFT_SIZE
+
+  _ = fs.remove_tree dir.str
+  print "PASS test_shortcuts_and_mid_anim_render"
+
+def test_persistence_before_first_frame -> ()
+  mut dir = Path "/tmp/turbine_test_dock_persist_${process.id}"
+  _ = fs.remove_tree dir.str
+  _ = fs.mkdir_p "${dir.str}/proj"
+  _ = fs.mkdir_p "${dir.str}/cfg/turbine"
+  mut proj = dir.join "proj"
+  mut f = proj.join "main.ben"
+  _ = fs.write_text f "def main -> ()\n  print \"ok\"\n"
+  mut look = dir.join "cfg/turbine/look.json"
+
+  ## Session 1: open all 3 dock panels and resize each to custom sizes.
+  mut wb1 = Workbench.new [f]
+  wb1.event (Event.Resize 160 44)
+  wb1.set_look_path look
+  ## Wait briefly for empty initial session restore to finish so save_session writes session.json too.
+  mut w0 = os_monotonic_ms
+  while wb1.session.restoring.is_some and (os_monotonic_ms - w0) < 2000
+    _ = wb1.tick os_monotonic_ms
+    process.sleep_ms 5
+
+  wb1.shell.dock.left.size = 42
+  wb1.shell.dock.left.visible = true
+  wb1.shell.dock.bottom.size = 16
+  wb1.shell.dock.bottom.visible = true
+  wb1.show_chat
+  wb1.shell.dock.right.size = 54
+  wb1.shell.dock.snap_all
+  wb1.layout_dock
+  wb1.save_session true
+
+  ## Session 2: fresh Workbench with same look.json — assert restored BEFORE first frame!
+  mut wb2 = Workbench.new [f]
+  wb2.event (Event.Resize 160 44)
+  wb2.set_look_path look
+  ## Zero ticks yet (before frame 1): MUST already match saved visibility & sizes with ZERO animation!
+  assert (not wb2.is_dock_animating)
+  assert wb2.shell.dock.left.visible
+  assert_eq wb2.shell.dock.left.size 42
+  assert wb2.shell.dock.bottom.visible
+  assert_eq wb2.shell.dock.bottom.size 16
+  assert wb2.shell.dock.right.visible
+  assert_eq wb2.shell.dock.right.size 54
+  assert (not wb2.shell.dock.right.tabs.is_empty)
+  mut l_pre = wb2.layout
+  assert_eq l_pre.left.unwrap.w 42
+  assert_eq l_pre.bottom.unwrap.h 16
+  assert_eq l_pre.right.unwrap.w 54
+
+  ## Wait for async session tick and verify layout stays rock solid with zero jump.
+  mut w1 = os_monotonic_ms
+  while wb2.session.restoring.is_some and (os_monotonic_ms - w1) < 2000
+    _ = wb2.tick os_monotonic_ms
+    process.sleep_ms 5
+  assert (not wb2.is_dock_animating)
+  assert_eq wb2.layout.left.unwrap.w 42
+  assert_eq wb2.layout.bottom.unwrap.h 16
+  assert_eq wb2.layout.right.unwrap.w 54
+
+  ## Now hide all three panels (keeping custom sizes) and restart again.
+  wb2.shell.dock.left.size = 36
+  wb2.shell.dock.left.visible = false
+  wb2.shell.dock.bottom.size = 18
+  wb2.shell.dock.bottom.visible = false
+  wb2.shell.dock.right.size = 50
+  wb2.shell.dock.right.visible = false
+  wb2.shell.dock.snap_all
+  wb2.layout_dock
+  wb2.save_session true
+
+  mut wb3 = Workbench.new [f]
+  wb3.event (Event.Resize 160 44)
+  wb3.set_look_path look
+  assert (not wb3.is_dock_animating)
+  assert (not wb3.shell.dock.left.visible)
+  assert_eq wb3.shell.dock.left.size 36
+  assert (not wb3.shell.dock.bottom.visible)
+  assert_eq wb3.shell.dock.bottom.size 18
+  assert (not wb3.shell.dock.right.visible)
+  assert_eq wb3.shell.dock.right.size 50
+  assert (wb3.layout.left.is_none)
+  assert (wb3.layout.bottom.is_none)
+  assert (wb3.layout.right.is_none)
+
+  _ = fs.remove_tree dir.str
+  print "PASS test_persistence_before_first_frame"
+
+def main -> ()
+  test_dock_out_cubic_animation
+  test_drag_resize_and_double_click_reset
+  test_shortcuts_and_mid_anim_render
+  test_persistence_before_first_frame
+  print "ok: 4 passed, 0 failed"
