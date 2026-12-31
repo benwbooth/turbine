@@ -380,10 +380,30 @@ def _paint_surface cid:i64 surf:Surface ox:i64 oy:i64 win_w:i64 win_h:i64 cell_w
     y = y + 1
   cur_opt = surf.get_cursor
   if cur_opt.is_some
-    cur = cur_opt.unwrap.0
+    cur_pair = cur_opt.unwrap
+    cur = cur_pair.0
+    cshape = cur_pair.1
     cx = ox + _round_i64 ((cur.x as f64) * G_CELL_W_F)
     cy = oy + _round_i64 ((cur.y as f64) * G_CELL_H_F)
-    vulkan.batch_fill_rect cid cx (cy + cell_h - 3) cell_w 3 0 255 255 85 255
+    cx1 = ox + _round_i64 (((cur.x + 1) as f64) * G_CELL_W_F)
+    cy1 = oy + _round_i64 (((cur.y + 1) as f64) * G_CELL_H_F)
+    cw_px = math.max_i64 1 (cx1 - cx)
+    ch_px = math.max_i64 1 (cy1 - cy)
+    match cshape
+      turbine_ui.CursorShape.Block ->
+        vulkan.batch_fill_rect cid cx cy cw_px ch_px 0 255 255 85 255
+        c_row = cur.y as i64
+        c_col = cur.x as i64
+        if c_row >= 0 and c_row < rows and c_col >= 0 and c_col < cols
+          c_idx = c_row * cols + c_col
+          if not (surf.is_blank_at c_idx)
+            c_txt = surf.text_at c_idx
+            c_bold = surf.bold_at c_idx
+            vulkan.batch_draw_text_grid cid cx cy c_txt G_FONT_PX 135 cell_w c_bold 0 0 0 255 true
+      turbine_ui.CursorShape.Bar ->
+        vulkan.batch_fill_rect cid cx cy 2 ch_px 0 255 255 85 255
+      turbine_ui.CursorShape.Underline ->
+        vulkan.batch_fill_rect cid cx (cy + ch_px - 3) cw_px 3 0 255 255 85 255
 
 def paint_cell_view item:i64 cid:i64 sx:f64 sy:f64 w:f64 h:f64 -> ()
   iw = _round_i64 w

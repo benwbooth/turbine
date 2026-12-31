@@ -1,0 +1,144 @@
+import process
+from process import Output
+import fs
+import env
+import path
+import turbine_host
+import turbine_ui.editor
+import turbine.server
+import turbine.workbench
+import turbine.vim
+import turbine.workbench.shell
+import turbine_ui
+from turbine.workbench import Workbench
+from turbine.vim import Keymap
+from turbine.workbench.shell import Focus
+from turbine_ui import CursorShape
+from turbine_ui.event import Event, Key, KeyEvent
+
+def make_wb_with_text text:String -> Workbench
+  mut p = Path "/tmp/turbine_test_vim_mode_fixture.txt"
+  _ = fs.write_text p text
+  mut wb = Workbench.new [p]
+  wb.event (Event.Resize 100 30)
+  wb.shell.focus = Focus.Editors
+  wb
+
+def buf_text wb:Workbench -> String
+  mut w = wb.windows.last.unwrap
+  "${w.ed.doc.rope}"
+
+def status_msg wb:Workbench -> String
+  match wb.message
+    Some(pair) -> pair.0
+    None -> ""
+
+def vim_mode_line wb:Workbench -> String
+  mut w = wb.windows.last.unwrap
+  match w.vim
+    Some(v) -> v.mode_line
+    None -> ""
+
+def ed_cursor_shape wb:Workbench -> Option[CursorShape]
+  mut w = wb.windows.last.unwrap
+  w.ed.cursor_shape
+
+def has_selection wb:Workbench -> bool
+  mut w = wb.windows.last.unwrap
+  w.ed.selection.is_some
+
+def test_vim_insert_bar_cursor_type_and_esc_normal_block_cursor -> ()
+  mut wb = make_wb_with_text "line1\nline2\nline3\n"
+  wb.set_keymap Keymap.Vim
+  wb.shell.focus = Focus.Editors
+  assert ((vim_mode_line wb).contains "NORMAL")
+  assert_eq (ed_cursor_shape wb) (Some CursorShape.Block)
+  wb.event (Event.Key (KeyEvent.plain (Key.Char "i")))
+  assert ((vim_mode_line wb).contains "INSERT")
+  assert_eq (ed_cursor_shape wb) (Some CursorShape.Bar)
+  wb.event (Event.Key (KeyEvent.plain (Key.Char "a")))
+  wb.event (Event.Key (KeyEvent.plain (Key.Char "b")))
+  wb.event (Event.Key (KeyEvent.plain (Key.Char "c")))
+  assert ((buf_text wb).starts_with "abcline1\n")
+  assert_eq (buf_text wb) "abcline1\nline2\nline3\n"
+  wb.event (Event.Key (KeyEvent.plain Key.Esc))
+  assert ((vim_mode_line wb).contains "NORMAL")
+  assert_eq (ed_cursor_shape wb) (Some CursorShape.Block)
+  print "PASS vim_insert_bar_cursor_type_and_esc_normal_block_cursor"
+
+def test_vim_normal_selection_tab_and_backtab -> ()
+  mut wb = make_wb_with_text "line1\nline2\nline3\n"
+  wb.set_keymap Keymap.Vim
+  wb.shell.focus = Focus.Editors
+  mut unit = wb.windows.last.unwrap.ed.indent_unit
+  assert (not unit.is_empty)
+  if let Some(w) = wb.windows.last_mut
+    w.ed.anchor = Some 0
+    w.ed.cursor = 11
+  assert (has_selection wb)
+  wb.event (Event.Key (KeyEvent.plain Key.Tab))
+  assert_eq (buf_text wb) "${unit}line1\n${unit}line2\nline3\n"
+  assert ((status_msg wb) != "Nowhere to go forward to")
+  assert (has_selection wb)
+  wb.event (Event.Key (KeyEvent.plain Key.Tab))
+  assert_eq (buf_text wb) "${unit}${unit}line1\n${unit}${unit}line2\nline3\n"
+  assert (has_selection wb)
+  wb.event (Event.Key (KeyEvent.plain Key.BackTab))
+  assert_eq (buf_text wb) "${unit}line1\n${unit}line2\nline3\n"
+  wb.event (Event.Key (KeyEvent.plain Key.BackTab))
+  assert_eq (buf_text wb) "line1\nline2\nline3\n"
+  print "PASS vim_normal_selection_tab_and_backtab"
+
+def test_vim_visual_line_tab_and_backtab -> ()
+  mut wb = make_wb_with_text "line1\nline2\nline3\n"
+  wb.set_keymap Keymap.Vim
+  wb.shell.focus = Focus.Editors
+  mut unit = wb.windows.last.unwrap.ed.indent_unit
+  wb.event (Event.Key (KeyEvent.plain (Key.Char "V")))
+  wb.event (Event.Key (KeyEvent.plain (Key.Char "j")))
+  wb.event (Event.Key (KeyEvent.plain Key.Tab))
+  assert_eq (buf_text wb) "${unit}line1\n${unit}line2\nline3\n"
+  assert ((status_msg wb) != "Nowhere to go forward to")
+  wb.event (Event.Key (KeyEvent.plain Key.BackTab))
+  assert_eq (buf_text wb) "line1\nline2\nline3\n"
+  print "PASS vim_visual_line_tab_and_backtab"
+
+def test_vim_normal_no_selection_tab_goes_forward -> ()
+  mut wb = make_wb_with_text "line1\nline2\nline3\n"
+  wb.set_keymap Keymap.Vim
+  wb.shell.focus = Focus.Editors
+  wb.event (Event.Key (KeyEvent.plain Key.Esc))
+  if let Some(w) = wb.windows.last_mut
+    w.ed.anchor = None
+    w.ed.cursor = 0
+  wb.event (Event.Key (KeyEvent.plain Key.Tab))
+  assert_eq (buf_text wb) "line1\nline2\nline3\n"
+  assert_eq (status_msg wb) "Nowhere to go forward to"
+  print "PASS vim_normal_no_selection_tab_goes_forward"
+
+def test_non_vim_backtab_outdents -> ()
+  mut wb_cua = make_wb_with_text "    line1\n    line2\nline3\n"
+  wb_cua.set_keymap Keymap.Cua
+  wb_cua.shell.focus = Focus.Editors
+  if let Some(w) = wb_cua.windows.last_mut
+    w.ed.anchor = Some 0
+    w.ed.cursor = 18
+  wb_cua.event (Event.Key (KeyEvent.plain Key.BackTab))
+  assert_eq (buf_text wb_cua) "line1\nline2\nline3\n"
+  mut wb_vs = make_wb_with_text "    line1\nline2\n"
+  wb_vs.set_keymap Keymap.VsCode
+  wb_vs.shell.focus = Focus.Editors
+  if let Some(w) = wb_vs.windows.last_mut
+    w.ed.anchor = None
+    w.ed.cursor = 4
+  wb_vs.event (Event.Key (KeyEvent.plain Key.BackTab))
+  assert_eq (buf_text wb_vs) "line1\nline2\n"
+  print "PASS non_vim_backtab_outdents"
+
+def main -> ()
+  test_vim_insert_bar_cursor_type_and_esc_normal_block_cursor ()
+  test_vim_normal_selection_tab_and_backtab ()
+  test_vim_visual_line_tab_and_backtab ()
+  test_vim_normal_no_selection_tab_goes_forward ()
+  test_non_vim_backtab_outdents ()
+  print "ok: 5 passed, 0 failed"

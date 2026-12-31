@@ -7814,6 +7814,33 @@ impl Workbench
     if (self.shell.focus == Focus.Editors) and (self.docview_key k)
       return ()
     mut vim_on = (self.keymap == Keymap.Vim) and (self.windows.last.is_some_and (fn (w:EdWin) = not w.is_terminal))
+    if vim_on and (self.shell.focus == Focus.Editors) and (not k.mods.ctrl) and (not k.mods.alt) and ((k.key == Key.Tab) or (k.key == Key.BackTab))
+      if let Some(w) = self.windows.last_mut
+        if w.special.is_none and w.term.is_none
+          mut in_cmd = false
+          mut in_ins = false
+          mut in_vis = false
+          if let Some(s) = w.vim
+            in_cmd = s.cmd.is_open
+            in_ins = s.vi.mode_name == "INSERT"
+            in_vis = s.vi.visual.is_some
+          mut is_outdent = (k.key == Key.BackTab) or k.mods.shift
+          if (not in_cmd) and (not in_ins) and (w.ed.selection.is_some or in_vis or is_outdent)
+            w.ed.indent_lines (not is_outdent)
+            if let Some(s) = w.vim
+              mut s = s
+              mut r_len = w.ed.doc.rope.len_chars
+              mut cur_c = if w.ed.cursor < r_len then w.ed.cursor else r_len
+              mut cur_b = w.ed.doc.rope.char_to_byte cur_c
+              mut rope_snap = w.ed.doc.rope
+              s.sync_in (fn () = "$rope_snap") w.ed.doc.version cur_b
+              if s.vi.visual.is_some
+                s.t.cursor = cur_b
+                if let Some(anc) = w.ed.anchor
+                  mut anc_c = if anc < r_len then anc else r_len
+                  s.t.anchor = Some (w.ed.doc.rope.char_to_byte anc_c)
+              w.vim = Some s
+            return ()
     if vim_on and (self.vim_host_key k)
       return ()
     mut _sc1156 = vim_on
