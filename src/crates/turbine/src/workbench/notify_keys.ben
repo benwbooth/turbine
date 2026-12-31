@@ -35,15 +35,26 @@ def walk_apply items_in:Array[menu.MenuItem] keys:Dict[String, String] users:Dic
 pub const DEFAULT_CHORDS: Array[(String, String)] = [("Ctrl+K Ctrl+S", "options.keyboard_shortcuts"), ("Ctrl+K Ctrl+R", "help.keys"), ("Ctrl+K Ctrl+O", "file.open_folder"), ("Ctrl+K Ctrl+T", "options.theme"), ("Ctrl+K Ctrl+X", "edit.trim"), ("Ctrl+K Ctrl+F", "edit.reindent"), ("Ctrl+K Ctrl+I", "lsp.hover"), ("Ctrl+K Ctrl+W", "window.close_all"), ("Ctrl+Alt+S", "file.save_all"), ("Ctrl+K Ctrl+0", "view.fold_all"), ("Ctrl+K Ctrl+J", "view.unfold_all"), ("Ctrl+K Ctrl+[", "view.fold"), ("Ctrl+K Ctrl+]", "view.unfold"), ("Ctrl+K Ctrl+Q", "go.last_edit"), ("Ctrl+; A", "testing.run_all"), ("Ctrl+; C", "testing.run_at_cursor"), ("Ctrl+; Ctrl+C", "testing.debug_at_cursor"), ("Ctrl+; Ctrl+F", "testing.run_file"), ("Ctrl+; F", "testing.run_failed"), ("Ctrl+; L", "testing.run_last"), ("Ctrl+; Ctrl+O", "testing.show_output")]
 ## "Ctrl+K Ctrl+S" as its keys, each step a chord.
 pub def parse_seq s:String -> Option[Array[KeyEvent]]
-  mut v: Option[Array[KeyEvent]] = s.split_whitespace.map KeyEvent.parse
-  v.filter (fn (v:Array[KeyEvent]) = not v.is_empty)
+  mut out: Array[KeyEvent] = []
+  for tok in s.split_whitespace
+    let Some(k) = KeyEvent.parse tok else
+      return None
+    out.push k
+  if out.is_empty then None else Some out
 
 pub def seq_name v:Array[KeyEvent] -> String
   (v.map (fn (k:KeyEvent) = k.name)).join " "
 
 ## `seq` starts `of` (the same chords, step by step).
 def starts of:Array[KeyEvent] seq:Array[KeyEvent] -> bool
-  (of.length >= seq.length) and ((of.zip seq).all (fn ((a, b)) = a.same_chord b))
+  if of.length < seq.length
+    return false
+  mut si: i64 = 0
+  while si < seq.length
+    if not (of[si].same_chord seq[si])
+      return false
+    si += 1
+  true
 
 ## How long a first key with a command of its own (Ctrl+K: Inline AI)
 ## waits for a second before it's that command.
@@ -87,11 +98,11 @@ impl Notes
   pub def add inout self text:String -> ()
     if text.trim.is_empty
       return ()
-    if let Some(mut last) = self.list.last_mut.filter (fn (n) = (n.text == text) and (((os_monotonic_ms ()) - n.at) < (10 * 1000)))
+    if let Some(mut last) = self.list.last_mut.filter (fn (n) = (n.text == text) and ((os_monotonic_ms - n.at) < (10 * 1000)))
       last.count += 1
-      last.at = os_monotonic_ms ()
+      last.at = os_monotonic_ms
       return ()
-    self.list.push (Note { text: text, at: os_monotonic_ms (), count: 1 })
+    self.list.push (Note { text: text, at: os_monotonic_ms, count: 1 })
     if self.list.length > KEEP
       self.list.remove 0
     if not self.open
@@ -113,7 +124,7 @@ impl Notes
 
 ## "now", "12s", "5m", "3h", "2d".
 def ago t:i64 -> String
-  mut s = ((os_monotonic_ms ()) - t) / 1000
+  mut s = (os_monotonic_ms - t) / 1000
   match s
     0..5 -> "now"
     5..60 -> "${s}s"
@@ -180,7 +191,7 @@ impl Workbench
     elif (k.is Key.Enter Mods.NONE) or (k.is_ctrl "c")
       if let Some(mut t) = (self.notes.newest self.notes.sel).map (fn (n) = n.text)
         self.copy t
-        self.message = Some ("Copied", os_monotonic_ms ())
+        self.message = Some ("Copied", os_monotonic_ms)
     else
       return false
     true
@@ -377,11 +388,11 @@ impl Workbench
   ## The menus show the keys as they are now.
   pub def apply_user_keys inout self -> ()
     self.default_keys
-    mut keys: Dict[String, String] = Dict.new ()
+    mut keys: Dict[String, String] = Dict.new
     for c in self.key_defaults.keys
       mut k = (self.key_for c).0
       keys[c] = k
-    mut users: Dict[String, String] = Dict.new ()
+    mut users: Dict[String, String] = Dict.new
     for entry in self.user_keys
       if not (entry.1.starts_with "-")
         users[entry.1] = entry.0
@@ -431,14 +442,16 @@ impl Workbench
     if (self.user_keys.is_empty and (not defaults)) and self.chord_wait.is_none
       return false
     mut table = self.chord_table defaults
-    mut seq = (self.chord_wait.take.map (fn (w) = w.0)) ?? ""
+    mut seq: Array[KeyEvent] = []
+    if let Some(w) = self.chord_wait.take
+      seq = w.0
     mut waiting = not seq.is_empty
     seq.push k
     mut longer = table.any (fn (pair) = (pair.0.length > seq.length) and (starts pair.0 seq))
     mut exact = (table.rev.find (fn (pair) = (pair.0.length == seq.length) and (starts pair.0 seq))).map (fn (pair) = pair.1)
     if (longer and true)
-      self.chord_wait = Some (seq, os_monotonic_ms ())
-      self.message = Some ("(${seq_name seq}) was pressed. Waiting for the next key of the chord…", os_monotonic_ms ())
+      self.chord_wait = Some (seq, os_monotonic_ms)
+      self.message = Some ("(${seq_name seq}) was pressed. Waiting for the next key of the chord…", os_monotonic_ms)
       return true
     if let Some(mut cmd) = exact
       if (waiting and true)
@@ -487,7 +500,7 @@ impl Workbench
   pub def chord_tick inout self -> ()
     let Some((mut seq, mut at)) = self.chord_wait else
       return ()
-    if (seq.length != 1) or (((os_monotonic_ms ()) - at) < CHORD_PAUSE)
+    if (seq.length != 1) or ((os_monotonic_ms - at) < CHORD_PAUSE)
       return ()
     mut first = seq[0]
     if (self.own_command first).is_some

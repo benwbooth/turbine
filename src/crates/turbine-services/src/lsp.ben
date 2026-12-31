@@ -339,13 +339,13 @@ static mut LSP_ROOT_MEMO: Mutex[Dict[Path, (Path, i64)]] = Mutex.new (Dict {})
 ## a version-control or build marker, else the file's own folder.
 pub def project_root file:Path -> Path
   if let Some((mut r, mut t)) = LSP_ROOT_MEMO.with_lock (fn (guard) = guard.get file)
-    if ((os_monotonic_ms ()) - t) < (10 * 1000)
+    if (os_monotonic_ms - t) < (10 * 1000)
       return r
   mut r = project_root_uncached file
   LSP_ROOT_MEMO.with_lock fn (inout m)
     if m.length > 4096
       m.clear
-    m.insert file.to_path_buf (r, os_monotonic_ms ())
+    m.insert file.to_path_buf (r, os_monotonic_ms)
   r
 
 def project_root_uncached file:Path -> Path
@@ -1171,15 +1171,15 @@ def check_in lang:String files:Array[(String, String)] at:(u32, u32) want:String
   eprint "$lang: $argv (nix: $nix)"
   mut c = (LspClient.start argv dir lang).unwrap
   c.did_open file 1 files[0].1
-  mut start = os_monotonic_ms ()
+  mut start = os_monotonic_ms
   mut log: Array[String] = []
   mut hover: Option[String] = None
   mut asked: Option[(i64, i64)] = None
   mut inlay: Option[i64] = None
   mut got_inlays = not inlays
-  while (((os_monotonic_ms ()) - start) < (900 * 1000)) and (not (hover.is_some and got_inlays))
-    if (c.is_ready and hover.is_none) and (asked.is_none_or (fn (pair) = ((os_monotonic_ms ()) - pair.1) > (3 * 1000)))
-      asked = Some (c.hover file (Pos { line: at.0, character: at.1 }), os_monotonic_ms ())
+  while ((os_monotonic_ms - start) < (900 * 1000)) and (not (hover.is_some and got_inlays))
+    if (c.is_ready and hover.is_none) and (asked.is_none_or (fn (pair) = (os_monotonic_ms - pair.1) > (3 * 1000)))
+      asked = Some (c.hover file (Pos { line: at.0, character: at.1 }), os_monotonic_ms)
     if (c.is_ready and (not got_inlays)) and c.capabilities["inlayHintProvider"].is_null
       eprint "$lang: the server has no inlay hints"
       got_inlays = true

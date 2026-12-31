@@ -90,7 +90,7 @@ def random_token -> String
     f.read_exact b
   if call_res.is_err or (b.all (fn (x) = (x as i64) == 0))
     mut s1 = (datetime.now_utc.timestamp_millis * 6364136223846793005) ^ ((process.id as i64) << 32)
-    mut s2 = (os_monotonic_ms () * 2862933555777941757) + 3037000493
+    mut s2 = (os_monotonic_ms * 2862933555777941757) + 3037000493
     for i in 0..16
       mut v = if i < 8 then ((s1 >> (i * 8)) & 255) else ((s2 >> ((i - 8) * 8)) & 255)
       b[i] = trunc_u8 v
@@ -185,7 +185,7 @@ def _find_crlfcrlf buf:Array[u8] n:i64 -> i64
 ## One request: the page and its files, or the WebSocket.
 def handle stream:TcpStream id:u64 tok:String dir:Option[Path] tx:Channel[In] -> Result[(), String]
   mut buf: Array[u8] = [0; 8192]
-  mut start = os_monotonic_ms ()
+  mut start = os_monotonic_ms
   mut match_result: Option[String] = None
   while true
     _pk = _tcp_peek stream buf
@@ -197,7 +197,7 @@ def handle stream:TcpStream id:u64 tok:String dir:Option[Path] tx:Channel[In] ->
     if r_end >= 0
       match_result = Some (libc.bytes_to_string buf[:r_end])
       break
-    if ((n == buf.length) or (((os_monotonic_ms ()) - start) > (5 * 1000))) or (n == 0)
+    if ((n == buf.length) or ((os_monotonic_ms - start) > (5 * 1000))) or (n == 0)
       stream.close
       return Ok ()
     sync.sleep_ms 5
@@ -428,7 +428,7 @@ def run inout wb:Workbench rx:Channel[In] inout pages:Dict[u64, (Channel[String]
       idle_flushed = false
     else
       idle_flushed = false
-      min_val = (next.map (fn (t) = if (t > (os_monotonic_ms ())) == true then (t - (os_monotonic_ms ())) else 0)) ?? 250
+      min_val = (next.map (fn (t) = if (t > os_monotonic_ms) == true then (t - os_monotonic_ms) else 0)) ?? 250
       min_val_2 = 250
       mut wait = if (min_val < min_val_2) == true then min_val else min_val_2
       if pages.is_empty and (wait < 250)
@@ -460,7 +460,7 @@ def run inout wb:Workbench rx:Channel[In] inout pages:Dict[u64, (Channel[String]
           for ev in events m
             wb.event ev
         _ -> ()
-    next = wb.tick (os_monotonic_ms ())
+    next = wb.tick os_monotonic_ms
     if wb.should_quit
       for entry_2 in pages.values
         mut tx = entry_2.0

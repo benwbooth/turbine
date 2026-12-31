@@ -1322,7 +1322,7 @@ impl Workbench
       self.disk.look_text = Some text_c
       self.disk.look_json = Some v
       self.disk.rx = None
-      self.disk.at = Some (os_monotonic_ms ())
+      self.disk.at = Some os_monotonic_ms
       spawn (fn () = write_whole p_c text_c)
 
   ## What look.json keeps.
@@ -1412,7 +1412,7 @@ impl Workbench
     mut m = m
     self.notes.add m
     if not self.notes.dnd
-      self.message = Some (m, os_monotonic_ms ())
+      self.message = Some (m, os_monotonic_ms)
 
   def active inout self -> Option[EdWin]
     self.windows.last_mut
@@ -2134,7 +2134,7 @@ impl Workbench
         ()
     if let (false, Some(mut t)) = (thought.trim.is_empty, since)
       mut q: Array[String] = (_ben_arr_take_str (str_lines thought.trim) (400 as i64)).map (fn (l:String) = if (l.trim.is_empty) == true then ">" else "> ${l.trim_end}")
-      max_val = ((os_monotonic_ms ()) - t) / 1000
+      max_val = (os_monotonic_ms - t) / 1000
       max_val_2 = 1
       formatted = q.join "\n"
       self.append_chat "*Thought for ${if (max_val > max_val_2) == true then max_val else max_val_2} s*\n$formatted\n\n"
@@ -2158,7 +2158,7 @@ impl Workbench
       return ()
     at
     mut (thought, since) = self.chat_thought
-    since.get_or_insert_with (os_monotonic_ms ())
+    since.get_or_insert_with os_monotonic_ms
     thought += text
     self.chat_wait_draw true
 
@@ -2168,7 +2168,7 @@ impl Workbench
     if self.chat_wait.is_some
       return ()
     self.chat_wait = Some ((self.windows.find (fn (w:EdWin) = w.special == (Some "chat"))).map_or 0 (fn (w) = w.ed.doc.rope.len_chars))
-    self.chat_wait_since = Some (os_monotonic_ms (), "")
+    self.chat_wait_since = Some (os_monotonic_ms, "")
     self.chat_wait_draw true
 
   ## The "thinking" line, animated: a spinner, dots, the seconds so far,
@@ -2178,8 +2178,8 @@ impl Workbench
     let Some(mut at) = self.chat_wait else
       return ()
     mut SPIN: Array[String] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
-    mut since = (self.chat_wait_since.get_or_insert_with (fn () = (os_monotonic_ms (), ""))).0
-    mut ms = trunc_i64 ((os_monotonic_ms ()) - since)
+    mut since = (self.chat_wait_since.get_or_insert_with (fn () = (os_monotonic_ms, ""))).0
+    mut ms = trunc_i64 (os_monotonic_ms - since)
     mut secs = ms / 1000
     mut dots = ".".string.repeat ((ms / 400) % 4)
     formatted = _ben_fmt_pad "$dots" 3 " " -1
@@ -2713,11 +2713,11 @@ impl Workbench
         continue
       mut key: LspKey = (lang, lsp.project_root path)
       if (not (self.lsp.contains_key key)) and (not (self.lsp_missing.contains lang))
-        if self.lsp_health.blocked key (os_monotonic_ms ())
+        if self.lsp_health.blocked key os_monotonic_ms
           continue
-        if (self.env_checked.get key.1).is_some_and (fn (t) = ((os_monotonic_ms ()) - t) < 500)
+        if (self.env_checked.get key.1).is_some_and (fn (t) = (os_monotonic_ms - t) < 500)
           continue
-        self.env_checked.insert key.1 (os_monotonic_ms ())
+        self.env_checked.insert key.1 os_monotonic_ms
         if turbine_services.app_env.project_env key.1 is turbine_services.app_env.Env.Loading
           if self.env_note.insert key.1
             started.push "Loading ${key.1.display}'s environment (direnv)…"
@@ -2798,6 +2798,15 @@ impl Workbench
               mut text = doc.line line
               mut start = lsp.byte_of_utf16 text d.start.character
               mut r_end = if ((trunc_i64 d.r_end.line) > line) == true then text.length else (lsp.byte_of_utf16 text d.r_end.character)
+              if r_end <= start and start < text.length
+                mut ce = start
+                while ce < text.length
+                  b = str_byte_at text ce
+                  if (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or (b >= 48 and b <= 57) or b == 95
+                    ce += 1
+                  else
+                    break
+                r_end = if ce > start then ce else (start + 1)
               mut msg = if (d.source.is_empty) == true then d.message else "${d.source}: ${d.message}"
               DiagMark { line: line, start: start, r_end: r_end, severity: d.severity, message: msg }
             w.ed.diagnostics = call_res
@@ -3578,7 +3587,7 @@ impl Workbench
     mut id = win.id
     self.windows.push (EdWin { win: win, ed: EditorView.new Document.new, vim: None, term: Some view, term_text: "", lang: None, lang_for: None, lang_fixed: None, hl_sent: None, lsp_key: None, lsp_sent: None, was_dirty: false, special: None, dock: Some Side.Bottom, mirror: None })
     if (closes and true)
-      self.term_profiles.close_on_exit.insert id (os_monotonic_ms ())
+      self.term_profiles.close_on_exit.insert id os_monotonic_ms
     self.renumber
 
   def open_path inout self p:Path -> ()
@@ -4823,7 +4832,7 @@ impl Workbench
       return ()
     mut id = w.win.id
     if ((self.prefs.format_on_save and self.save_after_format.is_none) and w.lsp_key.is_some) and w.special.is_none
-      self.save_after_format = Some (id, os_monotonic_ms ())
+      self.save_after_format = Some (id, os_monotonic_ms)
       self.lsp_format
       if self.lspx.format.is_some
         return ()
@@ -5010,9 +5019,9 @@ impl Workbench
       DialogResult.Button(b) if b == "newdir" ->
         match f.new_folder d
           Ok(mut n) ->
-            self.message = Some ("Made the folder $n", os_monotonic_ms ())
+            self.message = Some ("Made the folder $n", os_monotonic_ms)
           Err(mut e) ->
-            self.message = Some ("Can't make a folder: $e", os_monotonic_ms ())
+            self.message = Some ("Can't make a folder: $e", os_monotonic_ms)
       DialogResult.Button(b) if b == "ok" ->
         if let Some(mut t) = f.target d
           if (turbine_host.app_fs.is_dir t) and (not f.folder)
@@ -5808,7 +5817,7 @@ impl Workbench
               _ -> ()
             cond_4 = (not matched_4)
           if (cond_4 and true)
-            self.lock_flash = Some (os_monotonic_ms ())
+            self.lock_flash = Some os_monotonic_ms
           match_result = Some (true)
         _ -> ()
     if not matched
@@ -5830,7 +5839,7 @@ impl Workbench
               _ -> ()
             cond_5 = (not matched_6)
           if (cond_5 and true)
-            self.lock_flash = Some (os_monotonic_ms ())
+            self.lock_flash = Some os_monotonic_ms
           match_result = Some (true)
         _ -> ()
     if not matched
@@ -5852,7 +5861,7 @@ impl Workbench
               _ -> ()
             cond_6 = (not matched_8)
           if (cond_6 and true)
-            self.lock_flash = Some (os_monotonic_ms ())
+            self.lock_flash = Some os_monotonic_ms
           match_result = Some (true)
         _ -> ()
     if not matched
@@ -5871,7 +5880,7 @@ impl Workbench
   ## The person takes the IDE back: the AI waits (its next action doesn't
   ## run) until the lock is clicked again.
   def agent_pause inout self -> ()
-    self.agent_hold = Some (AgentHold { last: os_monotonic_ms (), held: true, focus: if (self.shell.focus == Focus.Chat) == true then self.agent_focus else self.shell.focus, front: (self.windows.rev.find (fn (w) = w.special != (Some "chat"))).map (fn (w) = w.win.id) })
+    self.agent_hold = Some (AgentHold { last: os_monotonic_ms, held: true, focus: if (self.shell.focus == Focus.Chat) == true then self.agent_focus else self.shell.focus, front: (self.windows.rev.find (fn (w) = w.special != (Some "chat"))).map (fn (w) = w.win.id) })
     self.driver.paused = true
     self.say "${self.driver.agent_name} paused: the IDE is yours - click the lock to let it go on"
 
@@ -5942,7 +5951,7 @@ impl Workbench
   ## The AI reading the front window: its view sweeps through it.
   def ai_read_start inout self -> ()
     if let Some(mut w) = self.windows.rev.find (fn (w) = (w.special != (Some "chat")) and w.term.is_none)
-      self.ai_reading = Some (w.win.id, os_monotonic_ms ())
+      self.ai_reading = Some (w.win.id, os_monotonic_ms)
 
   def ai_read_tick inout self now:i64 -> ()
     let Some((mut id, mut start)) = self.ai_reading else
@@ -5974,7 +5983,7 @@ impl Workbench
   def draw_lock self inout c:Canvas theme:Theme -> ()
     let (Some(mut r), Some(mut label)) = (self.lock_rect, self.lock_label theme.style.icons) else
       return ()
-    mut flash = self.lock_flash.is_some_and (fn (t) = ((os_monotonic_ms ()) - t) < 400)
+    mut flash = self.lock_flash.is_some_and (fn (t) = (os_monotonic_ms - t) < 400)
     mut (fg, bg) = if (self.driver.paused) == true then (vga.WHITE, vga.BLUE) else (vga.BLACK, vga.YELLOW)
     mut (fg, bg) = if (flash) == true then (bg, fg) else (fg, bg)
     mut st = Style.new fg bg
@@ -6170,7 +6179,7 @@ impl Workbench
     mut after = (self.windows.last.filter (fn (w:EdWin) = (w.special.is_none and w.term.is_none) and w.vim.is_none)).map (fn (w:EdWin) = (w.win.id, w.ed.doc.version))
     if ((self.tab_complete and (not self.from_agent)) and after.is_some) and (after != before)
       mut (win, v) = after.unwrap
-      self.last_edit = Some (os_monotonic_ms (), win, v)
+      self.last_edit = Some (os_monotonic_ms, win, v)
     elif after != before
       self.last_edit = None
 
@@ -7313,8 +7322,8 @@ impl Workbench
           self.windows.push w
           self.renumber
         mut i = self.windows.length - 1
-        mut double = self.last_click.is_some_and (fn ((a, b)) = (a == m.pos) and (((os_monotonic_ms ()) - b) < 400))
-        self.last_click = Some (m.pos, os_monotonic_ms ())
+        mut double = self.last_click.is_some_and (fn ((a, b)) = (a == m.pos) and ((os_monotonic_ms - b) < 400))
+        self.last_click = Some (m.pos, os_monotonic_ms)
         mut on_inside_bar = (self.windows[i].term.is_none and (self.hbar_inside i)) and (m.pos.y == (self.windows[i].ed.area.bottom - 1))
         mut on_inside_vbar = do
           mut w = self.windows[i]
@@ -7736,7 +7745,7 @@ impl Workbench
     min_val = w.ed.cursor
     min_val_2 = w.ed.doc.rope.len_chars
     mut to = (w.ed.doc.char_to_line_byte (if (min_val < min_val_2) == true then min_val else min_val_2)).0
-    mut now = os_monotonic_ms ()
+    mut now = os_monotonic_ms
     for l in (if (r_from < to) == true then r_from else to)..=(if (r_from > to) == true then r_from else to)
       w.ed.agent_marks.insert l now
 
@@ -7903,8 +7912,8 @@ impl Workbench
       if cond
         abs_val = p.x - m.pos.x
         cond = ((if (abs_val < 0) == true then -abs_val else abs_val) < 3)
-      cond and (((os_monotonic_ms ()) - t) < 400)
-    self.last_click = Some (Point.new m.pos.x -2, os_monotonic_ms ())
+      cond and ((os_monotonic_ms - t) < 400)
+    self.last_click = Some (Point.new m.pos.x -2, os_monotonic_ms)
     self.window_op = if (double) == true then 2 else 4
 
   ## Draw the title row: the window's title in the middle, its buttons.
@@ -7940,7 +7949,7 @@ impl Workbench
   def event_inner inout self ev:Event -> ()
     match ev
       Event.Resize(_, _) -> ()
-      _ -> self.last_input = Some (os_monotonic_ms ())
+      _ -> self.last_input = Some os_monotonic_ms
     if let Event.Mouse(m) = ev
       if self.tip_mouse m
         return ()
@@ -8008,7 +8017,7 @@ impl App for Workbench
       match ev
         Event.ScrollTouch(down) ->
           matched = true
-          mut now = os_monotonic_ms ()
+          mut now = os_monotonic_ms
           for wi in 0..self.windows.length
             mut w = self.windows[wi]
             if (down and true)
@@ -8192,7 +8201,7 @@ impl App for Workbench
         break
     if let Some(entry) = self.message
       mut t = entry.1
-      if ((os_monotonic_ms ()) - t) > (4 * 1000)
+      if (os_monotonic_ms - t) > (4 * 1000)
         self.message = None
     mut msg_tick = self.message.map (fn (pair) = pair.1 + (4 * 1000))
     mut active = self.busy_at.is_some_and (fn (t) = (if (now > t) == true then (now - t) else 0) < 1500)

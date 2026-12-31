@@ -1199,7 +1199,7 @@ def indent_query lang:String -> Option[(Language, Query)]
 pub def opens_indent lang:String text:String line:i64 deadline:i64 -> Option[bool]
   if (lang == "nasm") or (lang == "gas") or (lang == "asm")
     return Some (asm.opens_indent text line)
-  mut r_end = (os_monotonic_ms ()) + deadline
+  mut r_end = os_monotonic_ms + deadline
   if (opens_indent_in lang text line r_end)?
     return Some true
   lhs_val = (((text.split "\n").take (line + 1)).map (fn (l) = l.length + 1)).sum
@@ -1216,7 +1216,7 @@ pub def opens_indent lang:String text:String line:i64 deadline:i64 -> Option[boo
       tails.push "\n$own    x$formatted"
   tails.push "\n$own    pass"
   for tail in tails
-    if (os_monotonic_ms ()) > r_end
+    if os_monotonic_ms > r_end
       break
     mut t = "${text[:line_end]}$tail${text[line_end:]}"
     if (opens_indent_in lang t line r_end) == (Some true)
@@ -1228,7 +1228,7 @@ def opens_indent_in lang:String text:String line:i64 r_end:i64 -> Option[bool]
   mut (language, query) = iq
   mut p = Parser.new
   (p.set_language language).ok?
-  mut over = fn (_) = if ((os_monotonic_ms ()) > r_end) == true then (ControlFlow.Break ()) else (ControlFlow.Continue ())
+  mut over = fn (_) = if (os_monotonic_ms > r_end) == true then (ControlFlow.Break ()) else (ControlFlow.Continue ())
   mut bytes = text.bytes
   helper = fn (i:i64, _) -> Array[u8]
     if i < bytes.length
@@ -1274,7 +1274,7 @@ pub def reindent_levels_whole lang:String text:String l1:i64 l2:i64 deadline:i64
   reindent_levels_if lang text l1 l2 deadline true
 
 def reindent_levels_if lang:String text:String l1:i64 l2:i64 deadline:i64 whole:bool -> Option[Array[Option[i64]]]
-  mut r_end = (os_monotonic_ms ()) + deadline
+  mut r_end = os_monotonic_ms + deadline
   mut n = (text.split "\n").length
   lhs_val = 1
   min_val = if (n > lhs_val) == true then (n - lhs_val) else 0
@@ -1318,7 +1318,7 @@ def query_levels lang:String text:String r_end:i64 whole:bool -> Option[Option[A
   mut (language, query) = iq
   mut p = Parser.new
   (p.set_language language).ok?
-  mut over = fn (_) = if ((os_monotonic_ms ()) > r_end) == true then (ControlFlow.Break ()) else (ControlFlow.Continue ())
+  mut over = fn (_) = if (os_monotonic_ms > r_end) == true then (ControlFlow.Break ()) else (ControlFlow.Continue ())
   mut bytes = text.bytes
   helper = fn (i:i64, _) -> Array[u8]
     if i < bytes.length
@@ -1816,7 +1816,7 @@ def structure tree:Tree text:String r_end:i64 -> Structure
         st.defs.push a.row
     if cursor.goto_first_child
       continue
-    if (os_monotonic_ms ()) > r_end
+    if os_monotonic_ms > r_end
       break
     while true
       if cursor.goto_next_sibling
@@ -1863,18 +1863,36 @@ def indent_blocks text:String -> (Array[(i64, i64)], Array[Symbol])
       if last > h
         folds.push (h, last)
     mut depth = open.length
-    mut w = l.split_whitespace
-    mut kind = match w.next
-      Some("def") -> Some "function"
-      Some("class") -> Some "class"
-      Some("defmacro") | Some("defop") -> Some "function"
-      Some("async") if (l.split_whitespace.nth 1) == (Some "def") ->
-        w.next
-        Some "function"
-      _ -> None
-    if let (Some(mut kind), Some(mut name)) = (kind, w.next)
-      mut name: String = (_ben_utf8_chars name).take_while (fn (c) = not ((c == "(") or (c == ":") or (c == " ")))
-      defs.push (Symbol { name: name, kind: kind, line: i, depth: depth })
+    mut w: Array[String] = l.split_whitespace
+    mut wi: i64 = 0
+    while wi < w.length and ((w[wi] == "pub") or (w[wi] == "export") or (w[wi] == "async") or (w[wi] == "static"))
+      wi += 1
+    mut kind: Option[String] = None
+    if wi < w.length
+      mut kw = w[wi]
+      if (kw == "def") or (kw == "fn") or (kw == "defmacro") or (kw == "macro") or (kw == "defop")
+        kind = Some (if depth > 0 then "method" else "function")
+      elif kw == "class"
+        kind = Some "class"
+      elif kw == "struct"
+        kind = Some "struct"
+      elif kw == "enum"
+        kind = Some "enum"
+      elif (kw == "protocol") or (kw == "trait") or (kw == "interface")
+        kind = Some "interface"
+      elif kw == "impl"
+        kind = Some "impl"
+      elif kw == "const"
+        kind = Some "constant"
+    if (kind.is_some) and ((wi + 1) < w.length)
+      mut raw_name = w[wi + 1]
+      mut clean = ""
+      for c in _ben_utf8_chars raw_name
+        if (c == "(") or (c == ":") or (c == " ") or (c == "[") or (c == "=") or (c == "{")
+          break
+        clean = clean + c
+      if not clean.is_empty
+        defs.push (Symbol { name: clean, kind: kind.unwrap, line: i, depth: depth })
     call_res = lines[(i + 1):].find (fn (x:String) = not x.trim.is_empty)
     call_res_2 = call_res.is_some_and fn (n:String)
       arg_val = do
@@ -1915,11 +1933,11 @@ def analyze_impl lang:String text:String deadline:i64 fetch:bool -> Option[(Arra
   if (lang == "nasm") or (lang == "gas") or (lang == "asm")
     return Some (asm.analyze text)
   mut l = (cached_with lang fetch)?
-  mut r_end = (os_monotonic_ms ()) + deadline
+  mut r_end = os_monotonic_ms + deadline
   mut p = Parser.new
   (p.set_language l.language).ok?
   helper = fn (_)
-    if (os_monotonic_ms ()) > r_end
+    if os_monotonic_ms > r_end
       ControlFlow.Break ()
     else
       ControlFlow.Continue ()
@@ -1943,7 +1961,7 @@ def analyze_impl lang:String text:String deadline:i64 fetch:bool -> Option[(Arra
   mut n = 0
   while let Some((mut m, mut i)) = caps.next
     n += 1
-    if ((n % 4096) == 0) and ((os_monotonic_ms ()) > r_end)
+    if ((n % 4096) == 0) and (os_monotonic_ms > r_end)
       break
     mut c = m.captures[i]
     let Some(mut kind) = kind_index (kind_of names[trunc_i64 c.index]) else
@@ -2042,11 +2060,11 @@ pub def symbols lang:String text:String deadline:i64 -> Option[Array[Symbol]]
   if (lang == "nasm") or (lang == "gas") or (lang == "asm")
     return Some (asm.symbols text)
   mut l = (cached lang)?
-  mut r_end = (os_monotonic_ms ()) + deadline
+  mut r_end = os_monotonic_ms + deadline
   mut p = Parser.new
   (p.set_language l.language).ok?
   helper = fn (_)
-    if (os_monotonic_ms ()) > r_end
+    if os_monotonic_ms > r_end
       ControlFlow.Break ()
     else
       ControlFlow.Continue ()
@@ -2089,7 +2107,7 @@ pub def symbols lang:String text:String deadline:i64 -> Option[Array[Symbol]]
       if (is_sym and true)
         depth += 1
       continue
-    if (os_monotonic_ms ()) > r_end
+    if os_monotonic_ms > r_end
       break
     while true
       if cursor.goto_next_sibling

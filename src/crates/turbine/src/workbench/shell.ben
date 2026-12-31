@@ -728,8 +728,8 @@ impl Workbench
     mut explorer_shown = (self.section_shown Tab.Explorer) or ((self.shell.dock.side_of Tab.Explorer).is_some_and (fn (s) = (self.shell.dock.part s).visible and ((self.shell.dock.part s).current == (Some Tab.Explorer))))
     if self.shell.explorer.poll explorer_shown
       self.tick_dirty = true
-    if self.unsaved_checked.is_none_or (fn (t) = ((os_monotonic_ms ()) - t) > (2 * 1000))
-      self.unsaved_checked = Some (os_monotonic_ms ())
+    if self.unsaved_checked.is_none_or (fn (t) = (os_monotonic_ms - t) > (2 * 1000))
+      self.unsaved_checked = Some os_monotonic_ms
       mut un: Array[Path] = []
       for wi in 0..self.windows.length
         if self.windows[wi].term.is_none and self.windows[wi].special.is_none and self.windows[wi].ed.doc.dirty
@@ -800,6 +800,7 @@ impl Workbench
     self.update_debug_view
     if let Some(mut p) = self.shell.palette
       p.poll
+      self.shell.palette = Some p
 
   ## Every menu command, as "Menu: Item".
   pub def palette_commands self -> Array[palette.Item]
@@ -833,6 +834,7 @@ impl Workbench
     mut syms: Array[palette.Item] = (self.shell.outline.list.rows.zip self.shell.outline.lines).map (fn ((a, b)) = palette.Item { label: "${a.icon} ${a.text}", detail: "${b + 1}", pick: Pick.Line b })
     if let Some(mut p) = self.shell.palette
       p.set_symbols syms
+      self.shell.palette = Some p
 
   pub def open_palette inout self start:String -> ()
     mut roots = self.shell.explorer.roots
@@ -912,15 +914,20 @@ impl Workbench
         self.palette_pick i
       Key.Up ->
         p.list.key k
+        self.shell.palette = Some p
       Key.Down ->
         p.list.key k
+        self.shell.palette = Some p
       Key.PageUp ->
         p.list.key k
+        self.shell.palette = Some p
       Key.PageDown ->
         p.list.key k
+        self.shell.palette = Some p
       _ ->
         if p.input.key k
           p.refilter
+        self.shell.palette = Some p
 
   def update_problems inout self -> ()
     mut pfp: u64 = -3750763034362895579
@@ -1035,7 +1042,7 @@ impl Workbench
         mut t = "$name:$l"
         mut syn = [(0, trunc_u32 name.length, syn_kind "string"), ((trunc_u32 name.length) + 1, trunc_u32 t.length, syn_kind "number")]
         rows.push (((((Row.new t).indent 1).icon_in dot fg).detail how).syntax syn, DbgRow.Breakpoint p l)
-    mut need = []
+    mut need: Array[i64] = []
     match self.dbg_session
       None ->
         rows.push (Row.new "Not debugging.", DbgRow.Other)
@@ -1060,11 +1067,12 @@ impl Workbench
         for (mut scope, mut vars) in d.scopes
           rows.push ((Row.new scope).with_heading, DbgRow.Other)
           var_rows vars scope 1 self.dbx rows need
-    if let Some(mut d) = self.dbg_session
-      for r in need
-        mut id = d.client.children r
-        self.dbx.child_wait.insert id r
-      self.dbg_session = Some d
+    if not need.is_empty
+      if let Some(mut d) = self.dbg_session
+        for r in need
+          mut id = d.client.children r
+          self.dbx.child_wait.insert id r
+        self.dbg_session = Some d
     mut out_rows = rows.map (fn (pair) = pair.0)
     mut kinds = rows.map (fn (pair) = pair.1)
     self.dbx.rows = kinds
@@ -1646,11 +1654,11 @@ impl Workbench
       self.palette_key k
       return true
     if (self.shell.zen.is_some and (k.key == Key.Esc)) and (k.mods == Mods.NONE)
-      if self.shell.last_esc.is_some_and (fn (t) = ((os_monotonic_ms ()) - t) < 600)
+      if self.shell.last_esc.is_some_and (fn (t) = (os_monotonic_ms - t) < 600)
         self.shell.last_esc = None
         self.run_command "view.zen"
         return true
-      self.shell.last_esc = Some (os_monotonic_ms ())
+      self.shell.last_esc = Some os_monotonic_ms
     if self.ex_key k
       return true
     if let Some(cmd) = self.ext_key k
@@ -1925,7 +1933,7 @@ impl Workbench
           _ -> ()
       if not matched
         matched = true
-        ()
+        self.shell.palette = Some p
       return true
     if self.ex_mouse m
       return true
@@ -2092,8 +2100,8 @@ impl Workbench
             mut id = ((hit.unwrap)).0
             mut x = ((hit.unwrap)).2
             matched_7 = true
-            mut again = self.shell.tab_click.is_some_and (fn ((a, b)) = (a == id) and (((os_monotonic_ms ()) - b) < 500))
-            self.shell.tab_click = Some (id, os_monotonic_ms ())
+            mut again = self.shell.tab_click.is_some_and (fn ((a, b)) = (a == id) and ((os_monotonic_ms - b) < 500))
+            self.shell.tab_click = Some (id, os_monotonic_ms)
             self.activate_pane id
             if (x.contains m.pos) and (self.pinned.contains id)
               self.run_command "tab.pin"
@@ -2467,6 +2475,7 @@ impl Workbench
     p.list.draw c (Rect.new (r.x + 1) (r.y + 2) (r.w - 2) (r.h - 3)) theme true
     mut before = trunc_i32 (str_width p.input.text[:p.input.cursor])
     c.set_cursor (Point.new ((r.x + 2) + before) (r.y + 1)) turbine_ui.CursorShape.Bar
+    self.shell.palette = Some p
 
   ## The editor tabs, the parts and their views (after the windows).
   pub def draw_shell inout self inout c:Canvas theme:Theme -> ()

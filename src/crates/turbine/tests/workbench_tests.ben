@@ -321,9 +321,9 @@ def run inout wb:Workbench cmd:json.Json -> json.Json
   chan = make_chan[i64] 0
   mut (tx, rx) = (chan, chan)
   wb.request cmd tx
-  mut start = os_monotonic_ms ()
-  while ((os_monotonic_ms ()) - start) < (20 * 1000)
-    wb.tick (os_monotonic_ms ())
+  mut start = os_monotonic_ms
+  while (os_monotonic_ms - start) < (20 * 1000)
+    wb.tick os_monotonic_ms
     received = rx.try_recv
     if let Ok(mut v) = if (received.is_some) == true then Ok (received.unwrap) else Err "empty"
       return v
@@ -446,8 +446,8 @@ def test_saving_trims_ends_and_auto_saves -> ()
   keys wb ["Home", "Tab"]
   assert_eq (wb.windows[wb.editor_index.unwrap].ed.doc.line 1) "    f("
   wb.setting_set "auto_save" "After Delay"
-  wb.last_input = Some ((os_monotonic_ms ()) - (2 * 1000))
-  wb.tick (os_monotonic_ms ())
+  wb.last_input = Some (os_monotonic_ms - (2 * 1000))
+  wb.tick os_monotonic_ms
   wait_until wb "the write" (fn (wb) = wb.saves_pending == 0)
   assert_eq (fs.read_text f).unwrap "one\n    f(\n"
   wb.setting_set "auto_save" "Off"
@@ -609,7 +609,7 @@ def test_open_dialog_looks -> ()
   wait_until wb "the folder" fn (wb)
     wb.file_dlg.is_some_and (fn (f:FileDialog) = (not f.busy) and (not f.entries.is_empty))
   keys wb ["Tab", "Down", "Down"]
-  wb.tick (os_monotonic_ms ())
+  wb.tick os_monotonic_ms
   wait_until wb "details" fn (wb)
     wb.file_dlg.is_some_and (fn (f:FileDialog) = not f.busy)
   mut surf = Surface.new 130 40
@@ -834,30 +834,30 @@ def test_terminal_programs_get_the_mouse_and_kitty_keys -> ()
   helper = fn (inout wb:Workbench)
     ((wb.windows.find (fn (w:EdWin) = w.win.id == tid)).map (fn (w:EdWin) = w.term_text)) ?? ""
   helper_2 = fn (inout wb:Workbench, what:String, f:fn (String) -> bool)
-    mut t = os_monotonic_ms ()
+    mut t = os_monotonic_ms
     while true
-      wb.tick (os_monotonic_ms ())
+      wb.tick os_monotonic_ms
       mut s = do
         mut wb: Workbench = wb
         ((wb.windows.find (fn (w:EdWin) = w.win.id == tid)).map (fn (w:EdWin) = w.term_text)) ?? ""
       if f s
         break
-      assert (((os_monotonic_ms ()) - t) < (8 * 1000))
+      assert ((os_monotonic_ms - t) < (8 * 1000))
       sync.sleep_ms 10
     ()
   do
     mut wb: Workbench = wb
     mut what: String = "a prompt"
     mut f: fn (String) -> bool = fn (s) = not s.trim.is_empty
-    mut t = os_monotonic_ms ()
+    mut t = os_monotonic_ms
     while true
-      wb.tick (os_monotonic_ms ())
+      wb.tick os_monotonic_ms
       mut s = do
         mut wb: Workbench = wb
         ((wb.windows.find (fn (w:EdWin) = w.win.id == tid)).map (fn (w:EdWin) = w.term_text)) ?? ""
       if f s
         break
-      assert (((os_monotonic_ms ()) - t) < (8 * 1000))
+      assert ((os_monotonic_ms - t) < (8 * 1000))
       sync.sleep_ms 10
     ()
   for c in _ben_utf8_chars "printf '\\033[?1000h\\033[?1006h\\033[>1u'; echo READY; cat -v\n"
@@ -868,15 +868,15 @@ def test_terminal_programs_get_the_mouse_and_kitty_keys -> ()
     mut wb: Workbench = wb
     mut what: String = "ready"
     mut f: fn (String) -> bool = helper_3
-    mut t = os_monotonic_ms ()
+    mut t = os_monotonic_ms
     while true
-      wb.tick (os_monotonic_ms ())
+      wb.tick os_monotonic_ms
       mut s = do
         mut wb: Workbench = wb
         ((wb.windows.find (fn (w:EdWin) = w.win.id == tid)).map (fn (w:EdWin) = w.term_text)) ?? ""
       if f s
         break
-      assert (((os_monotonic_ms ()) - t) < (8 * 1000))
+      assert ((os_monotonic_ms - t) < (8 * 1000))
       sync.sleep_ms 10
     ()
   mut inner = (wb.windows.find (fn (w:EdWin) = w.win.id == tid)).unwrap.win.inner
@@ -887,15 +887,15 @@ def test_terminal_programs_get_the_mouse_and_kitty_keys -> ()
     mut wb: Workbench = wb
     mut what: String = "the click reported"
     mut f: fn (String) -> bool = fn (s) = s.contains "^[[<0;4;3M"
-    mut t = os_monotonic_ms ()
+    mut t = os_monotonic_ms
     while true
-      wb.tick (os_monotonic_ms ())
+      wb.tick os_monotonic_ms
       mut s = do
         mut wb: Workbench = wb
         ((wb.windows.find (fn (w:EdWin) = w.win.id == tid)).map (fn (w:EdWin) = w.term_text)) ?? ""
       if f s
         break
-      assert (((os_monotonic_ms ()) - t) < (8 * 1000))
+      assert ((os_monotonic_ms - t) < (8 * 1000))
       sync.sleep_ms 10
     ()
   wb.event (Event.Key (KeyEvent.new Key.Esc Mods.NONE))
@@ -904,15 +904,15 @@ def test_terminal_programs_get_the_mouse_and_kitty_keys -> ()
     mut wb: Workbench = wb
     mut what: String = "kitty's Esc"
     mut f: fn (String) -> bool = fn (s) = s.contains "^[[27u"
-    mut t = os_monotonic_ms ()
+    mut t = os_monotonic_ms
     while true
-      wb.tick (os_monotonic_ms ())
+      wb.tick os_monotonic_ms
       mut s = do
         mut wb: Workbench = wb
         ((wb.windows.find (fn (w:EdWin) = w.win.id == tid)).map (fn (w:EdWin) = w.term_text)) ?? ""
       if f s
         break
-      assert (((os_monotonic_ms ()) - t) < (8 * 1000))
+      assert ((os_monotonic_ms - t) < (8 * 1000))
       sync.sleep_ms 10
     ()
   fs.remove_dir_all dir
@@ -928,10 +928,10 @@ def test_terminal_runs_a_shell_command_the_agent_types -> ()
   mut (tx, rx) = (chan, chan)
   wb.request (Dict { "cmd": "type", "text": "echo turbine-\$((6*7))\n" }) tx
   wb.request (Dict { "cmd": "wait", "text": "turbine-42", "timeout_ms": 5000 }) tx
-  mut start = os_monotonic_ms ()
+  mut start = os_monotonic_ms
   mut replies = []
-  while (replies.length < 2) and (((os_monotonic_ms ()) - start) < (8 * 1000))
-    wb.tick (os_monotonic_ms ())
+  while (replies.length < 2) and ((os_monotonic_ms - start) < (8 * 1000))
+    wb.tick os_monotonic_ms
     replies.extend rx.try_drain
     sync.sleep_ms 5
   assert_eq replies.length 2
@@ -949,17 +949,17 @@ test "terminal_runs_a_shell_command_the_agent_types"
 def test_terminal_drag_selects_and_copies -> ()
   mut wb = bench
   wb.new_terminal ["sh", "-c", "printf 'alpha beta gamma\\n'; exec cat"]
-  mut start = os_monotonic_ms ()
+  mut start = os_monotonic_ms
   mut surf = Surface.new 100 30
   mut match_result: Option[(i64, i64)] = None
   while true
-    wb.tick (os_monotonic_ms ())
+    wb.tick os_monotonic_ms
     wb.render surf
     mut text = surf.to_text
     if let Some((mut row, mut line)) = (str_lines text).enumerate.find (fn (pair) = pair.1.contains "alpha beta")
       match_result = Some ((trunc_i64 (((((_ben_utf8_chars line).take_while (fn (_) = true)).string.join "").find "alpha").map (fn (b) = (_ben_utf8_chars line[:b]).length)).unwrap, trunc_i64 row))
       break
-    assert (((os_monotonic_ms ()) - start) < (5 * 1000))
+    assert ((os_monotonic_ms - start) < (5 * 1000))
     sync.sleep_ms 10
   mut (x0, y) = match_result.unwrap
   mut r = run wb (Dict { "cmd": "drag", "from": [x0 + 6, y], "to": [x0 + 15, y] })
@@ -967,12 +967,12 @@ def test_terminal_drag_selects_and_copies -> ()
   assert_eq wb.clipboard "beta gamma"
   assert_eq wb.clipboard_out (Some "beta gamma")
   run wb (Dict { "cmd": "key", "key": "Shift+Insert" })
-  mut start = os_monotonic_ms ()
+  mut start = os_monotonic_ms
   while true
-    wb.tick (os_monotonic_ms ())
+    wb.tick os_monotonic_ms
     if (wb.windows.last.unwrap.term_text.matches "beta gamma").length >= 2
       break
-    assert (((os_monotonic_ms ()) - start) < (5 * 1000))
+    assert ((os_monotonic_ms - start) < (5 * 1000))
     sync.sleep_ms 10
 
 test "terminal_drag_selects_and_copies"
@@ -983,21 +983,21 @@ def test_terminal_reports_clicks_to_programs_that_ask -> ()
   mut wb = bench
   mut script = "printf '\\033[?1000h\\033[?1006hready\\n'; stty -icanon -echo; exec cat -v"
   wb.new_terminal ["sh", "-c", script]
-  mut start = os_monotonic_ms ()
+  mut start = os_monotonic_ms
   while not (wb.windows.last.unwrap.term_text.contains "ready")
-    wb.tick (os_monotonic_ms ())
-    assert (((os_monotonic_ms ()) - start) < (5 * 1000))
+    wb.tick os_monotonic_ms
+    assert ((os_monotonic_ms - start) < (5 * 1000))
     sync.sleep_ms 10
   sync.sleep_ms 100
   mut inner = wb.windows.last.unwrap.win.inner
   run wb (Dict { "cmd": "click", "x": inner.x + 4, "y": inner.y + 2 })
-  mut start = os_monotonic_ms ()
+  mut start = os_monotonic_ms
   while true
-    wb.tick (os_monotonic_ms ())
+    wb.tick os_monotonic_ms
     mut t = wb.windows.last.unwrap.term_text
     if (t.contains "^[[<0;5;3M") and (t.contains "^[[<0;5;3m")
       break
-    assert (((os_monotonic_ms ()) - start) < (5 * 1000))
+    assert ((os_monotonic_ms - start) < (5 * 1000))
     sync.sleep_ms 10
   assert wb.clipboard.is_empty
 
@@ -1008,7 +1008,7 @@ test "terminal_reports_clicks_to_programs_that_ask"
 def test_opening_a_file_highlights_on_the_first_tick -> ()
   mut (dir, wb) = project "firsttickhl"
   wb.open_path (dir.join "src/main.rs")
-  wb.tick (os_monotonic_ms ())
+  wb.tick os_monotonic_ms
   mut w = wb.windows.last.unwrap
   assert_eq w.lang (Some "rust")
   assert (not w.ed.highlights.is_empty)
@@ -1027,10 +1027,10 @@ def test_rust_file_is_highlighted_in_borland_colours -> ()
   mut wb = Workbench.new [f]
   wb.driver.cps = 0.0
   wb.dispatch (Event.Resize 100 30)
-  mut start = os_monotonic_ms ()
+  mut start = os_monotonic_ms
   while wb.windows[0].ed.highlights.is_empty
-    wb.tick (os_monotonic_ms ())
-    assert (((os_monotonic_ms ()) - start) < (5 * 1000))
+    wb.tick os_monotonic_ms
+    assert ((os_monotonic_ms - start) < (5 * 1000))
     sync.sleep_ms 5
   mut surf = Surface.new 100 30
   wb.render surf
@@ -1054,10 +1054,10 @@ test "rust_file_is_highlighted_in_borland_colours"
 
 def wait_until inout wb:Workbench what:String f_in:fn (inout Workbench) -> bool -> ()
   mut f = f_in
-  mut start = os_monotonic_ms ()
+  mut start = os_monotonic_ms
   while not (f wb)
-    wb.tick (os_monotonic_ms ())
-    assert (((os_monotonic_ms ()) - start) < (15 * 1000))
+    wb.tick os_monotonic_ms
+    assert ((os_monotonic_ms - start) < (15 * 1000))
     sync.sleep_ms 5
 
 ## A project folder with a few files, and a workbench on it.
@@ -1347,7 +1347,7 @@ def test_a_server_that_stops_starts_again_then_says_why -> ()
   mut key: LspKey = ("rust", lsp.project_root (dir.join "src/main.rs"))
   wait_until wb "giving up" (fn (wb) = (wb.lsp_health.gave_up key).is_some)
   for _ in 0..20
-    wb.tick (os_monotonic_ms ())
+    wb.tick os_monotonic_ms
   assert_eq (starts.load 0) 4
   assert (not (wb.lsp_missing.contains "rust"))
   mut why = (wb.lsp_health.gave_up key).unwrap.why
@@ -1379,7 +1379,7 @@ def test_problems_list_diagnostics_and_jump_to_them -> ()
   wait_until wb "the server" fn (wb)
     (wb.windows.last.is_some_and (fn (w:EdWin) = w.lsp_key.is_some)) and (wb.lsp.values.all (fn (c) = c.is_ready))
   for _ in 0..5
-    wb.tick (os_monotonic_ms ())
+    wb.tick os_monotonic_ms
     sync.sleep_ms 20
   wb.windows.last_mut.unwrap.ed.diagnostics = [DiagMark { line: 1, start: 8, r_end: 14, severity: 1, message: "unused variable" }]
   keys wb ["Ctrl+Shift+M"]
@@ -1406,7 +1406,7 @@ def test_problems_filter_by_text_and_severity -> ()
   wait_until wb "the server" fn (wb)
     (wb.windows.last.is_some_and (fn (w:EdWin) = w.lsp_key.is_some)) and (wb.lsp.values.all (fn (c) = c.is_ready))
   for _ in 0..5
-    wb.tick (os_monotonic_ms ())
+    wb.tick os_monotonic_ms
     sync.sleep_ms 20
   wb.windows.last_mut.unwrap.ed.diagnostics = [DiagMark { line: 1, start: 0, r_end: 1, severity: 1, message: "unused variable x" }, DiagMark { line: 2, start: 0, r_end: 1, severity: 2, message: "unused import y" }, DiagMark { line: 3, start: 0, r_end: 1, severity: 1, message: "mismatched types" }]
   keys wb ["Ctrl+Shift+M"]
@@ -1418,13 +1418,13 @@ def test_problems_filter_by_text_and_severity -> ()
   assert_eq arg_val.length 4
   keys wb ["Ctrl+F"]
   run wb (Dict { "cmd": "type", "text": "unused" })
-  wb.tick (os_monotonic_ms ())
+  wb.tick os_monotonic_ms
   arg_val_2 = do
     mut wb: Workbench = wb
     wb.shell.problems.rows.map (fn (r) = r.text)
   assert_eq arg_val_2 ["main.rs", "unused variable x", "unused import y"]
   run wb (Dict { "cmd": "type", "text": " !import" })
-  wb.tick (os_monotonic_ms ())
+  wb.tick os_monotonic_ms
   arg_val_3 = do
     mut wb: Workbench = wb
     wb.shell.problems.rows.map (fn (r) = r.text)
@@ -1438,7 +1438,7 @@ def test_problems_filter_by_text_and_severity -> ()
   mut (y, line) = ((str_lines t).enumerate.find (fn (pair) = pair.1.contains "Filter (text")).expect "the filter row"
   mut x = trunc_i32 (((_ben_utf8_chars line).windows 3).position (fn (w) = (w.string.join "") == "■ 2")).unwrap
   wb.dispatch (Event.Mouse (MouseEvent { kind: MouseKind.Down Button.Left, pos: Point.new x (trunc_i32 y), mods: Mods.NONE }))
-  wb.tick (os_monotonic_ms ())
+  wb.tick os_monotonic_ms
   arg_val_4 = do
     mut wb: Workbench = wb
     wb.shell.problems.rows.map (fn (r) = r.text)
@@ -1454,7 +1454,7 @@ def test_open_editors_lists_and_switches_and_closes -> ()
   wb.open_path (dir.join "src/main.rs")
   wb.open_path (dir.join "notes.md")
   wb.run_command "view.open_editors"
-  wb.tick (os_monotonic_ms ())
+  wb.tick os_monotonic_ms
   helper = fn (inout wb:Workbench)
     wb.shell.open_editors.rows.map (fn (r) = "${r.icon} ${r.text}")
   arg_val = do
@@ -1474,7 +1474,7 @@ def test_open_editors_lists_and_switches_and_closes -> ()
   assert_eq wb.windows.last.unwrap.ed.doc.title "main.rs"
   assert_eq wb.shell.focus Focus.Editors
   run wb (Dict { "cmd": "type", "text": "// x\n" })
-  wb.tick (os_monotonic_ms ())
+  wb.tick os_monotonic_ms
   arg_val_3 = do
     mut wb: Workbench = wb
     wb.shell.open_editors.rows.map (fn (r) = "${r.icon} ${r.text}")
@@ -1483,7 +1483,7 @@ def test_open_editors_lists_and_switches_and_closes -> ()
   wb.shell.focus = Focus.View Tab.OpenEditors
   wb.shell.open_editors.select toml
   keys wb ["Delete"]
-  wb.tick (os_monotonic_ms ())
+  wb.tick os_monotonic_ms
   assert (not (wb.windows.any (fn (w:EdWin) = w.ed.doc.title == "notes.md")))
   fs.remove_dir_all dir
 
@@ -1648,7 +1648,7 @@ def test_merge_conflicts_resolve_inline_and_in_the_merge_editor -> ()
   assert_eq ed.lenses[1] ["Accept Current", "Accept Incoming", "Accept Both", "Merge Editor"]
   assert_eq (ed.line_bg[2], ed.line_bg[4], ed.line_bg[6]) (1, 3, 0)
   wb.windows.last_mut.unwrap.ed.lens_click = Some (1, 1)
-  wb.tick (os_monotonic_ms ())
+  wb.tick os_monotonic_ms
   assert_eq "${wb.windows.last.unwrap.ed.doc.rope}" "fn a() {}\nlet x = 2;\nend\n<<<<<<< HEAD\nA\n=======\nB\n>>>>>>> feature\n"
   assert_eq wb.windows.last.unwrap.ed.lenses.keys [3]
   wb.run_command "merge.open"
@@ -2013,7 +2013,7 @@ def test_undo_survives_a_restart -> ()
   wait_until wb "the save" fn (_)
     (fs.read_text f).is_ok_and (fn (t) = t == "one two\nthree\n")
   wait_until wb "the history kept" fn (wb)
-    wb.tick ((os_monotonic_ms ()) + (2 * 1000))
+    wb.tick (os_monotonic_ms + (2 * 1000))
     helper = fn (d_in)
       mut d = d_in
       d.next.is_some
@@ -2029,7 +2029,7 @@ def test_undo_survives_a_restart -> ()
   helper_2 = fn (inout wb:Workbench)
     ((wb.windows.rev.find (fn (w) = w.ed.doc.path == (Some f.as_path))).map (fn (w) = "${w.ed.doc.rope}")) ?? ""
   wait_until wb "the history back" fn (wb)
-    wb.tick ((os_monotonic_ms ()) + (2 * 1000))
+    wb.tick (os_monotonic_ms + (2 * 1000))
     wb.windows.last.is_some_and (fn (w:EdWin) = w.ed.doc.history.0.length >= 2)
   keys wb ["Ctrl+Z"]
   arg_val = do
@@ -2053,7 +2053,7 @@ def test_undo_survives_a_restart -> ()
   wait_until wb "the session" (fn (w) = w.session.restoring.is_none)
   wb.open_path f
   for _ in 0..30
-    wb.tick ((os_monotonic_ms ()) + (2 * 1000))
+    wb.tick (os_monotonic_ms + (2 * 1000))
     sync.sleep_ms 10
   assert wb.windows.last.unwrap.ed.doc.history.0.is_empty
   fs.remove_dir_all dir
@@ -2272,17 +2272,17 @@ def test_testing_view_runs_go_tests -> ()
     (wb.windows.last.unwrap.ed.lenses.get 4).is_some_and fn (l)
       l.any (fn (t) = t == "▶ Run Test")
   wb.run_command "testing.run_all"
-  mut start = os_monotonic_ms ()
+  mut start = os_monotonic_ms
   while wb.testing.running
-    wb.tick (os_monotonic_ms ())
-    assert (((os_monotonic_ms ()) - start) < (120 * 1000))
+    wb.tick os_monotonic_ms
+    assert ((os_monotonic_ms - start) < (120 * 1000))
     sync.sleep_ms 10
   mut st: Array[testing.Status] = wb.testing.tests.map (fn (t) = t.status)
   assert_eq st [testing.Status.Passed, testing.Status.Failed]
   mut broken = wb.testing.tests[1]
   assert_eq broken.at (Some (test, 12))
   assert_eq broken.message (Some "got 3, want 4")
-  wb.tick (os_monotonic_ms ())
+  wb.tick os_monotonic_ms
   mut lenses = wb.windows.last.unwrap.ed.lenses
   assert_eq lenses[4][0] "✓ ▶ Run Test"
   assert (lenses[12].any (fn (t) = t == "✗ TestBroken: got 3, want 4"))
@@ -2297,9 +2297,9 @@ def test_testing_view_runs_go_tests -> ()
   mut run_names: Array[String] = (wb.testing.tests.filter (fn (t) = t.status == testing.Status.Queued)).map (fn (t) = t.name)
   assert_eq run_names ["TestBroken"]
   wb.run_command "testing.stop"
-  mut start = os_monotonic_ms ()
-  while wb.testing.running and (((os_monotonic_ms ()) - start) < (60 * 1000))
-    wb.tick (os_monotonic_ms ())
+  mut start = os_monotonic_ms
+  while wb.testing.running and ((os_monotonic_ms - start) < (60 * 1000))
+    wb.tick os_monotonic_ms
     sync.sleep_ms 10
   fs.remove_dir_all dir
 
@@ -2389,7 +2389,7 @@ def test_chords_of_any_length_wait_run_and_fall_back -> ()
   run wb (Dict { "cmd": "type", "text": "let x = 1;" })
   keys wb ["Ctrl+K"]
   wb.chord_wait.unwrap.1 -= 2 * 1000
-  wb.tick (os_monotonic_ms ())
+  wb.tick os_monotonic_ms
   assert (wb.inline.is_some and wb.chord_wait.is_none)
   keys wb ["Esc"]
   assert wb.inline.is_none
@@ -2599,7 +2599,7 @@ def test_split_terminals_share_a_tab_side_by_side -> ()
   wb.run_command "terminal.focus_prev"
   assert_eq wb.windows.last.unwrap.win.id first
   wb.run_command "terminal.kill"
-  wb.tick (os_monotonic_ms ())
+  wb.tick os_monotonic_ms
   assert (not (wb.windows.any (fn (w:EdWin) = w.win.id == first)))
   assert_eq (wb.term_lead third) second
   assert_eq wb.shell.dock.bottom.current (Some (Tab.Pane second))
@@ -2791,7 +2791,7 @@ def test_outline_and_timeline_sit_under_the_explorer -> ()
   wb.open_doc_window "main" "# main\n\nwords\n" (Rect.new (d.x + 10) (d.y + 2) 10 1)
   mut surf = Surface.new 120 36
   wb.render surf
-  wb.tick (os_monotonic_ms ())
+  wb.tick os_monotonic_ms
   assert (wb.shell.outline.list.rows.any (fn (r) = r.text.contains "main"))
   wb.close_tip_windows None
   mut th = secs[2].1
@@ -3259,7 +3259,7 @@ def test_a_long_tooltip_scrolls_without_shrinking -> ()
   mut wb = bench
   wb.dispatch (Event.Resize 100 40)
   mut text: String = (0..30).map (fn (i) = "line $i\n")
-  wb.tip.at = Some (Point.new 10 5, os_monotonic_ms ())
+  wb.tip.at = Some (Point.new 10 5, os_monotonic_ms)
   wb.tip.shown = Some (Rect.new 10 5 1 1, text)
   mut surf = Surface.new 100 40
   wb.render surf
@@ -3578,7 +3578,7 @@ def test_the_person_types_in_the_chat_while_the_agent_types_in_its_file -> ()
   wb.open_path (dir.join "notes.md")
   wb.driver.cps = 0.0
   wb.driver.queue.push_back (Step.WaitText "never shows" (300 * 1000))
-  wb.tick (os_monotonic_ms ())
+  wb.tick os_monotonic_ms
   wb.shell.focus = Focus.Chat
   for c in _ben_utf8_chars "hey"
     wb.event (Event.Key (KeyEvent.plain (Key.Char c)))
@@ -3593,7 +3593,7 @@ def test_the_person_types_in_the_chat_while_the_agent_types_in_its_file -> ()
   for c in _ben_utf8_chars "ok"
     wb.driver.queue.push_back (Step.Char c)
   wb.driver.queue.push_back (Step.WaitText "never shows" (300 * 1000))
-  wb.tick (os_monotonic_ms ())
+  wb.tick os_monotonic_ms
   mut text = "${(wb.windows.rev.find (fn (w) = w.special.is_none)).unwrap.ed.doc.rope}"
   assert (text.contains "ok")
   assert_eq wb.shell.chat_box.text "hey"
@@ -3630,7 +3630,7 @@ def test_what_the_ai_does_shows_and_the_person_can_look_away_and_back -> ()
   for c in _ben_utf8_chars "THE END"
     wb.driver.queue.push_back (Step.Char c)
   wb.driver.queue.push_back (Step.WaitText "never shows" (300 * 1000))
-  wb.tick (os_monotonic_ms ())
+  wb.tick os_monotonic_ms
   mut surf = do
     mut wb: Workbench = wb
     mut surf = Surface.new wb.size.0 wb.size.1
@@ -3653,7 +3653,7 @@ def test_what_the_ai_does_shows_and_the_person_can_look_away_and_back -> ()
   assert (after < before)
   for c in _ben_utf8_chars "MORE"
     wb.driver.queue.push_front (Step.Char c)
-  wb.tick (os_monotonic_ms ())
+  wb.tick os_monotonic_ms
   do
     mut wb: Workbench = wb
     mut surf = Surface.new wb.size.0 wb.size.1
@@ -3670,7 +3670,7 @@ def test_what_the_ai_does_shows_and_the_person_can_look_away_and_back -> ()
   assert ((not wb.ai_view_left) and wb.ai_back_rect.is_none)
   assert ((wb.windows.rev.find (fn (w) = w.special.is_none)).unwrap.ed.scroll_y > 100)
   wb.ai_read_start
-  wb.ai_read_tick ((os_monotonic_ms ()) + (AI_READ_FOR / 2))
+  wb.ai_read_tick (os_monotonic_ms + (AI_READ_FOR / 2))
   mut ed = (wb.windows.rev.find (fn (w) = w.special.is_none)).unwrap.ed
   assert (ed.agent_marks.contains_key ed.scroll_y)
   fs.remove_dir_all dir
@@ -3713,7 +3713,7 @@ def test_a_trackpad_scroll_follows_the_fingers_and_glides_once_they_lift -> ()
     mut wb: Workbench = wb
     wb.windows.last.unwrap.ed.scroll_y
   assert_eq arg_val 12
-  mut t0 = os_monotonic_ms ()
+  mut t0 = os_monotonic_ms
   for k in 1..=40
     wb.tick (t0 + (16 * k))
   arg_val_2 = do
@@ -3723,7 +3723,7 @@ def test_a_trackpad_scroll_follows_the_fingers_and_glides_once_they_lift -> ()
   wb.event (Event.Mouse (MouseEvent { kind: MouseKind.ScrollDown, pos: p, mods: Mods.NONE }))
   wb.event (Event.Mouse (MouseEvent { kind: MouseKind.ScrollDown, pos: p, mods: Mods.NONE }))
   wb.event (Event.ScrollTouch false)
-  mut t0 = os_monotonic_ms ()
+  mut t0 = os_monotonic_ms
   for k in 1..=300
     wb.tick (t0 + (16 * k))
   arg_val_3 = do
@@ -3936,13 +3936,13 @@ def test_a_file_changed_on_disk_is_reloaded_unless_edited -> ()
   helper = fn (wb_in:Workbench)
     mut wb = wb_in
     wb.disk.at = None
-    wb.tick (os_monotonic_ms ())
+    wb.tick os_monotonic_ms
     wait_until wb "the disk's answer" (fn (wb) = not wb.disk_pending)
     ()
   do
     mut wb: Workbench = wb
     wb.disk.at = None
-    wb.tick (os_monotonic_ms ())
+    wb.tick os_monotonic_ms
     wait_until wb "the disk's answer" (fn (wb) = not wb.disk_pending)
     ()
   (fs.write_text f "# Notes\n\nwritten by the AI\n").unwrap
@@ -3951,7 +3951,7 @@ def test_a_file_changed_on_disk_is_reloaded_unless_edited -> ()
   do
     mut wb: Workbench = wb
     wb.disk.at = None
-    wb.tick (os_monotonic_ms ())
+    wb.tick os_monotonic_ms
     wait_until wb "the disk's answer" (fn (wb) = not wb.disk_pending)
     ()
   helper_2 = fn (inout wb:Workbench)
@@ -3970,7 +3970,7 @@ def test_a_file_changed_on_disk_is_reloaded_unless_edited -> ()
   do
     mut wb: Workbench = wb
     wb.disk.at = None
-    wb.tick (os_monotonic_ms ())
+    wb.tick os_monotonic_ms
     wait_until wb "the disk's answer" (fn (wb) = not wb.disk_pending)
     ()
   arg_val_2 = do
@@ -3983,14 +3983,14 @@ def test_a_file_changed_on_disk_is_reloaded_unless_edited -> ()
   do
     mut wb: Workbench = wb
     wb.disk.at = None
-    wb.tick (os_monotonic_ms ())
+    wb.tick os_monotonic_ms
     wait_until wb "the disk's answer" (fn (wb) = not wb.disk_pending)
     ()
   (fs.remove_file g).unwrap
   do
     mut wb: Workbench = wb
     wb.disk.at = None
-    wb.tick (os_monotonic_ms ())
+    wb.tick os_monotonic_ms
     wait_until wb "the disk's answer" (fn (wb) = not wb.disk_pending)
     ()
   assert (not (wb.windows.any (fn (w:EdWin) = w.ed.doc.path == (Some g.as_path))))
@@ -4015,7 +4015,7 @@ def test_config_changes_on_disk_are_picked_up_automatically -> ()
   helper = fn (wb_in:Workbench)
     mut wb = wb_in
     wb.disk.at = None
-    mut next = wb.tick (os_monotonic_ms ())
+    mut next = wb.tick os_monotonic_ms
     assert next.is_some
     wait_until wb "the disk's answer" (fn (wb) = not wb.disk_pending)
     ()
@@ -4026,7 +4026,7 @@ def test_config_changes_on_disk_are_picked_up_automatically -> ()
   do
     mut wb: Workbench = wb
     wb.disk.at = None
-    mut next = wb.tick (os_monotonic_ms ())
+    mut next = wb.tick os_monotonic_ms
     assert next.is_some
     wait_until wb "the disk's answer" (fn (wb) = not wb.disk_pending)
     ()
@@ -4037,7 +4037,7 @@ def test_config_changes_on_disk_are_picked_up_automatically -> ()
   do
     mut wb: Workbench = wb
     wb.disk.at = None
-    mut next = wb.tick (os_monotonic_ms ())
+    mut next = wb.tick os_monotonic_ms
     assert next.is_some
     wait_until wb "the disk's answer" (fn (wb) = not wb.disk_pending)
     ()
@@ -4047,7 +4047,7 @@ def test_config_changes_on_disk_are_picked_up_automatically -> ()
   do
     mut wb: Workbench = wb
     wb.disk.at = None
-    mut next = wb.tick (os_monotonic_ms ())
+    mut next = wb.tick os_monotonic_ms
     assert next.is_some
     wait_until wb "the disk's answer" (fn (wb) = not wb.disk_pending)
     ()
@@ -4120,7 +4120,7 @@ def test_the_wheel_glides_on_more_in_a_long_file -> ()
     for _ in 0..5
       wb.event (Event.Mouse (MouseEvent { kind: MouseKind.ScrollDown, pos: p, mods: Mods.NONE }))
     mut turned = wb.windows.last.unwrap.ed.scroll_y
-    mut t0 = os_monotonic_ms ()
+    mut t0 = os_monotonic_ms
     for k in 1..=300
       wb.tick (t0 + (16 * k))
     mut after = wb.windows.last.unwrap.ed.scroll_y
@@ -4140,7 +4140,7 @@ def test_the_wheel_glides_on_more_in_a_long_file -> ()
     for _ in 0..5
       wb.event (Event.Mouse (MouseEvent { kind: MouseKind.ScrollDown, pos: p, mods: Mods.NONE }))
     mut turned = wb.windows.last.unwrap.ed.scroll_y
-    mut t0 = os_monotonic_ms ()
+    mut t0 = os_monotonic_ms
     for k in 1..=300
       wb.tick (t0 + (16 * k))
     mut after = wb.windows.last.unwrap.ed.scroll_y
@@ -4160,7 +4160,7 @@ def test_the_wheel_glides_on_more_in_a_long_file -> ()
     for _ in 0..5
       wb.event (Event.Mouse (MouseEvent { kind: MouseKind.ScrollDown, pos: p, mods: Mods.NONE }))
     mut turned = wb.windows.last.unwrap.ed.scroll_y
-    mut t0 = os_monotonic_ms ()
+    mut t0 = os_monotonic_ms
     for k in 1..=300
       wb.tick (t0 + (16 * k))
     mut after = wb.windows.last.unwrap.ed.scroll_y
@@ -4178,7 +4178,7 @@ def test_the_lock_keeps_the_ide_from_the_person_until_they_click_it -> ()
   wb.open_path (dir.join "notes.md")
   wb.driver.cps = 0.0
   wb.driver.queue.push_back (Step.WaitText "never shows" (300 * 1000))
-  wb.tick (os_monotonic_ms ())
+  wb.tick os_monotonic_ms
   mut lock = wb.lock_rect.expect "the lock shows"
   wb.event (Event.Key (KeyEvent.plain (Key.Char "x")))
   assert ((not wb.driver.paused) and wb.lock_flash.is_some)
@@ -4199,7 +4199,7 @@ def test_the_lock_keeps_the_ide_from_the_person_until_they_click_it -> ()
     wb.event (Event.Key (KeyEvent.plain (Key.Char c)))
   mut text = "${wb.windows.last.unwrap.ed.doc.rope}"
   assert (text.contains "hi")
-  wb.tick ((os_monotonic_ms ()) + (30 * 1000))
+  wb.tick (os_monotonic_ms + (30 * 1000))
   assert wb.driver.paused
   mut lock = wb.lock_rect.unwrap
   do
@@ -4214,7 +4214,7 @@ def test_the_lock_keeps_the_ide_from_the_person_until_they_click_it -> ()
   wb.event (Event.Key (KeyEvent.plain (Key.Char "z")))
   assert ("${wb.windows.last.unwrap.ed.doc.rope}".contains "z")
   wb.driver.queue.push_back (Step.WaitText "never shows" (300 * 1000))
-  wb.tick (os_monotonic_ms ())
+  wb.tick os_monotonic_ms
   mut stop = wb.ai_stop_rect.expect "Stop shows beside the lock"
   assert (stop.right < (wb.lock_rect.unwrap.x + 1))
   do
@@ -4286,7 +4286,7 @@ def test_selecting_in_the_chat_log_stays_where_the_mouse_is -> ()
     mut p: Point = Point.new (b.x + 7) b.y
     wb.event (Event.Mouse (MouseEvent { kind: kind, pos: p, mods: Mods.NONE }))
   for _ in 0..5
-    wb.tick (os_monotonic_ms ())
+    wb.tick os_monotonic_ms
   mut w = (wb.windows.find (fn (w:EdWin) = w.special == (Some "chat"))).unwrap
   assert_eq w.ed.selected_text (Some "alpha beta gamma\ndelta epsilon")
   fs.remove_dir_all dir
@@ -5000,7 +5000,7 @@ def test_unsaved_files_show_in_the_tree_and_saving_makes_their_folders -> ()
   d.dirty = true
   wb.new_window d
   wb.unsaved_checked = None
-  wb.tick (os_monotonic_ms ())
+  wb.tick os_monotonic_ms
   mut names: Array[String] = (0..500).filter_map fn (i)
     (wb.shell.explorer.path_at i).map (fn (p) = "${p.0.display}")
   assert ((names.any (fn (n:String) = n.ends_with "dos-sprites")) and (names.any (fn (n:String) = n.ends_with "dmain.c")))
@@ -5104,7 +5104,7 @@ def test_typing_exit_closes_any_shell -> ()
     mut wb: Workbench = wb
     (wb.windows.filter (fn (w:EdWin) = w.term.is_some)).length
   assert_eq arg_val 1
-  wb.term_profiles.close_on_exit.insert wb.windows.last.unwrap.win.id ((os_monotonic_ms ()) - (5 * 1000))
+  wb.term_profiles.close_on_exit.insert wb.windows.last.unwrap.win.id (os_monotonic_ms - (5 * 1000))
   run wb (Dict { "cmd": "type", "text": "false; exit 4\n" })
   wait_until wb "the terminal to close" fn (wb)
     wb.windows.all (fn (w:EdWin) = w.term.is_none)
@@ -5113,7 +5113,7 @@ def test_typing_exit_closes_any_shell -> ()
     wb.windows.any fn (w:EdWin)
       (w.term.and_then (fn (t:TerminalView) = t.exited)).is_some
   for _ in 0..5
-    wb.tick (os_monotonic_ms ())
+    wb.tick os_monotonic_ms
   arg_val_2 = do
     mut wb: Workbench = wb
     (wb.windows.filter (fn (w:EdWin) = w.term.is_some)).length
@@ -5154,7 +5154,7 @@ def test_terminal_profiles_and_exits -> ()
     wb.windows.any fn (w:EdWin)
       (w.term.and_then (fn (t:TerminalView) = t.exited)).is_some
   for _ in 0..5
-    wb.tick (os_monotonic_ms ())
+    wb.tick os_monotonic_ms
   arg_val_2 = do
     mut wb: Workbench = wb
     (wb.windows.filter (fn (w:EdWin) = w.term.is_some)).length
@@ -5193,7 +5193,7 @@ def test_a_c_library_function_hover_says_what_it_does -> ()
   wait_until wb "c" (fn (wb) = wb.windows.last.unwrap.lang == (Some "c"))
   mut anchor = Rect.new 20 5 6 1
   mut key = ("c", dir)
-  wb.tip.at = Some (Point.new 21 5, os_monotonic_ms ())
+  wb.tip.at = Some (Point.new 21 5, os_monotonic_ms)
   wb.tip.hover = Some (key, 7, anchor)
   assert (wb.hover_answer key 7 "### function `printf`  \nprovided by `<stdio.h>`  \n\n---\n→ `int`")
   wait_until wb "the tip" (fn (wb) = wb.tip.shown.is_some)
@@ -5237,7 +5237,7 @@ def test_a_tooltip_made_a_window_keeps_its_colours -> ()
   mut md = "function `play_sfx`\n\n---\n\n→ `void`\nParameters:\n- `const Instrument * in`\n- `int note`\n\n```cpp\nstatic void play_sfx(const Instrument *in, int note, int len)\n```"
   mut r = tooltip.render_tip md 70 (Some "cpp")
   mut rich = wb.style_rich r
-  wb.tip.at = Some (Point.new 30 6, os_monotonic_ms ())
+  wb.tip.at = Some (Point.new 30 6, os_monotonic_ms)
   wb.tip.shown = Some (Rect.new 30 6 7 1, md)
   wb.tip.md = Some md
   wb.tip.rich = Some rich
@@ -5306,7 +5306,7 @@ def test_a_hover_tip_becomes_a_window_that_goes_back_and_forward -> ()
   mut wb = bench
   wb.dispatch (Event.Resize 120 40)
   mut md = "```rust\npub struct PathBuf {\n    inner: OsString,\n}\n```\n\nAn owned path, akin to [String](https://example.invalid/string.html)."
-  wb.tip.at = Some (Point.new 30 6, os_monotonic_ms ())
+  wb.tip.at = Some (Point.new 30 6, os_monotonic_ms)
   wb.tip.shown = Some (Rect.new 30 6 7 1, md)
   wb.tip.md = Some md
   mut surf = Surface.new 120 40
@@ -5363,7 +5363,7 @@ def test_a_hover_tip_becomes_a_window_that_goes_back_and_forward -> ()
   mut r = wb.windows.last.unwrap.win.rect
   wb.event (Event.Mouse (MouseEvent { kind: MouseKind.Down Button.Left, pos: Point.new (r.x + 3) r.y, mods: Mods.NONE }))
   wb.event (Event.Mouse (MouseEvent { kind: MouseKind.Up Button.Left, pos: Point.new (r.x + 3) r.y, mods: Mods.NONE }))
-  wb.tick (os_monotonic_ms ())
+  wb.tick os_monotonic_ms
   assert (not (wb.windows.any (fn (w:EdWin) = w.win.id == id)))
   assert (not (wb.docwins.nav.contains_key id))
   mut d = wb.desktop
@@ -5423,7 +5423,7 @@ def test_debug_view_looks -> ()
   wb.add_watchpoint "game.lives"
   wb.show_tab Tab.Debug
   mut surf = Surface.new 120 20
-  wb.tick (os_monotonic_ms ())
+  wb.tick os_monotonic_ms
   wb.render surf
   print "${surf.to_text}"
   mut row: Array[String] = (0..30).filter_map fn (x)
@@ -5452,14 +5452,14 @@ def test_typing_in_the_ai_box_shows -> ()
     wb.agent_focus = Focus.Editors
     wb.driver.cps = 0.0
     wb.driver.queue.push_back (Step.WaitText "never shows" (300 * 1000))
-    wb.tick (os_monotonic_ms ())
+    wb.tick os_monotonic_ms
     mut f = (wb.chat_part_rect.map (fn (r) = (wb.chat_layout r).field)).unwrap
     mut p = Point.new (f.x + 2) f.y
     wb.event (Event.Mouse (MouseEvent { kind: MouseKind.Down turbine_ui.event.Button.Left, pos: p, mods: Mods.NONE }))
     wb.event (Event.Mouse (MouseEvent { kind: MouseKind.Up turbine_ui.event.Button.Left, pos: p, mods: Mods.NONE }))
     for c in _ben_utf8_chars "hello there"
       wb.event (Event.Key (KeyEvent.plain (Key.Char c)))
-      wb.tick (os_monotonic_ms ())
+      wb.tick os_monotonic_ms
       wb.render surf
     eprint "vim $vim focus ${wb.shell.focus} box ${wb.shell.chat_box.text}"
     assert (surf.to_text.contains "hello there")
@@ -5478,7 +5478,7 @@ def test_the_debugger_can_be_looked_at_but_not_changed_while_the_ai_works -> ()
   wb.render surf
   wb.driver.cps = 0.0
   wb.driver.queue.push_back (Step.WaitText "never shows" (300 * 1000))
-  wb.tick (os_monotonic_ms ())
+  wb.tick os_monotonic_ms
   assert wb.ai_working
   helper = fn (inout wb:Workbench, p:Point)
     wb.event (Event.Mouse (MouseEvent { kind: MouseKind.Down turbine_ui.event.Button.Left, pos: p, mods: Mods.NONE }))
@@ -5519,7 +5519,7 @@ def test_a_failed_build_ends_a_wait_for_succeeded -> ()
   mut (dir, wb) = project "waitfail"
   chan = make_chan[i64] 0
   mut (tx, rx) = (chan, chan)
-  wb.driver.waiting = Some ("succeeded", (os_monotonic_ms ()) + (300 * 1000))
+  wb.driver.waiting = Some ("succeeded", os_monotonic_ms + (300 * 1000))
   wb.driver.queue.push_back (Step.Reply tx (Dict { "ok": true }))
   mut t = turbine_services.build.BuildTask { label: "Build for debugging", command: "echo oops; exit 1", cwd: dir, group: "", default: false }
   wb.run_task t
@@ -5582,7 +5582,7 @@ def test_watchpoints_show_as_cyan_dots_and_delete -> ()
     mut p = Point.new (a.x + 4) (a.y + row)
     wb.event (Event.Mouse (MouseEvent { kind: MouseKind.Down turbine_ui.event.Button.Left, pos: p, mods: Mods.NONE }))
     wb.event (Event.Mouse (MouseEvent { kind: MouseKind.Up turbine_ui.event.Button.Left, pos: p, mods: Mods.NONE }))
-    wb.tick (os_monotonic_ms ())
+    wb.tick os_monotonic_ms
     wb.render surf
   wb.shell.focus = Focus.View Tab.Debug
   wb.shell.debug_view.select i
@@ -5607,14 +5607,14 @@ def test_clicking_the_margin_dot_column_toggles_a_breakpoint -> ()
   helper = fn (inout wb:Workbench, p:Point)
     wb.event (Event.Mouse (MouseEvent { kind: MouseKind.Down turbine_ui.event.Button.Left, pos: p, mods: Mods.NONE }))
     wb.event (Event.Mouse (MouseEvent { kind: MouseKind.Up turbine_ui.event.Button.Left, pos: p, mods: Mods.NONE }))
-    wb.tick (os_monotonic_ms ())
+    wb.tick os_monotonic_ms
     ()
   do
     mut wb: Workbench = wb
     mut p: Point = Point.new a.x (a.y + 1)
     wb.event (Event.Mouse (MouseEvent { kind: MouseKind.Down turbine_ui.event.Button.Left, pos: p, mods: Mods.NONE }))
     wb.event (Event.Mouse (MouseEvent { kind: MouseKind.Up turbine_ui.event.Button.Left, pos: p, mods: Mods.NONE }))
-    wb.tick (os_monotonic_ms ())
+    wb.tick os_monotonic_ms
     ()
   mut f = Workbench.canon (dir.join "m.c")
   assert_eq ((wb.breakpoints.get f).map (fn (s:Set[u32]) = s)) (Some [2])
@@ -5625,7 +5625,7 @@ def test_clicking_the_margin_dot_column_toggles_a_breakpoint -> ()
     mut p: Point = Point.new a.x (a.y + 1)
     wb.event (Event.Mouse (MouseEvent { kind: MouseKind.Down turbine_ui.event.Button.Left, pos: p, mods: Mods.NONE }))
     wb.event (Event.Mouse (MouseEvent { kind: MouseKind.Up turbine_ui.event.Button.Left, pos: p, mods: Mods.NONE }))
-    wb.tick (os_monotonic_ms ())
+    wb.tick os_monotonic_ms
     ()
   assert (wb.breakpoints.get f).is_none
   fs.remove_dir_all dir
@@ -5718,7 +5718,7 @@ test "vim_line_jump_scrolls_to_it"
 def test_a_tooltip_stays_where_it_showed -> ()
   mut wb = bench
   wb.dispatch (Event.Resize 100 40)
-  wb.tip.at = Some (Point.new 10 5, os_monotonic_ms ())
+  wb.tip.at = Some (Point.new 10 5, os_monotonic_ms)
   wb.tip.shown = Some (Rect.new 10 5 1 1, "A tip")
   mut surf = Surface.new 100 40
   wb.render surf
@@ -5743,9 +5743,9 @@ def test_assembly_tooltips_coloring_and_syntax_check -> ()
   wb.open_path file
   mut surf = Surface.new 100 30
   wb.render surf
-  mut deadline = (os_monotonic_ms ()) + (5 * 1000)
-  while (os_monotonic_ms ()) < deadline
-    wb.tick (os_monotonic_ms ())
+  mut deadline = os_monotonic_ms + (5 * 1000)
+  while os_monotonic_ms < deadline
+    wb.tick os_monotonic_ms
     if (not wb.windows.last.unwrap.ed.highlights.is_empty) and (not wb.windows.last.unwrap.ed.diagnostics.is_empty)
       break
     sync.sleep_ms 10
@@ -5758,11 +5758,11 @@ def test_assembly_tooltips_coloring_and_syntax_check -> ()
     (l.find "rax").map (fn (b) = (trunc_i32 y, trunc_i32 (str_width l[:b])))
   mut (hy, hx) = call_res.expect "rax should be visible on screen"
   mut p = Point.new (hx + 1) hy
-  wb.tip.at = Some (p, (os_monotonic_ms ()) - (2 * 1000))
+  wb.tip.at = Some (p, os_monotonic_ms - (2 * 1000))
   wb.tip.looked = false
-  mut deadline = (os_monotonic_ms ()) + (5 * 1000)
-  while (os_monotonic_ms ()) < deadline
-    wb.tick (os_monotonic_ms ())
+  mut deadline = os_monotonic_ms + (5 * 1000)
+  while os_monotonic_ms < deadline
+    wb.tick os_monotonic_ms
     if wb.tip.shown.is_some
       break
     sync.sleep_ms 10
@@ -5777,17 +5777,17 @@ test "assembly_tooltips_coloring_and_syntax_check"
 def test_tooltips_linger_and_their_links_work -> ()
   mut wb = bench
   wb.dispatch (Event.Resize 100 40)
-  wb.tip.at = Some (Point.new 10 5, os_monotonic_ms ())
+  wb.tip.at = Some (Point.new 10 5, os_monotonic_ms)
   wb.tip.shown = Some (Rect.new 10 5 1 1, "See the guide")
   wb.tip.links = [[(8, 13, "https://example.invalid/guide")]]
   mut surf = Surface.new 100 40
   wb.render surf
   wb.event (Event.Mouse (MouseEvent { kind: MouseKind.Moved, pos: Point.new 40 20, mods: Mods.NONE }))
-  wb.tick ((os_monotonic_ms ()) + 200)
+  wb.tick (os_monotonic_ms + 200)
   assert wb.tip.shown.is_some
-  wb.tick ((os_monotonic_ms ()) + 700)
+  wb.tick (os_monotonic_ms + 700)
   assert wb.tip.shown.is_none
-  wb.tip.at = Some (Point.new 10 5, os_monotonic_ms ())
+  wb.tip.at = Some (Point.new 10 5, os_monotonic_ms)
   wb.tip.shown = Some (Rect.new 10 5 1 1, "See the guide")
   wb.tip.links = [[(8, 13, "https://example.invalid/guide")]]
   wb.render surf
@@ -6050,14 +6050,14 @@ def test_tooltips_name_icons_and_show_cut_names_whole -> ()
   wb.render surf
   helper = fn (inout wb:Workbench, p:Point)
     wb.event (Event.Mouse (MouseEvent { kind: MouseKind.Moved, pos: p, mods: Mods.NONE }))
-    wb.tick ((os_monotonic_ms ()) + 700)
+    wb.tick (os_monotonic_ms + 700)
     wb.tip.shown.map (fn (pair) = pair.1)
   mut b = ((wb.tree.find_target "explorer.new_file").map (fn (n) = n.rect)).expect "the button"
   arg_val = do
     mut wb: Workbench = wb
     mut p: Point = Point.new b.x b.y
     wb.event (Event.Mouse (MouseEvent { kind: MouseKind.Moved, pos: p, mods: Mods.NONE }))
-    wb.tick ((os_monotonic_ms ()) + 700)
+    wb.tick (os_monotonic_ms + 700)
     wb.tip.shown.map (fn (pair) = pair.1)
   assert_eq arg_val (Some "New File")
   wb.render surf
@@ -6068,7 +6068,7 @@ def test_tooltips_name_icons_and_show_cut_names_whole -> ()
     mut wb: Workbench = wb
     mut p: Point = Point.new (a.x + 3) y
     wb.event (Event.Mouse (MouseEvent { kind: MouseKind.Moved, pos: p, mods: Mods.NONE }))
-    wb.tick ((os_monotonic_ms ()) + 700)
+    wb.tick (os_monotonic_ms + 700)
     wb.tip.shown.map (fn (pair) = pair.1)
   mut tip = arg_val_2 ?? ""
   assert (tip.contains "a_very_long_file_name_that_will_not_fit_in_the_side_bar.txt")
@@ -6076,7 +6076,7 @@ def test_tooltips_name_icons_and_show_cut_names_whole -> ()
   assert (surf.to_text.contains "rw-r--r--")
   mut tr = wb.tip.drawn.get.expect "drawn"
   wb.event (Event.Mouse (MouseEvent { kind: MouseKind.Moved, pos: Point.new (tr.x + 1) tr.y, mods: Mods.NONE }))
-  wb.tick ((os_monotonic_ms ()) + 900)
+  wb.tick (os_monotonic_ms + 900)
   assert wb.tip.shown.is_some
   keys wb ["Down"]
   assert wb.tip.shown.is_none
@@ -6086,7 +6086,7 @@ def test_tooltips_name_icons_and_show_cut_names_whole -> ()
     mut wb: Workbench = wb
     mut p: Point = at
     wb.event (Event.Mouse (MouseEvent { kind: MouseKind.Moved, pos: p, mods: Mods.NONE }))
-    wb.tick ((os_monotonic_ms ()) + 700)
+    wb.tick (os_monotonic_ms + 700)
     wb.tip.shown.map (fn (pair) = pair.1)
   mut tip = arg_val_3 ?? ""
   ts_val = (dir.join "notes.md").display
@@ -6213,14 +6213,14 @@ def test_split_editor_shows_one_file_twice_or_two_side_by_side -> ()
   wb.goto_file (dir.join "src/main.rs") None 0
   wb.windows.retain (fn (w) = w.dock.is_some or w.ed.doc.path.is_some)
   wb.key (KeyEvent.new (Key.Char "\\") Mods.CTRL)
-  wb.tick (os_monotonic_ms ())
+  wb.tick os_monotonic_ms
   mut views: Array[i64] = (0..wb.windows.length).filter (fn (i) = wb.windows[i].ed.doc.title == "main.rs")
   assert_eq views.length 2
   mut e = wb.layout.editors
   mut (l, r) = (wb.windows[views[0]].win.rect, wb.windows[views[1]].win.rect)
   assert_eq (l.x, r.x, (l.w + r.w) - 1, l.h) (e.x, l.right - 1, e.w, e.h)
   run wb (Dict { "cmd": "type", "text": "hi " })
-  wb.tick (os_monotonic_ms ())
+  wb.tick os_monotonic_ms
   arg_val = do
     mut wb: Workbench = wb
     mut i: i64 = views[0]
@@ -6233,19 +6233,19 @@ def test_split_editor_shows_one_file_twice_or_two_side_by_side -> ()
   mut other = wb.windows.remove views[0]
   wb.windows.push other
   keys wb ["Ctrl+Z"]
-  wb.tick (os_monotonic_ms ())
+  wb.tick os_monotonic_ms
   assert ((wb.windows.filter (fn (w:EdWin) = w.ed.doc.title == "main.rs")).all (fn (w:EdWin) = (w.ed.doc.line 0) == "fn main() {"))
   run wb (Dict { "cmd": "type", "text": "x" })
   keys wb ["F2"]
-  wb.tick (os_monotonic_ms ())
+  wb.tick os_monotonic_ms
   wait_until wb "the write" (fn (wb) = wb.saves_pending == 0)
-  wb.tick (os_monotonic_ms ())
+  wb.tick os_monotonic_ms
   assert ((wb.windows.filter (fn (w:EdWin) = w.ed.doc.title == "main.rs")).all (fn (w:EdWin) = not w.ed.doc.dirty))
   wb.run_command "view.single_group"
   assert_eq wb.group_count 1
   wb.goto_file (dir.join "notes.md") None 0
   keys wb ["Ctrl+Alt+Right"]
-  wb.tick (os_monotonic_ms ())
+  wb.tick os_monotonic_ms
   helper = fn (inout wb:Workbench, name:String)
     (wb.windows.rev.find (fn (w) = w.ed.doc.title == name)).unwrap.win.rect
   arg_val_3 = do
@@ -6262,7 +6262,7 @@ def test_split_editor_shows_one_file_twice_or_two_side_by_side -> ()
     (wb.windows.rev.find (fn (w) = w.ed.doc.title == name)).unwrap.win.rect
   assert_eq arg_val_5.x wb.layout.editors.x
   keys wb ["Ctrl+B"]
-  wb.tick (os_monotonic_ms ())
+  wb.tick os_monotonic_ms
   arg_val_6 = do
     mut wb: Workbench = wb
     mut name: String = "notes.md"
@@ -6672,7 +6672,7 @@ def test_smart_indent_follows_each_languages_indent_query -> ()
   wait_until wb "its closing words" (fn (wb) = not wb.windows[0].ed.outdent_words.is_empty)
   helper = fn (inout wb:Workbench)
     wb.key (KeyEvent.plain Key.Enter)
-    wb.tick (os_monotonic_ms ())
+    wb.tick os_monotonic_ms
     wait_until wb "the language's answer" (fn (wb) = wb.asks.pending == 0)
     ()
   for c in _ben_utf8_chars "function f()"
@@ -6680,7 +6680,7 @@ def test_smart_indent_follows_each_languages_indent_query -> ()
   do
     mut wb: Workbench = wb
     wb.key (KeyEvent.plain Key.Enter)
-    wb.tick (os_monotonic_ms ())
+    wb.tick os_monotonic_ms
     wait_until wb "the language's answer" (fn (wb) = wb.asks.pending == 0)
     ()
   for c in _ben_utf8_chars "if x then"
@@ -6688,7 +6688,7 @@ def test_smart_indent_follows_each_languages_indent_query -> ()
   do
     mut wb: Workbench = wb
     wb.key (KeyEvent.plain Key.Enter)
-    wb.tick (os_monotonic_ms ())
+    wb.tick os_monotonic_ms
     wait_until wb "the language's answer" (fn (wb) = wb.asks.pending == 0)
     ()
   for c in _ben_utf8_chars "y()"
@@ -6696,7 +6696,7 @@ def test_smart_indent_follows_each_languages_indent_query -> ()
   do
     mut wb: Workbench = wb
     wb.key (KeyEvent.plain Key.Enter)
-    wb.tick (os_monotonic_ms ())
+    wb.tick os_monotonic_ms
     wait_until wb "the language's answer" (fn (wb) = wb.asks.pending == 0)
     ()
   for c in _ben_utf8_chars "end"
@@ -6704,7 +6704,7 @@ def test_smart_indent_follows_each_languages_indent_query -> ()
   do
     mut wb: Workbench = wb
     wb.key (KeyEvent.plain Key.Enter)
-    wb.tick (os_monotonic_ms ())
+    wb.tick os_monotonic_ms
     wait_until wb "the language's answer" (fn (wb) = wb.asks.pending == 0)
     ()
   for c in _ben_utf8_chars "end"
@@ -6776,11 +6776,11 @@ def test_language_server_diagnostics_completion_definition_hover -> ()
   mut x = call_res.unwrap
   mut at = Point.new x (area.y + 2)
   wb.event (Event.Mouse (MouseEvent { kind: MouseKind.Moved, pos: at, mods: Mods.NONE }))
-  wb.tick ((os_monotonic_ms ()) + 700)
-  mut start = os_monotonic_ms ()
+  wb.tick (os_monotonic_ms + 700)
+  mut start = os_monotonic_ms
   while not (wb.tip.shown.is_some_and (fn (pair) = pair.1.contains "fake hover"))
-    wb.tick (os_monotonic_ms ())
-    assert (((os_monotonic_ms ()) - start) < (15 * 1000))
+    wb.tick os_monotonic_ms
+    assert ((os_monotonic_ms - start) < (15 * 1000))
     sync.sleep_ms 5
   keys wb ["Shift+Alt+F12"]
   wait_until wb "references" (fn (wb) = (not wb.shell.search.busy) and (wb.shell.search.hits.flatten.length == 1))
@@ -7023,7 +7023,7 @@ def test_debugger_watches_evaluate_conditions_immediate -> ()
   run wb (Dict { "cmd": "type", "text": "text" })
   keys wb ["Enter"]
   wb.add_watch "nope"
-  wb.tick (os_monotonic_ms ())
+  wb.tick os_monotonic_ms
   assert (wb.shell.debug_view.rows.any (fn (r) = r.text == "text: <not available>"))
   keys wb ["Ctrl+F9"]
   wait_until wb "the conditional stop" fn (wb)
@@ -7186,7 +7186,7 @@ def test_make_compile_and_checks_fill_problems -> ()
   ts_val = (wb.windows.find (fn (w:EdWin) = w.special == (Some "output"))).unwrap.ed.doc.rope
   mut out = "$ts_val"
   assert ((out.starts_with "> make") and (out.contains "a.c:2:10: error"))
-  wb.tick (os_monotonic_ms ())
+  wb.tick os_monotonic_ms
   mut i = (wb.shell.problems.rows.position (fn (r) = r.text == "x undeclared")).expect "in Problems"
   wb.problem_goto i
   mut w = wb.windows.last.unwrap
@@ -7323,7 +7323,7 @@ def test_untitled_text_guesses_its_language -> ()
   wb.finish_dialog d (Some "ok")
   wait_until wb "bensh" (fn (wb) = wb.windows.last.unwrap.lang == (Some "bensh"))
   run wb (Dict { "cmd": "type", "text": "print(1)\n" })
-  wb.tick (os_monotonic_ms ())
+  wb.tick os_monotonic_ms
   assert_eq wb.windows.last.unwrap.lang (Some "bensh")
 
 test "untitled_text_guesses_its_language"
@@ -7467,10 +7467,10 @@ def test_debugging_a_bensh_script -> ()
   run wb (Dict { "cmd": "type", "text": "a == 1" })
   keys wb ["Enter"]
   keys wb ["Ctrl+F9"]
-  mut start = os_monotonic_ms ()
+  mut start = os_monotonic_ms
   while not (wb.windows.any (fn (w:EdWin) = w.ed.exec_line == (Some 2)))
-    wb.tick (os_monotonic_ms ())
-    assert (((os_monotonic_ms ()) - start) < (20 * 1000))
+    wb.tick os_monotonic_ms
+    assert ((os_monotonic_ms - start) < (20 * 1000))
     sync.sleep_ms 10
   wait_until wb "variables" fn (wb)
     arg_val = do
@@ -7489,10 +7489,10 @@ def test_debugging_a_bensh_script -> ()
   wait_until wb "step" fn (wb)
     wb.windows.any (fn (w:EdWin) = w.ed.exec_line == (Some 3))
   keys wb ["Ctrl+F9"]
-  mut start = os_monotonic_ms ()
+  mut start = os_monotonic_ms
   while wb.dbg_session.is_some
-    wb.tick (os_monotonic_ms ())
-    assert (((os_monotonic_ms ()) - start) < (20 * 1000))
+    wb.tick os_monotonic_ms
+    assert ((os_monotonic_ms - start) < (20 * 1000))
     sync.sleep_ms 10
   mut out = do
     mut wb: Workbench = wb
@@ -7546,7 +7546,7 @@ def test_explorer_clicks_preview_files_like_vscode -> ()
   wb.dispatch (Event.Resize 120 36)
   helper = fn (inout wb:Workbench, name:String)
     (wb.shell.explorer.list.rows.position (fn (r) = r.text.ends_with name)).unwrap
-  wb.tick (os_monotonic_ms ())
+  wb.tick os_monotonic_ms
   helper_2 = fn (inout wb:Workbench, i:i64)
     mut a = wb.shell.explorer.list.area
     mut y = a.y + (trunc_i32 (i - wb.shell.explorer.list.scroll))
@@ -7592,7 +7592,7 @@ def test_explorer_clicks_preview_files_like_vscode -> ()
   assert call_res
   wb.goto_file (dir.join "other.txt") (Some 0) 0
   run wb (Dict { "cmd": "type", "text": "x" })
-  wb.tick (os_monotonic_ms ())
+  wb.tick os_monotonic_ms
   assert wb.shell.preview_tab.is_none
   sync.sleep_ms 600
   mut i = do
@@ -7870,9 +7870,9 @@ def test_go_to_changes_last_edit_and_all_breakpoints -> ()
   assert_eq wb.windows[i].ed.cursor_line_col.0 1
   wb.run_command "go.prev_change"
   assert_eq wb.windows[i].ed.cursor_line_col.0 4
-  wb.tick (os_monotonic_ms ())
+  wb.tick os_monotonic_ms
   keys wb ["End", "x"]
-  wb.tick (os_monotonic_ms ())
+  wb.tick os_monotonic_ms
   keys wb ["Ctrl+Home"]
   wb.run_command "go.last_edit"
   assert_eq wb.windows[wb.editor_index.unwrap].ed.cursor_line_col.0 4
@@ -7967,7 +7967,7 @@ def test_debugger_breakpoint_step_continue_output -> ()
   helper_3 = fn (inout wb:Workbench, k:String)
     ((wb.windows.find (fn (w:EdWin) = w.special == (Some k))).map (fn (w:EdWin) = "${w.ed.doc.rope}")) ?? ""
   keys wb ["Down", "Down", "Ctrl+F8"]
-  wb.tick (os_monotonic_ms ())
+  wb.tick os_monotonic_ms
   arg_val = do
     mut wb: Workbench = wb
     (wb.windows.position (fn (w) = w.special.is_none)).unwrap

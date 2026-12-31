@@ -337,6 +337,7 @@ pub def parse_line kind:CliKind line:String inout streamed:bool -> Array[CliEven
 pub struct CliRun
   rx: Channel[CliEvent]
   child: Mutex[Option[process.Child]]
+  owner: Arc[i64]
 
 impl CliRun
   ## Start it on a thread (starting a process may be slow): events follow.
@@ -346,7 +347,7 @@ impl CliRun
     mut child = Mutex.new None
     mut c = child
     spawn (fn () = run spec tx c)
-    CliRun { rx: rx, child: child }
+    CliRun { rx: rx, child: child, owner: Arc.new 1 }
 
   pub def poll self -> Array[CliEvent]
     self.rx.try_drain
@@ -359,15 +360,16 @@ impl CliRun
 
 impl CliRun
   def drop inout self -> ()
-    self.stop
+    if self.owner.strong_count == 1
+      self.stop
 
 def run spec:Spec tx:Channel[CliEvent] slot:Mutex[Option[process.Child]] -> ()
   mut (argv, env) = command spec
   mut cmd = process.Command.new argv[0]
-  (((((cmd.args argv[1:]).envs env).current_dir (existing spec.cwd)).stdin 2).stdout 1).stderr 1
+  cmd = (((((cmd.args argv[1:]).envs env).current_dir (existing spec.cwd)).stdin 2).stdout 1).stderr 1
   if spec.kind == CliKind.Claude
     for v in CLAUDE_NOT_ACCOUNT
-      cmd.env_remove v
+      cmd = cmd.env_remove v
   mut child = match cmd.spawn
     Ok(mut c) ->
       c

@@ -385,7 +385,7 @@ pub def shell_integration argv:Array[String] -> (Array[String], Array[(String, S
 ## Where the integration's scripts are written (private to the user).
 def integration_dir -> Option[Path]
   opt_val = (env.get "XDG_RUNTIME_DIR").map (fn (_p) = Path _p)
-  mut base = if (opt_val.is_some) == true then opt_val.unwrap else (env.temp_dir ())
+  mut base = if (opt_val.is_some) == true then opt_val.unwrap else env.temp_dir
   mut d = base.join "turbine-shell-${libc.getuid}"
   (fs.mkdir_p d.raw).ok?
   (d.chmod 0o700).ok?
@@ -517,7 +517,7 @@ impl Terminal
       mut b = ((Behaviors.new.with_single_click_behavior Behavior.Cell).with_double_click_behavior Behavior.Word).with_triple_click_behavior Behavior.Line
       p = (p.set_behaviors b)?
       p
-    Ok (Terminal { term: term, rs: RenderState.new?, rows_it: RowIterator.new?, cells_it: CellIterator.new?, key_enc: ghostty_vt.KeyEncoder.new?, key_ev: ghostty_vt.KeyEvent.new?, mouse_enc: ghostty_vt.MouseEncoder.new?, mouse_ev: ghostty_vt.MouseEvent.new?, gesture: Gesture.new?, press: block_val, release: ReleaseEvent.new?, drag: DragEvent.new?, t0: os_monotonic_ms (), buttons: 0, selecting: false, press_at: (0, 0), last_motion: [], selected: "", outbox: outbox, master: master, child: child, rx: chan, cols: cols, rows: rows, exit: None, changed: true, mark_refs: [], carry: [], found_matches: [], found_cur: None })
+    Ok (Terminal { term: term, rs: RenderState.new?, rows_it: RowIterator.new?, cells_it: CellIterator.new?, key_enc: ghostty_vt.KeyEncoder.new?, key_ev: ghostty_vt.KeyEvent.new?, mouse_enc: ghostty_vt.MouseEncoder.new?, mouse_ev: ghostty_vt.MouseEvent.new?, gesture: Gesture.new?, press: block_val, release: ReleaseEvent.new?, drag: DragEvent.new?, t0: os_monotonic_ms, buttons: 0, selecting: false, press_at: (0, 0), last_motion: [], selected: "", outbox: outbox, master: master, child: child, rx: chan, cols: cols, rows: rows, exit: None, changed: true, mark_refs: [], carry: [], found_matches: [], found_cur: None })
 
   pub def size self -> (u16, u16)
     (self.cols, self.rows)
@@ -868,7 +868,7 @@ impl Terminal
       MouseAct.Press(1) ->
         let Ok(mut grid) = self.term.grid_ref point else
           return MouseOutcome.Ignored
-        mut elapsed = (os_monotonic_ms ()) - self.t0
+        mut elapsed = os_monotonic_ms - self.t0
         mut sel: Result[Option[Selection], String] = Err "press failed"
         if let Ok(p0) = self.press.set_repeat_distance ((trunc_i64 CW) as f64)
           mut p1 = p0
@@ -1087,11 +1087,11 @@ def quiet -> Terminal
   (Terminal.spawn (Spawn { argv: ["sh", "-c", "sleep 5"], cwd: None, env: [], shell: false }) 40 10).unwrap
 
 def wait_marks inout t:Terminal target:i64 -> ()
-  mut start = os_monotonic_ms ()
+  mut start = os_monotonic_ms
   while t.marks.length < target
     _ = t.pump
     sync.sleep_ms 10
-    if ((os_monotonic_ms ()) - start) >= (10 * 1000)
+    if (os_monotonic_ms - start) >= (10 * 1000)
       eprint "wait_marks TIMEOUT target=$target got=${t.marks.length} marks=${t.marks.map (fn (m) = m.row)} text=[${t.all_text.join "|"}]"
       assert false
   ()
