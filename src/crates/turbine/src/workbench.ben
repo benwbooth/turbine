@@ -3876,6 +3876,7 @@ impl Workbench
         if let Some(mut t) = t.terminal
           t.write [12]
       _ ->
+        t.close
         self.windows.remove i
         self.renumber
         self.layout_dock
@@ -4752,7 +4753,9 @@ impl Workbench
         if self.windows.last.is_some_and (fn (w:EdWin) = w.ed.doc.dirty)
           self.unsaved_dialog "close"
         else
-          self.windows.pop_opt
+          if let Some(w) = self.windows.pop_opt
+            if let Some(mut term) = w.term
+              term.close
           self.renumber
     if not matched
       if (cmd == "help.about")
@@ -5560,7 +5563,9 @@ impl Workbench
           _ ->
             return ()
         if then == "close"
-          self.windows.pop_opt
+          if let Some(w) = self.windows.pop_opt
+            if let Some(mut term) = w.term
+              term.close
           self.renumber
         elif then == "quit"
           self.run_command "app.quit"
@@ -6902,7 +6907,9 @@ impl Workbench
           if w.ed.doc.dirty and (not bang)
             self.say "E37: No write since last change (add ! to override)"
             return ()
-          self.windows.pop_opt
+          if let Some(w) = self.windows.pop_opt
+            if let Some(mut term) = w.term
+              term.close
           self.renumber
           if self.windows.is_empty
             self.quit = true
@@ -8142,17 +8149,15 @@ impl App for Workbench
     mut any_term_pumped = false
     for _wi in 0..self.windows.length
       if self.windows[_wi].term.is_some
-        mut w = self.windows[_wi]
-        mut t = w.term.unwrap
+        mut t = self.windows[_wi].term.unwrap
         any_term = true
-        t.layout w.win.inner
+        t.layout self.windows[_wi].win.inner
         if t.pump
           any_term_pumped = true
           self.busy_at = Some now
-          w.term_text = t.screen_text
-          w.win.title = (t.title) ?? "Terminal"
-        w.term = Some t
-        self.windows[_wi] = w
+          self.windows[_wi].term_text = t.screen_text
+          self.windows[_wi].win.title = (t.title) ?? "Terminal"
+        self.windows[_wi].term = Some t
     self.close_exited_shells
     self.update_highlights
     self.update_lsp

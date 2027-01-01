@@ -663,6 +663,7 @@ impl Workbench
 
   ## A tab's title (the counts on Problems, a docked window's title).
   def tab_title self t:Tab -> String
+    mut pane_icon = "\u{eb9d}"
     mut name = match t
       Tab.Pane(id) ->
         mut found_wi: i64 = -1
@@ -672,6 +673,14 @@ impl Workbench
             break
         mut match_result = ""
         if found_wi >= 0
+          if self.windows[found_wi].term.is_some
+            pane_icon = "\u{ea85}"
+          elif self.windows[found_wi].special == (Some "immediate")
+            pane_icon = "\u{eb8e}"
+          elif self.windows[found_wi].special == (Some "chat")
+            pane_icon = "\u{eac7}"
+          elif self.windows[found_wi].special == (Some "debug")
+            pane_icon = "\u{eaaf}"
           if (self.windows[found_wi].dock == (Some Side.Bottom)) and (self.windows[found_wi].special == (Some "output"))
             match_result = "Output"
           elif (self.windows[found_wi].dock == (Some Side.Bottom)) and (self.windows[found_wi].special == (Some "immediate"))
@@ -716,13 +725,7 @@ impl Workbench
       Tab.Output -> "\u{eb9d}"
       Tab.DebugConsole -> "\u{eb8e}"
       Tab.Terminal -> "\u{ea85}"
-      Tab.Pane(mut id) ->
-        match self.windows.find (fn (w) = w.win.id == id)
-          Some(mut w) if w.term.is_some -> "\u{ea85}"
-          Some(mut w) if w.special == (Some "immediate") -> "\u{eb8e}"
-          Some(mut w) if w.special == (Some "chat") -> "\u{eac7}"
-          Some(mut w) if w.special == (Some "debug") -> "\u{eaaf}"
-          _ -> "\u{eb9d}"
+      Tab.Pane(_) -> pane_icon
     "$icon $name"
 
   pub def update_views inout self -> ()
@@ -2716,8 +2719,9 @@ impl Workbench
         Some(Tab.Pane(id)) ->
           mut front = ((self.windows.last.is_some_and (fn (w) = w.win.id == id)) and (self.shell.focus == Focus.Editors)) and (not modal)
           mut chat_focus = (self.shell.focus == Focus.Chat) and (not modal)
-          let Some(mut w) = self.windows.find (fn (w) = w.win.id == id) else
+          let Some(index) = self.windows.position (fn (w) = w.win.id == id) else
             continue
+          mut w = self.windows[index]
           mut wi = w.win.inner
           mut wr = w.win.rect
           if let Some(mut t) = w.term
@@ -2741,8 +2745,9 @@ impl Workbench
             self.draw_chat_box pc r theme chat_focus
           for mid in self.term_members id
             mut front = ((self.windows.last.is_some_and (fn (w) = w.win.id == mid)) and (self.shell.focus == Focus.Editors)) and (not modal)
-            let Some(mut w) = self.windows.find (fn (w) = w.win.id == mid) else
+            let Some(index) = self.windows.position (fn (w) = w.win.id == mid) else
               continue
+            mut w = self.windows[index]
             mut (wi, wr) = (w.win.inner, w.win.rect)
             let Some(mut t) = w.term else
               continue

@@ -1,3 +1,6 @@
+from turbine_ui import Surface
+from turbine_ui.event import Event
+import sync
 import path
 import turbine.workbench
 from turbine.workbench import Workbench
@@ -5,6 +8,8 @@ from turbine.workbench import Workbench
 ## Exercise the menu command with and without an automation socket.
 def main -> ()
   mut wb = Workbench.new []
+  wb.event (Event.Resize 120 36)
+  mut surf = Surface.new 120 36
   wb.run_command "terminal.new"
   first = wb.windows.last.unwrap.term.unwrap
   assert first.error.is_none
@@ -21,3 +26,17 @@ def main -> ()
       assert (pair.1 == "/tmp/turbine-test.sock")
       found = true
   assert found
+
+  ## Temporary terminal copies must not shut down the live shells.
+  sync.sleep_ms 250
+  for i in 0..8
+    wb.tick os_monotonic_ms
+    wb.render surf
+    sync.sleep_ms 20
+  assert first.cwd.is_some
+  assert second.cwd.is_some
+  wb.run_command "terminal.kill"
+  assert second.cwd.is_none
+  assert first.cwd.is_some
+  wb.run_command "window.close"
+  assert first.cwd.is_none

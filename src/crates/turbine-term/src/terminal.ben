@@ -1051,19 +1051,15 @@ impl Terminal
       s = s[0:(s.length - 1)]
     s
 
+  ## Terminal values are copied during rendering. Only the owning window
+  ## may stop the child, never a temporary copy's destructor.
   pub def kill inout self -> ()
-    _ = self.child.inner.kill 9
-    _ = self.child.inner.try_wait
-    sync.sleep_ms 30
+    if self.exit.is_none and self.child.inner.try_wait.is_none
+      if self.child.inner.kill 9 == 0
+        _ = self.child.inner.wait
     if self.master.fd >= 0
       _ = libc.close self.master.fd
       self.master.fd = -1
-
-
-impl Terminal
-  def drop inout self -> ()
-    if self.exit.is_none
-      self.child.kill
 
 ## The first place `needle` is in `hay`.
 def find hay:Array[u8] needle:Array[u8] -> Option[i64]
