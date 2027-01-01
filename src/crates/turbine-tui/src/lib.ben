@@ -59,7 +59,7 @@ def _ansi_sgr_color c:Color is_bg:bool depth:ColorDepth -> String
   code = if is_bg then bg_codes[best_idx] else fg_codes[best_idx]
   "\x1b[${code}m"
 
-## Puts the terminal into full-screen raw mode and restores it on drop.
+## Puts the terminal into full-screen raw mode and restores it when the run loop exits.
 pub struct Terminal
   out_fd: i64
   kitty: bool
@@ -140,6 +140,8 @@ impl Terminal
     mut last: Option[Style] = None
     mut at: Option[(i32, i32)] = None
     for y in 0..s.h
+      if (not full) and (self.prev.unwrap.row_equals s y)
+        continue
       for x in 0..s.w
         mut c = (s.get x y).unwrap
         if c.is_continuation
@@ -163,8 +165,7 @@ impl Terminal
           if st.attrs.italic
             buf += "\x1b[3m"
           last = Some st
-        mut ch0 = if c.text.is_empty then "" else c.text[0:1]
-        mut text = (turbine_ui.frame.slider_fallback ch0) ?? c.text
+        mut text = (turbine_ui.frame.slider_fallback c.text) ?? c.text
         buf += text
         mut w = if ((s.get (x + 1) y).is_some_and (fn (n) = n.is_continuation)) == true then 2 else 1
         at = Some (x + w, y)
@@ -223,9 +224,19 @@ impl Terminal
   pub def poll inout self timeout:i64 -> Result[Array[Event], String]
     mut evs: Array[Event] = []
     if (ct.poll timeout)?
-      while true
+      ## Keep clicks and drags in order, but paint only the latest hover
+      ## position in each burst. Limit input work so drawing gets a turn.
+      mut hover = false
+      for _ in 0..128
         if let Some(mut e) = convert (ct.read?)
-          evs.push e
+          mut moved = false
+          if let Event.Mouse(m) = e
+            moved = m.kind == MouseKind.Moved
+          if hover and moved
+            evs[evs.length - 1] = e
+          else
+            evs.push e
+          hover = moved
         if not ((ct.poll 0)?)
           break
     Ok evs
@@ -239,10 +250,6 @@ def restore kitty:bool -> ()
   _ = ct.set_mouse false
   ct.leave_alternate_screen
   _ = terminal.disable_raw_mode
-
-impl Terminal
-  def drop inout self -> ()
-    restore self.kitty
 
 def mods m:ct.KeyModifiers -> Mods
   Mods { shift: m.contains ct.KeyModifiers.SHIFT, ctrl: m.contains ct.KeyModifiers.CONTROL, alt: m.contains ct.KeyModifiers.ALT, meta: (m.contains ct.KeyModifiers.SUPER) or (m.contains ct.KeyModifiers.META) }
@@ -389,6 +396,13 @@ pub def convert e:ct.Event -> Option[Event]
 ## Run an app until it quits.
 pub def run[T] inout app:T -> Result[(), String]
   mut term = Terminal.enter?
+  ## A nested terminal can be copied during layout. Only the outer run
+  ## loop owns raw mode, mouse reporting and the alternate screen.
+  result = run_loop app term
+  restore term.kitty
+  result
+
+def run_loop[T] inout app:T inout term:Terminal -> Result[(), String]
   mut (w, h) = term.size
   app.event (Event.Resize w h)
   mut surface = Surface.new w h
@@ -396,7 +410,8 @@ pub def run[T] inout app:T -> Result[(), String]
   while true
     mut now = os_monotonic_ms
     mut wait = (next_tick.map (fn (t) = if (t > now) == true then (t - now) else 0)) ?? 250
-    for ev in (term.poll wait)?
+    events = (term.poll wait)?
+    for ev in events
       if let Event.Resize(w, h) = ev
         surface.resize w h
       app.event ev
@@ -405,6 +420,8 @@ pub def run[T] inout app:T -> Result[(), String]
       return Ok ()
     if let Some(mut text) = app.take_clipboard
       (term.set_clipboard text)?
+    if events.is_empty and term.prev.is_some and (not app.tick_dirty)
+      continue
     surface.cursor = None
     app.render surface
     (term.draw surface)?

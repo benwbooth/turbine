@@ -494,10 +494,13 @@ impl Dock
   ## when the style has icons. When the names don't all fit, the current
   ## tab keeps its name and the others shrink to their icon (as
   ## an activity bar), or a letter without icons.
-  pub def tab_rects self side:Side r:Rect title:fn (Tab) -> String -> Array[(Tab, Rect, String)]
+  pub def tab_rects self side:Side r:Rect title:fn (Tab) -> String reserved:i32 = 0 -> Array[(Tab, Rect, String)]
     mut part = self.part side
     mut r = if ((side == Side.Bottom) and (r.w > 40)) == true then (Rect.new r.x r.y (r.w - 14) r.h) else r
+    r.w -= reserved
     mut room = r.w - 4
+    if room < 3
+      return []
     mut labels: Array[(Tab, String)] = part.tabs.map (fn (t) = (t, title t))
     arg_val = do
       mut labels: Array[(Tab, String)] = labels
@@ -534,6 +537,13 @@ impl Dock
       mut cur = (labels.position (fn (pair) = part.current == (Some pair.0))) ?? 0
       mut drop = if ((cur + 1) < labels.length) == true then (labels.length - 1) else 0
       labels.remove drop
+    if labels.length == 1 and (trunc_i32 (str_width labels[0].1)) + 2 > room
+      mut short = ""
+      for ch in _ben_utf8_chars labels[0].1
+        if (trunc_i32 (str_width (short + ch))) + 3 > room
+          break
+        short += ch
+      labels[0] = (labels[0].0, short + "…")
     arg_val_5 = do
       mut labels: Array[(Tab, String)] = labels
       call_res_3 = labels.map fn ((mut t, mut l))
@@ -631,7 +641,7 @@ impl Dock
   ## The part's frame and its tabs (the current one lit), drawn like
   ## the style's own tool windows: Borland's cyan Help and Watches
   ## windows, QBasic's Immediate window, VB-DOS's grey Project window.
-  pub def draw_frame self inout c:Canvas theme:Theme side:Side r:Rect focused:bool title:fn (Tab) -> String -> ()
+  pub def draw_frame self inout c:Canvas theme:Theme side:Side r:Rect focused:bool title:fn (Tab) -> String reserved:i32 = 0 -> ()
     mut s = theme.scheme
     mut st = theme.style
     c.fill r " " s.panel
@@ -655,7 +665,7 @@ impl Dock
       return ()
     mut rc = c.sub r
     mut part = self.part side
-    for (mut t, mut tr, mut label) in self.tab_rects side r title
+    for (mut t, mut tr, mut label) in self.tab_rects side r title reserved
       mut on = part.current == (Some t)
       if not on
         rc.r_print tr.x tr.y " $label " fs

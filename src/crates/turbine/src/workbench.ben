@@ -3880,6 +3880,8 @@ impl Workbench
         self.windows.remove i
         self.renumber
         self.layout_dock
+    if cmd != "terminal.kill"
+      self.windows[i].term = Some t
     true
 
   def _run_cmd_clip_edit inout self cmd:String -> bool
@@ -7292,6 +7294,7 @@ impl Workbench
       if i < self.windows.length
         if let Some(mut t) = self.windows[i].term
           t.handle_mouse m
+          self.windows[i].term = Some t
           if (done and true)
             if let Some(mut s) = t.selected_text
               self.copy s
@@ -8293,6 +8296,35 @@ impl Workbench
     false
 
 impl Workbench
+  ## Status formatting must never return from the frame before menus
+  ## and the cursor have been drawn.
+  def window_status self w:EdWin -> String
+    if let Some(mut t) = w.term
+      return if t.error.is_some then "Terminal (failed)" else "Terminal  F10 menu"
+    mut (l, col) = w.ed.cursor_line_col
+    call_res_2 = w.lang.map fn (l:String)
+      ((turbine_syntax.BUILTIN.find (fn (pair) = pair.0 == l)).map (fn (pair) = "${pair.1}")) ?? l
+    mut lang = call_res_2 ?? "Text"
+    if self.theme.style.dos_status
+      return "${_ben_fmt_dec ((l + 1) as i64) 5}:${_ben_fmt_dec ((col + 1) as i64) 3}"
+    mut file = self.windows.last.and_then (fn (w:EdWin) = w.ed.doc.path)
+    mut branch = self.shell.scm.branch_of file
+    mut (e, wn) = self.shell.problem_count
+    branch_val = do
+      if branch.is_empty
+        ""
+      else
+        formatted = if (self.theme.style.icons) == true then "\u{e725}" else "⎇"
+        "$formatted $branch  "
+    branch_val_2 = do
+      if w.vim.is_some
+        ""
+      elif w.ed.overwrite
+        "OVR"
+      else
+        "INS"
+    "$branch_val■ $e ▲ $wn  $lang  ${l + 1}:${col + 1}  ${w.ed.doc.encoding.name} ${w.ed.doc.line_ending.name}  $branch_val_2"
+
   def render_client inout self inout surf:Surface -> ()
     turbine_ui.cut.clear
     mut shape = match self.shell.cursor_style
@@ -8305,7 +8337,7 @@ impl Workbench
       self.windows[_wi] = w
     if (surf.w != self.size.0) or (surf.h != self.size.1)
       surf.resize self.size.0 self.size.1
-    surf.cursor = None
+    surf.set_cursor_val None
     mut theme = self.theme
     self.menubar.help_right = theme.style.help_right
     self.menubar.hotkeys_when_active = theme.style.hotkeys_when_active
@@ -8419,36 +8451,9 @@ impl Workbench
     self.layout_dock
     self.draw_groups c theme
     self.draw_shell c theme
-    call_res = self.windows.last.map fn (w:EdWin)
-      if let Some(mut t) = w.term
-        return do
-          match t.error
-            Some(_) -> "Terminal (failed)"
-            None -> "Terminal  F10 menu"
-      mut (l, col) = w.ed.cursor_line_col
-      call_res_2 = w.lang.map fn (l:String)
-        ((turbine_syntax.BUILTIN.find (fn (pair) = pair.0 == l)).map (fn (pair) = "${pair.1}")) ?? l
-      mut lang = call_res_2 ?? "Text"
-      if self.theme.style.dos_status
-        return "${_ben_fmt_dec ((l + 1) as i64) 5}:${_ben_fmt_dec ((col + 1) as i64) 3}"
-      mut file = self.windows.last.and_then (fn (w:EdWin) = w.ed.doc.path)
-      mut branch = self.shell.scm.branch_of file
-      mut (e, wn) = self.shell.problem_count
-      branch_val = do
-        if branch.is_empty
-          ""
-        else
-          formatted = if (self.theme.style.icons) == true then "\u{e725}" else "⎇"
-          "$formatted $branch  "
-      branch_val_2 = do
-        if w.vim.is_some
-          ""
-        elif w.ed.overwrite
-          "OVR"
-        else
-          "INS"
-      "$branch_val■ $e ▲ $wn  $lang  ${l + 1}:${col + 1}  ${w.ed.doc.encoding.name} ${w.ed.doc.line_ending.name}  $branch_val_2"
-    mut info = call_res ?? ""
+    mut info = ""
+    if let Some(w) = self.windows.last
+      info = self.window_status w
     mut vim_line = (self.windows.last.and_then (fn (w:EdWin) = w.vim)).map (fn (v:Session) = (v.mode_line, v.command_line))
     match_val = do
       scrutinee = vim_line
@@ -8614,9 +8619,11 @@ impl Workbench
     surf.cursor_blink = self.shell.cursor_blink
     surf.images = if ((self.dialog.is_none and (not self.menubar.is_open)) and self.shell.palette.is_none) == true then self.image_places else []
     mut in_editor = ((self.dialog.is_none and self.overwrite_q.is_none) and (self.shell.focus == Focus.Editors)) and self.shell.palette.is_none
+    ## Nested canvases write the shared cursor slot through copies of Surface.
+    surf.cursor = surf.get_cursor
     if let Some((mut p, mut s)) = surf.cursor
       if (not in_editor) and (s != shape)
-        surf.cursor = Some (p, shape)
+        surf.set_cursor_val (Some (p, shape))
 
 
 ## A window's view along a bar: (first shown, how many shown, of how

@@ -409,13 +409,18 @@ impl MenuBar
   pub def handle_mouse inout self ev:MouseEvent screen:Rect -> MenuResult
     mut titles = self.title_rects
     mut on_title = titles.position (fn (r) = r.contains ev.pos)
-    mut on_item = self.open.and_then fn (i)
-      (0..self.menus[i].items.length).find (fn (j) = (self.item_rect i j screen).contains ev.pos)
-    mut sub_n = self.open.map_or 0 fn (i)
-      (self.menus[i].items.get self.item_sel).map_or 0 (fn (it) = it.submenu.length)
-    mut on_sub = (0..sub_n).find fn (j)
-      (self.sub_item_rect j screen).is_some_and (fn (r) = r.contains ev.pos)
-    mut in_sub = (self.sub_rect screen).is_some_and (fn (r) = r.contains ev.pos)
+    ## Each item occupies one interior row. Compute each box just once.
+    mut on_item: Option[i64] = None
+    if let Some(i) = self.open
+      d = self.dropdown_rect i screen
+      if ev.pos.x > d.x and ev.pos.x < d.right - 1 and ev.pos.y > d.y and ev.pos.y < d.bottom - 1
+        on_item = Some (trunc_i64 (ev.pos.y - d.y - 1))
+    sub = self.sub_rect screen
+    mut on_sub: Option[i64] = None
+    if let Some(r) = sub
+      if ev.pos.x > r.x and ev.pos.x < r.right - 1 and ev.pos.y > r.y and ev.pos.y < r.bottom - 1
+        on_sub = Some (trunc_i64 (ev.pos.y - r.y - 1))
+    mut in_sub = sub.is_some_and (fn (r) = r.contains ev.pos)
     if (in_sub and true)
       if let Some(mut j) = on_sub
         mut enabled = self.open.is_some_and (fn (i) = self.menus[i].items[self.item_sel].submenu[j].enabled)
