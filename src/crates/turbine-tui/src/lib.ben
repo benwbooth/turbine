@@ -200,7 +200,14 @@ impl Terminal
             self.sent.insert key codes
           buf += "\x1b[${r.y + 1};${r.x + 1}H${self.sent[key] ?? ""}"
     _ = libc.write_str self.out_fd buf
-    self.prev = Some s
+    ## Surface holds a slot number. Copying the handle would compare the next
+    ## frame against itself after the workbench repaints that slot.
+    mut snapshot = match self.prev
+      Some(p) -> p
+      None -> Surface.new_uninit s.w s.h
+    snapshot.copy_from s
+    snapshot.images = s.images
+    self.prev = Some snapshot
     Ok ()
 
   ## Put text on the system clipboard through the terminal (OSC 52), so a
@@ -391,7 +398,7 @@ pub def run[T] inout app:T -> Result[(), String]
     mut wait = (next_tick.map (fn (t) = if (t > now) == true then (t - now) else 0)) ?? 250
     for ev in (term.poll wait)?
       if let Event.Resize(w, h) = ev
-        surface = Surface.new w h
+        surface.resize w h
       app.event ev
     next_tick = app.tick os_monotonic_ms
     if app.should_quit
