@@ -72,7 +72,7 @@ pub def web_dir -> Option[Path]
     c.push (Path "/run/current-system/sw/share/turbine/web")
   if let Ok(_swp) = fs.canonicalize "/run/current-system/sw/bin/turbine"
     c.push (((Path _swp).parent.parent).join "share/turbine/web")
-  c.find (fn (d:Path) = (d.join "turbine_web_bg.wasm").is_file)
+  c.find (fn (d:Path) = (d.join "fonts").is_dir)
 
 ## The token a page needs: TURBINE_WEB_TOKEN's (a service's, kept
 ## between runs), else a new random one.
@@ -248,7 +248,7 @@ def handle stream:TcpStream id:u64 tok:String dir:Option[Path] tx:Channel[In] ->
       mut cookie = "turbine_token=$tok; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict$formatted"
       if (by_query and true)
         return redirect stream head.length "/" cookie
-      mut page: Array[u8] = if (dir.is_some) == true then INDEX.bytes else NOT_BUILT.bytes
+      mut page: Array[u8] = browser_index.bytes
       respond stream head.length "200 OK" "text/html; charset=utf-8" page (Some cookie)
     "/index.html" ->
       if not authorized
@@ -259,7 +259,7 @@ def handle stream:TcpStream id:u64 tok:String dir:Option[Path] tx:Channel[In] ->
       mut cookie = "turbine_token=$tok; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict$formatted_2"
       if (by_query and true)
         return redirect stream head.length "/" cookie
-      mut page: Array[u8] = if (dir.is_some) == true then INDEX.bytes else NOT_BUILT.bytes
+      mut page: Array[u8] = browser_index.bytes
       respond stream head.length "200 OK" "text/html; charset=utf-8" page (Some cookie)
     mut f if ((f.starts_with "/fonts/") and (f[7:].ends_with ".ttf")) and (not (f[7:].contains ["/", "\\"])) and not (f[7:].starts_with ".") ->
       let Some(mut d) = dir else
@@ -268,22 +268,10 @@ def handle stream:TcpStream id:u64 tok:String dir:Option[Path] tx:Channel[In] ->
         Ok(mut b) ->
           respond stream head.length "200 OK" "font/ttf" b None
         Err(_) -> respond stream head.length "404 Not Found" "text/plain" [] None
-    "/turbine_web.js" ->
-      let Some(mut d) = dir else
-        return respond stream head.length "404 Not Found" "text/plain" [] None
-      mut ty = if (path.ends_with ".wasm") == true then "application/wasm" else "text/javascript"
-      match fs.read_bytes (d.join path[1:])
-        Ok(mut b) ->
-          respond stream head.length "200 OK" ty b None
-        Err(_) -> respond stream head.length "404 Not Found" "text/plain" [] None
-    "/turbine_web_bg.wasm" ->
-      let Some(mut d) = dir else
-        return respond stream head.length "404 Not Found" "text/plain" [] None
-      mut ty = if (path.ends_with ".wasm") == true then "application/wasm" else "text/javascript"
-      match fs.read_bytes (d.join path[1:])
-        Ok(mut b) ->
-          respond stream head.length "200 OK" ty b None
-        Err(_) -> respond stream head.length "404 Not Found" "text/plain" [] None
+    "/benui.js" ->
+      respond stream head.length "200 OK" "text/javascript" browser_host.bytes None
+    "/turbine.ben.wasm" ->
+      respond stream head.length "200 OK" "application/wasm" browser_wasm None
     _ -> respond stream head.length "404 Not Found" "text/plain" [] None
 
 ## Whether two secrets are equal, taking as long whatever they share.
@@ -320,7 +308,7 @@ def url_decode s:String -> String
 ## The sign-in page: the token asked for (a form, no script).
 def sign_in wrong:bool -> String
   mut note = if (wrong) == true then "<p class=wrong>That isn't the token.</p>" else ""
-  "<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content=\"width=device-width, initial-scale=1\"><title>Turbine</title><style>body{background:#0000aa;color:#fff;font:16px monospace;display:flex;min-height:100vh;margin:0;align-items:center;justify-content:center}form{background:#aaa;color:#000;padding:20px 28px;border:3px double #fff;box-shadow:8px 8px #000}h1{font-size:16px;margin:0 0 12px}input{font:16px monospace;width:22em;padding:4px}button{font:16px monospace;margin-top:12px;padding:2px 14px}.wrong{color:#a00}</style></head><body><form method=get action=/><h1>Turbine</h1>$note<label>Token<br><input name=token type=password autofocus autocomplete=current-password></label><br><button>Sign in</button><p>It's the one <code>turbine serve</code> printed, or TURBINE_WEB_TOKEN.</p></form></body></html>"
+  "<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content=\"width=device-width, initial-scale=1\"><title>Turbine</title><style>body{background:#0000aa;color:#fff;font:16px monospace;display:flex;min-height:100vh;margin:0;align-items:center;justify-content:center}form{background:#aaa;color:#000;padding:20px 28px;border:3px double #fff;box-shadow:8px 8px #000}h1{font-size:16px;margin:0 0 12px}input{font:16px monospace;width:22em;padding:4px}button{font:16px monospace;margin-top:12px;padding:2px 14px}.wrong{color:#a00}</style></head><body><form method=get action=/><h1>Turbine</h1>$note<label>Token<br><input name=token type=password autofocus autocomplete=current-password></label><br><button>Sign in</button><p>It's the one <code>turbine serve</code> printed, or TURBINE_WEB_TOKEN.</p></form>"
 
 def redirect stream_in:TcpStream head_len:i64 to:String cookie:String -> Result[(), String]
   mut stream = stream_in
@@ -804,7 +792,13 @@ def events m:Up -> Array[Event]
         _ -> []
     _ -> panic "non-exhaustive match"
 
-## The page: the module wasm-bindgen made, started. (Its one line of
-## script is wasm-bindgen's loader; the page itself is Rust.)
-const INDEX: String = "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>Turbine</title><style>html,body{margin:0;background:#000}</style></head>\n<body><script type=\"module\">import init from \"/turbine_web.js\"; init();</script></body></html>\n"
-const NOT_BUILT: String = "<!doctype html><title>Turbine</title><p>The web page isn't built: run <code>web/build.sh</code> in Turbine's source (or set <code>TURBINE_WEB_DIR</code>).</p>"
+## Embed the browser controller and host with the matching protocol.
+## A separate web directory is optional and supplies only the desktop fonts.
+def browser_index -> String
+  @embed_str("../../../../browser/dist/index.html")
+
+def browser_host -> String
+  @embed_str("../../../../browser/dist/benui.js")
+
+def browser_wasm -> Array[u8]
+  @embed_bytes("../../../../browser/dist/turbine.ben.wasm")

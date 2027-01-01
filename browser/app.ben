@@ -1,0 +1,237 @@
+## The server sends changed rows from the same workbench the desktop uses.
+def status s:i32 -> ()
+  text (el "status") s
+  hide (el "status") (not yes s)
+
+def send body:i32 -> ()
+  socket_send (load "ws") (stringify body)
+
+def px n:f64 -> i32
+  cat (fixed n 3) (lit "px")
+
+def zoom -> f64
+  n = num (load "zoom")
+  if n < 0.5 or n > 3.0 then 0.85 else n
+
+def cw -> f64
+  zoom * num (load "dots")
+
+def ch -> f64
+  zoom * 16.0
+
+def fit -> ()
+  w = ((width as f64) / cw) as i32
+  h = ((height as f64) / ch) as i32
+  msg = pair "t" (lit "size")
+  set_field msg "w" (if w < 20 then intref 20 else intref w)
+  set_field msg "h" (if h < 8 then intref 8 else intref h)
+  screen = el "screen"
+  toggle screen "vga8" (num (load "dots") == 8.0)
+  toggle screen "vga9" (num (load "dots") == 9.0)
+  set_field (g screen "style") "fontSize" (px ch)
+  send msg
+
+def connect -> ()
+  ws = socket_open (lit "/ws")
+  save "ws" ws
+  bind ws "open" "open" ws
+  bind ws "close" "closed" ws
+  bind ws "message" "message" ws
+
+def paint row:i32 run:i32 -> ()
+  flags = (num (g run "f")) as i32
+  reverse = (flags & 8) != 0
+  wide = (flags & 16) != 0
+  fg = color_hex ((num (g run "fg")) as i32)
+  bg = color_hex ((num (g run "bg")) as i32)
+  cells = g run "s"
+  span = create row "span" ""
+  style = g span "style"
+  set_field style "left" (px ((num (g run "x")) * cw))
+  set_field style "width" (px (((size_of cells) as f64) * cw * (if wide then 2.0 else 1.0)))
+  set_field style "color" (if reverse then bg else fg)
+  set_field style "backgroundColor" (if reverse then fg else bg)
+  toggle span "bold" ((flags & 1) != 0)
+  toggle span "italic" ((flags & 2) != 0)
+  toggle span "under" ((flags & 4) != 0)
+  if wide
+    toggle span "wide" true
+    mut i:i32 = 0
+    while i < size_of cells
+      _ = label span "i" "cell" (at cells i)
+      i += 1
+  else
+    text span (join cells "")
+
+def frame data:i32 -> ()
+  status 0
+  root = el "rows"
+  dots = if num (g data "dots") == 8.0 then intref 8 else intref 9
+  if not same dots (load "dots")
+    save "dots" dots
+    fit
+  rows = g root "children"
+  h = (num (g data "h")) as i32
+  if yes (g data "full") or size_of rows != h
+    clear root
+    while size_of rows < h
+      r = create root "div" "row"
+      set_field (g r "style") "height" (px ch)
+  dirty = g data "rows"
+  mut i:i32 = 0
+  while i < size_of dirty
+    src = at dirty i
+    row = at rows ((num (g src "y")) as i32)
+    runs = g src "runs"
+    if yes row
+      clear row
+      mut j:i32 = 0
+      while j < size_of runs
+        paint row (at runs j)
+        j += 1
+    i += 1
+  cursor = g data "cursor"
+  node = el "cursor"
+  hide node (not yes cursor)
+  if yes cursor
+    style = g node "style"
+    shape = num (at cursor 2)
+    set_field style "left" (px ((num (at cursor 0)) * cw))
+    set_field style "top" (px (((num (at cursor 1)) * ch) + (if shape == 0.0 then ch - 2.0 else 0.0)))
+    set_field style "height" (px (if shape == 0.0 then 2.0 else ch))
+    set_field style "width" (px (if shape == 2.0 then 2.0 else cw))
+    toggle node "blink" (yes (at cursor 3))
+
+def mods e:i32 -> i32
+  mut m:i32 = 0
+  if yes (g e "shiftKey")
+    m += 1
+  if yes (g e "ctrlKey")
+    m += 2
+  if yes (g e "altKey")
+    m += 4
+  if yes (g e "metaKey")
+    m += 8
+  intref m
+
+def key e:i32 up:bool -> bool
+  if yes (g e "isComposing") or num (g e "keyCode") == 229.0
+    return false
+  k = g e "key"
+  ctrl = yes (g e "ctrlKey")
+  if ((ctrl or yes (g e "metaKey")) and eq (lower k) "v") or (yes (g e "shiftKey") and eq k "Insert")
+    return false
+  if ctrl and (eq k "=" or eq k "+" or eq k "-" or eq k "_" or eq k "0")
+    if not up
+      z = if eq k "0" then 0.85 else if eq k "-" or eq k "_" then zoom / 1.1 else zoom * 1.1
+      save "zoom" (realref (if z < 0.5 then 0.5 else if z > 3.0 then 3.0 else z))
+      local_set (lit "turbine.zoom2") (load "zoom")
+      fit
+    return true
+  body = pair "t" (lit "key")
+  set_field body "k" k
+  set_field body "c" (g e "code")
+  set_field body "up" (flag up)
+  set_field body "r" (g e "repeat")
+  set_field body "m" (mods e)
+  send body
+  true
+
+def mouse tag:i32 e:i32 -> ()
+  x = intref (((num (g e "clientX")) / cw) as i32)
+  y = intref (((num (g e "clientY")) / ch) as i32)
+  mut k = tag
+  mut b = g e "button"
+  if eq tag "down"
+    focus (el "input")
+  if eq tag "move"
+    if same x (load "x") and same y (load "y")
+      return ()
+    if yes (g e "buttons")
+      k = lit "drag"
+      b = if num (g e "buttons") == 2.0 then intref 2 else if num (g e "buttons") == 4.0 then intref 1 else intref 0
+  save "x" x
+  save "y" y
+  msg = pair "t" (lit "mouse")
+  set_field msg "k" k
+  set_field msg "x" x
+  set_field msg "y" y
+  set_field msg "b" b
+  set_field msg "m" (mods e)
+  if eq tag "wheel"
+    scale = if num (g e "deltaMode") == 0.0 then 0.075 else if num (g e "deltaMode") == 1.0 then 3.0 else 30.0
+    dx = ((num (g e "deltaX")) * scale) + num (load "dx")
+    dy = ((num (g e "deltaY")) * scale) + num (load "dy")
+    save "dx" (realref (dx - ((dx as i32) as f64)))
+    save "dy" (realref (dy - ((dy as i32) as f64)))
+    set_field msg "dx" (intref (dx as i32))
+    set_field msg "dy" (intref (dy as i32))
+  send msg
+
+pub def dispatch tag:i32 ctx:i32 node:i32 e:i32 -> bool
+  if yes ctx and not same ctx (load "ws")
+    return false
+  if eq tag "open" or eq tag "resize"
+    fit
+  elif eq tag "closed"
+    if not yes (load "quit")
+      status (lit "Reconnecting…")
+      later "retry" 1600 "connect" 0
+  elif eq tag "connect"
+    connect
+  elif eq tag "message"
+    data = parse_json (g e "data")
+    t = g data "t"
+    if eq t "frame"
+      frame data
+    elif eq t "title"
+      set_field document_ref "title" (g data "s")
+    elif eq t "clip"
+      clipboard_write (g data "s")
+    elif eq t "restart"
+      status (lit "Restarting…")
+    elif eq t "bye"
+      save "quit" (flag true)
+      status (lit "Turbine has closed.")
+  elif eq tag "keydown" or eq tag "keyup"
+    return key e (eq tag "keyup")
+  elif eq tag "input" or eq tag "compositionend"
+    if not yes (g e "isComposing") and yes (g e "data") and yes (value node)
+      body = pair "t" (lit "text")
+      set_field body "s" (g e "data")
+      send body
+      set_field node "value" (lit "")
+  elif eq tag "paste"
+    body = pair "t" (lit "paste")
+    set_field body "s" (clipboard_read_event e)
+    send body
+    return true
+  elif eq tag "menu"
+    return true
+  else
+    mouse tag e
+    return true
+  false
+
+pub def receive tag:i32 code:i32 value:i32 ctx:i32 -> ()
+  if num code >= 400.0
+    status value
+
+pub def start -> ()
+  save "zoom" (local_get (lit "turbine.zoom2"))
+  save "dots" (intref 9)
+  input = el "input"
+  bind input "keydown" "keydown" 0
+  bind input "keyup" "keyup" 0
+  bind input "input" "input" 0
+  bind input "compositionend" "compositionend" 0
+  bind input "paste" "paste" 0
+  bind 0 "resize" "resize" 0
+  screen = el "screen"
+  bind screen "pointerdown" "down" 0
+  bind screen "pointerup" "up" 0
+  bind screen "pointermove" "move" 0
+  bind screen "wheel" "wheel" 0
+  bind screen "contextmenu" "menu" 0
+  focus input
+  connect
