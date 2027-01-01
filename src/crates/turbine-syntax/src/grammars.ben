@@ -9,9 +9,9 @@ import tree_sitter
 import ureq
 import ffi
 import archive
-from tree_sitter import Language
+pub from tree_sitter import Language
 
-def read name:String file:String own:fn (String) -> Option[String] depth:i64 inout out:String -> ()
+pub def read name:String file:String own:fn (String) -> Option[String] depth:i64 inout out:String -> ()
   if depth > 6
     return ()
   call_res = ((own name)).or_else fn ()
@@ -61,7 +61,7 @@ pub def runtime_dirs -> Array[Path]
     dirs
   DIRS ?? block_val
 
-def grammar_file name:String -> Option[Path]
+pub def grammar_file name:String -> Option[Path]
   mut ext = do
     if (false and true)
       "dll"
@@ -73,7 +73,7 @@ def grammar_file name:String -> Option[Path]
     (runtime_dirs.map (fn (d:Path) = (d.join "grammars").join "$name.so")).find (fn (p:Path) = p.is_file)
 
 ## Where languages unpacked on demand go.
-def own_dir -> Path
+pub def own_dir -> Path
   call_res = ((env.get "XDG_DATA_HOME").map (fn (_p) = Path _p)).or_else fn ()
     (env.get "HOME").map (fn (h) = (Path h).join ".local/share")
   (if (call_res.is_some) == true then call_res.unwrap else env.temp_dir).join "turbine/helix-runtime"
@@ -99,7 +99,7 @@ pub def available -> Array[String]
 ## The folder of a grammar's queries in Helix's runtime: its language's
 ## name, which for these isn't the grammar's (QML's grammar is qmljs, its
 ## queries are qml's: looked for as qmljs, QML was never highlighted).
-def query_name grammar:String -> String
+pub def query_name grammar:String -> String
   match grammar
     "qmljs" ->
       "qml"
@@ -130,7 +130,7 @@ def query_name grammar:String -> String
 ## Its highlights query and every one it inherits are here. (A grammar
 ## alone highlights nothing: one unpacked while another language's was
 ## clobbered its queries, and the language stayed plain for good.)
-def queries_here name:String depth:i64 -> bool
+pub def queries_here name:String depth:i64 -> bool
   if depth > 6
     return true
   let Some(mut text) = runtime_dirs.find_map (fn (d:Path) = (fs.read_text (((d.join "queries").join name).join "highlights.scm")).ok) else
@@ -142,7 +142,7 @@ def queries_here name:String depth:i64 -> bool
   call_res.all fn (ps)
     (ps.split ",").all (fn (p) = queries_here p.trim (depth + 1))
 
-def installed -> Array[String]
+pub def installed -> Array[String]
   mut out: Array[String] = []
   for d in runtime_dirs
     if let Ok(mut rd) = fs.read_dir (d.join "grammars")
@@ -158,13 +158,13 @@ def installed -> Array[String]
 pub def count -> i64
   known.length
 
-def cache_dir -> Path
+pub def cache_dir -> Path
   call_res = ((env.get "XDG_CACHE_HOME").map (fn (_p) = Path _p)).or_else fn ()
     (env.get "HOME").map (fn (h) = (Path h).join ".cache")
   (if (call_res.is_some) == true then call_res.unwrap else env.temp_dir).join "turbine"
 
 ## Helix's release archive for this computer, fetched once and kept.
-def archive -> Result[Path, String]
+pub def archive -> Result[Path, String]
   branch_val = do
     if (false and true)
       ("windows", "zip")
@@ -197,7 +197,7 @@ def archive -> Result[Path, String]
   Ok dest
 
 ## Every member of Helix's .tar.xz, read in process via libarchive.so.13.
-def archive_list arc_path:Path -> Result[Array[String], String]
+pub def archive_list arc_path:Path -> Result[Array[String], String]
   mut v: Array[String] = []
   mut err = ""
   unsafe
@@ -251,11 +251,11 @@ def archive_list arc_path:Path -> Result[Array[String], String]
   Ok v
 
 ## Unpacks `members` of the archive under `to`, keeping their paths via libarchive.so.13.
-def archive_extract arc_path:Path to:Path _members:Array[String] -> Result[(), String]
+pub def archive_extract arc_path:Path to:Path _members:Array[String] -> Result[(), String]
   (archive.extract_tar arc_path.raw to.raw).map_err (fn (e) = e.message)
 
 ## The archive's file list (cached next to it).
-def archive_index archive:Path -> Result[Array[String], String]
+pub def archive_index archive:Path -> Result[Array[String], String]
   mut idx = archive.with_extension "index"
   if let Ok(mut t) = fs.read_text idx
     return Ok ((str_lines t))
@@ -265,7 +265,7 @@ def archive_index archive:Path -> Result[Array[String], String]
   Ok list
 
 ## Unpack these archive members into Turbine's runtime folder.
-def unpack archive:Path members:Array[String] -> Result[(), String]
+pub def unpack archive:Path members:Array[String] -> Result[(), String]
   if members.is_empty
     return Ok ()
   mut N: sync.AtomicUsize = sync.AtomicUsize.new 0
@@ -294,10 +294,10 @@ def unpack archive:Path members:Array[String] -> Result[(), String]
   fs.remove_dir_all tmp
   Ok ()
 
-static mut ENSURE_LOCK: Mutex[()] = Mutex.new ()
-static mut CHECKED_MEMO: Mutex[Dict[String, bool]] = Mutex.new (Dict {})
-static mut CHECKED_TRYING: Mutex[Set[String]] = Mutex.new (Set {})
-static mut LOADED_GRAMMARS: Mutex[Dict[String, Option[Language]]] = Mutex.new (Dict {})
+pub static mut ENSURE_LOCK: Mutex[()] = Mutex.new ()
+pub static mut CHECKED_MEMO: Mutex[Dict[String, bool]] = Mutex.new (Dict {})
+pub static mut CHECKED_TRYING: Mutex[Set[String]] = Mutex.new (Set {})
+pub static mut LOADED_GRAMMARS: Mutex[Dict[String, Option[Language]]] = Mutex.new (Dict {})
 
 ## Make a language usable: unpack its grammar and queries (and the queries
 ## they inherit) from Helix's archive, fetching that first if need be.
@@ -309,7 +309,7 @@ pub def ensure name:String -> Result[bool, String]
       checked name true
     r
 
-def ensure_files name:String -> Result[bool, String]
+pub def ensure_files name:String -> Result[bool, String]
   if (grammar_file name).is_some and (queries_here (query_name name) 0)
     return Ok false
   if not (is_known name)
@@ -379,8 +379,8 @@ pub def check_from_args -> ()
 
 ## Text with the things scanners trip on: strings of every kind, comments,
 ## numbers, heredocs, tags, interpolation.
-const SAMPLE: String = "a = \"x\" 'y' `z` # c\n// c\n/* c */ -- c ; c\nfn f(x) { return [1, 2.5e3, 0x1F, -7] }\nb = <<EOT\nhi \${x}\nEOT\n<a b=\"c\">d</a>\n\$x \${y} @z %w \\n\n\t  end\n"
-def try_grammar name:String -> bool
+pub const SAMPLE: String = "a = \"x\" 'y' `z` # c\n// c\n/* c */ -- c ; c\nfn f(x) { return [1, 2.5e3, 0x1F, -7] }\nb = <<EOT\nhi \${x}\nEOT\n<a b=\"c\">d</a>\n\$x \${y} @z %w \\n\n\t  end\n"
+pub def try_grammar name:String -> bool
   let Some(mut lang) = load_unchecked name else
     return false
   mut p = tree_sitter.Parser.new
@@ -399,7 +399,7 @@ def try_grammar name:String -> bool
 ## Whether the grammar came through its trial (tried once per grammar
 ## file, in a child, 10 s at most; kept in checked.tsv). Not tried yet:
 ## `wait` tries it now; otherwise it's tried in the background (false meanwhile).
-def checked name:String wait:bool -> bool
+pub def checked name:String wait:bool -> bool
   mut memo_cached = CHECKED_MEMO.get
   if let Some(inner_val) = memo_cached.get name
     return inner_val
@@ -443,19 +443,19 @@ def checked name:String wait:bool -> bool
   ok
 
 ## What checked.tsv says of the grammar as it is now, if anything.
-def kept_verdict name:String -> Option[bool]
+pub def kept_verdict name:String -> Option[bool]
   mut file = (grammar_file name)?
   mut key = verdict_key name file
   mut kept = (fs.read_text (own_dir.join "checked.tsv")).ok?
   ((str_lines kept).rev.find (fn (l) = l.starts_with key)).map (fn (l) = l.ends_with "\tok")
 
-def verdict_key name:String file:Path -> String
+pub def verdict_key name:String file:Path -> String
   mut stamp = ((((fs.metadata file).ok.and_then (fn (m) = m.modified.ok)).and_then (fn (t) = (Ok (t - 0)).ok)).map (fn (d) = d / 1000)) ?? 0
   "v2\t$name\t${file.display}\t$stamp\t"
 
 ## The grammar tried in a child process: this program again with
 ## CHECK_ARG (in tests, the test that does the same).
-def trial name:String -> bool
+pub def trial name:String -> bool
   let Ok(mut exe) = env.current_exe else
     return false
   mut cmd = process.Command.new exe
@@ -474,7 +474,7 @@ def trial name:String -> bool
   ()
 
 ## The child side of a grammar's trial in tests (TURBINE_TRY_GRAMMAR).
-def load_unchecked name:String -> Option[Language]
+pub def load_unchecked name:String -> Option[Language]
   mut cache: Dict[String, Option[Language]] = LOADED_GRAMMARS.get
   if let Some(inner_val) = cache.get name
     return inner_val

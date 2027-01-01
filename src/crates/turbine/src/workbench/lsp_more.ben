@@ -7,50 +7,50 @@ import turbine_ui.frame
 import turbine_ui.theme
 import turbine_ui.wordwrap
 import dock
-from turbine_services.lsp import CodeAction
-from turbine_services.lsp import Signature
-from turbine_services.lsp import WorkspaceEdit
-from turbine_services.lsp import WorkspaceSymbol
-from turbine_ui.popup import ListPopup
-from turbine_ui.popup import PopupResult
-from palette import Pick
-from dock import Tab
-from turbine_ui.event import Event, Key, KeyEvent, ModKey, Mods, MouseEvent
+pub from turbine_services.lsp import CodeAction
+pub from turbine_services.lsp import Signature
+pub from turbine_services.lsp import WorkspaceEdit
+pub from turbine_services.lsp import WorkspaceSymbol
+pub from turbine_ui.popup import ListPopup
+pub from turbine_ui.popup import PopupResult
+pub from palette import Pick
+pub from dock import Tab
+pub from turbine_ui.event import Event, Key, KeyEvent, ModKey, Mods, MouseEvent
 import turbine_ui as ui
-from turbine_text.compat import _ben_encode_utf16, _ben_trim_end_chars, _ben_trim_end_matches, _ben_trim_start_matches, _ben_utf8_chars
+pub from turbine_text.compat import _ben_encode_utf16, _ben_trim_end_chars, _ben_trim_end_matches, _ben_trim_start_matches, _ben_utf8_chars
 
 pub struct ActionMenu
-  popup: ListPopup
-  actions: Array[CodeAction]
-  key: LspKey
-  at: Point
+  pub popup: ListPopup
+  pub actions: Array[CodeAction]
+  pub key: LspKey
+  pub at: Point
 
 @derive(Default)
 pub struct LspExtra
   ## The server's diagnostics per file, as sent (code actions' context).
-  diags: Dict[Path, Array[json.Json]]
-  format: Option[(LspKey, i64)]
-  actions_req: Option[(LspKey, i64, Point)]
-  resolve_req: Option[(LspKey, i64)]
-  menu: Option[ActionMenu]
-  sig_req: Option[(LspKey, i64, u32, i64)]
+  pub diags: Dict[Path, Array[json.Json]]
+  pub format: Option[(LspKey, i64)]
+  pub actions_req: Option[(LspKey, i64, Point)]
+  pub resolve_req: Option[(LspKey, i64)]
+  pub menu: Option[ActionMenu]
+  pub sig_req: Option[(LspKey, i64, u32, i64)]
   ## The signature shown: (window, its line).
-  signature: Option[(u32, i64, Signature)]
+  pub signature: Option[(u32, i64, Signature)]
   ## Requests out for a window: (window, version) -> id.
-  inlay_req: Dict[u32, (LspKey, i64, u64)]
-  sem_req: Dict[u32, (LspKey, i64, u64)]
+  pub inlay_req: Dict[u32, (LspKey, i64, u64)]
+  pub sem_req: Dict[u32, (LspKey, i64, u64)]
   ## When each window's text last changed: (version, when).
-  changed: Dict[u32, (u64, i64)]
-  ws_req: Option[(LspKey, i64)]
-  ws_query: String
-  ws_symbols: Array[WorkspaceSymbol]
+  pub changed: Dict[u32, (u64, i64)]
+  pub ws_req: Option[(LspKey, i64)]
+  pub ws_query: String
+  pub ws_symbols: Array[WorkspaceSymbol]
   ## Languages already offered a server install.
-  offered: Set[String]
-  inlays_off: bool
+  pub offered: Set[String]
+  pub inlays_off: bool
   ## When a window's hints came back empty (a server still indexing):
   ## asked again a few seconds on.
-  inlay_empty_at: Dict[u32, i64]
-  semantic_off: bool
+  pub inlay_empty_at: Dict[u32, i64]
+  pub semantic_off: bool
 
 impl LspExtra
   pub def default -> LspExtra
@@ -75,7 +75,7 @@ impl LspExtra
   pub def default_val -> LspExtra = LspExtra.default
 
 ## Semantic token types as Turbine's highlight kinds.
-def semantic_kind ty:String -> Option[String]
+pub def semantic_kind ty:String -> Option[String]
   match_val = match ty
     "namespace" -> "namespace"
     "type" -> "type"
@@ -103,7 +103,7 @@ def semantic_kind ty:String -> Option[String]
   Some match_val
 
 ## LSP positions as a char offset in a document.
-def char_at doc:Document p:Pos -> i64
+pub def char_at doc:Document p:Pos -> i64
   lhs_val = doc.len_lines
   lhs_val_2 = 1
   min_val = trunc_i64 p.line
@@ -113,14 +113,14 @@ def char_at doc:Document p:Pos -> i64
   doc.line_byte_to_char line (lsp.byte_of_utf16 text p.character)
 
 ## A text with edits applied (positions in the original).
-def edited doc:Document edits:Array[(Pos, Pos, String)] -> String
+pub def edited doc:Document edits:Array[(Pos, Pos, String)] -> String
   mut spans: Array[(i64, i64, String)] = edits.map (fn (pair) = (char_at doc pair.0, char_at doc pair.1, pair.2))
   spans.sort_by (fn (a, b) = if a.0 != b.0 then (if b.0 < a.0 then -1 else 1) else (if b.1 < a.1 then -1 else (if b.1 > a.1 then 1 else 0)))
   mut rope = doc.rope
   for (mut a, mut b, mut t) in spans
     mut (a, b) = (if (a < b) == true then a else b, if (a > b) == true then a else b)
     min_val = rope.len_chars
-    rope.remove a..(if (b < min_val) == true then b else min_val)
+    rope.remove_range a (if (b < min_val) == true then b else min_val)
     rope.insert a t
   "$rope"
 
@@ -404,7 +404,7 @@ impl Workbench
 
   ## Do a code action: its edit, then its command; resolve it first when
   ## it came without either.
-  def apply_code_action inout self key:LspKey a:CodeAction may_resolve:bool -> ()
+  pub def apply_code_action inout self key:LspKey a:CodeAction may_resolve:bool -> ()
     if (a.edit.is_none and a.command.is_none) and may_resolve
       if self.lsp.contains_key key
         mut c = (self.lsp.get_mut key).unwrap
@@ -448,7 +448,7 @@ impl Workbench
     true
 
   ## The signature box's place: above the cursor (below near the top).
-  def signature_rect self -> Option[(Rect, Point)]
+  pub def signature_rect self -> Option[(Rect, Point)]
     mut (win, _, sig) = self.lspx.signature?
     mut w = (self.windows.last.filter (fn (w) = w.win.id == win))?
     mut at = w.ed.cursor_screen_pos?
@@ -569,7 +569,7 @@ impl Workbench
 
 ## Wrapped signature label slices (byte_start, byte_end, indent), wrapped
 ## multi-line doc rows, and screen-clamped popup rect.
-def signature_layout sig:Signature at:Point screen:Rect -> (Array[(i64, i64, i64)], Array[String], Rect)
+pub def signature_layout sig:Signature at:Point screen:Rect -> (Array[(i64, i64, i64)], Array[String], Rect)
   mut avail_w: i64 = trunc_i64 (screen.w - 6)
   if avail_w < 4
     avail_w = 4
@@ -661,7 +661,7 @@ def signature_layout sig:Signature at:Point screen:Rect -> (Array[(i64, i64, i64
   (sig_rows, doc_rows, Rect.new x y width h)
 
 ## The document's indent width (its first indented line), else 4.
-def detect_indent doc:Document -> u32
+pub def detect_indent doc:Document -> u32
   min_val = doc.len_lines
   min_val_2 = 200
   call_res = ((0..(if (min_val < min_val_2) == true then min_val else min_val_2)).map (fn (i) = doc.line i)).find_map fn (l)

@@ -3,28 +3,28 @@ import json
 import fs
 import path
 import log
-from chat_threads import ChatMeta
-from chat_threads import ChatThread
-from session import attach_from
-from session import attach_json
-from turbine_text.compat import _ben_trim_start_matches
+pub from chat_threads import ChatMeta
+pub from chat_threads import ChatThread
+pub from session import attach_from
+pub from session import attach_json
+pub from turbine_text.compat import _ben_trim_start_matches
 
 @derive(Default)
 pub struct ChatStore
   ## Read already (nothing is written before: an empty store would go
   ## over the real one).
-  loaded: bool
-  loading: Option[Channel[Loaded]]
+  pub loaded: bool
+  pub loading: Option[Channel[Loaded]]
   ## The index last written.
-  last: String
+  pub last: String
   ## The shown chat's log as last written: (chat, length, version).
-  written: Option[(u64, i64, u64)]
-  checked: Option[i64]
+  pub written: Option[(u64, i64, u64)]
+  pub checked: Option[i64]
   ## Each write's number, and the newest written: a slow write of older
   ## chats never lands after a newer one.
-  generation: u64
-  newest: Mutex[u64]
-  last_fp: Option[u64]
+  pub generation: u64
+  pub newest: Mutex[u64]
+  pub last_fp: Option[u64]
 
 impl ChatStore
   pub def default -> ChatStore
@@ -39,37 +39,37 @@ impl ChatStore
       last_fp: None
   pub def default_val -> ChatStore = ChatStore.default
 
-def _cfnv_i64 h:u64 v:i64 -> u64
+pub def _cfnv_i64 h:u64 v:i64 -> u64
   (h ^ (v as u64)) * 0x100000001b3
 
-def _cfnv_str h_in:u64 s:String -> u64
+pub def _cfnv_str h_in:u64 s:String -> u64
   mut h = _cfnv_i64 h_in s.length
   for hb in s.bytes
     h = (h ^ (hb as u64)) * 0x100000001b3
   h
 
 ## The store as read: the index, and each chat's log.
-struct Loaded
-  index: json.Json
-  logs: Dict[u64, String]
+pub struct Loaded
+  pub index: json.Json
+  pub logs: Dict[u64, String]
   ## Gathered from the projects' sessions (not read from the store): to
   ## be written.
-  gathered: bool
+  pub gathered: bool
 
-def msgs_json h:Array[ChatMessage] -> json.Json
+pub def msgs_json h:Array[ChatMessage] -> json.Json
   json.from_array (h.map (fn (m:ChatMessage) = Dict { "role": m.role, "content": m.content }))
 
-def msgs_from v:json.Json -> Array[ChatMessage]
+pub def msgs_from v:json.Json -> Array[ChatMessage]
   v.as_array.flatten.filter_map (fn (m:json.Json) = Some (ChatMessage { role: m["role"].as_str?, content: m["content"].as_str? }))
 
-def session_from v:json.Json -> Option[(String, String)]
+pub def session_from v:json.Json -> Option[(String, String)]
   Some (v[0].as_str?, v[1].as_str?)
 
-def mtime_ms p:Path -> u64
+pub def mtime_ms p:Path -> u64
   (((fs.metadata p).and_then (fn (m) = m.modified)).ok.and_then (fn (t) = (Ok (t - 0)).ok)).map_or 0 (fn (d) = trunc_u64 d)
 
 ## Read the store (or, the first time, gather the projects' chats).
-def load dir:Path -> Loaded
+pub def load dir:Path -> Loaded
   mut logs: Dict[u64, String] = Dict {}
   if let Ok(mut t) = fs.read_text (dir.join "index.json")
     if let Ok(mut index) = json.try_parse t
@@ -126,10 +126,10 @@ def load dir:Path -> Loaded
   Loaded { index: index, logs: logs, gathered: true }
 
 impl Workbench
-  def chat_store_dir inout self -> Option[Path]
+  pub def chat_store_dir inout self -> Option[Path]
     Some (((Some ((self.look_path?).parent))?).join "chats")
 
-  def chat_fingerprint inout self -> (u64, bool)
+  pub def chat_fingerprint inout self -> (u64, bool)
     mut h: u64 = -3750763034362895579
     mut any_unsaved = false
     h = _cfnv_i64 h self.chats.length
@@ -191,7 +191,7 @@ impl Workbench
     self.chat_store.checked = Some now
     self.chat_store_save false
 
-  def chat_store_apply inout self l:Loaded -> ()
+  pub def chat_store_apply inout self l:Loaded -> ()
     mut v = l.index
     mut current = v["current"].as_u64
     mut shown: Option[ChatThread] = None
@@ -242,7 +242,7 @@ impl Workbench
     self.chat_store.written = branch_val
 
   ## The index as it is now.
-  def chat_index_json inout self -> json.Json
+  pub def chat_index_json inout self -> json.Json
     mut chats: Array[json.Json] = self.chats.map fn (t)
       Dict { "id": t.id, "title": t.title, "history": msgs_json t.history, "cli_session": t.cli_session.map (fn ((a, b)) = [a, b]) }
     if not self.chat_meta.temporary

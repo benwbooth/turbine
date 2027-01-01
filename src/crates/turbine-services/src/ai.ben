@@ -6,13 +6,13 @@ import path
 import ureq
 import net
 import cli_agent
-from cli_agent import CliEvent
-from cli_agent import CliKind
-from cli_agent import CliRun
-from net import IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UnixStream, UnixListener, TcpStream, TcpListener
-from turbine_text.compat import _ben_is_alpha, _ben_trim_end_matches, _ben_trim_start_matches, _ben_utf8_chars
+pub from cli_agent import CliEvent
+pub from cli_agent import CliKind
+pub from cli_agent import CliRun
+pub from net import IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UnixStream, UnixListener, TcpStream, TcpListener
+pub from turbine_text.compat import _ben_is_alpha, _ben_trim_end_matches, _ben_trim_start_matches, _ben_utf8_chars
 
-def script c:String -> u8
+pub def script c:String -> u8
   scrutinee = trunc_u32 c
   mut matched = false
   mut match_result: Option[u8] = None
@@ -67,22 +67,22 @@ def script c:String -> u8
 pub struct Model
   ## The hub's provider id ("ollama", "service:…", "claude", ...), or
   ## standalone's ("ollama-direct", "llamacpp", "env", "openai", ...).
-  provider: String
+  pub provider: String
   ## The name requests use (through the hub: its id, "<provider>/<model>").
-  name: String
+  pub name: String
   ## The name shown ("Inkling 2 Mini", "qwen3.5:4b (Ollama)").
-  label: String
+  pub label: String
   ## It runs in the cloud (what's typed leaves the computer).
-  cloud: bool
+  pub cloud: bool
   ## Reached through the hub's app API.
-  via_hub: bool
+  pub via_hub: bool
   ## API base ending in /v1 (OpenAI-compatible).
-  base: String
-  key: Option[String]
-  loaded: bool
+  pub base: String
+  pub key: Option[String]
+  pub loaded: bool
   ## Can fill in the middle (Ollama's "insert" capability, or a *-base coder).
-  fim: bool
-  chat: bool
+  pub fim: bool
+  pub chat: bool
 
 impl Model
   pub def default -> Model
@@ -104,13 +104,13 @@ impl Model
 ## Listed with or without the hub.
 @derive(Debug, Eq, Default)
 pub struct Server
-  name: String
+  pub name: String
   ## Its address ("http://box:11434"; /v1 is added when missing).
-  url: String
+  pub url: String
   ## Its API key, if it wants one.
-  key: String
+  pub key: String
   ## One model to use; empty: every model it lists.
-  model: String
+  pub model: String
 
 impl Server
   pub def default -> Server
@@ -154,7 +154,7 @@ impl Server
 
 
 ## An address on this computer or the home network (what's typed stays home).
-def local_url base:String -> bool
+pub def local_url base:String -> bool
   mut host = ((((base.split "://").nth 1) ?? base).split ["/", ":"]).next ?? ""
   mut cond = ((((host == "localhost") or (host.ends_with ".local")) or (host.ends_with ".lan")) or (not (host.contains ".")))
   if not cond
@@ -227,10 +227,10 @@ pub enum AiEvent
 
 @derive(Debug)
 pub struct ChatMessage
-  role: String
-  content: String
+  pub role: String
+  pub content: String
 
-def api_base url:String -> String
+pub def api_base url:String -> String
   mut u = _ben_trim_end_matches url "/"
   if (u.ends_with "/v1") or (u.ends_with "/api/v1")
     u
@@ -268,7 +268,7 @@ pub def models_from_state st:json.Json -> Array[Model]
 
 ## Chat models best first: the hub's own (Inkling), then other dedicated
 ## services; anything Ollama has after.
-const PREFERRED: Array[String] = ["inkling", "qwen3.8"]
+pub const PREFERRED: Array[String] = ["inkling", "qwen3.8"]
 ## Pick the chat model: a preferred one (Inkling first), then a dedicated
 ## service, then one already loaded, then the smallest-looking one.
 pub def pick_chat models:Array[Model] -> Option[Model]
@@ -324,29 +324,29 @@ pub def strip_thinking chunk:String inout in_think:bool -> String
 
 ## The hub's app API: (base ending in /v1, token).
 @derive(Debug)
-struct HubApi
-  base: String
-  token: String
+pub struct HubApi
+  pub base: String
+  pub token: String
 
 pub struct Ai
-  hub: Option[HubApi]
+  pub hub: Option[HubApi]
   ## How hard reasoning models think: "off", "low", "medium", "high";
   ## None leaves it to the model (Ollama's: off, as thinking aloud is slow).
-  thinking: Option[String]
-  tx: Channel[AiEvent]
-  rx: Channel[AiEvent]
-  next_id: u64
-  models: Array[Model]
+  pub thinking: Option[String]
+  pub tx: Channel[AiEvent]
+  pub rx: Channel[AiEvent]
+  pub next_id: u64
+  pub models: Array[Model]
   ## Where models came from, for the status line.
-  source: String
+  pub source: String
   ## Model servers you added.
-  servers: Array[Server]
+  pub servers: Array[Server]
 
-def agent -> ureq.Agent
+pub def agent -> ureq.Agent
   ((ureq.builder.timeout_connect (5 * 1000)).timeout_read (600 * 1000)).build
 
 ## The hub's app API, when hearth's hub runs (its file says where).
-def hub_api -> Option[HubApi]
+pub def hub_api -> Option[HubApi]
   call_res = ((env.var "HEARTH_AI_API_FILE").ok.map (fn (_p) = Path _p)).or_else fn ()
     mut run = (env.var "XDG_RUNTIME_DIR").ok?
     Some (((Path run).join "hearth").join "ai-api.json")
@@ -355,7 +355,7 @@ def hub_api -> Option[HubApi]
   Some (HubApi { base: api_base (v["url"].as_str?), token: v["token"].as_str? })
 
 ## Standalone: what this computer has, and the clouds whose keys are set.
-def standalone_models servers:Array[Server] -> Array[Model]
+pub def standalone_models servers:Array[Server] -> Array[Model]
   mut out: Array[Model] = servers.flat_map Server.models
   if let Ok(mut url) = env.var "TURBINE_AI_URL"
     mut base = api_base url
@@ -400,7 +400,7 @@ pub def models_from_hub v:json.Json base:String token:String -> Array[Model]
   out
 
 ## A chat answer from a coding-agent CLI (no tools: it only answers).
-def cli_chat id:u64 kind:CliKind model:Model messages:Array[ChatMessage] tx:Channel[AiEvent] -> ()
+pub def cli_chat id:u64 kind:CliKind model:Model messages:Array[ChatMessage] tx:Channel[AiEvent] -> ()
   mut prompt = do
     if messages.length == 1
       messages[0].content
@@ -444,9 +444,9 @@ def cli_chat id:u64 kind:CliKind model:Model messages:Array[ChatMessage] tx:Chan
   spawn task
 
 ## The cloud APIs Turbine can use standalone: (provider, label, base, key's variables).
-const CLOUD: Array[(String, String, String, Array[String])] = [("openai", "OpenAI", "https://api.openai.com/v1", ["OPENAI_API_KEY"]), ("anthropic", "Claude", "https://api.anthropic.com/v1", ["ANTHROPIC_API_KEY"]), ("gemini", "Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", ["GEMINI_API_KEY", "GOOGLE_API_KEY"]), ("glm", "GLM", "https://api.z.ai/api/paas/v4", ["ZAI_API_KEY", "GLM_API_KEY", "ZHIPUAI_API_KEY"])]
+pub const CLOUD: Array[(String, String, String, Array[String])] = [("openai", "OpenAI", "https://api.openai.com/v1", ["OPENAI_API_KEY"]), ("anthropic", "Claude", "https://api.anthropic.com/v1", ["ANTHROPIC_API_KEY"]), ("gemini", "Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", ["GEMINI_API_KEY", "GOOGLE_API_KEY"]), ("glm", "GLM", "https://api.z.ai/api/paas/v4", ["ZAI_API_KEY", "GLM_API_KEY", "ZHIPUAI_API_KEY"])]
 ## An OpenAI-compatible server's models (GET /models), as chat models.
-def list_models provider:String label:String base:String key:Option[String] cloud:bool -> Array[Model]
+pub def list_models provider:String label:String base:String key:Option[String] cloud:bool -> Array[Model]
   mut req = agent.get "$base/models"
   if let Some(mut k) = key
     req = req.set "Authorization" "Bearer $k"

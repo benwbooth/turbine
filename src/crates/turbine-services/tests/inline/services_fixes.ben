@@ -1,0 +1,503 @@
+## Regression & integration tests for turbine-services (rpc, lsp, dap, fake).
+import string
+import json
+import fs
+import env
+import path
+import sync
+import process
+import libc
+import turbine_services.rpc
+import turbine_services.lsp
+import turbine_services.dap
+import turbine_services.fake
+pub from turbine_services.rpc import RpcProcess, Incoming, read_message, write_message, on_path
+pub from turbine_services.lsp import LspClient, LspEvent, Pos, TextChange, CompletionItem, CodeLens, CodeAction, Signature, WorkspaceSymbol, path_to_uri, uri_to_path, project_root, server_for, utf16_col, byte_of_utf16
+pub from turbine_services.dap import DapClient, DapEvent, Launch, prepare, adapter_for, lang_for_type, launch_configs
+
+pub def wait_lsp inout c:LspClient label:String pred:fn (LspEvent) -> bool -> Array[LspEvent]
+  mut start = os_monotonic_ms
+  mut all: Array[LspEvent] = []
+  while true
+    mut evs = c.poll
+    mut hit = evs.any pred
+    all.extend evs
+    if hit
+      return all
+    if (os_monotonic_ms - start) >= 3000
+      eprint "wait_lsp TIMEOUT at: $label (events=${all.length})"
+      for ev in all
+        eprint "  ev: $ev"
+      assert false
+    sync.sleep_ms 2
+  all
+
+pub def wait_dap inout c:DapClient label:String pred:fn (DapEvent) -> bool -> Array[DapEvent]
+  mut start = os_monotonic_ms
+  mut all: Array[DapEvent] = []
+  while true
+    mut evs = c.poll
+    mut hit = evs.any pred
+    all.extend evs
+    if hit
+      return all
+    if (os_monotonic_ms - start) >= 3000
+      eprint "wait_dap TIMEOUT at: $label (events=${all.length})"
+      for ev in all
+        eprint "  ev: $ev"
+      assert false
+    sync.sleep_ms 2
+  all
+
+@test
+pub def test_lsp_uri_root_and_ben_candidates -> ()
+  mut p = env.temp_dir.join "a b%é.ben"
+  mut u = path_to_uri p
+  assert ((u.starts_with "file:///") and (u.contains "a%20b%25%C3%A9.ben"))
+  mut back = (uri_to_path u).unwrap
+  assert_eq back.file_name p.file_name
+  ## UTF-16 column conversions with surrogate-pair emoji
+  mut emoji_line = "a😀b"
+  assert_eq (utf16_col emoji_line 5) 3
+  assert_eq (byte_of_utf16 emoji_line 3) 5
+  assert_eq (byte_of_utf16 emoji_line 99) emoji_line.length
+  ## Project root with Build.toml and tile.lock
+  mut dir = env.temp_dir.join "turbine-ben-root-${process.id}"
+  _ = fs.remove_dir_all dir
+  (fs.mkdir_p (dir.join "src/nested")).unwrap
+  (fs.write_text (dir.join "Build.toml") "[package]\nname = \"demo\"\n").unwrap
+  mut f = dir.join "src/nested/app.ben"
+  (fs.write_text f "print 1\n").unwrap
+  assert_eq (project_root f) dir
+  _ = fs.remove_dir_all dir
+  ## BenLang LSP candidate order
+  if on_path "ben"
+    assert_eq (server_for "bensh") (Some ["ben", "lang", "lsp"])
+    assert_eq (server_for "ben") (Some ["ben", "lang", "lsp"])
+    assert_eq (server_for "benlang") (Some ["ben", "lang", "lsp"])
+
+@test
+pub def test_lsp_fake_server_full_features -> ()
+  mut dir = env.temp_dir.join "turbine-lsp-fake-${process.id}"
+  _ = fs.remove_dir_all dir
+  (fs.mkdir_p dir).unwrap
+  mut f = dir.join "demo.rs"
+  mut src = "fn add(a: i32, b: i32) -> i32 {\n    let x = a + b;\n    BAD\n}\nfn main() {\n    add(1, 2);\n}\n"
+  (fs.write_text f src).unwrap
+  mut c = LspClient.with_rpc (fake.fake_server.unwrap) dir "rust"
+  ## Queue did_open before Ready to test queued drain + clear
+  c.did_open f 1 src
+  _ = wait_lsp c "ready" (fn (e:LspEvent) = e == LspEvent.Ready)
+  assert_eq c.queued.length 0
+  ## CodeLens + CodeLensResolve
+  mut cl_id = (c.code_lens f).unwrap
+  mut evs_cl = wait_lsp c "code_lens" fn (e:LspEvent)
+    match e
+      LspEvent.CodeLenses(id, _) -> id == cl_id
+      _ -> false
+  mut lenses: Array[CodeLens] = []
+  for e in evs_cl
+    match e
+      LspEvent.CodeLenses(id, ls) ->
+        if id == cl_id
+          lenses = ls
+      _ -> ()
+  assert (lenses.length >= 2)
+  assert_eq lenses[0].line 0
+  assert_eq lenses[0].title (Some "▶ Run")
+  assert lenses[0].command.is_some
+  assert_eq lenses[1].line 0
+  assert lenses[1].title.is_none
+  mut clr_id = (c.resolve_code_lens lenses[1].raw).unwrap
+  mut evs_clr = wait_lsp c "code_lens_resolve" fn (e:LspEvent)
+    match e
+      LspEvent.CodeLensResolved(id, _) -> id == clr_id
+      _ -> false
+  mut resolved_title: Option[String] = None
+  for e in evs_clr
+    match e
+      LspEvent.CodeLensResolved(id, l) ->
+        if id == clr_id
+          resolved_title = l.title
+      _ -> ()
+  assert_eq resolved_title (Some "2 references")
+  ## WorkspaceSymbol
+  mut ws_id = c.workspace_symbols "add"
+  mut evs_ws = wait_lsp c "workspace_symbols" fn (e:LspEvent)
+    match e
+      LspEvent.WorkspaceSymbols(id, _) -> id == ws_id
+      _ -> false
+  mut syms: Array[WorkspaceSymbol] = []
+  for e in evs_ws
+    match e
+      LspEvent.WorkspaceSymbols(id, ss) ->
+        if id == ws_id
+          syms = ss
+      _ -> ()
+  assert_eq syms.length 1
+  assert_eq syms[0].name "add"
+  assert_eq syms[0].kind 12
+  assert_eq syms[0].start.line 0
+  ## CodeAction + CodeActionResolve
+  mut diag_raw: json.Json = Dict { "range": Dict { "start": Dict { "line": 2, "character": 4 }, "end": Dict { "line": 2, "character": 7 } }, "message": "BAD" }
+  mut ca_id = c.code_actions f (Pos { line: 2, character: 4 }) (Pos { line: 2, character: 7 }) [diag_raw]
+  mut evs_ca = wait_lsp c "code_actions" fn (e:LspEvent)
+    match e
+      LspEvent.CodeActions(id, _) -> id == ca_id
+      _ -> false
+  mut actions: Array[CodeAction] = []
+  for e in evs_ca
+    match e
+      LspEvent.CodeActions(id, acts) ->
+        if id == ca_id
+          actions = acts
+      _ -> ()
+  assert_eq actions.length 3
+  assert_eq actions[0].title "Replace BAD with GOOD"
+  assert_eq actions[0].kind "quickfix"
+  assert actions[0].preferred
+  assert actions[0].edit.is_some
+  assert_eq actions[1].title "Add a header"
+  assert actions[1].edit.is_none
+  assert actions[1].command.is_none
+  assert_eq actions[2].title "Apply from the server"
+  assert actions[2].command.is_some
+  ## Resolve actions[1]
+  mut car_id = c.resolve_code_action actions[1].raw
+  mut evs_car = wait_lsp c "code_action_resolve" fn (e:LspEvent)
+    match e
+      LspEvent.CodeActionResolved(id, _) -> id == car_id
+      _ -> false
+  mut resolved_has_edit = false
+  for e in evs_car
+    match e
+      LspEvent.CodeActionResolved(id, a) ->
+        if id == car_id
+          resolved_has_edit = a.edit.is_some
+      _ -> ()
+  assert resolved_has_edit
+  ## SignatureHelp
+  mut sh_id = c.signature_help f (Pos { line: 5, character: 9 })
+  mut evs_sh = wait_lsp c "signature_help" fn (e:LspEvent)
+    match e
+      LspEvent.Signature(id, _) -> id == sh_id
+      _ -> false
+  mut got_sig: Option[Signature] = None
+  for e in evs_sh
+    match e
+      LspEvent.Signature(id, s) ->
+        if id == sh_id
+          got_sig = s
+      _ -> ()
+  assert got_sig.is_some
+  mut sig = got_sig.unwrap
+  assert_eq sig.label "add(a: i32, b: i32) -> i32"
+  assert_eq sig.active (Some (4, 10))
+  assert_eq sig.doc "Adds two numbers."
+  ## InlayHint
+  mut ih_id = c.inlay_hints f 0 6 10
+  mut evs_ih = wait_lsp c "inlay_hints" fn (e:LspEvent)
+    match e
+      LspEvent.InlayHints(id, _) -> id == ih_id
+      _ -> false
+  mut got_hint = ""
+  for e in evs_ih
+    match e
+      LspEvent.InlayHints(id, hs) ->
+        if id == ih_id and (not hs.is_empty)
+          got_hint = hs[0].1
+      _ -> ()
+  assert_eq got_hint ": i32"
+  ## Sync with full() closure fallback
+  mut updated_src = "#echo\nhello\n"
+  c.sync f 2 99 (fn (_v:i64) = None) (fn () = updated_src)
+  mut evs_diag = wait_lsp c "sync_diag" fn (e:LspEvent)
+    match e
+      LspEvent.Diagnostics(_, items) -> items.any (fn (d) = d.message.contains "FULL:#echo")
+      _ -> false
+  assert (not evs_diag.is_empty)
+  c.shutdown
+  _ = fs.remove_dir_all dir
+
+@test
+pub def test_lsp_completion_documentation -> ()
+  p1 = libc.pipe
+  p2 = libc.pipe
+  (sync.ThreadBuilder.new.name "comp-doc-srv").spawn fn ()
+    while true
+      r = read_message p2[0]
+      if r.is_err or r.unwrap.is_none
+        break
+      m = r.unwrap.unwrap
+      method = m["method"].as_str ?? ""
+      id = m["id"]
+      if method == "initialize"
+        _ = write_message p1[1] (Dict { "jsonrpc": "2.0", "id": id, "result": Dict { "capabilities": Dict { "completionProvider": Dict { "resolveProvider": true } } } })
+      elif method == "textDocument/completion"
+        items = [Dict { "label": "alpha", "detail": "fn()", "documentation": "Plain doc text" }, Dict { "label": "beta", "detail": "fn()", "documentation": Dict { "kind": "markdown", "value": "**Markdown** doc" } }]
+        _ = write_message p1[1] (Dict { "jsonrpc": "2.0", "id": id, "result": Dict { "isIncomplete": false, "items": items } })
+      elif method == "exit"
+        break
+    _ = libc.close p1[1]
+    _ = libc.close p2[0]
+  mut proc = (RpcProcess.from_streams "comp-doc" p1[0] p2[1] None).unwrap
+  mut c = LspClient.with_rpc proc env.temp_dir "rust"
+  _ = wait_lsp c "comp_ready" (fn (e:LspEvent) = e == LspEvent.Ready)
+  mut cid = c.completion (env.temp_dir.join "x.rs") (Pos { line: 0, character: 0 })
+  mut evs = wait_lsp c "comp" fn (e:LspEvent)
+    match e
+      LspEvent.Completion(id, _) -> id == cid
+      _ -> false
+  mut items: Array[CompletionItem] = []
+  for e in evs
+    match e
+      LspEvent.Completion(id, xs) ->
+        if id == cid
+          items = xs
+      _ -> ()
+  assert_eq items.length 2
+  assert_eq items[0].documentation (Some "Plain doc text")
+  assert_eq items[1].documentation (Some "**Markdown** doc")
+  c.shutdown
+
+@test
+pub def test_dap_resumed_once_vars_children_and_terminated -> ()
+  mut dir = env.temp_dir.join "turbine-dap-fix-${process.id}"
+  _ = fs.remove_dir_all dir
+  (fs.mkdir_p dir).unwrap
+  mut prog = dir.join "prog.txt"
+  (fs.write_text prog "print(one)\nx = 1\nprint(two)\nprint(three)\n").unwrap
+  mut bps: Dict[Path, Set[u32]] = Dict {}
+  mut s3: Set[u32] = Set.new
+  s3.insert 3
+  bps.insert prog s3
+  mut launch = Launch { program: prog, args: [], cwd: dir, stop_on_entry: false, request: "", name: "", extra: json.null_val, exact: false }
+  mut c = DapClient.with_rpc (fake.fake_debug_adapter.unwrap) launch bps
+  mut evs = wait_dap c "vars" fn (e:DapEvent)
+    match e
+      DapEvent.Variables(_) -> true
+      _ -> false
+  mut got_vars = false
+  for e in evs
+    match e
+      DapEvent.Variables(scopes) ->
+        if (not scopes.is_empty) and scopes[0].0 == "Locals" and (not scopes[0].1.is_empty) and scopes[0].1[0].value == "3"
+          got_vars = true
+      _ -> ()
+  assert got_vars
+  ## Test evaluate + children (ref 8)
+  mut ev_id = c.evaluate "point" "watch"
+  mut evs_pt = wait_dap c "eval_pt" fn (e:DapEvent)
+    match e
+      DapEvent.Evaluated(id, _) -> id == ev_id
+      _ -> false
+  mut ref_id: i64 = 0
+  for e in evs_pt
+    match e
+      DapEvent.Evaluated(id, res) ->
+        if id == ev_id and res.is_ok
+          ref_id = res.unwrap.2
+      _ -> ()
+  assert_eq ref_id 8
+  mut ch_id = c.children 8
+  mut evs_ch = wait_dap c "children" fn (e:DapEvent)
+    match e
+      DapEvent.Children(id, _) -> id == ch_id
+      _ -> false
+  mut ch_len: i64 = 0
+  for e in evs_ch
+    match e
+      DapEvent.Children(id, vs) ->
+        if id == ch_id
+          ch_len = vs.length
+      _ -> ()
+  assert_eq ch_len 2
+  ## step_over must emit Continued ONCE, not on every subsequent poll!
+  c.step_over
+  mut evs_step = wait_dap c "step_over" fn (e:DapEvent)
+    match e
+      DapEvent.Stopped(_, _, _) -> true
+      _ -> false
+  mut cont_count: i64 = 0
+  for e in evs_step
+    if e == DapEvent.Continued
+      cont_count += 1
+  assert_eq cont_count 1
+  ## Polling again must NOT emit another Continued
+  sync.sleep_ms 10
+  mut extra_evs = c.poll
+  for e in extra_evs
+    assert (e != DapEvent.Continued)
+  ## Continue to end -> Terminated
+  c.continue_
+  mut evs_end = wait_dap c "terminated" (fn (e:DapEvent) = e == DapEvent.Terminated)
+  assert (evs_end.any (fn (e:DapEvent) = e == DapEvent.Terminated))
+  _ = fs.remove_dir_all dir
+
+@test
+pub def test_dap_init_args_merge_and_attach_strip -> ()
+  ## 1. Launch mode: merges extra fields into launch args
+  p1 = libc.pipe
+  p2 = libc.pipe
+  mut captured_ch = make_chan[json.Json] 4
+  (sync.ThreadBuilder.new.name "dap-cap-launch").spawn fn ()
+    while true
+      r = read_message p2[0]
+      if r.is_err or r.unwrap.is_none
+        break
+      m = r.unwrap.unwrap
+      cmd = m["command"].as_str ?? ""
+      if cmd == "initialize"
+        _ = write_message p1[1] (Dict { "seq": 1, "type": "response", "request_seq": m["seq"], "success": true, "command": cmd, "body": Dict {} })
+      elif cmd == "launch" or cmd == "attach"
+        _ = captured_ch.send m
+        _ = write_message p1[1] (Dict { "seq": 2, "type": "response", "request_seq": m["seq"], "success": true, "command": cmd, "body": Dict {} })
+        break
+    _ = libc.close p1[1]
+    _ = libc.close p2[0]
+  mut proc1 = (RpcProcess.from_streams "dap-cap1" p1[0] p2[1] None).unwrap
+  mut l1 = Launch { program: Path "/tmp/a.ben", args: ["--flag"], cwd: Path "/tmp", stop_on_entry: true, request: "launch", name: "Test", extra: Dict { "customKey": "customVal", "native": true }, exact: false }
+  mut c1 = DapClient.with_rpc proc1 l1 (Dict {})
+  mut start1 = os_monotonic_ms
+  mut got1: Option[json.Json] = None
+  while got1.is_none and ((os_monotonic_ms - start1) < 3000)
+    _ = c1.poll
+    got1 = captured_ch.try_recv
+    sync.sleep_ms 2
+  assert got1.is_some
+  mut m1 = got1.unwrap
+  assert_eq m1["command"].as_str (Some "launch")
+  assert_eq m1["arguments"]["customKey"].as_str (Some "customVal")
+  assert_eq m1["arguments"]["native"].as_bool (Some true)
+  assert_eq m1["arguments"]["program"].as_str (Some "/tmp/a.ben")
+  ## 2. Attach mode: strips program, args, stopOnEntry and merges extra
+  p3 = libc.pipe
+  p4 = libc.pipe
+  mut captured_ch2 = make_chan[json.Json] 4
+  (sync.ThreadBuilder.new.name "dap-cap-attach").spawn fn ()
+    while true
+      r = read_message p4[0]
+      if r.is_err or r.unwrap.is_none
+        break
+      m = r.unwrap.unwrap
+      cmd = m["command"].as_str ?? ""
+      if cmd == "initialize"
+        _ = write_message p3[1] (Dict { "seq": 1, "type": "response", "request_seq": m["seq"], "success": true, "command": cmd, "body": Dict {} })
+      elif cmd == "attach"
+        _ = captured_ch2.send m
+        _ = write_message p3[1] (Dict { "seq": 2, "type": "response", "request_seq": m["seq"], "success": true, "command": cmd, "body": Dict {} })
+        break
+    _ = libc.close p3[1]
+    _ = libc.close p4[0]
+  mut proc2 = (RpcProcess.from_streams "dap-cap2" p3[0] p4[1] None).unwrap
+  mut l2 = Launch { program: Path "/tmp/a.ben", args: ["--flag"], cwd: Path "/tmp", stop_on_entry: true, request: "attach", name: "Attach", extra: Dict { "port": 9229 }, exact: false }
+  mut c2 = DapClient.with_rpc proc2 l2 (Dict {})
+  mut start2 = os_monotonic_ms
+  mut got2: Option[json.Json] = None
+  while got2.is_none and ((os_monotonic_ms - start2) < 3000)
+    _ = c2.poll
+    got2 = captured_ch2.try_recv
+    sync.sleep_ms 2
+  assert got2.is_some
+  mut m2 = got2.unwrap
+  assert_eq m2["command"].as_str (Some "attach")
+  assert (m2["arguments"].get_opt "program").is_none
+  assert (m2["arguments"].get_opt "args").is_none
+  assert (m2["arguments"].get_opt "stopOnEntry").is_none
+  assert_eq m2["arguments"]["port"].as_i64 (Some 9229)
+
+@test
+pub def test_dap_launch_configs_and_ben_wiring -> ()
+  mut dir = env.temp_dir.join "turbine-launch-json-${process.id}"
+  _ = fs.remove_dir_all dir
+  (fs.mkdir_p (dir.join ".vscode")).unwrap
+  (fs.mkdir_p (dir.join "src")).unwrap
+  mut f = dir.join "src/hello.ben"
+  (fs.write_text f "x = 1\n").unwrap
+  mut ljson = "{\n  // comment\n  \"version\": \"0.2.0\",\n  \"configurations\": [\n    {\n      \"name\": \"Run Ben\",\n      \"type\": \"ben\",\n      \"request\": \"launch\",\n      \"program\": \"\${file}\",\n      \"cwd\": \"\${workspaceFolder}\",\n      \"args\": [\"--rel\", \"\${relativeFile}\", \"\${fileBasename}\"],\n      \"stopOnEntry\": true,\n      \"env\": { \"ROOT\": \"\${workspaceFolder}\" },\n    },\n  ]\n}\n"
+  (fs.write_text (dir.join ".vscode/launch.json") ljson).unwrap
+  mut cfgs = launch_configs dir (Some f)
+  assert_eq cfgs.length 1
+  mut cfg = cfgs[0]
+  assert_eq cfg.name "Run Ben"
+  assert_eq cfg.kind "ben"
+  assert_eq (lang_for_type cfg.kind) "bensh"
+  assert_eq (lang_for_type "benlang") "bensh"
+  assert_eq cfg.launch.program f
+  assert_eq cfg.launch.cwd dir
+  assert cfg.launch.stop_on_entry
+  assert_eq cfg.launch.request "launch"
+  assert_eq cfg.launch.args ["--rel", "src/hello.ben", "hello.ben"]
+  assert_eq cfg.launch.extra["env"]["ROOT"].as_str (Some "${dir.display}")
+  assert (cfg.launch.extra.get_opt "program").is_none
+  assert (cfg.launch.extra.get_opt "name").is_none
+  ## BenLang DAP adapter & prepare
+  mut prep = prepare "bensh" f dir
+  assert prep.build.is_none
+  assert_eq prep.program f
+  assert_eq prep.cwd dir
+  if on_path "ben"
+    assert_eq (adapter_for "bensh") (Some ["ben", "lang", "dap"])
+    assert_eq (adapter_for "ben") (Some ["ben", "lang", "dap"])
+    assert_eq (adapter_for "benlang") (Some ["ben", "lang", "dap"])
+  _ = fs.remove_dir_all dir
+
+@test
+pub def test_live_ben_lsp_and_dap -> ()
+  if not (on_path "ben")
+    return ()
+  mut dir = env.temp_dir.join "turbine-ben-live-${process.id}"
+  _ = fs.remove_dir_all dir
+  (fs.mkdir_p dir).unwrap
+  mut f = dir.join "demo.ben"
+  (fs.write_text f "x = 41\ny = x + 1\nprint y\n").unwrap
+  ## Live ben lang lsp initialize
+  mut lc = (LspClient.start ["ben", "lang", "lsp"] dir "bensh").unwrap
+  lc.did_open f 1 "x = 41\ny = x + 1\nprint y\n"
+  _ = wait_lsp lc "ben_lsp_ready" (fn (e:LspEvent) = e == LspEvent.Ready)
+  assert lc.is_ready
+  lc.shutdown
+  ## Live ben lang dap breakpoint + variables
+  mut bps: Dict[Path, Set[u32]] = Dict {}
+  mut s2: Set[u32] = Set.new
+  s2.insert 3
+  bps.insert f s2
+  mut dl = Launch { program: f, args: [], cwd: dir, stop_on_entry: false, request: "launch", name: "ben", extra: json.null_val, exact: false }
+  mut dc = (DapClient.start ["ben", "lang", "dap"] dl bps).unwrap
+  mut devs = wait_dap dc "ben_dap_vars" fn (e:DapEvent)
+    match e
+      DapEvent.Variables(_) -> true
+      _ -> false
+  mut found_y = false
+  for e in devs
+    match e
+      DapEvent.Variables(scopes) ->
+        for sc in scopes
+          for v in sc.1
+            if v.name == "y" and v.value == "42"
+              found_y = true
+      _ -> ()
+  assert found_y
+  dc.stop
+  _ = fs.remove_dir_all dir
+
+test "lsp_uri_root_and_ben_candidates"
+  test_lsp_uri_root_and_ben_candidates
+
+test "lsp_fake_server_full_features"
+  test_lsp_fake_server_full_features
+
+test "lsp_completion_documentation"
+  test_lsp_completion_documentation
+
+test "dap_resumed_once_vars_children_and_terminated"
+  test_dap_resumed_once_vars_children_and_terminated
+
+test "dap_init_args_merge_and_attach_strip"
+  test_dap_init_args_merge_and_attach_strip
+
+test "dap_launch_configs_and_ben_wiring"
+  test_dap_launch_configs_and_ben_wiring
+
+test "live_ben_lsp_and_dap"
+  test_live_ben_lsp_and_dap

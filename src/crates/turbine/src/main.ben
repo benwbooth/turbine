@@ -15,28 +15,28 @@ import turbine.app_web
 import turbine_tui
 import turbine_ui.editor
 import turbine.workbench
-from turbine_ui import App
-from turbine_ui import Event
-from turbine_ui import Surface
-from workbench import Request
-from workbench import Workbench
+pub from turbine_ui import App
+pub from turbine_ui import Event
+pub from turbine_ui import Surface
+pub from workbench import Request
+pub from workbench import Workbench
 
-const USAGE: String = "turbine [options] [files...]\nturbine serve [--listen ADDR] [options] [files...]\n                              In a browser: serve on ADDR (127.0.0.1:8790), print\n                              its address (with the token it needs)\nturbine mcp [--socket PATH]   MCP server (stdio) driving a running Turbine\nturbine pack-extension CORE.wasm OUT.wasm\n                              Make a WebAssembly extension component (see extensions/)\n\nOptions:\n  --automation [PATH]   Agent commands (JSON lines) on this Unix socket (on by\n                        default at \$XDG_RUNTIME_DIR/turbine-<pid>.sock)\n  --no-automation       No automation socket\n  --keymap NAME         Editor keys: cua (default, DOS style) or vim\n  --speed CPS           Agent typing speed in characters per second (0 = instant)\n  --demo                Start the agent demo right away\n  --headless            Run without a terminal (for tests and screenshots)\n  --size WxH            Screen size for --headless (default 100x30)\n  --listen ADDR         Where `turbine serve` listens (host:port; 0 = any port)\n  --script FILE         Run JSON-line agent commands from FILE (headless or not)\n  --screenshot FILE     Write the final screen as text to FILE (headless)\n  -h, --help            Show this help\n"
-struct Args
-  files: Array[Path]
-  automation: Option[Option[Path]]
-  no_automation: bool
-  speed: Option[f64]
-  keymap: Option[vim.Keymap]
-  demo: bool
-  headless: bool
-  size: (i32, i32)
-  script: Option[Path]
-  screenshot: Option[Path]
+pub const USAGE: String = "turbine [options] [files...]\nturbine serve [--listen ADDR] [options] [files...]\n                              In a browser: serve on ADDR (127.0.0.1:8790), print\n                              its address (with the token it needs)\nturbine mcp [--socket PATH]   MCP server (stdio) driving a running Turbine\nturbine pack-extension CORE.wasm OUT.wasm\n                              Make a WebAssembly extension component (see extensions/)\n\nOptions:\n  --automation [PATH]   Agent commands (JSON lines) on this Unix socket (on by\n                        default at \$XDG_RUNTIME_DIR/turbine-<pid>.sock)\n  --no-automation       No automation socket\n  --keymap NAME         Editor keys: cua (default, DOS style) or vim\n  --speed CPS           Agent typing speed in characters per second (0 = instant)\n  --demo                Start the agent demo right away\n  --headless            Run without a terminal (for tests and screenshots)\n  --size WxH            Screen size for --headless (default 100x30)\n  --listen ADDR         Where `turbine serve` listens (host:port; 0 = any port)\n  --script FILE         Run JSON-line agent commands from FILE (headless or not)\n  --screenshot FILE     Write the final screen as text to FILE (headless)\n  -h, --help            Show this help\n"
+pub struct Args
+  pub files: Array[Path]
+  pub automation: Option[Option[Path]]
+  pub no_automation: bool
+  pub speed: Option[f64]
+  pub keymap: Option[vim.Keymap]
+  pub demo: bool
+  pub headless: bool
+  pub size: (i32, i32)
+  pub script: Option[Path]
+  pub screenshot: Option[Path]
   ## `turbine serve`: in a browser, listening here.
-  serve: Option[String]
+  pub serve: Option[String]
 
-def parse_args -> Result[Args, String]
+pub def parse_args -> Result[Args, String]
   mut a = Args { files: [], automation: None, no_automation: false, speed: None, keymap: None, demo: false, headless: false, size: (100, 30), script: None, screenshot: None, serve: None }
   mut argv: Array[String] = env.args
   mut arg_i: i64 = 1
@@ -141,7 +141,34 @@ def parse_args -> Result[Args, String]
       a.files.push (Path arg)
   Ok a
 
-def main -> ()
+## Under minimal service managers (e.g. systemd's default PATH), tools like
+## `git`, `rg`, `ben`, and user shells aren't on PATH. Append standard user
+## and system bin directories when they exist and aren't already listed.
+pub def ensure_system_path -> ()
+  mut cur = (env.get "PATH") ?? ""
+  mut parts: Array[String] = if cur.is_empty then [] else cur.split ":"
+  mut extras: Array[String] = []
+  if let Some(h) = env.get "HOME"
+    extras.push "$h/.local/bin"
+    extras.push "$h/.nix-profile/bin"
+    if let Some(u) = (env.get "USER").or_else (fn () = (Path h).file_name)
+      extras.push "/etc/profiles/per-user/$u/bin"
+  elif let Some(u) = env.get "USER"
+    extras.push "/etc/profiles/per-user/$u/bin"
+  extras.push "/run/current-system/sw/bin"
+  extras.push "/usr/local/bin"
+  extras.push "/usr/bin"
+  extras.push "/bin"
+  mut changed = false
+  for d in extras
+    if (not (parts.contains d)) and (Path d).is_dir
+      parts.push d
+      changed = true
+  if changed
+    env.set_var "PATH" (parts.join ":")
+
+pub def main -> ()
+  ensure_system_path
   _ = turbine_host.current
   _ = turbine_host.workspace
   turbine.grammars_check_from_args
@@ -218,7 +245,7 @@ def main -> ()
 ## A workbench as the options say: settings, extensions, keys, the
 ## automation socket (its path returned), AI. `first`: the process's first
 ## (a script and the demo run in that one only).
-def make_workbench args:Args first:bool -> (Workbench, Option[Path])
+pub def make_workbench args:Args first:bool -> (Workbench, Option[Path])
   mut wb = Workbench.new args.files
   if not args.headless
     turbine_ui.editor.SCROLL_SPEED.store 2 0

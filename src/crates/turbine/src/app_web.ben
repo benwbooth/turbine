@@ -12,38 +12,38 @@ import ffi
 import net
 import turbine_ui
 import turbine_ui.theme
-from workbench import Workbench
-from net import TcpListener
-from net import TcpStream
-from turbine_ui.event import Button
-from turbine_ui.event import Event
-from turbine_ui.event import Key
-from turbine_ui.event import KeyEvent
-from turbine_ui.event import KeyKind
-from turbine_ui.event import Mods
-from turbine_ui.event import MouseEvent
-from turbine_ui.event import MouseKind
-from turbine_ui import App
-from turbine_ui import Point
-from turbine_ui import Surface
+pub from workbench import Workbench
+pub from net import TcpListener
+pub from net import TcpStream
+pub from turbine_ui.event import Button
+pub from turbine_ui.event import Event
+pub from turbine_ui.event import Key
+pub from turbine_ui.event import KeyEvent
+pub from turbine_ui.event import KeyKind
+pub from turbine_ui.event import Mods
+pub from turbine_ui.event import MouseEvent
+pub from turbine_ui.event import MouseKind
+pub from turbine_ui import App
+pub from turbine_ui import Point
+pub from turbine_ui import Surface
 import tungstenite
-from tungstenite import Message
-from net import IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UnixStream, UnixListener, TcpStream, TcpListener
-from turbine_text.compat import _ben_fmt_hex, _ben_from_str_radix_u8, _ben_utf8_chars, _ben_is_alpha, _ben_is_ctrl
+pub from tungstenite import Message
+pub from net import IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UnixStream, UnixListener, TcpStream, TcpListener
+pub from turbine_text.compat import _ben_fmt_hex, _ben_from_str_radix_u8, _ben_utf8_chars, _ben_is_alpha, _ben_is_ctrl
 
 
 
 ## What a page sends.
 @derive(Debug, FromJson)
 @serde(tag = "t", rename_all = "lowercase")
-enum Up
+pub enum Up
   Size(w: i32, h: i32)
   Key(k: String, c: String, m: u8, @serde(default) r: bool, @serde(default) up: bool)
   Text(s: String)
   Paste(s: String)
   Mouse(k: String, b: i16, x: i32, y: i32, m: u8, @serde(default) dx: i32, @serde(default) dy: i32)
 
-def parse_up j:json.Json -> Option[Up]
+pub def parse_up j:json.Json -> Option[Up]
   match j["t"].as_str ?? ""
     "size" -> Some (Up.Size (trunc_i32 (j["w"].as_i64 ?? 0)) (trunc_i32 (j["h"].as_i64 ?? 0)))
     "key" -> Some (Up.Key (j["k"].as_str ?? "") (j["c"].as_str ?? "") (trunc_u8 (j["m"].as_u64 ?? 0)) (j["r"].as_bool ?? false) (j["up"].as_bool ?? false))
@@ -52,7 +52,7 @@ def parse_up j:json.Json -> Option[Up]
     "mouse" -> Some (Up.Mouse (j["k"].as_str ?? "") (trunc_i16 (j["b"].as_i64 ?? 0)) (trunc_i32 (j["x"].as_i64 ?? 0)) (trunc_i32 (j["y"].as_i64 ?? 0)) (trunc_u8 (j["m"].as_u64 ?? 0)) (trunc_i32 (j["dx"].as_i64 ?? 0)) (trunc_i32 (j["dy"].as_i64 ?? 0)))
     _ -> None
 
-enum In
+pub enum In
   Open(u64, Channel[String])
   Msg(Up)
   Gone(u64)
@@ -76,12 +76,12 @@ pub def web_dir -> Option[Path]
 
 ## The token a page needs: TURBINE_WEB_TOKEN's (a service's, kept
 ## between runs), else a new random one.
-def token -> (String, bool)
+pub def token -> (String, bool)
   if let Some(mut t) = ((env.var "TURBINE_WEB_TOKEN").ok.map (fn (t:String) = t.trim)).filter (fn (t:String) = not t.is_empty)
     return (t, true)
   (random_token, false)
 
-def random_token -> String
+pub def random_token -> String
   mut b: Array[u8] = []
   for _ in 0..16
     b.push 0
@@ -152,7 +152,7 @@ pub def serve addr:String wb_in:Workbench again_in:fn () -> Workbench -> Result[
       pages[k] = (p.0, true)
   ()
 
-def _tcp_peek stream:TcpStream inout buf:Array[u8] -> Result[i64, String]
+pub def _tcp_peek stream:TcpStream inout buf:Array[u8] -> Result[i64, String]
   n_cap = buf.length
   if n_cap <= 0
     return Ok 0
@@ -173,7 +173,7 @@ def _tcp_peek stream:TcpStream inout buf:Array[u8] -> Result[i64, String]
     return Err "recv peek failed"
   Ok got
 
-def _find_crlfcrlf buf:Array[u8] n:i64 -> i64
+pub def _find_crlfcrlf buf:Array[u8] n:i64 -> i64
   mut i: i64 = 0
   mut lim: i64 = n - 3
   while i < lim
@@ -183,7 +183,7 @@ def _find_crlfcrlf buf:Array[u8] n:i64 -> i64
   -1
 
 ## One request: the page and its files, or the WebSocket.
-def handle stream:TcpStream id:u64 tok:String dir:Option[Path] tx:Channel[In] -> Result[(), String]
+pub def handle stream:TcpStream id:u64 tok:String dir:Option[Path] tx:Channel[In] -> Result[(), String]
   mut buf: Array[u8] = [0; 8192]
   mut start = os_monotonic_ms
   mut match_result: Option[String] = None
@@ -268,6 +268,10 @@ def handle stream:TcpStream id:u64 tok:String dir:Option[Path] tx:Channel[In] ->
         Ok(mut b) ->
           respond stream head.length "200 OK" "font/ttf" b None
         Err(_) -> respond stream head.length "404 Not Found" "text/plain" [] None
+    "/icon.svg" ->
+      respond stream head.length "200 OK" "image/svg+xml" FAVICON_SVG.bytes None
+    "/favicon.ico" ->
+      respond stream head.length "200 OK" "image/svg+xml" FAVICON_SVG.bytes None
     "/benui.js" ->
       respond stream head.length "200 OK" "text/javascript" browser_host.bytes None
     "/turbine.ben.wasm" ->
@@ -275,7 +279,7 @@ def handle stream:TcpStream id:u64 tok:String dir:Option[Path] tx:Channel[In] ->
     _ -> respond stream head.length "404 Not Found" "text/plain" [] None
 
 ## Whether two secrets are equal, taking as long whatever they share.
-def same_secret a:String b:String -> bool
+pub def same_secret a:String b:String -> bool
   mut (a, b) = (a.bytes, b.bytes)
   mut cond = (a.length == b.length)
   if cond
@@ -289,7 +293,7 @@ def same_secret a:String b:String -> bool
   cond
 
 ## A query value: %XX and + undone.
-def url_decode s:String -> String
+pub def url_decode s:String -> String
   mut b = s.bytes
   mut out: Array[u8] = []
   mut i = 0
@@ -306,11 +310,11 @@ def url_decode s:String -> String
   libc.bytes_to_string out
 
 ## The sign-in page: the token asked for (a form, no script).
-def sign_in wrong:bool -> String
+pub def sign_in wrong:bool -> String
   mut note = if (wrong) == true then "<p class=wrong>That isn't the token.</p>" else ""
-  "<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content=\"width=device-width, initial-scale=1\"><title>Turbine</title><style>body{background:#0000aa;color:#fff;font:16px monospace;display:flex;min-height:100vh;margin:0;align-items:center;justify-content:center}form{background:#aaa;color:#000;padding:20px 28px;border:3px double #fff;box-shadow:8px 8px #000}h1{font-size:16px;margin:0 0 12px}input{font:16px monospace;width:22em;padding:4px}button{font:16px monospace;margin-top:12px;padding:2px 14px}.wrong{color:#a00}</style></head><body><form method=get action=/><h1>Turbine</h1>$note<label>Token<br><input name=token type=password autofocus autocomplete=current-password></label><br><button>Sign in</button><p>It's the one <code>turbine serve</code> printed, or TURBINE_WEB_TOKEN.</p></form>"
+  "<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content=\"width=device-width, initial-scale=1\"><title>Turbine</title><link rel=\"icon\" type=\"image/svg+xml\" href=\"/icon.svg\"><style>body{background:#0000aa;color:#fff;font:16px monospace;display:flex;min-height:100vh;margin:0;align-items:center;justify-content:center}form{background:#aaa;color:#000;padding:20px 28px;border:3px double #fff;box-shadow:8px 8px #000}h1{font-size:16px;margin:0 0 12px}input{font:16px monospace;width:22em;padding:4px}button{font:16px monospace;margin-top:12px;padding:2px 14px}.wrong{color:#a00}</style></head><body><form method=get action=/><h1>Turbine</h1>$note<label>Token<br><input name=token type=password autofocus autocomplete=current-password></label><br><button>Sign in</button><p>It's the one <code>turbine serve</code> printed, or TURBINE_WEB_TOKEN.</p></form>"
 
-def redirect stream_in:TcpStream head_len:i64 to:String cookie:String -> Result[(), String]
+pub def redirect stream_in:TcpStream head_len:i64 to:String cookie:String -> Result[(), String]
   mut stream = stream_in
   mut skip: Array[u8] = [0; (head_len + 4)]
   _ = stream.read_exact skip
@@ -323,11 +327,11 @@ def redirect stream_in:TcpStream head_len:i64 to:String cookie:String -> Result[
   stream.close
   fl
 
-def respond stream_in:TcpStream head_len:i64 status:String ty:String body:Array[u8] cookie:Option[String] -> Result[(), String]
+pub def respond stream_in:TcpStream head_len:i64 status:String ty:String body:Array[u8] cookie:Option[String] -> Result[(), String]
   mut stream = stream_in
   mut skip: Array[u8] = [0; (head_len + 4)]
   _ = stream.read_exact skip
-  formatted = if (ty.starts_with "font/") == true then "public, max-age=86400" else "no-store"
+  formatted = if ((ty.starts_with "font/") or (ty.starts_with "image/")) == true then "public, max-age=86400" else "no-store"
   mut h = "HTTP/1.1 $status\r\nContent-Type: $ty\r\nContent-Length: ${body.length}\r\nCache-Control: $formatted\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: frame-ancestors 'none'\r\nReferrer-Policy: no-referrer\r\n"
   if let Some(mut c) = cookie
     h += "Set-Cookie: $c\r\n"
@@ -345,7 +349,7 @@ def respond stream_in:TcpStream head_len:i64 status:String ty:String body:Array[
   fl
 
 ## A page's WebSocket: what it sends to the workbench, frames back.
-def socket stream:TcpStream id:u64 tx:Channel[In] -> Result[(), String]
+pub def socket stream:TcpStream id:u64 tx:Channel[In] -> Result[(), String]
   mut ws = ((tungstenite.accept stream).map_err (fn (e) = "${e}"))?
   _ch_otx = make_chan[String] 0
   otx = _ch_otx
@@ -391,7 +395,7 @@ def socket stream:TcpStream id:u64 tx:Channel[In] -> Result[(), String]
 ## The workbench's loop: what pages send, ticks, and the screen to them
 ## when it changed. True when the workbench quit (false: the server's
 ## listener is gone).
-def run inout wb:Workbench rx:Channel[In] inout pages:Dict[u64, (Channel[String], bool)] inout size:(i32, i32) -> Result[bool, String]
+pub def run inout wb:Workbench rx:Channel[In] inout pages:Dict[u64, (Channel[String], bool)] inout size:(i32, i32) -> Result[bool, String]
   wb.event (Event.Resize size.0 size.1)
   mut surf = Surface.new size.0 size.1
   mut prev = Surface.new size.0 size.1
@@ -509,14 +513,14 @@ def run inout wb:Workbench rx:Channel[In] inout pages:Dict[u64, (Channel[String]
     has_shown = true
   ()
 
-def row s:Surface y:i32 -> Array[surface.Cell]
+pub def row s:Surface y:i32 -> Array[surface.Cell]
   s.row_slice y
 
-def rgb c:theme.Color -> u32
+pub def rgb c:theme.Color -> u32
   (((trunc_u32 c.0) << 16) | ((trunc_u32 c.1) << 8)) | (trunc_u32 c.2)
 
 ## Rows of the screen as runs of cells in one style (single-pass JSON serializer).
-def frame s:Surface rows:Array[i32] full:bool dots:u8 -> String
+pub def frame s:Surface rows:Array[i32] full:bool dots:u8 -> String
   mut parts: Array[String] = []
   mut full_s = if full then "true" else "false"
   parts.push "{\"t\":\"frame\",\"w\":${s.w},\"h\":${s.h},\"full\":$full_s,\"rows\":["
@@ -577,12 +581,12 @@ def frame s:Surface rows:Array[i32] full:bool dots:u8 -> String
   parts.push ",\"dots\":$dots}"
   parts.join ""
 
-def mods m:u8 -> Mods
+pub def mods m:u8 -> Mods
   Mods { shift: (m & 1) != 0, ctrl: (m & 2) != 0, alt: (m & 4) != 0, meta: (m & 8) != 0 }
 
 ## The key a browser's code names, unshifted (US layout), for Ctrl and
 ## Alt chords: Ctrl+Shift+` is '`' with Shift, as kitty's keys say.
-def code_char code:String -> Option[String]
+pub def code_char code:String -> Option[String]
   text = code
   prefix_str = "Key"
   if let Some(mut l) = if (text.starts_with prefix_str) == true then Some text[prefix_str.length:] else None
@@ -611,7 +615,7 @@ def code_char code:String -> Option[String]
   Some match_val
 
 ## A browser's key as Turbine's.
-def key_event k:String code:String m:u8 repeat:bool up:bool -> Option[KeyEvent]
+pub def key_event k:String code:String m:u8 repeat:bool up:bool -> Option[KeyEvent]
   mut mo = mods m
   mut key = do
     scrutinee = k
@@ -733,7 +737,7 @@ def key_event k:String code:String m:u8 repeat:bool up:bool -> Option[KeyEvent]
       KeyKind.Press
   Some (KeyEvent { key: key, mods: mo, kind: kind })
 
-def events m:Up -> Array[Event]
+pub def events m:Up -> Array[Event]
   match m
     Up.Size(_, _) -> []
     Up.Key(_, c, _, _, up) if (turbine_ui.ModKey.from_dom_code c).is_some -> [Event.ModKey (turbine_ui.ModKey.from_dom_code c).unwrap (not up)]
@@ -794,11 +798,13 @@ def events m:Up -> Array[Event]
 
 ## Embed the browser controller and host with the matching protocol.
 ## A separate web directory is optional and supplies only the desktop fonts.
-def browser_index -> String
+pub def browser_index -> String
   @embed_str("../../../../browser/dist/index.html")
 
-def browser_host -> String
+pub def browser_host -> String
   @embed_str("../../../../browser/dist/benui.js")
 
-def browser_wasm -> Array[u8]
+pub def browser_wasm -> Array[u8]
   @embed_bytes("../../../../browser/dist/turbine.ben.wasm")
+
+pub const FAVICON_SVG: String = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect x='2' y='4' width='60' height='56' rx='3' fill='#aaaaaa'/><rect x='2' y='4' width='60' height='8' rx='3' fill='#aaaaaa'/><rect x='7' y='6' width='6' height='3' fill='#aa0000'/><rect x='16' y='6' width='6' height='3' fill='#000000'/><rect x='25' y='6' width='6' height='3' fill='#000000'/><rect x='4' y='13' width='56' height='45' fill='#0000aa'/><rect x='6.5' y='15.5' width='51' height='40' fill='none' stroke='#ffffff' stroke-width='1.2'/><rect x='9' y='18' width='46' height='35' fill='none' stroke='#ffffff' stroke-width='1.2'/><rect x='13' y='23' width='10' height='3' fill='#ffffff'/><rect x='25' y='23' width='16' height='3' fill='#ffff55'/><rect x='17' y='29' width='22' height='3' fill='#55ffff'/><rect x='17' y='35' width='12' height='3' fill='#ffff55'/><rect x='31' y='35' width='10' height='3' fill='#55ff55'/><rect x='13' y='41' width='6' height='3' fill='#ffffff'/><rect x='21' y='41' width='3' height='4' fill='#ffff55'/><rect x='13' y='47' width='18' height='3' fill='#aaaaaa'/></svg>"

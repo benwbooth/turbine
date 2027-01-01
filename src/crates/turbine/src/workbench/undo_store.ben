@@ -4,22 +4,22 @@ import json
 import fs
 import path
 import turbine_host
-from turbine_text.document import HistoryEdit
-from turbine_text.compat import _ben_fmt_hex
+pub from turbine_text.document import HistoryEdit
+pub from turbine_text.compat import _ben_fmt_hex
 
 ## Undo steps kept for a file, at most (the newest).
-const KEEP_STEPS: i64 = 500
-type Stacks = (Array[Array[HistoryEdit]], Array[Array[HistoryEdit]])
+pub const KEEP_STEPS: i64 = 500
+pub type Stacks = (Array[Array[HistoryEdit]], Array[Array[HistoryEdit]])
 @derive(Default)
 pub struct UndoStore
   ## Each window's document looked for: (its uid, version then).
-  asked: Dict[u32, (u64, u64)]
+  pub asked: Dict[u32, (u64, u64)]
   ## Documents whose kept history has been read (so it can be written).
-  read: Set[u64]
+  pub read: Set[u64]
   ## The version last written, by document.
-  written: Dict[u64, u64]
-  found: Option[(Channel[(u32, u64, u64, Option[Stacks])], Channel[(u32, u64, u64, Option[Stacks])])]
-  checked: Option[i64]
+  pub written: Dict[u64, u64]
+  pub found: Option[(Channel[(u32, u64, u64, Option[Stacks])], Channel[(u32, u64, u64, Option[Stacks])])]
+  pub checked: Option[i64]
 
 impl UndoStore
   pub def default -> UndoStore
@@ -32,7 +32,7 @@ impl UndoStore
   pub def default_val -> UndoStore = UndoStore.default
 
 ## The history as kept: the text it's for (its hash), undo and redo.
-def to_json path:Path hash:u64 arg:Stacks -> json.Json
+pub def to_json path:Path hash:u64 arg:Stacks -> json.Json
   mut undo = arg.0
   mut redo = arg.1
   lhs_val = undo.length
@@ -47,19 +47,40 @@ def to_json path:Path hash:u64 arg:Stacks -> json.Json
       s.map (fn (pair) = [pair.0, pair.1, pair.2, pair.3])
   Dict { "path": "${path.display}", "hash": "${_ben_fmt_hex (hash as i64) 16 false}", "undo": arg_val, "redo": arg_val_2 }
 
-def from_json v:json.Json hash:u64 -> Option[Stacks]
+pub def _parse_undo_steps x:json.Json -> Option[Array[Array[HistoryEdit]]]
+  let Some(arr) = x.as_array else
+    return None
+  mut out: Array[Array[HistoryEdit]] = []
+  for s in arr
+    let Some(s_arr) = s.as_array else
+      return None
+    mut step: Array[HistoryEdit] = []
+    for e in s_arr
+      let Some(ea) = e.as_array else
+        return None
+      if ea.length < 4
+        return None
+      let Some(p0) = ea[0].as_u64 else
+        return None
+      let Some(p1) = ea[1].as_str else
+        return None
+      let Some(p2) = ea[2].as_str else
+        return None
+      let Some(p3) = ea[3].as_u64 else
+        return None
+      step.push (trunc_i64 p0, p1, p2, trunc_i64 p3)
+    out.push step
+  Some out
+
+pub def from_json v:json.Json hash:u64 -> Option[Stacks]
   if (v["hash"].as_str?) != "${_ben_fmt_hex (hash as i64) 16 false}"
     return None
-  helper = fn (x:json.Json) -> Option[Array[Array[HistoryEdit]]]
-    (x.as_array?).map fn (s:json.Json)
-      (s.as_array?).map (fn (e:json.Json) = Some (trunc_i64 (e[0].as_u64?), e[1].as_str?, e[2].as_str?, trunc_i64 (e[3].as_u64?)))
-  mut steps = helper
-  Some ((steps v["undo"])?, (steps v["redo"])?)
+  Some ((_parse_undo_steps v["undo"])?, (_parse_undo_steps v["redo"])?)
 
 impl Workbench
   ## Where a file's history is kept (None without a place for sessions:
   ## tests keep nothing). By host and path.
-  def undo_file self path:Path -> Option[Path]
+  pub def undo_file self path:Path -> Option[Path]
     mut dir = ((Some ((self.look_path?).parent))?).join "undo"
     mut h: u64 = -3750763034362895579
     for hb in "${turbine_host.current.name}\x00${path.display}".bytes

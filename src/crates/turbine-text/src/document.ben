@@ -6,27 +6,27 @@ import log
 import encoding
 import app_encoding as encoding
 import turbine_host.app_fs
-from app_encoding import LineEnding
-from app_encoding import TextEncoding
-from ropey import Rope
-from compat import _ben_arr_take_str, _ben_utf8_chars
+pub from app_encoding import LineEnding
+pub from app_encoding import TextEncoding
+pub from ropey import Rope
+pub from compat import _ben_arr_take_str, _ben_utf8_chars
 
-def _char_len_utf16 ch:String -> i64
+pub def _char_len_utf16 ch:String -> i64
   if ch.is_empty
     return 0
   if (str_byte_at ch 0) >= 240
     return 2
   1
 
-def _has_odd_newline s:String -> bool
+pub def _has_odd_newline s:String -> bool
   (s.contains "\u{b}") or (s.contains "\u{c}") or (s.contains "\u{85}") or (s.contains "\u{2028}") or (s.contains "\u{2029}")
 
-def _is_utf8_boundary s:String pos:i64 -> bool
+pub def _is_utf8_boundary s:String pos:i64 -> bool
   if pos <= 0 or pos >= s.length
     return true
   ((str_byte_at s pos) & 0xC0) != 0x80
 
-def _pos_byte_off pos:(u32, u32) t:String -> i64
+pub def _pos_byte_off pos:(u32, u32) t:String -> i64
   target_l = trunc_i64 pos.0
   col = trunc_i64 pos.1
   n = t.length
@@ -63,7 +63,7 @@ def _pos_byte_off pos:(u32, u32) t:String -> i64
     i += 1
   n
 
-def apply text:String cs:Array[SyncChange] -> String
+pub def apply text:String cs:Array[SyncChange] -> String
   mut lines: String = text
   for c in cs
     a = _pos_byte_off c.start lines
@@ -76,62 +76,62 @@ def apply text:String cs:Array[SyncChange] -> String
 pub type HistoryEdit = (i64, String, String, i64)
 ## One reversible change, in char offsets.
 @derive(Debug)
-struct Edit
-  at: i64
-  removed: String
-  inserted: String
+pub struct Edit
+  pub at: i64
+  pub removed: String
+  pub inserted: String
   ## Cursor before the edit, restored on undo.
-  cursor_before: i64
+  pub cursor_before: i64
 
 ## An edit as a language server's incremental sync wants it: the range it
 ## replaced, as (line, UTF-16 column) in the text just before it, and its
 ## text; the document's version after it.
 @derive(Debug, Eq)
 pub struct SyncChange
-  version: u64
-  start: (u32, u32)
-  r_end: (u32, u32)
-  text: String
+  pub version: u64
+  pub start: (u32, u32)
+  pub r_end: (u32, u32)
+  pub text: String
 
 ## Edits kept for incremental sync, at most (older ones: the whole text).
-const SYNC_LOG: i64 = 512
-static mut NEXT_UID: sync.AtomicUsize = sync.AtomicUsize.new 1
-def new_uid -> u64
+pub const SYNC_LOG: i64 = 512
+pub static mut NEXT_UID: sync.AtomicUsize = sync.AtomicUsize.new 1
+pub def new_uid -> u64
   NEXT_UID.fetch_add 1 0
 
 @derive(Debug)
 pub struct Document
-  rope: Rope
-  path: Option[Path]
-  encoding: TextEncoding
-  bom: bool
-  line_ending: LineEnding
-  lossy: bool
-  dirty: bool
+  pub rope: Rope
+  pub path: Option[Path]
+  pub encoding: TextEncoding
+  pub bom: bool
+  pub line_ending: LineEnding
+  pub lossy: bool
+  pub dirty: bool
   ## Bumped on every change, so views and modes can tell when to resync.
-  version: u64
-  undo_stack: Array[Array[Edit]]
-  redo_stack: Array[Array[Edit]]
+  pub version: u64
+  pub undo_stack: Array[Array[Edit]]
+  pub redo_stack: Array[Array[Edit]]
   ## Group consecutive typing into one undo step.
-  open_group: bool
+  pub open_group: bool
   ## The text as last opened or saved: (its length in bytes, a hash),
   ## so an edit back to it (or an empty Untitled) isn't "modified".
-  saved: (i64, u64)
+  pub saved: (i64, u64)
   ## This document (a copy is another): a language server's sync knows
   ## the edits it's sent are this one's.
-  uid: u64
+  pub uid: u64
   ## The latest edits, for incremental sync; the version they reach;
   ## before which version they can't say what changed.
-  sync_log: Array[SyncChange]
-  logged: u64
-  sync_floor: u64
+  pub sync_log: Array[SyncChange]
+  pub logged: u64
+  pub sync_floor: u64
 
 impl Document
-  def clone self -> Document
+  pub def clone self -> Document
     Document { rope: self.rope, path: self.path, encoding: self.encoding, bom: self.bom, line_ending: self.line_ending, lossy: self.lossy, dirty: self.dirty, version: self.version, undo_stack: self.undo_stack, redo_stack: self.redo_stack, open_group: self.open_group, saved: self.saved, uid: new_uid, sync_log: [], logged: self.version, sync_floor: self.version }
 
 ## A text's hash, the same however the rope splits it.
-def text_hash r:Rope -> u64
+pub def text_hash r:Rope -> u64
   mut h: i64 = 1469598103934665603
   for c in r.chunks
     mut i: i64 = 0
@@ -184,7 +184,7 @@ impl Document
     (trunc_u32 line, trunc_u32 col)
 
   ## Note an edit (about to be made, in the text as it is) for sync.
-  def log_sync inout self at:i64 removed_chars:i64 inserted:String version_after:u64 -> ()
+  pub def log_sync inout self at:i64 removed_chars:i64 inserted:String version_after:u64 -> ()
     mut removed_odd = false
     if removed_chars > 0
       min_val = at + removed_chars
@@ -224,7 +224,7 @@ impl Document
     self.dirty = false
 
   ## After a change: modified unless the text is the saved one again.
-  def update_dirty inout self -> ()
+  pub def update_dirty inout self -> ()
     self.dirty = not ((self.rope.len_bytes == self.saved.0) and ((text_hash self.rope) == self.saved.1))
 
   ## Read a file (on the window's host: see turbine_host).
@@ -377,7 +377,7 @@ impl Document
     self.apply (Edit { at: r_from, removed: removed, inserted: text, cursor_before: cursor_before })
     self.open_group = false
 
-  def apply inout self e:Edit -> ()
+  pub def apply inout self e:Edit -> ()
     mut n = (_ben_utf8_chars e.removed).length
     self.log_sync e.at n e.inserted (self.version + 1)
     self.rope.remove_range e.at (e.at + n)

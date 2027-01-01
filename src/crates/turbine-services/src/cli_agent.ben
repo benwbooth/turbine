@@ -60,29 +60,29 @@ pub def which bin:String -> Option[Path]
 ## What one run is.
 @derive(Debug)
 pub struct Spec
-  kind: CliKind
-  bin: Path
+  pub kind: CliKind
+  pub bin: Path
   ## "" for the CLI's default.
-  model: String
+  pub model: String
   ## The task (agent) or the whole conversation (chat).
-  prompt: String
+  pub prompt: String
   ## Agent: Turbine's own instructions, and the command that serves its
   ## tools over MCP (`turbine mcp --socket …`). None: a plain chat.
-  agent: Option[AgentSetup]
-  cwd: Path
+  pub agent: Option[AgentSetup]
+  pub cwd: Path
   ## Where a run may write its config (Gemini's settings file).
-  scratch: Path
+  pub scratch: Path
   ## The conversation to go on with (its session id, from an earlier
   ## run's CliEvent::Session): it remembers what was said and done.
-  resume: Option[String]
+  pub resume: Option[String]
   ## How hard it thinks (the chat's Think picker: "low", "medium",
   ## "high"; "off" or None: its own default).
-  effort: Option[String]
+  pub effort: Option[String]
 
 @derive(Debug)
 pub struct AgentSetup
-  system: String
-  mcp: Array[String]
+  pub system: String
+  pub mcp: Array[String]
 
 ## The command line and environment for a run (no process yet: tests read it).
 pub def command spec:Spec -> (Array[String], Array[(String, String)])
@@ -151,14 +151,14 @@ pub def command spec:Spec -> (Array[String], Array[(String, String)])
 
 ## The prompt with Turbine's instructions ahead of it (CLIs with no
 ## system-prompt option).
-def with_system spec:Spec -> String
+pub def with_system spec:Spec -> String
   match spec.agent
     Some(mut a) ->
       "${a.system}\n\nUse only the turbine tools (they work the editor the person is watching).\n\nTask: ${spec.prompt}"
     None ->
       spec.prompt
 
-def toml_str s:String -> String
+pub def toml_str s:String -> String
   (Ok (s.to_json)) ?? ""
 
 ## Variables that make Claude Code use something other than your account.
@@ -180,7 +180,7 @@ pub enum CliEvent
 
 ## Turbine's name for a CLI's tool name (mcp__turbine__look, turbine.look,
 ## mcp_turbine_look, look).
-def tool_name n:String -> String
+pub def tool_name n:String -> String
   for p in ["mcp__turbine__", "turbine__", "mcp_turbine_", "turbine."]
     text = n
     prefix_str = p
@@ -335,9 +335,9 @@ pub def parse_line kind:CliKind line:String inout streamed:bool -> Array[CliEven
 
 ## A running CLI. Dropping it (or [`CliRun::stop`]) ends the process.
 pub struct CliRun
-  rx: Channel[CliEvent]
-  child: Mutex[Option[process.Child]]
-  owner: Arc[i64]
+  pub rx: Channel[CliEvent]
+  pub child: Mutex[Option[process.Child]]
+  pub owner: Arc[i64]
 
 impl CliRun
   ## Start it on a thread (starting a process may be slow): events follow.
@@ -359,11 +359,11 @@ impl CliRun
 
 
 impl CliRun
-  def drop inout self -> ()
+  pub def drop inout self -> ()
     if self.owner.strong_count == 1
       self.stop
 
-def run spec:Spec tx:Channel[CliEvent] slot:Mutex[Option[process.Child]] -> ()
+pub def run spec:Spec tx:Channel[CliEvent] slot:Mutex[Option[process.Child]] -> ()
   mut (argv, env) = command spec
   mut cmd = process.Command.new argv[0]
   cmd = (((((cmd.args argv[1:]).envs env).current_dir (existing spec.cwd)).stdin 2).stdout 1).stderr 1
@@ -422,18 +422,18 @@ def run spec:Spec tx:Channel[CliEvent] slot:Mutex[Option[process.Child]] -> ()
         Some ((last_lines stderr) ?? "${spec.kind.label} stopped")
     if (tx.send (CliEvent.Finished error)) == true then Ok () else Err "closed"
 
-def existing p:Path -> Path
+pub def existing p:Path -> Path
   if p.is_dir
     p.to_path_buf
   else
     ((env.get "HOME").map (fn (_p) = Path _p)) ?? "/"
 
-def last_lines s:String -> Option[String]
+pub def last_lines s:String -> Option[String]
   mut lines: Array[String] = ((str_lines s).map (fn (_s) = _s.trim)).filter (fn (l) = not l.is_empty)
   lhs_val = lines.length
   lhs_val_2 = 3
   if ((not lines.is_empty)) == true then Some (lines[if (lhs_val > lhs_val_2) == true then (lhs_val - lhs_val_2) else 0:].join " ") else None
 
-def spec kind:CliKind agent:bool -> Spec
+pub def spec kind:CliKind agent:bool -> Spec
   Spec { kind: kind, bin: Path "/bin/${kind.bin}", model: "", prompt: "do it", agent: if (agent) == true then Some (AgentSetup { system: "SYS", mcp: ["/bin/turbine", "mcp", "--socket", "/run/t.sock"] }) else None, cwd: "/", scratch: env.temp_dir.join "turbine-cli-agent-test", resume: None, effort: None }
 

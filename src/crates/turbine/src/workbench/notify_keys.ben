@@ -5,19 +5,19 @@ import fs
 import turbine_ui.frame
 import turbine_ui.theme
 import turbine_ui.cut
-from palette import Pick
-from turbine_ui.list import Row
-from turbine_ui.event import Event, Key, KeyEvent, ModKey, Mods, MouseEvent
-from turbine_text.compat import _ben_arr_take_str, _ben_fmt_pad, _ben_utf8_chars, _ben_utf8_take
+pub from palette import Pick
+pub from turbine_ui.list import Row
+pub from turbine_ui.event import Event, Key, KeyEvent, ModKey, Mods, MouseEvent
+pub from turbine_text.compat import _ben_arr_take_str, _ben_fmt_pad, _ben_utf8_chars, _ben_utf8_take
 
-def walk_defaults items:Array[menu.MenuItem] inout out:Dict[String, String] -> ()
+pub def walk_defaults items:Array[menu.MenuItem] inout out:Dict[String, String] -> ()
   for it in items
     if (not it.command.is_empty) and (not it.shortcut.is_empty)
       (out.entry it.command).or_insert_with (fn () = it.shortcut)
     walk_defaults it.submenu out
 
 
-def walk_apply items_in:Array[menu.MenuItem] keys:Dict[String, String] users:Dict[String, String] -> Array[menu.MenuItem]
+pub def walk_apply items_in:Array[menu.MenuItem] keys:Dict[String, String] users:Dict[String, String] -> Array[menu.MenuItem]
   mut items = items_in
   mut i: i64 = 0
   while i < items.length
@@ -46,7 +46,7 @@ pub def seq_name v:Array[KeyEvent] -> String
   (v.map (fn (k:KeyEvent) = k.name)).join " "
 
 ## `seq` starts `of` (the same chords, step by step).
-def starts of:Array[KeyEvent] seq:Array[KeyEvent] -> bool
+pub def starts of:Array[KeyEvent] seq:Array[KeyEvent] -> bool
   if of.length < seq.length
     return false
   mut si: i64 = 0
@@ -58,26 +58,26 @@ def starts of:Array[KeyEvent] seq:Array[KeyEvent] -> bool
 
 ## How long a first key with a command of its own (Ctrl+K: Inline AI)
 ## waits for a second before it's that command.
-const CHORD_PAUSE: i64 = 800
+pub const CHORD_PAUSE: i64 = 800
 pub struct Note
-  text: String
-  at: i64
+  pub text: String
+  pub at: i64
   ## Said again (within a few seconds): counted, not repeated.
-  count: u32
+  pub count: u32
 
 @derive(Default)
 pub struct Notes
   ## Oldest first.
-  list: Array[Note]
-  unread: i64
-  open: bool
-  dnd: bool
+  pub list: Array[Note]
+  pub unread: i64
+  pub open: bool
+  pub dnd: bool
   ## The chosen row (0: the newest).
-  sel: i64
-  top: i64
-  rect: Rect
-  buttons: Array[(Rect, String)]
-  rows: Array[(Rect, Rect, i64)]
+  pub sel: i64
+  pub top: i64
+  pub rect: Rect
+  pub buttons: Array[(Rect, String)]
+  pub rows: Array[(Rect, Rect, i64)]
 
 impl Notes
   pub def default -> Notes
@@ -93,7 +93,7 @@ impl Notes
       rows: []
   pub def default_val -> Notes = Notes.default
 
-const KEEP: i64 = 200
+pub const KEEP: i64 = 200
 impl Notes
   pub def add inout self text:String -> ()
     if text.trim.is_empty
@@ -109,10 +109,10 @@ impl Notes
       self.unread += 1
 
   ## The `k`th newest.
-  def newest self k:i64 -> Option[Note]
+  pub def newest self k:i64 -> Option[Note]
     (self.list.length.checked_sub (k + 1)).and_then (fn (i) = self.list.get i)
 
-  def remove_newest inout self k:i64 -> ()
+  pub def remove_newest inout self k:i64 -> ()
     if let Some(mut i) = self.list.length.checked_sub (k + 1)
       self.list.remove i
     lhs_val = self.list.length
@@ -123,7 +123,7 @@ impl Notes
 
 
 ## "now", "12s", "5m", "3h", "2d".
-def ago t:i64 -> String
+pub def ago t:i64 -> String
   mut s = (os_monotonic_ms - t) / 1000
   match s
     0..5 -> "now"
@@ -342,7 +342,7 @@ impl Workbench
     self.apply_user_keys
     true
 
-  def save_user_keys inout self -> ()
+  pub def save_user_keys inout self -> ()
     let Some(p_c) = (self.look_path.and_then (fn (p) = Some (p.parent))).map (fn (d) = d.join "keybindings.json") else
       return ()
     mut v: Array[json.Json] = self.user_keys.map (fn ((a, b)) = Dict { "key": a, "command": b })
@@ -353,7 +353,7 @@ impl Workbench
 
   ## Each command's default key (the menus' and the palette's), noted
   ## the first time.
-  def default_keys inout self -> Dict[String, String]
+  pub def default_keys inout self -> Dict[String, String]
     if self.key_defaults.is_empty
       mut m: Dict[String, String] = Dict {}
       for menu in self.menubar.menus
@@ -406,7 +406,7 @@ impl Workbench
   ## The keys that run commands through the chord matcher: yours (any
   ## length), and the default chords (not for a terminal's or vim's
   ## keys) unless you took them away.
-  def chord_table inout self defaults:bool -> Array[(Array[KeyEvent], String)]
+  pub def chord_table inout self defaults:bool -> Array[(Array[KeyEvent], String)]
     mut t = []
     if (defaults and true)
       for (mut keys, mut cmd) in DEFAULT_CHORDS
@@ -425,7 +425,7 @@ impl Workbench
 
   ## Whether the default chords apply: not while a terminal or a vim
   ## editor has the keys (Ctrl+K is theirs there).
-  def default_chords_apply self -> bool
+  pub def default_chords_apply self -> bool
     mut w = self.windows.last
     mut term = (self.shell.focus == shell.Focus.Editors) and (w.is_some_and (fn (w) = w.is_terminal))
     mut vim = (self.shell.focus == shell.Focus.Editors) and (w.is_some_and (fn (w) = w.vim.is_some and w.dock.is_none))
@@ -470,7 +470,7 @@ impl Workbench
   ## The command a first key has of its own (Ctrl+K: Inline AI) — only
   ## for a key that starts a default chord: a chord of yours that turns
   ## out a typo is just said, never its first key's command (Ctrl+Q's).
-  def own_command inout self k:KeyEvent -> Option[String]
+  pub def own_command inout self k:KeyEvent -> Option[String]
     call_res = DEFAULT_CHORDS.any fn (pair)
       mut keys = pair.0
       (parse_seq keys).is_some_and (fn (s:Array[KeyEvent]) = s[0].same_chord k)
@@ -484,7 +484,7 @@ impl Workbench
 
   ## Keys that turned out no chord: the first's own command and the rest
   ## typed on (Ctrl+K then typing: Inline AI with the text); else said.
-  def chord_fallback inout self seq:Array[KeyEvent] -> ()
+  pub def chord_fallback inout self seq:Array[KeyEvent] -> ()
     self.message = None
     let Some(mut cmd) = self.own_command seq[0] else
       self.say "The key combination (${seq_name seq}) is not a command."
@@ -542,7 +542,7 @@ impl Workbench
     self.refresh_keys_editor
 
   ## The rows' keys as they are, filtered by the search.
-  def refresh_keys_editor inout self -> ()
+  pub def refresh_keys_editor inout self -> ()
     let Some(mut ed) = self.keys_ed.take else
       return ()
     for _r in ed.rows
@@ -701,18 +701,18 @@ impl Workbench
 
 
 pub struct KRow
-  label: String
-  cmd: String
-  key: String
-  source: String
+  pub label: String
+  pub cmd: String
+  pub key: String
+  pub source: String
 
 pub struct KeysEditor
-  input: LineInput
-  list: ListView
-  rows: Array[KRow]
+  pub input: LineInput
+  pub list: ListView
+  pub rows: Array[KRow]
   ## The rows the search keeps (indices into `rows`).
-  shown: Array[i64]
+  pub shown: Array[i64]
   ## Recording a key for a row: what's been pressed.
-  capture: Option[(i64, Array[KeyEvent])]
-  rect: Rect
+  pub capture: Option[(i64, Array[KeyEvent])]
+  pub rect: Rect
 

@@ -8,20 +8,20 @@ import ffi
 import libc
 import sync
 import tree_sitter
-from tree_sitter import TsNode
+pub from tree_sitter import TsNode
 import asm
 import basic
 import grammars
 import helix_langs
 import magika
 import plain
-from tree_sitter import Language
-from tree_sitter import Parser
-from tree_sitter import Query
-from tree_sitter import QueryCursor
-from turbine_text.compat import _ben_arr_take_str, _ben_trim_end_matches, _ben_trim_start_matches, _ben_utf8_chars, _ben_is_alnum
+pub from tree_sitter import Language
+pub from tree_sitter import Parser
+pub from tree_sitter import Query
+pub from tree_sitter import QueryCursor
+pub from turbine_text.compat import _ben_arr_take_str, _ben_trim_end_matches, _ben_trim_start_matches, _ben_utf8_chars, _ben_is_alnum
 
-def _trim_start_ws s:String -> String
+pub def _trim_start_ws s:String -> String
   mut i: i64 = 0
   n = s.length
   while i < n
@@ -32,7 +32,7 @@ def _trim_start_ws s:String -> String
       break
   s[i:]
 
-def _trim_end_ws s:String -> String
+pub def _trim_end_ws s:String -> String
   mut n = s.length
   while n > 0
     b = str_byte_at s (n - 1)
@@ -42,7 +42,7 @@ def _trim_end_ws s:String -> String
       break
   s[0:n]
 
-def _ts_grammars_dir -> String
+pub def _ts_grammars_dir -> String
   if let Ok(exe) = env.current_exe
     cand1 = (exe.parent.join "grammars").raw
     if (Path cand1).is_dir
@@ -55,7 +55,7 @@ def _ts_grammars_dir -> String
       return cand3
   "/home/ben/src/turbine/out/grammars"
 
-def _ts_extra_table -> i64
+pub def _ts_extra_table -> i64
   mut tbl: i64 = 0
   unsafe
     tbl = ffi.global_get 72
@@ -91,7 +91,7 @@ def _ts_extra_table -> i64
             _ = libc.munmap page 4096
   tbl
 
-def _ts_call_sret2 fn_idx:i64 nd:TsNode a1:i64 a2:i64 -> Option[TsNode]
+pub def _ts_call_sret2 fn_idx:i64 nd:TsNode a1:i64 a2:i64 -> Option[TsNode]
   if nd.id == 0
     return None
   tbl = _ts_extra_table
@@ -120,7 +120,7 @@ def _ts_call_sret2 fn_idx:i64 nd:TsNode a1:i64 a2:i64 -> Option[TsNode]
     return None
   Some out
 
-def _ts_child_by_field nd:TsNode name:String -> Option[TsNode]
+pub def _ts_child_by_field nd:TsNode name:String -> Option[TsNode]
   if nd.id == 0
     return None
   mut res: Option[TsNode] = None
@@ -131,10 +131,10 @@ def _ts_child_by_field nd:TsNode name:String -> Option[TsNode]
       ffi.free cname
   res
 
-def _ts_descendant_for_byte_range nd:TsNode lo:i64 hi:i64 -> Option[TsNode]
+pub def _ts_descendant_for_byte_range nd:TsNode lo:i64 hi:i64 -> Option[TsNode]
   _ts_call_sret2 1 nd lo hi
 
-def _load_ts_so so_name:String sym_name:String -> Option[Language]
+pub def _load_ts_so so_name:String sym_name:String -> Option[Language]
   p = "${_ts_grammars_dir}/libtree-sitter-$so_name.so"
   if let Ok(lp) = tree_sitter.load_language p sym_name
     return Some (Language.from_raw lp)
@@ -747,7 +747,7 @@ pub def detect path:Option[Path] first_line:String -> Option[String]
   path?
   by_mime path first_line
 
-def _xdg_globs2_entries -> Array[(String, String)]
+pub def _xdg_globs2_entries -> Array[(String, String)]
   mut dirs: Array[String] = ["/usr/share/mime/globs2", "/run/current-system/sw/share/mime/globs2"]
   if let Some(xd) = env.get "XDG_DATA_DIRS"
     for d in env.split_paths xd
@@ -766,10 +766,10 @@ def _xdg_globs2_entries -> Array[(String, String)]
         break
   out
 
-static mut MIME_DB_LOCK: Mutex[()] = Mutex.new ()
-static mut MIME_DB_INST: Option[Mutex[Array[(String, String)]]] = None
+pub static mut MIME_DB_LOCK: Mutex[()] = Mutex.new ()
+pub static mut MIME_DB_INST: Option[Mutex[Array[(String, String)]]] = None
 
-def mime_db -> Mutex[Array[(String, String)]]
+pub def mime_db -> Mutex[Array[(String, String)]]
   MIME_DB_LOCK.with_lock fn (_) -> Mutex[Array[(String, String)]]
     if let Some(m) = MIME_DB_INST
       m
@@ -787,7 +787,7 @@ pub def warm_mime_db -> ()
 
 ## A language for a MIME type: the names that differ, else the type's
 ## own name when a grammar goes by it (text/x-toml: toml).
-def lang_for_mime m:String -> Option[String]
+pub def lang_for_mime m:String -> Option[String]
   mut named = match m
     "application/x-shellscript" -> "bash"
     "text/x-shellscript" -> "bash"
@@ -864,7 +864,7 @@ def lang_for_mime m:String -> Option[String]
   mut known = (BUILTIN.any (fn (pair) = pair.0 == name)) or (grammars.known.any (fn (n) = n == name))
   if (known) == true then Some name else None
 
-def by_mime path:Option[Path] first_line:String -> Option[String]
+pub def by_mime path:Option[Path] first_line:String -> Option[String]
   mut fname = (path.and_then (fn (p:Path) = p.file_name)) ?? ""
   if not fname.is_empty
     mut low = fname.to_lower
@@ -893,11 +893,11 @@ def by_mime path:Option[Path] first_line:String -> Option[String]
       return Some "perl"
   None
 
-def says_plain path:Path -> bool
+pub def says_plain path:Path -> bool
   ext = path.extension
   (((if (ext.is_empty) == true then None else Some ext).and_then (fn (e:String) = Some e)).map (fn (e:String) = e.to_lower)).is_some_and (fn (e) = (e == "txt") or (e == "text") or (e == "asc") or (e == "nfo") or (e == "diz"))
 
-def lang_for_magika g:magika.Guess -> Option[String]
+pub def lang_for_magika g:magika.Guess -> Option[String]
   mut cond = (not g.is_text)
   if not cond
     cond = g.label is "txt" | "unknown" | "empty" | "undefined" | "randomtxt"
@@ -1064,18 +1064,18 @@ pub def guess text:String -> Option[String]
   else
     None
 
-struct Lang
-  language: Language
-  query: Query
+pub struct Lang
+  pub language: Language
+  pub query: Query
 
-def make_with name:String fetch:bool -> Option[Lang]
+pub def make_with name:String fetch:bool -> Option[Lang]
   mut (language, query) = (language_of name fetch)?
   mut query = ((salvaged_query language query).or_else (fn () = (Query.new language "").ok))?
   Some (Lang { language: language, query: query })
 
 ## A language's grammar and its highlights query's text; `fetch`: from
 ## Helix's archive when it isn't here yet (never on the UI thread).
-def language_of name:String fetch:bool -> Option[(Language, String)]
+pub def language_of name:String fetch:bool -> Option[(Language, String)]
   if name == "text"
     return None
   mut res: Option[(Language, String)] = None
@@ -1152,7 +1152,7 @@ def language_of name:String fetch:bool -> Option[(Language, String)]
   res
 
 ## Turbine's copies of Helix's indent queries for its built-in grammars.
-def own_indents name:String -> Option[String]
+pub def own_indents name:String -> Option[String]
   match_val = match name
     "bash" -> @embed_str("../queries/bash/indents.scm")
     "c" -> @embed_str("../queries/c/indents.scm")
@@ -1175,12 +1175,12 @@ def own_indents name:String -> Option[String]
   Some match_val
 
 ## A language's indent query's text (with what it inherits).
-def indents_text name:String -> String
+pub def indents_text name:String -> String
   grammars.query name "indents.scm" own_indents
 
-static mut INDENTS: Dict[String, Option[(Language, Query)]] = Dict {}
+pub static mut INDENTS: Dict[String, Option[(Language, Query)]] = Dict {}
 ## A language's grammar and indent query, when it has both here.
-def indent_query lang:String -> Option[(Language, Query)]
+pub def indent_query lang:String -> Option[(Language, Query)]
   if let Some(inner_val) = INDENTS.get lang
     return inner_val
   mut src = indents_text lang
@@ -1223,7 +1223,7 @@ pub def opens_indent lang:String text:String line:i64 deadline:i64 -> Option[boo
       return Some true
   Some false
 
-def opens_indent_in lang:String text:String line:i64 r_end:i64 -> Option[bool]
+pub def opens_indent_in lang:String text:String line:i64 r_end:i64 -> Option[bool]
   mut iq = (indent_query lang)?
   mut (language, query) = iq
   mut p = Parser.new
@@ -1273,7 +1273,7 @@ pub def reindent_levels lang:String text:String l1:i64 l2:i64 deadline:i64 -> Ar
 pub def reindent_levels_whole lang:String text:String l1:i64 l2:i64 deadline:i64 -> Option[Array[Option[i64]]]
   reindent_levels_if lang text l1 l2 deadline true
 
-def reindent_levels_if lang:String text:String l1:i64 l2:i64 deadline:i64 whole:bool -> Option[Array[Option[i64]]]
+pub def reindent_levels_if lang:String text:String l1:i64 l2:i64 deadline:i64 whole:bool -> Option[Array[Option[i64]]]
   mut r_end = os_monotonic_ms + deadline
   mut n = (text.split "\n").length
   lhs_val = 1
@@ -1291,7 +1291,7 @@ def reindent_levels_if lang:String text:String l1:i64 l2:i64 deadline:i64 whole:
     _ -> panic "non-exhaustive match"
   Some ((l1..=l2).map (fn (l) = (levels.get l).flatten))
 
-def brackets_balance text:String -> bool
+pub def brackets_balance text:String -> bool
   mut d: i64 = 0
   for c in _ben_utf8_chars text
     match c
@@ -1313,7 +1313,7 @@ def brackets_balance text:String -> bool
 
 ## None: no indent query here; Some(None): it parsed with errors and
 ## `whole` was asked for.
-def query_levels lang:String text:String r_end:i64 whole:bool -> Option[Option[Array[Option[i64]]]]
+pub def query_levels lang:String text:String r_end:i64 whole:bool -> Option[Option[Array[Option[i64]]]]
   mut iq = (indent_query lang)?
   mut (language, query) = iq
   mut p = Parser.new
@@ -1487,7 +1487,7 @@ def query_levels lang:String text:String r_end:i64 whole:bool -> Option[Option[A
 ## Levels by brackets: ( [ { open, ) ] } close; strings and comments
 ## (// # /* */ and quotes) skipped. A line starting with a closer is a
 ## level out.
-def bracket_levels text:String -> Array[Option[i64]]
+pub def bracket_levels text:String -> Array[Option[i64]]
   mut res: Array[Option[i64]] = []
   mut depth: i64 = 0
   mut in_block = false
@@ -1608,7 +1608,7 @@ pub def outdent_words lang:String -> Array[String]
 
 ## A highlights query, less the rules this tree-sitter can't read (Helix's
 ## are written for its own tree-sitter version).
-def salvaged_query language:Language src_in:String -> Option[Query]
+pub def salvaged_query language:Language src_in:String -> Option[Query]
   mut src = src_in
   for _ in 0..40
     match Query.new language src
@@ -1625,7 +1625,7 @@ def salvaged_query language:Language src_in:String -> Option[Query]
         src = src[0:start] + src[r_end:]
   None
 
-def top_level_form src:String at:i64 -> Option[(i64, i64)]
+pub def top_level_form src:String at:i64 -> Option[(i64, i64)]
   mut b = libc.string_to_bytes src
   mut opt_val: Option[i64] = None
   mut (depth, start, i, in_str) = (0, opt_val, 0, false)
@@ -1667,7 +1667,7 @@ def top_level_form src:String at:i64 -> Option[(i64, i64)]
 
 ## A capture's kind: its first part ("keyword.control" is a keyword), with
 ## prose markup read as the code kind it looks like.
-def kind_of name:String -> String
+pub def kind_of name:String -> String
   match name
     "text.title" ->
       "keyword"
@@ -1708,12 +1708,12 @@ def kind_of name:String -> String
 pub type LineSpans = Array[(u32, u32, u8)]
 ## Highlight a whole text: spans per line. None when there's no grammar.
 ## A language's grammar and query, made once per thread.
-def cached lang:String -> Option[Lang]
+pub def cached lang:String -> Option[Lang]
   cached_with lang true
 
-static mut LANG_CACHE: Mutex[Dict[String, Option[Lang]]] = Mutex.new (Dict {})
+pub static mut LANG_CACHE: Mutex[Dict[String, Option[Lang]]] = Mutex.new (Dict {})
 
-def cached_with lang:String fetch:bool -> Option[Lang]
+pub def cached_with lang:String fetch:bool -> Option[Lang]
   mut c = LANG_CACHE.get
   if let Some(mut l) = c.get lang
     if fetch or l.is_some
@@ -1729,15 +1729,15 @@ def cached_with lang:String fetch:bool -> Option[Lang]
 @derive(Debug, Default, Eq)
 pub struct Structure
   ## Foldable regions: (first line, last line hidden), by first line.
-  folds: Array[(i64, i64)]
+  pub folds: Array[(i64, i64)]
   ## Named nodes' byte ranges (selection grows through them), sorted by
   ## start, the outer one first.
-  nodes: Array[(u32, u32)]
+  pub nodes: Array[(u32, u32)]
   ## Lines where definitions (functions, types, ...) start.
-  defs: Array[i64]
+  pub defs: Array[i64]
   ## Syntax errors the parse found: (line, start byte, end byte in the
   ## line, message).
-  errors: Array[(i64, i64, i64, String)]
+  pub errors: Array[(i64, i64, i64, String)]
 
 impl Structure
   pub def default -> Structure
@@ -1752,7 +1752,7 @@ pub def highlight lang:String text:String deadline:i64 -> Option[Array[LineSpans
   (analyze lang text deadline).map (fn (pair) = pair.0)
 
 ## The structure of a parsed tree.
-def structure tree:Tree text:String r_end:i64 -> Structure
+pub def structure tree:Tree text:String r_end:i64 -> Structure
   mut bytes = text.bytes
   mut st = Structure.default_val
   mut folds: Dict[i64, i64] = Dict {}
@@ -1842,7 +1842,7 @@ def structure tree:Tree text:String r_end:i64 -> Structure
 
 ## Blocks by indentation (a header line, then lines indented under it):
 ## folds, and tessh's definitions (def, class, defmacro, defop).
-def indent_blocks text:String -> (Array[(i64, i64)], Array[Symbol])
+pub def indent_blocks text:String -> (Array[(i64, i64)], Array[Symbol])
   mut lines: Array[String] = str_lines text
   mut folds = []
   mut defs: Array[Symbol] = []
@@ -1927,7 +1927,7 @@ pub def analyze lang:String text:String deadline:i64 -> Option[(Array[LineSpans]
 pub def analyze_local lang:String text:String deadline:i64 -> Option[(Array[LineSpans], Structure)]
   analyze_impl lang text deadline false
 
-def analyze_impl lang:String text:String deadline:i64 fetch:bool -> Option[(Array[LineSpans], Structure)]
+pub def analyze_impl lang:String text:String deadline:i64 fetch:bool -> Option[(Array[LineSpans], Structure)]
   if lang == "basic"
     return Some (basic.analyze text)
   if (lang == "nasm") or (lang == "gas") or (lang == "asm")
@@ -2016,18 +2016,18 @@ def analyze_impl lang:String text:String deadline:i64 fetch:bool -> Option[(Arra
 ## modules, ... `depth` is how many other symbols it sits inside.
 @derive(Debug, Eq)
 pub struct Symbol
-  name: String
+  pub name: String
   ## "function", "method", "class", "struct", "enum", "trait", "interface",
   ## "impl", "module", "type", "constant", "heading".
-  kind: String
+  pub kind: String
   ## 0-based line of the definition.
-  line: i64
-  depth: i64
+  pub line: i64
+  pub depth: i64
 
 ## What kind of symbol a tree-sitter node is, from its node type (grammars
 ## name their definitions alike: function_item, function_definition,
 ## class_declaration, ...).
-def symbol_kind node_kind:String -> Option[String]
+pub def symbol_kind node_kind:String -> Option[String]
   mut k = node_kind
   if (((k.ends_with "_call") or (k.contains "call_expression")) or (k.ends_with "_reference")) or (k.ends_with "_identifier")
     return None
@@ -2128,27 +2128,27 @@ pub def symbols lang:String text:String deadline:i64 -> Option[Array[Symbol]]
 ## The result for one request.
 @derive(Debug)
 pub struct Highlights
-  id: u64
-  version: u64
+  pub id: u64
+  pub version: u64
   ## None: no grammar for that language here.
-  lines: Option[Array[LineSpans]]
-  structure: Option[Structure]
+  pub lines: Option[Array[LineSpans]]
+  pub structure: Option[Structure]
   ## Set when the worker thread identified the language from content (Magika).
-  detected_lang: Option[String]
+  pub detected_lang: Option[String]
 
-struct Job
-  id: u64
-  version: u64
-  lang: String
-  path: Option[Path]
-  detect: bool
-  text: String
+pub struct Job
+  pub id: u64
+  pub version: u64
+  pub lang: String
+  pub path: Option[Path]
+  pub detect: bool
+  pub text: String
 
 ## A worker thread that highlights; only the newest request per document
 ## is done.
 pub struct Highlighter
-  tx: Channel[Job]
-  rx: Channel[Highlights]
+  pub tx: Channel[Job]
+  pub rx: Channel[Highlights]
 
 impl Highlighter
   pub def default -> Highlighter
@@ -2224,7 +2224,7 @@ impl Highlighter
     self.rx.try_drain
 
 
-def re lang:String text:String -> String
+pub def re lang:String text:String -> String
   mut n = (text.split "\n").length
   mut lv = reindent_levels lang text 0 (n - 1) (5 * 1000)
   call_res = ((text.split "\n").zip lv).map fn ((mut l, mut v))

@@ -30,31 +30,31 @@ import path
 import process
 import string
 
-def DEFAULT_REPO -> String = "/home/ben/src/turbine"
+pub def DEFAULT_REPO -> String = "/home/ben/src/turbine"
 
-struct CmdResult
-  rc: i64
-  stdout: String
-  stderr: String
+pub struct CmdResult
+  pub rc: i64
+  pub stdout: String
+  pub stderr: String
 
-struct ProbeResult
-  cmd: CmdResult
-  out_dir: String
-  crashes: Array[String]
-  js_errors: Array[String]
-  tmp_dir: String
+pub struct ProbeResult
+  pub cmd: CmdResult
+  pub out_dir: String
+  pub crashes: Array[String]
+  pub js_errors: Array[String]
+  pub tmp_dir: String
 
-struct ShotData
-  ok: bool
-  bytes: Array[u8]
-  err: String
+pub struct ShotData
+  pub ok: bool
+  pub bytes: Array[u8]
+  pub err: String
 
-struct SuiteState
-  passed: i64
-  failed: i64
-  failures: Array[String]
+pub struct SuiteState
+  pub passed: i64
+  pub failed: i64
+  pub failures: Array[String]
 
-def fmt_secs ms:i64 -> String
+pub def fmt_secs ms:i64 -> String
   centis = if ms < 0 then 0 else (ms / 10)
   whole = centis / 100
   frac = centis % 100
@@ -62,7 +62,7 @@ def fmt_secs ms:i64 -> String
     return "${whole}.0${frac}s"
   "${whole}.${frac}s"
 
-def expand_home raw:String -> String
+pub def expand_home raw:String -> String
   if raw == "~"
     return env.get_env_or "HOME" "/tmp"
   if raw.starts_with "~/"
@@ -70,7 +70,7 @@ def expand_home raw:String -> String
     return "$home/${raw[2:]}"
   raw
 
-def resolve_binary repo:String -> String
+pub def resolve_binary repo:String -> String
   ov = env.get_env_or "TURBINE_BIN" ""
   if (not ov.is_empty) and (path.new ov).is_file
     return ov
@@ -93,10 +93,10 @@ def resolve_binary repo:String -> String
     return local_bin
   repo_bin
 
-def _is_word_byte b:i64 -> bool
+pub def _is_word_byte b:i64 -> bool
   string.is_ident_byte b
 
-def _has_word_token lower:String tok:String -> bool
+pub def _has_word_token lower:String tok:String -> bool
   n = lower.length
   m = tok.length
   if m == 0 or n < m
@@ -116,7 +116,7 @@ def _has_word_token lower:String tok:String -> bool
     pos = at + 1
   false
 
-def _has_two_word_token lower:String w1:String w2:String -> bool
+pub def _has_two_word_token lower:String w1:String w2:String -> bool
   n = lower.length
   m1 = w1.length
   m2 = w2.length
@@ -144,7 +144,7 @@ def _has_two_word_token lower:String w1:String w2:String -> bool
     pos = at + 1
   false
 
-def _line_has_js_error line:String -> bool
+pub def _line_has_js_error line:String -> bool
   low = line.string.to_ascii_lower
   if (_has_word_token low "typeerror") or (_has_word_token low "referenceerror")
     return true
@@ -154,7 +154,7 @@ def _line_has_js_error line:String -> bool
     return true
   false
 
-def extract_js_errors stdout:String stderr:String -> Array[String]
+pub def extract_js_errors stdout:String stderr:String -> Array[String]
   mut errs: Array[String] = []
   combined = "${stderr}\n${stdout}"
   for line in combined.lines
@@ -166,7 +166,7 @@ def extract_js_errors stdout:String stderr:String -> Array[String]
         errs.push t
   errs
 
-def list_crash_files crash_dir:String -> Array[String]
+pub def list_crash_files crash_dir:String -> Array[String]
   mut out: Array[String] = []
   if not (fs.path_exists crash_dir)
     return out
@@ -178,13 +178,13 @@ def list_crash_files crash_dir:String -> Array[String]
       out.push name
   out
 
-def tail_snip s:String max_len:i64=300 -> String
+pub def tail_snip s:String max_len:i64=300 -> String
   t = s.trim
   if t.length <= max_len
     return t
   t[(t.length - max_len):t.length]
 
-def build_isolated_cmd bin:String args:Array[String] td:String timeout_sec:i64 script_path:String out_dir:String -> process.Command
+pub def build_isolated_cmd bin:String args:Array[String] td:String timeout_sec:i64 script_path:String out_dir:String -> process.Command
   for sub in ["cfg", "data", "cache", "state", "crashes"]
     _ = fs.mkdir_p "$td/$sub"
   mut cmd = process.Command.new "/bin/sh"
@@ -217,7 +217,7 @@ def build_isolated_cmd bin:String args:Array[String] td:String timeout_sec:i64 s
   _ = cmd.stdin 2
   cmd
 
-def exec_cmd cmd:process.Command td:String -> CmdResult
+pub def exec_cmd cmd:process.Command td:String -> CmdResult
   match cmd.status
     Ok(st) ->
       rc_val = (st.code ?? -1) as i64
@@ -227,7 +227,7 @@ def exec_cmd cmd:process.Command td:String -> CmdResult
     Err(e) ->
       CmdResult { rc: -1, stdout: "", stderr: e }
 
-def run_cli bin:String args:Array[String] timeout_sec:i64=30 -> (CmdResult, Array[String])
+pub def run_cli bin:String args:Array[String] timeout_sec:i64=30 -> (CmdResult, Array[String])
   td = match fs.mkdtemp "turbine_cli_test_"
     Ok(d) -> d
     Err(e) -> return (CmdResult { rc: -1, stdout: "", stderr: "mkdtemp failed: $e" }, [])
@@ -237,13 +237,13 @@ def run_cli bin:String args:Array[String] timeout_sec:i64=30 -> (CmdResult, Arra
   _ = fs.remove_tree td
   (r, crashes)
 
-def run_headless bin:String args:Array[String] timeout_sec:i64=30 -> (CmdResult, Array[String])
+pub def run_headless bin:String args:Array[String] timeout_sec:i64=30 -> (CmdResult, Array[String])
   mut full_args: Array[String] = ["--headless"]
   for a in args
     full_args.push a
   run_cli bin full_args timeout_sec
 
-def run_probe_sized bin:String file_arg:String script_lines:Array[String] w:i64 h:i64 look_json:String timeout_sec:i64=30 -> ProbeResult
+pub def run_probe_sized bin:String file_arg:String script_lines:Array[String] w:i64 h:i64 look_json:String timeout_sec:i64=30 -> ProbeResult
   td = match fs.mkdtemp "turbine_ui_test_"
     Ok(d) -> d
     Err(e) ->
@@ -275,7 +275,7 @@ def run_probe_sized bin:String file_arg:String script_lines:Array[String] w:i64 
     tmp_dir: td
   }
 
-def parse_perf_paint_ms stderr:String -> Array[i64]
+pub def parse_perf_paint_ms stderr:String -> Array[i64]
   mut out: Array[i64] = []
   for line in stderr.lines
     idx = line.string.index_of "paint="
@@ -289,7 +289,7 @@ def parse_perf_paint_ms stderr:String -> Array[i64]
           None -> ()
   out
 
-def median_i64 vals:Array[i64] -> i64
+pub def median_i64 vals:Array[i64] -> i64
   if vals.is_empty
     return -1
   mut a: Array[i64] = []
@@ -306,7 +306,7 @@ def median_i64 vals:Array[i64] -> i64
     i += 1
   a[a.length / 2]
 
-def run_probe bin:String file_arg:String script_lines:Array[String] timeout_sec:i64=30 -> ProbeResult
+pub def run_probe bin:String file_arg:String script_lines:Array[String] timeout_sec:i64=30 -> ProbeResult
   td = match fs.mkdtemp "turbine_ui_test_"
     Ok(d) -> d
     Err(e) ->
@@ -333,12 +333,12 @@ def run_probe bin:String file_arg:String script_lines:Array[String] timeout_sec:
     tmp_dir: td
   }
 
-def cleanup_probe pr:ProbeResult -> ()
+pub def cleanup_probe pr:ProbeResult -> ()
   if not pr.tmp_dir.is_empty
     _ = fs.remove_tree pr.tmp_dir
   ()
 
-def check_probe_health pr:ProbeResult label:String -> String
+pub def check_probe_health pr:ProbeResult label:String -> String
   if pr.cmd.rc != 0
     return "$label rc=${pr.cmd.rc}: ${tail_snip pr.cmd.stderr}"
   if not pr.crashes.is_empty
@@ -347,7 +347,7 @@ def check_probe_health pr:ProbeResult label:String -> String
     return "$label had ${pr.js_errors.length} JS error(s): ${pr.js_errors[0]}"
   ""
 
-def load_dump_first out_dir:String name:String -> Option[json.Json]
+pub def load_dump_first out_dir:String name:String -> Option[json.Json]
   if out_dir.is_empty
     return None
   p = "$out_dir/$name.json"
@@ -364,7 +364,7 @@ def load_dump_first out_dir:String name:String -> Option[json.Json]
     return None
   Some first
 
-def read_shot out_dir:String name:String -> ShotData
+pub def read_shot out_dir:String name:String -> ShotData
   if out_dir.is_empty
     return ShotData { ok: false, bytes: [], err: "empty out_dir" }
   p = "$out_dir/$name.png"
@@ -382,7 +382,7 @@ def read_shot out_dir:String name:String -> ShotData
     return ShotData { ok: false, bytes: [], err: "invalid PNG magic in $p ($sz bytes)" }
   ShotData { ok: true, bytes: raw, err: "" }
 
-def bytes_differ a:Array[u8] b:Array[u8] -> bool
+pub def bytes_differ a:Array[u8] b:Array[u8] -> bool
   if a.length != b.length
     return true
   mut i: i64 = 0
@@ -393,7 +393,7 @@ def bytes_differ a:Array[u8] b:Array[u8] -> bool
     i += 1
   false
 
-def record_test inout st:SuiteState name:String ok:bool detail:String t0_ms:i64 -> ()
+pub def record_test inout st:SuiteState name:String ok:bool detail:String t0_ms:i64 -> ()
   dt = fmt_secs (os_monotonic_ms - t0_ms)
   if ok
     st.passed += 1
@@ -404,7 +404,7 @@ def record_test inout st:SuiteState name:String ok:bool detail:String t0_ms:i64 
     print "  [FAIL] $name ($dt): $detail"
   ()
 
-def main -> ()
+pub def main -> ()
   repo = env.get_env_or "TURBINE_REPO" DEFAULT_REPO
   bin = resolve_binary repo
   build_toml = "$repo/Build.toml"

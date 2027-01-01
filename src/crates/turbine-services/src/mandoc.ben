@@ -5,7 +5,7 @@ import path
 import process
 import ureq
 import dos as T
-from turbine_text.compat import _ben_trim_end_matches, _ben_trim_start_matches, _ben_utf8_chars
+pub from turbine_text.compat import _ben_trim_end_matches, _ben_trim_start_matches, _ben_utf8_chars
 
 ## The C library's reference pages, by where they're from.
 @derive(Debug, Eq)
@@ -18,7 +18,7 @@ pub enum Source
   Watcom
 
 impl Source
-  def key self -> String
+  pub def key self -> String
     match self
       Source.Man7 ->
         "man7"
@@ -56,7 +56,7 @@ pub def summary name:String -> Option[String]
 
 ## One reference's page for a name, kept on disk (a "none" for a name it
 ## hasn't; offline, nothing kept, so it's asked again later).
-def from_source src:Source name:String agent:ureq.Agent -> Option[String]
+pub def from_source src:Source name:String agent:ureq.Agent -> Option[String]
   mut dir = cache_dir.join "${src.key}-2"
   mut cache = dir.join "$name.md"
   if let Ok(mut t) = fs.read_text cache.raw
@@ -84,7 +84,7 @@ def from_source src:Source name:String agent:ureq.Agent -> Option[String]
       ()
   found
 
-def man7 name:String agent:ureq.Agent inout failed:bool -> Option[String]
+pub def man7 name:String agent:ureq.Agent inout failed:bool -> Option[String]
   ["3", "2", "3p"].find_map fn (sec)
     mut url = "https://man7.org/linux/man-pages/man$sec/$name.$sec.html"
     match (agent.get url).call
@@ -96,9 +96,9 @@ def man7 name:String agent:ureq.Agent inout failed:bool -> Option[String]
         failed = true
         None
 
-const WATCOM: String = "https://open-watcom.github.io/open-watcom-v2-wikidocs/clib.html"
+pub const WATCOM: String = "https://open-watcom.github.io/open-watcom-v2-wikidocs/clib.html"
 ## The Open Watcom reference (one page, read once and kept): the name's part.
-def watcom name:String agent:ureq.Agent inout failed:bool -> Option[String]
+pub def watcom name:String agent:ureq.Agent inout failed:bool -> Option[String]
   mut file = cache_dir.join "watcom-clib.html"
   mut html = match fs.read_text file.raw
     Ok(mut t) ->
@@ -117,14 +117,14 @@ def watcom name:String agent:ureq.Agent inout failed:bool -> Option[String]
   watcom_markdown html name
 
 ## A <dl>'s part of a Watcom entry ("Description:", "Returns:"): its text.
-def watcom_part entry:String what:String -> Option[String]
+pub def watcom_part entry:String what:String -> Option[String]
   mut at = (entry.find "<dt>$what")?
   mut rest = entry[at:]
   mut start = ((rest.find "<dd>")?) + 4
   mut r_end = (rest[start:].find "</dl>").map_or rest.length (fn (e) = e + start)
   Some (plain (rest[start:r_end].replace "<br>" "\n"))
 
-def watcom_markdown html:String name:String -> Option[String]
+pub def watcom_markdown html:String name:String -> Option[String]
   mut at = (html.find "<h2 id=\"$name\">")?
   mut rest = html[at + 4:]
   mut entry = rest[:(rest.find "<h2 ") ?? rest.length]
@@ -164,7 +164,7 @@ pub def cpp_summary names:Array[String] -> Option[String]
   cppref_markdown html name rel
 
 ## The offline reference's folder (html/), built or fetched by Nix once.
-def cppref_root -> Option[Path]
+pub def cppref_root -> Option[Path]
   mut kept = cache_dir.join "cppreference-path"
   if let Some(mut p) = ((fs.read_text kept).ok.map (fn (t) = Path t.trim)).filter (fn (p) = p.exists)
     return Some p
@@ -176,7 +176,7 @@ def cppref_root -> Option[Path]
 
 ## Every C++ page's names (its title's, template arguments dropped) and
 ## file: "std::basic_string_view\ten/cpp/string/basic_string_view.html".
-def cppref_index root:Path -> Option[String]
+pub def cppref_index root:Path -> Option[String]
   mut kept = cache_dir.join "cppreference-index.txt"
   if let Ok(mut t) = fs.read_text kept
     return Some t
@@ -246,7 +246,7 @@ pub def strip_templates s:String -> String
       ()
   out.split_whitespace.join " "
 
-def cppref_markdown html:String name:String rel:String -> Option[String]
+pub def cppref_markdown html:String name:String rel:String -> Option[String]
   mut body = html[(html.find "id=\"mw-content-text\"")?:]
   formatted = _ben_trim_end_matches (_ben_trim_start_matches rel "en/") ".html"
   mut url = "https://en.cppreference.com/w/$formatted"
@@ -277,9 +277,9 @@ def cppref_markdown html:String name:String rel:String -> Option[String]
   md += "\n[$name on cppreference.com]($url)\n"
   Some md
 
-const DJGPP: String = "https://www.delorie.com/djgpp/doc/libc/"
+pub const DJGPP: String = "https://www.delorie.com/djgpp/doc/libc/"
 ## The DJGPP reference's page for a function (its index read once, kept).
-def djgpp name:String agent:ureq.Agent inout failed:bool -> Option[String]
+pub def djgpp name:String agent:ureq.Agent inout failed:bool -> Option[String]
   mut index = cache_dir.join "djgpp-index.txt"
   mut list = match fs.read_text index.raw
     Ok(mut t) ->
@@ -310,7 +310,7 @@ def djgpp name:String agent:ureq.Agent inout failed:bool -> Option[String]
       None
 
 ## The table of contents' functions: "name\tlibc_N.html" lines.
-def djgpp_index toc:String -> String
+pub def djgpp_index toc:String -> String
   mut out = ""
   for part in (toc.split "HREF=\"").skip 1
     split_src = part
@@ -335,7 +335,7 @@ def djgpp_index toc:String -> String
   out
 
 ## A part of a DJGPP page: the text under its <H3> heading.
-def djgpp_part html:String heading:String -> Option[String]
+pub def djgpp_part html:String heading:String -> Option[String]
   mut at = (html.find "<H3> $heading")?
   mut rest = html[at:]
   mut body = rest[((rest.find "</H3>")?) + 5:]
@@ -343,7 +343,7 @@ def djgpp_part html:String heading:String -> Option[String]
   mut part = ((body[:r_end].replace "<pre>" "\n\n```c\n").replace "\n</pre>" "\n```\n\n").replace "</pre>" "\n```\n\n"
   Some (plain part)
 
-def djgpp_markdown html:String name:String url:String -> Option[String]
+pub def djgpp_markdown html:String name:String url:String -> Option[String]
   mut desc = (djgpp_part html "Description")?
   mut md = "**$name** — DJGPP C library"
   if let Some(mut p) = djgpp_part html "Portability"
@@ -371,12 +371,12 @@ def djgpp_markdown html:String name:String url:String -> Option[String]
   md += "\n[$name in the DJGPP C Library Reference]($url)\n"
   Some md
 
-static mut CACHE: Mutex[Path] = Mutex.new (Path "")
+pub static mut CACHE: Mutex[Path] = Mutex.new (Path "")
 ## Keep the pages somewhere else (tests).
 pub def set_cache_dir dir:Path -> ()
   CACHE.set dir
 
-def cache_dir -> Path
+pub def cache_dir -> Path
   d = CACHE.get
   if not d.str.is_empty
     return d
@@ -384,7 +384,7 @@ def cache_dir -> Path
   base.join "turbine/man"
 
 ## A section's text (its <pre> after the heading with this id), tags gone.
-def section html:String id:String -> Option[String]
+pub def section html:String id:String -> Option[String]
   mut at = (html.find "id=\"$id\"")?
   mut rest = html[at:]
   mut start = ((rest.find "<pre>")?) + 5
@@ -392,7 +392,7 @@ def section html:String id:String -> Option[String]
   Some (plain rest[start:r_end])
 
 ## HTML to text: tags dropped, entities read.
-def plain h:String -> String
+pub def plain h:String -> String
   mut h = linkify h
   mut out = ""
   mut in_tag = false
@@ -418,7 +418,7 @@ def plain h:String -> String
 ## Links to other functions' pages ("See section memmove", memmove(3),
 ## Watcom's See Also) as Markdown links to their summaries: cref:memmove.
 ## Other links: their words only.
-def linkify h:String -> String
+pub def linkify h:String -> String
   mut out = ""
   mut rest = h
   while true
@@ -455,10 +455,10 @@ def linkify h:String -> String
   out
 
 ## Paragraphs (blank-line separated), each joined into one line.
-def paragraphs t:String -> Array[String]
+pub def paragraphs t:String -> Array[String]
   ((t.split "\n\n").map (fn (p) = if (p.trim_start.starts_with "```") == true then p.trim else (p.split_whitespace.join " "))).filter (fn (p) = (not p.is_empty) and (p != "```"))
 
-def to_markdown html:String name:String sec:String url:String -> Option[String]
+pub def to_markdown html:String name:String sec:String url:String -> Option[String]
   mut title = (section html "NAME")?
   split_src = title
   delim = " - "

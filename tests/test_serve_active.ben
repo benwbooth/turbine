@@ -16,22 +16,22 @@ import net
 import process
 import string
 
-struct ProcSample
-  ok: bool
-  vm_size_kb: i64
-  vm_rss_kb: i64
-  rss_anon_kb: i64
-  threads: i64
-  cpu_ticks: i64
-  err: String
+pub struct ProcSample
+  pub ok: bool
+  pub vm_size_kb: i64
+  pub vm_rss_kb: i64
+  pub rss_anon_kb: i64
+  pub threads: i64
+  pub cpu_ticks: i64
+  pub err: String
 
-def _sext32 v:i64 -> i64
+pub def _sext32 v:i64 -> i64
   u = v & 4294967295
   if u >= 2147483648
     return u - 4294967296
   u
 
-def poll_fd_in fd:i64 timeout_ms:i64 -> i64
+pub def poll_fd_in fd:i64 timeout_ms:i64 -> i64
   if fd < 0
     return -1
   mut rc: i64 = -1
@@ -48,7 +48,7 @@ def poll_fd_in fd:i64 timeout_ms:i64 -> i64
         ffi.free pfd
   rc
 
-def read_line_timeout fd:i64 timeout_ms:i64 -> (i64, String)
+pub def read_line_timeout fd:i64 timeout_ms:i64 -> (i64, String)
   if fd < 0
     return (-1, "")
   deadline = os_monotonic_ms + timeout_ms
@@ -92,7 +92,7 @@ def read_line_timeout fd:i64 timeout_ms:i64 -> (i64, String)
     ffi.free buf
   (-1, line)
 
-def parse_first_int s:String -> i64
+pub def parse_first_int s:String -> i64
   n = s.length
   mut i: i64 = 0
   while i < n
@@ -111,7 +111,7 @@ def parse_first_int s:String -> i64
     i += 1
   val
 
-def parse_status_field text:String key:String -> i64
+pub def parse_status_field text:String key:String -> i64
   lines = text.split "\n"
   for ln in lines
     if ln.starts_with key
@@ -119,7 +119,7 @@ def parse_status_field text:String key:String -> i64
       return parse_first_int rest
   -1
 
-def parse_stat_cpu_ticks text:String -> i64
+pub def parse_stat_cpu_ticks text:String -> i64
   mut last_rp: i64 = -1
   mut i: i64 = 0
   while i < text.length
@@ -151,7 +151,7 @@ def parse_stat_cpu_ticks text:String -> i64
     return -1
   ut + st
 
-def sample_proc pid:i64 -> ProcSample
+pub def sample_proc pid:i64 -> ProcSample
   st_path = "/proc/$pid/status"
   stat_path = "/proc/$pid/stat"
   st_res = fs.read_text st_path
@@ -173,7 +173,7 @@ def sample_proc pid:i64 -> ProcSample
     return ProcSample { ok: false, vm_size_kb: vms, vm_rss_kb: rss, rss_anon_kb: anon, threads: thr, cpu_ticks: ticks, err: "failed to parse /proc/$pid metrics" }
   ProcSample { ok: true, vm_size_kb: vms, vm_rss_kb: rss, rss_anon_kb: anon, threads: thr, cpu_ticks: ticks, err: "" }
 
-def is_valid_session_dirname name:String -> bool
+pub def is_valid_session_dirname name:String -> bool
   if name.is_empty
     return false
   mut i: i64 = 0
@@ -187,13 +187,13 @@ def is_valid_session_dirname name:String -> bool
     i += 1
   true
 
-def bytes_contain_zero bs:Array[u8] -> bool
+pub def bytes_contain_zero bs:Array[u8] -> bool
   for b in bs
     if (b as i64) == 0
       return true
   false
 
-def extract_url_from_line line:String -> String
+pub def extract_url_from_line line:String -> String
   marker = "turbine: serving on "
   idx = str_index_of line marker
   if idx < 0
@@ -207,7 +207,7 @@ def extract_url_from_line line:String -> String
     end += 1
   rest[0:end]
 
-def extract_token url:String -> String
+pub def extract_token url:String -> String
   marker = "?token="
   idx = str_index_of url marker
   if idx < 0
@@ -215,7 +215,7 @@ def extract_token url:String -> String
   url[(idx + marker.length):url.length]
 
 ## Build a masked RFC 6455 text frame (payload < 126 bytes).
-def build_ws_text_frame payload:String -> Array[u8]
+pub def build_ws_text_frame payload:String -> Array[u8]
   mut out: Array[u8] = []
   ## FIN=1, opcode=1 (text) -> 0x81 = 129
   out.push (trunc_u8 129)
@@ -241,7 +241,7 @@ def build_ws_text_frame payload:String -> Array[u8]
   out
 
 ## Drain any currently-readable bytes on fd (non-blocking via poll 0ms).
-def drain_fd fd:i64 -> i64
+pub def drain_fd fd:i64 -> i64
   mut total: i64 = 0
   unsafe
     h = ffi.dlopen ""
@@ -260,7 +260,7 @@ def drain_fd fd:i64 -> i64
       ffi.free buf
   total
 
-def write_bytes_fd fd:i64 data:Array[u8] -> bool
+pub def write_bytes_fd fd:i64 data:Array[u8] -> bool
   mut ok = false
   unsafe
     h = ffi.dlopen ""
@@ -277,7 +277,7 @@ def write_bytes_fd fd:i64 data:Array[u8] -> bool
       ffi.free buf
   ok
 
-def stop_child inout ch:process.Child -> (bool, String)
+pub def stop_child inout ch:process.Child -> (bool, String)
   if ch.pid <= 0
     return (true, "no child")
   pid = ch.pid
@@ -308,7 +308,7 @@ def stop_child inout ch:process.Child -> (bool, String)
   ch.close_pipes
   (false, "child did not exit within 5000ms after SIGTERM (had to SIGKILL)")
 
-def verify_sessions_dir sessions_dir:String phase:String inout failures:Array[String] -> ()
+pub def verify_sessions_dir sessions_dir:String phase:String inout failures:Array[String] -> ()
   if not (fs.path_exists sessions_dir)
     failures.push "[$phase] sessions dir missing: $sessions_dir"
     return
@@ -347,11 +347,11 @@ def verify_sessions_dir sessions_dir:String phase:String inout failures:Array[St
         Err e ->
           failures.push "[$phase] failed to read text of $sj_path: ${e.message}"
 
-def cleanup_dirs xdg_dir:String crash_dir:String -> ()
+pub def cleanup_dirs xdg_dir:String crash_dir:String -> ()
   _ = fs.remove_tree xdg_dir
   _ = fs.remove_tree crash_dir
 
-def main -> ()
+pub def main -> ()
   my_pid = process.id as i64
   xdg_dir = "/tmp/turbine_serve_active_test_$my_pid"
   crash_dir = "/tmp/turbine_serve_active_crash_$my_pid"

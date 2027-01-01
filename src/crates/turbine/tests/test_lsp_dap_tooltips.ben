@@ -1,0 +1,833 @@
+## Comprehensive Workbench-level end-to-end regression suite for:
+##   1. LSP (ready state, diagnostics + Surface underlines + Problems panel,
+##      completion + docs side-panel, keyboard & mouse hover rich tooltips +
+##      no token duplication + links + linger/close reset, signature help,
+##      code action menu, peek, formatting, rename, and live `ben lang lsp`)
+##   2. DAP (session start & persistence, toggle & conditional breakpoints,
+##      Stopped frames/scopes persistence across ticks, step_over/continue_,
+##      select_frame/frame_step including frame==0 guard, append_output,
+##      show_debug_info, immediate_append, Evaluate dialog set_value, and
+##      live `ben lang dap`)
+##   3. Tooltips & UI (Explorer & Outline shell_nodes tip writeback,
+##      outline_rich_at non-duplication, Breadcrumbs & truncated tab titles
+##      cut.note + automation node tooltips, split-pane hover tip_window_index_at)
+##   4. Soft-wrap selection (wrapped mouse drag, Shift+Down wrapped vertical,
+##      selection clipping before `↩` wrap marker)
+
+import process
+pub from process import Output
+import fs
+import env
+import path
+import sync
+import libc
+import json
+import string
+import turbine_host
+import turbine_ui
+import turbine_ui.cut
+import turbine_ui.editor
+import turbine_ui.surface
+import turbine_services.rpc
+import turbine_services.lsp
+import turbine_services.dap
+import turbine_services.fake
+import turbine.workbench
+import turbine.workbench.shell
+import turbine.dock
+pub from turbine.workbench import Workbench
+pub from turbine.workbench.shell import Focus
+pub from turbine.dock import Tab
+pub from turbine_ui import Surface
+pub from turbine_ui.geom import Point, Rect
+pub from turbine_ui.automation import Node
+pub from turbine_ui.editor import DiagMark
+pub from turbine_ui.event import Button, Event, Key, KeyEvent, Mods, MouseEvent, MouseKind
+pub from turbine_services.rpc import RpcProcess, read_message, write_message, on_path
+pub from turbine_services.lsp import LspClient, Signature, Pos, Location
+pub from turbine_services.dap import DapClient, Frame, BreakpointOpts
+
+## ── Helpers ──────────────────────────────────────────────────────────────────
+
+pub def make_temp_dir tag:String -> Path
+  mut dir = env.temp_dir.join "turbine-e2e-$tag-${process.id}"
+  _ = fs.remove_dir_all dir
+  (fs.mkdir_p dir).unwrap
+  dir
+
+pub def tick_wb inout wb:Workbench -> ()
+  _ = wb.tick (os_monotonic_ms ())
+
+pub def tick_until inout wb:Workbench timeout_ms:i64 label:String pred:fn (Workbench) -> bool -> ()
+  mut start = os_monotonic_ms ()
+  while true
+    _ = wb.tick (os_monotonic_ms ())
+    if pred wb
+      return ()
+    if ((os_monotonic_ms ()) - start) >= timeout_ms
+      eprint "TIMEOUT waiting for: $label"
+      assert false
+    sync.sleep_ms 4
+
+pub def tick_until_at inout wb:Workbench fake_now:i64 timeout_ms:i64 label:String pred:fn (Workbench) -> bool -> ()
+  mut start = os_monotonic_ms ()
+  while true
+    _ = wb.tick fake_now
+    if pred wb
+      return ()
+    if ((os_monotonic_ms ()) - start) >= timeout_ms
+      eprint "TIMEOUT (fake_now) waiting for: $label"
+      assert false
+    sync.sleep_ms 4
+
+pub def active_text wb:Workbench -> String
+  mut ei = wb.editor_index.unwrap
+  "${wb.windows[ei].ed.doc.rope}"
+
+pub def special_text wb:Workbench kind:String -> String
+  for w in wb.windows
+    if w.special == (Some kind)
+      return "${w.ed.doc.rope}"
+  ""
+
+pub def file_exec_line wb:Workbench canon_p:Path -> Option[i64]
+  for w in wb.windows
+    if w.ed.doc.path.is_some_and (fn (p) = (Workbench.canon p) == canon_p)
+      return w.ed.exec_line
+  None
+
+pub def surf_rect_text surf:Surface r:Rect -> String
+  mut out = ""
+  mut y = r.y
+  while y < r.bottom
+    if y >= 0 and y < surf.h
+      mut x = r.x
+      while x < r.right
+        if x >= 0 and x < surf.w
+          mut idx = (trunc_i64 y) * (trunc_i64 surf.w) + (trunc_i64 x)
+          out += surf.text_at idx
+        x += 1
+      out += "\n"
+    y += 1
+  out
+
+pub def surf_cell surf:Surface x:i32 y:i32 -> turbine_ui.surface.Cell
+  mut idx = (trunc_i64 y) * (trunc_i64 surf.w) + (trunc_i64 x)
+  surf.cell_at idx
+
+pub def find_node_by_id n:Node target:String -> Option[Node]
+  if n.id == target
+    return Some n
+  for ch in n.children
+    if let Some(hit) = find_node_by_id ch target
+      return Some hit
+  None
+
+pub def is_box_corner s:String -> bool
+  (s == "┌") or (s == "┐") or (s == "└") or (s == "┘") or (s == "╔") or (s == "╗") or (s == "╚") or (s == "╝") or (s == "╭") or (s == "╮") or (s == "╰") or (s == "╯") or (s == "+")
+
+pub def custom_comp_hover_server -> Result[RpcProcess, String]
+  p1 = libc.pipe
+  p2 = libc.pipe
+  (sync.ThreadBuilder.new.name "e2e-comp-hover-lsp").spawn fn ()
+    while true
+      r = read_message p2[0]
+      if r.is_err or r.unwrap.is_none
+        break
+      m = r.unwrap.unwrap
+      method = m["method"].as_str ?? ""
+      id = m["id"]
+      if method == "initialize"
+        caps = Dict { "textDocumentSync": 2, "completionProvider": Dict { "resolveProvider": false }, "hoverProvider": true }
+        _ = write_message p1[1] (Dict { "jsonrpc": "2.0", "id": id, "result": Dict { "capabilities": caps } })
+      elif method == "textDocument/completion"
+        items = [Dict { "label": "alpha_fn", "detail": "fn(x: i32) -> i32", "documentation": "Computes alpha value cleanly." }, Dict { "label": "alpha_other", "detail": "fn() -> ()", "documentation": Dict { "kind": "markdown", "value": "Second item detailed docs." } }]
+        _ = write_message p1[1] (Dict { "jsonrpc": "2.0", "id": id, "result": Dict { "isIncomplete": false, "items": items } })
+      elif method == "textDocument/hover"
+        md = "### function `alpha_fn`\n\n`fn alpha_fn(x: i32) -> i32`\n\nSee [Official Docs](https://example.com/docs) for details.\n\nLine five of hover.\nLine six of hover.\nLine seven of hover.\nLine eight of hover."
+        _ = write_message p1[1] (Dict { "jsonrpc": "2.0", "id": id, "result": Dict { "contents": Dict { "kind": "markdown", "value": md } } })
+      elif method == "shutdown"
+        _ = write_message p1[1] (Dict { "jsonrpc": "2.0", "id": id, "result": json.null_val })
+      elif method == "exit"
+        break
+      elif not id.is_null
+        _ = write_message p1[1] (Dict { "jsonrpc": "2.0", "id": id, "result": json.null_val })
+    _ = libc.close p1[1]
+    _ = libc.close p2[0]
+  RpcProcess.from_streams "e2e-comp-hover-lsp" p1[0] p2[1] None
+
+## ── 1. LSP Workbench E2E (fake_server) ───────────────────────────────────────
+
+pub def test_lsp_workbench_e2e_fake_server -> ()
+  mut dir = make_temp_dir "lsp-fake"
+  mut f = dir.join "demo.rs"
+  mut src = "fn add(a: i32, b: i32) -> i32 {\n    let x = a + b;   \n    BAD\n}\nfn main() {\n    add(1, 2);\n}\n"
+  (fs.write_text f src).unwrap
+  mut wb = Workbench.new [f]
+  wb.set_lsp_spawner (fn (lang:String, root:Path) = Some (turbine_services.fake.fake_server.map (fn (rpc) = LspClient.with_rpc rpc root lang)))
+  wb.event (Event.Resize 120 36)
+  wb.shell.focus = Focus.Editors
+  mut surf = Surface.new 120 36
+
+  ## 1a. Start LSP -> update_lsp transitions c.ready == true in wb.lsp
+  tick_until wb 4000 "lsp ready" (fn (w:Workbench) = w.lsp.values.any (fn (c:LspClient) = c.is_ready))
+  assert (wb.lsp.values.any (fn (c:LspClient) = c.is_ready))
+
+  ## 1b. didOpen -> diagnostics received -> Surface underlines + Problems panel
+  tick_until wb 4000 "diagnostics + problems" fn (w:Workbench)
+    mut ei = w.editor_index
+    if ei.is_none
+      return false
+    (not w.windows[ei.unwrap].ed.diagnostics.is_empty) and (w.shell.problem_count.0 >= 1)
+  mut ei = wb.editor_index.unwrap
+  assert (wb.windows[ei].ed.diagnostics.any (fn (d:DiagMark) = d.message.contains "BAD is not allowed"))
+  assert (wb.shell.problems.rows.any (fn (r) = r.text.contains "BAD is not allowed"))
+  wb.render surf
+  ## Verify rendered Surface cells for "BAD" (line 2, col 4..7) have underline == true
+  mut ed_area = wb.windows[ei].ed.area
+  mut ed_gw = wb.windows[ei].ed.gutter_width
+  mut bad_y = ed_area.y + 2
+  mut bad_x = ed_area.x + ed_gw + 4
+  mut c0 = surf_cell surf bad_x bad_y
+  mut c1 = surf_cell surf (bad_x + 1) bad_y
+  mut c2 = surf_cell surf (bad_x + 2) bad_y
+  assert_eq c0.text "B"
+  assert_eq c1.text "A"
+  assert_eq c2.text "D"
+  assert c0.style.attrs.underline
+  assert c1.style.attrs.underline
+  assert c2.style.attrs.underline
+
+  ## 1c. Signature Help (live via fake_server + wrapped multi-line signature/doc bounds)
+  mut w_sig = wb.windows[ei]
+  w_sig.ed.cursor = w_sig.ed.doc.line_byte_to_char 5 8
+  w_sig.ed.anchor = None
+  wb.windows[ei] = w_sig
+  wb.render surf
+  wb.run_command "lsp.signature"
+  tick_until wb 4000 "signature help" (fn (w:Workbench) = w.lspx.signature.is_some)
+  assert (wb.lspx.signature.is_some_and (fn (pair) = (pair.2.label == "add(a: i32, b: i32) -> i32") and (pair.2.doc == "Adds two numbers.")))
+  wb.render surf
+  mut tree_sig = wb.tree
+  mut sig_node = find_node_by_id tree_sig "signature"
+  assert sig_node.is_some
+  mut sr = sig_node.map_or Rect.default_val (fn (n:Node) = n.rect)
+  assert (sr.x >= 0 and sr.y >= 0 and sr.right <= wb.screen.w and sr.bottom <= wb.screen.h)
+  mut sig_rendered = surf_rect_text surf sr
+  assert (sig_rendered.contains "add(a: i32, b: i32)")
+  assert (sig_rendered.contains "Adds two numbers.")
+  ## Active parameter ("a: i32") should be bold + underlined on Surface
+  mut found_active_ul = false
+  mut sy = sr.y + 1
+  while sy < (sr.bottom - 1)
+    mut sx = sr.x + 1
+    while sx < (sr.right - 1)
+      mut sc = surf_cell surf sx sy
+      if sc.style.attrs.underline and sc.style.attrs.bold
+        found_active_ul = true
+      sx += 1
+    sy += 1
+  assert found_active_ul
+  ## Long wrapped signature + multi-line doc stays cleanly inside screen bounds
+  mut long_sig = Signature { label: "compute_everything_with_long_name(first_param: i64, second_param: String, third_param: Array[u8], fourth_param: bool) -> Result[String, String]", active: Some (34, 50), doc: "First paragraph describing the function in detail.\n\nSecond paragraph with more multi-line documentation text that wraps cleanly." }
+  wb.lspx.signature = Some (wb.windows[ei].win.id, 5, long_sig)
+  wb.render surf
+  mut sig_node2 = find_node_by_id wb.tree "signature"
+  assert sig_node2.is_some
+  mut sr2 = sig_node2.map_or Rect.default_val (fn (n:Node) = n.rect)
+  assert (sr2.x >= 0 and sr2.y >= 0 and sr2.right <= wb.screen.w and sr2.bottom <= wb.screen.h)
+  assert (sr2.h >= 5)
+  mut sig_rendered2 = surf_rect_text surf sr2
+  assert (sig_rendered2.contains "compute_everything_with_long_name")
+  assert (sig_rendered2.contains "First paragraph")
+  wb.lspx.signature = None
+
+  ## 1d. Peek (go.references -> peek_places -> draw_peek persists rect, Down persists sel)
+  mut w_pk = wb.windows[ei]
+  w_pk.ed.cursor = w_pk.ed.doc.line_byte_to_char 0 3
+  w_pk.ed.anchor = None
+  wb.windows[ei] = w_pk
+  wb.run_command "go.references"
+  tick_until wb 4000 "peek references" (fn (w:Workbench) = w.peek.is_some)
+  assert (wb.peek.is_some_and (fn (p) = (p.items.length == 2) and (p.sel == 0)))
+  wb.render surf
+  assert (wb.peek.is_some_and (fn (p) = (p.rect.w > 0) and (p.list_rect.w > 0) and (p.preview_rect.w > 0)))
+  wb.event (Event.Key (KeyEvent.plain Key.Down))
+  assert (wb.peek.is_some_and (fn (p) = p.sel == 1))
+  wb.render surf
+  assert (wb.peek.is_some_and (fn (p) = p.shown.is_some_and (fn (sh) = sh.1 == 5)))
+  wb.event (Event.Key (KeyEvent.plain Key.Esc))
+  assert wb.peek.is_none
+
+  ## 1e. Code Action menu (edit.quick_fix -> handle_key Down/Up persists sel -> Enter applies edit)
+  mut w_ca = wb.windows[ei]
+  w_ca.ed.cursor = w_ca.ed.doc.line_byte_to_char 2 4
+  w_ca.ed.anchor = None
+  wb.windows[ei] = w_ca
+  wb.run_command "edit.quick_fix"
+  tick_until wb 4000 "code actions menu" (fn (w:Workbench) = w.lspx.menu.is_some)
+  assert (wb.lspx.menu.is_some_and (fn (m) = (m.popup.items.length == 3) and (m.popup.sel == 0)))
+  wb.event (Event.Key (KeyEvent.plain Key.Down))
+  assert (wb.lspx.menu.is_some_and (fn (m) = m.popup.sel == 1))
+  wb.event (Event.Key (KeyEvent.plain Key.Down))
+  assert (wb.lspx.menu.is_some_and (fn (m) = m.popup.sel == 2))
+  wb.event (Event.Key (KeyEvent.plain Key.Up))
+  wb.event (Event.Key (KeyEvent.plain Key.Up))
+  assert (wb.lspx.menu.is_some_and (fn (m) = m.popup.sel == 0))
+  wb.render surf
+  assert (find_node_by_id wb.tree "quick_fix").is_some
+  wb.event (Event.Key (KeyEvent.plain Key.Enter))
+  assert wb.lspx.menu.is_none
+  assert ((active_text wb).contains "GOOD")
+  assert (not ((active_text wb).contains "BAD"))
+
+  ## 1f. Formatting (edit.format -> apply_workspace_edit mutates wb.windows[i].ed in place)
+  assert ((active_text wb).contains "let x = a + b;   \n")
+  wb.run_command "edit.format"
+  tick_until wb 4000 "formatting applied" (fn (w:Workbench) = not ((active_text w).contains "let x = a + b;   \n"))
+  assert ((active_text wb).contains "let x = a + b;\n")
+
+  ## 1g. Rename (edit.rename -> dialog -> LspEvent.Rename -> apply_rename mutates wb.windows[i].ed)
+  mut ei2 = wb.editor_index.unwrap
+  mut w_rn = wb.windows[ei2]
+  w_rn.ed.cursor = w_rn.ed.doc.line_byte_to_char 0 3
+  w_rn.ed.anchor = None
+  wb.windows[ei2] = w_rn
+  wb.run_command "edit.rename"
+  assert (wb.dialog.is_some_and (fn (d) = d.kind == "rename_symbol"))
+  if let Some(mut dlg) = wb.dialog.take
+    dlg.set_value "name" "sum_nums"
+    wb.dialog = Some dlg
+  wb.event (Event.Key (KeyEvent.plain Key.Enter))
+  assert wb.dialog.is_none
+  tick_until wb 4000 "rename applied" (fn (w:Workbench) = (active_text w).contains "fn sum_nums(")
+  mut final_txt = active_text wb
+  assert (final_txt.contains "fn sum_nums(a: i32, b: i32)")
+  assert (final_txt.contains "sum_nums(1, 2);")
+  assert (not (final_txt.contains "fn add("))
+
+  surf.release
+  _ = fs.remove_dir_all dir
+  print "PASS test_lsp_workbench_e2e_fake_server"
+
+## ── 2. LSP Completion Docs + Rich Hover Tooltip (Keyboard & Mouse) ───────────
+
+pub def test_lsp_completion_docs_and_hover_rich_tooltip -> ()
+  mut dir = make_temp_dir "lsp-comp-hover"
+  mut f = dir.join "hover_comp.rs"
+  mut src = "fn alpha_fn(x: i32) -> i32 {\n    alp\n}\n"
+  (fs.write_text f src).unwrap
+  mut wb = Workbench.new [f]
+  wb.set_lsp_spawner (fn (lang:String, root:Path) = Some (custom_comp_hover_server.map (fn (rpc) = LspClient.with_rpc rpc root lang)))
+  wb.event (Event.Resize 120 36)
+  wb.shell.focus = Focus.Editors
+  mut surf = Surface.new 120 36
+
+  tick_until wb 4000 "custom lsp ready" (fn (w:Workbench) = w.lsp.values.any (fn (c:LspClient) = c.is_ready))
+  mut ei = wb.editor_index.unwrap
+  wb.render surf
+
+  ## 2a. Completion + docs side-panel + Down persists sel
+  mut w_c = wb.windows[ei]
+  w_c.ed.cursor = w_c.ed.doc.line_byte_to_char 1 7
+  w_c.ed.anchor = None
+  wb.windows[ei] = w_c
+  wb.run_command "lsp.complete"
+  tick_until wb 4000 "completion items" (fn (w:Workbench) = w.completion.is_some_and (fn (c) = c.waiting.is_none and (not c.popup.items.is_empty)))
+  assert (wb.completion.is_some_and (fn (c) = (c.items.length >= 2) and (c.popup.items.length == 2) and (c.popup.docs.length == 2) and (c.popup.doc_for_selected == (Some "Computes alpha value cleanly."))))
+  wb.render surf
+  mut doc_r0 = wb.completion.map_or Rect.default_val (fn (c) = c.popup.doc_rect)
+  assert (wb.completion.is_some_and (fn (c) = (c.popup.rect.w > 0) and (c.popup.doc_rect.w > 0)))
+  mut doc_txt0 = surf_rect_text surf doc_r0
+  assert (doc_txt0.contains "Computes alpha")
+  wb.event (Event.Key (KeyEvent.plain Key.Down))
+  assert (wb.completion.is_some_and (fn (c) = (c.popup.sel == 1) and (c.popup.doc_for_selected == (Some "Second item detailed docs."))))
+  wb.render surf
+  mut doc_r1 = wb.completion.map_or Rect.default_val (fn (c) = c.popup.doc_rect)
+  assert (doc_r1.w > 0)
+  mut doc_txt1 = surf_rect_text surf doc_r1
+  assert (doc_txt1.contains "Second item")
+  wb.event (Event.Key (KeyEvent.plain Key.Esc))
+  assert wb.completion.is_none
+
+  ## 2b. Keyboard hover (LspEvent.Hover -> show_hover_tip_at_cursor -> style_rich -> draw_tip)
+  mut w_h = wb.windows[ei]
+  w_h.ed.cursor = w_h.ed.doc.line_byte_to_char 0 5
+  w_h.ed.anchor = None
+  wb.windows[ei] = w_h
+  wb.render surf
+  wb.run_command "lsp.hover"
+  tick_until wb 4000 "keyboard hover tip shown" (fn (w:Workbench) = w.tip.shown.is_some)
+  assert wb.tip.rich.is_some
+  mut tip_plain = wb.tip.shown.map_or "" (fn (pair) = pair.1)
+  ## Verify NO token duplication (cur = "" fix!)
+  assert (tip_plain.contains "alpha_fn")
+  assert (tip_plain.contains "Official Docs")
+  assert (tip_plain.contains "Explain with AI")
+  assert (not (tip_plain.contains "function function"))
+  assert (not (tip_plain.contains "See See"))
+  assert (not (tip_plain.contains "Official DocsOfficial Docs"))
+  assert (not (tip_plain.contains "fn alpha_fnfn alpha_fn"))
+  wb.render surf
+  assert wb.tip.drawn.is_some
+  mut dr = wb.tip.drawn.unwrap
+  assert (dr.w >= 10 and dr.h >= 4)
+  ## Bordered frame drawn cleanly
+  assert (is_box_corner (surf_cell surf dr.x dr.y).text)
+  assert (is_box_corner (surf_cell surf (dr.right - 1) dr.y).text)
+  assert (is_box_corner (surf_cell surf dr.x (dr.bottom - 1)).text)
+  assert (is_box_corner (surf_cell surf (dr.right - 1) (dr.bottom - 1)).text)
+  ## Links recorded and underlined on Surface
+  assert (not wb.tip.link_rects.is_empty)
+  mut link_ul = false
+  for (lr, _) in wb.tip.link_rects
+    mut lc = surf_cell surf lr.x lr.y
+    if lc.style.attrs.underline
+      link_ul = true
+  assert link_ul
+
+  ## 2c. Linger/close resets scroll = 0 and rich = None
+  wb.tip.scroll = 2
+  mut away = Point.new (wb.screen.right - 2) (wb.screen.bottom - 2)
+  if dr.contains away
+    away = Point.new 1 1
+  wb.event (Event.Mouse (MouseEvent { kind: MouseKind.Moved, pos: away, mods: Mods.NONE }))
+  assert wb.tip.leaving.is_some
+  mut after_linger = wb.tip.leaving.unwrap + 600
+  _ = wb.tick after_linger
+  assert wb.tip.shown.is_none
+  assert wb.tip.rich.is_none
+  assert_eq wb.tip.scroll 0
+  assert wb.tip.drawn.is_none
+
+  ## 2d. Mouse hover (Event.Mouse Moved -> tip_tick -> hover_ask -> hover_answer -> draw_tip)
+  mut area = wb.windows[ei].ed.area
+  mut gw = wb.windows[ei].ed.gutter_width
+  mut hover_pt = Point.new (area.x + gw + 5) area.y
+  wb.event (Event.Mouse (MouseEvent { kind: MouseKind.Moved, pos: hover_pt, mods: Mods.NONE }))
+  assert wb.tip.at.is_some
+  mut after_delay = wb.tip.at.unwrap.1 + 700
+  tick_until_at wb after_delay 4000 "mouse hover tip shown" (fn (w:Workbench) = w.tip.shown.is_some)
+  assert wb.tip.rich.is_some
+  mut mtip_plain = wb.tip.shown.map_or "" (fn (pair) = pair.1)
+  assert (mtip_plain.contains "alpha_fn")
+  assert (mtip_plain.contains "Official Docs")
+  assert (not (mtip_plain.contains "See See"))
+  assert (not (mtip_plain.contains "Official DocsOfficial Docs"))
+  wb.render surf
+  assert wb.tip.drawn.is_some
+  assert (not wb.tip.link_rects.is_empty)
+
+  surf.release
+  _ = fs.remove_dir_all dir
+  print "PASS test_lsp_completion_docs_and_hover_rich_tooltip"
+
+## ── 3. Live `ben lang lsp` Workbench E2E ─────────────────────────────────────
+
+pub def test_lsp_live_ben_lang_lsp -> ()
+  if not (on_path "ben")
+    print "SKIP test_lsp_live_ben_lang_lsp (ben not on PATH)"
+    return ()
+  mut dir = make_temp_dir "lsp-live-ben"
+  (fs.write_text (dir.join "Build.toml") "[package]\nname = \"live_lsp_demo\"\n").unwrap
+  mut f = dir.join "demo.ben"
+  mut src = "def add_one x:i64 -> i64\n  x + 1\n\ndef main -> ()\n  mut a = add_one 41\n  mut b = nonexistent_ident_xyz + a\n  print b\n"
+  (fs.write_text f src).unwrap
+  mut wb = Workbench.new [f]
+  wb.event (Event.Resize 100 30)
+  wb.shell.focus = Focus.Editors
+  mut surf = Surface.new 100 30
+  tick_until wb 6000 "live ben lang lsp ready" (fn (w:Workbench) = w.lsp.values.any (fn (c:LspClient) = c.is_ready))
+  assert (wb.lsp.values.any (fn (c:LspClient) = c.is_ready))
+  ## Wait for live diagnostics on the deliberate undefined symbol error
+  tick_until wb 6000 "live ben lang lsp diagnostics" fn (w:Workbench)
+    mut ei = w.editor_index
+    ei.is_some_and (fn (i) = (not w.windows[i].ed.diagnostics.is_empty) and ((w.shell.problem_count.0 >= 1) or (w.shell.problem_count.1 >= 1)))
+  mut ei = wb.editor_index.unwrap
+  assert (not wb.windows[ei].ed.diagnostics.is_empty)
+  assert (wb.shell.problem_count.0 >= 1 or wb.shell.problem_count.1 >= 1)
+  wb.render surf
+  surf.release
+  _ = fs.remove_dir_all dir
+  print "PASS test_lsp_live_ben_lang_lsp"
+
+## ── 4. DAP Workbench E2E (fake_debug_adapter) ────────────────────────────────
+
+pub def test_dap_workbench_e2e_fake_adapter -> ()
+  mut dir = make_temp_dir "dap-fake"
+  mut f = dir.join "prog.py"
+  mut src = "print(\"one\")\nx = 1\nprint(\"two\")\nprint(\"three\")\n"
+  (fs.write_text f src).unwrap
+  mut wb = Workbench.new [f]
+  wb.set_lsp_spawner (fn (_l:String, _r:Path) = None)
+  wb.set_dap_spawner (fn (_l:String, launch, bps) = Some (turbine_services.fake.fake_debug_adapter.map (fn (rpc) = DapClient.with_rpc rpc launch bps)))
+  wb.event (Event.Resize 120 36)
+  wb.shell.focus = Focus.Editors
+  mut surf = Surface.new 120 36
+  mut ei = wb.editor_index.unwrap
+  mut canon_f = Workbench.canon f
+
+  ## 4a. Toggle breakpoint on line 3 (0-based 2)
+  mut w0 = wb.windows[ei]
+  w0.ed.cursor = w0.ed.doc.line_byte_to_char 2 0
+  wb.windows[ei] = w0
+  wb.run_command "run.breakpoint"
+  assert ((wb.breakpoints.get canon_f).is_some_and (fn (s) = s.contains 3))
+  tick_wb wb
+  assert (wb.windows[wb.editor_index.unwrap].ed.breakpoints.contains 2)
+
+  ## 4b. Conditional breakpoint dialog (bp_opts with \u{1f}) -> breakpoint_done persists opts
+  mut ei_bp = wb.editor_index.unwrap
+  mut w1 = wb.windows[ei_bp]
+  w1.ed.cursor = w1.ed.doc.line_byte_to_char 3 0
+  wb.windows[ei_bp] = w1
+  wb.breakpoint_dialog
+  assert (wb.dialog.is_some_and (fn (d) = d.kind.starts_with "bp_opts:4\u{1f}"))
+  if let Some(mut bpd) = wb.dialog.take
+    bpd.set_value "condition" "line == 4"
+    wb.dialog = Some bpd
+  wb.event (Event.Key (KeyEvent.plain Key.Enter))
+  assert wb.dialog.is_none
+  mut got_bp_opt = (wb.dbx.bp_opts.get canon_f).and_then (fn (m) = m.get 4)
+  assert got_bp_opt.is_some
+  assert_eq (got_bp_opt.map_or "" (fn (o:BreakpointOpts) = o.condition)) "line == 4"
+  assert ((wb.breakpoints.get canon_f).is_some_and (fn (s) = s.contains 4))
+  tick_wb wb
+  assert_eq (wb.windows[wb.editor_index.unwrap].ed.bp_kinds.get 3) (Some 1)
+
+  ## 4c. Start DAP -> update_debug persists dbg_session, frames, scopes across subsequent ticks
+  wb.run_command "run.debug"
+  tick_until wb 5000 "dap stopped with frames & scopes" fn (w:Workbench)
+    w.dbg_session.is_some_and (fn (d) = (not d.client.running) and (not d.frames.is_empty) and (not d.scopes.is_empty))
+  assert (wb.dbg_session.is_some_and (fn (d) = (d.frames[0].line == 3) and (d.scopes[0].0 == "Locals")))
+  assert_eq (file_exec_line wb canon_f) (Some 2)
+
+  ## Subsequent update_debug ticks must NOT wipe frames/scopes (proves self.resumed=false + writeback!)
+  for _ in 0..5
+    sync.sleep_ms 6
+    tick_wb wb
+    assert (wb.dbg_session.is_some_and (fn (d) = (not d.frames.is_empty) and (not d.scopes.is_empty)))
+    assert_eq (file_exec_line wb canon_f) (Some 2)
+
+  ## 4d. append_output & show_debug_info persisted into special windows
+  mut out_txt = special_text wb "output"
+  assert (out_txt.contains "one")
+  mut dbg_txt = special_text wb "debug"
+  assert (dbg_txt.contains "Call stack")
+  assert (dbg_txt.contains "main")
+  assert (dbg_txt.contains "Locals")
+  assert (dbg_txt.contains "line")
+
+  ## 4e. frame_step (including frame==0 down-step guard!) & select_frame
+  assert_eq wb.dbx.frame 0
+  wb.frame_step false
+  assert_eq wb.dbx.frame 0
+  wb.select_frame 0
+  assert_eq wb.dbx.frame 0
+  ## Add a synthetic caller frame to verify frame_step up/down + select_frame persistence
+  if let Some(mut d_fr) = wb.dbg_session.take
+    d_fr.frames.push (Frame { id: 2, name: "caller", path: Some f, line: 1, col: 1 })
+    wb.dbg_session = Some d_fr
+  wb.frame_step true
+  assert_eq wb.dbx.frame 1
+  wb.frame_step false
+  assert_eq wb.dbx.frame 0
+  wb.frame_step false
+  assert_eq wb.dbx.frame 0
+  if let Some(mut d_restore) = wb.dbg_session.take
+    if d_restore.frames.length > 1
+      _ = d_restore.frames.pop_opt
+    wb.dbg_session = Some d_restore
+
+  ## 4f. Evaluate dialog -> set_value "result" persists
+  wb.evaluate_dialog
+  assert (wb.dialog.is_some_and (fn (d) = d.kind == "evaluate"))
+  if let Some(mut ev_d) = wb.dialog.take
+    ev_d.set_value "expr" "line"
+    wb.evaluate_button ev_d "eval"
+  tick_until wb 4000 "evaluate dialog result" (fn (w:Workbench) = (w.dialog.and_then (fn (d) = d.value "result")) == (Some "3"))
+  assert_eq (wb.dialog.and_then (fn (d) = d.value "result")) (Some "3")
+  wb.event (Event.Key (KeyEvent.plain Key.Esc))
+  assert wb.dialog.is_none
+
+  ## 4g. Immediate window -> immediate_append persists
+  wb.open_immediate
+  mut imm_idx = wb.windows.length - 1
+  assert_eq wb.windows[imm_idx].special (Some "immediate")
+  wb.event (Event.Key (KeyEvent.plain (Key.Char "l")))
+  wb.event (Event.Key (KeyEvent.plain (Key.Char "i")))
+  wb.event (Event.Key (KeyEvent.plain (Key.Char "n")))
+  wb.event (Event.Key (KeyEvent.plain (Key.Char "e")))
+  wb.event (Event.Key (KeyEvent.plain Key.Enter))
+  tick_until wb 4000 "immediate eval output" (fn (w:Workbench) = (special_text w "immediate").contains "3")
+  assert ((special_text wb "immediate").contains "3")
+
+  ## 4h. step_over -> advances to line 4 and persists across ticks
+  wb.run_command "run.step_over"
+  tick_until wb 4000 "step_over to line 4" fn (w:Workbench)
+    w.dbg_session.is_some_and (fn (d) = (not d.client.running) and (not d.frames.is_empty) and (d.frames[0].line == 4))
+  for _ in 0..3
+    sync.sleep_ms 6
+    tick_wb wb
+    assert (wb.dbg_session.is_some_and (fn (d) = (not d.frames.is_empty) and (d.frames[0].line == 4)))
+  assert ((special_text wb "output").contains "two")
+
+  ## 4i. continue_ -> runs to completion and clears dbg_session
+  wb.run_command "run.run"
+  tick_until wb 4000 "dap terminated" (fn (w:Workbench) = w.dbg_session.is_none)
+  assert ((special_text wb "output").contains "three")
+
+  wb.render surf
+  surf.release
+  _ = fs.remove_dir_all dir
+  print "PASS test_dap_workbench_e2e_fake_adapter"
+
+## ── 5. Live `ben lang dap` Workbench E2E ─────────────────────────────────────
+
+pub def test_dap_live_ben_lang_dap -> ()
+  if not (on_path "ben")
+    print "SKIP test_dap_live_ben_lang_dap (ben not on PATH)"
+    return ()
+  mut dir = make_temp_dir "dap-live-ben"
+  mut f = dir.join "live_dbg.ben"
+  (fs.write_text f "x = 41\ny = x + 1\nprint y\n").unwrap
+  mut wb = Workbench.new [f]
+  wb.set_lsp_spawner (fn (_l:String, _r:Path) = None)
+  wb.event (Event.Resize 100 30)
+  wb.shell.focus = Focus.Editors
+  tick_wb wb
+  mut ei = wb.editor_index.unwrap
+  mut w = wb.windows[ei]
+  w.ed.cursor = w.ed.doc.line_byte_to_char 2 0
+  wb.windows[ei] = w
+  wb.run_command "run.breakpoint"
+  wb.run_command "run.debug"
+  tick_until wb 6000 "live ben dap stopped with y=42" fn (wb2:Workbench)
+    wb2.dbg_session.is_some_and fn (d)
+      (not d.frames.is_empty) and (d.scopes.any (fn (sc) = sc.1.any (fn (v) = (v.name == "y") and (v.value == "42"))))
+  ## Verify persistence across extra ticks
+  for _ in 0..3
+    sync.sleep_ms 6
+    tick_wb wb
+    assert (wb.dbg_session.is_some_and (fn (d) = (not d.frames.is_empty) and (not d.scopes.is_empty)))
+  wb.run_command "run.reset"
+  assert wb.dbg_session.is_none
+  _ = fs.remove_dir_all dir
+  print "PASS test_dap_live_ben_lang_dap"
+
+## ── 6. Tooltips & UI E2E (Explorer/Outline/Breadcrumbs/Tabs/Split-Pane) ──────
+
+pub def test_tooltips_explorer_outline_breadcrumbs_tabs_and_split_pane -> ()
+  mut dir = make_temp_dir "tooltips-ui"
+  mut f1 = dir.join "alpha.rs"
+  mut f2 = dir.join "beta.rs"
+  (fs.write_text f1 "fn alpha_worker(val: i32) -> i32 {\n    val + 1\n}\n\nfn beta_helper() -> i32 {\n    42\n}\n").unwrap
+  (fs.write_text f2 "fn beta_only() {}\n").unwrap
+
+  ## 6a. Explorer & Outline shell_nodes tip writeback + outline_rich_at non-duplication
+  mut wb = Workbench.new [f1]
+  wb.set_lsp_spawner (fn (_l:String, _r:Path) = None)
+  wb.open_folder dir
+  wb.event (Event.Resize 120 36)
+  wb.show_tab Tab.Explorer
+  mut surf = Surface.new 120 36
+  tick_until wb 4000 "explorer rows" (fn (w:Workbench) = not w.shell.explorer.list.rows.is_empty)
+  wb.render surf
+  mut exp_node = find_node_by_id wb.tree "view.explorer"
+  assert (exp_node.is_some_and (fn (n:Node) = (not n.children.is_empty) and (n.children.any (fn (ch:Node) = ch.tip.is_some))))
+
+  ## Outline view: shell_nodes children tips + outline_rich_at non-duplication
+  wb.run_command "view.outline"
+  tick_until wb 4000 "outline rows" (fn (w:Workbench) = w.shell.outline.list.rows.any (fn (r) = r.text.contains "alpha_worker"))
+  wb.render surf
+  mut out_node = find_node_by_id wb.tree "view.outline"
+  assert (out_node.is_some_and (fn (n:Node) = (not n.children.is_empty) and (n.children.any (fn (ch:Node) = ch.tip.is_some))))
+  ## Hover mouse over row 0 of Outline list -> outline_rich_at populates wb.tip.rich
+  mut oarea = wb.shell.outline.list.area
+  assert (oarea.w > 0 and oarea.h > 0)
+  mut opt = Point.new (oarea.x + 2) oarea.y
+  wb.event (Event.Mouse (MouseEvent { kind: MouseKind.Moved, pos: opt, mods: Mods.NONE }))
+  mut oa_after = wb.tip.at.unwrap.1 + 700
+  _ = wb.tick oa_after
+  assert wb.tip.shown.is_some
+  assert wb.tip.rich.is_some
+  mut rich_joined = wb.tip.rich.map_or "" (fn (rich_lines) = (rich_lines.map (fn (l) = (l.map (fn (p) = p.0)).string.join "")).join "\n")
+  assert (rich_joined.contains "alpha_worker")
+  assert (not (rich_joined.contains "fn fn "))
+  assert (not (rich_joined.contains "alpha_workeralpha_worker"))
+  wb.render surf
+  assert wb.tip.drawn.is_some
+
+  ## 6b. Breadcrumbs & truncated tab titles: cut.note + automation node tooltips
+  mut nested = (dir.join "very_long_nested_folder_alpha").join "very_long_nested_folder_beta"
+  (fs.mkdir_p nested).unwrap
+  mut long_name1 = "very_long_filename_for_truncation_tooltip_verification.rs"
+  mut long_name2 = "another_extremely_long_filename_that_forces_tab_bar_truncation.rs"
+  mut lf1 = nested.join long_name1
+  mut lf2 = nested.join long_name2
+  (fs.write_text lf1 "fn long_one() {}\n").unwrap
+  (fs.write_text lf2 "fn long_two() {}\n").unwrap
+  mut wb_narrow = Workbench.new [lf1, lf2]
+  wb_narrow.set_lsp_spawner (fn (_l:String, _r:Path) = None)
+  wb_narrow.open_folder dir
+  wb_narrow.shell.dock.left.visible = false
+  wb_narrow.shell.dock.editor_tabs = true
+  wb_narrow.shell.dock.breadcrumbs = true
+  wb_narrow.event (Event.Resize 44 24)
+  tick_wb wb_narrow
+  mut surf_n = Surface.new 44 24
+  wb_narrow.render surf_n
+  ## Verify automation nodes carry full untruncated path/name in .tip
+  mut ntree = wb_narrow.tree
+  mut bnode = find_node_by_id ntree "breadcrumbs"
+  assert (bnode.is_some_and (fn (n:Node) = n.children.any (fn (ch:Node) = ch.tip.is_some_and (fn (t) = t.contains long_name2))))
+  mut tnode = find_node_by_id ntree "editor_tabs"
+  assert (tnode.is_some_and (fn (n:Node) = n.children.any (fn (ch:Node) = ch.tip.is_some_and (fn (t) = (t.contains long_name1) or (t.contains long_name2)))))
+  ## Verify cut.note recorded full path/name for truncated breadcrumb and truncated tab
+  mut l_narrow = wb_narrow.layout
+  assert l_narrow.breadcrumbs.is_some
+  mut br = l_narrow.breadcrumbs.unwrap
+  mut bc_cut_l = turbine_ui.cut.at (Point.new br.x br.y)
+  mut bc_cut_r = turbine_ui.cut.at (Point.new (br.right - 1) br.y)
+  mut found_bc_cut = bc_cut_l.is_some_and (fn (p) = p.1.contains long_name2) or bc_cut_r.is_some_and (fn (p) = p.1.contains long_name2)
+  if not found_bc_cut
+    mut bx = br.x
+    while bx < br.right
+      if (turbine_ui.cut.at (Point.new bx br.y)).is_some_and (fn (p) = p.1.contains long_name2)
+        found_bc_cut = true
+        break
+      bx += 1
+  assert found_bc_cut
+  assert l_narrow.editor_tabs.is_some
+  mut tr_bar = l_narrow.editor_tabs.unwrap
+  mut found_tab_cut = false
+  mut tx = tr_bar.x
+  while tx < tr_bar.right
+    if (turbine_ui.cut.at (Point.new tx tr_bar.y)).is_some_and (fn (p) = (p.1.contains long_name1) or (p.1.contains long_name2))
+      found_tab_cut = true
+      break
+    tx += 1
+  assert found_tab_cut
+  surf_n.release
+
+  ## 6c. Split-pane hover (tip_window_index_at): left/non-last pane resolves ITS diagnostic & LSP hover!
+  mut f_left = dir.join "left_pane.rs"
+  mut f_right = dir.join "right_pane.rs"
+  (fs.write_text f_left "let left_sym = 1;\n").unwrap
+  (fs.write_text f_right "let right_sym = 2;\n").unwrap
+  mut wb_sp = Workbench.new [f_left]
+  wb_sp.set_lsp_spawner (fn (lang:String, root:Path) = Some (turbine_services.fake.fake_server.map (fn (rpc) = LspClient.with_rpc rpc root lang)))
+  wb_sp.event (Event.Resize 120 36)
+  wb_sp.shell.focus = Focus.Editors
+  wb_sp.split_editor true false
+  wb_sp.goto_file f_right None 0
+  tick_until wb_sp 4000 "split lsp ready" (fn (w:Workbench) = w.lsp.values.any (fn (c:LspClient) = c.is_ready and (c.is_open f_left)))
+  wb_sp.render surf
+  ## Find left_pane window (must NOT be windows.last!)
+  mut canon_left = Workbench.canon f_left
+  mut left_idx: i64 = -1
+  for wi in 0..wb_sp.windows.length
+    if wb_sp.windows[wi].ed.doc.path.is_some_and (fn (p) = (Workbench.canon p) == canon_left)
+      left_idx = wi
+      break
+  assert (left_idx >= 0)
+  assert (left_idx != (wb_sp.windows.length - 1))
+  ## Put a diagnostic ONLY on the left pane
+  mut wl = wb_sp.windows[left_idx]
+  wl.ed.diagnostics = [DiagMark { line: 0, start: 4, r_end: 12, severity: 1, message: "LEFT_PANE_DIAG" }]
+  wb_sp.windows[left_idx] = wl
+  wb_sp.render surf
+  mut left_area = wb_sp.windows[left_idx].ed.area
+  mut left_gw = wb_sp.windows[left_idx].ed.gutter_width
+  mut left_pt = Point.new (left_area.x + left_gw + 6) left_area.y
+  mut diag_tip = wb_sp.tip_at left_pt
+  assert (diag_tip.is_some_and (fn (pair) = pair.1.contains "LEFT_PANE_DIAG"))
+  ## Clear diagnostic and verify mouse LSP hover on left_pane resolves "left_sym", NOT "right_sym"!
+  mut wl2 = wb_sp.windows[left_idx]
+  wl2.ed.diagnostics = []
+  wb_sp.windows[left_idx] = wl2
+  wb_sp.event (Event.Mouse (MouseEvent { kind: MouseKind.Moved, pos: left_pt, mods: Mods.NONE }))
+  mut sp_after = wb_sp.tip.at.unwrap.1 + 700
+  tick_until_at wb_sp sp_after 4000 "split left pane lsp hover" (fn (w:Workbench) = w.tip.shown.is_some)
+  assert (wb_sp.tip.shown.is_some_and (fn (pair) = (pair.1.contains "fake hover: left_sym") and (not (pair.1.contains "right_sym"))))
+
+  surf.release
+  _ = fs.remove_dir_all dir
+  print "PASS test_tooltips_explorer_outline_breadcrumbs_tabs_and_split_pane"
+
+## ── 7. Soft-Wrap Selection E2E ───────────────────────────────────────────────
+
+pub def test_soft_wrap_selection_e2e -> ()
+  mut dir = make_temp_dir "soft-wrap"
+  mut f = dir.join "wrap.txt"
+  mut long_line = "alpha bravo charlie delta echo foxtrot golf hotel india juliet\n"
+  (fs.write_text f long_line).unwrap
+  mut wb = Workbench.new [f]
+  wb.set_lsp_spawner (fn (_l:String, _r:Path) = None)
+  wb.event (Event.Resize 80 24)
+  wb.shell.focus = Focus.Editors
+  mut ei = wb.editor_index.unwrap
+  mut w = wb.windows[ei]
+  w.ed.wrap = true
+  w.ed.wrap_column = 20
+  wb.windows[ei] = w
+  mut surf = Surface.new 80 24
+  wb.render surf
+
+  mut ed0 = wb.windows[ei].ed
+  mut ww = ed0.wrap_width
+  assert_eq ww 20
+  mut wrows = ed0.wrap_rows 0 ww
+  assert (wrows.length >= 3)
+  mut text_x = ed0.area.x + ed0.gutter_width
+  mut y0 = ed0.area.y
+
+  ## 7a. Mouse drag selection across wrapped sub-rows 0 -> 1
+  mut p_down = Point.new (text_x + 2) y0
+  mut p_drag = Point.new (text_x + 5) (y0 + 1)
+  wb.event (Event.Mouse (MouseEvent { kind: MouseKind.Down Button.Left, pos: p_down, mods: Mods.NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: MouseKind.Drag Button.Left, pos: p_drag, mods: Mods.NONE }))
+  wb.event (Event.Mouse (MouseEvent { kind: MouseKind.Up Button.Left, pos: p_drag, mods: Mods.NONE }))
+  mut sel_opt = wb.windows[ei].ed.selection
+  assert sel_opt.is_some
+  mut (sa, sb) = sel_opt.unwrap
+  assert_eq sa 2
+  assert (sb > (wrows[1].0))
+  assert (sb < (wrows[2].0))
+
+  ## 7b. Selection across wrapped rows must NOT bleed onto the `↩` wrap marker
+  mut w_sel = wb.windows[ei]
+  w_sel.ed.anchor = Some 0
+  w_sel.ed.cursor = 45
+  wb.windows[ei] = w_sel
+  wb.render surf
+  mut marker_cell = surf_cell surf (text_x + 20) y0
+  mut sel_cell = surf_cell surf text_x y0
+  assert_eq marker_cell.text "↩"
+  assert (marker_cell.style.bg != sel_cell.style.bg)
+
+  ## 7c. Shift+Down moves/extends selection to next wrapped visual row (same logical line)
+  mut w_k = wb.windows[ei]
+  w_k.ed.anchor = None
+  w_k.ed.cursor = 2
+  wb.windows[ei] = w_k
+  wb.event (Event.Key (KeyEvent.new Key.Down Mods.SHIFT))
+  mut ed_k = wb.windows[ei].ed
+  assert ed_k.selection.is_some
+  assert_eq ed_k.cursor_line_col.0 0
+  assert (ed_k.cursor >= wrows[1].0)
+  assert (ed_k.cursor < wrows[2].0)
+
+  surf.release
+  _ = fs.remove_dir_all dir
+  print "PASS test_soft_wrap_selection_e2e"
+
+pub def main -> ()
+  test_lsp_workbench_e2e_fake_server ()
+  test_lsp_completion_docs_and_hover_rich_tooltip ()
+  test_lsp_live_ben_lang_lsp ()
+  test_dap_workbench_e2e_fake_adapter ()
+  test_dap_live_ben_lang_dap ()
+  test_tooltips_explorer_outline_breadcrumbs_tabs_and_split_pane ()
+  test_soft_wrap_selection_e2e ()
+  print "ok: 7 passed, 0 failed"

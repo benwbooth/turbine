@@ -4,31 +4,31 @@ import path
 import pulldown_cmark
 import turbine_syntax
 
-enum Alignment
+pub enum Alignment
   None
   Left
   Center
   Right
-from turbine_text.unicode import str_width
-from turbine_text.compat import _ben_utf8_chars, _ben_is_alnum
+pub from turbine_text.unicode import str_width
+pub from turbine_text.compat import _ben_utf8_chars, _ben_is_alnum
 
 ## A link in the rendered text: (line, start byte, end byte, target).
 pub type Link = (i64, i64, i64, String)
 @derive(Default, Debug)
 pub struct Rendered
-  text: String
+  pub text: String
   ## Spans per line: (start byte, end byte, kind index).
-  spans: Array[Array[(u32, u32, u8)]]
-  links: Array[Link]
+  pub spans: Array[Array[(u32, u32, u8)]]
+  pub links: Array[Link]
   ## Headings: (line, level, text), for the contents.
-  headings: Array[(i64, u8, String)]
+  pub headings: Array[(i64, u8, String)]
   ## Anchors ("#some-heading" targets): (slug, line).
-  anchors: Array[(String, i64)]
+  pub anchors: Array[(String, i64)]
   ## A diff's: each line's background (1 added, 2 removed, 3 hunk), the
   ## words changed in it, and the place in its file each line stands for.
-  line_bg: Array[u8]
-  words: Array[Array[(u32, u32)]]
-  places: Array[Option[(Path, i64)]]
+  pub line_bg: Array[u8]
+  pub words: Array[Array[(u32, u32)]]
+  pub places: Array[Option[(Path, i64)]]
 
 impl Rendered
   pub def default -> Rendered
@@ -43,7 +43,7 @@ impl Rendered
       places: []
   pub def default_val -> Rendered = Rendered.default
 
-def kind name:String -> u8
+pub def kind name:String -> u8
   (turbine_syntax.kind_index name) ?? 0
 
 ## A heading's anchor, GitHub's way.
@@ -57,30 +57,30 @@ pub def slug s:String -> String
       None
   call_res.string.join ""
 
-struct Out
-  r: Rendered
-  width: i64
+pub struct Out
+  pub r: Rendered
+  pub width: i64
   ## The line being built: its text, spans and links.
-  line: String
-  spans: Array[(u32, u32, u8)]
-  links: Array[(i64, i64, String)]
+  pub line: String
+  pub spans: Array[(u32, u32, u8)]
+  pub links: Array[(i64, i64, String)]
   ## What every line of this block starts with (quote bars, list
   ## indents), and the first line's own (a bullet).
-  prefix: Array[(String, Option[u8])]
-  first_prefix: Option[(String, Option[u8])]
+  pub prefix: Array[(String, Option[u8])]
+  pub first_prefix: Option[(String, Option[u8])]
   ## The next word sticks to what's before it (after a link's ◄).
-  line_nospace: bool
+  pub line_nospace: bool
 
 impl Out
-  def new width:i64 -> Out
+  pub def new width:i64 -> Out
     max_val = 20
     Out { r: Rendered.default_val, width: if (width > max_val) == true then width else max_val, line: "", spans: [], links: [], prefix: [], first_prefix: None, line_nospace: false }
 
-  def lines self -> i64
+  pub def lines self -> i64
     self.r.spans.length
 
   ## Start the line with its prefixes.
-  def begin inout self -> ()
+  pub def begin inout self -> ()
     if not self.line.is_empty
       return ()
     mut parts: Array[(String, Option[u8])] = match self.first_prefix.take
@@ -97,11 +97,11 @@ impl Out
       if let Some(mut k) = k
         self.spans.push (trunc_u32 a, trunc_u32 self.line.length, k)
 
-  def prefix_width self -> i64
+  pub def prefix_width self -> i64
     (self.prefix.map (fn (pair) = str_width pair.0)).sum
 
-  def end_line inout self -> ()
-    mut n = str_lines self
+  pub def end_line inout self -> ()
+    mut n = self.lines
     for (mut a, mut b, mut t) in self.links.drain 0..9223372036854775807
       self.r.links.push (n, a, b, t)
     self.r.text += self.line.trim_end
@@ -111,9 +111,10 @@ impl Out
       (if (a < len) == true then a else len, if (b < len) == true then b else len, k)
     mut spans = call_res.filter (fn ((a, b)) = b > a)
     self.r.spans.push spans
+    self.spans.clear
     self.line = ""
 
-  def blank inout self -> ()
+  pub def blank inout self -> ()
     if not self.line.is_empty
       self.end_line
     if (not self.r.text.is_empty) and (not (self.r.text.ends_with "\n\n"))
@@ -124,7 +125,7 @@ impl Out
       self.end_line
 
   ## Words, wrapped at the width.
-  def words inout self text:String k:Option[u8] link:Option[String] -> ()
+  pub def words inout self text:String k:Option[u8] link:Option[String] -> ()
     mut glue = self.line_nospace
     for (mut i, mut word) in (text.split " ").enumerate
       if i > 0
@@ -172,17 +173,17 @@ impl Out
           self.links.push (a, r_end, t)
 
   ## Text stuck to what's before it (a link's ◄ and ►): no space, no wrap.
-  def attach inout self text:String k:u8 -> ()
+  pub def attach inout self text:String k:u8 -> ()
     self.begin
     mut a = self.line.length
     self.line += text
     self.spans.push (trunc_u32 a, trunc_u32 self.line.length, k)
 
-  def space inout self -> ()
+  pub def space inout self -> ()
     if ((not self.line.is_empty) and (not (self.line.ends_with " "))) and ((str_width self.line) < self.width)
       self.line += " "
 
-  def raw_line inout self text:String spans:Array[(u32, u32, u8)] -> ()
+  pub def raw_line inout self text:String spans:Array[(u32, u32, u8)] -> ()
     self.begin
     mut base = trunc_u32 self.line.length
     self.line += text
@@ -194,7 +195,7 @@ impl Out
 ## Where in a word a key combination is (punctuation around it left out):
 ## modifiers joined by + to a key (Ctrl+Shift+P, Alt+F1, Ctrl+`), or a
 ## key alone that's never a word (F1-F12, Esc, PgUp, PgDn).
-def key_combo word:String -> Option[(i64, i64)]
+pub def key_combo word:String -> Option[(i64, i64)]
   mut start = (word.find (fn (c:String) = not ((c == "(") or (c == "\"") or (c == "'") or (c == "[") or (c == "“"))))?
   mut r_end = word.length
   while r_end > start
@@ -268,24 +269,34 @@ pub def render md:String width:i64 -> Rendered
       match ev
         pulldown_cmark.Event.Text(t) ->
           cell += t
+          table = Some (entry.0, rows, row, cell)
           continue
         pulldown_cmark.Event.Code(t) ->
           cell += t
+          table = Some (entry.0, rows, row, cell)
           continue
         pulldown_cmark.Event.SoftBreak ->
           cell += " "
+          table = Some (entry.0, rows, row, cell)
           continue
         pulldown_cmark.Event.HardBreak ->
           cell += " "
+          table = Some (entry.0, rows, row, cell)
           continue
         pulldown_cmark.Event.End(pulldown_cmark.TagEnd.TableCell) ->
           row.push cell.trim
+          cell = ""
+          table = Some (entry.0, rows, row, cell)
           continue
         pulldown_cmark.Event.End(pulldown_cmark.TagEnd.TableHead) ->
           rows.push row
+          row = []
+          table = Some (entry.0, rows, row, cell)
           continue
         pulldown_cmark.Event.End(pulldown_cmark.TagEnd.TableRow) ->
           rows.push row
+          row = []
+          table = Some (entry.0, rows, row, cell)
           continue
         pulldown_cmark.Event.End(pulldown_cmark.TagEnd.Table) -> ()
         _ -> continue
@@ -294,6 +305,7 @@ pub def render md:String width:i64 -> Rendered
       match ev
         pulldown_cmark.Event.Text(t) ->
           text += t
+          code = Some (entry.0, text)
           continue
         pulldown_cmark.Event.End(pulldown_cmark.TagEnd.CodeBlock) -> ()
         _ -> continue
@@ -309,7 +321,7 @@ pub def render md:String width:i64 -> Rendered
               pulldown_cmark.HeadingLevel.H4 -> 4
               pulldown_cmark.HeadingLevel.H5 -> 5
               pulldown_cmark.HeadingLevel.H6 -> 6
-            heading = Some (n, "", str_lines o)
+            heading = Some (n, "", o.lines)
             style.push (kind (if (n <= 2) == true then "keyword" else "type"))
           pulldown_cmark.Tag.Paragraph ->
             if lists.is_empty or o.first_prefix.is_none
@@ -348,7 +360,10 @@ pub def render md:String width:i64 -> Rendered
           pulldown_cmark.Tag.CodeBlock(k) ->
             mut lang = match k
               pulldown_cmark.CodeBlockKind.Fenced(info) ->
-                ((info.split ",")[0].split " ")[0]
+                mut cparts = info.split ","
+                mut first_c = if cparts.length > 0 then cparts[0] else ""
+                mut sparts = first_c.split " "
+                if sparts.length > 0 then sparts[0] else ""
               pulldown_cmark.CodeBlockKind.Indented -> ""
             code = Some (lang, "")
           pulldown_cmark.Tag.Table ->
@@ -473,19 +488,19 @@ pub def render md:String width:i64 -> Rendered
         min_val_4 = 72
         mut w = if (min_val_3 < min_val_4) == true then min_val_3 else min_val_4
         mut rule = "─".string.repeat w
-        o.raw_line rule [(0, trunc_u32 rule.length, kind "punctuation")]
+        o.raw_line rule [(0 as u32, trunc_u32 rule.length, kind "punctuation")]
         o.blank
       pulldown_cmark.Event.Html(h) ->
         mut t = h.trim
         if let Some(mut id) = html_id t
-          o.r.anchors.push (id, str_lines o)
+          o.r.anchors.push (id, o.lines)
         t_lo = t.to_lower
         if (t_lo == "<br>") or (t_lo == "<br/>") or (t_lo == "<br />")
           o.end_line
       pulldown_cmark.Event.InlineHtml(h) ->
         mut t = h.trim
         if let Some(mut id) = html_id t
-          o.r.anchors.push (id, str_lines o)
+          o.r.anchors.push (id, o.lines)
         t_lo = t.to_lower
         if (t_lo == "<br>") or (t_lo == "<br/>") or (t_lo == "<br />")
           o.end_line
@@ -548,7 +563,7 @@ pub def with_nav_items r_in:Rendered width:i64 items:Array[(String, String)] -> 
   r
 
 ## A code block: in a box, highlighted when its language is known.
-def code_block inout o:Out lang:String text:String -> ()
+pub def code_block inout o:Out lang:String text:String -> ()
   lhs_val = text
   suffix_str = "\n"
   mut text = (if (lhs_val.ends_with suffix_str) == true then Some lhs_val[0:(lhs_val.length - suffix_str.length)] else None) ?? text
@@ -569,7 +584,7 @@ def code_block inout o:Out lang:String text:String -> ()
   lhs_val_5 = str_width label
   formatted = "─".string.repeat (if (lhs_val_4 > lhs_val_5) == true then (lhs_val_4 - lhs_val_5) else 0)
   mut top = "┌$label$formatted┐"
-  o.raw_line top [(0, trunc_u32 top.length, frame)]
+  o.raw_line top [(0 as u32, trunc_u32 top.length, frame)]
   for (mut i, mut line) in (text.split "\n").enumerate
     mut shown = ""
     for ch in _ben_utf8_chars line
@@ -579,7 +594,7 @@ def code_block inout o:Out lang:String text:String -> ()
     mut pad = longest - (str_width shown)
     formatted_2 = " ".string.repeat pad
     mut row = "│ $shown$formatted_2 │"
-    mut sp = [(0, trunc_u32 "│ ".length, frame), (trunc_u32 (row.length - "│".length), trunc_u32 row.length, frame)]
+    mut sp: Array[(u32, u32, u8)] = [(0 as u32, trunc_u32 "│ ".length, frame), (trunc_u32 (row.length - "│".length), trunc_u32 row.length, frame)]
     mut base = trunc_u32 "│ ".length
     mut hit_span: Option[Array[(u32, u32, u8)]] = None
     if let Some(_sp_all) = spans
@@ -598,10 +613,10 @@ def code_block inout o:Out lang:String text:String -> ()
     o.raw_line row sp
   formatted_3 = "─".string.repeat (longest + 2)
   mut bottom = "└$formatted_3┘"
-  o.raw_line bottom [(0, trunc_u32 bottom.length, frame)]
+  o.raw_line bottom [(0 as u32, trunc_u32 bottom.length, frame)]
 
 ## A table, in box characters, its columns fitted to the width.
-def draw_table inout o:Out al:Array[Alignment] rows:Array[Array[String]] -> ()
+pub def draw_table inout o:Out al:Array[Alignment] rows:Array[Array[String]] -> ()
   mut cols = (rows.map (fn (r:Array[String]) = r.length)).max ?? 0
   if cols == 0
     return ()
@@ -631,10 +646,10 @@ def draw_table inout o:Out al:Array[Alignment] rows:Array[Array[String]] -> ()
     mut r: String = "┐"
     formatted = (w.map (fn (n) = "─".string.repeat (n + 2))).join m
     "$l$formatted$r"
-  o.raw_line top [(0, trunc_u32 top.length, frame)]
+  o.raw_line top [(0 as u32, trunc_u32 top.length, frame)]
   for (mut ri, mut r) in rows.enumerate
     mut line = "│"
-    mut sp = [(0, trunc_u32 line.length, frame)]
+    mut sp: Array[(u32, u32, u8)] = [(0 as u32, trunc_u32 line.length, frame)]
     for c in 0..cols
       line += " "
       mut a = trunc_u32 line.length
@@ -674,17 +689,17 @@ def draw_table inout o:Out al:Array[Alignment] rows:Array[Array[String]] -> ()
         mut r: String = "┤"
         formatted_6 = (w.map (fn (n) = "─".string.repeat (n + 2))).join m
         "$l$formatted_6$r"
-      o.raw_line mid [(0, trunc_u32 mid.length, frame)]
+      o.raw_line mid [(0 as u32, trunc_u32 mid.length, frame)]
   mut bottom = do
     mut l: String = "└"
     mut m: String = "┴"
     mut r: String = "┘"
     formatted_7 = (w.map (fn (n) = "─".string.repeat (n + 2))).join m
     "$l$formatted_7$r"
-  o.raw_line bottom [(0, trunc_u32 bottom.length, frame)]
+  o.raw_line bottom [(0 as u32, trunc_u32 bottom.length, frame)]
 
 ## The id (or name) an HTML tag gives its element, if any.
-def html_id tag:String -> Option[String]
+pub def html_id tag:String -> Option[String]
   if ((not (tag.starts_with "<")) or (tag.starts_with "</")) or (tag.starts_with "<!")
     return None
   for attr in [" id=", " name="]

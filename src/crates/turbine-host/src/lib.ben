@@ -12,15 +12,15 @@ import sftp
 import app_fs
 import container
 import win
-from sftp import Attrs
-from win import host_path
+pub from sftp import Attrs
+pub from win import host_path
 pub def host_path s:String -> Path = win.host_path s
-from container import Container
-from win import WinShell
-from sftp import Sftp
-from turbine_text.compat import _ben_fmt_hex, _ben_utf8_chars
+pub from container import Container
+pub from win import WinShell
+pub from sftp import Sftp
+pub from turbine_text.compat import _ben_fmt_hex, _ben_utf8_chars
 
-def _read_head_bytes p:Path n:i64 -> Result[Array[u8], String]
+pub def _read_head_bytes p:Path n:i64 -> Result[Array[u8], String]
   if n <= 0
     return Ok []
   mut out: Array[u8] = []
@@ -50,10 +50,10 @@ def _read_head_bytes p:Path n:i64 -> Result[Array[u8], String]
     return Err "${p.str}: cannot open"
   Ok out
 
-def _is_abs p:Path -> bool
+pub def _is_abs p:Path -> bool
   p.str.starts_with "/"
 
-def _path_ancestors p:Path -> Array[Path]
+pub def _path_ancestors p:Path -> Array[Path]
   mut out: Array[Path] = []
   mut cur = p
   while true
@@ -64,7 +64,7 @@ def _path_ancestors p:Path -> Array[Path]
     cur = par
   out
 
-def _fnv1a_48 s:String -> i64
+pub def _fnv1a_48 s:String -> i64
   mut h: i64 = 1469598103934665603
   mut i: i64 = 0
   while i < s.length
@@ -74,16 +74,16 @@ def _fnv1a_48 s:String -> i64
     i += 1
   h
 
-def _meta_of_fs m:fs.FsMetadata -> Meta
+pub def _meta_of_fs m:fs.FsMetadata -> Meta
   Meta
     is_dir: m.is_dir
     is_file: m.is_file
     is_symlink: m.is_symlink
     len: trunc_u64 m.length
-    modified: m.modified.ok
+    modified: m.modified.ok.map (fn (t:i64) = if t > 100000000000 then t else t * 1000)
     mode: Some (trunc_u32 m.mode)
 
-def rm sf:sftp.Sftp p:Path -> Result[(), String]
+pub def rm sf:sftp.Sftp p:Path -> Result[(), String]
   for (mut name, mut a) in (sf.read_dir p)?
     mut c = p.join name
     if a.is_dir
@@ -93,7 +93,7 @@ def rm sf:sftp.Sftp p:Path -> Result[(), String]
   sf.rmdir p
 
 
-def read_ssh_config p:Path home:Path inout out:Array[String] depth:u32 -> ()
+pub def read_ssh_config p:Path home:Path inout out:Array[String] depth:u32 -> ()
   let Ok(mut t) = fs.read_text p else
     return ()
   for l in str_lines t
@@ -144,13 +144,13 @@ def read_ssh_config p:Path home:Path inout out:Array[String] depth:u32 -> ()
 ## What a file is.
 @derive(Debug, Default, Eq)
 pub struct Meta
-  is_dir: bool
-  is_file: bool
-  is_symlink: bool
-  len: u64
-  modified: Option[i64]
+  pub is_dir: bool
+  pub is_file: bool
+  pub is_symlink: bool
+  pub len: u64
+  pub modified: Option[i64]
   ## Unix permission bits (and the file type's), when known.
-  mode: Option[u32]
+  pub mode: Option[u32]
 
 impl Meta
   pub def default -> Meta
@@ -170,7 +170,7 @@ impl Meta
       Some(val) -> Ok val
       None -> Err "no modification time"
 
-  def of_attrs a:Attrs -> Meta
+  pub def of_attrs a:Attrs -> Meta
     Meta { is_dir: a.is_dir, is_file: a.is_file, is_symlink: a.is_symlink, len: a.size ?? 0, modified: a.modified, mode: a.perm }
 
 
@@ -179,9 +179,9 @@ impl Meta
 ## a link).
 @derive(Debug, Eq)
 pub struct Entry
-  name: String
-  path: Path
-  meta: Meta
+  pub name: String
+  pub path: Path
+  pub meta: Meta
 
 ## This machine, or another over SSH.
 @derive(Default, Eq)
@@ -524,7 +524,7 @@ impl Host
         (cache.with_lock (fn (guard_2) = guard_2.get key)).flatten
 
   ## Where programs found there are remembered (not this machine's).
-  def which_cache self -> Option[Mutex[Dict[(String, Option[String]), Option[Path]]]]
+  pub def which_cache self -> Option[Mutex[Dict[(String, Option[String]), Option[Path]]]]
     match self
       Host.Local ->
         None
@@ -641,7 +641,7 @@ impl Host
 ## The window's host: a Turbine window is one process with one host, set
 ## once it's connected. (Its files and programs go there; its settings
 ## and caches stay on this machine.)
-static mut CURRENT: Mutex[Option[Host]] = Mutex.new (Some Host.Local)
+pub static mut CURRENT: Mutex[Option[Host]] = Mutex.new (Some Host.Local)
 ## The window's host (this machine until one is set).
 pub def current -> Host
   (CURRENT.with_lock (fn (c) = c)) ?? Host.default_val
@@ -652,7 +652,7 @@ pub def set_current h:Host -> ()
 
 ## The window's workspace folders (on its host): the project roots a
 ## file's project is found in without asking the host.
-static mut WORKSPACE: Mutex[Array[Path]] = Mutex.new []
+pub static mut WORKSPACE: Mutex[Array[Path]] = Mutex.new []
 pub def set_workspace roots:Array[Path] -> ()
   WORKSPACE.set roots
 
@@ -667,13 +667,13 @@ pub def command program:String -> Cmd
 ## into a `std::process::Command` (over SSH, an `ssh` that runs it there).
 @derive(Debug)
 pub struct Cmd
-  host: Host
-  program: String
-  args: Array[String]
-  cwd: Option[Path]
-  env: Array[(String, String)]
+  pub host: Host
+  pub program: String
+  pub args: Array[String]
+  pub cwd: Option[Path]
+  pub env: Array[(String, String)]
   ## A line for the host's shell instead of a program (Windows).
-  line: Option[String]
+  pub line: Option[String]
 
 impl Cmd
   pub def arg self_in:Cmd a:String -> Cmd
@@ -799,23 +799,23 @@ pub def quote s:String -> String
 
 ## One host: its shared connection, SFTP session, home and PATH.
 pub struct Ssh
-  host: String
-  args: Array[String]
-  ctl: Path
-  sftp_conn: Mutex[Option[sftp.Sftp]]
-  home: Path
-  path: String
+  pub host: String
+  pub args: Array[String]
+  pub ctl: Path
+  pub sftp_conn: Mutex[Option[sftp.Sftp]]
+  pub home: Path
+  pub path: String
   ## Programs looked for: (name, PATH) -> where.
-  which: Mutex[Dict[(String, Option[String]), Option[Path]]]
+  pub which: Mutex[Dict[(String, Option[String]), Option[Path]]]
   ## Not connected: nothing is asked of it.
-  offline: bool
+  pub offline: bool
   ## "Linux x86_64", "Darwin arm64", "Windows AMD64".
-  system: String
+  pub system: String
   ## A Windows host: the shell sshd runs commands with.
-  win: Option[win.WinShell]
+  pub win: Option[win.WinShell]
 
 impl Ssh
-  def connect host:String -> Result[Ssh, String]
+  pub def connect host:String -> Result[Ssh, String]
     mut args = split_host host
     if args.is_empty
       return Err "no host given"
@@ -862,14 +862,14 @@ impl Ssh
     Ok s
 
   ## ssh running a command line there (through the shared connection).
-  def ssh self remote:String -> process.Command
+  pub def ssh self remote:String -> process.Command
     mut c = process.Command.new "ssh"
     (((((c.arg "-S").arg self.ctl.str).args ["-o", "ControlMaster=no", "-T"]).args self.args).arg "--").arg remote
     c
 
   ## The SFTP session, started again when it's gone (the connection
   ## dropped and came back).
-  def sftp self -> Result[sftp.Sftp, String]
+  pub def sftp self -> Result[sftp.Sftp, String]
     if self.offline
       return Err "not connected to ${self.host}"
     lock = self.sftp_conn
@@ -892,7 +892,7 @@ impl Ssh
 
 ## ssh's arguments for a host as typed ("-p 2222 me@box": split on spaces,
 ## quotes kept together).
-def split_host host:String -> Array[String]
+pub def split_host host:String -> Array[String]
   mut out = []
   mut cur = ""
   mut q: Option[String] = None
@@ -917,7 +917,7 @@ def split_host host:String -> Array[String]
 
 ## The shared connection's socket: short (a socket's path is limited to
 ## about 100 bytes), private.
-def ctl_path host:String -> Path
+pub def ctl_path host:String -> Path
   hv = _fnv1a_48 host
   mut base = (((env.get "XDG_RUNTIME_DIR").map (fn (_p) = Path _p)) ?? (Path (env.get_env_or "TMPDIR" "/tmp"))).join "turbine-ssh"
   _ = fs.mkdir_p base.str
@@ -932,7 +932,7 @@ def ctl_path host:String -> Path
   _ = fs.chmod short.str 0o700
   short.join name
 
-def master_up ctl:Path args:Array[String] -> bool
+pub def master_up ctl:Path args:Array[String] -> bool
   mut c = process.Command.new "ssh"
   (((c.arg "-S").arg ctl.str).args ["-O", "check"]).args args
   ((c.stdin 2).stdout 2).stderr 2
@@ -940,7 +940,7 @@ def master_up ctl:Path args:Array[String] -> bool
 
 ## The shared connection, started when it isn't up. (A password, if one's
 ## needed, is asked for through SSH_ASKPASS: there's no terminal here.)
-def master ctl:Path args:Array[String] host:String -> Result[(), String]
+pub def master ctl:Path args:Array[String] host:String -> Result[(), String]
   if master_up ctl args
     return Ok ()
   _ = fs.remove_file ctl.str

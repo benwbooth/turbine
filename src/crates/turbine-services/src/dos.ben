@@ -9,9 +9,9 @@ import process
 import log
 import rpc
 import build
-from build import sh_quote
-from build import ProblemParser
-from turbine_text.compat import _ben_fmt_hex, _ben_from_str_radix_i64, _ben_utf8_chars, _ben_is_alnum
+pub from build import sh_quote
+pub from build import ProblemParser
+pub from turbine_text.compat import _ben_fmt_hex, _ben_from_str_radix_i64, _ben_utf8_chars, _ben_is_alnum
 
 
 
@@ -40,12 +40,12 @@ impl Toolchain
         "Turbo C++"
 
 
-const DJGPP_NIX: String = @embed_str("../nix/djgpp.nix")
-const GDBSTUB_H: String = @embed_str("../nix/dos/gdbstub.h")
-const GDBSTUB_LICENSE: String = @embed_str("../nix/dos/LICENSE.gdbstub")
+pub const DJGPP_NIX: String = @embed_str("../nix/djgpp.nix")
+pub const GDBSTUB_H: String = @embed_str("../nix/dos/gdbstub.h")
+pub const GDBSTUB_LICENSE: String = @embed_str("../nix/dos/LICENSE.gdbstub")
 ## The GDB stub's start, linked into a DJGPP debug build: before main, it
 ## waits for GDB on COM1 (no change to the program's own source).
-const TURBDBG_C: String = "/* Turbine: the GDB stub (gdbstub.h, BSD-2-Clause, Mario Zechner), started\n   before main so a debug build waits for GDB on COM1. */\n#include <stdio.h>\n#define GDB_IMPLEMENTATION\n#include \"gdbstub.h\"\n__attribute__((constructor)) static void turbine_debug_start(void) { gdb_start(); }\n"
+pub const TURBDBG_C: String = "/* Turbine: the GDB stub (gdbstub.h, BSD-2-Clause, Mario Zechner), started\n   before main so a debug build waits for GDB on COM1. */\n#include <stdio.h>\n#define GDB_IMPLEMENTATION\n#include \"gdbstub.h\"\n__attribute__((constructor)) static void turbine_debug_start(void) { gdb_start(); }\n"
 ## Turbine's DOS folder in the cache: the DJGPP expression, the stub.
 pub def cache -> Path
   mut base = ((env.get "XDG_CACHE_HOME").map (fn (_p) = Path _p)) ?? ((Path ((env.var "HOME") ?? "")).join ".cache")
@@ -58,10 +58,10 @@ pub def cache -> Path
   d
 
 ## The project's settings (`.turbine/dos.json`).
-def settings root:Path -> json.Json
+pub def settings root:Path -> json.Json
   ((fs.read_text (root.join ".turbine/dos.json")).ok.and_then (fn (t) = (json.try_parse t).ok)) ?? json.null_val
 
-def _fnv1a_hex s:String -> String
+pub def _fnv1a_hex s:String -> String
   mut h: u64 = 14695981039346656037
   mut i: i64 = 0
   while i < s.length
@@ -143,7 +143,7 @@ pub def main_source root:Path -> Option[Path]
     (fs.read_text f).is_ok_and (fn (t) = (t.contains "main(") or (t.contains "main ("))
 
 ## The project's C and C++ files (not too deep, not build output).
-def sources root:Path -> Array[Path]
+pub def sources root:Path -> Array[Path]
   mut out = []
   mut stack = [(root.to_path_buf, 0)]
   while let Some((mut d, mut depth)) = stack.pop
@@ -159,16 +159,16 @@ def sources root:Path -> Array[Path]
         out.push p
   out
 
-const NIX: String = "nix --extra-experimental-features 'nix-command flakes'"
+pub const NIX: String = "nix --extra-experimental-features 'nix-command flakes'"
 ## Shell: `$D` set to DJGPP's folder (built from Turbine's expression once).
-def djgpp_root -> String
+pub def djgpp_root -> String
   ts_val = (cache.join "djgpp.nix").display
   formatted = sh_quote "$ts_val"
   "D=\$($NIX build --impure --no-link --print-out-paths --file $formatted) &&"
 
 ## Shell: Open Watcom's tools on the PATH and `WATCOM` set (nixpkgs', unfree
 ## allowed for it alone, when it isn't installed).
-def watcom_env -> String
+pub def watcom_env -> String
   if rpc.on_path "wcl386"
     return ""
   mut expr = "with import (builtins.getFlake \"nixpkgs\") { system = builtins.currentSystem; config.allowUnfree = true; }; open-watcom-v2"
@@ -363,7 +363,7 @@ pub def orphan_debuggers -> Array[i32]
   out
 
 ## Local TCP ports with a connection up (from /proc/net/tcp and tcp6).
-def established_ports -> Set[u16]
+pub def established_ports -> Set[u16]
   mut out: Set[u16] = Set.new
   for f in ["/proc/net/tcp", "/proc/net/tcp6"]
     for line in (str_lines ((fs.read_text f) ?? "")).skip 1
@@ -383,7 +383,7 @@ pub def debug_build file:Path root:Path port:u16 -> String
   "${build_command Toolchain.Djgpp file root true} && (setsid $dosbox -fastlaunch -conf $formatted >/dev/null 2>&1 &) && sleep 4"
 
 ## The C++ standard a Makefile asks for (its first -std=…), if any.
-def makefile_std dir:Path -> Option[String]
+pub def makefile_std dir:Path -> Option[String]
   mut text = (["Makefile", "makefile", "GNUmakefile"].find_map (fn (m) = (fs.read_text (dir.join m)).ok))?
   mut at = ((text.find "-std=")?) + 5
   mut std: String = (_ben_utf8_chars text[at:]).take_while (fn (c) = (_ben_is_alnum c) or (c == "+"))
@@ -452,7 +452,7 @@ pub def clangd root:Path base:Array[String] -> Option[Array[String]]
 
 ## A shell command run with DOSBox-X on a private X display (never the
 ## desktop's), killed hard after.
-def on_private_display cmd:String dir:Path -> Output
+pub def on_private_display cmd:String dir:Path -> Output
   mut x = (((((process.Command.new "nix").args ["shell", "nixpkgs#xorg.xvfb", "-c", "Xvfb", ":78", "-screen", "0", "1024x768x24"]).env_remove "WAYLAND_DISPLAY").stdout 2).stderr 2).spawn.unwrap
   sync.sleep_ms (2 * 1000)
   mut out = (((((((process.Command.new "sh").arg "-c").arg cmd).current_dir dir).env_remove "WAYLAND_DISPLAY").env "DISPLAY" ":78").env "SDL_AUDIODRIVER" "dummy").output.unwrap

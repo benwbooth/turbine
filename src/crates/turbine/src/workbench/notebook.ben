@@ -14,15 +14,15 @@ import turbine_syntax
 import markdown
 import workbench.images
 import turbine_ui.theme
-from turbine_syntax import LineSpans
-from turbine_ui.event import Event, Key, KeyEvent, ModKey, Mods, MouseEvent
-from turbine_text.compat import _ben_arr_take_str, _ben_fmt_hex, _ben_path_ancestors, _ben_trim_end_matches, _ben_utf8_chars
+pub from turbine_syntax import LineSpans
+pub from turbine_ui.event import Event, Key, KeyEvent, ModKey, Mods, MouseEvent
+pub from turbine_text.compat import _ben_arr_take_str, _ben_fmt_hex, _ben_path_ancestors, _ben_trim_end_matches, _ben_utf8_chars
 
-const HELPER: String = @embed_str("nb_kernel.py")
+pub const HELPER: String = @embed_str("nb_kernel.py")
 ## The gutter: "[12] ▶ ┃".
-const GUTTER: i32 = 9
+pub const GUTTER: i32 = 9
 ## Output lines shown, at most, per output (the rest said).
-const MAX_OUT: i64 = 40
+pub const MAX_OUT: i64 = 40
 @derive(Debug, Eq)
 pub enum Kind
   Code
@@ -37,21 +37,21 @@ pub enum Output
   Image(path: Path, size: (u32, u32))
 
 pub struct Cell
-  kind: Kind
-  ed: EditorView
-  outputs: Array[Output]
-  count: Option[u64]
-  running: bool
+  pub kind: Kind
+  pub ed: EditorView
+  pub outputs: Array[Output]
+  pub count: Option[u64]
+  pub running: bool
   ## The cell as read (its metadata and the rest kept on save).
-  raw: json.Json
+  pub raw: json.Json
   ## The outputs as read/made, in the notebook's own JSON.
-  raw_outputs: Array[json.Json]
-  id: u64
-  hl_version: u64
-  md: Option[(u64, i64, Rendered)]
+  pub raw_outputs: Array[json.Json]
+  pub id: u64
+  pub hl_version: u64
+  pub md: Option[(u64, i64, Rendered)]
 
 ## A message from the kernel's helper, made ready off the UI thread.
-enum KMsg
+pub enum KMsg
   Ready(String)
   Fatal(String)
   Count(u64, u64)
@@ -61,54 +61,54 @@ enum KMsg
   Restarted
   Exited
 
-struct Kernel
-  child: process.Child
-  stdin: process.ChildPipe
-  rx: Channel[KMsg]
+pub struct Kernel
+  pub child: process.Child
+  pub stdin: process.ChildPipe
+  pub rx: Channel[KMsg]
   ## The helper's own process id (on the window's host), for a Ctrl+C.
-  pid: sync.AtomicUsize
+  pub pid: sync.AtomicUsize
 
 impl Kernel
-  def drop inout self -> ()
+  pub def drop inout self -> ()
     formatted = Dict { "op": "shutdown" }
     self.stdin.write_all ("$formatted" + "\n")
     self.child.kill
     self.child.wait
 
 pub struct Notebook
-  cells: Array[Cell]
-  sel: i64
-  editing: bool
+  pub cells: Array[Cell]
+  pub sel: i64
+  pub editing: bool
   ## Rows scrolled.
-  scroll: i64
-  raw: json.Json
-  lang: String
-  kernel_name: String
-  kernel: Option[Kernel]
-  starting: Option[Channel[Result[Kernel, String]]]
+  pub scroll: i64
+  pub raw: json.Json
+  pub lang: String
+  pub kernel_name: String
+  pub kernel: Option[Kernel]
+  pub starting: Option[Channel[Result[Kernel, String]]]
   ## Cells waiting for the kernel: (id, code).
-  queue: Array[(u64, String)]
-  state: String
-  next_id: u64
+  pub queue: Array[(u64, String)]
+  pub state: String
+  pub next_id: u64
   ## "d" pressed once (dd deletes).
-  d_once: bool
-  hl: Option[Channel[(u64, u64, Array[LineSpans])]]
+  pub d_once: bool
+  pub hl: Option[Channel[(u64, u64, Array[LineSpans])]]
   ## Where things were drawn: the toolbar's buttons, each cell's rows
   ## (cell, its rect, its source's rect, the run button).
-  buttons: Array[(Rect, String)]
-  places: Array[(i64, Rect, Rect, Rect)]
-  last_click: Option[(i64, i64)]
-  changed: bool
+  pub buttons: Array[(Rect, String)]
+  pub places: Array[(i64, Rect, Rect, Rect)]
+  pub last_click: Option[(i64, i64)]
+  pub changed: bool
 
 ## The cell's text from the notebook's "source" (a string or lines).
-def source_of v:json.Json -> String
+pub def source_of v:json.Json -> String
   match v
     json.Json.String(mut s) -> s
     json.Json.Array(mut a) -> a.filter_map (fn (_jv:json.Json) = _jv.as_str)
     _ -> ""
 
 ## Text as nbformat keeps it: lines, each but the last with its newline.
-def as_lines s:String -> json.Json
+pub def as_lines s:String -> json.Json
   mut v = []
   mut rest = s
   while let Some(i) = rest.find "\n"
@@ -119,7 +119,7 @@ def as_lines s:String -> json.Json
   json.from_array v
 
 ## ANSI colour codes out of a traceback.
-def strip_ansi s:String -> String
+pub def strip_ansi s:String -> String
   mut out = ""
   mut it = (_ben_utf8_chars s).peekable
   while let Some(c) = it.next
@@ -134,12 +134,12 @@ def strip_ansi s:String -> String
   out
 
 ## Pictures go here, named for what's in them.
-def picture_dir -> Path
+pub def picture_dir -> Path
   env.temp_dir.join "turbine-nb-${process.id}"
 
 ## An output in the notebook's JSON as Turbine shows it (pictures
 ## written to files). Off the UI thread.
-def output_of v:json.Json -> Option[Output]
+pub def output_of v:json.Json -> Option[Output]
   match v["output_type"].as_str?
     "stream" ->
       Some (Output.Text (source_of v["text"]) (v["name"] == "stderr"))
@@ -162,7 +162,7 @@ def output_of v:json.Json -> Option[Output]
     _ ->
       None
 
-def data_output d:json.Json -> Option[Output]
+pub def data_output d:json.Json -> Option[Output]
   for (mut mime, mut ext) in [("image/png", "png"), ("image/jpeg", "jpg"), ("image/gif", "gif")]
     call_res = d[mime].as_str.map fn (s_in:String)
       mut s = s_in
@@ -189,7 +189,7 @@ def data_output d:json.Json -> Option[Output]
 ## A cell read from the notebook: (kind, source, outputs, count, raw).
 pub type ReadCell = (Kind, String, Array[Output], Option[u64], json.Json)
 ## The notebook's JSON, read (off the UI thread).
-def read text:String -> Result[(json.Json, Array[ReadCell]), String]
+pub def read text:String -> Result[(json.Json, Array[ReadCell]), String]
   mut v: json.Json = ((json.try_parse text).map_err (fn (e) = "Not a notebook: $e"))?
   mut cells = ((v.get_mut "cells").and_then (fn (c:json.Json) = c.as_array)) ?? []
   mut out = cells.map fn (c)
@@ -202,7 +202,7 @@ def read text:String -> Result[(json.Json, Array[ReadCell]), String]
   Ok (v, out)
 
 impl Notebook
-  def new raw:json.Json cells:Array[ReadCell] -> Notebook
+  pub def new raw:json.Json cells:Array[ReadCell] -> Notebook
     mut lang = ((raw["metadata"]["language_info"]["name"].as_str.or_else (fn () = raw["metadata"]["kernelspec"]["language"].as_str)) ?? "python").to_lower
     mut kernel_name = raw["metadata"]["kernelspec"]["name"].as_str ?? "python3"
     mut nb = Notebook { cells: [], sel: 0, editing: false, scroll: 0, raw: raw, lang: lang, kernel_name: kernel_name, kernel: None, starting: None, queue: [], state: "no kernel", next_id: 1, d_once: false, hl: None, buttons: [], places: [], last_click: None, changed: false }
@@ -216,7 +216,7 @@ impl Notebook
       nb.cells.push c
     nb
 
-  def cell inout self kind:Kind src:String raw:json.Json -> Cell
+  pub def cell inout self kind:Kind src:String raw:json.Json -> Cell
     mut ed = EditorView.new (Document.from_str src)
     ed.line_numbers = false
     mut id = self.next_id
@@ -255,7 +255,7 @@ impl Notebook
 
   ## Each cell's rows: its source (Markdown rendered when not edited),
   ## its outputs, a gap.
-  def rows_of self i:i64 width:i32 -> (i64, i64)
+  pub def rows_of self i:i64 width:i32 -> (i64, i64)
     mut c = self.cells[i]
     mut src = do
       scrutinee = (c.kind, c.md)
@@ -278,7 +278,7 @@ impl Notebook
     mut out: i64 = (c.outputs.map (fn (o:Output) = out_rows o width)).sum
     (src, out)
 
-  def top_of self i:i64 width:i32 -> i64
+  pub def top_of self i:i64 width:i32 -> i64
     call_res = (0..i).map fn (k)
       mut (s, o) = self.rows_of k width
       (s + o) + 1
@@ -286,7 +286,7 @@ impl Notebook
 
 
 ## An output's rows in a column `width` wide.
-def out_rows o:Output width:i32 -> i64
+pub def out_rows o:Output width:i32 -> i64
   match o
     Output.Text(mut text, _) ->
       max_val = (str_lines (_ben_trim_end_matches text "\n")).length
@@ -311,7 +311,7 @@ def out_rows o:Output width:i32 -> i64
 
 ## Kernel messages from the helper's lines (pictures written here, off
 ## the UI thread).
-def kmsg v:json.Json -> Option[KMsg]
+pub def kmsg v:json.Json -> Option[KMsg]
   mut cell = v["cell"].as_u64 ?? 0
   match_val = match v["type"].as_str?
     "ready" -> KMsg.Ready (v["mode"].as_str ?? "")
@@ -344,7 +344,7 @@ pub def venv_python dir:Path root:Path -> Option[Path]
   None
 
 ## Start the helper for a notebook (off the UI thread).
-def start_kernel name:String cwd:Path root:Path -> Result[Kernel, String]
+pub def start_kernel name:String cwd:Path root:Path -> Result[Kernel, String]
   mut python = (venv_python cwd root) ?? (Path "python3")
   mut cmd = (turbine_host.command "${python.display}").arg "-u"
   if turbine_host.current.is_local
@@ -381,7 +381,7 @@ def start_kernel name:String cwd:Path root:Path -> Result[Kernel, String]
   Ok (Kernel { child: child, stdin: stdin, rx: rx, pid: pid })
 
 impl Workbench
-  def is_notebook_file w:EdWin -> bool
+  pub def is_notebook_file w:EdWin -> bool
     mut cond = ((w.term.is_none and w.special.is_none) and w.dock.is_none)
     if cond
       cond = w.ed.doc.path.is_some_and fn (p)
@@ -565,7 +565,7 @@ impl Workbench
         w.ed.cursor = 0
 
   ## Run cells (Markdown ones just leave editing).
-  def nb_run inout self id:u32 which:Array[i64] -> ()
+  pub def nb_run inout self id:u32 which:Array[i64] -> ()
     mut root = self.shell.explorer.root
     let Some(mut nb) = self.notebooks.get_mut id else
       return ()
@@ -665,7 +665,7 @@ impl Workbench
     true
 
   ## A new cell above (0) or below (1) the chosen one, chosen, edited.
-  def nb_insert inout self id:u32 below:i64 kind:Kind -> ()
+  pub def nb_insert inout self id:u32 below:i64 kind:Kind -> ()
     let Some(mut nb) = self.notebooks.get_mut id else
       return ()
     min_val = nb.sel + below
@@ -877,7 +877,7 @@ impl Workbench
     true
 
   ## Keep the chosen cell (its cursor, when edited) in view.
-  def nb_follow inout self id:u32 -> ()
+  pub def nb_follow inout self id:u32 -> ()
     let Some(mut w) = self.windows.find (fn (w) = w.win.id == id) else
       return ()
     mut inner = w.win.inner

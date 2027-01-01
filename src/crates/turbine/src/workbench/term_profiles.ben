@@ -7,22 +7,22 @@ import log
 import turbine_host
 import dock
 import cli_run
-from dock import Tab
+pub from dock import Tab
 import turbine_ui as ui
-from turbine_text.compat import _ben_utf8_chars
+pub from turbine_text.compat import _ben_utf8_chars
 
 @derive(Debug, Default, Eq, Json, FromJson)
 pub struct Profile
-  name: String
+  pub name: String
   ## The program, and its arguments.
-  path: String
+  pub path: String
   @serde(default, skip_serializing_if = "Vec::is_empty")
-  args: Array[String]
+  pub args: Array[String]
   ## The folder it starts in (empty: the project's).
   @serde(default, skip_serializing_if = "String::is_empty")
-  cwd: String
+  pub cwd: String
   @serde(default, skip_serializing_if = "Vec::is_empty")
-  env: Array[(String, String)]
+  pub env: Array[(String, String)]
 
 impl Profile
   pub def default -> Profile
@@ -37,20 +37,20 @@ impl Profile
 impl Profile
   ## A shell started as one (no arguments but a login flag): Turbine's
   ## shell integration (command marks) applies.
-  def is_plain_shell self -> bool
+  pub def is_plain_shell self -> bool
     self.args.all (fn (a:String) = ((a == "-l") or (a == "--login")) or (a == "-i"))
 
 
 @derive(Default)
 pub struct TermProfiles
-  user: Array[Profile]
+  pub user: Array[Profile]
   ## The default's name (None: the login shell).
-  default: Option[String]
+  pub default: Option[String]
   ## Shells found here, looked for in the background.
-  found: Option[Array[Profile]]
-  looking: bool
+  pub found: Option[Array[Profile]]
+  pub looking: bool
   ## Terminals that close when their program exits without an error.
-  close_on_exit: Dict[u32, i64]
+  pub close_on_exit: Dict[u32, i64]
 
 impl TermProfiles
   pub def default -> TermProfiles
@@ -63,9 +63,9 @@ impl TermProfiles
   pub def default_val -> TermProfiles = TermProfiles.default
 
 ## Shells worth offering, looked for on PATH as well as in /etc/shells.
-const SHELLS: Array[String] = ["bash", "zsh", "fish", "nu", "bensh", "tessh", "pwsh", "xonsh", "elvish", "ksh", "dash", "sh"]
+pub const SHELLS: Array[String] = ["bash", "zsh", "fish", "nu", "bensh", "tessh", "pwsh", "xonsh", "elvish", "ksh", "dash", "sh"]
 ## The shells on this machine, one per name, in SHELLS' order.
-def detect -> Array[Profile]
+pub def detect -> Array[Profile]
   mut paths: Array[Path] = ((((str_lines ((fs.read_text "/etc/shells") ?? "")).map (fn (_s) = _s.trim)).filter (fn (l) = l.starts_with "/")).map (fn (_p) = Path _p)).filter (fn (p) = p.is_file)
   if let Some(mut path) = env.get "PATH"
     for name in SHELLS
@@ -157,7 +157,7 @@ impl Workbench
           v.push p
     v
 
-  def term_profile self name:String -> Option[Profile]
+  pub def term_profile self name:String -> Option[Profile]
     self.term_profile_list.find (fn (p) = p.name == name)
 
   ## New Terminal: the default profile, else the login shell.
@@ -181,7 +181,7 @@ impl Workbench
     self.shell_terminal_shown
 
   ## The terminal just made: closes when its shell exits, shown in the panel.
-  def shell_terminal_shown inout self -> ()
+  pub def shell_terminal_shown inout self -> ()
     if let Some(mut id) = (self.windows.last.filter (fn (w) = w.term.is_some)).map (fn (w) = w.win.id)
       (self.term_profiles.close_on_exit.entry id).or_insert_with os_monotonic_ms
       self.layout_dock
@@ -219,7 +219,7 @@ impl Workbench
 
   ## A list of the profiles to pick from, at `at`: each's action is
   ## `prefix` and its name (the default marked).
-  def term_profile_picker inout self at:Point prefix:String with_new:bool -> ()
+  pub def term_profile_picker inout self at:Point prefix:String with_new:bool -> ()
     self.term_profiles_look
     mut list = self.term_profile_list
     mut default = self.term_profiles.default
@@ -244,7 +244,7 @@ impl Workbench
     self.status_menu = Some (popup, at, acts)
 
   ## Where a picker opened from the menu or the palette goes.
-  def picker_point self -> Point
+  pub def picker_point self -> Point
     opt_val = (self.panel_buttons.find (fn (b) = b.1 == "profiles")).map (fn (b) = Point.new b.0.x (b.0.y + 1))
     block_val = do
       mut s = self.screen
@@ -279,7 +279,7 @@ impl Workbench
         return false
     true
 
-  def term_profile_dialog inout self -> ()
+  pub def term_profile_dialog inout self -> ()
     mut d = ((Dialog.new "tprof_create" "Create Terminal Profile").body (ui.col [(ui.input "name" "~N~ame:" "").chars 50, (ui.input "command" "~C~ommand:" "").chars 50, (ui.input "cwd" "~F~older:" "").chars 50, ui.label (cli_run.wrap "The command with its arguments, as a shell would split them (\"zsh -l\", \"ssh build-box\", \"python3 -q\"). Folder: empty for the project's." 56)])).buttons [ui.button "ok" "C~r~eate" true, ui.button "cancel" "Cancel" false]
     self.dialog = Some d
 

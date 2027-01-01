@@ -7,30 +7,30 @@ import turbine_host
 import markdown
 import dock
 import turbine_host.app_fs
-from dock import Tab
-from dock import Part
-from chat_box import Attach
-from chat_box import SPECIALS
-from turbine_text.compat import _ben_fmt_hex
+pub from dock import Tab
+pub from dock import Part
+pub from chat_box import Attach
+pub from chat_box import SPECIALS
+pub from turbine_text.compat import _ben_fmt_hex
 
 @derive(Default)
 pub struct SessionState
   ## The last JSON written (only changes are written).
-  last: String
+  pub last: String
   ## When it was last looked at.
-  checked: Option[i64]
+  pub checked: Option[i64]
   ## Unsaved text written: window id → the document version.
-  backed_up: Dict[u32, u64]
+  pub backed_up: Dict[u32, u64]
   ## Restored already (the look can be set again in tests).
-  restored: bool
+  pub restored: bool
   ## The session being read in the background (nothing is written
   ## meanwhile: an empty session would go over it).
-  restoring: Option[Channel[Option[Restored]]]
+  pub restoring: Option[Channel[Option[Restored]]]
   ## Each write's number, and the newest written: a slow write of older
   ## state never lands after a newer one (the last save at exit).
-  generation: u64
-  written: Mutex[u64]
-  last_fp: Option[u64]
+  pub generation: u64
+  pub written: Mutex[u64]
+  pub last_fp: Option[u64]
 
 impl SessionState
   pub def default -> SessionState
@@ -45,16 +45,16 @@ impl SessionState
       last_fp: None
   pub def default_val -> SessionState = SessionState.default
 
-def _sfnv_i64 h:u64 v:i64 -> u64
+pub def _sfnv_i64 h:u64 v:i64 -> u64
   (h ^ (v as u64)) * 0x100000001b3
 
-def _sfnv_str h_in:u64 s:String -> u64
+pub def _sfnv_str h_in:u64 s:String -> u64
   mut h = _sfnv_i64 h_in s.length
   for hb in s.bytes
     h = (h ^ (hb as u64)) * 0x100000001b3
   h
 
-def _sfnv_part h_in:u64 p:Part -> u64
+pub def _sfnv_part h_in:u64 p:Part -> u64
   mut h = _sfnv_i64 h_in (if p.visible then 1 else 0)
   h = _sfnv_i64 h (p.size as i64)
   h = _sfnv_i64 h p.tabs.length
@@ -67,7 +67,7 @@ def _sfnv_part h_in:u64 p:Part -> u64
 impl Workbench
   ## Where this project's session goes (None without a look path: tests
   ## and runs that keep nothing).
-  def session_dir inout self -> Option[Path]
+  pub def session_dir inout self -> Option[Path]
     mut base = ((Some ((self.look_path?).parent))?).join "sessions"
     mut h: u64 = -3750763034362895579
     key_path = match self.workspace.file
@@ -85,11 +85,11 @@ impl Workbench
   pub def hot_exit self -> bool
     self.look_path.is_some
 
-  def session_windows inout self -> Array[EdWin]
+  pub def session_windows inout self -> Array[EdWin]
     self.windows.filter fn (w)
       ((w.term.is_none and w.special.is_none) and w.dock.is_none) and (w.mirror.is_none_or (fn (m) = m == w.win.id))
 
-  def session_fingerprint inout self -> u64
+  pub def session_fingerprint inout self -> u64
     mut h: u64 = -3750763034362895579
     h = _sfnv_str h self.shell.explorer.root.str
     h = _sfnv_i64 h self.shell.explorer.extra.length
@@ -160,7 +160,7 @@ impl Workbench
     h = _sfnv_i64 h self.xtrees.length
     h
 
-  def session_json inout self -> json.Json
+  pub def session_json inout self -> json.Json
     mut files: Array[json.Json] = self.session_windows.map fn (w)
       mut e = w.ed
       Dict { "id": w.win.id, "path": e.doc.path.map (fn (p) = "${p.display}"), "cursor": e.cursor, "anchor": e.anchor, "scroll_y": e.scroll_y, "scroll_x": e.scroll_x, "dirty": e.doc.dirty, "lang": w.lang_fixed, "zoomed": w.win.zoomed }
@@ -439,12 +439,12 @@ impl Workbench
 ## still there, breakpoints in files still there, and each file's document
 ## (with its unsaved changes) and saved state.
 pub struct Restored
-  v: json.Json
-  folders: Array[Path]
-  breakpoints: Array[(Path, Set[u32])]
-  docs: Array[(Document, json.Json)]
+  pub v: json.Json
+  pub folders: Array[Path]
+  pub breakpoints: Array[(Path, Set[u32])]
+  pub docs: Array[(Document, json.Json)]
 
-def read_session dir:Path open_before_s:String -> Option[Restored]
+pub def read_session dir:Path open_before_s:String -> Option[Restored]
   mut text = (fs.read_text (dir.join "session.json")).ok?
   mut v: json.Json = (json.try_parse text).ok?
   mut folders = ((v["folders"].as_array.flatten.filter_map (fn (x:json.Json) = x.as_str)).map (fn (_p) = Path _p)).filter (fn (f) = turbine_host.app_fs.is_dir f)
@@ -513,11 +513,11 @@ pub def attach_from v:json.Json -> Option[Attach]
 
 impl Workbench
 
-def part_json p:Part -> json.Json
+pub def part_json p:Part -> json.Json
   Dict { "size": p.size, "visible": p.visible, "active": p.active }
 
 ## A side bar or the panel as last time (its tabs are the app's own).
-def restore_part inout p:Part v:json.Json -> ()
+pub def restore_part inout p:Part v:json.Json -> ()
   if let Some(mut size) = v["size"].as_i64
     max_val = trunc_i32 size
     max_val_2 = 1

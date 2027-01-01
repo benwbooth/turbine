@@ -8,22 +8,22 @@ import libc
 import turbine_ui.frame
 import turbine_ui.theme
 import turbine_ui
-from turbine_text.unicode import str_width
-from turbine_ui.event import Button
-from turbine_ui.event import Key
-from turbine_ui.event import KeyEvent
-from turbine_ui.event import MouseEvent
-from turbine_ui.event import MouseKind
-from turbine_ui.theme import Style
-from turbine_ui.theme import Theme
-from turbine_ui import Canvas
-from turbine_ui import Point
-from turbine_ui import Rect
-from turbine_text.compat import _ben_arr_take_str, _ben_from_str_radix_u32, _ben_utf8_chars, _ben_is_alnum
+pub from turbine_text.unicode import str_width
+pub from turbine_ui.event import Button
+pub from turbine_ui.event import Key
+pub from turbine_ui.event import KeyEvent
+pub from turbine_ui.event import MouseEvent
+pub from turbine_ui.event import MouseKind
+pub from turbine_ui.theme import Style
+pub from turbine_ui.theme import Theme
+pub from turbine_ui import Canvas
+pub from turbine_ui import Point
+pub from turbine_ui import Rect
+pub from turbine_text.compat import _ben_arr_take_str, _ben_from_str_radix_u32, _ben_utf8_chars, _ben_is_alnum
 
 
 
-def walk n:Node p:Array[i64] inout open:Set[Array[i64]] -> ()
+pub def walk n:Node p:Array[i64] inout open:Set[Array[i64]] -> ()
   if n.is_branch
     open.insert p
   for (mut i, mut c) in n.children.enumerate
@@ -48,26 +48,26 @@ pub enum Kind
 
 @derive(Debug)
 pub struct Node
-  key: Option[String]
-  value: Option[String]
-  kind: Kind
+  pub key: Option[String]
+  pub value: Option[String]
+  pub kind: Kind
   ## Where it starts in the source (0-based), when the format tells.
-  line: Option[i64]
+  pub line: Option[i64]
   ## A value's bytes in the source (JSON's literals, XML's attribute
   ## values and text), so it can be edited in place.
-  span: Option[(i64, i64)]
+  pub span: Option[(i64, i64)]
   ## An object member's key in the source, quotes included (JSON).
-  key_span: Option[(i64, i64)]
-  children: Array[Node]
+  pub key_span: Option[(i64, i64)]
+  pub children: Array[Node]
 
 impl Node
-  def leaf key:Option[String] kind:Kind value:String line:Option[i64] -> Node
+  pub def leaf key:Option[String] kind:Kind value:String line:Option[i64] -> Node
     Node { key: key, value: Some value, kind: kind, line: line, span: None, key_span: None, children: [] }
 
-  def branch key:Option[String] kind:Kind line:Option[i64] children:Array[Node] -> Node
+  pub def branch key:Option[String] kind:Kind line:Option[i64] children:Array[Node] -> Node
     Node { key: key, value: None, kind: kind, line: line, span: None, key_span: None, children: children }
 
-  def at self_in:Node span:(i64, i64) -> Node
+  pub def at self_in:Node span:(i64, i64) -> Node
     mut self = self_in
     self.span = Some span
     self
@@ -113,7 +113,7 @@ pub def parse format:String text:String -> Result[Node, String]
     _ ->
       Err "no tree for $format"
 
-def from_toml key:Option[String] v:json.Json -> Node
+pub def from_toml key:Option[String] v:json.Json -> Node
   if v.is_string
     return Node.leaf key Kind.Str v.to_str None
   if v.is_bool
@@ -139,7 +139,7 @@ def from_toml key:Option[String] v:json.Json -> Node
     return Node.branch key Kind.Object None kids
   Node.leaf key Kind.Null "null" None
 
-def from_yaml key:Option[String] v:serde_yaml.YamlValue -> Node
+pub def from_yaml key:Option[String] v:serde_yaml.YamlValue -> Node
   if v.kind == "str"
     return Node.leaf key Kind.Str v.str_val None
   if v.kind == "int"
@@ -165,7 +165,7 @@ def from_yaml key:Option[String] v:serde_yaml.YamlValue -> Node
     return Node.branch key Kind.Object None kids
   Node.leaf key Kind.Null "null" None
 
-def _xml_line_at text:String off:i64 -> i64
+pub def _xml_line_at text:String off:i64 -> i64
   mut n: i64 = 0
   mut i: i64 = 0
   while i < off and i < text.length
@@ -174,7 +174,7 @@ def _xml_line_at text:String off:i64 -> i64
     i += 1
   n
 
-def _find_from s:String sub:String start:i64 -> Option[i64]
+pub def _find_from s:String sub:String start:i64 -> Option[i64]
   if start >= s.length
     return None
   idx = str_index_of s[start:] sub
@@ -182,7 +182,7 @@ def _find_from s:String sub:String start:i64 -> Option[i64]
     return None
   Some (start + idx)
 
-def from_xml text:String doc:xml.XmlDocument n:xml.XmlNode inout cursor:i64 -> Node
+pub def from_xml text:String doc:xml.XmlDocument n:xml.XmlNode inout cursor:i64 -> Node
   mut tag_off = cursor
   if let Some(pos) = _find_from text "<${n.raw_name}" cursor
     tag_off = pos
@@ -221,12 +221,12 @@ def from_xml text:String doc:xml.XmlDocument n:xml.XmlNode inout cursor:i64 -> N
 
 ## JSON (with // and /* */ comments and trailing commas, as JSONC has),
 ## keeping each value's line.
-struct P
-  b: Array[u8]
-  i: i64
-  line: i64
+pub struct P
+  pub b: Array[u8]
+  pub i: i64
+  pub line: i64
 
-def parse_jsonc text:String -> Result[Node, String]
+pub def parse_jsonc text:String -> Result[Node, String]
   mut p = P { b: libc.string_to_bytes text, i: 0, line: 0 }
   p.ws
   mut v = (p.value None)?
@@ -236,10 +236,10 @@ def parse_jsonc text:String -> Result[Node, String]
   Ok v
 
 impl P
-  def err self what:String -> String
+  pub def err self what:String -> String
     "line ${self.line + 1}: $what"
 
-  def ws inout self -> ()
+  pub def ws inout self -> ()
     while self.i < self.b.length
       match self.b[self.i]
         10 ->
@@ -257,7 +257,7 @@ impl P
             self.i += 1
           self.i += 2
         _ -> break
-  def value inout self key:Option[String] -> Result[Node, String]
+  pub def value inout self key:Option[String] -> Result[Node, String]
     mut line = Some self.line
     mut start = self.i
     match self.b.get self.i
@@ -345,7 +345,7 @@ impl P
         Ok ((Node.leaf key kind w line).at (start, self.i))
       None -> Err (self.err "a value expected")
 
-  def string inout self -> Result[String, String]
+  pub def string inout self -> Result[String, String]
     self.i += 1
     mut out: Array[u8] = []
     while let Some(c) = self.b.get self.i
@@ -398,22 +398,22 @@ pub enum Out
 
 ## The tree on screen: what's open, the search, the selection.
 pub struct StructView
-  root: Result[Node, String]
-  open: Set[Array[i64]]
+  pub root: Result[Node, String]
+  pub open: Set[Array[i64]]
   ## Shown rows: each node's path (child indexes from the root).
-  rows: Array[Array[i64]]
-  selected: i64
-  scroll: i64
-  query: String
-  in_search: bool
+  pub rows: Array[Array[i64]]
+  pub selected: i64
+  pub scroll: i64
+  pub query: String
+  pub in_search: bool
   ## Rows matching the search.
-  matches: i64
-  area: Rect
-  last_click: Option[(i64, i64)]
+  pub matches: i64
+  pub area: Rect
+  pub last_click: Option[(i64, i64)]
   ## The scroll bar's thumb held: where in it.
-  bar_grab: Option[i64]
+  pub bar_grab: Option[i64]
   ## Everything opened by Expand All (the toolbar's toggle shows Collapse).
-  all_open: bool
+  pub all_open: bool
 
 impl StructView
   pub def new root:Result[Node, String] -> StructView
@@ -441,11 +441,11 @@ impl StructView
       n = (n.children.get i)?
     Some n
 
-  def hit self n:Node -> bool
+  pub def hit self n:Node -> bool
     mut q = self.query.to_lower
     (not q.is_empty) and ((n.key.is_some_and (fn (k:String) = k.to_lower.contains q)) or (n.value.is_some_and (fn (v:String) = v.to_lower.contains q)))
 
-  def any_hit self n:Node -> bool
+  pub def any_hit self n:Node -> bool
     (self.hit n) or (n.children.any (fn (c:Node) = self.any_hit c))
 
   ## The rows: the open nodes' children; while searching, the matches and
@@ -530,7 +530,7 @@ impl StructView
   pub def rows self -> i64
     self.rows.length
 
-  def toggle inout self i:i64 open:Option[bool] -> ()
+  pub def toggle inout self i:i64 open:Option[bool] -> ()
     let Some(mut p) = self.rows.get i else
       return ()
     if not ((self.node p).is_some_and Node.is_branch)
@@ -555,13 +555,13 @@ impl StructView
       self.selected = 0
       self.scroll = 0
 
-  def open_all inout self r_from:Option[Array[i64]] -> ()
+  pub def open_all inout self r_from:Option[Array[i64]] -> ()
     mut start = r_from ?? []
     if let Some(mut n) = self.node start
       walk n start self.open
     self.rebuild
 
-  def reveal inout self -> ()
+  pub def reveal inout self -> ()
     max_val = self.area.h - 1
     max_val_2 = 1
     mut h = trunc_i64 (if (max_val > max_val_2) == true then max_val else max_val_2)
@@ -1020,6 +1020,6 @@ impl StructView
     if ((((3 + (depth * 2)) + (trunc_i32 (str_width text))) > a.w)) == true then Some text else None
 
 
-def keys n:Node -> Array[String]
+pub def keys n:Node -> Array[String]
   n.children.map (fn (c:Node) = c.key ?? "")
 

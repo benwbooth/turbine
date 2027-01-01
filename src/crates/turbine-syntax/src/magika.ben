@@ -7,9 +7,9 @@ import libc
 import path
 import encoding
 import magika_table as table
-from magika_table import Label
+pub from magika_table import Label
 
-def _load_model_bytes -> Option[Array[u8]]
+pub def _load_model_bytes -> Option[Array[u8]]
   mut cands: Array[Path] = []
   if let Some(p_env) = env.get "TURBINE_MAGIKA_MODEL"
     cands.push (Path p_env)
@@ -22,27 +22,27 @@ def _load_model_bytes -> Option[Array[u8]]
       if not bs.is_empty
         return Some bs
   None
-const BEG: i64 = 1024
-const END: i64 = 1024
-const BLOCK: i64 = 4096
-const PAD: i32 = 256
+pub const BEG: i64 = 1024
+pub const END: i64 = 1024
+pub const BLOCK: i64 = 4096
+pub const PAD: i32 = 256
 ## Fewer meaningful bytes than this: decided by a rule, not the model.
-const MIN_FOR_MODEL: i64 = 8
+pub const MIN_FOR_MODEL: i64 = 8
 
 ## Cached ONNX Runtime session state `[init_flag, api, env, sess, mem_info, in_name, out_name]` in a single process block.
-struct OrtPlan
-  api: i64
-  env: i64
-  sess: i64
-  mem_info: i64
-  in_name: i64
-  out_name: i64
+pub struct OrtPlan
+  pub api: i64
+  pub env: i64
+  pub sess: i64
+  pub mem_info: i64
+  pub in_name: i64
+  pub out_name: i64
 
-def _ort_slot api:i64 idx:i64 -> i64
+pub def _ort_slot api:i64 idx:i64 -> i64
   unsafe
     ffi.read_i64 api (idx * 8)
 
-def _ort_check api:i64 st:i64 -> bool
+pub def _ort_check api:i64 st:i64 -> bool
   if st == 0
     return true
   unsafe
@@ -58,7 +58,7 @@ def _ort_check api:i64 st:i64 -> bool
     eprint "turbine: Magika ONNX error: $msg"
   false
 
-def _ort_plan -> Option[OrtPlan]
+pub def _ort_plan -> Option[OrtPlan]
   unsafe
     mut state = ffi.global_get 45
     if state != 0
@@ -188,28 +188,28 @@ pub def warm -> ()
 ## What a file's content is.
 @derive(Debug)
 pub struct Guess
-  label: String
-  description: String
-  mime: String
-  group: String
-  extensions: Array[String]
-  is_text: bool
+  pub label: String
+  pub description: String
+  pub mime: String
+  pub group: String
+  pub extensions: Array[String]
+  pub is_text: bool
   ## The model's confidence (1 when a rule decided).
-  score: f32
+  pub score: f32
 
-def by_label l:String -> Option[Label]
+pub def by_label l:String -> Option[Label]
   table.LABELS.find (fn (x) = x.label == l)
 
-def guess_of l:Label score:f32 -> Guess
+pub def guess_of l:Label score:f32 -> Guess
   Guess { label: l.label, description: l.description, mime: l.mime, group: l.group, extensions: l.extensions, is_text: l.is_text, score: score }
 
-def generic text:bool -> Guess
+pub def generic text:bool -> Guess
   if (text and true)
     ((by_label "txt").map (fn (l:Label) = guess_of l 1.0)) ?? (Guess { label: "txt", description: "Generic text document", mime: "text/plain", group: "text", extensions: ["txt"], is_text: true, score: 1.0 })
   else
     Guess { label: "unknown", description: "Unknown binary data", mime: "application/octet-stream", group: "unknown", extensions: [], is_text: false, score: 1.0 }
 
-def _is_valid_utf8 bs:Array[u8] -> bool
+pub def _is_valid_utf8 bs:Array[u8] -> bool
   n = bs.length
   mut i: i64 = 0
   while i < n
@@ -247,10 +247,10 @@ def _is_valid_utf8 bs:Array[u8] -> bool
       return false
   true
 
-def ws b:u8 -> bool
+pub def ws b:u8 -> bool
   ((b == 32) or (b == 9) or (b == 10) or (b == 13) or (b == 12)) or (b == 0x0b)
 
-def build_features beg:Array[u8] r_end:Array[u8] -> Array[i32]
+pub def build_features beg:Array[u8] r_end:Array[u8] -> Array[i32]
   mut b = do
     mut i = (beg.position (fn (c) = not (ws c))) ?? beg.length
     beg[i:]
@@ -270,7 +270,7 @@ def build_features beg:Array[u8] r_end:Array[u8] -> Array[i32]
     feat[((BEG + END) - k) + i] = trunc_i32 c
   feat
 
-def classify feat:Array[i32] first:Array[u8] -> Option[Guess]
+pub def classify feat:Array[i32] first:Array[u8] -> Option[Guess]
   if feat[MIN_FOR_MODEL - 1] == PAD
     return Some (generic (_is_valid_utf8 first))
   p = _ort_plan?

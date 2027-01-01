@@ -10,7 +10,7 @@ import rpc
 import archive
 import libc
 import turbine_syntax
-from turbine_text.compat import _ben_arr_concat_str, _ben_trim_end_matches
+pub from turbine_text.compat import _ben_arr_concat_str, _ben_trim_end_matches
 
 ## Where Turbine's debuggers live.
 pub def root -> Path
@@ -20,7 +20,7 @@ pub def root -> Path
 
 ## A step of an installation.
 @derive(Debug)
-enum Step
+pub enum Step
   ## A VS Code extension from Open VSX (namespace, name; for this
   ## machine's platform or universal), unpacked into the folder.
   OpenVsx(String, String, bool)
@@ -33,23 +33,23 @@ enum Step
 ## How a debugger is had and run.
 pub struct Recipe
   ## Its folder's name, and what it's called.
-  key: String
-  name: String
+  pub key: String
+  pub name: String
   ## Where it comes from (said before anything is downloaded), and
   ## about how much.
-  source: String
-  size: String
+  pub source: String
+  pub size: String
   ## Programs it needs that it doesn't bring (node is fetched if missing;
   ## the rest are named in the question).
-  needs: Array[String]
-  steps: Array[Step]
+  pub needs: Array[String]
+  pub steps: Array[Step]
   ## Its command, relative to its folder (`{dir}`, `{node}`, `{port}`).
-  argv: Array[String]
-  tcp: bool
-  request: String
+  pub argv: Array[String]
+  pub tcp: bool
+  pub request: String
 
-const NATIVE: Array[String] = ["rust", "c", "cpp", "zig", "swift", "objc", "d", "odin", "nim", "crystal", "v", "hare", "fortran", "pascal", "ada", "cobol", "vala", "nasm", "gas", "basic", "freebasic"]
-const RECIPES: Array[(Array[String], Recipe)] = [(NATIVE, Recipe { key: "codelldb", name: "CodeLLDB (LLDB)", source: "github.com/vadimcn/codelldb's latest release (LLDB included)", size: "about 70 MB", needs: [], steps: [Step.Github "vadimcn/codelldb" ["codelldb-", "linux-{arch}", ".vsix"]], argv: ["{dir}/extension/adapter/codelldb", "--port", "{port}"], tcp: true, request: "launch" }), (["javascript", "typescript", "tsx"], Recipe { key: "js-debug", name: "VS Code's JavaScript debugger", source: "github.com/microsoft/vscode-js-debug's latest release", size: "about 10 MB (and Node.js, if it isn't installed)", needs: ["node"], steps: [Step.Github "microsoft/vscode-js-debug" ["js-debug-dap", ".tar.gz"]], argv: ["{node}", "{dir}/js-debug/src/dapDebugServer.js", "{port}", "127.0.0.1"], tcp: true, request: "launch" }), (["c-sharp", "fsharp"], Recipe { key: "netcoredbg", name: "netcoredbg", source: "github.com/Samsung/netcoredbg's latest release", size: "about 25 MB", needs: ["dotnet"], steps: [Step.Github "Samsung/netcoredbg" ["linux-{arch}", ".tar.gz"]], argv: ["{dir}/netcoredbg/netcoredbg", "--interpreter=vscode"], tcp: false, request: "launch" }), (["python"], Recipe { key: "debugpy", name: "debugpy", source: "PyPI (pip, into a virtual environment of its own)", size: "about 20 MB", needs: ["python3"], steps: [Step.Shell "python3 -m venv '{dir}/venv' && '{dir}/venv/bin/python' -m pip install --quiet --upgrade debugpy"], argv: ["{dir}/venv/bin/python", "-m", "debugpy.adapter"], tcp: false, request: "launch" }), (["go"], Recipe { key: "delve", name: "Delve", source: "github.com/go-delve/delve, built with go install", size: "about 30 MB", needs: ["go"], steps: [Step.Shell "GOBIN='{dir}/bin' go install github.com/go-delve/delve/cmd/dlv@latest"], argv: ["{dir}/bin/dlv", "dap", "--listen=127.0.0.1:{port}"], tcp: true, request: "launch" }), (["ruby"], Recipe { key: "rdbg", name: "Ruby's debug gem (rdbg)", source: "rubygems.org (gem install, into a folder of its own)", size: "about 2 MB", needs: ["ruby", "gem"], steps: [Step.Shell "gem install --no-document --install-dir '{dir}/gems' debug && printf '#!/bin/sh\\nGEM_PATH=\"{dir}/gems:\$GEM_PATH\" exec \"{dir}/gems/bin/rdbg\" \"\$@\"\\n' > '{dir}/rdbg' && chmod +x '{dir}/rdbg'"], argv: ["{dir}/rdbg", "--open", "--host=127.0.0.1", "--port={port}", "{program}"], tcp: true, request: "attach" }), (["lua"], Recipe { key: "local-lua-debugger", name: "Local Lua Debugger", source: "the tomblind.local-lua-debugger-vscode extension on open-vsx.org", size: "about 1 MB (and Node.js, if it isn't installed)", needs: ["node", "lua"], steps: [Step.OpenVsx "tomblind" "local-lua-debugger-vscode" false], argv: ["{node}", "{dir}/extension/extension/debugAdapter.js"], tcp: false, request: "launch" }), (["bash"], Recipe { key: "bash-debug", name: "Bash Debug (bashdb)", source: "the rogalmic.bash-debug extension on open-vsx.org", size: "about 2 MB (and Node.js, if it isn't installed)", needs: ["node", "bash"], steps: [Step.OpenVsx "rogalmic" "bash-debug" false], argv: ["{node}", "{dir}/extension/out/bashDebug.js"], tcp: false, request: "launch" }), (["php"], Recipe { key: "php-debug", name: "PHP Debug (Xdebug)", source: "the xdebug.php-debug extension on open-vsx.org", size: "about 3 MB (and Node.js, if it isn't installed)", needs: ["node", "php"], steps: [Step.OpenVsx "xdebug" "php-debug" false], argv: ["{node}", "{dir}/extension/out/phpDebug.js"], tcp: false, request: "launch" }), (["powershell"], Recipe { key: "powershell", name: "PowerShell and its Editor Services", source: "github.com/PowerShell's latest releases (pwsh and PowerShellEditorServices)", size: "about 80 MB", needs: [], steps: [Step.Github "PowerShell/PowerShell" ["linux-{arch}.tar.gz"], Step.Github "PowerShell/PowerShellEditorServices" ["PowerShellEditorServices.zip"], Step.Shell "chmod +x '{dir}/pwsh'"], argv: ["{dir}/pwsh", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "Import-Module '{dir}/PowerShellEditorServices/PowerShellEditorServices.psd1'; Start-EditorServices -BundledModulesPath '{dir}' -LogPath '{dir}/pses.log' -SessionDetailsPath '{dir}/session.json' -FeatureFlags @() -AdditionalModules @() -HostName Turbine -HostProfileId Turbine -HostVersion 1.0.0 -Stdio -DebugServiceOnly"], tcp: false, request: "launch" }), (["kotlin"], Recipe { key: "kotlin-debug-adapter", name: "Kotlin Debug Adapter", source: "github.com/fwcd/kotlin-debug-adapter's latest release", size: "about 50 MB", needs: ["java"], steps: [Step.Github "fwcd/kotlin-debug-adapter" ["adapter.zip"]], argv: ["{dir}/adapter/bin/kotlin-debug-adapter"], tcp: false, request: "launch" }), (["elixir"], Recipe { key: "elixir-ls", name: "ElixirLS's debug adapter", source: "the JakeBecker.elixir-ls extension on open-vsx.org", size: "about 15 MB", needs: ["elixir"], steps: [Step.OpenVsx "JakeBecker" "elixir-ls" false], argv: ["{dir}/extension/elixir-ls-release/debug_adapter.sh"], tcp: false, request: "launch" })]
+pub const NATIVE: Array[String] = ["rust", "c", "cpp", "zig", "swift", "objc", "d", "odin", "nim", "crystal", "v", "hare", "fortran", "pascal", "ada", "cobol", "vala", "nasm", "gas", "basic", "freebasic"]
+pub const RECIPES: Array[(Array[String], Recipe)] = [(NATIVE, Recipe { key: "codelldb", name: "CodeLLDB (LLDB)", source: "github.com/vadimcn/codelldb's latest release (LLDB included)", size: "about 70 MB", needs: [], steps: [Step.Github "vadimcn/codelldb" ["codelldb-", "linux-{arch}", ".vsix"]], argv: ["{dir}/extension/adapter/codelldb", "--port", "{port}"], tcp: true, request: "launch" }), (["javascript", "typescript", "tsx"], Recipe { key: "js-debug", name: "VS Code's JavaScript debugger", source: "github.com/microsoft/vscode-js-debug's latest release", size: "about 10 MB (and Node.js, if it isn't installed)", needs: ["node"], steps: [Step.Github "microsoft/vscode-js-debug" ["js-debug-dap", ".tar.gz"]], argv: ["{node}", "{dir}/js-debug/src/dapDebugServer.js", "{port}", "127.0.0.1"], tcp: true, request: "launch" }), (["c-sharp", "fsharp"], Recipe { key: "netcoredbg", name: "netcoredbg", source: "github.com/Samsung/netcoredbg's latest release", size: "about 25 MB", needs: ["dotnet"], steps: [Step.Github "Samsung/netcoredbg" ["linux-{arch}", ".tar.gz"]], argv: ["{dir}/netcoredbg/netcoredbg", "--interpreter=vscode"], tcp: false, request: "launch" }), (["python"], Recipe { key: "debugpy", name: "debugpy", source: "PyPI (pip, into a virtual environment of its own)", size: "about 20 MB", needs: ["python3"], steps: [Step.Shell "python3 -m venv '{dir}/venv' && '{dir}/venv/bin/python' -m pip install --quiet --upgrade debugpy"], argv: ["{dir}/venv/bin/python", "-m", "debugpy.adapter"], tcp: false, request: "launch" }), (["go"], Recipe { key: "delve", name: "Delve", source: "github.com/go-delve/delve, built with go install", size: "about 30 MB", needs: ["go"], steps: [Step.Shell "GOBIN='{dir}/bin' go install github.com/go-delve/delve/cmd/dlv@latest"], argv: ["{dir}/bin/dlv", "dap", "--listen=127.0.0.1:{port}"], tcp: true, request: "launch" }), (["ruby"], Recipe { key: "rdbg", name: "Ruby's debug gem (rdbg)", source: "rubygems.org (gem install, into a folder of its own)", size: "about 2 MB", needs: ["ruby", "gem"], steps: [Step.Shell "gem install --no-document --install-dir '{dir}/gems' debug && printf '#!/bin/sh\\nGEM_PATH=\"{dir}/gems:\$GEM_PATH\" exec \"{dir}/gems/bin/rdbg\" \"\$@\"\\n' > '{dir}/rdbg' && chmod +x '{dir}/rdbg'"], argv: ["{dir}/rdbg", "--open", "--host=127.0.0.1", "--port={port}", "{program}"], tcp: true, request: "attach" }), (["lua"], Recipe { key: "local-lua-debugger", name: "Local Lua Debugger", source: "the tomblind.local-lua-debugger-vscode extension on open-vsx.org", size: "about 1 MB (and Node.js, if it isn't installed)", needs: ["node", "lua"], steps: [Step.OpenVsx "tomblind" "local-lua-debugger-vscode" false], argv: ["{node}", "{dir}/extension/extension/debugAdapter.js"], tcp: false, request: "launch" }), (["bash"], Recipe { key: "bash-debug", name: "Bash Debug (bashdb)", source: "the rogalmic.bash-debug extension on open-vsx.org", size: "about 2 MB (and Node.js, if it isn't installed)", needs: ["node", "bash"], steps: [Step.OpenVsx "rogalmic" "bash-debug" false], argv: ["{node}", "{dir}/extension/out/bashDebug.js"], tcp: false, request: "launch" }), (["php"], Recipe { key: "php-debug", name: "PHP Debug (Xdebug)", source: "the xdebug.php-debug extension on open-vsx.org", size: "about 3 MB (and Node.js, if it isn't installed)", needs: ["node", "php"], steps: [Step.OpenVsx "xdebug" "php-debug" false], argv: ["{node}", "{dir}/extension/out/phpDebug.js"], tcp: false, request: "launch" }), (["powershell"], Recipe { key: "powershell", name: "PowerShell and its Editor Services", source: "github.com/PowerShell's latest releases (pwsh and PowerShellEditorServices)", size: "about 80 MB", needs: [], steps: [Step.Github "PowerShell/PowerShell" ["linux-{arch}.tar.gz"], Step.Github "PowerShell/PowerShellEditorServices" ["PowerShellEditorServices.zip"], Step.Shell "chmod +x '{dir}/pwsh'"], argv: ["{dir}/pwsh", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "Import-Module '{dir}/PowerShellEditorServices/PowerShellEditorServices.psd1'; Start-EditorServices -BundledModulesPath '{dir}' -LogPath '{dir}/pses.log' -SessionDetailsPath '{dir}/session.json' -FeatureFlags @() -AdditionalModules @() -HostName Turbine -HostProfileId Turbine -HostVersion 1.0.0 -Stdio -DebugServiceOnly"], tcp: false, request: "launch" }), (["kotlin"], Recipe { key: "kotlin-debug-adapter", name: "Kotlin Debug Adapter", source: "github.com/fwcd/kotlin-debug-adapter's latest release", size: "about 50 MB", needs: ["java"], steps: [Step.Github "fwcd/kotlin-debug-adapter" ["adapter.zip"]], argv: ["{dir}/adapter/bin/kotlin-debug-adapter"], tcp: false, request: "launch" }), (["elixir"], Recipe { key: "elixir-ls", name: "ElixirLS's debug adapter", source: "the JakeBecker.elixir-ls extension on open-vsx.org", size: "about 15 MB", needs: ["elixir"], steps: [Step.OpenVsx "JakeBecker" "elixir-ls" false], argv: ["{dir}/extension/elixir-ls-release/debug_adapter.sh"], tcp: false, request: "launch" })]
 ## A language's recipe, when Turbine can install its debugger.
 pub def recipe lang:String -> Option[Recipe]
   (RECIPES.find (fn (pair) = pair.0.contains lang)).map (fn (pair) = pair.1)
@@ -70,7 +70,7 @@ pub def installed lang:String -> Option[(Array[String], bool, String)]
   Some (argv, r.tcp, r.request)
 
 ## Node.js: installed, else Turbine's own copy.
-def node_path -> Option[String]
+pub def node_path -> Option[String]
   if rpc.on_path "node"
     return Some "node"
   mut own = root.join "node/bin/node"
@@ -81,7 +81,7 @@ def node_path -> Option[String]
 pub def missing_needs r:Recipe -> Array[String]
   r.needs.filter (fn (n:String) = (n != "node") and (not (rpc.on_path n)))
 
-def arch style:String -> String
+pub def arch style:String -> String
   mut arm = false
   match (style, arm)
     ("vsx", false) -> "linux-x64"
@@ -90,14 +90,14 @@ def arch style:String -> String
     (_, true) -> "arm64"
     _ -> panic "non-exhaustive match"
 
-def agent -> ureq.Agent
+pub def agent -> ureq.Agent
   (ureq.builder.timeout_read (900 * 1000)).build
 
-def get_json url:String -> Result[json.Json, String]
+pub def get_json url:String -> Result[json.Json, String]
   r = (((agent.get url).set "User-Agent" "turbine").call.map_err (fn (e) = "$url: $e"))?
   (json.try_parse r.body_text).map_err (fn (e) = "$url: $e")
 
-def download url:String say:Channel[String] -> Result[Array[u8], String]
+pub def download url:String say:Channel[String] -> Result[Array[u8], String]
   if (say.send "Downloading $url") == true then Ok () else Err "closed"
   r = (((agent.get url).set "User-Agent" "turbine").call.map_err (fn (e) = "$url: $e"))?
   mut bytes = r.body_bytes_val
@@ -105,7 +105,7 @@ def download url:String say:Channel[String] -> Result[Array[u8], String]
   Ok bytes
 
 ## Unpack a .zip (a .vsix too) or .tar.gz into a folder using in-process libarchive.
-def unpack bytes:Array[u8] name:String into:Path -> Result[(), String]
+pub def unpack bytes:Array[u8] name:String into:Path -> Result[(), String]
   ((fs.mkdir_p into.raw))?
   mut tmp_arc = into.join ".download-${process.id}-$name"
   ((fs.write_bytes tmp_arc.raw bytes).map_err (fn (e) = "$name: $e"))?
@@ -116,7 +116,7 @@ def unpack bytes:Array[u8] name:String into:Path -> Result[(), String]
     mark_runnable into
   Ok ()
 
-def mark_runnable dir:Path -> ()
+pub def mark_runnable dir:Path -> ()
   mut stack = [dir.to_path_buf]
   while let Some(d) = stack.pop
     let Ok(mut rd) = fs.read_dir d.raw else
@@ -133,7 +133,7 @@ def mark_runnable dir:Path -> ()
         _ = fs.chmod p.raw 0o755
 
 ## Node.js's standalone build (the newest LTS) into Turbine's folder.
-def install_node say:Channel[String] -> Result[(), String]
+pub def install_node say:Channel[String] -> Result[(), String]
   if node_path.is_some
     return Ok ()
   mut index = (get_json "https://nodejs.org/dist/index.json")?
